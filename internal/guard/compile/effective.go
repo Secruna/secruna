@@ -33,7 +33,9 @@ type EffectiveInputs struct {
 // EffectivePolicy is a compiled policy with the protected set of its device: the globs of the
 // scope guard (guard-runtime §10.1), which Bind gives to the matchers. pkg/policy keeps the
 // built-in scopes out of the compiled policy's own scopes member (NewMatcher refuses a
-// redefined built-in scope), so the set travels beside it.
+// redefined built-in scope), so the set travels beside it and is not part of the serialised
+// compiled policy. The hook does not read it from a cache either: it computes the set again
+// from the device on every call (selfprotect.DeviceHost and selfprotect.Protected).
 type EffectivePolicy struct {
 	Compiled *policy.Compiled
 	Guard    []string
@@ -41,7 +43,8 @@ type EffectivePolicy struct {
 
 // Effective computes the protected set of in.Host and compiles the effective policy of
 // policy-language C.6 with the built-in layer of internal/guard/selfprotect first.
-// This entry point returns the protected set alongside the compiled policy. A host without a
+// This entry point returns the protected set alongside the compiled policy; the hook builds
+// the same two parts itself (internal/guard/hook) and does not call it. A host without a
 // protected set, a document that does not parse or that has a POL-E diagnostic, and a policy
 // without a compiled form give no policy (fail closed). Without Host.Resolve the paths are
 // normalised with action.NormalisePath for the host.

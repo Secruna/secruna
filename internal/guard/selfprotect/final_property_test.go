@@ -111,8 +111,9 @@ func randomDocs(r *rand.Rand) []policy.Input {
 // TestNoLowerLayerRelaxesABuiltinDecision is the property of SEC-24: under any combination of
 // lower-layer documents that try to relax it, each built-in decision stays blocked by the
 // same rule. In enforce it is the enforced decision. In observe (the built-in rules take the
-// policy mode) it is the would-block decision: the record's own decision with enforced false,
-// or, when a lower layer in enforce mode decides ask (A.5.3, hard pass), the record's would
+// policy mode) it is the would-block decision: the record's own decision with enforced false
+// whenever every document is in observe; only when a lower document in enforce mode decides ask
+// (A.5.3, hard pass) is that ask the enforced decision and the block the record's would
 // member. The documents are
 // evaluated twice: as compile.Effective gives them, when it accepts them (it refuses an
 // overlapping relaxation with POL-E031, so the hook never runs them), and without the
@@ -129,12 +130,20 @@ func TestNoLowerLayerRelaxesABuiltinDecision(t *testing.T) {
 		}
 		for _, p := range policies {
 			observe := p.Compiled.PolicyMode == policy.ModeObserve
+			// The hard pass of A.5.3 exists only when a document is in enforce mode. With every
+			// document in observe, criterion 3 holds as written: blocked by the rule, not enforced.
+			mixed := observe && slices.ContainsFunc(docs, func(d policy.Input) bool {
+				return strings.Contains(string(d.Data), "\nmode: enforce\n")
+			})
 			for _, tc := range cases() {
 				for _, client := range clients() {
 					d, _ := decide(t, p, client, tc.op)
 					held := d.Decision == "blocked" && d.RuleID == tc.rule && d.Enforced != observe
-					if observe && d.Would != nil && d.Decision != "auto" {
-						held = held || d.Would.Decision == "blocked" && d.Would.RuleID == tc.rule
+					if mixed && d.Would != nil {
+						// An enforcing lower layer's ask is the enforced decision; the built-in
+						// block is the would-block decision beside it.
+						held = held || d.Decision == "ask" && d.Mode == "enforce" && d.Enforced &&
+							d.Would.Decision == "blocked" && d.Would.RuleID == tc.rule
 					}
 					if !held {
 						t.Fatalf("%s/%s: %s by %s (enforced %v, observe %v) under\n%s", tc.name, client, d.Decision, d.RuleID, d.Enforced, observe, texts(docs))

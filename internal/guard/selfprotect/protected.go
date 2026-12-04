@@ -20,7 +20,7 @@ type Host struct {
 	OS        string            // "linux", "darwin" or "windows"
 	Home      string            // the home directory from the account database, absolute
 	GuardHome string            // $SECRUNA_HOME: the directory named by --home, absolute
-	Env       map[string]string // CLAUDE_CONFIG_DIR, CURSOR_CONFIG_DIR, CODEX_HOME, ProgramData
+	Env       map[string]string // CLAUDE_CONFIG_DIR, CURSOR_CONFIG_DIR, CODEX_HOME, ProgramData, SystemRoot
 	Binary    []string          // binary.path and binary.resolved_path of applied.json
 	Files     []string          // every files[].path and backup_path of applied.json
 	// Resolve normalises an absolute path (guard-classification §4.2: links resolved, case
@@ -58,7 +58,8 @@ func clientFiles() []clientDir {
 
 // systemFiles are the system policy, the managed settings of every client and the scheduled
 // sync of §2.7 for an operating system: a directory and the glob below it. "~" is the home
-// directory and "%ProgramData%" the program-data directory.
+// directory, "%ProgramData%" the program-data directory and "%SystemRoot%" the Windows
+// directory, whose System32\Tasks holds the definition of the task \Secruna\Sync.
 func systemFiles(osName string) [][2]string {
 	claude := []string{"/managed-settings.json", "/managed-settings.d/**", "/managed-mcp.json"}
 	var out [][2]string
@@ -73,6 +74,7 @@ func systemFiles(osName string) [][2]string {
 		add("C:/Program Files/ClaudeCode", claude...)
 		add("%ProgramData%/Cursor", "/hooks.json")
 		add("%ProgramData%/OpenAI/Codex", "/**")
+		add("%SystemRoot%/System32/Tasks/Secruna", "/**")
 	case "darwin":
 		add("/etc/secruna", "/**")
 		add("/Library/Application Support/ClaudeCode", claude...)
@@ -110,17 +112,21 @@ func Protected(h Host) ([]string, error) {
 		out = append(out, lit+glob)
 		return nil
 	}
-	programData := []string{"C:/ProgramData"}
-	if v := h.Env["ProgramData"]; v != "" {
-		programData = append(programData, v)
+	// A Windows directory variable stands for its default and, when set, the host's value.
+	variables := map[string][]string{"ProgramData": {"C:/ProgramData"}, "SystemRoot": {"C:/Windows"}}
+	for name := range variables {
+		if v := h.Env[name]; v != "" {
+			variables[name] = append(variables[name], v)
+		}
 	}
 	var dirs [][2]string
 	dirs = append(dirs, [2]string{h.GuardHome, "/**"})
 	for _, d := range systemFiles(h.OS) {
-		switch rest, ok := strings.CutPrefix(d[0], "%ProgramData%"); {
-		case ok:
-			for _, pd := range programData {
-				dirs = append(dirs, [2]string{pd + rest, d[1]})
+		name, rest, ok := strings.Cut(strings.TrimPrefix(d[0], "%"), "%")
+		switch {
+		case strings.HasPrefix(d[0], "%") && ok:
+			for _, dir := range variables[name] {
+				dirs = append(dirs, [2]string{dir + rest, d[1]})
 			}
 		case strings.HasPrefix(d[0], "~"):
 			dirs = append(dirs, [2]string{h.Home + d[0][1:], d[1]})
