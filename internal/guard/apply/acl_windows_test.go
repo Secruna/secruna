@@ -6,6 +6,7 @@
 package apply
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -111,5 +112,34 @@ func TestRestrictHomeACL(t *testing.T) {
 func TestRestrictHomeACLRefusesMissing(t *testing.T) {
 	if err := restrictToUser(filepath.Join(t.TempDir(), "absent")); err == nil {
 		t.Fatal("restrictToUser on a missing directory succeeded")
+	}
+}
+
+// TestApplyProtectsHomeACL checks the production call to restrictToUser, including
+// the lock and manifest created by Apply. Calling the helper directly cannot
+// detect removal of that call from the transaction.
+func TestApplyProtectsHomeACL(t *testing.T) {
+	f := newFixture(t)
+	plan := InstallPlan{
+		Client: "claude-code", Scope: "user", Mode: "enforce",
+		ClientVersion: ClaudeFailClosedFloor, FailClosed: true,
+		Files: []FilePlan{{
+			Path: f.settings, Root: f.cfg, Format: "json", Strategy: "merge_json",
+			Elements: []Element{{Path: []string{"requiredMinimumVersion"}, Value: json.RawMessage(`"2.1.295"`)}},
+		}},
+	}
+	result, err := Apply(t.Context(), f.options(), []InstallPlan{plan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Changed != 1 || len(result.Manifest) == 0 {
+		t.Fatal("apply did not write the client file and manifest")
+	}
+	sid := currentSID(t)
+	if dacl := sddlDACL(t, f.home); !strings.HasPrefix(dacl, "D:P") {
+		t.Fatalf("apply home DACL is not protected: %q", dacl)
+	}
+	for _, path := range []string{f.home, filepath.Join(f.home, "state"), filepath.Join(f.home, "state", "apply.lock"), f.manifestPath()} {
+		onlyUser(t, "apply state", sddlDACL(t, path), sid)
 	}
 }

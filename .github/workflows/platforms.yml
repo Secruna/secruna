@@ -186,37 +186,62 @@ jobs:
           cache: false
       # Guard on Windows tier 2 (guard-runtime.md §16, NFR-3.7, NFR-0.3): the unit and
       # conformance suites (paths.jsonl WIN-* vectors) and the hook-io golden files, which run the
-      # built secruna.exe. The next step lists every failure in the job summary as a tier-2 known
+      # built secruna.exe. The summary step lists every failure as a tier-2 known
       # gap for the release notes.
       - name: "Guard: unit, conformance and hook-io golden suites"
+        id: guard
         shell: bash
         run: |
-          set -o pipefail
+          set +e -o pipefail
           go test -count=1 ./pkg/... ./internal/guard/... 2>&1 | tee "$RUNNER_TEMP/guard-tests.log"
+          status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+      # The selected golden case starts secruna.exe directly with an argument list. Require
+      # its PASS line as well as a successful command: an empty selection is not evidence.
+      - name: "Guard: hook smoke test without a shell"
+        id: guard_smoke
+        if: ${{ !cancelled() && steps.guard.outcome != 'skipped' }}
+        shell: bash
+        run: |
+          set +e -o pipefail
+          log="$RUNNER_TEMP/guard-smoke.log"
+          go test -count=1 -v -run '^TestHookIOAll$/^claude-code-PreToolUse-no_objection\.json$' ./internal/guard/hook 2>&1 | tee "$log"
+          status=$?
+          if ! grep -qE '^[[:space:]]*--- PASS: TestHookIOAll/claude-code-PreToolUse-no_objection\.json \(' "$log"; then
+            echo "Required hook smoke pass evidence is missing."
+            status=1
+          fi
+          echo "status=$status" >> "$GITHUB_OUTPUT"
       - name: "Guard: tier-2 failures in the job summary"
         if: always()
         shell: bash
+        env:
+          GUARD_STATUS: ${{ steps.guard.outputs.status }}
+          SMOKE_STATUS: ${{ steps.guard_smoke.outputs.status }}
         run: |
           log="$RUNNER_TEMP/guard-tests.log"
           {
             echo "## Guard on Windows (tier 2)"
-            if [ ! -s "$log" ] || ! grep -qE '^(ok|FAIL|---|\?)' "$log"; then
+            if [ -z "$GUARD_STATUS" ] || [ ! -s "$log" ]; then
               echo "The Guard suites did not run: not assessed."
-            elif grep -qE '^[[:space:]]*--- FAIL|^FAIL|^panic:' "$log"; then
-              echo "Failures, to be listed as tier-2 known gaps in the release notes (NFR-0.3):"
+            elif [ "$GUARD_STATUS" != 0 ] || grep -qE '^[[:space:]]*--- FAIL|^FAIL|^panic:' "$log"; then
+              echo "The Guard suites failed; list these tier-2 known gaps in the release notes (NFR-0.3):"
               echo '```'
-              grep -E '^[[:space:]]*--- FAIL|^FAIL|^panic:' "$log" | head -n 200
+              grep -E '^[[:space:]]*--- FAIL|^FAIL|^panic:' "$log" || echo "No failing test line was recorded; see the step log for build errors."
               echo '```'
+            elif ! grep -qE '^ok[[:space:]]' "$log"; then
+              echo "The Guard suites recorded no passing package: not assessed."
             else
               echo "Every package passed."
             fi
+            if [ -z "$SMOKE_STATUS" ]; then
+              echo "Smoke test did not run: not assessed."
+            elif [ "$SMOKE_STATUS" != 0 ]; then
+              echo "Smoke test failed or its exact PASS evidence is missing; list this tier-2 known gap in the release notes."
+            else
+              echo "Smoke test passed with the exact golden subtest PASS evidence."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
-      # The hook as a client starts it: secruna.exe by CreateProcess with the arguments as a list,
-      # no shell, the fixture payload on standard input, the answer compared byte for byte with the
-      # golden file.
-      - name: "Guard: hook smoke test without a shell"
-        shell: bash
-        run: go test -count=1 -v -run '^TestHookIOAll$/^claude-code-PreToolUse-no_objection\.json$' ./internal/guard/hook
       # Scan on Windows tier 2 (NFR-1.5, NFR-0.3). The rest of the unit suite (the
       # packages other than the Guard suites above) does not block a release in v0.1: its exit status is recorded and the next step lists the failing tests in the job
       # summary; each one needs an issue in the README section "Windows support".
