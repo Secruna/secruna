@@ -22,13 +22,16 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
-// File names, the token variable and the signing identity of release.yml
-// (releasing, "Verification of a release").
+// File names, the default pins file, the token variable and the signing
+// identity of release.yml.
 const (
 	sumsName       = "checksums.txt"
 	bundleName     = "checksums.txt.sigstore.json"
+	defaultPins    = "tools/gen/actionmirror/pins.txt"
 	tokenEnv       = "ACTION_MIRROR_TOKEN"
 	signerIssuer   = "https://token.actions.githubusercontent.com"
 	signerIdentity = `^https://github\.com/secruna/secruna/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`
@@ -39,6 +42,7 @@ const (
 	maxFile      = 1 << 20
 	maxFiles     = 200
 	maxArchive   = 512 << 20
+	maxYAMLDepth = 64
 	childTimeout = 2 * time.Minute
 )
 
@@ -46,33 +50,32 @@ var (
 	sumLine      = regexp.MustCompile(`^([0-9a-f]{64})  (\S+)$`)
 	archiveName  = regexp.MustCompile(`^secruna_([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)_(?:darwin|linux|windows)_(?:amd64|arm64)\.(?:tar\.gz|zip)$`)
 	releaseForm  = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
-	anyUses      = regexp.MustCompile(`^\s*(?:- )?uses:`)
-	usesLine     = regexp.MustCompile(`^(\s*(?:- )?uses:\s+)(\S+?)@(\S+?)(?:\s+#.*)?\s*$`)
+	usesLine     = regexp.MustCompile(`^([ \t]*(?:- )?uses:[ \t]+)(\S+?)@(\S+?)(?:[ \t]+#.*)?[ \t]*$`)
 	actionPath   = regexp.MustCompile(`^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:/[A-Za-z0-9_./-]+)?$`)
 	commitHash   = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	repositoryID = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
-	pinForm      = regexp.MustCompile(`^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[^=\s]+)=([0-9a-f]{40})$`)
+	pinForm      = regexp.MustCompile(`^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[^=\s#]+)=([0-9a-f]{40})$`)
+	pinLine      = regexp.MustCompile(`^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[^=\s#]+)=([0-9a-f]{40})(?:[ \t]+#.*)?$`)
 )
 
 // Options are the inputs of Mirror.
 type Options struct {
-	Source     string            // integrations/scan-action
-	Release    string            // directory with checksums.txt and its bundle (a snapshot: with its archives)
-	Out        string            // output directory; must not exist
-	Version    string            // when set, the only version accepted in checksums.txt (without "v")
-	DryRun     bool              // write the tree, publish nothing
-	Remote     string            // git URL of the action repository
-	Token      string            // token for Remote; empty for a local path
-	Pins       map[string]string // "owner/repository@tag" to commit, used before Resolve
-	CommitDate string            // author and committer date of the mirror commit; empty: now
+	Source      string            // integrations/scan-action
+	Release     string            // directory with checksums.txt and its bundle (a snapshot: with its archives)
+	Out         string            // output directory; must not exist (unused when PublishTree is set)
+	PublishTree string            // existing tested mirror directory to verify byte-for-byte and publish
+	Version     string            // when set, the only version accepted in checksums.txt (without "v")
+	DryRun      bool              // write the tree, publish nothing
+	Remote      string            // git URL of the action repository
+	Token       string            // token for Remote; empty for a local path
+	Pins        map[string]string // "owner/repository@tag" to 40-char commit; required for every non-commit uses:
+	CommitDate  string            // author and committer date of the mirror commit; empty: now
 }
 
 // Deps are the effects of Mirror; tests replace them.
 type Deps struct {
 	// Verify returns nil only when the bundle is a valid signature of the checksums file by release.yml.
 	Verify func(ctx context.Context, sums, bundle string) error
-	// Resolve returns the commit of a tag of an action repository.
-	Resolve func(ctx context.Context, repository, ref string) (string, error)
 	// Git runs git with extra environment entries and returns its standard output.
 	Git func(ctx context.Context, env []string, args ...string) (string, error)
 }
@@ -86,8 +89,8 @@ func main() {
 
 func run(ctx context.Context, args []string, token string, stderr io.Writer) int {
 	var (
-		opts           = Options{Pins: map[string]string{}}
-		name, cosignAt string
+		opts                     = Options{Pins: map[string]string{}}
+		name, cosignAt, pinsFile string
 	)
 
 	flags := flag.NewFlagSet("actionmirror", flag.ContinueOnError)
@@ -96,13 +99,19 @@ func run(ctx context.Context, args []string, token string, stderr io.Writer) int
 	flags.StringVar(&opts.Release, "release", "dist/release", "directory with checksums.txt and checksums.txt.sigstore.json (a snapshot: with its archives)")
 	flags.StringVar(&opts.Source, "source", "integrations/scan-action", "source directory of the action")
 	flags.StringVar(&opts.Out, "out", "dist/action-mirror", "output directory (must not exist)")
+	flags.StringVar(&opts.PublishTree, "publish-tree", "", "publish an already-tested mirror directory after verifying it matches the signed inputs")
 	flags.StringVar(&opts.Version, "version", "", "refuse a checksums.txt of another version (without v)")
 	flags.StringVar(&name, "repository", "", "owner/name of the action repository on github.com (required without --dry-run)")
 	flags.StringVar(&cosignAt, "cosign", "bin/cosign", "the pinned cosign")
-	flags.Func("pin", "owner/repository@tag=<commit>: pin this reference without asking github.com (repeatable)", func(value string) error {
+	flags.StringVar(&pinsFile, "pins", defaultPins, "file of reviewed owner/repository@tag=<commit> pins")
+	flags.Func("pin", "owner/repository@tag=<commit>: pin this reference (repeatable)", func(value string) error {
 		match := pinForm.FindStringSubmatch(value)
 		if match == nil {
-			return errors.New("want owner/repository@tag=<40 hexadecimal digits>")
+			return errors.New("want owner/repository@tag=<40 lowercase hexadecimal digits>")
+		}
+
+		if _, exists := opts.Pins[match[1]]; exists {
+			return fmt.Errorf("%s was passed more than once", match[1])
 		}
 
 		opts.Pins[match[1]] = match[2]
@@ -111,6 +120,12 @@ func run(ctx context.Context, args []string, token string, stderr io.Writer) int
 	})
 
 	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
+		return 2
+	}
+
+	if opts.DryRun && opts.PublishTree != "" {
+		_, _ = fmt.Fprintln(stderr, "gen actionmirror: --publish-tree cannot be combined with --dry-run")
+
 		return 2
 	}
 
@@ -124,7 +139,22 @@ func run(ctx context.Context, args []string, token string, stderr io.Writer) int
 		opts.Remote, opts.Token = "https://github.com/"+name+".git", token
 	}
 
-	deps := Deps{Verify: cosignVerifier(cosignAt), Resolve: gitResolver(runGit), Git: runGit}
+	if pinsFile != "" {
+		filePins, err := readPins(pinsFile)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "gen actionmirror: refused: %v\n", err)
+
+			return 1
+		}
+
+		for ref, commit := range filePins {
+			if _, overridden := opts.Pins[ref]; !overridden {
+				opts.Pins[ref] = commit
+			}
+		}
+	}
+
+	deps := Deps{Verify: cosignVerifier(cosignAt), Git: runGit}
 	if err := Mirror(ctx, opts, deps, stderr); err != nil {
 		_, _ = fmt.Fprintf(stderr, "gen actionmirror: refused: %v\n", err)
 
@@ -140,10 +170,18 @@ type file struct {
 }
 
 // Mirror writes the tree into opts.Out and, outside a dry run, publishes it.
-// Every input is read and verified before the first write.
+// When opts.PublishTree is set, it verifies that existing directory
+// byte-for-byte against the verified inputs and publishes it directly.
+// Every input is read and verified before the first write or push.
 func Mirror(ctx context.Context, opts Options, deps Deps, log io.Writer) error {
-	if _, err := os.Lstat(opts.Out); !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("the output directory %s exists or cannot be checked", opts.Out)
+	if opts.PublishTree != "" && opts.DryRun {
+		return errors.New("publish-tree cannot be combined with dry-run")
+	}
+
+	if opts.PublishTree == "" {
+		if _, err := os.Lstat(opts.Out); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("the output directory %s exists or cannot be checked", opts.Out)
+		}
 	}
 
 	version, sums, signed, err := verifiedChecksums(ctx, opts, deps.Verify)
@@ -166,7 +204,16 @@ func Mirror(ctx context.Context, opts Options, deps Deps, log io.Writer) error {
 		return fmt.Errorf("%s has no action.yml", opts.Source)
 	}
 
-	pinned, notes, err := pinUses(ctx, action.data, opts.Pins, deps.Resolve)
+	defVersion, err := versionDefault(action.data)
+	if err != nil {
+		return err
+	}
+
+	if signed && defVersion != version {
+		return fmt.Errorf("action.yml inputs.version.default is %q, not %q: update the default before releasing", defVersion, version)
+	}
+
+	pinned, notes, err := pinUses(action.data, opts.Pins)
 	if err != nil {
 		return err
 	}
@@ -184,11 +231,26 @@ func Mirror(ctx context.Context, opts Options, deps Deps, log io.Writer) error {
 	files["action.yml"] = file{pinned, action.mode}
 	files[sumsName] = file{append([]byte(header), sums...), 0o644}
 
+	if opts.PublishTree != "" {
+		if err := equalTree(opts.PublishTree, files); err != nil {
+			return err
+		}
+
+		_, _ = fmt.Fprintf(log, "actionmirror: secruna %s (%s)\n", version, state)
+		_, _ = fmt.Fprintf(log, "actionmirror: verified %d files in %s match the signed release inputs\n", len(files), opts.PublishTree)
+
+		return publish(ctx, opts, opts.PublishTree, deps.Git, version, tag, log)
+	}
+
 	if err := writeTree(opts.Out, files); err != nil {
 		return err
 	}
 
 	_, _ = fmt.Fprintf(log, "actionmirror: secruna %s (%s)\n", version, state)
+	if !signed && defVersion != version {
+		_, _ = fmt.Fprintf(log, "actionmirror: note: action.yml inputs.version.default is %s, not snapshot %s\n", defVersion, version)
+	}
+
 	for _, note := range notes {
 		_, _ = fmt.Fprintf(log, "actionmirror: pinned %s\n", note)
 	}
@@ -205,7 +267,63 @@ func Mirror(ctx context.Context, opts Options, deps Deps, log io.Writer) error {
 		return nil
 	}
 
-	return publish(ctx, opts, deps.Git, version, tag, log)
+	return publish(ctx, opts, opts.Out, deps.Git, version, tag, log)
+}
+
+// readPins reads reviewed owner/repository@tag=<commit> pins from path.
+// Comments and blank lines are ignored; any other line, repeated reference or
+// unreadable file is refused.
+func readPins(path string) (map[string]string, error) {
+	data, err := readBounded(path, maxFile)
+	if err != nil {
+		return nil, fmt.Errorf("read pins %s: %w", path, err)
+	}
+
+	pins := make(map[string]string)
+
+	for index, raw := range strings.Split(string(data), "\n") {
+		line := strings.TrimSpace(strings.TrimSuffix(raw, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+
+		match := pinLine.FindStringSubmatch(line)
+		if match == nil {
+			return nil, fmt.Errorf("pins %s line %d: want owner/repository@tag=<40 lowercase hexadecimal digits>", path, index+1)
+		}
+
+		if _, exists := pins[match[1]]; exists {
+			return nil, fmt.Errorf("pins %s line %d: %s is listed more than once", path, index+1, match[1])
+		}
+
+		pins[match[1]] = match[2]
+	}
+
+	return pins, nil
+}
+
+// versionDefault returns the non-empty inputs.version.default of action.yml.
+func versionDefault(data []byte) (string, error) {
+	if len(data) > maxFile {
+		return "", fmt.Errorf("action.yml exceeds %d bytes", maxFile)
+	}
+
+	var doc struct {
+		Inputs map[string]struct {
+			Default string `yaml:"default"`
+		} `yaml:"inputs"`
+	}
+
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return "", fmt.Errorf("parse action.yml: %w", err)
+	}
+
+	input, ok := doc.Inputs["version"]
+	if !ok || strings.TrimSpace(input.Default) == "" {
+		return "", errors.New("action.yml has no non-empty inputs.version.default")
+	}
+
+	return input.Default, nil
 }
 
 // verifiedChecksums returns the version and the text of the release's
@@ -306,27 +424,177 @@ func parseChecksums(data []byte) (string, map[string]string, error) {
 	return version, sums, nil
 }
 
-// pinUses replaces the tag of every uses: reference by its commit, with the
-// tag in a comment. A reference that is not owner/repository[/path]@ref is
-// refused, so no uses: line leaves without a commit. The second result lists
-// the replacements.
-func pinUses(ctx context.Context, data []byte, pins map[string]string, resolve func(context.Context, string, string) (string, error)) ([]byte, []string, error) {
-	var notes []string
+type usesNode struct {
+	key  *yaml.Node
+	val  *yaml.Node
+	flow bool
+}
+
+// parseSingleYAML decodes one YAML document, refusing invalid YAML or multiple documents.
+func parseSingleYAML(data []byte) (*yaml.Node, error) {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+
+	var doc yaml.Node
+	if err := dec.Decode(&doc); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, nil
+		}
+
+		return nil, fmt.Errorf("parse action.yml: %w", err)
+	}
+
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, errors.New("action.yml must contain a single YAML document")
+	}
+
+	return &doc, nil
+}
+
+// collectUses walks the entire YAML tree and returns every mapping entry whose
+// key is "uses". Aliases, merge keys and deep nesting are refused.
+func collectUses(node *yaml.Node, depth int, inFlow bool) ([]usesNode, error) {
+	if depth > maxYAMLDepth {
+		return nil, fmt.Errorf("action.yml exceeds maximum YAML nesting depth %d", maxYAMLDepth)
+	}
+
+	if node == nil {
+		return nil, nil
+	}
+
+	flow := inFlow || node.Style&yaml.FlowStyle != 0
+
+	var found []usesNode
+
+	switch node.Kind {
+	case yaml.AliasNode:
+		return nil, fmt.Errorf("action.yml line %d: YAML aliases are not allowed", node.Line)
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			k, v := node.Content[i], node.Content[i+1]
+			if k.Kind == yaml.ScalarNode && k.Value == "<<" {
+				return nil, fmt.Errorf("action.yml line %d: YAML merge keys are not allowed", k.Line)
+			}
+
+			if k.Kind == yaml.ScalarNode && strings.EqualFold(k.Value, "uses") {
+				found = append(found, usesNode{key: k, val: v, flow: flow})
+			}
+
+			childK, err := collectUses(k, depth+1, flow)
+			if err != nil {
+				return nil, err
+			}
+
+			childV, err := collectUses(v, depth+1, flow)
+			if err != nil {
+				return nil, err
+			}
+
+			found = append(found, childK...)
+			found = append(found, childV...)
+		}
+	case yaml.DocumentNode, yaml.SequenceNode:
+		for _, child := range node.Content {
+			sub, err := collectUses(child, depth+1, flow)
+			if err != nil {
+				return nil, err
+			}
+
+			found = append(found, sub...)
+		}
+	case yaml.ScalarNode:
+		return nil, nil
+	default:
+		return nil, fmt.Errorf("action.yml line %d: unsupported YAML node kind %d", node.Line, node.Kind)
+	}
+
+	return found, nil
+}
+
+// verifyPinnedYAML re-parses the rewritten action.yml and asserts that every
+// uses entry in the YAML tree carries a full 40-character lowercase commit.
+func verifyPinnedYAML(data []byte) error {
+	root, err := parseSingleYAML(data)
+	if err != nil {
+		return fmt.Errorf("verify pinned action.yml: %w", err)
+	}
+
+	entries, err := collectUses(root, 0, false)
+	if err != nil {
+		return fmt.Errorf("verify pinned action.yml: %w", err)
+	}
+
+	for _, entry := range entries {
+		if entry.flow || entry.val.Kind != yaml.ScalarNode || entry.val.Style != 0 || entry.val.Tag != "!!str" {
+			return fmt.Errorf("action.yml line %d: uses entry is not a plain block scalar after pinning", entry.key.Line)
+		}
+
+		path, ref, ok := strings.Cut(entry.val.Value, "@")
+		if !ok || !actionPath.MatchString(path) || !commitHash.MatchString(ref) {
+			return fmt.Errorf("action.yml line %d: uses entry is not pinned to a 40-character commit", entry.key.Line)
+		}
+	}
+
+	return nil
+}
+
+// pinUses parses action.yml as YAML and replaces the tag of every uses:
+// reference by its reviewed commit from pins, with the tag in a comment.
+// Invalid YAML, non-canonical uses: forms and references absent from pins are
+// refused, so no uses: entry leaves without a 40-character lowercase commit.
+func pinUses(data []byte, pins map[string]string) ([]byte, []string, error) {
+	if len(data) > maxFile {
+		return nil, nil, fmt.Errorf("action.yml exceeds %d bytes", maxFile)
+	}
+
+	root, err := parseSingleYAML(data)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if root == nil {
+		return data, nil, nil
+	}
+
+	entries, err := collectUses(root, 0, false)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	lines := strings.Split(string(data), "\n")
-	for index, line := range lines {
-		if !anyUses.MatchString(line) {
-			continue
+	seenLine := make(map[int]bool, len(entries))
+
+	var notes []string
+
+	for _, entry := range entries {
+		if entry.flow {
+			return nil, nil, fmt.Errorf("action.yml line %d: a flow mapping uses: reference cannot be pinned", entry.key.Line)
 		}
+
+		if entry.key.Style != 0 || entry.val.Kind != yaml.ScalarNode || entry.val.Style != 0 || entry.val.Tag != "!!str" || entry.key.Line != entry.val.Line {
+			return nil, nil, fmt.Errorf("action.yml line %d: a uses: reference must be a plain single-line scalar", entry.key.Line)
+		}
+
+		lineNum := entry.key.Line
+		if lineNum < 1 || lineNum > len(lines) || seenLine[lineNum] {
+			return nil, nil, fmt.Errorf("action.yml line %d: invalid or repeated uses: line", lineNum)
+		}
+
+		seenLine[lineNum] = true
+		line := lines[lineNum-1]
 
 		match := usesLine.FindStringSubmatch(line)
 		if match == nil {
-			return nil, nil, fmt.Errorf("action.yml line %d: a uses: reference without owner/repository@ref cannot be pinned", index+1)
+			return nil, nil, fmt.Errorf("action.yml line %d: a uses: reference without canonical owner/repository@ref cannot be pinned", lineNum)
+		}
+
+		if entry.val.Value != match[2]+"@"+match[3] {
+			return nil, nil, fmt.Errorf("action.yml line %d: uses: value disagrees with line syntax", lineNum)
 		}
 
 		path, ref := actionPath.FindStringSubmatch(match[2]), match[3]
 		if path == nil {
-			return nil, nil, fmt.Errorf("action.yml line %d: a uses: reference without owner/repository@ref cannot be pinned", index+1)
+			return nil, nil, fmt.Errorf("action.yml line %d: a uses: reference without owner/repository@ref cannot be pinned", lineNum)
 		}
 
 		if commitHash.MatchString(ref) {
@@ -335,63 +603,27 @@ func pinUses(ctx context.Context, data []byte, pins map[string]string, resolve f
 
 		commit, given := pins[path[1]+"@"+ref]
 		if !given {
-			var err error
-			if commit, err = resolve(ctx, path[1], ref); err != nil {
-				return nil, nil, fmt.Errorf("action.yml line %d: the commit of %s@%s: %w", index+1, path[1], ref, err)
-			}
+			return nil, nil, fmt.Errorf("action.yml line %d: %s@%s has no reviewed pin (add it to %s or pass --pin)", lineNum, path[1], ref, defaultPins)
 		}
 
 		if !commitHash.MatchString(commit) {
-			return nil, nil, fmt.Errorf("action.yml line %d: the commit of %s@%s is not 40 hexadecimal digits", index+1, path[1], ref)
+			return nil, nil, fmt.Errorf("action.yml line %d: the commit of %s@%s is not 40 lowercase hexadecimal digits", lineNum, path[1], ref)
 		}
 
-		lines[index] = match[1] + match[2] + "@" + commit + " # " + ref
+		lines[lineNum-1] = match[1] + match[2] + "@" + commit + " # " + ref
 		notes = append(notes, match[2]+"@"+ref+" -> "+commit)
 	}
 
-	return []byte(strings.Join(lines, "\n")), notes, nil
+	out := []byte(strings.Join(lines, "\n"))
+	if err := verifyPinnedYAML(out); err != nil {
+		return nil, nil, err
+	}
+
+	return out, notes, nil
 }
 
-// gitResolver asks github.com for the commit of a tag with git ls-remote.
-func gitResolver(git func(context.Context, []string, ...string) (string, error)) func(context.Context, string, string) (string, error) {
-	return func(ctx context.Context, repository, ref string) (string, error) {
-		out, err := git(ctx, nil, "ls-remote", "https://github.com/"+repository, "refs/tags/"+ref, "refs/tags/"+ref+"^{}")
-		if err != nil {
-			return "", err
-		}
-
-		return parseLsRemote(out, ref)
-	}
-}
-
-// parseLsRemote returns the commit of the tag ref: the peeled line of an
-// annotated tag, otherwise the tag's own line. Only tags are resolved.
-func parseLsRemote(out, ref string) (string, error) {
-	var direct, peeled []string
-
-	for _, line := range strings.Split(out, "\n") {
-		switch hash, name, _ := strings.Cut(line, "\t"); name {
-		case "refs/tags/" + ref:
-			direct = append(direct, hash)
-		case "refs/tags/" + ref + "^{}":
-			peeled = append(peeled, hash)
-		}
-	}
-
-	pick := direct
-	if len(peeled) > 0 {
-		pick = peeled
-	}
-
-	if len(direct) != 1 || len(pick) != 1 || !commitHash.MatchString(pick[0]) {
-		return "", fmt.Errorf("the tag %s does not name exactly one commit", ref)
-	}
-
-	return pick[0], nil
-}
-
-// actionTag maps a secruna release 0.X.Y to the action tag v1.X.Y
-// (releasing). Pre-releases, snapshots and 1.0.0 or later have none.
+// actionTag maps a secruna release 0.X.Y to the action tag v1.X.Y.
+// Pre-releases, snapshots and 1.0.0 or later have none.
 func actionTag(version string) (string, error) {
 	match := releaseForm.FindStringSubmatch(version)
 
@@ -442,11 +674,11 @@ func runGit(ctx context.Context, env []string, args ...string) (string, error) {
 	return stdout.String(), nil
 }
 
-// publish commits the tree in opts.Out on top of main of the action
+// publish commits the tree in treeDir on top of main of the action
 // repository and pushes, in one atomic push, main, the new version tag and the
 // moved major tag. An existing version tag is never moved: git refuses it
 // without force, and it is refused here first with a clear message.
-func publish(ctx context.Context, opts Options, git func(context.Context, []string, ...string) (string, error), version, tag string, log io.Writer) error {
+func publish(ctx context.Context, opts Options, treeDir string, git func(context.Context, []string, ...string) (string, error), version, tag string, log io.Writer) error {
 	var auth []string
 
 	if opts.Token != "" {
@@ -470,7 +702,7 @@ func publish(ctx context.Context, opts Options, git func(context.Context, []stri
 		}
 	}
 
-	tree, err := filepath.Abs(opts.Out)
+	tree, err := filepath.Abs(treeDir)
 	if err != nil {
 		return fmt.Errorf("output directory: %w", err)
 	}
@@ -515,6 +747,45 @@ func publish(ctx context.Context, opts Options, git func(context.Context, []stri
 	}
 
 	_, _ = fmt.Fprintf(log, "actionmirror: published secruna %s as %s; %s moved to it\n", version, tag, major)
+
+	return nil
+}
+
+// equalTree verifies that dir contains the exact files, modes and bytes in want
+// (and no symlinks, extra files or missing files).
+func equalTree(dir string, want map[string]file) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("inspect publish tree %s: %w", dir, err)
+	}
+
+	if !info.IsDir() {
+		return fmt.Errorf("publish tree %s is not a directory", dir)
+	}
+
+	got, err := readSource(dir)
+	if err != nil {
+		return fmt.Errorf("read publish tree %s: %w", dir, err)
+	}
+
+	if len(got) != len(want) {
+		return fmt.Errorf("publish tree %s has %d files, want %d: refusing to publish a modified tree", dir, len(got), len(want))
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(want)) {
+		actual, ok := got[name]
+		if !ok {
+			return fmt.Errorf("publish tree %s is missing %s", dir, name)
+		}
+
+		if actual.mode != want[name].mode {
+			return fmt.Errorf("publish tree %s: %s mode is %o, want %o", dir, name, actual.mode, want[name].mode)
+		}
+
+		if !bytes.Equal(actual.data, want[name].data) {
+			return fmt.Errorf("publish tree %s: %s differs from the verified mirror tree", dir, name)
+		}
+	}
 
 	return nil
 }

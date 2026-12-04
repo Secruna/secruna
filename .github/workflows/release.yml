@@ -972,15 +972,13 @@ jobs:
           test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = false
           gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/release" \
             --pattern checksums.txt --pattern checksums.txt.sigstore.json
-      - name: Build the mirrored tree (dry run); cosign verifies checksums.txt, every action reference becomes a commit
-        id: tree
+      - name: Build the mirrored tree (dry run); cosign verifies checksums.txt, every action reference becomes a reviewed commit
         run: |
           version=${GITHUB_REF_NAME#v}
           go run ./tools/gen/actionmirror --dry-run --release "$RUNNER_TEMP/release" --version "$version" \
-            --cosign bin/cosign --out dist/action-mirror
+            --cosign bin/cosign --pins tools/gen/actionmirror/pins.txt --out dist/action-mirror
           test "$(grep -c "^[0-9a-f]\{64\}  secruna_${version}_" dist/action-mirror/checksums.txt)" -eq 5
           if grep -n '@v[0-9]' dist/action-mirror/action.yml; then exit 1; fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Build the CLI
         run: go build -trimpath -o "$RUNNER_TEMP/build/secruna" ./cmd/secruna
       - name: Scan the mirrored tree; no finding at low or above
@@ -991,14 +989,13 @@ jobs:
         run: bash dist/action-mirror/test/scan_test.sh "$RUNNER_TEMP/build/secruna"
       - name: Copy the fixture with a high finding into a new git work tree
         run: cp -R testdata/fixtures/scan-action/high "$RUNNER_TEMP/fixture-high" && git init -q "$RUNNER_TEMP/fixture-high"
-      - name: Run the mirrored action; it installs the published release, checked against the filled checksums.txt
+      - name: Run the mirrored action without version:; it installs the default release, checked against the filled checksums.txt
         id: action
         uses: ./dist/action-mirror # zizmor: ignore[self-repository] the tree built above from the release commit
         with:
           path: ${{ runner.temp }}/fixture-high
           fail-on: critical
           format: sarif,json
-          version: ${{ steps.tree.outputs.version }}
       - name: Check the documented outputs
         env:
           EXIT_CODE: ${{ steps.action.outputs.exit-code }}
@@ -1011,15 +1008,16 @@ jobs:
           test "$FINDINGS" -ge 1
           test -s "$SARIF_FILE"
           grep -q SCN-601 "$JSON_FILE"
-      - name: Publish the tree to the action repository; the version tag is created once, v1 moves
+      - name: Publish the tested tree to the action repository; the version tag is created once, v1 moves
         env:
           ACTION_MIRROR_TOKEN: ${{ secrets.ACTION_MIRROR_TOKEN }}
           ACTION_MIRROR_REPOSITORY: ${{ vars.ACTION_MIRROR_REPOSITORY }}
         run: |
           test -n "$ACTION_MIRROR_TOKEN"
           test -n "$ACTION_MIRROR_REPOSITORY"
-          go run ./tools/gen/actionmirror --release "$RUNNER_TEMP/release" --version "${GITHUB_REF_NAME#v}" \
-            --cosign bin/cosign --out "$RUNNER_TEMP/action-mirror" --repository "$ACTION_MIRROR_REPOSITORY"
+          go run ./tools/gen/actionmirror --publish-tree dist/action-mirror --release "$RUNNER_TEMP/release" \
+            --version "${GITHUB_REF_NAME#v}" --cosign bin/cosign --pins tools/gen/actionmirror/pins.txt \
+            --repository "$ACTION_MIRROR_REPOSITORY"
 
   # One preparation job per wrapper. No target-catalogue credentials or publishing.
   # The owner publishes the draft before rerunning these jobs. The jobs

@@ -1,0 +1,12 @@
+# Copyright 2026 ARNET IT Solutions
+# SPDX-License-Identifier: Apache-2.0
+#
+# Reviewed commit pins for remote GitHub Actions referenced by integrations/scan-action/action.yml.
+# Format: owner/repository@tag=<40-character lowercase commit SHA>  # <version>, <commit date>
+#
+# Updates require a reviewed pull request and a commit at least 7 days old (unless fixing a
+# security vulnerability). actionmirror refuses any non-commit uses: reference that is not
+# listed here or given by --pin; it never resolves tags over the network.
+#
+# Provision before the first public release by adding the reviewed commit for:
+# github/codeql-action@v4=<40-character lowercase commit SHA>  # v4.x.y, YYYY-MM-DD

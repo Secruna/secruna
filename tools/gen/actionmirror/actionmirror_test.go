@@ -4,21 +4,29 @@
 package main
 
 import (
+	"archive/tar"
+	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"go.yaml.in/yaml/v3"
 )
 
 const (
@@ -119,20 +127,12 @@ func dataLines(t *testing.T, path string) []string {
 }
 
 // offline returns dependencies that never leave the process: the signature
-// verifies as verify says, upload-sarif@v4 resolves to pinnedSHA, and any git
-// call fails the test.
+// verifies as verify says, and any git call fails the test.
 func offline(t *testing.T, verify error) Deps {
 	t.Helper()
 
 	return Deps{
 		Verify: func(context.Context, string, string) error { return verify },
-		Resolve: func(_ context.Context, repository, ref string) (string, error) {
-			if repository != "github/codeql-action" || ref != "v4" {
-				return "", errors.New("unknown reference")
-			}
-
-			return pinnedSHA, nil
-		},
 		Git: func(_ context.Context, _ []string, args ...string) (string, error) {
 			t.Errorf("git was called: %v", args)
 
@@ -141,8 +141,33 @@ func offline(t *testing.T, verify error) Deps {
 	}
 }
 
+// testPins holds a pin for the one tag reference of the source action.yml.
+func testPins() map[string]string { return map[string]string{"github/codeql-action@v4": pinnedSHA} }
+
 func options(release, out string) Options {
-	return Options{Source: filepath.Join(repo, "integrations", "scan-action"), Release: release, Out: out, DryRun: true}
+	return Options{Source: filepath.Join(repo, "integrations", "scan-action"), Release: release, Out: out, DryRun: true, Pins: testPins()}
+}
+
+// sourceWithDefault copies the action source with the default of its version
+// input set to version, as the release procedure does before a release.
+func sourceWithDefault(t *testing.T, version string) string {
+	t.Helper()
+
+	dir := filepath.Join(t.TempDir(), "scan-action")
+	if err := os.CopyFS(dir, os.DirFS(filepath.Join(repo, "integrations", "scan-action"))); err != nil {
+		t.Fatalf("copy the source: %v", err)
+	}
+
+	path := filepath.Join(dir, "action.yml")
+	action := readFile(t, path)
+
+	if strings.Count(action, `    default: "0.1.0"`) != 1 {
+		t.Fatalf("the source action.yml does not hold the version default once")
+	}
+
+	writeFile(t, path, strings.Replace(action, `    default: "0.1.0"`, `    default: "`+version+`"`, 1))
+
+	return dir
 }
 
 // TestDryRunSnapshot: a dry run on a snapshot writes
@@ -297,45 +322,44 @@ func TestSnapshotArchivesMustMatch(t *testing.T) {
 
 func TestPinUses(t *testing.T) {
 	other := strings.Repeat("b", 40)
-	resolve := func(_ context.Context, repository, ref string) (string, error) {
-		switch repository + "@" + ref {
-		case "github/codeql-action@v4":
-			return pinnedSHA, nil
-		case "acme/short@v1":
-			return "0123abc", nil
-		case "acme/upper@v1":
-			return strings.ToUpper(other), nil
-		default:
-			return "", errors.New("no such tag")
-		}
-	}
+	pins := map[string]string{"github/codeql-action@v4": pinnedSHA, "acme/short@v1": "0123abc", "acme/upper@v1": strings.ToUpper(other)}
 
 	tests := []struct {
 		name string
 		in   string
-		pins map[string]string
 		want string // empty: refused
 	}{
 		{name: "tag", in: "      uses: " + uploadSARIF + "@v4\n", want: "      uses: " + uploadSARIF + "@" + pinnedSHA + " # v4\n"},
 		{name: "list item with a comment", in: "    - uses: github/codeql-action@v4 # upload\n", want: "    - uses: github/codeql-action@" + pinnedSHA + " # v4\n"},
 		{name: "already a commit", in: "      uses: acme/tool@" + other + " # v1.2.3\n", want: "      uses: acme/tool@" + other + " # v1.2.3\n"},
-		{name: "a given pin wins over the resolver", in: "      uses: " + uploadSARIF + "@v4\n", pins: map[string]string{"github/codeql-action@v4": other}, want: "      uses: " + uploadSARIF + "@" + other + " # v4\n"},
 		{name: "no uses line", in: "name: x\nruns:\n  using: composite\n", want: "name: x\nruns:\n  using: composite\n"},
-		{name: "unknown tag", in: "      uses: acme/tool@v9\n"},
-		{name: "resolver returns a short hash", in: "      uses: acme/short@v1\n"},
-		{name: "resolver returns upper case", in: "      uses: acme/upper@v1\n"},
-		{name: "given pin is not a commit", in: "      uses: " + uploadSARIF + "@v4\n", pins: map[string]string{"github/codeql-action@v4": "main"}},
+		{name: "a comment line that names uses:", in: "# uses: acme/tool@main\nname: x\n", want: "# uses: acme/tool@main\nname: x\n"},
+		{name: "no pin: never asked of github.com", in: "      uses: acme/tool@v9\n"},
+		{name: "a branch without a pin", in: "      uses: acme/tool@main\n"},
+		{name: "pin is a short hash", in: "      uses: acme/short@v1\n"},
+		{name: "pin in upper case", in: "      uses: acme/upper@v1\n"},
 		{name: "local action", in: "      uses: ./local\n"},
 		{name: "container", in: "      uses: docker://alpine:3\n"},
 		{name: "quoted", in: "      uses: \"" + uploadSARIF + "@v4\"\n"},
 		{name: "no repository", in: "      uses: tool@v1\n"},
 		{name: "text after the reference", in: "      uses: " + uploadSARIF + "@v4 extra\n"},
 		{name: "a # without a blank before it is not a comment", in: "      uses: acme/tool@" + other + "# v1\n"},
+		{name: "two blanks after the dash", in: "    -  uses: acme/tool@main\n"},
+		{name: "a blank before the colon", in: "      uses : acme/tool@main\n"},
+		{name: "flow mapping", in: "    - {name: x, uses: acme/tool@main}\n"},
+		{name: "flow mapping with a commit", in: "    - {name: x, uses: acme/tool@" + other + "}\n"},
+		{name: "block scalar value", in: "      uses: >-\n        acme/tool@main\n"},
+		{name: "quoted uses key", in: "      \"uses\": acme/tool@main\n"},
+		{name: "uppercase uses key", in: "      USES: acme/tool@main\n"},
+		{name: "multi-document YAML", in: "name: x\n---\nuses: acme/tool@main\n"},
+		{name: "YAML alias", in: "a: &x\n  uses: acme/tool@main\nb: *x\n"},
+		{name: "YAML merge key", in: "a: &x\n  k: v\nb:\n  <<: *x\n"},
+		{name: "not YAML", in: "steps: [\n"},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, _, err := pinUses(context.Background(), []byte(test.in), test.pins, resolve)
+			got, _, err := pinUses([]byte(test.in), pins)
 
 			switch {
 			case test.want == "" && err == nil:
@@ -351,27 +375,189 @@ func TestPinUses(t *testing.T) {
 	}
 }
 
-func TestParseLsRemote(t *testing.T) {
-	other := strings.Repeat("c", 40)
-
+// TestReadPins: the pins file holds owner/repository@tag=<commit> lines and
+// comments; anything else, a repeated reference or an absent file is refused.
+func TestReadPins(t *testing.T) {
 	tests := []struct {
-		name, out, want string
+		name, text string
+		want       map[string]string // nil: refused
 	}{
-		{name: "lightweight tag", out: pinnedSHA + "\trefs/tags/v4\n", want: pinnedSHA},
-		{name: "annotated tag: the commit, not the tag object", out: other + "\trefs/tags/v4\n" + pinnedSHA + "\trefs/tags/v4^{}\n", want: pinnedSHA},
-		{name: "no such tag", out: ""},
-		{name: "another tag only", out: pinnedSHA + "\trefs/tags/v40\n"},
-		{name: "not a hash", out: "deadbeef\trefs/tags/v4\n"},
-		{name: "the tag twice", out: pinnedSHA + "\trefs/tags/v4\n" + other + "\trefs/tags/v4\n"},
+		{name: "comments and blank lines only", text: "# pins\n\n", want: map[string]string{}},
+		{name: "a pin", text: "github/codeql-action@v4=" + pinnedSHA + "\n", want: testPins()},
+		{name: "a pin with a note", text: "github/codeql-action@v4=" + pinnedSHA + "  # v4.1.2, 2026-10-01\n", want: testPins()},
+		{name: "short commit", text: "github/codeql-action@v4=0123abc\n"},
+		{name: "a sub-action path", text: uploadSARIF + "@v4=" + pinnedSHA + "\n"},
+		{name: "twice", text: "github/codeql-action@v4=" + pinnedSHA + "\ngithub/codeql-action@v4=" + strings.Repeat("c", 40) + "\n"},
+		{name: "free text", text: "pin codeql to whatever v4 is\n"},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := parseLsRemote(test.out, "v4")
-			if (err == nil) != (test.want != "") || got != test.want {
-				t.Errorf("parseLsRemote: got %q, %v; want %q", got, err, test.want)
+			path := filepath.Join(t.TempDir(), "pins.txt")
+			writeFile(t, path, test.text)
+
+			got, err := readPins(path)
+			if test.want == nil {
+				if err == nil {
+					t.Errorf("readPins accepted %q", test.text)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("readPins: %v", err)
+			}
+
+			if diff := cmp.Diff(test.want, got); diff != "" {
+				t.Errorf("pins (-want +got):\n%s", diff)
 			}
 		})
+	}
+
+	if _, err := readPins(filepath.Join(t.TempDir(), "absent.txt")); err == nil {
+		t.Errorf("an absent pins file was accepted")
+	}
+
+	if _, err := readPins(filepath.Join(repo, filepath.FromSlash(defaultPins))); err != nil {
+		t.Errorf("the pins file of the repository: %v", err)
+	}
+}
+
+// TestVersionDefaultMustMatchRelease: the tag that v1 moves to must install,
+// without a version input, the release whose checksums it ships.
+func TestVersionDefaultMustMatchRelease(t *testing.T) {
+	tests := []struct {
+		name, version string
+		source        string // the version default of the source; "" leaves the source as it is
+		signed        bool
+		wantErr       bool
+	}{
+		{name: "release equals the default", version: "0.1.0", signed: true},
+		{name: "a later release with the old default", version: "0.1.1", signed: true, wantErr: true},
+		{name: "a later release with its own default", version: "0.1.1", source: "0.1.1", signed: true},
+		{name: "a snapshot is only reported", version: snapshotVer},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			release, _ := fakeRelease(t, test.version, test.signed)
+			opts := options(release, filepath.Join(t.TempDir(), "mirror"))
+
+			if test.source != "" {
+				opts.Source = sourceWithDefault(t, test.source)
+			}
+
+			err := Mirror(context.Background(), opts, offline(t, nil), &bytes.Buffer{})
+			if !test.wantErr {
+				if err != nil {
+					t.Fatalf("Mirror: %v", err)
+				}
+
+				return
+			}
+
+			if err == nil || !strings.Contains(err.Error(), "default") {
+				t.Errorf("Mirror: got %v, want a refusal naming the default", err)
+			}
+
+			if _, statErr := os.Lstat(opts.Out); !errors.Is(statErr, os.ErrNotExist) {
+				t.Errorf("the output directory exists after a refusal")
+			}
+		})
+	}
+
+	for _, action := range []string{"inputs:\n  path:\n    default: .\n", "inputs:\n  version:\n    description: x\n", "inputs: ["} {
+		if _, err := versionDefault([]byte(action)); err == nil {
+			t.Errorf("versionDefault accepted %q", action)
+		}
+	}
+}
+
+// TestGoReleaserConfig ties parseChecksums and archiveNames to .goreleaser.yaml:
+// the archive names, the five platforms, a checksums.txt of archives only and
+// the snapshot version form. A new top-level key fails the test until someone
+// has checked that it adds nothing to checksums.txt.
+func TestGoReleaserConfig(t *testing.T) {
+	type platform struct {
+		Goos   string `yaml:"goos"`
+		Goarch string `yaml:"goarch"`
+	}
+
+	var config struct {
+		ProjectName string `yaml:"project_name"`
+		Builds      []struct {
+			Goos   []string   `yaml:"goos"`
+			Goarch []string   `yaml:"goarch"`
+			Ignore []platform `yaml:"ignore"`
+		} `yaml:"builds"`
+		Archives []struct {
+			Formats         []string `yaml:"formats"`
+			NameTemplate    string   `yaml:"name_template"`
+			FormatOverrides []struct {
+				Goos    string   `yaml:"goos"`
+				Formats []string `yaml:"formats"`
+			} `yaml:"format_overrides"`
+		} `yaml:"archives"`
+		Checksum map[string]any `yaml:"checksum"`
+		Snapshot map[string]any `yaml:"snapshot"`
+	}
+
+	var keys map[string]any
+
+	data := []byte(readFile(t, filepath.Join(repo, ".goreleaser.yaml")))
+	if err := yaml.Unmarshal(data, &config); err != nil {
+		t.Fatalf("parse .goreleaser.yaml: %v", err)
+	}
+
+	if err := yaml.Unmarshal(data, &keys); err != nil {
+		t.Fatalf("parse .goreleaser.yaml: %v", err)
+	}
+
+	checked := []string{"archives", "before", "builds", "changelog", "checksum", "dist", "dockers", "env", "homebrew_casks", "metadata", "notarize", "project_name", "release", "snapshot", "version"}
+	if diff := cmp.Diff(checked, slices.Sorted(maps.Keys(keys))); diff != "" {
+		t.Errorf("top-level keys (-checked +got):\n%s", diff)
+	}
+
+	if config.ProjectName != "secruna" || len(config.Builds) != 1 || len(config.Archives) != 1 {
+		t.Fatalf("want project secruna with one build and one archive set")
+	}
+
+	archive := config.Archives[0]
+	if archive.NameTemplate != "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}" || !slices.Equal(archive.Formats, []string{"tar.gz"}) ||
+		len(archive.FormatOverrides) != 1 || archive.FormatOverrides[0].Goos != "windows" || !slices.Equal(archive.FormatOverrides[0].Formats, []string{"zip"}) {
+		t.Errorf("the archive names or formats of .goreleaser.yaml changed: %+v", archive)
+	}
+
+	var names []string
+
+	for _, goos := range config.Builds[0].Goos {
+		for _, goarch := range config.Builds[0].Goarch {
+			if slices.Contains(config.Builds[0].Ignore, platform{goos, goarch}) {
+				continue
+			}
+
+			ext := ".tar.gz"
+			if goos == "windows" {
+				ext = ".zip"
+			}
+
+			names = append(names, "secruna_"+snapshotVer+"_"+goos+"_"+goarch+ext)
+		}
+	}
+
+	slices.Sort(names)
+
+	if diff := cmp.Diff(slices.Sorted(slices.Values(archiveNames(snapshotVer))), names); diff != "" {
+		t.Errorf("archive names (-tool +.goreleaser.yaml):\n%s", diff)
+	}
+
+	if diff := cmp.Diff(map[string]any{"name_template": sumsName, "algorithm": "sha256"}, config.Checksum); diff != "" {
+		t.Errorf("checksum section (-want +got):\n%s", diff)
+	}
+
+	if diff := cmp.Diff(map[string]any{"version_template": "{{ .Version }}-SNAPSHOT-{{ .ShortCommit }}"}, config.Snapshot); diff != "" {
+		t.Errorf("snapshot section (-want +got); the dry run knows an unsigned snapshot by -SNAPSHOT-:\n%s", diff)
 	}
 }
 
@@ -451,6 +637,7 @@ func TestPublishToScratchRepository(t *testing.T) {
 	publish := func(version string) error {
 		release, _ := fakeRelease(t, version, true)
 		opts := options(release, filepath.Join(t.TempDir(), "mirror"))
+		opts.Source = sourceWithDefault(t, version)
 		opts.DryRun, opts.Remote, opts.CommitDate = false, scratch, "2026-01-01T00:00:00Z"
 
 		return Mirror(context.Background(), opts, deps, &bytes.Buffer{})
@@ -499,9 +686,159 @@ func TestPublishToScratchRepository(t *testing.T) {
 	}
 }
 
+// TestPublishTreeByteComparesAndPublishesTestedDir: publishing an already-tested
+// directory verifies every file, mode and byte against the cosign-verified
+// release inputs before pushing, and refuses any tampering without touching the
+// action repository.
+func TestPublishTreeByteComparesAndPublishesTestedDir(t *testing.T) {
+	scratch := filepath.Join(t.TempDir(), "scratch.git")
+	git(t, "init", "-q", "--bare", scratch)
+
+	deps := offline(t, nil)
+	deps.Git = runGit
+	ref := func(name string) string { return git(t, "-C", scratch, "rev-parse", name) }
+
+	// Build and publish 0.1.0 from the tested directory.
+	release1, _ := fakeRelease(t, "0.1.0", true)
+	tested1 := filepath.Join(t.TempDir(), "tested-0.1.0")
+	buildOpts1 := options(release1, tested1)
+	if err := Mirror(context.Background(), buildOpts1, deps, &bytes.Buffer{}); err != nil {
+		t.Fatalf("dry run 0.1.0: %v", err)
+	}
+
+	pubOpts1 := buildOpts1
+	pubOpts1.Out, pubOpts1.PublishTree, pubOpts1.DryRun = "", tested1, false
+	pubOpts1.Remote, pubOpts1.CommitDate = scratch, "2026-01-01T00:00:00Z"
+	if err := Mirror(context.Background(), pubOpts1, deps, &bytes.Buffer{}); err != nil {
+		t.Fatalf("publish tested 0.1.0: %v", err)
+	}
+
+	first := ref("refs/heads/main")
+	if ref("refs/tags/v1.1.0") != first || ref("refs/tags/v1") != first {
+		t.Fatalf("after 0.1.0: v1.1.0 and v1 do not point at main")
+	}
+
+	// Build 0.1.1 and verify every form of tampering on the tested tree is refused.
+	release2, _ := fakeRelease(t, "0.1.1", true)
+	src2 := sourceWithDefault(t, "0.1.1")
+	makeTested := func(t *testing.T) string {
+		t.Helper()
+
+		dir := filepath.Join(t.TempDir(), "tested-0.1.1")
+		o := options(release2, dir)
+		o.Source = src2
+		if err := Mirror(context.Background(), o, deps, &bytes.Buffer{}); err != nil {
+			t.Fatalf("dry run 0.1.1: %v", err)
+		}
+
+		return dir
+	}
+
+	tamperCases := []struct {
+		name   string
+		verify error
+		dryRun bool
+		tamper func(t *testing.T, dir string)
+	}{
+		{
+			name: "modified action.yml byte",
+			tamper: func(t *testing.T, dir string) {
+				p := filepath.Join(dir, "action.yml")
+				writeFile(t, p, readFile(t, p)+"\n# extra\n")
+			},
+		},
+		{
+			name: "extra file added",
+			tamper: func(t *testing.T, dir string) {
+				writeFile(t, filepath.Join(dir, "stray.txt"), "leftover")
+			},
+		},
+		{
+			name: "file removed",
+			tamper: func(t *testing.T, dir string) {
+				if err := os.Remove(filepath.Join(dir, "README.md")); err != nil {
+					t.Fatalf("remove: %v", err)
+				}
+			},
+		},
+		{
+			name: "symlink inserted",
+			tamper: func(t *testing.T, dir string) {
+				if err := os.Symlink(filepath.Join(dir, "README.md"), filepath.Join(dir, "link.md")); err != nil {
+					t.Fatalf("symlink: %v", err)
+				}
+			},
+		},
+		{
+			name:   "signature fails on publish",
+			verify: errors.New("bad signature"),
+		},
+		{
+			name:   "combined with dry run",
+			dryRun: true,
+		},
+	}
+
+	if runtime.GOOS != "windows" {
+		tamperCases = append(tamperCases, struct {
+			name   string
+			verify error
+			dryRun bool
+			tamper func(t *testing.T, dir string)
+		}{
+			name: "mode changed",
+			tamper: func(t *testing.T, dir string) {
+				if err := os.Chmod(filepath.Join(dir, "install.sh"), 0o644); err != nil {
+					t.Fatalf("chmod: %v", err)
+				}
+			},
+		})
+	}
+
+	for _, tc := range tamperCases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := makeTested(t)
+			if tc.tamper != nil {
+				tc.tamper(t, dir)
+			}
+
+			o := options(release2, "")
+			o.Source, o.PublishTree, o.DryRun = src2, dir, tc.dryRun
+			o.Remote, o.CommitDate = scratch, "2026-01-01T00:00:00Z"
+
+			d := offline(t, tc.verify)
+			d.Git = runGit
+			if err := Mirror(context.Background(), o, d, &bytes.Buffer{}); err == nil {
+				t.Errorf("Mirror accepted tampered publish tree (%s)", tc.name)
+			}
+
+			if ref("refs/heads/main") != first || ref("refs/tags/v1") != first {
+				t.Errorf("a refused publish-tree changed the repository")
+			}
+		})
+	}
+
+	// Untampered 0.1.1 tree publishes cleanly.
+	cleanDir := makeTested(t)
+	pubOpts2 := options(release2, "")
+	pubOpts2.Source, pubOpts2.PublishTree, pubOpts2.DryRun = src2, cleanDir, false
+	pubOpts2.Remote, pubOpts2.CommitDate = scratch, "2026-01-01T00:00:00Z"
+	if err := Mirror(context.Background(), pubOpts2, deps, &bytes.Buffer{}); err != nil {
+		t.Fatalf("publish clean tested 0.1.1: %v", err)
+	}
+
+	second := ref("refs/heads/main")
+	if second == first || ref("refs/tags/v1.1.1") != second || ref("refs/tags/v1") != second {
+		t.Errorf("after 0.1.1: v1.1.1 and v1 do not point at the new main")
+	}
+}
+
 func TestRun(t *testing.T) {
 	release, lines := fakeRelease(t, snapshotVer, false)
 	pin := "github/codeql-action@v4=" + pinnedSHA
+	repoPins := filepath.Join(repo, filepath.FromSlash(defaultPins))
+	goodPins := filepath.Join(t.TempDir(), "pins.txt")
+	writeFile(t, goodPins, pin+"  # v4.0.0, 2026-01-01\n")
 
 	tests := []struct {
 		name  string
@@ -509,12 +846,17 @@ func TestRun(t *testing.T) {
 		token string
 		want  int
 	}{
-		{name: "dry run on a snapshot", args: []string{"--dry-run", "--release", release, "--pin", pin}, want: 0},
-		{name: "refused: the pin is not a commit", args: []string{"--dry-run", "--release", release, "--pin", "github/codeql-action@v4=v4.0.0"}, want: 2},
-		{name: "refused: no release directory", args: []string{"--dry-run", "--release", filepath.Join(release, "none"), "--pin", pin}, want: 1},
-		{name: "usage: publication without a repository", args: []string{"--release", release, "--pin", pin}, token: "secret-token-value", want: 2},
-		{name: "usage: publication without a token", args: []string{"--release", release, "--pin", pin, "--repository", "acme/scratch"}, want: 2},
-		{name: "usage: a repository that is not owner/name", args: []string{"--release", release, "--pin", pin, "--repository", "https://example.com/x"}, token: "secret-token-value", want: 2},
+		{name: "dry run on a snapshot with --pin", args: []string{"--dry-run", "--release", release, "--pins", repoPins, "--pin", pin}, want: 0},
+		{name: "dry run on a snapshot with --pins file", args: []string{"--dry-run", "--release", release, "--pins", goodPins}, want: 0},
+		{name: "refused: no pin in file or flag", args: []string{"--dry-run", "--release", release, "--pins", repoPins}, want: 1},
+		{name: "refused: absent pins file", args: []string{"--dry-run", "--release", release, "--pins", filepath.Join(release, "no-pins.txt")}, want: 1},
+		{name: "refused: the pin is not a commit", args: []string{"--dry-run", "--release", release, "--pins", repoPins, "--pin", "github/codeql-action@v4=v4.0.0"}, want: 2},
+		{name: "usage: duplicate --pin flag", args: []string{"--dry-run", "--release", release, "--pins", repoPins, "--pin", pin, "--pin", pin}, want: 2},
+		{name: "usage: --publish-tree with --dry-run", args: []string{"--dry-run", "--publish-tree", release, "--release", release, "--pins", goodPins}, want: 2},
+		{name: "refused: no release directory", args: []string{"--dry-run", "--release", filepath.Join(release, "none"), "--pins", repoPins, "--pin", pin}, want: 1},
+		{name: "usage: publication without a repository", args: []string{"--release", release, "--pins", repoPins, "--pin", pin}, token: "secret-token-value", want: 2},
+		{name: "usage: publication without a token", args: []string{"--release", release, "--pins", repoPins, "--pin", pin, "--repository", "acme/scratch"}, want: 2},
+		{name: "usage: a repository that is not owner/name", args: []string{"--release", release, "--pins", repoPins, "--pin", pin, "--repository", "https://example.com/x"}, token: "secret-token-value", want: 2},
 		{name: "usage: unknown flag", args: []string{"--dry-run", "--force"}, want: 2},
 		{name: "usage: stray argument", args: []string{"--dry-run", "extra"}, want: 2},
 	}
@@ -544,6 +886,355 @@ func TestRun(t *testing.T) {
 
 			if diff := cmp.Diff(lines, dataLines(t, filepath.Join(out, sumsName))); diff != "" {
 				t.Errorf("checksums.txt (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestReleaseWorkflowActionMirror checks the action-mirror job of release.yml:
+// it reads reviewed pins from tools/gen/actionmirror/pins.txt, runs the
+// mirrored action without overriding version:, and publishes the tested
+// dist/action-mirror directory directly with --publish-tree.
+func TestReleaseWorkflowActionMirror(t *testing.T) {
+	var workflow struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Name string            `yaml:"name"`
+				Uses string            `yaml:"uses"`
+				With map[string]string `yaml:"with"`
+				Run  string            `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+
+	if err := yaml.Unmarshal([]byte(readFile(t, filepath.Join(repo, ".github", "workflows", "release.yml"))), &workflow); err != nil {
+		t.Fatalf("parse release.yml: %v", err)
+	}
+
+	job, ok := workflow.Jobs["action-mirror"]
+	if !ok {
+		t.Fatalf("release.yml has no action-mirror job")
+	}
+
+	var sawBuild, sawActionRun, sawPublish bool
+
+	for _, step := range job.Steps {
+		if strings.Contains(step.Run, "./tools/gen/actionmirror") && strings.Contains(step.Run, "--dry-run") {
+			sawBuild = true
+
+			if !strings.Contains(step.Run, "--pins "+defaultPins) || !strings.Contains(step.Run, "--out dist/action-mirror") {
+				t.Errorf("build step must use --pins %s and --out dist/action-mirror:\n%s", defaultPins, step.Run)
+			}
+
+			if strings.Contains(step.Run, "--pin ") {
+				t.Errorf("build step must not pass an ad-hoc --pin:\n%s", step.Run)
+			}
+		}
+
+		if step.Uses == "./dist/action-mirror" {
+			sawActionRun = true
+
+			if _, explicitVersion := step.With["version"]; explicitVersion {
+				t.Errorf("mirrored action test must omit version: so the default input is exercised")
+			}
+		}
+
+		if strings.Contains(step.Run, "./tools/gen/actionmirror") && !strings.Contains(step.Run, "--dry-run") {
+			sawPublish = true
+
+			if !strings.Contains(step.Run, "--publish-tree dist/action-mirror") || !strings.Contains(step.Run, "--pins "+defaultPins) {
+				t.Errorf("publish step must publish the tested tree with --publish-tree dist/action-mirror and --pins %s:\n%s", defaultPins, step.Run)
+			}
+
+			if strings.Contains(step.Run, "--out ") || strings.Contains(step.Run, "--pin ") {
+				t.Errorf("publish step must not rebuild into --out or pass --pin:\n%s", step.Run)
+			}
+		}
+	}
+
+	if !sawBuild || !sawActionRun || !sawPublish {
+		t.Errorf("action-mirror steps missing: build=%v actionRun=%v publish=%v", sawBuild, sawActionRun, sawPublish)
+	}
+}
+
+// hostRunner maps the current Go host to the GitHub runner OS/arch and archive
+// naming used by install.sh and .goreleaser.yaml.
+func hostRunner(t *testing.T, version string) (runnerOS, runnerArch, archive, exe string) {
+	t.Helper()
+
+	var goos, ext string
+
+	switch runtime.GOOS {
+	case "linux":
+		runnerOS, goos, ext, exe = "Linux", "linux", "tar.gz", "secruna"
+	case "darwin":
+		runnerOS, goos, ext, exe = "macOS", "darwin", "tar.gz", "secruna"
+	case "windows":
+		runnerOS, goos, ext, exe = "Windows", "windows", "zip", "secruna.exe"
+	default:
+		t.Fatalf("unsupported host OS %s", runtime.GOOS)
+	}
+
+	var goarch string
+
+	switch runtime.GOARCH {
+	case "amd64":
+		runnerArch, goarch = "X64", "amd64"
+	case "arm64":
+		runnerArch, goarch = "ARM64", "arm64"
+	default:
+		t.Fatalf("unsupported host arch %s", runtime.GOARCH)
+	}
+
+	return runnerOS, runnerArch, "secruna_" + version + "_" + goos + "_" + goarch + "." + ext, exe
+}
+
+func packArchive(t *testing.T, archivePath, exeName string, binary []byte) {
+	t.Helper()
+
+	var buf bytes.Buffer
+
+	if strings.HasSuffix(archivePath, ".zip") {
+		zw := zip.NewWriter(&buf)
+		w, err := zw.Create(exeName)
+		if err != nil {
+			t.Fatalf("zip create: %v", err)
+		}
+
+		if _, err := w.Write(binary); err != nil {
+			t.Fatalf("zip write: %v", err)
+		}
+
+		if err := zw.Close(); err != nil {
+			t.Fatalf("zip close: %v", err)
+		}
+	} else {
+		gw := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gw)
+		hdr := &tar.Header{Name: exeName, Mode: 0o755, Size: int64(len(binary))}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatalf("tar header: %v", err)
+		}
+
+		if _, err := tw.Write(binary); err != nil {
+			t.Fatalf("tar write: %v", err)
+		}
+
+		if err := tw.Close(); err != nil {
+			t.Fatalf("tar close: %v", err)
+		}
+
+		if err := gw.Close(); err != nil {
+			t.Fatalf("gzip close: %v", err)
+		}
+	}
+
+	if err := os.WriteFile(archivePath, buf.Bytes(), 0o600); err != nil {
+		t.Fatalf("write archive: %v", err)
+	}
+}
+
+// TestMirroredActionIntegration builds the real secruna CLI, mirrors a signed
+// release (both 0.1.0 and a second release 0.1.1), scans the mirrored tree with
+// secruna scan --strict, runs the mirrored composite action through
+// test/run_action.sh WITHOUT passing version: (so install.sh uses action.yml's
+// default version and verifies the filled checksums.txt), checks every output
+// and the pinned upload-sarif commit, and publishes the tested tree directly.
+func TestMirroredActionIntegration(t *testing.T) {
+	exe := "secruna"
+	if runtime.GOOS == "windows" {
+		exe = "secruna.exe"
+	}
+
+	bin := filepath.Join(t.TempDir(), exe)
+	build := exec.CommandContext(context.Background(), "go", "build", "-trimpath", "-o", bin, filepath.Join(repo, "cmd", "secruna"))
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build secruna: %v\n%s", err, out)
+	}
+
+	binBytes, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatalf("read built binary: %v", err)
+	}
+
+	scratch := filepath.Join(t.TempDir(), "scratch.git")
+	git(t, "init", "-q", "--bare", scratch)
+
+	deps := offline(t, nil)
+	deps.Git = runGit
+
+	for _, tc := range []struct {
+		version string
+		tag     string
+		source  string
+	}{
+		{version: "0.1.0", tag: "v1.1.0", source: filepath.Join(repo, "integrations", "scan-action")},
+		{version: "0.1.1", tag: "v1.1.1", source: sourceWithDefault(t, "0.1.1")},
+	} {
+		t.Run("release "+tc.version, func(t *testing.T) {
+			runnerOS, runnerArch, hostArchive, exeName := hostRunner(t, tc.version)
+
+			// Build a release directory whose host archive contains the real secruna CLI.
+			releaseDir := t.TempDir()
+			var sumLines []string
+
+			for _, name := range archiveNames(tc.version) {
+				archivePath := filepath.Join(releaseDir, name)
+				if name == hostArchive {
+					packArchive(t, archivePath, exeName, binBytes)
+				} else {
+					writeFile(t, archivePath, "placeholder "+name)
+				}
+
+				digest, err := hashFile(archivePath)
+				if err != nil {
+					t.Fatalf("hash %s: %v", name, err)
+				}
+
+				sumLines = append(sumLines, digest+"  "+name)
+			}
+
+			sort.Strings(sumLines)
+			writeFile(t, filepath.Join(releaseDir, sumsName), strings.Join(sumLines, "\n")+"\n")
+			writeFile(t, filepath.Join(releaseDir, bundleName), "{}\n")
+
+			// Mirror into mirrorDir inside a fresh git work tree (as dist/action-mirror is in release.yml).
+			gitRoot := t.TempDir()
+			git(t, "init", "-q", gitRoot)
+			mirrorDir := filepath.Join(gitRoot, "action-mirror")
+			buildOpts := options(releaseDir, mirrorDir)
+			buildOpts.Source, buildOpts.Version = tc.source, tc.version
+			if err := Mirror(context.Background(), buildOpts, deps, &bytes.Buffer{}); err != nil {
+				t.Fatalf("Mirror dry run: %v", err)
+			}
+
+			// 1. Scan the mirrored tree with the real CLI; nothing above info.
+			scanCmd := exec.CommandContext(context.Background(), bin, "scan", mirrorDir,
+				"--strict", "--deterministic", "--min-severity", "info", "--fail-on", "low", "--format", "md")
+			if out, err := scanCmd.CombinedOutput(); err != nil {
+				t.Fatalf("secruna scan on mirrored tree failed: %v\n%s", err, out)
+			}
+
+			// 2. Copy the high-finding fixture into a fresh git work tree.
+			fixtureDir := filepath.Join(t.TempDir(), "fixture-high")
+			if err := os.CopyFS(fixtureDir, os.DirFS(filepath.Join(repo, "testdata", "fixtures", "scan-action", "high"))); err != nil {
+				t.Fatalf("copy fixture: %v", err)
+			}
+
+			git(t, "init", "-q", fixtureDir)
+
+			// 3. Offline curl shim serving releaseDir/<hostArchive> at https://assets.example.test/v<version>/<hostArchive>.
+			shimDir := filepath.Join(t.TempDir(), "shim")
+			if err := os.MkdirAll(shimDir, 0o750); err != nil {
+				t.Fatalf("mkdir shim: %v", err)
+			}
+
+			wantURL := "https://assets.example.test/v" + tc.version + "/" + hostArchive
+			shimScript := "#!/usr/bin/env bash\nset -euo pipefail\n" +
+				"args=\" $* \"\n" +
+				"for flag in ' --proto =https ' ' --proto-redir =https ' ' --tlsv1.2 ' ' -fsSL '; do\n" +
+				"  [[ $args == *\"$flag\"* ]] || { printf 'curl shim: missing %s\\n' \"$flag\" >&2; exit 2; }\n" +
+				"done\n" +
+				"url=${!#}\n" +
+				"[[ $url == '" + wantURL + "' ]] || { printf 'curl shim: unexpected url %s\\n' \"$url\" >&2; exit 22; }\n" +
+				"out=\n" +
+				"while (($# > 0)); do\n" +
+				"  if [[ $1 == -o ]]; then out=$2; shift; fi\n" +
+				"  shift\n" +
+				"done\n" +
+				"cp '" + filepath.ToSlash(filepath.Join(releaseDir, hostArchive)) + "' \"$out\"\n"
+
+			shimPath := filepath.Join(shimDir, "curl")
+			if err := os.WriteFile(shimPath, []byte(shimScript), 0o755); err != nil {
+				t.Fatalf("write curl shim: %v", err)
+			}
+
+			// 4. Run the mirrored action WITHOUT version: so the default version path is tested end-to-end.
+			runWork := filepath.Join(t.TempDir(), "run")
+			runnerTemp := filepath.Join(t.TempDir(), "temp")
+			if err := os.MkdirAll(runnerTemp, 0o750); err != nil {
+				t.Fatalf("mkdir temp: %v", err)
+			}
+
+			summaryFile := filepath.Join(t.TempDir(), "summary.md")
+			writeFile(t, summaryFile, "")
+
+			actCmd := exec.CommandContext(context.Background(), "bash",
+				filepath.ToSlash(filepath.Join(mirrorDir, "test", "run_action.sh")),
+				filepath.ToSlash(mirrorDir),
+				filepath.ToSlash(runWork),
+				"path="+filepath.ToSlash(fixtureDir),
+				"fail-on=critical",
+				"format=sarif,json",
+				"upload-sarif=true",
+			)
+			actCmd.Env = append(os.Environ(),
+				"PATH="+shimDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"RUNNER_OS="+runnerOS,
+				"RUNNER_ARCH="+runnerArch,
+				"RUNNER_TEMP="+filepath.ToSlash(runnerTemp),
+				"GITHUB_STEP_SUMMARY="+filepath.ToSlash(summaryFile),
+				"SECRUNA_ACTION_TEST=1",
+				"SECRUNA_DOWNLOAD_BASE=https://assets.example.test",
+			)
+			if out, err := actCmd.CombinedOutput(); err != nil {
+				t.Fatalf("run_action.sh failed: %v\n%s", err, out)
+			}
+
+			stepsText := readFile(t, filepath.Join(runWork, "steps"))
+			for _, want := range []string{
+				"Install secruna (pinned, checksum verified)\t0",
+				"Scan\t0",
+				"Upload SARIF\tnot run (uses)",
+				"Fail on findings\t0",
+			} {
+				if !strings.Contains(stepsText, want) {
+					t.Errorf("steps missing %q:\n%s", want, stepsText)
+				}
+			}
+
+			usesText := readFile(t, filepath.Join(runWork, "uses"))
+			if want := "uses=" + uploadSARIF + "@" + pinnedSHA; !strings.Contains(usesText, want) {
+				t.Errorf("uses does not carry pinned commit %q:\n%s", want, usesText)
+			}
+
+			outputs := map[string]string{}
+			for _, line := range strings.Split(strings.TrimSpace(readFile(t, filepath.Join(runWork, "outputs"))), "\n") {
+				if k, v, ok := strings.Cut(line, "="); ok {
+					outputs[k] = v
+				}
+			}
+
+			if outputs["exit-code"] != "0" {
+				t.Errorf("exit-code = %q, want 0", outputs["exit-code"])
+			}
+
+			if n, err := strconv.Atoi(outputs["findings"]); err != nil || n < 1 {
+				t.Errorf("findings = %q, want >= 1", outputs["findings"])
+			}
+
+			if outputs["sarif-file"] == "" || len(readFile(t, outputs["sarif-file"])) == 0 {
+				t.Errorf("sarif-file %q is empty", outputs["sarif-file"])
+			}
+
+			if !strings.Contains(readFile(t, outputs["json-file"]), "SCN-601") {
+				t.Errorf("json-file does not mention SCN-601")
+			}
+
+			if !strings.Contains(readFile(t, summaryFile), "SCN-601") {
+				t.Errorf("GITHUB_STEP_SUMMARY does not mention SCN-601")
+			}
+
+			// 5. Publish that exact tested mirrorDir directly and verify tags.
+			pubOpts := buildOpts
+			pubOpts.Out, pubOpts.PublishTree, pubOpts.DryRun = "", mirrorDir, false
+			pubOpts.Remote, pubOpts.CommitDate = scratch, "2026-01-01T00:00:00Z"
+			if err := Mirror(context.Background(), pubOpts, deps, &bytes.Buffer{}); err != nil {
+				t.Fatalf("publish tested tree: %v", err)
+			}
+
+			if got, want := git(t, "-C", scratch, "rev-parse", "refs/tags/"+tc.tag), git(t, "-C", scratch, "rev-parse", "refs/tags/v1"); got != want {
+				t.Errorf("%s (%s) != v1 (%s)", tc.tag, got, want)
 			}
 		})
 	}
@@ -629,26 +1320,81 @@ func FuzzParseChecksums(f *testing.F) {
 	})
 }
 
-// FuzzPinUses: no input panics, and in an accepted result every uses: line
-// carries a full commit.
+// FuzzPinUses: no input panics, and in an accepted result an independent YAML
+// AST walk confirms valid single-document YAML with no aliases or merge keys
+// and every uses entry carrying a full 40-character lowercase commit.
 func FuzzPinUses(f *testing.F) {
 	f.Add([]byte("      uses: " + uploadSARIF + "@v4\n"))
 	f.Add([]byte("    - uses: ./local\nuses: a/b@" + pinnedSHA + " # v1\n"))
 	f.Add([]byte("uses:\n  uses: \"a/b@v1\"\r\n"))
+	f.Add([]byte("    -  uses: a/b@main\n"))
+	f.Add([]byte("      uses : a/b@main\n"))
+	f.Add([]byte("    - {name: x, uses: a/b@main}\n"))
+	f.Add([]byte("      uses: >-\n        a/b@main\n"))
+	f.Add([]byte("name: x\n---\nuses: a/b@main\n"))
 
-	pinnedLine := regexp.MustCompile(`@[0-9a-f]{40}(\s|$)`)
-	resolve := func(context.Context, string, string) (string, error) { return pinnedSHA, nil }
+	pins := map[string]string{"github/codeql-action@v4": pinnedSHA, "a/b@v1": pinnedSHA}
+	pinnedValue := regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$`)
+
+	var checkYAML func(t *testing.T, n *yaml.Node)
+	checkYAML = func(t *testing.T, n *yaml.Node) {
+		t.Helper()
+
+		if n == nil {
+			return
+		}
+
+		if n.Kind == yaml.AliasNode {
+			t.Fatalf("accepted YAML alias on line %d", n.Line)
+		}
+
+		if n.Kind == yaml.MappingNode {
+			for i := 0; i+1 < len(n.Content); i += 2 {
+				k, v := n.Content[i], n.Content[i+1]
+				if k.Kind == yaml.ScalarNode && k.Value == "<<" {
+					t.Fatalf("accepted YAML merge key on line %d", k.Line)
+				}
+
+				if k.Kind == yaml.ScalarNode && strings.EqualFold(k.Value, "uses") {
+					if v.Kind != yaml.ScalarNode || !pinnedValue.MatchString(v.Value) {
+						t.Fatalf("accepted unpinned uses entry on line %d: kind=%v value=%q", k.Line, v.Kind, v.Value)
+					}
+				}
+
+				checkYAML(t, k)
+				checkYAML(t, v)
+			}
+
+			return
+		}
+
+		for _, c := range n.Content {
+			checkYAML(t, c)
+		}
+	}
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		out, _, err := pinUses(context.Background(), data, nil, resolve)
+		out, _, err := pinUses(data, pins)
 		if err != nil {
 			return
 		}
 
-		for _, line := range strings.Split(string(out), "\n") {
-			if anyUses.MatchString(line) && !pinnedLine.MatchString(line) {
-				t.Fatalf("accepted a uses: line without a commit: %q", line)
+		dec := yaml.NewDecoder(bytes.NewReader(out))
+
+		var doc yaml.Node
+		if err := dec.Decode(&doc); err != nil {
+			if errors.Is(err, io.EOF) {
+				return
 			}
+
+			t.Fatalf("accepted invalid YAML: %v", err)
 		}
+
+		var extra yaml.Node
+		if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+			t.Fatalf("accepted multi-document YAML")
+		}
+
+		checkYAML(t, &doc)
 	})
 }

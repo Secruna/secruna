@@ -70,7 +70,7 @@ func TestSelfScanActionInputs(t *testing.T) {
 	// The published action pins remote uses; the offline scan keeps the
 	// committed references. No step, script or executable mode may differ.
 	action := prepared["action.yml"]
-	pinned, _, err := pinUses(t.Context(), action.data, nil, offline(t, nil).Resolve)
+	pinned, _, err := pinUses(action.data, testPins())
 	if err != nil {
 		t.Fatal(err)
 	}
