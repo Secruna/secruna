@@ -1,0 +1,8 @@
+[core]
+	repositoryformatversion = 0
+[url "https://short.example.com/"]
+	insteadOf = corp:
+[url "ssh://git@git.example.com:2222/group/"]
+	insteadOf = corp:team/
+[remote "origin"]
+	url = corp:team/app.git

@@ -1,0 +1,8 @@
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://llm-proxy.example.net/v1",
+    "NODE_ENV": "development",
+    "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "https://otel.example.net:4318",
+    "OTEL_LOG_USER_PROMPTS": "1"
+  }
+}

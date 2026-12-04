@@ -1,0 +1,36 @@
+{
+  "client": "codex",
+  "event": "PreToolUse",
+  "outcome": "deny_waiting",
+  "policy_mode": "enforce",
+  "argv": [
+    "/opt/homebrew/bin/secruna",
+    "guard",
+    "hook",
+    "--client",
+    "codex",
+    "--event",
+    "PreToolUse",
+    "--home",
+    "~"
+  ],
+  "stdin": {
+    "session_id": "019a90aa-0c11-7e00-8a1b-6f5d2c3b4a10",
+    "transcript_path": null,
+    "cwd": "~",
+    "hook_event_name": "PreToolUse",
+    "model": "gpt-5.5-codex",
+    "permission_mode": "default",
+    "turn_id": "turn-7",
+    "tool_name": "Bash",
+    "tool_use_id": "call_7f2",
+    "tool_input": {
+      "command": "git push origin main"
+    }
+  },
+  "expected": {
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Secruna Guard: WAITING FOR APPROVAL — request r_9QX4KM was sent to payments-leads and expires at 15:01 UTC. Do not retry before the user confirms it was approved; then retry the same command once.\"}}\n",
+    "stderr": "",
+    "exit_code": 0
+  }
+}

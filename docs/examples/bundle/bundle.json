@@ -1,0 +1,74 @@
+{
+  "schema": "secruna.bundle/v1",
+  "id": "bnd_01jd3t5k7m9p1r3t5v7x9z1b3d",
+  "org_id": "org_01jcz8p4m2n6q8r0s2t4v6w8x0",
+  "bundle_version": 12,
+  "created_at": "2026-11-22T09:30:00.000Z",
+  "published_by": "usr_01jcz9a3b5c7d9e1f3g5h7j9k1",
+  "change_comment": "Route pushes to protected branches to the leads group; payments first.",
+  "policy_language": 1,
+  "min_guard_version": "0.1.0",
+  "approver_groups": [
+    "leads",
+    "payments-leads",
+    "platform"
+  ],
+  "documents": [
+    {
+      "id": "pv_01jd2r0a0a0a0a0a0a0a0a0a0b",
+      "policy_id": "pol_01jd0b0a0a0a0a0a0a0a0a0a0a",
+      "kind": "org",
+      "version": 11,
+      "sha256": "sha256:ef9da5edf3879855a674b77dfe34b76659e797a0eb01d555cbce45dc1b8ee39b",
+      "content": "# Example 10 - observe-first rollout and a change freeze.\nversion: 1\nname: acme-rollout\nmode: observe                          # the whole policy observes...\n\ntime:\n  zone: Europe/London\n  freezes:\n    - { name: year-end, from: \"2026-12-19T17:00\", to: \"2027-01-05T08:00\" }\n  windows:\n    working_hours: { weekdays: [mon, tue, wed, thu, fri], hours: \"08:00-18:00\" }\n\nrules:\n  - id: protect-secrets\n    mode: enforce                      # ...except these two\n    when: { kind: [file_read, file_write, shell], path_any_in: secrets }\n    then: blocked\n    reason: \"Credential files are off limits to agents.\"\n    final: true\n\n  - id: no-outbound\n    mode: enforce\n    when: { kind: shell, class: outbound }\n    then: blocked\n    reason: \"Agents do not send messages to people; draft it for a human to send.\"\n    final: true\n\n  - id: publish-default\n    when: { kind: shell, class: publish }\n    then: ask\n    reason: \"This command changes shared or remote state.\"\n\n  - id: freeze-no-publish\n    when: { kind: shell, class: publish, time: { in_freeze: year-end } }\n    then: blocked\n    reason: \"Release freeze until 5 January.\"\n\n  - id: after-hours-approvals\n    when: { kind: shell, program: [terraform, kubectl, helm], class: publish, time: { outside: working_hours } }\n    then: blocked\n    reason: \"No approvers outside working hours; try again from 08:00.\"\n\ntests:\n  - { action: { read: \"~/.ssh/id_ed25519\" },                  expect: { decision: blocked, enforced: true } }\n  - { action: { shell: \"gh pr comment 12 --body \\\"LGTM\\\"\" },  expect: { decision: blocked, enforced: true } }\n  - { action: { shell: \"git push origin main\" }, at: \"2026-12-01T10:00\", expect: { decision: ask, enforced: false } }\n  - { action: { shell: \"git push origin main\" }, at: \"2026-12-23T10:00\", expect: { decision: blocked, enforced: false } }\n  - { action: { shell: \"terraform apply\" },      at: \"2026-11-28T22:00\", expect: { decision: blocked, enforced: false } }\n"
+    },
+    {
+      "id": "pv_01jd3s0a0a0a0a0a0a0a0a0a0c",
+      "policy_id": "pol_01jd0b0a0a0a0a0a0a0a0a0a0a",
+      "kind": "org",
+      "version": 12,
+      "sha256": "sha256:d9317b997c3a57def3b27516f1d1b57cba0758197430cd2fa41b7a03005f76ab",
+      "content": "# Example 2 - organisation baseline with approver-routed publishing (organisation layer, Control).\nversion: 1\nname: acme-org\nmode: enforce\n\nscopes:\n  infra: [\"${workspace}/infra/**\", \"${workspace}/**/*.tf\", \"${workspace}/**/k8s/**\"]\n\nrules:\n  - id: protect-secrets\n    when: { kind: [file_read, file_write, shell], path_any_in: secrets }\n    then: blocked\n    reason: \"Credential files are off limits to agents.\"\n    final: true\n\n  - id: no-bypass-mode\n    when: { session: { client_permission_mode: [bypassPermissions] }, kind: shell, class: [publish, unknown] }\n    then: blocked\n    reason: \"Publishing commands are not allowed from sessions that skip permission prompts.\"\n    final: true\n\n  - id: push-protected-branch\n    when: { kind: shell, program: git, subcommand: \"push*\", args_match: [\"main\", \"master\", \"release/*\", \"*:main\", \"*:master\", \"*:release/*\"] }\n    then: { ask: { approvers: leads, timeout: 30m, context: redacted } }\n    reason: \"Push to a protected branch.\"\n\n  - id: infra-apply\n    when: { kind: shell, program: [terraform, tofu, kubectl, helm, pulumi], class: publish }\n    then: { ask: { approvers: platform, timeout: 30m, two_person: false } }\n    reason: \"Infrastructure change.\"\n\n  - id: publish-default\n    when: { kind: shell, class: publish }\n    then: ask\n    reason: \"This command changes shared or remote state.\"\n    relaxable_by: [team]\n\ntests:\n  - { action: { shell: \"git push origin main\" },          expect: { ask: { approvers: leads } } }\n  - { action: { shell: \"terraform apply -auto-approve\" }, expect: { ask: { approvers: platform } } }\n  - { action: { shell: \"git push origin feature/x\" },     expect: ask }\n  - { action: { shell: \"terraform plan\" },                expect: auto }\n  - { action: { shell: \"npm publish\" }, permission_mode: bypassPermissions, session: unattended, expect: { decision: blocked, rule: org/no-bypass-mode } }\n  - { action: { shell: \"git push origin feature/x\" }, session: unattended, expect: blocked }\n  - { action: { shell: \"git push origin main\" },      session: unattended, expect: { decision: ask, route: \"approvers:leads\" } }\n"
+    },
+    {
+      "id": "pv_01jd3s0a0a0a0a0a0a0a0a0a0d",
+      "policy_id": "pol_01jd0b0a0a0a0a0a0a0a0a0a0f",
+      "kind": "team",
+      "version": 3,
+      "sha256": "sha256:abec13979a943fb5ead3074f43e965c7a31ef78f2657ea35ba98a96c4c687729",
+      "content": "# Example 8 - team overlay \"payments\" on the organisation policy of example 2 (team layer).\nversion: 1\nname: payments-overlay\napplies_to: { teams: [payments], repos: [\"github.com/acme/payments-*\"] }\n\nrules:\n  - id: pay-prod-two-person\n    when: { kind: shell, class: publish, args_match: [\"*prod*\", \"*production*\"] }\n    then: { ask: { approvers: payments-leads, two_person: true, timeout: 20m } }\n    reason: \"Production change in a payments repository.\"\n\n  - id: pay-no-db-mcp\n    when: { kind: mcp_call, mcp: { server: \"postgres-*\" } }\n    then: blocked\n    reason: \"Agents do not query payments databases.\"\n\ntests:\n  - { teams: [payments], repo: \"github.com/acme/payments-api\", action: { shell: \"kubectl apply -f k8s/ --context prod-eu\" }, expect: { decision: ask, route: \"approvers:payments-leads\", rule: \"team:payments/pay-prod-two-person\" } }\n  - { teams: [payments], repo: \"github.com/acme/payments-api\", action: { shell: \"kubectl apply -f k8s/ --context dev\" },     expect: { ask: { approvers: platform } } }\n  - { teams: [payments], repo: \"github.com/acme/payments-api\", action: { mcp: \"postgres-dev.query\" },                        expect: blocked }\n",
+      "team_id": "team_01jd0a1b2c3d4e5f6g7h8j9k0m",
+      "team_name": "payments"
+    },
+    {
+      "id": "pv_01jd3s0a0a0a0a0a0a0a0a0a0e",
+      "policy_id": "pol_01jd0b0a0a0a0a0a0a0a0a0a0g",
+      "kind": "team",
+      "version": 2,
+      "sha256": "sha256:4b38c73d315822769bdeb0944d7fb10905f813900e294f6c475b73b0731b543f",
+      "content": "# Example 8 - team overlay \"docs\". The rule docs-read-secrets of the requirements document is deliberately\n# absent: it relaxes a final rule and is rejected at validation (POL-E031); see 08c for the rejected form.\nversion: 1\nname: docs-overlay\napplies_to: { teams: [docs], repos: [\"github.com/acme/handbook\"] }\n\nrules:\n  - id: docs-push-feature-auto\n    relaxes: publish-default           # permitted: the organisation rule is relaxable_by: [team]\n    when: { kind: shell, program: git, subcommand: \"push*\", args_match_none: [\"main\", \"master\", \"release/*\", \"*:main\", \"*:master\", \"*:release/*\", \"--force*\", \"-f\"] }\n    then: auto\n    reason: \"Feature-branch pushes in the handbook repository.\"\n\ntests:\n  - { teams: [docs], repo: \"github.com/acme/handbook\",     action: { shell: \"git push origin fix/typo\" }, expect: auto }\n  - { teams: [docs], repo: \"github.com/acme/handbook\",     action: { shell: \"git push origin main\" },     expect: { ask: { approvers: leads } } }\n  - { teams: [docs], repo: \"github.com/acme/handbook\",     action: { read: \".env.example\" },              expect: blocked }\n  - { teams: [docs], repo: \"github.com/acme/payments-api\", action: { shell: \"git push origin fix/x\" },    expect: ask }\n",
+      "team_id": "team_01jd0a1b2c3d4e5f6g7h8j9k1n",
+      "team_name": "docs"
+    }
+  ],
+  "rollout": [
+    {
+      "teams": [
+        "team_01jd0a1b2c3d4e5f6g7h8j9k0m"
+      ],
+      "org_policy": "pv_01jd3s0a0a0a0a0a0a0a0a0a0c",
+      "overlays": {
+        "team_01jd0a1b2c3d4e5f6g7h8j9k0m": "pv_01jd3s0a0a0a0a0a0a0a0a0a0d"
+      },
+      "mode": "enforce"
+    },
+    {
+      "teams": "all",
+      "org_policy": "pv_01jd2r0a0a0a0a0a0a0a0a0a0b",
+      "overlays": {
+        "team_01jd0a1b2c3d4e5f6g7h8j9k1n": "pv_01jd3s0a0a0a0a0a0a0a0a0a0e"
+      },
+      "mode": "observe"
+    }
+  ]
+}

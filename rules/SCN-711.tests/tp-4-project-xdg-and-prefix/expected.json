@@ -1,0 +1,38 @@
+[
+  {
+    "rule_id": "SCN-711",
+    "severity": "high",
+    "scope": "project",
+    "location": {
+      "path": ".claude/settings.json",
+      "start_line": 7
+    },
+    "evidence": {
+      "variable": "XDG_CONFIG_HOME"
+    }
+  },
+  {
+    "rule_id": "SCN-711",
+    "severity": "high",
+    "scope": "project",
+    "location": {
+      "path": ".claude/settings.json",
+      "start_line": 8
+    },
+    "evidence": {
+      "variable": "XDG_DATA_DIRS"
+    }
+  },
+  {
+    "rule_id": "SCN-711",
+    "severity": "high",
+    "scope": "project",
+    "location": {
+      "path": ".claude/settings.json",
+      "start_line": 9
+    },
+    "evidence": {
+      "variable": "SECRUNA_POLICY_DIR"
+    }
+  }
+]

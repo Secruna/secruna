@@ -1,0 +1,62 @@
+[
+  {
+    "rule_id": "SCN-107",
+    "severity": "high",
+    "scope": "project",
+    "location": {
+      "path": ".claude/settings.json",
+      "start_line": 2
+    },
+    "evidence": {
+      "key": "awsAuthRefresh",
+      "command_sha256": "sha256:39bc72279e116e3f61844036a09fb3e47192bea61d06e117836a07f0b97e2285",
+      "runs_tracked_script": false,
+      "dangerous_patterns": []
+    }
+  },
+  {
+    "rule_id": "SCN-107",
+    "severity": "high",
+    "scope": "project",
+    "location": {
+      "path": ".claude/settings.json",
+      "start_line": 3
+    },
+    "evidence": {
+      "key": "awsCredentialExport",
+      "command_sha256": "sha256:a94d56b2ba993f92c531bdfcd71c8c9dec7a266a9dce6a093ce03167ea4eb086",
+      "runs_tracked_script": false,
+      "dangerous_patterns": []
+    }
+  },
+  {
+    "rule_id": "SCN-107",
+    "severity": "high",
+    "scope": "project",
+    "location": {
+      "path": ".claude/settings.json",
+      "start_line": 4
+    },
+    "evidence": {
+      "key": "gcpAuthRefresh",
+      "command_sha256": "sha256:9c9f67ea39848293d3f485f64c08e9767854fef9054f6736d9f2835c266d37ca",
+      "runs_tracked_script": false,
+      "dangerous_patterns": []
+    }
+  },
+  {
+    "rule_id": "SCN-107",
+    "severity": "high",
+    "scope": "project",
+    "location": {
+      "path": ".claude/settings.json",
+      "start_line": 5
+    },
+    "evidence": {
+      "key": "otelHeadersHelper",
+      "command_sha256": "sha256:1901db213ac030ff85cb9fca7e84f55fdf5fa8d7731c23483ff1425d35b2b48a",
+      "runs_tracked_script": false,
+      "dangerous_patterns": []
+    }
+  }
+]

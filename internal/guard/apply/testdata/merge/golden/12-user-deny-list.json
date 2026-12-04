@@ -1,0 +1,58 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./secrets/**)", // user entry; identical strings stay the user's
+      "Bash(curl:*)",
+      "Edit(./secrets/**)",
+      "Bash(secruna guard remove:*)"
+    ],
+    "disableBypassPermissionsMode": "disable"
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/homebrew/bin/secruna",
+            "args": [
+              "guard",
+              "hook",
+              "--client",
+              "claude-code",
+              "--event",
+              "PreToolUse",
+              "--home",
+              "/home/alice/.secruna"
+            ],
+            "timeout": 10,
+            "statusMessage": "Secruna Guard"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/homebrew/bin/secruna",
+            "args": [
+              "guard",
+              "hook",
+              "--client",
+              "claude-code",
+              "--event",
+              "SessionStart",
+              "--home",
+              "/home/alice/.secruna"
+            ],
+            "timeout": 10,
+            "statusMessage": "Secruna Guard"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,3 @@
+# .mcp.json is committed: the case "tracked" raises the severity
+tracked:
+  - .mcp.json

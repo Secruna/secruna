@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "files": {
+      "command": "npx",
+      "args": ["-y", "@acme/mcp-files@1.4.2", "--api-key", "{{secret:github_token:1}}", "--label", "acme-argument-value"],
+      "env": { "GITHUB_TOKEN": "{{secret:github_token:1}}", "TEAM": "acme-env-value" }
+    },
+    "docs": {
+      "url": "https://mcp.example.com/v1/mcp?token={{secret:github_token:1}}",
+      "headers": { "Authorization": "Bearer {{secret:github_token:1}}", "X-Org": "acme-header-value" }
+    },
+    "local": {
+      "command": "node",
+      "args": ["${workspaceFolder}/tools/mcp/server.js", "--password", "acme-password-value"]
+    },
+    "broken": {
+      "command": "npx",
+      "args": "acme-not-a-list"
+    }
+  }
+}

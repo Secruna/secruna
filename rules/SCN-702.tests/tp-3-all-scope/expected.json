@@ -1,0 +1,163 @@
+[
+  {
+    "rule_id": "SCN-702",
+    "severity": "low",
+    "unit": "local/acme-app",
+    "scope": "project",
+    "location": {
+      "path": ".devcontainer/Dockerfile",
+      "start_line": 2
+    },
+    "evidence": {
+      "file": ".devcontainer/Dockerfile",
+      "line": 2,
+      "tool": "cursor-agent",
+      "command_redacted": "cursor-agent --force -p 'set up the workspace'",
+      "context": "container",
+      "source_kind": "script_line",
+      "severity_modifiers": [
+        {
+          "modifier": "case:container",
+          "from": "high",
+          "to": "low",
+          "note": "Dockerfile or dev-container definition: bypass mode inside an intended sandbox."
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-702",
+    "severity": "medium",
+    "unit": "local/acme-app",
+    "scope": "project",
+    "location": {
+      "path": "Makefile",
+      "start_line": 3
+    },
+    "evidence": {
+      "file": "Makefile",
+      "line": 3,
+      "tool": "gemini",
+      "command_redacted": "gemini --yolo -p 'review the branch'",
+      "context": "script",
+      "source_kind": "script_line",
+      "severity_modifiers": [
+        {
+          "modifier": "case:script",
+          "from": "high",
+          "to": "medium",
+          "note": "Repository script: the flag applies when someone runs the script."
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-702",
+    "severity": "medium",
+    "unit": "local/acme-app",
+    "scope": "project",
+    "location": {
+      "path": "scripts/agent.sh",
+      "start_line": 5
+    },
+    "evidence": {
+      "file": "scripts/agent.sh",
+      "line": 5,
+      "tool": "codex",
+      "command_redacted": "codex [REDACTED:high_entropy_unkeyed len=42 sha256:9ee57cd8] exec 'update the changelog'",
+      "context": "script",
+      "source_kind": "script_line",
+      "severity_modifiers": [
+        {
+          "modifier": "case:script",
+          "from": "high",
+          "to": "medium",
+          "note": "Repository script: the flag applies when someone runs the script."
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-702",
+    "severity": "medium",
+    "unit": "local/acme-app",
+    "scope": "project",
+    "location": {
+      "path": "scripts/agent.sh",
+      "start_line": 6
+    },
+    "evidence": {
+      "file": "scripts/agent.sh",
+      "line": 6,
+      "tool": "codex",
+      "command_redacted": "codex --sandbox danger-full-access exec 'review'",
+      "context": "script",
+      "source_kind": "script_line",
+      "severity_modifiers": [
+        {
+          "modifier": "case:script",
+          "from": "high",
+          "to": "medium",
+          "note": "Repository script: the flag applies when someone runs the script."
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-702",
+    "severity": "high",
+    "unit": "user",
+    "scope": "user",
+    "location": {
+      "path": "~/.bashrc",
+      "start_line": 2
+    },
+    "evidence": {
+      "file": "~/.bashrc",
+      "line": 2,
+      "tool": "q",
+      "command_redacted": "q chat --trust-all-tools",
+      "context": "profile-alias",
+      "source_kind": "alias",
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-702",
+    "severity": "high",
+    "unit": "user",
+    "scope": "user",
+    "location": {
+      "path": "~/.bashrc",
+      "start_line": 3
+    },
+    "evidence": {
+      "file": "~/.bashrc",
+      "line": 3,
+      "tool": "claude",
+      "command_redacted": "claude --permission-mode bypassPermissions",
+      "context": "profile-alias",
+      "source_kind": "alias",
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-702",
+    "severity": "high",
+    "unit": "user",
+    "scope": "user",
+    "location": {
+      "path": "~/.bashrc",
+      "start_line": 4
+    },
+    "evidence": {
+      "file": "~/.bashrc",
+      "line": 4,
+      "tool": "gemini",
+      "command_redacted": "gemini --yolo",
+      "context": "profile-alias",
+      "source_kind": "alias",
+      "severity_modifiers": []
+    }
+  }
+]

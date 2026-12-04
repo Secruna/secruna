@@ -1,0 +1,5 @@
+R5 (b): a sub-package of github has the importers of github; report is not one of them.
+-- internal/scan/report/report.go --
+package report; import _ "github.com/secruna/secruna/internal/scan/github/ghsim"
+-- internal/scan/report/safewriter.go --
+package report

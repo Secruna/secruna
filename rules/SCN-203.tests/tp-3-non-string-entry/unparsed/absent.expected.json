@@ -1,0 +1,6 @@
+{
+  "findings": [
+    {"rule_id":"SCN-203","path":".cursor/environment.json","severity":"info"}
+  ],
+  "not_assessed": []
+}

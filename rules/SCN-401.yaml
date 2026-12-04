@@ -1,0 +1,63 @@
+# Built-in rule: scan-rules-catalogue SCN-401; scan-engine §4.7, §12.2.
+schema: secruna.rule/v1
+id: SCN-401
+version: 1
+title: Global auto-approval of agent tools
+target: copilot
+priority: should
+release: scan-0.1
+asi: [ASI02, ASI09]
+confidence: low
+severity:
+  default: high
+  cases:
+    - id: container
+      when: { scan: /environment, equals: container }
+      severity: low
+      note: "Global approval may be intentional in a disposable container."
+    - id: workspace
+      when: { path: /scope, in: [project, local] }
+      severity: medium
+      note: "Whether VS Code honours this setting in workspace scope is unconfirmed."
+description:
+  checks: >-
+    VS Code settings with chat.tools.global.autoApprove set to true or
+    chat.defaultConfiguration.approvals set to allow-all.
+  rationale: >-
+    These settings indicate global tool approval. Their primary keys remain unconfirmed
+    against the vendor: findings have confidence low and are excluded from --fail-on.
+  false_positives: >-
+    Intentional approval in disposable containers: severity is lowered to low there.
+    Workspace settings are medium as an indicator; user settings are high.
+remediation: Turn off global auto-approval. Approve specific tools or commands, and use the agent sandbox settings if you need fewer prompts.
+references:
+  - { title: 'VS Code agent security', url: 'https://code.visualstudio.com/docs/copilot/security', kind: vendor }
+match:
+  subject:
+    kind: settings
+    filter: { client: vscode }
+    each: [/doc/chat.tools.global.autoApprove, /doc/chat.defaultConfiguration.approvals]
+  where:
+    any_of:
+      - all_of:
+          - { each_key: true, equals: chat.tools.global.autoApprove }
+          - { value: "", equals: true }
+      - all_of:
+          - { each_key: true, equals: chat.defaultConfiguration.approvals }
+          - { value: "", equals: allow-all }
+report:
+  message: "VS Code {{scope}} settings indicate global tool approval through {{key}}."
+  location: value
+  evidence:
+    key: { from: each_key, upload: true }
+    value: { from: value }
+    scope: { from: "path:/scope", upload: true }
+    environment: { from: "scan:/environment", upload: true }
+tests:
+  - { case: tp-1-global-jsonc, kind: true_positive, description: "global jsonc" }
+  - { case: tp-2-allow-all, kind: true_positive, description: "allow all" }
+  - { case: tp-3-container, kind: true_positive, description: "container" }
+  - { case: tp-4-user-settings, kind: true_positive, description: "user settings are high" }
+  - { case: tn-1-disabled, kind: true_negative, description: "disabled" }
+  - { case: tn-2-absent, kind: true_negative, description: "absent" }
+  - { case: tn-3-values-elsewhere, kind: true_negative, description: "values elsewhere" }

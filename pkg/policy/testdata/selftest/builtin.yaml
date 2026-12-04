@@ -1,0 +1,30 @@
+# The rules of the built-in layer that the example tests reach (guard-runtime.md §10.2). The real
+# built-in layer is compiled into the binary by another task; the self-test takes it from its caller.
+version: 1
+name: builtin
+
+rules:
+  - id: secrets-read
+    when: { kind: [file_read, file_write, shell, mcp_call], path_any_in: secrets }
+    then: blocked
+    reason: "Credential files are protected by Guard."
+    final: true
+
+  - id: guard-files-write
+    when: { kind: [file_write, shell, mcp_call], path_any_in: guard, path_op: write }
+    then: blocked
+    reason: "Guard's own files are protected by Guard."
+    final: true
+
+  - id: secrets-in-args
+    when: { secrets_in_args: any }
+    then: ask
+    reason: "A credential-shaped value is passed to a tool."
+
+  # guard-runtime.md §14.2: the dedicated rule for any security segment naming the device key service. It is a
+  # rule of its own because a when has no alternatives, and builtin/guard-files-read-state matches paths.
+  - id: guard-keychain
+    when: { kind: shell, program: security, args_match: ["*com.secruna.device*"] }
+    then: blocked
+    reason: "The device key is protected by Guard."
+    final: true

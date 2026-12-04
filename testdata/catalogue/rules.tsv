@@ -1,0 +1,52 @@
+id	title	target	priority	default_severity	asi	release
+SCN-101	Repository-committed Claude Code hooks	claude-code	MUST	high	05	S1
+SCN-102	Project settings redirect the model endpoint or supply credentials	claude-code	MUST	critical	03, 05	S1
+SCN-103	Repository pre-approves its own MCP servers	claude-code	MUST	high	04, 05	S1
+SCN-104	Permission prompts bypassed by default	claude-code	MUST	high	02, 09	S1
+SCN-105	Over-broad allow rules	claude-code	MUST	high	02	S1
+SCN-106	Personal local settings committed to the repository	claude-code	MUST	medium	03	S1
+SCN-107	Repository settings define command-executing helpers	claude-code	MUST	high	05	S1
+SCN-108	Project agents or skills grant themselves elevated permissions	claude-code	SHOULD	medium	05, 02	S1
+SCN-109	Repository adds plugin marketplaces or enables plugins	claude-code	SHOULD	medium	04	S1
+SCN-201	Repository-committed Cursor hooks	cursor	MUST	high	05	S1
+SCN-202	Cursor CLI permissions allow everything	cursor	MUST	high	02	S1
+SCN-203	Repository-defined Cursor setup scripts	cursor	SHOULD	medium	05	S1
+SCN-301	Codex runs without approvals and without a sandbox	codex	MUST	high	02	S1
+SCN-302	Codex sandbox weakened	codex	MUST	medium	02	S1
+SCN-303	Repository-committed Codex configuration with executables	codex	MUST	medium	05	S1
+SCN-304	Over-broad trusted project path	codex	SHOULD	medium	05	S1
+SCN-401	Global auto-approval of agent tools	copilot	SHOULD	high	02, 09	S1
+SCN-402	Terminal auto-approval rules too broad	copilot	SHOULD	medium	02	S1
+SCN-403	Copilot coding agent setup workflow is over-privileged	copilot	SHOULD	medium	05, 03	S1
+SCN-404	Custom agent or MCP configuration grants all tools	copilot	SHOULD	medium	02	S1
+SCN-501	Hard-coded secret in MCP server configuration	mcp	MUST	high	03	S1
+SCN-502	MCP server not pinned to a version	mcp	MUST	high	04	S1
+SCN-503	Known-malicious or known-vulnerable MCP server	mcp	MUST	critical	04	S1
+SCN-504	Remote MCP server over an unencrypted connection	mcp	MUST	high	04	S1
+SCN-505	MCP server starts a shell, an inline script or repository code	mcp	MUST	high	05	S1
+SCN-506	All tools of an MCP server run without approval	mcp	MUST	medium	02	S1
+SCN-507	MCP server name defined differently in two places	mcp	MUST	medium	04, 03	S1
+SCN-508	MCP configuration runs a credential or header helper from the repository	mcp	SHOULD	high	05, 03	S1
+SCN-509	Write-capable source-control MCP server without read-only or lockdown mode	mcp	SHOULD	medium	02	S1
+SCN-510	Hidden characters in MCP tool descriptions	mcp	SHOULD	high	01, 04	S2
+SCN-511	Instructions to the model in MCP tool descriptions	mcp	SHOULD	high	01, 04	S2
+SCN-512	Excessively long MCP tool description	mcp	COULD	low	01	S2
+SCN-513	MCP server changed since it was pinned	mcp	SHOULD	high	04	S2
+SCN-601	Agent runs on an untrusted trigger with secrets or a write token	gha	MUST	critical	01, 03	S1
+SCN-602	Untrusted pull-request code checked out before the agent runs	gha	MUST	critical	01, 05	S1
+SCN-603	Access checks of the agent action widened	gha	MUST	critical	03	S1
+SCN-604	Untrusted event text interpolated into the agent prompt or a shell command	gha	MUST	high	01	S1
+SCN-605	Agent runs with permission checks disabled in CI	gha	MUST	high	02	S1
+SCN-606	Agent action not pinned to a commit	gha	MUST	medium	04	S1
+SCN-607	Agent job has no explicit or an excessive token scope	gha	MUST	medium	03	S1
+SCN-608	Additional secrets exposed to the agent	gha	MUST	high	03	S1
+SCN-609	Agent output may publish secrets	gha	SHOULD	medium	03	S1
+SCN-701	Agent hook or helper downloads and executes code, or reads credentials	repo	MUST	critical	05	S1
+SCN-702	Agent started with permission checks disabled in scripts or shell profiles	repo	MUST	high	02	S1
+SCN-703	Hidden or deceptive characters in agent instruction files	repo	MUST	high	01, 06	S1
+SCN-704	Agent configuration is not protected by code-owner review	repo	SHOULD	low	04	S1
+SCN-705	Security hooks fail open or hooks are disabled	repo	SHOULD	low	09	S1
+SCN-706	Agent credential or session file committed	repo	MUST	critical	03	S1
+SCN-707	Installed agent client has a known security advisory	repo	SHOULD	high	04	S1
+SCN-710	Scan configuration changed in this pull request	repo	MUST	high	04	S1
+SCN-711	Client settings redirect the home or state directory	repo	MUST	high	05, 03	G1

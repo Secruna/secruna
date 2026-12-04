@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("[remote \"origin\"]\nurl=0\r0")

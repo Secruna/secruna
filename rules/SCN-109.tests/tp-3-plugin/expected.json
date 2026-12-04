@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-109","severity":"medium","confidence":"high","location":{"path":".claude/settings.json"},"evidence":{"key":"audit@acme"}}]

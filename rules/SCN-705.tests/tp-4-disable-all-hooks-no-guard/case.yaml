@@ -1,0 +1,2 @@
+description: "A failClosed value that is not a boolean does not parse: that hook is not assessed, never a pass."
+expected_not_assessed: ["SCN-705 .cursor/hooks.json: input_unparsed"]

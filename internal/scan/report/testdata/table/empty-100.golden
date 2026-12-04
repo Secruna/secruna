@@ -1,0 +1,6 @@
+Secruna Scan 0.1.0 · rules 2026.11 (45) · known-bad feed: none · no network used
+Scanned  github.com/acme/app  (1 repository, 412 files)
+No agent configuration found.
+Checked  .claude/  .cursor/  .codex/  .mcp.json  .vscode/mcp.json  .github/workflows/  AGENTS.md
+         CLAUDE.md
+Tip      --scope user also checks this machine's agent settings.

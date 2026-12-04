@@ -1,0 +1,8 @@
+on: push
+jobs:
+  audit:
+    permissions: {contents: read}
+    steps:
+      - uses: anthropics/claude-code-action@v1
+      - uses: openai/codex-action@v1
+      - run: codex exec review

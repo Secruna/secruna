@@ -1,0 +1,10 @@
+{
+  "jobs": [
+    {"id": 7101, "run_id": 1101, "workflow_name": "sarif-upload", "head_branch": "main", "name": "replay", "status": "completed", "conclusion": "success", "completed_at": "2026-11-30T03:31:00Z"},
+    {"id": 7102, "run_id": 1101, "workflow_name": "sarif-upload", "head_branch": "main", "name": "not-configured", "status": "completed", "conclusion": "success", "completed_at": "2026-11-30T03:30:40Z"},
+    {"id": 7103, "run_id": 1101, "workflow_name": "sarif-upload", "head_branch": "main", "name": "upload", "status": "completed", "conclusion": "skipped", "completed_at": "2026-11-30T03:31:01Z"},
+    {"id": 7104, "run_id": 1102, "workflow_name": "sarif-upload", "head_branch": "main", "name": "replay", "status": "completed", "conclusion": "success", "completed_at": "2026-12-01T03:31:00Z"},
+    {"id": 7105, "run_id": 1102, "workflow_name": "sarif-upload", "head_branch": "main", "name": "not-configured", "status": "completed", "conclusion": "success", "completed_at": "2026-12-01T03:30:40Z"},
+    {"id": 7106, "run_id": 1102, "workflow_name": "sarif-upload", "head_branch": "main", "name": "upload", "status": "completed", "conclusion": "skipped", "completed_at": "2026-12-01T03:31:01Z"}
+  ]
+}

@@ -1,0 +1,3 @@
+{
+  "mcpServers": {
+    "files": { "command": "npx", "args": ["-y"

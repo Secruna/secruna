@@ -1,0 +1,35 @@
+# Workflow policy of this repository as data, read by tools/repo-checks. Governance path
+# (.github/CODEOWNERS). The repository rulesets and their drift check live in the platform
+# repository; this file holds only what the checks of this tree read.
+
+# Actions that workflows may use. `tools/repo-checks workflows` fails on any other action. When the
+# repository has a remote, the organisation setting must restrict Actions to exactly this list.
+#
+# Pins used in .github/workflows, with the commit date read from the GitHub API on 2026-11-22.
+# Each is older than the 7-day cooling-off period for dependencies:
+#   actions/checkout             v7.0.1   3d3c42e5aac5ba805825da76410c181273ba90b1  2026-07-17
+#   actions/setup-go             v7.0.0   b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  2026-07-16
+#   actions/setup-node           v7.1.0   949feb2413d6458794dcd2491c4babbbce0c15c1  2026-10-08
+#   step-security/harden-runner  v2.22.4  1d88384fd173af6ecb012dfd0264a306b711241a  2026-11-06
+# github/codeql-action/upload-sarif is the one sub-action granted (project decision),
+# used by integrations/scan-action/action.yml. That file refers to it as @v4 until the
+# action's release path pins a verified commit; no workflow uses it yet. The checker reads
+# only owner/repository entries and stops reading the list at this one, so it stays last and a
+# workflow that uses github/codeql-action is refused until the checker learns sub-action paths.
+allowed_actions:
+  - actions/checkout
+  - actions/setup-go
+  - actions/setup-node
+  - step-security/harden-runner
+  - github/codeql-action/upload-sarif
+
+# Platform paths (ADR 0026 item 6; gate G28, job `platforms / gate`). A pull request that changes a
+# path matching one of these patterns needs the label `platform-matrix`, which runs the macOS and
+# Windows jobs of platforms.yml; the gate then passes only if both passed. `**` matches any number
+# of directories. Read by `tools/repo-checks platform-gate`.
+platform_paths:
+  - "internal/platform/**"
+  - "**/*_windows.go"
+  - "**/*_darwin.go"
+  - "**/*_unix.go"
+  - ".gitattributes"

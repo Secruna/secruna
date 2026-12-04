@@ -1,0 +1,1084 @@
+# Release workflow (ADR 0015).
+# Governance path. On a v* tag, in this order:
+#   tag          refuses a tag that is not signed by a key of RELEASE_ALLOWED_SIGNERS (a variable of the
+#                environment `release`, never a file of the tagged commit) or whose commit is not an
+#                ancestor of main; the check is built from main, not from the tagged commit.
+#   self-scan    `secruna scan .` on the release commit (sdl.md §6 item 16).
+#   platforms    platforms.yml on the release commit; its macOS and Windows jobs must pass (ADR 0026).
+#   required-tests runs the tests of testdata/required-tests.yaml (G15) and refuses the release when
+#                one of them did not run or failed. No job that publishes starts without it. The
+#                security-requirement check of the release checklist (item 2) runs in the platform
+#                repository, which holds the requirements.
+#   sarif-fresh  refuses the release unless job upload of sarif-upload.yml succeeded on main within
+#                the last 7 days; a skipped upload does not count (sdl.md §6 item 27).
+#                Reads the Actions API with the job token (actions: read), no secret.
+#   build        the five targets on ubuntu-24.04; SHA-256 of the unsigned binaries.
+#   rebuild      the same build on ubuntu-24.04-arm, compared binary by binary with build, plus a
+#                negative control; a difference stops the release before signing (sdl.md §5.3).
+#   release      refuses to start without the notarisation secrets and the tap token; toolchain
+#                assertion; GoReleaser without any secret, checksums-unsigned.txt compared with
+#                rebuild; then GoReleaser again with the Developer ID signature and Apple notarisation
+#                of the darwin binaries (after the comparison, sdl.md §5.3 and §5.4), whose linux and
+#                windows archives must equal those of the compared run; cosign keyless signature of
+#                checksums.txt, one SPDX SBOM per archive, verification against the built files, then
+#                a DRAFT release that the owner publishes. Environment `release`: the signing and
+#                notarisation secrets.
+#   npm-publish  the npm channel, after the owner publishes the draft; verifies the reusable
+#                signing identity before packaging. Refuses the temporary product-workflow signer.
+#   cask-publish the Homebrew cask: after the owner has published the draft and approved the
+#                environment `release`, commits the cask of the release to secruna/homebrew-tap.
+#   action-mirror the GitHub Action: after the owner has published the draft and approved the
+#                environment `release`, builds the tree of integrations/scan-action with the checksums
+#                of the release (cosign-verified) and every action reference at a commit, scans and tests that
+#                tree, then commits it to the action repository, creates the tag v1.X.Y once and
+#                moves v1. The repository is the variable ACTION_MIRROR_REPOSITORY.
+# The environment `release` is named in this file only, and this file starts on a tag only: no job
+# that a pull request starts can read its secrets (`tools/repo-checks workflows` rule W12).
+# Rule W11 of the same check asserts the order, the platforms call and --draft; the
+# `reproduce workflow` step of `make workflows` asserts that signing and publishing need rebuild.
+# The temporary signer is this file at the requested tag (project decision), until releases
+# move to the reusable signing workflow. No SLSA level is asserted here. Permissions: the owner's release procedure (private).
+# STATUS: local only; nothing has run.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - name: Harden the runner (block egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            go.dev:443
+            dl.google.com:443
+            storage.googleapis.com:443
+            proxy.golang.org:443
+            sum.golang.org:443
+      - name: Validate release mode (unset means private)
+        id: mode
+        env:
+          RELEASE_MODE: ${{ vars.RELEASE_MODE }}
+        run: |
+          case "$RELEASE_MODE" in
+            ''|private|public) ;;
+            *) echo "::error::unknown RELEASE_MODE: no release"; exit 1 ;;
+          esac
+      - name: Check out (full history, branches and annotated tags)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build the tag check from main, not from the tagged commit
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/main" refs/remotes/origin/main
+          go -C "$RUNNER_TEMP/main" build -trimpath -o "$RUNNER_TEMP/repo-checks" ./tools/repo-checks
+      - name: Refuse an unsigned tag, an unknown signer and a commit that is not on main
+        env:
+          ALLOWED_SIGNERS: ${{ vars.RELEASE_ALLOWED_SIGNERS }}
+        run: |
+          printf '%s\n' "$ALLOWED_SIGNERS" > "$RUNNER_TEMP/allowed_signers"
+          "$RUNNER_TEMP/repo-checks" tag-verify -repo . -tag "$GITHUB_REF_NAME" -commit "$GITHUB_SHA" \
+            -main refs/remotes/origin/main -signers "$RUNNER_TEMP/allowed_signers"
+
+  self-scan:
+    name: self-scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - name: Harden the runner (block egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            go.dev:443
+            dl.google.com:443
+            storage.googleapis.com:443
+            proxy.golang.org:443
+            sum.golang.org:443
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build the CLI
+        run: go build -o "$RUNNER_TEMP/secruna" ./cmd/secruna
+      - name: Scan the release commit; no finding at low or above
+        run: '"$RUNNER_TEMP/secruna" scan . --strict --deterministic --min-severity info --fail-on low --format md'
+
+  # Gate G15 on the release commit.
+  required-tests:
+    name: required-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - name: Harden the runner (block egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            go.dev:443
+            dl.google.com:443
+            storage.googleapis.com:443
+            proxy.golang.org:443
+            sum.golang.org:443
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Every test of testdata/required-tests.yaml ran and passed (G15)
+        run: make required-tests
+
+  # The claims register gate (NFR-0.14, SEC-1; claims-register.md §7). Runs the claims
+  # check on the tagged commit; the publishing job needs it, so a release cannot be drafted while a
+  # public claim lacks a row, a marker or a required backing.
+  claims:
+    name: claims
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - name: Harden the runner (block egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            go.dev:443
+            dl.google.com:443
+            storage.googleapis.com:443
+            proxy.golang.org:443
+            sum.golang.org:443
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Every public claim has a row, its markers and an existing, required backing
+        run: make claims
+
+  # Item 27 of the release checklist (sdl.md §6).
+  sarif-fresh:
+    name: sarif-fresh
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read # the runs and jobs of sarif-upload.yml
+      contents: read # actions/checkout of this repository, private until the first public release
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - name: Harden the runner (block egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            go.dev:443
+            dl.google.com:443
+            storage.googleapis.com:443
+            proxy.golang.org:443
+            sum.golang.org:443
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: The jobs of the sarif-upload.yml runs on main of the last 8 days
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          since=$(date -u -d '8 days ago' +%Y-%m-%d)
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/sarif-upload.yml/runs?branch=main&created=>=$since&per_page=100" \
+            --jq '.workflow_runs[].id' > "$RUNNER_TEMP/runs.txt"
+          : > "$RUNNER_TEMP/jobs.ndjson"
+          while read -r id; do
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" --jq '.jobs[]' >> "$RUNNER_TEMP/jobs.ndjson"
+          done < "$RUNNER_TEMP/runs.txt"
+          jq -s '{jobs: .}' "$RUNNER_TEMP/jobs.ndjson" > "$RUNNER_TEMP/jobs.json"
+      - name: Job upload succeeded on main within 7 days; a skipped upload does not count
+        run: go run ./tools/repo-checks/sarifupload/cmd/sarifupload fresh -jobs "$RUNNER_TEMP/jobs.json" -now "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+  platforms:
+    name: platforms
+    uses: ./.github/workflows/platforms.yml # zizmor: ignore[self-repository] the release commit itself (ADR 0026)
+    # The called jobs may not ask for more than the caller grants: gate reads the pull request and
+    # report opens an issue (both only on their own events; neither runs on a tag).
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: write
+
+  # The first of the two builds of sdl.md §5.3: unsigned binaries on ubuntu-24.04 (x86-64), their
+  # SHA-256 handed to rebuild as checksums-unsigned.txt. Nothing is signed or uploaded here.
+  build:
+    name: build
+    needs: [tag]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      GOTOOLCHAIN: local
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
+      snapshot-sums: ${{ steps.snapshot-sums.outputs.sums }}
+    steps:
+      - name: Harden the runner (block egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            go.dev:443
+            dl.google.com:443
+            storage.googleapis.com:443
+            proxy.golang.org:443
+            sum.golang.org:443
+            nodejs.org:443
+            registry-1.docker.io:443
+            auth.docker.io:443
+            production.cloudflare.docker.com:443
+      - name: Check out (full history, for the commit time and the version)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install the pinned GoReleaser
+        run: make tools TOOLS=goreleaser
+      - name: Snapshot build of all five targets
+        run: bin/goreleaser release --snapshot --clean --skip=docker
+      - name: Node.js for npm snapshot packaging
+        if: ${{ vars.RELEASE_MODE == 'public' }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Pack the real snapshot and install it in a clean container
+        if: ${{ vars.RELEASE_MODE == 'public' }}
+        run: |
+          docker pull node:24.22.3-bookworm-slim
+          version=$(sed -n 's/^.*  secruna_\(.*\)_linux_amd64.tar.gz$/\1/p' dist/release/checksums.txt)
+          integrations/npm/test/install_test.sh dist/release "$version"
+      - name: Snapshot hashes for the independent rebuild
+        id: snapshot-sums
+        run: |
+          make release-sums
+          { echo 'sums<<SUMS_END'; cat dist/release/checksums-unsigned.txt; echo 'SUMS_END'; } >> "$GITHUB_OUTPUT"
+      - name: Build the five targets (no publication, no image)
+        run: bin/goreleaser release --clean --skip=publish,docker,announce
+      - name: SHA-256 of the five unsigned binaries (checksums-unsigned.txt)
+        id: sums
+        run: |
+          make release-sums
+          { echo 'sums<<SUMS_END'; cat dist/release/checksums-unsigned.txt; echo 'SUMS_END'; } >> "$GITHUB_OUTPUT"
+
+  # The independent rebuild of sdl.md §5.3 on the other host architecture (arm64), cross-compiling the
+  # same five targets. A difference fails this job, naming the target, and no job that signs or
+  # publishes starts (`tools/repo-checks/reproduce workflow`, run by `make workflows`, asserts it).
+  rebuild:
+    name: rebuild
+    needs: [build]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      GOTOOLCHAIN: local
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
+    steps:
+      - name: Harden the runner (block egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            go.dev:443
+            dl.google.com:443
+            storage.googleapis.com:443
+            proxy.golang.org:443
+            sum.golang.org:443
+      - name: Check out (full history, for the commit time and the version)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install the pinned GoReleaser
+        run: make tools TOOLS=goreleaser
+      - name: Independent snapshot build of all five targets
+        run: bin/goreleaser release --snapshot --clean --skip=docker
+      - name: Compare snapshots across host architectures and run the negative control
+        env:
+          SNAPSHOT_SUMS: ${{ needs.build.outputs.snapshot-sums }}
+        run: |
+          printf '%s\n' "$SNAPSHOT_SUMS" > "$RUNNER_TEMP/snapshot-sums.txt"
+          make rebuild-compare WANT="$RUNNER_TEMP/snapshot-sums.txt"
+          make rebuild-negctl WANT="$RUNNER_TEMP/snapshot-sums.txt"
+      - name: Build the five targets again (no publication, no image)
+        run: bin/goreleaser release --clean --skip=publish,docker,announce
+      - name: SHA-256 of the five unsigned binaries of the rebuild
+        id: sums
+        run: |
+          make release-sums
+          { echo 'sums<<SUMS_END'; cat dist/release/checksums-unsigned.txt; echo 'SUMS_END'; } >> "$GITHUB_OUTPUT"
+      - name: Compare with the build on ubuntu-24.04; a difference stops the release
+        env:
+          BUILD_SUMS: ${{ needs.build.outputs.sums }}
+        run: |
+          printf '%s\n' "$BUILD_SUMS" > "$RUNNER_TEMP/build-sums.txt"
+          make rebuild-compare WANT="$RUNNER_TEMP/build-sums.txt"
+      - name: Negative control (linux/amd64 relinked with the host name must fail and be named)
+        run: make rebuild-negctl WANT="$RUNNER_TEMP/build-sums.txt"
+
+  private-self-test:
+    if: ${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}
+    needs: [platforms, rebuild]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      GOTOOLCHAIN: local
+      COSIGN_PASSWORD: ""
+      SYFT_CHECK_FOR_APP_UPDATE: "false"
+    steps:
+      - name: Private dry-run runner (block egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            go.dev:443
+            dl.google.com:443
+            storage.googleapis.com:443
+            proxy.golang.org:443
+            sum.golang.org:443
+            nodejs.org:443
+            registry.npmjs.org:443
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Copy the source and build metadata into RUNNER_TEMP
+        run: git clone --no-hardlinks . "$RUNNER_TEMP/private-dry-run"
+      - name: Dry-run archives, SBOMs and isolated checksum signature
+        id: dry-run
+        working-directory: ${{ runner.temp }}/private-dry-run
+        env:
+          REBUILD_SUMS: ${{ needs.rebuild.outputs.sums }}
+        run: |
+          make tools TOOLS="goreleaser cosign syft"
+          bin/goreleaser release --clean --skip=publish,docker,announce
+          make release-sums
+          printf '%s\n' "$REBUILD_SUMS" > "$RUNNER_TEMP/rebuild-sums.txt"
+          make rebuild-compare WANT="$RUNNER_TEMP/rebuild-sums.txt"
+          for archive in dist/release/secruna_*.tar.gz dist/release/secruna_*.zip; do
+            bin/syft scan "file:$archive" --output "spdx-json=$archive.spdx.json"
+            test -s "$archive.spdx.json"
+          done
+          mkdir -p "$RUNNER_TEMP/private-signing"
+          trap 'rm -f "$RUNNER_TEMP/private-signing/cosign.key" "$RUNNER_TEMP/private-signing/cosign.pub"' EXIT
+          bin/cosign generate-key-pair --output-key-prefix "$RUNNER_TEMP/private-signing/cosign"
+          bin/cosign sign-blob --yes --key "$RUNNER_TEMP/private-signing/cosign.key" --tlog-upload=false --use-signing-config=false --output-signature dist/release/checksums.txt.sig dist/release/checksums.txt
+          bin/cosign verify-blob --key "$RUNNER_TEMP/private-signing/cosign.pub" --signature dist/release/checksums.txt.sig --insecure-ignore-tlog=true dist/release/checksums.txt
+          (cd dist/release && sha256sum --check --strict checksums.txt)
+          cp dist/release/checksums.txt "$RUNNER_TEMP/changed-checksums.txt"
+          printf 'changed\n' >> "$RUNNER_TEMP/changed-checksums.txt"
+          if bin/cosign verify-blob --key "$RUNNER_TEMP/private-signing/cosign.pub" --signature dist/release/checksums.txt.sig --insecure-ignore-tlog=true "$RUNNER_TEMP/changed-checksums.txt"; then
+            echo "::error::changed checksums were accepted"; exit 1
+          fi
+          echo "private dry run: archives, SBOMs, signature verified; changed checksums refused"
+
+      - name: Node for snapshot wrapper packaging
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Snapshot wrapper packages with an isolated throw-away key
+        working-directory: ${{ runner.temp }}/private-dry-run
+        env:
+          SNAPSHOT_IMAGE: ${{ vars.CIWRAPPERS_SNAPSHOT_IMAGE }}
+        run: bash tools/gen/ciwrappers/rehearse.sh dist/release "$GITHUB_REF_NAME" "$SNAPSHOT_IMAGE" "$RUNNER_TEMP/snapshot-wrappers"
+
+  release:
+    name: release
+    needs: [tag, self-scan, required-tests, claims, platforms, sarif-fresh, rebuild]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: write # create the draft release and upload its assets with the job token
+      packages: write # public-only image steps publish to GHCR
+      id-token: write # cosign keyless: Fulcio issues the signing certificate for this job's OIDC token
+      # A later change adds the provenance step (actions/attest) to this job and attestations: write here only.
+    env:
+      GOTOOLCHAIN: local
+      SYFT_CHECK_FOR_APP_UPDATE: "false"
+    steps:
+      - name: Private runner (block egress)
+        if: ${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            uploads.github.com:443
+            go.dev:443
+            dl.google.com:443
+            storage.googleapis.com:443
+            proxy.golang.org:443
+            sum.golang.org:443
+            appstoreconnect.apple.com:443
+            notary-submissions-prod.s3.us-west-2.amazonaws.com:443
+            timestamp.apple.com:80
+      - name: Harden the runner (block egress)
+        if: ${{ vars.RELEASE_MODE == 'public' }}
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            uploads.github.com:443
+            go.dev:443
+            dl.google.com:443
+            storage.googleapis.com:443
+            proxy.golang.org:443
+            sum.golang.org:443
+            ghcr.io:443
+            pkg-containers.githubusercontent.com:443
+            gcr.io:443
+            registry-1.docker.io:443
+            auth.docker.io:443
+            production.cloudflare.docker.com:443
+            fulcio.sigstore.dev:443
+            rekor.sigstore.dev:443
+            tuf-repo-cdn.sigstore.dev:443
+            appstoreconnect.apple.com:443
+            notary-submissions-prod.s3.us-west-2.amazonaws.com:443
+            timestamp.apple.com:80
+      - name: Refuse a release without the notarisation secrets or the tap token
+        if: ${{ vars.RELEASE_MODE == 'public' }}
+        env:
+          MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
+          MACOS_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          missing=0
+          for name in MACOS_SIGN_P12 MACOS_SIGN_PASSWORD MACOS_NOTARY_ISSUER_ID MACOS_NOTARY_KEY_ID MACOS_NOTARY_KEY HOMEBREW_TAP_TOKEN; do
+            if [ -z "$(printenv "$name")" ]; then
+              echo "::error::the secret $name of the environment release is absent or empty: no release"
+              missing=1
+            fi
+          done
+          exit "$missing"
+      - name: Check out (full history, for the commit time and the version)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Private prerequisites (release environment and committed public key)
+        id: private-preflight
+        if: ${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+          MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
+          MACOS_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+        run: |
+          if [ ! -s release/cosign.pub ]; then
+            echo "::error::committed release public key is missing: provision it before the first release; no release"
+            exit 1
+          fi
+          for name in COSIGN_PRIVATE_KEY COSIGN_PASSWORD MACOS_SIGN_P12 MACOS_SIGN_PASSWORD MACOS_NOTARY_ISSUER_ID MACOS_NOTARY_KEY_ID MACOS_NOTARY_KEY; do
+            if [ -z "$(printenv "$name")" ]; then
+              echo "::error::the secret $name of the environment release is absent or empty: no release"
+              exit 1
+            fi
+          done
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: go version equals the toolchain line of go.mod
+        run: |
+          want=$(sed -n 's/^toolchain //p' go.mod)
+          got=$(go version | cut -d' ' -f3)
+          echo "go.mod toolchain: ${want:-absent}; go version: $got"
+          test -n "$want"
+          test "$got" = "$want"
+      - name: Install the pinned GoReleaser, cosign and syft
+        run: make tools TOOLS="goreleaser cosign syft"
+      # The images stay in the local daemon for publish-images. Their binaries must be the ones that
+      # rebuild compared (sdl.md §5.3): this run's binaries are compared with rebuild, then the binary
+      # inside each of the four images with this run's checksums-unsigned.txt. A difference stops here.
+      - name: Build both images for both architectures; their binaries equal those rebuild compared (public mode only)
+        id: build-images
+        if: ${{ vars.RELEASE_MODE == 'public' }}
+        env:
+          IMAGE_REBUILD_SUMS: ${{ needs.rebuild.outputs.sums }}
+        run: |
+          bin/goreleaser release --clean --skip=publish,announce
+          make release-sums
+          printf '%s\n' "$IMAGE_REBUILD_SUMS" > "$RUNNER_TEMP/image-rebuild-sums.txt"
+          make rebuild-compare WANT="$RUNNER_TEMP/image-rebuild-sums.txt"
+          make image-binaries
+      - name: Build the five unsigned binaries (no secret, no signature, no publication, no image)
+        run: bin/goreleaser release --clean --skip=publish,docker,announce
+      - name: checksums-unsigned.txt; the binaries to be signed equal those that rebuild compared
+        env:
+          REBUILD_SUMS: ${{ needs.rebuild.outputs.sums }}
+        run: |
+          make release-sums
+          printf '%s\n' "$REBUILD_SUMS" > "$RUNNER_TEMP/rebuild-sums.txt"
+          make rebuild-compare WANT="$RUNNER_TEMP/rebuild-sums.txt"
+          # The signing run below starts with --clean: keep the list and the archive checksums of this run.
+          cp dist/release/checksums-unsigned.txt "$RUNNER_TEMP/checksums-unsigned.txt"
+          cp dist/release/checksums.txt "$RUNNER_TEMP/checksums-compared.txt"
+      - name: Build again, sign and notarise the darwin binaries; five archives, checksums.txt, the cask (no publication, no image)
+        env:
+          MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
+          MACOS_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+        run: |
+          set -o pipefail
+          bin/goreleaser release --clean --skip=publish,docker,announce 2>&1 | tee "$RUNNER_TEMP/goreleaser.log"
+          # GoReleaser only logs a notarisation that timed out; both darwin binaries must be accepted.
+          test "$(grep -c 'notarized.*binary' "$RUNNER_TEMP/goreleaser.log")" -eq 2
+          test -s dist/release/homebrew/Casks/secruna.rb
+          # Signed binaries cannot be compared with rebuild (sdl.md §5.3): the archives of this run that
+          # hold no darwin binary must equal those of the compared run, and the list is the compared one.
+          grep -v _darwin_ "$RUNNER_TEMP/checksums-compared.txt" > "$RUNNER_TEMP/checksums-compared-other.txt"
+          grep -v _darwin_ dist/release/checksums.txt | cmp - "$RUNNER_TEMP/checksums-compared-other.txt"
+          cp "$RUNNER_TEMP/checksums-unsigned.txt" dist/release/checksums-unsigned.txt
+      - name: Private checksum signature and immediate verification
+        id: private-sign
+        if: ${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          bin/cosign sign-blob --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false --use-signing-config=false --output-signature dist/release/checksums.txt.sig dist/release/checksums.txt
+          bin/cosign verify-blob --key release/cosign.pub --signature dist/release/checksums.txt.sig --insecure-ignore-tlog=true dist/release/checksums.txt
+      - name: Sign checksums.txt (cosign keyless, Sigstore bundle)
+        if: ${{ vars.RELEASE_MODE == 'public' }}
+        run: bin/cosign sign-blob --yes --bundle dist/release/checksums.txt.sigstore.json dist/release/checksums.txt
+      - name: One SPDX SBOM per archive (syft)
+        run: |
+          for archive in dist/release/secruna_*.tar.gz dist/release/secruna_*.zip; do
+            bin/syft scan "file:$archive" --output "spdx-json=$archive.spdx.json"
+          done
+      # Not yet: build provenance of the archives (actions/attest) here, and its verification below.
+      - name: Verify the signature, the checksums and the SBOMs against the built files (tech-stack.md §8)
+        if: ${{ vars.RELEASE_MODE == 'public' }}
+        working-directory: dist/release
+        run: |
+          ../../bin/cosign verify-blob --bundle checksums.txt.sigstore.json \
+            --certificate-identity-regexp '^https://github\.com/secruna/secruna/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
+          sha256sum --check --strict checksums.txt
+          for archive in secruna_*.tar.gz secruna_*.zip; do
+            grep -q "  $archive\$" checksums.txt
+            test -s "$archive.spdx.json"
+          done
+      - name: Private archive checksums and SBOMs
+        id: private-verify
+        if: ${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}
+        working-directory: dist/release
+        run: |
+          sha256sum --check --strict checksums.txt
+          for archive in secruna_*.tar.gz secruna_*.zip; do
+            grep -q "  $archive\$" checksums.txt
+            test -s "$archive.spdx.json"
+          done
+      - name: Render the private CI installer from verified release checksums
+        id: private-installer
+        if: ${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}
+        run: tools/go run ./tools/gen/installci --dry-run --release dist/release --cosign bin/cosign --key release/cosign.pub
+      - name: Render the public CI installer from verified release checksums
+        id: public-installer
+        if: ${{ vars.RELEASE_MODE == 'public' }}
+        run: tools/go run ./tools/gen/installci --dry-run --release dist/release --cosign bin/cosign
+      - name: Record the CI installer digest
+        run: |
+          (cd dist/release && sha256sum install-ci.sh > install-ci.sh.sha256)
+      - name: Private draft with archives, checksums, signature and SBOMs
+        id: private-draft
+        if: ${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME"
+          --notes "Private release. Public channels, keyless signatures and provenance attestations are deferred until the public switch."
+          dist/release/secruna_*.tar.gz dist/release/secruna_*.zip dist/release/secruna_*.spdx.json
+          dist/release/checksums.txt dist/release/checksums.txt.sig dist/release/checksums-unsigned.txt
+          dist/release/install-ci.sh dist/release/install-ci.sh.sha256
+      - name: Publish images, sign their digests and attach SPDX attestations
+        id: publish-images
+        if: ${{ vars.RELEASE_MODE == 'public' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGISTRY_USER: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$REGISTRY_USER" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          version=${GITHUB_REF_NAME#v}
+          identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF"
+          issuer=https://token.actions.githubusercontent.com
+          notes=dist/release/image-digests.md
+          printf 'Container image digests (linux amd64 and arm64)\n\n' > "$notes"
+          for image in secruna secruna-ci; do
+            repo=ghcr.io/secruna/$image
+            for arch in amd64 arm64; do
+              tag=$repo:$version-$arch
+              docker push "$tag"
+              digest=$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}')
+              printf '%s\n' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'
+              ref=$repo@$digest
+              printf '%s\n' "$ref" > "dist/release/$image-$arch.ref"
+              sbom=dist/release/$image-$arch.spdx.json
+              bin/syft scan "registry:$ref" --output "spdx-json=$sbom"
+              test -s "$sbom"
+              bin/cosign sign --yes "$ref"
+              bin/cosign attest --yes --type spdxjson --predicate "$sbom" "$ref"
+              bin/cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$ref"
+              bin/cosign verify-attestation --type spdxjson --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$ref"
+              printf '* %s: `%s`\n' "$arch" "$ref" >> "$notes"
+            done
+            docker buildx imagetools create --tag "$repo:$version" "$(cat "dist/release/$image-amd64.ref")" "$(cat "dist/release/$image-arm64.ref")"
+            digest=$(docker buildx imagetools inspect "$repo:$version" --format '{{.Manifest.Digest}}')
+            printf '%s\n' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'
+            index=$repo@$digest
+            bin/cosign sign --yes "$index"
+            for arch in amd64 arm64; do
+              sbom=dist/release/$image-$arch.spdx.json
+              bin/cosign attest --yes --type spdxjson --predicate "$sbom" "$index"
+            done
+            bin/cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$index"
+            bin/cosign verify-attestation --type spdxjson --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$index"
+            printf '* multi-architecture: `%s`\n' "$index" >> "$notes"
+          done
+          cat "$notes"
+      - name: Bind wrapper image digest to this release and sign the mapping
+        if: ${{ vars.RELEASE_MODE == 'public' }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/secruna/secruna-ci@$(docker buildx imagetools inspect "ghcr.io/secruna/secruna-ci:${GITHUB_REF_NAME#v}" --format '{{.Manifest.Digest}}')"
+          identity="https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"
+          issuer=https://token.actions.githubusercontent.com
+          bin/cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$image"
+          bin/cosign verify-attestation --type spdxjson --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$image"
+          jq -n --arg version "${GITHUB_REF_NAME#v}" --arg image "$image" '{version: $version, image: $image}' > dist/release/ciwrappers.json
+          bin/cosign sign-blob --yes --bundle dist/release/ciwrappers.json.sigstore.json dist/release/ciwrappers.json
+      - name: Create the release as a draft; the owner publishes it
+        if: ${{ vars.RELEASE_MODE == 'public' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME"
+          --notes-file dist/release/image-digests.md
+          dist/release/secruna_* dist/release/checksums.txt dist/release/checksums.txt.sigstore.json
+          dist/release/checksums-unsigned.txt dist/release/homebrew/Casks/secruna.rb
+          dist/release/install-ci.sh dist/release/install-ci.sh.sha256
+          dist/release/secruna-*.spdx.json dist/release/image-digests.md
+          dist/release/ciwrappers.json dist/release/ciwrappers.json.sigstore.json
+
+  npm-publish:
+    if: ${{ vars.RELEASE_MODE == 'public' }}
+    name: npm-publish
+    needs: [tag, self-scan, required-tests, platforms, sarif-fresh, rebuild, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      # npm trusted publishing exchanges this token for a short-lived publish credential and signs
+      # the provenance statement with it.
+      id-token: write
+    steps:
+      - name: Harden the runner (block egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443
+            go.dev:443
+            dl.google.com:443
+            storage.googleapis.com:443
+            proxy.golang.org:443
+            sum.golang.org:443
+            nodejs.org:443
+            registry.npmjs.org:443
+            fulcio.sigstore.dev:443
+            rekor.sigstore.dev:443
+            tuf-repo-cdn.sigstore.dev:443
+            registry-1.docker.io:443
+            auth.docker.io:443
+            production.cloudflare.docker.com:443
+      - name: Check out (full history, for the commit time and the version)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Node.js (the version of .nvmrc; npm registry for trusted publishing)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Fetch the owner-published archives; refuse drafts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)
+          test "$draft" = false
+          gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/npm-release" \
+            --pattern 'secruna_*.tar.gz' --pattern 'secruna_*.zip' \
+            --pattern checksums.txt --pattern checksums.txt.sigstore.json
+      - name: Install the pinned build and verification tools
+        run: make tools TOOLS="goreleaser cosign"
+      - name: Verify the checksum signature from the reusable signing workflow
+        run: |
+          bin/cosign verify-blob --bundle "$RUNNER_TEMP/npm-release/checksums.txt.sigstore.json" \
+            --certificate-identity-regexp '^https://github.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@refs/tags/v[0-9]+$' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$RUNNER_TEMP/npm-release/checksums.txt"
+      - name: Independent unsigned build for comparison only (not the npm input)
+        run: bin/goreleaser release --clean --skip=publish,docker,announce
+      - name: Compare the unsigned build with the independent rebuild before packaging
+        env:
+          REBUILD_SUMS: ${{ needs.rebuild.outputs.sums }}
+        run: |
+          printf '%s\n' "$REBUILD_SUMS" > "$RUNNER_TEMP/npm-rebuild-sums.txt"
+          make rebuild-compare WANT="$RUNNER_TEMP/npm-rebuild-sums.txt"
+      - name: Pack and install the npm packages with scripts disabled; version and exit codes
+        run: |
+          docker pull node:24.22.3-bookworm-slim
+          integrations/npm/test/install_test.sh "$RUNNER_TEMP/npm-release" "${GITHUB_REF_NAME#v}"
+      - name: Stamp the six packages (refuses any scripts key)
+        run: tools/go run ./tools/gen/npm -dist "$RUNNER_TEMP/npm-release" -version "${GITHUB_REF_NAME#v}" -out dist/npm
+      - name: Publish the platform packages, then the launcher (trusted publishing, provenance)
+        run: |
+          for pkg in cli-darwin-arm64 cli-darwin-x64 cli-linux-arm64 cli-linux-x64 cli-win32-x64 cli; do
+            npm publish --provenance --access public --ignore-scripts "dist/npm/$pkg"
+          done
+
+  cask-publish:
+    if: ${{ vars.RELEASE_MODE == 'public' }}
+    name: cask-publish
+    needs: [tag, self-scan, required-tests, platforms, sarif-fresh, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read # read the published release; the tap is written with the tap token
+    steps:
+      - name: Harden the runner (block egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+      - name: The cask of the published release; every archive it names is in checksums.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = false
+          gh release download "$GITHUB_REF_NAME" --pattern secruna.rb --pattern checksums.txt
+          sums=$(sed -n 's/^ *sha256 "\([0-9a-f]\{64\}\)"$/\1/p' secruna.rb)
+          test "$(printf '%s\n' "$sums" | grep -c .)" -eq 4
+          for sum in $sums; do
+            grep -q "^$sum  secruna_" checksums.txt
+          done
+      - name: Commit the cask to secruna/homebrew-tap (fine-grained token limited to the tap)
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          test -n "$GH_TOKEN"
+          file=repos/secruna/homebrew-tap/contents/Casks/secruna.rb
+          content=$(base64 -w0 secruna.rb)
+          if sha=$(gh api "$file" --jq .sha); then
+            gh api --silent --method PUT "$file" -f message="secruna $GITHUB_REF_NAME" -f content="$content" -f sha="$sha"
+          else
+            gh api --silent --method PUT "$file" -f message="secruna $GITHUB_REF_NAME" -f content="$content"
+          fi
+
+  # The GitHub Action channel (tech-stack.md §8, sdl.md §5.5). The token is read by the
+  # last step only. Nothing here has run: the first run is against a scratch repository.
+  action-mirror:
+    if: ${{ vars.RELEASE_MODE == 'public' }}
+    name: action-mirror
+    needs: [tag, self-scan, required-tests, platforms, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read # read the published release; the action repository is written with its own token
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - name: Harden the runner (block egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            go.dev:443
+            dl.google.com:443
+            storage.googleapis.com:443
+            proxy.golang.org:443
+            sum.golang.org:443
+            tuf-repo-cdn.sigstore.dev:443
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install the pinned cosign
+        run: make tools TOOLS=cosign
+      - name: checksums.txt and its signature bundle from the published release (refuses a draft)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = false
+          gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/release" \
+            --pattern checksums.txt --pattern checksums.txt.sigstore.json
+      - name: Build the mirrored tree (dry run); cosign verifies checksums.txt, every action reference becomes a commit
+        id: tree
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          go run ./tools/gen/actionmirror --dry-run --release "$RUNNER_TEMP/release" --version "$version" \
+            --cosign bin/cosign --out dist/action-mirror
+          test "$(grep -c "^[0-9a-f]\{64\}  secruna_${version}_" dist/action-mirror/checksums.txt)" -eq 5
+          if grep -n '@v[0-9]' dist/action-mirror/action.yml; then exit 1; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build the CLI
+        run: go build -trimpath -o "$RUNNER_TEMP/build/secruna" ./cmd/secruna
+      - name: Scan the mirrored tree; no finding at low or above
+        run: '"$RUNNER_TEMP/build/secruna" scan dist/action-mirror --strict --deterministic --min-severity info --fail-on low --format md'
+      - name: Tests of install.sh from the mirrored tree
+        run: bash dist/action-mirror/test/install_test.sh
+      - name: Tests of scan.sh and action.yml from the mirrored tree
+        run: bash dist/action-mirror/test/scan_test.sh "$RUNNER_TEMP/build/secruna"
+      - name: Copy the fixture with a high finding into a new git work tree
+        run: cp -R testdata/fixtures/scan-action/high "$RUNNER_TEMP/fixture-high" && git init -q "$RUNNER_TEMP/fixture-high"
+      - name: Run the mirrored action; it installs the published release, checked against the filled checksums.txt
+        id: action
+        uses: ./dist/action-mirror # zizmor: ignore[self-repository] the tree built above from the release commit
+        with:
+          path: ${{ runner.temp }}/fixture-high
+          fail-on: critical
+          format: sarif,json
+          version: ${{ steps.tree.outputs.version }}
+      - name: Check the documented outputs
+        env:
+          EXIT_CODE: ${{ steps.action.outputs.exit-code }}
+          FINDINGS: ${{ steps.action.outputs.findings }}
+          SARIF_FILE: ${{ steps.action.outputs.sarif-file }}
+          JSON_FILE: ${{ steps.action.outputs.json-file }}
+        run: |
+          printf 'exit-code=%s findings=%s\n' "$EXIT_CODE" "$FINDINGS"
+          test "$EXIT_CODE" = 0
+          test "$FINDINGS" -ge 1
+          test -s "$SARIF_FILE"
+          grep -q SCN-601 "$JSON_FILE"
+      - name: Publish the tree to the action repository; the version tag is created once, v1 moves
+        env:
+          ACTION_MIRROR_TOKEN: ${{ secrets.ACTION_MIRROR_TOKEN }}
+          ACTION_MIRROR_REPOSITORY: ${{ vars.ACTION_MIRROR_REPOSITORY }}
+        run: |
+          test -n "$ACTION_MIRROR_TOKEN"
+          test -n "$ACTION_MIRROR_REPOSITORY"
+          go run ./tools/gen/actionmirror --release "$RUNNER_TEMP/release" --version "${GITHUB_REF_NAME#v}" \
+            --cosign bin/cosign --out "$RUNNER_TEMP/action-mirror" --repository "$ACTION_MIRROR_REPOSITORY"
+
+  # One preparation job per wrapper. No target-catalogue credentials or publishing.
+  # The owner publishes the draft before rerunning these jobs. The jobs
+  # publish-gitlab, publish-azure, publish-bitbucket and publish-circleci are not here yet.
+  ciwrappers:
+    if: ${{ vars.RELEASE_MODE == 'public' }}
+    needs: [tag, self-scan, required-tests, platforms, rebuild, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: release # owner approval before granting the production signing identity
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [gitlab, azure, bitbucket, circleci]
+    permissions:
+      contents: read
+      id-token: write # keyless signatures of prepared package indexes and pipe archives
+    env:
+      GOTOOLCHAIN: local
+      RELEASE_MODE: ${{ vars.RELEASE_MODE }}
+    steps:
+      - name: Harden runner (block egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            go.dev:443
+            dl.google.com:443
+            storage.googleapis.com:443
+            proxy.golang.org:443
+            sum.golang.org:443
+            ghcr.io:443
+            pkg-containers.githubusercontent.com:443
+            tuf-repo-cdn.sigstore.dev:443
+            fulcio.sigstore.dev:443
+            rekor.sigstore.dev:443
+            registry.npmjs.org:443
+            nodejs.org:443
+      - name: Check out release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pinned Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Node for Azure packaging
+        if: matrix.system == 'azure'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Pinned signing and SBOM tools
+        run: make tools TOOLS="cosign syft"
+      - name: Fetch published release inputs (refuse drafts)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = false
+          gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/wrapper-release" \
+            --pattern checksums.txt --pattern checksums.txt.sigstore.json \
+            --pattern ciwrappers.json --pattern ciwrappers.json.sigstore.json
+      - name: Verify and render four pinned trees
+        run: |
+          tools/go run ./tools/gen/ciwrappers --dry-run --release "$RUNNER_TEMP/wrapper-release" \
+            --tag "$GITHUB_REF_NAME" --out "$RUNNER_TEMP/wrappers" --cosign bin/cosign
+      - name: Package and exercise this wrapper; stop before publication
+        env:
+          WRAPPER_SYSTEM: ${{ matrix.system }}
+        run: bash tools/gen/ciwrappers/package.sh "$WRAPPER_SYSTEM" "$RUNNER_TEMP/wrappers" public

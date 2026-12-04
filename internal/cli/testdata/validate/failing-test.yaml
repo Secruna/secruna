@@ -1,0 +1,18 @@
+# The second embedded test fails: git status is auto, not blocked.
+version: 1
+name: acme-failing
+mode: observe
+
+rules:
+  - id: push-needs-lead
+    when: { kind: shell, class: publish }
+    then: { ask: { approvers: leads } }
+    reason: "Publishing needs a lead."
+
+tests:
+  - name: "push goes to the leads"
+    action: { shell: "git push origin main" }
+    expect: { ask: { approvers: leads } }
+  - name: "status is blocked"
+    action: { shell: "git status" }
+    expect: blocked

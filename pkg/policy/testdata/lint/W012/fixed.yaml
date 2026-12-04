@@ -1,0 +1,8 @@
+# layer: org
+version: 1
+name: w012
+rules:
+  - id: web-fetch-asks
+    when: { client: claude-code, native_tool: WebFetch }
+    then: ask
+    reason: "Fetches leave the machine."

@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    // alice turned this back on deliberately
+    "disableBypassPermissionsMode": "enable",
+    "deny": ["Read(./.env)"]
+  }
+}

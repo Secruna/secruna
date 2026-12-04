@@ -1,0 +1,373 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+)
+
+// fakeBinary builds testdata/fakesecruna under the given name, which selects
+// its renderer branch.
+func fakeBinary(t *testing.T, name string) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), name)
+	out, err := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "./testdata/fakesecruna").CombinedOutput()
+	if err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	return bin
+}
+
+func runTool(ctx context.Context, args ...string) (int, string) {
+	var out bytes.Buffer
+	code := run(ctx, args, &out, &out)
+	return code, out.String()
+}
+
+// scanLeg scans testdata/root with bin in a work directory under parent and
+// returns the output directory.
+func scanLeg(t *testing.T, bin, parent string) string {
+	t.Helper()
+	out := filepath.Join(parent, "out")
+	code, log := runTool(t.Context(), "scan", "-bin", bin, "-root", "testdata/root", "-work", filepath.Join(parent, "work"), "-out", out)
+	if code != 0 {
+		t.Fatalf("scan exit %d:\n%s", code, log)
+	}
+	return out
+}
+
+// TestScanListsEveryFixtureWithATree: the corpus fixtures and rule cases with
+// a tree/ or home/ are scanned, in byte order, including both scopes together.
+func TestScanListsEveryFixtureWithATree(t *testing.T) {
+	out := scanLeg(t, fakeBinary(t, "stable"), t.TempDir())
+	sums, err := os.ReadFile(filepath.Join(out, sumsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, l := range strings.Split(strings.TrimSpace(string(sums)), "\n") {
+		got = append(got, l[strings.Index(l, "  ")+2:])
+	}
+	want := []string{
+		"corpus/one.all.json", "corpus/one.all.sarif", "corpus/one.json", "corpus/one.sarif",
+		"corpus/one.user.json", "corpus/one.user.sarif", "corpus/useronly.user.json", "corpus/useronly.user.sarif",
+		"rules/SCN-900.tests/tp-1.json", "rules/SCN-900.tests/tp-1.sarif",
+		"rules/SCN-900.tests/useronly.user.json", "rules/SCN-900.tests/useronly.user.sarif",
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("%s (-want +got):\n%s", sumsFile, diff)
+	}
+}
+
+// TestCompareIdenticalLegs: two checkout-like work directories with different
+// absolute paths give identical hashes, and the hash table is printed.
+func TestCompareIdenticalLegs(t *testing.T) {
+	bin := fakeBinary(t, "stable")
+	a := scanLeg(t, bin, t.TempDir())
+	b := scanLeg(t, bin, filepath.Join(t.TempDir(), "a", "longer", "path"))
+	code, log := runTool(t.Context(), "compare", "first="+a, "second="+b)
+	if code != 0 {
+		t.Fatalf("compare exit %d, want 0:\n%s", code, log)
+	}
+	for _, want := range []string{"corpus/one.json", "rules/SCN-900.tests/tp-1.sarif", "first", "second", "identical"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("log lacks %q:\n%s", want, log)
+		}
+	}
+}
+
+// TestCompareCatchesMapOrder: a renderer branch that
+// depends on map iteration order makes the comparison fail and print the
+// first differing fixture with a unified diff of its JSON. Go randomises map
+// iteration; a few attempts make an accidental equal order negligible.
+func TestCompareCatchesMapOrder(t *testing.T) {
+	bin := fakeBinary(t, "maporder")
+	for range 10 {
+		a := scanLeg(t, bin, t.TempDir())
+		b := scanLeg(t, bin, t.TempDir())
+		code, log := runTool(t.Context(), "compare", "first="+a, "second="+b)
+		if code == 0 {
+			continue
+		}
+		if code != 1 {
+			t.Fatalf("compare exit %d, want 1:\n%s", code, log)
+		}
+		for _, want := range []string{"first difference: corpus/one.all.json", "--- first/corpus/one.all.json", "+++ second/corpus/one.all.json", "@@ -"} {
+			if !strings.Contains(log, want) {
+				t.Errorf("log lacks %q:\n%s", want, log)
+			}
+		}
+		return
+	}
+	t.Fatal("ten map-order runs compared equal")
+}
+
+// TestPackRoundTrip: a packed leg compares equal with its directory.
+func TestPackRoundTrip(t *testing.T) {
+	a := scanLeg(t, fakeBinary(t, "stable"), t.TempDir())
+	code, packed := runTool(t.Context(), "pack", a)
+	if code != 0 {
+		t.Fatalf("pack exit %d: %s", code, packed)
+	}
+	// The comparing job concatenates the values of pack_1 … pack_8.
+	var joined strings.Builder
+	for i, line := range strings.Split(strings.TrimSuffix(packed, "\n"), "\n") {
+		value, ok := strings.CutPrefix(line, fmt.Sprintf("pack_%d=", i+1))
+		if !ok || i >= packChunks {
+			t.Fatalf("pack line %d is %q", i+1, line)
+		}
+		joined.WriteString(value)
+	}
+	file := filepath.Join(t.TempDir(), "leg.b64")
+	if err := os.WriteFile(file, []byte(joined.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, log := runTool(t.Context(), "compare", "dir="+a, "packed="+file); code != 0 {
+		t.Fatalf("compare exit %d, want 0:\n%s", code, log)
+	}
+}
+
+// TestFailsClosed: a failing scanner, too few legs, an empty or missing leg,
+// a file missing in one leg, a file that does not match its recorded hash and
+// an unreadable pack never pass.
+func TestFailsClosed(t *testing.T) {
+	ctx := t.Context()
+	if code, log := runTool(ctx, "scan", "-bin", fakeBinary(t, "failing"), "-root", "testdata/root", "-work", t.TempDir(), "-out", t.TempDir()); code == 0 {
+		t.Errorf("scan with a failing binary passed:\n%s", log)
+	}
+	if code, log := runTool(ctx, "scan", "-bin", fakeBinary(t, "stable"), "-root", t.TempDir(), "-work", t.TempDir(), "-out", t.TempDir()); code == 0 {
+		t.Errorf("scan of a root without fixtures passed:\n%s", log)
+	}
+
+	bin := fakeBinary(t, "stable")
+	a := scanLeg(t, bin, t.TempDir())
+	missing := scanLeg(t, bin, t.TempDir())
+	if err := os.Remove(filepath.Join(missing, "corpus", "one.sarif")); err != nil {
+		t.Fatal(err)
+	}
+	tampered := scanLeg(t, bin, t.TempDir())
+	if err := os.WriteFile(filepath.Join(tampered, "corpus", "one.json"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unrecorded := scanLeg(t, bin, t.TempDir())
+	if err := os.WriteFile(filepath.Join(unrecorded, sumsFile), []byte("0000  corpus/one.json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	garbage := filepath.Join(t.TempDir(), "garbage.b64")
+	if err := os.WriteFile(garbage, []byte("not base64"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, args := range map[string][]string{
+		"no leg":             {"compare"},
+		"one leg":            {"compare", "a=" + a},
+		"empty leg":          {"compare", "a=" + a, "b=" + t.TempDir()},
+		"absent leg":         {"compare", "a=" + a, "b=" + filepath.Join(t.TempDir(), "absent")},
+		"leg without name":   {"compare", "a=" + a, missing},
+		"file missing":       {"compare", "a=" + a, "b=" + missing},
+		"hash mismatch":      {"compare", "a=" + a, "b=" + tampered},
+		"fewer files":        {"compare", "a=" + a, "b=" + unrecorded},
+		"garbage pack":       {"compare", "a=" + a, "b=" + garbage},
+		"unknown command":    {"frobnicate"},
+		"pack without a dir": {"pack"},
+	} {
+		if code, log := runTool(ctx, args...); code == 0 {
+			t.Errorf("%s: exit 0, want non-zero:\n%s", name, log)
+		}
+	}
+}
+
+func TestUnifiedDiff(t *testing.T) {
+	got := unifiedDiff("a", "b", []byte("1\n2\n3\n4\n5\n6\n7\n8\n9\n"), []byte("1\n2\n3\n4\nX\n6\n7\n8\n9\n"))
+	want := "--- a\n+++ b\n@@ -2,7 +2,7 @@\n 2\n 3\n 4\n-5\n+X\n 6\n 7\n 8\n"
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("unified diff (-want +got):\n%s", diff)
+	}
+}
+
+// The renderer records only the files of the requested scope. User results
+// must contain the materialised home, with no files from another fixture.
+func TestScanUserInputs(t *testing.T) {
+	out := scanLeg(t, fakeBinary(t, "stable"), t.TempDir())
+	for _, tc := range []struct {
+		file, homeFile string
+		repo           bool
+	}{
+		{"corpus/one.json", "", true},
+		{"corpus/one.user.json", "home/.claude/settings.json", false},
+		{"corpus/one.all.json", "home/.claude/settings.json", true},
+		{"corpus/useronly.user.json", "home/notes.txt", false},
+		{"rules/SCN-900.tests/useronly.user.json", "home/rule.txt", false},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(tc.file)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got map[string]int64
+			if err := json.Unmarshal(data, &got); err != nil {
+				t.Fatal(err)
+			}
+			_, repo := got["repo/.claude/settings.json"]
+			if repo != tc.repo {
+				t.Errorf("repository present = %v, want %v", repo, tc.repo)
+			}
+			homes := map[string]int64{}
+			for k, v := range got {
+				if strings.HasPrefix(k, "home/") {
+					homes[k] = v
+				}
+			}
+			want := map[string]int64{}
+			if tc.homeFile != "" {
+				want[tc.homeFile] = 8
+			}
+			if diff := cmp.Diff(want, homes); diff != "" {
+				t.Errorf("home inputs (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestCompareCatchesHomePathLeak(t *testing.T) {
+	for _, scope := range []string{"user", "all"} {
+		for _, format := range []string{"json", "sarif"} {
+			t.Run(scope+"/"+format, func(t *testing.T) {
+				bin := fakeBinary(t, "homeleak-"+scope+"-"+format)
+				a := scanLeg(t, bin, t.TempDir())
+				b := scanLeg(t, bin, filepath.Join(t.TempDir(), "longer", "path"))
+				code, log := runTool(t.Context(), "compare", "first="+a, "second="+b)
+				if code != 1 {
+					t.Fatalf("home-path leak: compare exit %d, want 1", code)
+				}
+				file := "corpus/one." + scope + "." + format
+				for _, want := range []string{"first difference: " + file, "--- first/" + file, "+++ second/" + file, "@@ -"} {
+					if !strings.Contains(log, want) {
+						t.Errorf("log lacks %q", want)
+					}
+				}
+			})
+		}
+	}
+}
+
+// Exercise the real scanner so user units and findings must reach both formats.
+func TestScanRealUserScopes(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "secruna")
+	out, err := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "../../../cmd/secruna").CombinedOutput()
+	if err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	root := t.TempDir()
+	for _, name := range []string{"mixed", "useronly"} {
+		dir := filepath.Join(root, "testdata", "fixtures", "corpus", name)
+		if err := writeFile(filepath.Join(dir, "home", "dot-claude", "settings.json"), []byte(`{"permissions":{"defaultMode":"bypassPermissions"}}`)); err != nil {
+			t.Fatal(err)
+		}
+		if name == "mixed" {
+			if err := writeFile(filepath.Join(dir, "tree", "dot-claude", "settings.json"), []byte(`{}`)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var legs []string
+	for _, parent := range []string{t.TempDir(), filepath.Join(t.TempDir(), "longer", "path")} {
+		dst := filepath.Join(parent, "out")
+		code, log := runTool(t.Context(), "scan", "-bin", bin, "-root", root, "-work", filepath.Join(parent, "work"), "-out", dst)
+		if code != 0 {
+			t.Fatalf("scan exit %d: %s", code, log)
+		}
+		t.Log(strings.TrimSpace(log))
+		legs = append(legs, dst)
+		for _, name := range []string{"mixed.user", "mixed.all", "useronly.user"} {
+			for _, format := range []string{"json", "sarif"} {
+				data, err := os.ReadFile(filepath.Join(dst, "corpus", name+"."+format))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var result struct {
+					Findings []struct {
+						RuleID string `json:"rule_id"`
+						Unit   string
+					}
+					Runs []struct {
+						Results []struct {
+							RuleID string `json:"ruleId"`
+						}
+					}
+				}
+				if err := json.Unmarshal(data, &result); err != nil {
+					t.Fatal(err)
+				}
+				found := false
+				for _, finding := range result.Findings {
+					found = found || (finding.RuleID == "SCN-104" && finding.Unit == "user")
+				}
+				for _, run := range result.Runs {
+					for _, finding := range run.Results {
+						found = found || finding.RuleID == "SCN-104"
+					}
+				}
+				if !found {
+					t.Errorf("%s.%s lacks user finding", name, format)
+				}
+			}
+		}
+	}
+	code, log := runTool(t.Context(), "compare", "first="+legs[0], "second="+legs[1])
+	if code != 0 {
+		t.Fatalf("compare exit %d:\n%s", code, log)
+	}
+	t.Log(log)
+}
+
+func TestScanRejectsInvalidHome(t *testing.T) {
+	bin := fakeBinary(t, "stable")
+	for _, name := range []string{"not-directory", "oversized-file"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "testdata", "fixtures", "corpus", "bad")
+			if err := writeFile(filepath.Join(dir, "tree", "notes.txt"), []byte("text")); err != nil {
+				t.Fatal(err)
+			}
+			file, data := filepath.Join(dir, "home"), []byte("text")
+			if name == "oversized-file" {
+				file = filepath.Join(file, "notes.txt")
+				data = make([]byte, maxFileBytes+1)
+			}
+			if err := writeFile(file, data); err != nil {
+				t.Fatal(err)
+			}
+			out := t.TempDir()
+			code, log := runTool(t.Context(), "scan", "-bin", bin, "-root", root, "-work", t.TempDir(), "-out", out)
+			if code != 2 {
+				t.Fatalf("scan exit %d, want 2: %s", code, log)
+			}
+			if _, err := os.Stat(filepath.Join(out, sumsFile)); !os.IsNotExist(err) {
+				t.Fatalf("invalid input published a manifest: %v", err)
+			}
+		})
+	}
+}
+
+func TestFixtureScopeNameCollision(t *testing.T) {
+	root := t.TempDir()
+	for _, input := range []string{"one/home", "one.user/tree"} {
+		if err := os.MkdirAll(filepath.Join(root, "testdata", "fixtures", "corpus", filepath.FromSlash(input)), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := fixtures(root); err == nil {
+		t.Fatal("ambiguous scope names silently omit a fixture")
+	}
+}

@@ -1,0 +1,111 @@
+# Verified native-prompt capability per client (guard-runtime §4.4, decision W5-38).
+# Seeded on 2026-11-24 from observed client runs (observed-behaviour); updated only by the
+# weekly compatibility workflow. A native ask is allowed only for a row of native_prompt; every client,
+# version, event or mode not listed there resolves Ask to the out-of-band grant. The sections observed_not_listed and
+# not_observed are records for people and for the compatibility workflow; native_ask() never reads them.
+# Every row of every section has the shape of guard-runtime §4.4: event is one event name; versions is "any" (the
+# row holds for every version) or comma-separated comparisons in the loader's grammar (">=a, <=b"; a bare version
+# means exactly that version); build carries a client build suffix the grammar cannot hold. TestNativePromptFileShape
+# (internal/guard/hook) parses all four sections with these rules.
+schema: secruna.nativeprompt/v1
+verified_at: 2026-11-24
+
+native_prompt:
+  # Interactive terminal client: a hook "ask" showed "Do you want to proceed? 1. Yes 2. No" and the call ran only
+  # after "Yes" (observed-behaviour §3.3). The IDE extensions were not observed.
+  # Open limitation: the "No" answer was never sent, and row 1's range also covers 2.1.328 to 2.1.330, which
+  # were not observed. The remaining row is mirrored in internal/guard/hook/ask.go (DefaultNativePrompt).
+  # observed_versions and answers_observed record what was really seen; the code does not read them.
+  # Retained evidence: tools/hookprobe/testdata/evidence/archive.json, runs named below.
+  # Narrow the range together with DefaultNativePrompt in a task that can edit both paths; R3 remains needed
+  # independently for the untested No answer. A YAML-only change leaves runtime behaviour unchanged.
+  - client: claude-code
+    surface: cli
+    versions: ">=2.1.327, <=2.1.331"
+    event: PreToolUse
+    permission_modes: [default]
+    evidence: "observed runs b-ci-default (2.1.327), ci-user (2.1.331)"
+    observed_versions: ["2.1.327", "2.1.331"]
+    answers_observed: ["yes"]
+
+# Rows { surface, versions, tool_kind, specific_event, order: pre_tool_use_first } (guard-runtime §4.2 rule 4).
+# None: the Cursor CLI ran no hook from .cursor/hooks.json, so co-firing was not observable; see not_observed.
+cursor_cofiring: []
+
+# Observed but excluded from native_prompt by design. The cli rows showed a prompt but are excluded because edits may
+# be approved automatically (acceptEdits) or the mode is unattended by session-mode signal 3 (dontAsk,
+# bypassPermissions). The print row showed no prompt at all: ask was reported as a denial.
+observed_not_listed:
+  - client: claude-code
+    surface: cli
+    versions: "2.1.331"
+    event: PreToolUse
+    permission_modes: [acceptEdits]
+    note: "Bash-only Yes observation; edit prompts may be accepted automatically, so this mode requires a local grant"
+    evidence: "observed runs b-ci-acceptEdits (2.1.331)"
+    observed_versions: ["2.1.331"]
+    answers_observed: ["yes"]
+  - client: claude-code
+    surface: cli
+    versions: "2.1.331"
+    event: PreToolUse
+    permission_modes: [dontAsk, bypassPermissions]
+    note: "prompt shown; dontAsk ran the call after Yes; bypassPermissions: result after the answer not observed"
+    evidence: "observed runs b-ci-dontAsk, b-ci-bypassPermissions, ci-bypass2"
+  - client: claude-code
+    surface: print
+    versions: "2.1.327"
+    event: PreToolUse
+    permission_modes: [default, acceptEdits, dontAsk, bypassPermissions]
+    note: "no prompt in -p: ask is reported as a permission denial and the call does not run"
+    evidence: "observed runs b-ask-default, b-ask-acceptEdits, b-ask-dontAsk, b-ask-bypassPermissions"
+
+not_observed:
+  - client: claude-code
+    surface: cli
+    versions: "2.1.331"
+    permission_modes: [plan]
+    reason: "the model made no tool call in plan mode (b-ci-plan)"
+  - client: claude-code
+    surface: cli
+    versions: "2.1.331"
+    permission_modes: [auto]
+    reason: "auto mode unavailable for claude-haiku-4-5; the client fell back to default (b-ci-auto)"
+  - client: cursor
+    surface: ide
+    versions: any
+    event: beforeShellExecution
+    run_modes: any
+    reason: >-
+      the IDE runs hooks only for an agent turn started in its chat panel, which a terminal-only test run could
+      not operate; needs a person at the IDE (observed-behaviour.md R4)
+  - client: cursor
+    surface: cli
+    versions: "2026.11.22"
+    build: e9042b2
+    event: preToolUse
+    reason: "no hook from the project .cursor/hooks.json was spawned (cu2, cu3, cu4); co-firing and native ask unknown"
+  - client: cursor
+    surface: cli
+    versions: "2026.11.22"
+    build: e9042b2
+    event: beforeShellExecution
+    reason: "no hook from the project .cursor/hooks.json was spawned (cu2, cu3, cu4); co-firing and native ask unknown"
+  - client: cursor
+    surface: cli
+    versions: "2026.11.22"
+    build: e9042b2
+    event: beforeMCPExecution
+    reason: "no hook from the project .cursor/hooks.json was spawned (cu2, cu3, cu4); co-firing and native ask unknown"
+  - client: cursor
+    surface: cli
+    versions: "2026.11.22"
+    build: e9042b2
+    event: beforeReadFile
+    reason: "no hook from the project .cursor/hooks.json was spawned (cu2, cu3, cu4); co-firing and native ask unknown"
+  # Imported Claude Code PreToolUse fires as preToolUse only and does not enforce ask (cu6): not a native row.
+  - client: codex
+    surface: any
+    versions: "0.172.0"
+    event: PreToolUse
+    reason: "no native ask from hooks: ask lets the call run (b-x3, x8)"

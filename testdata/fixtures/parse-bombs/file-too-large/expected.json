@@ -1,0 +1,5 @@
+{
+  "diagnostics": [
+    {"code": "file_too_large", "path": "input"}
+  ]
+}

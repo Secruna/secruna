@@ -1,0 +1,59 @@
+{
+  "action_fingerprint": "sha256:3e1f9a7b5c3d1e0f2a4b6c8d0e2f4a6b8c0d2e4f6a8b0c2d4e6f8a0b2c4d6e8f",
+  "fingerprint_version": 2,
+  "bindings": {
+    "git.head": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "git.remote_url": "https://github.com/acme/payments-api.git",
+    "env.sha256": "sha256:1b4f0e9851971998e732078544c96b36c3d01cedf7caa332359d6f1d83567014"
+  },
+  "bindings_display": {
+    "commit": "4b825dc",
+    "remote": "https://github.com/acme/payments-api.git",
+    "files": [],
+    "env_names": [
+      "AWS_PROFILE"
+    ]
+  },
+  "rule_id": "team:payments/push-to-main-needs-lead",
+  "route_group": "payments-leads",
+  "policy_hash": "sha256:77c1a9e0d4b3c2f1a8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5",
+  "bundle_version": 12,
+  "reason": "Push to a protected branch.",
+  "timeout_s": 1800,
+  "hold_s": 90,
+  "grant_valid_s": 900,
+  "two_person": false,
+  "allow_self_approval": false,
+  "session": {
+    "mode": "interactive",
+    "client": "claude-code",
+    "client_version": "2.1.327",
+    "client_permission_mode": "default",
+    "session_id": "4f1c2a90-7b3e-4d1a-9c55-2e8f0a6b1d37"
+  },
+  "action": {
+    "kind": "shell",
+    "native_tool": "Bash",
+    "summary": "git push origin main",
+    "shell": {
+      "class": "publish",
+      "tags": [
+        "network"
+      ],
+      "program": "git",
+      "subcommand": "push"
+    },
+    "paths": [],
+    "hosts": [
+      "github.com"
+    ],
+    "repo": {
+      "remote": "github.com/acme/payments-api",
+      "branch": "main"
+    }
+  },
+  "context": {
+    "level": "redacted"
+  },
+  "local_event_id": "evt_01jd4a9c2e5h8k1n4q7t0w3z6b"
+}

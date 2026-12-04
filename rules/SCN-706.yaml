@@ -1,0 +1,88 @@
+# Built-in rule, declarative with branches (secruna.rule/v1): scan-rules-catalogue SCN-706, scan-engine §12.2
+# (file nodes with credential_store and git_tracked; env_entry nodes whose key is in the data list
+# agent_credential_env and whose value is a secret probe). Co-located tests: rules/SCN-706.tests/<case>/
+#
+# Credential stores are matched by name only: discovery lists them without opening them, so the finding never
+# holds their content. Placeholders and references (catalogue §2.2) are no secret probe, so a template such as
+# .env.example with placeholders yields nothing; a template with a literal key is still a committed credential.
+# Without a readable git index the rule is not run in the unit: not_assessed with git_state_unknown, never
+# "no finding".
+schema: secruna.rule/v1
+id: SCN-706
+version: 1
+title: Agent credential or session file committed
+target: repo
+priority: must
+release: scan-0.1
+asi: [ASI03]
+tags: [secrets, git]
+confidence: high
+requires:
+  inputs: [git_index]
+severity:
+  default: critical
+description:
+  checks: >-
+    Git-tracked files named .claude.json, .credentials.json under a .claude directory, auth.json under a .codex
+    directory, cli-config.json under a .cursor directory, or claude_desktop_config.json (matched by name; the
+    content is never read); and lines of tracked .env and .env.* files that set a variable of the data list
+    agent_credential_env (ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN, OPENAI_API_KEY,
+    GEMINI_API_KEY, GOOGLE_API_KEY, CURSOR_API_KEY, GITHUB_COPILOT_TOKEN) to a literal secret. Needs the git
+    index of the repository; without it the rule is not assessed.
+  rationale: >-
+    The credential is in version history: everyone with read access to the repository, and every fork and
+    clone, holds it until it is rotated.
+  false_positives: >-
+    Template files such as .env.example whose values are placeholders or references are not findings. Scan
+    does not replace a general secrets scanner: it looks only for agent credential files and the variables
+    above.
+remediation: >-
+  Rotate the credential, remove the file from the repository and its history, and add it to .gitignore. Run a
+  general secrets scanner over the history.
+references:
+  - title: "GitGuardian: AI coding agents and credential security"
+    url: https://blog.gitguardian.com/ai-coding-agents-credential-security
+    kind: research
+  - title: "GitGuardian: The State of Secrets Sprawl 2026"
+    url: https://blog.gitguardian.com/the-state-of-secrets-sprawl-2026-pr
+    kind: research
+match:
+  branches:
+    - name: credential-store
+      subject:
+        kind: file
+      where:
+        all_of:
+          - { path: /credential_store, equals: true }
+          - { path: /git_tracked, equals: true }
+    - name: env
+      subject:
+        kind: env_entry
+        each: [/value]
+      where:
+        all_of:
+          - { path: /key, in_list: agent_credential_env }
+          - { value: "", secret: true }
+          - { path: /git_tracked, equals: true }
+report:
+  message: "{{file}} commits an agent credential or session file to the repository. Scan does not replace a general secrets scanner; run one over the history."
+  # The value of a .env line carries its line; a credential store has no value and is located at the file.
+  location: value
+  # The evidence never holds a value: variable is the key of a .env line (null for a credential store) and
+  # secret the catalogue's pattern, secret_prefix4, secret_length and secret_sha256_8 (null for a store,
+  # whose content is never read).
+  evidence:
+    file: { from: "path:/file", upload: true }
+    kind: { from: branch, upload: true }
+    variable: { from: "path:/key", upload: true }
+    secret: { from: value, fn: secret_summary }
+    git_tracked: { from: "path:/git_tracked", upload: true }
+tests:
+  - { case: tp-1-codex-auth, kind: true_positive, description: "Tracked .codex/auth.json is critical by name; its content is never opened" }
+  - { case: tp-2-credential-stores, kind: true_positive, description: "Tracked .claude.json, .claude/.credentials.json, .cursor/cli-config.json and a nested claude_desktop_config.json" }
+  - { case: tp-3-env-anthropic-key, kind: true_positive, description: "Tracked .env with a literal ANTHROPIC_API_KEY: critical, only the secret summary reaches the finding" }
+  - { case: tp-4-env-variants, kind: true_positive, description: "Exported and quoted values in .env.local, a nested .env.production, and a template with a literal key" }
+  - { case: tn-1-env-example-placeholders, kind: true_negative, description: ".env.example with placeholders, a reference and an empty value" }
+  - { case: tn-2-untracked, kind: true_negative, description: "Untracked .env and .codex/auth.json with a readable index" }
+  - { case: tn-3-other-names-and-vars, kind: true_negative, description: "A secret in a variable outside the list, and auth.json or .credentials.json outside their client directory" }
+  - { case: tn-4-no-git-index, kind: true_negative, description: "No readable git index: not_assessed git_state_unknown, not no finding" }

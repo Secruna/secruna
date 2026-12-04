@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-507","severity":"high","client":"cursor","related_locations":[{"path":"~/.cursor/mcp.json","key":"/mcpServers/github","key_format":"json_pointer","start_line":1}]}]

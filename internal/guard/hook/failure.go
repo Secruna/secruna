@@ -1,0 +1,218 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package hook
+
+import (
+	"context"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/secruna/secruna/internal/guard/compile/runtimecache"
+	"github.com/secruna/secruna/pkg/policy"
+)
+
+// The failure kinds of guard-runtime §9.2 that the hook process detects itself.
+const (
+	FailureInputTooLarge        FailureKind = "input_too_large"
+	FailurePolicyMissing        FailureKind = "policy_missing"
+	FailurePolicyInvalid        FailureKind = "policy_invalid"
+	FailureCompiledCacheCorrupt FailureKind = "compiled_cache_corrupt"
+	FailureLogNotWritable       FailureKind = "log_not_writable"
+	FailureStateUnreadable      FailureKind = "state_unreadable"
+)
+
+// failureRule is the failure rule of guard-runtime §9.1, from inputs that do not depend on
+// the failing component. The zero value (nothing known) fails closed.
+type failureRule struct {
+	observe      bool // rule 1: the trusted policy observes and has no rule in enforce
+	interactive  bool // rule 2: the session mode of §5
+	onErrorAllow bool // rule 3: on_error allow from a layer that may set it, interactive only
+}
+
+// failureRuleFor applies rules 1 to 3 to a trusted compiled policy (nil: none) and the
+// detected session (nil: not detected, read as unattended). The merge drops on_error allow
+// written in a team or repository layer (policy-language A.2.1), so the compiled setting
+// is allow only when the system, user or organisation layer set it.
+func failureRuleFor(c *policy.Compiled, s *Session) failureRule {
+	r := failureRule{interactive: s != nil && s.Mode == ModeInteractive}
+	if c == nil {
+		return r
+	}
+	r.observe = observesOnly(c)
+	r.onErrorAllow = r.interactive && c.Settings.OnError == "allow"
+	return r
+}
+
+// observesOnly is rule 1 for a compiled policy: mode observe and no rule with mode enforce.
+func observesOnly(c *policy.Compiled) bool {
+	if c.PolicyMode != policy.ModeObserve {
+		return false
+	}
+	for _, l := range c.Layers {
+		for _, r := range l.Rules {
+			if r.Mode == policy.ModeEnforce {
+				return false
+			}
+		}
+	}
+	for _, x := range c.Exceptions {
+		if x.Mode == policy.ModeEnforce {
+			return false
+		}
+	}
+	return true
+}
+
+// open reports whether an internal error fails open (the table of §9.1). Observe wins in an
+// unattended session (§9.1, decision on FR-3.21).
+func (r failureRule) open() bool { return r.observe || r.interactive && r.onErrorAllow }
+
+// failureSnapshot is immutable metadata for deadline delivery.
+type failureSnapshot struct {
+	rule          failureRule
+	client, event string
+}
+
+// failures is what one hook process has learnt that the failure rule may trust. The pipeline
+// writes it as it proceeds; the answer of a failure, from the main goroutine or the watchdog,
+// reads it. A nil *failures knows nothing and fails closed.
+type failures struct {
+	snapshot                     atomic.Pointer[failureSnapshot]
+	mu                           sync.Mutex
+	home, client, event, version string
+	session                      *Session
+	repo                         *runtimecache.Repository
+	policy                       *policy.Compiled // the policy in use, once loaded
+}
+
+func (f *failures) set(update func(*failures)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	update(f)
+	r := failureRuleFor(f.policy, f.session)
+	if f.policy == nil {
+		if previous := f.snapshot.Load(); previous != nil {
+			r.observe = previous.rule.observe
+		}
+	}
+	f.snapshot.Store(&failureSnapshot{rule: r, client: f.client, event: f.event})
+}
+
+// rule resolves the failure rule: the policy in use; else the last good compiled policy of the
+// repository context; else the mode of the client's install in state/applied.json. A policy
+// without a layer of its own (built-in only) is no policy (failure kind policy_missing).
+func (f *failures) rule(ctx context.Context) failureRule {
+	if f == nil {
+		return failureRule{}
+	}
+	f.mu.Lock()
+	home, client, version, session, repo, c := f.home, f.client, f.version, f.session, f.repo, f.policy
+	f.mu.Unlock()
+	if c == nil && repo != nil {
+		c, _ = (&runtimecache.Cache{Home: home, Version: version}).LastGood(ctx, *repo)
+	}
+	if c != nil && c.TopLayer != "" {
+		return failureRuleFor(c, session)
+	}
+	r := failureRuleFor(nil, session)
+	r.observe = home != "" && installObserves(ctx, home, client)
+	return r
+}
+
+// prepare resolves disk-backed recovery only on the pipeline goroutine, while the
+// watchdog is free to answer. Publish an immutable rule before delivering output.
+func (f *failures) prepare(ctx context.Context) {
+	r := f.rule(ctx)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.snapshot.Store(&failureSnapshot{rule: r, client: f.client, event: f.event})
+}
+
+// render never reads files, locks pipeline state, or evaluates policy. In particular,
+// the deadline path cannot wait on the component whose failure triggered it.
+func (f *failures) render(_ FailureKind) answer {
+	if f != nil {
+		if s := f.snapshot.Load(); s != nil && s.rule.open() {
+			return failOpenAnswer(s.client, s.event)
+		}
+	}
+	return failClosedAnswer()
+}
+
+// logNotWritable is the row log_not_writable: the failure is counted, the computed answer is
+// delivered, except in an unattended session in enforce, which fails closed.
+func (f *failures) logNotWritable(ctx context.Context, now time.Time, computed answer) answer {
+	f.mu.Lock()
+	home := f.home
+	f.mu.Unlock()
+	countLogFailure(ctx, home, now)
+	if r := f.rule(ctx); !r.observe && !r.interactive {
+		return failClosedAnswer()
+	}
+	return computed
+}
+
+// failClosedAnswer is fail_closed on every client: exit 2, the §3.2 text on standard error and
+// nothing on standard output (§4 general rule 3).
+func failClosedAnswer() answer {
+	return answer{stderr: failClosedText + "\n", code: exitFailClosed}
+}
+
+// failOpenAnswer is fail_open: no output and exit 0; Cursor's permission events say allow (§9.2).
+func failOpenAnswer(client, event string) answer {
+	if client == "cursor" {
+		switch event {
+		case "preToolUse", "beforeShellExecution", "beforeMCPExecution", "beforeReadFile":
+			return answer{stdout: `{"permission":"allow"}` + "\n"}
+		}
+	}
+	return answer{}
+}
+
+// installObserves is rule 1 without a last good policy: every install of the client in
+// state/applied.json is in mode observe. An absent or unreadable manifest is enforce.
+func installObserves(ctx context.Context, home, client string) bool {
+	var manifest struct {
+		Installs []struct {
+			Client string `json:"client"`
+			Mode   string `json:"mode"`
+		} `json:"installs"`
+	}
+	present, err := readState(ctx, filepath.Join(home, "state", "applied.json"), &manifest)
+	if err != nil || !present {
+		return false
+	}
+	found := false
+	for _, in := range manifest.Installs {
+		if in.Client != client {
+			continue
+		}
+		if in.Mode != string(policy.ModeObserve) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+// countLogFailure counts a failed append in state/log-failures.json for guard status. An
+// unreadable count starts again at one; a failed write is not reported further.
+func countLogFailure(ctx context.Context, home string, now time.Time) {
+	if home == "" {
+		return
+	}
+	path := filepath.Join(home, "state", "log-failures.json")
+	var counted struct {
+		Count  int       `json:"count"`
+		LastAt time.Time `json:"last_at"`
+	}
+	if _, err := readState(ctx, path, &counted); err != nil {
+		counted.Count = 0
+	}
+	counted.Count++
+	counted.LastAt = now.UTC()
+	_ = writeState(ctx, path, counted)
+}

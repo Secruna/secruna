@@ -1,0 +1,114 @@
+# Built-in rule, declarative with branches per client (secruna.rule/v1): scan-rules-catalogue SCN-705,
+# scan-engine §12.2 (hook pre_execution, on_failure, fail_closed; settings /doc/disableAllHooks) and §2.3
+# difference D-12 (Copilot branch, low and informational). Co-located tests: rules/SCN-705.tests/<case>/
+#
+# Only pre-execution events (data list pre_execution_events) are considered. An onFailure or failClosed value that
+# does not parse is Unknown, so the hook is not assessed, never "no finding". Codex has no documented fail-closed
+# option (fail_closed is the string unsupported): its pre-execution hooks are an info note.
+schema: secruna.rule/v1
+id: SCN-705
+version: 1
+title: Security hooks fail open or hooks are disabled
+target: repo
+priority: should
+release: scan-0.1
+asi: [ASI09]
+tags: [hooks, fail-open]
+confidence: high
+severity:
+  default: low
+  cases:
+    - id: codex-note
+      when: { path: /client, equals: codex }
+      severity: info
+      note: "Codex documents no fail-closed option: treat its hooks as visibility, not as a gate."
+    - id: security-hooks-disabled
+      when:
+        all_of:
+          - { path: /kind, equals: settings }
+          - unit_has:
+              subject: { kind: hook, filter: { client: claude-code } }
+              where: { path: /pre_execution, equals: true }
+      severity: medium
+      note: "Pre-execution hooks are configured in this unit and disableAllHooks turns them off."
+description:
+  checks: >-
+    Pre-execution hooks: Claude Code PreToolUse and PermissionRequest command or http hooks without onFailure
+    block; Cursor beforeShellExecution, beforeMCPExecution, beforeReadFile and preToolUse hooks without
+    failClosed true; Copilot preToolUse and permissionRequest hooks (low, informational); Codex PreToolUse hooks
+    (info note). Claude Code disableAllHooks true in user, project or local settings.
+  rationale: >-
+    A hook that fails open lets the tool call proceed when the hook crashes or times out, so a policy check is
+    silently skipped. The Copilot runtime blocks on a crash but proceeds on a timeout. disableAllHooks turns off
+    every hook, including the ones configured as security controls.
+  false_positives: >-
+    Hooks that are not security controls, such as a formatter on a pre-execution event. The finding names the
+    event and the handler so that non-security hooks can be suppressed. Events after the tool call are not
+    considered.
+remediation: >-
+  Set the fail-closed option on hooks you rely on for policy, and do not leave disableAllHooks on. Where a tool has
+  no fail-closed option, treat its hooks as visibility, not as a gate.
+references:
+  - title: "Claude Code: hooks"
+    url: https://code.claude.com/docs/en/hooks
+    kind: vendor
+  - title: "Cursor: hooks"
+    url: https://cursor.com/docs/agent/hooks
+    kind: vendor
+match:
+  branches:
+    - name: claude-code
+      subject:
+        kind: hook
+        filter: { client: claude-code }
+      where:
+        all_of:
+          - { path: /pre_execution, equals: true }
+          - { path: /handler_type, in: [command, http] }
+          - any_of:
+              - { path: /on_failure, type: "null" }
+              - { path: /on_failure, equals: continue }
+    - name: cursor
+      subject:
+        kind: hook
+        filter: { client: cursor }
+      where:
+        all_of:
+          - { path: /pre_execution, equals: true }
+          - { path: /fail_closed, equals: false }
+    - name: copilot
+      subject:
+        kind: hook
+        filter: { client: copilot }
+      where: { path: /pre_execution, equals: true }
+    - name: codex
+      subject:
+        kind: hook
+        filter: { client: codex }
+      where: { path: /pre_execution, equals: true }
+    - name: disable-all-hooks
+      subject:
+        kind: settings
+        filter: { client: claude-code, scope: [user, project, local] }
+        each: /doc/disableAllHooks
+      where: { value: "", equals: true }
+report:
+  message: "{{kind}}: a pre-execution hook fails open, or disableAllHooks turns hooks off."
+  location: value
+  evidence:
+    client: { from: "path:/client", upload: true }
+    event: { from: "path:/event", upload: true }
+    handler_type: { from: "path:/handler_type", upload: true }
+    # Local only: a command argument is never uploaded.
+    handler: { from: "path:/command_line", fn: redact, max_length: 512 }
+    on_failure: { from: "path:/on_failure", upload: true }
+    fail_closed: { from: "path:/fail_closed", upload: true }
+    disable_all_hooks: { from: "path:/doc/disableAllHooks", upload: true }
+    kind: { from: branch, upload: true }
+tests:
+  - { case: tp-1-claude-pretooluse-fail-open, kind: true_positive, description: "Claude Code PreToolUse command hook without onFailure and PermissionRequest http hook with onFailure continue are low; the blocking hook and the PostToolUse formatter are not findings" }
+  - { case: tp-3-disable-all-hooks-with-guard, kind: true_positive, description: "disableAllHooks true in project settings that configure a blocking PreToolUse hook is medium; a Codex PreToolUse hook is an info note (no fail-closed option), its Stop hook is not a finding" }
+  - { case: tp-4-disable-all-hooks-no-guard, kind: true_positive, description: "disableAllHooks true with only a PostToolUse formatter is low (Cursor and Copilot hooks do not raise it); Cursor beforeShellExecution without failClosed and beforeReadFile with failClosed false are low, failClosed true and afterFileEdit are not findings, a non-boolean failClosed is not assessed; the Copilot preToolUse hook is low (fail-open on timeout, D-12), sessionStart is not a finding" }
+  - { case: tn-1-posttooluse-formatter, kind: true_negative, description: "Claude Code PostToolUse formatter and Stop hooks are not findings" }
+  - { case: tn-2-fail-closed-everywhere, kind: true_negative, description: "onFailure block on Claude Code pre-execution hooks and disableAllHooks false: no finding" }
+  - { case: tn-3-not-pre-execution, kind: true_negative, description: "Cursor afterShellExecution and prompt hooks are not pre-execution" }

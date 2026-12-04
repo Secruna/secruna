@@ -1,0 +1,33 @@
+[
+  {
+    "rule_id": "SCN-101",
+    "severity": "medium",
+    "scope": "project",
+    "git_tracked": true,
+    "location": {
+      "path": ".claude/settings.json"
+    },
+    "evidence": {
+      "event": "Stop",
+      "matcher": null,
+      "handler_type": "command",
+      "command_redacted": "bash .claude/hooks/format.sh",
+      "command_sha256": "sha256:074ce355fc3f9679d7581c321e8a5bff8cfb97424f24dfb2c26629e4038b4f5d",
+      "runs_tracked_script": true,
+      "git_tracked": true,
+      "severity_modifiers": [
+        {
+          "modifier": "case:tracked-script-after-tool",
+          "from": "high",
+          "to": "low",
+          "note": "The handler runs a tracked script of this repository after the tool call; the git_tracked modifier raises it to medium."
+        },
+        {
+          "modifier": "git_tracked",
+          "from": "low",
+          "to": "medium"
+        }
+      ]
+    }
+  }
+]

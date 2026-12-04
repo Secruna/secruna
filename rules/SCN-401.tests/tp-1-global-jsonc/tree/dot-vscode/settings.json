@@ -1,0 +1,4 @@
+{
+  // Global tool approval
+  "chat.tools.global.autoApprove": true
+}

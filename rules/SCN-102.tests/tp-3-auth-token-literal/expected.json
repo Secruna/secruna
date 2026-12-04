@@ -1,0 +1,36 @@
+[
+  {
+    "rule_id": "SCN-102",
+    "severity": "critical",
+    "scope": "project",
+    "location": {
+      "path": ".claude/settings.json",
+      "start_line": 3
+    },
+    "evidence": {
+      "key": "ANTHROPIC_AUTH_TOKEN",
+      "host": "<secret:anthropic_key>",
+      "secret": {
+        "pattern": "anthropic_key",
+        "prefix4": "sk-a",
+        "length": 47
+      },
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-102",
+    "severity": "critical",
+    "scope": "project",
+    "location": {
+      "path": ".claude/settings.json",
+      "start_line": 5
+    },
+    "evidence": {
+      "key": "apiKeyHelper",
+      "host": null,
+      "secret": null,
+      "severity_modifiers": []
+    }
+  }
+]

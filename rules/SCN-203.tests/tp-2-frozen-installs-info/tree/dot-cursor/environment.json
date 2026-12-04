@@ -1,0 +1,7 @@
+{
+  "install": "npm ci",
+  "terminals": [
+    { "name": "web", "command": "pnpm install --frozen-lockfile" },
+    { "name": "docs", "command": "yarn install --immutable" }
+  ]
+}

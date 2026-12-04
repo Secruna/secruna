@@ -1,0 +1,8 @@
+on: push
+jobs:
+  audit:
+    permissions: {contents: read}
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        with: {claude_args: "--dangerously-skip-permissions"}
+      - run: codex exec --dangerously-bypass-approvals-and-sandbox

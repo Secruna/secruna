@@ -1,0 +1,14 @@
+{
+  "keys": [
+    {
+      "alg": "ed25519",
+      "kid": "secruna-feed-root-test",
+      "not_after": "2030-12-31T23:59:59.999Z",
+      "not_before": "2026-01-01T00:00:00.000Z",
+      "public_key": "sQb8zuj8+N7FmzL+3XW6vcuimevZI/ecL5BDi4uP4yY=",
+      "purpose": "feed-root"
+    }
+  ],
+  "note": "TEST feed-root key derived from a public seed; embedded only in builds with the tag testkeys.",
+  "schema": "secruna.keyset/v1"
+}

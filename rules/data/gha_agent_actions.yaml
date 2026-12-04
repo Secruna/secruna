@@ -1,0 +1,16 @@
+# Data list (scan-engine §4.11): agent actions by owner/repo (§4.10 definition 2, difference D-8). An entry
+# source names a section of github-actions notes and the ids of its Sources table;
+# "catalogue" marks the catalogue-only entry of D-8.
+list: gha_agent_actions
+version: 1
+kind: literals
+source: docs/architecture/integrations/github-actions.md §3, §4
+entries:
+  - {value: anthropics/claude-code-action, source: "github-actions.md §3.1 [S23]"}
+  - {value: anthropics/claude-code-base-action, source: "github-actions.md §3.2 [S27]"}
+  - {value: anthropics/claude-code-security-review, source: catalogue}
+  - {value: google-github-actions/run-gemini-cli, source: "github-actions.md §3.3 [S29]"}
+  - {value: openai/codex-action, source: "github-actions.md §3.4 [S34]"}
+  - {value: actions/ai-inference, source: "github-actions.md §3.7 [S37]"}
+  - {value: the-pr-agent/pr-agent, source: "github-actions.md §3.9 [S50]"}
+  - {value: qodo-ai/pr-agent, source: "github-actions.md §3.9 [S50]"}

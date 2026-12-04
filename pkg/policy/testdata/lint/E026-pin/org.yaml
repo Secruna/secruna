@@ -1,0 +1,5 @@
+version: 1
+name: org-base
+mcp:
+  servers:
+    github: { identity: "sl1:de4cghcb09mbxbdtw94n8dgr1g" }

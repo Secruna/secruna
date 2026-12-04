@@ -1,0 +1,11 @@
+The real make gen path: the generator refuses an inherited git variable and a module download, then regenerates.
+-- pkg/a/version.gen.go --
+package a; const Version = "edited by hand"
+-- Makefile --
+gen:
+	@test -z "$$GIT_DIR$$GIT_INDEX_FILE$$GIT_WORK_TREE$$GIT_OBJECT_DIRECTORY$$GIT_COMMON_DIR" || (echo "gen: a git variable is set" >&2; exit 1)
+	@test "$$GOPROXY $$GOFLAGS" = "off -mod=readonly" || (echo "gen: GOPROXY=$$GOPROXY GOFLAGS=$$GOFLAGS" >&2; exit 1)
+	@printf 'package a; const Version = "generated"\n' > pkg/a/version.gen.go
+
+generated: gen
+	@git diff --exit-code -- '*.gen.go'

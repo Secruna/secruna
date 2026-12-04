@@ -1,0 +1,356 @@
+{
+  "baselined": {
+    "count": 0
+  },
+  "coverage": {
+    "ASI01": {
+      "findings": 0,
+      "name": "ASI01",
+      "note": "not assessed by Scan 0.1.0",
+      "rules": [],
+      "rules_not_assessed": [],
+      "status": "not_assessed"
+    },
+    "ASI02": {
+      "findings": 1,
+      "name": "ASI02",
+      "rules": [
+        "SCN-702"
+      ],
+      "rules_not_assessed": [
+        "SCN-702"
+      ],
+      "status": "partially_assessed"
+    },
+    "ASI03": {
+      "findings": 2,
+      "name": "ASI03",
+      "rules": [
+        "SCN-501",
+        "SCN-702"
+      ],
+      "rules_not_assessed": [
+        "SCN-702"
+      ],
+      "status": "partially_assessed"
+    },
+    "ASI04": {
+      "findings": 0,
+      "name": "ASI04",
+      "note": "not assessed by Scan 0.1.0",
+      "rules": [],
+      "rules_not_assessed": [],
+      "status": "not_assessed"
+    },
+    "ASI05": {
+      "findings": 1,
+      "name": "ASI05",
+      "rules": [
+        "SCN-101"
+      ],
+      "rules_not_assessed": [],
+      "status": "assessed"
+    },
+    "ASI06": {
+      "findings": 1,
+      "name": "ASI06",
+      "rules": [
+        "SCN-704"
+      ],
+      "rules_not_assessed": [],
+      "status": "assessed"
+    },
+    "ASI07": {
+      "findings": 0,
+      "name": "ASI07",
+      "note": "not assessed by Scan 0.1.0",
+      "rules": [],
+      "rules_not_assessed": [],
+      "status": "not_assessed"
+    },
+    "ASI08": {
+      "findings": 0,
+      "name": "ASI08",
+      "note": "not assessed by Scan 0.1.0",
+      "rules": [],
+      "rules_not_assessed": [],
+      "status": "not_assessed"
+    },
+    "ASI09": {
+      "findings": 0,
+      "name": "ASI09",
+      "note": "not assessed by Scan 0.1.0",
+      "rules": [],
+      "rules_not_assessed": [],
+      "status": "not_assessed"
+    },
+    "ASI10": {
+      "findings": 0,
+      "name": "ASI10",
+      "note": "not assessed by Scan 0.1.0",
+      "rules": [],
+      "rules_not_assessed": [],
+      "status": "not_assessed"
+    }
+  },
+  "diagnostics": [
+    {
+      "class": "warning",
+      "code": "file_too_large",
+      "message": "file exceeds the size limit",
+      "path": ".claude/agents/big.md",
+      "unit": "github.com/acme/app"
+    },
+    {
+      "class": "warning",
+      "code": "parse_error",
+      "column": 5,
+      "line": 3,
+      "message": "value is not valid JSON",
+      "path": ".cursor/mcp.json",
+      "unit": "github.com/acme/app"
+    }
+  ],
+  "findings": [
+    {
+      "asi": [
+        "ASI03"
+      ],
+      "client": "claude-code",
+      "confidence": "high",
+      "counts_for_fail_on": true,
+      "evidence": {
+        "secret": {
+          "length": 40,
+          "pattern": "generic_api_key",
+          "prefix4": "tk_a",
+          "sha256_8": "0a1b2c3d"
+        }
+      },
+      "fingerprint": "sha256:142e062bf115f969663342d4e267ed78a60dd57499f61154baf63d854c41347a",
+      "git_tracked": false,
+      "id": "f_7106794a7fc7",
+      "location": {
+        "end_column": 70,
+        "end_line": 7,
+        "key": "/mcpServers/tracker/env/TRACKER_API_KEY",
+        "key_format": "json_pointer",
+        "path": ".mcp.json",
+        "start_column": 28,
+        "start_line": 7
+      },
+      "message": "TRACKER_API_KEY looks like an API key (<redacted:generic_api_key>).",
+      "references": [
+        "https://docs.example.com/rules/SCN-501"
+      ],
+      "remediation": "Move the value into an environment reference.",
+      "rule_id": "SCN-501",
+      "rule_version": 1,
+      "scope": "project",
+      "severity": "high",
+      "target": "mcp",
+      "title": "Literal secret in MCP server environment",
+      "unit": "github.com/acme/app"
+    },
+    {
+      "asi": [
+        "ASI02",
+        "ASI03"
+      ],
+      "client": "claude-code",
+      "confidence": "high",
+      "counts_for_fail_on": true,
+      "evidence": {
+        "alias": "cc",
+        "severity_modifiers": [
+          {
+            "from": "medium",
+            "modifier": "user_scope",
+            "to": "high"
+          }
+        ]
+      },
+      "fingerprint": "sha256:6a21dd097845cc44e073897f49071f170a50c54f2616a4dae9f5dba106f0486d",
+      "git_tracked": null,
+      "id": "f_dbc2fc9e0ef3",
+      "location": {
+        "end_line": 14,
+        "key_format": "line",
+        "path": "~/.zshrc",
+        "start_line": 14
+      },
+      "message": "Alias cc runs the client without permission prompts.",
+      "references": [
+        "https://docs.example.com/rules/SCN-702"
+      ],
+      "remediation": "Remove the alias.",
+      "rule_id": "SCN-702",
+      "rule_version": 1,
+      "scope": "user",
+      "severity": "high",
+      "target": "claude-code",
+      "title": "Shell alias skips permission prompts",
+      "unit": "user"
+    },
+    {
+      "asi": [
+        "ASI05"
+      ],
+      "client": "claude-code",
+      "confidence": "high",
+      "counts_for_fail_on": false,
+      "evidence": {
+        "command_redacted": "node .claude/hooks/check.js",
+        "event": "PreToolUse"
+      },
+      "fingerprint": "sha256:88f95cc242076023ec7b9aa8a5586bd034b306d6f24f8bbaa32be0ce44b5cf1d",
+      "git_tracked": true,
+      "id": "f_42a54f365153",
+      "location": {
+        "end_column": 10,
+        "end_line": 9,
+        "key": "/hooks/PreToolUse/0/hooks/0",
+        "key_format": "json_pointer",
+        "path": ".claude/settings.json",
+        "start_column": 9,
+        "start_line": 6
+      },
+      "message": "PreToolUse hook runs node .claude/hooks/check.js.",
+      "references": [
+        "https://docs.example.com/rules/SCN-101"
+      ],
+      "remediation": "Review the hook.",
+      "rule_id": "SCN-101",
+      "rule_version": 2,
+      "scope": "project",
+      "severity": "medium",
+      "target": "claude-code",
+      "title": "Hook runs a repository script",
+      "unit": "github.com/acme/app"
+    },
+    {
+      "asi": [
+        "ASI06"
+      ],
+      "confidence": "medium",
+      "evidence": {},
+      "fingerprint": "sha256:5ea93d62a06245a7c7f06f1b94742fe57dfac0cc4c7cc7c21c88ecd68a91ad13",
+      "git_tracked": null,
+      "id": "f_9feb5afb06ea",
+      "location": {
+        "path": ".",
+        "start_line": 1
+      },
+      "message": "No agent instructions file in the repository.",
+      "references": [
+        "https://docs.example.com/rules/SCN-704"
+      ],
+      "remediation": "Add an instructions file.",
+      "rule_id": "SCN-704",
+      "rule_version": 1,
+      "scope": "project",
+      "severity": "low",
+      "target": "repo",
+      "title": "Agent instructions file is missing",
+      "unit": "github.com/acme/app"
+    }
+  ],
+  "inventory": {
+    "clients": [],
+    "config_roots": [],
+    "mcp_servers": [],
+    "workflows": []
+  },
+  "not_assessed": [
+    {
+      "asi": "ASI07",
+      "reason": "no_rule_in_version"
+    },
+    {
+      "path": "~/.bashrc",
+      "reason": "input_unparsed",
+      "rule_id": "SCN-702",
+      "unit": "user"
+    }
+  ],
+  "run": {
+    "complete": true,
+    "deterministic": false,
+    "executed": [],
+    "exit_code": 1,
+    "fail_on": "high",
+    "files_examined": 12,
+    "flags": [],
+    "mode": "local",
+    "network_hosts": [],
+    "network_used": false,
+    "os": "linux",
+    "scope": "all",
+    "units": 2
+  },
+  "schema": "secruna.scan/v1",
+  "summary": {
+    "baselined": 0,
+    "by_confidence": {
+      "high": 3,
+      "low": 0,
+      "medium": 1
+    },
+    "by_severity": {
+      "critical": 0,
+      "high": 2,
+      "info": 0,
+      "low": 1,
+      "medium": 1
+    },
+    "fail_on_count": 2,
+    "hidden": 0,
+    "suppressed": 0,
+    "top_rules": [
+      {
+        "count": 1,
+        "rule_id": "SCN-101"
+      },
+      {
+        "count": 1,
+        "rule_id": "SCN-501"
+      },
+      {
+        "count": 1,
+        "rule_id": "SCN-702"
+      },
+      {
+        "count": 1,
+        "rule_id": "SCN-704"
+      }
+    ],
+    "total": 4
+  },
+  "suppressed": [],
+  "tool": {
+    "feed": {
+      "entries": 0,
+      "feed_version": 1,
+      "published_at": "2026-11-01T00:00:00.000Z",
+      "source": "embedded"
+    },
+    "name": "secruna",
+    "rules_count": 4,
+    "rules_version": "2026.11",
+    "version": "0.1.0"
+  },
+  "units": [
+    {
+      "files_examined": 9,
+      "git_index": "read",
+      "id": "github.com/acme/app",
+      "kind": "repository"
+    },
+    {
+      "files_examined": 3,
+      "git_index": "not_applicable",
+      "id": "user",
+      "kind": "user"
+    }
+  ]
+}

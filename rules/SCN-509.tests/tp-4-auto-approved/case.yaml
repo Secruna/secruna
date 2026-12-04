@@ -1,0 +1,5 @@
+description: >-
+  Every tool of the GitHub server is auto-approved: SCN-509 and SCN-506 are both high and refer to each other.
+  The pinned docs server is auto-approved but is not a GitHub server, and the second GitHub server is not
+  auto-approved, so neither combines.
+rules: [SCN-506]

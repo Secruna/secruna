@@ -1,0 +1,21 @@
+[
+  {
+    "rule_id": "SCN-101",
+    "severity": "high",
+    "scope": "project",
+    "git_tracked": false,
+    "location": {
+      "path": ".claude/settings.json"
+    },
+    "evidence": {
+      "event": "PostToolUse",
+      "matcher": "Edit",
+      "handler_type": "command",
+      "command_redacted": "npx prettier --write .",
+      "command_sha256": "sha256:a53dc19cb1d61058b2a6d5fd5ccae11c6602825a0f768ac0ac01e7bd327dcc5b",
+      "runs_tracked_script": false,
+      "git_tracked": false,
+      "severity_modifiers": []
+    }
+  }
+]

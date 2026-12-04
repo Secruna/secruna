@@ -1,0 +1,2 @@
+# SCN-701 runs beside SCN-303: its finding in the same file raises SCN-303 to critical through combined_with.
+rules: [SCN-701]

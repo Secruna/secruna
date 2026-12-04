@@ -1,0 +1,5 @@
+{"provenance":{"origin":"conventions.md 5.1; policy-language.md C.4; DSSE v1 byte-count vectors","date":"2026-11-26","reviewed_for_client_names":true,"reviewed_for_confidential_content":true}}
+{"id":"PAE-empty","origin":"new","payloadType":"","payload":"","pae":"DSSEv1 0  0 "}
+{"id":"PAE-json","origin":"new","payloadType":"application/example","payload":"{\"a\":1}","pae":"DSSEv1 19 application/example 7 {\"a\":1}"}
+{"id":"PAE-utf8","origin":"new","payloadType":"ä","payload":"€","pae":"DSSEv1 2 ä 3 €"}
+{"id":"PAE-binary","origin":"new","payloadType":"a b","payload":"\u0000\n","pae":"DSSEv1 3 a b 2 \u0000\n"}

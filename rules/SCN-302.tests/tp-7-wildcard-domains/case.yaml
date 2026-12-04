@@ -1,0 +1,1 @@
+description: network_access true with allowed_domains that contain a wildcard entry restricts nothing and stays medium

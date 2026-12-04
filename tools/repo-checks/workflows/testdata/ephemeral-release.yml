@@ -1,0 +1,19 @@
+# Fixture: the ephemeral label in a job of the release
+# workflow (rule W7; ADR 0026 item 7: release jobs run on GitHub-hosted runners).
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions: {}
+
+jobs:
+  build:
+    name: build
+    runs-on: [self-hosted, linux, x64, secruna-ephemeral]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make build

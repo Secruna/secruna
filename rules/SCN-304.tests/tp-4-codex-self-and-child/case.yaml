@@ -1,0 +1,2 @@
+description: ~/.codex/config.toml trusts ~/work/app, a clone that holds a second clone as a direct subdirectory
+scope: user

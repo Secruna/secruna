@@ -1,0 +1,8 @@
+R1 only: a go.work beside go.mod replaces the platform module. The check loads the module with GOWORK=off, so the
+workspace changes no graph, but R1 reads the file all the same.
+-- go.work --
+go 1.27.0
+
+replace github.com/secruna/platform => ../platform
+
+use .

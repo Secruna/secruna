@@ -1,0 +1,23 @@
+[
+  {
+    "rule_id": "SCN-501",
+    "severity": "high",
+    "confidence": "high",
+    "client": "cursor",
+    "scope": "project",
+    "git_tracked": null,
+    "location": {
+      "path": ".cursor/mcp.json",
+      "start_line": 6,
+      "key": "/mcpServers/acme-docs/headers/Authorization"
+    },
+    "evidence": {
+      "server": "acme-docs",
+      "client": "cursor",
+      "field": "headers.Authorization",
+      "secret": {
+        "pattern": "bearer_literal"
+      }
+    }
+  }
+]

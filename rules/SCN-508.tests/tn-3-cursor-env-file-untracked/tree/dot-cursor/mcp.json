@@ -1,0 +1,1 @@
+{"mcpServers":{"tickets":{"command":"npx","args":["@acme/tickets-mcp@1.2.0"],"envFile":"config/mcp.env"}}}

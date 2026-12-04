@@ -1,0 +1,115 @@
+{
+  "schema": "secruna.action/v1",
+  "client": "cursor",
+  "client_version": "3.21.18",
+  "native_event": "beforeShellExecution",
+  "native_tool": "Shell",
+  "kind": "shell",
+  "session": {
+    "id": "c0nv-8d2e",
+    "mode": "unattended",
+    "mode_source": "client_session_start"
+  },
+  "cwd": "~",
+  "repo": {
+    "root": "~",
+    "remote": "github.com/acme/app",
+    "branch": "feature/x"
+  },
+  "workspace_roots": [
+    "~"
+  ],
+  "paths": [
+    {
+      "path": "~",
+      "op": "read",
+      "source": "cd",
+      "exists": true
+    },
+    {
+      "path": "~",
+      "op": "write",
+      "source": "redirection",
+      "exists": false
+    }
+  ],
+  "paths_unresolved": false,
+  "hosts": [
+    {
+      "host": "api.example.com",
+      "scheme": "https",
+      "port": 443,
+      "source": "url"
+    }
+  ],
+  "secrets": [
+    {
+      "pattern": "bearer_literal",
+      "where": "command"
+    }
+  ],
+  "time": {
+    "local": "2026-11-22T14:31:05",
+    "weekday": "sun",
+    "utc_offset_min": 0
+  },
+  "input_sha256": "sha256:d1c8ac4e741d8406aa07bbf2f1c443e31b898a3294afc7394320473bde55326b",
+  "fingerprint": "sha256:827cef480d9ccc7479bbd403e8d4a43e6cce69d72e0a56bcfda995dda2289480",
+  "shell": {
+    "command": "cd ../infra && curl -H 'Authorization: Bearer Zq7mWp2xLk9vRt5sYu3oNb1c' https://api.example.com/deploy -X POST > out.json",
+    "dialect": "posix",
+    "class": "publish",
+    "tags": [
+      "network"
+    ],
+    "segments": [
+      {
+        "program": "cd",
+        "class": "unknown",
+        "tags": [],
+        "rule": "builtin.cd-outside",
+        "cwd": "~",
+        "depth": 0,
+        "paths": [
+          {
+            "path": "~",
+            "op": "read",
+            "source": "cd",
+            "exists": true
+          }
+        ],
+        "hosts": []
+      },
+      {
+        "program": "curl",
+        "class": "publish",
+        "tags": [
+          "network"
+        ],
+        "rule": "curl.any",
+        "cwd": "~",
+        "depth": 0,
+        "paths": [
+          {
+            "path": "~",
+            "op": "write",
+            "source": "redirection",
+            "exists": false
+          }
+        ],
+        "hosts": [
+          {
+            "host": "api.example.com",
+            "scheme": "https",
+            "port": 443,
+            "source": "url"
+          }
+        ]
+      }
+    ],
+    "programs": [
+      "cd",
+      "curl"
+    ]
+  }
+}

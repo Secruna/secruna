@@ -1,0 +1,24 @@
+{
+  "device_id": "dev_01jd3m9x7k2q4w8e6r5t1y0v9z",
+  "org_id": "org_01jcz8p4m2n6q8r0s2t4v6w8x0",
+  "org_name": "acme",
+  "user": {
+    "id": "usr_01jcz9a3b5c7d9e1f3g5h7j9k1",
+    "display": "dev@acme.example"
+  },
+  "control_url": "https://app.secruna.com",
+  "keyset": {
+    "schema": "secruna.keyset/v1",
+    "keys": [
+      {
+        "kid": "org_01jcz8p4m2n6q8r0s2t4v6w8x0-bundle-1",
+        "alg": "ed25519",
+        "purpose": "bundle",
+        "public_key": "3q2+7w8Rr0m6F5xQf8Jk1o2H3n4P5s6T7u8v9w0x1y0=",
+        "not_before": "2026-11-01T00:00:00.000Z",
+        "not_after": "2027-11-01T00:00:00.000Z"
+      }
+    ]
+  },
+  "server_time": "2026-11-22T14:31:05.412Z"
+}

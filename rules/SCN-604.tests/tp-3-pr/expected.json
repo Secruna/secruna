@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-604","unit":"local/acme-app","severity":"medium","location":{"path":".github/workflows/agent.yml"},"evidence":{"expression":"github.event.issue.body","context":"github.event.issue.body","sink":"args","field":"with.settings","via_env":false,"pr_only":true}}]

@@ -1,0 +1,3 @@
+[mcp_servers.local-db]
+command = "./bin/db-mcp"
+args = ["--readonly"]

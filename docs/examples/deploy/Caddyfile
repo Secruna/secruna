@@ -1,0 +1,17 @@
+# Secruna Control — Caddy reverse proxy for the compose deployment. Certificates: automatic (ACME) or `tls internal`.
+{$CONTROL_HOST} {
+	encode zstd gzip
+	# SEC-58: the application sets the full header set itself; the proxy repeats HSTS and removes Server.
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+	reverse_proxy control:8080 {
+		flush_interval -1
+	}
+}
+{$GATEWAY_HOST} {
+	reverse_proxy control:8082 {
+		flush_interval -1
+	}
+}

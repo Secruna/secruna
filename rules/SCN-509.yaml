@@ -1,0 +1,91 @@
+# Example combined-severity pair, part 2 of 2 (secruna.rule/v1): declarative with lets and combined_with.
+# Repository location: rules/SCN-509.yaml
+schema: secruna.rule/v1
+id: SCN-509
+version: 1
+title: Write-capable source-control MCP server without read-only or lockdown mode
+target: mcp
+priority: should
+release: scan-0.1
+asi: [ASI02]
+tags: [mcp, github]
+confidence: medium
+severity:
+  default: medium
+  combined_with:
+    - rule: SCN-506
+      within: server
+      severity: high
+      note: "Every tool of this server is also pre-approved (SCN-506)."
+description:
+  checks: >-
+    MCP entries identified as the GitHub MCP server (package or image name github-mcp-server, or remote host
+    api.githubcopilot.com with a path under /mcp) without a read-only or lockdown option: --read-only or
+    --lockdown-mode in args, GITHUB_READ_ONLY or GITHUB_LOCKDOWN_MODE in env or in a docker -e argument,
+    a remote URL path ending in /readonly, or an X-MCP-Readonly or X-MCP-Lockdown header.
+  rationale: >-
+    A malicious public issue made an agent leak private-repository data through the GitHub MCP server's
+    write tools; read-only mode removes the tools that publish.
+  false_positives: >-
+    Workflows that need write tools. The finding is advisory and disappears when the server is configured
+    read-only or its write tools are not auto-approved.
+remediation: >-
+  Run the GitHub MCP server read-only or in lockdown mode unless a task needs writes, scope its token to the
+  repositories in use, and keep write tools on confirmation.
+references:
+  - title: "Invariant Labs: GitHub MCP exploited"
+    url: https://invariantlabs.ai/blog/mcp-github-vulnerability
+    kind: incident
+  - title: "github/github-mcp-server README (read-only and lockdown modes)"
+    url: https://github.com/github/github-mcp-server
+    kind: vendor
+match:
+  # Differs from the worked example (scan-engine.md §4.2) only here: the MCP producer emits command_base, args,
+  # url_host and url, not url_parts and package.name, and a field that is absent is not assessed. by_package
+  # finds the image or binary name among the launch arguments (docker or podman run); header names are matched
+  # without regard to case.
+  subject: { kind: mcp_server }
+  let:
+    by_package:
+      any_of:
+        - { path: /command_base, in_list: github_mcp_packages }
+        - { path: /args/*, in_list: github_mcp_packages }
+    by_url:
+      all_of:
+        - { path: /url_host, equals: api.githubcopilot.com }
+        - { path: /url, matches: '^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]+/mcp([/?#]|$)' }
+    read_only:
+      any_of:
+        - { path: /args, contains: "--read-only" }
+        - { path: /args, contains: "--lockdown-mode" }
+        - { path: /args/*, prefix: ["GITHUB_READ_ONLY=", "GITHUB_LOCKDOWN_MODE="] }
+        - { path: /env/GITHUB_READ_ONLY, exists: true }
+        - { path: /env/GITHUB_LOCKDOWN_MODE, exists: true }
+        - { path: /url, matches: '/readonly/?([?#].*)?$' }
+        - { path: /header_keys/*, matches: '(?i)^x-mcp-(readonly|lockdown)$' }
+  where:
+    all_of:
+      - any_of:
+          - { let: by_package, equals: true }
+          - { let: by_url, equals: true }
+      - { let: read_only, equals: false }
+report:
+  message: "GitHub MCP server \"{{server}}\" ({{client}}, {{scope}}) runs with write tools; no read-only or lockdown option is set."
+  location: subject
+  evidence:
+    server: { from: "path:/name", upload: true }
+    client: { from: "path:/client", upload: true }
+    scope: { from: "path:/scope", upload: true }
+    identified_by_package: { from: "let:by_package", upload: true }
+    identified_by_url: { from: "let:by_url", upload: true }
+    readonly: { from: "let:read_only", upload: true }
+  fingerprint:
+    discriminator: "{{server}}"
+tests:
+  - { case: tp-1-docker-image, kind: true_positive, description: "docker run ghcr.io/github/github-mcp-server without GITHUB_READ_ONLY" }
+  - { case: tp-2-remote-default, kind: true_positive, description: "remote https://api.githubcopilot.com/mcp/ without X-MCP-Readonly" }
+  - { case: tp-3-binary-in-path, kind: true_positive, description: "command github-mcp-server stdio (local binary)" }
+  - { case: tp-4-auto-approved, kind: true_positive, description: "mcp__github__* auto-approved: SCN-509 and SCN-506 high and related; other servers do not combine" }
+  - { case: tn-1-read-only-flag, kind: true_negative, description: "--read-only (image and binary), --lockdown-mode, GITHUB_READ_ONLY in docker -e, GITHUB_LOCKDOWN_MODE in env, X-MCP-Readonly and X-MCP-Lockdown headers" }
+  - { case: tn-2-readonly-url, kind: true_negative, description: "remote URL https://api.githubcopilot.com/mcp/readonly" }
+  - { case: tn-3-other-server, kind: true_negative, description: "an unrelated server named github" }

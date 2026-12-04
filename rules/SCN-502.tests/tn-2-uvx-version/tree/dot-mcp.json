@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "acme": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "pkg==1.0",
+        "pkg"
+      ]
+    }
+  }
+}

@@ -1,0 +1,44 @@
+SEC-19: the other ways to write scan output outside the wrapper. A renderer prints to the standard
+streams, opens or writes a file by another function of os, prints with fmt to a writer that is not a local buffer,
+imports os under another name, or imports it with a dot. A test file may do all of it.
+-- internal/scan/report/safewriter.go --
+package report
+-- internal/scan/report/table.go --
+package report
+
+import (
+	"fmt"
+	"io"
+	"os"
+)
+
+func Table(w io.Writer, rows []string) {
+	for _, r := range rows {
+		fmt.Fprintln(w, r)
+	}
+	fmt.Fprintf(os.Stdout, "%d rows\n", len(rows))
+	fmt.Fprint(os.Stderr, "done")
+}
+-- internal/scan/report/table_test.go --
+package report
+
+import ("os"; "testing")
+
+func TestTable(*testing.T) { _, _ = os.Create(os.DevNull) }
+-- internal/scan/report/typst/typst.go --
+package typst
+
+import sys "os"
+
+func Write(path string, data []byte) error {
+	if _, err := sys.OpenFile(path, sys.O_WRONLY, 0o600); err != nil {
+		return err
+	}
+	return sys.WriteFile(path, data, 0o600)
+}
+-- internal/scan/sarif/sarif.go --
+package sarif
+
+import . "os"
+
+var Out = Stdout

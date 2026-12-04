@@ -1,0 +1,126 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package selfprotect_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/secruna/secruna/internal/guard/adapters/claudecode"
+	"github.com/secruna/secruna/internal/guard/adapters/cursor"
+	"github.com/secruna/secruna/internal/guard/compile"
+	"github.com/secruna/secruna/internal/guard/selfprotect"
+	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/schema"
+)
+
+// A Windows machine (guard-runtime §16), evaluated on any host: the paths are pure strings.
+const (
+	winHome = `C:\Users\me`
+	winRepo = `C:\Users\me\src\acme-app`
+)
+
+func winHost() selfprotect.Host {
+	return selfprotect.Host{
+		OS: "windows", Home: winHome, GuardHome: winHome + `\.secruna`,
+		Binary: []string{winHome + `\AppData\Local\Programs\Secruna\secruna.exe`},
+	}
+}
+
+// winDecide evaluates a Read of path sent by client on the Windows machine.
+func winDecide(t *testing.T, p *compile.EffectivePolicy, client, path string) schema.Decision {
+	t.Helper()
+	doc := map[string]any{"cwd": winRepo, "tool_name": "Read", "tool_input": map[string]string{"file_path": path}, "tool_use_id": "u"}
+	env := action.Env{OS: "windows", Home: winHome, Mode: "interactive", ModeSource: "default", Time: &schema.ActionTime{Local: "2026-11-28T10:00:00", Weekday: "sat"}}
+	var a action.Action
+	var err error
+	if client == claudecode.Client {
+		doc["session_id"], doc["transcript_path"], doc["hook_event_name"] = "s", "t", "PreToolUse"
+		raw, _ := json.Marshal(doc)
+		var pl claudecode.Payload
+		if pl, err = claudecode.Decode("PreToolUse", raw, claudecode.Options{}); err == nil {
+			a, err = pl.Action(env)
+		}
+	} else {
+		doc["conversation_id"], doc["generation_id"], doc["cursor_version"] = "c", "g", "3.21.18"
+		doc["hook_event_name"], doc["workspace_roots"] = "preToolUse", []string{winRepo}
+		raw, _ := json.Marshal(doc)
+		var pl cursor.Payload
+		if pl, err = cursor.Decode("preToolUse", bytes.NewReader(raw)); err == nil {
+			a, err = pl.Action(env)
+		}
+	}
+	if err != nil {
+		t.Fatalf("%s: %v", client, err)
+	}
+	paths := action.PathContext{OS: "windows", Home: winHome, Cwd: a.CWD}
+	scopes, err := p.Bind(paths, a.WorkspaceRoots)
+	if err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+	s := policy.Subject{Action: &a}
+	selfprotect.MarkOperands(&s, paths, scopes)
+	return p.Compiled.Evaluate(s)
+}
+
+// credentialVariants returns base (a backslash path) in every slash direction (all backslashes,
+// all slashes, alternating) crossed with every letter case (as written, lower, upper, the
+// file name capitalised), plus a form that climbs out of the workspace with "..".
+func credentialVariants(base string) []string {
+	var out []string
+	for _, slashes := range []func(string) string{
+		func(s string) string { return s },
+		func(s string) string { return strings.ReplaceAll(s, `\`, "/") },
+		func(s string) string {
+			n := 0
+			return strings.Map(func(r rune) rune {
+				if r != '\\' {
+					return r
+				}
+				n++
+				if n%2 == 0 {
+					return '/'
+				}
+				return r
+			}, s)
+		},
+	} {
+		for _, letters := range []func(string) string{
+			func(s string) string { return s },
+			strings.ToLower,
+			strings.ToUpper,
+			func(s string) string { return strings.Replace(s, "credentials", "Credentials", 1) },
+		} {
+			out = append(out, slashes(letters(base)))
+		}
+	}
+	return append(out, winRepo+`\..\..\.aws\credentials`)
+}
+
+// TestWindowsCredentialPathBlocked (US-3.6 row 3, FR-3.13, NFR-3.7): a read
+// of C:\Users\me\.aws\credentials is blocked by builtin/secrets-read in every slash direction and
+// letter case, and a neighbour outside the credential store is not.
+func TestWindowsCredentialPathBlocked(t *testing.T) {
+	t.Parallel()
+	p, err := compile.Effective(compile.EffectiveInputs{Host: winHost(), Docs: []policy.Input{user(enforcePolicy)}, Today: "2026-11-28", Options: compileOptions()})
+	if err != nil {
+		t.Fatalf("Effective: %v", err)
+	}
+	for _, path := range credentialVariants(`C:\Users\me\.aws\credentials`) {
+		for _, client := range []string{claudecode.Client, cursor.Client} {
+			t.Run(client+"/"+path, func(t *testing.T) { // not parallel: Bind sets the scopes of p
+				d := winDecide(t, p, client, path)
+				if d.Decision != "blocked" || d.RuleID != "builtin/secrets-read" || !d.Enforced {
+					t.Errorf("decision %s by %q (enforced %v), want blocked by builtin/secrets-read", d.Decision, d.RuleID, d.Enforced)
+				}
+			})
+		}
+	}
+	if d := winDecide(t, p, claudecode.Client, winRepo+`\README.md`); d.Decision == "blocked" {
+		t.Errorf("a workspace file was blocked by %q", d.RuleID)
+	}
+}

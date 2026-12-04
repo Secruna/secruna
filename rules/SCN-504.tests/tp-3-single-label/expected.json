@@ -1,0 +1,14 @@
+[
+  {
+    "rule_id": "SCN-504",
+    "severity": "medium",
+    "scope": "project",
+    "evidence": {
+      "server": "acme",
+      "scheme": "ws",
+      "host": "mcp",
+      "host_class": "single_label",
+      "auth_header_present": false
+    }
+  }
+]

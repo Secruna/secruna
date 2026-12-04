@@ -1,0 +1,9 @@
+[
+  {
+    "rule_id": "SCN-501",
+    "unit": "user",
+    "scope": "managed",
+    "severity": "high",
+    "location": { "path": "/etc/claude-code/managed-mcp.json" }
+  }
+]

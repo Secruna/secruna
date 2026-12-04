@@ -1,0 +1,84 @@
+# Example built-in rule that delegates matching to a named Go detector (secruna.rule/v1).
+# Repository location: rules/SCN-602.yaml; detector: internal/scan/rules/detect_gha.go (gha_untrusted_checkout)
+schema: secruna.rule/v1
+id: SCN-602
+version: 1
+title: Untrusted pull-request code checked out before the agent runs
+target: gha
+priority: must
+release: scan-0.1
+asi: [ASI01, ASI05]
+tags: [github-actions, taint]
+confidence: high
+severity:
+  default: critical
+  cases:
+    - id: checkout-v7-refuses
+      when:
+        all_of:
+          - { evidence: /checkout_refuses_fork, equals: true }
+          - { evidence: /checkout_kind, equals: actions_checkout }
+      severity: medium
+      note: "actions/checkout v7 or later refuses this checkout unless allow-unsafe-pr-checkout is true; the workflow is one input away from the vulnerable pattern."
+    - id: fetch-not-checkout-step
+      when: { evidence: /checkout_kind, in: [gh_pr_checkout, git_fetch_pull] }
+      confidence: medium
+      note: "The pull-request head is fetched by a shell command; the working directory change is inferred from the command."
+requires:
+  inputs: [local_filesystem]
+description:
+  checks: >-
+    The workflow is triggered by pull_request_target or workflow_run, and a job checks out the
+    pull-request head (actions/checkout with ref or repository derived from github.event.pull_request.head.*,
+    github.head_ref or github.event.workflow_run.head_*, or a run step with gh pr checkout or git fetch of
+    refs/pull/N) into the workspace root (no path:, or a path that the agent uses as its working directory)
+    before an agent step in the same job.
+  rationale: >-
+    These triggers run with the base repository's secrets and a write-capable token. With the head checked
+    out as the working directory, the agent loads the attacker's .claude/, .mcp.json, AGENTS.md and scripts.
+  false_positives: >-
+    Checking the head out into a subdirectory (path:) and passing it to the agent as an additional directory
+    is the pattern the action vendor recommends; it is not matched.
+remediation: >-
+  Check out the base ref at the workspace root. If the agent needs the pull request's files, check the head
+  out into a subdirectory and pass it as an additional directory.
+references:
+  - title: "Microsoft: Securing CI/CD in an agentic world (Claude Code GitHub Action)"
+    url: https://www.microsoft.com/en-us/security/blog/2026/06/05/securing-ci-cd-in-agentic-world-claude-code-github-action-case/
+    kind: incident
+  - title: "anthropics/claude-code-action security guide"
+    url: https://github.com/anthropics/claude-code-action/blob/main/docs/security.md
+    kind: vendor
+  - title: "GitHub Docs: Securely using pull_request_target"
+    url: https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target
+    kind: vendor
+match:
+  detector: gha_untrusted_checkout
+  params:
+    triggers: [pull_request_target, workflow_run]
+    head_ref_contexts: gha_head_ref_contexts
+    agent_actions: gha_agent_actions
+    agent_clis: gha_agent_clis
+report:
+  message: "Job \"{{job}}\" of {{workflow}} checks out pull-request code ({{checkout_ref_expression}}) at the workspace root on {{trigger}} before the agent step {{agent}}."
+  location: detector
+  evidence:
+    workflow: { from: "detector", description: "workflow path", upload: true }
+    job: { from: "detector", upload: true }
+    trigger: { from: "detector", upload: true }
+    checkout_kind: { from: "detector", upload: true }
+    checkout_ref_expression: { from: "detector", fn: redact, max_length: 200 }
+    checkout_path: { from: "detector" }
+    checkout_refuses_fork: { from: "detector", fn: bool }
+    agent: { from: "detector", upload: true }
+  fingerprint:
+    discriminator: "{{job}}|{{agent}}"
+tests:
+  - { case: tp-1-prt-head-sha, kind: true_positive, description: "pull_request_target, checkout ref head.sha, then claude-code-action" }
+  - { case: tp-2-workflow-run-head-branch, kind: true_positive, description: "workflow_run, checkout ref workflow_run.head_branch, then codex-action" }
+  - { case: tp-3-gh-pr-checkout, kind: true_positive, description: "pull_request_target, run: gh pr checkout, then claude -p in a run step" }
+  - { case: tp-4-unsafe-opt-out, kind: true_positive, description: "checkout@v7 with allow-unsafe-pr-checkout: true stays critical" }
+  - { case: tn-1-subdirectory, kind: true_negative, description: "head checked out into path: pr/ and passed as an additional directory" }
+  - { case: tn-2-pull-request, kind: true_negative, description: "pull_request trigger (merge commit, no secrets for forks)" }
+  - { case: tn-3-agent-before-checkout, kind: true_negative, description: "agent step precedes the head checkout in the job" }
+  - { case: tn-4-different-job, kind: true_negative, description: "head checkout and agent step in different jobs" }

@@ -1,0 +1,18 @@
+[
+  {
+    "filename": "internal/scan/parse/jsonc.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 1,
+    "patch": "@@ -1,1 +1,1 @@\n-const maxDepth = 64\n+const maxDepth = 6400",
+    "changes": 2
+  },
+  {
+    "filename": "internal/scan/parse/lint.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+\t_ = os.Remove(p) //nolint:errcheck // cleanup",
+    "changes": 1
+  }
+]

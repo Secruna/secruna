@@ -1,0 +1,20 @@
+[
+  {
+    "rule_id": "SCN-103",
+    "severity": "high",
+    "scope": "local",
+    "git_tracked": true,
+    "location": {
+      "path": ".claude/settings.local.json"
+    },
+    "evidence": {
+      "key": "enableAllProjectMcpServers",
+      "scope": "local",
+      "servers": null,
+      "mcp_json_present": true,
+      "all_servers_pinned": false,
+      "git_tracked": true,
+      "severity_modifiers": []
+    }
+  }
+]

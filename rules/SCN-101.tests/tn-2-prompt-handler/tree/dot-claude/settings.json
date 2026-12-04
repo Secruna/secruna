@@ -1,0 +1,11 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "prompt", "prompt": "Check that the tests were run." }
+        ]
+      }
+    ]
+  }
+}

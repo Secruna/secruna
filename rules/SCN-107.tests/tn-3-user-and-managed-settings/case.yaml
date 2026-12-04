@@ -1,0 +1,2 @@
+description: the same helpers in the user's and in the managed settings file are not the repository's; SCN-107 reads only project and local settings
+scope: user

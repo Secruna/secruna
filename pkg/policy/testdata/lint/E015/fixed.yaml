@@ -1,0 +1,8 @@
+# layer: org
+version: 1
+name: e015
+rules:
+  - id: release
+    when: { kind: shell, program: release }
+    then: { ask: { approvers: leads, timeout: 240m, grant_validity: 60s } }
+    reason: "Release."

@@ -1,0 +1,2 @@
+description: ~/.codex/config.toml trusts one clone, and ~/work, the parent of a single mono-repository
+scope: user

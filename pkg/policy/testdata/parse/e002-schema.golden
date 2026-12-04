@@ -1,0 +1,2 @@
+e002-schema.yaml:5:5: POL-E002 /rules/0: a required key is missing
+e002-schema.yaml:6:26: POL-E002 /rules/0/when/programme: unknown key

@@ -1,0 +1,18 @@
+[
+  {
+    "rule_id": "SCN-301",
+    "severity": "low",
+    "scope": "project",
+    "evidence": {
+      "environment": "container",
+      "severity_modifiers": [
+        {
+          "modifier": "case:sandboxed",
+          "from": "high",
+          "to": "low",
+          "note": "The scan ran in a container or CI environment, where running without approvals is often intended."
+        }
+      ]
+    }
+  }
+]

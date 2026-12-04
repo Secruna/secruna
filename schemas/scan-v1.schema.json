@@ -1,0 +1,1510 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/scan/v1.json",
+  "title": "Secruna Scan result (secruna.scan/v1)",
+  "description": "Output of secruna scan --output json. Readers ignore unknown keys (record schema). Never contains file contents beyond redacted evidence, and never secret material.",
+  "type": "object",
+  "required": [
+    "schema",
+    "tool",
+    "run",
+    "units",
+    "inventory",
+    "findings",
+    "suppressed",
+    "baselined",
+    "not_assessed",
+    "diagnostics",
+    "coverage",
+    "summary"
+  ],
+  "properties": {
+    "schema": {
+      "const": "secruna.scan/v1"
+    },
+    "tool": {
+      "type": "object",
+      "required": [
+        "name",
+        "version",
+        "rules_version",
+        "rules_count",
+        "feed"
+      ],
+      "properties": {
+        "name": {
+          "const": "secruna"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$"
+        },
+        "rules_version": {
+          "type": "string",
+          "pattern": "^[0-9]{4}\\.[0-9]{2}(\\.[0-9]+)?$"
+        },
+        "rules_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "custom_rules_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "feed": {
+          "type": "object",
+          "required": [
+            "feed_version",
+            "published_at",
+            "source",
+            "entries"
+          ],
+          "properties": {
+            "feed_version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "published_at": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "source": {
+              "enum": [
+                "embedded",
+                "updated"
+              ]
+            },
+            "entries": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "stale": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "run": {
+      "type": "object",
+      "required": [
+        "scope",
+        "mode",
+        "deterministic",
+        "network_used",
+        "complete",
+        "units",
+        "files_examined",
+        "fail_on",
+        "exit_code"
+      ],
+      "properties": {
+        "scope": {
+          "enum": [
+            "repo",
+            "user",
+            "all"
+          ]
+        },
+        "mode": {
+          "enum": [
+            "local",
+            "staged",
+            "github"
+          ]
+        },
+        "deterministic": {
+          "type": "boolean"
+        },
+        "network_used": {
+          "type": "boolean"
+        },
+        "network_hosts": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        },
+        "executed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Programs executed (only with --detect-versions or --allow-exec), e.g. 'claude --version'."
+        },
+        "started_at": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "finished_at": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "host": {
+          "type": "string"
+        },
+        "os": {
+          "enum": [
+            "darwin",
+            "linux",
+            "windows"
+          ]
+        },
+        "environment": {
+          "enum": [
+            "workstation",
+            "container",
+            "ci"
+          ]
+        },
+        "roots": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "incomplete_reason": {
+          "type": "string"
+        },
+        "units": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_examined": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "config_files": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "flags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rule_selection": {
+          "type": "object",
+          "properties": {
+            "rules": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "skip_rules": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "min_severity": {
+              "$ref": "#/$defs/severity"
+            },
+            "rules_run": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "rules_skipped": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/rule_id"
+              }
+            }
+          }
+        },
+        "fail_on": {
+          "enum": [
+            "critical",
+            "high",
+            "medium",
+            "low",
+            "none"
+          ]
+        },
+        "exit_code": {
+          "enum": [
+            0,
+            1,
+            2,
+            3
+          ]
+        },
+        "projection": {
+          "enum": [
+            "full",
+            "upload"
+          ],
+          "default": "full",
+          "description": "upload = the projection sent by --upload (scan-engine.md section 10.5)."
+        }
+      }
+    },
+    "units": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "enum": [
+              "repository",
+              "user"
+            ]
+          },
+          "remote": {
+            "type": "string"
+          },
+          "head_commit": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+          },
+          "default_branch": {
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          },
+          "files_examined": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "git_index": {
+            "enum": [
+              "read",
+              "absent",
+              "unreadable",
+              "not_applicable"
+            ]
+          },
+          "config": {
+            "type": "string",
+            "description": "Unit-relative path of the scan configuration applied, if any."
+          }
+        }
+      }
+    },
+    "inventory": {
+      "type": "object",
+      "required": [
+        "clients",
+        "mcp_servers",
+        "workflows"
+      ],
+      "properties": {
+        "clients": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/client_record"
+          }
+        },
+        "mcp_servers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/mcp_server_record"
+          }
+        },
+        "workflows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/workflow_record"
+          }
+        },
+        "config_roots": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "client",
+              "root",
+              "active"
+            ],
+            "properties": {
+              "client": {
+                "$ref": "#/$defs/client"
+              },
+              "root": {
+                "type": "string"
+              },
+              "variable": {
+                "type": "string"
+              },
+              "active": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "publish_tooling": {
+          "type": "array",
+          "description": "Commands found in repository scripts that pkg/classify classifies as publish (input to --emit-policy). Program and sub-command only; never arguments.",
+          "items": {
+            "type": "object",
+            "required": [
+              "unit",
+              "program",
+              "sources"
+            ],
+            "properties": {
+              "unit": {
+                "type": "string"
+              },
+              "program": {
+                "type": "string"
+              },
+              "subcommand": {
+                "type": "string"
+              },
+              "sources": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/finding"
+      }
+    },
+    "suppressed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "finding",
+          "suppression"
+        ],
+        "properties": {
+          "finding": {
+            "$ref": "#/$defs/finding"
+          },
+          "suppression": {
+            "type": "object",
+            "required": [
+              "rule",
+              "reason",
+              "source"
+            ],
+            "properties": {
+              "rule": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "fingerprint": {
+                "$ref": "#/$defs/sha256"
+              },
+              "unit": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              },
+              "expires": {
+                "type": "string",
+                "format": "date"
+              },
+              "source": {
+                "type": "string",
+                "description": "Path of the configuration file that holds the suppression (unit-relative, or --config)."
+              }
+            }
+          }
+        }
+      }
+    },
+    "baselined": {
+      "type": "object",
+      "required": [
+        "count"
+      ],
+      "properties": {
+        "baseline": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "by_severity": {
+          "$ref": "#/$defs/severity_counts"
+        },
+        "fixed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Baseline entries with no current finding."
+        },
+        "fingerprints": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/sha256"
+          }
+        }
+      }
+    },
+    "not_assessed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "rule_id": {
+            "$ref": "#/$defs/rule_id"
+          },
+          "asi": {
+            "$ref": "#/$defs/asi"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "no_rule_in_version",
+              "rule_skipped",
+              "scope_not_scanned",
+              "input_unparsed",
+              "git_state_unknown",
+              "requires_flag",
+              "requires_permission",
+              "unsupported_in_mode",
+              "tree_truncated",
+              "detector_error",
+              "introspection_unavailable",
+              "rule_limit_exceeded"
+            ]
+          },
+          "detail": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "code",
+          "class",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{2,40}$"
+          },
+          "class": {
+            "enum": [
+              "error",
+              "warning",
+              "info"
+            ]
+          },
+          "unit": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "column": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "key": {
+            "type": "string"
+          },
+          "rule_id": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 500
+          }
+        }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ASI01",
+        "ASI02",
+        "ASI03",
+        "ASI04",
+        "ASI05",
+        "ASI06",
+        "ASI07",
+        "ASI08",
+        "ASI09",
+        "ASI10"
+      ],
+      "patternProperties": {
+        "^ASI(0[1-9]|10)$": {
+          "$ref": "#/$defs/coverage_entry"
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "total",
+        "by_severity",
+        "suppressed",
+        "baselined",
+        "fail_on_count"
+      ],
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "by_severity": {
+          "$ref": "#/$defs/severity_counts"
+        },
+        "by_confidence": {
+          "type": "object",
+          "properties": {
+            "high": {
+              "type": "integer"
+            },
+            "medium": {
+              "type": "integer"
+            },
+            "low": {
+              "type": "integer"
+            }
+          }
+        },
+        "suppressed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "baselined": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fail_on_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Findings that count for --fail-on."
+        },
+        "top_rules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "rule_id",
+              "count"
+            ],
+            "properties": {
+              "rule_id": {
+                "$ref": "#/$defs/rule_id"
+              },
+              "count": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "hidden": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Findings omitted by --min-severity."
+        }
+      }
+    },
+    "assessment": {
+      "type": "object",
+      "description": "Present with --report assessment (FR-1.19).",
+      "required": [
+        "organisation",
+        "per_unit"
+      ],
+      "properties": {
+        "organisation": {
+          "type": "object",
+          "properties": {
+            "units": {
+              "type": "integer"
+            },
+            "by_severity": {
+              "$ref": "#/$defs/severity_counts"
+            },
+            "top_rules": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "rule_id": {
+                    "type": "string"
+                  },
+                  "count": {
+                    "type": "integer"
+                  },
+                  "units": {
+                    "type": "integer"
+                  }
+                }
+              }
+            },
+            "clients": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "client": {
+                    "$ref": "#/$defs/client"
+                  },
+                  "units": {
+                    "type": "integer"
+                  }
+                }
+              }
+            },
+            "mcp_servers_by_frequency": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "launch_id": {
+                    "$ref": "#/$defs/launch_id"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "units": {
+                    "type": "integer"
+                  },
+                  "pinned": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "per_unit": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "unit",
+              "by_severity"
+            ],
+            "properties": {
+              "unit": {
+                "type": "string"
+              },
+              "by_severity": {
+                "$ref": "#/$defs/severity_counts"
+              },
+              "clients": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/client"
+                }
+              },
+              "mcp_servers": {
+                "type": "integer"
+              },
+              "workflows_with_agents": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      }
+    },
+    "comparison": {
+      "type": "object",
+      "description": "Present with --compare (FR-2.10).",
+      "required": [
+        "previous",
+        "new",
+        "fixed",
+        "unchanged",
+        "changed"
+      ],
+      "properties": {
+        "previous": {
+          "type": "string"
+        },
+        "new": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/sha256"
+          }
+        },
+        "fixed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "unit": {
+                "type": "string"
+              },
+              "fingerprint": {
+                "$ref": "#/$defs/sha256"
+              },
+              "rule_id": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "unchanged": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "changed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "fingerprint": {
+                "$ref": "#/$defs/sha256"
+              },
+              "from": {
+                "$ref": "#/$defs/severity"
+              },
+              "to": {
+                "$ref": "#/$defs/severity"
+              }
+            }
+          }
+        }
+      }
+    },
+    "lock": {
+      "type": "object",
+      "description": "Present with --verify-lock (FR-2.4).",
+      "required": [
+        "path",
+        "status"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "failed",
+            "absent"
+          ]
+        },
+        "surface_checked": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "launch_id": {
+      "type": "string",
+      "pattern": "^sl1:[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "surface_hash": {
+      "type": "string",
+      "pattern": "^ss1:[0-9a-f]{64}$"
+    },
+    "tool_hash": {
+      "type": "string",
+      "pattern": "^st1:[0-9a-f]{64}$"
+    },
+    "rule_id": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9]{1,9}-[0-9]{3,5}$"
+    },
+    "asi": {
+      "enum": [
+        "ASI01",
+        "ASI02",
+        "ASI03",
+        "ASI04",
+        "ASI05",
+        "ASI06",
+        "ASI07",
+        "ASI08",
+        "ASI09",
+        "ASI10"
+      ]
+    },
+    "severity": {
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info"
+      ]
+    },
+    "client": {
+      "enum": [
+        "claude-code",
+        "cursor",
+        "codex",
+        "copilot",
+        "vscode",
+        "claude-desktop",
+        "gemini-cli",
+        "windsurf",
+        "github-actions",
+        "generic"
+      ]
+    },
+    "scope": {
+      "enum": [
+        "project",
+        "local",
+        "user",
+        "managed"
+      ]
+    },
+    "severity_counts": {
+      "type": "object",
+      "required": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info"
+      ],
+      "properties": {
+        "critical": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "high": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "medium": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "low": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "info": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "location": {
+      "type": "object",
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unit-relative with '/' separators; user scope starts with '~/' or '$<VAR>/'; system files are absolute."
+        },
+        "start_line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "end_line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "start_column": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "end_column": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "key": {
+          "type": "string"
+        },
+        "key_format": {
+          "enum": [
+            "json_pointer",
+            "toml_key",
+            "line"
+          ]
+        }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "required": [
+        "id",
+        "rule_id",
+        "rule_version",
+        "severity",
+        "confidence",
+        "title",
+        "message",
+        "target",
+        "asi",
+        "unit",
+        "location",
+        "scope",
+        "git_tracked",
+        "evidence",
+        "remediation",
+        "references",
+        "fingerprint"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^f_[0-9a-f]{12,16}$"
+        },
+        "rule_id": {
+          "$ref": "#/$defs/rule_id"
+        },
+        "rule_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "custom": {
+          "type": "boolean"
+        },
+        "severity": {
+          "$ref": "#/$defs/severity"
+        },
+        "confidence": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "target": {
+          "enum": [
+            "claude-code",
+            "cursor",
+            "codex",
+            "copilot",
+            "mcp",
+            "gha",
+            "repo"
+          ]
+        },
+        "asi": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/asi"
+          }
+        },
+        "unit": {
+          "type": "string"
+        },
+        "client": {
+          "$ref": "#/$defs/client"
+        },
+        "location": {
+          "$ref": "#/$defs/location"
+        },
+        "related_locations": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/location"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "git_tracked": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "evidence": {
+          "type": "object",
+          "properties": {
+            "severity_modifiers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "modifier",
+                  "from",
+                  "to"
+                ],
+                "properties": {
+                  "modifier": {
+                    "type": "string",
+                    "pattern": "^(case:[a-z0-9-]+|git_tracked|user_scope|managed_scope|combined_with:[A-Z][A-Z0-9]{1,9}-[0-9]{3,5})$"
+                  },
+                  "from": {
+                    "$ref": "#/$defs/severity"
+                  },
+                  "to": {
+                    "$ref": "#/$defs/severity"
+                  },
+                  "note": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "remediation": {
+          "type": "string"
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^https://"
+          }
+        },
+        "fingerprint": {
+          "$ref": "#/$defs/sha256"
+        },
+        "related": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "rule_id",
+              "fingerprint",
+              "relation"
+            ],
+            "properties": {
+              "rule_id": {
+                "$ref": "#/$defs/rule_id"
+              },
+              "fingerprint": {
+                "$ref": "#/$defs/sha256"
+              },
+              "relation": {
+                "enum": [
+                  "combined_with",
+                  "source_of"
+                ]
+              }
+            }
+          }
+        },
+        "counts_for_fail_on": {
+          "type": "boolean"
+        }
+      }
+    },
+    "client_record": {
+      "type": "object",
+      "required": [
+        "client",
+        "scope",
+        "unit",
+        "config_files"
+      ],
+      "properties": {
+        "client": {
+          "$ref": "#/$defs/client"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "config_files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "version": {
+          "type": "string"
+        },
+        "version_source": {
+          "enum": [
+            "detect_versions",
+            "not_detected"
+          ]
+        },
+        "managed_policy_present": {
+          "type": "boolean"
+        },
+        "also_read_by": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/client"
+          }
+        }
+      }
+    },
+    "mcp_server_record": {
+      "type": "object",
+      "required": [
+        "name",
+        "client",
+        "scope",
+        "unit",
+        "config_path",
+        "transport",
+        "launch_id",
+        "pinned",
+        "entry_sha256"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "client": {
+          "$ref": "#/$defs/client"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "config_path": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "transport": {
+          "enum": [
+            "stdio",
+            "http",
+            "sse",
+            "ws"
+          ]
+        },
+        "command": {
+          "type": "string",
+          "description": "Canonical launcher or command basename (never arguments)."
+        },
+        "url_host": {
+          "type": "string"
+        },
+        "url_scheme": {
+          "type": "string"
+        },
+        "package": {
+          "type": "object",
+          "required": [
+            "manager",
+            "name",
+            "pinned"
+          ],
+          "properties": {
+            "manager": {
+              "enum": [
+                "npm",
+                "pypi",
+                "nuget",
+                "oci",
+                "git",
+                "file",
+                "url"
+              ]
+            },
+            "name": {
+              "type": "string"
+            },
+            "version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pinned": {
+              "type": "boolean"
+            },
+            "coordinate": {
+              "type": "string"
+            }
+          }
+        },
+        "launch_id": {
+          "$ref": "#/$defs/launch_id"
+        },
+        "pinned": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "entry_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "env_keys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "header_keys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "approval": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string"
+            },
+            "tools": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "repo_local": {
+          "type": "boolean"
+        },
+        "registry_name": {
+          "type": "string"
+        },
+        "feed_matches": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "surface_hash": {
+          "$ref": "#/$defs/surface_hash"
+        },
+        "protocol_version": {
+          "type": "string"
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "tool_hash"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "tool_hash": {
+                "$ref": "#/$defs/tool_hash"
+              },
+              "description_length": {
+                "type": "integer"
+              },
+              "annotations": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "also_read_by": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/client"
+          },
+          "description": "Other clients that read the same configuration file (for example the Copilot runtime reads .mcp.json)."
+        }
+      }
+    },
+    "workflow_record": {
+      "type": "object",
+      "required": [
+        "unit",
+        "path",
+        "triggers",
+        "agent_jobs"
+      ],
+      "properties": {
+        "unit": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "triggers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "trigger_classes": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "priv_untrusted",
+              "pr",
+              "trusted",
+              "reusable",
+              "unknown"
+            ]
+          }
+        },
+        "agent_jobs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "job",
+              "agents"
+            ],
+            "properties": {
+              "job": {
+                "type": "string"
+              },
+              "agents": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "permissions": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": {
+                      "enum": [
+                        "read",
+                        "write",
+                        "none"
+                      ]
+                    }
+                  }
+                ]
+              },
+              "secret_names": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "coverage_entry": {
+      "type": "object",
+      "required": [
+        "name",
+        "status",
+        "findings"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "assessed",
+            "partially_assessed",
+            "not_assessed"
+          ]
+        },
+        "findings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/rule_id"
+          }
+        },
+        "rules_not_assessed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/rule_id"
+          }
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

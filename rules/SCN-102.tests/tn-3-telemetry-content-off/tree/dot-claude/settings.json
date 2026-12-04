@@ -1,0 +1,7 @@
+{
+  "env": {
+    "OTEL_LOG_USER_PROMPTS": "0",
+    "OTEL_LOG_TOOL_CONTENT": "false",
+    "OTEL_LOG_RAW_API_BODIES": ""
+  }
+}

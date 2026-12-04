@@ -1,0 +1,1071 @@
+{
+  "baselined": {
+    "count": 0
+  },
+  "coverage": {
+    "ASI01": {
+      "findings": 0,
+      "name": "ASI01",
+      "note": "not assessed by Scan 0.1.0",
+      "rules": [],
+      "rules_not_assessed": [],
+      "status": "not_assessed"
+    },
+    "ASI02": {
+      "findings": 1,
+      "name": "ASI02",
+      "rules": [
+        "SCN-702"
+      ],
+      "rules_not_assessed": [
+        "SCN-702"
+      ],
+      "status": "partially_assessed"
+    },
+    "ASI03": {
+      "findings": 2,
+      "name": "ASI03",
+      "rules": [
+        "SCN-501",
+        "SCN-702"
+      ],
+      "rules_not_assessed": [
+        "SCN-702"
+      ],
+      "status": "partially_assessed"
+    },
+    "ASI04": {
+      "findings": 0,
+      "name": "ASI04",
+      "note": "not assessed by Scan 0.1.0",
+      "rules": [],
+      "rules_not_assessed": [],
+      "status": "not_assessed"
+    },
+    "ASI05": {
+      "findings": 1,
+      "name": "ASI05",
+      "rules": [
+        "SCN-101"
+      ],
+      "rules_not_assessed": [],
+      "status": "assessed"
+    },
+    "ASI06": {
+      "findings": 1,
+      "name": "ASI06",
+      "rules": [
+        "SCN-704"
+      ],
+      "rules_not_assessed": [],
+      "status": "assessed"
+    },
+    "ASI07": {
+      "findings": 0,
+      "name": "ASI07",
+      "note": "not assessed by Scan 0.1.0",
+      "rules": [],
+      "rules_not_assessed": [],
+      "status": "not_assessed"
+    },
+    "ASI08": {
+      "findings": 0,
+      "name": "ASI08",
+      "note": "not assessed by Scan 0.1.0",
+      "rules": [],
+      "rules_not_assessed": [],
+      "status": "not_assessed"
+    },
+    "ASI09": {
+      "findings": 0,
+      "name": "ASI09",
+      "note": "not assessed by Scan 0.1.0",
+      "rules": [],
+      "rules_not_assessed": [],
+      "status": "not_assessed"
+    },
+    "ASI10": {
+      "findings": 0,
+      "name": "ASI10",
+      "note": "not assessed by Scan 0.1.0",
+      "rules": [],
+      "rules_not_assessed": [],
+      "status": "not_assessed"
+    }
+  },
+  "diagnostics": [
+    {
+      "class": "warning",
+      "code": "file_too_large",
+      "message": "file exceeds the size limit",
+      "path": ".claude/agents/big.md",
+      "unit": "github.com/acme/app"
+    },
+    {
+      "class": "warning",
+      "code": "parse_error",
+      "column": 5,
+      "line": 3,
+      "message": "value is not valid JSON",
+      "path": ".cursor/mcp.json",
+      "unit": "github.com/acme/app"
+    }
+  ],
+  "findings": [
+    {
+      "asi": [
+        "ASI03"
+      ],
+      "client": "claude-code",
+      "confidence": "high",
+      "counts_for_fail_on": true,
+      "evidence": {
+        "secret": {
+          "length": 40,
+          "pattern": "generic_api_key",
+          "prefix4": "tk_a",
+          "sha256_8": "0a1b2c3d"
+        }
+      },
+      "fingerprint": "sha256:142e062bf115f969663342d4e267ed78a60dd57499f61154baf63d854c41347a",
+      "git_tracked": false,
+      "id": "f_7106794a7fc7",
+      "location": {
+        "end_column": 70,
+        "end_line": 7,
+        "key": "/mcpServers/tracker/env/TRACKER_API_KEY",
+        "key_format": "json_pointer",
+        "path": ".mcp.json",
+        "start_column": 28,
+        "start_line": 7
+      },
+      "message": "TRACKER_API_KEY looks like an API key (<redacted:generic_api_key>).",
+      "references": [
+        "https://docs.example.com/rules/SCN-501"
+      ],
+      "remediation": "Move the value into an environment reference.",
+      "rule_id": "SCN-501",
+      "rule_version": 1,
+      "scope": "project",
+      "severity": "high",
+      "target": "mcp",
+      "title": "Literal secret in MCP server environment",
+      "unit": "github.com/acme/app"
+    },
+    {
+      "asi": [
+        "ASI02",
+        "ASI03"
+      ],
+      "client": "claude-code",
+      "confidence": "high",
+      "counts_for_fail_on": true,
+      "evidence": {
+        "alias": "cc",
+        "severity_modifiers": [
+          {
+            "from": "medium",
+            "modifier": "user_scope",
+            "to": "high"
+          }
+        ]
+      },
+      "fingerprint": "sha256:6a21dd097845cc44e073897f49071f170a50c54f2616a4dae9f5dba106f0486d",
+      "git_tracked": null,
+      "id": "f_dbc2fc9e0ef3",
+      "location": {
+        "end_line": 14,
+        "key_format": "line",
+        "path": "~/.zshrc",
+        "start_line": 14
+      },
+      "message": "Alias cc runs the client without permission prompts.",
+      "references": [
+        "https://docs.example.com/rules/SCN-702"
+      ],
+      "remediation": "Remove the alias.",
+      "rule_id": "SCN-702",
+      "rule_version": 1,
+      "scope": "user",
+      "severity": "high",
+      "target": "claude-code",
+      "title": "Shell alias skips permission prompts",
+      "unit": "user"
+    },
+    {
+      "asi": [
+        "ASI05"
+      ],
+      "client": "claude-code",
+      "confidence": "high",
+      "counts_for_fail_on": false,
+      "evidence": {
+        "command_redacted": "node .claude/hooks/check.js",
+        "event": "PreToolUse"
+      },
+      "fingerprint": "sha256:88f95cc242076023ec7b9aa8a5586bd034b306d6f24f8bbaa32be0ce44b5cf1d",
+      "git_tracked": true,
+      "id": "f_42a54f365153",
+      "location": {
+        "end_column": 10,
+        "end_line": 9,
+        "key": "/hooks/PreToolUse/0/hooks/0",
+        "key_format": "json_pointer",
+        "path": ".claude/settings.json",
+        "start_column": 9,
+        "start_line": 6
+      },
+      "message": "PreToolUse hook runs node .claude/hooks/check.js.",
+      "references": [
+        "https://docs.example.com/rules/SCN-101"
+      ],
+      "remediation": "Review the hook.",
+      "rule_id": "SCN-101",
+      "rule_version": 2,
+      "scope": "project",
+      "severity": "medium",
+      "target": "claude-code",
+      "title": "Hook runs a repository script",
+      "unit": "github.com/acme/app"
+    },
+    {
+      "asi": [
+        "ASI06"
+      ],
+      "confidence": "medium",
+      "evidence": {},
+      "fingerprint": "sha256:5ea93d62a06245a7c7f06f1b94742fe57dfac0cc4c7cc7c21c88ecd68a91ad13",
+      "git_tracked": null,
+      "id": "f_9feb5afb06ea",
+      "location": {
+        "path": ".",
+        "start_line": 1
+      },
+      "message": "No agent instructions file in the repository.",
+      "references": [
+        "https://docs.example.com/rules/SCN-704"
+      ],
+      "remediation": "Add an instructions file.",
+      "rule_id": "SCN-704",
+      "rule_version": 1,
+      "scope": "project",
+      "severity": "low",
+      "target": "repo",
+      "title": "Agent instructions file is missing",
+      "unit": "github.com/acme/app"
+    }
+  ],
+  "inventory": {
+    "clients": [
+      {
+        "also_read_by": [
+          "copilot"
+        ],
+        "client": "claude-code",
+        "config_files": [
+          ".claude/settings.json",
+          ".mcp.json"
+        ],
+        "scope": "project",
+        "unit": "github.com/acme/app",
+        "version_source": "not_detected"
+      },
+      {
+        "also_read_by": [],
+        "client": "codex",
+        "config_files": [
+          ".codex/config.toml"
+        ],
+        "scope": "project",
+        "unit": "github.com/acme/app",
+        "version_source": "not_detected"
+      },
+      {
+        "also_read_by": [],
+        "client": "copilot",
+        "config_files": [
+          ".github/mcp.json"
+        ],
+        "scope": "project",
+        "unit": "github.com/acme/app",
+        "version_source": "not_detected"
+      },
+      {
+        "also_read_by": [],
+        "client": "cursor",
+        "config_files": [
+          ".cursor/mcp.json"
+        ],
+        "scope": "project",
+        "unit": "github.com/acme/app",
+        "version_source": "not_detected"
+      },
+      {
+        "also_read_by": [],
+        "client": "github-actions",
+        "config_files": [
+          ".github/workflows/review.yml"
+        ],
+        "scope": "project",
+        "unit": "github.com/acme/app",
+        "version_source": "not_detected"
+      },
+      {
+        "also_read_by": [],
+        "client": "vscode",
+        "config_files": [
+          ".vscode/mcp.json"
+        ],
+        "scope": "project",
+        "unit": "github.com/acme/app",
+        "version_source": "not_detected"
+      },
+      {
+        "also_read_by": [],
+        "client": "claude-code",
+        "config_files": [
+          "~/.claude.json"
+        ],
+        "scope": "local",
+        "unit": "user",
+        "version_source": "not_detected"
+      },
+      {
+        "also_read_by": [],
+        "client": "claude-code",
+        "config_files": [
+          "/etc/claude-code/managed-mcp.json"
+        ],
+        "scope": "managed",
+        "unit": "user",
+        "version_source": "not_detected"
+      },
+      {
+        "also_read_by": [],
+        "client": "claude-code",
+        "config_files": [
+          "~/.claude.json",
+          "~/.claude/settings.json"
+        ],
+        "scope": "user",
+        "unit": "user",
+        "version_source": "not_detected"
+      },
+      {
+        "also_read_by": [],
+        "client": "claude-desktop",
+        "config_files": [
+          "~/Library/Application Support/Claude/claude_desktop_config.json"
+        ],
+        "scope": "user",
+        "unit": "user",
+        "version_source": "not_detected"
+      },
+      {
+        "also_read_by": [],
+        "client": "codex",
+        "config_files": [
+          "/etc/codex/config.toml"
+        ],
+        "scope": "managed",
+        "unit": "user",
+        "version_source": "not_detected"
+      },
+      {
+        "also_read_by": [],
+        "client": "codex",
+        "config_files": [
+          "~/.codex/config.toml"
+        ],
+        "scope": "user",
+        "unit": "user",
+        "version_source": "not_detected"
+      },
+      {
+        "also_read_by": [],
+        "client": "copilot",
+        "config_files": [
+          "~/.copilot/mcp-config.json"
+        ],
+        "scope": "user",
+        "unit": "user",
+        "version_source": "not_detected"
+      },
+      {
+        "also_read_by": [],
+        "client": "cursor",
+        "config_files": [
+          "~/.cursor/mcp.json"
+        ],
+        "scope": "user",
+        "unit": "user",
+        "version_source": "not_detected"
+      },
+      {
+        "also_read_by": [],
+        "client": "vscode",
+        "config_files": [
+          "~/.config/Code/User/mcp.json"
+        ],
+        "scope": "user",
+        "unit": "user",
+        "version_source": "not_detected"
+      }
+    ],
+    "config_roots": [
+      {
+        "active": true,
+        "client": "claude-code",
+        "root": "~/.claude",
+        "variable": "CLAUDE_CONFIG_DIR"
+      },
+      {
+        "active": true,
+        "client": "codex",
+        "root": "~/.codex",
+        "variable": "CODEX_HOME"
+      }
+    ],
+    "mcp_servers": [
+      {
+        "also_read_by": [
+          "copilot"
+        ],
+        "approval": {
+          "tools": []
+        },
+        "client": "claude-code",
+        "config_path": ".mcp.json",
+        "enabled": null,
+        "entry_sha256": "sha256:6d414b7223a80f1fd0ce6c37d5f404dc750c2bcc5a9ac486b99b38fc9dbcb830",
+        "feed_matches": [],
+        "header_keys": [
+          "Authorization"
+        ],
+        "key": "/mcpServers/docs",
+        "launch_id": "sl1:6hehcsrpnfn45je6sj9p588cex",
+        "name": "docs",
+        "pinned": null,
+        "repo_local": false,
+        "scope": "project",
+        "transport": "http",
+        "unit": "github.com/acme/app",
+        "url_host": "mcp.example.com",
+        "url_scheme": "https"
+      },
+      {
+        "also_read_by": [
+          "copilot"
+        ],
+        "approval": {
+          "tools": []
+        },
+        "client": "claude-code",
+        "command": "npx",
+        "config_path": ".mcp.json",
+        "enabled": null,
+        "entry_sha256": "sha256:ce62e8165f0fb21690c8d5e728f36b20f6bc43ba0aaf64757da0799707103039",
+        "env_keys": [
+          "LINEAR_API_KEY"
+        ],
+        "feed_matches": [],
+        "key": "/mcpServers/files",
+        "launch_id": "sl1:8fjgv8f4dwey3y0nahmjvhdtsk",
+        "name": "files",
+        "package": {
+          "coordinate": "npm:@acme/mcp-files@1.4.2",
+          "manager": "npm",
+          "name": "@acme/mcp-files",
+          "pinned": true,
+          "version": "1.4.2"
+        },
+        "pinned": true,
+        "repo_local": false,
+        "scope": "project",
+        "transport": "stdio",
+        "unit": "github.com/acme/app"
+      },
+      {
+        "also_read_by": [],
+        "approval": {
+          "tools": []
+        },
+        "client": "codex",
+        "command": "db-mcp",
+        "config_path": ".codex/config.toml",
+        "enabled": null,
+        "entry_sha256": "sha256:f99650a3dae9389555e1b2ec7c190ccc0f27ecc086f5350b3112c1e03e861bbf",
+        "feed_matches": [],
+        "key": "/mcp_servers/local-db",
+        "launch_id": "sl1:0x5asp0k9y1hztbvhnzqt3tg68",
+        "name": "local-db",
+        "pinned": null,
+        "repo_local": true,
+        "scope": "project",
+        "transport": "stdio",
+        "unit": "github.com/acme/app"
+      },
+      {
+        "also_read_by": [],
+        "approval": {
+          "tools": []
+        },
+        "client": "copilot",
+        "command": "node",
+        "config_path": ".github/mcp.json",
+        "enabled": null,
+        "entry_sha256": "sha256:9ed69f971b4006b2ec57ea4e2ed67a9d0d7ac50281672d223eeded35375490a5",
+        "feed_matches": [],
+        "key": "/mcpServers/lint",
+        "launch_id": "sl1:7y5qq5aawxvrtg50mzmf97abf8",
+        "name": "lint",
+        "pinned": null,
+        "repo_local": true,
+        "scope": "project",
+        "transport": "stdio",
+        "unit": "github.com/acme/app"
+      },
+      {
+        "also_read_by": [],
+        "approval": {
+          "tools": []
+        },
+        "client": "cursor",
+        "command": "npx",
+        "config_path": ".cursor/mcp.json",
+        "enabled": null,
+        "entry_sha256": "sha256:28827c8e1e0cf7d447d6ea3a3c780399993743fd31cc71bb20808c09d0e08871",
+        "env_keys": [
+          "API_KEY"
+        ],
+        "feed_matches": [],
+        "key": "/mcpServers/local",
+        "launch_id": "sl1:vac3qv6zn96hjjy9b3atpr3kda",
+        "name": "local",
+        "package": {
+          "coordinate": "npm:mcp-server",
+          "manager": "npm",
+          "name": "mcp-server",
+          "pinned": false,
+          "version": null
+        },
+        "pinned": false,
+        "repo_local": false,
+        "scope": "project",
+        "transport": "stdio",
+        "unit": "github.com/acme/app"
+      },
+      {
+        "also_read_by": [],
+        "approval": {
+          "tools": []
+        },
+        "client": "cursor",
+        "config_path": ".cursor/mcp.json",
+        "enabled": null,
+        "entry_sha256": "sha256:c0ab3b07aa4fa03544ace5b07075e36d1206c83f673c5b75cb4f4ce767041ad5",
+        "feed_matches": [],
+        "header_keys": [
+          "Authorization"
+        ],
+        "key": "/mcpServers/remote",
+        "launch_id": "sl1:637db8r6zf2xkt5v768cyjvrge",
+        "name": "remote",
+        "pinned": null,
+        "repo_local": false,
+        "scope": "project",
+        "transport": "http",
+        "unit": "github.com/acme/app",
+        "url_host": "api.example.com",
+        "url_scheme": "https"
+      },
+      {
+        "also_read_by": [],
+        "approval": {
+          "tools": []
+        },
+        "client": "vscode",
+        "config_path": ".vscode/mcp.json",
+        "enabled": null,
+        "entry_sha256": "sha256:905afeacf20c2b80fb8293562c579c6a0a9eb8cfddcd914ccdf4ef2105c4ff87",
+        "feed_matches": [],
+        "header_keys": [
+          "Authorization"
+        ],
+        "key": "/servers/events",
+        "launch_id": "sl1:ng14b9j7gamy9r3csre1h9v18a",
+        "name": "events",
+        "pinned": null,
+        "repo_local": false,
+        "scope": "project",
+        "transport": "sse",
+        "unit": "github.com/acme/app",
+        "url_host": "events.example.com",
+        "url_scheme": "https"
+      },
+      {
+        "also_read_by": [],
+        "approval": {
+          "tools": []
+        },
+        "client": "vscode",
+        "command": "npx",
+        "config_path": ".vscode/mcp.json",
+        "enabled": null,
+        "entry_sha256": "sha256:e9f263c7931839ab37b36c08cc0b7a8707e5a534f788246a16991b61a4a37c44",
+        "env_keys": [
+          "TICKETS_TOKEN"
+        ],
+        "feed_matches": [],
+        "key": "/servers/tickets",
+        "launch_id": "sl1:ygtcnt9mqp8b5gdn1bxq56x780",
+        "name": "tickets",
+        "package": {
+          "coordinate": "npm:@acme/tickets-mcp@2.0.0",
+          "manager": "npm",
+          "name": "@acme/tickets-mcp",
+          "pinned": true,
+          "version": "2.0.0"
+        },
+        "pinned": true,
+        "repo_local": false,
+        "scope": "project",
+        "transport": "stdio",
+        "unit": "github.com/acme/app"
+      },
+      {
+        "also_read_by": [],
+        "approval": {
+          "tools": []
+        },
+        "client": "claude-code",
+        "command": "tracker-mcp",
+        "config_path": "~/.claude.json",
+        "enabled": null,
+        "entry_sha256": "sha256:bfd4f285b46a76a6006484fb1336bffe8ad461714706af223a7e667918986666",
+        "feed_matches": [],
+        "launch_id": "sl1:1fyp15tv9qq0awwn09wv9cs1cc",
+        "name": "tracker",
+        "pinned": null,
+        "repo_local": true,
+        "scope": "local",
+        "transport": "stdio",
+        "unit": "user"
+      },
+      {
+        "also_read_by": [],
+        "approval": {
+          "tools": []
+        },
+        "client": "claude-code",
+        "config_path": "/etc/claude-code/managed-mcp.json",
+        "enabled": null,
+        "entry_sha256": "sha256:14fba3d42e6481c4c7618d62e98cafa4642e98c4f1ddb039bdef600869a3609f",
+        "feed_matches": [],
+        "key": "/mcpServers/approved",
+        "launch_id": "sl1:q7w0ba79nwgwjkhdezfasdqhzs",
+        "name": "approved",
+        "pinned": null,
+        "repo_local": false,
+        "scope": "managed",
+        "transport": "http",
+        "unit": "user",
+        "url_host": "tools.example.com",
+        "url_scheme": "https"
+      },
+      {
+        "also_read_by": [],
+        "approval": {
+          "tools": []
+        },
+        "client": "claude-code",
+        "command": "npx",
+        "config_path": "~/.claude.json",
+        "enabled": null,
+        "entry_sha256": "sha256:ce62e8165f0fb21690c8d5e728f36b20f6bc43ba0aaf64757da0799707103039",
+        "feed_matches": [],
+        "launch_id": "sl1:8fjgv8f4dwey3y0nahmjvhdtsk",
+        "name": "files",
+        "package": {
+          "coordinate": "npm:@acme/mcp-files@1.4.2",
+          "manager": "npm",
+          "name": "@acme/mcp-files",
+          "pinned": true,
+          "version": "1.4.2"
+        },
+        "pinned": true,
+        "repo_local": false,
+        "scope": "user",
+        "transport": "stdio",
+        "unit": "user"
+      },
+      {
+        "also_read_by": [],
+        "approval": {
+          "tools": []
+        },
+        "client": "claude-desktop",
+        "command": "npx",
+        "config_path": "~/Library/Application Support/Claude/claude_desktop_config.json",
+        "enabled": null,
+        "entry_sha256": "sha256:8ce2a0777ccd2d7c5f03d6c75fd4d66123ae29cb2282ff2c78d3a96f6616c2ac",
+        "env_keys": [
+          "FS_MODE"
+        ],
+        "feed_matches": [],
+        "key": "/mcpServers/filesystem",
+        "launch_id": "sl1:faafgt298tdb2w1vsrjm6y3ea2",
+        "name": "filesystem",
+        "package": {
+          "coordinate": "npm:@acme/fs-mcp@0.3.0",
+          "manager": "npm",
+          "name": "@acme/fs-mcp",
+          "pinned": true,
+          "version": "0.3.0"
+        },
+        "pinned": true,
+        "repo_local": false,
+        "scope": "user",
+        "transport": "stdio",
+        "unit": "user"
+      },
+      {
+        "also_read_by": [],
+        "approval": {
+          "mode": "prompt",
+          "tools": []
+        },
+        "client": "codex",
+        "config_path": "/etc/codex/config.toml",
+        "enabled": null,
+        "entry_sha256": "sha256:40d8fd85dc034089908ea65653705b277d5b84257df3d20169301ac904aab6d7",
+        "feed_matches": [],
+        "key": "/mcp_servers/audited",
+        "launch_id": "sl1:b8r3thc16d1d7prhrng8vqqcne",
+        "name": "audited",
+        "pinned": null,
+        "repo_local": false,
+        "scope": "managed",
+        "transport": "http",
+        "unit": "user",
+        "url_host": "audit.example.com",
+        "url_scheme": "https"
+      },
+      {
+        "also_read_by": [],
+        "approval": {
+          "tools": []
+        },
+        "client": "codex",
+        "config_path": "~/.codex/config.toml",
+        "enabled": null,
+        "entry_sha256": "sha256:29cbe4513f34e3007ba0be407e9687e4e883e3ca858238a5d6d30f4100e6a421",
+        "feed_matches": [],
+        "key": "/mcp_servers/billing",
+        "launch_id": "sl1:2d1ambq8e82p56wm40xrqt4m48",
+        "name": "billing",
+        "pinned": null,
+        "repo_local": false,
+        "scope": "user",
+        "transport": "http",
+        "unit": "user",
+        "url_host": "billing.example.com",
+        "url_scheme": "https"
+      },
+      {
+        "also_read_by": [],
+        "approval": {
+          "mode": "writes",
+          "tools": [
+            "delete"
+          ]
+        },
+        "client": "codex",
+        "command": "npx",
+        "config_path": "~/.codex/config.toml",
+        "enabled": true,
+        "entry_sha256": "sha256:5ff62dc94c78406cee0534a1b822b2fd32be45a28bf03501e9331fe495875e02",
+        "env_keys": [
+          "KEY"
+        ],
+        "feed_matches": [],
+        "key": "/mcp_servers/context",
+        "launch_id": "sl1:71h3r40k4wrjc5f0qhqpmt250h",
+        "name": "context",
+        "package": {
+          "coordinate": "npm:@acme/context-mcp",
+          "manager": "npm",
+          "name": "@acme/context-mcp",
+          "pinned": false,
+          "version": null
+        },
+        "pinned": false,
+        "repo_local": false,
+        "scope": "user",
+        "transport": "stdio",
+        "unit": "user"
+      },
+      {
+        "also_read_by": [],
+        "approval": {
+          "tools": []
+        },
+        "client": "codex",
+        "command": "acme-search-mcp",
+        "config_path": "~/.codex/config.toml",
+        "enabled": null,
+        "entry_sha256": "sha256:f8a95afe063d14fe85c505c2226867a3a52f39bd65e4f2492609fb058c077eaf",
+        "feed_matches": [],
+        "key": "/plugins/acme/mcp_servers/search",
+        "launch_id": "sl1:g36fm6cv8gd2z67djp5phe0y6d",
+        "name": "search",
+        "pinned": null,
+        "repo_local": false,
+        "scope": "user",
+        "transport": "stdio",
+        "unit": "user"
+      },
+      {
+        "also_read_by": [],
+        "approval": {
+          "tools": []
+        },
+        "client": "codex",
+        "config_path": "~/.codex/config.toml",
+        "enabled": false,
+        "entry_sha256": "sha256:8acd400e04fb9ff0465b3bc321c3c989ea0122af07762649b4b39147ca967c76",
+        "feed_matches": [],
+        "header_keys": [
+          "X-Org",
+          "Authorization",
+          "X-Api-Key"
+        ],
+        "key": "/mcp_servers/tracker",
+        "launch_id": "sl1:zgev4qstgnz66shey8gwmhz9zg",
+        "name": "tracker",
+        "pinned": null,
+        "repo_local": false,
+        "scope": "user",
+        "transport": "http",
+        "unit": "user",
+        "url_host": "mcp.example.com",
+        "url_scheme": "https"
+      },
+      {
+        "also_read_by": [],
+        "approval": {
+          "tools": [
+            "*"
+          ]
+        },
+        "client": "copilot",
+        "config_path": "~/.copilot/mcp-config.json",
+        "enabled": null,
+        "entry_sha256": "sha256:a49e346cfaa4c11f7cc974b0c1ae9736c208911d47197426681bc02dfbe9985a",
+        "feed_matches": [],
+        "header_keys": [
+          "Authorization"
+        ],
+        "key": "/mcpServers/docs",
+        "launch_id": "sl1:hbtr1k83z5rn6wdsrsr3wta41y",
+        "name": "docs",
+        "pinned": null,
+        "repo_local": false,
+        "scope": "user",
+        "transport": "http",
+        "unit": "user",
+        "url_host": "mcp.example.com",
+        "url_scheme": "https"
+      },
+      {
+        "also_read_by": [],
+        "approval": {
+          "tools": [
+            "get_issue"
+          ]
+        },
+        "client": "copilot",
+        "command": "npx",
+        "config_path": "~/.copilot/mcp-config.json",
+        "enabled": null,
+        "entry_sha256": "sha256:c5915bbb054fcdd6a5d38a0295deb7ecab4e3dc3021ae8913233dd9c6fa354e2",
+        "env_keys": [
+          "ISSUES_TOKEN"
+        ],
+        "feed_matches": [],
+        "key": "/mcpServers/issues",
+        "launch_id": "sl1:qha1mfsphfafevvrp890dc0bk1",
+        "name": "issues",
+        "package": {
+          "coordinate": "npm:@acme/issues-mcp@1.2.3",
+          "manager": "npm",
+          "name": "@acme/issues-mcp",
+          "pinned": true,
+          "version": "1.2.3"
+        },
+        "pinned": true,
+        "repo_local": false,
+        "scope": "user",
+        "transport": "stdio",
+        "unit": "user"
+      },
+      {
+        "also_read_by": [],
+        "approval": {
+          "tools": []
+        },
+        "client": "cursor",
+        "command": "notes-mcp",
+        "config_path": "~/.cursor/mcp.json",
+        "enabled": null,
+        "entry_sha256": "sha256:0cc9d77b8d42966d6771486f76e36c0ea265a22dd68a2a53044709094a45495a",
+        "feed_matches": [],
+        "key": "/mcpServers/notes",
+        "launch_id": "sl1:c0j8327fw59br46nd90agdpxe6",
+        "name": "notes",
+        "pinned": null,
+        "repo_local": false,
+        "scope": "user",
+        "transport": "stdio",
+        "unit": "user"
+      },
+      {
+        "also_read_by": [],
+        "approval": {
+          "tools": []
+        },
+        "client": "vscode",
+        "config_path": "~/.config/Code/User/mcp.json",
+        "enabled": null,
+        "entry_sha256": "sha256:5be1e084063da75a3ffca8468f8d8582910ec2d8b6f8bbe70b60301eb7c67de1",
+        "feed_matches": [],
+        "key": "/servers/notes",
+        "launch_id": "sl1:ngvv19pjpeg1p28ebtw6r2vt9n",
+        "name": "notes",
+        "pinned": null,
+        "repo_local": false,
+        "scope": "user",
+        "transport": "http",
+        "unit": "user",
+        "url_host": "notes.example.com",
+        "url_scheme": "https"
+      }
+    ],
+    "workflows": [
+      {
+        "agent_jobs": [
+          {
+            "agents": [
+              "anthropics/claude-code-action"
+            ],
+            "job": "review",
+            "secret_names": []
+          }
+        ],
+        "name": "review",
+        "path": ".github/workflows/review.yml",
+        "trigger_classes": [
+          "pr",
+          "priv_untrusted"
+        ],
+        "triggers": [
+          "pull_request",
+          "issue_comment"
+        ],
+        "unit": "github.com/acme/app"
+      }
+    ]
+  },
+  "not_assessed": [
+    {
+      "asi": "ASI07",
+      "reason": "no_rule_in_version"
+    },
+    {
+      "path": "~/.bashrc",
+      "reason": "input_unparsed",
+      "rule_id": "SCN-702",
+      "unit": "user"
+    }
+  ],
+  "run": {
+    "complete": true,
+    "deterministic": false,
+    "executed": [],
+    "exit_code": 1,
+    "fail_on": "high",
+    "files_examined": 12,
+    "flags": [],
+    "mode": "local",
+    "network_hosts": [],
+    "network_used": false,
+    "os": "linux",
+    "scope": "all",
+    "units": 2
+  },
+  "schema": "secruna.scan/v1",
+  "summary": {
+    "baselined": 0,
+    "by_confidence": {
+      "high": 3,
+      "low": 0,
+      "medium": 1
+    },
+    "by_severity": {
+      "critical": 0,
+      "high": 2,
+      "info": 0,
+      "low": 1,
+      "medium": 1
+    },
+    "fail_on_count": 2,
+    "hidden": 0,
+    "suppressed": 0,
+    "top_rules": [
+      {
+        "count": 1,
+        "rule_id": "SCN-101"
+      },
+      {
+        "count": 1,
+        "rule_id": "SCN-501"
+      },
+      {
+        "count": 1,
+        "rule_id": "SCN-702"
+      },
+      {
+        "count": 1,
+        "rule_id": "SCN-704"
+      }
+    ],
+    "total": 4
+  },
+  "suppressed": [],
+  "tool": {
+    "feed": {
+      "entries": 0,
+      "feed_version": 1,
+      "published_at": "2026-11-01T00:00:00.000Z",
+      "source": "embedded"
+    },
+    "name": "secruna",
+    "rules_count": 4,
+    "rules_version": "2026.11",
+    "version": "0.1.0"
+  },
+  "units": [
+    {
+      "files_examined": 9,
+      "git_index": "read",
+      "id": "github.com/acme/app",
+      "kind": "repository"
+    },
+    {
+      "files_examined": 3,
+      "git_index": "not_applicable",
+      "id": "user",
+      "kind": "user"
+    }
+  ]
+}

@@ -1,0 +1,644 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package policy
+
+import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/url"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/classify"
+	"github.com/secruna/secruna/pkg/schema"
+	"github.com/secruna/secruna/pkg/secrets"
+)
+
+// CodeTest is the code of a failed embedded test (A.9).
+const CodeTest = "POL-E050"
+
+// The synthetic device of the embedded tests (A.8): a Linux machine whose workspace and home
+// are fixed, so that a test gives the same result on every machine and operating system.
+const (
+	SyntheticWorkspace = "/work/repo"
+	SyntheticHome      = "/home/dev"
+	syntheticTemp      = "/tmp"
+	atLayout           = "2006-01-02T15:04" // local_datetime of the schema
+)
+
+// Reasons a test cannot be evaluated. The texts never carry a value of the document.
+var (
+	errShorthand = errors.New("the action does not have exactly one shorthand")
+	errAt        = errors.New("at is not a valid time")
+	errZone      = errors.New("the time zone of the document is not known")
+	errClassify  = errors.New("the classify entries cannot be applied")
+	errCompile   = errors.New("the policy cannot be compiled")
+)
+
+// TestOptions are what the embedded tests of a document run with besides the document.
+type TestOptions struct {
+	// Builtin is the document of the built-in layer, which the binary carries; nil is none.
+	Builtin *Document
+	// Base are the documents an overlay, a repository or a user document is tested on top of
+	// (--base FILE, or the published organisation policy). A team document among them, and
+	// the team document under test, takes part only where its applies_to selects the test.
+	Base []Source
+}
+
+// TestResult is the outcome of one embedded test.
+type TestResult struct {
+	Index   int             // 1-based position in tests
+	Name    string          // the name of the test, or a summary of its action
+	Record  schema.Decision // the actual record; empty when the test could not be evaluated
+	Failure *Diagnostic     // POL-E050; nil when the test passed
+}
+
+// RunTests runs the embedded tests of a document (A.8): each test's action is built for the
+// synthetic device and evaluated against the document as its own layer, the built-in layer
+// and the base documents. A test that cannot be evaluated, and a test case that holds a
+// credential-shaped value, fails; nothing that is not evaluated passes. Without a document the
+// result is one failure.
+func RunTests(under Source, opt TestOptions) []TestResult {
+	d := under.Doc
+	if d == nil {
+		return []TestResult{{Index: 1, Name: "no document", Failure: &Diagnostic{Code: CodeTest, Message: "test 1 (no document): cannot be evaluated"}}}
+	}
+
+	zone, zoneErr := zoneOf(d)
+	results := make([]TestResult, 0, len(d.Tests))
+
+	for i, tc := range d.Tests {
+		found := testSecrets(tc)
+		res := TestResult{Index: i + 1, Name: testLabel(tc, len(found) > 0)}
+
+		var msg string
+		if zoneErr != nil {
+			msg = "cannot be evaluated: " + zoneErr.Error()
+		} else {
+			res.Record, msg = runTest(tc, under, opt, zone)
+		}
+
+		if len(found) > 0 {
+			msg = "the test case contains a credential-shaped value (" + strings.Join(found, ", ") + "); such cases belong in the Go test suite"
+		}
+
+		if msg != "" {
+			line, column, _ := d.Position("/tests/" + strconv.Itoa(i))
+			res.Failure = &Diagnostic{File: d.File, Line: line, Column: column, Code: CodeTest, Message: fmt.Sprintf("test %d (%s): %s", i+1, res.Name, msg)}
+		}
+
+		results = append(results, res)
+	}
+
+	return results
+}
+
+// runTest evaluates one test and returns the record and, for a failure, the message after the
+// test's name.
+func runTest(tc Test, under Source, opt TestOptions, zone *time.Location) (schema.Decision, string) {
+	if tc.Expect.Decision == "" && (tc.Expect.Then == nil || tc.Expect.Then.Decision == "") {
+		return schema.Decision{}, "cannot be evaluated: no expectation"
+	}
+
+	if uncompared(tc.Expect.Then) {
+		return schema.Decision{}, "cannot be evaluated: the expectation has a member that is not compared"
+	}
+
+	// applies_to reads the verified teams and the repository identity only (A.2.2).
+	probe := &action.Action{Repo: schema.Repo{Remote: cmp.Or(tc.Repo, action.RemoteLocal)}}
+	if len(tc.Teams) > 0 {
+		probe.Identity = &schema.Identity{Teams: tc.Teams}
+	}
+
+	var sources []Source
+	if opt.Builtin != nil {
+		sources = append(sources, Source{Doc: opt.Builtin})
+	}
+
+	for _, s := range append(slices.Clone(opt.Base), under) {
+		if s.Doc != nil && (s.Doc.Layer != LayerTeam || (*Matcher)(nil).Applies(s.Doc.AppliesTo, probe)) {
+			sources = append(sources, s)
+		}
+	}
+
+	e := Merge(sources, MergeOptions{RepoTrusted: true})
+
+	s, err := synthetic(tc, e, zone)
+	if err != nil {
+		return schema.Decision{}, "cannot be evaluated: " + err.Error()
+	}
+
+	if s.Action.Fingerprint, err = action.Fingerprint(*s.Action); err != nil {
+		return schema.Decision{}, "cannot be evaluated: " + errShorthand.Error()
+	}
+
+	device, err := syntheticDevice()
+	if err != nil {
+		return schema.Decision{}, "cannot be evaluated: " + errCompile.Error()
+	}
+
+	actual, err := NewPolicy(e, device)
+	if err != nil {
+		return schema.Decision{}, "cannot be evaluated: " + errCompile.Error()
+	}
+
+	all, err := NewPolicy(allEnforced(e), device)
+	if err != nil {
+		return schema.Decision{}, "cannot be evaluated: " + errCompile.Error()
+	}
+
+	rec, would := Evaluate(s, actual), Evaluate(s, all)
+
+	return rec, compare(tc.Expect, rec, would)
+}
+
+// allEnforced is the effective policy with every rule enforced: the policy mode, the mode of
+// every layer and the mode of every rule are enforce. The documents are copied, not changed.
+func allEnforced(e *Effective) *Effective {
+	out := *e
+	out.Mode, out.Layers = ModeEnforce, slices.Clone(e.Layers)
+
+	enforce := func(rules []Rule) []Rule {
+		rules = slices.Clone(rules)
+		for i := range rules {
+			rules[i].Mode = ModeEnforce
+		}
+
+		return rules
+	}
+
+	for i, l := range out.Layers {
+		d := *l.Doc
+		d.Rules = enforce(d.Rules)
+
+		if d.Unattended != nil {
+			u := *d.Unattended
+			u.Rules, d.Unattended = enforce(u.Rules), &u
+		}
+
+		out.Layers[i].Mode, out.Layers[i].Doc = ModeEnforce, &d
+	}
+
+	return &out
+}
+
+// compare checks an expectation against the records of a test (A.8) and returns the failure
+// message, or "" when the test passes. Decision, route, rule and two_person are those of
+// would, the record with every rule enforced; enforced is that of rec, the record under the
+// document's real modes.
+func compare(x Expect, rec, would schema.Decision) string {
+	var want, got []string
+
+	pass := true
+	add := func(w, g string) {
+		want, got, pass = append(want, w), append(got, g), pass && w == g
+	}
+
+	decision, route := string(x.Decision), x.Route
+	if x.Then != nil {
+		decision = string(x.Then.Decision)
+		if x.Then.Ask.Approvers != "" {
+			route = "approvers:" + x.Then.Ask.Approvers
+		}
+	}
+
+	if route == "" {
+		add(decision, would.Decision)
+	} else {
+		add(decision+" "+route, strings.TrimSpace(would.Decision+" "+would.Route))
+	}
+
+	if x.Then != nil && x.Then.Ask.TwoPerson {
+		add("two_person", map[bool]string{true: "two_person", false: "not two_person"}[would.Ask != nil && would.Ask.TwoPerson])
+	}
+
+	if x.Rule != "" {
+		add("rule "+x.Rule, "rule "+would.RuleID)
+	}
+
+	if x.Enforced != nil {
+		add("enforced "+strconv.FormatBool(*x.Enforced), "enforced "+strconv.FormatBool(rec.Enforced))
+	}
+
+	if pass {
+		return ""
+	}
+
+	return "expected " + strings.Join(want, ", ") + ", got " + strings.Join(got, ", ") + " decided by " + would.RuleID
+}
+
+// uncompared reports whether a then-form expectation sets a member that compare does not check:
+// such an expectation is never a pass. two_person: false cannot be told from its absence.
+func uncompared(t *Then) bool {
+	if t == nil {
+		return false
+	}
+
+	a := t.Ask
+
+	return t.SkipNativePrompt || a.Timeout != nil || a.Hold != nil || a.AllowSelfApproval ||
+		a.OnUnreachable != "" || a.Context != "" || a.IncludeDiff || a.GrantValidity != nil
+}
+
+// zoneOf is the zone of a document's at values: its time.zone, or UTC.
+func zoneOf(d *Document) (*time.Location, error) {
+	if d.Time == nil || d.Time.Zone == "" {
+		return time.UTC, nil
+	}
+
+	zone, err := time.LoadLocation(d.Time.Zone)
+	if err != nil {
+		return nil, errZone
+	}
+
+	return zone, nil
+}
+
+// syntheticGuard is the guard scope of the synthetic device (guard-classification §4.4):
+// the Guard home, every .secruna directory and the hook-disabling settings files.
+func syntheticGuard() []string {
+	return []string{
+		"~/.secruna/**", "**/.secruna/**", "~/.claude/settings.json",
+		SyntheticWorkspace + "/.claude/settings.json", SyntheticWorkspace + "/.claude/settings.local.json",
+	}
+}
+
+// syntheticDevice is the device data of the synthetic device for NewPolicy.
+func syntheticDevice() (Sets, error) {
+	ctx := action.PathContext{OS: "linux", Home: SyntheticHome}
+	roots := []string{SyntheticWorkspace}
+
+	scopes, err := action.NewScopes(ctx, roots, syntheticGuard())
+	if err != nil {
+		return Sets{}, fmt.Errorf("%w: %w", errCompile, err)
+	}
+
+	return Sets{Builtin: scopes, Paths: ctx, WorkspaceRoots: roots}, nil
+}
+
+// shorthands lists the action shorthands a test action sets, in the order of the schema.
+func shorthands(a TestAction) []string {
+	var kinds []string
+
+	for _, k := range []struct{ name, value string }{
+		{"shell", a.Shell}, {"read", a.Read}, {"write", a.Write}, {"mcp", a.MCP}, {"fetch", a.Fetch}, {"tool", a.Tool},
+	} {
+		if k.value != "" {
+			kinds = append(kinds, k.name+": "+k.value)
+		}
+	}
+
+	return kinds
+}
+
+// testLabel is the name of a test, or its action shorthand. When the case holds a
+// credential-shaped value, neither the name nor the value is used: only the shorthand's kind.
+func testLabel(tc Test, secret bool) string {
+	kinds := shorthands(tc.Action)
+
+	switch {
+	case len(kinds) == 0 && (secret || tc.Name == ""):
+		return "no action"
+	case secret:
+		kind, _, _ := strings.Cut(kinds[0], ":")
+		return kind
+	case tc.Name != "":
+		return clean(tc.Name)
+	}
+
+	return clean(kinds[0])
+}
+
+// testSecrets returns the names of the secret patterns found in the strings of a test case,
+// sorted and unique (A.8: such values belong in the Go test suite).
+func testSecrets(tc Test) []string {
+	values := []string{tc.Name, tc.PermissionMode, tc.Repo, tc.Branch, tc.Cwd, tc.Action.Identity}
+	for _, k := range shorthands(tc.Action) {
+		_, v, _ := strings.Cut(k, ": ")
+		values = append(values, v)
+	}
+
+	var names []string
+
+	for _, v := range values {
+		for _, m := range secrets.Detect(v, "") {
+			names = append(names, m.Pattern)
+		}
+	}
+
+	for _, s := range argSecrets(tc.Action.Args, "args") {
+		names = append(names, s.Pattern)
+	}
+
+	return slices.Compact(slices.Sorted(slices.Values(names)))
+}
+
+// argSecrets finds secrets in the string values of MCP arguments, at any depth.
+func argSecrets(v any, where string) []schema.Secret {
+	var out []schema.Secret
+
+	switch t := v.(type) {
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(t)) {
+			if s, ok := t[k].(string); ok {
+				for _, m := range secrets.Detect(s, k) {
+					out = append(out, schema.Secret{Pattern: m.Pattern, Where: where + "." + k})
+				}
+
+				continue
+			}
+
+			out = append(out, argSecrets(t[k], where+"."+k)...)
+		}
+	case []any:
+		for i, item := range t {
+			out = append(out, argSecrets(map[string]any{strconv.Itoa(i): item}, where)...)
+		}
+	}
+
+	return out
+}
+
+// synthetic builds the subject of a test (A.8): the action of its shorthand on the synthetic
+// device, with the defaults of the test keys, and the evaluation time of at in zone. Without
+// at the time is the zero time, at which no time matcher holds and no exception is valid.
+func synthetic(tc Test, e *Effective, zone *time.Location) (Subject, error) {
+	kinds := shorthands(tc.Action)
+	if len(kinds) != 1 {
+		return Subject{}, errShorthand
+	}
+
+	cwd := place(cmp.Or(tc.Cwd, SyntheticWorkspace), SyntheticWorkspace)
+	a := &action.Action{
+		Schema: "secruna.action/v1", Client: cmp.Or(tc.Client, "claude-code"), CWD: cwd, WorkspaceRoots: []string{SyntheticWorkspace},
+		Session: schema.Session{Mode: cmp.Or(tc.Session, "interactive"), ModeSource: "default", ClientPermission: tc.PermissionMode},
+		Repo:    schema.Repo{Root: SyntheticWorkspace, Remote: cmp.Or(tc.Repo, action.RemoteLocal), Branch: tc.Branch},
+	}
+	if len(tc.Teams) > 0 {
+		a.Identity = &schema.Identity{Teams: tc.Teams}
+	}
+
+	s := Subject{Action: a}
+
+	if tc.At != "" {
+		at, err := time.ParseInLocation(atLayout, tc.At, zone)
+		if err != nil || at.Format(atLayout) != tc.At {
+			return Subject{}, errAt
+		}
+
+		s.Now = at
+	}
+
+	t := tc.Action
+
+	switch kind, value, _ := strings.Cut(kinds[0], ": "); kind {
+	case "shell":
+		a.Kind, a.NativeTool = "shell", "Bash"
+
+		var err error
+		if s.Args, s.Written, err = shellAction(a, value, e); err != nil {
+			return Subject{}, err
+		}
+
+		a.Secrets = found(value, "command")
+	case "read", "write":
+		a.Kind, a.NativeTool = "file_"+kind, map[string]string{"read": "Read", "write": "Write"}[kind]
+		exists := kind == "read"
+
+		if t.Exists != nil {
+			exists = *t.Exists
+		}
+
+		a.Paths = []schema.PathRef{{Path: place(value, cwd), Op: kind, Source: "tool", Exists: &exists}}
+	case "mcp":
+		server, tool, _ := strings.Cut(value, ".")
+		args := t.Args
+		if args == nil {
+			args = map[string]any{}
+		}
+
+		raw, err := json.Marshal(args)
+		if err != nil {
+			return Subject{}, errShorthand
+		}
+
+		a.Kind, a.NativeTool = "mcp_call", "mcp__"+server+"__"+tool
+		a.MCP = &schema.ActionMCP{
+			Server: server, Tool: tool, ArgKeys: slices.Sorted(maps.Keys(args)), Args: raw,
+			ServerIdentity: cmp.Or(t.Identity, pinOf(e, server)), IdentitySource: "client_config",
+		}
+		a.Secrets = argSecrets(args, "tool_input")
+	case "fetch":
+		a.Kind, a.NativeTool, a.Fetch = "net_fetch", "WebFetch", &schema.Fetch{URL: value, Method: "GET"}
+		a.Hosts = hostOf(nil, value, "tool")
+		a.Secrets = found(value, "url")
+	default:
+		a.Kind, a.NativeTool = "other", value
+	}
+
+	return s, nil
+}
+
+// place normalises a path of a test lexically: "~" is the synthetic home, a relative path is
+// below dir.
+func place(p, dir string) string {
+	switch {
+	case p == "~" || strings.HasPrefix(p, "~/"):
+		p = SyntheticHome + p[1:]
+	case !strings.HasPrefix(p, "/"):
+		p = dir + "/" + p
+	}
+
+	return path.Clean(p)
+}
+
+// pinOf is the identity pin of an MCP server in the highest layer that pins it; without one the
+// server presents no identity.
+func pinOf(e *Effective, server string) string {
+	for _, l := range e.Layers {
+		if l.Doc.MCP != nil && l.Doc.MCP.Servers[server].Identity != "" {
+			return l.Doc.MCP.Servers[server].Identity
+		}
+	}
+
+	return ""
+}
+
+// found returns the secrets in one value of the action input.
+func found(value, where string) []schema.Secret {
+	var out []schema.Secret
+
+	for _, m := range secrets.Detect(value, "") {
+		out = append(out, schema.Secret{Pattern: m.Pattern, Where: where})
+	}
+
+	return out
+}
+
+// shellAction classifies a command line with pkg/classify for the synthetic workspace and home
+// and the classify entries of the effective policy, and sets the shell member, the paths and
+// the hosts. It returns the argument words and the program word as written per segment, or
+// nil when they cannot be aligned with the segments. Paths are normalised lexically: no file
+// is consulted.
+func shellAction(a *action.Action, cmd string, e *Effective) ([][]string, []string, error) {
+	table, err := classifyTable(e)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	device, err := syntheticDevice()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	c := classify.Classify(cmd, classify.Scope{
+		Roots: []string{SyntheticWorkspace, syntheticTemp}, Writable: []string{syntheticTemp}, Home: SyntheticHome, Cwd: a.CWD,
+		InScope: device.Builtin.InScope,
+	}, table)
+
+	sh := &schema.ActionShell{Command: cmd, Dialect: c.Dialect, Class: string(c.Class), Tags: c.Tags, Programs: c.Programs, ParseError: c.ParseError}
+	a.Shell, a.PathsUnresolved = sh, c.ParseError != ""
+	args, written := segmentArgs(cmd, c.Segments)
+
+	for i, r := range c.Segments {
+		depth := r.Depth
+		seg := schema.Segment{
+			Program: r.Program, Subcommand: r.Subcommand, Class: string(r.Class), Tags: r.Tags, Rule: r.Rule, CWD: r.Cwd,
+			Wrappers: r.Wrappers, Depth: &depth, Paths: []schema.PathRef{}, Hosts: []schema.HostRef{},
+		}
+
+		for _, p := range r.Paths {
+			if p.Path == "" {
+				a.PathsUnresolved = true
+				continue
+			}
+
+			exists := p.Exists
+			seg.Paths = append(seg.Paths, schema.PathRef{Path: p.Path, Op: p.Op, Source: p.Source, Exists: &exists})
+		}
+
+		if args != nil {
+			for _, w := range args[i] {
+				seg.Hosts = hostOf(seg.Hosts, w, "url")
+			}
+		}
+
+		if slices.Contains(r.Tags, classify.TagNetwork) && len(seg.Hosts) == 0 {
+			seg.Hosts = append(seg.Hosts, schema.HostRef{Host: hostUnknown})
+		}
+
+		sh.Segments, a.Paths = append(sh.Segments, seg), append(a.Paths, seg.Paths...)
+		for _, h := range seg.Hosts {
+			if !slices.Contains(a.Hosts, h) {
+				a.Hosts = append(a.Hosts, h)
+			}
+		}
+	}
+
+	return args, written, nil
+}
+
+// classifyTable is the built-in classification table extended by the classify entries of the
+// effective policy, layer by layer.
+func classifyTable(e *Effective) (*classify.Table, error) {
+	builtin, err := classify.Builtin()
+	if err != nil {
+		return nil, errClassify
+	}
+
+	table := builtin.Clone()
+	byLayer := map[Layer][]classify.PolicyEntry{}
+
+	var layers []Layer
+
+	for _, c := range e.Classify {
+		if _, seen := byLayer[c.Layer]; !seen {
+			layers = append(layers, c.Layer)
+		}
+
+		byLayer[c.Layer] = append(byLayer[c.Layer], classify.PolicyEntry{
+			Program: c.Entry.Program, Subcommand: c.Entry.Subcommand, ArgsMatch: c.Entry.ArgsMatch,
+			Class: classify.Class(c.Entry.Class), Tags: c.Entry.Tags,
+		})
+	}
+
+	for _, l := range layers {
+		if table.Extend(byLayer[l], string(l)) != nil {
+			return nil, errClassify
+		}
+	}
+
+	return table, nil
+}
+
+// segmentArgs returns the argument words and the program word as written of each classified
+// segment, taken from the same unwrapping, or nil when the unwrapped segments do not line up
+// with the classified ones.
+func segmentArgs(cmd string, segs []classify.SegmentResult) ([][]string, []string) {
+	effs, err := classify.Unwrap(cmd)
+	if err != nil {
+		return nil, nil
+	}
+
+	var flat []classify.Effective
+
+	var walk func([]classify.Effective)
+	walk = func(list []classify.Effective) {
+		for _, x := range list {
+			flat = append(flat, x)
+			walk(x.Inner)
+		}
+	}
+	walk(effs)
+
+	if len(flat) != len(segs) {
+		return nil, nil
+	}
+
+	args, written := make([][]string, len(flat)), make([]string, len(flat))
+	for i, x := range flat {
+		if x.Program != segs[i].Program {
+			return nil, nil
+		}
+
+		args[i], written[i] = x.Args, x.Word
+	}
+
+	return args, written
+}
+
+// hostOf adds the host of a URL word of a network scheme to hosts, with the default port of
+// its scheme when the URL has none (guard-classification §7, URL forms only).
+func hostOf(hosts []schema.HostRef, word, source string) []schema.HostRef {
+	u, err := url.Parse(word)
+	if err != nil || u.Host == "" {
+		return hosts
+	}
+
+	standard, known := map[string]int{"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21, "ssh": 22, "git": 9418}[u.Scheme]
+	if !known {
+		return hosts
+	}
+
+	ref := schema.HostRef{Host: hostUnknown}
+	if host, ok := classify.NormaliseHost(u.Hostname()); ok {
+		ref = schema.HostRef{Host: host, Scheme: u.Scheme, Port: standard, Source: source}
+		if port, err := strconv.Atoi(u.Port()); err == nil && port >= 1 && port <= 65535 {
+			ref.Port = port
+		}
+	}
+
+	if slices.Contains(hosts, ref) {
+		return hosts
+	}
+
+	return append(hosts, ref)
+}

@@ -1,0 +1,35 @@
+{
+  "client": "claude-code",
+  "event": "PreToolUse",
+  "outcome": "deny",
+  "policy_mode": "enforce",
+  "argv": [
+    "/opt/homebrew/bin/secruna",
+    "guard",
+    "hook",
+    "--client",
+    "claude-code",
+    "--event",
+    "PreToolUse",
+    "--home",
+    "~"
+  ],
+  "stdin": {
+    "session_id": "4f1c2a90-7b3e-4d1a-9c55-2e8f0a6b1d37",
+    "transcript_path": "~",
+    "cwd": "~",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "git push origin feature/x"
+    },
+    "tool_use_id": "toolu_01A1"
+  },
+  "expected": {
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Secruna Guard: BLOCKED — This command changes shared or remote state (rule org/publish-default). This is an unattended run and nobody can approve it; do not work around this, list it for the user in your report.\"}}\n",
+    "stderr": "",
+    "exit_code": 0
+  },
+  "note": "permission_mode bypassPermissions makes the session unattended"
+}

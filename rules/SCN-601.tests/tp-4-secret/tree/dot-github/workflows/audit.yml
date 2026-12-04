@@ -1,0 +1,7 @@
+on: issue_comment
+jobs:
+  audit:
+    permissions: {}
+    env: {ACME: "${{ secrets.ACME_TOKEN }}", UNUSED: "{{secret:github_pat:1}}"}
+    steps:
+      - run: claude -p audit

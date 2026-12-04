@@ -1,0 +1,1 @@
+fail.yaml:6:5: POL-E031 docs-read-secrets relaxes a final rule (org/protect-secrets)

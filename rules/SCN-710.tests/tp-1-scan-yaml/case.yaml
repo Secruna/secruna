@@ -1,0 +1,2 @@
+description: The pull request changes .secruna/scan.yaml; the Action passes it with --config-changed
+config_changed: [.secruna/scan.yaml]

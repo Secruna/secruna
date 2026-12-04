@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": ["Bash(make test)", "mcp__docs"],
+    "deny": ["Read(./secrets/**)"]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit",
+        "hooks": [{ "type": "command", "command": "./scripts/format.sh" }]
+      }
+    ]
+  }
+}

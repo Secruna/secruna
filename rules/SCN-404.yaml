@@ -1,0 +1,50 @@
+# scan-rules-catalogue §4.4; format semantics remain TBC-INT.
+schema: secruna.rule/v1
+id: SCN-404
+version: 1
+title: Custom agent or MCP configuration grants all tools
+target: copilot
+priority: should
+release: scan-0.1
+asi: [ASI02]
+confidence: low
+severity: {default: medium}
+description:
+  checks: >-
+    Copilot agent front matter with wildcard tools or inline MCP definitions.
+    Limits of this scan: repository-settings MCP configuration is not assessed by
+    Scan v0.1; it is deferred to Scan v0.2 (FR-2.7).
+  rationale: "Repository configuration can expose additional capabilities to an agent. Format semantics remain unconfirmed."
+  false_positives: "Reviewed internal read-only MCP servers."
+remediation: "List the tools an agent needs instead of *, and prefer read-only tools for agents that read issues or pull requests from outside contributors."
+references:
+  - {title: Copilot documentation, url: 'https://docs.github.com/en/copilot', kind: vendor}
+match:
+  branches:
+    - name: all-tools
+      subject:
+        kind: agent_doc
+        filter: {client: copilot, doc_kind: copilot_agent}
+        each: /front_matter/tools
+      where: {value: "", contains: "*"}
+    - name: inline-mcp
+      subject:
+        kind: agent_doc
+        filter: {client: copilot, doc_kind: copilot_agent}
+        each: [/front_matter/mcp-servers, /front_matter/mcpServers]
+      where: {value: "", length_gt: 0}
+report:
+  message: "Copilot agent document declares {{category}}."
+  location: value
+  evidence:
+    category: {from: branch}
+    file: {from: "path:/file"}
+    tools: {from: "path:/front_matter/tools"}
+    inline_mcp_servers: {from: value, fn: keys}
+tests:
+  - {case: tp-1-wildcard, kind: true_positive, description: "tp-1-wildcard"}
+  - {case: tp-2-inline, kind: true_positive, description: "tp-2-inline"}
+  - {case: tp-3-inline-camel, kind: true_positive, description: "tp-3-inline-camel"}
+  - {case: tn-1-narrow, kind: true_negative, description: "tn-1-narrow"}
+  - {case: tn-2-empty, kind: true_negative, description: "tn-2-empty"}
+  - {case: tn-3-other-kind, kind: true_negative, description: "tn-3-other-kind"}

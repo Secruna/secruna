@@ -1,0 +1,9 @@
+A pkg/ test file behind the release developer tag: the check also loads the graph with that tag set, so a rule checks it.
+-- pkg/b/b.go --
+package b
+-- pkg/b/b_release_test.go --
+//go:build release
+
+package b
+
+import _ "os/exec"

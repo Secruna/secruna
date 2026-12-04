@@ -1,0 +1,28 @@
+[
+  {
+    "rule_id": "SCN-202",
+    "severity": "high",
+    "scope": "project",
+    "location": { "path": ".cursor/cli.json" },
+    "evidence": { "rule": "Shell(*)", "category": "Shell", "scope": "project", "deny_rules_present": false, "severity_modifiers": [] }
+  },
+  {
+    "rule_id": "SCN-202",
+    "severity": "info",
+    "scope": "project",
+    "location": { "path": ".cursor/cli.json" },
+    "evidence": {
+      "rule": "Shell(git)",
+      "severity_modifiers": [
+        { "modifier": "case:common-tool", "from": "high", "to": "info", "note": "Shell(git) and Shell(npm) are common; they include git push and npm publish." }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-202",
+    "severity": "high",
+    "scope": "project",
+    "location": { "path": ".cursor/cli.json" },
+    "evidence": { "rule": "Mcp(*:*)", "category": "Mcp", "severity_modifiers": [] }
+  }
+]

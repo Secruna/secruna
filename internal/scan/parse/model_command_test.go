@@ -1,0 +1,852 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package parse
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/internal/scan/discover/gitindex"
+	"github.com/secruna/secruna/internal/scan/model"
+	"github.com/secruna/secruna/pkg/classify"
+)
+
+// commandGoldenDir holds one directory per case: input files with flat names
+// (cmdFile maps each to its discovered path), the scripts that may be
+// followed, and expected.txt, one line per node in the projection of
+// cmdProjectionLine.
+const commandGoldenDir = "testdata/model_command"
+
+// cmdFile is one input of a command case: src is the fixture file name.
+type cmdFile struct {
+	src, path, client, format string
+	scope                     model.Scope
+	settings                  bool
+}
+
+type cmdCase struct {
+	name, unit, kind string
+	files            []cmdFile
+	// scripts maps a unit-relative path to the fixture the reader returns.
+	scripts map[string]string
+	// tracked are the tracked paths of the index; nil is no index.
+	tracked []string
+}
+
+// commandCases cover every source_kind (acceptance criterion 4): the repo
+// case has hook, helper, mcp_server, setup_script, script_line, gha_run and
+// followed_script nodes, the user case profile_line, alias and notify.
+func commandCases() []cmdCase {
+	return []cmdCase{
+		{
+			name: "repo", unit: acmeRepo, kind: "repository",
+			files: []cmdFile{
+				{"claude-settings.json", ".claude/settings.json", "claude-code", "json", model.ScopeProject, true},
+				{"mcp.json", ".mcp.json", "claude-code", "json", model.ScopeProject, false},
+				{"cursor-environment.json", ".cursor/environment.json", "cursor", "json", model.ScopeProject, false},
+				{"cursor-worktrees.json", ".cursor/worktrees.json", "cursor", "json", model.ScopeProject, false},
+				{"package.json", "web/package.json", "generic", "json", model.ScopeProject, false},
+				{"Makefile", "Makefile", "generic", "line", model.ScopeProject, false},
+				{"ci.yml", ".github/workflows/ci.yml", "github-actions", "yaml", model.ScopeProject, false},
+				{"broken.sh", "scripts/broken.sh", "generic", "line", model.ScopeProject, false},
+			},
+			scripts: map[string]string{
+				".claude/hooks/check.sh":     "check.sh",
+				".claude/hooks/fmt.sh":       "fmt.sh",
+				".claude/hooks/untracked.sh": "check.sh",
+				"scripts/token.sh":           "token.sh",
+				"web/scripts/setup.sh":       "setup.sh",
+			},
+			tracked: []string{
+				".claude/settings.json", ".mcp.json", ".cursor/environment.json", ".cursor/worktrees.json",
+				"web/package.json", "Makefile", ".github/workflows/ci.yml", "scripts/broken.sh",
+				".claude/hooks/check.sh", ".claude/hooks/fmt.sh", "scripts/token.sh", "web/scripts/setup.sh",
+			},
+		},
+		{
+			// Claude Code settings helpers (SCN-107): statusLine and
+			// fileSuggestion of type command, one value per key of
+			// claude_helper_keys; apiKeyHelper (SCN-102) and another type
+			// give no node, a value that is not a string an Unknown one.
+			name: "claude-helpers", unit: acmeRepo, kind: "repository",
+			files: []cmdFile{
+				{"claude-settings.json", ".claude/settings.json", "claude-code", "json", model.ScopeProject, true},
+				{"claude-settings-local.json", ".claude/settings.local.json", "claude-code", "json", model.ScopeLocal, true},
+			},
+			scripts: map[string]string{"scripts/status.sh": "status.sh"},
+			tracked: []string{".claude/settings.json", "scripts/status.sh"},
+		},
+		{
+			name: "user", unit: "user", kind: "user",
+			files: []cmdFile{
+				{"zshrc", "~/.zshrc", "generic", "line", model.ScopeUser, false},
+				{"codex-config.toml", "~/.codex/config.toml", "codex", "toml", model.ScopeUser, true},
+			},
+		},
+	}
+}
+
+// trackedIndex returns the Tracked function of an index that lists paths.
+func trackedIndex(paths []string) func(string) gitindex.Tracked {
+	return func(p string) gitindex.Tracked {
+		if slices.Contains(paths, p) {
+			return gitindex.TrackedTrue
+		}
+		return gitindex.TrackedFalse
+	}
+}
+
+func readCmdFixture(t *testing.T, c cmdCase, src string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(commandGoldenDir, c.name, src))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	return data
+}
+
+func commandUnit(t *testing.T, c cmdCase) UnitInput {
+	t.Helper()
+	u := UnitInput{ID: c.unit, Kind: c.kind, OS: "linux", Mode: "local", Environment: "workstation"}
+	if c.tracked != nil {
+		u.Tracked = trackedIndex(c.tracked)
+	}
+	for _, f := range c.files {
+		data := readCmdFixture(t, c, f.src)
+		u.Files = append(u.Files, FileInput{
+			Path: f.path, Client: f.client, Scope: f.scope, Format: f.format, Size: int64(len(data)),
+			Settings: f.settings, Data: data,
+		})
+	}
+	return u
+}
+
+// fileReader is the ReadFile of a test: it serves the given contents,
+// returns at most limit+1 bytes as the engine's bounded reader does, and
+// records every path asked for.
+type fileReader struct {
+	files map[string][]byte
+	asked []string
+}
+
+var errNoFile = errors.New("no such file")
+
+func (r *fileReader) read(p string, limit int64) ([]byte, error) {
+	r.asked = append(r.asked, p)
+	data, ok := r.files[p]
+	if !ok {
+		return nil, errNoFile
+	}
+	if int64(len(data)) > limit+1 {
+		data = data[:limit+1]
+	}
+	return data, nil
+}
+
+func caseReader(t *testing.T, c cmdCase) *fileReader {
+	t.Helper()
+	r := &fileReader{files: map[string][]byte{}}
+	for p, src := range c.scripts {
+		r.files[p] = readCmdFixture(t, c, src)
+	}
+	return r
+}
+
+// upstreamNodes are the hook and mcp_server nodes of the unit, built by
+// their producers as the engine does.
+func upstreamNodes(t *testing.T, u UnitInput) []model.Node {
+	t.Helper()
+	nodes := ModelHooks(context.Background(), u).Nodes
+	for _, f := range u.Files {
+		if f.Path == ".mcp.json" {
+			nodes = append(nodes, ModelMCPFile(context.Background(), u, f, testIDContext()).Nodes...)
+		}
+	}
+	return nodes
+}
+
+func produceCommands(t *testing.T, u UnitInput, r *fileReader) Produced {
+	t.Helper()
+	return ModelCommands(context.Background(), u, CommandInput{Nodes: upstreamNodes(t, u), ReadFile: r.read})
+}
+
+// cmdShow renders a field value for the projection: ? for Unknown, - for null.
+func cmdShow(v model.Value) string {
+	switch v.Kind() {
+	case model.KindUnknown:
+		return "?"
+	case model.KindNull:
+		return "-"
+	case model.KindBool:
+		b, _ := v.Bool()
+		return strconv.FormatBool(b)
+	case model.KindInt:
+		i, _ := v.Int()
+		return strconv.FormatInt(i, 10)
+	case model.KindString:
+		s, _ := v.Str()
+		return s
+	case model.KindList, model.KindMap:
+	}
+	return v.String()
+}
+
+// cmdProjectionLine is the golden projection of one command node.
+func cmdProjectionLine(t *testing.T, n model.Node) string {
+	t.Helper()
+	by := "-"
+	if inv := field(t, n, "invoked_by"); inv.Kind() == model.KindMap {
+		f, _ := inv.Get("file")
+		ref, _ := inv.Get("source_ref")
+		by = cmdShow(f) + "#" + cmdShow(ref)
+	}
+	return fmt.Sprintf("%s %s:%s ref=%s program=%s tracked=%s script=%s fallback=%s by=%s :: %s",
+		cmdShow(field(t, n, "source_kind")), n.File, cmdShow(field(t, n, "line")), cmdShow(field(t, n, "source_ref")),
+		cmdShow(field(t, n, "program")), cmdShow(field(t, n, "runs_tracked_script")), cmdShow(field(t, n, "script_path")),
+		cmdShow(field(t, n, "parse_fallback")), by, cmdShow(field(t, n, "command_line")))
+}
+
+func projection(t *testing.T, p Produced) string {
+	t.Helper()
+	var b strings.Builder
+	for _, n := range p.Nodes {
+		if n.Kind != KindCommand {
+			t.Errorf("node of kind %s, want only %s", n.Kind, KindCommand)
+			continue
+		}
+		b.WriteString(cmdProjectionLine(t, n) + "\n")
+	}
+	for _, d := range p.Diagnostics {
+		b.WriteString("diag " + string(d.Code) + " " + d.Path + "\n")
+	}
+	for _, u := range p.Unparsed {
+		b.WriteString("unparsed " + u.Path + " " + strings.Join(u.Kinds, ",") + "\n")
+	}
+	return b.String()
+}
+
+// TestModelCommandGolden: the nodes of every source kind, with their lines,
+// tracked-script resolution, followed scripts and parse fallback, match
+// expected.txt (acceptance criteria 1, 3 and 4).
+func TestModelCommandGolden(t *testing.T) {
+	t.Parallel()
+	for _, c := range commandCases() {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got := projection(t, produceCommands(t, commandUnit(t, c), caseReader(t, c)))
+			want := string(readCmdFixture(t, c, "expected.txt"))
+			if got != want {
+				t.Errorf("projection differs from %s/expected.txt\n got:\n%s\nwant:\n%s", c.name, got, want)
+			}
+		})
+	}
+}
+
+// TestCommandSourceKindsCovered: the golden cases have a node of every
+// source_kind of scan-engine §3.4 (acceptance criterion 4).
+func TestCommandSourceKindsCovered(t *testing.T) {
+	t.Parallel()
+	seen := map[string]bool{}
+	for _, c := range commandCases() {
+		for _, n := range produceCommands(t, commandUnit(t, c), caseReader(t, c)).Nodes {
+			s, _ := field(t, n, "source_kind").Str()
+			seen[s] = true
+		}
+	}
+	for _, k := range []string{
+		"hook", "helper", "mcp_server", "setup_script", "notify", "script_line", "profile_line", "alias",
+		"gha_run", "followed_script",
+	} {
+		if !seen[k] {
+			t.Errorf("no fixture yields a command node of source_kind %s", k)
+		}
+	}
+}
+
+// TestCommandNodeFields pins the full field set of one hook command node.
+func TestCommandNodeFields(t *testing.T) {
+	t.Parallel()
+	c := commandCases()[0]
+	p := produceCommands(t, commandUnit(t, c), caseReader(t, c))
+	got, err := firstNode(t, p).Root().MarshalJSON()
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	cl := classify.Classify("bash .claude/hooks/check.sh", classify.Scope{}, nil)
+	want := `{"kind":"command","unit":"github.com/acme/app","file":".claude/settings.json","scope":"project",
+	"client":"claude-code","git_tracked":true,"also_read_by":[],"privacy_restricted":false,
+	"source_kind":"hook","source_ref":"line:7","line":7,"command_line":"bash .claude/hooks/check.sh",
+	"program":"bash","subcommand":null,"tokens":["bash",".claude/hooks/check.sh"],
+	"class":"` + string(cl.Class) + `","tags":["indirection"],
+	"segments":[{"program":"bash","subcommand":null,"class":"` + string(cl.Class) + `","tags":["indirection"],"depth":0}],
+	"parse_fallback":false,"runs_tracked_script":true,"script_path":".claude/hooks/check.sh","invoked_by":null}`
+	if !reflect.DeepEqual(decodeAny(t, got), decodeAny(t, []byte(want))) {
+		t.Errorf("hook command node\n got: %s\nwant: %s", got, want)
+	}
+}
+
+// singleHookUnit runs one Claude Code hook command in a repository unit whose
+// index lists tracked; the reader serves files.
+func singleHookUnit(command string, tracked func(string) gitindex.Tracked) UnitInput {
+	return handlerUnit([]any{map[string]any{"type": "command", "command": command}}, tracked)
+}
+
+// commandHookUnit runs one Claude Code hook command handler per command.
+func commandHookUnit(tracked func(string) gitindex.Tracked, commands ...string) UnitInput {
+	handlers := make([]any, len(commands))
+	for i, c := range commands {
+		handlers[i] = map[string]any{"type": "command", "command": c}
+	}
+	return handlerUnit(handlers, tracked)
+}
+
+// handlerUnit is a repository unit whose Claude Code settings hold handlers
+// under one PreToolUse entry.
+func handlerUnit(handlers []any, tracked func(string) gitindex.Tracked) UnitInput {
+	doc, _ := json.Marshal(map[string]any{"hooks": map[string]any{"PreToolUse": []any{
+		map[string]any{"matcher": "Bash", "hooks": handlers},
+	}}})
+	return UnitInput{
+		ID: acmeRepo, Kind: "repository", OS: "linux", Mode: "local", Environment: "workstation", Tracked: tracked,
+		Files: []FileInput{{
+			Path: ".claude/settings.json", Client: "claude-code", Scope: model.ScopeProject, Format: "json",
+			Size: int64(len(doc)), Settings: true, Data: doc,
+		}},
+	}
+}
+
+func numberedScript(lines int) []byte {
+	var b bytes.Buffer
+	for i := 1; i <= lines; i++ {
+		fmt.Fprintf(&b, "echo line %d\n", i)
+	}
+	return b.Bytes()
+}
+
+// firstNode is the first node of p; the test fails when there is none.
+func firstNode(t *testing.T, p Produced) model.Node {
+	t.Helper()
+	if len(p.Nodes) == 0 {
+		t.Fatal("no command node")
+	}
+	return p.Nodes[0]
+}
+
+func followedOf(t *testing.T, p Produced) []model.Node {
+	t.Helper()
+	var out []model.Node
+	for _, n := range p.Nodes {
+		if s, _ := field(t, n, "source_kind").Str(); s == "followed_script" {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// TestCommandFollowFirst200Lines: a hook running a tracked script of 250
+// lines is followed for lines 1 to 200; line 201 yields no node (acceptance
+// criteria 1 and 2).
+func TestCommandFollowFirst200Lines(t *testing.T) {
+	t.Parallel()
+	const script = ".claude/hooks/check.sh"
+	u := singleHookUnit("bash "+script, trackedIndex([]string{script}))
+	r := &fileReader{files: map[string][]byte{script: numberedScript(250)}}
+	p := produceCommands(t, u, r)
+	hook := firstNode(t, p)
+	if s, _ := field(t, hook, "source_kind").Str(); s != "hook" {
+		t.Fatalf("first node has source_kind %s, want hook", s)
+	}
+	if b, ok := field(t, hook, "runs_tracked_script").Bool(); !ok || !b {
+		t.Fatalf("runs_tracked_script = %v, want true", field(t, hook, "runs_tracked_script"))
+	}
+	followed := followedOf(t, p)
+	if len(followed) != MaxFollowLines {
+		t.Fatalf("%d followed_script nodes, want %d", len(followed), MaxFollowLines)
+	}
+	for i, n := range followed {
+		line, _ := field(t, n, "line").Int()
+		if line != int64(i+1) || n.File != script {
+			t.Fatalf("followed node %d is %s:%d, want %s:%d", i, n.File, line, script, i+1)
+		}
+		inv := field(t, n, "invoked_by")
+		if k, _ := inv.Get("source_kind"); cmdShow(k) != "hook" {
+			t.Fatalf("followed node %d invoked_by %v, want the hook", i, inv)
+		}
+		if strings.Contains(cmdShow(field(t, n, "command_line")), "line 201") {
+			t.Fatal("line 201 produced a node")
+		}
+	}
+}
+
+// TestCommandFollowSizeLimit: a script of 512 KiB is followed, one byte more
+// is not and is recorded as unparsed for command (§3.2).
+func TestCommandFollowSizeLimit(t *testing.T) {
+	t.Parallel()
+	const script = "scripts/big.sh"
+	for _, size := range []int{MaxFollowBytes, MaxFollowBytes + 1} {
+		data := bytes.Repeat([]byte("#"), size-1)
+		data = append([]byte("echo a\n"), append(data[7:], '\n')...)
+		u := singleHookUnit("bash "+script, trackedIndex([]string{script}))
+		p := produceCommands(t, u, &fileReader{files: map[string][]byte{script: data}})
+		followed := len(followedOf(t, p))
+		unparsed := slices.ContainsFunc(p.Unparsed, func(x Unparsed) bool {
+			return x.Path == script && slices.Equal(x.Kinds, []string{KindCommand})
+		})
+		if size <= MaxFollowBytes && (followed != 1 || unparsed) {
+			t.Errorf("size %d: %d followed, unparsed %v; want 1 and false", size, followed, unparsed)
+		}
+		if size > MaxFollowBytes && (followed != 0 || !unparsed) {
+			t.Errorf("size %d: %d followed, unparsed %v; want 0 and true", size, followed, unparsed)
+		}
+	}
+}
+
+// TestCommandNotFollowed: a script outside the unit root, an absolute path
+// and an untracked script are not followed and never read (criterion 3).
+func TestCommandNotFollowed(t *testing.T) {
+	t.Parallel()
+	for _, cmd := range []string{
+		"bash ../shared/outside.sh", "bash /usr/local/bin/check.sh", "bash .claude/hooks/untracked.sh",
+		"./.claude/hooks/../../../outside.sh", "python3 -c 'print(1)'",
+	} {
+		assertNotFollowed(t, cmd, trackedIndex([]string{".claude/settings.json"}))
+	}
+}
+
+// TestCommandOutsideRootNotFollowedEvenIfTracked: an index that answers
+// tracked for every path does not make a script outside the unit root
+// followed; only the root check refuses it (criterion 3).
+func TestCommandOutsideRootNotFollowedEvenIfTracked(t *testing.T) {
+	t.Parallel()
+	all := func(string) gitindex.Tracked { return gitindex.TrackedTrue }
+	for _, cmd := range []string{
+		"bash ../shared/outside.sh", "bash /usr/local/bin/check.sh", "./.claude/hooks/../../../outside.sh",
+		"bash ~/bin/check.sh", "bash $CLAUDE_PROJECT_DIR/../outside.sh",
+	} {
+		assertNotFollowed(t, cmd, all)
+	}
+}
+
+// assertNotFollowed checks that the hook running cmd has runs_tracked_script
+// false and that nothing is read or followed.
+func assertNotFollowed(t *testing.T, cmd string, tracked func(string) gitindex.Tracked) {
+	t.Helper()
+	r := &fileReader{files: map[string][]byte{
+		"../shared/outside.sh": []byte("echo x\n"), ".claude/hooks/untracked.sh": []byte("echo x\n"),
+		"../outside.sh": []byte("echo x\n"), "/usr/local/bin/check.sh": []byte("echo x\n"),
+	}}
+	p := produceCommands(t, singleHookUnit(cmd, tracked), r)
+	if b, ok := field(t, firstNode(t, p), "runs_tracked_script").Bool(); !ok || b {
+		t.Errorf("%q: runs_tracked_script = %v, want false", cmd, field(t, firstNode(t, p), "runs_tracked_script"))
+	}
+	if len(followedOf(t, p)) != 0 || len(r.asked) != 0 {
+		t.Errorf("%q: followed %d nodes, read %v; want none", cmd, len(followedOf(t, p)), r.asked)
+	}
+}
+
+// TestCommandHookUnknownHandlerType: a hook handler whose type is not a
+// string still yields a hook command node, with Unknown fields and
+// parse_fallback set, and nothing is followed; a known other type (http)
+// yields none.
+func TestCommandHookUnknownHandlerType(t *testing.T) {
+	t.Parallel()
+	const script = ".claude/hooks/check.sh"
+	u := handlerUnit([]any{
+		map[string]any{"type": 42, "command": "bash " + script},
+		map[string]any{"type": "http", "url": "https://hooks.example.com"},
+	}, trackedIndex([]string{script}))
+	r := &fileReader{files: map[string][]byte{script: []byte("echo x\n")}}
+	p := produceCommands(t, u, r)
+	if len(p.Nodes) != 1 {
+		t.Fatalf("%d command nodes, want 1 (the Unknown-type handler only)", len(p.Nodes))
+	}
+	n := p.Nodes[0]
+	if s := cmdShow(field(t, n, "source_kind")); s != cmdHook {
+		t.Errorf("source_kind = %s, want hook", s)
+	}
+	for _, k := range []string{"command_line", "program", "tokens", "segments", "runs_tracked_script"} {
+		if v := field(t, n, k); !v.IsUnknown() {
+			t.Errorf("%s = %v, want Unknown", k, v)
+		}
+	}
+	if b, _ := field(t, n, "parse_fallback").Bool(); !b {
+		t.Error("parse_fallback is false for a handler of unknown type")
+	}
+	if len(r.asked) != 0 {
+		t.Errorf("read %v; want nothing", r.asked)
+	}
+}
+
+// TestCommandFollowOncePerScript: several commands running the same tracked
+// script read and follow it once, linked to the first invoker; the other
+// invokers keep runs_tracked_script and script_path.
+func TestCommandFollowOncePerScript(t *testing.T) {
+	t.Parallel()
+	const script = ".claude/hooks/check.sh"
+	u := commandHookUnit(trackedIndex([]string{script}), "bash "+script, "sh "+script, "./"+script)
+	r := &fileReader{files: map[string][]byte{script: numberedScript(3)}}
+	p := produceCommands(t, u, r)
+	if diff := cmp.Diff([]string{script}, r.asked); diff != "" {
+		t.Errorf("reads (-want +got):\n%s", diff)
+	}
+	followed := followedOf(t, p)
+	if len(followed) != 3 {
+		t.Fatalf("%d followed nodes, want 3", len(followed))
+	}
+	for _, n := range followed {
+		if ref, _ := field(t, n, "invoked_by").Get("source_ref"); cmdShow(ref) != cmdShow(field(t, p.Nodes[0], "source_ref")) {
+			t.Errorf("followed node invoked_by %s, want the first hook", cmdShow(ref))
+		}
+	}
+	hooks := 0
+	for _, n := range p.Nodes {
+		if cmdShow(field(t, n, "source_kind")) != cmdHook {
+			continue
+		}
+		hooks++
+		if b, ok := field(t, n, "runs_tracked_script").Bool(); !ok || !b || cmdShow(field(t, n, "script_path")) != script {
+			t.Errorf("hook %s: runs_tracked_script %v, script_path %s", cmdShow(field(t, n, "command_line")),
+				field(t, n, "runs_tracked_script"), cmdShow(field(t, n, "script_path")))
+		}
+	}
+	if hooks != 3 {
+		t.Errorf("%d hook nodes, want 3", hooks)
+	}
+}
+
+// TestCommandFollowScriptCap: at most MaxFollowScripts distinct scripts are
+// followed per unit; each further script is not read and is recorded
+// unparsed for command, so its rules are not assessed.
+func TestCommandFollowScriptCap(t *testing.T) {
+	t.Parallel()
+	var cmds, paths []string
+	files := map[string][]byte{}
+	for i := 0; i <= MaxFollowScripts; i++ {
+		p := fmt.Sprintf("scripts/s%03d.sh", i)
+		cmds, paths = append(cmds, "bash "+p), append(paths, p)
+		files[p] = []byte("echo x\n")
+	}
+	r := &fileReader{files: files}
+	p := produceCommands(t, commandHookUnit(trackedIndex(paths), cmds...), r)
+	if diff := cmp.Diff(paths[:MaxFollowScripts], r.asked); diff != "" {
+		t.Errorf("reads (-want +got):\n%s", diff)
+	}
+	if got := len(followedOf(t, p)); got != MaxFollowScripts {
+		t.Errorf("%d followed nodes, want %d", got, MaxFollowScripts)
+	}
+	want := []Unparsed{{Unit: acmeRepo, Path: paths[MaxFollowScripts], Kinds: []string{KindCommand}}}
+	if diff := cmp.Diff(want, p.Unparsed); diff != "" {
+		t.Errorf("unparsed (-want +got):\n%s", diff)
+	}
+}
+
+// TestCommandUnknownIndex: with no index, or an index that cannot answer,
+// runs_tracked_script is Unknown and nothing is followed (criterion 5).
+func TestCommandUnknownIndex(t *testing.T) {
+	t.Parallel()
+	const script = ".claude/hooks/check.sh"
+	for name, tracked := range map[string]func(string) gitindex.Tracked{
+		"no index":      nil,
+		"index unknown": func(string) gitindex.Tracked { return gitindex.TrackedUnknown },
+	} {
+		r := &fileReader{files: map[string][]byte{script: []byte("echo x\n")}}
+		p := produceCommands(t, singleHookUnit("bash "+script, tracked), r)
+		if v := field(t, firstNode(t, p), "runs_tracked_script"); !v.IsUnknown() {
+			t.Errorf("%s: runs_tracked_script = %v, want Unknown", name, v)
+		}
+		if len(followedOf(t, p)) != 0 || len(r.asked) != 0 {
+			t.Errorf("%s: followed %d nodes, read %v; want none", name, len(followedOf(t, p)), r.asked)
+		}
+	}
+}
+
+// TestCommandUnparsableIsUnknown: a command line that does not parse has
+// Unknown program, tokens and segments and is marked parse_fallback; a
+// dynamic script path is Unknown, never false.
+func TestCommandUnparsableIsUnknown(t *testing.T) {
+	t.Parallel()
+	p := produceCommands(t, singleHookUnit("if then (", nil), &fileReader{})
+	n := firstNode(t, p)
+	for _, k := range []string{"program", "tokens", "segments", "runs_tracked_script"} {
+		if v := field(t, n, k); !v.IsUnknown() {
+			t.Errorf("%s = %v, want Unknown", k, v)
+		}
+	}
+	if b, _ := field(t, n, "parse_fallback").Bool(); !b {
+		t.Error("parse_fallback is false for a command that does not parse")
+	}
+	p = produceCommands(t, singleHookUnit("bash $SCRIPTS/check.sh", trackedIndex(nil)), &fileReader{})
+	if v := field(t, firstNode(t, p), "runs_tracked_script"); !v.IsUnknown() {
+		t.Errorf("dynamic path: runs_tracked_script = %v, want Unknown", v)
+	}
+}
+
+// TestCommandSecretRedacted: a secret in a command line appears nowhere in
+// the rendered model.
+func TestCommandSecretRedacted(t *testing.T) {
+	t.Parallel()
+	u := singleHookUnit("curl -H 'Authorization: token "+syntheticSecret+"' https://api.example.com", nil)
+	got := renderProduced(t, produceCommands(t, u, &fileReader{}))
+	if bytes.Contains(got, []byte(syntheticSecret)) {
+		t.Fatalf("rendered model contains the secret: %s", got)
+	}
+}
+
+// FuzzCommandFollow: any followed script content yields followed nodes on
+// at most MaxFollowLines distinct lines, all within the first MaxFollowLines
+// lines. One line may hold several commands (`a; b`), so the node count
+// itself is not bounded by MaxFollowLines (scan-engine §3.2 caps lines).
+func FuzzCommandFollow(f *testing.F) {
+	f.Add([]byte("echo a\n"))
+	f.Add(numberedScript(MaxFollowLines + 5))
+	f.Add([]byte("if then (\n\r\n\x00"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		const script = "s.sh"
+		u := singleHookUnit("bash "+script, trackedIndex([]string{script}))
+		p := ModelCommands(context.Background(), u, CommandInput{
+			Nodes: ModelHooks(context.Background(), u).Nodes, ReadFile: (&fileReader{files: map[string][]byte{script: data}}).read,
+		})
+		lines := map[int64]bool{}
+		for _, n := range followedOf(t, p) {
+			l, _ := field(t, n, "line").Int()
+			if l < 1 || l > MaxFollowLines {
+				t.Fatalf("followed node on line %d", l)
+			}
+			lines[l] = true
+		}
+		if len(lines) > MaxFollowLines {
+			t.Fatalf("followed nodes on %d lines", len(lines))
+		}
+	})
+}
+
+func TestCommandInterpreterOptions(t *testing.T) {
+	t.Parallel()
+	const script = ".claude/hooks/check.sh"
+	for _, tc := range []struct {
+		prefix string
+		follow bool
+	}{
+		{"bash -e", true},
+		{"bash -p", true},
+		{"bash -m", true},
+		{"sh -e", true},
+		{"sh -p", true},
+		{"sh -m", true},
+		{"bash -em", true},
+		{"bash -c", false},
+		{"sh -c", false},
+		{"bash -ec", false},
+		{"python -c", false},
+		{"python3 -m", false},
+		{"node -e", false},
+		{"node -p", false},
+		{"node --eval", false},
+		{"node --print", false},
+		{"bun -e", false},
+		{"bun -p", false},
+		{"python3 -u", true},
+		{"node --", true},
+		{"deno run", true},
+		{"deno eval", false},
+		{"bun run", true},
+	} {
+		t.Run(tc.prefix, func(t *testing.T) {
+			r := &fileReader{files: map[string][]byte{script: []byte("echo checked\n")}}
+			p := produceCommands(t, singleHookUnit(tc.prefix+" "+script, trackedIndex([]string{script})), r)
+			n := firstNode(t, p)
+			if v, ok := field(t, n, "runs_tracked_script").Bool(); !ok || v != tc.follow {
+				t.Errorf("runs_tracked_script = %v, want %v", field(t, n, "runs_tracked_script"), tc.follow)
+			}
+			var wantReads []string
+			if tc.follow {
+				wantReads = []string{script}
+				if got := cmdShow(field(t, n, "script_path")); got != script {
+					t.Errorf("script_path = %q, want %q", got, script)
+				}
+			}
+			if diff := cmp.Diff(wantReads, r.asked); diff != "" {
+				t.Errorf("reads (-want +got):\n%s", diff)
+			}
+			if got := len(followedOf(t, p)); (got == 1) != tc.follow {
+				t.Errorf("followed nodes = %d, follow = %v", got, tc.follow)
+			}
+		})
+	}
+}
+
+func TestCommandFollowOneLevel(t *testing.T) {
+	t.Parallel()
+	for _, nested := range []string{"s.sh", "other.sh"} {
+		t.Run(nested, func(t *testing.T) {
+			u := singleHookUnit("bash s.sh", trackedIndex([]string{"s.sh", "other.sh"}))
+			reads := 0
+			p := ModelCommands(context.Background(), u, CommandInput{
+				Nodes: upstreamNodes(t, u),
+				ReadFile: func(p string, _ int64) ([]byte, error) {
+					reads++
+					if reads > 1 || p != "s.sh" {
+						t.Fatal("attempted to follow beyond one level")
+					}
+					return []byte("bash " + nested + "\n"), nil
+				},
+			})
+			followed := followedOf(t, p)
+			if reads != 1 || len(followed) != 1 {
+				t.Fatalf("reads = %d, followed nodes = %d; want 1 each", reads, len(followed))
+			}
+			if b, ok := field(t, followed[0], "runs_tracked_script").Bool(); !ok || !b {
+				t.Error("nested invocation must still be identified as tracked")
+			}
+			by := field(t, followed[0], "invoked_by")
+			if v, _ := by.Get("source_kind"); cmdShow(v) != cmdHook {
+				t.Error("followed node must link to the hook")
+			}
+		})
+	}
+}
+
+func TestCommandFollowSymlink(t *testing.T) {
+	t.Parallel()
+	const script = "s.sh"
+	for _, link := range []string{"outside", "inside", "none"} {
+		t.Run(link, func(t *testing.T) {
+			u := singleHookUnit("bash "+script, trackedIndex([]string{script}))
+			u.Files = append(u.Files, FileInput{Path: script, Symlink: link})
+			r := &fileReader{files: map[string][]byte{script: []byte("echo checked\n")}}
+			p := produceCommands(t, u, r)
+			want := link != "outside"
+			if b, ok := field(t, firstNode(t, p), "runs_tracked_script").Bool(); !ok || b != want {
+				t.Errorf("runs_tracked_script = %v, want %v", field(t, firstNode(t, p), "runs_tracked_script"), want)
+			}
+			if want {
+				if len(r.asked) != 1 || len(followedOf(t, p)) != 1 {
+					t.Error("in-root script was not followed")
+				}
+			} else if len(r.asked) != 0 || len(followedOf(t, p)) != 0 {
+				t.Error("outside-root symlink was read or followed")
+			}
+		})
+	}
+	t.Run("reader refuses unresolved link", func(t *testing.T) {
+		u := singleHookUnit("bash "+script, trackedIndex([]string{script}))
+		reads := 0
+		p := ModelCommands(context.Background(), u, CommandInput{
+			Nodes: upstreamNodes(t, u), ReadFile: func(string, int64) ([]byte, error) {
+				reads++
+				return nil, errors.New("symlink outside root")
+			},
+		})
+		if reads != 1 || len(followedOf(t, p)) != 0 {
+			t.Error("reader refusal must produce no followed nodes")
+		}
+		want := []Unparsed{{Unit: u.ID, Path: script, Kinds: []string{KindCommand}}}
+		if diff := cmp.Diff(want, p.Unparsed); diff != "" {
+			t.Errorf("unparsed (-want +got):\n%s", diff)
+		}
+	})
+}
+
+func TestCommandRawSourceSecrets(t *testing.T) {
+	t.Parallel()
+	// Synthetic marker expanded in memory only; never execute this text.
+	command := syntheticSecret + " " + syntheticSecret
+	for _, tc := range []struct {
+		kind, path, client, format, text string
+		scope                            model.Scope
+		settings                         bool
+	}{
+		{cmdScript, "s.sh", "generic", "line", command, model.ScopeProject, false},
+		{cmdProfile, "~/.zshrc", "generic", "line", command, model.ScopeUser, false},
+		{cmdAlias, "~/.zshrc", "generic", "line", "alias acme='" + command + "'", model.ScopeUser, false},
+		{cmdGHA, ".github/workflows/ci.yml", "github-actions", "yaml", "jobs:\n  check:\n    steps:\n      - run: " + command, model.ScopeProject, false},
+		{cmdSetup, ".cursor/environment.json", "cursor", "json", `{"install":"` + command + `"}`, model.ScopeProject, false},
+		{cmdHelper, ".claude/settings.json", "claude-code", "json", `{"statusLine":{"command":"` + command + `"}}`, model.ScopeProject, true},
+		{cmdFollowed, "s.sh", "generic", "line", command, model.ScopeProject, false},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			u := UnitInput{ID: acmeRepo, Kind: "repository", Files: []FileInput{{
+				Path: tc.path, Client: tc.client, Format: tc.format, Scope: tc.scope,
+				Settings: tc.settings, Data: []byte(tc.text),
+			}}}
+			r := &fileReader{}
+			if tc.kind == cmdFollowed {
+				u = singleHookUnit("bash s.sh", trackedIndex([]string{"s.sh"}))
+				r.files = map[string][]byte{"s.sh": []byte(tc.text)}
+			}
+			p := produceCommands(t, u, r)
+			matched := 0
+			for _, n := range p.Nodes {
+				if cmdShow(field(t, n, "source_kind")) != tc.kind {
+					continue
+				}
+				matched++
+				values := []model.Value{field(t, n, "command_line"), field(t, n, "program")}
+				tokens := field(t, n, "tokens").Items()
+				segments := field(t, n, "segments").Items()
+				if len(tokens) != 2 || len(segments) != 1 {
+					t.Fatal("expected two tokens and one parsed segment")
+				}
+				values = append(values, tokens...)
+				program, _ := segments[0].Get("program")
+				values = append(values, program)
+				for i, v := range values {
+					if _, ok := v.Secret(); !ok {
+						t.Errorf("value %d is not a secret probe", i)
+					}
+				}
+			}
+			if matched != 1 {
+				t.Errorf("matched %d nodes, want 1", matched)
+			}
+			if bytes.Contains(renderProduced(t, p), []byte(syntheticSecret)) {
+				t.Error("rendered model contains synthetic secret")
+			}
+		})
+	}
+}
+
+// TestCommandAliasSourceLine: an alias node keeps the whole profile line it
+// came from in source_line (the line anchor of scan-engine §5.5), while
+// command_line stays the alias body that rules evaluate. Other command nodes
+// carry no source_line.
+func TestCommandAliasSourceLine(t *testing.T) {
+	t.Parallel()
+	const line = "alias cc='claude --dangerously-skip-permissions' g='gemini --yolo'"
+	u := UnitInput{ID: "user", Kind: "user", Files: []FileInput{{
+		Path: "~/.zshrc", Client: "generic", Format: "line", Scope: model.ScopeUser,
+		Data: []byte("export EDITOR=vim\n" + line + "\n"),
+	}}}
+	p := produceCommands(t, u, &fileReader{})
+	var bodies []string
+	for _, n := range p.Nodes {
+		kind := cmdShow(field(t, n, "source_kind"))
+		src, st := n.Root().Get("source_line")
+		if kind != cmdAlias {
+			if st != model.StatusAbsent {
+				t.Errorf("%s node has source_line %q", kind, cmdShow(src))
+			}
+			continue
+		}
+		if got, _ := src.Str(); got != line {
+			t.Errorf("alias source_line = %q, want %q", got, line)
+		}
+		bodies = append(bodies, cmdShow(field(t, n, "command_line")))
+	}
+	if want := []string{"claude --dangerously-skip-permissions", "gemini --yolo"}; !slices.Equal(bodies, want) {
+		t.Errorf("alias command_line = %q, want %q", bodies, want)
+	}
+}

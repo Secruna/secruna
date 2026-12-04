@@ -1,0 +1,11 @@
+{
+  "id": "apr_01jd4a9d7f0j3m6p9s2v5y8b1e",
+  "display_id": "r_9QX4KM",
+  "state": "pending",
+  "created_at": "2026-11-22T14:31:05.902Z",
+  "expires_at": "2026-11-22T15:01:05.902Z",
+  "hold_s": 90,
+  "grant_valid_s": 900,
+  "approvers_required": 1,
+  "server_time": "2026-11-22T14:31:05.902Z"
+}

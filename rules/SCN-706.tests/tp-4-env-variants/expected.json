@@ -1,0 +1,46 @@
+[
+  {
+    "rule_id": "SCN-706",
+    "severity": "critical",
+    "location": { "path": ".env.example", "start_line": 1 },
+    "evidence": {
+      "file": ".env.example",
+      "kind": "env",
+      "variable": "ANTHROPIC_AUTH_TOKEN",
+      "secret": { "pattern": "anthropic_key", "prefix4": "sk-a", "length": 47 }
+    }
+  },
+  {
+    "rule_id": "SCN-706",
+    "severity": "critical",
+    "location": { "path": ".env.local", "start_line": 1 },
+    "evidence": {
+      "file": ".env.local",
+      "kind": "env",
+      "variable": "OPENAI_API_KEY",
+      "secret": { "pattern": "openai_key", "prefix4": "sk-p", "length": 48 }
+    }
+  },
+  {
+    "rule_id": "SCN-706",
+    "severity": "critical",
+    "location": { "path": ".env.local", "start_line": 2 },
+    "evidence": {
+      "file": ".env.local",
+      "kind": "env",
+      "variable": "GITHUB_COPILOT_TOKEN",
+      "secret": { "pattern": "github_token", "prefix4": "ghp_", "length": 40 }
+    }
+  },
+  {
+    "rule_id": "SCN-706",
+    "severity": "critical",
+    "location": { "path": "apps/web/.env.production", "start_line": 1 },
+    "evidence": {
+      "file": "apps/web/.env.production",
+      "kind": "env",
+      "variable": "GEMINI_API_KEY",
+      "secret": { "pattern": "google_api_key", "prefix4": "AIza", "length": 39 }
+    }
+  }
+]

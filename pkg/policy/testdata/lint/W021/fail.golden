@@ -1,0 +1,2 @@
+fail.yaml:7:49: POL-W021 summer expired on 2026-07-15 and is ignored
+fail.yaml:15:5: POL-W021 npm-local expired on 2026-10-20 and is ignored

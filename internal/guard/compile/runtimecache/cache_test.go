@@ -1,0 +1,466 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package runtimecache
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/secruna/secruna/internal/platform/fslock"
+	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/policy/gen"
+	"github.com/secruna/secruna/pkg/schema"
+)
+
+func fixture(tb testing.TB) (*Cache, Repository, *[]ErrorEvent) {
+	tb.Helper()
+	builtin, err := policy.Parse([]byte("version: 1\nname: builtin\n"), policy.Options{File: "builtin", Layer: policy.LayerBuiltin})
+	if err != nil {
+		tb.Fatal(err)
+	}
+	events := &[]ErrorEvent{}
+	c := &Cache{
+		Home: tb.TempDir(), Version: "0.1.0", Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Builtin: builtin,
+		Now:  func() time.Time { return time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC) },
+		Emit: func(_ context.Context, e ErrorEvent) error { *events = append(*events, e); return nil },
+	}
+	return c, Repository{Root: tb.TempDir(), Remote: "example.com/acme/project"}, events
+}
+
+func writePolicy(tb testing.TB, path, data string) {
+	tb.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		tb.Fatal(err)
+	}
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	defer func() {
+		if err := root.Close(); err != nil {
+			tb.Error(err)
+		}
+	}()
+	if err := root.WriteFile(filepath.Base(path), []byte(data), 0o600); err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func document(decision string) string {
+	return "version: 1\nname: acme\nmode: enforce\nrules:\n  - {id: fetch, when: {kind: net_fetch}, then: " + decision + ", reason: Local rule.}\n"
+}
+
+func lookup(tb testing.TB, c *Cache, repo Repository) LookupResult {
+	tb.Helper()
+	r, err := c.Lookup(tb.Context(), repo)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	if r.Policy == nil {
+		tb.Fatal("lookup returned no policy")
+	}
+	return r
+}
+
+func decision(tb testing.TB, c *policy.Compiled) policy.Decision {
+	tb.Helper()
+	ctx := action.PathContext{OS: "linux", Home: "/home/alice"}
+	scopes, err := action.NewScopes(ctx, nil, nil)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	if err := c.Bind(policy.Sets{Builtin: scopes, Paths: ctx}); err != nil {
+		tb.Fatal(err)
+	}
+	return policy.Decision(c.Evaluate(policy.Subject{
+		Action: &action.Action{Kind: "net_fetch", Session: schema.Session{Mode: "interactive"}},
+		Now:    time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC),
+	}).Decision)
+}
+
+func TestCacheHitMiss(t *testing.T) {
+	c, repo, _ := fixture(t)
+	clock, compilationReads := c.Now, 0
+	c.Now = func() time.Time { compilationReads++; return clock() }
+	path := filepath.Join(c.Home, "policy.yaml")
+	writePolicy(t, path, document("ask"))
+	first := lookup(t, c, repo)
+	if first.Hit || first.LastGood || decision(t, first.Policy) != policy.DecisionAsk {
+		t.Fatalf("first lookup: %+v", first)
+	}
+	for range 3 {
+		if r := lookup(t, c, repo); !r.Hit || r.InputsDigest != first.InputsDigest {
+			t.Fatalf("unchanged inputs missed: %+v", r)
+		}
+	}
+	writePolicy(t, path, document("blocked"))
+	second := lookup(t, c, repo)
+	if second.Hit || second.InputsDigest == first.InputsDigest || decision(t, second.Policy) != policy.DecisionBlocked {
+		t.Fatalf("edited policy was not recompiled: %+v", second)
+	}
+	if !lookup(t, c, repo).Hit {
+		t.Fatal("edited policy compiled more than once")
+	}
+	if compilationReads != 4 { // validation date and compiled_at, twice
+		t.Fatalf("compile-only clock reads: %d, want 4 for two compilations", compilationReads)
+	}
+}
+
+func TestCacheCorrupt(t *testing.T) {
+	for _, kind := range []string{"flipped byte", "decode", "missing", "wrong identity", "oversized"} {
+		t.Run(kind, func(t *testing.T) {
+			c, repo, _ := fixture(t)
+			writePolicy(t, filepath.Join(c.Home, "policy.yaml"), document("blocked"))
+			first := lookup(t, c, repo)
+			path := c.policyPath(first.Policy.PolicyHash)
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch kind {
+			case "oversized":
+				writePolicy(t, path, strings.Repeat(" ", (8<<20)+1))
+			case "missing":
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			case "flipped byte":
+				data[len(data)/2] ^= 1
+				writePolicy(t, path, string(data))
+			default:
+				if kind == "decode" {
+					data = []byte("{")
+				} else {
+					data = bytes.ReplaceAll(data, []byte(first.Policy.PolicyHash), []byte(policy.Digest([]byte("other"))))
+				}
+				writePolicy(t, path, string(data))
+				idx := indexOf(t, c)
+				idx.Entries[0].FileSHA256 = policy.Digest(data)
+				putIndex(t, c, idx)
+			}
+			r := lookup(t, c, repo)
+			if r.Hit || r.FailureKind != "compiled_cache_corrupt" || decision(t, r.Policy) != decision(t, first.Policy) {
+				t.Fatalf("corruption recovery: %+v", r)
+			}
+			if !lookup(t, c, repo).Hit {
+				t.Fatal("repaired file did not hit")
+			}
+		})
+	}
+}
+
+func indexOf(tb testing.TB, c *Cache) cacheIndex {
+	tb.Helper()
+	data, err := os.ReadFile(filepath.Join(c.Home, "state", "compiled", "index.json"))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	var idx cacheIndex
+	if err := json.Unmarshal(data, &idx); err != nil {
+		tb.Fatal(err)
+	}
+	return idx
+}
+
+func putIndex(tb testing.TB, c *Cache, idx cacheIndex) {
+	tb.Helper()
+	data, err := json.Marshal(idx)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	writePolicy(tb, filepath.Join(c.Home, "state", "compiled", "index.json"), string(data))
+}
+
+func TestCacheLastGood(t *testing.T) {
+	c, repo, events := fixture(t)
+	path := filepath.Join(c.Home, "policy.yaml")
+	writePolicy(t, path, document("blocked"))
+	good := lookup(t, c, repo)
+	writePolicy(t, path, "version: [invalid]\n")
+	for range 10 {
+		fresh := *c // a hook has no memory of the previous hook process
+		r := lookup(t, &fresh, repo)
+		if !r.LastGood || r.Hit || r.InputsDigest == good.InputsDigest || r.FailureKind != "policy_invalid" || decision(t, r.Policy) != policy.DecisionBlocked {
+			t.Fatalf("last good: %+v", r)
+		}
+	}
+	if len(*events) != 1 || (*events)[0].Type != "guard.error" || (*events)[0].Code != "policy.invalid" {
+		t.Fatalf("events: %+v", *events)
+	}
+	writePolicy(t, path, "version: 2\n")
+	lookup(t, c, repo)
+	if len(*events) != 2 {
+		t.Fatalf("distinct invalid inputs: %d events", len(*events))
+	}
+	repo.Remote = "example.com/acme/other"
+	if r, err := c.Lookup(t.Context(), repo); !errors.Is(err, ErrPolicyInvalid) || r.Policy != nil {
+		t.Fatalf("another context used last good: %+v, %v", r, err)
+	}
+}
+
+func TestCacheEviction(t *testing.T) {
+	c, repo, _ := fixture(t)
+	path := filepath.Join(c.Home, "policy.yaml")
+	var digests []string
+	for i := range 64 {
+		writePolicy(t, path, document("blocked")+fmt.Sprintf("# revision %d\n", i))
+		digests = append(digests, lookup(t, c, repo).InputsDigest)
+	}
+	writePolicy(t, path, document("blocked")+"# revision 0\n")
+	if !lookup(t, c, repo).Hit {
+		t.Fatal("first entry disappeared early")
+	}
+	writePolicy(t, path, document("blocked")+"# revision 64\n")
+	lookup(t, c, repo)
+	idx := indexOf(t, c)
+	if len(idx.Entries) != 64 {
+		t.Fatalf("entries: %d", len(idx.Entries))
+	}
+	var got []string
+	for _, e := range idx.Entries {
+		got = append(got, e.InputsDigest)
+	}
+	if !slices.Contains(got, digests[0]) || slices.Contains(got, digests[1]) {
+		t.Fatal("eviction was not LRU")
+	}
+}
+
+func TestEffectiveLocalLayers(t *testing.T) {
+	c, repo, _ := fixture(t)
+	c.SystemPath = filepath.Join(t.TempDir(), "policy.yaml")
+	writePolicy(t, c.SystemPath, strings.Replace(document("blocked"), "reason:", "relaxable_by: [user], reason:", 1))
+	writePolicy(t, filepath.Join(c.Home, "policy.yaml"), "version: 1\nname: user\n")
+	repoPath := filepath.Join(repo.Root, ".secruna", "policy.yaml")
+	writePolicy(t, repoPath, "invalid repository document")
+	untrusted := lookup(t, c, repo)
+	if decision(t, untrusted.Policy) != policy.DecisionBlocked {
+		t.Fatal("untrusted repository relaxed system")
+	}
+	trustedText := "version: 1\nname: repo\nrules:\n  - {id: other, when: {kind: file_write}, then: blocked, reason: Local rule.}\n"
+	writePolicy(t, repoPath, trustedText)
+	if r := lookup(t, c, repo); !r.Hit || r.InputsDigest != untrusted.InputsDigest {
+		t.Fatal("untrusted input affected digest")
+	}
+	c.Trusted = func(_ context.Context, _ Repository, digest string) (bool, error) {
+		return digest == policy.Digest([]byte(trustedText)), nil
+	}
+	r := lookup(t, c, repo)
+	var got []policy.Layer
+	for _, l := range r.Policy.Layers {
+		got = append(got, l.Layer)
+	}
+	want := []policy.Layer{policy.LayerBuiltin, policy.LayerSystem, policy.LayerRepo, policy.LayerUser}
+	if r.Hit || !slices.Equal(got, want) {
+		t.Fatalf("layers: %v", got)
+	}
+	writePolicy(t, filepath.Join(c.Home, "exceptions.yaml"), `version: 1
+name: exc-00000001
+mode: enforce
+exceptions:
+  - {id: exc-00000002, relaxes: fetch, relaxes_layer: system, when: {kind: net_fetch}, then: ask, reason: Local exception., granted_at: "2026-11-26", expires: "2026-12-01"}
+`)
+	r = lookup(t, c, repo)
+	if r.Hit || len(r.Policy.Exceptions) != 1 || decision(t, r.Policy) != policy.DecisionAsk {
+		t.Fatalf("user exceptions were not applied: hit=%v, fallback=%v, exceptions=%d, decision=%s", r.Hit, r.LastGood, len(r.Policy.Exceptions), decision(t, r.Policy))
+	}
+	c.Trusted = nil
+	if r := lookup(t, c, repo); r.Hit || slices.ContainsFunc(r.Policy.Layers, func(l policy.CompiledLayer) bool { return l.Layer == policy.LayerRepo }) {
+		t.Fatal("trust revocation retained repo")
+	}
+}
+
+func TestCacheRefuses(t *testing.T) {
+	for _, input := range []string{"", "unknown: true\n", document("maybe"), strings.Repeat("x", policy.MaxFileSize+1), "version: 1\nname: acme\nrules:\n  - {id: bad, when: {path_any_in: absent}, then: auto, reason: Unknown scope.}\n"} {
+		c, repo, _ := fixture(t)
+		writePolicy(t, filepath.Join(c.Home, "policy.yaml"), input)
+		if r, err := c.Lookup(t.Context(), repo); err == nil || r.Policy != nil {
+			t.Fatal("invalid input yielded policy")
+		}
+	}
+	c, repo, _ := fixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if r, err := c.Lookup(ctx, repo); err == nil || r.Policy != nil {
+		t.Fatal("cancelled lookup yielded policy")
+	}
+}
+
+func TestCacheUntrustedLargeRepository(t *testing.T) {
+	c, repo, _ := fixture(t)
+	writePolicy(t, filepath.Join(c.Home, "policy.yaml"), document("blocked"))
+	first := lookup(t, c, repo)
+	writePolicy(t, filepath.Join(repo.Root, ".secruna", "policy.yaml"), strings.Repeat("x", policy.MaxFileSize+1))
+	r := lookup(t, c, repo)
+	if !r.Hit || r.InputsDigest != first.InputsDigest {
+		t.Fatal("repository affected lookup without a trust authority")
+	}
+}
+
+func TestInputsDigest(t *testing.T) {
+	c, repo, _ := fixture(t)
+	repo.Remote = "example.com/acme/<>&\u2028\x01\"\\\n"
+	data := document("blocked")
+	writePolicy(t, filepath.Join(c.Home, "policy.yaml"), data)
+	in, err := c.inputs(t.Context(), repo)
+	want := `{"bundle":"","membership":"","repo":"","repo_remote":"example.com/acme/<>&` + "\u2028" + `\u0001\"\\\n","secruna":"0.1.0","system":"","user":"` + policy.Digest([]byte(data)) + `","user_exceptions":"","v":1}`
+	if err != nil || in.digest != policy.Digest([]byte(want)) {
+		t.Fatalf("JCS digest: %s, %v", in.digest, err)
+	}
+}
+
+func TestCacheMalformedIndex(t *testing.T) {
+	for _, text := range []string{"{", "null", `{"entries":[{"policy_hash":"../../other"}],"last_good":{},"reported":{}}`} {
+		c, repo, _ := fixture(t)
+		writePolicy(t, filepath.Join(c.Home, "policy.yaml"), document("blocked"))
+		writePolicy(t, filepath.Join(c.Home, "state", "compiled", "index.json"), text)
+		r := lookup(t, c, repo)
+		if r.Hit || r.FailureKind != "compiled_cache_corrupt" || decision(t, r.Policy) != policy.DecisionBlocked {
+			t.Fatal("malformed index was used")
+		}
+	}
+}
+
+func TestCacheOtherInputs(t *testing.T) {
+	c, repo, _ := fixture(t)
+	c.SystemPath = filepath.Join(t.TempDir(), "policy.yaml")
+	writePolicy(t, filepath.Join(c.Home, "policy.yaml"), document("blocked"))
+	previous := lookup(t, c, repo)
+	for _, change := range []func(){
+		func() { writePolicy(t, c.SystemPath, "version: 1\nname: system\nmode: enforce\n") },
+		func() { writePolicy(t, filepath.Join(c.Home, "exceptions.yaml"), "version: 1\nname: exc-00000001\n") },
+		func() { c.Version = "0.1.1" },
+		func() { repo.Remote = "example.com/acme/other" },
+		func() {
+			if err := os.Remove(filepath.Join(c.Home, "policy.yaml")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		change()
+		next := lookup(t, c, repo)
+		if next.Hit || next.InputsDigest == previous.InputsDigest {
+			t.Fatal("input change did not invalidate")
+		}
+		if !lookup(t, c, repo).Hit {
+			t.Fatal("stable input missed")
+		}
+		previous = next
+	}
+}
+
+func TestCacheFailurePaths(t *testing.T) {
+	for _, fault := range []string{"event", "last good", "index bomb", "index write", "trust", "lock"} {
+		t.Run(fault, func(t *testing.T) {
+			c, repo, _ := fixture(t)
+			path := filepath.Join(c.Home, "policy.yaml")
+			writePolicy(t, path, document("blocked"))
+			good := lookup(t, c, repo)
+			writePolicy(t, path, "version: [invalid]\n")
+			switch fault {
+			case "event":
+				c.Emit = func(context.Context, ErrorEvent) error { return errors.New("event writer unavailable") }
+			case "last good":
+				writePolicy(t, c.policyPath(good.Policy.PolicyHash), "{")
+			case "index bomb":
+				writePolicy(t, filepath.Join(c.Home, "state", "compiled", "index.json"), strings.Repeat(" ", maxIndexBytes+1))
+			case "index write":
+				c.Emit = func(context.Context, ErrorEvent) error {
+					path := filepath.Join(c.Home, "state", "compiled", "index.json")
+					if err := os.Remove(path); err != nil {
+						return err
+					}
+					return os.Mkdir(path, 0o700)
+				}
+			case "trust":
+				writePolicy(t, filepath.Join(repo.Root, ".secruna", "policy.yaml"), document("blocked"))
+				c.Trusted = func(context.Context, Repository, string) (bool, error) { return false, errors.New("trust unavailable") }
+			case "lock":
+				lock, err := fslock.Acquire(t.Context(), filepath.Join(c.Home, "state", "compiled", ".lock"), fslock.Options{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := lock.Release(); err != nil {
+						t.Error(err)
+					}
+				})
+				c.LockOptions = fslock.Options{Budget: time.Microsecond, Sleep: func(time.Duration) {}}
+			}
+			r, err := c.Lookup(t.Context(), repo)
+			if err == nil || r.Policy != nil {
+				t.Fatalf("fault returned policy: %+v, %v", r, err)
+			}
+			if strings.Contains(err.Error(), c.Home) {
+				t.Fatal("error leaked a local path")
+			}
+		})
+	}
+}
+
+func TestCacheSharedFileAndLocalContexts(t *testing.T) {
+	c, repo, _ := fixture(t)
+	repo.Remote = ""
+	writePolicy(t, filepath.Join(c.Home, "policy.yaml"), document("blocked"))
+	first := lookup(t, c, repo)
+	other := repo
+	other.Root = t.TempDir()
+	if r := lookup(t, c, other); !r.Hit || r.InputsDigest != first.InputsDigest {
+		t.Fatal("identical local inputs did not share cache")
+	}
+	other.Remote = "example.com/acme/other"
+	if r := lookup(t, c, other); r.Hit || r.Policy.PolicyHash != first.Policy.PolicyHash {
+		t.Fatal("remote should change inputs, not policy hash")
+	}
+	if !lookup(t, c, repo).Hit {
+		t.Fatal("shared filename invalidated original entry")
+	}
+	writePolicy(t, filepath.Join(c.Home, "policy.yaml"), "invalid")
+	if !lookup(t, c, repo).LastGood || !lookup(t, c, other).LastGood {
+		t.Fatal("lost last good")
+	}
+	other.Remote = ""
+	other.Root = t.TempDir()
+	if r, err := c.Lookup(t.Context(), other); err == nil || r.Policy != nil {
+		t.Fatal("local context reused another root's last good")
+	}
+}
+
+func BenchmarkCacheHit(b *testing.B) {
+	c, repo, _ := fixture(b)
+	writePolicy(b, filepath.Join(c.Home, "policy.yaml"), string(gen.Policy(200, 20, 50)))
+	first := lookup(b, c, repo)
+	count := 0
+	for _, l := range first.Policy.Layers {
+		count += len(l.Rules)
+	}
+	if count != 200 {
+		b.Fatalf("rules: %d", count)
+	}
+	samples := make([]time.Duration, 0, 1024)
+	b.ReportAllocs()
+	for b.Loop() {
+		start := b.Elapsed()
+		r := lookup(b, c, repo)
+		samples = append(samples, b.Elapsed()-start)
+		if !r.Hit {
+			b.Fatal("benchmark did not hit")
+		}
+	}
+	slices.Sort(samples)
+	p95 := samples[(len(samples)*95+99)/100-1]
+	b.ReportMetric(float64(p95)/float64(time.Millisecond), "p95-ms")
+	if p95 > 7*time.Millisecond {
+		b.Fatalf("step 6 p95 %s exceeds 7 ms", p95)
+	}
+}

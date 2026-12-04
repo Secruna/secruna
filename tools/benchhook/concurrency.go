@@ -1,0 +1,490 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/secruna/secruna/internal/guard/eventlog"
+)
+
+// Limits and gates of the concurrency benchmark (guard-runtime §20.3, NFR-3.5).
+const (
+	maxWorkers      = 256
+	maxCallsPerWork = 100000
+	holdP99LimitMS  = 5.0
+	holdMaxLimitMS  = 20.0
+	maxHold         = 10 * time.Second // a hold time above it is not a measurement
+	maxHoldsPerLine = 64
+	maxLogLine      = 64 << 10 // a stored record is at most 16 KiB (§8.6 step 1)
+	holdLinePrefix  = `{"lock_hold_ns":`
+	hookBuildTags   = "benchlock,testkeys" // benchlock: hold times; testkeys: SECRUNA_TEST_NOW (SEC-7)
+)
+
+var dayFileName = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}\.jsonl$`)
+
+// hookCall is one hook process of the run: its number, its native event, its clock and its stdin.
+type hookCall struct {
+	N       int
+	Event   string // PreToolUse (a decision record) or PostToolUse (an outcome record)
+	Now     time.Time
+	Payload []byte
+}
+
+// concurrencyConfig is everything runConcurrency needs; the processes and the verifier are injected.
+type concurrencyConfig struct {
+	Workers, Calls int
+	Midnight       time.Time     // the simulated UTC midnight the run crosses
+	Step           time.Duration // simulated time between two consecutive calls
+	Home           string
+	Spawn          func(ctx context.Context, c hookCall) ([]time.Duration, error) // the hold times of one hook
+	Verify         func(ctx context.Context) (line string, code int, err error)   // guard log --verify
+}
+
+// call returns call n of the run: half the calls before Midnight, half after; every fourth an outcome.
+func (c concurrencyConfig) call(n int) hookCall {
+	event := "PreToolUse"
+	if n%4 == 3 {
+		event = "PostToolUse"
+	}
+
+	return hookCall{N: n, Event: event, Now: c.Midnight.Add(time.Duration(n-c.Workers*c.Calls/2) * c.Step), Payload: hookPayload(event, n)}
+}
+
+// hookPayload is a Claude Code payload of event with the unique tool_use_id of call n.
+func hookPayload(event string, n int) []byte {
+	p := map[string]any{
+		"session_id": "4f1c2a90-7b3e-4d1a-9c55-2e8f0a6b0001", "transcript_path": "/home/alice/.claude/transcript-01.jsonl",
+		"cwd": "/home/alice/src/acme-app", "permission_mode": "default", "hook_event_name": event, "tool_name": "Bash",
+		"tool_input": map[string]any{"command": "npm test"}, "tool_use_id": fmt.Sprintf("toolu_bench_%07d", n),
+	}
+	if event == "PostToolUse" {
+		p["tool_response"], p["duration_ms"] = map[string]string{"stdout": "ok"}, 41
+	}
+
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return []byte(`{}`)
+	}
+
+	return raw
+}
+
+// logFile is one daily file of the log: its record count and its first and last seq.
+type logFile struct {
+	Name        string `json:"name"`
+	Records     int    `json:"records"`
+	First, Last int64
+}
+
+// logScan is what scanLog reads from the daily files.
+type logScan struct {
+	Files        []logFile `json:"files"`
+	Records      int       `json:"records"`
+	DuplicateSeq int       `json:"duplicate_seq"`
+	TornTails    int       `json:"torn_tails"` // guard.error log.torn_tail records: recoveries of §8.6 step 5
+}
+
+// concurrencyReport is the outcome of one run.
+type concurrencyReport struct {
+	Workers, Calls int
+	logScan
+	Verify     string
+	VerifyExit int
+	Hold       stats // lock hold times in milliseconds, from the benchlock instrumentation
+	Unmeasured int   // hooks that wrote no hold line
+}
+
+// errNoHoldLine: a hook's stderr has no hold line; the run counts it and goes on.
+var errNoHoldLine = errors.New("no lock hold line: build the hook with -tags " + hookBuildTags)
+
+// runConcurrency spawns Workers goroutines that each run Calls hooks against one home, the calls
+// numbered in start order so that the simulated clock crosses Midnight; then it reads the log and
+// verifies it. A hook without a hold line is counted; any other spawn error stops the run.
+func runConcurrency(ctx context.Context, cfg concurrencyConfig) (concurrencyReport, error) {
+	rep := concurrencyReport{Workers: cfg.Workers, Calls: cfg.Calls}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		mu       sync.Mutex
+		holds    []float64
+		firstErr error
+		next     atomic.Int64
+		wg       sync.WaitGroup
+	)
+
+	for range cfg.Workers {
+		wg.Go(func() {
+			for range cfg.Calls {
+				if ctx.Err() != nil {
+					return
+				}
+
+				n := int(next.Add(1) - 1)
+				h, err := cfg.Spawn(ctx, cfg.call(n))
+
+				mu.Lock()
+				switch {
+				case errors.Is(err, errNoHoldLine): // the hook ended before its line (watchdog, crash)
+					rep.Unmeasured++
+				case err != nil && firstErr == nil:
+					firstErr = fmt.Errorf("call %d: %w", n, err)
+					cancel()
+				}
+				for _, d := range h {
+					holds = append(holds, float64(d)/float64(time.Millisecond))
+				}
+				mu.Unlock()
+			}
+		})
+	}
+
+	wg.Wait()
+
+	if firstErr != nil {
+		return rep, firstErr
+	}
+
+	if err := ctx.Err(); err != nil {
+		return rep, err
+	}
+
+	scan, err := scanLog(cfg.Home)
+	if err != nil {
+		return rep, err
+	}
+
+	rep.logScan, rep.Hold = scan, summarize(holds)
+
+	rep.Verify, rep.VerifyExit, err = cfg.Verify(ctx)
+
+	return rep, err
+}
+
+// concurrencyViolations returns the failed assertions of §20.3; none means pass.
+func concurrencyViolations(rep concurrencyReport) []string {
+	want := rep.Workers * rep.Calls
+
+	var v []string
+	if rep.Records != want {
+		v = append(v, fmt.Sprintf("%d records, want %d", rep.Records, want))
+	}
+
+	if rep.DuplicateSeq > 0 {
+		v = append(v, fmt.Sprintf("%d duplicate seq", rep.DuplicateSeq))
+	}
+
+	if len(rep.Files) < 2 {
+		v = append(v, fmt.Sprintf("%d daily file(s): the run did not span the simulated midnight", len(rep.Files)))
+	}
+
+	for i := 1; i < len(rep.Files); i++ {
+		if a, b := rep.Files[i-1], rep.Files[i]; b.First != a.Last+1 {
+			v = append(v, fmt.Sprintf("seq not continuous from %s (last %d) to %s (first %d)", a.Name, a.Last, b.Name, b.First))
+		}
+	}
+
+	v = append(v, verifyViolation(rep.Verify, rep.VerifyExit)...)
+
+	if rep.Unmeasured > 0 {
+		v = append(v, fmt.Sprintf("%d hooks wrote no lock hold line (deadline, crash or not a benchlock build)", rep.Unmeasured))
+	}
+
+	if rep.Hold.N != want {
+		v = append(v, fmt.Sprintf("hold times of %d appends, want %d (the hook must be built with -tags %s)", rep.Hold.N, want, hookBuildTags))
+	}
+
+	if rep.Hold.N > 0 && rep.Hold.P99 > holdP99LimitMS {
+		v = append(v, fmt.Sprintf("lock hold p99 %.3f ms is above %g ms", rep.Hold.P99, holdP99LimitMS))
+	}
+
+	if rep.Hold.N > 0 && rep.Hold.Max > holdMaxLimitMS {
+		v = append(v, fmt.Sprintf("lock hold maximum %.3f ms is above %g ms", rep.Hold.Max, holdMaxLimitMS))
+	}
+
+	return v
+}
+
+func verifyViolation(line string, code int) []string {
+	if code != 0 || !strings.HasPrefix(line, "chain intact") {
+		return []string{fmt.Sprintf("guard log --verify: %q (exit %d)", line, code)}
+	}
+
+	return nil
+}
+
+// scanLog reads every daily file of home in date order. A line that is not a record with a seq is
+// an error: the run is not assessed.
+func scanLog(home string) (logScan, error) {
+	var scan logScan
+
+	entries, err := os.ReadDir(filepath.Join(home, "events"))
+	if err != nil {
+		return scan, errors.New("cannot read the events directory of the home")
+	}
+
+	seen := map[int64]bool{}
+
+	for _, e := range entries { // ReadDir sorts by name: date order
+		if !e.Type().IsRegular() || !dayFileName.MatchString(e.Name()) {
+			continue
+		}
+
+		f, err := scanFile(filepath.Join(home, "events", e.Name()), seen, &scan)
+		if err != nil {
+			return scan, err
+		}
+
+		scan.Files = append(scan.Files, f)
+	}
+
+	return scan, nil
+}
+
+func scanFile(path string, seen map[int64]bool, scan *logScan) (logFile, error) {
+	lf := logFile{Name: filepath.Base(path)}
+
+	fh, err := os.Open(path) //nolint:gosec // G304: a daily file of the benchmark's own home
+	if err != nil {
+		return lf, fmt.Errorf("cannot read %s", lf.Name)
+	}
+	defer func() { _ = fh.Close() }()
+
+	sc := bufio.NewScanner(fh)
+	sc.Buffer(make([]byte, 0, 4096), maxLogLine)
+
+	for sc.Scan() {
+		var rec struct {
+			Seq *int64 `json:"seq"`
+		}
+		if json.Unmarshal(sc.Bytes(), &rec) != nil || rec.Seq == nil {
+			return lf, fmt.Errorf("%s line %d is not a record", lf.Name, lf.Records+1)
+		}
+
+		if seen[*rec.Seq] {
+			scan.DuplicateSeq++
+		}
+
+		seen[*rec.Seq] = true
+
+		if lf.Records == 0 {
+			lf.First = *rec.Seq
+		}
+
+		lf.Last = *rec.Seq
+		lf.Records++
+		scan.Records++
+
+		if bytes.Contains(sc.Bytes(), []byte(`"log.torn_tail"`)) {
+			scan.TornTails++
+		}
+	}
+
+	if sc.Err() != nil {
+		return lf, fmt.Errorf("%s has an unreadable or overlong line", lf.Name)
+	}
+
+	return lf, nil
+}
+
+// parseHolds reads the one hold-time line {"lock_hold_ns":[…]} that a benchlock hook writes to stderr.
+func parseHolds(stderr []byte) ([]time.Duration, error) {
+	var line []byte
+
+	for l := range bytes.Lines(stderr) {
+		if bytes.HasPrefix(l, []byte(holdLinePrefix)) {
+			if line != nil {
+				return nil, errors.New("more than one lock hold line")
+			}
+
+			line = l
+		}
+	}
+
+	if line == nil {
+		return nil, errNoHoldLine
+	}
+
+	var v struct {
+		NS []int64 `json:"lock_hold_ns"`
+	}
+	if err := json.Unmarshal(line, &v); err != nil || len(v.NS) > maxHoldsPerLine {
+		return nil, errors.New("the lock hold line is malformed")
+	}
+
+	out := make([]time.Duration, 0, len(v.NS))
+	for _, ns := range v.NS {
+		if d := time.Duration(ns); d <= 0 || d > maxHold {
+			return nil, errors.New("a lock hold time is out of range")
+		}
+
+		out = append(out, time.Duration(ns))
+	}
+
+	return out, nil
+}
+
+// buildHook builds secruna with the bench tags into dir; benchhook runs from the repository root.
+func buildHook(ctx context.Context, dir string, stderr io.Writer) (string, error) {
+	bin := filepath.Join(dir, "secruna")
+	cmd := exec.CommandContext(ctx, filepath.Join("tools", "go"), "build", "-tags", hookBuildTags, "-o", bin, "./cmd/secruna") //nolint:gosec // G204: the repository's go wrapper, fixed arguments, a temporary output path
+	cmd.Stdout, cmd.Stderr = stderr, stderr
+
+	if err := cmd.Run(); err != nil {
+		return "", errors.New("cannot build ./cmd/secruna with -tags " + hookBuildTags + " (run from the repository root)")
+	}
+
+	return bin, nil
+}
+
+// hookCmd is one "guard hook" process of bin against home.
+func hookCmd(ctx context.Context, bin, home, event string, payload []byte, env ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, bin, "guard", "hook", "--client", "claude-code", "--event", event, "--home", home) //nolint:gosec // G204: the binary under test
+	cmd.Env = append(append(os.Environ(), "SECRUNA_HOME="+home), env...)
+	cmd.Stdin = bytes.NewReader(payload)
+
+	return cmd
+}
+
+// verifyLog is the check of "secruna guard log --verify" (§8.8): the same eventlog.Verify, its line
+// and its exit code. The binary's guard command does not register "log" yet.
+func verifyLog(home string) func(context.Context) (string, int, error) {
+	return func(ctx context.Context) (string, int, error) {
+		rep, err := eventlog.Verify(ctx, home)
+		if err != nil {
+			return "", 0, errors.New("the event log cannot be read; it is not verified")
+		}
+
+		return rep.String(), rep.ExitCode(), nil
+	}
+}
+
+// benchEnv is the binary and the home of a run: --binary, or secruna built with the bench tags.
+func benchEnv(ctx context.Context, binary string, stderr io.Writer) (bin, home, tmp string, err error) {
+	if tmp, err = os.MkdirTemp("", "benchhook-"); err != nil {
+		return "", "", "", errors.New("cannot create a temporary directory")
+	}
+
+	if bin = binary; bin == "" {
+		bin, err = buildHook(ctx, tmp, stderr)
+	} else {
+		bin, err = filepath.Abs(binary)
+	}
+
+	if err != nil {
+		return "", "", tmp, err
+	}
+
+	pol, err := genPolicy(200, 20, 50)
+	if err != nil {
+		return "", "", tmp, err
+	}
+
+	home, err = newHome(tmp, 1, pol)
+
+	return bin, home, tmp, err
+}
+
+// concurrencyCmd is `benchhook concurrency --workers 16 --calls 1000 [--binary FILE] [--midnight T]`.
+func concurrencyCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("concurrency", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	workers := fs.Int("workers", 16, "parallel goroutines, each spawning hooks one after another")
+	calls := fs.Int("calls", 1000, "hooks per worker")
+	binary := fs.String("binary", "", "a secruna built with -tags "+hookBuildTags+" (default: build one)")
+	midnight := fs.String("midnight", "", "the simulated UTC midnight, RFC 3339 (default: the next one)")
+	step := fs.Duration("step", 10*time.Millisecond, "simulated time between two calls")
+
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *workers < 1 || *workers > maxWorkers ||
+		*calls < 1 || *calls > maxCallsPerWork || *step <= 0 || *step > time.Minute {
+		return fail(stderr, exitUsage, "concurrency: --workers 1-%d, --calls 1-%d, --step up to 1m", maxWorkers, maxCallsPerWork)
+	}
+
+	mid := time.Now().UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+	if *midnight != "" {
+		t, err := time.Parse(time.RFC3339, *midnight)
+		if err != nil || !t.Equal(t.Truncate(24*time.Hour)) {
+			return fail(stderr, exitUsage, "concurrency: --midnight must be a UTC midnight in RFC 3339")
+		}
+
+		mid = t.UTC()
+	}
+
+	bin, home, tmp, err := benchEnv(ctx, *binary, stderr)
+	defer func() { _ = os.RemoveAll(tmp) }()
+
+	if err != nil {
+		return fail(stderr, exitFail, "concurrency: %v", err)
+	}
+
+	cfg := concurrencyConfig{
+		Workers: *workers, Calls: *calls, Midnight: mid, Step: *step, Home: home, Verify: verifyLog(home),
+		Spawn: func(ctx context.Context, c hookCall) ([]time.Duration, error) {
+			s, err := timeProcess(ctx, hookCmd(ctx, bin, home, c.Event, c.Payload, "SECRUNA_TEST_NOW="+c.Now.Format(time.RFC3339Nano)))
+			if err != nil {
+				return nil, err
+			}
+
+			return parseHolds(s.Stderr)
+		},
+	}
+
+	rep, err := runConcurrency(ctx, cfg)
+	if err != nil {
+		return fail(stderr, exitFail, "concurrency: %v", err)
+	}
+
+	files := make([]string, 0, len(rep.Files))
+	for _, f := range rep.Files {
+		files = append(files, fmt.Sprintf("%s seq %d-%d (%d records)", f.Name, f.First, f.Last, f.Records))
+	}
+
+	_, err = fmt.Fprintf(stdout, "workers %d × calls %d across the simulated midnight %s\nrecords %d (want %d)\n"+
+		"duplicate seq %d\ndaily files %s\nverify %s (exit %d)\nlock hold n %d · p50 %.3f ms · p99 %.3f ms · max %.3f ms (limits p99 %g ms, max %g ms)\n"+
+		"hooks without a hold line %d\n",
+		rep.Workers, rep.Calls, mid.Format(time.RFC3339), rep.Records, rep.Workers*rep.Calls, rep.DuplicateSeq,
+		strings.Join(files, " · "), rep.Verify, rep.VerifyExit, rep.Hold.N, rep.Hold.P50, rep.Hold.P99, rep.Hold.Max, holdP99LimitMS, holdMaxLimitMS,
+		rep.Unmeasured)
+	if err != nil {
+		return exitInternal
+	}
+
+	return verdict(stdout, stderr, concurrencyViolations(rep))
+}
+
+// verdict prints each violation as a FAIL line to stderr, or "pass" to stdout.
+func verdict(stdout, stderr io.Writer, violations []string) int {
+	for _, line := range violations {
+		if _, err := fmt.Fprintln(stderr, "FAIL", line); err != nil {
+			return exitInternal
+		}
+	}
+
+	if len(violations) > 0 {
+		return exitFail
+	}
+
+	if _, err := fmt.Fprintln(stdout, "pass"); err != nil {
+		return exitInternal
+	}
+
+	return exitOK
+}

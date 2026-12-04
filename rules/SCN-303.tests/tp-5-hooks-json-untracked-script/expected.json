@@ -1,0 +1,28 @@
+[
+  {
+    "rule_id": "SCN-303",
+    "severity": "low",
+    "scope": "project",
+    "git_tracked": false,
+    "location": {
+      "path": ".codex/hooks.json"
+    },
+    "evidence": {
+      "key": "command_line",
+      "event": "Stop",
+      "matcher": null,
+      "handler_type": "command",
+      "command_redacted": "bash .codex/hooks/format.sh",
+      "command_sha256": "sha256:fe12b23e61f66cf9205b92012125d32e4ab0ca75180ae52d0c59e0699e106535",
+      "git_tracked": false,
+      "severity_modifiers": [
+        {
+          "modifier": "case:script-after-tool",
+          "from": "medium",
+          "to": "low",
+          "note": "The handler runs a tracked script of this repository after the tool call."
+        }
+      ]
+    }
+  }
+]

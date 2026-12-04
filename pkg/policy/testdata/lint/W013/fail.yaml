@@ -1,0 +1,8 @@
+# layer: org
+version: 1
+name: w013
+rules:
+  - id: net-other
+    when: { kind: [net_fetch, shell], tags_any: [network] }
+    then: ask
+    reason: "Network."

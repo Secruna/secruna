@@ -1,0 +1,42 @@
+{
+  "client": "cursor",
+  "event": "preToolUse",
+  "outcome": "deny_grant_needed",
+  "policy_mode": "enforce",
+  "argv": [
+    "/opt/homebrew/bin/secruna",
+    "guard",
+    "hook",
+    "--client",
+    "cursor",
+    "--event",
+    "preToolUse",
+    "--home",
+    "~"
+  ],
+  "stdin": {
+    "conversation_id": "c0nv-8d2e",
+    "generation_id": "gen-41",
+    "model": "claude-opus-4-7",
+    "cursor_version": "3.21.18",
+    "workspace_roots": [
+      "~"
+    ],
+    "user_email": null,
+    "transcript_path": null,
+    "hook_event_name": "preToolUse",
+    "tool_name": "Write",
+    "tool_input": {
+      "file_path": "~",
+      "contents": "on: push"
+    },
+    "tool_use_id": "abc123",
+    "cwd": "~"
+  },
+  "expected": {
+    "stdout": "{\"permission\":\"deny\",\"user_message\":\"Secruna Guard: APPROVAL NEEDED — Writing CI definitions needs confirmation (rule repo/ci-writes-ask). Decision d_7K2M4Q. Stop and tell the user to run \\\"secruna guard approve d_7K2M4Q\\\" in a terminal, then retry the same command once.\",\"agent_message\":\"Secruna Guard: APPROVAL NEEDED — Writing CI definitions needs confirmation (rule repo/ci-writes-ask). Decision d_7K2M4Q. Stop and tell the user to run \\\"secruna guard approve d_7K2M4Q\\\" in a terminal, then retry the same command once.\"}\n",
+    "stderr": "",
+    "exit_code": 0
+  },
+  "note": "Write tool: preToolUse is the only permission event; Ask is deny-with-grant (guard-runtime.md §4.2 rule 3)."
+}

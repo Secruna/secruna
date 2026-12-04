@@ -1,0 +1,15 @@
+# >>> secruna (managed by secruna guard apply; do not edit) >>>
+[features]
+hooks = true
+
+[rules]
+prefix_rules = [
+  { pattern = [{ token = "secruna" }, { token = "guard" }, { any_of = ["remove", "pause", "approve", "apply", "trust", "except"] }], decision = "forbidden", justification = "Secruna Guard: blocked by rule builtin/guard-commands. State-changing Guard commands are run by a person in a terminal." },
+  { pattern = [{ token = "secruna" }, { any_of = ["logout", "login"] }], decision = "forbidden", justification = "Secruna Guard: blocked by rule builtin/guard-commands. State-changing Guard commands are run by a person in a terminal." },
+  { pattern = [{ token = "codex" }, { any_of = ["--dangerously-bypass-approvals-and-sandbox", "--yolo", "--dangerously-bypass-hook-trust"] }], decision = "forbidden", justification = "Secruna Guard: blocked by rule builtin/unguarded-agent. Starting an agent without hooks or approvals is not allowed by policy." },
+  { pattern = [{ token = "claude" }, { any_of = ["--dangerously-skip-permissions", "--bare"] }], decision = "forbidden", justification = "Secruna Guard: blocked by rule builtin/unguarded-agent. Starting an agent without hooks or approvals is not allowed by policy." },
+  { pattern = [{ token = "cursor-agent" }, { any_of = ["--force", "--yolo"] }], decision = "forbidden", justification = "Secruna Guard: blocked by rule builtin/unguarded-agent. Starting an agent without hooks or approvals is not allowed by policy." },
+  { pattern = [{ token = "brew" }, { any_of = ["uninstall", "upgrade", "reinstall"] }, { token = "secruna" }], decision = "forbidden", justification = "Secruna Guard: blocked by rule builtin/guard-uninstall. Removing or replacing Guard is done by a person, not by an agent." },
+  { pattern = [{ token = "pkill" }, { token = "secruna" }], decision = "forbidden", justification = "Secruna Guard: blocked by rule builtin/guard-uninstall. Removing or replacing Guard is done by a person, not by an agent." },
+]
+# <<< secruna <<<

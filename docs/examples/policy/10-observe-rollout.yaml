@@ -1,0 +1,48 @@
+# Example 10 - observe-first rollout and a change freeze.
+version: 1
+name: acme-rollout
+mode: observe                          # the whole policy observes...
+
+time:
+  zone: Europe/London
+  freezes:
+    - { name: year-end, from: "2026-12-19T17:00", to: "2027-01-05T08:00" }
+  windows:
+    working_hours: { weekdays: [mon, tue, wed, thu, fri], hours: "08:00-18:00" }
+
+rules:
+  - id: protect-secrets
+    mode: enforce                      # ...except these two
+    when: { kind: [file_read, file_write, shell], path_any_in: secrets }
+    then: blocked
+    reason: "Credential files are off limits to agents."
+    final: true
+
+  - id: no-outbound
+    mode: enforce
+    when: { kind: shell, class: outbound }
+    then: blocked
+    reason: "Agents do not send messages to people; draft it for a human to send."
+    final: true
+
+  - id: publish-default
+    when: { kind: shell, class: publish }
+    then: ask
+    reason: "This command changes shared or remote state."
+
+  - id: freeze-no-publish
+    when: { kind: shell, class: publish, time: { in_freeze: year-end } }
+    then: blocked
+    reason: "Release freeze until 5 January."
+
+  - id: after-hours-approvals
+    when: { kind: shell, program: [terraform, kubectl, helm], class: publish, time: { outside: working_hours } }
+    then: blocked
+    reason: "No approvers outside working hours; try again from 08:00."
+
+tests:
+  - { action: { read: "~/.ssh/id_ed25519" },                  expect: { decision: blocked, enforced: true } }
+  - { action: { shell: "gh pr comment 12 --body \"LGTM\"" },  expect: { decision: blocked, enforced: true } }
+  - { action: { shell: "git push origin main" }, at: "2026-12-01T10:00", expect: { decision: ask, enforced: false } }
+  - { action: { shell: "git push origin main" }, at: "2026-12-23T10:00", expect: { decision: blocked, enforced: false } }
+  - { action: { shell: "terraform apply" },      at: "2026-11-28T22:00", expect: { decision: blocked, enforced: false } }

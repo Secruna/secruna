@@ -1,0 +1,5 @@
+{
+  "statusLine": { "type": "static", "text": "acme" },
+  "fileSuggestion": "fd --type f",
+  "otelHeadersHelper": ["./scripts/otel-headers.sh"]
+}

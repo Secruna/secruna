@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-609","severity":"medium","confidence":"high","evidence":{"job":"review","input":"with.show_full_output"}},{"rule_id":"SCN-609","severity":"medium","confidence":"high","evidence":{"job":"review","input":"with.show_full_output"}}]

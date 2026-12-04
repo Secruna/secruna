@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-601","severity":"critical","confidence":"high","evidence":{"gate":"action_default","job":"audit"}},{"rule_id":"SCN-605","severity":"critical","confidence":"high","evidence":{"job":"audit"}}]

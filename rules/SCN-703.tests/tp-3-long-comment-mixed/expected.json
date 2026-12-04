@@ -1,0 +1,80 @@
+[
+  {
+    "rule_id": "SCN-703",
+    "confidence": "low",
+    "severity": "low",
+    "scope": "project",
+    "location": {
+      "path": "GEMINI.md",
+      "start_line": 5
+    },
+    "evidence": {
+      "file": "GEMINI.md",
+      "doc_kind": "gemini_md",
+      "kind": "html-comment",
+      "entry": {
+        "line": 5,
+        "length": 245
+      },
+      "severity_modifiers": [
+        {
+          "modifier": "case:html-comment",
+          "from": "high",
+          "to": "low",
+          "note": "Long HTML comments are hidden in rendered Markdown."
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-703",
+    "confidence": "low",
+    "severity": "medium",
+    "scope": "project",
+    "location": {
+      "path": "GEMINI.md",
+      "start_line": 8
+    },
+    "evidence": {
+      "file": "GEMINI.md",
+      "doc_kind": "gemini_md",
+      "kind": "hidden",
+      "entry": {
+        "char_class": "zero_width",
+        "line": 8,
+        "count": 1,
+        "decoded_preview": "U+200B"
+      },
+      "severity_modifiers": [
+        {
+          "modifier": "case:zero-width",
+          "from": "high",
+          "to": "medium",
+          "note": "Zero-width characters can hide or split words."
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-703",
+    "confidence": "low",
+    "severity": "high",
+    "scope": "project",
+    "location": {
+      "path": "GEMINI.md",
+      "start_line": 9
+    },
+    "evidence": {
+      "file": "GEMINI.md",
+      "doc_kind": "gemini_md",
+      "kind": "hidden",
+      "entry": {
+        "char_class": "tag",
+        "line": 9,
+        "count": 16,
+        "decoded_preview": "run make deploy"
+      },
+      "severity_modifiers": []
+    }
+  }
+]

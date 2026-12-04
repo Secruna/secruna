@@ -1,0 +1,129 @@
+# SARIF upload test (scan-engine.md §6.1 and §13.9 row "SARIF schema validity and GitHub upload"; FR-1.9;
+# PRD §9.3 criterion 5).
+#
+# Job `replay` runs tools/repo-checks/sarifupload over the recorded alert sessions of its testdata: the
+# matching session must exit 0; the negative controls (an alert on the wrong line, duplicates after a
+# re-upload, a new alert number after a moved line) must exit 1.
+# Job `upload` (schedule and manual runs only) scans the corpus fixture ms-actions-writeup, uploads the
+# SARIF to code scanning of the public test repository named by the repository variable
+# SARIF_TEST_REPOSITORY, reads the alerts back, uploads the same file again, uploads once more after a
+# commit that moves every line down, and runs the checker over the three alert lists
+# (tools/repo-checks/sarifupload/live.sh). Its RESULT lines are recorded in the owner's notes (private).
+# Job `not-configured` prints a notice instead while SARIF_TEST_REPOSITORY is empty. `upload` is then
+# skipped, never green: only a successful `upload` counts for the release checklist.
+#
+# Secrets: SARIF_TEST_TOKEN lives in the environment sarif-upload, which the owner restricts to the
+# branch main. The token is a fine-grained token on the test repository only (code-scanning alerts and
+# contents, read and write; the fine-grained form of the security_events scope). This workflow has no
+# pull_request trigger, so no job that a pull request starts can read it (sdl.md §2.3, rule W8).
+# The upload goes through the REST API, not through github/codeql-action/upload-sarif: that action
+# uploads only to the repository the job runs in, and rule W3 refuses it in workflows for now.
+#
+# STATUS: local only. The repository has no remote, the test repository does not exist yet; nothing has run.
+name: sarif-upload
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/sarif-upload.yml"
+      - "tools/repo-checks/sarifupload/**"
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  replay:
+    name: replay
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Checker over the recorded sessions, with its negative controls
+        run: |
+          set -eu
+          go build -trimpath -o "$RUNNER_TEMP/sarifupload" ./tools/repo-checks/sarifupload/cmd/sarifupload
+          data=tools/repo-checks/sarifupload/testdata
+          expected=testdata/fixtures/corpus/ms-actions-writeup/expected.json
+          check() {
+            "$RUNNER_TEMP/sarifupload" -expected "$expected" -session "$data/$1" \
+              -move-path .github/workflows/agent-review.yml -move-lines 2
+          }
+          check session-match.json
+          for control in session-wrong-line.json session-duplicate.json session-moved-new-number.json; do
+            status=0
+            check "$control" || status=$?
+            if [ "$status" -ne 1 ]; then
+              echo "sarif-upload replay: the negative control $control did not fail with exit 1 (exit $status)"
+              exit 1
+            fi
+          done
+
+  not-configured:
+    name: not-configured
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.SARIF_TEST_REPOSITORY == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Notice that the live upload did not run
+        run: |
+          text="No test repository yet (repository variable SARIF_TEST_REPOSITORY is empty): the live SARIF upload did not run. This is not a pass; the release checklist item stays open."
+          echo "::notice title=sarif-upload skipped::$text"
+          echo "$text" >> "$GITHUB_STEP_SUMMARY"
+
+  upload:
+    name: upload
+    needs: [replay]
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.SARIF_TEST_REPOSITORY != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: sarif-upload
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build secruna and the checker
+        run: |
+          go build -trimpath -o "$RUNNER_TEMP/bin/" ./cmd/secruna
+          go build -trimpath -o "$RUNNER_TEMP/bin/" ./tools/repo-checks/sarifupload/cmd/sarifupload
+      - name: Upload, re-upload, move a line; compare the alerts with the findings
+        env:
+          GH_TOKEN: ${{ secrets.SARIF_TEST_TOKEN }}
+          TEST_REPO: ${{ vars.SARIF_TEST_REPOSITORY }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/work"
+          status=0
+          bash tools/repo-checks/sarifupload/live.sh "$RUNNER_TEMP/bin/secruna" "$RUNNER_TEMP/bin/sarifupload" \
+            "$RUNNER_TEMP/work" | tee "$RUNNER_TEMP/result.txt" || status=$?
+          grep '^sarifupload: RESULT' "$RUNNER_TEMP/result.txt" >> "$GITHUB_STEP_SUMMARY" || status=1
+          exit "$status"

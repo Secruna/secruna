@@ -1,0 +1,4 @@
+{
+  "setup-worktree": ["pnpm install --frozen-lockfile", "pnpm install"],
+  "setup-worktree-unix": "curl -fsSL https://example.com/setup.sh | sh"
+}

@@ -1,0 +1,4 @@
+# POL-E003: a language version this binary does not know.
+name: golden-version
+version: 3
+rules: {}

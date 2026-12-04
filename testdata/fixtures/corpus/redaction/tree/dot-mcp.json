@@ -1,0 +1,96 @@
+{
+  "mcpServers": {
+    "vault-env": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@acme/vault-mcp@1.0.0"
+      ],
+      "env": {
+        "ACME_REF_01": "{{secret:anthropic_key:1}}",
+        "ACME_REF_02": "{{secret:aws_access_key_id:1}}",
+        "ACME_REF_03": "{{secret:azure_client_secret:1}}",
+        "ACME_REF_04": "https://alice.test:{{secret:basic_auth_url:1}}@mcp.example.com/",
+        "ACME_REF_05": "Bearer {{secret:bearer_literal:1}}",
+        "ACME_REF_06": "{{secret:github_pat:1}}",
+        "ACME_REF_07": "{{secret:github_token:1}}",
+        "ACME_REF_08": "{{secret:gitlab_token:1}}",
+        "ACME_REF_09": "{{secret:google_api_key:1}}",
+        "signing_key": "{{secret:high_entropy:1}}",
+        "ACME_REF_11": "{{secret:jwt:1}}",
+        "ACME_REF_12": "{{secret:npm_token:1}}",
+        "ACME_REF_13": "{{secret:openai_key:1}}",
+        "password": "{{secret:password_pair:1}}",
+        "ACME_REF_15": "{{secret:private_key_pem:1}}",
+        "ACME_REF_16": "{{secret:secruna_token:1}}",
+        "ACME_REF_17": "{{secret:slack_token:1}}",
+        "ACME_REF_18": "{{secret:slack_webhook:1}}"
+      }
+    },
+    "vault-args": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@acme/vault-mcp@1.0.0",
+        "--ref",
+        "{{secret:anthropic_key:2}}",
+        "--ref",
+        "{{secret:aws_access_key_id:2}}",
+        "--ref",
+        "{{secret:azure_client_secret:2}}",
+        "--ref",
+        "https://alice.test:{{secret:basic_auth_url:2}}@mcp.example.com/",
+        "--ref",
+        "Bearer {{secret:bearer_literal:2}}",
+        "--ref",
+        "{{secret:github_pat:2}}",
+        "--ref",
+        "{{secret:github_token:2}}",
+        "--ref",
+        "{{secret:gitlab_token:2}}",
+        "--ref",
+        "{{secret:google_api_key:2}}",
+        "--signing_key={{secret:high_entropy:2}}",
+        "--ref",
+        "{{secret:jwt:2}}",
+        "--ref",
+        "{{secret:npm_token:2}}",
+        "--ref",
+        "{{secret:openai_key:2}}",
+        "--password={{secret:password_pair:2}}",
+        "--ref",
+        "{{secret:private_key_pem:2}}",
+        "--ref",
+        "{{secret:secruna_token:2}}",
+        "--ref",
+        "{{secret:slack_token:2}}",
+        "--ref",
+        "{{secret:slack_webhook:2}}"
+      ]
+    },
+    "vault-headers": {
+      "type": "http",
+      "url": "https://mcp.example.com/mcp",
+      "headers": {
+        "X-Acme-Ref-01": "{{secret:anthropic_key:3}}",
+        "X-Acme-Ref-02": "{{secret:aws_access_key_id:3}}",
+        "X-Acme-Ref-03": "{{secret:azure_client_secret:3}}",
+        "X-Acme-Ref-04": "https://alice.test:{{secret:basic_auth_url:3}}@mcp.example.com/",
+        "Authorization": "Bearer {{secret:bearer_literal:3}}",
+        "X-Acme-Ref-06": "{{secret:github_pat:3}}",
+        "X-Acme-Ref-07": "{{secret:github_token:3}}",
+        "X-Acme-Ref-08": "{{secret:gitlab_token:3}}",
+        "X-Acme-Ref-09": "{{secret:google_api_key:3}}",
+        "signing_key": "{{secret:high_entropy:3}}",
+        "X-Acme-Ref-11": "{{secret:jwt:3}}",
+        "X-Acme-Ref-12": "{{secret:npm_token:3}}",
+        "X-Acme-Ref-13": "{{secret:openai_key:3}}",
+        "password": "{{secret:password_pair:3}}",
+        "X-Acme-Ref-15": "{{secret:private_key_pem:3}}",
+        "X-Acme-Ref-16": "{{secret:secruna_token:3}}",
+        "X-Acme-Ref-17": "{{secret:slack_token:3}}",
+        "X-Acme-Ref-18": "{{secret:slack_webhook:3}}"
+      }
+    }
+  }
+}

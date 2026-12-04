@@ -1,0 +1,209 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/homebrew/bin/secruna",
+            "args": [
+              "guard",
+              "hook",
+              "--client",
+              "claude-code",
+              "--event",
+              "PreToolUse",
+              "--home",
+              "/Volumes/Work/Dev"
+            ],
+            "timeout": 120,
+            "statusMessage": "Secruna Guard",
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/homebrew/bin/secruna",
+            "args": [
+              "guard",
+              "hook",
+              "--client",
+              "claude-code",
+              "--event",
+              "PostToolUse",
+              "--home",
+              "/Volumes/Work/Dev"
+            ],
+            "timeout": 10,
+            "statusMessage": "Secruna Guard"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/homebrew/bin/secruna",
+            "args": [
+              "guard",
+              "hook",
+              "--client",
+              "claude-code",
+              "--event",
+              "PostToolUseFailure",
+              "--home",
+              "/Volumes/Work/Dev"
+            ],
+            "timeout": 10,
+            "statusMessage": "Secruna Guard"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/homebrew/bin/secruna",
+            "args": [
+              "guard",
+              "hook",
+              "--client",
+              "claude-code",
+              "--event",
+              "SessionStart",
+              "--home",
+              "/Volumes/Work/Dev"
+            ],
+            "timeout": 10,
+            "statusMessage": "Secruna Guard"
+          }
+        ]
+      }
+    ],
+    "ConfigChange": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/homebrew/bin/secruna",
+            "args": [
+              "guard",
+              "hook",
+              "--client",
+              "claude-code",
+              "--event",
+              "ConfigChange",
+              "--home",
+              "/Volumes/Work/Dev"
+            ],
+            "timeout": 10,
+            "statusMessage": "Secruna Guard"
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "deny": [
+      "Read(~/.ssh/**)",
+      "Edit(~/.ssh/**)",
+      "Read(~/.aws/**)",
+      "Edit(~/.aws/**)",
+      "Read(~/.azure/**)",
+      "Edit(~/.azure/**)",
+      "Read(~/.config/gcloud/**)",
+      "Edit(~/.config/gcloud/**)",
+      "Read(~/.kube/config)",
+      "Edit(~/.kube/config)",
+      "Read(~/.gnupg/**)",
+      "Edit(~/.gnupg/**)",
+      "Read(~/.netrc)",
+      "Edit(~/.netrc)",
+      "Read(~/.npmrc)",
+      "Edit(~/.npmrc)",
+      "Read(~/.pypirc)",
+      "Edit(~/.pypirc)",
+      "Read(~/.docker/config.json)",
+      "Edit(~/.docker/config.json)",
+      "Read(~/.git-credentials)",
+      "Edit(~/.git-credentials)",
+      "Read(~/.config/gh/hosts.yml)",
+      "Edit(~/.config/gh/hosts.yml)",
+      "Read(~/.claude.json)",
+      "Edit(~/.claude.json)",
+      "Read(~/.claude/.credentials.json)",
+      "Edit(~/.claude/.credentials.json)",
+      "Read(~/.codex/auth.json)",
+      "Edit(~/.codex/auth.json)",
+      "Read(~/Library/Keychains/**)",
+      "Edit(~/Library/Keychains/**)",
+      "Read(//**/.env)",
+      "Edit(//**/.env)",
+      "Read(//**/.env.*)",
+      "Edit(//**/.env.*)",
+      "Read(//**/.envrc)",
+      "Edit(//**/.envrc)",
+      "Read(//**/id_rsa)",
+      "Edit(//**/id_rsa)",
+      "Read(//**/id_ed25519)",
+      "Edit(//**/id_ed25519)",
+      "Read(//**/id_ecdsa)",
+      "Edit(//**/id_ecdsa)",
+      "Read(//**/*.p12)",
+      "Edit(//**/*.p12)",
+      "Read(//**/*.pfx)",
+      "Edit(//**/*.pfx)",
+      "Read(~/.secruna/control/**)",
+      "Read(~/.secruna/state/grants/**)",
+      "Edit(~/.secruna/**)",
+      "Edit(~/.claude/settings.json)",
+      "Edit(~/.cursor/hooks.json)",
+      "Edit(~/.cursor/cli-config.json)",
+      "Edit(~/.codex/config.toml)",
+      "Edit(~/.codex/hooks.json)",
+      "Edit(~/.codex/rules/**)",
+      "Edit(//**/.secruna/**)",
+      "Edit(//**/.claude/settings.json)",
+      "Edit(//**/.claude/settings.local.json)",
+      "Edit(//**/.cursor/hooks.json)",
+      "Edit(//**/.cursor/cli.json)",
+      "Edit(//**/.codex/config.toml)",
+      "Edit(//**/.codex/hooks.json)",
+      "Edit(//**/.codex/rules/**)",
+      "Edit(//etc/secruna/**)",
+      "Edit(//opt/homebrew/bin/secruna)",
+      "Edit(//opt/homebrew/Cellar/secruna/**)",
+      "Edit(//Library/Application Support/ClaudeCode/**)",
+      "Edit(//Library/Application Support/Cursor/hooks.json)",
+      "Edit(//etc/codex/**)",
+      "Bash(secruna guard remove)",
+      "Bash(secruna guard remove *)",
+      "Bash(secruna guard pause)",
+      "Bash(secruna guard pause *)",
+      "Bash(secruna guard approve)",
+      "Bash(secruna guard approve *)",
+      "Bash(secruna guard apply)",
+      "Bash(secruna guard apply *)",
+      "Bash(secruna guard trust)",
+      "Bash(secruna guard trust *)",
+      "Bash(secruna guard except)",
+      "Bash(secruna guard except *)",
+      "Bash(secruna logout)",
+      "Bash(secruna logout *)",
+      "Bash(secruna login)",
+      "Bash(secruna login *)"
+    ]
+  }
+}

@@ -1,0 +1,24 @@
+[
+  {
+    "rule_id": "SCN-710",
+    "severity": "high",
+    "confidence": "high",
+    "location": {
+      "path": ".secruna/baseline.json"
+    },
+    "evidence": {
+      "path": ".secruna/baseline.json"
+    }
+  },
+  {
+    "rule_id": "SCN-710",
+    "severity": "high",
+    "confidence": "high",
+    "location": {
+      "path": ".secruna/rules/hide.yaml"
+    },
+    "evidence": {
+      "path": ".secruna/rules/hide.yaml"
+    }
+  }
+]

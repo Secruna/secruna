@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/membership/v1.json",
+  "title": "Secruna device membership document (secruna.membership/v1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "org_id",
+    "device_id",
+    "user_id",
+    "teams",
+    "issued_at",
+    "valid_until",
+    "bundle_version",
+    "settings"
+  ],
+  "properties": {
+    "schema": {
+      "const": "secruna.membership/v1"
+    },
+    "org_id": {
+      "type": "string",
+      "pattern": "^org_[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "device_id": {
+      "type": "string",
+      "pattern": "^dev_[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "user_id": {
+      "type": "string",
+      "pattern": "^usr_[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "user_display": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "teams": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^team_[0-9a-hjkmnp-tv-z]{26}$"
+          },
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+          }
+        }
+      }
+    },
+    "issued_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "valid_until": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "bundle_version": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Current published bundle version; 0 when none is published."
+    },
+    "settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "policy_fetch_interval_s",
+        "max_upload_detail",
+        "min_guard_version",
+        "refuse_approvals_below_min"
+      ],
+      "properties": {
+        "policy_fetch_interval_s": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 3600
+        },
+        "max_upload_detail": {
+          "enum": [
+            "minimal",
+            "standard"
+          ]
+        },
+        "min_guard_version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+        },
+        "refuse_approvals_below_min": {
+          "type": "boolean"
+        },
+        "emergency_blocked_until": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+        }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Organisation policy settings that travel with the membership (SG-43, SEC-159).",
+      "properties": {
+        "max_age_hours": {
+          "type": "integer",
+          "minimum": 24,
+          "maximum": 8760,
+          "description": "organisations.policy_max_age_hours. Absent: no limit. Beyond it unattended sessions are Blocked and interactive Asks carry a warning (guard-runtime.md \u00a714.5)."
+        }
+      }
+    },
+    "keyset": {
+      "type": "object",
+      "description": "DSSE envelope of a secruna.keyset/v1 document (key rotation).",
+      "required": [
+        "payloadType",
+        "payload",
+        "signatures"
+      ]
+    }
+  }
+}

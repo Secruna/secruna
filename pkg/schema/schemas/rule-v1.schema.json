@@ -1,0 +1,1277 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/rule/v1.json",
+  "title": "Secruna Scan rule file (secruna.rule/v1)",
+  "description": "One Scan rule. Built-in rules live in rules/*.yaml; custom rules in <repo>/.secruna/rules/*.yaml (declarative only). Unknown keys are errors.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "id",
+    "version",
+    "title",
+    "target",
+    "priority",
+    "release",
+    "asi",
+    "severity",
+    "confidence",
+    "description",
+    "remediation",
+    "references",
+    "match",
+    "report"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "release": {
+            "const": "custom"
+          }
+        },
+        "required": [
+          "release"
+        ]
+      },
+      "then": {
+        "properties": {
+          "match": {
+            "not": {
+              "required": [
+                "detector"
+              ]
+            }
+          },
+          "id": {
+            "not": {
+              "pattern": "^SCN-"
+            }
+          }
+        }
+      },
+      "else": {
+        "required": [
+          "tests"
+        ],
+        "properties": {
+          "id": {
+            "pattern": "^SCN-[0-9]{3}$"
+          }
+        }
+      }
+    }
+  ],
+  "properties": {
+    "schema": {
+      "const": "secruna.rule/v1"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9]{1,9}-[0-9]{3,5}$",
+      "description": "SCN-nnn for built-in rules; custom rules use their own upper-case prefix (never SCN)."
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "title": {
+      "type": "string",
+      "minLength": 5,
+      "maxLength": 120
+    },
+    "target": {
+      "enum": [
+        "claude-code",
+        "cursor",
+        "codex",
+        "copilot",
+        "mcp",
+        "gha",
+        "repo"
+      ]
+    },
+    "priority": {
+      "enum": [
+        "must",
+        "should",
+        "could"
+      ]
+    },
+    "release": {
+      "enum": [
+        "scan-0.1",
+        "scan-0.2",
+        "guard-0.1",
+        "custom"
+      ]
+    },
+    "status": {
+      "enum": [
+        "stable",
+        "experimental",
+        "deprecated"
+      ],
+      "default": "stable"
+    },
+    "asi": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "ASI01",
+          "ASI02",
+          "ASI03",
+          "ASI04",
+          "ASI05",
+          "ASI06",
+          "ASI07",
+          "ASI08",
+          "ASI09",
+          "ASI10"
+        ]
+      }
+    },
+    "tags": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]{0,39}$"
+      }
+    },
+    "confidence": {
+      "$ref": "#/$defs/confidence"
+    },
+    "severity": {
+      "$ref": "#/$defs/severity"
+    },
+    "description": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checks",
+        "rationale",
+        "false_positives"
+      ],
+      "properties": {
+        "checks": {
+          "type": "string",
+          "minLength": 10
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 10
+        },
+        "false_positives": {
+          "type": "string",
+          "minLength": 4
+        }
+      }
+    },
+    "remediation": {
+      "type": "string",
+      "minLength": 10,
+      "maxLength": 2000
+    },
+    "references": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "title",
+          "url",
+          "kind"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 3
+          },
+          "url": {
+            "type": "string",
+            "pattern": "^https://[^\\s]+$"
+          },
+          "kind": {
+            "enum": [
+              "incident",
+              "vendor",
+              "research",
+              "advisory",
+              "standard"
+            ]
+          }
+        }
+      }
+    },
+    "requires": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scopes": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "repo",
+              "user"
+            ]
+          }
+        },
+        "flags": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "detect_versions",
+              "mcp_introspect",
+              "allow_exec",
+              "github_settings"
+            ]
+          }
+        },
+        "inputs": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "git_index",
+              "codeowners",
+              "feed",
+              "lock",
+              "local_filesystem"
+            ]
+          }
+        }
+      }
+    },
+    "match": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/match_single"
+        },
+        {
+          "$ref": "#/$defs/match_branches"
+        },
+        {
+          "$ref": "#/$defs/match_detector"
+        }
+      ]
+    },
+    "report": {
+      "$ref": "#/$defs/report"
+    },
+    "tests": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "case",
+          "kind",
+          "description"
+        ],
+        "properties": {
+          "case": {
+            "type": "string",
+            "pattern": "^(tp|tn)-[0-9]{1,3}-[a-z0-9-]{1,60}$"
+          },
+          "kind": {
+            "enum": [
+              "true_positive",
+              "true_negative"
+            ]
+          },
+          "description": {
+            "type": "string",
+            "minLength": 5
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "severity_level": {
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info"
+      ]
+    },
+    "confidence": {
+      "enum": [
+        "high",
+        "medium",
+        "low"
+      ]
+    },
+    "pointer": {
+      "type": "string",
+      "pattern": "^(/([^/~]|~[01])*)*$",
+      "description": "JSON pointer (RFC 6901) relative to the subject; the segments * (any one key or index) and ** (any depth, at most 16) are wildcards."
+    },
+    "severity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "default"
+      ],
+      "properties": {
+        "default": {
+          "$ref": "#/$defs/severity_level"
+        },
+        "cases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "when"
+            ],
+            "anyOf": [
+              {
+                "required": [
+                  "severity"
+                ]
+              },
+              {
+                "required": [
+                  "confidence"
+                ]
+              }
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,39}$"
+              },
+              "when": {
+                "$ref": "#/$defs/condition"
+              },
+              "severity": {
+                "$ref": "#/$defs/severity_level"
+              },
+              "confidence": {
+                "$ref": "#/$defs/confidence"
+              },
+              "note": {
+                "type": "string",
+                "maxLength": 400
+              }
+            }
+          }
+        },
+        "modifiers": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "git_tracked",
+              "user_scope"
+            ]
+          },
+          "description": "Standard catalogue modifiers applied after cases: git_tracked raises one level when the file is tracked (project or local scope); user_scope lowers one level (floor low) for user-scope findings."
+        },
+        "managed_scope": {
+          "enum": [
+            "info",
+            "keep"
+          ],
+          "default": "info",
+          "description": "info (default): a finding in an administrator-deployed managed file is reported as info with the note 'set by your organisation'; keep: the computed severity is kept."
+        },
+        "combined_with": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "rule",
+              "within"
+            ],
+            "oneOf": [
+              {
+                "required": [
+                  "severity"
+                ]
+              },
+              {
+                "required": [
+                  "raise"
+                ]
+              }
+            ],
+            "properties": {
+              "rule": {
+                "type": "string",
+                "pattern": "^[A-Z][A-Z0-9]{1,9}-[0-9]{3,5}$"
+              },
+              "within": {
+                "enum": [
+                  "unit",
+                  "file",
+                  "server",
+                  "workflow",
+                  "job",
+                  "step"
+                ]
+              },
+              "severity": {
+                "$ref": "#/$defs/severity_level"
+              },
+              "raise": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2
+              },
+              "note": {
+                "type": "string",
+                "maxLength": 400
+              }
+            }
+          }
+        }
+      }
+    },
+    "subject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/node_kind"
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/node_kind"
+              }
+            }
+          ]
+        },
+        "filter": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+          },
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null"
+                ]
+              },
+              {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean",
+                    "null"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "each": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/pointer"
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/pointer"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "node_kind": {
+      "enum": [
+        "unit",
+        "file",
+        "client",
+        "settings",
+        "hook",
+        "permission_rule",
+        "mcp_server",
+        "mcp_tool",
+        "command",
+        "agent_doc",
+        "instruction_file",
+        "env_entry",
+        "trust_entry",
+        "workflow",
+        "job",
+        "step"
+      ]
+    },
+    "lets": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]{0,39}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/condition"
+      }
+    },
+    "match_single": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "subject"
+      ],
+      "properties": {
+        "subject": {
+          "$ref": "#/$defs/subject"
+        },
+        "where": {
+          "$ref": "#/$defs/condition"
+        },
+        "let": {
+          "$ref": "#/$defs/lets"
+        }
+      }
+    },
+    "match_branches": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "branches"
+      ],
+      "properties": {
+        "branches": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "subject"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,39}$"
+              },
+              "subject": {
+                "$ref": "#/$defs/subject"
+              },
+              "where": {
+                "$ref": "#/$defs/condition"
+              },
+              "let": {
+                "$ref": "#/$defs/lets"
+              }
+            }
+          }
+        }
+      }
+    },
+    "match_detector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "detector"
+      ],
+      "properties": {
+        "detector": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{2,40}$"
+        },
+        "params": {
+          "type": "object"
+        }
+      }
+    },
+    "condition": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "all_of"
+          ],
+          "properties": {
+            "all_of": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/condition"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "any_of"
+          ],
+          "properties": {
+            "any_of": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/condition"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "none_of"
+          ],
+          "properties": {
+            "none_of": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/condition"
+              }
+            }
+          }
+        },
+        {
+          "$ref": "#/$defs/predicate"
+        },
+        {
+          "$ref": "#/$defs/unit_predicate"
+        }
+      ]
+    },
+    "unit_predicate": {
+      "type": "object",
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "unit_has"
+          ]
+        },
+        {
+          "required": [
+            "unit_lacks"
+          ]
+        }
+      ],
+      "properties": {
+        "unit_has": {
+          "$ref": "#/$defs/unit_query"
+        },
+        "unit_lacks": {
+          "$ref": "#/$defs/unit_query"
+        }
+      }
+    },
+    "unit_query": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "subject"
+      ],
+      "properties": {
+        "subject": {
+          "$ref": "#/$defs/subject"
+        },
+        "where": {
+          "$ref": "#/$defs/condition"
+        },
+        "same": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "file",
+              "client",
+              "scope",
+              "server",
+              "workflow",
+              "job"
+            ]
+          }
+        }
+      }
+    },
+    "predicate": {
+      "type": "object",
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "required": [
+                "path"
+              ]
+            },
+            {
+              "required": [
+                "value"
+              ]
+            },
+            {
+              "required": [
+                "each_key"
+              ]
+            },
+            {
+              "required": [
+                "config"
+              ]
+            },
+            {
+              "required": [
+                "scan"
+              ]
+            },
+            {
+              "required": [
+                "evidence"
+              ]
+            },
+            {
+              "required": [
+                "let"
+              ]
+            }
+          ]
+        },
+        {
+          "oneOf": [
+            {
+              "required": [
+                "equals"
+              ]
+            },
+            {
+              "required": [
+                "not_equals"
+              ]
+            },
+            {
+              "required": [
+                "in"
+              ]
+            },
+            {
+              "required": [
+                "not_in"
+              ]
+            },
+            {
+              "required": [
+                "matches"
+              ]
+            },
+            {
+              "required": [
+                "not_matches"
+              ]
+            },
+            {
+              "required": [
+                "prefix"
+              ]
+            },
+            {
+              "required": [
+                "suffix"
+              ]
+            },
+            {
+              "required": [
+                "contains"
+              ]
+            },
+            {
+              "required": [
+                "glob"
+              ]
+            },
+            {
+              "required": [
+                "exists"
+              ]
+            },
+            {
+              "required": [
+                "type"
+              ]
+            },
+            {
+              "required": [
+                "gt"
+              ]
+            },
+            {
+              "required": [
+                "gte"
+              ]
+            },
+            {
+              "required": [
+                "lt"
+              ]
+            },
+            {
+              "required": [
+                "lte"
+              ]
+            },
+            {
+              "required": [
+                "length_gt"
+              ]
+            },
+            {
+              "required": [
+                "length_lt"
+              ]
+            },
+            {
+              "required": [
+                "in_list"
+              ]
+            },
+            {
+              "required": [
+                "in_config"
+              ]
+            },
+            {
+              "required": [
+                "secret"
+              ]
+            },
+            {
+              "required": [
+                "reference"
+              ]
+            },
+            {
+              "required": [
+                "dangerous_command"
+              ]
+            },
+            {
+              "required": [
+                "url_scheme"
+              ]
+            },
+            {
+              "required": [
+                "host_class"
+              ]
+            },
+            {
+              "required": [
+                "commit_sha"
+              ]
+            },
+            {
+              "required": [
+                "path_class"
+              ]
+            }
+          ]
+        }
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/pointer"
+        },
+        "value": {
+          "$ref": "#/$defs/pointer"
+        },
+        "each_key": {
+          "const": true
+        },
+        "config": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+        },
+        "scan": {
+          "enum": [
+            "/environment",
+            "/os",
+            "/mode",
+            "/scope"
+          ]
+        },
+        "evidence": {
+          "$ref": "#/$defs/pointer"
+        },
+        "let": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,39}$"
+        },
+        "transform": {
+          "enum": [
+            "host",
+            "basename",
+            "lower",
+            "first_token",
+            "url_path",
+            "length"
+          ]
+        },
+        "every": {
+          "type": "boolean",
+          "default": false
+        },
+        "capture": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,39}$"
+        },
+        "equals": {
+          "type": [
+            "string",
+            "number",
+            "boolean",
+            "null"
+          ]
+        },
+        "not_equals": {
+          "type": [
+            "string",
+            "number",
+            "boolean",
+            "null"
+          ]
+        },
+        "in": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "not_in": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "matches": {
+          "type": "string",
+          "minLength": 1
+        },
+        "not_matches": {
+          "type": "string",
+          "minLength": 1
+        },
+        "prefix": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          ]
+        },
+        "suffix": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          ]
+        },
+        "contains": {
+          "type": [
+            "string",
+            "number",
+            "boolean"
+          ]
+        },
+        "glob": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          ]
+        },
+        "exists": {
+          "type": "boolean"
+        },
+        "type": {
+          "enum": [
+            "string",
+            "number",
+            "boolean",
+            "object",
+            "array",
+            "null"
+          ]
+        },
+        "gt": {
+          "type": "number"
+        },
+        "gte": {
+          "type": "number"
+        },
+        "lt": {
+          "type": "number"
+        },
+        "lte": {
+          "type": "number"
+        },
+        "length_gt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "length_lt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "in_list": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{1,60}$"
+        },
+        "in_config": {
+          "enum": [
+            "trusted_hosts",
+            "trusted_marketplaces",
+            "readonly_servers",
+            "trusted_helpers",
+            "accept_tag_pinning_for",
+            "gha_expected_write_scopes"
+          ]
+        },
+        "secret": {
+          "oneOf": [
+            {
+              "const": true
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{1,40}$"
+              }
+            }
+          ]
+        },
+        "reference": {
+          "type": "boolean"
+        },
+        "dangerous_command": {
+          "oneOf": [
+            {
+              "const": true
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "enum": [
+                  "download_exec",
+                  "decode_exec",
+                  "reverse_shell",
+                  "env_exfil",
+                  "credential_read",
+                  "inline_interpreter",
+                  "bypass_flag"
+                ]
+              }
+            }
+          ]
+        },
+        "url_scheme": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9+.-]*$"
+          }
+        },
+        "host_class": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "enum": [
+              "loopback",
+              "private",
+              "single_label",
+              "public",
+              "unparsed"
+            ]
+          }
+        },
+        "commit_sha": {
+          "type": "boolean"
+        },
+        "path_class": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "enum": [
+              "inside_unit",
+              "outside_unit",
+              "home",
+              "root",
+              "credentials_dir",
+              "system"
+            ]
+          }
+        }
+      }
+    },
+    "evidence_expr": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from"
+      ],
+      "properties": {
+        "from": {
+          "type": "string",
+          "pattern": "^(value|value_pointer|each_key|branch|detector|path:(/([^/~]|~[01])*)*|capture:[a-z][a-z0-9_]{0,39}|let:[a-z][a-z0-9_]{0,39}|scan:/(environment|os|mode|scope)|literal:.{0,200})$"
+        },
+        "fn": {
+          "enum": [
+            "none",
+            "redact",
+            "sha256",
+            "secret_summary",
+            "count",
+            "keys",
+            "host",
+            "basename",
+            "bool",
+            "dotted"
+          ],
+          "default": "none"
+        },
+        "upload": {
+          "type": "boolean",
+          "default": false
+        },
+        "max_length": {
+          "type": "integer",
+          "minimum": 8,
+          "maximum": 512
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 200
+        }
+      }
+    },
+    "report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "message",
+        "evidence"
+      ],
+      "properties": {
+        "message": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 300,
+          "description": "Template; {{name}} expands an evidence field after redaction."
+        },
+        "location": {
+          "type": "string",
+          "pattern": "^(subject|value|capture:[a-z][a-z0-9_]{0,39}|detector)$",
+          "default": "value"
+        },
+        "aggregate": {
+          "enum": [
+            "none",
+            "subject",
+            "file",
+            "unit"
+          ],
+          "default": "none",
+          "description": "none: one finding per value context; subject: one per subject node; file: one per file; unit: one per unit (evidence fields become lists)."
+        },
+        "evidence": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]{0,39}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/evidence_expr"
+          }
+        },
+        "fingerprint": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "discriminator": {
+              "type": "string",
+              "maxLength": 200,
+              "description": "Template over evidence fields; must not reference a field produced by fn secret_summary."
+            }
+          }
+        }
+      }
+    }
+  }
+}

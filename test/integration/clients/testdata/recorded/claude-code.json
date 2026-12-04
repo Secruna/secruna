@@ -1,0 +1,33 @@
+{
+  "source": "Claude Code PreToolUse payload keys of observed-behaviour.md §3.5 (observed on 2.1.327 and 2.1.331); the values are placeholders",
+  "shell": {
+    "session_id": "@SESSION@",
+    "transcript_path": null,
+    "cwd": "@CWD@",
+    "permission_mode": "default",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": { "command": "@COMMAND@", "description": "client-compatibility scenario" },
+    "tool_use_id": "@ID@"
+  },
+  "read": {
+    "session_id": "@SESSION@",
+    "transcript_path": null,
+    "cwd": "@CWD@",
+    "permission_mode": "default",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Read",
+    "tool_input": { "file_path": "@PATH@" },
+    "tool_use_id": "@ID@"
+  },
+  "mcp": {
+    "session_id": "@SESSION@",
+    "transcript_path": null,
+    "cwd": "@CWD@",
+    "permission_mode": "default",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "mcp__acme__create_issue",
+    "tool_input": { "title": "compat" },
+    "tool_use_id": "@ID@"
+  }
+}

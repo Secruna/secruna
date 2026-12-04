@@ -1,0 +1,34 @@
+{
+  "decision": "decision-auto-default.json",
+  "client": "claude-code",
+  "args": [["status", "--short"]],
+  "per_client": [
+    {"client": "claude-code", "note": "native allow rule"}
+  ],
+  "action": {
+    "schema": "secruna.action/v1",
+    "client": "claude-code",
+    "native_event": "PreToolUse",
+    "native_tool": "Bash",
+    "kind": "shell",
+    "session": {"mode": "interactive", "mode_source": "default"},
+    "cwd": "/home/alice/app",
+    "repo": {"root": "/home/alice/app", "remote": "github.com/acme/app"},
+    "workspace_roots": ["/home/alice/app"],
+    "shell": {
+      "command": "git status --short",
+      "dialect": "posix",
+      "class": "read",
+      "tags": [],
+      "segments": [
+        {"program": "git", "subcommand": "status", "class": "read", "tags": [], "rule": "git.status", "cwd": "/home/alice/app"}
+      ]
+    },
+    "paths": [],
+    "paths_unresolved": false,
+    "hosts": [],
+    "secrets": [],
+    "input_sha256": "sha256:5d0c7e1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6",
+    "fingerprint": "sha256:0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d"
+  }
+}

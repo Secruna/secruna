@@ -1,0 +1,3 @@
+# The merge corpus is compared byte for byte (CRLF, BOM, missing final newline):
+# git must store and check out these files unchanged.
+* -text

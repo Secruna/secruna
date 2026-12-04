@@ -1,0 +1,89 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package tty
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+)
+
+// CodeAlphabet is the alphabet of the typed confirmation code (guard-runtime §10.2).
+const CodeAlphabet = "BCDFGHJKLMNPQRSTVWXZ23456789"
+
+// ConfirmTimeout is the time a person has to type the code back (guard-runtime §10.2).
+const ConfirmTimeout = 60 * time.Second
+
+const (
+	codeLength = 6
+	maxAnswer  = 64 // bytes of the typed line that are read
+)
+
+// ErrNotConfirmed is returned by Confirm for a mismatch, a missing terminal, a failed read or
+// write, and a code not typed within ConfirmTimeout.
+var ErrNotConfirmed = errors.New("tty: the typed code does not match")
+
+// Confirm is the typed confirmation of guard-runtime §10.2 (SEC-26 (c)): it draws a code of
+// six characters from rnd (nil is crypto/rand), writes it to term, the controlling terminal,
+// and reads one line back from term. The line must be the code, without regard to case. A
+// process that writes to the terminal without reading it cannot know the code; one that reads
+// the terminal can (the residual limit of §12.5). Every failure is ErrNotConfirmed.
+func Confirm(ctx context.Context, term io.ReadWriter, rnd io.Reader) error {
+	if term == nil {
+		return ErrNotConfirmed
+	}
+	if rnd == nil {
+		rnd = rand.Reader
+	}
+	code, err := newCode(rnd)
+	if err != nil {
+		return ErrNotConfirmed
+	}
+	if _, err := fmt.Fprintf(term, "To confirm, type this code: %s\n> ", code); err != nil {
+		return ErrNotConfirmed
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, ConfirmTimeout)
+	defer cancel()
+	type answer struct {
+		line string
+		err  error
+	}
+	done := make(chan answer, 1)
+	go func() { // ends when the caller closes the terminal, at the latest
+		line, err := bufio.NewReader(io.LimitReader(term, maxAnswer)).ReadString('\n')
+		done <- answer{line, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return ErrNotConfirmed
+	case a := <-done:
+		typed := strings.ToUpper(strings.TrimSpace(a.line))
+		if a.err != nil && !errors.Is(a.err, io.EOF) || subtle.ConstantTimeCompare([]byte(typed), code) != 1 {
+			return ErrNotConfirmed
+		}
+		return nil
+	}
+}
+
+// newCode draws codeLength characters of CodeAlphabet from rnd without modulo bias.
+func newCode(rnd io.Reader) ([]byte, error) {
+	code := make([]byte, 0, codeLength)
+	limit := byte(256 / len(CodeAlphabet) * len(CodeAlphabet)) // 252
+	for b := make([]byte, 1); len(code) < codeLength; {
+		if _, err := io.ReadFull(rnd, b); err != nil {
+			return nil, err
+		}
+		if b[0] < limit {
+			code = append(code, CodeAlphabet[int(b[0])%len(CodeAlphabet)])
+		}
+	}
+	return code, nil
+}

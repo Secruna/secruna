@@ -1,0 +1,661 @@
+{
+  "schema": "secruna.scan/v1",
+  "tool": {
+    "name": "secruna",
+    "version": "0.1.0",
+    "rules_version": "2026.11",
+    "rules_count": 45,
+    "feed": {
+      "feed_version": 1,
+      "published_at": "2026-11-01T00:00:00.000Z",
+      "source": "embedded",
+      "entries": 0
+    }
+  },
+  "run": {
+    "scope": "repo",
+    "mode": "local",
+    "deterministic": true,
+    "network_used": false,
+    "complete": true,
+    "units": 4,
+    "files_examined": 400,
+    "fail_on": "high",
+    "exit_code": 1,
+    "flags": [
+      "--report",
+      "assessment"
+    ],
+    "network_hosts": [],
+    "executed": []
+  },
+  "units": [
+    {
+      "id": "github.com/acme/api",
+      "kind": "repository",
+      "files_examined": 100,
+      "git_index": "read"
+    },
+    {
+      "id": "github.com/acme/app",
+      "kind": "repository",
+      "files_examined": 100,
+      "git_index": "read"
+    },
+    {
+      "id": "github.com/acme/docs",
+      "kind": "repository",
+      "files_examined": 100,
+      "git_index": "read"
+    },
+    {
+      "id": "github.com/acme/web",
+      "kind": "repository",
+      "files_examined": 100,
+      "git_index": "read"
+    }
+  ],
+  "inventory": {
+    "clients": [
+      {
+        "client": "claude-code",
+        "scope": "project",
+        "unit": "github.com/acme/api",
+        "config_files": [
+          ".claude/settings.json"
+        ],
+        "version_source": "not_detected",
+        "also_read_by": []
+      },
+      {
+        "client": "claude-code",
+        "scope": "local",
+        "unit": "github.com/acme/app",
+        "config_files": [
+          ".claude/settings.local.json"
+        ],
+        "version_source": "not_detected",
+        "also_read_by": []
+      },
+      {
+        "client": "claude-code",
+        "scope": "project",
+        "unit": "github.com/acme/app",
+        "config_files": [
+          ".claude/settings.json"
+        ],
+        "version_source": "not_detected",
+        "also_read_by": []
+      },
+      {
+        "client": "cursor",
+        "scope": "project",
+        "unit": "github.com/acme/app",
+        "config_files": [
+          ".cursor/mcp.json"
+        ],
+        "version_source": "not_detected",
+        "also_read_by": []
+      },
+      {
+        "client": "codex",
+        "scope": "project",
+        "unit": "github.com/acme/docs",
+        "config_files": [
+          ".codex/config.toml"
+        ],
+        "version_source": "not_detected",
+        "also_read_by": []
+      },
+      {
+        "client": "claude-code",
+        "scope": "project",
+        "unit": "github.com/acme/web",
+        "config_files": [
+          ".claude/settings.json"
+        ],
+        "version_source": "not_detected",
+        "also_read_by": []
+      }
+    ],
+    "mcp_servers": [
+      {
+        "name": "docs",
+        "client": "claude-code",
+        "scope": "project",
+        "unit": "github.com/acme/api",
+        "config_path": ".mcp.json",
+        "transport": "stdio",
+        "launch_id": "sl1:11111111111111111111111111",
+        "pinned": false,
+        "entry_sha256": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+        "enabled": null,
+        "repo_local": false,
+        "feed_matches": [],
+        "also_read_by": [],
+        "command": "npx"
+      },
+      {
+        "name": "docs",
+        "client": "claude-code",
+        "scope": "project",
+        "unit": "github.com/acme/app",
+        "config_path": ".mcp.json",
+        "transport": "stdio",
+        "launch_id": "sl1:11111111111111111111111111",
+        "pinned": false,
+        "entry_sha256": "sha256:0000000000000000000000000000000000000000000000000000000000000002",
+        "enabled": null,
+        "repo_local": false,
+        "feed_matches": [],
+        "also_read_by": [],
+        "command": "npx"
+      },
+      {
+        "name": "linear",
+        "client": "claude-code",
+        "scope": "project",
+        "unit": "github.com/acme/app",
+        "config_path": ".mcp.json",
+        "transport": "stdio",
+        "launch_id": "sl1:22222222222222222222222222",
+        "pinned": true,
+        "entry_sha256": "sha256:0000000000000000000000000000000000000000000000000000000000000003",
+        "enabled": null,
+        "repo_local": false,
+        "feed_matches": [],
+        "also_read_by": [],
+        "command": "npx"
+      },
+      {
+        "name": "docs-search",
+        "client": "cursor",
+        "scope": "project",
+        "unit": "github.com/acme/app",
+        "config_path": ".cursor/mcp.json",
+        "transport": "stdio",
+        "launch_id": "sl1:11111111111111111111111111",
+        "pinned": false,
+        "entry_sha256": "sha256:0000000000000000000000000000000000000000000000000000000000000004",
+        "enabled": null,
+        "repo_local": false,
+        "feed_matches": [],
+        "also_read_by": [],
+        "command": "npx"
+      },
+      {
+        "name": "search",
+        "client": "codex",
+        "scope": "project",
+        "unit": "github.com/acme/docs",
+        "config_path": ".codex/config.toml",
+        "transport": "stdio",
+        "launch_id": "sl1:33333333333333333333333333",
+        "pinned": null,
+        "entry_sha256": "sha256:0000000000000000000000000000000000000000000000000000000000000005",
+        "enabled": null,
+        "repo_local": false,
+        "feed_matches": [],
+        "also_read_by": [],
+        "command": "npx"
+      },
+      {
+        "name": "documentation",
+        "client": "claude-code",
+        "scope": "project",
+        "unit": "github.com/acme/web",
+        "config_path": ".mcp.json",
+        "transport": "stdio",
+        "launch_id": "sl1:11111111111111111111111111",
+        "pinned": false,
+        "entry_sha256": "sha256:0000000000000000000000000000000000000000000000000000000000000006",
+        "enabled": null,
+        "repo_local": false,
+        "feed_matches": [],
+        "also_read_by": [],
+        "command": "npx"
+      }
+    ],
+    "workflows": [
+      {
+        "unit": "github.com/acme/app",
+        "path": ".github/workflows/claude-review.yml",
+        "triggers": [
+          "pull_request"
+        ],
+        "trigger_classes": [
+          "pr"
+        ],
+        "agent_jobs": [
+          {
+            "job": "review",
+            "agents": [
+              "anthropics/claude-code-action"
+            ],
+            "secret_names": []
+          }
+        ]
+      },
+      {
+        "unit": "github.com/acme/app",
+        "path": ".github/workflows/claude.yml",
+        "triggers": [
+          "pull_request"
+        ],
+        "trigger_classes": [
+          "pr"
+        ],
+        "agent_jobs": [
+          {
+            "job": "review",
+            "agents": [
+              "anthropics/claude-code-action"
+            ],
+            "secret_names": []
+          }
+        ]
+      },
+      {
+        "unit": "github.com/acme/web",
+        "path": ".github/workflows/claude.yml",
+        "triggers": [
+          "pull_request"
+        ],
+        "trigger_classes": [
+          "pr"
+        ],
+        "agent_jobs": [
+          {
+            "job": "review",
+            "agents": [
+              "anthropics/claude-code-action"
+            ],
+            "secret_names": []
+          }
+        ]
+      }
+    ],
+    "config_roots": []
+  },
+  "findings": [
+    {
+      "id": "f_000000000001",
+      "rule_id": "SCN-602",
+      "rule_version": 1,
+      "severity": "critical",
+      "confidence": "high",
+      "title": "Untrusted pull-request code checked out before the agent runs",
+      "message": "fixture finding",
+      "target": "gha",
+      "asi": [
+        "ASI01",
+        "ASI05"
+      ],
+      "unit": "github.com/acme/api",
+      "location": {
+        "path": ".github/workflows/agent.yml",
+        "start_line": 12
+      },
+      "scope": "project",
+      "git_tracked": true,
+      "evidence": {},
+      "remediation": "",
+      "references": [],
+      "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000101"
+    },
+    {
+      "id": "f_000000000002",
+      "rule_id": "SCN-606",
+      "rule_version": 1,
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Agent workflow token has write permissions",
+      "message": "fixture finding",
+      "target": "gha",
+      "asi": [
+        "ASI01",
+        "ASI05"
+      ],
+      "unit": "github.com/acme/api",
+      "location": {
+        "path": ".github/workflows/agent.yml",
+        "start_line": 4
+      },
+      "scope": "project",
+      "git_tracked": true,
+      "evidence": {},
+      "remediation": "",
+      "references": [],
+      "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000102"
+    },
+    {
+      "id": "f_000000000003",
+      "rule_id": "SCN-501",
+      "rule_version": 1,
+      "severity": "critical",
+      "confidence": "high",
+      "title": "Hard-coded secret in MCP server configuration",
+      "message": "fixture finding",
+      "target": "mcp",
+      "asi": [
+        "ASI01",
+        "ASI05"
+      ],
+      "unit": "github.com/acme/app",
+      "location": {
+        "path": ".mcp.json",
+        "start_line": 9
+      },
+      "scope": "project",
+      "git_tracked": true,
+      "evidence": {},
+      "remediation": "",
+      "references": [],
+      "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000103"
+    },
+    {
+      "id": "f_000000000004",
+      "rule_id": "SCN-606",
+      "rule_version": 1,
+      "severity": "medium",
+      "confidence": "high",
+      "title": "Agent workflow token has write permissions",
+      "message": "fixture finding",
+      "target": "gha",
+      "asi": [
+        "ASI01",
+        "ASI05"
+      ],
+      "unit": "github.com/acme/app",
+      "location": {
+        "path": ".github/workflows/claude.yml",
+        "start_line": 5
+      },
+      "scope": "project",
+      "git_tracked": true,
+      "evidence": {},
+      "remediation": "",
+      "references": [],
+      "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000104"
+    },
+    {
+      "id": "f_000000000005",
+      "rule_id": "SCN-704",
+      "rule_version": 1,
+      "severity": "low",
+      "confidence": "high",
+      "title": "Agent configuration is not protected by code-owner review",
+      "message": "fixture finding",
+      "target": "repo",
+      "asi": [
+        "ASI01",
+        "ASI05"
+      ],
+      "unit": "github.com/acme/docs",
+      "location": {
+        "path": "."
+      },
+      "scope": "project",
+      "git_tracked": true,
+      "evidence": {},
+      "remediation": "",
+      "references": [],
+      "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000105"
+    },
+    {
+      "id": "f_000000000006",
+      "rule_id": "SCN-708",
+      "rule_version": 1,
+      "severity": "info",
+      "confidence": "high",
+      "title": "Agent instructions file present",
+      "message": "fixture finding",
+      "target": "repo",
+      "asi": [
+        "ASI01",
+        "ASI05"
+      ],
+      "unit": "github.com/acme/docs",
+      "location": {
+        "path": "AGENTS.md",
+        "start_line": 1
+      },
+      "scope": "project",
+      "git_tracked": true,
+      "evidence": {},
+      "remediation": "",
+      "references": [],
+      "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000106"
+    },
+    {
+      "id": "f_000000000007",
+      "rule_id": "SCN-708",
+      "rule_version": 1,
+      "severity": "info",
+      "confidence": "high",
+      "title": "Agent instructions file present",
+      "message": "fixture finding",
+      "target": "repo",
+      "asi": [
+        "ASI01",
+        "ASI05"
+      ],
+      "unit": "github.com/acme/docs",
+      "location": {
+        "path": "docs/AGENTS.md",
+        "start_line": 1
+      },
+      "scope": "project",
+      "git_tracked": true,
+      "evidence": {},
+      "remediation": "",
+      "references": [],
+      "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000107"
+    },
+    {
+      "id": "f_000000000008",
+      "rule_id": "SCN-602",
+      "rule_version": 1,
+      "severity": "critical",
+      "confidence": "high",
+      "title": "Untrusted pull-request code checked out before the agent runs",
+      "message": "fixture finding",
+      "target": "gha",
+      "asi": [
+        "ASI01",
+        "ASI05"
+      ],
+      "unit": "github.com/acme/web",
+      "location": {
+        "path": ".github/workflows/claude.yml",
+        "start_line": 21
+      },
+      "scope": "project",
+      "git_tracked": true,
+      "evidence": {},
+      "remediation": "",
+      "references": [],
+      "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000108"
+    },
+    {
+      "id": "f_000000000009",
+      "rule_id": "SCN-502",
+      "rule_version": 1,
+      "severity": "high",
+      "confidence": "high",
+      "title": "MCP server not pinned to a version",
+      "message": "fixture finding",
+      "target": "mcp",
+      "asi": [
+        "ASI01",
+        "ASI05"
+      ],
+      "unit": "github.com/acme/web",
+      "location": {
+        "path": ".mcp.json",
+        "start_line": 3
+      },
+      "scope": "project",
+      "git_tracked": true,
+      "evidence": {},
+      "remediation": "",
+      "references": [],
+      "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000109"
+    }
+  ],
+  "suppressed": [
+    {
+      "finding": {
+        "id": "f_000000000010",
+        "rule_id": "SCN-501",
+        "rule_version": 1,
+        "severity": "critical",
+        "confidence": "high",
+        "title": "Hard-coded secret in MCP server configuration",
+        "message": "fixture finding",
+        "target": "mcp",
+        "asi": [
+          "ASI01",
+          "ASI05"
+        ],
+        "unit": "github.com/acme/docs",
+        "location": {
+          "path": ".codex/config.toml",
+          "start_line": 2
+        },
+        "scope": "project",
+        "git_tracked": true,
+        "evidence": {},
+        "remediation": "",
+        "references": [],
+        "fingerprint": "sha256:000000000000000000000000000000000000000000000000000000000000010a"
+      },
+      "suppression": {
+        "rule": "SCN-501",
+        "path": ".codex/**",
+        "reason": "test credential, reviewed by Alice",
+        "expires": "2027-01-31",
+        "source": ".secruna/scan.yaml"
+      }
+    }
+  ],
+  "baselined": {
+    "count": 1
+  },
+  "not_assessed": [],
+  "diagnostics": [],
+  "coverage": {
+    "ASI01": {
+      "name": "ASI01",
+      "status": "assessed",
+      "findings": 1,
+      "rules": [
+        "SCN-704"
+      ],
+      "rules_not_assessed": []
+    },
+    "ASI02": {
+      "name": "ASI02",
+      "status": "assessed",
+      "findings": 0,
+      "rules": [
+        "SCN-702"
+      ],
+      "rules_not_assessed": []
+    },
+    "ASI03": {
+      "name": "ASI03",
+      "status": "assessed",
+      "findings": 1,
+      "rules": [
+        "SCN-501"
+      ],
+      "rules_not_assessed": []
+    },
+    "ASI04": {
+      "name": "ASI04",
+      "status": "assessed",
+      "findings": 3,
+      "rules": [
+        "SCN-502",
+        "SCN-602",
+        "SCN-606"
+      ],
+      "rules_not_assessed": []
+    },
+    "ASI05": {
+      "name": "ASI05",
+      "status": "partially_assessed",
+      "findings": 2,
+      "rules": [
+        "SCN-101",
+        "SCN-303"
+      ],
+      "rules_not_assessed": [
+        "SCN-303"
+      ]
+    },
+    "ASI06": {
+      "name": "ASI06",
+      "status": "assessed",
+      "findings": 0,
+      "rules": [
+        "SCN-705"
+      ],
+      "rules_not_assessed": []
+    },
+    "ASI07": {
+      "name": "ASI07",
+      "status": "not_assessed",
+      "findings": 0,
+      "rules": [],
+      "rules_not_assessed": [],
+      "note": "not assessed by Scan 0.1.0"
+    },
+    "ASI08": {
+      "name": "ASI08",
+      "status": "not_assessed",
+      "findings": 0,
+      "rules": [],
+      "rules_not_assessed": [],
+      "note": "not assessed by Scan 0.1.0"
+    },
+    "ASI09": {
+      "name": "ASI09",
+      "status": "assessed",
+      "findings": 0,
+      "rules": [
+        "SCN-801"
+      ],
+      "rules_not_assessed": []
+    },
+    "ASI10": {
+      "name": "ASI10",
+      "status": "not_assessed",
+      "findings": 0,
+      "rules": [],
+      "rules_not_assessed": [],
+      "note": "not assessed by Scan 0.1.0"
+    }
+  },
+  "summary": {
+    "total": 9,
+    "by_severity": {
+      "critical": 3,
+      "high": 1,
+      "medium": 2,
+      "low": 1,
+      "info": 2
+    },
+    "by_confidence": {
+      "high": 9,
+      "medium": 0,
+      "low": 0
+    },
+    "suppressed": 1,
+    "baselined": 1,
+    "fail_on_count": 4,
+    "hidden": 0,
+    "top_rules": []
+  }
+}

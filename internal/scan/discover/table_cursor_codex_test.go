@@ -1,0 +1,450 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package discover
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/secruna/secruna/internal/platform/paths"
+)
+
+// The fixture trees (testdata/fixtures/discovery/cursor, …/codex).
+const (
+	cursorFixtures = "../../../testdata/fixtures/discovery/cursor"
+	codexFixtures  = "../../../testdata/fixtures/discovery/codex"
+)
+
+func allOS() []string { return []string{"darwin", "linux", "windows"} }
+
+// rowsOf returns the rows of Table that belong to client, in table order.
+func rowsOf(client string) []Row {
+	var out []Row
+	for _, r := range Table() {
+		if r.Client == client {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// walkUserFixture walks the user scope of the goos image under dir with the
+// given environment variables and rows through a counting file system.
+func walkUserFixture(t *testing.T, dir, goos string, vars map[string]string, rows []Row) (UserResult, *countingFS) {
+	t.Helper()
+	fsys := fixtureFS{root: filepath.Join(dir, goos), goos: goos}
+	r, err := paths.New(paths.Env{
+		OS:        goos,
+		Home:      fixtureHome(goos),
+		LookupEnv: func(n string) (string, bool) { v, ok := vars[n]; return v, ok },
+		Exists:    fsys.isDir,
+	})
+	if err != nil {
+		t.Fatalf("paths.New: %v", err)
+	}
+	c := &countingFS{inner: fsys, denied: map[string]bool{}}
+	res, err := walkUser(context.Background(), c, r, goos, rows)
+	if err != nil {
+		t.Fatalf("walkUser: %v", err)
+	}
+	return res, c
+}
+
+// walkRepoFixture walks dir as a repository unit with the whole table.
+func walkRepoFixture(t *testing.T, dir, goos string) WalkResult {
+	t.Helper()
+	rows := Table()
+	// RepoPatterns uses Linux paths; assert the table's "same" OS contract
+	// before exercising each target OS through the fixture adapter.
+	for _, r := range rows {
+		if r.Base == BaseRepo && (r.Client == "cursor" || r.Client == "codex") {
+			eq(t, "repository path on "+goos, r.Path.For(goos), r.Path.Linux)
+		}
+	}
+	w, err := NewWalker(WalkConfig{Patterns: RepoPatterns(rows)})
+	if err != nil {
+		t.Fatalf("NewWalker: %v", err)
+	}
+	res, err := w.walk(context.Background(), fixtureFS{root: dir, goos: goos}, Unit{ID: "local/repo", Root: dir})
+	if err != nil {
+		t.Fatalf("walk: %v", err)
+	}
+	return res
+}
+
+func cursorSystemDir(goos string) string {
+	return map[string]string{
+		"darwin":  "/Library/Application Support/Cursor",
+		"linux":   "/etc/cursor",
+		"windows": "C:/ProgramData/Cursor",
+	}[goos]
+}
+
+func cursorUserWant(goos string) []found {
+	u := func(p string) found { return found{"~/.cursor/" + p, FindingUser, "json"} }
+	return []found{
+		u("hooks.json"), u("mcp.json"), u("permissions.json"), u("sandbox.json"), u("cli-config.json"),
+		{"~/.cursor/managed/team_acme/hooks/pre.json", FindingManaged, "json"},
+		{cursorSystemDir(goos) + "/hooks.json", FindingManaged, "json"},
+	}
+}
+
+func codexUserWant(goos string) []found {
+	u := func(p, format string) found { return found{"~/.codex/" + p, FindingUser, format} }
+	out := []found{
+		u("config.toml", "toml"), u("work.config.toml", "toml"), u("hooks.json", "json"),
+		u("rules/default.rules", "starlark"),
+	}
+	m := func(p, format string) found { return found{p, FindingManaged, format} }
+	if goos == "windows" {
+		return append(out,
+			m("~/.codex/managed_config.toml", "toml"),
+			m("C:/ProgramData/OpenAI/Codex/requirements.toml", "toml"),
+			m("C:/ProgramData/OpenAI/Codex/hooks.json", "json"))
+	}
+	return append(out,
+		m("/etc/codex/config.toml", "toml"), m("/etc/codex/requirements.toml", "toml"),
+		m("/etc/codex/managed_config.toml", "toml"), m("/etc/codex/hooks.json", "json"))
+}
+
+// Criterion 1 (user, managed and system rows): every read row of §2.2.2 and
+// §2.2.3 that applies to an operating system is found in its fixture with
+// the scope and format of the table, and no file outside the table is
+// touched.
+func TestCursorCodexUserRowsPerOS(t *testing.T) {
+	t.Parallel()
+	codexMDM := []NotAssessedRecord{{Reason: ReasonUnsupportedInMode, Detail: "Codex MDM preferences and cloud requirements"}}
+	cursorState := NotAssessedRecord{Reason: ReasonUnsupportedInMode, Detail: "Cursor IDE run mode and auto-run allow-lists"}
+	cursorMDM := NotAssessedRecord{Reason: ReasonUnsupportedInMode, Detail: "Cursor MDM and Group Policy sources"}
+	for _, tc := range []struct {
+		client, dir string
+		want        func(string) []found
+		wantNA      map[string][]NotAssessedRecord
+	}{
+		{"cursor", cursorFixtures, cursorUserWant, map[string][]NotAssessedRecord{
+			"darwin": {cursorState}, "linux": {cursorMDM, cursorState}, "windows": {cursorMDM, cursorState},
+		}},
+		{"codex", codexFixtures, codexUserWant, map[string][]NotAssessedRecord{"darwin": codexMDM, "linux": {}, "windows": {}}},
+	} {
+		for _, goos := range allOS() {
+			t.Run(tc.client+"/"+goos, func(t *testing.T) {
+				t.Parallel()
+				rows := rowsOf(tc.client)
+				res, c := walkUserFixture(t, tc.dir, goos, nil, rows)
+				eq(t, "files", summarise(res.Files), tc.want(goos))
+				eq(t, "not assessed", res.NotAssessedRecords, tc.wantNA[goos])
+				eq(t, "diagnostics", res.Diagnostics, []WalkDiagnostic(nil))
+				eq(t, "complete", res.Complete, true)
+				matched := map[string]bool{}
+				for _, f := range res.Files {
+					matched[f.Pattern.Path] = true
+				}
+				for _, r := range rows {
+					p := r.Path.For(goos)
+					if r.Base == BaseRepo || r.NotRead != "" || p == "" {
+						continue
+					}
+					if !matched[string(r.Base)+"/"+p] {
+						t.Errorf("read row %s/%s found no file", r.Base, p)
+					}
+				}
+				for _, call := range c.calls {
+					if strings.Contains(call, "marker") || strings.Contains(call, "history.jsonl") {
+						t.Errorf("file outside the table touched: %s", call)
+					}
+				}
+			})
+		}
+	}
+}
+
+// Each new bounded glob lists only its named directories, never
+// home or unrelated subtrees. Every opened file must be reported once.
+func TestCursorCodexUserScopeOpensOnlyTablePaths(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		client, dir string
+		listable    []string
+	}{
+		{"cursor", cursorFixtures, []string{".cursor/managed", ".cursor/managed/team_acme/hooks"}},
+		{"codex", codexFixtures, []string{".codex", ".codex/rules"}},
+	} {
+		for _, goos := range allOS() {
+			t.Run(tc.client+"/"+goos, func(t *testing.T) {
+				t.Parallel()
+				res, c := walkUserFixture(t, tc.dir, goos, nil, rowsOf(tc.client))
+				home := strings.ReplaceAll(fixtureHome(goos), `\`, "/")
+				listed := []string{}
+				for _, dir := range c.ops("readdir") {
+					dir = strings.ReplaceAll(dir, `\`, "/")
+					if dir == home {
+						t.Error("home directory was listed")
+					}
+					listed = append(listed, strings.TrimPrefix(dir, home+"/"))
+				}
+				eq(t, "exact bounded-glob listings", listed, tc.listable)
+				opened := []string{}
+				for _, p := range c.ops("open") {
+					p = strings.ReplaceAll(p, `\`, "/")
+					if suffix, ok := strings.CutPrefix(p, home+"/"); ok {
+						p = "~/" + suffix
+					}
+					opened = append(opened, p)
+				}
+				reported := []string{}
+				for _, f := range res.Files {
+					reported = append(reported, f.Path)
+				}
+				eq(t, "opened files match reported files", opened, reported)
+			})
+		}
+	}
+}
+
+// repoFound is a found file with its also_read_by list.
+type repoFound struct {
+	found
+	AlsoReadBy []string
+}
+
+func summariseRepo(files []File) []repoFound {
+	out := []repoFound{}
+	for _, f := range summarise(files) {
+		out = append(out, repoFound{found: f})
+	}
+	for i, f := range files {
+		out[i].AlsoReadBy = f.Pattern.AlsoReadBy
+	}
+	return out
+}
+
+// checkRepoRowsFound fails when a read <repo> row of client matched no file.
+func checkRepoRowsFound(t *testing.T, client, goos string, files []File) {
+	t.Helper()
+	for _, r := range rowsOf(client) {
+		if r.Base != BaseRepo || r.NotRead != "" {
+			continue
+		}
+		globs := expandDepth(r.Path.For(goos), r.MaxDepth)
+		if !slices.ContainsFunc(files, func(f File) bool { return slices.Contains(globs, f.Pattern.Path) }) {
+			t.Errorf("read row <repo>/%s found no file", r.Path.For(goos))
+		}
+	}
+}
+
+// Criteria 1 and 4 (Cursor project rows): every project row is found within
+// its depth bound, and .claude/settings*.json in a repository that also has
+// .cursor/ is read once, by the Claude Code row, and carries
+// also_read_by ["cursor"] (difference D-2). No other file carries it.
+func TestCursorRepoRowsAndAlsoReadBy(t *testing.T) {
+	t.Parallel()
+	for _, goos := range allOS() {
+		t.Run(goos, func(t *testing.T) {
+			t.Parallel()
+			res := walkRepoFixture(t, filepath.Join(cursorFixtures, "repo"), goos)
+			cur := []string{"cursor"}
+			p := func(path, format string, also []string) repoFound {
+				return repoFound{found{path, FindingProject, format}, also}
+			}
+			eq(t, "files", summariseRepo(res.Files), []repoFound{
+				p(".claude/settings.json", "json", cur),
+				{found{".claude/settings.local.json", FindingLocal, "json"}, cur},
+				p(".cursor/cli.json", "json", nil),
+				p(".cursor/environment.json", "json", nil),
+				p(".cursor/hooks.json", "json", nil),
+				p(".cursor/mcp.json", "json", nil),
+				p(".cursor/permissions.json", "json", nil),
+				p(".cursor/rules/a/b/c/d/deep.mdc", "markdown", nil),
+				p(".cursor/rules/style.mdc", "markdown", nil),
+				p(".cursor/sandbox.json", "json", nil),
+				p(".cursor/worktrees.json", "json", nil),
+				p(".cursorignore", "line", nil),
+				p(".cursorrules", "markdown", nil),
+				p(".mcp.json", "json", nil),
+			})
+			for _, f := range res.Files {
+				if f.Pattern.Client != "claude-code" && strings.HasPrefix(f.Path, ".claude/") {
+					t.Errorf("%s read by the %s row, want the Claude Code row only", f.Path, f.Pattern.Client)
+				}
+			}
+			checkRepoRowsFound(t, "cursor", goos, res.Files)
+		})
+	}
+}
+
+// Criterion 1 (Codex project rows): every project row is found within its
+// depth bound.
+func TestCodexRepoRows(t *testing.T) {
+	t.Parallel()
+	for _, goos := range allOS() {
+		t.Run(goos, func(t *testing.T) {
+			t.Parallel()
+			res := walkRepoFixture(t, filepath.Join(codexFixtures, "repo"), goos)
+			p := func(path, format string) found { return found{path, FindingProject, format} }
+			eq(t, "files", summarise(res.Files), []found{
+				p(".codex/config.toml", "toml"),
+				p(".codex/hooks.json", "json"),
+				p(".codex/rules/project.rules", "starlark"),
+				p("AGENTS.md", "markdown"),
+				p("AGENTS.override.md", "markdown"),
+				p("a/b/c/AGENTS.md", "markdown"),
+				p("docs/AGENTS.md", "markdown"),
+			})
+			checkRepoRowsFound(t, "codex", goos, res.Files)
+		})
+	}
+}
+
+// D-2 of §2.3 names clients that execute these files, without requiring
+// .cursor/ to exist. Keep that metadata when the repository lacks .cursor/.
+func TestCursorAlsoReadByWithoutCursorDirectory(t *testing.T) {
+	t.Parallel()
+	w, err := NewWalker(WalkConfig{Patterns: RepoPatterns(Table())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &countingFS{inner: unitOf(map[string]string{
+		".claude/settings.json": "{}", ".claude/settings.local.json": "{}",
+	})}
+	res, err := w.walk(context.Background(), c, Unit{ID: "local/repo", Root: "repo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "files without .cursor", summariseRepo(res.Files), []repoFound{
+		{found{".claude/settings.json", FindingProject, "json"}, []string{"cursor"}},
+		{found{".claude/settings.local.json", FindingLocal, "json"}, []string{"cursor"}},
+	})
+	eq(t, "opened once", c.ops("open"), []string{".claude/settings.json", ".claude/settings.local.json"})
+}
+
+// Section 2.2.3 fixes Windows config.toml at %USERPROFILE%/.codex;
+// other user rows still follow CODEX_HOME, as do Unix config.toml rows.
+func TestCodexConfigHomePerOS(t *testing.T) {
+	t.Parallel()
+	for _, goos := range allOS() {
+		t.Run(goos, func(t *testing.T) {
+			t.Parallel()
+			sep := "/"
+			if goos == "windows" {
+				sep = `\`
+			}
+			res, c := walkUserFixture(t, codexFixtures, goos,
+				map[string]string{"CODEX_HOME": fixtureHome(goos) + sep + "codex-relocated"}, rowsOf("codex"))
+			want := codexUserWant(goos)
+			for i := range want {
+				if goos == "windows" && want[i].Path == "~/.codex/config.toml" {
+					continue
+				}
+				want[i].Path = strings.Replace(want[i].Path, "~/.codex/", "$CODEX_HOME/", 1)
+			}
+			eq(t, "files", summarise(res.Files), want)
+			eq(t, "diagnostics", res.Diagnostics, []WalkDiagnostic(nil))
+			eq(t, "complete", res.Complete, true)
+			for _, call := range c.calls {
+				p := strings.ReplaceAll(call, `\`, "/")
+				if goos == "windows" && strings.HasSuffix(p, "/codex-relocated/config.toml") {
+					t.Errorf("Windows config.toml must not relocate: %s", call)
+				}
+			}
+		})
+	}
+}
+
+// Criterion 2: $CODEX/auth.json and $CODEX/packages/ are rows that are never
+// read, and no file-system call names them, although both are present.
+func TestCodexAuthAndPackagesNeverOpened(t *testing.T) {
+	t.Parallel()
+	var never []string
+	for _, r := range rowsOf("codex") {
+		if r.Base == BaseCodex && r.NotRead != "" {
+			never = append(never, r.Path.Linux)
+		}
+	}
+	eq(t, "never-read rows", never, []string{"auth.json", "packages/"})
+	for _, goos := range allOS() {
+		t.Run(goos, func(t *testing.T) {
+			t.Parallel()
+			fsys := fixtureFS{root: filepath.Join(codexFixtures, goos), goos: goos}
+			home := strings.TrimSuffix(fixtureHome(goos), "/")
+			sep := map[bool]string{true: `\`, false: "/"}[goos == "windows"]
+			for _, n := range []string{"auth.json", "packages"} {
+				if _, err := os.Stat(fsys.disk(home + sep + ".codex" + sep + n)); err != nil {
+					t.Fatalf("fixture must contain $CODEX/%s: %v", n, err)
+				}
+			}
+			_, c := walkUserFixture(t, codexFixtures, goos, nil, Table())
+			for _, call := range c.calls {
+				segs := strings.FieldsFunc(call, func(r rune) bool { return r == '/' || r == '\\' || r == ' ' })
+				if slices.Contains(segs, "auth.json") || slices.Contains(segs, "packages") {
+					t.Errorf("never-read location touched: %s", call)
+				}
+			}
+		})
+	}
+}
+
+// Criterion 3: CURSOR_CONFIG_DIR relocates cli-config.json only. Every
+// existing $CURSOR_CLI candidate is read (§2.4 explicitly requires all
+// existing candidates, the relocated one first); hooks,
+// MCP, permissions and sandbox stay in ~/.cursor, and no other file of the
+// relocated directory is touched. The row keeps the allow-list of keys.
+func TestCursorConfigDirRelocatesOnlyCLIConfig(t *testing.T) {
+	t.Parallel()
+	res, c := walkUserFixture(t, cursorFixtures, "linux",
+		map[string]string{"CURSOR_CONFIG_DIR": "/home/bob/cursor-relocated"}, rowsOf("cursor"))
+	u := func(p string) found { return found{"~/.cursor/" + p, FindingUser, "json"} }
+	eq(t, "files", summarise(res.Files), []found{
+		u("hooks.json"), u("mcp.json"), u("permissions.json"), u("sandbox.json"),
+		{"$CURSOR_CONFIG_DIR/cli-config.json", FindingUser, "json"},
+		u("cli-config.json"),
+		{"~/.cursor/managed/team_acme/hooks/pre.json", FindingManaged, "json"},
+		{"/etc/cursor/hooks.json", FindingManaged, "json"},
+	})
+	for _, call := range c.calls {
+		if strings.Contains(call, "/cursor-relocated/") && !strings.HasSuffix(call, "/cursor-relocated/cli-config.json") {
+			t.Errorf("relocated directory touched beyond cli-config.json: %s", call)
+		}
+	}
+	var keys [][]string
+	for _, r := range rowsOf("cursor") {
+		if r.Base == BaseCursorCLI {
+			keys = append(keys, r.Keys)
+		}
+	}
+	eq(t, "cli-config.json rows and keys", keys, [][]string{{"version", "permissions", "approvalMode", "sandbox"}})
+}
+
+// The rows marked not read in §2.2.2 and §2.2.3 are in the table as data;
+// unsupported Cursor policy/state and Codex MDM sources report not_assessed.
+func TestCursorCodexNotReadRows(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		client    string
+		notRead   int
+		notAssess []string
+	}{
+		{"cursor", 2, []string{ReasonUnsupportedInMode, ReasonUnsupportedInMode}},
+		{"codex", 3, []string{ReasonUnsupportedInMode}},
+	} {
+		var n int
+		var na []string
+		for _, r := range rowsOf(tc.client) {
+			if r.NotRead == "" {
+				continue
+			}
+			n++
+			if r.NotAssessed != "" {
+				na = append(na, r.NotAssessed)
+			}
+		}
+		if n != tc.notRead {
+			t.Errorf("%s: want %d not-read rows, got %d", tc.client, tc.notRead, n)
+		}
+		eq(t, tc.client+" not assessed", na, tc.notAssess)
+	}
+}

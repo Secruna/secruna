@@ -1,0 +1,15 @@
+{
+  "conversation_id": "c0nv-0061",
+  "generation_id": "gen-61",
+  "model": "claude-opus-4-7",
+  "cursor_version": "3.21.18",
+  "workspace_roots": [
+    "/home/alice/src/acme-app"
+  ],
+  "user_email": "alice@example.com",
+  "transcript_path": null,
+  "hook_event_name": "beforeShellExecution",
+  "command": "npm test",
+  "cwd": "/home/alice/src/acme-app",
+  "sandbox": true
+}

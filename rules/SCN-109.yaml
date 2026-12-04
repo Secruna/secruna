@@ -1,0 +1,87 @@
+# scan-rules-catalogue §4.1; v0.1 settings only, no plugin manifest analysis.
+schema: secruna.rule/v1
+id: SCN-109
+version: 1
+title: Repository adds plugin marketplaces or enables plugins
+target: claude-code
+priority: should
+release: scan-0.1
+asi: [ASI04]
+tags: [plugins, supply-chain]
+confidence: high
+severity:
+  default: medium
+  cases:
+    - id: unpinned-source
+      # A marketplace entry (plugin entries are booleans) is high unless it is a url source or its
+      # ref is a full commit SHA; a missing or malformed source type is high, never medium.
+      when:
+        all_of:
+          - { value: "", type: object }
+          - none_of:
+              - { value: /source/source, equals: url }
+              - { let: pinned, equals: true }
+      severity: high
+      note: Git, local or untyped marketplace source without a full commit SHA.
+description:
+  checks: >-
+    Repository settings extraKnownMarketplaces entries and enabledPlugins entries set to true,
+    excluding exact trusted_marketplaces and official_marketplaces matches.
+  rationale: >-
+    Plugins can bundle hooks, MCP servers, skills and subagents supplied by third parties.
+  false_positives: >-
+    The official_marketplaces list ships empty until identifiers are verified (scan-engine.md §4.11),
+    so every non-trusted marketplace is a finding. Reviewed internal sources may be listed in
+    trusted_marketplaces. Enabled plugin entries currently match trust by their full plugin@marketplace
+    identifier; the declarative engine does not extract the marketplace suffix.
+    A marketplace source counts as pinned only when source.ref is a full commit SHA; a source pinned
+    through another field is reported high.
+remediation: >-
+  Deliver approved marketplaces and plugins through managed settings (strictKnownMarketplaces, enabledPlugins)
+  rather than repository files, and pin marketplace sources to a commit.
+references:
+  - { title: Claude Code plugin marketplaces, url: "https://code.claude.com/docs/en/plugin-marketplaces", kind: vendor }
+match:
+  branches:
+    - name: marketplace
+      subject:
+        kind: settings
+        filter: { client: claude-code, scope: project }
+        each: /doc/extraKnownMarketplaces/*
+      let:
+        pinned: { value: /source/ref, commit_sha: true }
+      where:
+        none_of:
+          - { each_key: true, in_config: trusted_marketplaces }
+          - { each_key: true, in_list: official_marketplaces }
+          - { value: /source/url, in_config: trusted_marketplaces }
+          - { value: /source/repo, in_config: trusted_marketplaces }
+          - { value: /source/path, in_config: trusted_marketplaces }
+    - name: plugin
+      subject:
+        kind: settings
+        filter: { client: claude-code, scope: project }
+        each: /doc/enabledPlugins/*
+      let:
+        pinned: { value: /source/ref, commit_sha: true }
+      where:
+        all_of:
+          - { value: "", equals: true }
+          - none_of:
+              - { each_key: true, in_config: trusted_marketplaces }
+              - { each_key: true, in_list: official_marketplaces }
+report:
+  message: "Repository settings declare {{key}}."
+  location: value
+  evidence:
+    key: { from: each_key, upload: true }
+    marketplace_source: { from: value, fn: redact, max_length: 512 }
+    pinned: { from: "let:pinned", upload: true }
+tests:
+  - { case: tp-1-unpinned, kind: true_positive, description: Unpinned git URL and local path and branch reference are high }
+  - { case: tp-2-pinned, kind: true_positive, description: Commit-pinned git and URL marketplace are medium }
+  - { case: tp-3-plugin, kind: true_positive, description: Enabled unknown plugin is medium; disabled plugin ignored }
+  - { case: tp-4-source, kind: true_positive, description: "64-character SHA is medium; missing source type and malformed source are high" }
+  - { case: tn-1-trusted, kind: true_negative, description: Trusted marketplace source is excluded }
+  - { case: tn-2-disabled, kind: true_negative, description: Disabled plugin }
+  - { case: tn-3-empty, kind: true_negative, description: Empty marketplace and plugin settings }

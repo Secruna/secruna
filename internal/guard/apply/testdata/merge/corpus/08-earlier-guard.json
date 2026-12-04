@@ -1,0 +1,33 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/old-release/bin/secruna guard hook --client claude-code --event PreToolUse",
+            "timeout": 120,
+            "statusMessage": "Secruna Guard"
+          }
+        ]
+      },
+      {
+        "matcher": "Edit",
+        "hooks": [{"type": "command", "command": "/home/alice/bin/format.sh"}]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/old-release/bin/secruna",
+            "args": ["guard", "hook", "--client", "claude-code", "--event", "SessionStart"],
+            "statusMessage": "Secruna Guard"
+          }
+        ]
+      }
+    ]
+  }
+}

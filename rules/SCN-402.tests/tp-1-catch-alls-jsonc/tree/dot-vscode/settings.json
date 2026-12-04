@@ -1,0 +1,4 @@
+{
+  // Broad patterns
+  "chat.tools.terminal.autoApprove": {"*": true, "/.*/": {"approve": true}}
+}

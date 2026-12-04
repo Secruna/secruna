@@ -1,0 +1,8 @@
+# layer: user
+version: 1
+name: e031-self
+rules:
+  - id: edit-notes
+    when: { kind: file_write, path_glob: ["~/notes/**"], path_not_in: [guard] }
+    then: auto
+    reason: "Let the agent tidy my notes."

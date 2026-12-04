@@ -1,0 +1,6 @@
+on: push
+jobs:
+  test:
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@v1

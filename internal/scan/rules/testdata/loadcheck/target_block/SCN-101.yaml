@@ -1,0 +1,22 @@
+# Load-time check fixture (scan-engine.md §4.15): fails exactly the check named by its directory. Test data only.
+schema: secruna.rule/v1
+id: SCN-101
+version: 1
+title: Test rule
+target: mcp
+priority: must
+release: scan-0.1
+asi: [ASI02]
+confidence: high
+description: {checks: what the rule checks, rationale: why the rule matters, false_positives: none known}
+remediation: change the setting
+references: [{title: reference, url: "https://example.com/", kind: vendor}]
+tests: [{case: tp-1-case, kind: true_positive, description: a case}]
+severity: {default: medium}
+match:
+  subject: {kind: mcp_server}
+  where: {path: /name, equals: x}
+report:
+  message: "Server {{server}} is risky."
+  evidence:
+    server: {from: "path:/name", upload: true}

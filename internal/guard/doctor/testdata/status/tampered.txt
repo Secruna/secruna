@@ -1,0 +1,15 @@
+policy        acme-org (enforce) sha256:77c1…   source: local
+layers        user ✓   repository (present, not trusted)
+device        not enrolled
+
+client        version   scope   hook       last decision   gaps
+claude-code   2.1.327   user    modified   12 s ago        —
+cursor        3.21.18   user    ok         4 min ago       ask not enforced on preToolUse (uses shell/MCP events); ask not available on beforeReadFile; no session mode field
+codex         0.171.0   user    ok         2 h ago         no native ask (out-of-band approval); hook errors do not block; hosted tools not covered; untested version
+copilot       —         —       —          —               not supported by Guard (Scan only)
+
+exceptions    not assessed
+pause         not assessed
+tamper        1 open finding
+              modified   claude-code   ~/.claude/settings.json /hooks/PreToolUse
+log           3 events today · chain intact · 0 write failures in 24 h

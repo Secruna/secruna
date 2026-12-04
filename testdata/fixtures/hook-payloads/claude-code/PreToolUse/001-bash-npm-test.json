@@ -1,0 +1,19 @@
+{
+  "session_id": "4f1c2a90-7b3e-4d1a-9c55-2e8f0a6b0001",
+  "prompt_id": "550e8400-e29b-41d4-a716-446655440001",
+  "transcript_path": "/home/alice/.claude/projects/acme-app/transcript-01.jsonl",
+  "cwd": "/home/alice/src/acme-app",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "npm test",
+    "description": "Run test suite",
+    "timeout": 120000,
+    "run_in_background": false
+  },
+  "tool_use_id": "toolu_01A0001"
+}

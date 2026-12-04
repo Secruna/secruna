@@ -1,0 +1,225 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package dettest
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/secruna/secruna/internal/scan/model"
+	"github.com/secruna/secruna/internal/scan/rules"
+)
+
+// fileDetector reports one hit per distinct file of the unit's nodes. With
+// sorted false it collects the files in a map and ranges over it without
+// sorting, the defect the harness exists to catch.
+type fileDetector struct{ sorted bool }
+
+func (fileDetector) Name() string                                      { return "files" }
+func (fileDetector) Version() int                                      { return 1 }
+func (fileDetector) Kinds() []string                                   { return []string{"mcp_server"} }
+func (fileDetector) CheckParams(map[string]any, rules.DataLists) error { return nil }
+
+func (d fileDetector) Detect(_ context.Context, in rules.DetectInput) (rules.DetectOutput, error) {
+	files := map[string]int{}
+	for i, n := range in.Nodes.Nodes() {
+		files[n.File] = i
+	}
+	var out rules.DetectOutput
+	for file, i := range files {
+		out.Hits = append(out.Hits, rules.DetectHit{Subject: i, Location: rules.Location{Path: file, Line: 1}})
+	}
+	if d.sorted {
+		slices.SortFunc(out.Hits, rules.CompareHits)
+	}
+	return out, nil
+}
+
+// countingDetector keeps state between calls, so its second run differs from
+// its first although each output is sorted.
+type countingDetector struct {
+	calls  *int
+	stable bool // the output does not show the count
+}
+
+func (countingDetector) Name() string                                      { return "counting" }
+func (countingDetector) Version() int                                      { return 1 }
+func (countingDetector) Kinds() []string                                   { return nil }
+func (countingDetector) CheckParams(map[string]any, rules.DataLists) error { return nil }
+
+func (d countingDetector) Detect(context.Context, rules.DetectInput) (rules.DetectOutput, error) {
+	*d.calls++
+	if d.stable {
+		return rules.DetectOutput{}, nil
+	}
+	return rules.DetectOutput{Hits: []rules.DetectHit{{
+		Location: rules.Location{Path: "a.json"},
+		Evidence: map[string]model.Value{"calls": model.NewInt(int64(*d.calls), model.Loc{})},
+	}}}, nil
+}
+
+func input(n int) rules.DetectInput {
+	nodes := make([]model.Node, n)
+	for i := range nodes {
+		nodes[i] = model.Node{Kind: "mcp_server", Unit: "u1", File: fmt.Sprintf("f%03d.json", i)}
+	}
+	return rules.DetectInput{Rule: rules.RuleRef{ID: "SCN-501", Version: 1}, Unit: "u1", Nodes: model.NewIndex(nodes...)}
+}
+
+// TestCheckCatchesMapOrder: the harness fails a detector that ranges over a
+// map without sorting (64 keys: an unsorted order is all but certain, and
+// the harness requires sorted output) and passes the same detector with the
+// sort.
+func TestCheckCatchesMapOrder(t *testing.T) {
+	in := input(64)
+	if err := Check(context.Background(), fileDetector{sorted: false}, in); err == nil {
+		t.Error("Check passed a detector that ranges over a map without sorting")
+	}
+	if err := Check(context.Background(), fileDetector{sorted: true}, in); err != nil {
+		t.Errorf("Check failed a sorted detector: %v", err)
+	}
+	if got := Run(t, fileDetector{sorted: true}, in); len(got.Hits) != 64 {
+		t.Errorf("Run returned %d hits, want 64", len(got.Hits))
+	}
+}
+
+// TestCheckCatchesRunToRunDifference: output that is sorted but differs
+// between two runs on the same input fails the byte-identity check.
+func TestCheckCatchesRunToRunDifference(t *testing.T) {
+	calls := 0
+	err := Check(context.Background(), countingDetector{calls: &calls}, input(1))
+	if err == nil || !strings.Contains(err.Error(), "differs") {
+		t.Errorf("Check = %v; want a run-to-run difference", err)
+	}
+	if calls != 2 {
+		t.Errorf("Detect called %d times, want 2 (Check stops at the first difference)", calls)
+	}
+	calls = 0
+	if err := Check(context.Background(), countingDetector{calls: &calls, stable: true}, input(1)); err != nil || calls != 3 {
+		t.Errorf("Check = %v after %d calls; want nil after 3 (twice, then once on the shuffled nodes)", err, calls)
+	}
+}
+
+// mixedInput has nodes of two kinds, interleaved.
+func mixedInput() rules.DetectInput {
+	var nodes []model.Node
+	for i := range 6 {
+		kind := []string{"mcp_server", "hook"}[i%2]
+		nodes = append(nodes, model.Node{Kind: kind, Unit: "u1", File: fmt.Sprintf("f%d.json", i)})
+	}
+	return rules.DetectInput{Unit: "u1", Nodes: model.NewIndex(nodes...)}
+}
+
+func files(nodes []model.Node) []string {
+	var out []string
+	for _, n := range nodes {
+		out = append(out, n.File)
+	}
+	return out
+}
+
+// TestShuffledRunKeepsKindOrder: the third run's index has the nodes
+// shuffled and each kind re-sorted by its index: ByKind is model order, the
+// interleaving of kinds is not, and the returned map gives each new
+// position's original position.
+func TestShuffledRunKeepsKindOrder(t *testing.T) {
+	ix := mixedInput().Nodes
+	got, orig := reshuffled(ix)
+	for _, kind := range ix.Kinds() {
+		if !slices.Equal(files(ix.ByKind(kind)), files(got.ByKind(kind))) {
+			t.Errorf("ByKind(%s) = %v; want %v", kind, files(got.ByKind(kind)), files(ix.ByKind(kind)))
+		}
+	}
+	if slices.Equal(files(ix.Nodes()), files(got.Nodes())) {
+		t.Errorf("shuffled run sees the original order %v", files(got.Nodes()))
+	}
+	for i, n := range got.Nodes() {
+		if n.File != ix.Nodes()[orig[i]].File {
+			t.Errorf("position %d maps to %d (%s); node is %s", i, orig[i], ix.Nodes()[orig[i]].File, n.File)
+		}
+	}
+}
+
+// orderDetector reports the file of the first node in Nodes() order, which
+// depends on how kinds are interleaved; with byKind it reports the first
+// mcp_server instead, which does not.
+type orderDetector struct{ byKind bool }
+
+func (orderDetector) Name() string                                      { return "order" }
+func (orderDetector) Version() int                                      { return 1 }
+func (orderDetector) Kinds() []string                                   { return []string{"mcp_server", "hook"} }
+func (orderDetector) CheckParams(map[string]any, rules.DataLists) error { return nil }
+
+func (d orderDetector) Detect(_ context.Context, in rules.DetectInput) (rules.DetectOutput, error) {
+	for i, n := range in.Nodes.Nodes() {
+		if !d.byKind || n.Kind == "mcp_server" {
+			return rules.DetectOutput{Hits: []rules.DetectHit{{Subject: i, Location: rules.Location{Path: n.File}}}}, nil
+		}
+	}
+	return rules.DetectOutput{}, nil
+}
+
+// TestCheckCatchesInterleavingDependence: output that depends on the
+// interleaving of kinds fails the shuffled run; output that depends only on
+// model order within a kind passes, its subject mapped back.
+func TestCheckCatchesInterleavingDependence(t *testing.T) {
+	err := Check(context.Background(), orderDetector{}, mixedInput())
+	if err == nil || !strings.Contains(err.Error(), "run 3") {
+		t.Errorf("Check = %v; want a difference in run 3", err)
+	}
+	if err := Check(context.Background(), orderDetector{byKind: true}, mixedInput()); err != nil {
+		t.Errorf("Check failed an interleaving-independent detector: %v", err)
+	}
+	in := mixedInput()
+	in.UserNodes, in.Nodes = in.Nodes, model.NewIndex()
+	if err := Check(context.Background(), orderDetector{byKind: true}, in); err != nil {
+		t.Errorf("Check on user nodes only: %v", err)
+	}
+}
+
+type mutatingDetector struct {
+	fileDetector
+	user     bool
+	mutation string
+}
+
+func (d mutatingDetector) Detect(_ context.Context, in rules.DetectInput) (rules.DetectOutput, error) {
+	ix := in.Nodes
+	if d.user {
+		ix = in.UserNodes
+	}
+	switch d.mutation {
+	case "add":
+		ix.Add(model.Node{Kind: "mcp_server", File: "extra.json"})
+	case "fields":
+		ix.Nodes()[0].Fields[0].Key = "changed"
+	case "clients":
+		ix.ByKind("mcp_server")[0].AlsoReadBy[0] = "changed"
+	}
+	return rules.DetectOutput{}, nil // stable output must not hide input mutation
+}
+
+func TestCheckRejectsNodeMutation(t *testing.T) {
+	for _, user := range []bool{false, true} {
+		for _, mutation := range []string{"add", "fields", "clients"} {
+			t.Run(fmt.Sprintf("user=%v/%s", user, mutation), func(t *testing.T) {
+				n := model.Node{Kind: "mcp_server", File: "a.json", Fields: []model.Member{{Key: "name"}}, AlsoReadBy: []string{"cursor"}}
+				in := rules.DetectInput{Nodes: model.NewIndex(n), UserNodes: model.NewIndex(n)}
+				err := Check(context.Background(), mutatingDetector{user: user, mutation: mutation}, in)
+				if err == nil || !strings.Contains(err.Error(), "mutated") {
+					t.Errorf("Check = %v; want input mutation error", err)
+				}
+				for _, ix := range []*model.Index{in.Nodes, in.UserNodes} {
+					nodes := ix.Nodes()
+					if len(nodes) != 1 || nodes[0].Fields[0].Key != "name" || nodes[0].AlsoReadBy[0] != "cursor" {
+						t.Error("Check changed caller input")
+					}
+				}
+			})
+		}
+	}
+}

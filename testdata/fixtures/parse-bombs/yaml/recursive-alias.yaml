@@ -1,0 +1,2 @@
+# An alias inside its own anchor.
+a: &a [*a]

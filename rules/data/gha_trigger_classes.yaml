@@ -1,0 +1,23 @@
+# Data list (scan-engine §4.11): the trigger class of a workflow event (§4.10 definition 1, difference D-7).
+# value: "<event> <class>"; class is priv_untrusted, pr, trusted or reusable. An event not listed is unknown.
+list: gha_trigger_classes
+version: 1
+kind: literals
+source: docs/architecture/integrations/github-actions.md §1.1, §4
+entries:
+  - {value: pull_request_target priv_untrusted}
+  - {value: issue_comment priv_untrusted}
+  - {value: issues priv_untrusted}
+  - {value: discussion priv_untrusted}
+  - {value: discussion_comment priv_untrusted}
+  - {value: workflow_run priv_untrusted}
+  - {value: fork priv_untrusted}
+  - {value: watch priv_untrusted}
+  - {value: pull_request pr}
+  - {value: pull_request_review pr}
+  - {value: pull_request_review_comment pr}
+  - {value: push trusted}
+  - {value: workflow_dispatch trusted}
+  - {value: repository_dispatch trusted}
+  - {value: schedule trusted}
+  - {value: workflow_call reusable}

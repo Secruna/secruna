@@ -1,0 +1,387 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/device-state/v1.json",
+  "title": "Device-state report",
+  "description": "Body of POST /v1/device/state (guard-runtime.md §14.7). Carries the device label, never the host name (SG-47).",
+  "type": "object",
+  "required": [
+    "schema",
+    "reported_at",
+    "secruna_version",
+    "device_label",
+    "os",
+    "arch",
+    "binary",
+    "sync_timer",
+    "policy",
+    "clients",
+    "tamper",
+    "pause",
+    "log",
+    "logout"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "secruna.device-state/v1"
+    },
+    "reported_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+    },
+    "secruna_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "device_label": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9 ._-]{1,64}$",
+      "description": "Device label (SG-47, SEC-160); replaces the host name."
+    },
+    "os": {
+      "enum": [
+        "darwin",
+        "linux",
+        "windows"
+      ]
+    },
+    "os_version": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "arch": {
+      "enum": [
+        "arm64",
+        "amd64"
+      ]
+    },
+    "binary": {
+      "type": "object",
+      "required": [
+        "sha256",
+        "install_channel"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "install_channel": {
+          "enum": [
+            "homebrew",
+            "npm",
+            "release",
+            "plugin",
+            "unknown"
+          ]
+        }
+      }
+    },
+    "sync_timer": {
+      "enum": [
+        "installed",
+        "declined",
+        "unavailable",
+        "missing"
+      ]
+    },
+    "policy": {
+      "type": "object",
+      "required": [
+        "stale",
+        "policy_hash"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "stale": {
+          "type": "boolean"
+        },
+        "bundle_version": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "policy_hash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "bundle_fetched_at": {
+          "oneOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "membership_valid_until": {
+          "oneOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "local_layers": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "system",
+              "repo",
+              "user"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "repo_policies_trusted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "runtime_failure": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "rejected_bundle_version": {
+              "type": "integer"
+            },
+            "count": {
+              "type": "integer"
+            }
+          },
+          "description": "Runtime fallback of policy-language.md C.5 rule 9 (SG-31)."
+        },
+        "last_error": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500
+        }
+      }
+    },
+    "clients": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "client",
+          "installed",
+          "hook"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "client": {
+            "enum": [
+              "claude-code",
+              "cursor",
+              "codex",
+              "copilot"
+            ]
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "scope": {
+            "enum": [
+              "user",
+              "project",
+              "system"
+            ]
+          },
+          "mode": {
+            "enum": [
+              "observe",
+              "enforce"
+            ]
+          },
+          "hook": {
+            "enum": [
+              "ok",
+              "missing",
+              "modified",
+              "binary_missing",
+              "trust_pending",
+              "blocked_by_managed_hooks_only",
+              "discarded_by_managed_precedence",
+              "not_installed",
+              "not_supported"
+            ]
+          },
+          "fail_closed": {
+            "type": "boolean"
+          },
+          "last_decision_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "verification": {
+            "enum": [
+              "ok",
+              "pending",
+              "failed",
+              "trust_pending",
+              "not_run"
+            ]
+          },
+          "gaps": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][A-Za-z0-9_]{1,63}$",
+              "description": "Capability gap id from the capability matrix of policy-language.md Part B (for example ask_not_enforced_on_preToolUse, no_native_ask, hook_failure_does_not_block, cursor_cofiring_unverified, codex_bypass_lock_unverified, scan_only)."
+            },
+            "uniqueItems": true
+          }
+        }
+      }
+    },
+    "session_modes_seen_24h": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "interactive": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unattended": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bypass_permission_mode": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "tamper": {
+      "type": "object",
+      "required": [
+        "status",
+        "open_findings"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": [
+            "ok",
+            "findings",
+            "not_checked"
+          ]
+        },
+        "open_findings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "findings_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "last_check_at": {
+          "oneOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "pause": {
+      "type": "object",
+      "required": [
+        "active"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "until": {
+          "oneOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "log": {
+      "type": "object",
+      "required": [
+        "head_seq",
+        "head_hash"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "head_seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "uploaded_through_seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "queue_records": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "queue_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "write_failures_24h": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fail_open_24h": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unmatched_outcomes_24h": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "head_hash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "logout": {
+      "type": "boolean"
+    }
+  }
+}

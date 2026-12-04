@@ -1,0 +1,150 @@
+{
+ "schema": "secruna.evidence-results/v1",
+ "results": [
+  {
+   "control_id": "NCSC-AA-01",
+   "status": "not_assessed",
+   "item_count": 0,
+   "coverage_pct": null,
+   "requirements": [
+    {
+     "query": "q.inventory.devices_reporting/v1",
+     "role": "supports",
+     "count": 0,
+     "contradicting": 0,
+     "example_ids": []
+    },
+    {
+     "query": "q.inventory.mcp_servers_known/v1",
+     "role": "supports",
+     "count": 0,
+     "contradicting": 0,
+     "example_ids": []
+    },
+    {
+     "query": "q.inventory.scan_uploads/v1",
+     "role": "supports",
+     "count": 0,
+     "contradicting": 0,
+     "example_ids": []
+    }
+   ]
+  },
+  {
+   "control_id": "NCSC-AA-02",
+   "status": "not_assessed",
+   "item_count": 0,
+   "coverage_pct": null,
+   "requirements": [
+    {
+     "query": "q.policy.bundle_in_force/v1",
+     "role": "supports",
+     "count": 0,
+     "contradicting": 0,
+     "example_ids": []
+    },
+    {
+     "query": "q.guard.devices_enforcing/v1",
+     "role": "supports",
+     "count": 0,
+     "contradicting": 0,
+     "example_ids": []
+    },
+    {
+     "query": "q.guard.blocked_enforced/v1",
+     "role": "supports",
+     "count": 0,
+     "contradicting": 0,
+     "example_ids": []
+    },
+    {
+     "query": "q.guard.removed_or_tampered/v1",
+     "role": "contradicts",
+     "count": 0,
+     "contradicting": 0,
+     "example_ids": []
+    }
+   ]
+  },
+  {
+   "control_id": "NCSC-AA-03",
+   "status": "not_assessed",
+   "item_count": 0,
+   "coverage_pct": null,
+   "requirements": [
+    {
+     "query": "q.approvals.decided_by_other/v1",
+     "role": "supports",
+     "count": 0,
+     "contradicting": 0,
+     "example_ids": []
+    },
+    {
+     "query": "q.approvals.expired_denied/v1",
+     "role": "supports",
+     "count": 0,
+     "contradicting": 0,
+     "example_ids": []
+    },
+    {
+     "query": "q.approvals.self_approved/v1",
+     "role": "contradicts",
+     "count": 0,
+     "contradicting": 0,
+     "example_ids": []
+    }
+   ]
+  },
+  {
+   "control_id": "NCSC-AA-04",
+   "status": "not_assessed",
+   "item_count": 0,
+   "coverage_pct": null,
+   "requirements": [
+    {
+     "query": "q.audit.chain_verified/v1",
+     "role": "supports",
+     "count": 0,
+     "contradicting": 0,
+     "example_ids": []
+    },
+    {
+     "query": "q.audit.anchored_externally/v1",
+     "role": "supports",
+     "count": 0,
+     "contradicting": 0,
+     "example_ids": []
+    },
+    {
+     "query": "q.audit.verification_failed/v1",
+     "role": "contradicts",
+     "count": 0,
+     "contradicting": 0,
+     "example_ids": []
+    }
+   ]
+  },
+  {
+   "control_id": "NCSC-AA-05",
+   "status": "not_assessed",
+   "item_count": 0,
+   "coverage_pct": null,
+   "requirements": [
+    {
+     "query": "q.guard.unattended_fail_closed/v1",
+     "role": "supports",
+     "count": 0,
+     "contradicting": 0,
+     "example_ids": []
+    },
+    {
+     "query": "q.guard.bypass_sessions/v1",
+     "role": "contradicts",
+     "count": 0,
+     "contradicting": 0,
+     "example_ids": []
+    }
+   ]
+  }
+ ]
+}

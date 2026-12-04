@@ -1,0 +1,65 @@
+# CircleCI
+
+Prototype recipe; apply the [release parameters and trust requirements](README.md) before use.
+Render with `python3 docs/ci/render.py circleci` and save the result as `.circleci/config.yml`.
+For a shell runner, render with `python3 docs/ci/render.py circleci --shell` and use the
+checkout, platform environment and artefact settings below, omitting the container selection.
+
+Use the presence of `CIRCLE_PULL_REQUEST`. Supply the target branch through the `base-branch`
+pipeline parameter on every PR run. Keep the parameter in the environment mapping, not in shell text.
+Do not use `pipeline.git.base_revision` as a PR base; it identifies the previous build.
+Use a checkout with sufficient history for the merge base; shallow history may require a fuller checkout.
+The artefact steps carry `when: always` so that reports of a failed scan are kept; CircleCI's acceptance of that
+key on `store_artifacts` is unverified here, so validate the rendered configuration before use.
+A build of a branch before its pull request is opened runs the plain scan; do not count that result for the
+pull request.
+
+```yaml
+version: 2.1
+parameters:
+  base-branch:
+    type: string
+    default: ""
+jobs:
+  secruna:
+    docker:
+      - image: "@@CI_IMAGE@@"
+    environment:
+      SECRUNA_BASE_BRANCH: << pipeline.parameters.base-branch >>
+    steps:
+      - checkout
+      - run:
+          name: Scan
+          no_output_timeout: 10m
+          command: |
+            set -eu
+            mkdir -p secruna-reports
+            work=$(mktemp -d "${TMPDIR:-/tmp}/secruna.XXXXXX")
+            trap 'rm -rf "$work"' 0
+            set --
+            if [ "${CIRCLE_PULL_REQUEST+x}" = x ]; then
+              branch=${SECRUNA_BASE_BRANCH:-}
+              [ -n "$branch" ] || { echo 'CircleCI: base-branch is required for pull requests' >&2; exit 2; }
+              case "$branch" in -*) echo 'CircleCI: invalid base-branch' >&2; exit 2;; esac
+              git check-ref-format "refs/heads/$branch" >/dev/null || exit 2
+              git fetch --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch" || exit 2
+              base=$(git merge-base HEAD "refs/remotes/origin/$branch") || exit 2
+              secruna-pr-base "$base" "$work/base" .secruna/baseline.json || exit 2
+              set -- --pr-base-dir "$work/base"
+            fi
+            secruna scan . --scope repo "$@" --output md=secruna-reports/scan.md \
+              --output json=secruna-reports/scan.json --output sarif=secruna-reports/scan.sarif
+      - store_artifacts:
+          path: secruna-reports/scan.md
+          when: always
+      - store_artifacts:
+          path: secruna-reports/scan.json
+          when: always
+      - store_artifacts:
+          path: secruna-reports/scan.sarif
+          when: always
+workflows:
+  scan:
+    jobs:
+      - secruna
+```

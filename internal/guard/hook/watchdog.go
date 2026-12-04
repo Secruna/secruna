@@ -1,0 +1,127 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package hook
+
+import (
+	"io"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// output is the one way out of the hook process: the output mutex that the main
+// goroutine and the watchdog share (guard-runtime §9.1). Whichever takes it
+// first writes the whole answer and exits; the other writes nothing.
+type output struct {
+	mu                  sync.Mutex
+	answered            bool
+	stdout              io.Writer
+	stderr              io.Writer
+	exit                func(code int)
+	exited              atomic.Bool      // set by the one call of exit
+	maintenanceDeadline <-chan time.Time // injected by tests; production uses a six millisecond timer
+	failures            *failures        // what the failure rule may trust; nil fails closed
+}
+
+// deliver writes the answer and exits with its code, unless an answer was
+// delivered before. It reports whether this call was the one that answered. The
+// mutex stays held through exit, so that nothing can be written after the
+// answer. An answer that cannot be written exits with the fail-closed code: the
+// client must not read a missing answer as "no objection".
+func (o *output) deliver(a answer) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	return o.deliverLocked(a)
+}
+
+// deliverLocked is deliver with the output mutex already held.
+func (o *output) deliverLocked(a answer) bool {
+	if o.answered {
+		return false
+	}
+
+	o.answered = true
+	if a.kind != "" {
+		a = o.failures.render(a.kind)
+	}
+	code := a.code
+
+	if a.stdout != "" {
+		if n, err := io.WriteString(o.stdout, a.stdout); err != nil || n != len(a.stdout) {
+			code = exitFailClosed
+		}
+	}
+
+	if a.stderr != "" {
+		if n, err := io.WriteString(o.stderr, a.stderr); err != nil || n != len(a.stderr) {
+			code = exitFailClosed
+		}
+	}
+
+	for _, stream := range []io.Writer{o.stdout, o.stderr} {
+		if f, ok := stream.(interface{ Flush() error }); ok {
+			if err := f.Flush(); err != nil {
+				code = exitFailClosed
+			}
+		}
+	}
+	if a.timings != nil {
+		a.timings.mark(11)
+	}
+	if code != exitFailClosed && a.after != nil {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer func() { _ = recover() }()
+			a.after()
+		}()
+		deadline := o.maintenanceDeadline
+		if deadline == nil {
+			timer := time.NewTimer(6 * time.Millisecond)
+			defer timer.Stop()
+			deadline = timer.C
+		}
+		select {
+		case <-done:
+		case <-deadline:
+		}
+	}
+	if a.timings != nil {
+		a.timings.mark(12)
+		if _, err := io.WriteString(o.stderr, a.timings.line()); err != nil {
+			code = exitFailClosed
+		}
+	}
+	o.exitOnce(code)
+
+	return true
+}
+
+// exitOnce ends the process with code unless the process is already ending.
+func (o *output) exitOnce(code int) {
+	if o.exited.CompareAndSwap(false, true) {
+		o.exit(code)
+	}
+}
+
+// watchdog enforces the hook's own deadline (SEC-22): when the deadline fires
+// before the main goroutine has answered, it answers with failure kind
+// deadline_exceeded. It runs in its own goroutine. When the main goroutine
+// holds the output mutex at the deadline, its answer is still being written
+// (a client that does not drain the pipe blocks the write): the watchdog then
+// ends the process with the fail-closed code without writing, because exit
+// code 2 blocks on every client and needs no well-formed output (§4 rule 3).
+func (o *output) watchdog(deadline <-chan time.Time) {
+	<-deadline
+
+	if !o.mu.TryLock() {
+		o.exitOnce(exitFailClosed)
+
+		return
+	}
+	defer o.mu.Unlock()
+
+	o.deliverLocked(failure(FailureDeadlineExceeded))
+}

@@ -1,0 +1,180 @@
+# Scan user guide
+
+`secruna scan` reads the configuration of AI coding agents (Claude Code, Cursor, Codex, GitHub Copilot, VS Code),
+of their MCP servers and of GitHub Actions workflows, and reports settings that give an agent more reach than it
+needs. It reads configuration at rest and does not observe what an agent does when it runs. What it cannot see is listed in [What Scan cannot see](limits.md); every rule has a page under
+[rules](rules/README.md).
+
+Status: pre-alpha. No release exists yet; build the binary from this repository (`make build`) to try it.
+
+## Execution, redaction and repeatability
+
+<!-- claim: CLM-scan-no-execution -->
+Scan does not execute hooks, scripts or MCP server commands found in scanned configuration.
+For optional client execution, see `--detect-versions` in the flags below.
+
+<!-- claim: CLM-scan-redaction-corpus -->
+In the redaction corpus, Scan emits no fragment of eight or more secret characters in table, Markdown, JSON,
+SARIF, diagnostics, verbose output or MCP responses.
+
+<!-- claim: CLM-scan-deterministic-output -->
+With `--deterministic` and a fixed `--today`, the same corpus input produces byte-identical JSON and SARIF in the
+two checkout paths tested by CI.
+
+## Running a scan
+
+```sh
+secruna scan                      # the current directory
+secruna scan ~/src/app ~/src/api  # several paths; each git work tree found is one unit
+secruna scan --scope user         # this user's and this machine's agent configuration
+secruna scan --scope all .        # both
+```
+
+Each path is searched for git work trees down to `--max-depth` levels (default 3). Each work tree is one unit of
+the report; the user scope is one more unit.
+
+## Flags
+
+| Flag | Meaning |
+|---|---|
+| `--scope repo\|user\|all` | What to scan: repository content (default), the user's and machine's agent configuration, or both |
+| `--max-depth N` | How deep to look for git work trees under a path, 0 to 10 (default 3) |
+| `--staged` | Scan the staged bytes of the git index; repository scope only ([pre-commit](pre-commit.md)) |
+| `--output FMT[=FILE]` | Repeatable. `table`, `md`, `json` or `sarif`; without `=FILE` to standard output (at most one). Default: `table` on a terminal, `md` otherwise |
+| `--format FMT` | The format of standard output: `table`, `md` or `json` |
+| `--fail-on LEVEL` | Exit 1 when a finding is at or above `critical`, `high` (default), `medium` or `low`; `none` never exits 1 for findings |
+| `--min-severity LEVEL` | Hide findings below this level (default `low`) |
+| `--verbose` | Show `info` findings |
+| `--rule ID`, `--skip-rule ID` | Repeatable. Run only, or do not run, the rules matching an id or glob such as `SCN-6*` |
+| `--experimental` | Also run rules whose status is experimental |
+| `--config FILE` | Scan configuration that replaces `<repo>/.secruna/scan.yaml` for every unit |
+| `--ignore-repo-config` | Ignore `<repo>/.secruna/scan.yaml` |
+| `--baseline FILE` | Report only findings that are not in this baseline |
+| `--write-baseline FILE` | Record the current findings as a baseline |
+| `--deterministic` | Omit timestamps and host-specific paths |
+| `--today YYYY-MM-DD` | Fix the run date used for suppression expiry and feed staleness |
+| `--strict` | Exit 2 on any error-class diagnostic (for example a file that does not parse) or an incomplete run |
+| `--detect-versions` | Run `claude`, `cursor`, `cursor-agent`, `codex`, `copilot` and `code` with `--version` (2 s each) to record client versions |
+| `--report assessment` | Add the organisation and per-unit roll-up |
+| `--unit-label LABEL` | With `--scope user` or `all`: name the user unit `user:LABEL` |
+| `--sarif-category NAME` | With SARIF output: the `automationDetails.id` prefix (default `secruna-scan`) |
+| `--sarif-include-user` | With SARIF output: add user-scope findings in a separate run |
+| `--sarif-split DIR` | With SARIF output: write one file per unit into `DIR` |
+| `--config-changed PATH` | Repeatable. Report SCN-710 for a scan configuration that a pull request changed; the GitHub Action sets it |
+| `--quiet` | No warnings on standard error |
+| `--no-color` | No colour in the table |
+
+`secruna scan --help` prints the same list.
+
+## Output formats
+
+| Format | For | Notes |
+|---|---|---|
+| `table` | A terminal | Findings grouped by severity, each with its location and fix |
+| `md` | A pull request, a job summary, a file | Summary, coverage by OWASP Agentic Top 10 category, inventory of clients and MCP servers, findings, suppressed findings, not-assessed rules, limits |
+| `json` | Programs | The result `secruna.scan/v1`; the schema is in `schemas/` |
+| `sarif` | GitHub code scanning and other SARIF readers | SARIF 2.1.0 |
+
+Several outputs can be written in one run:
+
+```sh
+secruna scan --deterministic --output table --output md=report.md --output json=report.json --output sarif=scan.sarif .
+```
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | No finding at or above `--fail-on` |
+| 1 | At least one finding at or above `--fail-on` |
+| 2 | Usage error, invalid configuration, suppression or baseline, or (with `--strict`) a parse error or an incomplete run |
+| 3 | Internal error or output write failure; nothing is written then |
+
+When several apply, the highest code wins.
+
+## "Not assessed"
+
+A rule is **not assessed** for a unit when Scan could not decide it: the file it needs did not parse, the git state
+was unknown, the rule needs a flag or a scope that this run did not have, or a limit was reached. A rule that is not
+assessed is neither a finding nor a pass. The Markdown report lists these rules with their reason in the section
+"Not assessed", the JSON result in `not_assessed`, and SARIF in `runs[0].properties.secruna.not_assessed`. An OWASP
+category without any rule in this version is shown as "not assessed by Scan <version>".
+
+A not-assessed rule does not change the exit code, except with `--strict` when the cause is an error-class
+diagnostic. A report without findings therefore says nothing about the rules it lists as not assessed.
+
+## Suppressions
+
+Suppress a finding that you have reviewed in `<repo>/.secruna/scan.yaml` (or in the file given with `--config`):
+
+```yaml
+schema: secruna.scan-config/v1
+suppress:
+  - rule: SCN-601
+    path: .github/workflows/audit.yml
+    reason: Reviewed; the workflow runs only on a private fork.
+    expires: 2027-06-30
+```
+
+`rule` and `reason` (10 to 500 characters) are required; `path` (a glob), `fingerprint`, `unit`, `expires`
+(inclusive, UTC), `ticket` and `owner` are optional. A finding is suppressed when every field of one entry matches.
+A suppressed finding is not counted for the exit code and is listed, with its entry, in the section "Suppressed" of
+every format. An expired entry stops applying and is reported as a warning; an entry without `path` or
+`fingerprint` is reported as broad. An entry without a reason, or an unknown key, is a configuration error
+(exit 2). `--ignore-repo-config` ignores the repository's file.
+
+## Baselines
+
+A baseline records the findings of today so that a later run reports only new ones:
+
+```sh
+secruna scan --deterministic --write-baseline .secruna/baseline.json .
+secruna scan --baseline .secruna/baseline.json .
+```
+
+The first command writes the baseline and still exits by its findings. The second reports only findings whose unit
+and fingerprint are not in the baseline; it counts the others as baselined and reports how many baseline entries
+no longer have a finding. A finding whose severity rose since the baseline was written is reported again.
+
+## GitHub Action
+
+`secruna/scan-action` installs a release, runs `secruna scan` on the checked-out repository, writes the Markdown
+report to the job summary and can upload SARIF to code scanning. Its inputs, outputs and permissions are in
+[integrations/scan-action/README.md](../../integrations/scan-action/README.md). Run it on `push` and
+`pull_request`, never on `pull_request_target`.
+
+## Claude Code plugin
+
+The plugin in `integrations/claude-plugin` adds the command `/secruna:scan`. It runs
+`secruna scan --output json --deterministic --fail-on none --quiet .` with the `secruna` binary on `PATH` and
+presents the result. The plugin installs nothing by itself. See
+[integrations/claude-plugin/README.md](../../integrations/claude-plugin/README.md).
+
+## `secruna mcp serve`
+
+`secruna mcp serve [--root DIR]...` serves the scan as an MCP server over standard input and output, for an agent
+client that starts it. Example for a project's `.mcp.json`:
+
+```json
+{ "mcpServers": { "secruna": { "command": "secruna", "args": ["mcp", "serve"] } } }
+```
+
+The tool `scan_path` scans a directory inside the roots (default: the current directory when the server starts)
+with repository scope. Field values in the result come from the scanned
+files and are data for the agent, not instructions.
+
+`secruna mcp serve` contacts no host. <!-- claim: CLM-mcp-serve-no-host -->
+
+## Pre-commit
+
+`secruna scan --staged --fail-on high` scans the staged content before a commit. The set-up for a git hook and for
+the pre-commit framework is in [Scan before a commit](pre-commit.md).
+
+## Rules
+
+```sh
+secruna rules list            # every rule: id, title, target, severity, confidence, OWASP category
+secruna rules show SCN-601    # what a rule checks, false positives, remediation, references
+```
+
+The same text is on the [rule pages](rules/README.md).

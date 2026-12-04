@@ -1,0 +1,18 @@
+[
+  {
+    "rule_id": "SCN-101",
+    "location": { "path": ".claude/settings.local.json" },
+    "related": [
+      { "rule_id": "SCN-106", "fingerprint": "sha256:18fd588aa47a243fbd7eeef357393a7467dd620d8fffd4d675cc6d61295dc550", "relation": "combined_with" }
+    ]
+  },
+  {
+    "rule_id": "SCN-106",
+    "severity": "high",
+    "scope": "local",
+    "location": { "path": ".claude/settings.local.json" },
+    "related": [
+      { "rule_id": "SCN-101", "fingerprint": "sha256:ee674cbc9df2c18c81aad1ed7aa4d9809f3337b2a06b17bcf950c4d968f9af47", "relation": "combined_with" }
+    ]
+  }
+]

@@ -1,0 +1,111 @@
+# Built-in rule, declarative with branches (secruna.rule/v1): scan-rules-catalogue SCN-302, scan-engine
+# §12.2 (settings of Codex; path_class on writable_roots/*). Co-located tests: rules/SCN-302.tests/<case>/
+schema: secruna.rule/v1
+id: SCN-302
+version: 1
+title: Codex sandbox weakened
+target: codex
+priority: must
+release: scan-0.1
+asi: [ASI02]
+tags: [sandbox]
+confidence: high
+severity:
+  default: medium
+  cases:
+    - id: sensitive-root
+      when: { value: "", path_class: [home, root, credentials_dir] }
+      severity: high
+      note: "The writable root is the home directory, the file-system root or a credentials directory."
+    - id: allowed-domains
+      when:
+        all_of:
+          - { each_key: true, equals: network_access }
+          - { let: allowed_domains, equals: true }
+      severity: low
+      note: "network_proxy.allowed_domains restricts the destinations."
+  managed_scope: info
+description:
+  checks: >-
+    The Codex configuration files of SCN-301: sandbox_mode = "danger-full-access" (unless approval_policy is
+    "never", which SCN-301 reports); sandbox_workspace_write.network_access = true;
+    sandbox_workspace_write.writable_roots containing the home directory, / or a credentials directory;
+    network_proxy.dangerously_allow_all_unix_sockets = true; network_proxy.dangerously_allow_non_loopback_proxy =
+    true.
+  rationale: >-
+    Each setting widens what a command run by Codex can reach. A writable root that is the home directory, the
+    file-system root or a credentials directory lets a command change credentials and shell start-up files: the
+    finding is high. The other settings are medium.
+  false_positives: >-
+    Network access is often needed for package installation. The finding is low when network_proxy.allowed_domains
+    restricts destinations. A managed file is reported as info, set by your organisation.
+remediation: >-
+  Keep the workspace-write sandbox, add only the writable roots a project needs, and restrict network access to
+  named domains.
+references:
+  - title: "OpenAI Codex: configuration reference"
+    url: https://developers.openai.com/codex/config-reference
+    kind: vendor
+  - title: "Wiz: s1ngularity's aftermath"
+    url: https://www.wiz.io/blog/s1ngularitys-aftermath
+    kind: incident
+# allowed_domains restricts only when it has entries and none of them is made of wildcards and dots alone
+# ("*", "*.*", ""): every is false on an empty or absent list, so the finding then stays medium.
+match:
+  branches:
+    - name: sandbox-mode
+      subject:
+        kind: settings
+        filter: { client: codex }
+        each: /doc/sandbox_mode
+      let:
+        allowed_domains: { path: "/doc/network_proxy/allowed_domains/*", every: true, not_matches: "^[*.]*$" }
+      where:
+        all_of:
+          - { value: "", equals: danger-full-access }
+          - { path: /doc/approval_policy, not_equals: never }
+    - name: network-access
+      subject:
+        kind: settings
+        filter: { client: codex }
+        each: /doc/sandbox_workspace_write/network_access
+      let:
+        allowed_domains: { path: "/doc/network_proxy/allowed_domains/*", every: true, not_matches: "^[*.]*$" }
+      where: { value: "", equals: true }
+    - name: writable-roots
+      subject:
+        kind: settings
+        filter: { client: codex }
+        each: /doc/sandbox_workspace_write/writable_roots/*
+      let:
+        allowed_domains: { path: "/doc/network_proxy/allowed_domains/*", every: true, not_matches: "^[*.]*$" }
+      where: { value: "", path_class: [home, root, credentials_dir] }
+    - name: network-proxy
+      subject:
+        kind: settings
+        filter: { client: codex }
+        each: [/doc/network_proxy/dangerously_allow_all_unix_sockets, /doc/network_proxy/dangerously_allow_non_loopback_proxy]
+      let:
+        allowed_domains: { path: "/doc/network_proxy/allowed_domains/*", every: true, not_matches: "^[*.]*$" }
+      where: { value: "", equals: true }
+report:
+  message: "Codex {{scope}} configuration weakens the sandbox with {{key}}."
+  location: value
+  evidence:
+    branch: { from: branch, upload: true }
+    key: { from: value_pointer, fn: dotted, upload: true }
+    value: { from: value }
+    allowed_domains_present: { from: "let:allowed_domains", upload: true }
+    profile: { from: "path:/profile" }
+    scope: { from: "path:/scope", upload: true }
+tests:
+  - { case: tp-1-ssh-root, kind: true_positive, description: "writable_roots = [\"~/.ssh\"]: high; danger-full-access with approval_policy absent: medium" }
+  - { case: tp-2-home-and-fs-root, kind: true_positive, description: "writable_roots with / and ~: high each; a project, a /tmp and a home subdirectory root: none" }
+  - { case: tp-3-network-allowed-domains, kind: true_positive, description: "network_access true with network_proxy.allowed_domains set: low" }
+  - { case: tp-4-full-access-and-proxy, kind: true_positive, description: "danger-full-access with approval_policy on-request, network_access true and both network_proxy.dangerously_* keys: medium each" }
+  - { case: tp-5-user-profiles, kind: true_positive, description: "User profile files: dev with danger-full-access and writable root ~ yields SCN-302 for profile dev; ci with the SCN-301 combination yields SCN-301 only" }
+  - { case: tp-6-managed, kind: true_positive, description: "network_access true in /etc/codex/managed_config.toml: info, set by your organisation" }
+  - { case: tp-7-wildcard-domains, kind: true_positive, description: "network_access true with allowed_domains that contain \"*\": medium, the list restricts nothing" }
+  - { case: tn-1-never-full-access, kind: true_negative, description: "approval_policy never with danger-full-access is SCN-301, not SCN-302" }
+  - { case: tn-2-safe-roots, kind: true_negative, description: "workspace-write with project, /tmp and home subdirectory roots, network and proxy keys false" }
+  - { case: tn-3-values-elsewhere, kind: true_negative, description: "danger-full-access, ~/.ssh and network access only in a comment and in MCP server arguments and env" }

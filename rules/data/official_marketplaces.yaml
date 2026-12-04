@@ -1,0 +1,6 @@
+# No vendor identifiers have been verified; see scan-engine §4.11.
+list: official_marketplaces
+version: 1
+kind: literals
+source: scan-engine.md §4.11
+entries: []

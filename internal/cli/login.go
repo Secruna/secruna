@@ -1,0 +1,338 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package cli
+
+import (
+	"bufio"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/secruna/secruna/internal/controlclient"
+	"github.com/secruna/secruna/internal/platform/keychain"
+	"github.com/secruna/secruna/internal/platform/schedule"
+	"github.com/secruna/secruna/pkg/event"
+	"github.com/spf13/cobra"
+)
+
+type loginFlags struct {
+	origin, label    string
+	refresh, noTimer bool
+}
+
+func newLogin(ctx context.Context, out, errOut io.Writer, b Build, code *int) *cobra.Command {
+	var flags loginFlags
+	c := &cobra.Command{Use: "login", Short: "Enrol this device with Control", Args: cobra.NoArgs, RunE: func(*cobra.Command, []string) error { *code = runLogin(ctx, flags, out, errOut, b); return nil }}
+	c.Flags().StringVar(&flags.origin, "control-url", "https://app.secruna.com", "Control HTTPS origin")
+	c.Flags().StringVar(&flags.label, "label", "", "Device label (defaults to the host name)")
+	c.Flags().BoolVar(&flags.refresh, "refresh-keys", false, "Confirm this device in the browser and replace its pinned key set")
+	c.Flags().BoolVar(&flags.noTimer, "no-timer", false, "Decline the optional five-minute sync job")
+	return c
+}
+
+func loginTerminal(ctx context.Context, out, errOut io.Writer) (io.ReadWriteCloser, error) {
+	term, _, err := personAt(ctx, false, callerOf(ctx, out))
+	if err == nil && !confirmCode(ctx, term, nil) {
+		_ = term.Close()
+		err = errors.New("typed confirmation refused")
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(errOut, "secruna: must be run by a person in an interactive terminal with typed confirmation")
+		return nil, err
+	}
+	return term, nil
+}
+
+type loginOperations struct {
+	newKey  func() (ed25519.PrivateKey, error)
+	login   func(context.Context, controlclient.LoginConfig) (controlclient.Device, error)
+	install func(context.Context, string) error
+	sync    func(context.Context, []string, io.Writer, io.Writer, Build) int
+}
+
+func runLogin(ctx context.Context, f loginFlags, out, errOut io.Writer, b Build) int {
+	term, err := loginTerminal(ctx, out, errOut)
+	if err != nil {
+		return ExitUsage
+	}
+	defer func() { _ = term.Close() }()
+	return loginWith(ctx, f, secrunaHome(), term, out, errOut, b, loginOperations{
+		newKey:  func() (ed25519.PrivateKey, error) { _, key, err := ed25519.GenerateKey(rand.Reader); return key, err },
+		login:   controlclient.Login,
+		install: func(ctx context.Context, home string) error { return schedule.Install(ctx, scheduleConfig(home)) },
+		sync:    Run,
+	})
+}
+
+func loginWith(ctx context.Context, f loginFlags, home string, term io.ReadWriter, out, errOut io.Writer, b Build, ops loginOperations) int {
+	var err error
+	if home == "" {
+		return ExitUsage
+	}
+	if _, err = os.Stat(filepath.Join(home, "control/device.json")); err == nil && !f.refresh {
+		_, _ = fmt.Fprintln(errOut, "secruna: already enrolled; use logout or --refresh-keys")
+		return ExitUsage
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return ExitInternal
+	}
+	cfg := controlclient.LoginConfig{Home: home, Origin: strings.TrimSuffix(f.origin, "/"), Label: f.label, OS: runtime.GOOS, OSVersion: "unknown", Arch: runtime.GOARCH, Version: strings.TrimPrefix(b.Version, "v"), Now: time.Now, Wait: loginWait}
+	options := keychain.Options{Home: home, Account: keychain.AccountPending, Warn: errOut}
+	var storage keychain.Storage
+	if f.refresh {
+		existing, e := controlclient.ReadDevice(ctx, home)
+		if e != nil {
+			return loginFailure(errOut)
+		}
+		if f.origin != "https://app.secruna.com" && cfg.Origin != existing.ControlURL {
+			return loginFailure(errOut)
+		}
+		cfg.Existing = &existing
+		cfg.Origin = existing.ControlURL
+		cfg.Label = existing.Label
+		options.Account = existing.DeviceID
+		cfg.Key, storage, err = keychain.Load(ctx, keychain.PurposeSync, options)
+	} else {
+		if cfg.Label == "" {
+			host, e := os.Hostname()
+			if e != nil {
+				return loginFailure(errOut)
+			}
+			_, _ = fmt.Fprintf(term, "Device label [%s]: ", host)
+			line, e := bufio.NewReader(io.LimitReader(term, 66)).ReadString('\n')
+			if e != nil {
+				return loginFailure(errOut)
+			}
+			cfg.Label = strings.TrimSpace(line)
+			if cfg.Label == "" {
+				cfg.Label = host
+			}
+		}
+		cfg.Key, err = ops.newKey()
+		if err == nil {
+			storage, err = keychain.Store(ctx, options, cfg.Key)
+		}
+	}
+	if err != nil {
+		return loginFailure(errOut)
+	}
+	cfg.KeyStorage = string(storage)
+	cfg.Show = func(ctx context.Context, c controlclient.Challenge, fingerprint string) error {
+		_, err := fmt.Fprintf(out, "Open %s and enter code  %s   (expires in %d seconds)\nKey fingerprint: %s\n", c.VerificationURI, c.UserCode, c.ExpiresIn, fingerprint)
+		if err != nil {
+			return err
+		}
+		browserCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		command, err := loginBrowserCommand(browserCtx, runtime.GOOS, c.VerificationURIComplete)
+		if err != nil {
+			return err
+		}
+		_ = command.Run()
+		return nil
+	}
+	device, err := ops.login(ctx, cfg)
+	if err != nil {
+		if !f.refresh {
+			_ = keychain.Delete(context.WithoutCancel(ctx), options)
+		}
+		return loginFailure(errOut)
+	}
+	if !f.refresh && storage == keychain.StorageOS {
+		// The key stays in memory during account promotion. Delete removes both stores;
+		// do it before the final Store so a file fallback is never deleted afterwards.
+		if err = keychain.Delete(ctx, options); err != nil {
+			return loginFailure(errOut)
+		}
+		options.Account = device.DeviceID
+		storage, err = keychain.Store(ctx, options, cfg.Key)
+		if err != nil {
+			return loginFailure(errOut)
+		}
+		device.KeyStorage = string(storage)
+	}
+	if !f.refresh {
+		device.SyncTimer = "declined"
+		if !f.noTimer {
+			device.SyncTimer = "installed"
+			if ops.install(ctx, home) != nil {
+				device.SyncTimer = "unavailable"
+				_, _ = fmt.Fprintln(errOut, "secruna: scheduled sync unavailable")
+			}
+		}
+	}
+	if controlclient.SaveDevice(ctx, home, device) != nil {
+		return loginFailure(errOut)
+	}
+	_, _ = fmt.Fprintf(out, "Enrolled as %s on %s (organisation %s).\n", device.User, device.Label, device.OrgName)
+	if ops.sync(ctx, []string{"sync"}, out, errOut, b) != ExitOK {
+		_, _ = fmt.Fprintln(errOut, "secruna: enrolled; initial sync did not complete")
+		return ExitFindings
+	}
+	return ExitOK
+}
+
+func loginWait(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func loginFailure(out io.Writer) int {
+	_, _ = fmt.Fprintln(out, "secruna: device operation failed")
+	return ExitInternal
+}
+
+func scheduleConfig(home string) schedule.Config {
+	userHome, _ := os.UserHomeDir()
+	binary, _ := os.Executable()
+	home, _ = filepath.Abs(home)
+	return schedule.Config{OS: runtime.GOOS, UserHome: userHome, Home: home, Binary: binary, UID: strconv.Itoa(os.Getuid()), Run: func(ctx context.Context, name string, args ...string) error {
+		command, err := loginScheduleCommand(ctx, name, args...)
+		if err != nil {
+			return err
+		}
+		return command.Run()
+	}}
+}
+
+func newLogout(ctx context.Context, out, errOut io.Writer, b Build, code *int) *cobra.Command {
+	return &cobra.Command{Use: "logout", Short: "Disconnect this device from Control", Args: cobra.NoArgs, RunE: func(*cobra.Command, []string) error {
+		term, err := loginTerminal(ctx, out, errOut)
+		if err != nil {
+			*code = ExitUsage
+			return nil
+		}
+		defer func() { _ = term.Close() }()
+		if err = logout(ctx, secrunaHome(), b); err != nil {
+			*code = loginFailure(errOut)
+		} else {
+			_, _ = fmt.Fprintln(out, "Logged out.")
+		}
+		return nil
+	}}
+}
+
+func logout(ctx context.Context, home string, b Build) error {
+	d, err := controlclient.ReadDevice(ctx, home)
+	if err != nil {
+		return err
+	}
+	options := keychain.Options{Home: home, Account: d.DeviceID}
+	cfg := controlclient.Config{Home: home, Origin: d.ControlURL, DeviceID: d.DeviceID, Version: strings.TrimPrefix(b.Version, "v"), OS: runtime.GOOS, Arch: runtime.GOARCH, Now: time.Now, Key: func(ctx context.Context) (ed25519.PrivateKey, error) {
+		key, _, err := keychain.Load(ctx, keychain.PurposeLogout, options)
+		return key, err
+	}}
+	client, err := controlclient.New(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	return logoutWith(ctx, home, d, logoutOperations{
+		send: func(ctx context.Context, path string, body controlclient.Request) error {
+			_, err := client.Send(ctx, "POST", path, body, "")
+			return err
+		},
+		state:       func(ctx context.Context) (controlclient.DeviceState, error) { return logoutState(ctx, home, b, d) },
+		removeTimer: func(ctx context.Context) error { return schedule.Remove(ctx, scheduleConfig(home)) },
+		deleteKey:   func(ctx context.Context) error { return keychain.Delete(ctx, options) },
+		record: func(ctx context.Context, update event.PolicyUpdate) error {
+			return appendGuardEvent(ctx, home, b.Version, time.Now, func(env event.Envelope) (event.Record, error) { return event.NewPolicyUpdated(env, update) })
+		},
+	})
+}
+
+type logoutOperations struct {
+	send        func(context.Context, string, controlclient.Request) error
+	state       func(context.Context) (controlclient.DeviceState, error)
+	removeTimer func(context.Context) error
+	deleteKey   func(context.Context) error
+	record      func(context.Context, event.PolicyUpdate) error
+}
+
+func logoutWith(ctx context.Context, home string, d controlclient.Device, ops logoutOperations) error {
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	// Only remote approval identifiers are read, never action content.
+	dir, err := root.Open("state/approvals")
+	if err == nil {
+		entries, e := dir.ReadDir(1025)
+		_ = dir.Close()
+		if e != nil && e != io.EOF {
+			return e
+		}
+		if len(entries) > 1024 {
+			return errors.New("approval count exceeds limit")
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+				continue
+			}
+			file, e := root.Open("state/approvals/" + entry.Name())
+			if e != nil {
+				return e
+			}
+			raw, e := io.ReadAll(io.LimitReader(file, (64<<10)+1))
+			_ = file.Close()
+			if e != nil || len(raw) > 64<<10 {
+				return errors.New("approval unreadable")
+			}
+			var pending struct {
+				RequestID string `json:"request_id"`
+			}
+			if json.Unmarshal(raw, &pending) != nil || pending.RequestID == "" {
+				return errors.New("approval identifier unavailable")
+			}
+			if e = ops.send(ctx, "/v1/device/approvals/"+pending.RequestID+"/cancel", controlclient.ApprovalCancel{Reason: "device_logout"}); e != nil {
+				return e
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	state, err := ops.state(ctx)
+	if err != nil {
+		return err
+	}
+	// Remove the timer before remote revocation: a scheduler failure must leave
+	// credentials valid so the person can fix the job and retry logout.
+	if d.SyncTimer == "installed" {
+		if err = ops.removeTimer(ctx); err != nil {
+			return err
+		}
+	}
+	if err = ops.send(ctx, "/v1/device/state", state); err != nil {
+		return err
+	}
+	if err = ops.deleteKey(ctx); err != nil {
+		return err
+	}
+
+	for _, path := range []string{"control/device.json", "control/bundle.json", "control/membership.json"} {
+		if err = root.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	policy := statusPolicy(ctx, home)
+	if policy.LastError != nil {
+		return errors.New("local policy unavailable after logout")
+	}
+	return ops.record(ctx, event.PolicyUpdate{PolicyHash: policy.PolicyHash, PreviousPolicyHash: state.Policy.PolicyHash, Source: "local"})
+}

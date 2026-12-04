@@ -1,0 +1,17 @@
+SEC-7 fails closed: pkg/sign embeds four files that the check cannot read as a key set or as the envelope of one (no
+JSON, another schema, an envelope in an envelope, a key without a key id). Their keys are unknown, which is no pass.
+-- pkg/sign/sign.go --
+package sign
+
+import "embed"
+
+//go:embed keysets
+var files embed.FS
+-- pkg/sign/keysets/a-text.json --
+TEST
+-- pkg/sign/keysets/b-other-schema.json --
+{"schema":"secruna.feed/v1","keys":[{"kid":"secruna-feed-2026a"}]}
+-- pkg/sign/keysets/c-nested.dsse.json --
+{"payloadType":"x","payload":"eyJwYXlsb2FkVHlwZSI6IngiLCJwYXlsb2FkIjoiZTMwPSIsInNpZ25hdHVyZXMiOltdfQ==","signatures":[]}
+-- pkg/sign/keysets/d-no-kid.json --
+{"schema":"secruna.keyset/v1","keys":[{"alg":"ed25519"}]}

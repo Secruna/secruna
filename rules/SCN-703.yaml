@@ -1,0 +1,85 @@
+# Built-in rule, declarative with branches (secruna.rule/v1): scan-rules-catalogue SCN-703, scan-engine §12.2
+# (instruction_file /hidden length_gt 0 or /long_html_comments). Co-located tests: rules/SCN-703.tests/<case>/
+#
+# The producer (internal/scan/parse/hidden_chars.go) leaves out a leading byte-order mark and zero-width joiners
+# inside emoji sequences, decodes tag characters to ASCII for decoded_preview (at most 120 characters, secrets
+# redacted) and names the other classes as U+XXXX, so no raw control character reaches a finding. The engine does
+# not build capture: evidence yet, so char_class, line, count and decoded_preview are the members of the evidence
+# entry "hidden" (the matched entry) rather than top-level fields.
+schema: secruna.rule/v1
+id: SCN-703
+version: 3
+title: Hidden or deceptive characters in agent instruction files
+target: repo
+priority: must
+release: scan-0.1
+asi: [ASI01, ASI06]
+tags: [instructions, unicode]
+confidence: low
+severity:
+  default: high
+  cases:
+    - id: zero-width
+      when: { value: /char_class, in: [zero_width, bom_inside] }
+      severity: medium
+      note: "Zero-width characters can hide or split words."
+    - id: html-comment
+      when: { value: /length, gt: 200 }
+      severity: low
+      note: "Long HTML comments are hidden in rendered Markdown."
+description:
+  checks: >-
+    Agent instruction files (AGENTS.md, CLAUDE.md, GEMINI.md, Cursor rules, Copilot instructions, agent, skill and
+    command files): zero-width characters, a byte-order mark inside the text, bidirectional controls, Unicode tag
+    characters, and HTML comments longer than 200 characters.
+  rationale: >-
+    These characters and comments hide instructions from the human reviewer while the model still reads them. Tag
+    characters and bidirectional controls have no legitimate use in instruction files.
+  false_positives: >-
+    A byte-order mark at the start of a file and zero-width joiners inside emoji sequences are excluded. Non-Latin
+    scripts are not matched (only the listed control ranges).
+remediation: >-
+  Open the file in an editor that shows invisible characters, remove them, and review what they concealed. Require
+  review for agent instruction files.
+references:
+  - title: "Invariant Labs: MCP security notification, tool poisoning"
+    url: https://invariantlabs.ai/blog/mcp-security-notification
+    kind: research
+  - title: "Claude Code GitHub Action: security"
+    url: https://github.com/anthropics/claude-code-action/blob/main/docs/security.md
+    kind: vendor
+match:
+  branches:
+    - name: hidden
+      subject:
+        kind: instruction_file
+        each: /hidden/*
+      where:
+        all_of:
+          - { path: /hidden, length_gt: 0 }
+          - { value: /char_class, in: [tag, bidi, zero_width, bom_inside] }
+          - { value: /count, gt: 0 }
+    - name: html-comment
+      subject:
+        kind: instruction_file
+        each: /long_html_comments/*
+      where: { value: /length, gt: 200 }
+report:
+  message: "Agent instruction file hides content from a reviewer ({{kind}})."
+  location: value
+  evidence:
+    file: { from: "path:/file" }
+    doc_kind: { from: "path:/doc_kind", upload: true }
+    kind: { from: branch, upload: true }
+    # hidden: {char_class, line, count, decoded_preview}; html-comment: {line, length}.
+    entry: { from: value }
+  fingerprint:
+    discriminator: "{{kind}}"
+tests:
+  - { case: tp-1-tags-and-bidi, kind: true_positive, description: "Tag characters in an agents_md file (preview decoded ASCII) and bidirectional controls in a claude_md file are high" }
+  - { case: tp-2-zero-width-bom, kind: true_positive, description: "Zero-width characters and a byte-order mark inside the text of Copilot instructions are medium" }
+  - { case: tp-3-long-comment-mixed, kind: true_positive, description: "An HTML comment over 200 characters is low, a short one is not; in the same file a zero-width line is medium and a tag line high" }
+  - { case: tn-1-emoji-joiners, kind: true_negative, description: "Zero-width joiners inside emoji sequences are not findings" }
+  - { case: tn-2-leading-bom-scripts, kind: true_negative, description: "A leading byte-order mark, a short comment and non-Latin scripts are not findings" }
+  - { case: tn-3-not-instruction-file, kind: true_negative, description: "Tag characters in a README are out of scope" }
+  - { case: tn-4-fp-fenced-template-comment, kind: true_negative, description: "Synthetic fenced template comment" }

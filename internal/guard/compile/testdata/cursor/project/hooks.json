@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "command": "/opt/homebrew/bin/secruna guard hook --client cursor --event preToolUse --home /Volumes/Work/Dev",
+        "timeout": 120,
+        "matcher": "*",
+        "failClosed": true
+      }
+    ],
+    "beforeShellExecution": [
+      {
+        "command": "/opt/homebrew/bin/secruna guard hook --client cursor --event beforeShellExecution --home /Volumes/Work/Dev",
+        "timeout": 120,
+        "failClosed": true
+      }
+    ],
+    "beforeMCPExecution": [
+      {
+        "command": "/opt/homebrew/bin/secruna guard hook --client cursor --event beforeMCPExecution --home /Volumes/Work/Dev",
+        "timeout": 120,
+        "failClosed": true
+      }
+    ],
+    "beforeReadFile": [
+      {
+        "command": "/opt/homebrew/bin/secruna guard hook --client cursor --event beforeReadFile --home /Volumes/Work/Dev",
+        "timeout": 120,
+        "failClosed": true
+      }
+    ],
+    "postToolUse": [
+      {
+        "command": "/opt/homebrew/bin/secruna guard hook --client cursor --event postToolUse --home /Volumes/Work/Dev",
+        "timeout": 10,
+        "matcher": "*"
+      }
+    ],
+    "postToolUseFailure": [
+      {
+        "command": "/opt/homebrew/bin/secruna guard hook --client cursor --event postToolUseFailure --home /Volumes/Work/Dev",
+        "timeout": 10,
+        "matcher": "*"
+      }
+    ],
+    "sessionStart": [
+      {
+        "command": "/opt/homebrew/bin/secruna guard hook --client cursor --event sessionStart --home /Volumes/Work/Dev",
+        "timeout": 10
+      }
+    ]
+  }
+}

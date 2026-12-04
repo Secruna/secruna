@@ -1,0 +1,18 @@
+# A valid user policy: one approver rule (POL-W022 on a device without enrolment) and two tests.
+version: 1
+name: acme-valid
+mode: observe
+
+rules:
+  - id: push-needs-lead
+    when: { kind: shell, class: publish }
+    then: { ask: { approvers: leads } }
+    reason: "Publishing needs a lead."
+
+tests:
+  - name: "push goes to the leads"
+    action: { shell: "git push origin main" }
+    expect: { ask: { approvers: leads } }
+  - name: "status runs"
+    action: { shell: "git status" }
+    expect: auto

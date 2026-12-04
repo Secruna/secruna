@@ -1,0 +1,30 @@
+# Fixture: the release workflow with a pull_request trigger
+# beside the tag push (rule W12): a pull request would start the jobs of the environment release.
+name: release
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+
+permissions: {}
+
+jobs:
+  platforms:
+    name: platforms
+    uses: ./.github/workflows/platforms.yml
+    permissions:
+      contents: read
+  release:
+    name: release
+    needs: [platforms]
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Verify the signature and the checksums
+        run: |
+          bin/cosign verify-blob --bundle checksums.txt.sigstore.json checksums.txt
+          sha256sum --check --strict checksums.txt
+      - name: Create the draft release
+        run: gh release create "$TAG" --draft --verify-tag dist/*

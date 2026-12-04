@@ -1,0 +1,4 @@
+R1 only: an external test of a package (package cli_test) names the module path that the platform code had while it
+lived in this tree, in a string: no import, so the graph cannot see it, but the text rule reads test code as well.
+-- internal/cli/cli_test.go --
+package cli_test; import "testing"; const module = "github.com/secruna/secruna/ee/api"; func TestCLI(*testing.T) { _ = module }

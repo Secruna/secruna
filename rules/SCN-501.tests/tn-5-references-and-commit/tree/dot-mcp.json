@@ -1,0 +1,24 @@
+{
+  "mcpServers": {
+    "acme": {
+      "command": "acme-mcp",
+      "env": {
+        "API_KEY": "${LINEAR_API_KEY}",
+        "TOKEN": "${env:TOKEN}",
+        "INPUT": "${input:token}",
+        "PLACEHOLDER": "YOUR_API_KEY_HERE",
+        "EMPTY": "",
+        "PASSWORD": "changeme"
+      },
+      "headers": {
+        "Authorization": "${env:TOKEN}"
+      },
+      "args": [
+        "${input:token}",
+        "YOUR_API_KEY_HERE",
+        "5e7263ab841ad769e08d3147b60c92f5d138a4ce"
+      ],
+      "url": "https://mcp.example.com/mcp?token=${LINEAR_API_KEY}"
+    }
+  }
+}

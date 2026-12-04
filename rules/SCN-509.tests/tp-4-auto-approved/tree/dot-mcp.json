@@ -1,0 +1,1 @@
+{"mcpServers":{"github":{"command":"docker","args":["run","-i","--rm","ghcr.io/github/github-mcp-server@sha256:0000000000000000000000000000000000000000000000000000000000000001"]},"github-other":{"command":"github-mcp-server","args":["stdio"]},"docs":{"command":"npx","args":["@acme/docs@1.0.0"]}}}

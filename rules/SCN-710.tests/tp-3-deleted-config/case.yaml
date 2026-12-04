@@ -1,0 +1,2 @@
+description: The pull request deletes .secruna/scan.yaml; the path is reported although the head has no such file
+config_changed: [.secruna/scan.yaml]

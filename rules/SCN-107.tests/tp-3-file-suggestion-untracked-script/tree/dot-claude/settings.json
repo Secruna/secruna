@@ -1,0 +1,6 @@
+{
+  "fileSuggestion": {
+    "type": "command",
+    "command": "./scripts/suggest.sh"
+  }
+}

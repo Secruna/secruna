@@ -1,0 +1,143 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package sign
+
+import (
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/secruna/secruna/pkg/canon"
+)
+
+// Verification of a key-set rotation (policy-language C.7, conventions §5.1 and §5.2, ADR 0012
+// decision 5): a new key set is accepted only when a bundle key of the pinned key set signs it, valid and not
+// revoked at its issued_at, and every key of the new set has the purpose bundle.
+
+// rotation returns the envelope of a key set with keys, issued at issued ("" leaves issued_at out), signed by the
+// signers in order.
+func rotation(t *testing.T, issued string, keys []keyJSON, signers ...signer) *Envelope {
+	t.Helper()
+	payload, err := canon.Marshal(feedSetJSON{Schema: "secruna.keyset/v1", IssuedAt: issued, Keys: keys})
+	if err != nil {
+		t.Fatalf("canonical key set: %v", err)
+	}
+	return multiSigned(t, KeySetPayloadType, payload, signers...)
+}
+
+// TestRotationAccepted: the scheduled rotation of C.7. The pinned
+// set has key 1; Control publishes a set with keys 1 and 2, signed by key 1. The new set is accepted, and key 2 is
+// accepted under the new set and not under the pinned one.
+func TestRotationAccepted(t *testing.T) {
+	t.Parallel()
+	key1, key2 := orgEdKey("bundle-1", "bundle"), orgEdKey("bundle-2", "bundle")
+	pinned := loadSet(t, key1)
+	for _, signers := range [][]signer{
+		{{name: "bundle-1"}},
+		{{name: "bundle-2"}, {name: "bundle-1"}}, // rotation overlap: the new key signs too
+	} {
+		next, err := VerifyRotation(pinned, rotation(t, artefactAt, []keyJSON{key1, key2}, signers...))
+		if err != nil || next == nil || len(next.keys) != 2 {
+			t.Fatalf("signers %v: key set %v, error %v; want the new key set with two keys", signers, next, err)
+		}
+		env := multiSigned(t, bundleType, artefact(t), signer{name: "bundle-2"})
+		if _, kid, err := Accept(env, next); err != nil || kid != "test-bundle-2" {
+			t.Fatalf("bundle signed by the new key under the new key set: key %q, error %v", kid, err)
+		}
+		if _, _, err := Accept(env, pinned); !errors.Is(err, ErrUnknownKey) {
+			t.Fatalf("bundle signed by the new key under the pinned key set: %v, want ErrUnknownKey", err)
+		}
+	}
+	t.Log("rotation signed by the pinned key: accepted")
+}
+
+// TestRotationRejected covers the rejected rotations: each returns
+// no key set, wraps the named error and has the rejection value of policy-language C.5.
+func TestRotationRejected(t *testing.T) {
+	t.Parallel()
+	key1, key2 := orgEdKey("bundle-1", "bundle"), orgEdKey("bundle-2", "bundle")
+	pinned := loadSet(t, key1,
+		withTimes(orgEdKey("bundle-revoked", "bundle"), "", revokedAt),
+		orgEdKey("audit-1", "audit"),
+	)
+	many := make([]keyJSON, 17)
+	for i := range many {
+		many[i] = orgEdKey("bundle-1"+string(rune('a'+i)), "bundle")
+	}
+	bundleEnv := multiSigned(t, bundleType, artefact(t), signer{name: "bundle-1"})
+	for _, tc := range []struct {
+		name      string
+		env       *Envelope
+		want      error
+		rejection string
+	}{
+		{"signed by an unknown key", rotation(t, artefactAt, []keyJSON{key1, key2}, signer{name: "bundle-9"}), ErrUnknownKey, "unknown_key"},
+		{"signed by the new key only", rotation(t, artefactAt, []keyJSON{key1, key2}, signer{name: "bundle-2"}), ErrUnknownKey, "unknown_key"},
+		{"unknown key and a broken signature of the pinned key", rotation(t, artefactAt, []keyJSON{key1, key2}, signer{name: "bundle-9"}, signer{name: "bundle-1", broken: true}), ErrSignatureMismatch, "signature_invalid"},
+		{"signed by a pinned key revoked before issued_at", rotation(t, artefactAt, []keyJSON{key2}, signer{name: "bundle-revoked"}), ErrKeyRevoked, "signature_invalid"},
+		{"signed by a pinned key of another purpose", rotation(t, artefactAt, []keyJSON{key2}, signer{name: "audit-1"}), ErrWrongPurpose, "signature_invalid"},
+		{"new key set with a key of another purpose", rotation(t, artefactAt, []keyJSON{key1, orgEdKey("audit-2", "audit")}, signer{name: "bundle-1"}), ErrWrongPurpose, "signature_invalid"},
+		{"new key set that is not valid", rotation(t, artefactAt, many, signer{name: "bundle-1"}), ErrKeySet, "schema_invalid"},
+		{"new key set without issued_at", rotation(t, "", []keyJSON{key1, key2}, signer{name: "bundle-1"}), ErrNoTimestamp, "schema_invalid"},
+		{"envelope of another payload type", bundleEnv, ErrPayloadType, "schema_invalid"},
+		{"no envelope", nil, ErrNoSignatures, "schema_invalid"},
+	} {
+		next, err := VerifyRotation(pinned, tc.env)
+		if next != nil || !errors.Is(err, tc.want) || Rejection(err) != tc.rejection {
+			t.Errorf("%s: key set %v, error %v, rejection %q; want no key set, %v and %q", tc.name, next, err, Rejection(err), tc.want, tc.rejection)
+			continue
+		}
+		t.Logf("%s: rejected with %s: %v", tc.name, Rejection(err), err)
+	}
+	if next, err := VerifyRotation(nil, rotation(t, artefactAt, []keyJSON{key1}, signer{name: "bundle-1"})); next != nil || !errors.Is(err, ErrKeySet) {
+		t.Errorf("no pinned key set: key set %v, error %v; want ErrKeySet", next, err)
+	}
+	if Rejection(nil) != "" {
+		t.Errorf("Rejection(nil) = %q, want empty", Rejection(nil))
+	}
+}
+
+// FuzzVerifyRotation: LoadKeySet and VerifyRotation do not panic on any key set or envelope text, an error comes
+// with no key set and has a rejection value, and an accepted rotation lists bundle keys only.
+func FuzzVerifyRotation(f *testing.F) {
+	key1, key2 := orgEdKey("bundle-1", "bundle"), orgEdKey("bundle-2", "bundle")
+	pinnedText, err := json.Marshal(keySetJSON{Schema: "secruna.keyset/v1", Keys: []keyJSON{key1}})
+	if err != nil {
+		f.Fatal(err)
+	}
+	payload, err := canon.Marshal(feedSetJSON{Schema: "secruna.keyset/v1", IssuedAt: artefactAt, Keys: []keyJSON{key1, key2}})
+	if err != nil {
+		f.Fatal(err)
+	}
+	sig := ed25519.Sign(orgKey("bundle-1"), refPAE(KeySetPayloadType, payload))
+	envText, err := json.Marshal(envJSON{PayloadType: KeySetPayloadType, Payload: b64(payload), Signatures: []sigJSON{{KeyID: "test-bundle-1", Sig: b64(sig)}}})
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(pinnedText, envText)
+	f.Add(payload, envText)
+	f.Add(pinnedText, payload)
+	f.Fuzz(func(t *testing.T, keySetText, envelopeText []byte) {
+		pinned, err := LoadKeySet(keySetText)
+		if (pinned == nil) == (err == nil) {
+			t.Fatalf("LoadKeySet: key set %v with error %v", pinned, err)
+		}
+		env, err := ParseEnvelope(envelopeText)
+		if err != nil {
+			return
+		}
+		next, err := VerifyRotation(pinned, env)
+		if (next == nil) == (err == nil) || (err != nil && Rejection(err) == "") {
+			t.Fatalf("VerifyRotation: key set %v with error %v", next, err)
+		}
+		if next != nil {
+			for _, k := range next.keys {
+				if k.purpose != PurposeBundle {
+					t.Fatalf("accepted rotation lists a key of purpose %s", k.purpose)
+				}
+			}
+		}
+	})
+}

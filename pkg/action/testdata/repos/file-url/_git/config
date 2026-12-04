@@ -1,0 +1,6 @@
+[core]
+	repositoryformatversion = 0
+	bare = false
+[remote "origin"]
+	url = file:///srv/git/app.git
+	fetch = +refs/heads/*:refs/remotes/origin/*

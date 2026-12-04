@@ -1,0 +1,7 @@
+{
+  "action_fingerprint": "sha256:3e1f9a7b5c3d1e0f2a4b6c8d0e2f4a6b8c0d2e4f6a8b0c2d4e6f8a0b2c4d6e8f",
+  "fingerprint_version": 2,
+  "bindings_sha256": "sha256:9f2d5c1e7a3b8d4f6e0a2c9b1d7e5f3a8c6b4d2e0f9a7c5b3d1e8f6a4c2b0d9e",
+  "rule_id": "team:payments/push-to-main-needs-lead",
+  "local_event_id": "evt_01jd4aa1b4d7g0j3m6p9s2v5y8"
+}

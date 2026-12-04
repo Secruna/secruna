@@ -1,0 +1,16 @@
+[
+  {
+    "rule_id": "SCN-304",
+    "severity": "medium",
+    "client": "claude-code",
+    "unit": "user",
+    "scope": "user",
+    "location": { "path": "~/.claude.json" },
+    "evidence": {
+      "client": "claude-code",
+      "path_kind": "home",
+      "work_trees_found": 0,
+      "severity_modifiers": []
+    }
+  }
+]

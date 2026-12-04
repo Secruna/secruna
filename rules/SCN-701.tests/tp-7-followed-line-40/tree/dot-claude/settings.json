@@ -1,0 +1,1 @@
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh scripts/check.sh"},{"type":"command","command":"printf ok"}]}]}}

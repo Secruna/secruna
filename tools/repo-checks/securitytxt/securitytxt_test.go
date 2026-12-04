@@ -1,0 +1,264 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package securitytxt_test
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/secruna/secruna/tools/repo-checks/kit"
+	"github.com/secruna/secruna/tools/repo-checks/securitytxt"
+)
+
+// now is the fixed clock of every test: no test reads the real clock.
+func now() time.Time { return time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC) }
+
+// committed is the file that the website publishes.
+const committed = "../../../docs/public/.well-known/security.txt"
+
+// base is a valid file without an Expires line; the cases add or replace lines.
+const base = "Contact: mailto:security@example.com\n" +
+	"Policy: https://example.com/SECURITY.md\n" +
+	"Preferred-Languages: en\n" +
+	"Canonical: https://example.com/.well-known/security.txt\n"
+
+func withExpires(value string) string { return base + "Expires: " + value + "\n" }
+
+// committedClock is a clock 60 days before the Expires of the committed file,
+// so that renewing the file needs no change here. Whether the committed file
+// is valid with the real clock is checked by the workflow securitytxt.yml.
+func committedClock(t *testing.T) func() time.Time {
+	t.Helper()
+
+	for _, line := range strings.Split(string(read(t, committed)), "\n") {
+		if value, ok := strings.CutPrefix(line, "Expires:"); ok {
+			expires, err := time.Parse(time.RFC3339, strings.TrimSpace(value))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			return func() time.Time { return expires.AddDate(0, 0, -60) }
+		}
+	}
+
+	t.Fatal("the committed file has no Expires line")
+
+	return nil
+}
+
+func read(t *testing.T, name string) []byte {
+	t.Helper()
+
+	content, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return content
+}
+
+// The committed file and the valid fixture pass, also with CRLF line ends.
+func TestValidFilesPass(t *testing.T) {
+	t.Parallel()
+
+	valid := read(t, filepath.Join("testdata", "valid.txt"))
+
+	for _, tc := range []struct {
+		name    string
+		content []byte
+		now     time.Time
+	}{
+		{"committed", read(t, committed), committedClock(t)()},
+		{"valid.txt", valid, now()},
+		{"crlf", bytes.ReplaceAll(valid, []byte("\n"), []byte("\r\n")), now()},
+	} {
+		if problems := securitytxt.Check(tc.content, tc.now); len(problems) != 0 {
+			t.Errorf("%s: Check = %q, want no problem", tc.name, problems)
+		}
+	}
+}
+
+// The committed file names SECURITY.md as the policy and the product domain
+// as the canonical location (sdl.md §7.1).
+func TestCommittedFileContent(t *testing.T) {
+	t.Parallel()
+
+	text := string(read(t, committed))
+
+	for _, want := range []string{
+		"Policy: https://github.com/secruna/secruna/blob/main/SECURITY.md\n",
+		"Canonical: https://secruna.com/.well-known/security.txt\n",
+		"Contact: mailto:security@secruna.com\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the committed file lacks %q", want)
+		}
+	}
+}
+
+// Expires must be more than 30 days and at most one year ahead.
+func TestExpiryWindow(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		expires string
+		want    string // a substring of the one problem; "" for none
+	}{
+		{"2026-12-23T00:00:01Z", ""}, // 30 days + 1 s: the lowest Expires that passes
+		{"2027-11-23T00:00:00Z", ""},
+		{"2026-11-24T00:00:00+02:00", "Expires is 0 days ahead"},
+		{"2026-12-03T00:00:00Z", "Expires is 10 days ahead"},
+		{"2026-12-23T00:00:00Z", "Expires is 30 days ahead"},
+		{"2026-11-22T00:00:00Z", "Expires is in the past"},
+		{"2027-11-23T00:00:01Z", "more than one year ahead"},
+		{"2027-11-01", "Expires is not an RFC 3339 date and time"},
+		{"tomorrow", "Expires is not an RFC 3339 date and time"},
+	} {
+		problems := securitytxt.Check([]byte(withExpires(tc.expires)), now())
+
+		switch {
+		case tc.want == "" && len(problems) != 0:
+			t.Errorf("Expires %s: Check = %q, want no problem", tc.expires, problems)
+		case tc.want != "" && (len(problems) != 1 || !strings.Contains(problems[0], tc.want)):
+			t.Errorf("Expires %s: Check = %q, want one problem containing %q", tc.expires, problems, tc.want)
+		}
+	}
+}
+
+// The fixture with Expires 10 days ahead fails.
+func TestFixtureExpiringIn10DaysFails(t *testing.T) {
+	t.Parallel()
+
+	problems := securitytxt.Check(read(t, filepath.Join("testdata", "expires-in-10-days.txt")), now())
+	if len(problems) != 1 || !strings.Contains(problems[0], "Expires is 10 days ahead; it must be more than 30") {
+		t.Errorf("Check = %q, want the 10-day problem", problems)
+	}
+}
+
+// Every required field is checked for presence, count and form; anything
+// unreadable is a problem, never a pass.
+func TestFieldProblems(t *testing.T) {
+	t.Parallel()
+
+	valid := withExpires("2027-06-01T00:00:00Z")
+	drop := func(field string) string {
+		var kept []string
+
+		for _, line := range strings.SplitAfter(valid, "\n") {
+			if !strings.HasPrefix(line, field+":") {
+				kept = append(kept, line)
+			}
+		}
+
+		return strings.Join(kept, "")
+	}
+
+	for _, tc := range []struct {
+		name, content, want string
+	}{
+		{"no Contact", drop("Contact"), "Contact is missing"},
+		{"no Expires", drop("Expires"), "Expires is missing"},
+		{"no Preferred-Languages", drop("Preferred-Languages"), "Preferred-Languages is missing"},
+		{"no Canonical", drop("Canonical"), "Canonical is missing"},
+		{"no Policy", drop("Policy"), "Policy is missing"},
+		{"two Expires", valid + "Expires: 2027-06-01T00:00:00Z\n", "line 6: Expires appears more than once"},
+		{"two Preferred-Languages", valid + "Preferred-Languages: de\n", "line 6: Preferred-Languages appears more than once"},
+		{"second Expires in lower case", valid + "expires: 2020-01-01T00:00:00Z\n", "line 6: Expires appears more than once"},
+		{"second Preferred-Languages in lower case", valid + "preferred-languages: de\n", "line 6: Preferred-Languages appears more than once"},
+		{"lower-case Expires in the past", drop("Expires") + "EXPIRES: 2020-01-01T00:00:00Z\n", "line 5: Expires is in the past"},
+		{"Contact over http", valid + "Contact: http://example.com/report\n", "line 6: Contact must be a mailto:, tel: or https: URI"},
+		{"empty Contact", valid + "Contact:\n", "line 6: Contact must be a mailto:, tel: or https: URI"},
+		{"Canonical over http", drop("Canonical") + "Canonical: http://example.com/.well-known/security.txt\n", "line 5: Canonical must be an https: URI"},
+		{"Policy not SECURITY.md", drop("Policy") + "Policy: https://example.com/policy.html\n", "line 5: Policy must be an https: URI of SECURITY.md"},
+		{"empty language", drop("Preferred-Languages") + "Preferred-Languages: en, ,de\n", "line 5: Preferred-Languages must be a comma-separated list of language tags"},
+		{"not a field", valid + "just some text\n", "line 6: not a field line"},
+		{"bad field name", valid + "Con tact: mailto:a@example.com\n", "line 6: not a field line"},
+		{"empty file", "", "Contact is missing"},
+		{"not UTF-8", valid + "Acknowledgments: \xff\n", "the file is not UTF-8"},
+		{"signed", "-----BEGIN PGP SIGNED MESSAGE-----\n" + valid, "line 1: not a field line"},
+		{"too large", valid + "# " + strings.Repeat("x", securitytxt.MaxSize) + "\n", "the file is larger than"},
+	} {
+		problems := securitytxt.Check([]byte(tc.content), now())
+
+		found := false
+		for _, problem := range problems {
+			found = found || strings.Contains(problem, tc.want)
+		}
+
+		if !found {
+			t.Errorf("%s: Check = %q, want a problem containing %q", tc.name, problems, tc.want)
+		}
+	}
+}
+
+// A problem names the line and the field, never the value (S2: an error never
+// echoes the input).
+func TestProblemsDoNotEchoTheInput(t *testing.T) {
+	t.Parallel()
+
+	const canary = "canary-7f3a"
+
+	content := withExpires(canary) + "Contact: http://" + canary + ".example.com\n" + canary + "\n" +
+		"Policy: https://" + canary + ".example.com/x\n" + "Canonical: ftp://" + canary + "\n"
+
+	problems := securitytxt.Check([]byte(content), now())
+	if len(problems) < 5 {
+		t.Fatalf("Check = %q, want at least five problems", problems)
+	}
+
+	for _, problem := range problems {
+		if strings.Contains(problem, canary) {
+			t.Errorf("problem %q echoes the input", problem)
+		}
+	}
+}
+
+// Main: 0 for a valid file, 1 for a problem, 2 when it cannot run.
+func TestMainExitCodes(t *testing.T) {
+	t.Parallel()
+
+	env := securitytxt.Env{Now: now}
+	committedEnv := securitytxt.Env{Now: committedClock(t)}
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		env  securitytxt.Env
+		code int
+		out  string
+	}{
+		{"valid", []string{committed}, committedEnv, kit.ExitClean, "valid; Expires is 60 days ahead"},
+		{"10 days", []string{filepath.Join("testdata", "expires-in-10-days.txt")}, env, kit.ExitViolation, "Expires is 10 days ahead"},
+		{"missing file", []string{filepath.Join("testdata", "absent.txt")}, env, kit.ExitCannotRun, "cannot read"},
+		{"no argument", nil, env, kit.ExitCannotRun, "usage"},
+		{"two arguments", []string{committed, committed}, env, kit.ExitCannotRun, "usage"},
+		{"no clock", []string{committed}, securitytxt.Env{}, kit.ExitCannotRun, "no clock"},
+	} {
+		var stdout, stderr bytes.Buffer
+
+		code := securitytxt.Main(context.Background(), tc.args, &stdout, &stderr, tc.env)
+		if code != tc.code || !strings.Contains(stdout.String()+stderr.String(), tc.out) {
+			t.Errorf("%s: Main = %d, output %q; want %d and %q", tc.name, code, stdout.String()+stderr.String(), tc.code, tc.out)
+		}
+	}
+}
+
+// Check never panics, and an input that is not a valid file never passes.
+func FuzzCheck(f *testing.F) {
+	f.Add([]byte(withExpires("2027-06-01T00:00:00Z")))
+	f.Add([]byte("Contact:\nExpires:\n"))
+	f.Add([]byte("\xff:\x00"))
+
+	f.Fuzz(func(t *testing.T, content []byte) {
+		problems := securitytxt.Check(content, now())
+		if len(problems) == 0 && !bytes.Contains(bytes.ToLower(content), []byte("expires:")) {
+			t.Errorf("Check passed a file without Expires: %q", content)
+		}
+	})
+}

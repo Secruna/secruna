@@ -1,0 +1,4 @@
+# SHA-256 digests of the secruna release archives that this action tag may install
+# (scan-engine.md §10.1). One line per archive, "<sha256>  secruna_<version>_<os>_<arch>.<ext>",
+# written by the action's release pipeline after it has verified the release (NFR-0.6).
+# install.sh refuses any version without lines here. No release exists yet, so none is listed.

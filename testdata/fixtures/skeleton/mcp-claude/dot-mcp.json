@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "files": {
+      "command": "npx",
+      "args": ["-y", "@acme/mcp-files@1.4.2", "/work/acme/docs"],
+      "env": { "LINEAR_API_KEY": "${LINEAR_API_KEY}" }
+    },
+    "docs": {
+      "url": "https://MCP.example.com/v1/mcp",
+      "headers": { "Authorization": "Bearer ${DOCS_TOKEN}", "X-Team": "acme" },
+      "headersHelper": "/work/acme/bin/mcp-headers.sh"
+    },
+    "tracker": {
+      "type": "stdio",
+      "command": "/usr/local/bin/tracker-mcp",
+      "args": ["--stdio"],
+      "cwd": "./tools",
+      "env": { "GITHUB_TOKEN": "{{secret:github_token:1}}" }
+    }
+  }
+}

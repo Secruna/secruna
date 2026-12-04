@@ -1,0 +1,27 @@
+on: push
+jobs:
+  case0:
+    permissions: {contents: read}
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        with: {allowed_bots: "Alice"}
+  case1:
+    permissions: {contents: read}
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        with: {allow_fork_prs: "false"}
+  case2:
+    permissions: {contents: read}
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        with: {restrict_untrusted_prs: "true"}
+  case3:
+    permissions: {contents: read}
+    steps:
+      - uses: openai/codex-action@v1
+        with: {allow-users: "Alice"}
+  case4:
+    permissions: {contents: read}
+    steps:
+      - uses: openai/codex-action@v1
+        with: {allow-bots: "false"}

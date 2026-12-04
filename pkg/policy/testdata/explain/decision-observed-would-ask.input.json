@@ -1,0 +1,34 @@
+{
+  "decision": "decision-observed-would-ask.json",
+  "client": "cursor",
+  "args": [["push", "origin", "feature/x"]],
+  "per_client": [
+    {"client": "cursor", "note": "hook (observe: records only)"}
+  ],
+  "action": {
+    "schema": "secruna.action/v1",
+    "client": "cursor",
+    "native_event": "beforeShellExecution",
+    "native_tool": "Shell",
+    "kind": "shell",
+    "session": {"mode": "interactive", "mode_source": "default"},
+    "cwd": "/home/alice/app",
+    "repo": {"root": "/home/alice/app", "remote": "github.com/acme/app", "branch": "feature/x"},
+    "workspace_roots": ["/home/alice/app"],
+    "shell": {
+      "command": "git push origin feature/x",
+      "dialect": "posix",
+      "class": "publish",
+      "tags": ["network"],
+      "segments": [
+        {"program": "git", "subcommand": "push", "class": "publish", "tags": ["network"], "rule": "git.push", "cwd": "/home/alice/app"}
+      ]
+    },
+    "paths": [],
+    "paths_unresolved": false,
+    "hosts": [{"host": "github.com", "scheme": "ssh", "source": "git_remote"}],
+    "secrets": [],
+    "input_sha256": "sha256:42af724ac992ba6cf17f09474505f6cb4ae9e056d9ed0f61cd07e51bf6f938b9",
+    "fingerprint": "sha256:3e1f9a7b5c3d1e0f2a4b6c8d0e2f4a6b8c0d2e4f6a8b0c2d4e6f8a0b2c4d6e8f"
+  }
+}

@@ -1,0 +1,3 @@
+[
+  {"rule_id": "SCN-401", "severity": "high", "confidence": "low", "unit": "user", "scope": "user", "location": {"path": "~/.config/Code/User/settings.json"}, "evidence": {"key": "chat.tools.global.autoApprove", "value": true, "scope": "user", "environment": "workstation", "severity_modifiers": []}}
+]

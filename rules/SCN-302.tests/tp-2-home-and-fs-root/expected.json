@@ -1,0 +1,26 @@
+[
+  {
+    "rule_id": "SCN-302",
+    "severity": "high",
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 3
+    },
+    "evidence": {
+      "key": "doc.sandbox_workspace_write.writable_roots.0",
+      "value": "/"
+    }
+  },
+  {
+    "rule_id": "SCN-302",
+    "severity": "high",
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 4
+    },
+    "evidence": {
+      "key": "doc.sandbox_workspace_write.writable_roots.1",
+      "value": "~"
+    }
+  }
+]

@@ -1,0 +1,4 @@
+---
+mcpServers: [github]
+hooks: {}
+---

@@ -1,0 +1,8 @@
+version: 1
+name: org-base
+rules:
+  - id: npm-asks
+    when: { kind: shell, program: npm }
+    then: ask
+    reason: "Package manager."
+    relaxable_by: [user]

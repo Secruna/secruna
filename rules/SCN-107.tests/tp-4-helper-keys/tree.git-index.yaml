@@ -1,0 +1,3 @@
+# One committed settings file with every key of the data list claude_helper_keys
+tracked:
+  - .claude/settings.json

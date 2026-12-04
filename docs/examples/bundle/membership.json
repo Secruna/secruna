@@ -1,0 +1,25 @@
+{
+  "schema": "secruna.membership/v1",
+  "org_id": "org_01jcz8p4m2n6q8r0s2t4v6w8x0",
+  "device_id": "dev_01jd3m9x7k2q4w8e6r5t1y0v9z",
+  "user_id": "usr_01jcz9a3b5c7d9e1f3g5h7j9k1",
+  "user_display": "dev@acme.example",
+  "teams": [
+    {
+      "id": "team_01jd0a1b2c3d4e5f6g7h8j9k0m",
+      "name": "payments"
+    }
+  ],
+  "issued_at": "2026-11-22T14:31:06.000Z",
+  "valid_until": "2026-11-23T14:31:06.000Z",
+  "bundle_version": 12,
+  "settings": {
+    "policy_fetch_interval_s": 300,
+    "max_upload_detail": "standard",
+    "min_guard_version": "0.1.0",
+    "refuse_approvals_below_min": false
+  },
+  "policy": {
+    "max_age_hours": 72
+  }
+}

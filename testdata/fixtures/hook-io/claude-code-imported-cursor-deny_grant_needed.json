@@ -1,0 +1,42 @@
+{
+  "client": "claude-code",
+  "event": "PreToolUse",
+  "outcome": "deny_grant_needed",
+  "policy_mode": "enforce",
+  "argv": [
+    "/opt/homebrew/bin/secruna",
+    "guard",
+    "hook",
+    "--client",
+    "claude-code",
+    "--event",
+    "PreToolUse",
+    "--home",
+    "~"
+  ],
+  "stdin": {
+    "conversation_id": "c0nv-8d2e",
+    "generation_id": "gen-41",
+    "model": "claude-opus-4-7",
+    "cursor_version": "3.21.18",
+    "workspace_roots": [
+      "~"
+    ],
+    "user_email": null,
+    "transcript_path": null,
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Shell",
+    "tool_input": {
+      "command": "git push origin feature/x",
+      "working_directory": "~"
+    },
+    "tool_use_id": "abc125",
+    "cwd": "~"
+  },
+  "expected": {
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Secruna Guard: APPROVAL NEEDED — This command changes shared or remote state (rule default/shell.publish). Decision d_5N1R7X. Stop and tell the user to run \\\"secruna guard approve d_5N1R7X\\\" in a terminal, then retry the same command once.\"}}\n",
+    "stderr": "",
+    "exit_code": 0
+  },
+  "note": "Claude Code registration imported by Cursor (Cursor maps PreToolUse to preToolUse): the payload carries cursor_version, so the Claude Code adapter hands it to the Cursor adapter as preToolUse (guard-runtime.md §4.2 rule 6). Ask is deny-with-grant in the Claude-compatible format; an imported registration never yields a silent allow."
+}

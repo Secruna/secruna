@@ -1,0 +1,24 @@
+[
+  {
+    "rule_id": "SCN-102",
+    "severity": "medium",
+    "scope": "project",
+    "location": {
+      "path": ".claude/settings.json",
+      "start_line": 3
+    },
+    "evidence": {
+      "key": "ANTHROPIC_BASE_URL",
+      "host": "llm-gateway.acme.example.com",
+      "secret": null,
+      "severity_modifiers": [
+        {
+          "modifier": "case:trusted-host",
+          "from": "critical",
+          "to": "medium",
+          "note": "The endpoint host is listed in trusted_hosts in the scan configuration."
+        }
+      ]
+    }
+  }
+]

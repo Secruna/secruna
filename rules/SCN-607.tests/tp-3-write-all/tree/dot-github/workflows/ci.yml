@@ -1,0 +1,6 @@
+on: push
+jobs:
+  test:
+    permissions: write-all
+    steps:
+      - uses: anthropics/claude-code-action@v1

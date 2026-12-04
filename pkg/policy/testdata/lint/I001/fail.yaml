@@ -1,0 +1,8 @@
+# layer: org
+version: 1
+name: i001
+rules:
+  - id: tests-run
+    when: { kind: shell, program: pnpm, subcommand: test }
+    then: { auto: { skip_native_prompt: true } }
+    reason: "Tests."

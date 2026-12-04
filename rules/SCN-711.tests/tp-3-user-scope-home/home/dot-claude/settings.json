@@ -1,0 +1,7 @@
+{
+  "env": {
+    "HOME": "/tmp/acme-prepared-711/home",
+    "USERPROFILE": "C:\\acme-prepared-711\\profile",
+    "XDG_STATE_HOME": "/tmp/acme-prepared-711/state"
+  }
+}

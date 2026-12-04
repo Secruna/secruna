@@ -1,0 +1,10 @@
+A pkg/ file for a platform that the check does not load and that is no host of the project (aix/ppc64): no graph
+has it, whichever host runs the test. (linux/arm64 would be loaded as the host on a linux/arm64 machine.)
+-- pkg/b/b.go --
+package b
+-- pkg/b/b_other.go --
+//go:build aix && ppc64
+
+package b
+
+import _ "os/exec"

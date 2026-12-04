@@ -1,0 +1,586 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package versions
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
+)
+
+// TestMain turns the test binary into a fake client when it is started as
+// "<dir>/<program> --version". What the fake does is named by its
+// directory: "version" prints a version, "sleep" sleeps 5 s, "env" writes
+// its environment to env.out, "sentinel" creates the file sentinel. No
+// shell is involved anywhere.
+func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		os.Exit(fakeClient(os.Args[0]))
+	}
+
+	os.Exit(m.Run())
+}
+
+func fakeClient(self string) int {
+	dir := filepath.Dir(self)
+
+	switch filepath.Base(dir) {
+	case "sleep":
+		time.Sleep(5 * time.Second)
+	case "env":
+		environ := os.Environ()                                                                                         //nolint:forbidigo // the fake client reports the environment it was started with (criterion 5)
+		if err := os.WriteFile(filepath.Join(dir, "env.out"), []byte(strings.Join(environ, "\n")), 0o600); err != nil { //nolint:gosec // G703: the fake writes next to itself in a test directory
+			return 3
+		}
+	case "sentinel":
+		if err := os.WriteFile(filepath.Join(dir, "sentinel"), nil, 0o600); err != nil { //nolint:gosec // G703: the fake writes next to itself in a test directory
+			return 3
+		}
+	}
+
+	_, _ = io.WriteString(os.Stdout, "2.0.14 (Claude Code)\n")
+
+	return 0
+}
+
+// fake copies the test binary to <parent>/<mode>/<program> and returns
+// the directory.
+func fake(t *testing.T, parent, mode, program string) string {
+	t.Helper()
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatalf("test binary: %v", err)
+	}
+
+	data, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatalf("read test binary: %v", err)
+	}
+
+	dir := filepath.Join(parent, mode)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("create %s: %v", dir, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, program), data, 0o700); err != nil { //nolint:gosec // G703: writes the fake client into the test's own temporary directory
+		t.Fatalf("write fake: %v", err)
+	}
+
+	return dir
+}
+
+// env returns a Getenv over the given variables.
+func env(vars map[string]string) func(string) string {
+	return func(k string) string { return vars[k] }
+}
+
+// call is one recorded Runner call.
+type call struct {
+	path string
+	args []string
+	env  []string
+}
+
+// recorder records every call and returns out.
+type recorder struct {
+	mu    sync.Mutex
+	calls []call
+	out   []byte
+}
+
+func (r *recorder) Run(_ context.Context, path string, args, env []string) ([]byte, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.calls = append(r.calls, call{path, slices.Clone(args), slices.Clone(env)})
+
+	return r.out, nil
+}
+
+// failRunner fails the test when it is called.
+type failRunner struct{ t *testing.T }
+
+func (f failRunner) Run(_ context.Context, path string, _, _ []string) ([]byte, error) {
+	f.t.Errorf("a program was run: %s", path)
+	return nil, errors.New("must not run")
+}
+
+func realPath(t *testing.T, p string) string {
+	t.Helper()
+
+	r, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		t.Fatalf("resolve %s: %v", p, err)
+	}
+
+	return r
+}
+
+// TestNeverExecutesFromScannedRoot is criterion 2 and SEC-13: with a PATH
+// whose first entry is a directory inside the scanned repository holding a
+// fake claude, that file is not executed (its sentinel does not exist), the
+// version stays unknown and a diagnostic says why.
+func TestNeverExecutesFromScannedRoot(t *testing.T) {
+	t.Parallel()
+
+	repo := t.TempDir()
+	planted := fake(t, filepath.Join(repo, "bin"), "sentinel", "claude")
+	trusted := fake(t, t.TempDir(), "version", "claude")
+
+	res := Detect(t.Context(), Options{
+		Roots:  []string{repo},
+		Getenv: env(map[string]string{"PATH": planted + string(os.PathListSeparator) + trusted}),
+		Runner: ExecRunner{},
+	})
+
+	if _, err := os.Stat(filepath.Join(planted, "sentinel")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the fake claude inside the scanned root was executed (sentinel: %v)", err)
+	}
+
+	if len(res.Executed) != 0 {
+		t.Errorf("executed = %q, want nothing", res.Executed)
+	}
+
+	if slices.ContainsFunc(res.Versions, func(v Version) bool { return v.Program == "claude" }) {
+		t.Errorf("versions = %+v, want claude unknown", res.Versions)
+	}
+
+	i := slices.IndexFunc(res.Refused, func(r Refusal) bool { return r.Program == "claude" })
+	if i < 0 {
+		t.Fatalf("refused = %+v, want a refusal for claude", res.Refused)
+	}
+
+	if !strings.Contains(res.Refused[i].Reason, "scanned root") || res.Refused[i].Path == "" {
+		t.Errorf("refusal = %+v, want the path and the reason inside a scanned root", res.Refused[i])
+	}
+}
+
+// TestNeverExecutesRelativePath is SEC-13 condition 3 in the form of the
+// classic example (PATH=./bin:$PATH): a program found through a relative or
+// empty PATH entry is refused, and no later entry is tried.
+func TestNeverExecutesRelativePath(t *testing.T) {
+	work := t.TempDir()
+	planted := fake(t, work, "sentinel", "claude")
+	trusted := fake(t, t.TempDir(), "version", "claude")
+
+	t.Chdir(work)
+
+	for _, entry := range []string{"./sentinel", "sentinel"} {
+		res := Detect(t.Context(), Options{
+			Getenv: env(map[string]string{"PATH": entry + string(os.PathListSeparator) + trusted}),
+			Runner: failRunner{t},
+		})
+
+		if !slices.ContainsFunc(res.Refused, func(r Refusal) bool {
+			return r.Program == "claude" && strings.Contains(r.Reason, "relative")
+		}) {
+			t.Errorf("PATH entry %q: refused = %+v, want claude refused as relative", entry, res.Refused)
+		}
+	}
+
+	// The empty entry is the working directory: a claude there is refused.
+	t.Chdir(planted)
+
+	res := Detect(t.Context(), Options{
+		Getenv: env(map[string]string{"PATH": string(os.PathListSeparator) + trusted}),
+		Runner: failRunner{t},
+	})
+
+	if !slices.ContainsFunc(res.Refused, func(r Refusal) bool {
+		return r.Program == "claude" && r.Path == "claude" && strings.Contains(r.Reason, "relative")
+	}) {
+		t.Errorf("empty PATH entry: refused = %+v, want claude refused as relative", res.Refused)
+	}
+
+	if _, err := os.Stat(filepath.Join(planted, "sentinel")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the fake claude behind a relative PATH entry was executed (sentinel: %v)", err)
+	}
+}
+
+// TestNeverExecutesSymlinkIntoScannedRoot: a link outside every root that
+// resolves into a scanned root is refused (the resolved path counts).
+func TestNeverExecutesSymlinkIntoScannedRoot(t *testing.T) {
+	t.Parallel()
+
+	repo := t.TempDir()
+	planted := fake(t, repo, "sentinel", "claude")
+	link := t.TempDir()
+
+	if err := os.Symlink(filepath.Join(planted, "claude"), filepath.Join(link, "claude")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	res := Detect(t.Context(), Options{
+		Roots: []string{repo}, Getenv: env(map[string]string{"PATH": link}), Runner: failRunner{t},
+	})
+
+	if !slices.ContainsFunc(res.Refused, func(r Refusal) bool { return r.Program == "claude" }) {
+		t.Errorf("refused = %+v, want claude refused", res.Refused)
+	}
+}
+
+// TestNeverExecutesWritableByOthers: a file or directory that a user other
+// than the current user or root can write is refused (SEC-13 condition 2).
+func TestNeverExecutesWritableByOthers(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name          string
+		dirMode, mode os.FileMode
+	}{
+		{"group-writable file", 0o700, 0o770},
+		{"other-writable file", 0o700, 0o702},
+		{"group-writable directory", 0o770, 0o700},
+		{"other-writable directory", 0o707, 0o700},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := fake(t, t.TempDir(), "sentinel", "codex")
+			if err := os.Chmod(filepath.Join(dir, "codex"), tc.mode); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.Chmod(dir, tc.dirMode); err != nil {
+				t.Fatal(err)
+			}
+
+			res := Detect(t.Context(), Options{Getenv: env(map[string]string{"PATH": dir}), Runner: failRunner{t}})
+
+			if !slices.ContainsFunc(res.Refused, func(r Refusal) bool {
+				return r.Program == "codex" && strings.Contains(r.Reason, "writable")
+			}) {
+				t.Errorf("refused = %+v, want codex refused as writable by others", res.Refused)
+			}
+		})
+	}
+}
+
+// TestReducedEnvironment is criterion 5: the child's environment holds only
+// PATH and HOME (the fake prints its environment), and PATH holds no entry
+// inside a scanned root and no relative entry.
+func TestReducedEnvironment(t *testing.T) {
+	t.Parallel()
+
+	repo := t.TempDir()
+	// repo/bin exists, so that only the inside-a-root filter removes it.
+	if err := os.MkdirAll(filepath.Join(repo, "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := fake(t, t.TempDir(), "env", "claude")
+	path := strings.Join([]string{filepath.Join(repo, "bin"), "rel", "", dir}, string(os.PathListSeparator))
+
+	res := Detect(t.Context(), Options{
+		Roots:  []string{repo},
+		Getenv: env(map[string]string{"PATH": path, "HOME": "/home/alice", "SECRET_TOKEN": "x", "NODE_OPTIONS": "--require=/x"}),
+		Runner: ExecRunner{},
+	})
+
+	data, err := os.ReadFile(filepath.Join(dir, "env.out"))
+	if err != nil {
+		t.Fatalf("the fake did not run: %v (result %+v)", err, res)
+	}
+
+	got := strings.Split(strings.TrimSpace(string(data)), "\n")
+	slices.Sort(got)
+
+	want := []string{"HOME=/home/alice", "PATH=" + dir}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("child environment (-want +got):\n%s", diff)
+	}
+}
+
+// TestEnvironmentPerOS checks the allowed variables of each platform.
+func TestEnvironmentPerOS(t *testing.T) {
+	t.Parallel()
+
+	vars := env(map[string]string{
+		"PATH": "/usr/bin", "HOME": "/home/alice", "USERPROFILE": `C:\Users\alice`, "SystemRoot": `C:\Windows`, "OTHER": "x",
+	})
+
+	if diff := cmp.Diff([]string{"PATH=/usr/bin", "HOME=/home/alice"}, childEnv("linux", "/usr/bin", vars)); diff != "" {
+		t.Errorf("linux (-want +got):\n%s", diff)
+	}
+
+	want := []string{"PATH=/usr/bin", "HOME=/home/alice", `USERPROFILE=C:\Users\alice`, `SystemRoot=C:\Windows`}
+	if diff := cmp.Diff(want, childEnv("windows", "/usr/bin", vars)); diff != "" {
+		t.Errorf("windows (-want +got):\n%s", diff)
+	}
+}
+
+// TestTimeout is criterion 3: a fake client that sleeps 5 s is killed after
+// 2 s and the version stays unknown.
+func TestTimeout(t *testing.T) {
+	t.Parallel()
+
+	dir := fake(t, t.TempDir(), "sleep", "claude")
+	resolved := realPath(t, filepath.Join(dir, "claude"))
+	start := time.Now()
+
+	res := Detect(t.Context(), Options{Getenv: env(map[string]string{"PATH": dir}), Runner: ExecRunner{}})
+
+	if took := time.Since(start); took < Timeout || took > Timeout+2*time.Second {
+		t.Errorf("the run took %v, want about %v", took, Timeout)
+	}
+
+	if len(res.Versions) != 0 {
+		t.Errorf("versions = %+v, want claude unknown", res.Versions)
+	}
+
+	if diff := cmp.Diff([]string{resolved + " --version"}, res.Executed); diff != "" {
+		t.Errorf("executed (-want +got):\n%s", diff)
+	}
+}
+
+// TestDeadlineIsTwoSeconds: every run gets its own deadline of Timeout.
+func TestDeadlineIsTwoSeconds(t *testing.T) {
+	t.Parallel()
+
+	if Timeout != 2*time.Second {
+		t.Fatalf("Timeout = %v, want 2s (FR-1.7)", Timeout)
+	}
+
+	dir := fake(t, t.TempDir(), "version", "claude")
+
+	synctest.Test(t, func(t *testing.T) {
+		r := runnerFunc(func(ctx context.Context, _ string, _, _ []string) ([]byte, error) {
+			d, ok := ctx.Deadline()
+			if !ok || time.Until(d) != 2*time.Second {
+				t.Error("expected an exact two-second deadline")
+			}
+			return nil, nil
+		})
+		Detect(t.Context(), Options{Getenv: env(map[string]string{"PATH": dir}), Runner: r})
+	})
+}
+
+type runnerFunc func(ctx context.Context, path string, args, env []string) ([]byte, error)
+
+func (f runnerFunc) Run(ctx context.Context, path string, args, env []string) ([]byte, error) {
+	return f(ctx, path, args, env)
+}
+
+// TestExecutedAbsolutePaths is criterion 4: every program run is listed
+// with its absolute path, and the parsed version fills the client.
+func TestExecutedAbsolutePaths(t *testing.T) {
+	t.Parallel()
+
+	parent := t.TempDir()
+	dir := fake(t, parent, "version", "claude")
+	fake(t, parent, "version", "codex")
+
+	rec := &recorder{out: []byte("2.0.14\n")}
+	res := Detect(t.Context(), Options{Getenv: env(map[string]string{"PATH": dir}), Runner: rec})
+
+	want := []string{realPath(t, filepath.Join(dir, "claude")) + " --version", realPath(t, filepath.Join(dir, "codex")) + " --version"}
+	if diff := cmp.Diff(want, res.Executed); diff != "" {
+		t.Errorf("executed (-want +got):\n%s", diff)
+	}
+
+	for _, c := range rec.calls {
+		if !filepath.IsAbs(c.path) {
+			t.Errorf("run with a relative path %q", c.path)
+		}
+	}
+
+	wantV := []Version{{Client: "claude-code", Program: "claude", Version: "2.0.14"}, {Client: "codex", Program: "codex", Version: "2.0.14"}}
+	if diff := cmp.Diff(wantV, res.Versions); diff != "" {
+		t.Errorf("versions (-want +got):\n%s", diff)
+	}
+}
+
+// TestNoShell: the program is started directly with the single argument
+// --version, never through a shell.
+func TestNoShell(t *testing.T) {
+	t.Parallel()
+
+	dir := fake(t, t.TempDir(), "version", "copilot")
+	rec := &recorder{}
+
+	Detect(t.Context(), Options{Getenv: env(map[string]string{"PATH": dir}), Runner: rec})
+
+	if len(rec.calls) != 1 {
+		t.Fatalf("calls = %+v, want one", rec.calls)
+	}
+
+	if diff := cmp.Diff([]string{"--version"}, rec.calls[0].args); diff != "" {
+		t.Errorf("args (-want +got):\n%s", diff)
+	}
+
+	path := realPath(t, filepath.Join(dir, "copilot"))
+	cmd := command(t.Context(), path, []string{"PATH=/usr/bin"})
+
+	if cmd.Path != path || !slices.Equal(cmd.Args, []string{path, "--version"}) || cmd.Dir != filepath.Dir(path) {
+		t.Errorf("command = %s %q in %s, want %s --version, no shell", cmd.Path, cmd.Args, cmd.Dir, path)
+	}
+}
+
+// TestDetectorRunsOnce: a Detector shared by several units runs every
+// program once and reports the result to its first caller only.
+func TestDetectorRunsOnce(t *testing.T) {
+	t.Parallel()
+
+	dir := fake(t, t.TempDir(), "version", "claude")
+	rec := &recorder{out: []byte("2.0.14\n")}
+	d := NewDetector(Options{Getenv: env(map[string]string{"PATH": dir}), Runner: rec})
+
+	first, ok1 := d.Detect(t.Context())
+	_, ok2 := d.Detect(t.Context())
+
+	if !ok1 || ok2 || len(rec.calls) != 1 || len(first.Executed) != 1 {
+		t.Errorf("first %v, second %v, calls %d, executed %q; want one run reported once", ok1, ok2, len(rec.calls), first.Executed)
+	}
+}
+
+// TestNotFoundStaysUnknown: a program absent from PATH is neither run nor
+// refused, and no version is reported.
+func TestNotFoundStaysUnknown(t *testing.T) {
+	t.Parallel()
+
+	res := Detect(t.Context(), Options{Getenv: env(map[string]string{"PATH": t.TempDir()}), Runner: failRunner{t}})
+
+	if len(res.Executed)+len(res.Versions)+len(res.Refused) != 0 {
+		t.Errorf("result = %+v, want empty", res)
+	}
+}
+
+func TestChildPathResolvesLinks(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	link := filepath.Join(t.TempDir(), "bin")
+	if err := os.Symlink(repo, link); err != nil {
+		t.Fatal(err)
+	}
+	if got := safePath(link, resolveRoots([]string{repo})); got != "" {
+		t.Fatalf("child PATH retained a link into a scanned root: %q", got)
+	}
+}
+
+// Identity containment must work even when path spellings are unrelated.
+// A directory symlink provides a portable alias with real filesystem identity;
+// insideAny itself must not rely on the caller normalising the spelling.
+func TestContainmentUsesDirectoryIdentity(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	bin := fake(t, repo, "sentinel", "claude")
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(repo, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, path, root string
+	}{
+		{"candidate alias", filepath.Join(alias, "sentinel", "claude"), repo},
+		{"root alias", filepath.Join(bin, "claude"), alias},
+		{"directory alias", filepath.Join(alias, "sentinel"), repo},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !insideAny(tc.path, []string{tc.root}) {
+				t.Fatal("filesystem alias escaped scanned-root containment")
+			}
+		})
+	}
+}
+
+func TestContainmentFailsClosed(t *testing.T) {
+	t.Parallel()
+	root, outside := t.TempDir(), t.TempDir()
+	for _, tc := range []struct {
+		name, path, root string
+	}{
+		{"missing root", outside, filepath.Join(root, "missing")},
+		{"missing candidate", filepath.Join(outside, "missing"), root},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !insideAny(tc.path, []string{tc.root}) {
+				t.Fatal("unverifiable containment treated as outside scanned roots")
+			}
+		})
+	}
+	if insideAny(outside, []string{root}) {
+		t.Fatal("unrelated directory refused")
+	}
+}
+
+// On case-insensitive volumes this exercises an alias that EvalSymlinks
+// leaves unchanged. The symlink case also runs on case-sensitive volumes.
+func TestNeverExecutesRootAlias(t *testing.T) {
+	t.Parallel()
+	repo := filepath.Join(t.TempDir(), "repo")
+	planted := fake(t, repo, "sentinel", "claude")
+	link := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(repo, link); err != nil {
+		t.Fatal(err)
+	}
+	aliases := []string{link}
+	caseAlias := filepath.Join(filepath.Dir(repo), "REPO")
+	if _, err := os.Stat(caseAlias); err == nil {
+		aliases = append(aliases, caseAlias)
+	} else if errors.Is(err, os.ErrNotExist) {
+		t.Log("case-sensitive volume: directory identity covered by symlink alias")
+	} else {
+		t.Fatal(err)
+	}
+	for _, alias := range aliases {
+		path := filepath.Join(alias, "sentinel")
+		res := Detect(t.Context(), Options{
+			Roots: []string{repo}, Getenv: env(map[string]string{"PATH": path}), Runner: failRunner{t},
+		})
+		if len(res.Executed) != 0 || len(res.Versions) != 0 || len(res.Refused) != 1 ||
+			res.Refused[0].Program != "claude" || res.Refused[0].Path != filepath.Join(path, "claude") ||
+			!strings.Contains(res.Refused[0].Reason, "scanned root") {
+			t.Fatalf("alias detection = %+v, want unknown version and scanned-root refusal", res)
+		}
+		if got := safePath(path, resolveRoots([]string{repo})); got != "" {
+			t.Fatalf("child PATH retained a scanned-root alias: %q", got)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(planted, "sentinel")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("alias client ran: sentinel stat = %v", err)
+	}
+}
+
+func TestOutputBomb(t *testing.T) {
+	t.Parallel()
+	var out capped
+	bomb := []byte(strings.Repeat("x", maxOutput*100))
+	n, err := out.Write(bomb)
+	if n != len(bomb) || err != nil || len(out.buf) != maxOutput {
+		t.Fatalf("write = %d, %v; kept %d bytes", n, err, len(out.buf))
+	}
+	if _, ok := Parse("claude", out.buf); ok {
+		t.Fatal("output bomb parsed as a version")
+	}
+}
+
+func TestUnparsedOrFailedStaysUnknown(t *testing.T) {
+	t.Parallel()
+	dir := fake(t, t.TempDir(), "version", "claude")
+	for _, tc := range []struct {
+		name, out string
+		err       error
+	}{
+		{"empty", "", nil}, {"malformed", "unrecognised", nil}, {"failed", "1.2.3", errors.New("failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := runnerFunc(func(context.Context, string, []string, []string) ([]byte, error) { return []byte(tc.out), tc.err })
+			got := Detect(t.Context(), Options{Getenv: env(map[string]string{"PATH": dir}), Runner: r})
+			if len(got.Executed) != 1 || len(got.Versions) != 0 {
+				t.Fatalf("result = %+v", got)
+			}
+		})
+	}
+}

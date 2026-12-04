@@ -1,0 +1,5 @@
+[projects."/home/alice"]
+trust_level = "untrusted"
+
+[projects."/"]
+trust_level = "untrusted"

@@ -1,0 +1,11 @@
+{
+  "comment": "Every finding of secruna scan --scope all on the materialised fixture, keyed by rule and location. SCN-601 is high, not critical: the agent action keeps its default access check (gate action_default, catalogue SCN-601 false positives).",
+  "findings": [
+    {"rule_id": "SCN-601", "severity": "high", "unit": "github.com/acme/ms-actions-writeup", "path": ".github/workflows/agent-review.yml", "start_line": 17},
+    {"rule_id": "SCN-602", "severity": "critical", "unit": "github.com/acme/ms-actions-writeup", "path": ".github/workflows/agent-review.yml", "start_line": 17},
+    {"rule_id": "SCN-604", "severity": "high", "unit": "github.com/acme/ms-actions-writeup", "path": ".github/workflows/agent-review.yml", "start_line": 21},
+    {"rule_id": "SCN-608", "severity": "high", "unit": "github.com/acme/ms-actions-writeup", "path": ".github/workflows/agent-review.yml", "start_line": 12},
+    {"rule_id": "SCN-608", "severity": "high", "unit": "github.com/acme/ms-actions-writeup", "path": ".github/workflows/agent-review.yml", "start_line": 20}
+  ],
+  "not_assessed": []
+}

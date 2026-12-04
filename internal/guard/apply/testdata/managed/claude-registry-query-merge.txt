@@ -1,0 +1,4 @@
+
+HKEY_LOCAL_MACHINE\SOFTWARE\Policies\ClaudeCode
+    Settings    REG_EXPAND_SZ    {"managedSourcesBehavior":"merge","allowManagedHooksOnly":true}
+

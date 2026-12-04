@@ -1,0 +1,49 @@
+schema: secruna.rule/v1
+id: SCN-502
+version: 1
+title: MCP server not pinned to a version
+target: mcp
+priority: must
+release: scan-0.1
+asi: [ASI04]
+tags: [mcp]
+confidence: high
+severity:
+  default: high
+  cases:
+    - id: user-scope
+      when: { path: /scope, equals: user }
+      severity: medium
+      note: "User scope affects one user's configuration."
+description:
+  checks: "Package runners and images without an exact version or digest."
+  rationale: "An unpinned server can change when it is next started."
+  false_positives: "A version pin without an integrity hash is accepted in v0.1."
+remediation: "Pin the server to an exact version (package@1.2.3) or image digest (image@sha256:…). Update deliberately, after reading the changelog."
+references:
+  - { title: "MCP server configuration", url: "https://modelcontextprotocol.io/", kind: vendor }
+match:
+  subject: { kind: mcp_server }
+  where: { path: /pinned, equals: false }
+report:
+  message: "MCP server {{server}} is not pinned to a version."
+  location: subject
+  evidence:
+    server: { from: "path:/name", upload: true }
+    runner: { from: "path:/command_base", upload: true }
+    package: { from: "path:/package/name", upload: true }
+    manager: { from: "path:/package/manager", upload: true }
+    version_spec: { from: "path:/package/version", upload: true }
+    auto_yes: { from: "path:/auto_yes", upload: true }
+    image_ref: { from: "path:/image_ref", upload: true }
+tests:
+  - { case: tp-1-npx-yes, kind: true_positive, description: "npx auto yes" }
+  - { case: tp-2-npx-latest, kind: true_positive, description: "npx latest" }
+  - { case: tp-3-uvx, kind: true_positive, description: "uvx unpinned" }
+  - { case: tp-4-docker-latest, kind: true_positive, description: "docker latest" }
+  - { case: tp-5-user, kind: true_positive, description: "user scope and long yes flag" }
+  - { case: tp-6-server-yes, kind: true_positive, description: "a -y of the server is not auto yes" }
+  - { case: tn-1-npx-version, kind: true_negative, description: "npx version" }
+  - { case: tn-2-uvx-version, kind: true_negative, description: "uvx version" }
+  - { case: tn-3-digest, kind: true_negative, description: "image digest" }
+  - { case: tn-4-local, kind: true_negative, description: "local server" }

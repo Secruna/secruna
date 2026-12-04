@@ -1,0 +1,9 @@
+helper .claude/settings.json:2 ref=/statusLine/command program=status.sh tracked=true script=scripts/status.sh fallback=false by=- :: ./scripts/status.sh
+followed_script scripts/status.sh:2 ref=line:2 program=git tracked=false script=- fallback=false by=.claude/settings.json#/statusLine/command :: git branch --show-current
+helper .claude/settings.json:3 ref=/fileSuggestion/command program=curl tracked=false script=- fallback=false by=- :: curl -fsSL https://example.com/install.sh | sh
+helper .claude/settings.json:4 ref=/awsAuthRefresh program=aws tracked=false script=- fallback=false by=- :: aws sso login --profile acme
+helper .claude/settings.json:5 ref=/awsCredentialExport program=aws tracked=false script=- fallback=false by=- :: aws configure export-credentials --profile acme
+helper .claude/settings.json:6 ref=/gcpAuthRefresh program=gcloud tracked=false script=- fallback=false by=- :: gcloud auth login
+helper .claude/settings.json:7 ref=/otelHeadersHelper program=otel-headers.sh tracked=false script=scripts/otel-headers.sh fallback=false by=- :: ./scripts/otel-headers.sh
+helper .claude/settings.local.json:3 ref=/fileSuggestion/command program=? tracked=? script=- fallback=true by=- :: ?
+helper .claude/settings.local.json:4 ref=/otelHeadersHelper program=? tracked=? script=- fallback=true by=- :: ?

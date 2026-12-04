@@ -1,0 +1,2 @@
+fail.yaml:7:38: POL-E015 timeout must be between 1m and 240m
+fail.yaml:7:53: POL-E015 grant_validity must be between 60s and 900s

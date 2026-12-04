@@ -1,0 +1,1 @@
+fail.yaml:6:24: POL-E026 mcp.servers.github: tools.delete_repo is less strict than the decision of org

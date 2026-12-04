@@ -1,0 +1,4 @@
+[
+  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"key": "chat.agent.sandbox.enabled", "value": false}},
+  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"key": "chat.agent.sandbox.allowUnsandboxedCommands", "value": true}}
+]

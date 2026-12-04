@@ -1,0 +1,262 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package action
+
+import (
+	"encoding/json"
+	"math/rand/v2"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/secruna/secruna/pkg/schema"
+)
+
+// The properties of SG-5 (SEC-27; guard-classification §3.4) over generated argument trees.
+// The generator is seeded with a constant, so every run checks the same trees.
+
+// argRand returns the generator of one property, seeded with a constant.
+func argRand(stream uint64) *rand.Rand {
+	return rand.New(rand.NewPCG(288, stream)) //nolint:gosec // G404: a seeded generator makes the test repeatable
+}
+
+// argFiller returns a value that is neither path-like (§4.1) nor a URL: letters, digits and
+// spaces, a number, a boolean or null.
+func argFiller(r *rand.Rand) any {
+	switch r.IntN(4) {
+	case 0:
+		return float64(r.IntN(1000))
+	case 1:
+		return r.IntN(2) == 0
+	case 2:
+		return nil
+	}
+	const alphabet = "abcxyz XYZ0129"
+	b := make([]byte, 1+r.IntN(20))
+	for i := range b {
+		b[i] = alphabet[r.IntN(len(alphabet))]
+	}
+	return "q" + string(b) // never a drive form, never starting with . or ~
+}
+
+// argKey returns a key of up to 100 characters, with the characters that a JSON pointer
+// escapes, so that deep pointers pass the 512 bytes of arg_pointer.
+func argKey(r *rand.Rand) string {
+	chars := []rune("abcz_~/é0.")
+	rs := make([]rune, 1+r.IntN(100))
+	for i := range rs {
+		rs[i] = chars[r.IntN(len(chars))]
+	}
+	return string(rs)
+}
+
+// argPathWord returns a path-like word that NormalisePath resolves: absolute, home-relative or
+// relative to cwd, or a file URL.
+func argPathWord(r *rand.Rand) string {
+	segs := make([]string, 1+r.IntN(4))
+	for i := range segs {
+		segs[i] = pick(r, "a", "src", ".aws", "credentials", ".secruna", "policy.yaml", "x-1_y.txt", "..", ".")
+	}
+	rest := strings.Join(segs, "/")
+	return pick(r, "~/", "/", "./", "../", "file:///", "sub/") + rest
+}
+
+// argPlace returns an argument tree whose value at JSON pointer depth depth (at least 1) is
+// value, with fillers beside it at every level, and the pointer of the value.
+func argPlace(r *rand.Rand, value any, depth int) (map[string]any, string) {
+	child := value
+	pointer := ""
+	escape := strings.NewReplacer("~", "~0", "/", "~1")
+	for level := depth; level > 1; level-- {
+		if r.IntN(2) == 0 {
+			obj := map[string]any{}
+			for range r.IntN(3) {
+				obj[argKey(r)] = argFiller(r)
+			}
+			k := argKey(r)
+			obj[k], pointer = child, "/"+escape.Replace(k)+pointer
+			child = obj
+			continue
+		}
+		arr := []any{}
+		for range r.IntN(3) {
+			arr = append(arr, argFiller(r))
+		}
+		pointer = "/" + strconv.Itoa(len(arr)) + pointer
+		arr = append(arr, child)
+		for range r.IntN(2) {
+			arr = append(arr, argFiller(r))
+		}
+		child = arr
+	}
+	top := map[string]any{}
+	for range r.IntN(4) {
+		top["k"+strconv.Itoa(r.IntN(99))] = argFiller(r)
+	}
+	k := argKey(r)
+	top[k] = child
+	return top, "/" + escape.Replace(k) + pointer
+}
+
+func normaliseArgs(t *testing.T, env Env, tool string, args map[string]any) Action {
+	t.Helper()
+	a, err := Normalise("claude-code", "PreToolUse", claudePayload(t, tool, args), env)
+	if err != nil {
+		t.Fatalf("Normalise: %v", err)
+	}
+	if err := Validate(a); err != nil {
+		t.Fatalf("invalid action: %v", err)
+	}
+	return a
+}
+
+// Any path-like string placed anywhere in the argument tree within the limits (depth ≤ 8,
+// at most 256 strings, at most 4 KiB) is normalised and evaluated: it is in paths with its
+// pointer, and nothing is unresolved.
+func TestMCPArgsPathAnywhereIsEvaluated(t *testing.T) {
+	t.Parallel()
+
+	env := fakeEnv(normVector{})
+	r := argRand(5)
+	for i := range propIterations {
+		word, depth := argPathWord(r), 1+r.IntN(maxArgDepth)
+		args, pointer := argPlace(r, word, depth)
+		a := normaliseArgs(t, env, "mcp__files__"+pick(r, "read_file", "write_file", "get"), args)
+
+		ctx := PathContext{OS: env.OS, Home: env.Home, Env: env.Vars, Cwd: a.CWD}
+		if u, ok := strings.CutPrefix(word, "file://"); ok {
+			word = u
+		}
+		want, info := normalisePath(word, ctx, *env.host)
+		if info.Unresolved {
+			t.Fatalf("%d: generator gave an unresolvable word %q", i, word)
+		}
+		found := slices.ContainsFunc(a.Paths, func(p schema.PathRef) bool {
+			return p.Path == want && p.Source == "mcp_argument" && p.ArgPointer == cut(pointer, maxPointerBytes)
+		})
+		if !found || a.PathsUnresolved {
+			t.Fatalf("%d: %q at %q (depth %d): paths = %s, unresolved = %v; want %q", i, word, pointer, depth, pretty(a.Paths), a.PathsUnresolved, want)
+		}
+	}
+}
+
+// Any URL of a network scheme placed anywhere within the limits gives its host.
+func TestMCPArgsURLAnywhereGivesHost(t *testing.T) {
+	t.Parallel()
+
+	env := fakeEnv(normVector{})
+	r := argRand(6)
+	for i := range propIterations {
+		host := pick(r, "169.254.169.254", "git.internal.test", "docs.example.com", "[::1]")
+		raw := pick(r, "http", "https", "ws", "wss", "ftp", "ssh", "git") + "://" + host + "/" + pick(r, "", "latest/meta-data", "a/b?c=d")
+		args, pointer := argPlace(r, raw, 1+r.IntN(maxArgDepth))
+		a := normaliseArgs(t, env, "mcp__fetch__fetch", args)
+		if !slices.ContainsFunc(a.Hosts, func(h schema.HostRef) bool { return h.Host == host && h.Source == "mcp_argument" }) {
+			t.Fatalf("%d: %q at %q: hosts = %s", i, raw, pointer, pretty(a.Hosts))
+		}
+	}
+}
+
+func TestMCPArgsURLVariantsAnywhere(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, raw, host string
+		unresolved      bool
+	}{
+		{"leading space", " http://169.254.169.254/latest", "169.254.169.254", false},
+		{"tab in scheme", "ht\ttp://169.254.169.254/latest", "169.254.169.254", false},
+		{"newline in host", "http://169.254.169.\n254/latest", "169.254.169.254", false},
+		{"opaque", "http:169.254.169.254/latest", "169.254.169.254", false},
+		{"backslashes", `http:\169.254.169.254\latest`, "169.254.169.254", false},
+		{"authority backslash", `http://169.254.169.254\@example.com/latest`, "169.254.169.254", false},
+		{"controls and case", "\x00 HTTP://169.254.169.254/latest\r\n", "169.254.169.254", false},
+		{"invalid escape", "http://%zz/latest", unknownName, true},
+		{"empty authority", "https://", unknownName, true},
+		{"embedded control", "http://169.254.169.254/a\x00b", unknownName, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := argRand(9)
+			for depth := 1; depth <= maxArgDepth; depth++ {
+				args, _ := argPlace(r, tc.raw, depth)
+				a := normaliseArgs(t, fakeEnv(normVector{}), "mcp__fetch__fetch", args)
+				if len(a.Hosts) != 1 || a.Hosts[0].Host != tc.host || a.Hosts[0].Source != "mcp_argument" || len(a.Paths) != 0 || a.PathsUnresolved != tc.unresolved {
+					t.Fatalf("depth %d: hosts=%s paths=%s unresolved=%v; want host=%s unresolved=%v", depth, pretty(a.Hosts), pretty(a.Paths), a.PathsUnresolved, tc.host, tc.unresolved)
+				}
+			}
+		})
+	}
+}
+
+// Beyond the limits nothing is silently dropped: a value deeper than the documented depth, a
+// path-like string after the 256th string, and a path-like string longer than 4 KiB set
+// paths_unresolved; a URL longer than 4 KiB still gives its host.
+func TestMCPArgsBeyondLimitsFailClosed(t *testing.T) {
+	t.Parallel()
+
+	env := fakeEnv(normVector{})
+	r := argRand(7)
+	for i := range propIterations / 3 {
+		deep, _ := argPlace(r, argPathWord(r), maxArgDepth+1+r.IntN(4))
+
+		many, _ := argPlace(r, argPathWord(r), 1+r.IntN(maxArgDepth))
+		fill := make([]any, maxArgStrings+1)
+		for j := range fill {
+			fill[j] = "qfiller"
+		}
+		many["!fill"] = fill // more strings than the limit, whatever the order of the walk
+
+		long, _ := argPlace(r, "~/.aws/"+strings.Repeat("./", maxArgStringBytes/2)+"credentials", 1+r.IntN(maxArgDepth))
+
+		for name, args := range map[string]map[string]any{"deep": deep, "many": many, "long": long} {
+			if a := normaliseArgs(t, env, "mcp__files__read_file", args); !a.PathsUnresolved {
+				t.Fatalf("%d %s: paths_unresolved is false; paths = %s", i, name, pretty(a.Paths))
+			}
+		}
+
+		raw := "http://169.254.169.254/" + strings.Repeat("a", maxArgStringBytes)
+		args, _ := argPlace(r, raw, 1+r.IntN(maxArgDepth))
+		a := normaliseArgs(t, env, "mcp__fetch__fetch", args)
+		if !slices.ContainsFunc(a.Hosts, func(h schema.HostRef) bool { return h.Host == "169.254.169.254" }) {
+			t.Fatalf("%d: a long URL gave hosts %s", i, pretty(a.Hosts))
+		}
+	}
+}
+
+// The generator itself: the pointer it returns names the value it placed.
+func TestMCPArgsGenerator(t *testing.T) {
+	t.Parallel()
+
+	r := argRand(8)
+	for range 50 {
+		depth := 1 + r.IntN(12)
+		args, pointer := argPlace(r, "MARK", depth)
+		doc, err := json.Marshal(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var v any
+		if err := json.Unmarshal(doc, &v); err != nil {
+			t.Fatal(err)
+		}
+		tokens := strings.Split(pointer, "/")[1:]
+		if len(tokens) != depth {
+			t.Fatalf("pointer %q has %d tokens, want %d", pointer, len(tokens), depth)
+		}
+		unescape := strings.NewReplacer("~1", "/", "~0", "~")
+		for _, tok := range tokens {
+			switch c := v.(type) {
+			case map[string]any:
+				v = c[unescape.Replace(tok)]
+			case []any:
+				n, _ := strconv.Atoi(tok)
+				v = c[n]
+			}
+		}
+		if v != "MARK" {
+			t.Fatalf("pointer %q names %v", pointer, v)
+		}
+	}
+}

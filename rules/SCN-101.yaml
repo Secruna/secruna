@@ -1,0 +1,124 @@
+# Built-in rule, purely declarative (secruna.rule/v1), from scan-rules-catalogue SCN-101 and the
+# implementation row of scan-engine §12.2. Co-located tests: rules/SCN-101.tests/<case>/
+schema: secruna.rule/v1
+id: SCN-101
+version: 1
+title: Repository-committed Claude Code hooks
+target: claude-code
+priority: must
+release: scan-0.1
+asi: [ASI05]
+tags: [hooks, claude-code]
+confidence: high
+severity:
+  default: high
+  # The catalogue lowers a tracked in-repository script on PostToolUse or Stop to medium. git_tracked raises
+  # one level after the cases (scan-engine §4.6), so a tracked settings file is lowered to low first.
+  # runs_tracked_script is a field of the hook's command node: the case holds only when every command hook
+  # of the same file runs a tracked script, so it never lowers a hook that does not.
+  cases:
+    - id: tracked-script-after-tool
+      when:
+        all_of:
+          - { path: /handler_type, equals: command }
+          - { path: /event, in: [PostToolUse, Stop] }
+          - { path: /pre_execution, equals: false }
+          - { path: /git_tracked, equals: true }
+          - unit_has:
+              subject: { kind: command, filter: { source_kind: hook } }
+              where: { path: /runs_tracked_script, equals: true }
+              same: [file]
+          - unit_lacks:
+              subject: { kind: command, filter: { source_kind: hook } }
+              where: { path: /runs_tracked_script, not_equals: true }
+              same: [file]
+      severity: low
+      note: "The handler runs a tracked script of this repository after the tool call; the git_tracked modifier raises it to medium."
+    - id: script-after-tool
+      when:
+        all_of:
+          - { path: /handler_type, equals: command }
+          - { path: /event, in: [PostToolUse, Stop] }
+          - { path: /pre_execution, equals: false }
+          - unit_has:
+              subject: { kind: command, filter: { source_kind: hook } }
+              where: { path: /runs_tracked_script, equals: true }
+              same: [file]
+          - unit_lacks:
+              subject: { kind: command, filter: { source_kind: hook } }
+              where: { path: /runs_tracked_script, not_equals: true }
+              same: [file]
+      severity: medium
+      note: "The handler runs a tracked script of this repository after the tool call."
+  modifiers: [git_tracked]
+  combined_with:
+    - { rule: SCN-701, within: file, severity: critical }
+description:
+  checks: >-
+    <repo>/.claude/settings.json and git-tracked <repo>/.claude/settings.local.json: every handler of
+    hooks.<Event>[].hooks[] with type command, http or mcp_tool. One finding per handler. Cursor and the
+    Copilot runtime also run the hooks of these files.
+  rationale: >-
+    Hook commands run with the developer's privileges. In interactive sessions they are held until the
+    workspace trust dialog is accepted; in claude -p and Agent SDK sessions the folder is treated as trusted
+    and committed hooks run without a dialog.
+  false_positives: >-
+    Teams legitimately commit formatting or lint hooks. The finding is not "malicious" but "executes on every
+    teammate's machine": severity stays high for command hooks that call a script outside the repository or an
+    interpreter inline, and is lowered to medium when the handler runs a file inside the repository that is
+    itself tracked and the event is PostToolUse or Stop. Suppress per handler with a reason.
+remediation: >-
+  This repository runs commands on every developer's machine through Claude Code hooks. Review each handler.
+  Keep only hooks that run a tracked script from this repository, require code-owner review for .claude/ (see
+  SCN-704), and never run claude -p over a repository you have not reviewed without --setting-sources user or
+  --settings '{"disableAllHooks": true}'.
+references:
+  - title: "Check Point Research: RCE and API token exfiltration through Claude Code project files (CVE-2025-59536)"
+    url: https://research.checkpoint.com/2026/rce-and-api-token-exfiltration-through-claude-code-project-files-cve-2025-59536
+    kind: incident
+  - title: "Claude Code: Hooks reference"
+    url: https://code.claude.com/docs/en/hooks
+    kind: vendor
+match:
+  subject:
+    kind: hook
+    filter: { client: claude-code, scope: [project, local], source_kind: settings }
+  # runs_tracked_script is a field of the command node, not of the hook node: like the severity cases it is
+  # decided per file (true when every command hook of the file runs a tracked script).
+  let:
+    runs_tracked_script:
+      all_of:
+        - { path: /handler_type, equals: command }
+        - unit_has:
+            subject: { kind: command, filter: { source_kind: hook } }
+            where: { path: /runs_tracked_script, equals: true }
+            same: [file]
+        - unit_lacks:
+            subject: { kind: command, filter: { source_kind: hook } }
+            where: { path: /runs_tracked_script, not_equals: true }
+            same: [file]
+  where:
+    all_of:
+      - { path: /handler_type, in: [command, http, mcp_tool] }
+      - any_of:
+          - { path: /scope, equals: project }
+          - { path: /git_tracked, equals: true }
+report:
+  message: "Claude Code {{event}} hook ({{handler_type}} handler) from this repository runs on every developer's machine."
+  location: subject
+  evidence:
+    event: { from: "path:/event", upload: true }
+    matcher: { from: "path:/matcher", max_length: 120 }
+    handler_type: { from: "path:/handler_type", upload: true }
+    command_redacted: { from: "path:/command_line", fn: redact, max_length: 512 }
+    command_sha256: { from: "path:/command_line", fn: sha256 }
+    runs_tracked_script: { from: "let:runs_tracked_script" }
+    also_read_by: { from: "path:/also_read_by", upload: true }
+    git_tracked: { from: "path:/git_tracked", upload: true }
+tests:
+  - { case: tp-1-pretooluse-tracked, kind: true_positive, description: "tracked settings.json, PreToolUse command hook: high, critical after git_tracked; tracked settings.local.json with an http handler" }
+  - { case: tp-2-stop-tracked-script, kind: true_positive, description: "catalogue false positive: Stop hook running a tracked script is lowered to medium" }
+  - { case: tp-4-untracked-project-file, kind: true_positive, description: "untracked project settings.json: high without the modifier" }
+  - { case: tn-1-local-untracked, kind: true_negative, description: "untracked settings.local.json is personal, not committed" }
+  - { case: tn-2-prompt-handler, kind: true_negative, description: "a prompt handler runs no command" }
+  - { case: tn-3-cursor-hooks-file, kind: true_negative, description: "Cursor hooks.json is SCN-201, not SCN-101" }

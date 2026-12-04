@@ -1,0 +1,27 @@
+# `bench` — Benchmark baselines
+
+Stored benchmark baselines per operating system and architecture.
+
+| | |
+|---|---|
+| Licence | Apache-2.0 |
+| First release | Scan v0.1 (S1) |
+| Design | Design notes (private): nfr §9, tech-stack §6, scan-engine §11 |
+| Status | `policy-evaluate200-darwin-arm64.txt`. `scan-linux-amd64.txt` (the gate of the job `bench-scan`) is **provisional**: its stage figures are the CI budgets, not a measurement. `baseline-linux-amd64.json` (the gate of the job `latency`) is **not recorded yet**: the owner copies it from the report of a `bench` run on `ubuntu-latest`; until then that gate fails |
+
+`latency.json` is the output of `benchhook latency` (schema `secruna.bench.latency/v1`): p50, p95, p99
+and maximum in milliseconds per client and event (`per_process`), per Cursor tool call (`per_call`, the
+sum of the `preToolUse` process and the specific-event process of one call), `cache_miss` (the first call
+on a fresh home), `harness_overhead` (`/usr/bin/true`, not subtracted), `peak_rss_kib` and, with
+`--steps`, the 13 step timings.
+
+## Scan baselines `scan-GOOS-GOARCH.txt`
+
+The `goos`, `goarch` and `BenchmarkScan10k` lines that `tools/repo-checks/bench/run.sh` prints: the median
+seconds per stage (`walk-s`, `git-index-s`, `parse-model-s`, `rules-s`, `report-s`) over five iterations on
+`bench-10k`. The job `bench-scan` and `make bench` fail when a stage is more than 20 % slower than the
+baseline of their platform, and when the baseline is absent. To record one, copy those lines from the job
+log (`linux/amd64`) or from `make bench` on the M1 reference (`darwin/arm64`) into the file; the pull
+request needs the label `gate-change-reviewed`. A line starting `# provisional` marks a file that is not a
+measurement; the gate reports regression as not assessed and fails. The current Linux file must be
+replaced with measurements from the reference runner before `bench-scan` can pass.

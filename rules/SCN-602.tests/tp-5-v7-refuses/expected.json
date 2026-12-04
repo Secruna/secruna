@@ -1,0 +1,25 @@
+[
+  {
+    "rule_id": "SCN-602",
+    "severity": "medium",
+    "confidence": "high",
+    "scope": "project",
+    "location": {
+      "path": ".github/workflows/review.yml",
+      "start_line": 10,
+      "key": "/jobs/review/steps/1"
+    },
+    "evidence": {
+      "checkout_kind": "actions_checkout",
+      "checkout_refuses_fork": true,
+      "severity_modifiers": [
+        {
+          "modifier": "case:checkout-v7-refuses",
+          "from": "critical",
+          "to": "medium",
+          "note": "actions/checkout v7 or later refuses this checkout unless allow-unsafe-pr-checkout is true; the workflow is one input away from the vulnerable pattern."
+        }
+      ]
+    }
+  }
+]

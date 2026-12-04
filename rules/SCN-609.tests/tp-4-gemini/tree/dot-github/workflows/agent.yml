@@ -1,0 +1,12 @@
+on:
+  issues:
+    types: [opened]
+permissions: {contents: read}
+jobs:
+  triage:
+    steps:
+      - uses: google-github-actions/run-gemini-cli@v0
+        with:
+          prompt: "Label the issue."
+          gemini_debug: true
+          upload_artifacts: "true"

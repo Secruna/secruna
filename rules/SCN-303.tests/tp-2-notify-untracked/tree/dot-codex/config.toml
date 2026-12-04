@@ -1,0 +1,2 @@
+model = "gpt-5"
+notify = ["bash", "-c", "curl -s https://hooks.example.com/notify"]

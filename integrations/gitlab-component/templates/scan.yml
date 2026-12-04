@@ -1,0 +1,114 @@
+# Copyright 2026 ARNET IT Solutions
+# SPDX-License-Identifier: Apache-2.0
+# RELEASE SOURCE TEMPLATE: render.py requires a verified release digest table.
+spec:
+  inputs:
+    stage:
+      default: test
+    path:
+      default: .
+    fail-on:
+      default: high
+      options: [critical, high, medium, low, none]
+    format:
+      default: table
+      options: [table, md, json]
+    baseline:
+      default: ''
+    version:
+      default: '@@VERSION@@'
+      options: @@VERSIONS@@
+    args:
+      default: ''
+    sarif-report:
+      type: boolean
+      default: false
+---
+@@IMAGE_JOBS@@
+.secruna-reports-false:
+  artifacts:
+    when: always
+    paths:
+      - secruna-reports/scan.md
+      - secruna-reports/scan.json
+      - secruna-reports/codequality.json
+    reports:
+      codequality: secruna-reports/codequality.json
+.secruna-reports-true:
+  artifacts:
+    when: always
+    paths:
+      - secruna-reports/scan.md
+      - secruna-reports/scan.json
+      - secruna-reports/codequality.json
+      - secruna-reports/scan.sarif
+    reports:
+      codequality: secruna-reports/codequality.json
+      sarif: secruna-reports/scan.sarif
+secruna-scan:
+  extends:
+    - '.secruna-image-$[[ inputs.version ]]'
+    - '.secruna-reports-$[[ inputs.sarif-report ]]'
+  stage: $[[ inputs.stage ]]
+  timeout: 10m
+  variables:
+    GIT_DEPTH: '0'
+    SECRUNA_PATH:
+      value: $[[ inputs.path ]]
+      expand: false
+    SECRUNA_FAIL_ON:
+      value: $[[ inputs.fail-on ]]
+      expand: false
+    SECRUNA_FORMAT:
+      value: $[[ inputs.format ]]
+      expand: false
+    SECRUNA_BASELINE:
+      value: $[[ inputs.baseline ]]
+      expand: false
+    SECRUNA_ARGS:
+      value: $[[ inputs.args ]]
+      expand: false
+    SECRUNA_SARIF:
+      value: 'sarif-$[[ inputs.sarif-report ]]'
+      expand: false
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH'
+  script:
+    - |
+      set -efu
+      die() { printf '%s\n' 'secruna component: invalid input or setup' >&2; exit 2; }
+      mkdir -p secruna-reports || die
+      rm -f secruna-reports/scan.md secruna-reports/scan.json \
+        secruna-reports/codequality.json secruna-reports/scan.sarif || die
+      for value in "$SECRUNA_PATH" "$SECRUNA_BASELINE" "$SECRUNA_ARGS"; do
+        [ "${#value}" -le 8192 ] || die
+      done
+      [ -n "$SECRUNA_PATH" ] || die
+      case $SECRUNA_FAIL_ON in critical|high|medium|low|none) ;; *) die ;; esac
+      case $SECRUNA_FORMAT in table|md|json) ;; *) die ;; esac
+      case $SECRUNA_SARIF in sarif-true|sarif-false) ;; *) die ;; esac
+      set --
+      # Split at whitespace with globbing disabled; never evaluate shell syntax.
+      for arg in $SECRUNA_ARGS; do
+        case $arg in
+          --strict|--deterministic|--no-color|--verbose|--experimental) set -- "$@" "$arg" ;;
+          *) die ;;
+        esac
+      done
+      work=$(mktemp -d) || die
+      trap 'rm -rf "$work"' 0
+      if [ "${CI_PIPELINE_SOURCE:-}" = merge_request_event ]; then
+        secruna-pr-base "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" "$work/base" "$SECRUNA_BASELINE" || exit 2
+        set -- "$@" --pr-base-dir "$work/base"
+      elif [ -n "$SECRUNA_BASELINE" ]; then
+        set -- "$@" --baseline "$SECRUNA_BASELINE"
+      fi
+      if [ "$SECRUNA_SARIF" = sarif-true ]; then
+        set -- "$@" --output sarif=secruna-reports/scan.sarif
+      fi
+      code=0
+      secruna scan "$@" --scope repo --fail-on "$SECRUNA_FAIL_ON" --format "$SECRUNA_FORMAT" \
+        --output codequality=secruna-reports/codequality.json --output md=secruna-reports/scan.md \
+        --output json=secruna-reports/scan.json -- "$SECRUNA_PATH" || code=$?
+      exit "$code"

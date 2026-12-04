@@ -1,0 +1,2 @@
+# A committed Cursor configuration names an envFile inside the repository: medium
+tracked: [.cursor/mcp.json]

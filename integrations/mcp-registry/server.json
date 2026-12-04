@@ -1,0 +1,41 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.secruna/secruna",
+  "title": "Secruna Scan",
+  "description": "Scans AI coding agent, MCP and workflow configuration and reports risky settings.",
+  "version": "0.1.0",
+  "repository": {
+    "url": "https://github.com/secruna/secruna",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/secruna/secruna:0.1.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "runtimeArguments": [
+        {
+          "type": "named",
+          "name": "--mount",
+          "description": "The directory to scan, mounted read-only at /workspace",
+          "value": "type=bind,src={source_path},dst=/workspace,readonly",
+          "isRequired": true,
+          "variables": {
+            "source_path": {
+              "description": "Directory on the host that the server may scan",
+              "format": "filepath",
+              "isRequired": true
+            }
+          }
+        }
+      ],
+      "packageArguments": [
+        { "type": "positional", "value": "mcp" },
+        { "type": "positional", "value": "serve" },
+        { "type": "named", "name": "--root", "value": "/workspace" }
+      ]
+    }
+  ]
+}

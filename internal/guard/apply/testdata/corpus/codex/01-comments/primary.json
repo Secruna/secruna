@@ -1,0 +1,13 @@
+{
+  // Codex hooks; the lint hook runs after every edit.
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "apply_patch",
+        "hooks": [
+          { "type": "command", "command": "./scripts/lint.sh", "timeout": 30 }, /* fast */
+        ],
+      },
+    ],
+  },
+}

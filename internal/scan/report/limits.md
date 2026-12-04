@@ -1,0 +1,7 @@
+- This scan reads configuration at rest only; it does not observe what an agent does when it runs.
+- No MCP server was contacted unless introspection ran.
+- No secret was validated; a value that looks like a credential is reported without being tried.
+- Remote composite actions and reusable workflows were not fetched.
+- Variables from a different shell environment may relocate configuration that this scan did not read.
+- Cursor IDE application state, MDM and registry policy sources were not read.
+- A clean report is not a guarantee of absence of issues.

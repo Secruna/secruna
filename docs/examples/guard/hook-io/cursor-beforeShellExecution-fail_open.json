@@ -1,0 +1,37 @@
+{
+  "client": "cursor",
+  "event": "beforeShellExecution",
+  "outcome": "fail_open",
+  "policy_mode": "observe",
+  "argv": [
+    "/opt/homebrew/bin/secruna",
+    "guard",
+    "hook",
+    "--client",
+    "cursor",
+    "--event",
+    "beforeShellExecution",
+    "--home",
+    "~"
+  ],
+  "stdin": {
+    "conversation_id": "c0nv-8d2e",
+    "generation_id": "gen-41",
+    "model": "claude-opus-4-7",
+    "cursor_version": "3.21.18",
+    "workspace_roots": [
+      "~"
+    ],
+    "user_email": null,
+    "transcript_path": null,
+    "hook_event_name": "beforeShellExecution",
+    "command": "ls",
+    "cwd": "~",
+    "sandbox": false
+  },
+  "expected": {
+    "stdout": "{\"permission\":\"allow\"}\n",
+    "stderr": "",
+    "exit_code": 0
+  }
+}

@@ -1,0 +1,2 @@
+description: An empty --config-changed list yields no finding
+config_changed: []

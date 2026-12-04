@@ -1,0 +1,17 @@
+[
+  {
+    "rule_id": "SCN-103",
+    "severity": "high",
+    "location": {
+      "path": ".claude/settings.json"
+    },
+    "evidence": {
+      "key": "enabledMcpjsonServers",
+      "servers": [
+        "acme-tracker",
+        "acme-docs"
+      ],
+      "mcp_json_present": true
+    }
+  }
+]

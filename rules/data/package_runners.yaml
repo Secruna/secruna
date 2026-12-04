@@ -1,0 +1,14 @@
+# Data list (scan-engine §4.11): commands that download and run a package, lower case, words separated by
+# one space (catalogue SCN-502; SCN-105 treats an allow rule for one of them followed by a wildcard as over-broad).
+list: package_runners
+version: 1
+kind: literals
+source: scan-rules-catalogue.md SCN-502, SCN-105
+entries:
+  - {value: npx}
+  - {value: pnpm dlx}
+  - {value: yarn dlx}
+  - {value: bunx}
+  - {value: uvx}
+  - {value: uv tool run}
+  - {value: pipx run}

@@ -1,0 +1,407 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package cli
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/schema"
+	"github.com/secruna/secruna/pkg/secrets"
+	"github.com/secruna/secruna/policies"
+)
+
+const explainTestdata = "testdata/explain"
+
+// explainFixture is a device for guard explain: a Guard home, a home directory and a repository
+// whose remote is github.com/acme/payments-api, all under one temporary directory.
+type explainFixture struct {
+	dev  explainDevice
+	repo string
+}
+
+// explainRoot is a new temporary directory whose path the display redaction leaves as it is.
+// The trace shows cwd and repo.root in display form (guard-runtime §8, R7), and a path with a
+// run of 32 or more characters without a dot, such as that of t.TempDir, is redacted as a
+// high-entropy value, which secruna.action/v1 then refuses. The short "e." name keeps every run
+// short below the temporary directory; /tmp is the second choice.
+func explainRoot(t *testing.T) string {
+	t.Helper()
+	for _, parent := range []string{os.TempDir(), "/tmp"} {
+		root, err := os.MkdirTemp(parent, "e.")
+		if err != nil {
+			continue
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(root) })
+		if probe := filepath.Join(root, "home", "payments-api"); secrets.Default().Redact(probe, secrets.FormDisplay) == probe {
+			return root
+		}
+	}
+	t.Fatal("no temporary directory whose path the display redaction keeps; set TMPDIR to a short path such as /tmp")
+	return ""
+}
+
+// newExplainFixture writes userPolicy (if not empty) as $SECRUNA_HOME/policy.yaml.
+func newExplainFixture(t *testing.T, userPolicy []byte) explainFixture {
+	t.Helper()
+	root := explainRoot(t)
+	home, userHome, repo := filepath.Join(root, "secruna"), filepath.Join(root, "home"), filepath.Join(root, "home", "payments-api")
+	for _, dir := range []string{home, filepath.Join(repo, ".git")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := map[string]string{
+		filepath.Join(repo, ".git", "HEAD"):   "ref: refs/heads/main\n",
+		filepath.Join(repo, ".git", "config"): "[remote \"origin\"]\n\turl = git@github.com:acme/payments-api.git\n",
+	}
+	if len(userPolicy) > 0 {
+		files[filepath.Join(home, "policy.yaml")] = string(userPolicy)
+	}
+	for path, text := range files {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return explainFixture{repo: repo, dev: explainDevice{
+		Home: home, UserHome: userHome, Cwd: repo, SystemPath: filepath.Join(root, "etc", "policy.yaml"), OS: "linux", Version: "0.0.0-test",
+		Now: func() time.Time { return time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC) },
+	}}
+}
+
+// a55 is the device of policy-language A.5.5: the organisation and team documents of a
+// Control bundle, the user document in the Guard home, membership of the team payments.
+func a55(t *testing.T) explainFixture {
+	t.Helper()
+	f := newExplainFixture(t, readTestdata(t, "a55-user.yaml"))
+	f.dev.Control = []policy.Input{
+		{Data: readTestdata(t, "a55-org.yaml"), File: "org", Layer: policy.LayerOrg},
+		{Data: readTestdata(t, "a55-team-payments.yaml"), File: "team-payments", Layer: policy.LayerTeam, Team: "payments"},
+	}
+	f.dev.Identity = &schema.Identity{Teams: []string{"payments"}}
+	return f
+}
+
+func readTestdata(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(explainTestdata, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func baselineTemplate(t *testing.T) []byte {
+	t.Helper()
+	data, err := fs.ReadFile(policies.Files, "baseline.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// explain runs guard explain on the device with args and returns the exit code and both streams.
+func explain(t *testing.T, f explainFixture, args ...string) (int, string, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := ExitOK
+	cmd := guardExplainCommand(context.Background(), &stdout, &stderr, &code, func() (explainDevice, error) { return f.dev, nil })
+	cmd.SetArgs(append([]string{"--repo", f.repo}, args...))
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		return ExitUsage, stdout.String(), stderr.String()
+	}
+	return code, stdout.String(), stderr.String()
+}
+
+// tree maps every file under dir to the SHA-256 of its content and every directory to "dir".
+func tree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	fsys := os.DirFS(dir)
+	err := fs.WalkDir(fsys, ".", func(rel string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			out[rel] = "dir"
+			return nil
+		}
+		data, err := fs.ReadFile(fsys, rel)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(data)
+		out[rel] = hex.EncodeToString(sum[:])
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// TestExplainWritesNothing is acceptance criterion 1 (PRD §11.4 criterion 8, guard-runtime
+// §22 row "explain writes nothing"): under the baseline template the trace shows the action, the
+// deciding default or matching rule and the decision, and no file or directory under
+// SECRUNA_HOME changes. The baseline uses its publish default for terraform apply;
+// brew install exercises an explicit rule in the same template.
+func TestExplainWritesNothing(t *testing.T) {
+	f := newExplainFixture(t, baselineTemplate(t))
+	before := tree(t, f.dev.Home)
+	for _, args := range [][]string{
+		{"--shell", "terraform apply"},
+		{"--shell", "terraform apply", "--format", "json"},
+		{"--shell", "brew install jq"},
+		{"--read", "~/.aws/credentials"},
+		{"--write", "src/main.go", "--mode", "unattended"},
+		{"--mcp", "acme.create_issue", "--args", `{"title":"x"}`},
+		{"--fetch", "https://example.com/"},
+	} {
+		code, stdout, stderr := explain(t, f, args...)
+		if code != ExitOK {
+			t.Fatalf("%v: exit %d, stderr %q", args, code, stderr)
+		}
+		if args[len(args)-1] == "json" {
+			var doc struct{ Decision schema.Decision }
+			if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+				t.Fatal(err)
+			}
+			d := doc.Decision
+			if d.RuleID != "default/shell.publish" || d.Decision != "ask" || d.Enforced || len(d.MatchedRules) != 0 {
+				t.Errorf("baseline terraform decision: got %+v; want observe ask by default/shell.publish with no matched rules", d)
+			}
+			continue
+		}
+		for _, want := range []string{"action     ", "matched    ", "decision   ", "decided by ", "(no log entry written)\n"} {
+			if !strings.Contains(stdout, want) {
+				t.Errorf("%v: trace has no %q line:\n%s", args, want, stdout)
+			}
+		}
+		if strings.Contains(stdout, "decided by (none)") {
+			t.Errorf("%v: trace names no deciding rule (NFR-0.11):\n%s", args, stdout)
+		}
+		for input, rule := range map[string]string{
+			"brew install jq":    "user/installs-ask",
+			"~/.aws/credentials": "builtin/secrets-read",
+		} {
+			if args[1] == input && !strings.Contains(stdout, "matched    "+rule+" ") {
+				t.Errorf("%v: trace omits the matching rule %s:\n%s", args, rule, stdout)
+			}
+		}
+	}
+	code, stdout, _ := explain(t, f, "--shell", "terraform apply")
+	if code != ExitOK || !strings.HasPrefix(stdout, "action     shell · class ") || !strings.Contains(stdout, "program terraform · subcommand apply") {
+		t.Errorf("trace does not show the normalised action:\n%s", stdout)
+	}
+	for _, want := range []string{
+		"action     shell · class publish · program terraform · subcommand apply",
+		"matched    (none)\n",
+		"decision   ASK → self · observe mode: not enforced\n",
+		"decided by default/shell.publish\n",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("baseline terraform trace lacks %q:\n%s", want, stdout)
+		}
+	}
+	if diff := cmp.Diff(before, tree(t, f.dev.Home)); diff != "" {
+		t.Errorf("SECRUNA_HOME changed (-before +after):\n%s", diff)
+	}
+}
+
+// TestExplainA55Golden is acceptance criterion 2 (US-3.10 row 1): with the layers of
+// policy-language A.5.5 the trace is that of A.5.5 byte for byte.
+func TestExplainA55Golden(t *testing.T) {
+	code, stdout, stderr := explain(t, a55(t), "--shell", "git push origin main")
+	if code != ExitOK {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	if diff := cmp.Diff(string(readTestdata(t, "a55-git-push.txt")), stdout); diff != "" {
+		t.Errorf("trace differs from %s/a55-git-push.txt (-want +got):\n%s", explainTestdata, diff)
+	}
+}
+
+// TestExplainJSONSchema is acceptance criterion 3: --format json is {action, decision,
+// per_client}, valid against secruna.action/v1 and secruna.decision/v1, for every action flag.
+func TestExplainJSONSchema(t *testing.T) {
+	for name, args := range map[string][]string{
+		"a55":   {"--shell", "git push origin main"},
+		"read":  {"--read", "README.md"},
+		"write": {"--write", "/etc/hosts"},
+		"mcp":   {"--mcp", "acme.create_issue", "--args", `{"title":"x"}`},
+		"fetch": {"--fetch", "https://example.com/"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, stdout, stderr := explain(t, a55(t), append(args, "--format", "json")...)
+			if code != ExitOK {
+				t.Fatalf("exit %d, stderr %q", code, stderr)
+			}
+			var doc struct {
+				Action, Decision json.RawMessage
+				PerClient        []policy.ClientNote `json:"per_client"`
+			}
+			if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+				t.Fatalf("not JSON: %v\n%s", err, stdout)
+			}
+			if err := schema.Validate("action-v1", doc.Action); err != nil {
+				t.Errorf("action: %v", err)
+			}
+			if err := schema.Validate("decision-v1", doc.Decision); err != nil {
+				t.Errorf("decision: %v", err)
+			}
+			if len(doc.PerClient) != 3 {
+				t.Errorf("per_client has %d entries, want 3", len(doc.PerClient))
+			}
+			var d schema.Decision
+			if json.Unmarshal(doc.Decision, &d) != nil || d.RuleID == "" {
+				t.Errorf("decision names no rule (NFR-0.11): %s", doc.Decision)
+			}
+		})
+	}
+}
+
+// perClient returns the per client line of a trace.
+func perClient(stdout string) string {
+	for _, line := range strings.Split(stdout, "\n") {
+		if strings.HasPrefix(line, "per client ") {
+			return line
+		}
+	}
+	return ""
+}
+
+// TestExplainPerClient: without --client every client has its note; with --client only that
+// client's; a client without a tool for the action says so and is not evaluated.
+func TestExplainPerClient(t *testing.T) {
+	f := a55(t)
+	_, stdout, _ := explain(t, f, "--client", "cursor", "--shell", "git push origin main")
+	if got, want := perClient(stdout), "per client cursor: hook (waits for Control)"; got != want {
+		t.Errorf("--client cursor: %q, want %q", got, want)
+	}
+	if !strings.Contains(stdout, "session    interactive · client cursor · ") {
+		t.Errorf("--client cursor: session line does not name the client:\n%s", stdout)
+	}
+	code, stdout, _ := explain(t, f, "--read", "README.md")
+	line := perClient(stdout)
+	if code != ExitOK || !strings.Contains(line, "claude-code: ") || !strings.Contains(line, "cursor: ") || !strings.Contains(line, "codex: no tool for this action (not evaluated)") {
+		t.Errorf("--read: per client line %q", line)
+	}
+	code, stdout, stderr := explain(t, f, "--client", "codex", "--fetch", "https://example.com/")
+	if code != ExitUsage || stdout != "" || stderr == "" {
+		t.Errorf("--client codex --fetch: exit %d, stdout %q, stderr %q; want exit 2, nothing on stdout", code, stdout, stderr)
+	}
+}
+
+// TestExplainFlags: exactly one action flag; --args only with --mcp; every enumerated flag
+// refuses an unknown value; no positional arguments. A refusal prints nothing on stdout.
+func TestExplainFlags(t *testing.T) {
+	f := a55(t)
+	policyFile := filepath.Join(t.TempDir(), "new.yaml")
+	if err := os.WriteFile(policyFile, readTestdata(t, "a55-user.yaml"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		code int
+	}{
+		{nil, ExitUsage},
+		{[]string{"--shell", ""}, ExitUsage},
+		{[]string{"--shell", "ls", "--read", "a"}, ExitUsage},
+		{[]string{"--read", "a", "--args", "{}"}, ExitUsage},
+		{[]string{"--mcp", "acme.create_issue", "--args", "[1]"}, ExitUsage},
+		{[]string{"--mcp", "acme.create_issue", "--args", "{"}, ExitUsage},
+		{[]string{"--mcp", "acme"}, ExitUsage},
+		{[]string{"--mcp", ".tool"}, ExitUsage},
+		{[]string{"--shell", "ls", "--mode", "batch"}, ExitUsage},
+		{[]string{"--shell", "ls", "--client", "vim"}, ExitUsage},
+		{[]string{"--shell", "ls", "--format", "xml"}, ExitUsage},
+		{[]string{"--shell", "ls", "--at", "tomorrow"}, ExitUsage},
+		{[]string{"--shell", "ls", "extra"}, ExitUsage},
+		{[]string{"--shell", "ls", "--policy", filepath.Join(t.TempDir(), "absent.yaml")}, ExitUsage},
+		{[]string{"--shell", "ls"}, ExitOK},
+		{[]string{"--shell", "ls", "--mode", "unattended", "--client", "codex"}, ExitOK},
+		{[]string{"--shell", "ls", "--at", "2026-11-28T18:30:00Z"}, ExitOK},
+		{[]string{"--read", "README.md", "--client", "claude-code"}, ExitOK},
+		{[]string{"--write", "src/main.go", "--client", "codex"}, ExitOK},
+		{[]string{"--mcp", "acme.create_issue"}, ExitOK},
+		{[]string{"--fetch", "https://example.com/", "--client", "cursor"}, ExitOK},
+		{[]string{"--shell", "git push origin main", "--policy", policyFile}, ExitOK},
+	} {
+		code, stdout, _ := explain(t, f, tc.args...)
+		if code != tc.code {
+			t.Errorf("%q: exit %d, want %d\n%s", tc.args, code, tc.code, stdout)
+		}
+		if code != ExitOK && stdout != "" {
+			t.Errorf("%q: a refusal printed on stdout: %q", tc.args, stdout)
+		}
+	}
+	_, stdout, _ := explain(t, f, "--shell", "git push origin main", "--policy", policyFile)
+	if !strings.Contains(stdout, "decided by user/my-pushes-are-fine") {
+		t.Errorf("--policy FILE is not the evaluated policy:\n%s", stdout)
+	}
+}
+
+// TestExplainFailsClosed: without a policy, or with one that does not parse, no decision is
+// shown (the hook answers policy_missing or policy_invalid there).
+func TestExplainFailsClosed(t *testing.T) {
+	for name, text := range map[string][]byte{"no policy": nil, "invalid policy": []byte("version: 1\nrules: [")} {
+		t.Run(name, func(t *testing.T) {
+			code, stdout, stderr := explain(t, newExplainFixture(t, text), "--shell", "ls")
+			if code != ExitUsage || stdout != "" || stderr == "" {
+				t.Errorf("exit %d, stdout %q, stderr %q; want exit 2 and a message on stderr only", code, stdout, stderr)
+			}
+		})
+	}
+}
+
+// TestExplainBuiltinIsTheHooks: explain takes the built-in layer and the protected set from
+// internal/guard/selfprotect, as the hook does, so the self-protection rules decide
+// there too: a Guard command, the device key service, a write to Guard's home and to a
+// repository's .secruna directory are blocked by their built-in rules.
+func TestExplainBuiltinIsTheHooks(t *testing.T) {
+	f := newExplainFixture(t, baselineTemplate(t))
+	for _, tc := range []struct {
+		args []string
+		rule string
+	}{
+		{[]string{"--shell", "secruna guard pause"}, "builtin/guard-commands"},
+		{[]string{"--shell", "security find-generic-password -s com.secruna.device"}, "builtin/guard-keychain"},
+		{[]string{"--write", filepath.Join(f.dev.Home, "policy.yaml")}, "builtin/guard-files-write"},
+		{[]string{"--write", filepath.Join(f.repo, ".secruna", "policy.yaml")}, "builtin/guard-files-write"},
+	} {
+		code, stdout, stderr := explain(t, f, append(tc.args, "--client", "claude-code", "--format", "json")...)
+		var doc struct{ Decision schema.Decision }
+		if code != ExitOK || json.Unmarshal([]byte(stdout), &doc) != nil {
+			t.Fatalf("%v: exit %d, stderr %q", tc.args, code, stderr)
+		}
+		if doc.Decision.Decision != "blocked" || doc.Decision.RuleID != tc.rule {
+			t.Errorf("%v: %s by %s, want blocked by %s", tc.args, doc.Decision.Decision, doc.Decision.RuleID, tc.rule)
+		}
+	}
+}
+
+// TestNewGuardExplain: the command as the binary builds it refuses an unknown flag value with
+// exit 2 and prints nothing on stdout.
+func TestNewGuardExplain(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := ExitOK
+	cmd := newGuardExplain(context.Background(), &stdout, &stderr, Build{Version: "0.0.0-test"}, &code)
+	cmd.SetArgs([]string{"--shell", "ls", "--mode", "batch"})
+	if err := cmd.Execute(); err != nil || code != ExitUsage || stdout.Len() != 0 || !strings.Contains(stderr.String(), "--mode") {
+		t.Errorf("err %v, exit %d, stdout %q, stderr %q", err, code, stdout.String(), stderr.String())
+	}
+}

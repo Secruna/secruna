@@ -1,0 +1,15 @@
+{
+  "schema": "secruna.keyset/v1",
+  "issued_at": "2026-11-01T00:00:00.000Z",
+  "note": "TEST key derived from a public seed for documentation examples only.",
+  "keys": [
+    {
+      "kid": "secruna-audit-TEST",
+      "alg": "ed25519",
+      "purpose": "audit",
+      "public_key": "kQ/i1ApxYD+ox2fvmJ+WaSarN26Y8335dFjAB95TJFI=",
+      "not_before": "2026-11-01T00:00:00.000Z",
+      "not_after": "2027-11-01T00:00:00.000Z"
+    }
+  ]
+}

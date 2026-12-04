@@ -1,0 +1,107 @@
+{
+  "hooks": {
+    "ConfigChange": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "secruna",
+            "args": [
+              "guard",
+              "hook",
+              "--client",
+              "claude-code",
+              "--event",
+              "ConfigChange"
+            ],
+            "timeout": 10,
+            "statusMessage": "Secruna Guard"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "secruna",
+            "args": [
+              "guard",
+              "hook",
+              "--client",
+              "claude-code",
+              "--event",
+              "PostToolUse"
+            ],
+            "timeout": 10,
+            "statusMessage": "Secruna Guard"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "secruna",
+            "args": [
+              "guard",
+              "hook",
+              "--client",
+              "claude-code",
+              "--event",
+              "PostToolUseFailure"
+            ],
+            "timeout": 10,
+            "statusMessage": "Secruna Guard"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "secruna",
+            "args": [
+              "guard",
+              "hook",
+              "--client",
+              "claude-code",
+              "--event",
+              "PreToolUse"
+            ],
+            "timeout": 120,
+            "statusMessage": "Secruna Guard"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "secruna",
+            "args": [
+              "guard",
+              "hook",
+              "--client",
+              "claude-code",
+              "--event",
+              "SessionStart"
+            ],
+            "timeout": 10,
+            "statusMessage": "Secruna Guard"
+          }
+        ]
+      }
+    ]
+  }
+}

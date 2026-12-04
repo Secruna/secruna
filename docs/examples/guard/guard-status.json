@@ -1,0 +1,118 @@
+{
+  "schema": "secruna.guard-status/v1",
+  "generated_at": "2026-11-22T14:40:02.118Z",
+  "secruna_version": "0.1.0",
+  "policy": {
+    "name": "acme-org",
+    "policy_hash": "sha256:77c1a9e0d4b3c2f1a8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5",
+    "mode": "enforce",
+    "source": "control",
+    "bundle_version": 12,
+    "bundle_fetched_at": "2026-11-22T14:37:01.002Z",
+    "membership_valid_until": "2026-11-23T14:37:01.000Z",
+    "max_age_hours": null,
+    "sync_timer": "installed",
+    "layers": [
+      {
+        "layer": "org",
+        "state": "active"
+      },
+      {
+        "layer": "team",
+        "name": "payments",
+        "state": "active"
+      },
+      {
+        "layer": "repo",
+        "state": "present_not_trusted"
+      },
+      {
+        "layer": "user",
+        "state": "absent"
+      }
+    ],
+    "last_error": null
+  },
+  "device": {
+    "enrolled": true,
+    "device_id": "dev_01jd3m9x7k2q4w8e6r5t1y0u9i",
+    "user": "dev@acme.example",
+    "label": "laptop-a",
+    "revoked": false,
+    "outdated": false
+  },
+  "binary": {
+    "path": "/opt/homebrew/bin/secruna",
+    "sha256": "sha256:a606580812efbe96528d810616982640361d44ab6750c83f636b43c66a715c24",
+    "install_channel": "homebrew"
+  },
+  "clients": [
+    {
+      "client": "claude-code",
+      "version": "2.1.327",
+      "installed": true,
+      "scope": "user",
+      "mode": "enforce",
+      "hook": "ok",
+      "fail_closed": true,
+      "last_decision_at": "2026-11-22T14:39:50.011Z",
+      "verification": "ok",
+      "gaps": []
+    },
+    {
+      "client": "cursor",
+      "version": "3.21.18",
+      "installed": true,
+      "scope": "user",
+      "mode": "enforce",
+      "hook": "ok",
+      "fail_closed": true,
+      "last_decision_at": "2026-11-22T14:36:12.404Z",
+      "verification": "ok",
+      "gaps": [
+        "ask_not_enforced_on_preToolUse"
+      ]
+    },
+    {
+      "client": "codex",
+      "version": "0.171.0",
+      "installed": true,
+      "scope": "user",
+      "mode": "enforce",
+      "hook": "trust_pending",
+      "fail_closed": false,
+      "last_decision_at": null,
+      "verification": "trust_pending",
+      "gaps": [
+        "no_native_ask",
+        "hook_failure_does_not_block"
+      ]
+    },
+    {
+      "client": "copilot",
+      "installed": false,
+      "hook": "not_supported",
+      "gaps": [
+        "scan_only"
+      ]
+    }
+  ],
+  "exceptions": {
+    "active": 1,
+    "expired": 0
+  },
+  "pause": null,
+  "tamper": {
+    "status": "ok",
+    "last_check_at": "2026-11-22T14:40:02.090Z",
+    "findings": []
+  },
+  "log": {
+    "events_today": 1204,
+    "chain": "intact",
+    "head_seq": 48211,
+    "upload_queue": 0,
+    "oldest_unuploaded_at": null,
+    "write_failures_24h": 0
+  }
+}

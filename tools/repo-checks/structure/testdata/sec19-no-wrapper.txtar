@@ -1,0 +1,5 @@
+SEC-19: a renderer exists and the wrapper file does not, so nothing scans the output: not a pass.
+-- internal/scan/sarif/sarif.go --
+package sarif
+
+func Render() []byte { return nil }

@@ -1,0 +1,1095 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/event/v1.json",
+  "title": "secruna.event/v1 — local Guard event record",
+  "description": "One line of the local event log ($SECRUNA_HOME/events/YYYY-MM-DD.jsonl). Hash-chained per conventions.md section 4.1; the members 'hash' and 'local' are excluded from the hashed record. Readers ignore unknown members (conventions.md section 6 rule 2). Specified in guard-runtime.md.",
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "seq",
+    "prev_hash",
+    "hash",
+    "ts",
+    "type",
+    "secruna_version",
+    "detail"
+  ],
+  "properties": {
+    "schema": {
+      "const": "secruna.event/v1"
+    },
+    "id": {
+      "$ref": "#/$defs/event_id"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "prev_hash": {
+      "$ref": "#/$defs/sha256"
+    },
+    "hash": {
+      "$ref": "#/$defs/sha256"
+    },
+    "ts": {
+      "$ref": "#/$defs/timestamp"
+    },
+    "type": {
+      "enum": [
+        "guard.decision",
+        "guard.outcome",
+        "guard.applied",
+        "guard.removed",
+        "guard.paused",
+        "guard.resumed",
+        "guard.trusted",
+        "guard.untrusted",
+        "guard.grant.created",
+        "guard.grant.consumed",
+        "guard.grant.expired",
+        "guard.exception.added",
+        "guard.exception.removed",
+        "guard.tamper.detected",
+        "guard.input_mismatch",
+        "guard.policy.updated",
+        "guard.bundle.rejected",
+        "guard.sync.gap",
+        "guard.error"
+      ]
+    },
+    "chain_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "description": "Identifier of the chain (one per SECRUNA_HOME). Written on the first record of each daily file and on guard.applied; otherwise carried by chain-head.json and the upload envelope."
+    },
+    "secruna_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "os": {
+      "enum": [
+        "darwin",
+        "linux",
+        "windows"
+      ],
+      "description": "Written together with chain_id."
+    },
+    "detail": {
+      "enum": [
+        "minimal",
+        "standard"
+      ],
+      "description": "Detail level of the hashed (uploadable) members. 'full' never applies to hashed members; see 'local'."
+    },
+    "device_id": {
+      "type": "string",
+      "pattern": "^dev_[0-9a-hjkmnp-tv-z]{26}$",
+      "description": "Never written by the device; added by Control to exported records (derived from the signing key)."
+    },
+    "user_id": {
+      "type": "string",
+      "pattern": "^usr_[0-9a-hjkmnp-tv-z]{26}$",
+      "description": "Never written by the device; added by Control to exported records."
+    },
+    "client": {
+      "enum": [
+        "claude-code",
+        "cursor",
+        "codex"
+      ]
+    },
+    "client_version": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "native_event": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "native_tool": {
+      "type": "string",
+      "maxLength": 256
+    },
+    "tool_use_id": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "kind": {
+      "enum": [
+        "shell",
+        "file_read",
+        "file_write",
+        "mcp_call",
+        "net_fetch",
+        "subagent",
+        "other"
+      ]
+    },
+    "session_id": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "session_mode": {
+      "enum": [
+        "interactive",
+        "unattended"
+      ]
+    },
+    "session_mode_source": {
+      "enum": [
+        "env_explicit",
+        "env_ci",
+        "client_permission_mode",
+        "client_process",
+        "client_session_start",
+        "default"
+      ]
+    },
+    "client_permission_mode": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "cwd": {
+      "type": "string",
+      "maxLength": 4096,
+      "description": "Path form of guard-runtime.md §8.4: '.' or repository-relative inside the repository, '~/…' under the home directory, otherwise absolute (SG-33, SEC-152)."
+    },
+    "repo": {
+      "type": "object",
+      "required": [
+        "remote"
+      ],
+      "properties": {
+        "remote": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "root": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "branch": {
+          "type": "string",
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": true
+    },
+    "shell": {
+      "type": "object",
+      "properties": {
+        "class": {
+          "$ref": "#/$defs/shell_class"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/shell_tag"
+          },
+          "uniqueItems": true
+        },
+        "program": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "subcommand": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "programs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "maxItems": 32
+        },
+        "dialect": {
+          "enum": [
+            "posix",
+            "powershell",
+            "cmd"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "summary": {
+      "type": "string",
+      "maxLength": 512
+    },
+    "summary_truncated": {
+      "type": "boolean"
+    },
+    "paths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 4096
+      },
+      "maxItems": 64,
+      "description": "Path form of guard-runtime.md §8.4 (SG-33, SEC-152)."
+    },
+    "paths_unresolved": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "hosts": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 253
+      },
+      "maxItems": 32
+    },
+    "mcp": {
+      "type": "object",
+      "properties": {
+        "server": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "server_identity": {
+          "type": "string",
+          "pattern": "^sl1:[0-9a-hjkmnp-tv-z]{26}$"
+        },
+        "identity_mismatch": {
+          "type": "boolean"
+        },
+        "tool": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "arg_keys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "maxItems": 128
+        }
+      },
+      "additionalProperties": true
+    },
+    "secrets": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "required": [
+          "pattern",
+          "where"
+        ],
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "where": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "decision": {
+      "enum": [
+        "auto",
+        "ask",
+        "blocked"
+      ]
+    },
+    "enforced": {
+      "type": "boolean"
+    },
+    "route": {
+      "type": "string",
+      "pattern": "^(self|approvers:[a-z0-9][a-z0-9-]{0,63})$"
+    },
+    "rule_id": {
+      "type": "string",
+      "maxLength": 160
+    },
+    "reason": {
+      "type": "string",
+      "maxLength": 512
+    },
+    "matched_rules": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "required": [
+          "rule_id",
+          "layer",
+          "decision",
+          "status"
+        ],
+        "properties": {
+          "rule_id": {
+            "type": "string",
+            "maxLength": 160
+          },
+          "layer": {
+            "enum": [
+              "builtin",
+              "org",
+              "team",
+              "repo",
+              "user",
+              "system"
+            ]
+          },
+          "decision": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "status": {
+            "enum": [
+              "applied",
+              "shadowed",
+              "relaxed",
+              "rejected_relaxation",
+              "observe_only"
+            ]
+          },
+          "mode": {
+            "enum": [
+              "observe",
+              "enforce"
+            ]
+          },
+          "relaxed_by": {
+            "type": "string",
+            "maxLength": 160,
+            "pattern": "^(builtin|org|system|repo|user|default|team:[a-z0-9][a-z0-9-]{0,63})/[A-Za-z0-9._*?-]{1,128}$"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "exception_id": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "default_used": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "policy_hash": {
+      "$ref": "#/$defs/sha256"
+    },
+    "bundle_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "mode": {
+      "enum": [
+        "observe",
+        "enforce"
+      ]
+    },
+    "paused": {
+      "type": "boolean"
+    },
+    "action_fingerprint": {
+      "$ref": "#/$defs/sha256"
+    },
+    "compile_notes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 256
+      },
+      "maxItems": 32
+    },
+    "resolution": {
+      "enum": [
+        "none",
+        "native_prompt",
+        "local_grant_pending",
+        "local_grant",
+        "approver_pending",
+        "approver_approved",
+        "approver_denied",
+        "hold_elapsed",
+        "expired",
+        "lapsed",
+        "unreachable_denied",
+        "unreachable_ask_self",
+        "unattended_blocked",
+        "internal_error",
+        "fingerprint_mismatch"
+      ]
+    },
+    "decision_ref": {
+      "type": "string",
+      "pattern": "^d_[0-9A-HJKMNP-TV-Z]{6}$"
+    },
+    "approval": {
+      "type": "object",
+      "required": [
+        "request_id"
+      ],
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "pattern": "^apr_[0-9a-hjkmnp-tv-z]{26}$"
+        },
+        "display_id": {
+          "type": "string",
+          "pattern": "^r_[0-9A-HJKMNP-TV-Z]{6}$"
+        },
+        "group": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "state": {
+          "enum": [
+            "pending",
+            "approved",
+            "denied",
+            "expired",
+            "cancelled",
+            "consumed",
+            "lapsed"
+          ]
+        },
+        "expires_at": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "changed_bindings": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "git.head",
+              "git.remote_url",
+              "file",
+              "env.sha256",
+              "mcp.launch_id",
+              "mcp.tool_hash"
+            ]
+          },
+          "uniqueItems": true,
+          "description": "Bindings that differed at consume time (resolution fingerprint_mismatch; SG-32)."
+        },
+        "fingerprint_version": {
+          "enum": [
+            1,
+            2
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "failure": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "binary_missing",
+            "policy_missing",
+            "policy_invalid",
+            "compiled_cache_corrupt",
+            "evaluator_panic",
+            "log_not_writable",
+            "deadline_exceeded",
+            "input_invalid",
+            "input_too_large",
+            "control_unreachable",
+            "state_unreadable"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "additionalProperties": false
+    },
+    "duration_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "outcome": {
+      "enum": [
+        "success",
+        "failure",
+        "interrupted",
+        "unknown"
+      ]
+    },
+    "tool_duration_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "decision_event_id": {
+      "$ref": "#/$defs/event_id"
+    },
+    "lifecycle": {
+      "type": "object",
+      "description": "Payload of lifecycle event types (applied, removed, paused, resumed, trusted, untrusted, grant.*, exception.*, policy.updated, bundle.rejected).",
+      "properties": {
+        "clients": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "claude-code",
+              "cursor",
+              "codex"
+            ]
+          }
+        },
+        "scope": {
+          "enum": [
+            "user",
+            "project",
+            "system"
+          ]
+        },
+        "manifest_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "files_changed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "byte_identical": {
+          "type": "boolean"
+        },
+        "until": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "ended_by": {
+          "enum": [
+            "command",
+            "expiry"
+          ]
+        },
+        "repo_root": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "policy_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "decision_ref": {
+          "type": "string",
+          "pattern": "^d_[0-9A-HJKMNP-TV-Z]{6}$"
+        },
+        "grant_expires_at": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "exception_id": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "expires": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "previous_policy_hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "policy_hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "bundle_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "source": {
+          "enum": [
+            "local",
+            "control"
+          ]
+        },
+        "rejection": {
+          "enum": [
+            "signature_invalid",
+            "unknown_key",
+            "rollback",
+            "schema_invalid",
+            "membership_expired",
+            "device_mismatch",
+            "org_mismatch",
+            "hash_mismatch",
+            "policy_invalid",
+            "unsupported_version",
+            "too_large",
+            "runtime_failure"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "tamper": {
+      "type": "object",
+      "required": [
+        "findings"
+      ],
+      "properties": {
+        "trigger": {
+          "enum": [
+            "hook",
+            "status",
+            "doctor",
+            "sync",
+            "apply"
+          ]
+        },
+        "findings": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "client",
+              "path",
+              "state"
+            ],
+            "properties": {
+              "client": {
+                "enum": [
+                  "claude-code",
+                  "cursor",
+                  "codex",
+                  "secruna"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "description": "Repository-relative, '~/'-prefixed or absolute path (path form, guard-runtime.md §8.4)."
+              },
+              "key": {
+                "type": "string",
+                "maxLength": 512
+              },
+              "state": {
+                "enum": [
+                  "modified",
+                  "removed",
+                  "unreadable",
+                  "hooks_disabled",
+                  "managed_precedence_discards",
+                  "log_truncated",
+                  "binary_missing",
+                  "env_redirect",
+                  "state_owner_mismatch"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "gap": {
+      "type": "object",
+      "required": [
+        "from_seq",
+        "to_seq",
+        "count",
+        "reason"
+      ],
+      "properties": {
+        "from_seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "to_seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "last_hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "reason": {
+          "enum": [
+            "queue_age",
+            "queue_size",
+            "retention",
+            "redaction_recheck",
+            "path_recheck"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "error": {
+      "type": "object",
+      "required": [
+        "code"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "bytes_discarded": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "local": {
+      "type": "object",
+      "description": "Local-only members: excluded from the hash, never uploaded, removed by retention like the rest of the line. Carries (a) standard-level members when the hashed part is 'minimal' because Control caps upload detail, and (b) the full-level redacted argument values. (c) the absolute path forms of the hashed path members (paths_abs, SG-33). 'level' is required when (a) or (b) members are present.",
+      "properties": {
+        "level": {
+          "enum": [
+            "standard",
+            "full"
+          ]
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "summary_truncated": {
+          "type": "boolean"
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "maxItems": 64
+        },
+        "paths_unresolved": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 253
+          },
+          "maxItems": 32
+        },
+        "cwd": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "repo_root": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "branch": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "arg_keys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "maxItems": 128
+        },
+        "args_redacted": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "args_truncated": {
+          "type": "boolean"
+        },
+        "paths_abs": {
+          "type": "object",
+          "description": "Absolute forms of the path members for local tools (guard log, guard replay); never hashed or uploaded (SG-33).",
+          "properties": {
+            "cwd": {
+              "type": "string",
+              "maxLength": 4096
+            },
+            "repo_root": {
+              "type": "string",
+              "maxLength": 4096
+            },
+            "paths": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 4096
+              },
+              "maxItems": 64
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "level"
+          ]
+        },
+        {
+          "required": [
+            "paths_abs"
+          ]
+        }
+      ]
+    },
+    "would": {
+      "type": "object",
+      "description": "Present when observed policy elements would decide more strictly than the enforced result (secruna.decision/v1, member 'would').",
+      "required": [
+        "decision",
+        "rule_id"
+      ],
+      "properties": {
+        "decision": {
+          "enum": [
+            "auto",
+            "ask",
+            "blocked"
+          ]
+        },
+        "route": {
+          "type": "string",
+          "pattern": "^(self|approvers:[a-z0-9][a-z0-9-]{0,63})$"
+        },
+        "rule_id": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 200
+        }
+      },
+      "additionalProperties": false
+    },
+    "unattended_transform": {
+      "type": "boolean"
+    },
+    "skip_native_prompt": {
+      "type": "boolean"
+    },
+    "mismatch": {
+      "type": "object",
+      "description": "Payload of guard.input_mismatch (SG-29, SEC-39): the executed tool input differs from the evaluated one. No input content.",
+      "required": [
+        "decision_event_id",
+        "evaluated_fingerprint",
+        "executed_fingerprint"
+      ],
+      "properties": {
+        "decision_event_id": {
+          "$ref": "#/$defs/event_id"
+        },
+        "evaluated_fingerprint": {
+          "$ref": "#/$defs/sha256"
+        },
+        "executed_fingerprint": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "guard.decision"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "client",
+          "native_event",
+          "kind",
+          "session_mode",
+          "session_mode_source",
+          "decision",
+          "enforced",
+          "rule_id",
+          "reason",
+          "matched_rules",
+          "policy_hash",
+          "mode",
+          "action_fingerprint",
+          "resolution",
+          "duration_ms"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "guard.outcome"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "client",
+          "native_event",
+          "kind",
+          "outcome",
+          "action_fingerprint"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "guard.tamper.detected"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "tamper"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "guard.sync.gap"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "gap"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "guard.error"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "error"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "detail": {
+            "const": "minimal"
+          }
+        },
+        "required": [
+          "detail"
+        ]
+      },
+      "then": {
+        "properties": {
+          "summary": false,
+          "summary_truncated": false,
+          "paths": false,
+          "paths_unresolved": false,
+          "hosts": false,
+          "cwd": false,
+          "mcp": {
+            "properties": {
+              "arg_keys": false
+            }
+          },
+          "repo": {
+            "properties": {
+              "root": false,
+              "branch": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "guard.input_mismatch"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "mismatch",
+          "client",
+          "native_tool"
+        ]
+      }
+    }
+  ],
+  "additionalProperties": true,
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "event_id": {
+      "type": "string",
+      "pattern": "^evt_[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "shell_class": {
+      "enum": [
+        "read",
+        "local",
+        "unknown",
+        "publish",
+        "outbound"
+      ]
+    },
+    "shell_tag": {
+      "enum": [
+        "destructive",
+        "install",
+        "credential_access",
+        "network",
+        "privilege",
+        "indirection",
+        "self_modify",
+        "history_rewrite"
+      ]
+    }
+  }
+}

@@ -1,0 +1,10 @@
+approval_policy = "never"
+sandbox_mode = "workspace-write"
+
+[sandbox_workspace_write]
+network_access = false
+writable_roots = ["./build", "/tmp/acme-cache", "~/projects/acme"]
+
+[network_proxy]
+dangerously_allow_all_unix_sockets = false
+dangerously_allow_non_loopback_proxy = false

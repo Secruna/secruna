@@ -1,0 +1,150 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package secrets
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+// Form is a replacement form of guard-classification §8.4.
+type Form int
+
+// The forms of §8.4. The zero value is the log form, which carries no
+// material derived from the value; an unknown form is treated as FormLog.
+const (
+	// FormLog replaces a span with [REDACTED:<pattern>].
+	FormLog Form = iota
+	// FormDisplay replaces a span with [REDACTED:<pattern> <first 4>…
+	// len=<n> sha256:<8 hex>]; the first 4 characters only for the
+	// prefix-bearing patterns.
+	FormDisplay
+)
+
+// Fingerprint returns the value fingerprint of §8.5: "sha256:" and the
+// hexadecimal SHA-256 of the UTF-8 value.
+func Fingerprint(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// Redact returns text with every span of the built-in table replaced in the
+// display form (scan-engine §5.4 step 3, guard-classification §8.1 step
+// 5 and §8.4). It is Default().Redact(text, FormDisplay); a caller that needs
+// the log form, a limit or a configured set uses the methods of Set. Spans of
+// both profiles are replaced, so a span that Detect reports is replaced
+// (S-R1). An assignment keeps its key, URL userinfo keeps the user name, and a
+// PEM block is replaced from its BEGIN line to its END line, because detection
+// spans only the value. When the table does not compile, the whole text is
+// replaced (fail closed). The display form carries a prefix and a hash
+// prefix of the value; a writer of the local log must use
+// Default().Redact(text, FormLog) instead (§8.4, NFR-3.8).
+func Redact(text string) string {
+	return Default().Redact(text, FormDisplay)
+}
+
+// Redact returns text with every span of the set replaced in form. Disabled
+// and allow-listed findings are still replaced (§8.5).
+func (s *Set) Redact(text string, form Form) string {
+	out, _ := s.redact(text, "", form)
+	return out
+}
+
+// RedactLimit returns Redact(text, form) truncated to at most limit bytes, on
+// a UTF-8 boundary and never inside a replacement token (§8.4). A limit of
+// zero or less gives the empty string.
+func (s *Set) RedactLimit(text string, form Form, limit int) string {
+	out, tokens := s.redact(text, "", form)
+	return truncate(out, tokens, limit)
+}
+
+// redactMatches returns the merged spans of both profiles in text: the spans
+// that Redact replaces.
+func (s *Set) redactMatches(text, keyName string) []Match {
+	t, err := s.table()
+	return collectAssignments(t, err, text, keyName, func(span) bool { return true })
+}
+
+// redact returns the redacted text and the byte ranges of its replacement
+// tokens.
+func (s *Set) redact(text, keyName string, form Form) (string, [][2]int) {
+	ms := s.redactMatches(text, keyName)
+	if len(ms) == 0 {
+		return text, nil
+	}
+	var b strings.Builder
+	tokens := make([][2]int, 0, len(ms))
+	last := 0
+	for _, m := range ms {
+		b.WriteString(text[last:m.Start])
+		start := b.Len()
+		b.WriteString(replacement(form, m.Pattern, text[m.Start:m.End]))
+		tokens = append(tokens, [2]int{start, b.Len()})
+		last = m.End
+	}
+	b.WriteString(text[last:])
+	return b.String(), tokens
+}
+
+// displayFormExpr matches, at the start of a text, a token of the display
+// form followed by a closing brace. Group 1 is the pattern name, group 2 the
+// prefix. The length has at most seven digits, so no slot but the pattern
+// name holds eight free characters; isDisplayToken checks the name.
+const displayFormExpr = `^\[REDACTED:([A-Za-z0-9_.:-]{1,80}) (?:([^\s\]]{1,4})… )?len=[1-9][0-9]{0,6} sha256:[0-9a-f]{8}\]\}`
+
+// isDisplayToken reports whether text starts with a display-form token that
+// Redact could have written with t, followed by a closing brace: its pattern
+// name is a pattern of t, and it has a prefix exactly when that pattern is
+// prefix-bearing. Text that only resembles a token is not one.
+func (t *table) isDisplayToken(text string) bool {
+	m := t.token.FindStringSubmatchIndex(text)
+	if m == nil {
+		return false
+	}
+	name := text[m[2]:m[3]]
+	if prefixBearing(name) != (m[4] >= 0) {
+		return false
+	}
+	return slices.ContainsFunc(t.patterns, func(p compiledPattern) bool { return p.ID == name })
+}
+
+// replacement returns the token that replaces value, a span of pattern, in
+// form.
+func replacement(form Form, pattern, value string) string {
+	if form != FormDisplay {
+		return "[REDACTED:" + pattern + "]"
+	}
+	sum := Summarise(pattern, value)
+	prefix := ""
+	if sum.Prefix4 != "" {
+		prefix = sum.Prefix4 + "… "
+	}
+	return "[REDACTED:" + pattern + " " + prefix + "len=" + strconv.Itoa(sum.Length) + " sha256:" + sum.SHA256Prefix + "]"
+}
+
+// truncate cuts out to at most limit bytes, back to a UTF-8 boundary and, when
+// the cut falls inside a token, back to the start of that token.
+func truncate(out string, tokens [][2]int, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	if len(out) <= limit {
+		return out
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(out[cut]) {
+		cut--
+	}
+	for _, tk := range tokens {
+		if tk[0] < cut && cut < tk[1] {
+			cut = tk[0]
+			break
+		}
+	}
+	return out[:cut]
+}

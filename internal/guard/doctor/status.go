@@ -1,0 +1,585 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package doctor
+
+import (
+	"bufio"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+	"time"
+	"unicode"
+
+	"github.com/secruna/secruna/internal/guard/eventlog"
+)
+
+// The hook states of guard status (guard-runtime §13.1).
+const (
+	HookOK            = "ok"
+	HookMissing       = "missing"
+	HookModified      = "modified"
+	HookBinaryMissing = "binary_missing"
+	HookTrustPending  = "trust_pending"
+	HookManagedOnly   = "blocked_by_managed_hooks_only"
+	HookDiscarded     = "discarded_by_managed_precedence"
+	HookNotInstalled  = "not_installed"
+	HookNotSupported  = "not_supported"
+)
+
+const (
+	statusSchema  = "secruna.guard-status/v1"
+	zeroDigest    = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	stampLayout   = "2006-01-02T15:04:05.000Z07:00"
+	maxLogFiles   = 400      // daily files status reads (more than the longest retention)
+	maxLogFile    = 64 << 20 // bytes of one daily file status reads
+	maxLogLine    = 1 << 20
+	untestedGap   = "untested_version"
+	trustGap      = "trust_pending"
+	hooksDisabled = "hooks_disabled"
+)
+
+// isDigest reports whether s is "sha256:" and 64 lower-case hex digits. A function, not a
+// package-level regexp: no initialiser work on the hook's binary graph (guard-runtime §2.1 rule 3).
+func isDigest(s string) bool {
+	hex, ok := strings.CutPrefix(s, "sha256:")
+	return ok && len(hex) == 64 && strings.Trim(hex, "0123456789abcdef") == ""
+}
+
+// Status is secruna.guard-status/v1, the output of secruna guard status --json (§13.1). The
+// members of an enrolled device stay absent until Control (part CBB).
+type Status struct {
+	Schema         string       `json:"schema"`
+	GeneratedAt    string       `json:"generated_at"`
+	SecrunaVersion string       `json:"secruna_version"`
+	Policy         PolicyStatus `json:"policy"`
+	Device         struct {
+		Enrolled bool `json:"enrolled"`
+	} `json:"device"`
+	Binary     BinaryStatus    `json:"binary"`
+	Clients    []ClientStatus  `json:"clients"`
+	Exceptions ExceptionCounts `json:"exceptions"`
+	Pause      *PauseStatus    `json:"pause"`
+	Tamper     TamperStatus    `json:"tamper"`
+	Log        LogStatus       `json:"log"`
+
+	now                         time.Time
+	unassessed                  bool // an input could not be read: never exit 0
+	exceptionsKnown, pauseKnown bool
+}
+
+// PolicyStatus is the policy member: the effective policy and the state of each layer.
+type PolicyStatus struct {
+	Name       string        `json:"name"`
+	PolicyHash string        `json:"policy_hash"`
+	Mode       string        `json:"mode"`
+	Source     string        `json:"source"`
+	Layers     []LayerStatus `json:"layers"`
+	LastError  *string       `json:"last_error"`
+}
+
+// LayerStatus is one layer: org, team, repo or user, and active, absent, present_not_trusted,
+// invalid or expired.
+type LayerStatus struct {
+	Layer string `json:"layer"`
+	Name  string `json:"name,omitempty"`
+	State string `json:"state"`
+}
+
+// BinaryStatus is the registered binary of applied.json.
+type BinaryStatus struct {
+	Path           string `json:"path"`
+	SHA256         string `json:"sha256"`
+	InstallChannel string `json:"install_channel"`
+}
+
+// ClientStatus is one row of the client table.
+type ClientStatus struct {
+	Client         string   `json:"client"`
+	Version        string   `json:"version,omitempty"`
+	Installed      bool     `json:"installed"`
+	Scope          string   `json:"scope,omitempty"`
+	Mode           string   `json:"mode,omitempty"`
+	Hook           string   `json:"hook"`
+	FailClosed     *bool    `json:"fail_closed,omitempty"`
+	LastDecisionAt *string  `json:"last_decision_at,omitempty"`
+	Verification   string   `json:"verification,omitempty"`
+	Gaps           []string `json:"gaps"`
+}
+
+// ExceptionCounts are the active and expired exceptions.
+type ExceptionCounts struct {
+	Active  int `json:"active"`
+	Expired int `json:"expired"`
+}
+
+// PauseStatus is an active pause.
+type PauseStatus struct {
+	Until  string `json:"until"`
+	Reason string `json:"reason"`
+}
+
+// TamperStatus is the result of the tamper check (§10.4) that status runs.
+type TamperStatus struct {
+	Status      string          `json:"status"` // ok, findings, not_checked
+	LastCheckAt *string         `json:"last_check_at"`
+	Findings    []TamperFinding `json:"findings"`
+}
+
+// TamperFinding is one finding of the tamper check. Client is empty for the binary, the
+// manifest and the log (selfprotect's client "secruna").
+type TamperFinding struct {
+	Path   string `json:"path"`
+	State  string `json:"state"`
+	Client string `json:"client,omitempty"`
+	Key    string `json:"key,omitempty"`
+}
+
+// LogStatus is the log line: today's events, the chain state and the write failures of 24 hours.
+type LogStatus struct {
+	EventsToday      int    `json:"events_today"`
+	Chain            string `json:"chain"`
+	HeadSeq          int64  `json:"head_seq"`
+	WriteFailures24h int    `json:"write_failures_24h"`
+}
+
+// StatusOptions are the inputs of BuildStatus. The caller supplies what needs the compiler, apply
+// and selfprotect; a nil Policy or Tamper, or one that errs, is not assessed and exits 1.
+type StatusOptions struct {
+	Home, Version string
+	Now           func() time.Time
+	Policy        func(ctx context.Context) PolicyStatus
+	// Gaps returns the gap codes of the capability matrix (policy-language B.8) for a target
+	// (claude-code, cursor-ide, codex) and version.
+	Gaps func(target, version string) []string
+	// Tested is the highest tested version per client (docs/compatibility.md, §15 item 5); a
+	// client without an entry, or newer than it, gets untested_version.
+	Tested map[string]string
+	// Managed returns the gap of the Part B verification (B.10) for an install, "" when none.
+	Managed    func(ctx context.Context, in Install) (string, error)
+	Tamper     func(ctx context.Context) ([]TamperFinding, error)
+	Exceptions func(ctx context.Context) (ExceptionCounts, error)
+	Pause      func(ctx context.Context) (*PauseStatus, error)
+}
+
+// statusManifest is the part of secruna.applied/v1 that status reads.
+type statusManifest struct {
+	Binary   BinaryStatus    `json:"binary"`
+	Installs []statusInstall `json:"installs"`
+}
+
+type statusInstall struct {
+	Client, Mode, Scope string
+	ClientVersion       string `json:"client_version"`
+	FailClosed          bool   `json:"fail_closed"`
+	Files               []struct{ Path, Format string }
+	Verification        struct{ Status string } `json:"verification"`
+}
+
+// BuildStatus reads only local state (applied.json, the client files, the event log) and the
+// caller's inputs, and returns the status of §13.1.
+func BuildStatus(ctx context.Context, o StatusOptions) Status {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	now := o.Now().UTC()
+	s := Status{Schema: statusSchema, GeneratedAt: now.Format(stampLayout), SecrunaVersion: cmp.Or(o.Version, "0.0.0-dev"), now: now}
+	s.Policy = policyOf(ctx, o)
+	findings, tamperErr := []TamperFinding(nil), errors.New("not assessed")
+	if o.Tamper != nil {
+		findings, tamperErr = o.Tamper(ctx)
+	}
+	s.Tamper = TamperStatus{Status: "not_checked", Findings: []TamperFinding{}}
+	if tamperErr == nil {
+		stamp := now.Format(stampLayout)
+		s.Tamper = TamperStatus{Status: "ok", LastCheckAt: &stamp, Findings: []TamperFinding{}}
+		for _, f := range findings {
+			if !slices.Contains([]string{"claude-code", "cursor", "codex", "copilot"}, f.Client) {
+				f.Client = ""
+			}
+			s.Tamper.Findings = append(s.Tamper.Findings, f)
+		}
+		slices.SortFunc(s.Tamper.Findings, func(a, b TamperFinding) int {
+			return cmp.Or(cmp.Compare(a.Client, b.Client), cmp.Compare(a.Path, b.Path), cmp.Compare(a.Key, b.Key), cmp.Compare(a.State, b.State))
+		})
+		if len(s.Tamper.Findings) > 0 {
+			s.Tamper.Status = "findings"
+		}
+	}
+	var lastDecision map[string]time.Time
+	s.Log, lastDecision = readLog(ctx, o.Home, now)
+
+	var m statusManifest
+	raw, err := os.ReadFile(filepath.Join(o.Home, "state", "applied.json"))
+	if err != nil || len(raw) > maxManifest || json.Unmarshal(raw, &m) != nil || len(m.Installs) == 0 {
+		s.unassessed = true
+	}
+	s.Binary = m.Binary
+	if !isDigest(s.Binary.SHA256) || !slices.Contains([]string{"homebrew", "npm", "release", "plugin", "unknown"}, s.Binary.InstallChannel) {
+		s.Binary = BinaryStatus{Path: m.Binary.Path, SHA256: zeroDigest, InstallChannel: "unknown"}
+	}
+	for _, name := range []string{"claude-code", "cursor", "codex"} {
+		i := slices.IndexFunc(m.Installs, func(in statusInstall) bool { return in.Client == name })
+		if i < 0 {
+			s.Clients = append(s.Clients, ClientStatus{Client: name, Hook: HookNotInstalled, Gaps: []string{}})
+			continue
+		}
+		mi := m.Installs[i]
+		in := Install{Client: mi.Client, Mode: mi.Mode, Scope: mi.Scope, ClientVersion: mi.ClientVersion}
+		for _, f := range mi.Files {
+			if f.Format == "json" {
+				in.Files = append(in.Files, f.Path)
+			}
+		}
+		s.Clients = append(s.Clients, s.client(ctx, o, in, mi.FailClosed, mi.Verification.Status, s.Tamper.Findings, lastDecision))
+	}
+	for _, mi := range m.Installs {
+		if !slices.Contains([]string{"claude-code", "cursor", "codex"}, mi.Client) {
+			s.unassessed = true // an install status cannot show is not a healthy one
+		}
+	}
+	s.Clients = append(s.Clients, ClientStatus{Client: "copilot", Hook: HookNotSupported, Gaps: []string{"scan_only"}})
+
+	s.Exceptions, s.Pause = ExceptionCounts{}, nil
+	if o.Exceptions != nil {
+		if e, err := o.Exceptions(ctx); err == nil {
+			s.Exceptions, s.exceptionsKnown = e, true
+		}
+	}
+	if o.Pause != nil {
+		if p, err := o.Pause(ctx); err == nil {
+			s.Pause, s.pauseKnown = p, true
+		}
+	}
+	return s
+}
+
+func policyOf(ctx context.Context, o StatusOptions) PolicyStatus {
+	unknown := func(msg string) PolicyStatus {
+		return PolicyStatus{PolicyHash: zeroDigest, Mode: "observe", Source: "local", Layers: []LayerStatus{}, LastError: &msg}
+	}
+	if o.Policy == nil {
+		return unknown("the policy was not assessed")
+	}
+	p := o.Policy(ctx)
+	switch {
+	case p.LastError != nil:
+		return unknown(*p.LastError)
+	case !isDigest(p.PolicyHash) || (p.Mode != "observe" && p.Mode != "enforce") || (p.Source != "local" && p.Source != "control"):
+		return unknown("the policy state is not readable")
+	}
+	if p.Layers == nil {
+		p.Layers = []LayerStatus{}
+	}
+	return p
+}
+
+// client is the row of one install: hook state, gaps, last decision.
+func (s *Status) client(ctx context.Context, o StatusOptions, in Install, failClosed bool, verification string, findings []TamperFinding, last map[string]time.Time) ClientStatus {
+	c := ClientStatus{Client: in.Client, Version: in.ClientVersion, Installed: true, Scope: in.Scope, Mode: in.Mode, FailClosed: &failClosed, Gaps: []string{}}
+	if !slices.Contains([]string{"user", "project", "system"}, c.Scope) {
+		c.Scope, s.unassessed = "", true
+	}
+	if c.Mode != "observe" && c.Mode != "enforce" {
+		c.Mode, s.unassessed = "", true
+	}
+	c.Verification = verification
+	if !slices.Contains([]string{"ok", "pending", "failed", "trust_pending", "not_run"}, verification) {
+		c.Verification = "not_run"
+	}
+	t, decided := last[in.Client]
+	if decided {
+		stamp := t.Format(stampLayout)
+		c.LastDecisionAt = &stamp
+	}
+	managed := ""
+	if o.Managed != nil {
+		var err error
+		if managed, err = o.Managed(ctx, in); err != nil {
+			s.unassessed = true
+		}
+	}
+	c.Hook = hookState(in, c.Verification, managed, findings, decided)
+	target := map[string]string{"claude-code": "claude-code", "cursor": "cursor-ide", "codex": "codex"}[in.Client]
+	var gaps []string
+	if o.Gaps != nil {
+		gaps = o.Gaps(target, in.ClientVersion)
+	}
+	if managed != "" && managed != trustGap && managed != HookModified {
+		gaps = append(gaps, managed)
+	}
+	if slices.ContainsFunc(findings, func(f TamperFinding) bool { return f.Client == in.Client && f.State == hooksDisabled }) {
+		gaps = append(gaps, hooksDisabled)
+	}
+	if tested, ok := o.Tested[in.Client]; !ok || !versionAtMost(in.ClientVersion, tested) {
+		gaps = append(gaps, untestedGap)
+	}
+	for _, g := range gaps {
+		if (g != trustGap || c.Hook == HookTrustPending) && !slices.Contains(c.Gaps, g) {
+			c.Gaps = append(c.Gaps, g)
+		}
+	}
+	if c.Hook == HookTrustPending && !slices.Contains(c.Gaps, trustGap) {
+		c.Gaps = append(c.Gaps, trustGap)
+	}
+	return c
+}
+
+// hookState is the hook value of one install: tamper findings first, then the registrations read
+// from the client files (§13.2 check 2), the registered binary, the managed verification and
+// Codex trust (B.8: pending until the first decision is observed).
+func hookState(in Install, verification, managed string, findings []TamperFinding, decided bool) string {
+	for _, f := range findings {
+		switch {
+		case f.Client == "" && f.State == "binary_missing":
+			return HookBinaryMissing
+		case f.Client != in.Client:
+		case f.State == "removed":
+			return HookMissing
+		case f.State == "managed_precedence_discards":
+			return HookDiscarded
+		default:
+			return HookModified
+		}
+	}
+	regs, res := registrations(in)
+	if res.Status != StatusOK {
+		if len(regs) == 0 {
+			return HookMissing
+		}
+		return HookModified
+	}
+	for _, r := range regs {
+		if info, err := os.Stat(r.argv[0]); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			return HookBinaryMissing
+		}
+	}
+	switch managed {
+	case HookManagedOnly, HookDiscarded:
+		return managed
+	case HookModified, hooksDisabled:
+		return HookModified
+	}
+	if (managed == trustGap || verification == "trust_pending") && !decided {
+		return HookTrustPending
+	}
+	return HookOK
+}
+
+// readLog reads the chain state and, from the daily files, today's events, the log write
+// failures (guard.error log.*) of the last 24 hours and the last decision per client.
+func readLog(ctx context.Context, home string, now time.Time) (LogStatus, map[string]time.Time) {
+	st, last := LogStatus{Chain: "broken"}, map[string]time.Time{}
+	if rep, err := eventlog.Verify(ctx, home); err == nil {
+		st.HeadSeq = max(rep.Head.Seq, 0)
+		if rep.Intact() {
+			st.Chain = "intact"
+		}
+	}
+	entries, _ := os.ReadDir(filepath.Join(home, "events"))
+	var files []string
+	for _, e := range entries {
+		if _, err := time.Parse(time.DateOnly+".jsonl", e.Name()); err == nil && e.Type().IsRegular() {
+			files = append(files, e.Name())
+		}
+	}
+	slices.Sort(files)
+	slices.Reverse(files)
+	today := now.Format(time.DateOnly) + ".jsonl"
+	for _, name := range files[:min(len(files), maxLogFiles)] {
+		f, err := os.Open(filepath.Join(home, "events", name)) //nolint:gosec // G304: a daily file of the log.
+		if err != nil {
+			continue
+		}
+		sc := bufio.NewScanner(io.LimitReader(f, maxLogFile))
+		sc.Buffer(make([]byte, 64<<10), maxLogLine)
+		for sc.Scan() {
+			var r struct {
+				Type, Client, TS string
+				Error            *struct{ Code string }
+			}
+			if json.Unmarshal(sc.Bytes(), &r) != nil {
+				continue
+			}
+			ts, err := time.Parse(time.RFC3339Nano, r.TS)
+			if name == today {
+				st.EventsToday++
+			}
+			switch {
+			case err != nil:
+			case r.Type == "guard.decision" && ts.After(last[r.Client]):
+				last[r.Client] = ts.UTC()
+			case r.Type == "guard.error" && r.Error != nil && strings.HasPrefix(r.Error.Code, "log.") && now.Sub(ts) <= 24*time.Hour:
+				st.WriteFailures24h++
+			}
+		}
+		_ = f.Close()
+	}
+	return st, last
+}
+
+// versionAtMost reports whether version parses and is not newer than tested.
+func versionAtMost(version, tested string) bool {
+	a, okA := dotted(version)
+	b, okB := dotted(tested)
+	if !okA || !okB {
+		return false
+	}
+	return slices.Compare(a, b) <= 0
+}
+
+func dotted(v string) ([]int, bool) {
+	v, _, _ = strings.Cut(v, "-")
+	parts := strings.Split(v, ".")
+	out := make([]int, 4)
+	if len(parts) < 2 || len(parts) > 4 {
+		return nil, false
+	}
+	for i, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 {
+			return nil, false
+		}
+		out[i] = n
+	}
+	return out, true
+}
+
+// Failed reports whether status exits 1: an installed client is not ok, a tamper finding is open
+// or the check did not run, the policy or an install could not be read, or the chain is broken.
+func (s Status) Failed() bool {
+	return s.unassessed || s.Tamper.Status != "ok" || s.Policy.LastError != nil || s.Log.Chain != "intact" ||
+		slices.ContainsFunc(s.Clients, func(c ClientStatus) bool { return c.Installed && c.Hook != HookOK })
+}
+
+// JSON is the --json form, indented.
+func (s Status) JSON() ([]byte, error) {
+	raw, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("doctor: status: %w", err)
+	}
+	return append(raw, '\n'), nil
+}
+
+// gapText is the display text of a gap code in the text form (ux §2.5); another code prints
+// with spaces for underscores.
+func gapText(g string) string {
+	switch g {
+	case "ask_not_enforced_on_preToolUse":
+		return "ask not enforced on preToolUse (uses shell/MCP events)"
+	case "no_native_ask":
+		return "no native ask (out-of-band approval)"
+	case "hook_failure_does_not_block":
+		return "hook errors do not block"
+	case "scan_only":
+		return "not supported by Guard (Scan only)"
+	}
+	return strings.ReplaceAll(g, "_", " ")
+}
+
+// RenderStatus is the text form, structured as the ux §2.5 sample.
+func RenderStatus(s Status) string {
+	var b strings.Builder
+	line := func(label, format string, args ...any) {
+		fmt.Fprintf(&b, "%-14s"+format+"\n", append([]any{label}, args...)...)
+	}
+	p := s.Policy
+	if p.LastError != nil {
+		line("policy", "not assessed (%s)", clean(*p.LastError))
+	} else {
+		line("policy", "%s (%s) %s…   source: %s", clean(cmp.Or(p.Name, "—")), p.Mode, p.PolicyHash[:min(len(p.PolicyHash), 11)], p.Source)
+	}
+	var layers []string
+	for _, l := range p.Layers {
+		name := map[string]string{"org": "organisation", "repo": "repository"}[l.Layer]
+		name = strings.TrimSpace(cmp.Or(name, l.Layer) + " " + clean(l.Name))
+		layers = append(layers, name+map[string]string{"active": " ✓", "absent": " —", "present_not_trusted": " (present, not trusted)"}[l.State]+
+			map[bool]string{true: " (" + l.State + ")"}[l.State == "invalid" || l.State == "expired"])
+	}
+	line("layers", "%s", cmp.Or(strings.Join(layers, "   "), "—"))
+	line("device", "not enrolled")
+	b.WriteString("\n")
+	tw := tabwriter.NewWriter(&b, 0, 0, 3, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "client\tversion\tscope\thook\tlast decision\tgaps")
+	for _, c := range s.Clients {
+		var gaps []string
+		for _, g := range c.Gaps {
+			gaps = append(gaps, gapText(g))
+		}
+		hook := map[string]string{HookNotSupported: "—", HookNotInstalled: "not installed"}[c.Hook]
+		last := "—"
+		if c.LastDecisionAt != nil {
+			t, _ := time.Parse(time.RFC3339Nano, *c.LastDecisionAt)
+			last = ago(s.now.Sub(t))
+		}
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", c.Client, cmp.Or(clean(c.Version), "—"), cmp.Or(c.Scope, "—"), cmp.Or(hook, c.Hook), last, cmp.Or(strings.Join(gaps, "; "), "—"))
+	}
+	_ = tw.Flush()
+	b.WriteString("\n")
+	if s.exceptionsKnown {
+		line("exceptions", "%d active · %d expired", s.Exceptions.Active, s.Exceptions.Expired)
+	} else {
+		line("exceptions", "not assessed")
+	}
+	switch {
+	case !s.pauseKnown:
+		line("pause", "not assessed")
+	case s.Pause == nil:
+		line("pause", "none")
+	default:
+		line("pause", "until %s (%s)", s.Pause.Until, clean(s.Pause.Reason))
+	}
+	switch s.Tamper.Status {
+	case "ok":
+		line("tamper", "ok")
+	case "findings":
+		line("tamper", "%d open finding%s", len(s.Tamper.Findings), map[bool]string{true: "s"}[len(s.Tamper.Findings) > 1])
+		for _, f := range s.Tamper.Findings {
+			line("", "%-11s%-14s%s", f.State, cmp.Or(f.Client, "secruna"), strings.TrimSpace(clean(f.Path)+" "+clean(f.Key)))
+		}
+	default:
+		line("tamper", "not checked")
+	}
+	line("log", "%s events today · chain %s · %d write failures in 24 h", thousands(s.Log.EventsToday), s.Log.Chain, s.Log.WriteFailures24h)
+	return b.String()
+}
+
+func ago(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%d s ago", max(int(d.Seconds()), 0))
+	case d < time.Hour:
+		return fmt.Sprintf("%d min ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%d h ago", int(d.Hours()))
+	}
+	return fmt.Sprintf("%d d ago", int(d.Hours()/24))
+}
+
+func thousands(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
+
+// clean replaces control characters of a value from a file, so that the text form cannot carry
+// terminal escapes.
+func clean(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '?'
+		}
+		return r
+	}, s)
+}

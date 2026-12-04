@@ -1,0 +1,24 @@
+[
+  {
+    "rule_id": "SCN-301",
+    "severity": "low",
+    "scope": "project",
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 2
+    },
+    "evidence": {
+      "approval_policy": "never",
+      "default_permissions": ":danger-full-access",
+      "environment": "ci",
+      "severity_modifiers": [
+        {
+          "modifier": "case:sandboxed",
+          "from": "high",
+          "to": "low",
+          "note": "The scan ran in a container or CI environment, where running without approvals is often intended."
+        }
+      ]
+    }
+  }
+]

@@ -1,0 +1,124 @@
+[
+  {
+    "rule_id": "SCN-501",
+    "client": "codex",
+    "severity": "critical",
+    "scope": "project",
+    "git_tracked": true,
+    "location": {
+      "path": ".codex/config.toml",
+      "key": "/plugins/acme/mcp_servers/acme/env/API_KEY"
+    },
+    "evidence": {
+      "field": "env.API_KEY",
+      "secret": {
+        "pattern": "github_token",
+        "prefix4": "ghp_",
+        "length": 40,
+        "sha256_8": "911929a1"
+      }
+    }
+  },
+  {
+    "rule_id": "SCN-501",
+    "client": "copilot",
+    "severity": "critical",
+    "scope": "project",
+    "git_tracked": true,
+    "location": {
+      "path": ".github/mcp.json",
+      "key": "/mcpServers/acme/url"
+    },
+    "evidence": {
+      "field": "url",
+      "secret": {
+        "pattern": "github_token",
+        "prefix4": "ghp_",
+        "length": 40,
+        "sha256_8": "911929a1"
+      }
+    }
+  },
+  {
+    "rule_id": "SCN-501",
+    "client": "claude-code",
+    "severity": "critical",
+    "scope": "project",
+    "git_tracked": true,
+    "location": {
+      "path": ".mcp.json",
+      "key": "/mcpServers/acme/args/1"
+    },
+    "evidence": {
+      "field": "args.1",
+      "secret": {
+        "pattern": "github_token",
+        "prefix4": "ghp_",
+        "length": 40,
+        "sha256_8": "911929a1"
+      }
+    },
+    "fingerprint": "sha256:e2d39473e8fa5312ecd63e97b023fb9e2e8ca77a9c7fed7e92cff4d88599ea3f"
+  },
+  {
+    "rule_id": "SCN-501",
+    "client": "claude-code",
+    "severity": "critical",
+    "scope": "project",
+    "git_tracked": true,
+    "location": {
+      "path": ".mcp.json",
+      "key": "/mcpServers/acme/args/3"
+    },
+    "evidence": {
+      "field": "args.3",
+      "secret": {
+        "pattern": "npm_token",
+        "prefix4": "npm_",
+        "length": 40,
+        "sha256_8": "e3298ab6"
+      }
+    },
+    "fingerprint": "sha256:1fa622177ed706cd98780bf9276815dde960539738263774016600478743dc4a"
+  },
+  {
+    "rule_id": "SCN-501",
+    "client": "claude-code",
+    "severity": "critical",
+    "location": {
+      "path": ".mcp.json",
+      "key": "/mcpServers/acme/env/API_KEY"
+    },
+    "evidence": {
+      "secret": {
+        "pattern": "npm_token",
+        "prefix4": "npm_",
+        "length": 40,
+        "sha256_8": "984a0d01"
+      },
+      "field": "env.API_KEY"
+    },
+    "scope": "project",
+    "git_tracked": true
+  },
+  {
+    "rule_id": "SCN-501",
+    "client": "vscode",
+    "severity": "critical",
+    "scope": "project",
+    "git_tracked": true,
+    "location": {
+      "path": ".vscode/mcp.json",
+      "key": "/servers/acme/headers/API_KEY"
+    },
+    "evidence": {
+      "field": "headers.API_KEY",
+      "secret": {
+        "pattern": "github_token",
+        "prefix4": "ghp_",
+        "length": 40,
+        "sha256_8": "911929a1"
+      }
+    }
+  }
+]

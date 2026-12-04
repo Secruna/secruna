@@ -1,0 +1,14 @@
+# layer: org
+version: 1
+name: w011
+hosts:
+  internal: ["*.example.com"]
+rules:
+  - id: protect-keys
+    when: { kind: file_read, path_in: secrets }
+    then: blocked
+    reason: "Keys."
+  - id: fetch-internal
+    when: { kind: net_fetch, host_in: internal }
+    then: ask
+    reason: "Internal hosts."

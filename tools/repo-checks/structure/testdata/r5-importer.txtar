@@ -1,0 +1,5 @@
+R5 (b): report is not an importer of feed (exemptImporters).
+-- internal/scan/report/report.go --
+package report; import _ "github.com/secruna/secruna/internal/scan/feed"
+-- internal/scan/report/safewriter.go --
+package report

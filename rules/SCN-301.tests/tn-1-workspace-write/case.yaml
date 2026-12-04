@@ -1,0 +1,2 @@
+description: approval_policy never with the workspace-write sandbox yields neither SCN-301 nor SCN-302
+rules: [SCN-302]

@@ -1,0 +1,1 @@
+{"mcpServers":{"github":{"command":"node","args":["server.js"]},"tracker":{"type":"http","url":"https://mcp.example.com/mcp/"}}}

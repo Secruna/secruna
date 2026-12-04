@@ -1,0 +1,19 @@
+[
+  {
+    "rule_id": "SCN-711",
+    "severity": "high",
+    "confidence": "high",
+    "client": "claude-code",
+    "scope": "project",
+    "location": {
+      "path": ".claude/settings.json",
+      "start_line": 3
+    },
+    "evidence": {
+      "variable": "SECRUNA_HOME",
+      "scope": "project",
+      "file": ".claude/settings.json",
+      "severity_modifiers": []
+    }
+  }
+]

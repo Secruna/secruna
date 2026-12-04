@@ -1,0 +1,1 @@
+{ "mcpServers": { "notes": { "command": "${userHome}/bin/notes-mcp", "args": [] } } }

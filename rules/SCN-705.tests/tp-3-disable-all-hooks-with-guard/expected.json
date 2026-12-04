@@ -1,0 +1,47 @@
+[
+  {
+    "rule_id": "SCN-705",
+    "severity": "medium",
+    "client": "claude-code",
+    "location": {
+      "path": ".claude/settings.json"
+    },
+    "evidence": {
+      "client": "claude-code",
+      "event": null,
+      "disable_all_hooks": true,
+      "kind": "disable-all-hooks",
+      "severity_modifiers": [
+        {
+          "modifier": "case:security-hooks-disabled",
+          "from": "low",
+          "to": "medium",
+          "note": "Pre-execution hooks are configured in this unit and disableAllHooks turns them off."
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-705",
+    "severity": "info",
+    "client": "codex",
+    "location": {
+      "path": ".codex/hooks.json"
+    },
+    "evidence": {
+      "client": "codex",
+      "event": "PreToolUse",
+      "handler": "bash .codex/hooks/guard.sh",
+      "fail_closed": "unsupported",
+      "kind": "codex",
+      "severity_modifiers": [
+        {
+          "modifier": "case:codex-note",
+          "from": "low",
+          "to": "info",
+          "note": "Codex documents no fail-closed option: treat its hooks as visibility, not as a gate."
+        }
+      ]
+    }
+  }
+]

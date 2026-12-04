@@ -1,0 +1,7 @@
+# Rejected: the key `mode` appears twice in one mapping. YAML would keep one of the two values without a
+# word, so a duplicate key is a parse error (policy-language.md A.9, POL-E001).
+# expect: /mode duplicate_key
+version: 1
+name: twice-mode
+mode: enforce
+mode: observe

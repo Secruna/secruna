@@ -1,0 +1,49 @@
+{
+  "generated_by": "secruna 0.2.0",
+  "lock_version": 1,
+  "schema": "secruna.lock/v1",
+  "servers": [
+    {
+      "client": "claude-code",
+      "config_path": ".mcp.json",
+      "launch_id": "sl1:3cjv6sjz56dem6j3wamgf1w3t3",
+      "name": "docs",
+      "note": "Unpinned: the launch identity stays the same when the registry serves a new version; the surface hash detects the change.",
+      "package": "npm:@acme/docs-mcp",
+      "pinned": false,
+      "scope": "project",
+      "surface": {
+        "observed_at": "2026-11-20",
+        "protocol_version": "2025-06-18",
+        "server_name": "docs",
+        "server_version": "1.4.2",
+        "surface_hash": "ss1:fedc9081ed068e473322d83966018f5f0f1e9083f1f58fb2c70c56081a824e68",
+        "tools": {
+          "fetch": "st1:776d5ffedcd476541a4c580515b9a07d7393302972c5d6e14d89a2124526a6d4",
+          "search": "st1:cda4e9764a6dabc5cc2cdf472879ef3983e61bb9823ce90168595b9798e0ae48"
+        }
+      },
+      "transport": "stdio"
+    },
+    {
+      "client": "claude-code",
+      "config_path": ".mcp.json",
+      "launch_id": "sl1:de4cghcb09mbxbdtw94n8dgr1g",
+      "name": "github",
+      "pinned": null,
+      "scope": "project",
+      "transport": "http"
+    },
+    {
+      "artifact_digest": "sha512-CH4aOGnJ4l2ZLuamQk14VVe6UnRbcZJOlo+TrExlXnXd/b1b94hrCHcgWuQzn5HyEhHvMoEj1Y8314QOBF0Bew==",
+      "client": "claude-code",
+      "config_path": ".mcp.json",
+      "launch_id": "sl1:a0h14dqm7ns58hh5bjd87a11zn",
+      "name": "linear",
+      "package": "npm:@acme/linear-mcp@0.9.1",
+      "pinned": true,
+      "scope": "project",
+      "transport": "stdio"
+    }
+  ]
+}

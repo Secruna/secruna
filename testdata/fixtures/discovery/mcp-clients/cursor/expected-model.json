@@ -1,0 +1,140 @@
+{
+  "nodes": [
+    {
+      "kind": "mcp_server",
+      "unit": "github.com/acme/app",
+      "file": ".cursor/mcp.json",
+      "scope": "project",
+      "client": "cursor",
+      "git_tracked": null,
+      "also_read_by": [],
+      "privacy_restricted": false,
+      "name": "local",
+      "server": "local",
+      "key": "/mcpServers/local",
+      "transport": "stdio",
+      "command": "npx",
+      "command_line": "npx -y mcp-server",
+      "command_base": "npx",
+      "args": [
+        "-y",
+        "mcp-server"
+      ],
+      "cwd": null,
+      "env": {
+        "API_KEY": "${env:API_KEY}"
+      },
+      "env_keys": [
+        "API_KEY"
+      ],
+      "url": null,
+      "url_host": null,
+      "url_scheme": null,
+      "headers": {},
+      "header_keys": [],
+      "helper_commands": [],
+      "launch_id": "sl1:vac3qv6zn96hjjy9b3atpr3kda",
+      "pinned": false,
+      "package": {
+        "coordinate": "npm:mcp-server",
+        "pinned": false
+      },
+      "env_var_names": [],
+      "env_file": "${workspaceFolder}/.env",
+      "auth": {},
+      "oauth": null,
+      "approval": {
+        "mode": null,
+        "tools": []
+      },
+      "enabled": null
+    },
+    {
+      "kind": "mcp_server",
+      "unit": "github.com/acme/app",
+      "file": ".cursor/mcp.json",
+      "scope": "project",
+      "client": "cursor",
+      "git_tracked": null,
+      "also_read_by": [],
+      "privacy_restricted": false,
+      "name": "remote",
+      "server": "remote",
+      "key": "/mcpServers/remote",
+      "transport": "http",
+      "command": null,
+      "command_line": null,
+      "command_base": null,
+      "args": [],
+      "cwd": null,
+      "env": {},
+      "env_keys": [],
+      "url": "https://api.example.com/mcp",
+      "url_host": "api.example.com",
+      "url_scheme": "https",
+      "headers": {
+        "Authorization": "Bearer ${env:MY_SERVICE_TOKEN}"
+      },
+      "header_keys": [
+        "Authorization"
+      ],
+      "helper_commands": [],
+      "launch_id": "sl1:637db8r6zf2xkt5v768cyjvrge",
+      "pinned": null,
+      "package": null,
+      "env_var_names": [],
+      "env_file": null,
+      "auth": {
+        "CLIENT_ID": "${env:MCP_CLIENT_ID}",
+        "CLIENT_SECRET": "${env:MCP_CLIENT_SECRET}"
+      },
+      "oauth": null,
+      "approval": {
+        "mode": null,
+        "tools": []
+      },
+      "enabled": null
+    },
+    {
+      "kind": "mcp_server",
+      "unit": "user",
+      "file": "~/.cursor/mcp.json",
+      "scope": "user",
+      "client": "cursor",
+      "git_tracked": null,
+      "also_read_by": [],
+      "privacy_restricted": false,
+      "name": "notes",
+      "server": "notes",
+      "key": "/mcpServers/notes",
+      "transport": "stdio",
+      "command": "${userHome}/bin/notes-mcp",
+      "command_line": "${userHome}/bin/notes-mcp",
+      "command_base": "notes-mcp",
+      "args": [],
+      "cwd": null,
+      "env": {},
+      "env_keys": [],
+      "url": null,
+      "url_host": null,
+      "url_scheme": null,
+      "headers": {},
+      "header_keys": [],
+      "helper_commands": [],
+      "launch_id": "sl1:c0j8327fw59br46nd90agdpxe6",
+      "pinned": null,
+      "package": null,
+      "env_var_names": [],
+      "env_file": null,
+      "auth": {},
+      "oauth": null,
+      "approval": {
+        "mode": null,
+        "tools": []
+      },
+      "enabled": null
+    }
+  ],
+  "diagnostics": [],
+  "unparsed": []
+}

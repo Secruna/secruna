@@ -1,0 +1,72 @@
+# Built-in rule, declarative with branches and aggregate: unit (secruna.rule/v1): scan-rules-catalogue SCN-704,
+# scan-engine §12.2 (file agent_config and codeowners_owned equals false; job with agent steps) and §5.5 (anchor
+# unit: for a unit aggregate). Co-located tests: rules/SCN-704.tests/<case>/
+#
+# codeowners_owned is Unknown when the unit has no CODEOWNERS file or the file is not in repository scope, so such a
+# path is not assessed, never "no finding". Branch-protection settings are not visible offline and are not assessed.
+schema: secruna.rule/v1
+id: SCN-704
+version: 1
+title: Agent configuration is not protected by code-owner review
+target: repo
+priority: should
+release: scan-0.1
+asi: [ASI04]
+tags: [codeowners, review]
+confidence: high
+severity:
+  default: low
+description:
+  checks: >-
+    Repository files in .claude/, .cursor/, .codex/, and .mcp.json, .vscode/mcp.json, AGENTS.md, CLAUDE.md,
+    .github/copilot-instructions.md, and workflows with an agent step, that no CODEOWNERS pattern with an owner
+    covers (GitHub CODEOWNERS semantics: the last matching line wins). One finding per repository.
+  rationale: >-
+    These files are executable configuration for every teammate's agent. Code-owner review is the control that
+    keeps a pull request from changing them unnoticed.
+  false_positives: >-
+    Repositories that enforce review by other means, such as rulesets requiring approval on all paths. Suppress
+    the finding with a reason.
+remediation: >-
+  Add CODEOWNERS entries for agent configuration paths and require code-owner review on the default branch.
+references:
+  - title: "GitHub: about code owners"
+    url: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+    kind: vendor
+requires:
+  inputs: [codeowners]
+match:
+  branches:
+    - name: file
+      subject:
+        kind: file
+        filter: { scope: [project, local] }
+      where:
+        all_of:
+          - { path: /agent_config, equals: true }
+          - { path: /codeowners_owned, equals: false }
+    - name: workflow
+      subject:
+        kind: job
+        filter: { client: github-actions }
+      where:
+        all_of:
+          - { path: /agent_steps, length_gt: 0 }
+          - unit_has:
+              subject: { kind: file }
+              where: { path: /codeowners_owned, equals: false }
+              same: [file]
+report:
+  message: "Agent configuration is not protected by code-owner review."
+  location: subject
+  aggregate: unit
+  evidence:
+    unprotected_paths: { from: "path:/file" }
+    kind: { from: branch, upload: true }
+tests:
+  - { case: tp-1-claude-and-mcp-unowned, kind: true_positive, description: ".claude/ and .mcp.json with a CODEOWNERS covering only src/: one finding listing both paths, fingerprint anchor unit:" }
+  - { case: tp-2-agent-workflow-unowned, kind: true_positive, description: "A workflow with an agent step in an unowned workflow path: one finding at the workflow file" }
+  - { case: tp-3-last-match-no-owner, kind: true_positive, description: "A later CODEOWNERS line without owners wins over the catch-all: .codex/ is unowned" }
+  - { case: tn-1-claude-and-mcp-owned, kind: true_negative, description: "CODEOWNERS covers .claude/ and .mcp.json: no finding" }
+  - { case: tn-2-catch-all-owner, kind: true_negative, description: "A catch-all owner in docs/CODEOWNERS covers the agent workflow" }
+  - { case: tn-3-no-agent-config, kind: true_negative, description: "A unit with a CODEOWNERS file and no agent configuration has no finding" }

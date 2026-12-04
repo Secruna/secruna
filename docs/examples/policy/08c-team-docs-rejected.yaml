@@ -1,0 +1,12 @@
+# Example 8, row 7 - this overlay passes the schema but FAILS semantic validation against the organisation
+# policy of example 2 with POL-E031 (docs-read-secrets relaxes the final rule org/protect-secrets).
+version: 1
+name: docs-overlay-rejected
+applies_to: { teams: [docs], repos: ["github.com/acme/handbook"] }
+
+rules:
+  - id: docs-read-secrets
+    relaxes: protect-secrets
+    when: { kind: file_read, path_glob: ["${workspace}/.env.example"] }
+    then: auto
+    reason: "Example env file."

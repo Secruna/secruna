@@ -1,0 +1,71 @@
+# Egress gate
+
+Implements scan-engine.md §13.6 and ADR 0026 item 7. Its non-test files import
+the standard library only; its tests import `internal/cli`, `go-cmp` and
+`go.yaml.in/yaml/v3` and `internal/controlclient`, and the `egressleak` fixture imports `internal/cli`.
+This is a repository gate, not a shipped component.
+
+Build `cmd/secruna` and `tools/repo-checks`, then run
+`repo-checks egress -binary /absolute/path/to/secruna -privacy PRIVACY.md`.
+Linux, `unshare`, `ip` and `strace` are required; unavailable tracing fails.
+When invoked as root (including CI's `sudo`), the driver uses `unshare --net`
+without a new user namespace, retaining access through runner-owned checkout
+ancestors. Other users also require `--map-root-user`.
+CI makes `.cache/bin` runner-owned mode `0750` before the suite, exercising
+the private-ancestor traversal that failed with root in a new user namespace.
+The driver enters a new network namespace, enables only loopback, and traces
+help discovery and each documented command. Unknown commands or scan flags
+require an explicit test case. The document supplies the command and host lists.
+Help discovery reads every command section, cobra group headings included, and
+the flags of their definition lines. Hidden commands do not appear in help: the
+row "every other invocation" is required and its cases trace a usage error, an
+unknown flag, cobra's hidden `__complete` command and `guard hook`, which
+`cmd/secruna` dispatches before the command tree.
+
+The local proxy records CONNECT authorities and returns 502 without forwarding.
+This exercises feed update's initial destination and refusal path offline; it
+does not exercise TLS, redirects or a successful installation, and this gate
+does not cover them. The trace rejects bypasses of the proxy as well as DNS.
+The suite covers CLI invocations on synthetic fixtures, not every input or flag
+combination. The scripted client of `mcp serve` calls `scan_path`, then
+`list_findings` with the returned `scan_id`, then `explain_rule`; a refused or
+missing tool call fails the case.
+
+CI repeats the complete suite inside another empty network namespace. Its
+`egressleak` fixture runs the real CLI but first looks up
+`egress-control.example.com` on scan, with a resolver that dials the fixed
+documentation address 192.0.2.53. This fixture is outside the release package.
+CI requires failure naming scan and that address, then removes a privacy row
+and requires the documentation failure. Last, it runs the inner worker
+(`-inside`) on the runner's host network and requires the refusal "namespace
+must contain only active loopback", so that losing the namespace check fails.
+
+Both successful CI runs pass their captured logs to
+`repo-checks egress -privacy PRIVACY.md -verify-log FILE`. This portable check
+requires the exact zero-connection line for every scripted invocation and a
+nonempty feed recording containing only documented hosts. Scripted trace lines
+start with `case:` to distinguish them from help discovery. Help-only logs and
+missing feed recordings are negative controls in `TestEgressTranscript`.
+`TestRealHelpDiscovery` walks the real CLI help without tracing;
+`TestFeedDriver` injects trace execution and proxy transport without sockets.
+These portable tests do not supply Linux runtime evidence.
+
+For a local run while Actions are unavailable, an authorized Linux operator can
+run `sh tools/repo-checks/egress/run-linux.sh` from the repository root. Prepare
+the pinned toolchain and module cache first; the script installs no tools.
+It requires `sudo`, `unshare`, `ip` and `strace`, builds the three binaries, and
+runs the same five checks as CI. Logs are left in `.cache/egress.log`,
+`.cache/egress-offline.log`, `.cache/leak.log`, `.cache/missing.log` and
+`.cache/host.log`.
+`TestEgressLocalRunner` checks parity with the CI command blocks and detects
+removed checks. Passing that portable test does not establish a Linux result;
+retain the actual script output, exit status and logs for runtime evidence.
+
+Login, refresh and logout have explicit real-binary cases asserting the noninteractive caller refusal.
+`TestControlRequestRecording` additionally executes the real Control client with a socket-free recording
+transport: enrolment/refresh start and poll, signed approval cancellation and signed logout state. It asserts
+request field sets, absence of the private key and nonempty endpoint coverage. `TestControlDestinationBoundary`
+refuses an undocumented origin, a different port, HTTP, lookalike hosts and a removed privacy row. The symbolic
+`configured Control origin` cell is accepted only for login/logout and is bound to the fixture's exact HTTPS
+origin in the recording test. It is not a wildcard for observed traffic. Interactive CLI success, browser
+traffic, OS-keychain operations and scheduled sync are not covered by this egress gate.

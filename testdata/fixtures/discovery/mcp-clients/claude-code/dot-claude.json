@@ -1,0 +1,26 @@
+{
+  "numStartups": 12,
+  "oauthAccount": { "emailAddress": "alice@example.com" },
+  "mcpServers": {
+    "files": {
+      "command": "npx",
+      "args": ["-y", "@acme/mcp-files@1.4.2"],
+      "env": { "LINEAR_API_KEY": "${LINEAR_API_KEY}" }
+    }
+  },
+  "projects": {
+    "/work/acme": {
+      "history": [{ "display": "fixture prompt text" }],
+      "hasTrustDialogAccepted": true,
+      "mcpServers": {
+        "tracker": {
+          "type": "stdio",
+          "command": "/work/acme/bin/tracker-mcp",
+          "args": ["--root", "/work/acme"],
+          "env": { "GITHUB_TOKEN": "{{secret:github_token:1}}", "TEAM": "acme-plain-value" },
+          "headersHelper": "./bin/not-kept.sh"
+        }
+      }
+    }
+  }
+}

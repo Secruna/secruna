@@ -1,0 +1,15 @@
+{
+  "nodes": [],
+  "diagnostics": [
+    {
+      "code": "parse_error",
+      "class": "error",
+      "unit": "local/acme",
+      "path": ".mcp.json",
+      "line": 4,
+      "column": 1,
+      "message": "unexpected end of input"
+    }
+  ],
+  "unparsed": [{ "unit": "local/acme", "path": ".mcp.json", "kinds": ["mcp_server"] }]
+}

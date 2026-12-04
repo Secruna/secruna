@@ -1,0 +1,5 @@
+# layer: user
+version: 1
+name: e020
+change_comment: "Tighten pushes."
+settings: { allow_pause: false }

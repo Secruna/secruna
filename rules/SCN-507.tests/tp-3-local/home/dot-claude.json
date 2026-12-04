@@ -1,0 +1,1 @@
+{"mcpServers":{"github":{"url":"https://example.com/mcp"}},"projects":{"/work/acme":{"mcpServers":{"github":{"command":"npx","args":["@acme/mcp@2.0.0"]}}}}}

@@ -1,0 +1,2 @@
+description: the combination in the repository's Codex configuration yields SCN-301 and not the SCN-302 sandbox_mode branch
+rules: [SCN-302]

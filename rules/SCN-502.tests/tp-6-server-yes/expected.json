@@ -1,0 +1,13 @@
+[
+  {
+    "rule_id": "SCN-502",
+    "severity": "high",
+    "scope": "project",
+    "evidence": {
+      "runner": "npx",
+      "package": "pkg",
+      "auto_yes": false,
+      "image_ref": null
+    }
+  }
+]

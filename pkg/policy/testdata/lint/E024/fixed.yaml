@@ -1,0 +1,5 @@
+# layer: user
+version: 1
+name: e024
+scopes:
+  deploy: ["${workspace}/deploy/**"]

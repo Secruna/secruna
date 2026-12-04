@@ -1,0 +1,26 @@
+# Fixture of testdata/conformance/action/mcpargs.jsonl (SG-5, SEC-27; guard-classification.md §3.4):
+# the defaults of policies/baseline.yaml in enforce mode plus one host rule, so that a host found in an
+# MCP argument is evaluated by a host matcher. The built-in layer (secrets-read, guard-files-write)
+# comes from pkg/policy/testdata/selftest/builtin.yaml. Hosts are synthetic: a link-local metadata
+# address and the reserved .test domain.
+version: 1
+name: mcpargs-fixture
+mode: enforce
+
+defaults:
+  shell: { read: auto, local: auto, publish: ask, outbound: blocked, unknown: ask }
+  file_read: { in_workspace: auto, elsewhere: ask }
+  file_write: { in_workspace: auto, elsewhere: ask }
+  net_fetch: ask
+
+mcp:
+  unlisted: ask
+
+hosts:
+  internal: ["169.254.169.254", "*.internal.test"]
+
+rules:
+  - id: no-internal-hosts
+    when: { kind: mcp_call, host_any_in: internal }
+    then: blocked
+    reason: "Internal and metadata addresses are not reachable through MCP tools."

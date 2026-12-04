@@ -1,0 +1,18 @@
+[
+  {
+    "rule_id": "SCN-104",
+    "severity": "low",
+    "scope": "user",
+    "evidence": {
+      "environment": "container",
+      "severity_modifiers": [
+        {
+          "modifier": "case:sandboxed",
+          "from": "high",
+          "to": "low",
+          "note": "The scan ran in a container or CI environment, where bypass mode is often intended."
+        }
+      ]
+    }
+  }
+]

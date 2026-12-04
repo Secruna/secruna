@@ -1,0 +1,3 @@
+description: profile files of the user scope; the ci profile has the SCN-301 combination and yields SCN-301 only, the dev profile yields SCN-302
+scope: user
+rules: [SCN-301]

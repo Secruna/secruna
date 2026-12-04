@@ -1,0 +1,10 @@
+[
+  {
+    "rule_id": "SCN-606",
+    "severity": "low",
+    "location": {
+      "path": ".github/workflows/ci.yml"
+    },
+    "confidence": "high"
+  }
+]

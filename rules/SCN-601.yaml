@@ -1,0 +1,52 @@
+schema: secruna.rule/v1
+id: SCN-601
+version: 1
+title: Agent runs on an untrusted trigger with secrets or a write token
+target: gha
+priority: must
+release: scan-0.1
+asi: [ASI01, ASI03]
+tags: [github-actions]
+confidence: high
+severity:
+  default: critical
+  cases:
+    - id: gate-present
+      when: { evidence: /gate, in: [action_default, workflow_if] }
+      severity: high
+      note: "An access gate limits who can trigger the agent."
+  combined_with:
+    - { rule: SCN-603, within: job, severity: critical }
+    - { rule: SCN-605, within: job, severity: critical }
+    # combined_with SCN-602 is to be restored later.
+description:
+  checks: "Privileged untrusted triggers with an agent and write or unknown permissions, reachable secrets, or OIDC write access."
+  rationale: "The agent can read attacker-controlled content while holding job credentials, regardless of its initial prompt."
+  false_positives: "Default action access checks and workflow conditions limit exposure; private repositories may have fewer outside contributors."
+remediation: "Do not give an agent that reads issue, comment or pull-request text a write token or secrets. Split the workflow: a read-only agent job produces output; a separate job with write permissions acts on validated output. Set permissions: explicitly, and keep the action's default access checks."
+references:
+  - { title: "Action access checks", url: "https://github.com/anthropics/claude-code-action/blob/main/docs/security.md", kind: vendor }
+match: { detector: gha_agent_exposure }
+report:
+  message: "Agent {{agent}} in job {{job}} of {{workflow}} runs on {{trigger}} with permissions {{permissions}} and gate {{gate}}."
+  location: detector
+  evidence:
+    workflow: { from: detector }
+    job: { from: detector }
+    trigger: { from: detector }
+    agent: { from: detector }
+    permissions: { from: detector }
+    secrets_referenced: { from: detector }
+    gate: { from: detector }
+    id_token_write: { from: detector }
+  fingerprint: { discriminator: "{{job}}|{{agent}}" }
+tests:
+  - { case: tp-1-action, kind: true_positive, description: "Default action gate" }
+  - { case: tp-2-cli, kind: true_positive, description: "Raw CLI without a gate" }
+  - { case: tp-3-unknown, kind: true_positive, description: "Unknown repository default permissions" }
+  - { case: tp-4-secret, kind: true_positive, description: "Reachable secret names only" }
+  - { case: tp-5-oidc, kind: true_positive, description: "OIDC write permission" }
+  - { case: tn-1-push, kind: true_negative, description: "Trusted trigger" }
+  - { case: tn-2-read, kind: true_negative, description: "Read-only permissions without secrets" }
+  - { case: tn-3-no-agent, kind: true_negative, description: "No agent step" }
+  - { case: tp-6-widened, kind: true_positive, description: "Widened access is critical; the issue-labelling job stays medium" }

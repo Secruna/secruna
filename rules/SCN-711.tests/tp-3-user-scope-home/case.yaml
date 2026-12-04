@@ -1,0 +1,3 @@
+# User-scope settings: the catalogue's false-positive case (development containers set HOME on purpose) lowers
+# the finding to medium.
+scope: user

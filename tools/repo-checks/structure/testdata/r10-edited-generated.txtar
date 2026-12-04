@@ -1,0 +1,3 @@
+A generated Go file (rule R10); the tests inject the generator.
+-- pkg/a/version.gen.go --
+package a; const Version = "edited by hand"

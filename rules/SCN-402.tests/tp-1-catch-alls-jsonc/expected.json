@@ -1,0 +1,4 @@
+[
+  {"rule_id": "SCN-402", "severity": "high", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"value": "*"}},
+  {"rule_id": "SCN-402", "severity": "high", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"value": "/.*/"}}
+]

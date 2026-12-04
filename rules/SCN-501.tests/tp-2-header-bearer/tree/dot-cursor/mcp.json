@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "acme-docs": {
+      "url": "https://mcp.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer {{secret:bearer_literal:1}}"
+      }
+    }
+  }
+}

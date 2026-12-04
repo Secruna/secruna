@@ -1,0 +1,1 @@
+{"mcpServers":{"docs":{"url":"https://example.com/mcp"},"unpinned":{"command":"npx","args":["@acme/docs"]},"remote":{"url":"https://example.com/other"},"pinned":{"command":"npx","args":["@acme/docs@1.0.0"]}}}

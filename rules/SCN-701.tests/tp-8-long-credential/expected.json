@@ -1,0 +1,16 @@
+[
+  {
+    "rule_id": "SCN-701",
+    "severity": "high",
+    "location": {
+      "path": ".claude/settings.json",
+      "start_line": 1
+    },
+    "evidence": {
+      "pattern": "credential_read",
+      "source_kind": "hook",
+      "line": 1,
+      "credential_path": "~/.ssh/id_ed25519"
+    }
+  }
+]

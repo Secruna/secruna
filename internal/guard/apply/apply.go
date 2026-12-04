@@ -1,0 +1,332 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package apply
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/secruna/secruna/internal/guard/compile"
+	"github.com/secruna/secruna/internal/platform/fslock"
+	"github.com/secruna/secruna/pkg/event"
+	"github.com/secruna/secruna/pkg/policy"
+)
+
+// ErrRolledBack means a write step failed, every changed file was restored and no manifest was written (NFR-3.6).
+var ErrRolledBack = errors.New("apply failed; every changed file was restored")
+
+// ErrNotConfirmed is returned when the user did not confirm the apply.
+var ErrNotConfirmed = errors.New("apply not confirmed")
+
+const (
+	// ClaudeFailClosedFloor is the lowest Claude Code version that honours onFailure: block (guard-runtime §11.1 step 4).
+	ClaudeFailClosedFloor = "2.1.295"
+	maxFileSize           = 4 << 20 // bound of a client file or the manifest
+	retries               = 3       // re-plans when the original changed during the write (§11.1 step 7.5)
+	// The write steps of §11.1 step 7 that the fault seam names.
+	stepBackup, stepRecheck, stepTemp, stepRename, stepValidate = "backup", "recheck", "temp", "rename", "validate"
+)
+
+// FilePlan is one merge_json file of a client plan (§11.1 step 3); a symbolic link at Path must resolve inside Root (SEC-33).
+type FilePlan struct {
+	Path, Root, Format, Strategy string
+	Elements                     []Element
+}
+
+// InstallPlan is the compiled plan of one client at one scope; Notes are its compile report lines.
+type InstallPlan struct {
+	Client, Surface, Scope, ProjectRoot, ClientVersion, PolicyHash, Mode string
+	FailClosed                                                           bool
+	TimeoutS                                                             int
+	Events, Notes                                                        []string
+	Native                                                               []Native
+	Files                                                                []FilePlan
+}
+
+// Options are the inputs of Apply. Home is $SECRUNA_HOME; Now and NewID are required, Redact (R7) too with
+// DryRun; Confirm nil means --yes; Log nil logs nothing; fault is the test seam called before each write step;
+// owner is the test seam for the owner of a file (nil: the real one).
+type Options struct {
+	Home                  string
+	DryRun, AllowFailOpen bool
+	Binary                Binary
+	StateHome, Version    string
+	Now                   func() time.Time
+	NewID                 func() string
+	Redact                func(string) string
+	Confirm               func(summary string) bool
+	Log                   func(context.Context, event.Applied) error
+	fault                 func(step, path string) error
+	owner                 func(fs.FileInfo) (int, bool)
+}
+
+// Result is the dry-run output or apply summary, the number of files written and applied.json (nil in a dry run).
+type Result struct {
+	Output   string
+	Changed  int
+	Manifest []byte
+}
+
+// op is one file of the run: what was read, what will be written, what the write did.
+type op struct {
+	inst            int
+	plan            FilePlan
+	scope           string
+	owner           func(fs.FileInfo) (int, bool)
+	target          string // Path, or the resolved target of a link inside the root
+	resolved        string // Path with every link resolved, as checkTarget returned it
+	exists, renamed bool
+	orig, next      []byte
+	mode            fs.FileMode
+	mtime           time.Time
+	merged          Merged
+	prior           *File
+	backup          string
+	dirs            []string // directories created, deepest last
+}
+
+// Apply runs guard-runtime §11.1 steps 1 and 4 to 11. A refusal wraps ErrRefused and writes nothing; a
+// failed write step restores every changed file and wraps ErrRolledBack.
+func Apply(ctx context.Context, opt Options, plans []InstallPlan) (Result, error) {
+	if !filepath.IsAbs(opt.Home) || opt.Now == nil || opt.NewID == nil || len(plans) == 0 || opt.DryRun && opt.Redact == nil {
+		return Result{}, fmt.Errorf("%w: incomplete apply input", ErrRefused)
+	}
+	for _, p := range plans {
+		if err := checkFloor(p, opt.AllowFailOpen); err != nil {
+			return Result{}, err
+		}
+		for _, fp := range p.Files { // before the lock, so that a refused path leaves no file at all (SEC-33)
+			if _, err := checkTarget(fp.Path, fp.Root, p.Scope, nil, opt.owner); err != nil {
+				return Result{}, err
+			}
+		}
+	}
+	if opt.fault == nil {
+		opt.fault = func(string, string) error { return nil }
+	}
+	state := filepath.Join(opt.Home, "state")
+	if !opt.DryRun {
+		if err := os.MkdirAll(state, 0o700); err != nil {
+			return Result{}, fmt.Errorf("%w: state directory: %w", ErrRefused, err)
+		}
+		// SECRUNA_HOME of a user: on Windows an ACL for the user alone (§16). The system state
+		// directory of System keeps its own, world-readable rights (B.11).
+		if !slices.ContainsFunc(plans, func(p InstallPlan) bool { return p.Scope == "system" }) {
+			if err := restrictToUser(opt.Home); err != nil {
+				return Result{}, fmt.Errorf("%w: home directory rights: %w", ErrRefused, err)
+			}
+		}
+		lock, err := fslock.Acquire(ctx, filepath.Join(state, "apply.lock"), fslock.Options{Budget: 10 * time.Second})
+		if err != nil {
+			return Result{}, fmt.Errorf("%w: another apply holds state/apply.lock: %w", ErrRefused, err)
+		}
+		defer func() { _ = lock.Release() }()
+	}
+	prior, err := loadManifest(filepath.Join(state, "applied.json"))
+	if err != nil {
+		return Result{}, err
+	}
+	var ops []*op
+	for i, p := range plans {
+		pi := prior.find(p)
+		for _, fp := range p.Files {
+			o := &op{inst: i, plan: fp, scope: p.Scope, owner: opt.owner}
+			if pi != nil {
+				o.prior = pi.file(fp.Path)
+			}
+			if err := o.prepare(ctx); err != nil {
+				return Result{}, err
+			}
+			ops = append(ops, o)
+		}
+	}
+	if opt.DryRun {
+		return Result{Output: dryRun(plans, ops, opt.Redact)}, nil
+	}
+	if opt.Confirm != nil && !opt.Confirm(summary(plans, ops)) {
+		return Result{}, ErrNotConfirmed
+	}
+	return commit(ctx, opt, state, plans, ops, prior)
+}
+
+// commit writes the changed files in plan order, then the manifest; a failure restores them (§11.1 steps 7-9, 11).
+func commit(ctx context.Context, opt Options, state string, plans []InstallPlan, ops []*op, prior *Manifest) (Result, error) {
+	changed, ids := 0, make([]string, len(plans))
+	for i, p := range plans {
+		if pi := prior.find(p); pi != nil {
+			ids[i] = pi.InstallID
+		} else {
+			ids[i] = opt.NewID()
+		}
+	}
+	for _, o := range ops {
+		if o.exists && bytes.Equal(o.orig, o.next) {
+			continue
+		}
+		if err := o.write(ctx, opt, filepath.Join(state, "backups", ids[o.inst])); err != nil {
+			return Result{}, rollback(ops, fmt.Errorf("%s: %w", o.plan.Path, err))
+		}
+		changed++
+	}
+	m := buildManifest(opt, plans, ops, ids, prior)
+	data, err := m.encode()
+	if err == nil {
+		err = atomicWrite(filepath.Join(state, "applied.json"), data, 0o600)
+	}
+	if err != nil {
+		return Result{}, rollback(ops, fmt.Errorf("manifest: %w", err))
+	}
+	out := summary(plans, ops) + compileReport(plans) + fmt.Sprintf("Applied: %d file(s) written; manifest revision %d.\nwarning: %s\n", changed, m.Revision, verificationNote)
+	if opt.Log != nil {
+		var clients []string
+		for _, p := range plans {
+			clients = append(clients, p.Client)
+		}
+		slices.Sort(clients)
+		if err := opt.Log(ctx, event.Applied{
+			Clients: slices.Compact(clients), Scope: plans[0].Scope, ManifestSHA256: "sha256:" + sha256Hex(data), FilesChanged: changed, PolicyHash: plans[0].PolicyHash,
+		}); err != nil {
+			out += "warning: guard.applied could not be logged\n"
+		}
+	}
+	return Result{Output: out, Changed: changed, Manifest: data}, nil
+}
+
+// checkFloor refuses enforce on a Claude Code below the fail-closed floor or of unknown version (§11.1 step 4, SEC-23).
+func checkFloor(p InstallPlan, allow bool) error {
+	have := []byte(strconv.Quote(p.ClientVersion)) // atLeastAsStrict compares quoted JSON versions
+	if p.Client != "claude-code" || p.Mode != string(policy.ModeEnforce) || allow || atLeastAsStrict(have, []byte(strconv.Quote(ClaudeFailClosedFloor))) {
+		return nil
+	}
+	shown := "of unknown version"
+	if isVersion(have) {
+		shown = p.ClientVersion
+	}
+	return fmt.Errorf("%w: Claude Code %s cannot fail closed (enforce needs %s or later); upgrade it, or re-run with --allow-fail-open to accept that a failed hook lets the call run",
+		ErrRefused, shown, ClaudeFailClosedFloor)
+}
+
+// prepare reads the original, merges and validates the new bytes (§11.1 steps 7.1, 7.3, 7.4) or refuses.
+func (o *op) prepare(ctx context.Context) error {
+	o.target = o.plan.Path
+	resolved, err := checkTarget(o.plan.Path, o.plan.Root, o.scope, nil, o.owner)
+	if err != nil {
+		return err
+	}
+	o.resolved = resolved
+	info, err := os.Lstat(o.plan.Path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		o.exists, o.orig, o.mode = false, nil, 0o644
+	case err != nil:
+		return fmt.Errorf("%w: %s: %w", ErrRefused, o.plan.Path, err)
+	case info.Mode()&fs.ModeSymlink != 0:
+		o.target = resolved
+		fallthrough
+	default:
+		if info, err = os.Stat(o.target); err != nil || !info.Mode().IsRegular() || info.Size() > maxFileSize {
+			return fmt.Errorf("%w: %s is not a regular file within the size limit", ErrRefused, o.plan.Path)
+		}
+		if o.orig, err = os.ReadFile(o.target); err != nil {
+			return fmt.Errorf("%w: %s: %w", ErrRefused, o.plan.Path, err)
+		}
+		o.exists, o.mode, o.mtime = true, info.Mode().Perm(), info.ModTime()
+	}
+	if o.plan.Strategy != "merge_json" {
+		return fmt.Errorf("%w: %s: unsupported strategy", ErrRefused, o.plan.Path)
+	}
+	var priorOwned []Owned
+	if o.prior != nil {
+		for _, ow := range o.prior.Owned {
+			ow.ValueSHA256 = strings.TrimPrefix(ow.ValueSHA256, "sha256:")
+			priorOwned = append(priorOwned, ow)
+		}
+	}
+	src := o.orig
+	if !o.exists {
+		src = []byte("{}\n")
+	}
+	if o.merged, err = MergeJSON(ctx, o.plan.Path, src, o.plan.Elements, priorOwned); err != nil {
+		return fmt.Errorf("%w: %w", ErrRefused, err)
+	}
+	o.next = o.merged.Data
+	if err := validate(ctx, o.next); err != nil {
+		return fmt.Errorf("%w: %s: the merged file does not validate: %w", ErrRefused, o.plan.Path, err)
+	}
+	return nil
+}
+
+// validate parses bytes with the parser of the client's format (§11.1 step 7.4).
+func validate(ctx context.Context, data []byte) error {
+	_, err := parseDocument(ctx, bytes.TrimPrefix(data, []byte(bom)))
+	return err
+}
+
+// summary lists every file of the run and whether it changes (§11.1 step 6).
+func summary(plans []InstallPlan, ops []*op) string {
+	var b strings.Builder
+	for _, o := range ops {
+		p, state := plans[o.inst], "update"
+		switch {
+		case !o.exists:
+			state = "create"
+		case bytes.Equal(o.orig, o.next):
+			state = "unchanged"
+		}
+		fmt.Fprintf(&b, "%s %s  %s  %s\n", p.Client, cmp.Or(p.ClientVersion, "(version unknown)"), o.plan.Path, state)
+	}
+	return b.String()
+}
+
+// compileReport is the compile report summary of the plans.
+func compileReport(plans []InstallPlan) string {
+	var b strings.Builder
+	b.WriteString("\ncompilation\n")
+	for _, p := range plans {
+		fmt.Fprintf(&b, "  %s: mode %s, policy %s, %d hook event(s), %d native setting(s), fail closed: %t\n",
+			p.Client, p.Mode, p.PolicyHash, len(p.Events), len(p.Native), p.FailClosed)
+		for _, n := range p.Notes {
+			fmt.Fprintf(&b, "  note: %s\n", n)
+		}
+	}
+	return b.String() + "\n"
+}
+
+// FromClaude turns a Claude Code compile plan into an install plan; root is the configuration root, version "" unknown.
+func FromClaude(p compile.ClaudePlan, c *policy.Compiled, scope, projectRoot, version, root string) InstallPlan {
+	ip := InstallPlan{
+		Client: "claude-code", Surface: "any", Scope: scope, ProjectRoot: projectRoot, ClientVersion: version,
+		PolicyHash: c.PolicyHash, Mode: string(c.PolicyMode), FailClosed: c.PolicyMode == policy.ModeEnforce, TimeoutS: 120,
+		Files: []FilePlan{{Path: p.Path, Root: root, Format: "json", Strategy: p.Strategy}},
+	}
+	for _, e := range p.Elements {
+		ip.Files[0].Elements = append(ip.Files[0].Elements, Element{Path: e.Path, Value: e.Value, Append: e.Append})
+		if len(e.Path) == 2 && e.Path[0] == "hooks" {
+			ip.Events = append(ip.Events, e.Path[1])
+			continue
+		}
+		mapping := strings.Join(e.Path, ".")
+		if !slices.ContainsFunc(ip.Native, func(n Native) bool { return n.Mapping == mapping }) {
+			ptr := ""
+			for _, name := range e.Path {
+				ptr += "/" + strings.NewReplacer("~", "~0", "/", "~1").Replace(name)
+			}
+			ip.Native = append(ip.Native, Native{Mapping: mapping, File: p.Path, Pointer: ptr})
+		}
+	}
+	for _, n := range p.Notes {
+		ip.Notes = append(ip.Notes, n.RuleID+": "+n.Note)
+	}
+	return ip
+}

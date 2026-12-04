@@ -1,0 +1,5 @@
+version: 1
+name: org-base
+mcp:
+  servers:
+    github: { tools: { delete_repo: blocked } }

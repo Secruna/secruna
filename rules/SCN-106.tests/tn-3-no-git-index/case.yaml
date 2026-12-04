@@ -1,0 +1,2 @@
+description: AC3, no readable git index (no tree.git-index.yaml), so SCN-106 is not assessed, not "no finding".
+expected_not_assessed: ["SCN-106: git_state_unknown"]

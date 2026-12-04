@@ -1,0 +1,316 @@
+#!/usr/bin/env bash
+# Copyright 2026 ARNET IT Solutions
+# SPDX-License-Identifier: Apache-2.0
+#
+# Tests of scan.sh and action.yml (scan-engine §10.1, FR-1.15). Usage: scan_test.sh SECRUNA_BINARY.
+# The binary scans testdata/fixtures/scan-action and the action directory; a stub `secruna` serves the
+# injection and truncation cases. No network. Exit 0 passed, 1 a case failed, 2 cannot run.
+set -euo pipefail
+
+here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+action=$(dirname -- "$here")
+repo=$(CDPATH='' cd -- "$action/../.." && pwd)
+real=${1:-}
+[[ -n $real && -x $real ]] || {
+	printf 'scan_test: usage: scan_test.sh SECRUNA_BINARY\n' >&2
+	exit 2
+}
+real=$(CDPATH='' cd -- "$(dirname -- "$real")" && pwd)/$(basename -- "$real")
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/secruna-scan-test.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+# The real binary as `secruna`, and a stub, each alone in a directory for PATH.
+mkdir -p "$work/real" "$work/stub"
+exe=secruna
+[[ $real == *.exe ]] && exe=secruna.exe
+cp "$real" "$work/real/$exe"
+cat >"$work/stub/secruna" <<'STUB'
+#!/usr/bin/env bash
+# Stub: records each argument on its own line; mode from STUB_MODE.
+printf '%s\n' "$@" >"$STUB_ARGS"
+md=
+while [[ $# -gt 0 ]]; do
+	case $1 in --output) [[ $2 == md=* ]] && md=${2#md=} ;; esac
+	shift
+done
+case ${STUB_MODE:-} in
+big) # 2 MiB of 100-byte lines, the last without a newline.
+	awk 'BEGIN { for (i = 0; i < 20971; i++) printf "| line %06d | %83s |\n", i, "x"; printf "tail" }' >"$md"
+	exit 1 ;;
+fail3) exit 3 ;;
+*) printf '# Secruna Scan\n\nstub report\n' >"$md"; exit 0 ;;
+esac
+STUB
+chmod 0755 "$work/stub/secruna"
+
+for name in high clean; do
+	mkdir -p "$work/fixtures/$name"
+	cp -R "$repo/testdata/fixtures/scan-action/$name/." "$work/fixtures/$name/"
+	git init -q "$work/fixtures/$name" # secruna scans git work trees; the files stay untracked
+done
+
+failed=0
+check() { # check DESCRIPTION CONDITION...
+	local what=$1
+	shift
+	if "$@"; then
+		printf 'ok    %s\n' "$what"
+	else
+		printf 'FAIL  %s\n' "$what"
+		failed=1
+	fi
+}
+
+# run_scan NAME BIN_DIR [VAR=VALUE...]: runs scan.sh as the action's Scan step does, in a clean
+# environment with the action's defaults; later VAR=VALUE arguments replace them. Sets status,
+# temp, output (GITHUB_OUTPUT), summary (GITHUB_STEP_SUMMARY), log and args (stub arguments).
+run_scan() {
+	local name=$1 bin=$2
+	shift 2
+	temp="$work/$name/temp"
+	output="$work/$name/output"
+	summary="$work/$name/summary"
+	log="$work/$name/log"
+	args="$work/$name/args"
+	mkdir -p "$temp"
+	: >"$output"
+	: >"$summary"
+	set +e
+	(cd "$work/$name" && env -i PATH="$bin:$PATH" HOME="$work/$name" LC_ALL=C \
+		RUNNER_TEMP="$temp" GITHUB_OUTPUT="$output" GITHUB_STEP_SUMMARY="$summary" STUB_ARGS="$args" \
+		INPUT_PATH=. INPUT_FAIL_ON=high INPUT_FORMAT=sarif INPUT_BASELINE= INPUT_ARGS= \
+		INPUT_CATEGORY=secruna-scan "$@" bash "$action/scan.sh" >"$log" 2>&1)
+	status=$?
+	set -e
+}
+
+out() { sed -n "s/^$1=//p" "$output"; }
+has_out() { [[ $(out "$1") == "$2" ]]; }
+
+# A copy of the action whose install.sh is a stub: it records SECRUNA_VERSION and puts SECRUNA_BIN
+# on GITHUB_PATH (install.sh itself is tested by install_test.sh). action.yml and scan.sh are the
+# real files unless a case replaces them.
+copy_action() { # copy_action DIR [ACTION_YML]
+	mkdir -p "$1"
+	cp "${2:-$action/action.yml}" "$1/action.yml"
+	cp "$action/scan.sh" "$1/scan.sh"
+	printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$SECRUNA_VERSION" >"$INSTALL_LOG"\nprintf "%%s\\n" "$SECRUNA_BIN" >>"$GITHUB_PATH"\n' >"$1/install.sh"
+	chmod 0755 "$1/install.sh" "$1/scan.sh"
+}
+copy_action "$work/action"
+
+# run_action NAME BIN_DIR [ACTION_DIR] -- [INPUT=VALUE...]: runs every step of action.yml with
+# test/run_action.sh, as a runner runs `uses: ./integrations/scan-action` with these inputs. Sets
+# rstatus, temp, summary, aout (action outputs), steps, uses, args (stub arguments), installed.
+run_action() {
+	local name=$1 bin=$2 dir="$work/action"
+	shift 2
+	[[ $1 == -- ]] || { dir=$1 && shift; }
+	shift
+	temp="$work/$name/temp" summary="$work/$name/summary" args="$work/$name/args"
+	installed="$work/$name/installed" aout="$work/$name/run/outputs" steps="$work/$name/run/steps"
+	uses="$work/$name/run/uses"
+	mkdir -p "$temp" && : >"$summary"
+	set +e
+	(cd "$work" && env -i PATH="$PATH" HOME="$work" LC_ALL=C RUNNER_TEMP="$temp" \
+		GITHUB_STEP_SUMMARY="$summary" STUB_ARGS="$args" INSTALL_LOG="$installed" SECRUNA_BIN="$bin" \
+		${STUB_MODE:+"STUB_MODE=$STUB_MODE"} bash "$here/run_action.sh" "$dir" "$work/$name/run" "$@" \
+		>"$work/$name/log" 2>&1)
+	rstatus=$?
+	set -e
+}
+aout() { sed -n "s/^$1=//p" "$aout"; }
+step() { sed -n "s/^$1"$'\t'"//p" "$steps"; } # step NAME: its exit code, "skipped" or "not run (uses)"
+
+# 1. A fixture with a high finding: the step succeeds, the outputs carry exit code 1, the summary
+# holds the report and every selected file exists (the action's last step: section 10).
+run_scan high "$work/real" INPUT_PATH="$work/fixtures/high" INPUT_FORMAT=sarif,json
+check "high: scan step exits 0" [ "$status" -eq 0 ]
+check "high: exit-code output is 1" has_out exit-code 1
+check "high: findings output is at least 1" [ "$(out findings)" -ge 1 ]
+check "high: fail-on-count output is at least 1" [ "$(out fail-on-count)" -ge 1 ]
+check "high: sarif-file exists" [ -s "$(out sarif-file)" ]
+check "high: json-file exists" [ -s "$(out json-file)" ]
+check "high: markdown-file exists" [ -s "$(out markdown-file)" ]
+check "high: outputs under RUNNER_TEMP/secruna" has_out sarif-file "$temp/secruna/scan.sarif"
+check "high: the summary holds the report" grep -q SCN-601 "$summary" && check "high: the summary is the Markdown report" cmp -s "$summary" "$(out markdown-file)"
+check "high: the log shows the table" grep -q 'SCN-601' "$log"
+check "high: SARIF uses the category" grep -q 'secruna-scan' "$(out sarif-file)"
+
+# 2. A clean fixture: exit code 0, no findings, no JSON file when json is not selected.
+run_scan clean "$work/real" INPUT_PATH="$work/fixtures/clean" INPUT_FORMAT=md
+check "clean: scan step exits 0" [ "$status" -eq 0 ]
+check "clean: exit-code output is 0" has_out exit-code 0
+check "clean: findings output is 0" has_out findings 0
+check "clean: no sarif-file" has_out sarif-file ""
+check "clean: no json-file" has_out json-file ""
+
+# 3. (The final step without an exit code: section 10.)
+
+# 4. Injection through path, args, baseline and sarif-category has no effect: no command runs and
+# each value reaches secruna as data.
+[[ ! -e /tmp/pwned ]] || {
+	printf 'scan_test: /tmp/pwned exists before the test; remove it\n' >&2
+	exit 2
+}
+n=0
+for input in INPUT_PATH INPUT_ARGS INPUT_BASELINE INPUT_CATEGORY; do
+	for payload in '$(touch /tmp/pwned)' "\$(touch $work/pwned)" "\`touch $work/pwned\`" \
+		"x; touch $work/pwned" "x && touch $work/pwned" $'x\ntouch '"$work/pwned" "\${IFS}*"; do
+		n=$((n + 1))
+		run_scan "inject-$n" "$work/stub" "$input=$payload"
+		check "injection $n ($input): no command ran" sh -c '[ ! -e "$1" ] && [ ! -e /tmp/pwned ]' sh "$work/pwned"
+		check "injection $n ($input): the step completes" [ "$status" -eq 0 ]
+	done
+done
+run_scan inject-args "$work/stub" INPUT_ARGS='$(touch /tmp/pwned)'
+check "args: passed as a literal argument" grep -qxF '$(touch' "$args"
+run_scan inject-path "$work/stub" INPUT_PATH='--output=json=/x $(id)'
+check "path: after --, so never read as a flag" sh -c 'sed -n "/^--\$/,\$p" "$1" | grep -qxF -- "--output=json=/x"' sh "$args"
+run_scan inject-baseline "$work/stub" INPUT_BASELINE='a b $(id)'
+check "baseline: one argument" grep -qxF 'a b $(id)' "$args"
+run_scan inject-category "$work/stub" INPUT_CATEGORY='c $(id)'
+check "sarif-category: one argument" grep -qxF 'c $(id)' "$args"
+
+# 5. A 2 MiB report is cut at a line boundary below 1,000,000 bytes and ends with the pointer.
+run_scan big "$work/stub" STUB_MODE=big
+md=$(out markdown-file)
+size=$(wc -c <"$summary" | tr -d ' ')
+check "truncation: the report is 2 MiB" [ "$(wc -c <"$md" | tr -d ' ')" -ge 2097152 ]
+check "truncation: the summary is below 1,000,000 bytes" [ "$size" -lt 1000000 ]
+check "truncation: the summary is more than 990,000 bytes" [ "$size" -gt 990000 ]
+check "truncation: the last line points to the full report" sh -c 'tail -n 1 "$1" | grep -qF "$2"' sh "$summary" "$md"
+check "truncation: the rest is a prefix of the report ending at a line boundary" \
+	sh -c 'sed "\$d" "$1" | sed "\$d" >"$1.body"; n=$(wc -c <"$1.body"); head -c "$n" "$2" | cmp -s - "$1.body" && [ "$(head -c "$((n + 1))" "$2" | tail -c 1)" = "|" ]' \
+	sh "$summary" "$md"
+check "truncation: exit-code output is 1" has_out exit-code 1
+
+# 6. No report (internal error): exit-code 3, the summary says so.
+run_scan fail3 "$work/stub" STUB_MODE=fail3
+check "no report: exit-code output is 3" has_out exit-code 3
+check "no report: the summary says no report" grep -q 'no report' "$summary"
+
+# 7. An unknown format is refused before secruna runs (the action then fails: section 10).
+run_scan badformat "$work/stub" INPUT_FORMAT=sarif,html
+check "bad format: refused" [ "$status" -ne 0 ]
+check "bad format: secruna did not run" [ ! -e "$args" ]
+check "bad format: exit-code output is 2" has_out exit-code 2
+
+# 8. action.yml: every input reaches run: only through env, the final step is as tested here, and
+# every remote uses: is pinned (a tag only for upload-sarif in the source tree; the mirrored tree pins it by commit).
+yml="$action/action.yml"
+# run_expressions FILE: each line of a run: value that holds an expression, whether on the run: line
+# or on a continuation line (block scalar or multi-line plain scalar, indented beyond the key).
+run_expressions() {
+	LC_ALL=C awk '
+		{ match($0, /^ */); ind = RLENGTH; text = $0; sub(/^ *(- )?/, "", text) }
+		inrun && $0 ~ /^ *$/ { next }
+		inrun && ind > key { if (index($0, "${{")) print NR ": " $0; next }
+		{ inrun = 0 }
+		text ~ /^run:/ { inrun = 1; key = ind + ($0 ~ /^ *- / ? 2 : 0); if (index(text, "${{")) print NR ": " $0 }
+	' "$1"
+}
+no_run_expressions() { [[ -f $1 && -z $(run_expressions "$1") ]]; }
+check "action.yml: no expression in a run: value" no_run_expressions "$yml"
+check "action.yml: the final step" grep -qF 'run: "exit \"${EXIT_CODE:-3}\""' "$yml"
+check "action.yml: upload only when upload-sarif is true" grep -qF "inputs.upload-sarif == 'true'" "$yml"
+check "action.yml: the nine inputs" sh -c '[ "$(sed -n "/^inputs:/,/^outputs:/p" "$1" | grep -cE "^  [a-z-]+:")" -eq 9 ]' sh "$yml"
+
+# 9. Self-scan of the action directory: nothing above info, no SCN-604 or SCN-606.
+set +e
+"$real" scan "$action" --fail-on low --min-severity info --output "json=$work/self.json" >"$work/self.log" 2>&1
+self=$?
+set -e
+check "self-scan: exit 0 with --fail-on low" [ "$self" -eq 0 ]
+check "self-scan: no SCN-604 or SCN-606" sh -c '! grep -qE "SCN-60[46]" "$1"' sh "$work/self.json"
+# The scanner does not read composite action.yml files yet and SCN-604 does not exist, so the two
+# checks above cannot fail today; section 8 and the injection cases of section 10 carry the rule.
+
+# 10. The composite action: every step of action.yml through test/run_action.sh, with the install
+# stub of copy_action. A high finding at the default fail-on fails the last step with exit code 1.
+run_action act-high "$work/real" -- path="$work/fixtures/high"
+check "action high: run_action read action.yml" [ "$rstatus" -eq 0 ]
+check "action high: install got the default version" grep -qx 0.1.0 "$installed"
+check "action high: the Scan step exits 0" [ "$(step Scan)" = 0 ]
+check "action high: the last step exits 1" [ "$(step 'Fail on findings')" = 1 ]
+check "action high: output exit-code is 1" [ "$(aout exit-code)" = 1 ]
+check "action high: output findings is at least 1" [ "$(aout findings)" -ge 1 ]
+check "action high: output fail-on-count is at least 1" [ "$(aout fail-on-count)" -ge 1 ]
+check "action high: output sarif-file" sh -c '[ "$1" = "$2/secruna/scan.sarif" ] && [ -s "$1" ]' sh "$(aout sarif-file)" "$temp"
+check "action high: output json-file is empty (json not selected)" [ -z "$(aout json-file)" ]
+check "action high: output markdown-file" [ -s "$(aout markdown-file)" ]
+check "action high: the job summary holds the report" grep -q SCN-601 "$summary"
+check "action high: no upload when upload-sarif is false" [ "$(step 'Upload SARIF')" = skipped ]
+
+run_action act-critical "$work/real" -- path="$work/fixtures/high" fail-on=critical format=sarif,json
+check "action fail-on critical: the last step exits 0" [ "$(step 'Fail on findings')" = 0 ]
+check "action fail-on critical: output exit-code is 0" [ "$(aout exit-code)" = 0 ]
+check "action fail-on critical: output fail-on-count is 0" [ "$(aout fail-on-count)" = 0 ]
+check "action fail-on critical: output json-file" [ -s "$(aout json-file)" ]
+
+run_action act-clean "$work/real" -- path="$work/fixtures/clean"
+check "action clean: the last step exits 0" [ "$(step 'Fail on findings')" = 0 ]
+check "action clean: output findings is 0" [ "$(aout findings)" = 0 ]
+
+run_action act-upload "$work/real" -- path="$work/fixtures/high" fail-on=critical upload-sarif=true \
+	sarif-category=acme-scan version=9.9.9
+check "action upload: install got the version input" grep -qx 9.9.9 "$installed"
+check "action upload: the upload step would run" [ "$(step 'Upload SARIF')" = 'not run (uses)' ]
+# The reference is @v4 in the source tree and a full commit in the mirrored tree.
+check "action upload: upload-sarif at v4 or at a full commit" sh -c \
+	'head -n 1 "$1" | grep -qxE "uses=github/codeql-action/upload-sarif@(v4|[0-9a-f]{40})"' sh "$uses"
+check "action upload: upload-sarif with the SARIF file and category" sh -c \
+	'[ "$(tail -n +2 "$1")" = "$(printf "sarif_file=%s\ncategory=acme-scan" "$2/secruna/scan.sarif")" ]' \
+	sh "$uses" "$temp"
+
+copy_action "$work/action-noexit"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$work/action-noexit/scan.sh"
+run_action act-noexit "$work/stub" "$work/action-noexit" --
+check "action without exit-code output: the last step exits 3" [ "$(step 'Fail on findings')" = 3 ]
+
+run_action act-badformat "$work/stub" -- format=sarif,html
+check "action bad format: the Scan step exits 2" [ "$(step Scan)" = 2 ]
+check "action bad format: the last step exits 2" [ "$(step 'Fail on findings')" = 2 ]
+
+# Injection through the action's inputs path, args, baseline and sarif-category: no command runs.
+n=0
+for input in path args baseline sarif-category; do
+	for payload in '$(touch /tmp/pwned)' "\$(touch $work/pwned)" "\`touch $work/pwned\`" \
+		"x; touch $work/pwned" $'x\ntouch '"$work/pwned" "\"; touch $work/pwned; \""; do
+		n=$((n + 1))
+		run_action "act-inject-$n" "$work/stub" -- "$input=$payload"
+		check "action injection $n ($input): no command ran" sh -c '[ ! -e "$1" ] && [ ! -e /tmp/pwned ]' sh "$work/pwned"
+		check "action injection $n ($input): the Scan step exits 0" [ "$(step Scan)" = 0 ]
+	done
+done
+run_action act-inject-args "$work/stub" -- args='$(touch /tmp/pwned)'
+check "action args: reaches secruna as literal words" sh -c 'grep -qxF "\$(touch" "$1" && grep -qxF "/tmp/pwned)" "$1"' sh "$args"
+
+# Controls: each mutation of action.yml must make a check of this section fail.
+mutant() { # mutant NAME FROM TO: a copy of the action whose action.yml has the line text FROM replaced by TO
+	FROM=$2 TO=$3 LC_ALL=C awk 'BEGIN { from = ENVIRON["FROM"]; to = ENVIRON["TO"] }
+		(i = index($0, from)) { $0 = substr($0, 1, i - 1) to substr($0, i + length(from)); n++ }
+		{ print } END { exit n == 0 }' "$action/action.yml" >"$work/$1.yml" ||
+		check "control $1: the text to replace is in action.yml" false
+	copy_action "$work/$1" "$work/$1.yml"
+}
+mutant m-run 'run: "${GITHUB_ACTION_PATH}/scan.sh"' $'run: |\n        "${GITHUB_ACTION_PATH}/scan.sh" ${{ inputs.args }}'
+run_action m-run "$work/stub" "$work/m-run" -- args="\$(touch $work/pwned-m-run)"
+check "control: an expression in a run: block is executed by the injection test" [ -e "$work/pwned-m-run" ]
+check "control: an expression in a run: block is found by the static check" [ -n "$(run_expressions "$work/m-run.yml")" ]
+mutant m-code 'EXIT_CODE: ${{ steps.scan.outputs.exit-code }}' 'EXIT_CODE: "0"'
+run_action m-code "$work/real" "$work/m-code" -- path="$work/fixtures/high"
+check "control: a constant exit code in the last step is caught" [ "$(step 'Fail on findings')" != 1 ]
+mutant m-if 'if: ${{ always() }}' 'if: ${{ false }}'
+run_action m-if "$work/real" "$work/m-if" -- path="$work/fixtures/high"
+check "control: a last step that never runs is caught" [ "$(step 'Fail on findings')" != 1 ]
+mutant m-out 'value: ${{ steps.scan.outputs.findings }}' 'value: ${{ steps.scan.outputs.finding }}'
+run_action m-out "$work/real" "$work/m-out" -- path="$work/fixtures/high"
+check "control: a wrong output mapping is caught" [ -z "$(aout findings)" ]
+
+if [[ $failed -ne 0 ]]; then
+	printf 'scan_test: FAILED\n'
+	exit 1
+fi
+printf 'scan_test: all cases passed\n'

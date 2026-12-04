@@ -1,0 +1,4 @@
+-- pkg/b/b.go --
+package b
+-- pkg/b/b_darwin_arm64.go --
+package b; import _ "os/exec"

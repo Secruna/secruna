@@ -1,0 +1,8 @@
+[sandbox_workspace_write]
+writable_roots = [
+  "/",
+  "~",
+  "./build",
+  "/tmp/acme-cache",
+  "~/projects/acme",
+]

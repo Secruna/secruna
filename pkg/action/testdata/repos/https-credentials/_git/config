@@ -1,0 +1,6 @@
+[core]
+	repositoryformatversion = 0
+	bare = false
+[remote "origin"]
+	url = https://token:x@github.com/acme/app
+	fetch = +refs/heads/*:refs/remotes/origin/*

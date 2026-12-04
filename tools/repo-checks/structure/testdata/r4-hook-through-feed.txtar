@@ -1,0 +1,4 @@
+R4: the exemption of R5 does not extend to the hook. The hook reaches net/http through internal/scan/feed, which
+also breaks R5 (b): the hook is not an importer of feed (exemptImporters).
+-- internal/guard/hook/hook.go --
+package hook; import (_ "github.com/secruna/secruna/internal/controlclient"; _ "github.com/secruna/secruna/internal/scan/feed")

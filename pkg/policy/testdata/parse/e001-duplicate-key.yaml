@@ -1,0 +1,5 @@
+# POL-E001: the key `mode` is written twice in one mapping.
+version: 1
+name: golden-duplicate-key
+mode: enforce
+mode: observe

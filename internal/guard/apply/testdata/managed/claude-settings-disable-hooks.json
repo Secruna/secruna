@@ -1,0 +1,4 @@
+{
+  // user settings may carry comments (JSONC)
+  "disableAllHooks": true,
+}

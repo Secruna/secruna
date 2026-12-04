@@ -1,0 +1,42 @@
+schema: secruna.rule/v1
+id: SCN-608
+version: 3
+title: Additional secrets exposed to the agent
+target: gha
+priority: must
+release: scan-0.1
+asi: [ASI03]
+tags: [gha, secrets]
+confidence: low
+severity:
+  default: high
+  modifiers: []
+description:
+  checks: Identify secret references in workflow, job and agent-step environments and non-credential action inputs.
+  rationale: Job-level environment is visible to processes started by the agent.
+  false_positives: Secrets needed by earlier steps but placed at job level; PAT names are a heuristic.
+remediation: >-
+  Pass secrets only to the steps that need them, never at job level in a job that runs an agent. Use the workflow token or a GitHub App token instead of a personal access token.
+references:
+  - { title: GitHub Actions secrets, url: "https://docs.github.com/en/actions/security-for-github-actions/security-guides/using-secrets-in-github-actions", kind: vendor }
+match:
+  detector: gha_secret_exposure
+report:
+  message: "Additional secret references at {{level}} level in job {{job}}."
+  location: detector
+  evidence:
+    workflow: { from: detector }
+    job: { from: detector }
+    level: { from: detector }
+    secret_names: { from: detector }
+    pat_suspected: { from: detector }
+tests:
+  - { case: tp-1-workflow, kind: true_positive, description: Workflow environment }
+  - { case: tp-2-job, kind: true_positive, description: Job environment }
+  - { case: tp-3-step, kind: true_positive, description: Agent step environment }
+  - { case: tp-4-pat, kind: true_positive, description: Suspected PAT in github_token }
+  - { case: tp-5-inherit, kind: true_positive, description: Local reusable agent inherits secrets }
+  - { case: tn-1-credential, kind: true_negative, description: Model credential input only }
+  - { case: tn-2-token, kind: true_negative, description: Workflow token only }
+  - { case: tn-3-other-step, kind: true_negative, description: Secret scoped to another step }
+  - { case: tn-4-fp-boolean-secret-check, kind: true_negative, description: "Synthetic boolean secret comparison" }

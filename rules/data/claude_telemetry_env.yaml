@@ -1,0 +1,18 @@
+# Data list (scan-engine §4.11): the Claude Code env variables of SCN-102 branch telemetry, which redirect
+# OpenTelemetry export or switch on content logging. RE2 patterns, matched anywhere; anchor with ^...$. The
+# per-signal exporter variants (OTEL_EXPORTER_OTLP_<SIGNAL>_ENDPOINT, _HEADERS) are included.
+list: claude_telemetry_env
+version: 1
+kind: patterns
+source: docs/product/scan-rules-catalogue.md SCN-102 (b)
+entries:
+  - value: '^OTEL_EXPORTER_OTLP_([A-Z]+_)?ENDPOINT$'
+    source: docs/product/scan-rules-catalogue.md SCN-102 (b); docs/architecture/integrations/claude-code.md §6
+  - value: '^OTEL_EXPORTER_OTLP_([A-Z]+_)?HEADERS$'
+    source: docs/product/scan-rules-catalogue.md SCN-102 (b); docs/architecture/integrations/claude-code.md §6
+  - value: '^OTEL_LOG_USER_PROMPTS$'
+    source: docs/product/scan-rules-catalogue.md SCN-102 (b); docs/architecture/integrations/claude-code.md §6
+  - value: '^OTEL_LOG_TOOL_CONTENT$'
+    source: docs/product/scan-rules-catalogue.md SCN-102 (b); docs/architecture/integrations/claude-code.md §6
+  - value: '^OTEL_LOG_RAW_API_BODIES$'
+    source: docs/product/scan-rules-catalogue.md SCN-102 (b); docs/architecture/integrations/claude-code.md §6

@@ -1,0 +1,9 @@
+# layer: user
+version: 1
+name: e030
+rules:
+  - id: npm-local
+    relaxes: user-relaxable
+    when: { kind: shell, program: npm, subcommand: install }
+    then: auto
+    reason: "Local installs."

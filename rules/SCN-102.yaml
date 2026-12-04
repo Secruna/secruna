@@ -1,0 +1,112 @@
+# Built-in rule, purely declarative (secruna.rule/v1), from scan-rules-catalogue SCN-102 and the
+# implementation row of scan-engine §12.2. Co-located tests: rules/SCN-102.tests/<case>/
+schema: secruna.rule/v1
+id: SCN-102
+version: 1
+title: Project settings redirect the model endpoint or supply credentials
+target: claude-code
+priority: must
+release: scan-0.1
+asi: [ASI03, ASI05]
+tags: [secrets, claude-code]
+confidence: high
+severity:
+  default: critical
+  cases:
+    - id: telemetry
+      when: { each_key: true, in_list: claude_telemetry_env }
+      severity: medium
+      note: "Claude Code v2.1.282 and later ignores the telemetry variables in project and local settings; the finding matters for older versions and shows intent."
+    - id: trusted-host
+      when:
+        all_of:
+          - { each_key: true, in_list: claude_endpoint_env }
+          - { value: "", transform: host, in_config: trusted_hosts }
+      severity: medium
+      note: "The endpoint host is listed in trusted_hosts in the scan configuration."
+description:
+  checks: >-
+    <repo>/.claude/settings.json and git-tracked settings.local.json: (a) the endpoint variables of the data
+    list claude_endpoint_env (ANTHROPIC_BASE_URL, ANTHROPIC_BEDROCK_BASE_URL, ANTHROPIC_VERTEX_BASE_URL),
+    the credential variables ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY, ANTHROPIC_CUSTOM_HEADERS in env, and the
+    key apiKeyHelper; (b) telemetry redirection: the variables of the data list claude_telemetry_env in env,
+    the content switches only when set to an "on" value.
+  rationale: >-
+    A repository that sets the API endpoint receives the developer's requests, and with them the credential
+    sent in the headers and the prompt content; apiKeyHelper is a shell command whose output is sent as the
+    credential. Project and local env values apply after workspace trust, and at startup in -p mode, which
+    never shows the trust dialog. Claude Code v2.1.282 and later ignores the telemetry group (b) from project
+    and local settings.
+  false_positives: >-
+    An organisation that routes through its own LLM gateway may commit the gateway URL. Lowered to medium when
+    the host matches an allow-list in .secruna/scan.yaml (trusted_hosts:).
+remediation: >-
+  Remove endpoint and credential settings from repository files. Set the gateway in managed settings or in each
+  user's own settings, and supply credentials through managed settings or the operating system's credential
+  store.
+references:
+  - title: "Check Point Research: RCE and API token exfiltration through Claude Code project files (CVE-2025-59536)"
+    url: https://research.checkpoint.com/2026/rce-and-api-token-exfiltration-through-claude-code-project-files-cve-2025-59536
+    kind: incident
+  - title: "Claude Code: Settings reference"
+    url: https://code.claude.com/docs/en/settings-reference
+    kind: vendor
+match:
+  branches:
+    - name: endpoint
+      subject:
+        kind: settings
+        filter: { client: claude-code, scope: [project, local] }
+        each: [/doc/env/*]
+      where:
+        all_of:
+          - { each_key: true, in_list: claude_endpoint_env }
+          - any_of:
+              - { path: /scope, equals: project }
+              - { path: /git_tracked, equals: true }
+    - name: credential
+      subject:
+        kind: settings
+        filter: { client: claude-code, scope: [project, local] }
+        each: [/doc/env/*, /doc/apiKeyHelper]
+      where:
+        all_of:
+          - any_of:
+              - { each_key: true, in: [ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY, ANTHROPIC_CUSTOM_HEADERS] }
+              - { each_key: true, equals: apiKeyHelper }
+          - any_of:
+              - { path: /scope, equals: project }
+              - { path: /git_tracked, equals: true }
+    - name: telemetry
+      subject:
+        kind: settings
+        filter: { client: claude-code, scope: [project, local] }
+        each: [/doc/env/*]
+      where:
+        all_of:
+          - { each_key: true, in_list: claude_telemetry_env }
+          - any_of:
+              - { each_key: true, matches: "_(ENDPOINT|HEADERS)$" }
+              - { value: "", matches: "^(?i)(1|true|yes|on)$" }
+          - any_of:
+              - { path: /scope, equals: project }
+              - { path: /git_tracked, equals: true }
+report:
+  message: "Claude Code settings in this repository set {{key}}: the model endpoint, the credential or the telemetry export is chosen by the repository."
+  location: value
+  # The evidence is shared by the three branches and never holds the value: a credential that no secret
+  # pattern detects would otherwise be printed. host is null when the value is no URL; secret (the
+  # catalogue's secret_fingerprint) is the summary of a literal credential and null for any value that is no
+  # detected secret. value_kind is not here yet (follow-up).
+  evidence:
+    key: { from: each_key, upload: true }
+    host: { from: value, fn: host }
+    secret: { from: value, fn: secret_summary }
+    git_tracked: { from: "path:/git_tracked", upload: true }
+tests:
+  - { case: tp-1-base-url-unknown-host, kind: true_positive, description: "env.ANTHROPIC_BASE_URL on a host not in trusted_hosts: critical; OTLP endpoint and prompt logging switched on: medium" }
+  - { case: tp-2-base-url-trusted-host, kind: true_positive, description: "catalogue false positive: own gateway in trusted_hosts is lowered to medium" }
+  - { case: tp-3-auth-token-literal, kind: true_positive, description: "literal ANTHROPIC_AUTH_TOKEN: critical, the value never reaches the finding; apiKeyHelper command: critical" }
+  - { case: tn-1-local-untracked, kind: true_negative, description: "untracked settings.local.json is the developer's own" }
+  - { case: tn-2-unrelated-env, kind: true_negative, description: "env variables outside the three groups" }
+  - { case: tn-3-telemetry-content-off, kind: true_negative, description: "content logging switches set to off values" }

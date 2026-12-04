@@ -1,0 +1,208 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package state
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/secrets"
+)
+
+// The event types and ended_by values of a pause (guard-runtime §8.3, §12.4).
+const (
+	EventPaused    = "guard.paused"
+	EventResumed   = "guard.resumed"
+	EndedByCommand = "command"
+	EndedByExpiry  = "expiry"
+)
+
+// Bounds of a pause (guard-runtime §12.4 items 1 and 2, SEC-40).
+const (
+	MinPause       = time.Minute
+	MaxPause       = 60 * time.Minute
+	MaxPauseReason = 200
+	PauseCooldown  = 10 * time.Minute
+)
+
+// The refusals of a pause.
+var (
+	ErrPauseArgs      = errors.New("state: --for must be 1m to 60m and --reason 1 to 200 printable characters")
+	ErrPauseForbidden = errors.New("state: pausing is forbidden by policy (allow_pause: false)")
+	ErrPauseCooldown  = errors.New("state: a pause ended less than 10 minutes ago (pause_cooldown: true)")
+	ErrPauseActive    = errors.New("state: a pause is already active")
+	ErrPauseStore     = errors.New("state: state/pause.json is unreadable or invalid")
+)
+
+// Pause is the document state/pause.json (guard-runtime §12.4 item 3); the hook reads
+// started_at and until.
+type Pause struct {
+	StartedAt time.Time `json:"started_at"`
+	Until     time.Time `json:"until"`
+	Reason    string    `json:"reason"`
+}
+
+// pauseEnded is state/pause-ended.json: when the last pause ended, for pause_cooldown.
+type pauseEnded struct {
+	EndedAt time.Time `json:"ended_at"`
+}
+
+// PauseEventFunc records guard.paused (endedBy empty) or guard.resumed.
+type PauseEventFunc func(ctx context.Context, typ string, p Pause, endedBy string) error
+
+// PauseSettings are the effective pause settings over every layer.
+type PauseSettings struct {
+	AllowPause    bool
+	PauseCooldown bool
+}
+
+// PauseSettingsOf returns allow_pause as the AND and pause_cooldown as the OR over the layers
+// (guard-runtime §12.4 item 2, decision W5-32). A layer that does not parse is an error.
+func PauseSettingsOf(layers []policy.Input) (PauseSettings, error) {
+	s := PauseSettings{AllowPause: true}
+	for _, in := range layers {
+		d, err := policy.Parse(in.Data, policy.Options{File: in.File, Layer: in.Layer})
+		if err != nil {
+			return PauseSettings{}, err
+		}
+		if st := d.Settings; st != nil {
+			s.AllowPause = s.AllowPause && (st.AllowPause == nil || *st.AllowPause)
+			s.PauseCooldown = s.PauseCooldown || st.PauseCooldown != nil && *st.PauseCooldown
+		}
+	}
+	return s, nil
+}
+
+// ParsePauseDuration parses --for: a Go duration from 1m to 60m.
+func ParsePauseDuration(s string) (time.Duration, error) {
+	d, err := time.ParseDuration(s)
+	if err != nil || d < MinPause || d > MaxPause {
+		return 0, ErrPauseArgs
+	}
+	return d, nil
+}
+
+// PauseStore is $SECRUNA_HOME/state/pause.json. Home is absolute; Now and Log are required.
+type PauseStore struct {
+	Home string
+	Now  func() time.Time
+	Log  PauseEventFunc
+}
+
+func (s PauseStore) path(name string) string { return filepath.Join(s.Home, "state", name) }
+
+// read returns the pause file; absent is false, anything invalid ErrPauseStore.
+func (s PauseStore) read(ctx context.Context) (Pause, bool, error) {
+	data, ok, err := readBounded(ctx, s.path("pause.json"), 4096)
+	if err != nil {
+		return Pause{}, false, ErrPauseStore
+	} else if !ok {
+		return Pause{}, false, nil
+	}
+	var p Pause
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&p) != nil || dec.Decode(&struct{}{}) != io.EOF || p.StartedAt.IsZero() ||
+		!p.Until.After(p.StartedAt) || p.Until.Sub(p.StartedAt) > MaxPause {
+		return Pause{}, false, ErrPauseStore
+	}
+	return p, true, nil
+}
+
+// Active reports the pause in force now. The first process that sees an expired pause deletes
+// the file and logs guard.resumed with ended_by: expiry (§12.4 item 5). An invalid file, or one
+// that starts in the future, is not a pause.
+func (s PauseStore) Active(ctx context.Context) (Pause, bool, error) {
+	p, ok, err := s.read(ctx)
+	if err != nil || !ok {
+		return Pause{}, false, err
+	}
+	now := s.Now()
+	if now.Before(p.StartedAt) {
+		return Pause{}, false, ErrPauseStore
+	}
+	if now.Before(p.Until) {
+		return p, true, nil
+	}
+	return Pause{}, false, s.finish(ctx, p, p.Until, EndedByExpiry)
+}
+
+// finish removes the pause file and, when this process removed it, records the end and logs
+// guard.resumed; a process that lost the race to remove it logs nothing.
+func (s PauseStore) finish(ctx context.Context, p Pause, at time.Time, endedBy string) error {
+	if err := os.Remove(s.path("pause.json")); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return ErrPauseStore
+	}
+	data, _ := json.Marshal(pauseEnded{EndedAt: at.UTC()})
+	if err := atomicWrite(ctx, s.path("pause-ended.json"), data); err != nil {
+		return ErrPauseStore
+	}
+	return s.Log(ctx, EventResumed, p, endedBy)
+}
+
+// Start writes a pause of d with reason (redacted) after the checks of §12.4 items 1 and 2,
+// and logs guard.paused. A pause that cannot be logged is removed again (fail closed).
+func (s PauseStore) Start(ctx context.Context, d time.Duration, reason string, set PauseSettings) (Pause, error) {
+	trimmed := strings.TrimSpace(reason)
+	if d < MinPause || d > MaxPause || trimmed == "" || utf8.RuneCountInString(reason) > MaxPauseReason ||
+		!utf8.ValidString(reason) || strings.ContainsFunc(reason, unicode.IsControl) {
+		return Pause{}, ErrPauseArgs
+	}
+	if !set.AllowPause {
+		return Pause{}, ErrPauseForbidden
+	}
+	switch _, ok, err := s.Active(ctx); {
+	case err != nil:
+		return Pause{}, err
+	case ok:
+		return Pause{}, ErrPauseActive
+	}
+	now := s.Now().UTC()
+	if set.PauseCooldown {
+		data, ok, err := readBounded(ctx, s.path("pause-ended.json"), 4096)
+		var ended pauseEnded
+		if err != nil || ok && json.Unmarshal(data, &ended) != nil {
+			return Pause{}, ErrPauseStore
+		}
+		if ok && now.Sub(ended.EndedAt) < PauseCooldown {
+			return Pause{}, ErrPauseCooldown
+		}
+	}
+	p := Pause{StartedAt: now, Until: now.Add(d), Reason: secrets.Redact(trimmed)}
+	data, err := json.Marshal(p)
+	if err != nil {
+		return Pause{}, ErrPauseStore
+	}
+	if os.MkdirAll(s.path(""), 0o700) != nil || atomicWrite(ctx, s.path("pause.json"), append(data, '\n')) != nil {
+		return Pause{}, ErrPauseStore
+	}
+	if err := s.Log(ctx, EventPaused, p, ""); err != nil {
+		_ = os.Remove(s.path("pause.json"))
+		return Pause{}, err
+	}
+	return p, nil
+}
+
+// End ends an active pause: it deletes the file and logs guard.resumed with ended_by: command.
+// False when no pause was active (an expired one is ended by expiry).
+func (s PauseStore) End(ctx context.Context) (bool, error) {
+	p, ok, err := s.Active(ctx)
+	if err != nil || !ok {
+		return false, err
+	}
+	return true, s.finish(ctx, p, s.Now(), EndedByCommand)
+}

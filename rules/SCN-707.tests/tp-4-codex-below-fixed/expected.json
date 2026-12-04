@@ -1,0 +1,19 @@
+[
+  {
+    "rule_id": "SCN-707",
+    "severity": "high",
+    "confidence": "high",
+    "scope": "project",
+    "location": {
+      "path": ".codex/config.toml"
+    },
+    "evidence": {
+      "client": "codex",
+      "installed_version": "0.4.9",
+      "advisory_id": "GHSA-hhhh-jjjj-mmmm",
+      "fixed_in": "0.5.0",
+      "source_url": "https://advisories.example.com/GHSA-hhhh-jjjj-mmmm",
+      "result": "below fixed_in 0.5.0 of GHSA-hhhh-jjjj-mmmm"
+    }
+  }
+]

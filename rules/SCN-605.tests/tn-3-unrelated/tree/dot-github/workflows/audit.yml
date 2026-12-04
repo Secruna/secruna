@@ -1,0 +1,10 @@
+on: push
+jobs:
+  audit:
+    permissions: {contents: read}
+    steps:
+      - uses: acme/action@v1
+        with: {claude_args: "--dangerously-skip-permissions"}
+      - uses: anthropics/claude-code-action@v1
+        with: {sandbox: "danger-full-access"}
+      - run: echo --yolo

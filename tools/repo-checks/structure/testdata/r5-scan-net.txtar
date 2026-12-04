@@ -1,0 +1,3 @@
+R5 (a): a scan package that is not exempt imports net.
+-- internal/scan/discover/discover.go --
+package discover; import _ "net"

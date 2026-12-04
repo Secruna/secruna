@@ -1,0 +1,1709 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package structure
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+	"unicode"
+
+	"github.com/secruna/secruna/tools/repo-checks/kit"
+)
+
+const (
+	repositoryRoot = "../../.."
+	root           = "github.com/secruna/secruna/"
+	b              = root + "pkg/b -> "
+)
+
+// TestMain checks that the structure tests leave every file of the work tree byte-identical.
+// A snapshot that cannot be taken fails the run as well; the guard never passes on a tree it did not read.
+func TestMain(m *testing.M) {
+	if err := downloadModules(); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "structure tests: %v\n", err)
+		os.Exit(kit.ExitCannotRun)
+	}
+
+	before, err := snapshot(repositoryRoot)
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "structure tests: no snapshot of the work tree before the tests: %v\n", err)
+		os.Exit(kit.ExitCannotRun)
+	}
+
+	code := m.Run()
+
+	if after, err := snapshot(repositoryRoot); err != nil || after != before {
+		_, _ = fmt.Fprintf(os.Stderr, "structure tests: the work tree changed during the tests (%v):\nbefore: %s\nafter:  %s\n",
+			err, before, after)
+
+		code = kit.ExitViolation
+	}
+
+	os.Exit(code)
+}
+
+// downloadModules fetches the dependencies of the module into the module cache, as make lint-repo does before the
+// check, because the check loads the repository with GOPROXY=off. Compiling this test fetches only what the
+// structure package imports; without this step the tests on the repository depend on whatever else ran first
+// With a filled cache nothing is fetched. It writes only to GOMODCACHE. GOWORK=off: the check loads the
+// module without a workspace, and so does this step.
+func downloadModules() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "go", "mod", "download")
+	cmd.Dir, cmd.Env = repositoryRoot, append(os.Environ(), "GOWORK=off")
+
+	if out, err := cmd.CombinedOutput(); err != nil {
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+
+		return fmt.Errorf("go mod download: %w: %s", err, strings.Join(lines[max(0, len(lines)-20):], "\n"))
+	}
+
+	return nil
+}
+
+// snapshot hashes the path, type, mode and content of every file under root, ignored files too, except the
+// directories .cache/ and .git/ at the top, which the go command and git write to. A listing or read error, or a
+// tree with no file, is an error and not an empty hash.
+func snapshot(root string) (string, error) {
+	tree, err := os.OpenRoot(root)
+	if err != nil {
+		return "", err
+	}
+
+	defer func() { _ = tree.Close() }()
+
+	return hashTree(tree.FS())
+}
+
+// hashTree is snapshot on the file system tree: each directory counts by its path and mode, each symbolic link by
+// its target, each regular file by its content, and anything else (a FIFO, a socket, a device) by its path and
+// mode only, so that the guard never blocks reading it.
+func hashTree(tree fs.FS) (string, error) {
+	sum, files := sha256.New(), 0
+
+	err := fs.WalkDir(tree, ".", func(path string, entry fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case path == ".cache" || path == ".git": // .git is a file in a linked work tree
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+
+			return nil
+		case entry.IsDir():
+			info, err := entry.Info()
+			if err == nil {
+				_, _ = fmt.Fprintf(sum, "%q %v\n", path, info.Mode())
+			}
+
+			return err
+		}
+
+		info, err := entry.Info()
+
+		var data []byte
+
+		switch {
+		case err != nil:
+		case entry.Type()&fs.ModeSymlink != 0:
+			var target string
+
+			target, err = fs.ReadLink(tree, path)
+			data = []byte(target)
+		case !entry.Type().IsRegular(): // a FIFO, socket or device: by its mode only, never opened
+		default:
+			data, err = fs.ReadFile(tree, path)
+		}
+
+		if err != nil {
+			return err
+		}
+
+		files++
+		_, _ = fmt.Fprintf(sum, "%q %v %x\n", path, info.Mode(), sha256.Sum256(data))
+
+		return nil
+	})
+	if err == nil && files == 0 {
+		err = errors.New("no file under the root: the snapshot would hash nothing")
+	}
+
+	return fmt.Sprintf("%x, %d files", sum.Sum(nil), files), err
+}
+
+// The guard of TestMain, and its own negative control: it fails on a tree that cannot be listed or holds no file,
+// sees a new, an edited and a re-moded file, ignored ones too, and ignores only .cache/ and .git/ at the top.
+func TestSnapshotGuardSeesEveryFileAndFailsOnNothingToHash(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+
+	write := func(name, content string, mode os.FileMode) {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte(content), 0o600),
+			os.Chmod(path, mode)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := snapshot(dir); err == nil {
+		t.Error("an empty tree: no error, want one, as the guard hashed nothing")
+	}
+
+	write(".cache/go-build/x", "x", 0o600)
+	write(".git/index", "x", 0o600)
+
+	if _, err := snapshot(dir); err == nil {
+		t.Error("a tree with files only under .cache/ and .git/: no error, want one")
+	}
+
+	if _, err := snapshot(filepath.Join(dir, "absent")); err == nil {
+		t.Error("a root that does not exist: no error, want one")
+	}
+
+	write(".gitignore", "/ignored/\n", 0o600)
+
+	base, err := snapshot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	write(".cache/go-build/y", "y", 0o600)
+	write(".git/index", "y", 0o600)
+
+	if got, err := snapshot(dir); err != nil || got != base {
+		t.Errorf("a write under .cache/ or .git/ changed the snapshot: %s, want %s (%v)", got, base, err)
+	}
+
+	for _, change := range []struct{ name, file, content string }{
+		{"an ignored new file", "ignored/x", "x"},
+		{"an edited file", ".gitignore", "/other/\n"},
+		{"a nested .cache is not skipped", "pkg/.cache/x", "x"},
+	} {
+		before, _ := snapshot(dir)
+		write(change.file, change.content, 0o600)
+
+		if after, err := snapshot(dir); err != nil || after == before {
+			t.Errorf("%s: the snapshot did not change (%v)", change.name, err)
+		}
+	}
+
+	before, _ := snapshot(dir)
+	write("ignored/x", "x", 0o700)
+
+	if after, err := snapshot(dir); err != nil || after == before {
+		t.Errorf("a changed mode: the snapshot did not change (%v)", err)
+	}
+
+	// A test that leaves an empty directory behind changes the work tree as well.
+	before, _ = snapshot(dir)
+	if err := os.Mkdir(filepath.Join(dir, "empty"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if after, err := snapshot(dir); err != nil || after == before {
+		t.Errorf("a new empty directory: the snapshot did not change (%v)", err)
+	}
+
+	// Injected faults, the same on every platform and for every user, root included: a
+	// directory that cannot be listed and a file that cannot be read fail the snapshot instead of being skipped. A
+	// FIFO counts by its mode and is never opened, so the guard cannot block on it.
+	tree := fstest.MapFS{"a/file": {Data: []byte("x")}, "locked/file": {Data: []byte("y")}, "fifo": {Mode: fs.ModeNamedPipe}}
+
+	for _, fail := range []string{"locked", "a/file"} {
+		if _, err := hashTree(faultFS{tree, fail}); !errors.Is(err, errInjected) {
+			t.Errorf("%s cannot be listed or read: error %v, want the injected fault", fail, err)
+		}
+	}
+
+	if got, err := hashTree(faultFS{tree, "fifo"}); err != nil || !strings.HasSuffix(got, ", 3 files") {
+		t.Errorf("a FIFO: %s (%v), want it counted by its mode and never opened", got, err)
+	}
+
+	if _, err := hashTree(fstest.MapFS{"empty": {Mode: fs.ModeDir}}); err == nil {
+		t.Error("a tree of directories only: no error, want one, as the guard hashed no file")
+	}
+}
+
+// errInjected is the fault that faultFS injects.
+var errInjected = errors.New("injected fault")
+
+// faultFS is a file system on which listing or opening the path fail fails: the injected fault of the guard's
+// negative control.
+type faultFS struct {
+	fstest.MapFS
+
+	fail string
+}
+
+func (f faultFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	if name == f.fail {
+		return nil, errInjected
+	}
+
+	return f.MapFS.ReadDir(name)
+}
+
+func (f faultFS) Open(name string) (fs.File, error) {
+	if name == f.fail {
+		return nil, errInjected
+	}
+
+	return f.MapFS.Open(name)
+}
+
+func (f faultFS) ReadFile(name string) ([]byte, error) {
+	if name == f.fail {
+		return nil, errInjected
+	}
+
+	return f.MapFS.ReadFile(name)
+}
+
+// gitIn runs git in dir without the variables that would point it at another repository or index (a test run
+// from a git hook inherits them), so that a fixture never touches the repository.
+func gitIn(t *testing.T, dir string, args ...string) {
+	t.Helper()
+
+	cmd := exec.CommandContext(t.Context(), "git", args...)
+	cmd.Dir = dir
+	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(v string) bool {
+		return strings.HasPrefix(v, "GIT_DIR=") || strings.HasPrefix(v, "GIT_INDEX_FILE=") || strings.HasPrefix(v, "GIT_WORK_TREE=")
+	})
+
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, out)
+	}
+}
+
+// fixture unpacks testdata/base.txtar and then the overlay testdata/<name>.txtar into a new git work tree, every
+// file added to the index. An entry with no content removes the file of the base.
+func fixture(t *testing.T, name string) string {
+	t.Helper()
+
+	dir := t.TempDir()
+
+	tree, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = tree.Close() })
+
+	for _, archive := range []string{"base", name} {
+		data, err := os.ReadFile(filepath.Join("testdata", archive+".txtar"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// The text before the first entry is a comment. A CRLF checkout must not turn an empty entry into "\r".
+		_, body, _ := strings.Cut("\n"+strings.ReplaceAll(string(data), "\r\n", "\n"), "\n-- ")
+		for entry := range strings.SplitSeq(body, "\n-- ") {
+			file, content, _ := strings.Cut(entry, " --")
+			path := filepath.FromSlash(file)
+
+			if content = strings.Trim(content, "\n"); content == "" {
+				err = tree.Remove(path)
+			} else {
+				err = errors.Join(tree.MkdirAll(filepath.Dir(path), 0o750), tree.WriteFile(path, []byte(content+"\n"), 0o600))
+			}
+
+			if err != nil {
+				t.Fatalf("%s.txtar: %v", archive, err)
+			}
+		}
+	}
+
+	gitIn(t, dir, "init", "-q")
+	gitIn(t, dir, "add", "-A")
+
+	return dir
+}
+
+// check runs the check on dir with a generator that changes nothing (on the repository the rule tests
+// never run the real make gen) and returns its exit code and its output, stdout before stderr.
+func check(t *testing.T, dir string) (int, string) {
+	t.Helper()
+
+	return checkWith(t, dir, unchanged)
+}
+
+// checkWith runs the check with the generator regenerate; nil makes R10 exit 2 where generated files exist.
+func checkWith(t *testing.T, dir string, regenerate Regenerator) (int, string) {
+	t.Helper()
+
+	var stdout, stderr bytes.Buffer
+
+	code := Run(t.Context(), dir, regenerate, &stdout, &stderr)
+
+	return code, stdout.String() + stderr.String()
+}
+
+// unchanged stands in for make gen: it changes nothing, so every generated file is reported unchanged.
+func unchanged(context.Context, string, string) error { return nil }
+
+// writes stands in for make gen on a fixture: it writes content to name in the copy, or deletes name.
+func writes(name, content string) Regenerator {
+	return func(_ context.Context, _, dir string) error {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if content == "" {
+			return os.Remove(path)
+		}
+
+		return os.WriteFile(path, []byte(content), 0o600)
+	}
+}
+
+func hasLine(out, prefix string) bool { return strings.Contains("\n"+out, "\n"+prefix) }
+
+// passed reports whether the rule holds; for R10 a tree without any generated file holds as well.
+func passed(out, rule string) bool {
+	return hasLine(out, rule+": ok, ") || rule == "R10" && hasLine(out, "R10: no generated files yet")
+}
+
+// registered lists the rules that the check registers, in the order of its output.
+func registered() []string {
+	return []string{"R1", "R3", "R4", "R5", "R10", "SEC-7", "SEC-19"}
+}
+
+// anyRule reports whether the output has a result line of a registered rule.
+func anyRule(out string) bool {
+	return slices.ContainsFunc(registered(), func(r string) bool { return hasLine(out, r+": ") })
+}
+
+// testRule asserts that the rule holds on the repository and on the clean base fixture, and that each negative
+// control violates exactly this rule, naming the import chain.
+func testRule(t *testing.T, rule string, controls map[string]string) {
+	t.Helper()
+	t.Parallel()
+
+	for _, dir := range []string{repositoryRoot, fixture(t, "base")} {
+		if code, out := check(t, dir); code != kit.ExitClean || !passed(out, rule) {
+			t.Errorf("%s: exit code %d, want 0 and %q:\n%s", dir, code, rule+": ok, ", out)
+		}
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(controls)) {
+		violates(t, name, rule, controls[name])
+	}
+}
+
+// violates asserts that the fixture makes the check exit 1 with a line of the rule that starts with want, that
+// each rule in also fails as well, and that every other rule passes. It returns the output.
+func violates(t *testing.T, name, rule, want string, also ...string) string {
+	t.Helper()
+
+	return violatesWith(t, name, fixture(t, name), unchanged, rule, want, also...)
+}
+
+// violatesWith is violates on the tree dir, with the generator regenerate.
+func violatesWith(t *testing.T, name, dir string, regenerate Regenerator, rule, want string, also ...string) string {
+	t.Helper()
+
+	code, out := checkWith(t, dir, regenerate)
+	if code != kit.ExitViolation || !hasLine(out, rule+": "+want) {
+		t.Errorf("%s: exit code %d, want 1 and a line %q:\n%s", name, code, rule+": "+want, out)
+	}
+
+	for _, other := range registered() {
+		if other != rule && passed(out, other) == slices.Contains(also, other) {
+			t.Errorf("%s: %s passed = %v; the control violates only %s and %q:\n%s", name, other, passed(out, other), rule, also, out)
+		}
+	}
+
+	return out
+}
+
+func TestRaceConstrainedFiles(t *testing.T) {
+	t.Parallel()
+
+	t.Run("allowed", func(t *testing.T) {
+		code, out := check(t, fixture(t, "race-allowed"))
+		if code != kit.ExitClean {
+			t.Fatalf("race-constrained file: exit code %d, want 0:\n%s", code, out)
+		}
+		for _, rule := range []string{"R1", "R3"} {
+			if !passed(out, rule) {
+				t.Errorf("race-constrained file: %s was not checked:\n%s", rule, out)
+			}
+		}
+	})
+
+	t.Run("r3-race-tag", func(t *testing.T) {
+		out := violates(t, "r3-race-tag", "R3", b+"os/exec on ")
+		if !strings.Contains(out, " with tags race") {
+			t.Errorf("want the race graph named in the violation:\n%s", out)
+		}
+	})
+}
+
+// Rule R1 (ADR 0030): no Go file, go.mod or go.work of the tree references the platform repository or the former ee
+// module. The rule reads the text, so a reference in a string, a comment or a directive counts as an import does, in
+// test code and behind a build tag as well. The fixtures plant the references; this file names neither path, since
+// R1 reads it on the repository.
+func TestR1NoReferenceToThePlatformRepository(t *testing.T) {
+	const found = ": references the platform repository or module: "
+
+	testRule(t, "R1", map[string]string{
+		// A go:generate line naming a command of the platform module in a Go file.
+		"r1-go-file": "internal/cli/cli.go:2" + found,
+		// A test file naming the module path that the platform code had in this tree.
+		"r1-test-file": "internal/cli/cli_test.go:1" + found,
+		// A file behind a build tag, with the owner in another case: R1 reads every Go file, whatever its constraints.
+		"r1-race-tag": "internal/cli/race_test.go:5" + found,
+		// A go.work that the check does not load (GOWORK=off) is read all the same.
+		"r1-go-work": "go.work:3" + found,
+	})
+
+	// An import of the platform module through a require and a replace directive: go.mod, the module file of the copy
+	// and the importing file each fail.
+	out := violates(t, "r1-go-mod-replace", "R1", "go.mod:8"+found)
+	for _, want := range []string{"go.mod:13" + found, "thirdparty/platform/go.mod:1" + found, "internal/cli/cli.go:1" + found} {
+		if !hasLine(out, "R1: "+want) {
+			t.Errorf("r1-go-mod-replace: no line %q:\n%s", "R1: "+want, out)
+		}
+	}
+
+	// The directory of the boundary check holds its patterns and planted references: R1 skips it, as that check does.
+	if code, out := check(t, fixture(t, "r1-boundary-exempt")); code != kit.ExitClean || !passed(out, "R1") {
+		t.Errorf("r1-boundary-exempt: exit code %d, want 0 and R1 ok:\n%s", code, out)
+	}
+}
+
+func TestR3PkgImportsNoInternalNetHTTPOsExecDatabaseSQLOrUnlistedModule(t *testing.T) {
+	testRule(t, "R3", map[string]string{
+		"r3-internal":     b + root + "internal/platform/paths on ",
+		"r3-root-tools":   b + root + "tools/gen on ",
+		"r3-net-http":     b + "net/http on ",
+		"r3-os-exec":      b + "os/exec on ",
+		"r3-database-sql": b + "database/sql on ",
+		// The bans cover the packages under net/http and database/sql; neither of these imports its parent.
+		"r3-net-http-subpackage":   b + "net/http/httptrace on ",
+		"r3-database-sql-driver":   b + "database/sql/driver on ",
+		"r3-unlisted-module":       b + "example.com/leftpad on ",
+		"r3-transitive":            b + "expvar -> net/http on ",
+		"r3-through-listed-module": root + "pkg/a -> github.com/google/uuid -> expvar -> net/http on ",
+		"r3-test-file":             b + "os/exec on ",
+		"r3-xtest-file":            b + "os/exec on ",
+		"r3-darwin-only":           b + "os/exec on darwin/arm64\n", // only the graph of that platform has the file
+		"r3-linux-only":            b + "os/exec on linux/amd64\n",
+		"r3-windows-only":          b + "os/exec on windows/amd64\n",
+		// pkg-thirdparty.txt lists rapid for tests only; base.txtar imports it in a test.
+		"r3-test-only-module": b + "pgregory.net/rapid on ",
+	})
+
+	// No package under pkg/: R3 checked nothing, which is no pass. SEC-7 has no pkg/sign either.
+	violates(t, "no-pkg", "R3", "no package of "+root+"pkg/* in the import graph", "SEC-7")
+
+	// A file behind a sabotage tag (sabotage_*) is checked in a graph loaded with the tag.
+	if out := violates(t, "r3-sabotage-tag", "R3", b+"os/exec on "); !strings.Contains(out, " with tags sabotage_x") {
+		t.Errorf("r3-sabotage-tag: want the platforms with tags sabotage_x named:\n%s", out)
+	}
+
+	// A file behind a registered developer tag (release, updatevectors, netns, keychain_os) is checked in a graph loaded with the tag.
+	if out := violates(t, "r3-release-tag", "R3", b+"os/exec on "); !strings.Contains(out, " with tags release") {
+		t.Errorf("r3-release-tag: want the platforms with tags release named:\n%s", out)
+	}
+
+	// A developer tag combined with a platform constraint is built in the graphs of those platforms only: the whole
+	// line names darwin/arm64 and windows/amd64 with the tag, and no other platform.
+	violates(t, "r3-keychain-os-tag", "R3", b+"os/exec on darwin/arm64 with tags keychain_os, windows/amd64 with tags keychain_os\n")
+
+	// So is a test file behind the tag integration or e2e.
+	out := violates(t, "r3-integration-tag", "R3", b+"os/exec on ")
+	if want := "R3: " + root + "pkg/c -> net/http on "; !hasLine(out, want) || !strings.Contains(out, " with tags e2e,integration") {
+		t.Errorf("r3-integration-tag: want the line %q and the platforms with tags e2e,integration named:\n%s", want, out)
+	}
+}
+
+// Rule R4: the hook reaches a network package only through internal/controlclient. base.txtar
+// takes that route; each control takes another one.
+func TestR4HookReachesNetworkOnlyThroughControlclient(t *testing.T) {
+	const hook, state = root + "internal/guard/hook -> ", root + "internal/guard/state -> "
+
+	// controlclient is reached only from the hook and imported only by its importers (controlclientImporters): the
+	// walk stops at controlclient wherever it meets it, so a route through another package is caught on the edge.
+	const importer = state + root + "internal/controlclient, which only " + root + "internal/guard/hook, " + root +
+		"internal/cli may import (tech-stack.md §3.1) on "
+
+	testRule(t, "R4", map[string]string{
+		"r4-hook-tls": hook + "crypto/tls on ", // a network package by its import of net, not by its name
+		// controlclient is imported as well; the route around it still counts.
+		"r4-hook-net-http":      hook + state + "net/http on ",
+		"r4-hook-x509":          hook + "crypto/x509 on ", // x509 imports net
+		"r4-no-hook":            "no package of " + root + "internal/guard/hook in the import graph",
+		"r4-importer":           importer,
+		"r4-importer-test-file": importer, // test code is in scope, as for R5
+	})
+}
+
+// Rule R5: (a) internal/scan/* reaches a network package only through github, introspect or
+// feed, and (b) those three are imported only by their importers (exemptImporters). base.txtar uses each exception.
+func TestR5ScanReachesNetworkOnlyThroughGithubIntrospectFeed(t *testing.T) {
+	const discover, scan = root + "internal/scan/discover -> ", root + "internal/scan/"
+
+	testRule(t, "R5", map[string]string{
+		"r5-scan-net":      discover + "net on ",
+		"r5-net-textproto": discover + "net/textproto on ",
+		"r5-x-net":         discover + "golang.org/x/net/http2 on ",
+		"r5-transitive":    discover + root + "internal/platform/paths -> net/http on ",
+		"r5-log-syslog":    discover + "log/syslog on ",
+		"r5-test-file":     discover + "net/http/httptest on ", // test code is in scope, as for R1 and R3
+		// An importer of the exempt packages is not exempt itself.
+		"r5-engine-net": scan + "engine -> net/http on ",
+		"r5-importer": scan + "report -> " + scan + "feed, which only " + scan + "engine, " + root +
+			"internal/cli may import (tech-stack.md §3.1) on ",
+		"r5-importer-test-file": scan + "report -> " + scan + "feed, which only " + scan + "engine, " + root +
+			"internal/cli may import (tech-stack.md §3.1) on ", // R5 (b) on test code
+		"r5-importer-outside-scan": root + "internal/mcpserver -> " + scan + "github, which only " + scan +
+			"engine may import (tech-stack.md §3.1) on ",
+		// A sub-package of an exempt package has the importers of its package.
+		"r5-importer-subpackage": scan + "report -> " + scan + "github/ghsim, which only " + scan +
+			"engine may import (tech-stack.md §3.1) on ",
+		"no-scan": "no package of " + scan + "* in the import graph",
+	})
+}
+
+// The exemptions of R4 and R5 are separate: the hook may not reach the network through an exempt scan package, and
+// a scan package may not reach it through internal/controlclient.
+func TestR4AndR5ExemptionsDoNotCross(t *testing.T) {
+	t.Parallel()
+
+	const hook, scan = root + "internal/guard/hook -> ", root + "internal/scan/"
+
+	out := violates(t, "r4-hook-through-feed", "R4", hook+scan+"feed -> net/http on ", "R5")
+	if want := "R5: " + hook + scan + "feed, which only " + scan + "engine, " + root + "internal/cli may import"; !hasLine(out, want) {
+		t.Errorf("r4-hook-through-feed: no line %q:\n%s", want, out)
+	}
+
+	// discover is not an importer of controlclient either, so R4 fails as well.
+	out = violates(t, "r5-through-controlclient", "R5", scan+"discover -> "+root+"internal/controlclient -> net/http on ", "R4")
+	if want := "R4: " + scan + "discover -> " + root + "internal/controlclient, which only " + root + "internal/guard/hook"; !hasLine(out, want) {
+		t.Errorf("r5-through-controlclient: no line %q:\n%s", want, out)
+	}
+}
+
+// The network set comes from the graph, not from a list. A synthetic standard-library
+// package with a name no list would hold counts once it imports net, and not before. A third-party package that
+// imports net is not itself a network package, but the chain through it still reaches net.
+func TestNetworkSetIsDerivedFromTheGraph(t *testing.T) {
+	t.Parallel()
+
+	const discover, hook, synthetic = root + "internal/scan/discover", root + "internal/guard/hook", "encoding/newwire"
+
+	for _, test := range []struct {
+		name     string
+		imports  []string
+		standard bool
+		want     []string
+	}{
+		{"imports net", []string{"net"}, true, []string{hook + " -> " + synthetic, discover + " -> " + synthetic}},
+		{"imports nothing", nil, true, nil},
+		{"third party", []string{"net"}, false, []string{hook + " -> " + synthetic + " -> net", discover + " -> " + synthetic + " -> net"}},
+	} {
+		g := &graph{
+			platform: "test/graph",
+			imports: map[string][]string{
+				discover: {synthetic}, hook: {synthetic}, synthetic: test.imports, "net": nil,
+			},
+			standard: map[string]bool{synthetic: test.standard, "net": true},
+			module:   map[string]string{},
+			files:    map[string]bool{},
+		}
+
+		var got []string
+
+		// R3 finds no source package in this graph and fails for that; only R4 and R5 are asserted.
+		for _, res := range evaluate([]*graph{g}, rules(map[string]bool{})) {
+			for _, v := range res.violations {
+				if res.id == "R4" || res.id == "R5" {
+					got = append(got, strings.TrimSuffix(v, " on test/graph"))
+				}
+			}
+		}
+
+		if !slices.Equal(got, test.want) {
+			t.Errorf("%s: violations %q, want %q", test.name, got, test.want)
+		}
+	}
+}
+
+// The allow-list parses; it lists uuid for all code, rapid for tests only (its row: "test-only dependency") and
+// go-cmp not at all; a malformed line is an error.
+func TestR3AllowListNamesTheRowThatPinsEachModule(t *testing.T) {
+	t.Parallel()
+
+	listed, err := allowList(pkgThirdParty)
+	uuidTestOnly, uuid := listed["github.com/google/uuid"]
+	rapidTestOnly, rapid := listed["pgregory.net/rapid"]
+	_, cmp := listed["github.com/google/go-cmp"]
+
+	if err != nil || !uuid || uuidTestOnly || !rapid || !rapidTestOnly || cmp {
+		t.Errorf("pkg-thirdparty.txt: %v, %v; want uuid listed, rapid listed for tests only and go-cmp not", listed, err)
+	}
+
+	for _, line := range []string{
+		"example.com/a\n",
+		"example.com/a # a comment that names no row\n",
+		"example.com/a example.com/b # tech-stack.md §2.2: example.com/a\n",
+		"example.com/a test # tech-stack.md §2.2: example.com/a\n",
+		// A second line for a module would widen or narrow the first; neither wins.
+		"example.com/a tests # tech-stack.md §2.2: example.com/a\nexample.com/a # tech-stack.md §2.2: example.com/a\n",
+	} {
+		if _, err := allowList("# comment\n" + line); err == nil {
+			t.Errorf("allowList(%q): no error, want one", line)
+		}
+	}
+}
+
+// A malformed allow-list fails the whole check closed: exit 2 and no rule result. Not parallel: it replaces the
+// embedded list, which the parallel tests read; Go runs the parallel top-level tests after this one.
+func TestMalformedAllowListExits2(t *testing.T) {
+	saved := pkgThirdParty
+	pkgThirdParty += "example.com/unpinned\n"
+
+	t.Cleanup(func() { pkgThirdParty = saved })
+
+	code, out := check(t, fixture(t, "base"))
+	if code != kit.ExitCannotRun || !strings.Contains(out, "pkg-thirdparty.txt") || anyRule(out) {
+		t.Errorf("exit code %d, want 2, the name of the list and no rule result:\n%s", code, out)
+	}
+}
+
+// One line per rule, R4, R5 and R10 included, and no other line:
+// no rule is left that is not registered. The repository has a generated file
+// (THIRD_PARTY_NOTICES), so R10 copies the tree; the injected generator changes nothing.
+func TestRepositoryOutputHasOneLinePerRule(t *testing.T) {
+	t.Parallel()
+
+	code, out := check(t, repositoryRoot) // the release build that make lint-repo checks
+
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if code != kit.ExitClean || len(lines) != len(registered()) || strings.Contains(out, "not registered") {
+		t.Errorf("exit code %d, want 0 and exactly one line per rule %q:\n%s", code, registered(), out)
+	}
+
+	for i, rule := range registered() { // "ok, ": on the repository R10 has a generated file, so it really runs
+		if i >= len(lines) || !strings.HasPrefix(lines[i], rule+": ok, ") {
+			t.Errorf("line %d: want %q:\n%s", i+1, rule+": ok, ", out)
+		}
+	}
+}
+
+// A generator that edits, deletes or creates a generated file fails R10, naming the file.
+func TestR10GeneratedFilesUnchangedAfterMakeGen(t *testing.T) {
+	const edited, generated = "pkg/a/version.gen.go", "package a; const Version = \"generated\"\n"
+
+	const changes = "make gen changes the tree: "
+
+	testRule(t, "R10", map[string]string{}) // the repository and the base fixture hold; testRule makes it parallel
+
+	if code, out := checkWith(t, fixture(t, "base"), nil); code != kit.ExitClean || !hasLine(out, "R10: no generated files yet") {
+		t.Errorf("no generated file: exit code %d, want 0 and R10: no generated files yet:\n%s", code, out)
+	}
+
+	violatesWith(t, "edited", fixture(t, "r10-edited-generated"), writes(edited, generated), "R10", changes+"modified "+edited)
+	violatesWith(t, "deleted", fixture(t, "r10-edited-generated"), writes(edited, ""), "R10", changes+"deleted "+edited)
+	violatesWith(t, "created", fixture(t, "r10-edited-generated"), writes("pkg/a/new.gen.go", generated), "R10",
+		changes+"created pkg/a/new.gen.go")
+	violatesWith(t, "notices", fixture(t, "r10-notices"), writes("THIRD_PARTY_NOTICES", "edited\n"), "R10",
+		changes+"modified THIRD_PARTY_NOTICES")
+	// Not only the generated set: make gen may change no file of the tree.
+	violatesWith(t, "other file", fixture(t, "r10-notices"), writes("README.md", "new\n"), "R10", changes+"created README.md")
+
+	// The copy holds the files as they are on disk: an edit that is not staged is what make gen must reproduce.
+	dir := fixture(t, "r10-edited-generated")
+	if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(edited)), []byte(generated), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, out := checkWith(t, dir, writes(edited, generated)); code != kit.ExitClean || !hasLine(out, "R10: ok, 1 generated files") {
+		t.Errorf("unchanged on disk: exit code %d, want 0 and R10 ok:\n%s", code, out)
+	}
+}
+
+// A generator that fails, no generator, no generated set, a hidden index flag or no git checkout: exit 2 and no
+// rule result, never a pass.
+func TestR10CannotCheckExits2(t *testing.T) {
+	t.Parallel()
+
+	const edited = "pkg/a/version.gen.go"
+
+	for _, test := range []struct {
+		name, fixture, flag, want string
+		regenerate                Regenerator
+	}{
+		{"failing generator", "r10-edited-generated", "", "structure: R10: make gen failed", func(context.Context, string, string) error {
+			return errors.New("make gen failed")
+		}},
+		{"no generator", "r10-edited-generated", "", "structure: R10: generated files and no generator", nil},
+		{"no Makefile", "no-makefile", "", "structure: R10: reading the Makefile: ", unchanged},
+		{"assume-unchanged", "r10-edited-generated", "--assume-unchanged", "hides changes to: " + edited, unchanged},
+		{"skip-worktree", "r10-edited-generated", "--skip-worktree", "hides changes to: " + edited, unchanged},
+		{"not a git checkout", "r10-edited-generated", "no .git", "structure: R10: listing the files: ", unchanged},
+	} {
+		dir := fixture(t, test.fixture)
+
+		switch test.flag {
+		case "":
+		case "no .git":
+			// The fixture lies inside another git repository: git must not find that one instead.
+			if err := os.RemoveAll(filepath.Join(dir, ".git")); err != nil {
+				t.Fatal(err)
+			}
+
+			gitIn(t, filepath.Dir(dir), "init", "-q")
+		default:
+			gitIn(t, dir, "update-index", test.flag, edited)
+		}
+
+		code, out := checkWith(t, dir, test.regenerate)
+		if code != kit.ExitCannotRun || !strings.Contains(out, test.want) {
+			t.Errorf("%s: exit code %d, want 2 and %q:\n%s", test.name, code, test.want, out)
+		}
+
+		if anyRule(out) {
+			t.Errorf("%s: a rule result, want none:\n%s", test.name, out)
+		}
+	}
+}
+
+// Hidden index entries must be refused even before the first generated file exists.
+// This is a negative control for the early "no generated files yet" return.
+func TestR10HiddenIndexFlagsWithoutGeneratedFiles(t *testing.T) {
+	t.Parallel()
+
+	for _, flag := range []string{"--assume-unchanged", "--skip-worktree"} {
+		t.Run(flag, func(t *testing.T) {
+			dir := fixture(t, "base")
+			gitIn(t, dir, "update-index", flag, "go.mod")
+			code, out := checkWith(t, dir, unchanged)
+			if code != kit.ExitCannotRun || !strings.Contains(out, "hides changes to: go.mod") || anyRule(out) {
+				t.Errorf("exit code %d, want 2, the hidden file and no rule result:\n%s", code, out)
+			}
+		})
+	}
+}
+
+// Attic round 2 B/10: docs, nested testdata and symlinks must all trigger R10.
+func TestR10AdditionalGeneratedPaths(t *testing.T) {
+	t.Parallel()
+
+	for _, path := range []string{"docs/rules/example.md", "pkg/a/testdata/example.gen.go", "example.gen.go"} {
+		t.Run(path, func(t *testing.T) {
+			dir := fixture(t, "base")
+			file := filepath.Join(dir, filepath.FromSlash(path))
+			if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if path == "example.gen.go" {
+				if err := os.Symlink("go.mod", file); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(file, []byte("original\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			called := false
+			res, err := checkGenerated(t.Context(), dir, func(_ context.Context, _, copyDir string) error {
+				called = true
+				return os.Remove(filepath.Join(copyDir, filepath.FromSlash(path)))
+			})
+			if err != nil || !called || len(res.violations) != 1 || !strings.Contains(res.violations[0], "deleted "+path) {
+				t.Errorf("generated path %s: called=%v, result=%+v, error=%v; want deletion reported", path, called, res, err)
+			}
+		})
+	}
+}
+
+// A symbolic link whose target is absolute or leaves the tree is not recreated in the copy, where make gen could
+// write through it into the work tree or elsewhere: R10 exits 2 naming the link. A link inside the
+// tree is copied (TestR10AdditionalGeneratedPaths).
+func TestR10RefusesASymbolicLinkThatLeavesTheTree(t *testing.T) {
+	t.Parallel()
+
+	outside := t.TempDir()
+
+	for _, test := range []struct{ name, link, target string }{
+		{"absolute", "pkg/a/abs", filepath.Join(outside, "file")},
+		{"up and out", "pkg/a/up", "../../../outside"},
+		{"absolute directory", "out", outside},
+	} {
+		dir := fixture(t, "r10-edited-generated")
+		if err := os.Symlink(test.target, filepath.Join(dir, filepath.FromSlash(test.link))); err != nil {
+			t.Fatal(err)
+		}
+
+		called := false
+		code, out := checkWith(t, dir, func(context.Context, string, string) error { called = true; return nil })
+
+		if want := "structure: R10: copying the work tree: " + test.link + ": "; code != kit.ExitCannotRun || called ||
+			!strings.Contains(out, want) || anyRule(out) {
+			t.Errorf("%s: exit code %d, generator called %v; want 2, no generator run and %q:\n%s", test.name, code, called, want, out)
+		}
+	}
+}
+
+// A file of the generated set that .gitignore matches still counts ("no generated files yet" only when
+// none of the set exists), is copied and compared; a new one that make gen creates is reported.
+func TestR10SeesIgnoredGeneratedFiles(t *testing.T) {
+	t.Parallel()
+
+	const ignored = "pkg/a/ignored.gen.go"
+
+	for _, test := range []struct {
+		name       string
+		regenerate Regenerator
+		code       int
+		want       string
+	}{
+		{"unchanged", unchanged, kit.ExitClean, "R10: ok, 1 generated files unchanged after make gen"},
+		{"deleted", writes(ignored, ""), kit.ExitViolation, "R10: make gen changes the tree: deleted " + ignored},
+		{"edited", writes(ignored, "edited\n"), kit.ExitViolation, "R10: make gen changes the tree: modified " + ignored},
+	} {
+		dir := fixture(t, "base")
+		if err := errors.Join(os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*.gen.go\n"), 0o600),
+			os.WriteFile(filepath.Join(dir, filepath.FromSlash(ignored)), []byte("package a\n"), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+
+		if code, out := checkWith(t, dir, test.regenerate); code != test.code || !hasLine(out, test.want) {
+			t.Errorf("an ignored generated file, %s: exit code %d, want %d and %q:\n%s", test.name, code, test.code, test.want, out)
+		}
+	}
+
+	dir := fixture(t, "r10-edited-generated")
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("new.gen.go\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	violatesWith(t, "an ignored new generated file", dir, writes("pkg/a/new.gen.go", "new\n"), "R10",
+		"make gen changes the tree: created pkg/a/new.gen.go")
+}
+
+// R10 compares bytes, not what git status reports after its filters, and its baseline is not the copy's index, which
+// make gen could change: a generator that changes only line endings under "* text=auto", or that stages or hides its
+// own change, still fails R10.
+func TestR10ComparesBytesWhateverGitReports(t *testing.T) {
+	t.Parallel()
+
+	const edited = "pkg/a/version.gen.go"
+
+	git := func(args ...string) func(ctx context.Context, dir string) error {
+		return func(ctx context.Context, dir string) error {
+			cmd := exec.CommandContext(ctx, "git", args...)
+			cmd.Dir = dir
+			cmd.Env = childEnv(cmd.Environ(), dir)
+
+			return cmd.Run()
+		}
+	}
+
+	for _, test := range []struct {
+		name, content, want string
+		then                func(ctx context.Context, dir string) error
+	}{
+		{"CRLF under text=auto", "package a; const Version = \"edited by hand\"\r\n", "modified " + edited, nil},
+		{"staged edit", "edited\n", "modified " + edited, git("add", "-A")},
+		{"assume-unchanged edit", "edited\n", "modified " + edited, git("update-index", "--assume-unchanged", edited)},
+		{"staged deletion", "", "deleted " + edited, git("add", "-A")},
+		{"staged new file", "new.gen.go", "created pkg/a/new.gen.go", git("add", "-A")},
+	} {
+		dir := fixture(t, "r10-edited-generated")
+		if err := os.WriteFile(filepath.Join(dir, ".gitattributes"), []byte("* text=auto\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		file, content := edited, test.content
+		if content == "new.gen.go" {
+			file, content = "pkg/a/new.gen.go", "new\n"
+		}
+
+		violatesWith(t, test.name, dir, func(ctx context.Context, root, copyDir string) error {
+			if err := writes(file, content)(ctx, root, copyDir); err != nil || test.then == nil {
+				return err
+			}
+
+			return test.then(ctx, copyDir)
+		}, "R10", "make gen changes the tree: "+test.want)
+	}
+}
+
+// Every git variable is cleared in a child, not only GIT_DIR, GIT_INDEX_FILE and GIT_WORK_TREE: the object and
+// common directories and the configuration passed in the environment redirect writes or change the result too.
+// GIT_CEILING_DIRECTORIES keeps git from finding a repository above dir.
+func TestChildEnvironmentHasNoGitVariable(t *testing.T) {
+	t.Parallel()
+
+	dir := filepath.Join(t.TempDir(), "tree")
+
+	environ := []string{
+		"PATH=/bin", "GIT_DIR=x", "git_work_tree=x", "GIT_INDEX_FILE=x", "GIT_OBJECT_DIRECTORY=x",
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES=x", "GIT_COMMON_DIR=x", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.bare",
+		"GIT_CONFIG_VALUE_0=true", "GIT_CONFIG_PARAMETERS='core.bare'='true'", "GIT_CONFIG_GLOBAL=x", "GIT_NAMESPACE=x",
+		"GIT_QUARANTINE_PATH=x", "GIT_CEILING_DIRECTORIES=/", "HOME=/home", "GOFLAGS=-mod=mod",
+	}
+
+	want := []string{"PATH=/bin", "HOME=/home", "GOFLAGS=-mod=mod", "GIT_CEILING_DIRECTORIES=" + filepath.Dir(dir)}
+	if got := childEnv(environ, dir); !slices.Equal(got, want) {
+		t.Errorf("childEnv = %q, want %q", got, want)
+	}
+}
+
+// Attic round 3 A/11 and B/6: exercise Main -> makeGen on fixtures, including
+// deliberately broken generators that edit, delete or create generated files.
+func TestR10MainRunsRealGenerator(t *testing.T) {
+	for _, test := range []struct {
+		name, recipe, status string
+		code                 int
+	}{
+		{"unchanged", "@true", "R10: ok, 1 generated files", kit.ExitClean},
+		{"edited", "@printf 'changed\\n' > pkg/a/version.gen.go", "modified pkg/a/version.gen.go", kit.ExitViolation},
+		{"deleted", "@rm pkg/a/version.gen.go", "deleted pkg/a/version.gen.go", kit.ExitViolation},
+		{"created", "@printf 'new\\n' > pkg/a/new.gen.go", "created pkg/a/new.gen.go", kit.ExitViolation},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := fixture(t, "r10-edited-generated")
+			makefile := "gen:\n\t" + test.recipe + "\n\ngenerated: gen\n\t@git diff --exit-code -- '*.gen.go'\n"
+			if err := os.WriteFile(filepath.Join(dir, "Makefile"), []byte(makefile), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before, err := snapshot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(dir)
+			var stdout, stderr bytes.Buffer
+			code := Main(t.Context(), nil, &stdout, &stderr)
+			out := stdout.String() + stderr.String()
+			if code != test.code || !strings.Contains(out, test.status) {
+				t.Errorf("exit code %d, want %d and %q:\n%s", code, test.code, test.status, out)
+			}
+			if after, err := snapshot(dir); err != nil || before != after {
+				t.Errorf("Main changed its source fixture: %v; before=%s after=%s", err, before, after)
+			}
+		})
+	}
+}
+
+// The generated set is the one of the Makefile recipe "generated" (G17), and the
+// list below; a Makefile whose recipe has no such line, or a path R10 cannot read, gives no set.
+func TestR10GeneratedSetIsTheMakefileRecipe(t *testing.T) {
+	t.Parallel()
+
+	makefile, err := os.ReadFile(filepath.Join(repositoryRoot, "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	recipe := makeRules(string(makefile))["generated"].recipe
+
+	var fromRecipe []string
+
+	for _, line := range recipe {
+		if _, paths, ok := strings.Cut(line, "git diff --exit-code -- "); ok {
+			fromRecipe = append(fromRecipe, strings.Fields(strings.ReplaceAll(paths, "'", ""))...)
+		}
+	}
+
+	// G17; the rule pages and the limits page are generated below docs/scan.
+	// The generated web client left with the platform code (ADR 0030).
+	want := []string{"*.gen.go", "docs/scan/rules", "docs/scan/limits.md", "THIRD_PARTY_NOTICES"}
+
+	got, err := generatedSet(string(makefile))
+	if err != nil || !slices.Equal(got, want) || !slices.Equal(got, fromRecipe) {
+		t.Errorf("generatedSet = %q (%v); want %q, the recipe of generated: %q", got, err, want, fromRecipe)
+	}
+
+	const line = "\t@git diff --exit-code -- '*.gen.go' docs/scan/rules docs/scan/limits.md THIRD_PARTY_NOTICES\n"
+	if strings.Count(string(makefile), line) != 1 {
+		t.Fatalf("the recipe line %q is not once in the Makefile, so the controls test nothing", line)
+	}
+
+	for name, text := range map[string]string{
+		"no target":          strings.Replace(string(makefile), "\ngenerated:", "\nregenerated:", 1),
+		"no diff line":       strings.Replace(string(makefile), line, "\t@true\n", 1),
+		"no paths":           strings.Replace(string(makefile), line, "\t@git diff --exit-code -- \n", 1),
+		"a variable":         strings.Replace(string(makefile), line, "\t@git diff --exit-code -- $(GENERATED)\n", 1),
+		"recipe of a target": "other:\n" + line,
+		// make runs the last recipe of a target defined twice; R10 refuses rather than guess.
+		"defined twice":       string(makefile) + "\ngenerated:\n\t@git diff --exit-code -- other\n",
+		"defined twice, CRLF": "generated:\r\n" + line + "generated:\r\n\t@git diff --exit-code -- other\r\n",
+	} {
+		if got, err := generatedSet(text); err == nil {
+			t.Errorf("%s: generatedSet = %q, want an error", name, got)
+		}
+	}
+}
+
+// generatedSet never panics, and a set it returns holds no quote, no variable and no empty path.
+func FuzzGeneratedSet(f *testing.F) {
+	f.Add("generated: gen\n\t@git diff --exit-code -- '*.gen.go' docs/rules THIRD_PARTY_NOTICES\n")
+	f.Add("generated:\n\t@git diff --exit-code -- $(X)\n")
+	f.Add("generated:\r\n\t@git diff --exit-code -- a\r\n")
+	f.Fuzz(func(t *testing.T, makefile string) {
+		paths, err := generatedSet(makefile)
+		if err == nil && (len(paths) == 0 || slices.ContainsFunc(paths, func(p string) bool {
+			return p == "" || strings.ContainsAny(p, "'$")
+		})) {
+			t.Errorf("generatedSet(%q) = %q, want a set without quotes, variables or empty paths", makefile, paths)
+		}
+	})
+}
+
+// A Makefile beyond 1 MiB is not read: R10 exits 2, also when its recipe would give a set.
+func TestR10RefusesAMakefileBeyondTheLimit(t *testing.T) {
+	t.Parallel()
+
+	dir := fixture(t, "r10-notices")
+
+	tree, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := tree.ReadFile("Makefile")
+	if err == nil {
+		err = tree.WriteFile("Makefile", append(data, bytes.Repeat([]byte("# padding\n"), maxMakefile/10+1)...), 0o600)
+	}
+
+	if err = errors.Join(err, tree.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, out := checkWith(t, dir, unchanged); code != kit.ExitCannotRun || !strings.Contains(out, "R10: reading the Makefile: larger than") {
+		t.Errorf("exit code %d, want 2 and the refusal of the Makefile:\n%s", code, out)
+	}
+}
+
+// R10 refuses a temporary directory inside the work tree before it creates anything there.
+// Not parallel: it sets TMPDIR.
+func TestR10RefusesATemporaryDirectoryInsideTheWorkTree(t *testing.T) {
+	dir := fixture(t, "r10-edited-generated")
+
+	inside := filepath.Join(dir, "tmp")
+	if err := os.Mkdir(inside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := filepath.EvalSymlinks(inside)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The refusal goes by file identity, not by spelling: on a case-insensitive file system (darwin by default) the
+	// path in other case, and on darwin the path through the firmlink of the data volume, name the same directory.
+	swapped := strings.Map(func(r rune) rune {
+		if unicode.IsUpper(r) {
+			return unicode.ToLower(r)
+		}
+
+		return unicode.ToUpper(r)
+	}, inside)
+
+	// A symbolic link outside the work tree that points into it, on every platform: without
+	// resolving the link, its lexical parents lie outside the tree.
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(inside, link); err != nil {
+		t.Fatal(err)
+	}
+
+	// Resolve /var to /private/var before using the data-volume alias on darwin.
+	for i, spelling := range []string{inside, swapped, "/System/Volumes/Data" + resolved, link} {
+		for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+			t.Setenv(name, spelling)
+		}
+
+		code, out := checkWith(t, dir, unchanged)
+
+		entries, err := os.ReadDir(inside)
+		var names []string
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		if code != kit.ExitCannotRun || err != nil || len(entries) > 0 || anyRule(out) {
+			t.Errorf("%s: exit code %d, want 2 and no rule result; entries created inside %q (%v):\n%s", spelling, code, names, err, out)
+		}
+
+		// Where the spelling names the directory at all, the refusal says why; elsewhere it does not resolve (exit 2).
+		if a, errA := os.Stat(spelling); errA == nil {
+			b, errB := os.Stat(inside)
+			if errB != nil || !os.SameFile(a, b) {
+				t.Fatalf("alias %d does not name the fixture directory: %v", i, errB)
+			}
+			t.Logf("alias %d resolves to the fixture directory", i)
+			if !strings.Contains(out, "lies inside the work tree") {
+				t.Errorf("alias %d: want the containment refusal:\n%s", i, out)
+			}
+		}
+	}
+}
+
+// GIT_DIR, GIT_INDEX_FILE and GIT_WORK_TREE are cleared in every child (inside a git hook they point at the
+// real repository). Each is set alone, then all together, to a decoy repository. A deliberately unsanitized
+// child must fail the recipe's environment check; R10 must reach generation and leave the decoy byte-identical.
+// Not parallel: it sets variables.
+func TestR10ClearsEveryGitVariableInItsChildren(t *testing.T) {
+	// The object and common directories redirect writes as well.
+	keys := []string{"GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR"}
+
+	for _, name := range append(slices.Clone(keys), "all") {
+		t.Run(name, func(t *testing.T) {
+			decoy := t.TempDir()
+			gitIn(t, decoy, "init", "-q")
+
+			if err := os.WriteFile(filepath.Join(decoy, "README.md"), []byte("decoy\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			gitIn(t, decoy, "add", "-A")
+
+			values := map[string]string{
+				"GIT_DIR": filepath.Join(decoy, ".git"), "GIT_INDEX_FILE": filepath.Join(decoy, ".git", "index"), "GIT_WORK_TREE": decoy,
+				"GIT_OBJECT_DIRECTORY": filepath.Join(decoy, ".git", "objects"), "GIT_COMMON_DIR": filepath.Join(decoy, ".git"),
+			}
+
+			dir := fixture(t, "r10-make-gen")
+			repository, err := snapshot(filepath.Join(decoy, ".git"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			tree, err := snapshot(decoy)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			for _, key := range keys {
+				t.Setenv(key, values[key]) // cleanup restores the inherited environment
+				if name != key && name != "all" {
+					if err := os.Unsetenv(key); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+
+			// Negative control: bypass run's environment filtering. This recipe must
+			// refuse before it writes anything or invokes git against the decoy.
+			broken := exec.CommandContext(t.Context(), "make", "gen")
+			broken.Dir = dir
+			if out, err := broken.CombinedOutput(); err == nil || !strings.Contains(string(out), "gen: a git variable is set") {
+				t.Fatalf("unsanitized child: %v, want the recipe's git-variable refusal:\n%s", err, out)
+			}
+
+			violatesWith(t, name, dir, makeGen, "R10", "make gen changes the tree: modified pkg/a/version.gen.go")
+
+			if got, err := snapshot(filepath.Join(decoy, ".git")); err != nil || got != repository {
+				t.Errorf("%s: the decoy repository changed (%v)", name, err)
+			}
+
+			if got, err := snapshot(decoy); err != nil || got != tree {
+				t.Errorf("%s: the decoy work tree changed (%v)", name, err)
+			}
+		})
+	}
+}
+
+// make gen in the copy gets BIN of the work tree for its pinned tools. The copy keeps the modification times, so a
+// timestamp rule of the Makefile sees an up-to-date tool as up to date; a make gen that still writes into the work
+// tree (outside .cache/ and .git/) exits 2 naming the file. Not parallel with the variable-setting tests.
+func TestR10MakeGenNeverWritesIntoTheWorkTree(t *testing.T) {
+	older, newer := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+
+	for _, test := range []struct {
+		name          string
+		gomod, tool   time.Time
+		code          int
+		want, content string
+	}{
+		{"tool up to date", older, newer, kit.ExitClean, "R10: ok, 1 generated files", "pinned\n"},
+		{"tool out of date", newer, older, kit.ExitCannotRun, "structure: R10: make gen wrote into the work tree: bin/tool", "rebuilt\n"},
+	} {
+		dir := fixture(t, "r10-make-gen-bin")
+		tool := filepath.Join(dir, "bin", "tool")
+
+		if err := errors.Join(os.Mkdir(filepath.Dir(tool), 0o700), os.WriteFile(tool, []byte("pinned\n"), 0o600),
+			os.Chtimes(tool, test.tool, test.tool), os.Chtimes(filepath.Join(dir, "go.mod"), test.gomod, test.gomod)); err != nil {
+			t.Fatal(err)
+		}
+
+		code, out := checkWith(t, dir, makeGen)
+		if data, err := os.ReadFile(tool); code != test.code || !hasLine(out, test.want) || err != nil || string(data) != test.content {
+			t.Errorf("%s: exit code %d, want %d and %q; bin/tool %q (%v):\n%s", test.name, code, test.code, test.want, data, err, out)
+		}
+	}
+
+	// An injected generator that creates, edits or deletes a file of the work tree itself, ignored ones too.
+	for _, change := range []struct{ name, file, content string }{
+		{"created", "bin/new", "new\n"}, {"edited", "pkg/a/version.gen.go", "edited\n"}, {"deleted", "pkg/a/version.gen.go", ""},
+	} {
+		code, out := checkWith(t, fixture(t, "r10-edited-generated"), func(_ context.Context, root, _ string) error {
+			path := filepath.Join(root, filepath.FromSlash(change.file))
+			if change.content == "" {
+				return os.Remove(path)
+			}
+
+			return errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte(change.content), 0o600))
+		})
+		_, written, _ := strings.Cut(out, "make gen wrote into the work tree: ")
+		if want := change.file; code != kit.ExitCannotRun || !slices.Contains(strings.Split(strings.TrimSpace(written), ", "), want) || anyRule(out) {
+			t.Errorf("%s: exit code %d, want 2 and %q:\n%s", change.name, code, want, out)
+		}
+	}
+}
+
+// The real make gen (on fixtures only) runs in the copy without inherited git variables and with
+// GOPROXY=off and GOFLAGS=-mod=readonly; a generator that fails or needs a download exits 2, quoting at most 20
+// lines of its stderr without the path of the copy or of the home directory. Not parallel: it sets variables.
+func TestR10MakeGenRunsInTheCopyWithoutDownloads(t *testing.T) {
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(t.TempDir(), "index")) // would point git at another index
+	t.Setenv("GOPRIVATE", "example.com/absent")                     // would send the download past GOPROXY=off
+
+	for _, name := range []string{"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"} {
+		t.Setenv(name, "http://127.0.0.1:9")
+	}
+
+	dir := fixture(t, "r10-make-gen")
+	violatesWith(t, "r10-make-gen", dir, makeGen, "R10", "make gen changes the tree: modified pkg/a/version.gen.go")
+
+	if err := os.WriteFile(filepath.Join(dir, "pkg", "a", "version.gen.go"), []byte("package a; const Version = \"generated\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, out := checkWith(t, dir, makeGen); code != kit.ExitClean || !hasLine(out, "R10: ok, 1 generated files") {
+		t.Errorf("r10-make-gen regenerated: exit code %d, want 0:\n%s", code, out)
+	}
+
+	home, _ := os.UserHomeDir()
+	temp, _ := filepath.EvalSymlinks(os.TempDir())
+
+	code, out := checkWith(t, fixture(t, "r10-make-gen-fails"), makeGen)
+	if code != kit.ExitCannotRun || strings.Count(out, "gen line ") > maxLines || !strings.Contains(out, "gen line 30 in <temp>") ||
+		strings.Contains(out, "gen line 1 in") || strings.Contains(out, home) || strings.Contains(out, temp) || hasLine(out, "R10: ") {
+		t.Errorf("r10-make-gen-fails: exit code %d, want 2 and the last lines of stderr without paths:\n%s", code, out)
+	}
+
+	code, out = checkWith(t, fixture(t, "r10-make-gen-download"), makeGen)
+	if want := "module lookup disabled by GOPROXY=off"; code != kit.ExitCannotRun || !strings.Contains(out, want) || hasLine(out, "R10: ") {
+		t.Errorf("r10-make-gen-download: exit code %d, want 2 and %q:\n%s", code, want, out)
+	}
+}
+
+// A graph that cannot be loaded, or a Go file that no loaded graph builds, is never a pass. The message has at most
+// 20 lines in all, and it carries no path of the machine.
+func TestUnloadableGraphFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	home, _ := os.UserHomeDir()
+
+	if runtime.GOOS == "aix" { // the graph of the host would build the file of unbuilt-platform
+		t.Errorf("the fixture unbuilt-platform needs a host other than aix")
+	}
+
+	for _, test := range []struct{ name, want, notWant string }{
+		{"unloadable", "found packages a (a.go) and b (b.go)", ""},
+		{"unloadable-windows", "cannot be loaded on windows/amd64", "cannot be loaded on linux/amd64"},
+		{"no-go-mod", "directory prefix . does not contain main module", ""}, // GOWORK=off: no workspace names one
+		{"not-in-cache", "GOPROXY=off", ""},
+		{"many-problems", " more lines", ""},
+		{"many-stderr", " more lines", ""}, // go list fails: the cap holds for the whole message
+		{"unbuilt-custom-tag", "\n  pkg/b/b_release.go", ""},
+		{"unbuilt-platform", "\n  pkg/b/b_other.go", ""},           // aix/ppc64: no host of the project
+		{"unbuilt-package", "\n  internal/release/release.go", ""}, // go list ./... skips it silently
+		{"unbuilt-nested-module", "\n  cmd/x/x.go", ""},            // a third module: in no graph
+		{"unbuilt-cgo", "\n  pkg/b/b_cgo.go", ""},                  // loaded with CGO_ENABLED=0
+	} {
+		dir := fixture(t, test.name)
+		resolved, _ := filepath.EvalSymlinks(dir)
+
+		var stdout, stderr bytes.Buffer
+
+		code := Run(t.Context(), dir, unchanged, &stdout, &stderr)
+		out := stdout.String() + stderr.String()
+
+		if code != kit.ExitCannotRun || !strings.Contains(out, test.want) || anyRule(out) {
+			t.Errorf("%s: exit code %d, want 2, %q and no rule result:\n%s", test.name, code, test.want, out)
+		}
+
+		if test.notWant != "" && strings.Contains(out, test.notWant) || strings.Count(stderr.String(), "\n") > maxLines {
+			t.Errorf("%s: %q, or more than %d lines on stderr:\n%s", test.name, test.notWant, maxLines, out)
+		}
+
+		for _, path := range []string{dir, resolved, home, os.TempDir()} {
+			if path != "" && strings.Contains(out, path) {
+				t.Errorf("%s: the output contains the path %s:\n%s", test.name, path, out)
+			}
+		}
+	}
+}
+
+// Nothing is downloaded, whatever the go environment says. The go command fetches a module that GOPRIVATE
+// or GONOPROXY matches directly, past GOPROXY=off, and an empty variable falls back to the go env file (GOENV). The
+// proxy variables point at a closed local port, so that a fetch the check does not stop fails without the network,
+// with another message. Not parallel: it sets variables of the process.
+func TestNothingIsDownloadedWhateverTheGoEnvironmentSays(t *testing.T) {
+	goenv := filepath.Join(t.TempDir(), "go.env")
+	if err := os.WriteFile(goenv, []byte("GOPRIVATE=example.com/absent\nGONOPROXY=example.com/absent\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		name string
+		vars []string
+	}{
+		{"GOPRIVATE", []string{"GOPRIVATE", "example.com/absent"}},
+		{"GONOPROXY", []string{"GONOPROXY", "example.com/absent"}},
+		{"go env file", []string{"GOPRIVATE", "", "GONOPROXY", "", "GOENV", goenv}}, // empty: the file decides
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, name := range []string{"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"} {
+				t.Setenv(name, "http://127.0.0.1:9")
+			}
+
+			t.Setenv("NO_PROXY", "")
+			t.Setenv("no_proxy", "")
+
+			for i := 0; i+1 < len(test.vars); i += 2 {
+				t.Setenv(test.vars[i], test.vars[i+1])
+			}
+
+			code, out := check(t, fixture(t, "not-in-cache"))
+			if want := "module lookup disabled by GOPROXY=off"; code != kit.ExitCannotRun || !strings.Contains(out, want) {
+				t.Errorf("exit code %d, want 2 and %q (no direct fetch):\n%s", code, want, out)
+			}
+		})
+	}
+}
+
+// Messages never carry the work tree, the temporary directory or the home directory, also with links resolved.
+func TestRedactorStripsWorkTreeTemporaryAndHomeDirectory(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	resolved, err := filepath.EvalSymlinks(dir)
+	home, homeErr := os.UserHomeDir()
+
+	got := redactor(dir)(dir + "/a " + resolved + "/b " + os.TempDir() + "/c " + home + "/d")
+	if want := "<work tree>/a <work tree>/b <temp>/c ~/d"; errors.Join(err, homeErr) != nil || got != want {
+		t.Errorf("redact = %q, want %q (%v, %v)", got, want, err, homeErr)
+	}
+}
+
+// An error of go list quotes at most the last 20 lines of its stderr.
+func TestGoListErrorQuotesAtMost20LinesOfStderr(t *testing.T) {
+	t.Parallel()
+
+	var names []string
+	for i := range 30 {
+		names = append(names, fmt.Sprintf("nosuch/q%02d", i))
+	}
+
+	_, err := goList(t.Context(), repositoryRoot, []string{"GOPROXY=off"}, timeout, maxOutput, names...)
+	if err == nil || !strings.Contains(err.Error(), "nosuch/q") || strings.Count(err.Error(), "\n")+1 > maxLines {
+		t.Errorf("goList: %v; want an error with at most %d lines", err, maxLines)
+	}
+}
+
+// makeRule is a rule of the Makefile: its prerequisites and its recipe lines, trimmed.
+type makeRule struct{ prerequisites, recipe []string }
+
+// makeRules reads the explicit rules "target: prerequisites ## help" and their tab-indented recipes. It knows only
+// the forms the Makefile uses; a variable assignment ("NAME := value") is not a rule, and neither is a
+// target-specific assignment ("target: [export|override] NAME [:+?]= value", an "=" before any "##"), which
+// neither starts nor replaces the rule of its target.
+func makeRules(text string) map[string]makeRule {
+	rules := map[string]makeRule{}
+	target := ""
+
+	for line := range strings.Lines(strings.ReplaceAll(text, "\r\n", "\n")) {
+		line = strings.TrimSuffix(line, "\n")
+		name, rest, isRule := strings.Cut(line, ":")
+
+		switch {
+		case strings.HasPrefix(line, "\t") && target != "":
+			r := rules[target]
+			r.recipe = append(r.recipe, strings.TrimSpace(line))
+			rules[target] = r
+		case isRule && strings.Contains(strings.SplitN(rest, "##", 2)[0], "="):
+			target = ""
+		case isRule && name != "" && !strings.ContainsAny(name, " \t$#") && !strings.HasPrefix(rest, "="):
+			target = name
+			prerequisites, _, _ := strings.Cut(rest, "##")
+			rules[target] = makeRule{prerequisites: strings.Fields(prerequisites)}
+		default:
+			target = ""
+		}
+	}
+
+	return rules
+}
+
+// reaches reports whether make target runs want: want is target or a prerequisite of it, at any depth.
+func reaches(rules map[string]makeRule, target, want string) bool {
+	seen := map[string]bool{}
+
+	for queue := []string{target}; len(queue) > 0; queue = queue[1:] {
+		if queue[0] == want {
+			return true
+		}
+
+		if !seen[queue[0]] {
+			seen[queue[0]] = true
+			queue = append(queue, rules[queue[0]].prerequisites...)
+		}
+	}
+
+	return false
+}
+
+// ciJob returns the lines of a job of a GitHub workflow, trimmed, from its key at an indent of two spaces to the
+// next line at that indent or less.
+func ciJob(workflow, job string) []string {
+	var lines []string
+
+	in := false
+
+	for line := range strings.Lines(strings.ReplaceAll(workflow, "\r\n", "\n")) {
+		line = strings.TrimRight(line, "\n")
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+
+		switch {
+		case line != "" && indent <= 2:
+			in = line == "  "+job+":"
+		case in:
+			lines = append(lines, strings.TrimSpace(line))
+		}
+	}
+
+	return lines
+}
+
+// wiring returns what keeps the structure check from running in every gate: make lint and make check reach lint-repo, which
+// builds the repo-checks binary first, fetches the dependencies of the module, and then calls the binary with
+// "structure" (no "-" that ignores the exit code, no "|| true"); no .IGNORE and no MAKEFLAGS option that ignores
+// errors (a short option could be -i, so only long options pass); and the job structure of ci.yml, under that
+// status-check name, runs make lint-repo with no condition, no dependency on a job that could be skipped, and no
+// ignored failure.
+func wiring(makefile, workflow string) []string {
+	var problems []string
+
+	rules := makeRules(makefile)
+	for _, target := range []string{"lint", "check"} {
+		if !reaches(rules, target, "lint-repo") {
+			problems = append(problems, "make "+target+" does not run lint-repo")
+		}
+	}
+
+	if !slices.Contains(rules["lint-repo"].prerequisites, "repo-checks") {
+		problems = append(problems, "lint-repo does not build the binary first")
+	}
+
+	if !slices.Contains(rules["repo-checks"].recipe, `@$(GO) build -o "$(CHECKS)" ./tools/repo-checks`) {
+		problems = append(problems, "repo-checks does not build $(CHECKS) from ./tools/repo-checks")
+	}
+
+	recipe := rules["lint-repo"].recipe
+
+	run := slices.Index(recipe, `@"$(CHECKS)" structure`)
+	if run < 0 {
+		problems = append(problems, `lint-repo does not run @"$(CHECKS)" structure`)
+	}
+
+	if i := slices.Index(recipe, "@$(GO) mod download"); i < 0 || i > run {
+		problems = append(problems, "lint-repo does not run @$(GO) mod download before structure")
+	}
+
+	if _, ok := rules[".IGNORE"]; ok {
+		problems = append(problems, "the Makefile ignores errors with .IGNORE")
+	}
+
+	for line := range strings.Lines(makefile) {
+		if name, value, ok := strings.Cut(strings.TrimPrefix(line, "export "), "="); ok && strings.HasPrefix(name, "MAKEFLAGS") {
+			for _, option := range strings.Fields(value) {
+				if !strings.HasPrefix(option, "--") || option == "--ignore-errors" {
+					problems = append(problems, "MAKEFLAGS has an option that may ignore errors: "+option)
+				}
+			}
+		}
+	}
+
+	job := ciJob(workflow, "structure")
+	if !slices.Contains(job, "name: structure") || !slices.Contains(job, "run: make lint-repo") {
+		problems = append(problems, "ci.yml has no job structure that runs make lint-repo")
+	}
+
+	for _, line := range job {
+		line = strings.TrimPrefix(line, "- ")
+		if strings.HasPrefix(line, "if:") || strings.HasPrefix(line, "continue-on-error:") || strings.HasPrefix(line, "needs:") {
+			problems = append(problems, "the job structure has a condition, a dependency or ignores a failure: "+line)
+		}
+	}
+
+	return problems
+}
+
+// make lint and make check run the check through the built repo-checks binary, and the
+// job ci / structure runs it. Each negative control breaks one link of that chain and must be caught.
+func TestStructureRunsInMakeLintMakeCheckAndTheCIJob(t *testing.T) {
+	t.Parallel()
+
+	makefile, err := os.ReadFile(filepath.Join(repositoryRoot, "Makefile"))
+	workflow, errCI := os.ReadFile(filepath.Join(repositoryRoot, ".github", "workflows", "ci.yml"))
+
+	if err = errors.Join(err, errCI); err != nil {
+		t.Fatal(err)
+	}
+
+	if problems := wiring(string(makefile), string(workflow)); len(problems) > 0 {
+		t.Errorf("the repository: %q, want none", problems)
+	}
+
+	const run, job, step = "\t@\"$(CHECKS)\" structure\n", "  structure:\n    name: structure\n", "      - name: Repository layout"
+
+	const download = "\t@$(GO) mod download\n"
+
+	// The rule lines of lint and check as the Makefile has them; the controls drop a prerequisite from each.
+	lintLine, checkLine := ruleLine(string(makefile), "lint"), ruleLine(string(makefile), "check")
+
+	for _, control := range []struct{ name, file, old, new string }{
+		{"no structure in lint-repo", "Makefile", run, ""},
+		{"exit code ignored", "Makefile", run, "\t-@\"$(CHECKS)\" structure\n"},
+		{"exit code swallowed", "Makefile", run, "\t@\"$(CHECKS)\" structure || true\n"},
+		{"go run instead of the binary", "Makefile", run, "\t@$(GO) run ./tools/repo-checks structure\n"},
+		{"binary not built", "Makefile", "lint-repo: repo-checks\n", "lint-repo:\n"},
+		{"lint without lint-repo", "Makefile", lintLine, strings.Replace(lintLine, " lint-repo", "", 1)},
+		{"check without lint", "Makefile", checkLine, strings.Replace(checkLine, " lint ", " ", 1)},
+		{"job runs another target", "ci", "run: make lint-repo\n", "run: make lint-go\n"},
+		{"job renamed", "ci", job, "  structure:\n    name: layout\n"},
+		{"job skipped", "ci", job, job + "    if: false\n"},
+		{"job may fail", "ci", job, job + "    continue-on-error: true\n"},
+		{"step skipped, condition first", "ci", step, "      - if: false\n        name: Repository layout"},
+		{"step may fail, first key", "ci", step, "      - continue-on-error: true\n        name: Repository layout"},
+		{"step in another job", "ci", "  structure:\n", "  structure-old:\n"},
+		{"no module download", "Makefile", download, ""},
+		{"download after the check", "Makefile", download + run, run + download},
+		{"make ignores errors", "Makefile", "MAKEFLAGS += --no-builtin-rules", "MAKEFLAGS += -i --no-builtin-rules"},
+		{"make ignores errors, long", "Makefile", "MAKEFLAGS += --no-builtin-rules", "MAKEFLAGS += --ignore-errors --no-builtin-rules"},
+		{"make ignores lint-repo", "Makefile", lintLine, ".IGNORE: lint-repo\n\n" + lintLine},
+		{"job needs a job", "ci", job, job + "    needs: [lint-type]\n"},
+	} {
+		texts := map[string]string{"Makefile": string(makefile), "ci": string(workflow)}
+		if strings.Count(texts[control.file], control.old) != 1 {
+			t.Errorf("%s: %q is not once in %s, so the control tests nothing", control.name, control.old, control.file)
+
+			continue
+		}
+
+		texts[control.file] = strings.Replace(texts[control.file], control.old, control.new, 1)
+		if problems := wiring(texts["Makefile"], texts["ci"]); len(problems) == 0 {
+			t.Errorf("%s: not caught", control.name)
+		}
+	}
+}
+
+// ruleLine returns the first line of the Makefile that starts the rule of target, with its newline, or "" without one.
+func ruleLine(makefile, target string) string {
+	for line := range strings.Lines(makefile) {
+		if strings.HasPrefix(line, target+":") {
+			return line
+		}
+	}
+
+	return ""
+}
+
+// A target-specific variable line after a rule (the Makefile's "lint-repo: export PATH = ...") is an assignment:
+// the rule's prerequisites and recipe survive it, and a recipe line after it is not added to the rule.
+func TestMakeRulesIgnoresTargetSpecificVariables(t *testing.T) {
+	t.Parallel()
+
+	const rule = "lint-repo: repo-checks ## help\n\t@step one\n\t@step two\n"
+
+	for _, assignment := range []string{
+		"lint-repo: export PATH = /bin\n", "lint-repo: override X := y\n", "lint-repo: X ?= y ## not help\n",
+		"lint-repo: X += y\n", "lint-repo:X=y\n",
+	} {
+		got := makeRules(rule + "\n" + assignment + "\t@not a recipe line\n")["lint-repo"]
+		want := makeRule{prerequisites: []string{"repo-checks"}, recipe: []string{"@step one", "@step two"}}
+
+		if !slices.Equal(got.prerequisites, want.prerequisites) || !slices.Equal(got.recipe, want.recipe) {
+			t.Errorf("after %q: got %+v, want %+v", assignment, got, want)
+		}
+	}
+
+	if got := makeRules(rule)["lint-repo"]; len(got.recipe) != 2 {
+		t.Errorf("without an assignment: recipe %q, want two lines, so the control above tests something", got.recipe)
+	}
+}
+
+// The limits of go list, through goList: load passes at most 10 minutes and 256 MiB; a cancelled context or the
+// limit on time stops it, and output beyond the limit fails the write, and with it the child process. The same call
+// within the limits succeeds, so each failure comes from its limit.
+func TestGoListLimitsOnTimeAndOutput(t *testing.T) {
+	t.Parallel()
+
+	if timeout > 10*time.Minute || maxOutput > 256<<20 {
+		t.Errorf("timeout %v, maxOutput %d bytes; want at most 10 minutes and 256 MiB", timeout, maxOutput)
+	}
+
+	if out, err := goList(t.Context(), repositoryRoot, nil, timeout, maxOutput, "-json", "std"); err != nil || len(out) <= 1<<10 {
+		t.Errorf("goList -json std within the limits: %d bytes, %v; want more than 1 KiB and no error", len(out), err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if out, err := goList(ctx, repositoryRoot, nil, timeout, maxOutput, "std"); err == nil || len(out) > 0 {
+		t.Errorf("goList with a cancelled context: %d bytes, %v; want an error and no output", len(out), err)
+	}
+
+	if out, err := goList(t.Context(), repositoryRoot, nil, time.Nanosecond, maxOutput, "std"); err == nil || len(out) > 0 {
+		t.Errorf("goList with a limit of 1 ns: %d bytes, %v; want an error and no output", len(out), err)
+	}
+
+	if out, err := goList(t.Context(), repositoryRoot, nil, timeout, 1<<10, "-json", "std"); err == nil || len(out) > 0 {
+		t.Errorf("goList with a limit of 1 KiB: %d bytes, %v; want an error and no output", len(out), err)
+	}
+
+	c := capped{max: maxOutput}
+	if n, err := c.Write(make([]byte, maxOutput+1)); err == nil || n != 0 || c.buf.Len() != 0 {
+		t.Errorf("a write beyond maxOutput: %d bytes, %v; want 0 and an error", n, err)
+	}
+
+	if n, err := c.Write([]byte("{}")); err != nil || n != 2 {
+		t.Errorf("a write within maxOutput: %d bytes, %v; want 2 and no error", n, err)
+	}
+}
+
+// sabotageTags reads at most maxHeader bytes of a file: a constraint after them is not seen, so its file stays
+// unbuilt and fails the check. A file that cannot be opened gives no tag.
+func TestSabotageTagsReadsAtMostTheHeaderOfAFile(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	padding := "// " + strings.Repeat("x", maxHeader) + "\n"
+
+	err := errors.Join(
+		os.WriteFile(filepath.Join(dir, "a.go"), []byte("//go:build sabotage_a\n\npackage a\n"), 0o600),
+		os.WriteFile(filepath.Join(dir, "b.go"), []byte(padding+"//go:build sabotage_b\n\npackage a\n"), 0o600),
+	)
+	if got := sabotageTags(dir, []string{"a.go", "b.go", "absent.go"}); err != nil || got != "sabotage_a" {
+		t.Errorf("sabotageTags = %q (%v), want sabotage_a only", got, err)
+	}
+}

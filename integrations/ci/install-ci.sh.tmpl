@@ -1,0 +1,77 @@
+#!/bin/sh
+# Copyright 2026 ARNET IT Solutions
+# SPDX-License-Identifier: Apache-2.0
+# Rendered release asset; pin this script's SHA-256 before running it.
+set -eu
+umask 022
+export LC_ALL=C
+die() { printf 'secruna install: %s\n' "$1" >&2; exit 1; }
+[ "$#" -eq 0 ] || die 'inputs must come from environment variables'
+version='@VERSION@'
+case $(uname -s) in
+ Linux) os=linux ext=tar.gz exe=secruna;;
+ Darwin) os=darwin ext=tar.gz exe=secruna;;
+ MINGW*|MSYS*|CYGWIN*) os=windows ext=zip exe=secruna.exe;;
+ *) die 'unsupported OS';;
+esac
+case $(uname -m) in
+ x86_64|amd64|AMD64) arch=amd64;;
+ aarch64|arm64) arch=arm64;;
+ *) die 'unsupported architecture';;
+esac
+file="secruna_${version}_${os}_${arch}.${ext}"
+want=$(awk -v f="$file" '$2 == f { print $1; n++ } END { exit n != 1 }' <<'SECRUNA_SUMS_END'
+@CHECKSUMS@
+SECRUNA_SUMS_END
+) || die 'platform archive is not listed exactly once'
+[ "${#want}" -eq 64 ] || die 'invalid checksum'
+case $want in *[!0-9a-f]*) die 'invalid checksum';; esac
+base=https://github.com/secruna/secruna/releases/download
+if [ "${SECRUNA_CI_INSTALL_TEST:-}" = 1 ] && [ -n "${SECRUNA_DOWNLOAD_BASE:-}" ]; then
+ base=$SECRUNA_DOWNLOAD_BASE
+fi
+target=${SECRUNA_INSTALL_DIR:-./.secruna/bin}
+case $target in /*|./*|../*) ;; *) target=./$target;; esac
+work=$(mktemp -d "${TMPDIR:-/tmp}/secruna-ci.XXXXXX")
+trap 'rm -rf "$work"' 0
+trap 'exit 1' HUP INT TERM
+archive="$work/archive"
+curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --max-time 300 --max-filesize 268435456 \
+ -o "$archive" "$base/v$version/$file" || die 'download failed'
+if command -v sha256sum >/dev/null 2>&1; then
+ got=$(sha256sum "$archive" | awk '{print $1}')
+else
+ got=$(shasum -a 256 "$archive" | awk '{print $1}')
+fi
+[ "$got" = "$want" ] || die 'checksum mismatch'
+if [ "$ext" = zip ]; then
+ unzip -Z1 "$archive" >"$work/names" || die 'cannot list archive'
+else
+ tar -tzPf "$archive" >"$work/names" || die 'cannot list archive'
+fi
+found=0
+while IFS= read -r name; do
+ case $name in
+  /*|[A-Za-z]:*|*\\*|..|../*|*/..|*/../*) die 'unsafe path';;
+  "$exe") found=$((found + 1));;
+ esac
+done <"$work/names"
+[ "$found" -eq 1 ] || die 'expected one binary'
+if [ "$ext" = zip ]; then
+ unzip -p "$archive" "$exe" >"$work/$exe" || die 'cannot extract binary'
+else
+ tar -xzOf "$archive" "$exe" >"$work/$exe" || die 'cannot extract binary'
+fi
+[ -s "$work/$exe" ] || die 'empty or non-regular binary'
+cat >"$work/secruna-pr-base" <<'SECRUNA_HELPER_END'
+@HELPER@
+SECRUNA_HELPER_END
+chmod 0755 "$work/$exe" "$work/secruna-pr-base"
+mkdir -p "$target"
+# Refuse destination directories and links before moving either file.
+for name in "$exe" secruna-pr-base; do
+ [ ! -d "$target/$name" ] && [ ! -L "$target/$name" ] || die 'invalid install destination'
+done
+mv -f "$work/$exe" "$target/$exe"
+mv -f "$work/secruna-pr-base" "$target/secruna-pr-base"
+printf 'secruna install: installed %s\n' "$version"

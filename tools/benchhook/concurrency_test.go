@@ -1,0 +1,273 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/secruna/secruna/internal/guard/eventlog"
+	"github.com/secruna/secruna/pkg/event"
+	"github.com/secruna/secruna/pkg/schema"
+)
+
+const testChainID = "0190f3a2-7b1c-7d4e-8f00-0123456789ab"
+
+func testMidnight() time.Time { return time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC) }
+
+// fakeAppend stands in for one hook process: it appends one record to home's log with the clock at
+// now, the way the hook does with SECRUNA_TEST_NOW, and returns its id counter.
+func fakeAppend(ctx context.Context, home string, now time.Time, n int64, code string) error {
+	l, err := eventlog.Open(eventlog.Config{
+		Home: home, ChainID: testChainID, OS: "linux", Version: "0.1.0-test",
+		Now: func() time.Time { return now }, NewID: func() string { return fmt.Sprintf("evt_%026d", n) },
+	})
+	if err != nil {
+		return err
+	}
+
+	rec, err := event.NewError(event.Envelope{ID: fmt.Sprintf("evt_%026d", n), TS: now, Version: "0.1.0-test"}, schema.EventError{Code: code})
+	if err != nil {
+		return err
+	}
+
+	return l.Append(ctx, rec)
+}
+
+// testConcurrency is a small run on an in-process log: 4 workers × 25 calls across testMidnight().
+func testConcurrency(t *testing.T, hold func(n int) []time.Duration, skip int) concurrencyConfig {
+	t.Helper()
+
+	home := t.TempDir()
+	var ids atomic.Int64
+
+	return concurrencyConfig{
+		Workers: 4, Calls: 25, Midnight: testMidnight(), Step: time.Second, Home: home,
+		Spawn: func(ctx context.Context, c hookCall) ([]time.Duration, error) {
+			if c.N == skip {
+				return hold(c.N), nil // a lost record: the hook answered but wrote nothing
+			}
+			if err := fakeAppend(ctx, home, c.Now, ids.Add(1), "bench."+strings.ToLower(c.Event)); err != nil {
+				return nil, err
+			}
+			return hold(c.N), nil
+		},
+		Verify: verifyLog(home),
+	}
+}
+
+func oneMS(int) []time.Duration { return []time.Duration{time.Millisecond} }
+
+func TestConcurrencyPassesOnAnIntactLogAcrossMidnight(t *testing.T) {
+	t.Parallel()
+
+	cfg := testConcurrency(t, oneMS, -1)
+	rep, err := runConcurrency(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("runConcurrency: %v", err)
+	}
+
+	if v := concurrencyViolations(rep); len(v) != 0 {
+		t.Fatalf("violations on an intact run: %q", v)
+	}
+
+	if rep.Records != 100 || rep.DuplicateSeq != 0 || len(rep.Files) != 2 || rep.Hold.N != 100 {
+		t.Fatalf("report = %+v, want 100 records, no duplicate, two daily files, 100 hold times", rep)
+	}
+
+	if a, b := rep.Files[0], rep.Files[1]; a.Name != "2026-11-30.jsonl" || b.Name != "2026-12-01.jsonl" || b.First != a.Last+1 {
+		t.Fatalf("daily files %+v, want 2026-11-30 then 2026-12-01 with consecutive seq", rep.Files)
+	}
+
+	if !strings.HasPrefix(rep.Verify, "chain intact") || rep.VerifyExit != 0 {
+		t.Fatalf("verify = %q exit %d, want chain intact, exit 0", rep.Verify, rep.VerifyExit)
+	}
+}
+
+// TestConcurrencyNegativeControls is the test of the test (§9.5): each deliberately broken run must
+// produce the violation that names its fault.
+func TestConcurrencyNegativeControls(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		hold   func(int) []time.Duration
+		skip   int
+		mod    func(t *testing.T, cfg *concurrencyConfig)
+		after  func(t *testing.T, home string)
+		expect string
+	}{
+		{name: "a record lost", hold: oneMS, skip: 7, expect: "99 records, want 100"},
+		{name: "a duplicate seq", hold: oneMS, skip: -1, after: duplicateLastLine, expect: "duplicate seq"},
+		{name: "no midnight", hold: oneMS, skip: -1, mod: func(_ *testing.T, c *concurrencyConfig) {
+			c.Step = time.Nanosecond
+			c.Midnight = testMidnight().Add(time.Hour)
+		}, expect: "1 daily file"},
+		{name: "hold p99 above 5 ms", hold: func(int) []time.Duration { return []time.Duration{6 * time.Millisecond} }, skip: -1, expect: "lock hold p99"},
+		{name: "hold max above 20 ms", hold: func(n int) []time.Duration {
+			if n == 50 {
+				return []time.Duration{21 * time.Millisecond}
+			}
+			return []time.Duration{time.Millisecond}
+		}, skip: -1, expect: "lock hold maximum"},
+		{name: "no hold times (not a benchlock build)", hold: func(int) []time.Duration { return nil }, skip: -1, expect: "hold times of 0 appends"},
+		{name: "a hook without a hold line", hold: oneMS, skip: -1, mod: func(_ *testing.T, c *concurrencyConfig) {
+			spawn := c.Spawn
+			c.Spawn = func(ctx context.Context, call hookCall) ([]time.Duration, error) {
+				h, err := spawn(ctx, call)
+				if call.N == 40 {
+					return nil, errNoHoldLine
+				}
+				return h, err
+			}
+		}, expect: "1 hooks wrote no lock hold line"},
+		{name: "verify fails", hold: oneMS, skip: -1, mod: func(_ *testing.T, c *concurrencyConfig) {
+			c.Verify = func(context.Context) (string, int, error) { return "chain broken at seq 3: hash_mismatch", 1, nil }
+		}, expect: "guard log --verify"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := testConcurrency(t, tc.hold, tc.skip)
+			if tc.mod != nil {
+				tc.mod(t, &cfg)
+			}
+
+			rep, err := runConcurrency(t.Context(), cfg)
+			if err != nil {
+				t.Fatalf("runConcurrency: %v", err)
+			}
+
+			if tc.after != nil { // break the log after the run, then read and verify it again
+				tc.after(t, cfg.Home)
+				if rep.logScan, err = scanLog(cfg.Home); err != nil {
+					t.Fatalf("scanLog: %v", err)
+				}
+				if rep.Verify, rep.VerifyExit, err = cfg.Verify(t.Context()); err != nil {
+					t.Fatalf("verify: %v", err)
+				}
+			}
+
+			v := concurrencyViolations(rep)
+			if !strings.Contains(strings.Join(v, "\n"), tc.expect) {
+				t.Fatalf("violations %q do not name %q", v, tc.expect)
+			}
+		})
+	}
+}
+
+// duplicateLastLine appends a copy of the last line of the newest daily file: a second record with the
+// same seq, as two writers without the lock would leave.
+func duplicateLastLine(t *testing.T, home string) {
+	t.Helper()
+
+	files, err := filepath.Glob(filepath.Join(home, "events", "*.jsonl"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no daily file: %v", err)
+	}
+
+	newest := files[len(files)-1]
+	raw, err := os.ReadFile(newest)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+
+	lines := bytes.Split(bytes.TrimSuffix(raw, []byte("\n")), []byte("\n"))
+	raw = append(raw, append(lines[len(lines)-1], '\n')...)
+	if err := os.WriteFile(newest, raw, 0o600); err != nil { //nolint:gosec // G703: a daily file of the test's own temporary log
+		t.Fatalf("write: %v", err)
+	}
+}
+
+func TestConcurrencyStopsAtTheFirstSpawnError(t *testing.T) {
+	t.Parallel()
+
+	cfg := testConcurrency(t, oneMS, -1)
+	cfg.Spawn = func(context.Context, hookCall) ([]time.Duration, error) { return nil, os.ErrDeadlineExceeded }
+	if _, err := runConcurrency(t.Context(), cfg); err == nil {
+		t.Fatal("runConcurrency succeeded although every hook failed")
+	}
+}
+
+func TestScheduleSpansMidnightWithAMixOfEvents(t *testing.T) {
+	t.Parallel()
+
+	cfg := concurrencyConfig{Workers: 16, Calls: 1000, Midnight: testMidnight(), Step: 10 * time.Millisecond}
+	first, last := cfg.call(0), cfg.call(15999)
+	if !first.Now.Before(testMidnight()) || last.Now.Before(testMidnight()) {
+		t.Fatalf("calls run from %v to %v, want across %v", first.Now, last.Now, testMidnight())
+	}
+
+	events := map[string]int{}
+	ids := map[string]bool{}
+	for n := range 16000 {
+		c := cfg.call(n)
+		events[c.Event]++
+
+		var p struct {
+			Event     string `json:"hook_event_name"`
+			ToolUseID string `json:"tool_use_id"`
+		}
+		if err := json.Unmarshal(c.Payload, &p); err != nil || p.Event != c.Event || ids[p.ToolUseID] {
+			t.Fatalf("call %d: payload %s (event %q, error %v): want a unique tool_use_id of event %s", n, c.Payload, p.Event, err, c.Event)
+		}
+		ids[p.ToolUseID] = true
+	}
+
+	if events["PreToolUse"] == 0 || events["PostToolUse"] == 0 || events["PreToolUse"]+events["PostToolUse"] != 16000 {
+		t.Fatalf("events %v, want decisions and outcomes only, both present", events)
+	}
+}
+
+func TestParseHolds(t *testing.T) {
+	t.Parallel()
+
+	ok, err := parseHolds([]byte("some answer\n{\"lock_hold_ns\":[1200,3400]}\n"))
+	if err != nil || len(ok) != 2 || ok[0] != 1200 || ok[1] != 3400 {
+		t.Fatalf("parseHolds = %v, %v; want [1.2µs 3.4µs]", ok, err)
+	}
+
+	for _, bad := range []string{
+		"",
+		"no line here\n",
+		`{"lock_hold_ns":"x"}`,
+		`{"lock_hold_ns":[-1]}`,
+		`{"lock_hold_ns":[0]}`,
+		`{"lock_hold_ns":[99000000000]}`,
+		`{"lock_hold_ns":[1]}` + "\n" + `{"lock_hold_ns":[1]}`,
+		`{"lock_hold_ns":[` + strings.Repeat("1,", 100) + `1]}`,
+	} {
+		if got, err := parseHolds([]byte(bad)); err == nil {
+			t.Errorf("parseHolds(%.40q) = %v, want an error", bad, got)
+		}
+	}
+}
+
+func TestConcurrencyFlagsOutOfRangeAreUsageErrors(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{
+		{"--workers", "0"},
+		{"--calls", "0"},
+		{"--workers", "1000"},
+		{"--calls", "1000000"},
+		{"--midnight", "tomorrow"},
+		{"extra"},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := concurrencyCmd(t.Context(), args, &stdout, &stderr); code != exitUsage {
+			t.Errorf("concurrency %q: exit %d, want %d", args, code, exitUsage)
+		}
+	}
+}

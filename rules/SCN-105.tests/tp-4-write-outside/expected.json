@@ -1,0 +1,16 @@
+[
+  {
+    "rule_id": "SCN-105",
+    "severity": "high",
+    "scope": "local",
+    "location": { "path": ".claude/settings.local.json" },
+    "evidence": { "rule": "Write", "category": "write-outside", "scope": "local" }
+  },
+  {
+    "rule_id": "SCN-105",
+    "severity": "high",
+    "scope": "local",
+    "location": { "path": ".claude/settings.local.json" },
+    "evidence": { "rule": "Edit", "category": "write-outside", "scope": "local" }
+  }
+]

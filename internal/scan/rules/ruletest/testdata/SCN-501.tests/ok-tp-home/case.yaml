@@ -1,0 +1,2 @@
+description: scope user reads home/ as the logical ~ into the unit "user"
+scope: user

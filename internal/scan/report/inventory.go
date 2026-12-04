@@ -1,0 +1,207 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package report
+
+import (
+	"cmp"
+	"slices"
+	"strings"
+
+	"github.com/secruna/secruna/internal/scan/model"
+)
+
+// ConfigFile is a configuration file that discovery found and read; it
+// makes its client present (FR-1.7: tools by configuration presence).
+type ConfigFile struct {
+	Unit, Client, Scope, Path string
+	AlsoReadBy                []string
+	// Version is the client version detected with --detect-versions; ""
+	// is unknown (version_source not_detected).
+	Version string
+}
+
+// ConfigRoot is a configuration root of scan-engine §2.4.
+type ConfigRoot struct {
+	Client, Root, Variable string
+	Active                 bool
+}
+
+type clientJSON struct {
+	Client        string   `json:"client"`
+	Scope         string   `json:"scope"`
+	Unit          string   `json:"unit"`
+	ConfigFiles   []string `json:"config_files"`
+	Version       string   `json:"version,omitempty"`
+	VersionSource string   `json:"version_source"`
+	AlsoReadBy    []string `json:"also_read_by"`
+}
+
+type agentJobJSON struct {
+	Job         string   `json:"job"`
+	Agents      []string `json:"agents"`
+	SecretNames []string `json:"secret_names"`
+}
+
+type workflowJSON struct {
+	Unit           string         `json:"unit"`
+	Path           string         `json:"path"`
+	Name           string         `json:"name,omitempty"`
+	Triggers       []string       `json:"triggers"`
+	TriggerClasses []string       `json:"trigger_classes"`
+	AgentJobs      []agentJobJSON `json:"agent_jobs"`
+}
+
+type configRootJSON struct {
+	Client   string `json:"client"`
+	Root     string `json:"root"`
+	Variable string `json:"variable,omitempty"`
+	Active   bool   `json:"active"`
+}
+
+type inventoryJSON struct {
+	Clients     []clientJSON      `json:"clients"`
+	MCPServers  []MCPServerRecord `json:"mcp_servers"`
+	Workflows   []workflowJSON    `json:"workflows"`
+	ConfigRoots []configRootJSON  `json:"config_roots"`
+}
+
+// buildInventory builds the inventory from the configuration files, the
+// model nodes and the roots, ordered as scan-engine §5.7 says. Paths
+// must already be logical. MCP nodes without an identity are returned in
+// skipped.
+func buildInventory(files []ConfigFile, nodes []model.Node, roots []ConfigRoot) (inventoryJSON, []MCPSkipped) {
+	inv := inventoryJSON{Clients: clients(files, nodes), Workflows: workflows(nodes), ConfigRoots: []configRootJSON{}}
+
+	var skipped []MCPSkipped
+
+	inv.MCPServers, skipped = MCPInventory(nodes)
+
+	for _, r := range roots {
+		inv.ConfigRoots = append(inv.ConfigRoots, configRootJSON(r))
+	}
+
+	slices.SortFunc(inv.ConfigRoots, func(a, b configRootJSON) int {
+		return cmp.Or(strings.Compare(a.Client, b.Client), strings.Compare(a.Root, b.Root), strings.Compare(a.Variable, b.Variable))
+	})
+
+	return inv, skipped
+}
+
+// clients groups the files and the node files by (unit, client, scope). A
+// client carries a version only when a file of it carries one detected
+// with --detect-versions (version_source detect_versions).
+func clients(files []ConfigFile, nodes []model.Node) []clientJSON {
+	for _, n := range nodes {
+		files = append(files, ConfigFile{Unit: n.Unit, Client: n.Client, Scope: string(n.Scope), Path: n.File, AlsoReadBy: n.AlsoReadBy})
+	}
+
+	byKey := map[[3]string]*clientJSON{}
+	out := []clientJSON{}
+
+	for _, f := range files {
+		if f.Client == "" || f.Path == "" {
+			continue
+		}
+
+		k := [3]string{f.Unit, f.Client, f.Scope}
+		if byKey[k] == nil {
+			byKey[k] = &clientJSON{Client: f.Client, Scope: f.Scope, Unit: f.Unit, VersionSource: "not_detected"}
+		}
+
+		c := byKey[k]
+		c.ConfigFiles = append(c.ConfigFiles, f.Path)
+
+		if f.Version != "" && c.Version == "" {
+			c.Version, c.VersionSource = f.Version, "detect_versions"
+		}
+		c.AlsoReadBy = append(c.AlsoReadBy, f.AlsoReadBy...)
+	}
+
+	for _, c := range byKey {
+		c.ConfigFiles = slices.Compact(slices.Sorted(slices.Values(c.ConfigFiles)))
+		c.AlsoReadBy = slices.Compact(slices.Sorted(slices.Values(c.AlsoReadBy)))
+
+		if c.AlsoReadBy == nil {
+			c.AlsoReadBy = []string{}
+		}
+
+		out = append(out, *c)
+	}
+
+	slices.SortFunc(out, func(a, b clientJSON) int {
+		return cmp.Or(strings.Compare(a.Unit, b.Unit), strings.Compare(a.Client, b.Client), strings.Compare(a.Scope, b.Scope))
+	})
+
+	return out
+}
+
+// workflows lists the workflows that have at least one job with an agent
+// step whose is_agent is true (scan-engine §4.10). A step whose
+// is_agent is unknown names no agent here.
+func workflows(nodes []model.Node) []workflowJSON {
+	type jobKey struct{ unit, file, job string }
+
+	get := func(v model.Value, k string) model.Value { m, _ := v.Get(k); return m }
+	str := func(v model.Value, k string) string { s, _ := get(v, k).Str(); return s }
+	agents := map[jobKey][]string{}
+
+	for _, s := range nodes {
+		if s.Kind != "step" {
+			continue
+		}
+
+		r := s.Root()
+		isAgent, _ := get(r, "is_agent").Bool()
+
+		if id, ok := get(get(r, "agent"), "id").Str(); ok && isAgent {
+			k := jobKey{s.Unit, s.File, str(r, "job")}
+			agents[k] = append(agents[k], id)
+		}
+	}
+
+	byFile := map[[2]string]*workflowJSON{}
+
+	for _, n := range nodes {
+		if n.Kind != "workflow" && n.Kind != "job" {
+			continue
+		}
+
+		r, k := n.Root(), [2]string{n.Unit, n.File}
+
+		switch {
+		case n.Kind == "workflow":
+			if byFile[k] == nil {
+				byFile[k] = &workflowJSON{AgentJobs: []agentJobJSON{}}
+			}
+
+			byFile[k].Unit, byFile[k].Path, byFile[k].Name = n.Unit, n.File, str(r, "name")
+			byFile[k].Triggers, byFile[k].TriggerClasses = stringItems(get(r, "triggers")), stringItems(get(r, "trigger_classes"))
+		case n.Kind == "job" && len(agents[jobKey{n.Unit, n.File, str(r, "id")}]) > 0:
+			if byFile[k] == nil {
+				byFile[k] = &workflowJSON{AgentJobs: []agentJobJSON{}}
+			}
+
+			byFile[k].AgentJobs = append(byFile[k].AgentJobs, agentJobJSON{
+				Job:         str(r, "id"),
+				Agents:      slices.Compact(slices.Sorted(slices.Values(agents[jobKey{n.Unit, n.File, str(r, "id")}]))),
+				SecretNames: stringItems(get(r, "reachable_secrets")),
+			})
+		}
+	}
+
+	out := []workflowJSON{}
+
+	for _, w := range byFile {
+		if w.Path != "" && len(w.AgentJobs) > 0 {
+			slices.SortFunc(w.AgentJobs, func(a, b agentJobJSON) int { return strings.Compare(a.Job, b.Job) })
+			out = append(out, *w)
+		}
+	}
+
+	slices.SortFunc(out, func(a, b workflowJSON) int {
+		return cmp.Or(strings.Compare(a.Unit, b.Unit), strings.Compare(a.Path, b.Path))
+	})
+
+	return out
+}

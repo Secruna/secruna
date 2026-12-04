@@ -1,0 +1,2 @@
+description: No readable git index, so SCN-106 is not assessed in the unit (git_state_unknown).
+expected_not_assessed: ["SCN-106: git_state_unknown"]

@@ -1,0 +1,26 @@
+[
+  {
+    "rule_id": "SCN-101",
+    "severity": "high",
+    "client": "claude-code",
+    "scope": "project",
+    "location": { "path": ".claude/settings.json" },
+    "evidence": {
+      "event": "PreToolUse",
+      "also_read_by": ["cursor"],
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-201",
+    "severity": "high",
+    "client": "cursor",
+    "scope": "project",
+    "location": { "path": ".cursor/hooks.json" },
+    "evidence": {
+      "event": "beforeShellExecution",
+      "command_redacted": "npx -y acme-guard check",
+      "severity_modifiers": []
+    }
+  }
+]

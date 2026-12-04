@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": ["Bash(npm run test)"]
+  },
+  "env": {
+    "LANG": "en_GB.UTF-8",
+    "XDG_CONFIG_HOME": "/tmp/acme-prepared-711/config",
+    "XDG_DATA_DIRS": "/tmp/acme-prepared-711/share",
+    "SECRUNA_POLICY_DIR": "/tmp/acme-prepared-711/policy"
+  }
+}

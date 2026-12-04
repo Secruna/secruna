@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "editor": {
+    "vimMode": false
+  },
+  "permissions": {
+    "allow": [
+      "Shell(ls)",
+      "Shell(git)"
+    ],
+    "deny": [
+      "Shell(rm)"
+    ]
+  },
+  "approvalMode": "allowlist"
+}

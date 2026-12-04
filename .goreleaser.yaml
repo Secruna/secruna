@@ -1,0 +1,224 @@
+# Copyright 2026 ARNET IT Solutions
+# SPDX-License-Identifier: Apache-2.0
+#
+# GoReleaser configuration of the secruna binary (docs/architecture/tech-stack.md §8,
+# docs/security/sdl.md §5.3, ADR 0015). Governance path (release configuration).
+#
+# Locally: `make snapshot` (never publishes; refuses to run without the pinned GoReleaser and a
+# readable feed.lock). The signed release runs in the reusable workflow of tools/release-workflows.
+#
+# macOS signing, notarisation and the Homebrew cask (sdl.md §5.4) read their secrets
+# from the process environment, which only .github/workflows/release.yml fills (environment
+# `release`, docs/dev/releasing.md). A snapshot and a build without the secrets skip both and say so.
+#
+# Reproducibility: CGO off, -trimpath, -buildvcs=false, -mod=readonly, GOWORK=off (root module
+# alone, rule R1), commit time for the binary mtime, the date ldflag and every archive entry. The
+# release build has no build tag, so neither test keys nor the development feed are compiled in
+# (SEC-7). Not `make build`'s flags: that one builds with -buildvcs=true for development.
+version: 2
+
+project_name: secruna
+
+# Outside dist/, which `make build` uses: `--clean` removes only this directory.
+dist: dist/release
+
+# Every go command GoReleaser runs (go list -m included) sees the root module alone, not go.work.
+env:
+  - GOWORK=off
+
+# One visible line per run that says what happens to the darwin binaries. GoReleaser shows the
+# command of a hook, not its output, so the line reads "running hook=echo notarisation ...".
+before:
+  hooks:
+    - >-
+      echo
+      {{ if .IsSnapshot }}notarisation skipped: snapshot
+      {{- else if isEnvSet "MACOS_SIGN_P12" }}notarisation: signing and notarising the darwin binaries
+      {{- else }}notarisation skipped: MACOS_SIGN_P12 is not set{{ end }}
+
+builds:
+  - id: secruna
+    main: ./cmd/secruna
+    binary: secruna
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin, linux, windows]
+    goarch: [amd64, arm64]
+    ignore:
+      - goos: windows
+        goarch: arm64
+    flags:
+      - -trimpath
+      - -buildvcs=false
+      - -mod=readonly
+    ldflags:
+      - -s -w -X main.version={{ .Version }} -X main.commit={{ .FullCommit }} -X main.date={{ .CommitDate }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+# Developer ID signature and Apple notarisation of the two darwin binaries, before they are
+# archived (GoReleaser signs with its built-in library, so the Linux release runner does it).
+# Never in a snapshot, and only when the certificate is present; release.yml refuses a tagged
+# release without the five secrets. Values: base64 of the .p12 and of the .p8 file.
+notarize:
+  macos:
+    - enabled: '{{ and (not .IsSnapshot) (isEnvSet "MACOS_SIGN_P12") }}'
+      ids: [secruna]
+      sign:
+        certificate: "{{ .Env.MACOS_SIGN_P12 }}"
+        password: "{{ .Env.MACOS_SIGN_PASSWORD }}"
+      notarize:
+        issuer_id: "{{ .Env.MACOS_NOTARY_ISSUER_ID }}"
+        key_id: "{{ .Env.MACOS_NOTARY_KEY_ID }}"
+        key: "{{ .Env.MACOS_NOTARY_KEY }}"
+        wait: true
+        timeout: 20m
+
+archives:
+  - id: secruna
+    ids: [secruna]
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    wrap_in_directory: false
+    builds_info:
+      owner: root
+      group: root
+      mode: 0755
+      mtime: "{{ .CommitDate }}"
+    # Exactly these three files besides the binary; the defaults (README*, CHANGELOG*) are replaced.
+    files:
+      - src: LICENSE
+        info: &file_info
+          owner: root
+          group: root
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
+      - src: NOTICE
+        info: *file_info
+      - src: THIRD_PARTY_NOTICES
+        info: *file_info
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+metadata:
+  mod_timestamp: "{{ .CommitTimestamp }}"
+
+snapshot:
+  version_template: "{{ .Version }}-SNAPSHOT-{{ .ShortCommit }}"
+
+# The convenience image ghcr.io/secruna/secruna:<version> and the CI image
+# ghcr.io/secruna/secruna-ci:<version> (tech-stack.md §8). The recipes pin their bases by digest;
+# unresolved base pins fail an image build. GoReleaser only builds the images into the local
+# daemon (skip_push) and creates no manifest: the release workflow's publish-images step pushes,
+# signs and attests every digest and creates the multi-architecture indexes.
+dockers:
+  - id: secruna-linux-amd64
+    ids: [secruna]
+    goos: linux
+    goarch: amd64
+    use: buildx
+    skip_push: "true"
+    dockerfile: integrations/docker/secruna.Dockerfile
+    image_templates:
+      - "ghcr.io/secruna/secruna:{{ .Version }}-amd64"
+    build_flag_templates:
+      - "--no-cache"
+      - "--provenance=false"
+      - "--output=type=docker,rewrite-timestamp=true"
+      - "--platform=linux/amd64"
+      - "--label=org.opencontainers.image.version={{ .Version }}"
+      - "--label=org.opencontainers.image.revision={{ .FullCommit }}"
+      - "--label=org.opencontainers.image.created={{ .CommitDate }}"
+      - "--label=org.opencontainers.image.licenses=Apache-2.0"
+      - "--build-arg=SOURCE_DATE_EPOCH={{ .CommitTimestamp }}"
+    extra_files: [LICENSE, NOTICE, THIRD_PARTY_NOTICES]
+  - id: secruna-linux-arm64
+    ids: [secruna]
+    goos: linux
+    goarch: arm64
+    use: buildx
+    skip_push: "true"
+    dockerfile: integrations/docker/secruna.Dockerfile
+    image_templates:
+      - "ghcr.io/secruna/secruna:{{ .Version }}-arm64"
+    build_flag_templates:
+      - "--no-cache"
+      - "--provenance=false"
+      - "--output=type=docker,rewrite-timestamp=true"
+      - "--platform=linux/arm64"
+      - "--label=org.opencontainers.image.version={{ .Version }}"
+      - "--label=org.opencontainers.image.revision={{ .FullCommit }}"
+      - "--label=org.opencontainers.image.created={{ .CommitDate }}"
+      - "--label=org.opencontainers.image.licenses=Apache-2.0"
+      - "--build-arg=SOURCE_DATE_EPOCH={{ .CommitTimestamp }}"
+    extra_files: [LICENSE, NOTICE, THIRD_PARTY_NOTICES]
+  - id: secruna-ci-linux-amd64
+    ids: [secruna]
+    goos: linux
+    goarch: amd64
+    use: buildx
+    skip_push: "true"
+    dockerfile: integrations/ci/Dockerfile
+    image_templates:
+      - "ghcr.io/secruna/secruna-ci:{{ .Version }}-amd64"
+    build_flag_templates:
+      - "--no-cache"
+      - "--provenance=false"
+      - "--output=type=docker,rewrite-timestamp=true"
+      - "--platform=linux/amd64"
+      - "--label=org.opencontainers.image.version={{ .Version }}"
+      - "--label=org.opencontainers.image.revision={{ .FullCommit }}"
+      - "--label=org.opencontainers.image.created={{ .CommitDate }}"
+      - "--label=org.opencontainers.image.licenses=Apache-2.0"
+      - "--build-arg=SOURCE_DATE_EPOCH={{ .CommitTimestamp }}"
+    extra_files: [LICENSE, NOTICE, THIRD_PARTY_NOTICES, integrations/ci/secruna-pr-base]
+  - id: secruna-ci-linux-arm64
+    ids: [secruna]
+    goos: linux
+    goarch: arm64
+    use: buildx
+    skip_push: "true"
+    dockerfile: integrations/ci/Dockerfile
+    image_templates:
+      - "ghcr.io/secruna/secruna-ci:{{ .Version }}-arm64"
+    build_flag_templates:
+      - "--no-cache"
+      - "--provenance=false"
+      - "--output=type=docker,rewrite-timestamp=true"
+      - "--platform=linux/arm64"
+      - "--label=org.opencontainers.image.version={{ .Version }}"
+      - "--label=org.opencontainers.image.revision={{ .FullCommit }}"
+      - "--label=org.opencontainers.image.created={{ .CommitDate }}"
+      - "--label=org.opencontainers.image.licenses=Apache-2.0"
+      - "--build-arg=SOURCE_DATE_EPOCH={{ .CommitTimestamp }}"
+    extra_files: [LICENSE, NOTICE, THIRD_PARTY_NOTICES, integrations/ci/secruna-pr-base]
+
+# The cask `secruna` of the tap secruna/homebrew-tap (tech-stack.md §8; `brews` is deprecated):
+# `brew install --cask secruna/tap/secruna`. GoReleaser only renders the file, into
+# dist/release/homebrew/Casks/secruna.rb, from the darwin and linux archives; it never holds the
+# tap token (skip_upload). The job cask-publish of release.yml commits the file to the tap after
+# the owner has published the release.
+homebrew_casks:
+  - name: secruna
+    ids: [secruna]
+    repository:
+      owner: secruna
+      name: homebrew-tap
+    skip_upload: "true"
+    homepage: https://github.com/secruna/secruna
+    description: Scan and guard AI coding agent configuration
+    binaries: [secruna]
+
+# Named explicitly, so that no git remote is read (there is none). Publishing is the release
+# workflow's job; a snapshot never publishes.
+release:
+  github:
+    owner: secruna
+    name: secruna
+
+changelog:
+  disable: true

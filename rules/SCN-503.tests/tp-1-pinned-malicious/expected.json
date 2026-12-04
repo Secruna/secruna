@@ -1,0 +1,21 @@
+[
+  {
+    "rule_id": "SCN-503",
+    "severity": "critical",
+    "confidence": "high",
+    "scope": "project",
+    "location": {
+      "path": ".mcp.json",
+      "start_line": 3
+    },
+    "evidence": {
+      "server": "mail",
+      "package": "postmark-mcp",
+      "resolved_version": "1.0.16",
+      "feed_entry_id": "SKB-2025-0001",
+      "feed_version": 3,
+      "feed_date": "2026-11-20",
+      "source_url": "https://advisories.example.com/SKB-2025-0001"
+    }
+  }
+]

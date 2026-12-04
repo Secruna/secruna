@@ -1,0 +1,55 @@
+{
+  "schema": "secruna.action/v1",
+  "client": "claude-code",
+  "native_event": "PreToolUse",
+  "native_tool": "mcp__github__create_pull_request",
+  "tool_use_id": "toolu_01C3",
+  "kind": "mcp_call",
+  "session": {
+    "id": "4f1c2a90-7b3e-4d1a-9c55-2e8f0a6b1d37",
+    "mode": "interactive",
+    "mode_source": "default",
+    "client_permission_mode": "default"
+  },
+  "cwd": "~",
+  "repo": {
+    "root": "~",
+    "remote": "github.com/acme/app",
+    "branch": "feature/x"
+  },
+  "workspace_roots": [
+    "~"
+  ],
+  "paths": [],
+  "paths_unresolved": false,
+  "hosts": [],
+  "secrets": [],
+  "time": {
+    "local": "2026-11-22T14:31:05",
+    "weekday": "sun",
+    "utc_offset_min": 0
+  },
+  "input_sha256": "sha256:be1b131c3dd411675718f06489223f50404ba02c6f1786f0639b4edb093747f3",
+  "fingerprint": "sha256:e335a5f7c5a1ea5e9c85780b45423ef77efa49e12b820cb87fdb714ed0fe1cdb",
+  "mcp": {
+    "server": "github",
+    "server_identity": "sl1:de4cghcb09mbxbdtw94n8dgr1g",
+    "identity_source": "client_config",
+    "server_source": "user",
+    "tool": "create_pull_request",
+    "arg_keys": [
+      "base",
+      "head",
+      "owner",
+      "repo",
+      "title"
+    ],
+    "args": {
+      "owner": "acme",
+      "repo": "app",
+      "title": "Fix login",
+      "head": "feature/x",
+      "base": "main"
+    }
+  }
+}

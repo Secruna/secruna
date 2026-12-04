@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "acme-remote": {
+      "type": "http",
+      "url": "https://alice:{{secret:basic_auth_url:1}}@mcp.example.com/mcp"
+    }
+  }
+}

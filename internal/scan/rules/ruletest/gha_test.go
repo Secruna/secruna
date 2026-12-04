@@ -1,0 +1,200 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package ruletest
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/secruna/secruna/internal/scan/model"
+
+	"github.com/secruna/secruna/internal/scan/discover"
+	"github.com/secruna/secruna/internal/scan/parse"
+	"github.com/secruna/secruna/internal/scan/rules"
+)
+
+func TestGitHubActionsModel(t *testing.T) {
+	root := t.TempDir()
+	p := filepath.Join(root, ".github", "workflows")
+	if err := os.MkdirAll(p, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p, "ci.yml"), []byte("on: push\njobs:\n  test:\n    steps:\n      - uses: anthropics/claude-code-action@v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files, err := walk(context.Background(), root, nil, discover.Table(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := modelUnit(context.Background(), parse.UnitInput{ID: "local/acme-app", Kind: "repository"}, files, root, parse.TrustEnv{Home: fixtureHome})
+	for _, n := range u.Nodes {
+		if n.Kind == parse.KindStep {
+			return
+		}
+	}
+	t.Fatal("workflow did not produce a step")
+}
+
+// TestSCN607MissingPermissionsContract exercises the null-aware
+// declaration check and effective-scope evaluation against real workflows.
+func TestSCN607MissingPermissionsContract(t *testing.T) {
+	p := ghaPlan(t, "SCN-607")
+	agent := "    steps:\n      - uses: anthropics/claude-code-action@v1\n"
+	login := "      - uses: aws-actions/configure-aws-credentials@v1\n        with: {role-to-assume: acme}\n"
+	for _, tc := range []struct {
+		name, workflow, extra, severity string
+		findings                        int
+		unknown                         bool
+	}{
+		{name: "neither level", workflow: "jobs:\n  test:\n" + agent, findings: 1, severity: "medium", unknown: true},
+		{name: "workflow read inherited", workflow: "permissions: {contents: read}\njobs:\n  test:\n" + agent},
+		{name: "workflow write inherited", workflow: "permissions: {packages: write}\njobs:\n  test:\n" + agent, findings: 1, severity: "medium"},
+		{name: "job overrides workflow write-all", workflow: "permissions: write-all\njobs:\n  test:\n    permissions: {contents: read}\n" + agent},
+		{name: "job empty map overrides", workflow: "permissions: write-all\njobs:\n  test:\n    permissions: {}\n" + agent},
+		{name: "workflow empty map", workflow: "permissions: {}\njobs:\n  test:\n" + agent},
+		{name: "unrelated workflow", workflow: "jobs:\n  test:\n" + agent, extra: "permissions: {}\njobs: {}\n", findings: 1, severity: "medium", unknown: true},
+		{name: "malformed job", workflow: "jobs:\n  test:\n    permissions: invalid\n" + agent, unknown: true},
+		{name: "malformed workflow", workflow: "permissions: invalid\njobs:\n  test:\n" + agent, unknown: true},
+		{name: "malformed level", workflow: "jobs:\n  test:\n    permissions: {packages: invalid}\n" + agent, unknown: true},
+		{name: "null declaration", workflow: "jobs:\n  test:\n    permissions: null\n" + agent, unknown: true},
+		{name: "unparsed workflow", workflow: "jobs: [", unknown: true},
+		{name: "unknown local action", workflow: "jobs:\n  test:\n    permissions: {}\n    steps:\n      - uses: ./missing\n", unknown: true},
+		{name: "unexpected read scope", workflow: "jobs:\n  test:\n    permissions: {packages: read}\n" + agent},
+		{name: "multiple write scopes", workflow: "jobs:\n  test:\n    permissions: {packages: write, actions: write}\n" + agent, findings: 1, severity: "medium"},
+		{name: "oidc same job", workflow: "jobs:\n  test:\n    permissions: {id-token: write}\n" + agent + login, findings: 1, severity: "high"},
+		{name: "oidc another job", workflow: "jobs:\n  test:\n    permissions: {id-token: write}\n" + agent + "  deploy:\n    permissions: {id-token: write}\n    steps:\n" + login, findings: 1, severity: "medium"},
+		{name: "oidc without token write", workflow: "jobs:\n  test:\n    permissions: {packages: write, id-token: read}\n" + agent + login, findings: 1, severity: "medium"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := ghaUnit(t, tc.workflow, tc.extra)
+			env := rules.Env{Config: scanConfig(caseConfig{})}
+			res := p.Evaluate(u, env)
+			if got := len(res.NotAssessed) > 0; got != tc.unknown {
+				t.Errorf("not assessed = %v, want %v", res.NotAssessed, tc.unknown)
+			}
+			got, _, err := evaluate(t.Context(), []*rules.Plan{p}, []caseUnit{{unit: u, env: env}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != tc.findings {
+				t.Fatalf("findings = %d, want %d", len(got), tc.findings)
+			}
+			for _, f := range got {
+				if f.Severity != tc.severity {
+					t.Errorf("severity = %s, want %s", f.Severity, tc.severity)
+				}
+			}
+			if tc.findings == 0 && tc.unknown && res.Outcome != rules.OutcomeNotAssessed {
+				t.Errorf("outcome = %v, want not assessed", res.Outcome)
+			}
+			if tc.name == "multiple write scopes" {
+				if d := cmp.Diff([]any{"actions", "packages"}, got[0].Evidence["unexpected_scopes"]); d != "" {
+					t.Error(d)
+				}
+			}
+		})
+	}
+}
+
+func ghaPlan(t *testing.T, id string) *rules.Plan {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("../../../../rules", id+".yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := rules.Compile(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func ghaUnit(t *testing.T, workflow, extra string) rules.Unit {
+	t.Helper()
+	root := t.TempDir()
+	for name, data := range map[string]string{"ci.yml": workflow, "other.yml": extra} {
+		if data == "" {
+			continue
+		}
+		if err := writeFile(filepath.Join(root, ".github/workflows", name), []byte("on: push\n"+data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := walk(t.Context(), root, nil, discover.Table(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return modelUnit(t.Context(), parse.UnitInput{ID: "local/acme-app", Kind: "repository"}, files, root, parse.TrustEnv{Home: fixtureHome})
+}
+
+func TestSCN606UnknownAndOwner(t *testing.T) {
+	p := ghaPlan(t, "SCN-606")
+	for _, tc := range []struct{ ref, severity, confidence string }{
+		{"v1", "low", "high"}, {"main", "high", "high"}, {"feature-x", "low", "medium"},
+	} {
+		t.Run(tc.ref, func(t *testing.T) {
+			u := ghaUnit(t, "jobs:\n  test:\n    steps:\n      - uses: anthropics/claude-code-action@"+tc.ref+"\n", "")
+			cfg, err := readCaseConfig("../../../../rules/SCN-606.tests/tp-3-owner")
+			if err != nil {
+				t.Fatal(err)
+			}
+			fs, na, err := evaluate(t.Context(), []*rules.Plan{p}, []caseUnit{{unit: u, env: rules.Env{Config: scanConfig(cfg)}}})
+			if err != nil || len(na) != 0 || len(fs) != 1 {
+				t.Fatalf("findings=%d not_assessed=%v err=%v", len(fs), na, err)
+			}
+			if d := cmp.Diff([]string{tc.severity, tc.confidence}, []string{fs[0].Severity, fs[0].Confidence}); d != "" {
+				t.Error(d)
+			}
+		})
+	}
+	for _, wf := range []string{"jobs: [", "jobs:\n  test:\n    steps:\n      - uses: ./missing\n"} {
+		res := p.Evaluate(ghaUnit(t, wf, ""), rules.Env{Config: model.NewMap(nil, model.Loc{})})
+		if res.Outcome != rules.OutcomeNotAssessed {
+			t.Errorf("outcome = %v, want not assessed", res.Outcome)
+		}
+	}
+}
+
+// TestSCN607NotAssessedExpectations keeps explicit incomplete-assessment
+// expectations exact; they cannot hide unexpected or missing records or turn
+// a negative case into a claim that unknown input was assessed.
+func TestSCN607NotAssessedExpectations(t *testing.T) {
+	var cat rules.Catalogue
+	set, err := cat.Rules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := ghaPlan(t, "SCN-607")
+	for _, tc := range []struct {
+		name, config        string
+		negative, wantError bool
+	}{
+		{name: "exact", config: "expected_not_assessed: ['SCN-607 .github/workflows/ci.yml: rule_skipped']\n"},
+		{name: "unexpected record", config: "{}\n", wantError: true},
+		{name: "wrong reason", config: "expected_not_assessed: ['SCN-607 .github/workflows/ci.yml: input_unparsed']\n", wantError: true},
+		{name: "missing record", config: "expected_not_assessed: ['SCN-607 .github/workflows/ci.yml: rule_skipped', extra]\n", wantError: true},
+		{name: "negative case", config: "expected_not_assessed: ['SCN-607 .github/workflows/ci.yml: rule_skipped']\n", negative: true, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.CopyFS(dir, os.DirFS("../../../../rules/SCN-607.tests/tp-1-absent")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "case.yaml"), []byte(tc.config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			kind := KindTruePositive
+			if tc.negative {
+				kind = KindTrueNegative
+			}
+			_, err := Verify(t.Context(), set, Case{Rule: p.Rule, Test: rules.Test{Case: tc.name, Kind: kind}, Dir: dir}, t.TempDir())
+			if (err != nil) != tc.wantError {
+				t.Fatalf("Verify = %v, want error %v", err, tc.wantError)
+			}
+		})
+	}
+}

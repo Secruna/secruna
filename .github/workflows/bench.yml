@@ -1,0 +1,159 @@
+# Hook latency benchmark and its regression gate (design notes, private: guard-runtime §20.1-§20.2,
+# NFR-3.1, NFR-0.5, NFR-0.16).
+#
+# The job builds `secruna`, runs `benchhook latency` (500 rounds over every corpus client and event,
+# 20 warm-up rounds, a fresh pre-compiled state directory) and fails when a p95, per hook process or
+# per Cursor tool call, is more than 20 % above bench/baseline-linux-amd64.json, or when the peak RSS
+# reaches 40 MiB (guard-runtime.md §2.4). An absent baseline fails: the owner records it from the
+# report this job prints (step "Show the report"). The step timings of a benchsteps build are
+# printed for attribution and gate nothing. The reference-machine gate is the owner's (G1B-owner-latency).
+#
+# The jobs concurrency-linux and concurrency-macos (guard-runtime.md §20.3, NFR-3.5) run
+# `benchhook concurrency`: 16 workers × 1,000 hooks of a secruna built with -tags benchlock,testkeys
+# against one SECRUNA_HOME across a simulated UTC midnight; they fail unless the log holds exactly
+# 16,000 records in two daily files with no duplicate seq, the chain verifies, and the lock hold time
+# is p99 <= 5 ms and max <= 20 ms. Then `benchhook kill` ends at least 200 hooks with SIGKILL and fails
+# unless the chain verifies after recovery (§8.6).
+#
+# The job bench-scan (scan-engine.md §11.3, NFR-1.1, NFR-0.5, NFR-0.16) runs
+# tools/repo-checks/bench/run.sh ci, the same script as `make bench`: it generates bench-10k and
+# bench-user, runs BenchmarkScan10k (go test ./internal/scan/... -bench Scan -benchtime 5x) and the built
+# binary five times per case, and fails when the median of bench-10k exceeds 10 s, its peak RSS reaches
+# 300 MB, bench-user exceeds 2 s, --version exceeds 100 ms, a stage exceeds twice its M1 budget of §11.2,
+# or a stage is more than 20 % slower than bench/scan-linux-amd64.txt. A change to a bench/scan-*.txt
+# baseline fails unless the pull request carries the label gate-change-reviewed (re-run after labelling).
+# It runs on every pull request (a superset of those touching internal/scan, pkg or rules) and on release tags.
+#
+# STATUS: local only. The repository has no remote; nothing here has run on a hosted runner.
+name: bench
+
+on:
+  pull_request:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  latency:
+    name: latency
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build the hook, and the hook with step timings
+        run: |
+          set -eu
+          tools/go build -o dist/secruna ./cmd/secruna
+          tools/go build -tags benchsteps -o dist/secruna-steps ./cmd/secruna
+      - name: Measure latency and RSS
+        run: tools/go run ./tools/benchhook latency --binary ./dist/secruna --runs 500 --warmup 20 --out bench/latency.json
+      - name: Show the report
+        run: cat bench/latency.json
+      - name: Step timings (attribution only)
+        run: tools/go run ./tools/benchhook latency --binary ./dist/secruna-steps --runs 50 --warmup 5 --steps --out "$RUNNER_TEMP/steps.json"
+      - name: Gate against the stored baseline (more than 20 % slower or 40 MiB RSS fails)
+        run: tools/go run ./tools/benchhook compare --baseline bench/baseline-linux-amd64.json --current bench/latency.json --max-regression 20 --max-rss-mib 40
+
+  bench-scan:
+    name: bench-scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Baselines change only with the label gate-change-reviewed
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'gate-change-reviewed') }}
+        run: |
+          set -eu
+          changed=$(git diff --name-only "$BASE_SHA" HEAD -- 'bench/scan-*.txt')
+          if [ -n "$changed" ] && [ "$LABELLED" != "true" ]; then
+            printf 'bench-scan: a scan baseline changed without the label gate-change-reviewed:\n%s\n' "$changed"
+            exit 1
+          fi
+      - name: Wall time, RSS, per-stage budgets and the 20 % regression gate (bench/scan-linux-amd64.txt)
+        run: tools/repo-checks/bench/run.sh ci "$RUNNER_TEMP/bench"
+
+  concurrency-linux:
+    name: concurrency and kill (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Concurrency across a simulated midnight (16 workers x 1,000 hooks)
+        run: tools/go run -tags benchlock ./tools/benchhook concurrency --workers 16 --calls 1000
+      - name: Kill test (at least 200 SIGKILLs, then the chain verifies)
+        if: ${{ !cancelled() }}
+        run: tools/go run -tags benchlock ./tools/benchhook kill --kills 200
+
+  concurrency-macos:
+    name: concurrency and kill (macos)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Concurrency across a simulated midnight (16 workers x 1,000 hooks)
+        run: tools/go run -tags benchlock ./tools/benchhook concurrency --workers 16 --calls 1000
+      - name: Kill test (at least 200 SIGKILLs, then the chain verifies)
+        if: ${{ !cancelled() }}
+        run: tools/go run -tags benchlock ./tools/benchhook kill --kills 200

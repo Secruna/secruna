@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/trust/v1.json",
+  "title": "Repository-policy trust store",
+  "description": "$SECRUNA_HOME/state/trust.json (guard-runtime.md §12.1, PR-31). The hook applies a repository policy only when an entry matches its root and current SHA-256.",
+  "type": "object",
+  "required": [
+    "schema",
+    "entries"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "secruna.trust/v1"
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "repo_root",
+          "repo_remote",
+          "policy_sha256",
+          "trusted_at"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "repo_root": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Absolute, normalised repository root (local file; never uploaded)."
+          },
+          "repo_remote": {
+            "type": "string",
+            "maxLength": 2048,
+            "description": "Normalised remote, or '<local>'."
+          },
+          "policy_sha256": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "trusted_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+          },
+          "lint": {
+            "type": "object",
+            "required": [
+              "errors",
+              "warnings"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "errors": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "warnings": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

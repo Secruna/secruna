@@ -1,0 +1,239 @@
+{
+  "nodes": [
+    {
+      "kind": "mcp_server",
+      "unit": "github.com/acme/app",
+      "file": ".mcp.json",
+      "scope": "project",
+      "client": "claude-code",
+      "git_tracked": null,
+      "also_read_by": [],
+      "privacy_restricted": false,
+      "name": "files",
+      "server": "files",
+      "key": "/mcpServers/files",
+      "transport": "stdio",
+      "command": "npx",
+      "command_line": "npx -y @acme/mcp-files@1.4.2",
+      "command_base": "npx",
+      "args": [
+        "-y",
+        "@acme/mcp-files@1.4.2"
+      ],
+      "cwd": null,
+      "env": {
+        "LINEAR_API_KEY": "${LINEAR_API_KEY}"
+      },
+      "env_keys": [
+        "LINEAR_API_KEY"
+      ],
+      "url": null,
+      "url_host": null,
+      "url_scheme": null,
+      "headers": {},
+      "header_keys": [],
+      "helper_commands": [],
+      "launch_id": "sl1:8fjgv8f4dwey3y0nahmjvhdtsk",
+      "pinned": true,
+      "package": {
+        "coordinate": "npm:@acme/mcp-files@1.4.2",
+        "pinned": true
+      },
+      "env_var_names": [],
+      "env_file": null,
+      "auth": {},
+      "oauth": null,
+      "approval": {
+        "mode": null,
+        "tools": []
+      },
+      "enabled": null
+    },
+    {
+      "kind": "mcp_server",
+      "unit": "github.com/acme/app",
+      "file": ".mcp.json",
+      "scope": "project",
+      "client": "claude-code",
+      "git_tracked": null,
+      "also_read_by": [],
+      "privacy_restricted": false,
+      "name": "docs",
+      "server": "docs",
+      "key": "/mcpServers/docs",
+      "transport": "http",
+      "command": null,
+      "command_line": null,
+      "command_base": null,
+      "args": [],
+      "cwd": null,
+      "env": {},
+      "env_keys": [],
+      "url": "https://mcp.example.com/v1/mcp",
+      "url_host": "mcp.example.com",
+      "url_scheme": "https",
+      "headers": {
+        "Authorization": "Bearer ${DOCS_TOKEN}"
+      },
+      "header_keys": [
+        "Authorization"
+      ],
+      "helper_commands": [
+        {
+          "key": "headersHelper",
+          "command": "./bin/mcp-headers.sh"
+        }
+      ],
+      "launch_id": "sl1:6hehcsrpnfn45je6sj9p588cex",
+      "pinned": null,
+      "package": null,
+      "env_var_names": [],
+      "env_file": null,
+      "auth": {},
+      "oauth": null,
+      "approval": {
+        "mode": null,
+        "tools": []
+      },
+      "enabled": null
+    },
+    {
+      "kind": "mcp_server",
+      "unit": "user",
+      "file": "~/.claude.json",
+      "scope": "user",
+      "client": "claude-code",
+      "git_tracked": null,
+      "also_read_by": [],
+      "privacy_restricted": true,
+      "name": "files",
+      "server": "files",
+      "key": "/mcpServers/files",
+      "transport": "stdio",
+      "command": "npx",
+      "command_line": "npx -y @acme/mcp-files@1.4.2",
+      "command_base": "npx",
+      "args": [
+        "-y",
+        "@acme/mcp-files@1.4.2"
+      ],
+      "cwd": null,
+      "env": {
+        "LINEAR_API_KEY": "<reference>"
+      },
+      "env_keys": [
+        "LINEAR_API_KEY"
+      ],
+      "url": null,
+      "url_host": null,
+      "url_scheme": null,
+      "headers": {},
+      "header_keys": [],
+      "helper_commands": null,
+      "launch_id": "sl1:8fjgv8f4dwey3y0nahmjvhdtsk",
+      "pinned": true,
+      "package": {
+        "coordinate": "npm:@acme/mcp-files@1.4.2",
+        "pinned": true
+      },
+      "env_var_names": [],
+      "env_file": null,
+      "auth": {},
+      "oauth": null,
+      "approval": {
+        "mode": null,
+        "tools": []
+      },
+      "enabled": null
+    },
+    {
+      "kind": "mcp_server",
+      "unit": "user",
+      "file": "~/.claude.json",
+      "scope": "local",
+      "client": "claude-code",
+      "git_tracked": null,
+      "also_read_by": [],
+      "privacy_restricted": true,
+      "name": "tracker",
+      "server": "tracker",
+      "key": "/projects/~1work~1acme/mcpServers/tracker",
+      "transport": "stdio",
+      "command": "/work/acme/bin/tracker-mcp",
+      "command_line": "/work/acme/bin/tracker-mcp --root /work/acme",
+      "command_base": "tracker-mcp",
+      "args": [
+        "--root",
+        "/work/acme"
+      ],
+      "cwd": null,
+      "env": {
+        "GITHUB_TOKEN": "<secret:password_pair>",
+        "TEAM": "<not_secret>"
+      },
+      "env_keys": [
+        "GITHUB_TOKEN",
+        "TEAM"
+      ],
+      "url": null,
+      "url_host": null,
+      "url_scheme": null,
+      "headers": {},
+      "header_keys": [],
+      "helper_commands": null,
+      "launch_id": "sl1:1fyp15tv9qq0awwn09wv9cs1cc",
+      "pinned": null,
+      "package": null,
+      "env_var_names": [],
+      "env_file": null,
+      "auth": {},
+      "oauth": null,
+      "approval": {
+        "mode": null,
+        "tools": []
+      },
+      "enabled": null
+    },
+    {
+      "kind": "mcp_server",
+      "unit": "user",
+      "file": "/etc/claude-code/managed-mcp.json",
+      "scope": "managed",
+      "client": "claude-code",
+      "git_tracked": null,
+      "also_read_by": [],
+      "privacy_restricted": false,
+      "name": "approved",
+      "server": "approved",
+      "key": "/mcpServers/approved",
+      "transport": "http",
+      "command": null,
+      "command_line": null,
+      "command_base": null,
+      "args": [],
+      "cwd": null,
+      "env": {},
+      "env_keys": [],
+      "url": "https://tools.example.com/mcp",
+      "url_host": "tools.example.com",
+      "url_scheme": "https",
+      "headers": {},
+      "header_keys": [],
+      "helper_commands": [],
+      "launch_id": "sl1:q7w0ba79nwgwjkhdezfasdqhzs",
+      "pinned": null,
+      "package": null,
+      "env_var_names": [],
+      "env_file": null,
+      "auth": {},
+      "oauth": null,
+      "approval": {
+        "mode": null,
+        "tools": []
+      },
+      "enabled": null
+    }
+  ],
+  "diagnostics": [],
+  "unparsed": []
+}

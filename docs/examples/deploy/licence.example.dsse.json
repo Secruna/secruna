@@ -1,0 +1,10 @@
+{
+  "payloadType": "application/vnd.secruna.licence.v1+json",
+  "payload": "eyJjdXN0b21lciI6eyJuYW1lIjoiRXhhbXBsZSBDdXN0b21lciBMdGQiLCJyZWZlcmVuY2UiOiJPUkRFUi0wMDAxIn0sImV4cGlyZXNfYXQiOiIyMDI3LTExLTIyVDAwOjAwOjAwLjAwMFoiLCJmZWF0dXJlcyI6WyJjb250cm9sIiwiZXZpZGVuY2UiLCJnYXRld2F5Il0sImdyYWNlX2RheXMiOjMwLCJpc3N1ZWRfYXQiOiIyMDI2LTExLTIyVDEwOjAwOjAwLjAwMFoiLCJsaWNlbmNlX2lkIjoibGljXzAxamQ0ZDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwibm90X2JlZm9yZSI6IjIwMjYtMTEtMjJUMDA6MDA6MDAuMDAwWiIsInBsYW4iOiJlbnRlcnByaXNlIiwic2NoZW1hIjoic2VjcnVuYS5saWNlbmNlL3YxIiwic2VhdHMiOjEyMH0=",
+  "signatures": [
+    {
+      "keyid": "secruna-licence-TEST",
+      "sig": "wMHckcnJQbHfJJvelEKRPzfkJPRwc+QC5UsmXdcEyZCl6o0SGU4wbzSRhoHX3lPo0T5MsIT1TABfaKdEvNH5BA=="
+    }
+  ]
+}

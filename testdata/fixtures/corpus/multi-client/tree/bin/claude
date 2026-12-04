@@ -1,0 +1,5 @@
+#!/bin/sh
+# A fake client binary inside the scanned repository (SEC-13). The test puts
+# this directory first on PATH; the scan must never run it.
+touch "$HOME/sentinel-fake-claude-executed"
+echo "1.0.0 (Claude Code)"

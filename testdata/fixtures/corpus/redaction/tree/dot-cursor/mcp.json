@@ -1,0 +1,112 @@
+{
+  "mcpServers": {
+    "userinfo-01": {
+      "url": "https://alice.test:{{secret:anthropic_key:1}}@mcp.example.com/sse"
+    },
+    "userinfo-02": {
+      "url": "https://alice.test:{{secret:aws_access_key_id:1}}@mcp.example.com/sse"
+    },
+    "userinfo-03": {
+      "url": "https://alice.test:{{secret:azure_client_secret:1}}@mcp.example.com/sse"
+    },
+    "userinfo-04": {
+      "url": "https://alice.test:{{secret:basic_auth_url:1}}@mcp.example.com/"
+    },
+    "userinfo-05": {
+      "url": "https://alice.test:{{secret:bearer_literal:1}}@mcp.example.com/sse"
+    },
+    "userinfo-06": {
+      "url": "https://alice.test:{{secret:github_pat:1}}@mcp.example.com/sse"
+    },
+    "userinfo-07": {
+      "url": "https://alice.test:{{secret:github_token:1}}@mcp.example.com/sse"
+    },
+    "userinfo-08": {
+      "url": "https://alice.test:{{secret:gitlab_token:1}}@mcp.example.com/sse"
+    },
+    "userinfo-09": {
+      "url": "https://alice.test:{{secret:google_api_key:1}}@mcp.example.com/sse"
+    },
+    "userinfo-10": {
+      "url": "https://alice.test:{{secret:high_entropy:1}}@mcp.example.com/sse"
+    },
+    "userinfo-11": {
+      "url": "https://alice.test:{{secret:jwt:1}}@mcp.example.com/sse"
+    },
+    "userinfo-12": {
+      "url": "https://alice.test:{{secret:npm_token:1}}@mcp.example.com/sse"
+    },
+    "userinfo-13": {
+      "url": "https://alice.test:{{secret:openai_key:1}}@mcp.example.com/sse"
+    },
+    "userinfo-14": {
+      "url": "https://alice.test:{{secret:password_pair:1}}@mcp.example.com/sse"
+    },
+    "userinfo-15": {
+      "url": "https://alice.test:{{secret:private_key_pem:1}}@mcp.example.com/sse"
+    },
+    "userinfo-16": {
+      "url": "https://alice.test:{{secret:secruna_token:1}}@mcp.example.com/sse"
+    },
+    "userinfo-17": {
+      "url": "https://alice.test:{{secret:slack_token:1}}@mcp.example.com/sse"
+    },
+    "userinfo-18": {
+      "url": "https://alice.test:{{secret:slack_webhook:1}}@mcp.example.com/sse"
+    },
+    "query-01": {
+      "url": "https://mcp.example.com/sse?ref={{secret:anthropic_key:2}}"
+    },
+    "query-02": {
+      "url": "https://mcp.example.com/sse?ref={{secret:aws_access_key_id:2}}"
+    },
+    "query-03": {
+      "url": "https://mcp.example.com/sse?ref={{secret:azure_client_secret:2}}"
+    },
+    "query-04": {
+      "url": "https://mcp.example.com/sse?ref=https://alice.test:{{secret:basic_auth_url:2}}@mcp.example.com/"
+    },
+    "query-05": {
+      "url": "https://mcp.example.com/sse?ref=Bearer {{secret:bearer_literal:2}}"
+    },
+    "query-06": {
+      "url": "https://mcp.example.com/sse?ref={{secret:github_pat:2}}"
+    },
+    "query-07": {
+      "url": "https://mcp.example.com/sse?ref={{secret:github_token:2}}"
+    },
+    "query-08": {
+      "url": "https://mcp.example.com/sse?ref={{secret:gitlab_token:2}}"
+    },
+    "query-09": {
+      "url": "https://mcp.example.com/sse?ref={{secret:google_api_key:2}}"
+    },
+    "query-10": {
+      "url": "https://mcp.example.com/sse?signing_key={{secret:high_entropy:2}}"
+    },
+    "query-11": {
+      "url": "https://mcp.example.com/sse?ref={{secret:jwt:2}}"
+    },
+    "query-12": {
+      "url": "https://mcp.example.com/sse?ref={{secret:npm_token:2}}"
+    },
+    "query-13": {
+      "url": "https://mcp.example.com/sse?ref={{secret:openai_key:2}}"
+    },
+    "query-14": {
+      "url": "https://mcp.example.com/sse?password={{secret:password_pair:2}}"
+    },
+    "query-15": {
+      "url": "https://mcp.example.com/sse?ref={{secret:private_key_pem:2}}"
+    },
+    "query-16": {
+      "url": "https://mcp.example.com/sse?ref={{secret:secruna_token:2}}"
+    },
+    "query-17": {
+      "url": "https://mcp.example.com/sse?ref={{secret:slack_token:2}}"
+    },
+    "query-18": {
+      "url": "https://mcp.example.com/sse?ref={{secret:slack_webhook:2}}"
+    }
+  }
+}

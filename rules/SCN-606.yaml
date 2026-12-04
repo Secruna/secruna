@@ -1,0 +1,58 @@
+# scan-rules-catalogue §4.6; scan-engine D-11.
+schema: secruna.rule/v1
+id: SCN-606
+version: 1
+title: Agent action not pinned to a commit
+target: gha
+priority: must
+release: scan-0.1
+asi: [ASI04]
+tags: [supply-chain, gha]
+confidence: high
+severity:
+  default: medium
+  cases:
+    - id: branch
+      when: {path: /uses/ref_kind, equals: branch}
+      severity: high
+    - id: accepted-owner
+      when: {path: /uses/owner, in_config: accept_tag_pinning_for}
+      severity: low
+    - id: unknown-ref
+      when: {path: /uses/ref_kind, equals: unknown}
+      confidence: medium
+description:
+  checks: Agent action references other than commit SHAs, unless actions.lock is present.
+  rationale: A mutable action reference can change the code run with the job credentials.
+  false_positives: Accepted owners lower tag-like references to low; branch references remain high.
+remediation: Pin the action to a full commit SHA and let a dependency bot propose updates.
+references:
+  - title: GitHub Actions integration contract
+    url: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+    kind: vendor
+match:
+  subject: {kind: step, filter: {client: github-actions, is_agent: true}}
+  where:
+    all_of:
+      - {path: /uses, type: object}
+      - {path: /uses/ref_kind, not_equals: sha}
+      - unit_lacks:
+          subject: {kind: file}
+          where: {path: /path, equals: .github/workflows/actions.lock}
+report:
+  message: "Agent action {{action}} uses a mutable reference {{ref}}."
+  location: subject
+  evidence:
+    workflow: {from: 'path:/workflow'}
+    job: {from: 'path:/job'}
+    action: {from: 'path:/uses/repo'}
+    ref: {from: 'path:/uses/ref'}
+    ref_kind: {from: 'path:/uses/ref_kind'}
+tests:
+  - {case: tp-1-tag, kind: true_positive, description: Version tag is medium.}
+  - {case: tp-2-branch, kind: true_positive, description: Branch is high.}
+  - {case: tp-3-owner, kind: true_positive, description: Configured owner tag is low.}
+  - {case: tp-4-unknown, kind: true_positive, description: Unknown reference is medium with medium confidence.}
+  - {case: tn-1-sha, kind: true_negative, description: Full commit SHA.}
+  - {case: tn-2-lock, kind: true_negative, description: Unit has actions.lock.}
+  - {case: tn-3-nonagent, kind: true_negative, description: Non-agent action.}

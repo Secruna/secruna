@@ -1,0 +1,72 @@
+[
+  {
+    "rule_id": "SCN-303",
+    "severity": "high",
+    "scope": "project",
+    "git_tracked": true,
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 4
+    },
+    "evidence": {
+      "key": "doc.mcp_servers.docs.command",
+      "event": null,
+      "command_redacted": "npx",
+      "command_sha256": "sha256:7c2a28952d52623862fcaf24dae08cddf49e82946269ed0be843a0ac97daef62",
+      "severity_modifiers": [
+        {
+          "modifier": "git_tracked",
+          "from": "medium",
+          "to": "high"
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-303",
+    "severity": "high",
+    "scope": "project",
+    "git_tracked": true,
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 9
+    },
+    "evidence": {
+      "key": "doc.mcp_servers.remote.http_headers_helper",
+      "command_redacted": "./scripts/token.sh",
+      "command_sha256": "sha256:bf69ca2f92e9afe0676508c1488e231902f0d731e3360fe62e933609f76d9d61",
+      "severity_modifiers": [
+        {
+          "modifier": "git_tracked",
+          "from": "medium",
+          "to": "high"
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-303",
+    "severity": "high",
+    "scope": "project",
+    "git_tracked": true,
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 16
+    },
+    "evidence": {
+      "key": "command_line",
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "handler_type": "command",
+      "command_redacted": "python3 /opt/acme/check.py",
+      "command_sha256": "sha256:0a608d23fb4afd524d929beb9ce92fe46dbc30c30d74ec62c0072bd08283e49a",
+      "severity_modifiers": [
+        {
+          "modifier": "git_tracked",
+          "from": "medium",
+          "to": "high"
+        }
+      ]
+    }
+  }
+]

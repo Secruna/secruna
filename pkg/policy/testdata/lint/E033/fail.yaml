@@ -1,0 +1,11 @@
+# layer: user
+version: 1
+name: e033
+exceptions:
+  - id: exc-0000a001
+    relaxes: user-relaxable
+    when: { kind: shell, program: npm, subcommand: install }
+    then: auto
+    reason: "Bootstrap of the new service."
+    granted_at: "2026-11-01"
+    expires: "2026-12-16"

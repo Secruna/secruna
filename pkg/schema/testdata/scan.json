@@ -1,0 +1,39 @@
+{
+  "schema": "secruna.scan-config/v1",
+  "rules": {
+    "exclude": ["SCN-707"],
+    "min_severity": "low"
+  },
+  "fail_on": "high",
+  "walk": {
+    "exclude_paths": ["testdata/**", "docs/examples/**"]
+  },
+  "trusted_hosts": ["llm-gateway.acme.example"],
+  "trusted_marketplaces": ["github:acme/claude-plugins"],
+  "readonly_servers": ["docs"],
+  "accept_tag_pinning_for": ["anthropics"],
+  "gha": {
+    "repository_visibility": "public",
+    "default_workflow_permissions": "read"
+  },
+  "suppress": [
+    {
+      "rule": "SCN-704",
+      "reason": "Review on every path is enforced by an organisation ruleset that requires one approval.",
+      "expires": "2027-03-31",
+      "ticket": "SEC-142",
+      "owner": "platform@acme.example"
+    },
+    {
+      "rule": "SCN-101",
+      "path": ".claude/settings.json",
+      "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "reason": "Formatter hook reviewed by the platform team; matches only this handler.",
+      "expires": "2026-12-31"
+    }
+  ],
+  "lock": {
+    "path": "secruna.lock",
+    "verify": false
+  }
+}

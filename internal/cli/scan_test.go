@@ -1,0 +1,798 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package cli_test
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/internal/scan/discover/gitindex"
+	"github.com/secruna/secruna/internal/scan/rules/ruletest"
+)
+
+// fixtureDir is the skeleton repository. Its files use a dot- prefix
+// instead of a dot so fixture configuration stays separate from live
+// configuration and git metadata. The test materialises the tree into a
+// temporary directory before it scans.
+const fixtureDir = "../../testdata/fixtures/skeleton/repo"
+
+// syntheticBody is the part of the synthetic value after its prefix; it must
+// not appear in any output either.
+const syntheticBody = "0123456789abcdefghij" + "ABCDEFGHIJKL"
+
+// syntheticToken is the value of {{secret:password_pair:1}}, assembled from
+// parts so that no secret-shaped literal is stored (testdata/README.md).
+const syntheticToken = "lin" + "_api_" + syntheticBody
+
+// The finding of the skeleton fixture.
+const (
+	wantRule = "SCN-501"
+	wantPath = ".mcp.json"
+	wantKey  = "/mcpServers/linear/env/LINEAR_API_KEY"
+	wantUnit = "github.com/acme/app"
+	// wantSeverity is the severity the design gives this fixture while its
+	// git state is unknown (git_tracked null): SCN-501 gives critical only
+	// when git_tracked is true (case "tracked", scan-engine §2.7, §4.6).
+	// This fixture has no git index, so the severity is high; critical is
+	// covered by the cases with a synthesised index.
+	wantSeverity = "high"
+)
+
+var templateRE = regexp.MustCompile(`\{\{secret:([a-z_]+):([0-9]+)\}\}`)
+
+// openRoot opens dir as an os.Root that the test closes.
+func openRoot(t *testing.T, dir string) *os.Root {
+	t.Helper()
+
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("open %s: %v", dir, err)
+	}
+
+	t.Cleanup(func() { _ = r.Close() })
+
+	return r
+}
+
+// materialise copies the fixture to dst, renaming every path element that
+// starts with dot- to start with a dot and expanding the secret templates.
+// An unknown template fails the test.
+func materialise(t *testing.T, dst string) {
+	t.Helper()
+
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		t.Fatalf("create %s: %v", dst, err)
+	}
+
+	src, out := openRoot(t, fixtureDir), openRoot(t, dst)
+
+	err := fs.WalkDir(src.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || p == "." {
+			return err
+		}
+
+		parts := strings.Split(p, "/")
+		for i, s := range parts {
+			if rest, ok := strings.CutPrefix(s, "dot-"); ok {
+				parts[i] = "." + rest
+			}
+		}
+
+		name := filepath.FromSlash(strings.Join(parts, "/"))
+		if d.IsDir() {
+			return out.MkdirAll(name, 0o755)
+		}
+
+		data, err := src.ReadFile(filepath.FromSlash(p))
+		if err != nil {
+			return err
+		}
+
+		data = templateRE.ReplaceAllFunc(data, func(m []byte) []byte {
+			sub := templateRE.FindSubmatch(m)
+			if string(sub[1])+":"+string(sub[2]) != "password_pair:1" {
+				t.Fatalf("unknown secret template %s", m)
+			}
+
+			return []byte(syntheticToken)
+		})
+
+		return out.WriteFile(name, data, 0o644)
+	})
+	if err != nil {
+		t.Fatalf("materialise fixture: %v", err)
+	}
+}
+
+// treeHash hashes every path, type, mode and content below dir in walk
+// (lexical) order.
+func treeHash(t *testing.T, dir string) string {
+	t.Helper()
+
+	r := openRoot(t, dir)
+	h := sha256.New()
+
+	err := fs.WalkDir(r.FS(), ".", func(p string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		fi, err := r.Lstat(filepath.FromSlash(p))
+		if err != nil {
+			return err
+		}
+
+		h.Write([]byte(p + "\x00" + fi.Mode().String() + "\x00"))
+
+		if fi.Mode().IsRegular() {
+			data, err := r.ReadFile(filepath.FromSlash(p))
+			if err != nil {
+				return err
+			}
+
+			sum := sha256.Sum256(data)
+			h.Write(sum[:])
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("hash tree: %v", err)
+	}
+
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// Keep the build until TestMain exits. Callers link it into their own temporary
+// directories without opening an executable for writing during concurrent exec.
+var binaryCache struct { //nolint:gochecknoglobals // one compiled fixture per test process
+	once sync.Once
+	dir  string
+	path string
+	err  error
+}
+
+// buildBinary builds cmd/secruna once with the go command of the running test. On
+// Windows the file needs the .exe suffix: go build -o does not add it, and
+// os/exec does not start an absolute path without a PATHEXT extension.
+func buildBinary(t *testing.T) string {
+	t.Helper()
+
+	bin := filepath.Join(t.TempDir(), "secruna")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+
+	binaryCache.once.Do(func() {
+		binaryCache.dir, binaryCache.err = os.MkdirTemp("", "secruna-cli-test-")
+		if binaryCache.err != nil {
+			return
+		}
+		binaryCache.path = filepath.Join(binaryCache.dir, filepath.Base(bin))
+		cmd := exec.CommandContext(t.Context(), "go", "build", "-o", binaryCache.path, "github.com/secruna/secruna/cmd/secruna")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			binaryCache.err = fmt.Errorf("go build: %w\n%s", err, out)
+		}
+	})
+	if binaryCache.err != nil {
+		t.Fatalf("build binary fixture: %v", binaryCache.err)
+	}
+	if err := os.Link(binaryCache.path, bin); err != nil {
+		t.Fatalf("link binary fixture: %v", err)
+	}
+
+	return bin
+}
+
+type run struct {
+	stdout, stderr string
+	code           int
+}
+
+// runBinary runs the binary in dir with HOME at dir/home (which need not
+// exist) and no other variable, so that --scope user and all never read the
+// home directory of the person or runner that tests.
+func runBinary(t *testing.T, bin, dir string, args ...string) run {
+	t.Helper()
+
+	var stdout, stderr bytes.Buffer
+
+	cmd := exec.CommandContext(t.Context(), bin, args...)
+	cmd.Dir = dir
+	cmd.Env = []string{"HOME=" + filepath.Join(dir, "home"), "PATH=/usr/bin:/bin"}
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+
+	code := 0
+	if err := cmd.Run(); err != nil {
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) {
+			t.Fatalf("run %v: %v", args, err)
+		}
+
+		code = ee.ExitCode()
+	}
+
+	return run{stdout: stdout.String(), stderr: stderr.String(), code: code}
+}
+
+type result struct {
+	Schema   string `json:"schema"`
+	Findings []struct {
+		RuleID          string          `json:"rule_id"`
+		Severity        string          `json:"severity"`
+		Unit            string          `json:"unit"`
+		CountsForFailOn *bool           `json:"counts_for_fail_on"`
+		GitTracked      json.RawMessage `json:"git_tracked"`
+		Location        struct {
+			Path string `json:"path"`
+			Key  string `json:"key"`
+		} `json:"location"`
+		Evidence struct {
+			Secret struct {
+				Pattern string `json:"pattern"`
+				Prefix4 string `json:"prefix4"`
+				Length  int    `json:"length"`
+				SHA256  string `json:"sha256_8"`
+			} `json:"secret"`
+		} `json:"evidence"`
+	} `json:"findings"`
+	Run struct {
+		ExitCode int    `json:"exit_code"`
+		FailOn   string `json:"fail_on"`
+	} `json:"run"`
+}
+
+func decode(t *testing.T, data string) result {
+	t.Helper()
+
+	var r result
+	if err := json.Unmarshal([]byte(data), &r); err != nil {
+		t.Fatalf("output is not a JSON result: %v\n%s", err, data)
+	}
+
+	return r
+}
+
+// checkFinding asserts the one finding of the skeleton and that its
+// fail-on flag and the recorded exit code match the run.
+func checkFinding(t *testing.T, r result, failOn string, counts bool, exit int) {
+	t.Helper()
+
+	if r.Schema != "secruna.scan/v1" {
+		t.Errorf("schema = %q, want secruna.scan/v1", r.Schema)
+	}
+
+	if len(r.Findings) != 1 {
+		t.Fatalf("findings = %d, want exactly 1", len(r.Findings))
+	}
+
+	f := r.Findings[0]
+	if f.RuleID != wantRule || f.Severity != wantSeverity || f.Location.Path != wantPath || f.Location.Key != wantKey || f.Unit != wantUnit {
+		t.Errorf("finding = (%s, %s, %s, %s, %s), want (%s, %s, %s, %s, %s)",
+			f.RuleID, f.Severity, f.Location.Path, f.Location.Key, f.Unit, wantRule, wantSeverity, wantPath, wantKey, wantUnit)
+	}
+
+	if string(f.GitTracked) != "null" {
+		t.Errorf("git_tracked = %s, want null (unknown)", f.GitTracked)
+	}
+
+	// FR-1.8: the pattern name, the first 4 characters (none for a pattern
+	// whose prefix is not public), the length and the first 8 hex characters
+	// of the SHA-256 of the value; nothing else of it.
+	sum := sha256.Sum256([]byte(syntheticToken))
+	gotSecret := []string{f.Evidence.Secret.Pattern, f.Evidence.Secret.Prefix4, fmt.Sprint(f.Evidence.Secret.Length), f.Evidence.Secret.SHA256}
+	wantSecret := []string{"password_pair", "", fmt.Sprint(len(syntheticToken)), hex.EncodeToString(sum[:4])}
+	if diff := cmp.Diff(wantSecret, gotSecret); diff != "" {
+		t.Errorf("evidence.secret (pattern, prefix4, length, sha256_8) (-want +got):\n%s", diff)
+	}
+
+	if f.CountsForFailOn == nil || *f.CountsForFailOn != counts {
+		t.Errorf("counts_for_fail_on = %v, want %v", f.CountsForFailOn, counts)
+	}
+
+	if r.Run.ExitCode != exit || r.Run.FailOn != failOn {
+		t.Errorf("run = (exit_code %d, fail_on %q), want (%d, %q)", r.Run.ExitCode, r.Run.FailOn, exit, failOn)
+	}
+}
+
+// checkNoToken asserts that no output carries the expanded token or its
+// random part (FR-1.8).
+func checkNoToken(t *testing.T, outputs ...string) {
+	t.Helper()
+
+	for _, out := range outputs {
+		if strings.Contains(out, syntheticToken) || strings.Contains(out, syntheticBody) {
+			t.Errorf("output carries the token:\n%s", out)
+		}
+	}
+}
+
+// TestScanSkeletonEndToEnd runs the built binary on the skeleton fixture:
+// one SCN-501 finding, exit codes 0, 1, 2 and 3, no token in any output, and the scanned tree unchanged (FR-1.1, FR-1.8, FR-1.10,
+// FR-1.20).
+func TestScanSkeletonEndToEnd(t *testing.T) {
+	bin := buildBinary(t)
+	work := t.TempDir()
+	repo := filepath.Join(work, "repo")
+	materialise(t, repo)
+
+	if _, err := os.Stat(filepath.Join(repo, ".git", "config")); err != nil {
+		t.Fatalf("materialised fixture has no .git/config: %v", err)
+	}
+
+	before := treeHash(t, repo)
+
+	t.Run("finding exits 1", func(t *testing.T) {
+		got := runBinary(t, bin, work, "scan", repo, "--output", "json")
+		if got.code != 1 {
+			t.Fatalf("exit code = %d, want 1; stderr:\n%s", got.code, got.stderr)
+		}
+
+		checkFinding(t, decode(t, got.stdout), "high", true, 1)
+		checkNoToken(t, got.stdout, got.stderr)
+	})
+
+	// FR-1.1: without a PATH the current directory is scanned. The binary runs inside the work tree and gets no PATH.
+	t.Run("no PATH scans the current directory", func(t *testing.T) {
+		got := runBinary(t, bin, repo, "scan", "--output", "json")
+		if got.code != 1 {
+			t.Fatalf("exit code = %d, want 1; stderr:\n%s", got.code, got.stderr)
+		}
+
+		checkFinding(t, decode(t, got.stdout), "high", true, 1)
+		checkNoToken(t, got.stdout, got.stderr)
+	})
+
+	t.Run("fail-on none exits 0", func(t *testing.T) {
+		got := runBinary(t, bin, work, "scan", repo, "--output", "json", "--fail-on", "none")
+		if got.code != 0 {
+			t.Fatalf("exit code = %d, want 0; stderr:\n%s", got.code, got.stderr)
+		}
+
+		checkFinding(t, decode(t, got.stdout), "none", false, 0)
+		checkNoToken(t, got.stdout, got.stderr)
+	})
+
+	t.Run("output file", func(t *testing.T) {
+		out := filepath.Join(work, "result.json")
+
+		got := runBinary(t, bin, work, "scan", repo, "--output=json="+out)
+		if got.code != 1 || got.stdout != "" {
+			t.Fatalf("exit code = %d, stdout %q; want 1 and nothing on stdout; stderr:\n%s", got.code, got.stdout, got.stderr)
+		}
+
+		data, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatalf("read result file: %v", err)
+		}
+
+		checkFinding(t, decode(t, string(data)), "high", true, 1)
+		checkNoToken(t, string(data), got.stderr)
+	})
+
+	t.Run("unknown flag exits 2", func(t *testing.T) {
+		got := runBinary(t, bin, work, "scan", repo, "--no-such-flag")
+		if got.code != 2 || got.stdout != "" {
+			t.Fatalf("exit code = %d, stdout empty = %t; want 2 and empty stdout", got.code, got.stdout == "")
+		}
+
+		const want = "secruna scan: unknown command, unknown flag, missing flag value or invalid flag value\n\nUsage:"
+		if !strings.HasPrefix(got.stderr, want) || !strings.Contains(got.stderr, "secruna scan [PATH...]") {
+			t.Errorf("stderr = %q, want flag usage diagnostic and scan usage", got.stderr)
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"unknown fail-on", []string{"scan", repo, "--fail-on", "severe"}},
+		{"unknown output", []string{"scan", repo, "--output", "xml"}},
+		{"empty sarif file", []string{"scan", repo, "--output", "sarif="}},
+		{"sarif flag without sarif output", []string{"scan", repo, "--output", "json", "--sarif-category", "x"}},
+		{"sarif split with sarif file", []string{"scan", repo, "--output", "sarif=" + filepath.Join(work, "x.sarif"), "--sarif-split", work}},
+		{"empty sarif category", []string{"scan", repo, "--output", "sarif", "--sarif-category", ""}},
+		{"sarif category with trailing slash", []string{"scan", repo, "--output", "sarif", "--sarif-category", "x/"}},
+		{"sarif category with empty segment", []string{"scan", repo, "--output", "sarif", "--sarif-category", "x//y"}},
+		{"sarif category with control character", []string{"scan", repo, "--output", "sarif", "--sarif-category", "x\x01y"}},
+		{"sarif category over 100 characters", []string{"scan", repo, "--output", "sarif", "--sarif-category", strings.Repeat("x", 101)}},
+		{"no such path", []string{"scan", filepath.Join(work, "absent")}},
+	} {
+		t.Run(tc.name+" exits 2", func(t *testing.T) {
+			got := runBinary(t, bin, work, tc.args...)
+			if got.code != 2 || got.stdout != "" {
+				t.Fatalf("exit code = %d, stdout %q; want 2 and nothing on stdout", got.code, got.stdout)
+			}
+		})
+	}
+
+	t.Run("scan help exits 0", func(t *testing.T) {
+		got := runBinary(t, bin, work, "scan", "--help")
+		if got.code != 0 || !strings.Contains(got.stdout, "--fail-on") {
+			t.Fatalf("exit code = %d, stdout %q; want 0 and the flags of scan", got.code, got.stdout)
+		}
+	})
+
+	t.Run("write failure exits 3 without output", func(t *testing.T) {
+		out := filepath.Join(work, "no-such-dir", "result.json")
+
+		got := runBinary(t, bin, work, "scan", repo, "--output", "json="+out)
+		if got.code != 3 || got.stdout != "" {
+			t.Fatalf("exit code = %d, stdout %q; want 3 and nothing on stdout", got.code, got.stdout)
+		}
+
+		if _, err := os.Stat(out); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("result file exists after a failed write: %v", err)
+		}
+
+		checkNoToken(t, got.stderr)
+	})
+
+	// Atomic output at the caller: a JSON result aimed at
+	// a directory without write permission exits 3, leaves no temporary or
+	// partial file there, and removes the output that this run had already
+	// written to a writable path.
+	t.Run("unwritable directory exits 3 and keeps no output", func(t *testing.T) {
+		locked := filepath.Join(work, "locked")
+		if err := os.Mkdir(locked, 0o750); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.Chmod(locked, 0o555); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o750) })
+
+		first := filepath.Join(work, "first.json")
+		out := filepath.Join(locked, "result.json")
+
+		got := runBinary(t, bin, work, "scan", repo, "--output", "json="+first, "--output", "json="+out)
+		if got.code != 3 || got.stdout != "" {
+			t.Fatalf("exit code = %d, stdout %q; want 3 and nothing on stdout", got.code, got.stdout)
+		}
+
+		entries, err := os.ReadDir(locked)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(entries) != 0 {
+			t.Errorf("unwritable directory holds %d entries after a failed write, want none", len(entries))
+		}
+
+		if _, err := os.Stat(first); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the output written before the failure was kept: %v", err)
+		}
+
+		checkNoToken(t, got.stderr)
+	})
+
+	// Exercise the actual index reader and rule through the built binary,
+	// including the ghp_ token form (§2.7, §4.6).
+	for _, tc := range []struct {
+		name, tracked, severity string
+		index                   bool
+		paths                   []string
+		exit                    int
+	}{
+		{"unknown git state", "null", "high", false, nil, 0},
+		{"untracked file", "false", "high", true, nil, 0},
+		{"tracked file", "true", "critical", true, []string{wantPath}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			materialise(t, dir)
+			data, tokens, err := ruletest.Expand([]byte(`{"mcpServers":{"acme":{"command":"acme","env":{"API_KEY":"{{secret:github_token:1}}"}}}}`), "skeleton")
+			if err != nil {
+				t.Fatal(err)
+			}
+			root := openRoot(t, dir)
+			if err := root.WriteFile(wantPath, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.index {
+				files, err := gitindex.Synthesize(gitindex.Spec{Tracked: tc.paths})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := root.WriteFile(".git/index", files.Index, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := treeHash(t, dir)
+			got := runBinary(t, bin, work, "scan", dir, "--output", "json", "--fail-on", "critical")
+			if got.code != tc.exit {
+				t.Fatalf("exit code = %d, want %d", got.code, tc.exit)
+			}
+			for _, token := range tokens {
+				if strings.Contains(got.stdout, token) || strings.Contains(got.stderr, token) {
+					t.Fatal("output contains expanded token")
+				}
+			}
+			r := decode(t, got.stdout)
+			if len(r.Findings) != 1 {
+				t.Fatalf("findings = %d, want 1", len(r.Findings))
+			}
+			f := r.Findings[0]
+			want := []string{wantRule, tc.severity, tc.tracked, wantPath, "/mcpServers/acme/env/API_KEY", "github_token"}
+			if diff := cmp.Diff(want, []string{f.RuleID, f.Severity, string(f.GitTracked), f.Location.Path, f.Location.Key, f.Evidence.Secret.Pattern}); diff != "" {
+				t.Errorf("finding (-want +got):\n%s", diff)
+			}
+			if after := treeHash(t, dir); after != before {
+				t.Fatal("scanned tree changed")
+			}
+		})
+	}
+
+	if after := treeHash(t, repo); after != before {
+		t.Fatalf("scanned tree changed: hash %s before, %s after", before, after)
+	}
+}
+
+// gitRepo creates dir as a work tree whose origin is github.com/acme/<name>.
+func gitRepo(t *testing.T, dir, name string) {
+	t.Helper()
+
+	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatalf("create %s: %v", dir, err)
+	}
+
+	config := "[remote \"origin\"]\n\turl = https://github.com/acme/" + name + ".git\n"
+	if err := os.WriteFile(filepath.Join(dir, ".git", "config"), []byte(config), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+}
+
+type sarifLog struct {
+	Runs []struct {
+		AutomationDetails struct {
+			ID string `json:"id"`
+		} `json:"automationDetails"`
+		Results []struct {
+			RuleID string `json:"ruleId"`
+		} `json:"results"`
+	} `json:"runs"`
+}
+
+// TestScanSARIF runs the built binary with --output sarif: the
+// run limit of one file names --sarif-split, --sarif-split writes one file
+// per unit, and --sarif-category sets the automationDetails.id prefix
+// (FR-1.9, scan-engine §6.1).
+func TestScanSARIF(t *testing.T) {
+	bin := buildBinary(t)
+	work := t.TempDir()
+	repo := filepath.Join(work, "repo")
+	materialise(t, repo)
+
+	t.Run("category", func(t *testing.T) {
+		got := runBinary(t, bin, work, "scan", repo, "--output", "sarif", "--sarif-category", "x")
+		if got.code != 1 {
+			t.Fatalf("exit code = %d, want 1; stderr:\n%s", got.code, got.stderr)
+		}
+
+		var l sarifLog
+		if err := json.Unmarshal([]byte(got.stdout), &l); err != nil {
+			t.Fatalf("stdout is not SARIF: %v", err)
+		}
+
+		if len(l.Runs) != 1 || l.Runs[0].AutomationDetails.ID != "x/"+wantUnit+"/" || len(l.Runs[0].Results) != 1 {
+			t.Fatalf("runs = %+v, want one run x/%s/ with one result", l.Runs, wantUnit)
+		}
+
+		checkNoToken(t, got.stdout, got.stderr)
+	})
+
+	t.Run("nested category", func(t *testing.T) {
+		got := runBinary(t, bin, work, "scan", repo, "--output", "sarif", "--sarif-category", "team-a/secruna_1.0")
+		if got.code != 1 {
+			t.Fatalf("exit code = %d, want 1; stderr:\n%s", got.code, got.stderr)
+		}
+
+		var l sarifLog
+		if err := json.Unmarshal([]byte(got.stdout), &l); err != nil {
+			t.Fatalf("stdout is not SARIF: %v", err)
+		}
+
+		if len(l.Runs) != 1 || l.Runs[0].AutomationDetails.ID != "team-a/secruna_1.0/"+wantUnit+"/" {
+			t.Fatalf("runs = %+v, want one run team-a/secruna_1.0/%s/", l.Runs, wantUnit)
+		}
+	})
+
+	// The engine reports no user-scope finding for a repository yet, so the
+	// user run is empty; it is still emitted, after the unit runs (§6.1).
+	t.Run("include user adds a separate user run", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			args []string
+			want []string
+		}{
+			{"default", nil, []string{"secruna-scan/" + wantUnit + "/"}},
+			{"include user", []string{"--sarif-include-user"}, []string{"secruna-scan/" + wantUnit + "/", "secruna-scan/user/"}},
+		} {
+			got := runBinary(t, bin, work, append([]string{"scan", repo, "--output", "sarif"}, tc.args...)...)
+			if got.code != 1 {
+				t.Fatalf("%s: exit code = %d, want 1; stderr:\n%s", tc.name, got.code, got.stderr)
+			}
+
+			var l sarifLog
+			if err := json.Unmarshal([]byte(got.stdout), &l); err != nil {
+				t.Fatalf("%s: stdout is not SARIF: %v", tc.name, err)
+			}
+
+			ids := make([]string, 0, len(l.Runs))
+			for _, r := range l.Runs {
+				ids = append(ids, r.AutomationDetails.ID)
+			}
+
+			if diff := cmp.Diff(tc.want, ids); diff != "" {
+				t.Fatalf("%s: run ids (-want +got):\n%s", tc.name, diff)
+			}
+
+			if n := len(l.Runs); n == 2 && len(l.Runs[1].Results) != 0 {
+				t.Errorf("%s: user run has %d results, want 0", tc.name, len(l.Runs[1].Results))
+			}
+		}
+	})
+
+	t.Run("write failure after split removes the split files", func(t *testing.T) {
+		dir := filepath.Join(work, "split-fail")
+
+		got := runBinary(t, bin, work, "scan", repo, "--output", "sarif", "--sarif-split", dir,
+			"--output", "json="+filepath.Join(work, "missing", "result.json"))
+		if got.code != 3 || got.stdout != "" {
+			t.Fatalf("exit code = %d, stdout %q; want 3 and nothing on stdout; stderr:\n%s", got.code, got.stdout, got.stderr)
+		}
+
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("split dir after a failed run: %d entries, err %v; want an empty directory", len(entries), err)
+		}
+	})
+
+	t.Run("sarif file", func(t *testing.T) {
+		out := filepath.Join(work, "out.sarif")
+
+		got := runBinary(t, bin, work, "scan", repo, "--output", "sarif="+out)
+		if got.code != 1 || got.stdout != "" {
+			t.Fatalf("exit code = %d, stdout %q; want 1 and nothing on stdout; stderr:\n%s", got.code, got.stdout, got.stderr)
+		}
+
+		data, err := os.ReadFile(out)
+		if err != nil || !strings.Contains(string(data), `"secruna-scan/`+wantUnit+`/"`) {
+			t.Fatalf("read %s: %v\n%s", out, err, data)
+		}
+	})
+
+	many := filepath.Join(work, "many")
+
+	paths := make([]string, 0, 21)
+	for i := range 21 {
+		dir := filepath.Join(many, fmt.Sprintf("r%02d", i))
+		gitRepo(t, dir, fmt.Sprintf("app%02d", i))
+		paths = append(paths, dir)
+	}
+
+	t.Run("21 units without split exit 2", func(t *testing.T) {
+		got := runBinary(t, bin, work, append([]string{"scan", "--output", "sarif"}, paths...)...)
+		if got.code != 2 || got.stdout != "" || !strings.Contains(got.stderr, "--sarif-split") {
+			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 2, nothing, a message naming --sarif-split", got.code, got.stdout, got.stderr)
+		}
+	})
+
+	t.Run("21 units with split write 21 files", func(t *testing.T) {
+		dir := filepath.Join(work, "split")
+
+		got := runBinary(t, bin, work, append([]string{"scan", "--output", "sarif", "--sarif-split", dir}, paths...)...)
+		if got.code != 0 || got.stdout != "" {
+			t.Fatalf("exit code = %d, stdout %q; want 0 and nothing on stdout; stderr:\n%s", got.code, got.stdout, got.stderr)
+		}
+
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 21 {
+			t.Fatalf("split dir: %d entries, err %v; want 21", len(entries), err)
+		}
+
+		for i, e := range entries {
+			if want := fmt.Sprintf("github.com_acme_app%02d.sarif", i); e.Name() != want {
+				t.Errorf("file %d = %s, want %s", i, e.Name(), want)
+			}
+		}
+	})
+}
+
+func TestScanExitCodes(t *testing.T) {
+	bin := buildBinary(t)
+	tr := makeFlagTrees(t)
+	missing := filepath.Join(tr.work, "missing", "x.json")
+
+	// The home of runBinary holds an unparsable user settings file: an
+	// error-class diagnostic of the user unit for the --scope all case.
+	writeFile(t, filepath.Join(tr.work, "home", ".claude", "settings.json"), `{"permissions": `)
+
+	// result: the run writes a result to stdout (exit 0, 1, or 2 under
+	// --strict); otherwise stdout stays empty.
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		code   int
+		result bool
+	}{
+		{"0 completed, no finding counts", []string{"scan", tr.clean, "--output", "json"}, 0, true},
+		{"0 finding below fail-on", []string{"scan", tr.skeleton, "--output", "json", "--fail-on", "critical"}, 0, true},
+		{"0 fail-on none", []string{"scan", tr.skeleton, "--output", "json", "--fail-on", "none"}, 0, true},
+		{"1 finding counts for fail-on", []string{"scan", tr.skeleton, "--output", "json"}, 1, true},
+		{"2 usage error", []string{"scan", tr.skeleton, "--scope", "galaxy"}, 2, false},
+		{"2 invalid scan configuration", []string{"scan", tr.skeleton, "--output", "json", "--config", filepath.Join(tr.work, "bad.yaml")}, 2, false},
+		{"2 invalid repository configuration", []string{"scan", tr.badConfig, "--output", "json"}, 2, false},
+		{"2 unreadable baseline", []string{"scan", tr.skeleton, "--output", "json", "--baseline", filepath.Join(tr.work, "absent.json")}, 2, false},
+		{"2 strict with an error diagnostic", []string{"scan", tr.broken, "--output", "json", "--strict"}, 2, true},
+		{"3 output write failure", []string{"scan", tr.clean, "--output", "json=" + missing}, 3, false},
+		{"highest wins: 2 over 1 (strict, finding, error diagnostic)", []string{"scan", tr.skeleton, tr.broken, "--output", "json", "--strict"}, 2, true},
+		{"highest wins: 2 over 1 (strict, finding, error diagnostic in the user unit)", []string{"scan", tr.skeleton, "--scope", "all", "--output", "json", "--strict"}, 2, true},
+		{"highest wins: 3 over 2 and 1", []string{"scan", tr.skeleton, tr.broken, "--strict", "--output", "json=" + missing}, 3, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := runBinary(t, bin, tr.work, tc.args...)
+			wantCode(t, got, tc.code)
+
+			if !tc.result {
+				if got.stdout != "" {
+					t.Errorf("stdout = %q, want nothing", got.stdout)
+				}
+
+				return
+			}
+
+			if r := decodeFlags(t, got.stdout); r.Run.ExitCode != tc.code {
+				t.Errorf("run.exit_code = %d, want %d", r.Run.ExitCode, tc.code)
+			}
+		})
+	}
+
+	if _, err := os.Stat(missing); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("%s exists after failed writes: %v", missing, err)
+	}
+}
+
+// TestScanStrict checks that a tree with an unparsable configuration file
+// exits 2 with --strict and 0 or 1 without it (FR-1.4). The file is a
+// malformed .mcp.json.
+func TestScanStrict(t *testing.T) {
+	bin := buildBinary(t)
+	tr := makeFlagTrees(t)
+
+	without := runBinary(t, bin, tr.work, "scan", tr.broken, "--output", "json")
+	if without.code != 0 && without.code != 1 {
+		t.Fatalf("without --strict: exit code = %d, want 0 or 1; stderr:\n%s", without.code, without.stderr)
+	}
+
+	r := decodeFlags(t, without.stdout)
+	if !slices.ContainsFunc(r.Diagnostics, func(d flagDiag) bool { return d.Class == "error" }) {
+		t.Fatalf("diagnostics = %+v, want an error-class diagnostic", r.Diagnostics)
+	}
+
+	with := runBinary(t, bin, tr.work, "scan", tr.broken, "--output", "json", "--strict")
+	wantCode(t, with, 2)
+
+	if r := decodeFlags(t, with.stdout); r.Run.ExitCode != 2 || !slices.Contains(r.Run.Flags, "--strict") {
+		t.Errorf("run = %+v, want exit_code 2 and --strict in flags", r.Run)
+	}
+}

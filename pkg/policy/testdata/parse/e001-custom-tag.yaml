@@ -1,0 +1,4 @@
+# POL-E001: a custom tag.
+version: 1
+name: golden-custom-tag
+owner: !env TEAM

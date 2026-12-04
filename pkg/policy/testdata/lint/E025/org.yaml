@@ -1,0 +1,4 @@
+version: 1
+name: org-base
+defaults:
+  shell: { publish: ask }

@@ -1,0 +1,32 @@
+# Tools installed by `make setup`, build output, caches.
+/bin
+/dist/
+/.cache/
+node_modules
+
+# Go
+*.test
+*.out
+*.prof
+/coverage/
+/go.work.sum
+
+
+# Local change notes: they become the pull-request text and are never committed.
+/HANDOVER.md
+
+# Secrets and local configuration never belong in the repository.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+/.claude/settings.local.json
+
+# Editors and operating systems
+.DS_Store
+.idea/
+.vscode/
+*.swp

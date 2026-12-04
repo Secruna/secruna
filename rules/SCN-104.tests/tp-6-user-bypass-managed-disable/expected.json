@@ -1,0 +1,16 @@
+[
+  {
+    "rule_id": "SCN-104",
+    "severity": "high",
+    "scope": "user",
+    "location": {
+      "path": "~/.claude/settings.json"
+    },
+    "evidence": {
+      "key": "defaultMode",
+      "value": "bypassPermissions",
+      "managed_disable_present": true,
+      "severity_modifiers": []
+    }
+  }
+]

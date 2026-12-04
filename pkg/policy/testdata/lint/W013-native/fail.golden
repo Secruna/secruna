@@ -1,0 +1,1 @@
+fail.yaml:6:29: POL-W013 native: native_tool is unknown in the documented tool catalog for cursor

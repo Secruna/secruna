@@ -1,0 +1,2 @@
+# legacy managed defaults, reinterpreted as requirements
+allowed_approval_policies = ["never"]

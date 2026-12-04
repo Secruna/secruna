@@ -1,0 +1,2 @@
+No internal/guard/hook: rule R4 would check nothing, which is not a pass.
+-- internal/guard/hook/hook.go --

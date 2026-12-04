@@ -1,0 +1,3 @@
+# Only the formatting script is committed; .codex/hooks.json is not. The lowering applies (low) and git_tracked
+# does not, so the case note must not claim the raise to medium.
+tracked: [.codex/hooks/format.sh]

@@ -1,0 +1,486 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package hook
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/secruna/secruna/pkg/sign/keysets"
+)
+
+// fakeProc is one process of a fake tree.
+type fakeProc struct {
+	args   []string
+	parent int
+}
+
+// fakeTree is a process tree held in memory. It records the pids it was asked
+// for, so that a test can count the look-ups.
+type fakeTree struct {
+	procs  map[int]fakeProc
+	asked  []int
+	failOn int // a pid whose look-up fails
+}
+
+func (f *fakeTree) Process(_ context.Context, pid int) ([]string, int, error) {
+	f.asked = append(f.asked, pid)
+
+	p, ok := f.procs[pid]
+	if !ok || pid == f.failOn {
+		return nil, 0, errors.New("no such process")
+	}
+
+	return p.args, p.parent, nil
+}
+
+// countingTree wraps a tree and counts the look-ups that succeeded.
+type countingTree struct {
+	inner ProcessTree
+	ok    int
+}
+
+func (c *countingTree) Process(ctx context.Context, pid int) ([]string, int, error) {
+	args, parent, err := c.inner.Process(ctx, pid)
+	if err == nil {
+		c.ok++
+	}
+
+	return args, parent, err
+}
+
+// hookParent is the pid every fake tree gives to the parent of the hook.
+const hookParent = 100
+
+// chain builds a tree in which the hook's parent is the first argument vector,
+// its parent the second, and so on.
+func chain(ancestors ...[]string) *fakeTree {
+	tree := &fakeTree{procs: map[int]fakeProc{}}
+
+	for i, args := range ancestors {
+		parent := hookParent + i + 1
+		if i == len(ancestors)-1 {
+			parent = 0
+		}
+		tree.procs[hookParent+i] = fakeProc{args: args, parent: parent}
+	}
+
+	return tree
+}
+
+func env(vars map[string]string) func(string) string {
+	return func(name string) string { return vars[name] }
+}
+
+// cursorHome returns a state directory that holds the session record of
+// conversation "conv-1" with the given is_background_agent.
+func cursorHome(t *testing.T, background bool) string {
+	t.Helper()
+
+	home := t.TempDir()
+
+	err := WriteCursorSession(t.Context(), home, CursorSession{
+		ConversationID: "conv-1", IsBackgroundAgent: background, ComposerMode: "agent",
+		StartedAt: time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatalf("WriteCursorSession: %v", err)
+	}
+
+	return home
+}
+
+type sessionCase struct {
+	name       string
+	env        map[string]string
+	permission string
+	record     string // "", "background" or "foreground": the Cursor session record of the conversation
+	tree       *fakeTree
+	want       Session
+}
+
+func interactive() Session { return Session{Mode: ModeInteractive, Source: SourceDefault} }
+
+func unattended(src ModeSource) Session { return Session{Mode: ModeUnattended, Source: src} }
+
+func (c sessionCase) detect(t *testing.T) Session {
+	t.Helper()
+
+	in := SessionInputs{Env: env(c.env), PermissionMode: c.permission, Home: t.TempDir(), ParentPID: hookParent}
+
+	if c.record != "" {
+		in.Home, in.ConversationID = cursorHome(t, c.record == "background"), "conv-1"
+	} else {
+		in.Client, in.SessionID = "claude-code", "session-1"
+	}
+
+	if c.tree != nil { // a nil *fakeTree in the interface would not be a nil interface
+		in.Processes = c.tree
+	}
+
+	return DetectSession(t.Context(), in)
+}
+
+func runSessionCases(t *testing.T, cases []sessionCase) {
+	t.Helper()
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := c.detect(t); got != c.want {
+				t.Errorf("DetectSession = %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
+
+func claudePrint() *fakeTree { return chain([]string{"/usr/local/bin/claude", "-p", "fix the test"}) }
+
+func claudeInteractive() *fakeTree { return chain([]string{"zsh"}, []string{"claude"}) }
+
+// TestSessionSignals is the table test of guard-runtime §22 row
+// "Session-mode signals" (FR-3.11, SEC-28): each signal alone yields unattended
+// with its source, none yields interactive with default, the source is the
+// first signal of the table that matched, and no signal downgrades.
+func TestSessionSignals(t *testing.T) {
+	t.Parallel()
+
+	t.Run("no signal", func(t *testing.T) {
+		t.Parallel()
+		runSessionCases(t, []sessionCase{
+			{name: "empty environment, no payload mode, no record, no tree", want: interactive()},
+			{name: "explicit flag other than 1 is ignored: true", env: map[string]string{"SECRUNA_UNATTENDED": "true"}, want: interactive()},
+			{name: "explicit flag other than 1 is ignored: 0", env: map[string]string{"SECRUNA_UNATTENDED": "0"}, want: interactive()},
+			{name: "explicit flag other than 1 is ignored: 1 with a space", env: map[string]string{"SECRUNA_UNATTENDED": "1 "}, want: interactive()},
+			{name: "GITHUB_ACTIONS other than true", env: map[string]string{"GITHUB_ACTIONS": "false"}, want: interactive()},
+			{name: "permission mode default", permission: "default", want: interactive()},
+			{name: "permission mode acceptEdits", permission: "acceptEdits", want: interactive()},
+			{name: "permission mode plan", permission: "plan", want: interactive()},
+			{name: "permission mode auto", permission: "auto", want: interactive()},
+			{name: "cursor record of a foreground session", record: "foreground", want: interactive()},
+			{name: "claude without print", tree: claudeInteractive(), want: interactive()},
+			{name: "codex without exec", tree: chain([]string{"codex", "--model", "o-large"}), want: interactive()},
+			{name: "codex -p is a profile, not print", tree: chain([]string{"codex", "-p", "work"}), want: interactive()},
+			{name: "codex whose first non-option argument is not exec", tree: chain([]string{"codex", "resume", "exec"}), want: interactive()},
+			{name: "codex subcommand after an option value", tree: chain([]string{"codex", "-m", "o3", "resume", "exec"}), want: interactive()},
+			{name: "-p on a process that is not a client", tree: chain([]string{"grep", "-p", "x"}, []string{"zsh"}), want: interactive()},
+			{name: "a client only as argument of another program", tree: chain([]string{"node", "/opt/bin/claude", "-p"}), want: interactive()},
+			{name: "print run beyond the third ancestor", tree: chain([]string{"sh"}, []string{"sh"}, []string{"sh"}, []string{"claude", "-p"}), want: interactive()},
+			{name: "the walk stops at the first client", tree: chain([]string{"claude"}, []string{"claude", "-p"}), want: interactive()},
+			{name: "process with an empty argument vector", tree: chain(nil, []string{"sh"}), want: interactive()},
+		})
+	})
+
+	t.Run("each signal alone", func(t *testing.T) {
+		t.Parallel()
+
+		cases := []sessionCase{
+			{name: "1 SECRUNA_UNATTENDED=1", env: map[string]string{"SECRUNA_UNATTENDED": "1"}, want: unattended(SourceEnvExplicit)},
+			{name: "2 CI=true", env: map[string]string{"CI": "true"}, want: unattended(SourceEnvCI)},
+			{name: "2 GITHUB_ACTIONS=true", env: map[string]string{"GITHUB_ACTIONS": "true"}, want: unattended(SourceEnvCI)},
+			{name: "3 bypassPermissions", permission: "bypassPermissions", want: unattended(SourceClientPermissionMode)},
+			{name: "3 dontAsk", permission: "dontAsk", want: unattended(SourceClientPermissionMode)},
+			{name: "4 cursor record of a background agent", record: "background", want: unattended(SourceClientSessionStart)},
+			{name: "5 claude -p as parent", tree: claudePrint(), want: unattended(SourceClientProcess)},
+			{name: "5 claude --print as grandparent", tree: chain([]string{"sh", "-c", "hook"}, []string{"claude", "--print"}), want: unattended(SourceClientProcess)},
+			{name: "5 cursor-agent -p as third ancestor", tree: chain([]string{"sh"}, []string{"node"}, []string{"/opt/cursor/cursor-agent", "-p", "x"}), want: unattended(SourceClientProcess)},
+			{name: "5 agent --print", tree: chain([]string{"agent", "--force", "--print"}), want: unattended(SourceClientProcess)},
+			{name: "5 codex exec", tree: chain([]string{"codex", "exec", "run the tests"}), want: unattended(SourceClientProcess)},
+			{name: "5 codex exec after options", tree: chain([]string{"/usr/bin/codex", "--yolo", "exec"}), want: unattended(SourceClientProcess)},
+			{name: "5 codex exec after -m and its value", tree: chain([]string{"codex", "-m", "o3", "exec", "x"}), want: unattended(SourceClientProcess)},
+			{name: "5 codex exec after --model and its value", tree: chain([]string{"codex", "--model", "x", "exec"}), want: unattended(SourceClientProcess)},
+			{name: "5 codex exec after -c and its value", tree: chain([]string{"codex", "-c", "k=v", "exec"}), want: unattended(SourceClientProcess)},
+			{name: "5 codex exec after the profile -p", tree: chain([]string{"codex", "-p", "work", "exec"}), want: unattended(SourceClientProcess)},
+			{name: "5 codex exec after --model=value", tree: chain([]string{"codex", "--model=o3", "exec"}), want: unattended(SourceClientProcess)},
+			{name: "5 codex exec after two options with values", tree: chain([]string{"codex", "--profile", "work", "--cd", "/src", "exec"}), want: unattended(SourceClientProcess)},
+			{name: "5 codex exec after a flag and an option value", tree: chain([]string{"codex", "--yolo", "-m", "o3", "exec"}), want: unattended(SourceClientProcess)},
+			{name: "5 claude -p as pid 1 (container without init)", tree: &fakeTree{procs: map[int]fakeProc{hookParent: {args: []string{"sh", "-c", "hook"}, parent: 1}, 1: {args: []string{"claude", "-p", "x"}}}}, want: unattended(SourceClientProcess)},
+		}
+
+		for _, name := range []string{
+			"GITLAB_CI", "BUILDKITE", "JENKINS_URL", "TF_BUILD", "CIRCLECI", "TEAMCITY_VERSION",
+			"BITBUCKET_BUILD_NUMBER", "CODEBUILD_BUILD_ID",
+		} {
+			cases = append(cases, sessionCase{name: "2 " + name, env: map[string]string{name: "x"}, want: unattended(SourceEnvCI)})
+		}
+
+		runSessionCases(t, cases)
+	})
+
+	t.Run("the source is the first signal that matched", func(t *testing.T) {
+		t.Parallel()
+
+		all := map[string]string{"SECRUNA_UNATTENDED": "1", "CI": "true"}
+		ci := map[string]string{"CI": "true"}
+
+		runSessionCases(t, []sessionCase{
+			{name: "signals 1 to 5", env: all, permission: "dontAsk", record: "background", tree: claudePrint(), want: unattended(SourceEnvExplicit)},
+			{name: "signals 2 to 5", env: ci, permission: "dontAsk", record: "background", tree: claudePrint(), want: unattended(SourceEnvCI)},
+			{name: "signals 3 to 5", permission: "dontAsk", record: "background", tree: claudePrint(), want: unattended(SourceClientPermissionMode)},
+			{name: "signals 4 and 5", record: "background", tree: claudePrint(), want: unattended(SourceClientSessionStart)},
+		})
+	})
+
+	t.Run("a later interactive-looking signal never downgrades", func(t *testing.T) {
+		t.Parallel()
+
+		calm := map[string]string{"SECRUNA_UNATTENDED": "0", "CI": "false", "GITHUB_ACTIONS": "false"}
+		with := func(name, value string) map[string]string {
+			out := map[string]string{name: value}
+			for k, v := range calm {
+				if k != name {
+					out[k] = v
+				}
+			}
+
+			return out
+		}
+
+		runSessionCases(t, []sessionCase{
+			{name: "1 then interactive 2 to 5", env: with("SECRUNA_UNATTENDED", "1"), permission: "default", record: "foreground", tree: claudeInteractive(), want: unattended(SourceEnvExplicit)},
+			{name: "2 after SECRUNA_UNATTENDED=0, then interactive 3 to 5", env: with("CI", "true"), permission: "default", record: "foreground", tree: claudeInteractive(), want: unattended(SourceEnvCI)},
+			{name: "3 after a calm environment, then interactive 4 and 5", env: calm, permission: "bypassPermissions", record: "foreground", tree: claudeInteractive(), want: unattended(SourceClientPermissionMode)},
+			{name: "4 after interactive 1 to 3, then interactive 5", env: calm, permission: "default", record: "background", tree: claudeInteractive(), want: unattended(SourceClientSessionStart)},
+			{name: "5 after interactive 1 to 4", env: calm, permission: "default", record: "foreground", tree: claudePrint(), want: unattended(SourceClientProcess)},
+		})
+	})
+}
+
+// TestSessionSignalsCIValues is criterion 2: CI=false, CI=0 and CI= give
+// interactive, every other value gives unattended.
+func TestSessionSignalsCIValues(t *testing.T) {
+	t.Parallel()
+
+	var cases []sessionCase
+
+	for _, value := range []string{"", "0", "false", "FALSE", "False"} {
+		cases = append(cases, sessionCase{name: "CI=" + value, env: map[string]string{"CI": value}, want: interactive()})
+	}
+
+	for _, value := range []string{"true", "1", "TRUE", "yes", "no", "00", " "} {
+		cases = append(cases, sessionCase{name: "CI=" + value, env: map[string]string{"CI": value}, want: unattended(SourceEnvCI)})
+	}
+
+	runSessionCases(t, cases)
+}
+
+// TestSessionSignalsProcessWalk: signal 5 asks for at most three ancestors,
+// parent first, stops at the first client, and distinguishes a failed look-up
+// from a completed walk without a client signal.
+func TestSessionSignalsProcessWalk(t *testing.T) {
+	t.Parallel()
+
+	detect := func(tree *fakeTree) Session {
+		return DetectSession(t.Context(), SessionInputs{Client: "claude-code", SessionID: "session-1", Env: env(nil), Home: t.TempDir(), ParentPID: hookParent, Processes: tree})
+	}
+
+	deep := chain([]string{"sh"}, []string{"sh"}, []string{"sh"}, []string{"claude", "-p"})
+	if got := detect(deep); got != interactive() || !slices.Equal(deep.asked, []int{100, 101, 102}) {
+		t.Errorf("deep tree: session %+v, look-ups %v; want interactive and [100 101 102]", got, deep.asked)
+	}
+
+	first := chain([]string{"claude", "-p"}, []string{"sh"})
+	if got := detect(first); got != unattended(SourceClientProcess) || !slices.Equal(first.asked, []int{100}) {
+		t.Errorf("client as parent: session %+v, look-ups %v; want unattended and [100]", got, first.asked)
+	}
+
+	failing := chain([]string{"sh"}, []string{"claude", "-p"})
+	failing.failOn = 100
+
+	unavailable := Session{ModeInteractive, ModeSource("process_unavailable")}
+	if got := detect(failing); got != unavailable || !slices.Equal(failing.asked, []int{100}) {
+		t.Errorf("failed look-up: session %+v, look-ups %v; want %+v and [100]", got, failing.asked, unavailable)
+	}
+
+	// pid 1 is an ancestor like any other (a client started as pid 1 of a
+	// container); the walk stops only below it, at pid 0.
+	initClient := &fakeTree{procs: map[int]fakeProc{hookParent: {args: []string{"sh"}, parent: 1}, 1: {args: []string{"claude", "-p"}}}}
+	if got := detect(initClient); got != unattended(SourceClientProcess) || !slices.Equal(initClient.asked, []int{100, 1}) {
+		t.Errorf("pid 1 is claude -p: session %+v, look-ups %v; want unattended and [100 1]", got, initClient.asked)
+	}
+
+	initSystem := &fakeTree{procs: map[int]fakeProc{hookParent: {args: []string{"sh"}, parent: 1}, 1: {args: []string{"/sbin/launchd"}, parent: 0}}}
+	if got := detect(initSystem); got != interactive() || !slices.Equal(initSystem.asked, []int{100, 1}) {
+		t.Errorf("pid 1 is the init system: session %+v, look-ups %v; want interactive and [100 1] (no look-up of pid 0)", got, initSystem.asked)
+	}
+
+	initRefused := &fakeTree{procs: map[int]fakeProc{hookParent: {args: []string{"sh"}, parent: 1}}}
+	if got := detect(initRefused); got != unavailable || !slices.Equal(initRefused.asked, []int{100, 1}) {
+		t.Errorf("pid 1 not readable: session %+v, look-ups %v; want %+v and [100 1]", got, initRefused.asked, unavailable)
+	}
+
+	asParent := &fakeTree{procs: map[int]fakeProc{1: {args: []string{"codex", "exec"}}}}
+	parentIsInit := SessionInputs{Client: "codex", SessionID: "session-1", Env: env(nil), Home: t.TempDir(), ParentPID: 1, Processes: asParent}
+
+	if got := DetectSession(t.Context(), parentIsInit); got != unattended(SourceClientProcess) || !slices.Equal(asParent.asked, []int{1}) {
+		t.Errorf("hook parent is pid 1 (codex exec): session %+v, look-ups %v; want unattended and [1]", got, asParent.asked)
+	}
+
+	// An earlier signal decides without a look-up, and a nil tree (Windows) is signals 1 to 4 only.
+	unused := claudePrint()
+	in := SessionInputs{Client: "claude-code", SessionID: "session-1", Env: env(map[string]string{"CI": "true"}), Home: t.TempDir(), ParentPID: hookParent, Processes: unused}
+
+	if got := DetectSession(t.Context(), in); got != unattended(SourceEnvCI) || len(unused.asked) != 0 {
+		t.Errorf("CI=true: session %+v, look-ups %v; want env_ci and none", got, unused.asked)
+	}
+}
+
+// TestSessionTestSwitch is criterion 3: a build without the tag testkeys
+// (every release build, SEC-7) ignores SECRUNA_TEST_SESSION in both directions;
+// a build with the tag obeys it. Run it in both builds:
+//
+//	tools/go test ./internal/guard/hook -run TestSessionTestSwitch -v
+//	tools/go test -tags testkeys ./internal/guard/hook -run TestSessionTestSwitch -v
+func TestSessionTestSwitch(t *testing.T) {
+	t.Parallel()
+
+	const name = "SECRUNA_TEST_SESSION"
+
+	forcedDown := sessionCase{env: map[string]string{name: "interactive", "CI": "true"}, tree: claudePrint()}.detect(t)
+	forcedUp := sessionCase{env: map[string]string{name: "unattended"}}.detect(t)
+	unknown := sessionCase{env: map[string]string{name: "sometimes", "CI": "true"}}.detect(t)
+
+	wantDown, wantUp := unattended(SourceEnvCI), interactive()
+	if keysets.TestKeys {
+		wantDown = Session{ModeInteractive, ModeSource("test_override")}
+		wantUp = unattended(ModeSource("test_override"))
+	}
+
+	if forcedDown != wantDown {
+		t.Errorf("testkeys=%v, %s=interactive with CI=true: %+v, want %+v", keysets.TestKeys, name, forcedDown, wantDown)
+	}
+
+	if forcedUp != wantUp {
+		t.Errorf("testkeys=%v, %s=unattended: %+v, want %+v", keysets.TestKeys, name, forcedUp, wantUp)
+	}
+
+	if unknown != unattended(SourceEnvCI) {
+		t.Errorf("testkeys=%v, %s=sometimes with CI=true: %+v, want detection as usual", keysets.TestKeys, name, unknown)
+	}
+}
+
+func TestSessionHomeMustBeAbsolute(t *testing.T) {
+	// Isolate even a regressed relative write from the repository.
+	t.Chdir(t.TempDir())
+	for _, home := range []string{"", "relative"} {
+		t.Run("home="+home, func(t *testing.T) {
+			if err := WriteCursorSession(t.Context(), home, sampleCursorSession(true)); err == nil || !strings.Contains(err.Error(), "home must be absolute") {
+				t.Errorf("write with invalid home: %v; want home must be absolute", err)
+			}
+			if _, err := os.Stat(filepath.Join(home, "state")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("write touched a relative state directory: %v", err)
+			}
+			// An absent record under an invalid home is not evidence of foreground mode.
+			if !cursorBackgroundAgent(t.Context(), home, "absent") {
+				t.Error("invalid record home yielded foreground mode")
+			}
+			in := SessionInputs{Client: "codex", SessionID: "absent", Home: home, Env: env(nil)}
+			if got := DetectSession(t.Context(), in); got.Mode != ModeUnattended {
+				t.Errorf("invalid persistence home: %+v; want unattended", got)
+			}
+		})
+	}
+}
+
+// The override implementation is exercised in ordinary builds as well as the
+// tagged integration build; TestSessionTestSwitch checks the build-time gate.
+func TestSessionOverrideBehavior(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		value string
+		want  Session
+		ok    bool
+	}{
+		{"interactive", Session{ModeInteractive, ModeSource("test_override")}, true},
+		{"unattended", unattended(ModeSource("test_override")), true},
+		{"", Session{}, false},
+		{"sometimes", Session{}, false},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Parallel()
+			got, ok := sessionTestOverride(tc.value)
+			if got != tc.want || ok != tc.ok {
+				t.Errorf("override = %+v, %v; want %+v, %v", got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+func TestSessionPersistsAcrossCalls(t *testing.T) {
+	t.Parallel()
+	for _, client := range []string{"claude-code", "codex", "cursor"} {
+		t.Run(client, func(t *testing.T) {
+			t.Parallel()
+			in := SessionInputs{Client: client, SessionID: "session-1", Home: t.TempDir(), Env: env(nil), PermissionMode: "bypassPermissions"}
+			want := unattended(SourceClientPermissionMode)
+			if got := DetectSession(t.Context(), in); got != want {
+				t.Fatalf("first call = %+v, want %+v", got, want)
+			}
+			in.PermissionMode = "default"
+			if got := DetectSession(t.Context(), in); got != want {
+				t.Errorf("later call = %+v, want persisted %+v", got, want)
+			}
+			in.SessionID = "session-2"
+			if got := DetectSession(t.Context(), in); got != interactive() {
+				t.Errorf("separate session = %+v, want interactive", got)
+			}
+		})
+	}
+}
+
+// TestParseProcStatParent covers the /proc/<pid>/stat reader of the Linux
+// process tree; the parser lives in session.go so that it is tested on every
+// platform.
+func TestParseProcStatParent(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		stat string
+		want int
+		ok   bool
+	}{
+		"plain":                  {"4242 (claude) S 4100 4242 4100 34816 4242 4194304 1 0\n", 4100, true},
+		"space in the name":      {"7 (tmux: server) S 1 7 7 0 -1 4194560\n", 1, true},
+		"parenthesis in name":    {"9 (a) R 5 (b) S 77 9 9\n", 77, true},
+		"kernel thread parent 0": {"2 (kthreadd) S 0 0 0 0 -1\n", 0, true},
+		"empty":                  {"", 0, false},
+		"no parenthesis":         {"4242 claude S 4100\n", 0, false},
+		"ends after the state":   {"4242 (claude) S", 0, false},
+		"parent not a number":    {"4242 (claude) S abc 1\n", 0, false},
+		"negative parent":        {"4242 (claude) S -5 1\n", 0, false},
+	} {
+		got, err := parseProcStatParent([]byte(c.stat))
+		if (err == nil) != c.ok || got != c.want {
+			t.Errorf("%s: parseProcStatParent(%q) = %d, %v; want %d, ok=%v", name, c.stat, got, err, c.want, c.ok)
+		}
+	}
+}
+
+// TestSplitArgs covers the NUL-separated argument vector of /proc/<pid>/cmdline.
+func TestSplitArgs(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		raw  string
+		want []string
+	}{
+		"empty (kernel thread)":   {"", nil},
+		"one argument":            {"claude\x00", []string{"claude"}},
+		"print run":               {"claude\x00-p\x00fix it\x00", []string{"claude", "-p", "fix it"}},
+		"empty argument is kept":  {"claude\x00\x00-p\x00", []string{"claude", "", "-p"}},
+		"no terminating NUL":      {"codex\x00exec", []string{"codex", "exec"}},
+		"rewritten title, spaces": {"claude -p\x00", []string{"claude -p"}},
+	} {
+		if got := splitArgs([]byte(c.raw)); !slices.Equal(got, c.want) {
+			t.Errorf("%s: splitArgs(%q) = %q, want %q", name, c.raw, got, c.want)
+		}
+	}
+}

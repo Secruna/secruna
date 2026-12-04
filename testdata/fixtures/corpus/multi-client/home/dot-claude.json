@@ -1,0 +1,23 @@
+{
+  "numStartups": 12,
+  "mcpServers": {
+    "notes": {
+      "command": "npx",
+      "args": ["-y", "@acme/notes-mcp@1.0.0"]
+    },
+    "docs": {
+      "command": "npx",
+      "args": ["-y", "@acme/docs-mcp@0.9.0"]
+    },
+    "wiki": {
+      "type": "http",
+      "url": "http://wiki.example.com/mcp"
+    }
+  },
+  "projects": {
+    "/work/acme-app": {
+      "hasTrustDialogAccepted": true,
+      "mcpServers": {}
+    }
+  }
+}

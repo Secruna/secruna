@@ -1,0 +1,39 @@
+{
+  "client": "cursor",
+  "event": "beforeMCPExecution",
+  "outcome": "ask_native",
+  "policy_mode": "enforce",
+  "argv": [
+    "/opt/homebrew/bin/secruna",
+    "guard",
+    "hook",
+    "--client",
+    "cursor",
+    "--event",
+    "beforeMCPExecution",
+    "--home",
+    "~"
+  ],
+  "stdin": {
+    "conversation_id": "c0nv-8d2e",
+    "generation_id": "gen-41",
+    "model": "claude-opus-4-7",
+    "cursor_version": "3.21.18",
+    "workspace_roots": [
+      "~"
+    ],
+    "user_email": null,
+    "transcript_path": null,
+    "hook_event_name": "beforeMCPExecution",
+    "tool_name": "create_issue",
+    "tool_input": "{\"title\":\"x\",\"team\":\"ENG\"}",
+    "mcp_server_name": "linear",
+    "url": "https://mcp.linear.app/mcp",
+    "mcp_server_url": "https://mcp.linear.app/mcp"
+  },
+  "expected": {
+    "stdout": "{\"permission\":\"ask\",\"user_message\":\"Secruna Guard: This MCP server is not in the policy (rule default/mcp.unlisted).\",\"agent_message\":\"Secruna Guard: This MCP server is not in the policy (rule default/mcp.unlisted). The user has been asked to confirm.\"}\n",
+    "stderr": "",
+    "exit_code": 0
+  }
+}

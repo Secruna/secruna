@@ -1,0 +1,3 @@
+R3 only: a pkg/ package imports a package under database/sql (driver does not import database/sql itself).
+-- pkg/b/b.go --
+package b; import _ "database/sql/driver"

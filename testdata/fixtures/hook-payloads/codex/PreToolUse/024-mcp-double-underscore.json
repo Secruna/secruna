@@ -1,0 +1,14 @@
+{
+  "session_id": "019a90aa-0c11-7e00-8a1b-6f5d2c3b0024",
+  "transcript_path": null,
+  "cwd": "/home/alice/src/acme-app",
+  "hook_event_name": "PreToolUse",
+  "model": "gpt-5.5-codex",
+  "permission_mode": "default",
+  "turn_id": "turn-24",
+  "tool_name": "mcp__acme__docs__search",
+  "tool_use_id": "call_0024",
+  "tool_input": {
+    "query": "install"
+  }
+}

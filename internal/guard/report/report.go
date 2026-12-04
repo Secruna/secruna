@@ -1,0 +1,501 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package report
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/secruna/secruna/pkg/schema"
+	"github.com/secruna/secruna/pkg/secrets"
+)
+
+const (
+	dayLayout = "2006-01-02"
+	tsLayout  = "2006-01-02T15:04:05.000Z"
+	maxLine   = 16 << 10 // a stored record is bounded at 16 KiB (guard-runtime §8.6)
+	topN      = 20
+)
+
+// MaxFile bounds the bytes read from one daily file; a larger file is an error, not a partial report.
+const MaxFile = 256 << 20
+
+// Display returns s in the display form of redaction point R7 (guard-runtime §7), with every
+// control character replaced, so that a value from tool input never reaches a terminal raw.
+func Display(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '�'
+		}
+		return r
+	}, secrets.Redact(s))
+}
+
+// DayFiles returns the names of the daily files of $SECRUNA_HOME/events in date order.
+func DayFiles(home string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(home, "events"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("report: list the daily files: %w", err)
+	}
+	var out []string
+	for _, e := range entries { // ReadDir sorts by name: date order
+		day, ok := strings.CutSuffix(e.Name(), ".jsonl")
+		if _, err := time.Parse(dayLayout, day); ok && err == nil && e.Type().IsRegular() {
+			out = append(out, e.Name())
+		}
+	}
+	return out, nil
+}
+
+// ParseLines decodes the complete lines of b; a line that is too long or not a record counts as unreadable.
+func ParseLines(b []byte) (events []schema.Event, unreadable int) {
+	for line := range bytes.Lines(b) {
+		content, ok := bytes.CutSuffix(line, []byte("\n"))
+		var e schema.Event
+		if !ok || len(line) > maxLine || json.Unmarshal(content, &e) != nil {
+			unreadable++
+			continue
+		}
+		events = append(events, e)
+	}
+	return events, unreadable
+}
+
+// Load reads the records of the daily files whose date lies from since to until, without the lock.
+// The caller filters by ts; an absent log has no records.
+func Load(ctx context.Context, home string, since, until time.Time) ([]schema.Event, int, error) {
+	files, err := DayFiles(home)
+	if err != nil {
+		return nil, 0, err
+	}
+	var events []schema.Event
+	unreadable := 0
+	for _, f := range files {
+		day := strings.TrimSuffix(f, ".jsonl")
+		if (!since.IsZero() && day < since.UTC().Format(dayLayout)) || (!until.IsZero() && day > until.UTC().Format(dayLayout)) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, 0, fmt.Errorf("report: %w", err)
+		}
+		b, err := readFile(filepath.Join(home, "events", f))
+		if err != nil {
+			return nil, 0, fmt.Errorf("report: read %s: %w", f, err)
+		}
+		e, n := ParseLines(b)
+		events, unreadable = append(events, e...), unreadable+n
+	}
+	return events, unreadable, nil
+}
+
+// readFile reads at most MaxFile bytes of path, or fails.
+func readFile(path string) ([]byte, error) {
+	fh, err := os.Open(path) //nolint:gosec // G304: a daily file of the log.
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = fh.Close() }()
+	b, err := io.ReadAll(io.LimitReader(fh, MaxFile+1))
+	if err == nil && len(b) > MaxFile {
+		err = errors.New("larger than the limit")
+	}
+	return b, err
+}
+
+// Options select the period of a report and describe the current effective policy.
+type Options struct {
+	Since, Until time.Time
+	// Rules are the rule ids of the current effective policy; nil means it could not be read, and
+	// rules that never fired are then not assessed.
+	Rules []string
+	// Policy labels the policy in the heading; empty is the short hash of the last decision's policy.
+	Policy string
+}
+
+// Count is a number of decisions under a key.
+type Count struct {
+	Key string `json:"key"`
+	N   int    `json:"count"`
+}
+
+// Day is the number of Ask decisions of one UTC day with at least one decision.
+type Day struct {
+	Day  string `json:"day"`
+	Asks int    `json:"asks"`
+}
+
+// Group is a normalised action with its rule and how often it was decided.
+type Group struct {
+	Action string `json:"action"`
+	Rule   string `json:"rule"`
+	N      int    `json:"count"`
+	// readLocal is true while every instance is a shell command classified read or local.
+	readLocal bool
+}
+
+// Report is the result of secruna guard report (guard-runtime §13.3).
+type Report struct {
+	Since              string           `json:"since"`
+	Until              string           `json:"until"`
+	Policy             string           `json:"policy"`
+	Mode               string           `json:"mode"`
+	Clients            int              `json:"clients"`
+	Unreadable         int              `json:"unreadable_lines"`
+	Total              int              `json:"decisions"`
+	Decisions          []Count          `json:"by_decision"`
+	Days               []Day            `json:"asks_per_day"`
+	MedianAsks         float64          `json:"median_asks_per_day"`
+	MaxAsks            int              `json:"max_asks_per_day"`
+	MaxDay             string           `json:"max_day,omitempty"`
+	Rules              []Count          `json:"by_rule"`
+	TopAsk             []Group          `json:"top_ask"`
+	TopBlocked         []Group          `json:"top_blocked"`
+	NeverFiredAssessed bool             `json:"never_fired_assessed"`
+	NeverFired         []string         `json:"never_fired"`
+	ExpiredExceptions  int              `json:"expired_exceptions"`
+	Pauses             int              `json:"pauses"`
+	TamperFindings     int              `json:"tamper_findings"`
+	FailOpen           int              `json:"fail_open"`
+	Recommendations    []Recommendation `json:"recommendations"`
+}
+
+// facts are what the recommendation rules read besides the Report.
+type facts struct {
+	asks                     []Group
+	unlisted                 map[string]int
+	readLocal, blockedRL     int
+	periodDays               float64
+	coversFirstDay, observed bool
+}
+
+// Build computes the report of the records of the period; unreadable is the number of lines that
+// could not be read. A record whose time does not parse counts as unreadable.
+func Build(events []schema.Event, unreadable int, o Options) Report {
+	r := Report{Since: o.Since.UTC().Format(dayLayout), Until: o.Until.UTC().Format(dayLayout), Policy: o.Policy, Unreadable: unreadable}
+	f := facts{unlisted: map[string]int{}, periodDays: o.Until.Sub(o.Since).Hours() / 24}
+	counts, rules, clients, fired, days := map[string]int{}, map[string]int{}, map[string]bool{}, map[string]bool{}, map[string]int{}
+	asks, blocked := map[[2]string]*Group{}, map[[2]string]*Group{}
+	var lastPolicy string
+	for _, e := range events {
+		ts, err := time.Parse(time.RFC3339Nano, e.TS)
+		if err != nil {
+			r.Unreadable++
+			continue
+		}
+		if ts.Before(o.Since) || !ts.Before(o.Until) {
+			continue
+		}
+		f.coversFirstDay = f.coversFirstDay || ts.Before(o.Since.Add(24*time.Hour))
+		switch e.Type {
+		case "guard.paused":
+			r.Pauses++
+		case "guard.tamper.detected":
+			if e.Tamper != nil {
+				r.TamperFindings += len(e.Tamper.Findings)
+			}
+		case "guard.exception.added":
+			if e.Lifecycle != nil && e.Lifecycle.Expires != "" && e.Lifecycle.Expires < o.Until.UTC().Format(tsLayout) {
+				r.ExpiredExceptions++
+			}
+		case "guard.decision":
+			enforced := e.Enforced != nil && *e.Enforced
+			r.Total++
+			r.Mode, lastPolicy, clients[e.Client] = e.Mode, e.PolicyHash, true
+			key := e.Decision
+			if !enforced && e.Decision != "auto" {
+				key = "would " + e.Decision
+			}
+			counts[key]++
+			rules[e.RuleID]++
+			fired[e.RuleID] = true
+			for _, m := range e.MatchedRules {
+				fired[m.RuleID] = true
+			}
+			days[ts.UTC().Format(dayLayout)] += 0 // a day with a decision counts, even with no Ask
+			readLocal := e.Shell != nil && (e.Shell.Class == "read" || e.Shell.Class == "local")
+			if readLocal {
+				f.readLocal++
+			}
+			if e.Resolution == "internal_error" && !enforced {
+				r.FailOpen++
+			}
+			switch e.Decision {
+			case "ask":
+				days[ts.UTC().Format(dayLayout)]++
+				addGroup(asks, e, readLocal)
+				if e.MCP != nil && (e.DefaultUsed == "mcp.unlisted" || e.RuleID == "mcp.unlisted") {
+					f.unlisted[e.MCP.Server]++
+				}
+			case "blocked":
+				addGroup(blocked, e, readLocal)
+				if readLocal {
+					f.blockedRL++
+				}
+			}
+		}
+	}
+	r.Clients = len(clients)
+	f.observed = r.Mode == "observe"
+	if r.Policy == "" {
+		r.Policy = shortHash(lastPolicy)
+	}
+	for _, k := range []string{"auto", "ask", "would ask", "blocked", "would blocked"} {
+		if counts[k] > 0 || k == "auto" {
+			r.Decisions = append(r.Decisions, Count{strings.Replace(k, "would blocked", "would block", 1), counts[k]})
+		}
+	}
+	r.Rules = sortedCounts(rules)
+	r.Days, r.MedianAsks, r.MaxAsks, r.MaxDay = perDay(days)
+	f.asks = top(asks, len(asks))
+	r.TopAsk, r.TopBlocked = top(asks, topN), top(blocked, topN)
+	if o.Rules != nil {
+		r.NeverFiredAssessed, r.NeverFired = true, []string{}
+		for _, id := range slices.Sorted(slices.Values(o.Rules)) {
+			if !fired[id] {
+				r.NeverFired = append(r.NeverFired, id)
+			}
+		}
+	}
+	r.Recommendations = recommend(r, f)
+	return r
+}
+
+func addGroup(groups map[[2]string]*Group, e schema.Event, readLocal bool) {
+	action := normalise(e)
+	if action == "" {
+		return // a minimal record contributes counts only
+	}
+	k := [2]string{action, e.RuleID}
+	if groups[k] == nil {
+		groups[k] = &Group{Action: action, Rule: e.RuleID, readLocal: true}
+	}
+	groups[k].N++
+	groups[k].readLocal = groups[k].readLocal && readLocal
+}
+
+// normalise returns the normalised summary of §13.3 item 4, in the display form.
+func normalise(e schema.Event) string {
+	switch {
+	case e.MCP != nil && e.MCP.Server != "":
+		return Display("mcp " + e.MCP.Server + "." + e.MCP.Tool)
+	case e.Shell != nil && e.Shell.Program != "":
+		words := []string{e.Shell.Program}
+		if e.Shell.Subcommand != "" {
+			words = append(words, e.Shell.Subcommand)
+		}
+		if len(strings.Fields(e.Summary)) > len(words) {
+			words = append(words, "<…>")
+		}
+		return Display(strings.Join(words, " "))
+	case (e.Kind == "file_read" || e.Kind == "file_write") && len(e.Paths) > 0:
+		p, verb := e.Paths[0], strings.TrimPrefix(e.Kind, "file_")
+		prefix := ""
+		for _, root := range []string{"~/", "/"} {
+			if rest, ok := strings.CutPrefix(p, root); ok {
+				prefix, p = root, rest
+				break
+			}
+		}
+		first, _, _ := strings.Cut(p, "/")
+		return Display(verb + " " + prefix + first)
+	}
+	return Display(e.Summary)
+}
+
+func sortedCounts(m map[string]int) []Count {
+	out := make([]Count, 0, len(m))
+	for k, n := range m {
+		out = append(out, Count{k, n})
+	}
+	slices.SortFunc(out, func(a, b Count) int { return cmp.Or(cmp.Compare(b.N, a.N), cmp.Compare(a.Key, b.Key)) })
+	return out
+}
+
+func top(groups map[[2]string]*Group, n int) []Group {
+	out := make([]Group, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, *g)
+	}
+	slices.SortFunc(out, func(a, b Group) int {
+		return cmp.Or(cmp.Compare(b.N, a.N), cmp.Compare(a.Action, b.Action), cmp.Compare(a.Rule, b.Rule))
+	})
+	return out[:min(n, len(out))]
+}
+
+// perDay returns the Ask count of each day with a decision, their median and their maximum (NFR-3.9).
+func perDay(days map[string]int) ([]Day, float64, int, string) {
+	out := make([]Day, 0, len(days))
+	for _, d := range slices.Sorted(maps.Keys(days)) {
+		out = append(out, Day{d, days[d]})
+	}
+	if len(out) == 0 {
+		return out, 0, 0, ""
+	}
+	counts := make([]int, len(out))
+	maxDay := out[0]
+	for i, d := range out {
+		counts[i] = d.Asks
+		if d.Asks > maxDay.Asks {
+			maxDay = d
+		}
+	}
+	slices.Sort(counts)
+	n := len(counts)
+	return out, float64(counts[(n-1)/2]+counts[n/2]) / 2, maxDay.Asks, maxDay.Day
+}
+
+func shortHash(h string) string {
+	h = strings.TrimPrefix(h, "sha256:")
+	return h[:min(len(h), 12)]
+}
+
+// Render returns the report as table, md or json.
+func (r Report) Render(format string) ([]byte, error) {
+	switch format {
+	case "table":
+		return []byte(r.table()), nil
+	case "md":
+		return []byte(r.markdown()), nil
+	case "json":
+		b, err := json.MarshalIndent(r, "", "  ")
+		return append(b, '\n'), err
+	}
+	return nil, errors.New("report: unknown format")
+}
+
+// label is "would-ask" style in observe mode and "ask" style otherwise.
+func (r Report) label(decision string) string {
+	if r.Mode == "observe" {
+		return "would-" + decision
+	}
+	return decision
+}
+
+func thousands(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
+
+func percent(n, total int) string {
+	return strconv.FormatFloat(float64(n)*100/float64(max(total, 1)), 'f', 1, 64) + "%"
+}
+
+func num(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }
+
+// sections are the label and value of the lines after the top lists, in both text formats.
+func (r Report) sections() [][2]string {
+	never := "not assessed (the current policy could not be read)"
+	if r.NeverFiredAssessed {
+		never = cmp.Or(strings.Join(r.NeverFired, ", "), "none")
+	}
+	var byRule []string
+	for _, c := range r.Rules {
+		byRule = append(byRule, fmt.Sprintf("%s %d", Display(c.Key), c.N))
+	}
+	return [][2]string{
+		{"By rule", cmp.Or(strings.Join(byRule, " · "), "none")},
+		{"Never fired", Display(never)},
+		{"Exceptions", fmt.Sprintf("%d expired", r.ExpiredExceptions)},
+		{"Pauses", strconv.Itoa(r.Pauses)},
+		{"Tamper", fmt.Sprintf("%d findings", r.TamperFindings)},
+		{"Fail-open", strconv.Itoa(r.FailOpen)},
+		{"Unreadable", fmt.Sprintf("%d lines", r.Unreadable)},
+	}
+}
+
+func (r Report) decisionsLine() string {
+	parts := []string{thousands(r.Total) + " total"}
+	for _, c := range r.Decisions {
+		parts = append(parts, fmt.Sprintf("%s %s (%s)", c.Key, thousands(c.N), percent(c.N, r.Total)))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func (r Report) perDayLine() string {
+	s := fmt.Sprintf("median %s %s · max %d", num(r.MedianAsks), r.label("ask"), r.MaxAsks)
+	if r.MaxDay != "" {
+		s += " (" + r.MaxDay + ")"
+	}
+	return s
+}
+
+func (r Report) table() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Guard report · %s → %s · policy %s (%s) · %d clients\n\n", r.Since, r.Until, Display(r.Policy), cmp.Or(r.Mode, "unknown"), r.Clients)
+	fmt.Fprintf(&b, "%-16s%s\n%-16s%s\n\n", "Decisions", r.decisionsLine(), "Per day", r.perDayLine())
+	for i, groups := range [][]Group{r.TopAsk, r.TopBlocked} {
+		title := "Top " + r.label([]string{"ask", "block"}[i])
+		if i == 0 {
+			fmt.Fprintf(&b, "%-43s%5s   %s\n", title, "count", "rule")
+		} else {
+			b.WriteString(title + "\n")
+		}
+		for _, g := range groups {
+			fmt.Fprintf(&b, "  %-41s%5d   %s\n", g.Action, g.N, Display(g.Rule))
+		}
+	}
+	b.WriteString("\n")
+	for _, s := range r.sections() {
+		fmt.Fprintf(&b, "%-16s%s\n", s[0], s[1])
+	}
+	b.WriteString("\nSuggestions\n")
+	for _, rec := range r.Recommendations {
+		if rec.Rule != ruleReady {
+			fmt.Fprintf(&b, "  • %s\n", rec.Text)
+		}
+	}
+	for _, rec := range r.Recommendations {
+		if rec.Rule == ruleReady {
+			b.WriteString(rec.Text + "\n")
+		}
+	}
+	return b.String()
+}
+
+// cell escapes a value for a Markdown table cell.
+func cell(s string) string { return strings.ReplaceAll(s, "|", `\|`) }
+
+func (r Report) markdown() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Guard report\n\n%s → %s · policy %s (%s) · %d clients\n\n", r.Since, r.Until, cell(Display(r.Policy)), cmp.Or(r.Mode, "unknown"), r.Clients)
+	fmt.Fprintf(&b, "- Decisions: %s\n- Per day: %s\n", r.decisionsLine(), r.perDayLine())
+	for _, s := range r.sections() {
+		fmt.Fprintf(&b, "- %s: %s\n", s[0], s[1])
+	}
+	b.WriteString("\n## Asks per day\n\n| Day | Asks |\n|---|---:|\n")
+	for _, d := range r.Days {
+		fmt.Fprintf(&b, "| %s | %d |\n", d.Day, d.Asks)
+	}
+	for i, groups := range [][]Group{r.TopAsk, r.TopBlocked} {
+		fmt.Fprintf(&b, "\n## Top %s\n\n| Action | Count | Rule |\n|---|---:|---|\n", r.label([]string{"ask", "block"}[i]))
+		for _, g := range groups {
+			fmt.Fprintf(&b, "| `%s` | %d | %s |\n", cell(strings.ReplaceAll(g.Action, "`", "'")), g.N, cell(Display(g.Rule)))
+		}
+	}
+	b.WriteString("\n## Suggestions\n\n")
+	for _, rec := range r.Recommendations {
+		fmt.Fprintf(&b, "- %s\n", cell(rec.Text))
+	}
+	return b.String()
+}

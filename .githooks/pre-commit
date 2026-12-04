@@ -1,0 +1,16 @@
+#!/bin/sh
+# Copyright 2026 ARNET IT Solutions
+# SPDX-License-Identifier: Apache-2.0
+#
+# Fast checks before a commit: the names deny-list and the owner-identifier list over the working
+# tree, and gitleaks over the staged changes. `make check` remains the gate; this hook only stops
+# the mistakes that are expensive to remove from history. Fails closed: a missing list or a missing tool stops the commit.
+set -eu
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+
+tools/go run ./tools/repo-checks names
+tools/go run ./tools/repo-checks ownerids
+tools/pins.sh verify gitleaks
+bin/gitleaks git --no-banner --redact --exit-code 1 --pre-commit --staged .

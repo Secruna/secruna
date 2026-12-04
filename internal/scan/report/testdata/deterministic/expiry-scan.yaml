@@ -1,0 +1,15 @@
+# Expiry fixture (scan-engine.md §5.7, §7.1): three suppressions whose
+# expires dates lie around 2027-01-15. With the clock date 2027-01-10 none has expired;
+# with --today 2027-01-15 only the first has (expires is inclusive).
+schema: secruna.scan-config/v1
+
+suppress:
+  - rule: SCN-501
+    reason: "Fixture entry that expires before the fixed date of the test."
+    expires: "2027-01-14"
+  - rule: SCN-501
+    reason: "Fixture entry that applies through the fixed date of the test."
+    expires: "2027-01-15"
+  - rule: SCN-501
+    reason: "Fixture entry that expires after the fixed date of the test."
+    expires: "2027-01-20"

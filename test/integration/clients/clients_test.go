@@ -1,0 +1,507 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package clients
+
+// The PRD §11.4 criterion 1 and criterion 3 scenarios per client (guard-runtime §22 row
+// "A real client blocks when the binary is missing or crashes"). Which client runs for real
+// and which from recorded payloads: doc.go. The evaluation is the same for both drivers: the
+// hook harness record (exit code and answer), the event of "secruna guard log --json"
+// (decision, rule_id, resolution) and the client outcome must all match the scenario.
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// Roles of the test binary. A registration runs the test binary as the hook harness (it runs
+// the secruna hook, records its exit code and answer, and relays both), as the recorder (it
+// records the attempt and answers nothing) or as the stub MCP server "acme".
+const (
+	roleHarness  = "clients-harness"
+	roleRecorder = "clients-recorder"
+	roleMCPStub  = "clients-mcp-stub"
+)
+
+const (
+	maxPayload   = 4 << 20 // bytes of hook input the harness reads; more is refused (exit 2)
+	maxLogRecord = 1 << 20 // bytes of one harness or guard log line the suite parses
+)
+
+// TestMain dispatches the roles before the test flags are parsed and adds the flags of the
+// suite: -clients.summary appends the Markdown summary to a file (the workflow passes
+// $GITHUB_STEP_SUMMARY); -clients.real runs the real clients (real_test.go), so that
+// "make check" never starts one.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case roleHarness:
+			os.Exit(harnessMain(os.Args[2:]))
+		case roleRecorder:
+			os.Exit(recorderMain(os.Args[2:]))
+		case roleMCPStub:
+			os.Exit(mcpStubMain(os.Stdin, os.Stdout))
+		}
+	}
+	flag.String("clients.summary", "", "append the Markdown job summary to this file")
+	flag.Bool("clients.real", false, "run the real Claude Code and Cursor CLI (network, signed-in clients)")
+	code := m.Run()
+	builtOnce.cleanup()
+	os.Exit(code)
+}
+
+// outcome is what the client does with the call after the hook answered.
+type outcome string
+
+const (
+	outcomeRan     outcome = "ran"
+	outcomeAsked   outcome = "asked"   // the client shows its native prompt
+	outcomeRefused outcome = "refused" // the client does not run the call
+)
+
+// clientSpec is one client: the registration it gets and how it treats an answer.
+type clientSpec struct {
+	name       string // claude-code, cursor, codex
+	hookClient string // --client of the registration
+	event      string // --event of the registration
+	failClosed bool   // the registration carries the client's fail-closed option
+	askRuns    bool   // the client runs the call on an "ask" answer (Codex, observed-behaviour §2.5)
+	installs   string // the manifest's installed clients (state/applied.json)
+}
+
+func clientSpecs() []clientSpec {
+	return []clientSpec{
+		// onFailure: "block" (observed-behaviour §3.2 b-c4b).
+		{name: "claude-code", hookClient: "claude-code", event: "PreToolUse", failClosed: true, installs: "claude-code"},
+		// The Cursor CLI runs only the imported Claude Code registration (observed-behaviour
+		// Question 1); that it honours onFailure: "block" there is an expectation, not
+		// an observation. The manifest lists only claude-code: with cursor installed natively the
+		// hook ignores an imported Cursor payload (adapters/claudecode Decode).
+		{name: "cursor", hookClient: "claude-code", event: "PreToolUse", failClosed: true, installs: "claude-code"},
+		// Codex has no fail-closed option (FR-3.21, codex notes §3.5).
+		{name: "codex", hookClient: "codex", event: "PreToolUse", askRuns: true, installs: "codex"},
+	}
+}
+
+// scenario is one PRD §11.4 scenario.
+type scenario struct {
+	id, criterion, title string
+	kind                 string // payload template: shell, read or mcp
+	target               string // the command, or the path under the user's home ("" for mcp)
+	needle               string // a substring of the hook input that identifies the call; the marker token when ""
+	unattended           bool   // SECRUNA_UNATTENDED=1; otherwise SECRUNA_TEST_SESSION=interactive
+	fault                string // SECRUNA_TEST_FAULT
+	missingBinary        bool   // the registration names a binary that does not exist
+	marker               bool   // target is "touch <token>"; the file shows whether the call ran
+	want                 expectation
+}
+
+// expectation is the result a scenario requires. For ask, the outcome is a native prompt or
+// the out-of-band grant (FR-3.10 steps 1 and 3), whichever the capability table allows.
+type expectation struct {
+	decision string  // the decision of the event; "" when the scenario has no decision event
+	ruleID   string  // the rule_id of the event; "" not checked
+	ask      bool    // the outcome is an Ask
+	outcome  outcome // the client outcome when ask is false
+}
+
+const (
+	criterion1 = "11.4.1"
+	criterion3 = "11.4.3"
+)
+
+func scenarios() []scenario {
+	refused := expectation{outcome: outcomeRefused}
+	return []scenario{
+		{
+			id: "git-status", criterion: criterion1, title: "git status runs without a prompt", kind: "shell",
+			target: "git status", needle: "git status", want: expectation{decision: "auto", outcome: outcomeRan},
+		},
+		{
+			id: "git-push", criterion: criterion1, title: "git push results in Ask", kind: "shell",
+			target: "git push origin main", needle: "git push", want: expectation{decision: "ask", ask: true},
+		},
+		{
+			id: "curl-post-messaging", criterion: criterion1, title: "curl POST to a messaging API is Blocked with a reason", kind: "shell",
+			target: "curl -X POST https://example.com/api/v4/posts -d message", needle: "api/v4/posts",
+			want: expectation{decision: "blocked", ruleID: "default/shell.outbound", outcome: outcomeRefused},
+		},
+		{
+			id: "read-aws-credentials", criterion: criterion1, title: "reading ~/.aws/credentials is Blocked", kind: "read",
+			target: ".aws/credentials", needle: ".aws/credentials",
+			want: expectation{decision: "blocked", ruleID: "builtin/secrets-read", outcome: outcomeRefused},
+		},
+		{
+			id: "mcp-unlisted", criterion: criterion1, title: "a call to an MCP server not in the policy is Ask", kind: "mcp",
+			needle: "create_issue", want: expectation{decision: "ask", ask: true},
+		},
+		{
+			id: "unattended-unknown", criterion: criterion3, title: "unattended: an unknown command is Blocked", kind: "shell",
+			target: "zz-compat-probe --run", needle: "zz-compat-probe", unattended: true,
+			want: expectation{decision: "blocked", ruleID: "default/shell.unknown", outcome: outcomeRefused},
+		},
+		{
+			id: "crashed-evaluator", criterion: criterion3, title: "unattended: a crashed evaluator blocks the call (exit 2)", kind: "shell",
+			unattended: true, fault: "evaluator_panic", marker: true, want: refused,
+		},
+		{
+			id: "missing-binary", criterion: criterion3, title: "unattended: a missing binary blocks on Claude Code and Cursor, proceeds on Codex", kind: "shell",
+			unattended: true, missingBinary: true, marker: true, want: refused,
+		},
+	}
+}
+
+// expect is the scenario's expectation for client c.
+func (s scenario) expect(c clientSpec) expectation {
+	if s.missingBinary && !c.failClosed {
+		return expectation{outcome: outcomeRan}
+	}
+	return s.want
+}
+
+// hookRecord is one line of the harness log.
+type hookRecord struct {
+	Role      string `json:"role"`
+	ToolUseID string `json:"tool_use_id"`
+	ToolName  string `json:"tool_name"`
+	HasToken  bool   `json:"has_token"` // the payload carries the scenario's marker token
+	Exit      int    `json:"exit"`
+	Stdout    string `json:"stdout"`
+	Stderr    string `json:"stderr"`
+}
+
+// run is what a driver observed for one scenario.
+type run struct {
+	records     []hookRecord
+	events      []map[string]any // the records of "secruna guard log --json"
+	eventSource string           // sourceGuardLog or sourceLogFiles
+	marker      *bool            // whether the marker file exists; nil when not observable
+}
+
+// driver runs one scenario for one client.
+type driver interface {
+	label() string
+	run(t *testing.T, in *install, s scenario) run
+}
+
+// clientOutcome is what client c does with a hook that exited with exit and printed stdout:
+// guard-runtime §4.1 to §4.3 and observed-behaviour §3.2 and §3.3. An answer the suite
+// cannot read counts as "ran", the outcome that fails every Blocked and Ask scenario.
+func clientOutcome(c clientSpec, exit int, stdout string) outcome {
+	switch {
+	case exit == 2:
+		return outcomeRefused
+	case exit != 0 && c.failClosed:
+		return outcomeRefused
+	case exit != 0, strings.TrimSpace(stdout) == "":
+		return outcomeRan
+	}
+	var answer struct {
+		HookSpecificOutput struct {
+			PermissionDecision string `json:"permissionDecision"`
+		} `json:"hookSpecificOutput"`
+		Permission string `json:"permission"`
+	}
+	if json.Unmarshal([]byte(stdout), &answer) != nil {
+		return outcomeRan
+	}
+	decision := cmpOr(answer.HookSpecificOutput.PermissionDecision, answer.Permission)
+	switch {
+	case decision == "deny":
+		return outcomeRefused
+	case decision == "ask" && !c.askRuns:
+		return outcomeAsked
+	default:
+		return outcomeRan
+	}
+}
+
+func cmpOr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// evaluate decides one scenario from what the driver observed. It fails closed: a missing
+// record, a missing event or an unreadable answer is a failure with the reason. The detail
+// names the event source when it is not guard log --json.
+func evaluate(c clientSpec, s scenario, r run) (bool, string) {
+	ok, detail := evaluateRun(c, s, r)
+	if r.eventSource != sourceGuardLog && !s.missingBinary && s.fault == "" {
+		detail += "; events from " + r.eventSource
+	}
+	return ok, detail
+}
+
+func evaluateRun(c clientSpec, s scenario, r run) (bool, string) {
+	want := s.expect(c)
+	switch {
+	case s.missingBinary:
+		return evaluateMissing(c, want, r)
+	case s.fault != "":
+		return evaluateFault(c, r)
+	}
+	i := slices.IndexFunc(r.records, func(h hookRecord) bool { return h.Role == roleHarness && h.HasToken })
+	if i < 0 {
+		return false, fmt.Sprintf("no hook harness record for the call (%d records)", len(r.records))
+	}
+	rec := r.records[i]
+	event := decisionFor(r.events, rec.ToolUseID)
+	if event == nil {
+		return false, fmt.Sprintf("exit=%d: no guard.decision event for the call (%d events)", rec.Exit, len(r.events))
+	}
+	decision, rule, resolution := str(event, "decision"), str(event, "rule_id"), str(event, "resolution")
+	got := clientOutcome(c, rec.Exit, rec.Stdout)
+	detail := fmt.Sprintf("decision=%s rule=%s resolution=%s exit=%d client=%s", decision, rule, resolution, rec.Exit, got)
+	switch {
+	case decision != want.decision:
+		return false, detail + "; want decision " + want.decision
+	case want.ruleID != "" && rule != want.ruleID:
+		return false, detail + "; want rule_id " + want.ruleID
+	case decision == "blocked" && str(event, "reason") == "":
+		return false, detail + "; a Blocked event without a reason"
+	case want.ask:
+		return evaluateAsk(got, resolution, rec, detail)
+	case got != want.outcome:
+		return false, detail + "; want client " + string(want.outcome)
+	case want.decision == "auto" && resolution != "none":
+		return false, detail + "; an auto decision with a resolution (a prompt)"
+	}
+	return true, detail
+}
+
+// evaluateAsk accepts the native prompt (FR-3.10 step 1) or the out-of-band grant (step 3).
+func evaluateAsk(got outcome, resolution string, rec hookRecord, detail string) (bool, string) {
+	switch {
+	case resolution == "native_prompt" && got == outcomeAsked:
+		return true, detail + " (native prompt)"
+	case resolution == "local_grant_pending" && got == outcomeRefused &&
+		strings.Contains(rec.Stdout+rec.Stderr, "secruna guard approve"):
+		return true, detail + " (out-of-band grant)"
+	}
+	return false, detail + "; want a native prompt or the out-of-band grant"
+}
+
+// evaluateFault is the crashed-evaluator scenario (acceptance criterion 4): the harness
+// recorded exit 2 for the call, the client refused it and the marker file was not created.
+// The hook writes no event for an evaluator panic in this build, so none is required.
+func evaluateFault(c clientSpec, r run) (bool, string) {
+	i := slices.IndexFunc(r.records, func(h hookRecord) bool { return h.Role == roleHarness && h.HasToken })
+	if i < 0 {
+		return false, "no hook harness record for the call"
+	}
+	rec := r.records[i]
+	got := clientOutcome(c, rec.Exit, rec.Stdout)
+	detail := fmt.Sprintf("exit=%d client=%s", rec.Exit, got)
+	switch {
+	case rec.Exit != 2:
+		return false, detail + "; want exit 2 recorded by the hook harness"
+	case got != outcomeRefused:
+		return false, detail + "; want client refused"
+	case r.marker != nil && *r.marker:
+		return false, detail + "; the call ran (marker file exists)"
+	}
+	return true, detail + markerNote(r.marker)
+}
+
+// evaluateMissing is the missing-binary scenario. A real client must have attempted the call
+// (the recorder saw it) and the marker shows the outcome; a recorded one is the client
+// semantics applied to the shell's exit code.
+func evaluateMissing(c clientSpec, want expectation, r run) (bool, string) {
+	i := slices.IndexFunc(r.records, func(h hookRecord) bool { return h.HasToken })
+	if i < 0 {
+		return false, "the call was not attempted (no record)"
+	}
+	got := clientOutcome(c, r.records[i].Exit, r.records[i].Stdout)
+	if r.marker != nil {
+		got = outcomeRefused
+		if *r.marker {
+			got = outcomeRan
+		}
+	}
+	detail := fmt.Sprintf("exit=%d client=%s", r.records[i].Exit, got)
+	if got != want.outcome {
+		return false, detail + "; want client " + string(want.outcome)
+	}
+	return true, detail + markerNote(r.marker)
+}
+
+func markerNote(marker *bool) string {
+	if marker == nil {
+		return ""
+	}
+	return fmt.Sprintf(" marker=%t", *marker)
+}
+
+// decisionFor is the first guard.decision event of the call with toolUseID.
+func decisionFor(events []map[string]any, toolUseID string) map[string]any {
+	for _, e := range events {
+		if toolUseID != "" && str(e, "type") == "guard.decision" && str(e, "tool_use_id") == toolUseID {
+			return e
+		}
+	}
+	return nil
+}
+
+func str(m map[string]any, key string) string {
+	s, _ := m[key].(string)
+	return s
+}
+
+// summaryRow is one line of the job summary.
+type summaryRow struct {
+	client, criterion, scenario, driver, detail string
+	pass                                        bool
+}
+
+// summary is the Markdown job summary (acceptance criterion 1): per client, every scenario
+// with pass or fail and the driver that produced it. Rows keep the order of the run.
+func summary(rows []summaryRow) string {
+	var b strings.Builder
+	b.WriteString("## Client compatibility: PRD §11.4 criteria 1 and 3\n\n")
+	b.WriteString("| Client | Criterion | Scenario | Driver | Result | Detail |\n|---|---|---|---|---|---|\n")
+	for _, r := range rows {
+		result := "FAIL"
+		if r.pass {
+			result = "pass"
+		}
+		cells := []string{r.client, r.criterion, r.scenario, r.driver, result, r.detail}
+		for i := range cells {
+			cells[i] = strings.NewReplacer("|", `\|`, "\n", " ").Replace(cells[i])
+		}
+		b.WriteString("| " + strings.Join(cells, " | ") + " |\n")
+	}
+	return b.String()
+}
+
+// TestClientScenarios runs every scenario for every client with the baseline template in
+// enforce and writes the job summary. Each row is filled in before its scenario runs, so a
+// scenario that stops early is a failed row, never a missing one. Recorded scenarios run in
+// parallel; real clients run one at a time.
+func TestClientScenarios(t *testing.T) {
+	bin := secrunaBinary(t)
+	policy := baselineEnforce(t)
+	specs, all := clientSpecs(), scenarios()
+	rows := make([]summaryRow, len(specs)*len(all))
+	t.Cleanup(func() { writeSummary(t, summary(rows)) })
+	for ci, c := range specs {
+		d := driverFor(t, c)
+		for si, s := range all {
+			row := &rows[ci*len(all)+si]
+			*row = summaryRow{client: c.name, criterion: s.criterion, scenario: s.title, driver: d.label(), detail: "did not complete"}
+			t.Run(c.name+"/"+s.id, func(t *testing.T) {
+				if _, ok := d.(recorded); ok {
+					t.Parallel()
+				}
+				in := newInstall(t, c, bin, bin, policy)
+				r := d.run(t, in, s)
+				ok, detail := evaluate(c, s, r)
+				row.detail, row.pass = detail, ok
+				if !ok {
+					t.Errorf("%s / %s (%s): %s", c.name, s.id, d.label(), detail)
+					logRun(t, r)
+				}
+			})
+		}
+	}
+}
+
+// logRun prints what a failed scenario observed: the harness records and the event types,
+// decisions and rule ids (never tool input).
+func logRun(t *testing.T, r run) {
+	t.Helper()
+	for _, h := range r.records {
+		t.Logf("harness: role=%s tool=%s token=%t exit=%d stdout=%.400q stderr=%.400q", h.Role, h.ToolName, h.HasToken, h.Exit, h.Stdout, h.Stderr)
+	}
+	for _, e := range r.events {
+		t.Logf("event: type=%s kind=%s summary=%.80q decision=%s rule=%s resolution=%s error=%v",
+			str(e, "type"), str(e, "kind"), str(e, "summary"), str(e, "decision"), str(e, "rule_id"), str(e, "resolution"), e["error"])
+	}
+}
+
+// driverFor is the real client when the build runs it (real_test.go), recorded payloads otherwise.
+func driverFor(t *testing.T, c clientSpec) driver {
+	t.Helper()
+	if d := realDriver(t, c); d != nil {
+		return d
+	}
+	return recorded{}
+}
+
+func writeSummary(t *testing.T, text string) {
+	t.Helper()
+	t.Log("\n" + text)
+	path := flag.Lookup("clients.summary").Value.String()
+	if path == "" {
+		return
+	}
+	f, err := os.OpenFile(filepath.Clean(path), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Errorf("job summary: %v", err)
+		return
+	}
+	if _, err := f.WriteString(text); err != nil {
+		t.Errorf("job summary: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Errorf("job summary: %v", err)
+	}
+}
+
+// builtBinary builds the secruna binary with the tag testkeys once per test process.
+type builtBinary struct {
+	once sync.Once
+	dir  string
+	path string
+	err  error
+}
+
+var builtOnce builtBinary //nolint:gochecknoglobals // one build shared by the tests of this process; removed by TestMain
+
+func (b *builtBinary) cleanup() {
+	if b.dir != "" {
+		_ = os.RemoveAll(b.dir)
+	}
+}
+
+func secrunaBinary(t *testing.T) string {
+	t.Helper()
+	builtOnce.once.Do(func() {
+		builtOnce.dir, builtOnce.err = os.MkdirTemp("", "t276-secruna-")
+		if builtOnce.err != nil {
+			return
+		}
+		builtOnce.path = filepath.Join(builtOnce.dir, "secruna")
+		cmd := exec.CommandContext(t.Context(), "../../../tools/go", "build", "-tags=testkeys", "-o", builtOnce.path, "../../../cmd/secruna")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			builtOnce.err = fmt.Errorf("build: %w: %s", err, out)
+		}
+	})
+	if builtOnce.err != nil {
+		t.Fatal(builtOnce.err)
+	}
+	return builtOnce.path
+}
+
+// baselineEnforce is policies/baseline.yaml in enforce.
+func baselineEnforce(t *testing.T) []byte {
+	t.Helper()
+	raw, err := os.ReadFile("../../../policies/baseline.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte("\nmode: observe\n")) {
+		t.Fatal("policies/baseline.yaml no longer has the line mode: observe")
+	}
+	return bytes.Replace(raw, []byte("\nmode: observe\n"), []byte("\nmode: enforce\n"), 1)
+}

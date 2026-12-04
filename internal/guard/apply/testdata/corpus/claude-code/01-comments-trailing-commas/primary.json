@@ -1,0 +1,27 @@
+{
+  // Team defaults, synced from the dotfiles repository.
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "model": "opus",
+  /* Permissions reviewed by Alice on 2026-10-01. */
+  "permissions": {
+    "allow": [
+      "Bash(npm run test *)", // tests only
+      "Read(~/src/acme/**)",
+    ],
+    "deny": [
+      "Read(./secrets/**)",
+    ],
+    "defaultMode": "acceptEdits",
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          { "type": "command", "command": "npx prettier --write \"$CLAUDE_FILE_PATHS\"" },
+        ],
+      },
+    ],
+  },
+  "env": { "ACME_REGION": "eu-west-1" }, // trailing comment
+}

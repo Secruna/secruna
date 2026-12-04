@@ -1,0 +1,6 @@
+{
+  "awsAuthRefresh": "aws sso login --profile acme",
+  "awsCredentialExport": "aws configure export-credentials --profile acme",
+  "gcpAuthRefresh": "gcloud auth login",
+  "otelHeadersHelper": "bash scripts/otel-headers.sh"
+}

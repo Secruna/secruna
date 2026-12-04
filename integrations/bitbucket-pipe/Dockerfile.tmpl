@@ -1,0 +1,6 @@
+# Copyright 2026 ARNET IT Solutions
+# SPDX-License-Identifier: Apache-2.0
+FROM @@CI_IMAGE@@
+COPY --chmod=0755 secruna-bitbucket /usr/local/bin/secruna-bitbucket
+COPY --chmod=0755 integrations/bitbucket-pipe/pipe.sh /usr/local/lib/secruna/pipe.sh
+ENTRYPOINT ["/usr/local/lib/secruna/pipe.sh"]

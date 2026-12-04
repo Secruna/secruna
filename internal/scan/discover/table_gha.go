@@ -1,0 +1,159 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package discover
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"path"
+	"slices"
+	"strings"
+
+	yaml "go.yaml.in/yaml/v3"
+)
+
+// The Select rules of a Row, applied to the walk result.
+const (
+	// SelectFirstFound keeps only the file of the first such row that is
+	// present: the CODEOWNERS order of GitHub (scan-engine §2.2.5).
+	SelectFirstFound = "first_found"
+	// SelectReferenced keeps a local action only when a workflow of the
+	// unit uses its directory as "./<dir>" (scan-engine §2.2.5), or
+	// references cannot be determined from a discovered workflow.
+	SelectReferenced = "referenced"
+)
+
+// ghaRows are the rows of scan-engine §2.2.5 in table order.
+func ghaRows() []Row {
+	const gha = "github-actions"
+	var (
+		nodesWorkflow = []string{"file", "workflow", "job", "step", "command"}
+		nodesLines    = []string{"file"}
+	)
+	repo := func(p, format, parser string, depth int, nodes []string) Row {
+		return Row{Client: gha, Scope: FindingProject, Base: BaseRepo, Path: same(p), MaxDepth: depth, Format: format, Parser: parser, Nodes: nodes}
+	}
+	action := func(name string) Row {
+		r := repo(".github/actions/**/"+name, "yaml", "yaml", 4, nodesWorkflow)
+		r.Select = SelectReferenced
+		return r
+	}
+	owners := func(p string) Row {
+		r := repo(p, "line", "lines", 0, nodesLines)
+		r.Select = SelectFirstFound
+		return r
+	}
+	return []Row{
+		// *.yml covers the gh-aw lock files *.lock.yml.
+		repo(".github/workflows/*.yml", "yaml", "yaml", 0, nodesWorkflow),
+		repo(".github/workflows/*.yaml", "yaml", "yaml", 0, nodesWorkflow),
+		// gh-aw sources: inventory in v0.1 (assumption A-11).
+		repo(".github/workflows/*.md", "markdown", "frontmatter", 0, nodesLines),
+		action("action.yml"),
+		action("action.yaml"),
+		// Format UNVERIFIED; YAML also reads JSON. Only presence and names.
+		repo(".github/workflows/actions.lock", "yaml", "yaml", 0, nodesLines),
+		owners(".github/CODEOWNERS"),
+		owners("CODEOWNERS"),
+		owners("docs/CODEOWNERS"),
+	}
+}
+
+// workflowRefs gathers local uses values from YAML nodes, without interpreting
+// shell text or expanding aliases. False means references are uncertain and
+// discovered composites must be retained. The existing parser dependency has a
+// nesting limit; input and traversal are additionally bounded here. Large or
+// ambiguous workflows are left to the normal parsing stage.
+func workflowRefs(data []byte, refs map[string]bool) bool {
+	if len(data) > MaxScriptBytes {
+		return false
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	var doc yaml.Node
+	if err := dec.Decode(&doc); err != nil {
+		return errors.Is(err, io.EOF)
+	}
+	type entry struct {
+		node  *yaml.Node
+		depth int
+	}
+	pending := []entry{{&doc, 0}}
+	count := 0
+	for len(pending) > 0 {
+		e := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		count++
+		n := e.node
+		if e.depth > 128 || count > 100_000 || n.Kind == yaml.AliasNode {
+			return false
+		}
+		if n.Kind == yaml.MappingNode {
+			seen := map[string]bool{}
+			for i := 0; i < len(n.Content); i += 2 {
+				key, value := n.Content[i], n.Content[i+1]
+				if key.Kind != yaml.ScalarNode || seen[key.Value] {
+					return false
+				}
+				seen[key.Value] = true
+				if key.Value != "uses" {
+					continue
+				}
+				if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!str" {
+					return false
+				}
+				if strings.HasPrefix(value.Value, "./") {
+					refs[path.Clean(value.Value)] = true
+				}
+			}
+		}
+		for _, child := range n.Content {
+			pending = append(pending, entry{child, e.depth + 1})
+		}
+	}
+	// Multiple documents and malformed trailing input are uncertain too.
+	var next yaml.Node
+	return errors.Is(dec.Decode(&next), io.EOF)
+}
+
+// selectFiles applies the Select rules of the patterns to files, keeping
+// walk order. Refused or ambiguous workflows retain discovered composites.
+func selectFiles(files []File, patterns []Pattern) []File {
+	refs := map[string]bool{}
+	uncertain := false
+	first := -1
+	for _, f := range files {
+		if path.Dir(f.Path) == ".github/workflows" && (path.Ext(f.Path) == ".yml" || path.Ext(f.Path) == ".yaml") {
+			if f.Refused != "" || f.Unread || f.Content == nil || !workflowRefs(f.Content, refs) {
+				uncertain = true
+			}
+		}
+		if f.Pattern.Select == SelectFirstFound {
+			if i := patternIndex(patterns, f.Pattern); first < 0 || i < first {
+				first = i
+			}
+		}
+	}
+	out := files[:0:0]
+	for _, f := range files {
+		switch f.Pattern.Select {
+		case SelectFirstFound:
+			if patternIndex(patterns, f.Pattern) != first {
+				continue
+			}
+		case SelectReferenced:
+			if !uncertain && !refs[path.Dir(f.Path)] {
+				continue
+			}
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// patternIndex returns the table position of p, matched by its glob (a
+// Pattern holds a slice and is not comparable).
+func patternIndex(patterns []Pattern, p Pattern) int {
+	return slices.IndexFunc(patterns, func(q Pattern) bool { return q.Path == p.Path })
+}

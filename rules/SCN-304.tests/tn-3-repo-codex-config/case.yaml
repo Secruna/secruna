@@ -1,0 +1,2 @@
+description: User scope is scanned, but repository trust entries must still be excluded
+scope: all

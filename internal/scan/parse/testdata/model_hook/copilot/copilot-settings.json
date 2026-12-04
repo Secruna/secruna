@@ -1,0 +1,6 @@
+{
+  "model": "default",
+  "hooks": {
+    "PreToolUse": [{ "type": "command", "command": "./scripts/check.sh", "matcher": "Bash" }]
+  }
+}

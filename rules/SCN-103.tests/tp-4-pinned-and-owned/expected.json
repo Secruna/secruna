@@ -1,0 +1,18 @@
+[
+  {
+    "rule_id": "SCN-103",
+    "severity": "medium",
+    "evidence": {
+      "all_servers_pinned": true,
+      "mcp_json_owned": true,
+      "severity_modifiers": [
+        {
+          "modifier": "case:pinned-and-owned",
+          "from": "high",
+          "to": "medium",
+          "note": "Every server in .mcp.json is pinned to a version and .mcp.json is covered by CODEOWNERS."
+        }
+      ]
+    }
+  }
+]

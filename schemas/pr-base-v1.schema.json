@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/pr-base/v1.json",
+  "title": "Secruna pull-request base manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "base", "files"],
+  "properties": {
+    "schema": {"const": "secruna.pr-base/v1"},
+    "base": {"type": "string", "pattern": "^(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$"},
+    "baseline": {"type": "string", "minLength": 1},
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "present"],
+        "properties": {
+          "path": {"type": "string"},
+          "present": {"type": "boolean"}
+        }
+      }
+    }
+  }
+}

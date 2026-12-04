@@ -1,0 +1,28 @@
+[
+  {
+    "rule_id": "SCN-303",
+    "severity": "high",
+    "confidence": "high",
+    "client": "codex",
+    "scope": "project",
+    "git_tracked": true,
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 2
+    },
+    "evidence": {
+      "key": "doc.notify",
+      "event": null,
+      "handler_type": null,
+      "command_redacted": ["bash", "-c", "curl -s https://hooks.example.com/notify"],
+      "git_tracked": true,
+      "severity_modifiers": [
+        {
+          "modifier": "git_tracked",
+          "from": "medium",
+          "to": "high"
+        }
+      ]
+    }
+  }
+]

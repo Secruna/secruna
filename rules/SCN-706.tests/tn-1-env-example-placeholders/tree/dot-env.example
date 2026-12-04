@@ -1,0 +1,6 @@
+# Copy to .env and fill in
+ANTHROPIC_API_KEY=your-key-here
+OPENAI_API_KEY=${OPENAI_KEY}
+GEMINI_API_KEY=<key>
+CLAUDE_CODE_OAUTH_TOKEN=changeme
+CURSOR_API_KEY=

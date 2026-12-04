@@ -1,0 +1,5 @@
+on: issue_comment
+jobs:
+  audit:
+    steps:
+      - run: claude -p audit

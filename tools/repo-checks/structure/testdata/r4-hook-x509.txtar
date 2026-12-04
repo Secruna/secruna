@@ -1,0 +1,3 @@
+R4: crypto/x509 imports net, so it is a network package.
+-- internal/guard/hook/hook.go --
+package hook; import (_ "github.com/secruna/secruna/internal/controlclient"; _ "crypto/x509")

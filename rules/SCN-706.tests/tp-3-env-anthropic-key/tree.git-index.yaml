@@ -1,0 +1,2 @@
+# .env is committed with a literal Anthropic key
+tracked: [.env]

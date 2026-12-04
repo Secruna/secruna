@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    // Bob's team hooks
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {"type": "command", "command": "/home/bob/bin/lint.sh"}, // keep
+        ],
+      },
+      /* end of user groups */
+    ],
+  },
+}

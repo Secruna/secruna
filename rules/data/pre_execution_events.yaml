@@ -1,0 +1,15 @@
+# Data list (scan-engine §4.11): the hook events of SCN-705's checks that run before a tool call, compared
+# case-sensitively. An entry source names a section of an integration note (design notes, private) and the ids
+# of that note's Sources table.
+list: pre_execution_events
+version: 1
+kind: literals
+source: docs/architecture/integrations/claude-code.md, cursor.md, github-copilot.md (hook events)
+entries:
+  - {value: PreToolUse, note: Claude Code, source: "claude-code.md §3.3 [S9]"}
+  - {value: PermissionRequest, note: Claude Code, source: "claude-code.md §3.3 [S9]"}
+  - {value: preToolUse, note: Copilot runtime, source: "github-copilot.md §3.2 [G6]"}
+  - {value: permissionRequest, note: Copilot runtime, source: "github-copilot.md §3.2 [G6]"}
+  - {value: beforeShellExecution, note: Cursor, source: "cursor.md §2.2 [C1]"}
+  - {value: beforeMCPExecution, note: Cursor, source: "cursor.md §2.2 [C1]"}
+  - {value: beforeReadFile, note: Cursor, source: "cursor.md §2.2 [C1]"}

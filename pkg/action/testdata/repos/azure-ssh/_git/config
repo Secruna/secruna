@@ -1,0 +1,6 @@
+[core]
+	repositoryformatversion = 0
+	bare = false
+[remote "origin"]
+	url = git@ssh.dev.azure.com:v3/Acme/Project/App
+	fetch = +refs/heads/*:refs/remotes/origin/*

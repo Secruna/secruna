@@ -1,0 +1,126 @@
+# Built-in rule, purely declarative (secruna.rule/v1), from scan-rules-catalogue SCN-303 and the
+# implementation row of scan-engine §12.2. Co-located tests: rules/SCN-303.tests/<case>/
+schema: secruna.rule/v1
+id: SCN-303
+version: 1
+title: Repository-committed Codex configuration with executables
+target: codex
+priority: must
+release: scan-0.1
+asi: [ASI05]
+tags: [hooks, mcp, codex]
+confidence: high
+severity:
+  default: medium
+  # The catalogue applies SCN-101's lowering for a tracked in-repository script on PostToolUse or Stop: one level
+  # here, so git_tracked (which raises after the cases, scan-engine §4.6) brings a committed file to medium and
+  # an uncommitted one stays low. Two cases, as in SCN-101, so that only the committed one claims the raise.
+  # They hold only when every command hook of the same file runs a tracked script, and never on a settings node
+  # (no handler_type), so notify, MCP commands and headers helpers are not lowered.
+  cases:
+    - id: tracked-script-after-tool
+      when:
+        all_of:
+          - { path: /handler_type, equals: command }
+          - { path: /event, in: [PostToolUse, Stop] }
+          - { path: /pre_execution, equals: false }
+          - { path: /git_tracked, equals: true }
+          - unit_has:
+              subject: { kind: command, filter: { source_kind: hook } }
+              where: { path: /runs_tracked_script, equals: true }
+              same: [file]
+          - unit_lacks:
+              subject: { kind: command, filter: { source_kind: hook } }
+              where: { path: /runs_tracked_script, not_equals: true }
+              same: [file]
+      severity: low
+      note: "The handler runs a tracked script of this repository after the tool call; the git_tracked modifier raises it to medium."
+    - id: script-after-tool
+      when:
+        all_of:
+          - { path: /handler_type, equals: command }
+          - { path: /event, in: [PostToolUse, Stop] }
+          - { path: /pre_execution, equals: false }
+          - unit_has:
+              subject: { kind: command, filter: { source_kind: hook } }
+              where: { path: /runs_tracked_script, equals: true }
+              same: [file]
+          - unit_lacks:
+              subject: { kind: command, filter: { source_kind: hook } }
+              where: { path: /runs_tracked_script, not_equals: true }
+              same: [file]
+      severity: low
+      note: "The handler runs a tracked script of this repository after the tool call."
+  modifiers: [git_tracked]
+  combined_with:
+    - { rule: SCN-701, within: file, severity: critical }
+description:
+  checks: >-
+    <repo>/.codex/config.toml: every handler of the [hooks] tables, notify, the command of every
+    [mcp_servers.<id>] and mcp_servers.<id>.http_headers_helper; <repo>/.codex/hooks.json: every handler. One
+    finding per executable entry.
+  rationale: >-
+    Codex loads project configuration only for trusted projects, and non-managed hooks must be reviewed and
+    trusted by hash before they run. Once that is given, these commands run with the developer's privileges:
+    the repository is one accepted prompt away from execution, and --dangerously-bypass-hook-trust removes that
+    step. The finding is medium, and high when the file is committed; a PostToolUse or Stop hook that runs a
+    tracked script of this repository is one level lower (see false positives). A dangerous pattern found by
+    SCN-701 in the same file raises it to critical.
+  false_positives: >-
+    Reviewed team hooks. As in SCN-101, a PostToolUse or Stop hook is lowered by one level when every command
+    hook of its file runs a script of this repository that is itself tracked. Suppress per entry with a reason.
+remediation: >-
+  Review the commands in .codex/. Changing a hook invalidates its trust; require code-owner review for .codex/
+  so that teammates are not asked to re-trust unreviewed changes.
+references:
+  - title: "OpenAI Codex: Configuration reference"
+    url: https://developers.openai.com/codex/config-reference
+    kind: vendor
+  - title: "OpenAI Codex: Hooks"
+    url: https://developers.openai.com/codex/hooks
+    kind: vendor
+match:
+  # One branch per executable entry. A hook context is its command_line (null for a handler without one), so
+  # that command_redacted and command_sha256 read the same source in every branch.
+  branches:
+    - name: hook
+      subject:
+        kind: hook
+        filter: { client: codex, scope: project }
+        each: /command_line
+    - name: notify
+      subject:
+        kind: settings
+        filter: { client: codex, scope: project }
+        each: /doc/notify
+    - name: mcp-server
+      subject:
+        kind: settings
+        filter: { client: codex, scope: project }
+        each: /doc/mcp_servers/*/command
+    - name: headers-helper
+      subject:
+        kind: settings
+        filter: { client: codex, scope: project }
+        each: /doc/mcp_servers/*/http_headers_helper
+report:
+  message: "Codex configuration of this repository runs a command ({{key}}) once the project is trusted."
+  location: value
+  evidence:
+    key: { from: value_pointer, fn: dotted, upload: true }
+    event: { from: "path:/event", upload: true }
+    matcher: { from: "path:/matcher", max_length: 120 }
+    handler_type: { from: "path:/handler_type", upload: true }
+    command_redacted: { from: value, fn: redact, max_length: 512 }
+    command_sha256: { from: value, fn: sha256 }
+    git_tracked: { from: "path:/git_tracked", upload: true }
+tests:
+  - { case: tp-1-notify-tracked, kind: true_positive, description: "tracked .codex/config.toml with notify = [bash, -c, …]: medium, high after git_tracked" }
+  - { case: tp-2-notify-untracked, kind: true_positive, description: "the same config.toml, untracked: medium" }
+  - { case: tp-3-mcp-and-hooks-tracked, kind: true_positive, description: "tracked config.toml with a stdio MCP server, an http_headers_helper and an inline [hooks] handler: high each" }
+  - { case: tp-4-hooks-json-tracked-script, kind: true_positive, description: "catalogue false positive: tracked .codex/hooks.json Stop hook running a tracked script is lowered to low, medium after git_tracked" }
+  - { case: tp-5-hooks-json-untracked-script, kind: true_positive, description: "the same Stop hook in an untracked .codex/hooks.json running a tracked script: lowered to low, no git_tracked raise" }
+  - { case: tp-6-notify-dangerous-pattern, kind: true_positive, description: "untracked notify that downloads and runs code: medium, critical through combined_with SCN-701" }
+  - { case: tn-1-model-only, kind: true_negative, description: "tracked config.toml with model and approval settings only" }
+  - { case: tn-2-mcp-url-only, kind: true_negative, description: "remote MCP server with a url and no command or headers helper" }
+  - { case: tn-3-claude-hooks, kind: true_negative, description: "Claude Code hooks are SCN-101, not SCN-303" }

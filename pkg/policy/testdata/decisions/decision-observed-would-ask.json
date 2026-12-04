@@ -1,0 +1,22 @@
+{
+  "schema": "secruna.decision/v1",
+  "decision": "ask",
+  "enforced": false,
+  "mode": "observe",
+  "route": "self",
+  "rule_id": "org/publish-default",
+  "reason": "This command changes shared or remote state.",
+  "matched_rules": [
+    {
+      "rule_id": "org/publish-default",
+      "layer": "org",
+      "decision": "ask(self)",
+      "mode": "observe",
+      "status": "observe_only"
+    }
+  ],
+  "policy_hash": "sha256:77c1a9e0d4b3c2f1a8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5",
+  "bundle_version": 12,
+  "session_mode": "interactive",
+  "action_fingerprint": "sha256:3e1f9a7b5c3d1e0f2a4b6c8d0e2f4a6b8c0d2e4f6a8b0c2d4e6f8a0b2c4d6e8f"
+}

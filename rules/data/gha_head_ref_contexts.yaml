@@ -1,0 +1,12 @@
+# Data list (scan-engine §4.11): context paths and literals that select the head of a pull request in a
+# checkout (SCN-602, §4.10 gha_untrusted_checkout). RE2 patterns, matched anywhere; anchor with ^...$.
+list: gha_head_ref_contexts
+version: 1
+kind: patterns
+source: docs/architecture/scan-engine.md §4.10; integrations/github-actions.md §1.2
+entries:
+  - {value: '^github\.event\.pull_request\.head\.(sha|ref)$'}
+  - {value: '^github\.head_ref$'}
+  - {value: '^github\.event\.workflow_run\.head_(sha|branch)$'}
+  - {value: '^github\.event\.workflow_run\.head_repository\.full_name$'}
+  - {value: 'refs/pull/', note: a literal ref of a pull request}

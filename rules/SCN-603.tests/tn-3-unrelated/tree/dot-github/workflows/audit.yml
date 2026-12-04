@@ -1,0 +1,17 @@
+on: push
+jobs:
+  other:
+    permissions: {contents: read}
+    steps:
+      - uses: acme/action@v1
+        with: {allowed_non_write_users: "*"}
+  swapped:
+    permissions: {contents: read}
+    steps:
+      - uses: openai/codex-action@v1
+        with: {allowed_bots: "*"}
+  swappedtoo:
+    permissions: {contents: read}
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        with: {allow-users: "*"}

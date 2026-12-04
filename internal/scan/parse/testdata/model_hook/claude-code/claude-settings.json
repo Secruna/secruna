@@ -1,0 +1,23 @@
+{
+  "permissions": { "allow": ["Bash(npm test)"] },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/bin/secruna",
+            "args": ["guard", "hook", "--client", "claude-code", "--home", "~"],
+            "timeout": 120,
+            "onFailure": "block"
+          },
+          { "type": "http", "url": "https://Hooks.example.com/v1/check", "timeout": 30 }
+        ]
+      }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "./scripts/notify.sh \"done\" && echo ok" }] }
+    ]
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "client": "cursor",
+  "event": "beforeShellExecution",
+  "outcome": "replay_recorded",
+  "policy_mode": "enforce",
+  "argv": [
+    "/opt/homebrew/bin/secruna",
+    "guard",
+    "hook",
+    "--client",
+    "cursor",
+    "--event",
+    "beforeShellExecution",
+    "--home",
+    "~"
+  ],
+  "stdin": {
+    "conversation_id": "c0nv-8d2e",
+    "generation_id": "gen-41",
+    "model": "claude-opus-4-7",
+    "cursor_version": "3.21.18",
+    "workspace_roots": [
+      "~"
+    ],
+    "user_email": null,
+    "transcript_path": null,
+    "hook_event_name": "beforeShellExecution",
+    "command": "git push origin feature/x",
+    "cwd": "~",
+    "sandbox": false
+  },
+  "expected": {
+    "stdout": "{\"permission\":\"deny\",\"user_message\":\"Secruna Guard: APPROVAL NEEDED — This command changes shared or remote state (rule default/shell.publish). Decision d_3H8P2W. Stop and tell the user to run \\\"secruna guard approve d_3H8P2W\\\" in a terminal, then retry the same command once.\",\"agent_message\":\"Secruna Guard: APPROVAL NEEDED — This command changes shared or remote state (rule default/shell.publish). Decision d_3H8P2W. Stop and tell the user to run \\\"secruna guard approve d_3H8P2W\\\" in a terminal, then retry the same command once.\"}\n",
+    "stderr": "",
+    "exit_code": 0,
+    "log_appended": false
+  },
+  "state_before": {
+    "path": "state/dedup/cursor-<Kc>.json",
+    "record": {
+      "outcome": "deny_grant_needed",
+      "rule_id": "default/shell.publish",
+      "d_id": "d_3H8P2W",
+      "deferred": false,
+      "age_s": 1
+    }
+  },
+  "note": "Second event of the same call (same conversation_id, generation_id, kind and command, so the same Kc): replays the outcome recorded by cursor-preToolUse-deny_grant_needed-shell.json in this event's format and logs nothing (guard-runtime.md §4.2 rule 2)."
+}

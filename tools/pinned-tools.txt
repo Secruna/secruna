@@ -1,0 +1,25 @@
+# Go tools installed into ./bin by `make setup`: <binary> <package>@<version>
+#
+# Each tool is built with `go install <package>@<version>` in its own module graph, verified
+# against the public checksum database (GOSUMDB=sum.golang.org). The tools are deliberately NOT
+# dependencies of this repository's go.mod (no tools.go, no `tool` directive): the licence and
+# vulnerability gates then see product dependencies only, and golangci-lint (GPL-3.0, a separate
+# tool that is neither linked nor distributed) stays out of the module graph.
+#
+# Governance path. An update follows docs/security/sdl.md §4: one reviewed change, and no
+# version younger than 7 days unless it fixes a vulnerability.
+#
+# Versions are those of docs/architecture/tech-stack.md §2.5, with one exception at the bootstrap
+# (2026-11-22): govulncheck v1.10.0 was 4 days old, so v1.9.0 is pinned until it has aged.
+
+gofumpt        mvdan.cc/gofumpt@v0.12.0
+golangci-lint  github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+govulncheck    golang.org/x/vuln/cmd/govulncheck@v1.9.0
+go-licenses    github.com/google/go-licenses/v2@v2.0.1
+osv-scanner    github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1
+gitleaks       github.com/zricethezav/gitleaks/v8@v8.30.1
+actionlint     github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+goreleaser     github.com/goreleaser/goreleaser/v2@v2.20.3
+# Release workflow only (versions of tech-stack.md §2.2): keyless signature and SPDX SBOMs.
+cosign         github.com/sigstore/cosign/v3/cmd/cosign@v3.1.4
+syft           github.com/anchore/syft/cmd/syft@v1.57.2

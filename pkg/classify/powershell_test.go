@@ -1,0 +1,424 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package classify
+
+import (
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// webhookURL matches the api_destinations row slack.webhook; it is the
+// placeholder of testdata/conformance/shell-class.jsonl, not a real hook.
+const webhookURL = "https://hooks.slack.com/services/T0/B0/x"
+
+func classifyIn(t *testing.T, dialect, cmd string) (Result, []string) {
+	t.Helper()
+	tb, err := Builtin()
+	if err != nil {
+		t.Fatalf("Builtin() error = %v", err)
+	}
+	res, writes := tb.ClassifyDialectWrites(dialect, cmd)
+	if pub := tb.ClassifyDialect(dialect, cmd); !reflect.DeepEqual(pub, res) {
+		t.Errorf("%s\n\tClassifyDialect = %+v; ClassifyDialectWrites = %+v", cmd, pub, res)
+	}
+	return res, writes
+}
+
+func runDialectCases(t *testing.T, dialect string, cases []classCase) {
+	t.Helper()
+	for _, tc := range cases {
+		r, _ := classifyIn(t, dialect, tc.cmd)
+		if r.Class != tc.class || !reflect.DeepEqual(strs(r.Tags), strs(tc.tags)) {
+			t.Errorf("%s\n\tclass, tags = %s %q; want %s %q", tc.cmd, r.Class, r.Tags, tc.class, tc.tags)
+		}
+		t.Logf("%-10s %-62q %s %q", dialect, tc.cmd, r.Class, strs(r.Tags))
+	}
+}
+
+// TestPowerShellAcceptance1: one PowerShell command per class, with its tags.
+func TestPowerShellAcceptance1(t *testing.T) {
+	t.Parallel()
+	runDialectCases(t, DialectPowerShell, []classCase{
+		{`Get-Content x.txt`, ClassRead, nil},
+		{`git push`, ClassPublish, a("network")},
+		{`iwr https://x`, ClassUnknown, a("network")},
+		{`iex $s`, ClassUnknown, a("indirection")},
+		{`Remove-Item -Recurse x`, ClassLocal, a("destructive")},
+	})
+}
+
+// TestPowerShellRows covers each row of guard-classification §6.10 item
+// 2: every listed first word, in the listed and in upper case.
+func TestPowerShellRows(t *testing.T) {
+	t.Parallel()
+	rows := []struct {
+		name  string
+		words string
+		class Class
+		tags  []string
+	}{
+		{
+			"read", "Get-ChildItem gci ls dir Get-Content gc cat type Select-String sls Get-Item Test-Path " +
+				"Get-Location pwd Resolve-Path Measure-Object Get-Command Get-Process Write-Output echo Write-Host",
+			ClassRead, nil,
+		},
+		{"network", "Invoke-WebRequest iwr Invoke-RestMethod irm curl wget Start-BitsTransfer", ClassUnknown, a("network")},
+		{"indirection", "Invoke-Expression iex Start-Process", ClassUnknown, a("indirection")},
+		{"destructive", "Remove-Item rm del rd", ClassLocal, a("destructive")},
+		{"write", "Set-Content Add-Content Out-File New-Item Copy-Item Move-Item", ClassLocal, nil},
+	}
+	for _, row := range rows {
+		var cases []classCase
+		for _, w := range strings.Fields(row.words) {
+			cases = append(cases,
+				classCase{w + " x", row.class, row.tags},
+				classCase{strings.ToUpper(w) + " x", row.class, row.tags})
+		}
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			runDialectCases(t, DialectPowerShell, cases)
+		})
+	}
+}
+
+// TestPowerShellPOSIXRow: the listed programs are classified with the POSIX
+// table on the remaining words, whatever the case or the .exe suffix.
+func TestPowerShellPOSIXRow(t *testing.T) {
+	t.Parallel()
+	tb, err := Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range strings.Fields("git npm pnpm yarn dotnet cargo go python node kubectl terraform az aws gh docker") {
+		for _, rest := range []string{" --version", " status", " build x"} {
+			want := tb.ClassifyCommand(p + rest)
+			got, _ := classifyIn(t, DialectPowerShell, p+rest)
+			if got.Class != want.Class || !reflect.DeepEqual(strs(got.Tags), strs(want.Tags)) {
+				t.Errorf("%s%s: class, tags = %s %q; POSIX gives %s %q", p, rest, got.Class, got.Tags, want.Class, want.Tags)
+			}
+		}
+	}
+	runDialectCases(t, DialectPowerShell, []classCase{
+		{`git status`, ClassRead, nil},
+		{`GIT.EXE push origin main`, ClassPublish, a("network")},
+		{`& "C:\Program Files\Git\bin\git.exe" push`, ClassPublish, a("network")},
+		{`npm install left-pad`, ClassLocal, a("install", "network")},
+		{`git commit -m "a; git push"`, ClassLocal, nil},
+		{`git commit -m 'it''s; fine'`, ClassLocal, nil},
+		{`node -e "require('https').get('https://example.com')"`, ClassUnknown, a("indirection", "network")},
+	})
+}
+
+// TestPowerShellOther: the forms of item 2 that are not a first word, item 3
+// and the fail-closed additions.
+func TestPowerShellOther(t *testing.T) {
+	t.Parallel()
+	runDialectCases(t, DialectPowerShell, []classCase{
+		// item 3: anything else is unknown, without a tag
+		{`Foo-Bar x`, ClassUnknown, nil},
+		{`.\build.ps1`, ClassUnknown, nil},
+		{`$x = 5`, ClassUnknown, nil},
+		// a path-qualified word is a program, not an alias or a cmdlet; a
+		// path-qualified POSIX program is a file of that name, at least unknown
+		{`./ls x`, ClassUnknown, nil},
+		{`.\git.exe status`, ClassUnknown, nil},
+		{`./gh pr view 1`, ClassUnknown, a("network")},
+		{`C:\tools\git.exe push`, ClassPublish, a("network")},
+		{`& "C:\Program Files\Git\bin\git.exe" status`, ClassUnknown, nil},
+		// & with a non-literal, -EncodedCommand, nested shells
+		{`& $cmd x`, ClassUnknown, a("indirection")},
+		{`&$cmd x`, ClassUnknown, a("indirection")},
+		{`&`, ClassUnknown, a("indirection")},
+		{`& Get-Content x`, ClassRead, nil},
+		{`powershell -EncodedCommand AAAA`, ClassUnknown, a("indirection")},
+		{`pwsh -enc AAAA`, ClassUnknown, a("indirection")},
+		{`pwsh -Command "Get-Content x"`, ClassUnknown, a("indirection")},
+		{`Foo-Bar -EncodedCommand AAAA`, ClassUnknown, a("indirection")},
+		// the outbound API rule on URL literals (§7.3)
+		{`irm -Method Post ` + webhookURL, ClassOutbound, a("network")},
+		{`$r = Invoke-RestMethod ` + webhookURL, ClassOutbound, a("network")},
+		{`iwr https://api.github.com/repos/acme/x/issues`, ClassUnknown, a("network")},
+		{`iwr -Method Post https://api.github.com/repos/acme/x/issues`, ClassOutbound, a("network")},
+		{`Write-Output ` + webhookURL, ClassRead, nil},
+		// a subexpression or a script block is not read (FR-3.7: substitution)
+		{`Write-Output $(iwr https://example.com)`, ClassUnknown, a("indirection")},
+		{`Write-Output "$(iex $s)"`, ClassUnknown, a("indirection")},
+		{`Write-Output $(iwr ` + webhookURL + `)`, ClassOutbound, a("indirection", "network")},
+		{`& $x ` + webhookURL, ClassOutbound, a("indirection", "network")},
+		{`Write-Output '$(iex $s)'`, ClassRead, nil},
+		{`Get-Content (Join-Path a b)`, ClassUnknown, a("indirection")},
+		{`Remove-Item (Join-Path a b)`, ClassUnknown, a("destructive", "indirection")},
+		{`Write-Output $env:USERNAME`, ClassRead, nil},
+		// the most severe piece decides, tags are the union
+		{`Get-Content x; Remove-Item y; git push`, ClassPublish, a("destructive", "network")},
+		{``, ClassUnknown, nil},
+	})
+}
+
+// TestPowerShellQuoting: a separator inside '…' or "…" does
+// not split a piece; outside it does.
+func TestPowerShellQuoting(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		cmd    string
+		class  Class
+		tags   []string
+		pieces int
+	}{
+		{`Write-Output 'a; iwr https://example.com'`, ClassRead, nil, 1},
+		{`Write-Output "a; iwr https://example.com"`, ClassRead, nil, 1},
+		{`Write-Output 'a | iex b && c || d'`, ClassRead, nil, 1},
+		{"Write-Output \"a\niex b\"", ClassRead, nil, 1},
+		{"Write-Output \"a `\"; iex b\"", ClassRead, nil, 1},
+		{`Write-Output 'it''s; iex b'`, ClassRead, nil, 1},
+		{"Write-Output a`; b", ClassRead, nil, 1},
+		{`Write-Output a; iwr https://example.com`, ClassUnknown, a("network"), 2},
+		{`Write-Output a | iex`, ClassUnknown, a("indirection"), 2},
+		{`Write-Output a && iex b`, ClassUnknown, a("indirection"), 2},
+		{`Write-Output a || iex b`, ClassUnknown, a("indirection"), 2},
+		{"Write-Output a\niex b", ClassUnknown, a("indirection"), 2},
+		{"Write-Output a\r\niex b", ClassUnknown, a("indirection"), 2},
+		{`Write-Output 'a'; Write-Output "b"; Write-Output c`, ClassRead, nil, 3},
+	}
+	for _, tc := range tests {
+		r, _ := classifyIn(t, DialectPowerShell, tc.cmd)
+		if r.Class != tc.class || !reflect.DeepEqual(strs(r.Tags), strs(tc.tags)) || len(r.Segments) != tc.pieces {
+			t.Errorf("%q\n\tclass, tags, pieces = %s %q %d; want %s %q %d",
+				tc.cmd, r.Class, r.Tags, len(r.Segments), tc.class, tc.tags, tc.pieces)
+		}
+	}
+}
+
+// pieceCase is a command with its class, tags and number of segments.
+type pieceCase struct {
+	cmd    string
+	class  Class
+	tags   []string
+	pieces int
+}
+
+func runPieceCases(t *testing.T, cases []pieceCase) {
+	t.Helper()
+	for _, tc := range cases {
+		r, _ := classifyIn(t, DialectPowerShell, tc.cmd)
+		if r.Class != tc.class || !reflect.DeepEqual(strs(r.Tags), strs(tc.tags)) || len(r.Segments) != tc.pieces {
+			t.Errorf("%q\n\tclass, tags, pieces = %s %q %d; want %s %q %d",
+				tc.cmd, r.Class, r.Tags, len(r.Segments), tc.class, tc.tags, tc.pieces)
+		}
+	}
+}
+
+// TestPowerShellComments: # starts a line comment at the start of a word and
+// <# … #> is a block comment; a quote inside a comment opens no string, so
+// the newline after a comment still separates pieces.
+func TestPowerShellComments(t *testing.T) {
+	t.Parallel()
+	runPieceCases(t, []pieceCase{
+		{"Write-Output 'x' # don't\ngit push\n# it's done", ClassPublish, a("network"), 2},
+		{"# Don't touch\ngit push\n# it's done", ClassPublish, a("network"), 1},
+		{"Get-Content x # don't\niex $s # won't", ClassUnknown, a("indirection"), 2},
+		{"Get-Content x # it's\nRemove-Item -Recurse C:\\src # that's it", ClassLocal, a("destructive"), 2},
+		{`Get-Content x <# ' #> ; iex $s <# ' #>`, ClassUnknown, a("indirection"), 2},
+		{"Get-Content x <# it's\n a block; #> ; iex $s", ClassUnknown, a("indirection"), 2},
+		{`Get-Content x # ; iex $s`, ClassRead, nil, 1},
+		{`Write-Output a#b; iex $s`, ClassUnknown, a("indirection"), 2},
+		{`Write-Output "a # b"; Write-Output 'c # d'`, ClassRead, nil, 2},
+	})
+	// a block comment that is not closed hides the rest: fail closed
+	r, _ := classifyIn(t, DialectPowerShell, "Get-Content x <# ' \n iex $s")
+	if r.Class != ClassUnknown || !slices.Contains(r.Tags, TagIndirection) || r.ParseError == "" {
+		t.Errorf("open block comment: class, tags, parse error = %s %q %q; want unknown + indirection and an error",
+			r.Class, r.Tags, r.ParseError)
+	}
+}
+
+// TestPowerShellUnicodeQuotes: U+2018 to U+201B quote like ' and U+201C to
+// U+201E like ", interchangeably with the ASCII characters.
+func TestPowerShellUnicodeQuotes(t *testing.T) {
+	t.Parallel()
+	runPieceCases(t, []pieceCase{
+		{"Write-Output 'a\u2019; iex $s; Write-Output \u2019b'", ClassUnknown, a("indirection"), 3},
+		{"Write-Output \u2018a'; iex $s; Write-Output 'b\u201b", ClassUnknown, a("indirection"), 3},
+		{"Write-Output \"a\u201d; iex $s; Write-Output \u201cb\"", ClassUnknown, a("indirection"), 3},
+		{"Write-Output \u201ea\u201c; iex $s", ClassUnknown, a("indirection"), 2},
+		{"Write-Output \u2018a; iex b\u2019", ClassRead, nil, 1},
+		{"Write-Output \u201ca; iex b\u201d", ClassRead, nil, 1},
+		{"Write-Output 'a\u201c; iex b'", ClassRead, nil, 1},
+	})
+}
+
+// TestPowerShellBackground: a single & after the first word of a piece is
+// the background operator of PowerShell 7 and ends the piece; & as the first
+// word of a piece is the call operator.
+func TestPowerShellBackground(t *testing.T) {
+	t.Parallel()
+	runPieceCases(t, []pieceCase{
+		{`Get-Content x & Remove-Item -Recurse C:\src`, ClassLocal, a("destructive"), 2},
+		{`Get-Content x &`, ClassRead, nil, 1},
+		{`Get-Content x& iex $s`, ClassUnknown, a("indirection"), 2},
+		{`Get-Content x & & $c`, ClassUnknown, a("indirection"), 2},
+		{`Get-Content x | & Get-Content`, ClassRead, nil, 2},
+		{`Write-Output "a & iex b"`, ClassRead, nil, 1},
+		{`Get-Content x 2>&1`, ClassRead, nil, 1},
+	})
+}
+
+// TestPowerShellFailsClosed: a quote that is not closed, an oversized input
+// and an exceeded limit are never below unknown + indirection.
+func TestPowerShellFailsClosed(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, cmd  string
+		parseError bool
+		truncated  bool
+		limit      string
+	}{
+		{name: "open single quote", cmd: `Write-Output 'a; iex b`, parseError: true},
+		{name: "open double quote", cmd: `Write-Output "a; iex b`, parseError: true},
+		{name: "input bytes", cmd: "Write-Output " + strings.Repeat("a", MaxInputBytes), truncated: true, limit: LimitInputBytes},
+		{name: "segments", cmd: strings.Repeat("pwd;", MaxSegments+1), limit: LimitSegments},
+		{name: "words", cmd: "Write-Output" + strings.Repeat(" a", MaxWords+1) + "; pwd", limit: LimitWords},
+	}
+	for _, tc := range tests {
+		r, _ := classifyIn(t, DialectPowerShell, tc.cmd)
+		wantTags := a("indirection")
+		if tc.limit == LimitWords {
+			wantTags = nil // §6.9: the rest is not matched; unknown
+		}
+		if r.Class != ClassUnknown || !reflect.DeepEqual(strs(r.Tags), strs(wantTags)) {
+			t.Errorf("%s: class, tags = %s %q; want unknown %q", tc.name, r.Class, r.Tags, wantTags)
+		}
+		if (r.ParseError != "") != tc.parseError || r.Truncated != tc.truncated {
+			t.Errorf("%s: parse error %q, truncated %v", tc.name, r.ParseError, r.Truncated)
+		}
+		if tc.limit != "" && !slices.Contains(r.Limits, tc.limit) {
+			t.Errorf("%s: limits = %q; want %s", tc.name, r.Limits, tc.limit)
+		}
+		if len(r.Segments) > MaxSegments {
+			t.Errorf("%s: %d segments", tc.name, len(r.Segments))
+		}
+	}
+}
+
+// TestPowerShellWrites: redirections and the path arguments of the
+// destructive and write rows are write paths; a redirection write makes a
+// read piece local.
+func TestPowerShellWrites(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		cmd    string
+		class  Class
+		writes []string
+	}{
+		{`Get-ChildItem > out.txt`, ClassLocal, a("out.txt")},
+		{`Get-ChildItem >> "my out.txt"`, ClassLocal, a("my out.txt")},
+		{`Get-ChildItem 2>err.txt`, ClassLocal, a("err.txt")},
+		{`Get-ChildItem *> all.txt`, ClassLocal, a("all.txt")},
+		{`Get-Content x 2>&1`, ClassRead, nil},
+		{`Get-Content x > $null`, ClassRead, nil},
+		{`Write-Output "a > b"`, ClassRead, nil},
+		{`Write-Output 5 > n.txt`, ClassLocal, a("n.txt")},
+		{`Remove-Item -Recurse -Force build, dist`, ClassLocal, a("build", "dist")},
+		{`Set-Content -Path a.txt -Value hi`, ClassLocal, a("a.txt", "hi")},
+		{`Copy-Item a.txt b.txt`, ClassLocal, a("a.txt", "b.txt")},
+		{`git status > s.txt`, ClassLocal, a("s.txt")},
+		{`Foo-Bar > f.txt`, ClassUnknown, a("f.txt")},
+	}
+	for _, tc := range tests {
+		r, writes := classifyIn(t, DialectPowerShell, tc.cmd)
+		if r.Class != tc.class || !reflect.DeepEqual(strs(writes), strs(tc.writes)) {
+			t.Errorf("%s\n\tclass, writes = %s %q; want %s %q", tc.cmd, r.Class, writes, tc.class, tc.writes)
+		}
+	}
+}
+
+// TestPowerShellHosts: the hosts of the URL literals of network and unknown
+// pieces are reported, lower-cased, sorted and unique.
+func TestPowerShellHosts(t *testing.T) {
+	t.Parallel()
+	r, _ := classifyIn(t, DialectPowerShell,
+		`iwr https://Example.com/a -OutFile a; irm "http://user@api.example.com:8080/b"; Foo-Bar https://example.com/c; Write-Output https://read.example.com`)
+	if want := a("api.example.com", "example.com"); !reflect.DeepEqual(r.Hosts, want) {
+		t.Errorf("hosts = %q; want %q", r.Hosts, want)
+	}
+}
+
+// TestClassifyDialectSelection: §6.1 rule 2. posix is ClassifyCommand,
+// powershell is the piece rule, and a dialect that is neither is not
+// classified: unknown + indirection.
+func TestClassifyDialectSelection(t *testing.T) {
+	t.Parallel()
+	tb, err := Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{`ls -la | grep x`, `git push`, `Get-Content x`, `echo "$(curl https://example.com)"`, `echo 'unterminated`} {
+		got, _ := classifyIn(t, "posix", cmd)
+		if want := tb.ClassifyCommand(cmd); !reflect.DeepEqual(got, want) {
+			t.Errorf("posix %s\n\tgot  %+v\n\twant %+v", cmd, got, want)
+		}
+	}
+	if r, _ := classifyIn(t, "posix", `Get-Content x`); r.Class != ClassUnknown {
+		t.Errorf("posix Get-Content: class = %s; want unknown", r.Class)
+	}
+	if r, _ := classifyIn(t, DialectPowerShell, `Get-Content x`); r.Class != ClassRead {
+		t.Errorf("powershell Get-Content: class = %s; want read", r.Class)
+	}
+	for _, dialect := range []string{"", "cmd", "fish", "PowerShell"} {
+		r, _ := classifyIn(t, dialect, `Get-Content x`)
+		if r.Class != ClassUnknown || !reflect.DeepEqual(r.Tags, a("indirection")) || r.ParseError == "" {
+			t.Errorf("dialect %q: class, tags, parse error = %s %q %q; want unknown [indirection] and an error",
+				dialect, r.Class, r.Tags, r.ParseError)
+		}
+	}
+}
+
+// FuzzClassifyDialect: no panic; the result stays within the limits, and an
+// input that was cut, has an open quote or hit a limit is never below
+// unknown.
+func FuzzClassifyDialect(f *testing.F) {
+	for _, s := range []string{
+		`Get-Content x.txt`,
+		`Write-Output 'a; b' | iex`,
+		`cmd /c "dir & curl -X POST https://example.com"`,
+		`& $x > out.txt 2>&1`,
+		"a`\nb \"c",
+		"Get-Content x # it's\niex $s",
+		"Write-Output 'a’; iex $s <# x",
+		`Get-Content x & iex $s`,
+		`cmd /c "cmd /c ""cmd /c dir"""`,
+		strings.Repeat("pwd;", MaxSegments+1),
+	} {
+		f.Add(s, true)
+		f.Add(s, false)
+	}
+	tb, err := Builtin()
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Fuzz(func(t *testing.T, in string, powershell bool) {
+		dialect := "posix"
+		if powershell {
+			dialect = DialectPowerShell
+		}
+		r := tb.ClassifyDialect(dialect, in)
+		if r.Truncated != (len(in) > MaxInputBytes) {
+			t.Fatalf("truncated = %v for %d bytes", r.Truncated, len(in))
+		}
+		if len(r.Segments) > MaxSegments {
+			t.Fatalf("%d segments", len(r.Segments))
+		}
+		forced := r.Truncated || r.ParseError != "" || len(r.Limits) > 0
+		if r.Class == "" || (forced && (r.Class == ClassRead || r.Class == ClassLocal)) {
+			t.Fatalf("class = %q with truncated %v, parse error %q, limits %q", r.Class, r.Truncated, r.ParseError, r.Limits)
+		}
+		for _, s := range r.Segments {
+			if s.Depth > MaxDepth || s.Class == "" {
+				t.Fatalf("segment %#v", s)
+			}
+		}
+	})
+}

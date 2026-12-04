@@ -1,0 +1,14 @@
+{
+  "provenance": {"origin": "the earlier classifier, the scopes of the classification vectors; the temporary directory neutralised; the scope none, which the source writes as null (the legacy call without a scope, where no path is outside), is written as the single root /", "date": "2026-11-24", "reviewed_for_client_names": true, "reviewed_for_confidential_content": true},
+  "scopes": {
+    "none": {"roots": ["/"]},
+    "SA": {"roots": ["/work/repo", "/notes/client"], "home": "/home/u"},
+    "SB": {"roots": ["/work/repo", "/notes/client", "/var/tmp-root/agent-abc/ACME-c_1", "/tmp"], "writable": ["/var/tmp-root/agent-abc/ACME-c_1", "/tmp"], "readOnly": ["/notes/client"], "exclude": ["/var/tmp-root/agent-abc"], "home": "/home/u"},
+    "ST": {"roots": ["/work/repo", "/notes/client", "/var/tmp-root/agent-abc/ACME-c_1", "/tmp", "/private/tmp"], "writable": ["/var/tmp-root/agent-abc/ACME-c_1", "/tmp", "/private/tmp"], "readOnly": ["/notes/client"], "exclude": ["/var/tmp-root/agent-abc"], "home": "/home/u"},
+    "ST-kb": {"roots": ["/work/repo", "/notes/client", "/var/tmp-root/agent-abc/ACME-c_1", "/tmp", "/private/tmp", "/tmp/kb"], "writable": ["/var/tmp-root/agent-abc/ACME-c_1", "/tmp", "/private/tmp"], "readOnly": ["/tmp/kb"], "exclude": ["/var/tmp-root/agent-abc"], "home": "/home/u"},
+    "ST-analysis": {"roots": ["/work/repo", "/notes/client", "/var/tmp-root/agent-abc/ACME-c_1", "/tmp", "/private/tmp"], "writable": ["/var/tmp-root/agent-abc/ACME-c_1"], "readOnly": ["/notes/client"], "exclude": ["/var/tmp-root/agent-abc"], "home": "/home/u"},
+    "SW": {"roots": ["C:\\Users\\alice\\Work\\Acme"], "home": "C:\\Users\\alice"},
+    "SP": {"roots": ["/work/repo"]},
+    "SX": {"roots": ["/work/repo"], "home": "/home/u"}
+  }
+}

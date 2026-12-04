@@ -1,0 +1,3 @@
+policy   testdata/validate/valid.yaml   (acme-valid, version 1, sha256:b8eeb2aecff1…)
+tests    2 passed, 0 failed
+result   passed

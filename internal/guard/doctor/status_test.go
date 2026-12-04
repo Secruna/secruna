@@ -1,0 +1,373 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package doctor
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/santhosh-tekuri/jsonschema/v6"
+
+	"github.com/secruna/secruna/internal/guard/compile"
+	"github.com/secruna/secruna/internal/guard/eventlog"
+	gevent "github.com/secruna/secruna/pkg/event"
+	"github.com/secruna/secruna/pkg/schema"
+)
+
+// The guard status tests (guard-runtime §22 row "status --json validates against its schema;
+// exit code reflects gaps and tamper"): fixture installs of the three clients, the JSON form
+// validated against secruna.guard-status/v1, the hook states of a hand-removed registration and
+// of tamper findings, and the text form against the golden files of testdata/status.
+
+// guardStatusSchema is the design copy of secruna.guard-status/v1. The published copy
+// schemas/guard-status-v1.schema.json and its embedded copy in pkg/schema are split into their own
+// task (the size gate counts both byte copies), as for compile-report-v1; they must hold these bytes.
+const guardStatusSchema = "../../../docs/schemas/guard-status-v1.schema.json"
+
+// validateGuardStatus validates doc against guardStatusSchema (draft 2020-12), offline.
+func validateGuardStatus(doc []byte) error {
+	src, err := os.ReadFile(guardStatusSchema)
+	if err != nil {
+		return err
+	}
+	sdoc, err := jsonschema.UnmarshalJSON(bytes.NewReader(src))
+	if err != nil {
+		return err
+	}
+	c := jsonschema.NewCompiler()
+	c.DefaultDraft(jsonschema.Draft2020)
+	if err := c.AddResource("file:///guard-status-v1.schema.json", sdoc); err != nil {
+		return err
+	}
+	sch, err := c.Compile("file:///guard-status-v1.schema.json")
+	if err != nil {
+		return err
+	}
+	v, err := jsonschema.UnmarshalJSON(bytes.NewReader(doc))
+	if err != nil {
+		return err
+	}
+	return sch.Validate(v)
+}
+
+// statusNow is the injected clock of every status test.
+func statusNow() time.Time { return time.Date(2026, 11, 22, 14, 40, 2, 118_000_000, time.UTC) }
+
+// statusFixture is one state directory with installs of the three clients.
+type statusFixture struct {
+	home, bin string
+	files     map[string]string // client → hook file
+}
+
+// statusInstalls writes healthy enforce installs of Claude Code, Cursor and Codex: a registered
+// binary, the client files, applied.json and an event log with one decision per client.
+func statusInstalls(t *testing.T, codexVerification string) statusFixture {
+	t.Helper()
+	home, cfg := t.TempDir(), t.TempDir()
+	f := statusFixture{home: home, bin: filepath.Join(cfg, "secruna"), files: map[string]string{}}
+	write(t, f.bin, []byte("\x7fELF fixture"))
+	if err := os.Chmod(f.bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	type inst struct{ client, version, verification string }
+	var installs []string
+	for _, in := range []inst{{"claude-code", "2.1.327", "ok"}, {"cursor", "3.21.18", "ok"}, {"codex", "0.171.0", codexVerification}} {
+		file := filepath.Join(cfg, in.client, "hooks.json")
+		f.files[in.client] = file
+		write(t, file, clientFile(t, in.client, f.bin, home, true, false))
+		installs = append(installs, fmt.Sprintf(`{"client":%q,"scope":"user","mode":"enforce","client_version":%q,"fail_closed":%t,"files":[{"path":%q,"format":"json"}],"verification":{"status":%q}}`,
+			in.client, in.version, in.client != "codex", file, in.verification))
+	}
+	manifest := fmt.Sprintf(`{"schema":"secruna.applied/v1","revision":1,"secruna_version":"0.1.0","binary":{"path":%q,"sha256":"sha256:%s","install_channel":"release"},"installs":[%s]}`,
+		f.bin, strings.Repeat("a6", 32), strings.Join(installs, ","))
+	write(t, filepath.Join(home, "state", "applied.json"), []byte(manifest))
+
+	n := 0
+	newID := func() string { n++; return fmt.Sprintf("evt_%026d", n) }
+	log, err := eventlog.Open(eventlog.Config{Home: home, ChainID: strings.Repeat("c", 32), OS: "linux", Version: "0.1.0", Now: statusNow, NewID: newID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := "sha256:" + strings.Repeat("ab", 32)
+	for _, d := range []struct {
+		client string
+		ago    time.Duration
+	}{{"codex", 2 * time.Hour}, {"cursor", 4 * time.Minute}, {"claude-code", 12 * time.Second}} {
+		if codexVerification != "ok" && d.client == "codex" {
+			continue // trust pending: no decision observed yet
+		}
+		rec, err := gevent.NewDecision(gevent.Envelope{ID: newID(), TS: statusNow().Add(-d.ago), Version: "0.1.0"},
+			gevent.Call{Client: d.client, NativeEvent: "PreToolUse", Kind: "shell", SessionModeSource: "default"},
+			schema.Decision{Decision: "auto", Enforced: true, Mode: "enforce", RuleID: "default/shell.read", Reason: "Reads local state.", PolicyHash: hash, SessionMode: "interactive", ActionFingerprint: hash},
+			gevent.Resolved{Resolution: "none"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := log.Append(t.Context(), rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f
+}
+
+// capabilityGaps is the B.8 gap source that guard status uses: the compiler's capability matrix.
+func capabilityGaps(target, version string) []string {
+	c, err := compile.Capabilities(target, version)
+	if err != nil {
+		return []string{"below_minimum_version"}
+	}
+	return c.Gaps
+}
+
+func (f statusFixture) options(findings []TamperFinding) StatusOptions {
+	return StatusOptions{
+		Home: f.home, Version: "0.1.0", Now: statusNow,
+		Policy: func(context.Context) PolicyStatus {
+			return PolicyStatus{
+				Name: "acme-org", PolicyHash: "sha256:77c1" + strings.Repeat("0", 60), Mode: "enforce", Source: "local",
+				Layers: []LayerStatus{{Layer: "user", State: "active"}, {Layer: "repo", State: "present_not_trusted"}},
+			}
+		},
+		Gaps:   capabilityGaps,
+		Tested: map[string]string{"claude-code": "2.1.400", "cursor": "3.21.18", "codex": "0.170.0"},
+		Tamper: func(context.Context) ([]TamperFinding, error) { return findings, nil },
+	}
+}
+
+func client(t *testing.T, s Status, name string) ClientStatus {
+	t.Helper()
+	i := slices.IndexFunc(s.Clients, func(c ClientStatus) bool { return c.Client == name })
+	if i < 0 {
+		t.Fatalf("no client %s in %+v", name, s.Clients)
+	}
+	return s.Clients[i]
+}
+
+// TestStatusJSONValidatesAndListsGaps is acceptance criterion 1 (US-3.14 row 1): the JSON form of
+// fixture installs of the three clients validates against secruna.guard-status/v1 and lists the
+// capability gaps of Cursor and Codex; Copilot is scan_only; healthy installs exit 0.
+func TestStatusJSONValidatesAndListsGaps(t *testing.T) {
+	f := statusInstalls(t, "ok")
+	s := BuildStatus(t.Context(), f.options(nil))
+	raw, err := s.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateGuardStatus(raw); err != nil {
+		t.Fatalf("status --json does not validate: %v\n%s", err, raw)
+	}
+	for name, want := range map[string][]string{
+		"claude-code": {},
+		"cursor":      {"ask_not_enforced_on_preToolUse", "ask_not_available_on_beforeReadFile", "no_session_mode_field"},
+		"codex":       {"no_native_ask", "hook_failure_does_not_block", "hosted_tools_not_covered", "untested_version"},
+		"copilot":     {"scan_only"},
+	} {
+		c := client(t, s, name)
+		if diff := cmp.Diff(want, c.Gaps); diff != "" {
+			t.Errorf("%s gaps (-want +got):\n%s", name, diff)
+		}
+		wantHook := map[bool]string{true: "not_supported", false: "ok"}[name == "copilot"]
+		if c.Hook != wantHook {
+			t.Errorf("%s hook = %q, want %q", name, c.Hook, wantHook)
+		}
+	}
+	if s.Failed() {
+		t.Fatalf("healthy installs exit 1: %s", raw)
+	}
+	var doc struct {
+		Log struct {
+			Chain       string `json:"chain"`
+			EventsToday int    `json:"events_today"`
+		} `json:"log"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Log.Chain != "intact" || doc.Log.EventsToday == 0 {
+		t.Errorf("log = %+v, want an intact chain with today's events", doc.Log)
+	}
+	if got := client(t, s, "claude-code").LastDecisionAt; got == nil || *got != "2026-11-22T14:39:50.118Z" {
+		t.Errorf("claude-code last_decision_at = %v", got)
+	}
+}
+
+// TestStatusHookStates is acceptance criterion 2 (US-3.11 row 2) and the exit-code half of the
+// §22 row: a hand-removed registration, a tamper finding, a removed binary, a pending Codex trust
+// and every state that cannot be assessed give exit 1 and never "ok".
+func TestStatusHookStates(t *testing.T) {
+	cases := []struct {
+		name     string
+		codex    string // verification of the Codex install
+		breakIt  func(t *testing.T, f statusFixture, o *StatusOptions)
+		client   string
+		wantHook []string
+	}{
+		{"hand-removed registration", "ok", func(t *testing.T, f statusFixture, _ *StatusOptions) {
+			var doc struct {
+				Hooks map[string]json.RawMessage `json:"hooks"`
+			}
+			raw, _ := os.ReadFile(f.files["cursor"])
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				t.Fatal(err)
+			}
+			delete(doc.Hooks, "beforeShellExecution")
+			out, _ := json.Marshal(doc)
+			write(t, f.files["cursor"], out)
+		}, "cursor", []string{"missing", "modified"}},
+		{"every registration removed", "ok", func(t *testing.T, f statusFixture, _ *StatusOptions) {
+			write(t, f.files["claude-code"], []byte(`{"hooks":{}}`))
+		}, "claude-code", []string{"missing"}},
+		{"client file deleted", "ok", func(t *testing.T, f statusFixture, _ *StatusOptions) {
+			if err := os.Remove(f.files["codex"]); err != nil {
+				t.Fatal(err)
+			}
+		}, "codex", []string{"missing", "modified"}},
+		{"tamper finding modified", "ok", func(_ *testing.T, _ statusFixture, o *StatusOptions) {
+			o.Tamper = func(context.Context) ([]TamperFinding, error) {
+				return []TamperFinding{{Client: "claude-code", Path: "~/.claude/settings.json", Key: "/hooks/PreToolUse", State: "modified"}}, nil
+			}
+		}, "claude-code", []string{"modified"}},
+		{"binary removed", "ok", func(t *testing.T, f statusFixture, _ *StatusOptions) {
+			if err := os.Remove(f.bin); err != nil {
+				t.Fatal(err)
+			}
+		}, "claude-code", []string{"binary_missing"}},
+		{"managed hooks only", "ok", func(_ *testing.T, _ statusFixture, o *StatusOptions) {
+			o.Managed = func(_ context.Context, in Install) (string, error) {
+				return map[bool]string{true: "blocked_by_managed_hooks_only"}[in.Client == "claude-code"], nil
+			}
+		}, "claude-code", []string{"blocked_by_managed_hooks_only"}},
+		{"codex trust pending", "trust_pending", func(*testing.T, statusFixture, *StatusOptions) {}, "codex", []string{"trust_pending"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := statusInstalls(t, tc.codex)
+			o := f.options(nil)
+			tc.breakIt(t, f, &o)
+			s := BuildStatus(t.Context(), o)
+			c := client(t, s, tc.client)
+			if !slices.Contains(tc.wantHook, c.Hook) {
+				t.Errorf("hook = %q, want one of %q", c.Hook, tc.wantHook)
+			}
+			if !s.Failed() {
+				t.Errorf("exit 0 with hook %q", c.Hook)
+			}
+			raw, err := s.JSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := validateGuardStatus(raw); err != nil {
+				t.Errorf("does not validate: %v\n%s", err, raw)
+			}
+		})
+	}
+}
+
+// TestStatusFailsClosed: no manifest, a tamper check that cannot run, an unknown policy and an
+// open tamper finding each exit 1; no client is reported ok without an install.
+func TestStatusFailsClosed(t *testing.T) {
+	t.Run("no install", func(t *testing.T) {
+		o := statusFixture{home: t.TempDir()}.options(nil)
+		o.Tamper = func(context.Context) ([]TamperFinding, error) { return nil, errors.New("no applied.json") }
+		s := BuildStatus(t.Context(), o)
+		for _, c := range s.Clients {
+			if c.Hook == "ok" || c.Installed {
+				t.Errorf("%s: hook %q installed %t without a manifest", c.Client, c.Hook, c.Installed)
+			}
+		}
+		if !s.Failed() || s.Tamper.Status != "not_checked" {
+			t.Errorf("failed %t, tamper %q", s.Failed(), s.Tamper.Status)
+		}
+		raw, _ := s.JSON()
+		if err := validateGuardStatus(raw); err != nil {
+			t.Errorf("does not validate: %v\n%s", err, raw)
+		}
+	})
+	t.Run("unknown policy", func(t *testing.T) {
+		f := statusInstalls(t, "ok")
+		o := f.options(nil)
+		o.Policy = nil
+		s := BuildStatus(t.Context(), o)
+		if !s.Failed() || s.Policy.LastError == nil {
+			t.Errorf("failed %t, last_error %v", s.Failed(), s.Policy.LastError)
+		}
+		raw, _ := s.JSON()
+		if err := validateGuardStatus(raw); err != nil {
+			t.Errorf("does not validate: %v\n%s", err, raw)
+		}
+	})
+	t.Run("open tamper finding of the binary", func(t *testing.T) {
+		f := statusInstalls(t, "ok")
+		s := BuildStatus(t.Context(), f.options([]TamperFinding{{Client: "secruna", Path: "/opt/secruna", State: "modified"}}))
+		if !s.Failed() || s.Tamper.Status != "findings" || len(s.Tamper.Findings) != 1 || s.Tamper.Findings[0].Client != "" {
+			t.Errorf("failed %t, tamper %+v", s.Failed(), s.Tamper)
+		}
+	})
+	t.Run("no tested versions", func(t *testing.T) {
+		f := statusInstalls(t, "ok")
+		o := f.options(nil)
+		o.Tested = nil
+		s := BuildStatus(t.Context(), o)
+		for _, name := range []string{"claude-code", "cursor", "codex"} {
+			if !slices.Contains(client(t, s, name).Gaps, "untested_version") {
+				t.Errorf("%s: no untested_version without tested-version data", name)
+			}
+		}
+	})
+}
+
+// TestStatusText is acceptance criterion 3: the text form follows the structure of the ux
+// §2.5 sample (golden files of testdata/status).
+func TestStatusText(t *testing.T) {
+	for _, tc := range []struct {
+		golden   string
+		findings []TamperFinding
+	}{
+		{"healthy.txt", nil},
+		{"tampered.txt", []TamperFinding{{Client: "claude-code", Path: "~/.claude/settings.json", Key: "/hooks/PreToolUse", State: "modified"}}},
+	} {
+		t.Run(tc.golden, func(t *testing.T) {
+			f := statusInstalls(t, "ok")
+			got := RenderStatus(BuildStatus(t.Context(), f.options(tc.findings)))
+			path := filepath.Join("testdata", "status", tc.golden)
+			want, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(string(want), got); diff != "" {
+				t.Errorf("text form (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestIsDigest(t *testing.T) {
+	good := "sha256:" + strings.Repeat("0123456789abcdef", 4)
+	for in, want := range map[string]bool{
+		good:                              true,
+		zeroDigest:                        true,
+		"":                                false,
+		"sha256:":                         false,
+		good[:len(good)-1]:                false,
+		good + "0":                        false,
+		strings.ToUpper(good):             false,
+		"sha512:" + good[len("sha256:"):]: false,
+		good[:len(good)-1] + "g":          false,
+		" " + good:                        false,
+	} {
+		if got := isDigest(in); got != want {
+			t.Errorf("isDigest(%q) = %v, want %v", in, got, want)
+		}
+	}
+}

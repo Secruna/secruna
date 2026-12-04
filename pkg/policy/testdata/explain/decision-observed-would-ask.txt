@@ -1,0 +1,8 @@
+action     shell · class publish · program git · subcommand push · args [origin, feature/x]
+session    interactive · client cursor · repo github.com/acme/app · team (none)
+matched    org/publish-default  ask (self)  observe only
+decision   ASK → self · observe mode: not enforced
+decided by org/publish-default
+reason     "This command changes shared or remote state."
+per client cursor: hook (observe: records only)
+(no log entry written)

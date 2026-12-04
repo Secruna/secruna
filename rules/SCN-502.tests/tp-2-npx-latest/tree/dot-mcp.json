@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "acme": {
+      "command": "npx",
+      "args": [
+        "pkg@latest"
+      ]
+    }
+  }
+}

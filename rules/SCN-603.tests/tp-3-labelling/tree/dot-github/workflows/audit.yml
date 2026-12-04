@@ -1,0 +1,27 @@
+on: push
+jobs:
+  labels:
+    permissions: {issues: write}
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        with: {allowed_bots: "*"}
+  contents:
+    permissions: {issues: write, contents: read}
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        with: {allowed_bots: "*"}
+  extra:
+    permissions: {issues: write, actions: read}
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        with: {allowed_bots: "*"}
+  secret:
+    permissions: {issues: write}
+    env: {EXTRA: '${{ secrets.EXTRA }}'}
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        with: {allowed_bots: "*"}
+  unknown:
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        with: {allowed_bots: "*"}

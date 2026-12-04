@@ -1,0 +1,24 @@
+R1 only: go.mod requires the platform module and replaces it with an in-tree copy, which internal/cli imports. The
+graph loads, so only the text rule fails: on the require and replace lines, the module line of the copy and the import.
+-- go.mod --
+module github.com/secruna/secruna
+
+go 1.27.0
+
+require (
+	github.com/google/uuid v1.6.0
+	pgregory.net/rapid v1.3.0
+	github.com/secruna/platform v0.0.0
+)
+
+replace github.com/google/uuid => ./thirdparty/uuid
+
+replace github.com/secruna/platform => ./thirdparty/platform
+
+replace pgregory.net/rapid => ./thirdparty/rapid
+-- thirdparty/platform/go.mod --
+module github.com/secruna/platform
+-- thirdparty/platform/api/api.go --
+package api
+-- internal/cli/cli.go --
+package cli; import (_ "github.com/secruna/secruna/pkg/a"; _ "github.com/secruna/secruna/internal/scan/feed"; _ "github.com/secruna/platform/api")

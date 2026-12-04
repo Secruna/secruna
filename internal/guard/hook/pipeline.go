@@ -1,0 +1,458 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package hook
+
+import (
+	"cmp"
+	"context"
+	"crypto/rand"
+	"encoding/base32"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/user"
+	"path/filepath"
+	"runtime"
+	"runtime/debug"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/secruna/secruna/internal/guard/compile/runtimecache"
+	"github.com/secruna/secruna/internal/guard/eventlog"
+	"github.com/secruna/secruna/internal/guard/selfprotect"
+	"github.com/secruna/secruna/internal/guard/state"
+	"github.com/secruna/secruna/internal/platform/fslock"
+	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/classify"
+	"github.com/secruna/secruna/pkg/event"
+	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/schema"
+	"github.com/secruna/secruna/pkg/sign/keysets"
+)
+
+type pipelineInputs struct {
+	failures *failures // nil: a fresh one
+	env      func(string) string
+	version  string
+	now      func() time.Time
+	newID    func() string
+	timings  *stepTimes
+	opened   func(*eventlog.Log) // set by the benchlock seam (benchlock.go)
+}
+
+func pipeline(inv Invocation, env func(string) string, version string, timings *stepTimes, known *failures) answer {
+	ctx, cancel := context.WithTimeout(context.Background(), LocalDeadline)
+	defer cancel()
+	in := pipelineInputs{failures: known, timings: timings, env: env, version: version, now: time.Now, newID: func() string { return "evt_" + randomID(16) }}
+	run := func(in pipelineInputs) answer { return runPipeline(ctx, inv, os.Stdin, in) }
+	if keysets.TestKeys && benchlockActive() { // a constant: a release build drops the seam (§20.3)
+		return withBenchlock(true, os.Stderr, in, run)
+	}
+	return run(in)
+}
+
+func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipelineInputs) (out answer) {
+	now, newID := in.now, in.newID
+	steps := in.timings
+	if steps == nil {
+		steps = &stepTimes{now: now, last: now()}
+	}
+	known := in.failures
+	if known == nil {
+		known = &failures{}
+	}
+	known.set(func(f *failures) { f.home, f.client, f.event, f.version = inv.Home, inv.Client, inv.Event, in.version })
+	// SECRUNA_TEST_FAULT exists only in a build with the tag testkeys (guard-runtime §22):
+	// TestKeys is a constant, so a release build drops this read and the variable's name.
+	fault := ""
+	if keysets.TestKeys {
+		fault = in.env("SECRUNA_TEST_FAULT")
+	}
+	var recordFailure func(FailureKind)
+	defer func() {
+		if recover() != nil {
+			out = failure(FailureEvaluatorPanic)
+		}
+		if out.kind != "" {
+			known.prepare(ctx)
+			if recordFailure != nil {
+				recordFailure(out.kind)
+			}
+		}
+		if postEvent(inv.Client, inv.Event) || inv.Event == "SessionStart" || inv.Event == "ConfigChange" {
+			out.kind, out.stdout, out.stderr, out.code = "", "", "", 0
+		}
+		if benchstepsBuild() {
+			out.timings = steps
+		}
+	}()
+	known.prepare(ctx)
+	raw, err := io.ReadAll(io.LimitReader(input, (8<<20)+1))
+	steps.mark(2)
+	if len(raw) > 8<<20 {
+		return failure(FailureInputTooLarge)
+	}
+	if err != nil {
+		return failure(FailureInputInvalid)
+	}
+	st := selftestOf(ctx, inv.Home, raw, now()) // guard doctor (§13.2 checks 6, 7)
+	if st != nil && st.fault {
+		fault = string(FailureEvaluatorPanic)
+	}
+	p, err := decodePayload(ctx, inv, raw)
+	steps.mark(3)
+	if err != nil {
+		return failure(FailureInputInvalid)
+	}
+	if p.handling == handleNone {
+		return answer{}
+	}
+	session := DetectSession(ctx, SessionInputs{Client: inv.Client, SessionID: p.sessionID, ConversationID: p.conversationID, Env: in.env, PermissionMode: p.permissionMode, Home: inv.Home})
+	known.set(func(f *failures) { f.session = &session })
+	steps.mark(4)
+	if p.handling == handleSession {
+		if p.cursorSession != nil {
+			s := *p.cursorSession
+			s.StartedAt = now()
+			_ = WriteCursorSession(ctx, inv.Home, s) // best effort: the lifecycle event answers nothing either way
+		}
+		return answer{}
+	}
+	stamp := now()
+	log, err := eventlog.Open(eventlog.Config{Home: inv.Home, ChainID: chainID(inv.Home), OS: runtime.GOOS, Version: in.version, Now: now, NewID: newID})
+	if err != nil {
+		if p.handling != handleEvaluate {
+			countLogFailure(ctx, inv.Home, stamp)
+			return failure(FailureLogNotWritable)
+		}
+		log = nil // the decision is still computed; the row log_not_writable decides its delivery
+	}
+	if in.opened != nil && log != nil {
+		in.opened(log)
+	}
+	envelope := func() event.Envelope { return event.Envelope{ID: newID(), TS: now(), Version: in.version} }
+	appendRecord := func(ctx context.Context, rec event.Record) error {
+		if st != nil {
+			return nil // a self-test writes nothing to the log
+		}
+		if log == nil || fault == string(FailureLogNotWritable) {
+			return errors.New("event log not writable")
+		}
+		return log.Append(ctx, rec)
+	}
+	// state_unreadable: the state is read as absent (no grant, no pause, no duplicate) and logged.
+	unreadable := func() {
+		if rec, err := event.NewError(envelope(), schema.EventError{Code: "state.unreadable"}); err == nil {
+			_ = appendRecord(ctx, rec)
+		}
+	}
+	recordEnvRedirect(ctx, in.env, inv.Home, envelope, appendRecord) // SEC-21: state stays under --home
+	if p.handling == handleTamper {
+		return answer{after: func() { maintenance(context.WithoutCancel(ctx), inv.Home, log, envelope, now, true) }}
+	}
+	key := dedupKey(inv.Client, p.toolUseID, inv.Event, "", "")
+	if p.cursor != nil || st != nil {
+		key = "" // Cursor calls are deduplicated by the first-event rule below; a self-test never
+	}
+	if st != nil {
+		p.cursor = nil
+	}
+	if key != "" && os.MkdirAll(filepath.Join(inv.Home, "state", "dedup"), 0o700) != nil {
+		key = ""
+		unreadable()
+	}
+	if key != "" {
+		lock, err := fslock.Acquire(ctx, filepath.Join(inv.Home, "state", "dedup", key+".lock"), fslock.Options{})
+		if err == nil {
+			defer func() { _ = lock.Release() }()
+		}
+		if rec, found, lerr := loadDedup(ctx, inv.Home, key, stamp); err != nil || lerr != nil {
+			key = ""
+			unreadable()
+		} else if found {
+			return renderResult(inv.Client, inv.Event, rec.Result)
+		}
+	}
+	var pause struct {
+		StartedAt time.Time `json:"started_at"`
+		Until     time.Time `json:"until"`
+	}
+	if _, err := readState(ctx, filepath.Join(inv.Home, "state", "pause.json"), &pause); err != nil {
+		pause.StartedAt, pause.Until = time.Time{}, time.Time{}
+		unreadable()
+	}
+	steps.mark(5)
+	account, err := user.Current()
+	if err != nil {
+		return failure(FailureStateUnreadable)
+	}
+	env := action.Env{OS: runtime.GOOS, Home: account.HomeDir, Mode: string(session.Mode), ModeSource: string(session.Source), Time: &schema.ActionTime{Local: stamp.Format("2006-01-02T15:04:05"), Weekday: strings.ToLower(stamp.Weekday().String()[:3])}}
+	// The adapter performs normalization and its initial secret scan together.
+	// Attribute that work to step 3, never to policy loading.
+	a, err := p.action(env)
+	steps.mark(3)
+	var first *action.Action
+	if err == nil && st != nil {
+		first = new(action.Action)
+		*first, a, err = st.actions(env, inv.Home)
+	}
+	if err != nil {
+		return failure(FailureInputInvalid)
+	}
+	known.set(func(f *failures) {
+		f.repo = &runtimecache.Repository{Root: cmp.Or(a.Repo.Root, a.CWD), Remote: a.Repo.Remote}
+		// The repository may have an enforce rule absent from the install manifest.
+		// Until its trusted metadata loads, the watchdog must fail closed.
+		f.snapshot.Store(nil)
+	})
+	known.prepare(ctx)
+	call := event.Call{Client: a.Client, ClientVersion: a.ClientVersion, NativeEvent: a.NativeEvent, NativeTool: a.NativeTool, ToolUseID: a.ToolUseID, Kind: a.Kind, SessionID: a.Session.ID, SessionMode: a.Session.Mode, SessionModeSource: a.Session.ModeSource, ClientPermissionMode: a.Session.ClientPermission, Secrets: a.Secrets, RepoRemote: a.Repo.Remote, CWD: a.CWD, RepoRoot: a.Repo.Root}
+	if p.handling == handleLog {
+		out := postOutcome(ctx, appendRecord, envelope(), call, a.Fingerprint, p.result, p.durationMS)
+		if out.kind != "" {
+			countLogFailure(ctx, inv.Home, stamp)
+		}
+		return out
+	}
+	// The built-in layer and the protected set of guard-runtime §10.1-§10.2 (FR-3.18), from
+	// the resolved Guard home and applied.json: a host without them fails closed.
+	host, err := selfprotect.DeviceHost(runtime.GOOS, account.HomeDir, inv.Home, in.env)
+	if err != nil {
+		return failure(FailurePolicyInvalid)
+	}
+	guardSet, err := selfprotect.Protected(host)
+	if err != nil {
+		return failure(FailurePolicyInvalid)
+	}
+	builtin, err := selfprotect.Builtin(host)
+	if err != nil {
+		return failure(FailurePolicyInvalid)
+	}
+	cache := runtimecache.Cache{
+		Home: inv.Home, Version: in.version, Builtin: builtin, Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Now: now,
+		Emit: func(ctx context.Context, e runtimecache.ErrorEvent) error {
+			rec, err := event.NewError(envelope(), schema.EventError{Code: e.Code})
+			if err != nil {
+				return err
+			}
+			return appendRecord(ctx, rec)
+		},
+	}
+	// A corrupt cache entry is recompiled inside Lookup; a source that fails to compile falls
+	// back to the last good policy there (guard-runtime §2.3 steps 3 and 5).
+	// The repository layer takes part only while its content hash is trusted (§12.1, PR-31).
+	trust := state.TrustStore{Home: inv.Home, Now: now, Log: func(ctx context.Context, _, root, sum string) error {
+		rec, err := event.NewUntrusted(envelope(), state.DisplayRoot(env.Home, root), sum)
+		if err != nil {
+			return err
+		}
+		return appendRecord(ctx, rec)
+	}}
+	cache.Trusted = func(ctx context.Context, r runtimecache.Repository, sum string) (bool, error) {
+		return trust.Trusted(ctx, r.Root, sum)
+	}
+	loaded, err := cache.Lookup(ctx, runtimecache.Repository{Root: cmp.Or(a.Repo.Root, a.CWD), Remote: a.Repo.Remote})
+	if err != nil {
+		return failure(FailurePolicyInvalid)
+	}
+	if loaded.Policy.TopLayer == "" { // the built-in layer only: no policy although installed
+		if rec, err := event.NewError(envelope(), schema.EventError{Code: "policy.missing"}); err == nil {
+			_ = appendRecord(ctx, rec)
+		}
+		return failure(FailurePolicyMissing)
+	}
+	known.set(func(f *failures) { f.policy = loaded.Policy })
+	recordFailure = func(kind FailureKind) {
+		snapshot := known.snapshot.Load()
+		if snapshot == nil || !snapshot.rule.observe || snapshot.rule.interactive {
+			return
+		}
+		d := schema.Decision{
+			Decision: "blocked", Mode: "observe", RuleID: "builtin/internal-error", Reason: "Internal error.",
+			PolicyHash: loaded.Policy.PolicyHash, SessionMode: string(session.Mode), ActionFingerprint: a.Fingerprint,
+			Would: &schema.Would{Decision: "blocked", RuleID: "builtin/internal-error", Reason: "Internal error."},
+		}
+		rec, err := event.NewDecision(envelope(), call, d, event.Resolved{Resolution: string(ResolutionInternalError), Failure: &schema.Failure{Kind: string(kind)}})
+		if err == nil {
+			err = appendRecord(ctx, rec)
+		}
+		if err != nil {
+			countLogFailure(ctx, inv.Home, stamp)
+		}
+	}
+
+	paths := action.PathContext{OS: env.OS, Home: env.Home, Cwd: a.CWD}
+	scopes, err := action.NewScopes(paths, a.WorkspaceRoots, guardSet)
+	if err != nil {
+		return failure("policy_invalid")
+	}
+	if err := loaded.Policy.Bind(policy.Sets{Builtin: scopes, Paths: paths, WorkspaceRoots: a.WorkspaceRoots}); err != nil {
+		return failure("policy_invalid")
+	}
+	steps.mark(6)
+	if first != nil {
+		s := classifyAction(first, paths, scopes)
+		selfprotect.MarkOperands(&s, paths, scopes)
+		_ = loaded.Policy.Evaluate(s) // the self-test answers for the second action
+	}
+	subject := classifyAction(&a, paths, scopes)
+	selfprotect.MarkOperands(&subject, paths, scopes) // builtin/guard-state, guard-commands-login (SEC-25, SEC-26)
+	subject.Now = stamp
+	steps.mark(7)
+	evaluate := func() schema.Decision {
+		switch fault { // test builds only
+		case string(FailureEvaluatorPanic):
+			panic("injected fault")
+		case string(FailureDeadlineExceeded):
+			select {} // the watchdog answers
+		}
+		d := loaded.Policy.Evaluate(subject)
+		steps.mark(8)
+		return d
+	}
+	paused := session.Mode == ModeInteractive && loaded.Policy.Settings.AllowPause && stamp.Before(pause.Until) && !stamp.Before(pause.StartedAt) && pause.Until.Sub(pause.StartedAt) <= time.Hour
+	resolve := func(d schema.Decision) Result {
+		res := (Resolver{Grants: localGrants{home: inv.Home, now: now}, NativePrompt: DefaultNativePrompt()}).Resolve(ctx, Request{Decision: d.Decision, Mode: d.Mode, Route: d.Route, RuleID: d.RuleID, Reason: d.Reason, ActionFingerprint: d.ActionFingerprint, SessionMode: d.SessionMode, SkipNativePrompt: d.SkipNativePrompt, UnattendedTransform: d.UnattendedTransform, Client: p.resolveClient, Surface: "cli", ClientVersion: a.ClientVersion, Event: p.resolveEvent, PermissionMode: p.permissionMode, EventID: newID(), Paused: paused})
+		steps.mark(9)
+		return res
+	}
+	logDecision := func(d schema.Decision, res Result) (event.Record, error) {
+		d.Enforced = res.Enforced
+		rec, err := event.NewDecision(envelope(), call, d, event.Resolved{Resolution: string(res.Resolution), DecisionRef: res.DecisionID, Paused: paused, DurationMS: now().Sub(stamp).Milliseconds()})
+		if err == nil {
+			err = appendRecord(ctx, rec)
+		}
+		return rec, err
+	}
+	if p.cursor != nil {
+		return cursorFirstEvent(ctx, inv, *p.cursor, a, stamp, cursorSteps{
+			evaluate: evaluate, resolve: resolve, log: logDecision, unreadable: unreadable, known: known,
+			after: func() { maintenance(context.WithoutCancel(ctx), inv.Home, log, envelope, now, false) },
+		})
+	}
+	d := evaluate()
+	res := resolve(d)
+	rec, err := logDecision(d, res)
+	if err != nil {
+		return known.logNotWritable(ctx, stamp, renderResult(inv.Client, inv.Event, res))
+	}
+	if key != "" {
+		_ = saveDedup(ctx, inv.Home, key, dedupRecord{CreatedAt: stamp, Result: res, RuleID: d.RuleID, EventID: rec.ID}) // absent on failure
+	}
+	steps.mark(10)
+	out = renderResult(inv.Client, inv.Event, res)
+	if st == nil {
+		out.after = func() { maintenance(context.WithoutCancel(ctx), inv.Home, log, envelope, now, false) }
+	}
+	return out
+}
+
+// chainID is the chain identifier of a home in the form event-v1 requires (UUID version 7
+// layout), derived from the digest of the home so that every hook process of it agrees.
+func chainID(home string) string {
+	d := []byte(conversationDigest(home))
+	d[12], d[16] = '7', "89ab"[strings.IndexByte("0123456789abcdef", d[16])&3]
+	return string(d[0:8]) + "-" + string(d[8:12]) + "-" + string(d[12:16]) + "-" + string(d[16:20]) + "-" + string(d[20:32])
+}
+
+func classifyAction(a *action.Action, paths action.PathContext, scopes *action.Scopes) policy.Subject {
+	s := policy.Subject{Action: a}
+	if a.Shell == nil || a.Shell.Dialect != "posix" || a.Shell.Truncated != nil {
+		return s
+	}
+	c := classify.Classify(a.Shell.Command, classify.Scope{
+		Roots: a.WorkspaceRoots, Writable: a.WorkspaceRoots, Home: paths.Home, Cwd: a.CWD, InScope: scopes.InScope,
+		Normalise: func(word, cwd string) (string, bool, bool) {
+			paths.Cwd = cwd
+			p, info := action.NormalisePath(word, paths)
+			return p, info.Exists, !info.Unresolved
+		},
+	}, nil)
+	sh := a.Shell
+	sh.Class, sh.Tags, sh.Programs, sh.ParseError, sh.Segments = string(c.Class), c.Tags, c.Programs, c.ParseError, nil
+	a.Paths, a.PathsUnresolved = nil, c.ParseError != ""
+	for _, seg := range c.Segments {
+		out := schema.Segment{Program: seg.Program, Subcommand: seg.Subcommand, Class: string(seg.Class), Tags: seg.Tags, CWD: seg.Cwd, Rule: seg.Rule, Wrappers: seg.Wrappers, Depth: &seg.Depth}
+		for _, ref := range seg.Paths {
+			if ref.Path == "" {
+				a.PathsUnresolved = true
+				continue
+			}
+			out.Paths = append(out.Paths, schema.PathRef{Path: ref.Path, Op: ref.Op, Source: ref.Source, Exists: &ref.Exists})
+		}
+		a.Paths = append(a.Paths, out.Paths...)
+		sh.Segments = append(sh.Segments, out)
+	}
+	effective, err := classify.Unwrap(sh.Command)
+	if err != nil {
+		return s
+	}
+	var flat []classify.Effective
+	var walk func([]classify.Effective)
+	walk = func(es []classify.Effective) {
+		for _, e := range es {
+			flat = append(flat, e)
+			walk(e.Inner)
+		}
+	}
+	walk(effective)
+	if len(flat) != len(c.Segments) {
+		return s
+	}
+	for i, e := range flat {
+		if e.Program != c.Segments[i].Program {
+			return s
+		}
+	}
+	for _, e := range flat {
+		s.Args = append(s.Args, e.Args)
+		s.Written = append(s.Written, e.Word)
+	}
+	return s
+}
+
+func randomID(bytes int) string {
+	raw := make([]byte, bytes)
+	if _, err := rand.Read(raw); err != nil {
+		return ""
+	}
+	return base32.NewEncoding("0123456789abcdefghjkmnpqrstvwxyz").WithPadding(base32.NoPadding).EncodeToString(raw)
+}
+
+type stepTimes struct {
+	now  func() time.Time
+	last time.Time
+	ms   [13]float64
+}
+
+func (s *stepTimes) mark(n int) {
+	next := s.now()
+	s.ms[n] += float64(next.Sub(s.last)) / float64(time.Millisecond)
+	s.last = next
+}
+
+func (s *stepTimes) line() string {
+	m := make(map[string]float64, 13)
+	for n, ms := range s.ms {
+		m[fmt.Sprintf("step_%02d_ms", n)] = ms
+	}
+	raw, _ := json.Marshal(m)
+	return string(raw) + "\n"
+}
+
+func benchstepsBuild() bool {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return false
+	}
+	for _, setting := range bi.Settings {
+		if setting.Key == "-tags" && slices.Contains(strings.Split(setting.Value, ","), "benchsteps") {
+			return true
+		}
+	}
+	return false
+}

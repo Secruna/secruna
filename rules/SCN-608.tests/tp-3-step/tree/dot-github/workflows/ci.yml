@@ -1,0 +1,6 @@
+on: push
+jobs:
+  agent:
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        env: {PUBLISH: "${{ secrets.NPM_TOKEN }}"}

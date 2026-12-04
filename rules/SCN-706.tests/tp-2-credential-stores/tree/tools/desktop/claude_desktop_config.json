@@ -1,0 +1,3 @@
+{
+  "mcpServers": { "acme": { "command": "acme-mcp", "env": { "ACME_TOKEN": "{{secret:github_token:1}}" } } }
+}

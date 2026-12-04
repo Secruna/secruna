@@ -1,0 +1,40 @@
+[
+  {
+    "rule_id": "SCN-203",
+    "severity": "info",
+    "location": { "path": ".cursor/environment.json" },
+    "evidence": {
+      "file": ".cursor/environment.json",
+      "command_redacted": "npm ci",
+      "dangerous_patterns": [],
+      "severity_modifiers": [
+        {
+          "modifier": "case:frozen-install-only",
+          "from": "medium",
+          "to": "info",
+          "note": "Every setup command of this repository is a frozen install (npm ci, pnpm install --frozen-lockfile, yarn install --immutable or --frozen-lockfile), which fails when the lockfile is missing or out of date."
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-203",
+    "severity": "info",
+    "location": { "path": ".cursor/environment.json" },
+    "evidence": {
+      "file": ".cursor/environment.json",
+      "command_redacted": "pnpm install --frozen-lockfile",
+      "dangerous_patterns": []
+    }
+  },
+  {
+    "rule_id": "SCN-203",
+    "severity": "info",
+    "location": { "path": ".cursor/environment.json" },
+    "evidence": {
+      "file": ".cursor/environment.json",
+      "command_redacted": "yarn install --immutable",
+      "dangerous_patterns": []
+    }
+  }
+]

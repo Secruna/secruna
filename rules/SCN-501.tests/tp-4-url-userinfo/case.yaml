@@ -1,0 +1,3 @@
+# Repository scope on Linux; no flags, environment variables or scan.yaml overrides.
+scope: repo
+os: linux

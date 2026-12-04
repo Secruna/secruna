@@ -1,0 +1,6 @@
+# Expires ten days after the fixed clock of the tests (2026-11-23T00:00:00Z).
+Contact: mailto:security@example.com
+Expires: 2026-12-03T00:00:00Z
+Policy: https://example.com/SECURITY.md
+Preferred-Languages: en
+Canonical: https://example.com/.well-known/security.txt

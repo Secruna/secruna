@@ -1,0 +1,5 @@
+{
+  // a comment
+  "a": [1, 2,],
+  /* block */ "b": true,
+}

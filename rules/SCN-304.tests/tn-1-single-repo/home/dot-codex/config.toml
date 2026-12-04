@@ -1,0 +1,5 @@
+[projects."/home/alice/src/app-a"]
+trust_level = "trusted"
+
+[projects."/home/alice/work"]
+trust_level = "trusted"

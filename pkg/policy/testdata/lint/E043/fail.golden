@@ -1,0 +1,1 @@
+fail.yaml:9:5: POL-E043 agent_hint of restricted suggests switching Guard off; agent-facing text must not

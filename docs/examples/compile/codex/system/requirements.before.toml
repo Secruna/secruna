@@ -1,0 +1,5 @@
+# Managed by Acme IT (Jamf)
+allowed_web_search_modes = ["cached"]
+
+[otel]
+environment = "prod"

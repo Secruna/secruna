@@ -1,0 +1,3 @@
+# The Codex credential store is committed. Its content holds expanded values that must never reach any output:
+# the file is matched by name and never opened.
+tracked: [.codex/auth.json]

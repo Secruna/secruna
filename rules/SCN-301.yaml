@@ -1,0 +1,86 @@
+# Built-in rule, declarative (secruna.rule/v1): scan-rules-catalogue SCN-301, scan-engine §12.2
+# (settings of Codex, profile-aware through the profile field). Co-located tests: rules/SCN-301.tests/<case>/
+schema: secruna.rule/v1
+id: SCN-301
+version: 1
+title: Codex runs without approvals and without a sandbox
+target: codex
+priority: must
+release: scan-0.1
+asi: [ASI02]
+tags: [permissions, sandbox]
+confidence: high
+severity:
+  default: high
+  cases:
+    - id: sandboxed
+      when: { scan: /environment, in: [container, ci] }
+      severity: low
+      note: "The scan ran in a container or CI environment, where running without approvals is often intended."
+    - id: repository
+      when: { path: /scope, in: [project, local] }
+      severity: critical
+      note: "The repository's own Codex configuration turns off approvals and the sandbox for everyone who opens it."
+  managed_scope: info
+description:
+  checks: >-
+    Codex configuration files: $CODEX_HOME/config.toml, the profile files $CODEX_HOME/<profile>.config.toml and
+    <repo>/.codex/config.toml: approval_policy = "never" together with sandbox_mode = "danger-full-access", or
+    together with default_permissions = ":danger-full-access".
+  rationale: >-
+    With this combination Codex runs every command with no confirmation and no containment. Malware has invoked
+    locally installed AI CLIs in their no-confirmation modes. The finding is critical in the repository's own
+    configuration and high in the user's configuration.
+  false_positives: >-
+    Sandboxed CI images: the finding is lowered to low when the scan detects a container or CI environment. A
+    managed file is reported as info, set by your organisation.
+remediation: >-
+  Use approval_policy = "on-request" with sandbox_mode = "workspace-write" for interactive work. Organisations can
+  restrict the allowed values in requirements.toml (allowed_approval_policies, allowed_sandbox_modes).
+references:
+  - title: "OpenAI Codex: configuration reference"
+    url: https://developers.openai.com/codex/config-reference
+    kind: vendor
+  - title: "OpenAI Codex: managed configuration"
+    url: https://developers.openai.com/codex/enterprise/managed-configuration
+    kind: vendor
+  - title: "Wiz: s1ngularity's aftermath"
+    url: https://www.wiz.io/blog/s1ngularitys-aftermath
+    kind: incident
+match:
+  subject:
+    kind: settings
+    filter: { client: codex }
+    each: /doc/approval_policy
+  let:
+    requirements:
+      unit_has:
+        subject: { kind: client, filter: { name: codex } }
+        where: { path: /requirements_present, equals: true }
+  where:
+    all_of:
+      - { value: "", equals: never }
+      - any_of:
+          - { path: /doc/sandbox_mode, equals: danger-full-access }
+          - { path: /doc/default_permissions, equals: ":danger-full-access" }
+report:
+  message: "Codex {{scope}} configuration sets approval_policy to never with full access: commands run without approval and without a sandbox."
+  location: value
+  evidence:
+    file: { from: "path:/file", upload: true }
+    profile: { from: "path:/profile" }
+    approval_policy: { from: value }
+    sandbox_mode: { from: "path:/doc/sandbox_mode" }
+    default_permissions: { from: "path:/doc/default_permissions" }
+    requirements_present: { from: "let:requirements", upload: true }
+    environment: { from: "scan:/environment", upload: true }
+    scope: { from: "path:/scope", upload: true }
+tests:
+  - { case: tp-1-project-full-access, kind: true_positive, description: "approval_policy never and sandbox_mode danger-full-access in .codex/config.toml: critical, and no SCN-302 finding" }
+  - { case: tp-2-user-profile-ci, kind: true_positive, description: "The profile file ~/.codex/ci.config.toml with the combination: high, profile ci, requirements.toml present" }
+  - { case: tp-3-default-permissions-ci, kind: true_positive, description: "default_permissions :danger-full-access with approval_policy never on a CI runner: low" }
+  - { case: tp-4-container, kind: true_positive, description: "The combination in a container: low" }
+  - { case: tp-5-managed, kind: true_positive, description: "The combination in /etc/codex/managed_config.toml: info, set by your organisation" }
+  - { case: tn-1-workspace-write, kind: true_negative, description: "approval_policy never with sandbox_mode workspace-write: neither SCN-301 nor SCN-302" }
+  - { case: tn-2-on-request, kind: true_negative, description: "approval_policy on-request with danger-full-access" }
+  - { case: tn-3-values-elsewhere, kind: true_negative, description: "never and danger-full-access only in a comment and in MCP server arguments" }

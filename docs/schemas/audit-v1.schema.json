@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/audit/v1.json",
+  "title": "Secruna audit record (secruna.audit/v1)",
+  "description": "hash = sha256(JCS(record without the members hash and payload)). payload is detached: the hash covers payload_sha256 = sha256(JCS(payload)). Readers ignore unknown members.",
+  "type": "object",
+  "required": [
+    "schema",
+    "org_id",
+    "seq",
+    "ts",
+    "id",
+    "type",
+    "source",
+    "actor",
+    "payload_sha256",
+    "prev_hash",
+    "hash"
+  ],
+  "properties": {
+    "schema": {
+      "const": "secruna.audit/v1"
+    },
+    "org_id": {
+      "type": "string",
+      "pattern": "^org_[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "ts": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^(aud|evt)_[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "type": {
+      "type": "string",
+      "pattern": "^[a-z_]+(\\.[a-z_]+)+$"
+    },
+    "source": {
+      "enum": [
+        "server",
+        "device"
+      ],
+      "description": "ADR 0025: server = observed by Control (approvals, publishes, sign-ins, gateway calls, enrolment, system and platform records); device = reported by a device about itself (every guard.* type). Covered by the hash."
+    },
+    "actor": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "user",
+            "device",
+            "api_token",
+            "gateway_key",
+            "system",
+            "platform"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "user_id": {
+          "type": "string"
+        },
+        "channel": {
+          "enum": [
+            "web",
+            "slack",
+            "teams",
+            "api",
+            "cli"
+          ]
+        }
+      }
+    },
+    "subject": {
+      "type": "object",
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      }
+    },
+    "payload_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "payload": {
+      "type": "object",
+      "description": "Absent after erasure (FR-5.16)."
+    },
+    "prev_hash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    }
+  }
+}

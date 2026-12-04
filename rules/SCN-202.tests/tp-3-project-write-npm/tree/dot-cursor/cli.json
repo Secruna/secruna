@@ -1,0 +1,6 @@
+{
+  "permissions": {
+    "allow": ["Write(**)", "Shell(npm)"],
+    "deny": ["Shell(rm)"]
+  }
+}

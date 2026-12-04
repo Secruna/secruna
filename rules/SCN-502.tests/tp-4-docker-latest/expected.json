@@ -1,0 +1,15 @@
+[
+  {
+    "rule_id": "SCN-502",
+    "severity": "high",
+    "scope": "project",
+    "evidence": {
+      "runner": "docker",
+      "manager": "oci",
+      "package": "docker.io/library/image",
+      "version_spec": "latest",
+      "auto_yes": false,
+      "image_ref": "docker.io/library/image:latest"
+    }
+  }
+]

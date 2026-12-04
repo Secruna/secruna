@@ -1,0 +1,13 @@
+[
+  {
+    "filename": "pkg/canon/canon.go",
+    "status": "modified"
+  }
+]
+[
+  {
+    "filename": "internal/scan/discover/home.go",
+    "previous_filename": "internal/scan/discover/home_windows.go",
+    "status": "renamed"
+  }
+]

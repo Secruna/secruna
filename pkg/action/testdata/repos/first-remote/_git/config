@@ -1,0 +1,4 @@
+[remote "alpha"]
+	url = https://example.com/acme/alpha.git
+[remote "beta"]
+	url = https://example.com/acme/beta.git

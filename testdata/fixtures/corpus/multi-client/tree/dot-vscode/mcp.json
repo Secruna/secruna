@@ -1,0 +1,11 @@
+{
+  "servers": {
+    "files": {
+      "command": "npx",
+      "args": ["-y", "@acme/files-mcp@1.0.0"],
+      "env": {
+        "FILES_TOKEN": "{{secret:github_token:1}}"
+      }
+    }
+  }
+}

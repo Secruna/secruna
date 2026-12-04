@@ -1,0 +1,582 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/compile-report/v1.json",
+  "title": "Guard compile report",
+  "description": "Output of guard apply / guard validate --report (policy-language.md B.7, B.12; PR-35). One row per rule or non-auto default that exists in the effective policy, with the enforcement on each target.",
+  "type": "object",
+  "required": [
+    "schema",
+    "generated_at",
+    "secruna_version",
+    "policy",
+    "host",
+    "targets",
+    "rules",
+    "locks",
+    "summary",
+    "warnings"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "secruna.compile-report/v1"
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+    },
+    "secruna_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "policy": {
+      "type": "object",
+      "required": [
+        "name",
+        "policy_hash",
+        "mode",
+        "layers"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "policy_hash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "mode": {
+          "enum": [
+            "observe",
+            "enforce"
+          ]
+        },
+        "layers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "host": {
+      "type": "object",
+      "required": [
+        "os",
+        "home",
+        "binary"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "os": {
+          "enum": [
+            "darwin",
+            "linux",
+            "windows"
+          ]
+        },
+        "home": {
+          "type": "string"
+        },
+        "binary": {
+          "type": "string"
+        },
+        "state_home": {
+          "type": "string",
+          "description": "The --home written into every registration (SG-1)."
+        }
+      }
+    },
+    "targets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "client",
+          "surface",
+          "scope",
+          "fail_closed",
+          "files"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "client": {
+            "enum": [
+              "claude-code",
+              "cursor",
+              "codex",
+              "copilot"
+            ]
+          },
+          "surface": {
+            "enum": [
+              "any",
+              "ide",
+              "cli"
+            ]
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "scope": {
+            "enum": [
+              "user",
+              "project",
+              "system"
+            ]
+          },
+          "fail_closed": {
+            "type": "boolean"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "rule_id",
+          "layer",
+          "source",
+          "decision",
+          "per_client"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "rule_id": {
+            "type": "string",
+            "pattern": "^(builtin|org|system|repo|user|team:[a-z0-9-]+|default)/[a-z0-9][a-z0-9._-]*$"
+          },
+          "layer": {
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "rule",
+              "default",
+              "registry",
+              "exception"
+            ]
+          },
+          "decision": {
+            "enum": [
+              "auto",
+              "ask",
+              "blocked"
+            ]
+          },
+          "per_client": {
+            "type": "object",
+            "required": [
+              "claude-code",
+              "cursor-ide",
+              "cursor-cli",
+              "codex"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "claude-code": {
+                "type": "object",
+                "required": [
+                  "enforcement"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "enforcement": {
+                    "enum": [
+                      "hook",
+                      "native",
+                      "hook+native",
+                      "not enforceable"
+                    ]
+                  },
+                  "native": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "file",
+                        "pointer",
+                        "mapping",
+                        "count"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "file": {
+                          "type": "string"
+                        },
+                        "pointer": {
+                          "type": "string"
+                        },
+                        "mapping": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{1,63}$"
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 1
+                        }
+                      }
+                    }
+                  },
+                  "notes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 400
+                    }
+                  }
+                }
+              },
+              "cursor-ide": {
+                "type": "object",
+                "required": [
+                  "enforcement"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "enforcement": {
+                    "enum": [
+                      "hook",
+                      "native",
+                      "hook+native",
+                      "not enforceable"
+                    ]
+                  },
+                  "native": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "file",
+                        "pointer",
+                        "mapping",
+                        "count"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "file": {
+                          "type": "string"
+                        },
+                        "pointer": {
+                          "type": "string"
+                        },
+                        "mapping": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{1,63}$"
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 1
+                        }
+                      }
+                    }
+                  },
+                  "notes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 400
+                    }
+                  }
+                }
+              },
+              "cursor-cli": {
+                "type": "object",
+                "required": [
+                  "enforcement"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "enforcement": {
+                    "enum": [
+                      "hook",
+                      "native",
+                      "hook+native",
+                      "not enforceable"
+                    ]
+                  },
+                  "native": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "file",
+                        "pointer",
+                        "mapping",
+                        "count"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "file": {
+                          "type": "string"
+                        },
+                        "pointer": {
+                          "type": "string"
+                        },
+                        "mapping": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{1,63}$"
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 1
+                        }
+                      }
+                    }
+                  },
+                  "notes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 400
+                    }
+                  }
+                }
+              },
+              "codex": {
+                "type": "object",
+                "required": [
+                  "enforcement"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "enforcement": {
+                    "enum": [
+                      "hook",
+                      "native",
+                      "hook+native",
+                      "not enforceable"
+                    ]
+                  },
+                  "native": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "file",
+                        "pointer",
+                        "mapping",
+                        "count"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "file": {
+                          "type": "string"
+                        },
+                        "pointer": {
+                          "type": "string"
+                        },
+                        "mapping": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{1,63}$"
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 1
+                        }
+                      }
+                    }
+                  },
+                  "notes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 400
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "locks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "lock",
+          "requested"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "lock": {
+            "enum": [
+              "bypass_mode",
+              "managed_hooks_only",
+              "mcp_allowlist"
+            ]
+          },
+          "requested": {
+            "type": "boolean"
+          },
+          "written": {
+            "type": "boolean"
+          },
+          "verified": {
+            "enum": [
+              "yes",
+              "not verified on this client version"
+            ]
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "conflicts": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "claude-code",
+        "cursor-ide",
+        "cursor-cli",
+        "codex"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "claude-code": {
+          "type": "object",
+          "required": [
+            "hook",
+            "native",
+            "hook+native",
+            "not enforceable"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "hook": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "native": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "hook+native": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "not enforceable": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "cursor-ide": {
+          "type": "object",
+          "required": [
+            "hook",
+            "native",
+            "hook+native",
+            "not enforceable"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "hook": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "native": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "hook+native": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "not enforceable": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "cursor-cli": {
+          "type": "object",
+          "required": [
+            "hook",
+            "native",
+            "hook+native",
+            "not enforceable"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "hook": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "native": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "hook+native": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "not enforceable": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "codex": {
+          "type": "object",
+          "required": [
+            "hook",
+            "native",
+            "hook+native",
+            "not enforceable"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "hook": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "native": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "hook+native": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "not enforceable": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

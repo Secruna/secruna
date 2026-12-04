@@ -1,0 +1,7 @@
+{
+	"Path": "example.com/acme/fresh",
+	"Version": "v1.3.0",
+	"Time": "2026-11-21T12:00:00Z",
+	"GoMod": "/cache/download/example.com/acme/fresh/@v/v1.3.0.mod",
+	"GoVersion": "1.24"
+}

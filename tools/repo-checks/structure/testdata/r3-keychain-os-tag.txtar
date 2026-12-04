@@ -1,0 +1,10 @@
+A pkg/ test file behind the keychain_os developer tag and a platform constraint: the per-platform graphs loaded with
+the tag build it on darwin and windows only, so a rule checks it there.
+-- pkg/b/b.go --
+package b
+-- pkg/b/b_keychain_test.go --
+//go:build keychain_os && (darwin || windows)
+
+package b
+
+import _ "os/exec"

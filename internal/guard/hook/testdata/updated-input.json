@@ -1,0 +1,42 @@
+{
+  "client": "claude-code",
+  "version": "2.1.331",
+  "permission_mode": "default",
+  "_provenance": "synthetic; Claude Code 2.1.331 default; observed-behaviour.md \u00a73.3 ci-user and \u00a73.5 b-c1 field shapes; updatedInput sequence models guard-runtime.md \u00a74 rule 7; not a recorded run",
+  "pre": {
+    "session_id": "session-1",
+    "transcript_path": "~",
+    "cwd": "/work/acme",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "git status"
+    },
+    "tool_use_id": "tool-1",
+    "permission_mode": "default"
+  },
+  "second_hook": {
+    "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "updatedInput": {
+        "command": "git diff"
+      }
+    }
+  },
+  "post": {
+    "session_id": "session-1",
+    "transcript_path": "~",
+    "cwd": "/work/acme",
+    "hook_event_name": "PostToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "git diff"
+    },
+    "tool_use_id": "tool-1",
+    "permission_mode": "default",
+    "tool_response": {
+      "stdout": "not logged"
+    },
+    "duration_ms": 10
+  }
+}

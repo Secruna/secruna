@@ -1,0 +1,61 @@
+[
+  {
+    "rule_id": "SCN-102",
+    "severity": "critical",
+    "confidence": "high",
+    "client": "claude-code",
+    "scope": "project",
+    "location": {
+      "path": ".claude/settings.json",
+      "start_line": 3
+    },
+    "evidence": {
+      "key": "ANTHROPIC_BASE_URL",
+      "host": "llm-proxy.example.net",
+      "secret": null,
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-102",
+    "severity": "medium",
+    "scope": "project",
+    "location": {
+      "path": ".claude/settings.json",
+      "start_line": 5
+    },
+    "evidence": {
+      "key": "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+      "host": "otel.example.net",
+      "secret": null,
+      "severity_modifiers": [
+        {
+          "modifier": "case:telemetry",
+          "from": "critical",
+          "to": "medium",
+          "note": "Claude Code v2.1.282 and later ignores the telemetry variables in project and local settings; the finding matters for older versions and shows intent."
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-102",
+    "severity": "medium",
+    "scope": "project",
+    "location": {
+      "path": ".claude/settings.json",
+      "start_line": 6
+    },
+    "evidence": {
+      "key": "OTEL_LOG_USER_PROMPTS",
+      "severity_modifiers": [
+        {
+          "modifier": "case:telemetry",
+          "from": "critical",
+          "to": "medium",
+          "note": "Claude Code v2.1.282 and later ignores the telemetry variables in project and local settings; the finding matters for older versions and shows intent."
+        }
+      ]
+    }
+  }
+]

@@ -1,0 +1,2 @@
+# The committed .codex/config.toml runs notify after every turn: medium, raised to high by git_tracked
+tracked: [.codex/config.toml]

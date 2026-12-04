@@ -1,0 +1,10 @@
+{
+  "env": {
+    "HOMEBREW_NO_ANALYTICS": "1",
+    "MY_HOME": "/tmp/acme-prepared-711/other",
+    "SECRUNA": "1",
+    "XDG_SESSION_TYPE": "wayland",
+    "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "8000",
+    "PATH": "$HOME/bin:/usr/bin"
+  }
+}

@@ -1,0 +1,16 @@
+[
+  {
+    "rule_id": "SCN-304",
+    "severity": "medium",
+    "client": "codex",
+    "unit": "user",
+    "scope": "user",
+    "location": { "path": "~/.codex/config.toml" },
+    "evidence": {
+      "client": "codex",
+      "path_kind": "multi_repo_parent",
+      "work_trees_found": 2,
+      "severity_modifiers": []
+    }
+  }
+]

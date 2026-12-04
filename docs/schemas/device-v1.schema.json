@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/device/v1.json",
+  "title": "Device enrolment record",
+  "description": "$SECRUNA_HOME/control/device.json, written by secruna login (guard-runtime.md §14.1 step 6). Mode 0600. No bearer token exists (K4).",
+  "type": "object",
+  "required": [
+    "schema",
+    "device_id",
+    "org_id",
+    "org_name",
+    "user",
+    "control_url",
+    "key_storage",
+    "public_key",
+    "keyset",
+    "device_label",
+    "sync_timer",
+    "enrolled_at"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "secruna.device/v1"
+    },
+    "device_id": {
+      "type": "string",
+      "pattern": "^dev_[0-9a-z]{26}$"
+    },
+    "org_id": {
+      "type": "string",
+      "pattern": "^org_[0-9a-z]{26}$"
+    },
+    "org_name": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "user": {
+      "type": "string",
+      "maxLength": 320
+    },
+    "control_url": {
+      "type": "string",
+      "pattern": "^https://",
+      "maxLength": 2048
+    },
+    "key_storage": {
+      "enum": [
+        "os_keychain",
+        "file"
+      ]
+    },
+    "public_key": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]{59}=$",
+      "description": "Base64 of the 44-byte Ed25519 SubjectPublicKeyInfo DER."
+    },
+    "keyset": {
+      "type": "object",
+      "description": "Pinned key set (secruna.keyset/v1, policy-language.md C.7).",
+      "required": [
+        "schema"
+      ],
+      "properties": {
+        "schema": {
+          "const": "secruna.keyset/v1"
+        }
+      }
+    },
+    "device_label": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9 ._-]{1,64}$",
+      "description": "Device label (SG-47, SEC-160); replaces the host name."
+    },
+    "sync_timer": {
+      "enum": [
+        "installed",
+        "declined",
+        "unavailable"
+      ]
+    },
+    "enrolled_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+    }
+  }
+}

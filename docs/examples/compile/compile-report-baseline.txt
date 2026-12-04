@@ -1,0 +1,92 @@
+Compile report — policy baseline (sha256:549f8def59b5…), mode enforce, macOS, scope user
+
+rule                                     Claude Code    Cursor IDE     Cursor CLI     Codex
+------------------------------------------------------------------------------------------------------
+builtin/secrets-read                     hook+native    hook           hook+native    hook
+builtin/guard-files-write                hook+native    hook           hook+native    hook
+builtin/guard-files-read-state           hook+native    hook           hook+native    hook
+builtin/guard-state                      hook           hook           hook           hook
+builtin/guard-commands                   hook+native    hook           hook+native    hook+native
+builtin/guard-introspect                 hook           hook           hook           hook
+builtin/guard-uninstall                  hook           hook           hook           hook+native
+builtin/unguarded-agent                  hook           hook           hook           hook+native
+builtin/secrets-in-args                  hook           hook           hook           hook
+builtin/policy-stale                     hook           hook           hook           hook
+user/no-destructive-outside-workspace    hook           hook           hook           hook
+user/installs-ask                        hook           hook           hook           hook
+default/shell.publish                    hook           hook           hook           hook
+default/shell.outbound                   hook           hook           hook           hook
+default/shell.unknown                    hook           hook           hook           hook
+default/file_read.elsewhere              hook           hook           hook           not enforceable
+default/file_write.elsewhere             hook           hook           hook           hook
+default/net_fetch                        hook           hook           hook           not enforceable
+default/mcp.unlisted                     hook           hook           hook           hook
+
+Notes:
+  cursor-ide   builtin/secrets-read: the IDE has no deny list in files (cursor.md, permissions.json has no deny list)
+  cursor-cli   builtin/secrets-read: Cursor CLI patterns without ~ expansion: home paths written absolute; **/ patterns cover the workspace only
+  codex        builtin/secrets-read: Codex has no path deny for built-in file tools; hook failure lets the call run (no fail-closed switch)
+  codex        builtin/guard-files-write: apply_patch targets are checked by the hook only
+  claude-code  builtin/guard-state: every operand is resolved by the classifier; no native equivalent (the write denies of builtin/guard-files-write cover direct writes only)
+  cursor-ide   builtin/guard-state: every operand is resolved by the classifier; no native equivalent (the write denies of builtin/guard-files-write cover direct writes only)
+  cursor-cli   builtin/guard-state: every operand is resolved by the classifier; no native equivalent (the write denies of builtin/guard-files-write cover direct writes only)
+  codex        builtin/guard-state: every operand is resolved by the classifier; no native equivalent (the write denies of builtin/guard-files-write cover direct writes only)
+  claude-code  builtin/guard-commands: Bash(...) entries match the plain program name only; renamed binaries, absolute paths and wrappers are matched by the hook (argument shape)
+  codex        builtin/guard-commands: argv-prefix match: option reordering and renamed binaries escape the native rule; the hook covers the rest
+  claude-code  builtin/guard-introspect: native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)
+  cursor-ide   builtin/guard-introspect: native prompt on beforeShellExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)
+  cursor-cli   builtin/guard-introspect: native prompt on beforeShellExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)
+  codex        builtin/guard-introspect: no native prompt on this client and event; delivered as deny with the out-of-band grant (secruna guard approve)
+  claude-code  builtin/secrets-in-args: native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)
+  cursor-ide   builtin/secrets-in-args: native prompt on beforeShellExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)
+  cursor-cli   builtin/secrets-in-args: native prompt on beforeShellExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)
+  codex        builtin/secrets-in-args: no native prompt on this client and event; delivered as deny with the out-of-band grant (secruna guard approve)
+  claude-code  builtin/policy-stale: active only on an enrolled device whose membership sets policy.max_age_hours; not active here
+  cursor-ide   builtin/policy-stale: active only on an enrolled device whose membership sets policy.max_age_hours; not active here
+  cursor-cli   builtin/policy-stale: active only on an enrolled device whose membership sets policy.max_age_hours; not active here
+  codex        builtin/policy-stale: active only on an enrolled device whose membership sets policy.max_age_hours; not active here
+  claude-code  user/no-destructive-outside-workspace: needs shell classification and path scopes; no native equivalent
+  cursor-ide   user/no-destructive-outside-workspace: needs shell classification and path scopes; no native equivalent
+  cursor-cli   user/no-destructive-outside-workspace: needs shell classification and path scopes; no native equivalent
+  codex        user/no-destructive-outside-workspace: needs shell classification and path scopes; no native equivalent
+  claude-code  user/installs-ask: native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)
+  cursor-ide   user/installs-ask: native prompt on beforeShellExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)
+  cursor-cli   user/installs-ask: native prompt on beforeShellExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)
+  codex        user/installs-ask: no native prompt on this client and event; delivered as deny with the out-of-band grant (secruna guard approve)
+  claude-code  default/shell.publish: native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)
+  cursor-ide   default/shell.publish: native prompt on beforeShellExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)
+  cursor-cli   default/shell.publish: native prompt on beforeShellExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)
+  codex        default/shell.publish: no native prompt on this client and event; delivered as deny with the out-of-band grant (secruna guard approve)
+  codex        default/shell.publish: Guard does not generate exec-policy prompt rules (policy-language.md B.6 N25)
+  claude-code  default/shell.unknown: native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)
+  cursor-ide   default/shell.unknown: native prompt on beforeShellExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)
+  cursor-cli   default/shell.unknown: native prompt on beforeShellExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)
+  codex        default/shell.unknown: no native prompt on this client and event; delivered as deny with the out-of-band grant (secruna guard approve)
+  claude-code  default/file_read.elsewhere: native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)
+  cursor-ide   default/file_read.elsewhere: beforeReadFile has no ask: delivered as deny with the out-of-band grant (secruna guard approve)
+  cursor-cli   default/file_read.elsewhere: beforeReadFile has no ask: delivered as deny with the out-of-band grant (secruna guard approve)
+  codex        default/file_read.elsewhere: Codex reads files through shell commands only; a shell read outside the workspace is decided as shell.read (auto)
+  claude-code  default/file_write.elsewhere: native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)
+  cursor-ide   default/file_write.elsewhere: preToolUse does not enforce ask: delivered as deny with the out-of-band grant (secruna guard approve)
+  cursor-cli   default/file_write.elsewhere: preToolUse does not enforce ask: delivered as deny with the out-of-band grant (secruna guard approve)
+  codex        default/file_write.elsewhere: no native prompt on this client and event; delivered as deny with the out-of-band grant (secruna guard approve)
+  claude-code  default/net_fetch: native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)
+  cursor-ide   default/net_fetch: preToolUse does not enforce ask: delivered as deny with the out-of-band grant (secruna guard approve)
+  cursor-cli   default/net_fetch: preToolUse does not enforce ask: delivered as deny with the out-of-band grant (secruna guard approve)
+  codex        default/net_fetch: hosted web search is not covered by Codex hooks (codex.md, events and matcher support)
+  claude-code  default/mcp.unlisted: native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)
+  cursor-ide   default/mcp.unlisted: native prompt on beforeMCPExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)
+  cursor-cli   default/mcp.unlisted: native prompt on beforeMCPExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)
+  codex        default/mcp.unlisted: no native prompt on this client and event; delivered as deny with the out-of-band grant (secruna guard approve)
+  codex        default/mcp.unlisted: no native allowlist: mcp.unlisted is ask, not blocked
+
+Native settings written:
+  ~            permissions.deny +87 entries
+  ~          permissions.deny +79 entries
+  ~       7 prefix_rule (forbidden)
+
+Warnings:
+  codex: hook failures, crashes and timeouts let the call run; no fail-closed switch exists
+  codex: user-scope hooks are inert until trusted in /hooks (status: trust_pending)
+  cursor: ask is delivered by the out-of-band grant on every event until nativeprompt.yaml lists this Cursor version
+  claude-code: ask uses the native prompt only where nativeprompt.yaml lists this version and permission mode

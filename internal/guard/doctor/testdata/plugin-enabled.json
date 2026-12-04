@@ -1,0 +1,6 @@
+{
+  "enabledPlugins": {
+    "secruna-guard@acme": true,
+    "secruna-guard-extra@acme": true
+  }
+}

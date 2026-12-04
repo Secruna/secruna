@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-508","severity":"medium","location":{"path":".cursor/mcp.json"},"evidence":{"server":"tickets","env_file":"config/mcp.env","git_tracked":true,"branch":"env-file"}}]

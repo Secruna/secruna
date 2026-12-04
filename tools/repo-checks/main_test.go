@@ -1,0 +1,619 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/secruna/secruna/tools/repo-checks/kit"
+)
+
+// An unknown check must never look like a passed gate. Names are
+// case-sensitive.
+func TestUnknownChecksFailClosed(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{nil, {"Structure"}, {"Claims"}, {"no-such-check"}, {""}} {
+		var stdout, stderr bytes.Buffer
+
+		if code := run(context.Background(), args, &stdout, &stderr); code != kit.ExitCannotRun {
+			t.Errorf("run(%q) = %d, want %d", args, code, kit.ExitCannotRun)
+		}
+
+		if !strings.Contains(stderr.String(), "known checks: boundary, change-guard, claims, commit-messages, cooling-off, deps, egress, fuzzlist, headers, layout, licences, names, negative-controls, npmscripts, ownerids, platform-gate, required-tests, structure, tag-verify, vulns, workflows") {
+			t.Errorf("run(%q) stderr = %q, want the sorted list of checks", args, stderr.String())
+		}
+	}
+}
+
+// The dispatcher knows "structure": the answer comes from the
+// check itself, which refuses an argument.
+func TestDispatcherKnowsStructure(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+
+	code := run(context.Background(), []string{"structure", "x"}, &stdout, &stderr)
+	if code != kit.ExitCannotRun || stderr.String() != "structure: takes no arguments\n" {
+		t.Errorf("run(structure x) = %d, stderr %q; want 2 and the refusal of the check", code, stderr.String())
+	}
+}
+
+// The dispatcher knows "claims": the answer comes from the check
+// itself, which refuses an argument.
+func TestDispatcherKnowsClaims(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+
+	code := run(context.Background(), []string{"claims", "x"}, &stdout, &stderr)
+	if code != kit.ExitCannotRun || stderr.String() != "claims: unexpected argument \"x\"\n" {
+		t.Errorf("run(claims x) = %d, stderr %q; want 2 and the refusal of the check", code, stderr.String())
+	}
+}
+
+// The dispatcher knows "fuzzlist": the answer comes from the
+// check itself, which refuses an argument.
+func TestDispatcherKnowsFuzzlist(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+
+	code := run(context.Background(), []string{"fuzzlist", "x"}, &stdout, &stderr)
+	if code != kit.ExitCannotRun || stderr.String() != "fuzzlist: unexpected argument \"x\"\n" {
+		t.Errorf("run(fuzzlist x) = %d, stderr %q; want 2 and the refusal of the check", code, stderr.String())
+	}
+}
+
+// The dispatcher knows "boundary" (ADR 0030): the answer comes from the
+// check itself, which refuses an argument.
+func TestDispatcherKnowsBoundary(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+
+	code := run(context.Background(), []string{"boundary", "x"}, &stdout, &stderr)
+	if code != kit.ExitCannotRun || stderr.String() != "boundary: usage: boundary [-root DIR]\n" {
+		t.Errorf("run(boundary x) = %d, stderr %q; want 2 and the refusal of the check", code, stderr.String())
+	}
+}
+
+// recipe returns the prerequisites and the recipe lines of one Makefile target.
+func recipe(t *testing.T, makefile, target string) (prerequisites string, lines []string) {
+	t.Helper()
+
+	rows := strings.Split(makefile, "\n")
+	for i, row := range rows {
+		if !strings.HasPrefix(row, target+":") {
+			continue
+		}
+
+		prerequisites, _, _ = strings.Cut(strings.TrimPrefix(row, target+":"), "##")
+		for _, line := range rows[i+1:] {
+			if !strings.HasPrefix(line, "\t") {
+				break
+			}
+
+			lines = append(lines, strings.TrimSpace(line))
+		}
+
+		return prerequisites, lines
+	}
+
+	t.Fatalf("Makefile has no target %q", target)
+
+	return "", nil
+}
+
+// make check runs structure (through lint, lint-repo), claims and names, and
+// prints the name of each before it runs (claims-register.md §8; read from
+// the Makefile, because running make inside the unit tests would recurse).
+func TestMakeCheckRunsStructureClaimsAndNames(t *testing.T) {
+	t.Parallel()
+
+	content, err := os.ReadFile("../../Makefile")
+	if err != nil {
+		t.Fatalf("read the Makefile: %v", err)
+	}
+
+	makefile := string(content)
+
+	check, _ := recipe(t, makefile, "check")
+	lint, _ := recipe(t, makefile, "lint")
+
+	if !slices.Contains(strings.Fields(check), "lint") {
+		t.Errorf("make check does not run lint")
+	}
+
+	for _, want := range []struct{ deps, target, run, echo string }{
+		{lint, "lint-repo", `"$(CHECKS)" structure`, "structure"},
+		{check, "claims", `"$(CHECKS)" claims`, `@echo "== claims"`},
+		{check, "names", `"$(CHECKS)" names -commits`, `@echo "== names"`},
+	} {
+		if !slices.Contains(strings.Fields(want.deps), want.target) {
+			t.Errorf("make check does not reach the target %s", want.target)
+		}
+
+		_, lines := recipe(t, makefile, want.target)
+		joined := strings.Join(lines, "\n")
+
+		if !strings.Contains(joined, want.run) || !strings.Contains(joined, want.echo) {
+			t.Errorf("target %s does not print %q and run %q:\n%s", want.target, want.echo, want.run, joined)
+		}
+	}
+}
+
+// jobBlock returns the text of one job of a workflow file: from its key at
+// two spaces of indentation to the next key at that indentation.
+func jobBlock(t *testing.T, workflow, job string) string {
+	t.Helper()
+
+	_, block, found := strings.Cut(workflow, "\n  "+job+":\n")
+	if !found {
+		t.Fatalf("the workflow has no job %q", job)
+	}
+
+	for i := 0; i+3 < len(block); i++ {
+		if block[i] == '\n' && block[i+1:i+3] == "  " && block[i+3] != ' ' && block[i+3] != '\n' && block[i+3] != '#' {
+			return block[:i]
+		}
+	}
+
+	return block
+}
+
+// Integration test of the names job (SEC-131, NFR-0.8). Each job of names.yml that runs the check receives the
+// list only from the secret, and never prints the variable. Every command
+// those jobs run (make names = "names -commits"; on pull requests "-text" over
+// the messages and "-root" over the change), with the secret unset (GitHub
+// passes an unset secret as an empty value), fails with exit code 2 and
+// "deny-list missing: failing closed".
+// Not parallel: it sets an environment variable.
+func TestNamesJobFailsClosedWithoutTheSecret(t *testing.T) {
+	content, err := os.ReadFile("../../.github/workflows/names.yml")
+	if err != nil {
+		t.Fatalf("read names.yml: %v", err)
+	}
+
+	makefile, err := os.ReadFile("../../Makefile")
+	if err != nil {
+		t.Fatalf("read the Makefile: %v", err)
+	}
+
+	if _, lines := recipe(t, string(makefile), "names"); !slices.Contains(lines, `@"$(CHECKS)" names -commits`) {
+		t.Errorf("target names does not run names -commits:\n%s", strings.Join(lines, "\n"))
+	}
+
+	for job, commands := range map[string][]string{
+		"denylist":     {"run: make names"},
+		"pull-request": {namesCommand + ` names -text "$RUNNER_TEMP/pull.txt"`, namesCommand + ` names -root "$TREE"`},
+	} {
+		block := jobBlock(t, string(content), job)
+
+		if !strings.Contains(block, "SECRUNA_DENYLIST: ${{ secrets.SECRUNA_DENYLIST }}") || !strings.Contains(block, "environment: names") {
+			t.Errorf("job %s does not take the list from the secret of the environment names", job)
+		}
+
+		for _, command := range commands {
+			if !strings.Contains(block, command) {
+				t.Errorf("job %s does not run %s", job, command)
+			}
+		}
+
+		for _, leak := range []string{"$SECRUNA_DENYLIST", "${SECRUNA_DENYLIST", "set -x", "printenv", "env |", "ACTIONS_STEP_DEBUG"} {
+			if strings.Contains(block, leak) {
+				t.Errorf("job %s contains %q, which could print the list", job, leak)
+			}
+		}
+	}
+
+	text := filepath.Join(t.TempDir(), "pull.txt")
+	if err := os.WriteFile(text, []byte("1\n1\ntitle\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("SECRUNA_DENYLIST", "")
+
+	for _, args := range [][]string{{"names", "-commits"}, {"names", "-text", text}, {"names", "-root", t.TempDir()}} {
+		var stdout, stderr bytes.Buffer
+
+		code := run(context.Background(), args, &stdout, &stderr)
+		if code != kit.ExitCannotRun || !strings.Contains(stderr.String(), "deny-list missing: failing closed") {
+			t.Errorf("%q with the secret unset = %d, stderr %q; want %d and the fail-closed message", args, code, stderr.String(), kit.ExitCannotRun)
+		}
+
+		if stdout.Len() != 0 {
+			t.Errorf("%q: stdout = %q, want nothing without a list", args, stdout.String())
+		}
+	}
+}
+
+// namesCommand is how names.yml calls the check built from the base branch.
+const namesCommand = `"$GITHUB_WORKSPACE/.cache/bin/repo-checks"`
+
+// The two commands of the pull-request job report a match by place, line and
+// ordinal and never print the term; a .gitignore inside the
+// change does not exempt a file, because the job adds the change with
+// "git add -f". The list holds synthetic terms only.
+// Not parallel: it sets an environment variable.
+func TestNamesPullRequestCommandsReportWithoutTheTerm(t *testing.T) {
+	terms := []string{"zorblaxquux", "flumpington", "quizzaco", "wibblecorp", "snarfelby"}
+	t.Setenv("SECRUNA_DENYLIST", strings.Join(terms, "\n"))
+
+	dir := t.TempDir()
+	text := filepath.Join(dir, "pull.txt")
+	tree := filepath.Join(dir, "change")
+
+	for name, content := range map[string]string{
+		text:                              "2\n1\nfix: a title\nreported by Wibblecorp\n",
+		filepath.Join(tree, ".gitignore"): "*\n",
+		filepath.Join(tree, "notes.md"):   "a line\nmet the snarfelby team\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(name), 0o750); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-f", "-A"}} {
+		git := exec.CommandContext(context.Background(), "git", append([]string{"-C", tree}, args...)...)
+		git.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+
+		if out, err := git.CombinedOutput(); err != nil {
+			t.Fatalf("git %q: %v: %s", args, err, out)
+		}
+	}
+
+	for args, want := range map[string]string{
+		"-text " + text: "pull.txt:4: deny-list term #4",
+		"-root " + tree: "notes.md:2: deny-list term #5",
+	} {
+		var stdout, stderr bytes.Buffer
+
+		code := run(context.Background(), append([]string{"names"}, strings.Fields(args)...), &stdout, &stderr)
+		output := stdout.String() + stderr.String()
+
+		if code != kit.ExitViolation || !strings.Contains(output, want) {
+			t.Errorf("names %s = %d, output %q; want %d and %q", args, code, output, kit.ExitViolation, want)
+		}
+
+		for _, term := range terms {
+			if strings.Contains(strings.ToLower(output), term) {
+				t.Errorf("names %s discloses a term: %q", args, output)
+			}
+		}
+	}
+}
+
+// make check runs the required-tests manifest check (gate G15), and CI runs
+// the same target in the job "security / required-tests".
+func TestMakeCheckAndCIRunRequiredTests(t *testing.T) {
+	t.Parallel()
+
+	makefile, err := os.ReadFile("../../Makefile")
+	if err != nil {
+		t.Fatalf("read the Makefile: %v", err)
+	}
+
+	check, _ := recipe(t, string(makefile), "check")
+	if !slices.Contains(strings.Fields(check), "required-tests") {
+		t.Errorf("make check does not run required-tests")
+	}
+
+	_, lines := recipe(t, string(makefile), "required-tests")
+	if joined := strings.Join(lines, "\n"); !strings.Contains(joined, `"$(CHECKS)" required-tests -report`) {
+		t.Errorf("target required-tests does not run the check on a report:\n%s", joined)
+	}
+
+	security, err := os.ReadFile("../../.github/workflows/security.yml")
+	if err != nil {
+		t.Fatalf("read security.yml: %v", err)
+	}
+
+	if job := jobBlock(t, string(security), "required-tests"); !strings.Contains(job, "run: make required-tests") {
+		t.Errorf("the job required-tests does not run make required-tests:\n%s", job)
+	}
+}
+
+// CI runs the same target in the job "ci / claims".
+func TestCIRunsClaims(t *testing.T) {
+	t.Parallel()
+
+	content, err := os.ReadFile("../../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatalf("read ci.yml: %v", err)
+	}
+
+	_, job, found := strings.Cut(string(content), "\n  claims:\n    name: claims\n")
+	if !found {
+		t.Fatalf("ci.yml has no job claims")
+	}
+
+	if next := strings.Index(job, "\n\n"); next >= 0 {
+		job = job[:next]
+	}
+
+	if !strings.Contains(job, "run: make claims") {
+		t.Errorf("the job claims does not run make claims:\n%s", job)
+	}
+}
+
+// writeWorkflows creates a repository root with the workflow policy file and
+// the workflow files, for the structure test of the check "workflows".
+// privileged is a minimal pull_request_target workflow that executes nothing
+// of the change.
+const privileged = "on:\n  pull_request_target:\npermissions: {}\njobs:\n  guard:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: make repo-checks\n"
+
+func writeWorkflows(t *testing.T, ci, platforms string) string {
+	t.Helper()
+
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".github", "workflows"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, file := range []struct{ name, content string }{
+		{".github/workflow-policy.yaml", "allowed_actions:\n  - actions/checkout\n"},
+		{".github/workflows/ci.yml", ci},
+		{".github/workflows/platforms.yml", platforms},
+		{".github/workflows/names.yml", privileged},
+		{".github/workflows/guard.yml", privileged},
+	} {
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(file.name)), []byte(file.content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return root
+}
+
+// The check "workflows" refuses a macOS or Windows runner in ci.yml and a
+// self-hosted runner in platforms.yml (ADR 0026 item 6), and the
+// repository's own workflows pass it.
+func TestWorkflowsPlacesRunners(t *testing.T) {
+	t.Parallel()
+
+	const (
+		ci        = "on:\n  pull_request:\npermissions: {}\njobs:\n  test:\n    runs-on: ubuntu-24.04\n"
+		platforms = "on:\n  pull_request:\npermissions: {}\njobs:\n  macos:\n    runs-on: macos-15\n  windows:\n    runs-on: windows-2025\n"
+	)
+
+	for _, test := range []struct {
+		name, ci, platforms string
+		want                int
+	}{
+		{"clean", ci, platforms, kit.ExitClean},
+		{"macos in ci.yml", strings.Replace(ci, "ubuntu-24.04", "macos-15", 1), platforms, kit.ExitViolation},
+		{"windows in ci.yml", strings.Replace(ci, "ubuntu-24.04", "windows-2025", 1), platforms, kit.ExitViolation},
+		{"self-hosted in platforms.yml", ci, strings.Replace(platforms, "macos-15", "[self-hosted, macos]", 1), kit.ExitViolation},
+		{"PC labels in platforms.yml", ci, strings.Replace(platforms, "macos-15", "[linux, x64, secruna-ephemeral]", 1), kit.ExitViolation},
+		{"runner group in platforms.yml", ci, strings.Replace(platforms, "windows-2025", "{group: pc-runners}", 1), kit.ExitViolation},
+	} {
+		var stdout, stderr bytes.Buffer
+
+		root := writeWorkflows(t, test.ci, test.platforms)
+		if code := run(context.Background(), []string{"workflows", "-root", root}, &stdout, &stderr); code != test.want {
+			t.Errorf("%s: workflows = %d, want %d\nstdout: %s\nstderr: %s", test.name, code, test.want, stdout.String(), stderr.String())
+		}
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"workflows", "-root", "../.."}, &stdout, &stderr); code != kit.ExitClean {
+		t.Errorf("workflows on the repository = %d, want 0\nstdout: %s\nstderr: %s", code, stdout.String(), stderr.String())
+	}
+}
+
+// The dispatcher knows "platform-gate": the answer comes from the
+// gate itself, which refuses to run without an event.
+func TestDispatcherKnowsPlatformGate(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+
+	code := run(context.Background(), []string{"platform-gate"}, &stdout, &stderr)
+	if code != kit.ExitCannotRun || !strings.HasPrefix(stderr.String(), "platform-gate: ") {
+		t.Errorf("run(platform-gate) = %d, stderr %q; want 2 and the refusal of the gate", code, stderr.String())
+	}
+}
+
+// make check runs the dependency gates (lock drift, install
+// scripts, cooling-off period), make gen regenerates THIRD_PARTY_NOTICES from
+// the tracked manifests, make licences runs the licence gate, and CI runs the
+// same targets in the jobs "security / deps" and "security / licences". The
+// deps job installs nothing it does not use, passes the labels as a JSON
+// array, and runs again when a label is added or removed.
+func TestMakeCheckAndCIRunDependencyGates(t *testing.T) {
+	t.Parallel()
+
+	content, err := os.ReadFile("../../Makefile")
+	if err != nil {
+		t.Fatalf("read the Makefile: %v", err)
+	}
+
+	makefile := string(content)
+
+	check, _ := recipe(t, makefile, "check")
+	gen, _ := recipe(t, makefile, "gen")
+
+	if !slices.Contains(strings.Fields(check), "deps") || !slices.Contains(strings.Fields(gen), "gen-notices") {
+		t.Errorf("make check does not run deps, or make gen does not run gen-notices")
+	}
+
+	for target, runs := range map[string][]string{
+		"deps":        {`"$(CHECKS)" deps drift`, `"$(CHECKS)" deps scripts`, `"$(CHECKS)" deps cooling-off`},
+		"gen-notices": {`"$(CHECKS)" deps notices`, "-out THIRD_PARTY_NOTICES"},
+		"licences":    {`"$(CHECKS)" deps licences -go`},
+	} {
+		_, lines := recipe(t, makefile, target)
+		for _, run := range runs {
+			if joined := strings.Join(lines, "\n"); !strings.Contains(joined, run) {
+				t.Errorf("target %s does not run %q:\n%s", target, run, joined)
+			}
+		}
+	}
+
+	security, err := os.ReadFile("../../.github/workflows/security.yml")
+	if err != nil {
+		t.Fatalf("read security.yml: %v", err)
+	}
+
+	job := jobBlock(t, string(security), "deps")
+	for _, want := range []string{"run: make deps", "run: make generated", "DEPS_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}"} {
+		if !strings.Contains(job, want) {
+			t.Errorf("the job deps lacks %q:\n%s", want, job)
+		}
+	}
+
+	for _, unused := range []string{"go-licenses", "web-install", "setup-node", "allow-list"} {
+		if strings.Contains(job, unused) {
+			t.Errorf("the job deps mentions %q, which none of its steps uses:\n%s", unused, job)
+		}
+	}
+
+	if !strings.Contains(string(security), "pull_request:\n    types: [opened, synchronize, reopened, labeled, unlabeled]\n") {
+		t.Errorf("security.yml does not run again when a pull-request label changes")
+	}
+}
+
+// The dispatcher knows "deps": the answer comes from the check
+// itself, which refuses an unknown command.
+func TestDispatcherKnowsDeps(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+
+	code := run(context.Background(), []string{"deps", "x"}, &stdout, &stderr)
+	if code != kit.ExitCannotRun || !strings.HasPrefix(stderr.String(), "deps: unknown command") {
+		t.Errorf("run(deps x) = %d, stderr %q; want 2 and the refusal of the check", code, stderr.String())
+	}
+}
+
+// The owner-identifier check (NFR-0.8) runs in make check, in
+// both commit hooks and in both checking jobs of names.yml. Each job takes the
+// list only from the secret of the environment names, never prints it, and
+// the job on pull requests runs the check built from the base branch on the
+// change read as data (the fork design). The command, with the
+// secret unset, fails with exit code 2 and the fail-closed message.
+// Not parallel: it sets an environment variable.
+func TestOwnerIDsRunsEverywhereAndFailsClosed(t *testing.T) {
+	makefile, err := os.ReadFile("../../Makefile")
+	if err != nil {
+		t.Fatalf("read the Makefile: %v", err)
+	}
+
+	check, _ := recipe(t, string(makefile), "check")
+	if !slices.Contains(strings.Fields(check), "ownerids") {
+		t.Errorf("make check does not run ownerids")
+	}
+
+	if _, lines := recipe(t, string(makefile), "ownerids"); !slices.Contains(lines, `@"$(CHECKS)" ownerids -commits`) {
+		t.Errorf("target ownerids does not run the check over files and history:\n%s", strings.Join(lines, "\n"))
+	}
+
+	for hook, command := range map[string]string{
+		"pre-commit": "tools/go run ./tools/repo-checks ownerids\n",
+		"commit-msg": `tools/go run ./tools/repo-checks ownerids -text "$1"` + "\n",
+	} {
+		content, err := os.ReadFile("../../.githooks/" + hook)
+		if err != nil {
+			t.Fatalf("read the hook %s: %v", hook, err)
+		}
+
+		if !strings.Contains(string(content), command) {
+			t.Errorf("the hook %s does not run %q", hook, command)
+		}
+	}
+
+	workflow, err := os.ReadFile("../../.github/workflows/names.yml")
+	if err != nil {
+		t.Fatalf("read names.yml: %v", err)
+	}
+
+	for job, command := range map[string]string{
+		"denylist":     "run: make ownerids",
+		"pull-request": namesCommand + ` ownerids -root "$TREE"`,
+	} {
+		block := jobBlock(t, string(workflow), job)
+
+		if !strings.Contains(block, "SECRUNA_OWNER_IDS: ${{ secrets.SECRUNA_OWNER_IDS }}") || !strings.Contains(block, "environment: names") {
+			t.Errorf("job %s does not take the owner-identifier list from the secret of the environment names", job)
+		}
+
+		if !strings.Contains(block, command) {
+			t.Errorf("job %s does not run %s", job, command)
+		}
+
+		for _, leak := range []string{"$SECRUNA_OWNER_IDS", "${SECRUNA_OWNER_IDS", "set -x", "printenv", "env |", "ACTIONS_STEP_DEBUG"} {
+			if strings.Contains(block, leak) {
+				t.Errorf("job %s contains %q, which could print the list", job, leak)
+			}
+		}
+	}
+
+	if block := jobBlock(t, string(workflow), "pull-request"); strings.Contains(block, "ref:") || strings.Contains(block, "head.sha") || strings.Contains(block, "git fetch") {
+		t.Errorf("job pull-request checks out or fetches the change")
+	}
+
+	t.Setenv("SECRUNA_OWNER_IDS", "")
+
+	var stdout, stderr bytes.Buffer
+
+	code := run(context.Background(), []string{"ownerids", "-root", "../.."}, &stdout, &stderr)
+	if code != kit.ExitCannotRun || !strings.Contains(stderr.String(), "owner-identifier list missing: failing closed") {
+		t.Fatalf("ownerids with the secret unset = %d, stderr %q; want %d and the fail-closed message", code, stderr.String(), kit.ExitCannotRun)
+	}
+
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want nothing without a list", stdout.String())
+	}
+}
+
+// The check "workflows" includes the rule that a
+// pull_request_target workflow executes nothing of the change: a step of
+// names.yml that runs a fetched file fails it.
+func TestWorkflowsRefusesExecutionInPrivilegedWorkflows(t *testing.T) {
+	t.Parallel()
+
+	const (
+		ci        = "on:\n  pull_request:\npermissions: {}\njobs:\n  test:\n    runs-on: ubuntu-24.04\n"
+		platforms = "on:\n  pull_request:\npermissions: {}\njobs:\n  macos:\n    runs-on: macos-15\n"
+	)
+
+	root := writeWorkflows(t, ci, platforms)
+	broken := strings.Replace(privileged, "make repo-checks", `bash "$RUNNER_TEMP/change/x.sh"`, 1)
+
+	if err := os.WriteFile(filepath.Join(root, ".github", "workflows", "names.yml"), []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"workflows", "-root", root}, &stdout, &stderr); code != kit.ExitViolation || !strings.Contains(stdout.String(), "names.yml") {
+		t.Errorf("workflows = %d, want %d naming names.yml\nstdout: %s\nstderr: %s", code, kit.ExitViolation, stdout.String(), stderr.String())
+	}
+}
+
+// The dispatcher knows "change-guard" and "cooling-off": the
+// answer comes from the checks, which refuse to run without their inputs.
+func TestDispatcherKnowsChangeGuardAndCoolingOff(t *testing.T) {
+	t.Parallel()
+
+	for _, check := range []string{"change-guard", "cooling-off"} {
+		var stdout, stderr bytes.Buffer
+
+		code := run(context.Background(), []string{check}, &stdout, &stderr)
+		if code != kit.ExitCannotRun || !strings.HasPrefix(stderr.String(), check+": ") {
+			t.Errorf("run(%s) = %d, stderr %q; want 2 and the refusal of the check", check, code, stderr.String())
+		}
+	}
+}

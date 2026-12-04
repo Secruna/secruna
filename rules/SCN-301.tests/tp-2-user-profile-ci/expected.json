@@ -1,0 +1,22 @@
+[
+  {
+    "rule_id": "SCN-301",
+    "severity": "high",
+    "client": "codex",
+    "unit": "user",
+    "scope": "user",
+    "location": {
+      "path": "~/.codex/ci.config.toml",
+      "start_line": 1
+    },
+    "evidence": {
+      "file": "~/.codex/ci.config.toml",
+      "profile": "ci",
+      "approval_policy": "never",
+      "sandbox_mode": "danger-full-access",
+      "requirements_present": true,
+      "environment": "workstation",
+      "severity_modifiers": []
+    }
+  }
+]

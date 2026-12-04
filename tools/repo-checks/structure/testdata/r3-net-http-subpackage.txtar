@@ -1,0 +1,3 @@
+R3 only: a pkg/ package imports a package under net/http (httptrace does not import net/http itself).
+-- pkg/b/b.go --
+package b; import _ "net/http/httptrace"

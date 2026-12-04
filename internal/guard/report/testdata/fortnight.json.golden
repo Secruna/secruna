@@ -1,0 +1,174 @@
+{
+  "since": "2026-11-08",
+  "until": "2026-11-22",
+  "policy": "acme-baseline",
+  "mode": "observe",
+  "clients": 3,
+  "unreadable_lines": 0,
+  "decisions": 233,
+  "by_decision": [
+    {
+      "key": "auto",
+      "count": 140
+    },
+    {
+      "key": "would ask",
+      "count": 72
+    },
+    {
+      "key": "would block",
+      "count": 21
+    }
+  ],
+  "asks_per_day": [
+    {
+      "day": "2026-11-08",
+      "asks": 3
+    },
+    {
+      "day": "2026-11-09",
+      "asks": 4
+    },
+    {
+      "day": "2026-11-10",
+      "asks": 6
+    },
+    {
+      "day": "2026-11-11",
+      "asks": 2
+    },
+    {
+      "day": "2026-11-12",
+      "asks": 5
+    },
+    {
+      "day": "2026-11-13",
+      "asks": 4
+    },
+    {
+      "day": "2026-11-14",
+      "asks": 19
+    },
+    {
+      "day": "2026-11-15",
+      "asks": 1
+    },
+    {
+      "day": "2026-11-16",
+      "asks": 4
+    },
+    {
+      "day": "2026-11-17",
+      "asks": 7
+    },
+    {
+      "day": "2026-11-18",
+      "asks": 3
+    },
+    {
+      "day": "2026-11-19",
+      "asks": 8
+    },
+    {
+      "day": "2026-11-20",
+      "asks": 4
+    },
+    {
+      "day": "2026-11-21",
+      "asks": 2
+    }
+  ],
+  "median_asks_per_day": 4,
+  "max_asks_per_day": 19,
+  "max_day": "2026-11-14",
+  "by_rule": [
+    {
+      "key": "default/local",
+      "count": 140
+    },
+    {
+      "key": "publish-default",
+      "count": 30
+    },
+    {
+      "key": "installs-ask",
+      "count": 23
+    },
+    {
+      "key": "mcp.unlisted",
+      "count": 19
+    },
+    {
+      "key": "no-outbound",
+      "count": 14
+    },
+    {
+      "key": "protect-secrets",
+      "count": 7
+    }
+  ],
+  "top_ask": [
+    {
+      "action": "git push \u003c…\u003e",
+      "rule": "publish-default",
+      "count": 30
+    },
+    {
+      "action": "pnpm dlx \u003c…\u003e",
+      "rule": "installs-ask",
+      "count": 23
+    },
+    {
+      "action": "mcp linear.create_issue",
+      "rule": "mcp.unlisted",
+      "count": 19
+    }
+  ],
+  "top_blocked": [
+    {
+      "action": "curl \u003c…\u003e",
+      "rule": "no-outbound",
+      "count": 14
+    },
+    {
+      "action": "read .env",
+      "rule": "protect-secrets",
+      "count": 7
+    }
+  ],
+  "never_fired_assessed": true,
+  "never_fired": [
+    "no-destructive-outside-workspace",
+    "secrets-in-arguments"
+  ],
+  "expired_exceptions": 1,
+  "pauses": 1,
+  "tamper_findings": 2,
+  "fail_open": 0,
+  "recommendations": [
+    {
+      "rule": 1,
+      "text": "\"pnpm dlx \u003c…\u003e\" asked 23 times by installs-ask: if this is routine, classify it as local or relax the rule for it."
+    },
+    {
+      "rule": 2,
+      "text": "\"mcp linear.*\" asked 19 times: add server \"linear\" to mcp.servers with per-tool decisions."
+    },
+    {
+      "rule": 3,
+      "text": "Rule no-destructive-outside-workspace never fired: check its matcher with secruna guard explain."
+    },
+    {
+      "rule": 3,
+      "text": "Rule secrets-in-arguments never fired: check its matcher with secruna guard explain."
+    },
+    {
+      "rule": 4,
+      "text": "0 would-block decisions on commands classified read or local."
+    },
+    {
+      "rule": 6,
+      "text": "Ready to enforce? secruna guard validate \u0026\u0026 set mode: enforce"
+    }
+  ]
+}

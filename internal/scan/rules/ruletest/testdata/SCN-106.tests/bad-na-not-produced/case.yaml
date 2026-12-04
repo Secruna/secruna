@@ -1,0 +1,2 @@
+description: The index is readable, so the listed not_assessed record does not occur.
+expected_not_assessed: ["SCN-106: git_state_unknown"]

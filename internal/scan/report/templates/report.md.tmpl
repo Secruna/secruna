@@ -1,0 +1,93 @@
+{{- /* Markdown scan report, outline of ux §5.1 (scan-engine §6.2).
+Every value in the view is already neutralised and escaped by markdown.go;
+this template only lays it out. */ -}}
+{{- define "table" -}}
+{{- if .Rows -}}
+{{row .Header}}
+{{delimiter .Header}}
+{{- range .Rows}}
+{{row .}}
+{{- end}}
+{{- else -}}
+{{.Empty}}
+{{- end -}}
+{{- end -}}
+# Secruna Scan report
+
+{{.Title}}
+{{- if .StaleFeed}}
+> **Warning:** {{.StaleFeed}}
+{{- end}}
+
+## Summary
+
+| Severity | Findings |
+|---|---|
+{{- range .Severities}}
+{{row .}}
+{{- end}}
+
+| OWASP Agentic Top 10 | Findings |
+|---|---|
+{{- range .ASI}}
+{{row .}}
+{{- end}}
+
+{{.Scope}}
+
+## Inventory
+
+### Agent clients
+
+{{template "table" .Clients}}
+
+### MCP servers
+
+{{template "table" .MCP}}
+
+### Workflows with agents
+
+{{template "table" .Workflows}}
+
+## Findings
+{{range .Findings}}
+### {{.Heading}}
+
+- Where: {{.Where}}
+- Evidence: {{.Evidence}}
+- Why: {{.Why}}
+- Incident: {{.Incident}}
+- Fix: {{.Fix}}
+- OWASP: {{.OWASP}}
+{{else}}
+No findings were reported.
+{{end}}
+## Suppressed findings
+
+{{template "table" .Suppressed}}
+
+## Baselined
+
+{{.Baselined}}
+
+| Severity | Findings |
+|---|---|
+{{- range .BaselineSeverities}}
+{{row .}}
+{{- end}}
+
+## Could not be read
+
+{{template "table" .Unread}}
+
+## Not assessed
+
+{{.ASIWithoutRules}}
+
+{{template "table" .NotAssessed}}
+
+{{.NotScanned}}
+
+## Limits of this scan
+
+{{.Limits}}

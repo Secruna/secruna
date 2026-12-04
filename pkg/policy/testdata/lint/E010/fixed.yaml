@@ -1,0 +1,12 @@
+# layer: org
+version: 1
+name: e010
+rules:
+  - id: git
+    when: { kind: shell, program: git }
+    then: ask
+    reason: "Git."
+  - id: npm
+    when: { kind: shell, program: npm }
+    then: ask
+    reason: "Npm."

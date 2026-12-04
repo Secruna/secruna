@@ -1,0 +1,84 @@
+# Copyright 2026 ARNET IT Solutions
+# SPDX-License-Identifier: Apache-2.0
+#
+# Client mapping: native tool and event -> kind and fields (guard-classification §3, §3.5).
+# Read by clientmap.go. A file that does not keep this format is refused, and Normalise then
+# returns an error for every payload.
+#
+# version   1.
+# unknown   The row of every tool that no row matches (§3.5): {kind: other} and nothing else. Such a
+#           tool has no paths and no hosts; every string of its input is searched for secrets.
+# rows      Tried in file order; the first row that matches wins. Members of a row:
+#   client       claude-code, cursor or codex. Required.
+#   event        The hook event the row is for. Absent: every event of the client.
+#   tool         The tool name, exactly; a trailing * matches a prefix. Absent: every payload of the event.
+#   kind         shell, file_read, file_write, mcp_call, net_fetch, subagent or other. Required.
+#   native_tool  The name reported instead of the tool name; {tool} is the tool name of the payload.
+#   input        For an event without tool_input: the payload members that form the action input (§2.1).
+#   command      kind shell: the member of the action input that holds the command line.
+#   dialect      kind shell: posix (default) or powershell.
+#   paths        kind file_read, file_write: members that may hold the path; the first present is used.
+#   patch        kind file_write: the member that holds an apply_patch text instead (§3.3).
+#   url          kind net_fetch: the member of the action input that holds the URL.
+#
+# The Claude Code adapter completes WebSearch after mapping: query becomes fetch.query,
+# fetch.url becomes search:, and only allowed_domains supplies hosts (§3.1). It also completes
+# Monitor: its tool_input.command is classified like Bash for paths and hosts; kind stays other.
+# The Cursor adapter completes after mapping: Shell runs in tool_input.working_directory when
+# present, Grep without path reads cwd, MCP:<tool> reports the tool without the prefix, and
+# beforeReadFile adds every attachments[].file_path (source attachment).
+# The Codex adapter adds nothing after mapping: apply_patch paths come from the patch member,
+# and MCP server names are matched against the configured names longest-first (§3.3, §3.4).
+version: 1
+unknown: {kind: other}
+rows:
+  - {client: claude-code, tool: Bash, kind: shell, command: command, dialect: posix}
+  - {client: claude-code, tool: PowerShell, kind: shell, command: command, dialect: powershell}
+  - {client: claude-code, tool: Read, kind: file_read, paths: [file_path]}
+  - {client: claude-code, tool: NotebookRead, kind: file_read, paths: [notebook_path]}
+  - {client: claude-code, tool: Glob, kind: file_read, paths: [path]}
+  - {client: claude-code, tool: Grep, kind: file_read, paths: [path]}
+  - {client: claude-code, tool: LS, kind: file_read, paths: [path]}
+  - {client: claude-code, tool: Write, kind: file_write, paths: [file_path]}
+  - {client: claude-code, tool: Edit, kind: file_write, paths: [file_path]}
+  - {client: claude-code, tool: MultiEdit, kind: file_write, paths: [file_path]}
+  - {client: claude-code, tool: NotebookEdit, kind: file_write, paths: [notebook_path]}
+  - {client: claude-code, tool: WebFetch, kind: net_fetch, url: url}
+  - {client: claude-code, tool: WebSearch, kind: net_fetch, url: query}
+  - {client: claude-code, tool: Agent, kind: subagent}
+  - {client: claude-code, tool: Task, kind: subagent}
+  - {client: claude-code, tool: TodoWrite, kind: other}
+  - {client: claude-code, tool: TodoRead, kind: other}
+  - {client: claude-code, tool: ExitPlanMode, kind: other}
+  - {client: claude-code, tool: EnterPlanMode, kind: other}
+  - {client: claude-code, tool: AskUserQuestion, kind: other}
+  - {client: claude-code, tool: TaskStop, kind: other}
+  - {client: claude-code, tool: TaskOutput, kind: other}
+  - {client: claude-code, tool: BashOutput, kind: other}
+  - {client: claude-code, tool: KillShell, kind: other}
+  - {client: claude-code, tool: SubagentHandback, kind: other}
+  - {client: claude-code, tool: EndConversation, kind: other}
+  - {client: claude-code, tool: Skill, kind: other}
+  - {client: claude-code, tool: SlashCommand, kind: other}
+  - {client: claude-code, tool: Monitor, kind: other}
+  - {client: claude-code, tool: "mcp__*", kind: mcp_call}
+  - {client: codex, tool: Bash, kind: shell, command: command, dialect: posix}
+  - {client: codex, tool: apply_patch, kind: file_write, patch: command}
+  - {client: codex, tool: spawn_agent, kind: subagent}
+  - {client: codex, tool: Agent, kind: subagent}
+  - {client: codex, tool: view_image, kind: other}
+  - {client: codex, tool: update_plan, kind: other}
+  - {client: codex, tool: write_stdin, kind: other}
+  - {client: codex, tool: "mcp__*", kind: mcp_call}
+  - {client: cursor, event: beforeShellExecution, kind: shell, native_tool: Shell, input: [command, cwd], command: command, dialect: posix}
+  - {client: cursor, event: beforeMCPExecution, kind: mcp_call, native_tool: "MCP:{tool}"}
+  - {client: cursor, event: beforeReadFile, kind: file_read, native_tool: Read, input: [file_path, attachments], paths: [file_path]}
+  - {client: cursor, tool: Shell, kind: shell, command: command, dialect: posix}
+  - {client: cursor, tool: Read, kind: file_read, paths: [file_path, target_file, path]}
+  - {client: cursor, tool: Grep, kind: file_read, paths: [path]}
+  - {client: cursor, tool: Write, kind: file_write, paths: [file_path, target_file, path]}
+  - {client: cursor, tool: Delete, kind: file_write, paths: [file_path, target_file, path]}
+  - {client: cursor, tool: Task, kind: subagent}
+  - {client: cursor, tool: WebFetch, kind: net_fetch, url: url}
+  - {client: cursor, tool: WebSearch, kind: net_fetch, url: url}
+  - {client: cursor, tool: "MCP:*", kind: mcp_call}

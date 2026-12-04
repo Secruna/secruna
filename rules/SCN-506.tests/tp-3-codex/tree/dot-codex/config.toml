@@ -1,0 +1,11 @@
+[mcp_servers.pinned]
+command = "npx"
+args = ["@acme/docs@1.0.0"]
+default_tools_approval_mode = "auto"
+[mcp_servers.unpinned]
+command = "npx"
+args = ["@acme/docs"]
+default_tools_approval_mode = "auto"
+[mcp_servers.remote]
+url = "https://example.com/mcp"
+default_tools_approval_mode = "auto"

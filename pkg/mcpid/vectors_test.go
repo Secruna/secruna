@@ -1,0 +1,208 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package mcpid
+
+import (
+	"encoding/json"
+	"os"
+	"regexp"
+	"slices"
+	"testing"
+
+	"github.com/secruna/secruna/pkg/canon"
+)
+
+const vectorPath = "../../testdata/conformance/mcpid/vectors.json"
+
+type vectorFile struct {
+	AlgorithmVersions map[string]string `json:"algorithm_versions"`
+	LaunchID          []launchVector    `json:"launch_id"`
+	Surface           []struct {
+		ID string `json:"id"`
+	} `json:"surface"`
+}
+
+type launchVector struct {
+	ID      string `json:"id"`
+	Context struct {
+		Home      string `json:"home"`
+		Workspace string `json:"workspace"`
+	} `json:"context"`
+	Input struct {
+		Transport  string   `json:"transport"`
+		Command    string   `json:"command"`
+		Args       []string `json:"args"`
+		EnvKeys    []string `json:"env_keys"`
+		URL        string   `json:"url"`
+		HeaderKeys []string `json:"header_keys"`
+		Cwd        string   `json:"cwd"`
+	} `json:"input"`
+	Canonical string `json:"canonical"`
+	LaunchID  string `json:"launch_id"`
+	Pinned    *bool  `json:"pinned"`
+}
+
+func (v launchVector) entry() (Entry, Context) {
+	return Entry{
+		Transport:  v.Input.Transport,
+		Command:    v.Input.Command,
+		Args:       v.Input.Args,
+		EnvKeys:    v.Input.EnvKeys,
+		URL:        v.Input.URL,
+		HeaderKeys: v.Input.HeaderKeys,
+		Cwd:        v.Input.Cwd,
+	}, Context{Home: v.Context.Home, Workspace: v.Context.Workspace}
+}
+
+func loadVectors(tb testing.TB) vectorFile {
+	tb.Helper()
+	raw, err := os.ReadFile(vectorPath)
+	if err != nil {
+		tb.Fatalf("read vectors: %v", err)
+	}
+	raw = expandSecrets(tb, raw)
+	var vf vectorFile
+	if err := json.Unmarshal(raw, &vf); err != nil {
+		tb.Fatalf("decode vectors: %v", err)
+	}
+	return vf
+}
+
+// expandSecrets replaces the fixture template {{secret:<pattern>:<n>}} (testdata/README.md) by
+// the synthetic value of the reference vectors, assembled here so that no secret-shaped literal
+// is stored. An unknown template fails the test.
+func expandSecrets(tb testing.TB, raw []byte) []byte {
+	tb.Helper()
+	re := regexp.MustCompile(`\{\{secret:([a-z_]+):([0-9]+)\}\}`)
+	return re.ReplaceAllFunc(raw, func(m []byte) []byte {
+		switch sub := re.FindSubmatch(m); string(sub[1]) + ":" + string(sub[2]) {
+		case "github_token:1":
+			return []byte("gh" + "p_" + "0123456789abcdefghij" + "ABCDEFGHIJKLMNOP")
+		default:
+			tb.Fatalf("unknown secret template %s", m)
+			return nil
+		}
+	})
+}
+
+func vectorByID(tb testing.TB, id string) launchVector {
+	tb.Helper()
+	for _, v := range loadVectors(tb).LaunchID {
+		if v.ID == id {
+			return v
+		}
+	}
+	tb.Fatalf("vector %q not found", id)
+	return launchVector{}
+}
+
+func pinnedString(p *bool) string {
+	if p == nil {
+		return "null"
+	}
+	if *p {
+		return "true"
+	}
+	return "false"
+}
+
+// TestVectors asserts the exact canonical bytes, the launch_id and pinned of every launch_id
+// vector (scan-engine §8.4); none is skipped. The three surface vectors are out of scope and
+// pinned by name, not run.
+func TestVectors(t *testing.T) {
+	t.Parallel()
+	vf := loadVectors(t)
+	if got := vf.AlgorithmVersions["launch_id"]; got != "sl1" {
+		t.Fatalf("algorithm version = %q, want sl1", got)
+	}
+	const total = 36
+	if len(vf.LaunchID) != total {
+		t.Fatalf("got %d launch_id vectors, want %d", len(vf.LaunchID), total)
+	}
+	for _, v := range vf.LaunchID {
+		t.Run(v.ID, func(t *testing.T) {
+			t.Parallel()
+			e, c := v.entry()
+			got, err := LaunchID(e, c)
+			if err != nil {
+				t.Fatalf("LaunchID: %v", err)
+			}
+			for _, m := range vectorMismatches(got, v) {
+				t.Error(m)
+			}
+		})
+	}
+	// The surface vectors belong to Scan v0.2 and are out of scope here. They are not
+	// run as subtests; the exact set is pinned so that a new surface vector fails here.
+	deferredSurface := []string{"surface-basic", "surface-description-changed", "surface-raw-unicode"}
+	ids := make([]string, 0, len(vf.Surface))
+	for _, s := range vf.Surface {
+		ids = append(ids, s.ID)
+	}
+	if !slices.Equal(ids, deferredSurface) {
+		t.Fatalf("surface vectors %q, want exactly the deferred %q", ids, deferredSurface)
+	}
+}
+
+// TestSurfaceRawUnicodeCodePoints: the invisible characters of the
+// surface-raw-unicode fixture are exactly U+0301 (combining acute) and U+200B (zero-width
+// space), written here as escapes, and the surface vectors equal the architecture copy.
+func TestSurfaceRawUnicodeCodePoints(t *testing.T) {
+	t.Parallel()
+	type surfaceVector struct {
+		ID    string `json:"id"`
+		Tools []struct {
+			Description string `json:"description"`
+		} `json:"tools"`
+	}
+	type surfaceFile struct {
+		Surface []surfaceVector `json:"surface"`
+	}
+	var copies [2]json.RawMessage
+	for i, path := range []string{vectorPath, "../../docs/examples/mcpid/vectors.json"} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		var sf surfaceFile
+		var whole struct {
+			Surface json.RawMessage `json:"surface"`
+		}
+		if err := json.Unmarshal(raw, &sf); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		if err := json.Unmarshal(raw, &whole); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		copies[i] = whole.Surface
+		idx := slices.IndexFunc(sf.Surface, func(s surfaceVector) bool { return s.ID == "surface-raw-unicode" })
+		if idx < 0 || len(sf.Surface[idx].Tools) != 1 {
+			t.Fatalf("%s: surface-raw-unicode with one tool not found", path)
+		}
+		if got, want := sf.Surface[idx].Tools[0].Description, "cafe\u0301 \u200b"; got != want {
+			t.Errorf("%s: description %+q, want %+q", path, got, want)
+		}
+	}
+	a, errA := canon.Transform(copies[0])
+	b, errB := canon.Transform(copies[1])
+	if errA != nil || errB != nil || string(a) != string(b) {
+		t.Errorf("surface vectors differ from the architecture copy (%v, %v)", errA, errB)
+	}
+}
+
+// vectorMismatches compares one computed identity with its vector: the exact canonical bytes,
+// the launch_id and pinned. An empty result means the two agree.
+func vectorMismatches(got Launch, v launchVector) []string {
+	var out []string
+	if string(got.Canonical) != v.Canonical {
+		out = append(out, "canonical\n got "+string(got.Canonical)+"\nwant "+v.Canonical)
+	}
+	if got.ID != v.LaunchID {
+		out = append(out, "launch_id = "+got.ID+", want "+v.LaunchID)
+	}
+	if pinnedString(got.Pinned) != pinnedString(v.Pinned) {
+		out = append(out, "pinned = "+pinnedString(got.Pinned)+", want "+pinnedString(v.Pinned))
+	}
+	return out
+}

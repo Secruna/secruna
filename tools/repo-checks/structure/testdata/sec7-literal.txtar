@@ -1,0 +1,4 @@
+A release accessor returns a literal test key rather than an embedded file.
+-- pkg/sign/sign.go --
+package sign
+func FeedRoot() string { return `{"schema":"secruna.keyset/v1","keys":[{"kid":"secruna-feed-test"}]}` }

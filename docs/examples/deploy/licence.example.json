@@ -1,0 +1,19 @@
+{
+  "schema": "secruna.licence/v1",
+  "licence_id": "lic_01jd4d00000000000000000001",
+  "customer": {
+    "name": "Example Customer Ltd",
+    "reference": "ORDER-0001"
+  },
+  "plan": "enterprise",
+  "seats": 120,
+  "features": [
+    "control",
+    "evidence",
+    "gateway"
+  ],
+  "issued_at": "2026-11-22T10:00:00.000Z",
+  "not_before": "2026-11-22T00:00:00.000Z",
+  "expires_at": "2027-11-22T00:00:00.000Z",
+  "grace_days": 30
+}

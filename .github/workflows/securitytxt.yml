@@ -1,0 +1,119 @@
+# security.txt of the product domain (requirement SEC-145).
+#
+# Job `committed` validates docs/public/.well-known/security.txt with the real clock on every push to
+# main and every scheduled run: Contact, Expires, Preferred-Languages, Canonical and a Policy that
+# points at SECURITY.md are present, and Expires is more than 30 days and at most one year ahead.
+# On pull requests the same check runs in the unit gate (TestValidFilesPass, clock 60 days before the
+# file's Expires); this workflow has no pull_request trigger, so none of its jobs is a required check
+# whose condition could skip it (governance check).
+# Job `published` fetches https://secruna.com/.well-known/security.txt and runs the same check on it.
+# Until the repository variable SECURITYTXT_PUBLISHED is "true" (set by the owner when the website
+# publishes the file, phase checklist) it reports "domain not live" and exits 0. Jobs `published` and
+# `issue` run only on the schedule and on manual runs. Job `issue` opens one issue when such a run
+# fails, unless an open one with the same title exists.
+#
+# No secret: the token is the job's GITHUB_TOKEN with issues: write in job `issue` only.
+#
+# STATUS: local only. The repository has no remote; the variable does not exist anywhere.
+name: securitytxt
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  committed:
+    name: committed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check the committed security.txt
+        run: go run ./tools/repo-checks/securitytxt/cmd/securitytxt docs/public/.well-known/security.txt
+
+  published:
+    name: published
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Fetch and check the published security.txt
+        env:
+          PUBLISHED: ${{ vars.SECURITYTXT_PUBLISHED }}
+          URL: https://secruna.com/.well-known/security.txt
+        run: |
+          set -eu
+          if [ "$PUBLISHED" != "true" ]; then
+            echo "securitytxt: domain not live (variable SECURITYTXT_PUBLISHED is not \"true\"); the published file is not checked"
+            exit 0
+          fi
+          FILE="$RUNNER_TEMP/security.txt"
+          if ! curl --proto '=https' --tlsv1.2 --fail --silent --show-error --max-time 30 \
+            --max-filesize 65536 --output "$FILE" "$URL"; then
+            echo "securitytxt: $URL is missing or unreachable"
+            exit 1
+          fi
+          go run ./tools/repo-checks/securitytxt/cmd/securitytxt "$FILE"
+
+  issue:
+    name: securitytxt-issue
+    needs: [committed, published]
+    if: failure() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Open an issue unless one is open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -eu
+          TITLE="securitytxt: security.txt is missing, invalid or expires within 30 days"
+          open=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq length)
+          if [ "$open" -gt 0 ]; then
+            echo "securitytxt: an open issue exists"
+            exit 0
+          fi
+          gh issue create --title "$TITLE" \
+            --body "The scheduled security.txt check failed (SEC-145). Run: $RUN_URL"

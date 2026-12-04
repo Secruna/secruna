@@ -1,0 +1,532 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package apply
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/secruna/secruna/internal/scan/parse"
+	"github.com/secruna/secruna/pkg/canon"
+)
+
+// ErrRefused marks a file the merge does not rewrite: it fails to parse, has
+// duplicate member names, or does not have the shape Guard writes into
+// (policy-language B.4 rule 1).
+var ErrRefused = errors.New("file refused")
+
+const bom = "\xef\xbb\xbf"
+
+// Element is one Guard-owned JSON element of a compile plan (the shape of
+// compile.ClaudeElement). Path names the member below the root. With Append,
+// Value is an array whose elements are appended to the array at Path;
+// otherwise Value is written at Path only when the member is absent.
+type Element struct {
+	Path   []string
+	Value  json.RawMessage
+	Append bool
+}
+
+// Owned is one owned[] record of applied.json (guard-runtime §11 schema).
+type Owned struct {
+	Pointer     string `json:"pointer"`
+	Kind        string `json:"kind"`
+	ValueSHA256 string `json:"value_sha256"`
+	Prior       string `json:"prior"`
+}
+
+// Report names a value at a JSON pointer: for a conflict the value Guard
+// requires, for an already-present element the element left as the user's.
+type Report struct {
+	Pointer string          `json:"pointer"`
+	Value   json.RawMessage `json:"value"`
+}
+
+// Merged is the result of MergeJSON: the new file bytes and the records the
+// manifest and the compile report store.
+type Merged struct {
+	Data      []byte
+	Owned     []Owned
+	Conflicts []Report
+	Present   []Report
+}
+
+// MergeJSON merges the elements into a JSON or JSON-with-comments file by the
+// rules of policy-language B.4: it removes every Guard-owned element (hook
+// groups by the ownership marker, other array elements by the value_sha256 of
+// a prior owned record), appends the new ones as the last elements, skips an
+// element the user already has, writes scalars only when absent and reports a
+// weaker existing value as a conflict. Every byte outside the inserted and
+// removed ranges is unchanged. name labels the file in errors; the content is
+// never echoed. A refused file returns ErrRefused and no data.
+func MergeJSON(ctx context.Context, name string, data []byte, elems []Element, prior []Owned) (Merged, error) {
+	body, hasBOM := bytes.CutPrefix(data, []byte(bom))
+	m := &merger{ctx: ctx, name: name, body: bytes.Clone(body), prior: prior}
+	if bytes.HasPrefix(body, []byte(bom)) {
+		return Merged{}, m.refuse("second byte order mark")
+	}
+	if err := m.reparse(); err != nil {
+		return Merged{}, err
+	}
+	m.nl, m.unit = detectStyle(m.body)
+	for _, e := range elems {
+		if err := m.element(e); err != nil {
+			return Merged{}, err
+		}
+	}
+	for _, i := range m.created {
+		_, jcs, err := m.canonical(m.lookup(m.res.Owned[i].Pointer))
+		if err != nil {
+			return Merged{}, m.refuse("created member cannot be hashed")
+		}
+		m.res.Owned[i].ValueSHA256 = sha256Hex(jcs)
+	}
+	if hasBOM {
+		m.body = append([]byte(bom), m.body...)
+	}
+	m.res.Data = m.body
+	return m.res, nil
+}
+
+// parseDocument is the merge's only call into a parser: the backend seam that
+// the pinned tailscale/hujson replaces (tech-stack §2.2) without a change
+// to the merge logic. It returns the root of a BOM-less document and refuses a
+// parse failure, an exceeded limit and duplicate member names.
+func parseDocument(ctx context.Context, body []byte) (*parse.Node, error) {
+	ctx, cancel := parse.WithParseBudget(ctx)
+	defer cancel()
+	tree, diags := parse.JSONC(ctx, parse.Input{Data: body, Syntax: parse.SyntaxJSON})
+	for _, d := range diags {
+		switch {
+		case d.Code == parse.CodeDuplicateKey:
+			return nil, fmt.Errorf("duplicate member name at line %d column %d", d.Line, d.Column)
+		case d.Class == parse.ClassError || tree == nil:
+			return nil, fmt.Errorf("%s at line %d column %d", d.Code, d.Line, d.Column)
+		}
+	}
+	if tree == nil || tree.Root == nil {
+		return nil, errors.New("no document")
+	}
+	return tree.Root, nil
+}
+
+type merger struct {
+	ctx      context.Context
+	name     string
+	body     []byte // the document without its BOM
+	root     *parse.Node
+	nl, unit string
+	prior    []Owned
+	created  []int // indexes into res.Owned of containers Guard created
+	res      Merged
+}
+
+func (m *merger) refuse(why string) error {
+	return fmt.Errorf("%w: %s: %s; the file is not changed", ErrRefused, m.name, why)
+}
+
+// reparse parses the current bytes again (B.4 rule 7 after every edit).
+func (m *merger) reparse() error {
+	root, err := parseDocument(m.ctx, m.body)
+	if err != nil {
+		return m.refuse(err.Error())
+	}
+	if root.Kind != parse.KindObject {
+		return m.refuse("top-level value is not an object")
+	}
+	m.root = root
+	return nil
+}
+
+func (m *merger) lookup(ptr string) *parse.Node {
+	return (&parse.Tree{Root: m.root}).Lookup(ptr)
+}
+
+// splice replaces body[from:to] with text and parses the result again.
+func (m *merger) splice(from, to int, text string) error {
+	m.body = slices.Concat(m.body[:from], []byte(text), m.body[to:])
+	return m.reparse()
+}
+
+func (m *merger) element(e Element) error {
+	if len(e.Path) == 0 {
+		return m.refuse("element without a path")
+	}
+	ptr, existed := "", true
+	for i, seg := range e.Path {
+		parentPtr := ptr
+		ptr += "/" + strings.ReplaceAll(strings.ReplaceAll(seg, "~", "~0"), "/", "~1")
+		last := i == len(e.Path)-1
+		if last && !e.Append {
+			return m.scalar(m.lookup(parentPtr), seg, ptr, e.Value)
+		}
+		empty := "{}"
+		if last {
+			empty = "[]"
+		}
+		switch n := m.lookup(ptr); {
+		case n == nil:
+			if err := m.insert(m.lookup(parentPtr), seg, []byte(empty)); err != nil {
+				return err
+			}
+			m.markCreated(ptr)
+			existed = false
+		case m.priorCreated(ptr):
+			m.markCreated(ptr)
+			existed = false
+		}
+		if want := map[bool]parse.Kind{false: parse.KindObject, true: parse.KindArray}[last]; m.lookup(ptr).Kind != want {
+			return m.refuse(ptr + " does not have the expected type")
+		}
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(e.Value, &items); err != nil {
+		return m.refuse(ptr + ": appended value is not an array")
+	}
+	if err := m.removeOwned(ptr); err != nil {
+		return err
+	}
+	prior := map[bool]string{true: "present", false: "absent"}[existed]
+	for _, it := range items {
+		if err := m.appendItem(ptr, it, prior); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// removeOwned removes every Guard-owned element of the array at ptr.
+func (m *merger) removeOwned(ptr string) error {
+	for {
+		arr := m.lookup(ptr)
+		i := slices.IndexFunc(arr.Elements, func(n *parse.Node) bool { return m.owned(ptr, n) })
+		if i < 0 {
+			return nil
+		}
+		els := arr.Elements
+		var from, to int
+		switch {
+		case i > 0:
+			from, to = els[i-1].EndOffset, els[i].EndOffset
+		case len(els) > 1:
+			from, to = els[0].StartOffset, els[1].StartOffset
+		default:
+			from, to = arr.StartOffset+1, arr.EndOffset-1
+		}
+		if err := m.splice(from, to, ""); err != nil {
+			return err
+		}
+	}
+}
+
+// owned reports whether an element of the array at ptr is Guard's: a hook
+// group carrying the ownership marker, or an element a prior record names.
+func (m *merger) owned(ptr string, n *parse.Node) bool {
+	std, jcs, err := m.canonical(n)
+	if err != nil {
+		return false
+	}
+	if strings.HasPrefix(ptr, "/hooks/") && strings.Count(ptr, "/") == 2 && OwnedHookGroup(std) {
+		return true
+	}
+	sum := sha256Hex(jcs)
+	return slices.ContainsFunc(m.prior, func(o Owned) bool {
+		return o.Kind == "array_element" && o.Pointer == ptr && o.ValueSHA256 == sum
+	})
+}
+
+func (m *merger) appendItem(ptr string, item json.RawMessage, prior string) error {
+	want, err := canon.Transform(item)
+	if err != nil {
+		return m.refuse(ptr + ": element is not canonical JSON")
+	}
+	for _, el := range m.lookup(ptr).Elements {
+		if _, have, err := m.canonical(el); err == nil && bytes.Equal(have, want) {
+			m.res.Present = append(m.res.Present, Report{Pointer: ptr, Value: item})
+			return nil
+		}
+	}
+	if err := m.insert(m.lookup(ptr), "", item); err != nil {
+		return err
+	}
+	m.res.Owned = append(m.res.Owned, Owned{Pointer: ptr, Kind: "array_element", ValueSHA256: sha256Hex(want), Prior: prior})
+	return nil
+}
+
+// scalar writes value at parent.name when absent (B.4 rule 5). A present value
+// that a prior record shows Guard created is Guard's and is replaced; a
+// present user value is left, and reported as a conflict when weaker.
+func (m *merger) scalar(parent *parse.Node, name, ptr string, value json.RawMessage) error {
+	want, err := canon.Transform(value)
+	if err != nil {
+		return m.refuse(ptr + ": value is not canonical JSON")
+	}
+	record := Owned{Pointer: ptr, Kind: "member", ValueSHA256: sha256Hex(want), Prior: "absent"}
+	cur := parent.Get(name)
+	if cur == nil {
+		if err := m.insert(parent, name, value); err != nil {
+			return err
+		}
+		m.res.Owned = append(m.res.Owned, record)
+		return nil
+	}
+	_, have, err := m.canonical(cur)
+	guards := err == nil && m.priorMember(ptr, sha256Hex(have))
+	switch {
+	case err == nil && bytes.Equal(have, want):
+	case guards:
+		v, err := m.format(value, lineIndent(m.body, cur.StartOffset))
+		if err != nil {
+			return err
+		}
+		if err := m.splice(cur.StartOffset, cur.EndOffset, v); err != nil {
+			return err
+		}
+	case err == nil && atLeastAsStrict(have, want):
+		return nil
+	default:
+		m.res.Conflicts = append(m.res.Conflicts, Report{Pointer: ptr, Value: value})
+		return nil
+	}
+	if guards {
+		m.res.Owned = append(m.res.Owned, record)
+	}
+	return nil
+}
+
+// versionRE matches a canonical version floor. It compiles on first use, not at
+// initialisation (guard-runtime §2.1 rule 3).
+var versionRE = sync.OnceValues(func() (*regexp.Regexp, error) { //nolint:gochecknoglobals // immutable, compiled once
+	return regexp.MustCompile(`^"[0-9]+(\.[0-9]+)*"$`), nil
+})
+
+// isVersion reports whether a canonical value is a version floor.
+func isVersion(value []byte) bool {
+	re, _ := versionRE() // the error is always nil
+	return re.Match(value)
+}
+
+// atLeastAsStrict reports whether an existing canonical value is at least as
+// strict as the required one. Only version floors have an order; any other
+// difference is weaker.
+func atLeastAsStrict(have, want []byte) bool {
+	if !isVersion(have) || !isVersion(want) {
+		return false
+	}
+	h, w := strings.Split(strings.Trim(string(have), `"`), "."), strings.Split(strings.Trim(string(want), `"`), ".")
+	for i := range max(len(h), len(w)) {
+		a, b := versionPart(h, i), versionPart(w, i)
+		if a != b {
+			return a > b
+		}
+	}
+	return true
+}
+
+func versionPart(parts []string, i int) int {
+	if i >= len(parts) {
+		return 0
+	}
+	n, err := strconv.Atoi(parts[i])
+	if err != nil {
+		return -1
+	}
+	return n
+}
+
+func (m *merger) priorMember(ptr, sum string) bool {
+	return slices.ContainsFunc(m.prior, func(o Owned) bool {
+		return o.Kind == "member" && o.Prior == "absent" && o.Pointer == ptr && o.ValueSHA256 == sum
+	})
+}
+
+// priorCreated reports whether an earlier apply created the container at ptr.
+func (m *merger) priorCreated(ptr string) bool {
+	return slices.ContainsFunc(m.prior, func(o Owned) bool {
+		return o.Kind == "member" && o.Prior == "absent" && o.Pointer == ptr
+	})
+}
+
+// markCreated records a container Guard created, unless an enclosing one is
+// already recorded; its hash is computed when the merge ends.
+func (m *merger) markCreated(ptr string) {
+	for _, i := range m.created {
+		if p := m.res.Owned[i].Pointer; p == ptr || strings.HasPrefix(ptr, p+"/") {
+			return
+		}
+	}
+	m.created = append(m.created, len(m.res.Owned))
+	m.res.Owned = append(m.res.Owned, Owned{Pointer: ptr, Kind: "member", Prior: "absent"})
+}
+
+// insert adds value as the last child of container c: a member named name
+// in an object, an element in an array. It is formatted with the
+// indentation of c's children (B.4 rule 6) and placed directly after the last
+// child, so that no other byte moves.
+func (m *merger) insert(c *parse.Node, name string, value []byte) error {
+	parent := lineIndent(m.body, c.StartOffset)
+	first, last := -1, -1
+	for _, mem := range c.Members {
+		first, last = cmpFirst(first, mem.NameStartOffset), mem.Value.EndOffset
+	}
+	for _, el := range c.Elements {
+		first, last = cmpFirst(first, el.StartOffset), el.EndOffset
+	}
+	child, ok := "", false
+	if first >= 0 {
+		child, ok = ownLine(m.body, first)
+	}
+	if !ok {
+		child = parent + m.unit
+	}
+	v, err := m.format(value, child)
+	if err != nil {
+		return err
+	}
+	text := child + v
+	if c.Kind == parse.KindObject {
+		key, err := json.Marshal(name)
+		if err != nil {
+			return m.refuse("member name cannot be encoded")
+		}
+		text = child + string(key) + ": " + v
+	}
+	if last >= 0 {
+		return m.splice(last, last, ","+m.nl+text)
+	}
+	at := c.StartOffset + 1
+	tail := ""
+	if !bytes.ContainsRune(m.body[at:c.EndOffset-1], '\n') {
+		tail = m.nl + parent
+	}
+	return m.splice(at, at, m.nl+text+tail)
+}
+
+func cmpFirst(first, off int) int {
+	if first < 0 {
+		return off
+	}
+	return first
+}
+
+// format indents a compact JSON value for a line that starts with indent.
+func (m *merger) format(value []byte, indent string) (string, error) {
+	var b bytes.Buffer
+	if err := json.Indent(&b, value, indent, m.unit); err != nil {
+		return "", m.refuse("value is not valid JSON")
+	}
+	return strings.ReplaceAll(b.String(), "\n", m.nl), nil
+}
+
+// canonical returns the standard JSON text and the JCS form of a node.
+func (m *merger) canonical(n *parse.Node) ([]byte, []byte, error) {
+	if n == nil {
+		return nil, nil, errors.New("absent")
+	}
+	var b bytes.Buffer
+	if err := writeNode(&b, n); err != nil {
+		return nil, nil, err
+	}
+	jcs, err := canon.Transform(b.Bytes())
+	return b.Bytes(), jcs, err
+}
+
+func writeNode(b *bytes.Buffer, n *parse.Node) error {
+	switch n.Kind {
+	case parse.KindObject:
+		b.WriteByte('{')
+		for i, mem := range n.Members {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			k, _ := json.Marshal(mem.Name)
+			b.Write(k)
+			b.WriteByte(':')
+			if err := writeNode(b, mem.Value); err != nil {
+				return err
+			}
+		}
+		b.WriteByte('}')
+	case parse.KindArray:
+		b.WriteByte('[')
+		for i, el := range n.Elements {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			if err := writeNode(b, el); err != nil {
+				return err
+			}
+		}
+		b.WriteByte(']')
+	case parse.KindString:
+		if n.Truncated {
+			return errors.New("truncated string")
+		}
+		s, _ := json.Marshal(n.String)
+		b.Write(s)
+	case parse.KindNumber:
+		b.WriteString(n.Number)
+	case parse.KindBool:
+		b.WriteString(strconv.FormatBool(n.Bool))
+	case parse.KindNull:
+		b.WriteString("null")
+	default:
+		return errors.New("unknown node kind")
+	}
+	return nil
+}
+
+// detectStyle returns the line ending (CRLF when the file uses it) and the
+// indentation unit: the leading white space of the first indented line, or
+// two spaces when no line is indented.
+func detectStyle(body []byte) (nl, unit string) {
+	nl = "\n"
+	if bytes.Contains(body, []byte("\r\n")) {
+		nl = "\r\n"
+	}
+	for _, line := range bytes.Split(body, []byte("\n"))[1:] {
+		rest := bytes.TrimLeft(line, " \t")
+		if len(rest) == len(line) || len(bytes.TrimSpace(rest)) == 0 {
+			continue
+		}
+		if line[0] == '\t' {
+			return nl, "\t"
+		}
+		return nl, strings.Repeat(" ", len(line)-len(bytes.TrimLeft(line, " ")))
+	}
+	return nl, "  "
+}
+
+// lineIndent returns the leading white space of the line containing off.
+func lineIndent(body []byte, off int) string {
+	start := bytes.LastIndexByte(body[:off], '\n') + 1
+	end := start
+	for end < len(body) && (body[end] == ' ' || body[end] == '\t') {
+		end++
+	}
+	return string(body[start:end])
+}
+
+// ownLine returns the indentation before off when only white space precedes
+// it on its line.
+func ownLine(body []byte, off int) (string, bool) {
+	start := bytes.LastIndexByte(body[:off], '\n') + 1
+	ws := body[start:off]
+	return string(ws), len(bytes.Trim(ws, " \t")) == 0
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}

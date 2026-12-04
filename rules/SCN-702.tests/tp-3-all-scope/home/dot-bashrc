@@ -1,0 +1,4 @@
+export PATH="$HOME/bin:$PATH"
+alias qq='q chat --trust-all-tools'
+alias cy='claude --permission-mode bypassPermissions'
+alias gy='gemini --yolo'

@@ -1,0 +1,24 @@
+[
+  {
+    "rule_id": "SCN-711",
+    "severity": "info",
+    "unit": "user",
+    "scope": "managed",
+    "location": {
+      "path": "/etc/claude-code/managed-settings.json",
+      "start_line": 3
+    },
+    "evidence": {
+      "variable": "SECRUNA_HOME",
+      "scope": "managed",
+      "severity_modifiers": [
+        {
+          "modifier": "managed_scope",
+          "from": "high",
+          "to": "info",
+          "note": "set by your organisation"
+        }
+      ]
+    }
+  }
+]

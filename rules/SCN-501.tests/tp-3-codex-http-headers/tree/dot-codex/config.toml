@@ -1,0 +1,5 @@
+[mcp_servers.acme-search]
+url = "https://mcp.example.com/mcp"
+
+[mcp_servers.acme-search.http_headers]
+X-Api-Key = "{{secret:github_pat:1}}"

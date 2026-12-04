@@ -1,0 +1,62 @@
+{
+  "alias-flood.yaml": [
+    {
+      "code": "parse_limit_exceeded",
+      "class": "error",
+      "path": "alias-flood.yaml",
+      "line": 3,
+      "column": 4005,
+      "message": "limit: yaml_aliases"
+    }
+  ],
+  "billion-laughs.yaml": [
+    {
+      "code": "parse_limit_exceeded",
+      "class": "error",
+      "path": "billion-laughs.yaml",
+      "line": 4,
+      "column": 40,
+      "message": "limit: yaml_aliases"
+    }
+  ],
+  "deep-nesting.yaml": [
+    {
+      "code": "parse_limit_exceeded",
+      "class": "error",
+      "path": "deep-nesting.yaml",
+      "line": 2,
+      "column": 128,
+      "message": "limit: depth"
+    }
+  ],
+  "merge-chain.yaml": [
+    {
+      "code": "parse_limit_exceeded",
+      "class": "error",
+      "path": "merge-chain.yaml",
+      "line": 4,
+      "column": 45,
+      "message": "limit: yaml_aliases"
+    }
+  ],
+  "node-flood.yaml": [
+    {
+      "code": "parse_limit_exceeded",
+      "class": "error",
+      "path": "node-flood.yaml",
+      "line": 2,
+      "column": 2696,
+      "message": "limit: yaml_nodes"
+    }
+  ],
+  "recursive-alias.yaml": [
+    {
+      "code": "parse_limit_exceeded",
+      "class": "error",
+      "path": "recursive-alias.yaml",
+      "line": 2,
+      "column": 4,
+      "message": "limit: depth"
+    }
+  ]
+}

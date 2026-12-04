@@ -1,0 +1,11 @@
+# Data list (scan-engine §4.11): programs that fetch content, lower case (catalogue §2.4, pattern
+# download_exec).
+list: downloader_programs
+version: 1
+kind: literals
+source: scan-rules-catalogue.md §2.4
+entries:
+  - {value: curl}
+  - {value: wget}
+  - {value: iwr}
+  - {value: invoke-webrequest}

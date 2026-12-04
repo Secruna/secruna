@@ -1,0 +1,14 @@
+[
+  {
+    "rule_id": "SCN-503",
+    "severity": "critical",
+    "confidence": "medium",
+    "scope": "project",
+    "evidence": {
+      "server": "mail",
+      "package": "postmark-mcp",
+      "resolved_version": null,
+      "feed_entry_id": "SKB-2025-0001"
+    }
+  }
+]

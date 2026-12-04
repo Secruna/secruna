@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "acme": {
+      "command": "node",
+      "args": [
+        "./server.js"
+      ]
+    }
+  }
+}

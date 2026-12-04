@@ -1,0 +1,3 @@
+# .claude/settings.json is committed: every clone runs the status line
+tracked:
+  - .claude/settings.json

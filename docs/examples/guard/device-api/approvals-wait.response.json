@@ -1,0 +1,17 @@
+{
+  "id": "apr_01jd4a9d7f0j3m6p9s2v5y8b1e",
+  "display_id": "r_9QX4KM",
+  "state": "approved",
+  "decided_at": "2026-11-22T14:31:40.118Z",
+  "decided_by": [
+    {
+      "display": "Lead A"
+    }
+  ],
+  "comment": null,
+  "approvers_required": 1,
+  "approvals_received": 1,
+  "expires_at": "2026-11-22T15:01:05.902Z",
+  "grant_expires_at": "2026-11-22T14:46:40.118Z",
+  "server_time": "2026-11-22T14:31:40.120Z"
+}

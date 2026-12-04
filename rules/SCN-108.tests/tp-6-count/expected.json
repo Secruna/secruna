@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-108","severity":"medium","confidence":"high","location":{"path":".claude/commands/acme.md"},"evidence":{"key":"inline_shell_count","value":3,"inline_shell_count":3,"kind":"command"}}]

@@ -1,0 +1,3 @@
+# The index is read and does not list settings.local.json: the developer's own file
+tracked:
+  - README.md

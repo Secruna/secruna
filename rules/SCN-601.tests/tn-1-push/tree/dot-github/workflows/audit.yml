@@ -1,0 +1,6 @@
+on: push
+jobs:
+  audit:
+    permissions: write-all
+    steps:
+      - run: claude -p audit

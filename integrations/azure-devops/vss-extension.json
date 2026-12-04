@@ -1,0 +1,19 @@
+{
+  "manifestVersion": 1,
+  "id": "secruna-scan",
+  "publisher": "secruna",
+  "version": "1.0.0",
+  "name": "Secruna Scan",
+  "description": "Agent configuration scan task for Azure Pipelines.",
+  "public": false,
+  "categories": ["Azure Pipelines"],
+  "targets": [{ "id": "Microsoft.VisualStudio.Services" }],
+  "files": [{ "path": "SecrunaScan" }, { "path": "README.md" }],
+  "content": { "details": { "path": "README.md" } },
+  "contributions": [{
+    "id": "secruna-scan-task",
+    "type": "ms.vss-distributed-task.task",
+    "targets": ["ms.vss-distributed-task.tasks"],
+    "properties": { "name": "SecrunaScan" }
+  }]
+}

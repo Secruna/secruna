@@ -1,0 +1,10 @@
+on: push
+jobs:
+  claude:
+    permissions: {contents: read}
+    steps:
+      - uses: anthropics/claude-code-action@v1
+  codex:
+    permissions: {contents: read}
+    steps:
+      - uses: openai/codex-action@v1

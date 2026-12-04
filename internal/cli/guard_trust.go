@@ -1,0 +1,344 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package cli
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base32"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/spf13/cobra"
+
+	"github.com/secruna/secruna/internal/guard/eventlog"
+	"github.com/secruna/secruna/internal/guard/state"
+	"github.com/secruna/secruna/internal/platform/tty"
+	"github.com/secruna/secruna/pkg/event"
+	"github.com/secruna/secruna/pkg/policy"
+)
+
+// trustRefusal is the §12.2-style refusal of guard-runtime §12.5.
+const trustRefusal = "secruna guard trust must be run by a person in an interactive terminal, not by an agent."
+
+// Bounds of the diff against the last trusted version: lines compared, lines printed.
+const (
+	maxDiffInput  = 1000
+	maxDiffOutput = 200
+)
+
+// guardTrustOptions are the argument and flags of secruna guard trust [PATH] [--revoke].
+type guardTrustOptions struct {
+	Path       string // the repository root
+	SystemPath string // the system policy, a base layer of the validation; empty is none
+	Revoke     bool
+}
+
+// newGuardTrust returns the trust subcommand of the guard command (guard-runtime §12.1).
+func newGuardTrust(ctx context.Context, stdin *os.File, stdout, stderr io.Writer, b Build, code *int) *cobra.Command {
+	var opts guardTrustOptions
+	c := &cobra.Command{
+		Use:   "trust [PATH]",
+		Short: "Trust this repository's policy (by content hash)",
+		Long: "Shows the repository policy .secruna/policy.yaml of PATH (default: the current directory), its lint result,\n" +
+			"the rules it adds, every relaxation it attempts and the changes since the last trusted version, and asks you\n" +
+			"to trust it. Guard ignores a repository policy until its exact content is trusted. --revoke removes the trust.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			out, _ := stdout.(*os.File)
+			caller := tty.System(stdin, out)
+			opts.Path = "."
+			if len(args) == 1 {
+				opts.Path = args[0]
+			}
+			home := caller.Getenv("SECRUNA_HOME")
+			if home == "" {
+				user, err := os.UserHomeDir()
+				if err != nil {
+					*code = ExitInternal
+					return nil
+				}
+				home = filepath.Join(user, ".secruna")
+			}
+			opts.SystemPath = "/etc/secruna/policy.yaml"
+			if runtime.GOOS == "windows" {
+				opts.SystemPath = `C:\ProgramData\Secruna\policy.yaml`
+			}
+			store := state.TrustStore{Home: home, Now: time.Now, Log: trustEvents(home, b.Version, time.Now)}
+			*code = guardTrust(ctx, opts, caller, store, stdout, stderr)
+			return nil
+		},
+	}
+	c.Flags().BoolVar(&opts.Revoke, "revoke", false, "Remove the trust of this repository's policy")
+	return c
+}
+
+// guardTrust is secruna guard trust [PATH] [--revoke] (guard-runtime §12.1 items 2 and 3).
+func guardTrust(ctx context.Context, opts guardTrustOptions, caller tty.Inputs, store state.TrustStore, stdout, stderr io.Writer) int {
+	// The caller check comes before anything is read.
+	term, err := tty.Check(ctx, caller)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, trustRefusal)
+		return ExitUsage
+	}
+	defer func() { _ = term.Close() }()
+	root, err := state.NormaliseRoot(opts.Path)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "secruna guard trust: the repository path cannot be resolved.")
+		return ExitUsage
+	}
+	userHome, _ := os.UserHomeDir()
+	// The person's own path: control characters removed, not redacted.
+	shown := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+			return -1
+		}
+		return r
+	}, state.DisplayRoot(userHome, root))
+	if opts.Revoke {
+		found, err := store.Revoke(ctx, root)
+		switch {
+		case err != nil:
+			_, _ = fmt.Fprintln(stderr, "secruna guard trust: the trust store could not be updated.")
+			return ExitInternal
+		case !found:
+			_, _ = fmt.Fprintln(stderr, "No trust entry for this repository.")
+			return ExitFindings
+		}
+		_, _ = fmt.Fprintf(stdout, "Trust revoked for %s. Guard ignores its policy until you trust it again.\n", shown)
+		return ExitOK
+	}
+
+	data, present, err := readPolicyFile(state.PolicyPath(root))
+	switch {
+	case err != nil:
+		_, _ = fmt.Fprintln(stderr, "secruna guard trust: the repository policy cannot be read (not a regular file, or over 1 MiB).")
+		return ExitFindings
+	case !present:
+		_, _ = fmt.Fprintf(stderr, "No repository policy at %s/.secruna/policy.yaml.\n", shown)
+		return ExitFindings
+	}
+	sum := state.Digest(data)
+	entry, found, err := store.Lookup(ctx, root)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "secruna guard trust: the trust store cannot be read.")
+		return ExitInternal
+	}
+	if found && entry.PolicySHA256 == sum {
+		_, _ = fmt.Fprintf(stdout, "This policy is already trusted (%s).\n", sum)
+		return ExitOK
+	}
+
+	inputs := []policy.Input{}
+	if opts.SystemPath != "" {
+		system, ok, err := readPolicyFile(opts.SystemPath)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "secruna guard trust: the system policy cannot be read.")
+			return ExitInternal
+		}
+		if ok {
+			inputs = append(inputs, policy.Input{Data: system, File: "system", Layer: policy.LayerSystem})
+		}
+	}
+	inputs = append(inputs, policy.Input{Data: data, File: "repo", Layer: policy.LayerRepo})
+	res := policy.Validate(inputs, policy.CheckOptions{
+		Checks: policy.ValidateOptions{Today: store.Now().UTC().Format("2006-01-02")},
+		Merge:  policy.MergeOptions{RepoTrusted: true},
+	})
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "Repository policy: %s/.secruna/policy.yaml (%s)\n", shown, sum)
+	fmt.Fprintf(&b, "Lint: %d errors, %d warnings; tests: %d passed, %d failed\n", res.Errors, res.Warnings, res.TestsPassed, res.TestsFailed)
+	for _, d := range res.Diagnostics {
+		b.WriteString("  " + printable(d.String()) + "\n")
+	}
+	describeRules(&b, data, res.Diagnostics)
+	if found {
+		if previous, ok, err := store.Previous(ctx, entry); err == nil && ok {
+			fmt.Fprintf(&b, "Changes since the trusted version %s:\n", entry.PolicySHA256)
+			for _, line := range lineDiff(strings.Split(string(previous), "\n"), strings.Split(string(data), "\n")) {
+				b.WriteString("  " + line + "\n")
+			}
+		}
+	}
+	if !res.Valid {
+		b.WriteString("Not trusted: the policy does not validate (an error or a failing embedded test).\n")
+		_, _ = io.WriteString(stdout, b.String())
+		return ExitFindings
+	}
+	fmt.Fprintf(&b, "Trust this policy (%s)? [y/N] ", sum)
+	if _, err := io.WriteString(stdout, b.String()); err != nil {
+		return ExitInternal
+	}
+
+	// The answer is read from the controlling terminal, never standard input.
+	line, err := bufio.NewReader(io.LimitReader(term, 64)).ReadString('\n')
+	answer := strings.ToLower(strings.TrimSpace(line))
+	if (err != nil && !errors.Is(err, io.EOF)) || (answer != "y" && answer != "yes") {
+		_, _ = fmt.Fprintln(stdout, "\nNot trusted.")
+		return ExitFindings
+	}
+	if _, err := store.Trust(ctx, root, "", data, state.TrustLint{Errors: res.Errors, Warnings: res.Warnings}); err != nil {
+		_, _ = fmt.Fprintln(stderr, "secruna guard trust: the trust store could not be updated.")
+		return ExitInternal
+	}
+	_, _ = fmt.Fprintln(stdout, "Trusted. Guard applies this repository policy until the file changes.")
+	return ExitOK
+}
+
+// describeRules prints the rules the repository document adds and every relaxation it
+// attempts with the verdict of policy-language A.6: rejected with the diagnostic of the
+// semantic check, else accepted.
+func describeRules(b *strings.Builder, data []byte, diags []policy.Diagnostic) {
+	doc, err := policy.Parse(data, policy.Options{File: "repo", Layer: policy.LayerRepo})
+	if err != nil {
+		b.WriteString("Rules added:\n  (not shown: the document does not parse)\n")
+		return
+	}
+	var rules, relaxations []string
+	relaxCodes := []string{policy.CodeRelaxUnknown, policy.CodeRelaxFinal, policy.CodeRelaxDenied, policy.CodeExceptionLayer, policy.CodeRegistryRelaxed}
+	add := func(at string, i int, r policy.Rule) {
+		rules = append(rules, printable("repo/"+r.ID)+": "+string(r.Then.Decision))
+		if r.Relaxes == "" {
+			return
+		}
+		verdict := "accepted"
+		line, column, _ := doc.Position(fmt.Sprintf("%s/%d/relaxes", at, i))
+		for _, d := range diags {
+			if d.File == "repo" && d.Line == line && d.Column == column && slices.Contains(relaxCodes, d.Code) {
+				verdict = "rejected (" + printable(d.Code+" "+d.Message) + ")"
+				break
+			}
+		}
+		relaxations = append(relaxations, printable("repo/"+r.ID+" relaxes "+r.Relaxes)+": "+verdict)
+	}
+	for i, r := range doc.Rules {
+		add("/rules", i, r)
+	}
+	if doc.Unattended != nil {
+		for i, r := range doc.Unattended.Rules {
+			add("/unattended/rules", i, r)
+		}
+	}
+	for _, section := range []struct {
+		title string
+		lines []string
+	}{{"Rules added", rules}, {"Relaxations", relaxations}} {
+		b.WriteString(section.title + ":\n")
+		if len(section.lines) == 0 {
+			section.lines = []string{"(none)"}
+		}
+		for _, l := range section.lines {
+			b.WriteString("  " + l + "\n")
+		}
+	}
+}
+
+// lineDiff returns the removed ("- ") and added ("+ ") lines of a longest-common-subsequence
+// diff from a to b, each made printable, at most maxDiffOutput of them.
+func lineDiff(a, b []string) []string {
+	if len(a) > maxDiffInput || len(b) > maxDiffInput {
+		return []string{"(the diff is not shown: a version has more than 1000 lines)"}
+	}
+	n, m := len(a), len(b)
+	lcs := make([][]int32, n+1)
+	for i := range lcs {
+		lcs[i] = make([]int32, m+1)
+	}
+	for i := n - 1; i >= 0; i-- {
+		for j := m - 1; j >= 0; j-- {
+			if a[i] == b[j] {
+				lcs[i][j] = lcs[i+1][j+1] + 1
+			} else {
+				lcs[i][j] = max(lcs[i+1][j], lcs[i][j+1])
+			}
+		}
+	}
+	var out []string
+	show := func(s string) string {
+		if s == "" {
+			return ""
+		}
+		return printable(s)
+	}
+	for i, j := 0, 0; i < n || j < m; {
+		switch {
+		case i < n && j < m && a[i] == b[j]:
+			i, j = i+1, j+1
+		case j >= m || (i < n && lcs[i+1][j] >= lcs[i][j+1]):
+			out, i = append(out, "- "+show(a[i])), i+1
+		default:
+			out, j = append(out, "+ "+show(b[j])), j+1
+		}
+	}
+	if len(out) > maxDiffOutput {
+		out = append(out[:maxDiffOutput], fmt.Sprintf("(%d more changed lines)", len(out)-maxDiffOutput))
+	}
+	return out
+}
+
+// readPolicyFile reads a policy file of at most policy.MaxFileSize bytes; absent is not an error.
+func readPolicyFile(path string) ([]byte, bool, error) {
+	f, err := os.Open(path) //nolint:gosec // G304: the repository or system policy, a designed path.
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = f.Close() }()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() || info.Size() > policy.MaxFileSize {
+		return nil, false, errors.New("not a regular file of at most 1 MiB")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, policy.MaxFileSize+1))
+	if err != nil || len(data) > policy.MaxFileSize {
+		return nil, false, errors.New("not readable within 1 MiB")
+	}
+	return data, true, nil
+}
+
+// trustEvents records guard.trusted and guard.untrusted in the local event log of home, whose
+// chain is the hook's (a UUID version 7 layout derived from sha256(home)); the root is in the path
+// form of guard-runtime §8.4.
+func trustEvents(home, version string, now func() time.Time) state.TrustEventFunc {
+	newID := func() string {
+		raw := make([]byte, 16)
+		_, _ = rand.Read(raw) // crypto/rand.Read does not fail (Go 1.24)
+		return "evt_" + base32.NewEncoding("0123456789abcdefghjkmnpqrstvwxyz").WithPadding(base32.NoPadding).EncodeToString(raw)
+	}
+	return trustEventsWithID(home, version, now, newID)
+}
+
+func trustEventsWithID(home, version string, now func() time.Time, newID func() string) state.TrustEventFunc {
+	return func(ctx context.Context, typ, root, sum string) error {
+		chain := sha256.Sum256([]byte(home))
+		chain[6], chain[8] = (chain[6]&0x0f)|0x70, (chain[8]&0x3f)|0x80
+		chainID := fmt.Sprintf("%x-%x-%x-%x-%x", chain[:4], chain[4:6], chain[6:8], chain[8:10], chain[10:16])
+		log, err := eventlog.Open(eventlog.Config{Home: home, ChainID: chainID, OS: runtime.GOOS, Version: version, Now: now, NewID: newID})
+		if err != nil {
+			return err
+		}
+		userHome, _ := os.UserHomeDir()
+		env := event.Envelope{ID: newID(), TS: now(), Version: version}
+		newRecord := event.NewTrusted
+		if typ == state.EventUntrusted {
+			newRecord = event.NewUntrusted
+		}
+		r, err := newRecord(env, state.DisplayRoot(userHome, root), sum)
+		if err != nil {
+			return err
+		}
+		return log.Append(ctx, r)
+	}
+}

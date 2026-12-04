@@ -1,0 +1,31 @@
+{
+  "mcpServers": {
+    "acme": {
+      "command": "acme-mcp",
+      "env": {
+        "API_KEY": "{{secret:github_token:1}}"
+      }
+    }
+  },
+  "account": {
+    "ignored": "private-account-marker"
+  },
+  "history": [
+    "private-history-marker"
+  ],
+  "projects": {
+    "/home/alice/acme": {
+      "mcpServers": {
+        "acme": {
+          "command": "acme-mcp",
+          "headers": {
+            "API_KEY": "{{secret:github_token:1}}"
+          }
+        }
+      },
+      "history": [
+        "private-project-marker"
+      ]
+    }
+  }
+}

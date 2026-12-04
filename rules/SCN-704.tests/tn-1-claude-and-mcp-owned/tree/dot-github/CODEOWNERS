@@ -1,0 +1,3 @@
+/src/ @acme/dev
+/.claude/ @acme/platform
+/.mcp.json @acme/platform

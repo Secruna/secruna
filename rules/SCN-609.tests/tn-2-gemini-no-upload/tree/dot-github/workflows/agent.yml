@@ -1,0 +1,14 @@
+on:
+  issues:
+    types: [opened]
+permissions: {contents: read}
+jobs:
+  triage:
+    steps:
+      - uses: google-github-actions/run-gemini-cli@v0
+        with:
+          gemini_debug: true
+          upload_artifacts: false
+      - uses: google-github-actions/run-gemini-cli@v0
+        with:
+          upload_artifacts: true

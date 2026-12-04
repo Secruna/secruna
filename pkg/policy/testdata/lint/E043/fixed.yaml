@@ -1,0 +1,9 @@
+# layer: org
+version: 1
+name: e043
+rules:
+  - id: restricted
+    when: { kind: shell }
+    then: blocked
+    reason: "Use the approved workflow."
+    agent_hint: "Open a pull request instead."

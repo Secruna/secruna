@@ -1,0 +1,6 @@
+# apiKeyHelper is SCN-102 and a status line of another type runs nothing. The MCP headersHelper is a
+# helper command too, but of .mcp.json, not of settings; with the stdio server it gives the case its
+# command nodes, so the scan is not vacuous
+tracked:
+  - .claude/settings.json
+  - .mcp.json

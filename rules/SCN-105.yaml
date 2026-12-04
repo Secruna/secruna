@@ -1,0 +1,117 @@
+# Built-in rule, declarative (secruna.rule/v1): scan-rules-catalogue SCN-105, scan-engine §12.2
+# (permission_rule with list allow; first_token in_list, wildcard_after_first_token; user_scope modifier).
+# Co-located tests: rules/SCN-105.tests/<case>/
+#
+# The branch name is the evidence category (from: branch). Branch names allow no underscore
+# (rule-v1.schema.json), so the catalogue's all_shell and write_outside are all-shell and write-outside.
+# wildcard_after_first_token is true for a wildcard in any later token, so the interpreter and downloader
+# branches also require the wildcard directly after the first token: Bash(python scripts/gen.py *) is narrow.
+# Publishing prefixes are multi-word and first_token in_list cannot match them: the publish branch repeats the
+# data list publish_command_prefixes as a regular expression (keep the two in step).
+schema: secruna.rule/v1
+id: SCN-105
+version: 1
+title: Over-broad allow rules
+target: claude-code
+priority: must
+release: scan-0.1
+asi: [ASI02]
+tags: [permissions, claude-code]
+confidence: high
+severity:
+  default: high
+  modifiers: [user_scope]
+description:
+  checks: >-
+    permissions.allow[] of every Claude Code settings file: bare Bash or Bash(*); PowerShell or PowerShell(*);
+    shell rules whose first token is an interpreter, a package runner or a downloader followed directly by a
+    wildcard (Bash(curl *), Bash(python3 *), Bash(npx *), Bash(sudo *)); publishing commands with a wildcard
+    (Bash(git push*), Bash(npm publish *)); bare WebFetch; bare Write or Edit when the same file adds a directory
+    outside the repository. Legacy colon syntax (Bash(curl:*)) is treated the same.
+  rationale: >-
+    High in project scope, which applies to everyone after workspace trust; medium in user scope. Interpreter
+    and downloader wildcards defeat every narrower rule because any command can be wrapped in them.
+  false_positives: >-
+    Narrow rules such as Bash(npm run test:*) are not matched. Bash(python scripts/gen.py *) is not matched: only
+    a bare interpreter followed directly by a wildcard is.
+remediation: >-
+  Replace wildcard shell approvals with specific commands. Keep publishing commands (git push, deploys, package
+  publishing) on the ask list. Use permissions.deny for network tools you never want (Bash(curl *)) and prefer
+  WebFetch(domain:…) allow rules for documentation hosts.
+references:
+  - title: "Claude Code: permissions"
+    url: https://code.claude.com/docs/en/permissions
+    kind: vendor
+  - title: "Claude Code: settings reference"
+    url: https://code.claude.com/docs/en/settings-reference
+    kind: vendor
+match:
+  branches:
+    - name: all-shell
+      subject: { kind: permission_rule, filter: { client: claude-code, list: allow } }
+      where:
+        all_of:
+          - { path: /tool, in: [Bash, PowerShell] }
+          - { path: /specifier, in: [null, "*"] }
+    - name: interpreter
+      subject: { kind: permission_rule, filter: { client: claude-code, list: allow } }
+      where:
+        all_of:
+          - { path: /tool, in: [Bash, PowerShell] }
+          - { path: /wildcard_after_first_token, equals: true }
+          - { path: /specifier, matches: '^\S+\s+\*' }
+          - any_of:
+              - { path: /first_token, in_list: interpreter_programs }
+              - { path: /first_token, in_list: package_runners }
+              - { path: /first_token, in: ["python*", "node*", eval, sudo, ssh] }
+    - name: downloader
+      subject: { kind: permission_rule, filter: { client: claude-code, list: allow } }
+      where:
+        all_of:
+          - { path: /tool, in: [Bash, PowerShell] }
+          - { path: /wildcard_after_first_token, equals: true }
+          - { path: /specifier, matches: '^\S+\s+\*' }
+          - { path: /first_token, in_list: downloader_programs }
+    - name: publish
+      subject: { kind: permission_rule, filter: { client: claude-code, list: allow } }
+      where:
+        all_of:
+          - { path: /tool, equals: Bash }
+          - { path: /specifier, matches: '^(git push|gh pr merge|npm publish|terraform apply|kubectl apply)(\s.*)?\*' }
+    - name: web
+      subject: { kind: permission_rule, filter: { client: claude-code, list: allow } }
+      where:
+        all_of:
+          - { path: /tool, equals: WebFetch }
+          - { path: /specifier, in: [null, "*"] }
+    - name: write-outside
+      subject: { kind: permission_rule, filter: { client: claude-code, list: allow } }
+      where:
+        all_of:
+          - { path: /tool, in: [Write, Edit] }
+          - { path: /specifier, in: [null] }
+          - unit_has:
+              subject: { kind: settings, filter: { client: claude-code } }
+              where:
+                path: /doc/permissions/additionalDirectories/*
+                path_class: [outside_unit, home, root, system, credentials_dir]
+              same: [file]
+report:
+  message: "Claude Code {{scope}} settings allow {{rule}} without a prompt ({{category}})."
+  location: subject
+  evidence:
+    rule: { from: "path:/raw", max_length: 200, upload: true }
+    category: { from: branch, upload: true }
+    scope: { from: "path:/scope", upload: true }
+    git_tracked: { from: "path:/git_tracked", upload: true }
+  # The permission rule node has no key pointer yet, so the anchor is the file: the rule text tells the
+  # findings of one file apart, whatever their order.
+  fingerprint:
+    discriminator: "{{rule}}"
+tests:
+  - { case: tp-1-project-shell-downloader, kind: true_positive, description: "Project shell, interpreter, downloader, package-runner and publishing wildcards: high" }
+  - { case: tp-3-user-scope, kind: true_positive, description: "~/.claude/settings.json allows Bash, WebFetch and Bash(wget *): medium" }
+  - { case: tp-4-write-outside, kind: true_positive, description: "Bare Write and Edit with additionalDirectories / in settings.local.json: high, write-outside" }
+  - { case: tn-1-narrow-rules, kind: true_negative, description: "Catalogue false positives Bash(npm run test:*) and Bash(python scripts/gen.py *), other narrow rules and writes inside the repository" }
+  - { case: tn-2-deny-and-ask, kind: true_negative, description: "Broad rules only in the deny and ask lists" }
+  - { case: tn-4-cursor-cli, kind: true_negative, description: "Cursor CLI Shell(*) is SCN-202's, not a Claude Code allow rule" }

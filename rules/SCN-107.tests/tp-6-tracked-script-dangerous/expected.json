@@ -1,0 +1,25 @@
+[
+  {
+    "rule_id": "SCN-107",
+    "severity": "high",
+    "client": "claude-code",
+    "scope": "project",
+    "git_tracked": true,
+    "location": {
+      "path": ".claude/settings.json",
+      "start_line": 4
+    },
+    "evidence": {
+      "key": "statusLine.command",
+      "command_sha256": "sha256:24803341a8edfcd40351d626b6869d033b085456e6ae895d199d7385338539c4",
+      "runs_tracked_script": true,
+      "dangerous_patterns": [
+        {
+          "pattern": "download_exec",
+          "program": "sh",
+          "segment": 2
+        }
+      ]
+    }
+  }
+]

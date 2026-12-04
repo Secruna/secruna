@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./secrets/**)", // user entry; identical strings stay the user's
+      "Bash(curl:*)"
+    ]
+  }
+}

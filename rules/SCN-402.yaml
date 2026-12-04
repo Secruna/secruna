@@ -1,0 +1,67 @@
+# Built-in rule: scan-rules-catalogue SCN-402; scan-engine §4.7, §12.2.
+schema: secruna.rule/v1
+id: SCN-402
+version: 1
+title: Terminal auto-approval rules too broad
+target: copilot
+priority: should
+release: scan-0.1
+asi: [ASI02]
+confidence: low
+severity:
+  default: medium
+  cases:
+    - id: catch-all
+      when: { value: "", in: ["*", "/.*/"] }
+      severity: high
+      note: "The terminal approval entry is a catch-all pattern."
+description:
+  checks: >-
+    VS Code terminal auto-approval entries for catch-alls, interpreters, downloaders
+    and publishing commands; chat.agent.sandbox.enabled set to false or
+    chat.agent.sandbox.allowUnsandboxedCommands set to true.
+  rationale: >-
+    These settings indicate broad terminal approval or reduced containment. Their primary
+    keys remain unconfirmed against the vendor: findings have confidence low and are
+    excluded from --fail-on.
+  false_positives: >-
+    Narrow entries such as git status and npm test are not matched. Entries explicitly
+    disabled with false or approve: false are not matched.
+remediation: Auto-approve read-only commands only. Leave interpreters, downloaders and publishing commands on confirmation.
+references:
+  - { title: 'VS Code agent security', url: 'https://code.visualstudio.com/docs/copilot/security', kind: vendor }
+match:
+  subject:
+    kind: [permission_rule, settings]
+    filter: { client: vscode }
+    each: [/raw, /doc/chat.agent.sandbox.enabled, /doc/chat.agent.sandbox.allowUnsandboxedCommands]
+  where:
+    any_of:
+      - all_of:
+          - { path: /list, equals: auto_approve }
+          - { path: /approve, not_equals: false }
+          - any_of:
+              - { value: "", in: ["*", "/.*/"] }
+              - { path: /first_token, in: [bash, sh, curl, wget, python, node, npx] }
+              - { value: "", matches: '^(git\s+push|npm\s+publish|terraform\s+apply)(\s|$)' }
+      - all_of:
+          - { each_key: true, equals: chat.agent.sandbox.enabled }
+          - { value: "", equals: false }
+      - all_of:
+          - { each_key: true, equals: chat.agent.sandbox.allowUnsandboxedCommands }
+          - { value: "", equals: true }
+report:
+  message: "VS Code {{scope}} settings contain a broad terminal approval or containment setting."
+  location: value
+  evidence:
+    category: { from: each_key, upload: true }
+    key: { from: each_key, upload: true }
+    value: { from: value }
+    scope: { from: "path:/scope", upload: true }
+tests:
+  - { case: tp-1-catch-alls-jsonc, kind: true_positive, description: "catch alls jsonc" }
+  - { case: tp-2-risky-commands, kind: true_positive, description: "risky commands" }
+  - { case: tp-3-sandbox-settings, kind: true_positive, description: "sandbox settings" }
+  - { case: tn-1-narrow-commands, kind: true_negative, description: "narrow commands" }
+  - { case: tn-2-disabled-entries, kind: true_negative, description: "disabled entries" }
+  - { case: tn-3-contained, kind: true_negative, description: "contained" }

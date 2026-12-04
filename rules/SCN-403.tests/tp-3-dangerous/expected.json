@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-403","severity":"medium","confidence":"low","location":{"path":".github/workflows/copilot-setup-steps.yml"},"evidence":{"category":"dangerous-command","dangerous_patterns":[{"pattern":"download_exec","program":"sh","segment":1}]}}]

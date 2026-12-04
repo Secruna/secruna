@@ -1,0 +1,2 @@
+fail.yaml:8:30: POL-W011 protect-keys: use path_any_in so that the rule also matches when only some paths are inside
+fail.yaml:12:30: POL-W011 fetch-internal: use host_any_in so that the rule also matches when only some hosts are inside

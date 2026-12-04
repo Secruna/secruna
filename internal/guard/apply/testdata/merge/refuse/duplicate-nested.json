@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "deny": ["Read(./x)"]
+  },
+  "hooks": {
+    "PreToolUse": [],
+    "PreToolUse": []
+  }
+}

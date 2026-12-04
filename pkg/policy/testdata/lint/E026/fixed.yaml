@@ -1,0 +1,6 @@
+# layer: user
+version: 1
+name: e026
+mcp:
+  servers:
+    github: { tools: { delete_repo: blocked } }

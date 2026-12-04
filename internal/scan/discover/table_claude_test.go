@@ -1,0 +1,589 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package discover
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/secruna/secruna/internal/platform/paths"
+)
+
+// claudeFixtures is the fixture tree (testdata/fixtures/discovery/claude-code).
+const claudeFixtures = "../../../testdata/fixtures/discovery/claude-code"
+
+// fixtureFS serves a target-OS file system from a fixture directory, so that
+// macOS and Windows paths are walked on any runner. Absolute names are paths
+// of the target OS (C:\Profiles\bob is <root>/C/Profiles/bob); relative names
+// are under root. Stored names are mapped as the fixture README says.
+type fixtureFS struct {
+	root string
+	goos string
+}
+
+// dotName reports the dot names the fixtures store with a leading "_" instead
+// (README "Stored names"). Only these are mapped, so a genuine "_x" entry keeps
+// its name.
+func dotName(seg string) bool {
+	switch seg {
+	case ".bash_profile", ".bashrc", ".claude", ".claude.json", ".codex", ".config", ".copilot",
+		".credentials.json", ".cursor", ".cursorignore", ".cursorrules", ".devcontainer", ".env", ".env.local",
+		".env.production", ".gemini", ".github", ".mcp.json", ".profile", ".vscode", ".zprofile", ".zshrc":
+		return true
+	}
+	return false
+}
+
+func toDisk(seg string) string {
+	switch {
+	case seg == "CLAUDE.md":
+		return "CLAUDE.fixture.md"
+	case seg == "AGENTS.md":
+		return "AGENTS.fixture.md"
+	case dotName(seg):
+		return "_" + seg[1:]
+	}
+	return seg
+}
+
+func fromDisk(seg string) string {
+	switch {
+	case seg == "CLAUDE.fixture.md":
+		return "CLAUDE.md"
+	case seg == "AGENTS.fixture.md":
+		return "AGENTS.md"
+	case strings.HasPrefix(seg, "_") && dotName("."+seg[1:]):
+		return "." + seg[1:]
+	}
+	return seg
+}
+
+func (f fixtureFS) disk(name string) string {
+	p := name
+	if f.goos == "windows" {
+		p = strings.ReplaceAll(p, `\`, "/")
+		if len(p) >= 2 && p[1] == ':' {
+			p = p[:1] + p[2:]
+		}
+	}
+	p = strings.TrimPrefix(p, "/")
+	if p == "." || p == "" {
+		return f.root
+	}
+	segs := []string{f.root}
+	for _, s := range strings.Split(p, "/") {
+		segs = append(segs, toDisk(s))
+	}
+	return filepath.Join(segs...)
+}
+
+type renamedEntry struct {
+	fs.DirEntry
+	name string
+}
+
+func (e renamedEntry) Name() string { return e.name }
+
+func (f fixtureFS) ReadDir(name string, n int) ([]fs.DirEntry, error) {
+	d, err := os.Open(f.disk(name))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = d.Close() }()
+	ents, err := d.ReadDir(n)
+	out := make([]fs.DirEntry, 0, len(ents))
+	for _, e := range ents {
+		out = append(out, renamedEntry{DirEntry: e, name: fromDisk(e.Name())})
+	}
+	return out, err
+}
+
+func (f fixtureFS) Lstat(name string) (fs.FileInfo, error) { return os.Lstat(f.disk(name)) }
+
+func (f fixtureFS) Open(name string) (io.ReadCloser, error) { return os.Open(f.disk(name)) }
+
+func (f fixtureFS) isDir(name string) bool {
+	fi, err := os.Stat(f.disk(name))
+	return err == nil && fi.IsDir()
+}
+
+// The fixture homes avoid the macOS home prefix, which the owner-identifier check
+// refuses in any file or file name.
+func fixtureHome(goos string) string {
+	return map[string]string{"darwin": "/Volumes/Data/bob", "linux": "/home/bob", "windows": `C:\Profiles\bob`}[goos]
+}
+
+// walkFixtureUser walks the user scope of the goos fixture with the given
+// environment variables through a counting file system.
+func walkFixtureUser(t *testing.T, goos string, vars map[string]string) (UserResult, *countingFS) {
+	t.Helper()
+	fsys := fixtureFS{root: filepath.Join(claudeFixtures, goos), goos: goos}
+	c := &countingFS{inner: fsys, denied: map[string]bool{}}
+	res, err := walkUser(context.Background(), c, fixtureResolver(t, fsys, vars), goos, rowsOf("claude-code"))
+	if err != nil {
+		t.Fatalf("walkUser: %v", err)
+	}
+	return res, c
+}
+
+// fixtureResolver resolves the roots of the fixture's OS with vars.
+func fixtureResolver(t *testing.T, fsys fixtureFS, vars map[string]string) *paths.Resolver {
+	t.Helper()
+	r, err := paths.New(paths.Env{
+		OS:        fsys.goos,
+		Home:      fixtureHome(fsys.goos),
+		LookupEnv: func(n string) (string, bool) { v, ok := vars[n]; return v, ok },
+		Exists:    fsys.isDir,
+	})
+	if err != nil {
+		t.Fatalf("paths.New: %v", err)
+	}
+	return r
+}
+
+type found struct {
+	Path   string
+	Scope  FindingScope
+	Format string
+}
+
+func summarise(files []File) []found {
+	out := []found{}
+	for _, f := range files {
+		if f.Refused != "" {
+			out = append(out, found{Path: f.Path + " refused " + f.Refused})
+			continue
+		}
+		out = append(out, found{Path: f.Path, Scope: f.Pattern.Scope, Format: f.Pattern.Format})
+	}
+	return out
+}
+
+func userWant(claude, claudeJSON, managed string) []found {
+	u := func(p, format string) found { return found{claude + "/" + p, FindingUser, format} }
+	m := func(p string) found { return found{managed + "/" + p, FindingManaged, "json"} }
+	return []found{
+		u("settings.json", "json"),
+		u("agents/reviewer.md", "markdown"),
+		u("skills/deploy/SKILL.md", "markdown"),
+		u("commands/build.md", "markdown"),
+		u("commands/a/b/c/d/deep.md", "markdown"),
+		u("CLAUDE.md", "markdown"),
+		{claudeJSON, FindingUser, "json"},
+		u("remote-settings.json", "json"),
+		m("managed-settings.json"),
+		m("managed-settings.d/10-base.json"),
+		m("managed-mcp.json"),
+	}
+}
+
+func managedDir(goos string) string {
+	return map[string]string{
+		"darwin":  "/Library/Application Support/ClaudeCode",
+		"linux":   "/etc/claude-code",
+		"windows": "C:/Program Files/ClaudeCode",
+	}[goos]
+}
+
+func mdmNotAssessed() []NotAssessedRecord {
+	return []NotAssessedRecord{{Reason: "unsupported_in_mode", Detail: "MDM and registry policy sources"}}
+}
+
+// Criterion 1 (user and managed rows): every read row of §2.2.1 is found in
+// the fixture of each operating system with the scope and format of the
+// table; the rows that are not read yield their not_assessed record.
+func TestClaudeUserRowsPerOS(t *testing.T) {
+	t.Parallel()
+	wantNA := map[string][]NotAssessedRecord{"darwin": mdmNotAssessed(), "linux": {}, "windows": mdmNotAssessed()}
+	for _, goos := range []string{"darwin", "linux", "windows"} {
+		t.Run(goos, func(t *testing.T) {
+			t.Parallel()
+			res, _ := walkFixtureUser(t, goos, nil)
+			eq(t, "files", summarise(res.Files), userWant("~/.claude", "~/.claude.json", managedDir(goos)))
+			eq(t, "not assessed", res.NotAssessedRecords, wantNA[goos])
+			eq(t, "diagnostics", res.Diagnostics, []WalkDiagnostic(nil))
+			eq(t, "complete", res.Complete, true)
+		})
+	}
+}
+
+// Criterion 1 (project and local rows): the repository rows are found by the
+// walk with the scope and format of the table, within their depth bounds.
+func TestClaudeRepoRows(t *testing.T) {
+	t.Parallel()
+	w, err := NewWalker(WalkConfig{Patterns: RepoPatterns(Table())})
+	if err != nil {
+		t.Fatalf("NewWalker: %v", err)
+	}
+	root := filepath.Join(claudeFixtures, "repo")
+	p := func(path, format string) found { return found{path, FindingProject, format} }
+	want := []found{
+		p(".claude/agents/reviewer.md", "markdown"),
+		p(".claude/commands/a/b/c/d/deep.md", "markdown"),
+		p(".claude/commands/build.md", "markdown"),
+		p(".claude/settings.json", "json"),
+		{".claude/settings.local.json", FindingLocal, "json"},
+		p(".claude/skills/deploy/SKILL.md", "markdown"),
+		p(".mcp.json", "json"),
+		p("CLAUDE.local.md", "markdown"),
+		p("CLAUDE.md", "markdown"),
+		p("a/b/c/CLAUDE.md", "markdown"),
+		p("docs/CLAUDE.md", "markdown"),
+	}
+	// The repository rows are the same on every OS (TestRepoRowsSameOnEveryOS);
+	// the walk runs once per OS of the injected file system.
+	for _, goos := range []string{"darwin", "linux", "windows"} {
+		res, err := w.walk(context.Background(), fixtureFS{root: root, goos: goos}, Unit{ID: "local/repo", Root: root})
+		if err != nil {
+			t.Fatalf("%s walk: %v", goos, err)
+		}
+		eq(t, goos+" files", summarise(res.Files), want)
+	}
+}
+
+// Criterion 2: with CLAUDE_CONFIG_DIR set, settings and the other $CLAUDE
+// files are read from the relocated root and never from ~/.claude; the
+// .claude.json of the relocated root is used when it exists, else
+// ~/.claude.json (assumption A-3).
+func TestClaudeConfigDirRelocation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, dir, claudeJSON string
+	}{
+		{"with .claude.json", "/home/bob/relocated", "$CLAUDE_CONFIG_DIR/.claude.json"},
+		{"without .claude.json", "/home/bob/relocated-bare", "~/.claude.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			res, c := walkFixtureUser(t, "linux", map[string]string{"CLAUDE_CONFIG_DIR": tc.dir})
+			m := func(p string) found { return found{"/etc/claude-code/" + p, FindingManaged, "json"} }
+			eq(t, "files", summarise(res.Files), []found{
+				{"$CLAUDE_CONFIG_DIR/settings.json", FindingUser, "json"},
+				{tc.claudeJSON, FindingUser, "json"},
+				m("managed-settings.json"), m("managed-settings.d/10-base.json"), m("managed-mcp.json"),
+			})
+			for _, call := range c.calls {
+				if strings.Contains(call, "/home/bob/.claude/") {
+					t.Errorf("default root touched while relocated: %s", call)
+				}
+			}
+		})
+	}
+}
+
+type claudeStatErrorFS struct {
+	walkFS
+	path string
+	err  error
+}
+
+func (f claudeStatErrorFS) Lstat(name string) (fs.FileInfo, error) {
+	if name == f.path {
+		return nil, &fs.PathError{Op: "stat", Path: name, Err: f.err}
+	}
+	return f.walkFS.Lstat(name)
+}
+
+// A-3 permits the home fallback only for absence, never for an inaccessible
+// relocated file. Other lookup errors must fail discovery.
+func TestClaudeConfigDirLookupErrors(t *testing.T) {
+	t.Parallel()
+	const dir = "/home/bob/relocated"
+	const target = dir + "/.claude.json"
+	fsys := fixtureFS{root: filepath.Join(claudeFixtures, "linux"), goos: "linux"}
+	// Obtain a real ENOTDIR without importing the forbidden syscall package.
+	_, notDirErr := fsys.Lstat(dir + "/settings.json/child")
+	if notDirErr == nil || errors.Is(notDirErr, fs.ErrNotExist) {
+		t.Fatalf("want a non-absence error below a regular file, got %v", notDirErr)
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"permission", fs.ErrPermission},
+		{"io", errors.New("injected I/O failure")},
+		{"not_directory", notDirErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, err := paths.New(paths.Env{
+				OS: "linux", Home: fixtureHome("linux"), Exists: fsys.isDir,
+				LookupEnv: func(n string) (string, bool) { return dir, n == "CLAUDE_CONFIG_DIR" },
+			})
+			if err != nil {
+				t.Fatalf("paths.New: %v", err)
+			}
+			c := &countingFS{
+				inner:  claudeStatErrorFS{walkFS: fsys, path: target, err: tc.err},
+				denied: map[string]bool{target: errors.Is(tc.err, fs.ErrPermission)},
+			}
+			res, err := walkUser(context.Background(), c, r, "linux", rowsOf("claude-code"))
+			if !errors.Is(err, tc.err) {
+				t.Errorf("want wrapped %v, got %v", tc.err, err)
+			}
+			if msg := fmt.Sprint(err); strings.Contains(msg, target) || !strings.Contains(msg, "$CLAUDE_CONFIG_DIR/.claude.json") {
+				t.Errorf("error %q: want the logical path, not %s", msg, target)
+			}
+			eq(t, "complete", res.Complete, false)
+			for _, f := range res.Files {
+				if f.Path == "~/.claude.json" {
+					t.Error("reported home fallback after relocated lookup error")
+				}
+			}
+			for _, call := range c.calls {
+				if strings.HasSuffix(call, " /home/bob/.claude.json") {
+					t.Errorf("home fallback touched after relocated lookup error: %s", call)
+				}
+			}
+		})
+	}
+}
+
+// Criterion 3: the legacy C:\ProgramData\ClaudeCode\ is a row that is not
+// read, and no file-system call names it (difference D-5).
+func TestClaudeLegacyWindowsPathNotRead(t *testing.T) {
+	t.Parallel()
+	var legacy []Row
+	for _, r := range rowsOf("claude-code") {
+		if strings.Contains(r.Path.Windows, "ProgramData") {
+			legacy = append(legacy, r)
+		}
+	}
+	if len(legacy) != 1 || legacy[0].NotRead == "" || legacy[0].Scope != FindingManaged {
+		t.Fatalf("want one managed not-read row for C:/ProgramData/ClaudeCode, got %+v", legacy)
+	}
+	_, c := walkFixtureUser(t, "windows", nil)
+	for _, call := range c.calls {
+		if strings.Contains(call, `ProgramData\ClaudeCode`) {
+			t.Errorf("legacy path touched: %s", call)
+		}
+	}
+}
+
+// The rows marked not read in §2.2.1 are in the table as data with their
+// reason; only the MDM and registry row reports not_assessed.
+func TestClaudeNotReadRows(t *testing.T) {
+	t.Parallel()
+	got := map[string]Row{}
+	for _, r := range rowsOf("claude-code") {
+		if r.NotRead != "" {
+			got[r.Path.Darwin+"|"+r.Path.Windows] = r
+		}
+	}
+	if len(got) != 3 {
+		t.Fatalf("want 3 not-read rows (legacy Windows path, MDM and registry, plugins), got %d: %+v", len(got), got)
+	}
+	var mdm int
+	for _, r := range got {
+		if r.NotAssessed == "" {
+			continue
+		}
+		mdm++
+		eq(t, "mdm row", []string{r.NotAssessed, r.Detail, r.Path.Linux},
+			[]string{"unsupported_in_mode", "MDM and registry policy sources", ""})
+	}
+	if mdm != 1 {
+		t.Errorf("want exactly one not-read row with a not_assessed reason, got %d", mdm)
+	}
+}
+
+// The parser and node kinds of every read row are table data.
+// CLAUDE.md files use the frontmatter parser, which §3.1 gives
+// for every *.md instruction file; the managed cache is inventory only and
+// produces no settings node.
+func TestClaudeRowParsersAndNodes(t *testing.T) {
+	t.Parallel()
+	settings := "jsonc file settings hook permission_rule command"
+	mcp := "jsonc file mcp_server command"
+	doc := "frontmatter file agent_doc instruction_file hook command"
+	instr := "frontmatter file instruction_file"
+	want := map[string]string{
+		"settings.json": settings, "agents/*.md": doc, "skills/*/SKILL.md": doc, "commands/**/*.md": doc,
+		"CLAUDE.md": instr, ".claude.json": "claudejson file mcp_server trust_entry command",
+		"remote-settings.json":  "jsonc file",
+		".claude/settings.json": settings, ".claude/settings.local.json": settings, ".mcp.json": mcp,
+		".claude/agents/*.md": doc, ".claude/skills/*/SKILL.md": doc, ".claude/commands/**/*.md": doc,
+		"CLAUDE.local.md": instr, "**/CLAUDE.md": instr,
+		"/etc/claude-code/managed-settings.json": settings, "/etc/claude-code/managed-settings.d/*.json": settings,
+		"/etc/claude-code/managed-mcp.json": mcp,
+	}
+	got := map[string]string{}
+	for _, r := range rowsOf("claude-code") {
+		if r.NotRead != "" {
+			continue
+		}
+		p := r.Path.Linux
+		if p == "" {
+			p = r.Path.Windows
+		}
+		got[p] = strings.Join(append([]string{r.Parser}, r.Nodes...), " ")
+	}
+	eq(t, "parser and nodes", got, want)
+}
+
+// Criterion 1 needs no OS-specific repository path: RepoPatterns takes the
+// Linux path, so every <repo> row of the table must be the same on every
+// OS.
+func TestRepoRowsSameOnEveryOS(t *testing.T) {
+	t.Parallel()
+	for _, r := range Table() {
+		if r.Base == BaseRepo && (r.Path.Darwin != r.Path.Linux || r.Path.Windows != r.Path.Linux) {
+			t.Errorf("%s <repo> row differs per OS: %+v", r.Client, r.Path)
+		}
+	}
+}
+
+// The Windows column of the .claude.json row is %USERPROFILE%\.claude.json,
+// not "same": CLAUDE_CONFIG_DIR does not relocate it there.
+func TestClaudeWindowsClaudeJSONNotRelocated(t *testing.T) {
+	t.Parallel()
+	res, c := walkFixtureUser(t, "windows", map[string]string{"CLAUDE_CONFIG_DIR": `C:\Profiles\bob\relocated`})
+	m := func(p string) found { return found{"C:/Program Files/ClaudeCode/" + p, FindingManaged, "json"} }
+	eq(t, "files", summarise(res.Files), []found{
+		{"$CLAUDE_CONFIG_DIR/settings.json", FindingUser, "json"},
+		{"~/.claude.json", FindingUser, "json"},
+		m("managed-settings.json"), m("managed-settings.d/10-base.json"), m("managed-mcp.json"),
+	})
+	for _, call := range c.calls {
+		if strings.Contains(call, `relocated\.claude.json`) {
+			t.Errorf("relocated .claude.json touched on Windows: %s", call)
+		}
+	}
+}
+
+// A denied user directory is a diagnostic at its logical path and makes the
+// result incomplete: it is never reported as complete.
+func TestClaudeDeniedUserDirIsIncomplete(t *testing.T) {
+	t.Parallel()
+	fsys := fixtureFS{root: filepath.Join(claudeFixtures, "linux"), goos: "linux"}
+	r := fixtureResolver(t, fsys, nil)
+	c := &countingFS{inner: fsys, denied: map[string]bool{"/home/bob/.claude/agents": true}}
+	res, err := walkUser(context.Background(), c, r, "linux", rowsOf("claude-code"))
+	if err != nil {
+		t.Fatalf("walkUser: %v", err)
+	}
+	eq(t, "diagnostics", res.Diagnostics, []WalkDiagnostic{{Code: DiagPermissionDenied, Path: "~/.claude/agents"}})
+	eq(t, "complete", []any{res.Complete, res.IncompleteReason}, []any{false, DiagPermissionDenied})
+}
+
+type faultFS struct {
+	walkFS
+	readDir, open map[string]error
+}
+
+func (f faultFS) ReadDir(name string, n int) ([]fs.DirEntry, error) {
+	if err, ok := f.readDir[name]; ok {
+		return nil, &fs.PathError{Op: "readdir", Path: name, Err: err}
+	}
+	return f.walkFS.ReadDir(name, n)
+}
+
+func (f faultFS) Open(name string) (io.ReadCloser, error) {
+	if err, ok := f.open[name]; ok {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: err}
+	}
+	return f.walkFS.Open(name)
+}
+
+// An error of the user walk names the logical path of §5.3, never the
+// absolute home path, and keeps its cause.
+func TestClaudeUserErrorsCarryLogicalPath(t *testing.T) {
+	t.Parallel()
+	injected := errors.New("injected I/O failure")
+	for _, tc := range []struct {
+		name, logical string
+		fsys          faultFS
+	}{
+		{"readdir", "~/.claude/agents", faultFS{readDir: map[string]error{"/home/bob/.claude/agents": injected}}},
+		{"open", "~/.claude/settings.json", faultFS{open: map[string]error{"/home/bob/.claude/settings.json": injected}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fsys := fixtureFS{root: filepath.Join(claudeFixtures, "linux"), goos: "linux"}
+			tc.fsys.walkFS = fsys
+			_, err := walkUser(context.Background(), tc.fsys, fixtureResolver(t, fsys, nil), "linux", rowsOf("claude-code"))
+			if !errors.Is(err, injected) {
+				t.Fatalf("want wrapped injected error, got %v", err)
+			}
+			if msg := err.Error(); strings.Contains(msg, "/home/bob") || !strings.Contains(msg, tc.logical) {
+				t.Errorf("error %q: want the logical path %s and no absolute home path", msg, tc.logical)
+			}
+		})
+	}
+}
+
+// The fixture name mapping renames only the listed stand-in names, so a
+// genuine "_x" entry keeps its name.
+func TestFixtureNameMapping(t *testing.T) {
+	t.Parallel()
+	for disk, want := range map[string]string{
+		"_claude": ".claude", "_claude.json": ".claude.json", "_mcp.json": ".mcp.json",
+		"CLAUDE.fixture.md": "CLAUDE.md", "_x": "_x", "__init__.py": "__init__.py",
+	} {
+		if got := fromDisk(disk); got != want {
+			t.Errorf("fromDisk(%q) = %q, want %q", disk, got, want)
+		}
+		if got := toDisk(want); got != disk {
+			t.Errorf("toDisk(%q) = %q, want %q", want, got, disk)
+		}
+	}
+}
+
+// Criterion 4: scope user opens only paths of the table. No call names a
+// marker file, the home directory and $CLAUDE are never listed, every listing
+// is a directory a bounded glob of the table names, and every opened file is
+// a reported candidate.
+func TestClaudeUserScopeOpensOnlyTablePaths(t *testing.T) {
+	t.Parallel()
+	for _, goos := range []string{"darwin", "linux", "windows"} {
+		t.Run(goos, func(t *testing.T) {
+			t.Parallel()
+			res, c := walkFixtureUser(t, goos, nil)
+			home := fixtureHome(goos)
+			sep := "/"
+			if goos == "windows" {
+				sep = `\`
+			}
+			claude := home + sep + ".claude"
+			managed := strings.ReplaceAll(managedDir(goos), "/", sep)
+			listable := []string{
+				claude + sep + "agents", claude + sep + "skills", claude + sep + "commands",
+				managed + sep + "managed-settings.d",
+			}
+			// The bounded globs of the other rows (scan-engine §2.2.4 to §2.2.6), present in Table().
+			for _, d := range otherListable(goos) {
+				listable = append(listable, strings.ReplaceAll(d, "/", sep))
+			}
+			for _, call := range c.calls {
+				if strings.Contains(strings.ToLower(call), "marker") || strings.Contains(call, "unlisted") {
+					t.Errorf("file outside the table touched: %s", call)
+				}
+			}
+			for _, d := range c.ops("readdir") {
+				ok := false
+				for _, l := range listable {
+					ok = ok || d == l || strings.HasPrefix(d, l+sep)
+				}
+				if !ok {
+					t.Errorf("directory listed that no bounded glob names: %s", d)
+				}
+			}
+			opened := c.ops("open")
+			var reported []string
+			for _, f := range res.Files {
+				reported = append(reported, f.Path)
+			}
+			if len(opened) != len(reported) {
+				t.Errorf("opened %d files, reported %d:\n opened %v\n reported %v", len(opened), len(reported), opened, reported)
+			}
+		})
+	}
+}

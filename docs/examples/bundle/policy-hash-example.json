@@ -1,0 +1,31 @@
+{
+  "input": {
+    "v": 1,
+    "engine": {
+      "classify_table": 1,
+      "secret_patterns": 1,
+      "builtin_rules": 1
+    },
+    "layers": [
+      {
+        "layer": "org",
+        "qualifier": "org",
+        "sha256": "sha256:d9317b997c3a57def3b27516f1d1b57cba0758197430cd2fa41b7a03005f76ab",
+        "mode": "enforce"
+      },
+      {
+        "layer": "team",
+        "qualifier": "team:payments",
+        "sha256": "sha256:abec13979a943fb5ead3074f43e965c7a31ef78f2657ea35ba98a96c4c687729",
+        "mode": "enforce"
+      },
+      {
+        "layer": "user",
+        "qualifier": "user",
+        "sha256": "sha256:40f802a6fc2249e9b295055259c17858b90ee5410fa9da9acf3563a122ffaea2",
+        "mode": "observe"
+      }
+    ]
+  },
+  "policy_hash": "sha256:035a3174aec12d020750be2196b93f254750381221b37e424c45692f2a6f43a1"
+}

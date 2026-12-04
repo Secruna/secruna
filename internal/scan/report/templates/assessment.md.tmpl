@@ -1,0 +1,39 @@
+{{- /* Sections of --report assessment (scan-engine §6.2, §6.4), placed
+before Findings by assessment.go. Every value in the view is already
+neutralised and escaped; this template only lays it out. */ -}}
+{{- define "table" -}}
+{{- if .Rows -}}
+{{row .Header}}
+{{delimiter .Header}}
+{{- range .Rows}}
+{{row .}}
+{{- end}}
+{{- else -}}
+{{.Empty}}
+{{- end -}}
+{{- end -}}
+## Organisation summary
+
+{{.Count}}
+
+| Severity | Findings |
+|---|---|
+{{- range .Severities}}
+{{row .}}
+{{- end}}
+
+### Top rules
+
+{{template "table" .TopRules}}
+
+### Agent clients by units
+
+{{template "table" .Clients}}
+
+### MCP servers by frequency
+
+{{template "table" .MCP}}
+
+## Per-repository table
+
+{{template "table" .PerUnit}}

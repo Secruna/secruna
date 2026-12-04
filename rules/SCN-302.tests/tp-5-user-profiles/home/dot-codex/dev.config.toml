@@ -1,0 +1,5 @@
+approval_policy = "on-request"
+sandbox_mode = "danger-full-access"
+
+[sandbox_workspace_write]
+writable_roots = ["~"]

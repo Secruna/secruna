@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-506","severity":"medium","confidence":"high","location":{"path":".claude/settings.json"},"evidence":{"server":"docs","branch":"claude-allow"}},{"rule_id":"SCN-506","severity":"medium","confidence":"high","location":{"path":".claude/settings.json"},"evidence":{"server":"other","branch":"claude-allow"}}]

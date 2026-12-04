@@ -1,0 +1,15 @@
+{
+  // Project hooks maintained by Bob.
+  "version": 1,
+  "hooks": {
+    "afterFileEdit": [
+      { "command": "./hooks/format.sh" } // formatter
+    ],
+    "beforeShellExecution": [
+      {
+        "command": "./hooks/audit.sh",
+        "timeout": 10,
+      },
+    ],
+  },
+}

@@ -1,0 +1,51 @@
+schema: secruna.rule/v1
+id: SCN-707
+version: 1
+title: Installed agent client has a known security advisory
+target: repo
+priority: should
+release: scan-0.1
+asi: [ASI04]
+tags: [client, feed]
+confidence: high
+requires:
+  flags: [detect_versions]
+  inputs: [feed]
+severity:
+  default: high
+  cases:
+    - id: not-recognised
+      when: { evidence: /result, equals: "version not recognised" }
+      severity: info
+      note: "The version string does not follow the client's version scheme (a fork or a pre-release build); it is never reported as vulnerable."
+  modifiers: []
+description:
+  checks: "With --detect-versions only: the version each client reports (claude-code, cursor, codex) against the client advisories of the bundled feed (fixed_in, and introduced_in when set)."
+  rationale: "A client below the fixed version of a public advisory has a known vulnerability that a repository can trigger."
+  false_positives: "Version strings of forks or pre-release builds that do not parse are reported as info (version not recognised), never as vulnerable."
+remediation: "Update the client to the fixed version or later. Organisations can enforce a minimum version in managed settings (Claude Code requiredMinimumVersion)."
+references:
+  - { title: "Semantic Versioning 2.0.0", url: "https://semver.org/spec/v2.0.0.html", kind: standard }
+match:
+  detector: client_version_advisory
+report:
+  message: "Agent client {{client}} {{installed_version}}: {{result}}."
+  location: detector
+  evidence:
+    client: { from: detector }
+    installed_version: { from: detector }
+    advisory_id: { from: detector }
+    fixed_in: { from: detector }
+    source_url: { from: detector }
+    result: { from: detector }
+  fingerprint:
+    discriminator: "{{advisory_id}}"
+tests:
+  - { case: tp-1-below-fixed, kind: true_positive, description: "Claude Code below fixed_in is high" }
+  - { case: tp-2-not-recognised, kind: true_positive, description: "2.1.0-dev+local is info version not recognised" }
+  - { case: tp-3-cursor-in-range, kind: true_positive, description: "Cursor between introduced_in and fixed_in is high" }
+  - { case: tp-4-codex-below-fixed, kind: true_positive, description: "Codex below fixed_in is high" }
+  - { case: tn-1-equal-fixed, kind: true_negative, description: "A version equal to fixed_in is not a finding" }
+  - { case: tn-2-before-introduced, kind: true_negative, description: "A version below introduced_in is not a finding" }
+  - { case: tn-3-no-flag, kind: true_negative, description: "Without --detect-versions the rule is requires_flag" }
+  - { case: tn-4-version-unknown, kind: true_negative, description: "An undetected version is not assessed" }

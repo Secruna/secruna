@@ -1,0 +1,1324 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"github.com/secruna/secruna/internal/platform/paths"
+	"github.com/secruna/secruna/internal/scan/discover"
+	"github.com/secruna/secruna/internal/scan/discover/gitindex"
+	"github.com/secruna/secruna/internal/scan/model"
+	"github.com/secruna/secruna/internal/scan/parse"
+	"github.com/secruna/secruna/internal/scan/rules"
+	"github.com/secruna/secruna/internal/scan/versions"
+	"github.com/secruna/secruna/pkg/mcpid"
+	"github.com/secruna/secruna/pkg/schema"
+	builtin "github.com/secruna/secruna/rules"
+)
+
+// ErrUsage is returned by Scan when a PATH argument cannot be scanned: it
+// does not exist, is no directory, lies in no git work tree, or shares its
+// unit with another PATH. It also covers an unreadable explicit staged index
+// or one supplied for multiple PATHs. Its text never carries the path. The caller exits
+// with code 2 (scan-engine §5.8).
+var ErrUsage = errors.New("engine: PATH cannot be scanned")
+
+// errResolve is the internal error of a PATH that exists and is a directory
+// but whose unit could not be resolved (an I/O or permission failure). Its
+// text never carries the path; the caller exits with code 3 (FR-1.10).
+var errResolve = errors.New("engine: PATH could not be resolved")
+
+// ResolveUnit resolves PATH p to its unit (discover.Resolve) and classifies a
+// failure: an error wrapping ErrUsage when p does not exist, is no directory
+// or lies in no git work tree; the context error when the run was cancelled;
+// any other failure is an internal error.
+func ResolveUnit(ctx context.Context, p string) (discover.Unit, error) {
+	u, err := discover.Resolve(ctx, p)
+	if err != nil {
+		return discover.Unit{}, classifyResolve(ctx, p, err)
+	}
+
+	return u, nil
+}
+
+// classifyResolve maps a failure of discover.Resolve for PATH p. It never
+// returns nil.
+func classifyResolve(ctx context.Context, p string, err error) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("engine: %w", ctx.Err())
+	}
+
+	if errors.Is(err, discover.ErrNoUnit) || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return ErrUsage
+	}
+
+	if fi, serr := os.Stat(p); serr == nil && !fi.IsDir() {
+		return ErrUsage
+	}
+
+	return errResolve
+}
+
+// Options are the inputs of Scan besides the context.
+type Options struct {
+	// UserNodes is the read-only user MCP index from scope-all discovery.
+	// Nil means user scope was not scanned; an empty index means it was scanned.
+	UserNodes *model.Index
+	// UserUnparsed lists user files that could not be assessed.
+	UserUnparsed []rules.UnparsedFile
+	// Paths are the PATH arguments; empty means the current directory
+	// (FR-1.1).
+	Paths []string
+	// Home is the home directory that pkg/mcpid replaces by a token; "" when
+	// unknown.
+	Home string
+	// Rules are the rules to run, in rule-id order.
+	Rules []*rules.Rule
+	// ExcludePaths is walk.exclude_paths of the unit's scan configuration:
+	// doublestar globs over unit-relative paths that the repository walk
+	// skips (scan-engine §2.5 step 4). The user unit ignores it.
+	ExcludePaths []string
+	// Scope is --scope: repo, user or all; "" is repo (FR-1.2).
+	Scope string
+	// MaxDepth is --max-depth, the depth of the work-tree search under a
+	// PATH (scan-engine §2.6). Recorded only: the engine does not search with it.
+	MaxDepth int
+	// Staged reads indexed repository content and excludes user scope (§2.8).
+	Staged bool
+	// GitIndexFile overrides the index for a single staged repository scan.
+	// Empty uses the default index; non-staged scans ignore it. The caller
+	// supplies GIT_INDEX_FILE so index selection does not read the environment.
+	GitIndexFile string
+	// DetectVersions enables the opt-in execution of scan-engine §1.3.
+	DetectVersions bool
+	// Detector is shared across units and must know every scanned root.
+	Detector *versions.Detector
+	// Feed is the selected known-bad feed (scan-engine §8.8); nil makes
+	// the input feed unavailable, so SCN-503 is not assessed.
+	Feed *rules.Feed
+	// User injects the operating system, environment and file system of the
+	// user unit; nil uses the process values. The CLI never sets it: it lets
+	// a test scan the layouts of another operating system on any runner.
+	User *UserEnv
+	// ConfigChanged are the --config-changed paths (scan-engine §4.12),
+	// given to the config_changed detector (SCN-710) of each repository unit.
+	ConfigChanged []string
+	detected      []versions.Version
+}
+
+// UserEnv is the injected operating system and environment of the user
+// unit (paths.Env) and the read-only file system its paths are read from.
+type UserEnv struct {
+	Env paths.Env
+	FS  discover.UserFS
+}
+
+// userRoots resolves the roots of the user unit and returns the operating
+// system it is scanned for: the injected one, or the process's.
+func userRoots(opts Options) (*paths.Resolver, string, error) {
+	if opts.User == nil {
+		r, err := paths.FromProcess()
+		return r, runtime.GOOS, err //nolint:wrapcheck // wrapped by the caller
+	}
+	if opts.User.FS == nil {
+		return nil, "", errors.New("engine: an injected user environment needs a file system")
+	}
+	r, err := paths.New(opts.User.Env)
+	return r, opts.User.Env.OS, err //nolint:wrapcheck // wrapped by the caller
+}
+
+// UserUnit is the id of the user unit (scan-engine §2.1).
+const UserUnit = "user"
+
+// UnitResult is one scanned unit (units[] of the result).
+type UnitResult struct {
+	ID            string
+	FilesExamined int
+}
+
+// Result is the outcome of stages 1 to 5 for every unit. Findings carry the
+// final severity; counts_for_fail_on is left to the caller, which knows
+// --fail-on. The order of the lists is not significant: the report sorts.
+type Result struct {
+	Units       []UnitResult
+	Findings    []schema.Finding
+	Diagnostics []schema.Diagnostic
+	NotAssessed []schema.NotAssessed
+	// Complete is run.complete; false with IncompleteReason when part of the
+	// requested scope was not scanned (scan-engine §5.8).
+	Complete         bool
+	IncompleteReason string
+	// Kinds are the distinct node kinds modelled over every unit, sorted.
+	Kinds []string
+	// Nodes are the model nodes of every unit and ConfigFiles the
+	// configuration files found, for the inventory (scan-engine §5.2).
+	Nodes       []model.Node
+	ConfigFiles []ConfigFile
+	// Executed records absolute program paths with --version, once per run.
+	Executed []string
+	// Versions contains successfully detected versions, once per run.
+	Versions []versions.Version
+}
+
+// ConfigFile is one configuration file that discovery found, read or not;
+// it makes its client present in the inventory (FR-1.7).
+type ConfigFile struct {
+	Unit, Client, Scope, Path string
+	AlsoReadBy                []string
+}
+
+// detailBuild is the not_assessed detail of a rule whose hits could not be
+// turned into findings.
+const detailBuild = "finding construction failed"
+
+// Scan runs discover, parse, model, rules and finding construction over the
+// PATH arguments (scan-engine §1.1, stages 1 to 5). It reads only: no
+// scanned file is written, executed or followed out of its unit root
+// (FR-1.20). An error wraps ErrUsage for a bad PATH; any other error is an
+// internal error, after which the caller writes no result.
+func Scan(ctx context.Context, opts Options) (Result, error) {
+	if opts.Staged {
+		if opts.GitIndexFile != "" && len(opts.Paths) > 1 {
+			return Result{}, fmt.Errorf("%w: an explicit index requires one repository", ErrUsage)
+		}
+		opts.Scope, opts.UserNodes, opts.UserUnparsed = "repo", nil, nil
+	}
+	parse.SetMemoryLimit()
+	parsers := newPool()
+	defer parsers.close()
+	opts.Rules = slices.Clone(opts.Rules)
+	slices.SortFunc(opts.Rules, func(a, b *rules.Rule) int { return strings.Compare(a.ID, b.ID) })
+	res := Result{Complete: true}
+	kinds := map[string]bool{}
+	user, userUnparsed := opts.UserNodes, opts.UserUnparsed
+
+	// Scope user scans only the user unit: PATH arguments are not resolved.
+	pathArgs := opts.Paths
+	switch {
+	case opts.Scope == "user":
+		pathArgs = nil
+	case len(pathArgs) == 0:
+		pathArgs = []string{"."}
+	}
+
+	var units []discover.Unit
+
+	for _, p := range pathArgs {
+		u, err := ResolveUnit(ctx, p)
+		if err != nil {
+			return Result{}, err
+		}
+
+		if slices.ContainsFunc(units, func(o discover.Unit) bool { return o.ID == u.ID || o.Root == u.Root }) {
+			return Result{}, fmt.Errorf("%w: two PATH arguments resolve to one unit", ErrUsage)
+		}
+
+		units = append(units, u)
+	}
+
+	roots := slices.Clone(pathArgs)
+	for _, u := range units {
+		roots = append(roots, u.Root)
+	}
+
+	if opts.DetectVersions && (opts.Scope == "user" || opts.Scope == "all") {
+		r, _, err := userRoots(opts)
+		if err != nil {
+			return Result{}, fmt.Errorf("engine: resolve version exclusion roots: %w", err)
+		}
+		for _, root := range r.Roots() {
+			roots = append(roots, root.Dir)
+		}
+	}
+	detect(ctx, &opts, roots, &res)
+
+	// Scope user and all scan the user unit first, so that the repository
+	// rules see its MCP entries (scope all); a given index is used as is.
+	if (opts.Scope == "user" || opts.Scope == "all") && user == nil {
+		ru, err := scanUser(ctx, opts, &res, kinds, parsers)
+		if err != nil {
+			return Result{}, err
+		}
+
+		user, userUnparsed = model.NewIndex(model.NewIndex(ru.Nodes...).ByKind(parse.KindMCPServer)...), ru.Unparsed
+	}
+
+	if opts.Scope == "user" {
+		res.Kinds = sortedKinds(kinds)
+		sortResult(&res)
+		return res, nil
+	}
+
+	if err := parallelUnits(ctx, units, opts, user, userUnparsed, parsers, &res, kinds); err != nil {
+		return Result{}, err
+	}
+
+	res.Kinds = sortedKinds(kinds)
+	sortResult(&res)
+
+	return res, nil
+}
+
+// walked is one discovered candidate and the discovery row it matched.
+type walked struct {
+	discover.File
+
+	row discover.Row
+}
+
+// withDiscoveryRows binds each candidate to its model producers before modelling.
+func withDiscoveryRows(files []discover.File, rowOf map[string]discover.Row) ([]walked, error) {
+	out := make([]walked, 0, len(files))
+	for _, f := range files {
+		row, ok := rowOf[f.Pattern.Client+"\x00"+f.Pattern.Path]
+		if !ok || len(row.Nodes) == 0 {
+			return nil, errors.New("engine: discovery candidate has no model producer")
+		}
+		out = append(out, walked{File: f, row: row})
+	}
+	return out, nil
+}
+
+// scanUnit runs stages 1 to 5 for one repository unit and appends to res.
+// user is the user unit's MCP index (nil when the scope has no user unit).
+func scanUnit(ctx context.Context, u discover.Unit, opts Options, user *model.Index, userUnparsed []rules.UnparsedFile, res *Result, kinds map[string]bool, parsers *workPool) error {
+	indexPath := ""
+	if opts.Staged {
+		indexPath = opts.GitIndexFile
+	}
+	idx := gitindex.LoadFile(ctx, u.Root, indexPath)
+	if indexPath != "" && idx.State != gitindex.StateRead {
+		return fmt.Errorf("%w: staged index cannot be read", ErrUsage)
+	}
+
+	var (
+		patterns []discover.Pattern
+		rowOf    = map[string]discover.Row{}
+	)
+
+	for _, r := range discover.Table() {
+		if r.Base != discover.BaseRepo || r.NotRead != "" {
+			continue
+		}
+
+		for _, p := range discover.RepoPatterns([]discover.Row{r}) {
+			if _, dup := rowOf[p.Client+"\x00"+p.Path]; !dup {
+				patterns, rowOf[p.Client+"\x00"+p.Path] = append(patterns, p), r
+			}
+		}
+	}
+
+	w, err := discover.NewWalker(discover.WalkConfig{Patterns: patterns, ExcludePaths: opts.ExcludePaths, Tracked: idx.Tracked})
+	if err != nil {
+		return fmt.Errorf("engine: compile the discovery table: %w", err)
+	}
+
+	wr, err := w.WalkWithLinks(ctx, u)
+	if err != nil {
+		return fmt.Errorf("engine: walk unit: %w", err)
+	}
+	if opts.Staged {
+		wr = w.Staged(ctx, u, idx, wr)
+	}
+
+	addWalk(res, u.ID, wr)
+
+	files, err := withDiscoveryRows(wr.Files, rowOf)
+	if err != nil {
+		return err
+	}
+
+	root, err := os.OpenRoot(u.Root)
+	if err != nil {
+		return fmt.Errorf("engine: open unit root: %w", err)
+	}
+
+	defer func() { _ = root.Close() }()
+
+	read := readUnder(root)
+	ui := parse.UnitInput{ID: u.ID, Kind: "repository", OS: runtime.GOOS, Mode: "local", Environment: environment(), Tracked: idx.Tracked}
+	if opts.Staged {
+		ui.Mode = "staged"
+		read = readStaged(ctx, w, u, idx, read)
+	}
+	ui.CodeownersFile, ui.Codeowners = codeowners(files)
+	ru, err := modelUnit(ctx, ui, files, mcpid.Context{Home: opts.Home, Workspace: u.Root}, parse.TrustEnv{Home: opts.Home}, read, res, parsers)
+	if err != nil {
+		return err
+	}
+	ru.Workspace, ru.UserNodes, ru.UserUnparsed, ru.Facts, ru.Feed = u.Root, user, userUnparsed, runFacts(opts), opts.Feed
+	ru.ConfigChanged = opts.ConfigChanged
+	// git_index only for a read index: missing or unreadable stays
+	// git_state_unknown (scan-engine §2.7, §4.15(b)).
+	if idx.State == gitindex.StateRead {
+		ru.Facts.Inputs = append(ru.Facts.Inputs, "git_index")
+	}
+	// codeowners only for a CODEOWNERS file that was read and parsed: a unit
+	// without one stays rule_skipped (scan-engine §4.4).
+	if ui.Codeowners != nil {
+		ru.Facts.Inputs = append(ru.Facts.Inputs, "codeowners")
+	}
+	applyVersions(ru.Nodes, opts.detected)
+
+	scope := "repo"
+	if user != nil {
+		scope = "all"
+	}
+
+	return runRules(ctx, opts.Rules, ru, scope, res, kinds)
+}
+
+// scanUser discovers, models and evaluates the user unit: the user,
+// local, managed and system locations of the discovery table under the
+// roots of internal/platform/paths (scan-engine §2.1, §2.4). User-scope
+// links are followed and recorded as symlink_followed (§2.5).
+func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]bool, parsers *workPool) (rules.Unit, error) {
+	r, goos, err := userRoots(opts)
+	if err != nil {
+		return rules.Unit{}, fmt.Errorf("engine: resolve the user roots: %w", err)
+	}
+
+	for _, d := range r.Diagnostics() {
+		res.Diagnostics = append(res.Diagnostics, schema.Diagnostic{Code: d.Code, Class: d.Class, Unit: UserUnit, Key: d.Key, Message: d.Message})
+	}
+
+	rows := discover.Table()
+
+	var wr discover.UserResult
+	if opts.User == nil {
+		wr, err = discover.WalkUser(ctx, r, goos, rows)
+	} else {
+		wr, err = discover.WalkUserFS(ctx, opts.User.FS, r, goos, rows)
+	}
+	if err != nil {
+		return rules.Unit{}, fmt.Errorf("engine: discover the user unit: %w", err)
+	}
+
+	addWalk(res, UserUnit, wr.WalkResult)
+
+	for _, na := range wr.NotAssessedRecords {
+		res.NotAssessed = append(res.NotAssessed, schema.NotAssessed{Unit: UserUnit, Reason: na.Reason, Detail: na.Detail})
+	}
+
+	rowOf := map[string]discover.Row{}
+
+	for _, row := range rows {
+		if p := row.Path.For(goos); p != "" && row.Base != discover.BaseRepo {
+			if key := row.Client + "\x00" + string(row.Base) + "/" + p; rowOf[key].Client == "" {
+				rowOf[key] = row
+			}
+		}
+	}
+
+	files, err := withDiscoveryRows(wr.Files, rowOf)
+	if err != nil {
+		return rules.Unit{}, err
+	}
+
+	// Links and trust paths are probed on the process file system, so an
+	// injected one records no link and leaves every trust path unknown.
+	for _, f := range wr.Files {
+		if opts.User == nil && linkFollowed(r, f.Path) {
+			d := parse.NewDiagnostic(parse.CodeSymlinkFollowed, parse.Location{Unit: UserUnit, Path: f.Path}, "")
+			res.Diagnostics = append(res.Diagnostics, schemaDiagnostic(d))
+		}
+	}
+
+	probe := func(ctx context.Context, p string) parse.TrustProbe {
+		if opts.User != nil {
+			return parse.TrustProbe{Unknown: discover.ReasonUnsupportedInMode}
+		}
+		return parse.TrustProbe(discover.ProbeTrustPath(ctx, discover.Scope(opts.Scope), p))
+	}
+
+	env := environment()
+	if opts.User != nil {
+		env = parse.Environment(func(string) string { return "" }, func(p string) bool {
+			_, err := opts.User.FS.Lstat(p)
+			return err == nil
+		})
+	}
+
+	ui := parse.UnitInput{ID: UserUnit, Kind: "user", OS: goos, Mode: "local", Environment: env}
+	ru, err := modelUnit(ctx, ui, files, mcpid.Context{Home: r.Home()}, parse.TrustEnv{Home: r.Home(), Probe: probe}, nil, res, parsers)
+	if err != nil {
+		return rules.Unit{}, err
+	}
+
+	ru.Facts, ru.Feed = runFacts(opts), opts.Feed
+	applyVersions(ru.Nodes, opts.detected)
+
+	return ru, runRules(ctx, opts.Rules, ru, opts.Scope, res, kinds)
+}
+
+// addWalk records a unit's walk: its unit entry, diagnostics and, for a
+// walk cut short by a limit, the incomplete run (fail closed).
+func addWalk(res *Result, unit string, wr discover.WalkResult) {
+	res.Units = append(res.Units, UnitResult{ID: unit, FilesExamined: wr.FilesExamined})
+
+	for _, d := range wr.Diagnostics {
+		res.Diagnostics = append(res.Diagnostics, schemaDiagnostic(parse.NewDiagnostic(parse.Code(d.Code), parse.Location{Unit: unit, Path: d.Path}, "")))
+	}
+
+	if !wr.Complete {
+		res.Complete, res.IncompleteReason = false, wr.IncompleteReason
+		res.NotAssessed = append(res.NotAssessed, schema.NotAssessed{Unit: unit, Reason: wr.NotAssessed})
+	}
+}
+
+// linkFollowed reports whether the user file at the logical path was reached
+// through a symbolic link below the directory it is located from: the home
+// directory, a relocated root, or (for a system file) its own directory.
+func linkFollowed(r *paths.Resolver, logical string) bool {
+	dirs := []string{r.Home()}
+
+	for _, root := range r.Roots() {
+		if root.Var != "" {
+			dirs = append(dirs, root.Dir, filepath.Dir(root.Dir))
+		}
+	}
+
+	base, rest := "", ""
+
+	for _, d := range dirs {
+		k := r.Logical(d)
+		if tail, ok := strings.CutPrefix(logical, k); ok && (tail == "" || tail[0] == '/') && len(d) > len(base) {
+			base, rest = d, strings.TrimPrefix(tail, "/")
+		}
+	}
+
+	if base == "" {
+		base, rest = filepath.Dir(filepath.FromSlash(logical)), filepath.Base(logical)
+	}
+
+	realBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		return false
+	}
+
+	realFile, err := filepath.EvalSymlinks(filepath.Join(base, filepath.FromSlash(rest)))
+
+	return err == nil && realFile != filepath.Join(realBase, filepath.FromSlash(rest))
+}
+
+// modelUnit runs every model producer over the unit's candidates (stage 3,
+// scan-engine §3.4). A candidate that was not read is unparsed for the
+// kinds of its row other than file. Producer diagnostics go to res.
+func modelUnit(ctx context.Context, ui parse.UnitInput, files []walked, ids mcpid.Context, trust parse.TrustEnv, read func(string, int64) ([]byte, error), res *Result, parsers *workPool) (rules.Unit, error) {
+	ru := rules.Unit{ID: ui.ID}
+	var facts []model.Member
+	for _, f := range []struct{ key, value string }{{"environment", ui.Environment}, {"os", ui.OS}, {"mode", ui.Mode}} {
+		if f.value != "" {
+			facts = append(facts, model.Member{Key: f.key, Value: model.NewString(f.value, "", model.Loc{})})
+		}
+	}
+	ru.Scan = model.NewMap(facts, model.Loc{})
+
+	for _, f := range files {
+		fi := parse.FileInput{
+			Path: f.Path, Client: f.Pattern.Client, Scope: model.Scope(f.Pattern.Scope), Format: f.Pattern.Format,
+			Size: f.Size, AlsoReadBy: f.Pattern.AlsoReadBy, Keys: f.row.Keys,
+		}
+		if f.Symlink {
+			fi.Symlink = "inside"
+		}
+
+		// A found file makes its client present even when it was refused or
+		// unread; the refusal stays a diagnostic and an unparsed record.
+		res.ConfigFiles = append(res.ConfigFiles, ConfigFile{Unit: ui.ID, Client: f.Pattern.Client, Scope: string(f.Pattern.Scope), Path: f.Path, AlsoReadBy: f.Pattern.AlsoReadBy})
+		if f.Refused != "" || f.Unread || f.Content == nil {
+			kinds := slices.DeleteFunc(slices.Clone(f.row.Nodes), func(k string) bool { return k == parse.KindFile })
+			ru.Unparsed = append(ru.Unparsed, rules.UnparsedFile{Path: f.Path, Kinds: kinds})
+		} else {
+			fi.Parsed, fi.Settings, fi.Data = true, slices.Contains(f.row.Nodes, parse.KindSettings), f.Content
+		}
+
+		ui.Files = append(ui.Files, fi)
+	}
+
+	add := func(p parse.Produced) {
+		ru.Nodes = append(ru.Nodes, p.Nodes...)
+		for _, d := range p.Diagnostics {
+			res.Diagnostics = append(res.Diagnostics, schemaDiagnostic(d))
+		}
+
+		for _, up := range p.Unparsed {
+			ru.Unparsed = append(ru.Unparsed, rules.UnparsedFile{Path: up.Path, Kinds: up.Kinds})
+		}
+	}
+
+	candidates, err := candidateModels(ctx, parsers, ui, files, ids, trust, read)
+	if err != nil {
+		return rules.Unit{}, err
+	}
+	ru.Nodes = unitHeaders(ctx, ui, candidates)
+	if len(candidates) != len(files) {
+		return rules.Unit{}, errors.New("engine: model candidates do not match files")
+	}
+	for i, f := range files {
+		candidate := candidates[i]
+		// Permissions derive from the settings document. A failed settings
+		// parse (or a missing document) cannot mean an empty permission set.
+		if slices.Contains(f.row.Nodes, parse.KindPermissionRule) {
+			unparsed := slices.ContainsFunc(candidate.Unparsed, func(up parse.Unparsed) bool {
+				return slices.Contains(up.Kinds, parse.KindSettings)
+			})
+			for _, n := range candidate.Nodes {
+				if n.Kind == parse.KindSettings {
+					_, status := n.Root().Get("doc")
+					unparsed = unparsed || status != model.StatusFound
+				}
+			}
+			if unparsed {
+				candidate.Unparsed = append(candidate.Unparsed, parse.Unparsed{Unit: ui.ID, Path: f.Path, Kinds: []string{parse.KindPermissionRule}})
+			}
+		}
+		candidate.Nodes = slices.DeleteFunc(candidate.Nodes, func(n model.Node) bool {
+			return n.Kind == parse.KindUnit || n.Kind == parse.KindClient
+		})
+		add(candidate)
+	}
+
+	// Hooks inspect other files to detect shared-client consumption; commands
+	// may follow scripts and consume nodes from multiple files. Keep those
+	// unit-wide phases together, still on the shared parser pool.
+	err = parsers.run(ctx, 1, func(int) error {
+		pctx, cancel := parse.WithParseBudget(ctx)
+		defer cancel()
+		add(parse.ModelHooks(pctx, ui))
+		cmds := parse.ModelCommands(pctx, ui, parse.CommandInput{Nodes: slices.Clone(ru.Nodes), ReadFile: read})
+		cmds.Nodes = (&rules.Patterns{}).Annotate(cmds.Nodes)
+		add(cmds)
+		return nil
+	})
+	if err != nil {
+		return rules.Unit{}, err
+	}
+
+	return ru, nil
+}
+
+// runRules evaluates the rules over one modelled unit (stages 4 and 5).
+func runRules(ctx context.Context, rs []*rules.Rule, ru rules.Unit, scope string, res *Result, kinds map[string]bool) error {
+	for _, n := range ru.Nodes {
+		kinds[n.Kind] = true
+	}
+	res.Nodes = append(res.Nodes, ru.Nodes...)
+
+	facts := slices.DeleteFunc(slices.Clone(ru.Scan.Members()), func(m model.Member) bool { return m.Key == "scope" })
+	facts = append(facts, model.Member{Key: "scope", Value: model.NewString(scope, "", model.Loc{})})
+	ru.Scan = model.NewMap(facts, model.Loc{})
+	ru.Facts.Scopes = scannedScopes(scope)
+
+	// combined_with runs after all rules of the unit (scan-engine §4.6
+	// step 5), so findings of different rules in one job cross-reference.
+	var scored []Scored
+	for _, r := range rs {
+		findings, notAssessed, err := scoreRule(ctx, r, ru.ID, ru)
+		if err != nil {
+			return err
+		}
+
+		scored = append(scored, findings...)
+		res.NotAssessed = append(res.NotAssessed, notAssessed...)
+
+		for _, na := range notAssessed {
+			if na.Reason == rules.DiagDetectorError {
+				res.Diagnostics = append(res.Diagnostics, schema.Diagnostic{Code: rules.DiagDetectorError, Class: "error", Unit: ru.ID, RuleID: r.ID, Message: "detector failed"})
+			}
+			if na.Reason == "input_unparsed" && na.Detail == "local_action_unread" {
+				// The model keeps this input Unknown. Preserve strict failure
+				// without reporting an unread action as a detector crash.
+				res.Diagnostics = append(res.Diagnostics, schema.Diagnostic{
+					Code: string(parse.CodeParseError), Class: "error", Unit: ru.ID, RuleID: r.ID,
+					Path: na.Path, Message: "local action definition could not be parsed",
+				})
+			}
+		}
+	}
+
+	findings, err := finishFindings(scored)
+	if err != nil {
+		return err
+	}
+
+	res.Findings = append(res.Findings, findings...)
+
+	return nil
+}
+
+// scannedScopes returns the scopes a run with --scope scope scans, for the
+// requires block of a rule (scan-engine §4.2); an unknown scope scans
+// none, so a rule that requires a scope is not assessed (fail closed).
+func scannedScopes(scope string) []string {
+	switch scope {
+	case "repo", "user":
+		return []string{scope}
+	case "all":
+		return []string{"repo", "user"}
+	}
+
+	return nil
+}
+
+// runFacts are the run facts of the requires blocks: detect_versions only
+// with the flag, so that a rule needing it (SCN-707) is otherwise
+// requires_flag (scan-engine §4.2).
+func runFacts(opts Options) rules.Facts {
+	var f rules.Facts
+	if opts.DetectVersions {
+		f.Flags = append(f.Flags, "detect_versions")
+	}
+
+	if opts.Feed != nil {
+		f.Inputs = append(f.Inputs, "feed")
+	}
+
+	return f
+}
+
+// maxDiagMessage is the longest diagnostic message (secruna.scan/v1).
+const maxDiagMessage = 500
+
+// detect runs the client version detection when DetectVersions is set and
+// records the programs run, the versions and one binary_untrusted_location
+// warning per program that was not run (scan-engine §1.3).
+func detect(ctx context.Context, opts *Options, roots []string, res *Result) {
+	if !opts.DetectVersions {
+		return
+	}
+
+	d := opts.Detector
+	if d == nil {
+		d = versions.NewDetector(versions.Options{})
+	}
+
+	vr, first := d.Detect(ctx, roots...)
+	opts.detected = vr.Versions
+	if !first {
+		return
+	}
+
+	res.Executed, res.Versions = vr.Executed, vr.Versions
+
+	for _, r := range vr.Refused {
+		msg := r.Program + " at " + r.Path + " was not run: " + r.Reason
+		if len(msg) > maxDiagMessage {
+			msg = strings.ToValidUTF8(msg[:maxDiagMessage], "")
+		}
+
+		res.Diagnostics = append(res.Diagnostics, schema.Diagnostic{Code: versions.DiagUntrusted, Class: "warning", Message: msg})
+	}
+}
+
+// codeowners returns the CODEOWNERS file the walk selected and its rules
+// (nil when it was not read), or "" when there is none.
+func codeowners(files []walked) (string, *parse.Codeowners) {
+	for _, f := range files {
+		if path.Base(f.Path) != "CODEOWNERS" {
+			continue
+		}
+
+		if f.Content == nil {
+			return f.Path, nil
+		}
+
+		c, _ := parse.ReadCodeowners(f.Content)
+
+		return f.Path, c
+	}
+
+	return "", nil
+}
+
+// readUnder reads at most limit+1 bytes of a unit-relative file through the
+// unit root; the command and step producers follow local files with it.
+func readUnder(root *os.Root) func(string, int64) ([]byte, error) {
+	return func(name string, limit int64) ([]byte, error) {
+		f, err := root.Open(filepath.FromSlash(name))
+		if err != nil {
+			return nil, fmt.Errorf("engine: open %w", err)
+		}
+
+		defer func() { _ = f.Close() }()
+
+		data, err := io.ReadAll(io.LimitReader(f, limit+1))
+		if err != nil {
+			return nil, fmt.Errorf("engine: read %w", err)
+		}
+
+		return data, nil
+	}
+}
+
+// environment is the unit environment of scan-engine §3.4 from the
+// container marker files only: the engine reads no environment variable,
+// so ci is not detected here.
+func environment() string {
+	return parse.Environment(func(string) string { return "" }, func(p string) bool {
+		_, err := os.Lstat(p)
+		return err == nil
+	})
+}
+
+func sortedKinds(kinds map[string]bool) []string {
+	out := make([]string, 0, len(kinds))
+	for k := range kinds {
+		out = append(out, k)
+	}
+
+	slices.Sort(out)
+
+	return out
+}
+
+// mcpCommandsUnparsed marks a parser-refused MCP file (unparsed for
+// mcp_server but not command) unparsed for command too, for a command rule
+// whose subject file filter does not leave the file out (SCN-701): its
+// executable commands are unknown. Other rules see the list unchanged.
+func mcpCommandsUnparsed(r *rules.Rule, in []rules.UnparsedFile) []rules.UnparsedFile {
+	sel := r.Match.Selector
+	if sel == nil || !slices.Contains(sel.Subject.Kind.Values, parse.KindCommand) {
+		return in
+	}
+	// A filter that does not decode leaves files empty: every MCP file counts (fail closed).
+	var files rules.OneOrMany
+	if data := sel.Subject.Filter["file"]; len(data) > 0 && json.Unmarshal(data, &files) != nil {
+		files = rules.OneOrMany{}
+	}
+	out := slices.Clone(in)
+	for i, f := range out {
+		if slices.Contains(f.Kinds, parse.KindMCPServer) && !slices.Contains(f.Kinds, parse.KindCommand) &&
+			(len(files.Values) == 0 || slices.Contains(files.Values, f.Path)) {
+			out[i].Kinds = append(slices.Clone(f.Kinds), parse.KindCommand)
+		}
+	}
+	return out
+}
+
+// runRule evaluates one rule in one unit and builds its findings with the
+// final severity (stages 4 and 5); it is the single-rule form of runRules.
+func runRule(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) ([]schema.Finding, []schema.NotAssessed, error) {
+	scored, na, err := scoreRule(ctx, r, unit, ru)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	out, err := finishFindings(scored)
+
+	return out, na, err
+}
+
+// finishFindings runs combined_with over the scored findings of one unit and
+// converts them to records with their related[] cross-references.
+func finishFindings(scored []Scored) ([]schema.Finding, error) {
+	finals, err := Combine(scored)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]schema.Finding, 0, len(finals))
+	for _, f := range finals {
+		sf, err := schemaFinding(f.Finding)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, related := range f.Related {
+			sf.Related = append(sf.Related, schema.Related(related))
+		}
+
+		out = append(out, sf)
+	}
+
+	return out, nil
+}
+
+func nodeValue(n model.Node, key string) model.Value { v, _ := n.Root().Get(key); return v }
+
+// GroupOf returns the known model identities of a node for combined_with
+// grouping: workflow, job, step index and MCP server. Missing or Unknown
+// metadata stays empty, so the finding is in no group that needs it.
+func GroupOf(n model.Node) Group {
+	text := func(key string) string { s, _ := nodeValue(n, key).Str(); return s }
+	g := Group{Workflow: text("workflow"), Job: text("job"), Server: text("server")}
+	if n.Kind == parse.KindJob {
+		g.Job = text("id")
+	}
+	if i, ok := nodeValue(n, "index").Int(); ok && i >= 0 {
+		g.Step = strconv.FormatInt(i, 10)
+	}
+	return g
+}
+
+// scoreRule evaluates one rule in one unit and builds and scores its
+// findings (stages 4 and 5, steps 1 to 4 of §4.6), leaving combined_with to
+// finishFindings. A rule whose hits cannot all be built is not assessed for
+// the unit, and yields no finding (fail closed).
+func scoreRule(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) ([]Scored, []schema.NotAssessed, error) {
+	ru.Unparsed = mcpCommandsUnparsed(r, ru.Unparsed)
+	if planOnly(r) {
+		return scorePlan(ctx, r, unit, ru)
+	}
+
+	ev := rules.EvaluateContext(ctx, r, ru)
+
+	var notAssessed []schema.NotAssessed
+	for _, na := range ev.NotAssessed {
+		reason, detail := notAssessedReason(na.Reason)
+		notAssessed = append(notAssessed, schema.NotAssessed{RuleID: r.ID, Unit: unit, Path: na.Path, Reason: reason, Detail: detail})
+	}
+
+	if len(ev.Hits) == 0 {
+		return nil, notAssessed, nil
+	}
+
+	if r.Report.Aggregate == "unit" {
+		return scoreUnit(r, unit, ru, ev.Hits, notAssessed)
+	}
+
+	raws := make([]Raw, 0, len(ev.Hits))
+	for _, h := range ev.Hits {
+		raws = append(raws, Raw{Hit: h, Branch: h.Branch, Origin: originOf(h.Node), Scan: ru.Scan, Commands: ru.Nodes})
+	}
+
+	// built[i] is paired with ev.Hits[i] below: Build returns one finding per
+	// hit in input order (TestBuildKeepsOneFindingPerHitInInputOrder). Any
+	// other count leaves the rule not assessed instead of pairing a finding
+	// with the wrong hit (fail closed).
+	built, err := Build(r, raws)
+	if err != nil || len(built) != len(ev.Hits) {
+		return nil, append(notAssessed, schema.NotAssessed{RuleID: r.ID, Unit: unit, Reason: "rule_skipped", Detail: detailBuild}), nil
+	}
+
+	out := make([]Scored, 0, len(built))
+
+	for i, f := range built {
+		group := GroupOf(ev.Hits[i].Node)
+		if MissingJobGroup(ev.Hits[i].Node) {
+			notAssessed = append(notAssessed, schema.NotAssessed{RuleID: r.ID, Unit: unit, Path: ev.Hits[i].Node.File, Reason: "input_unparsed"})
+		}
+		applyCases(r, ev.Hits[i], ru, &f)
+		if d := ev.Hits[i].Detector; d != nil {
+			scored, err := Score(Input{Finding: f, Rule: r, DetectorConfidence: d.Confidence, Group: group, When: func(c *rules.Condition) rules.Tri {
+				return (rules.PlanHit{Hit: ev.Hits[i]}).When(c, ru, rules.Env{Scan: ru.Scan})
+			}})
+			if err != nil {
+				return nil, nil, err
+			}
+
+			out = append(out, scored)
+
+			continue
+		}
+
+		out = append(out, Scored{Finding: f, rule: r, group: group})
+	}
+
+	return out, notAssessed, nil
+}
+
+// planOnly reports a rule that rules.EvaluateContext leaves not assessed
+// and that therefore runs on its compiled plan, as in the rule-test harness:
+// a branch rule with severity cases, modifiers, combined_with or branch lets,
+// and a selector rule with let bindings or a unit_has/unit_lacks join in its
+// where (scan-engine §4.3). A rule with a requires block stays with
+// rules.EvaluateContext, which checks it.
+func planOnly(r *rules.Rule) bool {
+	if r.Requires != nil || r.Match.Detector != "" {
+		return false
+	}
+
+	if s := r.Match.Selector; s != nil && len(r.Match.Branches) == 0 {
+		return len(s.Let) > 0 || (s.Where != nil && hasJoin(s.Where))
+	}
+
+	if len(r.Match.Branches) == 0 || r.Match.Selector != nil {
+		return false
+	}
+
+	if len(r.Severity.Cases) > 0 || len(r.Severity.Modifiers) > 0 || len(r.Severity.CombinedWith) > 0 {
+		return true
+	}
+
+	return slices.ContainsFunc(r.Match.Branches, func(b rules.Branch) bool { return len(b.Let) > 0 })
+}
+
+// hasJoin reports whether c or a condition nested in it is a unit_has or
+// unit_lacks join, which rules.EvaluateContext does not evaluate.
+func hasJoin(c *rules.Condition) bool {
+	if c.UnitHas != nil || c.UnitLacks != nil {
+		return true
+	}
+
+	for _, list := range [][]rules.Condition{c.AllOf, c.AnyOf, c.NoneOf} {
+		for i := range list {
+			if hasJoin(&list[i]) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// compileRule compiles a rule to its plan. A built-in rule is compiled from
+// its source, which keeps the source order of its let bindings; a rule given
+// only as a struct must have independently bound lets.
+func compileRule(r *rules.Rule) (*rules.Plan, error) {
+	data, err := json.Marshal(r)
+	if err != nil {
+		return nil, fmt.Errorf("engine: encode rule: %w", err)
+	}
+
+	if source, err := builtin.Files.ReadFile(r.ID + ".yaml"); err == nil {
+		p, err := rules.Compile(source)
+		if err != nil {
+			return nil, fmt.Errorf("engine: compile built-in rule: %w", err)
+		}
+
+		if encoded, err := json.Marshal(p.Rule); err == nil && bytes.Equal(encoded, data) {
+			return p, nil
+		}
+	}
+
+	p, err := rules.Compile(data)
+	if err != nil {
+		return nil, fmt.Errorf("engine: compile rule: %w", err)
+	}
+
+	return p, nil
+}
+
+// scorePlan is scoreRule for a planOnly rule: evaluation, aggregation,
+// evidence and scoring as the rule-test harness does them.
+func scorePlan(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) ([]Scored, []schema.NotAssessed, error) {
+	p, err := compileRule(r)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	env := rules.Env{Scan: ru.Scan}
+	ev := p.EvaluateContext(ctx, ru, env)
+
+	var na []schema.NotAssessed
+	for _, n := range ev.NotAssessed {
+		reason, detail := notAssessedReason(n.Reason)
+		na = append(na, schema.NotAssessed{RuleID: r.ID, Unit: unit, Path: n.Path, Reason: reason, Detail: detail})
+	}
+
+	return scoreGroups(p, r, unit, ru, ev.Hits, na)
+}
+
+// notAssessedReason maps a rule's not_assessed reason onto the closed list of
+// scan-engine §4.5 item 1 and returns the original model reason as the
+// detail when it was mapped. An unmapped reason becomes detector_error, never
+// a pass-through, so the JSON output keeps to the scan-v1 enum.
+func notAssessedReason(reason string) (string, string) {
+	switch reason {
+	case "input_unparsed", "git_state_unknown", "requires_flag", "requires_permission", "scope_not_scanned",
+		"unsupported_in_mode", "tree_truncated", "detector_error", "rule_limit_exceeded",
+		"introspection_unavailable", "rule_skipped":
+		return reason, ""
+	case "default_workflow_permissions_unknown":
+		// The default comes only from gha.default_workflow_permissions or
+		// --github-settings (scan-engine §7 item 3).
+		return "requires_flag", reason
+	case "permissions_unparsed", "local_action_unread":
+		return "input_unparsed", reason
+	default:
+		return "detector_error", reason
+	}
+}
+
+// scoreUnit is scoreRule for an aggregate: unit rule whose hits
+// rules.EvaluateContext found (it checked the requires block): the hits are
+// grouped, built and scored on the compiled plan, as scorePlan does.
+func scoreUnit(r *rules.Rule, unit string, ru rules.Unit, hits []rules.Hit, na []schema.NotAssessed) ([]Scored, []schema.NotAssessed, error) {
+	p, err := compileRule(r)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// Index is the hit's position, not its node's: no two hits share a
+	// subject, so Aggregate drops no hit as a same-anchor duplicate of
+	// another branch (no finding lost).
+	planHits := make([]rules.PlanHit, 0, len(hits))
+	for i, h := range hits {
+		planHits = append(planHits, rules.PlanHit{Hit: h, Index: i, Branch: h.Branch})
+	}
+
+	return scoreGroups(p, r, unit, ru, planHits, na)
+}
+
+// scoreGroups aggregates, builds and scores the plan hits of rule r in one
+// unit; na are the not_assessed records of the evaluation.
+func scoreGroups(p *rules.Plan, r *rules.Rule, unit string, ru rules.Unit, hits []rules.PlanHit, na []schema.NotAssessed) ([]Scored, []schema.NotAssessed, error) {
+	env := rules.Env{Scan: ru.Scan}
+
+	groups := p.Aggregate(hits, env)
+	if len(groups) == 0 {
+		return nil, na, nil
+	}
+
+	raws := make([]Raw, 0, len(groups))
+	for _, g := range groups {
+		h := g.Hits[0]
+		raws = append(raws, Raw{Hit: h.Hit, Branch: h.Branch, Origin: originOf(h.Node), Lets: h.Lets, Scan: ru.Scan, Commands: ru.Nodes, Others: OtherHits(r, g)})
+	}
+
+	// The groups are made; Build builds one finding per group. Only a unit
+	// aggregate changes the finding itself (path '.', anchor unit:,
+	// related_locations); the other aggregates are built from the first hit.
+	buildRule := *r
+	if buildRule.Report.Aggregate != "unit" {
+		buildRule.Report.Aggregate = ""
+	}
+
+	built, err := Build(&buildRule, raws)
+	if err != nil || len(built) != len(groups) {
+		return nil, append(na, schema.NotAssessed{RuleID: r.ID, Unit: unit, Reason: "rule_skipped", Detail: detailBuild}), nil
+	}
+
+	out := make([]Scored, 0, len(built))
+	for i, f := range built {
+		h := groups[i].Hits[0]
+		if MissingJobGroup(h.Node) {
+			na = append(na, schema.NotAssessed{RuleID: r.ID, Unit: unit, Path: h.Node.File, Reason: "input_unparsed"})
+		}
+
+		var evidence map[string]model.Value
+		confidence := ""
+		if h.Detector != nil {
+			evidence, confidence = h.Detector.Evidence, h.Detector.Confidence
+		}
+
+		f.Evidence = p.Fields(groups[i], evidence)
+		fallback, _ := nodeValue(h.Node, "parse_fallback").Bool()
+
+		s, err := Score(Input{Finding: f, Rule: r, DetectorConfidence: confidence, Fallback: fallback, Group: GroupOf(h.Node), When: func(c *rules.Condition) rules.Tri {
+			return h.When(c, ru, env)
+		}})
+		if err != nil {
+			return nil, na, err
+		}
+
+		out = append(out, s)
+	}
+
+	return out, na, nil
+}
+
+// OtherHits are the hits of group g after the first for a rule with
+// aggregate: unit (Raw.Others), used by the pipeline and the rule-test
+// harness alike; nil for every other rule.
+func OtherHits(r *rules.Rule, g rules.Group) []rules.Hit {
+	if r.Report.Aggregate != "unit" || len(g.Hits) < 2 {
+		return nil
+	}
+
+	out := make([]rules.Hit, 0, len(g.Hits)-1)
+	for _, h := range g.Hits[1:] {
+		out = append(out, h.Hit)
+	}
+
+	return out
+}
+
+// OriginOf is the origin of a node, used by the pipeline and the rule-test
+// harness alike. A command node is at its command's source position; a
+// followed script, script, profile or alias line is anchored by its
+// normalised line (KeyLine), an alias by its whole profile line. Other
+// nodes are at the pointer of the entry in their file, read from the node's
+// key field (/mcpServers/<name>).
+func OriginOf(n model.Node) Origin { return originOf(n) }
+
+// SchemaClient is the result schema's client id of a discovery client id
+// (schemaClient), used by the pipeline and the rule-test harness alike.
+func SchemaClient(id string) string { return schemaClient(id) }
+
+// MissingJobGroup reports unavailable workflow/job identity on a job, step,
+// or workflow command. Such findings cannot be assessed for job combinations.
+func MissingJobGroup(n model.Node) bool {
+	source, _ := nodeValue(n, "source_kind").Str()
+	if n.Kind != parse.KindJob && n.Kind != parse.KindStep &&
+		(n.Kind != parse.KindCommand || source != "gha_run") {
+		return false
+	}
+	g := GroupOf(n)
+	return g.Workflow == "" || g.Job == ""
+}
+
+func originOf(n model.Node) Origin {
+	var o Origin
+
+	// A workflow step is at /jobs/<job>/steps/<index> when both are known.
+	if n.Kind == parse.KindStep {
+		g := GroupOf(n)
+		if g.Job != "" && g.Step != "" {
+			o.Base = []Segment{{Name: "jobs"}, {Name: g.Job}, {Name: "steps"}, {Name: g.Step}}
+		}
+
+		return o
+	}
+
+	if n.Kind == "command" {
+		command, _ := n.Root().Get("command_line")
+		o.Loc = command.Loc()
+
+		kind, _ := n.Root().Get("source_kind")
+		switch s, _ := kind.Str(); s {
+		case "followed_script", "script_line", "profile_line":
+			o.KeyFormat = KeyLine
+			o.Line, _ = command.Str()
+
+			return o
+		case "alias":
+			// The anchor is the whole profile line; command_line is only
+			// the alias body (scan-engine §5.5).
+			line, _ := n.Root().Get("source_line")
+			o.KeyFormat = KeyLine
+			o.Line, _ = line.Str()
+
+			return o
+		}
+	}
+
+	key, st := n.Root().Get("key")
+	if st != model.StatusFound {
+		return o
+	}
+
+	s, ok := key.Str()
+	if !ok || !strings.HasPrefix(s, "/") {
+		return o
+	}
+
+	for _, tok := range strings.Split(s[1:], "/") {
+		o.Base = append(o.Base, Segment{Name: strings.ReplaceAll(strings.ReplaceAll(tok, "~1", "/"), "~0", "~")})
+	}
+
+	return o
+}
+
+// applyCases applies the severity and confidence cases of the rule
+// (scan-engine §4.6 step 2): the first case with a severity whose when is
+// T sets the severity, likewise for confidence; a case that is U does not
+// apply. Standard modifiers, managed scope and combined_with are not built
+// yet.
+func applyCases(r *rules.Rule, h rules.Hit, ru rules.Unit, f *Finding) {
+	// []Modifier, so that combined_with appends to it (Combine).
+	var mods []Modifier
+
+	sevSet, confSet := false, false
+	ph := rules.PlanHit{Hit: h}
+
+	for _, c := range r.Severity.Cases {
+		if ph.When(&c.When, ru, rules.Env{Scan: ru.Scan}) != rules.True {
+			continue
+		}
+
+		if c.Severity != "" && !sevSet {
+			sevSet = true
+
+			if c.Severity != f.Severity {
+				m := Modifier{Modifier: "case:" + c.ID, From: f.Severity, To: c.Severity}
+				if c.Note != nil {
+					m.Note = *c.Note
+				}
+
+				mods = append(mods, m)
+				f.Severity = c.Severity
+			}
+		}
+
+		if c.Confidence != "" && !confSet {
+			confSet = true
+			f.Confidence = c.Confidence
+		}
+	}
+
+	if len(mods) > 0 {
+		f.Evidence["severity_modifiers"] = mods
+	}
+}
+
+// schemaFinding converts a finding to the record of secruna.scan/v1.
+func schemaFinding(f Finding) (schema.Finding, error) {
+	ev, err := json.Marshal(f.Evidence)
+	if err != nil {
+		return schema.Finding{}, fmt.Errorf("engine: encode evidence of %s: %w", f.RuleID, err)
+	}
+
+	related := make([]schema.RelatedLocation, len(f.RelatedLocations))
+	for i, loc := range f.RelatedLocations {
+		related[i] = schema.RelatedLocation{Location: schema.Location(loc)}
+	}
+	return schema.Finding{
+		RelatedLocations: related,
+		ID:               f.ID, RuleID: f.RuleID, RuleVersion: f.RuleVersion, Severity: f.Severity, Confidence: f.Confidence,
+		Title: f.Title, Message: f.Message, Target: f.Target, ASI: f.ASI, Unit: f.Unit, Client: schemaClient(f.Client),
+		Location: schema.Location(f.Location), Scope: f.Scope, GitTracked: f.GitTracked, Evidence: ev,
+		Remediation: f.Remediation, References: f.References, Fingerprint: f.Fingerprint,
+	}, nil
+}
+
+// schemaClient is the result schema's client id ($defs/client of
+// secruna.scan/v1) for a discovery client id. Discovery names Gemini CLI
+// "gemini" and the cross-tool rows (scripts, shell profiles) "cross-tool";
+// those and any id outside the enum are generic. The rule-test harness uses
+// it too (SchemaClient).
+func schemaClient(id string) string {
+	switch id {
+	case "gemini":
+		return "gemini-cli"
+	case "claude-code", "cursor", "codex", "copilot", "vscode", "claude-desktop", "gemini-cli", "windsurf", "github-actions":
+		return id
+	}
+
+	return "generic"
+}
+
+func schemaDiagnostic(d parse.Diagnostic) schema.Diagnostic {
+	return schema.Diagnostic{
+		Code: string(d.Code), Class: string(d.Class), Unit: d.Unit, Path: d.Path,
+		Line: d.Line, Column: d.Column, Key: d.Key, RuleID: d.RuleID, Message: d.Message,
+	}
+}
+
+// applyVersions fills client.version before rules consume the model.
+func applyVersions(nodes []model.Node, detected []versions.Version) {
+	for i := range nodes {
+		n := &nodes[i]
+		if n.Kind != parse.KindClient {
+			continue
+		}
+		for _, v := range detected {
+			if v.Client != n.Client {
+				continue
+			}
+			for j := range n.Fields {
+				if n.Fields[j].Key == "version" {
+					n.Fields[j].Value = model.NewString(v.Version, "version", model.Loc{})
+				}
+			}
+			break
+		}
+	}
+}

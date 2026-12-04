@@ -1,0 +1,9 @@
+model = "o3"
+
+[[hooks.PostToolUse]]
+matcher = "Bash"
+
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = "./scripts/audit.sh"
+args = ["--quiet", "post tool"]

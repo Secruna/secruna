@@ -1,0 +1,9 @@
+{
+  "jobs": [
+    {"id": 7001, "run_id": 1001, "workflow_name": "sarif-upload", "head_branch": "main", "name": "replay", "status": "completed", "conclusion": "success", "completed_at": "2026-11-30T03:31:00Z"},
+    {"id": 7002, "run_id": 1001, "workflow_name": "sarif-upload", "head_branch": "main", "name": "upload", "status": "completed", "conclusion": "failure", "completed_at": "2026-11-30T03:52:00Z"},
+    {"id": 7003, "run_id": 1002, "workflow_name": "sarif-upload", "head_branch": "task/acme-branch", "name": "upload", "status": "completed", "conclusion": "success", "completed_at": "2026-11-30T09:12:00Z"},
+    {"id": 7004, "run_id": 1003, "workflow_name": "ci", "head_branch": "main", "name": "upload", "status": "completed", "conclusion": "success", "completed_at": "2026-11-30T10:00:00Z"},
+    {"id": 7005, "run_id": 1004, "workflow_name": "sarif-upload", "head_branch": "main", "name": "upload", "status": "in_progress", "conclusion": null, "completed_at": null}
+  ]
+}

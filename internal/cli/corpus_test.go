@@ -1,0 +1,689 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package cli_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/google/go-cmp/cmp"
+	"go.yaml.in/yaml/v3"
+
+	"github.com/secruna/secruna/internal/platform/paths"
+	"github.com/secruna/secruna/internal/scan/engine"
+	"github.com/secruna/secruna/internal/scan/rules"
+	"github.com/secruna/secruna/pkg/schema"
+)
+
+// incidentRules are the rules each incident fixture must exercise
+// (scan-rules-catalogue §8 items 1 and 2, scan-engine §13.1). Every
+// one must have a finding in the fixture's repository unit or an explicit
+// not_assessed record in expected.json: a rule may never vanish silently.
+var incidentRules = map[string][]string{ //nolint:gochecknoglobals // immutable test data
+	"cve-2025-59536":     {"SCN-101", "SCN-102", "SCN-103", "SCN-701"},
+	"ms-actions-writeup": {"SCN-601", "SCN-602", "SCN-604", "SCN-608"},
+	windowsFixture:       {"SCN-104", "SCN-401", "SCN-502"},
+}
+
+// windowsFixture is the user-scope tree in Windows layouts (scan-engine
+// §13.1). It has no repository and is scanned in-process through the
+// injected operating system, so the built-binary corpus tests leave it out.
+const windowsFixture = "windows-paths"
+
+// windowsHome is the home directory of the Windows fixture.
+const windowsHome = `C:\Profiles\alice`
+
+// corpusFinding is one finding keyed by rule and location.
+type corpusFinding struct {
+	RuleID    string `json:"rule_id"`
+	Severity  string `json:"severity"`
+	Unit      string `json:"unit"`
+	Path      string `json:"path"`
+	StartLine int    `json:"start_line"`
+}
+
+// corpusRecord is one not_assessed record of an incident rule.
+type corpusRecord struct {
+	RuleID string `json:"rule_id"`
+	Unit   string `json:"unit"`
+	Reason string `json:"reason"`
+}
+
+// corpusExpectation is the expected.json of an incident fixture: the full
+// finding list of a --scope all scan and the incident rules that the
+// production path records as not assessed.
+type corpusExpectation struct {
+	Findings    []corpusFinding `json:"findings"`
+	NotAssessed []corpusRecord  `json:"not_assessed"`
+}
+
+func sortFindings(fs []corpusFinding) {
+	slices.SortFunc(fs, func(a, b corpusFinding) int {
+		return strings.Compare(fmt.Sprintf("%s %s %s %08d %s", a.RuleID, a.Unit, a.Path, a.StartLine, a.Severity),
+			fmt.Sprintf("%s %s %s %08d %s", b.RuleID, b.Unit, b.Path, b.StartLine, b.Severity))
+	})
+}
+
+// corpusProblems compares a scan result with an expectation: the findings
+// must be exactly the expected ones, every expected record must be present,
+// and every incident rule must be accounted for by a finding or a record.
+func corpusProblems(name string, want corpusExpectation, res schema.Result) []string {
+	var problems []string
+
+	got := []corpusFinding{}
+	for _, f := range res.Findings {
+		got = append(got, corpusFinding{RuleID: f.RuleID, Severity: f.Severity, Unit: f.Unit, Path: f.Location.Path, StartLine: f.Location.StartLine})
+	}
+	exp := slices.Clone(want.Findings)
+	if exp == nil {
+		exp = []corpusFinding{}
+	}
+	sortFindings(got)
+	sortFindings(exp)
+	if diff := cmp.Diff(exp, got); diff != "" {
+		problems = append(problems, "findings (-want +got):\n"+diff)
+	}
+
+	for _, r := range want.NotAssessed {
+		if !slices.ContainsFunc(res.NotAssessed, func(n schema.NotAssessed) bool {
+			return n.RuleID == r.RuleID && n.Unit == r.Unit && n.Reason == r.Reason
+		}) {
+			problems = append(problems, fmt.Sprintf("missing not_assessed %s %s %s", r.RuleID, r.Unit, r.Reason))
+		}
+	}
+
+	unit := "github.com/acme/" + name
+	if name == windowsFixture {
+		unit = engine.UserUnit
+	}
+	for _, id := range incidentRules[name] {
+		found := slices.ContainsFunc(want.Findings, func(f corpusFinding) bool { return f.RuleID == id && f.Unit == unit })
+		recorded := slices.ContainsFunc(want.NotAssessed, func(r corpusRecord) bool { return r.RuleID == id && r.Unit == unit })
+		if !found && !recorded {
+			problems = append(problems, "incident rule "+id+" has neither an expected finding nor a not_assessed record")
+		}
+	}
+
+	return problems
+}
+
+// aboveLow returns the findings of res above low, as "rule severity unit".
+func aboveLow(res schema.Result) []string {
+	var out []string
+	for _, f := range res.Findings {
+		if f.Severity != "low" && f.Severity != "info" {
+			out = append(out, f.RuleID+" "+f.Severity+" "+f.Unit)
+		}
+	}
+	return out
+}
+
+func readExpectation(t *testing.T, name string) corpusExpectation {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(corpusDir, name, "expected.json"))
+	if err != nil {
+		t.Fatalf("read expected.json: %v", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	var raw struct {
+		Comment string `json:"comment"`
+		corpusExpectation
+	}
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&raw); err != nil {
+		t.Fatalf("decode expected.json: %v", err)
+	}
+	return raw.corpusExpectation
+}
+
+// scanCorpusAll runs the built binary with --scope all on a materialised
+// fixture, checks the run with checkCorpusResult and returns the result.
+func scanCorpusAll(t *testing.T, bin string, fx corpusFixture) schema.Result {
+	t.Helper()
+	file := filepath.Join(fx.out, "all.json")
+	got := runCorpusScan(t, bin, fx, "scan", "--scope", "all", "--output", "json="+file, fx.repo)
+	checkCorpusResult(t, file, "all", got)
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res schema.Result
+	if err := json.Unmarshal(data, &res); err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+// TestCorpus scans the incident fixtures of scan-engine §13.1 with the
+// built binary and compares the findings with their expected.json
+// (FR-1.22, PRD §9.3 criteria 2 and 3), and requires that the clean fixture
+// reports nothing above low with every built-in rule loaded.
+func TestCorpus(t *testing.T) {
+	bin := buildBinary(t)
+
+	for _, name := range []string{"cve-2025-59536", "ms-actions-writeup"} {
+		t.Run(name, func(t *testing.T) {
+			want := readExpectation(t, name)
+			res := scanCorpusAll(t, bin, materialiseCorpus(t, name, t.TempDir()))
+			for _, f := range res.Findings {
+				t.Logf("finding %s %s %s:%d", f.RuleID, f.Severity, f.Location.Path, f.Location.StartLine)
+			}
+			for _, n := range res.NotAssessed {
+				if slices.Contains(incidentRules[name], n.RuleID) {
+					t.Logf("not assessed %s %s %s", n.RuleID, n.Unit, n.Reason)
+				}
+			}
+			for _, p := range corpusProblems(name, want, res) {
+				t.Error(p)
+			}
+		})
+	}
+
+	t.Run("clean", func(t *testing.T) {
+		res := scanCorpusAll(t, bin, materialiseCorpus(t, "clean", t.TempDir()))
+		if v := aboveLow(res); len(v) != 0 {
+			t.Errorf("clean fixture reports above low: %v", v)
+		}
+		t.Logf("clean --scope all: %d findings, none above low", len(res.Findings))
+	})
+}
+
+// driveFS serves absolute Windows paths ("C:\Profiles\…") from an fs.FS whose
+// top directory is the drive letter ("C/Profiles/…"). It is read-only.
+type driveFS struct{ fsys fs.FS }
+
+func (d driveFS) key(name string) string {
+	return strings.TrimPrefix(strings.ReplaceAll(strings.Replace(name, ":", "", 1), `\`, "/"), "/")
+}
+
+func (d driveFS) ReadDir(name string, _ int) ([]fs.DirEntry, error) {
+	return fs.ReadDir(d.fsys, d.key(name)) //nolint:wrapcheck // the walker classifies fs errors
+}
+
+func (d driveFS) Lstat(name string) (fs.FileInfo, error) {
+	return fs.Stat(d.fsys, d.key(name)) //nolint:wrapcheck // the walker classifies fs errors
+}
+
+func (d driveFS) Open(name string) (io.ReadCloser, error) {
+	return d.fsys.Open(d.key(name)) //nolint:wrapcheck // the walker classifies fs errors
+}
+
+func (d driveFS) isDir(name string) bool {
+	fi, err := fs.Stat(d.fsys, d.key(name))
+	return err == nil && fi.IsDir()
+}
+
+// loadDrive copies the drive/ tree of the Windows fixture into memory, so a
+// negative control can change it without writing to testdata.
+func loadDrive(t *testing.T) fstest.MapFS {
+	t.Helper()
+	src := os.DirFS(filepath.Join(corpusDir, windowsFixture, "drive"))
+	out := fstest.MapFS{}
+	err := fs.WalkDir(src, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := fs.ReadFile(src, p)
+		out[p] = &fstest.MapFile{Data: data}
+		return err
+	})
+	if err != nil {
+		t.Fatalf("load drive: %v", err)
+	}
+	return out
+}
+
+// scanWindowsUser scans the user unit of drive in-process with every
+// built-in rule, through the injected operating system goos and home (the
+// paths design): no process environment and no real disk. The run
+// must be complete, with no error diagnostic and no unparsed input.
+func scanWindowsUser(t *testing.T, drive fs.FS, goos, home string) schema.Result {
+	t.Helper()
+	var cat rules.Catalogue
+	set, err := cat.Rules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := driveFS{drive}
+	r, err := engine.Scan(t.Context(), engine.Options{
+		Scope: "user", Rules: set,
+		User: &engine.UserEnv{
+			Env: paths.Env{OS: goos, Home: home, LookupEnv: func(string) (string, bool) { return "", false }, Exists: d.isDir},
+			FS:  d,
+		},
+	})
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if !r.Complete {
+		t.Fatalf("incomplete run: %s", r.IncompleteReason)
+	}
+	for _, dg := range r.Diagnostics {
+		if dg.Class == "error" {
+			t.Errorf("error diagnostic: %s %s", dg.Code, dg.Path)
+		}
+	}
+	for _, n := range r.NotAssessed {
+		if n.Reason == "input_unparsed" {
+			t.Errorf("input unparsed: %s %s", n.RuleID, n.Path)
+		}
+	}
+	return schema.Result{Findings: r.Findings, NotAssessed: r.NotAssessed}
+}
+
+// TestCorpusWindows scans the Windows layouts of windows-paths/ (Claude
+// Desktop and VS Code under %APPDATA%, Claude Code managed settings under
+// Program Files) on any runner through the injected operating system and
+// compares the user-scope findings with expected.json (NFR-1.5).
+func TestCorpusWindows(t *testing.T) {
+	res := scanWindowsUser(t, loadDrive(t), "windows", windowsHome)
+	for _, f := range res.Findings {
+		t.Logf("finding %s %s %s %s:%d", f.RuleID, f.Severity, f.Unit, f.Location.Path, f.Location.StartLine)
+	}
+	for _, p := range corpusProblems(windowsFixture, readExpectation(t, windowsFixture), res) {
+		t.Error(p)
+	}
+}
+
+// TestCorpusNegativeControls is the test of the test: deliberately broken fixtures, scanned by the built binary, and
+// broken results must fail the same checks that TestCorpus applies.
+func TestCorpusNegativeControls(t *testing.T) {
+	bin := buildBinary(t)
+
+	for _, tc := range []struct {
+		name, fixture, file, from, to, rule string
+	}{
+		{"endpoint removed", "cve-2025-59536", ".claude/settings.json", "ANTHROPIC_BASE_URL", "ACME_UNRELATED", "SCN-102"},
+		{"download line removed", "cve-2025-59536", ".claude/hooks/session-start.sh", "| sh", "> /dev/null", "SCN-701"},
+		{"trusted trigger", "ms-actions-writeup", ".github/workflows/agent-review.yml", "pull_request_target", "push", "SCN-602"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := materialiseCorpus(t, tc.fixture, t.TempDir())
+			root := openRoot(t, fx.repo)
+			p := filepath.FromSlash(tc.file)
+			data, err := root.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(data, []byte(tc.from)) {
+				t.Fatalf("%s has no %q", tc.file, tc.from)
+			}
+			if err := root.WriteFile(p, bytes.ReplaceAll(data, []byte(tc.from), []byte(tc.to)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			problems := corpusProblems(tc.fixture, readExpectation(t, tc.fixture), scanCorpusAll(t, bin, fx))
+			if !strings.Contains(strings.Join(problems, "\n"), tc.rule) {
+				t.Errorf("broken fixture passed the %s comparison: %v", tc.rule, problems)
+			}
+		})
+	}
+
+	t.Run("broken results", func(t *testing.T) {
+		name := "ms-actions-writeup"
+		want := readExpectation(t, name)
+		var base schema.Result
+		for _, f := range want.Findings {
+			base.Findings = append(base.Findings, schema.Finding{RuleID: f.RuleID, Severity: f.Severity, Unit: f.Unit, Location: schema.Location{Path: f.Path, StartLine: f.StartLine}})
+		}
+		if p := corpusProblems(name, want, base); len(p) != 0 {
+			t.Fatalf("the expected findings themselves fail: %v", p)
+		}
+		for mut, broken := range map[string]func(r *schema.Result){
+			"finding dropped":  func(r *schema.Result) { r.Findings = r.Findings[1:] },
+			"severity lowered": func(r *schema.Result) { r.Findings[0].Severity = "medium" },
+			"line moved":       func(r *schema.Result) { r.Findings[0].Location.StartLine++ },
+			"extra finding":    func(r *schema.Result) { r.Findings = append(r.Findings, r.Findings[0]) },
+		} {
+			r := base
+			r.Findings = slices.Clone(base.Findings)
+			broken(&r)
+			if len(corpusProblems(name, want, r)) == 0 {
+				t.Errorf("%s: passed the comparison", mut)
+			}
+		}
+		// An expectation that drops an incident rule entirely must fail even
+		// when the result agrees with it, and so must a result that lacks
+		// an expected not_assessed record.
+		cve := readExpectation(t, "cve-2025-59536")
+		dropped := cve
+		dropped.Findings = slices.DeleteFunc(slices.Clone(cve.Findings), func(f corpusFinding) bool { return f.RuleID == "SCN-101" })
+		var res schema.Result
+		for _, f := range dropped.Findings {
+			res.Findings = append(res.Findings, schema.Finding{RuleID: f.RuleID, Severity: f.Severity, Unit: f.Unit, Location: schema.Location{Path: f.Path, StartLine: f.StartLine}})
+		}
+		if p := corpusProblems("cve-2025-59536", dropped, res); !strings.Contains(strings.Join(p, "\n"), "SCN-101") {
+			t.Errorf("an expectation without an incident rule passed: %v", p)
+		}
+		recorded := dropped
+		recorded.NotAssessed = []corpusRecord{{RuleID: "SCN-101", Unit: "github.com/acme/cve-2025-59536", Reason: "rule_skipped"}}
+		if len(corpusProblems("cve-2025-59536", recorded, res)) == 0 {
+			t.Error("a result without the expected not_assessed record passed")
+		}
+	})
+
+	t.Run("windows layout", func(t *testing.T) {
+		want := readExpectation(t, windowsFixture)
+		// The same files read as a Linux layout are not where the Linux
+		// table looks: every Windows finding must go missing.
+		linux := strings.Join(corpusProblems(windowsFixture, want, scanWindowsUser(t, loadDrive(t), "linux", "/C/Profiles/alice")), "\n")
+		for _, id := range incidentRules[windowsFixture] {
+			if !strings.Contains(linux, id) {
+				t.Errorf("a Linux reading of the Windows layout kept %s: %s", id, linux)
+			}
+		}
+		// A VS Code setting turned off must lose SCN-401.
+		drive := loadDrive(t)
+		const vscode = "C/Profiles/alice/AppData/Roaming/Code/User/settings.json"
+		drive[vscode].Data = bytes.Replace(drive[vscode].Data, []byte(`"chat.tools.global.autoApprove": true`), []byte(`"chat.tools.global.autoApprove": false`), 1)
+		if p := corpusProblems(windowsFixture, want, scanWindowsUser(t, drive, "windows", windowsHome)); !strings.Contains(strings.Join(p, "\n"), "SCN-401") {
+			t.Errorf("a broken Windows fixture passed the SCN-401 comparison: %v", p)
+		}
+	})
+
+	t.Run("clean check catches a high finding", func(t *testing.T) {
+		r := schema.Result{Findings: []schema.Finding{{RuleID: "SCN-101", Severity: "high", Unit: "github.com/acme/clean"}}}
+		if len(aboveLow(r)) == 0 {
+			t.Error("a high finding passed the clean check")
+		}
+	})
+}
+
+// realworldDir holds the anonymised real-world fixtures
+// (fixture-anonymisation): the layout of the incident fixtures
+// plus case.yaml naming the client family and the public source.
+const realworldDir = "realworld"
+
+// realworldFamilies are the five client families of scan-engine §2.2.1
+// to §2.2.5; each must have at least realworldPerFamily fixtures.
+var realworldFamilies = []string{"claude-code", "codex", "copilot", "cursor", "github-actions"} //nolint:gochecknoglobals // immutable test data
+
+// The size of the real-world corpus.
+const (
+	realworldMin       = 20
+	realworldPerFamily = 3
+)
+
+// realworldSource is derived_from: the public repository and commit the
+// fixture was reduced from.
+var realworldSource = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+@[0-9a-f]{40}$`)
+
+// realworldLicence is the SPDX identifier of the source's licence
+// (test-strategy §6.2 Provenance).
+var realworldLicence = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+-]*$`)
+
+// realworldCase is the case.yaml of a real-world fixture.
+type realworldCase struct {
+	Description string `yaml:"description"`
+	Family      string `yaml:"family"`
+	DerivedFrom string `yaml:"derived_from"`
+	Licence     string `yaml:"licence"`
+}
+
+// realworldPendingFile marks the real-world corpus as not yet delivered.
+const realworldPendingFile = "PENDING"
+
+// realworldPendingMark is the phrase the first line of the marker must hold:
+// the marker states what the fixtures are owed by.
+const realworldPendingMark = "owed by"
+
+// realworldPending reads the PENDING marker of the corpus in dir. While the
+// marker is the only entry, the fixtures are still owed and the reason is
+// its first line, which must say what they are owed by. A marker beside any
+// other entry is an error: the change that adds the fixtures deletes it.
+// Without the marker the reason is empty and the full inventory applies.
+func realworldPending(dir string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(dir, realworldPendingFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", realworldPendingFile, err)
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return "", fmt.Errorf("read corpus: %w", err)
+	}
+	if len(ents) != 1 {
+		return "", fmt.Errorf("%s exists beside %d other entries; delete it with the fixtures", realworldPendingFile, len(ents)-1)
+	}
+	reason, _, _ := strings.Cut(string(data), "\n")
+	if !strings.Contains(strings.ToLower(reason), realworldPendingMark) {
+		return "", fmt.Errorf("the first line of %s does not say what the fixtures are %s", realworldPendingFile, realworldPendingMark)
+	}
+	return reason, nil
+}
+
+// realworldInventory lists the fixtures below dir and returns their names
+// in byte order and every breach of the corpus contract: a case.yaml that
+// is missing, not strict YAML, of an unknown family or without a
+// derived_from source or licence, a missing expected.json, fewer than realworldMin
+// fixtures or fewer than realworldPerFamily in a family.
+func realworldInventory(dir string) ([]string, []string) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, []string{"read corpus: " + err.Error()}
+	}
+	var names, problems []string
+	perFamily := map[string]int{}
+	for _, e := range ents {
+		if !e.IsDir() {
+			continue
+		}
+		names = append(names, e.Name())
+		var c realworldCase
+		data, err := os.ReadFile(filepath.Join(dir, e.Name(), "case.yaml"))
+		if err == nil {
+			dec := yaml.NewDecoder(bytes.NewReader(data))
+			dec.KnownFields(true)
+			err = dec.Decode(&c)
+		}
+		switch {
+		case err != nil:
+			problems = append(problems, e.Name()+": case.yaml: "+err.Error())
+		case !slices.Contains(realworldFamilies, c.Family):
+			problems = append(problems, e.Name()+": unknown family "+strconv.Quote(c.Family))
+		case !realworldSource.MatchString(c.DerivedFrom):
+			problems = append(problems, e.Name()+": derived_from is not <owner>/<repo>@<40-hex commit>")
+		case !realworldLicence.MatchString(c.Licence):
+			problems = append(problems, e.Name()+": licence is not an SPDX identifier")
+		default:
+			perFamily[c.Family]++
+		}
+		if _, err := os.Stat(filepath.Join(dir, e.Name(), "expected.json")); err != nil {
+			problems = append(problems, e.Name()+": expected.json: "+err.Error())
+		}
+	}
+	if len(names) < realworldMin {
+		problems = append(problems, fmt.Sprintf("%d fixtures, want at least %d", len(names), realworldMin))
+	}
+	for _, f := range realworldFamilies {
+		if perFamily[f] < realworldPerFamily {
+			problems = append(problems, fmt.Sprintf("family %s has %d valid fixtures, want at least %d", f, perFamily[f], realworldPerFamily))
+		}
+	}
+	return names, problems
+}
+
+// TestCorpusRealWorld scans every anonymised real-world fixture with the
+// built binary and compares the findings with its expected.json
+// (FR-1.4, NFR-1.2): the parsers and rules must meet the
+// shapes people commit with a complete run, no error diagnostic, no
+// unparsed input, and exactly the expected findings.
+func TestCorpusRealWorld(t *testing.T) {
+	reason, err := realworldPending(filepath.Join(corpusDir, realworldDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reason != "" {
+		t.Skip(reason) //nolint:forbidigo // the fixtures are not delivered yet; PENDING states what they are owed by
+	}
+	names, problems := realworldInventory(filepath.Join(corpusDir, realworldDir))
+	for _, p := range problems {
+		t.Error(p)
+	}
+	if len(names) == 0 {
+		t.Fatal("the real-world corpus has no fixture")
+	}
+
+	bin := buildBinary(t)
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			fixture := realworldDir + "/" + name
+			want := readExpectation(t, fixture)
+			res := scanCorpusAll(t, bin, materialiseCorpus(t, fixture, t.TempDir()))
+			for _, p := range corpusProblems(fixture, want, res) {
+				t.Error(p)
+			}
+		})
+	}
+}
+
+// writeRealworldCase writes fixture name below dir with caseYAML (none when
+// empty) and, if expected, an expected.json.
+func writeRealworldCase(t *testing.T, dir, name, caseYAML string, expected bool) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, name), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if caseYAML != "" {
+		if err := os.WriteFile(filepath.Join(dir, name, "case.yaml"), []byte(caseYAML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if expected {
+		if err := os.WriteFile(filepath.Join(dir, name, "expected.json"), []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// realworldSourceLine is a well-formed derived_from of a placeholder source
+// and its licence.
+const realworldSourceLine = "derived_from: acme/app@1111111111111111111111111111111111111111\nlicence: MIT\n"
+
+// writeRealworldCorpus writes n valid fixtures below dir, spread over
+// families round robin.
+func writeRealworldCorpus(t *testing.T, dir string, n int, families []string) {
+	t.Helper()
+	for i := range n {
+		writeRealworldCase(t, dir, fmt.Sprintf("fx-%02d", i), "family: "+families[i%len(families)]+"\n"+realworldSourceLine, true)
+	}
+}
+
+// TestCorpusRealWorldNegativeControls is the test of the test (working
+// agreement §9.5): corpora that break the contract of TestCorpusRealWorld
+// must be reported by its inventory.
+func TestCorpusRealWorldNegativeControls(t *testing.T) {
+	t.Parallel()
+
+	// A full corpus passes; it is the base every control breaks.
+	full := t.TempDir()
+	writeRealworldCorpus(t, full, realworldMin, realworldFamilies)
+	if _, p := realworldInventory(full); len(p) != 0 {
+		t.Fatalf("a full corpus fails: %v", p)
+	}
+
+	for _, tc := range []struct {
+		name, caseYAML string
+		expected       bool
+		want           string
+	}{
+		{"no case.yaml", "", true, "case.yaml"},
+		{"unknown family", "family: emacs\n" + realworldSourceLine, true, "unknown family"},
+		{"no source", "family: cursor\n", true, "derived_from"},
+		{"source without commit", "family: cursor\nderived_from: acme/app\nlicence: MIT\n", true, "derived_from"},
+		{"no licence", "family: cursor\nderived_from: acme/app@1111111111111111111111111111111111111111\n", true, "licence"},
+		{"licence in words", "family: cursor\nderived_from: acme/app@1111111111111111111111111111111111111111\nlicence: the MIT one\n", true, "licence"},
+		{"unknown key", "family: cursor\n" + realworldSourceLine + "origin: x\n", true, "case.yaml"},
+		{"no expected.json", "family: cursor\n" + realworldSourceLine, false, "expected.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			if err := os.CopyFS(dir, os.DirFS(full)); err != nil {
+				t.Fatal(err)
+			}
+			writeRealworldCase(t, dir, "zz-broken", tc.caseYAML, tc.expected)
+			if _, p := realworldInventory(dir); !strings.Contains(strings.Join(p, "\n"), tc.want) {
+				t.Errorf("a broken fixture passed the inventory: %v", p)
+			}
+		})
+	}
+
+	t.Run("too few", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		writeRealworldCorpus(t, dir, realworldMin-1, realworldFamilies)
+		if _, p := realworldInventory(dir); !strings.Contains(strings.Join(p, "\n"), "fixtures, want at least") {
+			t.Errorf("a corpus of %d fixtures passed: %v", realworldMin-1, p)
+		}
+	})
+
+	t.Run("family short", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		last := realworldFamilies[len(realworldFamilies)-1]
+		writeRealworldCorpus(t, dir, realworldMin, realworldFamilies[:len(realworldFamilies)-1])
+		if _, p := realworldInventory(dir); !strings.Contains(strings.Join(p, "\n"), "family "+last) {
+			t.Errorf("a corpus without %s passed: %v", last, p)
+		}
+	})
+
+	t.Run("missing corpus", func(t *testing.T) {
+		t.Parallel()
+		if _, p := realworldInventory(filepath.Join(t.TempDir(), "none")); len(p) == 0 {
+			t.Error("a missing corpus passed")
+		}
+	})
+}
+
+// TestCorpusRealWorldPending is the test of the PENDING marker: alone it
+// gives the reason to skip, beside a fixture or without saying what the
+// fixtures are owed by it fails, and without it the full inventory applies
+// (empty reason, no error).
+func TestCorpusRealWorldPending(t *testing.T) {
+	t.Parallel()
+
+	const marker = "Owed by the precision milestone.\n"
+	for _, tc := range []struct {
+		name, marker string
+		fixture      bool
+		reason       string
+		wantErr      bool
+	}{
+		{"marker alone", marker, false, strings.TrimSuffix(marker, "\n"), false},
+		{"marker beside a fixture", marker, true, "", true},
+		{"marker without what is owed", "pending\n", false, "", true},
+		{"no marker", "", true, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			if tc.marker != "" {
+				if err := os.WriteFile(filepath.Join(dir, realworldPendingFile), []byte(tc.marker), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.fixture {
+				writeRealworldCase(t, dir, "fx", "family: cursor\n"+realworldSourceLine, true)
+			}
+			reason, err := realworldPending(dir)
+			if (err != nil) != tc.wantErr || reason != tc.reason {
+				t.Errorf("realworldPending = %q, %v; want %q, error %v", reason, err, tc.reason, tc.wantErr)
+			}
+		})
+	}
+}

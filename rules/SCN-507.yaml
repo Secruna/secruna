@@ -1,0 +1,43 @@
+schema: secruna.rule/v1
+id: SCN-507
+version: 1
+title: MCP server name defined differently in two places
+target: mcp
+priority: must
+release: scan-0.1
+asi: [ASI04, ASI03]
+tags: [mcp, shadowing]
+confidence: high
+severity:
+  default: medium
+  cases:
+    - id: project-over-user
+      when: { evidence: /project_over_user, equals: true }
+      severity: high
+  modifiers: []
+description:
+  checks: Compare launch_id values of same-name MCP servers across scopes of one client.
+  rationale: A higher-precedence definition can replace the launch selected in another scope.
+  false_positives: A team deliberately overrides a personal server with a pinned team version.
+remediation: >-
+  Use distinct names for different servers. If the repository must provide a server you also have personally, check that the repository's definition is the one you intend to run.
+references:
+  - { title: MCP scopes, url: "https://code.claude.com/docs/en/mcp", kind: vendor }
+match:
+  detector: mcp_shadowing
+report:
+  message: "MCP server {{name}} has different launch definitions; the {{winning_scope}} definition wins."
+  location: detector
+  evidence:
+    client: { from: detector }
+    name: { from: detector }
+    definitions: { from: detector }
+    winning_scope: { from: detector }
+    project_over_user: { from: detector }
+tests:
+  - { case: tp-1-project, kind: true_positive, description: Project launch overrides user launch }
+  - { case: tp-2-cursor, kind: true_positive, description: Cursor project launch overrides user launch }
+  - { case: tp-3-local, kind: true_positive, description: Local entry overrides user without exposing URL host }
+  - { case: tn-1-identical, kind: true_negative, description: Identical definitions }
+  - { case: tn-2-clients, kind: true_negative, description: Different clients }
+  - { case: tn-3-project-isolation, kind: true_negative, description: Unrelated local project entries }

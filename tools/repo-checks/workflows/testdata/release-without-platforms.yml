@@ -1,0 +1,22 @@
+# Fixture: a release workflow whose publishing job does not
+# need the platforms.yml call (rule W11; ADR 0026, sdl.md §6 item 26). Everything else is in place.
+name: release
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  release:
+    name: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Verify the signature and the checksums
+        run: |
+          bin/cosign verify-blob --bundle checksums.txt.sigstore.json checksums.txt
+          sha256sum --check --strict checksums.txt
+      - name: Create the draft release
+        run: gh release create "$TAG" --draft --verify-tag dist/*

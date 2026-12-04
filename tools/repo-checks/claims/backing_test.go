@@ -1,0 +1,481 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package claims
+
+import (
+	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// feedImporter is the Scan package allowed to import a
+// network package: the known-bad feed update (tech-stack.md §4 rule R5,
+// scan-engine.md §8.8, PRIVACY.md row "secruna feed update").
+const feedImporter = "github.com/secruna/secruna/internal/scan/feed"
+
+// mcpReason is the reason of every package that "secruna mcp serve" links: the
+// server runs on the SDK's stdio transport only (internal/mcpserver), the SDK's
+// HTTP, OAuth and command transports are linked but not used, and the path of
+// "secruna version" calls no package that reaches them (secrunaVersionPath).
+const mcpReason = `"secruna mcp serve" (MCP SDK, stdio transport only; PRIVACY.md row "secruna mcp serve")`
+
+// secrunaNetworkImporters is the exact list of packages of the secruna build
+// graph, outside the standard library, that may import net, net/http or
+// crypto/tls directly, each with the command that reaches it. Any other
+// importer fails TestSecrunaVersionContactsNoHost with its name. None of
+// these is reached from the path of "secruna version" (secrunaVersionPath).
+func secrunaNetworkImporters() map[string]string {
+	return map[string]string{
+		"github.com/secruna/secruna/internal/controlclient": `"secruna login" (including --refresh-keys) and "secruna logout": Control HTTPS requests (overview.md §7; PRIVACY.md login/logout rows)`,
+		feedImporter: `"secruna feed update" (scan-engine.md §8.8; PRIVACY.md row "secruna feed update")`,
+		"github.com/modelcontextprotocol/go-sdk/mcp":           mcpReason,
+		"github.com/modelcontextprotocol/go-sdk/auth":          mcpReason,
+		"github.com/modelcontextprotocol/go-sdk/oauthex":       mcpReason,
+		"github.com/modelcontextprotocol/go-sdk/internal/util": mcpReason,
+		"golang.org/x/oauth2":                                  mcpReason + ", imported by go-sdk/auth",
+		"golang.org/x/oauth2/internal":                         mcpReason + ", imported by golang.org/x/oauth2",
+	}
+}
+
+// secrunaExecImporters is the exact list of packages of the secruna build
+// graph that may import os/exec directly, each with the command that starts a
+// process through it. Any other importer fails with its name. None of these
+// is reached from the path of "secruna version" (secrunaVersionPath).
+func secrunaExecImporters() map[string]string {
+	return map[string]string{
+		"github.com/secruna/secruna/internal/platform/keychain": `"secruna login", "secruna logout" and "secruna guard doctor": macOS keychain access through /usr/bin/security (PRIVACY.md login/logout rows)`,
+		"github.com/secruna/secruna/internal/cli":               `"secruna login": browser launcher, foreground sync and timer installation; "secruna logout": timer removal (PRIVACY.md login/logout rows)`,
+		"github.com/secruna/secruna/internal/scan/versions":     `"secruna scan --detect-versions" (FR-1.7, SEC-13)`,
+		"github.com/secruna/secruna/internal/guard/compile":     `"secruna guard apply" and "secruna guard validate": codex execpolicy check of the compiled rules`,
+		"github.com/secruna/secruna/internal/guard/apply":       `"secruna guard apply": the managed Claude Code settings tool`,
+		"github.com/secruna/secruna/internal/guard/doctor":      `"secruna guard doctor": the registered hook and the client's --version`,
+		"github.com/modelcontextprotocol/go-sdk/mcp":            mcpReason + "; its CommandTransport is not used",
+	}
+}
+
+// linkViolations reads the output of
+// go list -deps -f '{{.ImportPath}} {{.Imports}}' and returns the number of
+// packages it listed and one message per violation: a forbidden package in
+// the graph, or a package outside the exact network/execution import allowances.
+//
+// networkImporters nil is the check of a binary without any network command.
+// Otherwise it is the exact list of packages outside the
+// standard library that may import net, net/http or crypto/tls directly:
+// net/http and crypto/tls are then allowed in the graph, the standard library
+// may import them, and every other importer is a violation.
+func linkViolations(binary, listing string, networkImporters map[string]string) (int, []string) {
+	// forbiddenDeps can open a connection or start a process; neither
+	// version binary may link any of them.
+	forbiddenDeps := map[string]bool{
+		"net/http": true, "net/rpc": true, "net/smtp": true, "crypto/tls": true, "os/exec": true, "plugin": true,
+	}
+
+	allowExec := binary == "./cmd/secruna"
+	if allowExec {
+		delete(forbiddenDeps, "os/exec")
+	}
+	execImporters := secrunaExecImporters()
+	var execLinked, execAllowed bool
+
+	// netImporterAllowList is the exact list of packages that may import
+	// "net" directly. github.com/spf13/pflag (the cobra flag parser)
+	// imports it only for its IP flag types, which secruna does not
+	// register; "version" is dispatched in main before the cobra tree is
+	// built (tech-stack.md §4).
+	netImporterAllowList := map[string]bool{
+		"github.com/spf13/pflag": true,
+	}
+
+	networkPkgs := map[string]bool{"net": true}
+	if networkImporters != nil {
+		delete(forbiddenDeps, "net/http")
+		delete(forbiddenDeps, "crypto/tls")
+
+		networkPkgs["net/http"] = true
+		networkPkgs["crypto/tls"] = true
+	}
+
+	var (
+		problems     []string
+		count        int
+		netLinked    bool
+		netAllowed   bool
+		httpLinked   bool
+		importerSeen bool
+	)
+
+	for line := range strings.Lines(listing) {
+		importPath, imports, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if importPath == "" {
+			continue
+		}
+
+		count++
+
+		switch importPath {
+		case "net":
+			netLinked = true
+		case "net/http", "crypto/tls":
+			httpLinked = true
+		}
+
+		if importPath == "os/exec" {
+			execLinked = true
+		}
+
+		if forbiddenDeps[importPath] {
+			problems = append(problems, binary+" links "+importPath+": it could contact a host; update PRIVACY.md and docs/claims.md")
+		}
+
+		for _, imp := range strings.Fields(strings.Trim(imports, "[]")) {
+			if imp == "os/exec" && allowExec {
+				if _, ok := execImporters[importPath]; ok {
+					execAllowed = true
+				} else {
+					problems = append(problems, binary+" links os/exec through "+importPath+", which is not on the allow-list")
+				}
+			}
+			if !networkPkgs[imp] {
+				continue
+			}
+
+			_, listed := networkImporters[importPath]
+
+			switch {
+			case listed:
+				importerSeen = true
+			case networkImporters != nil && isStandard(importPath):
+				// the standard library under net/http and crypto/tls
+			case imp == "net" && netImporterAllowList[importPath]:
+				netAllowed = true
+			default:
+				problems = append(problems, binary+" links "+imp+" through "+importPath+", which is not on the allow-list: it could contact a host; update PRIVACY.md and docs/claims.md")
+			}
+		}
+	}
+
+	if networkImporters != nil && httpLinked && !importerSeen && len(problems) == 0 {
+		problems = append(problems, binary+" links net/http or crypto/tls but no first-party importer was read: the graph was not read")
+	}
+
+	if netLinked && !netAllowed && !importerSeen && len(problems) == 0 {
+		problems = append(problems, binary+" links net but no importer was read: the graph was not read")
+	}
+
+	if allowExec && execLinked && !execAllowed && len(problems) == 0 {
+		problems = append(problems, binary+" links os/exec but no importer was read: the graph was not read")
+	}
+
+	return count, problems
+}
+
+// isStandard reports whether the import path is in the standard library: its
+// first element has no dot (vendor/golang.org/x/... included).
+func isStandard(importPath string) bool {
+	first, _, _ := strings.Cut(importPath, "/")
+
+	return !strings.Contains(first, ".")
+}
+
+// goListGraph returns the output of go list -deps -f '{{.ImportPath}}
+// {{.Imports}}' for pkg, read offline.
+func goListGraph(t *testing.T, dir, pkg string) string {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "go", "list", "-deps", "-f", "{{.ImportPath}} {{.Imports}}", pkg)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOPROXY=off", "GOFLAGS=-mod=readonly")
+
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go list -deps %s: %v", pkg, err)
+	}
+
+	return string(out)
+}
+
+// TestSecrunaVersionContactsNoHost backs the PRIVACY.md row of
+// "secruna version" (docs/claims.md). secruna links net/http for
+// "secruna feed update" and "secruna mcp serve", and os/exec for
+// "--detect-versions", guard commands, and login/logout (which also links
+// Control HTTPS), so the check is per command: the build graph reaches a network or execution
+// package only through the importers listed with their reasons
+// (secrunaNetworkImporters, secrunaExecImporters; "net" also through the flag
+// parser); no package called on the path of "secruna version" and
+// "secruna --version" in internal/cli reaches any of them (secrunaVersionPath);
+// and in the non-test files of cmd/secruna and internal/cli only the "update"
+// command built by newFeed refers to feed.Update or feed.UpdateFromBuild. The
+// runtime version proof is the SEC-10 egress test in a network namespace.
+func TestSecrunaVersionContactsNoHost(t *testing.T) {
+	t.Parallel()
+
+	graph := goListGraph(t, "../../..", "./cmd/secruna")
+
+	count, problems := linkViolations("./cmd/secruna", graph, secrunaNetworkImporters())
+	if count < 5 {
+		t.Fatalf("go list -deps ./cmd/secruna listed %d packages; a graph that small was not read", count)
+	}
+
+	problems = append(problems, secrunaVersionPath(t, "../../../internal/cli", graph)...)
+	for _, p := range problems {
+		t.Error(p)
+	}
+
+	refs, outside := updateReferences(t, "../../../cmd/secruna", "../../../internal/cli")
+	if refs == 0 {
+		t.Fatal("no reference to feed.Update or feed.UpdateFromBuild was read: the sources were not read")
+	}
+
+	for _, o := range outside {
+		t.Errorf("%s refers to the feed update outside the command \"secruna feed update\": it could contact a host; update PRIVACY.md and docs/claims.md", o)
+	}
+}
+
+// updateReferences parses the non-test Go files of the directories and
+// returns the number of references to Update or UpdateFromBuild of
+// internal/scan/feed and the positions of those outside the update command.
+func updateReferences(t *testing.T, dirs ...string) (int, []string) {
+	t.Helper()
+
+	var (
+		refs    int
+		outside []string
+	)
+
+	for _, dir := range dirs {
+		names, err := filepath.Glob(filepath.Join(dir, "*.go"))
+		if err != nil || len(names) == 0 {
+			t.Fatalf("no Go file read in %s (%v)", dir, err)
+		}
+
+		for _, name := range names {
+			if strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+
+			fset := token.NewFileSet()
+
+			f, err := parser.ParseFile(fset, name, nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			n, o := fileUpdateReferences(fset, f)
+			refs += n
+			outside = append(outside, o...)
+		}
+	}
+
+	return refs, outside
+}
+
+// fileUpdateReferences counts the references in one file to Update or
+// UpdateFromBuild of internal/scan/feed (under whatever name the file imports
+// it) and returns the positions of those that are not inside a
+// cobra.Command{Use: "update", …} literal of the function newFeed.
+func fileUpdateReferences(fset *token.FileSet, f *ast.File) (int, []string) {
+	local := ""
+
+	for _, imp := range f.Imports {
+		if p, err := strconv.Unquote(imp.Path.Value); err == nil && p == feedImporter {
+			local = "feed"
+			if imp.Name != nil {
+				local = imp.Name.Name
+			}
+		}
+	}
+
+	if local == "" {
+		return 0, nil
+	}
+
+	var allowed []ast.Node
+
+	for _, d := range f.Decls {
+		if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "newFeed" {
+			ast.Inspect(fn, func(n ast.Node) bool {
+				if lit, ok := n.(*ast.CompositeLit); ok && isUpdateCommand(lit) {
+					allowed = append(allowed, lit)
+				}
+
+				return true
+			})
+		}
+	}
+
+	var (
+		refs    int
+		outside []string
+	)
+
+	ast.Inspect(f, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok || (sel.Sel.Name != "Update" && sel.Sel.Name != "UpdateFromBuild") {
+			return true
+		}
+
+		if id, ok := sel.X.(*ast.Ident); !ok || id.Name != local {
+			return true
+		}
+
+		refs++
+
+		for _, a := range allowed {
+			if sel.Pos() >= a.Pos() && sel.End() <= a.End() {
+				return true
+			}
+		}
+
+		outside = append(outside, fset.Position(sel.Pos()).String())
+
+		return true
+	})
+
+	return refs, outside
+}
+
+// isUpdateCommand reports whether the literal is cobra.Command{Use: "update", …}.
+func isUpdateCommand(lit *ast.CompositeLit) bool {
+	sel, ok := lit.Type.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Command" {
+		return false
+	}
+
+	for _, e := range lit.Elts {
+		kv, ok := e.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+
+		key, isIdent := kv.Key.(*ast.Ident)
+		val, isLit := kv.Value.(*ast.BasicLit)
+
+		if isIdent && isLit && key.Name == "Use" && val.Value == `"update"` {
+			return true
+		}
+	}
+
+	return false
+}
+
+// TestLinkViolations proves that the check fails for a forbidden package and
+// for any "net" importer other than the allow-listed one, naming it, and that
+// with the feed importer allowed only internal/scan/feed and the standard
+// library may import net/http or crypto/tls.
+func TestLinkViolations(t *testing.T) {
+	t.Parallel()
+
+	feedGraph := "net []\ncrypto/tls [net]\nnet/http [crypto/tls net]\nvendor/golang.org/x/net/http/httpproxy [net]\n" +
+		"github.com/spf13/pflag [fmt net]\n" + feedImporter + " [context net/http]\n"
+
+	cases := []struct {
+		name, importer, listing, want string
+	}{
+		{"allowed importer", "", "net []\ngithub.com/spf13/pflag [fmt net strings]\nmain [github.com/spf13/pflag]\n", ""},
+		{"other importer", "", "net []\ngithub.com/spf13/pflag [net]\nexample.com/other [fmt net]\n", "net through example.com/other"},
+		{"forbidden package", "", "net/http [net]\ncrypto/tls [net]\n", "links net/http"},
+		{"net without importer", "", "net []\nmain [fmt]\n", "no importer was read"},
+		{"no net", "", "fmt []\nmain [fmt]\n", ""},
+		{"feed importer allowed", feedImporter, feedGraph, ""},
+		{"feed importer refused in control", "", feedGraph, "links net/http"},
+		{"other first-party importer refused", feedImporter, feedGraph + "github.com/secruna/secruna/internal/cli [net/http]\n", "net/http through github.com/secruna/secruna/internal/cli"},
+		{"other tls importer refused", feedImporter, feedGraph + "example.com/other [crypto/tls]\n", "crypto/tls through example.com/other"},
+		{"other net importer refused", feedImporter, feedGraph + "example.com/other [net]\n", "net through example.com/other"},
+		{"process still forbidden", feedImporter, feedGraph + "os/exec []\n", "links os/exec"},
+		{"http without the feed importer", feedImporter, "net []\nnet/http [net]\ngithub.com/spf13/pflag [net]\n", "no first-party importer was read"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var importers map[string]string
+			if tc.importer != "" {
+				importers = map[string]string{tc.importer: "test"}
+			}
+
+			_, problems := linkViolations("./cmd/x", tc.listing, importers)
+
+			if tc.want == "" {
+				if len(problems) != 0 {
+					t.Fatalf("want no violation, got %q", problems)
+				}
+
+				return
+			}
+
+			joined := strings.Join(problems, "\n")
+			if !strings.Contains(joined, tc.want) {
+				t.Fatalf("want a violation containing %q, got %q", tc.want, problems)
+			}
+		})
+	}
+}
+
+// TestUpdateReferences proves that the source check refuses a reference to the
+// feed update outside the update command, also under another import name.
+func TestUpdateReferences(t *testing.T) {
+	t.Parallel()
+
+	const header = "package cli\nimport (\n\t\"github.com/spf13/cobra\"\n\t%s \"" + feedImporter + "\"\n)\n"
+
+	cases := []struct {
+		name, alias, body string
+		refs, outside     int
+	}{
+		{"update command", "", `func newFeed() { _ = &cobra.Command{Use: "update", RunE: func() { feed.UpdateFromBuild() }} }`, 1, 0},
+		{"version command", "", `func newVersion() { _ = &cobra.Command{Use: "version", RunE: func() { feed.Update() }} }`, 1, 1},
+		{"status command of newFeed", "", `func newFeed() { _ = &cobra.Command{Use: "status", RunE: func() { feed.Update() }} }`, 1, 1},
+		{"renamed import", "f", `func run() { f.UpdateFromBuild() }`, 1, 1},
+		{"no reference", "", `func run() { feed.Load() }`, 0, 0},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			src := strings.Replace(header, "%s", tc.alias, 1) + tc.body + "\n"
+			fset := token.NewFileSet()
+
+			f, err := parser.ParseFile(fset, "x.go", src, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			refs, outside := fileUpdateReferences(fset, f)
+			if refs != tc.refs || len(outside) != tc.outside {
+				t.Fatalf("refs %d, outside %q; want %d and %d", refs, outside, tc.refs, tc.outside)
+			}
+		})
+	}
+}
+
+// TestExecutionImportBoundary permits only the version detector in secruna.
+func TestExecutionImportBoundary(t *testing.T) {
+	t.Parallel()
+	const detector = "github.com/secruna/secruna/internal/scan/versions"
+	for _, tc := range []struct{ name, binary, graph, want string }{
+		{"detector", "./cmd/secruna", "os/exec []\n" + detector + " [os/exec]\n", ""},
+		{"other importer", "./cmd/secruna", "os/exec []\n" + detector + " [os/exec]\nexample.com/other [os/exec]\n", "os/exec through example.com/other"},
+		{"missing importer", "./cmd/secruna", "os/exec []\n", "no importer was read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, problems := linkViolations(tc.binary, tc.graph, nil)
+			if (tc.want == "" && len(problems) != 0) || (tc.want != "" && !strings.Contains(strings.Join(problems, "\n"), tc.want)) {
+				t.Fatalf("violations = %q, want %q", problems, tc.want)
+			}
+		})
+	}
+}

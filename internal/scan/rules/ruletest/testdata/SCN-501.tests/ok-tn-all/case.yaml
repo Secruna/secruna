@@ -1,0 +1,4 @@
+description: scope all scans tree/ (unit local/acme-app) and home/ (unit user); env feeds the environment
+scope: all
+env:
+  CI: "true"

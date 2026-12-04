@@ -1,0 +1,9 @@
+# layer: org
+# note: org/tests-run|cursor|not enforceable: the client has no hook for this action
+version: 1
+name: i002
+rules:
+  - id: tests-run
+    when: { kind: shell, program: pnpm, subcommand: test }
+    then: auto
+    reason: "Tests."

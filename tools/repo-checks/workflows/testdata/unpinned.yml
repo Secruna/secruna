@@ -1,0 +1,19 @@
+# Fixture: an action pinned by tag (rule W2).
+name: fixture
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions: {}
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: make check

@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-509","severity":"medium","location":{"path":".mcp.json"},"evidence":{"server":"github","identified_by_package":false,"identified_by_url":true,"readonly":false}}]

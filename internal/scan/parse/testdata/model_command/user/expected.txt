@@ -1,0 +1,6 @@
+profile_line ~/.zshrc:1 ref=line:1 program=export tracked=false script=- fallback=false by=- :: export EDITOR=vim
+alias ~/.zshrc:2 ref=line:2 program=claude tracked=false script=- fallback=false by=- :: claude --dangerously-skip-permissions
+alias ~/.zshrc:3 ref=line:3 program=ls tracked=false script=- fallback=false by=- :: ls -la
+alias ~/.zshrc:3 ref=line:3 program=git tracked=false script=- fallback=false by=- :: git status
+profile_line ~/.zshrc:4 ref=line:4 program=source tracked=false script=- fallback=false by=- :: source ~/.config/acme/env.sh
+notify ~/.codex/config.toml:2 ref=notify program=python3 tracked=false script=- fallback=false by=- :: python3 /home/alice/.codex/notify.py

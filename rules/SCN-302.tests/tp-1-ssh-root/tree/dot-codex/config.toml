@@ -1,0 +1,4 @@
+# approval_policy is absent: full access alone must still be reported.
+sandbox_mode = "danger-full-access"
+[sandbox_workspace_write]
+writable_roots = ["~/.ssh"]

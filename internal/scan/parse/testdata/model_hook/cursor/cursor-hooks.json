@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      { "command": "./hooks/check-shell.sh", "matcher": "curl|wget", "timeout": 30, "failClosed": true }
+    ],
+    "afterFileEdit": [{ "command": "npx prettier --write" }],
+    "stop": [{ "type": "prompt", "prompt": "Did the agent finish the task?" }]
+  }
+}

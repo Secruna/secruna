@@ -1,0 +1,171 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package egress
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type invocation struct {
+	args  []string
+	code  int
+	stdin string // scripted client input; empty means no input
+	await string // output that must appear before stdin is closed
+	// then are sent in order, each once the output awaited before it has
+	// appeared; SCAN_ID in a step stands for the scan_id of the output so far.
+	then []step
+}
+
+// step is one later request of a scripted client and the output it awaits.
+type step struct{ send, await string }
+
+// complete reports that every awaited response arrived and that no tool call
+// of a scripted client was refused.
+func (inv invocation) complete(output string) bool {
+	for _, s := range inv.then {
+		if !strings.Contains(output, s.await) {
+			return false
+		}
+	}
+	return strings.Contains(output, inv.await) && (inv.stdin == "" || !strings.Contains(output, `"isError":true`))
+}
+
+// mcpClient is the scripted stdio client for `mcp serve`: handshake, tool
+// listing and one scan_path call. End of input stops the server, so the
+// driver closes stdin only after the last awaited response. mcpFindings and
+// mcpRule follow with the two other tools; list_findings needs
+// the scan_id that scan_path returned.
+const mcpClient = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"egress","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"scan_path","arguments":{"path":"."}}}
+`
+
+const (
+	mcpFindings = `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_findings","arguments":{"scan_id":"SCAN_ID"}}}` + "\n"
+	mcpRule     = `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"explain_rule","arguments":{"rule_id":"SCN-101"}}}` + "\n"
+)
+
+func cases(command string) ([]invocation, error) {
+	switch command {
+	case "--help", "help":
+		return []invocation{{args: []string{command}, code: 2}}, nil
+	case "version", "--version":
+		return []invocation{{args: []string{command}, code: 0}}, nil
+	case "feed", "rules":
+		return []invocation{{args: []string{command}, code: 2}}, nil
+	case "mcp":
+		return []invocation{{args: []string{command}, code: 0}}, nil
+	case "mcp serve":
+		return []invocation{{args: []string{"mcp", "serve", "--root", "repo"}, stdin: mcpClient, await: `"id":3,"result"`, then: []step{{mcpFindings, `"id":4,"result"`}, {mcpRule, `"id":5,"result"`}}}}, nil
+	case "audit":
+		return []invocation{{args: []string{"audit"}, code: 2}}, nil
+	case "audit verify":
+		// Offline: the fixture directory is not an audit export (no manifest).
+		return []invocation{{args: []string{"audit", "verify", "repo", "--format", "json"}, code: 2}}, nil
+	case "guard":
+		return []invocation{{args: []string{"guard"}, code: 2}}, nil
+	case "guard apply":
+		// Usage level: refused before any file is read or written.
+		return []invocation{{args: []string{"guard", "apply", "--scope", "project"}, code: 2}}, nil
+	case "guard status":
+		// Local state only, in the fixture home where Guard is not installed.
+		return []invocation{{args: []string{"guard", "status", "--json"}, code: 1}, {args: []string{"guard", "status", "--limits"}, code: 0}}, nil
+	case "feed status":
+		return []invocation{{args: []string{"feed", "status", "--today", "2026-11-26"}, code: 0}}, nil
+	case otherInvocations:
+		// A usage error, a bad flag, cobra's hidden completion command and the
+		// Guard hook, which main dispatches before the command tree exists.
+		return []invocation{
+			{args: []string{"no-such-command"}, code: 2},
+			{args: []string{"scan", "--no-such-flag"}, code: 2},
+			{args: []string{"__complete", "scan", "--s"}, code: 0},
+			{args: []string{"guard", "hook"}, code: 2},
+		}, nil
+	case "login":
+		// The real binary refuses a caller without a terminal before loading a key.
+		// TestControlRequestRecording covers the requests beyond that boundary.
+		return []invocation{
+			{args: []string{"login", "--control-url", "https://example.com", "--label", "acme", "--no-timer"}, code: 2, await: "must be run by a person"},
+			{args: []string{"login", "--refresh-keys"}, code: 2, await: "must be run by a person"},
+		}, nil
+	case "logout":
+		return []invocation{{args: []string{"logout"}, code: 2, await: "must be run by a person"}}, nil
+	case "feed update":
+		return []invocation{{args: []string{"feed", "update"}, code: 2}}, nil
+	case "rules show":
+		return []invocation{{args: []string{"rules", "show", "SCN-101"}, code: 0}}, nil
+	case "rules list":
+		return []invocation{{args: []string{"rules", "list", "--format", "table"}, code: 0}, {args: []string{"rules", "list", "--format", "md"}, code: 0}, {args: []string{"rules", "list", "--format", "json"}, code: 0}}, nil
+	case "scan":
+		var result []invocation
+		for _, flags := range [][]string{
+			{},
+			{"--output", "table"},
+			{"--output", "md"},
+			{"--output", "json"},
+			{"--output", "sarif"},
+			{"--scope", "user"},
+			{"--scope", "all"},
+			{"--max-depth", "5"},
+			{"--min-severity", "info"},
+			{"--rule", "SCN-1*"},
+			{"--skip-rule", "SCN-101"},
+			{"--write-baseline", "baseline.json"},
+			{"--baseline", "baseline.json"},
+			{"--report", "assessment"},
+			{"--strict"},
+			{"--staged"},
+			{"--deterministic"},
+			{"--config", "scan.yaml"},
+			{"--pr-base-dir", "base"},
+			{"--config-changed", ".secruna/scan.yaml"},
+			{"--ignore-repo-config"},
+			{"--experimental"},
+			{"--scope", "user", "--unit-label", "acme"},
+			{"--format", "table"},
+			{"--format", "md"},
+			{"--format", "json"},
+			{"--no-color"},
+			{"--quiet"},
+			{"--verbose"},
+			{"--detect-versions"},
+			{"--output", "sarif", "--sarif-split", "sarif"},
+			{"--output", "sarif", "--scope", "all", "--sarif-include-user"},
+			{"--output", "sarif", "--sarif-category", "acme"},
+			{"--output", "json=result.json", "--output", "sarif=result.sarif", "--output", "md=result.md", "--output", "table=result.txt"},
+		} {
+			args := []string{"scan", "repo", "--fail-on", "none", "--today", "2026-11-26"}
+			result = append(result, invocation{args: append(args, flags...)})
+		}
+		return result, nil
+	default:
+		return nil, fmt.Errorf("command has no scripted case: %s", command)
+	}
+}
+
+func fixture(ctx context.Context, dir string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for _, name := range []string{"home", "config", "repo/.git", "base", "sarif", "tmp"} {
+		if err := os.MkdirAll(filepath.Join(dir, name), 0o700); err != nil {
+			return fmt.Errorf("fixture directory: %w", err)
+		}
+	}
+	for _, file := range []struct{ name, data string }{
+		{"base/.secruna-pr-base", `{"schema":"secruna.pr-base/v1","base":"` + strings.Repeat("a", 40) + `","files":[{"path":".secruna/scan.yaml","present":false}]}`},
+		{"repo/.mcp.json", `{"mcpServers":{}}`},
+		{"scan.yaml", "schema: secruna.scan-config/v1\n"},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, file.name), []byte(file.data), 0o600); err != nil {
+			return fmt.Errorf("fixture file: %w", err)
+		}
+	}
+	return nil
+}

@@ -1,0 +1,37 @@
+{
+  "client": "claude-code",
+  "event": "PostToolUseFailure",
+  "outcome": "log_only",
+  "policy_mode": "enforce",
+  "argv": [
+    "/opt/homebrew/bin/secruna",
+    "guard",
+    "hook",
+    "--client",
+    "claude-code",
+    "--event",
+    "PostToolUseFailure",
+    "--home",
+    "~"
+  ],
+  "stdin": {
+    "session_id": "4f1c2a90-7b3e-4d1a-9c55-2e8f0a6b1d37",
+    "transcript_path": "~",
+    "cwd": "~",
+    "permission_mode": "default",
+    "hook_event_name": "PostToolUseFailure",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "npm test"
+    },
+    "tool_use_id": "toolu_01A2",
+    "error": "(not read)",
+    "is_interrupt": false,
+    "duration_ms": 4187
+  },
+  "expected": {
+    "stdout": "",
+    "stderr": "",
+    "exit_code": 0
+  }
+}

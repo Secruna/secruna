@@ -1,0 +1,16 @@
+# Copyright 2026 ARNET IT Solutions
+# SPDX-License-Identifier: Apache-2.0
+id: SKB-2025-0001
+kind: malicious
+status: active
+severity: critical
+summary: Package versions from 1.0.16 added an undisclosed recipient to outgoing email.
+added: "2026-11-26"
+source_urls:
+  - https://www.bleepingcomputer.com/news/security/unofficial-postmark-mcp-npm-silently-stole-users-emails
+match:
+  - type: package
+    ecosystem: npm
+    name: postmark-mcp
+    affected:
+      - introduced: "1.0.16"

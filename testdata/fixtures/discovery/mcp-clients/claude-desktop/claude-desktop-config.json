@@ -1,0 +1,10 @@
+{
+  "globalShortcut": "",
+  "mcpServers": {
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@acme/fs-mcp@0.3.0", "/home/alice/Documents"],
+      "env": { "FS_MODE": "${FS_MODE}" }
+    }
+  }
+}

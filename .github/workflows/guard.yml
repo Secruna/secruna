@@ -1,0 +1,94 @@
+# The change guard (SEC-126, SEC-127).
+#
+# Rules and labels: tools/repo-checks/changeguard. Fork design (sdl.md §2.3): runs from the base on
+# pull_request_target, checks out the BASE only, reads the change through the API as data, executes
+# nothing of it, takes only the pull-request number from the event (rules W4 and W9 of the check
+# "workflows"). The cooling-off is evaluated when the job runs; after the wait the owner re-runs it.
+# STATUS: local only. The repository has no remote; nothing here has run on a hosted runner.
+name: guard
+
+on:
+  # The trigger zizmor warns about is the design here (SEC-127): see the header; rules W4 and W9 guard it.
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
+
+permissions: {}
+
+jobs:
+  change-guard:
+    name: change-guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out the base branch (never the change)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build the guard from the base branch
+        run: make repo-checks
+      - name: Read the change through the API, as data
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -eu
+          gh api "repos/$REPO/pulls/$PR" >"$RUNNER_TEMP/pull.json"
+          gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" >"$RUNNER_TEMP/files.json"
+      - name: Change guard
+        run: >-
+          "$GITHUB_WORKSPACE/.cache/bin/repo-checks" change-guard
+          -pull "$RUNNER_TEMP/pull.json" -files "$RUNNER_TEMP/files.json" -codeowners .github/CODEOWNERS
+
+  cooling-off:
+    name: cooling-off
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out the base branch (never the change)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build the guard from the base branch
+        run: make repo-checks
+      - name: Read the pull request and its head commit through the API, as data
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -eu
+          gh api "repos/$REPO/pulls/$PR" >"$RUNNER_TEMP/pull.json"
+          sha=$(jq -r .head.sha "$RUNNER_TEMP/pull.json")
+          case "$sha" in
+            ''|*[!0-9a-f]*) echo "cooling-off: unexpected head commit id: failing closed"; exit 2 ;;
+          esac
+          gh api "repos/$REPO/commits/$sha" >"$RUNNER_TEMP/commit.json"
+      - name: Cooling-off (sdl.md §3.6)
+        run: >-
+          "$GITHUB_WORKSPACE/.cache/bin/repo-checks" cooling-off
+          -pull "$RUNNER_TEMP/pull.json" -commit "$RUNNER_TEMP/commit.json" -author-identity secruna-bot

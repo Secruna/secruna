@@ -1,0 +1,4 @@
+model = "example-model"
+
+[projects."/work/acme-app"]
+trust_level = "trusted"

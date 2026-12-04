@@ -1,0 +1,2 @@
+# A committed remote MCP server without a command or a headers helper runs nothing on the machine
+tracked: [.codex/config.toml]

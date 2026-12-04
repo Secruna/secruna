@@ -1,0 +1,24 @@
+[
+  {
+    "rule_id": "SCN-501",
+    "severity": "high",
+    "confidence": "high",
+    "client": "claude-code",
+    "scope": "project",
+    "git_tracked": false,
+    "location": {
+      "path": ".mcp.json",
+      "start_line": 5,
+      "key": "/mcpServers/acme-remote/url"
+    },
+    "evidence": {
+      "server": "acme-remote",
+      "field": "url",
+      "git_tracked": false,
+      "secret": {
+        "pattern": "basic_auth_url",
+        "length": 24
+      }
+    }
+  }
+]

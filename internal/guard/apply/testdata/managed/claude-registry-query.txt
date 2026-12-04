@@ -1,0 +1,4 @@
+
+HKEY_LOCAL_MACHINE\SOFTWARE\Policies\ClaudeCode
+    Settings    REG_SZ    {"permissions":{"deny":["Bash(curl:*)"]}}
+

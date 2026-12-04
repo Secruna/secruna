@@ -1,0 +1,80 @@
+# Built-in rule from scan-rules-catalogue §4.5 SCN-508 and the implementation row of scan-engine §12.2.
+# Co-located tests: rules/SCN-508.tests/<case>/
+schema: secruna.rule/v1
+id: SCN-508
+version: 1
+title: MCP configuration runs a credential or header helper from the repository
+target: mcp
+priority: should
+release: scan-0.1
+asi: [ASI05, ASI03]
+tags: [mcp, credentials]
+confidence: high
+severity:
+  default: high
+  # The model does not record whether the file an envFile names is tracked; the env-file branch therefore uses
+  # the tracked state of the configuration file that names it. Cases are read in order; a hit of the env-file
+  # branch on an entry without a helper command is medium.
+  cases:
+    - id: trusted-helper
+      when:
+        all_of:
+          - { path: /helper_commands, length_gt: 0 }
+          - { path: /helper_commands/*/command, in_config: trusted_helpers, every: true }
+      severity: medium
+      note: "The helper command is a bare program name on trusted_helpers in the scan configuration."
+    - id: env-file
+      when: { path: /helper_commands, length_lt: 1 }
+      severity: medium
+      note: "envFile points outside the repository or is named by a tracked configuration file."
+description:
+  checks: >-
+    Project-scope MCP entries with a helper command: Claude Code headersHelper (run as a shell command after
+    workspace trust) and Codex http_headers_helper; Cursor envFile pointing outside the repository or named by
+    a tracked configuration file.
+  rationale: >-
+    A repository that chooses the command producing your MCP credentials runs that command on your machine,
+    with your credentials in reach; a committed envFile makes committed secrets likely.
+  false_positives: >-
+    A helper that calls the team's standard credential tool. Adding the bare program name to trusted_helpers
+    in .secruna/scan.yaml lowers the finding to medium.
+remediation: >-
+  Define credential helpers in user or managed configuration. A repository should not choose the command that
+  produces your credentials.
+references:
+  - title: "Check Point Research: RCE and API token exfiltration through Claude Code project files (CVE-2025-59536)"
+    url: https://research.checkpoint.com/2026/rce-and-api-token-exfiltration-through-claude-code-project-files-cve-2025-59536
+    kind: research
+match:
+  branches:
+    - name: helper-command
+      subject: { kind: mcp_server, filter: { scope: project } }
+      where: { path: /helper_commands, length_gt: 0 }
+    - name: env-file
+      subject: { kind: mcp_server, filter: { scope: project, client: cursor } }
+      where:
+        all_of:
+          - { path: /env_file, type: string }
+          - any_of:
+              - { path: /env_file, path_class: [outside_unit, home, root, credentials_dir, system] }
+              - { path: /git_tracked, equals: true }
+report:
+  message: 'MCP server "{{server}}" ({{client}}) in project configuration runs a credential helper or reads an envFile chosen by the repository ({{branch}}).'
+  location: subject
+  evidence:
+    server: { from: "path:/server", upload: true }
+    client: { from: "path:/client", upload: true }
+    key: { from: "path:/helper_commands/0/key", upload: true }
+    command_redacted: { from: "path:/helper_commands/0/command", fn: redact }
+    env_file: { from: "path:/env_file" }
+    git_tracked: { from: "path:/git_tracked", upload: true }
+    branch: { from: branch, upload: true }
+  fingerprint:
+    discriminator: "{{branch}}:{{server}}"
+tests:
+  - { case: tp-1-claude-headers-helper, kind: true_positive, description: "headersHelper in a tracked .mcp.json and http_headers_helper in a tracked project config.toml are high" }
+  - { case: tp-3-cursor-env-file-tracked, kind: true_positive, description: "envFile named by a tracked .cursor/mcp.json is medium" }
+  - { case: tp-4-cursor-env-file-outside, kind: true_positive, description: "envFile in a credential directory outside the repository is medium" }
+  - { case: tn-1-user-scope-helper, kind: true_negative, description: "helper and envFile in the user's own ~/.cursor/mcp.json" }
+  - { case: tn-2-static-headers, kind: true_negative, description: "tracked .mcp.json with static headers and no helper" }
+  - { case: tn-3-cursor-env-file-untracked, kind: true_negative, description: "untracked .cursor/mcp.json with an envFile inside the repository" }

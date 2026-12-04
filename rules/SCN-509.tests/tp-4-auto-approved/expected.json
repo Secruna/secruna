@@ -1,0 +1,6 @@
+[
+  {"rule_id":"SCN-506","severity":"high","fingerprint":"sha256:e5f85e09b0b144a487594f742b8340e3071cee59f73b46baf93f39ec59ca8384","location":{"path":".claude/settings.json"},"evidence":{"server":"github","branch":"claude-allow","severity_modifiers":[{"modifier":"combined_with:SCN-509","from":"medium","to":"high","note":"Write-capable source-control server without read-only mode, with every tool pre-approved."}]},"related":[{"rule_id":"SCN-509","fingerprint":"sha256:5e755ce4bbe2c432c8757a56cb841327a66165711c7ea9a530d5d00f210737ea","relation":"combined_with"}]},
+  {"rule_id":"SCN-506","severity":"medium","location":{"path":".claude/settings.json"},"evidence":{"server":"docs","branch":"claude-allow"}},
+  {"rule_id":"SCN-509","severity":"high","fingerprint":"sha256:5e755ce4bbe2c432c8757a56cb841327a66165711c7ea9a530d5d00f210737ea","location":{"path":".mcp.json"},"evidence":{"server":"github","readonly":false,"severity_modifiers":[{"modifier":"combined_with:SCN-506","from":"medium","to":"high","note":"Every tool of this server is also pre-approved (SCN-506)."}]},"related":[{"rule_id":"SCN-506","fingerprint":"sha256:e5f85e09b0b144a487594f742b8340e3071cee59f73b46baf93f39ec59ca8384","relation":"combined_with"}]},
+  {"rule_id":"SCN-509","severity":"medium","location":{"path":".mcp.json"},"evidence":{"server":"github-other","readonly":false}}
+]

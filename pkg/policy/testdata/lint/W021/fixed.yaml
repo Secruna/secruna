@@ -1,0 +1,15 @@
+# layer: user
+# today: 2026-11-24
+version: 1
+name: w021
+time:
+  freezes:
+    - { name: summer, from: "2027-07-01T00:00", to: "2027-07-15T00:00" }
+exceptions:
+  - id: npm-local
+    relaxes: npm-asks
+    when: { kind: shell, program: npm }
+    then: auto
+    reason: "Local installs."
+    granted_at: "2026-11-20"
+    expires: "2026-12-10"

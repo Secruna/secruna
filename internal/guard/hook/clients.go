@@ -1,0 +1,258 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package hook
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/secruna/secruna/internal/guard/adapters/claudecode"
+	"github.com/secruna/secruna/internal/guard/adapters/codex"
+	"github.com/secruna/secruna/internal/guard/adapters/cursor"
+	"github.com/secruna/secruna/internal/platform/fslock"
+	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/event"
+	"github.com/secruna/secruna/pkg/schema"
+)
+
+// handling is what the pipeline does with a payload of any client.
+type handling int
+
+const (
+	handleEvaluate handling = iota // a permission event: decide and answer
+	handleLog                      // a post-execution event: log the outcome
+	handleSession                  // a session start: record the session
+	handleTamper                   // Claude Code ConfigChange: the tamper check
+	handleNone                     // no answer and no record (an import beside a native Cursor install)
+)
+
+// decoded is a payload in the form the pipeline needs, whatever the client (guard-runtime
+// §4.1 to §4.3). resolveClient and resolveEvent name the client and event whose rules decide the
+// Ask (§4.4); they differ from the invocation for a Claude Code registration imported by Cursor,
+// which is decided as Cursor preToolUse and answered in Claude Code's format (§4.2 rule 6).
+type decoded struct {
+	handling                    handling
+	sessionID, conversationID   string
+	permissionMode, toolUseID   string
+	result                      string
+	durationMS                  int64
+	action                      func(action.Env) (action.Action, error)
+	cursor                      *cursor.Payload // set: the first-event rule of §4.2 applies
+	cursorSession               *CursorSession  // set: the sessionStart record to write
+	resolveClient, resolveEvent string
+}
+
+// decodePayload decodes raw with the adapter of the invocation's client. An error is
+// input_invalid.
+func decodePayload(ctx context.Context, inv Invocation, raw []byte) (decoded, error) {
+	switch inv.Client {
+	case cursor.Client:
+		return decodeCursor(inv.Event, raw, true)
+	case codex.Client:
+		p, err := codex.Decode(inv.Event, raw)
+		if err != nil {
+			return decoded{}, err
+		}
+		d := decoded{sessionID: p.SessionID, permissionMode: p.PermissionMode, toolUseID: p.ToolUseID, action: p.Action, resolveClient: inv.Client, resolveEvent: inv.Event}
+		switch p.Handling {
+		case codex.Evaluate:
+			d.handling = handleEvaluate
+		case codex.LogOutcome:
+			d.handling, d.result = handleLog, p.Result
+		case codex.SessionRecord:
+			d.handling = handleSession
+		default:
+			return decoded{}, errors.New("hook: the payload is not supported")
+		}
+		return d, nil
+	}
+	p, err := claudecode.Decode(inv.Event, raw, claudecode.Options{NativeCursor: installed(ctx, inv.Home, cursor.Client)})
+	if err != nil {
+		return decoded{}, err
+	}
+	d := decoded{sessionID: p.SessionID, permissionMode: p.PermissionMode, toolUseID: p.ToolUseID, action: p.Action, resolveClient: inv.Client, resolveEvent: inv.Event}
+	switch p.Handling {
+	case claudecode.Evaluate:
+		d.handling = handleEvaluate
+	case claudecode.LogOutcome:
+		d.handling, d.result, d.durationMS = handleLog, p.Result, p.DurationMS
+	case claudecode.SessionRecord:
+		d.handling = handleSession
+	case claudecode.TamperCheck:
+		d.handling = handleTamper
+	case claudecode.Ignore:
+		d.handling = handleNone
+	case claudecode.CursorImport:
+		var top map[string]json.RawMessage
+		if json.Unmarshal(raw, &top) != nil {
+			return decoded{}, errors.New("hook: the imported payload is not one JSON object")
+		}
+		delete(top, "hook_event_name") // the Claude Code name of the event; Cursor decodes it as preToolUse
+		doc, err := json.Marshal(top)
+		if err != nil {
+			return decoded{}, err
+		}
+		return decodeCursor(cursor.EventPreToolUse, doc, false)
+	case claudecode.Unsupported:
+		return decoded{}, errors.New("hook: the payload is not supported")
+	default:
+		return decoded{}, errors.New("hook: the payload is not supported")
+	}
+	return d, nil
+}
+
+// decodeCursor decodes a Cursor payload of event. native is false for an imported Claude Code
+// registration: Cursor fires no other event for that call, so no first-event record is kept.
+func decodeCursor(event string, raw []byte, native bool) (decoded, error) {
+	p, err := cursor.Decode(event, bytes.NewReader(raw))
+	if err != nil {
+		return decoded{}, err
+	}
+	d := decoded{conversationID: p.ConversationID, toolUseID: p.ToolUseID, action: p.Action, resolveClient: cursor.Client, resolveEvent: event}
+	switch p.Handling {
+	case cursor.Evaluate:
+		d.handling = handleEvaluate
+		if native {
+			d.cursor = &p
+		}
+	case cursor.LogOutcome:
+		d.handling, d.result, d.durationMS = handleLog, p.Result, p.DurationMS
+	case cursor.SessionRecord:
+		d.handling = handleSession
+		d.cursorSession = &CursorSession{ConversationID: p.ConversationID, IsBackgroundAgent: p.IsBackgroundAgent, ComposerMode: p.ComposerMode}
+	default:
+		return decoded{}, errors.New("hook: the payload is not supported")
+	}
+	return d, nil
+}
+
+// renderResult is the answer of a result in the format of the client and event.
+func renderResult(client, event string, result Result) answer {
+	switch client {
+	case cursor.Client:
+		r := cursor.Render(event, cursor.Outcome(result.Outcome), result.Message)
+		return answer{stdout: string(r.Stdout), stderr: string(r.Stderr), code: r.ExitCode}
+	case codex.Client:
+		r := codex.Render(event, codex.Outcome(result.Outcome), result.Message)
+		return answer{stdout: string(r.Stdout), stderr: string(r.Stderr), code: r.ExitCode}
+	}
+	r := claudecode.Render(event, claudecode.Outcome(result.Outcome), result.Message)
+	return answer{stdout: string(r.Stdout), stderr: string(r.Stderr), code: r.ExitCode}
+}
+
+// installed reports whether state/applied.json lists an install of client. An absent or
+// unreadable manifest lists none.
+func installed(ctx context.Context, home, client string) bool {
+	var manifest struct {
+		Installs []struct {
+			Client string `json:"client"`
+		} `json:"installs"`
+	}
+	if present, err := readState(ctx, filepath.Join(home, "state", "applied.json"), &manifest); err != nil || !present {
+		return false
+	}
+	for _, in := range manifest.Installs {
+		if in.Client == client {
+			return true
+		}
+	}
+	return false
+}
+
+// cursorRecord is the record of a Cursor call under its key Kc (guard-runtime §4.2 rule 1),
+// in state/dedup/cursor-<Kc>.json, with the message a replay repeats.
+type cursorRecord struct {
+	cursor.Record
+	CreatedAt time.Time `json:"created_at"`
+	Message   string    `json:"message,omitempty"`
+}
+
+func cursorRecordPath(home, key string) string {
+	return filepath.Join(home, "state", "dedup", "cursor-"+key+".json")
+}
+
+// cursorSteps are the pipeline's steps that the first-event rule orders.
+type cursorSteps struct {
+	evaluate   func() schema.Decision
+	resolve    func(schema.Decision) Result
+	log        func(schema.Decision, Result) (event.Record, error)
+	unreadable func()
+	known      *failures
+	after      func()
+}
+
+// cursorFirstEvent decides one Cursor permission event by the first-event rule of
+// guard-runtime §4.2 (cursor.Run): a fresh record of the call is replayed without evaluation
+// and without a log record; otherwise the event evaluates, logs and stores its decision. The
+// per-key lock serialises the events of one call.
+func cursorFirstEvent(ctx context.Context, inv Invocation, p cursor.Payload, a action.Action, stamp time.Time, s cursorSteps) answer {
+	key := cursor.CallKey(p, a)
+	var found *cursorRecord
+	if key != "" {
+		dir := filepath.Join(inv.Home, "state", "dedup")
+		err := os.MkdirAll(dir, 0o700)
+		var lock *fslock.Lock
+		if err == nil {
+			lock, err = fslock.Acquire(ctx, filepath.Join(dir, "cursor-"+key+".lock"), fslock.Options{})
+		}
+		if err == nil {
+			defer func() { _ = lock.Release() }()
+			found, err = loadCursorRecord(ctx, inv.Home, key, stamp)
+		}
+		if err != nil {
+			key, found = "", nil
+			s.unreadable()
+		}
+	}
+	var call cursor.Call
+	call.Event = inv.Event
+	if found != nil {
+		call.Found = &found.Record
+	}
+	call.CanDefer = cursor.Deferrable(cursor.DefaultCofiring(), installed(ctx, inv.Home, cursor.Client), "", a.ClientVersion, a.Kind)
+	var d schema.Decision
+	var res Result
+	call.Evaluate = func() cursor.Verdict { d = s.evaluate(); return cursor.Verdict{Decision: d.Decision, Route: d.Route} }
+	call.Resolve = func(cursor.Verdict) cursor.Resolved {
+		res = s.resolve(d)
+		return cursor.Resolved{Outcome: cursor.Outcome(res.Outcome), RuleID: d.RuleID, DecisionID: res.DecisionID, Message: res.Message}
+	}
+	call.Replay = func(cursor.Record) string { return found.Message }
+	turn := cursor.Run(call)
+	out := answer{stdout: string(turn.Output.Stdout), stderr: string(turn.Output.Stderr), code: turn.Output.ExitCode}
+	if turn.Log {
+		if _, err := s.log(d, res); err != nil {
+			return s.known.logNotWritable(ctx, stamp, out)
+		}
+	}
+	if turn.Save != nil && key != "" {
+		_ = writeState(ctx, cursorRecordPath(inv.Home, key), cursorRecord{Record: *turn.Save, CreatedAt: stamp, Message: res.Message}) // absent on failure
+	}
+	out.after = s.after
+	return out
+}
+
+// loadCursorRecord returns the fresh record of key (younger than 10 s); nil when there is none.
+// A record that cannot be read or names no known outcome is an error: the state is unreadable.
+func loadCursorRecord(ctx context.Context, home, key string, now time.Time) (*cursorRecord, error) {
+	var rec cursorRecord
+	present, err := readState(ctx, cursorRecordPath(home, key), &rec)
+	switch {
+	case err != nil:
+		return nil, err
+	case !present:
+		return nil, nil
+	case !rec.Deferred && len(OutcomeResolutions(Outcome(rec.Outcome))) == 0:
+		return nil, errors.New("invalid first-event record")
+	}
+	if age := now.Sub(rec.CreatedAt); age < 0 || age >= 10*time.Second {
+		return nil, nil
+	}
+	return &rec, nil
+}

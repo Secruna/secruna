@@ -1,0 +1,9 @@
+[
+  {
+    "rule_id": "SCN-501",
+    "unit": "user",
+    "scope": "user",
+    "severity": "high",
+    "location": { "path": "~/.claude.json" }
+  }
+]

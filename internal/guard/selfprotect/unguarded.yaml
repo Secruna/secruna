@@ -1,0 +1,58 @@
+# The client flags and settings that start an agent without hooks or permissions: the data of
+# builtin/unguarded-agent (guard-runtime §10.2, SEC-38). Builtin turns every flag into an
+# argument pattern and every variable into the pattern NAME=*; the operand pass appends a
+# non-empty NAME=value assignment of a listed variable (prefix, env wrapper, or export earlier
+# in the command line) to the argument words of a segment whose program is listed, so that the
+# rule matches it. One rule covers the union: a flag of one client blocks the other clients'
+# programs as well (fail closed). The hook pipeline does not run the operand pass yet, so in the
+# product only the flags are matched; the variables are matched in the conformance harness.
+#
+# Review: at every release, against the weekly client compatibility run (SDL,
+# release checklist item 7). Raise revision when an entry changes; set last_review to the date
+# of the review even when nothing changed. basis says whether the variable is documented by the
+# vendor as the flag's equivalent, or inferred by us from a documented effect.
+schema: secruna.unguarded-agent/v1
+revision: 1
+last_review: "2026-11-29"
+reviewed_against: "weekly client compatibility run; flags from guard-runtime.md §10.2, variables from integrations/claude-code.md §3.7 and integrations/README.md finding 7"
+clients:
+  - client: claude-code
+    programs: [claude]
+    entries:
+      - flags: ["--bare"]
+        env: [CLAUDE_CODE_SIMPLE]
+        basis: documented
+        source: "integrations/claude-code.md §3.7: --bare skips hooks from settings and plugins and sets CLAUDE_CODE_SIMPLE=1"
+      - flags: ["--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"]
+        env_note: "no environment equivalent is documented (integrations/claude-code.md §3.7, CLI reference S10)"
+        source: "guard-runtime.md §10.2"
+      - flags: ["--permission-mode bypassPermissions", "--permission-mode=bypassPermissions"]
+        env_note: "no environment equivalent is documented; permissions.defaultMode in a relocated configuration is covered by CLAUDE_CONFIG_DIR below"
+        source: "guard-runtime.md §10.2"
+      - flags: ["--settings", "--settings=*"]
+        env: [CLAUDE_CONFIG_DIR]
+        basis: inferred
+        source: "guard-runtime.md §10.2; integrations/README.md finding 7: CLAUDE_CONFIG_DIR relocates the configuration, so the installed user hooks are not loaded"
+  - client: codex
+    programs: [codex]
+    entries:
+      - flags: ["--dangerously-bypass-approvals-and-sandbox", "--yolo"]
+        env_note: "no environment equivalent is documented (integrations/codex.md, X2 environment variables)"
+        source: "guard-runtime.md §10.2; integrations/github-actions.md (alias --yolo)"
+      - flags: ["--dangerously-bypass-hook-trust"]
+        env_note: "no environment equivalent is documented (integrations/codex.md, X2 environment variables)"
+        source: "guard-runtime.md §10.2"
+      - flags: ["-c features.hooks=false", "--config features.hooks=false", "--config=features.hooks=false"]
+        env: [CODEX_HOME]
+        basis: inferred
+        source: "guard-runtime.md §10.2; integrations/README.md finding 7: CODEX_HOME relocates config.toml and hooks.json, so the installed hooks are not loaded"
+  - client: cursor
+    programs: [cursor-agent, agent]
+    entries:
+      - flags: ["--force", "--yolo"]
+        env_note: "no environment equivalent is documented (integrations/cursor.md)"
+        source: "guard-runtime.md §10.2; integrations/github-actions.md (--force, --yolo)"
+      - flags: []
+        env: [CURSOR_CONFIG_DIR]
+        basis: inferred
+        source: "integrations/cursor.md §1 and integrations/README.md finding 7: CURSOR_CONFIG_DIR relocates cli-config.json, which holds the CLI permissions"

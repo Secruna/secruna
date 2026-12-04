@@ -1,0 +1,23 @@
+R5 (a): every package of golang.org/x/net is a network package, here an in-tree copy.
+-- go.mod --
+module github.com/secruna/secruna
+
+go 1.27.0
+
+require (
+	github.com/google/uuid v1.6.0
+	golang.org/x/net v0.0.0
+	pgregory.net/rapid v1.3.0
+)
+
+replace github.com/google/uuid => ./thirdparty/uuid
+
+replace golang.org/x/net => ./thirdparty/xnet
+
+replace pgregory.net/rapid => ./thirdparty/rapid
+-- thirdparty/xnet/go.mod --
+module golang.org/x/net
+-- thirdparty/xnet/http2/http2.go --
+package http2
+-- internal/scan/discover/discover.go --
+package discover; import _ "golang.org/x/net/http2"

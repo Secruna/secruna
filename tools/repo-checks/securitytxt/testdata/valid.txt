@@ -1,0 +1,10 @@
+# A comment line, a blank line, field names in any case and unknown fields are allowed.
+
+Contact: mailto:security@example.com
+Contact: https://example.com/report
+contact: tel:+1-201-555-0123
+Expires: 2027-06-01T00:00:00Z
+Policy: https://example.com/SECURITY.md
+Preferred-Languages: en, de
+Canonical: https://example.com/.well-known/security.txt
+Acknowledgments: https://example.com/thanks

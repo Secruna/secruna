@@ -1,0 +1,8 @@
+# layer: org
+version: 1
+name: w022
+rules:
+  - id: publish-leads
+    when: { kind: shell, class: publish }
+    then: ask
+    reason: "Publishing."

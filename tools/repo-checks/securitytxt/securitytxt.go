@@ -1,0 +1,267 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package securitytxt
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/secruna/secruna/tools/repo-checks/kit"
+)
+
+// MaxSize is the largest file the check reads, in bytes.
+const MaxSize = 64 << 10
+
+// MinAhead is how far ahead Expires must at least be (strictly more).
+const MinAhead = 30 * 24 * time.Hour
+
+// Env is what Main needs from the process. A nil Now is refused.
+type Env struct {
+	Now func() time.Time
+}
+
+var (
+	fieldName = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+	language  = regexp.MustCompile(`^[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*$`)
+)
+
+type fieldSpec struct {
+	name string
+	once bool
+}
+
+// required lists the fields the check requires, in the order they are
+// reported when missing; once marks those RFC 9116 allows only once.
+func required() []fieldSpec {
+	return []fieldSpec{
+		{"Contact", false},
+		{"Expires", true},
+		{"Preferred-Languages", true},
+		{"Canonical", false},
+		{"Policy", false},
+	}
+}
+
+// Check returns the problems of one file in line order, then the missing
+// fields; none means valid. A problem names the line and the field, never the
+// value. now is the reference for the Expires window.
+func Check(content []byte, now time.Time) []string {
+	if len(content) > MaxSize {
+		return []string{fmt.Sprintf("the file is larger than %d bytes", MaxSize)}
+	}
+
+	if !utf8.Valid(content) {
+		return []string{"the file is not UTF-8"}
+	}
+
+	var problems []string
+
+	seen := make(map[string]int)
+	report := func(number int, format string, args ...any) {
+		problems = append(problems, fmt.Sprintf("line %d: ", number)+fmt.Sprintf(format, args...))
+	}
+
+	for index, line := range strings.Split(string(content), "\n") {
+		number := index + 1
+		line = strings.TrimSuffix(line, "\r")
+
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+
+		key, value, ok := strings.Cut(line, ":")
+		if !ok || !fieldName.MatchString(key) {
+			report(number, "not a field line")
+
+			continue
+		}
+
+		name := canonical(key)
+		if name == "" {
+			continue // a field this check does not know: RFC 9116 allows extensions
+		}
+
+		seen[name]++
+		if seen[name] > 1 && once(name) {
+			report(number, "%s appears more than once", name)
+
+			continue
+		}
+
+		if text := checkValue(name, strings.TrimSpace(value), now); text != "" {
+			report(number, "%s", text)
+		}
+	}
+
+	for _, field := range required() {
+		if seen[field.name] == 0 {
+			problems = append(problems, field.name+" is missing")
+		}
+	}
+
+	return problems
+}
+
+func canonical(key string) string {
+	for _, field := range required() {
+		if strings.EqualFold(key, field.name) {
+			return field.name
+		}
+	}
+
+	return ""
+}
+
+func once(name string) bool {
+	for _, field := range required() {
+		if field.name == name {
+			return field.once
+		}
+	}
+
+	return false
+}
+
+func checkValue(name, value string, now time.Time) string {
+	switch name {
+	case "Contact":
+		if u := parseURI(value); u == nil || (u.Scheme != "mailto" && u.Scheme != "tel" && !isHTTPS(u)) {
+			return "Contact must be a mailto:, tel: or https: URI"
+		}
+	case "Canonical":
+		if u := parseURI(value); u == nil || !isHTTPS(u) {
+			return "Canonical must be an https: URI"
+		}
+	case "Policy":
+		if u := parseURI(value); u == nil || !isHTTPS(u) || !strings.HasSuffix(u.Path, "/SECURITY.md") {
+			return "Policy must be an https: URI of SECURITY.md"
+		}
+	case "Preferred-Languages":
+		for _, tag := range strings.Split(value, ",") {
+			if !language.MatchString(strings.TrimSpace(tag)) {
+				return "Preferred-Languages must be a comma-separated list of language tags"
+			}
+		}
+	case "Expires":
+		return checkExpires(value, now)
+	}
+
+	return ""
+}
+
+func checkExpires(value string, now time.Time) string {
+	expires, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		return "Expires is not an RFC 3339 date and time"
+	}
+
+	ahead := expires.Sub(now)
+
+	switch {
+	case ahead < 0:
+		return "Expires is in the past"
+	case ahead <= MinAhead:
+		return fmt.Sprintf("Expires is %d days ahead; it must be more than 30", int(ahead/(24*time.Hour)))
+	case expires.After(now.AddDate(1, 0, 0)):
+		return "Expires is more than one year ahead"
+	}
+
+	return ""
+}
+
+func parseURI(value string) *url.URL {
+	u, err := url.Parse(value)
+	if err != nil || value == "" || (u.Opaque == "" && u.Host == "") {
+		return nil
+	}
+
+	return u
+}
+
+func isHTTPS(u *url.URL) bool { return u.Scheme == "https" && u.Host != "" }
+
+// Main checks the one file named in args: exit code 0 when it is valid, 1 for
+// a problem, 2 when it cannot run (usage, unreadable file, no clock).
+func Main(_ context.Context, args []string, stdout, stderr io.Writer, env Env) int {
+	errs := kit.NewPrinter(stderr)
+
+	switch {
+	case len(args) != 1:
+		errs.Printf("securitytxt: usage: securitytxt FILE\n")
+
+		return kit.ExitCannotRun
+	case env.Now == nil:
+		errs.Printf("securitytxt: no clock: failing closed\n")
+
+		return kit.ExitCannotRun
+	}
+
+	content, err := readLimited(args[0])
+	if err != nil {
+		errs.Printf("securitytxt: cannot read %s: failing closed\n", args[0])
+
+		return kit.ExitCannotRun
+	}
+
+	now := env.Now()
+	problems := Check(content, now)
+	out := kit.NewPrinter(stdout)
+
+	for _, problem := range problems {
+		out.Printf("securitytxt: %s: %s\n", args[0], problem)
+	}
+
+	if len(problems) == 0 {
+		expires := expiresOf(content)
+		out.Printf("securitytxt: %s: valid; Expires is %d days ahead\n", args[0], int(expires.Sub(now)/(24*time.Hour)))
+	}
+
+	switch {
+	case out.Err() != nil || errs.Err() != nil:
+		return kit.ExitInternal
+	case len(problems) != 0:
+		return kit.ExitViolation
+	default:
+		return kit.ExitClean
+	}
+}
+
+// expiresOf returns the Expires value of a file that Check found valid.
+func expiresOf(content []byte) time.Time {
+	for _, line := range strings.Split(string(content), "\n") {
+		if key, value, ok := strings.Cut(strings.TrimSuffix(line, "\r"), ":"); ok && strings.EqualFold(key, "Expires") {
+			expires, _ := time.Parse(time.RFC3339, strings.TrimSpace(value))
+
+			return expires
+		}
+	}
+
+	return time.Time{}
+}
+
+// readLimited reads at most MaxSize+1 bytes, so that Check sees an oversized
+// file as too large without the whole file being read.
+func readLimited(name string) ([]byte, error) {
+	file, err := os.Open(name)
+	if err != nil {
+		return nil, fmt.Errorf("open: %w", err)
+	}
+	content, err := io.ReadAll(io.LimitReader(file, MaxSize+1))
+	if closeErr := file.Close(); err == nil && closeErr != nil {
+		err = closeErr
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("read: %w", err)
+	}
+
+	return content, nil
+}

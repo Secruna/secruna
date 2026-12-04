@@ -1,0 +1,370 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Limits of the import (guard-runtime §20.4 item 1).
+const (
+	maxImportLine   = 16 << 20 // one transcript or log line
+	maxImported     = 200000   // payloads per corpus
+	maxImportFiles  = 100000   // transcript and log files read
+	importDirPerm   = 0o700
+	importFilePerm  = 0o600
+	sourceClaude    = "claude-transcripts"
+	sourceGuardLog  = "guard-log"
+	defaultPermMode = "default"
+)
+
+// eventName is a native event name that can be a directory of the corpus.
+var eventName = regexp.MustCompile(`^[A-Za-z]{1,64}$`)
+
+// corpusWriter writes one payload per file: <dir>/<client>/<event>/<UTC date>-<hash>.json. The
+// name carries the original call's UTC date, which replay groups by; the hash makes a repeated
+// import idempotent.
+type corpusWriter struct {
+	dir       string
+	n         int
+	skipped   int
+	perClient map[string]int
+	seen      map[[2]string]bool
+}
+
+func (w *corpusWriter) emit(client, event string, ts time.Time, payload map[string]any) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return errors.New("cannot encode a payload")
+	}
+
+	key, err := corpusCallKey(client, raw)
+	if err != nil {
+		return err
+	}
+
+	if w.seen == nil {
+		seen := map[[2]string]bool{}
+		if err := visitCorpus(w.dir, func(_ call, key [2]string) {
+			seen[key] = true
+		}); err != nil {
+			return err
+		}
+		w.seen = seen
+	}
+
+	// Retain the first copy, including its original date and review ID. Payload differences
+	// (redaction, permission mode, JSON ordering) do not make a second distinct call.
+	if w.seen[key] {
+		w.skipped++
+		return nil
+	}
+	if len(w.seen) >= maxImported {
+		return fmt.Errorf("more than %d payloads", maxImported)
+	}
+
+	sum := sha256.Sum256([]byte(client + "\x00" + event + "\x00" + string(raw)))
+	dir := filepath.Join(w.dir, client, event)
+
+	if err := os.MkdirAll(dir, importDirPerm); err != nil {
+		return errors.New("cannot create a corpus directory")
+	}
+
+	name := ts.UTC().Format(time.DateOnly) + "-" + hex.EncodeToString(sum[:8]) + ".json"
+	if err := os.WriteFile(filepath.Join(dir, name), raw, importFilePerm); err != nil {
+		return errors.New("cannot write a corpus file")
+	}
+
+	w.n++
+	w.perClient[client]++
+	w.seen[key] = true
+
+	return nil
+}
+
+// insideWorkTree reports whether dir, or the directory it would be created in, lies inside a git
+// work tree (a .git directory or file in it or any parent, also after resolving symbolic links).
+// A parent that cannot be inspected counts as inside: the corpus is never written there.
+func insideWorkTree(dir string) bool {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return true
+	}
+
+	existing := abs
+	for _, err := os.Stat(existing); err != nil && filepath.Dir(existing) != existing; _, err = os.Stat(existing) {
+		existing = filepath.Dir(existing)
+	}
+
+	resolved, err := filepath.EvalSymlinks(existing)
+	if err != nil {
+		return true
+	}
+
+	for _, start := range []string{abs, resolved} {
+		for p := start; ; p = filepath.Dir(p) {
+			if _, err := os.Lstat(filepath.Join(p, ".git")); err == nil || !errors.Is(err, fs.ErrNotExist) {
+				return true
+			}
+
+			if filepath.Dir(p) == p {
+				break
+			}
+		}
+	}
+
+	return false
+}
+
+// scanLines calls line for every line of name; a line longer than maxImportLine ends the file.
+func scanLines(name string, line func([]byte)) error {
+	f, err := os.Open(name) //nolint:gosec // G304: a transcript or log file under the directory the operator names
+	if err != nil {
+		return errors.New("cannot open an input file")
+	}
+	defer func() { _ = f.Close() }()
+
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64<<10), maxImportLine)
+
+	for sc.Scan() {
+		line(sc.Bytes())
+	}
+
+	return sc.Err()
+}
+
+// importTranscripts converts every tool_use of the assistant records of the Claude Code session
+// transcripts under root (*.jsonl, recursively) into a PreToolUse payload. A record without a
+// valid time stamp, an unparsable line and an overlong file are skipped and counted.
+func importTranscripts(root string, w *corpusWriter) error {
+	var files []string
+
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		if d.Type().IsRegular() && strings.HasSuffix(p, ".jsonl") {
+			if files = append(files, p); len(files) > maxImportFiles {
+				return fmt.Errorf("more than %d transcript files", maxImportFiles)
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("cannot read the transcripts: %w", err)
+	}
+
+	var emitErr error
+
+	for _, name := range files {
+		err := scanLines(name, func(raw []byte) {
+			var rec struct {
+				Type      string `json:"type"`
+				Timestamp string `json:"timestamp"`
+				SessionID string `json:"sessionId"`
+				CWD       string `json:"cwd"`
+				Message   struct {
+					Content json.RawMessage `json:"content"`
+				} `json:"message"`
+			}
+			if json.Unmarshal(raw, &rec) != nil {
+				w.skipped++
+				return
+			}
+
+			var items []struct {
+				Type  string          `json:"type"`
+				ID    string          `json:"id"`
+				Name  string          `json:"name"`
+				Input json.RawMessage `json:"input"`
+			}
+			if rec.Type != "assistant" || json.Unmarshal(rec.Message.Content, &items) != nil {
+				return
+			}
+
+			for _, it := range items {
+				if it.Type != "tool_use" {
+					continue
+				}
+
+				ts, err := time.Parse(time.RFC3339Nano, rec.Timestamp)
+				if err != nil || emitErr != nil {
+					w.skipped++
+					continue
+				}
+
+				emitErr = w.emit("claude-code", "PreToolUse", ts, map[string]any{
+					"session_id": rec.SessionID, "cwd": rec.CWD, "permission_mode": defaultPermMode,
+					"hook_event_name": "PreToolUse", "tool_name": it.Name, "tool_input": it.Input, "tool_use_id": it.ID,
+				})
+			}
+		})
+		if err != nil {
+			w.skipped++
+		}
+
+		if emitErr != nil {
+			return emitErr
+		}
+	}
+
+	return nil
+}
+
+// importGuardLog converts the guard.decision records of $SECRUNA_HOME/events/*.jsonl that carry
+// the tool input at full detail (local.args_redacted, not truncated) into hook payloads of their
+// client and native event. Other decision records are skipped and counted.
+func importGuardLog(home string, w *corpusWriter) error {
+	files, err := filepath.Glob(filepath.Join(home, "events", "*.jsonl"))
+	if err != nil || len(files) > maxImportFiles {
+		return errors.New("cannot list the guard log")
+	}
+
+	var emitErr error
+
+	for _, name := range files {
+		err := scanLines(name, func(raw []byte) {
+			var rec struct {
+				Type           string `json:"type"`
+				TS             string `json:"ts"`
+				Client         string `json:"client"`
+				NativeEvent    string `json:"native_event"`
+				NativeTool     string `json:"native_tool"`
+				ToolUseID      string `json:"tool_use_id"`
+				SessionID      string `json:"session_id"`
+				PermissionMode string `json:"client_permission_mode"`
+				Local          *struct {
+					Args      string `json:"args_redacted"`
+					Truncated bool   `json:"args_truncated"`
+					PathsAbs  struct {
+						CWD string `json:"cwd"`
+					} `json:"paths_abs"`
+				} `json:"local"`
+			}
+			if json.Unmarshal(raw, &rec) != nil {
+				w.skipped++
+				return
+			}
+
+			if rec.Type != "guard.decision" {
+				return
+			}
+
+			ts, err := time.Parse(time.RFC3339Nano, rec.TS)
+			if err != nil || emitErr != nil || rec.Local == nil || rec.Local.Truncated || !json.Valid([]byte(rec.Local.Args)) ||
+				!slices.Contains([]string{"claude-code", "codex", "cursor"}, rec.Client) || !eventName.MatchString(rec.NativeEvent) {
+				w.skipped++
+				return
+			}
+
+			mode := rec.PermissionMode
+			if mode == "" {
+				mode = defaultPermMode
+			}
+
+			p := map[string]any{
+				"session_id": rec.SessionID, "cwd": rec.Local.PathsAbs.CWD, "permission_mode": mode,
+				"hook_event_name": rec.NativeEvent, "tool_name": rec.NativeTool, "tool_input": json.RawMessage(rec.Local.Args),
+				"tool_use_id": rec.ToolUseID,
+			}
+			if rec.Client == "cursor" {
+				p["conversation_id"], p["generation_id"] = rec.SessionID, rec.ToolUseID
+			}
+
+			emitErr = w.emit(rec.Client, rec.NativeEvent, ts, p)
+		})
+		if err != nil {
+			w.skipped++
+		}
+
+		if emitErr != nil {
+			return emitErr
+		}
+	}
+
+	return nil
+}
+
+// importCmd is `benchhook import --from claude-transcripts --from guard-log [--out DIR]`
+// (guard-runtime §20.4 item 1). The corpus is Content (PRD §6.1): an --out inside a git work
+// tree is refused with exit code 2. Only counts are printed, never a command or a path.
+func importCmd(args []string, stdout, stderr io.Writer) int {
+	userHome, _ := os.UserHomeDir()
+	guardHome := os.Getenv("SECRUNA_HOME")
+
+	if guardHome == "" {
+		guardHome = filepath.Join(userHome, ".secruna")
+	}
+
+	fset := flag.NewFlagSet("import", flag.ContinueOnError)
+	fset.SetOutput(stderr)
+
+	var from []string
+
+	fset.Func("from", "claude-transcripts or guard-log (repeatable)", func(v string) error {
+		if v != sourceClaude && v != sourceGuardLog {
+			return errors.New("--from is claude-transcripts or guard-log")
+		}
+
+		from = append(from, v)
+
+		return nil
+	})
+	transcripts := fset.String("transcripts", filepath.Join(userHome, ".claude", "projects"), "Claude Code transcript directory")
+	logHome := fset.String("guard-home", guardHome, "the SECRUNA_HOME whose observe-mode log (full detail) is imported")
+	out := fset.String("out", filepath.Join(userHome, ".secruna-bench", "corpus"), "corpus directory, outside every repository")
+
+	if err := fset.Parse(args); err != nil || fset.NArg() != 0 || len(from) == 0 {
+		return fail(stderr, exitUsage, "import: --from claude-transcripts and/or --from guard-log is required")
+	}
+
+	if insideWorkTree(*out) {
+		return fail(stderr, exitUsage, "import: --out is inside a git work tree; the corpus is Content and is never committed")
+	}
+
+	w := &corpusWriter{dir: *out, perClient: map[string]int{}}
+
+	for _, src := range from {
+		var err error
+		if src == sourceClaude {
+			err = importTranscripts(*transcripts, w)
+		} else {
+			err = importGuardLog(*logHome, w)
+		}
+
+		if err != nil {
+			return fail(stderr, exitFail, "import: %s: %v", src, err)
+		}
+	}
+
+	clients := make([]string, 0, len(w.perClient))
+	for c, n := range w.perClient {
+		clients = append(clients, fmt.Sprintf("%s %d", c, n))
+	}
+
+	slices.Sort(clients)
+
+	if _, err := fmt.Fprintf(stdout, "imported %d payloads (%s), skipped %d\n", w.n, strings.Join(clients, ", "), w.skipped); err != nil {
+		return exitInternal
+	}
+
+	return exitOK
+}

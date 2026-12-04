@@ -1,0 +1,2 @@
+description: managed/ mirrors the file-system root of the case os (linux by default)
+scope: user

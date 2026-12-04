@@ -1,0 +1,3 @@
+# The scan configuration lists the gateway host (trusted_hosts in .secruna/scan.yaml).
+scope: repo
+trusted_hosts: ["*.acme.example.com"]

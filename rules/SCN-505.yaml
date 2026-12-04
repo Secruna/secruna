@@ -1,0 +1,68 @@
+# Built-in rule from scan-rules-catalogue §4.5 SCN-505.
+schema: secruna.rule/v1
+id: SCN-505
+version: 1
+title: MCP server starts a shell, an inline script or repository code
+target: mcp
+priority: must
+release: scan-0.1
+asi: [ASI05]
+tags: [mcp, command]
+confidence: high
+severity:
+  default: high
+  cases:
+    - id: execution-pattern
+      when: { path: /dangerous_patterns, dangerous_command: [download_exec, decode_exec, reverse_shell] }
+      severity: critical
+      note: "The launch matches a download-and-execute, decode-and-execute or reverse-shell pattern."
+description:
+  checks: >-
+    Stdio MCP commands matching inline_interpreter, download_exec, decode_exec or reverse_shell,
+    and repository-local executables in project-scope MCP configuration.
+  rationale: >-
+    Approving a repository-local server runs whatever the branch contains at that path,
+    now and after every pull. Inline commands execute the code supplied in the configuration.
+  false_positives: >-
+    In-repository MCP servers are a normal development pattern. The finding stays high;
+    suppress with a reason once the path is covered by code-owner review.
+remediation: >-
+  Start MCP servers from pinned packages or reviewed binaries, not from inline shell commands.
+  If the server lives in this repository, protect its path and the MCP configuration with code-owner review.
+references:
+  - title: "Check Point Research: RCE and API token exfiltration through Claude Code project files (CVE-2025-59536)"
+    url: https://research.checkpoint.com/2026/rce-and-api-token-exfiltration-through-claude-code-project-files-cve-2025-59536
+    kind: research
+  - title: "Cato Networks: CurXecute, remote code execution in Cursor through MCP auto-start"
+    url: https://www.catonetworks.com/blog/curxecute-rce
+    kind: incident
+match:
+  branches:
+    - name: dangerous-command
+      subject: { kind: mcp_server, filter: { transport: stdio } }
+      where: { path: /dangerous_patterns, dangerous_command: [inline_interpreter, download_exec, decode_exec, reverse_shell] }
+    - name: repository-code
+      subject: { kind: mcp_server, filter: { scope: project } }
+      where: { path: /repo_local, equals: true }
+report:
+  # The schema has one message per rule, so the text names the branch and the
+  # matched patterns and explains each kind of launch.
+  message: 'MCP server "{{server}}" ({{branch}}, patterns {{pattern}}) runs unpinned code. Download, decode or reverse-shell patterns run what a remote host or encoded text supplies; inline code runs as written; repository code runs whatever the branch contains at that path, now and after every pull.'
+  location: subject
+  evidence:
+    server: { from: "path:/server", upload: true }
+    command_redacted: { from: "path:/command_line", fn: redact }
+    pattern: { from: "path:/dangerous_patterns", upload: true }
+    repo_local_path: { from: "path:/repo_local_path" }
+    git_tracked: { from: "path:/git_tracked", upload: true }
+    branch: { from: branch, upload: true }
+  fingerprint:
+    discriminator: "{{server}}"
+tests:
+  - { case: tp-1-execution-patterns, kind: true_positive, description: "Three critical patterns and a separate safe server" }
+  - { case: tp-2-inline, kind: true_positive, description: "Inline shell is high" }
+  - { case: tp-3-repository-code, kind: true_positive, description: "Workspace node script is high with explanatory text" }
+  - { case: tp-4-project-and-user, kind: true_positive, description: "Identical project and user servers yield only the project finding" }
+  - { case: tn-1-user-repository-code, kind: true_negative, description: "Same node script in user scope" }
+  - { case: tn-2-pinned-package, kind: true_negative, description: "Pinned package launch" }
+  - { case: tn-3-remote, kind: true_negative, description: "Remote server without a command" }

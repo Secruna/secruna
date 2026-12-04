@@ -1,0 +1,36 @@
+# Copyright 2026 ARNET IT Solutions
+# SPDX-License-Identifier: Apache-2.0
+description: Check out a repository and run Secruna Scan.
+executor: default
+parameters:
+  path:
+    type: string
+    default: "."
+  fail-on:
+    type: string
+    default: high
+  format:
+    type: string
+    default: "md,json,sarif"
+  baseline:
+    type: string
+    default: ""
+  version:
+    type: string
+    default: "@@VERSION@@"
+  args:
+    type: string
+    default: ""
+  base-branch:
+    type: string
+    default: ""
+steps:
+  - checkout
+  - scan:
+      path: << parameters.path >>
+      fail-on: << parameters.fail-on >>
+      format: << parameters.format >>
+      baseline: << parameters.baseline >>
+      version: << parameters.version >>
+      args: << parameters.args >>
+      base-branch: << parameters.base-branch >>

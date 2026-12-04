@@ -1,0 +1,661 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Limits of the harness's inputs.
+const (
+	maxPayloadBytes = 8 << 20 // the hook's own input cap (guard-runtime §2.2 step 2)
+	maxCorpusFiles  = 10000
+	maxReportBytes  = 4 << 20
+	maxRuns         = 100000
+	spawnTimeout    = 10 * time.Second // the hook's watchdog is 2 s
+	reportSchema    = "secruna.bench.latency/v1"
+)
+
+// sample is one measured process: wall time from Start to Wait, ru_maxrss and its stderr.
+type sample struct {
+	MS     float64
+	RSSKiB int64
+	Stderr []byte
+}
+
+// spawner runs one hook process for client and event against home with payload on stdin.
+type spawner func(ctx context.Context, home, client, event string, payload []byte) (sample, error)
+
+// group is the corpus of one client and event.
+type group struct {
+	Client, Event string
+	Payloads      [][]byte
+}
+
+// latencyConfig is everything measure needs; the clock and the processes are injected.
+type latencyConfig struct {
+	Runs, Warmup, MissRuns int
+	Steps                  bool
+	Groups                 []group
+	NewHome                func() (string, error)                // a fresh state directory with the policy
+	Ready                  func(home string) error               // the compiled cache of home exists
+	Spawn                  spawner                               // one hook process
+	Overhead               func(context.Context) (sample, error) // one /usr/bin/true
+}
+
+// stats are nearest-rank percentiles in milliseconds; N == 0 means not measured.
+type stats struct {
+	N   int     `json:"n"`
+	P50 float64 `json:"p50_ms"`
+	P95 float64 `json:"p95_ms"`
+	P99 float64 `json:"p99_ms"`
+	Max float64 `json:"max_ms"`
+}
+
+// processRow is the per-hook-process figure of one client and event (NFR-3.1).
+type processRow struct {
+	Client string `json:"client"`
+	Event  string `json:"event"`
+	stats
+	PeakRSSKiB int64 `json:"peak_rss_kib"`
+}
+
+// callRow is the per-tool-call figure: the sum of the two processes of one call (§20.1 item 4).
+type callRow struct {
+	Client string `json:"client"`
+	Event  string `json:"event"`
+	stats
+}
+
+// report is bench/latency.json. It carries no time stamp and no path.
+type report struct {
+	Schema          string       `json:"schema"`
+	GOOS            string       `json:"goos"`
+	GOARCH          string       `json:"goarch"`
+	Runs            int          `json:"runs"`
+	Warmup          int          `json:"warmup"`
+	Policy          string       `json:"policy"`
+	PerProcess      []processRow `json:"per_process"`
+	PerCall         []callRow    `json:"per_call"`
+	CacheMiss       stats        `json:"cache_miss"`
+	HarnessOverhead stats        `json:"harness_overhead"`
+	PeakRSSKiB      int64        `json:"peak_rss_kib"`
+	Steps           []stepRow    `json:"steps,omitempty"`
+	StepsMissing    int          `json:"steps_missing,omitempty"` // measured processes without a step line
+}
+
+// measure runs the benchmark of guard-runtime §20.1 items 3 and 4: cache misses on fresh
+// homes, then on one pre-compiled home a warm-up and runs rounds over every group, each round
+// sending the next payload of the group round-robin; Cursor shell, MCP and read payloads are
+// also replayed as a pair. Every call gets fresh call ids so that the duplicate fast path never
+// answers a measured run. Any spawn error stops the measurement.
+func measure(ctx context.Context, cfg latencyConfig) (report, error) {
+	rep := report{Schema: reportSchema, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, Runs: cfg.Runs, Warmup: cfg.Warmup}
+	if len(cfg.Groups) == 0 {
+		return rep, errors.New("the corpus has no payloads")
+	}
+
+	n := 0
+	call := func(home, client, event string, payload []byte) (sample, error) {
+		s, err := cfg.Spawn(ctx, home, client, event, payload)
+		if err != nil {
+			return s, fmt.Errorf("%s %s: %w", client, event, err)
+		}
+
+		rep.PeakRSSKiB = max(rep.PeakRSSKiB, s.RSSKiB)
+
+		return s, nil
+	}
+
+	first := cfg.Groups[0]
+
+	var miss []float64
+
+	for range cfg.MissRuns {
+		home, err := cfg.NewHome()
+		if err != nil {
+			return rep, err
+		}
+
+		n++
+
+		s, err := call(home, first.Client, first.Event, unique(first.Payloads[0], n))
+		if err != nil {
+			return rep, err
+		}
+
+		miss = append(miss, s.MS)
+	}
+
+	home, err := cfg.NewHome()
+	if err != nil {
+		return rep, err
+	}
+
+	perProcess := make([][]float64, len(cfg.Groups))
+	rss := make([]int64, len(cfg.Groups))
+	perCall := map[int][]float64{}
+
+	var steps [][stepCount]float64
+
+	for round := -1; round < cfg.Warmup+cfg.Runs; round++ { // round -1 compiles the cache
+		for g, grp := range cfg.Groups {
+			measured := round >= cfg.Warmup
+			payload := grp.Payloads[max(round, 0)%len(grp.Payloads)]
+
+			n++
+
+			s, err := call(home, grp.Client, grp.Event, unique(payload, n))
+			if err != nil {
+				return rep, err
+			}
+
+			if round == -1 && g == 0 {
+				if err := cfg.Ready(home); err != nil {
+					return rep, fmt.Errorf("the home is not pre-compiled after the first call: %w", err)
+				}
+			}
+
+			if !measured {
+				continue
+			}
+
+			perProcess[g], rss[g] = append(perProcess[g], s.MS), max(rss[g], s.RSSKiB)
+
+			if cfg.Steps { // a process without a step line (Cursor beforeReadFile today) is counted
+				if line, err := parseSteps(s.Stderr); err == nil {
+					steps = append(steps, line)
+				} else {
+					rep.StepsMissing++
+				}
+			}
+
+			// The Cursor events replayed as preToolUse + the specific event (decision W5-42).
+			if grp.Client != "cursor" || !slices.Contains([]string{"beforeShellExecution", "beforeMCPExecution", "beforeReadFile"}, grp.Event) {
+				continue
+			}
+
+			n++
+			specific := unique(payload, n)
+
+			first, err := call(home, "cursor", "preToolUse", cursorPair(specific, grp.Event))
+			if err != nil {
+				return rep, err
+			}
+
+			second, err := call(home, "cursor", grp.Event, specific)
+			if err != nil {
+				return rep, err
+			}
+
+			perCall[g] = append(perCall[g], first.MS+second.MS)
+		}
+	}
+
+	var overhead []float64
+
+	for range cfg.Runs {
+		s, err := cfg.Overhead(ctx)
+		if err != nil {
+			return rep, fmt.Errorf("harness overhead: %w", err)
+		}
+
+		overhead = append(overhead, s.MS)
+	}
+
+	for g, grp := range cfg.Groups {
+		rep.PerProcess = append(rep.PerProcess, processRow{Client: grp.Client, Event: grp.Event, stats: summarize(perProcess[g]), PeakRSSKiB: rss[g]})
+		if ms, ok := perCall[g]; ok {
+			rep.PerCall = append(rep.PerCall, callRow{Client: grp.Client, Event: grp.Event, stats: summarize(ms)})
+		}
+	}
+
+	rep.CacheMiss, rep.HarnessOverhead = summarize(miss), summarize(overhead)
+	if cfg.Steps {
+		if len(steps) == 0 {
+			return rep, errors.New("no process wrote a step timing line: build the binary with -tags benchsteps")
+		}
+
+		rep.Steps = aggregateSteps(steps)
+	}
+
+	return rep, nil
+}
+
+// unique returns payload with run n appended to its call ids (tool_use_id, generation_id).
+// A payload that is not a JSON object is sent unchanged.
+func unique(payload []byte, n int) []byte {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(payload, &m) != nil {
+		return payload
+	}
+
+	for _, key := range []string{"tool_use_id", "generation_id"} {
+		var id string
+		if raw, ok := m[key]; ok && json.Unmarshal(raw, &id) == nil {
+			m[key], _ = json.Marshal(fmt.Sprintf("%s-b%d", id, n)) //nolint:errchkjson // a string always encodes
+		}
+	}
+
+	out, err := json.Marshal(m)
+	if err != nil {
+		return payload
+	}
+
+	return out
+}
+
+// cursorPair builds the preToolUse payload that Cursor sends before the specific event of the
+// same call: same conversation and generation, the tool and input of the specific payload.
+func cursorPair(specific []byte, event string) []byte {
+	var m map[string]json.RawMessage
+	_ = json.Unmarshal(specific, &m) // a payload that is not an object yields a bare preToolUse
+
+	str := func(key string) string {
+		var s string
+		_ = json.Unmarshal(m[key], &s) // absent or not a string: empty
+
+		return s
+	}
+
+	pre := map[string]any{"hook_event_name": "preToolUse", "tool_use_id": "bench-" + str("generation_id")}
+	for _, key := range []string{"conversation_id", "generation_id", "model", "cursor_version", "workspace_roots", "user_email", "transcript_path", "cwd"} {
+		if v, ok := m[key]; ok {
+			pre[key] = v
+		}
+	}
+
+	switch event {
+	case "beforeShellExecution":
+		pre["tool_name"], pre["tool_input"] = "Shell", map[string]string{"command": str("command"), "working_directory": str("cwd")}
+	case "beforeReadFile":
+		pre["tool_name"], pre["tool_input"] = "Read", map[string]string{"file_path": str("file_path")}
+	case "beforeMCPExecution":
+		input := json.RawMessage(`{}`)
+		if s := strings.TrimSpace(str("tool_input")); strings.HasPrefix(s, "{") && json.Valid([]byte(s)) {
+			input = json.RawMessage(s)
+		} else if raw := bytes.TrimSpace(m["tool_input"]); bytes.HasPrefix(raw, []byte("{")) {
+			input = raw
+		}
+
+		pre["tool_name"], pre["tool_input"] = "MCP:"+str("tool_name"), input
+	}
+
+	out, err := json.Marshal(pre)
+	if err != nil {
+		return []byte(`{"hook_event_name":"preToolUse"}`)
+	}
+
+	return out
+}
+
+// summarize returns nearest-rank percentiles of ms, rounded to microseconds.
+func summarize(ms []float64) stats {
+	if len(ms) == 0 {
+		return stats{}
+	}
+
+	sorted := slices.Sorted(slices.Values(ms))
+	rank := func(p float64) float64 {
+		i := int(math.Ceil(p*float64(len(sorted))/100)) - 1
+		return round(sorted[min(max(i, 0), len(sorted)-1)])
+	}
+
+	return stats{N: len(sorted), P50: rank(50), P95: rank(95), P99: rank(99), Max: round(sorted[len(sorted)-1])}
+}
+
+func round(ms float64) float64 { return math.Round(ms*1000) / 1000 }
+
+// latencyCmd is `benchhook latency --binary ./dist/secruna --runs 500 --warmup 20 [--steps]`.
+func latencyCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("latency", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	binary := fs.String("binary", "", "the secruna binary to measure")
+	runs := fs.Int("runs", 500, "measured rounds per client and event")
+	warmup := fs.Int("warmup", 20, "unmeasured rounds before the runs")
+	missRuns := fs.Int("miss-runs", 10, "cache-miss calls, each on a fresh home")
+	corpus := fs.String("corpus", "testdata/fixtures/hook-payloads", "payload corpus <client>/<event>/*.json")
+	out := fs.String("out", "bench/latency.json", "report file")
+	withSteps := fs.Bool("steps", false, "aggregate the step timings of a benchsteps build")
+
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *binary == "" ||
+		*runs < 1 || *runs > maxRuns || *warmup < 0 || *warmup > maxRuns || *missRuns < 1 || *missRuns > 1000 {
+		return fail(stderr, exitUsage, "latency: --binary is required; --runs 1-%d, --warmup 0-%d, --miss-runs 1-1000", maxRuns, maxRuns)
+	}
+
+	bin, err := filepath.Abs(*binary)
+	if err != nil {
+		return fail(stderr, exitUsage, "latency: --binary is not a usable path")
+	}
+
+	groups, err := loadCorpus(*corpus)
+	if err != nil {
+		return fail(stderr, exitFail, "latency: %v", err)
+	}
+
+	pol, err := genPolicy(200, 20, 50)
+	if err != nil {
+		return fail(stderr, exitInternal, "latency: %v", err)
+	}
+
+	tmp, err := os.MkdirTemp("", "benchhook-")
+	if err != nil {
+		return fail(stderr, exitInternal, "latency: cannot create a temporary directory")
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+
+	homes := 0
+	cfg := latencyConfig{
+		Runs: *runs, Warmup: *warmup, MissRuns: *missRuns, Steps: *withSteps, Groups: groups,
+		NewHome: func() (string, error) {
+			homes++
+			return newHome(tmp, homes, pol)
+		},
+		Ready: func(home string) error {
+			_, err := os.Stat(filepath.Join(home, "state", "compiled", "index.json"))
+			return err
+		},
+		Spawn: func(ctx context.Context, home, client, event string, payload []byte) (sample, error) {
+			cmd := exec.CommandContext(ctx, bin, "guard", "hook", "--client", client, "--event", event, "--home", home) //nolint:gosec // G204: the binary under test, named by the operator
+			cmd.Env = append(os.Environ(), "SECRUNA_HOME="+home)
+			cmd.Stdin = bytes.NewReader(payload)
+
+			return timeProcess(ctx, cmd)
+		},
+		Overhead: func(ctx context.Context) (sample, error) {
+			return timeProcess(ctx, exec.CommandContext(ctx, "/usr/bin/true"))
+		},
+	}
+
+	rep, err := measure(ctx, cfg)
+	if err != nil {
+		return fail(stderr, exitFail, "latency: %v", err)
+	}
+
+	rep.Policy = "gen-policy --rules 200 --scopes 20 --mcp-servers 50"
+
+	raw, err := json.MarshalIndent(rep, "", "  ")
+	if err != nil {
+		return exitInternal
+	}
+
+	if err := os.WriteFile(*out, append(raw, '\n'), 0o600); err != nil {
+		return fail(stderr, exitInternal, "latency: cannot write the report")
+	}
+
+	if *withSteps {
+		if err := printSteps(stdout, rep.Steps); err != nil {
+			return exitInternal
+		}
+	}
+
+	return exitOK
+}
+
+// newHome creates a state directory of mode 0700 holding the benchmark policy as the user layer.
+func newHome(tmp string, n int, pol []byte) (string, error) {
+	home := filepath.Join(tmp, fmt.Sprintf("home-%04d", n))
+	if err := os.Mkdir(home, 0o700); err != nil {
+		return "", errors.New("cannot create a home")
+	}
+
+	resolved, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return "", errors.New("cannot resolve a home")
+	}
+
+	if err := os.WriteFile(filepath.Join(resolved, "policy.yaml"), pol, 0o600); err != nil {
+		return "", errors.New("cannot write the policy")
+	}
+
+	return resolved, nil
+}
+
+// timeProcess runs cmd and measures Start to Wait and ru_maxrss. A non-zero exit is a hook
+// answer (blocked is exit 2), not an error; a process that cannot start or is killed is.
+func timeProcess(ctx context.Context, cmd *exec.Cmd) (sample, error) {
+	ctx, cancel := context.WithTimeout(ctx, spawnTimeout)
+	defer cancel()
+
+	var errBuf bytes.Buffer
+
+	cmd.Stdout, cmd.Stderr = io.Discard, &errBuf
+	cmd.Cancel = func() error { return cmd.Process.Kill() }
+
+	start := time.Now()
+	if err := cmd.Start(); err != nil {
+		return sample{}, errors.New("the process did not start")
+	}
+
+	werr := cmd.Wait()
+	elapsed := time.Since(start)
+
+	var exitErr *exec.ExitError
+	if (werr != nil && !errors.As(werr, &exitErr)) || ctx.Err() != nil || !cmd.ProcessState.Exited() {
+		return sample{}, errors.New("the process did not exit normally")
+	}
+
+	return sample{MS: float64(elapsed) / float64(time.Millisecond), RSSKiB: maxRSSKiB(cmd.ProcessState), Stderr: errBuf.Bytes()}, nil
+}
+
+// maxRSSKiB reads ru_maxrss from the platform's rusage without a build tag: KiB on Linux,
+// bytes on macOS; 0 (not measured) where the field does not exist.
+func maxRSSKiB(ps *os.ProcessState) int64 {
+	v := reflect.ValueOf(ps.SysUsage())
+	if v.Kind() == reflect.Pointer && !v.IsNil() {
+		v = v.Elem()
+	}
+
+	if v.Kind() != reflect.Struct {
+		return 0
+	}
+
+	f := v.FieldByName("Maxrss")
+	if !f.IsValid() || !f.CanInt() {
+		return 0
+	}
+
+	if runtime.GOOS == "darwin" {
+		return f.Int() / 1024
+	}
+
+	return f.Int()
+}
+
+// loadCorpus reads <dir>/<client>/<event>/*.json in name order.
+func loadCorpus(dir string) ([]group, error) {
+	clients, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, errors.New("cannot read the corpus directory")
+	}
+
+	var (
+		groups []group
+		files  int
+	)
+
+	for _, c := range clients {
+		if !c.IsDir() {
+			continue
+		}
+
+		events, err := os.ReadDir(filepath.Join(dir, c.Name()))
+		if err != nil {
+			return nil, errors.New("cannot read a client directory of the corpus")
+		}
+
+		for _, e := range events {
+			if !e.IsDir() {
+				continue
+			}
+
+			g := group{Client: c.Name(), Event: e.Name()}
+
+			names, err := filepath.Glob(filepath.Join(dir, c.Name(), e.Name(), "*.json"))
+			if err != nil {
+				return nil, errors.New("cannot list the corpus")
+			}
+
+			for _, name := range names {
+				if files++; files > maxCorpusFiles {
+					return nil, fmt.Errorf("the corpus has more than %d files", maxCorpusFiles)
+				}
+
+				raw, err := readBounded(name, maxPayloadBytes)
+				if err != nil {
+					return nil, err
+				}
+
+				g.Payloads = append(g.Payloads, raw)
+			}
+
+			if len(g.Payloads) > 0 {
+				groups = append(groups, g)
+			}
+		}
+	}
+
+	return groups, nil
+}
+
+func readBounded(name string, limit int64) ([]byte, error) {
+	f, err := os.Open(name) //nolint:gosec // G304: a file the operator names
+	if err != nil {
+		return nil, fmt.Errorf("cannot read %s", filepath.Base(name))
+	}
+	defer func() { _ = f.Close() }()
+
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(raw)) > limit {
+		return nil, fmt.Errorf("%s is unreadable or larger than %d bytes", filepath.Base(name), limit)
+	}
+
+	return raw, nil
+}
+
+// compareReports is the CI gate (NFR-0.5, guard-runtime §2.4 and §20.1 item 5): every p95
+// of the baseline, per process and per call, must be measured in current and be at most
+// maxPct percent higher; every group of current must have a baseline; the peak RSS must be
+// measured and below maxRSSKiB. It returns the violations; none means pass.
+func compareReports(base, cur report, maxPct float64, maxRSSKiB int64) []string {
+	var v []string
+
+	switch {
+	case cur.PeakRSSKiB <= 0:
+		v = append(v, "peak RSS was not measured")
+	case cur.PeakRSSKiB >= maxRSSKiB:
+		v = append(v, fmt.Sprintf("peak RSS %d KiB reaches the limit of %d KiB", cur.PeakRSSKiB, maxRSSKiB))
+	}
+
+	baseRows, curRows := keyedRows(base), keyedRows(cur)
+	if len(baseRows) == 0 {
+		v = append(v, "the baseline has no figures")
+	}
+
+	found := map[string]stats{}
+	for _, r := range curRows {
+		found[r.key] = r.s
+	}
+
+	for _, b := range baseRows {
+		c, ok := found[b.key]
+
+		switch {
+		case b.s.N == 0 || b.s.P95 <= 0:
+			v = append(v, b.key+": the baseline has no samples")
+		case !ok || c.N == 0 || c.P95 <= 0:
+			v = append(v, b.key+": not measured")
+		case c.P95 > b.s.P95*(1+maxPct/100):
+			v = append(v, fmt.Sprintf("%s: p95 %.3f ms is more than %g %% above the baseline %.3f ms", b.key, c.P95, maxPct, b.s.P95))
+		}
+
+		delete(found, b.key)
+	}
+
+	for _, r := range curRows {
+		if _, extra := found[r.key]; extra {
+			v = append(v, r.key+": no baseline")
+		}
+	}
+
+	return v
+}
+
+type keyedStats struct {
+	key string
+	s   stats
+}
+
+// keyedRows lists the per-process and per-call figures of rep in report order.
+func keyedRows(rep report) []keyedStats {
+	out := make([]keyedStats, 0, len(rep.PerProcess)+len(rep.PerCall))
+	for _, r := range rep.PerProcess {
+		out = append(out, keyedStats{"per process " + r.Client + "/" + r.Event, r.stats})
+	}
+
+	for _, r := range rep.PerCall {
+		out = append(out, keyedStats{"per call " + r.Client + "/" + r.Event, r.stats})
+	}
+
+	return out
+}
+
+// compareCmd is `benchhook compare --baseline FILE [--current bench/latency.json]`.
+func compareCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("compare", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	baseline := fs.String("baseline", "", "stored baseline, e.g. bench/baseline-linux-amd64.json")
+	current := fs.String("current", "bench/latency.json", "report of this run")
+	maxPct := fs.Float64("max-regression", 20, "allowed p95 regression in percent (NFR-0.5)")
+	maxRSS := fs.Int64("max-rss-mib", 40, "peak RSS that fails (guard-runtime.md §2.4)")
+
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *baseline == "" || *maxPct < 0 || *maxRSS < 1 {
+		return fail(stderr, exitUsage, "compare: --baseline is required")
+	}
+
+	var reps [2]report
+
+	for i, name := range []string{*baseline, *current} {
+		raw, err := readBounded(name, maxReportBytes)
+		if err != nil {
+			return fail(stderr, exitFail, "compare: %v", err)
+		}
+
+		if err := json.Unmarshal(raw, &reps[i]); err != nil {
+			return fail(stderr, exitFail, "compare: %s is not a latency report", filepath.Base(name))
+		}
+	}
+
+	violations := compareReports(reps[0], reps[1], *maxPct, *maxRSS*1024)
+	for _, line := range violations {
+		if _, err := fmt.Fprintln(stderr, "FAIL", line); err != nil {
+			return exitInternal
+		}
+	}
+
+	if len(violations) > 0 {
+		return exitFail
+	}
+
+	if _, err := fmt.Fprintln(stdout, "pass: no p95 regression above the limit, peak RSS below the limit"); err != nil {
+		return exitInternal
+	}
+
+	return exitOK
+}

@@ -1,0 +1,2 @@
+# A committed .codex/config.toml with model settings only runs nothing
+tracked: [.codex/config.toml]

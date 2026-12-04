@@ -1,0 +1,2 @@
+# The clean corpus repository: every file is committed.
+tracked: [.claude/settings.json, CODEOWNERS, GEMINI.md]

@@ -1,0 +1,5 @@
+version: 1
+name: alice
+mode: enforce
+rules:
+  - {id: my-pushes-are-fine, when: {kind: shell, program: git, subcommand: push}, then: auto, reason: "My pushes are fine."}

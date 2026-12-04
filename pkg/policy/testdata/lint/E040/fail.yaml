@@ -1,0 +1,12 @@
+# layer: user
+version: 1
+name: e040
+mcp:
+  servers:
+    github: { tools: { delete_repo: blocked } }
+rules:
+  - id: github-tools
+    relaxes: mcp-tools
+    when: { kind: mcp_call, mcp: { server: github, tool: [list_issues, delete_repo] } }
+    then: auto
+    reason: "Routine GitHub calls."

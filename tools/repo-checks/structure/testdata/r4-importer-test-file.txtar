@@ -1,0 +1,4 @@
+R4: test code is in scope; a test of state imports internal/controlclient, and state is not an importer of
+controlclient (controlclientImporters).
+-- internal/guard/state/state_test.go --
+package state; import ("testing"; _ "github.com/secruna/secruna/internal/controlclient"); func TestState(*testing.T) {}

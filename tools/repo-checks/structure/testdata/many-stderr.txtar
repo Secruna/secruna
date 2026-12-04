@@ -1,0 +1,36 @@
+go list fails with more lines of stderr than a message may quote: 30 unknown directives in go.mod.
+-- go.mod --
+module github.com/secruna/secruna
+
+go 1.27.0
+
+bad01 x
+bad02 x
+bad03 x
+bad04 x
+bad05 x
+bad06 x
+bad07 x
+bad08 x
+bad09 x
+bad10 x
+bad11 x
+bad12 x
+bad13 x
+bad14 x
+bad15 x
+bad16 x
+bad17 x
+bad18 x
+bad19 x
+bad20 x
+bad21 x
+bad22 x
+bad23 x
+bad24 x
+bad25 x
+bad26 x
+bad27 x
+bad28 x
+bad29 x
+bad30 x

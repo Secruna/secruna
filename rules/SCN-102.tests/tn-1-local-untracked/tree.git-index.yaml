@@ -1,0 +1,2 @@
+# A personal settings.local.json that is not tracked is the developer's own choice, not the repository's
+tracked: [README.md]

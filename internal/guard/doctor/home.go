@@ -1,0 +1,225 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package doctor
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path"
+	"slices"
+	"strings"
+)
+
+// The findings of doctor check 10 (guard-runtime §13.2, SG-1, ADR 0023 rule 4).
+const (
+	FindingHookWithoutHome = "hook_without_home"  // no --home, an empty one or more than one
+	FindingHomeMismatch    = "hook_home_mismatch" // --home names another directory than the resolved home
+)
+
+// HomeFinding is one Guard registration of a client file that fails check 10.
+type HomeFinding struct {
+	Event   string `json:"event"`
+	Finding string `json:"finding"`
+}
+
+// CheckRegistrationHome reads one client hook file (Claude Code settings,
+// Cursor or Codex hooks.json) as caller-supplied bytes and checks that every
+// Guard registration's command line carries --home with home, the directory of
+// guard-runtime §2.1 rule 6. Findings are sorted by event name, then in file
+// order. No file is opened. Invalid input, an unknown client, a relative
+// home, an unreadable command, an indirect command mentioning secruna or a file
+// without any Guard registration returns an error: not assessed.
+func CheckRegistrationHome(client string, file []byte, home string) ([]HomeFinding, error) {
+	switch client {
+	case "claude-code", "cursor", "codex":
+	default:
+		return nil, errors.New("doctor: unknown client; not assessed")
+	}
+	if !absoluteHome(home) {
+		return nil, errors.New("doctor: the resolved home is not absolute; not assessed")
+	}
+	doc, err := pluginObject(file)
+	if err != nil {
+		return nil, errors.New("doctor: client file is not valid JSON; not assessed")
+	}
+	var events map[string][]map[string]json.RawMessage
+	if doc["hooks"] == nil || json.Unmarshal(doc["hooks"], &events) != nil {
+		return nil, errors.New("doctor: client file has no readable hooks; not assessed")
+	}
+	names := make([]string, 0, len(events))
+	for name := range events {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	var findings []HomeFinding
+	registrations := 0
+	for _, event := range names {
+		for _, entry := range events[event] {
+			handlers := []map[string]json.RawMessage{entry}
+			if inner, nested := entry["hooks"]; nested {
+				if json.Unmarshal(inner, &handlers) != nil {
+					return nil, errors.New("doctor: unreadable hook entry; not assessed")
+				}
+			}
+			for _, h := range handlers {
+				argv, ok := commandLine(h)
+				if !ok {
+					return nil, errors.New("doctor: unreadable hook command; not assessed")
+				}
+				if !guardRegistration(argv) {
+					// Only the compiler's direct invocation can be assessed. Do
+					// not interpret wrappers or shell programs to guess their home.
+					for _, arg := range argv {
+						if strings.Contains(strings.ToLower(arg), "secruna") {
+							return nil, errors.New("doctor: indirect Guard command; not assessed")
+						}
+					}
+					continue
+				}
+				registrations++
+				if f := homeFinding(argv, home); f != "" {
+					findings = append(findings, HomeFinding{Event: event, Finding: f})
+				}
+			}
+		}
+	}
+	if registrations == 0 {
+		return nil, errors.New("doctor: no Guard registration in the client file; not assessed")
+	}
+	return findings, nil
+}
+
+// checkInstallHome implements the registration part of check 10 before doctor
+// executes any registered command. The manifest supplies the expected home.
+func checkInstallHome(ctx context.Context, in Install) Result {
+	const remedy = "re-run secruna guard apply"
+	unassessed := fail("registration home not assessed", remedy)
+	if !absoluteHome(in.StateHome) {
+		return unassessed
+	}
+	checked := false
+	for _, file := range in.Files {
+		if ctx.Err() != nil {
+			return unassessed
+		}
+		raw, err := readHomeFile(ctx, file)
+		if err != nil {
+			return unassessed
+		}
+		doc, err := pluginObject(raw)
+		if err != nil {
+			return unassessed
+		}
+		if doc["hooks"] == nil {
+			continue // a native settings file, not a hook file
+		}
+		findings, err := CheckRegistrationHome(in.Client, raw, in.StateHome)
+		if err != nil {
+			return unassessed
+		}
+		if len(findings) != 0 {
+			return fail("registration tampered: "+findings[0].Finding, remedy)
+		}
+		checked = true
+	}
+	if !checked {
+		return unassessed
+	}
+	return Result{Status: StatusOK, Detail: "registrations carry the manifest home"}
+}
+
+func readHomeFile(ctx context.Context, name string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(name)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("doctor: unreadable registration file")
+	}
+	f, err := os.Open(name) //nolint:gosec // G304: a client file the apply manifest names; regular-file check above and bounded read below.
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(io.LimitReader(f, maxManifest+1))
+}
+
+// commandLine is the argument vector of a handler: its command split as the
+// compiler quotes it (single quotes, no escapes), followed by args if present.
+func commandLine(h map[string]json.RawMessage) ([]string, bool) {
+	var command string
+	var args []string
+	if json.Unmarshal(h["command"], &command) != nil || command == "" {
+		return nil, false
+	}
+	if raw, ok := h["args"]; ok && json.Unmarshal(raw, &args) != nil {
+		return nil, false
+	}
+	argv, ok := splitCommand(command)
+	return append(argv, args...), ok
+}
+
+func splitCommand(s string) ([]string, bool) {
+	var argv []string
+	var cur strings.Builder
+	inQuote, inWord := false, false
+	for _, r := range s {
+		switch {
+		case r == '\'':
+			inQuote, inWord = !inQuote, true
+		case !inQuote && (r == ' ' || r == '\t'):
+			if inWord {
+				argv, inWord = append(argv, cur.String()), false
+				cur.Reset()
+			}
+		default:
+			cur.WriteRune(r)
+			inWord = true
+		}
+	}
+	if inWord {
+		argv = append(argv, cur.String())
+	}
+	return argv, !inQuote
+}
+
+// guardRegistration: the program is a secruna binary and runs "guard hook".
+func guardRegistration(argv []string) bool {
+	if len(argv) < 3 || argv[1] != "guard" || argv[2] != "hook" {
+		return false
+	}
+	name := path.Base(strings.ReplaceAll(argv[0], `\`, "/"))
+	return name == "secruna" || name == "secruna.exe"
+}
+
+func homeFinding(argv []string, home string) string {
+	value, count := "", 0
+	for i := 3; i < len(argv); i++ {
+		if argv[i] == "--home" {
+			count++
+			if i+1 < len(argv) {
+				value = argv[i+1]
+			}
+		}
+	}
+	switch {
+	case count != 1 || value == "" || strings.HasPrefix(value, "-"):
+		return FindingHookWithoutHome
+	case normalHome(value) != normalHome(home):
+		return FindingHomeMismatch
+	}
+	return ""
+}
+
+func absoluteHome(p string) bool {
+	p = strings.ReplaceAll(p, `\`, "/")
+	return strings.HasPrefix(p, "/") || len(p) > 2 && p[1] == ':' && p[2] == '/'
+}
+
+func normalHome(p string) string {
+	return path.Clean(strings.ReplaceAll(p, `\`, "/"))
+}

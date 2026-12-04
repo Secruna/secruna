@@ -1,0 +1,4 @@
+-- tools/gen/gen.go --
+package gen
+-- pkg/b/b.go --
+package b; import _ "github.com/secruna/secruna/tools/gen"

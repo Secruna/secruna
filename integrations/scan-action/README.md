@@ -1,0 +1,74 @@
+# `integrations/scan-action` — GitHub Action
+
+Composite GitHub Action, published as `secruna/scan-action`. It installs the `secruna` release named by the
+`version` input, after checking its SHA-256 against `checksums.txt` of the action tag, runs `secruna scan`, writes
+the Markdown report to the job summary and, when asked, uploads the SARIF file to code scanning.
+
+| | |
+|---|---|
+| Licence | Apache-2.0 |
+| First release | Scan v0.1 (S1) |
+| Design | Design notes (private): scan-engine §10, github-actions notes |
+| Status | Pre-release. No `secruna` release exists yet, so `checksums.txt` lists no version and the install step stops |
+
+## Permissions
+
+| Permission | When |
+|---|---|
+| `contents: read` | Always |
+| `security-events: write` | Only with `upload-sarif: true` |
+
+Run the action on `push` and `pull_request`. Do not run it on `pull_request_target` or `workflow_run`: those
+events give the scanned code of a fork a token that can write.
+
+## Example
+
+```yaml
+name: secruna
+on: [push, pull_request]
+permissions: {}
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write # only because upload-sarif is true
+    steps:
+      - uses: actions/checkout@<full commit SHA> # vX.Y.Z
+        with:
+          persist-credentials: false
+      - uses: secruna/scan-action@<full commit SHA> # v0.1.0
+        with:
+          fail-on: high
+          upload-sarif: true
+```
+
+## Inputs
+
+| Input | Default | Meaning |
+|---|---|---|
+| `path` | `.` | Paths to scan, separated by blanks; each must be inside a git work tree |
+| `fail-on` | `high` | `--fail-on`: the action fails when a finding is at or above this level |
+| `format` | `sarif` | Extra outputs, comma-separated, among `sarif`, `json` and `md`, written to `${RUNNER_TEMP}/secruna/scan.<ext>`. The Markdown report is always written |
+| `baseline` | empty | Baseline file (`--baseline`) |
+| `upload-sarif` | `false` | `true` uploads the SARIF file with `github/codeql-action/upload-sarif`; needs `format` to include `sarif` |
+| `sarif-category` | `secruna-scan` | Category of the upload and prefix of `automationDetails.id` |
+| `version` | `0.1.0` | Secruna release; it must be listed in the action's `checksums.txt` |
+| `args` | empty | Extra arguments for `secruna scan`, for example `--skip-rule SCN-704` |
+
+Every input reaches the scripts as an environment variable. `path` and `args` are split into words at blanks,
+tabs and newlines, without quote handling and without file-name expansion: an argument cannot contain a blank.
+Text such as `$(…)` or a backquote is passed to `secruna` as it is.
+
+## Outputs
+
+| Output | Meaning |
+|---|---|
+| `exit-code` | Exit code of `secruna scan`: 0 nothing at or above `fail-on`, 1 at least one such finding, 2 usage or configuration error, 3 internal error |
+| `findings` | `summary.total` of the result |
+| `fail-on-count` | `summary.fail_on_count` of the result |
+| `sarif-file`, `json-file`, `markdown-file` | Paths of the files written; empty when not written |
+
+The scan step does not fail on findings, so the summary and the upload still run; the last step exits with
+`exit-code` (3 when there is none). The Markdown report goes to the job summary; above 1,000,000 bytes it is cut at a
+line boundary and ends with a line naming `markdown-file`, which `actions/upload-artifact` can keep.

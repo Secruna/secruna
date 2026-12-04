@@ -1,0 +1,9 @@
+on: workflow_dispatch
+permissions: write-all
+jobs:
+  copilot-setup-steps:
+    permissions: {}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: acme/setup@0123456789abcdef0123456789abcdef01234567
+      - run: echo ready

@@ -1,0 +1,10 @@
+[
+  {
+    "rule_id": "SCN-106",
+    "severity": "medium",
+    "scope": "local",
+    "git_tracked": true,
+    "location": { "path": ".claude/settings.local.json" },
+    "evidence": { "file": ".claude/settings.local.json", "git_tracked": true, "severity_modifiers": [] }
+  }
+]

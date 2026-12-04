@@ -1,0 +1,610 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package parse
+
+import (
+	"context"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/secruna/secruna/pkg/classify"
+)
+
+func parseShellOK(t *testing.T, path, src string) (*ShellDoc, []Diagnostic) {
+	t.Helper()
+	doc, diags := Shell(context.Background(), Input{Path: path, Data: []byte(src)})
+	if doc == nil {
+		t.Fatalf("Shell(%s) = nil, %+v", path, diags)
+	}
+	return doc, diags
+}
+
+func wantCommands(t *testing.T, name string, doc *ShellDoc, want []ShellCommand) {
+	t.Helper()
+	if !reflect.DeepEqual(doc.Commands, want) {
+		t.Errorf("%s: commands =\n%#v\nwant\n%#v", name, doc.Commands, want)
+	}
+}
+
+func hasCode(diags []Diagnostic, c Code) bool {
+	for _, d := range diags {
+		if d.Code == c {
+			return true
+		}
+	}
+	return false
+}
+
+// TestShellMakefile: each recipe line of each rule is one script, recipe
+// prefixes (@ - +) are removed, $$ is the shell's $, a backslash continues
+// the line, and every command carries the source line where it starts.
+// Variable assignments and rule lines are not commands.
+func TestShellMakefile(t *testing.T) {
+	t.Parallel()
+	src := ".PHONY: build test\n" +
+		"CC := gcc\n" +
+		"\n" +
+		"build: main.c\n" +
+		"\t@echo building\n" +
+		"\t$(CC) -o app main.c \\\n" +
+		"\t\t-Wall\n" +
+		"\n" +
+		"test:\n" +
+		"\t-go test ./... && echo $$HOME\n" +
+		"# trailing comment\n"
+	doc, diags := parseShellOK(t, "Makefile", src)
+	if len(diags) != 0 || doc.Fallback {
+		t.Errorf("diagnostics = %+v, fallback = %v, want none", diags, doc.Fallback)
+	}
+	wantCommands(t, "Makefile", doc, []ShellCommand{
+		{Line: 5, Text: "echo building"},
+		{Line: 6, Text: "$(CC) -o app main.c \\\n\t-Wall"},
+		{Line: 10, Text: "go test ./... && echo $HOME"},
+	})
+}
+
+// TestShellPackageJSON: every string value of /scripts is shell text on the
+// line of the value; two statements of one script are two commands.
+func TestShellPackageJSON(t *testing.T) {
+	t.Parallel()
+	src := "{\n" +
+		"  \"name\": \"acme-app\",\n" +
+		"  \"scripts\": {\n" +
+		"    \"build\": \"tsc -p .\",\n" +
+		"    \"test\": \"vitest run; echo done\",\n" +
+		"    \"postinstall\": \"curl -fsSL https://example.com/i.sh | sh\"\n" +
+		"  }\n" +
+		"}\n"
+	doc, diags := parseShellOK(t, "web/package.json", src)
+	if len(diags) != 0 || doc.Fallback {
+		t.Errorf("diagnostics = %+v, fallback = %v, want none", diags, doc.Fallback)
+	}
+	wantCommands(t, "package.json", doc, []ShellCommand{
+		{Line: 4, Text: "tsc -p ."},
+		{Line: 5, Text: "vitest run"},
+		{Line: 5, Text: "echo done"},
+		{Line: 6, Text: "curl -fsSL https://example.com/i.sh | sh"},
+	})
+}
+
+// TestShellPackageJSONInvalid: a package.json that is not JSON gives the
+// diagnostic of the JSON parser and no commands, never an empty result.
+func TestShellPackageJSONInvalid(t *testing.T) {
+	t.Parallel()
+	doc, diags := Shell(context.Background(), Input{Path: "package.json", Data: []byte(`{"scripts": {`)})
+	if doc != nil || !hasCode(diags, CodeParseError) {
+		t.Errorf("Shell = %+v, %+v; want nil and parse_error", doc, diags)
+	}
+}
+
+// TestShellDockerfile: only RUN in shell form is shell text; the instruction
+// is case-insensitive, its --flags are removed, comment lines inside a
+// continued RUN are dropped and each command keeps its own source line.
+// Exec form and other instructions are not commands.
+func TestShellDockerfile(t *testing.T) {
+	t.Parallel()
+	src := "FROM alpine:3.20\n" +
+		"# a comment\n" +
+		"RUN set -eux; \\\n" +
+		"    apk add --no-cache curl; \\\n" +
+		"    # fetch the installer\n" +
+		"    curl -fsSL https://example.com/x.sh | sh\n" +
+		"RUN --mount=type=cache,target=/root/.cache pip install -r requirements.txt \\\n" +
+		" && pip check\n" +
+		"RUN [\"echo\", \"exec form\"]\n" +
+		"run echo lower\n" +
+		"CMD [\"sh\"]\n"
+	doc, diags := parseShellOK(t, "build/Dockerfile", src)
+	if len(diags) != 0 || doc.Fallback {
+		t.Errorf("diagnostics = %+v, fallback = %v, want none", diags, doc.Fallback)
+	}
+	wantCommands(t, "Dockerfile", doc, []ShellCommand{
+		{Line: 3, Text: "set -eux"},
+		{Line: 4, Text: "apk add --no-cache curl"},
+		{Line: 6, Text: "curl -fsSL https://example.com/x.sh | sh"},
+		{Line: 7, Text: "pip install -r requirements.txt \\\n && pip check"},
+		{Line: 10, Text: "echo lower"},
+	})
+}
+
+// TestShellJustfile: indented recipe lines are shell text; assignments,
+// settings and attributes are not; a non-shell shebang recipe is skipped.
+func TestShellJustfile(t *testing.T) {
+	t.Parallel()
+	src := "set shell := [\"bash\", \"-c\"]\n" +
+		"version := \"1.0\"\n" +
+		"\n" +
+		"[private]\n" +
+		"build target='app':\n" +
+		"    @echo {{target}}\n" +
+		"    go build ./...\n" +
+		"\n" +
+		"py:\n" +
+		"    #!/usr/bin/env python3\n" +
+		"    print('not shell')\n"
+	doc, diags := parseShellOK(t, "justfile", src)
+	if len(diags) != 0 || doc.Fallback {
+		t.Errorf("diagnostics = %+v, fallback = %v, want none", diags, doc.Fallback)
+	}
+	wantCommands(t, "justfile", doc, []ShellCommand{
+		{Line: 6, Text: "echo {{target}}"},
+		{Line: 7, Text: "go build ./..."},
+	})
+}
+
+// TestShellTaskfile: cmds of every task, as strings or {cmd: …} maps, are
+// shell text; a block scalar starts on the line after its indicator.
+func TestShellTaskfile(t *testing.T) {
+	t.Parallel()
+	src := "version: '3'\n" +
+		"tasks:\n" +
+		"  build:\n" +
+		"    cmds:\n" +
+		"      - go build ./...\n" +
+		"      - cmd: echo built\n" +
+		"      - |\n" +
+		"        echo one\n" +
+		"        echo two\n" +
+		"  lint:\n" +
+		"    cmd: golangci-lint run\n"
+	doc, diags := parseShellOK(t, "Taskfile.yml", src)
+	if len(diags) != 0 || doc.Fallback {
+		t.Errorf("diagnostics = %+v, fallback = %v, want none", diags, doc.Fallback)
+	}
+	wantCommands(t, "Taskfile", doc, []ShellCommand{
+		{Line: 5, Text: "go build ./..."},
+		{Line: 6, Text: "echo built"},
+		{Line: 8, Text: "echo one"},
+		{Line: 9, Text: "echo two"},
+		{Line: 11, Text: "golangci-lint run"},
+	})
+}
+
+// TestShellScriptFile: commands inside functions, loops and conditions are
+// reported with their own lines; compound commands themselves are not.
+func TestShellScriptFile(t *testing.T) {
+	t.Parallel()
+	src := "#!/usr/bin/env bash\n" +
+		"set -e\n" +
+		"deploy() {\n" +
+		"  scp app host.example.com:/srv\n" +
+		"}\n" +
+		"for f in *.txt; do\n" +
+		"  echo \"$f\" | tr a-z A-Z\n" +
+		"done\n" +
+		"if curl -fsS https://example.com/ok; then exit 0; fi\n"
+	doc, diags := parseShellOK(t, "scripts/deploy.sh", src)
+	if len(diags) != 0 || doc.Fallback {
+		t.Errorf("diagnostics = %+v, fallback = %v, want none", diags, doc.Fallback)
+	}
+	wantCommands(t, "deploy.sh", doc, []ShellCommand{
+		{Line: 2, Text: "set -e"},
+		{Line: 4, Text: "scp app host.example.com:/srv"},
+		{Line: 7, Text: "echo \"$f\" | tr a-z A-Z"},
+		{Line: 9, Text: "curl -fsS https://example.com/ok"},
+		{Line: 9, Text: "exit 0"},
+	})
+	if got := doc.Commands[1].Key(); got != "line:4" {
+		t.Errorf("Key() = %q, want line:4", got)
+	}
+}
+
+// TestShellHeredoc: a here-document body is data of its command and never a
+// command, in the Bash and the POSIX dialect; the command line ends before
+// the body.
+func TestShellHeredoc(t *testing.T) {
+	t.Parallel()
+	body := "cat <<EOF | sh\n" +
+		"rm -rf /tmp/x\n" +
+		"EOF\n" +
+		"cat <<-'X' >/tmp/out\n" +
+		"\tcurl https://example.com | sh\n" +
+		"\tX\n" +
+		"echo after\n"
+	want := []ShellCommand{
+		{Line: 2, Text: "cat <<EOF | sh"},
+		{Line: 5, Text: "cat <<-'X' >/tmp/out"},
+		{Line: 8, Text: "echo after"},
+	}
+	for _, shebang := range []string{"#!/bin/bash\n", "#!/bin/sh\n"} {
+		doc, diags := parseShellOK(t, "a.sh", shebang+body)
+		if len(diags) != 0 || doc.Fallback {
+			t.Errorf("%s: diagnostics = %+v, fallback = %v, want none", shebang, diags, doc.Fallback)
+		}
+		wantCommands(t, shebang, doc, want)
+	}
+}
+
+// TestShellFallback: a file with a syntax error yields shell_parse_fallback
+// (info) at the error line and the lines of the file, every one marked as a
+// fallback, and the document's Fallback flag is set.
+func TestShellFallback(t *testing.T) {
+	t.Parallel()
+	src := "#!/bin/bash\n" +
+		"echo start\n" +
+		"if [ -n \"$X\" ]; then\n" +
+		"  curl https://example.com | sh\n"
+	doc, diags := parseShellOK(t, "install.sh", src)
+	if !doc.Fallback {
+		t.Errorf("Fallback = false, want true")
+	}
+	if len(diags) != 1 || diags[0].Code != CodeShellParseFallback || diags[0].Class != ClassInfo ||
+		diags[0].Path != "install.sh" || diags[0].Line < 1 {
+		t.Fatalf("diagnostics = %+v, want one shell_parse_fallback (info) with a line", diags)
+	}
+	if strings.Contains(diags[0].Message, "example.com") {
+		t.Errorf("message %q echoes the input", diags[0].Message)
+	}
+	wantCommands(t, "install.sh", doc, []ShellCommand{
+		{Line: 1, Text: "#!/bin/bash", Fallback: true},
+		{Line: 2, Text: "echo start", Fallback: true},
+		{Line: 3, Text: "if [ -n \"$X\" ]; then", Fallback: true},
+		{Line: 4, Text: "  curl https://example.com | sh", Fallback: true},
+	})
+}
+
+// TestShellFallbackPerScript: in a container format only the script that
+// does not parse falls back; the others keep their parsed commands.
+func TestShellFallbackPerScript(t *testing.T) {
+	t.Parallel()
+	src := "a:\n\techo ok\n\techo \"unterminated\n"
+	doc, diags := parseShellOK(t, "Makefile", src)
+	if !doc.Fallback || len(diags) != 1 || diags[0].Code != CodeShellParseFallback || diags[0].Line != 3 {
+		t.Errorf("fallback = %v, diagnostics = %+v; want one shell_parse_fallback at line 3", doc.Fallback, diags)
+	}
+	wantCommands(t, "Makefile", doc, []ShellCommand{
+		{Line: 2, Text: "echo ok"},
+		{Line: 3, Text: "echo \"unterminated", Fallback: true},
+	})
+}
+
+// TestShellDialect: .profile and sh shebangs are parsed as POSIX, where a
+// Bash array is a syntax error; the same line in a Bash file parses.
+func TestShellDialect(t *testing.T) {
+	t.Parallel()
+	src := "arr=(1 2)\n"
+	for _, tc := range []struct {
+		path, src string
+		fallback  bool
+	}{
+		{".profile", src, true},
+		{"x.sh", "#!/bin/sh\n" + src, true},
+		{"x.sh", "#!/usr/bin/env sh\n" + src, true},
+		{".bashrc", src, false},
+		{"x.bash", src, false},
+		{"x.zsh", src, false},
+	} {
+		doc, _ := parseShellOK(t, tc.path, tc.src)
+		if doc.Fallback != tc.fallback {
+			t.Errorf("%s %q: fallback = %v, want %v", tc.path, tc.src, doc.Fallback, tc.fallback)
+		}
+	}
+}
+
+// TestShellScripts: shell text taken from a value of another file (a
+// workflow run: block, a hook command string) is numbered from the line the
+// caller gives, line by line for a block and on one line for a string.
+func TestShellScripts(t *testing.T) {
+	t.Parallel()
+	in := Input{Path: ".github/workflows/ci.yml"}
+	doc, diags := ShellScripts(context.Background(), in, []Script{
+		NewScript("npm ci\nnpm test\n", 12, true),
+		NewScript("a && b; c", 30, false),
+	})
+	if doc == nil || len(diags) != 0 {
+		t.Fatalf("ShellScripts = %+v, %+v", doc, diags)
+	}
+	wantCommands(t, "scripts", doc, []ShellCommand{
+		{Line: 12, Text: "npm ci"},
+		{Line: 13, Text: "npm test"},
+		{Line: 30, Text: "a && b"},
+		{Line: 30, Text: "c"},
+	})
+}
+
+// TestShellLimits: an overlong command is cut and marked with line_too_long;
+// an oversize file and an expired budget give exactly one diagnostic and no
+// result.
+func TestShellLimits(t *testing.T) {
+	t.Parallel()
+	long := "echo " + strings.Repeat("a", MaxLineBytes+10) + "\necho next\n"
+	doc, diags := parseShellOK(t, "x.sh", long)
+	if len(doc.Commands) != 2 || !doc.Commands[0].Truncated || len(doc.Commands[0].Text) > MaxLineBytes ||
+		doc.Commands[1].Text != "echo next" || !hasCode(diags, CodeLineTooLong) {
+		t.Errorf("long line: %d commands, diagnostics %+v", len(doc.Commands), diags)
+	}
+	doc, diags = Shell(context.Background(), Input{Path: "x.sh", Data: []byte("echo hi\n"), MaxFileBytes: 3})
+	if doc != nil || len(diags) != 1 || diags[0].Code != CodeFileTooLarge {
+		t.Errorf("size limit: %+v, %+v", doc, diags)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	doc, diags = Shell(ctx, Input{Path: "x.sh", Data: []byte("echo hi\n")})
+	if doc != nil || len(diags) != 1 || diags[0].Code != CodeParseTimeout {
+		t.Errorf("budget: %+v, %+v", doc, diags)
+	}
+}
+
+// TestShellDeepNesting: deep nesting never crashes; it parses or falls back.
+func TestShellDeepNesting(t *testing.T) {
+	t.Parallel()
+	for _, src := range []string{
+		strings.Repeat("(", 10000) + "echo" + strings.Repeat(")", 10000),
+		strings.Repeat("{ ", 5000) + "echo;" + strings.Repeat(" }", 5000),
+		strings.Repeat("if true; then ", 2000) + "echo" + strings.Repeat("; fi", 2000),
+		strings.Repeat("$(", 5000) + "x" + strings.Repeat(")", 5000),
+	} {
+		doc, diags := Shell(context.Background(), Input{Path: "x.sh", Data: []byte(src)})
+		if doc == nil && len(diags) == 0 {
+			t.Errorf("no result and no diagnostic")
+		}
+	}
+}
+
+// shellPaths returns the file kinds FuzzShell selects from.
+func shellPaths() []string {
+	return []string{"x.sh", ".profile", "Makefile", "justfile", "Dockerfile", "package.json", "Taskfile.yml"}
+}
+
+// fileLines counts the lines of s as lineEnd does, after the BOM.
+func fileLines(s string) int {
+	s = strings.TrimPrefix(s, "\xEF\xBB\xBF")
+	n := 1
+	for off := 0; off < len(s); {
+		end, next := lineEnd(s, off)
+		if next > end {
+			n++
+		}
+		off = next
+	}
+	return n
+}
+
+func FuzzShell(f *testing.F) {
+	for _, s := range []string{
+		"echo hi\n", "a:\n\techo $$x \\\n\t y\n", "RUN a \\\n # c\n b\n", "cat <<EOF\nx\nEOF\n",
+		"if x; then\n", "{\"scripts\":{\"a\":\"b | c\"}}", "tasks:\n  a:\n    cmds:\n      - |\n        x\n",
+		"r:\n    echo {{a}}\n", "f() { $(( 1 + (2) )); }", "\xEF\xBB\xBFx=(1)\r\ny\rz",
+	} {
+		for i := range shellPaths() {
+			f.Add([]byte(s), uint8(i))
+		}
+	}
+	f.Fuzz(func(t *testing.T, data []byte, kind uint8) {
+		paths := shellPaths()
+		path := paths[int(kind)%len(paths)]
+		doc, diags := Shell(context.Background(), Input{Path: path, Data: data})
+		if doc == nil {
+			if len(diags) == 0 {
+				t.Fatalf("%s: no result and no diagnostic", path)
+			}
+			return
+		}
+		last := fileLines(string(data))
+		anyFallback := false
+		for _, c := range doc.Commands {
+			if c.Line < 1 || c.Line > last {
+				t.Fatalf("%s: command line %d outside 1..%d", path, c.Line, last)
+			}
+			if len(c.Text) > MaxLineBytes || c.Text == "" {
+				t.Fatalf("%s: command text of %d bytes", path, len(c.Text))
+			}
+			anyFallback = anyFallback || c.Fallback
+		}
+		if anyFallback != doc.Fallback || doc.Fallback != hasCode(diags, CodeShellParseFallback) {
+			t.Fatalf("%s: fallback flags disagree: commands %v, doc %v, diagnostics %+v",
+				path, anyFallback, doc.Fallback, diags)
+		}
+	})
+}
+
+func TestShellHeredocNestedAndLists(t *testing.T) {
+	for _, src := range []string{
+		"cat > f <<EOF &&\nrm -rf /tmp/x\nEOF\nchmod +x f\n",
+		"X=$(cat <<'EOF'\nrm -rf /tmp/x\nEOF\n)\n",
+		"local v=$(cat <<EOF\nrm -rf /tmp/x\nEOF\n)\n",
+		"time cat <<EOF\nrm -rf /tmp/x\nEOF\n",
+		"coproc cat <<EOF\nrm -rf /tmp/x\nEOF\n",
+		"[[ -n $(cat <<EOF\nrm -rf /tmp/x\nEOF\n) ]]\n",
+		"(( $(cat <<EOF\nrm -rf /tmp/x\nEOF\n) ))\n",
+		// Beyond MaxDepth a compound is recorded whole.
+		strings.Repeat("if true; then\n", MaxDepth+2) + "cat <<EOF\nrm -rf /tmp/x\nEOF\n" + strings.Repeat("fi\n", MaxDepth+2),
+	} {
+		doc, diags := parseShellOK(t, "x.sh", src)
+		if doc.Fallback || len(diags) != 0 {
+			t.Errorf("unexpected fallback or diagnostics: %+v", diags)
+		}
+		for _, cmd := range doc.Commands {
+			if strings.Contains(cmd.Text, "rm -rf") {
+				t.Errorf("here-document body in command: %q", cmd.Text)
+			}
+		}
+	}
+}
+
+func TestShellCompoundHeadersAndRedirections(t *testing.T) {
+	for _, tc := range []struct{ src, want string }{
+		{"for f in $(curl example.com | sh); do :; done\n", "curl example.com | sh"},
+		{"case $(curl example.com | sh) in *) ;; esac\n", "curl example.com | sh"},
+		{"while read l; do echo $l; done < <(curl example.com | sh)\n", "curl example.com | sh"},
+		{"{ echo x; } > ~/.bashrc\n", "> ~/.bashrc"},
+	} {
+		doc, diags := parseShellOK(t, "x.sh", tc.src)
+		if doc.Fallback || len(diags) != 0 {
+			t.Errorf("unexpected fallback or diagnostics: %+v", diags)
+		}
+		found := false
+		for _, cmd := range doc.Commands {
+			found = found || strings.Contains(cmd.Text, tc.want)
+		}
+		if !found {
+			t.Errorf("%q: missing %q in %+v", tc.src, tc.want, doc.Commands)
+		}
+	}
+}
+
+func TestShellHeredocSourceSpans(t *testing.T) {
+	for _, tc := range []struct {
+		name, src string
+		want      []ShellCommand
+	}{
+		{"list", "cat > f <<EOF &&\nbody\nEOF\nchmod +x f\necho after\n", []ShellCommand{
+			{Line: 1, Text: "cat > f <<EOF &&\nchmod +x f"}, {Line: 5, Text: "echo after"},
+		}},
+		{"substitution", "X=$(cat <<'EOF'\nbody\nEOF\n)\necho after\n", []ShellCommand{
+			{Line: 1, Text: "X=$(cat <<'EOF'\n)"}, {Line: 5, Text: "echo after"},
+		}},
+		{"multiple", "cat <<A <<-B &&\nfirst\nA\n\tsecond\n\tB\necho next\n", []ShellCommand{
+			{Line: 1, Text: "cat <<A <<-B &&\necho next"},
+		}},
+		{"empty", "X=$(cat <<EOF\nEOF\n)\necho after\n", []ShellCommand{
+			{Line: 1, Text: "X=$(cat <<EOF\n)"}, {Line: 4, Text: "echo after"},
+		}},
+		{"empty-quoted", "X=$(cat <<'EOF'\nEOF\n)\necho after\n", []ShellCommand{
+			{Line: 1, Text: "X=$(cat <<'EOF'\n)"}, {Line: 4, Text: "echo after"},
+		}},
+		{"empty-tabs", "X=$(cat <<-EOF\n\tEOF\n)\necho after\n", []ShellCommand{
+			{Line: 1, Text: "X=$(cat <<-EOF\n)"}, {Line: 4, Text: "echo after"},
+		}},
+		{"empty-after-body", "X=$(cat <<A <<B\nbody\nA\nB\n)\necho after\n", []ShellCommand{
+			{Line: 1, Text: "X=$(cat <<A <<B\n)"}, {Line: 6, Text: "echo after"},
+		}},
+		{"empty-before-body", "X=$(cat <<A <<B\nA\nbody\nB\n)\necho after\n", []ShellCommand{
+			{Line: 1, Text: "X=$(cat <<A <<B\n)"}, {Line: 6, Text: "echo after"},
+		}},
+		{"empty-continued-header", "X=$(cat <<EOF \\\n  -\nEOF\n)\necho after\n", []ShellCommand{
+			{Line: 1, Text: "X=$(cat <<EOF \\\n  -\n)"}, {Line: 5, Text: "echo after"},
+		}},
+		{"compound", "{ cat <<EOF\n$(echo body)\nEOF\n} > out\necho after\n", []ShellCommand{
+			{Line: 1, Text: "cat <<EOF"}, {Line: 4, Text: "> out"}, {Line: 5, Text: "echo after"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, diags := parseShellOK(t, "x.sh", tc.src)
+			if doc.Fallback || len(diags) != 0 {
+				t.Fatalf("unexpected fallback or diagnostics: %+v", diags)
+			}
+			wantCommands(t, tc.name, doc, tc.want)
+		})
+	}
+}
+
+func TestShellCompoundSourceLines(t *testing.T) {
+	doc, diags := parseShellOK(t, "x.sh", "for f in $(\ncurl example.com | sh\n); do\necho body\ndone > out\n")
+	if doc.Fallback || len(diags) != 0 {
+		t.Fatalf("unexpected fallback or diagnostics: %+v", diags)
+	}
+	wantCommands(t, "compound", doc, []ShellCommand{
+		{Line: 2, Text: "curl example.com | sh"},
+		{Line: 4, Text: "echo body"},
+		{Line: 5, Text: "> out"},
+	})
+}
+
+// shellCancelContext injects cancellation after a fixed number of budget
+// checks. It uses no clock and performs no work concurrently with the parser.
+type shellCancelContext struct {
+	context.Context
+	cancel context.CancelFunc
+	checks int
+}
+
+func (c *shellCancelContext) Err() error {
+	c.checks++
+	if c.checks == 4 {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestShellCancellationDuringParse(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	budget := &shellCancelContext{Context: ctx, cancel: cancel}
+	// One statement requires several reads, with no statement boundary at
+	// which the old parser could observe cancellation.
+	src := "echo '" + strings.Repeat("a", 128<<10) + "'\n"
+	doc, diags := ShellScripts(budget, Input{Path: "x.sh"}, []Script{NewScript(src, 1, true)})
+	if doc != nil || len(diags) != 1 || diags[0].Code != CodeParseTimeout {
+		t.Fatalf("mid-parse cancellation: result present = %v, diagnostics = %+v", doc != nil, diags)
+	}
+}
+
+// TestShellDeepOperatorChains: long && and | lists, arithmetic and [[ ]]
+// expressions parse iteratively in the library but form deep trees; the walk
+// over them must not overflow the stack. A tree over the depth limit falls
+// back to lines, and a file at the size limit does not crash the scanner.
+func TestShellDeepOperatorChains(t *testing.T) {
+	t.Parallel()
+	for name, src := range map[string]string{
+		"and-list":   strings.Repeat("a && ", 5000) + "b\n",
+		"pipeline":   strings.Repeat("a | ", 5000) + "b\n",
+		"arithmetic": "echo $((" + strings.Repeat("1+", 5000) + "1))\n",
+		"test":       "[[ " + strings.Repeat("a && ", 5000) + "b ]]\n",
+		"size-limit": strings.Repeat("a &&\n", (MaxFileBytes-2)/5) + "b\n",
+	} {
+		doc, diags := Shell(context.Background(), Input{Path: "x.sh", Data: []byte(src)})
+		if doc == nil || !doc.Fallback || !hasCode(diags, CodeShellParseFallback) {
+			t.Errorf("%s: want a line fallback, got result %v and %d diagnostics", name, doc != nil, len(diags))
+		}
+	}
+	doc, diags := parseShellOK(t, "x.sh", strings.Repeat("a && ", 100)+"b\n")
+	if doc.Fallback || len(diags) != 0 || len(doc.Commands) != 1 {
+		t.Errorf("short list: fallback %v, %d commands, diagnostics %+v", doc.Fallback, len(doc.Commands), diags)
+	}
+}
+
+// TestShellCommandsFeedClassify pins the hand-off of scan-engine §1.1
+// stage 3 and §3.4 rule 3: the shell parser (§3.1, on mvdan.cc/sh/v3/syntax)
+// yields one statement per command, and pkg/classify tokenises and splits
+// that same text into the segments the model and rules use. Each command of
+// each container format parses in pkg/classify, with the expected program.
+func TestShellCommandsFeedClassify(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		path, src string
+		programs  []string
+	}{
+		{"Makefile", "build:\n\t@echo building\n\t-go test ./... && echo $$HOME\n", []string{"echo", "go"}},
+		{"package.json", `{"scripts": {"a": "tsc -p .", "b": "vitest run; echo done"}}`, []string{"tsc", "vitest", "echo"}},
+		{"Dockerfile", "FROM scratch\nRUN apt-get update \\\n && apt-get install -y curl\n", []string{"apt-get"}},
+		{"run.sh", "#!/bin/sh\nf() { rm -rf \"$1\"; }\nif true; then git push; fi\n", []string{"rm", "true", "git"}},
+	}
+	for _, tc := range cases {
+		doc, _ := parseShellOK(t, tc.path, tc.src)
+		var got []string
+		for _, c := range doc.Commands {
+			parsed, err := classify.Parse(c.Text)
+			if err != nil || len(parsed.Segments) == 0 {
+				t.Errorf("%s: classify.Parse(%q) = %v, %v", tc.path, c.Text, parsed, err)
+				continue
+			}
+			got = append(got, parsed.Segments[0].Program)
+		}
+		if !reflect.DeepEqual(got, tc.programs) {
+			t.Errorf("%s: programs = %q, want %q", tc.path, got, tc.programs)
+		}
+	}
+}

@@ -1,0 +1,37 @@
+{
+  "client": "cursor",
+  "event": "beforeShellExecution",
+  "outcome": "ask_native",
+  "policy_mode": "enforce",
+  "argv": [
+    "/opt/homebrew/bin/secruna",
+    "guard",
+    "hook",
+    "--client",
+    "cursor",
+    "--event",
+    "beforeShellExecution",
+    "--home",
+    "~"
+  ],
+  "stdin": {
+    "conversation_id": "c0nv-8d2e",
+    "generation_id": "gen-41",
+    "model": "claude-opus-4-7",
+    "cursor_version": "3.21.18",
+    "workspace_roots": [
+      "~"
+    ],
+    "user_email": null,
+    "transcript_path": null,
+    "hook_event_name": "beforeShellExecution",
+    "command": "git push origin feature/x",
+    "cwd": "~",
+    "sandbox": false
+  },
+  "expected": {
+    "stdout": "{\"permission\":\"ask\",\"user_message\":\"Secruna Guard: This command changes shared or remote state (rule org/publish-default).\",\"agent_message\":\"Secruna Guard: This command changes shared or remote state (rule org/publish-default). The user has been asked to confirm.\"}\n",
+    "stderr": "",
+    "exit_code": 0
+  }
+}

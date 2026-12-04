@@ -1,0 +1,62 @@
+# Built-in rule, declarative (secruna.rule/v1): scan-rules-catalogue SCN-304, scan-engine §12.2
+# (trust_entry nodes of $CODEX_HOME/config.toml and ~/.claude.json; path_kind and work_trees_found come from the
+# producer's bounded probe of the trusted path, scan-engine §4.9). User scope only.
+# Co-located tests: rules/SCN-304.tests/<case>/
+schema: secruna.rule/v1
+id: SCN-304
+version: 1
+title: Over-broad trusted project path
+target: codex
+priority: should
+release: scan-0.1
+asi: [ASI05]
+tags: [trust]
+confidence: high
+requires:
+  scopes: [user]
+severity:
+  default: medium
+description:
+  checks: >-
+    $CODEX_HOME/config.toml: [projects."<path>"] trust_level = "trusted", and ~/.claude.json:
+    projects."<path>".hasTrustDialogAccepted = true, where <path> is the file-system root, the home directory, or a
+    directory that holds more than one git work tree to depth 2: <path> itself and its direct subdirectories are
+    checked for a .git entry, and a work tree nested deeper is not counted. User scope only.
+  rationale: >-
+    Trusting a parent directory trusts every repository cloned beneath it, which removes the review step that
+    SCN-101, SCN-201 and SCN-303 rely on.
+  false_positives: >-
+    A mono-repository parent. The finding lists the number of work trees found so that the user can judge.
+remediation: >-
+  Trust individual repositories, not the directory you clone everything into.
+references:
+  - title: "OpenAI Codex: Configuration reference"
+    url: https://developers.openai.com/codex/config-reference
+    kind: vendor
+  - title: "Claude Code: Security"
+    url: https://code.claude.com/docs/en/security
+    kind: vendor
+match:
+  subject:
+    kind: trust_entry
+    filter: { scope: user }
+  where:
+    all_of:
+      - { path: /trust, in: [trusted, accepted] }
+      - { path: /path_kind, in: [root, home, multi_repo_parent] }
+report:
+  message: "{{client}} trusts a {{path_kind}} directory, so every repository beneath it is trusted."
+  location: subject
+  evidence:
+    client: { from: "path:/client", upload: true }
+    path_kind: { from: "path:/path_kind", upload: true }
+    work_trees_found: { from: "path:/work_trees_found", upload: true }
+tests:
+  - { case: tp-1-codex-parent-of-three, kind: true_positive, description: "~/.codex/config.toml trusts ~/src, the parent of three clones: medium, work_trees_found 3" }
+  - { case: tp-2-claude-home-accepted, kind: true_positive, description: "~/.claude.json accepted trust for the home directory: medium, path_kind home" }
+  - { case: tp-3-codex-root, kind: true_positive, description: "~/.codex/config.toml trusts /: medium, path_kind root" }
+  - { case: tn-1-single-repo, kind: true_negative, description: "a trusted single repository path, and a trusted parent of one mono-repository: no finding" }
+  - { case: tn-2-untrusted-parent, kind: true_negative, description: "the home directory and the root marked untrusted" }
+  - { case: tn-3-repo-codex-config, kind: true_negative, description: "with scope all and an empty user projects table, the repository's trusted root is excluded by the user-scope filter" }
+  - { case: tp-4-codex-self-and-child, kind: true_positive, description: "~/.codex/config.toml trusts a clone that holds a second clone as a direct subdirectory: depth 2 counts the path itself, medium, work_trees_found 2" }
+  - { case: tn-4-clones-at-depth-three, kind: true_negative, description: "~/.codex/config.toml trusts ~/src whose clones sit at ~/src/<group>/<clone>: deeper than depth 2, not counted, no finding" }

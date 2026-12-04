@@ -1,0 +1,16 @@
+[
+  {
+    "rule_id": "SCN-302",
+    "severity": "medium",
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 4
+    },
+    "evidence": {
+      "branch": "network-access",
+      "value": true,
+      "allowed_domains_present": false,
+      "severity_modifiers": []
+    }
+  }
+]

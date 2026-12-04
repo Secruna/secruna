@@ -1,0 +1,104 @@
+{
+  "comment": "The parser-bomb set of scan-engine.md §13.4, read by TestBombs of internal/scan/parse. Per bomb: the diagnostics of the pipeline (git index reader, walk, guarded parser, model-node budget), the not_assessed records of a probe rule over the node kind the file would have produced, and the files that produced a model node. `source` says where the input comes from: a committed file of this directory, the generator tools/gen/bombs, or links the test creates. The goldens in the sub-directories belong to the tests of the single stages.",
+  "bombs": [
+    {
+      "name": "billion-laughs-yaml",
+      "source": "committed: yaml/billion-laughs.yaml (nine levels of nine aliases)",
+      "diagnostics": [
+        {"code": "parse_limit_exceeded", "class": "error", "path": "billion-laughs.yaml", "line": 4, "column": 40, "message": "limit: yaml_aliases"}
+      ],
+      "not_assessed": [{"path": "billion-laughs.yaml", "reason": "input_unparsed"}]
+    },
+    {
+      "name": "json-nesting",
+      "source": "generated: tools/gen/bombs json-nesting (1,000 nested arrays)",
+      "diagnostics": [
+        {"code": "parse_limit_exceeded", "class": "error", "path": "input.json", "line": 1, "column": 129, "message": "limit: depth"}
+      ],
+      "not_assessed": [{"path": "input.json", "reason": "input_unparsed"}]
+    },
+    {
+      "name": "toml-nesting",
+      "source": "generated: tools/gen/bombs toml-nesting (one key, 1,000 nested arrays)",
+      "diagnostics": [
+        {"code": "parse_limit_exceeded", "class": "error", "path": "input.toml", "line": 1, "column": 133, "message": "limit: depth"}
+      ],
+      "not_assessed": [{"path": "input.toml", "reason": "input_unparsed"}]
+    },
+    {
+      "name": "file-too-large",
+      "source": "generated: tools/gen/bombs file-too-large (5 MiB + 1 byte)",
+      "diagnostics": [
+        {"code": "file_too_large", "class": "warning", "path": "input.json", "message": "file_too_large"}
+      ],
+      "not_assessed": [{"path": "input.json", "reason": "input_unparsed"}]
+    },
+    {
+      "name": "single-line",
+      "source": "generated: tools/gen/bombs single-line (1 MiB without a line break, read by the lines parser)",
+      "diagnostics": [
+        {"code": "line_too_long", "class": "warning", "path": "CODEOWNERS", "line": 1, "message": "line exceeds the length limit"}
+      ],
+      "not_assessed": [{"path": "CODEOWNERS", "reason": "input_unparsed"}]
+    },
+    {
+      "name": "nul-at-7999",
+      "source": "committed: nul-at-7999/input (8,000 bytes, the first NUL is the last byte)",
+      "diagnostics": [
+        {"code": "binary_file", "class": "warning", "path": "input.json", "message": "binary_file"}
+      ],
+      "not_assessed": [{"path": "input.json", "reason": "input_unparsed"}]
+    },
+    {
+      "name": "invalid-utf8",
+      "source": "generated: tools/gen/bombs invalid-utf8 (a JSON string with bytes that are no UTF-8 sequence)",
+      "diagnostics": [
+        {"code": "invalid_utf8", "class": "warning", "path": "input.json", "message": "invalid_utf8"}
+      ],
+      "not_assessed": [{"path": "input.json", "reason": "input_unparsed"}]
+    },
+    {
+      "name": "duplicate-keys",
+      "source": "committed: duplicate-keys/input.toml (one key defined twice in a table)",
+      "diagnostics": [
+        {"code": "parse_error", "class": "error", "path": "input.toml", "line": 5, "column": 1, "key": "mcp_servers.linear.command", "message": "key defined more than once"}
+      ],
+      "not_assessed": [{"path": "input.toml", "reason": "input_unparsed"}]
+    },
+    {
+      "name": "git-index",
+      "source": "generated: tools/gen/bombs git-index as .git/index (a header that claims 2^31 entries), beside a valid input.json",
+      "diagnostics": [
+        {"code": "git_index_unreadable", "class": "warning", "path": ".git/index", "message": "entry count exceeds the index size"}
+      ],
+      "not_assessed": [{"path": "input.json", "reason": "input_unparsed"}],
+      "modelled": ["input.json"]
+    },
+    {
+      "name": "link-loop",
+      "source": "links created by the test: loop/a.json -> b.json, loop/b.json -> a.json, self.json -> self.json",
+      "diagnostics": [
+        {"code": "symlink_outside_root", "class": "warning", "path": "loop/a.json", "message": "dangling"},
+        {"code": "symlink_outside_root", "class": "warning", "path": "loop/b.json", "message": "dangling"},
+        {"code": "symlink_outside_root", "class": "warning", "path": "self.json", "message": "dangling"}
+      ],
+      "not_assessed": [
+        {"path": "loop/a.json", "reason": "input_unparsed"},
+        {"path": "loop/b.json", "reason": "input_unparsed"},
+        {"path": "self.json", "reason": "input_unparsed"}
+      ]
+    },
+    {
+      "name": "link-to-root",
+      "source": "links created by the test: slash.json -> /, .github/workflows/all -> /",
+      "diagnostics": [
+        {"code": "symlink_outside_root", "class": "warning", "path": ".github/workflows/all", "message": "absolute"},
+        {"code": "symlink_outside_root", "class": "warning", "path": "slash.json", "message": "absolute"}
+      ],
+      "not_assessed": [
+        {"path": ".github/workflows/all", "reason": "input_unparsed"},
+        {"path": "slash.json", "reason": "input_unparsed"}
+      ]
+    }
+  ]
+}

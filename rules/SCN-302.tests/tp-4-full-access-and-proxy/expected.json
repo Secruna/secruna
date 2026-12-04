@@ -1,0 +1,54 @@
+[
+  {
+    "rule_id": "SCN-302",
+    "severity": "medium",
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 2
+    },
+    "evidence": {
+      "branch": "sandbox-mode",
+      "key": "doc.sandbox_mode",
+      "value": "danger-full-access",
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-302",
+    "severity": "medium",
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 5
+    },
+    "evidence": {
+      "branch": "network-access",
+      "key": "doc.sandbox_workspace_write.network_access",
+      "allowed_domains_present": false,
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-302",
+    "severity": "medium",
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 8
+    },
+    "evidence": {
+      "branch": "network-proxy",
+      "key": "doc.network_proxy.dangerously_allow_all_unix_sockets"
+    }
+  },
+  {
+    "rule_id": "SCN-302",
+    "severity": "medium",
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 9
+    },
+    "evidence": {
+      "branch": "network-proxy",
+      "key": "doc.network_proxy.dangerously_allow_non_loopback_proxy"
+    }
+  }
+]

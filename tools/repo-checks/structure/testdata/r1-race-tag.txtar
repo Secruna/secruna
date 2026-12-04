@@ -1,0 +1,8 @@
+R1 only: a race-constrained test names the platform module, with its owner in another case. R1 reads every Go file
+of the tree, whatever its build constraints, and matches the owner in any case.
+-- internal/cli/race_test.go --
+//go:build race
+
+package cli
+
+const platform = "github.com/Secruna/platform"

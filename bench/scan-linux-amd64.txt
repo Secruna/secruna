@@ -1,0 +1,8 @@
+# provisional: NOT a measurement. The stage figures are the CI stage budgets of scan-engine §11.2
+# (twice the M1 budget); no linux/amd64 machine was available when this file was added. Until the
+# owner replaces it with the BenchmarkScan10k lines printed by the CI job bench-scan (pull request with the
+# label gate-change-reviewed), the gate fails because regression against this placeholder is not assessed.
+goos: linux
+goarch: amd64
+pkg: github.com/secruna/secruna/internal/scan/engine
+BenchmarkScan10k 	       5	         0 ns/op	         1.6 walk-s	         0.4 git-index-s	         3 parse-model-s	         2 rules-s	         0.6 report-s

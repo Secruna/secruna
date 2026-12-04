@@ -1,0 +1,17 @@
+{
+  // Prompted values are referenced as ${input:<id>}.
+  "inputs": [{ "type": "promptString", "id": "api-token", "description": "Token", "password": true }],
+  "servers": {
+    "tickets": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@acme/tickets-mcp@2.0.0"],
+      "env": { "TICKETS_TOKEN": "${input:api-token}" }
+    },
+    "events": {
+      "type": "sse",
+      "url": "https://events.example.com/sse",
+      "headers": { "Authorization": "${input:api-token}" }
+    }
+  }
+}

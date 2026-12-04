@@ -1,0 +1,13 @@
+[
+  {
+    "rule_id": "SCN-710",
+    "severity": "high",
+    "confidence": "high",
+    "location": {
+      "path": ".secruna/scan.yaml"
+    },
+    "evidence": {
+      "path": ".secruna/scan.yaml"
+    }
+  }
+]

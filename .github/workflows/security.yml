@@ -1,0 +1,224 @@
+# Security gates that need no secret: G8 (vulnerabilities), G9 (static
+# analysis, the part that works in a private repository), G10 (secrets), G11 (licences), G13
+# (workflows), G15 (required-tests manifest), and the dependency gates of sdl.md §4 (job deps: lock
+# drift, install scripts, 7-day cooling-off of go.mod and pnpm-lock.yaml changes, THIRD_PARTY_NOTICES regenerated
+# from the tracked manifests and compared; the licence allow-list itself is the job licences). Job names are the
+# status-check names of the ruleset `main-checks` (sdl.md §3.3).
+#
+# Not here yet, on purpose: CodeQL (not available to a private repository, sdl.md §2.4; required
+# from the change that makes the repository public), the container and SBOM scan (G22, Control beta).
+#
+# STATUS: local only. The repository has no remote; nothing here has run on a hosted runner.
+name: security
+
+on:
+  push:
+    branches: [main]
+  # labeled and unlabeled: a re-run reuses the labels of the original event, so the label that
+  # waives the cooling-off period takes effect through a new run when it is added.
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  schedule:
+    # Weekly: new advisories and the full-history secret scan, without a push.
+    - cron: "17 5 * * 1"
+
+permissions: {}
+
+concurrency:
+  group: security-${{ github.ref }}
+  # a newer commit cancels an older run of the same pull request; runs on main finish (each merge gets a verdict)
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  vuln:
+    name: vuln
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Node.js (for Corepack; pnpm audits the Azure DevOps extension)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install the pinned scanners
+        run: make tools TOOLS="govulncheck osv-scanner"
+      - name: govulncheck, osv-scanner, pnpm audit (G8)
+        run: make vuln
+
+  sast:
+    name: sast
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install the pinned linter
+        run: make tools TOOLS="golangci-lint"
+      - name: gosec and staticcheck (G9 while the repository is private)
+        run: make sast
+
+  secrets:
+    name: secrets
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install the pinned scanner
+        run: make tools TOOLS="gitleaks"
+      - name: gitleaks over the full history (G10)
+        run: make secrets
+
+  licences:
+    name: licences
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Node.js (for Corepack; pnpm lists the licences of the Azure DevOps extension)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install the pinned licence scanner
+        run: make tools TOOLS="go-licenses"
+      - name: Licence allow-list for the Go module and the Azure DevOps extension (G11)
+        run: make licences
+
+  deps:
+    name: deps
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out (full history, for the lock files of the base revision)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # On a pull request go.mod and the extension's pnpm-lock.yaml are compared with the base; on a
+      # push or a scheduled run with HEAD itself, because the label that waived the period is not
+      # visible there. Publication times come from the Go module proxy and registry.npmjs.org.
+      - name: Lock drift, install scripts, 7-day cooling-off of go.mod and pnpm-lock.yaml changes (SEC-128)
+        env:
+          DEPS_BASE: ${{ github.event.pull_request.base.sha || 'HEAD' }}
+          DEPS_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: make deps
+      - name: THIRD_PARTY_NOTICES regenerated from the tracked manifests, and compared (make generated)
+        run: make generated
+
+  required-tests:
+    name: required-tests
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Pinned golangci-lint (the SEC-6 negative-control test runs it)
+        run: make tools TOOLS="golangci-lint"
+      - name: Every test of testdata/required-tests.yaml ran and passed (G15)
+        run: make required-tests
+
+  workflows:
+    name: workflows
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install the pinned workflow linters
+        run: make tools TOOLS="actionlint zizmor"
+      - name: Hardening rules, actionlint, zizmor (G13)
+        run: make workflows

@@ -1,0 +1,12 @@
+# layer: org
+version: 1
+name: w015
+rules:
+  - id: publish-blocked
+    when: { kind: shell, class: publish }
+    then: blocked
+    reason: "Publishing."
+  - id: publish-main-asks
+    when: { kind: shell, class: publish, branch: [main] }
+    then: ask
+    reason: "Publishing from main."

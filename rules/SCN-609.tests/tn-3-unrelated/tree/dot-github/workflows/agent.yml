@@ -1,0 +1,16 @@
+on:
+  issue_comment:
+    types: [created]
+permissions: {contents: read}
+env:
+  ACTIONS_STEP_DEBUG: true
+jobs:
+  build:
+    steps:
+      - uses: actions/checkout@v4
+      - uses: openai/codex-action@v1
+        with:
+          show_full_output: "true"
+      - uses: example/other-action@v1
+        with:
+          show_full_output: "true"

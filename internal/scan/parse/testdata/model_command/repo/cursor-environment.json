@@ -1,0 +1,5 @@
+{
+  "install": "npm ci",
+  "start": "./scripts/start.sh",
+  "terminals": [{ "name": "dev", "command": "npm run dev" }]
+}

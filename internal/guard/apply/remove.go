@@ -1,0 +1,413 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package apply
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/pelletier/go-toml/v2"
+
+	"github.com/secruna/secruna/internal/platform/fslock"
+	"github.com/secruna/secruna/internal/scan/parse"
+	"github.com/secruna/secruna/pkg/event"
+)
+
+// ErrRemoveRolledBack means a remove step failed, every file changed by the remove got its pre-remove bytes back
+// and the manifest was not changed (guard-runtime §11.3 step 4).
+var ErrRemoveRolledBack = errors.New("remove failed; every changed file was restored")
+
+// RemoveOptions are the inputs of Remove. Home is $SECRUNA_HOME, or the system directory at system scope; Clients
+// and Scope select the installs (empty: every one); Mirror, when set, receives a copy of the manifest with mode 0644
+// (the root-owned system manifest); Now is required; Roots gives the expected configuration roots of an install,
+// inside one of which every file must resolve (nil or none: refused); Log nil logs nothing; fault is the test seam
+// before each step.
+type RemoveOptions struct {
+	Home    string
+	Clients []string
+	Scope   string
+	Mirror  string
+	Now     func() time.Time
+	Roots   func(Install) []string
+	Log     func(context.Context, event.Removed) error
+	fault   func(step, path string) error
+}
+
+// RemoveResult is the remove summary: the printed text, the number of installs removed, whether every file was
+// restored byte for byte, and the new applied.json.
+type RemoveResult struct {
+	Output        string
+	Removed       int
+	ByteIdentical bool
+	Manifest      []byte
+}
+
+// SystemHome is the directory of the system-scope state and manifest (policy-language B.11).
+func SystemHome(goos string) string { return systemDir(goos) }
+
+// rmOp is one file a remove changed: its pre-remove bytes and mode, for the restore of step 4.
+type rmOp struct {
+	path    string
+	pre     []byte
+	mode    fs.FileMode
+	changed bool
+}
+
+// Remove runs guard-runtime §11.3: under state/apply.lock, for every selected install and its files in reverse
+// order, an unchanged file is deleted (created by apply) or restored from its backup with its original mode; an
+// edited file loses only Guard's owned members. Every result is validated with the client's parser; any failure
+// restores the pre-remove bytes of every file and wraps ErrRemoveRolledBack. Then backups are deleted, the
+// installs leave the manifest (revision + 1) and guard.removed is logged per scope.
+func Remove(ctx context.Context, opt RemoveOptions) (RemoveResult, error) {
+	if !filepath.IsAbs(opt.Home) || opt.Now == nil {
+		return RemoveResult{}, fmt.Errorf("%w: incomplete remove input", ErrRefused)
+	}
+	if opt.fault == nil {
+		opt.fault = func(string, string) error { return nil }
+	}
+	state := filepath.Join(opt.Home, "state")
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		return RemoveResult{}, fmt.Errorf("%w: state directory: %w", ErrRefused, err)
+	}
+	lock, err := fslock.Acquire(ctx, filepath.Join(state, "apply.lock"), fslock.Options{Budget: 10 * time.Second})
+	if err != nil {
+		return RemoveResult{}, fmt.Errorf("%w: another apply or remove holds state/apply.lock: %w", ErrRefused, err)
+	}
+	defer func() { _ = lock.Release() }()
+	m, err := loadManifest(filepath.Join(state, "applied.json"))
+	if err != nil {
+		return RemoveResult{}, err
+	}
+	var gone, kept []Install
+	for _, in := range m.Installs {
+		if (len(opt.Clients) == 0 || slices.Contains(opt.Clients, in.Client)) && (opt.Scope == "" || opt.Scope == in.Scope) {
+			gone = append(gone, in)
+		} else {
+			kept = append(kept, in)
+		}
+	}
+	if len(gone) == 0 {
+		return RemoveResult{Output: "No Guard install matches; nothing was removed.\n"}, nil
+	}
+	var out strings.Builder
+	var done []*rmOp
+	identical := map[string]bool{} // scope -> every file of it restored byte for byte
+	for _, in := range slices.Backward(gone) {
+		if _, ok := identical[in.Scope]; !ok {
+			identical[in.Scope] = true
+		}
+		for _, f := range slices.Backward(in.Files) {
+			var roots []string
+			if opt.Roots != nil {
+				roots = opt.Roots(in)
+			}
+			same, err := removeFile(ctx, opt, f, inRoot(roots, in.Scope == "system"), &done, &out)
+			if err != nil {
+				return RemoveResult{}, restoreRemoved(done, fmt.Errorf("%s: %w", f.Path, err))
+			}
+			identical[in.Scope] = identical[in.Scope] && same
+		}
+	}
+	m.Installs, m.Revision, m.UpdatedAt = kept, m.Revision+1, opt.Now().UTC().Format(timeLayout)
+	if m.Installs == nil {
+		m.Installs = []Install{}
+	}
+	data, err := m.encode()
+	if err == nil {
+		err = firstErr(opt.fault(stepRename, "applied.json"), atomicWrite(filepath.Join(state, "applied.json"), data, 0o600))
+	}
+	if err == nil && opt.Mirror != "" {
+		err = atomicWrite(opt.Mirror, data, 0o644)
+	}
+	if err != nil {
+		return RemoveResult{}, restoreRemoved(done, fmt.Errorf("manifest: %w", err))
+	}
+	all := true
+	for _, in := range gone {
+		for _, f := range in.Files {
+			if f.BackupPath != "" {
+				_ = os.Remove(f.BackupPath)
+			}
+		}
+		_ = os.Remove(filepath.Join(state, "backups", in.InstallID)) // only when empty
+		all = all && identical[in.Scope]
+	}
+	fmt.Fprintf(&out, "Removed: %d install(s); manifest revision %d; byte-identical: %t.\n", len(gone), m.Revision, all)
+	if opt.Log != nil && logRemoved(ctx, opt.Log, gone, identical) != nil {
+		out.WriteString("warning: guard.removed could not be logged\n")
+	}
+	return RemoveResult{Output: out.String(), Removed: len(gone), ByteIdentical: all, Manifest: data}, nil
+}
+
+// logRemoved logs one guard.removed per scope, with the sorted distinct clients of that scope.
+func logRemoved(ctx context.Context, log func(context.Context, event.Removed) error, gone []Install, identical map[string]bool) error {
+	scopes := map[string][]string{}
+	for _, in := range gone {
+		scopes[in.Scope] = append(scopes[in.Scope], in.Client)
+	}
+	var errs []error
+	for _, s := range slices.Sorted(func(yield func(string) bool) {
+		for k := range scopes {
+			if !yield(k) {
+				return
+			}
+		}
+	}) {
+		clients := slices.Clone(scopes[s])
+		slices.Sort(clients)
+		errs = append(errs, log(ctx, event.Removed{Clients: slices.Compact(clients), Scope: s, ByteIdentical: identical[s]}))
+	}
+	return errors.Join(errs...)
+}
+
+// removeFile runs §11.3 steps 2 to 4 for one file and reports whether the result is byte-identical to the original.
+// A recorded path that is now a symbolic link is refused: apply records the resolved target (SEC-33); check runs
+// the path checks of §11.1 step 7.1 before anything is read or written.
+func removeFile(ctx context.Context, opt RemoveOptions, f File, check func(string) error, done *[]*rmOp, out *strings.Builder) (bool, error) {
+	info, err := os.Lstat(f.Path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		fmt.Fprintf(out, "%s: absent; nothing to remove\n", f.Path)
+		return f.Created, nil
+	case err != nil:
+		return false, err
+	case info.Mode()&fs.ModeSymlink != 0:
+		return false, fmt.Errorf("%w: %s is now a symbolic link; Guard does not write through it", ErrRefused, f.Path)
+	case !info.Mode().IsRegular():
+		return false, fmt.Errorf("%w: %s is not a regular file", ErrRefused, f.Path)
+	}
+	if err := check(f.Path); err != nil {
+		return false, err
+	}
+	cur, err := readLimited(f.Path)
+	if err != nil {
+		return false, err
+	}
+	sum := "sha256:" + sha256Hex(cur)
+	op := &rmOp{path: f.Path, pre: cur, mode: info.Mode().Perm()}
+	var next []byte
+	mode, same := op.mode, true
+	switch {
+	case !f.Created && sum == f.OriginalSHA256: // apply wrote nothing to this file
+		fmt.Fprintf(out, "%s: unchanged by Guard\n", f.Path)
+		return true, nil
+	case sum == f.WrittenSHA256 && f.Created:
+		*done = append(*done, op)
+		if err := firstErr(opt.fault(stepRename, f.Path), os.Remove(f.Path)); err != nil {
+			return false, fmt.Errorf("delete: %w", err)
+		}
+		op.changed = true
+		if err := syncDir(filepath.Dir(f.Path)); err != nil {
+			return false, fmt.Errorf("delete: %w", err)
+		}
+		for _, d := range slices.Backward(f.CreatedDirs) {
+			_ = os.Remove(d) // only an empty directory is removed
+		}
+		fmt.Fprintf(out, "%s: deleted (apply created it)\n", f.Path)
+		return true, nil
+	case sum == f.WrittenSHA256:
+		if next, err = readLimited(f.BackupPath); err != nil || "sha256:"+sha256Hex(next) != f.OriginalSHA256 {
+			return false, fmt.Errorf("%w: the backup %s is missing or does not match the original", ErrRefused, f.BackupPath)
+		}
+		m, perr := strconv.ParseUint(f.OriginalMode, 8, 32)
+		if perr != nil {
+			return false, fmt.Errorf("%w: original_mode %q", ErrRefused, f.OriginalMode)
+		}
+		mode = fs.FileMode(m).Perm()
+		fmt.Fprintf(out, "%s: restored byte-identical from the backup\n", f.Path)
+	default:
+		if next, err = stripOwned(ctx, f, cur); err != nil {
+			return false, err
+		}
+		same = false
+		fmt.Fprintf(out, "%s: restored Guard's changes only; the file was edited after apply, so it differs from the original\n", f.Path)
+	}
+	*done = append(*done, op)
+	if err := firstErr(opt.fault(stepRename, f.Path), atomicWrite(f.Path, next, mode)); err != nil {
+		return false, fmt.Errorf("write: %w", err)
+	}
+	op.changed = true
+	got, err := readLimited(f.Path)
+	if err = firstErr(err, opt.fault(stepValidate, f.Path), validateFormat(ctx, f.Format, got)); err != nil {
+		return false, fmt.Errorf("validation after remove: %w", err)
+	}
+	return same, nil
+}
+
+// inRoot returns the path check of §11.1 step 7.1 for remove (SEC-33): the file's directory, with every link
+// resolved, lies inside one of roots (also resolved); at system scope every directory from that root down to the
+// file is owned by root or by this process and not writable by group or others. Anything else refuses.
+func inRoot(roots []string, system bool) func(string) error {
+	return func(path string) error {
+		dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+		if err != nil {
+			return fmt.Errorf("%w: %s: the directory cannot be resolved", ErrRefused, path)
+		}
+		for _, root := range roots {
+			r, rerr := filepath.EvalSymlinks(root)
+			rel, relErr := filepath.Rel(r, dir)
+			if root == "" || rerr != nil || relErr != nil || !filepath.IsLocal(rel) {
+				continue
+			}
+			for d := dir; system; d = filepath.Dir(d) {
+				if err := safeSystemDir(d); err != nil {
+					return fmt.Errorf("%w: %s: %w", ErrRefused, d, err)
+				}
+				if d == r || d == filepath.Dir(d) {
+					break
+				}
+			}
+			return nil
+		}
+		return fmt.Errorf("%w: %s resolves to %s, outside the configuration root; Guard does not write through it", ErrRefused, path, dir)
+	}
+}
+
+// safeSystemDir refuses a system-scope directory that is a link, is owned by neither root nor this process, or
+// that group or others may write (§11.1 step 7.1).
+func safeSystemDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return errors.New("not a directory")
+	}
+	if uid, ok := fileOwner(info); !ok || uid != 0 && uid != os.Geteuid() {
+		return errors.New("not owned by root")
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return errors.New("writable by group or others")
+	}
+	return nil
+}
+
+// validateFormat parses data with the parser of the client's format (§11.1 step 7.4); other formats have none here.
+func validateFormat(ctx context.Context, format string, data []byte) error {
+	switch format {
+	case "json", "jsonc":
+		return validate(ctx, data)
+	case "toml":
+		var doc map[string]any
+		return toml.Unmarshal(bytes.TrimPrefix(data, []byte(bom)), &doc)
+	}
+	return nil
+}
+
+// restoreRemoved puts back the pre-remove bytes of every file the remove changed, in reverse order, and wraps cause
+// in ErrRemoveRolledBack (§11.3 step 4).
+func restoreRemoved(done []*rmOp, cause error) error {
+	var failed []error
+	for _, op := range slices.Backward(done) {
+		if !op.changed {
+			continue
+		}
+		err := os.MkdirAll(filepath.Dir(op.path), 0o755) //nolint:gosec // G301: client configuration directories are user-readable.
+		if err = firstErr(err, atomicWrite(op.path, op.pre, op.mode)); err != nil {
+			failed = append(failed, fmt.Errorf("%s: %w", op.path, err))
+		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("remove failed and a file could not be restored: %w; restore failed: %w", cause, errors.Join(failed...))
+	}
+	return fmt.Errorf("%w: %w", ErrRemoveRolledBack, cause)
+}
+
+// stripOwned removes Guard's elements from a file edited after apply (§11.3 step 3): TOML marker blocks, or the
+// owned JSON members and array elements with byte splices that keep every other byte.
+func stripOwned(ctx context.Context, f File, data []byte) ([]byte, error) {
+	switch f.Strategy {
+	case "merge_toml":
+		lines, ok := removeBlocks(strings.SplitAfter(string(data), "\n"))
+		if !ok {
+			return nil, fmt.Errorf("%w: %s: unbalanced Guard marker", ErrRefused, f.Path)
+		}
+		return []byte(strings.Join(lines, "")), nil
+	case "merge_json", "owned_file":
+	default:
+		return nil, fmt.Errorf("%w: %s: strategy %s cannot be removed from an edited file in this build", ErrRefused, f.Path, f.Strategy)
+	}
+	body, hasBOM := bytes.CutPrefix(data, []byte(bom))
+	m := &merger{ctx: ctx, name: f.Path, body: bytes.Clone(body)}
+	for _, o := range f.Owned {
+		o.ValueSHA256 = strings.TrimPrefix(o.ValueSHA256, "sha256:")
+		m.prior = append(m.prior, o)
+	}
+	if err := m.reparse(); err != nil {
+		return nil, err
+	}
+	var arrays, members []Owned
+	for _, o := range m.prior {
+		if o.Kind == "array_element" {
+			arrays = append(arrays, o)
+		} else if o.Kind == "member" && o.Prior == "absent" {
+			members = append(members, o)
+		}
+	}
+	for _, o := range arrays {
+		if n := m.lookup(o.Pointer); n != nil && n.Kind == parse.KindArray {
+			if err := m.removeOwned(o.Pointer); err != nil {
+				return nil, err
+			}
+		}
+	}
+	slices.SortStableFunc(members, func(a, b Owned) int { // deepest first: scalars before the containers holding them
+		return cmp.Or(cmp.Compare(strings.Count(b.Pointer, "/"), strings.Count(a.Pointer, "/")), strings.Compare(b.Pointer, a.Pointer))
+	})
+	for _, o := range members {
+		n := m.lookup(o.Pointer)
+		if n == nil {
+			continue
+		}
+		_, jcs, err := m.canonical(n)
+		if hollow(n) || err == nil && sha256Hex(jcs) == o.ValueSHA256 {
+			if err := m.removeMember(o.Pointer); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if hasBOM {
+		m.body = append([]byte(bom), m.body...)
+	}
+	return m.body, nil
+}
+
+// hollow reports whether a container holds nothing but hollow containers.
+func hollow(n *parse.Node) bool {
+	if n.Kind == parse.KindArray {
+		return len(n.Elements) == 0
+	}
+	return n.Kind == parse.KindObject && !slices.ContainsFunc(n.Members, func(mem parse.Member) bool { return !hollow(mem.Value) })
+}
+
+// removeMember removes the object member at ptr with the separator before it, the inverse of insert.
+func (m *merger) removeMember(ptr string) error {
+	i := strings.LastIndexByte(ptr, '/')
+	parent := m.lookup(ptr[:i])
+	name := strings.NewReplacer("~1", "/", "~0", "~").Replace(ptr[i+1:])
+	if parent == nil || parent.Kind != parse.KindObject {
+		return m.refuse(ptr + ": parent is not an object")
+	}
+	mems := parent.Members
+	j := slices.IndexFunc(mems, func(mem parse.Member) bool { return mem.Name == name })
+	var from, to int
+	switch {
+	case j < 0:
+		return nil
+	case j > 0:
+		from, to = mems[j-1].Value.EndOffset, mems[j].Value.EndOffset
+	case len(mems) > 1:
+		from, to = mems[0].NameStartOffset, mems[1].NameStartOffset
+	default:
+		from, to = parent.StartOffset+1, parent.EndOffset-1
+	}
+	return m.splice(from, to, "")
+}

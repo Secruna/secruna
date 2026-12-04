@@ -1,0 +1,7 @@
+R5 (a): log/syslog imports net. It builds on no Windows, so the file is excluded there.
+-- internal/scan/discover/discover_syslog.go --
+//go:build !windows
+
+package discover
+
+import _ "log/syslog"

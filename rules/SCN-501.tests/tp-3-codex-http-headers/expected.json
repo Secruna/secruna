@@ -1,0 +1,24 @@
+[
+  {
+    "rule_id": "SCN-501",
+    "severity": "critical",
+    "confidence": "high",
+    "client": "codex",
+    "scope": "project",
+    "git_tracked": true,
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 5
+    },
+    "evidence": {
+      "server": "acme-search",
+      "client": "codex",
+      "field": "headers.X-Api-Key",
+      "secret": {
+        "pattern": "github_token",
+        "prefix4": "gith",
+        "length": 93
+      }
+    }
+  }
+]

@@ -1,0 +1,9 @@
+action     file_read · paths [/home/alice/.aws/credentials]
+session    interactive · client (any) · repo github.com/acme/app · team (none)
+matched    builtin/secrets-read  blocked  observe only
+           org/protect-secrets   blocked  applied
+decision   BLOCKED
+decided by org/protect-secrets
+reason     "Credential files are off limits to agents."
+per client claude-code: native deny rule and hook   cursor: hook   codex: hook
+(no log entry written)

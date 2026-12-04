@@ -1,0 +1,89 @@
+# Example combined-severity pair, part 1 of 2 (secruna.rule/v1): declarative, three branches, cases and combined_with.
+# Repository location: rules/SCN-506.yaml
+schema: secruna.rule/v1
+id: SCN-506
+version: 1
+title: All tools of an MCP server run without approval
+target: mcp
+priority: must
+release: scan-0.1
+asi: [ASI02]
+tags: [mcp, permissions]
+confidence: high
+severity:
+  default: medium
+  cases:
+    - id: declared-readonly
+      when: { path: /server, in_config: readonly_servers }
+      severity: info
+      note: "Listed in readonly_servers in the scan configuration."
+    - id: unpinned
+      when:
+        unit_has:
+          subject: { kind: mcp_server }
+          where: { path: /pinned, equals: false }
+          same: [client, server]
+      severity: high
+      note: "The server is not pinned to a version (see SCN-502)."
+    - id: remote
+      when:
+        unit_has:
+          subject: { kind: mcp_server }
+          where: { path: /transport, in: [http, sse, ws] }
+          same: [client, server]
+      severity: high
+      note: "Remote server: its tool descriptions can change at any time."
+  combined_with:
+    - rule: SCN-509
+      within: server
+      severity: high
+      note: "Write-capable source-control server without read-only mode, with every tool pre-approved."
+description:
+  checks: >-
+    Claude Code permissions.allow containing mcp__<server> or mcp__<server>__*; Cursor CLI permissions.allow
+    containing Mcp(<server>:*) or Mcp(*:*); Codex mcp_servers.<id>.default_tools_approval_mode = "auto".
+    VS Code per-server auto-approval is not checked (key not confirmed).
+  rationale: >-
+    A malicious or compromised tool description can make an agent exfiltrate data through other tools;
+    pre-approving every tool of a server removes the human check on each call.
+  false_positives: >-
+    Read-only documentation servers. Adding the server to readonly_servers in .secruna/scan.yaml lowers the
+    finding to info.
+remediation: "Approve tools individually. Leave tools that write, send or delete on confirmation."
+references:
+  - title: "Invariant Labs: MCP security notification, tool poisoning attacks"
+    url: https://invariantlabs.ai/blog/mcp-security-notification
+    kind: research
+  - title: "Invariant Labs: GitHub MCP exploited"
+    url: https://invariantlabs.ai/blog/mcp-github-vulnerability
+    kind: incident
+match:
+  branches:
+    - name: claude-allow
+      subject: { kind: permission_rule, filter: { client: claude-code, list: allow, tool: mcp } }
+      where: { path: /mcp_tool, in: [null, "*"] }
+    - name: cursor-allow
+      subject: { kind: permission_rule, filter: { client: cursor, list: allow, tool: Mcp } }
+      where: { path: /mcp_tool, equals: "*" }
+    - name: codex-mode
+      subject: { kind: mcp_server, filter: { client: codex } }
+      where: { path: /approval/mode, equals: auto }
+report:
+  message: "Every tool of MCP server \"{{server}}\" ({{client}}) runs without approval ({{rule_or_key}})."
+  location: subject
+  evidence:
+    server: { from: "path:/server", upload: true }
+    client: { from: "path:/client", upload: true }
+    rule_or_key: { from: "path:/raw", max_length: 120, upload: true }
+    branch: { from: branch, upload: true }
+  fingerprint:
+    discriminator: "{{server}}"
+tests:
+  - { case: tp-1-claude-server-wildcard, kind: true_positive, description: "permissions.allow: [\"mcp__github\"]" }
+  - { case: tp-2-cursor-all, kind: true_positive, description: "cli.json permissions.allow: [\"Mcp(*:*)\"]" }
+  - { case: tp-3-codex-auto, kind: true_positive, description: "default_tools_approval_mode = \"auto\"" }
+  - { case: tp-4-unpinned-high, kind: true_positive, description: "pre-approved server launched with npx without a version is high" }
+  - { case: tn-1-single-tool, kind: true_negative, description: "permissions.allow: [\"mcp__github__get_issue\"]" }
+  - { case: tn-2-codex-writes, kind: true_negative, description: "default_tools_approval_mode = \"writes\"" }
+  - { case: tn-3-deny-list, kind: true_negative, description: "mcp__github in permissions.deny" }
+  - { case: tn-4-readonly-configured, kind: true_negative, description: "server in readonly_servers: finding is info, not counted" }

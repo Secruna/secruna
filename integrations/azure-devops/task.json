@@ -1,0 +1,21 @@
+{
+  "id": "6750f3f5-829e-4e56-a475-4655c16e0f96",
+  "name": "SecrunaScan",
+  "friendlyName": "Secruna Scan",
+  "description": "Scan agent configuration and publish reports.",
+  "helpMarkDown": "See the extension README for inputs and release preparation.",
+  "category": "Utility",
+  "author": "Secruna",
+  "version": { "Major": 1, "Minor": 0, "Patch": 0 },
+  "instanceNameFormat": "Secruna Scan",
+  "inputs": [
+    { "name": "path", "type": "string", "label": "Scan path", "defaultValue": ".", "required": true },
+    { "name": "failOn", "type": "pickList", "label": "Failure severity", "defaultValue": "high", "options": { "critical": "Critical", "high": "High", "medium": "Medium", "low": "Low", "info": "Info" } },
+    { "name": "format", "type": "string", "label": "Additional report formats", "defaultValue": "json" },
+    { "name": "baseline", "type": "string", "label": "Baseline path", "defaultValue": "" },
+    { "name": "version", "type": "string", "label": "Bundled release version", "defaultValue": "" },
+    { "name": "args", "type": "string", "label": "Additional scan arguments", "defaultValue": "" },
+    { "name": "advancedSecurity", "type": "boolean", "label": "Write SARIF for Advanced Security", "defaultValue": "false" }
+  ],
+  "execution": { "Node20_1": { "target": "index.js" } }
+}

@@ -1,0 +1,164 @@
+{
+ "schema": "secruna.evidence-manifest/v1",
+ "pack_id": "evp_01jd4c00000000000000000001",
+ "org_id": "org_01jcz8p4m2n6q8r0s2t4v6w8x0",
+ "state": "draft",
+ "framework": {
+  "key": "ncsc-agentic-ai",
+  "version": "2026.1",
+  "sha256": "sha256:93451f9cde8290b79ddc32717138bdb24b40a1b846529f988b4ee888d38472d2",
+  "status": "draft",
+  "source": "vendor"
+ },
+ "mapping": {
+  "review_stale": true
+ },
+ "period": {
+  "start": "2026-08-01T00:00:00.000Z",
+  "end": "2026-11-01T00:00:00.000Z"
+ },
+ "scope": {
+  "kind": "organisation"
+ },
+ "as_of": "2026-11-22T16:00:00.000Z",
+ "generated_at": "2026-11-22T16:00:41.300Z",
+ "prepared_by": {
+  "id": "usr_01jcz9a3b5c7d9e1f3g5h7j9k1",
+  "display_name": "Example Admin"
+ },
+ "population": {
+  "seats": 30,
+  "developers_covered": 0,
+  "devices_covered": 0,
+  "devices_enrolled": 0
+ },
+ "coverage": {
+  "controls": 5,
+  "by_status": {
+   "evidenced": 0,
+   "partially_evidenced": 0,
+   "gap": 0,
+   "not_assessed": 5,
+   "attested": 0,
+   "not_applicable": 0
+  }
+ },
+ "chain": {
+  "head_seq": 1,
+  "head_hash": "sha256:5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b",
+  "checkpoint": {
+   "payloadType": "application/vnd.secruna.checkpoint.v1+json",
+   "payload": "eyJjcmVhdGVkX2F0IjoiMjAyNi0xMS0yMlQxNjowMDowMC4wMDBaIiwiZmlyc3Rfc2VxIjoxLCJoZWFkX2hhc2giOiJzaGEyNTY6NWI1YjViNWI1YjViNWI1YjViNWI1YjViNWI1YjViNWI1YjViNWI1YjViNWI1YjViNWI1YjViNWI1YjViNWI1YiIsIm9yZ19pZCI6Im9yZ18wMWpjejhwNG0ybjZxOHIwczJ0NHY2dzh4MCIsInByZXZpb3VzX2NoZWNrcG9pbnRfaGFzaCI6InNoYTI1NjowMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwicmVhc29uIjoiZXZpZGVuY2UiLCJyZWNvcmRfY291bnQiOjEsInNjaGVtYSI6InNlY3J1bmEuY2hlY2twb2ludC92MSIsInNlcSI6MX0=",
+   "signatures": [
+    {
+     "keyid": "secruna-audit-TEST",
+     "sig": "x53a9xcNGz8Nu8ofcRt4J95Fze2p4U7M7ygNSWe1mZ3+CNiWfXnpL1FN2i6ad8FAuhK2B2zmn5DdJ3XR1lSHAg=="
+    }
+   ]
+  }
+ },
+ "queries": [
+  {
+   "name": "q.approvals.decided_by_other/v1",
+   "count": 0,
+   "contradicting": 0
+  },
+  {
+   "name": "q.approvals.expired_denied/v1",
+   "count": 0,
+   "contradicting": 0
+  },
+  {
+   "name": "q.approvals.self_approved/v1",
+   "count": 0,
+   "contradicting": 0
+  },
+  {
+   "name": "q.audit.anchored_externally/v1",
+   "count": 0,
+   "contradicting": 0
+  },
+  {
+   "name": "q.audit.chain_verified/v1",
+   "count": 0,
+   "contradicting": 0
+  },
+  {
+   "name": "q.audit.verification_failed/v1",
+   "count": 0,
+   "contradicting": 0
+  },
+  {
+   "name": "q.guard.blocked_enforced/v1",
+   "count": 0,
+   "contradicting": 0
+  },
+  {
+   "name": "q.guard.bypass_sessions/v1",
+   "count": 0,
+   "contradicting": 0
+  },
+  {
+   "name": "q.guard.devices_enforcing/v1",
+   "count": 0,
+   "contradicting": 0
+  },
+  {
+   "name": "q.guard.removed_or_tampered/v1",
+   "count": 0,
+   "contradicting": 0
+  },
+  {
+   "name": "q.guard.unattended_fail_closed/v1",
+   "count": 0,
+   "contradicting": 0
+  },
+  {
+   "name": "q.inventory.devices_reporting/v1",
+   "count": 0,
+   "contradicting": 0
+  },
+  {
+   "name": "q.inventory.mcp_servers_known/v1",
+   "count": 0,
+   "contradicting": 0
+  },
+  {
+   "name": "q.inventory.scan_uploads/v1",
+   "count": 0,
+   "contradicting": 0
+  },
+  {
+   "name": "q.policy.bundle_in_force/v1",
+   "count": 0,
+   "contradicting": 0
+  }
+ ],
+ "files": [
+  {
+   "name": "results.json",
+   "sha256": "sha256:ba83dfeb516cedd8261583347e263833ea2b07a091f68c80cd3f4e52e301a37f",
+   "size_bytes": 3019,
+   "media_type": "application/json"
+  }
+ ],
+ "generator": {
+  "secruna_control": "0.0.0-design",
+  "template_sha256": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+ },
+ "keyset": {
+  "schema": "secruna.keyset/v1",
+  "issued_at": "2026-11-01T00:00:00.000Z",
+  "note": "TEST key derived from a public seed for documentation examples only.",
+  "keys": [
+   {
+    "kid": "secruna-audit-TEST",
+    "alg": "ed25519",
+    "purpose": "audit",
+    "public_key": "kQ/i1ApxYD+ox2fvmJ+WaSarN26Y8335dFjAB95TJFI=",
+    "not_before": "2026-11-01T00:00:00.000Z",
+    "not_after": "2027-11-01T00:00:00.000Z"
+   }
+  ]
+ }
+}

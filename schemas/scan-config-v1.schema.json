@@ -1,0 +1,249 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/scan-config/v1.json",
+  "title": "Secruna Scan configuration (secruna.scan-config/v1)",
+  "description": "<repo>/.secruna/scan.yaml or the file named by --config. Configuration schema: unknown keys are errors.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema"
+  ],
+  "properties": {
+    "schema": {
+      "const": "secruna.scan-config/v1"
+    },
+    "rules": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "include": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/rule_glob"
+          }
+        },
+        "exclude": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/rule_glob"
+          }
+        },
+        "min_severity": {
+          "$ref": "#/$defs/severity"
+        },
+        "custom_dir": {
+          "type": "string",
+          "default": ".secruna/rules",
+          "pattern": "^[^/~][^\\0]*$"
+        },
+        "custom": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "fail_on": {
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "none"
+      ]
+    },
+    "walk": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "exclude_paths": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "max_file_bytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 5242880
+        },
+        "max_depth": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        }
+      }
+    },
+    "trusted_hosts": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/host_pattern"
+      }
+    },
+    "trusted_marketplaces": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "readonly_servers": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "trusted_helpers": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9._+-]+$"
+      }
+    },
+    "accept_tag_pinning_for": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9-]+(/[A-Za-z0-9._-]+)?$"
+      }
+    },
+    "gha": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "expected_write_scopes": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "actions",
+              "artifact-metadata",
+              "attestations",
+              "checks",
+              "code-quality",
+              "contents",
+              "copilot-requests",
+              "deployments",
+              "discussions",
+              "id-token",
+              "issues",
+              "packages",
+              "pages",
+              "pull-requests",
+              "security-events",
+              "statuses"
+            ]
+          }
+        },
+        "repository_visibility": {
+          "enum": [
+            "public",
+            "private",
+            "internal",
+            "unknown"
+          ],
+          "default": "unknown"
+        },
+        "default_workflow_permissions": {
+          "enum": [
+            "read",
+            "write",
+            "unknown"
+          ],
+          "default": "unknown"
+        }
+      }
+    },
+    "suppress": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "rule",
+          "reason"
+        ],
+        "properties": {
+          "rule": {
+            "$ref": "#/$defs/rule_glob"
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Doublestar glob over the unit-relative path."
+          },
+          "fingerprint": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Only in --config files that span several units."
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 500
+          },
+          "expires": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+          },
+          "ticket": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "owner": {
+            "type": "string",
+            "maxLength": 200
+          }
+        }
+      }
+    },
+    "baseline": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unit-relative path of a secruna.baseline/v1 file applied as if --baseline were given."
+    },
+    "lock": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "default": "secruna.lock"
+        },
+        "verify": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    }
+  },
+  "$defs": {
+    "severity": {
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info"
+      ]
+    },
+    "rule_glob": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9]{1,9}-[0-9*?]{1,5}$|^\\*$"
+    },
+    "host_pattern": {
+      "type": "string",
+      "pattern": "^(\\*\\.)?[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*(:[0-9]{1,5})?$"
+    }
+  }
+}

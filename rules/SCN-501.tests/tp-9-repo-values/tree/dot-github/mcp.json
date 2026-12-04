@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "acme": {
+      "url": "https://mcp.example.com/mcp?token={{secret:github_token:1}}"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+action     shell · class publish · program git · subcommand push · args [origin, main]
+session    interactive · client (any) · repo github.com/acme/payments-api · team payments
+matched    org/publish-needs-confirmation         ask (self)                       shadowed
+           team:payments/push-to-main-needs-lead  ask (approvers: payments-leads)  applied
+           user/my-pushes-are-fine                auto                             REJECTED: not permitted to relax a higher layer
+decision   ASK → approvers: payments-leads · timeout 30m · hold 90s · deny on timeout
+decided by team:payments/push-to-main-needs-lead
+reason     "Push to the main branch of a payments repository."
+per client claude-code: hook (waits for Control)   cursor: hook (waits for Control)   codex: hook (waits for Control)
+(no log entry written)

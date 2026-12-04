@@ -1,0 +1,12 @@
+Guard replay · 2026-11-09 → 2026-11-23 · new policy alone (with the built-in layer; the layers of the logged policy_hash are not looked up) · against the current policy
+Decisions 70 · replayed 56 · not replayable (minimal detail) 14 · not evaluated 0
+
+current → new                 count   rule
+  ask → blocked                  28   user/no-push (1 approximate)
+      git push origin feature/d00
+      git push origin main -o ci.variable=TOKEN=[REDACTED:generic-api-key]
+      git push origin feature/d01
+      git push origin main
+      git push origin feature/d02
+
+Totals: 56 replayed · 28 changed · 28 unchanged · 1 approximate · 14 not replayable (minimal detail) · 0 not evaluated · 0 unreadable

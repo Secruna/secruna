@@ -1,0 +1,18 @@
+{
+  "session_id": "4f1c2a90-7b3e-4d1a-9c55-2e8f0a6b0032",
+  "prompt_id": "550e8400-e29b-41d4-a716-446655440032",
+  "transcript_path": "/home/alice/.claude/projects/acme-app/transcript-32.jsonl",
+  "cwd": "/home/alice/src/acme-app",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Agent",
+  "tool_input": {
+    "description": "Review code",
+    "prompt": "Review the diff",
+    "subagent_type": "code-reviewer"
+  },
+  "tool_use_id": "toolu_01A0032"
+}

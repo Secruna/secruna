@@ -1,0 +1,360 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/compiled-policy/v1.json",
+  "title": "Compiled policy cache entry",
+  "description": "$SECRUNA_HOME/state/compiled/<policy_hash>.json (policy-language.md C.6; lookup and invalidation in guard-runtime.md §2.3). Local only; never uploaded.",
+  "type": "object",
+  "required": [
+    "schema",
+    "policy_hash",
+    "inputs_digest",
+    "compiled_at",
+    "secruna_version",
+    "policy_mode",
+    "top_layer",
+    "layers",
+    "exceptions",
+    "scopes",
+    "host_sets",
+    "defaults",
+    "unattended_defaults",
+    "mcp",
+    "time",
+    "classify",
+    "secrets",
+    "settings",
+    "native",
+    "notes"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "secruna.compiled-policy/v1"
+    },
+    "policy_hash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "inputs_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "compiled_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+    },
+    "secruna_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "policy_mode": {
+      "enum": [
+        "observe",
+        "enforce"
+      ]
+    },
+    "top_layer": {
+      "type": "string"
+    },
+    "bundle_version": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "layers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "layer",
+          "qualifier",
+          "sha256",
+          "mode",
+          "rules"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "layer": {
+            "type": "string"
+          },
+          "qualifier": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "mode": {
+            "enum": [
+              "observe",
+              "enforce"
+            ]
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "when",
+                "then",
+                "mode",
+                "final",
+                "conditions",
+                "index"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "when": {
+                  "type": "object",
+                  "description": "Normal form: every scalar a list, names resolved."
+                },
+                "then": {
+                  "type": "object",
+                  "required": [
+                    "decision",
+                    "strictness"
+                  ],
+                  "properties": {
+                    "decision": {
+                      "enum": [
+                        "auto",
+                        "ask",
+                        "blocked"
+                      ]
+                    },
+                    "strictness": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 4
+                    },
+                    "route": {
+                      "type": "string"
+                    },
+                    "timeout_s": {
+                      "type": "integer"
+                    },
+                    "hold_s": {
+                      "type": "integer"
+                    },
+                    "grant_valid_s": {
+                      "type": "integer",
+                      "minimum": 60,
+                      "maximum": 900
+                    },
+                    "two_person": {
+                      "type": "boolean"
+                    },
+                    "allow_self_approval": {
+                      "type": "boolean"
+                    },
+                    "on_unreachable": {
+                      "enum": [
+                        "deny",
+                        "ask_self"
+                      ]
+                    },
+                    "skip_native_prompt": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "mode": {
+                  "enum": [
+                    "observe",
+                    "enforce"
+                  ]
+                },
+                "final": {
+                  "type": "boolean"
+                },
+                "relaxable_by": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "relaxes": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "agent_hint": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "conditions": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "index": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "programs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "exceptions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "relaxes",
+          "when",
+          "then",
+          "granted_at",
+          "expires"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "relaxes": {
+            "type": "string",
+            "description": "Qualified id after resolution."
+          },
+          "when": {
+            "type": "object"
+          },
+          "then": {
+            "type": "object"
+          },
+          "granted_at": {
+            "type": "string"
+          },
+          "expires": {
+            "type": "string"
+          },
+          "zone": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "scopes": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "host_sets": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "defaults": {
+      "type": "object"
+    },
+    "unattended_defaults": {
+      "type": "object"
+    },
+    "mcp": {
+      "type": "object"
+    },
+    "time": {
+      "type": "object"
+    },
+    "classify": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "disable": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "custom": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "regex"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "regex": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "allow": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "settings": {
+      "type": "object"
+    },
+    "native": {
+      "type": "object"
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "rule_id",
+          "client",
+          "note"
+        ],
+        "properties": {
+          "rule_id": {
+            "type": "string"
+          },
+          "client": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

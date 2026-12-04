@@ -1,0 +1,3 @@
+# .claude/settings.json is committed: high, raised to critical by the git_tracked modifier. A committed
+# settings.local.json is in scope because it is tracked; an http handler is never lowered
+tracked: [.claude/settings.json, .claude/settings.local.json]

@@ -1,0 +1,9 @@
+description: Claude Code 1.0.111 equals fixed_in, not a finding
+flags: [detect_versions]
+client_versions: { claude-code: "1.0.111" }
+feed:
+  feed_version: 3
+  published_at: "2026-11-20T08:00:00.000Z"
+  entries: []
+  client_advisories:
+    - { client: claude-code, advisory_id: GHSA-aaaa-bbbb-cccc, fixed_in: "1.0.111", severity: high, source_url: "https://advisories.example.com/GHSA-aaaa-bbbb-cccc" }

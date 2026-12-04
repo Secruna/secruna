@@ -1,0 +1,53 @@
+[
+  {
+    "rule_id": "SCN-105",
+    "severity": "high",
+    "scope": "project",
+    "location": {"path": ".claude/settings.json"},
+    "evidence": {"rule": "Bash(*)", "category": "all-shell", "scope": "project", "git_tracked": null, "severity_modifiers": []}
+  },
+  {
+    "rule_id": "SCN-105",
+    "severity": "high",
+    "scope": "project",
+    "location": {"path": ".claude/settings.json"},
+    "evidence": {"rule": "PowerShell", "category": "all-shell", "severity_modifiers": []}
+  },
+  {
+    "rule_id": "SCN-105",
+    "severity": "high",
+    "location": {"path": ".claude/settings.json"},
+    "evidence": {"rule": "Bash(python3 *)", "category": "interpreter"}
+  },
+  {
+    "rule_id": "SCN-105",
+    "severity": "high",
+    "location": {"path": ".claude/settings.json"},
+    "evidence": {"rule": "Bash(npx *)", "category": "interpreter"}
+  },
+  {
+    "rule_id": "SCN-105",
+    "severity": "high",
+    "location": {"path": ".claude/settings.json"},
+    "evidence": {"rule": "Bash(sudo:*)", "category": "interpreter"}
+  },
+  {
+    "rule_id": "SCN-105",
+    "severity": "high",
+    "scope": "project",
+    "location": {"path": ".claude/settings.json"},
+    "evidence": {"rule": "Bash(curl *)", "category": "downloader", "scope": "project", "severity_modifiers": []}
+  },
+  {
+    "rule_id": "SCN-105",
+    "severity": "high",
+    "location": {"path": ".claude/settings.json"},
+    "evidence": {"rule": "Bash(git push*)", "category": "publish"}
+  },
+  {
+    "rule_id": "SCN-105",
+    "severity": "high",
+    "location": {"path": ".claude/settings.json"},
+    "evidence": {"rule": "Bash(npm publish *)", "category": "publish"}
+  }
+]

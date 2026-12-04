@@ -1,0 +1,2 @@
+description: No readable git index (no tree.git-index.yaml), so SCN-706 is not assessed, not "no finding".
+expected_not_assessed: ["SCN-706: git_state_unknown"]

@@ -1,0 +1,63 @@
+[
+  {
+    "rule_id": "SCN-705",
+    "severity": "low",
+    "client": "claude-code",
+    "location": {
+      "path": ".claude/settings.json"
+    },
+    "evidence": {
+      "disable_all_hooks": true,
+      "kind": "disable-all-hooks",
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-705",
+    "severity": "low",
+    "client": "cursor",
+    "location": {
+      "path": ".cursor/hooks.json"
+    },
+    "evidence": {
+      "client": "cursor",
+      "event": "beforeShellExecution",
+      "handler": "./scripts/shell-guard.sh",
+      "fail_closed": false,
+      "kind": "cursor",
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-705",
+    "severity": "low",
+    "client": "cursor",
+    "location": {
+      "path": ".cursor/hooks.json"
+    },
+    "evidence": {
+      "client": "cursor",
+      "event": "beforeReadFile",
+      "handler": "./scripts/read-guard.sh",
+      "fail_closed": false,
+      "kind": "cursor",
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-705",
+    "severity": "low",
+    "client": "copilot",
+    "location": {
+      "path": ".github/hooks/guard.json"
+    },
+    "evidence": {
+      "client": "copilot",
+      "event": "preToolUse",
+      "handler": "./scripts/guard.sh",
+      "fail_closed": null,
+      "kind": "copilot",
+      "severity_modifiers": []
+    }
+  }
+]

@@ -1,0 +1,31 @@
+# Load-time check fixture (scan-engine.md §4.15): passes every check. Test data only.
+schema: secruna.rule/v1
+id: SCN-510
+version: 1
+title: Test rule
+target: mcp
+priority: must
+release: scan-0.1
+asi: [ASI02]
+confidence: high
+description: {checks: what the rule checks, rationale: why the rule matters, false_positives: none known}
+remediation: change the setting
+references: [{title: reference, url: "https://example.com/", kind: vendor}]
+tests: [{case: tp-1-case, kind: true_positive, description: a case}]
+severity:
+  default: medium
+  combined_with:
+    - {rule: SCN-511, within: unit, raise: 1}
+match:
+  subject: {kind: mcp_server}
+  let:
+    named: {path: /name, in_list: known_list}
+    flagged: {let: named, equals: true}
+  where: {path: /command, matches: "^npx( |$)", capture: cmd}
+report:
+  message: "Server {{server}} runs {{command}} ({{secret.pattern}})."
+  evidence:
+    server: {from: "path:/name", upload: true}
+    command: {from: "capture:cmd", fn: redact}
+    secret: {from: value, fn: secret_summary}
+  fingerprint: {discriminator: "{{server}}"}

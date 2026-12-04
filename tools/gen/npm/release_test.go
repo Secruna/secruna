@@ -1,0 +1,174 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"go.yaml.in/yaml/v3"
+)
+
+func TestReleaseNpmUsesPublishedSignedArchives(t *testing.T) {
+	t.Parallel()
+
+	job := npmWorkflowJob(t, "npm-publish")
+	for _, need := range []string{"tag", "rebuild", "release"} {
+		if !slices.Contains(job.Needs, need) {
+			t.Errorf("npm-publish must need %s", need)
+		}
+	}
+	// Each input must be checked before either packaging or publication. The
+	// unsigned build remains a separate reproducibility check, never the input
+	// of the npm generator.
+	assertNpmSteps(t, job, []string{
+		`draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)`,
+		`test "$draft" = false`,
+		`gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/npm-release"`,
+		`bin/cosign verify-blob --bundle "$RUNNER_TEMP/npm-release/checksums.txt.sigstore.json"`,
+		`--certificate-identity-regexp '^https://github.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@refs/tags/v[0-9]+$'`,
+		`--certificate-oidc-issuer https://token.actions.githubusercontent.com`,
+		`integrations/npm/test/install_test.sh "$RUNNER_TEMP/npm-release" "${GITHUB_REF_NAME#v}"`,
+		`tools/go run ./tools/gen/npm -dist "$RUNNER_TEMP/npm-release"`,
+		`npm publish --provenance --access public --ignore-scripts`,
+	})
+	for _, step := range job.Steps {
+		if strings.Contains(step.Run, "install_test.sh -host") || strings.Contains(step.Run, "./tools/gen/npm -dist dist/release") {
+			t.Error("npm packaging must exercise the container and use the signed release inputs")
+		}
+	}
+}
+
+func TestNpmPublicationRefusesUnpublishedOrUnknownRelease(t *testing.T) {
+	t.Parallel()
+
+	var command string
+	for _, step := range npmWorkflowJob(t, "npm-publish").Steps {
+		if strings.Contains(step.Run, "gh release view") {
+			command = step.Run
+		}
+	}
+	if command == "" {
+		t.Fatal("missing published-release check")
+	}
+	for _, tc := range []struct {
+		name, draft, status string
+		allowed             bool
+	}{
+		{"published", "false", "0", true},
+		{"draft", "true", "0", false},
+		{"absent", "", "0", false},
+		{"unparsed", "null", "0", false},
+		{"failed request", "false", "1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			// No network: this function implements only the two gh calls
+			// made by the workflow step. A download leaves a local marker.
+			stub := `gh() {
+case "$1 $2" in
+'release view') printf '%s\n' "$TEST_DRAFT"; return "$TEST_STATUS" ;;
+'release download') : > downloaded ;;
+*) return 2 ;;
+esac
+}
+`
+			cmd := exec.CommandContext(t.Context(), "bash", "-euc", stub+command)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(),
+				"RUNNER_TEMP="+filepath.ToSlash(dir), "GITHUB_REF_NAME=v1.2.3",
+				"TEST_DRAFT="+tc.draft, "TEST_STATUS="+tc.status,
+			)
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != tc.allowed {
+				t.Errorf("release check: %v, want allowed=%t; output: %s", err, tc.allowed, out)
+			}
+			_, err = os.Stat(filepath.Join(dir, "downloaded"))
+			if (err == nil) != tc.allowed {
+				t.Errorf("download marker: %v, want allowed=%t", err, tc.allowed)
+			}
+		})
+	}
+}
+
+func TestReleaseNpmExercisesRealSnapshotInContainer(t *testing.T) {
+	t.Parallel()
+
+	job := npmWorkflowJob(t, "build")
+	for _, name := range []string{"Node.js for npm snapshot packaging", "Pack the real snapshot and install it in a clean container"} {
+		found := false
+		for i, step := range job.Steps {
+			if step.Name == name {
+				found = true
+				if step.If != "${{ vars.RELEASE_MODE == 'public' }}" {
+					t.Errorf("%s must require public release mode", name)
+				}
+				// Check command order along the public-release execution path.
+				job.Steps[i].If = ""
+			}
+		}
+		if !found {
+			t.Errorf("missing snapshot step %s", name)
+		}
+	}
+	assertNpmSteps(t, job, []string{
+		`bin/goreleaser release --snapshot --clean --skip=docker`,
+		`docker pull node:24.22.3-bookworm-slim`,
+		`integrations/npm/test/install_test.sh dist/release "$version"`,
+		`bin/goreleaser release --clean --skip=publish,docker,announce`,
+	})
+}
+
+type npmJob struct {
+	Needs []string
+	Steps []struct {
+		Name string
+		Run  string
+		If   string
+	}
+}
+
+func npmWorkflowJob(t *testing.T, name string) npmJob {
+	t.Helper()
+
+	data, err := os.ReadFile(repo + "/.github/workflows/release.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workflow struct{ Jobs map[string]npmJob }
+	if err := yaml.Unmarshal(data, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	job, ok := workflow.Jobs[name]
+	if !ok {
+		t.Fatalf("missing job %s", name)
+	}
+	return job
+}
+
+func assertNpmSteps(t *testing.T, job npmJob, commands []string) {
+	t.Helper()
+
+	var runs []string
+	for _, step := range job.Steps {
+		if step.If == "" {
+			runs = append(runs, step.Run)
+		}
+	}
+	rest := strings.Join(runs, "\n")
+	for _, command := range commands {
+		_, after, ok := strings.Cut(rest, command)
+		if !ok {
+			t.Errorf("missing unconditional command in order: %s", command)
+			continue
+		}
+		rest = after
+	}
+}

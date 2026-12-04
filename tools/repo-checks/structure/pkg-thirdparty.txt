@@ -1,0 +1,12 @@
+# Third-party modules that pkg/* may import itself (rule R3 of the structure check). A pkg/* package that
+# imports any other module fails R3. A line admits every package of its module; what a listed module imports is not checked against this list.
+# Format: <module path> [tests] # tech-stack.md §2.2: <the row that pins it>. "tests": only test code may import it.
+# "tech-stack.md §2.2" is the id of the table of pinned modules in the design notes, which are kept outside this
+# repository; it is an id, not a path, and stays so that each line still names the row that pins its module.
+github.com/bmatcuk/doublestar/v4               # tech-stack.md §2.2: github.com/bmatcuk/doublestar/v4 (** globs for paths and repository patterns)
+github.com/google/uuid                         # tech-stack.md §2.2: github.com/google/uuid (UUID version 7)
+github.com/santhosh-tekuri/jsonschema/v6       # tech-stack.md §2.2: github.com/santhosh-tekuri/jsonschema/v6 (Draft 2020-12 validation of policy, events, feeds, results)
+go.yaml.in/yaml/v3                             # tech-stack.md §2.2: go.yaml.in/yaml/v3 (Workflows, policy files, rule files)
+golang.org/x/crypto                            # tech-stack.md §2.2: golang.org/x/crypto (Ed25519 helpers, HKDF)
+mvdan.cc/sh/v3                                 # tech-stack.md §2.2: mvdan.cc/sh/v3 (syntax) (Shell parsing for the classifier)
+pgregory.net/rapid                       tests # tech-stack.md §2.2: pgregory.net/rapid (tests) (Property tests; test-only dependency)

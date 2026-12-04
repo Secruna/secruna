@@ -1,0 +1,77 @@
+# scan-rules-catalogue §4.4; format semantics remain TBC-INT.
+schema: secruna.rule/v1
+id: SCN-403
+version: 1
+title: Copilot coding agent setup workflow is over-privileged
+target: copilot
+priority: should
+release: scan-0.1
+asi: [ASI05, ASI03]
+confidence: low
+severity: {default: medium}
+description:
+  checks: "Setup workflow permissions, action pins, dangerous commands and GITHUB_ENV writes. A local action (./path) and a docker image with an @sha256 digest count as pinned."
+  rationale: "Repository configuration can expose additional capabilities to an agent. Format semantics remain unconfirmed."
+  false_positives: "Private dependency setup may require narrowly scoped credentials."
+remediation: "Give the setup job read-only permissions, pin actions to commit SHAs, and pass only narrowly scoped, short-lived credentials into the agent environment."
+references:
+  - {title: Copilot documentation, url: 'https://docs.github.com/en/copilot', kind: vendor}
+match:
+  branches:
+    - name: permissions
+      subject:
+        kind: job
+        filter: {file: .github/workflows/copilot-setup-steps.yml}
+        each: /permissions_effective/*
+      where:
+        any_of:
+          - all_of:
+              - {each_key: true, equals: contents}
+              - {value: "", not_in: [none, read]}
+          - all_of:
+              - {each_key: true, not_equals: contents}
+              - {value: "", not_equals: none}
+    - name: unpinned-action
+      subject:
+        kind: step
+        filter: {file: .github/workflows/copilot-setup-steps.yml}
+        each: /uses/ref_kind
+      where:
+        any_of:
+          - {value: "", not_in: [sha, local, docker]}
+          - all_of:
+              - {value: "", equals: docker}
+              - {path: /uses/path, not_matches: '@sha256:[0-9a-f]{64}$'}
+    - name: dangerous-command
+      subject:
+        kind: step
+        filter: {file: .github/workflows/copilot-setup-steps.yml}
+        each: /run
+      where: {path: /run_dangerous_patterns, dangerous_command: true}
+    - name: github-env
+      subject:
+        kind: step
+        filter: {file: .github/workflows/copilot-setup-steps.yml}
+        each: /run
+      where: {value: "", matches: '>\s*["'']?\$(\{GITHUB_ENV\}|GITHUB_ENV\b)'}
+report:
+  message: "Copilot setup workflow: {{category}}."
+  location: value
+  evidence:
+    category: {from: branch}
+    permission: {from: each_key}
+    permissions: {from: "path:/permissions_effective"}
+    unpinned_actions: {from: "path:/uses"}
+    secrets_referenced: {from: "path:/secrets_referenced"}
+    dangerous_patterns: {from: "path:/run_dangerous_patterns"}
+tests:
+  - {case: tp-1-permissions, kind: true_positive, description: "tp-1-permissions"}
+  - {case: tp-2-unpinned, kind: true_positive, description: "tp-2-unpinned"}
+  - {case: tp-3-dangerous, kind: true_positive, description: "tp-3-dangerous"}
+  - {case: tp-4-secret-env, kind: true_positive, description: "tp-4-secret-env"}
+  - {case: tp-5-docker-tag, kind: true_positive, description: "docker image without a digest"}
+  - {case: tp-6-env-mixed-contexts, kind: true_positive, description: "secrets_referenced names only secrets"}
+  - {case: tn-1-read-pinned, kind: true_negative, description: "tn-1-read-pinned"}
+  - {case: tn-2-other-workflow, kind: true_negative, description: "tn-2-other-workflow"}
+  - {case: tn-3-job-override, kind: true_negative, description: "tn-3-job-override"}
+  - {case: tn-4-local-docker-digest, kind: true_negative, description: "local action and docker digest are pinned"}

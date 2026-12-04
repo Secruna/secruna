@@ -1,0 +1,53 @@
+[
+  {
+    "rule_id": "SCN-501",
+    "client": "codex",
+    "severity": "high",
+    "scope": "managed",
+    "git_tracked": null,
+    "location": {
+      "path": "~/.codex/managed_config.toml",
+      "key": "/mcp_servers/acme/env/API_KEY"
+    },
+    "evidence": {
+      "field": "env.API_KEY",
+      "secret": {
+        "pattern": "github_token"
+      }
+    }
+  },
+  {
+    "rule_id": "SCN-501",
+    "client": "claude-desktop",
+    "severity": "high",
+    "scope": "user",
+    "git_tracked": null,
+    "location": {
+      "path": "~/AppData/Roaming/Claude/claude_desktop_config.json",
+      "key": "/mcpServers/acme/env/API_KEY"
+    },
+    "evidence": {
+      "field": "env.API_KEY",
+      "secret": {
+        "pattern": "github_token"
+      }
+    }
+  },
+  {
+    "rule_id": "SCN-501",
+    "client": "vscode",
+    "severity": "high",
+    "scope": "user",
+    "git_tracked": null,
+    "location": {
+      "path": "~/AppData/Roaming/Code/User/mcp.json",
+      "key": "/servers/acme/env/API_KEY"
+    },
+    "evidence": {
+      "field": "env.API_KEY",
+      "secret": {
+        "pattern": "github_token"
+      }
+    }
+  }
+]

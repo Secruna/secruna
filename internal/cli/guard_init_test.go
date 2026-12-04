@@ -1,0 +1,225 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package cli_test
+
+import (
+	"bytes"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/secruna/secruna/internal/cli"
+	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/policies"
+)
+
+// initClock is the injected clock of the .bak-<UTC timestamp> name.
+func initClock() time.Time { return time.Date(2026, 11, 28, 10, 15, 0, 0, time.UTC) }
+
+// initFixture is a home for guard apply --dry-run (guardHome of guard_apply_test.go) without a
+// policy, and a repository with a subdirectory to run --scope project from.
+type initFixture struct{ state, repo, sub string }
+
+func newInitFixture(t *testing.T) initFixture {
+	t.Helper()
+	dir, _ := guardHome(t, "observe", "2.1.327")
+	f := initFixture{state: filepath.Join(dir, "home", ".secruna"), repo: filepath.Join(dir, "repo")}
+	f.sub = filepath.Join(f.repo, "src", "pkg")
+	if err := os.Remove(filepath.Join(f.state, "policy.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{filepath.Join(f.repo, ".git"), f.sub} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f
+}
+
+func (f initFixture) target(scope string) string {
+	if scope == "project" {
+		return filepath.Join(f.repo, ".secruna", "policy.yaml")
+	}
+	return filepath.Join(f.state, "policy.yaml")
+}
+
+func (f initFixture) run(t *testing.T, opts cli.GuardInitOptions) (int, string, string) {
+	t.Helper()
+	opts.Home, opts.Dir, opts.Now = f.state, f.sub, initClock
+	var stdout, stderr bytes.Buffer
+	code := cli.GuardInit(t.Context(), opts, &stdout, &stderr)
+	return code, stdout.String(), stderr.String()
+}
+
+// TestGuardInitTemplatesScopes: acceptance 1 (guard-runtime §11.4 test, US-3.1 row 1). For
+// each template and scope the written file is the embedded template, validates, is in observe
+// mode, has the mode of its scope, and guard apply --dry-run compiles it.
+func TestGuardInitTemplatesScopes(t *testing.T) {
+	for _, template := range []string{"baseline", "strict", "unattended"} {
+		for _, scope := range []string{"user", "project"} {
+			t.Run(template+"/"+scope, func(t *testing.T) {
+				f := newInitFixture(t)
+				code, out, errs := f.run(t, cli.GuardInitOptions{Template: template, Scope: scope})
+				if code != cli.ExitOK {
+					t.Fatalf("exit %d; stdout:\n%s\nstderr:\n%s", code, out, errs)
+				}
+				path := f.target(scope)
+				written, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				embedded, err := policies.Files.ReadFile(template + ".yaml")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(written, embedded) {
+					t.Fatal("the written file is not the embedded template")
+				}
+				doc, err := policy.Parse(written, policy.Options{File: "policy.yaml", Layer: policy.LayerUser})
+				if err != nil || doc.Mode != policy.ModeObserve {
+					t.Fatalf("mode %q, err %v; want observe", doc.Mode, err)
+				}
+				want := fs.FileMode(0o600)
+				if scope == "project" {
+					want = 0o644
+				}
+				if info, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != want {
+					t.Fatalf("mode %v, err %v; want %v", info.Mode().Perm(), err, want)
+				}
+				for _, line := range []string{"schema   ok", "tests    ", "result   valid", "secruna guard apply", "secruna guard status"} {
+					if !strings.Contains(out, line) {
+						t.Errorf("stdout lacks %q:\n%s", line, out)
+					}
+				}
+				code, out, errs = validate(t, cli.GuardValidateOptions{
+					File: path, Compile: true, Home: f.state, BinaryPath: filepath.Join(f.state, "bin", "secruna"), Now: initClock,
+				})
+				if code != cli.ExitOK || !strings.Contains(out, "Compile report — policy "+template) {
+					t.Fatalf("guard validate --compile: exit %d; stdout:\n%s\nstderr:\n%s", code, out, errs)
+				}
+				// Round trip through the real command (project decision: guard apply validates
+				// with the built-in layer). guard apply (user scope only in this build) reads
+				// $SECRUNA_HOME/policy.yaml, so the project file is copied there.
+				if scope == "project" {
+					if err := os.WriteFile(f.target("user"), written, 0o600); err != nil { //nolint:gosec // G703: a path of the test's own temporary tree.
+						t.Fatal(err)
+					}
+				}
+				if code, out, errs := guardApply(t, "--client", "claude-code", "--dry-run"); code != cli.ExitOK || !strings.Contains(out, "Nothing written (dry run)") {
+					t.Fatalf("guard apply --dry-run: exit %d; stdout:\n%s\nstderr:\n%s", code, out, errs)
+				}
+			})
+		}
+	}
+}
+
+// TestGuardInitRefusesExisting: acceptance 2. Without --force an existing file is left as it is,
+// the command exits 2 and names the path.
+func TestGuardInitRefusesExisting(t *testing.T) {
+	for _, scope := range []string{"user", "project"} {
+		t.Run(scope, func(t *testing.T) {
+			f := newInitFixture(t)
+			path := f.target(scope)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("version: 1\nname: mine\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			code, out, errs := f.run(t, cli.GuardInitOptions{Template: "baseline", Scope: scope, Caller: person("")})
+			if code != cli.ExitUsage || out != "" || !strings.Contains(errs, path) {
+				t.Fatalf("exit %d, stdout %q, stderr %q; want exit 2 naming %s", code, out, errs, path)
+			}
+			if got, _ := os.ReadFile(path); string(got) != "version: 1\nname: mine\n" {
+				t.Fatal("the existing file was changed")
+			}
+			if matches, _ := filepath.Glob(path + ".bak-*"); len(matches) != 0 {
+				t.Fatalf("backup written without --force: %v", matches)
+			}
+		})
+	}
+}
+
+// TestGuardInitForce: --force passes the §12.5 caller check, copies the existing file to
+// <name>.bak-<UTC timestamp> and writes the template; a failed caller check refuses with exit 2
+// and changes nothing.
+func TestGuardInitForce(t *testing.T) {
+	old := []byte("version: 1\nname: mine\nmode: enforce\n")
+	t.Run("person", func(t *testing.T) {
+		f := newInitFixture(t)
+		path := f.target("user")
+		if err := os.WriteFile(path, old, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, out, errs := f.run(t, cli.GuardInitOptions{Template: "strict", Scope: "user", Force: true, Caller: person("")})
+		if code != cli.ExitOK {
+			t.Fatalf("exit %d; stdout:\n%s\nstderr:\n%s", code, out, errs)
+		}
+		backup := path + ".bak-20261128T101500Z"
+		if got, err := os.ReadFile(backup); err != nil || !bytes.Equal(got, old) {
+			t.Fatalf("backup %s: %q, %v", backup, got, err)
+		}
+		embedded, _ := policies.Files.ReadFile("strict.yaml")
+		if got, _ := os.ReadFile(path); !bytes.Equal(got, embedded) {
+			t.Fatal("the template was not written")
+		}
+		if !strings.Contains(out, backup) {
+			t.Errorf("stdout does not name the backup:\n%s", out)
+		}
+	})
+	t.Run("agent", func(t *testing.T) {
+		f := newInitFixture(t)
+		path := f.target("user")
+		if err := os.WriteFile(path, old, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		agent := person("")
+		agent.Getenv = func(name string) string {
+			if name == "CLAUDE_CODE_CHILD_SESSION" {
+				return "1"
+			}
+			return ""
+		}
+		code, out, errs := f.run(t, cli.GuardInitOptions{Template: "strict", Scope: "user", Force: true, Caller: agent})
+		if code != cli.ExitUsage || out != "" || !strings.Contains(errs, "interactive terminal") {
+			t.Fatalf("exit %d, stdout %q, stderr %q; want the §12.5 refusal", code, out, errs)
+		}
+		if got, _ := os.ReadFile(path); !bytes.Equal(got, old) {
+			t.Fatal("the existing file was changed")
+		}
+		if matches, _ := filepath.Glob(path + ".bak-*"); len(matches) != 0 {
+			t.Fatalf("backup written on refusal: %v", matches)
+		}
+	})
+}
+
+// TestGuardInitUsage: an unknown template or scope, and --scope project outside a repository,
+// exit 2 and write nothing.
+func TestGuardInitUsage(t *testing.T) {
+	for name, opts := range map[string]cli.GuardInitOptions{
+		"template": {Template: "lenient", Scope: "user"},
+		"scope":    {Template: "baseline", Scope: "system"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newInitFixture(t)
+			if code, out, _ := f.run(t, opts); code != cli.ExitUsage || out != "" {
+				t.Fatalf("exit %d, stdout %q; want 2", code, out)
+			}
+			if _, err := os.Stat(f.target("user")); err == nil {
+				t.Fatal("a policy was written")
+			}
+		})
+	}
+	t.Run("no repository", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := cli.GuardInit(t.Context(), cli.GuardInitOptions{Template: "baseline", Scope: "project", Home: t.TempDir(), Dir: t.TempDir(), Now: initClock}, &stdout, &stderr)
+		if code != cli.ExitUsage || stdout.Len() != 0 {
+			t.Fatalf("exit %d, stdout %q; want 2", code, stdout.String())
+		}
+	})
+}

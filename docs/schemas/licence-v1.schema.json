@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/licence/v1.json",
+  "title": "Secruna self-hosted licence (secruna.licence/v1)",
+  "description": "Payload of a DSSE envelope (payload type application/vnd.secruna.licence.v1+json) signed with the vendor licence key. Verified offline by secruna-control with the public key embedded in the binary.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "licence_id",
+    "customer",
+    "plan",
+    "seats",
+    "features",
+    "issued_at",
+    "not_before",
+    "expires_at"
+  ],
+  "properties": {
+    "schema": {
+      "const": "secruna.licence/v1"
+    },
+    "licence_id": {
+      "type": "string",
+      "pattern": "^lic_[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "customer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "reference": {
+          "type": "string",
+          "maxLength": 100
+        }
+      }
+    },
+    "plan": {
+      "enum": [
+        "enterprise",
+        "trial"
+      ]
+    },
+    "seats": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "features": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "control",
+          "evidence",
+          "gateway",
+          "gateway_stdio_containers"
+        ]
+      }
+    },
+    "issued_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "not_before": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "expires_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "grace_days": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 90,
+      "default": 30,
+      "description": "Days after expires_at during which the deployment works fully and shows a warning."
+    },
+    "deployment_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Optional binding to one deployment (platform_settings key deployment_id). Absent = not bound."
+    },
+    "notes": {
+      "type": "string",
+      "maxLength": 500
+    }
+  }
+}

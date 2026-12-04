@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-403","severity":"medium","confidence":"low","location":{"path":".github/workflows/copilot-setup-steps.yml"},"evidence":{"category":"github-env","secrets_referenced":["X"]}}]

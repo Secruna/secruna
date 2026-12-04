@@ -1,0 +1,247 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "action_fingerprint": {
+      "type": "string"
+    },
+    "rule_id": {
+      "type": "string"
+    },
+    "route_group": {
+      "type": "string"
+    },
+    "policy_hash": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "local_event_id": {
+      "type": "string"
+    },
+    "fingerprint_version": {
+      "type": "integer"
+    },
+    "bundle_version": {
+      "type": "integer"
+    },
+    "timeout_s": {
+      "type": "integer"
+    },
+    "hold_s": {
+      "type": "integer"
+    },
+    "grant_valid_s": {
+      "type": "integer"
+    },
+    "bindings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "git.head": {
+          "type": "string"
+        },
+        "git.remote_url": {
+          "type": "string"
+        },
+        "env.sha256": {
+          "type": "string"
+        },
+        "mcp.launch_id": {
+          "type": "string"
+        },
+        "mcp.tool_hash": {
+          "type": "string"
+        },
+        "file.sha256": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "file.unbound": {
+          "type": "boolean"
+        }
+      }
+    },
+    "bindings_display": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "commit": {
+          "type": "string"
+        },
+        "remote": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "env_names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "two_person": {
+      "type": "boolean"
+    },
+    "allow_self_approval": {
+      "type": "boolean"
+    },
+    "session": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string"
+        },
+        "client": {
+          "type": "string"
+        },
+        "client_version": {
+          "type": "string"
+        },
+        "client_permission_mode": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      }
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "native_tool": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "shell": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "class": {
+              "type": "string"
+            },
+            "program": {
+              "type": "string"
+            },
+            "subcommand": {
+              "type": "string"
+            },
+            "tags": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "repo": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "remote": {
+              "type": "string"
+            },
+            "branch": {
+              "type": "string"
+            }
+          }
+        },
+        "mcp": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "server": {
+              "type": "string"
+            },
+            "server_identity": {
+              "type": "string"
+            },
+            "tool": {
+              "type": "string"
+            },
+            "arg_keys": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "context": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "level": {
+          "type": "string"
+        },
+        "args_redacted": {
+          "type": "string"
+        },
+        "diff": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "stat": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "files": {
+                  "type": "integer"
+                },
+                "insertions": {
+                  "type": "integer"
+                },
+                "deletions": {
+                  "type": "integer"
+                }
+              }
+            },
+            "hunks": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  },
+  "$comment": "Wire key contract from guard-runtime.md section 14.6 and overview.md section 7.1; optional members included."
+}

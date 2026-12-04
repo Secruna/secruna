@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-404","severity":"medium","confidence":"low","location":{"path":".github/agents/acme.agent.md"},"evidence":{"category":"inline-mcp","inline_mcp_servers":["acme"]}}]

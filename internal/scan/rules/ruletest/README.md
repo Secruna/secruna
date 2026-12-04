@@ -1,0 +1,50 @@
+# `internal/scan/rules/ruletest`
+
+Harness of the co-located rule tests (`rules/SCN-nnn.tests/`): case listing and counts, `{{secret:…}}` expansion,
+index synthesis, scan of one case against its `expected.json`.
+
+`TestRules/SCN-501` additionally checks repository cases without overrides through
+`engine.Scan`, using the same expected findings and redaction assertions. Cases
+with an explicit OS, user/all scope or configuration overrides report the product
+check as not assessed: the engine does not yet accept these isolated inputs. The
+existing harness still checks those cases; its result is not product-scan evidence.
+
+| | |
+|---|---|
+| Module and licence | `github.com/secruna/secruna` — Apache-2.0 |
+| First release | Scan v0.1 (S1) |
+| May import (besides the standard library and approved libraries) | `internal/scan/discover`, `internal/scan/discover/gitindex`, `internal/scan/parse`, `internal/scan/model`, `internal/scan/rules`, `internal/scan/engine`, `pkg/secrets`, `pkg/mcpid` |
+| Imported by | `internal/scan/rules` (tests only) |
+| Design | Design notes (private): scan-engine §4.14, §13.1 |
+| Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../../../docs/dependency-rules.md)) |
+| Status | Repository, user and all scope; permission rule nodes and `$CURSOR_CLI`: `tree/`, `home/`, `managed/`, `env:` in `case.yaml`. Flags and `scan.yaml` overrides are refused until the engine takes them |
+
+## Case layout
+
+A case directory holds `expected.json`, an optional `case.yaml` and the trees its `scope` reads; a tree the scope
+does not read is refused, never ignored. File and directory names beginning `dot-` are written with a leading dot.
+
+| Entry | Read in scope | Becomes |
+|---|---|---|
+| `tree/` (with optional `tree.git-index.yaml`) | `repo` (default), `all` | The repository unit `local/acme-app` |
+| `home/` | `user`, `all` | The logical `~` of the unit `user`: `home/dot-claude/settings.json` is `~/.claude/settings.json` |
+| `managed/` | `user`, `all` | The file-system root of the case's `os` (default `linux`) for the managed locations of the unit `user`: `managed/etc/claude-code/managed-settings.json` is `/etc/claude-code/managed-settings.json` |
+
+`case.yaml` keys: `description`, `derived_from`, `scope` (`repo`, `user`, `all`), `os` (`linux`, `darwin`,
+`windows`), `env` (variables the scan sees; `CI: "true"` makes `scan:/environment` `ci`), `container` (`true` makes
+`scan:/environment` `container`), `rules` (other rules whose findings the case expects). In `home/` and `managed/`
+only the Claude Code user and managed locations, the `~/…` locations of every client, `$CURSOR_CLI` (as `~/.cursor`)
+`$CODEX` (as `~/.codex`, `home/dot-codex/`) and the zsh profiles (`$ZDOTDIR` unset, so `home/dot-zshrc`) are
+matched yet.
+
+Producers run over a case: unit, client, file, settings, permission rule, document (agent_doc and
+instruction_file), hook, MCP, command (with tracked scripts of the repository unit followed) and trust entry. Others are not run yet; their files yield only file nodes.
+The trust probe of the unit `user` lists only the materialised `home/`: a trusted path under `/home/alice` (the
+logical `~`) is probed there (`home/src/app-a/dot-git/HEAD` makes `~/src/app-a` a work tree); any other path is
+never listed on the host and its `work_trees_found` is Unknown.
+
+GitHub Actions candidates use `ModelWorkflowSteps`, including bounded local composite/reusable workflow reads.
+`accept_tag_pinning_for` in `case.yaml` supplies the scan configuration's owner allow-list (empty when omitted).
+`expected_not_assessed` is the exact list of `RULE path: reason` records the case expects; missing, extra or
+different records fail verification. This covers an undeclared token scope: the missing declaration is a finding
+while effective permissions are unknown.

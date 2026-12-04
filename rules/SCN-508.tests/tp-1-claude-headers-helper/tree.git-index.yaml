@@ -1,0 +1,3 @@
+# The project .mcp.json and the project Codex configuration are committed: their headersHelper and
+# http_headers_helper run a repository script after workspace trust
+tracked: [.mcp.json, .codex/config.toml]

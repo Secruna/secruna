@@ -1,0 +1,1 @@
+{ "mcpServers": { "lint": { "type": "local", "command": "node", "args": ["./tools/lint-mcp.js"] } } }

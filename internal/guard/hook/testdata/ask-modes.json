@@ -1,0 +1,640 @@
+[
+  {
+    "client": "claude-code",
+    "version": "2.1.331",
+    "surface": "cli",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "default"
+    },
+    "native": true,
+    "_provenance": "synthetic; claude-code 2.1.331; permission mode default; observed-behaviour.md \u00a73.3; no client run"
+  },
+  {
+    "client": "claude-code",
+    "version": "2.1.331",
+    "surface": "cli",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "acceptEdits"
+    },
+    "native": false,
+    "_provenance": "synthetic; claude-code 2.1.331; permission mode acceptEdits; observed-behaviour.md \u00a73.3; no client run"
+  },
+  {
+    "client": "claude-code",
+    "version": "2.1.331",
+    "surface": "cli",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "auto"
+    },
+    "native": false,
+    "_provenance": "synthetic; claude-code 2.1.331; permission mode auto; observed-behaviour.md \u00a73.3; no client run"
+  },
+  {
+    "client": "claude-code",
+    "version": "2.1.331",
+    "surface": "cli",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "plan"
+    },
+    "native": false,
+    "_provenance": "synthetic; claude-code 2.1.331; permission mode plan; observed-behaviour.md \u00a73.3; no client run"
+  },
+  {
+    "client": "claude-code",
+    "version": "2.1.331",
+    "surface": "cli",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "dontAsk"
+    },
+    "native": false,
+    "_provenance": "synthetic; claude-code 2.1.331; permission mode dontAsk; observed-behaviour.md \u00a73.3; no client run"
+  },
+  {
+    "client": "claude-code",
+    "version": "2.1.331",
+    "surface": "cli",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "bypassPermissions"
+    },
+    "native": false,
+    "_provenance": "synthetic; claude-code 2.1.331; permission mode bypassPermissions; observed-behaviour.md \u00a73.3; no client run"
+  },
+  {
+    "client": "claude-code",
+    "version": "2.1.331",
+    "surface": "cli",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": ""
+    },
+    "native": false,
+    "_provenance": "synthetic; claude-code 2.1.331; permission mode absent; observed-behaviour.md \u00a73.3; no client run"
+  },
+  {
+    "client": "claude-code",
+    "version": "2.1.331",
+    "surface": "cli",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "future"
+    },
+    "native": false,
+    "_provenance": "synthetic; claude-code 2.1.331; permission mode future; observed-behaviour.md \u00a73.3; no client run"
+  },
+  {
+    "client": "claude-code",
+    "version": "2.1.327",
+    "surface": "cli",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "default"
+    },
+    "native": true,
+    "_provenance": "synthetic; claude-code 2.1.327; permission mode default; observed-behaviour.md \u00a73.3; no client run"
+  },
+  {
+    "client": "claude-code",
+    "version": "2.1.327",
+    "surface": "print",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "default"
+    },
+    "native": false,
+    "_provenance": "synthetic; claude-code 2.1.327; permission mode default; observed-behaviour.md \u00a73.3; no client run"
+  },
+  {
+    "client": "claude-code",
+    "version": "2.1.327",
+    "surface": "print",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "acceptEdits"
+    },
+    "native": false,
+    "_provenance": "synthetic; claude-code 2.1.327; permission mode acceptEdits; observed-behaviour.md \u00a73.3; no client run"
+  },
+  {
+    "client": "claude-code",
+    "version": "2.1.327",
+    "surface": "print",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "dontAsk"
+    },
+    "native": false,
+    "_provenance": "synthetic; claude-code 2.1.327; permission mode dontAsk; observed-behaviour.md \u00a73.3; no client run"
+  },
+  {
+    "client": "claude-code",
+    "version": "2.1.327",
+    "surface": "print",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "bypassPermissions"
+    },
+    "native": false,
+    "_provenance": "synthetic; claude-code 2.1.327; permission mode bypassPermissions; observed-behaviour.md \u00a73.3; no client run"
+  },
+  {
+    "client": "claude-code",
+    "version": "9.0.0",
+    "surface": "cli",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "default"
+    },
+    "native": false,
+    "_provenance": "synthetic; claude-code 9.0.0; permission mode default; observed-behaviour.md \u00a73.3; no client run"
+  },
+  {
+    "client": "codex",
+    "version": "0.172.0",
+    "surface": "cli",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "default",
+      "model": "example-model",
+      "turn_id": "turn-1"
+    },
+    "native": false,
+    "_provenance": "synthetic; codex 0.172.0; permission mode default; observed-behaviour.md \u00a73.3; no client run"
+  },
+  {
+    "client": "codex",
+    "version": "0.172.0",
+    "surface": "cli",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "acceptEdits",
+      "model": "example-model",
+      "turn_id": "turn-1"
+    },
+    "native": false,
+    "_provenance": "synthetic; codex 0.172.0; permission mode acceptEdits; observed-behaviour.md \u00a73.3; no client run"
+  },
+  {
+    "client": "codex",
+    "version": "0.172.0",
+    "surface": "cli",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "auto",
+      "model": "example-model",
+      "turn_id": "turn-1"
+    },
+    "native": false,
+    "_provenance": "synthetic; codex 0.172.0; permission mode auto; observed-behaviour.md \u00a73.3; no client run"
+  },
+  {
+    "client": "codex",
+    "version": "0.172.0",
+    "surface": "cli",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "plan",
+      "model": "example-model",
+      "turn_id": "turn-1"
+    },
+    "native": false,
+    "_provenance": "synthetic; codex 0.172.0; permission mode plan; observed-behaviour.md \u00a73.3; no client run"
+  },
+  {
+    "client": "codex",
+    "version": "0.172.0",
+    "surface": "cli",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "dontAsk",
+      "model": "example-model",
+      "turn_id": "turn-1"
+    },
+    "native": false,
+    "_provenance": "synthetic; codex 0.172.0; permission mode dontAsk; observed-behaviour.md \u00a73.3; no client run"
+  },
+  {
+    "client": "codex",
+    "version": "0.172.0",
+    "surface": "cli",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "bypassPermissions",
+      "model": "example-model",
+      "turn_id": "turn-1"
+    },
+    "native": false,
+    "_provenance": "synthetic; codex 0.172.0; permission mode bypassPermissions; observed-behaviour.md \u00a73.3; no client run"
+  },
+  {
+    "client": "codex",
+    "version": "0.172.0",
+    "surface": "cli",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "",
+      "model": "example-model",
+      "turn_id": "turn-1"
+    },
+    "native": false,
+    "_provenance": "synthetic; codex 0.172.0; permission mode absent; observed-behaviour.md \u00a73.3; no client run"
+  },
+  {
+    "client": "cursor",
+    "version": "2026.11.22-e9042b2",
+    "surface": "cli",
+    "stdin": {
+      "conversation_id": "conversation-1",
+      "generation_id": "generation-1",
+      "model": "example-model",
+      "hook_event_name": "preToolUse",
+      "cursor_version": "2026.11.22-e9042b2",
+      "workspace_roots": [
+        "/work/acme"
+      ],
+      "user_email": "alice@example.com",
+      "transcript_path": "~",
+      "tool_name": "Shell",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "cwd": "/work/acme"
+    },
+    "native": false,
+    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 cli; permission mode absent; observed-behaviour.md \u00a73.3 (cu6), native events not observed"
+  },
+  {
+    "client": "cursor",
+    "version": "2026.11.22-e9042b2",
+    "surface": "cli",
+    "stdin": {
+      "conversation_id": "conversation-1",
+      "generation_id": "generation-1",
+      "model": "example-model",
+      "hook_event_name": "beforeShellExecution",
+      "cursor_version": "2026.11.22-e9042b2",
+      "workspace_roots": [
+        "/work/acme"
+      ],
+      "user_email": "alice@example.com",
+      "transcript_path": "~",
+      "command": "git status",
+      "cwd": "/work/acme",
+      "sandbox": false
+    },
+    "native": false,
+    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 cli; permission mode absent; observed-behaviour.md \u00a73.3 (cu6), native events not observed"
+  },
+  {
+    "client": "cursor",
+    "version": "2026.11.22-e9042b2",
+    "surface": "cli",
+    "stdin": {
+      "conversation_id": "conversation-1",
+      "generation_id": "generation-1",
+      "model": "example-model",
+      "hook_event_name": "beforeMCPExecution",
+      "cursor_version": "2026.11.22-e9042b2",
+      "workspace_roots": [
+        "/work/acme"
+      ],
+      "user_email": "alice@example.com",
+      "transcript_path": "~",
+      "tool_name": "read_file",
+      "tool_input": "{\"path\":\"README.md\"}",
+      "mcp_server_name": "acme",
+      "url": "https://example.com/mcp"
+    },
+    "native": false,
+    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 cli; permission mode absent; observed-behaviour.md \u00a73.3 (cu6), native events not observed"
+  },
+  {
+    "client": "cursor",
+    "version": "2026.11.22-e9042b2",
+    "surface": "cli",
+    "stdin": {
+      "conversation_id": "conversation-1",
+      "generation_id": "generation-1",
+      "model": "example-model",
+      "hook_event_name": "beforeReadFile",
+      "cursor_version": "2026.11.22-e9042b2",
+      "workspace_roots": [
+        "/work/acme"
+      ],
+      "user_email": "alice@example.com",
+      "transcript_path": "~",
+      "file_path": "/work/acme/README.md",
+      "content": "",
+      "attachments": []
+    },
+    "native": false,
+    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 cli; permission mode absent; observed-behaviour.md \u00a73.3 (cu6), native events not observed"
+  },
+  {
+    "client": "cursor",
+    "version": "2026.11.22-e9042b2",
+    "surface": "ide",
+    "stdin": {
+      "conversation_id": "conversation-1",
+      "generation_id": "generation-1",
+      "model": "example-model",
+      "hook_event_name": "preToolUse",
+      "cursor_version": "2026.11.22-e9042b2",
+      "workspace_roots": [
+        "/work/acme"
+      ],
+      "user_email": "alice@example.com",
+      "transcript_path": "~",
+      "tool_name": "Shell",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "cwd": "/work/acme"
+    },
+    "native": false,
+    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 ide; permission mode absent; observed-behaviour.md \u00a73.3 (cu6), native events not observed"
+  },
+  {
+    "client": "cursor",
+    "version": "2026.11.22-e9042b2",
+    "surface": "ide",
+    "stdin": {
+      "conversation_id": "conversation-1",
+      "generation_id": "generation-1",
+      "model": "example-model",
+      "hook_event_name": "beforeShellExecution",
+      "cursor_version": "2026.11.22-e9042b2",
+      "workspace_roots": [
+        "/work/acme"
+      ],
+      "user_email": "alice@example.com",
+      "transcript_path": "~",
+      "command": "git status",
+      "cwd": "/work/acme",
+      "sandbox": false
+    },
+    "native": false,
+    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 ide; permission mode absent; observed-behaviour.md \u00a73.3 (cu6), native events not observed"
+  },
+  {
+    "client": "cursor",
+    "version": "2026.11.22-e9042b2",
+    "surface": "ide",
+    "stdin": {
+      "conversation_id": "conversation-1",
+      "generation_id": "generation-1",
+      "model": "example-model",
+      "hook_event_name": "beforeMCPExecution",
+      "cursor_version": "2026.11.22-e9042b2",
+      "workspace_roots": [
+        "/work/acme"
+      ],
+      "user_email": "alice@example.com",
+      "transcript_path": "~",
+      "tool_name": "read_file",
+      "tool_input": "{\"path\":\"README.md\"}",
+      "mcp_server_name": "acme",
+      "url": "https://example.com/mcp"
+    },
+    "native": false,
+    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 ide; permission mode absent; observed-behaviour.md \u00a73.3 (cu6), native events not observed"
+  },
+  {
+    "client": "cursor",
+    "version": "2026.11.22-e9042b2",
+    "surface": "ide",
+    "stdin": {
+      "conversation_id": "conversation-1",
+      "generation_id": "generation-1",
+      "model": "example-model",
+      "hook_event_name": "beforeReadFile",
+      "cursor_version": "2026.11.22-e9042b2",
+      "workspace_roots": [
+        "/work/acme"
+      ],
+      "user_email": "alice@example.com",
+      "transcript_path": "~",
+      "file_path": "/work/acme/README.md",
+      "content": "",
+      "attachments": []
+    },
+    "native": false,
+    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 ide; permission mode absent; observed-behaviour.md \u00a73.3 (cu6), native events not observed"
+  },
+  {
+    "client": "claude-code",
+    "version": "2.1.331",
+    "surface": "cli",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Write",
+      "tool_input": {
+        "file_path": "/work/acme/note.txt",
+        "content": "example"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "acceptEdits"
+    },
+    "native": false,
+    "_provenance": "synthetic; claude-code 2.1.331; permission mode acceptEdits; observed-behaviour.md \u00a73.3; no client run"
+  },
+  {
+    "client": "claude-code",
+    "version": "2.1.331",
+    "surface": "cli",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Edit",
+      "tool_input": {
+        "file_path": "/work/acme/note.txt",
+        "old_string": "before",
+        "new_string": "after"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "acceptEdits"
+    },
+    "native": false,
+    "_provenance": "synthetic; claude-code 2.1.331; permission mode acceptEdits; observed-behaviour.md \u00a73.3; no client run"
+  }
+]

@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-502","severity":"medium","scope":"user","evidence":{"runner":"npx","manager":"npm","package":"pkg","version_spec":null,"auto_yes":true,"image_ref":null}}]

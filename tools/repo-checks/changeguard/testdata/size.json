@@ -1,0 +1,330 @@
+[
+  {
+    "filename": "internal/scan/rules/r00.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 0",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r01.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 1",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r02.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 2",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r03.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 3",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r04.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 4",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r05.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 5",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r06.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 6",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r07.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 7",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r08.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 8",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r09.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 9",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r10.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 10",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r11.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 11",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r12.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 12",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r13.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 13",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r14.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 14",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r15.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 15",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r16.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 16",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r17.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 17",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r18.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 18",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r19.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 19",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r20.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 20",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r21.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 21",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r22.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 22",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r23.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 23",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r24.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 24",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r25.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 25",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r26.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 26",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r27.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 27",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r28.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 28",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r29.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 29",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r30.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 30",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r31.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 31",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r32.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 32",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r33.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 33",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r34.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 34",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r35.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 35",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r36.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 36",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r37.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 37",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r38.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 38",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r39.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 39",
+    "changes": 1
+  },
+  {
+    "filename": "internal/scan/rules/r40.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+// rule 40",
+    "changes": 1
+  }
+]

@@ -1,0 +1,4 @@
+"@method": GET
+"@target-uri": https://app.secruna.com/v1/device/membership
+"content-digest": sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:
+"@signature-params": ("@method" "@target-uri" "content-digest");created=1795357865;keyid="dev_01jd3m9x7k2q4w8e6r5t1y0v9z";alg="ed25519"

@@ -1,0 +1,165 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package cli_test
+
+import (
+	"bytes"
+	"flag"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/internal/cli"
+)
+
+var updateValidate = flag.Bool("update-validate", false, "rewrite the golden files of testdata/validate") //nolint:gochecknoglobals // test flag
+
+func validate(t *testing.T, opts cli.GuardValidateOptions) (int, string, string) {
+	t.Helper()
+	if opts.Home == "" {
+		opts.Home = t.TempDir()
+	}
+	if opts.Dir == "" {
+		opts.Dir = t.TempDir()
+	}
+	var stdout, stderr bytes.Buffer
+	code := cli.GuardValidate(t.Context(), opts, &stdout, &stderr)
+	return code, stdout.String(), stderr.String()
+}
+
+// TestGuardValidateGolden: the output of ux §2.4 (lines policy, schema, lint, tests, result;
+// messages <file>:<line>:<column>: <code> <message>) and the exit code, for guard validate and
+// guard test. Acceptance 3 (a failing embedded test exits 1 and names the case, US-3.10 row 2)
+// and acceptance 4 (an unknown matcher exits 1 with POL-E002, US-3.10 row 3).
+func TestGuardValidateGolden(t *testing.T) {
+	for _, tc := range []struct {
+		golden, file string
+		testsOnly    bool
+		code         int
+		contains     []string
+	}{
+		{"valid.golden", "valid.yaml", false, cli.ExitOK, []string{"POL-W022", "result   valid"}},
+		{"failing-test.golden", "failing-test.yaml", false, cli.ExitFindings, []string{"POL-E050 test 2 (status is blocked)", "result   invalid"}},
+		{"unknown-matcher.golden", "unknown-matcher.yaml", false, cli.ExitFindings, []string{"POL-E002", "result   invalid"}},
+		{"failing-test.test.golden", "failing-test.yaml", true, cli.ExitFindings, []string{"POL-E050 test 2 (status is blocked)", "result   failed"}},
+		{"valid.test.golden", "valid.yaml", true, cli.ExitOK, []string{"tests    2 passed, 0 failed", "result   passed"}},
+	} {
+		t.Run(tc.golden, func(t *testing.T) {
+			file := filepath.ToSlash(filepath.Join("testdata", "validate", tc.file))
+			code, out, errs := validate(t, cli.GuardValidateOptions{File: file, TestsOnly: tc.testsOnly})
+			if code != tc.code {
+				t.Errorf("exit %d, want %d; stderr:\n%s", code, tc.code, errs)
+			}
+			for _, want := range tc.contains {
+				if !strings.Contains(out, want) {
+					t.Errorf("stdout lacks %q", want)
+				}
+			}
+			path := filepath.Join("testdata", "validate", tc.golden)
+			if *updateValidate {
+				if err := os.WriteFile(path, []byte(out), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(string(want), out); diff != "" {
+				t.Errorf("output differs from %s (-want +got):\n%s", path, diff)
+			}
+		})
+	}
+}
+
+// TestGuardValidateCompile: --compile adds the compile report and its notes as POL-I002 at the
+// rule they name; validation stays valid.
+func TestGuardValidateCompile(t *testing.T) {
+	home := t.TempDir()
+	code, out, errs := validate(t, cli.GuardValidateOptions{
+		File: "testdata/validate/valid.yaml", Compile: true, Home: home, BinaryPath: filepath.Join(home, "bin", "secruna"), Now: initClock,
+	})
+	if code != cli.ExitOK {
+		t.Fatalf("exit %d; stdout:\n%s\nstderr:\n%s", code, out, errs)
+	}
+	for _, want := range []string{"POL-I002 push-needs-lead: claude-code: ", "Compile report — policy acme-valid", "user/push-needs-lead", "result   valid"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("stdout lacks %q:\n%s", want, out)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, "state", "compile-report.json")); err != nil {
+		t.Errorf("no compile report JSON: %v", err)
+	}
+}
+
+// TestGuardAuthoringCommands: the cobra commands parse their flags and arguments; an unknown
+// flag or a second FILE is a usage error (exit 2).
+func TestGuardAuthoringCommands(t *testing.T) {
+	t.Setenv("SECRUNA_HOME", t.TempDir())
+	for _, tc := range []struct {
+		args []string
+		code int
+	}{
+		{[]string{"validate", "testdata/validate/valid.yaml"}, cli.ExitOK},
+		{[]string{"validate", "--base", "testdata/validate/valid.yaml", "testdata/validate/failing-test.yaml"}, cli.ExitFindings},
+		{[]string{"test", "testdata/validate/failing-test.yaml"}, cli.ExitFindings},
+		{[]string{"validate", "a.yaml", "b.yaml"}, cli.ExitUsage},
+		{[]string{"test", "--compile", "testdata/validate/valid.yaml"}, cli.ExitUsage},
+		{[]string{"init", "--template", "lenient"}, cli.ExitUsage},
+		{[]string{"init", "--bogus"}, cli.ExitUsage},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := cli.RunGuardAuthoring(t.Context(), tc.args, &stdout, &stderr); code != tc.code {
+				t.Fatalf("exit %d, want %d; stdout:\n%s\nstderr:\n%s", code, tc.code, stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
+// TestGuardValidateRefuses: an absent file, and --layers with a file, are usage errors (exit 2)
+// with nothing on stdout; no policy anywhere is never valid.
+func TestGuardValidateRefuses(t *testing.T) {
+	for name, opts := range map[string]cli.GuardValidateOptions{
+		"absent file":        {File: "testdata/validate/absent.yaml"},
+		"absent default":     {},
+		"layers with a file": {File: "testdata/validate/valid.yaml", Layers: true},
+		"absent base":        {File: "testdata/validate/valid.yaml", Base: "testdata/validate/absent.yaml"},
+		"layers with a base": {Layers: true, Base: "testdata/validate/valid.yaml"},
+		"compile on a test":  {File: "testdata/validate/valid.yaml", TestsOnly: true, Compile: true},
+		"tests only, layers": {File: "testdata/validate/valid.yaml", TestsOnly: true, Layers: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if code, out, _ := validate(t, opts); code != cli.ExitUsage || out != "" {
+				t.Fatalf("exit %d, stdout %q; want 2 and nothing", code, out)
+			}
+		})
+	}
+	t.Run("layers without any policy", func(t *testing.T) {
+		code, out, _ := validate(t, cli.GuardValidateOptions{Layers: true, SystemPath: filepath.Join(t.TempDir(), "none.yaml")})
+		if code == cli.ExitOK || strings.Contains(out, "result   valid") {
+			t.Fatalf("exit %d; stdout:\n%s", code, out)
+		}
+	})
+}
+
+// TestGuardTestNoTests: guard test on a policy without embedded tests does not pass (fail closed).
+func TestGuardTestNoTests(t *testing.T) {
+	code, out, _ := validate(t, cli.GuardValidateOptions{File: "testdata/validate/unknown-matcher.yaml", TestsOnly: true})
+	if code != cli.ExitFindings || strings.Contains(out, "passed\n") && strings.Contains(out, "result   passed") {
+		t.Fatalf("exit %d; stdout:\n%s", code, out)
+	}
+	dir := t.TempDir()
+	empty := filepath.Join(dir, "empty.yaml")
+	if err := os.WriteFile(empty, []byte("version: 1\nname: acme-empty\nmode: observe\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ = validate(t, cli.GuardValidateOptions{File: empty, TestsOnly: true})
+	if code != cli.ExitFindings || !strings.Contains(out, "result   no tests") {
+		t.Fatalf("exit %d; stdout:\n%s", code, out)
+	}
+}

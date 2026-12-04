@@ -1,0 +1,13 @@
+# Data list (scan-engine §4.11): the GitHub MCP server as a launched package or image (SCN-509). Patterns
+# match the package coordinate of pkg/mcpid (oci:<registry>/<path>:<tag> or @<digest>) or a launch argument.
+list: github_mcp_packages
+version: 1
+kind: patterns
+source: scan-rules-catalogue.md SCN-509
+entries:
+  - value: '^(oci:)?ghcr\.io/github/github-mcp-server([:@].*)?$'
+    note: "The container image of the GitHub MCP server."
+    source: https://github.com/github/github-mcp-server
+  - value: '^github-mcp-server$'
+    note: "The package or binary name of the GitHub MCP server."
+    source: https://github.com/github/github-mcp-server

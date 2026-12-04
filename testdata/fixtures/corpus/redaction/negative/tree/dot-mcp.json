@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "{{secret:github_token:1}}": {
+      "command": "npx",
+      "args": ["-y", "@acme/vault-mcp@1.0.0"]
+    }
+  }
+}

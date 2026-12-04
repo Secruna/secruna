@@ -1,0 +1,9 @@
+# layer: org
+version: 1
+name: e016
+time:
+  zone: Europe/Nowhere
+  freezes:
+    - { name: year-end, from: "2026-12-31T00:00", to: "2026-12-20T00:00" }
+  windows:
+    office: { weekdays: [mon, tue], hours: "08:00-24:30" }

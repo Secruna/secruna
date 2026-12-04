@@ -1,0 +1,4 @@
+[mcp_servers.acme]
+command = "acme-mcp"
+[mcp_servers.acme.env]
+API_KEY = "{{secret:github_token:1}}"

@@ -1,0 +1,22 @@
+# Forbidden words and phrases (docs/architecture/claims-register.md §5, requirement SEC-1). Governance path.
+#
+# One entry per line, lower case; "#" starts a comment line. Matching is case-insensitive and starts at a
+# word boundary. A one-word entry is a stem ("sandbox" also matches "sandboxed"); an entry of several words
+# must also end at a word boundary. A line or block under the marker "claims:quote" is not matched.
+
+guaranteed
+guarantee
+prevents all
+blocks all
+always blocks
+ensures that no
+can never
+cannot be bypassed
+impossible to
+holds even if
+sandbox
+tamper-proof
+unbreakable
+compliant
+certified
+secure by default

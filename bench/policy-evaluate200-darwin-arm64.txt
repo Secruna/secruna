@@ -1,0 +1,11 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/secruna/secruna/pkg/policy
+cpu: Apple M4
+BenchmarkEvaluate200-10    	    4002	    251416 ns/op	         0.1240 p50-ms	         0.8400 p95-ms	         2.057 p99-ms	  226715 B/op	    1177 allocs/op
+BenchmarkEvaluate200-10    	    7580	    406152 ns/op	         0.1370 p50-ms	         1.012 p95-ms	         4.453 p99-ms	  226193 B/op	    1177 allocs/op
+BenchmarkEvaluate200-10    	    5239	    319061 ns/op	         0.1290 p50-ms	         0.8810 p95-ms	         2.873 p99-ms	  226023 B/op	    1177 allocs/op
+BenchmarkEvaluate200-10    	    5233	    235269 ns/op	         0.1340 p50-ms	         0.8190 p95-ms	         1.638 p99-ms	  226058 B/op	    1177 allocs/op
+BenchmarkEvaluate200-10    	    4688	    482753 ns/op	         0.1380 p50-ms	         1.062 p95-ms	         8.179 p99-ms	  226116 B/op	    1177 allocs/op
+PASS
+ok  	github.com/secruna/secruna/pkg/policy	14.162s

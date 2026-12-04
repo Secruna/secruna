@@ -1,0 +1,8 @@
+# layer: org
+version: 1
+name: w013-native
+rules:
+  - id: native
+    when: { client: cursor, native_tool: Bash }
+    then: blocked
+    reason: "Tool selection."

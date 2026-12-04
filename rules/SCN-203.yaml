@@ -1,0 +1,89 @@
+# Built-in rule, declarative (secruna.rule/v1): scan-rules-catalogue SCN-203, scan-engine §12.2
+# (command nodes with source_kind setup_script of <repo>/.cursor/worktrees.json and <repo>/.cursor/environment.json).
+# The exact keys are TBC-INT in the catalogue, so the rule ships confidence: medium.
+# Info case: a frozen-install proxy for the catalogue's lockfile condition (scan-rules-catalogue §4.2 SCN-203
+# "False positives": every command is a package-manager install and a lockfile is present). No node of the model
+# says that a lockfile is present, so a command is info only when every setup command of the repository is a frozen
+# install that fails without an up-to-date lockfile: npm ci, pnpm install --frozen-lockfile, yarn install
+# --immutable or --frozen-lockfile (the lockfile-enforcing frozen_options of classify-table).
+# The set is one regular expression, anchored as &frozen_install and reused by alias, so its two uses cannot drift.
+# It is not read from the class and tags of pkg/classify: classify-table also counts --offline and --prefer-offline
+# as frozen, which do not enforce a lockfile, and tags yarn install --immutable as a networked install.
+# A plain install, another command, an unknown command value or an unparsed command file blocks the info case.
+# The join is per repository, across both files (tp-4, tp-5). Dangerous commands still take the high case; its
+# names are exactly the six patterns of scan-rules-catalogue §2.4 (tp-6), and bypass_flag, which §2.4 does not
+# list, is left out. Unparsed-file coverage: tp-3-non-string-entry/unparsed_test.go.
+# Co-located tests: rules/SCN-203.tests/<case>/
+schema: secruna.rule/v1
+id: SCN-203
+version: 1
+title: Repository-defined Cursor setup scripts
+target: cursor
+priority: should
+release: scan-0.1
+asi: [ASI05]
+tags: [setup-scripts]
+confidence: medium
+severity:
+  default: medium
+  cases:
+    - id: dangerous-pattern
+      when:
+        path: /command_line
+        dangerous_command: [download_exec, decode_exec, reverse_shell, env_exfil, credential_read, inline_interpreter]
+      severity: high
+      note: "The setup command downloads and runs code, decodes and runs code, opens a reverse shell, reads or sends credentials, or runs an inline interpreter."
+    - id: frozen-install-only
+      when:
+        all_of:
+          - &frozen_install { path: /command_line, matches: '^\s*(npm\s+ci|pnpm\s+(install|i)\s+--frozen-lockfile|yarn(\s+install)?\s+(--immutable|--frozen-lockfile))\s*$' }
+          - unit_lacks:
+              subject:
+                kind: command
+                filter: { client: cursor, source_kind: setup_script, file: [".cursor/worktrees.json", ".cursor/environment.json"] }
+              where:
+                none_of: [*frozen_install]
+      severity: info
+      note: "Every setup command of this repository is a frozen install (npm ci, pnpm install --frozen-lockfile, yarn install --immutable or --frozen-lockfile), which fails when the lockfile is missing or out of date."
+description:
+  checks: >-
+    <repo>/.cursor/worktrees.json: setup-worktree and setup-worktree-unix (a string or a list);
+    <repo>/.cursor/environment.json: install, start and terminals[].command. One finding per command. The exact
+    keys are to be confirmed against Cursor's documentation, so the confidence is medium.
+  rationale: >-
+    Cursor runs these commands automatically when it creates a worktree or a cloud agent environment, with the
+    credentials of that environment. A command that matches a dangerous pattern (download and run, decode and
+    run, reverse shell, credential read or exfiltration, inline interpreter) is high. When every setup command of
+    the repository is a frozen install (npm ci, pnpm install --frozen-lockfile, yarn install --immutable), each is
+    info.
+  false_positives: >-
+    Ordinary dependency installation. A plain install (pnpm install) stays medium because Secruna does not check
+    for a lockfile; use the frozen form or suppress per command with a reason.
+remediation: >-
+  Keep setup scripts minimal and reviewed. They run with the agent environment's credentials.
+references:
+  - title: "Cursor: CLI parameters (--skip-worktree-setup)"
+    url: https://cursor.com/docs/cli/reference/parameters
+    kind: vendor
+match:
+  subject:
+    kind: command
+    filter: { client: cursor, source_kind: setup_script, file: [".cursor/worktrees.json", ".cursor/environment.json"] }
+report:
+  message: "Cursor setup script of this repository runs a command when a worktree or environment is created."
+  location: subject
+  evidence:
+    file: { from: "path:/file", upload: true }
+    command_redacted: { from: "path:/command_line", fn: redact, max_length: 512 }
+    command_sha256: { from: "path:/command_line", fn: sha256, upload: true }
+    dangerous_patterns: { from: "path:/dangerous_patterns", upload: true }
+tests:
+  - { case: tp-1-curl-pipe-sh, kind: true_positive, description: "worktrees.json: a frozen pnpm install beside other commands stays medium, a plain pnpm install is medium, and curl … | sh as the setup-worktree-unix string is high" }
+  - { case: tp-2-frozen-installs-info, kind: true_positive, description: "environment.json: npm ci, pnpm install --frozen-lockfile and yarn install --immutable are every setup command: info each" }
+  - { case: tp-3-non-string-entry, kind: true_positive, description: "install is not a string: it is reported (medium), never dropped, and the npm ci beside it stays medium because the unknown command could be anything" }
+  - { case: tp-4-cross-file-frozen-info, kind: true_positive, description: "npm ci in worktrees.json and pnpm install --frozen-lockfile in environment.json: the join spans both files, info each" }
+  - { case: tp-5-cross-file-other-command, kind: true_positive, description: "npm ci in worktrees.json stays medium because environment.json runs another command: the join is per repository, not per file" }
+  - { case: tp-6-every-dangerous-pattern, kind: true_positive, description: "one setup command for each of the six patterns of scan-rules-catalogue.md §2.4: high each" }
+  - { case: tn-1-codex-notify, kind: true_negative, description: "a Codex notify command that pipes curl into sh is SCN-303's, not a Cursor setup script" }
+  - { case: tn-2-cursor-hooks, kind: true_negative, description: ".cursor/hooks.json commands are SCN-201's, not setup scripts" }
+  - { case: tn-3-package-json-script, kind: true_negative, description: "a package.json script that pipes curl into sh is not a Cursor setup script" }

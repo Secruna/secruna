@@ -1,0 +1,761 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/spf13/cobra"
+
+	"github.com/secruna/secruna/internal/platform/paths"
+	"github.com/secruna/secruna/internal/scan/baseline"
+	"github.com/secruna/secruna/internal/scan/config"
+	"github.com/secruna/secruna/internal/scan/discover"
+	"github.com/secruna/secruna/internal/scan/engine"
+	"github.com/secruna/secruna/internal/scan/feed"
+	"github.com/secruna/secruna/internal/scan/report"
+	"github.com/secruna/secruna/internal/scan/rules"
+	"github.com/secruna/secruna/internal/scan/versions"
+	"github.com/secruna/secruna/pkg/schema"
+)
+
+const scanLong = `Scans the agent and MCP configuration of each PATH (default: the current
+directory).
+
+Exit codes: 0 no finding at or above --fail-on, 1 at least one such finding,
+2 usage, configuration or (with --strict) parse error or incomplete run,
+3 internal error or output write failure (nothing is written then).
+When several apply, the highest code wins.`
+
+// rulesVersion is the value of tool.rules_version that this slice has no
+// source for yet: the rule set has no release version yet.
+const rulesVersion = "2026.11"
+
+// maxDepthLimit is the largest --max-depth (scan-engine §2.6).
+const maxDepthLimit = 10
+
+// unitLabelRE is the form of --unit-label: the user unit id is user:<label>.
+var unitLabelRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
+
+// sarifCategoryPattern is the form of --sarif-category, the
+// automationDetails.id prefix: segments of letters, digits, dot, underscore
+// and hyphen joined by "/", with no empty segment and no trailing "/" (the
+// renderer adds "/<unit id>/"). Its length is checked against
+// maxSARIFCategory. It is a constant compiled on use, not a package-level
+// regexp, because this package is on the hook binary's graph and adds no
+// init work there (guard-runtime §2.1 rule 3, TestInitOrder).
+const sarifCategoryPattern = `^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$`
+
+// validSARIFCategory reports whether s has the form of sarifCategoryPattern.
+// A pattern that does not compile rejects every value (fail closed).
+func validSARIFCategory(s string) bool {
+	ok, err := regexp.MatchString(sarifCategoryPattern, s)
+	return err == nil && ok
+}
+
+// maxSARIFCategory is the longest --sarif-category.
+const maxSARIFCategory = 100
+
+// maxConfigChanged is the most --config-changed paths: .secruna/scan.yaml,
+// the baseline and the 200 custom rule files of scan-engine §4.13.
+const maxConfigChanged = 202
+
+// maxConfigChangedPath is the longest --config-changed path in bytes.
+const maxConfigChangedPath = 1024
+
+// repoRelative reports whether p is a clean, repository-relative path in
+// slash form: not empty, not absolute, no .. segment, no control character.
+func repoRelative(p string) bool {
+	return p != "" && len(p) <= maxConfigChangedPath && utf8.ValidString(p) && path.Clean(p) == p &&
+		!strings.HasPrefix(p, "/") && !strings.ContainsAny(p, "\\:") && p != ".." && !strings.HasPrefix(p, "../") &&
+		!strings.ContainsFunc(p, unicode.IsControl)
+}
+
+// scanFlags are the flags of secruna scan (ux §2.2, scan-engine §4.12,
+// §5.7, §5.8) after checkScanFlags.
+type scanFlags struct {
+	paths                        []string
+	scope                        string
+	maxDepth                     int
+	outputArgs                   []string
+	outputs                      []outputSpec
+	failOn, minSeverity          string
+	rules, skipRules             []string
+	baseline, writeBaseline      string
+	report                       string
+	strict, deterministic        bool
+	staged                       bool
+	experimental, ignoreRepoConf bool
+	config, unitLabel, today     string
+	format                       string
+	noColor, quiet, verbose      bool
+	detectVersions               bool
+	configChanged                []string
+	prBaseDir                    string
+	prBase                       *config.PRBase
+	sarif                        sarifFlags
+}
+
+// sarifFlags are the --sarif-* flags (scan-engine §6.1).
+type sarifFlags struct {
+	split, category            string
+	includeUser                bool
+	set, splitSet, categorySet bool // a --sarif-* flag was given; --sarif-split, --sarif-category was given
+}
+
+// newScan builds the scan command. Flags and PATH arguments may be mixed;
+// a PATH that starts with "-" follows "--". The scan runs under ctx, the
+// context Run was given (the same one cobra executes with).
+func newScan(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) *cobra.Command {
+	var sf scanFlags
+
+	cmd := &cobra.Command{
+		Use:   "scan [PATH...]",
+		Short: "Scan agent and MCP configuration and report risky settings",
+		Long:  scanLong,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			fl := cmd.Flags()
+			sf.sarif.splitSet = fl.Changed("sarif-split")
+			sf.sarif.categorySet = fl.Changed("sarif-category")
+			sf.sarif.set = sf.sarif.splitSet || sf.sarif.categorySet || fl.Changed("sarif-include-user")
+			sf.paths = args
+			if fl.Changed("pr-base-dir") {
+				if sf.prBaseDir == "" {
+					return usage("--pr-base-dir requires a directory")
+				}
+				if fl.Changed("config") || fl.Changed("baseline") {
+					return usage("--pr-base-dir excludes --config and --baseline")
+				}
+				if sf.scope == "user" {
+					return usage("--pr-base-dir requires repository content")
+				}
+				if sf.detectVersions {
+					return usage("--pr-base-dir excludes --detect-versions")
+				}
+			}
+
+			if err := checkScanFlags(&sf); err != nil {
+				return err
+			}
+
+			*code = runScan(ctx, &sf, stdout, stderr, b)
+
+			return nil
+		},
+	}
+
+	f := cmd.Flags()
+	f.StringVar(&sf.scope, "scope", "repo", "repo (repository content), user (this user's and machine's agent configuration) or all")
+	f.IntVar(&sf.maxDepth, "max-depth", 3, "how deep to look for git work trees under a PATH (0 to 10)")
+	f.StringArrayVar(&sf.outputArgs, "output", nil,
+		"repeatable FMT[=FILE]: table, md, json, sarif, codequality or junit; without =FILE to stdout (at most one); default table on a terminal, md otherwise")
+	f.StringVar(&sf.failOn, "fail-on", "high", "exit 1 when a finding is at or above this level: critical, high, medium, low or none")
+	f.StringVar(&sf.minSeverity, "min-severity", "", "hide findings below this level: critical, high, medium, low or info (default low)")
+	f.StringArrayVar(&sf.rules, "rule", nil, "repeatable; run only rules matching this id or glob (SCN-6*)")
+	f.StringArrayVar(&sf.skipRules, "skip-rule", nil, "repeatable; do not run rules matching this id or glob")
+	f.StringVar(&sf.prBaseDir, "pr-base-dir", "", "directory containing .secruna-pr-base and base copies of scan configuration")
+	f.StringVar(&sf.baseline, "baseline", "", "report only findings that are not in this baseline FILE")
+	f.StringVar(&sf.writeBaseline, "write-baseline", "", "record the current findings as a baseline in FILE")
+	f.StringVar(&sf.report, "report", "", "assessment: add the organisation and per-unit roll-up")
+	f.BoolVar(&sf.strict, "strict", false, "exit 2 on any error-class diagnostic or an incomplete run")
+	f.BoolVar(&sf.staged, "staged", false, "scan indexed repository content; omit user scope")
+	f.BoolVar(&sf.deterministic, "deterministic", false, "omit timestamps and host-specific paths")
+	f.StringVar(&sf.config, "config", "", "scan configuration FILE; replaces <repo>/.secruna/scan.yaml")
+	f.BoolVar(&sf.ignoreRepoConf, "ignore-repo-config", false, "ignore <repo>/.secruna/scan.yaml")
+	f.BoolVar(&sf.experimental, "experimental", false, "also run rules with status experimental")
+	f.StringVar(&sf.unitLabel, "unit-label", "", "with --scope user or all: name the user unit user:LABEL")
+	f.StringVar(&sf.today, "today", "", "fix the run date YYYY-MM-DD (suppression expiry, feed staleness)")
+	f.StringVar(&sf.format, "format", "", "stdout format: table, md or json")
+	f.BoolVar(&sf.noColor, "no-color", false, "no colour in the table")
+	f.BoolVar(&sf.quiet, "quiet", false, "no warnings on stderr")
+	f.BoolVar(&sf.verbose, "verbose", false, "show info findings (implies --min-severity info when it is not given)")
+	f.BoolVar(&sf.detectVersions, "detect-versions", false,
+		"run claude, cursor, cursor-agent, codex, copilot and code with --version to record client versions (2 s each)")
+	f.StringArrayVar(&sf.configChanged, "config-changed", nil,
+		"repeatable; report SCN-710 for this repository-relative scan configuration PATH that a pull request changed (set by the GitHub Action)")
+	f.StringVar(&sf.sarif.split, "sarif-split", "", "with --output sarif: write one file per unit into the directory DIR")
+	f.BoolVar(&sf.sarif.includeUser, "sarif-include-user", false, "with --output sarif: add user-scope findings in a separate run")
+	f.StringVar(&sf.sarif.category, "sarif-category", "", "with --output sarif: the automationDetails.id prefix (default secruna-scan)")
+
+	return cmd
+}
+
+func usage(text string) error { return fmt.Errorf("%w: %s", errUsage, text) }
+
+// checkScanFlags checks the flag values and parses --output. Error texts
+// name the problem, never the argument.
+func checkScanFlags(sf *scanFlags) error {
+	levels := []string{"critical", "high", "medium", "low"}
+
+	switch {
+	case !slices.Contains([]string{"repo", "user", "all"}, sf.scope):
+		return usage("--scope takes repo, user or all")
+	case sf.maxDepth < 0 || sf.maxDepth > maxDepthLimit:
+		return usage("--max-depth takes 0 to 10")
+	case !slices.Contains(append(levels, "none"), sf.failOn):
+		return usage("--fail-on takes critical, high, medium, low or none")
+	case sf.minSeverity != "" && !slices.Contains(append(levels, "info"), sf.minSeverity):
+		return usage("--min-severity takes critical, high, medium, low or info")
+	case sf.report != "" && sf.report != "assessment":
+		return usage("--report takes assessment")
+	case sf.format != "" && !slices.Contains([]string{"table", "md", "json"}, sf.format):
+		return usage("--format takes table, md or json")
+	case sf.quiet && sf.verbose:
+		return usage("--quiet and --verbose exclude each other")
+	case sf.staged && sf.scope != "repo":
+		// §2.8: user scope is not scanned; refuse rather than narrow.
+		return usage("--staged scans repository content only; it takes no --scope user or all")
+	case sf.unitLabel != "" && sf.scope == "repo":
+		return usage("--unit-label needs --scope user or all")
+	case sf.unitLabel != "" && !unitLabelRE.MatchString(sf.unitLabel):
+		return usage("--unit-label takes letters, digits, dot, underscore and hyphen")
+	case len(sf.configChanged) > 0 && sf.scope == "user":
+		return usage("--config-changed needs a repository unit; it takes no --scope user")
+	case len(sf.configChanged) > maxConfigChanged:
+		return usage("--config-changed takes at most 202 paths")
+	case slices.ContainsFunc(sf.configChanged, func(p string) bool { return !repoRelative(p) }):
+		return usage("--config-changed takes a clean repository-relative path without .. segments")
+	}
+
+	if sf.today != "" {
+		if _, err := engine.ParseDate(sf.today); err != nil {
+			return usage("--today takes a date YYYY-MM-DD")
+		}
+	}
+
+	if err := parseOutputs(sf); err != nil {
+		return err
+	}
+
+	return checkSARIFFlags(sf)
+}
+
+// checkSARIFFlags checks the --sarif-* flags against the outputs.
+func checkSARIFFlags(sf *scanFlags) error {
+	var sarifs []outputSpec
+
+	for _, o := range sf.outputs {
+		if o.format == "sarif" {
+			sarifs = append(sarifs, o)
+		}
+	}
+
+	switch {
+	case sf.sarif.set && len(sarifs) == 0:
+		return usage("--sarif-split, --sarif-include-user and --sarif-category need --output sarif")
+	case sf.sarif.splitSet && sf.sarif.split == "":
+		return usage("--sarif-split takes a directory")
+	case sf.sarif.splitSet && (len(sarifs) != 1 || sarifs[0].file != ""):
+		return usage("--sarif-split writes into its directory, not to sarif=FILE")
+	case sf.sarif.categorySet && (len(sf.sarif.category) > maxSARIFCategory || !validSARIFCategory(sf.sarif.category)):
+		return usage("--sarif-category takes at most 100 letters, digits, dot, underscore and hyphen, in segments joined by /")
+	}
+
+	return nil
+}
+
+// scanned is the merged outcome of the engine over every unit.
+type scanned struct {
+	junitRules    map[string][]report.RuleInfo
+	junitFindings []schema.Finding
+	res           engine.Result
+	minSev        map[string]string   // effective --min-severity by unit id
+	baseline      *baseline.Summary   // nil without --baseline
+	suppressed    []schema.Suppressed // findings hidden by a suppression (scan-engine §7.1)
+	current       []schema.Finding    // findings before baseline and --min-severity, for --write-baseline
+	hidden        int
+	feed          feed.Snapshot // the known-bad feed in use (scan-engine §8.8)
+}
+
+func runScan(ctx context.Context, sf *scanFlags, stdout, stderr io.Writer, b Build) int {
+	if sf.prBaseDir != "" {
+		base, err := config.LoadPRBase(ctx, sf.prBaseDir)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "secruna scan: %s\n", err)
+			return ExitUsage
+		}
+		sf.prBase = base
+		sf.ignoreRepoConf = true
+	}
+	start, err := engine.StartRun(engine.SystemClock, sf.today)
+	if err != nil {
+		return internalError(stderr, "the run date cannot be read")
+	}
+
+	var cat rules.Catalogue
+
+	all, err := cat.Rules()
+	if err != nil {
+		return internalError(stderr, "the built-in rules do not load")
+	}
+
+	snap, feedDiags, err := loadFeed(ctx, start.Today)
+	if err != nil {
+		return internalError(stderr, "the known-bad feed cannot be selected")
+	}
+
+	sc, code := scanUnits(ctx, sf, all, rulesFeed(snap), start.Today, stderr)
+	if code != ExitOK {
+		return code
+	}
+
+	sc.feed = snap
+	sc.res.Diagnostics = append(sc.res.Diagnostics, feedDiags...)
+
+	for _, d := range feedDiags {
+		warn(sf, stderr, d.Code+": "+d.Message)
+	}
+
+	if code := applyBaseline(sf, &sc, stderr); code != ExitOK {
+		return code
+	}
+
+	// --min-severity only filters output: hidden findings still count for
+	// --fail-on. Baseline exclusions have already been applied above.
+	exit := scanExit(sc.res.Findings, sc.res.Diagnostics, sc.res.Complete, sf.strict, sf.failOn)
+	sc.junitFindings = slices.Clone(sc.res.Findings)
+	sc.res.Findings = hideBelowMin(sc.res.Findings, sc.minSev, &sc.hidden)
+
+	if !sc.res.Complete {
+		warn(sf, stderr, "the run is incomplete: "+sc.res.IncompleteReason)
+	}
+
+	return writeOutputs(ctx, sf, &sc, start, exit, len(all), stdout, stderr, b)
+}
+
+// rulesFeed is the selected feed as the feed_match detector reads it.
+func rulesFeed(snap feed.Snapshot) *rules.Feed {
+	out := &rules.Feed{Version: snap.Version(), PublishedAt: snap.PublishedAt()}
+	for _, e := range snap.Entries() {
+		re := rules.FeedEntry{ID: e.ID, Kind: e.Kind, Status: e.Status, SourceURLs: e.SourceURLs}
+		for _, m := range e.Match {
+			c := rules.FeedCondition{
+				Type: m.Type, Ecosystem: m.Ecosystem, Name: m.Name, Versions: m.Versions, LaunchID: m.LaunchID,
+				Digest: m.Digest, Host: m.Host, PathPrefix: m.PathPrefix,
+			}
+			for _, r := range m.Affected {
+				c.Affected = append(c.Affected, rules.FeedRange{Introduced: r.Introduced, Fixed: r.Fixed, LastAffected: r.LastAffected})
+			}
+			re.Match = append(re.Match, c)
+		}
+		out.Entries = append(out.Entries, re)
+	}
+	for _, a := range snap.ClientAdvisories() {
+		out.ClientAdvisories = append(out.ClientAdvisories, rules.ClientAdvisory{
+			Client: a.Client, AdvisoryID: a.AdvisoryID, FixedIn: a.FixedIn, IntroducedIn: a.IntroducedIn,
+			Severity: a.Severity, SourceURL: a.SourceURL,
+		})
+	}
+	return out
+}
+
+// scanUnits resolves the PATH arguments to units, loads each unit's scan
+// configuration and rule selection, and runs the engine once per unit.
+func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.Feed, today string, stderr io.Writer) (scanned, int) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = ""
+	}
+
+	minSev := sf.minSeverity
+	if minSev == "" && sf.verbose {
+		minSev = "info"
+	}
+
+	sc := scanned{res: engine.Result{Complete: true}, minSev: map[string]string{}, junitRules: map[string][]report.RuleInfo{}}
+
+	if sf.scope == "user" {
+		// No repository unit: only the flags and --config select rules.
+		sel, _, code := selectRules(ctx, sf, all, "", minSev, stderr)
+		if code != ExitOK {
+			return sc, code
+		}
+
+		r, err := engine.Scan(ctx, engine.Options{
+			Home: home, Rules: sel.Run, Scope: sf.scope, MaxDepth: sf.maxDepth,
+			DetectVersions: sf.detectVersions, Detector: versions.NewDetector(versions.Options{}), Feed: fd,
+		})
+		if err != nil {
+			return sc, internalError(stderr, "the scan did not complete")
+		}
+
+		if code := suppress(ctx, sf, "", today, &r, &sc, stderr); code != ExitOK {
+			return sc, code
+		}
+
+		recordJUnitRules(&sc, &r, sel)
+		merge(&sc, r)
+
+		return sc, ExitOK
+	}
+
+	indexPath := ""
+	if sf.staged {
+		indexPath = paths.GitIndexFromProcess()
+		if indexPath != "" && len(sf.paths) > 1 {
+			_, _ = fmt.Fprintln(stderr, "secruna scan: GIT_INDEX_FILE requires one repository")
+			return sc, ExitUsage
+		}
+	}
+	paths := sf.paths
+	if len(paths) == 0 {
+		paths = []string{"."}
+	}
+
+	var units []discover.Unit
+
+	// Every unit is resolved first, so that the version detection knows
+	// every scanned root of the run (SEC-13).
+	roots := slices.Clone(paths)
+
+	for _, p := range paths {
+		u, err := engine.ResolveUnit(ctx, p)
+		if err != nil && !errors.Is(err, engine.ErrUsage) {
+			return sc, internalError(stderr, "a PATH could not be resolved")
+		}
+
+		if err != nil || slices.ContainsFunc(units, func(o discover.Unit) bool { return o.ID == u.ID || o.Root == u.Root }) {
+			_, _ = fmt.Fprintln(stderr, "secruna scan: each PATH must be a directory inside a git work tree, one PATH per work tree")
+			return sc, ExitUsage
+		}
+
+		units = append(units, u)
+		roots = append(roots, u.Root)
+	}
+
+	det := versions.NewDetector(versions.Options{Roots: roots})
+	for i, p := range paths {
+		u := units[i]
+		changed := slices.Clone(sf.configChanged)
+		if sf.prBase != nil {
+			paths, err := sf.prBase.Changed(ctx, u.Root)
+			if err != nil {
+				_, _ = fmt.Fprintf(stderr, "secruna scan: %s\n", err)
+				return sc, ExitUsage
+			}
+			changed = append(changed, paths...)
+			slices.Sort(changed)
+			changed = slices.Compact(changed)
+		}
+
+		sel, exclude, code := selectRules(ctx, sf, all, u.Root, minSev, stderr)
+		if code != ExitOK {
+			return sc, code
+		}
+
+		r, err := engine.Scan(ctx, engine.Options{Paths: []string{p}, Home: home, Rules: sel.Run, ExcludePaths: exclude, Scope: sf.scope, MaxDepth: sf.maxDepth, Staged: sf.staged, GitIndexFile: indexPath, DetectVersions: sf.detectVersions, Detector: det, Feed: fd, ConfigChanged: changed})
+		if errors.Is(err, engine.ErrUsage) {
+			if indexPath != "" {
+				_, _ = fmt.Fprintln(stderr, "secruna scan: staged repository or index cannot be read")
+			} else {
+				_, _ = fmt.Fprintln(stderr, "secruna scan: each PATH must be a directory inside a git work tree, one PATH per work tree")
+			}
+			return sc, ExitUsage
+		}
+
+		if err != nil {
+			return sc, internalError(stderr, "the scan did not complete")
+		}
+
+		for _, s := range sel.Skipped {
+			r.NotAssessed = append(r.NotAssessed, schema.NotAssessed{RuleID: s.Rule, Unit: u.ID, Reason: s.Reason})
+		}
+
+		if code := suppress(ctx, sf, u.Root, today, &r, &sc, stderr); code != ExitOK {
+			return sc, code
+		}
+
+		sc.minSev[u.ID] = sel.MinSeverity
+		recordJUnitRules(&sc, &r, sel)
+		merge(&sc, r)
+	}
+
+	return sc, ExitOK
+}
+
+// recordJUnitRules preserves selection evidence separately from findings and coverage.
+func recordJUnitRules(sc *scanned, res *engine.Result, sel rules.Selected) {
+	for _, u := range res.Units {
+		for _, r := range sel.Run {
+			sc.junitRules[u.ID] = append(sc.junitRules[u.ID], report.RuleInfo{ID: r.ID, ASI: r.ASI})
+		}
+		for _, skip := range sel.Skipped {
+			if !slices.ContainsFunc(res.NotAssessed, func(na schema.NotAssessed) bool { return na.Unit == u.ID && na.RuleID == skip.Rule }) {
+				res.NotAssessed = append(res.NotAssessed, schema.NotAssessed{Unit: u.ID, RuleID: skip.Rule, Reason: skip.Reason})
+			}
+		}
+	}
+}
+
+// selectRules loads the scan configuration of the unit at root ("" for no
+// repository) and applies the rule selection (scan-engine §4.12). It also
+// returns walk.exclude_paths of that configuration for the repository walk
+// (§2.5 step 4); root "" returns none, since only a repository is walked. An
+// invalid configuration or selection exits 2.
+func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, minSev string, stderr io.Writer) (rules.Selected, []string, int) {
+	cfg := config.Default()
+
+	if sf.config != "" || root != "" {
+		var c *config.Config
+		var err error
+		if sf.prBase != nil {
+			c = config.Default()
+			if sf.prBase.Config != nil {
+				c, err = config.Parse(ctx, sf.prBase.Config)
+			}
+		} else {
+			c, err = config.Load(ctx, config.Source{UnitDir: root, ConfigFile: sf.config, IgnoreRepoConfig: sf.ignoreRepoConf || root == ""})
+		}
+		if err != nil {
+			var inv *config.InvalidError
+			if errors.As(err, &inv) {
+				_, _ = fmt.Fprintf(stderr, "secruna scan: invalid scan configuration: %s\n", inv.Error())
+				return rules.Selected{}, nil, ExitUsage
+			}
+
+			return rules.Selected{}, nil, internalError(stderr, "the scan configuration cannot be loaded")
+		}
+
+		cfg = c
+	}
+
+	sel, err := rules.Select(all, rules.Selection{
+		Rules: sf.rules, SkipRules: sf.skipRules, MinSeverity: minSev, Experimental: sf.experimental,
+		ConfigInclude: cfg.Rules.Include, ConfigExclude: cfg.Rules.Exclude, ConfigMinSeverity: cfg.Rules.MinSeverity,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "secruna scan: --rule and --skip-rule take rule ids or globs (SCN-6*) that select at least one rule")
+		return rules.Selected{}, nil, ExitUsage
+	}
+
+	for _, id := range sel.Deprecated {
+		warn(sf, stderr, "rule "+id+" is deprecated")
+	}
+
+	var exclude []string
+	if root != "" {
+		exclude = cfg.Walk.ExcludePaths
+	}
+
+	return sel, exclude, ExitOK
+}
+
+// suppress applies the suppressions of the unit at root ("" for no
+// repository) to r and keeps the suppressed findings in sc (scan-engine
+// §7.1, FR-1.11): those of --config when it is given, else those of
+// <root>/.secruna/scan.yaml unless --ignore-repo-config. The source of a
+// --config entry is the literal "--config", so that no host path enters the
+// result. An invalid entry exits 2; an unreadable file exits 3, and nothing
+// is suppressed then.
+func suppress(ctx context.Context, sf *scanFlags, root, today string, r *engine.Result, sc *scanned, stderr io.Writer) int {
+	files := baseline.Files{IgnoreRepoConfig: sf.ignoreRepoConf || root == ""}
+
+	var err error
+
+	switch {
+	case sf.prBase != nil:
+		if sf.prBase.Config != nil {
+			files.ConfigName = "--pr-base-dir"
+			files.Config = sf.prBase.Config
+		}
+	case sf.config != "":
+		files.ConfigName = "--config"
+		files.Config, err = readScanConfig(ctx, sf.config)
+	case !files.IgnoreRepoConfig:
+		files.Repo, err = readScanConfig(ctx, filepath.Join(root, filepath.FromSlash(baseline.RepoConfigPath)))
+		if errors.Is(err, fs.ErrNotExist) {
+			files.Repo, err = nil, nil
+		}
+	}
+
+	if err != nil {
+		return internalError(stderr, "the scan configuration cannot be read")
+	}
+
+	entries, err := baseline.Load(files)
+	if err != nil {
+		var inv *baseline.InvalidError
+		if errors.As(err, &inv) {
+			_, _ = fmt.Fprintf(stderr, "secruna scan: invalid scan configuration: %s\n", inv.Error())
+			return ExitUsage
+		}
+
+		return internalError(stderr, "the suppressions cannot be loaded")
+	}
+
+	if len(entries) == 0 {
+		return ExitOK
+	}
+
+	out, err := baseline.Apply(r.Findings, entries, today)
+	if err != nil {
+		return internalError(stderr, "the suppressions cannot be applied")
+	}
+
+	r.Findings = out.Findings
+	r.Diagnostics = append(r.Diagnostics, out.Diagnostics...)
+	sc.suppressed = append(sc.suppressed, out.Suppressed...)
+
+	return ExitOK
+}
+
+// readScanConfig reads a scan configuration file of at most 256 KiB, the
+// limit of internal/scan/config; it must be a regular file.
+func readScanConfig(ctx context.Context, name string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("cli: read the scan configuration: %w", err)
+	}
+
+	fi, err := os.Stat(name)
+	if err != nil {
+		return nil, fmt.Errorf("cli: read the scan configuration: %w", err)
+	}
+
+	if !fi.Mode().IsRegular() || fi.Size() > maxScanConfig {
+		return nil, errors.New("cli: the scan configuration is not a regular file of at most 256 KiB")
+	}
+
+	f, err := os.Open(name) //nolint:gosec // G304: the --config path or <unit>/.secruna/scan.yaml, which config.Load has read.
+	if err != nil {
+		return nil, fmt.Errorf("cli: read the scan configuration: %w", err)
+	}
+
+	defer func() { _ = f.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(f, maxScanConfig+1))
+	if err != nil || len(data) > maxScanConfig {
+		return nil, errors.New("cli: the scan configuration cannot be read")
+	}
+
+	return data, nil
+}
+
+// maxScanConfig is the largest scan configuration read (internal/scan/config).
+const maxScanConfig = 256 << 10
+
+func merge(sc *scanned, r engine.Result) {
+	sc.res.Units = append(sc.res.Units, r.Units...)
+	sc.res.Findings = append(sc.res.Findings, r.Findings...)
+	sc.res.Diagnostics = append(sc.res.Diagnostics, r.Diagnostics...)
+	sc.res.NotAssessed = append(sc.res.NotAssessed, r.NotAssessed...)
+	sc.res.Executed = append(sc.res.Executed, r.Executed...)
+	sc.res.Versions = append(sc.res.Versions, r.Versions...)
+	sc.res.Nodes = append(sc.res.Nodes, r.Nodes...)
+	sc.res.ConfigFiles = append(sc.res.ConfigFiles, r.ConfigFiles...)
+
+	if !r.Complete && sc.res.Complete {
+		sc.res.Complete, sc.res.IncompleteReason = false, r.IncompleteReason
+	}
+}
+
+// applyBaseline keeps the current findings for --write-baseline and moves
+// the findings of --baseline FILE out of the reported ones (scan-engine
+// §7.2). An unreadable or invalid baseline exits 2.
+func applyBaseline(sf *scanFlags, sc *scanned, stderr io.Writer) int {
+	sc.current = slices.Clone(sc.res.Findings)
+
+	if sf.baseline == "" && (sf.prBase == nil || sf.prBase.Baseline == nil) {
+		return ExitOK
+	}
+
+	var reader io.Reader
+	if sf.prBase != nil {
+		reader = bytes.NewReader(sf.prBase.Baseline)
+	} else {
+		f, err := os.Open(sf.baseline)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "secruna scan: baseline_invalid: the baseline file cannot be read")
+			return ExitUsage
+		}
+		defer func() { _ = f.Close() }()
+		reader = f
+	}
+	file, err := baseline.Read(reader)
+	if err != nil {
+		var fe *baseline.FileError
+		if errors.As(err, &fe) {
+			_, _ = fmt.Fprintf(stderr, "secruna scan: %s\n", fe.Error())
+			return ExitUsage
+		}
+
+		return internalError(stderr, "the baseline cannot be read")
+	}
+
+	applied := baseline.Split(sc.res.Findings, file, nil)
+	sc.res.Findings = applied.Findings
+	sc.res.Diagnostics = append(sc.res.Diagnostics, applied.Diagnostics...)
+	sc.baseline = &applied.Summary
+
+	return ExitOK
+}
+
+// hideBelowMin drops the findings below their unit's --min-severity and
+// counts them in hidden (summary.hidden, scan-engine §5.6).
+func hideBelowMin(findings []schema.Finding, minSev map[string]string, hidden *int) []schema.Finding {
+	kept := make([]schema.Finding, 0, len(findings))
+
+	for _, f := range findings {
+		k, h := rules.ApplyMinSeverity([]schema.Finding{f}, minSev[f.Unit], func(x schema.Finding) string { return x.Severity })
+		kept = append(kept, k...)
+		*hidden += h
+	}
+
+	return kept
+}
+
+// warn writes a warning to stderr unless --quiet is given.
+func warn(sf *scanFlags, stderr io.Writer, text string) {
+	if !sf.quiet {
+		_, _ = fmt.Fprintf(stderr, "secruna scan: warning: %s\n", text)
+	}
+}
+
+// runFlags are the flags recorded in run.flags besides --deterministic and
+// --today, which report.Finish records.
+func runFlags(sf *scanFlags) []string {
+	var out []string
+
+	for _, f := range []struct {
+		on   bool
+		name string
+	}{
+		{sf.strict, "--strict"},
+		{sf.staged, "--staged"},
+		{sf.experimental, "--experimental"},
+		{sf.ignoreRepoConf, "--ignore-repo-config"},
+		{sf.report != "", "--report=" + sf.report},
+		{sf.baseline != "", "--baseline"},
+		{sf.prBaseDir != "", "--pr-base-dir"},
+		{sf.config != "", "--config"},
+		{len(sf.configChanged) > 0, "--config-changed"},
+		{sf.detectVersions, "--detect-versions"},
+	} {
+		if f.on {
+			out = append(out, f.name)
+		}
+	}
+
+	return out
+}
+
+func internalError(stderr io.Writer, what string) int {
+	_, _ = fmt.Fprintf(stderr, "secruna scan: internal error: %s\n", what)
+	return ExitInternal
+}
+
+// trimV drops the leading v of a version.
+func trimV(v string) string { return strings.TrimPrefix(v, "v") }

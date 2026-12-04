@@ -1,0 +1,4 @@
+[remote "origin"]
+	url = https://github.com/acme/super.git
+[submodule "lib"]
+	url = https://github.com/acme/lib.git

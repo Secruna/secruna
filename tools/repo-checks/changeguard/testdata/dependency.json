@@ -1,0 +1,18 @@
+[
+  {
+    "filename": "integrations/action/action.yml",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 1,
+    "patch": "@@ -1,1 +1,1 @@\n-    uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0\n+    uses: actions/setup-go@0123456789abcdef0123456789abcdef01234567 # v7.1.0",
+    "changes": 2
+  },
+  {
+    "filename": "integrations/npm/pnpm-lock.yaml",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 1,
+    "patch": "@@ -1,1 +1,1 @@\n-  left-pad: 1.0.0\n+  left-pad: 1.0.1",
+    "changes": 2
+  }
+]

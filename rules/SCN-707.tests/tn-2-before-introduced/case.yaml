@@ -1,0 +1,9 @@
+description: Cursor 0.9.0 is below introduced_in 1.0.0, not affected
+flags: [detect_versions]
+client_versions: { cursor: "0.9.0" }
+feed:
+  feed_version: 3
+  published_at: "2026-11-20T08:00:00.000Z"
+  entries: []
+  client_advisories:
+    - { client: cursor, advisory_id: CVE-2025-0001, introduced_in: "1.0.0", fixed_in: "1.3.9", severity: high, source_url: "https://advisories.example.com/CVE-2025-0001" }

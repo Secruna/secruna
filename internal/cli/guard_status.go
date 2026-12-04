@@ -1,0 +1,185 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package cli
+
+import (
+	"cmp"
+	"context"
+	"crypto/rand"
+	"encoding/base32"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/secruna/secruna/internal/guard"
+	"github.com/secruna/secruna/internal/guard/apply"
+	"github.com/secruna/secruna/internal/guard/compile"
+	"github.com/secruna/secruna/internal/guard/doctor"
+	"github.com/secruna/secruna/internal/guard/selfprotect"
+	"github.com/secruna/secruna/internal/guard/state"
+	"github.com/secruna/secruna/pkg/event"
+	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/schema"
+)
+
+// newGuardStatus is secruna guard status [--json] [--limits] (guard-runtime §13.1, ux §2.5): local
+// state only, with the tamper check; exit 1 when an installed client is not ok or a tamper finding is open.
+// --limits prints the stated limits of §19 from internal/guard/limits.txt and reads no state (SEC-2).
+func newGuardStatus(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) *cobra.Command {
+	var asJSON, limits bool
+	c := &cobra.Command{
+		Use:   "status",
+		Short: "Show the policy, each client's hook state and capability gaps, tamper findings and the log",
+		Long: "Reads only local state (no network) and runs the tamper check. Prints the policy, each client's version, scope,\n" +
+			"mode, hook state, last decision and capability gaps, exceptions, pause, tamper findings and the log line.\n" +
+			"--json prints secruna.guard-status/v1. Exits 1 when an installed client is not ok, a tamper finding is open,\n" +
+			"or a part of the state cannot be read. --limits prints Guard's stated limits and nothing else.",
+		Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			if limits {
+				_, _ = io.WriteString(stdout, guard.Limits())
+				return nil
+			}
+			home := secrunaHome()
+			if home == "" {
+				_, _ = io.WriteString(stderr, "secruna guard status: no home directory\n")
+				*code = ExitUsage
+				return nil
+			}
+			s := doctor.BuildStatus(ctx, statusOptions(home, cmp.Or(b.Version, "0.0.0-dev")))
+			out := doctor.RenderStatus(s)
+			timer := deviceTimer(ctx, home)
+			if timer != "not_enrolled" {
+				out += "sync_timer: " + timer + "\n"
+			}
+			if timer == "missing" {
+				*code = ExitFindings
+			}
+			if asJSON {
+				raw, err := s.JSON()
+				if err == nil {
+					raw, err = deviceStatusJSON(raw, timer)
+				}
+				if err != nil {
+					_, _ = io.WriteString(stderr, "secruna guard status: the status cannot be encoded\n")
+					*code = ExitInternal
+					return nil
+				}
+				out = string(raw)
+			}
+			_, _ = io.WriteString(stdout, out)
+			if s.Failed() {
+				*code = ExitFindings
+			}
+			return nil
+		},
+	}
+	c.Flags().BoolVar(&asJSON, "json", false, "Print secruna.guard-status/v1")
+	c.Flags().BoolVar(&limits, "limits", false, "Print Guard's stated limits (guard-runtime.md §19) and exit")
+	return c
+}
+
+// statusOptions supplies the policy, the B.8 gaps, the B.10 verification, the tamper check of
+// §10.4, the exceptions and the pause to doctor.BuildStatus.
+func statusOptions(home, version string) doctor.StatusOptions {
+	now := time.Now
+	return doctor.StatusOptions{
+		Home: home, Version: version, Now: now, Tested: testedVersions(),
+		Policy: func(ctx context.Context) doctor.PolicyStatus { return statusPolicy(ctx, home) },
+		Gaps: func(target, v string) []string {
+			c, err := compile.Capabilities(target, v)
+			if err != nil {
+				return []string{"below_minimum_version"}
+			}
+			return c.Gaps
+		},
+		Managed: func(ctx context.Context, in doctor.Install) (string, error) {
+			env, err := managedEnv()
+			if err != nil {
+				return "", err
+			}
+			for _, c := range apply.StaticChecks(ctx, env, apply.ManagedInput{Clients: []string{in.Client}, Scope: in.Scope}) {
+				if c.Gap != "" {
+					return c.Gap, nil
+				}
+			}
+			return "", nil
+		},
+		Tamper: func(ctx context.Context) ([]doctor.TamperFinding, error) {
+			userHome, _ := os.UserHomeDir()
+			res, err := selfprotect.Check(ctx, selfprotect.Options{
+				Home: home, UserHome: userHome, Trigger: selfprotect.TriggerStatus, Version: version, Now: now, NewID: newEventID,
+				Settings: apply.TamperSettings(),
+				Append: func(ctx context.Context, rec schema.Event) error {
+					return appendGuardEvent(ctx, home, version, now, func(event.Envelope) (event.Record, error) { return rec, nil })
+				},
+			})
+			if err != nil || res.Unassessed {
+				return nil, errors.Join(err, errors.New("the tamper check did not run"))
+			}
+			out := make([]doctor.TamperFinding, 0, len(res.Findings))
+			for _, f := range res.Findings {
+				out = append(out, doctor.TamperFinding{Client: f.Client, Path: f.Path, Key: f.Key, State: f.State})
+			}
+			return out, nil
+		},
+		Exceptions: func(ctx context.Context) (doctor.ExceptionCounts, error) {
+			layers, err := policyLayers(systemPolicyPath(), home)
+			own, ownErr := state.ExceptionStore{Home: home}.Input(ctx)
+			views, listErr := state.ListExceptions(append(layers, own...), now().UTC().Format(time.DateOnly))
+			var n doctor.ExceptionCounts
+			for _, v := range views {
+				if v.Expired {
+					n.Expired++
+				} else {
+					n.Active++
+				}
+			}
+			return n, errors.Join(err, ownErr, listErr)
+		},
+		Pause: func(ctx context.Context) (*doctor.PauseStatus, error) {
+			p, active, err := state.PauseStore{Home: home, Now: now}.Active(ctx)
+			if err != nil || !active {
+				return nil, err
+			}
+			return &doctor.PauseStatus{Until: p.Until.UTC().Format(time.RFC3339), Reason: p.Reason}, nil
+		},
+	}
+}
+
+// statusPolicy is the policy member: the user policy compiled with its embedded tests, and the
+// repository layer of the working directory with its trust state.
+func statusPolicy(ctx context.Context, home string) doctor.PolicyStatus {
+	path := filepath.Join(home, "policy.yaml")
+	c, err := compilePolicy(path)
+	if err != nil {
+		msg := err.Error()
+		return doctor.PolicyStatus{LastError: &msg}
+	}
+	name := ""
+	if data, err := os.ReadFile(path); err == nil { //nolint:gosec // G304: the designed policy path.
+		if doc, err := policy.Parse(data, policy.Options{File: "policy.yaml", Layer: policy.LayerUser}); err == nil {
+			name = doc.Name
+		}
+	}
+	repo := state.RepoUntrusted // unreadable: not trusted
+	if wd, err := os.Getwd(); err == nil {
+		repo, _ = state.TrustStore{Home: home}.RepoState(ctx, wd)
+	}
+	repo = map[string]string{state.RepoTrusted: "active", state.RepoAbsent: "absent"}[repo]
+	return doctor.PolicyStatus{
+		Name: name, PolicyHash: c.PolicyHash, Mode: string(c.PolicyMode), Source: "local",
+		Layers: []doctor.LayerStatus{{Layer: "repo", State: cmp.Or(repo, "present_not_trusted")}, {Layer: "user", State: "active"}},
+	}
+}
+
+func newEventID() string {
+	raw := make([]byte, 16)
+	_, _ = rand.Read(raw) // crypto/rand.Read does not fail (Go 1.24)
+	return "evt_" + base32.NewEncoding("0123456789abcdefghjkmnpqrstvwxyz").WithPadding(base32.NoPadding).EncodeToString(raw)
+}

@@ -1,0 +1,8 @@
+# layer: user
+version: 1
+name: e014
+rules:
+  - id: sources
+    when: { kind: file_write, path_glob: ["${workspace}/src/{a,b}/**"], path_not_in: [guard] }
+    then: ask
+    reason: "Sources."

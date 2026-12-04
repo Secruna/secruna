@@ -1,0 +1,6 @@
+export EDITOR=vim
+# alias cx='codex --yolo'
+alias cc='claude --dangerously-skip-permissions'   
+alias ll='ls -la'
+alias c='claude'
+alias cx='codex --sandbox read-only'

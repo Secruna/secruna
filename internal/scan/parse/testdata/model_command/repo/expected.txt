@@ -1,0 +1,26 @@
+hook .claude/settings.json:7 ref=line:7 program=bash tracked=true script=.claude/hooks/check.sh fallback=false by=- :: bash .claude/hooks/check.sh
+followed_script .claude/hooks/check.sh:2 ref=line:2 program=set tracked=false script=- fallback=false by=.claude/settings.json#line:7 :: set -eu
+followed_script .claude/hooks/check.sh:3 ref=line:3 program=grep tracked=false script=- fallback=false by=.claude/settings.json#line:7 :: grep -q forbidden "$1" && exit 2
+hook .claude/settings.json:8 ref=line:8 program=bash tracked=false script=- fallback=false by=- :: bash ../shared/outside.sh
+hook .claude/settings.json:9 ref=line:9 program=bash tracked=false script=.claude/hooks/untracked.sh fallback=false by=- :: bash .claude/hooks/untracked.sh
+hook .claude/settings.json:15 ref=line:15 program=<dynamic> tracked=true script=.claude/hooks/fmt.sh fallback=false by=- :: "$CLAUDE_PROJECT_DIR"/.claude/hooks/fmt.sh
+followed_script .claude/hooks/fmt.sh:2 ref=line:2 program=gofumpt tracked=false script=- fallback=false by=.claude/settings.json#line:15 :: gofumpt -w .
+mcp_server .mcp.json:3 ref=/mcpServers/files program=npx tracked=false script=- fallback=false by=- :: npx -y @acme/files-server
+helper .mcp.json:4 ref=/mcpServers/remote/headersHelper program=token.sh tracked=true script=scripts/token.sh fallback=false by=- :: ./scripts/token.sh
+followed_script scripts/token.sh:2 ref=line:2 program=echo tracked=false script=- fallback=false by=.mcp.json#/mcpServers/remote/headersHelper :: echo '{}'
+setup_script .cursor/environment.json:2 ref=/install program=npm tracked=false script=- fallback=false by=- :: npm ci
+setup_script .cursor/environment.json:3 ref=/start program=start.sh tracked=false script=scripts/start.sh fallback=false by=- :: ./scripts/start.sh
+setup_script .cursor/environment.json:4 ref=/terminals/0/command program=npm tracked=false script=- fallback=false by=- :: npm run dev
+setup_script .cursor/worktrees.json:3 ref=/setup-worktree/0 program=npm tracked=false script=- fallback=false by=- :: npm ci
+setup_script .cursor/worktrees.json:4 ref=/setup-worktree/1 program=cp tracked=false script=- fallback=false by=- :: cp "$ROOT_WORKTREE_PATH/.env" .env
+script_line web/package.json:4 ref=line:4 program=tsc tracked=false script=- fallback=false by=- :: tsc -p .
+script_line web/package.json:5 ref=line:5 program=bash tracked=true script=web/scripts/setup.sh fallback=false by=- :: bash scripts/setup.sh
+followed_script web/scripts/setup.sh:2 ref=line:2 program=npm tracked=false script=- fallback=false by=web/package.json#line:5 :: npm config set ignore-scripts true
+script_line Makefile:2 ref=line:2 program=go tracked=false script=- fallback=false by=- :: go build ./...
+script_line Makefile:3 ref=line:3 program=gen.sh tracked=false script=scripts/gen.sh fallback=false by=- :: ./scripts/gen.sh
+gha_run .github/workflows/ci.yml:8 ref=line:8 program=make tracked=false script=- fallback=false by=- :: make test
+gha_run .github/workflows/ci.yml:11 ref=line:11 program=go tracked=false script=- fallback=false by=- :: go vet ./...
+gha_run .github/workflows/ci.yml:12 ref=line:12 program=bash tracked=false script=scripts/lint.sh fallback=false by=- :: bash ./scripts/lint.sh
+script_line scripts/broken.sh:1 ref=line:1 program=echo tracked=false script=- fallback=true by=- :: echo start
+script_line scripts/broken.sh:2 ref=line:2 program=? tracked=? script=- fallback=true by=- :: if [ -n "$x" ]; then
+diag shell_parse_fallback scripts/broken.sh

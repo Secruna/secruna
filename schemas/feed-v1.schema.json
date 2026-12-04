@@ -1,0 +1,281 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/feed/v1.json",
+  "title": "Secruna known-bad feed payload (secruna.feed/v1)",
+  "description": "The JSON document inside the DSSE envelope (payloadType application/vnd.secruna.feed.v1+json), signed with a vendor key of purpose feed. Record-class reader within v1: unknown keys are ignored; unknown entry kinds or match types make the entry inert and produce a diagnostic.",
+  "type": "object",
+  "required": [
+    "schema",
+    "feed_version",
+    "published_at",
+    "entries"
+  ],
+  "properties": {
+    "schema": {
+      "const": "secruna.feed/v1"
+    },
+    "feed_version": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Monotonic. A device never replaces a feed with a lower feed_version."
+    },
+    "published_at": {
+      "$ref": "#/$defs/timestamp"
+    },
+    "previous_feed_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "client_advisories": {
+      "type": "array",
+      "description": "Advisory table for SCN-707.",
+      "items": {
+        "type": "object",
+        "required": [
+          "client",
+          "advisory_id",
+          "fixed_in",
+          "source_url",
+          "severity"
+        ],
+        "properties": {
+          "client": {
+            "enum": [
+              "claude-code",
+              "cursor",
+              "cursor-cli",
+              "codex",
+              "copilot-cli",
+              "vscode"
+            ]
+          },
+          "advisory_id": {
+            "type": "string",
+            "pattern": "^(GHSA(-[23456789cfghjmpqrvwx]{4}){3}|CVE-[0-9]{4}-[0-9]{4,})$"
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "fixed_in": {
+            "type": "string",
+            "minLength": 1
+          },
+          "introduced_in": {
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "source_url": {
+            "type": "string",
+            "pattern": "^https://"
+          }
+        }
+      }
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "match",
+          "summary",
+          "source_urls",
+          "added",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^SKB-[0-9]{4}-[0-9]{4}$"
+          },
+          "kind": {
+            "enum": [
+              "malicious",
+              "vulnerable"
+            ]
+          },
+          "status": {
+            "enum": [
+              "active",
+              "withdrawn"
+            ]
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 400
+          },
+          "severity": {
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "source_urls": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "pattern": "^https://"
+            }
+          },
+          "added": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+          },
+          "modified": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+          },
+          "contributor": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "match": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": [
+                    "type",
+                    "ecosystem",
+                    "name"
+                  ],
+                  "properties": {
+                    "type": {
+                      "const": "package"
+                    },
+                    "ecosystem": {
+                      "enum": [
+                        "npm",
+                        "pypi",
+                        "nuget",
+                        "oci",
+                        "cargo"
+                      ]
+                    },
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Canonical name: npm lower case with scope; PyPI PEP 503; NuGet lower case; OCI registry/path."
+                    },
+                    "affected": {
+                      "type": "array",
+                      "description": "OSV-style ranges. Absent = every version (entry matches with confidence low).",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "introduced": {
+                            "type": "string"
+                          },
+                          "fixed": {
+                            "type": "string"
+                          },
+                          "last_affected": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "introduced"
+                        ]
+                      }
+                    },
+                    "versions": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "type",
+                    "launch_id"
+                  ],
+                  "properties": {
+                    "type": {
+                      "const": "launch_id"
+                    },
+                    "launch_id": {
+                      "type": "string",
+                      "pattern": "^sl1:[0-9a-hjkmnp-tv-z]{26}$"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "type",
+                    "digest"
+                  ],
+                  "properties": {
+                    "type": {
+                      "const": "artifact_digest"
+                    },
+                    "digest": {
+                      "type": "string",
+                      "pattern": "^(sha256|sha512):[0-9a-f]{64,128}$"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "type",
+                    "host"
+                  ],
+                  "properties": {
+                    "type": {
+                      "const": "url_host"
+                    },
+                    "host": {
+                      "type": "string",
+                      "pattern": "^(\\*\\.)?[a-z0-9-]+(\\.[a-z0-9-]+)+$"
+                    },
+                    "path_prefix": {
+                      "type": "string",
+                      "pattern": "^/"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    }
+  }
+}

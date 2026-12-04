@@ -1,0 +1,1 @@
+fail.yaml:7:5: POL-E031 edit-guard-home relaxes a final rule (builtin/guard-files-write): self-protection cannot be relaxed

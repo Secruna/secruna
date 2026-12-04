@@ -1,0 +1,12 @@
+# layer: org
+version: 1
+name: w010
+rules:
+  - id: no-pipe-to-shell
+    when: { kind: shell, class: outbound }
+    then: blocked
+    reason: "Pipe to a shell."
+  - id: no-drop
+    when: { kind: mcp_call, mcp: { server: db, tool: drop_table } }
+    then: blocked
+    reason: "Drop statements."

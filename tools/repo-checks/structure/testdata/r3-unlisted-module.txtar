@@ -1,0 +1,15 @@
+-- go.mod --
+module github.com/secruna/secruna
+go 1.27.0
+require github.com/google/uuid v1.6.0
+require pgregory.net/rapid v1.3.0
+require example.com/leftpad v1.0.0
+replace github.com/google/uuid => ./thirdparty/uuid
+replace pgregory.net/rapid => ./thirdparty/rapid
+replace example.com/leftpad => ./thirdparty/leftpad
+-- thirdparty/leftpad/go.mod --
+module example.com/leftpad
+-- thirdparty/leftpad/leftpad.go --
+package leftpad
+-- pkg/b/b.go --
+package b; import _ "example.com/leftpad"

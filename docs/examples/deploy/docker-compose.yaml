@@ -1,0 +1,85 @@
+# Secruna Control — single node (docker compose). For up to 300 developers on 2 vCPU / 4 GB (NFR-5.3).
+# Usage: cp env.example .env ; edit ; docker compose up -d
+name: secruna-control
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: secruna
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_superuser
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./bootstrap-roles.sql:/docker-entrypoint-initdb.d/10-roles.sql:ro
+    secrets: [postgres_superuser, db_app, db_migrator, db_retention]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d secruna"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [internal]
+
+  migrate:
+    image: ghcr.io/secruna/secruna-control:${SECRUNA_VERSION}
+    command: ["migrate", "up"]
+    env_file: .env
+    secrets: [db_migrator]
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [internal]
+    restart: "no"
+
+  control:
+    image: ghcr.io/secruna/secruna-control:${SECRUNA_VERSION}
+    command: ["all"]
+    restart: unless-stopped
+    env_file: .env
+    secrets: [db_app, db_retention, kek, audit_signing_key, oidc_client_secret, smtp_password, licence]
+    volumes:
+      - objects:/var/lib/secruna/objects
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    user: "65532:65532"
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "/secruna-control", "healthcheck", "--url", "http://127.0.0.1:8080/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    networks: [internal, edge]       # edge gives outbound access (identity provider, Slack, SMTP, upstream MCP servers)
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      CONTROL_HOST: ${SECRUNA_PUBLIC_HOST}
+      GATEWAY_HOST: ${SECRUNA_GATEWAY_HOST}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on: [control]
+    networks: [internal, edge]
+
+secrets:
+  postgres_superuser: { file: ./secrets/postgres_superuser }
+  db_app: { file: ./secrets/db_app }
+  db_migrator: { file: ./secrets/db_migrator }
+  db_retention: { file: ./secrets/db_retention }
+  kek: { file: ./secrets/kek }
+  audit_signing_key: { file: ./secrets/audit_signing_key }
+  oidc_client_secret: { file: ./secrets/oidc_client_secret }
+  smtp_password: { file: ./secrets/smtp_password }
+  licence: { file: ./secrets/licence.dsse.json }
+
+volumes:
+  pgdata: {}
+  objects: {}
+  caddy_data: {}
+
+networks:
+  internal: { internal: true }
+  edge: {}

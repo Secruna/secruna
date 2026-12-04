@@ -1,0 +1,18 @@
+A pkg/ test file behind the build tag integration: the check
+also loads the graph with that tag set, so the file's import breaks R3.
+-- pkg/b/b.go --
+package b
+-- pkg/b/b_integration_test.go --
+//go:build integration
+
+package b
+
+import _ "os/exec"
+-- pkg/c/c.go --
+package c
+-- pkg/c/c_e2e_test.go --
+//go:build e2e
+
+package c
+
+import _ "net/http"

@@ -1,0 +1,108 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+// squashMessage is the message of the one commit of the squashed repository.
+const squashMessage = "chore: start the public history from a squashed tree"
+
+// inside reports whether target is the directory top or lies below it, with
+// symbolic links resolved. The directory of a target that does not exist yet
+// must exist: otherwise it is an error, and the caller refuses the place.
+func inside(top, target string) (bool, error) {
+	top, err := filepath.EvalSymlinks(top)
+	if err != nil {
+		return false, fmt.Errorf("resolve the repository: %w", err)
+	}
+	if target, err = filepath.Abs(target); err != nil {
+		return false, fmt.Errorf("resolve the path: %w", err)
+	}
+	resolved, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		parent, err := filepath.EvalSymlinks(filepath.Dir(target))
+		if err != nil {
+			return false, fmt.Errorf("resolve the directory: %w", err)
+		}
+		resolved = filepath.Join(parent, filepath.Base(target))
+	}
+	rel, err := filepath.Rel(top, resolved)
+	if err != nil {
+		return false, fmt.Errorf("compare the paths: %w", err)
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)), nil
+}
+
+// squash writes the tree of HEAD of the repository g into dir as a new
+// repository with one commit, and fails unless the two trees are equal. The
+// new repository shares no object and no history with g.
+func squash(ctx context.Context, g git, dir string) error {
+	scratch, err := os.MkdirTemp("", "prepublic-index-")
+	if err == nil {
+		defer func() { _ = os.RemoveAll(scratch) }()
+		err = os.MkdirAll(dir, 0o750)
+	}
+	if err != nil {
+		return fmt.Errorf("create a directory: %w", err)
+	}
+	// A scratch index, so that the index of the repository is not touched.
+	export := git{root: g.root, env: append([]string{"GIT_INDEX_FILE=" + filepath.Join(scratch, "index")}, g.env...)}
+	fresh := git{root: dir, env: g.env}
+	for _, step := range []struct {
+		in   git
+		args []string
+	}{
+		{export, []string{"read-tree", "HEAD"}},
+		{export, []string{"checkout-index", "--all", "--prefix=" + dir + string(filepath.Separator)}},
+		{fresh, []string{"init", "-q", "-b", "main"}},
+		{fresh, []string{"add", "--all", "--force"}},
+		{fresh, []string{"commit", "-q", "-m", squashMessage}},
+	} {
+		if _, err := step.in.line(ctx, step.args...); err != nil {
+			return err
+		}
+	}
+	want, err := g.line(ctx, "rev-parse", "HEAD^{tree}")
+	if err != nil {
+		return err
+	}
+	if got, err := fresh.line(ctx, "rev-parse", "HEAD^{tree}"); err != nil || got != want {
+		return errors.New("the squashed tree differs from the tree of HEAD")
+	}
+	return nil
+}
+
+// makeCheck runs `make check` in the squashed tree,
+// with the pinned tools and the Go caches of the source work tree linked into
+// it (git ignores all three). A setup failure refuses the check.
+func makeCheck(ctx context.Context, source, dir string, out io.Writer) error {
+	source, err := filepath.Abs(source)
+	if err != nil {
+		return fmt.Errorf("resolve source: %w", err)
+	}
+	for _, name := range []string{"bin", ".cache/go-mod", ".cache/go-build"} {
+		link := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(link), 0o750); err != nil {
+			return fmt.Errorf("prepare tool directory: %w", err)
+		}
+		if err := os.Symlink(filepath.Join(source, filepath.FromSlash(name)), link); err != nil {
+			return fmt.Errorf("link tools or cache: %w", err)
+		}
+	}
+	cmd := exec.CommandContext(ctx, "make", "check")
+	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, out, out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("make check: %w", err)
+	}
+	return nil
+}

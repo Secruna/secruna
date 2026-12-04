@@ -1,0 +1,40 @@
+# Code owners: governance paths, whose change carries no other change.
+#
+# @OWNER is a placeholder for the owner's GitHub account. It is substituted by the owner before
+# the first push; the account name is not known to the repository bootstrap.
+# Until then this file has no effect: the repository has no remote.
+
+*                                   @OWNER
+/.github/                           @OWNER
+/.github/CODEOWNERS                 @OWNER
+/CODEOWNERS                         @OWNER
+/tools/repo-checks/                 @OWNER
+/testdata/required-tests.yaml       @OWNER
+/.golangci.yaml                     @OWNER
+/.goreleaser.yaml                   @OWNER
+/docs/claims.md                     @OWNER
+/PRIVACY.md                         @OWNER
+/SECURITY.md                        @OWNER
+/pkg/sign/keys/                     @OWNER
+/go.mod                             @OWNER
+/go.sum                             @OWNER
+
+# Added by the bootstrap: files that configure a gate or a pinned tool.
+/Makefile                           @OWNER
+/tools/pinned-tools.txt             @OWNER
+/tools/python-requirements.txt      @OWNER
+/tools/pins.sh                      @OWNER
+/tools/go                           @OWNER
+/.githooks/                         @OWNER
+# Files that configure an AI coding client in this repository: a change can alter what a client runs.
+/.claude/                           @OWNER
+/CLAUDE.md                          @OWNER
+/AGENTS.md                          @OWNER
+
+# The other agent configuration (rule "Agent configuration").
+# The change guard reads this file from the base branch: every line other than * is a governance path.
+/.cursor/                           @OWNER
+/.codex/                            @OWNER
+/.mcp.json                          @OWNER
+/LICENSE                            @OWNER
+/NOTICE                             @OWNER

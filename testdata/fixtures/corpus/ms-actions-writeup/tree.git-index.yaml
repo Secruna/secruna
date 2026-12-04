@@ -1,0 +1,2 @@
+# The workflow pattern of the Microsoft write-up (catalogue §8 item 2): committed.
+tracked: [.github/workflows/agent-review.yml]

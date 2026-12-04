@@ -1,0 +1,203 @@
+# Secruna
+
+Control plane for AI coding agents: see what they can do, decide what they may do, prove what they did.
+
+> **Status: pre-alpha.** Nothing has been released. Scan v0.1 is being prepared: `secruna scan` works when built
+> from this repository, but its rules and output may still change. Guard, Control and Evidence are not ready for
+> use. The installation commands below apply from the first release; until then, build from source.
+
+## Scan: what it is and what it is not
+
+Scan (`secruna scan`) reads the configuration of AI coding agents (Claude Code, Cursor, Codex, GitHub Copilot,
+VS Code), of their MCP servers and of GitHub Actions workflows that run agents, and reports settings that give an
+agent more reach than it needs: shell commands allowed without a prompt, MCP servers whose tools all run without
+approval, unpinned servers, credentials in configuration, an agent that runs on untrusted text with a write token.
+Every finding names its file, line and fix. The [Scan user guide](docs/scan/README.md) covers every flag and format.
+
+`secruna scan` contacts no host. <!-- claim: CLM-scan-no-host -->
+
+This pre-alpha CLI has no usage telemetry; `secruna feed update`, `secruna login` (including `--refresh-keys`) and `secruna logout` use the network as documented in PRIVACY.md. <!-- claim: CLM-no-telemetry -->
+[PRIVACY.md](PRIVACY.md) lists, per command, the hosts contacted, what is read and where output goes.
+
+<!-- claim: CLM-scan-stated-limits -->
+Scan is not a runtime control. It reads configuration at rest; it does not watch what an agent does, does not stop
+a tool call and does not contact an MCP server. A report without findings means that the rules of this version
+found nothing in the files they read. It says nothing about the rules the report lists as "not assessed" or about
+the sources listed in What Scan cannot see.
+
+## Quick start
+
+On Linux x86_64 with `curl`, [cosign](https://github.com/sigstore/cosign) and `sha256sum`, in an empty directory,
+for the release `VERSION`:
+
+These commands are the sequence that the install matrix runs for the release archive. <!-- claim: CLM-quick-start-is-install-matrix -->
+<!-- claim: CLM-install-matrix-time-limit -->
+The install matrix (`.github/workflows/install-matrix.yml`) runs them on five platforms and fails a platform whose
+installation and scan take 300 seconds or more; it has not yet run on a hosted runner.
+
+<!-- quick-start:begin -->
+```sh
+VERSION=0.1.0
+ARCHIVE=secruna_${VERSION}_linux_amd64.tar.gz
+BASE=https://github.com/secruna/secruna/releases/download/v${VERSION}
+for f in checksums.txt checksums.txt.sigstore.json "$ARCHIVE"; do curl -fsSL -o "$f" "$BASE/$f"; done
+cosign verify-blob --bundle checksums.txt.sigstore.json \
+  --certificate-identity-regexp '^https://github\.com/secruna/secruna/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
+awk -v f="$ARCHIVE" '$2 == f' checksums.txt > one.txt
+[ "$(grep -c . one.txt)" -eq 1 ]
+sha256sum -c one.txt
+mkdir -p bin && tar -xzf "$ARCHIVE" -C bin
+./bin/secruna version
+./bin/secruna scan --quiet --deterministic --output md=report.md --output json=report.json .
+```
+<!-- quick-start:end -->
+
+The last command scans the current directory and writes `report.md` and `report.json`. It exits 1 when a finding is
+at `high` or above, 0 otherwise. Other platforms: the archive is `secruna_<version>_<os>_<arch>` with `<os>` one of
+`linux`, `darwin`, `windows` and `<arch>` one of `amd64`, `arm64` (Windows: `amd64` only, `.zip`). On macOS use
+`shasum -a 256 -c one.txt`; on Windows extract with `Expand-Archive` and run `secruna.exe`.
+
+## Installation
+
+| Channel | Command | Notes |
+|---|---|---|
+| Release archive | See the quick start | Linux, macOS, Windows; amd64 and arm64 (Windows amd64 only) |
+| Homebrew (macOS) | `brew install --cask secruna/tap/secruna` | The cask checks the SHA-256 of the archive it downloads |
+| npm | `npm install --save-dev --ignore-scripts @secruna/cli`, then `npx secruna version` | `@secruna/cli` depends on one package per platform that carries the binary |
+| GitHub Action | `uses: secruna/scan-action@<commit>` | [integrations/scan-action](integrations/scan-action/README.md) |
+| From source | `make build`, then `dist/secruna` | Needs the tools of "Working on the code" below |
+
+None of these channels has published a release yet. A container image of `secruna` is planned and not built yet.
+
+## Verifying a release
+
+<!-- claim: CLM-release-signature-verification -->
+Each release carries `checksums.txt` (the SHA-256 of every archive) and `checksums.txt.sigstore.json` (its cosign
+keyless signature, made by the release workflow of this repository at the release tag). In the directory of the
+downloaded files:
+
+```sh
+cosign verify-blob --bundle checksums.txt.sigstore.json \
+  --certificate-identity-regexp '^https://github\.com/secruna/secruna/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
+sha256sum --check --strict --ignore-missing checksums.txt
+```
+
+The first command must print `Verified OK`; the second must print `OK` for each downloaded archive. Note: later
+releases will be signed by the reusable workflow `secruna/release-workflows/.github/workflows/build-sign.yml`,
+and the identity in the first command will change to that workflow (design notes, private: tech-stack §8). The release
+notes of the first such release will give the new command. A build-provenance attestation, and the command to
+verify it, are not produced yet.
+
+## The products
+
+Four products are planned, built from two deliverables. Only Scan is near a first release; the table states intent,
+not capability. This repository holds the `secruna` binary (Scan and Guard); Control and Evidence live in the private
+platform repository.
+
+| Product | Intended purpose | Deliverable | Licence |
+|---|---|---|---|
+| **Scan** | Read agent, MCP and workflow configuration and report risky settings | `secruna` binary | Apache-2.0 |
+| **Guard** | Turn one YAML policy into each agent client's native settings and hooks, and decide tool calls locally | `secruna` binary | Apache-2.0 |
+| **Control** | Distribute policy to enrolled devices, route approvals to people, keep an audit log | `secruna-control` server and web application | Proprietary |
+| **Evidence** | Compute from the audit log which controls of a framework have evidence. Without evidence the status is "not assessed" | `secruna-control` (module) | Proprietary add-on |
+
+## Windows support
+
+Windows 10 22H2 and later and Windows 11 (x86_64) are tier 2 for Scan v0.1 (NFR-0.3, NFR-1.5). The Windows job of
+`.github/workflows/platforms.yml` builds `secruna.exe`, runs the unit suite and runs one end-to-end smoke test
+(`internal/cli/windows_smoke_test.go`) on a fixture repository and on a fixture user profile found through
+`%USERPROFILE%` and `%APPDATA%`. The smoke test must pass; a failure of the rest of the unit suite is listed in the job
+summary and does not block a v0.1 release.
+
+Known gaps:
+
+1. Registry and Group Policy sources are not read: a report without findings says nothing about managed policy kept
+   in the registry (`HKLM\SOFTWARE\Policies\…`) or set by Group Policy (What Scan cannot see).
+2. Windows binaries carry no Authenticode signature in v0.1.
+3. WSL counts as Linux: Scan run inside WSL reads the Linux locations and not the Windows side (`/mnt/c/…`).
+4. Windows is planned to become tier 1 with Scan v0.2.
+
+Unit tests that fail on Windows, each with its issue: none recorded yet. The Windows job has not run on a hosted
+runner while the repository has no remote; the first run's failures are added here.
+
+## Repository map
+
+One Go module, `github.com/secruna/secruna`. Every directory has a README that states its responsibility and names
+its design notes. Control, Evidence, the web application and the deployment files live in the private platform
+repository.
+
+| Path | Content | Licence |
+|---|---|---|
+| `cmd/secruna` | The `secruna` command | Apache-2.0 |
+| `pkg/` | Public packages shared by the device and the server: `schema`, `canon`, `chain`, `sign`, `policy`, `action`, `classify`, `secrets`, `mcpid`, `event` | Apache-2.0 |
+| `internal/` | `cli`, `scan/*`, `guard/*`, `controlclient`, `mcpserver`, `platform/*` | Apache-2.0 |
+| `rules/`, `policies/`, `schemas/` | Built-in Scan rules, policy templates, published JSON Schemas | Apache-2.0 |
+| `testdata/`, `bench/` | Conformance vectors, fixtures, corpora; benchmark baselines | Apache-2.0 |
+| `integrations/` | GitHub Action, Claude Code plugins, MCP registry entry, npm launcher | Apache-2.0 |
+| `tools/` | `repo-checks` (the repository's own gates), `benchhook`, `gen`, pinned tool versions | Apache-2.0 |
+| `docs/` | User documentation: Scan guide and rule pages, CI guides, published schemas and examples, release notes | Apache-2.0 |
+| `.github/` | Workflow definitions, action allow-list, code owners. Not active: the repository has no remote | — |
+
+## Working on the code
+
+Prerequisites: Go 1.21 or later (it fetches the pinned toolchain from the module proxy), Python 3.11 or later,
+`git`, GNU Make.
+
+```sh
+make setup   # pinned tools into ./bin, git hooks
+make check   # every gate; this must pass before a change is handed over
+```
+
+| Command | Gate |
+|---|---|
+| `make lint` | gofumpt, golangci-lint, repository layout, licence headers, import-graph rules and repository boundary |
+| `make type` | `go vet` |
+| `make test` | `go test -race` and the snapshot feed guards |
+| `make build` | `secruna` into `./dist` and a compile for every release platform |
+| `make check` | All of the above, and: generated files, negative controls, names deny-list, commit messages, workflow hardening, vulnerability scan, licence allow-list, secret scan |
+| `make help` | Every target |
+
+`make check` needs the private names deny-list at `~/.config/secruna-dev/denylist.txt`
+(see [`tools/repo-checks`](tools/repo-checks/README.md)). Without it the check fails: a gate that cannot run
+fails.
+
+Rules for changes are in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Documentation
+
+[docs/README.md](docs/README.md) lists the user documentation in this repository: the
+[Scan user guide](docs/scan/README.md), the [CI guides](docs/ci/README.md), the published
+[JSON Schemas](docs/schemas) and [examples](docs/examples), and the release notes. The architecture, decision,
+security and product documents are design notes kept in the private platform repository; READMEs and code comments
+cite them by name and section ("design notes, private"), not by path.
+
+## Licence
+
+This repository is licensed under the [Apache License 2.0](LICENSE) ([NOTICE](NOTICE)). Control and Evidence are
+proprietary and live in the private platform repository.
+
+## Security
+
+See [SECURITY.md](SECURITY.md).
+
+## Rebuilding a release
+
+Each release will carry `checksums-unsigned.txt`, the SHA-256 of the five binaries
+(darwin amd64 and arm64, linux amd64 and arm64, windows amd64) before signing. Use it to check that a
+release binary was built from the source of its tag. The macOS binaries change when they are signed and
+notarised, so the archives listed in `checksums.txt` cannot be compared with a rebuild.
+
+To rebuild a release yourself you need Docker, a clone of this repository with its tags, and access to
+the Go module proxy. Download `checksums-unsigned.txt` from the release page, then run:
+
+```sh
+make reproduce VERSION=vX.Y.Z CHECKSUMS=path/to/checksums-unsigned.txt
+```
+
+The target clones the tag into a temporary directory and builds it in a `golang` container with the Go
+toolchain of that tag's `go.mod` and the GoReleaser of its `tools/pinned-tools.txt`. It then compares
+the five binaries: `5/5 identical`, or one `DIFFERENT <os>/<arch>` line per binary that differs and a
+non-zero exit code. To check a local snapshot, run `make snapshot` on a committed tree, then pass its
+version (`0.0.0-SNAPSHOT-<commit>`) as `VERSION` and `CHECKSUMS=dist/release/checksums-unsigned.txt`.

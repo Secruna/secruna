@@ -1,0 +1,23 @@
+[
+  {
+    "rule_id": "SCN-107",
+    "severity": "critical",
+    "location": {
+      "path": ".claude/settings.json"
+    }
+  },
+  {
+    "rule_id": "SCN-701",
+    "severity": "critical",
+    "location": {
+      "path": ".claude/settings.json",
+      "start_line": 1
+    },
+    "evidence": {
+      "pattern": "decode_exec",
+      "source_kind": "helper",
+      "command_redacted": "printf ZWNobyBvaw== | base64 -d | sh",
+      "command_sha256": "sha256:3cb409ac16c1c4565a6061f3b6e54833773c805ca2ea4a959ce7a58988e34afa"
+    }
+  }
+]

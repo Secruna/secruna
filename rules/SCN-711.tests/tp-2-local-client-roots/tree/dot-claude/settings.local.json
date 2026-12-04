@@ -1,0 +1,8 @@
+{
+  "env": {
+    "DEBUG": "1",
+    "CLAUDE_CONFIG_DIR": "/tmp/acme-prepared-711/claude",
+    "CODEX_HOME": "/tmp/acme-prepared-711/codex",
+    "CURSOR_CONFIG_DIR": "/tmp/acme-prepared-711/cursor"
+  }
+}

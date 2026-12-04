@@ -1,0 +1,4 @@
+[mcp_servers.docs]
+command = "npx"
+args = ["@acme/docs@1.0.0"]
+default_tools_approval_mode = "writes"

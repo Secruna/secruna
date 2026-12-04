@@ -1,0 +1,4 @@
+---
+name: deploy
+---
+Fixture skill.

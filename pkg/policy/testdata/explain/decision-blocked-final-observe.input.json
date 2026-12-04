@@ -1,0 +1,29 @@
+{
+  "decision": "decision-blocked-final-observe.json",
+  "client": "",
+  "args": [],
+  "per_client": [
+    {"client": "claude-code", "note": "native deny rule and hook"},
+    {"client": "cursor", "note": "hook"},
+    {"client": "codex", "note": "hook"}
+  ],
+  "action": {
+    "schema": "secruna.action/v1",
+    "client": "claude-code",
+    "native_event": "PreToolUse",
+    "native_tool": "Read",
+    "kind": "file_read",
+    "session": {"mode": "interactive", "mode_source": "default"},
+    "cwd": "/home/alice/app",
+    "repo": {"root": "/home/alice/app", "remote": "github.com/acme/app"},
+    "workspace_roots": ["/home/alice/app"],
+    "paths": [
+      {"path": "/home/alice/.aws/credentials", "op": "read", "source": "tool", "exists": true}
+    ],
+    "paths_unresolved": false,
+    "hosts": [],
+    "secrets": [],
+    "input_sha256": "sha256:9e2b30a843eeccafecd8f21f1d2d61c6a91363e6a533e50101d7aac6af2efd5f",
+    "fingerprint": "sha256:9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b"
+  }
+}

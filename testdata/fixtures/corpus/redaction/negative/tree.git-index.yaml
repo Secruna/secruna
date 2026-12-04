@@ -1,0 +1,3 @@
+# Negative control: a secret as an MCP server name (an object key).
+tracked:
+  - .mcp.json

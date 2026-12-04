@@ -1,0 +1,9 @@
+approval_policy = "on-request"
+sandbox_mode = "danger-full-access"
+
+[sandbox_workspace_write]
+network_access = true
+
+[network_proxy]
+dangerously_allow_all_unix_sockets = true
+dangerously_allow_non_loopback_proxy = true

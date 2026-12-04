@@ -1,0 +1,378 @@
+# Fresh-machine install matrix (NFR-0.4, NFR-0.3; sdl.md §6 item 15). Governance path.
+# On five GitHub-hosted runners, the quick start of each channel that applies: the release archive
+# with its cosign and SHA-256 verification (all five), npm (all five), the Homebrew cask (macOS); then
+# `secruna version` and `secruna scan` of testdata/fixtures/sample-repo with the network cut
+# (Linux: unshare --net; macOS: sandbox-exec; Windows: not cut). Each channel's quick start is timed
+# and must finish in under 300 s. The job `table` writes the table of the release notes.
+#
+# Input `version`: `snapshot` (default) builds a GoReleaser snapshot on the runner and signs its
+# checksums.txt with a throwaway cosign key; `vX.Y.Z` downloads that release (draft or published)
+# and verifies the keyless signature of release.yml. Either way the files are served from
+# http://127.0.0.1:8480 on the runner and the quick start downloads them from there.
+# Negative controls in every cell: a tampered archive (refused by the SHA-256 check) and a
+# checksums.txt changed after signing (refused by cosign), and (Linux, macOS) the local server must be unreachable under the network cut.
+# Owner procedure and known gaps: the owner's release procedure (private), section "The install matrix".
+# STATUS: local only; nothing has run on a hosted runner.
+name: install-matrix
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "snapshot, or a release tag vX.Y.Z"
+        required: true
+        default: snapshot
+        type: string
+  workflow_call:
+    inputs:
+      version:
+        description: "snapshot, or a release tag vX.Y.Z"
+        required: true
+        type: string
+    outputs:
+      table:
+        description: "The result table (Markdown) for the release notes"
+        value: ${{ jobs.table.outputs.table }}
+
+permissions: {}
+
+jobs:
+  cell:
+    name: install (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read # check out the commit; read the release in `vX.Y.Z` mode
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { key: linux_x64, platform: linux x86_64, runner: ubuntu-latest, goos: linux, goarch: amd64, ext: tar.gz, npm: linux-x64, offline: unshare --net }
+          - { key: linux_arm64, platform: linux arm64, runner: ubuntu-24.04-arm, goos: linux, goarch: arm64, ext: tar.gz, npm: linux-arm64, offline: unshare --net }
+          - { key: macos_arm64, platform: macOS arm64, runner: macos-latest, goos: darwin, goarch: arm64, ext: tar.gz, npm: darwin-arm64, offline: sandbox-exec }
+          - { key: macos_x64, platform: macOS x86_64, runner: macos-15-intel, goos: darwin, goarch: amd64, ext: tar.gz, npm: darwin-x64, offline: sandbox-exec }
+          - { key: windows_x64, platform: Windows x86_64, runner: windows-latest, goos: windows, goarch: amd64, ext: zip, npm: win32-x64, offline: not cut }
+    outputs: # one key per cell: a cell sets only its own, so the rows of all five reach `table`
+      linux_x64: ${{ steps.rows.outputs.linux_x64 }}
+      linux_arm64: ${{ steps.rows.outputs.linux_arm64 }}
+      macos_arm64: ${{ steps.rows.outputs.macos_arm64 }}
+      macos_x64: ${{ steps.rows.outputs.macos_x64 }}
+      windows_x64: ${{ steps.rows.outputs.windows_x64 }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      INPUT_VERSION: ${{ inputs.version }}
+      QS_KEY: ${{ matrix.key }}
+      QS_PLATFORM: ${{ matrix.platform }}
+      QS_GOOS: ${{ matrix.goos }}
+      QS_GOARCH: ${{ matrix.goarch }}
+      QS_EXT: ${{ matrix.ext }}
+      QS_NPM: ${{ matrix.npm }}
+      QS_OFFLINE: ${{ matrix.offline }}
+      QS_BASE: http://127.0.0.1:8480
+      GOTOOLCHAIN: local
+    steps:
+      - name: Harden the runner (audit egress; Linux only)
+        if: runner.os == 'Linux'
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out (full history, for the snapshot version)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Go (the toolchain of go.mod; the harness only, not the quick start)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: "Harness: mode, pinned cosign (and GoReleaser for a snapshot)"
+        run: |
+          set -euo pipefail
+          exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
+          case $INPUT_VERSION in
+          snapshot) mode=snapshot; sh tools/pins.sh install goreleaser cosign ;;
+          v*) mode=release; sh tools/pins.sh install cosign ;;
+          *) echo "::error::version must be snapshot or vX.Y.Z"; exit 2 ;;
+          esac
+          if [ "$mode" = release ] && ! printf '%s\n' "$INPUT_VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "::error::version must be snapshot or vX.Y.Z"; exit 2
+          fi
+          { echo "QS_MODE=$mode"; echo "QS_EXE=$exe"; echo "QS_COSIGN=$GITHUB_WORKSPACE/bin/cosign$exe"
+            echo "QS_SERVE=$RUNNER_TEMP/serve"; echo "QS_SAMPLE=$RUNNER_TEMP/sample"; } >> "$GITHUB_ENV"
+      - name: "Harness: build the snapshot and sign checksums.txt with a throwaway key"
+        if: env.QS_MODE == 'snapshot'
+        run: |
+          set -euo pipefail
+          # Archives only, on every platform: the archive and npm quick starts never wait for an image.
+          "bin/goreleaser$QS_EXE" release --snapshot --clean --skip=docker
+          mkdir -p "$QS_SERVE"
+          cp dist/release/secruna_*.tar.gz dist/release/secruna_*.zip dist/release/checksums.txt "$QS_SERVE/"
+          cp dist/release/homebrew/Casks/secruna.rb "$RUNNER_TEMP/secruna.rb"
+          (cd "$RUNNER_TEMP" && COSIGN_PASSWORD='' "$QS_COSIGN" generate-key-pair)
+          COSIGN_PASSWORD='' "$QS_COSIGN" sign-blob --yes --key "$RUNNER_TEMP/cosign.key" \
+            --tlog-upload=false --use-signing-config=false \
+            --bundle "$QS_SERVE/checksums.txt.sigstore.json" "$QS_SERVE/checksums.txt"
+      - name: "Harness: download the release (draft or published)"
+        if: env.QS_MODE == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$INPUT_VERSION" --repo "$GITHUB_REPOSITORY" --dir "$QS_SERVE" \
+            --pattern 'secruna_*.tar.gz' --pattern 'secruna_*.zip' --pattern checksums.txt \
+            --pattern checksums.txt.sigstore.json --pattern secruna.rb
+          mv "$QS_SERVE/secruna.rb" "$RUNNER_TEMP/secruna.rb"
+      - name: "Harness: npm tarballs, the cask pointed at the local server, the sample repository, the server"
+        run: |
+          set -euo pipefail
+          version=$(ls "$QS_SERVE" | sed -n 's/^secruna_\(.*\)_linux_amd64\.tar\.gz$/\1/p')
+          test -n "$version"
+          [ "$QS_MODE" = snapshot ] || test "v$version" = "$INPUT_VERSION"
+          { echo "QS_VERSION=$version"; echo "QS_ARCHIVE=secruna_${version}_${QS_GOOS}_${QS_GOARCH}.$QS_EXT"; } >> "$GITHUB_ENV"
+          go run ./tools/gen/npm -dist "$QS_SERVE" -version "$version" -out "$RUNNER_TEMP/npm"
+          npm_config_cache="$RUNNER_TEMP/.npm-pack" npm pack --ignore-scripts --silent --pack-destination "$QS_SERVE" \
+            "$RUNNER_TEMP/npm/cli" "$RUNNER_TEMP/npm/cli-$QS_NPM"
+          sed -E 's#https://github\.com/secruna/secruna/releases/download/[^/"]+/#http://127.0.0.1:8480/#' \
+            "$RUNNER_TEMP/secruna.rb" > "$QS_SERVE/secruna.rb"
+          grep -q 'url "http://127\.0\.0\.1:8480/secruna_' "$QS_SERVE/secruna.rb"
+          if grep -q 'github\.com/secruna/secruna/releases' "$QS_SERVE/secruna.rb"; then exit 1; fi
+          cp -R testdata/fixtures/sample-repo "$QS_SAMPLE"
+          mv "$QS_SAMPLE/dot-mcp.json" "$QS_SAMPLE/.mcp.json"
+          mv "$QS_SAMPLE/dot-claude" "$QS_SAMPLE/.claude"
+          git init -q "$QS_SAMPLE"
+          py=python3; command -v python3 > /dev/null 2>&1 || py=python
+          nohup "$py" -I -m http.server 8480 --bind 127.0.0.1 --directory "$QS_SERVE" > "$RUNNER_TEMP/server.log" 2>&1 &
+          for _ in $(seq 1 50); do curl -fsS -o /dev/null "$QS_BASE/checksums.txt" && exit 0; sleep 0.2; done
+          cat "$RUNNER_TEMP/server.log"; exit 1
+      - name: The quick start, as functions for the steps below
+        run: |
+          # QS-BEGIN
+          cat > "$RUNNER_TEMP/qs.sh" << 'QS'
+          set -euo pipefail
+          say() { printf 'install-matrix: %s\n' "$*"; }
+          sha256_check() { if command -v sha256sum > /dev/null 2>&1; then sha256sum -c "$1"; else shasum -a 256 -c "$1"; fi; }
+          # verify_sig DIR: cosign checks the signature of DIR/checksums.txt.
+          verify_sig() {
+            if [ "$QS_MODE" = snapshot ]; then
+              "$QS_COSIGN" verify-blob --key "$RUNNER_TEMP/cosign.pub" --insecure-ignore-tlog=true \
+                --bundle "$1/checksums.txt.sigstore.json" "$1/checksums.txt"
+            else
+              "$QS_COSIGN" verify-blob --bundle "$1/checksums.txt.sigstore.json" \
+                --certificate-identity-regexp '^https://github\.com/secruna/secruna/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+                --certificate-oidc-issuer https://token.actions.githubusercontent.com "$1/checksums.txt"
+            fi
+          }
+          # install_archive BASE DIR: download, verify, extract; sets QS_BIN.
+          # Returns 2 download, 3 signature, 4 checksum, 5 extraction.
+          install_archive() {
+            local base=$1 dir=$2 f
+            rm -rf "$dir"; mkdir -p "$dir/bin" || return 2
+            for f in checksums.txt checksums.txt.sigstore.json "$QS_ARCHIVE"; do
+              curl -fsSL -o "$dir/$f" "$base/$f" || return 2
+            done
+            verify_sig "$dir" || { say "the signature of checksums.txt does not verify"; return 3; }
+            awk -v f="$QS_ARCHIVE" '$2 == f' "$dir/checksums.txt" > "$dir/one.txt" || return 4
+            [ "$(grep -c . "$dir/one.txt")" -eq 1 ] || { say "checksums.txt has no single line for $QS_ARCHIVE"; return 4; }
+            (cd "$dir" && sha256_check one.txt) || { say "the SHA-256 of $QS_ARCHIVE does not match"; return 4; }
+            if [ "$QS_EXT" = zip ]; then
+              QS_ZIP="$dir/$QS_ARCHIVE" QS_TO="$dir/bin" pwsh -NoProfile -Command 'Expand-Archive -LiteralPath $env:QS_ZIP -DestinationPath $env:QS_TO' || return 5
+            else
+              tar -xzf "$dir/$QS_ARCHIVE" -C "$dir/bin" || return 5
+            fi
+            QS_BIN="$dir/bin/secruna$QS_EXE"
+            [ -f "$QS_BIN" ] || return 5
+          }
+          # offline CMD...: run CMD with the network cut (Linux, macOS) or as is (Windows).
+          offline() {
+            case $RUNNER_OS in
+            Linux) sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups -- \
+              env "PATH=$PATH" "HOME=$HOME" "npm_config_cache=${npm_config_cache:-$HOME/.npm}" "$@" ;;
+            macOS) sandbox-exec -p '(version 1)(allow default)(deny network*)' "$@" ;;
+            *) "$@" ;;
+            esac
+          }
+          # check_version CMD...: CMD version prints "secruna <QS_VERSION> ...".
+          check_version() {
+            local out
+            out=$("$@" version) || { say "secruna version failed"; return 1; }
+            say "secruna version: $out"
+            case $out in "secruna $QS_VERSION "*) ;; *) say "want 'secruna $QS_VERSION ...'"; return 1 ;; esac
+          }
+          # scan_sample CHANNEL CMD...: offline scan of the sample repository; exit 1 and SCN-601 in both reports.
+          scan_sample() {
+            local out=$RUNNER_TEMP/report-$1 code=0; shift
+            rm -rf "$out"; mkdir -p "$out"
+            offline "$@" scan --quiet --deterministic --output "md=$out/report.md" --output "json=$out/report.json" "$QS_SAMPLE" || code=$?
+            QS_SCAN_EXIT=$code
+            say "secruna scan (sample repository, network: $QS_OFFLINE): exit $code"
+            [ "$code" -eq 1 ] || { say "want exit 1 (findings at high or above)"; return 1; }
+            grep -q SCN-601 "$out/report.json" && grep -q SCN-601 "$out/report.md" || { say "a report does not name SCN-601"; return 1; }
+          }
+          # finish CHANNEL T0 T1: print the time, add the row, refuse 300 s or more.
+          finish() {
+            local total=$(( $(date +%s) - $2 )) install=$(( $3 - $2 ))
+            say "quick start ($1): install ${install} s, install and scan ${total} s (limit 300 s)"
+            printf '| %s | %s | %s | %s | %s |\n' "$QS_PLATFORM" "$1" "$install" "$QS_SCAN_EXIT" "$QS_OFFLINE" >> "$RUNNER_TEMP/rows.md"
+            [ "$total" -lt 300 ] || { say "the quick start took ${total} s, want under 300 s"; return 1; }
+          }
+          QS
+          # QS-END
+      - name: Negative controls (tampered archive, unsigned checksums, network cut)
+        run: |
+          . "$RUNNER_TEMP/qs.sh"
+          neg=$QS_SERVE/negative
+          mkdir -p "$neg/archive" "$neg/signature"
+          cp "$QS_SERVE/checksums.txt" "$QS_SERVE/checksums.txt.sigstore.json" "$QS_SERVE/$QS_ARCHIVE" "$neg/archive/"
+          printf 'x' >> "$neg/archive/$QS_ARCHIVE"
+          code=0; install_archive "$QS_BASE/negative/archive" "$RUNNER_TEMP/neg-archive" || code=$?
+          [ "$code" -eq 4 ] || { say "NEGATIVE CONTROL: a tampered archive gave $code, want 4 (checksum)"; exit 1; }
+          say "negative control: the tampered archive was refused by the checksum"
+          cp "$QS_SERVE/checksums.txt.sigstore.json" "$neg/archive/$QS_ARCHIVE" "$neg/signature/"
+          sum=$(cd "$neg/signature" && { sha256sum "$QS_ARCHIVE" 2> /dev/null || shasum -a 256 "$QS_ARCHIVE"; } | cut -d' ' -f1)
+          awk -v f="$QS_ARCHIVE" -v s="$sum" '$2 == f { $1 = s; print $1 "  " $2; next } { print }' "$QS_SERVE/checksums.txt" > "$neg/signature/checksums.txt"
+          code=0; install_archive "$QS_BASE/negative/signature" "$RUNNER_TEMP/neg-signature" || code=$?
+          [ "$code" -eq 3 ] || { say "NEGATIVE CONTROL: a changed checksums.txt gave $code, want 3 (signature)"; exit 1; }
+          say "negative control: the changed checksums.txt was refused by cosign"
+          if [ "$QS_OFFLINE" != "not cut" ]; then
+            # The wrapper must run a command at all; otherwise the curl below fails for the wrong reason.
+            offline sh -c 'exit 0' || { say "NEGATIVE CONTROL: $QS_OFFLINE does not run a command"; exit 1; }
+            if offline curl -fsS --max-time 5 -o /dev/null "$QS_BASE/checksums.txt"; then
+              say "NEGATIVE CONTROL: the local server is reachable under $QS_OFFLINE"; exit 1
+            fi
+            say "negative control: no network under $QS_OFFLINE"
+          fi
+      - name: "Quick start: release archive (cosign, SHA-256, extract)"
+        run: |
+          . "$RUNNER_TEMP/qs.sh"
+          t0=$(date +%s)
+          install_archive "$QS_BASE" "$RUNNER_TEMP/qs-archive"
+          check_version "$QS_BIN"
+          t1=$(date +%s)
+          scan_sample archive "$QS_BIN"
+          finish archive "$t0" "$t1"
+      - name: "Quick start: npm"
+        run: |
+          . "$RUNNER_TEMP/qs.sh"
+          app=$RUNNER_TEMP/qs-npm; mkdir -p "$app"; cd "$app"
+          export npm_config_cache="$app/.npm" npm_config_update_notifier=false npm_config_audit=false npm_config_fund=false
+          # A project that depends on the launcher and this platform's package, both from the server.
+          printf '{"name":"app","version":"1.0.0","private":true,"dependencies":{"@secruna/cli":"file:launcher.tgz","@secruna/cli-%s":"file:platform.tgz"}}\n' "$QS_NPM" > package.json
+          t0=$(date +%s)
+          curl -fsSL -o launcher.tgz "$QS_BASE/secruna-cli-$QS_VERSION.tgz"
+          curl -fsSL -o platform.tgz "$QS_BASE/secruna-cli-$QS_NPM-$QS_VERSION.tgz"
+          npm install --offline --ignore-scripts
+          check_version npx --offline --no-install secruna
+          t1=$(date +%s)
+          scan_sample npm npx --offline --no-install secruna
+          finish npm "$t0" "$t1"
+      - name: "Quick start: Homebrew cask (macOS)"
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_ANALYTICS: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          . "$RUNNER_TEMP/qs.sh"
+          brew tap-new --no-git secruna/matrix
+          tap=$(brew --repository secruna/matrix)
+          mkdir -p "$tap/Casks"
+          cp "$QS_SERVE/secruna.rb" "$tap/Casks/secruna.rb"
+          t0=$(date +%s)
+          brew install --cask secruna/matrix/secruna
+          # A snapshot is not notarised: lift the quarantine so that Gatekeeper lets it run.
+          if [ "$QS_MODE" = snapshot ]; then xattr -cr "$(brew --caskroom)/secruna"; fi
+          check_version "$(brew --prefix)/bin/secruna"
+          t1=$(date +%s)
+          scan_sample cask "$(brew --prefix)/bin/secruna"
+          finish cask "$t0" "$t1"
+      - name: CI image install (Linux, snapshot or explicitly public release)
+        if: runner.os == 'Linux' && (inputs.version == 'snapshot' || vars.RELEASE_MODE == 'public')
+        run: |
+          . "$RUNNER_TEMP/qs.sh"
+          repo=ghcr.io/secruna/secruna-ci
+          if [ "$QS_MODE" = snapshot ]; then
+            # The archives are already served; this rebuilds dist/release with both images.
+            make snapshot
+            image=$repo:$QS_VERSION-$QS_GOARCH
+          else
+            digest=$(docker buildx imagetools inspect "$repo:$QS_VERSION" --format '{{.Manifest.Digest}}')
+            printf '%s\n' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'
+            image=$repo@$digest
+            identity="https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$INPUT_VERSION"
+            "$QS_COSIGN" verify --certificate-identity "$identity" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$image"
+            "$QS_COSIGN" verify-attestation --type spdxjson --certificate-identity "$identity" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$image"
+          fi
+          check_version docker run --rm "$image" secruna
+          sh integrations/ci/test/image_test.sh "$image" "$QS_GOARCH" "$QS_VERSION"
+          printf '| %s | ci-image | - | not assessed (install smoke only) | not cut (version only) |\n' "$QS_PLATFORM" >> "$RUNNER_TEMP/rows.md"
+      - name: Rows of this cell
+        id: rows
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          touch "$RUNNER_TEMP/rows.md"
+          cat "$RUNNER_TEMP/rows.md"
+          { echo "$QS_KEY<<ROWS_END"; cat "$RUNNER_TEMP/rows.md"; echo ROWS_END; } >> "$GITHUB_OUTPUT"
+
+  table:
+    name: table
+    needs: [cell]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      table: ${{ steps.table.outputs.table }}
+    env:
+      INPUT_VERSION: ${{ inputs.version }}
+      RELEASE_MODE: ${{ vars.RELEASE_MODE }}
+      CELLS: ${{ needs.cell.result }}
+      ROWS_LINUX_X64: ${{ needs.cell.outputs.linux_x64 }}
+      ROWS_LINUX_ARM64: ${{ needs.cell.outputs.linux_arm64 }}
+      ROWS_MACOS_ARM64: ${{ needs.cell.outputs.macos_arm64 }}
+      ROWS_MACOS_X64: ${{ needs.cell.outputs.macos_x64 }}
+      ROWS_WINDOWS_X64: ${{ needs.cell.outputs.windows_x64 }}
+    steps:
+      - name: Harden the runner (block egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+      - name: The table of the release notes; a missing row or a failed cell fails the job
+        id: table
+        run: |
+          set -euo pipefail
+          want_rows() {
+            case $1 in
+              MACOS_*) echo 3 ;;
+              LINUX_*) if [ "$INPUT_VERSION" = snapshot ] || [ "$RELEASE_MODE" = public ]; then echo 3; else echo 2; fi ;;
+              *) echo 2 ;;
+            esac
+          }
+          out=$RUNNER_TEMP/install-matrix.md
+          {
+            echo '| Platform | Channel | Install seconds | Scan exit code | Network during scan |'
+            echo '|---|---|---|---|---|'
+          } > "$out"
+          bad=0
+          for cell in LINUX_X64 LINUX_ARM64 MACOS_ARM64 MACOS_X64 WINDOWS_X64; do
+            name=ROWS_$cell
+            rows=$(printf '%s\n' "${!name:-}" | awk '/^\| /')
+            n=$(printf '%s\n' "$rows" | awk '/^\| / { n++ } END { print n + 0 }')
+            if [ "$n" -gt 0 ]; then printf '%s\n' "$rows" >> "$out"; else echo "| $cell | all | - | not assessed | - |" >> "$out"; fi
+            if [ "$n" -ne "$(want_rows "$cell")" ]; then echo "::error::$cell: $n rows, want $(want_rows "$cell")"; bad=1; fi
+          done
+          cat "$out" | tee -a "$GITHUB_STEP_SUMMARY"
+          { echo 'table<<TABLE_END'; cat "$out"; echo TABLE_END; } >> "$GITHUB_OUTPUT"
+          [ "$CELLS" = success ] || { echo "::error::a matrix cell did not succeed ($CELLS)"; bad=1; }
+          exit "$bad"
+      # NOT YET: actions/upload-artifact is not on the allow-list of
+      # .github/workflow-policy.yaml. Once it is (pinned by commit), upload the table here:
+      #   uses: actions/upload-artifact@<pinned sha>
+      #   with: { name: install-matrix, path: ${{ runner.temp }}/install-matrix.md }
+      # Until then the table is the job output `table`, the job summary and the log.

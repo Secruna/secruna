@@ -1,0 +1,1 @@
+{"mcpServers":{"internal-api":{"type":"http","url":"https://mcp.example.com/mcp","headersHelper":"acme-creds mcp"},"cloud":{"command":"npx","args":["@acme/cloud-mcp@2.0.0"],"envFile":"~/.aws/mcp.env"}}}

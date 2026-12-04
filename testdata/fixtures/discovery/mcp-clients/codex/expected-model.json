@@ -1,0 +1,276 @@
+{
+  "nodes": [
+    {
+      "kind": "mcp_server",
+      "unit": "user",
+      "file": "~/.codex/config.toml",
+      "scope": "user",
+      "client": "codex",
+      "git_tracked": null,
+      "also_read_by": [],
+      "privacy_restricted": false,
+      "name": "context",
+      "server": "context",
+      "key": "/mcp_servers/context",
+      "transport": "stdio",
+      "command": "npx",
+      "command_line": "npx -y @acme/context-mcp",
+      "command_base": "npx",
+      "args": [
+        "-y",
+        "@acme/context-mcp"
+      ],
+      "cwd": "/home/alice/tools",
+      "env": {
+        "KEY": "value"
+      },
+      "env_keys": [
+        "KEY"
+      ],
+      "url": null,
+      "url_host": null,
+      "url_scheme": null,
+      "headers": {},
+      "header_keys": [],
+      "helper_commands": [],
+      "launch_id": "sl1:71h3r40k4wrjc5f0qhqpmt250h",
+      "pinned": false,
+      "package": {
+        "coordinate": "npm:@acme/context-mcp",
+        "pinned": false
+      },
+      "env_var_names": [
+        "LOCAL_TOKEN"
+      ],
+      "env_file": null,
+      "auth": {},
+      "oauth": null,
+      "approval": {
+        "mode": "writes",
+        "tools": [
+          {
+            "name": "delete",
+            "mode": "approve"
+          }
+        ]
+      },
+      "enabled": true
+    },
+    {
+      "kind": "mcp_server",
+      "unit": "user",
+      "file": "~/.codex/config.toml",
+      "scope": "user",
+      "client": "codex",
+      "git_tracked": null,
+      "also_read_by": [],
+      "privacy_restricted": false,
+      "name": "tracker",
+      "server": "tracker",
+      "key": "/mcp_servers/tracker",
+      "transport": "http",
+      "command": null,
+      "command_line": null,
+      "command_base": null,
+      "args": [],
+      "cwd": null,
+      "env": {},
+      "env_keys": [],
+      "url": "https://mcp.example.com/tracker",
+      "url_host": "mcp.example.com",
+      "url_scheme": "https",
+      "headers": {
+        "X-Org": "acme"
+      },
+      "header_keys": [
+        "X-Org",
+        "Authorization",
+        "X-Api-Key"
+      ],
+      "helper_commands": [
+        {
+          "key": "http_headers_helper",
+          "command": "/home/alice/bin/headers.sh"
+        }
+      ],
+      "launch_id": "sl1:zgev4qstgnz66shey8gwmhz9zg",
+      "pinned": null,
+      "package": null,
+      "env_var_names": [
+        "LINEAR_TOKEN",
+        "API_KEY_ENV"
+      ],
+      "env_file": null,
+      "auth": {},
+      "oauth": null,
+      "approval": {
+        "mode": null,
+        "tools": []
+      },
+      "enabled": false
+    },
+    {
+      "kind": "mcp_server",
+      "unit": "user",
+      "file": "~/.codex/config.toml",
+      "scope": "user",
+      "client": "codex",
+      "git_tracked": null,
+      "also_read_by": [],
+      "privacy_restricted": false,
+      "name": "billing",
+      "server": "billing",
+      "key": "/mcp_servers/billing",
+      "transport": "http",
+      "command": null,
+      "command_line": null,
+      "command_base": null,
+      "args": [],
+      "cwd": null,
+      "env": {},
+      "env_keys": [],
+      "url": "https://billing.example.com/mcp",
+      "url_host": "billing.example.com",
+      "url_scheme": "https",
+      "headers": {},
+      "header_keys": [],
+      "helper_commands": [],
+      "launch_id": "sl1:2d1ambq8e82p56wm40xrqt4m48",
+      "pinned": null,
+      "package": null,
+      "env_var_names": [],
+      "env_file": null,
+      "auth": {},
+      "oauth": {
+        "client_id": "acme-client",
+        "client_secret": "<secret:github_token>"
+      },
+      "approval": {
+        "mode": null,
+        "tools": []
+      },
+      "enabled": null
+    },
+    {
+      "kind": "mcp_server",
+      "unit": "user",
+      "file": "~/.codex/config.toml",
+      "scope": "user",
+      "client": "codex",
+      "git_tracked": null,
+      "also_read_by": [],
+      "privacy_restricted": false,
+      "name": "search",
+      "server": "search",
+      "key": "/plugins/acme/mcp_servers/search",
+      "transport": "stdio",
+      "command": "acme-search-mcp",
+      "command_line": "acme-search-mcp",
+      "command_base": "acme-search-mcp",
+      "args": [],
+      "cwd": null,
+      "env": {},
+      "env_keys": [],
+      "url": null,
+      "url_host": null,
+      "url_scheme": null,
+      "headers": {},
+      "header_keys": [],
+      "helper_commands": [],
+      "launch_id": "sl1:g36fm6cv8gd2z67djp5phe0y6d",
+      "pinned": null,
+      "package": null,
+      "env_var_names": [],
+      "env_file": null,
+      "auth": {},
+      "oauth": null,
+      "approval": {
+        "mode": null,
+        "tools": []
+      },
+      "enabled": null
+    },
+    {
+      "kind": "mcp_server",
+      "unit": "github.com/acme/app",
+      "file": ".codex/config.toml",
+      "scope": "project",
+      "client": "codex",
+      "git_tracked": null,
+      "also_read_by": [],
+      "privacy_restricted": false,
+      "name": "local-db",
+      "server": "local-db",
+      "key": "/mcp_servers/local-db",
+      "transport": "stdio",
+      "command": "./bin/db-mcp",
+      "command_line": "./bin/db-mcp --readonly",
+      "command_base": "db-mcp",
+      "args": [
+        "--readonly"
+      ],
+      "cwd": null,
+      "env": {},
+      "env_keys": [],
+      "url": null,
+      "url_host": null,
+      "url_scheme": null,
+      "headers": {},
+      "header_keys": [],
+      "helper_commands": [],
+      "launch_id": "sl1:0x5asp0k9y1hztbvhnzqt3tg68",
+      "pinned": null,
+      "package": null,
+      "env_var_names": [],
+      "env_file": null,
+      "auth": {},
+      "oauth": null,
+      "approval": {
+        "mode": null,
+        "tools": []
+      },
+      "enabled": null
+    },
+    {
+      "kind": "mcp_server",
+      "unit": "user",
+      "file": "/etc/codex/config.toml",
+      "scope": "managed",
+      "client": "codex",
+      "git_tracked": null,
+      "also_read_by": [],
+      "privacy_restricted": false,
+      "name": "audited",
+      "server": "audited",
+      "key": "/mcp_servers/audited",
+      "transport": "http",
+      "command": null,
+      "command_line": null,
+      "command_base": null,
+      "args": [],
+      "cwd": null,
+      "env": {},
+      "env_keys": [],
+      "url": "https://audit.example.com/mcp",
+      "url_host": "audit.example.com",
+      "url_scheme": "https",
+      "headers": {},
+      "header_keys": [],
+      "helper_commands": [],
+      "launch_id": "sl1:b8r3thc16d1d7prhrng8vqqcne",
+      "pinned": null,
+      "package": null,
+      "env_var_names": [],
+      "env_file": null,
+      "auth": {},
+      "oauth": null,
+      "approval": {
+        "mode": "prompt",
+        "tools": []
+      },
+      "enabled": null
+    }
+  ],
+  "diagnostics": [],
+  "unparsed": []
+}

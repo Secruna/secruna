@@ -1,0 +1,72 @@
+# Licence allow-list. Governance path: a change to this file needs the owner's review
+# (docs/security/sdl.md §3.5, "gate weakening").
+#
+# Format: <scope> <SPDX identifier>, or "tools-exempt-package <package name>". Scopes:
+#   shipped  may be linked into, or distributed with, a deliverable. This is the first row of the
+#            table in docs/architecture/tech-stack.md §2.6. Named libraries from the second row
+#            use module exceptions below, never a broader shipped licence entry.
+#   tools    additionally accepted for build and test tools that are neither linked nor
+#            distributed (the same table, "allowed only as separate tools").
+#
+# Go modules are checked against "shipped" plus "go-module <module> <licence>"
+# exceptions, which cover the exact module and paths below its slash boundary.
+# Exceptions are checked by deps licences on the full go-licenses reports; never by the web gate.
+# The web application is checked twice: "pnpm licenses list --prod" against "shipped", and the full
+# list against "tools".
+
+shipped Apache-2.0
+shipped MIT
+shipped BSD-2-Clause
+shipped BSD-3-Clause
+shipped ISC
+shipped PostgreSQL
+# Public-domain equivalent, no notice duty; project decision (tslib via react-aria-components).
+shipped 0BSD
+
+# Unmodified library; tech-stack.md §2.6, project decision.
+go-module github.com/riverqueue/river MPL-2.0
+
+# Present only in the web build and test tool chain at the bootstrap (none is in the production
+# dependency set, which the check proves on every run):
+tools MPL-2.0        # lightningcss (CSS transformer used by the bundler)
+tools BlueOak-1.0.0  # minimatch (used by the linter)
+tools CC-BY-4.0      # caniuse-lite (browser data used by the bundler)
+tools Python-2.0     # argparse (CLI parser of js-yaml, web lint/test tool chain lockfile)
+
+# Packages of the scope "tools" that are not judged by their licence string. Each line is one
+# named package and needs its reason here. An exempt package is printed on every run.
+#
+# node: the Node.js runtime itself, which pnpm installs at the version pinned in
+# web/package.json (devEngines.runtime). pnpm reports its licence as a list of everything the
+# distribution bundles ("MIT OR BSD OR bsd OR GPLv3 OR ISC OR zlib"), which is not an SPDX
+# identifier. Node.js is a separate tool: it is neither linked into nor distributed with a
+# deliverable (tech-stack.md §2.6, third row). Licence: https://github.com/nodejs/node/blob/main/LICENSE
+tools-exempt-package node
+#
+# type-fest: TypeScript types used only by the web lint/test tool chain. Its licence is the
+# expression "(MIT OR CC0-1.0)", which this file cannot hold as one entry; both alternatives are permissive.
+tools-exempt-package type-fest
+
+# Packages exempt in every scope under exactly the licence string the report gives them; any other licence string of
+# the same package is an offence again. Project decision: the Azure DevOps extension's runtime pulls
+# azure-pipelines-task-lib -> nodejs-file-downloader -> sanitize-filename -> truncate-utf8-bytes -> utf8-byte-length.
+# WTFPL is a permissive, public-domain-like licence without conditions; two of the three also offer MIT or ISC.
+exempt-package-licence utf8-byte-length (WTFPL OR MIT)
+exempt-package-licence truncate-utf8-bytes WTFPL
+exempt-package-licence sanitize-filename WTFPL OR ISC
+
+# Packages of the Azure DevOps extension's packaging tool (tfx-cli, a devDependency: neither linked nor shipped)
+# whose licence string is not an SPDX identifier the list can hold; each was checked against its source and resolves
+# to a licence of this file (project decision). Scope "tools" only.
+#   pako         (MIT AND Zlib): both permissive (Zlib: notice duty only)
+#   jszip        (MIT OR GPL-3.0-or-later): taken under MIT
+#   revalidator  "Apache 2.0": the repository's LICENSE is Apache-2.0
+#   winreg       "BSD": the project's README and current package.json say BSD-2-Clause
+#   cycle        no licence field: cycle.js declares "Public Domain" (Crockford's cycle.js)
+#   onecolor     no licence field: the repository's LICENSE is BSD-3-Clause
+tools-exempt-package pako
+tools-exempt-package jszip
+tools-exempt-package revalidator
+tools-exempt-package winreg
+tools-exempt-package cycle
+tools-exempt-package onecolor

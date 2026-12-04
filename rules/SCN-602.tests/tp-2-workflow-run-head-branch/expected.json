@@ -1,0 +1,18 @@
+[
+  {
+    "rule_id": "SCN-602",
+    "severity": "critical",
+    "scope": "project",
+    "location": {
+      "path": ".github/workflows/after-ci.yml",
+      "start_line": 14,
+      "key": "/jobs/fix/steps/1"
+    },
+    "evidence": {
+      "job": "fix",
+      "trigger": "workflow_run",
+      "checkout_kind": "actions_checkout",
+      "checkout_refuses_fork": false
+    }
+  }
+]

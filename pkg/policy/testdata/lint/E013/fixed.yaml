@@ -1,0 +1,8 @@
+# layer: user
+version: 1
+name: e013
+rules:
+  - id: deploy
+    when: { kind: shell, program: deploy }
+    then: ask
+    reason: "Deploy with the token from the vault."

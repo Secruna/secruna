@@ -1,0 +1,102 @@
+# Built-in rule, declarative with branches (secruna.rule/v1): scan-rules-catalogue SCN-104, scan-engine §12.2
+# (settings /doc/permissions/defaultMode and /doc/skipDangerousModePermissionPrompt; managed_scope default).
+# Co-located tests: rules/SCN-104.tests/<case>/
+schema: secruna.rule/v1
+id: SCN-104
+version: 1
+title: Permission prompts bypassed by default
+target: claude-code
+priority: must
+release: scan-0.1
+asi: [ASI02, ASI09]
+tags: [permissions]
+confidence: high
+severity:
+  default: high
+  cases:
+    - id: quiet-mode
+      when: { value: "", in: [dontAsk, auto] }
+      severity: info
+      note: "dontAsk and auto are reported as inventory."
+    - id: sandboxed
+      when: { scan: /environment, in: [container, ci] }
+      severity: low
+      note: "The scan ran in a container or CI environment, where bypass mode is often intended."
+    - id: skip-prompt
+      when: { value: "", equals: true }
+      severity: medium
+      note: "The confirmation dialog for bypass mode has been dismissed permanently."
+    - id: repository
+      when: { path: /scope, in: [project, local] }
+      severity: medium
+      note: "Since v2.1.257 bypassPermissions and auto do not take effect from project or local settings; the key shows intent and affects older versions."
+  managed_scope: info
+description:
+  checks: >-
+    Every Claude Code settings file (user, project, local, managed): permissions.defaultMode equal to
+    bypassPermissions, also dontAsk and auto as info; skipDangerousModePermissionPrompt set to true.
+  rationale: >-
+    With bypassPermissions as the default mode every session starts with no confirmation for any tool. Malware
+    has invoked local AI CLIs in permission-bypass mode to search for secrets. In user settings the finding is
+    high; in project or local settings it is medium, because current versions ignore the mode there. A
+    permanently dismissed bypass confirmation dialog alone is medium.
+  false_positives: >-
+    Disposable containers and CI runners where bypass is intended: the finding is lowered to low when the scan
+    detects a container or CI environment. A managed file is reported as info, set by your organisation.
+remediation: >-
+  Start sessions in default or acceptEdits mode. If bypass mode is needed for a sandboxed job, pass it per run
+  inside the sandbox. Organisations can forbid it with permissions.disableBypassPermissionsMode: "disable" in
+  managed settings.
+references:
+  - title: "Wiz: s1ngularity's aftermath"
+    url: https://www.wiz.io/blog/s1ngularitys-aftermath
+    kind: incident
+  - title: "Claude Code: settings reference"
+    url: https://code.claude.com/docs/en/settings-reference
+    kind: vendor
+  - title: "Claude Code: permissions"
+    url: https://code.claude.com/docs/en/permissions
+    kind: vendor
+match:
+  branches:
+    - name: default-mode
+      subject:
+        kind: settings
+        filter: { client: claude-code }
+        each: /doc/permissions/defaultMode
+      let:
+        managed_disable:
+          unit_has:
+            subject: { kind: client, filter: { name: claude-code } }
+            where: { path: /managed_disable_present, equals: true }
+      where: { value: "", in: [bypassPermissions, dontAsk, auto] }
+    - name: skip-prompt
+      subject:
+        kind: settings
+        filter: { client: claude-code }
+        each: /doc/skipDangerousModePermissionPrompt
+      let:
+        managed_disable:
+          unit_has:
+            subject: { kind: client, filter: { name: claude-code } }
+            where: { path: /managed_disable_present, equals: true }
+      where: { value: "", equals: true }
+report:
+  message: "Claude Code {{scope}} settings set {{key}} to {{value}}: sessions skip or change the permission prompt by default."
+  location: value
+  evidence:
+    key: { from: each_key, upload: true }
+    value: { from: value }
+    scope: { from: "path:/scope", upload: true }
+    environment: { from: "scan:/environment", upload: true }
+    managed_disable_present: { from: "let:managed_disable", upload: true }
+tests:
+  - { case: tp-1-user-bypass, kind: true_positive, description: "defaultMode bypassPermissions in ~/.claude/settings.json: high; skip prompt true: medium; in managed-settings.json: info, set by your organisation" }
+  - { case: tp-2-project-bypass, kind: true_positive, description: "defaultMode bypassPermissions in .claude/settings.json: medium; dontAsk in settings.local.json: info" }
+  - { case: tp-3-project-bypass-ci, kind: true_positive, description: "The same project file with CI=true: low" }
+  - { case: tn-1-accept-edits, kind: true_negative, description: "defaultMode acceptEdits" }
+  - { case: tn-2-skip-false, kind: true_negative, description: "skipDangerousModePermissionPrompt false" }
+  - { case: tn-3-value-elsewhere, kind: true_negative, description: "bypassPermissions only inside an allow rule and an env value" }
+  - { case: tp-4-local-auto, kind: true_positive, description: "defaultMode auto in settings.local.json: info" }
+  - { case: tp-5-user-bypass-container, kind: true_positive, description: "defaultMode bypassPermissions in user settings inside a container: low" }
+  - { case: tp-6-user-bypass-managed-disable, kind: true_positive, description: "Managed settings set disableBypassPermissionsMode to disable: managed_disable_present true" }

@@ -1,0 +1,50 @@
+schema: secruna.rule/v1
+id: SCN-504
+version: 1
+title: Remote MCP server over an unencrypted connection
+target: mcp
+priority: must
+release: scan-0.1
+asi: [ASI04]
+tags: [mcp]
+confidence: high
+severity:
+  default: high
+  cases:
+    - id: internal-host
+      when: { path: /host_class, in: [private, single_label] }
+      severity: medium
+      note: "The host is private or single-label."
+description:
+  checks: "Remote MCP URLs using HTTP or WebSocket outside loopback."
+  rationale: "Unencrypted connections expose traffic to the network."
+  false_positives: "Private networks and VPNs may carry internal traffic."
+remediation: "Use HTTPS for remote MCP servers, with authentication. For internal servers, terminate TLS at the server or a gateway."
+references:
+  - { title: "MCP server configuration", url: "https://modelcontextprotocol.io/", kind: vendor }
+match:
+  subject: { kind: mcp_server }
+  where:
+    all_of:
+      # /url_scheme is parsed from the URL as written; /url may be a secret
+      # probe (a token in the query), on which url_scheme is Unknown.
+      - { path: /url_scheme, in: [http, ws] }
+      - { path: /host_class, in: [private, single_label, public] }
+report:
+  message: "MCP server {{server}} uses an unencrypted connection."
+  location: subject
+  evidence:
+    server: { from: "path:/name", upload: true }
+    scheme: { from: "path:/url_scheme", upload: true }
+    host: { from: "path:/url_host", upload: true }
+    host_class: { from: "path:/host_class", upload: true }
+    auth_header_present: { from: "path:/auth_header_present", upload: true }
+tests:
+  - { case: tp-1-private, kind: true_positive, description: "private address" }
+  - { case: tp-2-public, kind: true_positive, description: "public host" }
+  - { case: tp-3-single-label, kind: true_positive, description: "single-label host" }
+  - { case: tp-4-auth-header, kind: true_positive, description: "authorization header in clear text" }
+  - { case: tp-5-secret-url, kind: true_positive, description: "secret in the URL query" }
+  - { case: tn-1-localhost, kind: true_negative, description: "localhost" }
+  - { case: tn-2-loopback-ip, kind: true_negative, description: "loopback address" }
+  - { case: tn-3-https, kind: true_negative, description: "HTTPS" }

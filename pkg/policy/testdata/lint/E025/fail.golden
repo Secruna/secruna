@@ -1,0 +1,1 @@
+fail.yaml:5:12: POL-E025 defaults.shell.publish: auto is less strict than ask set by org

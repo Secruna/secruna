@@ -1,0 +1,9 @@
+A failing make gen with 30 lines of stderr that name the copy and the home directory.
+-- pkg/a/version.gen.go --
+package a; const Version = "generated"
+-- Makefile --
+gen:
+	@i=0; while [ $$i -lt 30 ]; do i=$$((i+1)); echo "gen line $$i in $(CURDIR) of $$HOME" >&2; done; exit 1
+
+generated: gen
+	@git diff --exit-code -- '*.gen.go'

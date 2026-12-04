@@ -1,0 +1,26 @@
+# Data list (scan-engine §4.11): agent CLIs with their non-interactive marker (§4.10 definition 2, difference
+# D-8). value: "<program> <marker>"; a marker that starts with "-" is an option (also --option=value), otherwise
+# it is the first positional argument. An entry source names a section of an integration note (design notes, private)
+# and the ids of that file's Sources table; "catalogue" marks the catalogue-only entries of D-8.
+list: gha_agent_clis
+version: 1
+kind: literals
+source: docs/architecture/integrations/github-actions.md §3, §4
+entries:
+  - {value: claude -p, source: "claude-code.md §2.6 [S10]"}
+  - {value: claude --print, source: "claude-code.md §2.6 [S10]"}
+  - {value: codex exec, source: "codex.md §7 [X15]; github-actions.md §4 SGA-012"}
+  - {value: gemini -p, source: "github-actions.md §4 SGA-012"}
+  - {value: gemini --prompt, source: "github-actions.md §4 SGA-012"}
+  - {value: copilot -p, source: "github-actions.md §3.6 [S43][S45]"}
+  - {value: copilot --prompt, source: "github-actions.md §3.6 [S45]"}
+  - {value: agent -p, source: "cursor.md §3.3 [C14]; github-actions.md §3.9 [S49]"}
+  - {value: agent --print, source: "cursor.md §3.3 [C14]"}
+  - {value: cursor-agent -p, source: "cursor.md §3.3 [C14]"}
+  - {value: cursor-agent --print, source: "cursor.md §3.3 [C14]"}
+  - {value: q chat, source: catalogue}
+  - {value: aider --message, source: catalogue}
+  - {value: aider -m, source: catalogue}
+  - {value: opencode run, source: catalogue}
+  - {value: amp -x, source: catalogue}
+  - {value: amp --execute, source: catalogue}

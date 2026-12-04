@@ -1,0 +1,4 @@
+export EDITOR=vim
+alias yolo='claude --dangerously-skip-permissions'
+alias ll='ls -la' gs='git status'
+source ~/.config/acme/env.sh

@@ -1,0 +1,39 @@
+{
+  "source": "Codex PreToolUse payload keys of observed-behaviour.md §2.5 (codex-cli 0.172.0); Codex has no file-read tool, so the read is a shell command; the values are placeholders",
+  "shell": {
+    "session_id": "@SESSION@",
+    "transcript_path": null,
+    "cwd": "@CWD@",
+    "hook_event_name": "PreToolUse",
+    "model": "gpt-6-luna",
+    "permission_mode": "default",
+    "turn_id": "turn-1",
+    "tool_name": "Bash",
+    "tool_use_id": "@ID@",
+    "tool_input": { "command": "@COMMAND@" }
+  },
+  "read": {
+    "session_id": "@SESSION@",
+    "transcript_path": null,
+    "cwd": "@CWD@",
+    "hook_event_name": "PreToolUse",
+    "model": "gpt-6-luna",
+    "permission_mode": "default",
+    "turn_id": "turn-1",
+    "tool_name": "Bash",
+    "tool_use_id": "@ID@",
+    "tool_input": { "command": "cat @PATH@" }
+  },
+  "mcp": {
+    "session_id": "@SESSION@",
+    "transcript_path": null,
+    "cwd": "@CWD@",
+    "hook_event_name": "PreToolUse",
+    "model": "gpt-6-luna",
+    "permission_mode": "default",
+    "turn_id": "turn-1",
+    "tool_name": "mcp__acme__create_issue",
+    "tool_use_id": "@ID@",
+    "tool_input": { "title": "compat" }
+  }
+}

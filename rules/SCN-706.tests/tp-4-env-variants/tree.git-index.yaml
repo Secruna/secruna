@@ -1,0 +1,6 @@
+# .env variants at the root and nested, quoted and exported values. A template file that holds a literal key
+# (not a placeholder) is still a committed credential.
+tracked:
+  - .env.local
+  - .env.example
+  - apps/web/.env.production

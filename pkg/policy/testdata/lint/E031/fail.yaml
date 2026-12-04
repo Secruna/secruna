@@ -1,0 +1,9 @@
+# layer: team
+version: 1
+name: e031
+rules:
+  - id: docs-read-secrets
+    relaxes: protect-secrets
+    when: { kind: file_read, path_glob: ["${workspace}/.env.example"] }
+    then: auto
+    reason: "Example env file."

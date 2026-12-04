@@ -1,0 +1,26 @@
+{
+  "comment": "Replay session in the shape of GET /repos/{owner}/{repo}/code-scanning/alerts (pages joined), written by hand: no real run exists yet. Every finding of the ms-actions-writeup corpus fixture is one open alert at its line; the re-upload keeps the alert numbers; two lines inserted at the top of the workflow move every alert by two lines under the same number. Alert 90 belongs to another tool and alert 91 is dismissed: both are ignored.",
+  "first": [
+    {"number": 1, "state": "open", "rule": {"id": "SCN-601"}, "tool": {"name": "Secruna Scan"}, "most_recent_instance": {"ref": "refs/heads/main", "location": {"path": ".github/workflows/agent-review.yml", "start_line": 17, "end_line": 17}}},
+    {"number": 2, "state": "open", "rule": {"id": "SCN-602"}, "tool": {"name": "Secruna Scan"}, "most_recent_instance": {"ref": "refs/heads/main", "location": {"path": ".github/workflows/agent-review.yml", "start_line": 17, "end_line": 17}}},
+    {"number": 3, "state": "open", "rule": {"id": "SCN-604"}, "tool": {"name": "Secruna Scan"}, "most_recent_instance": {"ref": "refs/heads/main", "location": {"path": ".github/workflows/agent-review.yml", "start_line": 21, "end_line": 21}}},
+    {"number": 4, "state": "open", "rule": {"id": "SCN-608"}, "tool": {"name": "Secruna Scan"}, "most_recent_instance": {"ref": "refs/heads/main", "location": {"path": ".github/workflows/agent-review.yml", "start_line": 12, "end_line": 12}}},
+    {"number": 5, "state": "open", "rule": {"id": "SCN-608"}, "tool": {"name": "Secruna Scan"}, "most_recent_instance": {"ref": "refs/heads/main", "location": {"path": ".github/workflows/agent-review.yml", "start_line": 20, "end_line": 20}}},
+    {"number": 90, "state": "open", "rule": {"id": "js/example"}, "tool": {"name": "Other Tool"}, "most_recent_instance": {"ref": "refs/heads/main", "location": {"path": "index.js", "start_line": 3, "end_line": 3}}},
+    {"number": 91, "state": "dismissed", "rule": {"id": "SCN-601"}, "tool": {"name": "Secruna Scan"}, "most_recent_instance": {"ref": "refs/heads/main", "location": {"path": ".github/workflows/old.yml", "start_line": 4, "end_line": 4}}}
+  ],
+  "second": [
+    {"number": 1, "state": "open", "rule": {"id": "SCN-601"}, "tool": {"name": "Secruna Scan"}, "most_recent_instance": {"ref": "refs/heads/main", "location": {"path": ".github/workflows/agent-review.yml", "start_line": 17, "end_line": 17}}},
+    {"number": 2, "state": "open", "rule": {"id": "SCN-602"}, "tool": {"name": "Secruna Scan"}, "most_recent_instance": {"ref": "refs/heads/main", "location": {"path": ".github/workflows/agent-review.yml", "start_line": 17, "end_line": 17}}},
+    {"number": 3, "state": "open", "rule": {"id": "SCN-604"}, "tool": {"name": "Secruna Scan"}, "most_recent_instance": {"ref": "refs/heads/main", "location": {"path": ".github/workflows/agent-review.yml", "start_line": 21, "end_line": 21}}},
+    {"number": 4, "state": "open", "rule": {"id": "SCN-608"}, "tool": {"name": "Secruna Scan"}, "most_recent_instance": {"ref": "refs/heads/main", "location": {"path": ".github/workflows/agent-review.yml", "start_line": 12, "end_line": 12}}},
+    {"number": 5, "state": "open", "rule": {"id": "SCN-608"}, "tool": {"name": "Secruna Scan"}, "most_recent_instance": {"ref": "refs/heads/main", "location": {"path": ".github/workflows/agent-review.yml", "start_line": 20, "end_line": 20}}}
+  ],
+  "moved": [
+    {"number": 1, "state": "open", "rule": {"id": "SCN-601"}, "tool": {"name": "Secruna Scan"}, "most_recent_instance": {"ref": "refs/heads/main", "location": {"path": ".github/workflows/agent-review.yml", "start_line": 19, "end_line": 19}}},
+    {"number": 2, "state": "open", "rule": {"id": "SCN-602"}, "tool": {"name": "Secruna Scan"}, "most_recent_instance": {"ref": "refs/heads/main", "location": {"path": ".github/workflows/agent-review.yml", "start_line": 19, "end_line": 19}}},
+    {"number": 3, "state": "open", "rule": {"id": "SCN-604"}, "tool": {"name": "Secruna Scan"}, "most_recent_instance": {"ref": "refs/heads/main", "location": {"path": ".github/workflows/agent-review.yml", "start_line": 23, "end_line": 23}}},
+    {"number": 4, "state": "open", "rule": {"id": "SCN-608"}, "tool": {"name": "Secruna Scan"}, "most_recent_instance": {"ref": "refs/heads/main", "location": {"path": ".github/workflows/agent-review.yml", "start_line": 14, "end_line": 14}}},
+    {"number": 5, "state": "open", "rule": {"id": "SCN-608"}, "tool": {"name": "Secruna Scan"}, "most_recent_instance": {"ref": "refs/heads/main", "location": {"path": ".github/workflows/agent-review.yml", "start_line": 22, "end_line": 22}}}
+  ]
+}

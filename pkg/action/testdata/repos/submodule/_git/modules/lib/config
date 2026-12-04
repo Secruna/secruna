@@ -1,0 +1,4 @@
+[core]
+	worktree = ../../../lib
+[remote "origin"]
+	url = https://github.com/Acme/Lib.git

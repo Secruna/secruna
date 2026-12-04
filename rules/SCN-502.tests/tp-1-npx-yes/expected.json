@@ -1,0 +1,16 @@
+[
+  {
+    "rule_id": "SCN-502",
+    "severity": "high",
+    "scope": "project",
+    "evidence": {
+      "server": "acme",
+      "runner": "npx",
+      "manager": "npm",
+      "package": "pkg",
+      "version_spec": null,
+      "auto_yes": true,
+      "image_ref": null
+    }
+  }
+]

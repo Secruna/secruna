@@ -1,0 +1,12 @@
+# Data list (scan-engine §4.11): command prefixes that publish, merge or deploy, lower case, words separated
+# by one space (catalogue SCN-105: an allow rule for one of them followed by a wildcard is over-broad).
+list: publish_command_prefixes
+version: 1
+kind: literals
+source: scan-rules-catalogue.md SCN-105
+entries:
+  - {value: git push}
+  - {value: gh pr merge}
+  - {value: npm publish}
+  - {value: terraform apply}
+  - {value: kubectl apply}

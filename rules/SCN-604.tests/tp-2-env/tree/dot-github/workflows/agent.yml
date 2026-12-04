@@ -1,0 +1,8 @@
+on: issues
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - run: claude -p "$BODY"
+        env:
+          BODY: ${{ github.event.issue.body }}

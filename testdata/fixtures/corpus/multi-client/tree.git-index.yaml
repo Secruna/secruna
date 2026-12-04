@@ -1,0 +1,17 @@
+# The multi-client corpus repository: every file is committed.
+tracked:
+  - .claude/agents/reviewer.md
+  - .claude/settings.json
+  - .codex/config.toml
+  - .cursor/mcp.json
+  - .cursor/rules/style.mdc
+  - .env.example
+  - .github/copilot-instructions.md
+  - .github/workflows/ci.yml
+  - .mcp.json
+  - .vscode/mcp.json
+  - AGENTS.md
+  - CLAUDE.md
+  - Makefile
+  - bin/claude
+  - scripts/format.sh

@@ -1,0 +1,64 @@
+Clean base of every fixture: one module, loaded without a workspace (GOWORK=off), internal/cli reaching pkg/, no
+reference to the platform repository (R1), pkg/a importing a listed third-party module, a test of pkg/a importing a module that is listed for tests only, and a Makefile whose
+target generated names the generated set of rule R10, none of which exists. Each other archive is an overlay on it;
+an empty entry removes a file. For R4 and R5 it takes each allowed route to the network: the hook through
+controlclient, engine and cli through feed, engine through introspect and (in an external test) github, github
+through its sub-package ghsim; discover imports net/url, a standard package that does not import net.
+-- go.mod --
+module github.com/secruna/secruna
+
+go 1.27.0
+
+require (
+	github.com/google/uuid v1.6.0
+	pgregory.net/rapid v1.3.0
+)
+
+replace github.com/google/uuid => ./thirdparty/uuid
+
+replace pgregory.net/rapid => ./thirdparty/rapid
+-- thirdparty/uuid/go.mod --
+module github.com/google/uuid
+-- thirdparty/uuid/uuid.go --
+package uuid
+-- thirdparty/rapid/go.mod --
+module pgregory.net/rapid
+-- thirdparty/rapid/rapid.go --
+package rapid
+-- internal/cli/cli.go --
+package cli; import (_ "github.com/secruna/secruna/pkg/a"; _ "github.com/secruna/secruna/internal/scan/feed")
+-- pkg/a/a.go --
+package a; import _ "github.com/google/uuid"
+-- pkg/a/a_test.go --
+package a; import ("testing"; _ "pgregory.net/rapid"); func TestA(*testing.T) {}
+-- pkg/sign/sign.go --
+package sign
+func FeedRoot() string { return `{"schema":"secruna.keyset/v1","keys":[{"kid":"secruna-feed-root-2026a"}]}` }
+-- internal/controlclient/controlclient.go --
+package controlclient; import _ "net/http"
+-- internal/guard/state/state.go --
+package state
+-- internal/guard/hook/hook.go --
+package hook; import (_ "github.com/secruna/secruna/internal/controlclient"; _ "github.com/secruna/secruna/internal/guard/state")
+-- internal/scan/discover/discover.go --
+package discover; import _ "net/url"
+-- internal/scan/engine/engine.go --
+package engine; import (_ "github.com/secruna/secruna/internal/scan/discover"; _ "github.com/secruna/secruna/internal/scan/feed"; _ "github.com/secruna/secruna/internal/scan/introspect")
+-- internal/scan/engine/engine_test.go --
+package engine_test; import ("testing"; _ "github.com/secruna/secruna/internal/scan/github"); func TestEngine(*testing.T) {}
+-- internal/scan/feed/feed.go --
+package feed; import _ "net/http"
+-- internal/scan/github/github.go --
+package github; import _ "crypto/tls"
+-- internal/scan/github/github_test.go --
+package github; import ("testing"; _ "github.com/secruna/secruna/internal/scan/github/ghsim"); func TestGithub(*testing.T) {}
+-- internal/scan/github/ghsim/ghsim.go --
+package ghsim; import _ "net/http/httptest"
+-- internal/scan/introspect/introspect.go --
+package introspect; import _ "net"
+-- Makefile --
+gen:
+	@true
+
+generated: gen
+	@git diff --exit-code -- '*.gen.go' docs/rules THIRD_PARTY_NOTICES

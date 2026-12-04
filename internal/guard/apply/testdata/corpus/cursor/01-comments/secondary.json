@@ -1,0 +1,9 @@
+{
+  // Cursor CLI configuration.
+  "version": 1,
+  "editor": { "vimMode": false },
+  "permissions": {
+    "allow": ["Shell(ls)", "Shell(git status)"],
+    "deny": [] // none yet
+  }
+}

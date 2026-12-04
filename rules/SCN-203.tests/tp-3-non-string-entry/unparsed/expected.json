@@ -1,0 +1,8 @@
+{
+  "findings": [
+    {"rule_id":"SCN-203","path":".cursor/environment.json","severity":"medium"}
+  ],
+  "not_assessed": [
+    {"rule_id":"SCN-203","path":".cursor/worktrees.json","reason":"input_unparsed"}
+  ]
+}

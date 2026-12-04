@@ -1,0 +1,76 @@
+# scan-rules-catalogue §4.6; null-aware declaration check (project decision).
+schema: secruna.rule/v1
+id: SCN-607
+version: 1
+title: Agent job has no explicit or an excessive token scope
+target: gha
+priority: must
+release: scan-0.1
+asi: [ASI03]
+tags: [permissions, gha]
+confidence: high
+severity:
+  default: medium
+  cases:
+    - id: oidc-login
+      when:
+        all_of:
+          - {path: /permissions_effective/id-token, equals: write}
+          - {path: /oidc_login_steps, length_gt: 0}
+      severity: high
+description:
+  checks: Agent jobs with no permission declaration or write scopes outside contents, pull-requests and issues.
+  rationale: Extra token scopes increase the operations available to an agent job.
+  false_positives: Release agents may need additional write scopes; review the named scopes.
+remediation: "Declare permissions: on the job and grant only what the agent's task needs. Move cloud deployment to a separate job the agent cannot influence."
+references:
+  - title: GitHub Actions integration contract
+    url: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+    kind: vendor
+match:
+  branches:
+    # An unread local action leaves agent_steps Unknown. Visiting that value
+    # preserves not-assessed even when the known token scopes are narrow.
+    - name: agent-assessment
+      subject: {kind: job, filter: {client: github-actions}, each: /agent_steps}
+      where: {value: '', type: 'null'}
+    - name: undeclared
+      subject: {kind: job, filter: {client: github-actions}}
+      where:
+        all_of:
+          - {path: /agent_steps, length_gt: 0}
+          - {path: /permissions_declared, type: 'null'}
+          - unit_has:
+              subject: {kind: workflow}
+              where: {path: /permissions, exists: false}
+              same: [file]
+    # write-all is expanded by the producer into effective write scopes.
+    # Using that map also respects a job's override of workflow write-all.
+    - name: excessive
+      subject:
+        kind: job
+        filter: {client: github-actions}
+        each: /permissions_effective/*
+      where:
+        all_of:
+          - {path: /agent_steps, length_gt: 0}
+          - {value: '', equals: write}
+          - {each_key: true, not_in: [contents, pull-requests, issues]}
+report:
+  message: "Agent job has undeclared or additional token scopes; review its permissions."
+  location: subject
+  aggregate: subject
+  evidence:
+    workflow: {from: 'path:/workflow'}
+    job: {from: 'path:/id'}
+    permissions: {from: 'path:/permissions_effective'}
+    unexpected_scopes: {from: each_key}
+    oidc_login_steps: {from: 'path:/oidc_login_steps'}
+tests:
+  - {case: tp-1-absent, kind: true_positive, description: Neither level declares permissions; effective permissions remain unknown.}
+  - {case: tp-2-packages, kind: true_positive, description: Packages write is named.}
+  - {case: tp-3-write-all, kind: true_positive, description: Write-all grants unexpected write scopes.}
+  - {case: tp-4-oidc, kind: true_positive, description: Token write and same-job OIDC login are high.}
+  - {case: tn-1-contents, kind: true_negative, description: Contents read only.}
+  - {case: tn-2-expected, kind: true_negative, description: Expected write scopes only.}
+  - {case: tn-3-no-agent, kind: true_negative, description: No agent step.}

@@ -1,0 +1,1 @@
+fail.yaml:7:56: POL-E042 two_person and allow_self_approval exclude each other

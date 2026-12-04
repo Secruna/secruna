@@ -1,0 +1,16 @@
+SEC-7 holds: a build without any tag embeds a root key set and the envelope of a feed key set whose key ids carry no
+test marker (the upper-case marker of the first file is in its note, not in a key id).
+-- pkg/sign/sign.go --
+package sign
+
+import _ "embed"
+
+//go:embed keysets/feed-root.json
+var feedRoot string
+
+//go:embed keysets/feed.dsse.json
+var feedKeySet string
+-- pkg/sign/keysets/feed-root.json --
+{"schema":"secruna.keyset/v1","note":"not a TEST key","keys":[{"kid":"secruna-feed-root-2026a"}]}
+-- pkg/sign/keysets/feed.dsse.json --
+{"payloadType":"application/vnd.secruna.keyset.v1+json","payload":"eyJzY2hlbWEiOiJzZWNydW5hLmtleXNldC92MSIsImtleXMiOlt7ImtpZCI6InNlY3J1bmEtZmVlZC0yMDI2YSJ9XX0=","signatures":[]}

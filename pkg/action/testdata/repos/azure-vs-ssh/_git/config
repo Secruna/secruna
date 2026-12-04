@@ -1,0 +1,6 @@
+[core]
+	repositoryformatversion = 0
+	bare = false
+[remote "origin"]
+	url = acme@vs-ssh.visualstudio.com:v3/acme/project/app
+	fetch = +refs/heads/*:refs/remotes/origin/*

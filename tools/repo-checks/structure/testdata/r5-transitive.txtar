@@ -1,0 +1,5 @@
+R5 (a): a scan package reaches net/http through a package outside internal/scan.
+-- internal/platform/paths/paths.go --
+package paths; import _ "net/http"
+-- internal/scan/discover/discover.go --
+package discover; import _ "github.com/secruna/secruna/internal/platform/paths"

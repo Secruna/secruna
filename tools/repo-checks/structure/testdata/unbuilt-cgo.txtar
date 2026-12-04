@@ -1,0 +1,11 @@
+A pkg/ file only for builds with cgo. The graphs are loaded with CGO_ENABLED=0 on every platform, as the
+release is built, so no graph builds it and the check fails closed. With cgo on, the graph of a host with a C
+compiler would build it and report R3 instead.
+-- pkg/b/b.go --
+package b
+-- pkg/b/b_cgo.go --
+//go:build cgo
+
+package b
+
+import _ "os/exec"

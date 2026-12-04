@@ -1,0 +1,123 @@
+# Secruna Control — Helm values (example for a 300-developer installation).
+# Chart: oci://ghcr.io/secruna/charts/secruna-control. Every key is described in the deployment design notes (private).
+image:
+  repository: ghcr.io/secruna/secruna-control
+  tag: ""                      # empty = the chart's appVersion
+  digest: ""                   # optional sha256 digest; takes precedence over tag
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+publicUrl: https://control.example.internal        # external URL of the API and web application
+gatewayPublicUrl: https://mcp.example.internal     # external URL of the MCP gateway; empty disables the gateway role
+
+api:
+  replicas: 2
+  resources:
+    requests: { cpu: 250m, memory: 256Mi }
+    limits: { memory: 512Mi }
+worker:
+  replicas: 1
+  resources:
+    requests: { cpu: 250m, memory: 384Mi }
+    limits: { memory: 768Mi }
+gateway:
+  enabled: true
+  replicas: 2
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { memory: 384Mi }
+migrate:
+  enabled: true                # pre-install and pre-upgrade Job running `secruna-control migrate up`
+  backoffLimit: 0
+
+database:
+  host: postgres.example.internal
+  port: 5432
+  name: secruna
+  sslMode: verify-full
+  caSecret: { name: secruna-db-ca, key: ca.crt }
+  # One Secret with a password per database role. The roles are created by bootstrap-roles.sql.
+  credentialsSecret: secruna-db-credentials        # keys: app, migrator, retention
+  pool: { maxConns: 20, retentionMaxConns: 2 }
+
+auth:
+  providers:
+    oidc:
+      enabled: true
+      issuer: https://login.example.internal/realms/engineering
+      clientId: secruna-control
+      clientSecret: { name: secruna-oidc, key: client-secret }
+      tenantClaim: ""          # optional claim that names the provider tenant
+      displayName: Company SSO
+    google: { enabled: false }
+    microsoft: { enabled: false }
+    github: { enabled: false }
+  session: { idleMinutes: 480, absoluteMinutes: 720 }
+  bootstrapOwner: platform-admin@example.internal   # SEC-115: SECRUNA_BOOTSTRAP_OWNER (issuer|subject or verified e-mail)
+  allowOrgCreation: false                           # SECRUNA_ALLOW_ORG_CREATION; closed after the first organisation
+
+secretStore:
+  adapter: db-envelope         # db-envelope | aws-secrets-manager
+  dbEnvelope:
+    kekSecret: { name: secruna-kek, key: kek }     # 32 random bytes, base64
+signer:
+  adapter: file                # file | aws-kms
+  file:
+    keysSecret: secruna-signing-keys               # audit key; per-organisation bundle keys are kept in the secret store
+objectStore:
+  adapter: s3                  # s3 | filesystem
+  s3:
+    endpoint: https://s3.example.internal
+    region: eu-west-2
+    bucket: secruna-control
+    forcePathStyle: true
+    credentialsSecret: secruna-s3                  # keys: access-key-id, secret-access-key
+  filesystem:
+    existingClaim: ""          # PersistentVolumeClaim, when adapter is filesystem
+
+email:
+  smtp:
+    host: smtp.example.internal
+    port: 587
+    from: secruna@example.internal
+    credentialsSecret: secruna-smtp                # keys: username, password
+    startTls: true
+
+slack:
+  transport: socket            # http | socket (socket needs no inbound from Slack); the app is created from the manifest
+teams:
+  enabled: false
+  transport: http              # http | socket (preview)
+
+licence:
+  secret: { name: secruna-licence, key: licence.dsse.json }
+
+observability:
+  logLevel: info
+  otlpEndpoint: ""             # e.g. http://otel-collector.observability:4317 ; empty = no export
+  metrics: { enabled: true, serviceMonitor: false }
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations: {}
+  hosts:
+    control: control.example.internal
+    gateway: mcp.example.internal
+  tls:
+    secretName: secruna-control-tls
+
+networkPolicy:
+  enabled: true
+  allowEgressCidrs: []         # extra destinations, e.g. upstream MCP servers on private addresses
+podDisruptionBudget: { enabled: true, minAvailable: 1 }
+serviceAccount: { create: true, annotations: {} }
+podSecurityContext: { runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532, seccompProfile: { type: RuntimeDefault } }
+containerSecurityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+features:
+  gatewayStdioContainers: false      # FR-5.10, self-hosted only
+  allowPrivateUpstreams: false       # let the gateway reach private addresses

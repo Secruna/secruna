@@ -1,0 +1,173 @@
+# Gate G12: the names deny-list (docs/security/sdl.md §2.1, requirement SEC-131).
+#
+# This workflow needs a secret: the list itself, in the secret SECRUNA_DENYLIST (newline-separated)
+# of the environment `names`. It fails closed: with the secret missing, empty or shorter than five
+# entries the check exits with code 2, "deny-list missing: failing closed". The job `self-test`
+# proves that on every run.
+#
+# Fork design (sdl.md §2.3 "Triggers", SEC-127). A pull request from a fork receives no
+# secrets on `pull_request`, so pull requests are checked on `pull_request_target`: the workflow
+# file and the check come from the base branch, never from the change. The job `pull-request`
+# checks out the BASE only, reads the changed files, their names and the commit messages through
+# the API as data into the runner's temporary directory, and matches them. Nothing of the change is
+# executed, and the step that holds the secret runs only the check built from the base. Matches are
+# printed as file, line and the ordinal of the term, never the term. `tools/repo-checks workflows`
+# (rule W4) refuses a ref or repository input, a head expression or a git fetch in this file, and
+# any command of a run: step that is not on its allow-list (so nothing of the change is executed).
+#
+# No concurrency group: on pull_request_target github.ref is the base branch, so runs of different
+# pull requests would cancel each other.
+#
+# The owner-identifier check (NFR-0.8) runs in the same two jobs with the same design: its
+# list comes from the secret SECRUNA_OWNER_IDS of the environment `names`, it fails closed without it
+# ("owner-identifier list missing: failing closed"), and it prints file, line and ordinal, never an entry.
+#
+# STATUS: local only. The repository has no remote and the secret does not exist anywhere.
+name: names
+
+on:
+  push:
+    branches: [main]
+  # The trigger zizmor warns about is the design here (SEC-127): see the header; rule W4 guards it.
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
+
+permissions: {}
+
+jobs:
+  denylist:
+    name: denylist
+    if: github.event_name == 'push'
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 10
+    # Secrets live in environments only, never at repository level (sdl.md §2.3).
+    environment: names
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Files, file names and commit history against the deny-list
+        env:
+          SECRUNA_DENYLIST: ${{ secrets.SECRUNA_DENYLIST }}
+        run: make names
+      - name: Files, file names and commit history against the owner-identifier list
+        env:
+          SECRUNA_OWNER_IDS: ${{ secrets.SECRUNA_OWNER_IDS }}
+        run: make ownerids
+
+  pull-request:
+    name: pull-request
+    if: github.event_name == 'pull_request_target'
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 15
+    environment: names
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out the base branch (never the change)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build the check from the base branch
+        run: make repo-checks
+      - name: Read the change through the API, as data
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_CONFIG_GLOBAL: /dev/null
+        run: |
+          set -eu
+          TREE="$RUNNER_TEMP/change"
+          mkdir -p "$TREE"
+          gh api "repos/$REPO/pulls/$PR" --jq '.changed_files, .commits, .title, .body // ""' >"$RUNNER_TEMP/pull.txt"
+          files=$(sed -n 1p "$RUNNER_TEMP/pull.txt")
+          commits=$(sed -n 2p "$RUNNER_TEMP/pull.txt")
+          if [ "$files" -gt 3000 ] || [ "$commits" -gt 250 ]; then
+            echo "names: the API lists at most 3000 files and 250 commits: failing closed"; exit 2
+          fi
+          gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" \
+            --jq '.[] | [.status, .sha, (.filename | @base64)] | @tsv' >"$RUNNER_TEMP/files.tsv"
+          if [ "$(wc -l <"$RUNNER_TEMP/files.tsv")" -ne "$files" ]; then
+            echo "names: the list of changed files is incomplete: failing closed"; exit 2
+          fi
+          while IFS="$(printf '\t')" read -r status blob encoded; do
+            if [ "$status" = removed ]; then continue; fi
+            path=$(printf '%s' "$encoded" | base64 -d)
+            case "/$path/" in
+              //*|*/../*|*/./*|*/.git/*) echo "names: a changed path was refused: failing closed"; exit 2 ;;
+            esac
+            mkdir -p "$TREE/$(dirname "$path")"
+            gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/git/blobs/$blob" >"$TREE/$path" </dev/null
+          done <"$RUNNER_TEMP/files.tsv"
+          gh api --paginate "repos/$REPO/pulls/$PR/commits?per_page=100" \
+            --jq '.[].commit | .author.name, .author.email, .committer.name, .committer.email, .message' \
+            >>"$RUNNER_TEMP/pull.txt"
+          git -C "$TREE" init -q
+          git -C "$TREE" add -f -A
+      - name: Changed files, their names, commit messages, title and description against the deny-list
+        env:
+          SECRUNA_DENYLIST: ${{ secrets.SECRUNA_DENYLIST }}
+        run: |
+          set -eu
+          TREE="$RUNNER_TEMP/change"
+          "$GITHUB_WORKSPACE/.cache/bin/repo-checks" names -text "$RUNNER_TEMP/pull.txt"
+          if [ -n "$(git -C "$TREE" ls-files)" ]; then
+            "$GITHUB_WORKSPACE/.cache/bin/repo-checks" names -root "$TREE"
+          fi
+      - name: The same, against the owner-identifier list
+        env:
+          SECRUNA_OWNER_IDS: ${{ secrets.SECRUNA_OWNER_IDS }}
+        run: |
+          set -eu
+          TREE="$RUNNER_TEMP/change"
+          "$GITHUB_WORKSPACE/.cache/bin/repo-checks" ownerids -text "$RUNNER_TEMP/pull.txt"
+          if [ -n "$(git -C "$TREE" ls-files)" ]; then
+            "$GITHUB_WORKSPACE/.cache/bin/repo-checks" ownerids -root "$TREE"
+          fi
+
+  self-test:
+    name: self-test
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Without a list the check must fail with exit code 2
+        run: make names-self-test

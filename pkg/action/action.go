@@ -1,0 +1,183 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package action
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/secruna/secruna/pkg/canon"
+	"github.com/secruna/secruna/pkg/schema"
+)
+
+// Action is the normalised tool call secruna.action/v1 (guard-classification §2.1). It is
+// the record type of pkg/schema, so that one Go type carries the member names and the
+// omission rules of the schema. Three members hold content: see ContentMembers.
+type Action = schema.Action
+
+// ErrPresence is wrapped by the error for an action that the schema accepts and that breaks a
+// presence or absence rule of guard-classification §2.1.
+var ErrPresence = errors.New("action: a member is present or absent against the rules")
+
+// ContentMembers names the members of an Action that hold content of the tool call
+// (guard-classification §2.2). They exist in memory and in `explain` output only: every
+// projection of an Action, such as the event record, is built from WithoutContent.
+func ContentMembers() []string {
+	return []string{"mcp.args", "shell.command", "secrets[].fingerprint"}
+}
+
+// WithoutContent returns a copy of a with the members of ContentMembers emptied; a itself is
+// not changed. The result is the input of a projection. shell.command stays in its encoding as
+// the empty string, because the schema requires the member.
+func WithoutContent(a Action) Action {
+	if a.Shell != nil {
+		shell := *a.Shell
+		shell.Command = ""
+		a.Shell = &shell
+	}
+
+	if a.MCP != nil {
+		mcp := *a.MCP
+		mcp.Args = nil
+		a.MCP = &mcp
+	}
+
+	if a.Secrets != nil {
+		secrets := make([]schema.Secret, len(a.Secrets))
+		for i, s := range a.Secrets {
+			s.Fingerprint = ""
+			secrets[i] = s
+		}
+
+		a.Secrets = secrets
+	}
+
+	return a
+}
+
+// Validate reports whether a is a valid secruna.action/v1: its encoding matches the schema
+// action-v1 and it keeps the presence and absence rules of guard-classification §2.1.
+func Validate(a Action) error {
+	_, err := Encode(a)
+
+	return err
+}
+
+// Encode returns the JSON form of a. An absent member is omitted and never null; a slice that
+// is always present is written as [] when it is nil. Encode returns no bytes and an error for
+// an action that Validate refuses.
+func Encode(a Action) ([]byte, error) {
+	doc, err := json.Marshal(present(a))
+	if err != nil {
+		return nil, fmt.Errorf("action: encode: %w", err)
+	}
+
+	if err := schema.Validate(schema.ActionV1, doc); err != nil {
+		return nil, fmt.Errorf("action: %w", err)
+	}
+
+	if err := checkPresence(a); err != nil {
+		return nil, err
+	}
+
+	return doc, nil
+}
+
+// Decode returns the action in doc. It returns the zero Action and an error for a document
+// that is not a valid secruna.action/v1, so null is not a way to write an absent member.
+// Documents must fit schema.MaxDocumentSize and have a canonical form (conventions §4),
+// including unique member names at every depth and at most 512 levels of nesting.
+func Decode(doc []byte) (Action, error) {
+	if len(doc) > schema.MaxDocumentSize {
+		return Action{}, fmt.Errorf("action: %w", schema.ErrTooLarge)
+	}
+
+	// Reject ambiguous JSON before either parser can collapse duplicate members. Keep
+	// the original bytes for validation and decoding so number spellings are preserved.
+	if _, err := canon.Transform(doc); err != nil {
+		return Action{}, fmt.Errorf("action: decode: %w", err)
+	}
+
+	if err := schema.Validate(schema.ActionV1, doc); err != nil {
+		return Action{}, fmt.Errorf("action: %w", err)
+	}
+
+	var a Action
+	if err := json.Unmarshal(doc, &a); err != nil {
+		return Action{}, fmt.Errorf("action: decode: %w", err)
+	}
+
+	if err := checkPresence(a); err != nil {
+		return Action{}, err
+	}
+
+	return a, nil
+}
+
+// checkPresence checks the rules of guard-classification §2.1 that the schema does not
+// express: time is always present, and shell, mcp, fetch and subagent are present only for
+// their kind. The schema requires shell, mcp and fetch for their kind.
+func checkPresence(a Action) error {
+	tests := []struct {
+		member  string
+		present bool
+		kind    string
+	}{
+		{"shell", a.Shell != nil, "shell"},
+		{"mcp", a.MCP != nil, "mcp_call"},
+		{"fetch", a.Fetch != nil, "net_fetch"},
+		{"subagent", a.Subagent != nil, "subagent"},
+	}
+
+	for _, tt := range tests {
+		if tt.present && a.Kind != tt.kind {
+			return fmt.Errorf("%w: %s is present and the kind is not %s", ErrPresence, tt.member, tt.kind)
+		}
+	}
+
+	if a.Time == nil {
+		return fmt.Errorf("%w: time is absent", ErrPresence)
+	}
+
+	return nil
+}
+
+// present returns a with every slice that the schema requires made non-nil, without changing
+// what a shares with the caller.
+func present(a Action) Action {
+	a.WorkspaceRoots = nonNil(a.WorkspaceRoots)
+	a.Paths = nonNil(a.Paths)
+	a.Hosts = nonNil(a.Hosts)
+	a.Secrets = nonNil(a.Secrets)
+
+	if a.Shell != nil {
+		shell := *a.Shell
+		shell.Tags = nonNil(shell.Tags)
+		shell.Segments = make([]schema.Segment, len(a.Shell.Segments))
+
+		for i, seg := range a.Shell.Segments {
+			seg.Tags = nonNil(seg.Tags)
+			shell.Segments[i] = seg
+		}
+
+		a.Shell = &shell
+	}
+
+	if a.MCP != nil {
+		mcp := *a.MCP
+		mcp.ArgKeys = nonNil(mcp.ArgKeys)
+		a.MCP = &mcp
+	}
+
+	return a
+}
+
+func nonNil[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+
+	return s
+}

@@ -1,0 +1,19 @@
+# Fixture: top-level write permissions (rule W1).
+name: fixture
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions: write-all
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make check

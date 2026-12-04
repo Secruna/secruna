@@ -1,0 +1,10 @@
+# layer: org
+# control: true
+# groups: leads,platform
+version: 1
+name: e041
+rules:
+  - id: push-main
+    when: { kind: shell, program: git, subcommand: push }
+    then: { ask: { approvers: leads } }
+    reason: "Push."

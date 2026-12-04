@@ -1,0 +1,56 @@
+{
+  "nodes": [
+    {
+      "kind": "mcp_server",
+      "unit": "user",
+      "file": "~/Library/Application Support/Claude/claude_desktop_config.json",
+      "scope": "user",
+      "client": "claude-desktop",
+      "git_tracked": null,
+      "also_read_by": [],
+      "privacy_restricted": false,
+      "name": "filesystem",
+      "server": "filesystem",
+      "key": "/mcpServers/filesystem",
+      "transport": "stdio",
+      "command": "npx",
+      "command_line": "npx -y @acme/fs-mcp@0.3.0 /home/alice/Documents",
+      "command_base": "npx",
+      "args": [
+        "-y",
+        "@acme/fs-mcp@0.3.0",
+        "/home/alice/Documents"
+      ],
+      "cwd": null,
+      "env": {
+        "FS_MODE": "${FS_MODE}"
+      },
+      "env_keys": [
+        "FS_MODE"
+      ],
+      "url": null,
+      "url_host": null,
+      "url_scheme": null,
+      "headers": {},
+      "header_keys": [],
+      "helper_commands": [],
+      "launch_id": "sl1:faafgt298tdb2w1vsrjm6y3ea2",
+      "pinned": true,
+      "package": {
+        "coordinate": "npm:@acme/fs-mcp@0.3.0",
+        "pinned": true
+      },
+      "env_var_names": [],
+      "env_file": null,
+      "auth": {},
+      "oauth": null,
+      "approval": {
+        "mode": null,
+        "tools": []
+      },
+      "enabled": null
+    }
+  ],
+  "diagnostics": [],
+  "unparsed": []
+}

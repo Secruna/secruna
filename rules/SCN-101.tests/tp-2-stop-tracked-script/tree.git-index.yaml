@@ -1,0 +1,2 @@
+# The settings and the formatting script are committed: the catalogue's false-positive case, lowered to medium
+tracked: [.claude/settings.json, .claude/hooks/format.sh]

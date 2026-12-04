@@ -1,0 +1,6 @@
+{
+  "env": {
+    "ANTHROPIC_AUTH_TOKEN": "{{secret:anthropic_key:1}}"
+  },
+  "apiKeyHelper": "node scripts/print-key.js"
+}

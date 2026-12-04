@@ -1,0 +1,5 @@
+The real-world fixtures are owed by the precision milestone and are not in the repository yet.
+They need sources pinned in testdata/corpus/precision/repos.yaml by a run the owner approved for read-only
+network use. While this file is the only entry here, TestCorpusRealWorld and TestRealWorldCorpus skip, and
+tools/gen/anonymise refuses the corpus (exit 2). The change that adds the fixtures deletes this file;
+both tests fail if it stays beside any fixture.

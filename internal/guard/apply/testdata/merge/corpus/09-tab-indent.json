@@ -1,0 +1,6 @@
+{
+	"model": "opus",
+	"permissions": {
+		"allow": ["WebFetch(domain:example.com)"]
+	}
+}

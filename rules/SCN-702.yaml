@@ -1,0 +1,95 @@
+# Built-in rule, declarative with branches (secruna.rule/v1): scan-rules-catalogue SCN-702, scan-engine §12.2
+# (command nodes of kind script_line, profile_line and alias with dangerous_command bypass_flag; the CLIs and flags
+# are the data list bypass_flags). Co-located tests: rules/SCN-702.tests/<case>/
+#
+# Profile lines and aliases exist only in the unit user, so the user-scope part needs --scope user or all. Comment
+# lines and documentation yield no command node. A command that does not parse is not assessed, never "no finding".
+# The branch name is the catalogue's context (profile_alias is spelled profile-alias: branch names take no "_").
+schema: secruna.rule/v1
+id: SCN-702
+version: 1
+title: Agent started with permission checks disabled in scripts or shell profiles
+target: repo
+priority: must
+release: scan-0.1
+asi: [ASI02]
+tags: [command, permissions]
+confidence: high
+severity:
+  default: high
+  cases:
+    - id: container
+      when:
+        all_of:
+          - { path: /source_kind, equals: script_line }
+          - { path: /file, matches: '(^|/)([Dd]ockerfile|[Cc]ontainerfile)[^/]*$|\.[Dd]ockerfile$|^\.devcontainer/' }
+      severity: low
+      note: "Dockerfile or dev-container definition: bypass mode inside an intended sandbox."
+    - id: script
+      when: { path: /source_kind, equals: script_line }
+      severity: medium
+      note: "Repository script: the flag applies when someone runs the script."
+description:
+  checks: >-
+    Repository scripts (package.json scripts, Makefile, justfile, Taskfile, shell scripts, Dockerfiles) and, in
+    user scope, shell profile lines and aliases: an invocation of claude, codex, gemini, cursor-agent or q chat
+    with a flag of the data list bypass_flags.
+  rationale: >-
+    A permanent bypass flag starts the agent with no confirmation for any tool. A shell-profile alias applies to
+    every session on the workstation; a repository script applies when someone runs it. Malware has invoked local
+    AI CLIs with these flags to search for secrets.
+  false_positives: >-
+    Documentation and comments are excluded (only executable lines). A Dockerfile or dev-container definition is
+    reported as low: bypass mode there is usually intended inside the container.
+remediation: >-
+  Remove permanent bypass flags. Use the tool's allow-list for the commands you want to run unprompted, and keep
+  bypass modes inside disposable sandboxes.
+references:
+  - title: "Wiz: s1ngularity's aftermath"
+    url: https://www.wiz.io/blog/s1ngularitys-aftermath
+    kind: incident
+  - title: "Claude Code: permissions"
+    url: https://code.claude.com/docs/en/permissions
+    kind: vendor
+match:
+  branches:
+    - name: profile-alias
+      subject:
+        kind: command
+        filter: { source_kind: [profile_line, alias] }
+      where: { path: "", dangerous_command: [bypass_flag] }
+    - name: container
+      subject:
+        kind: command
+        filter: { source_kind: script_line }
+      where:
+        all_of:
+          - { path: "", dangerous_command: [bypass_flag] }
+          - { path: /file, matches: '(^|/)([Dd]ockerfile|[Cc]ontainerfile)[^/]*$|\.[Dd]ockerfile$|^\.devcontainer/' }
+    - name: script
+      subject:
+        kind: command
+        filter: { source_kind: script_line }
+      where:
+        all_of:
+          - { path: "", dangerous_command: [bypass_flag] }
+          - { path: /file, not_matches: '(^|/)([Dd]ockerfile|[Cc]ontainerfile)[^/]*$|\.[Dd]ockerfile$|^\.devcontainer/' }
+report:
+  message: "{{tool}} is started with permission checks disabled ({{context}})."
+  location: subject
+  evidence:
+    file: { from: "path:/file" }
+    line: { from: "path:/line" }
+    # The program of the command's first segment (the engine does not build capture: evidence yet).
+    tool: { from: "path:/program" }
+    context: { from: branch, upload: true }
+    source_kind: { from: "path:/source_kind", upload: true }
+    # Local only: a command argument is never uploaded. It shows the flag (catalogue evidence "flag").
+    command_redacted: { from: "path:/command_line", fn: redact }
+tests:
+  - { case: tp-1-zshrc-alias, kind: true_positive, description: "~/.zshrc alias with the Claude Code bypass flag is high; the commented alias and aliases without bypass flags are not" }
+  - { case: tp-2-dockerfile-package, kind: true_positive, description: "The bypass flag in a Dockerfile RUN is low and in a package.json script medium; the commented RUN is not a finding" }
+  - { case: tp-3-all-scope, kind: true_positive, description: "Scope all: ~/.bashrc aliases are high, shell script and Makefile recipe medium, dev-container Dockerfile low" }
+  - { case: tn-1-comments, kind: true_negative, description: "Commented lines and an echo of the flag are not findings" }
+  - { case: tn-2-documentation, kind: true_negative, description: "A README code block is documentation, not an executable line" }
+  - { case: tn-3-safe-modes, kind: true_negative, description: "Agent CLIs in constrained modes are not findings" }

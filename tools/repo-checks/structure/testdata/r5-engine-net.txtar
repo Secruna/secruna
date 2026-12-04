@@ -1,0 +1,4 @@
+R5 (a): engine, an importer of the exempt packages (exemptImporters), is not exempt itself. It imports net/http
+directly, beside its allowed routes through feed and introspect.
+-- internal/scan/engine/engine.go --
+package engine; import (_ "github.com/secruna/secruna/internal/scan/discover"; _ "github.com/secruna/secruna/internal/scan/feed"; _ "github.com/secruna/secruna/internal/scan/introspect"; _ "net/http")

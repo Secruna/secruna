@@ -1,0 +1,6 @@
+SEC-7: non-test code of pkg/sign and of a package below it imports os and syscall, so an environment variable could
+change the key set.
+-- pkg/sign/sign.go --
+package sign; import _ "os"
+-- pkg/sign/keysets/keysets.go --
+package keysets; import _ "syscall"

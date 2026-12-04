@@ -1,0 +1,4 @@
+R1 only: a Go file names a command of the platform module in a go:generate line, which no import graph sees.
+-- internal/cli/cli.go --
+package cli; import (_ "github.com/secruna/secruna/pkg/a"; _ "github.com/secruna/secruna/internal/scan/feed")
+//go:generate go run github.com/secruna/platform/cmd/gen

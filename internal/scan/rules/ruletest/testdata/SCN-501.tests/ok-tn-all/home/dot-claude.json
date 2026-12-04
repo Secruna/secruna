@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "acme-docs": {
+      "type": "http",
+      "url": "https://mcp.example.com/docs",
+      "headers": { "Authorization": "Bearer ${ACME_DOCS_TOKEN}" }
+    }
+  }
+}

@@ -1,0 +1,257 @@
+# golangci-lint v2 configuration for the open Go module.
+# Design notes, private: tech-stack §7, sdl §3.3.
+# The structure check enforces R1, R3, R4, R5 and R10.
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+  modules-download-mode: readonly
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false
+
+linters:
+  default: standard # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - bodyclose
+    - contextcheck
+    - depguard
+    - errorlint
+    - exhaustive
+    - forbidigo
+    - gochecknoglobals
+    - gochecknoinits
+    - gosec
+    - noctx
+    - nolintlint
+    - revive
+    - rowserrcheck
+    - sqlclosecheck
+    - unparam
+
+  settings:
+    nolintlint:
+      # sdl.md §2.1, gate G1: "any //nolint without a rule name and a reason" fails.
+      require-explanation: true
+      require-specific: true
+      allow-unused: false
+
+    errorlint:
+      errorf: true
+      asserts: true
+      comparison: true
+
+    exhaustive:
+      default-signifies-exhaustive: false
+
+    revive:
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: dot-imports
+        - name: empty-block
+        - name: error-naming
+        - name: error-return
+        - name: error-strings
+        - name: errorf
+        - name: exported
+        - name: increment-decrement
+        - name: indent-error-flow
+        - name: package-comments
+        - name: range
+        - name: receiver-naming
+        - name: redefines-builtin-id
+        - name: superfluous-else
+        - name: time-naming
+        - name: unexported-return
+        - name: unreachable-code
+        - name: unused-parameter
+        - name: var-declaration
+        - name: var-naming
+
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^fmt\.Print(f|ln)?$
+          msg: "fmt.Print* is allowed only in internal/cli; write to an injected io.Writer"
+        - pattern: ^time\.Now$
+          msg: "pkg: time is passed in, never read from the clock"
+        - pattern: ^os\.(Getenv|LookupEnv|Environ)$
+          msg: "the environment is read only by configuration packages"
+        - pattern: ^log\.
+          msg: "the log package is not used; use log/slog with an injected logger"
+        - pattern: ^testing\.(T|B|F|TB)\.Skip(f|Now)?$
+          msg: "a skipped test is a gate that did not run (sdl.md §2.1, G4); a skip needs //nolint:forbidigo with the issue URL as its reason"
+
+    depguard:
+      rules:
+        r3-pkg-is-pure:
+          files: ["**/pkg/**", "!$test"]
+          deny:
+            - pkg: github.com/secruna/secruna/internal
+              desc: "R3: pkg/* imports no internal/*"
+            - pkg: net/http
+              desc: "R3: pkg/* imports no net/http"
+            - pkg: os/exec
+              desc: "R3: pkg/* imports no os/exec"
+            - pkg: database/sql
+              desc: "R3: pkg/* imports no database driver"
+            - pkg: github.com/jackc/pgx
+              desc: "R3: pkg/* imports no database driver"
+        # The Guard packages of guard-classification.md §1 rule 1 and §10 (NFR-3.2): net and every
+        # standard-library package that imports net (net/http is banned for all of pkg/* above).
+        r3-guard-packages-no-network:
+          files:
+            - "**/pkg/action/**"
+            - "**/pkg/chain/**"
+            - "**/pkg/classify/**"
+            - "**/pkg/event/**"
+            - "**/pkg/policy/**"
+            - "**/pkg/secrets/**"
+            - "**/pkg/sign/**"
+            - "!$test"
+          deny:
+            - pkg: net$
+              desc: &guard-net "R3 (NFR-3.2): the Guard packages import no network package"
+            - pkg: net/mail
+              desc: *guard-net
+            - pkg: net/rpc
+              desc: *guard-net
+            - pkg: net/smtp
+              desc: *guard-net
+            - pkg: net/textproto
+              desc: *guard-net
+            - pkg: crypto/tls
+              desc: *guard-net
+            - pkg: crypto/x509
+              desc: *guard-net
+            - pkg: log/syslog
+              desc: *guard-net
+            - pkg: golang.org/x/net
+              desc: *guard-net
+        r5-scan-has-no-network:
+          files:
+            - "**/internal/scan/**"
+            - "!**/internal/scan/github/**"
+            - "!**/internal/scan/introspect/**"
+            - "!**/internal/scan/feed/**"
+            - "!$test"
+          deny:
+            - pkg: net$
+              desc: "R5: internal/scan/* imports no network package except in github, introspect, feed"
+            - pkg: net/http
+              desc: "R5: internal/scan/* imports no network package except in github, introspect, feed"
+            - pkg: net/rpc
+              desc: "R5: internal/scan/* imports no network package except in github, introspect, feed"
+            - pkg: golang.org/x/net
+              desc: "R5: internal/scan/* imports no network package except in github, introspect, feed"
+        sec6-no-math-rand:
+          files: ["!$test"]
+          deny:
+            - pkg: math/rand
+              desc: "SEC-6: randomness comes from crypto/rand; math/rand is forbidden outside tests"
+        # SEC-6: deny unknown imports, including crypto modules with unfamiliar names.
+        # The closed list is tech-stack.md §2; module versions remain governed by go.mod.
+        # Exact module roots and slash prefixes avoid admitting lookalike names/major versions.
+        # cryptolint uses this same list for every release platform, including foreign-only packages.
+        sec6-crypto-only-pinned:
+          list-mode: strict
+          allow:
+            - $gostd
+            # Explicit go/ avoids depguard's prefix lookup shadowing it with go.yaml.in.
+            - go/
+            # Existing test library mandated by tech-stack.md §10.
+            - github.com/google/go-cmp$
+            - github.com/google/go-cmp/
+            - github.com/secruna/secruna$
+            - github.com/secruna/secruna/
+            - github.com/spf13/cobra$
+            - github.com/spf13/cobra/
+            - mvdan.cc/sh/v3$
+            - mvdan.cc/sh/v3/
+            - github.com/tailscale/hujson$
+            - github.com/tailscale/hujson/
+            - github.com/pelletier/go-toml/v2$
+            - github.com/pelletier/go-toml/v2/
+            - go.yaml.in/yaml/v3$
+            - go.yaml.in/yaml/v3/
+            - github.com/santhosh-tekuri/jsonschema/v6$
+            - github.com/santhosh-tekuri/jsonschema/v6/
+            - github.com/bmatcuk/doublestar/v4$
+            - github.com/bmatcuk/doublestar/v4/
+            - golang.org/x/crypto$
+            - golang.org/x/crypto/
+            - github.com/yaronf/httpsign$
+            - github.com/yaronf/httpsign/
+            - github.com/zalando/go-keyring$
+            - github.com/zalando/go-keyring/
+            - github.com/modelcontextprotocol/go-sdk$
+            - github.com/modelcontextprotocol/go-sdk/
+            - github.com/google/uuid$
+            - github.com/google/uuid/
+            - pgregory.net/rapid$
+            - pgregory.net/rapid/
+            - github.com/go-chi/chi/v5$
+            - github.com/go-chi/chi/v5/
+            - github.com/oapi-codegen/oapi-codegen/v2$
+            - github.com/oapi-codegen/oapi-codegen/v2/
+            - github.com/oapi-codegen/runtime$
+            - github.com/oapi-codegen/runtime/
+            - github.com/jackc/pgx/v5$
+            - github.com/jackc/pgx/v5/
+            - github.com/sqlc-dev/sqlc$
+            - github.com/sqlc-dev/sqlc/
+            - github.com/pressly/goose/v3$
+            - github.com/pressly/goose/v3/
+            - github.com/riverqueue/river$
+            - github.com/riverqueue/river/
+            - github.com/coreos/go-oidc/v3$
+            - github.com/coreos/go-oidc/v3/
+            - golang.org/x/oauth2$
+            - golang.org/x/oauth2/
+            - github.com/golang-jwt/jwt/v5$
+            - github.com/golang-jwt/jwt/v5/
+            - github.com/slack-go/slack$
+            - github.com/slack-go/slack/
+            - github.com/xuri/excelize/v2$
+            - github.com/xuri/excelize/v2/
+            - github.com/aws/aws-sdk-go-v2$
+            - github.com/aws/aws-sdk-go-v2/
+            - github.com/stripe/stripe-go/v85$
+            - github.com/stripe/stripe-go/v85/
+            - go.opentelemetry.io/otel$
+            - go.opentelemetry.io/otel/
+            - github.com/testcontainers/testcontainers-go$
+            - github.com/testcontainers/testcontainers-go/
+        no-assertion-libraries:
+          deny:
+            - pkg: github.com/stretchr/testify
+              desc: "tech-stack.md §7: no assertion library; use testing and go-cmp"
+
+  exclusions:
+    rules:
+      # time.Now is forbidden in pkg/* only (tech-stack.md §7).
+      - path-except: ^pkg/
+        linters: [forbidigo]
+        text: "time is passed in"
+      # Configuration packages and entry points read the environment.
+      - path: ^(cmd/|tools/|internal/platform/)
+        linters: [forbidigo]
+        text: "the environment is read only by configuration packages"
+      # internal/cli is the one place that may print (tech-stack.md §7).
+      - path: ^internal/cli/
+        linters: [forbidigo]
+        text: "fmt.Print\\* is allowed only in internal/cli"
+      # The repository checks exist to read the files of this repository by computed path and to
+      # run git and go on it; their arguments come from flags and from embedded governance files.
+      - path: ^tools/repo-checks/
+        linters: [gosec]
+        text: "^G(204|304):"
+      # Test files write fixture files and start fixed subprocesses.
+      - path: _test\.go$
+        linters: [gosec]
+        text: "^G(204|301|302|304|306):"

@@ -1,0 +1,4 @@
+[core]
+	bare = false
+[branch "main"]
+	remote = origin

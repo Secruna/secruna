@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-601","severity":"critical","confidence":"high","evidence":{"workflow":".github/workflows/audit.yml","job":"audit","trigger":["issue_comment"],"agent":"claude","gate":"none","secrets_referenced":[],"id_token_write":false},"location":{"path":".github/workflows/audit.yml","key":"/jobs/audit/steps/0","start_line":6}}]

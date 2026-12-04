@@ -1,0 +1,28 @@
+[
+  {
+    "rule_id": "SCN-105",
+    "severity": "medium",
+    "scope": "user",
+    "location": { "path": "~/.claude/settings.json" },
+    "evidence": {
+      "rule": "Bash",
+      "category": "all-shell",
+      "scope": "user",
+      "severity_modifiers": [{ "modifier": "user_scope", "from": "high", "to": "medium" }]
+    }
+  },
+  {
+    "rule_id": "SCN-105",
+    "severity": "medium",
+    "scope": "user",
+    "location": { "path": "~/.claude/settings.json" },
+    "evidence": { "rule": "Bash(wget *)", "category": "downloader" }
+  },
+  {
+    "rule_id": "SCN-105",
+    "severity": "medium",
+    "scope": "user",
+    "location": { "path": "~/.claude/settings.json" },
+    "evidence": { "rule": "WebFetch", "category": "web" }
+  }
+]

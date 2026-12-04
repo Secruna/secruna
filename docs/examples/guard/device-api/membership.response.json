@@ -1,0 +1,10 @@
+{
+  "payloadType": "application/vnd.secruna.membership.v1+json",
+  "payload": "eyJzY2hlbWEiOiJzZWNydW5hLm1lbWJlcnNoaXAvdjEifQ==",
+  "signatures": [
+    {
+      "keyid": "org_01jcz8p4m2n6q8r0s2t4v6w8x0-bundle-1",
+      "sig": "MEUCIQDx3Q0x9m0m3QvU3dE0Hc8lJmJmJ2b6h3dK0p5Wl3fX1w=="
+    }
+  ]
+}

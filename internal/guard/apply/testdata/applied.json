@@ -1,0 +1,641 @@
+{
+  "schema": "secruna.applied/v1",
+  "revision": 1,
+  "updated_at": "2026-11-22T14:30:58.120Z",
+  "secruna_version": "0.1.0",
+  "binary": {
+    "path": "/opt/homebrew/bin/secruna",
+    "resolved_path": "/opt/homebrew/Cellar/secruna/0.1.0/bin/secruna",
+    "sha256": "sha256:a606580812efbe96528d810616982640361d44ab6750c83f636b43c66a715c24",
+    "install_channel": "homebrew"
+  },
+  "state_home": "/home/alice/.secruna",
+  "installs": [
+    {
+      "install_id": "ins_01m81tnknme00r000000000001",
+      "client": "claude-code",
+      "surface": "any",
+      "scope": "user",
+      "client_version": "2.1.327",
+      "applied_at": "2026-11-22T14:30:58.120Z",
+      "policy_hash": "sha256:80bbae5e484a78b19e1f9866c4d466e558c53ffc9cd8a63601f5c96710610b57",
+      "mode": "enforce",
+      "fail_closed": true,
+      "registration_timeout_s": 120,
+      "events": [
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "SessionStart",
+        "ConfigChange"
+      ],
+      "files": [
+        {
+          "path": "/test/user/.claude/settings.json",
+          "format": "json",
+          "strategy": "merge_json",
+          "created": false,
+          "original_sha256": "sha256:cc2e77be7446109802c58edcf2de411157cf163581216d8bf59b11be71a23ab8",
+          "original_size": 549,
+          "original_mode": "0644",
+          "backup_path": "/test/user/.secruna/state/backups/ins_01m81tnknme00r000000000001/cc2e77be7446.orig",
+          "written_sha256": "sha256:5213afbaee14943844f9eac76ad847dae4f5c3dc2ac7599a2084d6cd963f1cb0",
+          "written_size": 6068,
+          "written_mtime_ns": 1795357858120000000,
+          "owned": [
+            {
+              "pointer": "/hooks/PreToolUse",
+              "kind": "member",
+              "value_sha256": "sha256:750c5976eb84054b670e658428a99fa5ae77b170e14d2883d73d0d9a545d5560",
+              "prior": "absent"
+            },
+            {
+              "pointer": "/hooks/PreToolUse",
+              "kind": "array_element",
+              "value_sha256": "sha256:6be10827b9e254c3c58d0d2250b19abf8c079a69b6811646957be3f16e9a697b",
+              "prior": "absent"
+            },
+            {
+              "pointer": "/hooks/PostToolUse",
+              "kind": "array_element",
+              "value_sha256": "sha256:33210d7060005026eeded1b23f6e3f4bf618d4d030a17ff66012b4b00d28c05b",
+              "prior": "present"
+            },
+            {
+              "pointer": "/hooks/PostToolUseFailure",
+              "kind": "member",
+              "value_sha256": "sha256:b4ce89e6908c04d2dbed04f156cb0e8609f34ca8d15b8362a26c999db12f9d71",
+              "prior": "absent"
+            },
+            {
+              "pointer": "/hooks/PostToolUseFailure",
+              "kind": "array_element",
+              "value_sha256": "sha256:85bc8427cb8e00616255da614104abe313bdcbf505433e3b12e0923484b55af2",
+              "prior": "absent"
+            },
+            {
+              "pointer": "/hooks/SessionStart",
+              "kind": "member",
+              "value_sha256": "sha256:9b55e26c062f040b41add226e65ea6d09cd7b7e92e301e1655afd059c981298e",
+              "prior": "absent"
+            },
+            {
+              "pointer": "/hooks/SessionStart",
+              "kind": "array_element",
+              "value_sha256": "sha256:2d6ac83ea4ee0db1912fc33510c79ee65de2c62ff3057edb5599943ff5074262",
+              "prior": "absent"
+            },
+            {
+              "pointer": "/hooks/ConfigChange",
+              "kind": "member",
+              "value_sha256": "sha256:411ab7c236d919a477decdd67e4104352960d259c476725fa31a603fbe8c42d1",
+              "prior": "absent"
+            },
+            {
+              "pointer": "/hooks/ConfigChange",
+              "kind": "array_element",
+              "value_sha256": "sha256:2b7077b0ade60efcea79c55f6a039991677eae6eec1fb5002cacfed30dacc2b9",
+              "prior": "absent"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:b66006b277b7a70767543ffd6953f8f2c65ac492323e0f4f413b6358504b9522",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:4d93c838ce73d0f010426dddad693296234712cabce646017413e5a7cae56cb9",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:44c04c7b32ce016e66c7cd025bb3c2dd5f1d0398bf853a4b2e6438b5aaff5c64",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:29377a77140308f12c0521379ad8cbf00a131aa78b6a101867596b18e6f4d52d",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:ac739e7a5dd05ec7e7c5855ae932c978f058f495087f91b1d2374d122d6fcce0",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:be1da8cc1742b3686aa00638944cd349bd55b70ba1bf3f096e7880229f6b8303",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:5f13d9d47b6677bf9b3bb97c3650d6af215e618a7bc1f1183ec5e6844f77ffaf",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:1179a78b4a78599f33f648c2ec0699ce85eda2a7a09b5dea315e9b0fe36b667a",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:4cb73e6de17ab19be1acc89dc0546ccfe31d1680d05599e6071b8bc941b3993e",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:4fe4121ddd3d41e1925f7ef993774d0bd011399fd3b6928cb3ab62255a05b6e5",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:45b00384f7ab0de527dd520b4fc7212a295f8d81fcacbd9dc54501736e7f3493",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:efd3543a1292355a13eeb25612a4887b2430ba780b2f7bded4619f14b8b075f2",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:804d6973dd6f0bad5454b9c6bcbace02d46b5030c4eb4d91bcdd2c74c003b5ab",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:6cd9b89deadcf1b6cbdcbf9c233d76b9236e87f676c411cf3e8dadebf51fee83",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:8da0fd9a36198335af0fe0ff0774ec1bd7dabfeb865a55bab98dd982fca5ec41",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:e326f74c56cf11cc72947c76ec27465e8cd9872136d0d885eb83a3c8150d2186",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:9326c0964e6400a0b5437c0a413bfd938a283f33e8955ea910cff63ab575a282",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:107c6311e239271071d947ec9c365f05c6c621c61b9a69bdca51b00d41fb77a7",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:714cace138fb7280b46eae8de3be91d67bec8c37ff0263a13685e02eb5825a1f",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:04c2ef33619b38ec6fa1b5b438dfa8cd4b5e8ed0e5b53cfc46591ba878a52442",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:138336d8df534ad3dacd9960685fb6839f083537b759a5236e64302f3afae54f",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:3adf48f4e4f194f91cdda7de36e33ec907b0c8f9daea609e1f328da414f55ba4",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:0b85d947d484c0d0ab7ffb55674376eedaf90bc2ab45faee13b9e938764b4ac9",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:321cfe0f0975d7835762484a502dfb40cf789bd0e91f47682fcc2fd7aafc3767",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:4114391db9808c9713a30584e720cda9aa3ef38f2e5bad29b638787be1d23ba7",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:72319646f700b08f48ae7961656970aa53caf8befe768f738014eb96c633fc25",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:5ca04c12fdea4e1a13888fdcb14c72676202ccb5eb9d61f7def1bedcb0764570",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:8567c3e2a73cd5f02d346f6f47da6397f7db53232069970c804fda8b2fa79cba",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:b3d8db89c40e6bf131bec2cdc2ed97c456ac3759b79b2c1f23d787e3472382d5",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:374f9bce52cbd60ccf8247569260b77c797a304fb44c822822382d3ad222fae9",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:8ecc96b599a5d022b147a04d8e4616a001b3a00169361a67a8a5c053929fca72",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:f620e4d693de4c9a8ac473d109f30e55a284828b55aceb5870acb70789b322fc",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:11bb866f797be8d3b688bf391f510af6b77e8de0a645039a6b27bb529ee740b3",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:a4c15d92e7d8265ea9f8431f2b057cc9746fadb8e89a45f63c0a2621f4c22a4d",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:2432762e8faaec65f2001b3400808c408cc132a592306d43f5d9b521491dbd95",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:afb8c798abd7bb892a268c9849b1a34cdd2ee77031b962d69fc97b19d623c1a2",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:74ee4b52ef47ae2200e4ca32501ec2d0f80f8497e9a6f4e2b5a97637f6e6c303",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:342fcd0ad13065cd4e747bad10cb3959594b2e30183bd367bedb274cc5bce5d9",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:2b69e219f56ddf8e1ccb04c8593231e6d8e0692d276e8a58f65b20db6e0590d9",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:d7fd2f7da7b45dce21ee24158eb3cba64bd4baaedfa28efa4526bce750f2a199",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:152ea70ce42c8eb2712e978ad521841f486801cb3fb2333620105765dd7b4206",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:57cef62d7b461013e1aa162413a41470c9361716f395048e512c1cdf1698d0e8",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:b116666739194322f0c608c6bb24f6da2ed6bbddd5a2f68cb12f5094ea146a36",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:90142a833ffe8e24cea8b99122f068c9544f62254a2711c06a7203ce8cea1fd5",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:9632240a5276ec05df636bd06c07d8c9617c06f15aee6eac4495d7c78b3f1270",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:1435ffe3a2bef48ad1233d77eb3e1dd77b99ff1262272a44f6e5ee0834a10c7e",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:2772463148f4dc31c5e6722c85fe55c38c26e189e766f5824dc1e41ffdde1267",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:5107e6c37d81256ed6be530efcb6c351460d172396023cad3c254ce9046b18c9",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:80c850eb808ddd049deabef747c50014fbf2b9293c76f23f3a83bc9bdf4e6e8f",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:c022845fad5758fb09d2277906070dabc7a6732ee6d7cd462a670bbb86e3a4a0",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:ba037b5fdfd9b114592c893c722fb0cefe5b91efd2af9139994ecc2bc5e29360",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:7d51e8bc68b396a9d23f9c92edd8bd34dc8d3cce67fb4dd56b41c22b24663fda",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:95a235379b3a9ff8ecc9f73fd74833c679c83e2562dfb1bad5eb43b4ddf1b1d8",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:c85dc2e025e1c0149fbb8ec730807b661ecca94c9616fa7f2d876212bc52b28c",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:9ba424d9e3bf9159e001cae64247c13ada5e035cb5ed84d0ea8a05edfdb32842",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:7f00d89215922ca385862b16f2bd1c49ef2f9d6b083ab1215752d965a1ed2621",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:c324e961a1b11eeafa99aee8c061ed67aa63e5c87cf6c72d600127f4ec7f9cd5",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:0a81530ae417e9e04fc01e6e24fbb3d21617d57fd866da6b35c665029fe075b7",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:aec424a9474d7c05ebac48093199730858e1fa1494a4361a5ba7e0654cd92c57",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:fb2d79f9003905560afd773d71afa0f5de07f4d4dfcc9314c76a697512c1d7af",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:967a1c1dfe284a806a27e05c284ef5db873d4c680a1234bd4536bae2fa7213b8",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:3cd416b64a37bba7b330f501f8beb8b2aad79085074f840032d6bc21ef02778b",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:cff24c145740852efa9b4cbb8e8d1084dff89524cd3143dd350ed10cd1cc39b2",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:0979006214b09006a60014d27d9fcbf02aad07f5db41008ab13d8e408c69491c",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:7836baf93e9e06f43047b2ca69eefff367d9664408d5171bcfcf700690d07205",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:3c52f3ec6d64c7147b4a0d84c45098ef55592dc8f31215ee087c6a9ed8637589",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:45b1754e828bc67b67688a00a2316ee05d791dedb3a58b70fe64f80e1570e87d",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:567d3a794dad1b6e94c1aca07aeddaf6a9fc8cccf4ad0df109780469e9b2384a",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:09221e231b0225519b8e164242fe2d0d4b8e270f36073befcc98c30131bcc401",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:e9618c4ec8377d593ef3f7785f6c30abfdbdb442e07d3cb8a9e74af2056d3ee4",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:fc6bfbe81407bf33d4804a0474fe886b27c695b89043f3e553c5a80df571ea70",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:213fe30353ba383e1d6f97c1cdf6f52995fc5260ce9ddbdd32e25aa2f2963461",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:f5ac618a55c17105d71f2bdc877d029f2a347ac00f1eb0173adf469f8fe7cc4d",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:6e2569f235639aad2a24fde4c2bbb206d508e0f8d9e7a19875edb89ce8f762e6",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:04bb506d56412c4a7991fb79c3ef3ba554a65e7f1818cabc8a027ea4daafa656",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:6c7f72b21ca8fdd9aa8d8a204ac6981f2590b5e4875025c18863a69a299f5f4f",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:586ad1271b3ad44f8cac204d07ea0d3a653453afc1b3fbc8ae74693d34792932",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:b44a2ea16a7790383d1e400cf1359546512171bf27cc68e3d84f000e50cf86c2",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:190c4b67797ce5929b5ed4b28accdbb650929bb27cd4d0bb69b33272f1a57c7b",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:65f4757a5f556f6d82aef9f7c1f71cf2bc3cff30f3336d99fe0e356e404d197b",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:c7049d5a66363b923cdb65d7ffa0a46dd9224130c0980d969e1a5c5ca13189fe",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:236e82a8ca5657cd6e215d944273245995ed714cd15c37ec93f2bc4c145a5d2d",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:6e929f51839000defa3cade4c8de0db1682686a8eca869cd1645bf60a70f2d51",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:51dfa82879dbc5804088e8f526a8cc68413825d54f5369b9aeb17108d1dcf891",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:450e5904bf6bcb9063df507378425fc34e822bf41012996e88bb4257f89c5101",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:dbe31a521f7d48185fc6b7a9ae773239bec9f9a3eee5bfa0e7301b0f4c924165",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:211ad00e4fcca19896221e606b334fad35494bed3b24146ed1cb6427973b3f9b",
+              "prior": "present"
+            }
+          ]
+        }
+      ],
+      "verification": {
+        "status": "not_verifiable",
+        "checked_at": "2026-11-22T14:30:58.120Z",
+        "notes": [
+          "verification pending: the guard doctor round trip is not available in this build"
+        ]
+      },
+      "native": [
+        {
+          "mapping": "permissions.deny",
+          "file": "/test/user/.claude/settings.json",
+          "pointer": "/permissions/deny"
+        }
+      ]
+    }
+  ]
+}

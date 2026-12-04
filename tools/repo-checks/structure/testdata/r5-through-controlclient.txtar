@@ -1,0 +1,4 @@
+R5 (a): the exemption of R4 does not extend to the scanner. discover reaches net/http through
+internal/controlclient, which R5 does not exempt.
+-- internal/scan/discover/discover.go --
+package discover; import _ "github.com/secruna/secruna/internal/controlclient"

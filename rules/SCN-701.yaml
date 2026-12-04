@@ -1,0 +1,72 @@
+# scan-rules-catalogue §2.4 and §4.7; executable configuration only.
+schema: secruna.rule/v1
+id: SCN-701
+version: 1
+title: Agent hook or helper downloads and executes code, or reads credentials
+target: repo
+priority: must
+release: scan-0.1
+asi: [ASI05]
+tags: [command, hooks, credentials]
+confidence: high
+severity:
+  default: critical
+  cases:
+    - id: credential-read
+      when: { value: "", equals: credential_read }
+      severity: high
+description:
+  checks: >-
+    Executable hook, helper, setup, notify and MCP commands, and the first 200 lines of tracked scripts
+    they invoke, matched against download_exec, decode_exec, reverse_shell, env_exfil and credential_read.
+  rationale: >-
+    These patterns warrant investigation beyond the presence of an executable configuration entry.
+  false_positives: >-
+    A hook may legitimately read .env to load variables; suppress that finding with a reason.
+    Documentation and comments are not executable command sources.
+remediation: >-
+  Treat this as a possible compromise until explained. Find who added the command (git log -p on the file),
+  remove it, and rotate credentials reachable from machines that opened this repository with an agent.
+references:
+  - title: Claude Code hooks reference
+    url: https://code.claude.com/docs/en/hooks
+    kind: vendor
+match:
+  subject:
+    kind: command
+    filter:
+      source_kind: [hook, helper, setup_script, notify, mcp_server, followed_script]
+    each: /dangerous_patterns/*/pattern
+  where:
+    all_of:
+      - any_of:
+          - { path: /source_kind, not_equals: followed_script }
+          - { path: /invoked_by/source_kind, in: [hook, helper, setup_script, notify, mcp_server] }
+      - { path: /dangerous_patterns, dangerous_command: [download_exec, decode_exec, reverse_shell, env_exfil, credential_read] }
+      - { value: "", in: [download_exec, decode_exec, reverse_shell, env_exfil, credential_read] }
+report:
+  message: "Executable configuration matches {{pattern}}: {{command_redacted}}"
+  location: subject
+  evidence:
+    pattern: { from: value }
+    command_redacted: { from: "path:/command_line", fn: redact }
+    command_sha256: { from: "path:/command_line", fn: sha256 }
+    source_kind: { from: "path:/source_kind", upload: true }
+    # Catalogue §4.7 line; the file is location.path, the invoking entry is related[] source_of.
+    line: { from: "path:/line" }
+    # Local only, like command_redacted: a command argument is never uploaded.
+    credential_path: { from: "path:/credential_paths/*" }
+  fingerprint:
+    discriminator: "{{pattern}}|{{command_sha256}}"
+tests:
+  - { case: tp-1-download-hook, kind: true_positive, description: "Download into sh and credential read; only originating handlers are linked" }
+  - { case: tp-2-decode-helper, kind: true_positive, description: "Decode into sh in statusLine; SCN-107 cross-reference" }
+  - { case: tp-3-reverse-setup, kind: true_positive, description: "Reverse shell in Cursor setup and download execution in MCP" }
+  - { case: tp-4-env-notify, kind: true_positive, description: "Codex notify exfiltration and MCP download; SCN-303 cross-references" }
+  - { case: tp-5-cursor-hook, kind: true_positive, description: "Cursor hook download execution links to SCN-201" }
+  - { case: tp-6-cursor-followed, kind: true_positive, description: "Tracked script line 40 raises only its originating Cursor hook" }
+  - { case: tp-7-followed-line-40, kind: true_positive, description: "Tracked script line 40 links across files to its hook" }
+  - { case: tp-8-long-credential, kind: true_positive, description: "Credential path is shown even when the command text is cut" }
+  - { case: tn-1-line-201, kind: true_negative, description: "Script comments are ignored and executable line 201 is not followed" }
+  - { case: tn-2-documentation, kind: true_negative, description: "README download one-liner is not scanned" }
+  - { case: tn-4-uncollected-script, kind: true_negative, description: "A package script is not executable agent configuration" }

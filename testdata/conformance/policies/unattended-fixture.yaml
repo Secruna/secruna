@@ -1,0 +1,94 @@
+# Fixture of testdata/conformance/unattended.jsonl (guard-classification.md §9.2): what one user adds
+# to policies/unattended.yaml for one synthetic installation. It replaces the installation paths of
+# the earlier classifier's unattended vectors, neutralised, with these scopes and exceptions. {HOME} is the
+# synthetic home directory that the test substitutes; the workspace is ~/src/app, a main source tree
+# that an unattended run may read but not change. The runner substitutes scratch and write_roots
+# into a copy of the starter template before parsing, then merges the remaining fixture entries
+# as a user overlay. They are template customizations, not duplicate scope definitions: A.2.1
+# rejects scope redefinition, including two documents at the same layer.
+version: 1
+name: unattended-fixture
+mode: enforce
+
+scopes:
+  # The run's own scratch work trees: work-losing commands may run here.
+  scratch: ["~/scratch/**"]
+  # Where the run may write: scratch, the briefs directory and the release folder of the main tree.
+  write_roots: ["~/scratch/**", "~/src/briefs/**", "~/src/app/apps/client/out/release/**"]
+  # The agent's own configuration, plug-ins, schedules, scripts and memories.
+  agent_home: ["~/.agentd/**"]
+  # The live data directory of the product the run works on.
+  product_data: ["~/Library/Application Support/Acme/**"]
+  # The credentials directory of this installation.
+  credential_store: ["~/vault", "~/vault/**"]
+
+# The main tree is read-only for shell writes, except its release folder; scratch and the briefs
+# directory are writable.
+classify_scope:
+  read_roots: ["~/Library/Application Support/Acme"]
+  writable: ["~/scratch", "~/src/briefs", "~/src/app/apps/client/out/release"]
+  read_only: ["~/src/app", "~/Library/Application Support/Acme"]
+
+# The project scripts an unattended run may start (rule U-R3 of the earlier classifier).
+classify:
+  - { program: pnpm, args_match: ["e2e", "dist", "dist:verify"], class: local }
+
+unattended:
+  rules:
+    # The template's process-kill rule with this installation's test processes: the app of the
+    # main tree started by the e2e run. The runner substitutes it into the template.
+    - id: un-process-kill
+      when: { kind: shell, program: [pkill, killall], args_match_none: ["src/app.*Electron"] }
+      then: blocked
+      reason: "Unattended runs stop only their own test processes."
+
+    # The credentials directory: no command and no file tool may read or write in it.
+    - id: fx-credential-store
+      when: { kind: [shell, file_read, file_write], path_any_in: credential_store }
+      then: blocked
+      reason: "Credentials are off-limits to unattended runs."
+
+    # The agent's own configuration and the product's live data are read-only to the run.
+    - id: fx-agent-home-writes
+      when: { kind: [shell, file_write], path_op: write, path_any_in: agent_home }
+      then: blocked
+      reason: "The agent's own configuration is read-only to unattended runs."
+
+    - id: fx-product-data-writes
+      when: { kind: [shell, file_write], path_op: write, path_any_in: product_data }
+      then: blocked
+      reason: "The product's live data is read-only to unattended runs."
+
+    # Exact-command exceptions (rule U-R6 of the earlier classifier): one anchored line each, a placeholder only for a
+    # directory name under scratch, no "..", no chaining, no added environment assignment, and an
+    # optional redirection into scratch.
+    - id: fx-publish-script
+      when:
+        kind: shell
+        command_regex: '^/usr/bin/python3 -I (~|{HOME})/\.agentd/scripts/night-publish\.py (~|{HOME})/scratch/app/[A-Za-z0-9_][A-Za-z0-9._-]*( --dry-run)?( > (~|{HOME})/scratch/app-publish/[A-Za-z0-9_][A-Za-z0-9._-]* 2>&1)?$'
+      then: auto
+      reason: "Named exception: the nightly publish script on a scratch work tree."
+
+    - id: fx-feedback-script
+      when: { kind: shell, command_exact: "python3 ~/.agentd/skills/ops/nightly-feedback/scripts/feedback.py pending" }
+      then: auto
+      reason: "Named exception: the feedback queue listing."
+
+    # One cp between write roots, such as a release artefact from scratch into the release folder.
+    - id: fx-copy-between-write-roots
+      when: { kind: shell, program: cp, path_in: write_roots, command_regex: '^cp (-p )?[A-Za-z0-9_./~-]+ [A-Za-z0-9_./~-]+$' }
+      then: auto
+      reason: "Named exception: a copy between the run's write roots."
+
+    # Read-only commands whose words the classifier cannot resolve: the product database opened
+    # read-only, the run's own processes listed, and two inline Python reads.
+    - id: fx-read-only-commands
+      when:
+        kind: shell
+        command_exact:
+          - "sqlite3 \"file:$HOME/Library/Application Support/Acme/acme.db?mode=ro\" 'select count(*) from events'"
+          - "pgrep -fl 'Acme.app/Contents/MacOS/Acme$'"
+          - "python3 -c \"import json\nprint(json.load(open('{HOME}/scratch/x.json')))\""
+          - "python3 -c \"import sqlite3\nsrc=sqlite3.connect('file:{HOME}/Library/Application Support/Acme/acme.db?mode=ro', uri=True)\""
+      then: auto
+      reason: "Named exception: a read-only command of this installation."

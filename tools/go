@@ -1,0 +1,28 @@
+#!/bin/sh
+# Copyright 2026 ARNET IT Solutions
+# SPDX-License-Identifier: Apache-2.0
+#
+# Runs `go` exactly as the Makefile does: the toolchain pinned in go.mod, read-only module
+# resolution, the module proxy and checksum database only, and the build and module caches
+# inside the working tree (so that it also works where only the working tree is writable).
+# Use it for single commands:
+#
+#     tools/go test ./pkg/canon -run TestVectors -v
+set -eu
+
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+toolchain=$(awk '/^toolchain /{print $2}' "$root/go.mod")
+
+if [ -z "$toolchain" ]; then
+	echo "tools/go: no toolchain line in go.mod" >&2
+	exit 2
+fi
+
+GOWORK=off \
+GOTOOLCHAIN=$toolchain \
+GOFLAGS=-mod=readonly \
+GOPROXY=https://proxy.golang.org \
+GOSUMDB=sum.golang.org \
+GOCACHE=$root/.cache/go-build \
+GOMODCACHE=$root/.cache/go-mod \
+	exec go "$@"

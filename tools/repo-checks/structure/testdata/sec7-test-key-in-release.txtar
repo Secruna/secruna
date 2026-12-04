@@ -1,0 +1,10 @@
+SEC-7: a build without any tag embeds the envelope of a key set that lists a test key.
+-- pkg/sign/sign.go --
+package sign
+
+import _ "embed"
+
+//go:embed keysets/feed.dsse.json
+var feedKeySet string
+-- pkg/sign/keysets/feed.dsse.json --
+{"payloadType":"application/vnd.secruna.keyset.v1+json","payload":"eyJzY2hlbWEiOiJzZWNydW5hLmtleXNldC92MSIsImtleXMiOlt7ImtpZCI6InNlY3J1bmEtZmVlZC10ZXN0In1dfQ==","signatures":[]}

@@ -1,0 +1,28 @@
+[
+  {
+    "rule_id": "SCN-107",
+    "severity": "medium",
+    "client": "claude-code",
+    "scope": "project",
+    "git_tracked": true,
+    "location": {
+      "path": ".claude/settings.json",
+      "start_line": 4
+    },
+    "evidence": {
+      "key": "statusLine.command",
+      "command_redacted": "./scripts/status.sh",
+      "command_sha256": "sha256:190998de7cedaddfcee24adf36b49ae3e3baddb66ead0406add1e6ae0f3d40d5",
+      "runs_tracked_script": true,
+      "dangerous_patterns": [],
+      "severity_modifiers": [
+        {
+          "modifier": "case:tracked-script",
+          "from": "high",
+          "to": "medium",
+          "note": "The command runs a script tracked in the repository and matches no dangerous pattern."
+        }
+      ]
+    }
+  }
+]

@@ -1,0 +1,10 @@
+{
+  "payloadType": "application/vnd.secruna.membership.v1+json",
+  "payload": "eyJidW5kbGVfdmVyc2lvbiI6MTIsImRldmljZV9pZCI6ImRldl8wMWpkM205eDdrMnE0dzhlNnI1dDF5MHY5eiIsImlzc3VlZF9hdCI6IjIwMjYtMTEtMjJUMTQ6MzE6MDYuMDAwWiIsIm9yZ19pZCI6Im9yZ18wMWpjejhwNG0ybjZxOHIwczJ0NHY2dzh4MCIsInBvbGljeSI6eyJtYXhfYWdlX2hvdXJzIjo3Mn0sInNjaGVtYSI6InNlY3J1bmEubWVtYmVyc2hpcC92MSIsInNldHRpbmdzIjp7Im1heF91cGxvYWRfZGV0YWlsIjoic3RhbmRhcmQiLCJtaW5fZ3VhcmRfdmVyc2lvbiI6IjAuMS4wIiwicG9saWN5X2ZldGNoX2ludGVydmFsX3MiOjMwMCwicmVmdXNlX2FwcHJvdmFsc19iZWxvd19taW4iOmZhbHNlfSwidGVhbXMiOlt7ImlkIjoidGVhbV8wMWpkMGExYjJjM2Q0ZTVmNmc3aDhqOWswbSIsIm5hbWUiOiJwYXltZW50cyJ9XSwidXNlcl9kaXNwbGF5IjoiZGV2QGFjbWUuZXhhbXBsZSIsInVzZXJfaWQiOiJ1c3JfMDFqY3o5YTNiNWM3ZDllMWYzZzVoN2o5azEiLCJ2YWxpZF91bnRpbCI6IjIwMjYtMTEtMjNUMTQ6MzE6MDYuMDAwWiJ9",
+  "signatures": [
+    {
+      "keyid": "org_01jcz8p4m2n6q8r0s2t4v6w8x0-bundle-1",
+      "sig": "q2ltItfZnolflXK2LWf4WqpzQ41iM9Bucqq4Cr7cXwu+32p4gUbnIBwd2OAd/iYKbKl8bJx+LYuvDQezd3JKBQ=="
+    }
+  ]
+}

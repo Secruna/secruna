@@ -1,0 +1,15 @@
+[
+  {
+    "rule_id": "SCN-502",
+    "severity": "high",
+    "scope": "project",
+    "evidence": {
+      "runner": "uvx",
+      "manager": "pypi",
+      "package": "pkg",
+      "version_spec": null,
+      "auto_yes": false,
+      "image_ref": null
+    }
+  }
+]

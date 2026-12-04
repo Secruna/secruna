@@ -1,0 +1,14 @@
+{
+  "session_id": "019a90aa-0c11-7e00-8a1b-6f5d2c3b0017",
+  "transcript_path": null,
+  "cwd": "/home/alice/src/acme-app",
+  "hook_event_name": "PreToolUse",
+  "model": "gpt-5.5-codex",
+  "permission_mode": "default",
+  "turn_id": "turn-17",
+  "tool_name": "apply_patch",
+  "tool_use_id": "call_0017",
+  "tool_input": {
+    "command": "*** Begin Patch\n*** Update File: /home/alice/.codex/config.toml\n@@\n-a\n+b\n*** End Patch\n"
+  }
+}

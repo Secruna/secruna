@@ -1,0 +1,15 @@
+version: 1
+name: draft
+mode: enforce
+
+defaults:
+  shell: { read: auto, local: auto, publish: ask, outbound: blocked, unknown: ask }
+  file_read: { in_workspace: auto, elsewhere: ask }
+  file_write: { in_workspace: auto, elsewhere: ask }
+  net_fetch: ask
+
+rules:
+  - id: no-push
+    when: { kind: shell, program: git, subcommand: push }
+    then: blocked
+    reason: "Pushes go through the release pipeline."

@@ -1,0 +1,38 @@
+[
+  {
+    "rule_id": "SCN-201",
+    "severity": "medium",
+    "scope": "project",
+    "git_tracked": true,
+    "location": { "path": ".cursor/hooks.json" },
+    "evidence": {
+      "event": "afterFileEdit",
+      "runs_tracked_script": true,
+      "git_tracked": true,
+      "severity_modifiers": [
+        {
+          "modifier": "case:tracked-script-after",
+          "from": "high",
+          "to": "low",
+          "note": "Every hook command of the file runs a tracked script of this repository and this hook runs after the action; the git_tracked modifier raises it to medium."
+        },
+        { "modifier": "git_tracked", "from": "low", "to": "medium" }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-201",
+    "severity": "critical",
+    "scope": "project",
+    "git_tracked": true,
+    "location": { "path": ".cursor/hooks.json" },
+    "evidence": {
+      "event": "beforeShellExecution",
+      "runs_tracked_script": true,
+      "fail_closed": true,
+      "severity_modifiers": [
+        { "modifier": "git_tracked", "from": "high", "to": "critical" }
+      ]
+    }
+  }
+]

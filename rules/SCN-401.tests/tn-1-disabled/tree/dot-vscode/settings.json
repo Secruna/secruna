@@ -1,0 +1,4 @@
+{
+  "chat.tools.global.autoApprove": false,
+  "chat.defaultConfiguration.approvals": "on-request"
+}

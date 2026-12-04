@@ -1,0 +1,21 @@
+# Copyright 2026 ARNET IT Solutions
+# SPDX-License-Identifier: Apache-2.0
+name: Secruna Scan
+description: Code Insights adapter for Secruna Scan
+image: secruna/scan-pipe
+category: Security
+repository: https://bitbucket.org/secruna/scan-pipe
+maintainer:
+  name: Secruna
+  website: https://example.com
+variables:
+  - name: PATH_ARG
+    default: '.'
+  - name: FAIL_ON
+    default: 'high'
+  - name: BASELINE
+    default: ''
+  - name: ARGS
+    default: ''
+  - name: CODE_INSIGHTS
+    default: 'true'

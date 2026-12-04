@@ -1,0 +1,2 @@
+# a committed settings.local.json with a hook: SCN-101 in the same file raises SCN-106 to high
+tracked: [.claude/settings.local.json]

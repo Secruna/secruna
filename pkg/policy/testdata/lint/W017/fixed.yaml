@@ -1,0 +1,13 @@
+# layer: org
+# enrolled: true
+version: 1
+name: w017
+rules:
+  - id: publish-leads
+    when: { kind: shell, class: publish }
+    then: { ask: { approvers: leads } }
+    reason: "Publishing."
+  - id: publish-main-platform
+    when: { kind: shell, class: publish, branch: [main] }
+    then: { ask: { approvers: platform, two_person: true } }
+    reason: "Publishing from main."

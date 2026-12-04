@@ -1,0 +1,22 @@
+{
+  "session_id": "4f1c2a90-7b3e-4d1a-9c55-2e8f0a6b0034",
+  "prompt_id": "550e8400-e29b-41d4-a716-446655440034",
+  "transcript_path": "/home/alice/.claude/projects/acme-app/transcript-34.jsonl",
+  "cwd": "/home/alice/src/acme-app",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "TodoWrite",
+  "tool_input": {
+    "todos": [
+      {
+        "content": "Write tests",
+        "status": "pending",
+        "activeForm": "Writing tests"
+      }
+    ]
+  },
+  "tool_use_id": "toolu_01A0034"
+}

@@ -1,0 +1,72 @@
+{
+  "schema": "secruna.action/v1",
+  "client": "claude-code",
+  "native_event": "PreToolUse",
+  "native_tool": "Bash",
+  "tool_use_id": "toolu_01A1",
+  "kind": "shell",
+  "session": {
+    "id": "4f1c2a90-7b3e-4d1a-9c55-2e8f0a6b1d37",
+    "mode": "interactive",
+    "mode_source": "default",
+    "client_permission_mode": "default"
+  },
+  "cwd": "~",
+  "repo": {
+    "root": "~",
+    "remote": "github.com/acme/app",
+    "branch": "feature/x"
+  },
+  "workspace_roots": [
+    "~"
+  ],
+  "paths": [],
+  "paths_unresolved": false,
+  "hosts": [
+    {
+      "host": "github.com",
+      "scheme": "ssh",
+      "source": "git_remote"
+    }
+  ],
+  "secrets": [],
+  "time": {
+    "local": "2026-11-22T14:31:05",
+    "weekday": "sun",
+    "utc_offset_min": 0
+  },
+  "input_sha256": "sha256:42af724ac992ba6cf17f09474505f6cb4ae9e056d9ed0f61cd07e51bf6f938b9",
+  "fingerprint": "sha256:48b7381294aeadf314f47ddc3e7c402a99a833965d4bb3697e01e0517422aed8",
+  "shell": {
+    "command": "git push origin feature/x",
+    "dialect": "posix",
+    "class": "publish",
+    "tags": [
+      "network"
+    ],
+    "segments": [
+      {
+        "program": "git",
+        "subcommand": "push",
+        "class": "publish",
+        "tags": [
+          "network"
+        ],
+        "rule": "git.push",
+        "cwd": "~",
+        "depth": 0,
+        "paths": [],
+        "hosts": [
+          {
+            "host": "github.com",
+            "scheme": "ssh",
+            "source": "git_remote"
+          }
+        ]
+      }
+    ],
+    "programs": [
+      "git"
+    ]
+  }
+}

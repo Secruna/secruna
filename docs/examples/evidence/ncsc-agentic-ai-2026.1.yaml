@@ -1,0 +1,117 @@
+# Evidence framework mapping — NCSC guidance on agentic AI (agent-related parts)
+#
+# STATUS: DRAFT. This file is a design example. It has NOT been reviewed by a person with domain knowledge
+# (FR-6.9) and must not be released. Control identifiers below are Secruna's own labels for themes of the
+# guidance; the guidance does not number its recommendations. Summaries are in Secruna's own words; no text of
+# the guidance is reproduced (NFR-6.6).
+schema: secruna.framework/v1
+key: ncsc-agentic-ai
+version: "2026.1"
+status: draft
+title: NCSC guidance on agentic AI — agent-related themes
+publisher: National Cyber Security Centre (UK)
+references:
+  - title: Thinking carefully before adopting agentic AI
+    url: https://ncsc.gov.uk/sites/default/files/2026-06/Thinking-carefully-before-adopting-agentic-AI.pdf
+  - title: Managing the cyber risk of agentic AI
+    url: https://www.ncsc.gov.uk/sites/default/files/2026-08/Managing-the-cyber-risk-of-agentic-AI%5F0.pdf
+licence_note: >-
+  Licence terms of the two documents are to be confirmed by the mapping reviewer before release (UNVERIFIED: NCSC
+  publications are commonly released under the Open Government Licence v3.0). Secruna stores identifiers of its
+  own, short titles and its own summaries only.
+mapping_author: Secruna (design example)
+changelog:
+  - version: "2026.1"
+    date: "2026-11-22"
+    change: First draft of the mapping for the architecture design. Not reviewed.
+controls:
+  - id: NCSC-AA-01
+    title: Know which agents and tools exist and what they can reach
+    summary: >-
+      The organisation keeps a current inventory of AI coding agents, their configurations and the MCP servers
+      they can call.
+    reference: Thinking carefully before adopting agentic AI
+    requirements:
+      - query: q.inventory.devices_reporting/v1
+        role: supports
+        coverage_pct: 90
+      - query: q.inventory.mcp_servers_known/v1
+        role: supports
+      - query: q.inventory.scan_uploads/v1
+        role: supports
+    limits: Only enrolled devices and uploaded Scan results are observed. Agents on machines without Secruna are not visible.
+    answer_template: >-
+      During {period}, {q.inventory.devices_reporting.covered} of {q.inventory.devices_reporting.population}
+      developer devices reported their agent clients and policy state to Secruna Control, and
+      {q.inventory.mcp_servers_known.supporting} MCP server identities were recorded.
+  - id: NCSC-AA-02
+    title: Give agents the least privilege they need
+    summary: >-
+      Agents operate under a distributed policy with deny rules, tool allow-lists and per-tool modes, and the
+      policy is enforced on the devices in scope.
+    reference: Thinking carefully before adopting agentic AI
+    requirements:
+      - query: q.policy.bundle_in_force/v1
+        role: supports
+      - query: q.guard.devices_enforcing/v1
+        role: supports
+        coverage_pct: 90
+      - query: q.guard.blocked_enforced/v1
+        role: supports
+      - query: q.guard.removed_or_tampered/v1
+        role: contradicts
+    limits: Hooks are best-effort. A device in observe mode logs decisions and does not prevent actions.
+    answer_template: >-
+      A signed policy was in force for the whole of {period}. {q.guard.devices_enforcing.covered} of
+      {q.guard.devices_enforcing.population} devices enforced it; {q.guard.blocked_enforced.supporting} actions
+      were blocked by policy.
+  - id: NCSC-AA-03
+    title: Keep a human in control of high-risk actions
+    summary: >-
+      Actions classified as high risk require approval by a person other than the requester, and a request
+      without a decision is denied.
+    reference: Managing the cyber risk of agentic AI
+    requirements:
+      - query: q.approvals.decided_by_other/v1
+        role: supports
+      - query: q.approvals.expired_denied/v1
+        role: supports
+        min_items: 0
+      - query: q.approvals.self_approved/v1
+        role: contradicts
+    limits: Only actions that a policy rule routes to approvers are covered. Which actions count as high risk is the organisation's policy decision.
+    answer_template: >-
+      In {period}, {q.approvals.decided_by_other.supporting} agent actions routed to approvers were decided by a
+      person other than the requester.
+  - id: NCSC-AA-04
+    title: Log agent actions in a tamper-evident way
+    summary: >-
+      Agent decisions are recorded with the acting user and device in a hash-chained log whose integrity is
+      verified and anchored outside the system that produced it.
+    reference: Managing the cyber risk of agentic AI
+    requirements:
+      - query: q.audit.chain_verified/v1
+        role: supports
+      - query: q.audit.anchored_externally/v1
+        role: supports
+      - query: q.audit.verification_failed/v1
+        role: contradicts
+    limits: The log holds action metadata, not content. Removal of records after the latest checkpoint is not detectable from the chain alone.
+    answer_template: >-
+      The audit chain was verified {q.audit.chain_verified.supporting} times in {period} without a failure, and
+      {q.audit.anchored_externally.supporting} checkpoints were delivered to a sink the organisation controls.
+  - id: NCSC-AA-05
+    title: Restrict unattended agent runs
+    summary: >-
+      Agents that run without a person present are limited to a defined set of actions and are refused when a
+      decision would need a human.
+    reference: Thinking carefully before adopting agentic AI
+    requirements:
+      - query: q.guard.unattended_fail_closed/v1
+        role: supports
+      - query: q.guard.bypass_sessions/v1
+        role: contradicts
+    limits: Unattended mode is detected from environment signals of the client and can be missed when none is present.
+    answer_template: >-
+      {q.guard.unattended_fail_closed.supporting} actions in unattended sessions were refused because they would
+      have needed a human decision.

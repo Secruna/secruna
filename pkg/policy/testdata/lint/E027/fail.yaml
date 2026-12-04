@@ -1,0 +1,5 @@
+# layer: user
+version: 1
+name: e027
+classify:
+  - { program: git, subcommand: push, class: local }

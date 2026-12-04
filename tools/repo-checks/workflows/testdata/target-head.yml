@@ -1,0 +1,19 @@
+# Fixture: pull_request_target with a checkout of the
+# head (rule W4), in names.yml, one of the three workflows that may use the trigger.
+name: names
+on:
+  pull_request_target:
+permissions: {}
+
+jobs:
+  pull-request:
+    name: pull-request
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: refs/pull/1/head
+      - run: make names

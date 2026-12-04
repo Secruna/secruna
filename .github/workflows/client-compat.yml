@@ -1,0 +1,149 @@
+# Client compatibility (guard-runtime.md §15 items 4 and 5, §22; NFR-0.9; gate G24).
+# Installs the latest stable Claude Code, Cursor CLI and Codex, runs the integration suites
+# (test/integration/clients: hook round trip, deny, ask where native, fail-closed on a
+# crash; test/integration/selfprotect; test/integration/native; the apply and remove byte identity
+# of internal/guard/apply), records the run in tools/gen/compat/matrix.json, regenerates
+# docs/compatibility.md and internal/cli/compat.gen.go (the tested versions of `guard status`), and
+# opens one issue when the run failed, with the failing clients and their versions in its title.
+# Codex uses recorded payloads in clients and selfprotect even with their real flags. Only
+# native's execpolicy checks run the installed Codex. The generator therefore keeps Codex
+# failed and excludes its installed version from tested versions until real hook drivers exist.
+#
+# Name: the design notes (nfr.md, tech-stack.md, deployment.md, guard-runtime.md and sdl.md G24)
+# name this workflow `client-compat.yml`.
+#
+# When it runs: weekly (schedule), on demand (workflow_dispatch) and before a release (workflow_call;
+# the release workflow does not call it yet). The release check is
+# `tools/go run ./tools/gen/compat check`: it fails when docs/compatibility.md shows no passing run
+# within 14 days (sdl.md §6 item 7); release.yml does not run it yet (a follow-up).
+#
+# The job runs in the environment `client-compat`, which holds the clients' keys as environment
+# secrets (ANTHROPIC_API_KEY, CURSOR_API_KEY). There is no pull_request trigger, so no code of a
+# change ever runs with them (rule W8). A failed suite fails the job; the record step still runs,
+# reads the suites' go test -json output and fails the job too when any suite failed for any client
+# or when a version or a suite result is missing (fail closed). The token is read-only, so the
+# regenerated files are printed in the job summary as a diff for the owner to commit.
+#
+# STATUS: local only. The repository has no remote; nothing here has run on a hosted runner.
+name: client-compat
+
+on:
+  schedule:
+    - cron: "29 3 * * 3"
+  workflow_dispatch:
+  workflow_call:
+
+permissions: {}
+
+concurrency:
+  group: client-compat
+  cancel-in-progress: false
+
+jobs:
+  clients:
+    name: clients
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    environment: client-compat
+    permissions:
+      contents: read
+    outputs:
+      issue_title: ${{ steps.record.outputs.issue_title }}
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install the latest Claude Code, Cursor CLI and Codex
+        # A failed install is not fatal here: its client then has no version and the record step
+        # fails the run for it. Codex comes from the latest release archive of its repository (the
+        # asset name was not verified against a release at the time of writing).
+        run: |
+          set -u
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL https://claude.ai/install.sh | bash || echo "::error::Claude Code install failed"
+          curl -fsSL https://cursor.com/install | bash || echo "::error::Cursor CLI install failed"
+          curl -fsSL https://github.com/openai/codex/releases/latest/download/codex-x86_64-unknown-linux-musl.tar.gz \
+            | tar -xz -C "$HOME/.local/bin" && mv "$HOME/.local/bin/codex-x86_64-unknown-linux-musl" "$HOME/.local/bin/codex" \
+            || echo "::error::Codex install failed"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Client versions
+        run: |
+          set -u
+          mkdir -p "$RUNNER_TEMP/versions" "$RUNNER_TEMP/suites"
+          claude --version > "$RUNNER_TEMP/versions/claude-code" || echo "::error::claude --version failed"
+          cursor-agent --version > "$RUNNER_TEMP/versions/cursor-cli" || echo "::error::cursor-agent --version failed"
+          codex --version > "$RUNNER_TEMP/versions/codex" || echo "::error::codex --version failed"
+      - name: Suites (clients, self-protection, native mappings, apply and remove byte identity)
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+        # Every suite runs even when an earlier one failed; the step fails when any suite failed.
+        run: |
+          set -u
+          s="$RUNNER_TEMP/suites"
+          failed=0
+          tools/go test -count=1 -timeout 80m -json -run 'TestClientScenarios|TestNegativeControl' ./test/integration/clients/ \
+            -args -clients.real -clients.summary="$GITHUB_STEP_SUMMARY" > "$s/clients" || failed=1
+          tools/go test -count=1 -timeout 40m -json ./test/integration/selfprotect/ \
+            -args -selfprotect.real -selfprotect.summary="$GITHUB_STEP_SUMMARY" > "$s/selfprotect" || failed=1
+          tools/go test -count=1 -timeout 40m -json ./test/integration/native/ \
+            -args -native.real -native.summary="$GITHUB_STEP_SUMMARY" > "$s/native" || failed=1
+          tools/go test -count=1 -timeout 10m -json -run 'TestApplyRemoveByteIdentical' ./internal/guard/apply/ > "$s/apply" || failed=1
+          exit "$failed"
+      - name: Record the run and regenerate docs/compatibility.md
+        id: record
+        # Runs after a failed suite too, for the summary and the issue title; it fails the job
+        # itself when the run did not pass.
+        if: ${{ !cancelled() }}
+        run: |
+          set -u
+          title="$RUNNER_TEMP/issue-title"
+          status=0
+          tools/go run ./tools/gen/compat record -versions "$RUNNER_TEMP/versions" -suites "$RUNNER_TEMP/suites" \
+            -summary "$GITHUB_STEP_SUMMARY" -title "$title" || status=$?
+          if [ -s "$title" ]; then
+            echo "issue_title=$(head -n 1 "$title")" >> "$GITHUB_OUTPUT"
+          fi
+          {
+            echo "## Regenerated files (commit them)"
+            echo
+            echo '```diff'
+            git diff -- tools/gen/compat/matrix.json docs/compatibility.md internal/cli/compat.gen.go
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+  issue:
+    name: issue
+    needs: clients
+    if: ${{ failure() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Open one issue for the failed run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: ${{ needs.clients.outputs.issue_title }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -eu
+          title="${TITLE:-client-compat: the run failed before any client was recorded}"
+          gh issue create --title "$title" \
+            --body "The client-compatibility run failed: $RUN_URL. Its job summary lists the installed client versions and the result of each suite."

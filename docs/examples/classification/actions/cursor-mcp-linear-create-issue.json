@@ -1,0 +1,54 @@
+{
+  "schema": "secruna.action/v1",
+  "client": "cursor",
+  "client_version": "3.21.18",
+  "native_event": "beforeMCPExecution",
+  "native_tool": "MCP:create_issue",
+  "kind": "mcp_call",
+  "session": {
+    "id": "c0nv-8d2e",
+    "mode": "interactive",
+    "mode_source": "default"
+  },
+  "cwd": "~",
+  "repo": {
+    "root": "~",
+    "remote": "github.com/acme/app",
+    "branch": "feature/x"
+  },
+  "workspace_roots": [
+    "~"
+  ],
+  "paths": [],
+  "paths_unresolved": false,
+  "hosts": [
+    {
+      "host": "mcp.linear.app",
+      "scheme": "https",
+      "port": 443,
+      "source": "tool"
+    }
+  ],
+  "secrets": [],
+  "time": {
+    "local": "2026-11-22T14:31:05",
+    "weekday": "sun",
+    "utc_offset_min": 0
+  },
+  "input_sha256": "sha256:166fdc6992f867f114da5ee16dd14cefba6b1e836407bed8f83fb8026e71f450",
+  "fingerprint": "sha256:9900b31deac207b0342fb40ebaec2ac0bcc2fbeb48b2da572b31c9eb5a52d22b",
+  "mcp": {
+    "server": "linear",
+    "server_identity": "sl1:xvth4v4y7jbn4yxwscv7jxeej1",
+    "identity_source": "payload_url",
+    "tool": "create_issue",
+    "arg_keys": [
+      "team",
+      "title"
+    ],
+    "args": {
+      "title": "x",
+      "team": "ENG"
+    }
+  }
+}

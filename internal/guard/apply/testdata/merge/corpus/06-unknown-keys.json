@@ -1,0 +1,6 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "futureSetting": {"nested": [1, 2, {"deep": null}], "flag": true},
+  "x-acme-note": "kept as is",
+  "statusLine": {"type": "command", "command": "~/bin/status.sh"}
+}

@@ -1,0 +1,11 @@
+description: a sub-domain two levels below a vulnerable wildcard host entry
+feed:
+  feed_version: 3
+  published_at: "2026-11-20T08:00:00.000Z"
+  entries:
+    - id: SKB-2026-0002
+      kind: vulnerable
+      status: active
+      source_urls: ["https://advisories.example.com/SKB-2026-0002"]
+      match:
+        - { type: url_host, host: "*.evil.example" }

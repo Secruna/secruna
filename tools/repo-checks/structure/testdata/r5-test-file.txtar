@@ -1,0 +1,3 @@
+R5 (a): test code is in scope; a test of discover imports net/http/httptest.
+-- internal/scan/discover/discover_test.go --
+package discover; import ("testing"; _ "net/http/httptest"); func TestDiscover(*testing.T) {}

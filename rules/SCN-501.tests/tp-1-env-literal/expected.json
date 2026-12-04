@@ -1,0 +1,34 @@
+[
+  {
+    "rule_id": "SCN-501",
+    "severity": "critical",
+    "confidence": "high",
+    "client": "claude-code",
+    "scope": "project",
+    "git_tracked": true,
+    "location": {
+      "path": ".mcp.json",
+      "start_line": 7,
+      "key": "/mcpServers/acme-tracker/env/ACME_API_KEY",
+      "key_format": "json_pointer"
+    },
+    "evidence": {
+      "server": "acme-tracker",
+      "client": "claude-code",
+      "field": "env.ACME_API_KEY",
+      "git_tracked": true,
+      "secret": {
+        "pattern": "password_pair",
+        "length": 20
+      },
+      "severity_modifiers": [
+        {
+          "modifier": "case:tracked",
+          "from": "high",
+          "to": "critical",
+          "note": "The file is tracked by git: the secret is in the repository history and must be rotated."
+        }
+      ]
+    }
+  }
+]

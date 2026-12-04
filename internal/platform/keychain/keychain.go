@@ -1,0 +1,211 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package keychain
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+)
+
+// Service is the keychain service (macOS, Secret Service) and the prefix of the Windows target.
+const Service = "com.secruna.device"
+
+// AccountPending is the account of the key before enrolment assigns a device id.
+const AccountPending = "pending"
+
+// EnvStorage names the environment variable whose value "file" forces the file store (CI).
+const EnvStorage = "SECRUNA_KEY_STORAGE"
+
+// Storage is the key_storage value of enrolment: where the key was stored.
+type Storage string
+
+// The two stores of guard-runtime §14.2.
+const (
+	StorageOS   Storage = "os_keychain"
+	StorageFile Storage = "file"
+)
+
+// Purpose names the caller that loads the private key. Only these four may (guard-runtime §14.2); the structure
+// test callers_test.go ties each to its package. The local decision path has no purpose.
+type Purpose string
+
+// The callers allowed to load the private key.
+const (
+	PurposeSync     Purpose = "sync"
+	PurposeApprover Purpose = "approver"
+	PurposeDoctor   Purpose = "doctor"
+	PurposeLogout   Purpose = "logout"
+)
+
+// ErrNotFound is returned by a Backend for an item that does not exist.
+var ErrNotFound = errors.New("keychain: item not found")
+
+// ErrNoKey is returned by Load when neither store holds the key.
+var ErrNoKey = errors.New("keychain: no device key")
+
+// Backend is an operating-system credential store.
+type Backend interface {
+	Set(ctx context.Context, service, account, value string) error
+	Get(ctx context.Context, service, account string) (string, error)
+	Delete(ctx context.Context, service, account string) error
+}
+
+// Options locate the key. Getenv, Backend and Warn default to os.Getenv, the store of this platform and os.Stderr.
+type Options struct {
+	Home    string // $SECRUNA_HOME; the file fallback is control/device.key below it
+	Account string // the device id, or AccountPending
+	Getenv  func(string) string
+	Backend Backend
+	Warn    io.Writer
+}
+
+// validAccount keeps the account one plain word of at most 128 bytes: it is written into a security -i command line
+// on macOS and into a Windows target name.
+func validAccount(a string) bool {
+	if a == "" || len(a) > 128 || a == "." || a == ".." {
+		return false
+	}
+	for _, c := range a {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_', c == '.', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// session is one call: the checked options and the at-most-one warning.
+type session struct {
+	Options
+
+	forced, warned bool
+}
+
+func open(o Options) (*session, error) {
+	s := &session{Options: o}
+	if s.Getenv == nil {
+		s.Getenv = os.Getenv
+	}
+	if s.Backend == nil {
+		s.Backend = platformBackend()
+	}
+	if s.Warn == nil {
+		s.Warn = os.Stderr
+	}
+	switch s.Getenv(EnvStorage) {
+	case "":
+	case string(StorageFile):
+		s.forced = true
+	default:
+		return nil, fmt.Errorf("keychain: %s must be empty or %q", EnvStorage, StorageFile)
+	}
+	if !validAccount(s.Account) {
+		return nil, errors.New("keychain: invalid account")
+	}
+	if s.Home == "" {
+		return nil, errors.New("keychain: no home directory")
+	}
+	return s, nil
+}
+
+// fallback prints the one-line warning once per call. The store's error is not printed: it may carry its output.
+func (s *session) fallback() {
+	if s.warned {
+		return
+	}
+	s.warned = true
+	_, _ = fmt.Fprintln(s.Warn, "secruna: warning: the operating-system keychain is not available; "+
+		"the device key is kept in $SECRUNA_HOME/control/device.key (mode 0600)")
+}
+
+// Store saves the key in the operating-system store, or in the file when the store fails or the file is forced.
+func Store(ctx context.Context, o Options, key ed25519.PrivateKey) (Storage, error) {
+	s, err := open(o)
+	if err != nil {
+		return "", err
+	}
+	if len(key) != ed25519.PrivateKeySize {
+		return "", errors.New("keychain: not an Ed25519 private key")
+	}
+	if !s.forced {
+		value := base64.StdEncoding.EncodeToString(key.Seed())
+		if err := s.Backend.Set(ctx, Service, s.Account, value); err == nil {
+			return StorageOS, nil
+		}
+		s.fallback()
+	}
+	if err := writeFile(s.Home, key); err != nil {
+		return "", err
+	}
+	return StorageFile, nil
+}
+
+// Load returns the key for one of the four allowed callers. An unknown purpose is refused before any store is read.
+// A value that is present but unusable is an error, never a reason to look elsewhere.
+func Load(ctx context.Context, purpose Purpose, o Options) (ed25519.PrivateKey, Storage, error) {
+	switch purpose {
+	case PurposeSync, PurposeApprover, PurposeDoctor, PurposeLogout:
+	default:
+		return nil, "", errors.New("keychain: the device key is not loaded for this caller")
+	}
+	s, err := open(o)
+	if err != nil {
+		return nil, "", err
+	}
+	if !s.forced {
+		value, err := s.Backend.Get(ctx, Service, s.Account)
+		if err == nil {
+			key, err := decodeSeed(value)
+			if err != nil {
+				return nil, "", err
+			}
+			return key, StorageOS, nil
+		}
+	}
+	key, err := readFile(s.Home)
+	if err != nil {
+		return nil, "", err
+	}
+	if !s.forced {
+		s.fallback() // the key is read from the file although the store was not forced
+	}
+	return key, StorageFile, nil
+}
+
+// Delete attempts removal from both stores (logout), or only the file when forced.
+// Absent items are not an error; other failures are returned even if the other store was cleared.
+func Delete(ctx context.Context, o Options) error {
+	s, err := open(o)
+	if err != nil {
+		return err
+	}
+	var storeErr error
+	if !s.forced {
+		if err := s.Backend.Delete(ctx, Service, s.Account); err != nil && !errors.Is(err, ErrNotFound) {
+			storeErr = &deleteError{cause: err}
+		}
+	}
+	return errors.Join(storeErr, removeFile(s.Home))
+}
+
+// deleteError keeps backend output out of the message while preserving errors.Is/As.
+type deleteError struct{ cause error }
+
+func (*deleteError) Error() string { return "keychain: remove the operating-system key failed" }
+
+func (e *deleteError) Unwrap() error { return e.cause }
+
+func decodeSeed(value string) (ed25519.PrivateKey, error) {
+	seed, err := base64.StdEncoding.Strict().DecodeString(value)
+	if err != nil || len(seed) != ed25519.SeedSize {
+		return nil, errors.New("keychain: the keychain item is not an Ed25519 seed")
+	}
+	return ed25519.NewKeyFromSeed(seed), nil
+}

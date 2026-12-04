@@ -1,0 +1,370 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package conformance
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"strings"
+	"time"
+)
+
+// Limits of one conformance file. A longer line or a larger file fails the
+// load.
+const (
+	MaxLineBytes = 1 << 20
+	MaxFileBytes = 32 << 20
+)
+
+// Errors of the loader. Every error names the file and, where there is one,
+// the line; none repeats the content of a line.
+var (
+	ErrNoHeader    = errors.New("no valid provenance header record (ADR 0020 decision 2)")
+	ErrDuplicateID = errors.New("duplicate id")
+	ErrInvalid     = errors.New("invalid vector")
+	ErrNoFiles     = errors.New("no conformance file (*.jsonl) found")
+)
+
+// Header is the provenance record on line 1 of every file.
+type Header struct {
+	// Origin names the specification section the vectors come from.
+	Origin string `json:"origin"`
+	// Date is the date of the record, YYYY-MM-DD.
+	Date string `json:"date"`
+	// ReviewedForClientNames states that the file was reviewed for client names.
+	ReviewedForClientNames bool `json:"reviewed_for_client_names"`
+	// ReviewedForConfidentialContent states that the file was reviewed for confidential content.
+	ReviewedForConfidentialContent bool `json:"reviewed_for_confidential_content"`
+}
+
+// Placeholders are the values substituted for {HOME}, {W} and {FS}; {home}
+// is Home case-folded. A placeholder that a vector uses and that has no value
+// fails the load.
+type Placeholders struct {
+	Home      string
+	Workspace string
+	FS        string
+}
+
+// Vector is one line of a conformance file after placeholder substitution.
+type Vector struct {
+	// Line is the 1-based line number in the file.
+	Line int
+	// ID, Origin, Status and Why are the common members of §9.1.
+	ID, Origin, Status, Why string
+	// Legacy is the legacy result of a changed vector, as JSON; nil when absent.
+	Legacy json.RawMessage
+	// Parts are the stored pieces of a secret-shaped value; Joined is their
+	// concatenation, the value a test uses ("" without parts).
+	Parts  []string
+	Joined string
+	// Raw is the whole vector as JSON, for the area's own decoding.
+	Raw json.RawMessage
+}
+
+// Decode unmarshals the whole vector into dst.
+func (v Vector) Decode(dst any) error {
+	if err := json.Unmarshal(v.Raw, dst); err != nil {
+		return fmt.Errorf("vector at line %d: %w", v.Line, err)
+	}
+
+	return nil
+}
+
+// File is one loaded conformance file.
+type File struct {
+	Name    string
+	Header  Header
+	Vectors []Vector
+}
+
+// LoadAll loads every *.jsonl file at the root of fsys (one file per area,
+// guard-classification §9.1), in lexical order. Subdirectories are not read:
+// they hold other vector sets in their own formats, without the header yet
+// (an open follow-up). A root without such a file is an error.
+func LoadAll(fsys fs.FS, p Placeholders) ([]File, error) {
+	names, err := fs.Glob(fsys, "*.jsonl")
+	if err != nil {
+		return nil, fmt.Errorf("listing conformance files: %w", err)
+	}
+
+	if len(names) == 0 {
+		return nil, ErrNoFiles
+	}
+
+	files := make([]File, 0, len(names))
+
+	for _, name := range names {
+		f, err := Load(fsys, name, p)
+		if err != nil {
+			return nil, err
+		}
+
+		files = append(files, f)
+	}
+
+	return files, nil
+}
+
+// Load loads one conformance file of fsys.
+func Load(fsys fs.FS, name string, p Placeholders) (File, error) {
+	r, err := fsys.Open(name)
+	if err != nil {
+		return File{}, fmt.Errorf("%s: %w", name, err)
+	}
+
+	f, err := Parse(name, r, p)
+	if cerr := r.Close(); err == nil && cerr != nil {
+		return File{}, fmt.Errorf("%s: %w", name, cerr)
+	}
+
+	return f, err
+}
+
+// Parse reads one conformance file; name is used in errors and in the result.
+func Parse(name string, r io.Reader, p Placeholders) (File, error) {
+	sc := bufio.NewScanner(io.LimitReader(r, MaxFileBytes+1))
+	sc.Buffer(make([]byte, 0, 64<<10), MaxLineBytes)
+
+	file := File{Name: name}
+	seen := map[string]int{}
+	size, line := 0, 0
+
+	for sc.Scan() {
+		line++
+		size += len(sc.Bytes()) + 1
+
+		if size > MaxFileBytes {
+			return File{}, fmt.Errorf("%s: %w: larger than %d bytes", name, ErrInvalid, MaxFileBytes)
+		}
+
+		if line == 1 {
+			h, err := parseHeader(sc.Bytes())
+			if err != nil {
+				return File{}, fmt.Errorf("%s: line 1: %w", name, err)
+			}
+
+			file.Header = h
+
+			continue
+		}
+
+		v, err := parseVector(sc.Bytes(), p)
+		if err != nil {
+			return File{}, fmt.Errorf("%s: line %d: %w", name, line, err)
+		}
+
+		if first, dup := seen[v.ID]; dup {
+			return File{}, fmt.Errorf("%s: %w at lines %d and %d", name, ErrDuplicateID, first, line)
+		}
+
+		seen[v.ID] = line
+		v.Line = line
+		file.Vectors = append(file.Vectors, v)
+	}
+
+	if err := sc.Err(); err != nil {
+		return File{}, fmt.Errorf("%s: line %d: %w: %w", name, line+1, ErrInvalid, err)
+	}
+
+	if line == 0 {
+		return File{}, fmt.Errorf("%s: line 1: %w", name, ErrNoHeader)
+	}
+
+	if len(file.Vectors) == 0 {
+		return File{}, fmt.Errorf("%s: %w: the file has no vector", name, ErrInvalid)
+	}
+
+	return file, nil
+}
+
+func parseHeader(line []byte) (Header, error) {
+	var rec struct {
+		Provenance *Header `json:"provenance"`
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(line))
+	dec.DisallowUnknownFields()
+
+	if dec.Decode(&rec) != nil || !atEOF(dec) || rec.Provenance == nil {
+		return Header{}, ErrNoHeader
+	}
+
+	h := *rec.Provenance
+	if _, err := time.Parse(time.DateOnly, h.Date); err != nil || strings.TrimSpace(h.Origin) == "" ||
+		!h.ReviewedForClientNames || !h.ReviewedForConfidentialContent {
+		return Header{}, ErrNoHeader
+	}
+
+	return h, nil
+}
+
+func parseVector(line []byte, p Placeholders) (Vector, error) {
+	dec := json.NewDecoder(bytes.NewReader(line))
+	dec.UseNumber()
+
+	var parsed any
+	if dec.Decode(&parsed) != nil || !atEOF(dec) {
+		return Vector{}, fmt.Errorf("%w: not one JSON value", ErrInvalid)
+	}
+
+	walked, err := substitute(parsed, p)
+	if err != nil {
+		return Vector{}, err
+	}
+
+	obj, ok := walked.(map[string]any)
+	if !ok {
+		return Vector{}, fmt.Errorf("%w: not a JSON object", ErrInvalid)
+	}
+
+	v := Vector{}
+	v.ID, _ = obj["id"].(string)
+	v.Origin, _ = obj["origin"].(string)
+	v.Status, _ = obj["status"].(string)
+	v.Why, _ = obj["why"].(string)
+
+	if err := checkCommon(obj, v); err != nil {
+		return Vector{}, err
+	}
+
+	if legacy, has := obj["legacy"]; has {
+		if v.Legacy, err = json.Marshal(legacy); err != nil {
+			return Vector{}, fmt.Errorf("%w: legacy: %w", ErrInvalid, err)
+		}
+	}
+
+	if raw, has := obj["parts"]; has {
+		if v.Parts, err = stringList(raw); err != nil {
+			return Vector{}, err
+		}
+
+		v.Joined = strings.Join(v.Parts, "")
+	}
+
+	if v.Raw, err = json.Marshal(obj); err != nil {
+		return Vector{}, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+
+	return v, nil
+}
+
+// checkCommon checks the members of §9.1 that every vector carries.
+func checkCommon(obj map[string]any, v Vector) error {
+	_, statusIsString := obj["status"].(string)
+
+	switch {
+	case v.ID == "":
+		return fmt.Errorf("%w: missing or non-string id", ErrInvalid)
+	case v.Origin != "new" && v.Origin != "v1":
+		return fmt.Errorf("%w: origin is not \"new\" or \"v1\"", ErrInvalid)
+	case obj["status"] != nil && !statusIsString:
+		return fmt.Errorf("%w: status is not a string", ErrInvalid)
+	}
+
+	switch v.Status {
+	case "kept", "changed_form":
+	case "changed":
+		if _, has := obj["legacy"]; !has || v.Why == "" {
+			return fmt.Errorf("%w: a changed vector needs legacy and why", ErrInvalid)
+		}
+	case "new", "":
+		if v.Origin == "v1" {
+			return fmt.Errorf("%w: an imported vector needs status kept, changed or changed_form", ErrInvalid)
+		}
+	default:
+		return fmt.Errorf("%w: unknown status", ErrInvalid)
+	}
+
+	return nil
+}
+
+func stringList(raw any) ([]string, error) {
+	items, ok := raw.([]any)
+	if !ok || len(items) == 0 {
+		return nil, fmt.Errorf("%w: parts is not a non-empty list", ErrInvalid)
+	}
+
+	out := make([]string, 0, len(items))
+
+	for _, item := range items {
+		s, ok := item.(string)
+		if !ok {
+			return nil, fmt.Errorf("%w: parts holds a non-string", ErrInvalid)
+		}
+
+		out = append(out, s)
+	}
+
+	return out, nil
+}
+
+// substitute replaces the placeholders in every string of v, at any depth.
+func substitute(v any, p Placeholders) (any, error) {
+	switch t := v.(type) {
+	case string:
+		return substituteString(t, p)
+	case map[string]any:
+		out := make(map[string]any, len(t))
+
+		for k, item := range t {
+			key, err := substituteString(k, p)
+			if err != nil {
+				return nil, err
+			}
+
+			s, err := substitute(item, p)
+			if err != nil {
+				return nil, err
+			}
+
+			out[key] = s
+		}
+
+		return out, nil
+	case []any:
+		for i, item := range t {
+			s, err := substitute(item, p)
+			if err != nil {
+				return nil, err
+			}
+
+			t[i] = s
+		}
+
+		return t, nil
+	default:
+		return v, nil
+	}
+}
+
+func substituteString(s string, p Placeholders) (string, error) {
+	// {home} folds with strings.ToLower until NormalisePath's fold exists (doc.go).
+	placeholders := []struct{ token, value string }{
+		{"{HOME}", p.Home}, {"{home}", strings.ToLower(p.Home)}, {"{W}", p.Workspace}, {"{FS}", p.FS},
+	}
+	pairs := make([]string, 0, 2*len(placeholders))
+
+	for _, ph := range placeholders {
+		if ph.value == "" && strings.Contains(s, ph.token) {
+			return "", fmt.Errorf("%w: placeholder %s has no value", ErrInvalid, ph.token)
+		}
+
+		pairs = append(pairs, ph.token, ph.value)
+	}
+
+	// One pass, so that a value holding a placeholder token is not substituted again.
+	return strings.NewReplacer(pairs...).Replace(s), nil
+}
+
+func atEOF(dec *json.Decoder) bool {
+	_, err := dec.Token()
+
+	return errors.Is(err, io.EOF)
+}

@@ -1,0 +1,463 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/guard-status/v1.json",
+  "title": "Guard status (secruna guard status --json)",
+  "description": "Output of `secruna guard status --json` (guard-runtime.md §13.1). Local state only; no network.",
+  "type": "object",
+  "required": [
+    "schema",
+    "generated_at",
+    "secruna_version",
+    "policy",
+    "device",
+    "binary",
+    "clients",
+    "exceptions",
+    "pause",
+    "tamper",
+    "log"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "secruna.guard-status/v1"
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+    },
+    "secruna_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "policy": {
+      "type": "object",
+      "required": [
+        "name",
+        "policy_hash",
+        "mode",
+        "source",
+        "layers"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "policy_hash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "mode": {
+          "enum": [
+            "observe",
+            "enforce"
+          ]
+        },
+        "source": {
+          "enum": [
+            "local",
+            "control"
+          ]
+        },
+        "bundle_version": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "bundle_fetched_at": {
+          "oneOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "membership_valid_until": {
+          "oneOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_age_hours": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 24,
+          "description": "policy.max_age_hours of the membership (SG-43, SEC-159); null = no limit."
+        },
+        "stale": {
+          "type": "boolean",
+          "description": "True while the policy is older than max_age_hours (guard-runtime.md §14.5)."
+        },
+        "sync_timer": {
+          "enum": [
+            "installed",
+            "declined",
+            "unavailable",
+            "missing",
+            "not_enrolled"
+          ],
+          "description": "Scheduled sync of guard-runtime.md §2.7 (decision W5-43)."
+        },
+        "layers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "layer",
+              "state"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "layer": {
+                "enum": [
+                  "builtin",
+                  "org",
+                  "system",
+                  "team",
+                  "repo",
+                  "user"
+                ]
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "state": {
+                "enum": [
+                  "active",
+                  "absent",
+                  "present_not_trusted",
+                  "invalid",
+                  "expired"
+                ]
+              }
+            }
+          }
+        },
+        "last_error": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500
+        }
+      }
+    },
+    "device": {
+      "type": "object",
+      "required": [
+        "enrolled"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "enrolled": {
+          "type": "boolean"
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^dev_[0-9a-z]{26}$"
+        },
+        "user": {
+          "type": "string",
+          "maxLength": 320
+        },
+        "label": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9 ._-]{1,64}$",
+          "description": "Device label (SG-47, SEC-160); replaces the host name."
+        },
+        "revoked": {
+          "type": "boolean"
+        },
+        "outdated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "binary": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256",
+        "install_channel"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "install_channel": {
+          "enum": [
+            "homebrew",
+            "npm",
+            "release",
+            "plugin",
+            "unknown"
+          ]
+        }
+      }
+    },
+    "clients": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "client",
+          "installed",
+          "hook"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "client": {
+            "enum": [
+              "claude-code",
+              "cursor",
+              "codex",
+              "copilot"
+            ]
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "scope": {
+            "enum": [
+              "user",
+              "project",
+              "system"
+            ]
+          },
+          "mode": {
+            "enum": [
+              "observe",
+              "enforce"
+            ]
+          },
+          "hook": {
+            "enum": [
+              "ok",
+              "missing",
+              "modified",
+              "binary_missing",
+              "trust_pending",
+              "blocked_by_managed_hooks_only",
+              "discarded_by_managed_precedence",
+              "not_installed",
+              "not_supported"
+            ]
+          },
+          "fail_closed": {
+            "type": "boolean"
+          },
+          "last_decision_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "verification": {
+            "enum": [
+              "ok",
+              "pending",
+              "failed",
+              "trust_pending",
+              "not_run"
+            ]
+          },
+          "gaps": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][A-Za-z0-9_]{1,63}$",
+              "description": "Capability gap id from the capability matrix of policy-language.md Part B (for example ask_not_enforced_on_preToolUse, no_native_ask, hook_failure_does_not_block, cursor_cofiring_unverified, codex_bypass_lock_unverified, scan_only)."
+            },
+            "uniqueItems": true
+          }
+        }
+      }
+    },
+    "exceptions": {
+      "type": "object",
+      "required": [
+        "active",
+        "expired"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "expired": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "pause": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "until",
+            "reason"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "until": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "by": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        }
+      ]
+    },
+    "tamper": {
+      "type": "object",
+      "required": [
+        "status",
+        "last_check_at",
+        "findings"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": [
+            "ok",
+            "findings",
+            "not_checked"
+          ]
+        },
+        "last_check_at": {
+          "oneOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "path",
+              "state"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              },
+              "client": {
+                "enum": [
+                  "claude-code",
+                  "cursor",
+                  "codex",
+                  "copilot"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "log": {
+      "type": "object",
+      "required": [
+        "events_today",
+        "chain",
+        "head_seq"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "events_today": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "chain": {
+          "enum": [
+            "intact",
+            "broken",
+            "gap_recorded"
+          ]
+        },
+        "head_seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "upload_queue": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "oldest_unuploaded_at": {
+          "oneOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "write_failures_24h": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "linear": {
+      "command": "npx",
+      "args": ["-y", "@acme/linear-mcp@1.0.0"],
+      "env": { "LINEAR_API_KEY": "{{secret:password_pair:1}}" }
+    },
+    "docs": {
+      "command": "npx",
+      "args": ["-y", "@acme/mcp-docs@2.1.0"],
+      "env": { "DOCS_TOKEN": "${DOCS_TOKEN}" }
+    }
+  }
+}

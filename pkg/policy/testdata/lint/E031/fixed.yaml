@@ -1,0 +1,9 @@
+# layer: team
+version: 1
+name: e031
+rules:
+  - id: docs-publish
+    relaxes: publish-default
+    when: { kind: shell, program: mkdocs, subcommand: gh-deploy }
+    then: auto
+    reason: "Publish the handbook."

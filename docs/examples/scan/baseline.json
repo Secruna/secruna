@@ -1,0 +1,21 @@
+{
+  "entries": [
+    {
+      "fingerprint": "sha256:5e1f351840bed06b6cce5dabceb8a577d2f295e18122c6d4bf1c230f5f7ddde3",
+      "path": ".mcp.json",
+      "rule_id": "SCN-502",
+      "severity": "high",
+      "unit": "github.com/acme/app"
+    },
+    {
+      "fingerprint": "sha256:75e34243ecf8db5efccc6a1b55af1830facb425f82d110b33ab029e147be31b9",
+      "path": ".github/workflows/claude-review.yml",
+      "rule_id": "SCN-606",
+      "severity": "low",
+      "unit": "github.com/acme/app"
+    }
+  ],
+  "rules_version": "2026.11",
+  "schema": "secruna.baseline/v1",
+  "tool_version": "0.1.0"
+}

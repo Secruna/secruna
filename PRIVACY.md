@@ -1,0 +1,111 @@
+# Privacy
+
+This file lists, for every command of every Secruna component, the hosts the command contacts, when, and which
+fields it sends (requirement NFR-0.1); what Scan reads and never reads; and where output goes. A command that gains
+a network destination adds its row here in the same change, and the sentence about it gets a row in the
+[claims register](docs/claims.md). The CI job `ci / egress` runs every command listed below with its network
+traffic traced and fails on a host that this table does not list for that command. Login/logout caller
+refusals are traced; their Control requests are additionally recorded through an injected transport in
+`TestControlRequestRecording`. That test does not exercise an interactive browser or the OS keychain.
+
+This pre-alpha CLI has no usage telemetry; `secruna feed update`, `secruna login` (including `--refresh-keys`) and `secruna logout` use the network as documented in PRIVACY.md. <!-- claim: CLM-no-telemetry -->
+
+## Hosts per command
+
+| Component | Command | Hosts contacted | When | Fields sent |
+|---|---|---|---|---|
+| `secruna` | `secruna feed update` | `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com` | Only when a person runs this command; the last two hosts are redirect targets; through `HTTPS_PROXY` when set | One HTTPS `GET` of `https://github.com/secruna/feed/releases/latest/download/feed.dsse.json` and its redirects, with the standard headers of the Go HTTP client (`User-Agent`, `Accept-Encoding`); no body, no identifier, no file content. The host sees the client's IP address |
+| `secruna` | `secruna login` | configured Control origin | Only after an interactive caller check and typed confirmation; `--refresh-keys` repeats browser confirmation at the saved origin | HTTPS `POST /v1/device-auth/start`: `client_id`, `device_public_key` (public key only), `key_alg`, `key_storage`, `device_label`, `os`, `os_version` (currently `unknown`), `arch`, `secruna_version`, `clients` (currently empty); refresh adds `existing_device_id`. `POST /v1/device-auth/poll`: `grant_type`, `client_id`, `device_code`, `proof`. The browser opens `/device?user_code=…` on the same origin; see below |
+| `secruna` | `secruna logout` | configured Control origin | Only after an interactive caller check and typed confirmation, for an enrolled device | Signed HTTPS `POST /v1/device/approvals/{request_id}/cancel` for pending approvals, body `reason: device_logout`; then `POST /v1/device/state` with `logout: true` and the state fields below. Headers include `Signature`, `Signature-Input` (device id and creation time), `Content-Digest`, `Content-Type`, and `User-Agent` (Secruna version, OS, architecture) |
+| `secruna` | `secruna scan` | none | — | — |
+| `secruna/scan-pipe` | Code Insights reporting | `host.docker.internal:29418` (HTTP authentication proxy), `api.bitbucket.org` (HTTP API authority through that proxy) | Only with `CODE_INSIGHTS=true`; no user credential or OIDC token; the pipeline proxy supplies authentication | Workspace, repository slug and commit in the URL; scan exit result and finding count; at most 1,000 annotations with redacted rule/title/message/path, severity, line and opaque annotation identifier. No evidence or source file bodies |
+| `secruna` | `secruna rules` | none | — | — |
+| `secruna` | `secruna rules list` | none | — | — |
+| `secruna` | `secruna rules show` | none | — | — |
+| `secruna` | `secruna feed` | none | — | — |
+| `secruna` | `secruna feed status` | none | — | — |
+| `secruna` | `secruna mcp` | none | — | — |
+| `secruna` | `secruna mcp serve` | none | — | — |
+| `secruna` | `secruna audit` | none | — | — |
+| `secruna` | `secruna audit verify` | none | — | — |
+| `secruna` | `secruna guard` | none | — | — |
+| `secruna` | `secruna guard apply` | none | — | — |
+| `secruna` | `secruna guard status` | none | — | — |
+| `secruna` | `secruna version` | none | — | — |
+| `secruna` | `secruna --version` | none | — | — |
+| `secruna` | `secruna help` | none | — | — |
+| `secruna` | `secruna --help` | none | — | — |
+| `secruna` | every other invocation (usage errors, hidden commands, `guard hook`) | none | — | — |
+
+<!-- claim: CLM-control-device-egress -->
+The Control request recording tests cover enrolment, key refresh, approval cancellation and logout state without transmitting a private key, and reject destinations outside the configured HTTPS origin.
+
+**Configured Control origin** means `https://app.secruna.com` by default, or the HTTPS origin supplied with
+`login --control-url` (including its explicit port). Refresh and logout use `control_url` saved in
+`$SECRUNA_HOME/control/device.json`; refresh refuses a conflicting explicit origin. This is not permission to
+contact an arbitrary second host. The test substitutes `https://example.com:8443` and checks scheme, host and
+port exactly. The Control host sees the client's IP address. Login uses the Go HTTP client's standard headers
+and `Content-Type: application/json`; it honours `HTTPS_PROXY`. The signed logout transport connects directly.
+Both transports refuse HTTP redirects. The device label defaults to the host name unless the person supplies
+another label. No separate host-name field is sent.
+
+The browser launcher receives the Control verification URL including `user_code`. Browser sign-in may contact
+the identity provider configured by that Control instance and send browser cookies and sign-in information;
+those browser requests are outside the CLI transport recording. After enrolment or refresh the CLI invokes
+`secruna sync` once. New enrolment also installs the optional five-minute `sync --background --reason timer`
+job unless `--no-timer` was supplied; logout removes it. Sync fetching is deferred to a later release and is not assessed
+by this disclosure or its tests; its implemented destinations must be documented when that command arrives.
+
+The current logout state body contains `schema`, `reported_at`, `secruna_version`, `device_label`, `os`, `arch`,
+`binary` (`sha256`, `install_channel`), `sync_timer`, `policy` (`stale`, `policy_hash`, `last_error`), `clients`
+(each client's `client`, `installed`, `hook`, and available `version`, `scope`, `mode`, `fail_closed`,
+`last_decision_at`, `verification`, `gaps`), `tamper` (`status`, `open_findings`), `pause` (`active`, optional
+`until`), `log` (`head_seq`, `head_hash`), and `logout`. It sends local status and digests, not policy text or
+approval action content. The private key remains on the device; requests carry the public key or signatures.
+
+`secruna feed update` contacts only github.com, objects.githubusercontent.com and release-assets.githubusercontent.com. <!-- claim: CLM-secruna-feed-update-hosts -->
+
+`secruna version` contacts no host. <!-- claim: CLM-secruna-version-no-host -->
+
+`secruna scan` contacts no host. <!-- claim: CLM-scan-no-host -->
+
+`secruna mcp serve` contacts no host. <!-- claim: CLM-mcp-serve-no-host -->
+
+## What Scan reads
+
+- **Repository scope** (`--scope repo`, the default): the agent, MCP and workflow configuration files of each git
+  work tree under the given paths, the git index of each work tree (to tell tracked from untracked files), and the
+  scan configuration `<repo>/.secruna/scan.yaml` or the file given with `--config`. With `--staged`, the staged
+  bytes of those files from the git index and the loose git objects.
+- **User scope** (`--scope user` or `all`): the configuration files of the agent clients in the home directory and
+  the machine-wide locations, as listed per client in the [rule pages](docs/scan/rules/README.md) and in
+  [What Scan cannot see](docs/scan/limits.md).
+- The embedded rule catalogue and known-bad feed, and `$SECRUNA_HOME/feed/feed.dsse.json` when
+  `secruna feed update` has written one (`$SECRUNA_HOME` defaults to `~/.secruna`).
+- With `--detect-versions` only: the output of `claude`, `cursor`, `cursor-agent`, `codex`, `copilot` and `code`
+  run with `--version`, two seconds each.
+
+Of `~/.claude.json`, Scan keeps only the top-level `mcpServers` and, for each project, `mcpServers` and `hasTrustDialogAccepted`; every other value is discarded without being stored. <!-- claim: CLM-claude-json-three-keys -->
+Account data, history and the other per-project state in that file are read past, not kept.
+
+## What Scan does not read
+
+The files that Scan lists but does not open, such as the credential and state files of the agent clients, are in
+the table "Configuration locations listed but not read" of [What Scan cannot see](docs/scan/limits.md). Since
+`secruna scan` contacts no host (table above), it does not fetch a remote composite action, a reusable workflow
+or an MCP server's URL.
+
+## Where output goes
+
+- `secruna scan` writes its report to standard output, or to the files named with `--output FMT=FILE`,
+  `--write-baseline FILE` and `--sarif-split DIR`; warnings go to standard error.
+- `secruna mcp serve` answers on standard input and output to the MCP client that started it.
+- `secruna feed update` writes `$SECRUNA_HOME/feed/feed.dsse.json` after the signature of the downloaded feed
+  verifies.
+- The GitHub Action writes its reports under `${RUNNER_TEMP}/secruna/`, the Markdown report to the job summary and,
+  only with `upload-sarif: true`, the SARIF file to GitHub code scanning of the same repository.
+
+The pipe-specific egress test is `integrations/ci/test/bitbucket_pipe_test.sh`: its production allow-list is
+`host.docker.internal:29418` as transport and `api.bitbucket.org` as API authority. Treat the local recording
+server as a test-only substitute. Keep the scanner itself offline. Disable redirects and ambient proxy
+bypasses for reporting. API authentication is supplied by the pipeline proxy, not by a pipe variable.

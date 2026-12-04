@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "acme": {
+      "url": "ws://127.0.0.2/mcp"
+    }
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "schema": "secruna.device/v1",
+  "device_id": "dev_01jd3m9x7k2q4w8e6r5t1y0u9i",
+  "org_id": "org_01jcz8p4m2n6q8r0s2t4v6w8x0",
+  "org_name": "Acme Ltd",
+  "user": "dev@acme.example",
+  "control_url": "https://control.secruna.example",
+  "key_storage": "os_keychain",
+  "public_key": "MCowBQYDK2VwAyEAq9b3q3xU4m8eYw8Rr0m6F5xQf8Jk1o2H3n4P5s6T7u8=",
+  "keyset": {
+    "schema": "secruna.keyset/v1",
+    "org_id": "org_01jcz8p4m2n6q8r0s2t4v6w8x0",
+    "issued_at": "2026-11-01T00:00:00.000Z",
+    "note": "TEST key derived from a public seed for documentation examples only.",
+    "keys": [
+      {
+        "kid": "org_01jcz8p4m2n6q8r0s2t4v6w8x0-bundle-1",
+        "alg": "ed25519",
+        "purpose": "bundle",
+        "public_key": "56jynHXQ6NtKUzqZ4UDdi3WFp4s/pTV7gz+4/tHP1uE=",
+        "not_before": "2026-11-01T00:00:00.000Z",
+        "not_after": "2027-11-01T00:00:00.000Z"
+      }
+    ]
+  },
+  "device_label": "laptop-a",
+  "sync_timer": "installed",
+  "enrolled_at": "2026-11-22T14:31:05.412Z"
+}

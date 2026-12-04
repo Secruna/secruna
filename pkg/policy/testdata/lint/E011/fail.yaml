@@ -1,0 +1,8 @@
+# layer: user
+version: 1
+name: e011
+rules:
+  - id: infra-write
+    when: { kind: file_write, path_any_in: [infra, workspace], path_not_in: [guard] }
+    then: ask
+    reason: "Infrastructure files."

@@ -1,0 +1,38 @@
+SEC-19, positive control: the wrapper itself writes to the standard streams and to files, and a renderer
+builds its bytes in a local buffer with fmt.
+-- internal/scan/report/safewriter.go --
+package report
+
+import (
+	"fmt"
+	"os"
+)
+
+func Write(path string, data []byte) error {
+	if path == "" {
+		_, err := fmt.Fprint(os.Stdout, string(data))
+		return err
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.Write(data)
+	return err
+}
+-- internal/scan/sarif/sarif.go --
+package sarif
+
+import (
+	"bytes"
+	"fmt"
+)
+
+func Render(rows []string) []byte {
+	var buf bytes.Buffer
+	for _, r := range rows {
+		fmt.Fprintf(&buf, "%s\n", r)
+	}
+	return buf.Bytes()
+}

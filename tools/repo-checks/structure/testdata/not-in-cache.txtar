@@ -1,0 +1,20 @@
+A required module that is not in the module cache: with GOPROXY=off the graph cannot load it.
+-- go.mod --
+module github.com/secruna/secruna
+
+go 1.27.0
+
+require github.com/google/uuid v1.6.0
+
+require pgregory.net/rapid v1.3.0
+
+require example.com/absent v1.0.0
+
+replace github.com/google/uuid => ./thirdparty/uuid
+
+replace pgregory.net/rapid => ./thirdparty/rapid
+-- go.sum --
+example.com/absent v1.0.0 h1:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=
+example.com/absent v1.0.0/go.mod h1:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=
+-- pkg/a/a.go --
+package a; import _ "example.com/absent"

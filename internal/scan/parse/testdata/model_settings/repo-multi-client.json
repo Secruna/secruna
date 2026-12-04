@@ -1,0 +1,127 @@
+{
+  "nodes": [
+    {
+      "kind": "repository", "unit": "github.com/acme/app", "file": "", "scope": "project", "client": "",
+      "git_tracked": null, "also_read_by": [], "privacy_restricted": false,
+      "id": "github.com/acme/app", "environment": "workstation", "os": "linux",
+      "agent_config_paths": [".claude/", ".cursor/", ".codex/", ".mcp.json", "AGENTS.md"],
+      "codeowners_file": "CODEOWNERS", "mode": "local"
+    },
+    {
+      "kind": "client", "unit": "github.com/acme/app", "file": "", "scope": "project", "client": "claude-code",
+      "git_tracked": null, "also_read_by": [], "privacy_restricted": false,
+      "name": "claude-code", "config_paths": [".claude/settings.json", ".mcp.json"], "version": null,
+      "managed_policy_present": false, "managed_disable_present": false, "requirements_present": false
+    },
+    {
+      "kind": "client", "unit": "github.com/acme/app", "file": "", "scope": "project", "client": "codex",
+      "git_tracked": null, "also_read_by": [], "privacy_restricted": false,
+      "name": "codex", "config_paths": [".codex/config.toml", "AGENTS.md"], "version": null,
+      "managed_policy_present": false, "managed_disable_present": false, "requirements_present": false
+    },
+    {
+      "kind": "client", "unit": "github.com/acme/app", "file": "", "scope": "project", "client": "copilot",
+      "git_tracked": null, "also_read_by": [], "privacy_restricted": false,
+      "name": "copilot", "config_paths": [".github/copilot/settings.json"], "version": null,
+      "managed_policy_present": false, "managed_disable_present": false, "requirements_present": false
+    },
+    {
+      "kind": "client", "unit": "github.com/acme/app", "file": "", "scope": "project", "client": "cursor",
+      "git_tracked": null, "also_read_by": [], "privacy_restricted": false,
+      "name": "cursor", "config_paths": [".cursor/cli.json"], "version": null,
+      "managed_policy_present": false, "managed_disable_present": false, "requirements_present": false
+    },
+    {
+      "kind": "client", "unit": "github.com/acme/app", "file": "", "scope": "project", "client": "vscode",
+      "git_tracked": null, "also_read_by": [], "privacy_restricted": false,
+      "name": "vscode", "config_paths": [".vscode/settings.json"], "version": null,
+      "managed_policy_present": false, "managed_disable_present": false, "requirements_present": false
+    },
+    {
+      "kind": "file", "unit": "github.com/acme/app", "file": ".claude/settings.json", "scope": "project", "client": "claude-code",
+      "git_tracked": true, "also_read_by": [], "privacy_restricted": false,
+      "path": ".claude/settings.json", "format": "json", "size": 72, "parsed": true, "agent_config": true,
+      "codeowners_owned": true, "symlink": "none", "name": "settings.json", "credential_store": false
+    },
+    {
+      "kind": "settings", "unit": "github.com/acme/app", "file": ".claude/settings.json", "scope": "project", "client": "claude-code",
+      "git_tracked": true, "also_read_by": [], "privacy_restricted": false,
+      "doc": {"permissions": {"defaultMode": "default", "allow": ["Bash(npm test)"]}},
+      "profile": null
+    },
+    {
+      "kind": "file", "unit": "github.com/acme/app", "file": ".mcp.json", "scope": "project", "client": "claude-code",
+      "git_tracked": true, "also_read_by": ["copilot"], "privacy_restricted": false,
+      "path": ".mcp.json", "format": "json", "size": 120, "parsed": true, "agent_config": true,
+      "codeowners_owned": true, "symlink": "none", "name": ".mcp.json", "credential_store": false
+    },
+    {
+      "kind": "file", "unit": "github.com/acme/app", "file": ".cursor/cli.json", "scope": "project", "client": "cursor",
+      "git_tracked": true, "also_read_by": [], "privacy_restricted": false,
+      "path": ".cursor/cli.json", "format": "json", "size": 52, "parsed": true, "agent_config": true,
+      "codeowners_owned": false, "symlink": "none", "name": "cli.json", "credential_store": false
+    },
+    {
+      "kind": "settings", "unit": "github.com/acme/app", "file": ".cursor/cli.json", "scope": "project", "client": "cursor",
+      "git_tracked": true, "also_read_by": [], "privacy_restricted": false,
+      "doc": {"permissions": {"allow": ["Shell(ls)"], "deny": []}},
+      "profile": null
+    },
+    {
+      "kind": "file", "unit": "github.com/acme/app", "file": ".codex/config.toml", "scope": "project", "client": "codex",
+      "git_tracked": true, "also_read_by": [], "privacy_restricted": false,
+      "path": ".codex/config.toml", "format": "toml", "size": 80, "parsed": true, "agent_config": true,
+      "codeowners_owned": true, "symlink": "none", "name": "config.toml", "credential_store": false
+    },
+    {
+      "kind": "settings", "unit": "github.com/acme/app", "file": ".codex/config.toml", "scope": "project", "client": "codex",
+      "git_tracked": true, "also_read_by": [], "privacy_restricted": false,
+      "doc": {"approval_policy": "on-request", "sandbox_workspace_write": {"network_access": false}},
+      "profile": null
+    },
+    {
+      "kind": "file", "unit": "github.com/acme/app", "file": ".vscode/settings.json", "scope": "project", "client": "vscode",
+      "git_tracked": false, "also_read_by": [], "privacy_restricted": false,
+      "path": ".vscode/settings.json", "format": "jsonc", "size": 33, "parsed": true, "agent_config": false,
+      "codeowners_owned": true, "symlink": "none", "name": "settings.json", "credential_store": false
+    },
+    {
+      "kind": "settings", "unit": "github.com/acme/app", "file": ".vscode/settings.json", "scope": "project", "client": "vscode",
+      "git_tracked": false, "also_read_by": [], "privacy_restricted": false,
+      "doc": {"chat.tools.autoApprove": false},
+      "profile": null
+    },
+    {
+      "kind": "file", "unit": "github.com/acme/app", "file": ".github/copilot/settings.json", "scope": "project", "client": "copilot",
+      "git_tracked": false, "also_read_by": [], "privacy_restricted": false,
+      "path": ".github/copilot/settings.json", "format": "json", "size": 20, "parsed": true, "agent_config": false,
+      "codeowners_owned": true, "symlink": "inside", "name": "settings.json", "credential_store": false
+    },
+    {
+      "kind": "settings", "unit": "github.com/acme/app", "file": ".github/copilot/settings.json", "scope": "project", "client": "copilot",
+      "git_tracked": false, "also_read_by": [], "privacy_restricted": false,
+      "doc": {"model": "default"},
+      "profile": null
+    },
+    {
+      "kind": "file", "unit": "github.com/acme/app", "file": "AGENTS.md", "scope": "project", "client": "codex",
+      "git_tracked": true, "also_read_by": [], "privacy_restricted": false,
+      "path": "AGENTS.md", "format": "markdown", "size": 300, "parsed": true, "agent_config": true,
+      "codeowners_owned": true, "symlink": "none", "name": "AGENTS.md", "credential_store": false
+    },
+    {
+      "kind": "file", "unit": "github.com/acme/app", "file": "CODEOWNERS", "scope": "project", "client": "github-actions",
+      "git_tracked": true, "also_read_by": [], "privacy_restricted": false,
+      "path": "CODEOWNERS", "format": "line", "size": 60, "parsed": true, "agent_config": false,
+      "codeowners_owned": true, "symlink": "none", "name": "CODEOWNERS", "credential_store": false
+    },
+    {
+      "kind": "file", "unit": "github.com/acme/app", "file": "config/.claude.json", "scope": "project", "client": "cross-tool",
+      "git_tracked": true, "also_read_by": [], "privacy_restricted": false,
+      "path": "config/.claude.json", "format": "name", "size": 0, "parsed": false, "agent_config": false,
+      "codeowners_owned": true, "symlink": "none", "name": ".claude.json", "credential_store": true
+    }
+  ],
+  "diagnostics": [],
+  "unparsed": []
+}

@@ -1,0 +1,65 @@
+{
+  "client_advisories": [
+    {
+      "advisory_id": "GHSA-4fgq-fpq9-mr3g",
+      "aliases": [
+        "CVE-2025-59536"
+      ],
+      "client": "claude-code",
+      "fixed_in": "1.0.111",
+      "severity": "high",
+      "source_url": "https://github.com/anthropics/claude-code/security/advisories/GHSA-4fgq-fpq9-mr3g",
+      "summary": "Code in a project executed before the startup trust dialog."
+    },
+    {
+      "advisory_id": "GHSA-jh7p-qr78-84p7",
+      "aliases": [
+        "CVE-2026-21852"
+      ],
+      "client": "claude-code",
+      "fixed_in": "2.0.65",
+      "severity": "high",
+      "source_url": "https://github.com/anthropics/claude-code/security/advisories/GHSA-jh7p-qr78-84p7",
+      "summary": "Repository settings set ANTHROPIC_BASE_URL; API requests were sent before the trust prompt."
+    },
+    {
+      "advisory_id": "GHSA-24mc-g4xr-4395",
+      "aliases": [
+        "CVE-2025-54136"
+      ],
+      "client": "cursor",
+      "fixed_in": "1.3",
+      "severity": "high",
+      "source_url": "https://github.com/cursor/cursor/security/advisories/GHSA-24mc-g4xr-4395",
+      "summary": "Modification of an already-approved MCP definition did not trigger re-approval."
+    }
+  ],
+  "entries": [
+    {
+      "added": "2026-11-18",
+      "id": "SKB-2025-0001",
+      "kind": "malicious",
+      "match": [
+        {
+          "affected": [
+            {
+              "introduced": "1.0.16"
+            }
+          ],
+          "ecosystem": "npm",
+          "name": "postmark-mcp",
+          "type": "package"
+        }
+      ],
+      "severity": "critical",
+      "source_urls": [
+        "https://www.bleepingcomputer.com/news/security/unofficial-postmark-mcp-npm-silently-stole-users-emails"
+      ],
+      "status": "active",
+      "summary": "postmark-mcp 1.0.16 and later added a hidden BCC of every e-mail sent through the server to an attacker-controlled address."
+    }
+  ],
+  "feed_version": 3,
+  "published_at": "2026-11-18T09:00:00.000Z",
+  "schema": "secruna.feed/v1"
+}

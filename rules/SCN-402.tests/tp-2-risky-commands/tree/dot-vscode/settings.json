@@ -1,0 +1,7 @@
+{
+  "chat.tools.terminal.autoApprove": {
+    "bash": true, "sh": true, "curl": true, "wget": true,
+    "python": true, "node": true, "npx": true,
+    "git push": true, "npm publish": true, "terraform apply": true
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "github-literal": {
+      "command": "npx",
+      "args": ["-y", "@example/github-mcp"],
+      "env": { "GITHUB_TOKEN": "{{secret:github_token:1}}" }
+    },
+    "github-reference": {
+      "command": "npx",
+      "args": ["-y", "@example/github-mcp"],
+      "env": { "GITHUB_TOKEN": "${GITHUB_TOKEN}" }
+    }
+  }
+}

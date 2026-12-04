@@ -1,0 +1,29 @@
+[
+  {
+    "filename": "internal/scan/a.go",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 1,
+    "patch": "@@ -1,1 +1,1 @@\n-a\n+b",
+    "changes": 2
+  },
+  {
+    "filename": "internal/scan/b.go",
+    "status": "added",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+c",
+    "changes": 1
+  }
+]
+[
+  {
+    "filename": "internal/scan/c.go",
+    "status": "renamed",
+    "additions": 1,
+    "deletions": 0,
+    "patch": "@@ -1,1 +1,1 @@\n+d",
+    "changes": 1,
+    "previous_filename": "internal/scan/old.go"
+  }
+]

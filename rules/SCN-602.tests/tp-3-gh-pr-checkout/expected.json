@@ -1,0 +1,18 @@
+[
+  {
+    "rule_id": "SCN-602",
+    "severity": "critical",
+    "confidence": "medium",
+    "scope": "project",
+    "location": {
+      "path": ".github/workflows/triage.yml",
+      "start_line": 14,
+      "key": "/jobs/triage/steps/2"
+    },
+    "evidence": {
+      "job": "triage",
+      "trigger": "pull_request_target",
+      "checkout_kind": "gh_pr_checkout"
+    }
+  }
+]

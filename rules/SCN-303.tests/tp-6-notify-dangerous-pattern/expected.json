@@ -1,0 +1,24 @@
+[
+  {
+    "rule_id": "SCN-303",
+    "severity": "critical",
+    "git_tracked": false,
+    "location": {
+      "path": ".codex/config.toml"
+    },
+    "evidence": {
+      "key": "doc.notify"
+    }
+  },
+  {
+    "rule_id": "SCN-701",
+    "severity": "critical",
+    "location": {
+      "path": ".codex/config.toml"
+    },
+    "evidence": {
+      "pattern": "download_exec",
+      "source_kind": "notify"
+    }
+  }
+]

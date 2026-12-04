@@ -1,0 +1,32 @@
+{
+  "comment": "The symbolic-link bomb set (scan-engine.md §2.5 step 9, §13.4). The links are not committed: the test builds this tree in a temporary directory. `files` and `links` are relative to the unit root, `outside` to its parent; ${BASE} is the absolute path of that parent. A value under `links` is the link target.",
+  "patterns": ["**/*.json", ".github/workflows/**/*.yml"],
+  "outside": {
+    "outside/secret.json": "MARKER: outside the unit root\n",
+    "sibling/.mcp.json": "MARKER: sibling unit\n"
+  },
+  "files": {
+    ".github/workflows/ci.yml": "on: push\n",
+    "conf/real.json": "{\"inside\":true}\n",
+    "plain.json": "{}\n"
+  },
+  "links": {
+    ".github/workflows/all": "/",
+    ".github/workflows/shared": "../../conf",
+    "abs-marker.json": "${BASE}/outside/secret.json",
+    "chain.json": "inside.json",
+    "dangling.json": "missing.json",
+    "dir.json": "conf",
+    "etc-hostname.json": "/etc/hostname",
+    "inside.json": "conf/real.json",
+    "loop/a.json": "b.json",
+    "loop/b.json": "a.json",
+    "notes.txt": "../outside/secret.json",
+    "outside.json": "../outside/secret.json",
+    "self.json": "self.json",
+    "sibling.json": "../sibling/.mcp.json",
+    "slash.json": "/",
+    "sub/up.json": "../conf/real.json",
+    "tree/up": ".."
+  }
+}

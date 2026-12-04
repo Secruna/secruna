@@ -1,0 +1,182 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package parse
+
+import (
+	"path"
+	"strings"
+)
+
+// MaxCodeownersBytes is GitHub's size limit of a CODEOWNERS file: a larger
+// file is not loaded, so ownership is Unknown.
+const MaxCodeownersBytes = 3 << 20
+
+// MaxCodeownersSegments bounds the pattern segments of all valid lines
+// together. A larger file is refused (ownership Unknown), so that one Owned
+// call costs at most this many segment steps per path segment.
+const MaxCodeownersSegments = 1 << 16
+
+// maxCodeownersSegments bounds the segments of one pattern; a longer pattern
+// is an invalid line.
+const maxCodeownersSegments = 64
+
+// Codeowners is a parsed CODEOWNERS file (scan-engine §3.4, assumption
+// A-10): the valid lines in file order.
+type Codeowners struct {
+	rules []coRule
+}
+
+// coRule is one valid line. segs is the pattern split at "/", with a leading
+// "**" for a pattern that is not anchored.
+type coRule struct {
+	segs []string
+	// dirOnly: the pattern ended in "/", so it matches directories only.
+	dirOnly bool
+	// exact: the last segment is "*", which matches files directly inside
+	// and not deeper (GitHub's "docs/*" example).
+	exact bool
+	owned bool
+}
+
+// ReadCodeowners parses a CODEOWNERS file with GitHub's semantics. Lines
+// GitHub treats as invalid (negation, character ranges, an owner that is
+// not of the form @name, @org/team or name@domain) are skipped, as GitHub
+// skips them. A file over MaxCodeownersBytes, or whose valid lines together
+// have more than MaxCodeownersSegments pattern segments, yields nil and
+// false.
+func ReadCodeowners(data []byte) (*Codeowners, bool) {
+	if len(data) > MaxCodeownersBytes {
+		return nil, false
+	}
+	c := &Codeowners{}
+	total := 0
+	for _, line := range strings.Split(string(data), "\n") {
+		if r, ok := codeownersLine(strings.TrimSpace(line)); ok {
+			if total += len(r.segs); total > MaxCodeownersSegments {
+				return nil, false
+			}
+			c.rules = append(c.rules, r)
+		}
+	}
+	return c, true
+}
+
+// validOwner reports whether o has the form @name, @org/team or
+// name@domain: exactly one "@", every part non-empty, at most one "/" and
+// only in a team.
+func validOwner(o string) bool {
+	if strings.Count(o, "@") != 1 {
+		return false
+	}
+	if name, ok := strings.CutPrefix(o, "@"); ok {
+		org, team, isTeam := strings.Cut(name, "/")
+		return org != "" && (!isTeam || (team != "" && !strings.Contains(team, "/")))
+	}
+	local, domain, _ := strings.Cut(o, "@")
+	return local != "" && domain != "" && !strings.Contains(o, "/")
+}
+
+func codeownersLine(line string) (coRule, bool) {
+	if line == "" || strings.HasPrefix(line, "#") {
+		return coRule{}, false
+	}
+	fields := strings.Fields(line)
+	pat, owners := fields[0], fields[1:]
+	for i, o := range owners {
+		if strings.HasPrefix(o, "#") {
+			owners = owners[:i]
+			break
+		}
+		if !validOwner(o) {
+			return coRule{}, false
+		}
+	}
+	if strings.HasPrefix(pat, "!") || strings.ContainsAny(pat, "[]") {
+		return coRule{}, false
+	}
+	r := coRule{owned: len(owners) > 0, dirOnly: strings.HasSuffix(pat, "/")}
+	pat = strings.TrimSuffix(pat, "/")
+	anchored := strings.Contains(pat, "/")
+	pat = strings.TrimPrefix(pat, "/")
+	if pat == "" {
+		return coRule{}, false
+	}
+	r.segs = strings.Split(pat, "/")
+	if !anchored {
+		r.segs = append([]string{"**"}, r.segs...)
+	}
+	if len(r.segs) > maxCodeownersSegments {
+		return coRule{}, false
+	}
+	r.exact = r.segs[len(r.segs)-1] == "*"
+	return r, true
+}
+
+// Owned reports whether the last line that matches the unit-relative path p
+// has at least one owner. A path no line matches is not owned. It takes at
+// most MaxCodeownersSegments x (segments of p + 1) steps and two
+// allocations.
+func (c *Codeowners) Owned(p string) bool {
+	parts := strings.Split(p, "/")
+	m := segMatcher{ok: make([]bool, len(parts)+1), next: make([]bool, len(parts)+1)}
+	for i := len(c.rules) - 1; i >= 0; i-- {
+		if c.rules[i].matches(&m, parts) {
+			return c.rules[i].owned
+		}
+	}
+	return false
+}
+
+// matches applies the pattern to the path and, unless exact, to every
+// directory above it: a pattern that matches a directory owns its content.
+// One run of the matcher answers for every prefix of the path at once.
+func (r coRule) matches(m *segMatcher, parts []string) bool {
+	ok := m.run(r.segs, parts)
+	if r.exact {
+		return !r.dirOnly && ok[len(parts)]
+	}
+	last := len(parts)
+	if r.dirOnly {
+		last--
+	}
+	for k := 1; k <= last; k++ {
+		if ok[k] {
+			return true
+		}
+	}
+	return false
+}
+
+// segMatcher holds the two rows of the dynamic programme, reused for every
+// rule, so that matching allocates nothing per rule or segment.
+type segMatcher struct {
+	ok, next []bool
+}
+
+// run matches pattern segments against path segments; "**" spans zero or
+// more segments. In the returned row, ok[j] is true when the whole pattern
+// matches parts[:j]; the row is valid until the next call. It takes
+// len(pat) x (len(parts)+1) steps, so a pattern with many "**" stays
+// polynomial.
+func (m *segMatcher) run(pat, parts []string) []bool {
+	ok, next := m.ok, m.next
+	clear(ok)
+	ok[0] = true
+	for _, seg := range pat {
+		for j := range next {
+			next[j] = false
+			if seg == "**" {
+				next[j] = ok[j] || (j > 0 && next[j-1])
+				continue
+			}
+			if j > 0 && ok[j-1] {
+				mt, err := path.Match(seg, parts[j-1])
+				next[j] = err == nil && mt
+			}
+		}
+		ok, next = next, ok
+	}
+	m.ok, m.next = ok, next
+	return ok
+}

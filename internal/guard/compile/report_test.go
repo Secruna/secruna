@@ -1,0 +1,315 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package compile
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/santhosh-tekuri/jsonschema/v6"
+	"go.yaml.in/yaml/v3"
+
+	"github.com/secruna/secruna/pkg/policy"
+)
+
+// reportPolicyHash is the policy hash the documentation example prints; the examples
+// were not generated from this engine, so the test sets it on the fixture.
+const (
+	reportPolicyHash = "sha256:549f8def59b521b9e6fc26f4df34ad79003dfa75051c65e5c9fb998737c3ae81"
+	reportHome       = "/Volumes/Work/Dev"
+	docsCompile      = "../../../docs/examples/compile"
+)
+
+// baselineInput compiles the baseline template in enforce at user scope on the
+// macOS fixture for every client (policy-language B.12 worked example).
+func baselineInput(t *testing.T) ReportInput {
+	t.Helper()
+	c, o := claudeFixture(t, "baseline")
+	c.PolicyHash = reportPolicyHash
+	o.UserHome, o.StateHome = reportHome, reportHome+"/.secruna"
+	cc, err := ClaudeCode(c, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, err := Cursor(c, CursorOptions{OS: o.OS, Scope: o.Scope, UserHome: o.UserHome, StateHome: o.StateHome, BinaryPath: o.BinaryPath, BuiltinScopes: o.BuiltinScopes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cx, err := Codex(c, CodexOptions{OS: o.OS, Scope: o.Scope, UserHome: o.UserHome, StateHome: o.StateHome, BinaryPath: o.BinaryPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ReportInput{
+		Policy: c, Name: "baseline", GeneratedAt: "2026-11-22T14:30:57.904Z", SecrunaVersion: "0.1.0", Scope: "user",
+		Host:     ReportHost{OS: "darwin", Home: reportHome, Binary: o.BinaryPath, StateHome: o.StateHome},
+		Versions: ClientVersions{ClaudeCode: "2.1.327", CursorIDE: "3.21.18", CursorCLI: "2026.11.12-a41c09e", Codex: "0.171.0"},
+		Claude:   &cc, Cursor: &cur, Codex: &cx,
+	}
+}
+
+func readReportFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata/report", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// TestCompileReportGolden: the baseline report equals the golden JSON and text
+// (B.14 row 12, PR-35).
+func TestCompileReportGolden(t *testing.T) {
+	r, err := BuildReport(baselineInput(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(string(readReportFixture(t, "compile-report-baseline.json")), string(got)); diff != "" {
+		t.Errorf("JSON report (-golden +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(string(readReportFixture(t, "compile-report-baseline.txt")), r.Text()); diff != "" {
+		t.Errorf("text report (-golden +got):\n%s", diff)
+	}
+}
+
+// homePath is an absolute path below the fixture home; the documentation example
+// redacts every home path to "~", padding left as it was.
+var (
+	homePath  = regexp.MustCompile(regexp.QuoteMeta(reportHome) + `[^\s"]*`)
+	tildeRuns = regexp.MustCompile(`~ +`)
+)
+
+// TestCompileReportProvenance: the golden files equal the examples under
+// docs/examples/compile except for the redacted home paths (the
+// only permitted difference between the examples and test fixtures).
+func TestCompileReportProvenance(t *testing.T) {
+	for _, name := range []string{"compile-report-baseline.json", "compile-report-baseline.txt"} {
+		t.Run(name, func(t *testing.T) {
+			doc, err := os.ReadFile(filepath.Join(docsCompile, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			redacted := homePath.ReplaceAllString(string(readReportFixture(t, name)), "~")
+			want := tildeRuns.ReplaceAllString(string(doc), "~ ")
+			if diff := cmp.Diff(want, tildeRuns.ReplaceAllString(redacted, "~ ")); diff != "" {
+				t.Fatalf("documentation example differs beyond the home-path redaction (-doc +fixture):\n%s", diff)
+			}
+		})
+	}
+}
+
+// reportSchema is the design copy of the compile-report schema. The published
+// copy schemas/compile-report-v1.schema.json must hold the same bytes.
+const reportSchema = "../../../docs/schemas/compile-report-v1.schema.json"
+
+// compileReportSchema compiles reportSchema (draft 2020-12) offline.
+func compileReportSchema(t *testing.T) *jsonschema.Schema {
+	t.Helper()
+	src, err := os.ReadFile(reportSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := jsonschema.NewCompiler()
+	c.DefaultDraft(jsonschema.Draft2020)
+	if err := c.AddResource("file:///compile-report-v1.schema.json", doc); err != nil {
+		t.Fatal(err)
+	}
+	sch, err := c.Compile("file:///compile-report-v1.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return sch
+}
+
+// validateReport validates one JSON document against sch.
+func validateReport(sch *jsonschema.Schema, b []byte) error {
+	v, err := jsonschema.UnmarshalJSON(bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+
+	return sch.Validate(v)
+}
+
+// TestCompileReportSchema: the produced report, the golden file and the
+// documentation example validate against the compile-report-v1 schema.
+func TestCompileReportSchema(t *testing.T) {
+	sch := compileReportSchema(t)
+	r, err := BuildReport(baselineInput(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := os.ReadFile(filepath.Join(docsCompile, "compile-report-baseline.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, b := range map[string][]byte{"produced": got, "golden": readReportFixture(t, "compile-report-baseline.json"), "documentation": doc} {
+		if err := validateReport(sch, b); err != nil {
+			t.Errorf("%s report: %v", name, err)
+		}
+	}
+	if err := validateReport(sch, []byte(`{"schema":"secruna.compile-report/v1"}`)); err == nil {
+		t.Error("an incomplete report validated")
+	}
+}
+
+// TestCompileReportRuleIDs: the documentation example names only rules that
+// exist in examples/policy/01-baseline.yaml or are built in (RR-42).
+func TestCompileReportRuleIDs(t *testing.T) {
+	src, err := os.ReadFile("../../../docs/examples/policy/01-baseline.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Rules    []struct{ ID string } `yaml:"rules"`
+		Defaults map[string]any        `yaml:"defaults"`
+		MCP      map[string]any        `yaml:"mcp"`
+	}
+	if err := yaml.Unmarshal(src, &doc); err != nil {
+		t.Fatal(err)
+	}
+	known := map[string]bool{}
+	for _, b := range builtinRules() {
+		known[b.id] = true
+	}
+	for _, r := range doc.Rules {
+		known["user/"+r.ID] = true
+	}
+	for kind, v := range doc.Defaults {
+		if m, ok := v.(map[string]any); ok {
+			for key := range m {
+				known["default/"+kind+"."+key] = true
+			}
+		} else {
+			known["default/"+kind] = true
+		}
+	}
+	for key := range doc.MCP {
+		known["default/mcp."+key] = true
+	}
+	b, err := os.ReadFile(filepath.Join(docsCompile, "compile-report-baseline.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report struct {
+		Rules []struct {
+			RuleID string `json:"rule_id"`
+		} `json:"rules"`
+	}
+	if err := json.Unmarshal(b, &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Rules) == 0 {
+		t.Fatal("no rules in the documentation example")
+	}
+	for _, r := range report.Rules {
+		if !known[r.RuleID] {
+			t.Errorf("rule %s exists neither in 01-baseline.yaml nor among the built-in rules", r.RuleID)
+		}
+	}
+}
+
+// TestCompileReportFailClosed: absent input refuses the report; a client
+// version that cannot fail closed is named in targets and warnings (SEC-23).
+func TestCompileReportFailClosed(t *testing.T) {
+	in := baselineInput(t)
+	in.Policy = nil
+	if _, err := BuildReport(in); !errors.Is(err, ErrInput) {
+		t.Fatalf("nil policy: want ErrInput, got %v", err)
+	}
+	in = baselineInput(t)
+	in.Policy.PolicyMode = policy.Mode("")
+	if _, err := BuildReport(in); !errors.Is(err, ErrInput) {
+		t.Fatalf("unknown mode: want ErrInput, got %v", err)
+	}
+	for _, version := range []string{"", "2.1.280"} {
+		in = baselineInput(t)
+		in.Versions.ClaudeCode = version
+		r, err := BuildReport(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Targets[0].Client != "claude-code" || r.Targets[0].FailClosed {
+			t.Errorf("version %q: Claude Code target %+v, want fail_closed false", version, r.Targets[0])
+		}
+		if !slices.ContainsFunc(r.Warnings, func(w string) bool {
+			return strings.HasPrefix(w, "claude-code:") && strings.Contains(w, "lets the call run")
+		}) {
+			t.Errorf("version %q: no fail-open warning for claude-code in %q", version, r.Warnings)
+		}
+	}
+}
+
+// TestWriteReport writes state/compile-report.json below the state home.
+func TestWriteReport(t *testing.T) {
+	r, err := BuildReport(baselineInput(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	if err := WriteReport(home, r); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(home, "state", "compile-report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(string(readReportFixture(t, "compile-report-baseline.json")), string(got)); diff != "" {
+		t.Errorf("written report (-golden +got):\n%s", diff)
+	}
+	if err := WriteReport("relative", r); err == nil {
+		t.Error("relative state home: want an error")
+	}
+}
+
+// TestReportSystemScopeUnverified (B.14 row 7): at system scope the
+// compile report marks N15-N18 and N20 as not verified on a real client in the lock notes, as it
+// marks N13; at user scope, where none of them is written, it does not.
+func TestReportSystemScopeUnverified(t *testing.T) {
+	notes := func(scope string) string {
+		in := baselineInput(t)
+		in.Scope = scope
+		r, err := BuildReport(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var all []string
+		for _, l := range r.Locks {
+			all = append(all, l.Notes...)
+		}
+		return strings.Join(all, "\n")
+	}
+	system, user := notes("system"), notes("user")
+	for _, want := range []string{
+		"allowManagedHooksOnly (N15)", "allow_managed_hooks_only (N16)", "[features] hooks = true is written (N17)",
+		"requiredMinimumVersion is written in the same drop-in (N18)", "identity (N20)",
+	} {
+		if !strings.Contains(system, want+"; not verified on a real client") {
+			t.Errorf("system scope: no not-verified note for %q in\n%s", want, system)
+		}
+		if strings.Contains(user, want) {
+			t.Errorf("user scope: note for %q, where the setting is not written", want)
+		}
+	}
+}

@@ -1,0 +1,1 @@
+{"mcpServers":{"cloud":{"command":"npx","args":["@acme/cloud-mcp@2.0.0"],"envFile":"~/.aws/mcp.env"}}}

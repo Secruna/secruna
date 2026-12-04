@@ -1,0 +1,5 @@
+# Rejected: only policy language version 1 exists; a document for a later version is refused (A.10, POL-E003).
+# expect: /version const
+version: 2
+name: future-version
+mode: enforce

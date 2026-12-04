@@ -1,0 +1,268 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/decision/v1.json",
+  "title": "Secruna Guard decision record (secruna.decision/v1)",
+  "type": "object",
+  "required": [
+    "schema",
+    "decision",
+    "enforced",
+    "mode",
+    "rule_id",
+    "reason",
+    "matched_rules",
+    "policy_hash",
+    "session_mode",
+    "action_fingerprint"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "const": "secruna.decision/v1"
+    },
+    "decision": {
+      "enum": [
+        "auto",
+        "ask",
+        "blocked"
+      ]
+    },
+    "enforced": {
+      "type": "boolean"
+    },
+    "mode": {
+      "enum": [
+        "observe",
+        "enforce"
+      ],
+      "description": "Effective mode of the element that produced 'decision'."
+    },
+    "route": {
+      "type": "string",
+      "pattern": "^(self|approvers:[a-z0-9][a-z0-9-]{0,63})$"
+    },
+    "ask": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "timeout_s",
+        "hold_s",
+        "two_person",
+        "allow_self_approval",
+        "on_unreachable",
+        "context",
+        "include_diff"
+      ],
+      "properties": {
+        "timeout_s": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 14400
+        },
+        "hold_s": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 110
+        },
+        "two_person": {
+          "type": "boolean"
+        },
+        "allow_self_approval": {
+          "type": "boolean"
+        },
+        "on_unreachable": {
+          "enum": [
+            "deny",
+            "ask_self"
+          ]
+        },
+        "context": {
+          "enum": [
+            "minimal",
+            "redacted",
+            "full"
+          ]
+        },
+        "include_diff": {
+          "type": "boolean"
+        },
+        "grant_valid_s": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 900
+        }
+      }
+    },
+    "skip_native_prompt": {
+      "type": "boolean"
+    },
+    "rule_id": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^(builtin|org|system|repo|user|default|team:[a-z0-9][a-z0-9-]{0,63})/[A-Za-z0-9._*?-]{1,128}$"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "would": {
+      "type": "object",
+      "required": [
+        "decision",
+        "rule_id",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "decision": {
+          "enum": [
+            "auto",
+            "ask",
+            "blocked"
+          ]
+        },
+        "route": {
+          "type": "string",
+          "pattern": "^(self|approvers:[a-z0-9][a-z0-9-]{0,63})$"
+        },
+        "rule_id": {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^(builtin|org|system|repo|user|default|team:[a-z0-9][a-z0-9-]{0,63})/[A-Za-z0-9._*?-]{1,128}$"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 200
+        }
+      }
+    },
+    "matched_rules": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "required": [
+          "rule_id",
+          "layer",
+          "decision",
+          "status"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "rule_id": {
+            "type": "string",
+            "maxLength": 160,
+            "pattern": "^(builtin|org|system|repo|user|default|team:[a-z0-9][a-z0-9-]{0,63})/[A-Za-z0-9._*?-]{1,128}$"
+          },
+          "layer": {
+            "enum": [
+              "builtin",
+              "org",
+              "team",
+              "repo",
+              "user",
+              "system"
+            ]
+          },
+          "decision": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "auto, ask(self), ask(approvers:<g>), ask(approvers:<g>,two_person) or blocked."
+          },
+          "mode": {
+            "enum": [
+              "observe",
+              "enforce"
+            ]
+          },
+          "status": {
+            "enum": [
+              "applied",
+              "shadowed",
+              "relaxed",
+              "rejected_relaxation",
+              "observe_only"
+            ]
+          },
+          "relaxed_by": {
+            "type": "string",
+            "maxLength": 160,
+            "pattern": "^(builtin|org|system|repo|user|default|team:[a-z0-9][a-z0-9-]{0,63})/[A-Za-z0-9._*?-]{1,128}$"
+          }
+        }
+      }
+    },
+    "exception_id": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "default_used": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "unattended_transform": {
+      "type": "boolean",
+      "description": "True when an ask(self) result was turned into blocked (PR-5)."
+    },
+    "policy_hash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "bundle_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "session_mode": {
+      "enum": [
+        "interactive",
+        "unattended"
+      ]
+    },
+    "action_fingerprint": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "compile_notes": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "string",
+        "maxLength": 256
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "ask"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "route"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "route": {
+            "pattern": "^approvers:"
+          }
+        },
+        "required": [
+          "route"
+        ]
+      },
+      "then": {
+        "required": [
+          "ask"
+        ]
+      }
+    }
+  ]
+}

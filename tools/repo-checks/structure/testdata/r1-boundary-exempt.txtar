@@ -1,0 +1,6 @@
+R1 holds: the directory of the boundary check holds its patterns and the planted references of its tests, which R1
+skips as that check does.
+-- tools/repo-checks/boundary/boundary.go --
+package boundary; const pattern = `secruna/platform`
+-- tools/repo-checks/boundary/boundary_test.go --
+package boundary; const planted = "github.com/secruna/secruna/ee/api"

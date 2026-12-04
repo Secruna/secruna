@@ -1,0 +1,6 @@
+policy   testdata/validate/unknown-matcher.yaml   (sha256:74d49e570098…)
+schema   1 error
+           testdata/validate/unknown-matcher.yaml:8:26: POL-E002 /rules/0/when/program_name: unknown key
+lint     not run
+tests    not run
+result   invalid

@@ -1,0 +1,8 @@
+model = "gpt-5"
+
+[mcp_servers.docs]
+command = "docs-server"
+args = ["--read-only"]
+
+[mcp_servers.docs.env]
+HOME = "/tmp/acme-prepared-711/mcp"

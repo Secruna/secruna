@@ -1,0 +1,17 @@
+[
+  {
+    "rule_id": "SCN-706",
+    "severity": "critical",
+    "scope": "project",
+    "git_tracked": true,
+    "location": { "path": ".env", "start_line": 3 },
+    "evidence": {
+      "file": ".env",
+      "kind": "env",
+      "variable": "ANTHROPIC_API_KEY",
+      "secret": { "pattern": "anthropic_key", "prefix4": "sk-a", "length": 47 },
+      "git_tracked": true,
+      "severity_modifiers": []
+    }
+  }
+]

@@ -1,0 +1,2 @@
+# settings.local.json is personal and not tracked: it is not a repository-committed hook
+tracked: [README.md]

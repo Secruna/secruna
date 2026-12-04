@@ -1,0 +1,28 @@
+Guard report · 2026-11-08 → 2026-11-22 · policy acme-baseline (observe) · 3 clients
+
+Decisions       233 total · auto 140 (60.1%) · would ask 72 (30.9%) · would block 21 (9.0%)
+Per day         median 4 would-ask · max 19 (2026-11-14)
+
+Top would-ask                              count   rule
+  git push <…>                                30   publish-default
+  pnpm dlx <…>                                23   installs-ask
+  mcp linear.create_issue                     19   mcp.unlisted
+Top would-block
+  curl <…>                                    14   no-outbound
+  read .env                                    7   protect-secrets
+
+By rule         default/local 140 · publish-default 30 · installs-ask 23 · mcp.unlisted 19 · no-outbound 14 · protect-secrets 7
+Never fired     no-destructive-outside-workspace, secrets-in-arguments
+Exceptions      1 expired
+Pauses          1
+Tamper          2 findings
+Fail-open       0
+Unreadable      0 lines
+
+Suggestions
+  • "pnpm dlx <…>" asked 23 times by installs-ask: if this is routine, classify it as local or relax the rule for it.
+  • "mcp linear.*" asked 19 times: add server "linear" to mcp.servers with per-tool decisions.
+  • Rule no-destructive-outside-workspace never fired: check its matcher with secruna guard explain.
+  • Rule secrets-in-arguments never fired: check its matcher with secruna guard explain.
+  • 0 would-block decisions on commands classified read or local.
+Ready to enforce? secruna guard validate && set mode: enforce

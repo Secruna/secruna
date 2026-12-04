@@ -1,0 +1,21 @@
+# Fixture: a workflow that a pull request starts and whose job
+# names the environment release (rule W12; sdl.md §2.3 "Secrets"). It reads no secret, so rule W8 is
+# silent: the environment itself is the defect.
+name: ci
+on:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make build

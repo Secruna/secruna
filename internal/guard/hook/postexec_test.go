@@ -1,0 +1,228 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package hook
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/secruna/secruna/internal/guard/eventlog"
+	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/event"
+	"github.com/secruna/secruna/pkg/schema"
+)
+
+const decisionID = "evt_01jd7q3v2x9k8m4n6p0r5s7t1w"
+
+func postFixture(t *testing.T) (PostExecution, PostExecution) {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/updated-input.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Client    string
+		Pre, Post struct {
+			SessionID string          `json:"session_id"`
+			ToolUseID string          `json:"tool_use_id"`
+			Event     string          `json:"hook_event_name"`
+			Tool      string          `json:"tool_name"`
+			CWD       string          `json:"cwd"`
+			Input     json.RawMessage `json:"tool_input"`
+		}
+		SecondHook struct {
+			Output struct {
+				Input json.RawMessage `json:"updatedInput"`
+			} `json:"hookSpecificOutput"`
+		} `json:"second_hook"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	var executedInput, updatedInput map[string]any
+	if err := json.Unmarshal(f.Post.Input, &executedInput); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(f.SecondHook.Output.Input, &updatedInput); err != nil {
+		t.Fatal(err)
+	}
+	if cmp.Diff(executedInput, updatedInput) != "" {
+		t.Fatal("post input does not follow updatedInput")
+	}
+	pre := PostExecution{Client: f.Client, SessionID: f.Pre.SessionID, ToolUseID: f.Pre.ToolUseID, NativeEvent: f.Pre.Event, NativeTool: f.Pre.Tool, Kind: "shell", CWD: f.Pre.CWD, RepoRemote: "<local>", SessionMode: "interactive", ToolInput: f.Pre.Input}
+	post := pre
+	post.NativeEvent = f.Post.Event
+	post.ToolInput = f.Post.Input
+	post.SessionID = f.Post.SessionID
+	post.ToolUseID = f.Post.ToolUseID
+	return pre, post
+}
+
+// The replay uses the real local log for both the pre-decision and tamper event.
+// The lookup adapter reads that log; the production decision index is a pipeline dependency.
+func TestPostExecutionInputMismatchReplay(t *testing.T) {
+	pre, post := postFixture(t)
+	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	home := t.TempDir()
+	log, err := eventlog.Open(eventlog.Config{Home: home, ChainID: "chain-1", OS: "linux", Version: "0.0.0", Now: func() time.Time { return now }, NewID: func() string { return "evt_01jd7q3v2x9k8m4n6p0r5s7t1y" }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, err := postFingerprint(pre)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope := event.Envelope{ID: decisionID, TS: now, Version: "0.0.0", LogDetail: event.Minimal}
+	rec, err := event.NewDecision(envelope, event.Call{Client: pre.Client, NativeEvent: "PreToolUse", NativeTool: pre.NativeTool, ToolUseID: pre.ToolUseID, SessionID: pre.SessionID, Kind: pre.Kind, SessionModeSource: "default"}, schema.Decision{Decision: "ask", Mode: "enforce", SessionMode: pre.SessionMode, RuleID: testRule, Reason: testReason, PolicyHash: testFP, ActionFingerprint: fp}, event.Resolved{Resolution: "native_prompt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := log.Append(t.Context(), rec); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, "events", "2026-11-25.jsonl")
+	executor := PostExecutor{
+		Lookup: func(_ context.Context, client, session, tool string) (EvaluatedDecision, bool, error) {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return EvaluatedDecision{}, false, err
+			}
+			for _, line := range bytes.Split(bytes.TrimSpace(raw), []byte("\n")) {
+				var r event.Record
+				if err := json.Unmarshal(line, &r); err != nil {
+					return EvaluatedDecision{}, false, err
+				}
+				if r.Type == string(event.TypeDecision) && r.Client == client && r.SessionID == session && r.ToolUseID == tool {
+					return EvaluatedDecision{EventID: r.ID, Fingerprint: r.ActionFingerprint}, true, nil
+				}
+			}
+			return EvaluatedDecision{}, false, nil
+		},
+		Append: func(ctx context.Context, m InputMismatch) error {
+			envelope.ID = "evt_01jd7q3v2x9k8m4n6p0r5s7t1x"
+			r, err := event.NewInputMismatch(envelope, m.Client, m.NativeTool, schema.InputMismatch{DecisionEventID: m.Decision.EventID, EvaluatedFingerprint: m.Decision.Fingerprint, ExecutedFingerprint: m.ExecutedFingerprint})
+			if err != nil {
+				return err
+			}
+			return log.Append(ctx, r)
+		},
+	}
+	for _, change := range []string{"unchanged", "other-session", "other-tool", "other-client", "changed"} {
+		t.Run(change, func(t *testing.T) {
+			p := post
+			switch change {
+			case "unchanged":
+				p.ToolInput = pre.ToolInput
+			case "other-session":
+				p.SessionID = "session-2"
+			case "other-tool":
+				p.ToolUseID = "tool-2"
+			case "other-client":
+				p.Client = "codex"
+			}
+			got, err := executor.Check(t.Context(), p)
+			if err != nil || got != (change == "changed") {
+				t.Fatalf("Check = %v, %v", got, err)
+			}
+		})
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.Split(bytes.TrimSpace(raw), []byte("\n"))
+	if len(lines) != 2 {
+		t.Fatalf("log lines = %d", len(lines))
+	}
+	var got event.Record
+	if err := json.Unmarshal(lines[1], &got); err != nil {
+		t.Fatal(err)
+	}
+	executed, err := postFingerprint(post)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &schema.InputMismatch{DecisionEventID: decisionID, EvaluatedFingerprint: fp, ExecutedFingerprint: executed}
+	if got.Type != string(event.TypeInputMismatch) || got.Client != post.Client || got.NativeTool != post.NativeTool || cmp.Diff(want, got.Mismatch) != "" {
+		t.Fatalf("mismatch payload (-want +got): %s; type %s", cmp.Diff(want, got.Mismatch), got.Type)
+	}
+	for _, content := range []string{"git status", "git diff", "not logged", "tool_input", "tool_response"} {
+		if bytes.Contains(raw, []byte(content)) {
+			t.Fatalf("content leaked: %s", content)
+		}
+	}
+}
+
+func TestPostExecutionFingerprintAndFailures(t *testing.T) {
+	pre, post := postFixture(t)
+	for _, p := range []PostExecution{pre, post} {
+		input, err := action.InputSHA256(p.ToolInput)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := action.Action{Client: p.Client, Kind: p.Kind, NativeTool: p.NativeTool, InputSHA256: input, CWD: p.CWD}
+		a.Repo.Remote = p.RepoRemote
+		a.Session.Mode = p.SessionMode
+		want, err := action.Fingerprint(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := postFingerprint(p)
+		if err != nil || got != want {
+			t.Fatalf("fingerprint = %s, %v; want %s", got, err, want)
+		}
+	}
+	fp, err := postFingerprint(pre)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, failure := range []string{"missing", "null", "duplicate", "depth", "size", "lookup", "append", "bad-decision", "cancelled"} {
+		t.Run(failure, func(t *testing.T) {
+			p := post
+			appended := false
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			x := PostExecutor{Lookup: func(context.Context, string, string, string) (EvaluatedDecision, bool, error) {
+				if failure == "lookup" {
+					return EvaluatedDecision{}, false, errors.New("unreadable")
+				}
+				if failure == "bad-decision" {
+					return EvaluatedDecision{}, true, nil
+				}
+				return EvaluatedDecision{EventID: decisionID, Fingerprint: fp}, true, nil
+			}, Append: func(context.Context, InputMismatch) error {
+				if failure == "append" {
+					return errors.New("unwritable")
+				}
+				appended = true
+				return nil
+			}}
+			switch failure {
+			case "missing":
+				p.ToolInput = nil
+			case "null":
+				p.ToolInput = []byte("null")
+			case "duplicate":
+				p.ToolInput = []byte(`{"x":1,"x":2}`)
+			case "depth":
+				p.ToolInput = []byte(`{"x":` + strings.Repeat("[", 513) + "0" + strings.Repeat("]", 513) + "}")
+			case "size":
+				p.ToolInput = bytes.Repeat([]byte(" "), (8<<20)+1)
+			case "cancelled":
+				cancel()
+			}
+			if mismatch, err := x.Check(ctx, p); err == nil || mismatch || appended {
+				t.Fatalf("fault not propagated: %v, %v, appended %v", mismatch, err, appended)
+			}
+		})
+	}
+}

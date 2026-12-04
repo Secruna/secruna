@@ -1,0 +1,1 @@
+trusted_marketplaces: ["https://example.com/acme/plugins.git", acme-key]

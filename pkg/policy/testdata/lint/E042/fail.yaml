@@ -1,0 +1,8 @@
+# layer: org
+version: 1
+name: e042
+rules:
+  - id: release
+    when: { kind: shell, program: release }
+    then: { ask: { approvers: leads, two_person: true, allow_self_approval: true } }
+    reason: "Release."

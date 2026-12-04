@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/baseline/v1.json",
+  "title": "Secruna Scan baseline (secruna.baseline/v1)",
+  "description": "Written by secruna scan --write-baseline FILE; read by --baseline FILE. JSON, entries sorted by (unit, fingerprint). Configuration-class reader: unknown keys are errors.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "tool_version",
+    "rules_version",
+    "entries"
+  ],
+  "properties": {
+    "schema": {
+      "const": "secruna.baseline/v1"
+    },
+    "tool_version": {
+      "type": "string"
+    },
+    "rules_version": {
+      "type": "string"
+    },
+    "created_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "description": "Omitted when written with --deterministic."
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "unit",
+          "fingerprint",
+          "rule_id",
+          "severity",
+          "path"
+        ],
+        "properties": {
+          "unit": {
+            "type": "string",
+            "minLength": 1
+          },
+          "fingerprint": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "rule_id": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9]{1,9}-[0-9]{3,5}$"
+          },
+          "severity": {
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low",
+              "info"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 300
+          }
+        }
+      }
+    }
+  }
+}

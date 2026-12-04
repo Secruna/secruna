@@ -1,0 +1,2 @@
+model = "o3"
+notify = ["python3", "/home/alice/.codex/notify.py"]

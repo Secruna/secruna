@@ -1,0 +1,25 @@
+{
+  "name": "@secruna/cli",
+  "version": "0.0.0",
+  "description": "Secruna: scan and guard AI coding agent configuration",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/secruna/secruna",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/secruna/secruna.git",
+    "directory": "integrations/npm/cli"
+  },
+  "bin": {
+    "secruna": "bin/secruna.js"
+  },
+  "files": [
+    "bin/secruna.js"
+  ],
+  "optionalDependencies": {
+    "@secruna/cli-darwin-arm64": "0.0.0",
+    "@secruna/cli-darwin-x64": "0.0.0",
+    "@secruna/cli-linux-arm64": "0.0.0",
+    "@secruna/cli-linux-x64": "0.0.0",
+    "@secruna/cli-win32-x64": "0.0.0"
+  }
+}

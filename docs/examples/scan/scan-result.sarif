@@ -1,0 +1,844 @@
+{
+  "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json",
+  "runs": [
+    {
+      "automationDetails": {
+        "id": "secruna-scan/github.com/acme/app/"
+      },
+      "invocations": [
+        {
+          "executionSuccessful": true,
+          "exitCode": 1,
+          "toolExecutionNotifications": [
+            {
+              "descriptor": {
+                "id": "parse_error"
+              },
+              "level": "error",
+              "locations": [
+                {
+                  "physicalLocation": {
+                    "artifactLocation": {
+                      "uri": ".cursor/mcp.json",
+                      "uriBaseId": "%SRCROOT%"
+                    },
+                    "region": {
+                      "startLine": 7
+                    }
+                  }
+                }
+              ],
+              "message": {
+                "text": "invalid character '}' after object key:value pair (JSON with comments)"
+              }
+            },
+            {
+              "descriptor": {
+                "id": "suppression_broad"
+              },
+              "level": "warning",
+              "locations": [
+                {
+                  "physicalLocation": {
+                    "artifactLocation": {
+                      "uri": ".secruna/scan.yaml",
+                      "uriBaseId": "%SRCROOT%"
+                    },
+                    "region": {
+                      "startLine": 31
+                    }
+                  }
+                }
+              ],
+              "message": {
+                "text": "Suppression has neither path nor fingerprint and hides every SCN-704 finding in this unit."
+              }
+            },
+            {
+              "descriptor": {
+                "id": "suppression_unused"
+              },
+              "level": "note",
+              "locations": [
+                {
+                  "physicalLocation": {
+                    "artifactLocation": {
+                      "uri": ".secruna/scan.yaml",
+                      "uriBaseId": "%SRCROOT%"
+                    },
+                    "region": {
+                      "startLine": 36
+                    }
+                  }
+                }
+              ],
+              "message": {
+                "text": "Suppression matched no finding."
+              }
+            }
+          ]
+        }
+      ],
+      "originalUriBaseIds": {
+        "%SRCROOT%": {
+          "description": {
+            "text": "Root of the scanned unit github.com/acme/app"
+          }
+        }
+      },
+      "properties": {
+        "secruna": {
+          "coverage": {
+            "ASI01": {
+              "findings": 2,
+              "status": "assessed"
+            },
+            "ASI02": {
+              "findings": 2,
+              "status": "assessed"
+            },
+            "ASI03": {
+              "findings": 2,
+              "status": "assessed"
+            },
+            "ASI04": {
+              "findings": 2,
+              "status": "partially_assessed"
+            },
+            "ASI05": {
+              "findings": 2,
+              "status": "partially_assessed"
+            },
+            "ASI06": {
+              "findings": 0,
+              "status": "assessed"
+            },
+            "ASI07": {
+              "findings": 0,
+              "status": "not_assessed"
+            },
+            "ASI08": {
+              "findings": 0,
+              "status": "not_assessed"
+            },
+            "ASI09": {
+              "findings": 0,
+              "status": "assessed"
+            },
+            "ASI10": {
+              "findings": 0,
+              "status": "not_assessed"
+            }
+          },
+          "feed_version": 3,
+          "not_assessed": [
+            "ASI07",
+            "ASI08",
+            "ASI10",
+            "SCN-707",
+            "SCN-304",
+            "SCN-501",
+            "SCN-507"
+          ],
+          "rules_version": "2026.11",
+          "schema": "secruna.scan/v1"
+        }
+      },
+      "results": [
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": ".github/workflows/claude-review.yml",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endLine": 21,
+                  "startLine": 21
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Untrusted pull-request code checked out before the agent runs. Job \"review\" of .github/workflows/claude-review.yml checks out pull-request code (${{ github.event.pull_request.head.sha }}) at the workspace root on pull_request_target before the agent step anthropics/claude-code-action@v1."
+          },
+          "partialFingerprints": {
+            "primaryLocationLineHash": "9b03cdf22890e4d10f84d123d642fed4:1",
+            "secrunaFingerprint/v1": "sha256:9b03cdf22890e4d10f84d123d642fed44fc6571913644d5f685e8bb2a054bd6e"
+          },
+          "properties": {
+            "asi": [
+              "ASI01",
+              "ASI05"
+            ],
+            "confidence": "high",
+            "finding_id": "f_9e3e5f2a68e7",
+            "git_tracked": true,
+            "scope": "project",
+            "secruna_severity": "critical",
+            "security-severity": "9.5",
+            "unit": "github.com/acme/app"
+          },
+          "relatedLocations": [
+            {
+              "id": 1,
+              "message": {
+                "text": "Combined with SCN-601"
+              },
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": ".github/workflows/claude-review.yml",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 27
+                }
+              }
+            }
+          ],
+          "ruleId": "SCN-602",
+          "ruleIndex": 6
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": ".github/workflows/claude-review.yml",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endLine": 27,
+                  "startLine": 27
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Agent runs on an untrusted trigger with secrets or a write token. Job \"review\" runs anthropics/claude-code-action@v1 on pull_request_target with contents: write, pull-requests: write and secret DEPLOY_TOKEN."
+          },
+          "partialFingerprints": {
+            "primaryLocationLineHash": "4c7911d01bb0fa8fcb13841f95bc6009:1",
+            "secrunaFingerprint/v1": "sha256:4c7911d01bb0fa8fcb13841f95bc60093c289d298dd6941226a14434c5af9b5c"
+          },
+          "properties": {
+            "asi": [
+              "ASI01",
+              "ASI03"
+            ],
+            "confidence": "high",
+            "finding_id": "f_816f944ee9c3",
+            "git_tracked": true,
+            "scope": "project",
+            "secruna_severity": "critical",
+            "security-severity": "9.5",
+            "unit": "github.com/acme/app"
+          },
+          "relatedLocations": [
+            {
+              "id": 1,
+              "message": {
+                "text": "Combined with SCN-602"
+              },
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": ".github/workflows/claude-review.yml",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 21
+                }
+              }
+            }
+          ],
+          "ruleId": "SCN-601",
+          "ruleIndex": 5
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": ".mcp.json",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endLine": 11,
+                  "startLine": 11
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Hard-coded secret in MCP server configuration. MCP server \"linear\" (claude-code) has a literal credential in env.LINEAR_API_KEY: looks like password_pair (lin_…, 48 characters)."
+          },
+          "partialFingerprints": {
+            "primaryLocationLineHash": "074586ab62478a7d2ddf4cb706036b2c:1",
+            "secrunaFingerprint/v1": "sha256:074586ab62478a7d2ddf4cb706036b2cf80932ab46175c87d4eb30ddaa9d349a"
+          },
+          "properties": {
+            "asi": [
+              "ASI03"
+            ],
+            "confidence": "high",
+            "finding_id": "f_9a9d75b556da",
+            "git_tracked": true,
+            "scope": "project",
+            "secruna_severity": "critical",
+            "security-severity": "9.5",
+            "unit": "github.com/acme/app"
+          },
+          "ruleId": "SCN-501",
+          "ruleIndex": 1
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": ".claude/settings.json",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endLine": 6,
+                  "startLine": 6
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "All tools of an MCP server run without approval. Every tool of MCP server \"github\" (claude-code) runs without approval (mcp__github)."
+          },
+          "partialFingerprints": {
+            "primaryLocationLineHash": "03a28e19abce73fb1774f9224e35df1f:1",
+            "secrunaFingerprint/v1": "sha256:03a28e19abce73fb1774f9224e35df1f79ab4c44c694327b4e1194c4f81d9ef3"
+          },
+          "properties": {
+            "asi": [
+              "ASI02"
+            ],
+            "confidence": "high",
+            "finding_id": "f_843f31d6a1b4",
+            "git_tracked": true,
+            "scope": "project",
+            "secruna_severity": "high",
+            "security-severity": "8.0",
+            "unit": "github.com/acme/app"
+          },
+          "relatedLocations": [
+            {
+              "id": 1,
+              "message": {
+                "text": "Combined with SCN-509"
+              },
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": ".mcp.json",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 13
+                }
+              }
+            }
+          ],
+          "ruleId": "SCN-506",
+          "ruleIndex": 3
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": ".claude/settings.json",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endLine": 14,
+                  "startLine": 14
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Repository-committed Claude Code hooks. Claude Code PreToolUse hook (matcher Bash) runs \"node .claude/hooks/check.js\" on every developer's machine; Cursor and the Copilot runtime also read this file."
+          },
+          "partialFingerprints": {
+            "primaryLocationLineHash": "88f95cc242076023ec7b9aa8a5586bd0:1",
+            "secrunaFingerprint/v1": "sha256:88f95cc242076023ec7b9aa8a5586bd034b306d6f24f8bbaa32be0ce44b5cf1d"
+          },
+          "properties": {
+            "asi": [
+              "ASI05"
+            ],
+            "confidence": "high",
+            "finding_id": "f_42a54f365153",
+            "git_tracked": true,
+            "scope": "project",
+            "secruna_severity": "high",
+            "security-severity": "8.0",
+            "unit": "github.com/acme/app"
+          },
+          "ruleId": "SCN-101",
+          "ruleIndex": 0
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": ".mcp.json",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endLine": 5,
+                  "startLine": 5
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "MCP server not pinned to a version. MCP server \"docs\" runs npx -y @acme/docs-mcp without a version: the registry decides what runs at the next start."
+          },
+          "partialFingerprints": {
+            "primaryLocationLineHash": "5e1f351840bed06b6cce5dabceb8a577:1",
+            "secrunaFingerprint/v1": "sha256:5e1f351840bed06b6cce5dabceb8a577d2f295e18122c6d4bf1c230f5f7ddde3"
+          },
+          "properties": {
+            "asi": [
+              "ASI04"
+            ],
+            "confidence": "high",
+            "finding_id": "f_1fab0bfae886",
+            "git_tracked": true,
+            "scope": "project",
+            "secruna_severity": "high",
+            "security-severity": "8.0",
+            "unit": "github.com/acme/app"
+          },
+          "ruleId": "SCN-502",
+          "ruleIndex": 2
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": ".mcp.json",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endLine": 13,
+                  "startLine": 13
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Write-capable source-control MCP server without read-only or lockdown mode. GitHub MCP server \"github\" (claude-code, project) runs with write tools; no read-only or lockdown option is set."
+          },
+          "partialFingerprints": {
+            "primaryLocationLineHash": "5e755ce4bbe2c432c8757a56cb841327:1",
+            "secrunaFingerprint/v1": "sha256:5e755ce4bbe2c432c8757a56cb841327a66165711c7ea9a530d5d00f210737ea"
+          },
+          "properties": {
+            "asi": [
+              "ASI02"
+            ],
+            "confidence": "medium",
+            "finding_id": "f_636edf1dd9f2",
+            "git_tracked": true,
+            "scope": "project",
+            "secruna_severity": "high",
+            "security-severity": "8.0",
+            "unit": "github.com/acme/app"
+          },
+          "relatedLocations": [
+            {
+              "id": 1,
+              "message": {
+                "text": "Combined with SCN-506"
+              },
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": ".claude/settings.json",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 6
+                }
+              }
+            }
+          ],
+          "ruleId": "SCN-509",
+          "ruleIndex": 4
+        },
+        {
+          "level": "note",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": ".github/workflows/claude-review.yml",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endLine": 27,
+                  "startLine": 27
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Agent action not pinned to a commit. anthropics/claude-code-action is referenced by tag v1, not by a commit SHA (tag pinning accepted for this owner)."
+          },
+          "partialFingerprints": {
+            "primaryLocationLineHash": "75e34243ecf8db5efccc6a1b55af1830:1",
+            "secrunaFingerprint/v1": "sha256:75e34243ecf8db5efccc6a1b55af1830facb425f82d110b33ab029e147be31b9"
+          },
+          "properties": {
+            "asi": [
+              "ASI04"
+            ],
+            "confidence": "high",
+            "finding_id": "f_f524e4da61cb",
+            "git_tracked": true,
+            "scope": "project",
+            "secruna_severity": "low",
+            "security-severity": "3.0",
+            "unit": "github.com/acme/app"
+          },
+          "ruleId": "SCN-606",
+          "ruleIndex": 7
+        },
+        {
+          "level": "note",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": ".claude/settings.json",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endLine": 1,
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Agent configuration is not protected by code-owner review. Agent configuration paths .claude/, .cursor/, .mcp.json are not covered by a CODEOWNERS entry."
+          },
+          "partialFingerprints": {
+            "primaryLocationLineHash": "5ea93d62a06245a7c7f06f1b94742fe5:1",
+            "secrunaFingerprint/v1": "sha256:5ea93d62a06245a7c7f06f1b94742fe57dfac0cc4c7cc7c21c88ecd68a91ad13"
+          },
+          "properties": {
+            "asi": [
+              "ASI04"
+            ],
+            "confidence": "high",
+            "finding_id": "f_9feb5afb06ea",
+            "git_tracked": true,
+            "scope": "project",
+            "secruna_severity": "low",
+            "security-severity": "3.0",
+            "unit": "github.com/acme/app"
+          },
+          "ruleId": "SCN-704",
+          "ruleIndex": 8,
+          "suppressions": [
+            {
+              "justification": "Review on every path is enforced by an organisation ruleset that requires one approval.",
+              "kind": "external",
+              "status": "accepted"
+            }
+          ]
+        }
+      ],
+      "tool": {
+        "driver": {
+          "informationUri": "https://secruna.com/docs/scan",
+          "name": "Secruna Scan",
+          "rules": [
+            {
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "fullDescription": {
+                "text": "A hook in a repository settings file runs a command on every developer's machine."
+              },
+              "help": {
+                "markdown": "**Fix.** This repository runs commands on every developer's machine through Claude Code hooks. Review each handler, keep only hooks that run a tracked script from this repository, and require code-owner review for .claude/.\n\nRun `secruna rules show SCN-101` for the rationale and false-positive notes.",
+                "text": "This repository runs commands on every developer's machine through Claude Code hooks. Review each handler, keep only hooks that run a tracked script from this repository, and require code-owner review for .claude/."
+              },
+              "helpUri": "https://secruna.com/docs/rules/scn-101",
+              "id": "SCN-101",
+              "name": "RepositoryClaudeCodeHooks",
+              "properties": {
+                "precision": "high",
+                "problem.severity": "error",
+                "security-severity": "8.0",
+                "tags": [
+                  "security",
+                  "secruna",
+                  "claude-code",
+                  "asi05"
+                ]
+              },
+              "shortDescription": {
+                "text": "Repository-committed Claude Code hooks"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "fullDescription": {
+                "text": "A literal credential in an MCP server configuration."
+              },
+              "help": {
+                "markdown": "**Fix.** Rotate this credential now if the file has ever been committed or shared. Replace the literal with an environment reference (${VAR}, ${env:VAR}) or a credential helper, and keep the value in the operating system's credential store or a secrets manager.\n\nRun `secruna rules show SCN-501` for the rationale and false-positive notes.",
+                "text": "Rotate this credential now if the file has ever been committed or shared. Replace the literal with an environment reference (${VAR}, ${env:VAR}) or a credential helper, and keep the value in the operating system's credential store or a secrets manager."
+              },
+              "helpUri": "https://secruna.com/docs/rules/scn-501",
+              "id": "SCN-501",
+              "name": "HardCodedSecretInMcpConfig",
+              "properties": {
+                "precision": "high",
+                "problem.severity": "error",
+                "security-severity": "8.0",
+                "tags": [
+                  "security",
+                  "secruna",
+                  "mcp",
+                  "asi03"
+                ]
+              },
+              "shortDescription": {
+                "text": "Hard-coded secret in MCP server configuration"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "fullDescription": {
+                "text": "An MCP server launched through a package runner without an exact version."
+              },
+              "help": {
+                "markdown": "**Fix.** Pin the server to an exact version (package@1.2.3) or image digest (image@sha256:…). Update deliberately, after reading the changelog.\n\nRun `secruna rules show SCN-502` for the rationale and false-positive notes.",
+                "text": "Pin the server to an exact version (package@1.2.3) or image digest (image@sha256:…). Update deliberately, after reading the changelog."
+              },
+              "helpUri": "https://secruna.com/docs/rules/scn-502",
+              "id": "SCN-502",
+              "name": "UnpinnedMcpServer",
+              "properties": {
+                "precision": "high",
+                "problem.severity": "error",
+                "security-severity": "8.0",
+                "tags": [
+                  "security",
+                  "secruna",
+                  "mcp",
+                  "asi04"
+                ]
+              },
+              "shortDescription": {
+                "text": "MCP server not pinned to a version"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "fullDescription": {
+                "text": "Every tool of an MCP server runs without approval."
+              },
+              "help": {
+                "markdown": "**Fix.** Approve tools individually. Leave tools that write, send or delete on confirmation.\n\nRun `secruna rules show SCN-506` for the rationale and false-positive notes.",
+                "text": "Approve tools individually. Leave tools that write, send or delete on confirmation."
+              },
+              "helpUri": "https://secruna.com/docs/rules/scn-506",
+              "id": "SCN-506",
+              "name": "AllMcpToolsPreApproved",
+              "properties": {
+                "precision": "high",
+                "problem.severity": "warning",
+                "security-severity": "5.5",
+                "tags": [
+                  "security",
+                  "secruna",
+                  "mcp",
+                  "asi02"
+                ]
+              },
+              "shortDescription": {
+                "text": "All tools of an MCP server run without approval"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "fullDescription": {
+                "text": "The GitHub MCP server runs with write tools."
+              },
+              "help": {
+                "markdown": "**Fix.** Run the GitHub MCP server read-only or in lockdown mode unless a task needs writes, scope its token to the repositories in use, and keep write tools on confirmation.\n\nRun `secruna rules show SCN-509` for the rationale and false-positive notes.",
+                "text": "Run the GitHub MCP server read-only or in lockdown mode unless a task needs writes, scope its token to the repositories in use, and keep write tools on confirmation."
+              },
+              "helpUri": "https://secruna.com/docs/rules/scn-509",
+              "id": "SCN-509",
+              "name": "WritableSourceControlMcpServer",
+              "properties": {
+                "precision": "medium",
+                "problem.severity": "warning",
+                "security-severity": "5.5",
+                "tags": [
+                  "security",
+                  "secruna",
+                  "mcp",
+                  "asi02"
+                ]
+              },
+              "shortDescription": {
+                "text": "Write-capable source-control MCP server without read-only or lockdown mode"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "fullDescription": {
+                "text": "An agent runs on an untrusted trigger with secrets or a write token."
+              },
+              "help": {
+                "markdown": "**Fix.** Do not give an agent that reads issue, comment or pull-request text a write token or secrets. Split the workflow: a read-only agent job produces output; a separate job with write permissions acts on validated output.\n\nRun `secruna rules show SCN-601` for the rationale and false-positive notes.",
+                "text": "Do not give an agent that reads issue, comment or pull-request text a write token or secrets. Split the workflow: a read-only agent job produces output; a separate job with write permissions acts on validated output."
+              },
+              "helpUri": "https://secruna.com/docs/rules/scn-601",
+              "id": "SCN-601",
+              "name": "AgentOnUntrustedTriggerWithCredentials",
+              "properties": {
+                "precision": "high",
+                "problem.severity": "error",
+                "security-severity": "9.5",
+                "tags": [
+                  "security",
+                  "secruna",
+                  "gha",
+                  "asi01",
+                  "asi03"
+                ]
+              },
+              "shortDescription": {
+                "text": "Agent runs on an untrusted trigger with secrets or a write token"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "fullDescription": {
+                "text": "Pull-request code is checked out at the workspace root before the agent runs."
+              },
+              "help": {
+                "markdown": "**Fix.** Check out the base ref at the workspace root. If the agent needs the pull request's files, check the head out into a subdirectory and pass it as an additional directory.\n\nRun `secruna rules show SCN-602` for the rationale and false-positive notes.",
+                "text": "Check out the base ref at the workspace root. If the agent needs the pull request's files, check the head out into a subdirectory and pass it as an additional directory."
+              },
+              "helpUri": "https://secruna.com/docs/rules/scn-602",
+              "id": "SCN-602",
+              "name": "UntrustedCheckoutBeforeAgent",
+              "properties": {
+                "precision": "high",
+                "problem.severity": "error",
+                "security-severity": "9.5",
+                "tags": [
+                  "security",
+                  "secruna",
+                  "gha",
+                  "asi01",
+                  "asi05"
+                ]
+              },
+              "shortDescription": {
+                "text": "Untrusted pull-request code checked out before the agent runs"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "fullDescription": {
+                "text": "An agent action is not pinned to a commit SHA."
+              },
+              "help": {
+                "markdown": "**Fix.** Pin the action to a full commit SHA and let a dependency bot propose updates.\n\nRun `secruna rules show SCN-606` for the rationale and false-positive notes.",
+                "text": "Pin the action to a full commit SHA and let a dependency bot propose updates."
+              },
+              "helpUri": "https://secruna.com/docs/rules/scn-606",
+              "id": "SCN-606",
+              "name": "AgentActionNotPinned",
+              "properties": {
+                "precision": "high",
+                "problem.severity": "warning",
+                "security-severity": "5.5",
+                "tags": [
+                  "security",
+                  "secruna",
+                  "gha",
+                  "asi04"
+                ]
+              },
+              "shortDescription": {
+                "text": "Agent action not pinned to a commit"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "fullDescription": {
+                "text": "Agent configuration is not covered by CODEOWNERS."
+              },
+              "help": {
+                "markdown": "**Fix.** Add CODEOWNERS entries for agent configuration paths and require code-owner review on the default branch.\n\nRun `secruna rules show SCN-704` for the rationale and false-positive notes.",
+                "text": "Add CODEOWNERS entries for agent configuration paths and require code-owner review on the default branch."
+              },
+              "helpUri": "https://secruna.com/docs/rules/scn-704",
+              "id": "SCN-704",
+              "name": "AgentConfigWithoutCodeOwners",
+              "properties": {
+                "precision": "high",
+                "problem.severity": "recommendation",
+                "security-severity": "3.0",
+                "tags": [
+                  "security",
+                  "secruna",
+                  "repo",
+                  "asi04"
+                ]
+              },
+              "shortDescription": {
+                "text": "Agent configuration is not protected by code-owner review"
+              }
+            }
+          ],
+          "semanticVersion": "0.1.0",
+          "version": "0.1.0"
+        }
+      }
+    }
+  ],
+  "version": "2.1.0"
+}

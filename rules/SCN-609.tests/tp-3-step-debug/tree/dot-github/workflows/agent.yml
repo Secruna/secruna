@@ -1,0 +1,10 @@
+on: push
+permissions: {contents: read}
+env:
+  ACTIONS_STEP_DEBUG: true
+jobs:
+  review:
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        with:
+          prompt: "Review the change."

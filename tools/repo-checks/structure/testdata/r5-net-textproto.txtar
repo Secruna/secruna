@@ -1,0 +1,3 @@
+R5 (a): net/textproto is a network package because it imports net.
+-- internal/scan/discover/discover.go --
+package discover; import _ "net/textproto"

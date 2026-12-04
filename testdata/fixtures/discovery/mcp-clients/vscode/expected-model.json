@@ -1,0 +1,147 @@
+{
+  "nodes": [
+    {
+      "kind": "mcp_server",
+      "unit": "github.com/acme/app",
+      "file": ".vscode/mcp.json",
+      "scope": "project",
+      "client": "vscode",
+      "git_tracked": null,
+      "also_read_by": [],
+      "privacy_restricted": false,
+      "name": "tickets",
+      "server": "tickets",
+      "key": "/servers/tickets",
+      "transport": "stdio",
+      "command": "npx",
+      "command_line": "npx -y @acme/tickets-mcp@2.0.0",
+      "command_base": "npx",
+      "args": [
+        "-y",
+        "@acme/tickets-mcp@2.0.0"
+      ],
+      "cwd": null,
+      "env": {
+        "TICKETS_TOKEN": "${input:api-token}"
+      },
+      "env_keys": [
+        "TICKETS_TOKEN"
+      ],
+      "url": null,
+      "url_host": null,
+      "url_scheme": null,
+      "headers": {},
+      "header_keys": [],
+      "helper_commands": [],
+      "launch_id": "sl1:ygtcnt9mqp8b5gdn1bxq56x780",
+      "pinned": true,
+      "package": {
+        "coordinate": "npm:@acme/tickets-mcp@2.0.0",
+        "pinned": true
+      },
+      "env_var_names": [],
+      "env_file": null,
+      "auth": {},
+      "oauth": null,
+      "approval": {
+        "mode": null,
+        "tools": []
+      },
+      "enabled": null
+    },
+    {
+      "kind": "mcp_server",
+      "unit": "github.com/acme/app",
+      "file": ".vscode/mcp.json",
+      "scope": "project",
+      "client": "vscode",
+      "git_tracked": null,
+      "also_read_by": [],
+      "privacy_restricted": false,
+      "name": "events",
+      "server": "events",
+      "key": "/servers/events",
+      "transport": "sse",
+      "command": null,
+      "command_line": null,
+      "command_base": null,
+      "args": [],
+      "cwd": null,
+      "env": {},
+      "env_keys": [],
+      "url": "https://events.example.com/sse",
+      "url_host": "events.example.com",
+      "url_scheme": "https",
+      "headers": {
+        "Authorization": "${input:api-token}"
+      },
+      "header_keys": [
+        "Authorization"
+      ],
+      "helper_commands": [],
+      "launch_id": "sl1:ng14b9j7gamy9r3csre1h9v18a",
+      "pinned": null,
+      "package": null,
+      "env_var_names": [],
+      "env_file": null,
+      "auth": {},
+      "oauth": null,
+      "approval": {
+        "mode": null,
+        "tools": []
+      },
+      "enabled": null
+    },
+    {
+      "kind": "mcp_server",
+      "unit": "user",
+      "file": "~/.config/Code/User/mcp.json",
+      "scope": "user",
+      "client": "vscode",
+      "git_tracked": null,
+      "also_read_by": [],
+      "privacy_restricted": false,
+      "name": "notes",
+      "server": "notes",
+      "key": "/servers/notes",
+      "transport": "http",
+      "command": null,
+      "command_line": null,
+      "command_base": null,
+      "args": [],
+      "cwd": null,
+      "env": {},
+      "env_keys": [],
+      "url": "https://notes.example.com/mcp",
+      "url_host": "notes.example.com",
+      "url_scheme": "https",
+      "headers": {},
+      "header_keys": [],
+      "helper_commands": [],
+      "launch_id": "sl1:ngvv19pjpeg1p28ebtw6r2vt9n",
+      "pinned": null,
+      "package": null,
+      "env_var_names": [],
+      "env_file": null,
+      "auth": {},
+      "oauth": null,
+      "approval": {
+        "mode": null,
+        "tools": []
+      },
+      "enabled": null
+    }
+  ],
+  "diagnostics": [
+    {
+      "code": "nonstandard_json",
+      "class": "info",
+      "unit": "github.com/acme/app",
+      "path": ".vscode/mcp.json",
+      "line": 2,
+      "column": 3,
+      "message": "comments or trailing commas in JSON"
+    }
+  ],
+  "unparsed": []
+}

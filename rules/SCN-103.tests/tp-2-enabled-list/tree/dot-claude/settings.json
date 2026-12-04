@@ -1,0 +1,6 @@
+{
+  "enabledMcpjsonServers": [
+    "acme-tracker",
+    "acme-docs"
+  ]
+}

@@ -1,0 +1,91 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package controlclient
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"testing"
+	"testing/cryptotest"
+	"time"
+)
+
+// TestLoginTLS uses TLS over in-memory pipes: certificate and hostname checks
+// run in the real HTTP transport, without sockets or a wall-clock dependency.
+func TestLoginTLS(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		trust    bool
+		hostname string
+		success  bool
+	}{
+		{"trusted", true, "example.com", true},
+		{"untrusted", false, "example.com", false},
+		{"wrong-host", true, "other.example.com", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cryptotest.SetGlobalRandom(t, 11)
+			cfg, _ := loginFixture(t)
+			loginServer(t, &cfg, func(w http.ResponseWriter, _ int) { _, _ = io.WriteString(w, loginResult()) })
+			application := cfg.Transport
+			at := cfg.Now()
+			clock := func() time.Time { return at }
+			template := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"example.com"}, NotBefore: at.Add(-time.Hour), NotAfter: at.Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+			der, err := x509.CreateCertificate(bytes.NewReader(bytes.Repeat([]byte{9}, 1024)), template, template, testKey().Public(), testKey())
+			if err != nil {
+				t.Fatal(err)
+			}
+			certificate, err := x509.ParseCertificate(der)
+			if err != nil {
+				t.Fatal(err)
+			}
+			roots := x509.NewCertPool()
+			if tc.trust {
+				roots.AddCert(certificate)
+			}
+			transport := &http.Transport{DisableKeepAlives: true, DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				client, server := net.Pipe()
+				done := make(chan struct{})
+				stop := context.AfterFunc(ctx, func() { _ = client.Close(); _ = server.Close() })
+				go func() {
+					defer close(done)
+					defer stop()
+					defer func() { _ = server.Close() }()
+					conn := tls.Server(server, &tls.Config{MinVersion: tls.VersionTLS12, Time: clock, Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: testKey()}}})
+					request, e := http.ReadRequest(bufio.NewReader(conn))
+					if e != nil {
+						return
+					}
+					defer func() { _ = request.Body.Close() }()
+					response, e := application.RoundTrip(request)
+					if e != nil {
+						return
+					}
+					defer func() { _ = response.Body.Close() }()
+					_ = response.Write(conn)
+				}()
+				t.Cleanup(func() { _ = client.Close(); _ = server.Close(); <-done })
+				conn := tls.Client(client, &tls.Config{MinVersion: tls.VersionTLS12, Time: clock, RootCAs: roots, ServerName: tc.hostname})
+				if err := conn.HandshakeContext(ctx); err != nil {
+					_ = client.Close()
+					return nil, err
+				}
+				return conn, nil
+			}}
+			t.Cleanup(transport.CloseIdleConnections)
+			cfg.Transport = transport
+			_, err = Login(t.Context(), cfg)
+			if (err == nil) != tc.success {
+				t.Fatalf("login TLS result: %v", err)
+			}
+		})
+	}
+}

@@ -1,0 +1,28 @@
+{
+  "session_id": "4f1c2a90-7b3e-4d1a-9c55-2e8f0a6b0038",
+  "prompt_id": "550e8400-e29b-41d4-a716-446655440038",
+  "transcript_path": "/home/alice/.claude/projects/acme-app/transcript-38.jsonl",
+  "cwd": "/home/alice/src/acme-app",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "AskUserQuestion",
+  "tool_input": {
+    "questions": [
+      {
+        "question": "Which branch?",
+        "options": [
+          {
+            "label": "main"
+          },
+          {
+            "label": "dev"
+          }
+        ]
+      }
+    ]
+  },
+  "tool_use_id": "toolu_01A0038"
+}

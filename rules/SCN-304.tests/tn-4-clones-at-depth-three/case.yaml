@@ -1,0 +1,2 @@
+description: ~/.codex/config.toml trusts ~/src, whose three clones sit one level deeper (~/src/<group>/<clone>), beyond the probe's depth 2
+scope: user

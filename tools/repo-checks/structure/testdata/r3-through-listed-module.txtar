@@ -1,0 +1,3 @@
+R3 three edges deep, through a listed third-party module: pkg/a -> github.com/google/uuid -> expvar -> net/http.
+-- thirdparty/uuid/uuid.go --
+package uuid; import _ "expvar"

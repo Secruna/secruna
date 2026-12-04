@@ -1,0 +1,10 @@
+# program_name is not a matcher of the language: a schema error (POL-E002), not a warning.
+version: 1
+name: acme-unknown
+mode: observe
+
+rules:
+  - id: git-ask
+    when: { kind: shell, program_name: git }
+    then: ask
+    reason: "Ask before git."

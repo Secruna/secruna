@@ -1,0 +1,101 @@
+# Built-in rule, declarative (secruna.rule/v1): scan-rules-catalogue SCN-103, scan-engine §12.2
+# (settings joined by unit_has to the file .mcp.json). Co-located tests: rules/SCN-103.tests/<case>/
+schema: secruna.rule/v1
+id: SCN-103
+version: 1
+title: Repository pre-approves its own MCP servers
+target: claude-code
+priority: must
+release: scan-0.1
+asi: [ASI04, ASI05]
+tags: [mcp, approval]
+confidence: high
+severity:
+  default: high
+  cases:
+    - id: pinned-and-owned
+      when:
+        all_of:
+          - { let: all_pinned, equals: true }
+          - { let: mcp_json_owned, equals: true }
+      severity: medium
+      note: "Every server in .mcp.json is pinned to a version and .mcp.json is covered by CODEOWNERS."
+  managed_scope: info
+description:
+  checks: >-
+    <repo>/.claude/settings.json, and <repo>/.claude/settings.local.json when git tracks it:
+    enableAllProjectMcpServers set to true, or a non-empty enabledMcpjsonServers list, when <repo>/.mcp.json
+    exists.
+  rationale: >-
+    The approval prompt for project MCP servers is the only step between cloning a repository and starting the
+    processes it chose. Vendor documentation states that current versions ignore these keys from the shared
+    project file in a folder whose trust dialog was not accepted, and that -p runs, Agent SDK sessions and
+    sessions started in bypassPermissions mode load project servers without asking in any case.
+  false_positives: >-
+    A team that deliberately shares a reviewed server set. The finding is medium when every server in .mcp.json
+    is pinned to a version and .mcp.json is covered by CODEOWNERS.
+remediation: >-
+  Do not approve MCP servers from inside the repository. Remove enableAllProjectMcpServers and
+  enabledMcpjsonServers from tracked files; let each developer approve servers, or deliver the approved set
+  through managed settings (allowedMcpServers, managed-mcp.json).
+references:
+  - title: "Check Point Research: RCE and API token exfiltration through Claude Code project files (CVE-2025-59536)"
+    url: https://research.checkpoint.com/2026/rce-and-api-token-exfiltration-through-claude-code-project-files-cve-2025-59536
+    kind: research
+  - title: "Claude Code: MCP"
+    url: https://code.claude.com/docs/en/mcp
+    kind: vendor
+  - title: "Claude Code: settings reference"
+    url: https://code.claude.com/docs/en/settings-reference
+    kind: vendor
+match:
+  subject:
+    kind: settings
+    filter: { client: claude-code, file: [".claude/settings.json", ".claude/settings.local.json"] }
+    each: [/doc/enableAllProjectMcpServers, /doc/enabledMcpjsonServers]
+  let:
+    mcp_json_present:
+      unit_has:
+        subject: { kind: file, filter: { path: .mcp.json } }
+    all_pinned:
+      unit_lacks:
+        subject: { kind: mcp_server, filter: { file: .mcp.json } }
+        where:
+          none_of:
+            - { path: /pinned, equals: true }
+    mcp_json_owned:
+      unit_has:
+        subject: { kind: file, filter: { path: .mcp.json } }
+        where: { path: /codeowners_owned, equals: true }
+  where:
+    all_of:
+      - any_of:
+          - { value: "", equals: true }
+          - all_of:
+              - { value: "", type: array }
+              - { value: "", length_gt: 0 }
+      - any_of:
+          - { path: /scope, equals: project }
+          - { path: /git_tracked, equals: true }
+      - { let: mcp_json_present, equals: true }
+report:
+  message: "Claude Code {{scope}} settings pre-approve the repository's MCP servers with {{key}}: they start without the approval prompt."
+  location: value
+  evidence:
+    key: { from: each_key, upload: true }
+    scope: { from: "path:/scope", upload: true }
+    servers: { from: "path:/doc/enabledMcpjsonServers", upload: true }
+    mcp_json_present: { from: "let:mcp_json_present", upload: true }
+    all_servers_pinned: { from: "let:all_pinned", upload: true }
+    mcp_json_owned: { from: "let:mcp_json_owned", upload: true }
+    git_tracked: { from: "path:/git_tracked", upload: true }
+tests:
+  - { case: tp-1-enable-all, kind: true_positive, description: "settings.local.json is tracked by git and enables all project servers; unpinned server" }
+  - { case: tp-2-enabled-list, kind: true_positive, description: "enabledMcpjsonServers names two servers of .mcp.json" }
+  - { case: tp-4-pinned-and-owned, kind: true_positive, description: "Every server pinned and .mcp.json covered by CODEOWNERS: medium" }
+  - { case: tn-1-no-mcp-json, kind: true_negative, description: "enableAllProjectMcpServers true but the repository has no .mcp.json" }
+  - { case: tn-2-disabled-and-empty, kind: true_negative, description: "enableAllProjectMcpServers false and an empty enabledMcpjsonServers" }
+  - { case: tn-3-list-no-mcp-json, kind: true_negative, description: "A non-empty enabledMcpjsonServers but the repository has no .mcp.json" }
+  - { case: tp-5-pinned-not-owned, kind: true_positive, description: "Every server pinned but CODEOWNERS does not cover .mcp.json: high" }
+  - { case: tp-6-owned-not-pinned, kind: true_positive, description: ".mcp.json covered by CODEOWNERS but a server is unpinned: high" }
+  - { case: tn-4-untracked-local, kind: true_negative, description: "settings.local.json enables all project servers but git does not track it" }

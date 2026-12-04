@@ -1,0 +1,10 @@
+# Rejected: unknown matcher `programme` (a typo for `program`) in `when` (policy-language.md A.3.2, PR-34).
+# expect: /rules/0/when/programme additionalProperties
+version: 1
+name: typo-in-matcher
+mode: enforce
+rules:
+  - id: no-force-push
+    when: { kind: shell, programme: git, subcommand: push }
+    then: blocked
+    reason: "Force pushes are not allowed."

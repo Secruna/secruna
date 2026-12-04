@@ -1,0 +1,10 @@
+{
+  "payloadType": "application/vnd.secruna.checkpoint.v1+json",
+  "payload": "eyJjcmVhdGVkX2F0IjoiMjAyNi0xMS0yMlQxNDozMTowNS4xMDBaIiwiZmlyc3Rfc2VxIjoxLCJoZWFkX2hhc2giOiJzaGEyNTY6YzBmZmM4N2Y3NzJiYzJiY2VmM2VhMzlhNmNlODZiZmQyOTEyYWFmMzFiMmYzYjZkNDRmNDlhZTYwM2UxYWY1MSIsIm9yZ19pZCI6Im9yZ18wMWpjejhwNG0ybjZxOHIwczJ0NHY2dzh4MCIsInByZXZpb3VzX2NoZWNrcG9pbnRfaGFzaCI6InNoYTI1NjowMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwicmVhc29uIjoiZGFpbHkiLCJyZWNvcmRfY291bnQiOjMsInNjaGVtYSI6InNlY3J1bmEuY2hlY2twb2ludC92MSIsInNlcSI6M30=",
+  "signatures": [
+    {
+      "keyid": "secruna-audit-TEST",
+      "sig": "oIRcDPmlo0DYmtGqrlEM5EcFONLfqU3HOKv/rdYbPO8ik9d2NmO2OLH30XSj1jaTKFohxy10RM9EK/jIxNl2Cg=="
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+# Fixture for the git_remote host rule (guard-classification.md §7.2). hosts_test.go reads this file as
+# the text of .git/config; git does not store a path named .git, hence _git. Hosts are placeholders.
+[core]
+	repositoryformatversion = 0
+[remote "origin"]
+	url = git@git.example.com:acme/app.git
+	fetch = +refs/heads/*:refs/remotes/origin/*
+[remote "mirror"]
+	url = https://mirror.example.org:8443/acme/app.git
+	pushurl = ssh://git@push.example.org:2222/acme/app.git
+[remote "short"]
+	url = gh:acme/app.git
+[url "ssh://git@rewritten.example.net/"]
+	insteadOf = gh:
+[branch "main"]
+	remote = origin
+	merge = refs/heads/main
+[branch "feature"]
+	remote = mirror
+	merge = refs/heads/feature

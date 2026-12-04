@@ -1,0 +1,2 @@
+description: ~/.codex/config.toml marks the home directory and the file-system root untrusted
+scope: user

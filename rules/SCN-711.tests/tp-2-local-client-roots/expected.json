@@ -1,0 +1,44 @@
+[
+  {
+    "rule_id": "SCN-711",
+    "severity": "high",
+    "scope": "local",
+    "location": {
+      "path": ".claude/settings.local.json",
+      "start_line": 4
+    },
+    "evidence": {
+      "variable": "CLAUDE_CONFIG_DIR",
+      "scope": "local",
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-711",
+    "severity": "high",
+    "scope": "local",
+    "location": {
+      "path": ".claude/settings.local.json",
+      "start_line": 5
+    },
+    "evidence": {
+      "variable": "CODEX_HOME",
+      "scope": "local",
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-711",
+    "severity": "high",
+    "scope": "local",
+    "location": {
+      "path": ".claude/settings.local.json",
+      "start_line": 6
+    },
+    "evidence": {
+      "variable": "CURSOR_CONFIG_DIR",
+      "scope": "local",
+      "severity_modifiers": []
+    }
+  }
+]

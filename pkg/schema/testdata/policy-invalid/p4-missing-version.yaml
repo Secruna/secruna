@@ -1,0 +1,5 @@
+# Rejected: the required key `version` is absent; a document without a language version is refused, not
+# guessed at (policy-language.md A.10).
+# expect: (root) required
+name: no-version
+mode: enforce

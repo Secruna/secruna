@@ -1,0 +1,325 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+)
+
+// fakeHook is an injected spawner with fixed durations: no process and no clock.
+type fakeHook struct {
+	seen     map[string]bool // homes that have had their first call
+	payloads []map[string]any
+	cursor   []string // event order of the Cursor calls
+}
+
+func (f *fakeHook) spawn(_ context.Context, home, client, event string, payload []byte) (sample, error) {
+	var m map[string]any
+	if err := json.Unmarshal(payload, &m); err != nil {
+		return sample{}, err
+	}
+
+	f.payloads = append(f.payloads, m)
+	if client == "cursor" {
+		f.cursor = append(f.cursor, event)
+	}
+
+	if !f.seen[home] {
+		f.seen[home] = true
+
+		return sample{MS: 40, RSSKiB: 9000}, nil // the first call of a home compiles the policy
+	}
+
+	ms := map[string]float64{"PreToolUse": 10, "preToolUse": 4, "beforeShellExecution": 6}[event]
+
+	return sample{MS: ms, RSSKiB: 7000, Stderr: []byte(stepLine(ms / 13))}, nil
+}
+
+func stepLine(each float64) string {
+	parts := make([]string, 0, 13)
+	for n := range 13 {
+		parts = append(parts, fmt.Sprintf("%q:%g", fmt.Sprintf("step_%02d_ms", n), each))
+	}
+
+	return "{" + strings.Join(parts, ",") + "}\n"
+}
+
+func fakeConfig(f *fakeHook) latencyConfig {
+	homes := 0
+
+	return latencyConfig{
+		Runs: 10, Warmup: 2, MissRuns: 3, Steps: true,
+		Groups: []group{
+			{Client: "claude-code", Event: "PreToolUse", Payloads: [][]byte{
+				[]byte(`{"tool_name":"Bash","tool_input":{"command":"ls"},"tool_use_id":"t1"}`),
+				[]byte(`{"tool_name":"Bash","tool_input":{"command":"pwd"},"tool_use_id":"t2"}`),
+			}},
+			{Client: "cursor", Event: "beforeShellExecution", Payloads: [][]byte{
+				[]byte(`{"conversation_id":"c1","generation_id":"g1","command":"ls","cwd":"/w"}`),
+			}},
+		},
+		NewHome:  func() (string, error) { homes++; return fmt.Sprintf("/home-%d", homes), nil },
+		Ready:    func(string) error { return nil },
+		Spawn:    f.spawn,
+		Overhead: func(context.Context) (sample, error) { return sample{MS: 1}, nil },
+	}
+}
+
+// TestMeasureReportsEveryFigure: per process, per call, cache miss, overhead, RSS and steps.
+func TestMeasureReportsEveryFigure(t *testing.T) {
+	t.Parallel()
+
+	f := &fakeHook{seen: map[string]bool{}}
+
+	rep, err := measure(t.Context(), fakeConfig(f))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []processRow{
+		{Client: "claude-code", Event: "PreToolUse", stats: stats{N: 10, P50: 10, P95: 10, P99: 10, Max: 10}, PeakRSSKiB: 7000},
+		{Client: "cursor", Event: "beforeShellExecution", stats: stats{N: 10, P50: 6, P95: 6, P99: 6, Max: 6}, PeakRSSKiB: 7000},
+	}
+	if diff := cmp.Diff(want, rep.PerProcess, cmp.AllowUnexported(processRow{})); diff != "" {
+		t.Errorf("per process (-want +got):\n%s", diff)
+	}
+
+	// Acceptance 5: the per-call p95 of Cursor is the sum of the two processes of one call.
+	wantCall := []callRow{{Client: "cursor", Event: "beforeShellExecution", stats: stats{N: 10, P50: 10, P95: 10, P99: 10, Max: 10}}}
+	if diff := cmp.Diff(wantCall, rep.PerCall, cmp.AllowUnexported(callRow{})); diff != "" {
+		t.Errorf("per call (-want +got):\n%s", diff)
+	}
+
+	if rep.CacheMiss != (stats{N: 3, P50: 40, P95: 40, P99: 40, Max: 40}) {
+		t.Errorf("cache miss = %+v, want three samples of 40 ms", rep.CacheMiss)
+	}
+
+	if rep.HarnessOverhead.N != 10 || rep.HarnessOverhead.P95 != 1 {
+		t.Errorf("harness overhead = %+v", rep.HarnessOverhead)
+	}
+
+	if rep.PeakRSSKiB != 9000 {
+		t.Errorf("peak RSS = %d KiB, want 9000 (the cache-miss call)", rep.PeakRSSKiB)
+	}
+
+	if len(rep.Steps) != 13 {
+		t.Errorf("steps = %d rows, want 13", len(rep.Steps))
+	}
+}
+
+// TestMeasureMakesEveryCallUnique: repeated payloads carry fresh call ids, so the hook's
+// duplicate fast path never answers a measured run; the Cursor pair shares one call.
+func TestMeasureMakesEveryCallUnique(t *testing.T) {
+	t.Parallel()
+
+	f := &fakeHook{seen: map[string]bool{}}
+	if _, err := measure(t.Context(), fakeConfig(f)); err != nil {
+		t.Fatal(err)
+	}
+
+	ids := map[string]int{}
+
+	for _, p := range f.payloads {
+		if id, ok := p["tool_use_id"].(string); ok && p["hook_event_name"] == nil {
+			ids[id]++
+		}
+	}
+
+	for id, n := range ids {
+		if n > 1 {
+			t.Errorf("tool_use_id %q sent %d times", id, n)
+		}
+	}
+
+	var pairs int
+
+	for i := 1; i < len(f.payloads); i++ {
+		pre, specific := f.payloads[i-1], f.payloads[i]
+		if pre["hook_event_name"] != "preToolUse" {
+			continue
+		}
+
+		pairs++
+
+		if pre["generation_id"] != specific["generation_id"] || pre["conversation_id"] != specific["conversation_id"] || pre["tool_name"] != "Shell" {
+			t.Errorf("pair does not describe one call: %v / %v", pre, specific)
+		}
+	}
+
+	if pairs == 0 {
+		t.Error("no Cursor pair was replayed")
+	}
+}
+
+// TestMeasureFailsClosed: a home that is not pre-compiled, a spawn error or steps that are
+// absent stop the measurement instead of reporting figures.
+func TestMeasureFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	for name, mutate := range map[string]func(*latencyConfig){
+		"not pre-compiled": func(c *latencyConfig) { c.Ready = func(string) error { return errors.New("no cache") } },
+		"spawn error": func(c *latencyConfig) {
+			c.Spawn = func(context.Context, string, string, string, []byte) (sample, error) {
+				return sample{}, errors.New("boom")
+			}
+		},
+		"no steps": func(c *latencyConfig) {
+			c.Spawn = func(context.Context, string, string, string, []byte) (sample, error) {
+				return sample{MS: 1, RSSKiB: 1}, nil
+			}
+		},
+		"no groups": func(c *latencyConfig) { c.Groups = nil },
+	} {
+		c := fakeConfig(&fakeHook{seen: map[string]bool{}})
+		mutate(&c)
+
+		if _, err := measure(t.Context(), c); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+func TestSummarizeNearestRank(t *testing.T) {
+	t.Parallel()
+
+	ms := make([]float64, 0, 100)
+	for i := 100; i >= 1; i-- {
+		ms = append(ms, float64(i))
+	}
+
+	if got := summarize(ms); got != (stats{N: 100, P50: 50, P95: 95, P99: 99, Max: 100}) {
+		t.Errorf("summarize = %+v", got)
+	}
+
+	if got := summarize(nil); got != (stats{}) {
+		t.Errorf("summarize(nil) = %+v, want zero", got)
+	}
+}
+
+func gateReport(p95, callP95 float64, rss int64) report {
+	return report{
+		PerProcess: []processRow{{Client: "claude-code", Event: "PreToolUse", stats: stats{N: 500, P95: p95}}},
+		PerCall:    []callRow{{Client: "cursor", Event: "beforeShellExecution", stats: stats{N: 500, P95: callP95}}},
+		PeakRSSKiB: rss,
+	}
+}
+
+// TestCompareGate: the CI gate of NFR-0.5 and §2.4 (more than 20 % slower, or 40 MiB RSS, fails).
+func TestCompareGate(t *testing.T) {
+	t.Parallel()
+
+	base := gateReport(10, 20, 8000)
+
+	for _, tc := range []struct {
+		name    string
+		base    report
+		current report
+		pass    bool
+	}{
+		{"unchanged", base, gateReport(10, 20, 8000), true},
+		{"19 % slower", base, gateReport(11.9, 23.8, 8000), true},
+		{"30 ms sleep", base, gateReport(40, 80, 8000), false},
+		{"per call 30 % slower", base, gateReport(10, 26, 8000), false},
+		{"40 MiB", base, gateReport(10, 20, 40*1024), false},
+		{"RSS not measured", base, gateReport(10, 20, 0), false},
+		{"group missing", base, report{PerCall: base.PerCall, PeakRSSKiB: 8000}, false},
+		{"group unmeasured", base, gateReport(0, 20, 8000), false},
+		{"empty baseline", report{}, gateReport(10, 20, 8000), false},
+		{"baseline without samples", gateReport(0, 0, 8000), gateReport(10, 20, 8000), false},
+	} {
+		violations := compareReports(tc.base, tc.current, 20, 40*1024)
+		if pass := len(violations) == 0; pass != tc.pass {
+			t.Errorf("%s: pass = %v, want %v (%v)", tc.name, pass, tc.pass, violations)
+		}
+	}
+}
+
+func TestCompareCommandFailsClosedOnMissingFiles(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	current := filepath.Join(dir, "latency.json")
+
+	raw, err := json.Marshal(gateReport(10, 20, 8000))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(current, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"compare", "--baseline", filepath.Join(dir, "absent.json"), "--current", current}, &stdout, &stderr); code == exitOK {
+		t.Fatalf("absent baseline: exit 0")
+	}
+
+	if code := run([]string{"compare", "--baseline", current, "--current", current}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("equal reports: exit %d, stderr %q", code, stderr.String())
+	}
+}
+
+// TestLatencyEndToEnd is the perf test of guard-runtime §22 row "Latency budget": it builds
+// the hook with the benchsteps tag and measures every corpus client and event for real. It
+// asserts that every figure was measured, not its value (the gate compares values in CI).
+func TestLatencyEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	bin := filepath.Join(t.TempDir(), "secruna")
+
+	build := exec.CommandContext(t.Context(), "../go", "build", "-tags=benchsteps", "-o", bin, "../../cmd/secruna")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v: %s", err, out)
+	}
+
+	out := filepath.Join(t.TempDir(), "latency.json")
+
+	var stdout, stderr bytes.Buffer
+
+	args := []string{"latency", "--binary", bin, "--runs", "2", "--warmup", "1", "--corpus", "../../testdata/fixtures/hook-payloads", "--out", out, "--steps"}
+	if code := run(args, &stdout, &stderr); code != exitOK {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var rep report
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(rep.PerProcess) != 6 || len(rep.PerCall) != 3 || rep.PeakRSSKiB <= 0 || rep.CacheMiss.N == 0 || rep.HarnessOverhead.N == 0 || len(rep.Steps) != 13 {
+		t.Fatalf("incomplete report: %s", raw)
+	}
+
+	for _, row := range rep.PerProcess {
+		if row.N != 2 || row.P95 <= 0 || row.PeakRSSKiB <= 0 {
+			t.Errorf("unmeasured %s/%s: %+v", row.Client, row.Event, row)
+		}
+	}
+
+	for _, row := range rep.PerCall {
+		if row.Client != "cursor" || row.N != 2 || row.P95 <= 0 {
+			t.Errorf("unmeasured per call %+v", row)
+		}
+	}
+
+	if !strings.Contains(stdout.String(), "step_12") {
+		t.Errorf("--steps printed no step table: %q", stdout.String())
+	}
+}

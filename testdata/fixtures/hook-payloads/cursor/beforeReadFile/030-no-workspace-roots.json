@@ -1,0 +1,13 @@
+{
+  "conversation_id": "c0nv-0124",
+  "generation_id": "gen-124",
+  "model": "claude-opus-4-7",
+  "cursor_version": "3.21.18",
+  "workspace_roots": [],
+  "user_email": null,
+  "transcript_path": null,
+  "hook_event_name": "beforeReadFile",
+  "file_path": "/home/alice/scratch.txt",
+  "content": "(file content, never read by Guard)",
+  "attachments": []
+}

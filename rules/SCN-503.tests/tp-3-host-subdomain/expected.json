@@ -1,0 +1,14 @@
+[
+  {
+    "rule_id": "SCN-503",
+    "severity": "high",
+    "confidence": "high",
+    "scope": "project",
+    "evidence": {
+      "server": "remote",
+      "package": null,
+      "feed_entry_id": "SKB-2026-0002",
+      "match_type": "url_host"
+    }
+  }
+]

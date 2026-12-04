@@ -1,0 +1,6 @@
+on: workflow_run
+jobs:
+  audit:
+    permissions: {id-token: write}
+    steps:
+      - run: claude -p audit

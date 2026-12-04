@@ -1,0 +1,28 @@
+[
+  {
+    "rule_id": "SCN-301",
+    "severity": "critical",
+    "client": "codex",
+    "scope": "project",
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 1
+    },
+    "evidence": {
+      "file": ".codex/config.toml",
+      "profile": null,
+      "approval_policy": "never",
+      "sandbox_mode": "danger-full-access",
+      "requirements_present": false,
+      "environment": "workstation",
+      "severity_modifiers": [
+        {
+          "modifier": "case:repository",
+          "from": "high",
+          "to": "critical",
+          "note": "The repository's own Codex configuration turns off approvals and the sandbox for everyone who opens it."
+        }
+      ]
+    }
+  }
+]

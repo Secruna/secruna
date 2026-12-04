@@ -1,0 +1,20 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+// Command determinism is the driver of the CI job `determinism`: it scans
+// every tree/ and home/ fixture input under testdata/fixtures/corpus/* and
+// rules/*.tests/* with a built secruna and --deterministic, writes the
+// JSON and SARIF results and their SHA-256 list, and compares the lists of
+// two or more legs (two checkout directories, or Linux, macOS and Windows).
+// Home inputs run in user scope; fixtures with both inputs also run in all
+// scope. Their .user and .all outputs include user findings in SARIF.
+// A difference, a missing file or a leg without results fails; the first
+// differing fixture is printed with a unified diff of its JSON.
+//
+//	determinism scan -bin SECRUNA -work DIR -out DIR [-root DIR]
+//	determinism pack DIR              (base64 of a gzip tar of DIR, to stdout)
+//	determinism compare NAME=PATH...  (PATH: a scan output directory or a pack file)
+//
+// Design: design notes, private: scan-engine §13.2 and §5.7; ADR 0026;
+// requirements FR-1.21, NFR-0.10, NFR-0.3.
+package main

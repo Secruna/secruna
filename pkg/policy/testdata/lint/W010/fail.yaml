@@ -1,0 +1,12 @@
+# layer: org
+version: 1
+name: w010
+rules:
+  - id: no-pipe-to-shell
+    when: { kind: shell, command_regex: "curl .* [|] sh" }
+    then: blocked
+    reason: "Pipe to a shell."
+  - id: no-drop
+    when: { kind: mcp_call, mcp: { server: db, arg_matches: { sql: "(?i)drop" } } }
+    then: blocked
+    reason: "Drop statements."

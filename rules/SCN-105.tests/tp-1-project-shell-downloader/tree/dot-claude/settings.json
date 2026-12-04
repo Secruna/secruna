@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(*)",
+      "Bash(curl *)",
+      "PowerShell",
+      "Bash(git status)",
+      "Bash(python3 *)",
+      "Bash(npx *)",
+      "Bash(sudo:*)",
+      "Bash(git push*)",
+      "Bash(npm publish *)"
+    ]
+  }
+}

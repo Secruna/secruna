@@ -1,0 +1,2 @@
+description: the combination in the administrator-deployed /etc/codex/managed_config.toml is reported as info (catalogue §1.1 managed_scope)
+scope: user

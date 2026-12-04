@@ -1,0 +1,2 @@
+# The Cursor configuration is not tracked, but its envFile points into a credential directory outside the repository
+tracked: [README.md]

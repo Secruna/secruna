@@ -1,0 +1,92 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package hook
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"runtime/debug"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/secruna/secruna/internal/guard/eventlog"
+	"github.com/secruna/secruna/pkg/sign/keysets"
+)
+
+// testNowVar sets the hook's clock in a benchlock build (guard-runtime §20.3).
+const testNowVar = "SECRUNA_TEST_NOW"
+
+// benchlockActive reports whether this build honours SECRUNA_TEST_NOW and writes the lock hold
+// times: a build with the tags benchlock and testkeys. The pipeline tests the constant TestKeys at
+// its call site, so a release build drops the seam and the variable's name (SEC-7; the release
+// check refuses "SECRUNA_TEST_").
+func benchlockActive() bool {
+	return keysets.TestKeys && benchlockBuild()
+}
+
+// benchlockBuild reports whether the binary was built with the tag benchlock. It is read from the
+// build information because the structure check refuses a file that only another build compiles.
+func benchlockBuild() bool {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return false
+	}
+	for _, s := range bi.Settings {
+		if s.Key == "-tags" && slices.Contains(strings.Split(s.Value, ","), "benchlock") {
+			return true
+		}
+	}
+	return false
+}
+
+// testClock returns the pipeline's clock: clock (time.Now in the hook), unless on is set and
+// SECRUNA_TEST_NOW holds an RFC 3339 time; then a clock that starts there and advances with clock.
+// An unparsable value is an error, never the real clock.
+func testClock(on bool, env func(string) string, clock func() time.Time) (func() time.Time, error) {
+	if !on {
+		return clock, nil
+	}
+	v := env(testNowVar)
+	if v == "" {
+		return clock, nil
+	}
+	base, err := time.Parse(time.RFC3339Nano, v)
+	if err != nil {
+		return nil, errors.New("hook: " + testNowVar + " is not an RFC 3339 time")
+	}
+	start := clock()
+	return func() time.Time { return base.Add(clock().Sub(start)) }, nil
+}
+
+// withBenchlock runs the pipeline. In a benchlock build (on) it sets the clock from SECRUNA_TEST_NOW
+// (unparsable: input_invalid, which blocks) and, after the pipeline appended, writes the log's lock
+// hold times to stderr as one JSON line {"lock_hold_ns":[…]}.
+func withBenchlock(on bool, stderr io.Writer, in pipelineInputs, run func(pipelineInputs) answer) answer {
+	if !on {
+		return run(in)
+	}
+	now, err := testClock(true, in.env, in.now)
+	if err != nil {
+		return failure(FailureInputInvalid)
+	}
+	in.now = now
+	var log *eventlog.Log
+	in.opened = func(l *eventlog.Log) { log = l }
+	out := run(in)
+	holds := []int64{}
+	if log != nil {
+		for _, d := range log.Holds() {
+			holds = append(holds, d.Nanoseconds())
+		}
+	}
+	raw, err := json.Marshal(struct {
+		LockHoldNS []int64 `json:"lock_hold_ns"`
+	}{holds})
+	if err == nil {
+		_, _ = stderr.Write(append(raw, '\n')) // measurement output only; the answer is unchanged
+	}
+	return out
+}

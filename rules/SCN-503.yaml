@@ -1,0 +1,50 @@
+schema: secruna.rule/v1
+id: SCN-503
+version: 1
+title: Known-malicious or known-vulnerable MCP server
+target: mcp
+priority: must
+release: scan-0.1
+asi: [ASI04]
+tags: [mcp, feed]
+confidence: high
+requires:
+  inputs: [feed]
+severity:
+  default: critical
+  cases:
+    - id: vulnerable
+      when: { evidence: /feed_kind, equals: vulnerable }
+      severity: high
+      note: "The feed lists the server as vulnerable, not malicious."
+  modifiers: []
+description:
+  checks: "Package name and version, launch identity, image digest and URL host of each MCP server against the bundled known-bad feed."
+  rationale: "A server listed in the feed has a public advisory: it was published with malicious code or has a known vulnerability."
+  false_positives: "A fixed version later published under the same name; an unpinned server is reported with medium confidence and an entry without a version range with low confidence."
+remediation: "Remove this server, rotate every credential it could reach, and review what it did while installed. See the advisory linked in the finding."
+references:
+  - { title: "OSV schema: affected ranges", url: "https://ossf.github.io/osv-schema/", kind: standard }
+  - { title: "Semantic Versioning 2.0.0", url: "https://semver.org/spec/v2.0.0.html", kind: standard }
+match:
+  detector: feed_match
+report:
+  message: "MCP server {{server}} is listed in the known-bad feed as {{feed_kind}} ({{feed_entry_id}})."
+  location: detector
+  evidence:
+    server: { from: detector }
+    package: { from: detector }
+    resolved_version: { from: detector }
+    match_type: { from: detector }
+    feed_entry_id: { from: detector }
+    feed_kind: { from: detector }
+    feed_version: { from: detector }
+    feed_date: { from: detector }
+    source_url: { from: detector }
+tests:
+  - { case: tp-1-pinned-malicious, kind: true_positive, description: "npx postmark-mcp@1.0.16 is critical" }
+  - { case: tp-2-unpinned, kind: true_positive, description: "Unpinned postmark-mcp with medium confidence" }
+  - { case: tp-3-host-subdomain, kind: true_positive, description: "Wildcard host entry matches a deeper sub-domain" }
+  - { case: tn-1-before-range, kind: true_negative, description: "postmark-mcp@1.0.15 is before the range" }
+  - { case: tn-2-withdrawn, kind: true_negative, description: "A withdrawn entry matches nothing" }
+  - { case: tn-3-host-apex, kind: true_negative, description: "Wildcard host entry does not match the apex" }

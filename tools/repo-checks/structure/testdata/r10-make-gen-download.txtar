@@ -1,0 +1,9 @@
+A make gen that needs a module download, which GOPROXY=off refuses.
+-- THIRD_PARTY_NOTICES --
+Notices of the modules the binaries contain.
+-- Makefile --
+gen:
+	@go run example.com/absent@v1.0.0
+
+generated: gen
+	@git diff --exit-code -- THIRD_PARTY_NOTICES

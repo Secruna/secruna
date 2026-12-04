@@ -1,0 +1,10 @@
+# Rejected: `rules` is a mapping where the schema requires a list (wrong type, PR-34).
+# expect: /rules type
+version: 1
+name: rules-not-a-list
+mode: enforce
+rules:
+  id: no-force-push
+  when: { kind: shell, program: git, subcommand: push }
+  then: blocked
+  reason: "Force pushes are not allowed."

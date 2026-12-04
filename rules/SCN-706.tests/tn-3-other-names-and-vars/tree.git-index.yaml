@@ -1,0 +1,7 @@
+# Tracked, but no agent credential: a secret in a variable outside agent_credential_env (general secret scanning
+# is not this rule's job), auth.json outside .codex, .credentials.json outside .claude, another .codex file.
+tracked:
+  - .env
+  - config/auth.json
+  - .codex/config.json
+  - .credentials.json

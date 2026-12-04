@@ -1,0 +1,172 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/audit-export/v1.json",
+  "title": "Secruna audit export manifest (secruna.audit-export/v1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "org_id",
+    "export_id",
+    "created_at",
+    "range",
+    "first_prev_hash",
+    "last_hash",
+    "record_count",
+    "files",
+    "checkpoint",
+    "keyset"
+  ],
+  "properties": {
+    "schema": {
+      "const": "secruna.audit-export/v1"
+    },
+    "org_id": {
+      "type": "string",
+      "pattern": "^org_[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "export_id": {
+      "type": "string",
+      "pattern": "^exp_[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "created_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "range": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from_seq",
+        "to_seq",
+        "from_ts",
+        "to_ts"
+      ],
+      "properties": {
+        "from_seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "to_seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "from_ts": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+        },
+        "to_ts": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+        }
+      }
+    },
+    "filter": {
+      "type": "object",
+      "description": "Present when the export is not the complete range (types). A filtered export cannot be chain-verified and says so.",
+      "properties": {
+        "types": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "first_prev_hash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "last_hash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "record_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "erased_payloads": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "files": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "sha256",
+          "size_bytes"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "records": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "tombstones": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "segment_month",
+          "first_seq",
+          "last_seq",
+          "last_hash"
+        ]
+      }
+    },
+    "checkpoint": {
+      "type": "object",
+      "required": [
+        "payloadType",
+        "payload",
+        "signatures"
+      ],
+      "description": "Checkpoint taken for this export; its seq is >= range.to_seq."
+    },
+    "keyset": {
+      "type": "object",
+      "description": "secruna.keyset/v1 with the audit keys valid at created_at. A verifier does not trust it by itself (SEC-98): it compares keyset_sha256 with a key set the user supplied or fetched."
+    },
+    "keyset_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "sha256 of the JCS of keyset; printed by the verifier and on the organisation's settings page (SEC-98)."
+    },
+    "source_counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "server",
+        "device"
+      ],
+      "properties": {
+        "server": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "device": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "description": "Records per source in the range (SEC-99)."
+    }
+  }
+}

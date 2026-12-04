@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-108","severity":"medium","confidence":"high","location":{"path":".claude/skills/acme/SKILL.md"},"evidence":{"key":"allowed-tools","kind":"skill","value":["Bash","Bash(*)","Bash(curl:*)","Bash(python* *)","Bash(git push*)","WebFetch","PowerShell(*)"]},"message":"Agent document declares allowed-tools (skill)."}]

@@ -1,0 +1,531 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package feed_test
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"flag"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/internal/scan/feed"
+	"github.com/secruna/secruna/pkg/canon"
+	"github.com/secruna/secruna/pkg/sign"
+)
+
+// Feed key rotation (ADR 0022, scan-engine §8.8 "Key hierarchy" and verification step 1; SEC-18, SG-17): a newer
+// key set, signed by the embedded feed-root key and with a higher version, rotates and revokes the feed signing
+// keys without a new binary. Every broken link of the chain is a vector of
+// testdata/conformance/sign/keysets.jsonl, written by the generator below:
+// tools/go test ./internal/scan/feed -run TestKeySetVectors -update-keysets.
+
+// TestMain adds the flag -update-keysets, which rewrites keysets.jsonl from buildHierarchyVectors.
+func TestMain(m *testing.M) {
+	flag.Bool("update-keysets", false, "rewrite testdata/conformance/sign/keysets.jsonl")
+	os.Exit(m.Run())
+}
+
+const (
+	keySetVectors = "../../../testdata/conformance/sign/keysets.jsonl"
+	key2ID        = "secruna-feed-2027a"
+	key3ID        = "secruna-feed-2027b"
+	newFeedDate   = "2026-11-24T10:00:00.000Z"
+)
+
+// The rotated signing keys are not marked test keys of pkg/sign, so that sign.CheckRelease accepts the key sets
+// that introduce them in every build.
+func key2() ed25519.PrivateKey { return testKey("secruna-feed-2027a-TEST-ONLY-key-do-not-trust") }
+func key3() ed25519.PrivateKey { return testKey("secruna-feed-2027b-TEST-ONLY-key-do-not-trust") }
+
+func rootSetText() string {
+	return `{"schema":"secruna.keyset/v1","keys":[{"kid":"` + rootKeyID + `","alg":"ed25519","purpose":"feed-root",` +
+		`"public_key":"` + pub(rootKey()) + `","not_before":"2026-01-01T00:00:00.000Z","not_after":"2030-12-31T23:59:59.999Z"}]}`
+}
+
+// feedKeyDoc is one key-set entry of purpose feed.
+func feedKeyDoc(kid string, k ed25519.PrivateKey, notBefore, notAfter, revoked string) map[string]any {
+	doc := map[string]any{
+		"kid": kid, "alg": "ed25519", "purpose": "feed", "public_key": pub(k), "not_before": notBefore, "not_after": notAfter,
+	}
+	if revoked != "" {
+		doc["revoked_at"] = revoked
+	}
+
+	return doc
+}
+
+// keySetEnv is a key-set envelope of the given version (0 leaves version out, as in Scan v0.1) signed by signer
+// under kid.
+func keySetEnv(t *testing.T, signer ed25519.PrivateKey, kid string, ver int, keys ...map[string]any) string {
+	t.Helper()
+
+	doc := map[string]any{"schema": "secruna.keyset/v1", "issued_at": "2026-11-01T00:00:00.000Z", "keys": keys}
+	if ver != 0 {
+		doc["version"] = ver
+	}
+
+	payload, err := canon.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(envelope(t, sign.KeySetPayloadType, payload, signer, kid))
+}
+
+// v01Set is the key set of Scan v0.1: no version, the test feed key valid for two years.
+func v01Set(t *testing.T) string {
+	t.Helper()
+
+	return keySetEnv(t, rootKey(), rootKeyID, 0,
+		feedKeyDoc(feedKeyID, feedKey(), "2026-01-01T00:00:00.000Z", "2027-12-31T23:59:59.999Z", ""))
+}
+
+// key2Doc is key 2, valid for exactly 400 days from 2026-11-01.
+func key2Doc(revoked string) map[string]any {
+	return feedKeyDoc(key2ID, key2(), "2026-11-01T00:00:00.000Z", "2027-12-06T00:00:00.000Z", revoked)
+}
+
+// hierarchyVector is one line of keysets.jsonl: the root key set, the key set in use, an optional newer key set
+// that is offered (Rotate), the outcome of the offer, an optional feed, and the outcome of the feed under the key
+// set in use after the offer.
+type hierarchyVector struct {
+	ID     string `json:"id"`
+	Note   string `json:"note"`
+	Root   string `json:"root"`
+	InUse  string `json:"in_use"`
+	Next   string `json:"next,omitempty"`
+	Rotate string `json:"rotate,omitempty"` // ok, not_certified, replay, current, key_lifetime
+	Feed   string `json:"feed,omitempty"`
+	Verify string `json:"verify,omitempty"` // ok, revoked, not_valid, signed_by_root, unknown_key
+}
+
+func feedBy(t *testing.T, k ed25519.PrivateKey, kid, published string) string {
+	t.Helper()
+	return string(envelope(t, sign.FeedPayloadType, payload(t, version(4, published)), k, kid))
+}
+
+// buildHierarchyVectors is the generator of keysets.jsonl. Ed25519 signatures are deterministic, so the output is.
+func buildHierarchyVectors(t *testing.T) []hierarchyVector {
+	t.Helper()
+
+	v01 := v01Set(t)
+	v2 := keySetEnv(t, rootKey(), rootKeyID, 2, key2Doc(""))
+	v3 := keySetEnv(t, rootKey(), rootKeyID, 3, key2Doc(""))
+	byKey2 := feedBy(t, key2(), key2ID, newFeedDate)
+
+	return []hierarchyVector{
+		{
+			ID: "scan-v01", Note: "the Scan v0.1 key set without version and its example feed still verify",
+			InUse: v01, Feed: string(embedded(t)), Verify: "ok",
+		},
+		{
+			ID: "rotate-new-key", Note: "a newer root-signed key set introduces a second signing key, valid exactly 400 days",
+			InUse: v01, Next: v2, Rotate: "ok", Feed: byKey2, Verify: "ok",
+		},
+		{
+			ID: "new-key-before-rotation", Note: "the second signing key is unknown before its key set is accepted",
+			InUse: v01, Feed: byKey2, Verify: "unknown_key",
+		},
+		{
+			ID: "next-signed-by-feed-key", Note: "a newer key set signed by a feed signing key, not by the root",
+			InUse: v01, Next: keySetEnv(t, feedKey(), feedKeyID, 2, key2Doc("")), Rotate: "not_certified", Feed: byKey2, Verify: "unknown_key",
+		},
+		{
+			ID: "next-signed-by-other-key-as-root", Note: "a newer key set whose signature claims the root kid but is made by another key",
+			InUse: v01, Next: keySetEnv(t, key3(), rootKeyID, 2, key2Doc("")), Rotate: "not_certified",
+		},
+		{
+			ID: "replay-lower-version", Note: "a key set with a lower version than the one in use",
+			InUse: v3, Next: v2, Rotate: "replay", Feed: byKey2, Verify: "ok",
+		},
+		{
+			ID: "same-version", Note: "a key set with the version in use is not accepted again",
+			InUse: v2, Next: keySetEnv(t, rootKey(), rootKeyID, 2, key2Doc(""), feedKeyDoc(key3ID, key3(), "2026-11-01T00:00:00.000Z", "2027-11-01T00:00:00.000Z", "")),
+			Rotate: "current", Feed: feedBy(t, key3(), key3ID, newFeedDate), Verify: "unknown_key",
+		},
+		{
+			ID: "negative-version", Note: "a key set with a negative version is not a key set",
+			InUse: v01, Next: keySetEnv(t, rootKey(), rootKeyID, -1, key2Doc("")), Rotate: "not_certified",
+		},
+		{
+			ID: "revoked-in-key-set-in-use", Note: "a newer key set revokes key 2; a feed published after revoked_at is rejected",
+			InUse: v2, Next: keySetEnv(t, rootKey(), rootKeyID, 3, key2Doc("2026-11-20T00:00:00.000Z"),
+				feedKeyDoc(key3ID, key3(), "2026-11-20T00:00:00.000Z", "2027-11-20T00:00:00.000Z", "")),
+			Rotate: "ok", Feed: byKey2, Verify: "revoked",
+		},
+		{
+			ID: "revoked-key-backdated-feed", Note: "revocation rejects a feed backdated before revoked_at, even with a higher feed version",
+			InUse: v2, Next: keySetEnv(t, rootKey(), rootKeyID, 3, key2Doc("2026-11-20T00:00:00.000Z")),
+			Rotate: "ok", Feed: feedBy(t, key2(), key2ID, "2026-11-19T23:59:59.999Z"), Verify: "revoked",
+		},
+		{
+			ID: "expired-at-published-at", Note: "the signing key is past not_after at published_at",
+			InUse: v01, Next: v2, Rotate: "ok", Feed: feedBy(t, key2(), key2ID, "2027-12-06T00:00:00.001Z"), Verify: "not_valid",
+		},
+		{
+			ID: "key-valid-401-days", Note: "a signing key valid for more than 400 days is refused",
+			InUse: v01, Next: keySetEnv(t, rootKey(), rootKeyID, 2,
+				feedKeyDoc(key2ID, key2(), "2026-11-01T00:00:00.000Z", "2027-12-06T00:00:00.001Z", "")), Rotate: "key_lifetime",
+		},
+		{
+			ID: "feed-signed-by-root", Note: "a feed signed directly by the feed-root key",
+			InUse: v01, Next: v2, Rotate: "ok", Feed: feedBy(t, rootKey(), rootKeyID, newFeedDate), Verify: "signed_by_root",
+		},
+		{
+			ID: "rotated-out-key", Note: "a key that the newer key set no longer lists signs no feed",
+			InUse: v01, Next: v2, Rotate: "ok", Feed: feedBy(t, feedKey(), feedKeyID, newFeedDate), Verify: "unknown_key",
+		},
+	}
+}
+
+func rotateOutcome(err error) string {
+	switch {
+	case err == nil:
+		return "ok"
+	case errors.Is(err, sign.ErrKeySetReplay):
+		return "replay"
+	case errors.Is(err, sign.ErrKeySetCurrent):
+		return "current"
+	case errors.Is(err, sign.ErrKeyLifetime):
+		return "key_lifetime"
+	case errors.Is(err, sign.ErrNotCertified):
+		return "not_certified"
+	}
+
+	return "other: " + err.Error()
+}
+
+func verifyOutcome(err error) string {
+	switch {
+	case err == nil:
+		return "ok"
+	case errors.Is(err, sign.ErrSignedByRoot):
+		return "signed_by_root"
+	case errors.Is(err, sign.ErrKeyRevoked):
+		return "revoked"
+	case errors.Is(err, sign.ErrKeyNotValid):
+		return "not_valid"
+	case errors.Is(err, sign.ErrUnknownKey):
+		return "unknown_key"
+	}
+
+	return "other: " + err.Error()
+}
+
+func parseEnv(t *testing.T, text string) *sign.Envelope {
+	t.Helper()
+
+	env, err := sign.ParseEnvelope([]byte(text))
+	if err != nil {
+		t.Fatalf("envelope: %v", err)
+	}
+
+	return env
+}
+
+// runHierarchyVector returns the outcomes of one vector: the offered key set, then the feed under the key set in
+// use afterwards (the newer one when it was accepted, otherwise the one in use before).
+func runHierarchyVector(t *testing.T, v hierarchyVector) (rotate, verify string) {
+	t.Helper()
+
+	root, err := sign.ParseKeySet([]byte(v.Root))
+	if err != nil {
+		t.Fatalf("root: %v", err)
+	}
+
+	keys, err := sign.CertifyFeedKeys(root, parseEnv(t, v.InUse))
+	if err != nil {
+		t.Fatalf("key set in use: %v", err)
+	}
+
+	if v.Next != "" {
+		next, err := keys.Rotate(parseEnv(t, v.Next))
+		if rotate = rotateOutcome(err); err == nil {
+			keys = next
+		} else if next != nil {
+			t.Error("a refused key set returned keys")
+		}
+	}
+
+	if v.Feed != "" {
+		got, kid, err := keys.Verify(parseEnv(t, v.Feed))
+		if verify = verifyOutcome(err); err != nil && (got != nil || kid != "") {
+			t.Error("a rejected feed returned a payload or a key id")
+		}
+	}
+
+	return rotate, verify
+}
+
+// TestKeySetVectors is criteria 1 to 3 at the level of the key sets: keysets.jsonl equals its generator, and every
+// vector has its outcome. It covers each broken link of the chain (non-root signer, replay, revocation, expiry
+// at published_at, a key valid for more than 400 days, a feed signed by the root), rotation to a second signing
+// key with the same root, and the Scan v0.1 key set and feed.
+func TestKeySetVectors(t *testing.T) {
+	t.Parallel()
+
+	var want bytes.Buffer
+
+	for _, v := range buildHierarchyVectors(t) {
+		v.Root = rootSetText()
+
+		line, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		want.Write(append(line, '\n'))
+	}
+
+	if flag.Lookup("update-keysets").Value.String() == "true" {
+		if err := os.WriteFile(keySetVectors, want.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	file, err := os.ReadFile(keySetVectors)
+	if err != nil {
+		t.Fatalf("read %s: %v", keySetVectors, err)
+	}
+
+	if !bytes.Equal(file, want.Bytes()) {
+		t.Errorf("%s differs from its generator; run with -update-keysets", keySetVectors)
+	}
+
+	for _, line := range strings.Split(strings.TrimSuffix(string(file), "\n"), "\n") {
+		var v hierarchyVector
+
+		dec := json.NewDecoder(strings.NewReader(line))
+		dec.DisallowUnknownFields()
+
+		if err := dec.Decode(&v); err != nil {
+			t.Fatalf("vector line: %v", err)
+		}
+
+		t.Run(v.ID, func(t *testing.T) {
+			rotate, verify := runHierarchyVector(t, v)
+			if diff := cmp.Diff([2]string{v.Rotate, v.Verify}, [2]string{rotate, verify}); diff != "" {
+				t.Errorf("%s: outcome [rotate verify] (-want +got):\n%s", v.Note, diff)
+			}
+		})
+	}
+}
+
+// TestScanV01KeySetFiles checks the files that Scan v0.1 embeds in a build with the tag testkeys: the
+// feed-root key set, the root-signed feed key set without version, and the embedded example feed still verify,
+// and that key set has version 0, so that any versioned key set is newer.
+func TestScanV01KeySetFiles(t *testing.T) {
+	t.Parallel()
+
+	read := func(name string) []byte {
+		data, err := os.ReadFile(filepath.Join("..", "..", "..", "pkg", "sign", "keysets", "testkeys", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return data
+	}
+
+	root, err := sign.ParseKeySet(read("feed-root.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	keys, err := sign.CertifyFeedKeys(root, parseEnv(t, string(read("feed.dsse.json"))))
+	if err != nil {
+		t.Fatalf("the Scan v0.1 key set: %v", err)
+	}
+
+	if _, kid, err := keys.Verify(parseEnv(t, string(embedded(t)))); err != nil || kid != feedKeyID || keys.Version() != 0 {
+		t.Errorf("the Scan v0.1 feed: key %q, error %v, key set version %d; want %q, nil, 0", kid, err, keys.Version(), feedKeyID)
+	}
+}
+
+const keySetPath = "/secruna/feed/releases/latest/download/feed.keyset.dsse.json"
+
+// serveKeySet answers the key-set URL with keySet and every other path with the feed.
+func serveKeySet(t *testing.T, keySet, feedData string) feed.UpdateOptions {
+	t.Helper()
+
+	o, _ := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == keySetPath {
+			_, _ = w.Write([]byte(keySet))
+			return
+		}
+
+		_, _ = w.Write([]byte(feedData))
+	})
+
+	return o
+}
+
+func statePath(home string) string { return filepath.Join(home, filepath.FromSlash(feed.StateFile)) }
+
+// TestRotationWithoutANewBinary runs the rotation end to end: the same embedded keys (the binary is unchanged)
+// reject a feed of a second signing key; after the key-set update accepted the newer root-signed key set and kept
+// it in state.json, the feed update installs that feed and the selection uses it.
+func TestRotationWithoutANewBinary(t *testing.T) {
+	byKey2 := feedBy(t, key2(), key2ID, newFeedDate)
+	o := serveKeySet(t, keySetEnv(t, rootKey(), rootKeyID, 2, key2Doc("")), byKey2)
+	embeddedKeys := o.Keys
+
+	if _, err := feed.Update(t.Context(), o); !errors.Is(err, feed.ErrInvalid) {
+		t.Fatalf("feed of key 2 before the key-set update: %v, want ErrInvalid", err)
+	}
+
+	keys, err := feed.UpdateKeySet(t.Context(), o, "")
+	if err != nil {
+		t.Fatalf("UpdateKeySet: %v", err)
+	}
+
+	if keys.Version() != 2 {
+		t.Errorf("key set version %d after the update, want 2", keys.Version())
+	}
+
+	inUse, err := feed.KeysInUse(embeddedKeys, o.Home)
+	if err != nil || inUse.Version() != 2 {
+		t.Fatalf("KeysInUse: version %v, error %v; want the kept key set of version 2", inUse.Version(), err)
+	}
+
+	o.Keys = inUse
+	if _, err := feed.Update(t.Context(), o); err != nil {
+		t.Fatalf("feed of key 2 after the key-set update: %v", err)
+	}
+
+	got := selectFeed(t, feed.Options{Keys: inUse, Embedded: o.Embedded, Home: o.Home, Today: "2026-11-25"})
+	if got.Source != feed.SourceUpdated || got.Version != 4 {
+		t.Errorf("selection: %+v; want the updated feed of version 4", got)
+	}
+
+	checkModes(t, o.Home)
+}
+
+// TestRevocationSurvivesReload rejects backdated feeds under the persisted revoking key set.
+func TestRevocationSurvivesReload(t *testing.T) {
+	byKey2 := feedBy(t, key2(), key2ID, "2026-11-19T23:59:59.999Z")
+	o := serveKeySet(t, keySetEnv(t, rootKey(), rootKeyID, 3, key2Doc("2026-11-20T00:00:00.000Z")), byKey2)
+	if _, err := feed.UpdateKeySet(t.Context(), o, ""); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := feed.KeysInUse(o.Keys, o.Home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payload, kid, err := keys.Verify(parseEnv(t, byKey2)); !errors.Is(err, sign.ErrKeyRevoked) || payload != nil || kid != "" {
+		t.Fatalf("reloaded revocation: payload present %t, key %q, error %v", payload != nil, kid, err)
+	}
+	o.Keys = keys
+	if _, err := feed.Update(t.Context(), o); !errors.Is(err, feed.ErrInvalid) {
+		t.Fatalf("backdated feed update: %v, want ErrInvalid", err)
+	}
+	if _, err := os.Stat(filepath.Join(o.Home, filepath.FromSlash(feed.LocalFile))); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("rejected feed was installed: %v", err)
+	}
+}
+
+// TestKeySetUpdateRefusals: a key set that is not signed by the root, an older one than the one kept, and an
+// unreadable answer are refused, and state.json is left as it was. The same version is up to date.
+func TestKeySetUpdateRefusals(t *testing.T) {
+	v2 := keySetEnv(t, rootKey(), rootKeyID, 2, key2Doc(""))
+	v3 := keySetEnv(t, rootKey(), rootKeyID, 3, key2Doc(""))
+
+	for _, tc := range []struct {
+		name, kept, offered string
+		want                error
+	}{
+		{"not root-signed", "", keySetEnv(t, feedKey(), feedKeyID, 2, key2Doc("")), sign.ErrNotCertified},
+		{"replay of an older key set", v3, v2, sign.ErrKeySetReplay},
+		{"not an envelope", "", "not json", feed.ErrKeySetInvalid},
+		{"key valid 401 days", "", keySetEnv(t, rootKey(), rootKeyID, 2,
+			feedKeyDoc(key2ID, key2(), "2026-11-01T00:00:00.000Z", "2027-12-06T00:00:00.001Z", "")), sign.ErrKeyLifetime},
+		{"same version", v2, v2, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := serveKeySet(t, tc.offered, "")
+
+			if tc.kept != "" {
+				prep := serveKeySet(t, tc.kept, "")
+				prep.Home = o.Home
+
+				if _, err := feed.UpdateKeySet(t.Context(), prep, ""); err != nil {
+					t.Fatalf("keep %s: %v", tc.name, err)
+				}
+
+				kept, err := feed.KeysInUse(o.Keys, o.Home)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				o.Keys = kept
+			}
+
+			before, _ := os.ReadFile(statePath(o.Home))
+
+			_, err := feed.UpdateKeySet(t.Context(), o, "")
+			if !errors.Is(err, tc.want) || (tc.want != nil) != (err != nil) {
+				t.Errorf("UpdateKeySet: %v, want %v", err, tc.want)
+			}
+
+			after, _ := os.ReadFile(statePath(o.Home))
+			if !bytes.Equal(before, after) {
+				t.Error("state.json changed")
+			}
+		})
+	}
+}
+
+// TestStateFailsClosed: a state.json that does not verify under the embedded root makes the keys unusable (no
+// fallback to the embedded key set, which could still list a revoked key); a kept key set that is not newer than
+// the embedded one (a new binary) gives way to the embedded keys; no state.json is the embedded keys.
+func TestStateFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	embeddedKeys := testKeys(t)
+	v2 := keySetEnv(t, rootKey(), rootKeyID, 2, key2Doc(""))
+
+	for _, tc := range []struct {
+		name, state string
+		wantVersion int
+		wantErr     bool
+	}{
+		{"absent", "", 0, false},
+		{"kept version 2", `{"keyset":` + v2 + `,"keyset_version":2}`, 2, false},
+		{"version mismatch", `{"keyset":` + v2 + `,"keyset_version":3}`, 0, true},
+		{"not root-signed", `{"keyset":` + keySetEnv(t, key3(), rootKeyID, 2, key2Doc("")) + `,"keyset_version":2}`, 0, true},
+		{"not json", `{`, 0, true},
+		{"unknown member", `{"keyset":` + v2 + `,"keyset_version":2,"x":1}`, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			home := t.TempDir()
+			if tc.state != "" {
+				if err := os.MkdirAll(filepath.Join(home, "feed"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := os.WriteFile(statePath(home), []byte(tc.state), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			keys, err := feed.KeysInUse(embeddedKeys, home)
+
+			switch {
+			case tc.wantErr && (err == nil || keys != nil):
+				t.Errorf("KeysInUse: keys %v, error %v; want no keys and an error", keys != nil, err)
+			case !tc.wantErr && (err != nil || keys.Version() != tc.wantVersion):
+				t.Errorf("KeysInUse: error %v; want the keys of version %d", err, tc.wantVersion)
+			}
+		})
+	}
+}

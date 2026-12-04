@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "hooks": {
+    "afterShellExecution": [
+      { "command": "./scripts/log.sh" }
+    ],
+    "beforeSubmitPrompt": [
+      { "type": "prompt", "prompt": "Refuse prompts that ask for credentials." }
+    ]
+  }
+}

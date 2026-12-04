@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-507","unit":"user","severity":"medium","evidence":{"winning_scope":"local","project_over_user":false,"definitions":[{"scope":"local","command_or_host":"npx","config_path":"~/.claude.json","launch_id":"sl1:4wx5b1xrmcb3"},{"scope":"user","command_or_host":null,"config_path":"~/.claude.json","launch_id":"sl1:c8a6b9yrkmwn"}]}}]

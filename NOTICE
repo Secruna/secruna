@@ -1,0 +1,10 @@
+Secruna
+Copyright 2026 ARNET IT Solutions
+
+This repository is licensed under the Apache License, Version 2.0 (LICENSE).
+It contains the `secruna` binary (Scan, Guard, the local MCP server, the device
+client and offline verifiers), the shared packages, built-in Scan rules,
+policy templates, published schemas, distribution packaging and development
+tools. Every source file states its licence in an SPDX-License-Identifier line.
+
+Third-party dependency notices are listed in THIRD_PARTY_NOTICES.

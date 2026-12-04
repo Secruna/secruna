@@ -1,0 +1,332 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package layout_test
+
+import (
+	"bytes"
+	"io/fs"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/secruna/secruna/tools/repo-checks/layout"
+)
+
+func TestManifestListsTheDocumentedLayout(t *testing.T) {
+	t.Parallel()
+
+	dirs := layout.Manifest()
+
+	for _, want := range []string{"cmd/secruna", "pkg/canon", "internal/guard/hook", "tools/repo-checks", "testdata/conformance"} {
+		if !slices.Contains(dirs, want) {
+			t.Errorf("manifest lacks %q", want)
+		}
+	}
+
+	if !slices.IsSorted(dirs) {
+		t.Error("manifest is not sorted")
+	}
+}
+
+func TestCheckAcceptsACompleteTree(t *testing.T) {
+	t.Parallel()
+
+	files := []string{
+		"pkg/canon/README.md", "pkg/canon/doc.go", "pkg/canon/canon.go", "pkg/canon/canon_test.go",
+		"rules/README.md",
+		"internal/api/gen/server.gen.go",
+		"pkg/canon/testdata/sample.go",
+	}
+
+	if problems := layout.Check([]string{"pkg/canon", "rules"}, files); len(problems) != 0 {
+		t.Fatalf("problems = %q, want none", problems)
+	}
+}
+
+func TestCheckReportsEachKindOfProblem(t *testing.T) {
+	t.Parallel()
+
+	files := []string{
+		"pkg/canon/canon.go",
+		"pkg/chain/doc.go", "pkg/chain/chain.go", "pkg/chain/README.md",
+	}
+
+	got := layout.Check([]string{"pkg/canon", "pkg/chain", "schemas"}, files)
+	want := []string{
+		"pkg/canon: Go package without a test",
+		"pkg/canon: Go package without doc.go",
+		"pkg/canon: required by the layout manifest, but it has no README.md",
+		"pkg/chain: Go package without a test",
+		"schemas: required by the layout manifest, but it has no README.md",
+	}
+
+	if !slices.Equal(got, want) {
+		t.Fatalf("problems =\n%q\nwant\n%q", got, want)
+	}
+}
+
+// Licence rows as READMEs write them, one per form in use, and the row of a
+// proprietary directory, which no path of this repository may carry.
+const (
+	rowRootModule  = "| Module and licence | `github.com/secruna/secruna` — Apache-2.0 |"
+	rowApache      = "| Licence | Apache-2.0 |"
+	rowProprietary = "| Licence | **Proprietary, source-available** ([`LICENSE`](LICENSE)). The Apache License of the repository root does not apply here |"
+	rowNoLicence   = "| Licence | to be decided |"
+	rowOtherHeader = "| First release | Scan v0.1 (S1) |"
+)
+
+func readme(rows ...string) *fstest.MapFile {
+	text := "# `dir`\n\nResponsibility.\n\n| | |\n|---|---|\n" + strings.Join(rows, "\n") + "\n"
+
+	return &fstest.MapFile{Data: []byte(text)}
+}
+
+func TestCheckLicencesAcceptsEveryRowForm(t *testing.T) {
+	t.Parallel()
+
+	fsys := fstest.MapFS{
+		"pkg/canon/README.md":           readme(rowRootModule, rowOtherHeader),
+		"rules/README.md":               readme(rowApache),
+		"integrations/README.md":        readme(rowApache),
+		"integrations/docker/README.md": readme("| Licence | Apache-2.0; not proprietary |"),
+	}
+
+	dirs := []string{"integrations", "integrations/docker", "pkg/canon", "rules"}
+
+	if problems := layout.CheckLicences(dirs, fsys); len(problems) != 0 {
+		t.Fatalf("problems = %q, want none", problems)
+	}
+}
+
+// TestCheckLicencesNegativeControls is the test of the test: one deliberately
+// broken README per path group, with the row wrong and with the row missing.
+// Each must be reported with the directory and the licence the directory must
+// carry.
+func TestCheckLicencesNegativeControls(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		dir  string
+		row  string
+		want string
+	}{
+		{"root module, proprietary row", "pkg/canon", rowProprietary, "pkg/canon: README.md licence row does not name Apache-2.0, the licence of this path (ADR 0010)"},
+		{"root module, no row", "pkg/canon", rowOtherHeader, "pkg/canon: README.md has no licence row; expected Apache-2.0 (ADR 0010)"},
+		{"integrations, proprietary row", "integrations/docker", rowProprietary, "integrations/docker: README.md licence row does not name Apache-2.0, the licence of this path (ADR 0010)"},
+		{"integrations, no row", "integrations/docker", rowOtherHeader, "integrations/docker: README.md has no licence row; expected Apache-2.0 (ADR 0010)"},
+		{"tools, proprietary row", "tools/repo-checks", rowProprietary, "tools/repo-checks: README.md licence row does not name Apache-2.0, the licence of this path (ADR 0010)"},
+		{"tools, no row", "tools/repo-checks", rowOtherHeader, "tools/repo-checks: README.md has no licence row; expected Apache-2.0 (ADR 0010)"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fsys := fstest.MapFS{tt.dir + "/README.md": readme(tt.row)}
+
+			if got := layout.CheckLicences([]string{tt.dir}, fsys); !slices.Equal(got, []string{tt.want}) {
+				t.Errorf("problems =\n%q\nwant\n%q", got, []string{tt.want})
+			}
+		})
+	}
+}
+
+// TestCheckLicencesNegatedOrQualifiedRows is the second test of the licence
+// row check: every wrong row here also contains
+// the token of the expected licence, negated, qualified or beside the other
+// licence. A classifier that only looks for the token passes some of them;
+// the check must reject each.
+func TestCheckLicencesNegatedOrQualifiedRows(t *testing.T) {
+	t.Parallel()
+
+	const (
+		notApache   = " does not name Apache-2.0, the licence of this path (ADR 0010)"
+		apacheDir   = "integrations/docker"
+		rootDir     = "pkg/canon"
+		rowProblem  = ": README.md licence row"
+		bothClasses = "| Licence | Apache-2.0 or proprietary, to be decided |"
+	)
+
+	tests := []struct {
+		name, dir, row, want string
+	}{
+		{"integrations, not Apache-2.0", apacheDir, "| Licence | Commercial, source-available; not Apache-2.0 |", apacheDir + rowProblem + notApache},
+		{"integrations, non-Apache", apacheDir, "| Licence | Non-Apache-2.0 |", apacheDir + rowProblem + notApache},
+		{"integrations, both named in one clause", apacheDir, "| Licence | Apache-2.0 and proprietary |", apacheDir + rowProblem + notApache},
+		{"integrations, both named without a separator", apacheDir, "| Licence | proprietary Apache-2.0 |", apacheDir + rowProblem + notApache},
+		{"root module, Apache-2.0 does not apply", rootDir, "| Module and licence | `github.com/secruna/secruna` — Apache-2.0 does not apply |", rootDir + rowProblem + notApache},
+		{"root module, both classes", rootDir, bothClasses, rootDir + rowProblem + notApache},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fsys := fstest.MapFS{tt.dir + "/README.md": readme(tt.row)}
+
+			if got := layout.CheckLicences([]string{tt.dir}, fsys); !slices.Equal(got, []string{tt.want}) {
+				t.Errorf("problems =\n%q\nwant\n%q", got, []string{tt.want})
+			}
+		})
+	}
+}
+
+// TestCheckLicencesFailsClosed covers the inputs that are neither right nor
+// plainly wrong: they are problems, never a pass.
+func TestCheckLicencesFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	tooLarge := &fstest.MapFile{Data: append([]byte(rowApache+"\n"), bytes.Repeat([]byte("x"), 1<<20)...)}
+
+	tests := []struct {
+		name string
+		dir  string
+		file *fstest.MapFile
+		want string
+	}{
+		{"row names no known licence", "pkg/canon", readme(rowNoLicence), "pkg/canon: README.md licence row does not name Apache-2.0, the licence of this path (ADR 0010)"},
+		{"two licence rows", "pkg/canon", readme(rowRootModule, rowApache), "pkg/canon: README.md has more than one licence row; expected one naming Apache-2.0 (ADR 0010)"},
+		{"README missing", "pkg/policy", nil, "pkg/policy: README.md cannot be read; expected a licence row naming Apache-2.0 (ADR 0010)"},
+		{"README too large", "pkg/canon", tooLarge, "pkg/canon: README.md is larger than 65536 bytes; expected a licence row naming Apache-2.0 (ADR 0010)"},
+		{"directory outside every licence class", "newtop/thing", readme(rowApache), "newtop/thing: no licence is assigned to this path in the layout check (ADR 0010)"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fsys := fstest.MapFS{}
+			if tt.file != nil {
+				fsys[tt.dir+"/README.md"] = tt.file
+			}
+
+			if got := layout.CheckLicences([]string{tt.dir}, fsys); !slices.Equal(got, []string{tt.want}) {
+				t.Errorf("problems =\n%q\nwant\n%q", got, []string{tt.want})
+			}
+		})
+	}
+}
+
+// TestCheckLicencesDebtT483 holds two negative controls: a
+// licence row that only appears inside a code fence and
+// a README that is a symbolic link. Each must be a problem.
+func TestCheckLicencesDebtT483(t *testing.T) {
+	t.Parallel()
+
+	const (
+		noRowTool = "tools/repo-checks: README.md has no licence row; expected Apache-2.0 (ADR 0010)"
+		noRowRoot = "pkg/canon: README.md has no licence row; expected Apache-2.0 (ADR 0010)"
+		fenced    = "# `dir`\n\nExample:\n\n```markdown\n| | |\n|---|---|\n%s\n```\n"
+		tilde     = "# `dir`\n\n~~~\n| | |\n|---|---|\n%s\n~~~\n"
+	)
+
+	tests := []struct {
+		name, dir string
+		file      *fstest.MapFile
+		want      string
+	}{
+		{"tools, row only in a backtick fence", "tools/repo-checks", &fstest.MapFile{Data: []byte(strings.Replace(fenced, "%s", rowApache, 1))}, noRowTool},
+		{"root module, row only in a tilde fence", "pkg/canon", &fstest.MapFile{Data: []byte(strings.Replace(tilde, "%s", rowApache, 1))}, noRowRoot},
+		{"README is a symbolic link", "pkg/canon", &fstest.MapFile{Data: []byte("../other/README.md"), Mode: fs.ModeSymlink}, "pkg/canon: README.md is a symbolic link; expected a regular file with a licence row naming Apache-2.0 (ADR 0010)"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fsys := fstest.MapFS{tt.dir + "/README.md": tt.file, "pkg/other/README.md": readme(rowApache)}
+
+			if got := layout.CheckLicences([]string{tt.dir}, fsys); !slices.Equal(got, []string{tt.want}) {
+				t.Errorf("problems =\n%q\nwant\n%q", got, []string{tt.want})
+			}
+		})
+	}
+}
+
+// A fenced example after the real row does not make it a second row.
+func TestCheckLicencesIgnoresFencedExampleBesideTheRow(t *testing.T) {
+	t.Parallel()
+
+	text := "# `dir`\n\n| | |\n|---|---|\n" + rowApache + "\n\n```\n| | |\n|---|---|\n" + rowProprietary + "\n```\n"
+	fsys := fstest.MapFS{"pkg/canon/README.md": &fstest.MapFile{Data: []byte(text)}}
+
+	if problems := layout.CheckLicences([]string{"pkg/canon"}, fsys); len(problems) != 0 {
+		t.Fatalf("problems = %q, want none", problems)
+	}
+}
+
+// FuzzCheckLicences: for any README text the check does not panic,
+// and no text passes that does not name Apache-2.0.
+func FuzzCheckLicences(f *testing.F) {
+	for _, seed := range []string{
+		rowApache, rowRootModule, rowProprietary, rowNoLicence,
+		"| Licence | Apache-2.0 or proprietary |", "```\n" + rowApache + "\n```", "|||||", "| Licence |", "",
+	} {
+		f.Add([]byte("| | |\n|---|---|\n" + seed + "\n"))
+	}
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		fsys := fstest.MapFS{"pkg/canon/README.md": &fstest.MapFile{Data: data}}
+
+		if problems := layout.CheckLicences([]string{"pkg/canon"}, fsys); len(problems) == 0 && !bytes.Contains(data, []byte("Apache-2.0")) {
+			t.Fatalf("a README passed without naming Apache-2.0: %q", data)
+		}
+	})
+}
+
+// docs/ is the one manifest directory to which ADR 0010 gives no licence; the
+// exemption is pinned here so that it stays visible (an open
+// project question).
+func TestCheckLicencesLeavesDocsUnassigned(t *testing.T) {
+	t.Parallel()
+
+	fsys := fstest.MapFS{"docs/README.md": readme(rowOtherHeader)}
+
+	if problems := layout.CheckLicences([]string{"docs"}, fsys); len(problems) != 0 {
+		t.Fatalf("problems = %q, want none", problems)
+	}
+}
+
+func TestRunExitsOneNamingDirectoryAndLicence(t *testing.T) {
+	t.Parallel()
+
+	fsys := fstest.MapFS{
+		"pkg/canon/README.md":           readme(rowRootModule),
+		"integrations/docker/README.md": readme(rowProprietary),
+	}
+	files := []string{"integrations/docker/README.md", "pkg/canon/README.md"}
+
+	var stdout bytes.Buffer
+
+	if code := layout.Run([]string{"integrations/docker", "pkg/canon"}, files, fsys, &stdout); code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+
+	want := "integrations/docker: README.md licence row does not name Apache-2.0, the licence of this path (ADR 0010)\n"
+	if !strings.Contains(stdout.String(), want) {
+		t.Errorf("stdout = %q, want it to contain %q", stdout.String(), want)
+	}
+}
+
+func TestManifestListsTheWave5FollowUps(t *testing.T) {
+	t.Parallel()
+
+	if dirs := layout.Manifest(); !slices.Contains(dirs, "integrations/docker") {
+		t.Errorf("manifest lacks %q", "integrations/docker")
+	}
+}
+
+// TestRepositoryReadmesCarryTheirLicence runs the licence check on the READMEs
+// of this repository (three levels above this package), so that the gate and
+// the tree cannot drift apart.
+func TestRepositoryReadmesCarryTheirLicence(t *testing.T) {
+	t.Parallel()
+
+	if problems := layout.CheckLicences(layout.Manifest(), os.DirFS("../../..")); len(problems) != 0 {
+		t.Fatalf("problems:\n%s", strings.Join(problems, "\n"))
+	}
+}

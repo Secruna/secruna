@@ -1,0 +1,6 @@
+[core]
+	repositoryformatversion = 0
+	bare = false
+[remote "origin"]
+	url = ssh://git@gitlab.example.com:2222/group/sub/app.git
+	fetch = +refs/heads/*:refs/remotes/origin/*

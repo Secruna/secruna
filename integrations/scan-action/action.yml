@@ -1,0 +1,93 @@
+# Copyright 2026 ARNET IT Solutions
+# SPDX-License-Identifier: Apache-2.0
+#
+# secruna/scan-action (scan-engine §10.1, FR-1.15). Inputs reach run: only through env: (SCN-604).
+# upload-sarif stays a tag in the source tree; the action mirror pins it by commit. On pull requests
+# the scan configuration comes from the base commit and privileged triggers are refused (ADR 0021).
+name: Secruna Scan
+description: Scan agent, MCP and workflow configuration for risky settings (offline scan, no code executed)
+branding:
+  icon: shield
+  color: blue
+inputs:
+  path:
+    description: Paths to scan, separated by blanks
+    default: "."
+  fail-on:
+    description: "Exit code 1 when a finding is at or above this level: critical, high, medium, low or none"
+    default: "high"
+  format:
+    description: "Extra outputs, comma-separated, among sarif, json and md, written under RUNNER_TEMP/secruna/"
+    default: "sarif"
+  baseline:
+    description: Path of a baseline file in the repository (--baseline); on pull requests read from the base commit
+    default: ""
+  allow-privileged-trigger:
+    description: "When false, the action fails on pull_request_target and workflow_run events"
+    default: "false"
+  upload-sarif:
+    description: "When true, upload the SARIF file to code scanning (needs security-events: write)"
+    default: "false"
+  sarif-category:
+    description: Category of the upload and prefix of automationDetails.id
+    default: "secruna-scan"
+  version:
+    description: Secruna release to install; it must be listed in the action's checksums.txt
+    default: "0.1.0"
+  args:
+    description: Extra arguments for secruna scan, split into words at blanks (no shell evaluation)
+    default: ""
+outputs:
+  exit-code:
+    description: Exit code of secruna scan
+    value: ${{ steps.scan.outputs.exit-code }}
+  findings:
+    description: summary.total of the result
+    value: ${{ steps.scan.outputs.findings }}
+  fail-on-count:
+    description: summary.fail_on_count of the result
+    value: ${{ steps.scan.outputs.fail-on-count }}
+  sarif-file:
+    description: Path of the SARIF file, empty when not written
+    value: ${{ steps.scan.outputs.sarif-file }}
+  json-file:
+    description: Path of the JSON result, empty when not written
+    value: ${{ steps.scan.outputs.json-file }}
+  markdown-file:
+    description: Path of the Markdown report, empty when not written
+    value: ${{ steps.scan.outputs.markdown-file }}
+runs:
+  using: composite
+  steps:
+    - name: Install secruna (pinned, checksum verified)
+      shell: bash
+      env:
+        SECRUNA_VERSION: ${{ inputs.version }}
+      run: "${GITHUB_ACTION_PATH}/install.sh"
+    - name: Scan
+      id: scan
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_ALLOW_PRIVILEGED: ${{ inputs.allow-privileged-trigger }}
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        RUN_BASE_SHA: ${{ github.event.workflow_run.pull_requests[0].base.sha }}
+        INPUT_ARGS: ${{ inputs.args }}
+        INPUT_CATEGORY: ${{ inputs.sarif-category }}
+      run: "${GITHUB_ACTION_PATH}/scan.sh"
+    - name: Upload SARIF
+      if: ${{ inputs.upload-sarif == 'true' && always() && steps.scan.outputs.sarif-file != '' }}
+      uses: github/codeql-action/upload-sarif@v4
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif-file }}
+        category: ${{ inputs.sarif-category }}
+    - name: Fail on findings
+      if: ${{ always() }}
+      shell: bash
+      env:
+        EXIT_CODE: ${{ steps.scan.outputs.exit-code }}
+      run: "exit \"${EXIT_CODE:-3}\""

@@ -1,0 +1,825 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package rules_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/secruna/secruna/internal/scan/rules"
+)
+
+// The catalogue completeness test (FR-1.22, FR-1.5, FR-1.13,
+// NFR-1.2). The rule summary of scan-rules-catalogue §5 is
+// read from its copy testdata/catalogue/rules.tsv, which tools/gen/catalogue
+// writes and whose test fails when the document and the copy differ. §1.2
+// and the "Counts" line are read from the document itself.
+const (
+	catalogueTSV = "../../../testdata/catalogue/rules.tsv"
+	catalogueDoc = "../../../testdata/catalogue/source.md"
+	buildRelease = rules.BuildRelease // the release whose rules this build makes active
+)
+
+// allowedPending lists the MUST rows that may be missing, with the task that
+// adds each rule. That task deletes its line; an entry whose rule is embedded
+// fails the test, so the line cannot outlive it.
+func allowedPending() map[string]string {
+	return map[string]string{}
+}
+
+// releases maps the catalogue's release column to the rule file's release
+// and to the name printed for a later release.
+var releases = map[string]struct{ file, name string }{ //nolint:gochecknoglobals // read-only test oracle
+	"S1": {"scan-0.1", "Scan v0.1"},
+	"S2": {"scan-0.2", "Scan v0.2"},
+	"G1": {"guard-0.1", "Guard v0.1"},
+}
+
+// catalogueRow is one row of §5, or the comparable part of one rule.
+type catalogueRow struct {
+	ID, Title, Target, Priority, Severity string
+	ASI                                   []string // "ASI0n", sorted
+	Release                               string   // S1, S2, G1 (rows) or the file's release (rules)
+	TP, TN                                int      // true_positive and true_negative cases with a directory (rules)
+}
+
+// rowReport is the verdict on one catalogue row, or on a rule that has none.
+type rowReport struct {
+	ID, Status string
+	Problems   []string // non-empty: the test fails
+	Pending    bool     // in this release, no rule yet
+	S1         bool     // a row of Scan v0.1
+}
+
+func (r rowReport) line() string {
+	if len(r.Problems) > 0 {
+		return r.ID + "  FAIL: " + strings.Join(r.Problems, "; ")
+	}
+
+	return r.ID + "  " + r.Status
+}
+
+// readTSV parses the copy of §5.
+func readTSV(t *testing.T) []catalogueRow {
+	t.Helper()
+
+	path := catalogueTSV
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the catalogue copy (go run ./tools/gen/catalogue): %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	if len(lines) < 2 || lines[0] != "id\ttitle\ttarget\tpriority\tdefault_severity\tasi\trelease" {
+		t.Fatalf("%s: no header or no rows", path)
+	}
+
+	rows := make([]catalogueRow, 0, len(lines)-1)
+	for i, line := range lines[1:] {
+		c := strings.Split(line, "\t")
+		if len(c) != 7 {
+			t.Fatalf("%s:%d: %d cells, want 7", path, i+2, len(c))
+		}
+
+		var asi []string
+		for n := range strings.SplitSeq(c[5], ",") {
+			asi = append(asi, "ASI"+strings.TrimSpace(n))
+		}
+
+		slices.Sort(asi)
+		rows = append(rows, catalogueRow{ID: c[0], Title: c[1], Target: c[2], Priority: c[3], Severity: c[4], ASI: asi, Release: c[6]})
+	}
+
+	return rows
+}
+
+// ruleRow is the comparable part of a rule file; rulesDir holds its cases.
+func ruleRow(r *rules.Rule, rulesDir string) catalogueRow {
+	row := catalogueRow{
+		ID: r.ID, Title: r.Title, Target: r.Target, Priority: r.Priority, Severity: r.Severity.Default,
+		ASI: slices.Sorted(slices.Values(r.ASI)), Release: r.Release,
+	}
+
+	for _, c := range r.Tests {
+		if st, err := fs.Stat(os.DirFS(rulesDir), r.ID+".tests/"+c.Case); err != nil || !st.IsDir() {
+			continue // a declared case without a directory is not a fixture
+		}
+
+		switch c.Kind {
+		case "true_positive":
+			row.TP++
+		case "true_negative":
+			row.TN++
+		}
+	}
+
+	return row
+}
+
+// compare checks every catalogue row against the rules active in the build
+// (embedded), the rows of `secruna rules list --format json` and every rule
+// file whatever its release (files), and every rule against the catalogue. A
+// later-release row must not be active or listed; its rule file, when there
+// is one, must match the row. It returns one report per catalogue row in
+// catalogue order, then one per rule without a row.
+func compare(rows []catalogueRow, embedded, listed, files []catalogueRow, allowed map[string]string) []rowReport {
+	byID := func(set []catalogueRow) map[string]catalogueRow {
+		m := make(map[string]catalogueRow, len(set))
+		for _, r := range set {
+			m[r.ID] = r
+		}
+
+		return m
+	}
+	rules, list, file, seen := byID(embedded), byID(listed), byID(files), map[string]bool{}
+
+	out := make([]rowReport, 0, len(rows))
+	for _, row := range rows {
+		seen[row.ID] = true
+		rel, known := releases[row.Release]
+		rep := rowReport{ID: row.ID, S1: rel.file == buildRelease}
+		rule, ok := rules[row.ID]
+
+		switch {
+		case !known:
+			rep.Problems = append(rep.Problems, "unknown release column")
+		case rel.file != buildRelease:
+			rep.Status = "later release (" + rel.name + ")"
+			if f, ok := file[row.ID]; ok {
+				rep.Status += "; rule file checked, not active in a " + buildRelease + " build"
+				rep.Problems = append(rep.Problems, metadataProblems(row, f, rel.file)...)
+			}
+
+			if ok {
+				rep.Problems = append(rep.Problems, "active in a "+buildRelease+" build")
+			}
+
+			if _, ok := list[row.ID]; ok {
+				rep.Problems = append(rep.Problems, "shown by rules list in a "+buildRelease+" build")
+			}
+		case !ok && allowed[row.ID] != "" && row.Priority == "MUST":
+			rep.Status, rep.Pending = "pending (task "+allowed[row.ID]+")", true
+		case !ok && row.Priority == "MUST":
+			rep.Problems = append(rep.Problems, "MUST rule missing")
+		case !ok:
+			rep.Status, rep.Pending = "pending ("+row.Priority+")", true
+		default:
+			rep.Status = "ok"
+			rep.Problems = append(rep.Problems, metadataProblems(row, rule, rel.file)...)
+			if _, stale := allowed[row.ID]; stale {
+				rep.Problems = append(rep.Problems, "embedded, but still on the pending allow-list: delete its line")
+			}
+
+			if l, ok := list[row.ID]; !ok {
+				rep.Problems = append(rep.Problems, "not shown by rules list")
+			} else {
+				l.Release, l.TP, l.TN = rule.Release, rule.TP, rule.TN
+				for _, p := range metadataProblems(row, l, rel.file) {
+					rep.Problems = append(rep.Problems, "rules list: "+p)
+				}
+			}
+		}
+
+		out = append(out, rep)
+	}
+
+	for _, r := range append(slices.Clone(files), embedded...) {
+		if !seen[r.ID] {
+			seen[r.ID] = true
+			out = append(out, rowReport{ID: r.ID, Problems: []string{"rule has no catalogue row"}})
+		}
+	}
+
+	for _, r := range listed {
+		if _, ok := rules[r.ID]; !ok && !seen[r.ID] {
+			out = append(out, rowReport{ID: r.ID, Problems: []string{"rules list shows a rule that is not embedded"}})
+		}
+	}
+
+	return out
+}
+
+// metadataProblems names each field in which rule differs from row.
+func metadataProblems(row, rule catalogueRow, release string) []string {
+	var p []string
+
+	for _, f := range []struct{ name, want, got string }{
+		{"title", row.Title, rule.Title},
+		{"target", row.Target, rule.Target},
+		{"priority", strings.ToLower(row.Priority), rule.Priority},
+		{"default severity", row.Severity, rule.Severity},
+		{"ASI", strings.Join(row.ASI, ","), strings.Join(rule.ASI, ",")},
+		{"release", release, rule.Release},
+	} {
+		if f.want != f.got {
+			p = append(p, fmt.Sprintf("%s %q, catalogue %q", f.name, f.got, f.want))
+		}
+	}
+
+	if rule.TP < 3 || rule.TN < 3 {
+		p = append(p, fmt.Sprintf("%d true_positive and %d true_negative cases, want at least 3 of each", rule.TP, rule.TN))
+	}
+
+	return p
+}
+
+// releaseCheck is the release gate of buildRelease: every row of the
+// release has its rule, and nothing fails.
+func releaseCheck(reports []rowReport) error {
+	var pending, failing []string
+
+	for _, r := range reports {
+		switch {
+		case len(r.Problems) > 0:
+			failing = append(failing, r.ID)
+		case r.S1 && r.Pending:
+			pending = append(pending, r.ID)
+		}
+	}
+
+	if len(pending)+len(failing) > 0 {
+		return fmt.Errorf("release %s not ready: pending %v, failing %v", buildRelease, pending, failing)
+	}
+
+	return nil
+}
+
+// asiTable parses the table of §1.2 into category → sorted rule ids; a
+// category "not assessed" maps to an empty list.
+func asiTable(doc string) (map[string][]string, error) {
+	_, sec, ok := strings.Cut(doc, "\n### 1.2 ")
+	if !ok {
+		return nil, errors.New("§1.2 not found")
+	}
+
+	sec, _, _ = strings.Cut(sec, "\n#")
+	row := regexp.MustCompile(`(?m)^\| (ASI\d\d) \| [^|]+ \| ([^|]+) \|$`)
+	out := map[string][]string{}
+
+	for _, m := range row.FindAllStringSubmatch(sec, -1) {
+		ids := []string{}
+		cell, _, _ := strings.Cut(m[2], "(")
+
+		if !strings.Contains(cell, "not assessed") {
+			for n := range strings.SplitSeq(strings.TrimPrefix(strings.TrimSpace(cell), "SCN-"), ",") {
+				ids = append(ids, "SCN-"+strings.TrimSpace(n))
+			}
+		}
+
+		slices.Sort(ids)
+		out[m[1]] = ids
+	}
+
+	for i := 1; i <= 10; i++ {
+		if _, ok := out[fmt.Sprintf("ASI%02d", i)]; !ok || len(out) != 10 {
+			return nil, fmt.Errorf("§1.2 has %d ASI rows, want ASI01 to ASI10", len(out))
+		}
+	}
+
+	return out, nil
+}
+
+// asiMapping computes category → sorted rule ids from rules, ASI01 to ASI10.
+func asiMapping(set []catalogueRow) map[string][]string {
+	out := map[string][]string{}
+	for i := 1; i <= 10; i++ {
+		out[fmt.Sprintf("ASI%02d", i)] = []string{}
+	}
+
+	for _, r := range set {
+		for _, a := range r.ASI {
+			out[a] = append(out[a], r.ID)
+		}
+	}
+
+	for k := range out {
+		slices.Sort(out[k])
+	}
+
+	return out
+}
+
+// countsLine checks the rows against the "Counts" line of §5: the total,
+// per target and per release with its priorities.
+func countsLine(doc string, rows []catalogueRow) []string {
+	m := regexp.MustCompile(`(?m)^Counts: (\d+) rules — ([^.]+)\. By release: (.+?)\. `).FindStringSubmatch(doc)
+	if m == nil {
+		return []string{"no Counts line in §5"}
+	}
+
+	got := map[string]int{"total": len(rows)}
+	for _, r := range rows {
+		got["target "+r.Target]++
+		got["release "+r.Release]++
+		got["release "+r.Release+" "+r.Priority]++
+	}
+
+	want := map[string]int{}
+	want["total"], _ = strconv.Atoi(m[1])
+
+	for part := range strings.SplitSeq(m[2], ", ") {
+		name, n, _ := strings.Cut(part, " ")
+		want["target "+name], _ = strconv.Atoi(n)
+	}
+
+	code := map[string]string{}
+	for c, r := range releases {
+		code[r.name] = c
+	}
+
+	for _, rm := range regexp.MustCompile(`(Scan v0\.\d|Guard v0\.\d) (\d+) \(([^)]*)\)`).FindAllStringSubmatch(m[3], -1) {
+		c := code[rm[1]]
+		want["release "+c], _ = strconv.Atoi(rm[2])
+
+		for part := range strings.SplitSeq(rm[3], ", ") {
+			pri, n, ok := strings.Cut(part, " ")
+			if !ok {
+				n = rm[2] // "(MUST)": every rule of the release
+			}
+
+			want["release "+c+" "+pri], _ = strconv.Atoi(n)
+		}
+	}
+
+	if want["release S1"] == 0 {
+		return []string{"the Counts line names no Scan v0.1 count"}
+	}
+
+	var p []string
+	for _, k := range slices.Sorted(func(yield func(string) bool) {
+		for k := range want {
+			if !yield(k) {
+				return
+			}
+		}
+	}) {
+		if got[k] != want[k] {
+			p = append(p, fmt.Sprintf("Counts %s = %d, rows give %d", k, want[k], got[k]))
+		}
+	}
+
+	return p
+}
+
+// catalogueBinary builds secruna once for the test.
+func catalogueBinary(t *testing.T) string {
+	t.Helper()
+
+	bin := filepath.Join(t.TempDir(), "secruna")
+	if out, err := exec.CommandContext(t.Context(), "../../../tools/go", "build", "-o", bin, "github.com/secruna/secruna/cmd/secruna").CombinedOutput(); err != nil {
+		t.Fatalf("build secruna: %v\n%s", err, out)
+	}
+
+	return bin
+}
+
+// runSecruna runs the binary in dir with an empty environment.
+func runSecruna(t *testing.T, bin, dir string, args ...string) string {
+	t.Helper()
+
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(t.Context(), bin, args...)
+	cmd.Dir, cmd.Env = dir, []string{"HOME=" + filepath.Join(t.TempDir(), "home"), "PATH=/usr/bin:/bin"}
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("secruna %s: %v\n%s", strings.Join(args, " "), err, stderr.String())
+	}
+
+	return stdout.String()
+}
+
+// listedRules is `secruna rules list --format json` as rows.
+func listedRules(t *testing.T, bin string) []catalogueRow {
+	t.Helper()
+
+	var list []struct {
+		ID              string   `json:"id"`
+		Title           string   `json:"title"`
+		Target          string   `json:"target"`
+		Priority        string   `json:"priority"`
+		DefaultSeverity string   `json:"default_severity"`
+		ASI             []string `json:"asi"`
+	}
+	if err := json.Unmarshal([]byte(runSecruna(t, bin, t.TempDir(), "rules", "list", "--format", "json")), &list); err != nil {
+		t.Fatalf("rules list --format json: %v", err)
+	}
+
+	out := make([]catalogueRow, 0, len(list))
+	for _, l := range list {
+		out = append(out, catalogueRow{ID: l.ID, Title: l.Title, Target: l.Target, Priority: l.Priority, Severity: l.DefaultSeverity, ASI: slices.Sorted(slices.Values(l.ASI))})
+	}
+
+	return out
+}
+
+// headerRuleCount is the rule count of the table report header of a scan of
+// an empty repository.
+func headerRuleCount(t *testing.T, bin string) int {
+	t.Helper()
+
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	out := runSecruna(t, bin, dir, "scan", ".", "--scope", "repo", "--output", "table", "--no-color", "--deterministic", "--today", "2026-11-30")
+	header, _, _ := strings.Cut(out, "\n")
+
+	m := regexp.MustCompile(`^Secruna Scan \S+ · rules \S+ \((\d+)\) · `).FindStringSubmatch(header)
+	if m == nil {
+		t.Fatalf("report header without a rule count: %q", header)
+	}
+
+	n, _ := strconv.Atoi(m[1])
+
+	return n
+}
+
+// embeddedRows are the built-in rules active in this build as rows.
+func embeddedRows(t *testing.T) []catalogueRow {
+	t.Helper()
+
+	var cat rules.Catalogue
+	set, err := cat.Rules()
+	if err != nil {
+		t.Fatalf("built-in rules: %v", err)
+	}
+
+	return toRows(set)
+}
+
+// fileRows are all built-in rule files, whatever their release, as rows.
+func fileRows(t *testing.T) []catalogueRow {
+	t.Helper()
+
+	var cat rules.Catalogue
+	set, err := cat.All()
+	if err != nil {
+		t.Fatalf("built-in rule files: %v", err)
+	}
+
+	return toRows(set)
+}
+
+func toRows(set []*rules.Rule) []catalogueRow {
+	out := make([]catalogueRow, 0, len(set))
+	for _, r := range set {
+		out = append(out, ruleRow(r, rulesDir))
+	}
+
+	return out
+}
+
+// TestCatalogueComplete prints one line per catalogue row and fails when a
+// row's rule is missing (MUST), differs from the row, has too few fixtures,
+// is not listed by `secruna rules list`, or belongs to a later release; when
+// §1.2 differs from the mapping of the rule files; when the Counts line
+// differs from the rows; or when the report header's rule count differs from
+// the number of rule files.
+func TestCatalogueComplete(t *testing.T) {
+	doc, err := os.ReadFile(catalogueDoc)
+	if err != nil {
+		t.Fatalf("read the catalogue: %v", err)
+	}
+
+	rows, embedded, all := readTSV(t), embeddedRows(t), fileRows(t)
+	bin := catalogueBinary(t)
+	listed := listedRules(t, bin)
+
+	reports := compare(rows, embedded, listed, all, allowedPending())
+	for _, r := range reports {
+		t.Log(r.line())
+
+		if len(r.Problems) > 0 {
+			t.Errorf("%s: %s", r.ID, strings.Join(r.Problems, "; "))
+		}
+	}
+
+	for _, p := range countsLine(string(doc), rows) {
+		t.Error(p)
+	}
+
+	// §1.2 lists the rules of Scan v0.1; a row still pending contributes its
+	// catalogue mapping until its rule exists.
+	mapped := slices.Clone(embedded)
+	for i, r := range reports {
+		if i < len(rows) && r.Pending {
+			mapped = append(mapped, rows[i])
+		}
+	}
+
+	want, err := asiTable(string(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if diff := cmp.Diff(want, asiMapping(mapped)); diff != "" {
+		t.Errorf("§1.2 (-) differs from the mapping of the rule files (+):\n%s", diff)
+	}
+
+	for _, id := range []string{"ASI07", "ASI08", "ASI10"} {
+		if got := asiMapping(embedded)[id]; len(got) != 0 {
+			t.Errorf("%s is not assessed in Scan v0.1, but rules %v map to it", id, got)
+		}
+	}
+
+	files, err := filepath.Glob(filepath.Join(rulesDir, "SCN-*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(files) != len(all) || len(listed) != len(embedded) {
+		t.Errorf("rule files %d, loaded %d; active %d, rules list %d: want each pair equal", len(files), len(all), len(embedded), len(listed))
+	}
+
+	if n := headerRuleCount(t, bin); n != len(embedded) {
+		t.Errorf("report header counts %d rules, %d are embedded", n, len(embedded))
+	}
+
+	switch err := releaseCheck(reports); {
+	case err != nil && releaseGate:
+		t.Errorf("release check: %v", err)
+	case err != nil:
+		t.Logf("release check (not gating without -tags release): %v", err)
+	default:
+		t.Logf("release check: %s ready", buildRelease)
+	}
+}
+
+// TestCatalogueCompleteCatchesDrift is the negative control of
+// TestCatalogueComplete: each deliberately broken input over the real rows
+// and rule files must be reported, and only the intended row.
+func TestCatalogueCompleteCatchesDrift(t *testing.T) {
+	t.Parallel()
+
+	rows, embedded, files := readTSV(t), embeddedRows(t), fileRows(t)
+	listed := slices.Clone(embedded)
+
+	row := func(set []catalogueRow, id string) int {
+		i := slices.IndexFunc(set, func(r catalogueRow) bool { return r.ID == id })
+		if i < 0 {
+			t.Fatalf("%s not found", id)
+		}
+
+		return i
+	}
+
+	// A rule file whose default severity was edited, parsed from the real file.
+	data, err := os.ReadFile(filepath.Join(rulesDir, "SCN-606.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	edited, err := rules.Parse(bytes.Replace(data, []byte("  default: medium\n"), []byte("  default: high\n"), 1))
+	if err != nil || edited.Severity.Default != "high" {
+		t.Fatalf("edited SCN-606: %v", err)
+	}
+
+	failingBefore := compareIDs(rows, embedded, listed, files)
+
+	type mutation struct {
+		name, id, want string
+		pending        bool
+		change         func(rows, embedded, listed []catalogueRow, allowed map[string]string) ([]catalogueRow, []catalogueRow, []catalogueRow)
+	}
+
+	for _, m := range []mutation{
+		{"rule severity edited", "SCN-606", `default severity "high", catalogue "medium"`, false, func(r, e, l []catalogueRow, _ map[string]string) ([]catalogueRow, []catalogueRow, []catalogueRow) {
+			e[row(e, "SCN-606")] = ruleRow(edited, rulesDir)
+			return r, e, l
+		}},
+		{"catalogue severity edited", "SCN-606", `default severity "medium", catalogue "low"`, false, func(r, e, l []catalogueRow, _ map[string]string) ([]catalogueRow, []catalogueRow, []catalogueRow) {
+			r[row(r, "SCN-606")].Severity = "low"
+			return r, e, l
+		}},
+		{"MUST rule missing", "SCN-501", "MUST rule missing", false, func(r, e, l []catalogueRow, _ map[string]string) ([]catalogueRow, []catalogueRow, []catalogueRow) {
+			return r, slices.Delete(e, row(e, "SCN-501"), row(e, "SCN-501")+1), slices.Delete(l, row(l, "SCN-501"), row(l, "SCN-501")+1)
+		}},
+		{"SHOULD rule missing", "SCN-108", "", true, func(r, e, l []catalogueRow, _ map[string]string) ([]catalogueRow, []catalogueRow, []catalogueRow) {
+			return r, slices.Delete(e, row(e, "SCN-108"), row(e, "SCN-108")+1), slices.Delete(l, row(l, "SCN-108"), row(l, "SCN-108")+1)
+		}},
+		{"later release active", "SCN-510", "active in a scan-0.1 build", false, func(r, e, l []catalogueRow, _ map[string]string) ([]catalogueRow, []catalogueRow, []catalogueRow) {
+			x := r[row(r, "SCN-510")]
+			x.Release = "scan-0.2"
+			return r, append(e, x), l
+		}},
+		{"too few fixtures", "SCN-101", "2 true_positive", false, func(r, e, l []catalogueRow, _ map[string]string) ([]catalogueRow, []catalogueRow, []catalogueRow) {
+			e[row(e, "SCN-101")].TP = 2
+			return r, e, l
+		}},
+		{"rule release changed", "SCN-102", `release "scan-0.2", catalogue "scan-0.1"`, false, func(r, e, l []catalogueRow, _ map[string]string) ([]catalogueRow, []catalogueRow, []catalogueRow) {
+			e[row(e, "SCN-102")].Release = "scan-0.2"
+			return r, e, l
+		}},
+		{"not listed", "SCN-701", "not shown by rules list", false, func(r, e, l []catalogueRow, _ map[string]string) ([]catalogueRow, []catalogueRow, []catalogueRow) {
+			return r, e, slices.Delete(l, row(l, "SCN-701"), row(l, "SCN-701")+1)
+		}},
+		{"listed with another title", "SCN-702", "rules list: title", false, func(r, e, l []catalogueRow, _ map[string]string) ([]catalogueRow, []catalogueRow, []catalogueRow) {
+			l[row(l, "SCN-702")].Title = "Another title"
+			return r, e, l
+		}},
+		{"rule without a row", "SCN-799", "no catalogue row", false, func(r, e, l []catalogueRow, _ map[string]string) ([]catalogueRow, []catalogueRow, []catalogueRow) {
+			return r, append(e, catalogueRow{ID: "SCN-799"}), l
+		}},
+		{"stale allow-list", "SCN-101", "still on the pending allow-list", false, func(r, e, l []catalogueRow, a map[string]string) ([]catalogueRow, []catalogueRow, []catalogueRow) {
+			a["SCN-101"] = "some-task"
+			return r, e, l
+		}},
+		{"MUST not on the allow-list", "SCN-710", "MUST rule missing", false, func(r, e, l []catalogueRow, a map[string]string) ([]catalogueRow, []catalogueRow, []catalogueRow) {
+			delete(a, "SCN-710") // and its rule absent, also once it exists
+			absent := func(x catalogueRow) bool { return x.ID == "SCN-710" }
+			return r, slices.DeleteFunc(e, absent), slices.DeleteFunc(l, absent)
+		}},
+	} {
+		t.Run(m.name, func(t *testing.T) {
+			t.Parallel()
+
+			allowed := allowedPending()
+			r, e, l := m.change(slices.Clone(rows), slices.Clone(embedded), slices.Clone(listed), allowed)
+			var hit *rowReport
+			for _, rep := range compare(r, e, l, slices.Clone(files), allowed) {
+				switch {
+				case rep.ID == m.id:
+					hit = &rep
+				case len(rep.Problems) > 0 && !slices.Contains(failingBefore, rep.ID):
+					t.Errorf("unrelated report %s", rep.line())
+				}
+			}
+
+			switch {
+			case hit == nil:
+				t.Fatalf("no report for %s", m.id)
+			case m.pending && (len(hit.Problems) > 0 || !hit.Pending || hit.Status != "pending (SHOULD)"):
+				t.Errorf("%s: got %q, want pending (SHOULD) without failure", m.id, hit.line())
+			case !m.pending && !strings.Contains(hit.line(), m.want):
+				t.Errorf("%s: got %q, want a failure containing %q", m.id, hit.line(), m.want)
+			}
+
+			if err := releaseCheck(compare(r, e, l, slices.Clone(files), allowed)); err == nil {
+				t.Error("the release check passed with a missing, pending or failing row")
+			}
+		})
+	}
+}
+
+// TestCatalogueGuardRuleNotActive: SCN-711 ships with
+// Guard v0.1. Its rule file is loaded and checked against its row, but it is
+// not active in a scan-0.1 build, and the completeness check refuses it there.
+func TestCatalogueGuardRuleNotActive(t *testing.T) {
+	t.Parallel()
+
+	rows, embedded, files := readTSV(t), embeddedRows(t), fileRows(t)
+	byID := func(set []catalogueRow, id string) (catalogueRow, bool) {
+		i := slices.IndexFunc(set, func(r catalogueRow) bool { return r.ID == id })
+		if i < 0 {
+			return catalogueRow{}, false
+		}
+		return set[i], true
+	}
+
+	if row, ok := byID(rows, "SCN-711"); !ok || row.Release != "G1" {
+		t.Fatalf("catalogue row SCN-711 = %+v, want release G1", row)
+	}
+
+	file, ok := byID(files, "SCN-711")
+	if !ok || file.Release != "guard-0.1" {
+		t.Fatalf("rule file SCN-711 = %+v, %v; want a rule file with release guard-0.1", file, ok)
+	}
+
+	if _, active := byID(embedded, "SCN-711"); active {
+		t.Fatalf("SCN-711 is active in a %s build", buildRelease)
+	}
+
+	report := func(e, f []catalogueRow) rowReport {
+		for _, r := range compare(rows, e, slices.Clone(e), f, allowedPending()) {
+			if r.ID == "SCN-711" {
+				return r
+			}
+		}
+		t.Fatal("no report for SCN-711")
+		return rowReport{}
+	}
+
+	if r := report(slices.Clone(embedded), slices.Clone(files)); len(r.Problems) > 0 || r.S1 ||
+		!strings.Contains(r.Status, "later release (Guard v0.1)") || !strings.Contains(r.Status, "rule file checked") {
+		t.Errorf("SCN-711 as built: %q, want a later release (Guard v0.1) with its file checked", r.line())
+	}
+
+	if r := report(append(slices.Clone(embedded), file), slices.Clone(files)); !slices.Contains(r.Problems, "active in a "+buildRelease+" build") {
+		t.Errorf("SCN-711 active in a %s build: %q, want a failure", buildRelease, r.line())
+	}
+
+	wrong := slices.Clone(files)
+	wrong[slices.IndexFunc(wrong, func(r catalogueRow) bool { return r.ID == "SCN-711" })].Release = "scan-0.1"
+	if r := report(slices.Clone(embedded), wrong); !strings.Contains(r.line(), `release "scan-0.1", catalogue "guard-0.1"`) {
+		t.Errorf("SCN-711 file with release scan-0.1: %q, want a release failure", r.line())
+	}
+}
+
+// compareIDs are the ids that fail on the unmodified input (none, once the
+// catalogue is complete); a mutation test ignores them.
+func compareIDs(rows, embedded, listed, files []catalogueRow) []string {
+	var ids []string
+
+	for _, r := range compare(rows, embedded, listed, files, allowedPending()) {
+		if len(r.Problems) > 0 {
+			ids = append(ids, r.ID)
+		}
+	}
+
+	return ids
+}
+
+// TestCatalogueCheckers is the negative control of the §1.2, Counts and
+// release checks.
+func TestCatalogueCheckers(t *testing.T) {
+	t.Parallel()
+
+	doc, err := os.ReadFile(catalogueDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rows := readTSV(t)
+
+	t.Run("Counts", func(t *testing.T) {
+		t.Parallel()
+
+		if p := countsLine(string(doc), rows[1:]); len(p) == 0 {
+			t.Error("a missing row passed the Counts check")
+		}
+
+		changed := slices.Clone(rows)
+		changed[0].Priority = "SHOULD"
+		if p := countsLine(string(doc), changed); len(p) == 0 {
+			t.Error("a changed priority passed the Counts check")
+		}
+
+		if p := countsLine("no counts here", rows); len(p) == 0 {
+			t.Error("a document without a Counts line passed")
+		}
+	})
+
+	t.Run("ASI table", func(t *testing.T) {
+		t.Parallel()
+
+		want, err := asiTable(string(doc))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var s1 []catalogueRow
+		for _, r := range rows {
+			if r.Release == "S1" {
+				s1 = append(s1, r)
+			}
+		}
+
+		if diff := cmp.Diff(want, asiMapping(s1)); diff != "" {
+			t.Fatalf("§1.2 and the S1 rows of §5 disagree:\n%s", diff)
+		}
+
+		s1[0].ASI = []string{"ASI07"}
+		if cmp.Equal(want, asiMapping(s1)) {
+			t.Error("a rule mapped to ASI07 passed the §1.2 comparison")
+		}
+
+		if _, err := asiTable(strings.Replace(string(doc), "| ASI10 |", "| ASI11 |", 1)); err == nil {
+			t.Error("a §1.2 table without ASI10 parsed")
+		}
+	})
+
+	t.Run("release", func(t *testing.T) {
+		t.Parallel()
+
+		ok := []rowReport{{ID: "SCN-101", Status: "ok", S1: true}, {ID: "SCN-510", Status: "later release (Scan v0.2)"}}
+		if err := releaseCheck(ok); err != nil {
+			t.Errorf("complete release refused: %v", err)
+		}
+
+		for _, bad := range []rowReport{
+			{ID: "SCN-710", Status: "pending (task S1B-action-base-config)", Pending: true, S1: true},
+			{ID: "SCN-108", Status: "pending (SHOULD)", Pending: true, S1: true},
+			{ID: "SCN-101", Problems: []string{"MUST rule missing"}, S1: true},
+		} {
+			if err := releaseCheck(append(slices.Clone(ok), bad)); err == nil {
+				t.Errorf("release check passed with %s", bad.line())
+			}
+		}
+	})
+}

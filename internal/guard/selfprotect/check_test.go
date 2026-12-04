@@ -1,0 +1,554 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package selfprotect_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/internal/guard/apply"
+	"github.com/secruna/secruna/internal/guard/selfprotect"
+	"github.com/secruna/secruna/internal/guard/state"
+	"github.com/secruna/secruna/pkg/canon"
+	"github.com/secruna/secruna/pkg/schema"
+)
+
+// The Claude Code settings file with Guard's registration, and the two values Guard owns in it.
+const (
+	guardGroup    = `{"matcher":"*","hooks":[{"type":"command","command":"/opt/secruna/bin/secruna guard hook --client claude-code"}]}`
+	guardHooks    = `{"PreToolUse":[` + guardGroup + `]}`
+	claudeWritten = "{\n  \"model\": \"opus\",\n  \"hooks\": " + guardHooks + "\n}\n"
+	tamperType    = "guard.tamper.detected"
+)
+
+// t0 is the injected time of the first check.
+func t0() time.Time { return time.Date(2026, 11, 22, 14, 0, 0, 0, time.UTC) }
+
+// fixture is a user home with a Guard home, an applied.json and the files it names.
+type fixture struct {
+	tb       testing.TB
+	home     string // the user's home directory
+	guard    string // $SECRUNA_HOME
+	now      time.Time
+	files    []map[string]any // files[] of the single install per client
+	clients  []string
+	binary   map[string]any
+	events   []schema.Event
+	managed  func(context.Context) ([]schema.TamperFinding, error)
+	upgraded func(context.Context, string) bool
+	append   error
+}
+
+func newFixture(tb testing.TB) *fixture {
+	tb.Helper()
+	home := tb.TempDir()
+	f := &fixture{tb: tb, home: home, guard: filepath.Join(home, ".secruna"), now: t0()}
+	for _, d := range []string{filepath.Join(f.guard, "state"), filepath.Join(f.guard, "events")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			tb.Fatal(err)
+		}
+	}
+	bin := filepath.Join(home, "bin", "secruna")
+	f.write(bin, "binary v1")
+	f.binary = map[string]any{"path": bin, "sha256": sha([]byte("binary v1"))}
+	return f
+}
+
+func sha(b []byte) string {
+	sum := sha256.Sum256(b)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// jcs is the value_sha256 of a JSON value (guard-runtime §11.2).
+func jcs(tb testing.TB, raw string) string {
+	tb.Helper()
+	c, err := canon.Transform([]byte(raw))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return sha(c)
+}
+
+func (f *fixture) path(rel string) string { return filepath.Join(f.home, filepath.FromSlash(rel)) }
+
+func (f *fixture) write(path, content string) {
+	f.tb.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		f.tb.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		f.tb.Fatal(err)
+	}
+}
+
+// install writes a file as apply would and records it in applied.json for client.
+func (f *fixture) install(client, rel, format, strategy, content string, owned ...map[string]any) {
+	f.tb.Helper()
+	p := f.path(rel)
+	f.write(p, content)
+	info, err := os.Stat(p)
+	if err != nil {
+		f.tb.Fatal(err)
+	}
+	if owned == nil {
+		owned = []map[string]any{{"pointer": "", "kind": "file", "value_sha256": sha([]byte(content)), "prior": "absent"}}
+	}
+	f.clients = append(f.clients, client)
+	f.files = append(f.files, map[string]any{
+		"path": p, "format": format, "strategy": strategy, "created": true,
+		"written_sha256": sha([]byte(content)), "written_size": len(content),
+		"written_mtime_ns": info.ModTime().UnixNano(), "owned": owned,
+	})
+	f.manifest()
+}
+
+// installClaude writes ~/.claude/settings.json with Guard's registration.
+func (f *fixture) installClaude() {
+	f.install("claude-code", ".claude/settings.json", "json", "merge_json", claudeWritten,
+		map[string]any{"pointer": "/hooks", "kind": "member", "value_sha256": jcs(f.tb, guardHooks), "prior": "absent"},
+		map[string]any{"pointer": "/hooks/PreToolUse", "kind": "array_element", "value_sha256": jcs(f.tb, guardGroup), "prior": "absent"})
+}
+
+func (f *fixture) manifest() {
+	f.tb.Helper()
+	var installs []map[string]any
+	for i, file := range f.files {
+		installs = append(installs, map[string]any{
+			"install_id": "ins_01jd8q0000000000000000000" + string(rune('a'+i)), "client": f.clients[i], "scope": "user",
+			"applied_at": "2026-11-22T13:00:00.000Z", "policy_hash": sha(nil), "mode": "enforce", "fail_closed": true,
+			"registration_timeout_s": 30, "files": []any{file},
+			"verification": map[string]any{"status": "ok", "checked_at": "2026-11-22T13:00:00.000Z"},
+		})
+	}
+	data, err := json.Marshal(map[string]any{
+		"schema": "secruna.applied/v1", "revision": 1, "updated_at": "2026-11-22T13:00:00.000Z",
+		"secruna_version": "0.1.0", "binary": f.binary, "installs": installs,
+	})
+	if err != nil {
+		f.tb.Fatal(err)
+	}
+	f.write(filepath.Join(f.guard, "state", "applied.json"), string(data))
+}
+
+func (f *fixture) options(trigger string) selfprotect.Options {
+	n := 0
+	return selfprotect.Options{
+		Home: f.guard, UserHome: f.home, Trigger: trigger, Version: "0.1.0",
+		Now:   func() time.Time { return f.now },
+		NewID: func() string { n++; return fmt.Sprintf("evt_01jd8q%020d", n) },
+		Append: func(_ context.Context, rec schema.Event) error {
+			if f.append != nil {
+				return f.append
+			}
+			f.events = append(f.events, rec)
+			return nil
+		},
+		Managed:  f.managed,
+		Upgraded: f.upgraded,
+		Settings: apply.TamperSettings(),
+	}
+}
+
+func (f *fixture) check(trigger string) selfprotect.Result {
+	f.tb.Helper()
+	res, err := selfprotect.Check(context.Background(), f.options(trigger))
+	if err != nil {
+		f.tb.Fatalf("Check: %v", err)
+	}
+	return res
+}
+
+func (f *fixture) tamper() state.TamperState {
+	f.tb.Helper()
+	st, err := state.LoadTamper(context.Background(), f.guard)
+	if err != nil {
+		f.tb.Fatal(err)
+	}
+	return st
+}
+
+func finding(client, path, key, st string) schema.TamperFinding {
+	return schema.TamperFinding{Client: client, Path: path, Key: key, State: st}
+}
+
+func wantFindings(t *testing.T, res selfprotect.Result, want ...schema.TamperFinding) {
+	t.Helper()
+	if !res.Ran {
+		t.Fatal("the check did not run")
+	}
+	if want == nil {
+		want = []schema.TamperFinding{}
+	}
+	got := res.Findings
+	if got == nil {
+		got = []schema.TamperFinding{}
+	}
+	if d := cmp.Diff(want, got); d != "" {
+		t.Errorf("findings (-want +got):\n%s", d)
+	}
+}
+
+// Acceptance 1 (US-3.11 row 2): the registration removed by hand is "modified" with its pointer,
+// one guard.tamper.detected record, and status exits 1 with "tampered or removed".
+func TestCheckRegistrationRemovedByHand(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.installClaude()
+	wantFindings(t, f.check(selfprotect.TriggerStatus))
+	if len(f.events) != 0 {
+		t.Fatalf("events after a clean check = %d, want 0", len(f.events))
+	}
+
+	f.write(f.path(".claude/settings.json"), "{\n  \"model\": \"opus\",\n  \"hooks\": {\"PreToolUse\": []}\n}\n")
+	res := f.check(selfprotect.TriggerStatus)
+	wantFindings(t, res, finding("claude-code", "~/.claude/settings.json", "/hooks/PreToolUse", "modified"))
+	if len(f.events) != 1 || f.events[0].Type != tamperType || f.events[0].Tamper == nil {
+		t.Fatalf("events = %+v, want one %s", f.events, tamperType)
+	}
+	if d := cmp.Diff(&schema.Tamper{Trigger: "status", Findings: res.Findings}, f.events[0].Tamper); d != "" {
+		t.Errorf("record payload (-want +got):\n%s", d)
+	}
+	if got := res.ExitCode(); got != 1 {
+		t.Errorf("ExitCode = %d, want 1", got)
+	}
+	if got := res.ClientStatus("claude-code"); got != "tampered or removed" {
+		t.Errorf("ClientStatus(claude-code) = %q, want %q", got, "tampered or removed")
+	}
+	if got := res.ClientStatus("cursor"); got != "ok" {
+		t.Errorf("ClientStatus(cursor) = %q, want ok", got)
+	}
+}
+
+// Acceptance 2 (§22 "Tamper detection"): an unrelated edit of the same file is accepted and
+// recorded in accepted_changes, and the next check takes the size and mtime shortcut.
+func TestCheckUnrelatedEditAccepted(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.installClaude()
+	edited := "{\n  \"model\": \"sonnet\",\n  \"env\": {\"A\": \"1\"},\n  \"hooks\": " + guardHooks + "\n}\n"
+	p := f.path(".claude/settings.json")
+	f.write(p, edited)
+
+	res := f.check(selfprotect.TriggerHook)
+	wantFindings(t, res)
+	if len(f.events) != 0 || res.ExitCode() != 0 || res.ClientStatus("claude-code") != "ok" {
+		t.Fatalf("events %d, exit %d, status %q; want 0, 0, ok", len(f.events), res.ExitCode(), res.ClientStatus("claude-code"))
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []state.AcceptedChange{{
+		Path: p, BaseSHA256: sha([]byte(claudeWritten)), SHA256: sha([]byte(edited)),
+		Size: int64(len(edited)), MtimeNS: info.ModTime().UnixNano(),
+	}}
+	if d := cmp.Diff(want, f.tamper().Accepted); d != "" {
+		t.Errorf("accepted_changes (-want +got):\n%s", d)
+	}
+	f.now = f.now.Add(11 * time.Minute)
+	wantFindings(t, f.check(selfprotect.TriggerHook))
+}
+
+// Every finding kind of §10.4 steps 1 to 5.
+func TestCheckFindingKinds(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		trigger string
+		arrange func(f *fixture)
+		want    []schema.TamperFinding
+	}{
+		{"file removed", "hook", func(f *fixture) {
+			f.installClaude()
+			if err := os.Remove(f.path(".claude/settings.json")); err != nil {
+				f.tb.Fatal(err)
+			}
+		}, []schema.TamperFinding{finding("claude-code", "~/.claude/settings.json", "", "removed")}},
+		{"file unparsable", "hook", func(f *fixture) {
+			f.installClaude()
+			f.write(f.path(".claude/settings.json"), `{"hooks": `)
+		}, []schema.TamperFinding{finding("claude-code", "~/.claude/settings.json", "", "unreadable")}},
+		{"file too large", "hook", func(f *fixture) {
+			f.installClaude()
+			f.write(f.path(".claude/settings.json"), `{"x":"`+string(make([]byte, 1<<20))+`"}`)
+		}, []schema.TamperFinding{finding("claude-code", "~/.claude/settings.json", "", "unreadable")}},
+		{"owned value changed", "hook", func(f *fixture) {
+			f.installClaude()
+			f.write(f.path(".claude/settings.json"), `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[]}]}}`)
+		}, []schema.TamperFinding{finding("claude-code", "~/.claude/settings.json", "/hooks/PreToolUse", "modified")}},
+		{"owned container removed", "hook", func(f *fixture) {
+			f.installClaude()
+			f.write(f.path(".claude/settings.json"), `{"model":"opus"}`)
+		}, []schema.TamperFinding{
+			finding("claude-code", "~/.claude/settings.json", "/hooks", "modified"),
+			finding("claude-code", "~/.claude/settings.json", "/hooks/PreToolUse", "modified"),
+		}},
+		{"owned file changed", "hook", func(f *fixture) {
+			f.install("cursor", ".cursor/hooks.json", "json", "owned_file", `{"version":1,"hooks":{}}`)
+			f.write(f.path(".cursor/hooks.json"), `{"version":1,"hooks":{"x":[]}}`)
+		}, []schema.TamperFinding{finding("cursor", "~/.cursor/hooks.json", "", "modified")}},
+		{"owned file rewritten with the same bytes", "hook", func(f *fixture) {
+			f.install("cursor", ".cursor/hooks.json", "json", "owned_file", `{"version":1,"hooks":{}}`)
+			p := f.path(".cursor/hooks.json")
+			if err := os.Chtimes(p, t0(), t0()); err != nil {
+				f.tb.Fatal(err)
+			}
+		}, nil},
+		{"claude hooks disabled", "hook", func(f *fixture) {
+			f.installClaude()
+			f.write(f.path(".claude/settings.json"), `{"disableAllHooks": true, "hooks": `+guardHooks+`}`)
+		}, []schema.TamperFinding{finding("claude-code", "~/.claude/settings.json", "disableAllHooks", "hooks_disabled")}},
+		{"claude hooks disabled is false", "hook", func(f *fixture) {
+			f.installClaude()
+			f.write(f.path(".claude/settings.json"), `{"disableAllHooks": false, "hooks": `+guardHooks+`}`)
+		}, nil},
+		{"codex hooks disabled", "hook", func(f *fixture) {
+			block := "# >>> secruna (managed by secruna guard apply; do not edit) >>>\n[hooks]\nenabled = true\n# <<< secruna <<<\n"
+			f.install("codex", ".codex/config.toml", "toml", "merge_toml", "model = \"o4\"\n"+block,
+				map[string]any{"pointer": "hooks", "kind": "block", "value_sha256": sha([]byte(block)), "prior": "absent"})
+			f.write(f.path(".codex/config.toml"), "model = \"o4\"\n"+block+"\n[features]\nhooks = false\n")
+		}, []schema.TamperFinding{finding("codex", "~/.codex/config.toml", "features.hooks", "hooks_disabled")}},
+		{"codex block removed", "hook", func(f *fixture) {
+			block := "# >>> secruna (managed by secruna guard apply; do not edit) >>>\n[hooks]\nenabled = true\n# <<< secruna <<<\n"
+			f.install("codex", ".codex/config.toml", "toml", "merge_toml", "model = \"o4\"\n"+block,
+				map[string]any{"pointer": "hooks", "kind": "block", "value_sha256": sha([]byte(block)), "prior": "absent"})
+			f.write(f.path(".codex/config.toml"), "model = \"o4\"\n")
+		}, []schema.TamperFinding{finding("codex", "~/.codex/config.toml", "hooks", "modified")}},
+		{"managed precedence discards", "hook", func(f *fixture) {
+			f.installClaude()
+			f.managed = func(context.Context) ([]schema.TamperFinding, error) {
+				return []schema.TamperFinding{finding("claude-code", "/etc/claude-code/managed-settings.json", "", "managed_precedence_discards")}, nil
+			}
+		}, []schema.TamperFinding{finding("claude-code", "/etc/claude-code/managed-settings.json", "", "managed_precedence_discards")}},
+		{"managed precedence unknown fails closed", "hook", func(f *fixture) {
+			f.installClaude()
+			f.managed = func(context.Context) ([]schema.TamperFinding, error) { return nil, errors.New("plist unreadable") }
+		}, []schema.TamperFinding{finding("secruna", "~/.secruna/state/applied.json", "", "managed_precedence_discards")}},
+		{"log truncated", "hook", func(f *fixture) {
+			f.installClaude()
+			f.write(filepath.Join(f.guard, "events", "2026-11-22.jsonl"), `{"seq":1}`+"\n"+`{"seq":2}`+"\n"+`{"seq":3}`+"\n")
+			f.write(filepath.Join(f.guard, "state", "chain-head.json"), `{"seq":5,"file":"2026-11-22.jsonl"}`)
+		}, []schema.TamperFinding{finding("secruna", "~/.secruna/state/chain-head.json", "", "log_truncated")}},
+		{"log intact", "hook", func(f *fixture) {
+			f.installClaude()
+			f.write(filepath.Join(f.guard, "events", "2026-11-21.jsonl"), `{"seq":1}`+"\n")
+			f.write(filepath.Join(f.guard, "events", "2026-11-22.jsonl"), `{"seq":2}`+"\n"+`{"seq":3}`+"\n")
+			f.write(filepath.Join(f.guard, "state", "chain-head.json"), `{"seq":3,"file":"2026-11-22.jsonl"}`)
+		}, nil},
+		{"log every file removed", "hook", func(f *fixture) {
+			f.installClaude()
+			f.write(filepath.Join(f.guard, "state", "chain-head.json"), `{"seq":3,"file":"2026-11-22.jsonl"}`)
+		}, []schema.TamperFinding{finding("secruna", "~/.secruna/state/chain-head.json", "", "log_truncated")}},
+		{"log head unparsable", "hook", func(f *fixture) {
+			f.installClaude()
+			f.write(filepath.Join(f.guard, "state", "chain-head.json"), `{"seq":`)
+		}, []schema.TamperFinding{finding("secruna", "~/.secruna/state/chain-head.json", "", "unreadable")}},
+		{"binary missing", "status", func(f *fixture) {
+			f.installClaude()
+			if err := os.Remove(f.binary["path"].(string)); err != nil {
+				f.tb.Fatal(err)
+			}
+		}, []schema.TamperFinding{finding("secruna", "~/bin/secruna", "", "binary_missing")}},
+		{"binary not checked in the hook", "hook", func(f *fixture) {
+			f.installClaude()
+			f.write(f.binary["path"].(string), "binary v2")
+		}, nil},
+		{"binary replaced", "doctor", func(f *fixture) {
+			f.installClaude()
+			f.write(f.binary["path"].(string), "binary v2")
+			f.upgraded = func(context.Context, string) bool { return false }
+		}, []schema.TamperFinding{finding("secruna", "~/bin/secruna", "", "modified")}},
+		{"binary replaced without an upgrade source", "doctor", func(f *fixture) {
+			f.installClaude()
+			f.write(f.binary["path"].(string), "binary v2")
+		}, []schema.TamperFinding{finding("secruna", "~/bin/secruna", "", "modified")}},
+		{"binary upgraded through its channel", "doctor", func(f *fixture) {
+			f.installClaude()
+			f.write(f.binary["path"].(string), "binary v2")
+			f.upgraded = func(context.Context, string) bool { return true }
+		}, nil},
+		{"manifest unparsable", "hook", func(f *fixture) {
+			f.write(filepath.Join(f.guard, "state", "applied.json"), `{"schema":`)
+		}, []schema.TamperFinding{finding("secruna", "~/.secruna/state/applied.json", "", "unreadable")}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			tt.arrange(f)
+			res := f.check(tt.trigger)
+			wantFindings(t, res, tt.want...)
+			wantEvents := 0
+			if len(tt.want) > 0 {
+				wantEvents = 1
+			}
+			if len(f.events) != wantEvents {
+				t.Errorf("events = %d, want %d", len(f.events), wantEvents)
+			}
+		})
+	}
+}
+
+// The binary accepted through an upgrade is not reported on the next check either.
+func TestCheckUpgradeRecorded(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.installClaude()
+	f.write(f.binary["path"].(string), "binary v2")
+	f.upgraded = func(context.Context, string) bool { return true }
+	wantFindings(t, f.check(selfprotect.TriggerStatus))
+	f.upgraded = nil
+	wantFindings(t, f.check(selfprotect.TriggerStatus))
+}
+
+// §10.4 step 6: one record per new digest, a repeat after 24 hours, "resolved" without a record.
+func TestCheckDigestAndDailyRepeat(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.installClaude()
+	p := f.path(".claude/settings.json")
+	f.write(p, `{"disableAllHooks": true, "hooks": `+guardHooks+`}`)
+
+	steps := []struct {
+		after  time.Duration
+		edit   string
+		events int
+	}{
+		{0, "", 1},
+		{time.Hour, "", 1},      // same digest within 24 hours: no record
+		{23 * time.Hour, "", 2}, // 24 hours after the last record: repeated
+		{time.Hour, "{}", 3},    // a different finding set: new digest
+		{time.Minute, "", 3},    // unchanged
+		{time.Minute, "del", 3}, // resolved: no record
+		{time.Minute, "", 3},    // still clean
+		{time.Minute, "{}", 4},  // the same set again after a resolution is new
+	}
+	for i, s := range steps {
+		f.now = f.now.Add(s.after)
+		switch s.edit {
+		case "{}":
+			f.write(p, `{}`)
+		case "del":
+			f.write(p, claudeWritten)
+		}
+		res, err := selfprotect.Check(context.Background(), f.options(selfprotect.TriggerStatus))
+		if err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+		if len(f.events) != s.events {
+			t.Fatalf("step %d: events = %d, want %d", i, len(f.events), s.events)
+		}
+		st := f.tamper()
+		if len(res.Findings) == 0 {
+			if st.LastDigest != "" || st.ResolvedAt.IsZero() {
+				t.Errorf("step %d: state %+v, want no digest and a resolution time", i, st)
+			}
+			if res.Digest != selfprotect.EmptyDigest {
+				t.Errorf("step %d: digest %q, want the empty digest", i, res.Digest)
+			}
+			continue
+		}
+		if st.LastDigest != res.Digest || !st.ResolvedAt.IsZero() || !st.LastCheckAt.Equal(f.now) {
+			t.Errorf("step %d: state %+v, want digest %s, no resolution, last check now", i, st, res.Digest)
+		}
+	}
+}
+
+// The hook runs the check at most every 10 minutes, and at once on a ConfigChange (Force).
+func TestCheckHookInterval(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.installClaude()
+	if !f.check(selfprotect.TriggerHook).Ran {
+		t.Fatal("first hook check did not run")
+	}
+	f.write(f.path(".claude/settings.json"), `{}`)
+	f.now = f.now.Add(9 * time.Minute)
+	if res := f.check(selfprotect.TriggerHook); res.Ran || len(res.Findings) != 0 {
+		t.Fatalf("hook check after 9 minutes ran: %+v", res)
+	}
+	o := f.options(selfprotect.TriggerHook)
+	o.Force = true
+	res, err := selfprotect.Check(context.Background(), o)
+	if err != nil || !res.Ran || len(res.Findings) == 0 {
+		t.Fatalf("forced check: %+v, %v; want findings", res, err)
+	}
+	f.now = f.now.Add(10 * time.Minute)
+	if !f.check(selfprotect.TriggerHook).Ran {
+		t.Fatal("hook check after 10 minutes did not run")
+	}
+	if !f.check(selfprotect.TriggerStatus).Ran {
+		t.Fatal("status check did not run")
+	}
+}
+
+// Fail closed: a record that cannot be appended is an error and is retried; an absent manifest
+// and a missing clock are errors, never a clean result.
+func TestCheckFailsClosed(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.installClaude()
+	f.write(f.path(".claude/settings.json"), `{}`)
+	f.append = errors.New("disk full")
+	res, err := selfprotect.Check(context.Background(), f.options(selfprotect.TriggerStatus))
+	if err == nil || len(res.Findings) == 0 || res.ExitCode() != 1 {
+		t.Fatalf("append failure: %+v, %v; want findings and an error", res, err)
+	}
+	f.append = nil
+	f.check(selfprotect.TriggerStatus)
+	if len(f.events) != 1 {
+		t.Fatalf("events after the retry = %d, want 1", len(f.events))
+	}
+
+	g := newFixture(t)
+	if _, err := selfprotect.Check(context.Background(), g.options(selfprotect.TriggerStatus)); !errors.Is(err, selfprotect.ErrNotInstalled) {
+		t.Errorf("absent manifest: %v, want ErrNotInstalled", err)
+	}
+	o := g.options(selfprotect.TriggerStatus)
+	o.Now = nil
+	if res, err := selfprotect.Check(context.Background(), o); err == nil || res.ExitCode() == 0 {
+		t.Errorf("no clock: %+v, %v; want an error and a non-zero exit", res, err)
+	}
+
+	// A corrupted tamper.json does not let an edited file through.
+	h := newFixture(t)
+	h.installClaude()
+	h.write(filepath.Join(h.guard, "state", "tamper.json"), `{"accepted_changes":[`)
+	h.write(h.path(".claude/settings.json"), `{}`)
+	if res := h.check(selfprotect.TriggerHook); len(res.Findings) == 0 {
+		t.Error("an unreadable tamper.json hid a modified registration")
+	}
+}
+
+// BenchmarkCheckUnchanged is the hook's cost when nothing changed (§10.4: under 0.2 ms for six
+// manifest files).
+func BenchmarkCheckUnchanged(b *testing.B) {
+	f := newFixture(b)
+	f.installClaude()
+	for _, rel := range []string{".cursor/hooks.json", ".codex/hooks.json", "p/.claude/settings.json", "p/.cursor/hooks.json", "p/.codex/hooks.json"} {
+		f.install("cursor", rel, "json", "owned_file", `{"version":1,"hooks":{}}`)
+	}
+	f.write(filepath.Join(f.guard, "events", "2026-11-22.jsonl"), `{"seq":1}`+"\n")
+	f.write(filepath.Join(f.guard, "state", "chain-head.json"), `{"seq":1,"file":"2026-11-22.jsonl"}`)
+	o := f.options(selfprotect.TriggerHook)
+	o.Force = true
+	ctx := context.Background()
+	b.ReportAllocs()
+	for b.Loop() {
+		res, err := selfprotect.Check(ctx, o)
+		if err != nil || !res.Ran || len(res.Findings) != 0 {
+			b.Fatalf("%+v %v", res, err)
+		}
+	}
+}

@@ -1,0 +1,2 @@
+# a committed settings.local.json that allows Bash(*): SCN-105 in the same file raises SCN-106 to high
+tracked: [.claude/settings.local.json]

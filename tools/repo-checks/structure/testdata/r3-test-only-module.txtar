@@ -1,0 +1,3 @@
+A non-test pkg/ file imports a module that pkg-thirdparty.txt lists for tests only.
+-- pkg/b/b.go --
+package b; import _ "pgregory.net/rapid"

@@ -1,0 +1,8 @@
+# layer: org
+version: 1
+name: e012
+rules:
+  - id: deploy
+    when: { kind: shell, command_regex: "deploy (?!--dry-run)" }
+    then: ask
+    reason: "Deploy."

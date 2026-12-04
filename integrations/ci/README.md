@@ -1,0 +1,39 @@
+# `integrations/ci` — Shared CI helpers
+
+Apache-2.0 distribution scripts for Scan. Keep scan decisions in the binary; use this directory for
+CI packaging and Git extraction. Design notes (private): ADR 0028 level 1, ADR 0021; and
+[the manifest schema](../../schemas/pr-base-v1.schema.json).
+
+## Pull-request base extraction
+
+From the checked-out repository, run:
+
+```sh
+set -eu
+secruna-pr-base "$BASE_COMMIT" "$BASE_DIR" .secruna/baseline.json
+secruna scan --pr-base-dir "$BASE_DIR" .
+```
+
+Supply a full 40- or 64-character hexadecimal commit id and a **new, nonexistent** output directory
+whose parent exists. Use a runner temporary location outside the scanned tree. Omit the third argument
+when no baseline is selected. Use a repository-relative baseline path without `..`, control characters,
+backslashes, colons or `.` path components. Stop the job if extraction fails; do not fall back to a scan
+without `--pr-base-dir`. Remove the output directory before retrying extraction.
+
+Provide POSIX `sh`, Git, `mktemp`, NUL-capable `xargs` (`-0`), and the usual text/file utilities on PATH.
+Keep the base commit in the checkout for offline extraction; otherwise allow the helper's single-commit
+`git fetch --depth 1 origin "$BASE_COMMIT"`. Set the CI job's time and resource limits for Git operations.
+Inspect `.secruna-pr-base` in the output directory for the explicit config/baseline presence entries and
+the regular-file rule inventory. The optional `baseline` field selects the baseline; omission selects none.
+
+Prototype limitations and remaining validation work are listed in `docs/ci/README.md`. The linked
+scan-engine §10.1 still describes the former Action extraction; §10.6 is pending in the design notes.
+
+## Local checks and Action packaging
+
+Run `bash integrations/ci/test/prbase_helper_test.sh` from the repository root (Bash, Git and jq required).
+Run `bash integrations/scan-action/test/pr_weakening_test.sh PATH_TO_SECRUNA` for the Action regression.
+Run ShellCheck on the helper with `-s sh` and on the Bash tests and Action script with `-s bash`.
+
+After changing `secruna-pr-base`, copy it to `integrations/scan-action/secruna-pr-base`, retain executable
+permissions, and check both copies with `cmp`. Include that copy in the whole-directory Action mirror.

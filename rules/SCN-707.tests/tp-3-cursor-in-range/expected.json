@@ -1,0 +1,19 @@
+[
+  {
+    "rule_id": "SCN-707",
+    "severity": "high",
+    "confidence": "high",
+    "scope": "project",
+    "location": {
+      "path": ".cursor/mcp.json"
+    },
+    "evidence": {
+      "client": "cursor",
+      "installed_version": "1.2.0",
+      "advisory_id": "CVE-2025-0001",
+      "fixed_in": "1.3.9",
+      "source_url": "https://advisories.example.com/CVE-2025-0001",
+      "result": "below fixed_in 1.3.9 of CVE-2025-0001"
+    }
+  }
+]

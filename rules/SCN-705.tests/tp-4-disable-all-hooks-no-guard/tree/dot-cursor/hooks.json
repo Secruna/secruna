@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      { "command": "./scripts/shell-guard.sh", "timeout": 30 }
+    ],
+    "beforeMCPExecution": [
+      { "command": "./scripts/mcp-guard.sh", "failClosed": true },
+      { "command": "./scripts/mcp-audit.sh", "failClosed": "yes" }
+    ],
+    "beforeReadFile": [
+      { "command": "./scripts/read-guard.sh", "failClosed": false }
+    ],
+    "afterFileEdit": [
+      { "command": "./scripts/format.sh" }
+    ]
+  }
+}

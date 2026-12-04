@@ -1,0 +1,21 @@
+[
+  {
+    "rule_id": "SCN-602",
+    "severity": "critical",
+    "confidence": "high",
+    "scope": "project",
+    "location": {
+      "path": ".github/workflows/review.yml",
+      "start_line": 15,
+      "key": "/jobs/review/steps/1"
+    },
+    "evidence": {
+      "workflow": ".github/workflows/review.yml",
+      "job": "review",
+      "trigger": "pull_request_target",
+      "checkout_kind": "actions_checkout",
+      "checkout_path": null,
+      "checkout_refuses_fork": false
+    }
+  }
+]

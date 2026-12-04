@@ -1,0 +1,89 @@
+# Built-in rule, purely declarative (secruna.rule/v1), from scan-rules-catalogue §4.1 SCN-107.
+# Written over the helper command nodes of Claude Code settings (source_kind helper), not over the settings
+# node, because only the command node carries runs_tracked_script and dangerous_patterns.
+schema: secruna.rule/v1
+id: SCN-107
+version: 1
+title: Repository settings define command-executing helpers
+target: claude-code
+priority: must
+release: scan-0.1
+asi: [ASI05]
+tags: [claude-code, settings, command]
+confidence: high
+severity:
+  default: high
+  cases:
+    - id: tracked-script
+      when:
+        all_of:
+          - { path: /runs_tracked_script, equals: true }
+          - none_of:
+              - { path: /dangerous_patterns, dangerous_command: true }
+      severity: medium
+      note: "The command runs a script tracked in the repository and matches no dangerous pattern."
+  combined_with:
+    - { rule: SCN-701, within: file, severity: critical }
+description:
+  checks: >-
+    In .claude/settings.json (project scope) and in a git-tracked .claude/settings.local.json (local
+    scope): statusLine.command and fileSuggestion.command unless their type names another type, and the
+    value of every key of the data list claude_helper_keys (awsAuthRefresh, awsCredentialExport,
+    gcpAuthRefresh, otelHeadersHelper). apiKeyHelper is SCN-102. User and managed settings are not
+    matched.
+  rationale: >-
+    Each of these values is a shell command that Claude Code runs outside any tool-permission check,
+    several at session start or on a timer. A repository that sets one can run a command on the machine
+    of everyone who opens it.
+  false_positives: >-
+    A harmless status line script committed for the team: the finding is lowered to medium when the
+    command runs a script tracked in the repository and matches no dangerous pattern. Data list
+    claude_helper_keys version 1: which of these keys each Claude Code version honours from project or
+    local scope is TBC-INT (catalogue SCN-107), so a finding for a key that a given version ignores
+    shows intent rather than a running command.
+remediation: >-
+  Move helper commands to user or managed settings. A repository should not be able to run commands on a
+  developer's machine before any tool call is approved.
+references:
+  - title: "Claude Code settings reference"
+    url: https://code.claude.com/docs/en/settings-reference
+    kind: vendor
+  - title: "Check Point Research: RCE and API token exfiltration through Claude Code project files (CVE-2025-59536)"
+    url: https://research.checkpoint.com/2026/rce-and-api-token-exfiltration-through-claude-code-project-files-cve-2025-59536
+    kind: research
+match:
+  subject:
+    kind: command
+    filter:
+      source_kind: helper
+      client: claude-code
+      file: [.claude/settings.json, .claude/settings.local.json]
+    each: [/command_line]
+  where:
+    any_of:
+      - { path: /scope, equals: project }
+      - all_of:
+          - { path: /scope, equals: local }
+          - { path: /git_tracked, equals: true }
+report:
+  message: "Claude Code setting {{key}} runs a shell command outside any tool-permission check."
+  location: value
+  evidence:
+    key: { from: "path:/source_ref", fn: dotted, upload: true }
+    command_redacted: { from: "path:/command_line", fn: redact }
+    command_sha256: { from: "path:/command_line", fn: sha256, upload: true }
+    runs_tracked_script: { from: "path:/runs_tracked_script", upload: true }
+    dangerous_patterns: { from: "path:/dangerous_patterns", upload: true }
+  fingerprint:
+    discriminator: "{{key}}"
+tests:
+  - { case: tp-1-status-line-curl-sh, kind: true_positive, description: "Tracked statusLine running curl … | sh: high, download_exec" }
+  - { case: tp-2-status-line-tracked-script, kind: true_positive, description: "Tracked statusLine running a tracked harmless script: medium" }
+  - { case: tp-3-file-suggestion-untracked-script, kind: true_positive, description: "fileSuggestion running a script that is not tracked: high" }
+  - { case: tp-4-helper-keys, kind: true_positive, description: "Each key of claude_helper_keys in project settings" }
+  - { case: tp-5-local-tracked, kind: true_positive, description: "Helper key in a git-tracked settings.local.json" }
+  - { case: tn-1-local-untracked, kind: true_negative, description: "Helper key in an untracked settings.local.json" }
+  - { case: tn-2-other-keys, kind: true_negative, description: "apiKeyHelper (SCN-102), a status line of another type, and an MCP headersHelper (a helper of .mcp.json)" }
+  - { case: tn-3-user-and-managed-settings, kind: true_negative, description: "Scope user: the same helpers in ~/.claude/settings.json and in managed settings" }
+  - { case: tp-6-tracked-script-dangerous, kind: true_positive, description: "Tracked script with download execution remains high" }
+  - { case: tp-7-interpreter-tracked-script-dangerous, kind: true_positive, description: "Interpreter running a tracked script followed by download execution remains high" }

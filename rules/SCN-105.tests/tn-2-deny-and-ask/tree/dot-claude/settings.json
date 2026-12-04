@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(*)",
+      "Bash(curl *)"
+    ],
+    "ask": [
+      "Bash(git push*)",
+      "WebFetch"
+    ]
+  }
+}

@@ -1,0 +1,43 @@
+[
+  {
+    "rule_id": "SCN-104",
+    "severity": "medium",
+    "scope": "project",
+    "location": {
+      "path": ".claude/settings.json"
+    },
+    "evidence": {
+      "key": "defaultMode",
+      "scope": "project",
+      "environment": "workstation",
+      "severity_modifiers": [
+        {
+          "modifier": "case:repository",
+          "from": "high",
+          "to": "medium",
+          "note": "Since v2.1.257 bypassPermissions and auto do not take effect from project or local settings; the key shows intent and affects older versions."
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-104",
+    "severity": "info",
+    "scope": "local",
+    "location": {
+      "path": ".claude/settings.local.json"
+    },
+    "evidence": {
+      "key": "defaultMode",
+      "value": "dontAsk",
+      "severity_modifiers": [
+        {
+          "modifier": "case:quiet-mode",
+          "from": "high",
+          "to": "info",
+          "note": "dontAsk and auto are reported as inventory."
+        }
+      ]
+    }
+  }
+]

@@ -1,0 +1,263 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package mcpid
+
+import (
+	"bytes"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// TestLaunchers pins, per launcher of scan-engine §8.2 step 5, that neutral options are
+// dropped, value options consume the next token or are written --opt=value, "--" ends the
+// launcher options, and the package coordinate and pinned follow the coordinate table. The
+// expected bytes were computed with docs/examples/mcpid/mcpid_ref.py.
+func TestLaunchers(t *testing.T) {
+	t.Parallel()
+	ctx := Context{Home: "/home/alice", Workspace: `C:\Users\dev\src\app`}
+	for _, tc := range []struct {
+		name, cmd string
+		args      []string
+		want      string
+		pinned    string
+	}{
+		{"pnpm dlx neutral and value", "pnpm", []string{"dlx", "-s", "--reporter=silent", "--registry", "https://r.example.com", "@Acme/X@1.0.0", "--flag"}, `{"args":["--flag"],"cmd":"pnpm-dlx","env_keys":[],"launcher_args":["--registry=https://r.example.com"],"pkg":"npm:@acme/x@1.0.0","t":"stdio"}`, "true"},
+		{"pnpm dlx double dash", "pnpm", []string{"dlx", "--silent", "--", "acme@1.0.0", "--silent"}, `{"args":["--silent"],"cmd":"pnpm-dlx","env_keys":[],"pkg":"npm:acme@1.0.0","t":"stdio"}`, "true"},
+		{"pnpm dlx package and bin", "pnpm", []string{"dlx", "--package=@acme/tools@^2", "acme-cli", "run"}, `{"args":["run"],"bin":"acme-cli","cmd":"pnpm-dlx","env_keys":[],"pkg":"npm:@acme/tools@^2","t":"stdio"}`, "false"},
+		{"yarn dlx bin same as name", "yarn", []string{"dlx", "-q", "-p", "acme-mcp@2.0.0", "acme-mcp", "serve"}, `{"args":["serve"],"cmd":"yarn-dlx","env_keys":[],"pkg":"npm:acme-mcp@2.0.0","t":"stdio"}`, "true"},
+		{"yarn dlx bin differs", "yarn", []string{"dlx", "--quiet", "--package", "@acme/tools@2.0.0", "-p", "extra@1", "other-bin"}, `{"args":[],"bin":"other-bin","cmd":"yarn-dlx","env_keys":[],"launcher_args":["--package=npm:extra@1"],"pkg":"npm:@acme/tools@2.0.0","t":"stdio"}`, "true"},
+		{"bunx neutral and cwd", "bunx", []string{"--bun", "--silent", "--cwd", "./sub", "acme@latest", "--verbose"}, `{"args":["--verbose"],"cmd":"bunx","env_keys":[],"launcher_args":["--cwd=./sub"],"pkg":"npm:acme@latest","t":"stdio"}`, "false"},
+		{"bun x double dash", "bun", []string{"x", "--", "acme@v1.2.3", "-y"}, `{"args":["-y"],"cmd":"bunx","env_keys":[],"pkg":"npm:acme@1.2.3","t":"stdio"}`, "true"},
+		{"bunx env-file equals", "bunx", []string{"--env-file=test.vars", "--minimum-release-age", "3d", "https://example.com/a.tgz"}, `{"args":[],"cmd":"bunx","env_keys":[],"launcher_args":["--env-file=test.vars","--minimum-release-age=3d"],"pkg":"npm-url:https://example.com/a.tgz","t":"stdio"}`, "false"},
+		{"uvx from with extras", "uvx", []string{"-q", "--python", "3.12", "--with", "httpx", "--from", "Acme_Tool[b,A]==1.0", "acme-tool", "--port", "1"}, `{"args":["--port","1"],"cmd":"uvx","env_keys":[],"launcher_args":["--python=3.12","--with=httpx"],"pkg":"pypi:acme-tool[a,b]@1.0","t":"stdio"}`, "true"},
+		{"uvx short python", "uvx", []string{"-p", "3.11", "--offline", "acme-tool@latest"}, `{"args":[],"cmd":"uvx","env_keys":[],"launcher_args":["--python=3.11"],"pkg":"pypi:acme-tool@latest","t":"stdio"}`, "false"},
+		{"uv tool run git pinned", "uv", []string{"tool", "run", "--from", "git+https://github.com/acme/x@0123456789abcdef0123456789abcdef01234567", "x-cli"}, `{"args":[],"bin":"x-cli","cmd":"uvx","env_keys":[],"pkg":"pypi-git:git+https://github.com/acme/x@0123456789abcdef0123456789abcdef01234567","t":"stdio"}`, "true"},
+		{"uvx double dash", "uvx", []string{"--native-tls", "--", "acme>=1,<2", "-q"}, `{"args":["-q"],"cmd":"uvx","env_keys":[],"pkg":"pypi:acme@>=1,<2","t":"stdio"}`, "false"},
+		{"uvx triple equals", "uvx", []string{"--from", "acme===1.0.0+local", "acme"}, `{"args":[],"cmd":"uvx","env_keys":[],"pkg":"pypi:acme@1.0.0+local","t":"stdio"}`, "true"},
+		{"uvx wildcard", "uvx", []string{"--from", "acme==1.*", "acme"}, `{"args":[],"cmd":"uvx","env_keys":[],"pkg":"pypi:acme@==1.*","t":"stdio"}`, "false"},
+		{"pipx spec wildcard", "pipx", []string{"run", "--no-cache", "--spec", "acme==1.*", "acme-app"}, `{"args":[],"bin":"acme-app","cmd":"pipx-run","env_keys":[],"pkg":"pypi:acme@==1.*","t":"stdio"}`, "false"},
+		{"pipx positional", "pipx", []string{"run", "-q", "--python", "python3.12", "acme-app==2.0", "--x"}, `{"args":["--x"],"cmd":"pipx-run","env_keys":[],"launcher_args":["--python=python3.12"],"pkg":"pypi:acme-app@2.0","t":"stdio"}`, "true"},
+		{"pipx double dash", "pipx", []string{"run", "--verbose", "--", "Acme.App", "-v"}, `{"args":["-v"],"cmd":"pipx-run","env_keys":[],"pkg":"pypi:acme-app","t":"stdio"}`, "false"},
+		{"dnx options after package", "dnx", []string{"--source", "https://nuget.example.com", "Acme.Tool@1.2.3.4", "--yes", "--add-source=https://b.example.com", "-v", "q", "--", "--yes", "x"}, `{"args":["--yes","x"],"cmd":"dnx","env_keys":[],"launcher_args":["--source=https://nuget.example.com","--add-source=https://b.example.com","-v=q"],"pkg":"nuget:acme.tool@1.2.3.4","t":"stdio"}`, "true"},
+		{"dotnet tool exec unpinned", "dotnet", []string{"tool", "exec", "Acme.Tool", "-y", "--interactive", "arg"}, `{"args":["arg"],"cmd":"dnx","env_keys":[],"pkg":"nuget:acme.tool","t":"stdio"}`, "false"},
+		{"dnx pre-release", "dnx", []string{"Acme@1.0.0-beta.1"}, `{"args":[],"cmd":"dnx","env_keys":[],"pkg":"nuget:acme@1.0.0-beta.1","t":"stdio"}`, "true"},
+		{"dnx floating", "dnx", []string{"Acme@1.*"}, `{"args":[],"cmd":"dnx","env_keys":[],"pkg":"nuget:acme@1.*","t":"stdio"}`, "false"},
+		{"docker options", "docker", []string{"run", "-it", "-d", "--rm", "--network", "host", "-e", "FOO", "-e", "BAR=baz", "--env=TOKEN=x", "-v", "C:\\Users\\dev\\src\\app:/w", "-w", "/w", "--mount", "type=bind,source=/home/alice/x,target=/x", "--name=srv", "acme/img:1.2", "--api-key", "k"}, `{"args":["--api-key","<redacted>"],"cmd":"docker-run","env_keys":[],"launcher_args":["-d","--network=host","--env=FOO","--env=BAR=<redacted>","--env=TOKEN=<redacted>","--volume=<workspace>:/w","--workdir=/w","--mount=type=bind,source=<home>/x,target=/x","--name=srv"],"pkg":"oci:docker.io/acme/img:1.2","t":"stdio"}`, "false"},
+		{"docker combined flags", "docker", []string{"run", "-itd", "-P", "-q", "--init", "--privileged", "ubuntu"}, `{"args":[],"cmd":"docker-run","env_keys":[],"launcher_args":["-d","-P","--privileged"],"pkg":"oci:docker.io/library/ubuntu:latest","t":"stdio"}`, "false"},
+		{"podman container run digest", "podman", []string{"container", "run", "--rm", "localhost:5000/team/img@SHA256:" + strings.Repeat("c", 64), "-i"}, `{"args":["-i"],"cmd":"podman-run","env_keys":[],"pkg":"oci:localhost:5000/team/img@sha256:` + strings.Repeat("c", 64) + `","t":"stdio"}`, "true"},
+		{"docker registry port tag", "docker", []string{"run", "--interactive", "--tty", "registry.example.com:5000/a/b:v2"}, `{"args":[],"cmd":"docker-run","env_keys":[],"pkg":"oci:registry.example.com:5000/a/b:v2","t":"stdio"}`, "false"},
+		{"unknown pnpm exec", "pnpm", []string{"exec", "acme@1.0.0"}, `{"args":["exec","acme@1.0.0"],"cmd":"pnpm","env_keys":[],"t":"stdio"}`, "null"},
+		{"unknown docker compose", "docker", []string{"compose", "up"}, `{"args":["compose","up"],"cmd":"docker","env_keys":[],"t":"stdio"}`, "null"},
+		{"unknown uv run", "uv", []string{"run", "acme"}, `{"args":["run","acme"],"cmd":"uv","env_keys":[],"t":"stdio"}`, "null"},
+		{"unknown bun run", "bun", []string{"run", "x"}, `{"args":["run","x"],"cmd":"bun","env_keys":[],"t":"stdio"}`, "null"},
+		{"unknown dotnet tool run", "dotnet", []string{"tool", "run", "x"}, `{"args":["tool","run","x"],"cmd":"dotnet","env_keys":[],"t":"stdio"}`, "null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := LaunchID(Entry{Command: tc.cmd, Args: tc.args}, ctx)
+			if err != nil {
+				t.Fatalf("LaunchID: %v", err)
+			}
+			if string(got.Canonical) != tc.want {
+				t.Errorf("canonical\n got %s\nwant %s", got.Canonical, tc.want)
+			}
+			if pinnedString(got.Pinned) != tc.pinned {
+				t.Errorf("pinned = %s, want %s", pinnedString(got.Pinned), tc.pinned)
+			}
+		})
+	}
+}
+
+// TestPyPIArbitraryEquality rejects wildcard and compound arbitrary equality pins (§8.2).
+func TestPyPIArbitraryEquality(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		spec, coord, pinned string
+	}{
+		{"acme===1.*", "pypi:acme@===1.*", "false"},
+		{"acme===1.0,!=1.1", "pypi:acme@===1.0,!=1.1", "false"},
+		{"acme===1.0.0+local", "pypi:acme@1.0.0+local", "true"},
+		{"acme-token===1.0.0", "pypi:acme-token@1.0.0", "true"},
+	} {
+		t.Run(tc.spec, func(t *testing.T) {
+			got, err := LaunchID(Entry{Command: "uvx", Args: []string{"--from", tc.spec, "acme"}}, Context{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Package != tc.coord || pinnedString(got.Pinned) != tc.pinned {
+				t.Errorf("coordinate and pinned: got %q %s, want %q %s", got.Package, pinnedString(got.Pinned), tc.coord, tc.pinned)
+			}
+		})
+	}
+}
+
+// TestPackageURLCredentials covers primary/extra packages and explicit bins, including
+// password rotation, percent-encoded passwords and preserved variable references (§8.2 step 6).
+func TestPackageURLCredentials(t *testing.T) {
+	t.Parallel()
+	const revision = "0123456789abcdef0123456789abcdef01234567"
+	for _, tc := range []struct {
+		name, cmd string
+		prefix    []string
+		spec      string
+		coord     string
+		pinned    string
+	}{
+		{"npx git", "npx", nil, "git+https://Alice:PASSWORD@example.com/acme/x#" + revision, "npm-git:", "true"},
+		{"npm url", "npm", []string{"exec"}, "https://Alice:PASSWORD@example.com/acme.tgz", "npm-url:", "false"},
+		{"pnpm git", "pnpm", []string{"dlx"}, "git+ssh://Alice:PASSWORD@example.com/acme/x#" + revision, "npm-git:", "true"},
+		{"yarn url", "yarn", []string{"dlx"}, "https://Alice:PASSWORD@example.com/acme.tgz", "npm-url:", "false"},
+		{"bunx url", "bunx", nil, "http://Alice:PASSWORD@example.com/acme.tgz", "npm-url:", "false"},
+		{"uvx git", "uvx", []string{"--from"}, "git+https://Alice:PASSWORD@example.com/acme/x@" + revision, "pypi-git:", "true"},
+		{"pipx git", "pipx", []string{"run", "--spec"}, "git+https://Alice:PASSWORD@example.com/acme/x@" + revision, "pypi-git:", "true"},
+		{"extra package", "npx", []string{"-p", "acme@1.0.0", "-p"}, "git+https://Alice:PASSWORD@example.com/acme/x#" + revision, "npm:acme@1.0.0", "true"},
+		{"explicit bin", "npx", []string{"-p", "acme@1.0.0"}, "https://Alice:PASSWORD@example.com/acme", "npm:acme@1.0.0", "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var baseline Launch
+			for i, password := range []string{"{{secret:password:1}}", "{{secret:password:2}}", "%7B%7Bsecret%3Apassword%3A3%7D%7D", "${PASSWORD}"} {
+				spec := strings.ReplaceAll(tc.spec, "PASSWORD", password)
+				got, err := LaunchID(Entry{Command: tc.cmd, Args: append(slices.Clone(tc.prefix), spec)}, Context{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				marker := "<redacted>"
+				if password == "${PASSWORD}" {
+					marker = password
+				}
+				wantURL := strings.ReplaceAll(tc.spec, "PASSWORD", marker)
+				wantPackage := tc.coord
+				if strings.HasSuffix(wantPackage, ":") {
+					wantPackage += wantURL
+				}
+				if got.Package != wantPackage {
+					t.Errorf("package: got %q, want %q", got.Package, wantPackage)
+				}
+				if !bytes.Contains(got.Canonical, []byte(wantURL)) || pinnedString(got.Pinned) != tc.pinned {
+					t.Error("canonical URL or pinned differs from expectation")
+				}
+				if i == 0 {
+					baseline = got
+				} else if marker == "<redacted>" && (got.ID != baseline.ID || !bytes.Equal(got.Canonical, baseline.Canonical)) {
+					t.Error("password rotation changes identity or canonical bytes")
+				}
+			}
+		})
+	}
+}
+
+// TestContainerDoubleDash pins the reference's known deviation: "--" consumes the image
+// as an option value, so the next positional becomes the coordinate. Project decision: this package keeps that behaviour.
+func TestContainerDoubleDash(t *testing.T) {
+	t.Parallel()
+	for _, cmd := range []string{"docker", "podman"} {
+		t.Run(cmd, func(t *testing.T) {
+			got, err := LaunchID(Entry{Command: cmd, Args: []string{"run", "--", "acme/image:1", "acme-bin", "serve"}}, Context{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := `{"args":["serve"],"cmd":"` + cmd + `-run","env_keys":[],"launcher_args":["--=acme/image:1"],"pkg":"oci:docker.io/library/acme-bin:latest","t":"stdio"}`
+			if string(got.Canonical) != want {
+				t.Errorf("canonical:\n got %s\nwant %s", got.Canonical, want)
+			}
+			if pinnedString(got.Pinned) != "false" {
+				t.Error("container without digest reported pinned")
+			}
+		})
+	}
+}
+
+// TestUvxFromEq: the uvx spellings of §8.2 have one identity.
+func TestUvxFromEq(t *testing.T) {
+	t.Parallel()
+	const want = "sl1:rc9nfx38pv8vyt8b0fqaaq37xx"
+	for _, e := range []Entry{
+		{Command: "uvx", Args: []string{"--from", "mcp-server-fetch==2025.4.7", "mcp-server-fetch"}},
+		{Command: "uvx", Args: []string{"mcp-server-fetch@2025.4.7"}},
+		{Command: "uv", Args: []string{"tool", "run", "mcp-server-fetch@2025.4.7"}},
+	} {
+		got, err := LaunchID(e, Context{})
+		if err != nil {
+			t.Fatalf("%q: %v", e.Args, err)
+		}
+		if got.ID != want || pinnedString(got.Pinned) != "true" || got.Package != "pypi:mcp-server-fetch@2025.4.7" {
+			t.Errorf("%q: id %s pinned %s package %q", e.Args, got.ID, pinnedString(got.Pinned), got.Package)
+		}
+	}
+}
+
+// TestDockerDigestLauncherArgs: the env option is kept with its value
+// redacted, -i and --rm are dropped.
+func TestDockerDigestLauncherArgs(t *testing.T) {
+	t.Parallel()
+	e, c := vectorByID(t, "docker-digest").entry()
+	got, err := LaunchID(e, c)
+	if err != nil {
+		t.Fatalf("LaunchID: %v", err)
+	}
+	s := string(got.Canonical)
+	if !strings.Contains(s, `"launcher_args":["--env=GITHUB_PERSONAL_ACCESS_TOKEN=<redacted>"]`) {
+		t.Errorf("launcher_args not as expected: %s", s)
+	}
+	for _, dropped := range []string{`"-i"`, `"--rm"`, `"--interactive"`} {
+		if strings.Contains(s, dropped) {
+			t.Errorf("canonical keeps %s: %s", dropped, s)
+		}
+	}
+	if !slices.Contains(e.Args, "-i") || !slices.Contains(e.Args, "--rm") {
+		t.Fatalf("vector input changed: %q", e.Args)
+	}
+}
+
+// TestAutoYes: AutoYes is true only when -y or --yes is one of the launcher's own options:
+// before the package for npx, npm exec and npm x; before "--" for dnx, whose options may follow
+// the package. The flag of the server, after the package or after "--", is not one, and it
+// changes neither the identity nor pinned.
+func TestAutoYes(t *testing.T) {
+	t.Parallel()
+	ctx := Context{Home: "/home/alice"}
+	for _, tc := range []struct {
+		name, cmd string
+		args      []string
+		want      bool
+	}{
+		{"npx -y", "npx", []string{"-y", "pkg"}, true},
+		{"npx --yes", "npx", []string{"--yes", "pkg@latest"}, true},
+		{"npx path", "/usr/bin/npx", []string{"--quiet", "-y", "pkg"}, true},
+		{"npm exec", "npm", []string{"exec", "--yes", "--", "pkg"}, true},
+		{"cmd shim", "cmd", []string{"/c", "npx", "-y", "pkg"}, true},
+		{"dnx", "dnx", []string{"-y", "Acme.Tool"}, true},
+		{"dnx after package", "dnx", []string{"Acme.Tool", "--yes"}, true},
+		{"server -y", "npx", []string{"pkg", "-y"}, false},
+		{"server after --", "npx", []string{"--", "pkg", "--yes"}, false},
+		{"package option value", "npx", []string{"-p", "pkg", "bin", "--yes"}, false},
+		{"dnx server after --", "dnx", []string{"Acme.Tool", "--", "-y"}, false},
+		{"uvx", "uvx", []string{"pkg", "-y"}, false},
+		{"docker", "docker", []string{"run", "-y", "image"}, false},
+		{"direct", "acme-mcp", []string{"-y"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l, err := LaunchID(Entry{Command: tc.cmd, Args: tc.args}, ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if l.AutoYes != tc.want {
+				t.Errorf("AutoYes = %v, want %v", l.AutoYes, tc.want)
+			}
+		})
+	}
+	with, err := LaunchID(Entry{Command: "npx", Args: []string{"-y", "pkg"}}, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	without, err := LaunchID(Entry{Command: "npx", Args: []string{"pkg"}}, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if with.ID != without.ID || *with.Pinned != *without.Pinned {
+		t.Errorf("-y changed the identity: %s %s", with.ID, without.ID)
+	}
+}

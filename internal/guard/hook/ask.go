@@ -1,0 +1,330 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package hook
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/secruna/secruna/pkg/secrets"
+)
+
+// GrantRef names the local grant of one action and one deciding rule (guard-runtime §4.4,
+// §12.2, SEC-29): Key is K = hex(sha256(F "\n" R))[:32].
+type GrantRef struct {
+	Key         string
+	Fingerprint string // F, the action fingerprint (version 1)
+	RuleID      string // R, the qualified deciding rule id
+	EventID     string // the id of the event that consumes or creates it
+}
+
+// GrantStore is the store of pending decisions and grants under state/grants/ (§12.2).
+type GrantStore interface {
+	// Consume consumes the unexpired grant of g whose fingerprint and rule equal g's, by an
+	// atomic rename; false when there is none or a concurrent call consumed it first.
+	Consume(ctx context.Context, g GrantRef) (bool, error)
+	// CreatePending writes a pending decision for g and returns its d_id.
+	CreatePending(ctx context.Context, g GrantRef) (string, error)
+}
+
+// NativePromptRow is one row of the capability table native_ask (§4.4, decision W5-38): a
+// client, surface, version range and event in which a person was observed to answer the
+// client's own prompt before the call ran, in the listed permission modes ("any" matches
+// every mode, an unknown one too).
+type NativePromptRow struct {
+	Client          string
+	Surface         string // cli, ide, ...; "any" matches every surface, an unknown one too
+	Versions        string // "any", a version, or comma-separated constraints such as ">=2.1.327, <=2.1.331"
+	Event           string
+	PermissionModes []string
+}
+
+// DefaultNativePrompt returns the rows of native_prompt in internal/guard/adapters/nativeprompt.yaml
+// (seeded from observed client runs, updated by the compatibility workflow). The file is outside this package,
+// which cannot embed it, so the rows are repeated here; TestNativePromptTableMatchesData fails
+// when the two differ.
+func DefaultNativePrompt() []NativePromptRow {
+	return []NativePromptRow{
+		{Client: "claude-code", Surface: "cli", Versions: ">=2.1.327, <=2.1.331", Event: "PreToolUse", PermissionModes: []string{"default"}},
+	}
+}
+
+// Resolver turns a decision into one outcome (§3.1) by the Ask resolution of §4.4.
+type Resolver struct {
+	// Grants is the local grant store; nil means no grant can be consumed or created, so an
+	// Ask that needs one fails under the failure rule.
+	Grants GrantStore
+	// NativePrompt is the capability table; the pipeline sets DefaultNativePrompt(). Nil or
+	// empty means no Ask resolves to the native prompt (the strict reading of §4.4).
+	NativePrompt []NativePromptRow
+	// Secrets is the redaction set of the messages; nil means the built-in set.
+	Secrets *secrets.Set
+}
+
+// Request is the decision of one hook call and the state the resolution reads. The decision
+// fields are the members of secruna.decision/v1 (policy-language A.7) that the resolution
+// needs; pkg/schema is not imported here because it pulls a JSON Schema validator onto the
+// hook's fast-path import graph, which guard-runtime §2.1 rule 3 forbids (initorder_test.go).
+type Request struct {
+	Decision            string // auto, ask, blocked
+	Mode                string // observe, enforce; the effective mode of the deciding rule
+	Route               string // self, approvers:<group>; set for ask
+	RuleID              string
+	Reason              string
+	ActionFingerprint   string
+	SessionMode         string // interactive, unattended
+	SkipNativePrompt    *bool
+	UnattendedTransform *bool
+
+	Client         string // claude-code, cursor, codex
+	Surface        string // cli, ide, ...; "" when unknown
+	ClientVersion  string // the client's version; "" when unknown, which matches no row of native_ask
+	Event          string // the native event, for example PreToolUse
+	PermissionMode string // the client's permission mode from the payload; "" when unknown
+	EventID        string // the id of the guard.decision event
+	AgentHint      string // the deciding rule's agent_hint
+	Paused         bool   // a pause is active (§12.4)
+	Enrolled       bool   // the device is enrolled with Control (P11)
+	OnErrorAllow   bool   // on_error: allow at a layer that may set it (§9.1)
+	StaleHours     int    // > 0: the policy is older than this many hours (SEC-159)
+}
+
+// Resolve returns the one outcome of req (§3.1, §4.4 steps 1, 2 and 3.1). Unknown decision
+// words, routes, modes and session modes take the strict reading: an unknown mode is enforce,
+// an unknown session is unattended, an unknown word or route is an internal error.
+func (r Resolver) Resolve(ctx context.Context, req Request) Result {
+	session := req.SessionMode
+	if session != string(ModeInteractive) {
+		session = string(ModeUnattended)
+	}
+
+	// Step 1: observe, or paused and not decided by a builtin rule (qualified id builtin/<id>,
+	// policy-language A.7). A paused decision without a rule id or with an unknown word cannot
+	// show that no builtin rule decided it, so it is an internal error, not a pause.
+	if req.Mode == "observe" {
+		return Result{Outcome: NoObjection, Enforced: OutcomeEnforced(NoObjection, req.Decision), Resolution: ResolutionNone}
+	}
+
+	if req.Paused {
+		if req.RuleID == "" || !slices.Contains([]string{"auto", "ask", "blocked"}, req.Decision) {
+			return internalError(session, req.OnErrorAllow)
+		}
+
+		if !strings.HasPrefix(req.RuleID, "builtin/") {
+			return Result{Outcome: NoObjection, Enforced: OutcomeEnforced(NoObjection, req.Decision), Resolution: ResolutionNone}
+		}
+	}
+
+	msg := MessageInput{Reason: req.Reason, RuleID: req.RuleID, Hint: req.AgentHint}
+
+	switch req.Decision {
+	case "auto":
+		if req.SkipNativePrompt != nil && *req.SkipNativePrompt {
+			msg.Situation = SituationPreApprove
+			return Result{Outcome: PreApprove, Enforced: true, Resolution: ResolutionNone, Message: Message(r.Secrets, msg)}
+		}
+
+		return Result{Outcome: NoObjection, Enforced: true, Resolution: ResolutionNone}
+	case "blocked":
+		if req.UnattendedTransform != nil && *req.UnattendedTransform {
+			return r.unattended(msg)
+		}
+
+		msg.Situation = SituationBlocked
+		return Result{Outcome: Deny, Enforced: true, Resolution: ResolutionNone, Message: Message(r.Secrets, msg)}
+	case "ask":
+		return r.ask(ctx, req, session, msg)
+	}
+
+	return internalError(session, req.OnErrorAllow)
+}
+
+// ask is steps 2 and 3.1 of the algorithm of §4.4.
+func (r Resolver) ask(ctx context.Context, req Request, session string, msg MessageInput) Result {
+	group, approvers := strings.CutPrefix(req.Route, "approvers:")
+
+	switch {
+	case req.Route == "self" && session == string(ModeUnattended):
+		return r.unattended(msg) // step 2.1
+	case req.Route == "self":
+		return r.local(ctx, req, session, msg, true)
+	case !approvers || group == "":
+		return internalError(session, req.OnErrorAllow)
+	case req.Enrolled:
+		// CBB-client-approvals: the approvals client of §4.4 steps 3.2 to 3.7 replaces this stub.
+		// Until then Control cannot be reached from the hook, which is on_unreachable: deny.
+		msg.Situation = SituationUnreachable
+		return Result{Outcome: Deny, Enforced: true, Resolution: ResolutionUnreachableDenied, Message: Message(r.Secrets, msg)}
+	case session == string(ModeUnattended):
+		return r.unattended(msg) // step 3.1, unattended
+	}
+
+	return r.local(ctx, req, session, msg, false) // step 3.1, interactive: step 2.2, never the native prompt
+}
+
+// local is steps 2.2 to 2.4: consume a matching grant, else the native prompt where the table
+// lists it and native is true, else a pending decision.
+func (r Resolver) local(ctx context.Context, req Request, session string, msg MessageInput, native bool) Result {
+	if req.ActionFingerprint == "" || req.RuleID == "" {
+		return internalError(session, req.OnErrorAllow)
+	}
+
+	sum := sha256.Sum256([]byte(req.ActionFingerprint + "\n" + req.RuleID))
+	ref := GrantRef{Key: hex.EncodeToString(sum[:])[:32], Fingerprint: req.ActionFingerprint, RuleID: req.RuleID, EventID: req.EventID}
+
+	// An unreadable grant store is no grant (§9.2, state_unreadable).
+	if r.Grants != nil {
+		if ok, err := r.Grants.Consume(ctx, ref); err == nil && ok {
+			return Result{Outcome: AllowByGrant, Enforced: true, Resolution: ResolutionLocalGrant}
+		}
+	}
+
+	msg.StaleHours = req.StaleHours
+
+	if native && nativeAsk(r.NativePrompt, req) {
+		msg.Situation = SituationAskNative
+		return Result{Outcome: AskNative, Enforced: true, Resolution: ResolutionNativePrompt, Message: Message(r.Secrets, msg)}
+	}
+
+	if r.Grants == nil {
+		return internalError(session, req.OnErrorAllow)
+	}
+
+	did, err := r.Grants.CreatePending(ctx, ref)
+	if err != nil || did == "" {
+		return internalError(session, req.OnErrorAllow)
+	}
+
+	msg.Situation, msg.DecisionID = SituationGrantNeeded, did
+
+	return Result{
+		Outcome: DenyGrantNeeded, Enforced: true, Resolution: ResolutionLocalGrantPending, DecisionID: did,
+		Message: Message(r.Secrets, msg),
+	}
+}
+
+// unattended is the deny of an Ask that no person can answer (§4.4 steps 2.1 and 3.1).
+func (r Resolver) unattended(msg MessageInput) Result {
+	msg.Situation = SituationUnattended
+	return Result{Outcome: Deny, Enforced: true, Resolution: ResolutionUnattendedBlocked, Message: Message(r.Secrets, msg)}
+}
+
+// neverNative reports the Claude Code permission modes that §4.4 never lists: the client does
+// not prompt a person in them, so not even a row with mode "any" matches them.
+func neverNative(client, mode string) bool {
+	switch mode {
+	case "acceptEdits", "auto", "dontAsk", "bypassPermissions":
+		return client == "claude-code"
+	}
+
+	return false
+}
+
+// nativeAsk is native_ask(client, event, mode) of §4.4 for the client, surface and version of
+// req: true only for a listed row. An unknown surface matches only "any"; an unknown or
+// unparsable version, and a malformed range, match nothing.
+func nativeAsk(rows []NativePromptRow, req Request) bool {
+	if neverNative(req.Client, req.PermissionMode) {
+		return false
+	}
+
+	for _, row := range rows {
+		if row.Client != req.Client || row.Event != req.Event {
+			continue
+		}
+
+		if row.Surface != "any" && (req.Surface == "" || row.Surface != req.Surface) {
+			continue
+		}
+
+		mode := slices.Contains(row.PermissionModes, "any") ||
+			(req.PermissionMode != "" && slices.Contains(row.PermissionModes, req.PermissionMode))
+		if mode && inVersions(row.Versions, req.ClientVersion) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// inVersions reports whether version satisfies every comma-separated constraint of versions
+// (operators >=, <=, >, <, = or none; dotted numeric versions, missing parts are 0). "any"
+// matches every parsable version.
+func inVersions(versions, version string) bool {
+	v, ok := parseVersion(version)
+	if !ok {
+		return false
+	}
+
+	if versions == "any" {
+		return true
+	}
+
+	for c := range strings.SplitSeq(versions, ",") {
+		c = strings.TrimSpace(c)
+		op := strings.TrimRight(c[:len(c)-len(strings.TrimLeft(c, "<>="))], " ")
+
+		want, ok := parseVersion(strings.TrimSpace(c[len(op):]))
+		if !ok {
+			return false
+		}
+
+		cmp := slices.Compare(pad(v, len(want)), pad(want, len(v)))
+
+		switch op {
+		case ">=":
+			ok = cmp >= 0
+		case "<=":
+			ok = cmp <= 0
+		case ">":
+			ok = cmp > 0
+		case "<":
+			ok = cmp < 0
+		case "=", "":
+			ok = cmp == 0
+		default:
+			ok = false
+		}
+
+		if !ok {
+			return false
+		}
+	}
+
+	return true
+}
+
+// parseVersion parses a dotted numeric version of at most eight parts.
+func parseVersion(s string) ([]int, bool) {
+	parts := strings.Split(s, ".")
+	if s == "" || len(parts) > 8 {
+		return nil, false
+	}
+
+	out := make([]int, len(parts))
+
+	for i, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 || len(p) > 9 || p[0] == '+' {
+			return nil, false
+		}
+
+		out[i] = n
+	}
+
+	return out, true
+}
+
+// pad returns v extended with zeros to at least n parts.
+func pad(v []int, n int) []int {
+	for len(v) < n {
+		v = append(v, 0)
+	}
+
+	return v
+}

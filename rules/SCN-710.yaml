@@ -1,0 +1,37 @@
+schema: secruna.rule/v1
+id: SCN-710
+version: 1
+title: Scan configuration changed in this pull request
+target: repo
+priority: must
+release: scan-0.1
+asi: [ASI04]
+tags: [repo, configuration]
+confidence: high
+severity:
+  default: high
+  cases: []
+  modifiers: []
+description:
+  checks: "Only when the caller passes --config-changed PATH (the GitHub Action does on pull_request events): .secruna/scan.yaml, the baseline file or a file under .secruna/rules/ differs between the base and the head commit. The scan itself used the copies of the base commit."
+  rationale: "A pull request could add a dangerous configuration together with the suppression, baseline entry or rule change that hides it. The head's scan configuration is not read; its change is shown for review instead."
+  false_positives: "None by construction: the finding states a fact about the pull request. It is expected on a pull request whose purpose is to change the scan configuration."
+remediation: "Review the change to the scan configuration separately. It takes effect after it is merged; this pull request was scanned with the configuration of the base branch."
+references:
+  - { title: "OWASP Top 10 for Agentic Applications", url: "https://genai.owasp.org/", kind: standard }
+match:
+  detector: config_changed
+report:
+  message: "The scan configuration file {{path}} changed in this pull request; the scan used the copy of the base commit."
+  location: detector
+  evidence:
+    path: { from: detector }
+  fingerprint:
+    discriminator: "{{path}}"
+tests:
+  - { case: tp-1-scan-yaml, kind: true_positive, description: "A changed .secruna/scan.yaml is one high finding" }
+  - { case: tp-2-baseline-and-rules, kind: true_positive, description: "A changed baseline and a changed custom rule file are one finding each" }
+  - { case: tp-3-deleted-config, kind: true_positive, description: "A deleted .secruna/scan.yaml is reported although the head has no such file" }
+  - { case: tn-1-no-flag, kind: true_negative, description: "Without --config-changed a scan configuration in the tree is not a finding" }
+  - { case: tn-2-hook-only, kind: true_negative, description: "A pull request that changes only agent configuration yields no SCN-710" }
+  - { case: tn-3-empty-list, kind: true_negative, description: "An empty --config-changed list yields no finding" }

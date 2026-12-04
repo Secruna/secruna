@@ -1,0 +1,16 @@
+# Data list (scan-engine §4.11): refs of uses: that name a branch (§3.4 producer rule 1).
+list: gha_branch_like_refs
+version: 1
+kind: literals
+source: docs/architecture/scan-engine.md §3.4
+entries:
+  - {value: main}
+  - {value: master}
+  - {value: trunk}
+  - {value: develop}
+  - {value: dev}
+  - {value: beta}
+  - {value: canary}
+  - {value: next}
+  - {value: latest}
+  - {value: nightly}

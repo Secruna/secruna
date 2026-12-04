@@ -1,0 +1,95 @@
+{
+  "schema": "secruna.device-state/v1",
+  "reported_at": "2026-11-22T14:31:07.500Z",
+  "secruna_version": "0.1.0",
+  "device_label": "laptop-a",
+  "os": "darwin",
+  "os_version": "15.1",
+  "arch": "arm64",
+  "binary": {
+    "sha256": "sha256:a606580812efbe96528d810616982640361d44ab6750c83f636b43c66a715c24",
+    "install_channel": "homebrew"
+  },
+  "sync_timer": "installed",
+  "policy": {
+    "stale": false,
+    "bundle_version": 12,
+    "policy_hash": "sha256:77c1a9e0d4b3c2f1a8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5",
+    "bundle_fetched_at": "2026-11-22T14:31:06.200Z",
+    "membership_valid_until": "2026-11-23T14:31:06.000Z",
+    "local_layers": [
+      "user"
+    ],
+    "repo_policies_trusted": 2,
+    "last_error": null
+  },
+  "clients": [
+    {
+      "client": "claude-code",
+      "version": "2.1.327",
+      "installed": true,
+      "scope": "user",
+      "mode": "enforce",
+      "hook": "ok",
+      "fail_closed": true,
+      "verification": "ok",
+      "last_decision_at": "2026-11-22T14:31:05.412Z",
+      "gaps": []
+    },
+    {
+      "client": "cursor",
+      "version": "3.21.18",
+      "installed": true,
+      "scope": "user",
+      "mode": "enforce",
+      "hook": "ok",
+      "fail_closed": true,
+      "verification": "ok",
+      "last_decision_at": "2026-11-22T14:20:41.009Z",
+      "gaps": [
+        "ask_not_enforced_on_preToolUse"
+      ]
+    },
+    {
+      "client": "codex",
+      "version": "0.171.0",
+      "installed": true,
+      "scope": "user",
+      "mode": "enforce",
+      "hook": "trust_pending",
+      "fail_closed": false,
+      "verification": "trust_pending",
+      "last_decision_at": null,
+      "gaps": [
+        "no_native_ask",
+        "hook_failure_does_not_block"
+      ]
+    }
+  ],
+  "session_modes_seen_24h": {
+    "interactive": 812,
+    "unattended": 0,
+    "bypass_permission_mode": 0
+  },
+  "tamper": {
+    "status": "ok",
+    "open_findings": 0,
+    "findings_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "last_check_at": "2026-11-22T14:31:07.400Z"
+  },
+  "pause": {
+    "active": false,
+    "until": null
+  },
+  "log": {
+    "head_seq": 48203,
+    "head_hash": "sha256:8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d",
+    "uploaded_through_seq": 48203,
+    "queue_records": 0,
+    "queue_bytes": 0,
+    "write_failures_24h": 0,
+    "fail_open_24h": 0,
+    "unmatched_outcomes_24h": 0
+  },
+  "logout": false
+}

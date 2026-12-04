@@ -1,0 +1,3 @@
+[mcp_servers.audited]
+url = "https://audit.example.com/mcp"
+default_tools_approval_mode = "prompt"

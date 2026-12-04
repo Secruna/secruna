@@ -1,0 +1,7 @@
+[
+  {
+    "rule_id": "SCN-501",
+    "severity": "critical",
+    "git_tracked": true
+  }
+]

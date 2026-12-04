@@ -1,0 +1,31 @@
+More load problems than a message may quote: 25 imports that do not exist.
+-- pkg/a/a.go --
+package a
+
+import (
+	_ "nosuch/p01"
+	_ "nosuch/p02"
+	_ "nosuch/p03"
+	_ "nosuch/p04"
+	_ "nosuch/p05"
+	_ "nosuch/p06"
+	_ "nosuch/p07"
+	_ "nosuch/p08"
+	_ "nosuch/p09"
+	_ "nosuch/p10"
+	_ "nosuch/p11"
+	_ "nosuch/p12"
+	_ "nosuch/p13"
+	_ "nosuch/p14"
+	_ "nosuch/p15"
+	_ "nosuch/p16"
+	_ "nosuch/p17"
+	_ "nosuch/p18"
+	_ "nosuch/p19"
+	_ "nosuch/p20"
+	_ "nosuch/p21"
+	_ "nosuch/p22"
+	_ "nosuch/p23"
+	_ "nosuch/p24"
+	_ "nosuch/p25"
+)

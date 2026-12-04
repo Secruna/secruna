@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "./scripts/guard.sh",
+        "powershell": "./scripts/guard.ps1",
+        "cwd": ".",
+        "timeoutSec": 30,
+        "matcher": "bash|edit"
+      }
+    ],
+    "sessionStart": [{ "type": "command", "exec": "node", "args": ["scripts/start.js", "--mode", "it's"] }]
+  }
+}

@@ -1,0 +1,7 @@
+sandbox_mode = "workspace-write"
+
+[sandbox_workspace_write]
+network_access = true
+
+[network_proxy]
+allowed_domains = ["registry.example.com", "*"]

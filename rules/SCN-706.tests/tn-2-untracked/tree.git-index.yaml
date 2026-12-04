@@ -1,0 +1,3 @@
+# The index is readable, but neither .env nor .codex/auth.json is in it: both are the developer's own. The
+# tracked project settings give the scan a file node to test.
+tracked: [README.md, .claude/settings.json]

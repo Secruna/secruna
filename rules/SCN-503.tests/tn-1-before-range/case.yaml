@@ -1,0 +1,11 @@
+description: postmark-mcp@1.0.15 is before the malicious range
+feed:
+  feed_version: 3
+  published_at: "2026-11-20T08:00:00.000Z"
+  entries:
+    - id: SKB-2025-0001
+      kind: malicious
+      status: active
+      source_urls: ["https://advisories.example.com/SKB-2025-0001"]
+      match:
+        - { type: package, ecosystem: npm, name: postmark-mcp, affected: [{ introduced: "1.0.16" }] }

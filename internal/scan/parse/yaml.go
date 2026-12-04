@@ -1,0 +1,387 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package parse
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"regexp"
+	"strconv"
+	"strings"
+
+	yaml "go.yaml.in/yaml/v3"
+)
+
+// The yaml parser of scan-engine §3.1: workflow files,
+// action.yml, compose files and Taskfiles become a tree whose keys and values
+// carry the line and column of their yaml.Node. Anchors, aliases and merge
+// keys are resolved under the limits of §3.2, counted while expanding; only
+// the first document is used (rule 3). Values are addressed by JSON pointer
+// (RFC 6901) over the decoded document.
+
+// YAMLKind is the type of a value in a YAML tree.
+type YAMLKind uint8
+
+// The kinds of YAML values. The scalar kinds follow the YAML 1.2 core schema
+// of the library, so that on, yes and off are strings.
+const (
+	YAMLMap YAMLKind = iota + 1
+	YAMLSeq
+	YAMLString
+	YAMLInt
+	YAMLFloat
+	YAMLBool
+	YAMLNull
+	YAMLOther // timestamps, binary and explicitly tagged scalars; Tag says which
+)
+
+// YAMLPos is a 1-based line and column; columns count Unicode code points
+// after the BOM is removed.
+type YAMLPos struct{ Line, Column int }
+
+// YAMLValue is one value of the tree. A value reached through an alias or a
+// merge key is a copy that keeps the position of its anchored source.
+type YAMLValue struct {
+	Kind YAMLKind
+	// Tag is the short tag of the node (!!str, !!int, !!map, or a local tag).
+	Tag string
+	// Text is the scalar text: decoded for quoted scalars, as written otherwise.
+	Text    string
+	Pos     YAMLPos
+	Members []YAMLMember // YAMLMap: merged keys first, then the explicit keys in source order
+	Elems   []*YAMLValue // YAMLSeq
+	// blockScalar preserves literal/folded style for script source positions.
+	blockScalar bool
+}
+
+// YAMLMember is one key of a mapping. A non-string key is named by its
+// scalar text.
+type YAMLMember struct {
+	Name   string
+	KeyPos YAMLPos
+	Value  *YAMLValue
+}
+
+// YAMLDoc is the first document of a YAML file. Root is nil for a file
+// without a document.
+type YAMLDoc struct {
+	Root *YAMLValue
+}
+
+var yamlErrorLine = regexp.MustCompile(`^yaml: line ([0-9]+): `)
+
+// YAML parses one YAML file after the pre-scan of §3.2. It returns the tree
+// and warnings (yaml_multi_document, duplicate_key), or no tree and exactly
+// one diagnostic that replaces the parse.
+func YAML(ctx context.Context, in Input) (*YAMLDoc, []Diagnostic) {
+	data := bytes.TrimPrefix(in.Data, []byte("\xEF\xBB\xBF"))
+	pre := in
+	pre.Data, pre.Syntax = data, SyntaxYAML
+	if d, ok := Prescan(ctx, pre); !ok {
+		return nil, []Diagnostic{d}
+	}
+	at := Location{Unit: in.Unit, Path: in.Path}
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	var first yaml.Node
+	if err := dec.Decode(&first); err != nil {
+		if errors.Is(err, io.EOF) {
+			return &YAMLDoc{}, nil
+		}
+		return nil, []Diagnostic{yamlSyntaxError(at, err)}
+	}
+	doc := &YAMLDoc{}
+	b := &yamlBuilder{ctx: ctx, at: at}
+	if len(first.Content) > 0 {
+		root, d := b.build(first.Content[0], 1)
+		if d != nil {
+			return nil, []Diagnostic{*d}
+		}
+		doc.Root = root
+	}
+	var next yaml.Node
+	if err := dec.Decode(&next); !errors.Is(err, io.EOF) {
+		multi := at
+		multi.Line = next.Line
+		if err != nil {
+			multi.Line = yamlSyntaxError(at, err).Line
+		}
+		b.diags = append(b.diags, NewDiagnostic(CodeYAMLMultiDocument, multi, "only the first document is used"))
+	}
+	return doc, b.diags
+}
+
+// yamlSyntaxError converts a library error ("yaml: line 3: <reason>") into a
+// parse_error at that line; the reason is cleaned by NewDiagnostic.
+func yamlSyntaxError(at Location, err error) Diagnostic {
+	msg := err.Error()
+	if m := yamlErrorLine.FindStringSubmatch(msg); m != nil {
+		at.Line, _ = strconv.Atoi(m[1])
+		msg = msg[len(m[0]):]
+	}
+	return NewDiagnostic(CodeParseError, at, strings.TrimPrefix(msg, "yaml: "))
+}
+
+// yamlBuilder converts yaml.Node trees into YAMLValue trees and counts nodes
+// after alias expansion and alias references, so that an alias bomb stops
+// at the first limit it reaches.
+type yamlBuilder struct {
+	ctx     context.Context
+	at      Location
+	nodes   int
+	aliases int
+	path    []string // pointer segments of the value being built
+	diags   []Diagnostic
+	// dups holds the source keys already reported as duplicate_key, so that a
+	// mapping expanded again through an alias does not repeat the warning.
+	dups map[*yaml.Node]bool
+}
+
+// yamlCheckNodes is how often, in nodes, the builder checks the context.
+const yamlCheckNodes = 4096
+
+func (b *yamlBuilder) fail(n *yaml.Node, code Code, msg string) *Diagnostic {
+	at := b.at
+	at.Line, at.Column = n.Line, n.Column
+	d := NewDiagnostic(code, at, msg)
+	return &d
+}
+
+func (b *yamlBuilder) limit(n *yaml.Node, l Limit) *Diagnostic {
+	d := b.fail(n, CodeParseLimitExceeded, "limit: "+string(l))
+	d.Limit = l
+	return d
+}
+
+func (b *yamlBuilder) pointer() string {
+	var s strings.Builder
+	for _, seg := range b.path {
+		s.WriteByte('/')
+		s.WriteString(strings.ReplaceAll(strings.ReplaceAll(seg, "~", "~0"), "/", "~1"))
+	}
+	return s.String()
+}
+
+func yamlScalarKind(tag string) YAMLKind {
+	switch tag {
+	case "!!str":
+		return YAMLString
+	case "!!int":
+		return YAMLInt
+	case "!!float":
+		return YAMLFloat
+	case "!!bool":
+		return YAMLBool
+	case "!!null":
+		return YAMLNull
+	default:
+		return YAMLOther
+	}
+}
+
+// build converts the node at the given nesting depth; an alias is expanded
+// into a copy of its anchored node.
+func (b *yamlBuilder) build(n *yaml.Node, depth int) (*YAMLValue, *Diagnostic) {
+	for n.Kind == yaml.AliasNode {
+		b.aliases++
+		if b.aliases > MaxYAMLAliases {
+			return nil, b.limit(n, LimitYAMLAliases)
+		}
+		if n.Alias == nil {
+			return nil, b.fail(n, CodeParseError, "unknown anchor")
+		}
+		n = n.Alias
+	}
+	if depth > MaxDepth {
+		return nil, b.limit(n, LimitDepth)
+	}
+	b.nodes++
+	if b.nodes > MaxYAMLNodes {
+		return nil, b.limit(n, LimitYAMLNodes)
+	}
+	if b.nodes%yamlCheckNodes == 0 && b.ctx.Err() != nil {
+		return nil, b.fail(n, CodeParseTimeout, "parse wall-time budget exceeded")
+	}
+	v := &YAMLValue{Tag: n.ShortTag(), Pos: YAMLPos{Line: n.Line, Column: n.Column}}
+	switch n.Kind {
+	case yaml.ScalarNode:
+		v.Kind, v.Text = yamlScalarKind(v.Tag), n.Value
+		v.blockScalar = n.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0
+	case yaml.SequenceNode:
+		v.Kind = YAMLSeq
+		v.Elems = make([]*YAMLValue, 0, len(n.Content))
+		for i, c := range n.Content {
+			b.path = append(b.path, strconv.Itoa(i))
+			e, d := b.build(c, depth+1)
+			b.path = b.path[:len(b.path)-1]
+			if d != nil {
+				return nil, d
+			}
+			v.Elems = append(v.Elems, e)
+		}
+	case yaml.MappingNode:
+		v.Kind = YAMLMap
+		if d := b.mapping(v, n, depth); d != nil {
+			return nil, d
+		}
+	case yaml.DocumentNode, yaml.AliasNode:
+		return nil, b.fail(n, CodeParseError, "unexpected node")
+	default:
+		return nil, b.fail(n, CodeParseError, "unexpected node")
+	}
+	return v, nil
+}
+
+// isYAMLMerge reports whether a key node is the merge key <<.
+func isYAMLMerge(k *yaml.Node) bool {
+	return k.Kind == yaml.ScalarNode && k.Value == "<<" && k.ShortTag() == "!!merge"
+}
+
+// mapping fills the members of v. Explicit keys win over merged keys; among
+// merged mappings the earlier one wins. A repeated explicit key keeps the
+// last value and emits duplicate_key.
+func (b *yamlBuilder) mapping(v *YAMLValue, n *yaml.Node, depth int) *Diagnostic {
+	var explicit, merged []YAMLMember
+	index := map[string]int{}
+	mergedSeen := map[string]bool{}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		kn, vn := n.Content[i], n.Content[i+1]
+		key, d := b.build(kn, depth+1)
+		if d != nil {
+			return d
+		}
+		if key.Kind == YAMLMap || key.Kind == YAMLSeq {
+			return b.fail(kn, CodeParseError, "complex mapping key")
+		}
+		b.path = append(b.path, key.Text)
+		val, d := b.build(vn, depth+1)
+		if d == nil && isYAMLMerge(kn) {
+			d = b.merge(kn, val, &merged, mergedSeen)
+		} else if d == nil {
+			m := YAMLMember{Name: key.Text, KeyPos: key.Pos, Value: val}
+			if j, dup := index[key.Text]; dup {
+				b.duplicate(kn)
+				explicit[j] = m
+			} else {
+				index[key.Text] = len(explicit)
+				explicit = append(explicit, m)
+			}
+		}
+		b.path = b.path[:len(b.path)-1]
+		if d != nil {
+			return d
+		}
+	}
+	for _, m := range merged {
+		if _, overridden := index[m.Name]; !overridden {
+			v.Members = append(v.Members, m)
+		}
+	}
+	v.Members = append(v.Members, explicit...)
+	return nil
+}
+
+// duplicate emits duplicate_key for a source key the first time it is met;
+// anchors precede their aliases, so the pointer is the anchored mapping's.
+func (b *yamlBuilder) duplicate(kn *yaml.Node) {
+	if b.dups[kn] {
+		return
+	}
+	if b.dups == nil {
+		b.dups = map[*yaml.Node]bool{}
+	}
+	b.dups[kn] = true
+	d := b.fail(kn, CodeDuplicateKey, "duplicate mapping key, the last value is used")
+	d.Key = b.pointer()
+	b.diags = append(b.diags, *d)
+}
+
+// merge adds the members of a merge value (a mapping or a sequence of
+// mappings) that no earlier merged mapping set.
+func (b *yamlBuilder) merge(kn *yaml.Node, val *YAMLValue, merged *[]YAMLMember, seen map[string]bool) *Diagnostic {
+	sources := []*YAMLValue{val}
+	if val.Kind == YAMLSeq {
+		sources = val.Elems
+	}
+	for _, s := range sources {
+		if s.Kind != YAMLMap {
+			return b.fail(kn, CodeParseError, "merge value is not a mapping")
+		}
+		for _, m := range s.Members {
+			if !seen[m.Name] {
+				seen[m.Name] = true
+				*merged = append(*merged, m)
+			}
+		}
+	}
+	return nil
+}
+
+// Lookup resolves an RFC 6901 pointer against the tree.
+func (d *YAMLDoc) Lookup(pointer string) (*YAMLValue, bool) {
+	if d == nil || d.Root == nil || (pointer != "" && pointer[0] != '/') {
+		return nil, false
+	}
+	v := d.Root
+	if pointer == "" {
+		return v, true
+	}
+	for _, raw := range strings.Split(pointer[1:], "/") {
+		seg, ok := unescapePointer(raw)
+		if !ok {
+			return nil, false
+		}
+		if v = v.child(seg); v == nil {
+			return nil, false
+		}
+	}
+	return v, true
+}
+
+func (v *YAMLValue) child(seg string) *YAMLValue {
+	switch v.Kind {
+	case YAMLMap:
+		for _, m := range v.Members {
+			if m.Name == seg {
+				return m.Value
+			}
+		}
+	case YAMLSeq:
+		if seg == "" || (len(seg) > 1 && seg[0] == '0') || strings.TrimLeft(seg, "0123456789") != "" {
+			return nil
+		}
+		if i, err := strconv.Atoi(seg); err == nil && i < len(v.Elems) {
+			return v.Elems[i]
+		}
+	case YAMLString, YAMLInt, YAMLFloat, YAMLBool, YAMLNull, YAMLOther:
+		return nil
+	}
+	return nil
+}
+
+// unescapePointer decodes ~1 and ~0 of one pointer segment; any other use
+// of ~ is invalid.
+func unescapePointer(s string) (string, bool) {
+	if !strings.Contains(s, "~") {
+		return s, true
+	}
+	var out strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != '~' {
+			out.WriteByte(s[i])
+			continue
+		}
+		if i+1 == len(s) || (s[i+1] != '0' && s[i+1] != '1') {
+			return "", false
+		}
+		if s[i+1] == '0' {
+			out.WriteByte('~')
+		} else {
+			out.WriteByte('/')
+		}
+		i++
+	}
+	return out.String(), true
+}

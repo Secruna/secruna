@@ -1,0 +1,5 @@
+{
+  "env": {
+    "SECRUNA_HOME": "/tmp/acme-prepared-711/managed"
+  }
+}

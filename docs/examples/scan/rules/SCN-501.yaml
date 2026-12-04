@@ -1,0 +1,72 @@
+# Example built-in rule, purely declarative (secruna.rule/v1).
+# Repository location: rules/SCN-501.yaml; co-located tests: rules/SCN-501.tests/<case>/
+schema: secruna.rule/v1
+id: SCN-501
+version: 1
+title: Hard-coded secret in MCP server configuration
+target: mcp
+priority: must
+release: scan-0.1
+asi: [ASI03]
+tags: [secrets, mcp]
+confidence: high
+severity:
+  default: high
+  cases:
+    - id: tracked
+      when: { path: /git_tracked, equals: true }
+      severity: critical
+      note: "The file is tracked by git: the secret is in the repository history and must be rotated."
+  managed_scope: keep   # a literal secret in an administrator-deployed file is still a secret
+description:
+  checks: >-
+    In every normalised MCP server entry of every client and scope: the values of env.*, headers.*
+    (Codex http_headers.* is normalised into headers), auth.* (Cursor) and oauth client secrets, each
+    element of args[], and the url (userinfo and query parameters) are tested against the secret
+    patterns of pkg/secrets. References such as ${VAR}, ${env:VAR}, $VAR and placeholders never match;
+    the default inside ${VAR:-default} is tested as a literal.
+  rationale: >-
+    A literal credential in an MCP configuration file is readable by every process and every agent tool
+    with file access, and when the file is committed it is in the history of every clone. GitGuardian
+    counted 24,008 unique secrets in public MCP configuration files, 2,117 of them valid.
+  false_positives: >-
+    Example or dummy values that happen to match a prefix. Placeholder detection and minimum length and
+    entropy reduce them. Scan never calls the provider, so the finding says "looks like", never "valid".
+remediation: >-
+  Rotate this credential now if the file has ever been committed or shared. Replace the literal with an
+  environment reference (${VAR}, ${env:VAR}) or a credential helper, and keep the value in the operating
+  system's credential store or a secrets manager.
+references:
+  - title: "GitGuardian: AI coding agents and credential security"
+    url: https://blog.gitguardian.com/ai-coding-agents-credential-security
+    kind: research
+  - title: "GitGuardian: The State of Secrets Sprawl 2026"
+    url: https://blog.gitguardian.com/the-state-of-secrets-sprawl-2026-pr
+    kind: research
+match:
+  subject:
+    kind: mcp_server
+    each: [/env/*, /headers/*, /auth/*, /oauth/client_secret, /args/*, /url]
+  where:
+    all_of:
+      - { value: "", type: string }
+      - { value: "", secret: true }
+report:
+  message: "MCP server \"{{server}}\" ({{client}}) has a literal credential in {{field}}: looks like {{secret.pattern}} ({{secret.prefix4}}…, {{secret.length}} characters)."
+  location: value
+  evidence:
+    server: { from: "path:/name", upload: true }
+    client: { from: "path:/client", upload: true }
+    field: { from: value_pointer, fn: dotted, upload: true }
+    secret: { from: value, fn: secret_summary }
+    git_tracked: { from: "path:/git_tracked", upload: true }
+  # No discriminator: rule id + path + stable key of the value identify the finding.
+tests:
+  - { case: tp-1-env-literal, kind: true_positive, description: ".mcp.json env value that matches password_pair" }
+  - { case: tp-2-header-bearer, kind: true_positive, description: "Cursor mcp.json Authorization header with a literal bearer token" }
+  - { case: tp-3-codex-http-headers, kind: true_positive, description: "Codex config.toml mcp_servers.x.http_headers literal token (TOML key location)" }
+  - { case: tp-4-url-userinfo, kind: true_positive, description: "Remote URL with user:password@ userinfo" }
+  - { case: tn-1-env-reference, kind: true_negative, description: "${LINEAR_API_KEY} reference in env" }
+  - { case: tn-2-cursor-env-syntax, kind: true_negative, description: "${env:API_KEY} reference (Cursor syntax)" }
+  - { case: tn-3-placeholder, kind: true_negative, description: "YOUR_API_KEY placeholder and empty value" }
+  - { case: tn-4-codex-env-var-name, kind: true_negative, description: "Codex bearer_token_env_var holds a variable name, not a value" }

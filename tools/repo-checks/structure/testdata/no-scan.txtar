@@ -1,0 +1,11 @@
+No package under internal/scan: rule R5 would check nothing, which is not a pass.
+-- internal/cli/cli.go --
+package cli; import _ "github.com/secruna/secruna/pkg/a"
+-- internal/scan/discover/discover.go --
+-- internal/scan/engine/engine.go --
+-- internal/scan/engine/engine_test.go --
+-- internal/scan/feed/feed.go --
+-- internal/scan/github/github.go --
+-- internal/scan/github/github_test.go --
+-- internal/scan/github/ghsim/ghsim.go --
+-- internal/scan/introspect/introspect.go --

@@ -1,0 +1,1 @@
+fail.yaml:6:5: POL-I002 tests-run: cursor: not enforceable: the client has no hook for this action

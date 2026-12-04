@@ -1,0 +1,48 @@
+# Example 4 - MCP servers: listed, pinned by launch_id, per-tool decisions. The same registry drives the
+# Control MCP gateway (blocked = off, ask = approve, auto = auto).
+version: 1
+name: mcp-governed
+mode: enforce
+
+mcp:
+  unlisted: blocked
+  servers:
+    github:
+      identity: "sl1:de4cghcb09mbxbdtw94n8dgr1g"     # launch_id of https://api.githubcopilot.com/mcp
+      default: ask
+      tools:
+        "get_*": auto
+        "list_*": auto
+        "search_*": auto
+        "create_pull_request": ask
+        "merge_pull_request": { ask: { approvers: leads } }
+        "delete_*": blocked
+    docs-search:
+      default: auto                      # read-only knowledge server
+    postgres-dev:
+      default: ask
+      tools: { "query": ask }
+
+rules:
+  - id: pg-no-ddl
+    when: { kind: mcp_call, mcp: { server: postgres-dev, tool: query, arg_matches: { sql: "(?i)\\b(drop|truncate|alter|grant)\\b" } } }
+    then: blocked
+    reason: "Schema-changing SQL is not allowed through the agent."
+
+  - id: pg-select-auto
+    when: { kind: mcp_call, mcp: { server: postgres-dev, tool: query, arg_matches: { sql: "(?i)^\\s*select\\b" } } }
+    then: auto
+    reason: "Read-only query on the development database."
+
+tests:
+  - { action: { mcp: "github.search_code", identity: "sl1:de4cghcb09mbxbdtw94n8dgr1g" },          expect: auto }
+  - { action: { mcp: "github.create_pull_request", identity: "sl1:de4cghcb09mbxbdtw94n8dgr1g" },  expect: ask }
+  - { action: { mcp: "github.merge_pull_request", identity: "sl1:de4cghcb09mbxbdtw94n8dgr1g" },   expect: { ask: { approvers: leads } } }
+  - { action: { mcp: "github.delete_repository", identity: "sl1:de4cghcb09mbxbdtw94n8dgr1g" },    expect: blocked }
+  - { action: { mcp: "github.push_files", identity: "sl1:de4cghcb09mbxbdtw94n8dgr1g" },           expect: ask }
+  - { action: { mcp: "postgres-dev.query", args: { sql: "SELECT * FROM users LIMIT 5" } },        expect: auto }
+  - { action: { mcp: "postgres-dev.query", args: { sql: "DROP TABLE users" } },                   expect: blocked }
+  - { action: { mcp: "postgres-dev.query", args: { sql: "SELECT 1; DROP TABLE users" } },         expect: blocked }
+  - { action: { mcp: "postgres-dev.query", args: { sql: "UPDATE users SET a = 1" } },             expect: ask }
+  - { action: { mcp: "slack.post_message" },                                                      expect: blocked }
+  - { action: { mcp: "github.search_code", identity: "sl1:3cjv6sjz56dem6j3wamgf1w3t3" },          expect: { decision: blocked, rule: default/mcp.unlisted } }

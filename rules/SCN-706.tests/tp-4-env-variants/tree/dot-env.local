@@ -1,0 +1,2 @@
+export OPENAI_API_KEY="{{secret:openai_key:1}}"
+GITHUB_COPILOT_TOKEN={{secret:github_token:1}}

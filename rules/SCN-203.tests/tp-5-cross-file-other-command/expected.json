@@ -1,0 +1,24 @@
+[
+  {
+    "rule_id": "SCN-203",
+    "severity": "medium",
+    "location": { "path": ".cursor/environment.json" },
+    "evidence": {
+      "file": ".cursor/environment.json",
+      "command_redacted": "make bootstrap",
+      "dangerous_patterns": [],
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-203",
+    "severity": "medium",
+    "location": { "path": ".cursor/worktrees.json" },
+    "evidence": {
+      "file": ".cursor/worktrees.json",
+      "command_redacted": "npm ci",
+      "dangerous_patterns": [],
+      "severity_modifiers": []
+    }
+  }
+]

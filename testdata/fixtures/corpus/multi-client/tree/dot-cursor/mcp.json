@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "tickets": {
+      "url": "http://mcp.example.com/sse"
+    }
+  }
+}

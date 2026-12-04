@@ -1,0 +1,15 @@
+{
+  "conversation_id": "c0nv-0114",
+  "generation_id": "gen-114",
+  "model": "claude-opus-4-7",
+  "cursor_version": "3.21.18",
+  "workspace_roots": [
+    "/home/alice/src/acme-app"
+  ],
+  "user_email": null,
+  "transcript_path": null,
+  "hook_event_name": "beforeReadFile",
+  "file_path": "\\\\fileserver.test\\share\\acme\\a.txt",
+  "content": "(file content, never read by Guard)",
+  "attachments": []
+}

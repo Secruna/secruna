@@ -1,0 +1,3 @@
+# settings.local.json is normally ignored; here it is committed, so it reaches every clone
+tracked:
+  - .claude/settings.local.json

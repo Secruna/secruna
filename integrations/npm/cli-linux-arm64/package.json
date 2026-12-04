@@ -1,0 +1,22 @@
+{
+  "name": "@secruna/cli-linux-arm64",
+  "version": "0.0.0",
+  "description": "The secruna binary for linux arm64; installed by @secruna/cli",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/secruna/secruna",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/secruna/secruna.git",
+    "directory": "integrations/npm/cli-linux-arm64"
+  },
+  "files": [
+    "bin/secruna"
+  ],
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "preferUnplugged": true
+}

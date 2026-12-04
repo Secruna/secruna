@@ -1,0 +1,3 @@
+A file that only the windows/amd64 graph loads, and that it cannot load: two package names in one directory.
+-- pkg/a/a_windows.go --
+package b

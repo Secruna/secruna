@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-608","unit":"local/acme-app","severity":"high","confidence":"low","location":{"path":".github/workflows/ci.yml"},"evidence":{"workflow":".github/workflows/ci.yml","job":"agent","level":"step","secret_names":["BOT_PAT"],"pat_suspected":true}}]

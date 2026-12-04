@@ -1,0 +1,9 @@
+A pkg/ file behind a build tag that no checked configuration sets: no graph has it, so no rule checked it.
+-- pkg/b/b.go --
+package b
+-- pkg/b/b_release.go --
+//go:build secruna_release
+
+package b
+
+import _ "net/http"

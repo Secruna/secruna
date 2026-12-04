@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm run test:*)",
+      "Bash(python scripts/gen.py *)",
+      "Bash(git status)",
+      "Bash(curl https://api.example.com/health)",
+      "WebFetch(domain:docs.example.com)",
+      "Write",
+      "Edit(src/**)"
+    ]
+  }
+}

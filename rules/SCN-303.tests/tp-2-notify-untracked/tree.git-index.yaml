@@ -1,0 +1,2 @@
+# The same .codex/config.toml, not committed: medium, without the git_tracked modifier
+tracked: [README.md]

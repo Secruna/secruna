@@ -1,0 +1,21 @@
+# Negative control of the CI job self-scan. This file is a fixture, not a workflow:
+# the job copies it into .github/workflows/ of a throw-away checkout and expects `secruna scan .`
+# to fail on it (an agent step on pull_request_target with a write token). Never install it.
+name: selfscan-negative-control
+
+on:
+  pull_request_target:
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  agent:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        with:
+          prompt: Review this change.

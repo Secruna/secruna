@@ -1,0 +1,4 @@
+# Everything is owned by the platform team ...
+* @acme/platform
+# ... except the Codex configuration, which nobody owns.
+/.codex/

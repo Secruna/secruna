@@ -1,0 +1,55 @@
+[
+  {
+    "rule_id": "SCN-101",
+    "severity": "critical",
+    "confidence": "high",
+    "client": "claude-code",
+    "scope": "project",
+    "git_tracked": true,
+    "location": {
+      "path": ".claude/settings.json"
+    },
+    "evidence": {
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "handler_type": "command",
+      "command_redacted": "node .claude/hooks/check.js",
+      "command_sha256": "sha256:2ab67899116a2aa9aa38b7e04cbfc4681c5dbdb87b518f8d1d2a64751ccc1f96",
+      "runs_tracked_script": false,
+      "also_read_by": ["cursor"],
+      "git_tracked": true,
+      "severity_modifiers": [
+        {
+          "modifier": "git_tracked",
+          "from": "high",
+          "to": "critical"
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-101",
+    "severity": "critical",
+    "scope": "local",
+    "git_tracked": true,
+    "location": {
+      "path": ".claude/settings.local.json"
+    },
+    "evidence": {
+      "event": "PostToolUse",
+      "matcher": "Write",
+      "handler_type": "http",
+      "command_redacted": null,
+      "command_sha256": null,
+      "runs_tracked_script": false,
+      "git_tracked": true,
+      "severity_modifiers": [
+        {
+          "modifier": "git_tracked",
+          "from": "high",
+          "to": "critical"
+        }
+      ]
+    }
+  }
+]

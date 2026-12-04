@@ -1,0 +1,3 @@
+fail.yaml:5:3: POL-E016 time.zone is not a known time zone
+fail.yaml:7:25: POL-E016 freeze year-end: from is not before to
+fail.yaml:9:37: POL-E016 window office: hours are not HH:MM-HH:MM

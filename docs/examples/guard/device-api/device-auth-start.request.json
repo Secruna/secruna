@@ -1,0 +1,25 @@
+{
+  "client_id": "secruna-cli",
+  "device_public_key": "MCowBQYDK2VwAyEAq9b3q3xU4m8eYw8Rr0m6F5xQf8Jk1o2H3n4P5s6T7u8=",
+  "key_alg": "ed25519",
+  "key_storage": "os_keychain",
+  "device_label": "laptop-a",
+  "os": "darwin",
+  "os_version": "15.1",
+  "arch": "arm64",
+  "secruna_version": "0.1.0",
+  "clients": [
+    {
+      "client": "claude-code",
+      "version": "2.1.327"
+    },
+    {
+      "client": "cursor",
+      "version": "3.21.18"
+    },
+    {
+      "client": "codex",
+      "version": "0.171.0"
+    }
+  ]
+}

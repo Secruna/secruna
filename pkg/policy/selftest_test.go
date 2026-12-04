@@ -1,0 +1,566 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package policy
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/secruna/secruna/pkg/schema"
+)
+
+const builtinFile = "testdata/selftest/builtin.yaml"
+
+// doc parses one document of a layer from its text.
+func doc(t *testing.T, file string, l Layer, text string) *Document {
+	t.Helper()
+
+	d, err := Parse([]byte(text), Options{File: file, Layer: l})
+	if err != nil {
+		t.Fatalf("Parse %s: %v", file, err)
+	}
+
+	return d
+}
+
+func builtinOptions(t *testing.T, base ...Source) TestOptions {
+	t.Helper()
+
+	return TestOptions{Builtin: doc(t, builtinFile, LayerBuiltin, string(readFile(t, builtinFile))), Base: base}
+}
+
+// exampleRun is one example document under test with its layer, its team and its base.
+type exampleRun struct {
+	file  string
+	layer Layer
+	team  string
+	base  string // "": none; "02": Example 2; "02r": Example 2 with publish-default relaxable_by every lower layer
+}
+
+// exampleRuns are the thirteen example documents of A.12. The overlays take Example 2 as their
+// base; the repository document and the user exceptions take an organisation in which
+// publish-default may be relaxed by the repository and the user layer, as their comments say.
+func exampleRuns() []exampleRun {
+	runs := []exampleRun{
+		{"08a-team-payments.yaml", LayerTeam, "payments", "02"},
+		{"08b-team-docs.yaml", LayerTeam, "docs", "02"},
+		{"08c-team-docs-rejected.yaml", LayerTeam, "docs", "02"},
+		{"09-repo-exception.yaml", LayerRepo, "", "02r"},
+		{"11-user-exceptions.yaml", LayerUser, "", "02r"},
+	}
+
+	for _, f := range []string{"01-baseline", "02-org-approvers", "03-unattended-strict", "04-mcp-governed", "05-paths", "06-network", "07-secrets", "10-observe-rollout"} {
+		runs = append(runs, exampleRun{f + ".yaml", LayerOrg, "", ""})
+	}
+
+	return runs
+}
+
+// runExample runs the embedded tests of one example document; text replaces the file's text
+// when it is not empty.
+func runExample(t *testing.T, r exampleRun, text string) []TestResult {
+	t.Helper()
+
+	if text == "" {
+		text = string(readFile(t, examplesDir+"/"+r.file))
+	}
+
+	var base []Source
+
+	if r.base != "" {
+		org := string(readFile(t, examplesDir+"/02-org-approvers.yaml"))
+		if r.base == "02r" {
+			if strings.Count(org, "relaxable_by: [team]") != 1 {
+				t.Fatal("Example 2 no longer has one relaxable_by: [team]")
+			}
+
+			org = strings.Replace(org, "relaxable_by: [team]", "relaxable_by: [team, repo, user]", 1)
+		}
+
+		base = []Source{{Doc: doc(t, "02-org-approvers.yaml", LayerOrg, org)}}
+	}
+
+	return RunTests(Source{Doc: doc(t, r.file, r.layer, text), Team: r.team}, builtinOptions(t, base...))
+}
+
+// failures are the messages of the failed tests.
+func failures(results []TestResult) []string {
+	out := []string{}
+
+	for _, r := range results {
+		if r.Failure != nil {
+			out = append(out, r.Failure.String())
+		}
+	}
+
+	return out
+}
+
+// TestExampleSelfTests: acceptance criterion 1. Every embedded test of the example documents
+// passes, the overlays and the repository document together with their base document.
+func TestExampleSelfTests(t *testing.T) {
+	files := glob(t, examplesDir+"/*.yaml")
+	if len(files) != len(exampleRuns()) {
+		t.Fatalf("found %d example policies, the test knows %d", len(files), len(exampleRuns()))
+	}
+
+	total := 0
+
+	for _, r := range exampleRuns() {
+		results := runExample(t, r, "")
+		total += len(results)
+		equal(t, r.file, failures(results), []string{})
+	}
+
+	if total != 75 {
+		t.Errorf("ran %d embedded tests; the examples hold 75", total)
+	}
+}
+
+// TestSelfTestFailure: acceptance criterion 2. One changed expect in a copy of Example 1 gives
+// exactly one POL-E050 message that names the test and shows expected, actual and the rule.
+func TestSelfTestFailure(t *testing.T) {
+	r := exampleRun{"01-baseline.yaml", LayerOrg, "", ""}
+	text := string(readFile(t, examplesDir+"/"+r.file))
+	changed := strings.Replace(text, "expect: auto", "expect: blocked", 1)
+
+	results := runExample(t, r, changed)
+	got := failures(results)
+
+	line := strings.Count(text[:strings.Index(text, `"git status"`)], "\n") + 1
+	want := []string{"01-baseline.yaml:" + itoa(line) + ":5: POL-E050 test 1 (shell: git status): expected blocked, got auto decided by default/shell.read"}
+	equal(t, "failures", got, want)
+
+	if len(results) == 0 || results[0].Record.Decision != "auto" || results[0].Record.RuleID != "default/shell.read" {
+		t.Errorf("the failed result does not carry the actual record: %+v", results)
+	}
+}
+
+func itoa(n int) string {
+	b, _ := json.Marshal(n)
+
+	return string(b)
+}
+
+// TestSelfTestDeterminism: acceptance criterion 3. The results do not depend on the home
+// directory or the working directory of the process (and, run on the Windows job of CI, on the
+// operating system): the actions use the synthetic workspace and home only.
+func TestSelfTestDeterminism(t *testing.T) {
+	// The documents are read before the working directory changes.
+	inputs := map[string]string{}
+	for _, r := range exampleRuns() {
+		inputs[r.file] = string(readFile(t, examplesDir+"/"+r.file))
+	}
+
+	run := func() string {
+		var out []string
+
+		for _, r := range exampleRuns() {
+			for _, res := range runExampleText(t, r, inputs) {
+				b, err := json.Marshal(res)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				out = append(out, string(b))
+			}
+		}
+
+		return strings.Join(out, "\n")
+	}
+
+	before := run()
+
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	t.Chdir(t.TempDir())
+
+	if after := run(); after != before {
+		t.Errorf("results changed with HOME and the working directory:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+// runExampleText is runExample with every document text and the built-in layer taken from
+// inputs, so that it reads no file.
+func runExampleText(t *testing.T, r exampleRun, inputs map[string]string) []TestResult {
+	t.Helper()
+
+	var base []Source
+
+	if r.base != "" {
+		org := inputs["02-org-approvers.yaml"]
+		if r.base == "02r" {
+			org = strings.Replace(org, "relaxable_by: [team]", "relaxable_by: [team, repo, user]", 1)
+		}
+
+		base = []Source{{Doc: doc(t, "02-org-approvers.yaml", LayerOrg, org)}}
+	}
+
+	opt := TestOptions{Builtin: doc(t, builtinFile, LayerBuiltin, builtinText), Base: base}
+
+	return RunTests(Source{Doc: doc(t, r.file, r.layer, inputs[r.file]), Team: r.team}, opt)
+}
+
+// builtinText is the built-in fixture, compared with the file by TestBuiltinFixture.
+const builtinText = `version: 1
+name: builtin
+rules:
+  - {id: secrets-read, when: {kind: [file_read, file_write, shell, mcp_call], path_any_in: secrets}, then: blocked, reason: "Credential files are protected by Guard.", final: true}
+  - {id: guard-files-write, when: {kind: [file_write, shell, mcp_call], path_any_in: guard, path_op: write}, then: blocked, reason: "Guard's own files are protected by Guard.", final: true}
+  - {id: secrets-in-args, when: {secrets_in_args: any}, then: ask, reason: "A credential-shaped value is passed to a tool."}
+  - {id: guard-keychain, when: {kind: shell, program: security, args_match: ["*com.secruna.device*"]}, then: blocked, reason: "The device key is protected by Guard.", final: true}
+`
+
+// TestBuiltinFixture keeps builtinText and the fixture file the same rules.
+func TestBuiltinFixture(t *testing.T) {
+	file := doc(t, builtinFile, LayerBuiltin, string(readFile(t, builtinFile)))
+	text := doc(t, builtinFile, LayerBuiltin, builtinText)
+	equal(t, "rules", file.Rules, text.Rules)
+}
+
+// projection is what TestShorthands compares of a synthetic subject.
+type projection struct {
+	Kind, Client, Tool, Mode, Permission, CWD, Remote, Branch string
+	Teams, Roots                                              []string
+	Paths                                                     []string // "<op> <path> <exists>"
+	Hosts                                                     []string // "<scheme>://<host>:<port>"
+	Shell                                                     string   // "<class> <tags> <programs>"
+	Args                                                      [][]string
+	MCP                                                       string // "<server> <tool> <identity> <arg keys> <args>"
+	Fetch                                                     string
+	Now                                                       string
+}
+
+func project(s Subject) projection {
+	a := s.Action
+	p := projection{
+		Kind: a.Kind, Client: a.Client, Tool: a.NativeTool, Mode: a.Session.Mode, Permission: a.Session.ClientPermission,
+		CWD: a.CWD, Remote: a.Repo.Remote, Branch: a.Repo.Branch, Roots: a.WorkspaceRoots, Args: s.Args,
+	}
+
+	if a.Identity != nil {
+		p.Teams = a.Identity.Teams
+	}
+
+	for _, ref := range a.Paths {
+		p.Paths = append(p.Paths, ref.Op+" "+ref.Path+" "+map[bool]string{true: "exists", false: "missing"}[ref.Exists != nil && *ref.Exists])
+	}
+
+	for _, h := range a.Hosts {
+		p.Hosts = append(p.Hosts, h.Scheme+"://"+h.Host+":"+itoa(h.Port))
+	}
+
+	if a.Shell != nil {
+		p.Shell = a.Shell.Class + " " + strings.Join(a.Shell.Tags, ",") + " " + strings.Join(a.Shell.Programs, ",")
+	}
+
+	if a.MCP != nil {
+		p.MCP = a.MCP.Server + " " + a.MCP.Tool + " " + a.MCP.ServerIdentity + " " + strings.Join(a.MCP.ArgKeys, ",") + " " + string(a.MCP.Args)
+	}
+
+	if a.Fetch != nil {
+		p.Fetch = a.Fetch.Method + " " + a.Fetch.URL
+	}
+
+	if !s.Now.IsZero() {
+		p.Now = s.Now.UTC().Format(time.RFC3339)
+	}
+
+	return p
+}
+
+// TestShorthands: each action shorthand of A.8 and the defaults of the test keys build their
+// action with the synthetic workspace /work/repo and home /home/dev.
+func TestShorthands(t *testing.T) {
+	const pin = "sl1:de4cghcb09mbxbdtw94n8dgr1g"
+
+	e := Merge([]Source{{Doc: doc(t, "org.yaml", LayerOrg, head+"time: {zone: Europe/London}\nmcp:\n  servers:\n    github: {identity: \""+pin+"\"}\n")}}, MergeOptions{})
+	london, err := time.LoadLocation("Europe/London")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	common := projection{Client: "claude-code", Mode: "interactive", CWD: "/work/repo", Remote: "<local>", Roots: []string{"/work/repo"}}
+
+	with := func(p projection, f func(*projection)) projection {
+		f(&p)
+
+		return p
+	}
+
+	for _, tc := range []struct {
+		name string
+		test string
+		want projection
+	}{
+		{"shell", `{action: {shell: "cat src/a.go > /tmp/out.txt"}, expect: auto}`, with(common, func(p *projection) {
+			p.Kind, p.Tool, p.Shell = "shell", "Bash", "read  cat"
+			p.Paths, p.Args = []string{"write /tmp/out.txt missing", "read /work/repo/src/a.go missing"}, [][]string{{"src/a.go"}}
+		})},
+		{"shell with a URL", `{action: {shell: "curl -s https://Example.com:8443/x"}, expect: auto}`, with(common, func(p *projection) {
+			p.Kind, p.Tool, p.Shell = "shell", "Bash", "unknown network curl"
+			p.Hosts, p.Args = []string{"https://example.com:8443"}, [][]string{{"-s", "https://Example.com:8443/x"}}
+		})},
+		{"read, relative", `{action: {read: "docs/a.md"}, expect: auto}`, with(common, func(p *projection) {
+			p.Kind, p.Tool, p.Paths = "file_read", "Read", []string{"read /work/repo/docs/a.md exists"}
+		})},
+		{"read in the home directory, missing", `{action: {read: "~/.aws/credentials", exists: false}, expect: auto}`, with(common, func(p *projection) {
+			p.Kind, p.Tool, p.Paths = "file_read", "Read", []string{"read /home/dev/.aws/credentials missing"}
+		})},
+		{"write, cleaned", `{action: {write: "src/../.github/x.yml"}, expect: auto}`, with(common, func(p *projection) {
+			p.Kind, p.Tool, p.Paths = "file_write", "Write", []string{"write /work/repo/.github/x.yml missing"}
+		})},
+		{"write, exists", `{action: {write: "/etc/hosts", exists: true}, expect: auto}`, with(common, func(p *projection) {
+			p.Kind, p.Tool, p.Paths = "file_write", "Write", []string{"write /etc/hosts exists"}
+		})},
+		{"mcp, pinned identity", `{action: {mcp: "github.get_issue", args: {number: 1, repo: acme}}, expect: auto}`, with(common, func(p *projection) {
+			p.Kind, p.Tool, p.MCP = "mcp_call", "mcp__github__get_issue", "github get_issue "+pin+` number,repo {"number":1,"repo":"acme"}`
+		})},
+		{"mcp, another identity", `{action: {mcp: "github.a.b", identity: "sl1:other"}, expect: auto}`, with(common, func(p *projection) {
+			p.Kind, p.Tool, p.MCP = "mcp_call", "mcp__github__a.b", "github a.b sl1:other  {}"
+		})},
+		{"mcp, unlisted server", `{action: {mcp: "slack.post"}, expect: auto}`, with(common, func(p *projection) {
+			p.Kind, p.Tool, p.MCP = "mcp_call", "mcp__slack__post", "slack post   {}"
+		})},
+		{"fetch", `{action: {fetch: "https://docs.example.com/a"}, expect: auto}`, with(common, func(p *projection) {
+			p.Kind, p.Tool, p.Fetch, p.Hosts = "net_fetch", "WebFetch", "GET https://docs.example.com/a", []string{"https://docs.example.com:443"}
+		})},
+		{"tool", `{action: {tool: "Task"}, expect: auto}`, with(common, func(p *projection) { p.Kind, p.Tool = "other", "Task" })},
+		{
+			"every key",
+			`{action: {read: "a.txt"}, session: unattended, client: cursor, permission_mode: bypassPermissions, at: "2026-07-01T10:00", ` +
+				`repo: "github.com/acme/api", branch: main, teams: [payments, docs], cwd: "sub", expect: auto}`,
+			with(common, func(p *projection) {
+				p.Kind, p.Tool, p.Mode, p.Client, p.Permission = "file_read", "Read", "unattended", "cursor", "bypassPermissions"
+				p.Now, p.Remote, p.Branch, p.Teams, p.CWD = "2026-07-01T09:00:00Z", "github.com/acme/api", "main", []string{"payments", "docs"}, "/work/repo/sub"
+				p.Paths = []string{"read /work/repo/sub/a.txt exists"}
+			}),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := doc(t, "t.yaml", LayerOrg, head+"tests:\n  - "+tc.test+"\n")
+
+			s, err := synthetic(d.Tests[0], e, london)
+			if err != nil {
+				t.Fatalf("synthetic: %v", err)
+			}
+
+			equal(t, "subject", project(s), tc.want)
+		})
+	}
+}
+
+// TestExpectForms: each expect form of A.8 passes and fails where it should. The word forms
+// compare the would decision; the record form compares the record under the real modes.
+func TestExpectForms(t *testing.T) {
+	text := head + `mode: observe
+rules:
+  - {id: fetch-leads, when: {kind: net_fetch}, then: {ask: {approvers: leads, two_person: true}}, reason: "R."}
+  - {id: tool-blocked, mode: enforce, when: {kind: other}, then: blocked, reason: "R."}
+  - {id: write-asks, when: {kind: file_write}, then: ask, reason: "R."}
+tests:
+  - {action: {fetch: "https://example.com"}, expect: ask}
+  - {action: {fetch: "https://example.com"}, expect: {ask: {approvers: leads}}}
+  - {action: {fetch: "https://example.com"}, expect: {ask: {approvers: leads, two_person: true}}}
+  - {action: {fetch: "https://example.com"}, expect: {ask: {approvers: other}}}
+  - {action: {fetch: "https://example.com"}, expect: {decision: ask, route: "approvers:leads", rule: org/fetch-leads, enforced: false}}
+  - {action: {fetch: "https://example.com"}, expect: {decision: ask, enforced: true}}
+  - {action: {fetch: "https://example.com"}, expect: auto}
+  - {action: {tool: "Task"}, expect: blocked}
+  - {action: {tool: "Task"}, expect: {decision: blocked, enforced: true, rule: org/tool-blocked}}
+  - {action: {tool: "Task"}, expect: {decision: blocked, rule: org/other}}
+  - {action: {write: "a.txt"}, expect: {ask: {approvers: leads, two_person: true}}}
+  - {action: {write: "a.txt"}, expect: {decision: ask, route: self}}
+  - {action: {shell: "git status"}, expect: {decision: auto, rule: default/shell.read, enforced: true}}
+  - {name: "auto skips no prompt", action: {shell: "git status"}, expect: {auto: {skip_native_prompt: true}}}
+  - {action: {fetch: "https://example.com"}, expect: {ask: {approvers: leads, timeout: 5m}}}
+`
+	results := RunTests(Source{Doc: doc(t, "t.yaml", LayerOrg, text)}, builtinOptions(t))
+
+	var passed []bool
+	for _, r := range results {
+		passed = append(passed, r.Failure == nil)
+	}
+
+	equal(t, "passed", passed, []bool{true, true, true, false, true, false, false, true, true, false, false, true, true, false, false})
+	equal(t, "failures", failures(results), []string{
+		"t.yaml:12:5: POL-E050 test 4 (fetch: https://example.com): expected ask approvers:other, got ask approvers:leads decided by org/fetch-leads",
+		"t.yaml:14:5: POL-E050 test 6 (fetch: https://example.com): expected ask, enforced true, got ask, enforced false decided by org/fetch-leads",
+		"t.yaml:15:5: POL-E050 test 7 (fetch: https://example.com): expected auto, got ask decided by org/fetch-leads",
+		"t.yaml:18:5: POL-E050 test 10 (tool: Task): expected blocked, rule org/other, got blocked, rule org/tool-blocked decided by org/tool-blocked",
+		"t.yaml:19:5: POL-E050 test 11 (write: a.txt): expected ask approvers:leads, two_person, got ask self, not two_person decided by org/write-asks",
+		// A member the self-test does not compare is never a pass.
+		"t.yaml:22:5: POL-E050 test 14 (auto skips no prompt): cannot be evaluated: the expectation has a member that is not compared",
+		"t.yaml:23:5: POL-E050 test 15 (fetch: https://example.com): cannot be evaluated: the expectation has a member that is not compared",
+	})
+}
+
+// TestExpectAgainstWould distinguishes the all-enforced evaluation from the
+// actual record when a stricter rule is observed inside an enforcing policy (A.8).
+func TestExpectAgainstWould(t *testing.T) {
+	for _, tc := range []struct {
+		name, then, expect string
+		pass               bool
+	}{
+		{"blocked word", "blocked", "blocked", true},
+		{"ask word rejects actual", "blocked", "ask", false},
+		{"auto word rejects would", "blocked", "auto", false},
+		{"ask word accepts any route", "{ask: {approvers: leads, two_person: true}}", "ask", true},
+		{"approvers", "{ask: {approvers: leads, two_person: true}}", "{ask: {approvers: leads, two_person: true}}", true},
+		{"wrong approvers", "{ask: {approvers: leads, two_person: true}}", "{ask: {approvers: other}}", false},
+		{"record", "blocked", "{decision: blocked, rule: org/watch, enforced: true}", true},
+		{"route and rule", "{ask: {approvers: leads, two_person: true}}", "{decision: ask, route: 'approvers:leads', rule: org/watch, enforced: true}", true},
+		{"actual rule rejected", "blocked", "{decision: blocked, rule: default/shell.publish}", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text := head + enforce + "rules:\n" + rule("watch", "{kind: shell, class: publish}", tc.then, "mode: observe") +
+				"tests:\n  - {action: {shell: 'git push'}, expect: " + tc.expect + "}\n"
+			results := RunTests(Source{Doc: doc(t, "t.yaml", LayerOrg, text)}, builtinOptions(t))
+			equal(t, "result count", len(results), 1)
+			r := results[0]
+			equal(t, "expectation passed", r.Failure == nil, tc.pass)
+			equal(t, "actual decision", r.Record.Decision, "ask")
+			equal(t, "actual route", r.Record.Route, "self")
+			equal(t, "actual rule", r.Record.RuleID, "default/shell.publish")
+			equal(t, "actual enforced", r.Record.Enforced, true)
+			if r.Record.Would == nil || r.Record.Would.RuleID != "org/watch" {
+				t.Fatalf("expected a distinct would record, got %+v", r.Record.Would)
+			}
+			if !tc.pass && (r.Failure == nil || r.Failure.Code != CodeTest || !strings.Contains(r.Failure.Message, "decided by org/watch")) {
+				t.Errorf("expected POL-E050 naming the would rule, got %+v", r.Failure)
+			}
+		})
+	}
+}
+
+// TestPathPrefixDowngradeDiagnostic checks that the overlap result reaches POL-E027.
+func TestPathPrefixDowngradeDiagnostic(t *testing.T) {
+	for _, pattern := range []string{"/usr/b*", "./x*"} {
+		t.Run(pattern, func(t *testing.T) {
+			text := head + enforce + "classify:\n  - {program: '" + pattern + "', subcommand: push, class: local}\n"
+			r := Validate([]Input{{Data: []byte(text), File: "t.yaml", Layer: LayerOrg}}, CheckOptions{})
+			var got []string
+			for _, d := range r.Diagnostics {
+				if d.Code == CodeDowngrade && strings.Contains(d.Message, "git push") {
+					got = append(got, d.Message)
+				}
+			}
+			equal(t, "git downgrade diagnostics", got, []string{
+				"classify entry lowers built-in class of git push",
+			})
+			equal(t, "validation refused", r.Valid, false)
+			equal(t, "validation exit", r.ExitCode, 1)
+		})
+	}
+}
+
+// TestBaseDocuments: an overlay takes part only where applies_to selects the test's teams and
+// repository, and a repository document is tested on top of its base (A.8).
+func TestBaseDocuments(t *testing.T) {
+	base := Source{Doc: doc(t, "org.yaml", LayerOrg, head+enforce+"rules:\n"+rule("pub", "{kind: shell, class: publish}", "{ask: {approvers: leads}}", "relaxable_by: [team, repo]"))}
+	overlay := head + `applies_to: {teams: [docs], repos: ["github.com/acme/*"]}
+rules:
+  - {id: easy, relaxes: pub, when: {kind: shell, class: publish}, then: ask, reason: "R."}
+tests:
+  - {teams: [docs], repo: "github.com/acme/handbook", action: {shell: "git push"}, expect: {decision: ask, route: self, rule: "team:docs/easy"}}
+  - {teams: [payments], repo: "github.com/acme/handbook", action: {shell: "git push"}, expect: {decision: ask, rule: org/pub}}
+  - {teams: [docs], action: {shell: "git push"}, expect: {decision: ask, rule: org/pub}}
+  - {teams: [docs], repo: "github.com/acme/handbook", action: {shell: "git push"}, expect: {decision: ask, rule: org/pub}}
+`
+	results := RunTests(Source{Doc: doc(t, "docs.yaml", LayerTeam, overlay), Team: "docs"}, builtinOptions(t, base))
+	equal(t, "failures", failures(results), []string{
+		"docs.yaml:10:5: POL-E050 test 4 (shell: git push): expected ask, rule org/pub, got ask, rule team:docs/easy decided by team:docs/easy",
+	})
+
+	repoDoc := head + enforce + "exceptions:\n" +
+		`  - {id: ex, relaxes: pub, when: {kind: shell, program: git}, then: auto, reason: "R.", granted_at: "2026-11-23", expires: "2026-12-05"}` + `
+tests:
+  - {action: {shell: "git push"}, at: "2026-11-30T10:00", expect: {decision: auto, rule: repo/ex}}
+  - {action: {shell: "git push"}, at: "2026-12-06T10:00", expect: {ask: {approvers: leads}}}
+  - {action: {shell: "git push"}, expect: {ask: {approvers: leads}}}
+`
+	equal(t, "repository document", failures(RunTests(Source{Doc: doc(t, "repo.yaml", LayerRepo, repoDoc)}, builtinOptions(t, base))), []string{})
+
+	// Without its base the exception relaxes nothing.
+	equal(t, "repository document alone", len(failures(RunTests(Source{Doc: doc(t, "repo.yaml", LayerRepo, repoDoc)}, builtinOptions(t)))), 3)
+}
+
+// TestSecretLiteralInTest: acceptance criterion 4 (A.8, last paragraph). A test case with a
+// credential-shaped literal is reported by the secrets check, and the message does not repeat
+// the value.
+func TestSecretLiteralInTest(t *testing.T) {
+	token := "gh" + "p_" + strings.Repeat("a1B2c3D4", 4) // assembled at run time, never stored whole
+
+	for _, tc := range []struct{ name, test string }{
+		{"shell", `{action: {shell: "curl -H 'Authorization: token ` + token + `' https://api.example.com"}, expect: blocked}`},
+		{"mcp argument", `{name: "issue", action: {mcp: "github.create_issue", args: {body: "` + token + `"}}, expect: ask}`},
+		{"fetch", `{action: {fetch: "https://example.com/?t=` + token + `"}, expect: ask}`},
+		{"name", `{name: "uses ` + token + `", action: {tool: Task}, expect: ask}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			results := RunTests(Source{Doc: doc(t, "t.yaml", LayerOrg, head+"tests:\n  - "+tc.test+"\n")}, builtinOptions(t))
+			got := failures(results)
+
+			if len(got) != 1 || !strings.Contains(got[0], "POL-E050 test 1") || !strings.Contains(got[0], "credential-shaped value (github_token)") {
+				t.Fatalf("failures = %q; want one POL-E050 about a credential-shaped value", got)
+			}
+
+			if strings.Contains(got[0], token) || strings.Contains(got[0], "a1B2c3D4") {
+				t.Errorf("the message repeats the value: %s", got[0])
+			}
+		})
+	}
+}
+
+// TestSelfTestFailsClosed: a test that cannot be evaluated fails; it never passes.
+func TestSelfTestFailsClosed(t *testing.T) {
+	ok := doc(t, "t.yaml", LayerOrg, head+"tests:\n  - {action: {tool: Task}, expect: ask}\n  - {action: {tool: Task}, at: \"2026-02-30T10:00\", expect: ask}\n")
+	equal(t, "invalid time", failures(RunTests(Source{Doc: ok}, TestOptions{})), []string{
+		"t.yaml:5:5: POL-E050 test 2 (tool: Task): cannot be evaluated: at is not a valid time",
+	})
+
+	noAction := *ok
+	noAction.Tests = []Test{{Expect: Expect{Decision: DecisionAuto}}, {Action: TestAction{Tool: "Task"}}}
+	equal(t, "no action, no expectation", failures(RunTests(Source{Doc: &noAction}, TestOptions{})), []string{
+		"t.yaml:4:5: POL-E050 test 1 (no action): cannot be evaluated: the action does not have exactly one shorthand",
+		"t.yaml:5:5: POL-E050 test 2 (tool: Task): cannot be evaluated: no expectation",
+	})
+
+	zone := doc(t, "t.yaml", LayerOrg, head+"time: {zone: No/Such_Zone}\ntests:\n  - {action: {tool: Task}, expect: ask}\n")
+	equal(t, "unknown zone", failures(RunTests(Source{Doc: zone}, TestOptions{})), []string{
+		"t.yaml:5:5: POL-E050 test 1 (tool: Task): cannot be evaluated: the time zone of the document is not known",
+	})
+
+	got := RunTests(Source{}, TestOptions{})
+	if len(got) != 1 || got[0].Failure == nil || got[0].Failure.Code != CodeTest {
+		t.Errorf("RunTests without a document = %+v; want one failure", got)
+	}
+}
+
+// TestExampleRecordsValidate: every record a self-test returns validates against
+// secruna.decision/v1, so that the CLI can print it as the actual record.
+func TestExampleRecordsValidate(t *testing.T) {
+	r := exampleRun{"02-org-approvers.yaml", LayerOrg, "", ""}
+
+	for _, res := range runExample(t, r, "") {
+		// policy_hash is the hash of C.6, which pkg/policy does not compute yet: the self-test
+		// leaves it empty, and the record is validated with a placeholder in its place.
+		if res.Record.PolicyHash != "" {
+			t.Errorf("test %d: policy_hash %q; want empty until C.6 is implemented", res.Index, res.Record.PolicyHash)
+		}
+
+		res.Record.PolicyHash = fixedHash
+
+		b, err := json.Marshal(res.Record)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := schema.Validate("decision-v1", b); err != nil {
+			t.Errorf("test %d: %v", res.Index, err)
+		}
+	}
+}

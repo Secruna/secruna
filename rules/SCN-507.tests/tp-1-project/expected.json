@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-507","unit":"local/acme-app","severity":"high","location":{"path":".mcp.json"},"related_locations":[{"path":"~/.claude.json","key":"/mcpServers/github","key_format":"json_pointer","start_line":1}],"evidence":{"winning_scope":"project","project_over_user":true}}]

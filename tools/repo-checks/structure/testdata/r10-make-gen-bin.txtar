@@ -1,0 +1,16 @@
+The real make gen path with a pinned tool that a timestamp rule rebuilds into $(BIN), the bin/ of the work tree.
+-- .gitignore --
+/bin/
+-- pkg/a/version.gen.go --
+package a; const Version = "generated"
+-- Makefile --
+BIN ?= $(CURDIR)/bin
+
+gen: $(BIN)/tool
+	@printf 'package a; const Version = "generated"\n' > pkg/a/version.gen.go
+
+$(BIN)/tool: go.mod
+	@mkdir -p "$(BIN)" && echo rebuilt > "$(BIN)/tool"
+
+generated: gen
+	@git diff --exit-code -- '*.gen.go'

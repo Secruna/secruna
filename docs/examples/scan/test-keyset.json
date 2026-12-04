@@ -1,0 +1,14 @@
+{
+  "keys": [
+    {
+      "alg": "ed25519",
+      "kid": "secruna-feed-test",
+      "not_after": "2027-12-31T23:59:59.999Z",
+      "not_before": "2026-01-01T00:00:00.000Z",
+      "public_key": "hyqQPPcN5UAZYoe5LKstw8u5Zmm22OGRqi1kJZbXJoU=",
+      "purpose": "feed"
+    }
+  ],
+  "note": "TEST key derived from a public seed for documentation examples only; never embedded in a release.",
+  "schema": "secruna.keyset/v1"
+}

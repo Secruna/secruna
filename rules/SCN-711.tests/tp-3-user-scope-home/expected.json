@@ -1,0 +1,52 @@
+[
+  {
+    "rule_id": "SCN-711",
+    "severity": "medium",
+    "unit": "user",
+    "scope": "user",
+    "location": {
+      "path": "~/.claude/settings.json",
+      "start_line": 3
+    },
+    "evidence": {
+      "variable": "HOME",
+      "scope": "user",
+      "severity_modifiers": [
+        {
+          "modifier": "case:user-scope",
+          "from": "high",
+          "to": "medium",
+          "note": "Development containers set HOME and similar variables on purpose in user settings."
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-711",
+    "severity": "medium",
+    "unit": "user",
+    "scope": "user",
+    "location": {
+      "path": "~/.claude/settings.json",
+      "start_line": 4
+    },
+    "evidence": {
+      "variable": "USERPROFILE",
+      "scope": "user"
+    }
+  },
+  {
+    "rule_id": "SCN-711",
+    "severity": "medium",
+    "unit": "user",
+    "scope": "user",
+    "location": {
+      "path": "~/.claude/settings.json",
+      "start_line": 5
+    },
+    "evidence": {
+      "variable": "XDG_STATE_HOME",
+      "scope": "user"
+    }
+  }
+]

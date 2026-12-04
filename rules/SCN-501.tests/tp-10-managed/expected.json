@@ -1,0 +1,62 @@
+[
+  {
+    "rule_id": "SCN-501",
+    "client": "claude-code",
+    "severity": "high",
+    "scope": "managed",
+    "git_tracked": null,
+    "location": {
+      "path": "/etc/claude-code/managed-mcp.json",
+      "key": "/mcpServers/acme/env/API_KEY"
+    },
+    "evidence": {
+      "field": "env.API_KEY",
+      "secret": {
+        "pattern": "github_token",
+        "prefix4": "ghp_",
+        "length": 40,
+        "sha256_8": "1e5946f8"
+      }
+    }
+  },
+  {
+    "rule_id": "SCN-501",
+    "client": "codex",
+    "severity": "high",
+    "scope": "managed",
+    "git_tracked": null,
+    "location": {
+      "path": "/etc/codex/config.toml",
+      "key": "/mcp_servers/acme/env/API_KEY"
+    },
+    "evidence": {
+      "field": "env.API_KEY",
+      "secret": {
+        "pattern": "github_token",
+        "prefix4": "ghp_",
+        "length": 40,
+        "sha256_8": "1e5946f8"
+      }
+    }
+  },
+  {
+    "rule_id": "SCN-501",
+    "client": "codex",
+    "severity": "high",
+    "scope": "managed",
+    "git_tracked": null,
+    "location": {
+      "path": "/etc/codex/managed_config.toml",
+      "key": "/mcp_servers/acme/env/API_KEY"
+    },
+    "evidence": {
+      "field": "env.API_KEY",
+      "secret": {
+        "pattern": "github_token",
+        "prefix4": "ghp_",
+        "length": 40,
+        "sha256_8": "1e5946f8"
+      }
+    }
+  }
+]

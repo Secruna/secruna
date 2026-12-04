@@ -1,0 +1,3 @@
+build:
+	go build ./...
+	@./scripts/gen.sh

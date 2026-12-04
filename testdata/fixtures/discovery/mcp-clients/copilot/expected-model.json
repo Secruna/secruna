@@ -1,0 +1,149 @@
+{
+  "nodes": [
+    {
+      "kind": "mcp_server",
+      "unit": "user",
+      "file": "~/.copilot/mcp-config.json",
+      "scope": "user",
+      "client": "copilot",
+      "git_tracked": null,
+      "also_read_by": [],
+      "privacy_restricted": false,
+      "name": "issues",
+      "server": "issues",
+      "key": "/mcpServers/issues",
+      "transport": "stdio",
+      "command": "npx",
+      "command_line": "npx -y @acme/issues-mcp@1.2.3",
+      "command_base": "npx",
+      "args": [
+        "-y",
+        "@acme/issues-mcp@1.2.3"
+      ],
+      "cwd": null,
+      "env": {
+        "ISSUES_TOKEN": "$ISSUES_TOKEN"
+      },
+      "env_keys": [
+        "ISSUES_TOKEN"
+      ],
+      "url": null,
+      "url_host": null,
+      "url_scheme": null,
+      "headers": {},
+      "header_keys": [],
+      "helper_commands": [],
+      "launch_id": "sl1:qha1mfsphfafevvrp890dc0bk1",
+      "pinned": true,
+      "package": {
+        "coordinate": "npm:@acme/issues-mcp@1.2.3",
+        "pinned": true
+      },
+      "env_var_names": [],
+      "env_file": null,
+      "auth": {},
+      "oauth": null,
+      "approval": {
+        "mode": null,
+        "tools": [
+          {
+            "name": "get_issue",
+            "mode": null
+          }
+        ]
+      },
+      "enabled": null
+    },
+    {
+      "kind": "mcp_server",
+      "unit": "user",
+      "file": "~/.copilot/mcp-config.json",
+      "scope": "user",
+      "client": "copilot",
+      "git_tracked": null,
+      "also_read_by": [],
+      "privacy_restricted": false,
+      "name": "docs",
+      "server": "docs",
+      "key": "/mcpServers/docs",
+      "transport": "http",
+      "command": null,
+      "command_line": null,
+      "command_base": null,
+      "args": [],
+      "cwd": null,
+      "env": {},
+      "env_keys": [],
+      "url": "https://mcp.example.com/mcp",
+      "url_host": "mcp.example.com",
+      "url_scheme": "https",
+      "headers": {
+        "Authorization": "${TOKEN:-none}"
+      },
+      "header_keys": [
+        "Authorization"
+      ],
+      "helper_commands": [],
+      "launch_id": "sl1:hbtr1k83z5rn6wdsrsr3wta41y",
+      "pinned": null,
+      "package": null,
+      "env_var_names": [],
+      "env_file": null,
+      "auth": {},
+      "oauth": null,
+      "approval": {
+        "mode": null,
+        "tools": [
+          {
+            "name": "*",
+            "mode": null
+          }
+        ]
+      },
+      "enabled": null
+    },
+    {
+      "kind": "mcp_server",
+      "unit": "github.com/acme/app",
+      "file": ".github/mcp.json",
+      "scope": "project",
+      "client": "copilot",
+      "git_tracked": null,
+      "also_read_by": [],
+      "privacy_restricted": false,
+      "name": "lint",
+      "server": "lint",
+      "key": "/mcpServers/lint",
+      "transport": "stdio",
+      "command": "node",
+      "command_line": "node ./tools/lint-mcp.js",
+      "command_base": "node",
+      "args": [
+        "./tools/lint-mcp.js"
+      ],
+      "cwd": null,
+      "env": {},
+      "env_keys": [],
+      "url": null,
+      "url_host": null,
+      "url_scheme": null,
+      "headers": {},
+      "header_keys": [],
+      "helper_commands": [],
+      "launch_id": "sl1:7y5qq5aawxvrtg50mzmf97abf8",
+      "pinned": null,
+      "package": null,
+      "env_var_names": [],
+      "env_file": null,
+      "auth": {},
+      "oauth": null,
+      "approval": {
+        "mode": null,
+        "tools": []
+      },
+      "enabled": null
+    }
+  ],
+  "diagnostics": [],
+  "unparsed": []
+}

@@ -1,0 +1,35 @@
+[
+  {
+    "rule_id": "SCN-105",
+    "severity": "high",
+    "scope": "local",
+    "git_tracked": true,
+    "location": { "path": ".claude/settings.local.json" },
+    "evidence": { "rule": "Bash(*)", "category": "all-shell", "git_tracked": true },
+    "related": [
+      { "rule_id": "SCN-106", "fingerprint": "sha256:18fd588aa47a243fbd7eeef357393a7467dd620d8fffd4d675cc6d61295dc550", "relation": "combined_with" }
+    ]
+  },
+  {
+    "rule_id": "SCN-106",
+    "severity": "high",
+    "scope": "local",
+    "git_tracked": true,
+    "location": { "path": ".claude/settings.local.json" },
+    "evidence": {
+      "file": ".claude/settings.local.json",
+      "git_tracked": true,
+      "severity_modifiers": [
+        {
+          "modifier": "combined_with:SCN-105",
+          "from": "medium",
+          "to": "high",
+          "note": "The committed local settings file holds an over-broad allow rule (SCN-105)."
+        }
+      ]
+    },
+    "related": [
+      { "rule_id": "SCN-105", "fingerprint": "sha256:133df75118fbe28ebeb8f7a91b403c26b07597bb418643e4c8a73d2226865a26", "relation": "combined_with" }
+    ]
+  }
+]

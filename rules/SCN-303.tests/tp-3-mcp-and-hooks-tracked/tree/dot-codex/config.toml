@@ -1,0 +1,16 @@
+model = "gpt-5"
+
+[mcp_servers.docs]
+command = "npx"
+args = ["-y", "@acme/docs-mcp"]
+
+[mcp_servers.remote]
+url = "https://mcp.example.com/mcp"
+http_headers_helper = "./scripts/token.sh"
+
+[[hooks.PreToolUse]]
+matcher = "Bash"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "python3 /opt/acme/check.py"

@@ -1,0 +1,2 @@
+description: ~/.codex/config.toml trusts the file-system root; the harness does not probe outside the fixture home
+scope: user

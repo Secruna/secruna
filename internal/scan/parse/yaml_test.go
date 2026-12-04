@@ -1,0 +1,422 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package parse
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+)
+
+const yamlBombDir = "../../../testdata/fixtures/parse-bombs/yaml"
+
+func parseYAMLOK(t *testing.T, src string) (*YAMLDoc, []Diagnostic) {
+	t.Helper()
+	doc, diags := YAML(context.Background(), Input{Path: "w.yml", Data: []byte(src)})
+	if doc == nil {
+		t.Fatalf("YAML(%q) = nil, %+v", src, diags)
+	}
+	return doc, diags
+}
+
+func lookupYAML(t *testing.T, doc *YAMLDoc, pointer string) *YAMLValue {
+	t.Helper()
+	v, ok := doc.Lookup(pointer)
+	if !ok {
+		t.Fatalf("Lookup(%q) not found", pointer)
+	}
+	return v
+}
+
+func memberNames(v *YAMLValue) []string {
+	names := make([]string, 0, len(v.Members))
+	for _, m := range v.Members {
+		names = append(names, m.Name)
+	}
+	return names
+}
+
+func memberOf(t *testing.T, v *YAMLValue, name string) YAMLMember {
+	t.Helper()
+	for _, m := range v.Members {
+		if m.Name == name {
+			return m
+		}
+	}
+	t.Fatalf("member %q not in %v", name, memberNames(v))
+	return YAMLMember{}
+}
+
+// TestYAMLOnIsStringKey: YAML 1.2, so on, yes and off stay strings (rule 3);
+// non-string keys keep their scalar text.
+func TestYAMLOnIsStringKey(t *testing.T) {
+	t.Parallel()
+	doc, diags := parseYAMLOK(t, "on:\n  push:\n    branches: [main]\ntrue: 1\n1: one\n~: x\nflag: yes\nb: true\nn: 3\n")
+	if len(diags) != 0 {
+		t.Errorf("diagnostics = %+v, want none", diags)
+	}
+	if got, want := memberNames(doc.Root), []string{"on", "true", "1", "~", "flag", "b", "n"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("keys = %q, want %q", got, want)
+	}
+	if v := lookupYAML(t, doc, "/on"); v.Kind != YAMLMap {
+		t.Errorf("/on kind = %v, want mapping", v.Kind)
+	}
+	if v := lookupYAML(t, doc, "/on/push/branches/0"); v.Kind != YAMLString || v.Text != "main" {
+		t.Errorf("/on/push/branches/0 = %v %q, want string main", v.Kind, v.Text)
+	}
+	kinds := map[string]YAMLKind{"/flag": YAMLString, "/b": YAMLBool, "/n": YAMLInt, "/1": YAMLString, "/~0": YAMLString}
+	for p, want := range kinds {
+		if v := lookupYAML(t, doc, p); v.Kind != want {
+			t.Errorf("%s kind = %v, want %v", p, v.Kind, want)
+		}
+	}
+}
+
+func TestYAMLPointerEscapingAndMisses(t *testing.T) {
+	t.Parallel()
+	doc, _ := parseYAMLOK(t, "a/b: 1\n\"~x\": 2\nlist: [a, b]\n")
+	if v := lookupYAML(t, doc, "/a~1b"); v.Text != "1" {
+		t.Errorf("/a~1b = %q, want 1", v.Text)
+	}
+	if v := lookupYAML(t, doc, "/~0x"); v.Text != "2" {
+		t.Errorf("/~0x = %q, want 2", v.Text)
+	}
+	if v := lookupYAML(t, doc, ""); v != doc.Root {
+		t.Errorf("empty pointer is not the root")
+	}
+	for _, p := range []string{"/missing", "/list/2", "/list/-1", "/list/01", "/list/x", "a", "/a~1b/c", "/~2"} {
+		if _, ok := doc.Lookup(p); ok {
+			t.Errorf("Lookup(%q) found a value", p)
+		}
+	}
+}
+
+// TestYAMLAliases: an alias yields a copy of the anchored value at the
+// anchor's source position.
+func TestYAMLAliases(t *testing.T) {
+	t.Parallel()
+	doc, diags := parseYAMLOK(t, "x: &v hello\nlist: [*v, &w {k: 1}, *w]\n")
+	if len(diags) != 0 {
+		t.Errorf("diagnostics = %+v, want none", diags)
+	}
+	anchored := lookupYAML(t, doc, "/x")
+	v := lookupYAML(t, doc, "/list/0")
+	if v.Text != "hello" || v.Pos != anchored.Pos || v.Pos.Line != 1 || v == anchored {
+		t.Errorf("/list/0 = %q at %+v, want a copy of hello at %+v", v.Text, v.Pos, anchored.Pos)
+	}
+	if v := lookupYAML(t, doc, "/list/2/k"); v.Text != "1" || v.Pos != (YAMLPos{Line: 2, Column: 19}) {
+		t.Errorf("/list/2/k = %q at %+v, want 1 at 2:19", v.Text, v.Pos)
+	}
+}
+
+// TestYAMLMergeKeyPositions: keys and values that come from a merged mapping
+// point at the lines where they are written (criterion 4); explicit keys win.
+func TestYAMLMergeKeyPositions(t *testing.T) {
+	t.Parallel()
+	src := "base: &base\n  shell: bash\n  timeout: 5\njob:\n  <<: *base\n  timeout: 10\n  name: build\n"
+	doc, diags := parseYAMLOK(t, src)
+	if len(diags) != 0 {
+		t.Errorf("diagnostics = %+v, want none", diags)
+	}
+	job := lookupYAML(t, doc, "/job")
+	if got, want := memberNames(job), []string{"shell", "timeout", "name"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("job keys = %q, want %q", got, want)
+	}
+	shell := memberOf(t, job, "shell")
+	if shell.KeyPos != (YAMLPos{Line: 2, Column: 3}) || shell.Value.Pos != (YAMLPos{Line: 2, Column: 10}) || shell.Value.Text != "bash" {
+		t.Errorf("merged shell = key %+v value %q at %+v, want key 2:3 value bash at 2:10", shell.KeyPos, shell.Value.Text, shell.Value.Pos)
+	}
+	timeout := memberOf(t, job, "timeout")
+	if timeout.KeyPos != (YAMLPos{Line: 6, Column: 3}) || timeout.Value.Text != "10" || timeout.Value.Pos != (YAMLPos{Line: 6, Column: 12}) {
+		t.Errorf("timeout = key %+v value %q at %+v, want key 6:3 value 10 at 6:12", timeout.KeyPos, timeout.Value.Text, timeout.Value.Pos)
+	}
+}
+
+// TestYAMLMergeSequence: in <<: [*a, *b] the earlier mapping wins.
+func TestYAMLMergeSequence(t *testing.T) {
+	t.Parallel()
+	doc, _ := parseYAMLOK(t, "a: &a {x: 1, y: 1}\nb: &b {y: 2, z: 2}\nc:\n  <<: [*a, *b]\n  z: 3\n")
+	c := lookupYAML(t, doc, "/c")
+	if got, want := memberNames(c), []string{"x", "y", "z"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("c keys = %q, want %q", got, want)
+	}
+	y := memberOf(t, c, "y")
+	if y.Value.Text != "1" || y.KeyPos != (YAMLPos{Line: 1, Column: 14}) || y.Value.Pos != (YAMLPos{Line: 1, Column: 17}) {
+		t.Errorf("/c/y = %q key %+v value %+v, want 1 key 1:14 value 1:17", y.Value.Text, y.KeyPos, y.Value.Pos)
+	}
+	if v := lookupYAML(t, doc, "/c/z"); v.Text != "3" || v.Pos.Line != 5 {
+		t.Errorf("/c/z = %q at %+v, want 3 at line 5", v.Text, v.Pos)
+	}
+}
+
+func TestYAMLMultiDocument(t *testing.T) {
+	t.Parallel()
+	doc, diags := parseYAMLOK(t, "a: 1\n---\nb: 2\n")
+	if _, ok := doc.Lookup("/b"); ok {
+		t.Errorf("the second document was used")
+	}
+	if v := lookupYAML(t, doc, "/a"); v.Text != "1" {
+		t.Errorf("/a = %q, want 1", v.Text)
+	}
+	if len(diags) != 1 || diags[0].Code != CodeYAMLMultiDocument || diags[0].Class != ClassWarning || diags[0].Line != 2 {
+		t.Fatalf("diagnostics = %+v, want one yaml_multi_document warning at line 2", diags)
+	}
+	_, diags = parseYAMLOK(t, "---\na: 1\n...\n")
+	if len(diags) != 0 {
+		t.Errorf("single document with markers: diagnostics = %+v, want none", diags)
+	}
+}
+
+func TestYAMLDuplicateKeyLastWins(t *testing.T) {
+	t.Parallel()
+	doc, diags := parseYAMLOK(t, "a: 1\na: 2\n")
+	if v := lookupYAML(t, doc, "/a"); v.Text != "2" {
+		t.Errorf("/a = %q, want the last value 2", v.Text)
+	}
+	if len(doc.Root.Members) != 1 {
+		t.Errorf("members = %v, want one", memberNames(doc.Root))
+	}
+	if len(diags) != 1 || diags[0].Code != CodeDuplicateKey || diags[0].Line != 2 || diags[0].Key != "/a" {
+		t.Errorf("diagnostics = %+v, want one duplicate_key at line 2 key /a", diags)
+	}
+}
+
+// TestYAMLDuplicateKeyInAliasedMapping: a duplicate key written once is
+// reported once, at the anchored mapping's own pointer, however often an
+// alias or a merge key expands that mapping.
+func TestYAMLDuplicateKeyInAliasedMapping(t *testing.T) {
+	t.Parallel()
+	doc, diags := parseYAMLOK(t, "base: &b {a: 1, a: 2}\nx: *b\ny: *b\nz:\n  <<: *b\n")
+	if v := lookupYAML(t, doc, "/y/a"); v.Text != "2" {
+		t.Errorf("/y/a = %q, want the last value 2", v.Text)
+	}
+	if len(diags) != 1 || diags[0].Code != CodeDuplicateKey || diags[0].Line != 1 || diags[0].Column != 17 || diags[0].Key != "/base/a" {
+		t.Errorf("diagnostics = %+v, want one duplicate_key at 1:17 key /base/a", diags)
+	}
+}
+
+// TestYAMLRefusals: rejected input yields no tree and one error diagnostic,
+// never an empty "clean" document.
+func TestYAMLRefusals(t *testing.T) {
+	t.Parallel()
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	cases := []struct {
+		name string
+		ctx  context.Context
+		src  string
+		code Code
+		line int
+	}{
+		{"syntax", context.Background(), "a: [1, 2\nb: 'secret-value\n", CodeParseError, 2},
+		// Library errors that quote or follow the input; the library gives no
+		// line for an error on the first line or for an unknown anchor.
+		{"unknown anchor", context.Background(), "a: *secret-value\n", CodeParseError, 0},
+		{"unclosed flow", context.Background(), "[secret-value\n", CodeParseError, 1},
+		{"tag handle", context.Background(), "a: !secret-value!x y\n", CodeParseError, 0},
+		{"escape", context.Background(), "a: \"secret-value\\q\"\n", CodeParseError, 0},
+		{"block header", context.Background(), "a: |secret-value\n  x\n", CodeParseError, 0},
+		{"tab indent", context.Background(), "a:\n\tsecret-value: 1\n", CodeParseError, 2},
+		{"nested value", context.Background(), "key: secret-value\n  bad: x\n", CodeParseError, 2},
+		{"complex key", context.Background(), "? [a]\n: b\n", CodeParseError, 1},
+		{"merge of a scalar", context.Background(), "a:\n  <<: 1\n", CodeParseError, 2},
+		{"timeout", cancelled, "a: 1\n", CodeParseTimeout, 0},
+		{"too large", context.Background(), strings.Repeat("#", MaxFileBytes+1), CodeFileTooLarge, 0},
+	}
+	for _, c := range cases {
+		doc, diags := YAML(c.ctx, Input{Path: "w.yml", Data: []byte(c.src)})
+		if doc != nil || len(diags) != 1 || diags[0].Code != c.code || diags[0].Class == ClassInfo || diags[0].Line != c.line {
+			t.Errorf("%s: YAML = %v, %+v; want nil and one %s at line %d", c.name, doc, diags, c.code, c.line)
+			continue
+		}
+		if strings.Contains(diags[0].Message, "secret-value") {
+			t.Errorf("%s: message echoes the input: %q", c.name, diags[0].Message)
+		}
+	}
+}
+
+func TestYAMLEmptyAndBOM(t *testing.T) {
+	t.Parallel()
+	doc, diags := parseYAMLOK(t, "")
+	if doc.Root != nil || len(diags) != 0 {
+		t.Errorf("empty file = %+v, %+v; want no root and no diagnostics", doc.Root, diags)
+	}
+	doc, _ = parseYAMLOK(t, "\xEF\xBB\xBFk: é\n")
+	if v := lookupYAML(t, doc, "/k"); v.Pos != (YAMLPos{Line: 1, Column: 4}) {
+		t.Errorf("/k at %+v, want 1:4 after the BOM is removed", v.Pos)
+	}
+}
+
+// TestYAMLColumnsCountCodePoints: §3.1 columns count Unicode code points, so a
+// two-byte é before a node moves it by one column, not two.
+func TestYAMLColumnsCountCodePoints(t *testing.T) {
+	t.Parallel()
+	doc, _ := parseYAMLOK(t, "é: x\nb: [é, ü, z]\n")
+	k := memberOf(t, doc.Root, "é")
+	if k.KeyPos != (YAMLPos{Line: 1, Column: 1}) || k.Value.Pos != (YAMLPos{Line: 1, Column: 4}) {
+		t.Errorf("é = key %+v value %+v, want key 1:1 value 1:4", k.KeyPos, k.Value.Pos)
+	}
+	if v := lookupYAML(t, doc, "/b/2"); v.Pos != (YAMLPos{Line: 2, Column: 11}) {
+		t.Errorf("/b/2 at %+v, want 2:11", v.Pos)
+	}
+}
+
+// errCountCtx is a context whose Err reports cancellation from its
+// cancelAt-th call on (never when cancelAt is 0), and counts the calls.
+type errCountCtx struct {
+	context.Context
+	calls, cancelAt int
+}
+
+func (c *errCountCtx) Err() error {
+	c.calls++
+	if c.cancelAt > 0 && c.calls >= c.cancelAt {
+		return context.Canceled
+	}
+	return nil
+}
+
+// TestYAMLBuilderTimeout: the tree builder itself checks the parse budget.
+// The context expires at its last check, which comes from the builder after
+// the pre-scan passed; the builder reports the node it stopped at, whereas a
+// pre-scan timeout carries no line.
+func TestYAMLBuilderTimeout(t *testing.T) {
+	t.Parallel()
+	src := []byte("a: [" + strings.Repeat("x, ", 2*yamlCheckNodes) + "x]\n")
+	count := &errCountCtx{Context: context.Background()}
+	if doc, diags := YAML(count, Input{Path: "w.yml", Data: src}); doc == nil {
+		t.Fatalf("YAML without a deadline = nil, %+v", diags)
+	}
+	ctx := &errCountCtx{Context: context.Background(), cancelAt: count.calls}
+	doc, diags := YAML(ctx, Input{Path: "w.yml", Data: src})
+	if doc != nil || len(diags) != 1 || diags[0].Code != CodeParseTimeout || diags[0].Line != 1 || diags[0].Column == 0 {
+		t.Errorf("YAML = %v, %+v; want nil and one parse_timeout at a node of line 1", doc, diags)
+	}
+}
+
+func readYAMLBombs(t testing.TB) map[string][]byte {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(yamlBombDir, "*.yaml"))
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("no bomb fixtures: %v", err)
+	}
+	files := make(map[string][]byte, len(paths))
+	for _, p := range paths {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[filepath.Base(p)] = data
+	}
+	return files
+}
+
+// TestYAMLParseBombsGolden: every bomb fixture ends in the limit diagnostic
+// of expected.json and never yields a tree. The context has no deadline, so
+// that the count limits and not the real clock stop each bomb and the result
+// does not depend on the load of the machine. Not parallel either: the
+// allocation-heavy parallel tests of this package must not share its run.
+func TestYAMLParseBombsGolden(t *testing.T) {
+	got := map[string][]Diagnostic{}
+	for name, data := range readYAMLBombs(t) {
+		doc, diags := YAML(context.Background(), Input{Path: name, Data: data})
+		if doc != nil {
+			t.Errorf("%s: a bomb yielded a tree", name)
+		}
+		got[name] = diags
+	}
+	out, err := json.MarshalIndent(got, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile(filepath.Join(yamlBombDir, "expected.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(bytes.TrimSpace(out), bytes.TrimSpace(want)) {
+		t.Errorf("bomb diagnostics differ from expected.json:\n%s", out)
+	}
+}
+
+// TestYAMLBillionLaughsStopsEarly: criterion 2. The parse budget of one
+// second must not be what stops it, and it allocates less than 50 MiB in
+// total, which bounds the heap it can reach. Not parallel, so that the
+// allocation counter sees this parse only.
+func TestYAMLBillionLaughsStopsEarly(t *testing.T) {
+	data := readYAMLBombs(t)["billion-laughs.yaml"]
+	ctx, cancel := WithParseBudget(context.Background())
+	defer cancel()
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	start := time.Now()
+	doc, diags := YAML(ctx, Input{Path: "billion-laughs.yaml", Data: data})
+	elapsed := time.Since(start)
+	runtime.ReadMemStats(&after)
+	if elapsed >= time.Second {
+		t.Errorf("parse took %v, want under 1 s", elapsed)
+	}
+	if doc != nil || len(diags) != 1 || diags[0].Code != CodeParseLimitExceeded ||
+		(diags[0].Limit != LimitYAMLNodes && diags[0].Limit != LimitYAMLAliases) {
+		t.Fatalf("YAML = %v, %+v; want parse_limit_exceeded yaml_nodes or yaml_aliases", doc, diags)
+	}
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc >= 50<<20 {
+		t.Errorf("allocated %d bytes, want below 50 MiB", alloc)
+	}
+}
+
+func BenchmarkYAMLBillionLaughs(b *testing.B) {
+	data := readYAMLBombs(b)["billion-laughs.yaml"]
+	b.ReportAllocs()
+	for b.Loop() {
+		if doc, _ := YAML(context.Background(), Input{Data: data}); doc != nil {
+			b.Fatal("a bomb yielded a tree")
+		}
+	}
+}
+
+// FuzzYAMLWorkflow: any input yields either a tree without error
+// diagnostics or no tree and exactly one diagnostic that is not info, never a
+// panic, and messages stay within the schema limit.
+func FuzzYAMLWorkflow(f *testing.F) {
+	for _, data := range readYAMLBombs(f) {
+		f.Add(data)
+	}
+	for _, s := range []string{
+		"on:\n  push:\n    branches: [main]\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n",
+		"a: &a {x: 1}\nb:\n  <<: [*a, {y: 2}]\n",
+		"a: 1\n---\nb: 2\n",
+		"? [a]\n: b\n",
+		"*x\n",
+		"a: !!binary aGk=\nb: !custom 1\nc: 2001-12-14\n",
+	} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		doc, diags := YAML(context.Background(), Input{Path: "w.yml", Data: data})
+		errs := 0
+		for _, d := range diags {
+			if d.Class == ClassError {
+				errs++
+			}
+			if utf8.RuneCountInString(d.Message) > MaxMessageRunes {
+				t.Fatalf("message too long: %d runes", utf8.RuneCountInString(d.Message))
+			}
+		}
+		if doc == nil && (len(diags) != 1 || diags[0].Class == ClassInfo) {
+			t.Fatalf("no tree with diagnostics %+v", diags)
+		}
+		if doc != nil && errs != 0 {
+			t.Fatalf("a tree with error diagnostics %+v", diags)
+		}
+	})
+}

@@ -1,0 +1,20 @@
+deny (blocked)	Secruna Guard: BLOCKED — <reason> (rule <id>). Do not retry.<hint>
+deny (blocked)	<hint>
+deny (blocked)	agent_hint
+deny (blocked)	 If the task needs a credential, ask the user to provide it through an environment variable.
+ask_native	Secruna Guard: <reason> (rule <id>).
+deny_grant_needed	Secruna Guard: APPROVAL NEEDED — <reason> (rule <id>). Decision <d_id>. Stop and tell the user to run "secruna guard approve <d_id>" in a terminal, then retry the same command once.
+deny_waiting	Secruna Guard: WAITING FOR APPROVAL — request <r_id> was sent to <group> and expires at <HH:MM> UTC. Do not retry before the user confirms it was approved; then retry the same command once.
+deny, approver denied	Secruna Guard: DENIED by an approver (request <r_id>): "<comment, redacted, ≤ 200 characters>". Do not retry.
+deny, approver denied	Secruna Guard: DENIED by an approver (request <r_id>). Do not retry.
+deny, expired	Secruna Guard: DENIED — no approver answered within <timeout in minutes> minutes (request <r_id>).
+deny, lapsed	Secruna Guard: DENIED — the approval for request <r_id> was not used within its validity. Ask the user whether to request it again.
+deny, unreachable	Secruna Guard: DENIED — the approvers are unreachable at the moment (rule <id>). Tell the user; do not retry.
+deny, device revoked	Secruna Guard: DENIED — this device's enrolment was revoked, so approvals are unavailable (rule <id>). Tell the user.
+deny, Guard below the organisation minimum	Secruna Guard: DENIED — this secruna version is below the organisation's minimum, so approvals are unavailable (rule <id>). Tell the user to update secruna.
+deny, emergency switch (FR-4.17)	Secruna Guard: BLOCKED — approvals are suspended by your organisation until <HH:MM> UTC (rule <id>). Do not retry.
+deny, unattended Ask	Secruna Guard: BLOCKED — <reason> (rule <id>). This is an unattended run with no person to approve it; do not work around this, list it for the user in your report.
+deny, unattended session under a stale policy (SEC-159, §14.5)	Secruna Guard: BLOCKED — this device has not received its organisation's policy for more than <n> hours, so unattended runs are stopped (rule builtin/policy-stale). List it for the user in your report.
+ask_native or deny_grant_needed under a stale policy, interactive (SEC-159)	 Note: this device has not received its organisation's policy for more than <n> hours.
+fail_closed	Secruna Guard: BLOCKED — internal error, failing closed. Tell the user to run "secruna guard doctor".
+pre_approve (log only; Claude Code shows it in its debug log)	Secruna Guard: pre-approved by rule <id>.

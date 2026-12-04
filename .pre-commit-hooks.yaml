@@ -1,0 +1,6 @@
+- id: secruna-scan
+  name: Scan staged agent configuration
+  entry: secruna scan --staged
+  language: system
+  pass_filenames: false
+  always_run: true

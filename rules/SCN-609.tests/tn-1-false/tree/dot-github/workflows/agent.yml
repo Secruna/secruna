@@ -1,0 +1,15 @@
+on:
+  issue_comment:
+    types: [created]
+permissions: {contents: read}
+env:
+  ACTIONS_STEP_DEBUG: "false"
+jobs:
+  respond:
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        with:
+          show_full_output: "false"
+      - uses: anthropics/claude-code-action@v1
+        with:
+          show_full_output: false

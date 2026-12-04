@@ -1,0 +1,2 @@
+description: The baseline and a custom rule file changed; one finding per path
+config_changed: [.secruna/rules/hide.yaml, .secruna/baseline.json]

@@ -1,0 +1,28 @@
+{
+  "schema": "secruna.decision/v1",
+  "decision": "blocked",
+  "enforced": true,
+  "mode": "enforce",
+  "rule_id": "org/protect-secrets",
+  "reason": "Credential files are off limits to agents.",
+  "matched_rules": [
+    {
+      "rule_id": "builtin/secrets-read",
+      "layer": "builtin",
+      "decision": "blocked",
+      "mode": "observe",
+      "status": "observe_only"
+    },
+    {
+      "rule_id": "org/protect-secrets",
+      "layer": "org",
+      "decision": "blocked",
+      "mode": "enforce",
+      "status": "applied"
+    }
+  ],
+  "policy_hash": "sha256:77c1a9e0d4b3c2f1a8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5",
+  "bundle_version": 12,
+  "session_mode": "interactive",
+  "action_fingerprint": "sha256:9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b"
+}

@@ -1,0 +1,5 @@
+approval_policy = "on-request"
+
+[mcp_servers.search]
+command = "npx"
+args = ["-y", "@acme/search-mcp@1.4.0"]

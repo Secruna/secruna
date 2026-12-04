@@ -1,0 +1,13 @@
+# Data list (scan-engine §4.11): top-level Claude Code settings keys whose value is a shell command that the
+# client runs outside any tool-permission check (rule SCN-107). apiKeyHelper is SCN-102 and is not listed here.
+# statusLine and fileSuggestion are objects ({type: command, command: …}) and are matched by SCN-107 directly.
+# Which client version honours each key from project or local scope is TBC-INT (catalogue §1, SCN-107 "Checks").
+list: claude_helper_keys
+version: 1
+kind: literals
+source: scan-rules-catalogue.md §4.1 SCN-107
+entries:
+  - {value: awsAuthRefresh, source: "catalogue; Claude Code settings reference [V-4]; project-scope honouring TBC-INT"}
+  - {value: awsCredentialExport, source: "catalogue; Claude Code settings reference [V-4]; project-scope honouring TBC-INT"}
+  - {value: gcpAuthRefresh, source: "catalogue; Claude Code settings reference [V-4]; project-scope honouring TBC-INT"}
+  - {value: otelHeadersHelper, source: "catalogue; Claude Code settings reference [V-4]; project-scope honouring TBC-INT"}

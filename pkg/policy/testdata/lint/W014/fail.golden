@@ -1,0 +1,2 @@
+fail.yaml:5:5: POL-W014 git-over-mcp can never match
+fail.yaml:9:5: POL-W014 destructive-not-destructive can never match

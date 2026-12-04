@@ -1,0 +1,1 @@
+{ "servers": { "notes": { "type": "http", "url": "https://notes.example.com/mcp" } } }

@@ -1,0 +1,7 @@
+A race-constrained test file must be loaded and pass the import rules.
+-- internal/cli/race_test.go --
+//go:build race
+
+package cli
+
+const raceEnabled = true

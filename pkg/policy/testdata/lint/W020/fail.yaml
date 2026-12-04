@@ -1,0 +1,5 @@
+# layer: user
+version: 1
+name: w020
+secrets:
+  disable: [slack_token]

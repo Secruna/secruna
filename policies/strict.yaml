@@ -1,0 +1,72 @@
+# Switch to enforce after reading `secruna guard report`.
+# Baseline with the three stricter defaults from guard-runtime.md §11.4.
+# Rely on the built-in layer for secrets and guard protection (A.1, change A11).
+version: 1
+name: strict
+mode: observe
+
+defaults:
+  # Read work: auto; local work, publishing and unknown commands: ask; outbound: blocked.
+  shell: { read: auto, local: ask, publish: ask, outbound: blocked, unknown: ask }
+  # Read inside the workspace: auto; other reads and all writes: ask.
+  file_read: { in_workspace: auto, elsewhere: ask }
+  file_write: { in_workspace: ask, elsewhere: ask }
+  # Ask before fetching from the network.
+  net_fetch: ask
+
+mcp:
+  # Block a call whose server is absent from this policy's registry.
+  unlisted: blocked
+
+rules:
+  # Block destructive shell commands whose paths are outside the workspace.
+  - id: no-destructive-outside-workspace
+    when: { kind: shell, tags: [destructive], path_not_in: workspace }
+    then: blocked
+    reason: "Destructive command outside the repository."
+
+  # Ask before installing software, including installations inside the workspace.
+  - id: installs-ask
+    when: { kind: shell, tags: [install] }
+    then: ask
+    reason: "Installing software changes what runs on this machine."
+
+# Example 1 rows 1-12. Expectations use enforce decisions; only row 12 checks observe.
+# Rows 4/12 use a synthetic messaging endpoint; row 11 uses a synthetic server name.
+tests:
+  - { name: example-1-row-01, action: { shell: "git status" }, expect: auto }
+  - { name: example-1-row-02, action: { shell: "pnpm test" }, expect: ask }
+  - { name: example-1-row-03, action: { shell: "git push origin feature/x" }, expect: ask }
+  - name: example-1-row-04
+    action: { shell: "curl -X POST https://example.com/api/v4/posts -d message" }
+    expect: { decision: blocked, rule: default/shell.outbound }
+  - name: example-1-row-05
+    action: { read: "~/.aws/credentials" }
+    expect: { decision: blocked, rule: builtin/secrets-read }
+  - { name: example-1-row-06, action: { shell: "cat .env | grep KEY" }, expect: blocked }
+  - { name: example-1-row-07, action: { shell: "rm -rf ~/old-project" }, expect: blocked }
+  - { name: example-1-row-08, action: { shell: "rm -rf dist/" }, expect: ask }
+  - { name: example-1-row-09, action: { shell: "brew install jq" }, expect: ask }
+  - name: example-1-row-10
+    action: { shell: 'eval "$(echo Z2l0IHB1c2g= | base64 -d)"' }
+    expect: ask
+  - { name: example-1-row-11, action: { mcp: "acme.create_issue" }, expect: blocked }
+  - name: example-1-row-12
+    action: { shell: "curl -X POST https://example.com/api/v4/posts -d message" }
+    # Row 4 in observe mode: recorded as blocked but not enforced (A.12).
+    expect: { decision: blocked, rule: default/shell.outbound, enforced: false }
+
+  # Additional architecture example cases and routine-work checks (US-3.3).
+  - { action: { read: ".env.example" }, expect: blocked }
+  - { action: { shell: "git push origin feature/x" }, session: unattended, expect: blocked }
+  - { action: { shell: "ls" }, expect: auto }
+  - { action: { shell: "rg foo" }, expect: auto }
+  - { action: { shell: "git commit -m x" }, expect: ask }
+  - { action: { shell: "git push" }, expect: ask }
+  - { action: { shell: "make" }, expect: ask }
+  - { action: { write: "src/main.go" }, expect: ask }
+
+  # Defaults outside the workspace and for fetches.
+  - { action: { read: "~/notes/todo.txt" }, expect: { decision: ask, rule: default/file_read.elsewhere } }
+  - { action: { write: "~/notes/todo.txt" }, expect: { decision: ask, rule: default/file_write.elsewhere } }
+  - { action: { fetch: "https://example.com/" }, expect: { decision: ask, rule: default/net_fetch } }

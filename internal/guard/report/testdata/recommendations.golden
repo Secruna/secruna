@@ -1,0 +1,28 @@
+## 1 fires at 20 read/local asks
+1 "cat <…>" asked 20 times by r: if this is routine, classify it as local or relax the rule for it.
+4 0 would-block decisions on commands classified read or local.
+## 1 silent at 19 asks
+4 0 would-block decisions on commands classified read or local.
+## 1 silent when one instance is not read or local
+4 0 would-block decisions on commands classified read or local.
+## 2 fires at 10 unlisted asks
+2 "mcp linear.*" asked 10 times: add server "linear" to mcp.servers with per-tool decisions.
+## 2 silent at 9 unlisted asks
+## 3 fires for a rule silent for 14 days
+3 Rule quiet never fired: check its matcher with secruna guard explain.
+## 3 silent over 13 days
+## 3 not assessed without the policy's rules
+## 3 silent when the log starts after the period
+## 4 fires with read/local decisions and none blocked
+4 0 would-block decisions on commands classified read or local.
+## 4 silent with one blocked read
+## 4 silent with no read/local decision
+## 5 fires at a median of 6
+5 Median 6 asks per day exceeds the target of 5: review the top would-ask groups before enforcing.
+## 5 silent at a median of 5
+## 6 fires in observe without fail-open
+6 Ready to enforce? secruna guard validate && set mode: enforce
+## 6 silent in enforce
+## 6 silent with one fail-open
+## 6 silent with an unreadable line
+## 6 silent with no decision

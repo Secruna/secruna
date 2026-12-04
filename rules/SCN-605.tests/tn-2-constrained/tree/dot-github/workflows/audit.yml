@@ -1,0 +1,13 @@
+on: push
+jobs:
+  audit:
+    permissions: {contents: read}
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        with: {claude_args: "--allowedTools 'Bash(git status)' --permission-mode default"}
+      - uses: openai/codex-action@v1
+        with: {sandbox: "workspace-write"}
+      - uses: openai/codex-action@v1
+        with: {permission-profile: ":workspace"}
+      - uses: openai/codex-action@v1
+        with: {safety-strategy: "drop-sudo"}

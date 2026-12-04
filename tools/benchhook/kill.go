@@ -1,0 +1,240 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// Limits of the kill test (guard-runtime §20.3, §8.6).
+const (
+	maxKills        = 10000
+	attemptsPerKill = 50 // a run that kills too rarely stops instead of spinning
+)
+
+// killConfig is everything runKill needs; the processes and the verifier are injected.
+type killConfig struct {
+	Kills, Workers int
+	MaxDelay       time.Duration // each hook is killed after a delay in [0, MaxDelay)
+	Seed           uint64
+	Home           string
+	// Spawn starts hook n and sends it SIGKILL after the delay; killed reports that the signal ended it.
+	Spawn func(ctx context.Context, n int, after time.Duration) (killed bool, err error)
+	// Final runs one hook to its end: its append runs the recovery of §8.6 after the last kill.
+	Final  func(ctx context.Context) error
+	Verify func(ctx context.Context) (line string, code int, err error)
+}
+
+// delay is the kill delay of attempt n: deterministic for a seed (SHA-256 of seed and n, not
+// math/rand, which SEC-6 forbids outside tests).
+func (c killConfig) delay(n int) time.Duration {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%d/%d", c.Seed, n))
+
+	return time.Duration(binary.BigEndian.Uint64(sum[:8]) % uint64(c.MaxDelay)) //nolint:gosec // G115: MaxDelay > 0, the result is below it
+}
+
+// killReport is the outcome of one kill run.
+type killReport struct {
+	Kills, Attempts int
+	Calibration     int // records of the calibration hooks, written before the run
+	logScan
+	Verify     string
+	VerifyExit int
+}
+
+// runKill spawns hooks on Workers goroutines and kills each after its delay until Kills of them died
+// by the signal, then runs Final and reads and verifies the log.
+func runKill(ctx context.Context, cfg killConfig) (killReport, error) {
+	var rep killReport
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		kills, attempts, next atomic.Int64
+		mu                    sync.Mutex
+		firstErr              error
+		wg                    sync.WaitGroup
+	)
+
+	limit := int64(cfg.Kills * attemptsPerKill)
+
+	for range cfg.Workers {
+		wg.Go(func() {
+			for ctx.Err() == nil && kills.Load() < int64(cfg.Kills) {
+				n := next.Add(1) - 1
+				if n >= limit {
+					return
+				}
+
+				attempts.Add(1)
+
+				killed, err := cfg.Spawn(ctx, int(n), cfg.delay(int(n)))
+				if err != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = fmt.Errorf("attempt %d: %w", n, err)
+						cancel()
+					}
+					mu.Unlock()
+
+					return
+				}
+
+				if killed {
+					kills.Add(1)
+				}
+			}
+		})
+	}
+
+	wg.Wait()
+
+	rep.Kills, rep.Attempts = int(kills.Load()), int(attempts.Load())
+
+	if firstErr != nil {
+		return rep, firstErr
+	}
+
+	if rep.Kills < cfg.Kills {
+		return rep, fmt.Errorf("only %d kills in %d attempts: raise --max-delay", rep.Kills, rep.Attempts)
+	}
+
+	if err := cfg.Final(ctx); err != nil {
+		return rep, fmt.Errorf("the hook after the last kill: %w", err)
+	}
+
+	var err error
+	if rep.Verify, rep.VerifyExit, err = cfg.Verify(ctx); err != nil {
+		return rep, err
+	}
+
+	rep.logScan, err = scanLog(cfg.Home) // a line that is not a record fails closed
+
+	return rep, err
+}
+
+// killViolations returns the failed assertions of the kill test; none means pass.
+func killViolations(rep killReport, want int) []string {
+	var v []string
+	if rep.Kills < want {
+		v = append(v, fmt.Sprintf("%d kills, want at least %d", rep.Kills, want))
+	}
+
+	if rep.Records-rep.Calibration < 2 { // the final hook writes one: the run itself wrote none
+		v = append(v, fmt.Sprintf("%d records: no hook wrote while others were killed", rep.Records))
+	}
+
+	if rep.DuplicateSeq > 0 {
+		v = append(v, fmt.Sprintf("%d duplicate seq", rep.DuplicateSeq))
+	}
+
+	return append(v, verifyViolation(rep.Verify, rep.VerifyExit)...)
+}
+
+// killHook runs hook n of bin against home and sends it SIGKILL after the delay.
+func killHook(bin, home string) func(context.Context, int, time.Duration) (bool, error) {
+	return func(ctx context.Context, n int, after time.Duration) (bool, error) {
+		cmd := hookCmd(ctx, bin, home, eventOf(n), hookPayload(eventOf(n), n))
+		cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+
+		if err := cmd.Start(); err != nil {
+			return false, errors.New("the hook did not start")
+		}
+
+		timer := time.AfterFunc(after, func() { _ = cmd.Process.Kill() }) // SIGKILL on Unix
+		err := cmd.Wait()
+		timer.Stop()
+
+		var exitErr *exec.ExitError
+		if err != nil && !errors.As(err, &exitErr) {
+			return false, errors.New("the hook could not be waited for")
+		}
+
+		return !cmd.ProcessState.Exited(), nil
+	}
+}
+
+func eventOf(n int) string {
+	if n%4 == 3 {
+		return "PostToolUse"
+	}
+
+	return "PreToolUse"
+}
+
+// killCmd is `benchhook kill --kills 200 [--workers 8] [--max-delay 30ms] [--binary FILE]`.
+func killCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("kill", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	kills := fs.Int("kills", 200, "hooks to end with SIGKILL")
+	workers := fs.Int("workers", 8, "parallel goroutines")
+	maxDelay := fs.Duration("max-delay", 0, "each hook is killed after a delay below this (0: 1.5 × the slowest of 5 unkilled hooks)")
+	seed := fs.Uint64("seed", 1, "seed of the kill delays")
+	binary := fs.String("binary", "", "the secruna binary (default: build one with -tags "+hookBuildTags+")")
+
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *kills < 1 || *kills > maxKills ||
+		*workers < 1 || *workers > maxWorkers || *maxDelay < 0 || *maxDelay > 10*time.Second {
+		return fail(stderr, exitUsage, "kill: --kills 1-%d, --workers 1-%d, --max-delay 0 (calibrate) to 10s", maxKills, maxWorkers)
+	}
+
+	bin, home, tmp, err := benchEnv(ctx, *binary, stderr)
+	defer func() { _ = os.RemoveAll(tmp) }()
+
+	if err != nil {
+		return fail(stderr, exitFail, "kill: %v", err)
+	}
+
+	const calibration = 5
+
+	calibrated := 0
+	if *maxDelay == 0 { // spread the kills over a whole hook's life, so that some land in its write
+		calibrated = calibration
+		for n := range calibration {
+			s, err := timeProcess(ctx, hookCmd(ctx, bin, home, "PreToolUse", hookPayload("PreToolUse", -2-n)))
+			if err != nil {
+				return fail(stderr, exitFail, "kill: calibration: %v", err)
+			}
+
+			if n > 0 { // the first call compiles the policy cache
+				*maxDelay = max(*maxDelay, time.Duration(s.MS*1.5*float64(time.Millisecond)))
+			}
+		}
+	}
+
+	cfg := killConfig{
+		Kills: *kills, Workers: *workers, MaxDelay: *maxDelay, Seed: *seed, Home: home,
+		Spawn:  killHook(bin, home),
+		Verify: verifyLog(home),
+		Final: func(ctx context.Context) error {
+			_, err := timeProcess(ctx, hookCmd(ctx, bin, home, "PreToolUse", hookPayload("PreToolUse", -1)))
+			return err
+		},
+	}
+
+	rep, err := runKill(ctx, cfg)
+	if err != nil {
+		return fail(stderr, exitFail, "kill: %v", err)
+	}
+
+	rep.Calibration = calibrated
+
+	if _, err := fmt.Fprintf(stdout, "kills %d of %d attempts (want at least %d), delays below %v\nrecords %d (%d of calibration) · torn tails recovered %d · duplicate seq %d\nverify %s (exit %d)\n",
+		rep.Kills, rep.Attempts, *kills, *maxDelay, rep.Records, rep.Calibration, rep.TornTails, rep.DuplicateSeq, rep.Verify, rep.VerifyExit); err != nil {
+		return exitInternal
+	}
+
+	return verdict(stdout, stderr, killViolations(rep, *kills))
+}

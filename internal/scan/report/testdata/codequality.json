@@ -1,0 +1,62 @@
+[
+  {
+    "check_name": "SCN-101",
+    "description": "Rule critical: acme",
+    "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+    "location": {
+      "lines": {
+        "begin": 1
+      },
+      "path": "config.json"
+    },
+    "severity": "blocker"
+  },
+  {
+    "check_name": "SCN-102",
+    "description": "Rule high: acme",
+    "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000002",
+    "location": {
+      "lines": {
+        "begin": 2
+      },
+      "path": "config.json"
+    },
+    "severity": "critical"
+  },
+  {
+    "check_name": "SCN-103",
+    "description": "Rule medium: acme",
+    "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000003",
+    "location": {
+      "lines": {
+        "begin": 3
+      },
+      "path": "config.json"
+    },
+    "severity": "major"
+  },
+  {
+    "check_name": "SCN-104",
+    "description": "Rule low: acme",
+    "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000004",
+    "location": {
+      "lines": {
+        "begin": 4
+      },
+      "path": "config.json"
+    },
+    "severity": "minor"
+  },
+  {
+    "check_name": "SCN-105",
+    "description": "Rule info: acme",
+    "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000005",
+    "location": {
+      "lines": {
+        "begin": 5
+      },
+      "path": "config.json"
+    },
+    "severity": "info"
+  }
+]

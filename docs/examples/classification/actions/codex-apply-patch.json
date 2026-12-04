@@ -1,0 +1,47 @@
+{
+  "schema": "secruna.action/v1",
+  "client": "codex",
+  "native_event": "PreToolUse",
+  "native_tool": "apply_patch",
+  "tool_use_id": "call_7f2",
+  "kind": "file_write",
+  "session": {
+    "id": "019a90aa-0c11-7e00-8a1b-6f5d2c3b4a10",
+    "mode": "interactive",
+    "mode_source": "default",
+    "client_permission_mode": "default"
+  },
+  "cwd": "~",
+  "repo": {
+    "root": "~",
+    "remote": "github.com/acme/app",
+    "branch": "feature/x"
+  },
+  "workspace_roots": [
+    "~"
+  ],
+  "paths": [
+    {
+      "path": "~",
+      "op": "write",
+      "source": "tool",
+      "exists": true
+    },
+    {
+      "path": "~",
+      "op": "write",
+      "source": "tool",
+      "exists": false
+    }
+  ],
+  "paths_unresolved": false,
+  "hosts": [],
+  "secrets": [],
+  "time": {
+    "local": "2026-11-22T14:31:05",
+    "weekday": "sun",
+    "utc_offset_min": 0
+  },
+  "input_sha256": "sha256:60327f83e4f6b3063f95942d50ca00105b9ef34e856c557fd2bfc3397521ab41",
+  "fingerprint": "sha256:67ee613b73827dafcf830cdbd2c3688aa30f9ab9c95f117882c722200b0bf259"
+}

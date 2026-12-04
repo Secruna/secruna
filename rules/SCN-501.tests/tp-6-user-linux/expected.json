@@ -1,0 +1,196 @@
+[
+  {
+    "rule_id": "SCN-501",
+    "client": "claude-code",
+    "severity": "high",
+    "scope": "user",
+    "git_tracked": null,
+    "location": {
+      "path": "~/.claude.json",
+      "key": "/mcpServers/acme/env/API_KEY"
+    },
+    "evidence": {
+      "field": "env.API_KEY",
+      "secret": {
+        "pattern": "password_pair"
+      }
+    }
+  },
+  {
+    "rule_id": "SCN-501",
+    "severity": "high",
+    "scope": "local",
+    "location": {
+      "path": "~/.claude.json",
+      "key": "/projects/~1home~1alice~1acme/mcpServers/acme/headers/API_KEY"
+    },
+    "evidence": {
+      "field": "headers.API_KEY",
+      "secret": {
+        "pattern": "password_pair"
+      }
+    },
+    "client": "claude-code",
+    "git_tracked": null
+  },
+  {
+    "rule_id": "SCN-501",
+    "client": "codex",
+    "severity": "high",
+    "scope": "user",
+    "git_tracked": null,
+    "location": {
+      "path": "~/.codex/config.toml",
+      "key": "/mcp_servers/acme/oauth/client_secret"
+    },
+    "evidence": {
+      "field": "oauth.client_secret",
+      "secret": {
+        "pattern": "github_token",
+        "prefix4": "ghp_",
+        "length": 40,
+        "sha256_8": "703f5f1a"
+      }
+    }
+  },
+  {
+    "rule_id": "SCN-501",
+    "client": "codex",
+    "severity": "high",
+    "scope": "user",
+    "git_tracked": null,
+    "location": {
+      "path": "~/.codex/work.config.toml",
+      "key": "/mcp_servers/acme/env/API_KEY"
+    },
+    "evidence": {
+      "field": "env.API_KEY",
+      "secret": {
+        "pattern": "github_token",
+        "prefix4": "ghp_",
+        "length": 40,
+        "sha256_8": "703f5f1a"
+      }
+    }
+  },
+  {
+    "rule_id": "SCN-501",
+    "client": "vscode",
+    "severity": "high",
+    "scope": "user",
+    "git_tracked": null,
+    "location": {
+      "path": "~/.config/Code - Insiders/User/mcp.json",
+      "key": "/servers/acme/env/API_KEY"
+    },
+    "evidence": {
+      "field": "env.API_KEY",
+      "secret": {
+        "pattern": "github_token",
+        "prefix4": "ghp_",
+        "length": 40,
+        "sha256_8": "703f5f1a"
+      }
+    }
+  },
+  {
+    "rule_id": "SCN-501",
+    "client": "vscode",
+    "severity": "high",
+    "scope": "user",
+    "git_tracked": null,
+    "location": {
+      "path": "~/.config/Code - Insiders/User/profiles/work/mcp.json",
+      "key": "/servers/acme/env/API_KEY"
+    },
+    "evidence": {
+      "field": "env.API_KEY",
+      "secret": {
+        "pattern": "github_token",
+        "prefix4": "ghp_",
+        "length": 40,
+        "sha256_8": "703f5f1a"
+      }
+    }
+  },
+  {
+    "rule_id": "SCN-501",
+    "client": "vscode",
+    "severity": "high",
+    "scope": "user",
+    "git_tracked": null,
+    "location": {
+      "path": "~/.config/Code/User/mcp.json",
+      "key": "/servers/acme/env/API_KEY"
+    },
+    "evidence": {
+      "field": "env.API_KEY",
+      "secret": {
+        "pattern": "github_token",
+        "prefix4": "ghp_",
+        "length": 40,
+        "sha256_8": "703f5f1a"
+      }
+    }
+  },
+  {
+    "rule_id": "SCN-501",
+    "client": "vscode",
+    "severity": "high",
+    "scope": "user",
+    "git_tracked": null,
+    "location": {
+      "path": "~/.config/Code/User/profiles/work/mcp.json",
+      "key": "/servers/acme/env/API_KEY"
+    },
+    "evidence": {
+      "field": "env.API_KEY",
+      "secret": {
+        "pattern": "github_token",
+        "prefix4": "ghp_",
+        "length": 40,
+        "sha256_8": "703f5f1a"
+      }
+    }
+  },
+  {
+    "rule_id": "SCN-501",
+    "severity": "high",
+    "client": "copilot",
+    "scope": "user",
+    "git_tracked": null,
+    "location": {
+      "path": "~/.copilot/mcp-config.json",
+      "key": "/mcpServers/acme-search/env/API_KEY"
+    },
+    "evidence": {
+      "field": "env.API_KEY",
+      "secret": {
+        "pattern": "github_token",
+        "prefix4": "ghp_",
+        "length": 40,
+        "sha256_8": "703f5f1a"
+      }
+    }
+  },
+  {
+    "rule_id": "SCN-501",
+    "client": "cursor",
+    "severity": "high",
+    "scope": "user",
+    "git_tracked": null,
+    "location": {
+      "path": "~/.cursor/mcp.json",
+      "key": "/mcpServers/acme/auth/API_KEY"
+    },
+    "evidence": {
+      "field": "auth.API_KEY",
+      "secret": {
+        "pattern": "github_token",
+        "prefix4": "ghp_",
+        "length": 40,
+        "sha256_8": "703f5f1a"
+      }
+    }
+  }
+]

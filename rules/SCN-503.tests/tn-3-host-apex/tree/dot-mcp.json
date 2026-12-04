@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "remote": {
+      "url": "https://evil.example/mcp"
+    }
+  }
+}

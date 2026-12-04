@@ -1,0 +1,28 @@
+# Data list (scan-engine §4.11): programs that execute a file or their standard input, lower case (catalogue
+# §2.4, pattern download_exec).
+list: interpreter_programs
+version: 1
+kind: literals
+source: scan-rules-catalogue.md §2.4
+entries:
+  - {value: sh}
+  - {value: bash}
+  - {value: zsh}
+  - {value: dash}
+  - {value: ksh}
+  - {value: fish}
+  - {value: source}
+  - {value: ".", note: the POSIX source builtin}
+  - {value: python}
+  - {value: python2}
+  - {value: python3}
+  - {value: node}
+  - {value: nodejs}
+  - {value: deno}
+  - {value: bun}
+  - {value: ruby}
+  - {value: perl}
+  - {value: php}
+  - {value: pwsh}
+  - {value: powershell}
+  - {value: powershell.exe}

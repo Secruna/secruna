@@ -1,0 +1,2 @@
+-- pkg/b/b.go --
+package b; import _ "database/sql"

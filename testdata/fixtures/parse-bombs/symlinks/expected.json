@@ -1,0 +1,33 @@
+{
+  "diagnostics": [
+    {"code": "symlink_outside_root", "path": ".github/workflows/all", "detail": "absolute"},
+    {"code": "symlink_dir_skipped", "path": ".github/workflows/shared"},
+    {"code": "symlink_outside_root", "path": "abs-marker.json", "detail": "absolute"},
+    {"code": "symlink_outside_root", "path": "dangling.json", "detail": "dangling"},
+    {"code": "symlink_outside_root", "path": "etc-hostname.json", "detail": "absolute"},
+    {"code": "symlink_outside_root", "path": "loop/a.json", "detail": "dangling"},
+    {"code": "symlink_outside_root", "path": "loop/b.json", "detail": "dangling"},
+    {"code": "symlink_outside_root", "path": "notes.txt", "detail": "outside_root"},
+    {"code": "symlink_outside_root", "path": "outside.json", "detail": "outside_root"},
+    {"code": "symlink_outside_root", "path": "self.json", "detail": "dangling"},
+    {"code": "symlink_outside_root", "path": "sibling.json", "detail": "outside_root"},
+    {"code": "symlink_outside_root", "path": "slash.json", "detail": "absolute"}
+  ],
+  "files": [
+    {"path": ".github/workflows/ci.yml", "content": "on: push\n"},
+    {"path": "abs-marker.json", "link_target": "absolute", "refused": "symlink_outside_root"},
+    {"path": "chain.json", "link_target": "inside_root", "content": "{\"inside\":true}\n"},
+    {"path": "conf/real.json", "content": "{\"inside\":true}\n"},
+    {"path": "dangling.json", "link_target": "dangling", "refused": "symlink_outside_root"},
+    {"path": "etc-hostname.json", "link_target": "absolute", "refused": "symlink_outside_root"},
+    {"path": "inside.json", "link_target": "inside_root", "content": "{\"inside\":true}\n"},
+    {"path": "loop/a.json", "link_target": "dangling", "refused": "symlink_outside_root"},
+    {"path": "loop/b.json", "link_target": "dangling", "refused": "symlink_outside_root"},
+    {"path": "outside.json", "link_target": "outside_root", "refused": "symlink_outside_root"},
+    {"path": "plain.json", "content": "{}\n"},
+    {"path": "self.json", "link_target": "dangling", "refused": "symlink_outside_root"},
+    {"path": "sibling.json", "link_target": "outside_root", "refused": "symlink_outside_root"},
+    {"path": "slash.json", "link_target": "absolute", "refused": "symlink_outside_root"},
+    {"path": "sub/up.json", "link_target": "inside_root", "content": "{\"inside\":true}\n"}
+  ]
+}

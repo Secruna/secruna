@@ -1,0 +1,20 @@
+# Fixture: a self-hosted runner without the ephemeral
+# label (rule W7, ADR 0026 item 7).
+name: fixture
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions: {}
+
+jobs:
+  build:
+    name: build
+    runs-on: [self-hosted, linux]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make check

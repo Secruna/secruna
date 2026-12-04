@@ -1,0 +1,57 @@
+[
+  {
+    "rule_id": "SCN-104",
+    "severity": "info",
+    "unit": "user",
+    "scope": "managed",
+    "location": {
+      "path": "/etc/claude-code/managed-settings.json"
+    },
+    "evidence": {
+      "key": "defaultMode",
+      "scope": "managed",
+      "severity_modifiers": [
+        {
+          "modifier": "managed_scope",
+          "from": "high",
+          "to": "info",
+          "note": "set by your organisation"
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-104",
+    "severity": "high",
+    "unit": "user",
+    "scope": "user",
+    "location": {
+      "path": "~/.claude/settings.json"
+    },
+    "evidence": {
+      "key": "defaultMode",
+      "value": "bypassPermissions",
+      "scope": "user",
+      "environment": "workstation",
+      "managed_disable_present": false,
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-104",
+    "severity": "medium",
+    "scope": "user",
+    "evidence": {
+      "key": "skipDangerousModePermissionPrompt",
+      "value": true,
+      "severity_modifiers": [
+        {
+          "modifier": "case:skip-prompt",
+          "from": "high",
+          "to": "medium",
+          "note": "The confirmation dialog for bypass mode has been dismissed permanently."
+        }
+      ]
+    }
+  }
+]

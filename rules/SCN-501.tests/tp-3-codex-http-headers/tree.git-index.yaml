@@ -1,0 +1,3 @@
+version: 3
+object_format: sha256
+tracked: [.codex/config.toml]

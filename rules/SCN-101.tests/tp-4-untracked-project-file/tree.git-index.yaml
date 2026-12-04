@@ -1,0 +1,3 @@
+# The project settings file is not tracked yet: high, without the git_tracked modifier; the hook runs no
+# script of the repository, so it is not lowered
+tracked: [README.md]

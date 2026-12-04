@@ -1,0 +1,19 @@
+# Data list (scan-engine §4.11): flags that bypass an agent CLI's permission checks, per CLI (catalogue
+# SCN-702). value: "<program> [<subcommand>] <flag> [<flag value>]"; with a flag value the flag must carry it
+# (--flag value or --flag=value). An entry source names a section of an integration note (design notes, private) and
+# the ids of that file's Sources table; "catalogue" is an entry that no integration reference confirms.
+list: bypass_flags
+version: 1
+kind: literals
+source: scan-rules-catalogue.md SCN-702, §2.4
+entries:
+  - {value: claude --dangerously-skip-permissions, source: "claude-code.md §2.3 [S10]"}
+  - {value: claude --permission-mode bypassPermissions, source: "claude-code.md §2.3 [S4][S8][S10]"}
+  - {value: codex --dangerously-bypass-approvals-and-sandbox, source: "codex.md §2.1 [X10]"}
+  - {value: codex --yolo, source: "codex.md §2.1 [X10]"}
+  - {value: codex --sandbox danger-full-access, source: "codex.md §2.1 [X10]"}
+  - {value: gemini --yolo, source: "github-actions.md §3.3 [S29]"}
+  - {value: gemini -y, source: catalogue}
+  - {value: cursor-agent --force, source: "cursor.md §3.3 [C14][C15]"}
+  - {value: cursor-agent --yolo, source: "cursor.md §3.3 [C14][C15]"}
+  - {value: q chat --trust-all-tools, source: catalogue}

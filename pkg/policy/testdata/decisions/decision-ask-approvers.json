@@ -1,0 +1,48 @@
+{
+  "schema": "secruna.decision/v1",
+  "decision": "ask",
+  "enforced": true,
+  "mode": "enforce",
+  "route": "approvers:payments-leads",
+  "ask": {
+    "timeout_s": 1800,
+    "hold_s": 90,
+    "two_person": false,
+    "allow_self_approval": false,
+    "on_unreachable": "deny",
+    "context": "redacted",
+    "include_diff": false
+  },
+  "rule_id": "team:payments/push-to-main-needs-lead",
+  "reason": "Push to the main branch of a payments repository.",
+  "matched_rules": [
+    {
+      "rule_id": "org/publish-needs-confirmation",
+      "layer": "org",
+      "decision": "ask(self)",
+      "mode": "enforce",
+      "status": "shadowed"
+    },
+    {
+      "rule_id": "team:payments/push-to-main-needs-lead",
+      "layer": "team",
+      "decision": "ask(approvers:payments-leads)",
+      "mode": "enforce",
+      "status": "applied"
+    },
+    {
+      "rule_id": "user/my-pushes-are-fine",
+      "layer": "user",
+      "decision": "auto",
+      "mode": "enforce",
+      "status": "rejected_relaxation"
+    }
+  ],
+  "policy_hash": "sha256:77c1a9e0d4b3c2f1a8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5",
+  "bundle_version": 12,
+  "session_mode": "interactive",
+  "action_fingerprint": "sha256:3e1f9a7b5c3d1e0f2a4b6c8d0e2f4a6b8c0d2e4f6a8b0c2d4e6f8a0b2c4d6e8f",
+  "compile_notes": [
+    "codex: no native prompt; approver route unaffected"
+  ]
+}

@@ -1,0 +1,18 @@
+SEC-19: a renderer writes its output to a file itself, without the wrapper of
+internal/scan/report/safewriter.go, so the output is not scanned for secrets before it is written.
+-- internal/scan/report/safewriter.go --
+package report
+-- internal/scan/sarif/sarif.go --
+package sarif
+
+import "os"
+
+func Write(path string, data []byte) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.Write(data)
+	return err
+}

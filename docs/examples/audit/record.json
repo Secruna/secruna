@@ -1,0 +1,32 @@
+{
+  "schema": "secruna.audit/v1",
+  "org_id": "org_01jcz8p4m2n6q8r0s2t4v6w8x0",
+  "seq": 5,
+  "ts": "2026-11-22T14:31:40.118Z",
+  "id": "aud_01jd4aa000000000000000000b",
+  "type": "approval.approved",
+  "source": "server",
+  "actor": {
+    "type": "user",
+    "id": "usr_01jcz9a3b5c7d9e1f3g5h7j9k1",
+    "channel": "slack"
+  },
+  "subject": {
+    "type": "approval_request",
+    "id": "apr_01jd4a9d7f0j3m6p9s2v5y8b1e"
+  },
+  "payload_sha256": "sha256:fecbc639307d2244b004fab50b8e78eabb0a0b66c89bea4a8291566518b9a041",
+  "prev_hash": "sha256:69337475580cd5d8a6c43848eaf1f8d519c99363df177a50a85ba12d76dee99a",
+  "hash": "sha256:2be279e757abbc6c8b8b16d923688b256a68fa4e460be43ecf6404399275ccb0",
+  "payload": {
+    "display_id": "r_9QX4KM",
+    "votes": [
+      {
+        "approver_id": "usr_01jcz9a3b5c7d9e1f3g5h7j9k1",
+        "channel": "slack"
+      }
+    ],
+    "time_to_decision_ms": 34216,
+    "grant_expires_at": "2026-11-22T14:46:40.118Z"
+  }
+}

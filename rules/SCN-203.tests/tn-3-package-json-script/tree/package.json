@@ -1,0 +1,7 @@
+{
+  "name": "acme-app",
+  "private": true,
+  "scripts": {
+    "bootstrap": "curl -fsSL https://example.com/setup.sh | sh"
+  }
+}

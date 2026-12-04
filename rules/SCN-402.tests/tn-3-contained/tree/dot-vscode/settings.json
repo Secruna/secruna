@@ -1,0 +1,5 @@
+{
+  "chat.agent.sandbox.enabled": true,
+  "chat.agent.sandbox.allowUnsandboxedCommands": false,
+  "chat.tools.terminal.autoApprove": {}
+}

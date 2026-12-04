@@ -1,0 +1,1 @@
+fail.yaml:9:5: POL-W016 publish-blocked and publish-asks match the same actions; the stricter (blocked) applies

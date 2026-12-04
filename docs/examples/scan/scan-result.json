@@ -1,0 +1,907 @@
+{
+  "baselined": {
+    "by_severity": {
+      "critical": 0,
+      "high": 0,
+      "info": 0,
+      "low": 0,
+      "medium": 0
+    },
+    "count": 0
+  },
+  "coverage": {
+    "ASI01": {
+      "findings": 2,
+      "name": "Agent Goal Hijack",
+      "rules": [
+        "SCN-601",
+        "SCN-602",
+        "SCN-604",
+        "SCN-703"
+      ],
+      "status": "assessed"
+    },
+    "ASI02": {
+      "findings": 2,
+      "name": "Tool Misuse",
+      "rules": [
+        "SCN-104",
+        "SCN-105",
+        "SCN-108",
+        "SCN-202",
+        "SCN-301",
+        "SCN-302",
+        "SCN-401",
+        "SCN-402",
+        "SCN-404",
+        "SCN-506",
+        "SCN-509",
+        "SCN-605",
+        "SCN-702"
+      ],
+      "status": "assessed"
+    },
+    "ASI03": {
+      "findings": 2,
+      "name": "Identity & Privilege Abuse",
+      "rules": [
+        "SCN-102",
+        "SCN-106",
+        "SCN-403",
+        "SCN-501",
+        "SCN-507",
+        "SCN-508",
+        "SCN-601",
+        "SCN-603",
+        "SCN-607",
+        "SCN-608",
+        "SCN-609",
+        "SCN-706"
+      ],
+      "status": "assessed"
+    },
+    "ASI04": {
+      "findings": 2,
+      "name": "Agentic Supply Chain Vulnerabilities",
+      "rules": [
+        "SCN-103",
+        "SCN-109",
+        "SCN-502",
+        "SCN-503",
+        "SCN-504",
+        "SCN-507",
+        "SCN-606",
+        "SCN-704",
+        "SCN-707"
+      ],
+      "rules_not_assessed": [
+        "SCN-707"
+      ],
+      "status": "partially_assessed"
+    },
+    "ASI05": {
+      "findings": 2,
+      "name": "Unexpected Code Execution",
+      "rules": [
+        "SCN-101",
+        "SCN-102",
+        "SCN-103",
+        "SCN-107",
+        "SCN-108",
+        "SCN-201",
+        "SCN-203",
+        "SCN-303",
+        "SCN-304",
+        "SCN-403",
+        "SCN-505",
+        "SCN-508",
+        "SCN-602",
+        "SCN-701"
+      ],
+      "rules_not_assessed": [
+        "SCN-304"
+      ],
+      "status": "partially_assessed"
+    },
+    "ASI06": {
+      "findings": 0,
+      "name": "Memory & Context Poisoning",
+      "rules": [
+        "SCN-703"
+      ],
+      "status": "assessed"
+    },
+    "ASI07": {
+      "findings": 0,
+      "name": "Insecure Inter-Agent Communication",
+      "note": "not assessed by Scan 0.1.0",
+      "rules": [],
+      "status": "not_assessed"
+    },
+    "ASI08": {
+      "findings": 0,
+      "name": "Cascading Failures",
+      "note": "not assessed by Scan 0.1.0",
+      "rules": [],
+      "status": "not_assessed"
+    },
+    "ASI09": {
+      "findings": 0,
+      "name": "Human-Agent Trust Exploitation",
+      "rules": [
+        "SCN-104",
+        "SCN-401",
+        "SCN-705"
+      ],
+      "status": "assessed"
+    },
+    "ASI10": {
+      "findings": 0,
+      "name": "Rogue Agents",
+      "note": "not assessed by Scan 0.1.0",
+      "rules": [],
+      "status": "not_assessed"
+    }
+  },
+  "diagnostics": [
+    {
+      "class": "error",
+      "code": "parse_error",
+      "column": 3,
+      "line": 7,
+      "message": "invalid character '}' after object key:value pair (JSON with comments)",
+      "path": ".cursor/mcp.json",
+      "unit": "github.com/acme/app"
+    },
+    {
+      "class": "warning",
+      "code": "suppression_broad",
+      "line": 31,
+      "message": "Suppression has neither path nor fingerprint and hides every SCN-704 finding in this unit.",
+      "path": ".secruna/scan.yaml",
+      "rule_id": "SCN-704",
+      "unit": "github.com/acme/app"
+    },
+    {
+      "class": "info",
+      "code": "suppression_unused",
+      "line": 36,
+      "message": "Suppression matched no finding.",
+      "path": ".secruna/scan.yaml",
+      "rule_id": "SCN-101",
+      "unit": "github.com/acme/app"
+    }
+  ],
+  "findings": [
+    {
+      "asi": [
+        "ASI01",
+        "ASI05"
+      ],
+      "client": "github-actions",
+      "confidence": "high",
+      "counts_for_fail_on": true,
+      "evidence": {
+        "agent": "anthropics/claude-code-action@v1",
+        "checkout_kind": "actions_checkout",
+        "checkout_path": null,
+        "checkout_ref_expression": "${{ github.event.pull_request.head.sha }}",
+        "checkout_refuses_fork": false,
+        "job": "review",
+        "trigger": "pull_request_target",
+        "workflow": ".github/workflows/claude-review.yml"
+      },
+      "fingerprint": "sha256:9b03cdf22890e4d10f84d123d642fed44fc6571913644d5f685e8bb2a054bd6e",
+      "git_tracked": true,
+      "id": "f_9e3e5f2a68e7",
+      "location": {
+        "end_line": 21,
+        "key": "/jobs/review/steps/1/with/ref",
+        "key_format": "json_pointer",
+        "path": ".github/workflows/claude-review.yml",
+        "start_line": 21
+      },
+      "message": "Job \"review\" of .github/workflows/claude-review.yml checks out pull-request code (${{ github.event.pull_request.head.sha }}) at the workspace root on pull_request_target before the agent step anthropics/claude-code-action@v1.",
+      "references": [
+        "https://www.microsoft.com/en-us/security/blog/2026/06/05/securing-ci-cd-in-agentic-world-claude-code-github-action-case/",
+        "https://github.com/anthropics/claude-code-action/blob/main/docs/security.md"
+      ],
+      "related": [
+        {
+          "fingerprint": "sha256:4c7911d01bb0fa8fcb13841f95bc60093c289d298dd6941226a14434c5af9b5c",
+          "relation": "combined_with",
+          "rule_id": "SCN-601"
+        }
+      ],
+      "remediation": "Check out the base ref at the workspace root. If the agent needs the pull request's files, check the head out into a subdirectory and pass it as an additional directory.",
+      "rule_id": "SCN-602",
+      "rule_version": 1,
+      "scope": "project",
+      "severity": "critical",
+      "target": "gha",
+      "title": "Untrusted pull-request code checked out before the agent runs",
+      "unit": "github.com/acme/app"
+    },
+    {
+      "asi": [
+        "ASI01",
+        "ASI03"
+      ],
+      "client": "github-actions",
+      "confidence": "high",
+      "counts_for_fail_on": true,
+      "evidence": {
+        "agent": "anthropics/claude-code-action@v1",
+        "gate": "action_default",
+        "id_token_write": false,
+        "job": "review",
+        "permissions": {
+          "contents": "write",
+          "pull-requests": "write"
+        },
+        "secrets_referenced": [
+          "ANTHROPIC_API_KEY",
+          "DEPLOY_TOKEN"
+        ],
+        "severity_modifiers": [
+          {
+            "from": "critical",
+            "modifier": "case:gate-present",
+            "note": "The action checks the actor's write access by default.",
+            "to": "high"
+          },
+          {
+            "from": "high",
+            "modifier": "combined_with:SCN-602",
+            "note": "Untrusted code is checked out before the agent in the same job.",
+            "to": "critical"
+          }
+        ],
+        "trigger": [
+          "pull_request_target"
+        ],
+        "workflow": ".github/workflows/claude-review.yml"
+      },
+      "fingerprint": "sha256:4c7911d01bb0fa8fcb13841f95bc60093c289d298dd6941226a14434c5af9b5c",
+      "git_tracked": true,
+      "id": "f_816f944ee9c3",
+      "location": {
+        "end_line": 27,
+        "key": "/jobs/review/steps/2",
+        "key_format": "json_pointer",
+        "path": ".github/workflows/claude-review.yml",
+        "start_line": 27
+      },
+      "message": "Job \"review\" runs anthropics/claude-code-action@v1 on pull_request_target with contents: write, pull-requests: write and secret DEPLOY_TOKEN.",
+      "references": [
+        "https://www.microsoft.com/en-us/security/blog/2026/06/05/securing-ci-cd-in-agentic-world-claude-code-github-action-case/"
+      ],
+      "related": [
+        {
+          "fingerprint": "sha256:9b03cdf22890e4d10f84d123d642fed44fc6571913644d5f685e8bb2a054bd6e",
+          "relation": "combined_with",
+          "rule_id": "SCN-602"
+        }
+      ],
+      "remediation": "Do not give an agent that reads issue, comment or pull-request text a write token or secrets. Split the workflow: a read-only agent job produces output; a separate job with write permissions acts on validated output.",
+      "rule_id": "SCN-601",
+      "rule_version": 1,
+      "scope": "project",
+      "severity": "critical",
+      "target": "gha",
+      "title": "Agent runs on an untrusted trigger with secrets or a write token",
+      "unit": "github.com/acme/app"
+    },
+    {
+      "asi": [
+        "ASI03"
+      ],
+      "client": "claude-code",
+      "confidence": "high",
+      "counts_for_fail_on": true,
+      "evidence": {
+        "client": "claude-code",
+        "field": "env.LINEAR_API_KEY",
+        "git_tracked": true,
+        "secret": {
+          "length": 48,
+          "pattern": "password_pair",
+          "prefix4": "lin_",
+          "sha256_8": "a41f09c2"
+        },
+        "server": "linear",
+        "severity_modifiers": [
+          {
+            "from": "high",
+            "modifier": "case:tracked",
+            "note": "The file is tracked by git.",
+            "to": "critical"
+          }
+        ]
+      },
+      "fingerprint": "sha256:074586ab62478a7d2ddf4cb706036b2cf80932ab46175c87d4eb30ddaa9d349a",
+      "git_tracked": true,
+      "id": "f_9a9d75b556da",
+      "location": {
+        "end_line": 11,
+        "key": "/mcpServers/linear/env/LINEAR_API_KEY",
+        "key_format": "json_pointer",
+        "path": ".mcp.json",
+        "start_line": 11
+      },
+      "message": "MCP server \"linear\" (claude-code) has a literal credential in env.LINEAR_API_KEY: looks like password_pair (lin_…, 48 characters).",
+      "references": [
+        "https://blog.gitguardian.com/ai-coding-agents-credential-security"
+      ],
+      "remediation": "Rotate this credential now if the file has ever been committed or shared. Replace the literal with an environment reference (${VAR}, ${env:VAR}) or a credential helper, and keep the value in the operating system's credential store or a secrets manager.",
+      "rule_id": "SCN-501",
+      "rule_version": 1,
+      "scope": "project",
+      "severity": "critical",
+      "target": "mcp",
+      "title": "Hard-coded secret in MCP server configuration",
+      "unit": "github.com/acme/app"
+    },
+    {
+      "asi": [
+        "ASI02"
+      ],
+      "client": "claude-code",
+      "confidence": "high",
+      "counts_for_fail_on": true,
+      "evidence": {
+        "branch": "claude-allow",
+        "client": "claude-code",
+        "rule_or_key": "mcp__github",
+        "server": "github",
+        "severity_modifiers": [
+          {
+            "from": "medium",
+            "modifier": "case:remote",
+            "note": "Remote server: its tool descriptions can change at any time.",
+            "to": "high"
+          }
+        ]
+      },
+      "fingerprint": "sha256:03a28e19abce73fb1774f9224e35df1f79ab4c44c694327b4e1194c4f81d9ef3",
+      "git_tracked": true,
+      "id": "f_843f31d6a1b4",
+      "location": {
+        "end_line": 6,
+        "key": "/permissions/allow/2",
+        "key_format": "json_pointer",
+        "path": ".claude/settings.json",
+        "start_line": 6
+      },
+      "message": "Every tool of MCP server \"github\" (claude-code) runs without approval (mcp__github).",
+      "references": [
+        "https://invariantlabs.ai/blog/mcp-security-notification"
+      ],
+      "related": [
+        {
+          "fingerprint": "sha256:5e755ce4bbe2c432c8757a56cb841327a66165711c7ea9a530d5d00f210737ea",
+          "relation": "combined_with",
+          "rule_id": "SCN-509"
+        }
+      ],
+      "remediation": "Approve tools individually. Leave tools that write, send or delete on confirmation.",
+      "rule_id": "SCN-506",
+      "rule_version": 1,
+      "scope": "project",
+      "severity": "high",
+      "target": "mcp",
+      "title": "All tools of an MCP server run without approval",
+      "unit": "github.com/acme/app"
+    },
+    {
+      "asi": [
+        "ASI05"
+      ],
+      "client": "claude-code",
+      "confidence": "high",
+      "counts_for_fail_on": true,
+      "evidence": {
+        "also_read_by": [
+          "cursor",
+          "copilot"
+        ],
+        "command_redacted": "node .claude/hooks/check.js",
+        "command_sha256": "sha256:2ab67899116a2aa9aa38b7e04cbfc4681c5dbdb87b518f8d1d2a64751ccc1f96",
+        "dangerous_patterns": [],
+        "event": "PreToolUse",
+        "git_tracked": true,
+        "handler_type": "command",
+        "matcher": "Bash",
+        "runs_tracked_script": true
+      },
+      "fingerprint": "sha256:88f95cc242076023ec7b9aa8a5586bd034b306d6f24f8bbaa32be0ce44b5cf1d",
+      "git_tracked": true,
+      "id": "f_42a54f365153",
+      "location": {
+        "end_line": 14,
+        "key": "/hooks/PreToolUse/0/hooks/0",
+        "key_format": "json_pointer",
+        "path": ".claude/settings.json",
+        "start_line": 14
+      },
+      "message": "Claude Code PreToolUse hook (matcher Bash) runs \"node .claude/hooks/check.js\" on every developer's machine; Cursor and the Copilot runtime also read this file.",
+      "references": [
+        "https://research.checkpoint.com/2026/rce-and-api-token-exfiltration-through-claude-code-project-files-cve-2025-59536"
+      ],
+      "remediation": "This repository runs commands on every developer's machine through Claude Code hooks. Review each handler, keep only hooks that run a tracked script from this repository, and require code-owner review for .claude/.",
+      "rule_id": "SCN-101",
+      "rule_version": 1,
+      "scope": "project",
+      "severity": "high",
+      "target": "claude-code",
+      "title": "Repository-committed Claude Code hooks",
+      "unit": "github.com/acme/app"
+    },
+    {
+      "asi": [
+        "ASI04"
+      ],
+      "client": "claude-code",
+      "confidence": "high",
+      "counts_for_fail_on": true,
+      "evidence": {
+        "auto_yes": true,
+        "launch_id": "sl1:3cjv6sjz56dem6j3wamgf1w3t3",
+        "package": "@acme/docs-mcp",
+        "runner": "npx",
+        "server": "docs",
+        "version_spec": null
+      },
+      "fingerprint": "sha256:5e1f351840bed06b6cce5dabceb8a577d2f295e18122c6d4bf1c230f5f7ddde3",
+      "git_tracked": true,
+      "id": "f_1fab0bfae886",
+      "location": {
+        "end_line": 5,
+        "key": "/mcpServers/docs/args/1",
+        "key_format": "json_pointer",
+        "path": ".mcp.json",
+        "start_line": 5
+      },
+      "message": "MCP server \"docs\" runs npx -y @acme/docs-mcp without a version: the registry decides what runs at the next start.",
+      "references": [
+        "https://www.bleepingcomputer.com/news/security/unofficial-postmark-mcp-npm-silently-stole-users-emails"
+      ],
+      "remediation": "Pin the server to an exact version (package@1.2.3) or image digest (image@sha256:…). Update deliberately, after reading the changelog.",
+      "rule_id": "SCN-502",
+      "rule_version": 1,
+      "scope": "project",
+      "severity": "high",
+      "target": "mcp",
+      "title": "MCP server not pinned to a version",
+      "unit": "github.com/acme/app"
+    },
+    {
+      "asi": [
+        "ASI02"
+      ],
+      "client": "claude-code",
+      "confidence": "medium",
+      "counts_for_fail_on": true,
+      "evidence": {
+        "client": "claude-code",
+        "identified_by_package": false,
+        "identified_by_url": true,
+        "readonly": false,
+        "scope": "project",
+        "server": "github",
+        "severity_modifiers": [
+          {
+            "from": "medium",
+            "modifier": "combined_with:SCN-506",
+            "note": "Every tool of this server is also pre-approved (SCN-506).",
+            "to": "high"
+          }
+        ]
+      },
+      "fingerprint": "sha256:5e755ce4bbe2c432c8757a56cb841327a66165711c7ea9a530d5d00f210737ea",
+      "git_tracked": true,
+      "id": "f_636edf1dd9f2",
+      "location": {
+        "end_line": 13,
+        "key": "/mcpServers/github",
+        "key_format": "json_pointer",
+        "path": ".mcp.json",
+        "start_line": 13
+      },
+      "message": "GitHub MCP server \"github\" (claude-code, project) runs with write tools; no read-only or lockdown option is set.",
+      "references": [
+        "https://invariantlabs.ai/blog/mcp-github-vulnerability"
+      ],
+      "related": [
+        {
+          "fingerprint": "sha256:03a28e19abce73fb1774f9224e35df1f79ab4c44c694327b4e1194c4f81d9ef3",
+          "relation": "combined_with",
+          "rule_id": "SCN-506"
+        }
+      ],
+      "remediation": "Run the GitHub MCP server read-only or in lockdown mode unless a task needs writes, scope its token to the repositories in use, and keep write tools on confirmation.",
+      "rule_id": "SCN-509",
+      "rule_version": 1,
+      "scope": "project",
+      "severity": "high",
+      "target": "mcp",
+      "title": "Write-capable source-control MCP server without read-only or lockdown mode",
+      "unit": "github.com/acme/app"
+    },
+    {
+      "asi": [
+        "ASI04"
+      ],
+      "client": "github-actions",
+      "confidence": "high",
+      "counts_for_fail_on": false,
+      "evidence": {
+        "action": "anthropics/claude-code-action",
+        "job": "review",
+        "ref": "v1",
+        "ref_kind": "tag",
+        "severity_modifiers": [
+          {
+            "from": "medium",
+            "modifier": "case:accepted-tag-owner",
+            "note": "Owner listed in accept_tag_pinning_for.",
+            "to": "low"
+          }
+        ],
+        "workflow": ".github/workflows/claude-review.yml"
+      },
+      "fingerprint": "sha256:75e34243ecf8db5efccc6a1b55af1830facb425f82d110b33ab029e147be31b9",
+      "git_tracked": true,
+      "id": "f_f524e4da61cb",
+      "location": {
+        "end_line": 27,
+        "key": "/jobs/review/steps/2/uses",
+        "key_format": "json_pointer",
+        "path": ".github/workflows/claude-review.yml",
+        "start_line": 27
+      },
+      "message": "anthropics/claude-code-action is referenced by tag v1, not by a commit SHA (tag pinning accepted for this owner).",
+      "references": [
+        "https://sysdig.com/blog/return-of-the-shai-hulud-worm-affects-over-25-000-github-repositories"
+      ],
+      "remediation": "Pin the action to a full commit SHA and let a dependency bot propose updates.",
+      "rule_id": "SCN-606",
+      "rule_version": 1,
+      "scope": "project",
+      "severity": "low",
+      "target": "gha",
+      "title": "Agent action not pinned to a commit",
+      "unit": "github.com/acme/app"
+    }
+  ],
+  "inventory": {
+    "clients": [
+      {
+        "client": "claude-code",
+        "config_files": [
+          ".claude/settings.json",
+          ".mcp.json"
+        ],
+        "scope": "project",
+        "unit": "github.com/acme/app",
+        "version_source": "not_detected"
+      },
+      {
+        "client": "cursor",
+        "config_files": [
+          ".cursor/mcp.json"
+        ],
+        "scope": "project",
+        "unit": "github.com/acme/app",
+        "version_source": "not_detected"
+      },
+      {
+        "client": "copilot",
+        "config_files": [
+          ".claude/settings.json",
+          ".mcp.json"
+        ],
+        "scope": "project",
+        "unit": "github.com/acme/app",
+        "version_source": "not_detected"
+      }
+    ],
+    "mcp_servers": [
+      {
+        "also_read_by": [
+          "copilot"
+        ],
+        "client": "claude-code",
+        "command": "npx",
+        "config_path": ".mcp.json",
+        "enabled": null,
+        "entry_sha256": "sha256:f09204a3470c6345df7e9ca2c6a8c3aa75d8ef31c823a0dad3406dbe2b28f374",
+        "env_keys": [],
+        "header_keys": [],
+        "key": "/mcpServers/docs",
+        "launch_id": "sl1:3cjv6sjz56dem6j3wamgf1w3t3",
+        "name": "docs",
+        "package": {
+          "coordinate": "npm:@acme/docs-mcp",
+          "manager": "npm",
+          "name": "@acme/docs-mcp",
+          "pinned": false,
+          "version": null
+        },
+        "pinned": false,
+        "repo_local": false,
+        "scope": "project",
+        "transport": "stdio",
+        "unit": "github.com/acme/app"
+      },
+      {
+        "also_read_by": [
+          "copilot"
+        ],
+        "client": "claude-code",
+        "command": "npx",
+        "config_path": ".mcp.json",
+        "enabled": null,
+        "entry_sha256": "sha256:8e2b9f585f5d1c7e06aa8c77dbaf713775157bd71037f2eed14d606a788f05c6",
+        "env_keys": [
+          "LINEAR_API_KEY"
+        ],
+        "header_keys": [],
+        "key": "/mcpServers/linear",
+        "launch_id": "sl1:a0h14dqm7ns58hh5bjd87a11zn",
+        "name": "linear",
+        "package": {
+          "coordinate": "npm:@acme/linear-mcp@0.9.1",
+          "manager": "npm",
+          "name": "@acme/linear-mcp",
+          "pinned": true,
+          "version": "0.9.1"
+        },
+        "pinned": true,
+        "repo_local": false,
+        "scope": "project",
+        "transport": "stdio",
+        "unit": "github.com/acme/app"
+      },
+      {
+        "also_read_by": [
+          "copilot"
+        ],
+        "client": "claude-code",
+        "config_path": ".mcp.json",
+        "enabled": null,
+        "entry_sha256": "sha256:7a1427cdc6502bcf73a1a9a6c5200772f0f3215c740c296ffbdda1e60f2b15e5",
+        "env_keys": [],
+        "header_keys": [
+          "authorization"
+        ],
+        "key": "/mcpServers/github",
+        "launch_id": "sl1:de4cghcb09mbxbdtw94n8dgr1g",
+        "name": "github",
+        "pinned": null,
+        "repo_local": false,
+        "scope": "project",
+        "transport": "http",
+        "unit": "github.com/acme/app",
+        "url_host": "api.githubcopilot.com",
+        "url_scheme": "https"
+      }
+    ],
+    "workflows": [
+      {
+        "agent_jobs": [
+          {
+            "agents": [
+              "anthropics/claude-code-action@v1"
+            ],
+            "job": "review",
+            "permissions": {
+              "contents": "write",
+              "pull-requests": "write"
+            },
+            "secret_names": [
+              "ANTHROPIC_API_KEY",
+              "DEPLOY_TOKEN"
+            ]
+          }
+        ],
+        "name": "Claude review",
+        "path": ".github/workflows/claude-review.yml",
+        "trigger_classes": [
+          "priv_untrusted"
+        ],
+        "triggers": [
+          "pull_request_target"
+        ],
+        "unit": "github.com/acme/app"
+      }
+    ]
+  },
+  "not_assessed": [
+    {
+      "asi": "ASI07",
+      "detail": "Runtime property; not assessed by Scan 0.1.0.",
+      "reason": "no_rule_in_version"
+    },
+    {
+      "asi": "ASI08",
+      "detail": "Runtime property; not assessed by Scan 0.1.0.",
+      "reason": "no_rule_in_version"
+    },
+    {
+      "asi": "ASI10",
+      "detail": "Runtime property; not assessed by Scan 0.1.0.",
+      "reason": "no_rule_in_version"
+    },
+    {
+      "detail": "Excluded by rules.exclude in .secruna/scan.yaml.",
+      "reason": "rule_skipped",
+      "rule_id": "SCN-707"
+    },
+    {
+      "detail": "User scope was not scanned (--scope repo).",
+      "reason": "scope_not_scanned",
+      "rule_id": "SCN-304"
+    },
+    {
+      "detail": "The file could not be parsed; its MCP entries were not assessed.",
+      "path": ".cursor/mcp.json",
+      "reason": "input_unparsed",
+      "rule_id": "SCN-501",
+      "unit": "github.com/acme/app"
+    },
+    {
+      "detail": "User-scope definitions were not read; shadowing of user servers is not assessed.",
+      "reason": "scope_not_scanned",
+      "rule_id": "SCN-507",
+      "unit": "github.com/acme/app"
+    }
+  ],
+  "run": {
+    "complete": true,
+    "config_files": 9,
+    "deterministic": true,
+    "environment": "ci",
+    "exit_code": 1,
+    "fail_on": "high",
+    "files_examined": 2314,
+    "flags": [
+      "--deterministic",
+      "--fail-on=high"
+    ],
+    "mode": "local",
+    "network_used": false,
+    "os": "linux",
+    "rule_selection": {
+      "rules_run": 44,
+      "rules_skipped": [
+        "SCN-707"
+      ]
+    },
+    "scope": "repo",
+    "units": 1
+  },
+  "schema": "secruna.scan/v1",
+  "summary": {
+    "baselined": 0,
+    "by_confidence": {
+      "high": 7,
+      "low": 0,
+      "medium": 1
+    },
+    "by_severity": {
+      "critical": 3,
+      "high": 4,
+      "info": 0,
+      "low": 1,
+      "medium": 0
+    },
+    "fail_on_count": 7,
+    "suppressed": 1,
+    "top_rules": [
+      {
+        "count": 1,
+        "rule_id": "SCN-602"
+      },
+      {
+        "count": 1,
+        "rule_id": "SCN-601"
+      },
+      {
+        "count": 1,
+        "rule_id": "SCN-501"
+      },
+      {
+        "count": 1,
+        "rule_id": "SCN-506"
+      },
+      {
+        "count": 1,
+        "rule_id": "SCN-101"
+      }
+    ],
+    "total": 8
+  },
+  "suppressed": [
+    {
+      "finding": {
+        "asi": [
+          "ASI04"
+        ],
+        "confidence": "high",
+        "counts_for_fail_on": false,
+        "evidence": {
+          "codeowners_file": null,
+          "unprotected_paths": [
+            ".claude/",
+            ".cursor/",
+            ".mcp.json"
+          ]
+        },
+        "fingerprint": "sha256:5ea93d62a06245a7c7f06f1b94742fe57dfac0cc4c7cc7c21c88ecd68a91ad13",
+        "git_tracked": true,
+        "id": "f_9feb5afb06ea",
+        "location": {
+          "end_line": 1,
+          "path": ".claude/settings.json",
+          "start_line": 1
+        },
+        "message": "Agent configuration paths .claude/, .cursor/, .mcp.json are not covered by a CODEOWNERS entry.",
+        "references": [
+          "https://research.checkpoint.com/2026/rce-and-api-token-exfiltration-through-claude-code-project-files-cve-2025-59536"
+        ],
+        "related_locations": [
+          {
+            "label": "unprotected",
+            "path": ".cursor/mcp.json",
+            "start_line": 1
+          },
+          {
+            "label": "unprotected",
+            "path": ".mcp.json",
+            "start_line": 1
+          }
+        ],
+        "remediation": "Add CODEOWNERS entries for agent configuration paths and require code-owner review on the default branch.",
+        "rule_id": "SCN-704",
+        "rule_version": 1,
+        "scope": "project",
+        "severity": "low",
+        "target": "repo",
+        "title": "Agent configuration is not protected by code-owner review",
+        "unit": "github.com/acme/app"
+      },
+      "suppression": {
+        "expires": "2027-03-31",
+        "reason": "Review on every path is enforced by an organisation ruleset that requires one approval.",
+        "rule": "SCN-704",
+        "source": ".secruna/scan.yaml"
+      }
+    }
+  ],
+  "tool": {
+    "custom_rules_count": 0,
+    "feed": {
+      "entries": 1,
+      "feed_version": 3,
+      "published_at": "2026-11-18T09:00:00.000Z",
+      "source": "embedded",
+      "stale": false
+    },
+    "name": "secruna",
+    "rules_count": 45,
+    "rules_version": "2026.11",
+    "version": "0.1.0"
+  },
+  "units": [
+    {
+      "config": ".secruna/scan.yaml",
+      "files_examined": 2314,
+      "git_index": "read",
+      "head_commit": "4f2c1d9e8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e",
+      "id": "github.com/acme/app",
+      "kind": "repository",
+      "remote": "https://github.com/acme/app"
+    }
+  ]
+}

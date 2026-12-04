@@ -1,0 +1,59 @@
+SEC-19: more ways to write scan output outside the wrapper. A renderer
+prints with fmt.Print*, print or println, imports a logger or syscall, is handed an os.File, opens a temporary file,
+renames or wraps a file descriptor, or calls the atomic file write of package report itself. In json.go only the
+recorded debt (WriteJSON and writeAtomic) is not reported; any other write there is.
+-- internal/scan/report/safewriter.go --
+package report
+-- internal/scan/report/json.go --
+package report
+
+import "os"
+
+func WriteJSON(path string, data []byte) error { return writeAtomic(path, data) }
+
+func writeAtomic(path string, data []byte) error {
+	f, err := os.CreateTemp(".", "x")
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}
+
+func Other(path string) error { _, err := os.CreateTemp(path, "y"); return err }
+-- internal/scan/report/md.go --
+package report
+
+import (
+	"fmt"
+	"log"
+	"log/slog"
+	"os"
+	"syscall"
+)
+
+func Markdown(f *os.File, rows []string) error {
+	fmt.Println(rows)
+	fmt.Printf("%d\n", len(rows))
+	fmt.Print("done")
+	println("x")
+	print("y")
+	g := os.NewFile(3, "out")
+	_ = g
+	return writeAtomic("r.md", nil)
+}
+-- internal/scan/sarif/sarif.go --
+package sarif
+
+import "os"
+
+func Write(path string, data []byte) error {
+	f, err := os.CreateTemp("", "sarif")
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.Write(data)
+	return err
+}
+
+func Move(a, b string) error { return os.Rename(a, b) }

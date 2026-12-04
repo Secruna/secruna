@@ -1,0 +1,993 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package workflows
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/secruna/secruna/tools/repo-checks/kit"
+)
+
+// Rule identifiers, printed with every violation.
+const (
+	RulePermissions = "W1 top-level permissions"
+	RulePinned      = "W2 action pinned by commit"
+	RuleAllowed     = "W3 action on the allow-list"
+	RuleTrigger     = "W4 privileged trigger"
+	RuleUntrusted   = "W5 untrusted input"
+	RuleWeakened    = "W6 weakened gate"
+	RuleRunner      = "W7 runner"
+	RuleForkCode    = "W8 secret with fork code"
+	RuleAnchor      = "W10 YAML anchor or alias"
+	RuleRelease     = "W11 release gates"
+	RuleEnvironment = "W12 release environment"
+)
+
+// privilegedWorkflows are the only workflow files that may use
+// pull_request_target (requirement SEC-127, sdl.md §2.3 "Triggers").
+func privilegedWorkflows() []string { return []string{"guard.yml", "names.yml", "review.yml"} }
+
+// ephemeralLabels is the one self-hosted runner that is permitted (ADR 0026).
+func ephemeralLabels() []string {
+	return []string{"self-hosted", "linux", "x64", "secruna-ephemeral"}
+}
+
+// Violation is one finding in one workflow file.
+type Violation struct {
+	File string
+	Line int
+	Rule string
+	Text string
+}
+
+// String renders a violation as "file:line: rule: text".
+func (v Violation) String() string {
+	return fmt.Sprintf("%s:%d: %s: %s", v.File, v.Line, v.Rule, v.Text)
+}
+
+var (
+	permissionsEmpty = regexp.MustCompile(`^permissions:\s*\{\s*\}\s*(#.*)?$`)
+	usesLine         = regexp.MustCompile(`^\s*(-\s+)?uses:\s*(\S+)\s*(#\s*\S.*)?$`)
+	pinnedAction     = regexp.MustCompile(`^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$`)
+	envEntry         = regexp.MustCompile(`^\s*[A-Z_][A-Z0-9_]*:\s`)
+	untrustedContext = regexp.MustCompile(`github\.(event\.|head_ref)`)
+	weakenedGate     = regexp.MustCompile(`continue-on-error:\s*true|\|\|\s*true\b|^\s*if:\s*(false|\$\{\{\s*false\s*\}\})\s*$`)
+	allowedEntry     = regexp.MustCompile(`^\s+-\s+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\s*(#.*)?$`)
+
+	onKey          = regexp.MustCompile(`^(on|"on"|'on'|true)\s*:`)
+	triggerPR      = regexp.MustCompile(`\bpull_request\b`)
+	triggerTarget  = regexp.MustCompile(`\bpull_request_target\b`)
+	triggerRun     = regexp.MustCompile(`\bworkflow_run\b`)
+	otherCodeInput = regexp.MustCompile(`(^\s*(-\s+)?|[{,]\s*)(ref|repository)\s*:`)
+	headExpression = regexp.MustCompile(`\$\{\{[^}]*(head|merge)`)
+	fetchCommand   = regexp.MustCompile(`\bgit\b.*\b(fetch|checkout|switch|pull|clone|worktree|submodule)\b|\bgh\s+(pr|repo)\s+(checkout|clone)\b|refs/pull/`)
+	expression     = regexp.MustCompile(`\$\{\{.*?\}\}`)
+	ifValue        = regexp.MustCompile(`^\s*(-\s+)?if:\s*(.*)$`)
+	secretsContext = regexp.MustCompile(`\bsecrets\b(\s*\.\s*([A-Za-z0-9_]+))?`)
+	secretsInherit = regexp.MustCompile(`^\s*secrets:\s*inherit\b`)
+	anchorOrAlias  = regexp.MustCompile(`(:\s+|-\s+|[\[{,]\s*)[&*][A-Za-z0-9_-]`)
+	blockKey       = regexp.MustCompile(`^(\s*)(-\s+)?([A-Za-z0-9_-]+):\s*([|>][-+0-9]*)?\s*$`)
+	runKey         = regexp.MustCompile(`^\s*(-\s+)?run:\s*(.*)$`)
+	jobUses        = regexp.MustCompile(`^    uses:`)
+	stepOverride   = regexp.MustCompile(`^\s*(-\s+)?(shell|working-directory)\s*:`)
+	envPoison      = regexp.MustCompile(`\b(GITHUB_ENV|GITHUB_PATH|BASH_ENV|LD_PRELOAD|LD_LIBRARY_PATH|PATH)\b`)
+	secretEnv      = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*):\s*\$\{\{\s*secrets\b`)
+	matrixRunner   = regexp.MustCompile(`^\$\{\{\s*matrix\.[A-Za-z0-9_-]+\s*\}\}$`)
+	jobKey         = regexp.MustCompile(`^  ([A-Za-z0-9_-]+):\s*$`)
+	jobName        = regexp.MustCompile(`^    name:\s*(.*)$`)
+	jobRunsOn      = regexp.MustCompile(`^    runs-on:(.*)$`)
+	jobIsolated    = regexp.MustCompile(`^    (services|container):`)
+	releaseFile    = regexp.MustCompile(`^(release|deploy|platforms)`)
+	releaseJob     = regexp.MustCompile(`(?i)release|deploy|sign|publish`)
+)
+
+// PolicyFile is the file, relative to the repository root, that holds the action
+// allow-list (and the platform paths of the platform gate).
+const PolicyFile = ".github/workflow-policy.yaml"
+
+// AllowedActions reads the key allowed_actions of PolicyFile: a block list of
+// "owner/repository" entries.
+func AllowedActions(policy string) []string {
+	var (
+		actions []string
+		inList  bool
+	)
+
+	for _, line := range strings.Split(policy, "\n") {
+		switch {
+		case strings.HasPrefix(line, "allowed_actions:"):
+			inList = true
+		case !inList || strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), "#"):
+		case allowedEntry.MatchString(line):
+			actions = append(actions, allowedEntry.FindStringSubmatch(line)[1])
+		default:
+			inList = false
+		}
+	}
+
+	sort.Strings(actions)
+
+	return actions
+}
+
+// Check returns the violations of one workflow file. The file name decides
+// whether pull_request_target is permitted (privilegedWorkflows) and whether
+// the workflow is a release or deployment workflow (rule W7).
+func Check(file, content string, allowed []string) []Violation {
+	var (
+		violations     []Violation
+		hasPermissions bool
+	)
+
+	reported := make(map[string]bool)
+	report := func(line int, rule, text string) {
+		if key := fmt.Sprint(line, rule); !reported[key] {
+			reported[key] = true
+			violations = append(violations, Violation{File: file, Line: line, Rule: rule, Text: text})
+		}
+	}
+
+	lines := strings.Split(content, "\n")
+	runs, inBlock := scripts(lines)
+	base := filepath.Base(file)
+	onLines := triggerLines(lines)
+	pullRequest, privileged := false, false
+
+	for number := range onLines {
+		line := stripComment(lines[number-1])
+		pullRequest = pullRequest || triggerPR.MatchString(line)
+		privileged = privileged || triggerTarget.MatchString(line)
+	}
+
+	if len(onLines) == 0 {
+		report(1, RuleTrigger, "no 'on:' block found; the triggers must be readable")
+	}
+
+	for index, raw := range lines {
+		number := index + 1
+		line := stripComment(raw)
+
+		if permissionsEmpty.MatchString(raw) {
+			hasPermissions = true
+		}
+
+		if strings.Contains(line, "uses:") {
+			checkUses(raw, allowed, func(rule, text string) { report(number, rule, text) })
+		}
+
+		if onLines[number] {
+			checkTrigger(line, base, func(text string) { report(number, RuleTrigger, text) })
+		}
+
+		if privileged && reachesHead(line) && !isRunnerSwitch(line) {
+			report(number, RuleTrigger, "a pull_request_target workflow never checks out or fetches the head: no ref or repository input, no head or merge expression, no git fetch or checkout (sdl.md §2.3)")
+		}
+
+		// The approved runner switch reads one boolean of the event (head.repo.fork), not text a fork controls.
+		if untrustedContext.MatchString(line) && !envEntry.MatchString(line) && !isRunnerSwitch(line) {
+			report(number, RuleUntrusted, "github.event.* and github.head_ref may appear only as the value of an env entry, never in run: or elsewhere")
+		}
+
+		if weakenedGate.MatchString(line) {
+			report(number, RuleWeakened, "continue-on-error, '|| true' and 'if: false' switch a gate off")
+		}
+
+		if pullRequest && readsSecret(line) {
+			report(number, RuleForkCode, "a pull_request workflow runs the code of the change; it must not read a secret other than GITHUB_TOKEN")
+		}
+
+		if !inBlock[number] && anchorOrAlias.MatchString(line) {
+			report(number, RuleAnchor, "YAML anchors and aliases are not permitted: triggers, jobs and steps must be readable line by line")
+		}
+	}
+
+	if privileged {
+		checkPrivileged(lines, runs, report)
+	}
+
+	checkRunners(lines, base, report)
+
+	if base == "release.yml" {
+		checkRelease(lines, runs, report)
+		checkReleaseMode(content, report)
+		checkReleaseImages(content, report)
+	}
+
+	checkEnvironment(lines, inBlock, onLines, base, report)
+
+	if !hasPermissions {
+		report(1, RulePermissions, "the workflow must declare 'permissions: {}' at top level")
+	}
+
+	sort.SliceStable(violations, func(i, j int) bool { return violations[i].Line < violations[j].Line })
+
+	return violations
+}
+
+// triggerLines returns the line numbers of the top-level 'on:' block.
+func triggerLines(lines []string) map[int]bool {
+	block := make(map[int]bool)
+	inBlock := false
+
+	for index, raw := range lines {
+		switch {
+		case onKey.MatchString(raw):
+			inBlock = true
+		case !inBlock:
+			continue
+		case raw == "" || strings.HasPrefix(raw, " ") || strings.HasPrefix(raw, "#"):
+		default:
+			inBlock = false
+		}
+
+		if inBlock {
+			block[index+1] = true
+		}
+	}
+
+	return block
+}
+
+func checkTrigger(line, base string, report func(text string)) {
+	if triggerRun.MatchString(line) {
+		report("workflow_run is not permitted (sdl.md §2.3)")
+	}
+
+	if triggerTarget.MatchString(line) && !contains(privilegedWorkflows(), base) {
+		report("pull_request_target is permitted only in " + strings.Join(privilegedWorkflows(), ", ") + " (SEC-127)")
+	}
+}
+
+func reachesHead(line string) bool {
+	return otherCodeInput.MatchString(line) || headExpression.MatchString(line) || fetchCommand.MatchString(line)
+}
+
+// readsSecret reports whether an expression on the line (${{ … }} or the
+// value of if:) reads the secrets context, whole or by name, other than
+// secrets.GITHUB_TOKEN.
+func readsSecret(line string) bool {
+	if secretsInherit.MatchString(line) {
+		return true
+	}
+
+	expressions := expression.FindAllString(line, -1)
+	if match := ifValue.FindStringSubmatch(line); match != nil {
+		expressions = append(expressions, match[2])
+	}
+
+	for _, text := range expressions {
+		for _, match := range secretsContext.FindAllStringSubmatch(text, -1) {
+			if match[2] != "GITHUB_TOKEN" {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// checkPrivileged applies the rest of rule W4 to a pull_request_target
+// workflow: nothing of the change is executed.
+// Every command of every run: step must be on the allow-list
+// (allowedCommand); no reusable workflow, shell or working-directory; no
+// change of the environment of later steps; no step reads the variable that
+// holds a secret, so it can neither print nor send it.
+func checkPrivileged(lines []string, runs []script, report func(line int, rule, text string)) {
+	var secretVars []string
+
+	for index, raw := range lines {
+		line := stripComment(raw)
+
+		switch {
+		case jobUses.MatchString(line):
+			report(index+1, RuleTrigger, "a pull_request_target workflow calls no reusable workflow: it would run unchecked in the privileged context")
+		case stepOverride.MatchString(line):
+			report(index+1, RuleTrigger, "a pull_request_target workflow sets no shell and no working-directory")
+		case envPoison.MatchString(line):
+			report(index+1, RuleTrigger, "a pull_request_target workflow does not touch GITHUB_ENV, GITHUB_PATH, BASH_ENV, PATH or the loader variables")
+		}
+
+		if match := secretEnv.FindStringSubmatch(line); match != nil {
+			secretVars = append(secretVars, match[1])
+		}
+	}
+
+	for _, run := range runs {
+		if strings.Contains(run.text, "`") {
+			report(run.line, RuleTrigger, "a pull_request_target workflow uses $( ) and no backticks")
+		}
+
+		for _, name := range secretVars {
+			if strings.Contains(run.text, "$"+name) || strings.Contains(run.text, "${"+name) {
+				report(run.line, RuleTrigger, "a run: step never reads the variable that holds a secret; only the check built from the base reads it")
+			}
+		}
+
+		for _, command := range commands(run.text) {
+			if !allowedCommand.MatchString(command) {
+				report(run.line, RuleTrigger, "a command that is not on the allow-list of pull_request_target workflows: it could execute the change (sdl.md §2.3)")
+			}
+		}
+	}
+}
+
+// allowedCommand matches the only commands a run: step of a pull_request_target
+// workflow may contain: data utilities, the API client, the build of a check
+// from the base branch and the checks so built. A program given by a variable
+// or a path, an interpreter, a build tool on another directory and an archive
+// tool are refused because none of them is listed.
+var (
+	allowedCommand = regexp.MustCompile(strings.Join([]string{
+		`^$`,
+		`^set( [-+][eu]+| -o pipefail)+$`,
+		`^(echo|printf|exit|continue|break|read|mkdir|dirname|wc|cat|base64|jq|true|false)(\s|$)`,
+		`^(\[|case)\s`,
+		`^gh api(\s|$)`,
+		`^sed -n [0-9]+p\s`,
+		`^git -C "\$TREE" (init|add|ls-files)(\s|$)`,
+		`^make [a-z][a-z0-9-]*$`,
+		`^go build -trimpath -o \.cache/bin/[a-z-]+ \./tools/[a-z-]+$`,
+		`^("\$GITHUB_WORKSPACE/)?\.cache/bin/[a-z-]+"?(\s|$)`,
+	}, "|"))
+	shellKeyword = regexp.MustCompile(`^(if|then|else|elif|do|while|until|!|fi|done|esac)(\s+|$)`)
+	assignment   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'[^']*'|[^\s"'])*(\s+|$)`)
+	redirection  = regexp.MustCompile(`^[0-9]*(>>|>|<)\s*("[^"]*"|'[^']*'|[^\s"'])+(\s+|$)`)
+)
+
+type script struct {
+	line int
+	text string
+}
+
+// scripts returns the run: scripts of a workflow (block scalars joined, a
+// folded one with spaces) and the line numbers that lie inside any block
+// scalar.
+func scripts(lines []string) ([]script, map[int]bool) {
+	var runs []script
+
+	inBlock := make(map[int]bool)
+
+	for index := 0; index < len(lines); index++ {
+		line := stripComment(lines[index])
+
+		match := blockKey.FindStringSubmatch(line)
+		if match == nil || match[4] == "" {
+			if run := runKey.FindStringSubmatch(line); run != nil {
+				runs = append(runs, script{line: index + 1, text: strings.TrimSpace(run[2])})
+			}
+
+			continue
+		}
+
+		indent := len(match[1]) + len(match[2])
+
+		var body []string
+
+		end := index + 1
+		for ; end < len(lines); end++ {
+			raw := lines[end]
+			if strings.TrimSpace(raw) != "" && len(raw)-len(strings.TrimLeft(raw, " ")) <= indent {
+				break
+			}
+
+			inBlock[end+1] = true
+			body = append(body, strings.TrimSpace(raw))
+		}
+
+		if match[3] == "run" {
+			separator := "\n"
+			if strings.HasPrefix(match[4], ">") {
+				separator = " "
+			}
+
+			runs = append(runs, script{line: index + 1, text: strings.Join(body, separator)})
+		}
+
+		index = end - 1
+	}
+
+	return runs, inBlock
+}
+
+type segment struct {
+	text string
+	end  byte // the separator after it; 'C' is ";;"
+}
+
+// commands splits a shell script into its simple commands, without leading
+// keywords, assignments and redirections. It understands quotes, $( ), ${ },
+// line continuations, comments and the patterns of a case statement; it is
+// not a shell parser, so an unusual form yields a command that is not on the
+// allow-list, and the check fails.
+func commands(text string) []string {
+	var (
+		result    []string
+		inPattern bool // after "case … in" or ";;": the next words are patterns
+	)
+
+	for _, part := range split(text) {
+		if inPattern && (part.end == '|' || part.end == ')') {
+			inPattern = part.end == '|'
+
+			continue
+		}
+
+		command := part.text
+		for before := ""; before != command; {
+			before = command
+			command = strings.TrimSpace(shellKeyword.ReplaceAllString(command, ""))
+			command = strings.TrimSpace(assignment.ReplaceAllString(command, ""))
+			command = strings.TrimSpace(redirection.ReplaceAllString(command, ""))
+		}
+
+		inPattern = (inPattern && part.text != "esac") || strings.HasPrefix(command, "case ") || part.end == 'C'
+		result = append(result, command)
+	}
+
+	return result
+}
+
+// split cuts a script at the shell's command separators outside quotes; the
+// text of a command substitution becomes a segment of its own.
+func split(text string) []segment {
+	type frame struct {
+		buf   []byte
+		quote byte
+	}
+
+	var out []segment
+
+	stack := []*frame{{}}
+	flush := func(f *frame, end byte) {
+		out = append(out, segment{text: strings.TrimSpace(string(f.buf)), end: end})
+		f.buf = f.buf[:0]
+	}
+
+	for i := 0; i < len(text); i++ {
+		f := stack[len(stack)-1]
+		ch, next := text[i], byte(0)
+
+		if i+1 < len(text) {
+			next = text[i+1]
+		}
+
+		switch {
+		case f.quote == '\'':
+			if ch == '\'' {
+				f.quote = 0
+			}
+
+			f.buf = append(f.buf, ch)
+		case ch == '\\' && next == '\n':
+			i++
+		case ch == '\\':
+			f.buf = append(f.buf, ch, next)
+			i++
+		case ch == '$' && next == '(':
+			stack = append(stack, &frame{})
+			i++
+		case ch == '$' && next == '{':
+			end := strings.IndexByte(text[i:], '}')
+			if end < 0 {
+				end = len(text) - i - 1
+			}
+
+			f.buf = append(f.buf, text[i:i+end+1]...)
+			i += end
+		case f.quote == '"':
+			if ch == '"' {
+				f.quote = 0
+			}
+
+			f.buf = append(f.buf, ch)
+		case ch == '\'' || ch == '"':
+			f.quote = ch
+			f.buf = append(f.buf, ch)
+		case ch == '#' && (len(f.buf) == 0 || f.buf[len(f.buf)-1] == ' '):
+			for i+1 < len(text) && text[i+1] != '\n' {
+				i++
+			}
+		case ch == ')' && len(stack) > 1:
+			flush(f, ')')
+			stack = stack[:len(stack)-1]
+			stack[len(stack)-1].buf = append(stack[len(stack)-1].buf, 'X')
+		case ch == '&' && (next == '>' || (len(f.buf) > 0 && f.buf[len(f.buf)-1] == '>')):
+			f.buf = append(f.buf, ch) // 2>&1 and &> are redirections
+		case ch == ';' && next == ';':
+			flush(f, 'C')
+			i++
+		case strings.IndexByte(";&|(){}`\n", ch) >= 0:
+			flush(f, ch)
+		default:
+			f.buf = append(f.buf, ch)
+		}
+	}
+
+	for index := len(stack) - 1; index >= 0; index-- {
+		flush(stack[index], '\n')
+	}
+
+	return out
+}
+
+type job struct {
+	id, name   string
+	runsOnLine int
+	runsOn     string
+	isolated   bool
+}
+
+// checkRunners applies rule W7 (ADR 0026 item 7): a self-hosted label appears
+// only in a job-level runs-on of one line; the only self-hosted runner is the
+// ephemeral one; it is refused in release, signing and deployment jobs and in
+// jobs with services: or container:.
+func checkRunners(lines []string, base string, report func(line int, rule, text string)) {
+	var (
+		jobs   []*job
+		inJobs bool
+	)
+
+	for index, raw := range lines {
+		number := index + 1
+		line := stripComment(raw)
+
+		if raw != "" && !strings.HasPrefix(raw, " ") && !strings.HasPrefix(raw, "#") {
+			inJobs = strings.HasPrefix(raw, "jobs:")
+		}
+
+		if match := jobKey.FindStringSubmatch(line); inJobs && match != nil {
+			jobs = append(jobs, &job{id: match[1]})
+
+			continue
+		}
+
+		var current *job
+		if inJobs && len(jobs) > 0 {
+			current = jobs[len(jobs)-1]
+		}
+
+		switch match := jobRunsOn.FindStringSubmatch(line); {
+		case current != nil && match != nil:
+			current.runsOnLine, current.runsOn = number, strings.TrimSpace(match[1])
+
+			if current.runsOn == "" {
+				report(number, RuleRunner, "runs-on must be one label or a flow list on one line; runner groups are not permitted")
+			}
+		case strings.Contains(line, "self-hosted") || strings.Contains(line, "secruna-ephemeral"):
+			report(number, RuleRunner, "a self-hosted label may appear only in the runs-on line of a job")
+		case current != nil && jobName.MatchString(line):
+			current.name = jobName.FindStringSubmatch(line)[1]
+		case current != nil && jobIsolated.MatchString(line):
+			current.isolated = true
+		}
+	}
+
+	for _, current := range jobs {
+		if text := runnerProblem(current, base); text != "" {
+			report(current.runsOnLine, RuleRunner, "job "+current.id+": "+text)
+		}
+	}
+}
+
+// isRunnerSwitch reports whether line is a job's runs-on line holding exactly linuxRunnerSwitch.
+func isRunnerSwitch(line string) bool {
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "runs-on:")) == linuxRunnerSwitch
+}
+
+// linuxRunnerSwitch is the only runs-on expression permitted besides matrix keys.
+const linuxRunnerSwitch = `${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}`
+
+func runnerProblem(current *job, base string) string {
+	// The switch sends a pull request from a fork to the hosted runner whatever LINUX_RUNNER says: the
+	// repository is public and the self-hosted runner never runs code from a fork (ADR 0026 amendment).
+	linuxSwitch := current.runsOn == linuxRunnerSwitch
+	if strings.Contains(current.runsOn, "${{") && !matrixRunner.MatchString(current.runsOn) && !linuxSwitch {
+		return "runs-on takes literal labels, ${{ matrix.<key> }} or the approved LINUX_RUNNER switch; other expressions are refused (ADR 0026)"
+	}
+
+	labels := []string{current.runsOn}
+	if strings.HasPrefix(current.runsOn, "[") && strings.HasSuffix(current.runsOn, "]") {
+		labels = strings.Split(strings.Trim(current.runsOn, "[]"), ",")
+	}
+	if linuxSwitch {
+		// Check the self-hosted alternative even when the hosted fallback
+		// would be used: hosted-only jobs must never accept this switch.
+		labels = ephemeralLabels()
+	}
+
+	selfHosted, ephemeral, other := false, false, false
+
+	for _, label := range labels {
+		label = strings.Trim(strings.TrimSpace(label), `"'`)
+		selfHosted = selfHosted || label == "self-hosted" || label == "secruna-ephemeral"
+		ephemeral = ephemeral || label == "secruna-ephemeral"
+		other = other || !contains(ephemeralLabels(), label)
+	}
+
+	switch {
+	case !selfHosted:
+		return ""
+	case !ephemeral || other:
+		return "the only permitted self-hosted runner is [" + strings.Join(ephemeralLabels(), ", ") + "] (ADR 0026)"
+	case releaseFile.MatchString(base) || releaseJob.MatchString(current.id) || releaseJob.MatchString(current.name):
+		return "release, signing, publishing and deployment jobs run on GitHub-hosted runners (ADR 0026 item 7)"
+	case current.isolated:
+		return "a job with services: or container: runs on a GitHub-hosted runner (ADR 0026 item 7)"
+	default:
+		return ""
+	}
+}
+
+func checkUses(raw string, allowed []string, report func(rule, text string)) {
+	match := usesLine.FindStringSubmatch(raw)
+	if match == nil {
+		report(RulePinned, "unrecognised form of 'uses:'; write it on its own line as 'uses: owner/repository@<40 hex> # vX.Y.Z'")
+
+		return
+	}
+
+	target := match[2]
+	if strings.HasPrefix(target, "./") {
+		return
+	}
+
+	pinned := pinnedAction.FindStringSubmatch(target)
+	if pinned == nil {
+		report(RulePinned, "the action is not pinned by a 40-character commit hash")
+
+		return
+	}
+
+	if match[3] == "" {
+		report(RulePinned, "the pinned action lacks the version comment ('# vX.Y.Z')")
+	}
+
+	if !contains(allowed, pinned[1]) {
+		report(RuleAllowed, pinned[1]+" is not listed under allowed_actions in "+PolicyFile)
+	}
+}
+
+// stripComment removes a trailing comment: a "#" that starts the line or
+// follows white space, outside single or double quotes (a quote counts when
+// it starts a word), so that `echo " #" && git fetch` keeps the fetch.
+func stripComment(line string) string {
+	var quote byte
+
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		wordStart := i == 0 || strings.IndexByte(" \t:=([{,", line[i-1]) >= 0
+
+		switch {
+		case quote != 0:
+			if ch == quote {
+				quote = 0
+			}
+		case (ch == '"' || ch == '\'') && wordStart:
+			quote = ch
+		case ch == '#' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t'):
+			return line[:i]
+		}
+	}
+
+	return line
+}
+
+func contains(list []string, want string) bool {
+	for _, item := range list {
+		if item == want {
+			return true
+		}
+	}
+
+	return false
+}
+
+var (
+	platformsCall  = regexp.MustCompile(`^    uses:\s*\./\.github/workflows/platforms\.yml\s*$`)
+	jobNeeds       = regexp.MustCompile(`^    needs:\s*(.*)$`)
+	statusIf       = regexp.MustCompile(`^    if:.*\b(always|failure|cancelled)\s*\(`)
+	publishCommand = regexp.MustCompile(`\bgh\s+release\s+(create|upload|edit)\b|\bnpm\s+publish\b|\bcosign\s+sign`)
+	releaseCreate  = regexp.MustCompile(`\bgh\s+release\s+create\b`)
+	releaseEdit    = regexp.MustCompile(`\bgh\s+release\s+edit\b`)
+	draftFlag      = regexp.MustCompile(`\s--draft(\s|$)`)
+	verifyBlob     = regexp.MustCompile(`\bcosign\s+verify-blob\s`)
+	checksumCheck  = regexp.MustCompile(`\bsha256sum\s+(-c|--check)\b`)
+)
+
+type workflowJob struct {
+	id, name           string
+	line               int
+	needs              []string
+	hasNeeds, needsOK  bool
+	calls, statusCheck bool
+	runs               []script
+}
+
+// checkRelease applies rule W11 to release.yml (ADR 0026, sdl.md
+// §5.1 and §6 items 11 and 26): the workflow calls platforms.yml; every
+// publishing job (by its id or name, or because it creates, uploads, signs or
+// publishes) needs that call on a one-line needs: and does not run on
+// always(), failure() or cancelled(); the release is created only with
+// --draft, after cosign verify-blob and sha256sum --check in the same job;
+// gh release edit is refused, because the owner publishes the draft.
+func checkRelease(lines []string, runs []script, report func(line int, rule, text string)) {
+	jobs := releaseJobs(lines, runs)
+
+	var calls []string
+
+	for _, current := range jobs {
+		if current.calls {
+			calls = append(calls, current.id)
+		}
+	}
+
+	if len(calls) == 0 {
+		report(1, RuleRelease, "release.yml must call ./.github/workflows/platforms.yml in a job that every publishing job needs (ADR 0026)")
+	}
+
+	created := false
+
+	for _, current := range jobs {
+		publishes, verified, checked := releaseJob.MatchString(current.id) || releaseJob.MatchString(current.name), false, false
+
+		for _, run := range current.runs {
+			for _, line := range strings.Split(run.text, "\n") {
+				line = stripComment(line)
+				publishes = publishes || publishCommand.MatchString(line)
+				verified = verified || verifyBlob.MatchString(line)
+				checked = checked || checksumCheck.MatchString(line)
+
+				switch {
+				case releaseEdit.MatchString(line):
+					report(run.line, RuleRelease, "gh release edit is not permitted: the owner publishes the draft")
+				case !releaseCreate.MatchString(line):
+				case !draftFlag.MatchString(line):
+					report(run.line, RuleRelease, "gh release create must carry --draft; the owner publishes the release")
+				case !verified || !checked:
+					report(run.line, RuleRelease, "gh release create must follow cosign verify-blob and sha256sum --check in the same job")
+				default:
+					created = true
+				}
+			}
+		}
+
+		switch {
+		case current.calls || !publishes || len(calls) == 0:
+		case !current.hasNeeds || !current.needsOK:
+			report(current.line, RuleRelease, "a publishing job needs the platforms.yml call on a one-line needs:")
+		case !slices.ContainsFunc(current.needs, func(need string) bool { return contains(calls, need) }):
+			report(current.line, RuleRelease, "a publishing job needs the platforms.yml call ("+strings.Join(calls, ", ")+")")
+		case current.statusCheck:
+			report(current.line, RuleRelease, "a publishing job does not run on always(), failure() or cancelled()")
+		}
+	}
+
+	if !created {
+		report(1, RuleRelease, "release.yml must create the release with gh release create --draft after the verification")
+	}
+}
+
+func releaseJobs(lines []string, runs []script) []*workflowJob {
+	var (
+		jobs   []*workflowJob
+		inJobs bool
+	)
+
+	for index, raw := range lines {
+		line := stripComment(raw)
+
+		if raw != "" && !strings.HasPrefix(raw, " ") && !strings.HasPrefix(raw, "#") {
+			inJobs = strings.HasPrefix(raw, "jobs:")
+		}
+
+		if match := jobKey.FindStringSubmatch(line); inJobs && match != nil {
+			jobs = append(jobs, &workflowJob{id: match[1], line: index + 1})
+
+			continue
+		}
+
+		if !inJobs || len(jobs) == 0 {
+			continue
+		}
+
+		current := jobs[len(jobs)-1]
+
+		switch match := jobNeeds.FindStringSubmatch(line); {
+		case match != nil:
+			current.hasNeeds = true
+			current.needs, current.needsOK = parseNeeds(match[1])
+		case jobName.MatchString(line):
+			current.name = jobName.FindStringSubmatch(line)[1]
+		case platformsCall.MatchString(line):
+			current.calls = true
+		case statusIf.MatchString(line):
+			current.statusCheck = true
+		}
+	}
+
+	for _, run := range runs {
+		for index := len(jobs) - 1; index >= 0; index-- {
+			if jobs[index].line < run.line {
+				jobs[index].runs = append(jobs[index].runs, run)
+
+				break
+			}
+		}
+	}
+
+	return jobs
+}
+
+// parseNeeds reads "needs: a" or "needs: [a, b]"; a block list is not read.
+func parseNeeds(value string) ([]string, bool) {
+	value = strings.TrimSpace(value)
+	if strings.HasPrefix(value, "[") {
+		if !strings.HasSuffix(value, "]") {
+			return nil, false
+		}
+
+		value = strings.Trim(value, "[]")
+	}
+
+	var needs []string
+
+	for _, item := range strings.Split(value, ",") {
+		if item = strings.Trim(strings.TrimSpace(item), `"'`); item != "" {
+			needs = append(needs, item)
+		}
+	}
+
+	return needs, len(needs) > 0
+}
+
+var (
+	environmentKey  = regexp.MustCompile(`(^|[\s{,])["']?environment["']?\s*:(.*)$`)
+	environmentName = regexp.MustCompile(`^\s*["']?([A-Za-z0-9_-]+)["']?\s*$`)
+	onBlockForm     = regexp.MustCompile(`^(on|"on"|'on'|true)\s*:$`)
+	releaseTrigger  = regexp.MustCompile(`^  (push|workflow_dispatch):$`)
+)
+
+// checkEnvironment applies rule W12 (sdl.md §2.3 "Secrets" and
+// §5.4): no job that a pull request starts can read a secret of the
+// environment release. In every workflow an environment: key carries one
+// literal name on its line, so that the check can read it; the name release
+// (in any letter case) appears only in release.yml; and release.yml starts
+// only on a push limited to tags and on workflow_dispatch, written as a block
+// mapping indented by two spaces. Anything else is a violation.
+func checkEnvironment(lines []string, inBlock, onLines map[int]bool, base string, report func(line int, rule, text string)) {
+	section, pushLine, tags := "", 0, false
+
+	for index, raw := range lines {
+		number := index + 1
+		line := strings.TrimRight(stripComment(raw), " \t")
+
+		if match := environmentKey.FindStringSubmatch(line); match != nil && !inBlock[number] {
+			name := environmentName.FindStringSubmatch(match[2])
+
+			switch {
+			case name == nil:
+				report(number, RuleEnvironment, "environment: takes one literal name on its line; a mapping or an expression cannot be checked")
+			case strings.EqualFold(name[1], "release") && base != "release.yml":
+				report(number, RuleEnvironment, "the environment release is named only in release.yml: no job that a pull request starts may read its secrets")
+			}
+		}
+
+		if base != "release.yml" || !onLines[number] || line == "" {
+			continue
+		}
+
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+		trigger := releaseTrigger.FindStringSubmatch(line)
+
+		switch {
+		case indent == 0 && !onBlockForm.MatchString(line):
+			report(number, RuleEnvironment, "the triggers of release.yml are written as a block mapping under 'on:', one per line")
+		case indent == 0:
+		case trigger != nil:
+			section = trigger[1]
+			if section == "push" {
+				pushLine = number
+			}
+		case indent <= 2 || section == "":
+			section = "refused"
+
+			report(number, RuleEnvironment, "release.yml starts only on a tag push and on workflow_dispatch: its jobs read the environment release")
+		case section == "push" && indent == 4 && strings.HasPrefix(line, "    tags:"):
+			tags = true
+		case section == "push" && indent == 4:
+			report(number, RuleEnvironment, "the push trigger of release.yml is limited by tags: only; no branches, paths or other filter")
+		}
+	}
+
+	if pushLine != 0 && !tags {
+		report(pushLine, RuleEnvironment, "the push trigger of release.yml must be limited to tags")
+	}
+}
+
+// Main runs the check and returns its exit code.
+func Main(_ context.Context, args []string, stdout, stderr io.Writer) int {
+	out, errOut := kit.NewPrinter(stdout), kit.NewPrinter(stderr)
+
+	flags := flag.NewFlagSet("workflows", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+
+	root := flags.String("root", ".", "repository root")
+	if err := flags.Parse(args); err != nil {
+		return kit.ExitCannotRun
+	}
+
+	violations, files, actions, err := run(*root)
+	if err != nil {
+		errOut.Printf("workflows: %v\n", err)
+
+		return kit.ExitCannotRun
+	}
+
+	for _, violation := range violations {
+		out.Printf("%s\n", violation)
+	}
+
+	out.Printf("workflows: %d workflow files, %d allowed actions, %d violations\n", files, actions, len(violations))
+
+	switch {
+	case out.Err() != nil || errOut.Err() != nil:
+		return kit.ExitInternal
+	case len(violations) > 0:
+		return kit.ExitViolation
+	default:
+		return kit.ExitClean
+	}
+}
+
+var errNothingToCheck = errors.New("the check did not run")
+
+func run(root string) (violations []Violation, files, actions int, err error) {
+	policy, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(PolicyFile)))
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("%w: read the action allow-list: %w", errNothingToCheck, err)
+	}
+
+	allowed := AllowedActions(string(policy))
+	if len(allowed) == 0 {
+		return nil, 0, 0, fmt.Errorf("%w: allowed_actions in %s is empty", errNothingToCheck, PolicyFile)
+	}
+
+	var names []string
+
+	for _, pattern := range []string{"*.yml", "*.yaml"} {
+		found, err := filepath.Glob(filepath.Join(root, ".github", "workflows", pattern))
+		if err != nil {
+			return nil, 0, 0, fmt.Errorf("%w: %w", errNothingToCheck, err)
+		}
+
+		names = append(names, found...)
+	}
+
+	if len(names) == 0 {
+		return nil, 0, 0, fmt.Errorf("%w: no workflow file under .github/workflows", errNothingToCheck)
+	}
+
+	sort.Strings(names)
+
+	for _, name := range names {
+		content, err := os.ReadFile(name)
+		if err != nil {
+			return nil, 0, 0, fmt.Errorf("%w: %w", errNothingToCheck, err)
+		}
+
+		violations = append(violations, Check(".github/workflows/"+filepath.Base(name), string(content), allowed)...)
+	}
+
+	return violations, len(names), len(allowed), nil
+}

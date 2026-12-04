@@ -1,0 +1,35 @@
+[
+  {
+    "rule_id": "SCN-706",
+    "severity": "critical",
+    "git_tracked": true,
+    "location": { "path": ".claude.json" },
+    "evidence": { "file": ".claude.json", "kind": "credential-store", "variable": null, "secret": null }
+  },
+  {
+    "rule_id": "SCN-706",
+    "severity": "critical",
+    "git_tracked": true,
+    "location": { "path": ".claude/.credentials.json" },
+    "evidence": { "file": ".claude/.credentials.json", "kind": "credential-store", "variable": null, "secret": null }
+  },
+  {
+    "rule_id": "SCN-706",
+    "severity": "critical",
+    "git_tracked": true,
+    "location": { "path": ".cursor/cli-config.json" },
+    "evidence": { "file": ".cursor/cli-config.json", "kind": "credential-store", "variable": null, "secret": null }
+  },
+  {
+    "rule_id": "SCN-706",
+    "severity": "critical",
+    "git_tracked": true,
+    "location": { "path": "tools/desktop/claude_desktop_config.json" },
+    "evidence": {
+      "file": "tools/desktop/claude_desktop_config.json",
+      "kind": "credential-store",
+      "variable": null,
+      "secret": null
+    }
+  }
+]

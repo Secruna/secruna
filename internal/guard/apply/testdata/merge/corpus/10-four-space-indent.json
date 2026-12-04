@@ -1,0 +1,10 @@
+{
+    "model": "opus",
+    "hooks": {
+        "Stop": [
+            {
+                "hooks": [{"type": "command", "command": "/home/alice/bin/notify.sh"}]
+            }
+        ]
+    }
+}

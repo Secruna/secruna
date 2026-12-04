@@ -1,0 +1,23 @@
+version: 1
+name: org-base
+rules:
+  - id: protect-secrets
+    when: { kind: [file_read, file_write, shell], path_any_in: secrets }
+    then: blocked
+    reason: "Credential files are off limits to agents."
+    final: true
+  - id: publish-default
+    when: { kind: shell, class: publish }
+    then: ask
+    reason: "This command changes shared or remote state."
+    relaxable_by: [team]
+  - id: user-relaxable
+    when: { kind: shell, program: npm }
+    then: ask
+    reason: "Package manager."
+    relaxable_by: [user]
+  - id: mcp-tools
+    when: { kind: mcp_call, mcp: { server: github } }
+    then: ask
+    reason: "GitHub tool call."
+    relaxable_by: [user]

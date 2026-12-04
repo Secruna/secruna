@@ -1,0 +1,38 @@
+{
+  "client": "cursor",
+  "event": "sessionStart",
+  "outcome": "log_only",
+  "policy_mode": "enforce",
+  "argv": [
+    "/opt/homebrew/bin/secruna",
+    "guard",
+    "hook",
+    "--client",
+    "cursor",
+    "--event",
+    "sessionStart",
+    "--home",
+    "~"
+  ],
+  "stdin": {
+    "conversation_id": "c0nv-8d2e",
+    "generation_id": "gen-41",
+    "model": "claude-opus-4-7",
+    "cursor_version": "3.21.18",
+    "workspace_roots": [
+      "~"
+    ],
+    "user_email": null,
+    "transcript_path": null,
+    "hook_event_name": "sessionStart",
+    "session_id": "s-1",
+    "is_background_agent": true,
+    "composer_mode": "agent"
+  },
+  "expected": {
+    "stdout": "",
+    "stderr": "",
+    "exit_code": 0
+  },
+  "note": "Writes the session record; is_background_agent true makes later calls unattended"
+}

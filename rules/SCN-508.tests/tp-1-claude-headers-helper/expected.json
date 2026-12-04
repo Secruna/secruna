@@ -1,0 +1,2 @@
+[{"rule_id":"SCN-508","severity":"high","location":{"path":".codex/config.toml"},"evidence":{"server":"internal","key":"http_headers_helper","command_redacted":"scripts/mcp-headers.sh","git_tracked":true,"branch":"helper-command"}},
+{"rule_id":"SCN-508","severity":"high","scope":"project","git_tracked":true,"location":{"path":".mcp.json"},"evidence":{"server":"internal-api","key":"headersHelper","command_redacted":"./scripts/mcp-headers.sh","git_tracked":true,"branch":"helper-command"}}]

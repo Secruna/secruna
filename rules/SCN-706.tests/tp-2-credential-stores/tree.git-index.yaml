@@ -1,0 +1,6 @@
+# Every other credential-store name of the catalogue is committed, one of them at a nested path.
+tracked:
+  - .claude.json
+  - .claude/.credentials.json
+  - .cursor/cli-config.json
+  - tools/desktop/claude_desktop_config.json

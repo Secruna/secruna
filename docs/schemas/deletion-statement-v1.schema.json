@@ -1,0 +1,174 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/deletion-statement/v1.json",
+  "title": "Secruna organisation deletion statement (secruna.deletion-statement/v1)",
+  "description": "Payload of a DSSE envelope (payload type application/vnd.secruna.deletion-statement.v1+json) signed with the deployment audit key and e-mailed to the Owners when job org.delete completes (FR-4.12, W5-56). States the three parts of a deletion separately: live data (deleted), backups (expire by a date) and anchors (hashes only, expire with their Object Lock retention).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "org_id",
+    "org_name_sha256",
+    "requested_at",
+    "scheduled_for",
+    "completed_at",
+    "final_checkpoint",
+    "live_data",
+    "backups",
+    "anchors",
+    "deployment"
+  ],
+  "properties": {
+    "schema": {
+      "const": "secruna.deletion-statement/v1"
+    },
+    "org_id": {
+      "type": "string",
+      "pattern": "^org_[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "org_name_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "sha256 of the organisation name as it was; the name itself is not kept."
+    },
+    "requested_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "scheduled_for": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "completed_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "final_checkpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "seq",
+        "head_hash",
+        "envelope_sha256"
+      ],
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "head_hash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      },
+      "description": "The checkpoint with reason deletion taken before the first row was deleted."
+    },
+    "live_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "deleted_at",
+        "tables",
+        "rows_deleted",
+        "objects_deleted",
+        "secrets_deleted",
+        "identities_erased",
+        "signing_keys_scheduled_for_deletion"
+      ],
+      "properties": {
+        "deleted_at": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+        },
+        "tables": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Tenant tables checked empty for org_id."
+        },
+        "rows_deleted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "objects_deleted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "secrets_deleted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "identities_erased": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "identities_retained_in_use": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Identities still used by an account in another organisation."
+        },
+        "signing_keys_scheduled_for_deletion": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "backups": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "retention_days",
+        "expire_by",
+        "statement"
+      ],
+      "properties": {
+        "retention_days": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 35
+        },
+        "expire_by": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+        },
+        "statement": {
+          "type": "string",
+          "description": "Fixed text: backups are not edited; they expire by expire_by and are restored only for disaster recovery, after which org.delete runs again."
+        }
+      }
+    },
+    "anchors": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "count",
+        "content",
+        "expire_by"
+      ],
+      "properties": {
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "content": {
+          "const": "checkpoint envelopes: organisation id, sequence numbers and hashes; no personal data"
+        },
+        "expire_by": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+        }
+      }
+    },
+    "deployment": {
+      "enum": [
+        "hosted",
+        "self_hosted"
+      ]
+    }
+  }
+}

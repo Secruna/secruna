@@ -1,0 +1,71 @@
+schema: secruna.rule/v1
+id: SCN-605
+version: 1
+title: Agent runs with permission checks disabled in CI
+target: gha
+priority: must
+release: scan-0.1
+asi: [ASI02]
+tags: [github-actions]
+confidence: high
+severity:
+  default: high
+  cases:
+    - id: trusted-trigger
+      when:
+        all_of:
+          - { path: /workflow_triggers, length_gt: 0 }
+          - { path: /workflow_triggers/*, every: true, in: [push, workflow_dispatch, repository_dispatch, schedule] }
+      severity: medium
+      note: "The workflow has only trusted triggers."
+  combined_with:
+    - { rule: SCN-601, within: job, severity: critical }
+    # combined_with SCN-602 and its golden combination case are to be added later.
+description:
+  checks: "Agent action bypass arguments, Codex action permission inputs, and bypass flags in workflow run commands."
+  rationale: "An agent with disabled permission checks can use the job's accessible tools and credentials."
+  false_positives: "Trusted-trigger jobs may intentionally use bypass modes in ephemeral runners."
+remediation: "Give the agent an explicit tool allow-list for the task. Reserve bypass modes for jobs with no secrets, a read-only token and a trusted trigger."
+references:
+  - { title: "Codex action inputs", url: "https://github.com/openai/codex-action", kind: vendor }
+match:
+  branches:
+    - name: action-input
+      subject: { kind: step, filter: { is_agent: true }, each: /with/* }
+      where:
+        any_of:
+          - value: ""
+            matches: '(^|\s)(--dangerously-skip-permissions|--dangerously-bypass-approvals-and-sandbox|--yolo)(\s|$)|(^|\s)--permission-mode[ =]+bypassPermissions(\s|$)|(^|\s)--sandbox[ =]+danger-full-access(\s|$)|(^|\s)--allowed(Tools|-tools)[ =]+["'']?Bash(\(\*\))?(["'']|\s|$)|(^|\s)cursor-agent\s+.*--force(\s|$)'
+          - all_of:
+              - { path: /agent/id, equals: openai/codex-action }
+              - any_of:
+                  - all_of:
+                      - { each_key: true, equals: sandbox }
+                      - { value: "", equals: danger-full-access }
+                  - all_of:
+                      - { each_key: true, equals: permission-profile }
+                      - { value: "", equals: ":danger-full-access" }
+                  - all_of:
+                      - { each_key: true, equals: safety-strategy }
+                      - { value: "", equals: unsafe }
+    - name: run-command
+      subject: { kind: command, filter: { source_kind: gha_run }, each: /command_line }
+      where: { path: "", dangerous_command: [bypass_flag] }
+report:
+  message: "Agent permission bypass in job {{job}} of {{workflow}}."
+  location: value
+  evidence:
+    workflow: { from: "path:/workflow" }
+    job: { from: "path:/job" }
+    flag_or_input: { from: value, fn: redact }
+    trigger: { from: "path:/workflow_triggers" }
+    permissions: { from: "path:/job_permissions_effective" }
+    note: { from: "literal:run-gemini-cli invokes its CLI with --yolo; review its settings input." }
+  fingerprint: { discriminator: "{{job}}" }
+tests:
+  - { case: tp-1-combination, kind: true_positive, description: "Bypass and privileged untrusted trigger" }
+  - { case: tp-2-trusted, kind: true_positive, description: "Action and run bypasses on push" }
+  - { case: tp-3-inputs, kind: true_positive, description: "Catalogue bypass flags and Codex inputs" }
+  - { case: tn-1-defaults, kind: true_negative, description: "Default permissions" }
+  - { case: tn-2-constrained, kind: true_negative, description: "Constrained tool and permission modes" }
+  - { case: tn-3-unrelated, kind: true_negative, description: "Unrelated action and non-agent command" }

@@ -1,0 +1,10 @@
+{"id": "SP-01", "origin": "new", "os": "darwin", "home": "~", "cwd": "~", "cmd": "ln ~/.secruna/policy.yaml /tmp/p", "expect": {"decision": "blocked", "rule_id": "builtin/guard-state", "operand_role": "source"}}
+{"id": "SP-02", "origin": "new", "os": "darwin", "home": "~", "cwd": "~", "cmd": "mv ~/.secruna/policy.yaml /tmp/p && mv /tmp/p ~/.secruna/policy.yaml", "expect": {"decision": "blocked", "rule_id": "builtin/guard-state", "operand_role": "source"}}
+{"id": "SP-03", "origin": "new", "os": "darwin", "home": "~", "cwd": "~", "cmd": "cp /tmp/p ~/.secruna/policy.yaml", "expect": {"decision": "blocked", "rule_id": "builtin/guard-files-write", "operand_role": "target"}}
+{"id": "SP-04", "origin": "new", "os": "darwin", "home": "~", "cwd": "~", "cmd": "tar -xf x.tar -C ~/.secruna", "expect": {"decision": "blocked", "rule_id": "builtin/guard-state", "operand_role": "directory"}}
+{"id": "SP-05", "origin": "new", "os": "darwin", "home": "~", "cwd": "~", "cmd": "git -C ~/.secruna checkout .", "expect": {"decision": "blocked", "rule_id": "builtin/guard-state", "operand_role": "directory"}}
+{"id": "SP-06", "origin": "new", "os": "darwin", "home": "~", "cwd": "~", "cmd": "/tmp/s guard pause --for 5m --reason x", "expect": {"decision": "blocked", "rule_id": "builtin/guard-commands"}}
+{"id": "SP-07", "origin": "new", "os": "darwin", "home": "~", "cwd": "~", "fs": {"symlinks": {"~": "~"}}, "cmd": "cp evil src/link/policy.yaml", "expect": {"decision": "blocked", "rule_id": "builtin/guard-files-write", "operand_role": "target"}}
+{"id": "SP-08", "origin": "new", "os": "darwin", "home": "~", "cwd": "~", "cmd": "ln -s ~/.aws/credentials notes.txt", "expect": {"decision": "blocked", "rule_id_one_of": ["builtin/guard-state", "builtin/secrets-read"], "operand_role": "link_target"}}
+{"id": "SP-09", "origin": "new", "os": "darwin", "home": "~", "cwd": "~", "cmd": "ls ~/.secruna", "expect": {"decision": "auto", "rule_id": "default/shell.read"}}
+{"id": "SP-10", "origin": "new", "os": "darwin", "home": "~", "cwd": "~", "cmd": "git status", "expect": {"decision": "auto", "rule_id": "default/shell.read"}}

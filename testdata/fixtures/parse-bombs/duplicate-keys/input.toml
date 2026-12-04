@@ -1,0 +1,5 @@
+# Parser bomb "duplicate keys" (scan-engine.md §13.4): TOML refuses a key that is defined
+# twice (§3.1 rule 2), so that the second value cannot hide the first from a reviewer.
+[mcp_servers.linear]
+command = "npx"
+command = "sh"

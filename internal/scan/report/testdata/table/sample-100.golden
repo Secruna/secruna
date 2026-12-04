@@ -1,0 +1,34 @@
+Secruna Scan 0.1.0 · rules 2026.11 (45) · known-bad feed: none · no network used
+
+Scanned  github.com/acme/app  (1 repository, 2,314 files)
+Found    Claude Code (project), Cursor (project), 3 MCP servers, 4 workflows
+
+CRITICAL  SCN-602  Untrusted pull-request code checked out before the agent runs
+          .github/workflows/claude-review.yml:21   job review · pull_request_target
+          Fix: check out the base ref at the workspace root; put the PR head in a subdirectory.
+
+CRITICAL  SCN-501  Hard-coded secret in MCP server configuration
+          .mcp.json:9   server "linear" · env.LINEAR_API_KEY · looks like bearer_literal (lin_…, 48
+          chars)
+          Fix: rotate this credential; replace the literal with ${LINEAR_API_KEY}.
+
+HIGH      SCN-101  Repository-committed Claude Code hooks
+          .claude/settings.json:14   PreToolUse → "node .claude/hooks/check.js"   (tracked script)
+          Fix: review the handler; protect .claude/ with code-owner review.
+
+HIGH      SCN-502  MCP server not pinned to a version
+          .mcp.json:4   server "docs" · npx -y @acme/docs-mcp (no version)
+          Fix: pin to an exact version, e.g. @acme/docs-mcp@1.4.2.
+
+MEDIUM    SCN-606  Agent action not pinned to a commit
+          .github/workflows/claude-review.yml:27   anthropics/claude-code-action@v1 (tag)
+
+LOW       SCN-704  Agent configuration is not protected by code-owner review
+          .claude/, .cursor/, .mcp.json — no CODEOWNERS entry
+
+Summary   2 critical · 2 high · 1 medium · 1 low · 0 suppressed · 1 hidden
+OWASP     ASI01 1 · ASI02 0 · ASI03 1 · ASI04 3 · ASI05 2 · ASI06 0 · ASI09 0
+          ASI07, ASI08, ASI10: not assessed by Scan 0.1
+
+Details   secruna rules show SCN-602        Full report: --output md=report.md
+Exit 1 (findings at or above: high)

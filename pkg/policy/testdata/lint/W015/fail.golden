@@ -1,0 +1,1 @@
+fail.yaml:9:5: POL-W015 publish-main-asks has no effect: publish-blocked always decides

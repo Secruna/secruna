@@ -1,0 +1,7 @@
+---
+description: Style of the Acme app
+globs: "src/**/*.ts"
+alwaysApply: false
+---
+
+Use two spaces for indentation.

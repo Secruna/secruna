@@ -1,0 +1,2 @@
+# A committed .codex/config.toml with an inline hook, a stdio MCP server and a headers helper: high each
+tracked: [.codex/config.toml]

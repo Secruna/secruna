@@ -1,0 +1,217 @@
+{
+  "schema": "secruna.applied/v1",
+  "revision": 3,
+  "updated_at": "2026-11-22T14:30:58.120Z",
+  "secruna_version": "0.1.0",
+  "binary": {
+    "path": "/opt/homebrew/bin/secruna",
+    "resolved_path": "/opt/homebrew/Cellar/secruna/0.1.0/bin/secruna",
+    "sha256": "sha256:a606580812efbe96528d810616982640361d44ab6750c83f636b43c66a715c24",
+    "install_channel": "homebrew"
+  },
+  "state_home": "~",
+  "installs": [
+    {
+      "install_id": "ins_01m81tnknme00r000002f3eydh",
+      "client": "claude-code",
+      "surface": "any",
+      "scope": "user",
+      "client_version": "2.1.327",
+      "applied_at": "2026-11-22T14:30:58.120Z",
+      "policy_hash": "sha256:549f8def59b521b9e6fc26f4df34ad79003dfa75051c65e5c9fb998737c3ae81",
+      "mode": "enforce",
+      "fail_closed": true,
+      "registration_timeout_s": 120,
+      "events": [
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "SessionStart",
+        "ConfigChange"
+      ],
+      "files": [
+        {
+          "path": "~",
+          "format": "json",
+          "strategy": "merge_json",
+          "created": false,
+          "original_sha256": "sha256:541e38838c7ce75eec7ba1f01695b2fb0b58ff6751fc1199349507e2b691361a",
+          "original_size": 412,
+          "original_mode": "0644",
+          "backup_path": "~",
+          "written_sha256": "sha256:d77c2e02ed563b563a59992d01603cbd072cc625ebf6f29d2b4b8a074fc73b53",
+          "written_size": 6063,
+          "written_mtime_ns": 1795357858120000000,
+          "owned": [
+            {
+              "pointer": "/hooks/PreToolUse",
+              "kind": "array_element",
+              "value_sha256": "sha256:be4b23b0f284aee6d00dbe3b976d96a9a54b6390eb72d04a8e978e956e708cd5",
+              "prior": "absent"
+            },
+            {
+              "pointer": "/hooks/PostToolUse",
+              "kind": "array_element",
+              "value_sha256": "sha256:8f45fb295b3a90865fee14ddbc987553726fdc37ab38e54da959bdba58488239",
+              "prior": "absent"
+            },
+            {
+              "pointer": "/hooks/PostToolUseFailure",
+              "kind": "array_element",
+              "value_sha256": "sha256:a2a8284a85723e9a19a2a74d91850c5038e2008c892c02d79943a2a3731390af",
+              "prior": "absent"
+            },
+            {
+              "pointer": "/hooks/SessionStart",
+              "kind": "array_element",
+              "value_sha256": "sha256:1ab2651b3c82345b97a5bdbc4e087b4c3b850b664f939b38c458c6a7b440d6a6",
+              "prior": "absent"
+            },
+            {
+              "pointer": "/hooks/ConfigChange",
+              "kind": "array_element",
+              "value_sha256": "sha256:43c57eff15987f257df1b4205a5b87b9449b61ac7b7ecef10fc356ffc6c44d2a",
+              "prior": "absent"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:b66006b277b7a70767543ffd6953f8f2c65ac492323e0f4f413b6358504b9522",
+              "prior": "present"
+            },
+            {
+              "pointer": "/permissions/deny",
+              "kind": "array_element",
+              "value_sha256": "sha256:44c04c7b32ce016e66c7cd025bb3c2dd5f1d0398bf853a4b2e6438b5aaff5c64",
+              "prior": "present"
+            }
+          ]
+        }
+      ],
+      "verification": {
+        "status": "ok",
+        "checked_at": "2026-11-22T14:30:58.611Z",
+        "notes": []
+      },
+      "native": [
+        {
+          "mapping": "protected-path-deny",
+          "rule_id": "builtin/secrets-read",
+          "file": "~",
+          "pointer": "/permissions/deny"
+        }
+      ]
+    },
+    {
+      "install_id": "ins_01m81tnmmwe018000004y6xwv2",
+      "client": "cursor",
+      "surface": "any",
+      "scope": "user",
+      "client_version": "3.21.18",
+      "applied_at": "2026-11-22T14:30:58.240Z",
+      "policy_hash": "sha256:549f8def59b521b9e6fc26f4df34ad79003dfa75051c65e5c9fb998737c3ae81",
+      "mode": "enforce",
+      "fail_closed": true,
+      "registration_timeout_s": 120,
+      "events": [
+        "preToolUse",
+        "beforeShellExecution",
+        "beforeMCPExecution",
+        "beforeReadFile",
+        "postToolUse",
+        "postToolUseFailure",
+        "sessionStart"
+      ],
+      "files": [
+        {
+          "path": "~",
+          "format": "json",
+          "strategy": "owned_file",
+          "created": true,
+          "created_dirs": [],
+          "written_sha256": "sha256:d4e5b45d9126be8f7ee3b353190681693325791ecc8dd0ab66dec7c0399aa32d",
+          "written_size": 1592,
+          "written_mtime_ns": 1795357858240000000,
+          "owned": [
+            {
+              "pointer": "",
+              "kind": "file",
+              "value_sha256": "sha256:d4e5b45d9126be8f7ee3b353190681693325791ecc8dd0ab66dec7c0399aa32d",
+              "prior": "absent"
+            }
+          ]
+        }
+      ],
+      "verification": {
+        "status": "ok",
+        "checked_at": "2026-11-22T14:30:58.702Z",
+        "notes": [
+          "CLI build 2026.01.28: hook execution not verified by round trip"
+        ]
+      }
+    },
+    {
+      "install_id": "ins_01m81tnnm4e01r000007dacv8k",
+      "client": "codex",
+      "surface": "any",
+      "scope": "user",
+      "client_version": "0.171.0",
+      "applied_at": "2026-11-22T14:30:58.300Z",
+      "policy_hash": "sha256:549f8def59b521b9e6fc26f4df34ad79003dfa75051c65e5c9fb998737c3ae81",
+      "mode": "enforce",
+      "fail_closed": false,
+      "registration_timeout_s": 120,
+      "events": [
+        "PreToolUse",
+        "PostToolUse",
+        "SessionStart"
+      ],
+      "files": [
+        {
+          "path": "~",
+          "format": "json",
+          "strategy": "owned_file",
+          "created": true,
+          "written_sha256": "sha256:3256a7765ae64941b804257e763eb15b2447f9415129651ed5819584c99281f8",
+          "written_size": 996,
+          "written_mtime_ns": 1795357858300000000,
+          "owned": [
+            {
+              "pointer": "",
+              "kind": "file",
+              "value_sha256": "sha256:3256a7765ae64941b804257e763eb15b2447f9415129651ed5819584c99281f8",
+              "prior": "absent"
+            }
+          ]
+        },
+        {
+          "path": "~",
+          "format": "starlark",
+          "strategy": "owned_file",
+          "created": true,
+          "created_dirs": [
+            "~"
+          ],
+          "written_sha256": "sha256:b5974c65fef5c15262b96a487dd4e3a952d6dde4f0076158625c96fae4179f17",
+          "written_size": 1990,
+          "written_mtime_ns": 1795357858310000000,
+          "owned": [
+            {
+              "pointer": "",
+              "kind": "file",
+              "value_sha256": "sha256:b5974c65fef5c15262b96a487dd4e3a952d6dde4f0076158625c96fae4179f17",
+              "prior": "absent"
+            }
+          ]
+        }
+      ],
+      "verification": {
+        "status": "trust_pending",
+        "checked_at": "2026-11-22T14:30:58.733Z",
+        "notes": [
+          "Codex skips non-managed hooks until trusted: run /hooks in Codex and trust the Secruna entries"
+        ]
+      }
+    }
+  ]
+}

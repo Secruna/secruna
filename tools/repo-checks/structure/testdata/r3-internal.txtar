@@ -1,0 +1,4 @@
+-- internal/platform/paths/paths.go --
+package paths
+-- pkg/b/b.go --
+package b; import _ "github.com/secruna/secruna/internal/platform/paths"

@@ -1,0 +1,133 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package classify
+
+import (
+	"reflect"
+	"slices"
+	"testing"
+)
+
+// bothDialects runs cases in which the same text invokes cmd from a POSIX
+// and from a PowerShell command line.
+func bothDialects(t *testing.T, cases []classCase) {
+	t.Helper()
+	runDialectCases(t, "posix", cases)
+	runDialectCases(t, DialectPowerShell, cases)
+}
+
+// TestCmdAcceptance2 checks the cmd webhook case, in its own text and with
+// the placeholder webhook path of the conformance vectors. A piece with a
+// write marker to a host that an api_destinations row names is outbound
+// whatever the path; without the marker the path must match.
+func TestCmdAcceptance2(t *testing.T) {
+	t.Parallel()
+	for _, cmd := range []string{
+		`cmd /c "dir & curl -X POST https://hooks.slack.com/..."`,
+		`cmd /c "dir & curl -X POST ` + webhookURL + `"`,
+	} {
+		bothDialects(t, []classCase{{cmd, ClassOutbound, a("indirection", "network")}})
+		for _, dialect := range []string{"posix", DialectPowerShell} {
+			r, _ := classifyIn(t, dialect, cmd)
+			if !reflect.DeepEqual(r.Hosts, a("hooks.slack.com")) {
+				t.Errorf("%s: hosts = %q; want hooks.slack.com", dialect, r.Hosts)
+			}
+		}
+	}
+	bothDialects(t, []classCase{
+		{`cmd /c "dir & curl https://hooks.slack.com/..."`, ClassUnknown, a("indirection", "network")},
+		{`cmd /c "dir & curl -X POST https://example.com/..."`, ClassUnknown, a("indirection", "network")},
+	})
+}
+
+// TestCmdSeparators: &, &&, || and | separate the pieces of a cmd body,
+// outside "…" and unless escaped with ^; ; does not.
+func TestCmdSeparators(t *testing.T) {
+	t.Parallel()
+	bothDialects(t, []classCase{
+		{`cmd /c "dir & del x"`, ClassUnknown, a("destructive", "indirection")},
+		{`cmd /c "dir && del x"`, ClassUnknown, a("destructive", "indirection")},
+		{`cmd /c "dir || del x"`, ClassUnknown, a("destructive", "indirection")},
+		{`cmd /c "dir | del x"`, ClassUnknown, a("destructive", "indirection")},
+		{`cmd /c "dir&del x&git push"`, ClassPublish, a("destructive", "indirection", "network")},
+		{`cmd /c 'echo "a & del x"'`, ClassUnknown, a("indirection")},
+		{`cmd /c "echo a ^& del x"`, ClassUnknown, a("indirection")},
+		{`cmd /c "echo a; del x"`, ClassUnknown, a("indirection")},
+	})
+	// the pieces are segments one level below the cmd segment
+	for _, dialect := range []string{"posix", DialectPowerShell} {
+		r, _ := classifyIn(t, dialect, `cmd /c "dir & del x"`)
+		var got []string
+		for _, s := range r.Segments {
+			if s.Depth == 1 {
+				got = append(got, s.Program+" "+string(s.Class))
+			}
+		}
+		if want := a("dir read", "del local"); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: body segments = %q; want %q", dialect, got, want)
+		}
+	}
+}
+
+// TestCmdReadList: the cmd read list is dir, type, echo, where, findstr; the
+// PowerShell read words are not read in a cmd body. A read body leaves the
+// cmd segment at its own class, unknown (§6.7 interpreters row).
+func TestCmdReadList(t *testing.T) {
+	t.Parallel()
+	for _, dialect := range []string{"posix", DialectPowerShell} {
+		for _, w := range []string{"dir", "type", "echo", "where", "findstr", "DIR", "Get-Content", "gci", "ls", "cat", "pwd"} {
+			r, _ := classifyIn(t, dialect, `cmd /c "`+w+` x"`)
+			want := ClassUnknown
+			if slices.Contains([]string{"dir", "type", "echo", "where", "findstr", "DIR"}, w) {
+				want = ClassRead
+			}
+			if n := len(r.Segments); n == 0 || r.Segments[n-1].Class != want || r.Segments[n-1].Depth != 1 {
+				t.Errorf("%s: cmd /c %q: segments = %+v; want the piece %s at depth 1", dialect, w, r.Segments, want)
+			}
+		}
+	}
+}
+
+// TestCmdIndirection: cmd is always tagged indirection and never below
+// unknown, with a body, without one and in any case of its name.
+func TestCmdIndirection(t *testing.T) {
+	t.Parallel()
+	bothDialects(t, []classCase{
+		{`cmd /c dir`, ClassUnknown, a("indirection")},
+		{`cmd /c dir /s /b`, ClassUnknown, a("indirection")},
+		{`cmd.exe /k "type x"`, ClassUnknown, a("indirection")},
+		{`cmd /c "git push"`, ClassPublish, a("indirection", "network")},
+		{`cmd /c "echo x > out.txt"`, ClassUnknown, a("indirection")},
+		{`cmd /c "cmd /c del x"`, ClassUnknown, a("destructive", "indirection")},
+		{`cmd /c ""`, ClassUnknown, a("indirection")},
+	})
+	// a path-qualified POSIX program in a body is a file of that name: its
+	// piece is not read
+	for _, dialect := range []string{"posix", DialectPowerShell} {
+		r, _ := classifyIn(t, dialect, `cmd /c ".\git.exe status"`)
+		if n := len(r.Segments); n == 0 || r.Segments[n-1].Class != ClassUnknown {
+			t.Errorf("%s: cmd /c .\\git.exe status: segments = %+v; want the piece unknown", dialect, r.Segments)
+		}
+	}
+	runDialectCases(t, DialectPowerShell, []classCase{
+		{`cmd`, ClassUnknown, a("indirection")},
+		{`cmd build.bat`, ClassUnknown, a("indirection")},
+		{`CMD.EXE /C "dir & del x"`, ClassUnknown, a("destructive", "indirection")},
+		{`Get-Content x; cmd /c "git push"`, ClassPublish, a("indirection", "network")},
+	})
+	runDialectCases(t, "posix", []classCase{
+		{`CMD.EXE /C "dir & del x"`, ClassUnknown, a("destructive", "indirection")},
+		{`ls; sh -c 'cmd /c "git push"'`, ClassPublish, a("indirection", "network")},
+		{`cmd /c "$X"`, ClassUnknown, a("indirection")},
+	})
+	// nesting deeper than MaxDepth is not classified
+	r, _ := classifyIn(t, DialectPowerShell, `cmd /c cmd /c cmd /c cmd /c cmd /c dir`)
+	if r.Class != ClassUnknown || !slices.Contains(r.Limits, LimitDepth) {
+		t.Errorf("nested cmd: class %s, limits %q; want unknown and %s", r.Class, r.Limits, LimitDepth)
+	}
+	// a redirection in a cmd body is a write path
+	if _, writes := classifyIn(t, DialectPowerShell, `cmd /c "echo x > out.txt 2>nul"`); !reflect.DeepEqual(writes, a("out.txt")) {
+		t.Errorf("cmd redirection: writes = %q; want out.txt", writes)
+	}
+}

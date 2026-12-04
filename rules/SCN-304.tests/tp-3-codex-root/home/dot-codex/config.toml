@@ -1,0 +1,4 @@
+model = "o4-mini"
+
+[projects."/"]
+trust_level = "trusted"

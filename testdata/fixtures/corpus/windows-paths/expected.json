@@ -1,0 +1,9 @@
+{
+  "comment": "Every finding of a --scope user scan of the Windows layout under drive/ (home C:\\Profiles\\alice, APPDATA unset so the default AppData\\Roaming is used), run in-process through the injected operating system on any runner. SCN-104: managed scope, info. SCN-401: high (user scope, not a container). SCN-502: user scope, medium; its subject is the MCP server node, which has no position, so start_line is 0.",
+  "findings": [
+    {"rule_id": "SCN-104", "severity": "info", "unit": "user", "path": "C:/Program Files/ClaudeCode/managed-settings.json", "start_line": 3},
+    {"rule_id": "SCN-401", "severity": "high", "unit": "user", "path": "~/AppData/Roaming/Code/User/settings.json", "start_line": 3},
+    {"rule_id": "SCN-502", "severity": "medium", "unit": "user", "path": "~/AppData/Roaming/Claude/claude_desktop_config.json", "start_line": 0}
+  ],
+  "not_assessed": []
+}

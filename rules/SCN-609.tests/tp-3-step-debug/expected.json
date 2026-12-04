@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-609","severity":"medium","confidence":"high","evidence":{"workflow":".github/workflows/agent.yml","input":"env.ACTIONS_STEP_DEBUG"}}]

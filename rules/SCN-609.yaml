@@ -1,0 +1,87 @@
+# scan-rules-catalogue §4.6 SCN-609. Untrusted trigger: the trigger
+# classes priv_untrusted and pr (scan-engine §4.10 definition 1), which
+# cover the catalogue's §2.5 list. The run-gemini-cli inputs are TBC-INT in
+# the catalogue, so that branch ships confidence: low.
+schema: secruna.rule/v1
+id: SCN-609
+version: 1
+title: Agent output may publish secrets
+target: gha
+priority: should
+release: scan-0.1
+asi: [ASI03]
+tags: [github-actions, secrets]
+confidence: high
+severity:
+  default: medium
+  cases:
+    - id: untrusted-trigger
+      when:
+        unit_has:
+          subject: { kind: workflow, each: /trigger_classes/* }
+          same: [file]
+          where: { value: "", in: [priv_untrusted, pr] }
+      severity: high
+      note: "The workflow has an untrusted trigger; the logs of a public repository are public."
+    - id: gemini-unconfirmed
+      when: { path: /agent/id, equals: google-github-actions/run-gemini-cli }
+      confidence: low
+      note: "The run-gemini-cli inputs gemini_debug and upload_artifacts are not yet confirmed against the vendor."
+description:
+  checks: >-
+    anthropics/claude-code-action with show_full_output true; ACTIONS_STEP_DEBUG true in the workflow env of a
+    workflow with claude-code-action, which turns full output on; google-github-actions/run-gemini-cli with
+    gemini_debug and upload_artifacts both true.
+  rationale: >-
+    Full agent output includes tool results, which may contain secrets, and it is written to the job log or
+    uploaded as an artifact. On an untrusted trigger outside users can steer the agent and, in a public
+    repository, read the log.
+  false_positives: >-
+    Private repositories with restricted log access. Log visibility of a private repository cannot be seen
+    offline, so the finding is reported regardless.
+remediation: "Keep full agent output off in workflows that handle secrets, and never enable it on workflows that outside users can trigger."
+references:
+  - { title: "anthropics/claude-code-action security guide", url: "https://github.com/anthropics/claude-code-action/blob/main/docs/security.md", kind: vendor }
+  - { title: "google-github-actions/run-gemini-cli", url: "https://github.com/google-github-actions/run-gemini-cli", kind: vendor }
+match:
+  branches:
+    - name: full-output
+      subject: { kind: step, filter: { is_agent: true }, each: /with/show_full_output }
+      where:
+        all_of:
+          - { path: /agent/id, equals: anthropics/claude-code-action }
+          - { value: "", in: ["true", true] }
+    - name: step-debug
+      subject: { kind: workflow, each: /env/ACTIONS_STEP_DEBUG }
+      where:
+        all_of:
+          - { value: "", in: ["true", true] }
+          - unit_has:
+              subject: { kind: step, filter: { is_agent: true } }
+              same: [file]
+              where: { path: /agent/id, equals: anthropics/claude-code-action }
+    - name: gemini-debug
+      subject: { kind: step, filter: { is_agent: true }, each: /with/gemini_debug }
+      where:
+        all_of:
+          - { path: /agent/id, equals: google-github-actions/run-gemini-cli }
+          - { value: "", in: ["true", true] }
+          - { path: /with/upload_artifacts, in: ["true", true] }
+report:
+  message: "Agent output may be published by {{input}} in {{workflow}}."
+  location: value
+  evidence:
+    workflow: { from: "path:/file" }
+    job: { from: "path:/job" }
+    input: { from: value_pointer, fn: dotted }
+    trigger: { from: "path:/workflow_triggers" }
+    workflow_trigger: { from: "path:/triggers" }
+  fingerprint: { discriminator: "{{job}}|{{input}}" }
+tests:
+  - { case: tp-1-comment, kind: true_positive, description: "show_full_output true on issue_comment is high" }
+  - { case: tp-2-dispatch, kind: true_positive, description: "show_full_output string and boolean true on workflow_dispatch are medium" }
+  - { case: tp-3-step-debug, kind: true_positive, description: "Workflow env ACTIONS_STEP_DEBUG with claude-code-action" }
+  - { case: tp-4-gemini, kind: true_positive, description: "run-gemini-cli debug with artifact upload has low confidence" }
+  - { case: tn-1-false, kind: true_negative, description: "show_full_output and ACTIONS_STEP_DEBUG false" }
+  - { case: tn-2-gemini-no-upload, kind: true_negative, description: "gemini_debug without upload_artifacts, and the reverse" }
+  - { case: tn-3-unrelated, kind: true_negative, description: "Input on other actions; step debug without claude-code-action" }

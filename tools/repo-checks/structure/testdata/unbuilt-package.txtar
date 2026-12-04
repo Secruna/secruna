@@ -1,0 +1,7 @@
+A whole package behind a build tag that no checked configuration sets: go list ./... skips it silently.
+-- internal/release/release.go --
+//go:build secruna_release
+
+package release
+
+import _ "github.com/secruna/secruna/internal/cli"

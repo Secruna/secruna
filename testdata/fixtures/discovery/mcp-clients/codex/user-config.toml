@@ -1,0 +1,31 @@
+model = "example-model"
+
+[mcp_servers.context]
+command = "npx"
+args = ["-y", "@acme/context-mcp"]
+env = { KEY = "value" }
+env_vars = ["LOCAL_TOKEN"]
+cwd = "/home/alice/tools"
+enabled = true
+default_tools_approval_mode = "writes"
+
+[mcp_servers.context.tools.delete]
+approval_mode = "approve"
+
+[mcp_servers.tracker]
+url = "https://mcp.example.com/tracker"
+bearer_token_env_var = "LINEAR_TOKEN"
+http_headers = { "X-Org" = "acme" }
+env_http_headers = { "X-Api-Key" = "API_KEY_ENV" }
+http_headers_helper = "/home/alice/bin/headers.sh"
+enabled = false
+
+[mcp_servers.billing]
+url = "https://billing.example.com/mcp"
+
+[mcp_servers.billing.oauth]
+client_id = "acme-client"
+client_secret = "{{secret:github_token:1}}"
+
+[plugins.acme.mcp_servers.search]
+command = "acme-search-mcp"

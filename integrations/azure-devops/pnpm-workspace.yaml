@@ -1,0 +1,23 @@
+# pnpm settings for the Azure DevOps extension. Governance path (dependency policy, SDL §4).
+packages:
+  - "."
+
+# No dependency may run an install script (SDL §4, requirement SEC-128).
+ignoreScripts: true
+
+# Cooling-off period: a version younger than 7 days (10080 minutes) is refused at resolution time
+# (SDL §4, "update cool-down"). A vulnerability fix that cannot wait is a maintainer decision.
+minimumReleaseAge: 10080
+
+# Peer dependency problems fail the installation instead of printing a warning.
+strictPeerDependencies: true
+
+# Project decision: vulnerability fix GHSA-ghv9-86vm-4v8m
+# (cross-spawn 7.0.x via tfx-cli, CVSS 9.2) may not wait for the cooling-off. 7.1.0 was published 2026-11-28;
+# remove this exclusion after 2026-12-05.
+minimumReleaseAgeExclude:
+  - cross-spawn@7.1.0
+
+# Vulnerability fix GHSA-ghv9-86vm-4v8m: every cross-spawn 7.0.x resolves to the fixed 7.1.0.
+overrides:
+  "cross-spawn@>=7.0.0 <7.1.0": "7.1.0"

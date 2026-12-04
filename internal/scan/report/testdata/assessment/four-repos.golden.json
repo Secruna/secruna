@@ -1,0 +1,136 @@
+{
+  "organisation": {
+    "by_severity": {
+      "critical": 3,
+      "high": 1,
+      "info": 2,
+      "low": 1,
+      "medium": 2
+    },
+    "clients": [
+      {
+        "client": "claude-code",
+        "units": 3
+      },
+      {
+        "client": "codex",
+        "units": 1
+      },
+      {
+        "client": "cursor",
+        "units": 1
+      }
+    ],
+    "mcp_servers_by_frequency": [
+      {
+        "launch_id": "sl1:11111111111111111111111111",
+        "name": "docs",
+        "pinned": false,
+        "units": 3
+      },
+      {
+        "launch_id": "sl1:22222222222222222222222222",
+        "name": "linear",
+        "pinned": true,
+        "units": 1
+      },
+      {
+        "launch_id": "sl1:33333333333333333333333333",
+        "name": "search",
+        "pinned": null,
+        "units": 1
+      }
+    ],
+    "top_rules": [
+      {
+        "count": 2,
+        "rule_id": "SCN-602",
+        "units": 2
+      },
+      {
+        "count": 2,
+        "rule_id": "SCN-606",
+        "units": 2
+      },
+      {
+        "count": 2,
+        "rule_id": "SCN-708",
+        "units": 1
+      },
+      {
+        "count": 1,
+        "rule_id": "SCN-501",
+        "units": 1
+      },
+      {
+        "count": 1,
+        "rule_id": "SCN-502",
+        "units": 1
+      }
+    ],
+    "units": 4
+  },
+  "per_unit": [
+    {
+      "by_severity": {
+        "critical": 1,
+        "high": 1,
+        "info": 0,
+        "low": 0,
+        "medium": 0
+      },
+      "clients": [
+        "claude-code"
+      ],
+      "mcp_servers": 1,
+      "unit": "github.com/acme/web",
+      "workflows_with_agents": 1
+    },
+    {
+      "by_severity": {
+        "critical": 1,
+        "high": 0,
+        "info": 0,
+        "low": 0,
+        "medium": 1
+      },
+      "clients": [
+        "claude-code"
+      ],
+      "mcp_servers": 1,
+      "unit": "github.com/acme/api",
+      "workflows_with_agents": 0
+    },
+    {
+      "by_severity": {
+        "critical": 1,
+        "high": 0,
+        "info": 0,
+        "low": 0,
+        "medium": 1
+      },
+      "clients": [
+        "claude-code",
+        "cursor"
+      ],
+      "mcp_servers": 2,
+      "unit": "github.com/acme/app",
+      "workflows_with_agents": 2
+    },
+    {
+      "by_severity": {
+        "critical": 0,
+        "high": 0,
+        "info": 2,
+        "low": 1,
+        "medium": 0
+      },
+      "clients": [
+        "codex"
+      ],
+      "mcp_servers": 1,
+      "unit": "github.com/acme/docs",
+      "workflows_with_agents": 0
+    }
+  ]
+}

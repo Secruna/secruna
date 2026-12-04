@@ -1,0 +1,8 @@
+// Claude Code user settings (alice)
+{
+  /* model choice */
+  "model": "opus", // inline comment
+  "env": {
+    "EXAMPLE_HOST": "api.example.com"
+  }
+}

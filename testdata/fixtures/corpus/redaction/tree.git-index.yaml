@@ -1,0 +1,10 @@
+# The redaction corpus repository: every file is committed.
+tracked:
+  - .claude/agents/vault.md
+  - .codex/config.toml
+  - .cursor/mcp.json
+  - .env.vault
+  - .github/workflows/vault.yml
+  - .mcp.json
+  - .vscode/mcp.json
+  - scripts/vault.sh

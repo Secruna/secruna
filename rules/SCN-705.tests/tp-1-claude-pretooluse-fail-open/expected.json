@@ -1,0 +1,42 @@
+[
+  {
+    "rule_id": "SCN-705",
+    "severity": "low",
+    "client": "claude-code",
+    "scope": "project",
+    "location": {
+      "path": ".claude/settings.json"
+    },
+    "evidence": {
+      "client": "claude-code",
+      "event": "PreToolUse",
+      "handler_type": "command",
+      "handler": "node .claude/hooks/guard.js",
+      "on_failure": null,
+      "fail_closed": null,
+      "disable_all_hooks": null,
+      "kind": "claude-code",
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-705",
+    "severity": "low",
+    "client": "claude-code",
+    "scope": "project",
+    "location": {
+      "path": ".claude/settings.json"
+    },
+    "evidence": {
+      "client": "claude-code",
+      "event": "PermissionRequest",
+      "handler_type": "http",
+      "handler": null,
+      "on_failure": "continue",
+      "fail_closed": null,
+      "disable_all_hooks": null,
+      "kind": "claude-code",
+      "severity_modifiers": []
+    }
+  }
+]

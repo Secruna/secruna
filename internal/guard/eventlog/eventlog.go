@@ -1,0 +1,394 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package eventlog
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/secruna/secruna/internal/platform/fslock"
+	"github.com/secruna/secruna/pkg/chain"
+	"github.com/secruna/secruna/pkg/event"
+)
+
+// FailureKind is the failure kind (guard-runtime §9.2) of every error wrapping ErrNotWritable.
+const FailureKind = "log_not_writable"
+
+// ErrNotWritable wraps every error of Append and Prune (lock not acquired, file not read or written).
+var ErrNotWritable = errors.New("eventlog: " + FailureKind)
+
+// Retention bounds of log.retention_days (§8.7).
+const (
+	DefaultRetentionDays = 30
+	MinRetentionDays     = 1
+	MaxRetentionDays     = 365
+)
+
+// File names of §8.1.
+const (
+	eventsDir  = "events"
+	stateDir   = "state"
+	lockFile   = ".lock"
+	headFile   = "chain-head.json"
+	anchorFile = "chain-anchor.json"
+	dayLayout  = "2006-01-02"
+	fileSuffix = ".jsonl"
+	maxLine    = 16 << 10 // one stored record with its newline (§8.6 step 1)
+)
+
+// Config describes one event log.
+type Config struct {
+	// Home is $SECRUNA_HOME; the log lives in its events/ and state/ directories.
+	Home string
+	// ChainID, OS and Version fill the log's own records and the first record of a daily file.
+	ChainID, OS, Version string
+	// Strict is log.durability: strict: fsync the log file after every append.
+	Strict bool
+	// RetentionDays is log.retention_days; zero is DefaultRetentionDays.
+	RetentionDays int
+	// Now and NewID give time and id of the log's own records; Now also the day of retention.
+	Now   func() time.Time
+	NewID func() string
+	// Lock tunes the lock; the zero value is the design's.
+	Lock fslock.Options
+}
+
+// Log is the local event log of one $SECRUNA_HOME. Its methods are safe for concurrent use by
+// several processes; within one process, appends are serialised by the same file lock.
+type Log struct {
+	cfg Config
+	// sync is (*os.File).Sync; tests count calls.
+	sync func(*os.File) error
+	// recordHolds is set in a build with the tag benchlock: Append records the lock hold time,
+	// from the lock acquired to the lock released, in holds (§8.5, §20.3).
+	recordHolds bool
+	holdsMu     sync.Mutex
+	holds       []time.Duration
+}
+
+// benchlockBuild reports whether the binary was built with the tag benchlock. The tag is read
+// from the build information, not from a //go:build constraint, because the structure check
+// refuses a Go file that only another build compiles.
+func benchlockBuild() bool {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return false
+	}
+
+	for _, s := range bi.Settings {
+		if s.Key == "-tags" && slices.Contains(strings.Split(s.Value, ","), "benchlock") {
+			return true
+		}
+	}
+
+	return false
+}
+
+// head is state/chain-head.json.
+type head struct {
+	ChainID   string `json:"chain_id"`
+	Seq       int64  `json:"seq"`
+	Hash      string `json:"hash"`
+	File      string `json:"file"`
+	OffsetEnd int64  `json:"offset_end"`
+	TS        string `json:"ts"`
+}
+
+// anchor is state/chain-anchor.json.
+type anchor struct {
+	ChainID           string `json:"chain_id"`
+	Seq               int64  `json:"seq"`
+	Hash              string `json:"hash"`
+	PrunedThroughFile string `json:"pruned_through_file"`
+}
+
+// Open validates cfg and creates the directories of the log with mode 0700.
+func Open(cfg Config) (*Log, error) {
+	if cfg.RetentionDays == 0 {
+		cfg.RetentionDays = DefaultRetentionDays
+	}
+
+	if cfg.RetentionDays < MinRetentionDays || cfg.RetentionDays > MaxRetentionDays {
+		return nil, fmt.Errorf("eventlog: log.retention_days must be %d to %d", MinRetentionDays, MaxRetentionDays)
+	}
+
+	if cfg.Home == "" || cfg.ChainID == "" || cfg.Version == "" || cfg.Now == nil || cfg.NewID == nil {
+		return nil, errors.New("eventlog: the config needs a home, a chain id, a version, a clock and an id source")
+	}
+
+	for _, dir := range []string{eventsDir, stateDir} {
+		path := filepath.Join(cfg.Home, dir)
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			return nil, fmt.Errorf("eventlog: create %s: %w", dir, err)
+		}
+
+		if err := os.Chmod(path, 0o700); err != nil { //nolint:gosec // G302: a directory needs x; SEC-30 sets 0700.
+			return nil, fmt.Errorf("eventlog: mode of %s: %w", dir, err)
+		}
+	}
+
+	return &Log{cfg: cfg, sync: (*os.File).Sync, recordHolds: benchlockBuild()}, nil
+}
+
+func (l *Log) path(dir, name string) string { return filepath.Join(l.cfg.Home, dir, name) }
+
+func notWritable(what string, err error) error {
+	return fmt.Errorf("%w: %s: %w", ErrNotWritable, what, err)
+}
+
+// Append seals rec (built by the caller outside the lock) and writes it as one line of the daily
+// file of its UTC date (§8.5). Every error wraps ErrNotWritable.
+func (l *Log) Append(ctx context.Context, rec event.Record) error {
+	p, err := prepare(rec)
+	if err != nil {
+		return err
+	}
+
+	lk, err := fslock.Acquire(ctx, l.path(eventsDir, lockFile), l.cfg.Lock)
+	if err != nil {
+		return notWritable("lock", err)
+	}
+
+	start := time.Now()
+	f, err := l.appendLocked(p)
+
+	if rerr := lk.Release(); rerr != nil && err == nil {
+		err = notWritable("unlock", rerr)
+	}
+
+	if l.recordHolds {
+		l.holdsMu.Lock()
+		l.holds = append(l.holds, time.Since(start))
+		l.holdsMu.Unlock()
+	}
+
+	if f == nil {
+		return err
+	}
+
+	if err == nil && l.cfg.Strict {
+		if serr := l.sync(f); serr != nil {
+			err = notWritable("fsync", serr)
+		}
+	}
+
+	if cerr := f.Close(); cerr != nil && err == nil {
+		err = notWritable("close", cerr)
+	}
+
+	return err
+}
+
+// appendLocked finds the head under the lock, writes recovery records, then rec; it returns rec's file.
+func (l *Log) appendLocked(rec prepared) (*os.File, error) {
+	h, pending, err := l.currentHead(rec.file)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, p := range pending {
+		var f *os.File
+
+		prepared, perr := prepare(p)
+		if perr != nil {
+			return nil, perr
+		}
+		if h, f, err = l.write(h, prepared); err != nil {
+			return nil, err
+		}
+
+		if err := f.Close(); err != nil {
+			return nil, notWritable("close", err)
+		}
+	}
+
+	_, f, err := l.write(h, rec)
+
+	return f, err
+}
+
+// dayFile returns the daily file name of a record time "YYYY-MM-DDT…Z".
+func dayFile(ts string) (string, error) {
+	if len(ts) < len(dayLayout) {
+		return "", errors.New("the record has no time")
+	}
+
+	if _, err := time.Parse(dayLayout, ts[:len(dayLayout)]); err != nil {
+		return "", errors.New("the record time has no date")
+	}
+
+	return ts[:len(dayLayout)] + fileSuffix, nil
+}
+
+// currentHead returns the head when its file has the recorded size and no later daily file exists;
+// otherwise it recovers the head (§8.6) and returns the records that recovery appends first.
+func (l *Log) currentHead(recFile string) (head, []event.Record, error) {
+	b, err := os.ReadFile(l.path(stateDir, headFile))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return head{}, nil, notWritable("read the head", err)
+	}
+
+	var stored *head
+
+	var h head
+	if err == nil && json.Unmarshal(b, &h) == nil && h.File != "" {
+		info, serr := os.Stat(l.path(eventsDir, h.File))
+
+		later := false
+		if recFile > h.File { // a day change: a crash may have left a newer file behind the head
+			files, err := dayFiles(l.cfg.Home)
+			later = err != nil || (len(files) > 0 && files[len(files)-1] > h.File)
+		}
+
+		if serr == nil && info.Size() == h.OffsetEnd && !later {
+			return h, nil, nil
+		}
+
+		stored = &h
+	}
+
+	return l.recoverHead(stored)
+}
+
+// write seals rec after h, appends it to its daily file with one write and replaces the head.
+func (l *Log) write(h head, p prepared) (head, *os.File, error) {
+	file := p.file
+
+	if h.File != "" && file <= h.File {
+		file = h.File // a clock that went back stays in the newest file
+	}
+
+	if file != h.File {
+		if h.File != "" {
+			if err := l.syncFile(h.File); err != nil {
+				return h, nil, err
+			}
+		}
+
+		if rec := p.rec; rec.ChainID == "" {
+			rec.ChainID, rec.OS = l.cfg.ChainID, l.cfg.OS
+			var err error
+			p, err = prepare(rec)
+			if err != nil {
+				return h, nil, err
+			}
+		}
+	}
+
+	line, link, err := p.seal(chain.Link{Seq: h.Seq, Hash: h.Hash})
+	if err != nil {
+		return h, nil, err
+	}
+
+	f, err := os.OpenFile(l.path(eventsDir, file), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return h, nil, notWritable("open", err)
+	}
+
+	var info os.FileInfo
+	if _, err = f.Write(append(line, '\n')); err == nil {
+		info, err = f.Stat()
+	}
+
+	if err != nil {
+		_ = f.Close()
+
+		return h, nil, notWritable("write", err)
+	}
+
+	next := head{ChainID: l.cfg.ChainID, Seq: link.Seq, Hash: link.Hash, File: file, OffsetEnd: info.Size(), TS: p.rec.TS}
+	if err := l.replace(headFile, next); err != nil {
+		_ = f.Close()
+
+		return h, nil, err
+	}
+
+	return next, f, nil
+}
+
+// syncFile fsyncs a daily file: the only fsync under the lock, once per day change.
+func (l *Log) syncFile(name string) error {
+	f, err := os.OpenFile(l.path(eventsDir, name), os.O_RDWR, 0)
+	if err == nil {
+		err = errors.Join(l.sync(f), f.Close())
+	}
+
+	if err != nil {
+		return notWritable("fsync the previous file", err)
+	}
+
+	return nil
+}
+
+// replace writes v as JSON to state/<name>.tmp and renames it over state/<name>.
+func (l *Log) replace(name string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return notWritable("encode "+name, err)
+	}
+
+	tmp := l.path(stateDir, name+".tmp")
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return notWritable("write "+name, err)
+	}
+
+	if err := os.Rename(tmp, l.path(stateDir, name)); err != nil {
+		return notWritable("replace "+name, err)
+	}
+
+	return nil
+}
+
+// dayFiles returns the daily files of home in date order.
+func dayFiles(home string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(home, eventsDir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("eventlog: list the daily files: %w", err)
+	}
+
+	var out []string
+
+	for _, e := range entries { // ReadDir sorts by name: date order
+		if name := e.Name(); e.Type().IsRegular() && len(name) == len(dayLayout)+len(fileSuffix) {
+			if f, err := dayFile(name); err == nil && f == name {
+				out = append(out, name)
+			}
+		}
+	}
+
+	return out, nil
+}
+
+// readAnchor returns the link of state/chain-anchor.json of home, or genesis when it is absent.
+func readAnchor(home string) (chain.Link, error) {
+	b, err := os.ReadFile(filepath.Join(home, stateDir, anchorFile)) //nolint:gosec // G304: the anchor of the log.
+	if errors.Is(err, fs.ErrNotExist) {
+		return chain.GenesisLink(), nil
+	}
+
+	var a anchor
+	if err == nil {
+		err = json.Unmarshal(b, &a)
+	}
+
+	if err != nil {
+		return chain.Link{}, fmt.Errorf("eventlog: read the anchor: %w", err)
+	}
+
+	return chain.Link{Seq: a.Seq, Hash: a.Hash}, nil
+}

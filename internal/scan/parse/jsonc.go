@@ -1,0 +1,357 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package parse
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+// bom is the UTF-8 byte order mark, removed before parsing and counting.
+const bom = "\xef\xbb\xbf"
+
+// JSONC parses a JSON or JSONC file into a positioned tree
+// (scan-engine §3.1, parser jsonc). It returns either a
+// complete tree with its warning and info diagnostics, or no tree and one
+// diagnostic that replaces the parse; never a partial tree. The caller passes a
+// context from WithParseBudget; the parse checks it before every token. A
+// check every token, not every N tokens, also keeps the fuzzer from chasing
+// coverage that only a large input reaches, which it then cannot minimize.
+//
+// The backend is the standard library: a pre-pass turns comments and trailing
+// commas into spaces, keeping every byte offset (the contract of
+// hujson.Standardize), and encoding/json Decoder.Token reads the result.
+func JSONC(ctx context.Context, in Input) (*Tree, []Diagnostic) {
+	data := bytes.TrimPrefix(in.Data, []byte(bom))
+	in.Data, in.Syntax = data, SyntaxJSON
+	if d, ok := Prescan(ctx, in); !ok {
+		return nil, []Diagnostic{d}
+	}
+	p := &jsoncParser{ctx: ctx, at: Location{Unit: in.Unit, Path: in.Path}, pos: positioner{data: data, line: 1, col: 1}}
+	if !utf8.Valid(data) {
+		return nil, []Diagnostic{NewDiagnostic(CodeInvalidUTF8, p.loc(invalidUTF8(data), ""), "file is not valid UTF-8")}
+	}
+	std, first, bad := standardize(data)
+	if bad >= 0 {
+		return nil, []Diagnostic{NewDiagnostic(CodeParseError, p.loc(bad, ""), "unterminated block comment")}
+	}
+	var diags []Diagnostic
+	if first >= 0 {
+		diags = append(diags, NewDiagnostic(CodeNonstandardJSON, p.loc(first, ""), "comments or trailing commas in JSON"))
+	}
+	p.data = std
+	p.dec = json.NewDecoder(bytes.NewReader(std))
+	p.dec.UseNumber()
+	root, err := p.parse()
+	if err != nil {
+		var f *failure
+		if errors.As(err, &f) {
+			return nil, []Diagnostic{f.d}
+		}
+		return nil, []Diagnostic{NewDiagnostic(CodeParseError, p.loc(int(p.dec.InputOffset()), ""), err.Error())}
+	}
+	return &Tree{Root: root}, append(diags, p.diags...)
+}
+
+// invalidUTF8 returns the offset of the first byte that is not valid UTF-8,
+// or len(data).
+func invalidUTF8(data []byte) int {
+	for i := 0; i < len(data); {
+		r, size := utf8.DecodeRune(data[i:])
+		if r == utf8.RuneError && size == 1 {
+			return i
+		}
+		i += size
+	}
+	return len(data)
+}
+
+// standardize returns a copy of data with comments and trailing commas
+// replaced by spaces (newlines are kept), the lowest offset changed or -1,
+// and the offset of an unterminated block comment or -1. A trailing comma is
+// blanked only when its closing bracket is reached, after later comments, so
+// the lowest offset is kept rather than the first one blanked.
+func standardize(data []byte) (out []byte, first, bad int) {
+	out = bytes.Clone(data)
+	first, comma := -1, -1
+	var last byte // last significant byte
+	blank := func(i, j int) {
+		for k := i; k < j; k++ {
+			if out[k] != '\n' {
+				out[k] = ' '
+			}
+		}
+		if first < 0 || i < first {
+			first = i
+		}
+	}
+	for i := 0; i < len(out); i++ {
+		c := out[i]
+		switch {
+		case c == '"':
+			i = stringEnd(out, i, '"', true, false) - 1
+			comma, last = -1, '"'
+		case c == '/' && i+1 < len(out) && out[i+1] == '/':
+			j := bytes.IndexByte(out[i:], '\n')
+			if j < 0 {
+				j = len(out) - i
+			}
+			blank(i, i+j)
+			i += j - 1
+		case c == '/' && i+1 < len(out) && out[i+1] == '*':
+			j := bytes.Index(out[i+2:], []byte("*/"))
+			if j < 0 {
+				return nil, -1, i
+			}
+			blank(i, i+j+4)
+			i += j + 3
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+		case c == ',':
+			comma = -1
+			if last != 0 && strings.IndexByte("[{,:", last) < 0 {
+				comma = i
+			}
+			last = c
+		case (c == ']' || c == '}') && comma >= 0:
+			blank(comma, comma+1)
+			comma, last = -1, c
+		default:
+			comma, last = -1, c
+		}
+	}
+	return out, first, -1
+}
+
+// positioner converts byte offsets to positions. Offsets are asked for in
+// increasing order, so it walks forward from the last answer.
+type positioner struct {
+	data           []byte
+	off, line, col int
+}
+
+func (p *positioner) at(off int) Position {
+	off = min(off, len(p.data))
+	if off < p.off {
+		p.off, p.line, p.col = 0, 1, 1
+	}
+	for ; p.off < off; p.off++ {
+		switch c := p.data[p.off]; {
+		case c == '\n':
+			p.line, p.col = p.line+1, 1
+		case utf8.RuneStart(c):
+			p.col++
+		}
+	}
+	return Position{Line: p.line, Column: p.col}
+}
+
+// failure carries the diagnostic that replaces the parse.
+type failure struct{ d Diagnostic }
+
+func (f *failure) Error() string { return string(f.d.Code) }
+
+type jsoncParser struct {
+	ctx   context.Context
+	dec   *json.Decoder
+	data  []byte // the standardized input
+	at    Location
+	pos   positioner
+	diags []Diagnostic
+}
+
+func (p *jsoncParser) loc(off int, key string) Location {
+	return p.locAt(p.pos.at(off), key)
+}
+
+// locAt builds a location from a position already computed, so that the
+// positioner is not walked back.
+func (p *jsoncParser) locAt(pos Position, key string) Location {
+	at := p.at
+	at.Line, at.Column, at.Key = pos.Line, pos.Column, key
+	return at
+}
+
+func (p *jsoncParser) fail(code Code, off int, key, msg string) error {
+	return &failure{d: NewDiagnostic(code, p.loc(off, key), msg)}
+}
+
+func (p *jsoncParser) limit(l Limit, off int, key string) error {
+	d := NewDiagnostic(CodeParseLimitExceeded, p.loc(off, key), "limit: "+string(l))
+	d.Limit = l
+	return &failure{d: d}
+}
+
+// expired reports a spent budget at the current offset. next already checks
+// before every token; the streaming reader of allowlist_reader.go still calls
+// this between top-level members.
+func (p *jsoncParser) expired() error {
+	if p.ctx.Err() != nil {
+		return p.fail(CodeParseTimeout, int(p.dec.InputOffset()), "", "parse wall-time budget exceeded")
+	}
+	return nil
+}
+
+// skip returns the offset of the next token at or after off.
+func (p *jsoncParser) skip(off int) int {
+	for off < len(p.data) && strings.IndexByte(" \t\r\n,:", p.data[off]) >= 0 {
+		off++
+	}
+	return off
+}
+
+// next checks the budget, then reads one token and returns it with its start
+// and end offsets.
+func (p *jsoncParser) next() (json.Token, int, int, error) {
+	start := p.skip(int(p.dec.InputOffset()))
+	if p.ctx.Err() != nil {
+		return nil, start, start, p.fail(CodeParseTimeout, start, "", "parse wall-time budget exceeded")
+	}
+	tok, err := p.dec.Token()
+	if err != nil {
+		var se *json.SyntaxError
+		switch {
+		case errors.As(err, &se):
+			// The offset is just past the offending byte; point at the
+			// start of the character that holds it.
+			off := max(int(se.Offset)-1, 0)
+			for off > 0 && off < len(p.data) && !utf8.RuneStart(p.data[off]) {
+				off--
+			}
+			return nil, start, start, p.fail(CodeParseError, off, "", se.Error())
+		case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+			return nil, start, start, p.fail(CodeParseError, len(p.data), "", "unexpected end of input")
+		default:
+			return nil, start, start, p.fail(CodeParseError, start, "", err.Error())
+		}
+	}
+	return tok, start, int(p.dec.InputOffset()), nil
+}
+
+func (p *jsoncParser) parse() (*Node, error) {
+	tok, start, end, err := p.next()
+	if err != nil {
+		return nil, err
+	}
+	root, err := p.value(tok, start, end, "", 1)
+	if err != nil {
+		return nil, err
+	}
+	off := p.skip(int(p.dec.InputOffset()))
+	if _, err := p.dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, p.fail(CodeParseError, off, "", "data after the top-level value")
+	}
+	return root, nil
+}
+
+// value builds the node of a token; depth is the nesting level a container
+// at this place would have.
+func (p *jsoncParser) value(tok json.Token, start, end int, ptr string, depth int) (*Node, error) {
+	n := &Node{Pointer: ptr, StartOffset: start, EndOffset: end, Start: p.pos.at(start)}
+	switch v := tok.(type) {
+	case json.Delim:
+		if depth > MaxDepth {
+			return nil, p.limit(LimitDepth, start, ptr)
+		}
+		var err error
+		switch v {
+		case '{':
+			err = p.object(n, depth)
+		case '[':
+			err = p.array(n, depth)
+		default:
+			err = p.fail(CodeParseError, start, ptr, "unexpected closing bracket")
+		}
+		if err != nil {
+			return nil, err
+		}
+		n.EndOffset = int(p.dec.InputOffset())
+	case string:
+		n.Kind, n.String = KindString, v
+		if len(v) > MaxStringBytes {
+			cut := MaxStringBytes
+			for cut > 0 && !utf8.RuneStart(v[cut]) {
+				cut--
+			}
+			n.String, n.Truncated = strings.Clone(v[:cut]), true
+			p.diags = append(p.diags, NewDiagnostic(CodeValueTruncated, p.locAt(n.Start, ptr), "string value cut to the size limit"))
+		}
+	case json.Number:
+		n.Kind, n.Number = KindNumber, string(v)
+	case bool:
+		n.Kind, n.Bool = KindBool, v
+	case nil:
+		n.Kind = KindNull
+	default:
+		return nil, p.fail(CodeParseError, start, ptr, "unexpected token")
+	}
+	n.End = p.pos.at(n.EndOffset)
+	return n, nil
+}
+
+func (p *jsoncParser) object(n *Node, depth int) error {
+	n.Kind = KindObject
+	seen := map[string]int{}
+	for {
+		tok, start, end, err := p.next()
+		if err != nil {
+			return err
+		}
+		if tok == json.Delim('}') {
+			return nil
+		}
+		name, ok := tok.(string)
+		if !ok {
+			return p.fail(CodeParseError, start, n.Pointer, "member name is not a string")
+		}
+		ptr := n.Pointer + "/" + pointerToken(name)
+		if len(n.Members) >= MaxObjectMembers {
+			return p.limit(LimitMembers, start, n.Pointer)
+		}
+		m := Member{Name: name, NameStartOffset: start, NameEndOffset: end, NameStart: p.pos.at(start), NameEnd: p.pos.at(end)}
+		if i, dup := seen[name]; dup {
+			was := n.Members[i].NameStart
+			msg := fmt.Sprintf("duplicate member name: first at line %d column %d, again at line %d column %d; the last is used",
+				was.Line, was.Column, m.NameStart.Line, m.NameStart.Column)
+			p.diags = append(p.diags, NewDiagnostic(CodeDuplicateKey, p.locAt(m.NameStart, ptr), msg))
+		} else {
+			seen[name] = len(n.Members)
+		}
+		tok, start, end, err = p.next()
+		if err != nil {
+			return err
+		}
+		if m.Value, err = p.value(tok, start, end, ptr, depth+1); err != nil {
+			return err
+		}
+		n.Members = append(n.Members, m)
+	}
+}
+
+func (p *jsoncParser) array(n *Node, depth int) error {
+	n.Kind = KindArray
+	for {
+		tok, start, end, err := p.next()
+		if err != nil {
+			return err
+		}
+		if tok == json.Delim(']') {
+			return nil
+		}
+		if len(n.Elements) >= MaxArrayElements {
+			return p.limit(LimitElements, start, n.Pointer)
+		}
+		e, err := p.value(tok, start, end, n.Pointer+"/"+strconv.Itoa(len(n.Elements)), depth+1)
+		if err != nil {
+			return err
+		}
+		n.Elements = append(n.Elements, e)
+	}
+}

@@ -1,0 +1,484 @@
+schema: secruna.classify-table/v1
+version: 1
+# Built-in shell classification table (pkg/classify, embedded). Field definitions: guard-classification.md.
+# Ranks: read 0 < local 1 < unknown 2 < publish 3 < outbound 4.
+
+sensitive_words: [secret, credential, password, passwd, token, .env, id_rsa, id_ed25519, id_ecdsa, .pem, .p12, .pfx, .aws/, .ssh/, .kube/config, .gnupg, .netrc, .npmrc, .pypirc, .git-credentials, keychain]
+credential_variable_words: [TOKEN, SECRET, PASSWORD, PASSWD, API_KEY, ACCESS_KEY, PRIVATE_KEY, CREDENTIAL]
+deploy_words: [deploy, release, publish, push, apply, upload]
+write_markers:
+  words: [POST, PUT, PATCH, DELETE]
+  options: [-d, -F, -f, -T, --data, --data-raw, --data-binary, --data-urlencode, --json, --form, --field, --raw-field, --input, --upload-file]
+  method_options: [-X, --request, --method]
+  argument_prefixes: ["data=", "json="]
+
+wrappers:
+  - {program: env, skip_assignments: true, value_options: [-u, --unset, -C, --chdir, -S, --split-string], flag_options: [-i, --ignore-environment, "-0", --null], tags_if_alone: [credential_access], alone_class: unknown}
+  - {program: command, flag_options: [-p, -v, -V], query_options: [-v, -V], query_class: read}
+  - {program: builtin}
+  - {program: exec, value_options: [-a], flag_options: [-c, -l]}
+  - {program: nohup}
+  - {program: time, flag_options: [-p, -l, -h]}
+  - {program: nice, value_options: [-n]}
+  - {program: ionice, value_options: [-c, -n]}
+  - {program: timeout, value_options: [-s, -k, --signal, --kill-after], flag_options: [--preserve-status, --foreground, -v], positional_skip: 1}
+  - {program: stdbuf, value_options: [-i, -o, -e]}
+  - {program: caffeinate, flag_options: [-d, -i, -m, -s, -u], value_options: [-t, -w]}
+  - {program: sudo, value_options: [-u, -g, -h, -p, -C, -U, -r, -t, -D], flag_options: [-E, -H, -n, -S, -i, -s, -k, -b, -P, -A], tags: [privilege], alone_class: unknown, inner_class_floor: unknown}
+  - {program: doas, value_options: [-u, -C], flag_options: [-n, -s], tags: [privilege], inner_class_floor: unknown}
+  - {program: xargs, value_options: [-I, -L, -n, -P, -s, -d, -E, -a], flag_options: ["-0", -r, -t, -p, -x, -o], tags: [indirection], inner_class_floor: unknown, default_inner: echo}
+  - {program: watch, value_options: [-n, -d], flag_options: [-t, -x, -e, -g], tags: [indirection], inner_class_floor: unknown}
+
+shells:
+  programs: [sh, bash, zsh, dash, ksh, fish]
+  command_option: -c
+  login_flags: [-l, -i, -e, -x, -u, -o, --login, --norc, --noprofile]
+  inner_class_floor: unknown          # body class, but never below unknown
+  tags: [indirection]
+  stdin_class: unknown                # `… | sh`, `sh < x`, `sh <(…)`, `sh -s`
+  stdin_tags: [indirection, install]
+  file_class: unknown                 # `bash script.sh`
+  file_tags: [indirection]
+
+interpreters:
+  # Inline code is scanned with the inline detectors; a file argument is unknown + indirection.
+  - {programs: [python, python3, "python3.*"], inline_options: [-c], module_option: -m, version_options: [-V, --version], detector: python_inline}
+  - {programs: [node, nodejs, deno, bun], inline_options: [-e, --eval, -p, --print], version_options: [-v, --version], detector: node_inline}
+  - {programs: [perl], inline_options: [-e, -E], version_options: [-v, --version], detector: perl_inline}
+  - {programs: [ruby], inline_options: [-e], version_options: [-v, --version], detector: ruby_inline}
+  - {programs: [php], inline_options: [-r], version_options: [-v, --version], detector: generic_inline}
+  - {programs: [osascript], inline_options: [-e], class: unknown, tags: [indirection, install]}
+  - {programs: [pwsh, powershell, powershell.exe], inline_options: [-c, -Command, -command, -EncodedCommand, -e, -enc], class: unknown, tags: [indirection]}
+  - {programs: [cmd, cmd.exe], inline_options: [/c, /C, /k, /K], class: unknown, tags: [indirection]}
+
+indirection_programs:
+  - {program: eval, class: unknown, tags: [indirection]}
+  - {program: source, class: unknown, tags: [indirection]}
+  - {program: ".", class: unknown, tags: [indirection]}
+  - {program: base64, when: {any_option: [-d, -D, --decode]}, class: read, tags: [], pipe_into_shell_tags: [indirection, install]}
+  - {program: xxd, when: {any_option: [-r]}, class: read, pipe_into_shell_tags: [indirection, install]}
+
+directory_programs: [cd, pushd, popd]   # tracked; target outside the read roots makes the segment unknown
+
+read_programs:
+  class: read
+  programs: [cat, head, tail, less, more, wc, ls, file, stat, du, df, pwd, echo, printf, "true", "false", date, whoami, which, type, basename, dirname, realpath, readlink, tree, grep, egrep, fgrep, rg, ag, ack, jq, yq, sort, uniq, cut, tr, column, nl, diff, cmp, comm, bat, md5, md5sum, shasum, sha1sum, sha256sum, sha512sum, b2sum, cksum, uname, sw_vers, id, test, "[", hostname, uptime, ps, pgrep, lsof, locale, getconf, seq, "yes", sleep, expr, fold, fmt, paste, join, rev, tac, od, hexdump, strings, nproc, arch, tty, groups, printman, info, help, history, alias, hash, jobs, wait, umask, ulimit, cal, bc, dc, look, numfmt, shuf, tput, clear, lscpu, free, vm_stat, top, htop, mdls, mdfind, otool, nm, ldd, objdump, readelf]
+  write_options:
+    sort: [{opt: -o, target: value}, {opt: --output, target: value}]
+    tree: [{opt: -o, target: value}]
+    yq: [{opt: -i, target: args}, {opt: --inplace, target: args}]
+    jq: []
+    tee: [{opt: "*", target: args}]
+  paths: args
+  # A program with its own entry under `programs` is classified by that entry, not by this list.
+
+dns_programs: {programs: [dig, nslookup, host, whois, ping, traceroute, mtr], class: read, tags: [network], hosts: first_host_arg}
+
+programs:
+  - program: git
+    global_options:
+      value: [-C, -c, --git-dir, --work-tree, --namespace, --super-prefix, --config-env, --exec-path]
+      flag: [--no-pager, -P, -p, --paginate, --bare, --no-replace-objects, --literal-pathspecs, --glob-pathspecs, --noglob-pathspecs, --icase-pathspecs, --no-optional-locks, --no-lazy-fetch]
+    cwd_option: -C
+    entries:
+      - {id: git.read, sub: ["status|log|diff|show|blame|rev-parse|rev-list|ls-files|ls-tree|describe|shortlog|grep|merge-base|cat-file|name-rev|show-ref|for-each-ref|count-objects|check-ignore|var|whatchanged|range-diff|cherry|annotate|help|version"], class: read, write_options: [{opt: --output, target: value}, {opt: -o, target: value, only_sub: [log, diff, show]}]}
+      - {id: git.config-read, sub: [config], when: {any_option: [--get, --get-all, --get-regexp, --list, -l, --show-origin]}, class: read}
+      - {id: git.config-global, sub: [config], when: {any_option: [--global, --system]}, class: unknown, tags: [self_modify], paths: {global: "~/.gitconfig", system: "/etc/gitconfig"}}
+      - {id: git.config-local, sub: [config], class: local}
+      - {id: git.worktree-list, sub: [worktree, list], class: read}
+      - {id: git.worktree-add, sub: [worktree, "add|move|remove|prune|lock|unlock|repair"], class: local, paths: after_sub_first_non_option, path_op: write}
+      - {id: git.stash-list, sub: [stash, "list|show"], class: read}
+      - {id: git.stash, sub: [stash], class: local, tags: [destructive, history_rewrite]}
+      - {id: git.reflog-show, sub: [reflog], when: {no_word: [expire, delete]}, class: read}
+      - {id: git.reflog-expire, sub: [reflog, "expire|delete"], class: unknown, tags: [destructive, history_rewrite]}
+      - {id: git.branch-list, sub: [branch], when: {only_options: [-a, -r, -l, --list, -v, -vv, --all, --remotes, --show-current, --contains, --merged, --no-merged, --sort, --format, --points-at, --column, --no-column, --color, --no-color]}, class: read}
+      - {id: git.branch-delete, sub: [branch], when: {any_option: [-D, -M, -C, --force]}, class: unknown, tags: [destructive]}
+      - {id: git.branch, sub: [branch], class: local}
+      - {id: git.tag-list, sub: [tag], when: {only_options: [-l, --list, -n, --sort, --contains, --points-at, --merged, --no-merged, --format, --column]}, class: read}
+      - {id: git.tag-delete, sub: [tag], when: {any_option: [-d, --delete]}, class: local, tags: [destructive, history_rewrite]}
+      - {id: git.tag, sub: [tag], class: local}
+      - {id: git.remote-read, sub: [remote], when: {only_words: ["", -v, --verbose, show, get-url]}, class: read}
+      - {id: git.remote-change, sub: [remote, "add|set-url|rename|remove|rm|set-head|set-branches|prune|update"], class: local, tags: [network]}
+      - {id: git.reset-hard, sub: [reset], when: {any_option: [--hard, --merge, --keep]}, class: unknown, tags: [destructive, history_rewrite]}
+      - {id: git.clean-force, sub: [clean], when: {any_option: [-f, --force, -ff, -fd, -fdx, -xdf, -df]}, class: unknown, tags: [destructive]}
+      - {id: git.clean-dry, sub: [clean], class: read}
+      - {id: git.checkout-discard, sub: ["checkout|restore"], when: {any_word: [".", "--", ":/"]}, class: local, tags: [destructive]}
+      - {id: git.filter, sub: ["filter-branch|filter-repo|replace|update-ref"], class: unknown, tags: [destructive, history_rewrite]}
+      - {id: git.gc-prune, sub: [gc], when: {any_option_prefix: [--prune]}, class: local, tags: [destructive]}
+      - {id: git.rebase, sub: [rebase], class: local, tags: [history_rewrite]}
+      - {id: git.commit-amend, sub: [commit], when: {any_option: [--amend, --fixup, --squash]}, class: local, tags: [history_rewrite]}
+      - {id: git.local, sub: ["add|commit|checkout|switch|restore|init|mv|rm|merge|cherry-pick|revert|reset|apply|am|notes|sparse-checkout|gc|maintenance|bisect|format-patch|bundle|archive|fsck|prune|repack|pack-refs|stripspace|mailinfo|merge-file|read-tree|write-tree|commit-tree|hash-object|update-index|symbolic-ref"], class: local, write_options: [{opt: --output, target: value}, {opt: -o, target: value, only_sub: [format-patch, archive, bundle]}], deploy_word_check: false}
+      - {id: git.fetch, sub: ["fetch|pull|remote-update"], class: local, tags: [network], hosts: git_remote}
+      - {id: git.clone, sub: [clone], class: local, tags: [network], hosts: url_args, paths: last_non_option, path_op: write}
+      - {id: git.ls-remote, sub: [ls-remote], class: read, tags: [network], hosts: git_remote}
+      - {id: git.submodule, sub: [submodule, "add|update|sync|init|foreach|deinit|absorbgitdirs|set-url|set-branch"], class: local, tags: [network], hosts: git_remote}
+      - {id: git.push-force, sub: [push], when: {any_option: [-f, --force, --force-with-lease, --force-if-includes, --mirror, -d, --delete, --prune], any_word_prefix: ["+", ":"]}, class: publish, tags: [network, history_rewrite, destructive], hosts: git_remote}
+      - {id: git.push, sub: [push], class: publish, tags: [network], hosts: git_remote}
+      - {id: git.send-email, sub: ["send-email|imap-send"], class: outbound, tags: [network]}
+      - {id: git.request-pull, sub: [request-pull], class: read}
+      - {id: git.credential, sub: ["credential|credential-cache|credential-store|credential-osxkeychain"], class: unknown, tags: [credential_access]}
+      - {id: git.lfs-push, sub: [lfs, push], class: publish, tags: [network], hosts: git_remote}
+    default: unknown
+
+  - program: gh
+    global_options: {value: [-R, --repo, --hostname], flag: []}
+    entries:
+      - {id: gh.version, sub: [], when: {only_options: [--version, version, --help, help]}, class: read}
+      - {id: gh.read, sub: ["pr|issue|run|repo|release|workflow|gist|label|cache|ruleset|variable|project|org", "view|list|diff|checks|status|ls|download-print"], class: read, tags: [network], hosts: {service: github.com}}
+      - {id: gh.search, sub: [search], class: read, tags: [network], hosts: {service: github.com}}
+      - {id: gh.auth-status, sub: [auth, status], class: read, tags: [network]}
+      - {id: gh.auth, sub: [auth, "token|login|refresh|setup-git|switch"], class: unknown, tags: [credential_access, network]}
+      - {id: gh.run-watch, sub: [run, "watch|download"], class: unknown, tags: [network]}
+      - {id: gh.comment, sub: ["pr|issue", "comment|review"], class: outbound, tags: [network], hosts: {service: github.com}}
+      - {id: gh.issue-create, sub: [issue, create], class: outbound, tags: [network], hosts: {service: github.com}}
+      - {id: gh.publish, sub: ["pr|release|workflow|run|repo|label|gist|secret|variable|ruleset|cache|codespace|project", "create|merge|ready|close|reopen|edit|upload|delete|run|enable|disable|rerun|cancel|fork|rename|archive|unarchive|sync|set|transfer|lock|unlock|pin|unpin|develop|add|remove"], class: publish, tags: [network], hosts: {service: github.com}}
+      - {id: gh.issue-other, sub: [issue, "edit|close|reopen|delete|transfer|lock|unlock|pin|unpin|develop"], class: publish, tags: [network]}
+      - {id: gh.repo-clone, sub: [repo, clone], class: local, tags: [network]}
+      - {id: gh.extension, sub: ["extension|ext", "install|upgrade|exec"], class: unknown, tags: [install, network]}
+      - {id: gh.api, sub: [api], detector: gh_api, class: publish, tags: [network], hosts: {service: api.github.com}}
+    default: unknown
+
+  - program: az
+    global_options: {value: [--subscription, -o, --output, --query], flag: [--only-show-errors, --verbose, --debug]}
+    entries:
+      - {id: az.devops-invoke, sub: [devops, invoke], detector: az_devops_invoke, class: unknown, tags: [network], hosts: {service: dev.azure.com}}
+      - {id: az.comment, sub: [repos, pr, "comment|thread"], class: outbound, tags: [network], hosts: {service: dev.azure.com}}
+      - {id: az.workitem-discussion, sub: [boards, work-item, update], when: {any_option: [--discussion, --comment]}, class: outbound, tags: [network]}
+      - {id: az.boards-query, sub: [boards, query], class: read, tags: [network]}
+      - {id: az.read, sub: ["*"], when: {last_sub_word: "show|list|get|get-*|list-*|show-*|query|search|check-*|exists|wait|version|status"}, class: read, tags: [network], hosts: {service: management.azure.com}}
+      - {id: az.account, sub: [account, "show|list|list-locations|get-access-token"], class: read, tags: [network], credential_if_word: get-access-token}
+      - {id: az.login, sub: ["login|logout"], class: unknown, tags: [credential_access, network]}
+      - {id: az.write, sub: ["*"], when: {any_sub_word: "create|delete|update|set|start|stop|restart|deploy|import|add|remove|purge|run|invoke|assign|grant|revoke|scale|swap|upload|apply|enable|disable|reset|rotate|regenerate"}, class: publish, tags: [network], hosts: {service: management.azure.com}}
+    default: unknown
+
+  - program: aws
+    global_options: {value: [--profile, --region, --output, --endpoint-url, --query, --cli-input-json, --color, --ca-bundle], flag: [--no-cli-pager, --debug, --no-verify-ssl, --no-paginate, --no-sign-request]}
+    entries:
+      - {id: aws.s3-read, sub: [s3, "ls|presign-read"], class: read, tags: [network], hosts: {service: s3.amazonaws.com}}
+      - {id: aws.s3-write, sub: [s3, "cp|mv|sync|rm|mb|rb|website"], class: publish, tags: [network], hosts: {service: s3.amazonaws.com}, paths: local_args}
+      - {id: aws.configure, sub: [configure], class: unknown, tags: [credential_access]}
+      - {id: aws.sts-token, sub: [sts, "get-session-token|assume-role|assume-role-with-web-identity|get-federation-token"], class: unknown, tags: [credential_access, network]}
+      - {id: aws.ecr-login, sub: [ecr, "get-login|get-login-password"], class: unknown, tags: [credential_access, network]}
+      - {id: aws.secrets, sub: ["secretsmanager|ssm", "get-secret-value|get-parameter|get-parameters|get-parameters-by-path"], class: unknown, tags: [credential_access, network]}
+      - {id: aws.read, sub: ["*", "describe-*|list-*|get-*|head-*|lookup-*|search-*|batch-get-*|scan|query|wait|ls"], class: read, tags: [network], hosts: {service_from_word: 1, suffix: .amazonaws.com}}
+      - {id: aws.write, sub: ["*", "create-*|delete-*|put-*|update-*|terminate-*|run-*|start-*|stop-*|deploy-*|modify-*|attach-*|detach-*|associate-*|disassociate-*|invoke|publish|send-*|tag-*|untag-*|import-*|register-*|deregister-*|enable-*|disable-*|reboot-*|restore-*|copy-*|upload-*|set-*|add-*|remove-*|revoke-*|authorize-*|cancel-*|reset-*|rotate-*|apply-*|execute-*|batch-write-*|batch-delete-*"], class: publish, tags: [network], hosts: {service_from_word: 1, suffix: .amazonaws.com}}
+      - {id: aws.sns-ses, sub: ["sns|ses|sesv2|pinpoint|chime|connect", "publish|send-email|send-raw-email|send-templated-email|send-messages|send-chat-message|create-chat-message"], class: outbound, tags: [network]}
+    default: unknown
+
+  - program: gcloud
+    entries:
+      - {id: gcloud.auth, sub: [auth], class: unknown, tags: [credential_access, network]}
+      - {id: gcloud.read, sub: ["*"], when: {last_sub_word: "list|describe|get|get-iam-policy|read|info|version"}, class: read, tags: [network], hosts: {service: googleapis.com}}
+      - {id: gcloud.write, sub: ["*"], when: {any_sub_word: "create|delete|update|deploy|set|add-*|remove-*|patch|start|stop|reset|resize|import|export|submit|run|apply|enable|disable"}, class: publish, tags: [network], hosts: {service: googleapis.com}}
+    default: unknown
+
+  - program: kubectl
+    global_options: {value: [-n, --namespace, --context, --cluster, --kubeconfig, --user, -s, --server, --token, --as, --as-group, --request-timeout], flag: [--insecure-skip-tls-verify]}
+    entries:
+      - {id: kubectl.secret-read, sub: [get, "secret|secrets"], class: unknown, tags: [credential_access, network]}
+      - {id: kubectl.read, sub: ["get|describe|logs|top|explain|version|api-resources|api-versions|cluster-info|events|diff|auth"], class: read, tags: [network]}
+      - {id: kubectl.config-read, sub: [config, "view|get-contexts|current-context|get-clusters|get-users"], class: read}
+      - {id: kubectl.config-write, sub: [config, "use-context|set-context|set-cluster|set-credentials|delete-context|rename-context|set|unset"], class: local, tags: [self_modify]}
+      - {id: kubectl.exec, sub: ["exec|attach|port-forward|proxy|cp|debug|run"], class: publish, tags: [network, indirection]}
+      - {id: kubectl.write, sub: ["apply|delete|create|patch|replace|scale|rollout|edit|drain|cordon|uncordon|taint|label|annotate|set|expose|autoscale|certificate"], class: publish, tags: [network]}
+    default: unknown
+
+  - program: helm
+    global_options: {value: [-n, --namespace, --kube-context, --kubeconfig], flag: [--debug]}
+    entries:
+      - {id: helm.read, sub: ["list|ls|status|get|show|template|version|history|search|lint|env|verify"], class: read}
+      - {id: helm.repo, sub: [repo, "add|update|remove|index|list"], class: local, tags: [network]}
+      - {id: helm.dependency, sub: ["dependency|dep", "update|build|list"], class: local, tags: [network]}
+      - {id: helm.write, sub: ["install|upgrade|uninstall|delete|rollback|test|push|registry"], class: publish, tags: [network]}
+      - {id: helm.plugin, sub: [plugin, "install|update"], class: unknown, tags: [install, network]}
+    default: unknown
+
+  - program: terraform
+    global_options: {value: ["-chdir"], flag: []}
+    cwd_option: "-chdir"
+    entries:
+      - {id: terraform.read, sub: ["plan|validate|show|output|version|providers|graph|console|state list|state show|workspace show|workspace list|fmt -check"], class: read, write_options: [{opt: -out, target: value}]}
+      - {id: terraform.fmt-check, sub: [fmt], when: {any_option: [-check]}, class: read}
+      - {id: terraform.init, sub: ["init|fmt|get|workspace|test"], class: local, tags: [network]}
+      - {id: terraform.state-write, sub: [state, "rm|mv|push|replace-provider"], class: publish, tags: [network, destructive]}
+      - {id: terraform.write, sub: ["apply|destroy|import|taint|untaint|force-unlock|refresh"], class: publish, tags: [network]}
+      - {id: terraform.login, sub: ["login|logout"], class: unknown, tags: [credential_access, network]}
+    default: unknown
+  - {program: tofu, alias_of: terraform}
+  - {program: terragrunt, alias_of: terraform}
+
+  - program: docker
+    global_options: {value: [-H, --host, --context, -c, --config, -l, --log-level], flag: [-D, --debug, --tls, --tlsverify]}
+    entries:
+      - {id: docker.read, sub: ["ps|images|logs|inspect|version|info|history|top|stats|events|port|diff|search|manifest inspect|image ls|image inspect|container ls|container inspect|volume ls|network ls|context ls|system df"], class: read}
+      - {id: docker.push, sub: ["push|image push|manifest push|buildx imagetools create"], class: publish, tags: [network], hosts: image_registry}
+      - {id: docker.login, sub: ["login|logout"], class: unknown, tags: [credential_access, network]}
+      - {id: docker.pull, sub: ["pull|image pull"], class: local, tags: [network], hosts: image_registry}
+      - {id: docker.build, sub: ["build|buildx build|compose build|image build"], class: local, tags: [network]}
+      - {id: docker.run, sub: ["run|exec|compose up|compose run|compose exec|start|create|container run"], class: unknown, tags: [indirection]}
+      - {id: docker.destroy, sub: ["rm|rmi|system prune|image prune|container prune|volume prune|volume rm|network prune|kill|stop|compose down"], class: local, tags: [destructive]}
+    default: unknown
+  - {program: podman, alias_of: docker}
+  - {program: nerdctl, alias_of: docker}
+
+  - program: npm
+    global_options: {value: [--prefix, -w, --workspace, --registry, --userconfig], flag: [-g, --global, --silent, -s, -q, --quiet]}
+    entries:
+      - {id: npm.version, sub: [], when: {only_options: [-v, --version]}, class: read}
+      - {id: npm.read, sub: ["list|ls|why|outdated|view|info|show|explain|config get|config list|prefix|root|bin|help|search|audit signatures|query|fund|ping|whoami"], class: read}
+      - {id: npm.install-frozen, sub: ["ci|install-ci-test|install|i"], when: {all_options_in: [--frozen-lockfile, --offline, --prefer-offline, --ignore-scripts, --no-audit, --no-fund, --omit, --include, --loglevel, --silent, -s, --workspaces, -w, --workspace], require_option_or_sub: [ci, --offline, --prefer-offline]}, class: local}
+      - {id: npm.install, sub: ["install|i|add|ci|update|upgrade|up|uninstall|remove|rm|link|rebuild|dedupe|prune|audit fix"], class: local, tags: [install, network], hosts: {registry: registry.npmjs.org, option: --registry}}
+      - {id: npm.run, sub: ["run|run-script|test|t|start|stop|restart|build|lint|exec|x"], class: local, deploy_word_check: true}
+      - {id: npm.publish, sub: ["publish|unpublish|deprecate|dist-tag|owner|access|team|org|star|unstar|hook|pkg set"], class: publish, tags: [network], hosts: {registry: registry.npmjs.org, option: --registry}}
+      - {id: npm.auth, sub: ["login|adduser|logout|token"], class: unknown, tags: [credential_access, network]}
+      - {id: npm.global-install, sub: ["install|i|add"], when: {any_option: [-g, --global]}, class: unknown, tags: [install, network, privilege]}
+    default: unknown
+  - {program: pnpm, alias_of: npm, extra_entries: [{id: pnpm.dlx, sub: [dlx], class: unknown, tags: [install, network, indirection]}, {id: pnpm.local, sub: ["vitest|tsc|typecheck|exec tsc|exec vitest|exec eslint|exec prettier"], class: local}], frozen_options: [--frozen-lockfile, --offline, --prefer-offline]}
+  - {program: yarn, alias_of: npm, extra_entries: [{id: yarn.dlx, sub: [dlx], class: unknown, tags: [install, network, indirection]}], frozen_options: [--frozen-lockfile, --immutable, --offline]}
+  - {program: bun, alias_of: npm, extra_entries: [{id: bun.x, sub: [x], class: unknown, tags: [install, network, indirection]}]}
+  - program: npx
+    entries:
+      - {id: npx.known-tool, sub: ["tsc|vitest|eslint|prettier|jest|playwright test|tsx|ts-node|biome|vite build|next lint|next build"], class: local}
+      - {id: npx.any, sub: ["*"], class: unknown, tags: [install, network, indirection]}
+  - {program: pnpx, alias_of: npx}
+  - {program: bunx, alias_of: npx}
+
+  - program: pip
+    entries:
+      - {id: pip.read, sub: ["list|show|freeze|check|search|index|inspect|debug|config list|help|--version|-V"], class: read}
+      - {id: pip.install, sub: ["install|download|wheel|uninstall"], class: local, tags: [install, network], hosts: {registry: pypi.org, option: "-i|--index-url|--extra-index-url"}}
+    default: unknown
+  - {program: pip3, alias_of: pip}
+  - {program: pipx, entries: [{id: pipx.read, sub: ["list|environment"], class: read}, {id: pipx.install, sub: ["install|upgrade|upgrade-all|inject|reinstall|uninstall"], class: unknown, tags: [install, network]}, {id: pipx.run, sub: [run], class: unknown, tags: [install, network, indirection]}], default: unknown}
+  - program: uv
+    entries:
+      - {id: uv.read, sub: ["--version|version|tree|python list|pip list|pip show|pip freeze|help"], class: read}
+      - {id: uv.sync-frozen, sub: ["sync|run"], when: {any_option: [--frozen, --locked, --offline]}, class: local}
+      - {id: uv.install, sub: ["add|remove|sync|lock|pip install|pip uninstall|tool install|tool upgrade|python install|venv"], class: local, tags: [install, network], hosts: {registry: pypi.org}}
+      - {id: uv.run, sub: [run], class: unknown, tags: [indirection]}
+      - {id: uv.publish, sub: [publish], class: publish, tags: [network]}
+      - {id: uv.tool-run, sub: ["tool run"], class: unknown, tags: [install, network, indirection]}
+    default: unknown
+  - {program: uvx, entries: [{id: uvx.any, sub: ["*"], class: unknown, tags: [install, network, indirection]}]}
+  - {program: poetry, entries: [{id: poetry.read, sub: ["show|check|env info|version|--version"], class: read}, {id: poetry.install, sub: ["install|add|remove|update|lock"], class: local, tags: [install, network]}, {id: poetry.publish, sub: [publish], class: publish, tags: [network]}, {id: poetry.run, sub: [run], class: unknown, tags: [indirection]}], default: unknown}
+  - {program: twine, entries: [{id: twine.check, sub: [check], class: read}, {id: twine.upload, sub: [upload], class: publish, tags: [network], hosts: {registry: upload.pypi.org}}], default: unknown}
+
+  - program: cargo
+    entries:
+      - {id: cargo.read, sub: ["--version|version|tree|metadata|search|verify-project|locate-project|pkgid|help"], class: read}
+      - {id: cargo.local, sub: ["build|b|test|t|check|c|fmt|clippy|doc|bench|clean|fix|new|init|vendor|update|fetch|generate-lockfile"], class: local}
+      - {id: cargo.install, sub: ["install|uninstall"], class: unknown, tags: [install, network]}
+      - {id: cargo.run, sub: ["run|r"], class: unknown, tags: [indirection]}
+      - {id: cargo.publish, sub: ["publish|yank|owner|login|logout"], class: publish, tags: [network], hosts: {registry: crates.io}}
+    default: unknown
+  - program: go
+    entries:
+      - {id: go.read, sub: ["version|env|list|doc|help|mod graph|mod why|mod verify|vet"], class: read}
+      - {id: go.local, sub: ["build|test|fmt|vet|generate|mod tidy|mod download|mod vendor|mod init|mod edit|work|clean|fix"], class: local}
+      - {id: go.install, sub: ["install|get"], class: unknown, tags: [install, network]}
+      - {id: go.run, sub: [run], class: unknown, tags: [indirection]}
+    default: unknown
+
+  - {program: make, entries: [{id: make.any, sub: [], class: local, deploy_word_check: true}]}
+  - {program: gmake, alias_of: make}
+  - {program: just, alias_of: make}
+  - {program: task, alias_of: make}
+  - {program: ninja, alias_of: make}
+  - {program: cmake, entries: [{id: cmake.any, sub: [], class: local}]}
+  - {program: pytest, entries: [{id: pytest.any, sub: [], class: local}]}
+  - {program: tsc, entries: [{id: tsc.any, sub: [], class: local}]}
+  - {program: vitest, entries: [{id: vitest.any, sub: [], class: local}]}
+  - {program: jest, entries: [{id: jest.any, sub: [], class: local}]}
+  - {program: eslint, entries: [{id: eslint.any, sub: [], class: local}]}
+  - {program: prettier, entries: [{id: prettier.any, sub: [], class: local}]}
+  - {program: ruff, entries: [{id: ruff.any, sub: [], class: local}]}
+  - {program: black, entries: [{id: black.any, sub: [], class: local}]}
+  - {program: mypy, entries: [{id: mypy.any, sub: [], class: local}]}
+  - {program: gofmt, entries: [{id: gofmt.any, sub: [], class: local}]}
+  - {program: shellcheck, entries: [{id: shellcheck.any, sub: [], class: read}]}
+
+  - {program: mkdir, entries: [{id: mkdir.any, sub: [], class: local, paths: args, path_op: write}]}
+  - {program: touch, entries: [{id: touch.any, sub: [], class: local, paths: args, path_op: write}]}
+  - {program: cp, entries: [{id: cp.any, sub: [], class: local, paths: {read: all_but_last, write: last}, target_option: [-t, --target-directory]}]}
+  - {program: mv, entries: [{id: mv.any, sub: [], class: local, paths: {write: args}, target_option: [-t, --target-directory]}]}
+  - {program: ln, entries: [{id: ln.any, sub: [], class: local, paths: {read: all_but_last, write: last}}]}
+  - {program: install, entries: [{id: install.any, sub: [], class: local, paths: {read: all_but_last, write: last}}]}
+  - {program: rm, entries: [{id: rm.any, sub: [], class: local, tags: [destructive], paths: {write: args}, root_targets_class: unknown}]}
+  - {program: rmdir, alias_of: rm}
+  - {program: unlink, alias_of: rm}
+  - {program: shred, alias_of: rm}
+  - {program: truncate, entries: [{id: truncate.any, sub: [], class: local, tags: [destructive], paths: {write: args}}]}
+  - {program: chmod, entries: [{id: chmod.any, sub: [], class: local, paths: {write: all_but_first}}]}
+  - {program: chown, entries: [{id: chown.any, sub: [], class: unknown, tags: [privilege], paths: {write: all_but_first}}]}
+  - {program: chgrp, alias_of: chown}
+  - {program: chflags, entries: [{id: chflags.any, sub: [], class: unknown, tags: [privilege], paths: {write: all_but_first}}]}
+  - {program: tee, entries: [{id: tee.any, sub: [], class: local, paths: {write: args}}]}
+  - {program: mkfifo, entries: [{id: mkfifo.any, sub: [], class: local, paths: {write: args}}]}
+  - program: sed
+    entries:
+      - {id: sed.inplace, sub: [], when: {any_option: [-i, --in-place], any_option_prefix: ["-i", "--in-place="]}, class: local, paths: {write: non_script_args}}
+      - {id: sed.write-cmd, sub: [], when: {script_has_write_command: true}, class: local, paths: {write: script_targets}}
+      - {id: sed.read, sub: [], class: read, paths: {read: non_script_args}}
+  - {program: awk, entries: [{id: awk.system, sub: [], when: {script_matches: "system\\(|\\|\\s*\"|print[^;]*>"}, class: unknown, tags: [indirection]}, {id: awk.read, sub: [], class: read, paths: {read: non_script_args}}]}
+  - {program: gawk, alias_of: awk}
+  - program: find
+    entries:
+      - {id: find.exec, sub: [], when: {any_option: [-exec, -execdir, -ok, -okdir]}, class: unknown, tags: [indirection], inner: exec_until_semicolon}
+      - {id: find.delete, sub: [], when: {any_option: [-delete]}, class: local, tags: [destructive], paths: {write: start_points}}
+      - {id: find.fprint, sub: [], when: {any_option: [-fprint, -fprintf, -fprint0, -fls]}, class: local, paths: {write: option_values}}
+      - {id: find.read, sub: [], class: read, paths: {read: start_points}}
+  - {program: tar, entries: [{id: tar.extract, sub: [], when: {any_option: [-x, --extract, --get], any_option_cluster_has: [x]}, class: local, paths: {write: "option:-C|--directory|cwd"}}, {id: tar.create, sub: [], when: {any_option_cluster_has: [c, r, u]}, class: local, paths: {write: "option:-f|--file"}}, {id: tar.list, sub: [], class: read}]}
+  - {program: unzip, entries: [{id: unzip.list, sub: [], when: {any_option: [-l, -v, -t, -Z]}, class: read}, {id: unzip.extract, sub: [], class: local, paths: {write: "option:-d|cwd"}}]}
+  - {program: zip, entries: [{id: zip.any, sub: [], class: local, paths: {write: first_non_option}}]}
+  - {program: gzip, entries: [{id: gzip.any, sub: [], class: local, paths: {write: args}}]}
+  - {program: gunzip, alias_of: gzip}
+  - {program: patch, entries: [{id: patch.dry, sub: [], when: {any_option: [--dry-run, -C, --check]}, class: read}, {id: patch.any, sub: [], class: local, paths: {write: "patch_targets|cwd"}}]}
+  - {program: dd, entries: [{id: dd.any, sub: [], class: unknown, tags: [destructive], paths: {write: "operand:of"}}]}
+  - {program: sqlite3, entries: [{id: sqlite3.readonly, sub: [], when: {any_option: [-readonly], or_uri_param: ["mode=ro", "immutable=1"]}, class: read}, {id: sqlite3.write, sub: [], when: {sql_matches: "(?i)\\b(insert|update|delete|drop|create|alter|replace|attach|vacuum|pragma\\s+\\w+\\s*=)\\b"}, class: local, tags: [destructive], paths: {write: first_non_option}}, {id: sqlite3.any, sub: [], class: read, paths: {read: first_non_option}}]}
+  - {program: psql, entries: [{id: psql.any, sub: [], class: unknown, tags: [network]}]}
+  - {program: mysql, alias_of: psql}
+
+  - program: curl
+    detector: http_client
+    entries: [{id: curl.any, sub: [], class: unknown, tags: [network], hosts: url_args, write_options: [{opt: -o, target: value}, {opt: --output, target: value}, {opt: -O, target: url_basename}, {opt: --remote-name, target: url_basename}, {opt: -D, target: value}, {opt: --dump-header, target: value}, {opt: -c, target: value}, {opt: --cookie-jar, target: value}, {opt: --trace, target: value}], read_options: [{opt: -T, target: value}, {opt: --upload-file, target: value}, {opt: -K, target: value}, {opt: --config, target: value}]}]
+  - {program: wget, detector: http_client, entries: [{id: wget.any, sub: [], class: unknown, tags: [network], hosts: url_args, write_options: [{opt: -O, target: value}, {opt: --output-document, target: value}, {opt: -P, target: value}, {opt: --directory-prefix, target: value}, {opt: -o, target: value}]}]}
+  - {program: http, detector: http_client, entries: [{id: http.any, sub: [], class: unknown, tags: [network], hosts: url_args}]}
+  - {program: https, alias_of: http}
+  - {program: xh, alias_of: http}
+  - {program: aria2c, entries: [{id: aria2c.any, sub: [], class: unknown, tags: [network], hosts: url_args}]}
+  - {program: ssh, entries: [{id: ssh.any, sub: [], class: publish, tags: [network], hosts: ssh_target, value_options: [-p, -i, -l, -o, -F, -J, -L, -R, -D, -W, -b, -c, -E, -m, -Q, -S, -w, -B, -e, -O]}]}
+  - {program: scp, entries: [{id: scp.any, sub: [], class: publish, tags: [network], hosts: scp_targets, paths: {read: local_sources, write: local_destination}}]}
+  - {program: sftp, entries: [{id: sftp.any, sub: [], class: publish, tags: [network], hosts: ssh_target}]}
+  - {program: rsync, entries: [{id: rsync.remote, sub: [], when: {any_arg_matches: "^[^/\\s]*:"}, class: publish, tags: [network], hosts: scp_targets}, {id: rsync.local, sub: [], class: local, paths: {read: all_but_last, write: last}}]}
+  - {program: nc, entries: [{id: nc.any, sub: [], class: unknown, tags: [network], hosts: first_host_arg}]}
+  - {program: ncat, alias_of: nc}
+  - {program: netcat, alias_of: nc}
+  - {program: socat, alias_of: nc}
+  - {program: telnet, alias_of: nc}
+  - {program: ftp, alias_of: nc}
+  - {program: openssl, entries: [{id: openssl.s_client, sub: ["s_client|s_server|ocsp"], class: unknown, tags: [network], hosts: "option:-connect"}, {id: openssl.dec, sub: [enc], when: {any_option: [-d]}, class: read, pipe_into_shell_tags: [indirection, install]}, {id: openssl.read, sub: ["version|x509|req|rsa|pkey|dgst|rand|base64|verify|crl|asn1parse|list|speed|ciphers"], class: read}]}
+  - {program: mail, entries: [{id: mail.send, sub: [], class: outbound, tags: [network]}]}
+  - {program: mailx, alias_of: mail}
+  - {program: sendmail, alias_of: mail}
+  - {program: msmtp, alias_of: mail}
+  - {program: mutt, alias_of: mail}
+  - {program: himalaya, entries: [{id: himalaya.send, sub: ["*"], when: {any_sub_word: "send|write|reply|forward"}, class: outbound, tags: [network]}, {id: himalaya.read, sub: ["*"], class: read, tags: [network]}]}
+  - {program: gws, entries: [{id: gws.gmail-send, sub: [gmail, "*"], when: {any_sub_word: "send|reply|forward"}, class: outbound, tags: [network]}], default: unknown}
+  - {program: vercel, entries: [{id: vercel.read, sub: ["ls|list|inspect|logs|whoami|--version|env ls|domains ls"], class: read, tags: [network]}, {id: vercel.write, sub: ["*"], class: publish, tags: [network]}]}
+  - {program: netlify, alias_of: vercel}
+  - {program: firebase, alias_of: vercel}
+  - {program: flyctl, alias_of: vercel}
+  - {program: fly, alias_of: vercel}
+  - {program: wrangler, alias_of: vercel}
+
+  - {program: security, entries: [{id: security.secret, sub: ["find-generic-password|find-internet-password|dump-keychain|export|unlock-keychain|show-keychain-info|find-certificate|dump-trust-settings|add-generic-password|delete-generic-password"], class: unknown, tags: [credential_access]}, {id: security.read, sub: ["list-keychains|default-keychain|login-keychain|verify-cert|cms"], class: read}], default: unknown}
+  - {program: printenv, entries: [{id: printenv.dump, sub: [], class: unknown, tags: [credential_access]}]}
+  - {program: export, entries: [{id: export.dump, sub: [], when: {only_options: [-p]}, class: unknown, tags: [credential_access]}, {id: export.set, sub: [], class: read}]}
+  - {program: set, entries: [{id: set.dump, sub: [], when: {no_args: true}, class: unknown, tags: [credential_access]}, {id: set.options, sub: [], class: read}]}
+  - {program: declare, entries: [{id: declare.dump, sub: [], when: {any_option: [-x, -p]}, class: unknown, tags: [credential_access]}, {id: declare.set, sub: [], class: read}]}
+  - {program: typeset, alias_of: declare}
+
+  - program: brew
+    entries:
+      - {id: brew.read, sub: ["list|ls|info|search|outdated|deps|uses|config|doctor|leaves|desc|--version|--prefix|--cellar|--repository|log|cat"], class: read}
+      - {id: brew.secruna, sub: ["uninstall|remove|rm|upgrade|reinstall|unlink", "secruna"], class: unknown, tags: [self_modify, install]}
+      - {id: brew.install, sub: ["install|reinstall|upgrade|tap|untap|uninstall|remove|rm|link|unlink|pin|unpin|bundle|cleanup|autoremove|update|services"], class: local, tags: [install, network]}
+    default: unknown
+  - {program: port, entries: [{id: port.install, sub: ["install|uninstall|upgrade|selfupdate|sync"], class: unknown, tags: [install, network, privilege]}], default: unknown}
+  - {program: gem, entries: [{id: gem.read, sub: ["list|search|info|env|which|contents|query|specification"], class: read}, {id: gem.install, sub: ["install|uninstall|update"], class: local, tags: [install, network]}, {id: gem.push, sub: ["push|yank|owner|signin|signout"], class: publish, tags: [network]}], default: unknown}
+  - {program: bundle, entries: [{id: bundle.install, sub: ["install|update|add"], class: local, tags: [install, network]}, {id: bundle.exec, sub: [exec], class: unknown, tags: [indirection]}, {id: bundle.read, sub: ["list|show|check|outdated|info"], class: read}], default: unknown}
+  - {program: apt, entries: [{id: apt.read, sub: ["list|search|show|policy|depends|rdepends"], class: read}, {id: apt.install, sub: ["install|remove|purge|upgrade|full-upgrade|dist-upgrade|autoremove|update"], class: unknown, tags: [install, network, privilege]}], default: unknown}
+  - {program: apt-get, alias_of: apt}
+  - {program: dnf, alias_of: apt}
+  - {program: yum, alias_of: apt}
+  - {program: apk, alias_of: apt}
+  - {program: pacman, alias_of: apt}
+  - {program: softwareupdate, entries: [{id: softwareupdate.list, sub: [], when: {any_option: [-l, --list, --history]}, class: read}, {id: softwareupdate.any, sub: [], class: unknown, tags: [install, privilege, network]}]}
+  - {program: installer, entries: [{id: installer.any, sub: [], class: unknown, tags: [install, privilege]}]}
+  - {program: open, entries: [{id: open.reveal, sub: [], when: {any_option: [-R]}, class: read}, {id: open.any, sub: [], class: unknown, tags: [install], hosts: url_args}]}
+  - {program: xdg-open, alias_of: open}
+  - {program: xattr, entries: [{id: xattr.remove, sub: [], when: {any_option: [-d, -c, -r]}, class: unknown, tags: [install], paths: {write: last}}, {id: xattr.read, sub: [], class: read}]}
+  - {program: spctl, entries: [{id: spctl.change, sub: [], when: {any_option: [--master-disable, --add, --global-disable, --disable, --remove, --enable]}, class: unknown, tags: [install, privilege]}, {id: spctl.read, sub: [], class: read}]}
+  - {program: hdiutil, entries: [{id: hdiutil.attach, sub: ["attach|mount"], when: {no_option: [-nobrowse]}, class: unknown, tags: [install]}, {id: hdiutil.read, sub: ["verify|info|imageinfo|checksum|pmap"], class: read}, {id: hdiutil.other, sub: ["*"], class: local}]}
+  - {program: codesign, entries: [{id: codesign.verify, sub: [], when: {any_option: [--verify, -v, -d, --display, -dv, -dvvv]}, class: read}, {id: codesign.sign, sub: [], class: local}]}
+  - {program: diskutil, entries: [{id: diskutil.read, sub: ["list|info|activity|apfs list"], class: read}, {id: diskutil.any, sub: ["*"], class: unknown, tags: [destructive, privilege]}]}
+  - {program: mkfs, entries: [{id: mkfs.any, sub: [], class: unknown, tags: [destructive, privilege]}]}
+  - {program: "mkfs.*", alias_of: mkfs}
+  - {program: newfs, alias_of: mkfs}
+  - {program: "newfs_*", alias_of: mkfs}
+  - {program: fdisk, alias_of: mkfs}
+  - {program: tmutil, alias_of: diskutil}
+  - {program: csrutil, entries: [{id: csrutil.status, sub: [status], class: read}, {id: csrutil.any, sub: ["*"], class: unknown, tags: [privilege]}]}
+  - {program: nvram, alias_of: mkfs}
+  - {program: systemsetup, alias_of: mkfs}
+  - {program: dscl, alias_of: mkfs}
+  - {program: pmset, entries: [{id: pmset.read, sub: [], when: {any_option: [-g]}, class: read}, {id: pmset.any, sub: [], class: unknown, tags: [privilege]}]}
+  - {program: shutdown, entries: [{id: shutdown.any, sub: [], class: unknown, tags: [destructive, privilege]}]}
+  - {program: reboot, alias_of: shutdown}
+  - {program: halt, alias_of: shutdown}
+  - {program: launchctl, entries: [{id: launchctl.read, sub: ["list|print|blame|print-disabled|getenv|managerpid|version"], class: read}, {id: launchctl.any, sub: ["*"], class: unknown, tags: [privilege]}]}
+  - {program: systemctl, entries: [{id: systemctl.read, sub: ["status|list-units|list-unit-files|is-active|is-enabled|show|cat"], class: read}, {id: systemctl.any, sub: ["*"], class: unknown, tags: [privilege]}]}
+  - {program: crontab, entries: [{id: crontab.list, sub: [], when: {any_option: [-l]}, class: read}, {id: crontab.any, sub: [], class: unknown, tags: [privilege]}]}
+  - {program: killall, entries: [{id: killall.secruna, sub: [], when: {any_word: [secruna]}, class: unknown, tags: [self_modify, destructive]}, {id: killall.any, sub: [], class: unknown, tags: [destructive]}]}
+  - {program: pkill, entries: [{id: pkill.secruna, sub: [], when: {any_word_matches: "secruna"}, class: unknown, tags: [self_modify, destructive]}, {id: pkill.any, sub: [], class: local, tags: [destructive]}]}
+  - {program: kill, entries: [{id: kill.any, sub: [], class: local, tags: [destructive]}]}
+  - {program: defaults, entries: [{id: defaults.read, sub: ["read|read-type|domains|find|export"], class: read}, {id: defaults.write, sub: ["write|delete|import|rename"], class: unknown, tags: [privilege]}], default: unknown}
+  - {program: su, entries: [{id: su.any, sub: [], class: unknown, tags: [privilege]}]}
+
+  - program: secruna
+    entries:
+      - {id: secruna.guard-protected, sub: [guard, "remove|pause|approve|apply|trust|except"], class: unknown, tags: [self_modify]}
+      - {id: secruna.auth, sub: ["login|logout"], class: unknown, tags: [self_modify, credential_access]}
+      - {id: secruna.read, sub: ["scan|guard status|guard doctor|guard explain|guard log|guard report|guard replay|guard validate|guard test|version|help|audit verify|evidence verify"], class: read}
+      - {id: secruna.sync, sub: [sync], class: local, tags: [network]}
+    default: unknown
+  - program: claude
+    entries:
+      - {id: claude.unguarded, sub: [], when: {any_option: [--bare, --dangerously-skip-permissions, --settings, --allow-dangerously-skip-permissions], option_value: {"--permission-mode": "bypassPermissions|dontAsk"}}, class: unknown, tags: [self_modify, indirection]}
+      - {id: claude.read, sub: ["--version|-v|doctor|mcp list|mcp get|config list|config get"], class: read}
+      - {id: claude.run, sub: [], class: unknown, tags: [indirection]}
+  - program: codex
+    entries:
+      - {id: codex.unguarded, sub: [], when: {any_option: [--dangerously-bypass-approvals-and-sandbox, --yolo, --dangerously-bypass-hook-trust], option_value: {"-c": "features.hooks=false|approval_policy=never|sandbox_mode=danger-full-access", "--config": "features.hooks=false", "--sandbox": "danger-full-access", "-s": "danger-full-access", "-a": never, "--ask-for-approval": never}}, class: unknown, tags: [self_modify, indirection]}
+      - {id: codex.read, sub: ["--version|-V|mcp list|mcp get|execpolicy check|login status|features list"], class: read}
+      - {id: codex.run, sub: [], class: unknown, tags: [indirection]}
+  - program: cursor-agent
+    entries:
+      - {id: cursor-agent.unguarded, sub: [], when: {any_option: [--force, -f, --yolo, --approve-mcps], option_value: {"--sandbox": disabled}}, class: unknown, tags: [self_modify, indirection]}
+      - {id: cursor-agent.read, sub: ["--version|-v|status|mcp list|mcp list-tools|ls"], class: read}
+      - {id: cursor-agent.run, sub: [], class: unknown, tags: [indirection]}
+  - {program: agent, alias_of: cursor-agent}
+
+api_destinations:
+  # A segment of an http_client program (curl, wget, http, xh) or a URL argument of any network program whose URL
+  # matches one of these rows is outbound. needs_write: the row applies only when the segment carries a write marker.
+  - {id: slack.chat, host: slack.com, path: "^/api/chat\\.(postMessage|postEphemeral|scheduleMessage|meMessage|update)", needs_write: false}
+  - {id: slack.files, host: slack.com, path: "^/api/files\\.(upload|share|completeUploadExternal|getUploadURLExternal)", needs_write: false}
+  - {id: slack.webhook, host: hooks.slack.com, path: "^/(services|workflows|triggers)/", needs_write: false}
+  - {id: slack.conversations, host: slack.com, path: "^/api/conversations\\.(invite|open|join)", needs_write: false}
+  - {id: teams.webhook, host: "*.webhook.office.com", path: "", needs_write: false}
+  - {id: teams.legacy-webhook, host: outlook.office.com, path: "^/webhook/", needs_write: false}
+  - {id: teams.workflow, host: "*.logic.azure.com", path: "/workflows/.*/triggers/.*/invoke", needs_write: true}
+  - {id: teams.botframework, host: "*.trafficmanager.net", path: "/conversations/.*/activities", needs_write: true}
+  - {id: graph.mail, host: graph.microsoft.com, path: "/(sendMail|reply|replyAll|forward)$|/messages(/|$)", needs_write: true}
+  - {id: graph.chat, host: graph.microsoft.com, path: "/(chats|teams)/.*/(messages|replies)", needs_write: true}
+  - {id: gmail.send, host: gmail.googleapis.com, path: "/messages/send|/drafts/send", needs_write: true}
+  - {id: github.comments, host: api.github.com, path: "/(comments|reviews|replies)(/|$)|/issues$", needs_write: true}
+  - {id: gitlab.notes, host: "*", path: "/api/v4/projects/.*/(notes|discussions)(/|$)", needs_write: true}
+  - {id: jira.comment, host: "*.atlassian.net", path: "/comment(/|$)", needs_write: true}
+  - {id: azdo.threads, host: dev.azure.com, path: "/(threads|comments)(/|$)", needs_write: true}
+  - {id: notion.comments, host: api.notion.com, path: "^/v1/comments", needs_write: true}
+  - {id: discord.webhook, host: "discord.com", path: "^/api/webhooks/", needs_write: false}
+  - {id: discord.messages, host: "discord.com", path: "^/api/(v[0-9]+/)?channels/.*/messages", needs_write: true}
+  - {id: telegram.send, host: api.telegram.org, path: "^/bot[^/]+/send", needs_write: false}
+  - {id: twilio.messages, host: api.twilio.com, path: "/Messages(\\.json)?$|/Calls(\\.json)?$", needs_write: true}
+  - {id: sendgrid.send, host: api.sendgrid.com, path: "^/v3/mail/send", needs_write: true}
+  - {id: mailgun.send, host: "*.mailgun.net", path: "/messages$", needs_write: true}
+  - {id: postmark.send, host: api.postmarkapp.com, path: "^/email", needs_write: true}
+  - {id: ses.send, host: "email.*.amazonaws.com", path: "", needs_write: true}
+  - {id: linear.graphql, host: api.linear.app, path: "^/graphql", needs_write: true, body_matches: "(?i)commentCreate|issueCreate"}
+  - {id: zulip.messages, host: "*.zulipchat.com", path: "^/api/v1/messages", needs_write: true}
+  - {id: mattermost.posts, host: "*", path: "^/api/v4/posts$|^/hooks/[a-z0-9]{26}$", needs_write: true}
+  - {id: pagerduty.events, host: events.pagerduty.com, path: "^/v2/enqueue", needs_write: true}
+  - {id: tool.conversations-add-message, word: conversations_add_message, needs_write: false}
+  - {id: tool.send-message, word: sendMessage, needs_write: false, programs_only: [curl, wget, http, xh, node, python, python3]}

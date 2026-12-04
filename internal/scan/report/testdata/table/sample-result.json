@@ -1,0 +1,114 @@
+{
+  "schema": "secruna.scan/v1",
+  "tool": {
+    "name": "secruna",
+    "version": "0.1.0",
+    "rules_version": "2026.11",
+    "rules_count": 45,
+    "feed": { "feed_version": 1, "published_at": "2026-11-01T00:00:00.000Z", "source": "embedded", "entries": 0 }
+  },
+  "run": {
+    "scope": "repo", "mode": "local", "deterministic": true, "network_used": false, "complete": true,
+    "units": 1, "files_examined": 2314, "fail_on": "high", "exit_code": 1, "flags": [], "network_hosts": [], "executed": []
+  },
+  "units": [ { "id": "github.com/acme/app", "kind": "repository", "files_examined": 2314, "git_index": "read" } ],
+  "inventory": {
+    "clients": [
+      { "client": "claude-code", "scope": "project", "unit": "github.com/acme/app", "config_files": [".claude/settings.json"], "version_source": "none", "also_read_by": [] },
+      { "client": "cursor", "scope": "project", "unit": "github.com/acme/app", "config_files": [".cursor/mcp.json"], "version_source": "none", "also_read_by": [] }
+    ],
+    "mcp_servers": [
+      { "name": "docs", "client": "claude-code", "scope": "project", "unit": "github.com/acme/app", "config_path": ".mcp.json", "transport": "stdio" },
+      { "name": "linear", "client": "claude-code", "scope": "project", "unit": "github.com/acme/app", "config_path": ".mcp.json", "transport": "stdio" },
+      { "name": "search", "client": "cursor", "scope": "project", "unit": "github.com/acme/app", "config_path": ".cursor/mcp.json", "transport": "http" }
+    ],
+    "workflows": [
+      { "unit": "github.com/acme/app", "path": ".github/workflows/claude-review.yml", "triggers": ["pull_request_target"], "trigger_classes": [], "agent_jobs": [] },
+      { "unit": "github.com/acme/app", "path": ".github/workflows/claude.yml", "triggers": ["issue_comment"], "trigger_classes": [], "agent_jobs": [] },
+      { "unit": "github.com/acme/app", "path": ".github/workflows/nightly.yml", "triggers": ["schedule"], "trigger_classes": [], "agent_jobs": [] },
+      { "unit": "github.com/acme/app", "path": ".github/workflows/triage.yml", "triggers": ["issues"], "trigger_classes": [], "agent_jobs": [] }
+    ],
+    "config_roots": []
+  },
+  "findings": [
+    {
+      "id": "f_000000000001", "rule_id": "SCN-602", "rule_version": 1, "severity": "critical", "confidence": "high",
+      "title": "Untrusted pull-request code checked out before the agent runs",
+      "message": "job review · pull_request_target", "target": "workflow", "asi": ["ASI04"], "unit": "github.com/acme/app",
+      "location": { "path": ".github/workflows/claude-review.yml", "start_line": 21 }, "scope": "project", "git_tracked": true,
+      "evidence": {}, "remediation": "check out the base ref at the workspace root; put the PR head in a subdirectory.",
+      "references": [], "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    },
+    {
+      "id": "f_000000000002", "rule_id": "SCN-501", "rule_version": 1, "severity": "critical", "confidence": "high",
+      "title": "Hard-coded secret in MCP server configuration",
+      "message": "server \"linear\" · env.LINEAR_API_KEY · looks like bearer_literal (lin_…, 48 chars)", "target": "mcp",
+      "asi": ["ASI03"], "unit": "github.com/acme/app",
+      "location": { "path": ".mcp.json", "start_line": 9, "key": "/mcpServers/linear/env/LINEAR_API_KEY" }, "scope": "project", "git_tracked": true,
+      "evidence": {}, "remediation": "rotate this credential; replace the literal with ${LINEAR_API_KEY}.",
+      "references": [], "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000002"
+    },
+    {
+      "id": "f_000000000003", "rule_id": "SCN-101", "rule_version": 1, "severity": "high", "confidence": "high",
+      "title": "Repository-committed Claude Code hooks",
+      "message": "PreToolUse → \"node .claude/hooks/check.js\"   (tracked script)", "target": "hooks", "asi": ["ASI05"],
+      "unit": "github.com/acme/app", "location": { "path": ".claude/settings.json", "start_line": 14 }, "scope": "project", "git_tracked": true,
+      "evidence": {}, "remediation": "review the handler; protect .claude/ with code-owner review.",
+      "references": [], "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000003"
+    },
+    {
+      "id": "f_000000000004", "rule_id": "SCN-502", "rule_version": 1, "severity": "high", "confidence": "high",
+      "title": "MCP server not pinned to a version",
+      "message": "server \"docs\" · npx -y @acme/docs-mcp (no version)", "target": "mcp", "asi": ["ASI04"],
+      "unit": "github.com/acme/app", "location": { "path": ".mcp.json", "start_line": 4 }, "scope": "project", "git_tracked": true,
+      "evidence": {}, "remediation": "pin to an exact version, e.g. @acme/docs-mcp@1.4.2.",
+      "references": [], "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000004"
+    },
+    {
+      "id": "f_000000000005", "rule_id": "SCN-606", "rule_version": 1, "severity": "medium", "confidence": "high",
+      "title": "Agent action not pinned to a commit",
+      "message": "anthropics/claude-code-action@v1 (tag)", "target": "workflow", "asi": ["ASI04"],
+      "unit": "github.com/acme/app", "location": { "path": ".github/workflows/claude-review.yml", "start_line": 27 }, "scope": "project",
+      "git_tracked": true, "evidence": {}, "remediation": "",
+      "references": [], "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000005"
+    },
+    {
+      "id": "f_000000000006", "rule_id": "SCN-704", "rule_version": 1, "severity": "low", "confidence": "medium",
+      "title": "Agent configuration is not protected by code-owner review",
+      "message": ".claude/, .cursor/, .mcp.json — no CODEOWNERS entry", "target": "repo", "asi": ["ASI01"],
+      "unit": "github.com/acme/app", "location": { "path": "." }, "scope": "project", "git_tracked": null,
+      "evidence": {}, "remediation": "",
+      "references": [], "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000006"
+    },
+    {
+      "id": "f_000000000007", "rule_id": "SCN-708", "rule_version": 1, "severity": "info", "confidence": "high",
+      "title": "Agent instructions file present",
+      "message": "read by Claude Code and Codex", "target": "repo", "asi": [],
+      "unit": "github.com/acme/app", "location": { "path": "AGENTS.md", "start_line": 1 }, "scope": "project", "git_tracked": true,
+      "evidence": {}, "remediation": "keep the file under code-owner review.",
+      "references": [], "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000007"
+    }
+  ],
+  "suppressed": [],
+  "baselined": { "count": 0 },
+  "not_assessed": [],
+  "diagnostics": [],
+  "coverage": {
+    "ASI01": { "name": "ASI01", "status": "assessed", "findings": 1, "rules": ["SCN-704"], "rules_not_assessed": [] },
+    "ASI02": { "name": "ASI02", "status": "assessed", "findings": 0, "rules": ["SCN-702"], "rules_not_assessed": [] },
+    "ASI03": { "name": "ASI03", "status": "assessed", "findings": 1, "rules": ["SCN-501"], "rules_not_assessed": [] },
+    "ASI04": { "name": "ASI04", "status": "assessed", "findings": 3, "rules": ["SCN-502", "SCN-602", "SCN-606"], "rules_not_assessed": [] },
+    "ASI05": { "name": "ASI05", "status": "assessed", "findings": 2, "rules": ["SCN-101"], "rules_not_assessed": [] },
+    "ASI06": { "name": "ASI06", "status": "assessed", "findings": 0, "rules": ["SCN-705"], "rules_not_assessed": [] },
+    "ASI07": { "name": "ASI07", "status": "not_assessed", "findings": 0, "rules": [], "rules_not_assessed": [], "note": "not assessed by Scan 0.1.0" },
+    "ASI08": { "name": "ASI08", "status": "not_assessed", "findings": 0, "rules": [], "rules_not_assessed": [], "note": "not assessed by Scan 0.1.0" },
+    "ASI09": { "name": "ASI09", "status": "assessed", "findings": 0, "rules": ["SCN-801"], "rules_not_assessed": [] },
+    "ASI10": { "name": "ASI10", "status": "not_assessed", "findings": 0, "rules": [], "rules_not_assessed": [], "note": "not assessed by Scan 0.1.0" }
+  },
+  "summary": {
+    "total": 7,
+    "by_severity": { "critical": 2, "high": 2, "medium": 1, "low": 1, "info": 1 },
+    "by_confidence": { "high": 6, "medium": 1, "low": 0 },
+    "suppressed": 0, "baselined": 0, "fail_on_count": 4, "hidden": 0, "top_rules": []
+  }
+}

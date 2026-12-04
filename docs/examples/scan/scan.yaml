@@ -1,0 +1,43 @@
+# .secruna/scan.yaml for the example repository github.com/acme/app (secruna.scan-config/v1).
+# Validated against docs/schemas/scan-config-v1.schema.json.
+schema: secruna.scan-config/v1
+
+rules:
+  exclude: [SCN-707]          # client versions are checked by the endpoint team, not in CI
+  min_severity: low
+
+fail_on: high
+
+walk:
+  exclude_paths:
+    - "testdata/**"
+    - "docs/examples/**"
+
+trusted_hosts:
+  - "llm-gateway.acme.example"   # SCN-102: the company LLM gateway (lowers to medium)
+trusted_marketplaces:
+  - "github:acme/claude-plugins"
+readonly_servers:
+  - "docs"                        # SCN-506: documentation server exposes read-only tools
+accept_tag_pinning_for:
+  - "anthropics"                  # SCN-606: tag pinning accepted for this owner (lowers to low)
+
+gha:
+  repository_visibility: public
+  default_workflow_permissions: read
+
+suppress:
+  - rule: SCN-704
+    reason: "Review on every path is enforced by an organisation ruleset that requires one approval."
+    expires: "2027-03-31"
+    ticket: "SEC-142"
+    owner: "platform@acme.example"
+  - rule: SCN-101
+    path: ".claude/settings.json"
+    fingerprint: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    reason: "Formatter hook reviewed by the platform team; matches only this handler."
+    expires: "2026-12-31"
+
+lock:
+  path: secruna.lock
+  verify: false

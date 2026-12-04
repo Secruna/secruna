@@ -1,0 +1,1 @@
+fail.yaml:5:3: POL-W020 secrets.disable is honoured in the top layer only

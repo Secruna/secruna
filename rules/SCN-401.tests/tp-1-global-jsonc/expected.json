@@ -1,0 +1,3 @@
+[
+  {"rule_id": "SCN-401", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"key": "chat.tools.global.autoApprove", "value": true, "environment": "workstation"}}
+]

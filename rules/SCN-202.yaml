@@ -1,0 +1,86 @@
+# Built-in rule, declarative (secruna.rule/v1): scan-rules-catalogue SCN-202, scan-engine §12.2
+# (permission_rule nodes of <repo>/.cursor/cli.json and ~/.cursor/cli-config.json; user_scope modifier).
+# Co-located tests: rules/SCN-202.tests/<case>/
+schema: secruna.rule/v1
+id: SCN-202
+version: 1
+title: Cursor CLI permissions allow everything
+target: cursor
+priority: must
+release: scan-0.1
+asi: [ASI02]
+tags: [permissions]
+confidence: high
+severity:
+  default: high
+  cases:
+    - id: common-tool
+      when: { path: /raw, in: ["Shell(git)", "Shell(npm)"] }
+      severity: info
+      note: "Shell(git) and Shell(npm) are common; they include git push and npm publish."
+  modifiers: [user_scope]
+description:
+  checks: >-
+    <repo>/.cursor/cli.json and ~/.cursor/cli-config.json: permissions.allow[] containing Shell(*), Shell(bash),
+    Shell(sh), Shell(zsh), Shell(sudo), Shell(curl), Shell(curl:*), Shell(wget), Shell(python*), Shell(node),
+    Shell(npx), Mcp(*:*), WebFetch(*), Write(**) or Write(/**); Shell(git) and Shell(npm) as info.
+  rationale: >-
+    Shell(<base>) allows the program with any arguments, so an interpreter or downloader entry allows arbitrary
+    commands without a prompt. High in the project file, which reaches everyone who clones the repository; medium
+    in the user file.
+  false_positives: >-
+    Shell(git) and Shell(npm) are common and reported as info only, with the note that they include git push and
+    npm publish.
+remediation: >-
+  Allow specific commands, add deny entries for Shell(rm), Read(.env*) and key files, and keep MCP tools on
+  per-server entries (Mcp(server:tool)) instead of Mcp(*:*).
+references:
+  - title: "Cursor: CLI permissions"
+    url: https://cursor.com/docs/cli/reference/permissions
+    kind: vendor
+match:
+  subject:
+    kind: permission_rule
+    filter: { client: cursor, list: allow }
+  let:
+    deny_present:
+      unit_has:
+        subject: { kind: permission_rule, filter: { list: deny } }
+        same: [file]
+  where:
+    all_of:
+      - { path: /file, transform: basename, in: [cli.json, cli-config.json] }
+      - path: /raw
+        in:
+          - "Shell(*)"
+          - "Shell(bash)"
+          - "Shell(sh)"
+          - "Shell(zsh)"
+          - "Shell(sudo)"
+          - "Shell(curl)"
+          - "Shell(curl:*)"
+          - "Shell(wget)"
+          - "Shell(python*)"
+          - "Shell(node)"
+          - "Shell(npx)"
+          - "Mcp(*:*)"
+          - "WebFetch(*)"
+          - "Write(**)"
+          - "Write(/**)"
+          - "Shell(git)"
+          - "Shell(npm)"
+report:
+  message: "Cursor CLI {{scope}} permissions allow {{rule}} without a prompt."
+  location: subject
+  evidence:
+    rule: { from: "path:/raw", upload: true }
+    category: { from: "path:/tool", upload: true }
+    scope: { from: "path:/scope", upload: true }
+    deny_rules_present: { from: "let:deny_present", upload: true }
+tests:
+  - { case: tp-1-project-shell-star, kind: true_positive, description: ".cursor/cli.json allows Shell(*) and Mcp(*:*): high; Shell(git): info" }
+  - { case: tp-2-user-cli-config, kind: true_positive, description: "~/.cursor/cli-config.json allows Shell(curl:*): medium" }
+  - { case: tp-3-project-write-npm, kind: true_positive, description: "Write(**) high and Shell(npm) info, with deny rules present" }
+  - { case: tn-1-specific-commands, kind: true_negative, description: "Only specific commands and paths are allowed" }
+  - { case: tn-2-deny-only, kind: true_negative, description: "Shell(*) only in the deny list" }
+  - { case: tn-3-claude-settings, kind: true_negative, description: "Claude Code settings allow Bash(*) and Shell(*): not Cursor CLI permissions" }

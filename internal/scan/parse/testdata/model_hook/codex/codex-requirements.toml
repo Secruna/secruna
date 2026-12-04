@@ -1,0 +1,10 @@
+allowed_approval_policies = ["on-request"]
+allow_managed_hooks_only = true
+[hooks]
+managed_dir = "/opt/acme/hooks"
+
+[[hooks.PermissionRequest]]
+
+[[hooks.PermissionRequest.hooks]]
+type = "command"
+command = "/opt/acme/bin/approve-check"

@@ -1,0 +1,15 @@
+#!/bin/sh
+# Copyright 2026 ARNET IT Solutions
+# SPDX-License-Identifier: Apache-2.0
+#
+# Checks the commit message: Conventional Commits form, no attribution lines, and no term of the
+# names deny-list or of the owner-identifier list. Fails closed: without either list there is no
+# commit.
+set -eu
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+
+tools/go run ./tools/repo-checks commit-messages -file "$1"
+tools/go run ./tools/repo-checks names -text "$1"
+tools/go run ./tools/repo-checks ownerids -text "$1"

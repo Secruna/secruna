@@ -1,0 +1,12 @@
+# layer: org
+version: 1
+name: w014
+rules:
+  - id: git-over-mcp
+    when: { kind: shell, program: git }
+    then: blocked
+    reason: "Git."
+  - id: destructive-not-destructive
+    when: { kind: shell, tags: [destructive], tags_none: [install] }
+    then: blocked
+    reason: "Destructive."

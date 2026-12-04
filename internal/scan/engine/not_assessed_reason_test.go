@@ -1,0 +1,30 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import "testing"
+
+// TestNotAssessedReason: a rule's not_assessed reason outside the closed list
+// of scan-engine §4.5 item 1 is mapped onto that list, never passed
+// through, and the original reason is kept in detail.
+func TestNotAssessedReason(t *testing.T) {
+	for _, tc := range []struct {
+		in, reason, detail string
+	}{
+		{"input_unparsed", "input_unparsed", ""},
+		{"git_state_unknown", "git_state_unknown", ""},
+		{"requires_flag", "requires_flag", ""},
+		{"rule_limit_exceeded", "rule_limit_exceeded", ""},
+		{"default_workflow_permissions_unknown", "requires_flag", "default_workflow_permissions_unknown"},
+		{"permissions_unparsed", "input_unparsed", "permissions_unparsed"},
+		{"local_action_unread", "input_unparsed", "local_action_unread"},
+		{"runner_unknown", "detector_error", "runner_unknown"},
+		{"", "detector_error", ""},
+	} {
+		reason, detail := notAssessedReason(tc.in)
+		if reason != tc.reason || detail != tc.detail {
+			t.Errorf("notAssessedReason(%q) = %q, %q; want %q, %q", tc.in, reason, detail, tc.reason, tc.detail)
+		}
+	}
+}

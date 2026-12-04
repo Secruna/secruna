@@ -1,0 +1,7 @@
+policy   testdata/validate/failing-test.yaml   (acme-failing, version 1, sha256:8bbc267a3522…)
+schema   ok
+lint     1 warning
+           testdata/validate/failing-test.yaml:9:20: POL-W022 push-needs-lead: no Control enrolment; falls back to local approval
+tests    1 passed, 1 failed
+           testdata/validate/failing-test.yaml:16:5: POL-E050 test 2 (status is blocked): expected blocked, got auto decided by default/shell.read
+result   invalid

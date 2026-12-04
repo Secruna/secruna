@@ -1,0 +1,1 @@
+fail.yaml:6:13: POL-W013 net-other never matches kind net_fetch: tags_any applies to shell only

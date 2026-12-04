@@ -1,0 +1,10 @@
+{
+  "servers": {
+    "acme": {
+      "command": "acme-mcp",
+      "headers": {
+        "API_KEY": "{{secret:github_token:1}}"
+      }
+    }
+  }
+}

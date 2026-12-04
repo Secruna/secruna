@@ -1,0 +1,837 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/classify-table/v1.json",
+  "title": "Built-in shell classification table",
+  "description": "pkg/classify/table.yaml, embedded at build time (guard-classification.md §6). The example file is examples/classification/classify-table.yaml.",
+  "type": "object",
+  "required": [
+    "schema",
+    "version",
+    "sensitive_words",
+    "credential_variable_words",
+    "deploy_words",
+    "write_markers",
+    "wrappers",
+    "shells",
+    "interpreters",
+    "indirection_programs",
+    "directory_programs",
+    "read_programs",
+    "dns_programs",
+    "programs",
+    "api_destinations"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "secruna.classify-table/v1"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "sensitive_words": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "credential_variable_words": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "deploy_words": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "write_markers": {
+      "type": "object",
+      "required": [
+        "words",
+        "options",
+        "method_options",
+        "argument_prefixes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "words": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "method_options": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "argument_prefixes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "wrappers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "program"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "program": {
+            "type": "string"
+          },
+          "skip_assignments": {
+            "type": "boolean"
+          },
+          "value_options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "flag_options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "query_options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "query_class": {
+            "enum": [
+              "read",
+              "local",
+              "unknown",
+              "publish",
+              "outbound"
+            ]
+          },
+          "tags_if_alone": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z_]+$"
+            },
+            "uniqueItems": true
+          },
+          "alone_class": {
+            "enum": [
+              "read",
+              "local",
+              "unknown",
+              "publish",
+              "outbound"
+            ]
+          },
+          "positional_skip": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z_]+$"
+            },
+            "uniqueItems": true
+          },
+          "inner_class_floor": {
+            "enum": [
+              "read",
+              "local",
+              "unknown",
+              "publish",
+              "outbound"
+            ]
+          },
+          "default_inner": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "shells": {
+      "type": "object",
+      "required": [
+        "programs",
+        "command_option"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "programs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "command_option": {
+          "type": "string"
+        },
+        "login_flags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "inner_class_floor": {
+          "enum": [
+            "read",
+            "local",
+            "unknown",
+            "publish",
+            "outbound"
+          ]
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z_]+$"
+          },
+          "uniqueItems": true
+        },
+        "stdin_class": {
+          "enum": [
+            "read",
+            "local",
+            "unknown",
+            "publish",
+            "outbound"
+          ]
+        },
+        "stdin_tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z_]+$"
+          },
+          "uniqueItems": true
+        },
+        "file_class": {
+          "enum": [
+            "read",
+            "local",
+            "unknown",
+            "publish",
+            "outbound"
+          ]
+        },
+        "file_tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z_]+$"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "interpreters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "programs",
+          "inline_options"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "programs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "inline_options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "module_option": {
+            "type": "string"
+          },
+          "version_options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "detector": {
+            "type": "string"
+          },
+          "class": {
+            "enum": [
+              "read",
+              "local",
+              "unknown",
+              "publish",
+              "outbound"
+            ]
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z_]+$"
+            },
+            "uniqueItems": true
+          }
+        }
+      }
+    },
+    "indirection_programs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "program",
+          "class"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "program": {
+            "type": "string"
+          },
+          "class": {
+            "enum": [
+              "read",
+              "local",
+              "unknown",
+              "publish",
+              "outbound"
+            ]
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z_]+$"
+            },
+            "uniqueItems": true
+          },
+          "when": {
+            "type": "object"
+          },
+          "pipe_into_shell_tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z_]+$"
+            },
+            "uniqueItems": true
+          }
+        }
+      }
+    },
+    "directory_programs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "read_programs": {
+      "type": "object",
+      "required": [
+        "class",
+        "programs"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "class": {
+          "enum": [
+            "read",
+            "local",
+            "unknown",
+            "publish",
+            "outbound"
+          ]
+        },
+        "programs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "write_options": {
+          "type": "object"
+        },
+        "paths": {
+          "type": "string"
+        }
+      }
+    },
+    "dns_programs": {
+      "type": "object",
+      "required": [
+        "programs",
+        "class"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "programs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "class": {
+          "enum": [
+            "read",
+            "local",
+            "unknown",
+            "publish",
+            "outbound"
+          ]
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z_]+$"
+          },
+          "uniqueItems": true
+        },
+        "hosts": {
+          "type": "string"
+        }
+      }
+    },
+    "programs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "program"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "program": {
+            "type": "string"
+          },
+          "alias_of": {
+            "type": "string"
+          },
+          "global_options": {
+            "type": "object"
+          },
+          "cwd_option": {
+            "type": "string"
+          },
+          "frozen_options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "detector": {
+            "type": "string"
+          },
+          "default": {
+            "enum": [
+              "read",
+              "local",
+              "unknown",
+              "publish",
+              "outbound"
+            ]
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "sub",
+                "class"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]*$"
+                },
+                "sub": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "class": {
+                  "enum": [
+                    "read",
+                    "local",
+                    "unknown",
+                    "publish",
+                    "outbound"
+                  ]
+                },
+                "tags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z_]+$"
+                  },
+                  "uniqueItems": true
+                },
+                "write_options": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "opt",
+                      "target"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "opt": {
+                        "type": "string"
+                      },
+                      "target": {
+                        "enum": [
+                          "value",
+                          "url_basename"
+                        ]
+                      },
+                      "only_sub": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                },
+                "read_options": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "opt",
+                      "target"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "opt": {
+                        "type": "string"
+                      },
+                      "target": {
+                        "enum": [
+                          "value",
+                          "url_basename"
+                        ]
+                      },
+                      "only_sub": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                },
+                "value_options": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "target_option": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "when": {
+                  "type": "object"
+                },
+                "paths": {
+                  "type": [
+                    "string",
+                    "object"
+                  ]
+                },
+                "path_op": {
+                  "enum": [
+                    "read",
+                    "write"
+                  ]
+                },
+                "hosts": {
+                  "type": [
+                    "string",
+                    "object"
+                  ]
+                },
+                "deploy_word_check": {
+                  "type": "boolean"
+                },
+                "detector": {
+                  "type": "string"
+                },
+                "credential_if_word": {
+                  "type": "string"
+                },
+                "root_targets_class": {
+                  "enum": [
+                    "read",
+                    "local",
+                    "unknown",
+                    "publish",
+                    "outbound"
+                  ]
+                },
+                "inner": {
+                  "type": "string"
+                },
+                "pipe_into_shell_tags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z_]+$"
+                  },
+                  "uniqueItems": true
+                }
+              }
+            }
+          },
+          "extra_entries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "sub",
+                "class"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]*$"
+                },
+                "sub": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "class": {
+                  "enum": [
+                    "read",
+                    "local",
+                    "unknown",
+                    "publish",
+                    "outbound"
+                  ]
+                },
+                "tags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z_]+$"
+                  },
+                  "uniqueItems": true
+                },
+                "write_options": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "opt",
+                      "target"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "opt": {
+                        "type": "string"
+                      },
+                      "target": {
+                        "enum": [
+                          "value",
+                          "url_basename"
+                        ]
+                      },
+                      "only_sub": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                },
+                "read_options": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "opt",
+                      "target"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "opt": {
+                        "type": "string"
+                      },
+                      "target": {
+                        "enum": [
+                          "value",
+                          "url_basename"
+                        ]
+                      },
+                      "only_sub": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                },
+                "value_options": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "target_option": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "when": {
+                  "type": "object"
+                },
+                "paths": {
+                  "type": [
+                    "string",
+                    "object"
+                  ]
+                },
+                "path_op": {
+                  "enum": [
+                    "read",
+                    "write"
+                  ]
+                },
+                "hosts": {
+                  "type": [
+                    "string",
+                    "object"
+                  ]
+                },
+                "deploy_word_check": {
+                  "type": "boolean"
+                },
+                "detector": {
+                  "type": "string"
+                },
+                "credential_if_word": {
+                  "type": "string"
+                },
+                "root_targets_class": {
+                  "enum": [
+                    "read",
+                    "local",
+                    "unknown",
+                    "publish",
+                    "outbound"
+                  ]
+                },
+                "inner": {
+                  "type": "string"
+                },
+                "pipe_into_shell_tags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z_]+$"
+                  },
+                  "uniqueItems": true
+                }
+              }
+            }
+          }
+        },
+        "not": {
+          "required": [
+            "alias_of",
+            "entries"
+          ]
+        }
+      }
+    },
+    "api_destinations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "needs_write"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]*$"
+          },
+          "host": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "needs_write": {
+            "type": "boolean"
+          },
+          "body_matches": {
+            "type": "string"
+          },
+          "word": {
+            "type": "string"
+          },
+          "programs_only": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "host"
+            ]
+          },
+          {
+            "required": [
+              "word"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

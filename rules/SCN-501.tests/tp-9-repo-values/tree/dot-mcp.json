@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "acme": {
+      "command": "acme-mcp",
+      "args": [
+        "--first",
+        "{{secret:github_token:1}}",
+        "--second",
+        "{{secret:npm_token:2}}"
+      ],
+      "env": {
+        "API_KEY": "{{secret:npm_token:1}}"
+      }
+    }
+  }
+}

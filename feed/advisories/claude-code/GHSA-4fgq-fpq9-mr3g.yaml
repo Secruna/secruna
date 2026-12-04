@@ -1,0 +1,10 @@
+# Copyright 2026 ARNET IT Solutions
+# SPDX-License-Identifier: Apache-2.0
+# Patched version recorded from vendor advisory: integrations/claude-code.md §8, 2026-11-22.
+client: claude-code
+advisory_id: GHSA-4fgq-fpq9-mr3g
+aliases: [CVE-2025-59536]
+fixed_in: "1.0.111"
+severity: high
+summary: Project code executed before the startup trust dialog.
+source_url: https://github.com/anthropics/claude-code/security/advisories/GHSA-4fgq-fpq9-mr3g

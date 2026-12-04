@@ -1,0 +1,18 @@
+[
+  {
+    "rule_id": "SCN-202",
+    "severity": "medium",
+    "unit": "user",
+    "scope": "user",
+    "location": { "path": "~/.cursor/cli-config.json" },
+    "evidence": {
+      "rule": "Shell(curl:*)",
+      "category": "Shell",
+      "scope": "user",
+      "deny_rules_present": true,
+      "severity_modifiers": [
+        { "modifier": "user_scope", "from": "high", "to": "medium" }
+      ]
+    }
+  }
+]

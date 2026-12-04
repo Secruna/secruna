@@ -1,0 +1,6 @@
+policy   testdata/validate/valid.yaml   (acme-valid, version 1, sha256:b8eeb2aecff1…)
+schema   ok
+lint     1 warning
+           testdata/validate/valid.yaml:9:20: POL-W022 push-needs-lead: no Control enrolment; falls back to local approval
+tests    2 passed, 0 failed
+result   valid

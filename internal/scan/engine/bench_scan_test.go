@@ -1,0 +1,148 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"flag"
+	"os"
+	"runtime"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/secruna/secruna/internal/scan/discover"
+	"github.com/secruna/secruna/internal/scan/discover/gitindex"
+	"github.com/secruna/secruna/internal/scan/parse"
+	"github.com/secruna/secruna/internal/scan/report"
+	"github.com/secruna/secruna/internal/scan/rules"
+	"github.com/secruna/secruna/pkg/mcpid"
+)
+
+// BenchmarkScan10k times the stages of one repository unit over bench-10k
+// with every built-in rule (scan-engine §11.2, §11.3): walk, git index,
+// parse and model, rules, report. It reports the median of the iterations
+// per stage in seconds (unit "<stage>-s"), which tools/repo-checks/bench
+// compares with the stage budget and the stored baseline (NFR-0.5). The
+// stages are the steps of scanUnit; a change there must be mirrored here.
+// The bench-10k tree of tools/gen/benchrepo is the first argument after
+// -args, which the other test binaries of ./internal/scan/... ignore.
+// Without the fixture the benchmark fails: no fixture is no measurement.
+func BenchmarkScan10k(b *testing.B) {
+	dir := flag.Arg(0)
+	if dir == "" {
+		b.Fatal("no fixture: pass the bench-10k tree of tools/gen/benchrepo after -args")
+	}
+	var cat rules.Catalogue
+	all, err := cat.Rules()
+	if err != nil {
+		b.Fatal(err)
+	}
+	ctx := b.Context()
+	u, err := ResolveUnit(ctx, dir)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	stages := []string{"walk", "git-index", "parse-model", "rules", "report"}
+	times := map[string][]time.Duration{}
+	for b.Loop() {
+		mark := time.Now()
+		lap := func(stage string) {
+			now := time.Now()
+			times[stage] = append(times[stage], now.Sub(mark))
+			mark = now
+		}
+
+		parsers := newPool()
+		res := Result{Complete: true}
+		kinds := map[string]bool{}
+
+		idx := gitindex.LoadFile(ctx, u.Root, "")
+		if idx.State != gitindex.StateRead {
+			b.Fatalf("the git index of the fixture is %v", idx.State)
+		}
+		lap("git-index")
+
+		var patterns []discover.Pattern
+		rowOf := map[string]discover.Row{}
+		for _, r := range discover.Table() {
+			if r.Base != discover.BaseRepo || r.NotRead != "" {
+				continue
+			}
+			for _, p := range discover.RepoPatterns([]discover.Row{r}) {
+				if _, dup := rowOf[p.Client+"\x00"+p.Path]; !dup {
+					patterns, rowOf[p.Client+"\x00"+p.Path] = append(patterns, p), r
+				}
+			}
+		}
+		w, err := discover.NewWalker(discover.WalkConfig{Patterns: patterns, Tracked: idx.Tracked})
+		if err != nil {
+			b.Fatal(err)
+		}
+		wr, err := w.WalkWithLinks(ctx, u)
+		if err != nil {
+			b.Fatal(err)
+		}
+		addWalk(&res, u.ID, wr)
+		lap("walk")
+
+		files, err := withDiscoveryRows(wr.Files, rowOf)
+		if err != nil {
+			b.Fatal(err)
+		}
+		root, err := os.OpenRoot(u.Root)
+		if err != nil {
+			b.Fatal(err)
+		}
+		ui := parse.UnitInput{ID: u.ID, Kind: "repository", OS: runtime.GOOS, Mode: "local", Environment: environment(), Tracked: idx.Tracked}
+		ui.CodeownersFile, ui.Codeowners = codeowners(files)
+		ru, err := modelUnit(ctx, ui, files, mcpid.Context{Workspace: u.Root}, parse.TrustEnv{}, readUnder(root), &res, parsers)
+		_ = root.Close()
+		if err != nil {
+			b.Fatal(err)
+		}
+		ru.Workspace, ru.Facts = u.Root, runFacts(Options{})
+		ru.Facts.Inputs = append(ru.Facts.Inputs, "git_index")
+		lap("parse-model")
+
+		if err := runRules(ctx, all, ru, "repo", &res, kinds); err != nil {
+			b.Fatal(err)
+		}
+		parsers.close()
+		lap("rules")
+
+		in := report.Input{
+			Tool: report.Tool{
+				Version: "0.0.0", RulesVersion: "2026.11", RulesCount: len(all),
+				Feed: report.Feed{Version: 1, PublishedAt: "2026-11-01T00:00:00.000Z", Source: "embedded"},
+			},
+			Run:         report.Run{Scope: "repo", Mode: "local", Deterministic: true, Complete: res.Complete, IncompleteReason: res.IncompleteReason, FailOn: "none"},
+			Findings:    res.Findings,
+			Diagnostics: res.Diagnostics,
+			NotAssessed: res.NotAssessed,
+			Paths:       report.PathMap{Units: []report.UnitRoot{{ID: u.ID, Root: u.Root}}},
+		}
+		for _, uu := range res.Units {
+			in.Units = append(in.Units, report.Unit{ID: uu.ID, Kind: "repository", FilesExamined: uu.FilesExamined})
+			in.Run.FilesExamined += uu.FilesExamined
+		}
+		out, err := report.Assemble(in)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if out, err = report.Finish(out, report.RunFacts{Deterministic: true}); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := report.RenderJSON(out); err != nil {
+			b.Fatal(err)
+		}
+		lap("report")
+	}
+
+	for _, s := range stages {
+		d := slices.Clone(times[s])
+		slices.Sort(d)
+		b.ReportMetric(d[len(d)/2].Seconds(), s+"-s")
+	}
+}

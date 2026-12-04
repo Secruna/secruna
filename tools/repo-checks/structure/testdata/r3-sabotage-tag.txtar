@@ -1,0 +1,11 @@
+A pkg/ file behind a sabotage build tag (sabotage_x): the check also loads the graph with that tag set.
+-- pkg/b/b.go --
+//go:build !sabotage_x
+
+package b
+-- pkg/b/b_sabotage.go --
+//go:build sabotage_x
+
+package b
+
+import _ "os/exec"

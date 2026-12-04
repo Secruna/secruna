@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/event-batch/v1.json",
+  "title": "Device event upload batch",
+  "description": "Body of POST /v1/device/events (guard-runtime.md §14.4.1). Records are secruna.event/v1 without the local member; at most 500 records or 1 MiB.",
+  "type": "object",
+  "required": [
+    "schema",
+    "chain_id",
+    "first_seq",
+    "last_seq",
+    "gaps",
+    "skipped",
+    "records"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "secruna.event-batch/v1"
+    },
+    "chain_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "first_seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "last_seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "gaps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "from_seq",
+          "to_seq",
+          "count",
+          "last_hash",
+          "reason"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "from_seq": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "to_seq": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "last_hash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "reason": {
+            "enum": [
+              "queue_age",
+              "queue_size",
+              "retention"
+            ]
+          }
+        }
+      }
+    },
+    "skipped": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "seq",
+          "hash",
+          "reason"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "hash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "reason": {
+            "enum": [
+              "redaction_recheck",
+              "path_recheck"
+            ]
+          }
+        }
+      }
+    },
+    "records": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "$ref": "https://schemas.secruna.com/event/v1.json"
+      }
+    }
+  }
+}

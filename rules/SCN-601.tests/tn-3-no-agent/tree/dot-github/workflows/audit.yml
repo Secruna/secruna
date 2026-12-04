@@ -1,0 +1,6 @@
+on: issue_comment
+jobs:
+  audit:
+    permissions: write-all
+    steps:
+      - run: echo acme

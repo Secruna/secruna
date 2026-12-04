@@ -1,0 +1,8 @@
+A second module nested in the tree, in no graph that the check loads: go list ./... of the module skips it, so its
+files are unbuilt and the check fails closed instead of passing them unchecked.
+-- cmd/x/go.mod --
+module example.com/x
+
+go 1.27.0
+-- cmd/x/x.go --
+package x

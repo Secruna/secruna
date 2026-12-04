@@ -1,0 +1,2 @@
+# Committed Claude Code hooks are SCN-101, not SCN-303
+tracked: [.claude/settings.json]

@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeSubmitPrompt": [
+      {
+        "command": "/usr/local/libexec/acme/prompt-audit"
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": "/opt/homebrew/bin/secruna guard hook --client cursor --event preToolUse --home /var/db/secruna",
+        "timeout": 120,
+        "matcher": "*",
+        "failClosed": true
+      }
+    ],
+    "beforeShellExecution": [
+      {
+        "command": "/opt/homebrew/bin/secruna guard hook --client cursor --event beforeShellExecution --home /var/db/secruna",
+        "timeout": 120,
+        "failClosed": true
+      }
+    ],
+    "beforeMCPExecution": [
+      {
+        "command": "/opt/homebrew/bin/secruna guard hook --client cursor --event beforeMCPExecution --home /var/db/secruna",
+        "timeout": 120,
+        "failClosed": true
+      }
+    ],
+    "beforeReadFile": [
+      {
+        "command": "/opt/homebrew/bin/secruna guard hook --client cursor --event beforeReadFile --home /var/db/secruna",
+        "timeout": 120,
+        "failClosed": true
+      }
+    ],
+    "postToolUse": [
+      {
+        "command": "/opt/homebrew/bin/secruna guard hook --client cursor --event postToolUse --home /var/db/secruna",
+        "timeout": 10,
+        "matcher": "*"
+      }
+    ],
+    "postToolUseFailure": [
+      {
+        "command": "/opt/homebrew/bin/secruna guard hook --client cursor --event postToolUseFailure --home /var/db/secruna",
+        "timeout": 10,
+        "matcher": "*"
+      }
+    ],
+    "sessionStart": [
+      {
+        "command": "/opt/homebrew/bin/secruna guard hook --client cursor --event sessionStart --home /var/db/secruna",
+        "timeout": 10
+      }
+    ]
+  }
+}

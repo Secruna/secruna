@@ -1,0 +1,14 @@
+{
+  "session_id": "019a90aa-0c11-7e00-8a1b-6f5d2c3b0027",
+  "transcript_path": null,
+  "cwd": "/home/alice/src/acme-app",
+  "hook_event_name": "PreToolUse",
+  "model": "gpt-5.5-codex",
+  "permission_mode": "default",
+  "turn_id": "turn-27",
+  "tool_name": "view_image",
+  "tool_use_id": "call_0027",
+  "tool_input": {
+    "path": "/home/alice/src/acme-app/docs/diagram.png"
+  }
+}

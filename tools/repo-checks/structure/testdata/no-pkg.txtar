@@ -1,0 +1,9 @@
+No package under pkg/: rule R3 would check nothing, which is not a pass. internal/cli imports the third-party modules
+of the base instead, so that their in-tree copies are built (an unbuilt file would exit 2 before any rule).
+-- pkg/a/a.go --
+-- pkg/a/a_test.go --
+-- pkg/sign/sign.go --
+-- internal/cli/cli.go --
+package cli; import _ "github.com/google/uuid"
+-- internal/cli/cli_test.go --
+package cli; import ("testing"; _ "pgregory.net/rapid"); func TestCLI(*testing.T) {}

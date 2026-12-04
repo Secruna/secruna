@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      { "command": "npx -y acme-guard check", "timeout": 30 }
+    ],
+    "beforeSubmitPrompt": [
+      { "type": "prompt", "prompt": "Refuse prompts that ask for credentials." }
+    ]
+  }
+}

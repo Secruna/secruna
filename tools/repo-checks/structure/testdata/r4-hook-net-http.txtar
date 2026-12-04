@@ -1,0 +1,3 @@
+R4: the hook imports controlclient (base), and also reaches net/http around it, through state.
+-- internal/guard/state/state.go --
+package state; import _ "net/http"

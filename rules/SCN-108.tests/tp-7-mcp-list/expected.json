@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-108","severity":"high","confidence":"high","location":{"path":".claude/agents/acme.md"},"evidence":{"key":"mcpServers","kind":"agent"}}]

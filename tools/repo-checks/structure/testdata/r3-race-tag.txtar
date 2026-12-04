@@ -1,0 +1,9 @@
+Negative control: a race-constrained public-package test imports os/exec and must violate R3.
+-- pkg/b/b.go --
+package b
+-- pkg/b/race_test.go --
+//go:build race
+
+package b
+
+import _ "os/exec"

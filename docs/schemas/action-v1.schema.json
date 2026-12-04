@@ -1,0 +1,699 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/action/v1.json",
+  "title": "secruna.action/v1 — normalised Action",
+  "description": "One attempted agent tool call, normalised from a client hook payload by pkg/action (guard-classification.md). Exists in hook process memory, in `secruna guard explain --format json` output and in conformance vectors. It is never logged or uploaded as such: the event record (secruna.event/v1) carries a redacted projection. Members that do not apply are absent, never null. Readers ignore unknown members.",
+  "type": "object",
+  "required": [
+    "schema",
+    "client",
+    "native_event",
+    "native_tool",
+    "kind",
+    "session",
+    "cwd",
+    "repo",
+    "workspace_roots",
+    "paths",
+    "paths_unresolved",
+    "hosts",
+    "secrets",
+    "input_sha256",
+    "fingerprint"
+  ],
+  "properties": {
+    "schema": {
+      "const": "secruna.action/v1"
+    },
+    "client": {
+      "enum": [
+        "claude-code",
+        "cursor",
+        "codex"
+      ]
+    },
+    "client_version": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "From the payload (Cursor cursor_version) or from the install manifest; absent when unknown."
+    },
+    "native_event": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Hook event as the client names it (PreToolUse, beforeShellExecution, ...)."
+    },
+    "native_tool": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "The client's tool name. For Cursor events without a tool name the event-derived name: Shell (beforeShellExecution), Read (beforeReadFile), MCP:<tool> (beforeMCPExecution)."
+    },
+    "tool_use_id": {
+      "type": "string",
+      "maxLength": 256,
+      "description": "Absent on events that carry none (Cursor beforeShellExecution, beforeMCPExecution, beforeReadFile)."
+    },
+    "kind": {
+      "enum": [
+        "shell",
+        "file_read",
+        "file_write",
+        "mcp_call",
+        "net_fetch",
+        "subagent",
+        "other"
+      ]
+    },
+    "session": {
+      "type": "object",
+      "required": [
+        "mode",
+        "mode_source"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Client session or conversation id; absent when the payload has none."
+        },
+        "mode": {
+          "enum": [
+            "interactive",
+            "unattended"
+          ]
+        },
+        "mode_source": {
+          "enum": [
+            "env_explicit",
+            "env_ci",
+            "client_permission_mode",
+            "client_process",
+            "client_session_start",
+            "default"
+          ]
+        },
+        "client_permission_mode": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Verbatim from the payload (Claude Code, Codex); absent for Cursor."
+        },
+        "agent_type": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Claude Code agent_type when the call comes from a subagent."
+        }
+      },
+      "additionalProperties": false
+    },
+    "cwd": {
+      "$ref": "#/$defs/abs_path"
+    },
+    "repo": {
+      "type": "object",
+      "required": [
+        "remote"
+      ],
+      "properties": {
+        "root": {
+          "$ref": "#/$defs/abs_path"
+        },
+        "remote": {
+          "type": "string",
+          "pattern": "^(<local>|<none>|[a-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~-]+)+)$",
+          "description": "host/owner/name (more path segments allowed for GitLab groups and Azure DevOps), '<local>' for a repository without a usable remote, '<none>' when cwd is not inside a repository."
+        },
+        "branch": {
+          "type": "string",
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    "workspace_roots": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/abs_path"
+      },
+      "maxItems": 32,
+      "description": "Roots of the built-in scope 'workspace': the repository root (or cwd outside a repository) plus additional directories the client reports (Cursor workspace_roots)."
+    },
+    "shell": {
+      "type": "object",
+      "required": [
+        "command",
+        "dialect",
+        "class",
+        "tags",
+        "segments"
+      ],
+      "properties": {
+        "command": {
+          "type": "string",
+          "maxLength": 65536,
+          "description": "Raw command line as received (memory and explain only; redacted before logging)."
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "True when the input exceeded 64 KiB; the action is then class unknown with tag indirection."
+        },
+        "dialect": {
+          "enum": [
+            "posix",
+            "powershell",
+            "cmd"
+          ]
+        },
+        "parse_error": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Present when mvdan.cc/sh rejected the input."
+        },
+        "class": {
+          "$ref": "#/$defs/shell_class"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/shell_tag"
+          },
+          "uniqueItems": true
+        },
+        "segments": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "required": [
+              "program",
+              "class",
+              "tags",
+              "cwd"
+            ],
+            "properties": {
+              "program": {
+                "type": "string",
+                "maxLength": 256,
+                "description": "Base name of the program after unwrapping; '<dynamic>' when built from expansions; '<none>' for a pure assignment or redirection."
+              },
+              "subcommand": {
+                "type": "string",
+                "maxLength": 256,
+                "description": "Space-joined sub-command words matched by the table entry (for example 'pr create')."
+              },
+              "class": {
+                "$ref": "#/$defs/shell_class"
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/shell_tag"
+                },
+                "uniqueItems": true
+              },
+              "rule": {
+                "type": "string",
+                "maxLength": 128,
+                "description": "Id of the classification-table entry that decided, or 'policy:<layer>/<n>' for a policy classify entry."
+              },
+              "cwd": {
+                "$ref": "#/$defs/abs_path",
+                "description": "Tracked working directory at this segment (cd/pushd/popd)."
+              },
+              "wrappers": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                "description": "Unwrapped prefixes in order (env, sudo, sh -c, ...)."
+              },
+              "depth": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3,
+                "description": "Nesting depth: 0 top level, 1 inside a substitution or sh -c body, ..."
+              },
+              "paths": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/path_ref"
+                }
+              },
+              "hosts": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/host_ref"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "programs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "uniqueItems": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "paths": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "$ref": "#/$defs/path_ref"
+      },
+      "description": "Union of file-tool paths and shell segment paths, de-duplicated by (path, op)."
+    },
+    "paths_unresolved": {
+      "type": "boolean",
+      "description": "True when at least one path argument could not be resolved (unknown variable, glob, command substitution)."
+    },
+    "hosts": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/host_ref"
+      }
+    },
+    "mcp": {
+      "type": "object",
+      "required": [
+        "server",
+        "tool",
+        "arg_keys"
+      ],
+      "properties": {
+        "server": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Configured server name as the client reports it."
+        },
+        "server_identity": {
+          "type": "string",
+          "pattern": "^sl1:[0-9a-hjkmnp-tv-z]{26}$",
+          "description": "launch_id computed by pkg/mcpid (scan-engine.md) from the launch command or URL; absent when neither is available to the hook."
+        },
+        "identity_source": {
+          "enum": [
+            "payload_url",
+            "payload_command",
+            "client_config",
+            "unavailable"
+          ]
+        },
+        "server_source": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Claude Code mcp_server.source (plugin, sdk, user, project)."
+        },
+        "tool": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "arg_keys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "maxItems": 256,
+          "uniqueItems": true,
+          "description": "Top-level argument key names, sorted."
+        },
+        "args": {
+          "type": "object",
+          "description": "Argument values for local matchers (arg_equals, arg_matches). Memory and explain only; never logged or uploaded."
+        }
+      },
+      "additionalProperties": false
+    },
+    "fetch": {
+      "type": "object",
+      "required": [
+        "url"
+      ],
+      "properties": {
+        "url": {
+          "type": "string",
+          "maxLength": 8192
+        },
+        "method": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "query": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "WebSearch query text (memory only)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "subagent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "additionalProperties": false
+    },
+    "secrets": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "required": [
+          "pattern",
+          "where"
+        ],
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "pattern": "^(custom:)?[a-z][a-z0-9_]{1,63}$"
+          },
+          "where": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Location label: command, tool_input.<key path>, url, header:<name>."
+          },
+          "fingerprint": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "description": "SHA-256 of the secret value; memory and explain only (allow-list matching). Never logged."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "time": {
+      "type": "object",
+      "required": [
+        "local",
+        "weekday",
+        "utc_offset_min"
+      ],
+      "properties": {
+        "local": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}$"
+        },
+        "weekday": {
+          "enum": [
+            "mon",
+            "tue",
+            "wed",
+            "thu",
+            "fri",
+            "sat",
+            "sun"
+          ]
+        },
+        "utc_offset_min": {
+          "type": "integer",
+          "minimum": -840,
+          "maximum": 840
+        }
+      },
+      "additionalProperties": false
+    },
+    "identity": {
+      "type": "object",
+      "description": "From the verified membership document; absent when the device is not enrolled.",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "pattern": "^usr_[0-9a-hjkmnp-tv-z]{26}$"
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^dev_[0-9a-hjkmnp-tv-z]{26}$"
+        },
+        "teams": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 128
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "input_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "SHA-256 of the JCS form of the client's raw tool input object (conventions.md §4.2)."
+    },
+    "fingerprint": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "action_fingerprint per conventions.md §4.2."
+    },
+    "bindings": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Content bindings of fingerprint version 2 (decision W5-35, ADR 0024, SG-32; canonical text conventions.md §4.2). Present only on the approver-routed path (guard-runtime.md §4.6); members that do not apply are absent.",
+      "properties": {
+        "git.head": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$",
+          "description": "Commit of HEAD for git push and publish-class commands in a work tree."
+        },
+        "git.remote_url": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Normalised URL of the remote the command names (guard-classification.md §5)."
+        },
+        "file.sha256": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "required": [
+              "path",
+              "sha256"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            }
+          },
+          "description": "Executable or first path argument inside the workspace, each at most 1 MiB, sorted by path."
+        },
+        "file.unbound": {
+          "const": true,
+          "description": "Set instead of hashing when a file exceeds 1 MiB or more than 8 files apply."
+        },
+        "env.sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "description": "SHA-256 of the JCS object of the fixed variable list of threat-model.md §7.4 (names to values); values never leave the device."
+        },
+        "mcp.launch_id": {
+          "type": "string",
+          "pattern": "^sl1:[0-9a-hjkmnp-tv-z]{26}$"
+        },
+        "mcp.tool_hash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      },
+      "not": {
+        "required": [
+          "file.sha256",
+          "file.unbound"
+        ]
+      }
+    },
+    "fingerprint_v2": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "Version-2 fingerprint (conventions.md §4.2: the version-1 members with \"v\": 2 plus \"bindings\"). Present together with bindings; used for approver-routed requests only. Local grants use fingerprint (version 1)."
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "shell"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "mcp_call"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "mcp"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "net_fetch"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "fetch"
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "abs_path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^(/|[a-z]:/|//)",
+      "description": "Normalised absolute path: forward slashes; Windows drive letters lower case ('c:/'); UNC as '//server/share/...'."
+    },
+    "shell_class": {
+      "enum": [
+        "read",
+        "local",
+        "unknown",
+        "publish",
+        "outbound"
+      ]
+    },
+    "shell_tag": {
+      "enum": [
+        "destructive",
+        "install",
+        "credential_access",
+        "network",
+        "privilege",
+        "indirection",
+        "self_modify",
+        "history_rewrite"
+      ]
+    },
+    "path_ref": {
+      "type": "object",
+      "required": [
+        "path",
+        "op",
+        "source"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/abs_path"
+        },
+        "op": {
+          "enum": [
+            "read",
+            "write"
+          ]
+        },
+        "source": {
+          "enum": [
+            "tool",
+            "argument",
+            "redirection",
+            "cd",
+            "option",
+            "attachment",
+            "mcp_argument"
+          ]
+        },
+        "exists": {
+          "type": "boolean"
+        },
+        "symlink_resolved": {
+          "type": "boolean",
+          "description": "True when the path was rewritten by resolving a symbolic link."
+        },
+        "arg_pointer": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "For source mcp_argument: JSON pointer of the argument value the path came from (SG-5, guard-classification.md §3.4)."
+        },
+        "operand_role": {
+          "enum": [
+            "target",
+            "source",
+            "link_target",
+            "archive_target",
+            "option_value",
+            "directory"
+          ],
+          "description": "Role of the operand in its segment (SG-4): every role is checked against scopes guard and secrets by builtin/guard-state."
+        }
+      },
+      "additionalProperties": false
+    },
+    "host_ref": {
+      "type": "object",
+      "required": [
+        "host"
+      ],
+      "properties": {
+        "host": {
+          "type": "string",
+          "pattern": "^(<unknown>|[a-z0-9.-]{1,253}|\\[[0-9a-f:.]+\\])$",
+          "description": "Lower-case host name, IDNA A-label form; IPv6 in brackets; '<unknown>' when a network-capable program's destination is not syntactically visible."
+        },
+        "scheme": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9+.-]{0,15}$"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "source": {
+          "enum": [
+            "url",
+            "argument",
+            "git_remote",
+            "ssh_target",
+            "registry_default",
+            "tool",
+            "mcp_argument"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "dependentRequired": {
+    "fingerprint_v2": [
+      "bindings"
+    ],
+    "bindings": [
+      "fingerprint_v2"
+    ]
+  }
+}

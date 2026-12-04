@@ -1,0 +1,521 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package parse
+
+import (
+	"context"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/secruna/secruna/internal/scan/model"
+	scanrules "github.com/secruna/secruna/internal/scan/rules"
+	"github.com/secruna/secruna/pkg/classify"
+)
+
+// KindCommand is the node kind of one executable string (scan-engine §3.4).
+const KindCommand = "command"
+
+// The source_kind values of a command node (scan-engine §3.4).
+const (
+	cmdHook     = "hook"
+	cmdHelper   = "helper"
+	cmdMCP      = "mcp_server"
+	cmdSetup    = "setup_script"
+	cmdNotify   = "notify"
+	cmdScript   = "script_line"
+	cmdProfile  = "profile_line"
+	cmdAlias    = "alias"
+	cmdGHA      = "gha_run"
+	cmdFollowed = "followed_script"
+)
+
+// profileNames are the base names of the POSIX-family shell profiles of
+// §2.2.6; PowerShell profiles are not modelled yet.
+var profileNames = []string{".zshrc", ".zprofile", ".bashrc", ".bash_profile", ".profile", "config.fish"} //nolint:gochecknoglobals // immutable data list
+
+// CommandInput is what the command producer reads besides the unit's files.
+type CommandInput struct {
+	// Nodes are the unit's nodes; the hook and mcp_server nodes among them
+	// are the hook, mcp_server and helper sources.
+	Nodes []model.Node
+	// ReadFile reads a unit-relative file of the unit and returns at most
+	// limit+1 bytes of it. It is used only to follow a tracked script; nil
+	// follows nothing (every script to follow is then recorded unparsed).
+	// The reader must confine resolution to the unit root, including symlinks
+	// in every path component, and return an error for links leaving it.
+	// This must hold at read time even for paths absent from discovery or
+	// changed since discovery. A refusal yields an Unparsed command record.
+	ReadFile func(path string, limit int64) ([]byte, error)
+}
+
+// cmdSource is one executable string and where it came from.
+type cmdSource struct {
+	kind, ref string
+	line      int
+	column    int
+	text      string
+	// known is false when the string could not be determined (not a
+	// string, truncated); every field derived from it is then Unknown.
+	known bool
+	// fallback is set when the shell parser fell back to lines or cut the
+	// line; rules then cap their confidence (§3.1 rule 5).
+	fallback bool
+	// dir is the unit-relative directory a relative script path resolves
+	// from; "" is the unit root.
+	dir string
+	// lineText is the whole profile line of an alias, whose text is only
+	// the alias body; it anchors the finding (scan-engine §5.5). Empty
+	// for every other kind.
+	lineText string
+}
+
+type commandProducer struct {
+	ctx context.Context
+	u   UnitInput
+	in  CommandInput
+	out Produced
+	// followed are the scripts already followed or refused for the cap; a
+	// script is followed once per unit.
+	followed map[string]bool
+}
+
+// ModelCommands builds one command node per executable string of the unit
+// (scan-engine §3.4): hook commands and MCP stdio command lines and
+// helpers from in.Nodes, then per file in walk order Cursor setup scripts,
+// Codex notify, workflow run: lines, shell profile lines and aliases, and
+// script and recipe lines. A command that runs a tracked script of the unit
+// is followed by the followed_script nodes of that script's first 200 lines
+// (model_command_follow.go). Nothing is executed. A file that does not parse
+// yields no node and an Unparsed record naming command.
+func ModelCommands(ctx context.Context, u UnitInput, in CommandInput) Produced {
+	p := &commandProducer{ctx: ctx, u: u, in: in, followed: map[string]bool{}}
+	for _, n := range in.Nodes {
+		switch n.Kind {
+		case KindHook:
+			// A handler of unknown type may run a command: its node has
+			// Unknown fields (command_line is Unknown) rather than none.
+			if t, ok := nodeField(n, "handler_type").Str(); t == "command" || !ok {
+				p.emit(n, valueSource(cmdHook, "", nodeField(n, "command_line")), model.NewNull(model.Loc{}))
+			}
+		case KindMCPServer:
+			p.fromMCP(n)
+		}
+	}
+	for _, f := range u.Files {
+		if len(f.Keys) == 0 {
+			p.fromFile(f)
+		}
+	}
+	return p.out
+}
+
+// nodeField is a field of n, null when absent.
+func nodeField(n model.Node, key string) model.Value {
+	for _, m := range n.Fields {
+		if m.Key == key {
+			return m.Value
+		}
+	}
+	return model.NewNull(model.Loc{})
+}
+
+// valueSource is the source of a model string value; ref defaults to the
+// value's line.
+func valueSource(kind, ref string, v model.Value) cmdSource {
+	s := cmdSource{kind: kind, ref: ref, line: v.Loc().Line, column: v.Loc().Col}
+	if ref == "" {
+		s.ref = lineRef(s.line)
+	}
+	s.text, s.known = v.Str()
+	return s
+}
+
+func lineRef(line int) string { return ShellCommand{Line: line}.Key() }
+
+// fromMCP emits the stdio command line of an MCP entry, its program and
+// arguments shell-quoted, and each helper command.
+func (p *commandProducer) fromMCP(n model.Node) {
+	null := model.NewNull(model.Loc{})
+	key, _ := nodeField(n, "key").Str()
+	if cmd := nodeField(n, "command"); cmd.Kind() != model.KindNull {
+		p.emit(n, valueSource(cmdMCP, key, commandLine(str("command"), cmd, nodeField(n, "args"))), null)
+	}
+	for _, h := range nodeField(n, "helper_commands").Items() {
+		k, _ := h.Get("key")
+		ks, _ := k.Str()
+		c, _ := h.Get("command")
+		p.emit(n, valueSource(cmdHelper, key+"/"+ks, c), null)
+	}
+}
+
+// fromFile emits the commands of one file chosen by its client, path and
+// scope.
+func (p *commandProducer) fromFile(f FileInput) {
+	base := path.Base(f.Path)
+	switch {
+	case f.Settings && f.Client == ClientClaudeCode && (f.Format == "json" || f.Format == "jsonc"):
+		p.claudeHelpers(f)
+	case f.Client == "cursor" && (f.Path == ".cursor/environment.json" || f.Path == ".cursor/worktrees.json"):
+		p.setupScripts(f)
+	case f.Client == "codex" && f.Format == "toml" && base != "requirements.toml":
+		p.notify(f)
+	case strings.HasPrefix(f.Path, ".github/workflows/") &&
+		(strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".yaml")):
+		p.workflow(f)
+	case f.Scope == model.ScopeUser && slices.Contains(profileNames, base):
+		p.shellFile(f, cmdProfile, "")
+	case isRepoScope(f.Scope) && isScriptFile(base):
+		dir := ""
+		if !isShellScript(base) && path.Dir(f.Path) != "." {
+			dir = path.Dir(f.Path) // package.json and recipes run in their directory
+		}
+		p.shellFile(f, cmdScript, dir)
+	}
+}
+
+func isShellScript(base string) bool {
+	ext := path.Ext(base)
+	return ext == ".sh" || ext == ".bash" || ext == ".zsh"
+}
+
+// isScriptFile reports whether base names a file of §2.2.6 that the shell
+// parser reads (extractScripts).
+func isScriptFile(base string) bool {
+	lower := strings.ToLower(base)
+	return isShellScript(base) || base == "package.json" || lower == "makefile" || base == "GNUmakefile" ||
+		strings.HasSuffix(lower, ".mk") || lower == "justfile" || lower == ".justfile" ||
+		strings.HasSuffix(lower, ".just") || lower == "taskfile.yml" || lower == "taskfile.yaml" ||
+		lower == "dockerfile" || lower == "containerfile" || strings.HasPrefix(lower, "dockerfile.") ||
+		strings.HasSuffix(lower, ".dockerfile")
+}
+
+func (p *commandProducer) unparsed(file string) {
+	p.out.Unparsed = append(p.out.Unparsed, Unparsed{Unit: p.u.ID, Path: file, Kinds: []string{KindCommand}})
+}
+
+func (p *commandProducer) input(f FileInput) Input {
+	return Input{Unit: p.u.ID, Path: f.Path, Data: f.Data}
+}
+
+// shellFile emits one node per command line of a script, recipe or profile
+// file; a profile's alias definitions are alias nodes of their bodies.
+func (p *commandProducer) shellFile(f FileInput, kind, dir string) {
+	doc, diags := Shell(p.ctx, p.input(f))
+	p.out.Diagnostics = append(p.out.Diagnostics, diags...)
+	if doc == nil {
+		p.unparsed(f.Path)
+		return
+	}
+	p.emitShell(commonNode(p.u, f, KindCommand), doc, kind, dir, model.NewNull(model.Loc{}))
+}
+
+func (p *commandProducer) emitShell(common model.Node, doc *ShellDoc, kind, dir string, by model.Value) {
+	for _, c := range doc.Commands {
+		s := cmdSource{
+			kind: kind, ref: c.Key(), line: c.Line, text: c.Text, known: true, fallback: c.Fallback || c.Truncated,
+			dir: dir,
+		}
+		bodies, isAlias := aliasBodies(c.Text)
+		if kind != cmdProfile || !isAlias {
+			p.emit(common, s, by)
+			continue
+		}
+		for _, b := range bodies {
+			s.kind, s.text, s.lineText = cmdAlias, b, c.Text
+			p.emit(common, s, by)
+		}
+	}
+}
+
+// aliasBodies returns the bodies of an alias name=body … statement.
+func aliasBodies(text string) ([]string, bool) {
+	parsed, err := classify.Parse(text)
+	if err != nil || len(parsed.Segments) != 1 || parsed.Segments[0].Program != "alias" {
+		return nil, false
+	}
+	var out []string
+	for _, a := range parsed.Segments[0].Args {
+		if _, body, ok := strings.Cut(a, "="); ok {
+			out = append(out, body)
+		}
+	}
+	return out, true
+}
+
+// setupScripts emits the Cursor setup commands: install, start and
+// terminals[].command of environment.json, setup-worktree and
+// setup-worktree-unix (a string or a list) of worktrees.json. The exact keys
+// are TBC-INT (scan-rules-catalogue SCN-203).
+func (p *commandProducer) setupScripts(f FileInput) {
+	tree, diags := JSONC(p.ctx, p.input(f))
+	p.out.Diagnostics = append(p.out.Diagnostics, diags...)
+	if tree == nil || tree.Root.Kind != KindObject {
+		p.unparsed(f.Path)
+		return
+	}
+	var vals []*Node
+	if path.Base(f.Path) == "environment.json" {
+		vals = append(vals, tree.Root.Get("install"), tree.Root.Get("start"))
+		if t := tree.Root.Get("terminals"); t != nil && t.Kind == KindArray {
+			for _, e := range t.Elements {
+				vals = append(vals, e.Get("command"))
+			}
+		}
+	} else {
+		for _, k := range []string{"setup-worktree", "setup-worktree-unix"} {
+			if v := tree.Root.Get(k); v != nil && v.Kind == KindArray {
+				vals = append(vals, v.Elements...)
+			} else {
+				vals = append(vals, v)
+			}
+		}
+	}
+	common := commonNode(p.u, f, KindCommand)
+	for _, v := range vals {
+		if v != nil {
+			s := cmdSource{kind: cmdSetup, ref: v.Pointer, line: v.Start.Line, text: v.String}
+			s.known = v.Kind == KindString && !v.Truncated
+			p.emit(common, s, model.NewNull(model.Loc{}))
+		}
+	}
+}
+
+// claudeHelpers emits the helper commands of a Claude Code settings file
+// (scan-rules-catalogue SCN-107): statusLine.command and
+// fileSuggestion.command unless type names another type, then the value of
+// each key of the data list claude_helper_keys, in list order. A value that
+// is not a string gives a node whose fields are Unknown. Diagnostics of the
+// file come from the settings producer.
+func (p *commandProducer) claudeHelpers(f FileInput) {
+	tree, _ := JSONC(p.ctx, p.input(f))
+	if tree == nil || tree.Root.Kind != KindObject {
+		p.unparsed(f.Path)
+		return
+	}
+	common := commonNode(p.u, f, KindCommand)
+	helper := func(ref string, at, v *Node) {
+		s := cmdSource{kind: cmdHelper, ref: ref, line: at.Start.Line}
+		if v != nil {
+			s.line, s.text, s.known = v.Start.Line, v.String, v.Kind == KindString && !v.Truncated
+		}
+		p.emit(common, s, model.NewNull(model.Loc{}))
+	}
+	for _, k := range []string{"statusLine", "fileSuggestion"} {
+		obj := tree.Root.Get(k)
+		if obj == nil {
+			continue
+		}
+		if t := obj.Get("type"); t != nil && t.Kind == KindString && t.String != "command" {
+			continue
+		}
+		helper(obj.Pointer+"/command", obj, obj.Get("command"))
+	}
+	for _, k := range scanrules.BuiltinListValues("claude_helper_keys") {
+		if v := tree.Root.Get(k); v != nil {
+			helper(v.Pointer, v, v)
+		}
+	}
+}
+
+// notify emits Codex notify, a list of program and arguments, joined
+// shell-quoted. Diagnostics of the file come from the settings producer.
+func (p *commandProducer) notify(f FileInput) {
+	doc, _ := TOML(p.ctx, p.input(f))
+	if doc == nil {
+		p.unparsed(f.Path)
+		return
+	}
+	v, st := tomlValue(doc.Root, "").Get("notify")
+	if st == model.StatusAbsent {
+		return
+	}
+	s := cmdSource{kind: cmdNotify, ref: "notify", line: v.Loc().Line, column: v.Loc().Col}
+	items := v.Items()
+	s.known = v.Kind() == model.KindList && len(items) > 0
+	parts := make([]string, 0, len(items))
+	for _, it := range items {
+		w, ok := it.Str()
+		s.known = s.known && ok
+		parts = append(parts, shellQuote(w))
+	}
+	s.text = strings.Join(parts, " ")
+	p.emit(commonNode(p.u, f, KindCommand), s, model.NewNull(model.Loc{}))
+}
+
+// workflow emits the command lines of every jobs.<id>.steps[].run of a
+// workflow. A block scalar's text starts on the line after its indicator.
+func (p *commandProducer) workflow(f FileInput) {
+	in := p.input(f)
+	doc, diags := YAML(p.ctx, in)
+	p.out.Diagnostics = append(p.out.Diagnostics, diags...)
+	if doc == nil {
+		p.unparsed(f.Path)
+		return
+	}
+	if doc.Root == nil {
+		return
+	}
+	var scripts []Script
+	var sources []model.Node
+	stepsModel := p.in.Nodes
+	if !slices.ContainsFunc(stepsModel, func(n model.Node) bool { return n.File == f.Path && n.Kind == KindStep }) {
+		stepsModel = ModelWorkflowSteps(p.ctx, p.u, f, StepInput{}).Nodes
+	}
+	if jobs := doc.Root.child("jobs"); jobs != nil && jobs.Kind == YAMLMap {
+		for _, job := range jobs.Members {
+			steps := job.Value.child("steps")
+			if steps == nil || steps.Kind != YAMLSeq {
+				continue
+			}
+			for index, step := range steps.Elems {
+				run := step.child("run")
+				if run == nil || run.Kind == YAMLMap || run.Kind == YAMLSeq {
+					continue
+				}
+				block := blockScalar(f.Data, run.Pos)
+				first := run.Pos.Line
+				if block {
+					first++
+				}
+				scripts = append(scripts, NewScript(run.Text, first, block))
+				common := commonNode(p.u, f, KindCommand)
+				for _, n := range stepsModel {
+					id, _ := nodeField(n, "job").Str()
+					i, ok := nodeField(n, "index").Int()
+					if n.File == f.Path && n.Kind == KindStep && id == job.Name && ok && i == int64(index) {
+						common.Fields = n.Fields
+						break
+					}
+				}
+				sources = append(sources, common)
+			}
+		}
+	}
+	sd, more := ShellScripts(p.ctx, in, scripts)
+	p.out.Diagnostics = append(p.out.Diagnostics, more...)
+	if sd == nil {
+		p.unparsed(f.Path)
+		return
+	}
+	for _, c := range sd.Commands {
+		for i, script := range scripts {
+			if slices.Contains(script.Lines, c.Line) {
+				p.emitShell(sources[i], &ShellDoc{Commands: []ShellCommand{c}}, cmdGHA, "", model.NewNull(model.Loc{}))
+				break
+			}
+		}
+	}
+}
+
+// blockScalar reports whether the YAML value at pos starts with a block
+// scalar indicator (| or >).
+func blockScalar(data []byte, pos YAMLPos) bool {
+	lines := strings.Split(string(data), "\n")
+	if pos.Line < 1 || pos.Line > len(lines) {
+		return false
+	}
+	rs := []rune(lines[pos.Line-1])
+	c := pos.Column - 1
+	return c >= 0 && c < len(rs) && (rs[c] == '|' || rs[c] == '>')
+}
+
+// emit appends the command node of s with the common fields of common, and
+// follows the tracked script it runs unless s is itself a followed line.
+func (p *commandProducer) emit(common model.Node, s cmdSource, by model.Value) {
+	n := common
+	n.Kind, n.AlsoReadBy = KindCommand, slices.Clone(common.AlsoReadBy)
+	fields, follow := commandFields(p.u, s)
+	n.Fields = append(fields, model.Member{Key: "invoked_by", Value: by})
+	if s.kind == cmdAlias {
+		l := model.Loc{Line: s.line, Col: s.column}
+		n.Fields = append(n.Fields, model.Member{Key: "source_line", Value: model.NewString(s.lineText, "command_line", l)})
+	}
+	if s.kind == cmdGHA {
+		for _, key := range []string{"workflow", "job", "index", "workflow_triggers", "job_permissions_effective", "job_reachable_secrets", "job_secrets_inherit"} {
+			v, status := common.Root().Get(key)
+			if status != model.StatusFound {
+				v = model.NewUnknown(reasonUnparsed, model.Loc{})
+			}
+			n.Fields = append(n.Fields, model.Member{Key: key, Value: v})
+		}
+	}
+	p.out.Nodes = append(p.out.Nodes, n)
+	if follow != "" && s.kind != cmdFollowed {
+		p.follow(n, s, follow)
+	}
+}
+
+// commandFields maps a source to the command fields, in a fixed order, and
+// returns the script to follow ("" for none). Program, tokens and segments
+// come from pkg/classify; a string that is not known or does not parse makes
+// them Unknown and sets parse_fallback.
+func commandFields(u UnitInput, s cmdSource) ([]model.Member, string) {
+	l := model.Loc{Line: s.line, Col: s.column}
+	unknown := model.NewUnknown(reasonUnparsed, l)
+	cmdLine, program, sub, tokens, segs := unknown, unknown, unknown, unknown, unknown
+	class, tags := str(string(classify.ClassUnknown)), names([]string{classify.TagIndirection})
+	fallback, tracked, script := true, unknown, ""
+	if s.known {
+		cmdLine = model.NewString(s.text, "command_line", l)
+		c := classify.Classify(s.text, classify.Scope{}, nil)
+		class, tags, fallback = str(string(c.Class)), names(c.Tags), s.fallback || c.ParseError != ""
+		if parsed, err := classify.Parse(s.text); c.ParseError == "" && err == nil {
+			program, sub, tokens = model.NewNull(l), model.NewNull(l), model.NewList(nil, l)
+			if len(c.Segments) > 0 {
+				program, sub = model.NewString(c.Segments[0].Program, "", l), optText(c.Segments[0].Subcommand, l)
+			}
+			if len(parsed.Segments) > 0 {
+				tokens = names(append([]string{parsed.Segments[0].Program}, parsed.Segments[0].Args...))
+			}
+			segs = segmentList(c.Segments, l)
+		}
+		tracked, script = runsTrackedScript(u, s)
+	}
+	scriptPath, follow := model.NewNull(l), ""
+	if script != "" {
+		scriptPath = model.NewString(script, "", l)
+		if b, ok := tracked.Bool(); ok && b {
+			follow = script
+		}
+	}
+	return []model.Member{
+		{Key: "source_kind", Value: str(s.kind)},
+		{Key: "source_ref", Value: model.NewString(s.ref, "", l)},
+		{Key: "line", Value: model.NewInt(int64(s.line), l)},
+		{Key: "command_line", Value: cmdLine},
+		{Key: "program", Value: program},
+		{Key: "subcommand", Value: sub},
+		{Key: "tokens", Value: tokens},
+		{Key: "class", Value: class},
+		{Key: "tags", Value: tags},
+		{Key: "segments", Value: segs},
+		{Key: "parse_fallback", Value: model.NewBool(fallback, l)},
+		{Key: "runs_tracked_script", Value: tracked},
+		{Key: "script_path", Value: scriptPath},
+	}, follow
+}
+
+// optText is s, or null when s is empty.
+func optText(s string, l model.Loc) model.Value {
+	if s == "" {
+		return model.NewNull(l)
+	}
+	return model.NewString(s, "", l)
+}
+
+// segmentList maps the classified segments of a command.
+func segmentList(segs []classify.SegmentResult, l model.Loc) model.Value {
+	items := make([]model.Value, len(segs))
+	for i, s := range segs {
+		items[i] = model.NewMap([]model.Member{
+			{Key: "program", Value: model.NewString(s.Program, "", l)},
+			{Key: "subcommand", Value: optText(s.Subcommand, l)},
+			{Key: "class", Value: str(string(s.Class))},
+			{Key: "tags", Value: names(s.Tags)},
+			{Key: "depth", Value: model.NewInt(int64(s.Depth), l)},
+		}, l)
+	}
+	return model.NewList(items, l)
+}

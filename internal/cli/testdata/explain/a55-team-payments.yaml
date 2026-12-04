@@ -1,0 +1,8 @@
+version: 1
+name: payments
+mode: enforce
+rules:
+  - id: push-to-main-needs-lead
+    when: {kind: shell, program: git, subcommand: push, args_match: [main]}
+    then: {ask: {approvers: payments-leads}}
+    reason: "Push to the main branch of a payments repository."

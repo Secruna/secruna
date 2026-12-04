@@ -1,0 +1,22 @@
+[
+  {
+    "rule_id": "SCN-702",
+    "severity": "high",
+    "unit": "user",
+    "fingerprint": "sha256:6a21dd097845cc44e073897f49071f170a50c54f2616a4dae9f5dba106f0486d",
+    "scope": "user",
+    "location": {
+      "path": "~/.zshrc",
+      "start_line": 3
+    },
+    "evidence": {
+      "file": "~/.zshrc",
+      "line": 3,
+      "tool": "claude",
+      "command_redacted": "claude --dangerously-skip-permissions",
+      "context": "profile-alias",
+      "source_kind": "alias",
+      "severity_modifiers": []
+    }
+  }
+]

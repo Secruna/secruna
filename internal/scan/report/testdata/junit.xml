@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="acme/a" tests="7" failures="2" skipped="0">
+    <testcase name="SCN-101" classname="acme/a">
+      <failure message="Rule critical: acme">config.json:1&#xA;Review configuration.</failure>
+    </testcase>
+    <testcase name="SCN-102" classname="acme/a">
+      <failure message="Rule high: acme">config.json:2&#xA;Review configuration.</failure>
+    </testcase>
+    <testcase name="SCN-103" classname="acme/a"></testcase>
+    <testcase name="SCN-104" classname="acme/a"></testcase>
+    <testcase name="SCN-105" classname="acme/a"></testcase>
+    <testcase name="SCN-106" classname="acme/a"></testcase>
+    <testcase name="SCN-107" classname="acme/a"></testcase>
+  </testsuite>
+  <testsuite name="acme/b" tests="7" failures="0" skipped="1">
+    <testcase name="SCN-101" classname="acme/b"></testcase>
+    <testcase name="SCN-102" classname="acme/b"></testcase>
+    <testcase name="SCN-103" classname="acme/b"></testcase>
+    <testcase name="SCN-104" classname="acme/b"></testcase>
+    <testcase name="SCN-105" classname="acme/b"></testcase>
+    <testcase name="SCN-106" classname="acme/b">
+      <skipped message="input_unparsed"></skipped>
+    </testcase>
+    <testcase name="SCN-107" classname="acme/b"></testcase>
+  </testsuite>
+</testsuites>

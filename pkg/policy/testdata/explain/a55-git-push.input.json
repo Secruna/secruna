@@ -1,0 +1,37 @@
+{
+  "decision": "decision-ask-approvers.json",
+  "client": "",
+  "args": [["push", "origin", "main"]],
+  "per_client": [
+    {"client": "claude-code", "note": "hook (waits for Control)"},
+    {"client": "cursor", "note": "hook (waits for Control)"},
+    {"client": "codex", "note": "hook (waits for Control)"}
+  ],
+  "action": {
+    "schema": "secruna.action/v1",
+    "client": "claude-code",
+    "native_event": "PreToolUse",
+    "native_tool": "Bash",
+    "kind": "shell",
+    "session": {"mode": "interactive", "mode_source": "default"},
+    "cwd": "/home/alice/payments-api",
+    "repo": {"root": "/home/alice/payments-api", "remote": "github.com/acme/payments-api", "branch": "main"},
+    "workspace_roots": ["/home/alice/payments-api"],
+    "shell": {
+      "command": "git push origin main",
+      "dialect": "posix",
+      "class": "publish",
+      "tags": ["network"],
+      "segments": [
+        {"program": "git", "subcommand": "push", "class": "publish", "tags": ["network"], "rule": "git.push", "cwd": "/home/alice/payments-api"}
+      ]
+    },
+    "paths": [],
+    "paths_unresolved": false,
+    "hosts": [{"host": "github.com", "scheme": "ssh", "source": "git_remote"}],
+    "secrets": [],
+    "identity": {"teams": ["payments"]},
+    "input_sha256": "sha256:42af724ac992ba6cf17f09474505f6cb4ae9e056d9ed0f61cd07e51bf6f938b9",
+    "fingerprint": "sha256:3e1f9a7b5c3d1e0f2a4b6c8d0e2f4a6b8c0d2e4f6a8b0c2d4e6f8a0b2c4d6e8f"
+  }
+}

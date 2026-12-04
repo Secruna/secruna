@@ -1,0 +1,3 @@
+{
+  "apiKey": "{{secret:password_pair:1}}"
+}

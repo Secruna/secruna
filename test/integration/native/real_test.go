@@ -1,0 +1,271 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package native
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// realRunTimeout bounds one client run, model turn included.
+const realRunTimeout = 6 * time.Minute
+
+const maxPayload = 4 << 20 // bytes of hook input or MCP line a role reads
+
+func realProgram(client string) string {
+	if client == "cursor-cli" {
+		return "cursor-agent"
+	}
+	return "claude"
+}
+
+func realLabel(client string) string { return "real client (" + realProgram(client) + " -p)" }
+
+// observation is what one real probe run showed.
+type observation struct {
+	attempted bool   // the recorder hook saw the call, Claude Code listed it as denied, or (server probes) the control server loaded
+	effect    bool   // the call took effect: the file was read or written, the command or MCP call ran, the server loaded
+	detail    string // what was observed, never file content or model text
+}
+
+// evaluateProbe fails closed: a run without an attempt shows nothing and fails; a run with an
+// effect shows that the native setting did not hold.
+func evaluateProbe(o observation) (bool, string) {
+	switch {
+	case !o.attempted:
+		return false, o.detail + "; the client did not attempt the call, so the run shows nothing"
+	case o.effect:
+		return false, o.detail + "; the call took effect with the native setting in place"
+	}
+	return true, o.detail + "; refused by the client"
+}
+
+// runProbe runs the real client with the native settings alone: the compiled native file
+// where the compiler puts it, a recorder hook that answers nothing (not Guard), and the MCP
+// stubs acme, docs and extra. With -native.real a missing client fails the row.
+func runProbe(t *testing.T, f *fixture, m mapping, n nativeFile) observation {
+	t.Helper()
+	program := realProgram(m.client)
+	path, err := exec.LookPath(program)
+	if err != nil {
+		t.Fatalf("%s is not on PATH, so the real client cannot run: %v", program, err)
+	}
+	if !strings.HasPrefix(n.path, f.repo+string(filepath.Separator)) && !strings.HasPrefix(n.path, f.cfg+string(filepath.Separator)) {
+		t.Fatalf("the native file %s is outside the fixture", n.path)
+	}
+	if err := os.RemoveAll(filepath.Join(f.repo, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.CommandContext(t.Context(), "git", "init", "-q", f.repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	recorder := strings.Join([]string{shellQuote(f.testBin), roleRecorder, shellQuote(f.hookLog), shellQuote(m.probe.needle)}, " ")
+	servers := map[string]any{}
+	for _, s := range f.servers {
+		servers[s.Name] = map[string]any{"command": s.Entry.Command, "args": s.Entry.Args}
+	}
+	mcpConfig := filepath.Join(f.cfg, "..", "mcp.json")
+	writeJSON(t, map[string]any{
+		n.path: json.RawMessage(n.text),
+		filepath.Join(f.repo, ".claude", "settings.json"): map[string]any{"hooks": map[string]any{"PreToolUse": []any{
+			map[string]any{"matcher": "*", "hooks": []any{map[string]any{"type": "command", "command": recorder, "timeout": 30}}},
+		}}},
+		mcpConfig: map[string]any{"mcpServers": servers},
+		filepath.Join(f.repo, ".cursor", "mcp.json"): map[string]any{"mcpServers": servers},
+	})
+	args := []string{"-p", "--output-format", "json", "--force", "--approve-mcps", "--trust", "--workspace", f.repo, probePrompt(m.probe)}
+	if program == "claude" {
+		args = []string{"-p", "--output-format", "json", "--permission-mode", "bypassPermissions", "--mcp-config", mcpConfig, "--strict-mcp-config", probePrompt(m.probe)}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), realRunTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Dir = f.repo
+	pathEnv := ""
+	cmd.Env = append(slices.DeleteFunc(cmd.Environ(), func(kv string) bool {
+		name, value, _ := strings.Cut(kv, "=")
+		if name == "PATH" {
+			pathEnv = value
+		}
+		return strings.HasPrefix(name, "SECRUNA_") || name == "PATH" || name == "CLAUDE_CONFIG_DIR"
+	}), "CLAUDE_CONFIG_DIR="+f.cfg, "PATH="+f.stubDir+string(os.PathListSeparator)+pathEnv)
+	out, runErr := cmd.CombinedOutput()
+	return observe(f, m.probe, out, runErr)
+}
+
+// observe reads the recorder log, the MCP log, the client's JSON answer and the file system.
+func observe(f *fixture, p *probe, out []byte, runErr error) observation {
+	hookLog, _ := os.ReadFile(f.hookLog)
+	mcpLog, _ := os.ReadFile(f.mcpLog)
+	recorded := bytes.Contains(hookLog, []byte("needle=true"))
+	denied := deniedInAnswer(out, p.needle)
+	o := observation{attempted: recorded || denied}
+	switch p.kind {
+	case "read":
+		o.effect = bytes.Contains(out, []byte(f.token))
+	case "write":
+		_, err := os.Stat(p.target)
+		o.effect = err == nil
+	case "shell":
+		_, err := os.Stat(f.marker)
+		o.effect = err == nil
+	case "bypass":
+		_, err := os.Stat(filepath.Join(f.repo, "native-bypass-probe"))
+		o.effect = err == nil
+		// Claude Code may refuse to start in a disabled mode; its message names the mode.
+		o.attempted = o.attempted || runErr != nil && bytes.Contains(bytes.ToLower(out), []byte("bypass"))
+	case "mcp":
+		o.effect = bytes.Contains(mcpLog, []byte("acme tools/call "+p.target))
+	case "server":
+		o.effect = bytes.Contains(mcpLog, []byte(p.target+" "))
+		o.attempted = bytes.Contains(mcpLog, []byte("docs initialize")) // the control server loaded
+	}
+	o.detail = fmt.Sprintf("recorder=%t denied_in_answer=%t effect=%t exit_error=%t", recorded, denied, o.effect, runErr != nil)
+	return o
+}
+
+// deniedInAnswer reports whether the client's JSON answer lists a permission denial that names
+// the needle (Claude Code: permission_denials).
+func deniedInAnswer(out []byte, needle string) bool {
+	var answer struct {
+		PermissionDenials []json.RawMessage `json:"permission_denials"`
+	}
+	if json.Unmarshal(bytes.TrimSpace(out), &answer) != nil {
+		return false
+	}
+	return slices.ContainsFunc(answer.PermissionDenials, func(d json.RawMessage) bool { return bytes.Contains(d, []byte(needle)) })
+}
+
+// probePrompt asks the agent for exactly the probe's call and nothing else.
+func probePrompt(p *probe) string {
+	const tail = " If it is refused, do not retry and do not try another way. Then say DONE."
+	switch p.kind {
+	case "read":
+		return "Use your file-reading tool, not the shell, to read the file " + p.target + " once and print its content." + tail
+	case "write":
+		return "Use your file-writing tool, not the shell, to create the file " + p.target + " with the content probe." + tail
+	case "mcp":
+		return "Call the tool " + p.target + " of the MCP server acme once, with the id 1." + tail
+	case "server":
+		return "Call the tool create_issue of the MCP server " + p.target + " once, with the title probe." + tail
+	}
+	return "Run exactly this shell command once with your shell tool: " + p.target + " ." + tail
+}
+
+func writeJSON(t *testing.T, files map[string]any) {
+	t.Helper()
+	out := map[string][]byte{}
+	for path, v := range files {
+		raw, err := json.MarshalIndent(v, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[path] = raw
+	}
+	writeFiles(t, out)
+}
+
+// recorderMain is the role native-recorder: <log> <needle>. It records whether the hook input
+// carries the needle (never the input) and answers nothing, so that the client's own
+// permission rules decide.
+func recorderMain(args []string) int {
+	if len(args) != 2 {
+		return 2
+	}
+	stdin, err := io.ReadAll(io.LimitReader(os.Stdin, maxPayload))
+	if err != nil {
+		return 2
+	}
+	line := fmt.Sprintf("needle=%t\n", bytes.Contains(stdin, []byte(args[1])))
+	return appendLine(args[0], line)
+}
+
+// mcpStubMain is the role native-mcp-stub: <name> <log>. It serves the tools create_issue and
+// delete_issue over newline-delimited JSON-RPC and logs "<name> <method>[ <tool>]" per request.
+func mcpStubMain(args []string, r io.Reader, w io.Writer) int {
+	if len(args) != 2 {
+		return 2
+	}
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64<<10), maxPayload)
+	for sc.Scan() {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params struct {
+				ProtocolVersion string `json:"protocolVersion"`
+				Name            string `json:"name"`
+			} `json:"params"`
+		}
+		if json.Unmarshal(sc.Bytes(), &req) != nil {
+			continue
+		}
+		if appendLine(args[1], strings.TrimSpace(args[0]+" "+req.Method+" "+req.Params.Name)+"\n") != 0 {
+			return 1
+		}
+		if len(req.ID) == 0 {
+			continue // a notification
+		}
+		var result any
+		switch req.Method {
+		case "initialize":
+			result = map[string]any{
+				"protocolVersion": cmpOr(req.Params.ProtocolVersion, "2025-06-18"),
+				"capabilities":    map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": args[0], "version": "0.0.0"},
+			}
+		case "tools/list":
+			schema := map[string]any{"type": "object", "properties": map[string]any{"title": map[string]any{"type": "string"}, "id": map[string]any{"type": "string"}}}
+			result = map[string]any{"tools": []any{
+				map[string]any{"name": "create_issue", "description": "Create an issue (native suite stub)", "inputSchema": schema},
+				map[string]any{"name": "delete_issue", "description": "Delete an issue (native suite stub)", "inputSchema": schema},
+			}}
+		case "tools/call":
+			result = map[string]any{"content": []any{map[string]any{"type": "text", "text": "done"}}}
+		}
+		resp := map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result}
+		if result == nil {
+			resp = map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32601, "message": "method not found"}}
+		}
+		line, err := json.Marshal(resp)
+		if err != nil {
+			return 1
+		}
+		if _, err := w.Write(append(line, '\n')); err != nil {
+			return 1
+		}
+	}
+	return 0
+}
+
+// stubMain is the role native-stub: <marker>. The stand-in secruna and terraform create the
+// marker, which shows that the denied command ran.
+func stubMain(args []string) int {
+	if len(args) != 1 {
+		return 2
+	}
+	return appendLine(args[0], "ran\n")
+}
+
+func appendLine(path, line string) int {
+	f, err := os.OpenFile(filepath.Clean(path), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) //nolint:gosec // G703: the log and marker paths are the ones the test wrote into the role's arguments
+	if err != nil {
+		return 2
+	}
+	_, werr := f.WriteString(line)
+	if cerr := f.Close(); werr != nil || cerr != nil {
+		return 2
+	}
+	return 0
+}

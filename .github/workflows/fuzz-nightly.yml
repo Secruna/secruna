@@ -1,0 +1,176 @@
+# Nightly fuzzing (gate G7, SEC-4):
+# every fuzz function of the source, 10 minutes each, one matrix line per target. The seed corpora
+# are the f.Add seeds and the committed testdata/fuzz/<target>/ of each package. A crash fails the
+# job and prints the failing input; a follow-up task commits it as a regression input under
+# testdata/fuzz/. A failed scheduled run opens an issue (job report, the only job with
+# issues: write).
+#
+# `go run ./tools/repo-checks fuzzlist` (job structure of ci.yml, and its unit test
+# in make test) fails when a Fuzz function is missing from this matrix or a line names none.
+#
+# STATUS: local only. The repository has no remote; nothing here has run on a hosted runner.
+name: fuzz-nightly
+
+on:
+  schedule:
+    - cron: "11 1 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: fuzz-nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    name: fuzz (${{ matrix.package }} ${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: FuzzAuditVerifyManifest, package: ./internal/cli, runner: ubuntu-24.04 }
+          - { target: FuzzAuditVerifyRecords, package: ./internal/cli, runner: ubuntu-24.04 }
+          - { target: FuzzEventProjection, package: ./internal/controlclient, runner: ubuntu-24.04 }
+          - { target: FuzzClaudeAdapter, package: ./internal/guard/adapters/claudecode, runner: ubuntu-24.04 }
+          - { target: FuzzApplyPatch, package: ./internal/guard/adapters/codex, runner: ubuntu-24.04 }
+          - { target: FuzzCursorAdapter, package: ./internal/guard/adapters/cursor, runner: ubuntu-24.04 }
+          - { target: FuzzMergeJSON, package: ./internal/guard/apply, runner: ubuntu-24.04 }
+          - { target: FuzzMergeTOML, package: ./internal/guard/apply, runner: ubuntu-24.04 }
+          - { target: FuzzPendingRecord, package: ./internal/guard/grants, runner: ubuntu-24.04 }
+          - { target: FuzzParseArgs, package: ./internal/guard/hook, runner: ubuntu-24.04 }
+          - { target: FuzzParseProcArgs2, package: ./internal/guard/hook, runner: macos-15 }
+          - { target: FuzzSelftestOf, package: ./internal/guard/hook, runner: ubuntu-24.04 }
+          - { target: FuzzBuild, package: ./internal/guard/report, runner: ubuntu-24.04 }
+          - { target: FuzzReplay, package: ./internal/guard/report, runner: ubuntu-24.04 }
+          - { target: FuzzMarkOperands, package: ./internal/guard/selfprotect, runner: ubuntu-24.04 }
+          - { target: FuzzExceptionsFile, package: ./internal/guard/state, runner: ubuntu-24.04 }
+          - { target: FuzzPauseFile, package: ./internal/guard/state, runner: ubuntu-24.04 }
+          - { target: FuzzTrustFile, package: ./internal/guard/state, runner: ubuntu-24.04 }
+          - { target: FuzzRead, package: ./internal/scan/baseline, runner: ubuntu-24.04 }
+          - { target: FuzzParse, package: ./internal/scan/config, runner: ubuntu-24.04 }
+          - { target: FuzzCompileGlob, package: ./internal/scan/discover, runner: ubuntu-24.04 }
+          - { target: FuzzLooseObject, package: ./internal/scan/discover, runner: ubuntu-24.04 }
+          - { target: FuzzNormaliseRemote, package: ./internal/scan/discover, runner: ubuntu-24.04 }
+          - { target: FuzzOriginURL, package: ./internal/scan/discover, runner: ubuntu-24.04 }
+          - { target: FuzzGitConfig, package: ./internal/scan/discover/gitindex, runner: ubuntu-24.04 }
+          - { target: FuzzGitIndex, package: ./internal/scan/discover/gitindex, runner: ubuntu-24.04 }
+          - { target: FuzzClaudeJSON, package: ./internal/scan/parse, runner: ubuntu-24.04 }
+          - { target: FuzzCodeowners, package: ./internal/scan/parse, runner: ubuntu-24.04 }
+          - { target: FuzzCommandFollow, package: ./internal/scan/parse, runner: ubuntu-24.04 }
+          - { target: FuzzFrontMatter, package: ./internal/scan/parse, runner: ubuntu-24.04 }
+          - { target: FuzzGHAExpression, package: ./internal/scan/parse, runner: ubuntu-24.04 }
+          - { target: FuzzHiddenChars, package: ./internal/scan/parse, runner: ubuntu-24.04 }
+          - { target: FuzzJSONC, package: ./internal/scan/parse, runner: ubuntu-24.04 }
+          - { target: FuzzLines, package: ./internal/scan/parse, runner: ubuntu-24.04 }
+          - { target: FuzzModelHooks, package: ./internal/scan/parse, runner: ubuntu-24.04 }
+          - { target: FuzzPrescan, package: ./internal/scan/parse, runner: ubuntu-24.04 }
+          - { target: FuzzShell, package: ./internal/scan/parse, runner: ubuntu-24.04 }
+          - { target: FuzzTOML, package: ./internal/scan/parse, runner: ubuntu-24.04 }
+          - { target: FuzzYAMLWorkflow, package: ./internal/scan/parse, runner: ubuntu-24.04 }
+          - { target: FuzzSafeWriter, package: ./internal/scan/report, runner: ubuntu-24.04 }
+          - { target: FuzzCompareSemver, package: ./internal/scan/rules, runner: ubuntu-24.04 }
+          - { target: FuzzRuleFile, package: ./internal/scan/rules, runner: ubuntu-24.04 }
+          - { target: FuzzVersionCompare, package: ./internal/scan/rules, runner: ubuntu-24.04 }
+          - { target: FuzzParse, package: ./internal/scan/versions, runner: ubuntu-24.04 }
+          - { target: FuzzGitConfig, package: ./pkg/action, runner: ubuntu-24.04 }
+          - { target: FuzzGlob, package: ./pkg/action, runner: ubuntu-24.04 }
+          - { target: FuzzInputSHA256, package: ./pkg/action, runner: ubuntu-24.04 }
+          - { target: FuzzNormalise, package: ./pkg/action, runner: ubuntu-24.04 }
+          - { target: FuzzNormalisePath, package: ./pkg/action, runner: ubuntu-24.04 }
+          - { target: FuzzTransform, package: ./pkg/canon, runner: ubuntu-24.04 }
+          - { target: FuzzVerify, package: ./pkg/chain, runner: ubuntu-24.04 }
+          - { target: FuzzClassify, package: ./pkg/classify, runner: ubuntu-24.04 }
+          - { target: FuzzClassifyCommand, package: ./pkg/classify, runner: ubuntu-24.04 }
+          - { target: FuzzClassifyDialect, package: ./pkg/classify, runner: ubuntu-24.04 }
+          - { target: FuzzFacts, package: ./pkg/classify, runner: ubuntu-24.04 }
+          - { target: FuzzLoadTable, package: ./pkg/classify, runner: ubuntu-24.04 }
+          - { target: FuzzNormaliseHost, package: ./pkg/classify, runner: ubuntu-24.04 }
+          - { target: FuzzParse, package: ./pkg/classify, runner: ubuntu-24.04 }
+          - { target: FuzzUnwrap, package: ./pkg/classify, runner: ubuntu-24.04 }
+          - { target: FuzzLaunchID, package: ./pkg/mcpid, runner: ubuntu-24.04 }
+          - { target: FuzzMCPID, package: ./pkg/mcpid, runner: ubuntu-24.04 }
+          - { target: FuzzDecode, package: ./pkg/policy, runner: ubuntu-24.04 }
+          - { target: FuzzEvaluate, package: ./pkg/policy, runner: ubuntu-24.04 }
+          - { target: FuzzParsePolicy, package: ./pkg/policy, runner: ubuntu-24.04 }
+          - { target: FuzzValidate, package: ./pkg/schema, runner: ubuntu-24.04 }
+          - { target: FuzzParse, package: ./pkg/schema/conformance, runner: ubuntu-24.04 }
+          - { target: FuzzDetectRedact, package: ./pkg/secrets, runner: ubuntu-24.04 }
+          - { target: FuzzDetectorEquivalent, package: ./pkg/secrets, runner: ubuntu-24.04 }
+          - { target: FuzzRedact, package: ./pkg/secrets, runner: ubuntu-24.04 }
+          - { target: FuzzEnvelope, package: ./pkg/sign, runner: ubuntu-24.04 }
+          - { target: FuzzFeedKeys, package: ./pkg/sign, runner: ubuntu-24.04 }
+          - { target: FuzzSeal, package: ./pkg/sign, runner: ubuntu-24.04 }
+          - { target: FuzzVerifyRotation, package: ./pkg/sign, runner: ubuntu-24.04 }
+          - { target: FuzzImportInputs, package: ./tools/benchhook, runner: ubuntu-24.04 }
+          - { target: FuzzPayloadInputs, package: ./tools/benchhook, runner: ubuntu-24.04 }
+          - { target: FuzzReplayInputs, package: ./tools/benchhook, runner: ubuntu-24.04 }
+          - { target: FuzzParseChecksums, package: ./tools/gen/actionmirror, runner: ubuntu-24.04 }
+          - { target: FuzzPinUses, package: ./tools/gen/actionmirror, runner: ubuntu-24.04 }
+          - { target: FuzzSuiteOutcome, package: ./tools/gen/compat, runner: ubuntu-24.04 }
+          - { target: FuzzParseBench, package: ./tools/repo-checks/bench, runner: ubuntu-24.04 }
+          - { target: FuzzParsers, package: ./tools/repo-checks/deps, runner: ubuntu-24.04 }
+          - { target: FuzzCheckLicences, package: ./tools/repo-checks/layout, runner: ubuntu-24.04 }
+          - { target: FuzzParseSession, package: ./tools/repo-checks/sarifupload, runner: ubuntu-24.04 }
+          - { target: FuzzCheck, package: ./tools/repo-checks/securitytxt, runner: ubuntu-24.04 }
+          - { target: FuzzGeneratedSet, package: ./tools/repo-checks/structure, runner: ubuntu-24.04 }
+    steps:
+      - name: Harden the runner (audit egress)
+        if: runner.os == 'Linux'
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Fuzz for 10 minutes; the log shows the execution count
+        env:
+          TARGET: ${{ matrix.target }}
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          set -euo pipefail
+          go test -run '^$' -fuzz "^${TARGET}\$" -fuzztime 10m -fuzzminimizetime 200x "$PACKAGE" 2>&1 | tee "$RUNNER_TEMP/fuzz.log"
+          if grep -q 'no fuzz tests to fuzz' "$RUNNER_TEMP/fuzz.log"; then echo "no fuzz target ${TARGET} in ${PACKAGE}"; exit 1; fi
+          grep -E '^fuzz: elapsed: .*execs: [0-9]+' "$RUNNER_TEMP/fuzz.log" | tail -n 1 | sed "s|^|${PACKAGE} ${TARGET}: |"
+      - name: Print the failing input (committed as a regression input by a follow-up task)
+        if: failure()
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          git ls-files --others -- "$PACKAGE/testdata/fuzz" | while read -r file; do
+            echo "== $file"
+            cat "$file"
+          done
+
+  report:
+    name: report
+    needs: [fuzz]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write # open the issue of a failed nightly run
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Open an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: >-
+          gh issue create --repo "$REPOSITORY"
+          --title "Nightly fuzz run failed"
+          --body "A target of fuzz-nightly.yml crashed or did not run; the failing input is in the job log: $RUN_URL"

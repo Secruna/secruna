@@ -1,0 +1,4 @@
+# layer: user
+version: 1
+name: e020
+settings: { allow_pause: false }

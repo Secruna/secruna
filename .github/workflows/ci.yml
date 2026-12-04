@@ -1,0 +1,599 @@
+# Gates that need no secret: G1, G2, G3, G4, G14 (tree layout, repository boundary), G16, G17,
+# the claims check, egress (G18), the fuzz smoke (G7, job fuzz-smoke) and the build. Egress runs its Linux-only driver directly.
+#
+# Job names are the status-check names of the ruleset `main-checks` (sdl.md §3.3).
+# Structure enforces R1, R3, R4, R5 and R10 in the open module.
+#
+# Linux only (ADR 0026 item 6). The macOS and Windows test jobs run in platforms.yml:
+# weekly, called by the release workflow, on demand, and on pull requests labelled `platform-matrix`;
+# its job `platforms / gate` makes that label mandatory for changes to platform paths. The job
+# `build` still compiles for every release platform (darwin, linux, windows) through `make build`.
+# `tools/repo-checks workflows` refuses a macOS or Windows runner in this file.
+#
+# STATUS: local only. The repository has no remote; nothing here has run on a hosted runner.
+name: ci
+
+on:
+  # Not on pushes to main (project decision: no CI spend): main receives several hundred merges a week and
+  # gets the whole make check in batches locally; the GitHub-hosted jobs of this file
+  # (release-snapshot, egress) would use the included minutes in days. Main runs nightly instead.
+  push:
+    branches-ignore: [main]
+  pull_request:
+  schedule:
+    - cron: "37 2 * * *" # nightly: every job runs on main as on a push (nightly fuzzing: fuzz-nightly.yml)
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # a newer commit cancels an older run of the same pull request; runs on main finish (each merge gets a verdict)
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint-type:
+    name: lint-type
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install the pinned linters
+        run: make tools TOOLS="gofumpt golangci-lint"
+      - name: Lint (G1, G2) and type check (G3)
+        run: make lint type
+
+  test:
+    name: test (linux)
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install the pinned Python tools (tools/signcheck runs the reference in bin/.venv)
+        run: make tools TOOLS="zizmor"
+      - name: Unit tests with the race detector (G4)
+        run: make test
+
+  structure:
+    name: structure
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Repository layout, licence headers, repository boundary, import-graph rules (G14; G11, headers)
+        run: make lint-repo
+      # In this required job, so that no new ruleset check is needed.
+      - name: Scan core checkpoint, corpus, rule runner, bombs, 30 s fuzz smoke per target
+        run: make scan-core scan-conformance
+      - name: Every fuzz function is in the matrix of fuzz-nightly.yml; fuzz-smoke names the twelve (G7)
+        run: go run ./tools/repo-checks fuzzlist
+
+  claims:
+    name: claims
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Claims register and forbidden words (NFR-0.14, SEC-1)
+        run: make claims
+
+  negative-controls:
+    name: negative-controls
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Sabotaged builds must make their tests fail (G16)
+        run: make negative-controls
+
+  # scan-engine.md §8.4: the Python reference and the Go implementation of
+  # pkg/mcpid are checked over the same vector file, so that the two cannot drift. Python 3 is
+  # the interpreter of the runner image; the reference uses the standard library only.
+  mcpid-conformance:
+    name: mcpid-conformance
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Python reference over testdata/conformance/mcpid/vectors.json
+        run: |
+          python3 --version
+          python3 tools/gen/mcpid_ref.py --check
+      - name: Go vector test over the same file (surface vectors skipped until Scan v0.2)
+        run: go test -count=1 -run '^TestVectors$' -v ./pkg/mcpid
+      - name: Negative control, one changed byte of a canonical form fails the Python check
+        run: |
+          sed '1,/"canonical": "{/s/"canonical": "{/"canonical": "[/' testdata/conformance/mcpid/vectors.json > "$RUNNER_TEMP/broken.json"
+          cmp -s testdata/conformance/mcpid/vectors.json "$RUNNER_TEMP/broken.json" && exit 1
+          ! python3 tools/gen/mcpid_ref.py --check "$RUNNER_TEMP/broken.json"
+
+  generated:
+    name: generated
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Regenerate and compare (G17)
+        run: make generated
+
+  build:
+    name: build
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build secruna; compile for every release platform
+        run: make build
+
+  # Release configuration: a GoReleaser snapshot of the
+  # five archives and checksums.txt, built twice from the same commit; any SHA-256 that differs
+  # fails. make snapshot also checks the release binaries (trimpath, no testkeys tag, no test switch,
+  # no feed while feed.lock is none) and the archive contents. Runs on every pull request: a
+  # required check is never skipped by path (sdl.md §3.3). Nothing is published.
+  # The snapshot must say that it skipped notarisation, and the Homebrew cask it renders
+  # must pass `brew style` and `brew audit --cask` (offline audits; the Homebrew of the runner image).
+  # Then both images, natively on each architecture: built twice with identical layers, the binary
+  # in each image equal to the compared one, and the CI image smoke run.
+  release-snapshot:
+    name: release-snapshot (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out (full history, for the commit time and the version)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install the pinned GoReleaser
+        run: make tools TOOLS=goreleaser
+      - name: Snapshot twice, compare every SHA-256 (archives and checksums.txt)
+        run: |
+          set -o pipefail
+          make snapshot-repro SNAPSHOT_SKIP=docker 2>&1 | tee "$RUNNER_TEMP/snapshot.log"
+      - name: The snapshot says that it skipped notarisation, and it rendered the Homebrew cask
+        run: |
+          grep -F "notarisation skipped: snapshot" "$RUNNER_TEMP/snapshot.log"
+          test -s dist/release/homebrew/Casks/secruna.rb
+          cat dist/release/homebrew/Casks/secruna.rb
+      - name: The cask passes brew style and brew audit --cask in a throwaway tap
+        if: matrix.arch == 'amd64'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_ANALYTICS: "1"
+        run: |
+          brew=/home/linuxbrew/.linuxbrew/bin/brew
+          "$brew" tap-new --no-git secruna/snapshot
+          tap=$("$brew" --repository secruna/snapshot)
+          mkdir -p "$tap/Casks"
+          cp dist/release/homebrew/Casks/secruna.rb "$tap/Casks/secruna.rb"
+          "$brew" style "$tap/Casks/secruna.rb"
+          "$brew" audit --cask secruna/snapshot/secruna
+      # After the archive evidence and the cask audit, so that an image failure never hides them.
+      # An unresolved base digest in a Dockerfile fails here; images are never skipped silently.
+      - name: Both images twice, compare their layers and their binaries with checksums-unsigned.txt
+        run: |
+          make snapshot-repro SNAPSHOT_SKIP=
+          make image-binaries
+      - name: Native CI image smoke (shell, git, helper, CA certificates, non-root, no entrypoint)
+        run: make snapshot-image-smoke
+
+  # Fuzz smoke (gate G7 of sdl.md §2.1, scan-engine.md §13.4, SEC-4): the twelve parser
+  # targets, 60 s each, on every push and pull request. Every fuzz function of the source, among
+  # them FuzzClassify and FuzzEvaluate of the former nightly job here, runs 10
+  # minutes nightly in fuzz-nightly.yml; the job structure checks that none is missing.
+  fuzz-smoke:
+    name: fuzz-smoke (${{ matrix.target }})
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: FuzzJSONC
+            package: ./internal/scan/parse
+          - target: FuzzClaudeJSON
+            package: ./internal/scan/parse
+          - target: FuzzTOML
+            package: ./internal/scan/parse
+          - target: FuzzYAMLWorkflow
+            package: ./internal/scan/parse
+          - target: FuzzFrontMatter
+            package: ./internal/scan/parse
+          - target: FuzzShell
+            package: ./internal/scan/parse
+          - target: FuzzLines
+            package: ./internal/scan/parse
+          - target: FuzzGitIndex
+            package: ./internal/scan/discover/gitindex
+          - target: FuzzLooseObject
+            package: ./internal/scan/discover
+          - target: FuzzGHAExpression
+            package: ./internal/scan/parse
+          - target: FuzzMCPID
+            package: ./pkg/mcpid
+          - target: FuzzRuleFile
+            package: ./internal/scan/rules
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Fuzz for 60 seconds; the log shows the execution count
+        env:
+          TARGET: ${{ matrix.target }}
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          set -euo pipefail
+          go test -run '^$' -fuzz "^${TARGET}\$" -fuzztime 60s -fuzzminimizetime 200x "$PACKAGE" 2>&1 | tee "$RUNNER_TEMP/fuzz.log"
+          if grep -q 'no fuzz tests to fuzz' "$RUNNER_TEMP/fuzz.log"; then echo "no fuzz target ${TARGET} in ${PACKAGE}"; exit 1; fi
+          grep -E '^fuzz: elapsed: .*execs: [0-9]+' "$RUNNER_TEMP/fuzz.log" | tail -n 1 | sed "s|^|${PACKAGE} ${TARGET}: |"
+
+  commit-messages:
+    name: commit-messages
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Conventional Commits, no attribution lines
+        run: make commit-messages
+
+  # Dog-fooding (scan-engine.md §13.7, NFR-0.6, FR-1.16): `secruna scan .` with the
+  # committed .secruna/scan.yaml must be clean, the two integration directories must report nothing
+  # above info, and the negative control (an agent step on pull_request_target) must fail the scan.
+  # A real finding on the repository's own workflows or agent configuration is fixed there, not
+  # suppressed. The Markdown reports are printed to the log: actions/upload-artifact is not on the
+  # allow-list of .github/workflow-policy.yaml yet.
+  self-scan:
+    name: self-scan
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out (two commits, so that a pull request's merge commit has its base)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: The scan configuration is not widened (two exclusions, suppressions expire)
+        run: go test -count=1 -run '^TestRepositoryConfig$' ./tools/repo-checks/selfscan
+      - name: A pull request that changes a suppression needs the label gate-change-reviewed
+        if: github.event_name == 'pull_request'
+        env:
+          LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'gate-change-reviewed') }}
+        run: |
+          set -eu
+          if git diff --quiet HEAD^1 HEAD -- .secruna/scan.yaml; then
+            echo "self-scan: .secruna/scan.yaml is unchanged"
+            exit 0
+          fi
+          if grep -Eq "^[\"']?suppress[\"']?[[:space:]]*:" .secruna/scan.yaml && [ "$LABELLED" != "true" ]; then
+            echo "self-scan: .secruna/scan.yaml changes and holds a suppression; the label gate-change-reviewed is required"
+            exit 1
+          fi
+      - name: Build the CLI
+        run: go build -o "$RUNNER_TEMP/secruna" ./cmd/secruna
+      - name: Prepare local action inputs for self-scan
+        id: prepare-action-inputs
+        run: |
+          set -eu
+          test ! -e dist/action-mirror
+          mkdir -p dist
+          cp -R integrations/scan-action dist/action-mirror
+      # The reports stay in $RUNNER_TEMP/self-scan and the log; the artefact upload is a follow-up
+      # (actions/upload-artifact is not on the allow-list yet).
+      - name: Scan the repository; no finding at low or above, no SCN-6xx at all
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/self-scan"
+          report="$RUNNER_TEMP/self-scan/repository.md"
+          "$RUNNER_TEMP/secruna" scan . --strict --deterministic --min-severity info --fail-on low --output "md=$report"
+          cat "$report"
+          if grep -Eq '^### [A-Z]+ · SCN-6[0-9]{2} ' "$report"; then
+            echo "self-scan: a SCN-6xx finding on the repository's own workflows"
+            exit 1
+          fi
+      - name: Scan the integrations as separate units; nothing above info
+        run: |
+          set -eu
+          for dir in integrations/claude-plugin integrations/scan-action integrations/ci; do
+            if [ ! -d "$dir" ]; then
+              echo "self-scan: $dir does not exist yet; skipped"
+              continue
+            fi
+            report="$RUNNER_TEMP/self-scan/$(basename "$dir").md"
+            "$RUNNER_TEMP/secruna" scan "$dir" --strict --deterministic --min-severity info --fail-on low --output "md=$report"
+            cat "$report"
+          done
+      - name: Negative control, an agent step on pull_request_target must fail the scan
+        run: |
+          set -eu
+          cp tools/repo-checks/selfscan/testdata/negative-control/pr-target-agent.yml .github/workflows/selfscan-negative-control.yml
+          status=0
+          "$RUNNER_TEMP/secruna" scan . --deterministic --fail-on low --format md > "$RUNNER_TEMP/negative.md" || status=$?
+          rm .github/workflows/selfscan-negative-control.yml
+          cat "$RUNNER_TEMP/negative.md"
+          if [ "$status" -ne 1 ]; then
+            echo "self-scan: the negative control exited $status, want 1"
+            exit 1
+          fi
+          grep -Eq '^### HIGH · SCN-601 .*' "$RUNNER_TEMP/negative.md"
+          grep -Fq 'Where: .github/workflows/selfscan-negative-control.yml' "$RUNNER_TEMP/negative.md"
+
+  # The whole pipeline is deterministic (FR-1.21, NFR-0.10; scan-engine.md §13.2): every
+  # corpus fixture and rule case scanned with --deterministic from two checkouts with different
+  # absolute paths gives byte-identical JSON and SARIF. The hash table is in the log; the first
+  # differing fixture is printed with a unified diff of its JSON. platforms.yml compares the
+  # same set across Linux, macOS and Windows.
+  determinism:
+    name: determinism
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out into a short path
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: a
+      - name: Check out again into a longer, deeper path
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: second-checkout/with-a-longer-name
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: a/go.mod
+          cache: false
+      - name: Build secruna and scan the corpus in each checkout
+        run: |
+          set -eu
+          for dir in a second-checkout/with-a-longer-name; do
+            out="$RUNNER_TEMP/determinism/$dir"
+            (cd "$dir" && go build -trimpath -o "$out/secruna" ./cmd/secruna &&
+              go run ./tools/repo-checks/determinism scan -bin "$out/secruna" -work "$PWD/.determinism-work" -out "$out/results")
+          done
+      - name: Compare the hashes of the two checkouts
+        working-directory: a
+        run: >-
+          go run ./tools/repo-checks/determinism compare
+          "short=$RUNNER_TEMP/determinism/a/results"
+          "long=$RUNNER_TEMP/determinism/second-checkout/with-a-longer-name/results"
+
+  # G18 requires a network namespace (ADR 0026 item 7).
+  egress:
+    name: egress
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build the driver, CLI and isolated sabotage fixture
+        run: |
+          command -v unshare strace ip
+          mkdir -p .cache/bin
+          # Exercise traversal of a runner-owned private checkout ancestor.
+          chmod 0750 .cache/bin
+          tools/go build -o .cache/bin/repo-checks ./tools/repo-checks
+          tools/go build -o .cache/bin/secruna ./cmd/secruna
+          tools/go build -tags egressleak -o .cache/bin/secruna-egressleak ./tools/repo-checks/egress/testdata/egressleak
+      - name: Trace every command and record feed hosts
+        run: |
+          sudo .cache/bin/repo-checks egress -binary .cache/bin/secruna -privacy PRIVACY.md > .cache/egress.log
+          cat .cache/egress.log
+          .cache/bin/repo-checks egress -privacy PRIVACY.md -verify-log .cache/egress.log
+      - name: Repeat the suite with the runner process network disabled entirely
+        run: |
+          sudo unshare --net .cache/bin/repo-checks egress -binary .cache/bin/secruna -privacy PRIVACY.md > .cache/egress-offline.log
+          cat .cache/egress-offline.log
+          .cache/bin/repo-checks egress -privacy PRIVACY.md -verify-log .cache/egress-offline.log
+      - name: The DNS negative control must fail naming scan and the address
+        run: |
+          if sudo .cache/bin/repo-checks egress -binary .cache/bin/secruna-egressleak -privacy PRIVACY.md > .cache/leak.log 2>&1; then
+            echo 'egressleak was not detected'
+            exit 1
+          fi
+          cat .cache/leak.log
+          grep -F 'secruna scan' .cache/leak.log
+          grep -F '192.0.2.53' .cache/leak.log
+      - name: A deleted privacy command row must fail
+        run: |
+          sed '/| `secruna` | `secruna scan` |/d' PRIVACY.md > .cache/privacy-missing.md
+          if sudo .cache/bin/repo-checks egress -binary .cache/bin/secruna -privacy .cache/privacy-missing.md > .cache/missing.log 2>&1; then
+            echo 'missing privacy row was not detected'
+            exit 1
+          fi
+          cat .cache/missing.log
+          grep -F 'command not documented: scan' .cache/missing.log
+      - name: The inner worker must refuse the runner's host network
+        run: |
+          if sudo .cache/bin/repo-checks egress -inside -binary .cache/bin/secruna -privacy PRIVACY.md > .cache/host.log 2>&1; then
+            echo 'host network was not detected'
+            exit 1
+          fi
+          cat .cache/host.log
+          grep -F 'namespace must contain only active loopback' .cache/host.log

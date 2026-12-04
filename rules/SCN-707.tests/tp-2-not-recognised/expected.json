@@ -1,0 +1,19 @@
+[
+  {
+    "rule_id": "SCN-707",
+    "severity": "info",
+    "confidence": "high",
+    "scope": "project",
+    "location": {
+      "path": ".claude/settings.json"
+    },
+    "evidence": {
+      "client": "claude-code",
+      "installed_version": "2.1.0-dev+local",
+      "advisory_id": "GHSA-aaaa-bbbb-cccc",
+      "fixed_in": "1.0.111",
+      "source_url": "https://advisories.example.com/GHSA-aaaa-bbbb-cccc",
+      "result": "version not recognised"
+    }
+  }
+]

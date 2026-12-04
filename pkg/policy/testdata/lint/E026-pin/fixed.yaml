@@ -1,0 +1,6 @@
+# layer: user
+version: 1
+name: e026-pin
+mcp:
+  servers:
+    github: { identity: "sl1:de4cghcb09mbxbdtw94n8dgr1g" }

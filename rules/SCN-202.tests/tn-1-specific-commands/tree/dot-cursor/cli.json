@@ -1,0 +1,5 @@
+{
+  "permissions": {
+    "allow": ["Shell(ls)", "Shell(git status)", "Read(src/**)", "Write(src/**)", "Mcp(github:get_issue)", "WebFetch(docs.example.com)"]
+  }
+}

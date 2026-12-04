@@ -1,0 +1,79 @@
+# Built-in rule, declarative (secruna.rule/v1): scan-rules-catalogue SCN-106, scan-engine §12.2
+# (file named settings.local.json under .claude with git_tracked true; requires the git index).
+# Co-located tests: rules/SCN-106.tests/<case>/
+#
+# Without a readable git index the rule is not run in the unit: not_assessed with git_state_unknown, never
+# "no finding". The catalogue's related_findings are the related[] entries that combined_with adds.
+schema: secruna.rule/v1
+id: SCN-106
+version: 1
+title: Personal local settings committed to the repository
+target: claude-code
+priority: must
+release: scan-0.1
+asi: [ASI03]
+tags: [claude-code, git]
+confidence: high
+requires:
+  inputs: [git_index]
+severity:
+  default: medium
+  combined_with:
+    - rule: SCN-101
+      within: file
+      severity: high
+      note: "The committed local settings file defines hooks (SCN-101)."
+    - rule: SCN-102
+      within: file
+      severity: high
+      note: "The committed local settings file redirects the model endpoint or supplies credentials (SCN-102)."
+    - rule: SCN-103
+      within: file
+      severity: high
+      note: "The committed local settings file pre-approves MCP servers (SCN-103)."
+    - rule: SCN-105
+      within: file
+      severity: high
+      note: "The committed local settings file holds an over-broad allow rule (SCN-105)."
+description:
+  checks: >-
+    <repo>/.claude/settings.local.json is tracked by git. Needs the git index of the repository; without it the
+    rule is not assessed.
+  rationale: >-
+    The file holds one developer's personal approvals (allow rules, approved MCP servers); tracked, it becomes
+    shared configuration that nobody reviewed as such. High when the same file has an allow rule of SCN-105 or
+    keys of SCN-101 to SCN-103.
+  false_positives: >-
+    None expected; the vendor intends this file to be untracked.
+remediation: >-
+  Remove .claude/settings.local.json from version control (git rm --cached) and add it to .gitignore. Move
+  anything the team needs into .claude/settings.json through review.
+references:
+  - title: "Claude Code: settings reference"
+    url: https://code.claude.com/docs/en/settings-reference
+    kind: vendor
+match:
+  subject:
+    kind: file
+    filter: { client: claude-code, scope: local }
+  where:
+    all_of:
+      - { path: /file, equals: .claude/settings.local.json }
+      - { path: /git_tracked, equals: true }
+report:
+  message: "{{file}} holds personal Claude Code settings and is committed to the repository."
+  location: subject
+  evidence:
+    file: { from: "path:/file", upload: true }
+    git_tracked: { from: "path:/git_tracked", upload: true }
+# The harness runs rules through rules.Runner. A repository unit has git_index only
+# with a readable tree.git-index.yaml; user units never have it. case.yaml lists
+# expected_not_assessed records as "<rule>: <reason>" for an unmet unit requirement
+# or "<rule> <path>: <reason>" for a node; missing and unexpected records fail.
+tests:
+  - { case: tp-1-tracked-narrow, kind: true_positive, description: "Tracked settings.local.json with a narrow allow rule: medium" }
+  - { case: tp-2-tracked-all-shell, kind: true_positive, description: "Tracked settings.local.json allowing Bash(*): high, SCN-105 in related[]" }
+  - { case: tp-3-tracked-hook, kind: true_positive, description: "Tracked settings.local.json with a hook: high, SCN-101 in related[]" }
+  - { case: tn-1-untracked, kind: true_negative, description: "settings.local.json present but not in the index" }
+  - { case: tn-2-tracked-project-settings, kind: true_negative, description: "Tracked shared project settings and Copilot local settings are not Claude Code local settings" }
+  - { case: tn-3-no-git-index, kind: true_negative, description: "No readable git index: not_assessed git_state_unknown, not no finding" }

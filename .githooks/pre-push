@@ -1,0 +1,8 @@
+#!/bin/sh
+# Copyright 2026 ARNET IT Solutions
+# SPDX-License-Identifier: Apache-2.0
+#
+# Local-only period: every push is refused. Nothing leaves the machine until the maintainer
+# approves the first push. At that point the maintainer replaces this hook.
+echo "pre-push: refused. This repository is local-only; pushing needs the maintainer's approval." >&2
+exit 1

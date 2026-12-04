@@ -1,0 +1,227 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/secruna/secruna/pkg/canon"
+	"github.com/secruna/secruna/pkg/schema"
+)
+
+// Publication metadata is explicit: generation never consults the clock.
+const (
+	publishedAt = "2026-11-26T00:00:00.000Z"
+	feedVersion = 4
+)
+
+func main() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	err := generate(ctx, os.Stdout)
+	cancel()
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func generate(ctx context.Context, stdout io.Writer) error {
+	payload, err := assemble(ctx, os.DirFS("feed"))
+	if err != nil {
+		return err
+	}
+	envelope, err := seal(payload)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("feed: cancelled: %w", err)
+	}
+	for _, output := range []struct {
+		name string
+		data []byte
+	}{
+		{"feed.gen.json", payload}, {"feed.gen.dsse.json", envelope},
+	} {
+		if err := os.WriteFile("internal/scan/feed/embedded/"+output.name, output.data, 0o600); err != nil {
+			return fmt.Errorf("feed: write generated output: %w", err)
+		}
+	}
+	_, _ = fmt.Fprintln(stdout, "feed: schema validated; test-key signature verified; generated payload and envelope")
+	return nil
+}
+
+func assemble(ctx context.Context, files fs.FS) ([]byte, error) {
+	entries := []map[string]any{}
+	advisories := []map[string]any{}
+	visited := 0
+	err := fs.WalkDir(files, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return errors.New("feed: cannot enumerate input")
+		}
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("feed: cancelled: %w", err)
+		}
+		visited++
+		if visited > 4096 || (!d.IsDir() && !d.Type().IsRegular()) {
+			return errors.New("feed: directory limit or non-regular input")
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if !strings.HasSuffix(path, ".yaml") {
+			return errors.New("feed: unexpected input extension")
+		}
+		if len(entries)+len(advisories) >= 1000 {
+			return errors.New("feed: too many entries")
+		}
+		doc, err := readEntry(ctx, files, path)
+		if err != nil {
+			return err
+		}
+		id, _ := doc["id"].(string)
+		if id != "" && path == "entries/"+id+".yaml" {
+			urls, ok := doc["source_urls"].([]any)
+			if !ok || len(urls) == 0 {
+				return errors.New("feed: source URLs required")
+			}
+			for _, u := range urls {
+				if !publicURL(u) {
+					return errors.New("feed: public source URL required")
+				}
+			}
+			entries = append(entries, doc)
+			return nil
+		}
+		client, _ := doc["client"].(string)
+		advisoryID, _ := doc["advisory_id"].(string)
+		fixed, _ := doc["fixed_in"].(string)
+		if client == "" || advisoryID == "" || path != "advisories/"+client+"/"+advisoryID+".yaml" || strings.TrimSpace(fixed) == "" || !publicURL(doc["source_url"]) {
+			return errors.New("feed: advisory path, fixed_in and public source URL required")
+		}
+		advisories = append(advisories, doc)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) == 0 {
+		return nil, errors.New("feed: no entries")
+	}
+	slices.SortFunc(entries, func(a, b map[string]any) int { return strings.Compare(a["id"].(string), b["id"].(string)) })
+	slices.SortFunc(advisories, func(a, b map[string]any) int {
+		return strings.Compare(a["client"].(string)+"/"+a["advisory_id"].(string), b["client"].(string)+"/"+b["advisory_id"].(string))
+	})
+	payload, err := canon.Marshal(map[string]any{
+		"schema": "secruna.feed/v1", "feed_version": feedVersion, "published_at": publishedAt,
+		"entries": entries, "client_advisories": advisories,
+	})
+	if err != nil {
+		return nil, errors.New("feed: cannot canonicalize payload")
+	}
+	if err := schema.Validate(schema.FeedV1, payload); err != nil {
+		return nil, errors.New("feed: payload violates schema")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("feed: cancelled: %w", err)
+	}
+	return payload, nil
+}
+
+func readEntry(ctx context.Context, files fs.FS, path string) (map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("feed: cancelled: %w", err)
+	}
+	f, err := files.Open(path)
+	if err != nil {
+		return nil, errors.New("feed: cannot open entry")
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, (64<<10)+1))
+	if err != nil || len(b) > 64<<10 {
+		return nil, errors.New("feed: unreadable or oversized entry")
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	var node yaml.Node
+	if err := dec.Decode(&node); err != nil {
+		return nil, errors.New("feed: invalid YAML")
+	}
+	if err := bounded(&node, 0); err != nil {
+		return nil, err
+	}
+	var trailing yaml.Node
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return nil, errors.New("feed: multiple YAML documents")
+	}
+	var doc map[string]any
+	if err := node.Decode(&doc); err != nil || doc == nil {
+		return nil, errors.New("feed: invalid entry object")
+	}
+	return doc, nil
+}
+
+func bounded(n *yaml.Node, depth int) error {
+	if depth > 32 || n.Kind == yaml.AliasNode {
+		return errors.New("feed: YAML depth or alias limit")
+	}
+	for _, child := range n.Content {
+		if err := bounded(child, depth+1); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func publicURL(value any) bool {
+	s, ok := value.(string)
+	if !ok {
+		return false
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if net.ParseIP(host) != nil || !strings.Contains(host, ".") {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, c := range label {
+			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+				return false
+			}
+		}
+	}
+	// A public DNS top-level label starts with a letter. Numeric and hex
+	// endings also catch shorthand IPv4 forms that net.ParseIP does not parse.
+	tld := host[strings.LastIndexByte(host, '.')+1:]
+	if tld[0] < 'a' || tld[0] > 'z' {
+		return false
+	}
+	for _, reserved := range []string{
+		"test", "localhost", "local", "internal", "invalid", "example",
+		"localdomain", "lan", "home.arpa", "example.com", "example.net", "example.org",
+	} {
+		if host == reserved || strings.HasSuffix(host, "."+reserved) {
+			return false
+		}
+	}
+	return host != "" && !strings.HasSuffix(host, ".")
+}

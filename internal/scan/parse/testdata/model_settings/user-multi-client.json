@@ -1,0 +1,106 @@
+{
+  "nodes": [
+    {
+      "kind": "user", "unit": "user", "file": "", "scope": "user", "client": "",
+      "git_tracked": null, "also_read_by": [], "privacy_restricted": false,
+      "id": "user", "environment": "ci", "os": "darwin",
+      "agent_config_paths": [], "codeowners_file": null, "mode": "local"
+    },
+    {
+      "kind": "client", "unit": "user", "file": "", "scope": "user", "client": "claude-code",
+      "git_tracked": null, "also_read_by": [], "privacy_restricted": false,
+      "name": "claude-code",
+      "config_paths": ["/Library/Application Support/ClaudeCode/managed-settings.json", "~/.claude/settings.json"],
+      "version": null,
+      "managed_policy_present": true, "managed_disable_present": true, "requirements_present": false
+    },
+    {
+      "kind": "client", "unit": "user", "file": "", "scope": "user", "client": "codex",
+      "git_tracked": null, "also_read_by": [], "privacy_restricted": false,
+      "name": "codex",
+      "config_paths": ["/etc/codex/requirements.toml", "~/.codex/config.toml", "~/.codex/review.config.toml"],
+      "version": null,
+      "managed_policy_present": true, "managed_disable_present": false, "requirements_present": true
+    },
+    {
+      "kind": "client", "unit": "user", "file": "", "scope": "user", "client": "cursor",
+      "git_tracked": null, "also_read_by": [], "privacy_restricted": false,
+      "name": "cursor", "config_paths": ["~/.cursor/cli-config.json"], "version": null,
+      "managed_policy_present": false, "managed_disable_present": false, "requirements_present": false
+    },
+    {
+      "kind": "file", "unit": "user", "file": "~/.claude/settings.json", "scope": "user", "client": "claude-code",
+      "git_tracked": null, "also_read_by": [], "privacy_restricted": false,
+      "path": "~/.claude/settings.json", "format": "json", "size": 17, "parsed": true, "agent_config": false,
+      "codeowners_owned": null, "symlink": "none", "name": "settings.json", "credential_store": false
+    },
+    {
+      "kind": "settings", "unit": "user", "file": "~/.claude/settings.json", "scope": "user", "client": "claude-code",
+      "git_tracked": null, "also_read_by": [], "privacy_restricted": false,
+      "doc": {"model": "opus"},
+      "profile": null
+    },
+    {
+      "kind": "file", "unit": "user", "file": "/Library/Application Support/ClaudeCode/managed-settings.json", "scope": "managed", "client": "claude-code",
+      "git_tracked": null, "also_read_by": [], "privacy_restricted": false,
+      "path": "/Library/Application Support/ClaudeCode/managed-settings.json", "format": "json", "size": 58, "parsed": true, "agent_config": false,
+      "codeowners_owned": null, "symlink": "none", "name": "managed-settings.json", "credential_store": false
+    },
+    {
+      "kind": "settings", "unit": "user", "file": "/Library/Application Support/ClaudeCode/managed-settings.json", "scope": "managed", "client": "claude-code",
+      "git_tracked": null, "also_read_by": [], "privacy_restricted": false,
+      "doc": {"permissions": {"disableBypassPermissionsMode": "disable"}},
+      "profile": null
+    },
+    {
+      "kind": "file", "unit": "user", "file": "~/.codex/config.toml", "scope": "user", "client": "codex",
+      "git_tracked": null, "also_read_by": [], "privacy_restricted": false,
+      "path": "~/.codex/config.toml", "format": "toml", "size": 13, "parsed": true, "agent_config": false,
+      "codeowners_owned": null, "symlink": "none", "name": "config.toml", "credential_store": false
+    },
+    {
+      "kind": "settings", "unit": "user", "file": "~/.codex/config.toml", "scope": "user", "client": "codex",
+      "git_tracked": null, "also_read_by": [], "privacy_restricted": false,
+      "doc": {"model": "o3"},
+      "profile": null
+    },
+    {
+      "kind": "file", "unit": "user", "file": "~/.codex/review.config.toml", "scope": "user", "client": "codex",
+      "git_tracked": null, "also_read_by": [], "privacy_restricted": false,
+      "path": "~/.codex/review.config.toml", "format": "toml", "size": 26, "parsed": true, "agent_config": false,
+      "codeowners_owned": null, "symlink": "none", "name": "review.config.toml", "credential_store": false
+    },
+    {
+      "kind": "settings", "unit": "user", "file": "~/.codex/review.config.toml", "scope": "user", "client": "codex",
+      "git_tracked": null, "also_read_by": [], "privacy_restricted": false,
+      "doc": {"approval_policy": "never"},
+      "profile": "review"
+    },
+    {
+      "kind": "file", "unit": "user", "file": "/etc/codex/requirements.toml", "scope": "managed", "client": "codex",
+      "git_tracked": null, "also_read_by": [], "privacy_restricted": false,
+      "path": "/etc/codex/requirements.toml", "format": "toml", "size": 43, "parsed": true, "agent_config": false,
+      "codeowners_owned": null, "symlink": "none", "name": "requirements.toml", "credential_store": false
+    },
+    {
+      "kind": "settings", "unit": "user", "file": "/etc/codex/requirements.toml", "scope": "managed", "client": "codex",
+      "git_tracked": null, "also_read_by": [], "privacy_restricted": false,
+      "doc": {"allowed_approval_policies": ["on-request"]},
+      "profile": null
+    },
+    {
+      "kind": "file", "unit": "user", "file": "~/.cursor/cli-config.json", "scope": "user", "client": "cursor",
+      "git_tracked": null, "also_read_by": [], "privacy_restricted": true,
+      "path": "~/.cursor/cli-config.json", "format": "json", "size": 140, "parsed": true, "agent_config": false,
+      "codeowners_owned": null, "symlink": "none", "name": "cli-config.json", "credential_store": true
+    },
+    {
+      "kind": "settings", "unit": "user", "file": "~/.cursor/cli-config.json", "scope": "user", "client": "cursor",
+      "git_tracked": null, "also_read_by": [], "privacy_restricted": true,
+      "doc": {"version": 1, "permissions": {"allow": ["Shell(ls)"], "deny": []}, "approvalMode": "allowlist"},
+      "profile": null
+    }
+  ],
+  "diagnostics": [],
+  "unparsed": []
+}

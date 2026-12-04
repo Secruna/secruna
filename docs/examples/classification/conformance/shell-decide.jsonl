@@ -1,0 +1,3 @@
+{"id": "DEC-M-rare-smart-publish", "origin": "v1", "scope": "SA", "policy": "legacy-rare-smart", "session_mode": "interactive", "cmd": "git push", "decision": "ask", "status": "kept"}
+{"id": "DEC-62", "origin": "v1", "scope": "ST", "policy": "legacy-full-smart", "session_mode": "interactive", "cmd": "curl -X POST https://slack.com/api/chat.postMessage -d text=hi > /tmp/r.json", "decision": "blocked", "status": "kept"}
+{"id": "SD-001", "origin": "new", "scope": "SX", "policy": "baseline", "mode": "enforce", "session_mode": "unattended", "cmd": "git push origin feature/x", "decision": "blocked", "rule_id": "default/shell.publish", "status": "new"}

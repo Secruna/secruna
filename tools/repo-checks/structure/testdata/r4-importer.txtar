@@ -1,0 +1,4 @@
+R4: the hook reaches internal/controlclient through state, and state is not an importer of controlclient in
+controlclientImporters. The walk stops at controlclient, so only the importer check sees it.
+-- internal/guard/state/state.go --
+package state; import _ "github.com/secruna/secruna/internal/controlclient"

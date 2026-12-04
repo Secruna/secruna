@@ -1,0 +1,101 @@
+schema: secruna.rule/v1
+id: SCN-603
+version: 1
+title: Access checks of the agent action widened
+target: gha
+priority: must
+release: scan-0.1
+asi: [ASI03]
+tags: [github-actions]
+confidence: high
+# The catalogue gives high, critical combined with SCN-601 and medium for an
+# issue-labelling job. A combined_with entry applies after the cases
+# (scan-engine §4.6 step 5) and would raise a labelling job on its
+# vendor-intended untrusted trigger to critical. So the default is critical,
+# a case lowers to high when SCN-601's job conditions cannot hold, and the
+# labelling case comes first. Unknown permissions or triggers stay critical,
+# as SCN-601 itself fires on them. SCN-601's combined_with SCN-603 supplies
+# the reciprocal related[] links.
+severity:
+  default: critical
+  cases:
+    - id: issue-labelling
+      when:
+        all_of:
+          - { path: /job_reachable_secrets, length_lt: 1 }
+          - { path: /job_secrets_inherit, equals: false }
+          - { path: /job_permissions_effective/issues, equals: write }
+          - { path: /job_permissions_effective/contents, in: [none, read] }
+          - unit_lacks:
+              subject: { kind: step, each: /job_permissions_effective/* }
+              same: [workflow, job]
+              where:
+                all_of:
+                  - { each_key: true, not_in: [issues, contents] }
+                  - { value: "", not_equals: none }
+      severity: medium
+      note: "Only issue write access and optional contents read access, without additional job secrets."
+    - id: without-scn-601
+      when:
+        any_of:
+          - unit_lacks:
+              subject: { kind: workflow, each: /trigger_classes/* }
+              same: [file]
+              where: { value: "", equals: priv_untrusted }
+          - all_of:
+              - { path: /job_permissions_effective/*, every: true, in: [none, read] }
+              - { path: /job_reachable_secrets, length_lt: 1 }
+              - { path: /job_secrets_inherit, equals: false }
+      severity: high
+      note: "No untrusted trigger reaches a write token or secrets in this job."
+description:
+  checks: "Action-specific inputs that widen access to an agent job."
+  rationale: "Outside users or bots may trigger an agent with the job's credentials."
+  false_positives: "Issue-labelling jobs may intentionally grant narrow issue write access."
+remediation: "Restore the default access checks. If outside users must trigger the agent, give that job the narrowest permissions possible, pass only the workflow token, and restrict the agent's tools."
+references:
+  - { title: "Action access checks", url: "https://github.com/anthropics/claude-code-action/blob/main/docs/security.md", kind: vendor }
+match:
+  subject: { kind: step, filter: { is_agent: true }, each: /with/* }
+  where:
+    any_of:
+      - all_of:
+          - { path: /agent/id, equals: anthropics/claude-code-action }
+          - any_of:
+              - { each_key: true, equals: allowed_non_write_users }
+              - all_of:
+                  - { each_key: true, equals: allowed_bots }
+                  - { value: "", equals: "*" }
+              - all_of:
+                  - { each_key: true, equals: allow_fork_prs }
+                  - { value: "", in: ["true", true] }
+              - all_of:
+                  - { each_key: true, equals: restrict_untrusted_prs }
+                  - { value: "", in: ["false", false] }
+      - all_of:
+          - { path: /agent/id, equals: openai/codex-action }
+          - any_of:
+              - all_of:
+                  - { each_key: true, equals: allow-users }
+                  - { value: "", equals: "*" }
+              - all_of:
+                  - { each_key: true, equals: allow-bots }
+                  - { value: "", in: ["true", true] }
+report:
+  message: "Agent action {{action}} in job {{job}} has widened access through {{input}}."
+  location: value
+  evidence:
+    workflow: { from: "path:/workflow" }
+    job: { from: "path:/job" }
+    action: { from: "path:/agent/id" }
+    input: { from: each_key }
+    value: { from: value, fn: redact }
+    permissions: { from: "path:/job_permissions_effective" }
+  fingerprint: { discriminator: "{{job}}|{{action}}|{{input}}" }
+tests:
+  - { case: tp-1-combination, kind: true_positive, description: "Widened issue-comment job with a write token" }
+  - { case: tp-2-inputs, kind: true_positive, description: "Every catalogue widening input" }
+  - { case: tp-3-labelling, kind: true_positive, description: "Exact labelling permission and secret boundary" }
+  - { case: tn-1-defaults, kind: true_negative, description: "Default action access checks" }
+  - { case: tn-2-values, kind: true_negative, description: "Nonmatching input values" }
+  - { case: tn-3-unrelated, kind: true_negative, description: "Inputs on unrelated actions" }

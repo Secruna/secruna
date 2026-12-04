@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "files": {
+      "command": "npx",
+      "args": ["-y", "@acme/mcp-files@1.4.2"],
+      "env": { "LINEAR_API_KEY": "${LINEAR_API_KEY}" }
+    },
+    "docs": {
+      "url": "https://mcp.example.com/v1/mcp",
+      "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" },
+      "headersHelper": "./bin/mcp-headers.sh"
+    }
+  }
+}

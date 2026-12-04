@@ -1,0 +1,12 @@
+on: workflow_dispatch
+permissions: {contents: read}
+jobs:
+  review:
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        with:
+          prompt: "Summarise the open issues."
+          show_full_output: "true"
+      - uses: anthropics/claude-code-action@v1
+        with:
+          show_full_output: true

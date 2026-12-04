@@ -1,0 +1,508 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"cmp"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/secruna/secruna/internal/scan/discover/gitindex"
+	"github.com/secruna/secruna/internal/scan/rules/ruletest"
+	"github.com/secruna/secruna/tools/repo-checks/kit"
+)
+
+const (
+	// sumsFile lists "<sha256>  <file>" for every output of a leg, in byte order.
+	sumsFile = "SHA256SUMS"
+	// today fixes the run date, so that legs that straddle midnight agree.
+	today = "2026-01-01"
+	// maxFileBytes bounds a fixture file and an output file; maxPackBytes a
+	// decompressed pack.
+	maxFileBytes = 1 << 20
+	maxPackBytes = 64 << 20
+	// maxDiffLines bounds the printed diff.
+	maxDiffLines = 400
+	// packChunks and chunkBytes size the step outputs of pack.
+	packChunks = 8
+	chunkBytes = 120000
+)
+
+func main() {
+	os.Exit(run(context.Background(), os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	var err error
+	code := kit.ExitClean
+	switch {
+	case len(args) > 0 && args[0] == "scan":
+		err = scanCommand(ctx, args[1:], stdout)
+	case len(args) == 2 && args[0] == "pack":
+		err = pack(args[1], stdout)
+	case len(args) > 0 && args[0] == "compare":
+		code, err = compare(args[1:], stdout)
+	default:
+		err = errors.New("usage: determinism scan -bin SECRUNA -work DIR -out DIR [-root DIR] | pack DIR | compare NAME=PATH NAME=PATH [NAME=PATH]")
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "determinism: %v\n", err)
+		return kit.ExitCannotRun
+	}
+	return code
+}
+
+type fixture struct {
+	dir, name, scope string
+}
+
+// fixtures lists repo, user and combined scans for the tree/ and home/ inputs
+// under root. Scope suffixes keep their outputs distinct and sorted by name.
+func fixtures(root string) (map[string]fixture, []string, error) {
+	dirs := map[string]string{}
+	for _, pattern := range []string{"testdata/fixtures/corpus/*/tree", "rules/*.tests/*/tree", "testdata/fixtures/corpus/*/home", "rules/*.tests/*/home"} {
+		matches, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(pattern)))
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, m := range matches {
+			if fi, err := os.Stat(m); err != nil || !fi.IsDir() {
+				continue
+			}
+			dir := filepath.Dir(m)
+			name := path.Join(filepath.Base(filepath.Dir(dir)), filepath.Base(dir))
+			if strings.HasPrefix(pattern, "rules/") {
+				name = "rules/" + name
+			}
+			dirs[name] = dir
+		}
+	}
+	if len(dirs) == 0 {
+		return nil, nil, fmt.Errorf("no fixture with a tree/ or home/ under %s", root)
+	}
+	scans := map[string]fixture{}
+	expected := 0
+	for name, dir := range dirs {
+		tree, err := fixtureInput(dir, "tree")
+		if err != nil {
+			return nil, nil, err
+		}
+		home, err := fixtureInput(dir, "home")
+		if err != nil {
+			return nil, nil, err
+		}
+		if tree {
+			scans[name] = fixture{dir, name, "repo"}
+			expected++
+		}
+		if home {
+			scans[name+".user"] = fixture{dir, name, "user"}
+			expected++
+		}
+		if tree && home {
+			scans[name+".all"] = fixture{dir, name, "all"}
+			expected++
+		}
+	}
+	if len(scans) != expected {
+		return nil, nil, errors.New("fixture names collide with .user or .all scope outputs")
+	}
+	names := slices.SortedFunc(maps.Keys(scans), func(a, b string) int { return strings.Compare(a+".json", b+".json") })
+	return scans, names, nil
+}
+
+func fixtureInput(dir, input string) (bool, error) {
+	fi, err := os.Stat(filepath.Join(dir, input))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !fi.IsDir() {
+		return false, fmt.Errorf("%s: %s is not a directory", dir, input)
+	}
+	return true, nil
+}
+
+// scanCommand scans every fixture with the built binary and writes the
+// results and SHA256SUMS to -out.
+func scanCommand(ctx context.Context, args []string, stdout io.Writer) error {
+	f := flag.NewFlagSet("scan", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	bin, root, work, out := f.String("bin", "", ""), f.String("root", ".", ""), f.String("work", "", ""), f.String("out", "", "")
+	if err := f.Parse(args); err != nil || *bin == "" || *work == "" || *out == "" || f.NArg() != 0 {
+		return errors.New("scan needs -bin, -work and -out")
+	}
+	dirs, names, err := fixtures(*root)
+	if err != nil {
+		return err
+	}
+	absWork, err1 := filepath.Abs(*work)
+	absOut, err2 := filepath.Abs(*out)
+	absBin, err3 := filepath.Abs(*bin)
+	if err := errors.Join(err1, err2, err3); err != nil {
+		return err
+	}
+	var sums strings.Builder
+	var failed []error
+	for _, name := range names {
+		fx := dirs[name]
+		repo := filepath.Join(absWork, filepath.FromSlash(name), "tree")
+		home := filepath.Join(absWork, filepath.FromSlash(name), "home")
+		if err := materialise(fx.dir, fx.name, repo, home); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		files := []string{name + ".json", name + ".sarif"}
+		dst := filepath.Join(absOut, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+			return err
+		}
+		var stderr bytes.Buffer
+		args := []string{
+			"scan", "--scope", fx.scope, "--deterministic", "--today", today, "--fail-on", "none",
+			"--output", "json=" + dst + ".json", "--output", "sarif=" + dst + ".sarif",
+		}
+		if fx.scope != "repo" {
+			args = append(args, "--sarif-include-user")
+		}
+		if fx.scope != "user" {
+			args = append(args, repo)
+		}
+		cmd := exec.CommandContext(ctx, absBin, args...)
+		cmd.Dir, cmd.Env, cmd.Stderr = repo, scanEnv(home), &stderr
+		if err := cmd.Run(); err != nil {
+			failed = append(failed, fmt.Errorf("%s: secruna scan: %w: %s", name, err, truncate(strings.TrimSpace(stderr.String()), 500)))
+			continue
+		}
+		for _, file := range files {
+			data, err := readLimited(filepath.Join(absOut, filepath.FromSlash(file)))
+			if err != nil {
+				return fmt.Errorf("%s: %w", file, err)
+			}
+			sum := sha256.Sum256(data)
+			fmt.Fprintf(&sums, "%s  %s\n", hex.EncodeToString(sum[:]), file)
+		}
+	}
+	// Every fixture must scan: a failed scan is reported, never left out.
+	if len(failed) > 0 {
+		return fmt.Errorf("%d of %d fixture scopes did not scan:\n%w", len(failed), len(names), errors.Join(failed...))
+	}
+	if err := os.WriteFile(filepath.Join(absOut, sumsFile), []byte(sums.String()), 0o600); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "determinism: %d fixture scopes scanned, %d files in %s\n", len(names), 2*len(names), sumsFile)
+	return err
+}
+
+// scanEnv removes relocation variables and selects the fixture home so that
+// nothing of the runner's home reaches the result.
+func scanEnv(home string) []string {
+	drop := []string{"HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "CURSOR_CONFIG_DIR", "XDG_CONFIG_HOME", "ZDOTDIR", "APPDATA", "LOCALAPPDATA"}
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		return slices.ContainsFunc(drop, func(d string) bool { return strings.EqualFold(d, k) })
+	})
+	return append(env, "HOME="+home, "USERPROFILE="+home)
+}
+
+// copyInput restores dot- names and expands templates with checkout-independent
+// seeds. An absent input creates an empty directory for the scan's cwd or home.
+func copyInput(dir, name, input, dst string) error {
+	exists, err := fixtureInput(dir, input)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dst, 0o750); err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+	tree := filepath.Join(dir, input)
+	return filepath.WalkDir(tree, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("%s: not a regular file", p)
+		}
+		rel, err := filepath.Rel(tree, p)
+		if err != nil {
+			return err
+		}
+		data, err := readLimited(p)
+		if err != nil {
+			return err
+		}
+		data, _, err = ruletest.Expand(data, name+"/"+input+"/"+filepath.ToSlash(rel))
+		if err != nil {
+			return err
+		}
+		return writeFile(filepath.Join(dst, undot(rel)), data)
+	})
+}
+
+// materialise writes both fixture inputs and synthesizes the repository index.
+func materialise(dir, name, repo, home string) error {
+	if err := copyInput(dir, name, "tree", repo); err != nil {
+		return err
+	}
+	if err := copyInput(dir, name, "home", home); err != nil {
+		return err
+	}
+	files := gitindex.Files{Config: []byte("[core]\n\trepositoryformatversion = 0\n")}
+	spec, err := readLimited(filepath.Join(dir, "tree.git-index.yaml"))
+	switch {
+	case err == nil:
+		var s gitindex.Spec
+		if s, err = gitindex.ParseSpec(spec); err == nil {
+			files, err = gitindex.Synthesize(s)
+		}
+		if err != nil {
+			return fmt.Errorf("tree.git-index.yaml: %w", err)
+		}
+		if err := writeFile(filepath.Join(repo, ".git", "index"), files.Index); err != nil {
+			return err
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return err
+	}
+	return writeFile(filepath.Join(repo, ".git", "config"), files.Config)
+}
+
+// undot restores a leading dot of every dot- path segment and the names of
+// the instruction files stored as *.fixture.md.
+func undot(rel string) string {
+	segs := strings.Split(filepath.ToSlash(rel), "/")
+	for i, s := range segs {
+		if s == "CLAUDE.fixture.md" || s == "AGENTS.fixture.md" {
+			segs[i] = strings.TrimSuffix(s, ".fixture.md") + ".md"
+		} else if rest, ok := strings.CutPrefix(s, "dot-"); ok && rest != "" {
+			segs[i] = "." + rest
+		}
+	}
+	return filepath.FromSlash(path.Join(segs...))
+}
+
+func writeFile(name string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(name), 0o750); err != nil {
+		return err
+	}
+	return os.WriteFile(name, data, 0o600)
+}
+
+func readLimited(name string) ([]byte, error) {
+	if fi, err := os.Stat(name); err != nil || fi.Size() > maxFileBytes { //nolint:gosec // G703: fixture and result paths below the operator's -root, -out and leg flags
+		if err == nil {
+			err = fmt.Errorf("%s: larger than %d bytes", name, maxFileBytes)
+		}
+		return nil, err
+	}
+	return os.ReadFile(name) //nolint:gosec // G304: files of the fixture corpus and of the scan output.
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n] + "…"
+	}
+	return s
+}
+
+// leg is the output of one scan run: the recorded hashes and the files.
+type leg struct {
+	name  string
+	sums  map[string]string
+	files map[string][]byte
+}
+
+// loadLeg reads a scan output directory or a pack file and verifies that
+// every file listed in SHA256SUMS is present with its recorded hash.
+func loadLeg(name, p string) (leg, error) {
+	l := leg{name: name, sums: map[string]string{}, files: map[string][]byte{}}
+	fi, err := os.Stat(p) //nolint:gosec // G703: a leg path given by the operator of this build tool
+	switch {
+	case err != nil:
+		return l, err
+	case fi.IsDir():
+		data, err := readLimited(filepath.Join(p, sumsFile))
+		if err != nil {
+			return l, err
+		}
+		l.files[sumsFile] = data
+		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			_, file, _ := strings.Cut(line, "  ")
+			if file == "" || !fs.ValidPath(file) {
+				continue
+			}
+			if l.files[file], err = readLimited(filepath.Join(p, filepath.FromSlash(file))); err != nil {
+				return l, err
+			}
+		}
+	default:
+		if l.files, err = unpack(p); err != nil {
+			return l, fmt.Errorf("%s: %w", p, err)
+		}
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(l.files[sumsFile])), "\n") {
+		sum, file, ok := strings.Cut(line, "  ")
+		if !ok || !fs.ValidPath(file) {
+			return l, fmt.Errorf("%s: %s: malformed line %q", name, sumsFile, truncate(line, 100))
+		}
+		data, present := l.files[file]
+		got := sha256.Sum256(data)
+		if !present || hex.EncodeToString(got[:]) != sum {
+			return l, fmt.Errorf("%s: %s is missing or does not match its recorded hash", name, file)
+		}
+		l.sums[file] = sum
+	}
+	return l, nil
+}
+
+// compare loads every NAME=PATH leg, prints the hash table and returns 1 at
+// the first file that is missing in a leg or differs between legs.
+func compare(args []string, stdout io.Writer) (int, error) {
+	if len(args) < 2 {
+		return 0, errors.New("compare needs at least two legs NAME=PATH")
+	}
+	var legs []leg
+	all := map[string]bool{}
+	for _, a := range args {
+		name, p, ok := strings.Cut(a, "=")
+		if !ok || name == "" || p == "" {
+			return 0, fmt.Errorf("leg %q is not NAME=PATH", a)
+		}
+		l, err := loadLeg(name, p)
+		if err != nil {
+			return 0, err
+		}
+		for file := range l.sums {
+			all[file] = true
+		}
+		legs = append(legs, l)
+	}
+	files := make([]string, 0, len(all))
+	for file := range all {
+		files = append(files, file)
+	}
+	slices.Sort(files)
+
+	w := kit.NewPrinter(stdout)
+	first, other := "", 0
+	w.Printf("%-60s", "file")
+	for _, l := range legs {
+		w.Printf(" %-64s", l.name)
+	}
+	w.Printf(" result\n")
+	for _, file := range files {
+		w.Printf("%-60s", file)
+		result := "identical"
+		for i, l := range legs {
+			sum := cmp.Or(l.sums[file], "absent")
+			w.Printf(" %-64s", sum)
+			if sum != legs[0].sums[file] || sum == "absent" {
+				result = "DIFFERENT"
+				if first == "" {
+					first, other = file, i
+				}
+			}
+		}
+		w.Printf(" %s\n", result)
+	}
+	if first == "" {
+		w.Printf("determinism: %d files identical in %d legs\n", len(files), len(legs))
+		return 0, w.Err()
+	}
+	if other == 0 {
+		other = 1
+	}
+	w.Printf("determinism: first difference: %s (fixture %s) between %s and %s\n", first,
+		strings.TrimSuffix(first, path.Ext(first)), legs[0].name, legs[other].name)
+	w.Printf("%s", unifiedDiff(legs[0].name+"/"+first, legs[other].name+"/"+first, legs[0].files[first], legs[other].files[first]))
+	return kit.ExitViolation, w.Err()
+}
+
+// pack writes the base64 of a gzip tar of SHA256SUMS and the files it lists
+// as GitHub step outputs pack_1 to pack_<packChunks>, at most chunkBytes each:
+// a job output holds at most 1 MB, and one environment variable of the
+// comparing job at most 128 KiB on Linux. The comparing job concatenates them.
+func pack(dir string, stdout io.Writer) error {
+	l, err := loadLeg(dir, dir)
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	enc := base64.NewEncoder(base64.StdEncoding, &buf)
+	zw := gzip.NewWriter(enc)
+	tw := tar.NewWriter(zw)
+	names := append([]string{sumsFile}, slices.Sorted(maps.Keys(l.sums))...)
+	for _, name := range names {
+		data := l.files[name]
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: int64(len(data))}); err != nil {
+			return err
+		}
+		if _, err := tw.Write(data); err != nil {
+			return err
+		}
+	}
+	if err := errors.Join(tw.Close(), zw.Close(), enc.Close()); err != nil {
+		return err
+	}
+	encoded := buf.String()
+	if len(encoded) > packChunks*chunkBytes {
+		return fmt.Errorf("the pack has %d bytes, more than %d job outputs of %d bytes hold", len(encoded), packChunks, chunkBytes)
+	}
+	w := kit.NewPrinter(stdout)
+	for i := range packChunks {
+		w.Printf("pack_%d=%s\n", i+1, encoded[min(i*chunkBytes, len(encoded)):min((i+1)*chunkBytes, len(encoded))])
+	}
+	return w.Err()
+}
+
+// unpack reads a pack file into memory, at most maxPackBytes decompressed.
+func unpack(p string) (map[string][]byte, error) {
+	raw, err := os.ReadFile(p) //nolint:gosec // G304: the pack file named by the CI job.
+	if err != nil {
+		return nil, err
+	}
+	zr, err := gzip.NewReader(base64.NewDecoder(base64.StdEncoding, bytes.NewReader(bytes.TrimSpace(raw))))
+	if err != nil {
+		return nil, err
+	}
+	tr := tar.NewReader(io.LimitReader(zr, maxPackBytes))
+	files := map[string][]byte{}
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !fs.ValidPath(h.Name) || h.Size > maxFileBytes {
+			return nil, errors.New("pack entry with an invalid name or too large")
+		}
+		if files[h.Name], err = io.ReadAll(tr); err != nil {
+			return nil, err
+		}
+	}
+	return files, nil
+}

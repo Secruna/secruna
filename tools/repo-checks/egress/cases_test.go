@@ -1,0 +1,249 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package egress
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/secruna/secruna/internal/cli"
+	"go.yaml.in/yaml/v3"
+)
+
+// The command fixtures must exercise usable CLI paths, not merely exit after
+// a usage error. This CLI integration test fixes the decision date with --today;
+// product runtime timestamps are not compared. Pure parser tests use no clock.
+func TestCommandCases(t *testing.T) {
+	// Keep Control request coverage under this already registered requirement test.
+	t.Run("Control request recording", TestControlRequestRecording)
+	t.Run("Control destination boundary", TestControlDestinationBoundary)
+	ctx := context.Background()
+	doc, err := os.ReadFile("../../../PRIVACY.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := parsePrivacy(string(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := fixture(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	// Version detection must not execute clients installed on the test host.
+	t.Setenv("PATH", filepath.Join(dir, "home"))
+	for _, key := range []string{"HOME", "SECRUNA_HOME", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "CURSOR_CONFIG_DIR", "VSCODE_PORTABLE", "VSCODE_APPDATA"} {
+		t.Setenv(key, filepath.Join(dir, "home"))
+	}
+	// otherInvocations runs through cli.Run here; its `guard hook` case takes
+	// the hook fast path of cmd/secruna only in the traced real binary.
+	for _, name := range []string{"--help", "--version", "help", "feed", "feed status", "mcp", "mcp serve", "rules", "rules list", "rules show", "scan", "version", "login", "logout", otherInvocations} {
+		if err := documented(rows, name); err != nil {
+			t.Fatal(err)
+		}
+		commands, err := cases(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, command := range commands {
+			t.Run(strings.Join(command.args, " "), func(t *testing.T) {
+				out := newCappedBuffer(command.await)
+				if command.stdin != "" {
+					withStdin(ctx, t, command, out)
+				}
+				var errOut bytes.Buffer
+				code := cli.Run(ctx, command.args, out, &errOut, cli.Build{Version: "0.0.0-test", Commit: "unknown", Date: "unknown"})
+				if code != command.code {
+					t.Fatalf("exit %d, want %d; stderr: %s", code, command.code, errOut.String())
+				}
+				if !command.complete(out.String() + errOut.String()) {
+					t.Fatalf("command did not reach expected path: %s%s", out.String(), errOut.String())
+				}
+				// The scripted MCP client must reach a completed scan_path,
+				// list_findings and explain_rule call, not only the handshake,
+				// so the trace covers a scan and the two tools that read it.
+				if name == "mcp serve" && (len(command.then) != 2 || !command.complete(out.String()) || !strings.Contains(out.String(), `"id":5,"result"`)) {
+					t.Fatalf("scripted MCP client did not complete its three tool calls: %s", out.String())
+				}
+			})
+		}
+	}
+	// Negative control: closing the client's input without awaiting the last
+	// response stops the server before scan_path runs, which must be visible.
+	t.Run("mcp serve without await", func(t *testing.T) {
+		serve, err := cases("mcp serve")
+		if err != nil || len(serve) != 1 {
+			t.Fatal(err)
+		}
+		marker := serve[0].await
+		serve[0].await, serve[0].then = "", nil
+		out := newCappedBuffer("")
+		withStdin(ctx, t, serve[0], out)
+		var errOut bytes.Buffer
+		cli.Run(ctx, serve[0].args, out, &errOut, cli.Build{Version: "0.0.0-test", Commit: "unknown", Date: "unknown"})
+		if strings.Contains(out.String(), marker) {
+			t.Fatal("scan_path completed without the awaited input; the await is untested")
+		}
+	})
+	var out, errOut bytes.Buffer
+	if code := cli.Run(ctx, []string{"scan", "--help"}, &out, &errOut, cli.Build{Version: "0.0.0-test", Commit: "unknown", Date: "unknown"}); code != 0 {
+		t.Fatal(code)
+	}
+	_, flags, err := parseHelp(out.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	commands, err := cases("scan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runs [][]string
+	for _, command := range commands {
+		runs = append(runs, command.args)
+	}
+	if err := coveredFlags(flags, runs); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// withStdin feeds a scripted client to a command that reads os.Stdin through
+// the driver's feedStdin, which closes the pipe after the awaited response.
+func withStdin(parent context.Context, t *testing.T, command invocation, out *cappedBuffer) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(parent)
+	old := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() {
+		cancel()
+		os.Stdin = old
+		_ = r.Close()
+	})
+	go feedStdin(ctx, w, command, out)
+}
+
+// TestEgressCI reads the egress job from the parsed workflow, so strings of
+// another job can never satisfy it, and requires each check inside one step.
+// The recorded-hosts assertion itself is in verifyLog (TestEgressTranscript);
+// here the two -verify-log calls that run it are required.
+func TestEgressCI(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("../../../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, problem := range egressJobProblems(data) {
+		t.Error(problem)
+	}
+	// Negative controls: checks moved to a job after egress, a nested user
+	// namespace, lost private-directory fixture, a tolerated failure and another
+	// runner must all be found.
+	for _, sabotage := range []string{"moved", "--map-root-user", "private directory", "continue-on-error", "runs-on"} {
+		var doc ciWorkflow
+		if err := yaml.Unmarshal(data, &doc); err != nil {
+			t.Fatal(err)
+		}
+		job := doc.Jobs["egress"]
+		last := len(job.Steps) - 1
+		switch sabotage {
+		case "moved":
+			doc.Jobs["zz-after-egress"] = job
+			job.Steps = job.Steps[:1]
+		case "--map-root-user":
+			job.Steps[last].Run += "\nsudo unshare --net --map-root-user true\n"
+		case "private directory":
+			for i := range job.Steps {
+				job.Steps[i].Run = strings.ReplaceAll(job.Steps[i].Run, "chmod 0750 .cache/bin", "chmod 0755 .cache/bin")
+			}
+		case "continue-on-error":
+			job.Steps[last].ContinueOnError = true
+		default:
+			job.RunsOn = "ubuntu-latest"
+		}
+		doc.Jobs["egress"] = job
+		b, err := yaml.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := egressJobProblems(b)
+		if len(got) == 0 || (sabotage == "moved" && len(got) < len(egressSteps())) {
+			t.Errorf("sabotage %q accepted: %v", sabotage, got)
+		}
+	}
+}
+
+type ciWorkflow struct {
+	Jobs map[string]ciJob `yaml:"jobs"`
+}
+
+type ciJob struct {
+	RunsOn string   `yaml:"runs-on"`
+	Steps  []ciStep `yaml:"steps"`
+}
+
+type ciStep struct {
+	Name            string `yaml:"name,omitempty"`
+	Run             string `yaml:"run,omitempty"`
+	ContinueOnError bool   `yaml:"continue-on-error,omitempty"`
+}
+
+// egressSteps lists, per required step, the commands that must share it.
+func egressSteps() [][]string {
+	return [][]string{
+		{"command -v unshare strace ip", "chmod 0750 .cache/bin", "tools/go build -o .cache/bin/repo-checks ./tools/repo-checks", "tools/go build -o .cache/bin/secruna ./cmd/secruna", "tools/go build -tags egressleak -o .cache/bin/secruna-egressleak"},
+		{"sudo .cache/bin/repo-checks egress -binary .cache/bin/secruna -privacy PRIVACY.md > .cache/egress.log", ".cache/bin/repo-checks egress -privacy PRIVACY.md -verify-log .cache/egress.log"},
+		{"sudo unshare --net .cache/bin/repo-checks egress -binary .cache/bin/secruna -privacy PRIVACY.md > .cache/egress-offline.log", ".cache/bin/repo-checks egress -privacy PRIVACY.md -verify-log .cache/egress-offline.log"},
+		{"sudo .cache/bin/repo-checks egress -binary .cache/bin/secruna-egressleak", "exit 1", "grep -F 'secruna scan' .cache/leak.log", "grep -F '192.0.2.53' .cache/leak.log"},
+		{"sed '/| `secruna` | `secruna scan` |/d' PRIVACY.md", "exit 1", "grep -F 'command not documented: scan' .cache/missing.log"},
+		{"sudo .cache/bin/repo-checks egress -inside -binary .cache/bin/secruna -privacy PRIVACY.md", "exit 1", "grep -F 'namespace must contain only active loopback' .cache/host.log"},
+	}
+}
+
+func egressJobProblems(workflow []byte) []string {
+	var doc ciWorkflow
+	if err := yaml.Unmarshal(workflow, &doc); err != nil {
+		return []string{"workflow unparsed"}
+	}
+	job, ok := doc.Jobs["egress"]
+	if !ok {
+		return []string{"CI has no egress job"}
+	}
+	var problems []string
+	if job.RunsOn != "ubuntu-24.04" {
+		problems = append(problems, "egress must run on ubuntu-24.04")
+	}
+	for _, step := range job.Steps {
+		if step.ContinueOnError {
+			problems = append(problems, "egress step tolerates failure: "+step.Name)
+		}
+		// The offline wrapper stays in the initial user namespace: the driver
+		// creates its own, and a nested one can lose capabilities under the
+		// AppArmor user-namespace restriction of ubuntu-24.04.
+		if strings.Contains(step.Run, "--map-root-user") {
+			problems = append(problems, "CI egress nests a user namespace")
+		}
+	}
+	for _, required := range egressSteps() {
+		found := false
+		for _, step := range job.Steps {
+			all := true
+			for _, command := range required {
+				all = all && strings.Contains(step.Run, command)
+			}
+			found = found || all
+		}
+		if !found {
+			problems = append(problems, "CI egress lacks one step with: "+strings.Join(required, " | "))
+		}
+	}
+	return problems
+}

@@ -1,0 +1,39 @@
+# >>> secruna (managed by secruna guard apply; do not edit) >>>
+# policy sha256:549f8def59b521b9e6fc26f4df34ad79003dfa75051c65e5c9fb998737c3ae81
+
+prefix_rule(
+    pattern = ["secruna", "guard", ["remove", "pause", "approve", "apply", "trust", "except"]],
+    decision = "forbidden",
+    justification = "Secruna Guard: blocked by rule builtin/guard-commands. State-changing Guard commands are run by a person in a terminal.",
+)
+prefix_rule(
+    pattern = ["secruna", ["logout", "login"]],
+    decision = "forbidden",
+    justification = "Secruna Guard: blocked by rule builtin/guard-commands. State-changing Guard commands are run by a person in a terminal.",
+)
+prefix_rule(
+    pattern = ["codex", ["--dangerously-bypass-approvals-and-sandbox", "--yolo", "--dangerously-bypass-hook-trust"]],
+    decision = "forbidden",
+    justification = "Secruna Guard: blocked by rule builtin/unguarded-agent. Starting an agent without hooks or approvals is not allowed by policy.",
+)
+prefix_rule(
+    pattern = ["claude", ["--dangerously-skip-permissions", "--bare"]],
+    decision = "forbidden",
+    justification = "Secruna Guard: blocked by rule builtin/unguarded-agent. Starting an agent without hooks or approvals is not allowed by policy.",
+)
+prefix_rule(
+    pattern = ["cursor-agent", ["--force", "--yolo"]],
+    decision = "forbidden",
+    justification = "Secruna Guard: blocked by rule builtin/unguarded-agent. Starting an agent without hooks or approvals is not allowed by policy.",
+)
+prefix_rule(
+    pattern = ["brew", ["uninstall", "upgrade", "reinstall"], "secruna"],
+    decision = "forbidden",
+    justification = "Secruna Guard: blocked by rule builtin/guard-uninstall. Removing or replacing Guard is done by a person, not by an agent.",
+)
+prefix_rule(
+    pattern = ["pkill", "secruna"],
+    decision = "forbidden",
+    justification = "Secruna Guard: blocked by rule builtin/guard-uninstall. Removing or replacing Guard is done by a person, not by an agent.",
+)
+# <<< secruna <<<

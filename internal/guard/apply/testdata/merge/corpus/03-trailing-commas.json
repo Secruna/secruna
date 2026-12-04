@@ -1,0 +1,9 @@
+{
+  "model": "sonnet",
+  "permissions": {
+    "allow": [
+      "Bash(npm run test:*)",
+      "Read(./docs/**)",
+    ],
+  },
+}

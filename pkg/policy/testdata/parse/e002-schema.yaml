@@ -1,0 +1,7 @@
+# POL-E002: an unknown matcher, and a rule without its required reason.
+version: 1
+name: golden-schema
+rules:
+  - id: no-force-push
+    when: { kind: shell, programme: git }
+    then: blocked

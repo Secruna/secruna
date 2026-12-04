@@ -1,0 +1,6 @@
+[core]
+	repositoryformatversion = 0
+	bare = false
+[remote "origin"]
+	url = https://acme@dev.azure.com/acme/project/_git/app
+	fetch = +refs/heads/*:refs/remotes/origin/*

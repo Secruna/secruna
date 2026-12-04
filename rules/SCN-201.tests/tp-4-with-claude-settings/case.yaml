@@ -1,0 +1,2 @@
+description: Cursor runs the hooks of both files; SCN-101 reports the settings hook once, with also_read_by cursor
+rules: [SCN-101]

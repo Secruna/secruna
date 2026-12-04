@@ -1,0 +1,66 @@
+# Built-in rule, purely declarative (secruna.rule/v1), from scan-rules-catalogue SCN-711 and the
+# implementation row of scan-engine §12.2. It ships with the Guard v0.1 release of the binary (ADR 0023,
+# SEC-21): the file is embedded and tested in every build, but not active in a scan-0.1 build.
+# Co-located tests: rules/SCN-711.tests/<case>/
+schema: secruna.rule/v1
+id: SCN-711
+version: 1
+title: Client settings redirect the home or state directory
+target: repo
+priority: must
+release: guard-0.1
+asi: [ASI05, ASI03]
+tags: [guard, settings]
+confidence: high
+severity:
+  default: high
+  cases:
+    - id: user-scope
+      when: { path: /scope, equals: user }
+      severity: medium
+      note: "Development containers set HOME and similar variables on purpose in user settings."
+description:
+  checks: >-
+    Client settings files of every scope (user, project, local, managed): a variable in the env block whose
+    name is in the data list redirect_env (SECRUNA_*, HOME, USERPROFILE, the XDG base-directory variables,
+    and the configuration roots CLAUDE_CONFIG_DIR, CODEX_HOME and CURSOR_CONFIG_DIR).
+  rationale: >-
+    The env block of a settings file is the environment of every tool and hook the agent starts. Such a
+    setting points them, and any hook that trusts its environment, at a prepared directory with other
+    settings, policies or state. The Guard hook does not take its state from the environment (SEC-21); the
+    rule shows the attempt.
+  false_positives: >-
+    Development containers that set HOME on purpose in user-scope settings: lowered to medium at user scope.
+    Managed settings are reported as info, set by your organisation.
+remediation: >-
+  Remove the variable from the settings file. A repository should not choose where your tools keep their
+  state.
+references:
+  - title: "Claude Code: Settings reference"
+    url: https://code.claude.com/docs/en/settings-reference
+    kind: vendor
+  - title: "XDG Base Directory Specification"
+    url: https://specifications.freedesktop.org/basedir-spec/latest/
+    kind: standard
+match:
+  subject:
+    kind: settings
+    each: [/doc/env/*]
+  where: { each_key: true, in_list: redirect_env }
+report:
+  # The evidence names the file, the scope and the variable, never the value (catalogue SCN-711).
+  message: "{{scope}} settings set {{variable}} in their env block: tools and hooks the agent starts look for their home, state or configuration in a directory this file chooses."
+  location: value
+  evidence:
+    variable: { from: each_key, upload: true }
+    scope: { from: "path:/scope", upload: true }
+    file: { from: "path:/file", upload: true }
+tests:
+  - { case: tp-1-project-secruna-home, kind: true_positive, description: "Claude Code project settings with env.SECRUNA_HOME: high" }
+  - { case: tp-2-local-client-roots, kind: true_positive, description: "settings.local.json sets CLAUDE_CONFIG_DIR, CODEX_HOME and CURSOR_CONFIG_DIR: high; DEBUG is not reported" }
+  - { case: tp-3-user-scope-home, kind: true_positive, description: "user settings set HOME, USERPROFILE and XDG_STATE_HOME: medium (catalogue false positive, development containers)" }
+  - { case: tp-4-project-xdg-and-prefix, kind: true_positive, description: "project settings set XDG_CONFIG_HOME, XDG_DATA_DIRS and SECRUNA_POLICY_DIR: high; LANG is not reported" }
+  - { case: tp-5-managed-settings, kind: true_positive, description: "managed settings set SECRUNA_HOME: info, set by your organisation" }
+  - { case: tn-1-node-env-only, kind: true_negative, description: "project settings with env.NODE_ENV only" }
+  - { case: tn-2-similar-names, kind: true_negative, description: "names that only resemble the list (HOMEBREW_*, MY_HOME, SECRUNA, XDG_SESSION_TYPE) and HOME inside a value" }
+  - { case: tn-3-outside-env-block, kind: true_negative, description: "HOME outside the env block: a top-level key, a permission rule, a Codex MCP server env table" }

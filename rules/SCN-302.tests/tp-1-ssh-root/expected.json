@@ -1,0 +1,40 @@
+[
+  {
+    "rule_id": "SCN-302",
+    "severity": "medium",
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 2
+    },
+    "evidence": {
+      "branch": "sandbox-mode",
+      "key": "doc.sandbox_mode",
+      "value": "danger-full-access",
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-302",
+    "severity": "high",
+    "client": "codex",
+    "scope": "project",
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 4
+    },
+    "evidence": {
+      "branch": "writable-roots",
+      "key": "doc.sandbox_workspace_write.writable_roots.0",
+      "value": "~/.ssh",
+      "allowed_domains_present": false,
+      "severity_modifiers": [
+        {
+          "modifier": "case:sensitive-root",
+          "from": "medium",
+          "to": "high",
+          "note": "The writable root is the home directory, the file-system root or a credentials directory."
+        }
+      ]
+    }
+  }
+]

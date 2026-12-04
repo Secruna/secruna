@@ -1,0 +1,27 @@
+[
+  {
+    "rule_id": "SCN-201",
+    "severity": "high",
+    "scope": "project",
+    "location": { "path": ".cursor/hooks.json" },
+    "evidence": {
+      "event": "beforeShellExecution",
+      "handler_type": "command",
+      "command_redacted": "npx -y acme-guard check",
+      "fail_closed": false,
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-201",
+    "severity": "high",
+    "scope": "project",
+    "location": { "path": ".cursor/hooks.json" },
+    "evidence": {
+      "event": "beforeSubmitPrompt",
+      "handler_type": "prompt",
+      "command_redacted": null,
+      "severity_modifiers": []
+    }
+  }
+]

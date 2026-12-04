@@ -1,0 +1,4 @@
+{
+  "install": { "run": "pnpm install" },
+  "start": "npm ci"
+}

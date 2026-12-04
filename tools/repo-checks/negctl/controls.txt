@@ -1,0 +1,9 @@
+# Negative controls (docs/security/sdl.md §2.2). Governance path.
+#
+# <sabotage build tag>  <module directory>  <package>  <tests that must FAIL in a build with the tag>
+#
+# A task that implements a control listed in sdl.md §2.2 adds its sabotage twin file
+# (//go:build sabotage_x) and one row here.
+
+sabotage_denylist_empty  .  ./tools/repo-checks/names  TestCanaryDetectsAListedTermInAFile,TestCanaryMainReportsAMatchWithoutDisclosingIt
+sabotage_claims_wordlist_empty  .  ./tools/repo-checks/claims  TestCanaryWordListDetectsAPlantedPhrase,TestEachForbiddenPhraseFailsAndIsNamed,TestDocumentAndCatalogueScope

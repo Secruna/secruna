@@ -1,0 +1,7 @@
+{
+  "name": "secruna",
+  "version": "0.0.0-dev",
+  "description": "Scan this project's agent, MCP and workflow configuration with the local Secruna CLI and present the findings.",
+  "homepage": "https://github.com/secruna/secruna",
+  "license": "Apache-2.0"
+}

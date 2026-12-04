@@ -1,0 +1,7 @@
+{
+  "name": "acme-web",
+  "scripts": {
+    "build": "tsc -p .",
+    "setup":"bash scripts/setup.sh"
+  }
+}

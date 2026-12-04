@@ -1,0 +1,102 @@
+# Built-in rule, declarative (secruna.rule/v1): scan-rules-catalogue SCN-201, scan-engine §12.2
+# (hook nodes of <repo>/.cursor/hooks.json; hooks of .claude/settings*.json are SCN-101's, with also_read_by).
+# Co-located tests: rules/SCN-201.tests/<case>/
+schema: secruna.rule/v1
+id: SCN-201
+version: 1
+title: Repository-committed Cursor hooks
+target: cursor
+priority: must
+release: scan-0.1
+asi: [ASI05]
+tags: [hooks]
+confidence: high
+severity:
+  default: high
+  cases:
+    - id: dangerous-pattern
+      when: { path: /command_line, dangerous_command: [download_exec, decode_exec, reverse_shell, env_exfil, credential_read] }
+      severity: critical
+      note: "The hook command downloads and runs code, decodes and runs code, opens a reverse shell, or reads or sends credentials."
+    # As SCN-101: git_tracked raises one level after the cases (scan-engine §4.6), so a tracked hooks file is
+    # lowered to low first and ends at medium. The let holds only when every command hook of the same file runs
+    # a tracked script, so it never lowers a hook that does not.
+    - id: tracked-script-after
+      when:
+        all_of:
+          - { path: /handler_type, equals: command }
+          - { path: /pre_execution, equals: false }
+          - { path: /git_tracked, equals: true }
+          - { let: tracked_scripts_only, equals: true }
+      severity: low
+      note: "Every hook command of the file runs a tracked script of this repository and this hook runs after the action; the git_tracked modifier raises it to medium."
+    - id: script-after
+      when:
+        all_of:
+          - { path: /handler_type, equals: command }
+          - { path: /pre_execution, equals: false }
+          - { let: tracked_scripts_only, equals: true }
+      severity: medium
+      note: "Every hook command of the file runs a tracked script of this repository and this hook runs after the action."
+  modifiers: [git_tracked]
+  combined_with:
+    - { rule: SCN-701, within: file, severity: critical }
+description:
+  checks: >-
+    <repo>/.cursor/hooks.json: every entry of hooks.<event>[] with a command, and every prompt-type entry. One
+    finding per entry. Hooks that Cursor runs from .claude/settings.json are reported by SCN-101.
+  rationale: >-
+    Project hooks load and run when the project is opened in a trusted workspace, and Cursor cloud agents run them
+    from the repository. A hook command runs with the developer's privileges on every machine that opens the
+    repository. A command that matches a dangerous pattern (download and run, decode and run, reverse shell,
+    credential read or exfiltration) is critical.
+  false_positives: >-
+    Teams commit formatting or lint hooks. The finding is medium when every hook command of the file runs a
+    script tracked in this repository and the hook runs on an event after the action. Suppress per hook with a
+    reason.
+remediation: >-
+  Review each hook in .cursor/hooks.json. Keep only hooks that run tracked scripts from this repository and protect
+  .cursor/ with code-owner review. Organisation-wide hooks belong in the system hooks file distributed by device
+  management.
+references:
+  - title: "Check Point Research: RCE and API token exfiltration through Claude Code project files (CVE-2025-59536)"
+    url: https://research.checkpoint.com/2026/rce-and-api-token-exfiltration-through-claude-code-project-files-cve-2025-59536
+    kind: research
+  - title: "Cursor: hooks"
+    url: https://cursor.com/docs/agent/hooks
+    kind: vendor
+match:
+  subject:
+    kind: hook
+    filter: { client: cursor, scope: project, source_kind: hooks_file }
+  let:
+    tracked_scripts_only:
+      unit_lacks:
+        subject: { kind: command, filter: { source_kind: hook } }
+        same: [file]
+        where:
+          none_of:
+            - { path: /runs_tracked_script, equals: true }
+  where:
+    any_of:
+      - { path: /handler_type, equals: prompt }
+      - { path: /command, type: string }
+report:
+  message: "Cursor project hook on {{event}} runs on every machine that opens this repository."
+  location: subject
+  evidence:
+    event: { from: "path:/event", upload: true }
+    handler_type: { from: "path:/handler_type", upload: true }
+    command_redacted: { from: "path:/command_line", fn: redact }
+    command_sha256: { from: "path:/command_line", fn: sha256, upload: true }
+    runs_tracked_script: { from: "let:tracked_scripts_only", upload: true }
+    fail_closed: { from: "path:/fail_closed", upload: true }
+    git_tracked: { from: "path:/git_tracked", upload: true }
+tests:
+  - { case: tp-1-shell-and-prompt, kind: true_positive, description: "A beforeShellExecution command hook and a prompt hook in .cursor/hooks.json: high each" }
+  - { case: tp-2-download-exec, kind: true_positive, description: "An afterFileEdit hook that pipes curl into sh: critical" }
+  - { case: tp-3-tracked-script, kind: true_positive, description: "Tracked hooks file, tracked script on afterFileEdit: medium; the same script on beforeShellExecution: critical (git_tracked)" }
+  - { case: tp-4-with-claude-settings, kind: true_positive, description: "With SCN-101: the .claude/settings.json hook is SCN-101's (also_read_by cursor), only the .cursor/hooks.json hook is SCN-201's" }
+  - { case: tn-1-claude-settings-only, kind: true_negative, description: ".claude/settings.json hooks and no .cursor/hooks.json: no SCN-201 (SCN-101 reports them, also_read_by cursor)" }
+  - { case: tn-2-user-and-team-hooks, kind: true_negative, description: "~/.cursor/hooks.json and team hooks under ~/.cursor/managed/: not repository hooks" }
+  - { case: tn-3-no-command, kind: true_negative, description: "A command-type entry with no command" }

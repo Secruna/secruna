@@ -1,0 +1,50 @@
+schema: secruna.rule/v1
+id: SCN-604
+version: 1
+title: Untrusted event text interpolated into the agent prompt or a shell command
+target: gha
+priority: must
+release: scan-0.1
+asi: [ASI01]
+tags: [gha, injection]
+confidence: high
+severity:
+  default: high
+  cases:
+    - id: env-indirection
+      when: { evidence: /via_env, equals: true }
+      severity: medium
+      note: prompt injection remains possible
+    - id: pr-only
+      when: { evidence: /pr_only, equals: true }
+      severity: medium
+  modifiers: []
+description:
+  checks: Event context references in agent inputs and scripts of agent jobs.
+  rationale: Event text can carry instructions for an agent or a shell.
+  false_positives: Intentional processing of event text with restricted tools.
+remediation: >-
+  Do not paste event text into prompts or scripts. Let the agent fetch the issue or comment through its own tooling, treat that text as data, and restrict the tools and token the agent holds while reading it.
+references:
+  - { title: Script injections, url: "https://docs.github.com/en/actions/concepts/security/script-injections", kind: vendor }
+match:
+  detector: gha_untrusted_interpolation
+report:
+  message: "Untrusted event context {{context}} reaches {{sink}}."
+  location: detector
+  evidence:
+    expression: { from: detector, fn: redact }
+    context: { from: detector }
+    sink: { from: detector }
+    field: { from: detector }
+    via_env: { from: detector }
+    pr_only: { from: detector }
+  fingerprint:
+    discriminator: "{{context}}"
+tests:
+  - { case: tp-1-issue, kind: true_positive, description: Issue body in prompt }
+  - { case: tp-2-env, kind: true_positive, description: Body through step env }
+  - { case: tp-3-pr, kind: true_positive, description: PR trigger lowers severity }
+  - { case: tn-1-trusted, kind: true_negative, description: Trusted trigger }
+  - { case: tn-2-sha, kind: true_negative, description: Trusted context }
+  - { case: tn-3-no-agent, kind: true_negative, description: No agent in job }

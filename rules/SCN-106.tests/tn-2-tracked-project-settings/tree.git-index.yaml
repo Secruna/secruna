@@ -1,0 +1,2 @@
+# Shared project settings and another client's local settings are tracked.
+tracked: [.claude/settings.json, .github/copilot/settings.local.json]

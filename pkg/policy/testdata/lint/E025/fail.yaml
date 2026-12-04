@@ -1,0 +1,5 @@
+# layer: user
+version: 1
+name: e025
+defaults:
+  shell: { publish: auto }

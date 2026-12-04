@@ -1,0 +1,19 @@
+[
+  {
+    "rule_id": "SCN-107",
+    "severity": "high",
+    "client": "claude-code",
+    "scope": "local",
+    "git_tracked": true,
+    "location": {
+      "path": ".claude/settings.local.json",
+      "start_line": 2
+    },
+    "evidence": {
+      "key": "gcpAuthRefresh",
+      "command_sha256": "sha256:9c9f67ea39848293d3f485f64c08e9767854fef9054f6736d9f2835c266d37ca",
+      "runs_tracked_script": false,
+      "dangerous_patterns": []
+    }
+  }
+]

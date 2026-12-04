@@ -1,0 +1,544 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package classify
+
+import (
+	"slices"
+	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
+)
+
+// ProgramDynamic is the program of a segment whose program word contains a
+// parameter expansion or a substitution (guard-classification §6.3 step 2).
+const ProgramDynamic = "<dynamic>"
+
+// MaxWrappers is the number of wrapper levels unwrapped before Unwrap fails
+// with a *LimitError (§6.3 step 4).
+const MaxWrappers = 8
+
+// LimitWrappers is the LimitError.Limit of MaxWrappers.
+const LimitWrappers = "wrappers"
+
+// Tags that unwrapping adds (§6.3 to §6.5).
+const (
+	TagCredentialAccess = "credential_access" //nolint:gosec // G101: a tag name, not a credential
+	TagIndirection      = "indirection"
+	TagInstall          = "install"
+	TagNetwork          = "network"
+	TagPrivilege        = "privilege"
+)
+
+// Form says how the effective program of a segment runs.
+type Form string
+
+// Forms of an effective program.
+const (
+	FormPlain        Form = ""              // an ordinary program
+	FormAlone        Form = "alone"         // a wrapper with no command (env, sudo)
+	FormQuery        Form = "query"         // command -v, command -V
+	FormShellCommand Form = "shell_command" // sh -c body, watch body; Inner holds the body
+	FormShellStdin   Form = "shell_stdin"   // a shell reading standard input
+	FormShellFile    Form = "shell_file"    // a shell running a file
+	FormEval         Form = "eval"          // eval words; Inner holds them
+	FormSource       Form = "source"        // source f, . f
+	FormInline       Form = "inline"        // interpreter with inline code; Inline is set
+	FormModule       Form = "module"        // python -m module
+	FormFile         Form = "file"          // interpreter on a file
+	FormStdin        Form = "stdin"         // interpreter reading standard input
+	FormVersion      Form = "version"       // --version alone
+)
+
+// Effective is one segment after unwrapping: the program that really runs.
+type Effective struct {
+	// Program is the effective program after wrapper removal, as a base name.
+	Program string
+	// Word is the word that names Program, as written (./ops/deploy for
+	// Program deploy).
+	Word string
+	// Args are the words after the effective program.
+	Args []string
+	// Wrappers are the removed wrappers, outermost first.
+	Wrappers []string
+	// Tags are the tags unwrapping added, sorted and unique.
+	Tags []string
+	// Form says how Program runs.
+	Form Form
+	// Module is the module of FormModule.
+	Module string
+	// Inline is the inline code of FormInline.
+	Inline *Inline
+	// Inner are the unwrapped segments of a shell body or of eval words.
+	Inner []Effective
+	// Depth is the nesting depth (§6.9); inner segments are one deeper.
+	Depth int
+	// Source is the parsed segment this was unwrapped from.
+	Source Segment
+
+	body string       // the text whose parse gave Inner
+	tree *syntax.File // its syntax tree
+}
+
+// Unwrap parses command and unwraps every segment to its effective program
+// (guard-classification §6.3 to §6.5). Shell bodies (sh -c, watch) and
+// eval words are parsed and unwrapped as Inner segments one level deeper.
+// On any error the result is nil: a *LimitError when a §6.9 limit or
+// MaxWrappers is exceeded at any nesting level, a *SyntaxError when the
+// command or a nested body does not parse. It never executes anything.
+func Unwrap(command string) ([]Effective, error) {
+	out, _, err := unwrapTree(command, false)
+	return out, err
+}
+
+// unwrapTree is Unwrap that also returns the syntax tree of command; quick
+// is the mode of parseTree.
+func unwrapTree(command string, quick bool) ([]Effective, *syntax.File, error) {
+	u := unwrapper{quick: quick}
+	out, f, err := u.tree(command, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	return out, f, nil
+}
+
+// unwrapper counts segments over all nesting levels.
+type unwrapper struct {
+	segments int
+	quick    bool // parseTree may report a syntax error without its position
+}
+
+// tree parses s, whose segments start at depth base, unwraps them and
+// returns them with the syntax tree of s.
+func (u *unwrapper) tree(s string, base int) ([]Effective, *syntax.File, error) {
+	p, f, err := parseTree(s, u.quick)
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make([]Effective, 0, len(p.Segments))
+	for _, seg := range p.Segments {
+		seg.Depth += base
+		if seg.Depth > MaxDepth {
+			return nil, nil, &LimitError{Limit: LimitDepth, Max: MaxDepth}
+		}
+		if u.segments++; u.segments > MaxSegments {
+			return nil, nil, &LimitError{Limit: LimitSegments, Max: MaxSegments}
+		}
+		e, err := u.segment(seg)
+		if err != nil {
+			return nil, nil, err
+		}
+		out = append(out, e)
+	}
+	return out, f, nil
+}
+
+// nested unwraps body as the Inner segments of e.
+func (u *unwrapper) nested(e *Effective, body string) error {
+	if e.Depth+1 > MaxDepth {
+		return &LimitError{Limit: LimitDepth, Max: MaxDepth}
+	}
+	inner, f, err := u.tree(body, e.Depth+1)
+	e.Inner, e.body, e.tree = inner, body, f
+	return err
+}
+
+// segment applies §6.3: remove assignments and wrappers until the effective
+// program is reached, then §6.4 for shells, eval and interpreters.
+func (u *unwrapper) segment(seg Segment) (Effective, error) {
+	e := Effective{Program: seg.Program, Word: seg.Program, Depth: seg.Depth, Source: seg}
+	for _, as := range seg.Assigns {
+		e.sensitiveAssign(as.Name)
+	}
+	if seg.Program == ProgramNone {
+		return e, nil
+	}
+	first, args := seg.Program, seg.Args // the program word and its words, without a copy
+	if args == nil {
+		args = []string{}
+	}
+	for {
+		prog := programName(first)
+		e.Program, e.Word, e.Args = prog, first, args
+		if isLocalPath(first) { // a repository file, not the program of its base name
+			e.Tags = sortedSet(append(e.Tags, TagIndirection))
+			return e, nil
+		}
+		if prog == ProgramDynamic {
+			e.Tags = append(e.Tags, TagIndirection)
+			break
+		}
+		spec, ok := wrapperSpecFor(prog)
+		if !ok {
+			break
+		}
+		rest, viaShell, done := e.wrapper(prog, spec)
+		if done {
+			break
+		}
+		if len(e.Wrappers) > MaxWrappers {
+			return Effective{}, &LimitError{Limit: LimitWrappers, Max: MaxWrappers}
+		}
+		if viaShell {
+			// watch runs its words through sh -c unless -x is given.
+			e.Program, e.Args, e.Form = prog, args, FormShellCommand
+			e.Wrappers = e.Wrappers[:len(e.Wrappers)-1]
+			if err := u.nested(&e, strings.Join(rest, " ")); err != nil {
+				return Effective{}, err
+			}
+			break
+		}
+		first, args = rest[0], rest[1:]
+	}
+	if err := u.effective(&e); err != nil {
+		return Effective{}, err
+	}
+	e.Tags = sortedSet(e.Tags)
+	return e, nil
+}
+
+// wrapper skips the options of wrapper prog in e.Args and returns the words of
+// the wrapped command, assignments removed. viaShell is true when the words
+// are run through sh -c (watch without -x). done is true when prog is itself
+// the effective program (a query, a wrapper with no command, or an option the
+// entry does not list, which fails closed as FormAlone with indirection).
+func (e *Effective) wrapper(prog string, spec wrapperSpec) (rest []string, viaShell, done bool) {
+	args := e.Args
+	i, splits := 0, 0
+	for i < len(args) {
+		w := args[i]
+		if w == "--" {
+			i++
+			break
+		}
+		if w == "-" && slices.Contains(spec.flags, w) { // env - is env -i
+			i++
+			continue
+		}
+		if len(w) < 2 || w[0] != '-' {
+			break
+		}
+		n, opt, val, known := spec.option(args[i:])
+		i += n
+		switch {
+		case !known:
+			return e.opaque(spec)
+		case slices.Contains(spec.query, opt):
+			e.Form = FormQuery
+			return nil, false, true
+		case prog == "env" && (opt == "-S" || opt == "--split-string"):
+			// Only env -S splits its value into words; xargs -S takes a size.
+			if splits++; splits > MaxWrappers {
+				return e.opaque(spec)
+			}
+			args = append(strings.Fields(val), args[i:]...)
+			i = 0
+		case opt == "-x" || opt == "--exec":
+			spec.exec = true
+		}
+	}
+	rest = args[i:]
+	if skip := min(spec.positionalSkip, len(rest)); skip > 0 {
+		rest = rest[skip:]
+	}
+	// env and sudo take every leading word with "=" after its first
+	// character as an assignment, whatever the name (A.B=x is one).
+	for spec.assigns && len(rest) > 0 && strings.IndexByte(rest[0], '=') > 0 {
+		e.sensitiveAssign(rest[0][:strings.IndexByte(rest[0], '=')])
+		rest = rest[1:]
+	}
+	e.Tags = append(e.Tags, spec.tags...)
+	if len(rest) == 0 && spec.defaultInner != "" {
+		rest = []string{spec.defaultInner}
+	}
+	if len(rest) == 0 {
+		e.Form = FormAlone
+		e.Tags = append(e.Tags, spec.aloneTags...)
+		return nil, false, true
+	}
+	e.Wrappers = append(e.Wrappers, prog)
+	return rest, spec.shellUnlessExec && !spec.exec, false
+}
+
+// opaque ends unwrapping at a wrapper whose options are not understood: the
+// wrapper is the program, FormAlone (class unknown) with indirection.
+func (e *Effective) opaque(spec wrapperSpec) ([]string, bool, bool) {
+	e.Form = FormAlone
+	e.Tags = append(e.Tags, spec.tags...)
+	e.Tags = append(e.Tags, TagIndirection)
+	return nil, false, true
+}
+
+// effective applies §6.4 to the effective program.
+func (u *unwrapper) effective(e *Effective) error {
+	switch {
+	case e.Form != FormPlain:
+		return nil
+	case isShell(e.Program):
+		return u.shell(e)
+	case e.Program == "eval":
+		e.Form = FormEval
+		e.Tags = append(e.Tags, TagIndirection)
+		if len(e.Args) == 0 {
+			return nil
+		}
+		return u.nested(e, strings.Join(e.Args, " "))
+	case e.Program == "source" || e.Program == ".":
+		e.Form = FormSource
+		e.Tags = append(e.Tags, TagIndirection)
+		return nil
+	}
+	if spec, ok := interpreterFor(e.Program); ok {
+		return e.interpreter(spec)
+	}
+	return nil
+}
+
+// shell applies the shell rows of §6.4.
+func (u *unwrapper) shell(e *Effective) error {
+	e.Tags = append(e.Tags, TagIndirection)
+	cmd, stdin := false, false
+	args := e.Args
+	i := 0
+options:
+	for ; i < len(args); i++ {
+		w := args[i]
+		if w == "--" || w == "-" {
+			i++
+			break
+		}
+		switch {
+		case w == "--rcfile" || w == "--init-file" || w == "--emulate":
+			i++
+		case strings.HasPrefix(w, "--"):
+		case len(w) > 1 && (w[0] == '-' || w[0] == '+'):
+			cmd = cmd || (w[0] == '-' && strings.ContainsRune(w[1:], 'c'))
+			stdin = stdin || strings.ContainsRune(w[1:], 's')
+			// -o/+o option-name, -O/+O shopt-name: each takes the next word.
+			i += strings.Count(w[1:], "o") + strings.Count(w[1:], "O")
+		default:
+			break options
+		}
+	}
+	rest := args[min(i, len(args)):]
+	switch {
+	case cmd && len(rest) > 0:
+		e.Form = FormShellCommand
+		return u.nested(e, rest[0])
+	case stdin || len(rest) == 0:
+		e.Form = FormShellStdin
+		e.Tags = append(e.Tags, TagInstall)
+	default:
+		e.Form = FormShellFile
+	}
+	return nil
+}
+
+func isShell(p string) bool {
+	switch p {
+	case "sh", "bash", "zsh", "dash", "ksh", "fish":
+		return true
+	}
+	return false
+}
+
+// sensitiveAssign adds indirection for an assignment that changes how
+// programs are found or loaded (§6.3 step 1).
+func (e *Effective) sensitiveAssign(name string) {
+	switch name {
+	case "PATH", "LD_PRELOAD", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "PYTHONPATH", "NODE_OPTIONS", "BASH_ENV", "ENV":
+		e.Tags = append(e.Tags, TagIndirection)
+	default:
+		if strings.HasPrefix(name, "DYLD_") {
+			e.Tags = append(e.Tags, TagIndirection)
+		}
+	}
+}
+
+// isSystemDir reports whether dir is a program directory whose programs are
+// the known programs of their base name (/usr/bin/curl is curl, REG-35).
+func isSystemDir(dir string) bool {
+	switch dir {
+	case "/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin",
+		"/opt/homebrew/bin", "/opt/homebrew/sbin", "/opt/local/bin", "/opt/local/sbin":
+		return true
+	}
+	return false
+}
+
+// programName resolves a program word (§6.3 step 2): a word with an
+// expansion or substitution is ProgramDynamic, an empty word is ” (as
+// Parse renders it), otherwise the base name. A path outside the system
+// program directories (./ls, bin/grep, /tmp/x/nohup) names a file the
+// scanned repository may control; see isLocalPath.
+func programName(w string) string {
+	if w == "" {
+		return "''"
+	}
+	if strings.ContainsAny(w, "$`") {
+		return ProgramDynamic
+	}
+	if i := strings.LastIndexByte(w, '/'); i >= 0 && i < len(w)-1 {
+		return w[i+1:]
+	}
+	return w
+}
+
+// isLocalPath reports whether the program word w, as written, is a path
+// outside the system program directories: unwrapping adds indirection and
+// never takes it for a wrapper, a shell or an interpreter, and Classify
+// gives it at least unknown, whatever the entry of its base name says.
+func isLocalPath(w string) bool {
+	i := strings.LastIndexByte(w, '/')
+	return i >= 0 && !strings.ContainsAny(w, "$`") && !isSystemDir(w[:i])
+}
+
+// wrapperSpec is one entry of the wrappers: list of §6.7.
+type wrapperSpec struct {
+	flags, values   []string
+	query           []string // options that make the wrapper a query
+	positionalSkip  int      // operands before the command (timeout DURATION)
+	assigns         bool     // env, sudo: leading NAME=value words are assignments
+	numeric         bool     // nice -10: a number is a flag
+	tags            []string
+	aloneTags       []string
+	defaultInner    string
+	shellUnlessExec bool // watch: the words run through sh -c unless -x
+	exec            bool // -x seen
+}
+
+// option reads the option at ws[0] and returns the number of words it used,
+// its name and its value (empty for a flag). known is false for an option
+// the entry does not list, abbreviations of long options included.
+func (s wrapperSpec) option(ws []string) (n int, opt, val string, known bool) {
+	w := ws[0]
+	takes := func(o string) (int, string, string, bool) {
+		if len(ws) > 1 {
+			return 2, o, ws[1], true
+		}
+		return 1, o, "", true
+	}
+	switch {
+	case strings.HasPrefix(w, "--"):
+		if k, v, ok := strings.Cut(w, "="); ok {
+			return 1, k, v, slices.Contains(s.values, k) || slices.Contains(s.flags, k)
+		}
+		if slices.Contains(s.values, w) {
+			return takes(w)
+		}
+		return 1, w, "", slices.Contains(s.flags, w)
+	case slices.Contains(s.values, w):
+		return takes(w)
+	case slices.Contains(s.flags, w) || (s.numeric && strings.Trim(w[1:], "0123456789") == ""):
+		return 1, w, "", true // a flag, or a number such as nice -10
+	}
+	// A cluster of short flags, possibly ending in a value option (-nu root, -oL).
+	for j := 1; j < len(w); j++ {
+		o := "-" + w[j:j+1]
+		switch {
+		case slices.Contains(s.values, o):
+			if j+1 < len(w) {
+				return 1, o, w[j+1:], true
+			}
+			return takes(o)
+		case !slices.Contains(s.flags, o):
+			return 1, w, "", false
+		}
+	}
+	return 1, w, "", true
+}
+
+// wrapperSpecFor returns the wrapper entry of prog (§6.7 wrappers:). An
+// option an entry does not list makes unwrapping stop (wrapper, opaque).
+func wrapperSpecFor(prog string) (wrapperSpec, bool) {
+	switch prog {
+	case "env":
+		return wrapperSpec{
+			values:    []string{"-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-P"},
+			flags:     []string{"-", "-i", "--ignore-environment", "-0", "--null", "-v", "--debug"},
+			aloneTags: []string{TagCredentialAccess},
+			assigns:   true,
+		}, true
+	case "command":
+		return wrapperSpec{flags: []string{"-p", "-v", "-V"}, query: []string{"-v", "-V"}}, true
+	case "builtin", "nohup":
+		return wrapperSpec{}, true
+	case "exec":
+		return wrapperSpec{values: []string{"-a"}, flags: []string{"-c", "-l"}}, true
+	case "time":
+		return wrapperSpec{
+			flags: []string{
+				"-p", "-l", "-h", "-a", "-v", "-q",
+				"--portability", "--append", "--verbose", "--quiet",
+			},
+			values: []string{"-o", "-f", "--output", "--format"},
+		}, true
+	case "nice":
+		return wrapperSpec{values: []string{"-n", "--adjustment"}, numeric: true}, true
+	case "ionice":
+		return wrapperSpec{values: []string{"-c", "-n", "--class", "--classdata"}, flags: []string{"-t", "--ignore"}}, true
+	case "timeout":
+		return wrapperSpec{
+			values:         []string{"-s", "-k", "--signal", "--kill-after"},
+			flags:          []string{"--preserve-status", "--foreground", "-v", "--verbose"},
+			positionalSkip: 1,
+		}, true
+	case "stdbuf":
+		return wrapperSpec{values: []string{"-i", "-o", "-e", "--input", "--output", "--error"}}, true
+	case "caffeinate":
+		return wrapperSpec{flags: []string{"-d", "-i", "-m", "-s", "-u"}, values: []string{"-t", "-w"}}, true
+	case "sudo":
+		return wrapperSpec{
+			values: []string{
+				"-u", "-g", "-h", "-p", "-C", "-U", "-r", "-t", "-D", "-R", "-T", "-c", "-a",
+				"--user", "--group", "--host", "--prompt", "--close-from", "--other-user", "--role", "--type",
+				"--chdir", "--chroot", "--command-timeout", "--login-class", "--auth-type",
+			},
+			flags: []string{
+				"-E", "-H", "-n", "-S", "-i", "-s", "-k", "-b", "-P", "-A",
+				"--preserve-env", "--set-home", "--non-interactive", "--stdin", "--login", "--shell",
+				"--reset-timestamp", "--background", "--preserve-groups", "--askpass",
+			},
+			tags:    []string{TagPrivilege},
+			assigns: true,
+		}, true
+	case "doas":
+		return wrapperSpec{values: []string{"-u", "-C"}, flags: []string{"-n", "-s"}, tags: []string{TagPrivilege}}, true
+	case "xargs":
+		return wrapperSpec{
+			values: []string{
+				"-I", "-L", "-n", "-P", "-s", "-d", "-E", "-a", "-J", "-R", "-S",
+				"--max-args", "--max-procs", "--delimiter", "--arg-file", "--max-lines", "--max-chars",
+				"--eof", "--process-slot-var",
+			},
+			flags: []string{
+				"-0", "-r", "-t", "-p", "-x", "-o",
+				"--null", "--no-run-if-empty", "--verbose", "--interactive", "--exit", "--open-tty",
+			},
+			tags:         []string{TagIndirection},
+			defaultInner: "echo",
+		}, true
+	case "watch":
+		return wrapperSpec{
+			values: []string{"-n", "--interval"},
+			flags: []string{
+				"-d", "-t", "-x", "-e", "-g", "-b", "-c", "-p", "-w",
+				"--exec", "--differences", "--no-title", "--beep", "--errexit", "--chgexit", "--color",
+				"--precise", "--no-wrap",
+			},
+			tags:            []string{TagIndirection},
+			shellUnlessExec: true,
+		}, true
+	}
+	return wrapperSpec{}, false
+}
+
+// sortedSet returns the sorted unique elements of s, nil when s is empty.
+func sortedSet(s []string) []string {
+	if len(s) == 0 {
+		return nil
+	}
+	s = slices.Clone(s)
+	slices.Sort(s)
+	return slices.Compact(s)
+}

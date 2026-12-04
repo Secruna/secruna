@@ -1,0 +1,68 @@
+# Claims register
+
+Every public statement about what Secruna does, measures or protects has one row in the table below, naming the
+test, CI job or document that backs it (requirements NFR-0.14 and SEC-1; design notes, private: claims-register).
+A statement that no row backs is removed from the text;
+it is not softened here.
+
+`tools/repo-checks claims` (`make claims`, job `ci / claims`) parses the table; text outside it is free. Each row
+is tied to its texts by a marker such as `<!-- claim: CLM-… -->` beside the sentence. The check fails on a marker
+without a row, a row without its markers, a backing that does not exist, a marked text that does not contain the
+registered sentence, and a forbidden word in a scanned text.
+
+| Id | Claim (exact sentence as published) | Where it appears | Backing | Kind | Since | Status |
+|---|---|---|---|---|---|---|
+| CLM-ci-recipe-bases | Invalid PR bases are refused, including CircleCI's missing `base-branch` parameter. | docs/ci/README.md | test:integrations/ci/test#TestRecipes | test | S1 | active |
+| CLM-ci-recipe-shell | The output combines this bootstrap with the same scan script extracted from the YAML recipe. | docs/ci/README.md | test:integrations/ci/test#TestRecipes | test | S1 | active |
+| CLM-ci-recipe-pins | The renderer rejects missing or malformed release pins before emitting a recipe. | docs/ci/README.md | test:integrations/ci/test#TestRecipes | test | S1 | active |
+| CLM-ci-recipe-fixtures | In the offline recipe fixtures, all four PR scripts exit 1 with SCN-701 and SCN-710 despite head suppressions, branch scripts exit 0, and both runs write Markdown, JSON and SARIF reports. | docs/ci/README.md | test:integrations/ci/test#TestRecipes | test | S1 | active |
+| CLM-ci-recipe-installer | The shell bootstrap verifies the downloaded installer's SHA-256 before executing it. | docs/ci/README.md | test:integrations/ci/test#TestRecipes | test | S1 | active |
+| CLM-secruna-version-no-host | `secruna version` contacts no host. | PRIVACY.md | test:tools/repo-checks/claims#TestSecrunaVersionContactsNoHost | test | S1 | active |
+| CLM-secruna-feed-update-hosts | `secruna feed update` contacts only github.com, objects.githubusercontent.com and release-assets.githubusercontent.com. | PRIVACY.md | test:internal/scan/feed#TestUpdateRefusesAnUnlistedRedirect | test | S1 | active |
+| CLM-scan-no-host | `secruna scan` contacts no host. | README.md; PRIVACY.md | job:ci / egress | job | S1 | active |
+| CLM-control-device-egress | The Control request recording tests cover enrolment, key refresh, approval cancellation and logout state without transmitting a private key, and reject destinations outside the configured HTTPS origin. | PRIVACY.md | test:tools/repo-checks/egress#TestCommandCases | test | CB | active |
+| CLM-no-telemetry | This pre-alpha CLI has no usage telemetry; `secruna feed update`, `secruna login` (including `--refresh-keys`) and `secruna logout` use the network as documented in PRIVACY.md. | README.md; PRIVACY.md | job:ci / egress | job | S1 | active |
+| CLM-mcp-serve-no-host | `secruna mcp serve` contacts no host. | PRIVACY.md; docs/scan/README.md | job:ci / egress | job | S1 | active |
+| CLM-claude-json-three-keys | Of `~/.claude.json`, Scan keeps only the top-level `mcpServers` and, for each project, `mcpServers` and `hasTrustDialogAccepted`; every other value is discarded without being stored. | PRIVACY.md | test:internal/scan/parse#TestClaudeJSONDiscards | test | S1 | active |
+| CLM-quick-start-is-install-matrix | These commands are the sequence that the install matrix runs for the release archive. | README.md | test:tools/repo-checks/docs#TestQuickStartMatchesInstallMatrix | test | S1 | active |
+| CLM-scan-no-execution | Scan does not execute hooks, scripts or MCP server commands found in scanned configuration. | docs/scan/README.md | test:internal/cli#TestScanE2E | test | S1 | active |
+| CLM-scan-redaction-corpus | In the redaction corpus, Scan emits no fragment of eight or more secret characters in table, Markdown, JSON, SARIF, diagnostics, verbose output or MCP responses. | docs/scan/README.md | test:internal/cli#TestRedactionCorpus | test | S1 | active |
+| CLM-scan-deterministic-output | With `--deterministic` and a fixed `--today`, the same corpus input produces byte-identical JSON and SARIF in the two checkout paths tested by CI. | docs/scan/README.md | job:ci / determinism | job | S1 | active |
+| CLM-release-signature-verification | Each release carries `checksums.txt` (the SHA-256 of every archive) and `checksums.txt.sigstore.json` (its cosign keyless signature, made by the release workflow of this repository at the release tag). | README.md | job:release / release | job | S1 | active |
+| CLM-install-matrix-time-limit | The install matrix (`.github/workflows/install-matrix.yml`) runs them on five platforms and fails a platform whose installation and scan take 300 seconds or more; it has not yet run on a hosted runner. | README.md | job:install-matrix / install (${{ matrix.platform }}) | job | S1 | active |
+| CLM-scan-stated-limits | Scan is not a runtime control. It reads configuration at rest; it does not watch what an agent does, does not stop a tool call and does not contact an MCP server. A report without findings means that the rules of this version found nothing in the files they read. It says nothing about the rules the report lists as "not assessed" or about the sources listed in What Scan cannot see. | README.md | doc:docs/scan/limits.md#limits-of-this-scan | doc | S1 | active |
+
+## Reading the evidence
+
+The no-execution row names the read-only end-to-end scan, `TestScanE2E`. Its executable fixtures are checked by
+`internal/cli#TestScanE2EExecutableSentinels`; the import-boundary cases are checked by
+`tools/repo-checks/claims#TestExecutionImportBoundary`. Both supporting tests are required in
+`testdata/required-tests.yaml`. Optional client version detection is separate from executing scanned configuration.
+
+The redaction row describes the corpus test's eight-character leak threshold, not detection of every possible
+secret. The determinism row is limited to the formats, fixed date and checkout comparison of `ci / determinism`.
+The signed-release row names `release / release`, specifically its step "Verify the signature, the checksums and
+the SBOMs against the built files", before creation of the draft. No release has shipped yet. The install-matrix
+row describes an enforced time limit, not a published performance measurement.
+
+## Release gate
+
+A test backing counts only when the test is listed in `testdata/required-tests.yaml`, so that deleting or skipping
+it fails CI. The job `claims` of `.github/workflows/release.yml` runs `make claims` on the tagged commit, and the
+publishing job `release` needs it: a release cannot be drafted while the check fails.
+
+## Claims of Scan v0.1 that have no row
+
+The claims below have no published evidence yet and therefore have no row. The Scan v0.1 acceptance step adds
+their sentences to the release notes, their markers and their rows here.
+
+| Claim | Backing to name when published |
+|---|---|
+| Precision measured | `job:precision / scan` and the precision table of the precision measurement |
+| Performance numbers | `job:bench / bench-scan` and the M1 reference-machine record; no number is published |
+
+The registered `TestCommandCases` runs `TestControlRequestRecording` and the negative cases in
+`tools/repo-checks/egress#TestControlDestinationBoundary`. They use a recording transport with no sockets;
+they complement, but do not replace, Linux traces of the login/logout noninteractive caller refusal.
+The CLI network/process import allowances are exact packages, with version-path reachability still checked;
+`tools/repo-checks/claims#TestControlImportBoundary` rejects unrelated importers and subpackages.

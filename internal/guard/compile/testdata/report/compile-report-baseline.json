@@ -1,0 +1,751 @@
+{
+  "schema": "secruna.compile-report/v1",
+  "generated_at": "2026-11-22T14:30:57.904Z",
+  "secruna_version": "0.1.0",
+  "policy": {
+    "name": "baseline",
+    "policy_hash": "sha256:549f8def59b521b9e6fc26f4df34ad79003dfa75051c65e5c9fb998737c3ae81",
+    "mode": "enforce",
+    "layers": [
+      "builtin",
+      "user"
+    ]
+  },
+  "host": {
+    "os": "darwin",
+    "home": "/Volumes/Work/Dev",
+    "binary": "/opt/homebrew/bin/secruna",
+    "state_home": "/Volumes/Work/Dev/.secruna"
+  },
+  "targets": [
+    {
+      "client": "claude-code",
+      "surface": "any",
+      "version": "2.1.327",
+      "scope": "user",
+      "fail_closed": true,
+      "files": [
+        "/Volumes/Work/Dev/.claude/settings.json"
+      ]
+    },
+    {
+      "client": "cursor",
+      "surface": "ide",
+      "version": "3.21.18",
+      "scope": "user",
+      "fail_closed": true,
+      "files": [
+        "/Volumes/Work/Dev/.cursor/hooks.json"
+      ]
+    },
+    {
+      "client": "cursor",
+      "surface": "cli",
+      "version": "2026.11.12-a41c09e",
+      "scope": "user",
+      "fail_closed": true,
+      "files": [
+        "/Volumes/Work/Dev/.cursor/hooks.json",
+        "/Volumes/Work/Dev/.cursor/cli-config.json"
+      ]
+    },
+    {
+      "client": "codex",
+      "surface": "any",
+      "version": "0.171.0",
+      "scope": "user",
+      "fail_closed": false,
+      "files": [
+        "/Volumes/Work/Dev/.codex/hooks.json",
+        "/Volumes/Work/Dev/.codex/rules/secruna.rules"
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "rule_id": "builtin/secrets-read",
+      "layer": "builtin",
+      "source": "rule",
+      "decision": "blocked",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook+native",
+          "native": [
+            {
+              "file": "/Volumes/Work/Dev/.claude/settings.json",
+              "pointer": "/permissions/deny",
+              "mapping": "protected-path-deny",
+              "count": 48
+            }
+          ]
+        },
+        "cursor-ide": {
+          "enforcement": "hook",
+          "notes": [
+            "the IDE has no deny list in files (cursor.md, permissions.json has no deny list)"
+          ]
+        },
+        "cursor-cli": {
+          "enforcement": "hook+native",
+          "native": [
+            {
+              "file": "/Volumes/Work/Dev/.cursor/cli-config.json",
+              "pointer": "/permissions/deny",
+              "mapping": "protected-path-deny",
+              "count": 48
+            }
+          ],
+          "notes": [
+            "Cursor CLI patterns without ~ expansion: home paths written absolute; **/ patterns cover the workspace only"
+          ]
+        },
+        "codex": {
+          "enforcement": "hook",
+          "notes": [
+            "Codex has no path deny for built-in file tools; hook failure lets the call run (no fail-closed switch)"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "builtin/guard-files-write",
+      "layer": "builtin",
+      "source": "rule",
+      "decision": "blocked",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook+native",
+          "native": [
+            {
+              "file": "/Volumes/Work/Dev/.claude/settings.json",
+              "pointer": "/permissions/deny",
+              "mapping": "protected-path-deny",
+              "count": 21
+            }
+          ]
+        },
+        "cursor-ide": {
+          "enforcement": "hook"
+        },
+        "cursor-cli": {
+          "enforcement": "hook+native",
+          "native": [
+            {
+              "file": "/Volumes/Work/Dev/.cursor/cli-config.json",
+              "pointer": "/permissions/deny",
+              "mapping": "protected-path-deny",
+              "count": 21
+            }
+          ]
+        },
+        "codex": {
+          "enforcement": "hook",
+          "notes": [
+            "apply_patch targets are checked by the hook only"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "builtin/guard-files-read-state",
+      "layer": "builtin",
+      "source": "rule",
+      "decision": "blocked",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook+native",
+          "native": [
+            {
+              "file": "/Volumes/Work/Dev/.claude/settings.json",
+              "pointer": "/permissions/deny",
+              "mapping": "protected-path-deny",
+              "count": 2
+            }
+          ]
+        },
+        "cursor-ide": {
+          "enforcement": "hook"
+        },
+        "cursor-cli": {
+          "enforcement": "hook+native",
+          "native": [
+            {
+              "file": "/Volumes/Work/Dev/.cursor/cli-config.json",
+              "pointer": "/permissions/deny",
+              "mapping": "protected-path-deny",
+              "count": 2
+            }
+          ]
+        },
+        "codex": {
+          "enforcement": "hook"
+        }
+      }
+    },
+    {
+      "rule_id": "builtin/guard-state",
+      "layer": "builtin",
+      "source": "rule",
+      "decision": "blocked",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "every operand is resolved by the classifier; no native equivalent (the write denies of builtin/guard-files-write cover direct writes only)"
+          ]
+        },
+        "cursor-ide": {
+          "enforcement": "hook",
+          "notes": [
+            "every operand is resolved by the classifier; no native equivalent (the write denies of builtin/guard-files-write cover direct writes only)"
+          ]
+        },
+        "cursor-cli": {
+          "enforcement": "hook",
+          "notes": [
+            "every operand is resolved by the classifier; no native equivalent (the write denies of builtin/guard-files-write cover direct writes only)"
+          ]
+        },
+        "codex": {
+          "enforcement": "hook",
+          "notes": [
+            "every operand is resolved by the classifier; no native equivalent (the write denies of builtin/guard-files-write cover direct writes only)"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "builtin/guard-commands",
+      "layer": "builtin",
+      "source": "rule",
+      "decision": "blocked",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook+native",
+          "native": [
+            {
+              "file": "/Volumes/Work/Dev/.claude/settings.json",
+              "pointer": "/permissions/deny",
+              "mapping": "shell-prefix-deny",
+              "count": 16
+            }
+          ],
+          "notes": [
+            "Bash(...) entries match the plain program name only; renamed binaries, absolute paths and wrappers are matched by the hook (argument shape)"
+          ]
+        },
+        "cursor-ide": {
+          "enforcement": "hook"
+        },
+        "cursor-cli": {
+          "enforcement": "hook+native",
+          "native": [
+            {
+              "file": "/Volumes/Work/Dev/.cursor/cli-config.json",
+              "pointer": "/permissions/deny",
+              "mapping": "shell-prefix-deny",
+              "count": 8
+            }
+          ]
+        },
+        "codex": {
+          "enforcement": "hook+native",
+          "native": [
+            {
+              "file": "/Volumes/Work/Dev/.codex/rules/secruna.rules",
+              "pointer": "prefix_rule",
+              "mapping": "exec-policy-forbidden",
+              "count": 2
+            }
+          ],
+          "notes": [
+            "argv-prefix match: option reordering and renamed binaries escape the native rule; the hook covers the rest"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "builtin/guard-introspect",
+      "layer": "builtin",
+      "source": "rule",
+      "decision": "ask",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "cursor-ide": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt on beforeShellExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "cursor-cli": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt on beforeShellExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "codex": {
+          "enforcement": "hook",
+          "notes": [
+            "no native prompt on this client and event; delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "builtin/guard-uninstall",
+      "layer": "builtin",
+      "source": "rule",
+      "decision": "blocked",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook"
+        },
+        "cursor-ide": {
+          "enforcement": "hook"
+        },
+        "cursor-cli": {
+          "enforcement": "hook"
+        },
+        "codex": {
+          "enforcement": "hook+native",
+          "native": [
+            {
+              "file": "/Volumes/Work/Dev/.codex/rules/secruna.rules",
+              "pointer": "prefix_rule",
+              "mapping": "exec-policy-forbidden",
+              "count": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "builtin/unguarded-agent",
+      "layer": "builtin",
+      "source": "rule",
+      "decision": "blocked",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook"
+        },
+        "cursor-ide": {
+          "enforcement": "hook"
+        },
+        "cursor-cli": {
+          "enforcement": "hook"
+        },
+        "codex": {
+          "enforcement": "hook+native",
+          "native": [
+            {
+              "file": "/Volumes/Work/Dev/.codex/rules/secruna.rules",
+              "pointer": "prefix_rule",
+              "mapping": "exec-policy-forbidden",
+              "count": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "builtin/secrets-in-args",
+      "layer": "builtin",
+      "source": "rule",
+      "decision": "ask",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "cursor-ide": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt on beforeShellExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "cursor-cli": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt on beforeShellExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "codex": {
+          "enforcement": "hook",
+          "notes": [
+            "no native prompt on this client and event; delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "builtin/policy-stale",
+      "layer": "builtin",
+      "source": "rule",
+      "decision": "blocked",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "active only on an enrolled device whose membership sets policy.max_age_hours; not active here"
+          ]
+        },
+        "cursor-ide": {
+          "enforcement": "hook",
+          "notes": [
+            "active only on an enrolled device whose membership sets policy.max_age_hours; not active here"
+          ]
+        },
+        "cursor-cli": {
+          "enforcement": "hook",
+          "notes": [
+            "active only on an enrolled device whose membership sets policy.max_age_hours; not active here"
+          ]
+        },
+        "codex": {
+          "enforcement": "hook",
+          "notes": [
+            "active only on an enrolled device whose membership sets policy.max_age_hours; not active here"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "user/no-destructive-outside-workspace",
+      "layer": "user",
+      "source": "rule",
+      "decision": "blocked",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "needs shell classification and path scopes; no native equivalent"
+          ]
+        },
+        "cursor-ide": {
+          "enforcement": "hook",
+          "notes": [
+            "needs shell classification and path scopes; no native equivalent"
+          ]
+        },
+        "cursor-cli": {
+          "enforcement": "hook",
+          "notes": [
+            "needs shell classification and path scopes; no native equivalent"
+          ]
+        },
+        "codex": {
+          "enforcement": "hook",
+          "notes": [
+            "needs shell classification and path scopes; no native equivalent"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "user/installs-ask",
+      "layer": "user",
+      "source": "rule",
+      "decision": "ask",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "cursor-ide": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt on beforeShellExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "cursor-cli": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt on beforeShellExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "codex": {
+          "enforcement": "hook",
+          "notes": [
+            "no native prompt on this client and event; delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "default/shell.publish",
+      "layer": "user",
+      "source": "default",
+      "decision": "ask",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "cursor-ide": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt on beforeShellExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "cursor-cli": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt on beforeShellExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "codex": {
+          "enforcement": "hook",
+          "notes": [
+            "no native prompt on this client and event; delivered as deny with the out-of-band grant (secruna guard approve)",
+            "Guard does not generate exec-policy prompt rules (policy-language.md B.6 N25)"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "default/shell.outbound",
+      "layer": "user",
+      "source": "default",
+      "decision": "blocked",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook"
+        },
+        "cursor-ide": {
+          "enforcement": "hook"
+        },
+        "cursor-cli": {
+          "enforcement": "hook"
+        },
+        "codex": {
+          "enforcement": "hook"
+        }
+      }
+    },
+    {
+      "rule_id": "default/shell.unknown",
+      "layer": "user",
+      "source": "default",
+      "decision": "ask",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "cursor-ide": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt on beforeShellExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "cursor-cli": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt on beforeShellExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "codex": {
+          "enforcement": "hook",
+          "notes": [
+            "no native prompt on this client and event; delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "default/file_read.elsewhere",
+      "layer": "user",
+      "source": "default",
+      "decision": "ask",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "cursor-ide": {
+          "enforcement": "hook",
+          "notes": [
+            "beforeReadFile has no ask: delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "cursor-cli": {
+          "enforcement": "hook",
+          "notes": [
+            "beforeReadFile has no ask: delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "codex": {
+          "enforcement": "not enforceable",
+          "notes": [
+            "Codex reads files through shell commands only; a shell read outside the workspace is decided as shell.read (auto)"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "default/file_write.elsewhere",
+      "layer": "user",
+      "source": "default",
+      "decision": "ask",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "cursor-ide": {
+          "enforcement": "hook",
+          "notes": [
+            "preToolUse does not enforce ask: delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "cursor-cli": {
+          "enforcement": "hook",
+          "notes": [
+            "preToolUse does not enforce ask: delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "codex": {
+          "enforcement": "hook",
+          "notes": [
+            "no native prompt on this client and event; delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "default/net_fetch",
+      "layer": "user",
+      "source": "default",
+      "decision": "ask",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "cursor-ide": {
+          "enforcement": "hook",
+          "notes": [
+            "preToolUse does not enforce ask: delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "cursor-cli": {
+          "enforcement": "hook",
+          "notes": [
+            "preToolUse does not enforce ask: delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "codex": {
+          "enforcement": "not enforceable",
+          "notes": [
+            "hosted web search is not covered by Codex hooks (codex.md, events and matcher support)"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "default/mcp.unlisted",
+      "layer": "user",
+      "source": "default",
+      "decision": "ask",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "cursor-ide": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt on beforeMCPExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "cursor-cli": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt on beforeMCPExecution only where nativeprompt.yaml lists this Cursor version; otherwise, and whenever preToolUse is the first event of the call, delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        },
+        "codex": {
+          "enforcement": "hook",
+          "notes": [
+            "no native prompt on this client and event; delivered as deny with the out-of-band grant (secruna guard approve)",
+            "no native allowlist: mcp.unlisted is ask, not blocked"
+          ]
+        }
+      }
+    }
+  ],
+  "locks": [
+    {
+      "lock": "bypass_mode",
+      "requested": false,
+      "notes": [
+        "codex: when requested at system scope, written as allowed_sandbox_modes and [allowed_permission_profiles]; not verified on this client version"
+      ]
+    },
+    {
+      "lock": "managed_hooks_only",
+      "requested": false
+    },
+    {
+      "lock": "mcp_allowlist",
+      "requested": false,
+      "notes": [
+        "mcp.unlisted is ask"
+      ]
+    }
+  ],
+  "conflicts": [],
+  "summary": {
+    "claude-code": {
+      "hook": 15,
+      "native": 0,
+      "hook+native": 4,
+      "not enforceable": 0
+    },
+    "cursor-ide": {
+      "hook": 19,
+      "native": 0,
+      "hook+native": 0,
+      "not enforceable": 0
+    },
+    "cursor-cli": {
+      "hook": 15,
+      "native": 0,
+      "hook+native": 4,
+      "not enforceable": 0
+    },
+    "codex": {
+      "hook": 14,
+      "native": 0,
+      "hook+native": 3,
+      "not enforceable": 2
+    }
+  },
+  "warnings": [
+    "codex: hook failures, crashes and timeouts let the call run; no fail-closed switch exists",
+    "codex: user-scope hooks are inert until trusted in /hooks (status: trust_pending)",
+    "cursor: ask is delivered by the out-of-band grant on every event until nativeprompt.yaml lists this Cursor version",
+    "claude-code: ask uses the native prompt only where nativeprompt.yaml lists this version and permission mode"
+  ]
+}

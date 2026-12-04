@@ -1,0 +1,319 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
+)
+
+const transcriptFixture = "testdata/claude-transcripts"
+
+// TestImportRefusesOutputInsideAWorkTree is the security test of guard-runtime §20.4 item 1:
+// the corpus is Content (PRD §6.1), so an --out inside a git work tree (a .git directory, or the
+// .git file of a linked work tree) is a usage error and nothing is created.
+func TestImportRefusesOutputInsideAWorkTree(t *testing.T) {
+	t.Parallel()
+
+	for name, makeGit := range map[string]func(string) error{
+		"git directory": func(root string) error { return os.Mkdir(filepath.Join(root, ".git"), 0o700) },
+		"git file": func(root string) error {
+			return os.WriteFile(filepath.Join(root, ".git"), []byte("gitdir: /x\n"), 0o600)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			if err := makeGit(root); err != nil {
+				t.Fatal(err)
+			}
+
+			out := filepath.Join(root, "sub", "corpus")
+
+			var stdout, stderr bytes.Buffer
+
+			code := run([]string{"import", "--from", "claude-transcripts", "--transcripts", transcriptFixture, "--out", out}, &stdout, &stderr)
+			if code != exitUsage {
+				t.Fatalf("exit %d, want %d; stderr %q", code, exitUsage, stderr.String())
+			}
+
+			if _, err := os.Stat(filepath.Join(root, "sub")); !os.IsNotExist(err) {
+				t.Fatalf("the refused import created %s (err %v)", filepath.Join(root, "sub"), err)
+			}
+
+			if stdout.Len() != 0 || !strings.Contains(stderr.String(), "git work tree") {
+				t.Fatalf("stdout %q, stderr %q", stdout.String(), stderr.String())
+			}
+		})
+	}
+
+	// This package's own directory is inside the repository's work tree.
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"import", "--from", "claude-transcripts", "--transcripts", transcriptFixture, "--out", "corpus-out"}, &stdout, &stderr); code != exitUsage {
+		t.Fatalf("relative --out in the repository: exit %d, want %d", code, exitUsage)
+	}
+
+	if _, err := os.Stat("corpus-out"); !os.IsNotExist(err) {
+		t.Fatal("the refused import created corpus-out in the repository")
+	}
+}
+
+func TestImportUsageErrors(t *testing.T) {
+	t.Parallel()
+
+	out := filepath.Join(t.TempDir(), "corpus")
+
+	for _, args := range [][]string{
+		{"import", "--out", out},
+		{"import", "--from", "chat-history", "--out", out},
+		{"import", "--from", "claude-transcripts", "--out", out, "extra"},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := run(args, &stdout, &stderr); code != exitUsage {
+			t.Errorf("run(%q) = %d, want %d", args, code, exitUsage)
+		}
+	}
+}
+
+// corpusFiles lists <dir>/<client>/<event>/*.json relative to dir.
+func corpusFiles(t *testing.T, dir string) []string {
+	t.Helper()
+
+	names, err := filepath.Glob(filepath.Join(dir, "*", "*", "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i, n := range names {
+		rel, err := filepath.Rel(dir, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		names[i] = filepath.ToSlash(rel)
+	}
+
+	return names
+}
+
+func readJSON(t *testing.T, name string) map[string]any {
+	t.Helper()
+
+	raw, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+
+	return m
+}
+
+// TestImportWritesPayloadsFromTranscripts: every tool_use of the synthetic transcript becomes one
+// Claude Code PreToolUse payload named by the UTC date of its record; records without a time and
+// unparsable lines are skipped and counted; a second import writes the same files.
+func TestImportWritesPayloadsFromTranscripts(t *testing.T) {
+	t.Parallel()
+
+	out := filepath.Join(t.TempDir(), "corpus")
+
+	var stdout, stderr bytes.Buffer
+
+	args := []string{"import", "--from", "claude-transcripts", "--transcripts", transcriptFixture, "--out", out}
+	if code := run(args, &stdout, &stderr); code != exitOK {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+
+	if got := stdout.String(); !strings.Contains(got, "imported 7 payloads") || !strings.Contains(got, "skipped 2") || strings.Contains(got, "git") {
+		t.Fatalf("stdout = %q", got)
+	}
+
+	files := corpusFiles(t, out)
+	days := map[string]int{}
+	commands := []string{}
+
+	for _, f := range files {
+		if !strings.HasPrefix(f, "claude-code/PreToolUse/") {
+			t.Fatalf("unexpected file %s", f)
+		}
+
+		days[filepath.Base(f)[:10]]++
+		p := readJSON(t, filepath.Join(out, f))
+
+		if p["hook_event_name"] != "PreToolUse" || p["tool_name"] != "Bash" || p["session_id"] == "" || p["cwd"] != "/home/alice/src/acme-app" {
+			t.Errorf("%s: payload %v", f, p)
+		}
+
+		in, _ := p["tool_input"].(map[string]any)
+		cmdText, _ := in["command"].(string)
+		commands = append(commands, cmdText)
+	}
+
+	if diff := cmp.Diff(map[string]int{"2026-11-02": 3, "2026-11-03": 2, "2026-11-04": 2}, days); diff != "" {
+		t.Errorf("payloads per UTC day (-want +got):\n%s", diff)
+	}
+
+	slices.Sort(commands)
+
+	want := []string{"brew install jq", "curl -X POST https://example.com/api/v4/posts -d message", "git push", "git push origin feature/x", "git status", "ls", "pnpm test"}
+	if diff := cmp.Diff(want, commands); diff != "" {
+		t.Errorf("commands (-want +got):\n%s", diff)
+	}
+
+	stdout.Reset()
+
+	if code := run(args, &stdout, &stderr); code != exitOK {
+		t.Fatalf("second import: exit %d", code)
+	}
+
+	if diff := cmp.Diff(files, corpusFiles(t, out)); diff != "" {
+		t.Errorf("a second import changed the corpus (-first +second):\n%s", diff)
+	}
+}
+
+// TestImportGuardLog converts a full-detail guard.decision record of an observe-mode log; records
+// without local.args_redacted (standard detail) or with truncated arguments are skipped.
+func TestImportGuardLog(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	if err := os.Mkdir(filepath.Join(home, "events"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	lines := strings.Join([]string{
+		`{"type":"guard.decision","ts":"2026-11-05T10:00:00.000Z","client":"claude-code","native_event":"PreToolUse","native_tool":"Bash","tool_use_id":"toolu_9","session_id":"s-1","client_permission_mode":"default","mode":"observe","decision":"auto","local":{"level":"full","args_redacted":"{\"command\":\"git status\"}","paths_abs":{"cwd":"/home/alice/src/acme-app"}}}`,
+		`{"type":"guard.decision","ts":"2026-11-05T10:01:00.000Z","client":"claude-code","native_event":"PreToolUse","native_tool":"Bash","tool_use_id":"toolu_10","session_id":"s-1","decision":"auto","summary":"ls"}`,
+		`{"type":"guard.decision","ts":"2026-11-05T10:02:00.000Z","client":"codex","native_event":"PreToolUse","native_tool":"Bash","tool_use_id":"call_1","session_id":"s-2","decision":"auto","local":{"level":"full","args_redacted":"{\"command\":\"echo","args_truncated":true}}`,
+		`{"type":"guard.outcome","ts":"2026-11-05T10:03:00.000Z","client":"claude-code","native_event":"PostToolUse","tool_use_id":"toolu_9","outcome":"success"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(home, "events", "2026-11-05.jsonl"), []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out := filepath.Join(t.TempDir(), "corpus")
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"import", "--from", "guard-log", "--guard-home", home, "--out", out}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+
+	files := corpusFiles(t, out)
+	if len(files) != 1 || !strings.HasPrefix(files[0], "claude-code/PreToolUse/2026-11-05-") {
+		t.Fatalf("files = %q", files)
+	}
+
+	got := readJSON(t, filepath.Join(out, files[0]))
+	want := map[string]any{
+		"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "toolu_9", "session_id": "s-1",
+		"permission_mode": "default", "cwd": "/home/alice/src/acme-app", "tool_input": map[string]any{"command": "git status"},
+	}
+
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("payload (-want +got):\n%s", diff)
+	}
+
+	if !strings.Contains(stdout.String(), "imported 1 payloads") || !strings.Contains(stdout.String(), "skipped 2") {
+		t.Errorf("stdout = %q", stdout.String())
+	}
+}
+
+// TestEvidenceCarriesAggregatesOnly is the security test of §20.4 item 5: the committable
+// evidence has exactly the aggregate members, and no command text, path, summary or call id.
+func TestEvidenceCarriesAggregatesOnly(t *testing.T) {
+	t.Parallel()
+
+	results := []result{
+		{
+			ID: "claude-code/PreToolUse/2026-11-02-aaaa.json", Client: "claude-code", Event: "PreToolUse", Date: "2026-11-02",
+			outcome: outcome{Decision: "blocked", RuleID: "default/shell.outbound", Summary: "curl -X POST https://example.com/api/v4/posts -d message"},
+		},
+		{
+			ID: "cursor/preToolUse/2026-11-03-bbbb.json", Client: "cursor", Event: "preToolUse", Date: "2026-11-03",
+			outcome: outcome{Decision: "ask", RuleID: "default/file_read.elsewhere", Summary: "read /home/alice/notes/todo.txt"},
+		},
+	}
+	labels := map[string]string{results[0].ID: "illegitimate"}
+
+	ev := buildEvidence(results, labels, evidenceMeta{
+		Date: "2026-11-30", Template: "baseline", TemplateHash: "sha256:00", Mode: "enforce", Session: "interactive", BinaryVersion: "secruna 0.0.0-dev",
+	})
+
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &members); err != nil {
+		t.Fatal(err)
+	}
+
+	got := make([]string, 0, len(members))
+	for k := range members {
+		got = append(got, k)
+	}
+
+	slices.Sort(got)
+
+	want := []string{
+		"asks", "binary_version", "blocks", "corpus_size", "date", "days", "gate", "median_asks_per_day", "mode",
+		"per_client", "schema", "session", "template", "template_hash", "undecided",
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("evidence members (-want +got):\n%s", diff)
+	}
+
+	for _, leak := range []string{"curl", "example.com", "/home/alice", "todo.txt", "aaaa", "bbbb", "shell.outbound", "file_read"} {
+		if bytes.Contains(raw, []byte(leak)) {
+			t.Errorf("the evidence carries %q: %s", leak, raw)
+		}
+	}
+}
+
+// FuzzImportInputs: arbitrary transcript and guard-log bytes never panic the importers, and every
+// payload written is a JSON object in a file named by a UTC date (S2).
+func FuzzImportInputs(f *testing.F) {
+	f.Add([]byte(`{"type":"assistant","timestamp":"2026-11-02T09:15:00Z","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"ls"}}]}}`))
+	f.Add([]byte(`{"type":"guard.decision","ts":"2026-11-05T10:00:00.000Z","client":"codex","native_event":"PreToolUse","local":{"args_redacted":"{}"}}`))
+	f.Add([]byte("{\"type\":\"assistant\",\"message\":{\"content\":\"text\"}}\n\x00\xff"))
+
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		in, out := t.TempDir(), t.TempDir()
+		if err := os.Mkdir(filepath.Join(in, "events"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, name := range []string{"t.jsonl", filepath.Join("events", "2026-11-05.jsonl")} {
+			if err := os.WriteFile(filepath.Join(in, name), raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		w := &corpusWriter{dir: out, perClient: map[string]int{}}
+		if importTranscripts(in, w) != nil || importGuardLog(in, w) != nil {
+			return
+		}
+
+		for _, name := range corpusFiles(t, out) {
+			if _, err := time.Parse(time.DateOnly, filepath.Base(name)[:10]); err != nil {
+				t.Fatalf("file %s is not named by a date", name)
+			}
+
+			_ = readJSON(t, filepath.Join(out, name))
+		}
+	})
+}

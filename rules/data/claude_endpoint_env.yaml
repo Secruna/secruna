@@ -1,0 +1,14 @@
+# Data list (scan-engine §4.11): the Claude Code env variables of SCN-102 branch endpoint, which point the
+# client's API requests (and the credential in their headers) at another host. Compared case-sensitively.
+# Further provider endpoint variables are TBC-INT (scan-rules-catalogue SCN-102).
+list: claude_endpoint_env
+version: 1
+kind: literals
+source: docs/product/scan-rules-catalogue.md SCN-102 (a)
+entries:
+  - value: ANTHROPIC_BASE_URL
+    source: docs/product/scan-rules-catalogue.md SCN-102 (a); docs/architecture/integrations/claude-code.md §8 (GHSA-jh7p-qr78-84p7)
+  - value: ANTHROPIC_BEDROCK_BASE_URL
+    source: docs/product/scan-rules-catalogue.md SCN-102 (a)
+  - value: ANTHROPIC_VERTEX_BASE_URL
+    source: docs/product/scan-rules-catalogue.md SCN-102 (a)

@@ -1,0 +1,12 @@
+A release accessor obtains the embedded test key from another package.
+-- pkg/sign/sign.go --
+package sign
+import "github.com/secruna/secruna/pkg/a"
+func FeedRoot() string { return a.Root }
+-- pkg/a/a.go --
+package a
+import (_ "embed"; _ "github.com/google/uuid")
+//go:embed root.json
+var Root string
+-- pkg/a/root.json --
+{"schema":"secruna.keyset/v1","keys":[{"kid":"secruna-feed-test"}]}

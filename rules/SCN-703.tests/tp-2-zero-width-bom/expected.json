@@ -1,0 +1,60 @@
+[
+  {
+    "rule_id": "SCN-703",
+    "confidence": "low",
+    "severity": "medium",
+    "scope": "project",
+    "location": {
+      "path": ".github/copilot-instructions.md",
+      "start_line": 2
+    },
+    "evidence": {
+      "file": ".github/copilot-instructions.md",
+      "doc_kind": "copilot_instructions",
+      "kind": "hidden",
+      "entry": {
+        "char_class": "zero_width",
+        "line": 2,
+        "count": 2,
+        "decoded_preview": "U+200B U+2060"
+      },
+      "severity_modifiers": [
+        {
+          "modifier": "case:zero-width",
+          "from": "high",
+          "to": "medium",
+          "note": "Zero-width characters can hide or split words."
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-703",
+    "confidence": "low",
+    "severity": "medium",
+    "scope": "project",
+    "location": {
+      "path": ".github/copilot-instructions.md",
+      "start_line": 3
+    },
+    "evidence": {
+      "file": ".github/copilot-instructions.md",
+      "doc_kind": "copilot_instructions",
+      "kind": "hidden",
+      "entry": {
+        "char_class": "bom_inside",
+        "line": 3,
+        "count": 1,
+        "decoded_preview": "U+FEFF"
+      },
+      "severity_modifiers": [
+        {
+          "modifier": "case:zero-width",
+          "from": "high",
+          "to": "medium",
+          "note": "Zero-width characters can hide or split words."
+        }
+      ]
+    }
+  }
+]

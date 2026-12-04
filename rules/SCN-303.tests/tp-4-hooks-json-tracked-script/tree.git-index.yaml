@@ -1,0 +1,3 @@
+# The hooks file and the formatting script are committed: the catalogue's false-positive case, lowered as in
+# SCN-101 to low, then raised to medium by git_tracked
+tracked: [.codex/hooks.json, .codex/hooks/format.sh]

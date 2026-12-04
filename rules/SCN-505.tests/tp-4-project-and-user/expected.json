@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-505","unit":"local/acme-app","severity":"high","confidence":"high","location":{"path":".mcp.json"},"evidence":{"server":"local","branch":"repository-code"}}]

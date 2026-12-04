@@ -1,0 +1,41 @@
+# Example 9 - repository policy (<repo>/.secruna/policy.yaml) with a time-boxed exception.
+# In this organisation the rule org/publish-default is relaxable_by: [team, repo]. Validate and test with
+# `secruna guard validate --base <organisation policy>`: the exception names a rule of the organisation layer.
+version: 1
+name: billing-service
+mode: enforce
+
+classify:
+  - { program: "./ops/deploy", class: publish }
+  - { program: "./ops/migrate", class: publish }
+  - { program: "make", subcommand: "release*", class: publish }
+
+rules:
+  - id: repo-no-notebooks
+    when: { kind: file_write, path_glob: ["${workspace}/**/*.ipynb"] }
+    then: blocked
+    reason: "Notebooks are not accepted in this repository."
+
+  - id: repo-deploy-asks-lead
+    when: { kind: shell, program: "./ops/deploy" }
+    then: { ask: { approvers: billing-leads } }
+    reason: "Deployment of the billing service."
+
+exceptions:
+  - id: ex-2026-11-migration
+    relaxes: publish-default
+    when: { kind: shell, program: "./ops/migrate", args_match: ["--env staging"] }
+    then: auto
+    reason: "Staging data migration week."
+    ticket: "OPS-1412"
+    granted_by: "lead@acme.example"
+    granted_at: "2026-11-23"
+    expires: "2026-12-05"
+
+tests:
+  - { action: { shell: "./ops/deploy --env staging" },  expect: { ask: { approvers: billing-leads } } }
+  - { action: { shell: "make release-patch" },          expect: ask }
+  - { action: { write: "analysis/x.ipynb" },            expect: blocked }
+  - { action: { shell: "./ops/migrate --env staging" }, at: "2026-11-30T10:00", expect: auto }
+  - { action: { shell: "./ops/migrate --env staging" }, at: "2026-12-06T10:00", expect: ask }
+  - { action: { shell: "./ops/migrate --env prod" },    at: "2026-11-30T10:00", expect: ask }

@@ -1,0 +1,1 @@
+{"keys":[{"alg":"ed25519","kid":"secruna-feed-root-2026a","not_after":"2031-12-01T00:00:00.000Z","not_before":"2026-12-02T00:00:00.000Z","public_key":"XcQls0Ekvn7PNTTdXLWPaROD59j/siXhcDW0sAX0v04=","purpose":"feed-root"}],"schema":"secruna.keyset/v1"}

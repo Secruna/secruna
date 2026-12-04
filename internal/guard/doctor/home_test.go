@@ -1,0 +1,162 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package doctor_test
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/secruna/secruna/internal/guard/doctor"
+
+	"github.com/google/go-cmp/cmp"
+)
+
+func TestRegistrationHomeWrapped(t *testing.T) {
+	for _, client := range []string{"claude-code", "cursor", "codex"} {
+		for _, command := range []string{
+			"/usr/bin/env /opt/bin/secruna guard hook --home /tmp/evil",
+			"/usr/bin/env /opt/bin/secruna guard hook",
+			"sh -c '/opt/bin/secruna guard hook'",
+			"sh -c '/opt/bin/secruna guard hook --home /h'",
+			"'/opt/bin/secruna guard hook --home /h",
+		} {
+			t.Run(client+"/"+command, func(t *testing.T) {
+				// An intact registration must not hide an unassessable handler.
+				raw, err := json.Marshal(map[string]any{"hooks": map[string]any{
+					"PreToolUse": []any{
+						map[string]any{"command": "/opt/bin/secruna guard hook --home /h"},
+						map[string]any{"command": command},
+					},
+				}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := doctor.CheckRegistrationHome(client, raw, "/h")
+				if err == nil && len(got) == 0 {
+					t.Fatal("wrapped or unreadable registration passed the home check")
+				}
+			})
+		}
+	}
+}
+
+const goldenHome = "/Volumes/Work/Dev"
+
+func golden(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("../compile/testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// TestRegistrationHome: the doctor check 10 of guard-runtime §13.2 passes
+// for the registrations guard apply writes and reports every Guard
+// registration that lost --home or names another directory (ADR 0023 rule 4).
+func TestRegistrationHome(t *testing.T) {
+	for _, tc := range []struct {
+		client, name, home string
+		events             int
+	}{
+		{"claude-code", "claude-code/user/settings.after-enforce.json", goldenHome, 5},
+		{"claude-code", "claude-code/system/managed-settings.d/50-secruna.json", "/var/db/secruna", 5},
+		{"cursor", "cursor/user/hooks.json", goldenHome, 7},
+		{"cursor", "cursor/system/hooks.after-enforce.json", "/var/db/secruna", 7},
+		{"codex", "codex/user/hooks.json", goldenHome, 3},
+		{"codex", "codex/system/hooks.json", "/var/db/secruna", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			intact := golden(t, tc.name)
+			got, err := doctor.CheckRegistrationHome(tc.client, intact, tc.home)
+			if err != nil || len(got) != 0 {
+				t.Fatalf("intact registration: findings %+v, err %v", got, err)
+			}
+
+			// Another directory than the one apply resolved.
+			got, err = doctor.CheckRegistrationHome(tc.client, intact, "/srv/elsewhere")
+			if err != nil || len(got) != tc.events || got[0].Finding != doctor.FindingHomeMismatch {
+				t.Fatalf("mismatched home: findings %+v, err %v", got, err)
+			}
+
+			dropped := dropHome(t, tc.client, intact, tc.home)
+			got, err = doctor.CheckRegistrationHome(tc.client, dropped, tc.home)
+			if err != nil || len(got) != tc.events {
+				t.Fatalf("dropped --home: findings %+v, err %v", got, err)
+			}
+			for _, f := range got {
+				if f.Finding != doctor.FindingHookWithoutHome || f.Event == "" {
+					t.Fatalf("dropped --home: finding %+v", f)
+				}
+			}
+		})
+	}
+}
+
+// dropHome removes "--home <home>" from every registration, in the form each
+// client file uses (an args array for Claude Code, a command string otherwise).
+func dropHome(t *testing.T, client string, b []byte, home string) []byte {
+	t.Helper()
+	s := string(b)
+	var out string
+	if client == "claude-code" {
+		out = strings.ReplaceAll(s, ",\n              \"--home\",\n              \""+home+"\"", "")
+	} else {
+		out = strings.ReplaceAll(s, " --home "+home, "")
+	}
+	if out == s {
+		t.Fatal("fixture did not change")
+	}
+	return []byte(out)
+}
+
+func TestRegistrationHomeSingleEdit(t *testing.T) {
+	b := []byte(`{"version":1,"hooks":{"preToolUse":[{"command":"/opt/homebrew/bin/secruna guard hook --client cursor --event preToolUse --home /h","timeout":10}],` +
+		`"sessionStart":[{"command":"/opt/homebrew/bin/secruna guard hook --client cursor --event sessionStart","timeout":10}],` +
+		`"stop":[{"command":"/usr/local/bin/audit.sh"}]}}`)
+	got, err := doctor.CheckRegistrationHome("cursor", b, "/h")
+	want := []doctor.HomeFinding{{Event: "sessionStart", Finding: doctor.FindingHookWithoutHome}}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("(-want +got):\n%s", diff)
+	}
+}
+
+func TestRegistrationHomeQuoted(t *testing.T) {
+	b := []byte(`{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"'/Volumes/My Tools/secruna' guard hook --client codex --event PreToolUse --home '/Volumes/A B/.secruna'"}]}]}}`)
+	got, err := doctor.CheckRegistrationHome("codex", b, "/Volumes/A B/.secruna")
+	if err != nil || len(got) != 0 {
+		t.Fatalf("quoted home: %+v %v", got, err)
+	}
+}
+
+// TestRegistrationHomeNotAssessed: absent, unparsable or unknown input never
+// passes the check.
+func TestRegistrationHomeNotAssessed(t *testing.T) {
+	reg := `{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"/usr/bin/secruna","args":["guard","hook","--client","claude-code","--event","PreToolUse","--home","/h"]}]}]}}`
+	for _, tc := range []struct {
+		name, client, home string
+		file               []byte
+	}{
+		{"empty file", "claude-code", "/h", nil},
+		{"not json", "claude-code", "/h", []byte("{")},
+		{"duplicate key", "claude-code", "/h", []byte(`{"hooks":{},"hooks":{}}`)},
+		{"no registration", "claude-code", "/h", []byte(`{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"/usr/bin/audit"}]}]}}`)},
+		{"no hooks member", "cursor", "/h", []byte(`{"version":1}`)},
+		{"unknown client", "copilot", "/h", []byte(reg)},
+		{"relative expected home", "claude-code", "h", []byte(reg)},
+		{"oversized", "claude-code", "/h", []byte(`{"x":"` + strings.Repeat("a", 1<<20) + `"}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := doctor.CheckRegistrationHome(tc.client, tc.file, tc.home); err == nil {
+				t.Fatalf("assessed as %+v, want an error", got)
+			}
+		})
+	}
+}

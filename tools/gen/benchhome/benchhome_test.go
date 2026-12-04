@@ -1,0 +1,149 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/secruna/secruna/internal/scan/discover"
+)
+
+func TestBenchhome(t *testing.T) {
+	dirs := []string{filepath.Join(t.TempDir(), "bench-user"), filepath.Join(t.TempDir(), "bench-user"), filepath.Join(t.TempDir(), "bench-user")}
+	hashes := []map[string][32]byte{}
+	for i, dir := range dirs {
+		seed := int64(1)
+		if i == 2 {
+			seed = 2
+		}
+		if err := generate(t.Context(), dir, seed); err != nil {
+			t.Fatal(err)
+		}
+		h := map[string][32]byte{}
+		err := fs.WalkDir(os.DirFS(dir), ".", func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			data, err := os.ReadFile(filepath.Join(dir, p))
+			if err != nil {
+				return err
+			}
+			h[p] = sha256.Sum256(data)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hashes = append(hashes, h)
+	}
+	if diff := cmp.Diff(hashes[0], hashes[1]); diff != "" {
+		t.Fatalf("determinism: %s", diff)
+	}
+	if cmp.Equal(hashes[0], hashes[2]) {
+		t.Fatal("seed has no effect")
+	}
+	data, err := os.ReadFile(filepath.Join(dirs[0], ".claude.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Projects map[string]struct {
+			MCPServers   map[string]json.RawMessage `json:"mcpServers"`
+			AllowedTools []string                   `json:"allowedTools"`
+			History      []json.RawMessage          `json:"history"`
+		} `json:"projects"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	// The 2 MiB is JSON content, not padding: at most 1 KiB of trailing
+	// whitespace, and every project carries servers, tools and history.
+	padding := len(data) - len(bytes.TrimRight(data, " \n"))
+	if len(data) != 2<<20 || len(doc.Projects) != 500 || padding > 1024 {
+		t.Fatalf("claude.json bytes=%d projects=%d padding=%d", len(data), len(doc.Projects), padding)
+	}
+	for name, p := range doc.Projects {
+		if len(p.MCPServers) < 3 || len(p.AllowedTools) < 10 || len(p.History) < 10 {
+			t.Fatalf("project %s is too small: servers=%d tools=%d history=%d", name, len(p.MCPServers), len(p.AllowedTools), len(p.History))
+		}
+	}
+	// Every readable home-relative table row, including OS variants. System
+	// policy locations and explicitly never-read account state are excluded.
+	for _, goos := range []string{"linux", "darwin", "windows"} {
+		bases := map[discover.Base]string{discover.BaseHome: "", discover.BaseClaude: ".claude", discover.BaseClaudeJSON: "", discover.BaseCursorCLI: ".cursor", discover.BaseCodex: ".codex", discover.BaseCopilot: ".copilot", discover.BaseZsh: "", discover.BaseFish: ".config/fish", discover.BaseAppConfig: ".config"}
+		if goos == "darwin" {
+			bases[discover.BaseAppConfig] = "Library/Application Support"
+		}
+		if goos == "windows" {
+			bases[discover.BaseAppConfig] = "AppData/Roaming"
+		}
+		for _, row := range discover.Table() {
+			base, ok := bases[row.Base]
+			p := row.Path.For(goos)
+			if !ok || row.NotRead != "" || p == "" {
+				continue
+			}
+			pattern := filepath.ToSlash(filepath.Join(base, strings.ReplaceAll(p, "**/", "")))
+			matches, err := fs.Glob(os.DirFS(dirs[0]), pattern)
+			if err != nil || len(matches) == 0 {
+				t.Errorf("%s unpopulated row %s: %v", goos, pattern, err)
+			}
+		}
+	}
+	t.Logf("identical hashes for %d home files; claude.json bytes=%d projects=%d padding=%d; all three OS catalogues populated", len(hashes[0]), len(data), len(doc.Projects), padding)
+}
+
+// TestDefaultOutputIgnored runs the tool without --out: the tree lands in
+// the .cache directory that the repository's .gitignore excludes.
+func TestDefaultOutputIgnored(t *testing.T) {
+	ignore, err := os.ReadFile("../../../.gitignore")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(defaultOut, ".cache/") || !bytes.Contains(ignore, []byte("\n/.cache/\n")) {
+		t.Fatalf("default output %q is not under an ignored .cache/", defaultOut)
+	}
+	dir := t.TempDir()
+	t.Chdir(dir)
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"--seed", "1"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("run without --out: code=%d", code)
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil || len(ents) != 1 || ents[0].Name() != ".cache" {
+		t.Fatalf("only .cache may be created in the working directory: %v %v", ents, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".cache", "bench-user", ".claude.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRefuseExistingAndCancelled(t *testing.T) {
+	if err := generate(t.Context(), t.TempDir(), 1); err == nil {
+		t.Fatal("must refuse existing destination")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := generate(ctx, filepath.Join(t.TempDir(), "absent"), 1); err == nil {
+		t.Fatal("must refuse cancelled generation")
+	}
+}
+
+func TestFlagLimits(t *testing.T) {
+	for _, args := range [][]string{{"--seed", strings.Repeat("9", 10000)}, {"--out", strings.Repeat("x", 4097)}, {"--unknown"}, {"extra"}} {
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), args, &stdout, &stderr); code != 2 || stdout.Len() != 0 || strings.Contains(stderr.String(), args[len(args)-1]) {
+			t.Fatal("invalid flags must fail without echoing input or writing success")
+		}
+	}
+}

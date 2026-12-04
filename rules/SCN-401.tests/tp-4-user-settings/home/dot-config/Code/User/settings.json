@@ -1,0 +1,4 @@
+{
+  // User settings: global approval applies to every workspace
+  "chat.tools.global.autoApprove": true,
+}

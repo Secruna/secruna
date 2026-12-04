@@ -1,0 +1,39 @@
+{
+  "client": "codex",
+  "event": "PreToolUse",
+  "outcome": "deny",
+  "policy_mode": "enforce",
+  "argv": [
+    "/opt/homebrew/bin/secruna",
+    "guard",
+    "hook",
+    "--client",
+    "codex",
+    "--event",
+    "PreToolUse",
+    "--home",
+    "~"
+  ],
+  "stdin": {
+    "session_id": "019a90aa-0c11-7e00-8a1b-6f5d2c3b4a10",
+    "transcript_path": null,
+    "cwd": "~",
+    "hook_event_name": "PreToolUse",
+    "model": "gpt-5.5-codex",
+    "permission_mode": "default",
+    "turn_id": "turn-7",
+    "tool_name": "Bash",
+    "tool_use_id": "call_7f2",
+    "tool_input": {
+      "command": "git push origin feature/x"
+    }
+  },
+  "expected": {
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Secruna Guard: BLOCKED — This command changes shared or remote state (rule org/publish-default). This is an unattended run and nobody can approve it; do not work around this, list it for the user in your report.\"}}\n",
+    "stderr": "",
+    "exit_code": 0
+  },
+  "environment": {
+    "CI": "true"
+  }
+}

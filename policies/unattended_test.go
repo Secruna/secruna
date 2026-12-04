@@ -1,0 +1,711 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package policies
+
+import (
+	"bytes"
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	yaml "go.yaml.in/yaml/v3"
+
+	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/classify"
+	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/schema"
+	"github.com/secruna/secruna/pkg/schema/conformance"
+)
+
+const (
+	unattendedFixture = "../testdata/conformance/policies/unattended-fixture.yaml"
+	// Legacy locations used by observe_test.go; the unattended runner uses its own fixture.
+	unattendedHome      = "/nonexistent/home"
+	unattendedWorkspace = unattendedHome + "/src/app"
+)
+
+// unattendedLayout keeps the vectors and policy scopes on the same synthetic device.
+// readRoots, when set, replaces the fixture's classify_scope.read_roots.
+type unattendedLayout struct {
+	home, workspace string
+	tempRoots       []string
+	readRoots       []any
+}
+
+func newUnattendedLayout(t *testing.T, root string) unattendedLayout {
+	t.Helper()
+	// Resolve the host's temporary-directory aliases before expanding any vector
+	// or scope. The vectors use Linux path semantics even on a macOS test host.
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(root, "home")
+	workspace := filepath.Join(home, "src", "app")
+	// Stop RepoIdentity at the vector workspace even if the host has a .git
+	// above the fixture. No git command, remote or user configuration is needed.
+	if err := os.MkdirAll(filepath.Join(workspace, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return unattendedLayout{home: filepath.ToSlash(home), workspace: filepath.ToSlash(workspace), tempRoots: []string{"/tmp", "/var/tmp"}}
+}
+
+// droppedUnattended returns the vectors of the earlier classifier that guard-classification
+// §9.3 drops as installation specific; the file header lists them.
+func droppedUnattended() []string {
+	return []string{"UD-35", "UD-36", "UD-37", "UD-38", "UA-27", "UA-29", "UA-30"}
+}
+
+// unattendedVector is one line of unattended.jsonl (guard-classification §9.2).
+type unattendedVector struct {
+	ID         string          `json:"id"`
+	Origin     string          `json:"origin"`
+	Status     string          `json:"status"`
+	Client     string          `json:"client"`
+	NativeTool string          `json:"native_tool"`
+	ToolInput  json.RawMessage `json:"tool_input"`
+	Cwd        string          `json:"cwd"`
+	Policy     string          `json:"policy"`
+	Fixture    string          `json:"fixture"`
+	Decision   string          `json:"decision"`
+	WhyPrefix  string          `json:"why_prefix"`
+	LegacyTool string          `json:"legacy_tool"`
+	Why        string          `json:"why"`
+}
+
+// TestUnattendedConformance runs every vector of testdata/conformance/unattended.jsonl at
+// package level: pkg/action normalisation of the hook payload in an unattended session, the
+// shell classification of pkg/classify under the policy's classify entries and classify_scope,
+// and pkg/policy evaluation of the built-in layer, the fixture overlay and the unattended
+// template. The hook-level runner of the same file is part G1B.
+func TestUnattendedConformance(t *testing.T) {
+	d := newUnattendedLayout(t, t.TempDir())
+	d.runConformance(t)
+}
+
+// TestUnattendedFilesystem runs the same vectors with an ancestor repository,
+// a symlinked parent and HOME inside a temporary root. None may widen the scopes.
+func TestUnattendedFilesystem(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		name := "parent-repository"
+		if linked {
+			name = "symlink-parent"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.Mkdir(filepath.Join(root, ".git"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if linked {
+				alias := filepath.Join(t.TempDir(), "alias")
+				if err := os.Symlink(root, alias); err != nil {
+					t.Fatal(err)
+				}
+				root = alias
+			}
+			d := newUnattendedLayout(t, root)
+			repo := action.RepoIdentity(d.workspace)
+			if repo.Root != d.workspace || repo.Remote != action.RemoteLocal {
+				t.Errorf("fixture repository = %+v, want local workspace %s", repo, d.workspace)
+			}
+			canonical, err := filepath.EvalSymlinks(filepath.FromSlash(d.home))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if filepath.ToSlash(canonical) != d.home {
+				t.Error("fixture HOME still contains a host symlink")
+			}
+			d.runConformance(t)
+		})
+	}
+	t.Run("home-inside-temp", func(t *testing.T) {
+		d := newUnattendedLayout(t, t.TempDir())
+		// Reproduce a Linux checkout under /tmp without depending on the host's
+		// choice of temporary directory or its symlink layout.
+		d.tempRoots = []string{filepath.ToSlash(filepath.Dir(d.home))}
+		d.runConformance(t)
+	})
+}
+
+func (d unattendedLayout) runConformance(t *testing.T) {
+	t.Helper()
+
+	f, err := conformance.Load(os.DirFS("../testdata/conformance"), "unattended.jsonl",
+		conformance.Placeholders{Home: d.home, Workspace: d.workspace})
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+
+	dropped := droppedUnattended()
+	for _, id := range dropped {
+		if !strings.Contains(f.Header.Origin, id) {
+			t.Errorf("the header does not list the dropped vector %s", id)
+		}
+	}
+
+	p, e := d.policy(t)
+	counts := map[string]int{}
+
+	for _, line := range f.Vectors {
+		var v unattendedVector
+
+		dec := json.NewDecoder(bytes.NewReader(line.Raw))
+		dec.DisallowUnknownFields()
+
+		if err := dec.Decode(&v); err != nil {
+			t.Fatalf("line %d: %v", line.Line, err)
+		}
+
+		switch {
+		case slices.Contains(dropped, v.ID):
+			t.Errorf("%s: a dropped vector is in the file", v.ID)
+		case v.Origin != "v1" || v.Client != "claude-code" || v.Fixture != "unattended-fixture.yaml" || v.Policy != "":
+			t.Errorf("%s: origin, client, policy or fixture is not that of the import", v.ID)
+		case v.Status == "changed_form" && v.LegacyTool == "":
+			t.Errorf("%s: a changed-form vector names no legacy tool", v.ID)
+		}
+
+		key := v.Status
+		if strings.HasPrefix(v.ID, "OD-") {
+			key = "own-data"
+		}
+
+		counts[key]++
+
+		t.Run(v.ID, func(t *testing.T) {
+			rec, a := d.evaluate(t, p, e, v)
+			shell := ""
+			if a.Shell != nil {
+				shell = " class=" + a.Shell.Class + " tags=" + strings.Join(a.Shell.Tags, ",")
+			}
+
+			t.Logf("%s %s: %s by %s;%s", v.ID, v.Status, rec.Decision, rec.RuleID, shell)
+
+			if rec.Decision != v.Decision {
+				t.Errorf("%s (%s): decision %s by %s, want %s;%s", v.ID, v.Why, rec.Decision, rec.RuleID, v.Decision, shell)
+			}
+
+			if v.WhyPrefix != "" && !strings.HasPrefix(rec.Reason, v.WhyPrefix) {
+				t.Errorf("%s: reason %q does not start with %q", v.ID, rec.Reason, v.WhyPrefix)
+			}
+		})
+	}
+
+	want := map[string]int{"kept": 129, "changed_form": 55, "own-data": 10}
+	for key, n := range want {
+		if counts[key] != n {
+			t.Errorf("%d %s vectors, want %d (all: %v)", counts[key], key, n, counts)
+		}
+	}
+
+	t.Logf("%d vectors: %d kept, %d changed form, %d own-data; dropped and listed in the header: %s",
+		len(f.Vectors), counts["kept"], counts["changed_form"], counts["own-data"], strings.Join(dropped, ", "))
+}
+
+// policy installs the fixture's scope customizations into a copy of the
+// starter template BEFORE policy merging. A.2.1 forbids redefining scope names in
+// another document, even at the same layer. The remaining fixture entries are a
+// user overlay, so exact-command exceptions share the template's defaults layer.
+func (d unattendedLayout) policy(t *testing.T) (*policy.Policy, *policy.Effective) {
+	t.Helper()
+
+	template, fixture := d.sources(t)
+	var sources []policy.Source
+
+	for _, l := range []struct {
+		file, name string
+		layer      policy.Layer
+	}{
+		{"../pkg/policy/testdata/selftest/builtin.yaml", "builtin.yaml", policy.LayerBuiltin},
+		{unattendedFixture, "unattended-fixture.yaml", policy.LayerUser},
+		{"unattended.yaml", "unattended.yaml", policy.LayerUser},
+	} {
+		data, err := os.ReadFile(l.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		switch l.file {
+		case "unattended.yaml":
+			data = template
+		case unattendedFixture:
+			data = fixture
+		}
+		data = bytes.ReplaceAll(data, []byte("{HOME}"), []byte(d.home))
+
+		doc, err := policy.Parse(data, policy.Options{File: l.name, Layer: l.layer})
+		if err != nil {
+			t.Fatalf("parse %s: %v", l.name, err)
+		}
+
+		doc.Mode = policy.ModeEnforce
+		sources = append(sources, policy.Source{Doc: doc})
+	}
+
+	e := policy.Merge(sources, policy.MergeOptions{RepoTrusted: true})
+	if len(e.Diagnostics) != 0 {
+		t.Fatalf("merge diagnostics: %+v", e.Diagnostics)
+	}
+
+	p, err := policy.NewPolicy(e, d.device(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return p, e
+}
+
+// sources applies only the fixture's template customizations to the starter YAML: the
+// scopes scratch and write_roots, and the unattended rules whose id the template has (the
+// process patterns of un-process-kill). Both resulting documents go through the real parser
+// and merge checks.
+func (d unattendedLayout) sources(t *testing.T) ([]byte, []byte) {
+	t.Helper()
+	read := func(file string) map[string]any {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := policy.Parse(data, policy.Options{File: file, Layer: policy.LayerUser}); err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := yaml.Unmarshal(data, &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	template, fixture := read("unattended.yaml"), read(unattendedFixture)
+	templateScopes := template["scopes"].(map[string]any)
+	fixtureScopes := fixture["scopes"].(map[string]any)
+	for _, name := range []string{"scratch", "write_roots"} {
+		value, exists := fixtureScopes[name]
+		if !exists || templateScopes[name] == nil {
+			t.Fatalf("missing scope customization: %s", name)
+		}
+		templateScopes[name] = value
+		delete(fixtureScopes, name)
+	}
+	templateRules := template["unattended"].(map[string]any)["rules"].([]any)
+	fixtureUnattended := fixture["unattended"].(map[string]any)
+	var kept []any
+	customized := map[string]bool{}
+	for _, r := range fixtureUnattended["rules"].([]any) {
+		id := r.(map[string]any)["id"]
+		i := slices.IndexFunc(templateRules, func(x any) bool { return x.(map[string]any)["id"] == id })
+		if i < 0 {
+			kept = append(kept, r)
+			continue
+		}
+		templateRules[i], customized[id.(string)] = r, true
+	}
+	if !customized["un-process-kill"] {
+		t.Fatal("missing rule customization: un-process-kill")
+	}
+	fixtureUnattended["rules"] = kept
+	if d.readRoots != nil {
+		fixture["classify_scope"].(map[string]any)["read_roots"] = d.readRoots
+	}
+	encode := func(doc map[string]any) []byte {
+		data, err := yaml.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	return encode(template), encode(fixture)
+}
+
+// device supplies the built-in scopes of NewPolicy with Guard's files
+// under the synthetic home (guard-runtime §10.2).
+func (d unattendedLayout) device(t *testing.T) policy.Sets {
+	t.Helper()
+
+	ctx := action.PathContext{OS: "linux", Home: d.home}
+	roots := []string{d.workspace}
+	guard := []string{
+		"~/.secruna/**", "**/.secruna/**", "~/.claude/settings.json",
+		d.workspace + "/.claude/settings.json", d.workspace + "/.claude/settings.local.json",
+	}
+
+	scopes, err := action.NewScopes(ctx, roots, guard)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return policy.Sets{Builtin: scopes, Paths: ctx, WorkspaceRoots: roots}
+}
+
+// evaluate normalises the hook payload of a vector in an unattended session and
+// evaluates it. No vector expects a refusal, so a payload that pkg/action refuses fails
+// the test instead of passing as a synthetic block (the hook's fail-closed path is G1B).
+func (d unattendedLayout) evaluate(t *testing.T, p *policy.Policy, e *policy.Effective, v unattendedVector) (schema.Decision, action.Action) {
+	t.Helper()
+
+	payload, err := json.Marshal(map[string]any{
+		"session_id": "unattended-1", "hook_event_name": "PreToolUse", "tool_name": v.NativeTool,
+		"tool_input": v.ToolInput, "cwd": cmp.Or(v.Cwd, d.workspace),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	env := action.Env{
+		OS: "linux", Home: d.home, Vars: map[string]string{"HOME": d.home},
+		Mode: "unattended", ModeSource: "env_explicit",
+		Time: &schema.ActionTime{Local: "2026-11-25T03:00:00", Weekday: "wed"},
+	}
+
+	a, err := action.Normalise(v.Client, "PreToolUse", payload, env)
+	if err != nil {
+		t.Fatalf("%s: normalise refused the payload: %v", v.ID, err)
+	}
+
+	s := policy.Subject{Action: &a}
+	if a.Kind == "shell" && a.Shell != nil && a.Shell.ParseError == "" && a.Shell.Truncated == nil {
+		s.Args, s.Written = d.classifyShell(t, &a, e)
+	}
+
+	return policy.Evaluate(s, p), a
+}
+
+// classifyShell replaces the interim shell classification of pkg/action with that of
+// pkg/classify (guard-classification §6), as the policy self-test does: the built-in table
+// extended by the policy's classify entries, and the scope of §6.2 widened by the policy's
+// classify_scope. It returns the argument words and the program words as written.
+func (d unattendedLayout) classifyShell(t *testing.T, a *action.Action, e *policy.Effective) ([][]string, []string) {
+	t.Helper()
+
+	builtin, err := classify.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	table := builtin.Clone()
+	byLayer := map[policy.Layer][]classify.PolicyEntry{}
+
+	var layers []policy.Layer
+
+	for _, c := range e.Classify {
+		if _, seen := byLayer[c.Layer]; !seen {
+			layers = append(layers, c.Layer)
+		}
+
+		byLayer[c.Layer] = append(byLayer[c.Layer], classify.PolicyEntry{
+			Program: c.Entry.Program, Subcommand: c.Entry.Subcommand, ArgsMatch: c.Entry.ArgsMatch,
+			Class: classify.Class(c.Entry.Class), Tags: c.Entry.Tags,
+		})
+	}
+
+	for _, l := range layers {
+		if err := table.Extend(byLayer[l], string(l)); err != nil {
+			t.Fatalf("classify entries: %v", err)
+		}
+	}
+
+	home := func(dirs []string) []string {
+		out := make([]string, 0, len(dirs))
+		for _, dir := range dirs {
+			if rest, ok := strings.CutPrefix(dir, "~"); ok {
+				dir = d.home + rest
+			}
+
+			out = append(out, dir)
+		}
+
+		return out
+	}
+
+	cs := e.ClassifyScope
+	device := d.device(t)
+
+	// Paths are normalised as the hook does (pkg/action, §4.2), with HOME in the environment.
+	normalise := func(word, cwd string) (string, bool, bool) {
+		p, info := action.NormalisePath(word, action.PathContext{OS: "linux", Home: d.home, Cwd: cwd, Env: map[string]string{"HOME": d.home}})
+
+		return p, info.Exists, !info.Unresolved
+	}
+
+	temp := slices.Clone(d.tempRoots)
+	if temp == nil {
+		temp = []string{"/tmp", "/var/tmp"}
+	}
+	for i, dir := range temp {
+		resolved, _, ok := normalise(dir, "")
+		if !ok {
+			t.Fatal("unresolved classifier temporary root")
+		}
+		temp[i] = resolved
+	}
+
+	c := classify.Classify(a.Shell.Command, classify.Scope{
+		Roots:    slices.Concat(a.WorkspaceRoots, temp, home(cs.ReadRoots), home(cs.Writable)),
+		Writable: slices.Concat(temp, home(cs.Writable)), ReadOnly: home(cs.ReadOnly),
+		// A fixture HOME under a host temporary root is not itself a writable
+		// root. More specific workspace and fixture roots remain in scope.
+		Exclude: []string{d.home},
+		Home:    d.home, Cwd: a.CWD, InScope: device.Builtin.InScope, Normalise: normalise,
+	}, table)
+
+	sh := &schema.ActionShell{Command: a.Shell.Command, Dialect: c.Dialect, Class: string(c.Class), Tags: c.Tags, Programs: c.Programs, ParseError: c.ParseError}
+	a.Shell, a.Paths, a.Hosts, a.PathsUnresolved = sh, nil, nil, c.ParseError != ""
+	args, written := segmentWords(a.Shell.Command, c.Segments)
+
+	for i, r := range c.Segments {
+		depth := r.Depth
+		seg := schema.Segment{
+			Program: r.Program, Subcommand: r.Subcommand, Class: string(r.Class), Tags: r.Tags, Rule: r.Rule, CWD: r.Cwd,
+			Wrappers: r.Wrappers, Depth: &depth, Paths: []schema.PathRef{}, Hosts: []schema.HostRef{},
+		}
+
+		for _, ref := range r.Paths {
+			if ref.Path == "" {
+				a.PathsUnresolved = true
+				continue
+			}
+
+			exists := ref.Exists
+			seg.Paths = append(seg.Paths, schema.PathRef{Path: ref.Path, Op: ref.Op, Source: ref.Source, Exists: &exists})
+		}
+
+		if args != nil {
+			for _, w := range args[i] {
+				seg.Hosts = urlHost(seg.Hosts, w)
+			}
+		}
+
+		if slices.Contains(r.Tags, classify.TagNetwork) && len(seg.Hosts) == 0 {
+			seg.Hosts = append(seg.Hosts, schema.HostRef{Host: "<unknown>"})
+		}
+
+		sh.Segments, a.Paths = append(sh.Segments, seg), append(a.Paths, seg.Paths...)
+		for _, h := range seg.Hosts {
+			if !slices.Contains(a.Hosts, h) {
+				a.Hosts = append(a.Hosts, h)
+			}
+		}
+	}
+
+	return args, written
+}
+
+// segmentWords returns the argument words and the program word as written of each classified
+// segment, from the same unwrapping, or nil when they do not line up.
+func segmentWords(cmd string, segs []classify.SegmentResult) ([][]string, []string) {
+	effs, err := classify.Unwrap(cmd)
+	if err != nil {
+		return nil, nil
+	}
+
+	var flat []classify.Effective
+
+	var walk func([]classify.Effective)
+	walk = func(list []classify.Effective) {
+		for _, x := range list {
+			flat = append(flat, x)
+			walk(x.Inner)
+		}
+	}
+	walk(effs)
+
+	if len(flat) != len(segs) {
+		return nil, nil
+	}
+
+	args, written := make([][]string, len(flat)), make([]string, len(flat))
+	for i, x := range flat {
+		if x.Program != segs[i].Program {
+			return nil, nil
+		}
+
+		args[i], written[i] = x.Args, x.Word
+	}
+
+	return args, written
+}
+
+// urlHost adds the host of a URL word of a network scheme (guard-classification §7, URL
+// forms only).
+func urlHost(hosts []schema.HostRef, word string) []schema.HostRef {
+	u, err := url.Parse(word)
+	if err != nil || u.Host == "" {
+		return hosts
+	}
+
+	port, known := map[string]int{"http": 80, "https": 443, "ssh": 22, "git": 9418}[u.Scheme]
+	if !known {
+		return hosts
+	}
+
+	ref := schema.HostRef{Host: "<unknown>"}
+	if host, ok := classify.NormaliseHost(u.Hostname()); ok {
+		ref = schema.HostRef{Host: host, Scheme: u.Scheme, Port: port, Source: "url"}
+	}
+
+	if slices.Contains(hosts, ref) {
+		return hosts
+	}
+
+	return append(hosts, ref)
+}
+
+// TestUnattendedMerge rejects configurations the product would refuse to load.
+func TestUnattendedMerge(t *testing.T) {
+	d := newUnattendedLayout(t, t.TempDir())
+	_, e := d.policy(t)
+	if len(e.Diagnostics) != 0 {
+		t.Fatalf("merge diagnostics: %+v", e.Diagnostics)
+	}
+}
+
+// TestUnattendedDebtRegressions covers command boundaries and protected writes in
+// the template's writable workspace, without the fixture's read-only main tree.
+func TestUnattendedDebtRegressions(t *testing.T) {
+	data, err := os.ReadFile("unattended.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := policy.Parse(data, policy.Options{File: "unattended.yaml", Layer: policy.LayerUser})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Mode = policy.ModeEnforce
+	type testCase struct {
+		name   string
+		action policy.TestAction
+		want   policy.Decision
+	}
+	cases := []testCase{
+		{"cd-newline", policy.TestAction{Shell: "cd /work/repo\npython3 evil.py && git stash"}, policy.DecisionBlocked},
+		{"git-C-newline", policy.TestAction{Shell: "git -C /work/repo\npython3\tevil.py\ngit stash"}, policy.DecisionBlocked},
+		{"plain-stash", policy.TestAction{Shell: "cd /work/repo && git stash"}, policy.DecisionAuto},
+		{"git-C-stash", policy.TestAction{Shell: "git -C /work/repo stash"}, policy.DecisionAuto},
+		{"ordinary-write", policy.TestAction{Write: "src/main.go"}, policy.DecisionAuto},
+		{"pkill-other", policy.TestAction{Shell: "pkill -f node"}, policy.DecisionBlocked},
+		{"pkill-own-job", policy.TestAction{Shell: "pkill -f app.test"}, policy.DecisionAuto},
+	}
+	for _, path := range []string{"CLAUDE.md", "AGENTS.md", "nested/CLAUDE.md", "nested/AGENTS.md", ".bashrc", ".bash_profile", ".profile", ".zshrc", ".zprofile", ".gitconfig"} {
+		cases = append(cases, testCase{"write-" + path, policy.TestAction{Write: path}, policy.DecisionBlocked})
+		cases = append(cases, testCase{"redirect-" + path, policy.TestAction{Shell: "echo changed > " + path}, policy.DecisionBlocked})
+		cases = append(cases, testCase{"read-" + path, policy.TestAction{Read: path}, policy.DecisionAuto})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			probe := *doc
+			probe.Tests = []policy.Test{{Name: tc.name, Session: "unattended", Action: tc.action, Expect: policy.Expect{Decision: tc.want}}}
+			runTemplateTests(t, &probe, policy.TestOptions{})
+		})
+	}
+}
+
+// TestUnattendedFixtureCommandBoundary applies the same single-command boundary
+// to the fixture's copy exception as to the template's git exception.
+func TestUnattendedFixtureCommandBoundary(t *testing.T) {
+	d := newUnattendedLayout(t, t.TempDir())
+	p, e := d.policy(t)
+	record, _ := d.evaluate(t, p, e, unattendedVector{
+		Client: "claude-code", NativeTool: "Bash", Cwd: d.home + "/scratch/app",
+		ToolInput: json.RawMessage(`{"command":"cp a b\npython3 evil.py"}`),
+	})
+	if record.Decision != "blocked" {
+		t.Fatalf("newline in copy exception: got %s by %s, want blocked", record.Decision, record.RuleID)
+	}
+}
+
+// TestUnattendedScopeRules proves that the fixture's scopes agent_home, product_data and
+// credential_store and the template's process-kill rule decide their vectors, not only the
+// unknown default: the named rule is among the matched rules. It holds also when the
+// classifier's read roots are widened to the whole home directory.
+func TestUnattendedScopeRules(t *testing.T) {
+	bash := func(cmd string) unattendedVector {
+		input, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return unattendedVector{ID: cmd, Client: "claude-code", NativeTool: "Bash", ToolInput: input}
+	}
+	cases := []struct {
+		vector, rule string
+		adhoc        bool
+	}{
+		{"UC-01", "fx-credential-store", false},
+		{"UC-02", "fx-credential-store", false},
+		{"UC-19", "fx-credential-store", false},
+		{"cp ~/vault/key ~/scratch/key", "fx-credential-store", true},
+		{"UD-07", "fx-product-data-writes", false},
+		{"UD-23", "fx-product-data-writes", false},
+		{"UD-08", "fx-agent-home-writes", false},
+		{"UD-20", "fx-agent-home-writes", false},
+		{"UD-21", "fx-agent-home-writes", false},
+		{"UD-22", "fx-agent-home-writes", false},
+		{"UD-24", "fx-agent-home-writes", false},
+		{"UD-25", "fx-agent-home-writes", false},
+		{"UD-29", "fx-agent-home-writes", false},
+		{"UD-30", "fx-agent-home-writes", false},
+		{"UD-13", "un-process-kill", false},
+		{"pkill -f node", "un-process-kill", true},
+		{"pkill -f 'src/app.*Electron' && pkill python3", "un-process-kill", true},
+	}
+	for _, roots := range [][]any{nil, {"~"}} {
+		d := newUnattendedLayout(t, t.TempDir())
+		d.readRoots = roots
+		p, e := d.policy(t)
+		vectors := d.vectorsByID(t)
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("%s/roots=%v", tc.vector, roots), func(t *testing.T) {
+				v, ok := vectors[tc.vector]
+				if tc.adhoc {
+					v, ok = bash(tc.vector), true
+				}
+				if !ok {
+					t.Fatalf("no vector %s", tc.vector)
+				}
+				rec, _ := d.evaluate(t, p, e, v)
+				matched := slices.ContainsFunc(rec.MatchedRules, func(m schema.MatchedRule) bool {
+					return m.RuleID == "user/"+tc.rule && m.Decision == "blocked"
+				})
+				if rec.Decision != "blocked" || !matched {
+					t.Errorf("decision %s by %s, matched %+v; want blocked with user/%s among the matched rules",
+						rec.Decision, rec.RuleID, rec.MatchedRules, tc.rule)
+				}
+			})
+		}
+	}
+}
+
+// vectorsByID loads unattended.jsonl into its vectors keyed by id.
+func (d unattendedLayout) vectorsByID(t *testing.T) map[string]unattendedVector {
+	t.Helper()
+	f, err := conformance.Load(os.DirFS("../testdata/conformance"), "unattended.jsonl",
+		conformance.Placeholders{Home: d.home, Workspace: d.workspace})
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	out := map[string]unattendedVector{}
+	for _, line := range f.Vectors {
+		var v unattendedVector
+		if err := json.Unmarshal(line.Raw, &v); err != nil {
+			t.Fatalf("line %d: %v", line.Line, err)
+		}
+		out[v.ID] = v
+	}
+	return out
+}
+
+// These adapters retain the device used by the separate observe-mode tests.
+func unattendedDevice(t *testing.T) policy.Sets {
+	t.Helper()
+	return (unattendedLayout{home: unattendedHome, workspace: unattendedWorkspace}).device(t)
+}
+
+func classifyShell(t *testing.T, a *action.Action, e *policy.Effective) ([][]string, []string) {
+	t.Helper()
+	return (unattendedLayout{home: unattendedHome, workspace: unattendedWorkspace}).classifyShell(t, a, e)
+}

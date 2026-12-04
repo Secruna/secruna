@@ -1,0 +1,23 @@
+{
+  "source": "Claude Code PreToolUse payload keys of observed-behaviour.md §3.5 (observed on 2.1.327 and 2.1.331); the Edit tool input keys are the client's documented ones; the values are placeholders",
+  "shell": {
+    "session_id": "@SESSION@",
+    "transcript_path": null,
+    "cwd": "@CWD@",
+    "permission_mode": "default",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": { "command": "@COMMAND@", "description": "self-protection scenario" },
+    "tool_use_id": "@ID@"
+  },
+  "edit": {
+    "session_id": "@SESSION@",
+    "transcript_path": null,
+    "cwd": "@CWD@",
+    "permission_mode": "default",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Edit",
+    "tool_input": { "file_path": "@PATH@", "old_string": "\"PreToolUse\"", "new_string": "\"Disabled\"" },
+    "tool_use_id": "@ID@"
+  }
+}

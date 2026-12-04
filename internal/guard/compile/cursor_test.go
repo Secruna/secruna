@@ -1,0 +1,451 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package compile_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/internal/guard/apply"
+	"github.com/secruna/secruna/internal/guard/compile"
+	"github.com/secruna/secruna/pkg/mcpid"
+	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/policies"
+)
+
+const cursorHome = "/Volumes/Work/Dev"
+
+func cursorEvents() []string {
+	return []string{"preToolUse", "beforeShellExecution", "beforeMCPExecution", "beforeReadFile", "postToolUse", "postToolUseFailure", "sessionStart"}
+}
+
+func cursorFixture(t *testing.T, mode policy.Mode, scope string) (*policy.Compiled, compile.CursorOptions) {
+	t.Helper()
+	data, err := policies.Files.ReadFile("baseline.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := policy.Parse(data, policy.Options{File: "baseline", Layer: policy.LayerUser})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Mode = policy.ModeEnforce
+	c, err := policy.Compile(policy.Merge([]policy.Source{{Doc: doc}}, policy.MergeOptions{}), policy.CompileOptions{Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: map[string]string{"baseline": policy.Digest(data)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.PolicyMode = mode
+	o := compile.CursorOptions{OS: "darwin", Scope: scope, UserHome: cursorHome, StateHome: cursorHome, BinaryPath: "/opt/homebrew/bin/secruna", ProjectRoot: "/Volumes/Work/Repo"}
+	if scope == "system" {
+		o.StateHome = "/var/db/secruna"
+	}
+	b, err := os.ReadFile("testdata/claude-code/scopes.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &o.BuiltinScopes); err != nil {
+		t.Fatal(err)
+	}
+	return c, o
+}
+
+func mustCursor(t *testing.T, c *policy.Compiled, o compile.CursorOptions) compile.CursorPlan {
+	t.Helper()
+	p, err := compile.Cursor(c, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// renderCursor applies a planned file with the production JSON merge (G1B-merge-json).
+func renderCursor(t *testing.T, before []byte, f compile.CursorFile) []byte {
+	t.Helper()
+	elems := []apply.Element{}
+	for _, e := range f.Elements {
+		elems = append(elems, apply.Element{Path: e.Path, Value: e.Value, Append: e.Append})
+	}
+	m, err := apply.MergeJSON(t.Context(), f.Path, before, elems, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m.Data
+}
+
+// correctedCursorLine allows only the two placeholder corrections of the documentation
+// examples: "--home ~" becomes the absolute test home, and a "Read(~)" or
+// "Write(~)" home glob becomes the same verb on an absolute path under that home.
+func correctedCursorLine(source, copied string) bool {
+	if strings.ReplaceAll(source, `--home ~"`, `--home `+cursorHome+`"`) == copied {
+		return true
+	}
+	for _, verb := range []string{"Read", "Write"} {
+		for _, end := range []string{`)",`, `)"`} {
+			if strings.TrimSpace(source) == `"`+verb+`(~`+end {
+				indent := source[:strings.Index(source, `"`)]
+				rest, ok := strings.CutPrefix(copied, indent+`"`+verb+`(`+cursorHome+`/`)
+				return ok && strings.HasSuffix(rest, end) && !strings.ContainsAny(strings.TrimSuffix(rest, end), "()\"~")
+			}
+		}
+	}
+	return false
+}
+
+func readCursor(t *testing.T, name string) []byte {
+	t.Helper()
+	copied, err := os.ReadFile(filepath.Join("testdata/cursor", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := os.ReadFile(filepath.Join("../../../docs/examples/compile/cursor", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, c := strings.Split(string(source), "\n"), strings.Split(string(copied), "\n")
+	if len(s) != len(c) {
+		t.Fatalf("%s: documentation example and fixture differ in length", name)
+	}
+	for i := range s {
+		if !correctedCursorLine(s[i], c[i]) {
+			t.Fatalf("%s line %d differs beyond the placeholder corrections:\n%s\n%s", name, i+1, s[i], c[i])
+		}
+	}
+	return copied
+}
+
+func TestCursorGoldenProvenanceAllowances(t *testing.T) {
+	for _, tc := range []struct {
+		source, copied string
+		valid          bool
+	}{
+		{`  "command": "x --home ~",`, `  "command": "x --home ` + cursorHome + `",`, true},
+		{`  "command": "x --home ~",`, `  "command": "x --home /elsewhere",`, false},
+		{`      "Read(~)",`, `      "Read(` + cursorHome + `/.ssh/**)",`, true},
+		{`      "Write(~)"`, `      "Write(` + cursorHome + `/.codex/rules/**)"`, true},
+		{`      "Read(~)",`, `      "Write(` + cursorHome + `/.ssh/**)",`, false},
+		{`      "Read(~)",`, `      "Read(/elsewhere/.ssh/**)",`, false},
+		{`      "Read(~)",`, `      "Read(` + cursorHome + `/a)", "Shell(rm)",`, false},
+		{`      "Read(**/.env)",`, `      "Read(` + cursorHome + `/.env)",`, false},
+	} {
+		if correctedCursorLine(tc.source, tc.copied) != tc.valid {
+			t.Errorf("incorrect allowance for %q -> %q", tc.source, tc.copied)
+		}
+	}
+}
+
+func TestCursorGolden(t *testing.T) {
+	for _, tc := range []struct {
+		scope                                 string
+		mode                                  policy.Mode
+		hooksBefore, hooks, cliBefore, cliOut string
+	}{
+		{"user", policy.ModeEnforce, "", "user/hooks.json", "user/cli-config.before.json", "user/cli-config.after-enforce.json"},
+		{"user", policy.ModeObserve, "", "user/hooks.observe.json", "", ""},
+		{"project", policy.ModeEnforce, "", "project/hooks.json", "", "project/cli.json"},
+		{"system", policy.ModeEnforce, "system/hooks.before.json", "system/hooks.after-enforce.json", "", ""},
+	} {
+		t.Run(tc.scope+"-"+string(tc.mode), func(t *testing.T) {
+			c, o := cursorFixture(t, tc.mode, tc.scope)
+			p := mustCursor(t, c, o)
+			before := []byte("{}\n")
+			if tc.hooksBefore != "" {
+				before = readCursor(t, tc.hooksBefore)
+			}
+			if diff := cmp.Diff(string(readCursor(t, tc.hooks)), string(renderCursor(t, before, p.Hooks))); diff != "" {
+				t.Fatalf("hooks golden mismatch (-want +got):\n%s", diff)
+			}
+			if tc.cliOut == "" {
+				if p.CLI != nil {
+					t.Fatalf("unexpected Cursor CLI native file %s", p.CLI.Path)
+				}
+				return
+			}
+			if p.CLI == nil {
+				t.Fatal("Cursor CLI native file absent")
+			}
+			before = []byte("{}\n")
+			if tc.cliBefore != "" {
+				before = readCursor(t, tc.cliBefore)
+			}
+			if diff := cmp.Diff(string(readCursor(t, tc.cliOut)), string(renderCursor(t, before, *p.CLI))); diff != "" {
+				t.Fatalf("CLI golden mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+type cursorEntry struct {
+	Command    string `json:"command"`
+	Timeout    int    `json:"timeout"`
+	Matcher    string `json:"matcher"`
+	FailClosed *bool  `json:"failClosed"`
+}
+
+func cursorEntries(t *testing.T, p compile.CursorPlan) map[string]cursorEntry {
+	t.Helper()
+	got := map[string]cursorEntry{}
+	order := []string{}
+	for _, e := range p.Hooks.Elements {
+		if len(e.Path) != 2 || e.Path[0] != "hooks" {
+			continue
+		}
+		var entries []cursorEntry
+		dec := json.NewDecoder(bytes.NewReader(e.Value))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&entries); err != nil || len(entries) != 1 || !e.Append {
+			t.Fatalf("event %s: want one appended entry, got %s (%v)", e.Path[1], e.Value, err)
+		}
+		got[e.Path[1]] = entries[0]
+		order = append(order, e.Path[1])
+	}
+	if diff := cmp.Diff(cursorEvents(), order); diff != "" {
+		t.Fatalf("registered events (-want +got):\n%s", diff)
+	}
+	return got
+}
+
+func TestCursorEventsPerMode(t *testing.T) {
+	for _, mode := range []policy.Mode{policy.ModeEnforce, policy.ModeObserve} {
+		for _, scope := range []string{"user", "project", "system"} {
+			t.Run(string(mode)+"/"+scope, func(t *testing.T) {
+				c, o := cursorFixture(t, mode, scope)
+				for event, h := range cursorEntries(t, mustCursor(t, c, o)) {
+					permission := slices.Contains(cursorEvents()[:4], event)
+					want := cursorEntry{Command: "/opt/homebrew/bin/secruna guard hook --client cursor --event " + event + " --home " + o.StateHome, Timeout: 10}
+					if permission {
+						want.Timeout = 120
+						if mode == policy.ModeEnforce {
+							want.FailClosed = new(bool)
+							*want.FailClosed = true
+						}
+					}
+					if event == "preToolUse" || event == "postToolUse" || event == "postToolUseFailure" {
+						want.Matcher = "*"
+					}
+					if diff := cmp.Diff(want, h); diff != "" {
+						t.Errorf("%s (-want +got):\n%s", event, diff)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestCursorQuoting(t *testing.T) {
+	for _, tc := range []struct{ bin, home, wantPrefix, wantHome string }{
+		{"/opt/homebrew/bin/secruna", cursorHome, "/opt/homebrew/bin/secruna guard hook", " --home " + cursorHome},
+		{"/Applications/Secruna Tools/secruna", cursorHome, "'/Applications/Secruna Tools/secruna' guard hook", " --home " + cursorHome},
+		{"/opt/homebrew/bin/secruna", "/Volumes/Work Disk/Dev", "/opt/homebrew/bin/secruna guard hook", " --home '/Volumes/Work Disk/Dev'"},
+		{"/Volumes/My Tools/bin/secruna", "/Volumes/A B/Dev", "'/Volumes/My Tools/bin/secruna' guard hook", " --home '/Volumes/A B/Dev'"},
+	} {
+		t.Run(tc.bin+tc.home, func(t *testing.T) {
+			c, o := cursorFixture(t, policy.ModeEnforce, "user")
+			o.BinaryPath, o.StateHome = tc.bin, tc.home
+			for event, h := range cursorEntries(t, mustCursor(t, c, o)) {
+				want := tc.wantPrefix + " --client cursor --event " + event + tc.wantHome
+				if h.Command != want {
+					t.Errorf("command\n got %s\nwant %s", h.Command, want)
+				}
+				if !apply.MatchesMarker(h.Command) {
+					t.Errorf("command does not match the ownership marker: %s", h.Command)
+				}
+				raw, _ := json.Marshal(h)
+				if !apply.OwnedCursorEntry(raw) {
+					t.Errorf("entry not recognised as Guard-owned: %s", raw)
+				}
+			}
+		})
+	}
+	// A path the single-quote form cannot carry, or a launcher the marker cannot
+	// recognise, refuses the plan instead of writing an entry Guard cannot own.
+	for _, bad := range []struct{ bin, home string }{
+		{"/opt/it's/secruna", cursorHome},
+		{"/opt/homebrew/bin/secruna", "/Volumes/Alice's/Dev"},
+		{"/opt/homebrew/bin/agent-tool", cursorHome},
+		{"/opt/homebrew/bin/secruna-old", cursorHome},
+	} {
+		c, o := cursorFixture(t, policy.ModeEnforce, "user")
+		o.BinaryPath, o.StateHome = bad.bin, bad.home
+		if _, err := compile.Cursor(c, o); err == nil {
+			t.Errorf("accepted %q %q", bad.bin, bad.home)
+		}
+	}
+}
+
+func TestCursorNoIDENativeSettings(t *testing.T) {
+	for _, mode := range []policy.Mode{policy.ModeEnforce, policy.ModeObserve} {
+		for _, scope := range []string{"user", "project", "system"} {
+			t.Run(string(mode)+"/"+scope, func(t *testing.T) {
+				c, o := cursorFixture(t, mode, scope)
+				p := mustCursor(t, c, o)
+				if !strings.HasSuffix(p.Hooks.Path, "hooks.json") {
+					t.Fatalf("hooks path %s", p.Hooks.Path)
+				}
+				for _, e := range p.Hooks.Elements {
+					if e.Path[0] != "version" && e.Path[0] != "hooks" {
+						t.Errorf("native setting in the shared hooks file: %v", e.Path)
+					}
+				}
+				wantCLI := mode == policy.ModeEnforce && scope != "system"
+				if (p.CLI != nil) != wantCLI {
+					t.Fatalf("CLI native file present=%t, want %t", p.CLI != nil, wantCLI)
+				}
+				if p.CLI != nil {
+					if base := filepath.Base(p.CLI.Path); base != "cli-config.json" && base != "cli.json" {
+						t.Fatalf("native file %s is not a Cursor CLI file", p.CLI.Path)
+					}
+					for _, e := range p.CLI.Elements {
+						if strings.Join(e.Path, ".") != "permissions.deny" {
+							t.Errorf("unexpected CLI native key %v", e.Path)
+						}
+					}
+				}
+				ide := 0
+				for _, n := range p.Notes {
+					if n.Client == "cursor-ide" && strings.Contains(n.Note, "no native") && strings.Contains(n.Note, "deny list") {
+						ide++
+					}
+				}
+				if ide != 1 {
+					t.Errorf("want one cursor-ide compile note saying why, got %+v", p.Notes)
+				}
+			})
+		}
+	}
+}
+
+func TestCursorPaths(t *testing.T) {
+	for _, tc := range []struct{ os, scope, home, repo, config, xdg, state, hooks, cli string }{
+		{"darwin", "user", cursorHome, "", "", "", cursorHome, cursorHome + "/.cursor/hooks.json", cursorHome + "/.cursor/cli-config.json"},
+		{"linux", "user", "/home/alice", "", "", "/home/alice/.xdg", "/home/alice", "/home/alice/.cursor/hooks.json", "/home/alice/.xdg/cursor/cli-config.json"},
+		{"linux", "user", "/home/alice", "", "/srv/cursor", "/home/alice/.xdg", "/home/alice", "/srv/cursor/hooks.json", "/srv/cursor/cli-config.json"},
+		{"windows", "user", `C:\Users\Alice`, "", "", "", `C:\Users\Alice`, `C:\Users\Alice\.cursor\hooks.json`, `C:\Users\Alice\.cursor\cli-config.json`},
+		{"darwin", "project", cursorHome, "/Volumes/Work/Repo", "", "", cursorHome, "/Volumes/Work/Repo/.cursor/hooks.json", "/Volumes/Work/Repo/.cursor/cli.json"},
+		{"windows", "project", `C:\Users\Alice`, `C:\Work\Repo`, "", "", `C:\Users\Alice`, `C:\Work\Repo\.cursor\hooks.json`, `C:\Work\Repo\.cursor\cli.json`},
+		{"darwin", "system", cursorHome, "", "", "", "/var/db/secruna", "/Library/Application Support/Cursor/hooks.json", ""},
+		{"linux", "system", "/home/alice", "", "", "", "/var/lib/secruna", "/etc/cursor/hooks.json", ""},
+		{"windows", "system", `C:\Users\Alice`, "", "", "", `C:\ProgramData\Secruna`, `C:\ProgramData\Cursor\hooks.json`, ""},
+	} {
+		t.Run(tc.os+"/"+tc.scope+tc.config+tc.xdg, func(t *testing.T) {
+			c, o := cursorFixture(t, policy.ModeEnforce, tc.scope)
+			o.OS, o.UserHome, o.ProjectRoot, o.ConfigDir, o.XDGConfigHome, o.StateHome = tc.os, tc.home, tc.repo, tc.config, tc.xdg, tc.state
+			if tc.os == "windows" {
+				o.BinaryPath = `C:\Tools\secruna.exe`
+			}
+			p := mustCursor(t, c, o)
+			cli := ""
+			if p.CLI != nil {
+				cli = p.CLI.Path
+				if p.CLI.Strategy != "merge_json" {
+					t.Error("CLI strategy", p.CLI.Strategy)
+				}
+			}
+			if p.Hooks.Path != tc.hooks || cli != tc.cli || p.Hooks.Strategy != "merge_json" {
+				t.Fatalf("paths: %s %s %s", p.Hooks.Path, cli, p.Hooks.Strategy)
+			}
+		})
+	}
+}
+
+func TestCursorInvalidInputs(t *testing.T) {
+	if _, err := compile.Cursor(nil, compile.CursorOptions{}); err == nil {
+		t.Fatal("nil policy accepted")
+	}
+	for name, change := range map[string]func(*policy.Compiled, *compile.CursorOptions){
+		"mode":         func(c *policy.Compiled, _ *compile.CursorOptions) { c.PolicyMode = "unknown" },
+		"scope":        func(_ *policy.Compiled, o *compile.CursorOptions) { o.Scope = "unknown" },
+		"os":           func(_ *policy.Compiled, o *compile.CursorOptions) { o.OS = "plan9" },
+		"scopes":       func(_ *policy.Compiled, o *compile.CursorOptions) { o.BuiltinScopes = nil },
+		"tilde home":   func(_ *policy.Compiled, o *compile.CursorOptions) { o.StateHome = "~" },
+		"relative bin": func(_ *policy.Compiled, o *compile.CursorOptions) { o.BinaryPath = "secruna" },
+		"env bin":      func(_ *policy.Compiled, o *compile.CursorOptions) { o.BinaryPath = "$HOME/secruna" },
+		"user home":    func(_ *policy.Compiled, o *compile.CursorOptions) { o.UserHome = "" },
+		"system state": func(_ *policy.Compiled, o *compile.CursorOptions) { o.Scope = "system" },
+		"bad scope glob": func(_ *policy.Compiled, o *compile.CursorOptions) {
+			o.BuiltinScopes["secrets"] = append(slices.Clone(o.BuiltinScopes["secrets"]), "relative(x)")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, o := cursorFixture(t, policy.ModeEnforce, "user")
+			change(c, &o)
+			if _, err := compile.Cursor(c, o); err == nil {
+				t.Fatal("unknown input accepted")
+			}
+		})
+	}
+	// Observe writes no native settings, so it needs no built-in scopes.
+	c, o := cursorFixture(t, policy.ModeObserve, "user")
+	o.BuiltinScopes = nil
+	if _, err := compile.Cursor(c, o); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func cliDeny(t *testing.T, p compile.CursorPlan) []string {
+	t.Helper()
+	if p.CLI == nil {
+		t.Fatal("no CLI file")
+	}
+	var all []string
+	for _, e := range p.CLI.Elements {
+		var d []string
+		if err := json.Unmarshal(e.Value, &d); err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, d...)
+	}
+	return all
+}
+
+func TestCursorNativeRules(t *testing.T) {
+	entry := mcpid.Entry{Command: "npx", Args: []string{"-y", "@acme/mcp-server@1.0.0"}}
+	id, err := mcpid.LaunchID(entry, mcpid.Context{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []string{"user", "project"} {
+		t.Run(scope, func(t *testing.T) {
+			c, o := cursorFixture(t, policy.ModeEnforce, scope)
+			c.Scopes = map[string][]string{"migrations": {"${workspace}/db/migrations/**", "~/acme/**"}}
+			c.Layers[len(c.Layers)-1].Rules = append(c.Layers[len(c.Layers)-1].Rules,
+				policy.CompiledRule{ID: "user/no-push", When: json.RawMessage(`{"kind":["shell"],"program":["git"],"subcommand":["push"]}`), Then: policy.CompiledThen{Decision: policy.DecisionBlocked}, Mode: policy.ModeEnforce},
+				policy.CompiledRule{ID: "user/no-curl", When: json.RawMessage(`{"kind":["shell"],"program":["curl"]}`), Then: policy.CompiledThen{Decision: policy.DecisionBlocked}, Mode: policy.ModeEnforce},
+				policy.CompiledRule{ID: "user/odd", When: json.RawMessage(`{"kind":["shell"],"program":["a;b"]}`), Then: policy.CompiledThen{Decision: policy.DecisionBlocked}, Mode: policy.ModeEnforce},
+				policy.CompiledRule{ID: "user/migrations", When: json.RawMessage(`{"kind":["file_write"],"path_in":["migrations"]}`), Then: policy.CompiledThen{Decision: policy.DecisionBlocked}, Mode: policy.ModeEnforce},
+			)
+			c.MCP[len(c.MCP)-1] = map[string]policy.CompiledServer{"acme": {Identity: id.ID, Values: map[string]policy.CompiledEntry{"default": {Then: policy.CompiledThen{Decision: policy.DecisionAuto}}, "tools.delete_*": {Then: policy.CompiledThen{Decision: policy.DecisionBlocked}}}}}
+			o.Servers = []compile.ClaudeMCPServer{{Name: "acme-tools", Entry: entry}}
+			p := mustCursor(t, c, o)
+			deny := cliDeny(t, p)
+			want := []string{"Shell(git:push*)", "Shell(curl)", "Write(" + cursorHome + "/acme/**)", "Mcp(acme-tools:delete_*)"}
+			if scope == "project" {
+				want = append(want, "Write(db/migrations/**)")
+			}
+			for _, w := range want {
+				if !slices.Contains(deny, w) {
+					t.Errorf("missing %s in %v", w, deny)
+				}
+			}
+			for _, d := range deny {
+				if strings.Contains(d, "a;b") || strings.Contains(d, "${") || strings.Contains(d, "~") {
+					t.Errorf("unrepresentable entry written: %s", d)
+				}
+			}
+			notes := map[string]bool{}
+			for _, n := range p.Notes {
+				notes[n.RuleID] = true
+			}
+			if !notes["user/odd"] || scope == "user" && !notes["user/migrations"] {
+				t.Errorf("missing compile notes: %+v", p.Notes)
+			}
+		})
+	}
+}

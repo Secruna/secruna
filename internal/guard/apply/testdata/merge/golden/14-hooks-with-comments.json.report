@@ -1,0 +1,60 @@
+{
+  "owned": [
+    {
+      "pointer": "/hooks/PreToolUse",
+      "kind": "member",
+      "value_sha256": "e3cb226bb395a59e3aaac1bf69bb6aa43651d08cdccfb9ff506e18cb701da4de",
+      "prior": "absent"
+    },
+    {
+      "pointer": "/hooks/PreToolUse",
+      "kind": "array_element",
+      "value_sha256": "a41e55289bf08235f401cdd4942fde60736cfffff451a73726a6b63da3a8b34c",
+      "prior": "absent"
+    },
+    {
+      "pointer": "/hooks/SessionStart",
+      "kind": "member",
+      "value_sha256": "9b55e26c062f040b41add226e65ea6d09cd7b7e92e301e1655afd059c981298e",
+      "prior": "absent"
+    },
+    {
+      "pointer": "/hooks/SessionStart",
+      "kind": "array_element",
+      "value_sha256": "2d6ac83ea4ee0db1912fc33510c79ee65de2c62ff3057edb5599943ff5074262",
+      "prior": "absent"
+    },
+    {
+      "pointer": "/permissions",
+      "kind": "member",
+      "value_sha256": "fb8a8654efc664f71fca13e2d7bcd22379891eab702ef075ef91212037739bd4",
+      "prior": "absent"
+    },
+    {
+      "pointer": "/permissions/deny",
+      "kind": "array_element",
+      "value_sha256": "945e22ea51a300e49f92500431812480070f5ad095793670cf46c4fd52352836",
+      "prior": "absent"
+    },
+    {
+      "pointer": "/permissions/deny",
+      "kind": "array_element",
+      "value_sha256": "bf3a18d9614f5308b46a571468b437db5c66946db84bfa1d94b296f4353d0ea3",
+      "prior": "absent"
+    },
+    {
+      "pointer": "/permissions/deny",
+      "kind": "array_element",
+      "value_sha256": "54c609140d421431bf07989644e9a176ec05baade9d74961aec95635e379cb75",
+      "prior": "absent"
+    },
+    {
+      "pointer": "/permissions/disableBypassPermissionsMode",
+      "kind": "member",
+      "value_sha256": "c33216a8daf0ffc185b6d88af89c6f8eb455621bc97320219b4a85f40dbf8fc2",
+      "prior": "absent"
+    }
+  ],
+  "conflicts": null,
+  "present": null
+}

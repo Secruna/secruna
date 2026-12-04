@@ -1,0 +1,49 @@
+[
+  {
+    "rule_id": "SCN-301",
+    "severity": "high",
+    "unit": "user",
+    "scope": "user",
+    "location": {
+      "path": "~/.codex/ci.config.toml",
+      "start_line": 1
+    },
+    "evidence": {
+      "profile": "ci"
+    }
+  },
+  {
+    "rule_id": "SCN-302",
+    "severity": "medium",
+    "client": "codex",
+    "unit": "user",
+    "scope": "user",
+    "location": {
+      "path": "~/.codex/dev.config.toml",
+      "start_line": 2
+    },
+    "evidence": {
+      "branch": "sandbox-mode",
+      "value": "danger-full-access",
+      "profile": "dev",
+      "scope": "user",
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-302",
+    "severity": "high",
+    "unit": "user",
+    "scope": "user",
+    "location": {
+      "path": "~/.codex/dev.config.toml",
+      "start_line": 5
+    },
+    "evidence": {
+      "branch": "writable-roots",
+      "value": "~",
+      "profile": "dev",
+      "scope": "user"
+    }
+  }
+]

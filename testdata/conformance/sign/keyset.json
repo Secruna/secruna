@@ -1,0 +1,39 @@
+{
+  "keys": [
+    {
+      "alg": "ed25519",
+      "kid": "secruna-feed-test",
+      "not_after": "2027-12-31T23:59:59.999Z",
+      "not_before": "2026-01-01T00:00:00.000Z",
+      "public_key": "hyqQPPcN5UAZYoe5LKstw8u5Zmm22OGRqi1kJZbXJoU=",
+      "purpose": "feed"
+    },
+    {
+      "alg": "ed25519",
+      "kid": "test-feed-revoked",
+      "not_after": "2027-12-31T23:59:59.999Z",
+      "not_before": "2026-01-01T00:00:00.000Z",
+      "public_key": "eOqkFxvVw85aHZKCarGzeentquQ3O8sKqG6VVeQQx4w=",
+      "purpose": "feed",
+      "revoked_at": "2026-06-01T00:00:00.000Z"
+    },
+    {
+      "alg": "ed25519",
+      "kid": "test-licence",
+      "not_after": "2027-12-31T23:59:59.999Z",
+      "not_before": "2026-01-01T00:00:00.000Z",
+      "public_key": "sTB9t/ka1jXOTQRmH7/AtmtAA+8RX+lA6bHsSzr18eY=",
+      "purpose": "licence"
+    },
+    {
+      "alg": "ecdsa-p256-sha256",
+      "kid": "test-feed-p256",
+      "not_after": "2027-12-31T23:59:59.999Z",
+      "not_before": "2026-01-01T00:00:00.000Z",
+      "public_key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEfA5KfSbthrV7fBhjkSLd4LzRj6vyW5uazjS9ugEvbzRpCNqV87aAWi1/4oz4P/oG7coDtXXKieod22DH2aub9Q==",
+      "purpose": "feed"
+    }
+  ],
+  "note": "TEST keys derived from public seeds for conformance vectors only; never embedded in a release.",
+  "schema": "secruna.keyset/v1"
+}

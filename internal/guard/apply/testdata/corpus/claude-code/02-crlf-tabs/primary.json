@@ -1,0 +1,14 @@
+{
+	"model": "sonnet",
+	"includeCoAuthoredBy": false,
+	"permissions": {
+		"deny": [
+			"Bash(curl *)",
+			"WebFetch(domain:example.com)"
+		]
+	},
+	"statusLine": {
+		"type": "command",
+		"command": "~/.claude/statusline.sh"
+	}
+}

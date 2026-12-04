@@ -1,0 +1,2 @@
+[remote "upstream"]
+	url = https://example.com/acme/only.git

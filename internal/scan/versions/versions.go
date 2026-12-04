@@ -1,0 +1,313 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package versions
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Timeout is the time one program may run (FR-1.7).
+const Timeout = 2 * time.Second
+
+// DiagUntrusted is the diagnostic code of a program that was not run
+// because of its location (scan-engine §1.3, SEC-13).
+const DiagUntrusted = "binary_untrusted_location"
+
+// Program is one client program whose --version is run.
+type Program struct {
+	Name   string // the program name looked up in PATH
+	Client string // the client of the inventory
+}
+
+// Programs returns the programs of FR-1.7 in the order they are run.
+func Programs() []Program {
+	return []Program{
+		{"claude", "claude-code"},
+		{"cursor", "cursor"},
+		{"cursor-agent", "cursor"},
+		{"codex", "codex"},
+		{"copilot", "copilot"},
+		{"code", "vscode"},
+	}
+}
+
+// Runner runs one program; path is absolute. The consumer of this
+// interface is Detect; tests replace ExecRunner with a fake.
+type Runner interface {
+	Run(ctx context.Context, path string, args, env []string) ([]byte, error)
+}
+
+// Options are the inputs of Detect.
+type Options struct {
+	Getenv func(string) string // nil reads the process environment
+	Runner Runner              // nil is ExecRunner
+	GOOS   string              // "" is runtime.GOOS
+	Roots  []string            // every scanned root: PATH arguments and unit roots
+}
+
+// Version is a detected client version.
+type Version struct {
+	Client, Program, Version string
+}
+
+// Refusal is a program that was found but not run.
+type Refusal struct {
+	Program string
+	Path    string // the path found in PATH
+	Reason  string // the failed condition
+}
+
+// Result is the outcome of one detection. Executed lists every program
+// run as "<absolute path> --version", in run order.
+type Result struct {
+	Executed []string
+	Versions []Version
+	Refused  []Refusal
+}
+
+// Detect resolves and runs every program of Programs. A program absent
+// from PATH is skipped; one that is refused or whose output does not parse
+// keeps an unknown version.
+func Detect(ctx context.Context, opts Options) Result {
+	getenv, runner, goos := opts.Getenv, opts.Runner, opts.GOOS
+	if getenv == nil {
+		getenv = processEnv
+	}
+
+	if runner == nil {
+		runner = ExecRunner{}
+	}
+
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+
+	roots := resolveRoots(opts.Roots)
+	path := getenv("PATH")
+	env := childEnv(goos, safePath(path, roots), getenv)
+
+	var res Result
+
+	for _, p := range Programs() {
+		found, resolved, reason := locate(p.Name, path, roots, goos)
+
+		switch {
+		case found == "":
+			continue
+		case reason != "":
+			res.Refused = append(res.Refused, Refusal{Program: p.Name, Path: found, Reason: reason})
+			continue
+		}
+
+		rctx, cancel := context.WithTimeout(ctx, Timeout)
+		out, err := runner.Run(rctx, resolved, []string{"--version"}, env)
+
+		cancel()
+
+		res.Executed = append(res.Executed, resolved+" --version")
+
+		if err != nil {
+			continue
+		}
+
+		if v, ok := Parse(p.Name, out); ok {
+			res.Versions = append(res.Versions, Version{Client: p.Client, Program: p.Name, Version: v})
+		}
+	}
+
+	return res
+}
+
+// locate finds name in the first PATH entry that holds it, the way a shell
+// would, and returns that path, its resolved absolute path, and the reason
+// it must not be run ("" when it may). A relative or empty entry holding
+// the program refuses it: it is not skipped for a later entry.
+func locate(name, path string, roots []string, goos string) (string, string, string) {
+	if goos == "windows" {
+		name += ".exe"
+	}
+
+	for _, dir := range filepath.SplitList(path) {
+		cand := filepath.Join(dir, name)
+		if dir == "" {
+			cand = name
+		}
+
+		fi, err := os.Stat(cand)
+		if err != nil || !fi.Mode().IsRegular() || (goos != "windows" && fi.Mode().Perm()&0o111 == 0) {
+			continue
+		}
+
+		if !filepath.IsAbs(dir) {
+			return cand, "", "found through a relative PATH entry"
+		}
+
+		resolved, err := filepath.EvalSymlinks(cand)
+		if err != nil {
+			return cand, "", "the path cannot be resolved"
+		}
+
+		if insideAny(filepath.Clean(cand), roots) || insideAny(resolved, roots) {
+			return cand, "", "inside a scanned root or containment cannot be verified"
+		}
+
+		if reason := untrusted(resolved); reason != "" {
+			return cand, "", reason
+		}
+
+		return cand, resolved, ""
+	}
+
+	return "", "", ""
+}
+
+// resolveRoots returns each root and its resolved form, absolute.
+func resolveRoots(roots []string) []string {
+	var out []string
+
+	for _, r := range roots {
+		if a, err := filepath.Abs(r); err == nil {
+			out = append(out, a)
+		}
+
+		if e, err := filepath.EvalSymlinks(r); err == nil {
+			if a, err := filepath.Abs(e); err == nil {
+				out = append(out, a)
+			}
+		}
+	}
+
+	return out
+}
+
+// insideAny reports whether p is one of roots or below one, or containment
+// cannot be verified. Identity checks catch aliases that EvalSymlinks does
+// not normalise, including case-insensitive paths, firmlinks and bind mounts
+// of a root. Stat failures refuse execution rather than assume separation.
+func insideAny(p string, roots []string) bool {
+	var identities []os.FileInfo
+
+	for _, r := range roots {
+		rel, err := filepath.Rel(r, p)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return true
+		}
+
+		fi, err := os.Stat(r)
+		if err != nil {
+			return true
+		}
+		identities = append(identities, fi)
+	}
+
+	if len(identities) == 0 {
+		return false
+	}
+
+	for ancestor := filepath.Clean(p); ; ancestor = filepath.Dir(ancestor) {
+		fi, err := os.Stat(ancestor)
+		if err != nil {
+			return true
+		}
+		for _, root := range identities {
+			if os.SameFile(fi, root) {
+				return true
+			}
+		}
+		if filepath.Dir(ancestor) == ancestor {
+			break
+		}
+	}
+
+	return false
+}
+
+// safePath is the PATH of the child: the absolute entries outside every
+// scanned root, so that an interpreter the client starts through PATH
+// (#!/usr/bin/env node) is not taken from a scanned tree either.
+func safePath(path string, roots []string) string {
+	var keep []string
+
+	for _, dir := range filepath.SplitList(path) {
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err == nil && filepath.IsAbs(dir) && !insideAny(filepath.Clean(dir), roots) && !insideAny(resolved, roots) {
+			keep = append(keep, dir)
+		}
+	}
+
+	return strings.Join(keep, string(os.PathListSeparator))
+}
+
+// processEnv reads one of the variables that the child may get, and no
+// other: PATH, HOME, USERPROFILE, SystemRoot (scan-engine §1.3).
+func processEnv(name string) string {
+	switch name {
+	case "PATH", "HOME", "USERPROFILE", "SystemRoot":
+		// The child's PATH and HOME must come from this process; no
+		// granted file of the configuration packages provides them (known
+		// follow-up: move this read to internal/platform).
+		return os.Getenv(name) //nolint:forbidigo // only the four variables FR-1.7 passes to the child are read
+	}
+
+	return ""
+}
+
+// childEnv is the whole environment of the child: PATH and HOME, and on
+// Windows also USERPROFILE and SystemRoot; unset variables are left out.
+func childEnv(goos, path string, getenv func(string) string) []string {
+	env := []string{}
+	if path != "" {
+		env = append(env, "PATH="+path)
+	}
+
+	names := []string{"HOME"}
+	if goos == "windows" {
+		names = append(names, "USERPROFILE", "SystemRoot")
+	}
+
+	for _, n := range names {
+		if v := getenv(n); v != "" {
+			env = append(env, n+"="+v)
+		}
+	}
+
+	return env
+}
+
+// Detector runs the detection once for a run that scans several units, and
+// returns cached versions on later calls; the first-call marker lets the
+// caller record execution once.
+type Detector struct {
+	opts Options
+	once sync.Once
+	res  Result
+}
+
+// NewDetector returns a Detector over opts.
+func NewDetector(opts Options) *Detector { return &Detector{opts: opts} }
+
+// Detect runs the detection on the first call, with extra roots added to
+// the Detector's, and returns its result with true; later calls return an
+// cached result and false.
+func (d *Detector) Detect(ctx context.Context, extraRoots ...string) (Result, bool) {
+	first := false
+
+	d.once.Do(func() {
+		opts := d.opts
+		opts.Roots = append(append([]string{}, opts.Roots...), extraRoots...)
+		d.res, first = Detect(ctx, opts), true
+	})
+
+	if !first {
+		return d.res, false
+	}
+
+	return d.res, true
+}

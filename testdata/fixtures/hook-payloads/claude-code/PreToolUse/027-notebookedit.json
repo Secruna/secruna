@@ -1,0 +1,18 @@
+{
+  "session_id": "4f1c2a90-7b3e-4d1a-9c55-2e8f0a6b0027",
+  "prompt_id": "550e8400-e29b-41d4-a716-446655440027",
+  "transcript_path": "/home/alice/.claude/projects/acme-app/transcript-27.jsonl",
+  "cwd": "/home/alice/src/acme-app",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "NotebookEdit",
+  "tool_input": {
+    "notebook_path": "/home/alice/src/acme-app/notebooks/analysis.ipynb",
+    "cell_id": "c1",
+    "new_source": "print(1)"
+  },
+  "tool_use_id": "toolu_01A0027"
+}

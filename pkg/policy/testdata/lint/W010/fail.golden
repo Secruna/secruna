@@ -1,0 +1,2 @@
+fail.yaml:6:26: POL-W010 command_regex is easier to bypass than class, program and tool matchers
+fail.yaml:10:48: POL-W010 mcp.arg_matches is easier to bypass than class, program and tool matchers

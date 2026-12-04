@@ -1,0 +1,59 @@
+{
+  "client": "cursor",
+  "event": "preToolUse",
+  "outcome": "deferred",
+  "policy_mode": "enforce",
+  "argv": [
+    "/opt/homebrew/bin/secruna",
+    "guard",
+    "hook",
+    "--client",
+    "cursor",
+    "--event",
+    "preToolUse",
+    "--home",
+    "~"
+  ],
+  "stdin": {
+    "conversation_id": "c0nv-8d2e",
+    "generation_id": "gen-41",
+    "model": "claude-opus-4-7",
+    "cursor_version": "3.21.18",
+    "workspace_roots": [
+      "~"
+    ],
+    "user_email": null,
+    "transcript_path": null,
+    "hook_event_name": "preToolUse",
+    "tool_name": "Shell",
+    "tool_input": {
+      "command": "git push origin feature/x",
+      "working_directory": "~"
+    },
+    "tool_use_id": "abc125",
+    "cwd": "~"
+  },
+  "expected": {
+    "stdout": "{\"permission\":\"allow\"}\n",
+    "stderr": "",
+    "exit_code": 0,
+    "state_written": {
+      "path": "state/dedup/cursor-<Kc>.json",
+      "deferred": true
+    }
+  },
+  "note": "Deferral (guard-runtime.md §4.2 rule 4): only when nativeprompt.yaml lists this Cursor version as firing beforeShellExecution after preToolUse (verified by observation of the client) and the decision is Ask with route self. preToolUse answers allow, logs nothing; beforeShellExecution decides. Without such a row this call gives cursor-preToolUse-deny_grant_needed-shell.json.",
+  "preconditions": {
+    "manifest_native_install": true,
+    "nativeprompt_row": {
+      "client": "cursor",
+      "surface": "ide",
+      "versions": ">=3.21.0 <3.22.0",
+      "event": "beforeShellExecution",
+      "fires_after_preToolUse": true,
+      "run_modes": "any"
+    },
+    "decision": "ask",
+    "route": "self"
+  }
+}

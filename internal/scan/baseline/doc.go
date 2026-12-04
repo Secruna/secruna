@@ -1,0 +1,18 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+// Package baseline is responsible for the following (tech-stack,
+// repository layout).
+//
+// Suppressions, baselines, comparison.
+//
+// Suppressions (scan-engine §7.1) are implemented: Load and Parse read the suppress: entries
+// of a scan configuration, Apply moves the findings they match into the suppressed list.
+// Matching is AND within an entry and OR across entries: a finding is suppressed when one
+// entry that has not expired matches it on its rule and on every optional field it gives
+// (path, fingerprint, unit). The opposite mistake, fields that each suppress on their own
+// while authors meant them together, was a defect of the earlier product; the property test
+// TestSuppressionProperty guards against it. Baselines and comparison are not implemented yet.
+//
+// Design notes (private): scan-engine §7.
+package baseline

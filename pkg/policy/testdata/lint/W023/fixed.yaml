@@ -1,0 +1,10 @@
+# layer: org
+version: 1
+name: w023
+mode: enforce
+unattended:
+  rules:
+    - id: no-publish
+      when: { kind: shell, class: publish }
+      then: blocked
+      reason: "No publishing in unattended runs."

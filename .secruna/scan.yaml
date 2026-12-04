@@ -1,0 +1,5 @@
+schema: secruna.scan-config/v1
+walk:
+  exclude_paths:
+    - testdata/**
+    - rules/*.tests/**

@@ -1,0 +1,14 @@
+[
+  {
+    "rule_id": "SCN-607",
+    "severity": "medium",
+    "location": {
+      "path": ".github/workflows/ci.yml"
+    },
+    "evidence": {
+      "unexpected_scopes": [
+        "packages"
+      ]
+    }
+  }
+]

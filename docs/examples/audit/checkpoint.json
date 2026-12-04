@@ -1,0 +1,11 @@
+{
+  "schema": "secruna.checkpoint/v1",
+  "org_id": "org_01jcz8p4m2n6q8r0s2t4v6w8x0",
+  "seq": 6,
+  "head_hash": "sha256:f5d6958e27d0a984b44d322951c313a0fd87685a45d6e81070c19ea9061e674b",
+  "first_seq": 1,
+  "record_count": 6,
+  "created_at": "2026-11-22T15:00:00.000Z",
+  "previous_checkpoint_hash": "sha256:61103f2475fc6cda01c53998a525dc6a83638a38c0d0e2271e7822da774c6f7f",
+  "reason": "export"
+}

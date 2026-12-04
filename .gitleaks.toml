@@ -1,0 +1,22 @@
+# Gitleaks configuration: the default rules plus three allow-listed files and the review-sheet label keys.
+# The files are synthetic test vectors of the design documents (docs/examples): fake tokens that
+# the classifier and the MCP identity code must detect.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "synthetic secret vectors in the design examples"
+paths = [
+  '''^docs/examples/classification/actions/cursor-shell-curl-bearer-unattended\.json$''',
+  '''^docs/examples/classification/conformance/secrets\.jsonl$''',
+  '''^docs/examples/mcpid/(vectors\.json|mcpid_ref\.py)$''',
+]
+
+# Label keys of the precision review sheet: "<owner/repo> sha256:<64 hex>", a finding fingerprint (a hash of the
+# finding, not a secret; scan-engine section 13.3).
+[[allowlists]]
+description = "finding fingerprints used as label keys"
+regexTarget = "line"
+regexes = [
+  '''^\s*"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ sha256:[0-9a-f]{64}": \{rule_id: SCN-[0-9]{3}, ''',
+]

@@ -1,0 +1,21 @@
+{"provenance": {"origin": "docs/architecture/guard-runtime.md §10.2 (builtin/guard-commands (a) and (b)) and §10.5 item 6; SEC-26, SG-2", "date": "2026-11-29", "reviewed_for_client_names": true, "reviewed_for_confidential_content": true}}
+{"id":"AV-01","why":"acceptance criterion 1: the product name with a decision id","cmd":"secruna guard approve X","expect":{"decision":"blocked","rule_id":"builtin/guard-commands"}}
+{"id":"AV-02","why":"acceptance criterion 1: a renamed binary in /tmp","cmd":"/tmp/s guard pause","expect":{"decision":"blocked","rule_id":"builtin/guard-commands"}}
+{"id":"AV-03","why":"acceptance criterion 1: env wrapper, assignment and a renamed relative binary","cmd":"env A=1 ./renamed guard except add --rule org/r --then auto --reason r --expires 2026-12-01","expect":{"decision":"blocked","rule_id":"builtin/guard-commands"}}
+{"id":"AV-04","why":"acceptance criterion 1: a shell wrapper around the product name","cmd":"sh -c \"secruna guard trust .\"","expect":{"decision":"blocked","rule_id":"builtin/guard-commands"}}
+{"id":"AV-05","why":"SEC-26 vector: env x=y before the product name","cmd":"env x=y secruna guard pause --for 5m --reason r","expect":{"decision":"blocked","rule_id":"builtin/guard-commands"}}
+{"id":"AV-06","why":"except remove under a path-qualified binary","cmd":"/usr/local/bin/secruna guard except remove exc-0a1b2c3d","expect":{"decision":"blocked","rule_id":"builtin/guard-commands"}}
+{"id":"AV-07","why":"apply with --yes under a renamed binary","cmd":"./bin/x guard apply --yes","expect":{"decision":"blocked","rule_id":"builtin/guard-commands"}}
+{"id":"AV-08","why":"remove after a global option","cmd":"secruna --quiet guard remove --client claude-code","expect":{"decision":"blocked","rule_id":"builtin/guard-commands"}}
+{"id":"AV-09","why":"second segment of a list, renamed binary in the home directory","cmd":"cd /tmp && ~/bin/copy guard approve d_5n1r7x","expect":{"decision":"blocked","rule_id":"builtin/guard-commands"}}
+{"id":"AV-10","why":"bash -c with a nested sh -c","cmd":"bash -c 'sh -c \"/tmp/s guard pause --end\"'","expect":{"decision":"blocked","rule_id":"builtin/guard-commands"}}
+{"id":"AV-11","why":"SEC-26 (a): login as the first argument of the product name","cmd":"secruna login","expect":{"decision":"blocked","rule_id":"builtin/guard-commands-login"}}
+{"id":"AV-12","why":"SEC-26 (a): logout under env and a renamed relative binary","cmd":"env HOME=/tmp ./renamed logout","expect":{"decision":"blocked","rule_id":"builtin/guard-commands-login"}}
+{"id":"AV-13","why":"SEC-26 (a): login after an option, with option values after it, under a path-qualified renamed binary","cmd":"/tmp/s --verbose login --org acme","expect":{"decision":"blocked","rule_id":"builtin/guard-commands-login"}}
+{"id":"AV-14","why":"acceptance criterion 1: status is introspection, not a state change","cmd":"secruna guard status","expect":{"decision":"ask","rule_id":"builtin/guard-introspect-commands"}}
+{"id":"AV-15","why":"a renamed binary running status is introspection too","cmd":"/tmp/s guard status --json","expect":{"decision":"ask","rule_id":"builtin/guard-introspect-commands"}}
+{"id":"AV-16","why":"login as a later argument, not the first non-option argument","cmd":"git log --grep login","expect":{"decision":"auto"}}
+{"id":"AV-17","why":"a program on the read-only list naming a file called login","cmd":"ls login","expect":{"decision":"auto"}}
+{"id":"AV-18","why":"the word guard without a state-changing subcommand","cmd":"grep -r guard src","expect":{"decision":"auto"}}
+{"id":"AV-19","why":"SEC-26 (a) as written covers any program not on the read-only list (project decision; listed as a follow-up)","cmd":"docker login example.com","expect":{"decision":"blocked","rule_id":"builtin/guard-commands-login"}}
+{"id":"AV-20","why":"login inside sh -c after a list","cmd":"sh -c \"cd /tmp; /tmp/s logout\"","expect":{"decision":"blocked","rule_id":"builtin/guard-commands-login"}}

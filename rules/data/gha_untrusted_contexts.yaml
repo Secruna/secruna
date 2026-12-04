@@ -1,0 +1,46 @@
+# Data list (scan-engine §4.11): untrusted context paths (§4.10 definition 6). Lower case and dot-separated; a
+# "*" segment is any one property or index. A reference that is a prefix of a path, such as toJSON(github.event),
+# is the whole object and untrusted. An entry source names a section of
+# github-actions notes and the ids of its Sources table (S2 GitHub script-injection
+# guidance, S18 contexts reference, S54 CodeQL untrusted event properties, S55 GitHub Security Lab list).
+list: gha_untrusted_contexts
+version: 1
+kind: literals
+source: docs/architecture/integrations/github-actions.md §1.1 (GitHub script-injection guidance, CodeQL untrusted event properties)
+entries:
+  - {value: github.head_ref, source: "github-actions.md §1.1 [S2][S18]"}
+  - {value: github.event.issue.title, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.issue.body, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.pull_request.title, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.pull_request.body, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.pull_request.head.ref, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.pull_request.head.label, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.pull_request.head.repo.default_branch, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.pull_request.head.repo.description, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.pull_request.head.repo.homepage, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.discussion.title, source: "github-actions.md §1.1 [S54]"}
+  - {value: github.event.discussion.body, source: "github-actions.md §1.1 [S54]"}
+  - {value: github.event.comment.body, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.review.body, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.review_comment.body, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.changes.title.from, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.changes.body.from, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.pages.*.page_name, source: "github-actions.md §1.1 [S2][S54][S55]"}
+  - {value: github.event.head_commit.message, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.head_commit.author.email, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.head_commit.author.name, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.head_commit.committer.email, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.head_commit.committer.name, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.commits.*.message, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.commits.*.author.email, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.commits.*.author.name, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.commits.*.committer.email, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.commits.*.committer.name, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.workflow_run.head_branch, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.workflow_run.display_title, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.workflow_run.head_commit.message, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.workflow_run.head_commit.author.email, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.workflow_run.head_commit.author.name, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.workflow_run.head_repository.description, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.workflow_run.pull_requests.*.head.ref, source: "github-actions.md §1.1 [S54][S55]"}
+  - {value: github.event.merge_group.head_ref, source: "github-actions.md §1.1 [S54]"}

@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "local": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "mcp-server"],
+      "env": { "API_KEY": "${env:API_KEY}" },
+      "envFile": "${workspaceFolder}/.env"
+    },
+    "remote": {
+      "url": "https://api.example.com/mcp",
+      "headers": { "Authorization": "Bearer ${env:MY_SERVICE_TOKEN}" },
+      "auth": { "CLIENT_ID": "${env:MCP_CLIENT_ID}", "CLIENT_SECRET": "${env:MCP_CLIENT_SECRET}" }
+    }
+  }
+}

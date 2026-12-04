@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/lock/v1.json",
+  "title": "Secruna MCP pin file (secruna.lock/v1)",
+  "description": "<repo>/secruna.lock (JSON, two-space indentation, keys sorted, servers sorted by (client, scope, name)). Written by secruna scan --write-lock; verified by --verify-lock. Configuration-class reader: unknown keys are errors.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "lock_version",
+    "servers"
+  ],
+  "properties": {
+    "schema": {
+      "const": "secruna.lock/v1"
+    },
+    "lock_version": {
+      "const": 1
+    },
+    "generated_by": {
+      "type": "string",
+      "pattern": "^secruna [0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "servers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "client",
+          "scope",
+          "config_path",
+          "transport",
+          "launch_id",
+          "pinned"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "client": {
+            "enum": [
+              "claude-code",
+              "cursor",
+              "codex",
+              "copilot",
+              "vscode",
+              "claude-desktop",
+              "gemini-cli",
+              "windsurf",
+              "generic"
+            ]
+          },
+          "scope": {
+            "enum": [
+              "project",
+              "local",
+              "user",
+              "managed"
+            ]
+          },
+          "config_path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "transport": {
+            "enum": [
+              "stdio",
+              "http",
+              "sse",
+              "ws"
+            ]
+          },
+          "launch_id": {
+            "type": "string",
+            "pattern": "^sl1:[0-9a-hjkmnp-tv-z]{26}$"
+          },
+          "pinned": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "package": {
+            "type": "string",
+            "description": "Canonical coordinate as in the launch_id canonical object (pkg)."
+          },
+          "artifact_digest": {
+            "type": "string",
+            "pattern": "^(sha256|sha512):[0-9a-f]{64,128}$|^sha512-[A-Za-z0-9+/=]{86,88}$"
+          },
+          "surface": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "surface_hash",
+              "observed_at",
+              "protocol_version",
+              "tools"
+            ],
+            "properties": {
+              "surface_hash": {
+                "type": "string",
+                "pattern": "^ss1:[0-9a-f]{64}$"
+              },
+              "observed_at": {
+                "type": "string",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+              },
+              "protocol_version": {
+                "type": "string",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+              },
+              "server_name": {
+                "type": "string"
+              },
+              "server_version": {
+                "type": "string"
+              },
+              "tools": {
+                "type": "object",
+                "propertyNames": {
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "pattern": "^st1:[0-9a-f]{64}$"
+                }
+              }
+            }
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 300
+          }
+        }
+      }
+    }
+  }
+}

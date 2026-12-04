@@ -1,0 +1,46 @@
+{
+  "source": "Cursor CLI payload of the imported Claude Code registration, keys of observed-behaviour.md Question 1 (cu4, b-cu1; cursor-agent 2026.11.22-e9042b2); the values are placeholders",
+  "shell": {
+    "conversation_id": "@SESSION@",
+    "generation_id": "gen-1",
+    "session_id": "@SESSION@",
+    "model": "auto",
+    "cursor_version": "2026.11.22-e9042b2",
+    "workspace_roots": ["@CWD@"],
+    "user_email": null,
+    "transcript_path": null,
+    "hook_event_name": "preToolUse",
+    "tool_name": "Shell",
+    "tool_input": { "command": "@COMMAND@", "cwd": "@CWD@", "timeout": 30000 },
+    "tool_use_id": "@ID@",
+    "cwd": "@CWD@"
+  },
+  "read": {
+    "conversation_id": "@SESSION@",
+    "generation_id": "gen-1",
+    "session_id": "@SESSION@",
+    "model": "auto",
+    "cursor_version": "2026.11.22-e9042b2",
+    "workspace_roots": ["@CWD@"],
+    "user_email": null,
+    "transcript_path": null,
+    "hook_event_name": "preToolUse",
+    "tool_name": "Read",
+    "tool_input": { "file_path": "@PATH@" },
+    "tool_use_id": "@ID@"
+  },
+  "mcp": {
+    "conversation_id": "@SESSION@",
+    "generation_id": "gen-1",
+    "session_id": "@SESSION@",
+    "model": "auto",
+    "cursor_version": "2026.11.22-e9042b2",
+    "workspace_roots": ["@CWD@"],
+    "user_email": null,
+    "transcript_path": null,
+    "hook_event_name": "preToolUse",
+    "tool_name": "MCP:create_issue",
+    "tool_input": { "title": "compat" },
+    "tool_use_id": "@ID@"
+  }
+}

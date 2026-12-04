@@ -1,0 +1,473 @@
+# macOS and Windows test jobs on GitHub-hosted runners, and the platform gate G28 (ADR 0026 item 6).
+# Moved out of ci.yml, which keeps every Linux job and
+# the compile for every release platform (`make build`).
+#
+# When the two operating-system jobs run:
+#   - weekly (schedule), on demand (workflow_dispatch) and when the release workflow calls this one
+#     (workflow_call): always;
+#   - on a pull request: only with the label `platform-matrix`, or while the repository variable
+#     PLATFORMS_ON_EVERY_PR is `true` (set at the visibility switch, ADR 0026 item 10).
+# The job `plan` makes that decision with `tools/repo-checks platform-gate -plan`.
+#
+# The job `gate` (status check `platforms / gate`, Linux) always runs. It reads the changed files of
+# the pull request through the API and fails when one matches `platform_paths` of
+# .github/workflow-policy.yaml and the label is absent; with the label or the variable it passes only if
+# both operating-system jobs of this run passed. A failed weekly run opens an issue labelled
+# `platform` (job `report`, the only job with `issues: write`).
+#
+# `tools/repo-checks workflows` refuses a self-hosted runner in this file.
+#
+# STATUS: local only. The repository has no remote; nothing here has run on a hosted runner.
+name: platforms
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+  workflow_call:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+
+permissions: {}
+
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Decide whether the macOS and Windows jobs run
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          EVERY_PR: ${{ vars.PLATFORMS_ON_EVERY_PR }}
+        run: tools/go run ./tools/repo-checks platform-gate -plan -event "$EVENT_NAME" -labels "$LABELS" -every-pr "$EVERY_PR" >> "$GITHUB_OUTPUT"
+
+  macos:
+    name: test (macos)
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs: # the determinism results, packed for the job determinism
+      pack_1: ${{ steps.determinism.outputs.pack_1 }}
+      pack_2: ${{ steps.determinism.outputs.pack_2 }}
+      pack_3: ${{ steps.determinism.outputs.pack_3 }}
+      pack_4: ${{ steps.determinism.outputs.pack_4 }}
+      pack_5: ${{ steps.determinism.outputs.pack_5 }}
+      pack_6: ${{ steps.determinism.outputs.pack_6 }}
+      pack_7: ${{ steps.determinism.outputs.pack_7 }}
+      pack_8: ${{ steps.determinism.outputs.pack_8 }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Unit tests with the race detector (G4)
+        run: make test
+      # The composite action; the same steps as the job `action (ubuntu-24.04)` of action-test.yml.
+      - name: "Action: build secruna from the working tree"
+        shell: bash
+        run: go build -trimpath -o "$RUNNER_TEMP/build/" ./cmd/secruna
+      - name: "Action: tests of scan.sh and action.yml"
+        shell: bash
+        run: bash integrations/scan-action/test/scan_test.sh "$RUNNER_TEMP/build/secruna$(go env GOEXE)"
+      - name: "Action: serve the build as the release of the action's default version"
+        shell: bash
+        run: bash integrations/scan-action/test/fixture_release.sh "$RUNNER_TEMP/build/secruna$(go env GOEXE)" 0.1.0 8443 "$RUNNER_TEMP/release"
+      - name: "Action: copy the fixture with a high finding into a new git work tree"
+        shell: bash
+        run: cp -R testdata/fixtures/scan-action/high "$RUNNER_TEMP/fixture-high" && git init -q "$RUNNER_TEMP/fixture-high"
+      - name: "Action: run the action from the working tree"
+        id: action
+        uses: ./integrations/scan-action # zizmor: ignore[self-repository] tests the checked-out commit
+        env:
+          SECRUNA_ACTION_TEST: "1"
+          SECRUNA_DOWNLOAD_BASE: https://127.0.0.1:8443
+          CURL_CA_BUNDLE: ${{ runner.temp }}/release/cert.pem
+        with:
+          path: ${{ runner.temp }}/fixture-high
+          fail-on: critical
+          format: sarif,json
+          sarif-category: "$(touch /tmp/pwned)"
+      - name: "Action: check the documented outputs"
+        shell: bash
+        env:
+          EXIT_CODE: ${{ steps.action.outputs.exit-code }}
+          FINDINGS: ${{ steps.action.outputs.findings }}
+          FAIL_ON_COUNT: ${{ steps.action.outputs.fail-on-count }}
+          SARIF_FILE: ${{ steps.action.outputs.sarif-file }}
+          JSON_FILE: ${{ steps.action.outputs.json-file }}
+          MARKDOWN_FILE: ${{ steps.action.outputs.markdown-file }}
+        run: |
+          set -euo pipefail
+          printf 'exit-code=%s findings=%s fail-on-count=%s\n' "$EXIT_CODE" "$FINDINGS" "$FAIL_ON_COUNT"
+          test "$EXIT_CODE" = 0
+          test "$FINDINGS" -ge 1
+          test "$FAIL_ON_COUNT" = 0
+          test -s "$SARIF_FILE"
+          test -s "$JSON_FILE"
+          test -s "$MARKDOWN_FILE"
+          grep -q SCN-601 "$JSON_FILE"
+          grep -q SCN-601 "$MARKDOWN_FILE"
+          # The sarif-category of the action run reached secruna as data: no file, literal category.
+          test ! -e /tmp/pwned
+          grep -qF '$(touch /tmp/pwned)' "$SARIF_FILE"
+      # The corpus with --deterministic; the job `determinism` compares the hashes with Linux.
+      - name: "Determinism: scan the corpus and pack the results"
+        id: determinism
+        shell: bash
+        run: |
+          set -eu
+          go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
+          go run ./tools/repo-checks/determinism pack "$RUNNER_TEMP/determinism/results" >> "$GITHUB_OUTPUT"
+
+  windows:
+    # Windows is tier 2 (tech-stack.md §4): the Go tests run without the race detector and without
+    # make.
+    name: test (windows)
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs: # the determinism results, packed for the job determinism
+      pack_1: ${{ steps.determinism.outputs.pack_1 }}
+      pack_2: ${{ steps.determinism.outputs.pack_2 }}
+      pack_3: ${{ steps.determinism.outputs.pack_3 }}
+      pack_4: ${{ steps.determinism.outputs.pack_4 }}
+      pack_5: ${{ steps.determinism.outputs.pack_5 }}
+      pack_6: ${{ steps.determinism.outputs.pack_6 }}
+      pack_7: ${{ steps.determinism.outputs.pack_7 }}
+      pack_8: ${{ steps.determinism.outputs.pack_8 }}
+    env:
+      GOFLAGS: -mod=readonly
+      GOPROXY: https://proxy.golang.org
+      GOSUMDB: sum.golang.org
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # Guard on Windows tier 2 (guard-runtime.md §16, NFR-3.7, NFR-0.3): the unit and
+      # conformance suites (paths.jsonl WIN-* vectors) and the hook-io golden files, which run the
+      # built secruna.exe. The next step lists every failure in the job summary as a tier-2 known
+      # gap for the release notes.
+      - name: "Guard: unit, conformance and hook-io golden suites"
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -count=1 ./pkg/... ./internal/guard/... 2>&1 | tee "$RUNNER_TEMP/guard-tests.log"
+      - name: "Guard: tier-2 failures in the job summary"
+        if: always()
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/guard-tests.log"
+          {
+            echo "## Guard on Windows (tier 2)"
+            if [ ! -s "$log" ] || ! grep -qE '^(ok|FAIL|---|\?)' "$log"; then
+              echo "The Guard suites did not run: not assessed."
+            elif grep -qE '^[[:space:]]*--- FAIL|^FAIL|^panic:' "$log"; then
+              echo "Failures, to be listed as tier-2 known gaps in the release notes (NFR-0.3):"
+              echo '```'
+              grep -E '^[[:space:]]*--- FAIL|^FAIL|^panic:' "$log" | head -n 200
+              echo '```'
+            else
+              echo "Every package passed."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      # The hook as a client starts it: secruna.exe by CreateProcess with the arguments as a list,
+      # no shell, the fixture payload on standard input, the answer compared byte for byte with the
+      # golden file.
+      - name: "Guard: hook smoke test without a shell"
+        shell: bash
+        run: go test -count=1 -v -run '^TestHookIOAll$/^claude-code-PreToolUse-no_objection\.json$' ./internal/guard/hook
+      # Scan on Windows tier 2 (NFR-1.5, NFR-0.3). The rest of the unit suite (the
+      # packages other than the Guard suites above) does not block a release in v0.1: its exit status is recorded and the next step lists the failing tests in the job
+      # summary; each one needs an issue in the README section "Windows support".
+      - name: "Unit suite, other packages (tier 2: reported, not blocking)"
+        id: unit
+        shell: bash
+        run: |
+          set +e -o pipefail
+          log="$RUNNER_TEMP/unit-tests.log"
+          {
+            go list ./... | grep -v -e '^github.com/secruna/secruna/pkg/' -e '^github.com/secruna/secruna/internal/guard/' | xargs go test -count=1
+          } > "$log" 2>&1
+          status=$?
+          cat "$log"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+      - name: "Unit suite: tier-2 failures in the job summary"
+        if: always()
+        shell: bash
+        env:
+          UNIT_STATUS: ${{ steps.unit.outputs.status }}
+        run: |
+          log="$RUNNER_TEMP/unit-tests.log"
+          {
+            echo "## Scan unit suite on Windows (tier 2)"
+            if [ -z "$UNIT_STATUS" ] || [ ! -s "$log" ]; then
+              echo "The unit suite did not run: not assessed."
+            elif [ "$UNIT_STATUS" != 0 ] || grep -qE '^[[:space:]]*--- FAIL|^FAIL|^panic:' "$log"; then
+              echo "The unit suite failed. Failing tests; each needs an issue in the README section \"Windows support\" (NFR-0.3):"
+              echo '```'
+              grep -E '^[[:space:]]*--- FAIL|^FAIL|^panic:' "$log" || echo "No failing test line was recorded; see the step log for package discovery or build errors."
+              echo '```'
+            elif ! grep -qE '^ok[[:space:]]' "$log"; then
+              echo "The unit suite recorded no passing package: not assessed."
+            else
+              echo "Every package passed."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      # The binary for the Scan smoke test, the composite action and the determinism scan.
+      - name: "Build secruna.exe from the working tree"
+        shell: bash
+        run: go build -trimpath -o "$RUNNER_TEMP/build/" ./cmd/secruna
+      # Required (NFR-1.5): secruna.exe scans a fixture repository and a fixture user profile
+      # (%USERPROFILE%, %APPDATA%); exit code, findings and "/" in every location.path. A failure
+      # fails this job, so the platform gate and a release that requires this workflow.
+      - name: "Scan: end-to-end smoke test (required)"
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/scan-smoke.log"
+          go test -count=1 -v -run '^TestWindowsSmoke$' ./internal/cli 2>&1 | tee "$log"
+          if ! grep -qE '^--- PASS: TestWindowsSmoke \(' "$log"; then
+            echo "Required TestWindowsSmoke pass evidence is missing."
+            exit 1
+          fi
+      # The composite action; the same steps as the job `action (ubuntu-24.04)` of action-test.yml.
+      - name: "Action: tests of scan.sh and action.yml"
+        shell: bash
+        run: bash integrations/scan-action/test/scan_test.sh "$RUNNER_TEMP/build/secruna$(go env GOEXE)"
+      - name: "Action: serve the build as the release of the action's default version"
+        shell: bash
+        run: bash integrations/scan-action/test/fixture_release.sh "$RUNNER_TEMP/build/secruna$(go env GOEXE)" 0.1.0 8443 "$RUNNER_TEMP/release"
+      - name: "Action: copy the fixture with a high finding into a new git work tree"
+        shell: bash
+        run: cp -R testdata/fixtures/scan-action/high "$RUNNER_TEMP/fixture-high" && git init -q "$RUNNER_TEMP/fixture-high"
+      - name: "Action: run the action from the working tree"
+        id: action
+        uses: ./integrations/scan-action # zizmor: ignore[self-repository] tests the checked-out commit
+        env:
+          SECRUNA_ACTION_TEST: "1"
+          SECRUNA_DOWNLOAD_BASE: https://127.0.0.1:8443
+          CURL_CA_BUNDLE: ${{ runner.temp }}/release/cert.pem
+        with:
+          path: ${{ runner.temp }}/fixture-high
+          fail-on: critical
+          format: sarif,json
+          sarif-category: "$(touch /tmp/pwned)"
+      - name: "Action: check the documented outputs"
+        shell: bash
+        env:
+          EXIT_CODE: ${{ steps.action.outputs.exit-code }}
+          FINDINGS: ${{ steps.action.outputs.findings }}
+          FAIL_ON_COUNT: ${{ steps.action.outputs.fail-on-count }}
+          SARIF_FILE: ${{ steps.action.outputs.sarif-file }}
+          JSON_FILE: ${{ steps.action.outputs.json-file }}
+          MARKDOWN_FILE: ${{ steps.action.outputs.markdown-file }}
+        run: |
+          set -euo pipefail
+          printf 'exit-code=%s findings=%s fail-on-count=%s\n' "$EXIT_CODE" "$FINDINGS" "$FAIL_ON_COUNT"
+          test "$EXIT_CODE" = 0
+          test "$FINDINGS" -ge 1
+          test "$FAIL_ON_COUNT" = 0
+          test -s "$SARIF_FILE"
+          test -s "$JSON_FILE"
+          test -s "$MARKDOWN_FILE"
+          grep -q SCN-601 "$JSON_FILE"
+          grep -q SCN-601 "$MARKDOWN_FILE"
+          # The sarif-category of the action run reached secruna as data: no file, literal category.
+          test ! -e /tmp/pwned
+          grep -qF '$(touch /tmp/pwned)' "$SARIF_FILE"
+      # The corpus with --deterministic; the job `determinism` compares the hashes with Linux.
+      - name: "Determinism: scan the corpus and pack the results"
+        id: determinism
+        shell: bash
+        run: |
+          set -eu
+          go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
+          go run ./tools/repo-checks/determinism pack "$RUNNER_TEMP/determinism/results" >> "$GITHUB_OUTPUT"
+
+  # Byte-identical JSON and SARIF of the corpus on Linux, macOS and Windows (FR-1.21, NFR-0.10,
+  # NFR-0.3; scan-engine.md §13.2). The macOS and Windows jobs pass their results as job
+  # outputs (no artefact action is on the allow-list yet); this job scans on Linux, prints the hash
+  # table and fails at the first differing fixture with a unified diff of its JSON.
+  determinism:
+    name: determinism (linux, macos, windows)
+    needs: [plan, macos, windows]
+    # Always report the required check, even when the hosted legs are skipped.
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Validate the platform plan and required results
+        id: prerequisites
+        env:
+          PLAN: ${{ needs.plan.result }}
+          RUN: ${{ needs.plan.outputs.run }}
+          MACOS: ${{ needs.macos.result }}
+          WINDOWS: ${{ needs.windows.result }}
+        run: |
+          set -eu
+          test "$PLAN" = success
+          case "$RUN" in
+            false) echo "Platform comparison not requested by the plan." ;;
+            true) test "$MACOS" = success && test "$WINDOWS" = success ;;
+            *) echo "Platform plan is missing or invalid."; exit 1 ;;
+          esac
+      - name: Check out
+        if: needs.plan.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        if: needs.plan.outputs.run == 'true'
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build secruna and scan the corpus on Linux
+        if: needs.plan.outputs.run == 'true'
+        run: |
+          set -eu
+          go build -trimpath -o "$RUNNER_TEMP/build/secruna" ./cmd/secruna
+          go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna" -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
+      - name: Compare the hashes of Linux, macOS and Windows
+        if: needs.plan.outputs.run == 'true'
+        env:
+          MACOS_1: ${{ needs.macos.outputs.pack_1 }}
+          MACOS_2: ${{ needs.macos.outputs.pack_2 }}
+          MACOS_3: ${{ needs.macos.outputs.pack_3 }}
+          MACOS_4: ${{ needs.macos.outputs.pack_4 }}
+          MACOS_5: ${{ needs.macos.outputs.pack_5 }}
+          MACOS_6: ${{ needs.macos.outputs.pack_6 }}
+          MACOS_7: ${{ needs.macos.outputs.pack_7 }}
+          MACOS_8: ${{ needs.macos.outputs.pack_8 }}
+          WINDOWS_1: ${{ needs.windows.outputs.pack_1 }}
+          WINDOWS_2: ${{ needs.windows.outputs.pack_2 }}
+          WINDOWS_3: ${{ needs.windows.outputs.pack_3 }}
+          WINDOWS_4: ${{ needs.windows.outputs.pack_4 }}
+          WINDOWS_5: ${{ needs.windows.outputs.pack_5 }}
+          WINDOWS_6: ${{ needs.windows.outputs.pack_6 }}
+          WINDOWS_7: ${{ needs.windows.outputs.pack_7 }}
+          WINDOWS_8: ${{ needs.windows.outputs.pack_8 }}
+        run: |
+          set -eu
+          printf '%s' "$MACOS_1" "$MACOS_2" "$MACOS_3" "$MACOS_4" "$MACOS_5" "$MACOS_6" "$MACOS_7" "$MACOS_8" > "$RUNNER_TEMP/macos.pack"
+          printf '%s' "$WINDOWS_1" "$WINDOWS_2" "$WINDOWS_3" "$WINDOWS_4" "$WINDOWS_5" "$WINDOWS_6" "$WINDOWS_7" "$WINDOWS_8" > "$RUNNER_TEMP/windows.pack"
+          go run ./tools/repo-checks/determinism compare "linux=$RUNNER_TEMP/determinism/results" "macos=$RUNNER_TEMP/macos.pack" "windows=$RUNNER_TEMP/windows.pack"
+
+  gate:
+    name: gate
+    needs: [plan, macos, windows, determinism]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read # list the changed files of the pull request through the API
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Read the changed files of the pull request through the API
+        if: github.event_name == 'pull_request' && needs.plan.outputs.run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: gh api --paginate "repos/$REPOSITORY/pulls/$NUMBER/files?per_page=100" > "$RUNNER_TEMP/changed-files.json"
+      - name: The determinism comparison passed whenever the macOS and Windows jobs ran
+        if: needs.plan.outputs.run == 'true'
+        env:
+          DETERMINISM: ${{ needs.determinism.result }}
+        run: test "$DETERMINISM" = success
+      - name: Platform gate (G28)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          EVERY_PR: ${{ vars.PLATFORMS_ON_EVERY_PR }}
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          MACOS: ${{ needs.macos.result }}
+          WINDOWS: ${{ needs.windows.result }}
+        run: >-
+          tools/go run ./tools/repo-checks platform-gate
+          -event "$EVENT_NAME" -labels "$LABELS" -every-pr "$EVERY_PR"
+          -files "$RUNNER_TEMP/changed-files.json" -changed-files "$CHANGED_FILES"
+          -macos "$MACOS" -windows "$WINDOWS"
+
+  report:
+    name: report
+    needs: [plan, macos, windows, determinism, gate]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write # open the issue of a failed weekly run
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Open an issue labelled platform
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: >-
+          gh issue create --repo "$REPOSITORY" --label platform
+          --title "Weekly platforms run failed"
+          --body "The weekly run of platforms.yml failed on macOS or Windows: $RUN_URL"

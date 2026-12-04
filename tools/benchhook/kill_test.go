@@ -1,0 +1,167 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func killDay() time.Time { return time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC) }
+
+// tearTail stands in for a hook killed during its write: it leaves the first half of a record line,
+// without its newline, at the end of the newest daily file, behind the head.
+func tearTail(t *testing.T, home string) {
+	t.Helper()
+
+	files, err := filepath.Glob(filepath.Join(home, "events", "*.jsonl"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no daily file: %v", err)
+	}
+
+	newest := files[len(files)-1]
+	raw, err := os.ReadFile(newest)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+
+	lines := bytes.Split(bytes.TrimSuffix(raw, []byte("\n")), []byte("\n"))
+	last := lines[len(lines)-1]
+
+	f, err := os.OpenFile(newest, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	if _, err := f.Write(last[:len(last)/2]); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+}
+
+// testKill is a kill run on an in-process log: every third attempt is "killed" during its write.
+func testKill(t *testing.T, kills int) killConfig {
+	t.Helper()
+
+	home := t.TempDir()
+	var ids atomic.Int64
+
+	return killConfig{
+		Kills: kills, Workers: 1, MaxDelay: 30 * time.Millisecond, Seed: 1, Home: home,
+		Spawn: func(ctx context.Context, n int, _ time.Duration) (bool, error) {
+			if err := fakeAppend(ctx, home, killDay(), ids.Add(1), "bench.kill"); err != nil {
+				return false, err
+			}
+			if n%3 != 0 {
+				return false, nil // the hook finished before its kill
+			}
+			tearTail(t, home)
+			return true, nil
+		},
+		Final: func(ctx context.Context) error {
+			return fakeAppend(ctx, home, killDay(), ids.Add(1), "bench.final") // runs recovery under the lock
+		},
+		Verify: verifyLog(home),
+	}
+}
+
+func TestKillRecoveryLeavesAVerifyingChain(t *testing.T) {
+	t.Parallel()
+
+	rep, err := runKill(t.Context(), testKill(t, 20))
+	if err != nil {
+		t.Fatalf("runKill: %v", err)
+	}
+
+	if v := killViolations(rep, 20); len(v) != 0 {
+		t.Fatalf("violations: %q (report %+v)", v, rep)
+	}
+
+	if rep.Kills < 20 || rep.TornTails == 0 || rep.VerifyExit != 0 || !strings.HasPrefix(rep.Verify, "chain intact") {
+		t.Fatalf("report %+v: want at least 20 kills, recovered torn tails, chain intact", rep)
+	}
+}
+
+// TestKillNegativeControls is the test of the test (§9.5).
+func TestKillNegativeControls(t *testing.T) {
+	t.Parallel()
+
+	t.Run("no recovery after the last kill", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := testKill(t, 20)
+		cfg.Final = func(context.Context) error { return nil }
+		// The verifier runs before the log is read; reading the torn line then fails closed.
+		rep, err := runKill(t.Context(), cfg)
+		if rep.VerifyExit == 0 || !strings.Contains(rep.Verify, "torn_tail") {
+			t.Fatalf("a torn tail left without recovery verified: %q exit %d", rep.Verify, rep.VerifyExit)
+		}
+		if v := killViolations(rep, 20); err == nil && !strings.Contains(strings.Join(v, "\n"), "guard log --verify") {
+			t.Fatalf("a torn tail left without recovery passed: violations %q", v)
+		}
+	})
+
+	t.Run("too few kills", func(t *testing.T) {
+		t.Parallel()
+
+		rep := killReport{Kills: 199, Verify: "chain intact · 5 records · head 0a1b2c3d", VerifyExit: 0}
+		if v := killViolations(rep, 200); !strings.Contains(strings.Join(v, "\n"), "199 kills") {
+			t.Fatalf("199 kills passed a run that wants 200: %q", v)
+		}
+	})
+
+	t.Run("every hook killed before its write", func(t *testing.T) {
+		t.Parallel()
+
+		rep := killReport{Kills: 200, Calibration: 5, logScan: logScan{Records: 6}, Verify: "chain intact · 6 records · head 0a1b2c3d"}
+		if v := killViolations(rep, 200); !strings.Contains(strings.Join(v, "\n"), "no hook wrote") {
+			t.Fatalf("a run whose kills never met a write passed: %q", v)
+		}
+	})
+
+	t.Run("no hook is ever killed", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := testKill(t, 5)
+		cfg.Spawn = func(context.Context, int, time.Duration) (bool, error) { return false, nil }
+		if _, err := runKill(t.Context(), cfg); err == nil {
+			t.Fatal("runKill succeeded with no kill at all")
+		}
+	})
+}
+
+func TestKillDelaysAreDeterministicAndBounded(t *testing.T) {
+	t.Parallel()
+
+	cfg := killConfig{MaxDelay: 30 * time.Millisecond, Seed: 7}
+	distinct := map[time.Duration]bool{}
+	for n := range 100 {
+		d := cfg.delay(n)
+		if d < 0 || d >= cfg.MaxDelay || d != cfg.delay(n) {
+			t.Fatalf("delay(%d) = %v, want a repeatable value in [0, %v)", n, d, cfg.MaxDelay)
+		}
+		distinct[d] = true
+	}
+
+	if len(distinct) < 50 {
+		t.Fatalf("%d distinct delays of 100, want them spread", len(distinct))
+	}
+}
+
+func TestKillFlagsOutOfRangeAreUsageErrors(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{{"--kills", "0"}, {"--kills", "100000"}, {"--workers", "0"}, {"--max-delay", "-1s"}, {"--max-delay", "11s"}, {"extra"}} {
+		var stdout, stderr bytes.Buffer
+		if code := killCmd(t.Context(), args, &stdout, &stderr); code != exitUsage {
+			t.Errorf("kill %q: exit %d, want %d", args, code, exitUsage)
+		}
+	}
+}

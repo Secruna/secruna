@@ -1,0 +1,6 @@
+version: 1
+name: acme
+mode: enforce
+rules:
+  - {id: no-force-push, when: {kind: shell, program: git, subcommand: push, args_match: ["--force*", "-f"]}, then: blocked, reason: "Force pushes are not allowed.", final: true}
+  - {id: publish-needs-confirmation, when: {kind: shell, class: publish}, then: ask, reason: "Publishing needs a confirmation.", relaxable_by: [team]}

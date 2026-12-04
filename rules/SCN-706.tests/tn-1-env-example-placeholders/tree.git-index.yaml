@@ -1,0 +1,2 @@
+# Only the template is committed; every value is a reference, a placeholder or empty
+tracked: [.env.example]

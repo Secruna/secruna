@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/bundle/v1.json",
+  "title": "Secruna policy bundle (secruna.bundle/v1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "org_id",
+    "bundle_version",
+    "created_at",
+    "published_by",
+    "change_comment",
+    "policy_language",
+    "min_guard_version",
+    "approver_groups",
+    "documents",
+    "rollout"
+  ],
+  "properties": {
+    "schema": {
+      "const": "secruna.bundle/v1"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^bnd_[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "org_id": {
+      "type": "string",
+      "pattern": "^org_[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "bundle_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "created_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "published_by": {
+      "type": "string",
+      "pattern": "^usr_[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "change_comment": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "rollback_of": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Informational: the bundle_version whose content this bundle restores."
+    },
+    "policy_language": {
+      "const": 1
+    },
+    "min_guard_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "approver_groups": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+      },
+      "uniqueItems": true,
+      "maxItems": 200
+    },
+    "documents": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "policy_id",
+          "kind",
+          "version",
+          "sha256",
+          "content"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^pv_[0-9a-hjkmnp-tv-z]{26}$"
+          },
+          "policy_id": {
+            "type": "string",
+            "pattern": "^pol_[0-9a-hjkmnp-tv-z]{26}$"
+          },
+          "kind": {
+            "enum": [
+              "org",
+              "team"
+            ]
+          },
+          "team_id": {
+            "type": "string",
+            "pattern": "^team_[0-9a-hjkmnp-tv-z]{26}$"
+          },
+          "team_name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 262144,
+            "description": "The policy document (secruna.policy/v1) as UTF-8 YAML text."
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "team"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "team_id",
+                "team_name"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "rollout": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "teams",
+          "org_policy",
+          "overlays",
+          "mode"
+        ],
+        "properties": {
+          "teams": {
+            "oneOf": [
+              {
+                "const": "all"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^team_[0-9a-hjkmnp-tv-z]{26}$"
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              }
+            ]
+          },
+          "org_policy": {
+            "type": "string",
+            "pattern": "^pv_[0-9a-hjkmnp-tv-z]{26}$"
+          },
+          "overlays": {
+            "type": "object",
+            "propertyNames": {
+              "pattern": "^team_[0-9a-hjkmnp-tv-z]{26}$"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^pv_[0-9a-hjkmnp-tv-z]{26}$"
+            }
+          },
+          "mode": {
+            "enum": [
+              "observe",
+              "enforce"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

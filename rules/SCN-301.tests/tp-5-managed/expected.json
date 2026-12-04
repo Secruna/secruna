@@ -1,0 +1,27 @@
+[
+  {
+    "rule_id": "SCN-301",
+    "severity": "info",
+    "client": "codex",
+    "unit": "user",
+    "scope": "managed",
+    "location": {
+      "path": "/etc/codex/managed_config.toml",
+      "start_line": 1
+    },
+    "evidence": {
+      "file": "/etc/codex/managed_config.toml",
+      "approval_policy": "never",
+      "sandbox_mode": "danger-full-access",
+      "scope": "managed",
+      "severity_modifiers": [
+        {
+          "modifier": "managed_scope",
+          "from": "high",
+          "to": "info",
+          "note": "set by your organisation"
+        }
+      ]
+    }
+  }
+]

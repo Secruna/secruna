@@ -1,0 +1,240 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package action
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// The built-in scopes of guard-classification §4.4.
+const (
+	ScopeWorkspace = "workspace"
+	ScopeHome      = "home"
+	ScopeTemp      = "temp"
+	ScopeSecrets   = "secrets"
+	ScopeGuard     = "guard"
+)
+
+// ErrBadScope is the error of a scope set that cannot be built. The error text never holds a
+// path.
+var ErrBadScope = errors.New("invalid scope")
+
+// secretsHome is the list of secrets entries below the home directory that every operating
+// system has (§4.4, row secrets).
+func secretsHome() []string {
+	return []string{
+		"~/.ssh/**", "~/.aws/**", "~/.azure/**", "~/.config/gcloud/**", "~/.kube/config", "~/.kube/*.yaml",
+		"~/.gnupg/**", "~/.netrc", "~/.npmrc", "~/.yarnrc.yml", "~/.pypirc", "~/.docker/config.json",
+		"~/.git-credentials", "~/.config/gh/hosts.yml", "~/.config/git/credentials",
+		"~/.terraform.d/credentials.tfrc.json", "~/.vault-token", "~/.claude.json", "~/.claude/.credentials.json",
+		"~/.codex/auth.json", "~/.cursor/cli-config.json", "~/.copilot/mcp-oauth-config/**", "~/.copilot/mcp-secrets/**",
+	}
+}
+
+// secretsAnywhere is the list of names that are secret wherever they are, on every operating
+// system (§4.4, row secrets).
+func secretsAnywhere() []string {
+	return []string{
+		"**/.env", "**/.env.*", "**/.envrc", "**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx", "**/id_rsa", "**/id_rsa.*",
+		"**/id_ed25519", "**/id_ed25519.*", "**/id_ecdsa", "**/id_ecdsa.*", "**/.secrets/**",
+	}
+}
+
+// builtinGlobs returns the globs of the scope home, temp or secrets for an operating system,
+// as the table of §4.4 writes them. An entry that begins with "~", "$NAME" or "%NAME%" is
+// below that directory. It returns nil for another scope or system: workspace and guard have
+// no fixed list.
+func builtinGlobs(osName, scope string) []string {
+	windows := osName == goosWindows
+
+	switch {
+	case osName != goosLinux && osName != goosDarwin && !windows:
+		return nil
+	case scope == ScopeHome && windows:
+		return []string{"%USERPROFILE%/**"}
+	case scope == ScopeHome:
+		return []string{"~/**"}
+	case scope == ScopeTemp && windows:
+		return []string{"%TEMP%/**", "%TMP%/**", "c:/windows/temp/**"}
+	case scope == ScopeTemp && osName == goosDarwin:
+		return []string{"/private/tmp/**", "/private/var/folders/*/*/T/**", "$TMPDIR/**"}
+	case scope == ScopeTemp:
+		return []string{"/tmp/**", "/var/tmp/**", "$TMPDIR/**"}
+	case scope != ScopeSecrets:
+		return nil
+	}
+
+	globs := secretsHome()
+
+	for i := range globs {
+		if windows {
+			globs[i] = "%USERPROFILE%" + globs[i][1:]
+		}
+	}
+
+	if osName == goosDarwin {
+		globs = append(globs, "~/library/keychains/**", "/library/keychains/**")
+	}
+
+	globs = append(globs, secretsAnywhere()...)
+
+	switch osName {
+	case goosLinux:
+		globs = append(globs, "~/.local/share/keyrings/**")
+	case goosWindows:
+		globs = append(globs, "%APPDATA%/microsoft/credentials/**", "%LOCALAPPDATA%/microsoft/credentials/**",
+			"%APPDATA%/gcloud/**")
+	}
+
+	return globs
+}
+
+// Scopes is the set of built-in scopes of one process: workspace, home, temp, secrets and
+// guard (§4.4), with their globs normalised for one operating system. It is immutable and
+// safe for concurrent use. A nil set holds no path.
+type Scopes struct {
+	globs map[string][]scopeGlob
+}
+
+// scopeGlob is one glob of a scope, with the text it was built from.
+type scopeGlob struct {
+	text string
+	glob *Glob
+}
+
+// NewScopes builds the built-in scopes for ctx.OS. workspaceRoots are the directories of the
+// scope workspace (the repository root or cwd, and the client's additional roots); guard is
+// the protected set of Guard's own files as globs of the dialect of §4.5, which the caller
+// computes. ctx.Home is the home directory from the account database: "~" and %USERPROFILE%
+// are that directory, whatever ctx.Env says. $TMPDIR, %TEMP% and %TMP% are read from ctx.Env,
+// and a temp entry whose variable is absent is left out. %APPDATA% and %LOCALAPPDATA% are the
+// default locations in the profile and, when ctx.Env has them, their values as well.
+//
+// The home directory, every root and every variable value is normalised like a path, links
+// resolved (§4.2: the scope roots are resolved once per process), and must be absolute:
+// ctx.Cwd is not used. NewScopes fails with ErrBadScope when one of them is unresolved or the
+// operating system is unknown, and with ErrBadGlob for an invalid guard glob.
+func NewScopes(ctx PathContext, workspaceRoots, guard []string) (*Scopes, error) {
+	return newScopes(ctx, workspaceRoots, guard, realFS())
+}
+
+func newScopes(ctx PathContext, workspaceRoots, guard []string, host hostFS) (*Scopes, error) {
+	ctx.Cwd = ""
+	fold := ctx.OS != goosLinux
+
+	home, info := normalisePath("~", ctx, host)
+	if info.Unresolved {
+		return nil, fmt.Errorf("%w: unknown operating system or no absolute home directory", ErrBadScope)
+	}
+
+	s := &Scopes{globs: map[string][]scopeGlob{}}
+
+	add := func(scope, text, base, pattern string) error {
+		glob, err := globUnder(base, pattern, fold, false)
+		if err != nil {
+			return fmt.Errorf("scope %s: %w", scope, err)
+		}
+
+		s.globs[scope] = append(s.globs[scope], scopeGlob{text: text, glob: glob})
+
+		return nil
+	}
+
+	for _, root := range workspaceRoots {
+		dir, info := normalisePath(root, ctx, host)
+		if info.Unresolved {
+			return nil, fmt.Errorf("%w: unresolved workspace root", ErrBadScope)
+		}
+
+		if err := add(ScopeWorkspace, "", dir, "/**"); err != nil {
+			return nil, err
+		}
+	}
+
+	for _, scope := range [...]string{ScopeHome, ScopeTemp, ScopeSecrets} {
+		for _, text := range builtinGlobs(ctx.OS, scope) {
+			bases, pattern, ok := builtinBases(text, home, ctx, host)
+			if !ok {
+				return nil, fmt.Errorf("%w: unresolved value of a variable of scope %s", ErrBadScope, scope)
+			}
+
+			for _, base := range bases {
+				if err := add(scope, text, base, pattern); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+
+	for _, text := range guard {
+		glob, err := compileGlob(text, ctx, host)
+		if err != nil {
+			return nil, fmt.Errorf("scope %s: %w", ScopeGuard, err)
+		}
+
+		s.globs[ScopeGuard] = append(s.globs[ScopeGuard], scopeGlob{text: text, glob: glob})
+	}
+
+	return s, nil
+}
+
+// builtinBases splits an entry of builtinGlobs into the directories it is below (one empty
+// string for an entry with its own root) and the rest. An entry below $TMPDIR, %TEMP% or %TMP%
+// has no directory when ctx.Env lacks the variable. An entry below %APPDATA% or %LOCALAPPDATA%
+// is always below the default location in the profile, and below the value of the variable
+// too, so that an absent or redirected variable does not take a credential store out of
+// secrets. ok is false when the value of a variable is unresolved.
+func builtinBases(text, home string, ctx PathContext, host hostFS) (bases []string, pattern string, ok bool) {
+	variable, rest, _ := strings.Cut(text, "/")
+	profile := strings.TrimSuffix(home, "/")
+
+	switch variable {
+	case "~", "%USERPROFILE%":
+		return []string{home}, "/" + rest, true
+	case "%APPDATA%":
+		bases = []string{profile + "/appdata/roaming"}
+	case "%LOCALAPPDATA%":
+		bases = []string{profile + "/appdata/local"}
+	case "$TMPDIR", "%TEMP%", "%TMP%":
+	default:
+		return []string{""}, text, true
+	}
+
+	if value := ctx.Env[strings.Trim(variable, "$%")]; value != "" {
+		dir, info := normalisePath(value, ctx, host)
+		if info.Unresolved {
+			return nil, "", false
+		}
+
+		bases = append(bases, dir)
+	}
+
+	return bases, "/" + rest, true
+}
+
+// InScope reports whether path is inside the built-in scope named scope. path is a path as
+// NormalisePath returns it for the operating system of the set. An unresolved path (the empty
+// string, §4.3), a path that is relative or not clean, and a scope that this set does not
+// have are outside: InScope is then false, so a caller that protects a scope decides
+// separately what an unresolved path means (path_not_in matches it).
+func (s *Scopes) InScope(path, scope string) bool {
+	if s == nil {
+		return false
+	}
+
+	name, ok := pathSegments(path)
+	if !ok {
+		return false
+	}
+
+	for _, g := range s.globs[scope] {
+		if g.glob.matchSegments(name) {
+			return true
+		}
+	}
+
+	return false
+}

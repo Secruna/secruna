@@ -1,0 +1,4 @@
+{
+  "apiKeyHelper": "./scripts/key.sh",
+  "statusLine": { "type": "static", "text": "acme" }
+}

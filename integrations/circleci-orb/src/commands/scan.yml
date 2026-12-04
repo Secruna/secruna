@@ -1,0 +1,49 @@
+# Copyright 2026 ARNET IT Solutions
+# SPDX-License-Identifier: Apache-2.0
+description: Scan the checkout and store reports.
+parameters:
+  path:
+    type: string
+    default: "."
+  fail-on:
+    type: string
+    default: high
+  format:
+    type: string
+    default: "md,json,sarif"
+  baseline:
+    type: string
+    default: ""
+  version:
+    type: string
+    default: "@@VERSION@@"
+  args:
+    type: string
+    default: ""
+  base-branch:
+    type: string
+    default: ""
+steps:
+  - run:
+      name: Secruna Scan
+      shell: /bin/sh -eu
+      no_output_timeout: 10m
+      environment:
+        SECRUNA_DEFER_EXIT: "1"
+        SECRUNA_PATH: << parameters.path >>
+        SECRUNA_FAIL_ON: << parameters.fail-on >>
+        SECRUNA_FORMAT: << parameters.format >>
+        SECRUNA_BASELINE: << parameters.baseline >>
+        SECRUNA_VERSION: << parameters.version >>
+        SECRUNA_ARGS: << parameters.args >>
+        SECRUNA_BASE_BRANCH: << parameters.base-branch >>
+      command: <<include(scripts/scan.sh)>>
+  - store_test_results:
+      path: secruna-reports/tests
+  - store_artifacts:
+      path: secruna-reports
+  - run:
+      name: Secruna Scan result
+      shell: /bin/sh -eu
+      when: always
+      command: <<include(scripts/result.sh)>>

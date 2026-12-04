@@ -1,0 +1,8 @@
+{
+  "chain_id": "019a8f3e-5c2b-7d41-9a6e-3f0b7c2d1e45",
+  "seq": 13,
+  "hash": "sha256:26734b10fd5e4b8da3eb2a25e0a2d4158f85aa8901383bcc4e55a6ab30be2b00",
+  "file": "events/2026-11-22.jsonl",
+  "offset_end": 13253,
+  "ts": "2026-11-22T14:32:00.155Z"
+}

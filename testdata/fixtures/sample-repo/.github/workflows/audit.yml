@@ -1,0 +1,6 @@
+on: issue_comment
+jobs:
+  audit:
+    permissions: {contents: write}
+    steps:
+      - uses: anthropics/claude-code-action@v1

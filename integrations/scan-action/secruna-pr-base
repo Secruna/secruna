@@ -1,0 +1,94 @@
+#!/bin/sh
+# Copyright 2026 ARNET IT Solutions
+# SPDX-License-Identifier: Apache-2.0
+# ADR 0028 level 1: extract a base snapshot for scan --pr-base-dir.
+set -eu
+LC_ALL=C
+export LC_ALL
+umask 077
+
+die() { printf '%s\n' "$1" >&2; exit 2; }
+[ "$#" -ge 2 ] && [ "$#" -le 3 ] || die 'usage: secruna-pr-base <base-commit> <dir> [baseline-path]'
+base=$1 dir=$2 baseline=${3:-}
+case $base in ''|*[!0-9a-fA-F]*) die 'the base commit of the pull request is unknown' ;; esac
+[ "${#base}" -eq 40 ] || [ "${#base}" -eq 64 ] || die 'the base commit of the pull request is unknown'
+base=$(printf '%s' "$base" | tr 'A-F' 'a-f')
+if [ -n "$baseline" ]; then
+    case $baseline in
+        /*|*..*|*\\*|*:*|./*|*/./*|*/.|*//*|*/|.secruna-pr-base|.)
+            die 'the input baseline must be a path inside the repository' ;;
+    esac
+    [ "${#baseline}" -le 1024 ] || die 'the input baseline must be a path inside the repository'
+    case $baseline in *'
+'*) die 'the input baseline must be a path inside the repository' ;; esac
+    if printf '%s' "$baseline" | grep -q '[[:cntrl:]]'; then
+        die 'the input baseline must be a path inside the repository'
+    fi
+fi
+[ -n "$dir" ] || die 'a new base directory is required'
+case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
+top=$(git rev-parse --show-toplevel 2>/dev/null) || die 'a pull request scan needs the checked-out repository'
+cd "$top"
+if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+    git fetch --depth 1 origin "$base" >/dev/null 2>&1 &&
+        git cat-file -e "$base^{commit}" 2>/dev/null ||
+        die 'the base commit of the pull request is not in the checkout and cannot be fetched; check out with fetch-depth: 2'
+fi
+# Require a fresh destination: no stale copies or pre-existing symlinks are reused.
+mkdir "$dir" 2>/dev/null || die 'cannot create a new base directory'
+scratch=$(mktemp -d "$dir/.extract.XXXXXX") || die 'cannot prepare base extraction'
+trap 'rm -rf "$scratch"' 0
+trap 'exit 2' HUP INT TERM
+set -- .secruna/scan.yaml .secruna/rules/
+[ -z "$baseline" ] || set -- "$@" "$baseline"
+git --literal-pathspecs ls-tree -r -z "$base" -- "$@" > "$scratch/tree" || die 'cannot enumerate the base scan configuration'
+: > "$scratch/entries"
+# xargs transports NUL-delimited tree records as arguments, never shell source.
+# The worker accepts only regular blob modes, and serializes path strings as JSON data.
+xargs -0 sh -c '
+    set -eu
+    dir=$1 entries=$2 baseline=$3
+    shift 3
+    tab=$(printf "\t")
+    for record do
+        meta=${record%%"$tab"*}
+        name=${record#*"$tab"}
+        case $meta in "100644 blob "*|"100755 blob "*) ;; *) continue ;; esac
+        case $name in .secruna/scan.yaml|"$baseline"|.secruna/rules/*) ;; *) continue ;; esac
+        case $name in /*|*\\*|*:*|*/../*|*/./*|*//*|*/|*"
+"*) exit 2 ;; esac
+        [ "${#name}" -le 1024 ] || exit 2
+        if printf "%s" "$name" | grep -q "[[:cntrl:]]"; then exit 2; fi
+        [ "$(wc -l < "$entries")" -lt 202 ] || exit 2
+        oid=${meta##* }
+        limit=4194304
+        case $name in .secruna/scan.yaml) limit=262144 ;; .secruna/rules/*) limit=65536 ;; esac
+        size=$(git cat-file -s "$oid")
+        [ "$size" -le "$limit" ] || exit 2
+        mkdir -p "$(dirname -- "$dir/$name")"
+        git cat-file blob "$oid" > "$dir/$name"
+        escaped=$(printf "%s" "$name" | sed "s/\\\\/\\\\\\\\/g;s/\"/\\\\\"/g")
+        printf "{\"path\":\"%s\",\"present\":true},\n" "$escaped" >> "$entries"
+    done
+' sh "$dir" "$scratch/entries" "$baseline" < "$scratch/tree" || die 'cannot read the base scan configuration within its limits'
+# Explicit absent entries are essential even when the base has no .secruna directory.
+set -- .secruna/scan.yaml
+[ -z "$baseline" ] || [ "$baseline" = .secruna/scan.yaml ] || set -- "$@" "$baseline"
+for name do
+    if [ ! -f "$dir/$name" ]; then
+        escaped=$(printf '%s' "$name" | sed 's/\\/\\\\/g;s/"/\\"/g')
+        printf '{"path":"%s","present":false},\n' "$escaped" >> "$scratch/entries"
+    fi
+done
+{
+    printf '{"schema":"secruna.pr-base/v1","base":"%s",' "$base"
+    if [ -n "$baseline" ]; then
+        escaped=$(printf '%s' "$baseline" | sed 's/\\/\\\\/g;s/"/\\"/g')
+        printf '"baseline":"%s",' "$escaped"
+    fi
+    printf '"files":[\n'
+    sed '$s/,$//' "$scratch/entries"
+    printf ']}\n'
+} > "$scratch/manifest"
+# Publish last: a failed extraction never leaves a usable manifest.
+mv "$scratch/manifest" "$dir/.secruna-pr-base"

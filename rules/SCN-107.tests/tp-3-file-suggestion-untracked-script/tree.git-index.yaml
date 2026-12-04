@@ -1,0 +1,3 @@
+# The settings file is committed, the script it runs is not: no lowering
+tracked:
+  - .claude/settings.json

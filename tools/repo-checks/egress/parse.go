@@ -1,0 +1,187 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package egress
+
+import (
+	"fmt"
+	"net"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+const inputLimit = 4 << 20
+
+// otherInvocations is the command cell of the catch-all privacy row.
+const otherInvocations = "every other invocation (usage errors, hidden commands, `guard hook`)"
+
+func parsePrivacy(doc string) (map[string][]string, error) {
+	if len(doc) > inputLimit {
+		return nil, fmt.Errorf("privacy limit")
+	}
+	rows := map[string][]string{}
+	command := regexp.MustCompile("^`secruna ([a-z -]+)`$")
+	host := regexp.MustCompile("^`([a-z0-9]+[a-z0-9.-]*\\.[a-z]+)`$")
+	for _, line := range strings.Split(doc, "\n") {
+		cols := strings.Split(line, "|")
+		if len(cols) < 2 || strings.TrimSpace(cols[1]) != "`secruna`" {
+			continue
+		}
+		if len(cols) != 7 {
+			return nil, fmt.Errorf("invalid privacy row")
+		}
+		// The catch-all row is its own key, which help discovery never yields,
+		// so it can never document a discovered command.
+		c := []string{"", otherInvocations}
+		if cell := strings.TrimSpace(cols[2]); cell != otherInvocations {
+			c = command.FindStringSubmatch(cell)
+		}
+		if c == nil {
+			return nil, fmt.Errorf("invalid privacy command")
+		}
+		if _, exists := rows[c[1]]; exists {
+			return nil, fmt.Errorf("duplicate privacy command")
+		}
+		var hosts []string
+		if strings.TrimSpace(cols[3]) == "configured Control origin" {
+			if c[1] != "login" && c[1] != "logout" {
+				return nil, fmt.Errorf("unexpected configured Control origin")
+			}
+			hosts = []string{"configured Control origin"}
+		} else if strings.TrimSpace(cols[3]) != "none" {
+			for _, h := range strings.Split(cols[3], ",") {
+				m := host.FindStringSubmatch(strings.TrimSpace(h))
+				if m == nil {
+					return nil, fmt.Errorf("invalid privacy hosts")
+				}
+				hosts = append(hosts, m[1])
+			}
+		}
+		rows[c[1]] = hosts
+	}
+	if len(rows) == 0 {
+		return nil, fmt.Errorf("no privacy commands")
+	}
+	return rows, nil
+}
+
+func documented(rows map[string][]string, command string) error {
+	if _, ok := rows[command]; !ok {
+		return fmt.Errorf("command not documented: %s", command)
+	}
+	return nil
+}
+
+func parseHelp(text string) (children, flags []string, err error) {
+	if len(text) > inputLimit || !strings.Contains(text, "Usage:\n") {
+		return nil, nil, fmt.Errorf("unparsed help")
+	}
+	// Every unindented "Title:" line opens a section. Any section that is not
+	// a known non-command one lists commands, so cobra group headings such as
+	// "Additional Commands:" are read too. Flags are read only from their
+	// definition lines, one per line, never from descriptions or long text.
+	heading := regexp.MustCompile(`^[A-Z][A-Za-z ]*:$`)
+	name := regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	definition := regexp.MustCompile(`^\s+(?:-[A-Za-z0-9], )?(--\S+)`)
+	flagName := regexp.MustCompile(`^--[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+	section := ""
+	for _, line := range strings.Split(text, "\n") {
+		switch {
+		case heading.MatchString(line):
+			section = strings.TrimSuffix(line, ":")
+		case line == "":
+			section = ""
+		case section == "" || section == "Usage" || section == "Aliases" || section == "Examples" || section == "Additional help topics":
+		case section == "Flags" || section == "Global Flags":
+			m := definition.FindStringSubmatch(line)
+			if m == nil || !flagName.MatchString(m[1]) {
+				return nil, nil, fmt.Errorf("unparsed help flag")
+			}
+			flags = append(flags, m[1])
+		default:
+			f := strings.Fields(line)
+			if len(f) < 2 || !name.MatchString(f[0]) {
+				return nil, nil, fmt.Errorf("unparsed help command")
+			}
+			children = append(children, f[0])
+		}
+	}
+	return children, flags, nil
+}
+
+func coveredFlags(flags []string, runs [][]string) error {
+	for _, f := range flags {
+		found := f == "--help"
+		for _, args := range runs {
+			found = found || slices.Contains(args, f)
+		}
+		if !found {
+			return fmt.Errorf("scan flag not exercised: %s", f)
+		}
+	}
+	return nil
+}
+
+func checkHosts(seen, allowed []string) error {
+	if len(seen) == 0 {
+		return fmt.Errorf("proxy recorded no hosts")
+	}
+	for _, authority := range seen {
+		host, port, err := net.SplitHostPort(authority)
+		if err != nil || port != "443" || !slices.Contains(allowed, host) {
+			return fmt.Errorf("undocumented proxy host or port")
+		}
+	}
+	return nil
+}
+
+func checkTrace(trace, proxy string) error {
+	if len(trace) > inputLimit {
+		return fmt.Errorf("trace limit")
+	}
+	ended := false
+	pending := map[string]bool{}
+	exited := regexp.MustCompile(`^\+\+\+ exited with [0-9]{1,3} \+\+\+$`)
+	ip := regexp.MustCompile(`(?:inet_addr\("|inet_pton\(AF_INET6, ")([0-9a-fA-F:.]+)"`)
+	port := regexp.MustCompile(`(?:sin_port|sin6_port)=htons\(([0-9]+)\)`)
+	prefix := regexp.MustCompile(`^\s*[0-9]+\s+`)
+	for _, line := range strings.Split(strings.TrimSpace(trace), "\n") {
+		pid := prefix.FindString(line)
+		line = prefix.ReplaceAllString(line, "")
+		if exited.MatchString(line) {
+			ended = true
+			continue
+		}
+		if strings.HasPrefix(line, "--- SIG") {
+			continue
+		}
+		if strings.HasPrefix(line, "<... connect resumed>") && pending[pid] && strings.Contains(line, ") = ") {
+			delete(pending, pid)
+			continue
+		}
+		if strings.HasPrefix(line, "connect(") || strings.HasPrefix(line, "sendto(") || strings.HasPrefix(line, "sendmsg(") {
+			addr, p := ip.FindStringSubmatch(line), port.FindStringSubmatch(line)
+			if proxy != "" && strings.HasPrefix(line, "connect(") && len(addr) == 2 && len(p) == 2 && net.JoinHostPort(addr[1], p[1]) == proxy {
+				if strings.HasSuffix(line, "<unfinished ...>") {
+					pending[pid] = true
+				}
+				continue
+			}
+			address := "unparsed address"
+			if len(addr) == 2 {
+				address = addr[1]
+			} else if strings.Contains(line, "AF_UNIX") {
+				address = "AF_UNIX (possible resolver cache)"
+			}
+			return fmt.Errorf("connection or DNS attempt: %s", address)
+		}
+		if line != "" {
+			return fmt.Errorf("unparsed trace")
+		}
+	}
+	if !ended || len(pending) != 0 {
+		return fmt.Errorf("incomplete trace")
+	}
+	return nil
+}

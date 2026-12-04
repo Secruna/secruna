@@ -1,0 +1,42 @@
+{
+  "client": "cursor",
+  "event": "postToolUse",
+  "outcome": "log_only",
+  "policy_mode": "enforce",
+  "argv": [
+    "/opt/homebrew/bin/secruna",
+    "guard",
+    "hook",
+    "--client",
+    "cursor",
+    "--event",
+    "postToolUse",
+    "--home",
+    "~"
+  ],
+  "stdin": {
+    "conversation_id": "c0nv-8d2e",
+    "generation_id": "gen-41",
+    "model": "claude-opus-4-7",
+    "cursor_version": "3.21.18",
+    "workspace_roots": [
+      "~"
+    ],
+    "user_email": null,
+    "transcript_path": null,
+    "hook_event_name": "postToolUse",
+    "tool_name": "Shell",
+    "tool_input": {
+      "command": "npm test"
+    },
+    "tool_output": "(not read)",
+    "tool_use_id": "abc123",
+    "cwd": "~",
+    "duration": 5432
+  },
+  "expected": {
+    "stdout": "",
+    "stderr": "",
+    "exit_code": 0
+  }
+}

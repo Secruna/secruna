@@ -1,0 +1,11 @@
+# Rejected: unknown top-level key `rule` (a typo for `rules`). PR-34: unknown keys are errors, never ignored,
+# because a silently ignored rule would leave the action unguarded.
+# expect: additionalProperties at /
+version: 1
+name: typo-in-rules
+mode: enforce
+rule:
+  - id: no-force-push
+    when: { kind: shell, program: git, subcommand: "push", args_match: ["--force*"] }
+    then: blocked
+    reason: "Force pushes are not allowed."

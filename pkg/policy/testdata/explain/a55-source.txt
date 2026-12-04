@@ -1,0 +1,37 @@
+#### A.5.5 Worked example (the requirements' §5)
+
+Action `git push origin main`, repository `github.com/acme/payments-api`, team `payments`, interactive, every
+document in enforce mode.
+
+| Step | State |
+|---|---|
+| 1 | `M` = { `org/publish-needs-confirmation` → ask(self), `relaxable_by: [team]`; `team:payments/push-to-main-needs-lead` → ask(approvers: payments-leads); `user/my-pushes-are-fine` → auto } (`org/no-force-push`, final, does not match) |
+| 2 | No final rule matched |
+| 3 | No element has `relaxes` (the user rule did not name a rule, and the organisation rule is not relaxable by `user` in any case) |
+| 4 | Strictest of `C` = the team rule, strictness 2 |
+| 5 | The highest layer in `C` is `org` = top layer: no floor |
+| Result | `ask`, route `approvers:payments-leads`, `rule_id` `team:payments/push-to-main-needs-lead`. `matched_rules`: organisation rule `shadowed`, team rule `applied`, user rule `rejected_relaxation` (less strict than a matching higher-layer rule, no permission) |
+
+The record is `examples/policy/decision-ask-approvers.json`; `secruna guard explain --shell "git push origin main"`
+prints:
+
+```text
+action     shell · class publish · program git · subcommand push · args [origin, main]
+session    interactive · client (any) · repo github.com/acme/payments-api · team payments
+matched    org/publish-needs-confirmation         ask (self)                       shadowed
+           team:payments/push-to-main-needs-lead  ask (approvers: payments-leads)  applied
+           user/my-pushes-are-fine                auto                             REJECTED: not permitted to relax a higher layer
+decision   ASK → approvers: payments-leads · timeout 30m · hold 90s · deny on timeout
+decided by team:payments/push-to-main-needs-lead
+reason     "Push to the main branch of a payments repository."
+per client claude-code: hook (waits for Control)   cursor: hook (waits for Control)   codex: hook (waits for Control)
+(no log entry written)
+```
+
+Two further cases that the algorithm settles:
+
+| Case | Result |
+|---|---|
+| Organisation document sets nothing for `net_fetch` (product default `ask`); a user rule says `fetch → auto` | Step 5: the highest layer in `C` is `user`; floor = `Default` above `user` = `ask`; decision `ask` by `default/net_fetch`; the user rule is `rejected_relaxation` |
+| The same user rule on a machine with **no** organisation or system policy | `user` is the top layer; no floor; decision `auto` |
+
