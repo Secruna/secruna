@@ -85,6 +85,11 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 			}
 		}
 		if postEvent(inv.Client, inv.Event) || inv.Event == "SessionStart" || inv.Event == "ConfigChange" {
+			// These events never answer and always exit 0 (§4 rule 1). A failure is
+			// recorded instead (log_not_writable is already counted where it occurs).
+			if out.kind != "" && out.kind != FailureLogNotWritable {
+				recordSilentFailure(ctx, inv.Home, in, out.kind)
+			}
 			out.kind, out.stdout, out.stderr, out.code = "", "", "", 0
 		}
 		if benchstepsBuild() {
@@ -152,8 +157,10 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		}
 	}
 	recordEnvRedirect(ctx, in.env, inv.Home, envelope, appendRecord) // SEC-21: state stays under --home
+	gate := newWriteGate(context.WithoutCancel(ctx))
+	background := func() { maintenance(gate, inv.Home, log, envelope, now, false) }
 	if p.handling == handleTamper {
-		return answer{after: func() { maintenance(context.WithoutCancel(ctx), inv.Home, log, envelope, now, true) }}
+		return answer{after: func() { maintenance(gate, inv.Home, log, envelope, now, true) }, gate: gate}
 	}
 	key := dedupKey(inv.Client, p.toolUseID, inv.Event, "", "")
 	if p.cursor != nil || st != nil {
@@ -330,10 +337,11 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		return rec, err
 	}
 	if p.cursor != nil {
-		return cursorFirstEvent(ctx, inv, *p.cursor, a, stamp, cursorSteps{
-			evaluate: evaluate, resolve: resolve, log: logDecision, unreadable: unreadable, known: known,
-			after: func() { maintenance(context.WithoutCancel(ctx), inv.Home, log, envelope, now, false) },
+		out := cursorFirstEvent(ctx, inv, *p.cursor, a, stamp, cursorSteps{
+			evaluate: evaluate, resolve: resolve, log: logDecision, unreadable: unreadable, known: known, after: background,
 		})
+		out.gate = gate
+		return out
 	}
 	d := evaluate()
 	res := resolve(d)
@@ -347,9 +355,27 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	steps.mark(10)
 	out = renderResult(inv.Client, inv.Event, res)
 	if st == nil {
-		out.after = func() { maintenance(context.WithoutCancel(ctx), inv.Home, log, envelope, now, false) }
+		out.after, out.gate = background, gate
 	}
 	return out
+}
+
+// recordSilentFailure appends guard.error "hook.<kind>" for a failure the client
+// never sees; when the log cannot take it, the failure is counted for status.
+func recordSilentFailure(ctx context.Context, home string, in pipelineInputs, kind FailureKind) {
+	if home == "" {
+		return
+	}
+	rec, err := event.NewError(event.Envelope{ID: in.newID(), TS: in.now(), Version: in.version}, schema.EventError{Code: "hook." + string(kind)})
+	if err == nil {
+		var log *eventlog.Log
+		if log, err = eventlog.Open(eventlog.Config{Home: home, ChainID: chainID(home), OS: runtime.GOOS, Version: in.version, Now: in.now, NewID: in.newID}); err == nil {
+			err = log.Append(ctx, rec)
+		}
+	}
+	if err != nil {
+		countLogFailure(ctx, home, in.now())
+	}
 }
 
 // auditDecisionRef is the decision id in the form the event schema requires: Crockford base32

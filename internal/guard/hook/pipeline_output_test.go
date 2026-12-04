@@ -5,7 +5,9 @@ package hook
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,4 +56,27 @@ func TestPipelineMaintenanceBound(_ *testing.T) {
 	deadline <- time.Time{}
 	<-done
 	close(release)
+}
+
+// The maintenance deadline closes the write gate before exit, so an append or
+// state write in progress completes and none starts afterwards.
+func TestPipelineExitWaitsForMaintenanceWrite(t *testing.T) {
+	gate := newWriteGate(t.Context())
+	deadline, entered, release, done := make(chan time.Time), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var finished, cut atomic.Bool
+	out := &output{stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}, maintenanceDeadline: deadline, exit: func(int) { cut.Store(!finished.Load()); close(done) }}
+	go out.deliver(answer{gate: gate, after: func() {
+		_ = gate.write(func(context.Context) error { close(entered); <-release; finished.Store(true); return nil })
+	}})
+	<-entered
+	deadline <- time.Time{}
+	<-gate.ctx.Done()
+	close(release)
+	<-done
+	if cut.Load() {
+		t.Fatal("exit cut a maintenance write")
+	}
+	if gate.write(func(context.Context) error { return nil }) == nil {
+		t.Fatal("gate still open after exit")
+	}
 }

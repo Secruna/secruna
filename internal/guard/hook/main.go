@@ -49,6 +49,7 @@ type answer struct {
 	stderr  string
 	code    int
 	after   func()
+	gate    *writeGate // closed when after outlives its bound, before exit
 	timings *stepTimes
 }
 

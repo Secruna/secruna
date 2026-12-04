@@ -63,6 +63,37 @@ func saveDedup(ctx context.Context, home, key string, rec dedupRecord) error {
 	return errors.Join(err, lock.Release())
 }
 
+// dedupPruneBatch bounds the names one maintenance run examines.
+const dedupPruneBatch = 1024
+
+// pruneDedup removes duplicate records, their lock files and stray temporary
+// files older than one hour (§4 rule 6), so state/dedup stays bounded while no
+// sync process prunes it. A duplicate arrives within seconds of its first
+// delivery, so an hour-old lock file is no longer contended.
+func pruneDedup(gate *writeGate, home string, now time.Time) {
+	dir := filepath.Join(home, "state", "dedup")
+	f, err := os.Open(dir) //nolint:gosec // G304: a designed local state path.
+	if err != nil {
+		return
+	}
+	entries, _ := f.ReadDir(dedupPruneBatch)
+	_ = f.Close()
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil || !info.Mode().IsRegular() || now.Sub(info.ModTime()) < time.Hour {
+			continue
+		}
+		if gate.write(func(ctx context.Context) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return os.Remove(filepath.Join(dir, e.Name()))
+		}) != nil && gate.ctx.Err() != nil {
+			return
+		}
+	}
+}
+
 func readState(ctx context.Context, path string, v any) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err

@@ -4,11 +4,13 @@
 package hook
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -69,7 +71,7 @@ func TestMaintenanceCorruptState(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				maintenance(t.Context(), home, log, envelope, func() time.Time { return *stamp }, force)
+				maintenance(newWriteGate(t.Context()), home, log, envelope, func() time.Time { return *stamp }, force)
 				recs := pipelineRecords(t, home)
 				for _, rec := range recs {
 					raw, err := json.Marshal(rec)
@@ -110,7 +112,7 @@ func TestMaintenanceCorruptState(t *testing.T) {
 func TestMaintenanceSchedule(t *testing.T) {
 	home, log, envelope, stamp := maintenanceFixture(t)
 	now := func() time.Time { return *stamp }
-	maintenance(t.Context(), home, log, envelope, now, false)
+	maintenance(newWriteGate(t.Context()), home, log, envelope, now, false)
 	// An expired file created after this day's prune is kept until the next UTC day.
 	old := filepath.Join(home, "events", "2026-01-02.jsonl")
 	if err := os.WriteFile(old, nil, 0o600); err != nil {
@@ -120,12 +122,12 @@ func TestMaintenanceSchedule(t *testing.T) {
 		t.Fatal(err)
 	}
 	*stamp = stamp.Add(9 * time.Minute)
-	maintenance(t.Context(), home, log, envelope, now, false)
+	maintenance(newWriteGate(t.Context()), home, log, envelope, now, false)
 	if diff := cmp.Diff([]string{"removed"}, tamperStates(pipelineRecords(t, home))); diff != "" {
 		t.Fatal(diff)
 	}
 	*stamp = stamp.Add(time.Minute)
-	maintenance(t.Context(), home, log, envelope, now, false)
+	maintenance(newWriteGate(t.Context()), home, log, envelope, now, false)
 	if diff := cmp.Diff([]string{"removed", "unreadable"}, tamperStates(pipelineRecords(t, home))); diff != "" {
 		t.Fatal(diff)
 	}
@@ -133,9 +135,65 @@ func TestMaintenanceSchedule(t *testing.T) {
 		t.Fatalf("pruned twice on the same UTC day: %v", err)
 	}
 	*stamp = stamp.AddDate(0, 0, 1)
-	maintenance(t.Context(), home, log, envelope, now, false)
+	maintenance(newWriteGate(t.Context()), home, log, envelope, now, false)
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
 		t.Fatalf("next-day retention: %v", err)
+	}
+}
+
+// A finding keeps its path and loses only the credential-shaped part of it.
+func TestMaintenanceFindingPathRedacted(t *testing.T) {
+	home, log, envelope, stamp := maintenanceFixture(t)
+	marker := syntheticSecrets()["github_token:1"]
+	// Short absent paths: a long random temporary directory is itself redacted as high-entropy text.
+	base := filepath.Join(string(filepath.Separator), "absent", "acme")
+	plain, secret := filepath.Join(base, "settings.json"), filepath.Join(base, marker, "settings.json")
+	manifest := map[string]any{"installs": []any{map[string]any{"client": "claude-code", "files": []any{map[string]any{"path": plain}, map[string]any{"path": secret}}}}}
+	if err := writeState(t.Context(), filepath.Join(home, "state", "applied.json"), manifest); err != nil {
+		t.Fatal(err)
+	}
+	maintenance(newWriteGate(t.Context()), home, log, envelope, func() time.Time { return *stamp }, true)
+	tampers := recordsOfType(pipelineRecords(t, home), "guard.tamper.detected")
+	if len(tampers) != 1 {
+		t.Fatalf("tamper records=%d", len(tampers))
+	}
+	var paths []string
+	for _, f := range tampers[0]["tamper"].(map[string]any)["findings"].([]any) {
+		paths = append(paths, f.(map[string]any)["path"].(string))
+	}
+	if len(paths) != 2 || paths[0] != plain {
+		t.Fatalf("plain path not kept: %q", paths)
+	}
+	if strings.Contains(paths[1], marker) || !strings.Contains(paths[1], "[REDACTED:") || !strings.HasSuffix(paths[1], ".json") {
+		t.Fatalf("credential in path not redacted alone: %q", paths[1])
+	}
+}
+
+// Exit must not cut a maintenance write: closing the gate waits for the write in
+// progress and refuses every later one.
+func TestMaintenanceWriteNotCut(t *testing.T) {
+	gate := newWriteGate(t.Context())
+	entered, release, closed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var finished, early atomic.Bool
+	go func() {
+		_ = gate.write(func(context.Context) error {
+			close(entered)
+			<-release
+			finished.Store(true)
+			return nil
+		})
+	}()
+	<-entered
+	go func() { gate.close(); early.Store(!finished.Load()); close(closed) }()
+	<-gate.ctx.Done() // close has begun: it cancels before it waits
+	close(release)
+	<-closed
+	if early.Load() {
+		t.Fatal("close returned while a write was in progress")
+	}
+	ran := false
+	if err := gate.write(func(context.Context) error { ran = true; return nil }); err == nil || ran {
+		t.Fatal("write after close ran")
 	}
 }
 
@@ -157,7 +215,7 @@ func TestMaintenanceLockUnavailable(t *testing.T) {
 			} else if err := os.Mkdir(path, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			maintenance(t.Context(), home, log, envelope, func() time.Time { return *stamp }, true)
+			maintenance(newWriteGate(t.Context()), home, log, envelope, func() time.Time { return *stamp }, true)
 			errs := recordsOfType(pipelineRecords(t, home), "guard.error")
 			if len(errs) != 2 || errs[1]["error"].(map[string]any)["code"] != "maintenance.lock_unavailable" {
 				t.Errorf("lock refusal went unreported: %v", errs)

@@ -76,14 +76,19 @@ func (g localGrants) CreatePending(ctx context.Context, ref GrantRef) (string, e
 }
 
 // Maintenance is serialized across hook processes; the output owner separately caps
-// its wall time, including a filesystem operation that does not honour context.
-func maintenance(ctx context.Context, home string, log *eventlog.Log, envelope func() event.Envelope, now func() time.Time, force bool) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+// its wall time. Every write goes through gate, so the cap never cuts one in half.
+func maintenance(gate *writeGate, home string, log *eventlog.Log, envelope func() event.Envelope, now func() time.Time, force bool) {
+	if log == nil {
+		return
+	}
+	ctx := gate.ctx
+	appendRecord := func(rec event.Record) error {
+		return gate.write(func(ctx context.Context) error { return log.Append(ctx, rec) })
+	}
 	lock, err := fslock.Acquire(ctx, filepath.Join(home, "state", "maintenance.lock"), fslock.Options{Budget: time.Nanosecond, Sleep: func(time.Duration) {}})
 	if err != nil {
 		if rec, err := event.NewError(envelope(), schema.EventError{Code: "maintenance.lock_unavailable"}); err == nil {
-			_ = log.Append(ctx, rec)
+			_ = appendRecord(rec)
 		}
 		return
 	}
@@ -110,21 +115,24 @@ func maintenance(ctx context.Context, home string, log *eventlog.Log, envelope f
 		digest := conversationDigest(string(raw))
 		if len(findings) > 0 && digest != state.Digest {
 			rec, err := event.NewTamperDetected(envelope(), schema.Tamper{Trigger: "hook", Findings: findings})
-			if err != nil || log.Append(ctx, rec) != nil {
+			if err != nil || appendRecord(rec) != nil {
 				return
 			}
 		}
 		state.Digest = digest
 		state.LastCheck = stamp
+		pruneDedup(gate, home, stamp)
 	}
 	day := stamp.UTC().Format("2006-01-02")
 	if state.RetentionDay != day {
-		if _, err := log.Prune(ctx); err != nil {
+		if gate.write(func(ctx context.Context) error { _, err := log.Prune(ctx); return err }) != nil {
 			return
 		}
 		state.RetentionDay = day
 	}
-	_ = writeState(ctx, filepath.Join(home, "state", "tamper.json"), state)
+	_ = gate.write(func(ctx context.Context) error {
+		return writeState(ctx, filepath.Join(home, "state", "tamper.json"), state)
+	})
 }
 
 func tamperFindings(ctx context.Context, home string) []schema.TamperFinding {
@@ -147,6 +155,7 @@ func tamperFindings(ctx context.Context, home string) []schema.TamperFinding {
 		return nil
 	}
 	var findings []schema.TamperFinding
+	var set *secrets.Set // built on the first finding: a clean check pays nothing
 	count := 0
 	for _, install := range manifest.Installs {
 		for _, file := range install.Files {
@@ -176,7 +185,9 @@ func tamperFindings(ctx context.Context, home string) []schema.TamperFinding {
 				}
 			}
 			if state != "" {
-				var set *secrets.Set
+				if set == nil {
+					set = secrets.Default()
+				}
 				findings = append(findings, schema.TamperFinding{Client: install.Client, Path: set.Redact(file.Path, secrets.FormLog), State: state})
 			}
 		}

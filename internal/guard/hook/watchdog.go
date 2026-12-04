@@ -4,6 +4,7 @@
 package hook
 
 import (
+	"context"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -86,6 +87,9 @@ func (o *output) deliverLocked(a answer) bool {
 		select {
 		case <-done:
 		case <-deadline:
+			if a.gate != nil {
+				a.gate.close()
+			}
 		}
 	}
 	if a.timings != nil {
@@ -97,6 +101,38 @@ func (o *output) deliverLocked(a answer) bool {
 	o.exitOnce(code)
 
 	return true
+}
+
+// writeGate lets background work write only until the process decides to exit.
+// close cancels the work's context (a lock wait ends at its next back-off step),
+// waits for a write in progress and refuses later ones, so that exit never cuts
+// a log append, a prune or a state write in half.
+type writeGate struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	mu     sync.Mutex
+	closed bool
+}
+
+func newWriteGate(parent context.Context) *writeGate {
+	ctx, cancel := context.WithCancel(parent)
+	return &writeGate{ctx: ctx, cancel: cancel}
+}
+
+func (g *writeGate) write(f func(context.Context) error) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return context.Canceled
+	}
+	return f(g.ctx)
+}
+
+func (g *writeGate) close() {
+	g.cancel()
+	g.mu.Lock()
+	g.closed = true
+	g.mu.Unlock()
 }
 
 // exitOnce ends the process with code unless the process is already ending.

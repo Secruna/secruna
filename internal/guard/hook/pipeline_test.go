@@ -272,6 +272,85 @@ func TestPipelineDuplicateAndGolden(t *testing.T) {
 	}
 }
 
+// Two duplicate registrations fired at the same time give one record and two
+// identical answers: the per-key lock serialises them.
+func TestPipelineConcurrentDuplicate(t *testing.T) {
+	bin, home := pipelineBinary(t, ""), pipelineHome(t)
+	raw := nativePipelinePayload(t, []byte(`{"session_id":"acme","cwd":"/tmp","tool_name":"Bash","tool_input":{"command":"git push origin main"},"tool_use_id":"call-concurrent"}`))
+	type result struct {
+		Stdout, Stderr string
+		Code           int
+		Err            error
+	}
+	results := make(chan result, 2)
+	for range 2 {
+		cmd := exec.CommandContext(t.Context(), bin, "guard", "hook", "--client", "claude-code", "--event", "PreToolUse", "--home", home)
+		cmd.Env = append(cmd.Environ(), "SECRUNA_HOME="+home, "SECRUNA_UNATTENDED=1")
+		cmd.Stdin = bytes.NewReader(raw)
+		go func() {
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			err := cmd.Run()
+			if cmd.ProcessState != nil {
+				err = nil
+			}
+			results <- result{stdout.String(), stderr.String(), cmd.ProcessState.ExitCode(), err}
+		}()
+	}
+	first, second := <-results, <-results
+	if first.Err != nil || second.Err != nil {
+		t.Fatal(first.Err, second.Err)
+	}
+	if diff := cmp.Diff(first, second); diff != "" {
+		t.Fatalf("answers differ (-first +second): %s", diff)
+	}
+	if recs := pipelineRecords(t, home); len(recs) != 1 || recs[0]["type"] != "guard.decision" {
+		t.Fatalf("got %d records for two simultaneous deliveries: %v", len(recs), recs)
+	}
+}
+
+// Post and lifecycle events answer nothing and exit 0 whatever happens (§4 rule 1);
+// a failure on them is still recorded, so a lost outcome is not read as success.
+func TestPipelineSilentFailureRecorded(t *testing.T) {
+	raw := bytes.Repeat([]byte("x"), 9<<20)
+	for _, event := range []string{"PostToolUse", "PostToolUseFailure", "SessionStart", "ConfigChange"} {
+		t.Run(event, func(t *testing.T) {
+			home := pipelineHome(t)
+			in := pipelineInputs{
+				env: func(string) string { return "" }, version: "0.0.0-test",
+				now:   func() time.Time { return time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC) },
+				newID: func() string { return "evt_00000000000000000000000001" },
+			}
+			got := runPipeline(t.Context(), Invocation{Client: "claude-code", Event: event, Home: home}, bytes.NewReader(raw), in)
+			if got.kind != "" || got.stdout != "" || got.stderr != "" || got.code != 0 {
+				t.Fatalf("answer: %+v", got)
+			}
+			errs := recordsOfType(pipelineRecords(t, home), "guard.error")
+			if len(errs) != 1 || errs[0]["error"].(map[string]any)["code"] != "hook.input_too_large" {
+				t.Fatalf("failure not recorded: %v", errs)
+			}
+		})
+	}
+	t.Run("log not writable", func(t *testing.T) {
+		home := pipelineHome(t)
+		if err := os.WriteFile(filepath.Join(home, "events"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		in := pipelineInputs{
+			env: func(string) string { return "" }, version: "0.0.0-test",
+			now:   func() time.Time { return time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC) },
+			newID: func() string { return "evt_00000000000000000000000001" },
+		}
+		got := runPipeline(t.Context(), Invocation{Client: "claude-code", Event: "PostToolUse", Home: home}, bytes.NewReader(raw), in)
+		var counted struct {
+			Count int `json:"count"`
+		}
+		if present, err := readState(t.Context(), filepath.Join(home, "state", "log-failures.json"), &counted); got.code != 0 || err != nil || !present || counted.Count != 1 {
+			t.Fatalf("unlogged failure not counted: answer=%+v present=%t err=%v count=%d", got, present, err, counted.Count)
+		}
+	})
+}
+
 func TestPipelinePostOutcome(t *testing.T) {
 	bin := pipelineBinary(t, "")
 	for _, tc := range []struct{ event, outcome string }{

@@ -44,6 +44,60 @@ func TestDedupWindowAndAnswer(t *testing.T) {
 	}
 }
 
+// Records and their lock files are removed after one hour; younger ones and
+// anything that is not a regular file stay.
+func TestDedupPrune(t *testing.T) {
+	seed := func(t *testing.T, home string, now time.Time) {
+		t.Helper()
+		dir := filepath.Join(home, "state", "dedup")
+		if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range []struct {
+			name string
+			age  time.Duration
+		}{{"old", time.Hour}, {"old.lock", 2 * time.Hour}, {"young", time.Hour - time.Second}, {"young.lock", time.Minute}} {
+			path := filepath.Join(dir, f.name)
+			if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(path, now.Add(-f.age), now.Add(-f.age)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	left := func(t *testing.T, home string) []string {
+		t.Helper()
+		entries, err := os.ReadDir(filepath.Join(home, "state", "dedup"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		return names
+	}
+	want := []string{"sub", "young", "young.lock"}
+	t.Run("direct", func(t *testing.T) {
+		now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+		home := t.TempDir()
+		seed(t, home, now)
+		pruneDedup(newWriteGate(t.Context()), home, now)
+		if diff := cmp.Diff(want, left(t, home)); diff != "" {
+			t.Fatal(diff)
+		}
+	})
+	t.Run("maintenance", func(t *testing.T) {
+		home, log, envelope, stamp := maintenanceFixture(t)
+		seed(t, home, *stamp)
+		maintenance(newWriteGate(t.Context()), home, log, envelope, func() time.Time { return *stamp }, false)
+		if diff := cmp.Diff(want, left(t, home)); diff != "" {
+			t.Fatal(diff)
+		}
+	})
+}
+
 func TestDedupCursorKey(t *testing.T) {
 	key := dedupKey("cursor", "", "beforeShellExecution", "generation-1", "git status")
 	if len(key) != 32 {
