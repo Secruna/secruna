@@ -16,7 +16,7 @@ There is no shell quoting syntax. JUnit and Markdown are always requested.
 
 For PR builds, use a checkout containing the merge commit and its first parent
 (for example `fetchDepth: 2`). The base helper extracts configuration from that
-parent. Set `advancedSecurity: true` to request SARIF, then add a separate
+parent. A pull-request build whose source version is not a merge commit is refused. Set `advancedSecurity: true` to request SARIF, then add a separate
 `AdvancedSecurity-Publish@1` step with `condition: always()` and
 `inputs.sarifsInputDirectory: $(SecrunaSarifDirectory)`. This requires Advanced
 Security on the organisation; this extension does not enable that service.
@@ -37,8 +37,6 @@ Packaging an unprovisioned extension is possible; running its task is refused.
 Catalogue publication and real-platform verification are not done yet.
 
 Offline integration check (Bash, Python 3, Node, Git, tar and the installed pinned
-dependencies required): build the scanner with `tools/go build -o
-.cache/secruna ./cmd/secruna`, then run `bash
-integrations/ci/test/azure_task_test.sh .cache/secruna`. The harness uses a local
+dependencies required): `make test-azure`, which `make check` runs. The harness uses a local
 archive and a curl fixture, never a release service. Dependency licence and platform
 checks are still outstanding.

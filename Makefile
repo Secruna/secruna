@@ -132,6 +132,15 @@ test: test-go test-snapshot-feed ## G4: go test -race, snapshot feed guards
 test-snapshot-feed:
 	@python3 -B tools/snapshot_feed_test.py
 
+# The Azure DevOps task end to end: pinned tfx packaging, the Node handler, the rendered installer
+# (local release fixtures only), the base helper and the real scanner. Needs Node, Python 3 and Git.
+.PHONY: test-azure
+test-azure:
+	@echo "== test-azure: SecrunaScan task against the weakening and clean fixtures"
+	@$(PNPM) --dir $(AZURE) install --frozen-lockfile
+	@mkdir -p .cache && $(GO) build -trimpath -o .cache/azure-task-secruna ./cmd/secruna
+	@bash integrations/ci/test/azure_task_test.sh .cache/azure-task-secruna
+
 test-go:
 	@echo "== test: go test -race"
 	@PATH="$(BIN)/.venv/bin:$$PATH" $(GO) test -race -timeout 30m ./...
@@ -524,11 +533,17 @@ vuln: repo-checks ## G8: govulncheck, osv-scanner and pnpm audit; needs the netw
 	@"$(BIN)/govulncheck" ./...
 	@echo "== vuln: osv-scanner (Azure extension lock): critical, high or unknown severity fails"
 	@mkdir -p .cache && rm -f .cache/osv-azure.json
-	@code=0; "$(BIN)/osv-scanner" scan source --format json --output-file .cache/osv-azure.json \
+	@code=0; "$(BIN)/osv-scanner" scan source --format json --all-packages --output-file .cache/osv-azure.json \
 			--lockfile $(AZURE)/pnpm-lock.yaml >.cache/osv-azure.log 2>&1 || code=$$?; \
 		if [ "$$code" -ne 0 ] && [ "$$code" -ne 1 ]; then \
 			cat .cache/osv-azure.log; echo "vuln: osv-scanner could not run (exit code $$code)"; exit 2; \
 		fi
+	@# The lock holds two YAML documents (pnpm itself, then the extension's graph); an empty or partial
+	@# report passes the evaluator, so the report must list packages of the second document.
+	@for name in azure-pipelines-task-lib tfx-cli; do \
+		jq -e --arg n "$$name" '[.results[].packages[].package.name] | index($$n)' .cache/osv-azure.json >/dev/null \
+			|| { echo "vuln: osv-scanner did not scan $$name from $(AZURE)/pnpm-lock.yaml"; exit 2; }; \
+	done
 	@"$(CHECKS)" vulns -report .cache/osv-azure.json
 	@echo "== vuln: pnpm audit --prod (Azure extension: any severity fails)"
 	@$(PNPM) --dir $(AZURE) audit --prod
@@ -568,7 +583,7 @@ secrets: ## G10: gitleaks over the history and over uncommitted changes
 	@echo "== secrets: gitleaks (unstaged changes)"
 	@"$(BIN)/gitleaks" git --no-banner --redact --exit-code 1 --pre-commit .
 
-check: lint type test scan-core scan-conformance build generated deps negative-controls required-tests claims names names-self-test ownerids commit-messages workflows vuln licences secrets ## all gates
+check: lint type test test-azure scan-core scan-conformance build generated deps negative-controls required-tests claims names names-self-test ownerids commit-messages workflows vuln licences secrets ## all gates
 	@echo "check: all gates passed"
 
 # The measurement of the CI job bench-scan (.github/workflows/bench.yml) with the M1 budgets of
