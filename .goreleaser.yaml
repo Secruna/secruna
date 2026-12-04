@@ -173,7 +173,6 @@ dockers:
       - "--label=org.opencontainers.image.version={{ .Version }}"
       - "--label=org.opencontainers.image.revision={{ .FullCommit }}"
       - "--label=org.opencontainers.image.created={{ .CommitDate }}"
-      - "--label=org.opencontainers.image.licenses=Apache-2.0"
       - "--build-arg=SOURCE_DATE_EPOCH={{ .CommitTimestamp }}"
     extra_files: [LICENSE, NOTICE, THIRD_PARTY_NOTICES, integrations/ci/secruna-pr-base]
   - id: secruna-ci-linux-arm64
@@ -193,7 +192,6 @@ dockers:
       - "--label=org.opencontainers.image.version={{ .Version }}"
       - "--label=org.opencontainers.image.revision={{ .FullCommit }}"
       - "--label=org.opencontainers.image.created={{ .CommitDate }}"
-      - "--label=org.opencontainers.image.licenses=Apache-2.0"
       - "--build-arg=SOURCE_DATE_EPOCH={{ .CommitTimestamp }}"
     extra_files: [LICENSE, NOTICE, THIRD_PARTY_NOTICES, integrations/ci/secruna-pr-base]
 
