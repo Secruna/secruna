@@ -16,8 +16,13 @@ import (
 	"github.com/secruna/secruna/pkg/sign/keysets"
 )
 
-// testNowVar sets the hook's clock in a benchlock build (guard-runtime §20.3).
-const testNowVar = "SECRUNA_TEST_NOW"
+const (
+	// testNowVar sets the hook's clock in a benchlock build (guard-runtime §20.3).
+	testNowVar = "SECRUNA_TEST_NOW"
+	// tearPauseVar splits each log write with a pause in a benchlock build for the kill test (§20.3).
+	tearPauseVar = "SECRUNA_TEST_TEAR_PAUSE"
+	maxTearPause = time.Second
+)
 
 // benchlockActive reports whether this build honours SECRUNA_TEST_NOW and writes the lock hold
 // times: a build with the tags benchlock and testkeys. The pipeline tests the constant TestKeys at
@@ -61,9 +66,24 @@ func testClock(on bool, env func(string) string, clock func() time.Time) (func()
 	return func() time.Time { return base.Add(clock().Sub(start)) }, nil
 }
 
+// testTearPause reads SECRUNA_TEST_TEAR_PAUSE (0 to 1s); an unparsable or out-of-range value is
+// an error, never silently ignored.
+func testTearPause(env func(string) string) (time.Duration, error) {
+	v := env(tearPauseVar)
+	if v == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 || d > maxTearPause {
+		return 0, errors.New("hook: " + tearPauseVar + " is not a duration up to 1s")
+	}
+	return d, nil
+}
+
 // withBenchlock runs the pipeline. In a benchlock build (on) it sets the clock from SECRUNA_TEST_NOW
-// (unparsable: input_invalid, which blocks) and, after the pipeline appended, writes the log's lock
-// hold times to stderr as one JSON line {"lock_hold_ns":[…]}.
+// and the split-write pause from SECRUNA_TEST_TEAR_PAUSE (unparsable: input_invalid, which blocks)
+// and, after the pipeline appended, writes the log's lock hold times to stderr as one JSON line
+// {"lock_hold_ns":[…]}.
 func withBenchlock(on bool, stderr io.Writer, in pipelineInputs, run func(pipelineInputs) answer) answer {
 	if !on {
 		return run(in)
@@ -72,7 +92,12 @@ func withBenchlock(on bool, stderr io.Writer, in pipelineInputs, run func(pipeli
 	if err != nil {
 		return failure(FailureInputInvalid)
 	}
+	pause, err := testTearPause(in.env)
+	if err != nil {
+		return failure(FailureInputInvalid)
+	}
 	in.now = now
+	in.tearPause = pause
 	var log *eventlog.Log
 	in.opened = func(l *eventlog.Log) { log = l }
 	out := run(in)

@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -93,6 +95,15 @@ func TestKillRecoveryLeavesAVerifyingChain(t *testing.T) {
 func TestKillNegativeControls(t *testing.T) {
 	t.Parallel()
 
+	t.Run("kills without a torn tail", func(t *testing.T) {
+		t.Parallel()
+
+		rep := killReport{Kills: 200, logScan: logScan{Records: 20}, Verify: "chain intact · 20 records"}
+		if v := killViolations(rep, 200); !strings.Contains(strings.Join(v, "\n"), "no torn tail recovered") {
+			t.Fatalf("kills without crash recovery passed: %q", v)
+		}
+	})
+
 	t.Run("no recovery after the last kill", func(t *testing.T) {
 		t.Parallel()
 
@@ -158,10 +169,50 @@ func TestKillDelaysAreDeterministicAndBounded(t *testing.T) {
 func TestKillFlagsOutOfRangeAreUsageErrors(t *testing.T) {
 	t.Parallel()
 
-	for _, args := range [][]string{{"--kills", "0"}, {"--kills", "100000"}, {"--workers", "0"}, {"--max-delay", "-1s"}, {"--max-delay", "11s"}, {"extra"}} {
+	for _, args := range [][]string{{"--kills", "0"}, {"--kills", "100000"}, {"--workers", "0"}, {"--max-delay", "-1s"}, {"--max-delay", "11s"}, {"--tear-pause", "-1ms"}, {"--tear-pause", "2s"}, {"extra"}} {
 		var stdout, stderr bytes.Buffer
 		if code := killCmd(t.Context(), args, &stdout, &stderr); code != exitUsage {
 			t.Errorf("kill %q: exit %d, want %d", args, code, exitUsage)
 		}
+	}
+}
+
+// TestTearEnv: the kill test asks a benchlock hook to split its write; no pause asks for nothing.
+func TestTearEnv(t *testing.T) {
+	t.Parallel()
+
+	if got := tearEnv(0); len(got) != 0 {
+		t.Errorf("tearEnv(0) = %q, want none", got)
+	}
+
+	if got := tearEnv(25 * time.Millisecond); len(got) != 1 || got[0] != "SECRUNA_TEST_TEAR_PAUSE=25ms" {
+		t.Errorf("tearEnv(25ms) = %q", got)
+	}
+}
+
+// TestKillEndToEnd runs the real benchlock hook binary under SIGKILL and proves that default
+// split-write settings recover at least one torn tail and leave an intact chain (§8.6, §20.3).
+func TestKillEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	bin, goTool := filepath.Join(t.TempDir(), "secruna"), "../go"
+	if runtime.GOOS == "windows" {
+		bin, goTool = bin+".exe", "go"
+	}
+
+	build := exec.CommandContext(t.Context(), goTool, "build", "-tags="+hookBuildTags, "-o", bin, "../../cmd/secruna")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v: %s", err, out)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := killCmd(t.Context(), []string{"--binary", bin, "--kills", "40", "--workers", "4"}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("kill exited %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
+	}
+
+	out := stdout.String()
+	t.Log("\n" + out)
+	if !strings.Contains(out, "chain intact") || strings.Contains(out, "torn tails recovered 0") || !strings.Contains(out, "\npass\n") {
+		t.Fatalf("unexpected kill output:\n%s", out)
 	}
 }

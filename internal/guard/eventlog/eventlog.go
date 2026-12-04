@@ -62,6 +62,9 @@ type Config struct {
 	NewID func() string
 	// Lock tunes the lock; the zero value is the design's.
 	Lock fslock.Options
+	// TearPause, in a benchlock build only, splits each record write in two with a pause between,
+	// so that a SIGKILL during the pause leaves a torn tail (§8.6, §20.3).
+	TearPause time.Duration
 }
 
 // Log is the local event log of one $SECRUNA_HOME. Its methods are safe for concurrent use by
@@ -70,6 +73,8 @@ type Log struct {
 	cfg Config
 	// sync is (*os.File).Sync; tests count calls.
 	sync func(*os.File) error
+	// sleep is time.Sleep; tests inject a recorder.
+	sleep func(time.Duration)
 	// recordHolds is set in a build with the tag benchlock: Append records the lock hold time,
 	// from the lock acquired to the lock released, in holds (§8.5, §20.3).
 	recordHolds bool
@@ -138,7 +143,7 @@ func Open(cfg Config) (*Log, error) {
 		}
 	}
 
-	return &Log{cfg: cfg, sync: (*os.File).Sync, recordHolds: benchlockBuild()}, nil
+	return &Log{cfg: cfg, sync: (*os.File).Sync, sleep: time.Sleep, recordHolds: benchlockBuild()}, nil
 }
 
 func (l *Log) path(dir, name string) string { return filepath.Join(l.cfg.Home, dir, name) }
@@ -297,7 +302,7 @@ func (l *Log) write(h head, p prepared) (head, *os.File, error) {
 	}
 
 	var info os.FileInfo
-	if _, err = f.Write(append(line, '\n')); err == nil {
+	if err = l.writeLine(f, append(line, '\n')); err == nil {
 		info, err = f.Stat()
 	}
 
@@ -315,6 +320,27 @@ func (l *Log) write(h head, p prepared) (head, *os.File, error) {
 	}
 
 	return next, f, nil
+}
+
+// writeLine appends one complete record line. In a benchlock build with TearPause set, it writes
+// the line in two halves with the pause between so that a SIGKILL can tear the tail (§8.6, §20.3).
+func (l *Log) writeLine(f *os.File, full []byte) error {
+	if l.recordHolds && l.cfg.TearPause > 0 && len(full) > 1 {
+		mid := len(full) / 2
+		if _, err := f.Write(full[:mid]); err != nil {
+			return err
+		}
+
+		l.sleep(l.cfg.TearPause)
+
+		_, err := f.Write(full[mid:])
+
+		return err
+	}
+
+	_, err := f.Write(full)
+
+	return err
 }
 
 // syncFile fsyncs a daily file: the only fsync under the lock, once per day change.

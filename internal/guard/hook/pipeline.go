@@ -35,13 +35,14 @@ import (
 )
 
 type pipelineInputs struct {
-	failures *failures // nil: a fresh one
-	env      func(string) string
-	version  string
-	now      func() time.Time
-	newID    func() string
-	timings  *stepTimes
-	opened   func(*eventlog.Log) // set by the benchlock seam (benchlock.go)
+	failures  *failures // nil: a fresh one
+	env       func(string) string
+	version   string
+	now       func() time.Time
+	newID     func() string
+	timings   *stepTimes
+	opened    func(*eventlog.Log) // set by the benchlock seam (benchlock.go)
+	tearPause time.Duration       // set by the benchlock seam (benchlock.go)
 }
 
 func pipeline(inv Invocation, env func(string) string, version string, timings *stepTimes, known *failures) answer {
@@ -123,7 +124,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		return answer{}
 	}
 	stamp := now()
-	log, err := eventlog.Open(eventlog.Config{Home: inv.Home, ChainID: chainID(inv.Home), OS: runtime.GOOS, Version: in.version, Now: now, NewID: newID})
+	log, err := eventlog.Open(eventlog.Config{Home: inv.Home, ChainID: chainID(inv.Home), OS: runtime.GOOS, Version: in.version, Now: now, NewID: newID, TearPause: in.tearPause})
 	if err != nil {
 		if p.handling != handleEvaluate {
 			countLogFailure(ctx, inv.Home, stamp)

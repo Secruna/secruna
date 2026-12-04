@@ -20,8 +20,10 @@ import (
 
 // Limits of the kill test (guard-runtime §20.3, §8.6).
 const (
-	maxKills        = 10000
-	attemptsPerKill = 50 // a run that kills too rarely stops instead of spinning
+	maxKills         = 10000
+	attemptsPerKill  = 50 // a run that kills too rarely stops instead of spinning
+	defaultTearPause = 50 * time.Millisecond
+	maxTearPause     = time.Second
 )
 
 // killConfig is everything runKill needs; the processes and the verifier are injected.
@@ -140,14 +142,26 @@ func killViolations(rep killReport, want int) []string {
 	if rep.DuplicateSeq > 0 {
 		v = append(v, fmt.Sprintf("%d duplicate seq", rep.DuplicateSeq))
 	}
+	if rep.TornTails < 1 {
+		v = append(v, "no torn tail recovered: kills did not exercise crash recovery")
+	}
 
 	return append(v, verifyViolation(rep.Verify, rep.VerifyExit)...)
 }
 
+// tearEnv returns the hook environment for a split-write pause; zero asks for nothing.
+func tearEnv(d time.Duration) []string {
+	if d <= 0 {
+		return nil
+	}
+
+	return []string{"SECRUNA_TEST_TEAR_PAUSE=" + d.String()}
+}
+
 // killHook runs hook n of bin against home and sends it SIGKILL after the delay.
-func killHook(bin, home string) func(context.Context, int, time.Duration) (bool, error) {
+func killHook(bin, home string, env ...string) func(context.Context, int, time.Duration) (bool, error) {
 	return func(ctx context.Context, n int, after time.Duration) (bool, error) {
-		cmd := hookCmd(ctx, bin, home, eventOf(n), hookPayload(eventOf(n), n))
+		cmd := hookCmd(ctx, bin, home, eventOf(n), hookPayload(eventOf(n), n), env...)
 		cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 
 		if err := cmd.Start(); err != nil {
@@ -175,19 +189,21 @@ func eventOf(n int) string {
 	return "PreToolUse"
 }
 
-// killCmd is `benchhook kill --kills 200 [--workers 8] [--max-delay 30ms] [--binary FILE]`.
+// killCmd is `benchhook kill --kills 200 [--workers 8] [--max-delay 30ms] [--tear-pause 50ms] [--binary FILE]`.
 func killCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("kill", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	kills := fs.Int("kills", 200, "hooks to end with SIGKILL")
 	workers := fs.Int("workers", 8, "parallel goroutines")
 	maxDelay := fs.Duration("max-delay", 0, "each hook is killed after a delay below this (0: 1.5 × the slowest of 5 unkilled hooks)")
+	tearPause := fs.Duration("tear-pause", defaultTearPause, "split-write pause in benchlock hooks (0 to 1s)")
 	seed := fs.Uint64("seed", 1, "seed of the kill delays")
 	binary := fs.String("binary", "", "the secruna binary (default: build one with -tags "+hookBuildTags+")")
 
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *kills < 1 || *kills > maxKills ||
-		*workers < 1 || *workers > maxWorkers || *maxDelay < 0 || *maxDelay > 10*time.Second {
-		return fail(stderr, exitUsage, "kill: --kills 1-%d, --workers 1-%d, --max-delay 0 (calibrate) to 10s", maxKills, maxWorkers)
+		*workers < 1 || *workers > maxWorkers || *maxDelay < 0 || *maxDelay > 10*time.Second ||
+		*tearPause < 0 || *tearPause > maxTearPause {
+		return fail(stderr, exitUsage, "kill: --kills 1-%d, --workers 1-%d, --max-delay 0 (calibrate) to 10s, --tear-pause 0 to %v", maxKills, maxWorkers, maxTearPause)
 	}
 
 	bin, home, tmp, err := benchEnv(ctx, *binary, stderr)
@@ -197,13 +213,15 @@ func killCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, exitFail, "kill: %v", err)
 	}
 
+	env := tearEnv(*tearPause)
+
 	const calibration = 5
 
 	calibrated := 0
 	if *maxDelay == 0 { // spread the kills over a whole hook's life, so that some land in its write
 		calibrated = calibration
 		for n := range calibration {
-			s, err := timeProcess(ctx, hookCmd(ctx, bin, home, "PreToolUse", hookPayload("PreToolUse", -2-n)))
+			s, err := timeProcess(ctx, hookCmd(ctx, bin, home, "PreToolUse", hookPayload("PreToolUse", -2-n), env...))
 			if err != nil {
 				return fail(stderr, exitFail, "kill: calibration: %v", err)
 			}
@@ -216,7 +234,7 @@ func killCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	cfg := killConfig{
 		Kills: *kills, Workers: *workers, MaxDelay: *maxDelay, Seed: *seed, Home: home,
-		Spawn:  killHook(bin, home),
+		Spawn:  killHook(bin, home, env...),
 		Verify: verifyLog(home),
 		Final: func(ctx context.Context) error {
 			_, err := timeProcess(ctx, hookCmd(ctx, bin, home, "PreToolUse", hookPayload("PreToolUse", -1)))

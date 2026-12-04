@@ -5,6 +5,11 @@ package hook
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -12,6 +17,133 @@ import (
 
 	"github.com/secruna/secruna/internal/guard/eventlog"
 )
+
+// TestPipelineReleaseClock exercises the actual gate, including benchlock without testkeys.
+// This integration test brackets each real child process with the host clock.
+func TestPipelineReleaseClock(t *testing.T) {
+	for _, tags := range []string{"", "benchlock", "testkeys", "benchlock,testkeys"} {
+		t.Run("tags="+tags, func(t *testing.T) {
+			bin := pipelineBinary(t, tags)
+			if tags == "" {
+				raw, err := os.ReadFile(bin)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range []string{testNowVar, tearPauseVar} {
+					if bytes.Contains(raw, []byte(name)) {
+						t.Fatalf("release binary contains %s", name)
+					}
+				}
+			}
+			for _, value := range []string{"2001-01-01T23:59:59Z", "invalid"} {
+				t.Run(value, func(t *testing.T) {
+					home := permissiveHome(t)
+					start := time.Now()
+					_, stderr, code := runHookEnv(t, bin, home, 1, map[string]string{testNowVar: value})
+					end := time.Now()
+					records := pipelineRecords(t, home)
+					if tags == "benchlock,testkeys" && value == "invalid" {
+						if code != exitFailClosed || len(records) != 0 {
+							t.Fatalf("invalid clock: exit=%d records=%d", code, len(records))
+						}
+						return
+					}
+					if code != 0 || len(records) != 1 {
+						t.Fatalf("hook: exit=%d records=%d stderr=%q", code, len(records), stderr)
+					}
+					if tags == "benchlock,testkeys" {
+						start = time.Date(2001, 1, 1, 23, 59, 59, 0, time.UTC)
+						end = start.Add(LocalDeadline)
+					} else if strings.Contains(stderr, "lock_hold_ns") {
+						t.Fatal("release clock build enabled benchlock output")
+					}
+					if err := recordClockViolation(records[0], start, end); err != nil {
+						t.Fatal(err)
+					}
+				})
+			}
+		})
+	}
+}
+
+func recordClockViolation(record map[string]any, start, end time.Time) error {
+	stamp, ok := record["ts"].(string)
+	ts, err := time.Parse(time.RFC3339Nano, stamp)
+	// Records truncate to milliseconds; compare at that same precision.
+	if !ok || err != nil || ts.Before(start.Truncate(time.Millisecond)) || ts.After(end) {
+		return fmt.Errorf("record clock %q outside process interval [%s, %s]", stamp, start, end)
+	}
+	return nil
+}
+
+// A release gate accidentally enabled in pipeline must fail the same timestamp assertion.
+func TestPipelineReleaseClockNegativeControl(t *testing.T) {
+	t.Parallel()
+	if err := recordClockViolation(map[string]any{"ts": "2001-01-01T23:59:59Z"}, realNow(), realNow()); err == nil {
+		t.Fatal("the release-clock assertion accepted the benchmark clock")
+	}
+}
+
+// Build deliberately broken gates without editing the source tree. The same record-clock
+// assertion must reject both an unconditional seam and benchlock without testkeys.
+func TestPipelineReleaseClockBrokenBuilds(t *testing.T) {
+	source, err := os.ReadFile("pipeline.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const gate = "if keysets.TestKeys && benchlockActive() {"
+	if bytes.Count(source, []byte(gate)) != 1 {
+		t.Fatal("expected exactly one pipeline benchlock gate to mutate")
+	}
+	for _, mutation := range []struct{ condition, tags string }{{"true", ""}, {"benchlockBuild()", "benchlock"}} {
+		t.Run(mutation.condition, func(t *testing.T) {
+			dir := t.TempDir()
+			root, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = root.Close() }()
+			replacement := filepath.Join(dir, "pipeline.go")
+			broken := bytes.Replace(source, []byte(gate), []byte("if "+mutation.condition+" {"), 1)
+			if err := root.WriteFile("pipeline.go", broken, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			original, err := filepath.Abs("pipeline.go")
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(map[string]any{"Replace": map[string]string{original: replacement}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			overlay := filepath.Join(dir, "overlay.json")
+			if err := root.WriteFile("overlay.json", raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			bin, goTool := filepath.Join(dir, "secruna"), "../../../tools/go"
+			if runtime.GOOS == "windows" {
+				bin, goTool = bin+".exe", "go"
+			}
+			cmd := exec.CommandContext(t.Context(), goTool, "build", "-overlay="+overlay, "-tags="+mutation.tags, "-o", bin, "../../../cmd/secruna")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("build broken gate: %v: %s", err, out)
+			}
+			home := permissiveHome(t)
+			start := time.Now()
+			_, stderr, code := runHookEnv(t, bin, home, 1, map[string]string{testNowVar: "2001-01-01T23:59:59Z"})
+			end := time.Now()
+			records := pipelineRecords(t, home)
+			if code != 0 || len(records) != 1 {
+				t.Fatalf("broken build did not reach append: exit=%d records=%d stderr=%q", code, len(records), stderr)
+			}
+			if err := recordClockViolation(records[0], start, end); err == nil {
+				t.Fatal("release-clock assertion missed the broken pipeline gate")
+			} else {
+				t.Logf("broken pipeline gate rejected: %v", err)
+			}
+		})
+	}
+}
 
 // realNow stands in for time.Now: the unit tests use no real clock.
 func realNow() time.Time { return time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC) }
@@ -143,5 +275,47 @@ func TestBenchlockWritesHoldTimes(t *testing.T) {
 
 	if got, want := stderr.String(), `{"lock_hold_ns":[]}`+"\n"; got != want {
 		t.Fatalf("stderr = %q, want %q", got, want)
+	}
+}
+
+func envOf(vars map[string]string) func(string) string {
+	return func(key string) string { return vars[key] }
+}
+
+// TestTearPauseReachesThePipeline: a benchlock build passes SECRUNA_TEST_TEAR_PAUSE to the log
+// config; a build without the seam never does (§20.3 kill test).
+func TestTearPauseReachesThePipeline(t *testing.T) {
+	t.Parallel()
+
+	env := envOf(map[string]string{tearPauseVar: "25ms"})
+	for _, on := range []bool{true, false} {
+		var got time.Duration
+		var stderr bytes.Buffer
+		withBenchlock(on, &stderr, pipelineInputs{env: env, now: realNow}, func(in pipelineInputs) answer {
+			got = in.tearPause
+			return answer{}
+		})
+
+		if want := map[bool]time.Duration{true: 25 * time.Millisecond}[on]; got != want {
+			t.Errorf("benchlock %v: tear pause %v, want %v", on, got, want)
+		}
+	}
+}
+
+// TestTearPauseInvalidRefuses (S3): a value that is not a duration from 0 to 1s blocks through
+// input_invalid; the pipeline does not run.
+func TestTearPauseInvalidRefuses(t *testing.T) {
+	t.Parallel()
+
+	for _, v := range []string{"soon", "-1ms", "2s", "25"} {
+		var stderr bytes.Buffer
+		out := withBenchlock(true, &stderr, pipelineInputs{env: envOf(map[string]string{tearPauseVar: v}), now: realNow}, func(pipelineInputs) answer {
+			t.Errorf("the pipeline ran with %s=%q", tearPauseVar, v)
+			return answer{}
+		})
+
+		if out.kind != FailureInputInvalid {
+			t.Errorf("%s=%q: answer kind %q, want %q", tearPauseVar, v, out.kind, FailureInputInvalid)
+		}
 	}
 }
