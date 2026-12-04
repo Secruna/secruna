@@ -773,6 +773,9 @@ func TestMakeCheckOnSquashedFixture(t *testing.T) {
 func TestMakeCheckRefusesLinkConflict(t *testing.T) {
 	t.Parallel()
 	source, dir := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(source, "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	(repo{t: t, dir: dir}).write("Makefile", "check:\n\t@true\n")
 	if err := os.Mkdir(filepath.Join(dir, "bin"), 0o700); err != nil {
 		t.Fatal(err)
@@ -780,6 +783,65 @@ func TestMakeCheckRefusesLinkConflict(t *testing.T) {
 	if err := makeCheck(context.Background(), source, dir, io.Discard); err == nil {
 		t.Fatal("an unusable tool link was accepted")
 	}
+}
+
+func TestMakeCheckMissingToolsAndOptionalCaches(t *testing.T) {
+	t.Parallel()
+
+	t.Run("missing source bin fails closed", func(t *testing.T) {
+		t.Parallel()
+		source, dir := t.TempDir(), t.TempDir()
+		(repo{t: t, dir: dir}).write("Makefile", "check:\n\t@touch ran\n")
+		if err := makeCheck(context.Background(), source, dir, io.Discard); err == nil {
+			t.Fatal("missing source bin was accepted")
+		}
+		if _, err := os.Stat(filepath.Join(dir, "ran")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("make check ran without source bin (stat err: %v)", err)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, "bin")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("dangling bin link left behind (lstat err: %v)", err)
+		}
+	})
+
+	t.Run("missing optional caches leave no dangling symlinks", func(t *testing.T) {
+		t.Parallel()
+		source, dir := t.TempDir(), t.TempDir()
+		(repo{t: t, dir: source}).write("bin/marker", "fixture")
+		(repo{t: t, dir: dir}).write("Makefile", "check:\n\t@test -f bin/marker\n\t@test ! -L .cache/go-mod\n\t@test ! -L .cache/go-build\n\t@mkdir -p .cache/go-build\n\t@touch checked\n")
+		if err := makeCheck(context.Background(), source, dir, io.Discard); err != nil {
+			t.Fatalf("makeCheck without optional caches failed: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "checked")); err != nil {
+			t.Fatalf("make check did not complete: %v", err)
+		}
+	})
+}
+
+func TestMakeCheckIsolatesEnvironment(t *testing.T) {
+	r := cleanRepo(t)
+	r.write(".gitignore", "bin/\n.cache/\n")
+	r.write("Makefile", "check:\n\t@test -z \"$$GIT_DIR\" -a -z \"$$GIT_WORK_TREE\" -a -z \"$$BIN\" -a -z \"$$DEPS_BASE\" -a -z \"$$GOLANGCI_LINT_CACHE\"\n\t@case \"$$MAKEFLAGS\" in *-k*) exit 1 ;; esac\n\t@test \"$$(git rev-list --count HEAD)\" = \"1\"\n\t@echo squashed-check-ok\n")
+	r.commit("build: fixture env gate")
+	r.write("bin/marker", "fixture")
+
+	other := cleanRepo(t)
+	t.Setenv("GIT_DIR", filepath.Join(other.dir, ".git"))
+	t.Setenv("GIT_WORK_TREE", other.dir)
+	t.Setenv("BIN", "/no/such/bin")
+	t.Setenv("DEPS_BASE", "deadbeef")
+	t.Setenv("GOLANGCI_LINT_CACHE", "/no/such/cache")
+	t.Setenv("MAKEFLAGS", "-k")
+
+	dir := filepath.Join(t.TempDir(), "public")
+	d := standard().deps(t)
+	d.check = nil
+
+	var out, stderr bytes.Buffer
+	code := run(context.Background(), []string{"-root", r.dir, "--squash-tree", dir}, &out, &stderr, d)
+	if code != kit.ExitClean {
+		t.Fatalf("exit %d, want 0\nstdout: %s\nstderr: %s", code, out.String(), stderr.String())
+	}
+	wantAll(t, "stdout", out.String(), "squashed-check-ok", "make check passed")
 }
 
 func TestAuditIgnoresAmbientGitOverrides(t *testing.T) {

@@ -36,7 +36,7 @@ func (g git) command(ctx context.Context, args ...string) *exec.Cmd {
 	cmd.Env = auditGitEnv(g.env)
 	// Only the new squash commit uses the caller's configured identity.
 	if len(args) > 0 && args[0] == "commit" {
-		cmd.Env = append(append(os.Environ(), g.env...), "GIT_NO_REPLACE_OBJECTS=1")
+		cmd.Env = commitGitEnv(g.env)
 	}
 	return cmd
 }
@@ -51,6 +51,21 @@ func auditGitEnv(extra []string) []string {
 	}
 	env = append(env, extra...)
 	return append(env, "GIT_NO_REPLACE_OBJECTS=1", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+}
+
+// commitGitEnv strips ambient repository overrides while keeping the caller's
+// Git identity configuration and author or committer environment variables.
+func commitGitEnv(extra []string) []string {
+	var env []string
+	for _, value := range os.Environ() {
+		if !strings.HasPrefix(value, "GIT_") ||
+			strings.HasPrefix(value, "GIT_AUTHOR_") ||
+			strings.HasPrefix(value, "GIT_COMMITTER_") {
+			env = append(env, value)
+		}
+	}
+	env = append(env, extra...)
+	return append(env, "GIT_NO_REPLACE_OBJECTS=1")
 }
 
 // line returns the standard output of a git command without the surrounding

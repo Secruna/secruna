@@ -82,27 +82,65 @@ func squash(ctx context.Context, g git, dir string) error {
 	return nil
 }
 
-// makeCheck runs `make check` in the squashed tree,
-// with the pinned tools and the Go caches of the source work tree linked into
-// it (git ignores all three). A setup failure refuses the check.
+// makeCheck runs `make check` in the squashed tree, with the pinned tools
+// (required) and any existing Go caches of the source work tree linked into it
+// (git ignores all three). A setup failure refuses the check.
 func makeCheck(ctx context.Context, source, dir string, out io.Writer) error {
 	source, err := filepath.Abs(source)
 	if err != nil {
 		return fmt.Errorf("resolve source: %w", err)
 	}
-	for _, name := range []string{"bin", ".cache/go-mod", ".cache/go-build"} {
-		link := filepath.Join(dir, filepath.FromSlash(name))
+	for _, linkEntry := range []struct {
+		name     string
+		required bool
+	}{
+		{"bin", true},
+		{".cache/go-mod", false},
+		{".cache/go-build", false},
+	} {
+		target := filepath.Join(source, filepath.FromSlash(linkEntry.name))
+		info, err := os.Stat(target)
+		if err != nil {
+			if !linkEntry.required && errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return fmt.Errorf("inspect %s: %w", linkEntry.name, err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("inspect %s: not a directory", linkEntry.name)
+		}
+		link := filepath.Join(dir, filepath.FromSlash(linkEntry.name))
 		if err := os.MkdirAll(filepath.Dir(link), 0o750); err != nil {
 			return fmt.Errorf("prepare tool directory: %w", err)
 		}
-		if err := os.Symlink(filepath.Join(source, filepath.FromSlash(name)), link); err != nil {
+		if err := os.Symlink(target, link); err != nil {
 			return fmt.Errorf("link tools or cache: %w", err)
 		}
 	}
 	cmd := exec.CommandContext(ctx, "make", "check")
 	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, out, out
+	cmd.Env = makeCheckEnv()
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("make check: %w", err)
 	}
 	return nil
+}
+
+// makeCheckEnv strips ambient Git, Make and Makefile overrides so `make check`
+// runs against the squashed tree and its own pinned tools and caches.
+func makeCheckEnv() []string {
+	var env []string
+	for _, value := range os.Environ() {
+		key, _, _ := strings.Cut(value, "=")
+		if strings.HasPrefix(key, "GIT_") {
+			continue
+		}
+		switch key {
+		case "BIN", "DEPS_BASE", "GOLANGCI_LINT_CACHE",
+			"MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKELEVEL", "MAKEOVERRIDES":
+			continue
+		}
+		env = append(env, value)
+	}
+	return env
 }
