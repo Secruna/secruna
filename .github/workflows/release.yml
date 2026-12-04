@@ -453,7 +453,12 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: Copy the source and build metadata into RUNNER_TEMP
-        run: git clone --no-hardlinks . "$RUNNER_TEMP/private-dry-run"
+        id: private-clone
+        run: |
+          git clone --no-hardlinks --no-checkout . "$RUNNER_TEMP/private-dry-run"
+          git -C "$RUNNER_TEMP/private-dry-run" -c advice.detachedHead=false checkout --detach "refs/tags/$GITHUB_REF_NAME^{commit}"
+          test "$(git -C "$RUNNER_TEMP/private-dry-run" rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C "$RUNNER_TEMP/private-dry-run" describe --tags --exact-match)" = "$GITHUB_REF_NAME"
       - name: Dry-run archives, SBOMs and isolated checksum signature
         id: dry-run
         working-directory: ${{ runner.temp }}/private-dry-run
@@ -461,14 +466,20 @@ jobs:
           REBUILD_SUMS: ${{ needs.rebuild.outputs.sums }}
         run: |
           make tools TOOLS="goreleaser cosign syft"
-          bin/goreleaser release --clean --skip=publish,docker,announce
+          bin/goreleaser release --clean --skip=publish,docker,announce,sign,sbom
           make release-sums
           printf '%s\n' "$REBUILD_SUMS" > "$RUNNER_TEMP/rebuild-sums.txt"
           make rebuild-compare WANT="$RUNNER_TEMP/rebuild-sums.txt"
+          count=0
           for archive in dist/release/secruna_*.tar.gz dist/release/secruna_*.zip; do
+            test -s "$archive"
+            name=$(basename "$archive")
+            grep -q "  $name\$" dist/release/checksums.txt
             bin/syft scan "file:$archive" --output "spdx-json=$archive.spdx.json"
             test -s "$archive.spdx.json"
+            count=$((count + 1))
           done
+          test "$count" -eq 5
           mkdir -p "$RUNNER_TEMP/private-signing"
           trap 'rm -f "$RUNNER_TEMP/private-signing/cosign.key" "$RUNNER_TEMP/private-signing/cosign.pub"' EXIT
           bin/cosign generate-key-pair --output-key-prefix "$RUNNER_TEMP/private-signing/cosign"

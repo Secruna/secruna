@@ -70,17 +70,24 @@ func checkReleaseMode(content string, report func(int, string, string)) {
 						report(node.Line, RulePrivate, "installer generation requires the fixed verifier, release path and verification mode")
 					}
 				}
-				// GoReleaser must explicitly omit images in a private release.
+				// GoReleaser must omit images, publication and announcements in a private release,
+				// and private-self-test must also skip implicit signing and SBOM steps.
 				if strings.Contains(command, "goreleaser release ") {
-					skipsImages := false
+					skips := map[string]bool{}
 					for _, field := range strings.Fields(command) {
 						if strings.HasPrefix(field, "--skip=") {
 							for _, skip := range strings.Split(strings.TrimPrefix(field, "--skip="), ",") {
-								skipsImages = skipsImages || skip == "docker"
+								skips[skip] = true
 							}
 						}
 					}
-					public = public || !skipsImages
+					snapshot := strings.Contains(command, "--snapshot")
+					if !skips["docker"] || (!snapshot && (!skips["publish"] || !skips["announce"])) {
+						public = true
+					}
+					if dry && (!skips["sign"] || !skips["sbom"]) {
+						report(node.Line, RulePrivate, "private-self-test goreleaser must skip sign and sbom")
+					}
 				}
 				cosign := strings.Contains(command, "cosign ")
 				signs := cosign && strings.Contains(command, "cosign sign")
@@ -133,4 +140,91 @@ func nodeText(node yaml.Node) string {
 		out.WriteString(nodeText(*child))
 	}
 	return out.String()
+}
+
+// CheckGoReleaser verifies that .goreleaser.yaml defines no implicit signing,
+// SBOM, announcement or publishing hooks that could contact public channels
+// during a private release, and declares the GitHub repository explicitly so
+// local clones do not rely on git remote origin.
+func CheckGoReleaser(content string) []Violation {
+	const file = ".goreleaser.yaml"
+
+	var cfg struct {
+		Signs       []yaml.Node `yaml:"signs"`
+		BinarySigns []yaml.Node `yaml:"binary_signs"`
+		DockerSigns []yaml.Node `yaml:"docker_signs"`
+		SBOMs       []yaml.Node `yaml:"sboms"`
+		Publishers  []yaml.Node `yaml:"publishers"`
+		Announces   yaml.Node   `yaml:"announces"`
+
+		Dockers []struct {
+			ID       string `yaml:"id"`
+			SkipPush string `yaml:"skip_push"`
+		} `yaml:"dockers"`
+		HomebrewCasks []struct {
+			Name       string `yaml:"name"`
+			SkipUpload string `yaml:"skip_upload"`
+		} `yaml:"homebrew_casks"`
+		Brews []struct {
+			Name       string `yaml:"name"`
+			SkipUpload string `yaml:"skip_upload"`
+		} `yaml:"brews"`
+		Release struct {
+			GitHub struct {
+				Owner string `yaml:"owner"`
+				Name  string `yaml:"name"`
+			} `yaml:"github"`
+		} `yaml:"release"`
+	}
+
+	if err := yaml.Unmarshal([]byte(content), &cfg); err != nil {
+		return []Violation{{File: file, Line: 1, Rule: RulePrivate, Text: "invalid .goreleaser.yaml"}}
+	}
+
+	var violations []Violation
+	add := func(line int, text string) {
+		if line <= 0 {
+			line = 1
+		}
+		violations = append(violations, Violation{File: file, Line: line, Rule: RulePrivate, Text: text})
+	}
+
+	if len(cfg.Signs) > 0 {
+		add(cfg.Signs[0].Line, "signs section is forbidden: private releases sign checksums explicitly without keyless signing")
+	}
+	if len(cfg.BinarySigns) > 0 {
+		add(cfg.BinarySigns[0].Line, "binary_signs section is forbidden: private releases sign checksums explicitly")
+	}
+	if len(cfg.DockerSigns) > 0 {
+		add(cfg.DockerSigns[0].Line, "docker_signs section is forbidden: images are signed only in public mode")
+	}
+	if len(cfg.SBOMs) > 0 {
+		add(cfg.SBOMs[0].Line, "sboms section is forbidden: release.yml generates SPDX SBOMs explicitly")
+	}
+	if len(cfg.Publishers) > 0 {
+		add(cfg.Publishers[0].Line, "publishers section is forbidden: release.yml controls every publication channel")
+	}
+	if cfg.Announces.Kind != 0 {
+		add(cfg.Announces.Line, "announces section is forbidden: private releases must not announce to public channels")
+	}
+	for _, d := range cfg.Dockers {
+		if strings.TrimSpace(strings.ToLower(d.SkipPush)) != "true" {
+			add(1, "dockers entry "+d.ID+" must set skip_push: true")
+		}
+	}
+	for _, cask := range cfg.HomebrewCasks {
+		if strings.TrimSpace(strings.ToLower(cask.SkipUpload)) != "true" {
+			add(1, "homebrew_casks entry "+cask.Name+" must set skip_upload: true")
+		}
+	}
+	for _, brew := range cfg.Brews {
+		if strings.TrimSpace(strings.ToLower(brew.SkipUpload)) != "true" {
+			add(1, "brews entry "+brew.Name+" must set skip_upload: true")
+		}
+	}
+	if strings.TrimSpace(cfg.Release.GitHub.Owner) == "" || strings.TrimSpace(cfg.Release.GitHub.Name) == "" {
+		add(1, "release.github.owner and release.github.name must be set explicitly")
+	}
+
+	return violations
 }
