@@ -4,7 +4,10 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -242,44 +245,87 @@ func TestLRU(t *testing.T) {
 	}
 }
 
-// registrySubset holds the constraints of the MCP Registry's server.json
-// schema (mcp notes §5) that this entry uses. It is not the official
-// schema file, which is not in the repository.
-const registrySubset = `{"type":"object","required":["$schema","name","description","version","packages"],"properties":{
-"$schema":{"const":"https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json"},
-"name":{"type":"string","minLength":3,"maxLength":200,"pattern":"^[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+$"},
+// registrySchemaID is the schema that integrations/mcp.md §5 names for
+// server.json, and registrySchemaSHA256 the hash of its published file. The
+// file in testdata/registry is copied unchanged from the registry's source
+// (internal/validators/schemas/2025-12-11.json of
+// github.com/modelcontextprotocol/registry v1.8.9); the hash detects any edit.
+const (
+	registrySchemaID     = "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json"
+	registrySchemaFile   = "testdata/registry/server.schema.2025-12-11.json"
+	registrySchemaSHA256 = "2e1e2dc758185bfc91023df4e5ace0e1c1bdb7b7b3d6614bb9ac6b9e9a9c2f68"
+)
+
+// releasePolicy adds what this release requires beyond the registry
+// schema: an exact semantic version, one package of a type the registry
+// supports for a release (OCI image or MCPB) and the stdio transport.
+const releasePolicy = `{"type":"object","required":["$schema","name","description","version","packages"],"properties":{
+"$schema":{"const":"` + registrySchemaID + `"},
 "description":{"type":"string","minLength":1,"maxLength":100},
 "version":{"type":"string","maxLength":255,"pattern":"^[0-9]+\\.[0-9]+\\.[0-9]+$"},
-"repository":{"type":"object","required":["url","source"]},
 "packages":{"type":"array","minItems":1,"maxItems":1,"items":{"type":"object","required":["registryType","identifier","transport"],"properties":{
-"registryType":{"enum":["oci","mcpb"]},"identifier":{"type":"string","minLength":1},"fileSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+"registryType":{"enum":["oci","mcpb"]},"identifier":{"type":"string","minLength":1},
 "transport":{"type":"object","required":["type"],"properties":{"type":{"const":"stdio"}}}}}}}}`
 
-// TestRegistryEntry (FR-1.17): the registry entry
-// names an exact version, the same in the package it points to, and a
-// package type the registry supports for a release (OCI image or MCPB).
+// registrySchemas compiles the registry's published schema, after checking
+// that the file is the unchanged one with the expected $id, and the release
+// policy.
+func registrySchemas(t *testing.T) (official, policy *jsonschema.Schema) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.FromSlash(registrySchemaFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != registrySchemaSHA256 {
+		t.Fatalf("%s differs from the published registry schema", registrySchemaFile)
+	}
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id := doc.(map[string]any)["$id"]; id != registrySchemaID {
+		t.Fatalf("schema $id %v, want %s", id, registrySchemaID)
+	}
+	var policyDoc any
+	if err := json.Unmarshal([]byte(releasePolicy), &policyDoc); err != nil {
+		t.Fatal(err)
+	}
+	c := jsonschema.NewCompiler()
+	c.AssertFormat()
+	if err := c.AddResource(registrySchemaID, doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.AddResource("release-policy.json", policyDoc); err != nil {
+		t.Fatal(err)
+	}
+	if official, err = c.Compile(registrySchemaID); err != nil {
+		t.Fatal(err)
+	}
+	if policy, err = c.Compile("release-policy.json"); err != nil {
+		t.Fatal(err)
+	}
+	return official, policy
+}
+
+// TestRegistryEntry (FR-1.17): the registry entry validates against the
+// registry schema that it names, names an exact version, the same in the
+// package it points to, and a package type the registry supports for a
+// release (OCI image or MCPB).
 func TestRegistryEntry(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "integrations", "mcp-registry", "server.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var entry, schema any
-	if err := json.Unmarshal(data, &entry); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal([]byte(registrySubset), &schema); err != nil {
-		t.Fatal(err)
-	}
-	c := jsonschema.NewCompiler()
-	if err := c.AddResource("server.schema.json", schema); err != nil {
-		t.Fatal(err)
-	}
-	compiled, err := c.Compile("server.schema.json")
+	official, policy := registrySchemas(t)
+	entry, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := compiled.Validate(entry); err != nil {
-		t.Fatal(err)
+	if err := official.Validate(entry); err != nil {
+		t.Fatalf("registry schema: %v", err)
+	}
+	if err := policy.Validate(entry); err != nil {
+		t.Fatalf("release policy: %v", err)
 	}
 	version := entry.(map[string]any)["version"].(string)
 	pkg := entry.(map[string]any)["packages"].([]any)[0].(map[string]any)
@@ -291,6 +337,53 @@ func TestRegistryEntry(t *testing.T) {
 	if pkg["registryType"] == "mcpb" && (pkg["fileSha256"] == nil || !strings.Contains(identifier, version)) {
 		t.Errorf("the MCPB package %s lacks the version %s or its hash", identifier, version)
 	}
+}
+
+// TestRegistrySchemaRejects: the registry schema, not only the release
+// policy, is applied. Each edit of the real entry breaks a rule of the
+// published schema that the release policy does not state.
+func TestRegistrySchemaRejects(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "integrations", "mcp-registry", "server.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	official, policy := registrySchemas(t)
+	for _, tc := range []struct {
+		name string
+		edit func(entry map[string]any)
+	}{
+		{"named runtime argument without name", func(e map[string]any) { delete(firstArg(e, "runtimeArguments"), "name") }},
+		{"positional argument without value", func(e map[string]any) { delete(firstArg(e, "packageArguments"), "value") }},
+		{"argument of unknown type", func(e map[string]any) { firstArg(e, "packageArguments")["type"] = "flag" }},
+		{"argument isRequired not boolean", func(e map[string]any) { firstArg(e, "runtimeArguments")["isRequired"] = "yes" }},
+		{"empty title", func(e map[string]any) { e["title"] = "" }},
+		{"repository without source", func(e map[string]any) { delete(e["repository"].(map[string]any), "source") }},
+		{"repository url not a URI", func(e map[string]any) { e["repository"].(map[string]any)["url"] = "not a uri" }},
+		{"package version latest", func(e map[string]any) { firstPackage(e)["version"] = "latest" }},
+		{"name without namespace", func(e map[string]any) { e["name"] = "secruna" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.edit(entry.(map[string]any))
+			if official.Validate(entry) == nil {
+				t.Error("the registry schema accepts the edited entry")
+			}
+			if policy.Validate(entry) != nil {
+				t.Error("the release policy rejects the edit; the case does not isolate the registry schema")
+			}
+		})
+	}
+}
+
+func firstPackage(entry map[string]any) map[string]any {
+	return entry["packages"].([]any)[0].(map[string]any)
+}
+
+func firstArg(entry map[string]any, list string) map[string]any {
+	return firstPackage(entry)[list].([]any)[0].(map[string]any)
 }
 
 // connect serves scan on an in-memory transport and returns a client session.
