@@ -2,15 +2,19 @@
 # On five GitHub-hosted runners, the quick start of each channel that applies: the release archive
 # with its cosign and SHA-256 verification (all five), npm (all five), the Homebrew cask (macOS); then
 # `secruna version` and `secruna scan` of testdata/fixtures/sample-repo with the network cut
-# (Linux: unshare --net; macOS: sandbox-exec; Windows: not cut). Each channel's quick start is timed
-# and must finish in under 300 s. The job `table` writes the table of the release notes.
+# (Linux: unshare --net; macOS: sandbox-exec; Windows: not cut); the archive and cask binaries run
+# with an empty environment and an empty PATH. Each channel's quick start is timed, and all channels
+# of a platform together must finish in under 300 s. The job `table` writes the table of the release
+# notes. A caller that tests a draft release passes the secret `draft_token`.
 #
 # Input `version`: `snapshot` (default) builds a GoReleaser snapshot on the runner and signs its
 # checksums.txt with a throwaway cosign key; `vX.Y.Z` downloads that release (draft or published)
 # and verifies the keyless signature of release.yml. Either way the files are served from
 # http://127.0.0.1:8480 on the runner and the quick start downloads them from there.
 # Negative controls in every cell: a tampered archive (refused by the SHA-256 check) and a
-# checksums.txt changed after signing (refused by cosign), and (Linux, macOS) the local server must be unreachable under the network cut.
+# checksums.txt changed after signing (refused by cosign), (Linux, macOS) the local server must be
+# unreachable under the network cut, the empty environment must hide the caller's variables, and the
+# cell time must refuse 300 s, a missing channel and an unreadable time.
 # Owner procedure and known gaps: the owner's release procedure (private), section "The install matrix".
 # STATUS: local only; nothing has run on a hosted runner.
 name: install-matrix
@@ -29,6 +33,10 @@ on:
         description: "snapshot, or a release tag vX.Y.Z"
         required: true
         type: string
+    secrets:
+      draft_token:
+        description: "A token that can see the draft release: the calling job's GITHUB_TOKEN with contents: write. Not needed for a published release"
+        required: false
     outputs:
       table:
         description: "The result table (Markdown) for the release notes"
@@ -118,7 +126,9 @@ jobs:
       - name: "Harness: download the release (draft or published)"
         if: env.QS_MODE == 'release'
         env:
-          GH_TOKEN: ${{ github.token }}
+          # GitHub lists a draft only to a token with push access; this job holds contents: read,
+          # so a caller that tests its draft passes its own token. A published release needs none.
+          GH_TOKEN: ${{ secrets.draft_token || github.token }}
         run: |
           set -euo pipefail
           gh release download "$INPUT_VERSION" --repo "$GITHUB_REPOSITORY" --dir "$QS_SERVE" \
@@ -194,6 +204,14 @@ jobs:
             *) "$@" ;;
             esac
           }
+          # QS_BARE: a prefix that runs a program with an empty environment and an empty PATH, so that
+          # no interpreter or toolchain of the runner image stands in for a missing prerequisite.
+          # Windows keeps the variables a program needs to start and find its home directory.
+          mkdir -p "$RUNNER_TEMP/empty-path"
+          QS_BARE=(env -i "HOME=$HOME" "PATH=$RUNNER_TEMP/empty-path")
+          for v in SYSTEMROOT WINDIR USERPROFILE LOCALAPPDATA APPDATA TEMP TMP; do
+            if [ "$RUNNER_OS" = Windows ] && [ -n "${!v:-}" ]; then QS_BARE+=("$v=${!v}"); fi
+          done
           # check_version CMD...: CMD version prints "secruna <QS_VERSION> ...".
           check_version() {
             local out
@@ -211,12 +229,27 @@ jobs:
             [ "$code" -eq 1 ] || { say "want exit 1 (findings at high or above)"; return 1; }
             grep -q SCN-601 "$out/report.json" && grep -q SCN-601 "$out/report.md" || { say "a report does not name SCN-601"; return 1; }
           }
-          # finish CHANNEL T0 T1: print the time, add the row, refuse 300 s or more.
+          # finish CHANNEL T0 T1 T2 (start, installed, scanned; epoch seconds): print the times, add
+          # the row and record the channel's seconds for cell_time. Reads no clock.
           finish() {
-            local total=$(( $(date +%s) - $2 )) install=$(( $3 - $2 ))
-            say "quick start ($1): install ${install} s, install and scan ${total} s (limit 300 s)"
+            local total=$(( $4 - $2 )) install=$(( $3 - $2 ))
+            say "quick start ($1): install ${install} s, install and scan ${total} s"
             printf '| %s | %s | %s | %s | %s |\n' "$QS_PLATFORM" "$1" "$install" "$QS_SCAN_EXIT" "$QS_OFFLINE" >> "$RUNNER_TEMP/rows.md"
-            [ "$total" -lt 300 ] || { say "the quick start took ${total} s, want under 300 s"; return 1; }
+            printf '%s %s\n' "$1" "$total" >> "$RUNNER_TEMP/seconds"
+          }
+          # cell_time WANT: the seconds of all channels of this cell added up. Refuses a channel count
+          # other than WANT, an unreadable time, and a total of 300 s or more.
+          cell_time() {
+            local want=${1:-} n=0 sum=0 ch s
+            [[ $want =~ ^[1-9]$ ]] || { say "cell_time: no channel count"; return 1; }
+            [ -f "$RUNNER_TEMP/seconds" ] || { say "no channel time was recorded"; return 1; }
+            while read -r ch s; do
+              [[ ${s:-} =~ ^[0-9]+$ ]] || { say "unreadable time for channel ${ch:-?}"; return 1; }
+              n=$((n + 1)); sum=$((sum + s))
+            done < "$RUNNER_TEMP/seconds"
+            [ "$n" -eq "$want" ] || { say "$n channel times, want $want"; return 1; }
+            say "quick start of the cell ($n channels): ${sum} s (limit 300 s)"
+            [ "$sum" -lt 300 ] || { say "the quick start of the cell took ${sum} s, want under 300 s"; return 1; }
           }
           QS
           # QS-END
@@ -244,15 +277,35 @@ jobs:
             fi
             say "negative control: no network under $QS_OFFLINE"
           fi
+          # The empty environment: the probe must see a variable of the caller without it, and not with it.
+          QS_LEAK=1 /usr/bin/env | grep -q '^QS_LEAK=' || { say "NEGATIVE CONTROL: the probe does not see the caller's environment"; exit 1; }
+          probe=$(QS_LEAK=1 "${QS_BARE[@]}" /usr/bin/env) || { say "NEGATIVE CONTROL: the empty environment does not run a program"; exit 1; }
+          if printf '%s\n' "$probe" | grep -q '^QS_LEAK='; then say "NEGATIVE CONTROL: a variable of the caller reaches the program"; exit 1; fi
+          if [ "$RUNNER_OS" != Windows ] && ! printf '%s\n' "$probe" | grep -qx "PATH=$RUNNER_TEMP/empty-path"; then
+            say "NEGATIVE CONTROL: the program sees another PATH than the empty directory"; exit 1
+          fi
+          say "negative control: the empty environment hides the caller's variables and PATH"
+          # The cell time, from fixed times in a scratch directory: 299 s passes; 300 s, a missing
+          # channel and an unreadable time fail.
+          cell() ( RUNNER_TEMP=$(mktemp -d "$RUNNER_TEMP/cell.XXXXXX"); QS_SCAN_EXIT=0; eval "$1" )
+          cell 'finish archive 0 1 150; finish npm 150 151 299; cell_time 2' || { say "NEGATIVE CONTROL: 299 s was refused"; exit 1; }
+          for bad in 'finish archive 0 1 150; finish npm 150 151 300; cell_time 2' \
+            'finish archive 0 1 200; finish npm 0 1 200; cell_time 2' \
+            'finish archive 0 1 10; cell_time 2' \
+            'finish archive 0 1 10; echo "npm x" >> "$RUNNER_TEMP/seconds"; cell_time 2' \
+            'finish archive 0 1 10; finish npm 0 1 10; cell_time'; do
+            if cell "$bad"; then say "NEGATIVE CONTROL: the cell time accepted: $bad"; exit 1; fi
+          done
+          say "negative control: the cell time refuses 300 s, a missing channel and an unreadable time"
       - name: "Quick start: release archive (cosign, SHA-256, extract)"
         run: |
           . "$RUNNER_TEMP/qs.sh"
           t0=$(date +%s)
           install_archive "$QS_BASE" "$RUNNER_TEMP/qs-archive"
-          check_version "$QS_BIN"
+          check_version offline "${QS_BARE[@]}" "$QS_BIN"
           t1=$(date +%s)
-          scan_sample archive "$QS_BIN"
-          finish archive "$t0" "$t1"
+          scan_sample archive "${QS_BARE[@]}" "$QS_BIN"
+          finish archive "$t0" "$t1" "$(date +%s)"
       - name: "Quick start: npm"
         run: |
           . "$RUNNER_TEMP/qs.sh"
@@ -264,10 +317,11 @@ jobs:
           curl -fsSL -o launcher.tgz "$QS_BASE/secruna-cli-$QS_VERSION.tgz"
           curl -fsSL -o platform.tgz "$QS_BASE/secruna-cli-$QS_NPM-$QS_VERSION.tgz"
           npm install --offline --ignore-scripts
-          check_version npx --offline --no-install secruna
+          # npm needs Node.js by design, so this channel keeps the runner's PATH.
+          check_version offline npx --offline --no-install secruna
           t1=$(date +%s)
           scan_sample npm npx --offline --no-install secruna
-          finish npm "$t0" "$t1"
+          finish npm "$t0" "$t1" "$(date +%s)"
       - name: "Quick start: Homebrew cask (macOS)"
         if: runner.os == 'macOS'
         env:
@@ -284,10 +338,16 @@ jobs:
           brew install --cask secruna/matrix/secruna
           # A snapshot is not notarised: lift the quarantine so that Gatekeeper lets it run.
           if [ "$QS_MODE" = snapshot ]; then xattr -cr "$(brew --caskroom)/secruna"; fi
-          check_version "$(brew --prefix)/bin/secruna"
+          bin=$(brew --prefix)/bin/secruna
+          check_version offline "${QS_BARE[@]}" "$bin"
           t1=$(date +%s)
-          scan_sample cask "$(brew --prefix)/bin/secruna"
-          finish cask "$t0" "$t1"
+          scan_sample cask "${QS_BARE[@]}" "$bin"
+          finish cask "$t0" "$t1" "$(date +%s)"
+      - name: Quick start time of the cell (all channels together, under 300 s)
+        run: |
+          . "$RUNNER_TEMP/qs.sh"
+          want=2; if [ "$RUNNER_OS" = macOS ]; then want=3; fi
+          cell_time "$want"
       - name: CI image install (Linux, snapshot or explicitly public release)
         if: runner.os == 'Linux' && (inputs.version == 'snapshot' || vars.RELEASE_MODE == 'public')
         run: |
@@ -305,9 +365,9 @@ jobs:
             "$QS_COSIGN" verify --certificate-identity "$identity" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$image"
             "$QS_COSIGN" verify-attestation --type spdxjson --certificate-identity "$identity" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$image"
           fi
-          check_version docker run --rm "$image" secruna
+          check_version docker run --rm --network none "$image" secruna
           sh integrations/ci/test/image_test.sh "$image" "$QS_GOARCH" "$QS_VERSION"
-          printf '| %s | ci-image | - | not assessed (install smoke only) | not cut (version only) |\n' "$QS_PLATFORM" >> "$RUNNER_TEMP/rows.md"
+          printf '| %s | ci-image | - | not assessed (install smoke only) | docker --network none (version only) |\n' "$QS_PLATFORM" >> "$RUNNER_TEMP/rows.md"
       - name: Rows of this cell
         id: rows
         if: ${{ !cancelled() }}
