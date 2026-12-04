@@ -17,17 +17,42 @@ import (
 // squashMessage is the message of the one commit of the squashed repository.
 const squashMessage = "chore: start the public history from a squashed tree"
 
-// inside reports whether target is the directory top or lies below it, with
-// symbolic links resolved. The directory of a target that does not exist yet
-// must exist: otherwise it is an error, and the caller refuses the place.
-func inside(top, target string) (bool, error) {
-	top, err := filepath.EvalSymlinks(top)
+// worktrees returns the top directories of every work tree of the
+// repository at top, top first. Outside a repository it is top alone.
+func worktrees(ctx context.Context, g git, top string) []string {
+	tops := []string{top}
+	list, err := g.line(ctx, "worktree", "list", "--porcelain")
 	if err != nil {
-		return false, fmt.Errorf("resolve the repository: %w", err)
+		return tops
 	}
-	if target, err = filepath.Abs(target); err != nil {
+	for _, line := range strings.Split(list, "\n") {
+		if dir, ok := strings.CutPrefix(line, "worktree "); ok {
+			tops = append(tops, dir)
+		}
+	}
+	return tops
+}
+
+// inside reports whether target is one of the directories tops or lies below
+// one. Directories are compared by file identity, so that a link or another
+// spelling of the same directory (letter case on a case-insensitive volume)
+// is found. The directory of a target that does not exist yet must exist:
+// otherwise it is an error, and the caller refuses the place.
+func inside(tops []string, target string) (bool, error) {
+	var ids []os.FileInfo
+	for _, top := range tops {
+		if info, err := os.Stat(top); err == nil {
+			ids = append(ids, info)
+		}
+	}
+	if len(ids) == 0 {
+		return false, errors.New("resolve the repository: no work tree found")
+	}
+	target, err := filepath.Abs(target)
+	if err != nil {
 		return false, fmt.Errorf("resolve the path: %w", err)
 	}
+	// Links resolved first, so that walking up follows the real directories.
 	resolved, err := filepath.EvalSymlinks(target)
 	if err != nil {
 		parent, err := filepath.EvalSymlinks(filepath.Dir(target))
@@ -36,11 +61,19 @@ func inside(top, target string) (bool, error) {
 		}
 		resolved = filepath.Join(parent, filepath.Base(target))
 	}
-	rel, err := filepath.Rel(top, resolved)
-	if err != nil {
-		return false, fmt.Errorf("compare the paths: %w", err)
+	// The target itself when it exists, then each directory above it.
+	for dir := resolved; ; dir = filepath.Dir(dir) {
+		if info, err := os.Stat(dir); err == nil {
+			for _, id := range ids {
+				if os.SameFile(info, id) {
+					return true, nil
+				}
+			}
+		}
+		if filepath.Dir(dir) == dir {
+			return false, nil
+		}
 	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)), nil
 }
 
 // squash writes the tree of HEAD of the repository g into dir as a new

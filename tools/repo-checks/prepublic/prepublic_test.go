@@ -23,12 +23,14 @@ import (
 	"github.com/secruna/secruna/tools/repo-checks/ownerids"
 )
 
-// Both lists are synthetic. No real name or owner identifier may appear here.
+// The lists are synthetic. No real name, owner identifier or document name
+// may appear here.
 const (
 	nameList  = "alphaclient\nbravocorp\ncharlie-llc\ndeltagroup\nfrobozzco\n"
 	nameWord  = "frobozzco" // entry 5 of nameList
 	ownerList = "/home/qzuser\nplughproject\nxyzzy-tool\n0000000000\nquuxholding\n"
 	ownerWord = "/home/qzuser" // entry 1 of ownerList
+	docList   = "# synthetic document classes\nhold draft-model.md\nhold Tally.md\nprivate ledger.md\nprivate vault/notes/\n"
 
 	apache      = "// Copyright 2026 Acme\n// SPDX-License-Identifier: Apache-2.0\n\npackage x\n"
 	proprietary = "// Copyright 2026 Acme\n// SPDX-License-Identifier: LicenseRef-Secruna-Commercial\n\npackage x\n"
@@ -141,6 +143,7 @@ type result struct {
 
 type fakes struct {
 	nameList, ownerList string
+	docList             *string // nil: the standard synthetic document list
 	leaks               []byte
 	leaksErr            error
 	checkErr            error
@@ -161,6 +164,12 @@ func (f fakes) deps(t *testing.T) deps {
 					return f.nameList, true
 				case ownerids.EnvList:
 					return f.ownerList, true
+				case EnvDocuments:
+					if f.docList == nil {
+						return docList, true
+					}
+
+					return *f.docList, true
 				default:
 					return "", false
 				}
@@ -335,13 +344,13 @@ func TestNamesOwnerIdentifiersAndDocumentClasses(t *testing.T) {
 	t.Parallel()
 
 	r, second := planted(t, map[string]string{
-		"owner.txt":                      "path " + ownerWord + "/src\n",
-		"docs/old.md":                    "about " + nameWord + "\n",
-		"docs/security/threat-model.md":  "held back\n",
-		"docs/product/metrics.md":        "held back\n",
-		"docs/plan/backlog.md":           "private\n",
-		"docs/architecture/reuse-map.md": "private\n",
-		"clients/" + nameWord + ".txt":   "a path that is itself a match\n",
+		"owner.txt":                    "path " + ownerWord + "/src\n",
+		"docs/old.md":                  "about " + nameWord + "\n",
+		"docs/security/draft-model.md": "held back\n",
+		"docs/product/tally.md":        "held back\n",
+		"docs/vault/notes/a.md":        "private\n",
+		"docs/architecture/ledger.md":  "private\n",
+		"clients/" + nameWord + ".txt": "a path that is itself a match\n",
 	})
 	r.write("docs/guide.md", "# Guide\n\nwritten for "+nameWord+"\n")
 	head := r.commit("docs: for " + nameWord)
@@ -358,8 +367,8 @@ func TestNamesOwnerIdentifiersAndDocumentClasses(t *testing.T) {
 	wantAll(t, "section 4", section(t, res.report, 4), "Status: 1 finding", "`docs/guide.md` | 3 | deny-list term #5")
 	wantAll(t, "section 5", section(t, res.report, 5), "Status: 1 finding", "| "+second+" | `owner.txt` | 1 | owner identifier #1 | no |")
 	wantAll(t, "section 6", section(t, res.report, 6), "Status: 4 findings",
-		"`docs/security/threat-model.md` | 0 | hold class", "`docs/product/metrics.md` | 0 | hold class",
-		"`docs/plan/backlog.md` | 0 | private class", "`docs/architecture/reuse-map.md` | 0 | private class")
+		"`docs/security/draft-model.md` | 0 | hold class", "`docs/product/tally.md` | 0 | hold class",
+		"`docs/vault/notes/a.md` | 0 | private class", "`docs/architecture/ledger.md` | 0 | private class")
 }
 
 // Licence headers: Apache-2.0 on every source file; a missing or another
@@ -460,6 +469,10 @@ func TestFailsClosed(t *testing.T) {
 	}{
 		"no deny-list":            {func(f *fakes) { f.nameList = "" }, []int{2, 4}},
 		"short owner list":        {func(f *fakes) { f.ownerList = "one\ntwo\n" }, []int{5}},
+		"empty document list":     {func(f *fakes) { f.docList = ptr("# only a comment\n") }, []int{6}},
+		"unknown document class":  {func(f *fakes) { f.docList = ptr("public ledger.md\n") }, []int{6}},
+		"document entry no name":  {func(f *fakes) { f.docList = ptr("private\n") }, []int{6}},
+		"document entry a path":   {func(f *fakes) { f.docList = ptr("private vault/ledger.md\n") }, []int{6}},
 		"gitleaks cannot run":     {func(f *fakes) { f.leaksErr = errors.New("no such file") }, []int{1}},
 		"gitleaks report is text": {func(f *fakes) { f.leaks = []byte("leaks found: 0") }, []int{1}},
 		"gitleaks report is null": {func(f *fakes) { f.leaks = []byte("null") }, []int{1}},
@@ -502,6 +515,8 @@ func TestFailsClosed(t *testing.T) {
 	})
 }
 
+func ptr(s string) *string { return &s }
+
 func contains(list []int, n int) bool {
 	for _, item := range list {
 		if item == n {
@@ -531,24 +546,54 @@ func TestReportIsWrittenOutsideTheRepository(t *testing.T) {
 	f := standard()
 	d := f.deps(t)
 
+	// Another user of a shared temporary directory plants the old fixed name
+	// as a link: the default report is a new file and never follows it.
+	victim := filepath.Join(t.TempDir(), "victim.txt")
+	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(victim, filepath.Join(d.tempDir(), "secruna-prepublic-report.md")); err != nil {
+		t.Fatal(err)
+	}
+
 	var stdout, stderr bytes.Buffer
 
 	if code := run(context.Background(), []string{"-root", r.dir}, &stdout, &stderr, d); code != kit.ExitClean {
 		t.Fatalf("exit code = %d, want 0: %s", code, stderr.String())
 	}
 
-	path := filepath.Join(d.tempDir(), "secruna-prepublic-report.md")
+	_, path, _ := strings.Cut(stdout.String(), "report: ")
+	path = strings.TrimSpace(path)
 
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("no report at the default place: %v", err)
+	if filepath.Dir(path) != d.tempDir() || !strings.HasPrefix(filepath.Base(path), "secruna-prepublic-report-") {
+		t.Fatalf("report path = %q, want a new file in %s", path, d.tempDir())
+	}
+
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("no regular report at the default place: %v", err)
 	}
 
 	if info.Mode().Perm() != 0o600 {
 		t.Errorf("report mode = %v, want 0600", info.Mode().Perm())
 	}
 
-	wantAll(t, "stdout", stdout.String(), path)
+	if kept, _ := os.ReadFile(victim); string(kept) != "keep" {
+		t.Error("the report was written through a planted link")
+	}
+
+	// An explicit -report that is a link is refused as well.
+	link := filepath.Join(t.TempDir(), "report.md")
+	if err := os.Symlink(victim, link); err != nil {
+		t.Fatal(err)
+	}
+
+	wantCode(t, auditArgs(t, f, link, "-root", r.dir, "-report", link), kit.ExitCannotRun)
+
+	if kept, _ := os.ReadFile(victim); string(kept) != "keep" {
+		t.Error("the report was written through an explicit link")
+	}
 }
 
 // Acceptance criterion 3, without `make check` itself: --squash-tree writes a
@@ -855,4 +900,181 @@ func TestAuditIgnoresAmbientGitOverrides(t *testing.T) {
 	res := audit(t, r, standard())
 	wantCode(t, res, kit.ExitViolation)
 	wantAll(t, "names", section(t, res.report, 2), added, "`notes.txt`")
+}
+
+// The history scan applies no suppression of the work tree: neither an
+// allow-list of .gitleaks.toml nor a .gitleaksignore nor an inline allow
+// comment hides a secret of the history, and section 1 says what it scanned.
+func TestGitleaksIgnoresWorkTreeSuppressions(t *testing.T) {
+	t.Parallel()
+
+	// Relative, as the default of -gitleaks: gitleaks runs in another directory.
+	binary := filepath.FromSlash("../../../bin/gitleaks")
+
+	r, second := planted(t, map[string]string{"config.txt": "token = " + token() + " # gitleaks:allow\n"})
+	r.write(".gitleaks.toml", "[extend]\nuseDefault = true\n\n[[allowlists]]\npaths = ['''^config\\.txt$''']\n")
+	r.write(".gitleaksignore", second+":config.txt:github-pat:1\n")
+
+	data, err := gitleaksBinary(binary)(context.Background(), r.dir, allRevisions)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Contains(data, []byte(second)) || !bytes.Contains(data, []byte("config.txt")) {
+		t.Fatalf("a suppression of the work tree hid the history finding: %s", data)
+	}
+
+	f := standard()
+	f.leaks = data
+	res := audit(t, r, f)
+	wantCode(t, res, kit.ExitViolation)
+	wantAll(t, "section 1", section(t, res.report, 1), second, "`config.txt`",
+		"built-in default rules", "no allow-list", "no .gitleaksignore", "inline gitleaks:allow comments ignored",
+		"binary blobs are not scanned by gitleaks", "tag messages")
+	wantSilent(t, res, token())
+}
+
+// A document of the private or hold class of the supplied list is found by
+// its file name (any case) or its directory below any directory.
+func TestDocumentClassesAtAnyPath(t *testing.T) {
+	t.Parallel()
+
+	r, second := planted(t, map[string]string{
+		"store/LEDGER.md":           "private\n",
+		"notes/Ledger.md":           "private\n",
+		"notes/tally.md":            "held back\n",
+		"archive/vault/notes/r1.md": "private\n",
+		"internal/notes/run.go":     apache,
+		"internal/vault/run.go":     apache,
+	})
+	res := audit(t, r, standard())
+
+	wantCode(t, res, kit.ExitViolation)
+
+	six := section(t, res.report, 6)
+	wantAll(t, "section 6", six, "Status: 4 findings",
+		"| "+second+" | `store/LEDGER.md` | 0 | private class |", "| "+second+" | `notes/Ledger.md` | 0 | private class |",
+		"| "+second+" | `notes/tally.md` | 0 | hold class |", "| "+second+" | `archive/vault/notes/r1.md` | 0 | private class |")
+
+	for _, other := range []string{"internal/notes/run.go", "internal/vault/run.go"} {
+		if strings.Contains(six, other) {
+			t.Errorf("section 6 lists %s, which matches no entry:\n%s", other, six)
+		}
+	}
+}
+
+// NFR-0.8: with the environment variables unset and no list file in the home
+// directory, the sections that need a list are not assessed, never clean.
+func TestListsAbsentFromDiskFailClosed(t *testing.T) {
+	t.Parallel()
+
+	r, _ := planted(t, map[string]string{"notes.txt": nameWord + " " + ownerWord + "\n"})
+	d := standard().deps(t)
+	home := t.TempDir()
+	d.lists = names.Env{
+		LookupEnv: func(string) (string, bool) { return "", false },
+		HomeDir:   func() (string, error) { return home, nil },
+	}
+
+	var stdout, stderr bytes.Buffer
+
+	path := filepath.Join(t.TempDir(), "report.md")
+	code := run(context.Background(), []string{"-root", r.dir, "-report", path}, &stdout, &stderr, d)
+	res := result{code: code, stdout: stdout.String(), stderr: stderr.String()}
+
+	if content, err := os.ReadFile(path); err == nil {
+		res.report = string(content)
+	}
+
+	wantCode(t, res, kit.ExitCannotRun)
+
+	for _, n := range []int{2, 4, 5, 6} {
+		wantAll(t, fmt.Sprintf("section %d", n), section(t, res.report, n), "Status: NOT ASSESSED", "list missing")
+	}
+
+	wantSilent(t, res, home)
+}
+
+// Ref names and annotated tags are published with the refs: they are scanned
+// for both lists. A submodule entry is listed, because its content is in
+// another repository.
+func TestRefNamesTagsAndSubmodules(t *testing.T) {
+	t.Parallel()
+
+	r := cleanRepo(t)
+	r.git("tag", "-a", "v1", "-m", "release for "+nameWord)
+	tag := r.git("rev-parse", "refs/tags/v1")
+	first := r.git("rev-parse", "HEAD")
+	r.git("branch", "wip/plughproject")
+	r.git("update-index", "--add", "--cacheinfo", "160000,"+first+",vendor/sub")
+	// Committed from the index as it is: `add -A` would drop the gitlink.
+	r.git("commit", "-q", "-m", "feat: add a submodule")
+	sub := r.git("rev-parse", "HEAD")
+
+	res := audit(t, r, standard())
+	wantCode(t, res, kit.ExitViolation)
+	wantSilent(t, res, nameWord, "plughproject")
+	wantAll(t, "section 2", section(t, res.report, 2), "Status: 1 finding",
+		"| "+tag+" | ref `refs/tags/v1` | 3 | deny-list term #5 | n/a |")
+	wantAll(t, "section 5", section(t, res.report, 5), "Status: 1 finding",
+		"| "+first+" | ref (path withheld: it matches a list term) | 1 | owner identifier #2 | n/a |")
+	wantAll(t, "section 7", section(t, res.report, 7),
+		"| "+sub+" | `vendor/sub` | 0 | submodule: a commit of another repository, its content is not scanned | yes |")
+
+	// One revision: the refs are not part of what is audited.
+	wantCode(t, audit(t, r, standard(), "-rev", "main"), kit.ExitClean)
+}
+
+// The report and the squashed tree are refused in any work tree of the
+// repository, also under a spelling that the file system takes as the same
+// directory (letter case on a case-insensitive volume).
+func TestPlacesAreComparedByFileIdentity(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	r := repo{t: t, dir: filepath.Join(base, "Repo")}
+
+	if err := os.Mkdir(r.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	r.git("init", "-q", "-b", "main")
+	r.write("main.go", apache)
+	r.write("docs/guide.md", "# Guide\n")
+	r.commit("feat: first")
+
+	variant := filepath.Join(base, "rEPO", "report.md")
+	// On a case-insensitive file system the variant names the repository
+	// itself; on a case-sensitive one it is a separate, existing directory.
+	err := os.Mkdir(filepath.Dir(variant), 0o700)
+	if err != nil && !errors.Is(err, os.ErrExist) {
+		t.Fatal(err)
+	}
+
+	sameDir := err != nil
+
+	want := kit.ExitClean
+	if sameDir {
+		want = kit.ExitCannotRun
+	}
+
+	wantCode(t, auditArgs(t, standard(), variant, "-root", r.dir, "-report", variant), want)
+
+	linked := filepath.Join(t.TempDir(), "linked")
+	r.git("worktree", "add", "-q", linked)
+
+	for _, test := range []struct{ root, place string }{
+		{linked, filepath.Join(r.dir, "report.md")},
+		{r.dir, filepath.Join(linked, "report.md")},
+	} {
+		res := auditArgs(t, standard(), test.place, "-root", test.root, "-report", test.place)
+		wantCode(t, res, kit.ExitCannotRun)
+		wantAll(t, "stderr", res.stderr, "inside the repository")
+
+		if _, err := os.Lstat(test.place); err == nil {
+			t.Errorf("the report was written into a work tree of the repository")
+		}
+	}
+
+	wantCode(t, audit(t, repo{t: t, dir: linked}, standard(), "--squash-tree", filepath.Join(r.dir, "public")), kit.ExitCannotRun)
 }

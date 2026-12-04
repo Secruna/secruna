@@ -7,7 +7,9 @@
 // the history (the pinned gitleaks); deny-listed names in every blob, path
 // and commit; licence headers; deny-listed names under docs/; owner
 // identifiers in every blob, path and commit; paths of the private and hold
-// document classes; and a list of the files above 1 MiB and the binary files.
+// document classes (their names come from a list supplied at run time, as the
+// deny-list does, and the section is not assessed without it); and a list of
+// the files above 1 MiB and the binary files.
 //
 // The report holds no list term, no matched text, no secret and no path that
 // itself matches a term. Exit codes: 0 clean, 1 a finding in sections 1 to 6

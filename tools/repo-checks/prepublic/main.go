@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/secruna/secruna/tools/repo-checks/kit"
@@ -33,7 +35,7 @@ type deps struct {
 }
 
 type options struct {
-	root, rev, report, gitleaks, namesList, ownerList, squash string
+	root, rev, report, gitleaks, namesList, ownerList, documentsList, squash string
 }
 
 func main() {
@@ -42,16 +44,18 @@ func main() {
 	}))
 }
 
-func parseFlags(args []string, stderr io.Writer, d deps) (options, error) {
+func parseFlags(args []string, stderr io.Writer) (options, error) {
 	var opts options
 	flags := flag.NewFlagSet("prepublic", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.StringVar(&opts.root, "root", ".", "repository to audit")
 	flags.StringVar(&opts.rev, "rev", allRevisions, "revisions to audit: "+allRevisions+" (every ref) or one revision")
-	flags.StringVar(&opts.report, "report", filepath.Join(d.tempDir(), "secruna-prepublic-report.md"), "report file, outside the repository")
+	flags.StringVar(&opts.report, "report", "", "report file, outside the repository (default: a new file in the temporary directory)")
 	flags.StringVar(&opts.gitleaks, "gitleaks", filepath.FromSlash("bin/gitleaks"), "the pinned gitleaks binary")
 	flags.StringVar(&opts.namesList, "names-list", "", "deny-list file (default: as tools/repo-checks names)")
 	flags.StringVar(&opts.ownerList, "ownerids-list", "", "owner-identifier list file (default: as tools/repo-checks ownerids)")
+	flags.StringVar(&opts.documentsList, "documents-list", "",
+		"list of private and hold document names (default: $"+EnvDocuments+", then ~/"+DefaultDocumentsPath+")")
 	flags.StringVar(&opts.squash, "squash-tree", "", "also write the tree of HEAD as a new one-commit repository into this directory and run `make check` there")
 	if err := flags.Parse(args); err != nil {
 		return opts, fmt.Errorf("parse flags: %w", err)
@@ -67,7 +71,7 @@ func parseFlags(args []string, stderr io.Writer, d deps) (options, error) {
 // tree, 2 a section or the command could not run, 3 internal error.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) int {
 	out, errOut := kit.NewPrinter(stdout), kit.NewPrinter(stderr)
-	opts, err := parseFlags(args, stderr, d)
+	opts, err := parseFlags(args, stderr)
 	if err != nil {
 		return kit.ExitCannotRun
 	}
@@ -83,15 +87,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) i
 	if err != nil {
 		top = opts.root
 	}
-	for i, place := range []string{opts.report, opts.squash} {
+	tops := worktrees(ctx, g, top)
+	// Without -report the report is a new file of the temporary directory.
+	newReport := filepath.Join(d.tempDir(), "secruna-prepublic-report-new.md")
+	for i, place := range []string{cmp.Or(opts.report, newReport), opts.squash} {
 		if place == "" {
 			continue
 		}
-		if in, err := inside(top, place); err != nil || in {
+		if in, err := inside(tops, place); err != nil || in {
 			errOut.Printf("prepublic: the %s must be in an existing directory and not inside the repository, where it could be committed\n",
 				[]string{"report", "squashed tree"}[i])
 			return kit.ExitCannotRun
 		}
+	}
+	if info, err := os.Lstat(opts.report); opts.report != "" && err == nil && !info.Mode().IsRegular() {
+		errOut.Printf("prepublic: the report path is a link or not a regular file\n")
+		return kit.ExitCannotRun
 	}
 	if entries, err := os.ReadDir(opts.squash); opts.squash != "" && (len(entries) > 0 || (err != nil && !errors.Is(err, os.ErrNotExist))) {
 		errOut.Printf("prepublic: the directory of the squashed tree is not empty or not readable\n")
@@ -99,7 +110,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) i
 	}
 	sections, hist := auditRepository(ctx, opts, d)
 	t := count(sections)
-	if err := os.WriteFile(opts.report, []byte(render(sections, hist, opts.rev, d.now())), 0o600); err != nil {
+	opts.report, err = writeReport(opts.report, d.tempDir(), render(sections, hist, opts.rev, d.now()))
+	if err != nil {
 		errOut.Printf("prepublic: the report could not be written: %v\n", err)
 		return kit.ExitInternal
 	}
@@ -139,23 +151,40 @@ func squashAndCheck(ctx context.Context, g git, top, dir string, d deps, out, er
 // leaksFound is the exit code asked of gitleaks for findings; its errors exit 1.
 const leaksFound = 7
 
+// defaultRules is the gitleaks configuration of the audit: the built-in
+// rules and no allow-list.
+const defaultRules = "[extend]\nuseDefault = true\n"
+
 // gitleaksBinary returns the scan with the pinned binary: secrets redacted,
-// the configuration of the audited repository (.gitleaks.toml, as gate G10).
-// Its output is dropped; only the report file is read.
+// the built-in rules only. No suppression of the work tree applies: the
+// configuration is given, the ignore file is looked for in an empty scratch
+// directory, inline allow comments are ignored, and the source is the git
+// directory, which holds no .gitleaksignore of the work tree. Its output is
+// dropped; only the report file is read.
 func gitleaksBinary(binary string) func(ctx context.Context, root, rev string) ([]byte, error) {
 	return func(ctx context.Context, root, rev string) ([]byte, error) {
-		if _, err := (git{root: root}).line(ctx, "rev-parse", "--git-dir"); err != nil {
+		source, err := (git{root: root}).line(ctx, "rev-parse", "--absolute-git-dir")
+		if err != nil {
 			return nil, err
+		}
+		// Absolute, because gitleaks runs in the scratch directory.
+		if binary, err = filepath.Abs(binary); err != nil {
+			return nil, fmt.Errorf("resolve gitleaks: %w", err)
 		}
 		scratch, err := os.MkdirTemp("", "prepublic-gitleaks-")
 		if err != nil {
 			return nil, fmt.Errorf("create a scratch directory: %w", err)
 		}
 		defer func() { _ = os.RemoveAll(scratch) }()
-		path := filepath.Join(scratch, "report.json")
+		config, ignore, path := filepath.Join(scratch, "gitleaks.toml"), filepath.Join(scratch, "ignore"), filepath.Join(scratch, "report.json")
+		if err := errors.Join(os.WriteFile(config, []byte(defaultRules), 0o600), os.Mkdir(ignore, 0o700)); err != nil {
+			return nil, fmt.Errorf("prepare the gitleaks configuration: %w", err)
+		}
 		cmd := exec.CommandContext(ctx, binary, "git", "--no-banner", "--redact", "--exit-code", fmt.Sprint(leaksFound),
-			"--log-opts="+rev, "--report-format", "json", "--report-path", path, root)
-		cmd.Env = auditGitEnv(nil)
+			"--config", config, "--gitleaks-ignore-path", ignore, "--ignore-gitleaks-allow",
+			"--log-opts="+rev, "--report-format", "json", "--report-path", path, source)
+		cmd.Dir = ignore
+		cmd.Env = withoutPrefix(auditGitEnv(nil), "GITLEAKS_")
 		var exit *exec.ExitError
 		if err := cmd.Run(); err != nil && (!errors.As(err, &exit) || exit.ExitCode() != leaksFound) {
 			return nil, fmt.Errorf("%s: %w", filepath.Base(binary), err)
@@ -166,4 +195,39 @@ func gitleaksBinary(binary string) func(ctx context.Context, root, rev string) (
 		}
 		return report, nil
 	}
+}
+
+// withoutPrefix drops the variables whose name starts with prefix.
+func withoutPrefix(env []string, prefix string) []string {
+	var kept []string
+	for _, value := range env {
+		if !strings.HasPrefix(value, prefix) {
+			kept = append(kept, value)
+		}
+	}
+	return kept
+}
+
+// writeReport writes the report to file, or without one to a new file of
+// dir. It never follows a link and leaves the file readable by the owner only.
+func writeReport(file, dir, content string) (string, error) {
+	var f *os.File
+	var err error
+	if file == "" {
+		f, err = os.CreateTemp(dir, "secruna-prepublic-report-*.md")
+	} else {
+		if info, statErr := os.Lstat(file); statErr == nil && !info.Mode().IsRegular() {
+			return "", errors.New("the report path is a link or not a regular file")
+		}
+		f, err = os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	}
+	if err != nil {
+		return "", fmt.Errorf("open: %w", err)
+	}
+	_, err = f.WriteString(content)
+	err = errors.Join(err, f.Chmod(0o600), f.Close())
+	if err != nil {
+		return "", fmt.Errorf("write: %w", err)
+	}
+	return f.Name(), nil
 }

@@ -30,7 +30,16 @@ const (
 	ownerOffset = 1 << 20
 	inHead      = "yes"
 	notInHead   = "no"
+	// EnvDocuments carries the list of document classes itself.
+	EnvDocuments = "SECRUNA_PREPUBLIC_DOCUMENTS"
+	// DefaultDocumentsPath is where that list lives on a developer machine,
+	// relative to the home directory.
+	DefaultDocumentsPath = ".config/secruna-dev/prepublic-documents.txt"
 )
+
+// docEntry is one line of the document list: a file name matched anywhere,
+// or a directory (ending in "/") matched below any directory; lower case.
+type docEntry struct{ class, name string }
 
 // finding is one row of a section: no list term, no matched text, no secret.
 type finding struct {
@@ -63,6 +72,7 @@ type auditor struct {
 	nameTerms, ownerTerms []names.Term
 	both                  []names.Term // the two lists, owner ordinals raised by ownerOffset
 	listsOK               bool         // false: a list is missing, so no path can be compared with it
+	documents             []docEntry
 }
 
 // auditRepository runs the seven sections and returns them with the history
@@ -72,6 +82,10 @@ func auditRepository(ctx context.Context, opts options, d deps) ([]*part, *histo
 	var nameErr, ownerErr, histErr error
 	a.nameTerms, nameErr = loadList(opts.namesList, names.EnvList, names.DefaultListPath, d.lists)
 	a.ownerTerms, ownerErr = loadList(opts.ownerList, ownerids.EnvList, ownerids.DefaultListPath, d.lists)
+	docText, docErr := readList(opts.documentsList, EnvDocuments, DefaultDocumentsPath, d.lists)
+	if docErr == nil {
+		a.documents, docErr = parseDocuments(docText)
+	}
 	a.hist, histErr = loadHistory(ctx, a.g, opts.rev)
 	a.listsOK = nameErr == nil && ownerErr == nil
 	a.both = append(a.both, a.nameTerms...)
@@ -80,7 +94,13 @@ func auditRepository(ctx context.Context, opts options, d deps) ([]*part, *histo
 		a.both = append(a.both, term)
 	}
 	inHistory := "every blob, every path and the metadata of every commit of " + opts.rev
-	secrets := &part{title: "Secrets in the history (gitleaks)", looked: "gitleaks over the commits of " + opts.rev}
+	if opts.rev == allRevisions {
+		inHistory += ", every ref name and the tagger and message of every annotated tag"
+	}
+	secrets := &part{title: "Secrets in the history (gitleaks)", looked: "gitleaks over the commits of " + opts.rev +
+		" with its built-in default rules: no allow-list, no .gitleaksignore, inline gitleaks:allow comments ignored." +
+		" Not covered: binary blobs are not scanned by gitleaks (they are listed in section 7), nor are ref names" +
+		" and tag messages (sections 2 and 5 scan those for the lists only)"}
 	nameSec := &part{title: "Deny-listed names in the history", looked: inHistory}
 	headerSec := &part{title: "Licence headers", looked: "the source files of HEAD"}
 	docsSec := &part{title: "Deny-listed names under docs/", looked: "every file under docs/ of HEAD"}
@@ -93,6 +113,9 @@ func auditRepository(ctx context.Context, opts options, d deps) ([]*part, *histo
 	}
 	if ownerErr != nil {
 		ownerSec.fail("owner-identifier list: %v", ownerErr)
+	}
+	if docErr != nil {
+		classSec.fail("document list: %v", docErr)
 	}
 	if histErr != nil {
 		for _, s := range []*part{secrets, nameSec, headerSec, docsSec, ownerSec, classSec, listSec} {
@@ -110,21 +133,56 @@ func auditRepository(ctx context.Context, opts options, d deps) ([]*part, *histo
 // flag, the environment variable when it is set, the file in the home
 // directory. The error names no path below the home directory.
 func loadList(file, envKey, defaultPath string, env names.Env) ([]names.Term, error) {
+	content, err := readList(file, envKey, defaultPath, env)
+	if err != nil {
+		return nil, err
+	}
+	return names.Parse(content)
+}
+
+// readList returns the text of a list found as loadList describes.
+func readList(file, envKey, defaultPath string, env names.Env) (string, error) {
 	if content, isSet := env.LookupEnv(envKey); isSet && file == "" {
-		return names.Parse(content)
+		return content, nil
 	}
 	if file == "" {
 		home, err := env.HomeDir()
 		if err != nil {
-			return nil, errors.New("list missing: no home directory")
+			return "", errors.New("list missing: no home directory")
 		}
 		file = filepath.Join(home, filepath.FromSlash(defaultPath))
 	}
 	data, err := os.ReadFile(file)
 	if err != nil {
-		return nil, errors.New("list missing: the file cannot be read (default ~/" + defaultPath + ")")
+		return "", errors.New("list missing: the file cannot be read (default ~/" + defaultPath + ")")
 	}
-	return names.Parse(string(data))
+	return string(data), nil
+}
+
+// parseDocuments reads lines "private <name>" or "hold <name>"; blank lines
+// and lines starting with "#" are skipped. A name is a file name or a
+// directory ending in "/", never a path to one file. An error names the line
+// number only, and a list without an entry is an error.
+func parseDocuments(text string) ([]docEntry, error) {
+	var list []docEntry
+	for number, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		class, name, _ := strings.Cut(line, " ")
+		name = strings.ToLower(strings.TrimSpace(name))
+		file := strings.TrimSuffix(name, "/")
+		if (class != "private" && class != "hold") || file == "" || strings.HasPrefix(file, "/") ||
+			(!strings.HasSuffix(name, "/") && strings.Contains(name, "/")) {
+			return nil, fmt.Errorf("line %d is not %q or %q", number+1, "private <name>", "hold <name>")
+		}
+		list = append(list, docEntry{class: class + " class", name: name})
+	}
+	if len(list) == 0 {
+		return nil, errors.New("the list has no entry")
+	}
+	return list, nil
 }
 
 // show returns the path as the report prints it: not at all when it matches
@@ -192,6 +250,15 @@ func (a auditor) walk(ctx context.Context, nameSec, ownerSec, classSec, listSec 
 	for _, c := range a.hist.commits {
 		a.match(nameSec, ownerSec, strings.NewReader(c.meta), finding{commit: c.hash, path: "(commit metadata)", head: "n/a"})
 	}
+	// A pushed ref publishes its name and, for an annotated tag, the tagger
+	// and the message. The name is a text of one line; a tag text is apart.
+	for _, r := range a.hist.refs {
+		at := finding{commit: r.object, path: "ref " + a.show(r.name), head: "n/a"}
+		a.match(nameSec, ownerSec, strings.NewReader(r.name), at)
+		if r.tag != "" {
+			a.match(nameSec, ownerSec, strings.NewReader(r.tag), at)
+		}
+	}
 	var blobs []string
 	firstSeen, seenPath := map[string]entry{}, map[string]bool{}
 	for _, e := range a.hist.entries {
@@ -204,6 +271,10 @@ func (a auditor) walk(ctx context.Context, nameSec, ownerSec, classSec, listSec 
 		}
 		seenPath[e.path] = true
 		at := finding{commit: e.commit, path: a.show(e.path), head: headColumn(a.hist.headPaths[e.path])}
+		if e.blob == "" {
+			at.what = "submodule: a commit of another repository, its content is not scanned"
+			listSec.findings = append(listSec.findings, at)
+		}
 		for _, ordinal := range names.Match(a.both, e.path) {
 			if ordinal > ownerOffset {
 				at.what = fmt.Sprintf("file name: owner identifier #%d (blob %.12s)", ordinal-ownerOffset, e.blob)
@@ -213,7 +284,7 @@ func (a auditor) walk(ctx context.Context, nameSec, ownerSec, classSec, listSec 
 				nameSec.findings = append(nameSec.findings, at)
 			}
 		}
-		if at.what = documentClass(e.path); at.what != "" {
+		if at.what = a.documentClass(e.path); at.what != "" {
 			classSec.findings = append(classSec.findings, at)
 		}
 	}
@@ -271,23 +342,17 @@ func (a auditor) match(nameSec, ownerSec *part, text io.Reader, at finding) {
 	}
 }
 
-// documentClass names the class of a path that must not be committed
-// (docs/README.md): the hold class waits for the owner's release of each
-// document, the private class never enters. "" is every other path.
-func documentClass(file string) string {
-	file = strings.ToLower(file)
-	switch path.Base(file) {
-	case "threat-model.md", "audit-v1-lessons.md":
-		return "hold class"
-	case "reuse-map.md":
-		return "private class"
-	}
-	if file == "docs/product/metrics.md" {
-		return "hold class"
-	}
-	for _, dir := range []string{"docs/business/", "docs/plan/", "docs/reviews/", "docs/00-inputs/"} {
-		if strings.HasPrefix(file, dir) {
-			return "private class"
+// documentClass names the class of a path that must not be committed, from
+// the supplied list, so that the names stay out of this repository: the hold
+// class waits for the owner's release of each document, the private class
+// never enters. A document is found by its file name or its directory below
+// any directory, because a copy keeps its name. "" is every other path.
+func (a auditor) documentClass(file string) string {
+	file = "/" + strings.ToLower(file)
+	for _, d := range a.documents {
+		isDir := strings.HasSuffix(d.name, "/")
+		if (isDir && strings.Contains(path.Dir(file)+"/", "/"+d.name)) || (!isDir && path.Base(file) == d.name) {
+			return d.class
 		}
 	}
 	return ""

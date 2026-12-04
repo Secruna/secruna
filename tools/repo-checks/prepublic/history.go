@@ -85,10 +85,15 @@ type commit struct{ hash, meta string }
 // entry says that a commit added the blob at the path, or changed the path to it.
 type entry struct{ commit, path, blob string }
 
+// ref is a ref and the object it names; tag is the tagger and the message of
+// an annotated tag (line 1 the name, line 2 the address, then the message).
+type ref struct{ name, object, tag string }
+
 // history is everything the audit reads from git, oldest commit first.
 type history struct {
 	head                 string
 	commits              []commit
+	refs                 []ref // only when every ref is audited
 	entries              []entry
 	headEntries          []entry
 	headPaths, headBlobs map[string]bool
@@ -138,6 +143,11 @@ func loadHistory(ctx context.Context, g git, rev string) (*history, error) {
 	if h.entries, err = parseRaw(raw); err != nil {
 		return nil, err
 	}
+	if rev == allRevisions {
+		if h.refs, err = loadRefs(ctx, g); err != nil {
+			return nil, err
+		}
+	}
 	tree, err := g.line(ctx, "ls-tree", "-r", "-z", "HEAD")
 	if err != nil {
 		return nil, err
@@ -146,12 +156,42 @@ func loadHistory(ctx context.Context, g git, rev string) (*history, error) {
 		// "<mode> <type> <object>\t<path>"
 		if meta, file, ok := strings.Cut(record, "\t"); ok {
 			h.headPaths[file] = true
+			if strings.HasPrefix(meta, gitlink+" ") {
+				continue // a submodule: no blob of this repository
+			}
 			blob := meta[strings.LastIndex(meta, " ")+1:]
 			h.headBlobs[blob] = true
 			h.headEntries = append(h.headEntries, entry{commit: head, path: file, blob: blob})
 		}
 	}
 	return h, nil
+}
+
+// loadRefs reads every ref as "<object> <type> <name>" NUL "<tag text>" NUL.
+// A ref name holds no space, no control character and no NUL.
+func loadRefs(ctx context.Context, g git) ([]ref, error) {
+	out, err := g.command(ctx, "for-each-ref",
+		"--format=%(objectname) %(objecttype) %(refname)%00%(taggername)%0a%(taggeremail)%0a%(contents)%00").Output()
+	if err != nil {
+		return nil, errors.New("git for-each-ref: the refs cannot be read")
+	}
+	var refs []ref
+	records := strings.Split(string(out), "\x00")
+	for i := 0; i+1 < len(records); i += 2 {
+		fields := strings.Fields(records[i])
+		if len(fields) != 3 || !isHash(fields[0]) {
+			return nil, errors.New("git for-each-ref: a record is not a ref")
+		}
+		r := ref{object: fields[0], name: fields[2]}
+		if fields[1] == "tag" {
+			r.tag = records[i+1]
+		}
+		refs = append(refs, r)
+	}
+	if strings.TrimSpace(records[len(records)-1]) != "" {
+		return nil, errors.New("git for-each-ref: a record is incomplete")
+	}
+	return refs, nil
 }
 
 // parseRaw reads "git log --raw -z --format=%x01%H": a record "\x01<hash>"
