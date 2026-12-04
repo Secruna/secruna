@@ -15,6 +15,12 @@ ROOT = Path(__file__).resolve().parents[1]
 FEED = b'{"payload":"eyJjbGllbnRfYWR2aXNvcmllcyI6fixture","signatures":[]}\n'
 LOCK = "feed: sha256:" + hashlib.sha256(FEED).hexdigest() + "\nreason: fixture\n"
 PLATFORMS = ("darwin_amd64", "darwin_arm64", "linux_amd64", "linux_arm64", "windows_amd64")
+KEYS_OK = "SEC-7: ok, release key set: 0 test keys among 2 keys in 2 embedded files"
+
+
+def fake_checks(output, code):
+    """A stand-in for the repository checks binary that prints output and exits with code."""
+    return f"#!/bin/sh\n[ \"$1\" = structure ] || exit 64\nprintf '%s\\n' '{output}'\nexit {code}\n"
 
 
 class SnapshotFeedTest(unittest.TestCase):
@@ -30,6 +36,7 @@ class SnapshotFeedTest(unittest.TestCase):
         self.write("internal/scan/feed/embedded/feed.dsse.json", FEED)
         self.write("bin/goreleaser", "#!/bin/sh\necho BUILD_STARTED\nexit 97\n", executable=True)
         self.write("go", "#!/bin/sh\nprintf '\tbuild\t-trimpath=true\\n'\n", executable=True)
+        self.write(".cache/bin/repo-checks", fake_checks(KEYS_OK, 0), executable=True)
         for platform in PLATFORMS:
             self.write(self.binary(platform), b"binary-prefix\x00" + FEED + b"\x00binary-suffix")
 
@@ -55,6 +62,36 @@ class SnapshotFeedTest(unittest.TestCase):
     def test_pinned_feed_reaches_build(self):
         result = self.run_make("snapshot")
         self.assertIn("BUILD_STARTED", result.stdout)
+
+    def test_release_key_set_check_passes_and_prints_line(self):
+        result = self.run_make("snapshot-keys")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(KEYS_OK, result.stdout)
+
+    def test_release_key_set_check_fails_closed(self):
+        cases = {
+            "test key found": ("SEC-7: FAIL, 1 violations: release key set: 1 test keys among 2 keys in 2 embedded files", 1),
+            "no SEC-7 line": ("R1: ok", 0),
+            "ok line but check failed": (KEYS_OK, 1),
+            "check could not run": (KEYS_OK, 2),
+            "development key set": ("SEC-7: ok, development key set: 0 test keys among 2 keys in 2 embedded files", 0),
+            "tagged build": ("SEC-7: ok, release key set with tags testkeys: 0 test keys among 2 keys", 0),
+            "not assessed": ("SEC-7: ok, release key set: 0 test keys among 0 keys in 0 embedded files", 0),
+        }
+        for name, (output, code) in cases.items():
+            with self.subTest(name=name):
+                self.write(".cache/bin/repo-checks", fake_checks(output, code), executable=True)
+                result = self.run_make("snapshot-keys")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("snapshot: release key set", result.stdout)
+
+    def test_test_key_stops_snapshot_before_build(self):
+        self.write(".cache/bin/repo-checks",
+                   fake_checks("SEC-7: FAIL, 1 violations: release key set: 1 test keys among 1 keys", 1),
+                   executable=True)
+        result = self.run_make("snapshot")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("BUILD_STARTED", result.stdout)
 
     def test_bad_lock_or_source_stops_before_build(self):
         cases = {

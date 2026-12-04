@@ -219,6 +219,7 @@ SHA256 := $(shell command -v sha256sum >/dev/null 2>&1 && echo sha256sum || echo
 snapshot: ## GoReleaser snapshot: 5 archives, checksums.txt, both images; checks the binaries; publishes nothing
 	@$(PINS) verify goreleaser
 	@$(MAKE) snapshot-feed
+	@$(MAKE) snapshot-keys
 	@skip="$(SNAPSHOT_SKIP)"; \
 		case "$$skip" in ''|docker) ;; *) echo "snapshot: SNAPSHOT_SKIP must be empty or docker"; exit 2 ;; esac; \
 		if [ "$$skip" != docker ]; then \
@@ -280,6 +281,20 @@ snapshot-feed:
 			echo "snapshot: release feed matches feed.lock" ;; \
 		*) echo "snapshot: feed.lock: unknown state (want none or sha256:<hex>)"; exit 2 ;; \
 		esac
+
+# SEC-7 on the sources the release compiles (no build tag): the structure check must pass and its SEC-7 line must
+# name the release key set with at least one key and 0 test keys. Anything else, a failed run included, stops.
+.PHONY: snapshot-keys
+snapshot-keys: repo-checks
+	@echo "== snapshot: release key set (SEC-7 structure check)"
+	@$(GO) mod download
+	@out=$$("$(CHECKS)" structure 2>&1); code=$$?; \
+		line=$$(printf '%s\n' "$$out" | grep '^SEC-7: '); \
+		printf '%s\n' "$$line"; \
+		if [ "$$code" -ne 0 ]; then printf '%s\n' "$$out" | tail -n 20; echo "snapshot: release key set: structure check exited $$code"; exit 1; fi; \
+		printf '%s\n' "$$line" | grep -Eq '^SEC-7: ok, release key set: 0 test keys among [1-9][0-9]* keys' || \
+			{ echo "snapshot: release key set: no SEC-7 line with 0 test keys"; exit 1; }
+snapshot-keys: export PATH = $(shell GOTOOLCHAIN=$(TOOLCHAIN) GOMODCACHE="$(GOMODCACHE)" GOPROXY=$(GOPROXY) GOSUMDB=$(GOSUMDB) $(GO) env GOROOT)/bin:$(HOST_PATH)
 
 snapshot-binaries: snapshot-feed
 	@echo "== snapshot: release binaries (SEC-7: -trimpath, no testkeys tag, no VCS stamp, no test switch; feed matches lock)"
