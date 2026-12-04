@@ -20,6 +20,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/secruna/secruna/internal/guard/compile"
+	"github.com/secruna/secruna/pkg/event"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/policies"
 )
@@ -422,6 +423,90 @@ func TestSystemOwnedDropIn(t *testing.T) {
 			current, _ := os.ReadFile(manifest)
 			if string(current) != string(prior) {
 				t.Error("refusal changed the manifest")
+			}
+		})
+	}
+}
+
+// TestSystemScopeCodexPrecedence: the pre-write checks cover every client of the apply, not only Claude Code. A
+// legacy managed_config.toml that overrides a Guard requirement (V7) refuses the system apply before anything is
+// written; with --emit-fragment the requirements fragment is written to state/managed-fragment/codex.toml.
+func TestSystemScopeCodexPrecedence(t *testing.T) {
+	ctx := context.Background()
+	s := newSysFixture(t)
+	sys, opt := s.options(t, 0, map[string]string{"/etc/codex/managed_config.toml": "codex-managed_config.toml"})
+	sys.CodexTables = codexGuardTables()
+	plan := s.systemPlan(t)
+	plans := []InstallPlan{plan, {Client: "codex", Scope: "system"}}
+	_, err := System(ctx, sys, opt, plans)
+	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "codex") || !strings.Contains(err.Error(), GapDiscarded) {
+		t.Fatalf("err = %v, want a codex %s refusal", err, GapDiscarded)
+	}
+	if got := entries(t, filepath.Join(s.root, "etc", "secruna")); len(got) != 0 {
+		t.Errorf("a refused apply wrote %v", got)
+	}
+	if _, err := os.Stat(plan.Files[0].Path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the drop-in was written despite the refusal: %v", err)
+	}
+
+	sys.EmitFragment = true
+	res, err := System(ctx, sys, opt, plans)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(s.devHome, ".secruna", "state", "managed-fragment", "codex.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(string(CodexFragment(codexGuardTables())), string(got)); diff != "" {
+		t.Errorf("codex fragment (-want +got):\n%s", diff)
+	}
+	if _, err := os.Stat(plan.Files[0].Path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("--emit-fragment wrote the drop-in: %v", err)
+	}
+	if !strings.Contains(res.Output, "state/managed-fragment/codex.toml") {
+		t.Errorf("output does not name the fragment:\n%s", res.Output)
+	}
+}
+
+// TestSystemScopePostWriteChecks: the checks run again after writing, and a registration that is not in the file
+// the client reads (V11 modified) or a managed source that now discards the drop-in (V2) fails the apply instead of
+// printing a warning and reporting success.
+func TestSystemScopePostWriteChecks(t *testing.T) {
+	for _, tc := range []struct{ name, id, gap, goos string }{
+		{"V11 modified", "V11", GapModified, "linux"},
+		{"V2 discarded", "V2", GapDiscarded, "darwin"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSysFixture(t)
+			var files map[string]string
+			if tc.id == "V2" {
+				files = map[string]string{macMDM: "claude-mdm-merge.plist.json"}
+			}
+			sys, opt := s.options(t, 0, files)
+			sys.Identity.GOOS, sys.Managed.OS = tc.goos, tc.goos
+			plan := s.systemPlanOS(t, tc.goos)
+			written := false
+			plist := sys.Managed.Plist
+			sys.Managed.Plist = func(ctx context.Context, path string) ([]byte, error) {
+				if written {
+					return []byte(`{"permissions":{}}`), nil // the MDM profile changed: no merge any more
+				}
+				return plist(ctx, path)
+			}
+			opt.Log = func(context.Context, event.Applied) error {
+				written = true
+				if tc.id == "V11" {
+					return os.WriteFile(plan.Files[0].Path, []byte("{}\n"), 0o644)
+				}
+				return nil
+			}
+			_, err := System(context.Background(), sys, opt, []InstallPlan{plan})
+			if !written {
+				t.Fatalf("the apply never reached the write: %v", err)
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.id+" ") || !strings.Contains(err.Error(), tc.gap) {
+				t.Fatalf("err = %v, want a post-write failure naming %s %s", err, tc.id, tc.gap)
 			}
 		})
 	}

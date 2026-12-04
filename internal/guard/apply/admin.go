@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/secruna/secruna/internal/guard/compile"
 )
 
 // ErrNeedsAdmin is the refusal of --scope system without administrator rights; its text is exactly the message of
@@ -147,6 +149,7 @@ type SystemOptions struct {
 	Root         string
 	EmitFragment bool
 	Managed      ManagedEnv
+	CodexTables  []compile.TOMLTable
 	Chown        func(path string, uid, gid int) error
 }
 
@@ -183,21 +186,39 @@ func System(ctx context.Context, sys SystemOptions, opt Options, plans []Install
 			return Result{}, fmt.Errorf("%w: %s: an install of scope %q in a system apply", ErrRefused, p.Client, p.Scope)
 		}
 	}
-	claude := slices.IndexFunc(plans, func(p InstallPlan) bool { return p.Client == "claude-code" })
-	if claude >= 0 {
-		pre := StaticChecks(ctx, sys.Managed, ManagedInput{Clients: []string{"claude-code"}, Scope: "system"})
-		if i := slices.IndexFunc(pre, func(c Check) bool { return c.ID == "V2" && c.Gap != "" }); i >= 0 {
-			if !sys.EmitFragment {
-				return Result{}, fmt.Errorf("%w: claude-code: %s (%s); re-run with --emit-fragment and add the fragment to that source, or set managedSourcesBehavior \"merge\" there",
-					ErrRefused, pre[i].Note, pre[i].Gap)
-			}
-			path, err := writeFragment(ctx, sys, home, "claude-code.json", plans[claude])
+	in := ManagedInput{Scope: "system", CodexTables: sys.CodexTables}
+	for _, p := range plans {
+		in.Clients = append(in.Clients, p.Client)
+	}
+	in.ClaudeInstalled = slices.Contains(in.Clients, "claude-code")
+	var discarded []Check
+	for _, c := range StaticChecks(ctx, sys.Managed, in) {
+		if c.Gap == GapDiscarded {
+			discarded = append(discarded, c)
+		}
+	}
+	if len(discarded) > 0 && !sys.EmitFragment {
+		var lines []string
+		for _, c := range discarded {
+			lines = append(lines, fmt.Sprintf("%s: %s (%s)", c.Client, c.Note, c.Gap))
+		}
+		return Result{}, fmt.Errorf("%w: %s; re-run with --emit-fragment and add the fragment to the active managed source (Claude Code: or set managedSourcesBehavior \"merge\" there)",
+			ErrRefused, strings.Join(lines, "; "))
+	}
+	if len(discarded) > 0 {
+		var out strings.Builder
+		for _, c := range discarded {
+			name, data, err := fragment(ctx, c.Client, plans, sys.CodexTables)
 			if err != nil {
 				return Result{}, err
 			}
-			return Result{Output: fmt.Sprintf("claude-code: %s (%s)\nThe drop-in content was written to %s; add it to the active managed source. Nothing else was written.\n",
-				pre[i].Note, pre[i].Gap, path)}, nil
+			path, err := writeFragment(sys, home, name, data)
+			if err != nil {
+				return Result{}, err
+			}
+			fmt.Fprintf(&out, "%s: %s (%s)\nThe fragment was written to %s; add it to the active managed source.\n", c.Client, c.Note, c.Gap, path)
 		}
+		return Result{Output: out.String() + "Nothing else was written.\n"}, nil
 	}
 	dir := filepath.Join(sys.Root, systemDir(sys.Identity.GOOS))
 	plans, ownershipCheck, err := systemMergePlans(ctx, dir, plans)
@@ -245,17 +266,44 @@ func System(ctx context.Context, sys SystemOptions, opt Options, plans []Install
 	if err != nil {
 		return res, fmt.Errorf("the files were applied, but the system manifest %s was not written: %w", manifest, err)
 	}
-	post := RegistrationChecks(ctx, plans)
-	if claude >= 0 {
-		post = append(post, StaticChecks(ctx, sys.Managed, ManagedInput{Clients: []string{"claude-code"}, Scope: "system"})...)
-	}
-	for _, c := range post {
-		if c.Gap != "" {
-			res.Output += fmt.Sprintf("warning: %s %s %s: %s\n", c.ID, c.Client, c.Gap, c.Note)
+	res.Output += "System manifest: " + filepath.ToSlash(filepath.Join(systemDir(sys.Identity.GOOS), "applied.json")) + " (mode 0644)\n"
+	// Post-write (B.10 step "verify"): a registration the client does not read, or a drop-in that managed
+	// precedence now discards, leaves the install ineffective and fails the apply; other gaps are warnings.
+	var failed []string
+	for _, c := range append(RegistrationChecks(ctx, plans), StaticChecks(ctx, sys.Managed, in)...) {
+		line := fmt.Sprintf("%s %s %s: %s", c.ID, c.Client, c.Gap, c.Note)
+		switch c.Gap {
+		case "":
+		case GapModified, GapDiscarded:
+			failed = append(failed, line)
+		default:
+			res.Output += "warning: " + line + "\n"
 		}
 	}
-	res.Output += "System manifest: " + filepath.ToSlash(filepath.Join(systemDir(sys.Identity.GOOS), "applied.json")) + " (mode 0644)\n"
+	if len(failed) > 0 {
+		return res, fmt.Errorf("%w: the files were applied, but the post-write checks failed: %s", ErrRefused, strings.Join(failed, "; "))
+	}
 	return res, nil
+}
+
+// fragment is the --emit-fragment content of a client whose system install managed precedence discards: the Claude
+// Code drop-in as JSON, the Codex requirements tables as TOML.
+func fragment(ctx context.Context, client string, plans []InstallPlan, tables []compile.TOMLTable) (string, []byte, error) {
+	if client == "codex" {
+		if len(tables) == 0 {
+			return "", nil, fmt.Errorf("%w: codex: no requirements to emit", ErrRefused)
+		}
+		return "codex.toml", CodexFragment(tables), nil
+	}
+	i := slices.IndexFunc(plans, func(p InstallPlan) bool { return p.Client == client })
+	if i < 0 || len(plans[i].Files) == 0 {
+		return "", nil, fmt.Errorf("%w: %s: no file to emit", ErrRefused, client)
+	}
+	m, err := MergeJSON(ctx, "managed fragment", []byte("{}\n"), plans[i].Files[0].Elements, nil)
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: %w", ErrRefused, err)
+	}
+	return client + ".json", m.Data, nil
 }
 
 // systemMergePlans adapts JSON owned files to the merge transaction only after
@@ -318,17 +366,10 @@ func systemMergePlans(ctx context.Context, dir string, plans []InstallPlan) ([]I
 	return plans, check, check("")
 }
 
-// writeFragment writes the drop-in content of plan to <home>/state/managed-fragment/<name>. The write goes through
+// writeFragment writes data to <home>/state/managed-fragment/<name>. The write goes through
 // os.Root on the home's parent, so a symbolic link below it cannot redirect a root process outside it; directories
 // and the file it creates belong to the home's owner.
-func writeFragment(ctx context.Context, sys SystemOptions, home Home, name string, plan InstallPlan) (string, error) {
-	if len(plan.Files) == 0 {
-		return "", fmt.Errorf("%w: %s: no file to emit", ErrRefused, plan.Client)
-	}
-	m, err := MergeJSON(ctx, "managed fragment", []byte("{}\n"), plan.Files[0].Elements, nil)
-	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrRefused, err)
-	}
+func writeFragment(sys SystemOptions, home Home, name string, data []byte) (string, error) {
 	r, err := os.OpenRoot(filepath.Dir(home.Dir))
 	if err != nil {
 		return "", fmt.Errorf("%w: $SECRUNA_HOME: %w", ErrRefused, err)
@@ -350,7 +391,7 @@ func writeFragment(ctx context.Context, sys SystemOptions, home Home, name strin
 		}
 	}
 	file := filepath.Join(append(rel, name)...)
-	if err := firstErr(r.WriteFile(file, m.Data, 0o600), chown(file)); err != nil {
+	if err := firstErr(r.WriteFile(file, data, 0o600), chown(file)); err != nil {
 		return "", fmt.Errorf("%w: managed fragment: %w", ErrRefused, err)
 	}
 	return filepath.Join(home.Dir, strings.TrimPrefix(file, rel[0]+string(filepath.Separator))), nil
