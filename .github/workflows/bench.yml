@@ -5,7 +5,10 @@
 # 20 warm-up rounds, a fresh pre-compiled state directory) and fails when a p95, per hook process or
 # per Cursor tool call, is more than 20 % above bench/baseline-linux-amd64.json, or when the peak RSS
 # reaches 40 MiB (guard-runtime.md §2.4). An absent baseline fails: the owner records it from the
-# report this job prints (step "Show the report"). The step timings of a benchsteps build are
+# report this job prints (step "Show the report"). compare also fails when the baseline is not
+# comparable (schema, platform, runs, warm-up, policy, samples per row) or when more calls failed
+# closed than in the baseline. A change to a bench/baseline-*.json file fails unless the pull
+# request carries the label gate-change-reviewed. The step timings of a benchsteps build are
 # printed for attribution and gate nothing. The reference-machine gate is the owner's (G1B-owner-latency).
 #
 # The jobs concurrency-linux and concurrency-macos (guard-runtime.md §20.3, NFR-3.5) run
@@ -27,7 +30,7 @@
 # baseline fails unless the pull request carries the label gate-change-reviewed (re-run after labelling).
 # It runs on every pull request (a superset of those touching internal/scan, pkg or rules) and on release tags.
 #
-# STATUS: local only. The repository has no remote; nothing here has run on a hosted runner.
+# STATUS: GitHub Actions are disabled for this repository; this workflow has never run on a hosted runner.
 name: bench
 
 on:
@@ -58,11 +61,24 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Go (the toolchain of go.mod)
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
           cache: false
+      - name: Baselines change only with the label gate-change-reviewed
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'gate-change-reviewed') }}
+        run: |
+          set -eu
+          changed=$(git diff --name-only "$BASE_SHA" HEAD -- 'bench/baseline-*.json')
+          if [ -n "$changed" ] && [ "$LABELLED" != "true" ]; then
+            printf 'latency: a latency baseline changed without the label gate-change-reviewed:\n%s\n' "$changed"
+            exit 1
+          fi
       - name: Build the hook, and the hook with step timings
         run: |
           set -eu

@@ -28,16 +28,24 @@ const (
 	maxCorpusFiles  = 10000
 	maxReportBytes  = 4 << 20
 	maxRuns         = 100000
-	spawnTimeout    = 10 * time.Second // the hook's watchdog is 2 s
+	spawnTimeout    = 10 * time.Second // the hook's watchdog is 2 s; a process still running is killed
 	reportSchema    = "secruna.bench.latency/v1"
+	benchPolicy     = "gen-policy --rules 200 --scopes 20 --mcp-servers 50"
 )
 
-// sample is one measured process: wall time from Start to Wait, ru_maxrss and its stderr.
+// sample is one measured process: wall time from Start to Wait, ru_maxrss, exit code and stderr.
+// The hook delivers every answer of its pipeline with exit 0 and fails closed with exit 2
+// (guard-runtime §4 general rule 3, §9.1); the benchmark policy is in enforce mode, so no
+// failure fails open with exit 0.
 type sample struct {
 	MS     float64
 	RSSKiB int64
+	Exit   int
 	Stderr []byte
 }
+
+// failedClosed reports whether s is not an answer of the hook's pipeline.
+func (s sample) failedClosed() bool { return s.Exit != 0 }
 
 // spawner runs one hook process for client and event against home with payload on stdin.
 type spawner func(ctx context.Context, home, client, event string, payload []byte) (sample, error)
@@ -68,19 +76,24 @@ type stats struct {
 	Max float64 `json:"max_ms"`
 }
 
-// processRow is the per-hook-process figure of one client and event (NFR-3.1).
+// processRow is the per-hook-process figure of one client and event (NFR-3.1). FailedClosed
+// counts the measured calls that the hook did not answer with its pipeline: some corpus
+// payloads are refused by design, and compare fails when the count rises.
 type processRow struct {
 	Client string `json:"client"`
 	Event  string `json:"event"`
 	stats
-	PeakRSSKiB int64 `json:"peak_rss_kib"`
+	PeakRSSKiB   int64 `json:"peak_rss_kib"`
+	FailedClosed int   `json:"failed_closed"`
 }
 
 // callRow is the per-tool-call figure: the sum of the two processes of one call (§20.1 item 4).
+// FailedClosed counts the calls where either process failed closed.
 type callRow struct {
 	Client string `json:"client"`
 	Event  string `json:"event"`
 	stats
+	FailedClosed int `json:"failed_closed"`
 }
 
 // report is bench/latency.json. It carries no time stamp and no path.
@@ -104,7 +117,9 @@ type report struct {
 // homes, then on one pre-compiled home a warm-up and runs rounds over every group, each round
 // sending the next payload of the group round-robin; Cursor shell, MCP and read payloads are
 // also replayed as a pair. Every call gets fresh call ids so that the duplicate fast path never
-// answers a measured run. Any spawn error stops the measurement.
+// answers a measured run. Any spawn error, a home without a compiled cache after its first
+// call, a cache-miss call that fails closed, or a group whose measured calls all fail closed
+// stops the measurement: the figures of a failing hook are not its latency.
 func measure(ctx context.Context, cfg latencyConfig) (report, error) {
 	rep := report{Schema: reportSchema, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, Runs: cfg.Runs, Warmup: cfg.Warmup}
 	if len(cfg.Groups) == 0 {
@@ -140,6 +155,14 @@ func measure(ctx context.Context, cfg latencyConfig) (report, error) {
 			return rep, err
 		}
 
+		if s.failedClosed() {
+			return rep, fmt.Errorf("%s %s: a cache-miss call failed closed (exit %d)", first.Client, first.Event, s.Exit)
+		}
+
+		if err := cfg.Ready(home); err != nil {
+			return rep, fmt.Errorf("a cache-miss home is not compiled after its call: %w", err)
+		}
+
 		miss = append(miss, s.MS)
 	}
 
@@ -150,6 +173,7 @@ func measure(ctx context.Context, cfg latencyConfig) (report, error) {
 
 	perProcess := make([][]float64, len(cfg.Groups))
 	rss := make([]int64, len(cfg.Groups))
+	failed, callFailed := make([]int, len(cfg.Groups)), make([]int, len(cfg.Groups))
 	perCall := map[int][]float64{}
 
 	var steps [][stepCount]float64
@@ -177,6 +201,9 @@ func measure(ctx context.Context, cfg latencyConfig) (report, error) {
 			}
 
 			perProcess[g], rss[g] = append(perProcess[g], s.MS), max(rss[g], s.RSSKiB)
+			if s.failedClosed() {
+				failed[g]++
+			}
 
 			if cfg.Steps { // a process without a step line (Cursor beforeReadFile today) is counted
 				if line, err := parseSteps(s.Stderr); err == nil {
@@ -205,6 +232,15 @@ func measure(ctx context.Context, cfg latencyConfig) (report, error) {
 			}
 
 			perCall[g] = append(perCall[g], first.MS+second.MS)
+			if first.failedClosed() || second.failedClosed() {
+				callFailed[g]++
+			}
+		}
+	}
+
+	for g, grp := range cfg.Groups {
+		if failed[g] == len(perProcess[g]) {
+			return rep, fmt.Errorf("%s %s: every measured call failed closed", grp.Client, grp.Event)
 		}
 	}
 
@@ -220,9 +256,9 @@ func measure(ctx context.Context, cfg latencyConfig) (report, error) {
 	}
 
 	for g, grp := range cfg.Groups {
-		rep.PerProcess = append(rep.PerProcess, processRow{Client: grp.Client, Event: grp.Event, stats: summarize(perProcess[g]), PeakRSSKiB: rss[g]})
+		rep.PerProcess = append(rep.PerProcess, processRow{Client: grp.Client, Event: grp.Event, stats: summarize(perProcess[g]), PeakRSSKiB: rss[g], FailedClosed: failed[g]})
 		if ms, ok := perCall[g]; ok {
-			rep.PerCall = append(rep.PerCall, callRow{Client: grp.Client, Event: grp.Event, stats: summarize(ms)})
+			rep.PerCall = append(rep.PerCall, callRow{Client: grp.Client, Event: grp.Event, stats: summarize(ms), FailedClosed: callFailed[g]})
 		}
 	}
 
@@ -372,14 +408,16 @@ func latencyCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 			return err
 		},
 		Spawn: func(ctx context.Context, home, client, event string, payload []byte) (sample, error) {
-			cmd := exec.CommandContext(ctx, bin, "guard", "hook", "--client", client, "--event", event, "--home", home) //nolint:gosec // G204: the binary under test, named by the operator
-			cmd.Env = append(os.Environ(), "SECRUNA_HOME="+home)
-			cmd.Stdin = bytes.NewReader(payload)
+			return timeCommand(ctx, spawnTimeout, func(ctx context.Context) *exec.Cmd {
+				cmd := exec.CommandContext(ctx, bin, "guard", "hook", "--client", client, "--event", event, "--home", home) //nolint:gosec // G204: the binary under test, named by the operator
+				cmd.Env = append(os.Environ(), "SECRUNA_HOME="+home)
+				cmd.Stdin = bytes.NewReader(payload)
 
-			return timeProcess(ctx, cmd)
+				return cmd
+			})
 		},
 		Overhead: func(ctx context.Context) (sample, error) {
-			return timeProcess(ctx, exec.CommandContext(ctx, "/usr/bin/true"))
+			return timeCommand(ctx, spawnTimeout, overheadCommand)
 		},
 	}
 
@@ -388,7 +426,7 @@ func latencyCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return fail(stderr, exitFail, "latency: %v", err)
 	}
 
-	rep.Policy = "gen-policy --rules 200 --scopes 20 --mcp-servers 50"
+	rep.Policy = benchPolicy
 
 	raw, err := json.MarshalIndent(rep, "", "  ")
 	if err != nil {
@@ -427,16 +465,36 @@ func newHome(tmp string, n int, pol []byte) (string, error) {
 	return resolved, nil
 }
 
-// timeProcess runs cmd and measures Start to Wait and ru_maxrss. A non-zero exit is a hook
-// answer (blocked is exit 2), not an error; a process that cannot start or is killed is.
+// overheadCommand is the empty process whose spawn time is the harness overhead.
+func overheadCommand(ctx context.Context) *exec.Cmd {
+	if runtime.GOOS == "windows" {
+		return exec.CommandContext(ctx, filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe"), "/d", "/c", "exit 0") //nolint:gosec // G204: a fixed system program
+	}
+
+	return exec.CommandContext(ctx, "/usr/bin/true")
+}
+
+// timeProcess times a command that was built on the caller's context: the timeout cannot
+// kill it, only refuse its sample after it exits (the concurrency and kill sub-commands).
 func timeProcess(ctx context.Context, cmd *exec.Cmd) (sample, error) {
-	ctx, cancel := context.WithTimeout(ctx, spawnTimeout)
+	return timeCommand(ctx, spawnTimeout, func(context.Context) *exec.Cmd { return cmd })
+}
+
+// timeCommand runs the command that build makes for a context ending after timeout, so that
+// a process still running then is killed, and measures Start to Wait, ru_maxrss and the exit
+// code. A non-zero exit is a hook answer (failed closed is exit 2), not an error; a process
+// that cannot start, is killed at the timeout or dies of a signal is.
+func timeCommand(ctx context.Context, timeout time.Duration, build func(context.Context) *exec.Cmd) (sample, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+
+	cmd := build(ctx)
 
 	var errBuf bytes.Buffer
 
 	cmd.Stdout, cmd.Stderr = io.Discard, &errBuf
 	cmd.Cancel = func() error { return cmd.Process.Kill() }
+	cmd.WaitDelay = time.Second // a child that keeps the pipes open does not block Wait
 
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
@@ -446,16 +504,34 @@ func timeProcess(ctx context.Context, cmd *exec.Cmd) (sample, error) {
 	werr := cmd.Wait()
 	elapsed := time.Since(start)
 
+	if ctx.Err() != nil {
+		return sample{}, fmt.Errorf("the process did not exit within %s and was killed", timeout)
+	}
+
 	var exitErr *exec.ExitError
-	if (werr != nil && !errors.As(werr, &exitErr)) || ctx.Err() != nil || !cmd.ProcessState.Exited() {
+	if (werr != nil && !errors.As(werr, &exitErr)) || !cmd.ProcessState.Exited() {
 		return sample{}, errors.New("the process did not exit normally")
 	}
 
-	return sample{MS: float64(elapsed) / float64(time.Millisecond), RSSKiB: maxRSSKiB(cmd.ProcessState), Stderr: errBuf.Bytes()}, nil
+	return sample{
+		MS:     float64(elapsed) / float64(time.Millisecond),
+		RSSKiB: maxRSSKiB(cmd.ProcessState),
+		Exit:   cmd.ProcessState.ExitCode(),
+		Stderr: errBuf.Bytes(),
+	}, nil
 }
 
-// maxRSSKiB reads ru_maxrss from the platform's rusage without a build tag: KiB on Linux,
-// bytes on macOS; 0 (not measured) where the field does not exist.
+// rssKiB converts ru_maxrss to KiB: macOS reports bytes, Linux and the BSDs KiB.
+func rssKiB(goos string, maxrss int64) int64 {
+	if goos == "darwin" || goos == "ios" {
+		return maxrss / 1024
+	}
+
+	return maxrss
+}
+
+// maxRSSKiB reads ru_maxrss from the platform's rusage without a build tag, in KiB; 0 (not
+// measured) where the field does not exist (Windows).
 func maxRSSKiB(ps *os.ProcessState) int64 {
 	v := reflect.ValueOf(ps.SysUsage())
 	if v.Kind() == reflect.Pointer && !v.IsNil() {
@@ -471,11 +547,7 @@ func maxRSSKiB(ps *os.ProcessState) int64 {
 		return 0
 	}
 
-	if runtime.GOOS == "darwin" {
-		return f.Int() / 1024
-	}
-
-	return f.Int()
+	return rssKiB(runtime.GOOS, f.Int())
 }
 
 // loadCorpus reads <dir>/<client>/<event>/*.json in name order.
@@ -552,9 +624,31 @@ func readBounded(name string, limit int64) ([]byte, error) {
 // compareReports is the CI gate (NFR-0.5, guard-runtime §2.4 and §20.1 item 5): every p95
 // of the baseline, per process and per call, must be measured in current and be at most
 // maxPct percent higher; every group of current must have a baseline; the peak RSS must be
-// measured and below maxRSSKiB. It returns the violations; none means pass.
+// measured and below maxRSSKiB. The two reports must be comparable: the same schema, platform,
+// runs, warm-up and policy, the same number of samples per row, and no row with more calls
+// that failed closed than the baseline. It returns the violations; none means pass.
 func compareReports(base, cur report, maxPct float64, maxRSSKiB int64) []string {
 	var v []string
+
+	if base.Schema != reportSchema {
+		v = append(v, fmt.Sprintf("the baseline schema %q is not %q", base.Schema, reportSchema))
+	}
+
+	for _, f := range []struct {
+		name      string
+		base, cur any
+	}{
+		{"schema", base.Schema, cur.Schema},
+		{"goos", base.GOOS, cur.GOOS},
+		{"goarch", base.GOARCH, cur.GOARCH},
+		{"runs", base.Runs, cur.Runs},
+		{"warmup", base.Warmup, cur.Warmup},
+		{"policy", base.Policy, cur.Policy},
+	} {
+		if f.base != f.cur {
+			v = append(v, fmt.Sprintf("not comparable: %s is %v, the baseline's %v", f.name, f.cur, f.base))
+		}
+	}
 
 	switch {
 	case cur.PeakRSSKiB <= 0:
@@ -568,19 +662,24 @@ func compareReports(base, cur report, maxPct float64, maxRSSKiB int64) []string 
 		v = append(v, "the baseline has no figures")
 	}
 
-	found := map[string]stats{}
+	found := map[string]keyedStats{}
 	for _, r := range curRows {
-		found[r.key] = r.s
+		found[r.key] = r
 	}
 
 	for _, b := range baseRows {
-		c, ok := found[b.key]
+		cr, ok := found[b.key]
+		c := cr.s
 
 		switch {
 		case b.s.N == 0 || b.s.P95 <= 0:
 			v = append(v, b.key+": the baseline has no samples")
 		case !ok || c.N == 0 || c.P95 <= 0:
 			v = append(v, b.key+": not measured")
+		case c.N != b.s.N:
+			v = append(v, fmt.Sprintf("%s: %d samples, the baseline %d", b.key, c.N, b.s.N))
+		case cr.failed > b.failed:
+			v = append(v, fmt.Sprintf("%s: %d calls failed closed, the baseline %d", b.key, cr.failed, b.failed))
 		case c.P95 > b.s.P95*(1+maxPct/100):
 			v = append(v, fmt.Sprintf("%s: p95 %.3f ms is more than %g %% above the baseline %.3f ms", b.key, c.P95, maxPct, b.s.P95))
 		}
@@ -598,19 +697,20 @@ func compareReports(base, cur report, maxPct float64, maxRSSKiB int64) []string 
 }
 
 type keyedStats struct {
-	key string
-	s   stats
+	key    string
+	s      stats
+	failed int
 }
 
 // keyedRows lists the per-process and per-call figures of rep in report order.
 func keyedRows(rep report) []keyedStats {
 	out := make([]keyedStats, 0, len(rep.PerProcess)+len(rep.PerCall))
 	for _, r := range rep.PerProcess {
-		out = append(out, keyedStats{"per process " + r.Client + "/" + r.Event, r.stats})
+		out = append(out, keyedStats{"per process " + r.Client + "/" + r.Event, r.stats, r.FailedClosed})
 	}
 
 	for _, r := range rep.PerCall {
-		out = append(out, keyedStats{"per call " + r.Client + "/" + r.Event, r.stats})
+		out = append(out, keyedStats{"per call " + r.Client + "/" + r.Event, r.stats, r.FailedClosed})
 	}
 
 	return out

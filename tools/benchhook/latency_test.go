@@ -12,8 +12,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 )
@@ -23,6 +25,9 @@ type fakeHook struct {
 	seen     map[string]bool // homes that have had their first call
 	payloads []map[string]any
 	cursor   []string // event order of the Cursor calls
+
+	failWarm    bool   // every call after the first of a home fails closed (exit 2)
+	failCommand string // a payload with this command fails closed
 }
 
 func (f *fakeHook) spawn(_ context.Context, home, client, event string, payload []byte) (sample, error) {
@@ -42,9 +47,18 @@ func (f *fakeHook) spawn(_ context.Context, home, client, event string, payload 
 		return sample{MS: 40, RSSKiB: 9000}, nil // the first call of a home compiles the policy
 	}
 
+	if f.failWarm {
+		return sample{MS: 1, RSSKiB: 7000, Exit: 2}, nil
+	}
+
 	ms := map[string]float64{"PreToolUse": 10, "preToolUse": 4, "beforeShellExecution": 6}[event]
 
-	return sample{MS: ms, RSSKiB: 7000, Stderr: []byte(stepLine(ms / 13))}, nil
+	exit := 0
+	if input, _ := m["tool_input"].(map[string]any); f.failCommand != "" && input["command"] == f.failCommand {
+		exit = 2
+	}
+
+	return sample{MS: ms, RSSKiB: 7000, Exit: exit, Stderr: []byte(stepLine(ms / 13))}, nil
 }
 
 func stepLine(each float64) string {
@@ -143,6 +157,26 @@ func TestMeasureMakesEveryCallUnique(t *testing.T) {
 		}
 	}
 
+	// Cursor's specific events carry no tool_use_id: the hook de-duplicates them by
+	// generation_id and input, so every specific payload must carry a fresh generation_id.
+	generations := map[string]int{}
+
+	for _, p := range f.payloads {
+		if id, ok := p["generation_id"].(string); ok && p["hook_event_name"] == nil {
+			generations[id]++
+		}
+	}
+
+	if len(generations) == 0 {
+		t.Error("no Cursor specific event was sent")
+	}
+
+	for id, n := range generations {
+		if n > 1 {
+			t.Errorf("generation_id %q sent %d times", id, n)
+		}
+	}
+
 	var pairs int
 
 	for i := 1; i < len(f.payloads); i++ {
@@ -181,12 +215,126 @@ func TestMeasureFailsClosed(t *testing.T) {
 			}
 		},
 		"no groups": func(c *latencyConfig) { c.Groups = nil },
+		// A hook that fails closed on every call once the cache exists (policy.invalid, an
+		// internal error) is fast; its figures must not be reported as latency.
+		"every warm call fails closed": func(c *latencyConfig) {
+			f := &fakeHook{seen: map[string]bool{}, failWarm: true}
+			c.Spawn, c.Steps = f.spawn, false // only the failed answers may stop the run
+		},
+		"a cache-miss call fails closed": func(c *latencyConfig) {
+			spawn := c.Spawn
+			c.Spawn = func(ctx context.Context, home, client, event string, payload []byte) (sample, error) {
+				s, err := spawn(ctx, home, client, event, payload)
+				if home == "/home-1" {
+					s.Exit = 2
+				}
+
+				return s, err
+			}
+		},
+		"a cache-miss home is not compiled": func(c *latencyConfig) {
+			c.Ready = func(home string) error {
+				if home == "/home-2" {
+					return errors.New("no cache")
+				}
+
+				return nil
+			}
+		},
 	} {
 		c := fakeConfig(&fakeHook{seen: map[string]bool{}})
 		mutate(&c)
 
 		if _, err := measure(t.Context(), c); err == nil {
 			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+// TestMeasureCountsFailedClosedAnswers: an answer that is not the pipeline's (any exit other
+// than 0) is counted per row, so that compare can refuse a run with more of them.
+func TestMeasureCountsFailedClosedAnswers(t *testing.T) {
+	t.Parallel()
+
+	f := &fakeHook{seen: map[string]bool{}, failCommand: "pwd"}
+
+	rep, err := measure(t.Context(), fakeConfig(f))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Measured rounds 2 to 11 alternate ls and pwd: five pwd calls.
+	got := map[string]int{}
+	for _, r := range rep.PerProcess {
+		got[r.Client+"/"+r.Event] = r.FailedClosed
+	}
+
+	want := map[string]int{"claude-code/PreToolUse": 5, "cursor/beforeShellExecution": 0}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("failed closed per row (-want +got):\n%s", diff)
+	}
+}
+
+// TestHelperProcess is not a test: it is the child of TestTimeCommandKillsHungProcess.
+func TestHelperProcess(t *testing.T) {
+	t.Parallel()
+
+	if os.Getenv("BENCHHOOK_HELPER") != "hang" {
+		return
+	}
+
+	time.Sleep(time.Minute)
+	os.Exit(0)
+}
+
+// TestTimeCommandKillsHungProcess: a hook that hangs is killed at the spawn timeout and the
+// sample is refused, instead of blocking the harness until the job's timeout.
+func TestTimeCommandKillsHungProcess(t *testing.T) {
+	t.Parallel()
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := timeCommand(t.Context(), 200*time.Millisecond, func(ctx context.Context) *exec.Cmd {
+			cmd := exec.CommandContext(ctx, self, "-test.run=^TestHelperProcess$")
+			cmd.Env = append(os.Environ(), "BENCHHOOK_HELPER=hang")
+
+			return cmd
+		})
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a hung process gave a sample")
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the hung process was not killed at the spawn timeout")
+	}
+}
+
+// TestRSSUnit pins the unit of ru_maxrss: KiB on Linux, bytes on macOS. A wrong division
+// would report a 36 MiB hook as 36 KiB, and the 40 MiB gate could never fail.
+func TestRSSUnit(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		goos   string
+		maxrss int64
+		want   int64
+	}{
+		{"linux", 36 * 1024, 36 * 1024},
+		{"darwin", 36 * 1024 * 1024, 36 * 1024},
+		{"freebsd", 36 * 1024, 36 * 1024},
+	} {
+		if got := rssKiB(tc.goos, tc.maxrss); got != tc.want {
+			t.Errorf("rssKiB(%s, %d) = %d KiB, want %d", tc.goos, tc.maxrss, got, tc.want)
 		}
 	}
 }
@@ -210,9 +358,41 @@ func TestSummarizeNearestRank(t *testing.T) {
 
 func gateReport(p95, callP95 float64, rss int64) report {
 	return report{
+		Schema: reportSchema, GOOS: "linux", GOARCH: "amd64", Runs: 500, Warmup: 20, Policy: benchPolicy,
 		PerProcess: []processRow{{Client: "claude-code", Event: "PreToolUse", stats: stats{N: 500, P95: p95}}},
 		PerCall:    []callRow{{Client: "cursor", Event: "beforeShellExecution", stats: stats{N: 500, P95: callP95}}},
 		PeakRSSKiB: rss,
+	}
+}
+
+// TestCompareRefusesIncomparableReports: a baseline from another platform, run length or
+// policy, or a run where more calls failed closed than in the baseline, fails the gate.
+func TestCompareRefusesIncomparableReports(t *testing.T) {
+	t.Parallel()
+
+	base := gateReport(10, 20, 8000)
+
+	for name, mutate := range map[string]func(*report){
+		"schema":                      func(r *report) { r.Schema = "secruna.bench.latency/v0" },
+		"goos":                        func(r *report) { r.GOOS = "darwin" },
+		"goarch":                      func(r *report) { r.GOARCH = "arm64" },
+		"runs":                        func(r *report) { r.Runs = 2 },
+		"warmup":                      func(r *report) { r.Warmup = 1 },
+		"policy":                      func(r *report) { r.Policy = "gen-policy --rules 10 --scopes 1 --mcp-servers 1" },
+		"n of a row":                  func(r *report) { r.PerProcess[0].N = 2 },
+		"more failed closed":          func(r *report) { r.PerProcess[0].FailedClosed = 1 },
+		"more failed closed per call": func(r *report) { r.PerCall[0].FailedClosed = 1 },
+	} {
+		cur := gateReport(10, 20, 8000)
+		mutate(&cur)
+
+		if violations := compareReports(base, cur, 20, 40*1024); len(violations) == 0 {
+			t.Errorf("%s differs: the gate passed", name)
+		}
+	}
+
+	if violations := compareReports(gateReport(10, 20, 8000), gateReport(10, 20, 8000), 20, 40*1024); len(violations) != 0 {
+		t.Errorf("equal reports: %v", violations)
 	}
 }
 
@@ -278,8 +458,12 @@ func TestLatencyEndToEnd(t *testing.T) {
 	t.Parallel()
 
 	bin := filepath.Join(t.TempDir(), "secruna")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
 
-	build := exec.CommandContext(t.Context(), "../go", "build", "-tags=benchsteps", "-o", bin, "../../cmd/secruna")
+	// `go test` puts the go command of its own toolchain first on PATH, on every platform.
+	build := exec.CommandContext(t.Context(), "go", "build", "-tags=benchsteps", "-o", bin, "../../cmd/secruna")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v: %s", err, out)
 	}
@@ -303,13 +487,25 @@ func TestLatencyEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(rep.PerProcess) != 6 || len(rep.PerCall) != 3 || rep.PeakRSSKiB <= 0 || rep.CacheMiss.N == 0 || rep.HarnessOverhead.N == 0 || len(rep.Steps) != 13 {
+	if len(rep.PerProcess) != 6 || len(rep.PerCall) != 3 || rep.CacheMiss.N == 0 || rep.HarnessOverhead.N == 0 || len(rep.Steps) != 13 {
 		t.Fatalf("incomplete report: %s", raw)
 	}
 
+	// Windows has no ru_maxrss: the report says 0 (not measured) and compare fails on it.
+	// Elsewhere a Go process takes more than 1 MiB, so a KiB/byte mix-up shows here.
+	rssMeasured := runtime.GOOS != "windows"
+	if rssMeasured && rep.PeakRSSKiB < 1024 {
+		t.Errorf("peak RSS %d KiB is below 1 MiB: wrong unit or not measured", rep.PeakRSSKiB)
+	}
+
 	for _, row := range rep.PerProcess {
-		if row.N != 2 || row.P95 <= 0 || row.PeakRSSKiB <= 0 {
+		if row.N != 2 || row.P95 <= 0 || (rssMeasured && row.PeakRSSKiB < 1024) {
 			t.Errorf("unmeasured %s/%s: %+v", row.Client, row.Event, row)
+		}
+
+		// The two measured payloads of each group are answered by the policy, not by a failure.
+		if row.FailedClosed != 0 {
+			t.Errorf("%s/%s: %d calls failed closed", row.Client, row.Event, row.FailedClosed)
 		}
 	}
 
