@@ -14,11 +14,11 @@
 name: ci
 
 on:
-  # Not on pushes to main (project decision: no CI spend): main receives several hundred merges a week and
+  # Not on pushes to main or develop (project decision: no CI spend): develop receives several hundred merges a week and
   # gets the whole make check in batches locally; the GitHub-hosted jobs of this file
   # (release-snapshot, egress) would use the included minutes in days. Main runs nightly instead.
   push:
-    branches-ignore: [main]
+    branches-ignore: [main, develop]
   pull_request:
   schedule:
     - cron: "37 2 * * *" # nightly: every job runs on main as on a push (nightly fuzzing: fuzz-nightly.yml)
