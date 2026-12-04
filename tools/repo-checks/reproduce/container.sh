@@ -19,14 +19,32 @@ snapshot) skip=docker snapshot=--snapshot ;;
 	;;
 esac
 
-toolchain=$(awk '$1 == "toolchain" { print $2 }' go.mod)
-pin=$(awk '$1 == "goreleaser" { print $2 }' tools/pinned-tools.txt)
+toolchain=$(awk '$0 !~ /^[[:space:]]*(#|$)/ && $1 == "toolchain" && NF == 2 { n++; v = $2 } END { if (n == 1) print v }' go.mod)
+pin=$(awk '$0 !~ /^[[:space:]]*(#|$)/ && $1 == "goreleaser" && NF == 2 { n++; v = $2 } END { if (n == 1) print v }' tools/pinned-tools.txt)
 if [ -z "$toolchain" ] || [ -z "$pin" ]; then
 	echo "container.sh: no toolchain line in go.mod or no goreleaser pin in tools/pinned-tools.txt" >&2
 	exit 2
 fi
+case "$toolchain" in
+go[0-9]*) ;;
+*)
+	echo "container.sh: invalid toolchain line in go.mod" >&2
+	exit 2
+	;;
+esac
+case "$pin" in
+*@*) ;;
+*)
+	echo "container.sh: goreleaser pin must be module@version" >&2
+	exit 2
+	;;
+esac
 
 # Use the same installer as CI, including CGO_ENABLED=0 and checksum verification.
-export GOTOOLCHAIN="$toolchain" GOFLAGS=-mod=readonly
+# Keep module fetches pinned to the proxy and checksum database for goreleaser too,
+# and mark the bind-mounted worktree safe for git under --user.
+export GOTOOLCHAIN="$toolchain" GOFLAGS=-mod=readonly \
+	GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org \
+	GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD"
 BIN="$PWD/bin" sh tools/pins.sh install goreleaser
 bin/goreleaser release $snapshot --clean --skip=$skip

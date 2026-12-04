@@ -355,6 +355,7 @@ REPRODUCE := $(ROOT)/.cache/bin/reproduce
 UNSIGNED_SUMS := $(RELEASE_DIST)/checksums-unsigned.txt
 # The clean container of `make reproduce`; its Go is replaced by the toolchain of the rebuilt commit.
 REPRODUCE_IMAGE ?= docker.io/library/golang:$(TOOLCHAIN:go%=%)-bookworm
+DOCKER ?= docker
 # checksums-unsigned.txt of the release (downloaded from the release page) or of a snapshot.
 CHECKSUMS ?= checksums-unsigned.txt
 
@@ -383,18 +384,27 @@ rebuild-negctl: reproduce-tool ## negative control: a linux/amd64 binary that em
 	@out=$$("$(REPRODUCE)" compare -want "$(WANT)" -dist .cache/rebuild-negctl); code=$$?; echo "$$out"; \
 		if [ "$$code" -ne 1 ]; then echo "rebuild-negctl: compare exited with $$code, want 1"; exit 1; fi; \
 		case "$$out" in \
-		*"DIFFERENT linux/amd64"*) echo "rebuild-negctl: the host-name build fails the comparison and is named" ;; \
-		*) echo "rebuild-negctl: linux/amd64 is not named"; exit 1 ;; \
+		*"DIFFERENT linux/amd64"*"4/5 identical"*) echo "rebuild-negctl: the host-name build fails the comparison and is named" ;; \
+		*) echo "rebuild-negctl: expected only linux/amd64 to differ (4/5 identical)"; exit 1 ;; \
 		esac
 
 reproduce: reproduce-tool ## rebuild VERSION=vX.Y.Z (or a snapshot version) in a clean container; compare with CHECKSUMS=<file>
 	@if [ "$(origin VERSION)" != "command line" ]; then echo "reproduce: VERSION=vX.Y.Z is required"; exit 2; fi
-	@command -v docker >/dev/null 2>&1 || { echo "reproduce: docker is required"; exit 2; }
+	@command -v "$(DOCKER)" >/dev/null 2>&1 || { echo "reproduce: $(DOCKER) is required"; exit 2; }
 	@test -s "$(CHECKSUMS)" || { echo "reproduce: $(CHECKSUMS) is absent or empty (CHECKSUMS=<file>)"; exit 2; }
 	@set -e; version="$(VERSION)"; \
 		case "$$version" in \
-		*-SNAPSHOT-*) ref=$${version##*-SNAPSHOT-}; mode=snapshot ;; \
-		v[0-9]*) ref=refs/tags/$$version; mode=release ;; \
+		*[!0-9A-Za-z._-]*) echo "reproduce: VERSION contains invalid characters"; exit 2 ;; \
+		esac; \
+		case "$$version" in \
+		*-SNAPSHOT-*) \
+			ref=$${version##*-SNAPSHOT-}; mode=snapshot; \
+			printf '%s\n' "$$ref" | LC_ALL=C grep -Eq '^[0-9a-f]{7,40}$$' || \
+				{ echo "reproduce: snapshot VERSION must end in a commit hash"; exit 2; } ;; \
+		v[0-9]*) \
+			printf '%s\n' "$$version" | LC_ALL=C grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$$' || \
+				{ echo "reproduce: invalid release tag VERSION"; exit 2; }; \
+			ref=refs/tags/$$version; mode=release ;; \
 		*) echo "reproduce: VERSION is neither vX.Y.Z nor a snapshot version"; exit 2 ;; \
 		esac; \
 		tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/secruna-reproduce.XXXXXX"); trap 'rm -rf "$$tmp"' EXIT; \
@@ -402,7 +412,8 @@ reproduce: reproduce-tool ## rebuild VERSION=vX.Y.Z (or a snapshot version) in a
 		git clone --quiet --no-local --no-checkout "$(ROOT)" "$$tmp/src"; \
 		git -C "$$tmp/src" -c advice.detachedHead=false checkout --quiet --detach "$$ref^{commit}"; \
 		echo "== reproduce: $$mode build in $(REPRODUCE_IMAGE)"; \
-		docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -e GOCACHE=/tmp/go-build -e GOMODCACHE=/tmp/go-mod \
+		"$(DOCKER)" run --rm --user "$$(id -u):$$(id -g)" \
+			-e HOME=/tmp -e GOPATH=/tmp/go -e XDG_CACHE_HOME=/tmp/.cache -e GOCACHE=/tmp/go-build -e GOMODCACHE=/tmp/go-mod \
 			-v "$$tmp/src:/src" -v "$(ROOT)/tools/repo-checks/reproduce/container.sh:/reproduce.sh:ro" -w /src \
 			"$(REPRODUCE_IMAGE)" sh /reproduce.sh "$$mode"; \
 		echo "== reproduce: compare with $(CHECKSUMS)"; \

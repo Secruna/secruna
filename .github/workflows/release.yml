@@ -309,6 +309,13 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: go version equals the toolchain line of go.mod
+        run: |
+          want=$(sed -n 's/^toolchain //p' go.mod)
+          got=$(go version | cut -d' ' -f3)
+          echo "go.mod toolchain: ${want:-absent}; go version: $got"
+          test -n "$want"
+          test "$got" = "$want"
       - name: Install the pinned GoReleaser
         run: make tools TOOLS=goreleaser
       - name: Snapshot build of all five targets
@@ -375,6 +382,13 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: go version equals the toolchain line of go.mod
+        run: |
+          want=$(sed -n 's/^toolchain //p' go.mod)
+          got=$(go version | cut -d' ' -f3)
+          echo "go.mod toolchain: ${want:-absent}; go version: $got"
+          test -n "$want"
+          test "$got" = "$want"
       - name: Install the pinned GoReleaser
         run: make tools TOOLS=goreleaser
       - name: Independent snapshot build of all five targets

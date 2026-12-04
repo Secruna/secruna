@@ -214,3 +214,49 @@ func TestSnapshotRebuildPath(t *testing.T) {
 		t.Fatal("no rebuild steps")
 	}
 }
+
+// Both build and rebuild assert that go version equals the toolchain line of
+// go.mod before building (sdl.md §5.3).
+func TestBuildAndRebuildAssertGoToolchain(t *testing.T) {
+	t.Parallel()
+
+	content, err := os.ReadFile("../../../.github/workflows/release.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var workflow struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Run string
+			}
+		}
+	}
+
+	if err := yaml.Unmarshal(content, &workflow); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range []string{"build", "rebuild"} {
+		asserted := false
+
+		for _, step := range workflow.Jobs[id].Steps {
+			if strings.Contains(step.Run, `sed -n 's/^toolchain //p' go.mod`) &&
+				strings.Contains(step.Run, `test "$got" = "$want"`) {
+				asserted = true
+			}
+
+			if strings.Contains(step.Run, "bin/goreleaser") {
+				if !asserted {
+					t.Errorf("job %s runs goreleaser before asserting go version equals go.mod toolchain", id)
+				}
+
+				break
+			}
+		}
+
+		if !asserted {
+			t.Errorf("job %s does not assert go version equals go.mod toolchain", id)
+		}
+	}
+}
