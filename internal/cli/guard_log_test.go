@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/secruna/secruna/internal/guard/eventlog"
+	"github.com/secruna/secruna/internal/guard/report"
 	"github.com/secruna/secruna/internal/scan/rules/ruletest"
 	"github.com/secruna/secruna/pkg/event"
 	"github.com/secruna/secruna/pkg/schema"
@@ -274,6 +276,125 @@ func TestGuardLogFollow(t *testing.T) {
 	code, out, _ := runGuardLog(t, home, sleep, "--follow", "--decision", "ask")
 	if code != ExitOK || !strings.Contains(out, "late-rule") || strings.Count(out, "make deploy") != 1 || strings.Contains(out, "default/local") {
 		t.Errorf("follow: exit %d, out %q", code, out)
+	}
+}
+
+// newestDayFile returns the path of the newest daily file of home.
+func newestDayFile(t *testing.T, home string) string {
+	t.Helper()
+	files, err := report.DayFiles(home)
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no daily file: %v", err)
+	}
+	return filepath.Join(home, "events", files[len(files)-1])
+}
+
+func appendRaw(t *testing.T, path, text string) {
+	t.Helper()
+	fh, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fh.Close() }()
+	if _, err := fh.WriteString(text); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestGuardLogFollowCursor: --follow continues from the position the first read ended at, so a
+// line that was still being written then is printed once it is complete.
+func TestGuardLogFollowCursor(t *testing.T) {
+	t.Parallel()
+	home := writeSynthLog(t, synthDay()[:2])
+	path := newestDayFile(t, home)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.SplitAfter(b, []byte("\n"))
+	last := lines[len(lines)-2]
+	if err := os.WriteFile(path, bytes.Join(lines[:len(lines)-2], nil), 0o600); err != nil { //nolint:gosec // G703: a daily file of the test's own temporary log.
+		t.Fatal(err)
+	}
+	appendRaw(t, path, string(last[:10])) // half a line: the writer has not finished it
+	polls := 0
+	sleep := func(context.Context, time.Duration) error {
+		polls++
+		switch polls {
+		case 1:
+			appendRaw(t, path, string(last[10:]))
+		case 3:
+			return context.Canceled
+		}
+		return nil
+	}
+	_, out, _ := runGuardLog(t, home, sleep, "--follow")
+	if !strings.Contains(out, "pnpm test") {
+		t.Errorf("follow lost the line completed after the first read: %q", out)
+	}
+}
+
+// TestGuardLogFollowUnreadable: an unreadable line appended while following is reported on
+// standard error and gives exit 1, as without --follow.
+func TestGuardLogFollowUnreadable(t *testing.T) {
+	t.Parallel()
+	home := writeSynthLog(t, synthDay()[:2])
+	path := newestDayFile(t, home)
+	polls := 0
+	sleep := func(context.Context, time.Duration) error {
+		polls++
+		switch polls {
+		case 1:
+			appendRaw(t, path, "{not a record\n")
+		case 3:
+			return context.Canceled
+		}
+		return nil
+	}
+	code, _, stderr := runGuardLog(t, home, sleep, "--follow")
+	if code != ExitFindings || !strings.Contains(stderr, "1 lines of the event log could not be read") {
+		t.Errorf("follow: exit %d, stderr %q; want 1 and the count", code, stderr)
+	}
+}
+
+// TestGuardReportExceptionBeforePeriod: guard report reads back far enough to see an exception
+// added before the period that expires in it.
+func TestGuardReportExceptionBeforePeriod(t *testing.T) {
+	t.Parallel()
+	home := writeSynthLog(t, synthDay())
+	line := `{"type":"guard.exception.added","ts":"2026-10-30T08:00:00.000Z","lifecycle":{"exception_id":"x_1","expires":"2026-11-10"}}` + "\n"
+	if err := os.WriteFile(filepath.Join(home, "events", "2026-10-30.jsonl"), []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := 0
+	c := guardReportCommand(t.Context(), &stdout, &stderr, &code, func() (reportDevice, error) {
+		return reportDevice{Home: home, Now: logNow, Rules: func(context.Context) []string { return nil }}, nil
+	})
+	c.SetArgs([]string{"--since", "14d"})
+	if err := c.Execute(); err != nil || code != ExitOK || !strings.Contains(stdout.String(), "Exceptions      1 expired") {
+		t.Errorf("exit %d, out:\n%s", code, stdout.String())
+	}
+}
+
+// TestPolicyRuleIDsMatchDecisions: the rule ids that guard report compares with the log are in the
+// qualified form that a decision of the same policy names, so a rule that fired is not "never fired".
+func TestPolicyRuleIDsMatchDecisions(t *testing.T) {
+	t.Parallel()
+	f := newExplainFixture(t, readTestdata(t, "a55-user.yaml"))
+	ids := policyRuleIDs(t.Context(), f.dev)
+	code, stdout, stderr := explain(t, f, "--shell", "git push origin main", "--format", "json")
+	var doc struct{ Decision schema.Decision }
+	if code != ExitOK || json.Unmarshal([]byte(stdout), &doc) != nil {
+		t.Fatalf("explain: exit %d, stderr %q", code, stderr)
+	}
+	if doc.Decision.RuleID != "user/my-pushes-are-fine" || !slices.Contains(ids, doc.Decision.RuleID) {
+		t.Errorf("decision rule %q, policy rule ids %q", doc.Decision.RuleID, ids)
+	}
+	r := report.Build([]schema.Event{{Type: "guard.decision", TS: "2026-11-22T09:00:00.000Z", Decision: "auto", RuleID: doc.Decision.RuleID}}, 0,
+		report.Options{Since: logNow().AddDate(0, 0, -1), Until: logNow(), Rules: ids})
+	if slices.Contains(r.NeverFired, doc.Decision.RuleID) {
+		t.Errorf("the rule that decided is listed as never fired: %q", r.NeverFired)
 	}
 }
 

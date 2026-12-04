@@ -35,11 +35,19 @@ const (
 // MaxFile bounds the bytes read from one daily file; a larger file is an error, not a partial report.
 const MaxFile = 256 << 20
 
+// MaxTotal bounds the bytes that one Load keeps in memory over all the daily files it reads.
+const MaxTotal = 1 << 30
+
+// ExceptionDays is how many days before the period guard report reads, so that it sees an
+// exception added before the period that expires in it (an exception lasts at most 30 days).
+const ExceptionDays = 31
+
 // Display returns s in the display form of redaction point R7 (guard-runtime §7), with every
-// control character replaced, so that a value from tool input never reaches a terminal raw.
+// control, format (bidirectional, zero-width) and separator character replaced, so that a value
+// from tool input never reaches a terminal raw or looks different from what ran.
 func Display(s string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
 			return '�'
 		}
 		return r
@@ -79,31 +87,54 @@ func ParseLines(b []byte) (events []schema.Event, unreadable int) {
 	return events, unreadable
 }
 
+// Loaded is what Load read. File and Offset are the newest daily file read and the position after
+// its last complete line, where guard log --follow continues.
+type Loaded struct {
+	Events     []schema.Event
+	Unreadable int
+	File       string
+	Offset     int64
+}
+
 // Load reads the records of the daily files whose date lies from since to until, without the lock.
-// The caller filters by ts; an absent log has no records.
+// The caller filters by ts; an absent log has no records. More than MaxTotal bytes is an error.
 func Load(ctx context.Context, home string, since, until time.Time) ([]schema.Event, int, error) {
+	l, err := LoadCursor(ctx, home, since, until)
+	return l.Events, l.Unreadable, err
+}
+
+// LoadCursor is Load that also returns where the newest file read ends.
+func LoadCursor(ctx context.Context, home string, since, until time.Time) (Loaded, error) {
+	return load(ctx, home, since, until, MaxTotal)
+}
+
+func load(ctx context.Context, home string, since, until time.Time, limit int64) (Loaded, error) {
 	files, err := DayFiles(home)
 	if err != nil {
-		return nil, 0, err
+		return Loaded{}, err
 	}
-	var events []schema.Event
-	unreadable := 0
+	var out Loaded
+	total := int64(0)
 	for _, f := range files {
 		day := strings.TrimSuffix(f, ".jsonl")
 		if (!since.IsZero() && day < since.UTC().Format(dayLayout)) || (!until.IsZero() && day > until.UTC().Format(dayLayout)) {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return nil, 0, fmt.Errorf("report: %w", err)
+			return Loaded{}, fmt.Errorf("report: %w", err)
 		}
 		b, err := readFile(filepath.Join(home, "events", f))
 		if err != nil {
-			return nil, 0, fmt.Errorf("report: read %s: %w", f, err)
+			return Loaded{}, fmt.Errorf("report: read %s: %w", f, err)
+		}
+		if total += int64(len(b)); total > limit {
+			return Loaded{}, errors.New("report: the selected daily files are larger than the limit")
 		}
 		e, n := ParseLines(b)
-		events, unreadable = append(events, e...), unreadable+n
+		out.Events, out.Unreadable = append(out.Events, e...), out.Unreadable+n
+		out.File, out.Offset = f, int64(bytes.LastIndexByte(b, '\n')+1)
 	}
-	return events, unreadable, nil
+	return out, nil
 }
 
 // readFile reads at most MaxFile bytes of path, or fails.
@@ -142,7 +173,8 @@ type Day struct {
 	Asks int    `json:"asks"`
 }
 
-// Group is a normalised action with its rule and how often it was decided.
+// Group is a normalised action with its rule and how often it was decided. In the top lists the
+// group is the action alone and Rule is its most frequent rule.
 type Group struct {
 	Action string `json:"action"`
 	Rule   string `json:"rule"`
@@ -187,12 +219,14 @@ type facts struct {
 }
 
 // Build computes the report of the records of the period; unreadable is the number of lines that
-// could not be read. A record whose time does not parse counts as unreadable.
+// could not be read. A record whose time does not parse counts as unreadable. Exception records
+// before the period are read too, for the exceptions that expire in it.
 func Build(events []schema.Event, unreadable int, o Options) Report {
 	r := Report{Since: o.Since.UTC().Format(dayLayout), Until: o.Until.UTC().Format(dayLayout), Policy: o.Policy, Unreadable: unreadable}
 	f := facts{unlisted: map[string]int{}, periodDays: o.Until.Sub(o.Since).Hours() / 24}
 	counts, rules, clients, fired, days := map[string]int{}, map[string]int{}, map[string]bool{}, map[string]bool{}, map[string]int{}
 	asks, blocked := map[[2]string]*Group{}, map[[2]string]*Group{}
+	modes, ends := map[string]bool{}, map[string]time.Time{}
 	var lastPolicy string
 	for _, e := range events {
 		ts, err := time.Parse(time.RFC3339Nano, e.TS)
@@ -200,7 +234,14 @@ func Build(events []schema.Event, unreadable int, o Options) Report {
 			r.Unreadable++
 			continue
 		}
-		if ts.Before(o.Since) || !ts.Before(o.Until) {
+		if !ts.Before(o.Until) {
+			continue
+		}
+		if strings.HasPrefix(e.Type, "guard.exception.") {
+			r.Unreadable += exception(ends, e, ts)
+			continue
+		}
+		if ts.Before(o.Since) {
 			continue
 		}
 		f.coversFirstDay = f.coversFirstDay || ts.Before(o.Since.Add(24*time.Hour))
@@ -211,14 +252,10 @@ func Build(events []schema.Event, unreadable int, o Options) Report {
 			if e.Tamper != nil {
 				r.TamperFindings += len(e.Tamper.Findings)
 			}
-		case "guard.exception.added":
-			if e.Lifecycle != nil && e.Lifecycle.Expires != "" && e.Lifecycle.Expires < o.Until.UTC().Format(tsLayout) {
-				r.ExpiredExceptions++
-			}
 		case "guard.decision":
 			enforced := e.Enforced != nil && *e.Enforced
 			r.Total++
-			r.Mode, lastPolicy, clients[e.Client] = e.Mode, e.PolicyHash, true
+			lastPolicy, clients[e.Client], modes[e.Mode] = e.PolicyHash, true, true
 			key := e.Decision
 			if !enforced && e.Decision != "auto" {
 				key = "would " + e.Decision
@@ -253,6 +290,17 @@ func Build(events []schema.Event, unreadable int, o Options) Report {
 		}
 	}
 	r.Clients = len(clients)
+	for _, end := range ends {
+		if end.After(o.Since) && !end.After(o.Until) {
+			r.ExpiredExceptions++
+		}
+	}
+	for m := range modes { // one mode for the whole period, or "mixed"
+		r.Mode = cmp.Or(r.Mode, m)
+		if len(modes) > 1 {
+			r.Mode = "mixed"
+		}
+	}
 	f.observed = r.Mode == "observe"
 	if r.Policy == "" {
 		r.Policy = shortHash(lastPolicy)
@@ -265,7 +313,7 @@ func Build(events []schema.Event, unreadable int, o Options) Report {
 	r.Rules = sortedCounts(rules)
 	r.Days, r.MedianAsks, r.MaxAsks, r.MaxDay = perDay(days)
 	f.asks = top(asks, len(asks))
-	r.TopAsk, r.TopBlocked = top(asks, topN), top(blocked, topN)
+	r.TopAsk, r.TopBlocked = top(byAction(asks), topN), top(byAction(blocked), topN)
 	if o.Rules != nil {
 		r.NeverFiredAssessed, r.NeverFired = true, []string{}
 		for _, id := range slices.Sorted(slices.Values(o.Rules)) {
@@ -289,6 +337,41 @@ func addGroup(groups map[[2]string]*Group, e schema.Event, readLocal bool) {
 	}
 	groups[k].N++
 	groups[k].readLocal = groups[k].readLocal && readLocal
+}
+
+// byAction merges the groups of one normalised summary over their rules (§13.3 item 4); the merged
+// group names its most frequent rule, the first in id order on a tie.
+func byAction(groups map[[2]string]*Group) map[[2]string]*Group {
+	out := map[[2]string]*Group{}
+	for _, g := range top(groups, len(groups)) { // most frequent rule of each action first
+		k := [2]string{g.Action}
+		if out[k] == nil {
+			out[k] = &Group{Action: g.Action, Rule: g.Rule}
+		}
+		out[k].N += g.N
+	}
+	return out
+}
+
+// exception records the end of an added exception in ends (the day after its last day, UTC) and
+// drops one removed before that end; it returns 1 for a record whose expires cannot be read.
+func exception(ends map[string]time.Time, e schema.Event, ts time.Time) int {
+	if e.Lifecycle == nil {
+		return 1
+	}
+	id := e.Lifecycle.ExceptionID
+	if e.Type == "guard.exception.removed" {
+		if end, ok := ends[id]; ok && ts.Before(end) {
+			delete(ends, id)
+		}
+		return 0
+	}
+	last, err := time.Parse(dayLayout, e.Lifecycle.Expires)
+	if e.Type != "guard.exception.added" || err != nil {
+		return 1
+	}
+	ends[id] = last.AddDate(0, 0, 1)
+	return 0
 }
 
 // normalise returns the normalised summary of §13.3 item 4, in the display form.

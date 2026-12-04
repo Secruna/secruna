@@ -364,3 +364,108 @@ func FuzzBuild(f *testing.F) {
 		}
 	})
 }
+
+// TestTopGroupsByAction groups the top lists by normalised summary alone: one action decided by
+// two rules is one group, labelled with its most frequent rule.
+func TestTopGroupsByAction(t *testing.T) {
+	t.Parallel()
+	push := func(rule string) schema.Event {
+		return shell(decision(start(), "codex", "ask", rule, "enforce", true), "read", "git", "push", "git push origin main")
+	}
+	events := append(spread(1, 12, push("a")), spread(1, 12, push("b"))...)
+	events = append(events, push("b"))
+	r := Build(events, 0, Options{Since: start(), Until: end()})
+	if len(r.TopAsk) != 1 || r.TopAsk[0].Action != "git push <…>" || r.TopAsk[0].Rule != "b" || r.TopAsk[0].N != 25 {
+		t.Errorf("TopAsk = %+v, want one group git push <…> by b, 25", r.TopAsk)
+	}
+	for _, rec := range r.Recommendations {
+		if rec.Rule == ruleRoutineAsk {
+			t.Errorf("rule 1 fired for a group that no one rule asked 20 times: %q", rec.Text)
+		}
+	}
+}
+
+// TestModeOfThePeriod: the heading and "Ready to enforce" read the mode of every decision of the
+// period, not only the last one.
+func TestModeOfThePeriod(t *testing.T) {
+	t.Parallel()
+	mixed := append(spread(3, 2, decision(start(), "codex", "auto", "r", "enforce", true)),
+		decision(start().AddDate(0, 0, 5), "codex", "auto", "r", "observe", false))
+	r := Build(mixed, 0, Options{Since: start(), Until: end()})
+	if r.Mode != "mixed" {
+		t.Errorf("Mode = %q, want mixed", r.Mode)
+	}
+	for _, rec := range r.Recommendations {
+		if rec.Rule == ruleReady {
+			t.Error("rule 6 fired on a period that was mostly enforced")
+		}
+	}
+	observe := spread(3, 2, decision(start(), "codex", "auto", "r", "observe", false))
+	if got := Build(observe, 0, Options{Since: start(), Until: end()}).Mode; got != "observe" {
+		t.Errorf("observe-only Mode = %q", got)
+	}
+}
+
+// TestExpiredExceptions counts the exceptions whose last day ends inside the period, including one
+// added before it, and leaves out a removed one; an unparsable expires is unreadable.
+func TestExpiredExceptions(t *testing.T) {
+	t.Parallel()
+	ts := func(d int) string {
+		return start().AddDate(0, 0, d).Add(8 * time.Hour).Format("2006-01-02T15:04:05.000Z")
+	}
+	ex := func(typ string, d int, id, expires string) schema.Event {
+		return schema.Event{Type: "guard.exception." + typ, TS: ts(d), Lifecycle: &schema.Lifecycle{ExceptionID: id, Expires: expires}}
+	}
+	events := []schema.Event{
+		ex("added", -20, "x_before", "2026-11-09"), // added before the period, expires in it
+		ex("added", -20, "x_old", "2026-11-01"),    // expired before the period
+		ex("added", 2, "x_later", "2026-11-30"),    // expires after the period
+		ex("added", 2, "x_removed", "2026-11-12"),  // removed before it expired
+		ex("removed", 3, "x_removed", ""),
+		ex("added", 2, "x_bad", "soon"),                                             // unparsable
+		ex("added", 2, "x_last", "2026-11-21"),                                      // its last day is the last day of the period
+		decision(start().AddDate(0, 0, -2), "codex", "auto", "r", "observe", false), // before the period
+	}
+	r := Build(events, 0, Options{Since: start(), Until: end()})
+	if r.ExpiredExceptions != 2 || r.Unreadable != 1 || r.Total != 0 {
+		t.Errorf("ExpiredExceptions, Unreadable, Total = %d, %d, %d; want 2, 1, 0", r.ExpiredExceptions, r.Unreadable, r.Total)
+	}
+}
+
+// TestLoadTotalLimit refuses a log whose selected files together exceed the limit, and returns the
+// position after the last complete line that it read, for --follow.
+func TestLoadTotalLimit(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	dir := filepath.Join(home, "events")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	line := string(must(json.Marshal(decision(start().Add(time.Hour), "codex", "ask", "r", "observe", false)))) + "\n"
+	for _, name := range []string{"2026-11-08.jsonl", "2026-11-09.jsonl"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(line+line+`{"partial`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := load(t.Context(), home, start(), end(), int64(3*len(line))); err == nil {
+		t.Error("load over the total limit: no error")
+	}
+	got, err := load(t.Context(), home, start(), end(), int64(6*len(line)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Events) != 4 || got.Unreadable != 2 || got.File != "2026-11-09.jsonl" || got.Offset != int64(2*len(line)) {
+		t.Errorf("load = %d events, %d unreadable, %s at %d", len(got.Events), got.Unreadable, got.File, got.Offset)
+	}
+}
+
+// TestDisplayFormatCharacters replaces bidirectional, zero-width and separator characters, which
+// could make a logged command look different from what ran.
+func TestDisplayFormatCharacters(t *testing.T) {
+	t.Parallel()
+	for _, r := range []rune{0x202a, 0x202e, 0x2066, 0x2069, 0x200b, 0x200d, 0xfeff, 0x2028, 0x2029} {
+		if got := Display("rm " + string(r) + "x"); strings.ContainsRune(got, r) {
+			t.Errorf("Display kept U+%04X: %q", r, got)
+		}
+	}
+}

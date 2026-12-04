@@ -177,11 +177,12 @@ func guardLog(ctx context.Context, o guardLogOptions, dev logDevice, stdout, std
 		_, _ = fmt.Fprintf(stderr, "secruna guard log: %v\n", err)
 		return ExitUsage
 	}
-	events, unreadable, err := report.Load(ctx, dev.Home, f.since, f.until)
+	loaded, err := report.LoadCursor(ctx, dev.Home, f.since, f.until)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "secruna guard log: the event log cannot be read")
 		return ExitInternal
 	}
+	events, unreadable := loaded.Events, loaded.Unreadable
 	w := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
 	if !o.JSON {
 		_, _ = fmt.Fprintln(w, "TIME\tCLIENT\tDECISION\tRULE\tACTION\tREASON")
@@ -195,15 +196,20 @@ func guardLog(ctx context.Context, o guardLogOptions, dev logDevice, stdout, std
 		emit(e)
 	}
 	_ = w.Flush()
-	code := ExitOK
-	if unreadable > 0 {
-		_, _ = fmt.Fprintf(stderr, "secruna guard log: %d lines of the event log could not be read\n", unreadable)
-		code = ExitFindings
-	}
+	code := reportUnreadable(stderr, unreadable)
 	if o.Follow {
-		code = max(code, followLog(ctx, dev, func(e schema.Event) { emit(e); _ = w.Flush() }))
+		code = max(code, followLog(ctx, dev, loaded.File, loaded.Offset, stderr, func(e schema.Event) { emit(e); _ = w.Flush() }))
 	}
 	return code
+}
+
+// reportUnreadable reports n unreadable lines on stderr; it returns ExitFindings when n > 0.
+func reportUnreadable(stderr io.Writer, n int) int {
+	if n == 0 {
+		return ExitOK
+	}
+	_, _ = fmt.Fprintf(stderr, "secruna guard log: %d lines of the event log could not be read\n", n)
+	return ExitFindings
 }
 
 // printEvent prints one decision; every value that may come from tool input is in the display
@@ -225,24 +231,21 @@ func printEvent(w io.Writer, e schema.Event, asJSON bool) {
 		strings.ToUpper(report.Display(e.Decision)), report.Display(e.RuleID), report.Display(cmp.Or(e.Summary, e.Kind)), report.Display(e.Reason))
 }
 
-// followLog polls the newest daily file every followInterval without the lock and emits each new
-// complete line, moving on to a newer daily file when one appears. It returns when ctx ends.
-func followLog(ctx context.Context, dev logDevice, emit func(schema.Event)) int {
-	files, err := report.DayFiles(dev.Home)
-	cur, off := "", int64(0)
-	if err == nil && len(files) > 0 {
-		cur = files[len(files)-1]
-		if st, serr := os.Stat(filepath.Join(dev.Home, "events", cur)); serr == nil {
-			off = st.Size()
-		}
-	}
+// followLog polls the daily file cur from off every followInterval without the lock and emits each
+// new complete line, moving on to a newer daily file when one appears; with no cur it starts at the
+// newest file. Unreadable lines are reported on stderr. It returns when ctx ends.
+func followLog(ctx context.Context, dev logDevice, cur string, off int64, stderr io.Writer, emit func(schema.Event)) int {
+	code := ExitOK
 	for {
 		if dev.Sleep(ctx, followInterval) != nil {
-			return ExitOK
+			return code
 		}
 		files, err := report.DayFiles(dev.Home)
 		if err != nil {
 			return ExitInternal
+		}
+		if cur == "" && len(files) > 0 {
+			cur = files[len(files)-1]
 		}
 		for _, name := range files {
 			if name < cur {
@@ -261,7 +264,8 @@ func followLog(ctx context.Context, dev logDevice, emit func(schema.Event)) int 
 				return ExitInternal
 			}
 			n := bytes.LastIndexByte(b, '\n') + 1 // a line still being written waits for the next poll
-			events, _ := report.ParseLines(b[:n])
+			events, bad := report.ParseLines(b[:n])
+			code = max(code, reportUnreadable(stderr, bad))
 			for _, e := range events {
 				emit(e)
 			}
@@ -293,7 +297,9 @@ func newGuardReport(ctx context.Context, stdout, stderr io.Writer, b Build, code
 	})
 }
 
-// policyRuleIDs returns the rule ids of the effective policy as guard explain compiles it, or nil.
+// policyRuleIDs returns the qualified rule ids of the effective policy as guard explain compiles it,
+// or nil. It reads only local files (system, user and trusted repository layers); the device has no
+// Control documents here, so nothing is fetched.
 func policyRuleIDs(ctx context.Context, dev explainDevice) []string {
 	c, err := explainPolicy(ctx, guardExplainOptions{}, dev, dev.Cwd, dev.Now())
 	if err != nil {
@@ -341,12 +347,12 @@ func guardReport(ctx context.Context, device func() (reportDevice, error), since
 		_, _ = fmt.Fprintf(stderr, "secruna guard report: %v; --since must be before --until; --format takes table, md or json\n", errWhen)
 		return ExitUsage
 	}
-	events, unreadable, err := report.Load(ctx, dev.Home, from, to)
+	loaded, err := report.LoadCursor(ctx, dev.Home, from.AddDate(0, 0, -report.ExceptionDays), to)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "secruna guard report: the event log cannot be read")
 		return ExitInternal
 	}
-	r := report.Build(events, unreadable, report.Options{Since: from, Until: to, Rules: dev.Rules(ctx)})
+	r := report.Build(loaded.Events, loaded.Unreadable, report.Options{Since: from, Until: to, Rules: dev.Rules(ctx)})
 	out, err := r.Render(format)
 	if err != nil {
 		return ExitInternal
