@@ -95,7 +95,7 @@ func TestScanContextFromUnit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := runRules(t.Context(), selected, ru, "repo", &res, map[string]bool{}); err != nil {
+			if err := runRules(t.Context(), selected, ru, "repo", &res, map[string]bool{}, p); err != nil {
 				t.Fatal(err)
 			}
 			if len(res.Findings) != 1 || len(res.NotAssessed) != 0 {

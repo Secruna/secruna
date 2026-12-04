@@ -118,7 +118,7 @@ func BenchmarkScan10k(b *testing.B) {
 		ru.Facts.Inputs = append(ru.Facts.Inputs, "git_index")
 		lap("parse-model")
 
-		if err := runRules(ctx, all, ru, "repo", &res, kinds); err != nil {
+		if err := runRules(ctx, all, ru, "repo", &res, kinds, parsers); err != nil {
 			b.Fatal(err)
 		}
 		parsers.close()

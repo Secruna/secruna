@@ -381,7 +381,7 @@ func scanUnit(ctx context.Context, u discover.Unit, opts Options, user *model.In
 		scope = "all"
 	}
 
-	return runRules(ctx, opts.Rules, ru, scope, res, kinds)
+	return runRules(ctx, opts.Rules, ru, scope, res, kinds, parsers)
 }
 
 // scanUser discovers, models and evaluates the user unit: the user,
@@ -464,7 +464,7 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 	ru.Facts, ru.Feed = runFacts(opts), opts.Feed
 	applyVersions(ru.Nodes, opts.detected)
 
-	return ru, runRules(ctx, opts.Rules, ru, opts.Scope, res, kinds)
+	return ru, runRules(ctx, opts.Rules, ru, opts.Scope, res, kinds, parsers)
 }
 
 // addWalk records a unit's walk: its unit entry, diagnostics and, for a
@@ -614,13 +614,13 @@ func modelUnit(ctx context.Context, ui parse.UnitInput, files []walked, ids mcpi
 	return ru, nil
 }
 
-// runRules evaluates the rules over one modelled unit (stages 4 and 5).
-func runRules(ctx context.Context, rs []*rules.Rule, ru rules.Unit, scope string, res *Result, kinds map[string]bool) error {
-	for _, n := range ru.Nodes {
-		kinds[n.Kind] = true
-	}
-	res.Nodes = append(res.Nodes, ru.Nodes...)
-
+// runRules evaluates the rules over one modelled unit (stages 4 and 5). The
+// rules are independent until combined_with, so each is scored as one job on
+// the shared pool p, which bounds the workers of the whole scan; the unit is
+// only read. The results are merged in rule order, so the output does not
+// depend on the number of workers (TestRunRulesSpreadsRulesOverThePool). A
+// rule that fails or panics fails the unit: nothing is appended to res.
+func runRules(ctx context.Context, rs []*rules.Rule, ru rules.Unit, scope string, res *Result, kinds map[string]bool, p *workPool) error {
 	facts := slices.DeleteFunc(slices.Clone(ru.Scan.Members()), func(m model.Member) bool { return m.Key == "scope" })
 	facts = append(facts, model.Member{Key: "scope", Value: model.NewString(scope, "", model.Loc{})})
 	ru.Scan = model.NewMap(facts, model.Loc{})
@@ -628,13 +628,28 @@ func runRules(ctx context.Context, rs []*rules.Rule, ru rules.Unit, scope string
 
 	// combined_with runs after all rules of the unit (scan-engine §4.6
 	// step 5), so findings of different rules in one job cross-reference.
-	var scored []Scored
-	for _, r := range rs {
-		findings, notAssessed, err := scoreRule(ctx, r, ru.ID, ru)
-		if err != nil {
-			return err
-		}
+	type ruleResult struct {
+		scored      []Scored
+		notAssessed []schema.NotAssessed
+	}
 
+	out := make([]ruleResult, len(rs))
+	if err := p.run(ctx, len(rs), func(i int) error {
+		var err error
+		out[i].scored, out[i].notAssessed, err = scoreRule(ctx, rs[i], ru.ID, ru)
+		return err
+	}); err != nil {
+		return err
+	}
+
+	for _, n := range ru.Nodes {
+		kinds[n.Kind] = true
+	}
+	res.Nodes = append(res.Nodes, ru.Nodes...)
+
+	var scored []Scored
+	for i, r := range rs {
+		findings, notAssessed := out[i].scored, out[i].notAssessed
 		scored = append(scored, findings...)
 		res.NotAssessed = append(res.NotAssessed, notAssessed...)
 
