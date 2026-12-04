@@ -110,9 +110,22 @@ func TestCompileReportProvenance(t *testing.T) {
 	}
 }
 
-// reportSchema is the design copy of the compile-report schema. The published
-// copy schemas/compile-report-v1.schema.json must hold the same bytes.
-const reportSchema = "../../../docs/schemas/compile-report-v1.schema.json"
+// reportSchema is the published compile-report schema consumed by report users.
+const reportSchema = "../../../schemas/compile-report-v1.schema.json"
+
+func TestCompileReportSchemaPublishedCopy(t *testing.T) {
+	published, err := os.ReadFile(reportSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	design, err := os.ReadFile("../../../docs/schemas/compile-report-v1.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(published, design) {
+		t.Fatal("published compile-report schema differs from its design copy")
+	}
+}
 
 // compileReportSchema compiles reportSchema (draft 2020-12) offline.
 func compileReportSchema(t *testing.T) *jsonschema.Schema {

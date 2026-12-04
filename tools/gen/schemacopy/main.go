@@ -19,6 +19,7 @@ func files() []string {
 		"baseline-v1.schema.json",
 		"bundle-v1.schema.json",
 		"classify-table-v1.schema.json",
+		"compile-report-v1.schema.json",
 		"decision-v1.schema.json",
 		"event-v1.schema.json",
 		"feed-v1.schema.json",

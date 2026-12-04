@@ -111,7 +111,7 @@ func TestEmbeddedSchemasAreThePublishedCopies(t *testing.T) {
 	t.Parallel()
 
 	want := []string{
-		ActionV1, "applied-v1", "audit-export-v1", BaselineV1, "bundle-v1", ClassifyTableV1, DecisionV1, EventV1, FeedV1, KeysetV1, "membership-v1", PolicyV1, PRBaseV1, RuleV1, ScanConfigV1, ScanV1, TrustV1,
+		ActionV1, "applied-v1", "audit-export-v1", BaselineV1, "bundle-v1", ClassifyTableV1, "compile-report-v1", DecisionV1, EventV1, FeedV1, KeysetV1, "membership-v1", PolicyV1, PRBaseV1, RuleV1, ScanConfigV1, ScanV1, TrustV1,
 	}
 	if got := Names(); !slices.Equal(got, want) {
 		t.Fatalf("Names() = %q, want %q", got, want)
