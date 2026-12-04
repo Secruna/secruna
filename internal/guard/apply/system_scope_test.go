@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -182,8 +183,19 @@ func TestSystemScopeRootInstall(t *testing.T) {
 	if info.Mode().Perm() != 0o644 {
 		t.Errorf("manifest mode %04o, want 0644", info.Mode().Perm())
 	}
-	if diff := cmp.Diff([]string{filepath.FromSlash("/etc/secruna/applied.json") + " 0:0"}, *s.chowned); diff != "" {
+	wantChown := []string{filepath.FromSlash("/var/lib/secruna/users") + " 0:0", filepath.FromSlash("/etc/secruna/applied.json") + " 0:0"}
+	if diff := cmp.Diff(wantChown, *s.chowned); diff != "" {
 		t.Errorf("chown calls (-want +got):\n%s", diff)
+	}
+	// The hook runs as each user below <state root>/users/<uid>; apply creates users root-owned, mode 1733 (B.11).
+	users, err := os.Lstat(filepath.Join(s.root, "var", "lib", "secruna", "users"))
+	if err != nil || !users.IsDir() || users.Mode().Perm() != 0o733 || users.Mode()&os.ModeSticky == 0 {
+		t.Errorf("users directory = %v, %v; want a sticky directory with mode 1733", users, err)
+	} else if uid, ok := fileUID(users); ok && os.Geteuid() == 0 && uid != 0 {
+		t.Errorf("users directory owned by uid %d, want root", uid)
+	}
+	if got := entries(t, filepath.Join(s.root, "var", "lib", "secruna", "users")); len(got) != 0 {
+		t.Errorf("apply created per-user state as root: %v; the user's first command creates it", got)
 	}
 	if uid, ok := fileUID(info); ok && os.Geteuid() == 0 && uid != 0 {
 		t.Errorf("manifest owned by uid %d, want root", uid)
@@ -198,6 +210,9 @@ func TestSystemScopeRootInstall(t *testing.T) {
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil || len(m.Installs) != 1 || m.Installs[0].Scope != "system" {
 		t.Fatalf("manifest %s: %v", data, err)
+	}
+	if m.StateHome != "/var/lib/secruna" {
+		t.Errorf("manifest state_home = %q, want the system state root", m.StateHome)
 	}
 	if _, err := os.Stat(plan.Files[0].Path); err != nil {
 		t.Errorf("drop-in not written: %v", err)
@@ -218,6 +233,55 @@ func TestSystemScopeRootInstall(t *testing.T) {
 	}
 	if !strings.Contains(res.Output, "/etc/secruna/applied.json") {
 		t.Errorf("output does not name the system manifest:\n%s", res.Output)
+	}
+}
+
+// TestSystemScopeStateHome: a system install registers the system state root as --home, never the home of the
+// account that ran sudo or of the invoking user, and never writes through a users directory it does not own.
+func TestSystemScopeStateHome(t *testing.T) {
+	for _, name := range []string{"root home", "invoking user home", "empty", "users is a link", "users is a file"} {
+		t.Run(name, func(t *testing.T) {
+			s := newSysFixture(t)
+			sys, opt := s.options(t, 0, nil)
+			users := filepath.Join(s.root, "var", "lib", "secruna", "users")
+			switch name {
+			case "root home":
+				opt.StateHome = filepath.Join(s.rootHome, ".secruna")
+			case "invoking user home":
+				opt.StateHome = filepath.Join(s.devHome, ".secruna")
+			case "empty":
+				opt.StateHome = ""
+			case "users is a link", "users is a file":
+				if err := os.MkdirAll(filepath.Dir(users), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				if name == "users is a link" {
+					err = os.Symlink(s.devHome, users)
+				} else {
+					err = os.WriteFile(users, nil, 0o600)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			plan := s.systemPlan(t)
+			_, err := System(context.Background(), sys, opt, []InstallPlan{plan})
+			if !errors.Is(err, ErrRefused) {
+				t.Fatalf("err = %v, want a refusal", err)
+			}
+			if _, err := os.Stat(plan.Files[0].Path); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the drop-in was written despite the refusal: %v", err)
+			}
+			if got := entries(t, filepath.Join(s.root, "etc")); len(got) != 0 {
+				t.Errorf("a refused apply wrote %v", got)
+			}
+			for _, home := range []string{s.rootHome, s.devHome} {
+				if got := entries(t, home); len(got) != 0 {
+					t.Errorf("a refused apply wrote below %s: %v", home, got)
+				}
+			}
+		})
 	}
 }
 
@@ -249,7 +313,7 @@ func TestSystemScopeEmitFragment(t *testing.T) {
 	s := newSysFixture(t)
 	files := map[string]string{macMDM: "claude-mdm.plist.json"}
 	sys, opt := s.options(t, 0, files)
-	sys.Identity.GOOS, sys.Managed.OS = "darwin", "darwin"
+	sys.Identity.GOOS, sys.Managed.OS, opt.StateHome = "darwin", "darwin", "/var/db/secruna"
 	plan := s.systemPlanOS(t, "darwin")
 	_, err := System(ctx, sys, opt, []InstallPlan{plan})
 	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "discarded_by_managed_precedence") || !strings.Contains(err.Error(), "--emit-fragment") {
@@ -322,7 +386,7 @@ func TestSystemManagedIdentity(t *testing.T) {
 				wantGap = true
 				path := "/home/dev/.claude/remote-settings.json"
 				if name == "user MDM" {
-					goos = "darwin"
+					goos, opt.StateHome = "darwin", "/var/db/secruna"
 					path = "/Library/Managed Preferences/dev/com.anthropic.claudecode.plist"
 				}
 				if name == "relocated remote" {
@@ -485,6 +549,9 @@ func TestSystemScopePostWriteChecks(t *testing.T) {
 			}
 			sys, opt := s.options(t, 0, files)
 			sys.Identity.GOOS, sys.Managed.OS = tc.goos, tc.goos
+			if tc.goos == "darwin" {
+				opt.StateHome = "/var/db/secruna"
+			}
 			plan := s.systemPlanOS(t, tc.goos)
 			written := false
 			plist := sys.Managed.Plist
@@ -509,5 +576,155 @@ func TestSystemScopePostWriteChecks(t *testing.T) {
 				t.Fatalf("err = %v, want a post-write failure naming %s %s", err, tc.id, tc.gap)
 			}
 		})
+	}
+}
+
+// TestSystemScopeEmitFragmentDryRun: --dry-run with --emit-fragment names the fragment it would write and writes
+// nothing, neither the fragment nor its directories.
+func TestSystemScopeEmitFragmentDryRun(t *testing.T) {
+	s := newSysFixture(t)
+	sys, opt := s.options(t, 0, map[string]string{macMDM: "claude-mdm.plist.json"})
+	sys.Identity.GOOS, sys.Managed.OS, opt.StateHome = "darwin", "darwin", "/var/db/secruna"
+	sys.EmitFragment, opt.DryRun = true, true
+	res, err := System(context.Background(), sys, opt, []InstallPlan{s.systemPlanOS(t, "darwin")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := entries(t, s.devHome); len(got) != 0 {
+		t.Errorf("a dry run wrote below the home: %v", got)
+	}
+	if got := entries(t, filepath.Join(s.root, "etc")); len(got) != 0 {
+		t.Errorf("a dry run wrote system files: %v", got)
+	}
+	if !strings.Contains(res.Output, "would be written to") || !strings.Contains(res.Output, "state/managed-fragment/claude-code.json") {
+		t.Errorf("dry-run output does not name the fragment it would write:\n%s", res.Output)
+	}
+}
+
+// TestSystemScopeSudoHome: under sudo a SECRUNA_HOME that sudo kept is used only when it lies inside the invoking
+// account's home directory; anything else refuses, because root would create and chown files there for that account.
+func TestSystemScopeSudoHome(t *testing.T) {
+	s := newSysFixture(t)
+	for _, tc := range []struct {
+		name, home string
+		ok         bool
+	}{
+		{"inside the account home", filepath.Join(s.devHome, "guard"), true},
+		{"the account home itself", s.devHome, false},
+		{"outside the account home", filepath.Join(s.root, "srv", "guard"), false},
+		{"escapes the account home", s.devHome + "/../other/guard", false},
+		{"root's home", filepath.Join(s.rootHome, ".secruna"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := s.identity(0)
+			getenv := id.Getenv
+			id.Getenv = func(k string) string {
+				if k == "SECRUNA_HOME" {
+					return tc.home
+				}
+				return getenv(k)
+			}
+			home, err := ResolveHome(id)
+			if tc.ok != (err == nil) {
+				t.Fatalf("ResolveHome(%s) = %+v, %v; want ok %v", tc.home, home, err, tc.ok)
+			}
+			if !tc.ok && !errors.Is(err, ErrRefused) {
+				t.Errorf("err = %v, want ErrRefused", err)
+			}
+		})
+	}
+}
+
+// TestSystemScopeFragmentTarget: the fragment that root writes for the invoking account replaces a symbolic link
+// at its name instead of writing through it, and a directory on its path that belongs to neither the account nor
+// root refuses before anything is written.
+func TestSystemScopeFragmentTarget(t *testing.T) {
+	for _, name := range []string{"link at the file name", "directory of another account", "owner unknown"} {
+		t.Run(name, func(t *testing.T) {
+			s := newSysFixture(t)
+			sys, opt := s.options(t, 0, map[string]string{macMDM: "claude-mdm.plist.json"})
+			sys.Identity.GOOS, sys.Managed.OS, opt.StateHome = "darwin", "darwin", "/var/db/secruna"
+			sys.EmitFragment = true
+			fragDir := filepath.Join(s.devHome, ".secruna", "state", "managed-fragment")
+			mustMkdir(t, fragDir)
+			victim := filepath.Join(s.devHome, "victim.json")
+			if err := os.WriteFile(victim, []byte("keep\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			frag := filepath.Join(fragDir, "claude-code.json")
+			if err := os.Symlink(filepath.Join("..", "..", "..", "victim.json"), frag); err != nil {
+				t.Fatal(err)
+			}
+			switch name {
+			case "directory of another account":
+				opt.owner = func(fs.FileInfo) (int, bool) { return os.Getuid() + 1, true }
+			case "owner unknown":
+				opt.owner = func(fs.FileInfo) (int, bool) { return 0, false }
+			}
+			_, err := System(context.Background(), sys, opt, []InstallPlan{s.systemPlanOS(t, "darwin")})
+			if got, rerr := os.ReadFile(victim); rerr != nil || string(got) != "keep\n" {
+				t.Errorf("the link target was written (%d bytes), %v", len(got), rerr)
+			}
+			info, lerr := os.Lstat(frag)
+			if name == "link at the file name" {
+				if err != nil || lerr != nil || !info.Mode().IsRegular() {
+					t.Fatalf("err = %v; fragment %v, %v; want a regular fragment file in place of the link", err, info, lerr)
+				}
+				return
+			}
+			if !errors.Is(err, ErrRefused) {
+				t.Fatalf("err = %v, want a refusal", err)
+			}
+			if lerr != nil || info.Mode()&fs.ModeSymlink == 0 {
+				t.Errorf("a refused fragment write replaced the link: %v, %v", info, lerr)
+			}
+		})
+	}
+}
+
+// TestSystemScopeUnsafeSystemDir: an existing system directory or its state directory that group or others may
+// write refuses the apply before anything is written (§11.1 step 7.1).
+func TestSystemScopeUnsafeSystemDir(t *testing.T) {
+	for _, sub := range []string{"", "state"} {
+		t.Run("dir "+sub, func(t *testing.T) {
+			s := newSysFixture(t)
+			sys, opt := s.options(t, 0, nil)
+			dir := filepath.Join(s.root, "etc", "secruna", sub)
+			mustMkdir(t, dir)
+			if err := os.Chmod(dir, 0o777); err != nil { // The unsafe mode is the fixture.
+				t.Fatal(err)
+			}
+			plan := s.systemPlan(t)
+			_, err := System(context.Background(), sys, opt, []InstallPlan{plan})
+			if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "writable by group or others") {
+				t.Fatalf("err = %v, want a refusal of the unsafe system directory", err)
+			}
+			var want []string
+			if sub != "" {
+				want = []string{"/" + sub}
+			}
+			if diff := cmp.Diff(want, entries(t, filepath.Join(s.root, "etc", "secruna"))); diff != "" {
+				t.Errorf("a refused apply wrote (-want +got):\n%s", diff)
+			}
+			if _, err := os.Lstat(plan.Files[0].Path); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("a refused apply wrote the drop-in: %v", err)
+			}
+		})
+	}
+}
+
+// TestResolveHomeWindows: on Windows the base of $SECRUNA_HOME is USERPROFILE (HOME is normally unset there), so an
+// elevated system install resolves a home without SECRUNA_HOME; without USERPROFILE it refuses.
+func TestResolveHomeWindows(t *testing.T) {
+	s := newSysFixture(t)
+	env := map[string]string{"USERPROFILE": s.devHome, "USERNAME": "dev"}
+	id := Identity{GOOS: "windows", Euid: -1, Elevated: func() bool { return true }, Getenv: func(k string) string { return env[k] }}
+	home, err := ResolveHome(id)
+	if err != nil || home.Dir != filepath.Join(s.devHome, ".secruna") || home.accountName != "dev" || home.UID != -1 {
+		t.Errorf("home = %+v, %v; want %s owned by the caller", home, err, filepath.Join(s.devHome, ".secruna"))
+	}
+	env = map[string]string{"HOME": s.devHome}
+	if _, err := ResolveHome(id); !errors.Is(err, ErrRefused) {
+		t.Errorf("a Windows home from HOME alone resolved: %v", err)
 	}
 }

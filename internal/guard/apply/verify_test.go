@@ -169,6 +169,13 @@ func TestManagedPrecedence(t *testing.T) {
 			want:  []string{"V3 claude-code blocked_by_managed_hooks_only"},
 		},
 		{
+			name: "V3 an unreadable managed source fails closed for a user install", goos: "darwin",
+			files: map[string]string{macMDM: "inline:broken"},
+			in:    ManagedInput{Clients: []string{"claude-code"}, Scope: "user"},
+			want:  []string{"V3 claude-code blocked_by_managed_hooks_only"},
+			note:  map[string]string{"V3": "cannot be read"},
+		},
+		{
 			name: "V3 allowManagedHooksOnly does not block a system install", goos: "darwin",
 			files: map[string]string{macFile: "claude-managed-settings.json"},
 			in:    ManagedInput{Clients: []string{"claude-code"}, Scope: "system"}, want: []string{},
@@ -229,6 +236,19 @@ func TestManagedPrecedence(t *testing.T) {
 			in:    ManagedInput{Clients: []string{"codex"}, Scope: "system", CodexTables: codexGuardTables()},
 			want:  []string{"V7 codex discarded_by_managed_precedence"},
 			note:  map[string]string{"V7": "allowed_approval_policies"},
+		},
+		{
+			name: "V8 a requirements layer that does not decode fails closed for a user install", goos: "darwin",
+			files: map[string]string{codexMDM: "codex-mdm-bad.plist.json"},
+			in:    ManagedInput{Clients: []string{"codex"}, Scope: "user", CodexObserved: true},
+			want:  []string{"V8 codex blocked_by_managed_hooks_only"},
+			note:  map[string]string{"V8": "cannot be read"},
+		},
+		{
+			name: "V8 an unparsable system requirements.toml fails closed for a user install", goos: "linux",
+			files: map[string]string{"/etc/codex/requirements.toml": "inline:allow_managed_hooks_only = "},
+			in:    ManagedInput{Clients: []string{"codex"}, Scope: "user", CodexObserved: true},
+			want:  []string{"V8 codex blocked_by_managed_hooks_only"},
 		},
 		{
 			name: "V8 managed hooks only does not block a system install", goos: "darwin",

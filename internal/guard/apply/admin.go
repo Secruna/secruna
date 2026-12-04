@@ -70,8 +70,9 @@ type Home struct {
 }
 
 // ResolveHome resolves $SECRUNA_HOME. Under sudo (effective uid 0 and SUDO_USER set to another account) it is the
-// invoking user's: SECRUNA_HOME when sudo kept it, else ~/.secruna from that user's account record, owned by them.
-// Otherwise it is SECRUNA_HOME or $HOME/.secruna of the caller. A relative or unresolvable home refuses.
+// invoking user's: SECRUNA_HOME when sudo kept it and it lies inside that user's home directory, else ~/.secruna
+// from that user's account record, owned by them. Otherwise it is SECRUNA_HOME or $HOME/.secruna of the caller
+// (%USERPROFILE%\.secruna on Windows). A relative or unresolvable home refuses.
 func ResolveHome(id Identity) (Home, error) {
 	getenv := id.Getenv
 	if getenv == nil {
@@ -104,6 +105,12 @@ func ResolveHome(id Identity) (Home, error) {
 	}
 	if !filepath.IsAbs(h.Dir) {
 		return Home{}, fmt.Errorf("%w: $SECRUNA_HOME is not an absolute path", ErrRefused)
+	}
+	h.Dir = filepath.Clean(h.Dir)
+	// Root creates and chowns files below the home for the invoking account, so a kept SECRUNA_HOME must be inside
+	// that account's own home directory.
+	if rel, err := filepath.Rel(base, h.Dir); h.UID >= 0 && (err != nil || rel == "." || !filepath.IsLocal(rel)) {
+		return Home{}, fmt.Errorf("%w: under sudo $SECRUNA_HOME must lie inside the home directory of SUDO_USER", ErrRefused)
 	}
 	return h, nil
 }
@@ -161,11 +168,50 @@ func systemDir(goos string) string {
 	return "/etc/secruna"
 }
 
+// systemStateRoot is the state root that system-scope registrations carry as --home (guard-runtime §2.1 rule 6): one
+// managed file serves every user, and the hook keeps each user's state below <root>/users/<uid>.
+func systemStateRoot(goos string) string {
+	switch goos {
+	case "darwin":
+		return "/var/db/secruna"
+	case "windows":
+		return `C:\ProgramData\Secruna`
+	}
+	return "/var/lib/secruna"
+}
+
+// usersDir creates <Root><state root>/users, root-owned with mode 1733, so that the hook, running as each user,
+// can create its own state directory there and no user can list or replace another's (B.11). An existing entry
+// must be a directory, not a link. Windows needs an ACL instead, which this build does not set.
+func (sys SystemOptions) usersDir(stateRoot string) error {
+	if sys.Identity.GOOS == "windows" {
+		return nil
+	}
+	dir := filepath.Join(sys.Root, stateRoot, "users")
+	info, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		if err = os.MkdirAll(filepath.Dir(dir), 0o755); err == nil { //nolint:gosec // G301: the state root is traversable by every user by design (B.11).
+			err = os.Mkdir(dir, 0o700)
+		}
+		if err == nil {
+			info, err = os.Lstat(dir)
+		}
+	}
+	if err != nil || !info.IsDir() {
+		return fmt.Errorf("%w: the users directory of the system state root is not a directory", ErrRefused)
+	}
+	if err := firstErr(sys.Chown(dir, 0, 0), os.Chmod(dir, 0o733|fs.ModeSticky)); err != nil { // Mode 1733 lets each user create its own state directory (B.11).
+		return fmt.Errorf("%w: the users directory of the system state root: %w", ErrRefused, err)
+	}
+	return nil
+}
+
 // System is apply --scope system (policy-language B.10, B.11): it requires administrator rights, resolves
 // $SECRUNA_HOME for SUDO_USER, refuses a Claude Code drop-in that managed precedence would discard (V2) unless
 // EmitFragment, in which case it writes the drop-in content to state/managed-fragment/claude-code.json of that home
-// and nothing else. Otherwise it runs Apply with the transaction state below the system directory, writes the
-// system manifest applied.json there, root-owned with mode 0644, and prints the post-write checks as warnings.
+// and nothing else. Otherwise it creates the users directory of the system state root, runs Apply with the
+// transaction state below the system directory, writes the system manifest applied.json there, root-owned with mode
+// 0644, and runs the post-write checks. Registrations must carry the system state root, never a personal home.
 func System(ctx context.Context, sys SystemOptions, opt Options, plans []InstallPlan) (Result, error) {
 	if err := RequireAdmin(sys.Identity); err != nil {
 		return Result{}, err
@@ -185,6 +231,11 @@ func System(ctx context.Context, sys SystemOptions, opt Options, plans []Install
 		if p.Scope != "system" {
 			return Result{}, fmt.Errorf("%w: %s: an install of scope %q in a system apply", ErrRefused, p.Client, p.Scope)
 		}
+	}
+	// The registrations carry the system state root, never the home of root or of the account that ran sudo.
+	stateRoot := systemStateRoot(sys.Identity.GOOS)
+	if opt.StateHome != stateRoot {
+		return Result{}, fmt.Errorf("%w: a system install registers the system state root %s as --home", ErrRefused, stateRoot)
 	}
 	in := ManagedInput{Scope: "system", CodexTables: sys.CodexTables}
 	for _, p := range plans {
@@ -212,15 +263,35 @@ func System(ctx context.Context, sys SystemOptions, opt Options, plans []Install
 			if err != nil {
 				return Result{}, err
 			}
-			path, err := writeFragment(sys, home, name, data)
-			if err != nil {
+			path := filepath.Join(home.Dir, "state", "managed-fragment", name)
+			if opt.DryRun {
+				fmt.Fprintf(&out, "%s: %s (%s)\nDry run: the fragment would be written to %s.\n", c.Client, c.Note, c.Gap, path)
+				continue
+			}
+			if err := writeFragment(sys, home, name, data, opt.owner); err != nil {
 				return Result{}, err
 			}
 			fmt.Fprintf(&out, "%s: %s (%s)\nThe fragment was written to %s; add it to the active managed source.\n", c.Client, c.Note, c.Gap, path)
 		}
+		if opt.DryRun {
+			return Result{Output: out.String() + "Nothing was written.\n"}, nil
+		}
 		return Result{Output: out.String() + "Nothing else was written.\n"}, nil
 	}
 	dir := filepath.Join(sys.Root, systemDir(sys.Identity.GOOS))
+	// §11.1 step 7.1: the system directory and its transaction state must be root's and not writable by others.
+	owner := opt.owner
+	if owner == nil {
+		owner = fileOwner
+	}
+	for _, d := range []string{dir, filepath.Join(dir, "state")} {
+		if _, err := os.Lstat(d); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err := safeDir(d, owner); err != nil {
+			return Result{}, fmt.Errorf("%w: %s: %w", ErrRefused, d, err)
+		}
+	}
 	plans, ownershipCheck, err := systemMergePlans(ctx, dir, plans)
 	if err != nil {
 		return Result{}, err
@@ -246,6 +317,9 @@ func System(ctx context.Context, sys SystemOptions, opt Options, plans []Install
 		return nil
 	}
 	if !opt.DryRun {
+		if err := sys.usersDir(stateRoot); err != nil {
+			return Result{}, err
+		}
 		if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // G301: the system manifest is world-readable by design (B.11).
 			return Result{}, fmt.Errorf("%w: system directory: %w", ErrRefused, err)
 		}
@@ -366,33 +440,70 @@ func systemMergePlans(ctx context.Context, dir string, plans []InstallPlan) ([]I
 	return plans, check, check("")
 }
 
-// writeFragment writes data to <home>/state/managed-fragment/<name>. The write goes through
-// os.Root on the home's parent, so a symbolic link below it cannot redirect a root process outside it; directories
-// and the file it creates belong to the home's owner.
-func writeFragment(sys SystemOptions, home Home, name string, data []byte) (string, error) {
-	r, err := os.OpenRoot(filepath.Dir(home.Dir))
+// writeFragment writes data to <home>/state/managed-fragment/<name>. The write goes through os.Root on the home's
+// parent, so a symbolic link below it cannot redirect a root process outside it. When root writes for the invoking
+// account, every existing directory on the way must be a directory owned by that account or by root; the
+// directories and the file it creates belong to that account. The file is written to a new temporary name and
+// renamed into place, so a link or a hard link at either name is replaced, never written through or chowned.
+func writeFragment(sys SystemOptions, home Home, name string, data []byte, owner func(fs.FileInfo) (int, bool)) error {
+	if owner == nil {
+		owner = fileOwner
+	}
+	forAccount := home.UID >= 0 && sys.Identity.Euid == 0
+	trusted := func(info fs.FileInfo, err error) error {
+		if err != nil || !info.IsDir() {
+			return errors.New("not a directory")
+		}
+		if uid, ok := owner(info); forAccount && (!ok || uid != 0 && uid != home.UID) {
+			return errors.New("owned by neither SUDO_USER nor root")
+		}
+		return nil
+	}
+	parent := filepath.Dir(home.Dir)
+	if err := trusted(os.Lstat(parent)); err != nil {
+		return fmt.Errorf("%w: $SECRUNA_HOME: %w", ErrRefused, err)
+	}
+	r, err := os.OpenRoot(parent)
 	if err != nil {
-		return "", fmt.Errorf("%w: $SECRUNA_HOME: %w", ErrRefused, err)
+		return fmt.Errorf("%w: $SECRUNA_HOME: %w", ErrRefused, err)
 	}
 	defer func() { _ = r.Close() }()
 	rel := []string{filepath.Base(home.Dir), "state", "managed-fragment"}
-	chown := func(p string) error {
-		if home.UID < 0 || sys.Identity.Euid != 0 {
-			return nil
-		}
-		return r.Lchown(p, home.UID, home.GID)
-	}
 	for i := range rel {
 		d := filepath.Join(rel[:i+1]...)
-		if _, err := r.Lstat(d); errors.Is(err, fs.ErrNotExist) {
-			if err := firstErr(r.Mkdir(d, 0o700), chown(d)); err != nil {
-				return "", fmt.Errorf("%w: %s: %w", ErrRefused, d, err)
+		_, err := r.Lstat(d)
+		if errors.Is(err, fs.ErrNotExist) {
+			err = r.Mkdir(d, 0o700)
+			if err == nil && forAccount {
+				err = r.Lchown(d, home.UID, home.GID)
 			}
+		}
+		if err == nil {
+			err = trusted(r.Lstat(d))
+		}
+		if err != nil {
+			return fmt.Errorf("%w: %s: %w", ErrRefused, d, err)
 		}
 	}
 	file := filepath.Join(append(rel, name)...)
-	if err := firstErr(r.WriteFile(file, data, 0o600), chown(file)); err != nil {
-		return "", fmt.Errorf("%w: managed fragment: %w", ErrRefused, err)
+	tmp := file + ".tmp"
+	if err := r.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: managed fragment: %w", ErrRefused, err)
 	}
-	return filepath.Join(home.Dir, strings.TrimPrefix(file, rel[0]+string(filepath.Separator))), nil
+	f, err := r.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("%w: managed fragment: %w", ErrRefused, err)
+	}
+	_, err = f.Write(data)
+	if err == nil && forAccount {
+		err = f.Chown(home.UID, home.GID)
+	}
+	if err = firstErr(err, f.Close()); err == nil {
+		err = r.Rename(tmp, file)
+	}
+	if err != nil {
+		_ = r.Remove(tmp)
+		return fmt.Errorf("%w: managed fragment: %w", ErrRefused, err)
+	}
+	return nil
 }
