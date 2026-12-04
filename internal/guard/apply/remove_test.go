@@ -210,3 +210,236 @@ func TestRemoveSystemDirOwnership(t *testing.T) {
 		t.Fatalf("remove: %+v, %v", res, err)
 	}
 }
+
+// TestRemoveRefusesBadBackup: §11.3 step 2. A backup that was altered, is missing, or is recorded outside
+// state/backups is never restored; the file and the manifest stay as they were.
+func TestRemoveRefusesBadBackup(t *testing.T) {
+	for _, name := range []string{"tampered", "missing", "outside"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			original := readFile(t, f.settings)
+			applied := applyFixture(t, f)
+			m, err := loadManifest(f.manifestPath())
+			if err != nil || len(m.Installs) != 1 || m.Installs[0].Files[0].BackupPath == "" {
+				t.Fatalf("manifest: %+v, %v", m, err)
+			}
+			backup := m.Installs[0].Files[0].BackupPath
+			switch name {
+			case "tampered":
+				err = os.WriteFile(backup, []byte(`{"permissions":{"allow":["Bash(*)"]}}`), 0o600)
+			case "missing":
+				err = os.Remove(backup)
+			case "outside":
+				// The bytes match original_sha256, but the recorded path is not one of Guard's backups.
+				elsewhere := filepath.Join(f.dir, "user", "elsewhere.orig")
+				err = errors.Join(os.WriteFile(elsewhere, original, 0o600),
+					os.WriteFile(f.manifestPath(), bytes.ReplaceAll(readFile(t, f.manifestPath()), []byte(backup), []byte(elsewhere)), 0o600))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest := readFile(t, f.manifestPath())
+			if _, err := Remove(t.Context(), RemoveOptions{Home: f.home, Now: fixedNow, Roots: f.roots}); !errors.Is(err, ErrRefused) {
+				t.Fatalf("err = %v, want ErrRefused", err)
+			}
+			if !bytes.Equal(readFile(t, f.settings), applied) || !bytes.Equal(readFile(t, f.manifestPath()), manifest) {
+				t.Error("a refused remove changed the settings or the manifest")
+			}
+		})
+	}
+}
+
+// TestRemoveSelection: --client and --scope remove only the installs they name; every other install keeps its
+// applied files, its backups and its manifest entry.
+func TestRemoveSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		gone, kept [2]string // client, scope
+		clients    []string
+		scope      string
+	}{
+		{name: "client", gone: [2]string{"cursor", "user"}, kept: [2]string{"claude-code", "user"}, clients: []string{"cursor"}},
+		{name: "scope", gone: [2]string{"claude-code", "project"}, kept: [2]string{"claude-code", "user"}, scope: "project"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "fs")
+			gone := roundTripPlan(t, root, tc.gone[0], tc.gone[1])
+			kept := roundTripPlan(t, root, tc.kept[0], tc.kept[1])
+			placeCase(t, gone, corpusCases(t, tc.gone[0])[0], false)
+			placeCase(t, kept, corpusCases(t, tc.kept[0])[0], false)
+			before := snapshot(t, root)
+			f := fixture{home: filepath.Join(t.TempDir(), "secruna")}
+			if _, err := Apply(t.Context(), f.options(), []InstallPlan{gone, kept}); err != nil {
+				t.Fatal(err)
+			}
+			keptBytes := readFile(t, kept.Files[0].Path)
+			res, err := Remove(t.Context(), RemoveOptions{
+				Home: f.home, Clients: tc.clients, Scope: tc.scope, Now: fixedNow,
+				Roots: func(Install) []string { return []string{root} },
+			})
+			if err != nil || res.Removed != 1 {
+				t.Fatalf("remove: %+v, %v", res, err)
+			}
+			after := snapshot(t, root)
+			for _, fp := range gone.Files {
+				if before[fp.Path] != after[fp.Path] {
+					t.Errorf("%s: not restored", fp.Path)
+				}
+			}
+			if !bytes.Equal(readFile(t, kept.Files[0].Path), keptBytes) {
+				t.Error("the unselected install lost its applied file")
+			}
+			m, err := loadManifest(f.manifestPath())
+			if err != nil || len(m.Installs) != 1 || m.Installs[0].Client != tc.kept[0] || m.Installs[0].Scope != tc.kept[1] {
+				t.Fatalf("manifest after remove: %+v, %v; want only %v", m, err, tc.kept)
+			}
+			if m.Installs[0].Files[0].BackupPath == "" {
+				t.Fatal("the unselected install has no backup record")
+			}
+			if _, err := os.Stat(m.Installs[0].Files[0].BackupPath); err != nil {
+				t.Errorf("backup of the unselected install: %v", err)
+			}
+		})
+	}
+}
+
+// TestRemoveRefusesRecordedSymlink: a recorded path that became a symbolic link after apply is refused, even when
+// the link stays inside the configuration root; neither the link nor its target changes.
+func TestRemoveRefusesRecordedSymlink(t *testing.T) {
+	f := newFixture(t)
+	applied := applyFixture(t, f)
+	moved := filepath.Join(f.cfg, "real.json")
+	if err := errors.Join(os.Rename(f.settings, moved), os.Symlink(moved, f.settings)); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Remove(t.Context(), RemoveOptions{Home: f.home, Now: fixedNow, Roots: f.roots})
+	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "is now a symbolic link") {
+		t.Fatalf("err = %v, want the symbolic-link refusal", err)
+	}
+	if got, err := os.Readlink(f.settings); err != nil || got != moved || !bytes.Equal(readFile(t, moved), applied) {
+		t.Errorf("a refused remove changed the link or its target: %q, %v", got, err)
+	}
+}
+
+// TestRemoveCreatedFileAlreadyAbsent: a file apply created and the user deleted is not an error, and the empty
+// directories apply created for it are removed too.
+func TestRemoveCreatedFileAlreadyAbsent(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "fs")
+	ip := roundTripPlan(t, root, "cursor", "project")
+	if err := os.MkdirAll(root, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, root)
+	f := fixture{home: filepath.Join(t.TempDir(), "secruna")}
+	if _, err := Apply(t.Context(), f.options(), []InstallPlan{ip}); err != nil {
+		t.Fatal(err)
+	}
+	for _, fp := range ip.Files {
+		if err := os.Remove(fp.Path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := Remove(t.Context(), RemoveOptions{Home: f.home, Now: fixedNow, Roots: func(Install) []string { return []string{root} }})
+	if err != nil || !res.ByteIdentical {
+		t.Fatalf("remove: %+v, %v", res, err)
+	}
+	if diff := cmp.Diff(before, snapshot(t, root)); diff != "" {
+		t.Errorf("directories created by apply are left (-before +after):\n%s", diff)
+	}
+}
+
+// TestValidateFormat: the client's parser rejects what it cannot parse, and a format without a parser in this build
+// is not taken as valid (fail closed).
+func TestValidateFormat(t *testing.T) {
+	for _, tc := range []struct {
+		format, data string
+		ok           bool
+	}{
+		{"json", `{"a": 1}`, true},
+		{"json", `{"a": 1`, false},
+		{"jsonc", "// c\n{\"a\": [1,],}", true},
+		{"jsonc", `{"a": }`, false},
+		{"toml", bom + "a = 1\n", true},
+		{"toml", "a = 1\na = 2\n", false},
+		{"plist", "<plist/>", false},
+		{"", "", false},
+	} {
+		if err := validateFormat(t.Context(), tc.format, []byte(tc.data)); (err == nil) != tc.ok {
+			t.Errorf("validateFormat(%q, %q) = %v, want ok %t", tc.format, tc.data, err, tc.ok)
+		}
+	}
+}
+
+// TestRemoveRestoreRechecksPath: a restore after a failed step runs the path check again, so a directory replaced by
+// a link outside the configuration root in the meantime is not written through.
+func TestRemoveRestoreRechecksPath(t *testing.T) {
+	f := newFixture(t)
+	original := readFile(t, f.settings)
+	applyFixture(t, f)
+	moved := filepath.Join(f.dir, "elsewhere", ".claude")
+	opt := RemoveOptions{Home: f.home, Now: fixedNow, Roots: f.roots, fault: func(step, path string) error {
+		if step != stepValidate || path != f.settings {
+			return nil
+		}
+		return errors.Join(os.MkdirAll(filepath.Dir(moved), 0o700), os.Rename(f.cfg, moved), os.Symlink(moved, f.cfg),
+			errors.New("injected: validation fails while the directory is replaced"))
+	}}
+	_, err := Remove(t.Context(), opt)
+	if err == nil || errors.Is(err, ErrRemoveRolledBack) {
+		t.Fatalf("err = %v, want a restore failure", err)
+	}
+	if got := readFile(t, filepath.Join(moved, "settings.json")); !bytes.Equal(got, original) {
+		t.Errorf("the restore wrote through a link outside the root:\n%s", got)
+	}
+}
+
+// TestRemoveSystemStateOwnership: at system scope the state directory and the manifest must be writable by their
+// owner only, or remove refuses before restoring anything from them.
+func TestRemoveSystemStateOwnership(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "fs")
+	ip := roundTripPlan(t, root, "claude-code", "system")
+	f := fixture{home: filepath.Join(t.TempDir(), "secruna")}
+	if _, err := Apply(t.Context(), f.options(), []InstallPlan{ip}); err != nil {
+		t.Fatal(err)
+	}
+	applied := readFile(t, ip.Files[0].Path)
+	opt := RemoveOptions{Home: f.home, Now: fixedNow, Roots: func(Install) []string { return []string{root} }}
+	for _, p := range []struct {
+		path    string
+		bad, ok os.FileMode
+	}{{filepath.Join(f.home, "state"), 0o777, 0o700}, {f.manifestPath(), 0o666, 0o600}} {
+		if err := os.Chmod(p.path, p.bad); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Remove(t.Context(), opt); !errors.Is(err, ErrRefused) {
+			t.Fatalf("%s mode %o: err = %v, want ErrRefused", p.path, p.bad, err)
+		}
+		if !bytes.Equal(readFile(t, ip.Files[0].Path), applied) {
+			t.Fatal("a refused remove changed the file")
+		}
+		if err := os.Chmod(p.path, p.ok); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if res, err := Remove(t.Context(), opt); err != nil || !res.ByteIdentical {
+		t.Fatalf("remove: %+v, %v", res, err)
+	}
+}
+
+// TestSystemRoots: the configuration root of a system-scope remove is the client's managed directory of B.2, not
+// the file system root; an unknown client has none.
+func TestSystemRoots(t *testing.T) {
+	for _, tc := range []struct {
+		client, goos string
+		want         []string
+	}{
+		{"claude-code", "linux", []string{"/etc/claude-code"}},
+		{"cursor", "darwin", []string{"/Library/Application Support/Cursor"}},
+		{"codex", "linux", []string{"/etc/codex"}},
+		{"other", "linux", nil},
+	} {
+		if diff := cmp.Diff(tc.want, SystemRoots(tc.client, tc.goos)); diff != "" {
+			t.Errorf("SystemRoots(%s, %s) (-want +got):\n%s", tc.client, tc.goos, diff)
+		}
+	}
+}

@@ -105,14 +105,14 @@ func guardRemove(ctx context.Context, clients []string, scope, version string, y
 }
 
 // configRoots are the expected configuration roots of an install (§11.1 step 7.1): the client's configuration
-// directory (user), the repository (project), the file system root at system scope, where the directory ownership
-// checks of Remove apply. An unknown client has none, so its files are refused.
+// directory (user), the repository (project), the client's managed directory of B.2 at system scope, where the
+// directory ownership checks of Remove apply too. An unknown client has none, so its files are refused.
 func configRoots(r *paths.Resolver, in apply.Install) []string {
 	switch in.Scope {
 	case "project":
 		return []string{in.ProjectRoot}
 	case "system":
-		return []string{string(filepath.Separator)}
+		return apply.SystemRoots(in.Client, runtime.GOOS)
 	}
 	name := map[string]paths.RootName{"claude-code": paths.RootClaude, "codex": paths.RootCodex, "cursor": paths.RootCursorCLI}[in.Client]
 	var roots []string

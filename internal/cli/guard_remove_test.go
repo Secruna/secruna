@@ -8,12 +8,15 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/secruna/secruna/internal/cli"
+	"github.com/secruna/secruna/internal/guard/apply"
 	"github.com/secruna/secruna/internal/platform/tty"
 )
 
@@ -152,6 +155,17 @@ func TestGuardRemoveRefusesSymlinkConfigRoot(t *testing.T) {
 					t.Errorf("configuration link changed: %q, %v", got, err)
 				}
 			})
+		}
+	}
+}
+
+// TestGuardRemoveSystemRoot: at system scope the configuration root is the client's managed directory of B.2, never
+// the file system root, so a manifest path elsewhere on the machine is refused by the root check.
+func TestGuardRemoveSystemRoot(t *testing.T) {
+	for _, client := range []string{"claude-code", "cursor", "codex", "other"} {
+		got := cli.ConfigRoots(apply.Install{Client: client, Scope: "system"})
+		if diff := cmp.Diff(apply.SystemRoots(client, runtime.GOOS), got); diff != "" || slices.Contains(got, string(filepath.Separator)) {
+			t.Errorf("%s: system roots %v (-want +got):\n%s", client, got, diff)
 		}
 	}
 }

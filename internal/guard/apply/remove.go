@@ -56,12 +56,53 @@ type RemoveResult struct {
 // SystemHome is the directory of the system-scope state and manifest (policy-language B.11).
 func SystemHome(goos string) string { return systemDir(goos) }
 
+// SystemRoots is the configuration root of a client's install at system scope: its managed directory of
+// policy-language B.2. An unknown client or operating system has none, so its files are refused.
+func SystemRoots(client, goos string) []string {
+	dir := map[string]string{
+		"claude-code": claudeFileTier(goos),
+		"cursor":      map[string]string{"darwin": "/Library/Application Support/Cursor", "linux": "/etc/cursor", "windows": `C:\ProgramData\Cursor`}[goos],
+		"codex":       map[bool]string{true: codexSystemDir(goos)}[slices.Contains([]string{"darwin", "linux", "windows"}, goos)],
+	}[client]
+	if dir == "" {
+		return nil
+	}
+	return []string{dir}
+}
+
+// systemState refuses state that someone other than root (or this process) may change: at system scope the manifest
+// and the backups decide what root restores into system configuration (SEC-33).
+func systemState(home, state string) error {
+	for _, d := range []string{home, state, filepath.Join(state, "backups")} {
+		if _, err := os.Lstat(d); errors.Is(err, fs.ErrNotExist) && d != home && d != state {
+			continue
+		}
+		if err := safeSystemDir(d); err != nil {
+			return fmt.Errorf("%w: %s: %w", ErrRefused, d, err)
+		}
+	}
+	info, err := os.Lstat(filepath.Join(state, "applied.json"))
+	if err == nil && (!info.Mode().IsRegular() || info.Mode().Perm()&0o022 != 0) {
+		err = errors.New("not a regular file, or writable by group or others")
+	}
+	if err == nil {
+		if uid, ok := fileOwner(info); !ok || uid != 0 && uid != os.Geteuid() {
+			err = errors.New("not owned by root")
+		}
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: state/applied.json: %w", ErrRefused, err)
+	}
+	return nil
+}
+
 // rmOp is one file a remove changed: its pre-remove bytes and mode, for the restore of step 4.
 type rmOp struct {
 	path    string
 	pre     []byte
 	mode    fs.FileMode
 	changed bool
+	check   func(dir string) error
 }
 
 // Remove runs guard-runtime §11.3: under state/apply.lock, for every selected install and its files in reverse
@@ -100,6 +141,11 @@ func Remove(ctx context.Context, opt RemoveOptions) (RemoveResult, error) {
 	if len(gone) == 0 {
 		return RemoveResult{Output: "No Guard install matches; nothing was removed.\n"}, nil
 	}
+	if slices.ContainsFunc(gone, func(in Install) bool { return in.Scope == "system" }) {
+		if err := systemState(opt.Home, state); err != nil {
+			return RemoveResult{}, err
+		}
+	}
 	var out strings.Builder
 	var done []*rmOp
 	identical := map[string]bool{} // scope -> every file of it restored byte for byte
@@ -112,7 +158,7 @@ func Remove(ctx context.Context, opt RemoveOptions) (RemoveResult, error) {
 			if opt.Roots != nil {
 				roots = opt.Roots(in)
 			}
-			same, err := removeFile(ctx, opt, f, inRoot(roots, in.Scope == "system"), &done, &out)
+			same, err := removeFile(ctx, opt, f, filepath.Join(state, "backups"), inRoot(roots, in.Scope == "system"), &done, &out)
 			if err != nil {
 				return RemoveResult{}, restoreRemoved(done, fmt.Errorf("%s: %w", f.Path, err))
 			}
@@ -173,12 +219,16 @@ func logRemoved(ctx context.Context, log func(context.Context, event.Removed) er
 
 // removeFile runs §11.3 steps 2 to 4 for one file and reports whether the result is byte-identical to the original.
 // A recorded path that is now a symbolic link is refused: apply records the resolved target (SEC-33); check runs
-// the path checks of §11.1 step 7.1 before anything is read or written.
-func removeFile(ctx context.Context, opt RemoveOptions, f File, check func(string) error, done *[]*rmOp, out *strings.Builder) (bool, error) {
+// the path checks of §11.1 step 7.1 on the file's directory before anything is read or written; a backup is read
+// only from below backups.
+func removeFile(ctx context.Context, opt RemoveOptions, f File, backups string, check func(string) error, done *[]*rmOp, out *strings.Builder) (bool, error) {
 	info, err := os.Lstat(f.Path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		fmt.Fprintf(out, "%s: absent; nothing to remove\n", f.Path)
+		if f.Created {
+			removeDirs(f.CreatedDirs, check)
+		}
 		return f.Created, nil
 	case err != nil:
 		return false, err
@@ -187,7 +237,7 @@ func removeFile(ctx context.Context, opt RemoveOptions, f File, check func(strin
 	case !info.Mode().IsRegular():
 		return false, fmt.Errorf("%w: %s is not a regular file", ErrRefused, f.Path)
 	}
-	if err := check(f.Path); err != nil {
+	if err := check(filepath.Dir(f.Path)); err != nil {
 		return false, err
 	}
 	cur, err := readLimited(f.Path)
@@ -195,7 +245,7 @@ func removeFile(ctx context.Context, opt RemoveOptions, f File, check func(strin
 		return false, err
 	}
 	sum := "sha256:" + sha256Hex(cur)
-	op := &rmOp{path: f.Path, pre: cur, mode: info.Mode().Perm()}
+	op := &rmOp{path: f.Path, pre: cur, mode: info.Mode().Perm(), check: check}
 	var next []byte
 	mode, same := op.mode, true
 	switch {
@@ -211,13 +261,15 @@ func removeFile(ctx context.Context, opt RemoveOptions, f File, check func(strin
 		if err := syncDir(filepath.Dir(f.Path)); err != nil {
 			return false, fmt.Errorf("delete: %w", err)
 		}
-		for _, d := range slices.Backward(f.CreatedDirs) {
-			_ = os.Remove(d) // only an empty directory is removed
-		}
+		removeDirs(f.CreatedDirs, check)
 		fmt.Fprintf(out, "%s: deleted (apply created it)\n", f.Path)
 		return true, nil
 	case sum == f.WrittenSHA256:
-		if next, err = readLimited(f.BackupPath); err != nil || "sha256:"+sha256Hex(next) != f.OriginalSHA256 {
+		rel, rerr := filepath.Rel(backups, f.BackupPath)
+		if rerr == nil && filepath.IsLocal(rel) {
+			next, err = readLimited(f.BackupPath)
+		}
+		if rerr != nil || !filepath.IsLocal(rel) || err != nil || "sha256:"+sha256Hex(next) != f.OriginalSHA256 {
 			return false, fmt.Errorf("%w: the backup %s is missing or does not match the original", ErrRefused, f.BackupPath)
 		}
 		m, perr := strconv.ParseUint(f.OriginalMode, 8, 32)
@@ -245,13 +297,13 @@ func removeFile(ctx context.Context, opt RemoveOptions, f File, check func(strin
 	return same, nil
 }
 
-// inRoot returns the path check of §11.1 step 7.1 for remove (SEC-33): the file's directory, with every link
+// inRoot returns the path check of §11.1 step 7.1 for remove (SEC-33): a directory, with every link
 // resolved, lies inside one of roots (also resolved, but never itself a link); at system scope every directory
 // from that root down to the file is owned by root or by this process and not writable by group or others.
 // Anything else refuses.
 func inRoot(roots []string, system bool) func(string) error {
 	return func(path string) error {
-		dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+		dir, err := filepath.EvalSymlinks(path)
 		if err != nil {
 			return fmt.Errorf("%w: %s: the directory cannot be resolved", ErrRefused, path)
 		}
@@ -305,7 +357,17 @@ func validateFormat(ctx context.Context, format string, data []byte) error {
 		var doc map[string]any
 		return toml.Unmarshal(bytes.TrimPrefix(data, []byte(bom)), &doc)
 	}
-	return nil
+	return fmt.Errorf("%w: format %q has no parser in this build", ErrRefused, format)
+}
+
+// removeDirs removes the directories apply created for a file, deepest first, when each is still an empty real
+// directory inside the configuration root; anything else stays.
+func removeDirs(dirs []string, check func(string) error) {
+	for _, d := range slices.Backward(dirs) {
+		if info, err := os.Lstat(d); err == nil && info.IsDir() && check(d) == nil {
+			_ = os.Remove(d) // only an empty directory is removed
+		}
+	}
 }
 
 // restoreRemoved puts back the pre-remove bytes of every file the remove changed, in reverse order, and wraps cause
@@ -316,8 +378,15 @@ func restoreRemoved(done []*rmOp, cause error) error {
 		if !op.changed {
 			continue
 		}
+		// The directory may have been replaced since the first check; a restore never writes through a link out.
 		err := os.MkdirAll(filepath.Dir(op.path), 0o755) //nolint:gosec // G301: client configuration directories are user-readable.
-		if err = firstErr(err, atomicWrite(op.path, op.pre, op.mode)); err != nil {
+		if err == nil {
+			err = op.check(filepath.Dir(op.path))
+		}
+		if err == nil {
+			err = atomicWrite(op.path, op.pre, op.mode)
+		}
+		if err != nil {
 			failed = append(failed, fmt.Errorf("%s: %w", op.path, err))
 		}
 	}

@@ -6,6 +6,8 @@ package cli
 import (
 	"context"
 	"io"
+
+	"github.com/secruna/secruna/internal/guard/apply"
 )
 
 // RunGuardRemove runs the remove command as the binary builds it with the given arguments and returns its exit code.
@@ -20,3 +22,6 @@ func RunGuardRemove(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	return code
 }
+
+// ConfigRoots returns the expected configuration roots of a project or system install.
+func ConfigRoots(in apply.Install) []string { return configRoots(nil, in) }
