@@ -31,6 +31,10 @@ import (
 // state only, with the tamper check; exit 1 when an installed client is not ok or a tamper finding is open.
 // --limits prints the stated limits of §19 from internal/guard/limits.txt and reads no state (SEC-2).
 func newGuardStatus(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) *cobra.Command {
+	return guardStatusCommand(ctx, stdout, stderr, b, code, time.Now)
+}
+
+func guardStatusCommand(ctx context.Context, stdout, stderr io.Writer, b Build, code *int, now func() time.Time) *cobra.Command {
 	var asJSON, limits bool
 	c := &cobra.Command{
 		Use:   "status",
@@ -51,7 +55,7 @@ func newGuardStatus(ctx context.Context, stdout, stderr io.Writer, b Build, code
 				*code = ExitUsage
 				return nil
 			}
-			s := doctor.BuildStatus(ctx, statusOptions(home, cmp.Or(b.Version, "0.0.0-dev")))
+			s := doctor.BuildStatus(ctx, statusOptionsAt(home, cmp.Or(b.Version, "0.0.0-dev"), now))
 			out := doctor.RenderStatus(s)
 			timer := deviceTimer(ctx, home)
 			if timer != "not_enrolled" {
@@ -87,7 +91,10 @@ func newGuardStatus(ctx context.Context, stdout, stderr io.Writer, b Build, code
 // statusOptions supplies the policy, the B.8 gaps, the B.10 verification, the tamper check of
 // §10.4, the exceptions and the pause to doctor.BuildStatus.
 func statusOptions(home, version string) doctor.StatusOptions {
-	now := time.Now
+	return statusOptionsAt(home, version, time.Now)
+}
+
+func statusOptionsAt(home, version string, now func() time.Time) doctor.StatusOptions {
 	return doctor.StatusOptions{
 		Home: home, Version: version, Now: now, Tested: testedVersions(),
 		Policy: func(ctx context.Context) doctor.PolicyStatus { return statusPolicy(ctx, home) },
