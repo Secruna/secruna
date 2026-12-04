@@ -202,6 +202,8 @@ func Check(file, content string, allowed []string) []Violation {
 		checkRelease(lines, runs, report)
 		checkReleaseMode(content, report)
 		checkReleaseImages(content, report)
+	} else {
+		checkTrustAnchor(runs, report)
 	}
 
 	checkEnvironment(lines, inBlock, onLines, base, report)

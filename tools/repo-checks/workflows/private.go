@@ -19,7 +19,49 @@ const (
 	privateInstaller = publicInstaller + " --key release/cosign.pub"
 )
 
-var publicChannel = regexp.MustCompile(`(?i)\bnpm\b|homebrew-tap|ghcr\.io|docker/(build-push-action|login-action)|\bdocker\s+(push|buildx|manifest\s+push)\b|\bcosign\s+attest|sigstore\.dev|actions/attest|\bgh\s+attestation|slsa-framework/|\bplugin\b|actionmirror|action-mirror`)
+var (
+	publicChannel = regexp.MustCompile(`(?i)\bnpm\b|homebrew-tap|ghcr\.io|docker/(build-push-action|login-action)|\bdocker\s+(push|buildx|manifest\s+push)\b|\b(crane|oras|podman|skopeo)\s+(push|copy|cp)\b|\bko\s+(publish|build|resolve|apply)\b|\battest\b|/attestations\b|rekor-cli|ACTIONS_ID_TOKEN_REQUEST|sigstore\.dev|actions/attest|\bgh\s+attestation|slsa-framework/|\bplugin\b|action[-_]?mirror`)
+	// cosign may be called through a variable; sign-blob and verify-blob are its own subcommands.
+	signCommand   = regexp.MustCompile(`(?i)\bsign-blob\b|cosign["'}]*\s+sign\b`)
+	verifyCommand = regexp.MustCompile(`\bverify-blob\b`)
+	// The directory of the trust anchor, entered or named as a destination.
+	anchorDirectory = regexp.MustCompile(`(?:^|[\s;&|(="'])(?:\./release/?|release/)["']?(?:$|[\s;&|)])|\b(?:cd|pushd)\s+["']?(?:\./)?release\b|-C\s+["']?(?:\./)?release\b`)
+)
+
+const (
+	privateCheck  = "if [ ! -s release/cosign.pub ]; then"
+	privateVerify = "bin/cosign verify-blob --key release/cosign.pub --signature dist/release/checksums.txt.sig --insecure-ignore-tlog=true dist/release/checksums.txt"
+	dryPublicKey  = `"$RUNNER_TEMP/private-signing/cosign.pub"`
+)
+
+func privateOnly(value string) bool {
+	value = strings.TrimSpace(value)
+	return value == "vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private'" || value == "${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}"
+}
+
+// trustAnchorWrite reports a command that names the committed public key or
+// its directory outside the fixed presence check, verification and installer.
+func trustAnchorWrite(command string, dry bool) bool {
+	if command == privateInstaller || command == privateCheck || command == privateVerify {
+		return false
+	}
+	rest := command
+	if dry {
+		rest = strings.ReplaceAll(rest, dryPublicKey, "")
+	}
+	return strings.Contains(rest, "cosign.pub") || anchorDirectory.MatchString(command)
+}
+
+// checkTrustAnchor applies the trust-anchor part of W13 to workflows other than release.yml.
+func checkTrustAnchor(runs []script, report func(int, string, string)) {
+	for _, run := range runs {
+		for _, line := range strings.Split(run.text, "\n") {
+			if line = strings.TrimSpace(stripComment(line)); strings.Contains(line, "release/cosign.pub") || anchorDirectory.MatchString(line) {
+				report(run.line, RulePrivate, "only release.yml may name the committed public key or its directory")
+			}
+		}
+	}
+}
 
 func publicOnly(value string) bool {
 	value = strings.TrimSpace(value)
@@ -37,6 +79,7 @@ func checkReleaseMode(content string, report func(int, string, string)) {
 	for id, node := range workflow.Jobs {
 		var job struct {
 			If, Environment, Uses string
+			Env                   map[string]string
 			Steps                 []yaml.Node
 		}
 		if err := node.Decode(&job); err != nil {
@@ -44,20 +87,35 @@ func checkReleaseMode(content string, report func(int, string, string)) {
 			continue
 		}
 		guarded := publicOnly(job.If)
-		if publicChannel.MatchString(id+" "+job.Uses) && !guarded {
-			report(node.Line, RulePrivate, "public channel jobs require vars.RELEASE_MODE == 'public'")
+		if (publicChannel.MatchString(id) || (job.Uses != "" && job.Uses != "./.github/workflows/platforms.yml")) && !guarded {
+			report(node.Line, RulePrivate, "public channel and reusable workflow jobs require vars.RELEASE_MODE == 'public'")
 		}
+		if key, ok := job.Env["COSIGN_PRIVATE_KEY"]; ok && key != "${{ secrets.COSIGN_PRIVATE_KEY }}" {
+			report(node.Line, RulePrivate, "COSIGN_PRIVATE_KEY comes only from the secret of the environment release")
+		}
+		// The private draft needs its own verification: steps that run in private mode.
+		privateVerified, privateChecked := false, false
 		dry := id == "private-self-test"
 		if dry && (job.Environment != "" || secretsContext.MatchString(nodeText(node))) {
 			report(node.Line, RulePrivate, "private-self-test must not use an environment or secrets")
 		}
 		for _, node := range job.Steps {
-			var step struct{ If, Run string }
+			var step struct {
+				If, Run, Uses string
+				Env           map[string]string
+			}
 			if err := node.Decode(&step); err != nil {
 				report(node.Line, RulePrivate, "release mode cannot be checked: invalid step")
 				continue
 			}
 			public := publicChannel.MatchString(nodeText(node))
+			inPrivate := strings.TrimSpace(step.If) == "" || privateOnly(step.If)
+			if key, ok := step.Env["COSIGN_PRIVATE_KEY"]; ok && key != "${{ secrets.COSIGN_PRIVATE_KEY }}" {
+				report(node.Line, RulePrivate, "COSIGN_PRIVATE_KEY comes only from the secret of the environment release")
+			}
+			if step.Uses != "" && strings.Contains(nodeText(node), "cosign.pub") {
+				report(node.Line, RulePrivate, "an action step must not receive the committed public key")
+			}
 			for _, command := range strings.Split(strings.ReplaceAll(step.Run, "\\\n", " "), "\n") {
 				command = strings.TrimSpace(command)
 				if strings.Contains(command, "tools/gen/installci") {
@@ -89,13 +147,22 @@ func checkReleaseMode(content string, report func(int, string, string)) {
 						report(node.Line, RulePrivate, "private-self-test goreleaser must skip sign and sbom")
 					}
 				}
-				cosign := strings.Contains(command, "cosign ")
-				signs := cosign && strings.Contains(command, "cosign sign")
-				verifies := cosign && strings.Contains(command, "verify-blob ")
+				signs := signCommand.MatchString(command)
+				verifies := verifyCommand.MatchString(command)
 				keyed := strings.Contains(command, "--key ")
 				public = public || ((signs || verifies) && !keyed)
-				if signs && keyed && !strings.Contains(command, "--tlog-upload=false") {
-					report(node.Line, RulePrivate, "key signing must disable transparency log upload")
+				if signs && keyed && (!strings.Contains(command, "--tlog-upload=false") || !strings.Contains(command, "--use-signing-config=false")) {
+					report(node.Line, RulePrivate, "key signing must disable transparency log upload and the Sigstore signing config")
+				}
+				if strings.Contains(command, "GITHUB_ENV") && strings.Contains(strings.ToUpper(command), "COSIGN") {
+					report(node.Line, RulePrivate, "cosign settings must not be passed to later steps through GITHUB_ENV")
+				}
+				if inPrivate {
+					privateVerified = privateVerified || (verifies && keyed)
+					privateChecked = privateChecked || checksumCheck.MatchString(command)
+				}
+				if privateOnly(step.If) && releaseCreate.MatchString(command) && (!privateVerified || !privateChecked) {
+					report(node.Line, RulePrivate, "the private draft must follow a key verify-blob and sha256sum --check that run in private mode")
 				}
 				if verifies && keyed && !strings.Contains(command, "--insecure-ignore-tlog=true") {
 					report(node.Line, RulePrivate, "key verification must not query the transparency log")
@@ -121,7 +188,7 @@ func checkReleaseMode(content string, report func(int, string, string)) {
 						report(node.Line, RulePrivate, "unexpected signing key: generated keys belong only to private-self-test")
 					}
 				}
-				if strings.Contains(command, "release/cosign.pub") && command != privateInstaller && command != "if [ ! -s release/cosign.pub ]; then" && command != "bin/cosign verify-blob --key release/cosign.pub --signature dist/release/checksums.txt.sig --insecure-ignore-tlog=true dist/release/checksums.txt" {
+				if trustAnchorWrite(command, dry) {
 					report(node.Line, RulePrivate, "the committed public key may only be checked for presence and used for verification")
 				}
 			}

@@ -15,18 +15,24 @@
 #   build        the five targets on ubuntu-24.04; SHA-256 of the unsigned binaries.
 #   rebuild      the same build on ubuntu-24.04-arm, compared binary by binary with build, plus a
 #                negative control; a difference stops the release before signing (sdl.md §5.3).
-#   release      refuses to start without the notarisation secrets, the tap token, the action
-#                mirror token (only whether it is set) and the action repository; toolchain
-#                assertion; GoReleaser without any secret, checksums-unsigned.txt compared with
-#                rebuild; then GoReleaser again with the Developer ID signature and Apple notarisation
-#                of the darwin binaries (after the comparison, sdl.md §5.3 and §5.4), whose linux and
-#                windows archives must equal those of the compared run; cosign keyless signature of
-#                checksums.txt, one SPDX SBOM per archive, verification against the built files, then
-#                a DRAFT release that the owner publishes. Environment `release`: the signing and
-#                notarisation secrets. In public mode only, before the draft: both images for both
+#   release      stops when RELEASE_MODE differs between the environment and the repository.
+#                Public mode: refuses to start without the notarisation secrets, the tap token, the
+#                action mirror token (only whether it is set) and the action repository. Private mode
+#                (RELEASE_MODE unset or private): refuses to start without the committed
+#                release/cosign.pub, COSIGN_PRIVATE_KEY, COSIGN_PASSWORD and the notarisation secrets.
+#                Both: toolchain assertion; GoReleaser without any secret, checksums-unsigned.txt
+#                compared with rebuild; then GoReleaser again with the Developer ID signature and Apple
+#                notarisation of the darwin binaries (after the comparison, sdl.md §5.3 and §5.4), whose
+#                linux and windows archives must equal those of the compared run; one SPDX SBOM per
+#                archive. Public: cosign keyless signature of checksums.txt; private: a key signature
+#                without transparency log, verified at once with release/cosign.pub. Then verification
+#                against the built files and a DRAFT release that the owner publishes. Environment
+#                `release`: the signing and notarisation secrets. In public mode only, before the draft: both images for both
 #                architectures, built once and compared with rebuild, pushed to GHCR, signed by digest
 #                with SPDX attestations, digests in the release notes (packages: write; that grant
 #                cannot depend on RELEASE_MODE and no private step uses it).
+#   private-self-test (private mode, no environment, no secret) dry run in RUNNER_TEMP: archives,
+#                SBOMs and a checksum signature with a throw-away key pair, verified with --key.
 #   npm-publish  the npm channel, after the owner publishes the draft; verifies the reusable
 #                signing identity before packaging. Refuses the temporary product-workflow signer.
 #   cask-publish the Homebrew cask: after the owner has published the draft and approved the
@@ -113,6 +119,9 @@ jobs:
     name: self-scan
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # No environment: the repository-level mode, which job-level conditions read.
+    outputs:
+      mode: ${{ vars.RELEASE_MODE }}
     permissions:
       contents: read
     env:
@@ -528,12 +537,22 @@ jobs:
     permissions:
       contents: write # create the draft release and upload its assets with the job token
       packages: write # public-only image steps publish to GHCR
-      id-token: write # cosign keyless: Fulcio issues the signing certificate for this job's OIDC token
+      id-token: write # public mode: cosign keyless (Fulcio). Permissions cannot depend on the mode; W13 refuses OIDC requests outside public steps
       # A later change adds the provenance step (actions/attest) to this job and attestations: write here only.
     env:
       GOTOOLCHAIN: local
       SYFT_CHECK_FOR_APP_UPDATE: "false"
     steps:
+      - name: The environment release and the repository resolve RELEASE_MODE alike
+        id: mode-scope
+        env:
+          REPOSITORY_MODE: ${{ needs.self-scan.outputs.mode }}
+          ENVIRONMENT_MODE: ${{ vars.RELEASE_MODE }}
+        run: |
+          if [ "$REPOSITORY_MODE" != "$ENVIRONMENT_MODE" ]; then
+            echo "::error::RELEASE_MODE differs between the environment release and the repository: no release"
+            exit 1
+          fi
       - name: Private runner (block egress)
         if: ${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
