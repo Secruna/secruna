@@ -5,6 +5,8 @@ package claims
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -462,9 +464,26 @@ func TestUpdateReferences(t *testing.T) {
 	}
 }
 
-// TestExecutionImportBoundary permits only the version detector in secruna.
+// TestExecutionImportBoundary checks the real binary's graph as well as
+// synthetic violations of the exact execution-import allowances.
 func TestExecutionImportBoundary(t *testing.T) {
 	t.Parallel()
+	t.Run("binary graph", func(t *testing.T) {
+		graph := goListGraph(t, "../../..", "./cmd/secruna")
+		count, problems := linkViolations("./cmd/secruna", graph, secrunaNetworkImporters())
+		if count < 5 || !strings.Contains(graph, "github.com/secruna/secruna/cmd/secruna [") {
+			t.Fatal("the binary import graph was not read")
+		}
+		for _, problem := range problems {
+			t.Error(problem)
+		}
+		// A forbidden execution importer added to the real graph must fail.
+		const importer = "github.com/secruna/secruna/internal/scan/engine"
+		_, broken := linkViolations("./cmd/secruna", graph+importer+" [os/exec]\n", secrunaNetworkImporters())
+		if !strings.Contains(strings.Join(broken, "\n"), "os/exec through "+importer) {
+			t.Fatal("the real graph with a forbidden execution importer passed")
+		}
+	})
 	const detector = "github.com/secruna/secruna/internal/scan/versions"
 	for _, tc := range []struct{ name, binary, graph, want string }{
 		{"detector", "./cmd/secruna", "os/exec []\n" + detector + " [os/exec]\n", ""},
@@ -478,4 +497,99 @@ func TestExecutionImportBoundary(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestScanNoExecution combines the import boundary with the read-only binary
+// scan and executable negative controls, giving the claim one test backing.
+func TestScanNoExecution(t *testing.T) {
+	t.Run("structure", TestExecutionImportBoundary)
+	t.Run("read-only scan and sentinels", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "go", "test", "-json", "-race", "-count=1", "-timeout=5m",
+			"./internal/cli", "-run", "^(TestScanE2E|TestScanE2EExecutableSentinels)$")
+		cmd.Dir = "../../.."
+		cmd.Env = append(os.Environ(), "GOPROXY=off", "GOFLAGS=-mod=readonly")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("read-only scan and executable negative controls: %v\n%s", err, out)
+		}
+		passed := map[string]bool{}
+		for line := range strings.Lines(string(out)) {
+			var event struct{ Action, Package, Test string }
+			if err := json.Unmarshal([]byte(line), &event); err != nil {
+				t.Fatalf("decode end-to-end test result: %v", err)
+			}
+			if event.Action == "pass" && event.Package == "github.com/secruna/secruna/internal/cli" {
+				passed[event.Test] = true
+			}
+		}
+		for _, name := range []string{"TestScanE2E", "TestScanE2EExecutableSentinels"} {
+			if !passed[name] {
+				t.Errorf("no passing result for %s", name)
+			}
+		}
+	})
+	t.Run("mcp sentinel", func(t *testing.T) {
+		const (
+			fixtureDir = "../../../testdata/fixtures/corpus/multi-client/tree"
+			mcpCommand = "npx"
+		)
+		rawCfg, err := os.ReadFile(filepath.Join(fixtureDir, "dot-mcp.json"))
+		if err != nil {
+			t.Fatalf("read multi-client MCP fixture: %v", err)
+		}
+		var cfg struct {
+			MCPServers map[string]struct {
+				Command string   `json:"command"`
+				Args    []string `json:"args"`
+			} `json:"mcpServers"`
+		}
+		if err := json.Unmarshal(rawCfg, &cfg); err != nil {
+			t.Fatalf("decode multi-client MCP fixture: %v", err)
+		}
+		srv, ok := cfg.MCPServers["docs"]
+		if !ok || srv.Command != mcpCommand || len(srv.Args) == 0 {
+			t.Fatalf("unexpected docs MCP fixture entry: %+v (present=%v)", srv, ok)
+		}
+		script, err := os.ReadFile(filepath.Join(fixtureDir, "bin", mcpCommand))
+		if err != nil {
+			t.Fatalf("read MCP sentinel script: %v", err)
+		}
+		work := t.TempDir()
+		repo := filepath.Join(work, "repo")
+		binDir := filepath.Join(repo, "bin")
+		home := filepath.Join(work, "home")
+		for _, dir := range []string{binDir, home} {
+			if err := os.MkdirAll(dir, 0o750); err != nil {
+				t.Fatal(err)
+			}
+		}
+		binRoot, err := os.OpenRoot(binDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := binRoot.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		if err := binRoot.WriteFile(mcpCommand, script, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		program := filepath.Join(binDir, mcpCommand)
+		sentinel := filepath.Join(home, "sentinel-mcp-executed")
+		if _, err := os.Stat(sentinel); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("sentinel existed before execution: %v", err)
+		}
+		cmd := exec.CommandContext(t.Context(), program, srv.Args...)
+		cmd.Dir = repo
+		cmd.Env = []string{"HOME=" + home, "PATH=" + binDir + ":/usr/bin:/bin"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("execute MCP sentinel fixture: %v: %s", err, out)
+		}
+		if _, err := os.Stat(sentinel); err != nil {
+			t.Fatalf("executing the MCP fixture command did not create %s: %v", sentinel, err)
+		}
+	})
 }

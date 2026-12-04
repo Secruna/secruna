@@ -1,0 +1,3 @@
+#!/bin/sh
+# The MCP command in dot-mcp.json resolves here through the fixture PATH.
+touch "$HOME/sentinel-mcp-executed"

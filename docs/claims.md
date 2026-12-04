@@ -27,7 +27,7 @@ registered sentence, and a forbidden word in a scanned text.
 | CLM-mcp-serve-no-host | `secruna mcp serve` contacts no host. | PRIVACY.md; docs/scan/README.md | job:ci / egress | job | S1 | active |
 | CLM-claude-json-three-keys | Of `~/.claude.json`, Scan keeps only the top-level `mcpServers` and, for each project, `mcpServers` and `hasTrustDialogAccepted`; every other value is discarded without being stored. | PRIVACY.md | test:internal/scan/parse#TestClaudeJSONDiscards | test | S1 | active |
 | CLM-quick-start-is-install-matrix | These commands are the sequence that the install matrix runs for the release archive. | README.md | test:tools/repo-checks/docs#TestQuickStartMatchesInstallMatrix | test | S1 | active |
-| CLM-scan-no-execution | Scan does not execute hooks, scripts or MCP server commands found in scanned configuration. | docs/scan/README.md | test:internal/cli#TestScanE2E | test | S1 | active |
+| CLM-scan-no-execution | Scan does not execute hooks, scripts or MCP server commands found in scanned configuration. | docs/scan/README.md | test:tools/repo-checks/claims#TestScanNoExecution | test | S1 | active |
 | CLM-scan-redaction-corpus | In the redaction corpus, Scan emits no fragment of eight or more secret characters in table, Markdown, JSON, SARIF, diagnostics, verbose output or MCP responses. | docs/scan/README.md | test:internal/cli#TestRedactionCorpus | test | S1 | active |
 | CLM-scan-deterministic-output | With `--deterministic` and a fixed `--today`, the same corpus input produces byte-identical JSON and SARIF in the two checkout paths tested by CI. | docs/scan/README.md | job:ci / determinism | job | S1 | active |
 | CLM-release-signature-verification | Each release carries `checksums.txt` (the SHA-256 of every archive) and `checksums.txt.sigstore.json` (its cosign keyless signature, made by the release workflow of this repository at the release tag). | README.md | job:release / release | job | S1 | active |
@@ -36,10 +36,15 @@ registered sentence, and a forbidden word in a scanned text.
 
 ## Reading the evidence
 
-The no-execution row names the read-only end-to-end scan, `TestScanE2E`. Its executable fixtures are checked by
-`internal/cli#TestScanE2EExecutableSentinels`; the import-boundary cases are checked by
-`tools/repo-checks/claims#TestExecutionImportBoundary`. Both supporting tests are required in
-`testdata/required-tests.yaml`. Optional client version detection is separate from executing scanned configuration.
+The no-execution row names `tools/repo-checks/claims#TestScanNoExecution`, which runs both
+`tools/repo-checks/claims#TestExecutionImportBoundary` on the real `cmd/secruna` import graph and
+`internal/cli#TestScanE2E` through the built binary. It also runs
+`internal/cli#TestScanE2EExecutableSentinels` (hook, script and fake client) and its own MCP sentinel
+negative control over the `multi-client` corpus fixture: deliberately executing the hook, script, fake client
+or MCP command must create its sentinel in the fixture home, tripping the filesystem comparison used by the
+read-only scan. All four tests are required in `testdata/required-tests.yaml`. The import check rejects
+`os/exec` importers outside the explicit allowances; it is not a call-path proof for every command in an
+allowed package. Optional client version detection is separate from executing scanned configuration.
 
 The redaction row describes the corpus test's eight-character leak threshold, not detection of every possible
 secret. The determinism row is limited to the formats, fixed date and checkout comparison of `ci / determinism`.

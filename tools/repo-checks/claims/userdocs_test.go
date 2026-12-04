@@ -35,6 +35,19 @@ func TestUserDocsClaimsAreListedWithBacking(t *testing.T) {
 		t.Fatalf("the check could not run: %s", stderr.String())
 	}
 
+	// This backing runs both the real import graph and the read-only scan.
+	const noExecution = "test:tools/repo-checks/claims#TestScanNoExecution"
+	for _, backing := range []string{
+		noExecution,
+		"test:tools/repo-checks/claims#TestExecutionImportBoundary",
+		"test:internal/cli#TestScanE2E",
+		"test:internal/cli#TestScanE2EExecutableSentinels",
+	} {
+		if !backed("../../..", backing) || !required("../../..", backing) {
+			t.Errorf("no-execution evidence must exist and be required: %s", backing)
+		}
+	}
+
 	ids := map[string]bool{}
 	count := map[string]int{}
 	privacyBackings := map[string]string{}
@@ -46,6 +59,9 @@ func TestUserDocsClaimsAreListedWithBacking(t *testing.T) {
 		}
 
 		ids[id] = true
+		if id == "CLM-scan-no-execution" && backing != noExecution {
+			t.Error("the no-execution claim must run the combined structure and end-to-end backing")
+		}
 		file, _, _ := strings.Cut(where, ":")
 		count[file]++
 		if file == "PRIVACY.md" {
@@ -55,6 +71,9 @@ func TestUserDocsClaimsAreListedWithBacking(t *testing.T) {
 		if !strings.HasPrefix(backing, "test:") && !strings.HasPrefix(backing, "job:") && !strings.HasPrefix(backing, "doc:") {
 			t.Errorf("%s: backing %q has no kind", id, backing)
 		}
+	}
+	if !ids["CLM-scan-no-execution"] {
+		t.Error("the no-execution claim is missing")
 	}
 
 	for file, least := range userDocs() {
