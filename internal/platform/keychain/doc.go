@@ -12,11 +12,16 @@
 // Secret Service is not implemented in this build: Linux always uses the file.
 //
 // Load takes a Purpose: only secruna sync, the approver path of the hook, doctor check 9 and logout load the key,
-// never the local decision path. callers_test.go fails when another package calls Load.
+// never the local decision path. callers_test.go fails when another file calls Load or when internal/guard/hook
+// imports this package.
 //
 // Stated limit: any process of the same operating-system user can read a keychain item that the security tool
-// created, and the key file. The key is protected from the agent's tool calls (built-in rules builtin/guard-keychain
-// and builtin/guard-files-read-state, guard-runtime §14.2, §10.2), not from other programs of that user.
+// created, and the key file. The hook's built-in layer blocks a shell segment of the security program that names
+// the service (builtin/guard-keychain) and an agent read below $SECRUNA_HOME/control (builtin/guard-files-read-state),
+// guard-runtime §14.2, §10.2. A security command that reaches the item without naming the service (selection by
+// account, an interactive session fed on standard input, a dump of the keychain) is not matched by that rule; it
+// is decided by the template's rules for unknown commands. Nothing here protects the key from other programs of
+// that user.
 //
 // Design notes (private): guard-runtime §14.2; tech-stack §3.1;
 // ADR 0008.

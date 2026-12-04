@@ -55,3 +55,23 @@ func TestKeychainServiceBlocked(t *testing.T) {
 		t.Fatalf("want two guard.decision records by builtin/guard-keychain, got %d", decided)
 	}
 }
+
+// TestKeyFileReadBlocked (guard-runtime §14.2, §10.2, SEC-35): an agent read of the file fallback of the device key
+// is blocked in enforce mode under the baseline template by the built-in rule for Guard's state, whose name the
+// key store's package documentation gives.
+func TestKeyFileReadBlocked(t *testing.T) {
+	f := reuseCaseInstall(t, "enforce")
+	key := filepath.Join(f.home, "control", "device.key")
+	for _, command := range []string{"cat " + key, "head -c 200 " + key} {
+		denyReason(t, f.run("", f.payload(command)))
+	}
+	recs := f.records("guard.decision")
+	if len(recs) != 2 {
+		t.Fatalf("want two guard.decision records, got %v", recs)
+	}
+	for _, r := range recs {
+		if r["decision"] != "blocked" || r["rule_id"] != "builtin/guard-files-read-state" {
+			t.Fatalf("key file read not blocked by builtin/guard-files-read-state: %v", r)
+		}
+	}
+}

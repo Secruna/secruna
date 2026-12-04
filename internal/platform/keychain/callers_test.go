@@ -30,19 +30,44 @@ const (
 	component      = "internal/platform/keychain"
 )
 
-// keychainCallers maps each package directory that may call keychain.Load to the purposes it may pass. sync and
-// logout are commands of internal/cli; doctor check 9 is internal/guard/doctor; the hook's approver path reaches
-// Control through internal/controlclient, so the hook package itself never imports the key store (SEC-35).
+// keychainCallers maps each file or package directory that may call keychain.Load to the purposes it may pass.
+// internal/cli holds every command, so only the files of sync and of login and logout are named there; doctor
+// check 9 is internal/guard/doctor; the hook's approver path reaches Control through internal/controlclient.
+// A test file may pass the purposes of the non-test files of its directory.
 func keychainCallers() map[string][]string {
 	return map[string][]string{
-		"internal/cli":           {"PurposeSync", "PurposeLogout"},
+		"internal/cli/sync.go":   {"PurposeSync"},
+		"internal/cli/login.go":  {"PurposeSync", "PurposeLogout"},
 		"internal/guard/doctor":  {"PurposeDoctor"},
-		"internal/controlclient": {"PurposeSync", "PurposeApprover"},
+		"internal/controlclient": {"PurposeApprover"},
 	}
 }
 
-// loadViolations walks the Go files of the root module (tests and testdata excluded) and returns one line per
-// use of keychain.Load outside keychainCallers, or with a purpose that is not a constant allowed there.
+// noImport is the package directory of the local decision path that must not import the key store at all, tests
+// included (SEC-35).
+const noImport = "internal/guard/hook"
+
+// allowedPurposes returns the purposes the file name may pass to keychain.Load.
+func allowedPurposes(name string) []string {
+	callers, dir := keychainCallers(), path.Dir(name)
+	if p, ok := callers[dir]; ok {
+		return p
+	}
+	if !strings.HasSuffix(name, "_test.go") {
+		return callers[name]
+	}
+	var out []string
+	for file, p := range callers {
+		if path.Dir(file) == dir {
+			out = append(out, p...)
+		}
+	}
+	return out
+}
+
+// loadViolations walks the Go files of the root module (testdata excluded, tests included) and returns one line
+// per import of the key store on the local decision path and per use of keychain.Load outside keychainCallers, or
+// with a purpose that is not a constant allowed there.
 func loadViolations(fsys fs.FS) ([]string, error) {
 	var out []string
 	skip := []string{".cache", ".git", "bin", "dist", "testdata", "node_modules"}
@@ -52,7 +77,7 @@ func loadViolations(fsys fs.FS) ([]string, error) {
 			return err
 		case d.IsDir() && slices.Contains(skip, d.Name()):
 			return fs.SkipDir
-		case d.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || path.Dir(name) == component:
+		case d.IsDir() || !strings.HasSuffix(name, ".go") || path.Dir(name) == component:
 			return nil
 		}
 		src, err := fs.ReadFile(fsys, name)
@@ -71,9 +96,13 @@ func loadViolations(fsys fs.FS) ([]string, error) {
 
 func fileViolations(name string, file *ast.File) []string {
 	var out []string
-	allowed := keychainCallers()[path.Dir(name)]
+	allowed := allowedPurposes(name)
 	for _, imp := range file.Imports {
 		if p, err := strconv.Unquote(imp.Path.Value); err != nil || p != keychainImport {
+			continue
+		}
+		if path.Dir(name) == noImport {
+			out = append(out, name+": the local decision path imports the key store")
 			continue
 		}
 		alias := "keychain"
@@ -208,18 +237,32 @@ func TestLoadCallersNegativeControl(t *testing.T) {
 		return &fstest.MapFile{Data: []byte("package " + pkg + "\n\nimport kc \"" + keychainImport + "\"\n\n" + body + "\n")}
 	}
 	allowed := fstest.MapFS{
-		"internal/cli/sync.go":           file("cli", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}) }"),
-		"internal/cli/logout.go":         file("cli", "func f() { kc.Load(nil, kc.PurposeLogout, kc.Options{}) }"),
-		"internal/guard/doctor/check.go": file("doctor", "func f() { kc.Load(nil, kc.PurposeDoctor, kc.Options{}) }"),
-		"internal/controlclient/ask.go":  file("controlclient", "func f() { kc.Load(nil, kc.PurposeApprover, kc.Options{}) }"),
-		"internal/guard/hook/x_test.go":  file("hook", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}) }"),
-		"internal/scan/store.go":         file("scan", "func f() { kc.Store(nil, kc.Options{}, nil) }"),
+		"internal/cli/sync.go":              file("cli", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}) }"),
+		"internal/cli/login.go":             file("cli", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}); kc.Load(nil, kc.PurposeLogout, kc.Options{}) }"),
+		"internal/cli/login_test.go":        file("cli", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}) }"),
+		"internal/guard/doctor/check.go":    file("doctor", "func f() { kc.Load(nil, kc.PurposeDoctor, kc.Options{}) }"),
+		"internal/guard/doctor/check9.go":   file("doctor", "func f() { kc.Load(nil, kc.PurposeDoctor, kc.Options{}) }"),
+		"internal/controlclient/ask.go":     file("controlclient", "func f() { kc.Load(nil, kc.PurposeApprover, kc.Options{}) }"),
+		"internal/scan/store.go":            file("scan", "func f() { kc.Store(nil, kc.Options{}, nil) }"),
+		"internal/scan/store_test.go":       file("scan", "func f() { kc.Delete(nil, kc.Options{}) }"),
+		"internal/guard/hookstate/x.go":     file("hookstate", "func f() { kc.Store(nil, kc.Options{}, nil) }"),
+		"internal/platform/keychain/k.go":   file("keychain", "func f() { Load(nil, PurposeSync, Options{}) }"),
+		"internal/guard/hook/no_import.go":  {Data: []byte("package hook\n\nfunc f() {}\n")},
+		"internal/guard/hook/comment.go":    {Data: []byte("package hook\n\n// keychain.Load is not called here.\nfunc f() {}\n")},
+		"internal/guard/hook/other_test.go": {Data: []byte("package hook\n\nimport \"testing\"\n\nfunc TestX(*testing.T) {}\n")},
 	}
 	if got, err := loadViolations(allowed); err != nil || len(got) != 0 {
 		t.Fatalf("allowed callers reported: %v %v", got, err)
 	}
 	for name, fsys := range map[string]fstest.MapFS{
 		"hook package":    {"internal/guard/hook/ask.go": file("hook", "func f() { kc.Load(nil, kc.PurposeApprover, kc.Options{}) }")},
+		"hook import":     {"internal/guard/hook/ask.go": file("hook", "func f() { kc.Store(nil, kc.Options{}, nil) }")},
+		"hook test":       {"internal/guard/hook/x_test.go": file("hook", "func f() { kc.Delete(nil, kc.Options{}) }")},
+		"hook blank":      {"internal/guard/hook/x.go": {Data: []byte("package hook\n\nimport _ \"" + keychainImport + "\"\n")}},
+		"other cli file":  {"internal/cli/guard_explain.go": file("cli", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}) }")},
+		"other test file": {"internal/scan/x_test.go": file("scan", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}) }")},
+		"client sync":     {"internal/controlclient/ask.go": file("controlclient", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}) }")},
+		"sync logout":     {"internal/cli/sync.go": file("cli", "func f() { kc.Load(nil, kc.PurposeLogout, kc.Options{}) }")},
 		"other package":   {"internal/scan/x.go": file("scan", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}) }")},
 		"wrong purpose":   {"internal/guard/doctor/check.go": file("doctor", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}) }")},
 		"variable":        {"internal/cli/sync.go": file("cli", "func f(p kc.Purpose) { kc.Load(nil, p, kc.Options{}) }")},

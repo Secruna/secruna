@@ -164,9 +164,24 @@ func TestRoundTripFile(t *testing.T) {
 // without a Secret Service) falls back to the file, mode 0600 in a 0700 directory, with one warning.
 func TestFallbackOnStoreError(t *testing.T) {
 	t.Parallel()
+	checkFallback(t, &memBackend{fail: errors.New("org.freedesktop.DBus.Error.ServiceUnknown")}, true)
+}
+
+// TestFallbackWithoutOSStore runs acceptance criterion 1 through the store that platformBackend returns on a
+// platform without one (Linux in this build), so a store that claims success without keeping the key fails here.
+func TestFallbackWithoutOSStore(t *testing.T) {
+	t.Parallel()
+	checkFallback(t, unavailable{}, false)
+}
+
+// checkFallback stores, loads and deletes through b, a store that fails, and asserts the file fallback. A nil b is
+// the store of the platform that runs the test. deleteFails says whether Delete reports the store's failure: a
+// failing store does; a platform without a store has no item to remove, so logout succeeds there.
+func checkFallback(t *testing.T, b Backend, deleteFails bool) {
+	t.Helper()
 	ctx := context.Background()
 	var warn bytes.Buffer
-	o := options(t, &memBackend{fail: errors.New("org.freedesktop.DBus.Error.ServiceUnknown")}, "", &warn)
+	o := options(t, b, "", &warn)
 	// A control directory that exists with a wider mode is tightened.
 	if err := os.MkdirAll(filepath.Join(o.Home, "control"), 0o755); err != nil {
 		t.Fatal(err)
@@ -193,6 +208,12 @@ func TestFallbackOnStoreError(t *testing.T) {
 	}
 	if got := strings.Count(warn.String(), "\n"); got != 1 {
 		t.Fatalf("Load from the fallback: want one warning line, got %q", warn.String())
+	}
+	if err := Delete(ctx, o); (err != nil) != deleteFails {
+		t.Fatalf("Delete = %v; want an error: %v", err, deleteFails)
+	}
+	if _, err := os.Stat(keyFile(o)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the key file survived Delete: %v", err)
 	}
 }
 
