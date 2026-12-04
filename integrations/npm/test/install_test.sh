@@ -16,6 +16,7 @@ fail() {
 inside() {
 	pkgs=$1 version=$2 fixture=$3
 	app=$(mktemp -d "${TMPDIR:-/tmp}/secruna-npm-app.XXXXXX")
+	trap 'chmod -R u+w "$app" 2>/dev/null || true; rm -rf "$app"' EXIT
 	cd "$app"
 	export npm_config_cache="$app/.npm" npm_config_update_notifier=false npm_config_audit=false npm_config_fund=false
 	printf '{"name":"app","version":"1.0.0","private":true}\n' >package.json
@@ -32,6 +33,7 @@ inside() {
 
 	# A work tree with a high finding; the image has no git, so the marker is written by hand.
 	cp -R "$fixture" fx
+	chmod -R u+w fx
 	mkdir -p fx/.git/objects fx/.git/refs
 	printf 'ref: refs/heads/main\n' >fx/.git/HEAD
 	code=0
