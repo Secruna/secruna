@@ -70,7 +70,9 @@ chmod 0755 "$work/$exe" "$work/secruna-pr-base"
 mkdir -p "$target"
 # Refuse destination directories and links before moving either file.
 for name in "$exe" secruna-pr-base; do
- [ ! -d "$target/$name" ] && [ ! -L "$target/$name" ] || die 'invalid install destination'
+ if [ -d "$target/$name" ] || [ -L "$target/$name" ]; then
+  die 'invalid install destination'
+ fi
 done
 mv -f "$work/$exe" "$target/$exe"
 mv -f "$work/secruna-pr-base" "$target/secruna-pr-base"

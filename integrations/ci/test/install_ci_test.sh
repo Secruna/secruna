@@ -2,6 +2,7 @@
 # Copyright 2026 ARNET IT Solutions
 # SPDX-License-Identifier: Apache-2.0
 # Offline fixtures; server (default) exercises local TLS, shim needs no listening socket.
+# Use shellcheck mode to check the template, rendered scripts and harness without transport.
 set -euo pipefail
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd)
 cd "$root"
@@ -9,7 +10,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/install-ci-test.XXXXXX")
 pid=
 trap 'if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; fi; rm -rf "$work"' EXIT
 transport=${1:-server}
-[[ $transport == server || $transport == shim ]]
+[[ $transport == server || $transport == shim || $transport == shellcheck ]]
 mkdir -p "$work/assets" "$work/shim"
 python3 - "$work" <<'PY'
 import gzip, hashlib, io, os, sys, tarfile, zipfile
@@ -50,6 +51,15 @@ chmod +x "$work/cosign"
 for case in good mismatch parent absolute; do
  tools/go run ./tools/gen/installci --dry-run --release "$work/$case" --cosign "$work/cosign"
 done
+if [[ $transport == shellcheck ]]; then
+ status=0
+ shellcheck -s sh integrations/ci/install-ci.sh.tmpl || status=1
+ for case in good mismatch parent absolute; do
+  shellcheck -s sh "$work/$case/install-ci.sh" || status=1
+ done
+ shellcheck -s bash integrations/ci/test/install_ci_test.sh || status=1
+ exit "$status"
+fi
 # Dry runs must refuse failed verification in both public and private release modes.
 printf '#!/bin/sh\nexit 1\n' >"$work/reject-cosign"
 chmod +x "$work/reject-cosign"
