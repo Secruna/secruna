@@ -179,7 +179,9 @@ func TestGuardStatusInstalledLocalState(t *testing.T) {
 				wantCode, wantTamper, wantEvents = ExitFindings, "findings", 4
 			case "managed hooks disabled":
 				statusWrite(t, filepath.Join(home, ".codex", "config.toml"), []byte("[features]\nhooks = false\n"))
-				wantCode = ExitFindings
+				// guard-runtime §10.4 step 2: hook-disabling settings are checked independent of the
+				// manifest, so the tamper check reports hooks_disabled and records one event.
+				wantCode, wantTamper, wantEvents = ExitFindings, "findings", 4
 			}
 			code, out := executeGuardStatus(t, "--json")
 			if err := validateGuardStatus([]byte(out)); err != nil {
@@ -218,6 +220,11 @@ func TestGuardStatusInstalledLocalState(t *testing.T) {
 			}
 			if wantTamper == "findings" && len(s.Tamper.Findings) == 0 {
 				t.Fatal("tamper findings absent")
+			}
+			if scenario == "managed hooks disabled" && !slices.ContainsFunc(s.Tamper.Findings, func(f doctor.TamperFinding) bool {
+				return f.Client == "codex" && f.State == "hooks_disabled"
+			}) {
+				t.Fatalf("no codex hooks_disabled finding: %+v", s.Tamper.Findings)
 			}
 		})
 	}

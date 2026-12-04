@@ -37,6 +37,21 @@ type TamperState struct {
 	// Accepted are the files edited outside Guard whose owned entries were intact (step 1.4),
 	// files with only a new mtime (step 1.3), and the binary after a confirmed upgrade (step 5).
 	Accepted []AcceptedChange `json:"accepted_changes,omitempty"`
+	// HookSettings contains settings checked independently for hook-disabling flags.
+	HookSettings []HookSetting `json:"hook_settings,omitempty"`
+	// Log is the stamp of the last log check (step 4) that found no truncation.
+	Log LogStamp `json:"log,omitzero"`
+}
+
+// LogStamp is the size and nanosecond mtime of chain-head.json and of the daily file it names
+// when a check found that file's last record at or after the head. Any change of either file
+// invalidates it.
+type LogStamp struct {
+	HeadSize    int64  `json:"head_size"`
+	HeadMtimeNS int64  `json:"head_mtime_ns"`
+	File        string `json:"file"`
+	FileSize    int64  `json:"file_size"`
+	FileMtimeNS int64  `json:"file_mtime_ns"`
 }
 
 // AcceptedChange is a file state that the check accepted as unchanged for Guard. It holds
@@ -47,6 +62,15 @@ type AcceptedChange struct {
 	SHA256     string `json:"sha256"`
 	Size       int64  `json:"size"`
 	MtimeNS    int64  `json:"mtime_ns"`
+}
+
+// HookSetting is a successfully parsed settings file with no hook-disabling flag.
+// A changed size or nanosecond mtime invalidates the shortcut on the next check.
+type HookSetting struct {
+	Client  string `json:"client"`
+	Path    string `json:"path"`
+	Size    int64  `json:"size"`
+	MtimeNS int64  `json:"mtime_ns"`
 }
 
 func tamperPath(home string) string { return filepath.Join(home, "state", "tamper.json") }

@@ -145,6 +145,7 @@ func (f *fixture) options(trigger string) selfprotect.Options {
 	n := 0
 	return selfprotect.Options{
 		Home: f.guard, UserHome: f.home, Trigger: trigger, Version: "0.1.0",
+		ProjectRoot: f.path("p"), Getenv: func(string) string { return "" },
 		Now:   func() time.Time { return f.now },
 		NewID: func() string { n++; return fmt.Sprintf("evt_01jd8q%020d", n) },
 		Append: func(_ context.Context, rec schema.Event) error {
@@ -531,24 +532,234 @@ func TestCheckFailsClosed(t *testing.T) {
 	}
 }
 
+// Each element at a shared pointer must retain its own hash binding.
+func TestCheckEveryOwnedArrayElement(t *testing.T) {
+	for _, remaining := range []string{`"first"`, `"second"`} {
+		t.Run(remaining, func(t *testing.T) {
+			f := newFixture(t)
+			f.install("claude-code", ".claude/settings.json", "json", "merge_json", `{"permissions":{"deny":["first","second"]}}`,
+				map[string]any{"pointer": "/permissions/deny", "kind": "array_element", "value_sha256": jcs(t, `"first"`)},
+				map[string]any{"pointer": "/permissions/deny", "kind": "array_element", "value_sha256": jcs(t, `"second"`)})
+			f.write(f.path(".claude/settings.json"), `{"permissions":{"deny":[`+remaining+`]}}`)
+			wantFindings(t, f.check(selfprotect.TriggerStatus), finding("claude-code", "~/.claude/settings.json", "/permissions/deny", "modified"))
+		})
+	}
+}
+
+func TestCheckGlobalFailureClientStatus(t *testing.T) {
+	for _, source := range []string{"manifest", "managed"} {
+		t.Run(source, func(t *testing.T) {
+			f := newFixture(t)
+			f.installClaude()
+			if source == "manifest" {
+				f.write(filepath.Join(f.guard, "state", "applied.json"), `{`)
+			} else {
+				f.managed = func(context.Context) ([]schema.TamperFinding, error) { return nil, errors.New("unreadable") }
+			}
+			r := f.check(selfprotect.TriggerStatus)
+			for _, client := range []string{"claude-code", "cursor", "codex"} {
+				if got := r.ClientStatus(client); got != "not assessed" || r.ExitCode() != 1 {
+					t.Errorf("%s: status %q exit %d, want not assessed and 1", client, got, r.ExitCode())
+				}
+			}
+		})
+	}
+}
+
+func TestCheckIndependentHookSettings(t *testing.T) {
+	for _, tc := range []struct{ client, registration, settings, format, body, key string }{
+		{"claude-code", ".claude/settings.json", "p/.claude/settings.json", "json", `{"disableAllHooks":true}`, "disableAllHooks"},
+		{"claude-code", ".claude/settings.json", "p/.claude/settings.local.json", "json", `{"disableAllHooks":true}`, "disableAllHooks"},
+		{"codex", ".codex/hooks.json", ".codex/config.toml", "json", "[features]\nhooks = false\n", "features.hooks"},
+	} {
+		t.Run(tc.settings, func(t *testing.T) {
+			f := newFixture(t)
+			f.install(tc.client, tc.registration, tc.format, "owned_file", `{}`)
+			f.write(f.path(tc.settings), tc.body)
+			wantFindings(t, f.check(selfprotect.TriggerStatus), finding(tc.client, "~/"+tc.settings, tc.key, "hooks_disabled"))
+		})
+	}
+	t.Run("unchanged since apply", func(t *testing.T) {
+		f := newFixture(t)
+		f.install("claude-code", ".claude/settings.json", "json", "owned_file", `{"disableAllHooks":true}`)
+		wantFindings(t, f.check(selfprotect.TriggerStatus), finding("claude-code", "~/.claude/settings.json", "disableAllHooks", "hooks_disabled"))
+	})
+}
+
+func TestCheckHookSettingsRedirects(t *testing.T) {
+	for _, tc := range []struct{ client, registration, variable, name, body, key string }{
+		{"claude-code", ".claude/settings.json", "CLAUDE_CONFIG_DIR", "settings.json", `{"disableAllHooks":true}`, "disableAllHooks"},
+		{"codex", ".codex/hooks.json", "CODEX_HOME", "config.toml", "[features]\nhooks = false\n", "features.hooks"},
+	} {
+		t.Run(tc.client, func(t *testing.T) {
+			f := newFixture(t)
+			f.install(tc.client, tc.registration, "json", "owned_file", `{}`)
+			f.write(f.path("redirect/"+tc.name), tc.body)
+			o := f.options(selfprotect.TriggerStatus)
+			o.Getenv = func(key string) string {
+				if key == tc.variable {
+					return f.path("redirect")
+				}
+				return ""
+			}
+			r, err := selfprotect.Check(t.Context(), o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantFindings(t, r, finding(tc.client, "~/redirect/"+tc.name, tc.key, "hooks_disabled"))
+		})
+	}
+}
+
+// Without an environment reader the redirected configuration directory is the one apply wrote
+// the registration into: its other settings files are checked too.
+func TestCheckHookSettingsManifestDirs(t *testing.T) {
+	for _, tc := range []struct{ client, registration, settings, body, key string }{
+		{"claude-code", "redirect/settings.json", "redirect/settings.local.json", `{"disableAllHooks":true}`, "disableAllHooks"},
+		{"codex", "redirect/hooks.json", "redirect/config.toml", "[features]\nhooks = false\n", "features.hooks"},
+	} {
+		t.Run(tc.client, func(t *testing.T) {
+			f := newFixture(t)
+			f.install(tc.client, tc.registration, "json", "owned_file", `{}`)
+			f.write(f.path(tc.settings), tc.body)
+			o := f.options(selfprotect.TriggerStatus)
+			o.Getenv = nil
+			r, err := selfprotect.Check(t.Context(), o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantFindings(t, r, finding(tc.client, "~/"+tc.settings, tc.key, "hooks_disabled"))
+		})
+	}
+}
+
+// The log check's shortcut never hides a truncation made after a clean check.
+func TestCheckLogShortcut(t *testing.T) {
+	f := newFixture(t)
+	f.installClaude()
+	log := filepath.Join(f.guard, "events", "2026-11-22.jsonl")
+	head := filepath.Join(f.guard, "state", "chain-head.json")
+	f.write(log, `{"seq":1}`+"\n"+`{"seq":2}`+"\n")
+	f.write(head, `{"seq":2,"file":"2026-11-22.jsonl"}`)
+	for i := 0; i < 2; i++ {
+		wantFindings(t, f.check(selfprotect.TriggerStatus))
+	}
+	f.write(log, `{"seq":1}`+"\n")
+	wantFindings(t, f.check(selfprotect.TriggerStatus), finding("secruna", "~/.secruna/state/chain-head.json", "", "log_truncated"))
+	f.write(log, `{"seq":1}`+"\n"+`{"seq":2}`+"\n")
+	wantFindings(t, f.check(selfprotect.TriggerStatus))
+	f.write(head, `{"seq":3,"file":"2026-11-22.jsonl"}`)
+	wantFindings(t, f.check(selfprotect.TriggerStatus), finding("secruna", "~/.secruna/state/chain-head.json", "", "log_truncated"))
+}
+
+func TestCheckHookSettingsCache(t *testing.T) {
+	f := newFixture(t)
+	f.installClaude()
+	path := f.path("p/.claude/settings.local.json")
+	f.write(path, `{"disableAllHooks":false}`)
+	o := f.options(selfprotect.TriggerHook)
+	o.Force = true
+	parse, calls := o.Settings.JSON, 0
+	o.Settings.JSON = func(ctx context.Context, data []byte) (selfprotect.JSONDoc, bool) { calls++; return parse(ctx, data) }
+	for i := 0; i < 2; i++ {
+		r, err := selfprotect.Check(t.Context(), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantFindings(t, r)
+		if calls != 2 {
+			t.Fatalf("parse calls = %d, want 2 even after a repeated check", calls)
+		}
+	}
+	f.write(path, `{"disableAllHooks":true}`)
+	for i := 0; i < 2; i++ {
+		r, err := selfprotect.Check(t.Context(), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantFindings(t, r, finding("claude-code", "~/p/.claude/settings.local.json", "disableAllHooks", "hooks_disabled"))
+	}
+	if len(f.events) != 1 {
+		t.Fatalf("events = %d, want 1", len(f.events))
+	}
+}
+
+func TestCheckHookSettingsUnreadable(t *testing.T) {
+	for _, body := range []string{`{`, `{"x":"` + string(make([]byte, 1<<20)) + `"}`} {
+		f := newFixture(t)
+		f.installClaude()
+		f.write(f.path("p/.claude/settings.local.json"), body)
+		wantFindings(t, f.check(selfprotect.TriggerStatus), finding("claude-code", "~/p/.claude/settings.local.json", "", "unreadable"))
+	}
+}
+
+func TestCheckHookSettingsProjectRoots(t *testing.T) {
+	for _, source := range []string{"manifest", "working directory"} {
+		t.Run(source, func(t *testing.T) {
+			f := newFixture(t)
+			f.installClaude()
+			f.write(f.path("other/.claude/settings.local.json"), `{"disableAllHooks":true}`)
+			o := f.options(selfprotect.TriggerStatus)
+			if source == "working directory" {
+				t.Chdir(f.path("other"))
+				o.ProjectRoot = ""
+			} else {
+				p := filepath.Join(f.guard, "state", "applied.json")
+				raw, err := os.ReadFile(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var m map[string]any
+				if err := json.Unmarshal(raw, &m); err != nil {
+					t.Fatal(err)
+				}
+				in := m["installs"].([]any)[0].(map[string]any)
+				in["project_root"], in["scope"] = f.path("other"), "project"
+				raw, err = json.Marshal(m)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.write(p, string(raw))
+			}
+			r, err := selfprotect.Check(t.Context(), o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantFindings(t, r, finding("claude-code", "~/other/.claude/settings.local.json", "disableAllHooks", "hooks_disabled"))
+		})
+	}
+}
+
 // BenchmarkCheckUnchanged is the hook's cost when nothing changed (§10.4: under 0.2 ms for six
 // manifest files).
 func BenchmarkCheckUnchanged(b *testing.B) {
 	f := newFixture(b)
 	f.installClaude()
-	for _, rel := range []string{".cursor/hooks.json", ".codex/hooks.json", "p/.claude/settings.json", "p/.cursor/hooks.json", "p/.codex/hooks.json"} {
-		f.install("cursor", rel, "json", "owned_file", `{"version":1,"hooks":{}}`)
+	for _, file := range []struct{ client, path string }{
+		{"cursor", ".cursor/hooks.json"},
+		{"codex", ".codex/hooks.json"},
+		{"claude-code", "p/.claude/settings.json"},
+		{"cursor", "p/.cursor/hooks.json"},
+		{"codex", "p/.codex/hooks.json"},
+	} {
+		f.install(file.client, file.path, "json", "owned_file", `{"version":1,"hooks":{}}`)
 	}
 	f.write(filepath.Join(f.guard, "events", "2026-11-22.jsonl"), `{"seq":1}`+"\n")
 	f.write(filepath.Join(f.guard, "state", "chain-head.json"), `{"seq":1,"file":"2026-11-22.jsonl"}`)
 	o := f.options(selfprotect.TriggerHook)
 	o.Force = true
 	ctx := context.Background()
+	if _, err := selfprotect.Check(ctx, o); err != nil { // the first check after apply records the shortcuts
+		b.Fatal(err)
+	}
 	b.ReportAllocs()
 	for b.Loop() {
 		res, err := selfprotect.Check(ctx, o)
 		if err != nil || !res.Ran || len(res.Findings) != 0 {
 			b.Fatalf("%+v %v", res, err)
 		}
+	}
+	if cost := b.Elapsed() / time.Duration(b.N); cost >= 200*time.Microsecond {
+		b.Fatalf("unchanged check costs %s; limit is under 200µs", cost)
 	}
 }

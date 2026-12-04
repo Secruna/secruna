@@ -60,9 +60,15 @@ var ErrNotInstalled = errors.New("selfprotect: no applied.json: Guard is not ins
 type Options struct {
 	Home     string // $SECRUNA_HOME, absolute
 	Manifest string // applied.json; "" is $SECRUNA_HOME/state/applied.json
-	UserHome string // the user's home directory, for the "~/" path form of §8.4
+	UserHome string // the user's home directory, for settings discovery and the "~/" path form of §8.4
 	Trigger  string // one of the Trigger constants
 	Version  string // secruna_version of the record
+	// ProjectRoot is the active repository; empty uses the working directory.
+	ProjectRoot string
+	// Getenv supplies client configuration redirects (CLAUDE_CONFIG_DIR, CODEX_HOME); nil reads
+	// none. The directories of the manifest's own files are checked either way. Hook callers
+	// must supply the trusted installation environment rather than tool-controlled overrides.
+	Getenv func(string) string
 	// Force runs a hook check before its 10-minute interval (Claude Code ConfigChange).
 	Force  bool
 	Now    func() time.Time
@@ -126,7 +132,7 @@ func (r Result) ExitCode() int {
 // ClientStatus is what guard status reports for a client (US-3.11 row 2).
 func (r Result) ClientStatus(client string) string {
 	switch {
-	case r.Unassessed:
+	case r.Unassessed || slices.ContainsFunc(r.Findings, func(f schema.TamperFinding) bool { return f.Client == "secruna" }):
 		return "not assessed"
 	case slices.ContainsFunc(r.Findings, func(f schema.TamperFinding) bool { return f.Client == client }):
 		return "tampered or removed"
@@ -144,8 +150,9 @@ type manifest struct {
 		SHA256 string `json:"sha256"`
 	} `json:"binary"`
 	Installs []struct {
-		Client string         `json:"client"`
-		Files  []manifestFile `json:"files"`
+		Client      string         `json:"client"`
+		ProjectRoot string         `json:"project_root"`
+		Files       []manifestFile `json:"files"`
 	} `json:"installs"`
 }
 
@@ -164,16 +171,35 @@ type manifestFile struct {
 }
 
 type run struct {
-	opt      Options
-	prior    []state.AcceptedChange
-	accepted []state.AcceptedChange
-	findings []schema.TamperFinding
-	rewrite  bool // tamper.json is absent or invalid
+	opt          Options
+	prior        []state.AcceptedChange
+	accepted     []state.AcceptedChange
+	findings     []schema.TamperFinding
+	hookSettings []state.HookSetting
+	priorLog     state.LogStamp
+	logStamp     state.LogStamp
+	stats        map[string]lstat // one lstat per path and run
+	rewrite      bool             // tamper.json is absent or invalid
+}
+
+type lstat struct {
+	info fs.FileInfo
+	err  error
+}
+
+// lstat is os.Lstat once per path and run: a manifest file is also a settings file of step 2.
+func (r *run) lstat(path string) (fs.FileInfo, error) {
+	if s, ok := r.stats[path]; ok {
+		return s.info, s.err
+	}
+	info, err := os.Lstat(path)
+	r.stats[path] = lstat{info, err}
+	return info, err
 }
 
 // Check runs the tamper detection of guard-runtime §10.4 steps 1 to 4, 5 (binary, outside
-// the hook) and 6, and records the result in state/tamper.json. Every path is a designed path of
-// applied.json or $SECRUNA_HOME; no content of a file reaches a finding or an error.
+// the hook) and 6, and records the result in state/tamper.json. Every path is a manifest,
+// client settings or Guard state path; no content of a file reaches a finding or an error.
 func Check(ctx context.Context, opt Options) (Result, error) {
 	if opt.Home == "" || opt.Now == nil || opt.NewID == nil || opt.Append == nil {
 		return Result{Unassessed: true}, errors.New("selfprotect: the check needs a home, a clock, an id source and an event log")
@@ -190,7 +216,7 @@ func Check(ctx context.Context, opt Options) (Result, error) {
 	if opt.Manifest == "" {
 		opt.Manifest = filepath.Join(opt.Home, "state", "applied.json")
 	}
-	r := &run{opt: opt, prior: st.Accepted, rewrite: stErr != nil || st.LastCheckAt.IsZero()}
+	r := &run{opt: opt, prior: st.Accepted, priorLog: st.Log, stats: make(map[string]lstat), rewrite: stErr != nil || st.LastCheckAt.IsZero()}
 	data, ok, err := readFile(opt.Manifest, maxManifest)
 	if err == nil && !ok {
 		return Result{Unassessed: true}, ErrNotInstalled
@@ -204,6 +230,7 @@ func Check(ctx context.Context, opt Options) (Result, error) {
 				r.file(ctx, in.Client, f)
 			}
 		}
+		r.checkHookSettings(ctx, m, st.HookSettings)
 		if opt.Trigger != TriggerHook && m.Binary.Path != "" {
 			r.binary(ctx, m.Binary.Path, m.Binary.SHA256)
 		}
@@ -246,7 +273,7 @@ func (r *run) unchanged(path, base string, size, mtimeNS int64, info fs.FileInfo
 
 // file is step 1 for one manifest file, with step 2 for the files it reads.
 func (r *run) file(ctx context.Context, client string, f manifestFile) {
-	info, err := os.Lstat(f.Path)
+	info, err := r.lstat(f.Path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		r.add(client, f.Path, "", "removed")
@@ -280,7 +307,7 @@ func (r *run) file(ctx context.Context, client string, f manifestFile) {
 // owned is steps 1.4, 1.5 and 2: parse with the client's format, check every owned entry and
 // the hook-disabling settings. It returns false when the file did not parse.
 func (r *run) owned(ctx context.Context, client string, f manifestFile, data []byte) bool {
-	present := func(string, string) bool { return false }
+	present := func(string, string, string) bool { return false }
 	switch {
 	case f.Format == "json" || f.Format == "jsonc":
 		var doc JSONDoc
@@ -292,7 +319,7 @@ func (r *run) owned(ctx context.Context, client string, f manifestFile, data []b
 			r.add(client, f.Path, "", "unreadable")
 			return false
 		}
-		present = func(ptr, kind string) bool { return jsonOwned(doc, f, ptr, kind) }
+		present = func(ptr, kind, value string) bool { return jsonOwned(doc, f, ptr, kind, value) }
 		if n, found := doc("/disableAllHooks"); client == "claude-code" && found && n.Kind == "bool" && n.Bool {
 			r.add(client, f.Path, "disableAllHooks", "hooks_disabled")
 		}
@@ -311,30 +338,102 @@ func (r *run) owned(ctx context.Context, client string, f manifestFile, data []b
 		fallthrough
 	case f.Strategy == "append_line":
 		segs := segments(data, f.Strategy)
-		present = func(_ string, v string) bool { return slices.Contains(segs, v) }
+		present = func(_, _, v string) bool { return slices.Contains(segs, v) }
 	}
 	for _, o := range f.Owned {
-		arg := o.Kind
-		if f.Format != "json" && f.Format != "jsonc" {
-			arg = o.ValueSHA256
-		}
-		if !present(o.Pointer, arg) {
+		if !present(o.Pointer, o.Kind, o.ValueSHA256) {
 			r.add(client, f.Path, o.Pointer, "modified")
 		}
 	}
 	return true
 }
 
+// checkHookSettings is step 2, independent of registration hashes and owned entries.
+// Only successfully parsed settings with no disabling flag receive the stat shortcut.
+func (r *run) checkHookSettings(ctx context.Context, m manifest, prior []state.HookSetting) {
+	project := r.opt.ProjectRoot
+	if project == "" {
+		var err error
+		project, err = os.Getwd()
+		if err != nil {
+			r.add("secruna", r.opt.Manifest, "", "unreadable")
+		}
+	}
+	seen := make(map[string]bool)
+	check := func(client, path, format string) {
+		key := client + "\x00" + path
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		info, err := r.lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return
+		} // optional settings may be absent
+		if err != nil || !info.Mode().IsRegular() || info.Size() > maxFile {
+			r.add(client, path, "", "unreadable")
+			return
+		}
+		stamp := state.HookSetting{Client: client, Path: path, Size: info.Size(), MtimeNS: info.ModTime().UnixNano()}
+		if slices.Contains(prior, stamp) {
+			r.hookSettings = append(r.hookSettings, stamp)
+			return
+		}
+		data, ok, err := readFile(path, maxFile)
+		if err != nil || !ok {
+			r.add(client, path, "", "unreadable")
+			return
+		}
+		before := len(r.findings)
+		if r.owned(ctx, client, manifestFile{Path: path, Format: format}, bytes.TrimPrefix(data, []byte("\xEF\xBB\xBF"))) && len(r.findings) == before {
+			r.hookSettings = append(r.hookSettings, stamp)
+		}
+	}
+	for _, in := range m.Installs {
+		dir, variable, format := ".claude", "CLAUDE_CONFIG_DIR", "json"
+		names := []string{"settings.json", "settings.local.json"}
+		switch in.Client {
+		case "claude-code":
+		case "codex":
+			dir, variable, format = ".codex", "CODEX_HOME", "toml"
+			names = []string{"config.toml"}
+		default:
+			continue
+		}
+		var dirs []string
+		if r.opt.UserHome != "" {
+			dirs = append(dirs, filepath.Join(r.opt.UserHome, dir))
+		}
+		if r.opt.Getenv != nil {
+			if override := r.opt.Getenv(variable); override != "" {
+				dirs = append(dirs, override)
+			}
+		}
+		for _, f := range in.Files { // a redirected directory is where apply wrote the registration
+			dirs = append(dirs, filepath.Dir(f.Path))
+		}
+		for _, root := range []string{project, in.ProjectRoot} {
+			if root != "" {
+				dirs = append(dirs, filepath.Join(root, dir))
+			}
+		}
+		for _, base := range dirs {
+			for _, name := range names {
+				check(in.Client, filepath.Join(base, name), format)
+			}
+		}
+		for _, f := range in.Files {
+			if f.Format == format || format == "json" && f.Format == "jsonc" {
+				check(in.Client, f.Path, f.Format)
+			}
+		}
+	}
+}
+
 // jsonOwned reports whether the owned entry at ptr is intact: an array element with its
 // value_sha256, a scalar with it, or a container Guard created that holds other owned entries
 // (checked themselves, so that a user's sibling in it is not a finding).
-func jsonOwned(doc JSONDoc, f manifestFile, ptr, kind string) bool {
-	want := ""
-	for _, o := range f.Owned {
-		if o.Pointer == ptr && o.Kind == kind {
-			want = o.ValueSHA256
-		}
-	}
+func jsonOwned(doc JSONDoc, f manifestFile, ptr, kind, want string) bool {
 	n, ok := doc(ptr)
 	if !ok {
 		return false
@@ -417,6 +516,14 @@ func (r *run) binary(ctx context.Context, path, base string) {
 // log is step 4: chain-head.json names a later seq than the last record of the log.
 func (r *run) log() {
 	headPath := filepath.Join(r.opt.Home, "state", "chain-head.json")
+	// The shortcut: chain-head.json and its daily file have the size and nanosecond mtime they
+	// had when a check found the file's last record at or after the head. Both are stamped
+	// before they are read, so that a write during the check invalidates the stamp.
+	head, headErr := os.Lstat(headPath)
+	if headErr == nil && r.priorLog.File != "" && r.stampLog(head, r.priorLog.File) == r.priorLog {
+		r.logStamp = r.priorLog
+		return
+	}
 	data, ok, err := readFile(headPath, 64<<10)
 	if err == nil && !ok {
 		return // no log yet
@@ -431,8 +538,13 @@ func (r *run) log() {
 	}
 	// The head's own file is the newest; the directory is read only when it ends before the head.
 	if h.File != "" && filepath.Base(h.File) == h.File {
+		var stamp state.LogStamp
+		if headErr == nil {
+			stamp = r.stampLog(head, h.File)
+		}
 		if tail, err := readTail(filepath.Join(r.opt.Home, "events", h.File)); err == nil {
 			if seq, ok := tailSeq(tail); ok && seq >= *h.Seq {
+				r.logStamp = stamp
 				return
 			}
 		}
@@ -442,6 +554,22 @@ func (r *run) log() {
 		r.add("secruna", headPath, "", "unreadable")
 	} else if *h.Seq > last+torn {
 		r.add("secruna", headPath, "", "log_truncated")
+	}
+}
+
+// stampLog is the size and mtime of chain-head.json and of its daily file; the zero stamp,
+// which never matches, when either is not a regular file.
+func (r *run) stampLog(head fs.FileInfo, file string) state.LogStamp {
+	if file == "" || filepath.Base(file) != file || !head.Mode().IsRegular() {
+		return state.LogStamp{}
+	}
+	daily, err := os.Lstat(filepath.Join(r.opt.Home, "events", file))
+	if err != nil || !daily.Mode().IsRegular() {
+		return state.LogStamp{}
+	}
+	return state.LogStamp{
+		HeadSize: head.Size(), HeadMtimeNS: head.ModTime().UnixNano(), File: file,
+		FileSize: daily.Size(), FileMtimeNS: daily.ModTime().UnixNano(),
 	}
 }
 
@@ -506,7 +634,7 @@ func (r *run) finish(ctx context.Context, st state.TamperState, now time.Time) (
 	r.findings = slices.Compact(r.findings)
 	res := Result{Ran: true, Findings: r.findings, Digest: EmptyDigest}
 	next := st
-	next.LastCheckAt, next.Accepted = now, r.accepted
+	next.LastCheckAt, next.Accepted, next.HookSettings, next.Log = now, r.accepted, r.hookSettings, r.logStamp
 	if len(r.findings) > 0 {
 		b, err := json.Marshal(r.findings)
 		if err != nil {
@@ -529,8 +657,8 @@ func (r *run) finish(ctx context.Context, st state.TamperState, now time.Time) (
 		next.LastDigest, next.ResolvedAt = "", now
 	}
 	save := state.SaveTamper
-	if !r.rewrite && next.LastDigest == st.LastDigest && next.LastEventAt.Equal(st.LastEventAt) &&
-		next.ResolvedAt.Equal(st.ResolvedAt) && slices.Equal(next.Accepted, st.Accepted) {
+	if !r.rewrite && next.LastDigest == st.LastDigest && next.LastEventAt.Equal(st.LastEventAt) && next.Log == st.Log &&
+		next.ResolvedAt.Equal(st.ResolvedAt) && slices.Equal(next.Accepted, st.Accepted) && slices.Equal(next.HookSettings, st.HookSettings) {
 		save = func(ctx context.Context, home string, s state.TamperState) error {
 			return state.TouchTamper(ctx, home, s.LastCheckAt)
 		}
@@ -543,7 +671,7 @@ func (r *run) finish(ctx context.Context, st state.TamperState, now time.Time) (
 
 // readFile reads a regular file of at most limit bytes; absent is ok false and no error.
 func readFile(path string, limit int64) ([]byte, bool, error) {
-	f, err := os.Open(path) //nolint:gosec // G304: a designed path of applied.json or $SECRUNA_HOME.
+	f, err := os.Open(path) //nolint:gosec // G304: a designed manifest, client settings or Guard state path.
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil
 	} else if err != nil {
