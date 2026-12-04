@@ -4,27 +4,38 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+// Usage: node package.cjs <destination> [release.json]; the release file defaults to the unprovisioned one.
 const destination = path.resolve(process.argv[2]);
+const release = JSON.parse(fs.readFileSync(path.resolve(process.argv[3] || path.join(__dirname, 'release.json')), 'utf8'));
+const version = release.version;
+const checksums = release.checksums;
+if (typeof version !== 'string' || typeof checksums !== 'string' || !version !== !checksums ||
+    (version && !/^\d+\.\d+\.\d+$/.test(version))) {
+  throw new Error('invalid release: version and checksum lines are both set or both empty');
+}
+// Every checksum line names an archive of this version, so the installer cannot download another release.
+const line = new RegExp(`^[a-f0-9]{64}  secruna_${version.replace(/\./g, '\\.')}_(linux|darwin)_(amd64|arm64)\\.tar\\.gz$`);
+if (checksums && !checksums.trim().split('\n').every(entry => line.test(entry))) {
+  throw new Error('invalid release checksums');
+}
+const ci = path.join(__dirname, '../ci');
+let installer = fs.readFileSync(path.join(ci, 'install-ci.sh.tmpl'), 'utf8');
+for (const [placeholder, value] of [['@VERSION@', version], ['@CHECKSUMS@', checksums],
+  ['@HELPER@', fs.readFileSync(path.join(ci, 'secruna-pr-base'), 'utf8')]]) {
+  const parts = installer.split(placeholder);
+  if (parts.length !== 2) throw new Error(`installer template must contain ${placeholder} exactly once`);
+  installer = parts.join(value);
+}
 fs.mkdirSync(destination); // Refuse to reuse a potentially stale package tree.
 const task = path.join(destination, 'SecrunaScan');
 fs.mkdirSync(task);
 for (const name of ['vss-extension.json', 'README.md']) {
   fs.copyFileSync(path.join(__dirname, name), path.join(destination, name));
 }
-for (const name of ['task.json', 'index.js', 'scan.sh', 'release.json']) {
+for (const name of ['task.json', 'index.js', 'scan.sh']) {
   fs.copyFileSync(path.join(__dirname, name), path.join(task, name));
 }
-const release = JSON.parse(fs.readFileSync(path.join(__dirname, 'release.json'), 'utf8'));
-if (release.version && !/^\d+\.\d+\.\d+$/.test(release.version)) throw new Error('invalid release version');
-if (typeof release.checksums !== 'string' || (release.checksums &&
-    !release.checksums.trim().split('\n').every(line => /^[a-f0-9]{64}  secruna_[0-9.]+_(linux|darwin)_(amd64|arm64)\.tar\.gz$/.test(line)))) {
-  throw new Error('invalid release checksums');
-}
-const ci = path.join(__dirname, '../ci');
-const installer = fs.readFileSync(path.join(ci, 'install-ci.sh.tmpl'), 'utf8')
-  .replace('@VERSION@', () => release.version)
-  .replace('@CHECKSUMS@', () => release.checksums)
-  .replace('@HELPER@', () => fs.readFileSync(path.join(ci, 'secruna-pr-base'), 'utf8'));
+fs.writeFileSync(path.join(task, 'release.json'), JSON.stringify({ version, checksums }, null, 2) + '\n');
 fs.writeFileSync(path.join(task, 'install-ci.sh'), installer);
 
 // Resolve each production edge from the prepared pnpm tree. Keep nested versions

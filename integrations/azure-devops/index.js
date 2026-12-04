@@ -27,23 +27,29 @@ try {
   if (formats.some(s => !['md', 'junit', 'json', 'sarif'].includes(s))) fail();
   const advanced = inputs.ADVANCEDSECURITY || 'false';
   if (!['true', 'false'].includes(advanced)) fail();
+  // Repository-relative only: the base helper refuses the rest in PR mode; refuse it here in every mode.
+  const baseline = inputs.BASELINE;
+  if (baseline && (path.isAbsolute(baseline) || baseline.startsWith('-') ||
+      baseline.split(/[\\/]/).includes('..'))) fail();
+  // No flag that narrows the failure threshold or the evaluated rules is accepted.
   const args = inputs.ARGS.trim() ? inputs.ARGS.trim().split(/ +/) : [];
   for (let i = 0; i < args.length; i++) {
     switch (args[i]) {
       case '--deterministic': break;
       case '--today': if (!/^\d{4}-\d{2}-\d{2}$/.test(args[++i] || '')) fail(); break;
       case '--scope': if (args[++i] !== 'repo') fail(); break;
-      case '--min-severity': if (!severities.includes(args[++i])) fail(); break;
-      case '--rule': if (!/^SCN-\d{3}$/.test(args[++i] || '')) fail(); break;
       default: fail();
     }
   }
   const temp = process.env.AGENT_TEMPDIRECTORY;
   const repo = process.env.BUILD_SOURCESDIRECTORY;
   if (!temp || !repo || !path.isAbsolute(temp) || !path.isAbsolute(repo)) fail();
+  // AdvancedSecurity-Publish@1 reads $(Build.ArtifactStagingDirectory)/CodeAnalysisLogs by default.
+  const staging = process.env.BUILD_ARTIFACTSTAGINGDIRECTORY;
+  if (advanced === 'true' && (!staging || !path.isAbsolute(staging))) fail();
   const out = fs.mkdtempSync(path.join(temp, 'secruna-'));
   const env = { ...process.env, SECRUNA_TASK: __dirname, SECRUNA_OUT: out,
-    SECRUNA_PATH: inputs.PATH || '.', SECRUNA_FAIL_ON: failOn, SECRUNA_BASELINE: inputs.BASELINE,
+    SECRUNA_PATH: inputs.PATH || '.', SECRUNA_FAIL_ON: failOn, SECRUNA_BASELINE: baseline,
     SECRUNA_ARGS: args.join(' '), SECRUNA_JSON: String(formats.includes('json')),
     SECRUNA_SARIF: String(advanced === 'true' || formats.includes('sarif')) };
   delete env.SECRUNA_CI_INSTALL_TEST;
@@ -61,7 +67,14 @@ try {
   task.command('results.publish', { type: 'JUnit', resultFiles: path.join(out, 'scan.xml'),
     mergeResults: 'true', testRunTitle: 'Secruna Scan', publishRunAttachments: 'true' }, '');
   task.uploadSummary(path.join(out, 'scan.md'));
-  if (advanced === 'true') task.setVariable('SecrunaSarifDirectory', path.join(out, 'sarif'));
+  if (advanced === 'true') {
+    const logs = path.join(staging, 'CodeAnalysisLogs');
+    fs.mkdirSync(logs, { recursive: true });
+    // The temporary directory's unique name keeps repeated runs in one job from overwriting each other.
+    fs.copyFileSync(path.join(out, 'sarif/scan.sarif'), path.join(logs, `${path.basename(out)}.sarif`),
+      fs.constants.COPYFILE_EXCL);
+    task.setVariable('SecrunaSarifDirectory', path.join(out, 'sarif'));
+  }
   task.setResult(result.status === 0 ? task.TaskResult.Succeeded : task.TaskResult.Failed,
     result.status === 0 ? 'Scan completed.' : 'Scan reported findings.');
   process.exitCode = result.status;
