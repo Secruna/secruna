@@ -37,6 +37,7 @@ func TestUserDocsClaimsAreListedWithBacking(t *testing.T) {
 
 	ids := map[string]bool{}
 	count := map[string]int{}
+	privacyBackings := map[string]string{}
 
 	for _, line := range strings.Split(out, "\n") {
 		var id, where, backing string
@@ -47,6 +48,9 @@ func TestUserDocsClaimsAreListedWithBacking(t *testing.T) {
 		ids[id] = true
 		file, _, _ := strings.Cut(where, ":")
 		count[file]++
+		if file == "PRIVACY.md" {
+			privacyBackings[id] = backing
+		}
 
 		if !strings.HasPrefix(backing, "test:") && !strings.HasPrefix(backing, "job:") && !strings.HasPrefix(backing, "doc:") {
 			t.Errorf("%s: backing %q has no kind", id, backing)
@@ -56,6 +60,17 @@ func TestUserDocsClaimsAreListedWithBacking(t *testing.T) {
 	for file, least := range userDocs() {
 		if count[file] < least {
 			t.Errorf("%s: %d marked claims listed, want at least %d\n%s", file, count[file], least, out)
+		}
+	}
+
+	// These privacy statements must remain tied to behavioural tests, rather
+	// than becoming unmarked prose or relying on another documentation page.
+	for _, claim := range []struct{ id, backing string }{
+		{"CLM-scan-client-version-probes", "test:internal/cli#TestDetectVersionsEndToEnd"},
+		{"CLM-scan-codex-user-exclusions", "test:internal/scan/discover#TestCodexAuthAndPackagesNeverOpened"},
+	} {
+		if privacyBackings[claim.id] != claim.backing {
+			t.Errorf("privacy claim %s missing with backing %s", claim.id, claim.backing)
 		}
 	}
 

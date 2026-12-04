@@ -82,18 +82,20 @@ approval action content. The private key remains on the device; requests carry t
   [What Scan cannot see](docs/scan/limits.md).
 - The embedded rule catalogue and known-bad feed, and `$SECRUNA_HOME/feed/feed.dsse.json` when
   `secruna feed update` has written one (`$SECRUNA_HOME` defaults to `~/.secruna`).
-- With `--detect-versions` only: the output of `claude`, `cursor`, `cursor-agent`, `codex`, `copilot` and `code`
-  run with `--version`, two seconds each.
+
+<!-- claim: CLM-scan-client-version-probes -->
+Client version probing requires `--detect-versions`; the report records the executed path and detected version.
 
 Of `~/.claude.json`, Scan keeps only the top-level `mcpServers` and, for each project, `mcpServers` and `hasTrustDialogAccepted`; every other value is discarded without being stored. <!-- claim: CLM-claude-json-three-keys -->
 Account data, history and the other per-project state in that file are read past, not kept.
 
 ## What Scan does not read
 
-The files that Scan lists but does not open, such as the credential and state files of the agent clients, are in
-the table "Configuration locations listed but not read" of [What Scan cannot see](docs/scan/limits.md). Since
-`secruna scan` contacts no host (table above), it does not fetch a remote composite action, a reusable workflow
-or an MCP server's URL.
+<!-- claim: CLM-scan-codex-user-exclusions -->
+In user scope, Scan does not open Codex's `auth.json` file or `packages/` directory.
+
+See "Configuration locations listed but not read" in [What Scan cannot see](docs/scan/limits.md)
+and the command host table above.
 
 ## Where output goes
 

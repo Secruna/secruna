@@ -12,6 +12,8 @@ registered sentence, and a forbidden word in a scanned text.
 
 | Id | Claim (exact sentence as published) | Where it appears | Backing | Kind | Since | Status |
 |---|---|---|---|---|---|---|
+| CLM-scan-client-version-probes | Client version probing requires `--detect-versions`; the report records the executed path and detected version. | PRIVACY.md | test:internal/cli#TestDetectVersionsEndToEnd | test | S1 | active |
+| CLM-scan-codex-user-exclusions | In user scope, Scan does not open Codex's `auth.json` file or `packages/` directory. | PRIVACY.md | test:internal/scan/discover#TestCodexAuthAndPackagesNeverOpened | test | S1 | active |
 | CLM-ci-recipe-bases | Invalid PR bases are refused, including CircleCI's missing `base-branch` parameter. | docs/ci/README.md | test:integrations/ci/test#TestRecipes | test | S1 | active |
 | CLM-ci-recipe-shell | The output combines this bootstrap with the same scan script extracted from the YAML recipe. | docs/ci/README.md | test:integrations/ci/test#TestRecipes | test | S1 | active |
 | CLM-ci-recipe-pins | The renderer rejects missing or malformed release pins before emitting a recipe. | docs/ci/README.md | test:integrations/ci/test#TestRecipes | test | S1 | active |

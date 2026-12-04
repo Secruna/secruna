@@ -64,7 +64,7 @@ the report; the user scope is one more unit.
 | `--quiet` | No warnings on standard error |
 | `--no-color` | No colour in the table |
 
-`secruna scan --help` prints the same list.
+Run `secruna scan --help` for the installed binary's help.
 
 ## Output formats
 
@@ -88,7 +88,7 @@ secruna scan --deterministic --output table --output md=report.md --output json=
 | 0 | No finding at or above `--fail-on` |
 | 1 | At least one finding at or above `--fail-on` |
 | 2 | Usage error, invalid configuration, suppression or baseline, or (with `--strict`) a parse error or an incomplete run |
-| 3 | Internal error or output write failure; nothing is written then |
+| 3 | Internal error or output write failure |
 
 When several apply, the highest code wins.
 

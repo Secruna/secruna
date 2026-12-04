@@ -122,6 +122,20 @@ func TestCardWordsAreFoundOutsideAQuote(t *testing.T) {
 	}
 }
 
+// TestScanDocsOmitUnsupportedPromises prevents the return of assertions
+// about atomic output and help parity for which no behavioural test exists.
+func TestScanDocsOmitUnsupportedPromises(t *testing.T) {
+	guide := strings.Join(strings.Fields(read(t, "docs/scan/README.md")), " ")
+	for _, promise := range []string{
+		"nothing is written then",
+		"`secruna scan --help` prints the same list",
+	} {
+		if strings.Contains(guide, promise) {
+			t.Errorf("Scan guide contains unsupported promise %q", promise)
+		}
+	}
+}
+
 // steps are the commands of the archive quick start, in the order the install
 // matrix runs them (.github/workflows/install-matrix.yml, QS-BEGIN to QS-END).
 func steps() []*regexp.Regexp {

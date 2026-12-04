@@ -7,6 +7,15 @@
 # one block per test with exactly the keys `package`, `test` and `requirements` (a flow list of
 # FR-, NFR- or SEC- identifiers), indented with spaces as below.
 tests:
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestDetectVersionsEndToEnd
+    requirements: [NFR-0.1, NFR-0.14, SEC-1]
+  - package: github.com/secruna/secruna/internal/scan/discover
+    test: TestCodexAuthAndPackagesNeverOpened
+    requirements: [NFR-0.1, NFR-0.14, SEC-1]
+  - package: github.com/secruna/secruna/tools/repo-checks/docs
+    test: TestScanDocsOmitUnsupportedPromises
+    requirements: [NFR-0.14, SEC-1]
   - package: github.com/secruna/secruna/integrations/ci/test
     test: TestRecipes
     requirements: [FR-1.24, SEC-1, SEC-16]
