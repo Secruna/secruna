@@ -12,11 +12,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/secruna/secruna/internal/guard/adapters/claudecode"
+	"github.com/secruna/secruna/internal/guard/compile/runtimecache"
 	"github.com/secruna/secruna/internal/guard/selfprotect"
+	"github.com/secruna/secruna/internal/platform/fslock"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/schema"
 
@@ -189,8 +192,9 @@ type faultCase struct {
 	check func(t *testing.T, f *faultInstall, col faultColumn)
 }
 
-func uniform(e expectation) map[string]expectation {
-	return map[string]expectation{"observe": e, "enforce_interactive": e, "enforce_unattended": e}
+// decisionEverywhere is the row where every column answers with the policy decision.
+func decisionEverywhere() map[string]expectation {
+	return map[string]expectation{"observe": expectDecision, "enforce_interactive": expectDecision, "enforce_unattended": expectDecision}
 }
 
 func generic() map[string]expectation {
@@ -210,6 +214,56 @@ func warm(f *faultInstall) []string {
 	return matches
 }
 
+// errorCodes are the codes of the guard.error records of f's log, in log order.
+func (f *faultInstall) errorCodes() []string {
+	f.t.Helper()
+	var codes []string
+	for _, rec := range f.records("guard.error") {
+		e, _ := rec["error"].(map[string]any)
+		code, _ := e["code"].(string)
+		codes = append(codes, code)
+	}
+	return codes
+}
+
+// logged checks that f's log has a guard.error record with code.
+func logged(code string) func(t *testing.T, f *faultInstall, _ faultColumn) {
+	return func(t *testing.T, f *faultInstall, _ faultColumn) {
+		t.Helper()
+		if codes := f.errorCodes(); !slices.Contains(codes, code) {
+			t.Errorf("no guard.error %q in the log; codes %q", code, codes)
+		}
+	}
+}
+
+// nextDedupKey is the duplicate-store key of the next payload of f.
+func (f *faultInstall) nextDedupKey() string {
+	return dedupKey("claude-code", fmt.Sprintf("toolu_%02d", f.calls+1), "PreToolUse", "", "")
+}
+
+// countedLogFailures checks that state/log-failures.json counts at least one failed append.
+func countedLogFailures(t *testing.T, f *faultInstall) {
+	t.Helper()
+	var counted struct {
+		Count int `json:"count"`
+	}
+	raw, err := os.ReadFile(filepath.Join(f.home, "state", "log-failures.json"))
+	if err != nil || json.Unmarshal(raw, &counted) != nil || counted.Count < 1 {
+		t.Errorf("state/log-failures.json does not count the failure: %v %q", err, raw)
+	}
+}
+
+func corruptCompiled(f *faultInstall) {
+	f.t.Helper()
+	for _, m := range warm(f) {
+		if err := os.WriteFile(m, []byte(`{"corrupt":true}`), 0o600); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+}
+
+const invalidPolicy = "version: 1\nrules: [ {id: broken\n"
+
 func faultCases() []faultCase {
 	return []faultCase{
 		{kind: "policy_missing", want: generic(), cause: func(f *faultInstall) faultAnswer {
@@ -217,36 +271,37 @@ func faultCases() []faultCase {
 				f.t.Fatal(err)
 			}
 			return f.run("", f.payload(probeCommand))
-		}, check: func(t *testing.T, f *faultInstall, _ faultColumn) {
-			if len(f.records("guard.error")) == 0 {
-				t.Error("policy_missing logged no guard.error")
-			}
-		}},
-		{kind: "policy_invalid", want: uniform(expectDecision), cause: func(f *faultInstall) faultAnswer {
+		}, check: logged("policy.missing")},
+		{kind: "policy_invalid", want: decisionEverywhere(), cause: func(f *faultInstall) faultAnswer {
 			warm(f)
-			f.write("policy.yaml", []byte("version: 1\nrules: [ {id: broken\n"))
+			f.write("policy.yaml", []byte(invalidPolicy))
 			return f.run("", f.payload(probeCommand))
-		}, check: func(t *testing.T, f *faultInstall, _ faultColumn) {
-			if len(f.records("guard.error")) == 0 {
-				t.Error("policy_invalid logged no guard.error")
-			}
-		}},
-		{kind: "compiled_cache_corrupt", want: uniform(expectDecision), cause: func(f *faultInstall) faultAnswer {
-			for _, m := range warm(f) {
-				if err := os.WriteFile(m, []byte(`{"corrupt":true}`), 0o600); err != nil {
-					f.t.Fatal(err)
-				}
-			}
+		}, check: logged("policy.invalid")},
+		// policy_invalid without a last good policy: fail_closed in enforce (§9.2 row policy_invalid).
+		{kind: "policy_invalid_no_last_good", want: generic(), cause: func(f *faultInstall) faultAnswer {
+			f.write("policy.yaml", []byte(invalidPolicy))
+			return f.run("", f.payload(probeCommand))
+		}, check: logged("policy.invalid")},
+		{kind: "compiled_cache_corrupt", want: decisionEverywhere(), cause: func(f *faultInstall) faultAnswer {
+			corruptCompiled(f)
 			return f.run("", f.payload(probeCommand))
 		}},
+		// The corrupt entry cannot be recompiled either: as policy_invalid without a last good policy.
+		{kind: "compiled_cache_corrupt_recompile_fails", want: generic(), cause: func(f *faultInstall) faultAnswer {
+			corruptCompiled(f)
+			f.write("policy.yaml", []byte(invalidPolicy))
+			return f.run("", f.payload(probeCommand))
+		}, check: logged("policy.invalid")},
 		{kind: "evaluator_panic", want: generic(), cause: func(f *faultInstall) faultAnswer {
 			return f.run("evaluator_panic", f.payload(probeCommand))
 		}},
 		{kind: "input_invalid", want: generic(), cause: func(f *faultInstall) faultAnswer {
 			return f.run("", []byte(`{"session_id":"acme-session","tool_name":`))
 		}},
+		// Valid JSON over 8 MiB, so that only the size limit refuses it (TestInputKinds tells
+		// the kind apart from input_invalid).
 		{kind: "input_too_large", want: generic(), cause: func(f *faultInstall) faultAnswer {
-			return f.run("", bytes.Repeat([]byte("x"), 9<<20))
+			return f.run("", f.payload(strings.Repeat("a", 9<<20)))
 		}},
 		{
 			kind: "log_not_writable",
@@ -255,24 +310,57 @@ func faultCases() []faultCase {
 				return f.run("log_not_writable", f.payload(probeCommand))
 			},
 			check: func(t *testing.T, f *faultInstall, _ faultColumn) {
-				var counted struct {
-					Count int `json:"count"`
-				}
-				raw, err := os.ReadFile(filepath.Join(f.home, "state", "log-failures.json"))
-				if err != nil || json.Unmarshal(raw, &counted) != nil || counted.Count != 1 {
-					t.Errorf("state/log-failures.json does not count the failure: %v %q", err, raw)
-				}
+				countedLogFailures(t, f)
 				if len(f.records("guard.decision")) != 0 {
 					t.Error("a decision was recorded although the log was not writable")
 				}
 			},
 		},
-		{kind: "state_unreadable", want: uniform(expectDecision), cause: func(f *faultInstall) faultAnswer {
+		// The event log cannot even be opened: the events directory is a regular file.
+		{
+			kind: "log_not_writable_open",
+			want: map[string]expectation{"observe": expectDecision, "enforce_interactive": expectDecision, "enforce_unattended": expectClosed},
+			cause: func(f *faultInstall) faultAnswer {
+				f.write("events", []byte("not a directory"))
+				return f.run("", f.payload(probeCommand))
+			},
+			check: func(t *testing.T, f *faultInstall, _ faultColumn) { countedLogFailures(t, f) },
+		},
+		{kind: "state_unreadable", want: decisionEverywhere(), cause: func(f *faultInstall) faultAnswer {
 			f.write("state/pause.json", []byte("not json"))
 			return f.run("", f.payload(probeCommand))
-		}, check: func(t *testing.T, f *faultInstall, _ faultColumn) {
+		}, check: func(t *testing.T, f *faultInstall, col faultColumn) {
 			if len(f.records("guard.decision")) != 1 {
 				t.Error("state_unreadable: the decision was not taken and logged with the state read as absent")
+			}
+			logged("state.unreadable")(t, f, col)
+		}},
+		// An unreadable duplicate record is read as absent: the call is evaluated and logged.
+		{kind: "state_unreadable_dedup", want: decisionEverywhere(), cause: func(f *faultInstall) faultAnswer {
+			f.write("state/dedup/"+f.nextDedupKey(), []byte("not json"))
+			return f.run("", f.payload(probeCommand))
+		}, check: func(t *testing.T, f *faultInstall, col faultColumn) {
+			if len(f.records("guard.decision")) != 1 {
+				t.Error("state_unreadable_dedup: the decision was not taken and logged")
+			}
+			logged("state.unreadable")(t, f, col)
+		}},
+		// Another process holds the duplicate lock of this call past its budget: the call is
+		// neither answered twice nor logged twice; the failure rule answers.
+		{kind: "dedup_lock_held", want: generic(), cause: func(f *faultInstall) faultAnswer {
+			dir := filepath.Join(f.home, "state", "dedup")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				f.t.Fatal(err)
+			}
+			lock, err := fslock.Acquire(f.t.Context(), filepath.Join(dir, f.nextDedupKey()+".lock"), fslock.Options{})
+			if err != nil {
+				f.t.Fatal(err)
+			}
+			defer func() { _ = lock.Release() }()
+			return f.run("", f.payload(probeCommand))
+		}, check: func(t *testing.T, f *faultInstall, _ faultColumn) {
+			if len(f.records("guard.decision")) != 0 {
+				t.Error("dedup_lock_held: a duplicate call was evaluated and logged")
 			}
 		}},
 		{kind: "deadline_exceeded", want: generic(), cause: func(f *faultInstall) faultAnswer {
@@ -498,5 +586,147 @@ func TestWatchdogUsesPublishedFailureRule(t *testing.T) {
 				t.Fatal(diff)
 			}
 		})
+	}
+}
+
+// lastGoodRepo is the repository context of the one last good policy that warm wrote to f's
+// compiled cache, read from the cache index so that it matches the hook's path resolution.
+func lastGoodRepo(f *faultInstall) runtimecache.Repository {
+	f.t.Helper()
+	var idx struct {
+		LastGood map[string]string `json:"last_good"`
+	}
+	raw, err := os.ReadFile(filepath.Join(f.home, "state", "compiled", "index.json"))
+	if err != nil || json.Unmarshal(raw, &idx) != nil || len(idx.LastGood) != 1 {
+		f.t.Fatalf("want one last good context: %v %q", err, raw)
+	}
+	for key := range idx.LastGood {
+		if root, ok := strings.CutPrefix(key, "<local>:"); ok {
+			return runtimecache.Repository{Root: root}
+		}
+		return runtimecache.Repository{Root: f.repo, Remote: key} // the key is the remote
+	}
+	return runtimecache.Repository{}
+}
+
+func appliedManifest(mode string) []byte {
+	return []byte(`{"schema":"secruna.applied/v1","installs":[{"client":"claude-code","mode":"` + mode + `","files":[]}]}`)
+}
+
+// TestFaultRuleLastGoodPrecedence is §9.1 rule 1: the last good compiled policy decides the
+// failure mode, and the install mode in state/applied.json only when there is none. The
+// policy whose evaluation failed is not trusted over the last good one.
+func TestFaultRuleLastGoodPrecedence(t *testing.T) {
+	bin := pipelineBinary(t, "testkeys")
+	for _, tc := range []struct {
+		policy, install string
+		want            faultAnswer
+	}{
+		{"enforce", "observe", wantClosed()},
+		{"observe", "enforce", faultAnswer{}},
+	} {
+		t.Run("last_good_"+tc.policy+"/install_"+tc.install, func(t *testing.T) {
+			f := newFaultInstall(t, bin, tc.policy, "interactive", "")
+			warm(f)
+			f.write("state/applied.json", appliedManifest(tc.install))
+			if diff := cmp.Diff(tc.want, f.run("evaluator_panic", f.payload(probeCommand))); diff != "" {
+				t.Fatalf("(-want +got):\n%s", diff)
+			}
+		})
+	}
+	t.Run("in_process_policy_not_trusted", func(t *testing.T) {
+		f := newFaultInstall(t, bin, "enforce", "interactive", "")
+		warm(f)
+		repo := lastGoodRepo(f)
+		observing := compiledFrom(t, map[policy.Layer]string{policy.LayerUser: "version: 1\nname: u\nmode: observe\n"})
+		known := &failures{home: f.home, client: "claude-code", event: "PreToolUse", version: "0.0.0-test", session: &Session{Mode: ModeInteractive}, repo: &repo, policy: observing}
+		if known.rule(t.Context()).open() {
+			t.Fatal("the failing in-process observe policy overrode the enforce last good policy")
+		}
+	})
+	t.Run("install_without_last_good", func(t *testing.T) {
+		f := newFaultInstall(t, bin, "enforce", "interactive", "")
+		f.write("state/applied.json", appliedManifest("observe"))
+		repo := runtimecache.Repository{Root: f.repo}
+		known := &failures{home: f.home, client: "claude-code", event: "PreToolUse", version: "0.0.0-test", session: &Session{Mode: ModeInteractive}, repo: &repo}
+		if !known.rule(t.Context()).open() {
+			t.Fatal("an observe install without a last good policy failed closed")
+		}
+	})
+}
+
+// TestFaultOpenCursorShape is the Cursor form of fail_open (§9.2 rows input_invalid and
+// input_too_large): permission events say allow; other events answer nothing.
+func TestFaultOpenCursorShape(t *testing.T) {
+	const allow = `{"permission":"allow"}` + "\n"
+	for _, tc := range []struct {
+		client, event, stdout string
+	}{
+		{"cursor", "preToolUse", allow},
+		{"cursor", "beforeShellExecution", allow},
+		{"cursor", "beforeMCPExecution", allow},
+		{"cursor", "beforeReadFile", allow},
+		{"cursor", "afterFileEdit", ""},
+		{"claude-code", "PreToolUse", ""},
+		{"codex", "PreToolUse", ""},
+	} {
+		t.Run(tc.client+"/"+tc.event, func(t *testing.T) {
+			f := &failures{}
+			f.snapshot.Store(&failureSnapshot{rule: failureRule{observe: true}, client: tc.client, event: tc.event})
+			got := f.render(FailureInputInvalid)
+			if got.stdout != tc.stdout || got.stderr != "" || got.code != 0 {
+				t.Fatalf("fail_open = %+v, want stdout %q, no stderr, exit 0", got, tc.stdout)
+			}
+		})
+	}
+}
+
+// TestInputKinds tells input_too_large from input_invalid: a valid payload over 8 MiB is
+// refused for its size, not for being unparseable.
+func TestInputKinds(t *testing.T) {
+	home := t.TempDir()
+	big, err := json.Marshal(map[string]any{
+		"session_id": "acme-session", "cwd": home, "hook_event_name": "PreToolUse",
+		"tool_name": "Bash", "tool_input": map[string]any{"command": strings.Repeat("a", 9<<20)}, "tool_use_id": "toolu_01",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+		want FailureKind
+	}{
+		{"valid JSON over 8 MiB", big, FailureInputTooLarge},
+		{"unparseable", []byte(`{"tool_name":`), FailureInputInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := runPipeline(t.Context(), Invocation{Client: "claude-code", Event: "PreToolUse", Home: home}, bytes.NewReader(tc.raw), pipelineInputs{
+				env: func(string) string { return "" }, version: "0.0.0-test", now: func() time.Time { return time.Time{} }, newID: func() string { return "evt_01" },
+			})
+			if out.kind != tc.want {
+				t.Fatalf("kind = %q, want %q", out.kind, tc.want)
+			}
+		})
+	}
+}
+
+// TestCountLogFailureConcurrent: concurrent hook processes count every failed append in
+// state/log-failures.json; none of the increments is lost.
+func TestCountLogFailureConcurrent(t *testing.T) {
+	home := t.TempDir()
+	const n = 16
+	at := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
+	var wg sync.WaitGroup
+	for range n {
+		wg.Go(func() { countLogFailure(t.Context(), home, at) })
+	}
+	wg.Wait()
+	var counted struct {
+		Count int `json:"count"`
+	}
+	raw, err := os.ReadFile(filepath.Join(home, "state", "log-failures.json"))
+	if err != nil || json.Unmarshal(raw, &counted) != nil || counted.Count != n {
+		t.Fatalf("count = %d, want %d: %v %q", counted.Count, n, err, raw)
 	}
 }

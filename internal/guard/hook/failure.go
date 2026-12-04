@@ -5,12 +5,14 @@ package hook
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/secruna/secruna/internal/guard/compile/runtimecache"
+	"github.com/secruna/secruna/internal/platform/fslock"
 	"github.com/secruna/secruna/pkg/policy"
 )
 
@@ -85,7 +87,9 @@ type failures struct {
 	home, client, event, version string
 	session                      *Session
 	repo                         *runtimecache.Repository
-	policy                       *policy.Compiled // the policy in use, once loaded
+	// policy is the policy Lookup returned, which it had just recorded as last good. Only the
+	// deadline snapshot uses it, because the watchdog reads no file; rule reads the disk.
+	policy *policy.Compiled
 }
 
 func (f *failures) set(update func(*failures)) {
@@ -101,17 +105,19 @@ func (f *failures) set(update func(*failures)) {
 	f.snapshot.Store(&failureSnapshot{rule: r, client: f.client, event: f.event})
 }
 
-// rule resolves the failure rule: the policy in use; else the last good compiled policy of the
-// repository context; else the mode of the client's install in state/applied.json. A policy
-// without a layer of its own (built-in only) is no policy (failure kind policy_missing).
+// rule resolves the failure rule from the last good compiled policy of the repository context
+// on disk, else from the mode of the client's install in state/applied.json (§9.1 rule 1).
+// The policy loaded in this process is not consulted: it may be the failing component. A
+// policy without a layer of its own (built-in only) is no policy (failure kind policy_missing).
 func (f *failures) rule(ctx context.Context) failureRule {
 	if f == nil {
 		return failureRule{}
 	}
 	f.mu.Lock()
-	home, client, version, session, repo, c := f.home, f.client, f.version, f.session, f.repo, f.policy
+	home, client, version, session, repo := f.home, f.client, f.version, f.session, f.repo
 	f.mu.Unlock()
-	if c == nil && repo != nil {
+	var c *policy.Compiled
+	if repo != nil {
 		c, _ = (&runtimecache.Cache{Home: home, Version: version}).LastGood(ctx, *repo)
 	}
 	if c != nil && c.TopLayer != "" {
@@ -198,13 +204,24 @@ func installObserves(ctx context.Context, home, client string) bool {
 	return found
 }
 
-// countLogFailure counts a failed append in state/log-failures.json for guard status. An
-// unreadable count starts again at one; a failed write is not reported further.
+// countLogFailure counts a failed append in state/log-failures.json for guard status, under
+// a lock so that concurrent hook processes lose no count. An unreadable count is read as
+// absent (§9.2 state_unreadable) and starts again at one; a lock or write failure is not
+// reported further, because the log that would take the report is the one that failed.
 func countLogFailure(ctx context.Context, home string, now time.Time) {
 	if home == "" {
 		return
 	}
-	path := filepath.Join(home, "state", "log-failures.json")
+	dir := filepath.Join(home, "state")
+	if os.MkdirAll(dir, 0o700) != nil {
+		return
+	}
+	lock, err := fslock.Acquire(ctx, filepath.Join(dir, "log-failures.lock"), fslock.Options{})
+	if err != nil {
+		return
+	}
+	defer func() { _ = lock.Release() }() // the descriptor closes at exit at the latest
+	path := filepath.Join(dir, "log-failures.json")
 	var counted struct {
 		Count  int       `json:"count"`
 		LastAt time.Time `json:"last_at"`

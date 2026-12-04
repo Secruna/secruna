@@ -174,11 +174,15 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		unreadable()
 	}
 	if key != "" {
+		// Another process holds this call past the lock budget: evaluating it again would
+		// answer and log it twice, so the failure rule answers instead.
 		lock, err := fslock.Acquire(ctx, filepath.Join(inv.Home, "state", "dedup", key+".lock"), fslock.Options{})
-		if err == nil {
-			defer func() { _ = lock.Release() }()
+		if err != nil {
+			return failure(FailureStateUnreadable)
 		}
-		if rec, found, lerr := loadDedup(ctx, inv.Home, key, stamp); err != nil || lerr != nil {
+		// A failed release changes nothing already answered; the descriptor closes at exit.
+		defer func() { _ = lock.Release() }()
+		if rec, found, lerr := loadDedup(ctx, inv.Home, key, stamp); lerr != nil {
 			key = ""
 			unreadable()
 		} else if found {
