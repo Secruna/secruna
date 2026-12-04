@@ -44,12 +44,27 @@ func runGit(t *testing.T, dir string, args ...string) string {
 		"GIT_COMMITTER_DATE=2026-01-02T03:04:05Z",
 	}
 
-	out, err := cmd.CombinedOutput()
+	// Git diagnostics must not become part of a revision used by make or ldflags.
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("git %q: %v: %s", args, err, out)
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			t.Fatalf("git %q: %v: %s", args, err, exitErr.Stderr)
+		}
+		t.Fatalf("git %q: %v", args, err)
 	}
 
 	return strings.TrimSpace(string(out))
+}
+
+func TestRunGitSeparatesDiagnostics(t *testing.T) {
+	t.Parallel()
+
+	out := runGit(t, t.TempDir(), "-c",
+		"alias.fixture=!printf 'fixture diagnostic\\n' >&2; printf 'abcdef0\\n'", "fixture")
+	if out != "abcdef0" {
+		t.Fatalf("git stdout = %q, want only the revision", out)
+	}
 }
 
 func writeFile(t *testing.T, dir, rel string, data []byte, mode os.FileMode) {
