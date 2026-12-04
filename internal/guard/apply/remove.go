@@ -246,8 +246,9 @@ func removeFile(ctx context.Context, opt RemoveOptions, f File, check func(strin
 }
 
 // inRoot returns the path check of §11.1 step 7.1 for remove (SEC-33): the file's directory, with every link
-// resolved, lies inside one of roots (also resolved); at system scope every directory from that root down to the
-// file is owned by root or by this process and not writable by group or others. Anything else refuses.
+// resolved, lies inside one of roots (also resolved, but never itself a link); at system scope every directory
+// from that root down to the file is owned by root or by this process and not writable by group or others.
+// Anything else refuses.
 func inRoot(roots []string, system bool) func(string) error {
 	return func(path string) error {
 		dir, err := filepath.EvalSymlinks(filepath.Dir(path))
@@ -255,6 +256,11 @@ func inRoot(roots []string, system bool) func(string) error {
 			return fmt.Errorf("%w: %s: the directory cannot be resolved", ErrRefused, path)
 		}
 		for _, root := range roots {
+			// Resolving a replaced root would make its external target the trusted boundary.
+			info, err := os.Lstat(filepath.Clean(root))
+			if err != nil || !info.IsDir() {
+				continue
+			}
 			r, rerr := filepath.EvalSymlinks(root)
 			rel, relErr := filepath.Rel(r, dir)
 			if root == "" || rerr != nil || relErr != nil || !filepath.IsLocal(rel) {

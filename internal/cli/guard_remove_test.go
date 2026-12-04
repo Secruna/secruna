@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/secruna/secruna/internal/cli"
 	"github.com/secruna/secruna/internal/platform/tty"
 )
@@ -81,5 +83,75 @@ func TestGuardRemoveExitsTwo(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(settings); !bytes.Equal(got, applied) {
 		t.Fatal("a refused remove wrote the settings")
+	}
+}
+
+func TestGuardRemoveRefusesSymlinkConfigRoot(t *testing.T) {
+	for _, rootName := range []string{"default", "relocated", "relocated-trailing-separator"} {
+		for _, state := range []string{"existing", "created", "edited"} {
+			t.Run(rootName+"/"+state, func(t *testing.T) {
+				dir, settings := guardHome(t, "observe", "2.1.327")
+				cfg := filepath.Dir(settings)
+				if rootName == "default" {
+					cfg = filepath.Join(dir, "home", ".claude")
+					if err := os.Rename(filepath.Dir(settings), cfg); err != nil {
+						t.Fatal(err)
+					}
+					t.Setenv("CLAUDE_CONFIG_DIR", "")
+					settings = filepath.Join(cfg, "settings.json")
+				}
+				if rootName == "relocated-trailing-separator" {
+					t.Setenv("CLAUDE_CONFIG_DIR", cfg+string(filepath.Separator))
+				}
+				if state == "created" {
+					if err := os.Remove(settings); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if code, _, errs := guardApply(t, "--client", "claude-code", "--yes"); code != cli.ExitOK {
+					t.Fatalf("apply: exit %d; stderr: %s", code, errs)
+				}
+				if state == "edited" {
+					r, err := os.OpenRoot(cfg)
+					if err != nil {
+						t.Fatal(err)
+					}
+					data, err := r.ReadFile("settings.json")
+					if err != nil {
+						t.Fatal(err)
+					}
+					data = bytes.Replace(data, []byte(`"model": "opus"`), []byte(`"model": "sonnet"`), 1)
+					if err := r.WriteFile("settings.json", data, 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if err := r.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				outside := filepath.Join(dir, "outside")
+				if err := os.Rename(cfg, outside); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(outside, cfg); err != nil {
+					t.Fatal(err)
+				}
+				before := tree(t, outside)
+				stateDir := filepath.Join(dir, "home", ".secruna")
+				beforeState := tree(t, stateDir)
+				code, _, errs := guardRemove(t, "--client", "claude-code", "--scope", "user")
+				if code != cli.ExitUsage || !strings.Contains(errs, "outside the configuration root") {
+					t.Errorf("remove: exit %d; stderr: %s; want refusal with exit 2", code, errs)
+				}
+				if diff := cmp.Diff(before, tree(t, outside)); diff != "" {
+					t.Errorf("remove changed external files (-before +after):\n%s", diff)
+				}
+				if diff := cmp.Diff(beforeState, tree(t, stateDir)); diff != "" {
+					t.Errorf("remove changed state or logs (-before +after):\n%s", diff)
+				}
+				if got, err := os.Readlink(cfg); err != nil || got != outside {
+					t.Errorf("configuration link changed: %q, %v", got, err)
+				}
+			})
+		}
 	}
 }

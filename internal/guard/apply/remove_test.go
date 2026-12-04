@@ -170,8 +170,8 @@ func TestRemoveRefusesOutsideRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	manifest := readFile(t, f.manifestPath())
-	for i, roots := range []func(Install) []string{f.roots, nil} {
-		name := []string{"outside", "no roots"}[i]
+	for i, roots := range []func(Install) []string{func(Install) []string { return []string{f.cfg} }, f.roots, nil} {
+		name := []string{"configuration root", "outside", "no roots"}[i]
 		_, err := Remove(t.Context(), RemoveOptions{Home: f.home, Now: fixedNow, Roots: roots})
 		if !errors.Is(err, ErrRefused) {
 			t.Fatalf("%s: err = %v, want ErrRefused", name, err)
