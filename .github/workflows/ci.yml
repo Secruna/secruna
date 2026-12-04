@@ -461,14 +461,24 @@ jobs:
       - name: Scan the integrations as separate units; nothing above info
         run: |
           set -eu
+          units=$(mktemp -d "$RUNNER_TEMP/self-scan/units.XXXXXX")
+          trap 'rm -rf "$units"' EXIT
           for dir in integrations/claude-plugin integrations/scan-action integrations/ci; do
             if [ ! -d "$dir" ]; then
               echo "self-scan: $dir does not exist yet; skipped"
               continue
             fi
-            report="$RUNNER_TEMP/self-scan/$(basename "$dir").md"
-            "$RUNNER_TEMP/secruna" scan "$dir" --strict --deterministic --min-severity info --fail-on low --output "md=$report"
+            name=$(basename "$dir")
+            unit="$units/$name"
+            mkdir "$unit"
+            cp -R "$dir/." "$unit/"
+            # PATH resolves to the nearest work tree; give each copy its own root.
+            git init --quiet --template= "$unit"
+            report="$RUNNER_TEMP/self-scan/$name.md"
+            status=0
+            "$RUNNER_TEMP/secruna" scan "$unit" --ignore-repo-config --strict --deterministic --min-severity info --fail-on low --output "md=$report" || status=$?
             cat "$report"
+            test "$status" -eq 0
           done
       - name: Negative control, an agent step on pull_request_target must fail the scan
         run: |
