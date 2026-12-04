@@ -255,8 +255,10 @@ func TestTrustPrune(t *testing.T) {
 	}
 }
 
-// TestTrustStoreFailsClosed: an unreadable trust store trusts nothing and says so.
-func TestTrustStoreFailsClosed(t *testing.T) {
+// TestTrustStoreUnreadableIsAbsent: an unreadable trust store is treated as absent and logged
+// (guard-runtime §9.2 state_unreadable): nothing is trusted, the hook does not fail, one
+// guard.untrusted is logged per hash, and guard status still reports the store as unreadable.
+func TestTrustStoreUnreadableIsAbsent(t *testing.T) {
 	t.Parallel()
 	root := newRepo(t, repoV1)
 	sum := state.Digest([]byte(repoV1))
@@ -271,11 +273,15 @@ func TestTrustStoreFailsClosed(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			s, _ := newStore(t)
+			s, events := newStore(t)
 			writeTrustFile(t, s.Home, content)
-			ok, err := s.Trusted(t.Context(), root, sum)
-			if ok || err == nil {
-				t.Fatalf("Trusted = %v, %v; want false and an error", ok, err)
+			for range 3 {
+				if ok, err := s.Trusted(t.Context(), root, sum); ok || err != nil {
+					t.Fatalf("Trusted = %v, %v; want false and no error", ok, err)
+				}
+			}
+			if diff := cmp.Diff([]trustEvent{{state.EventUntrusted, root, sum}}, *events); diff != "" {
+				t.Fatalf("events (-want +got):\n%s", diff)
 			}
 			if _, err := s.RepoState(t.Context(), root); err == nil {
 				t.Fatal("RepoState accepted an unreadable store")
@@ -286,6 +292,29 @@ func TestTrustStoreFailsClosed(t *testing.T) {
 	writeTrustFile(t, s.Home, valid)
 	if !trusted(t, s, root, sum) {
 		t.Fatal("the valid control document is not trusted")
+	}
+}
+
+// TestTrustLogFailure: when the event cannot be logged after the store was written, the error
+// says so (ErrTrustEvent) and the store holds what was written.
+func TestTrustLogFailure(t *testing.T) {
+	t.Parallel()
+	s, _ := newStore(t)
+	logErr := errors.New("event log not writable")
+	s.Log = func(context.Context, string, string, string) error { return logErr }
+	root := newRepo(t, repoV1)
+	if _, err := s.Trust(t.Context(), root, "", []byte(repoV1), state.TrustLint{}); !errors.Is(err, state.ErrTrustEvent) || !errors.Is(err, logErr) {
+		t.Fatalf("Trust = %v, want ErrTrustEvent wrapping the log error", err)
+	}
+	if e, found, err := s.Lookup(t.Context(), root); err != nil || !found || e.PolicySHA256 != state.Digest([]byte(repoV1)) {
+		t.Fatalf("entry after a failed log: %+v %v %v", e, found, err)
+	}
+	found, err := s.Revoke(t.Context(), root)
+	if !found || !errors.Is(err, state.ErrTrustEvent) || !errors.Is(err, logErr) {
+		t.Fatalf("Revoke = %v, %v; want true and ErrTrustEvent", found, err)
+	}
+	if _, found, err := s.Lookup(t.Context(), root); err != nil || found {
+		t.Fatalf("entry still present after revoke: %v %v", found, err)
 	}
 }
 
@@ -329,7 +358,9 @@ func TestRepoState(t *testing.T) {
 	check(root, state.RepoUntrusted)
 }
 
-// cacheFor returns the hook's policy cache with the trust store wired in, as the hook builds it.
+// cacheFor returns a policy cache with the trust store wired in as the hook wires it. The hook
+// in this build sets no SystemPath: with systemPath empty the layers are the hook's; with it
+// set the cache also reads a system layer, which the hook does not apply yet.
 func cacheFor(t *testing.T, s state.TrustStore, systemPath string) *runtimecache.Cache {
 	t.Helper()
 	builtin, err := policy.Parse([]byte("version: 1\nname: builtin\n"), policy.Options{File: "builtin", Layer: policy.LayerBuiltin})
@@ -402,7 +433,9 @@ func TestRepositoryPolicyIgnoredUntilTrusted(t *testing.T) {
 
 // TestNonRelaxableRelaxationHasNoEffect: acceptance criterion 3 (US-3.18 row 3). Even with its
 // hash in the trust store, a repository policy that relaxes a higher rule not marked relaxable
-// fails validation: the layer is ignored and the higher rule still decides.
+// fails validation: the layer is ignored and the higher rule still decides. The higher rule is
+// in a system layer (the user layer ranks below the repository layer and cannot be relaxed by
+// it); the hook does not read the system layer yet, so this shows the cache with one.
 func TestNonRelaxableRelaxationHasNoEffect(t *testing.T) {
 	t.Parallel()
 	s, _ := newStore(t)

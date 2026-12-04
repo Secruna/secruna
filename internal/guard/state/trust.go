@@ -48,6 +48,10 @@ const (
 // ErrTrustStore is returned when trust.json is unreadable or invalid; nothing is trusted then.
 var ErrTrustStore = errors.New("state: the trust store is unreadable or invalid")
 
+// ErrTrustEvent is returned by Trust and Revoke when the store was changed but the event that
+// records the change could not be logged.
+var ErrTrustEvent = errors.New("state: the trust store was changed but the event was not logged")
+
 // isDigest reports whether s is "sha256:" and 64 lower-case hex digits.
 func isDigest(s string) bool {
 	hexPart, ok := strings.CutPrefix(s, "sha256:")
@@ -219,13 +223,19 @@ func (s TrustStore) Previous(ctx context.Context, e TrustEntry) ([]byte, bool, e
 }
 
 // Trusted is the hook's check (§12.1 item 1): true only when root has an entry whose hash is
-// sum. A different hash of a trusted root is logged as guard.untrusted once per hash.
+// sum. A different hash of a trusted root is logged as guard.untrusted once per hash. An
+// unreadable or invalid store is treated as absent and logged the same way (§9.2
+// state_unreadable): nothing is trusted and the hook goes on without the repository layer.
 func (s TrustStore) Trusted(ctx context.Context, root, sum string) (bool, error) {
 	e, ok, err := s.Lookup(ctx, root)
-	if err != nil || !ok {
+	switch {
+	case errors.Is(err, ErrTrustStore):
+		if e.RepoRoot, err = NormaliseRoot(root); err != nil {
+			return false, err
+		}
+	case err != nil || !ok:
 		return false, err
-	}
-	if e.PolicySHA256 == sum {
+	case e.PolicySHA256 == sum:
 		return true, nil
 	}
 	key := sha256.Sum256([]byte(e.RepoRoot + "\x00" + sum))
@@ -299,7 +309,10 @@ func (s TrustStore) Trust(ctx context.Context, root, remote string, data []byte,
 	if err != nil {
 		return TrustEntry{}, err
 	}
-	return e, s.Log(ctx, EventTrusted, root, e.PolicySHA256)
+	if err := s.Log(ctx, EventTrusted, root, e.PolicySHA256); err != nil {
+		return e, fmt.Errorf("%w: %w", ErrTrustEvent, err)
+	}
+	return e, nil
 }
 
 // Revoke removes the entry of root and logs guard.untrusted; false when there was none.
@@ -322,7 +335,10 @@ func (s TrustStore) Revoke(ctx context.Context, root string) (bool, error) {
 	if err != nil || len(removed) == 0 {
 		return false, err
 	}
-	return true, s.Log(ctx, EventUntrusted, root, removed[0])
+	if err := s.Log(ctx, EventUntrusted, root, removed[0]); err != nil {
+		return true, fmt.Errorf("%w: %w", ErrTrustEvent, err)
+	}
+	return true, nil
 }
 
 // Prune removes the entries whose root no longer exists (§12.1 item 4) and returns their roots.

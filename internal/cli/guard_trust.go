@@ -109,6 +109,10 @@ func guardTrust(ctx context.Context, opts guardTrustOptions, caller tty.Inputs, 
 	if opts.Revoke {
 		found, err := store.Revoke(ctx, root)
 		switch {
+		case errors.Is(err, state.ErrTrustEvent):
+			_, _ = fmt.Fprintf(stdout, "Trust revoked for %s. Guard ignores its policy until you trust it again.\n", shown)
+			_, _ = fmt.Fprintln(stderr, "secruna guard trust: the trust is revoked, but the guard.untrusted event could not be written to the event log.")
+			return ExitInternal
 		case err != nil:
 			_, _ = fmt.Fprintln(stderr, "secruna guard trust: the trust store could not be updated.")
 			return ExitInternal
@@ -140,21 +144,38 @@ func guardTrust(ctx context.Context, opts guardTrustOptions, caller tty.Inputs, 
 		return ExitOK
 	}
 
-	inputs := []policy.Input{}
-	if opts.SystemPath != "" {
-		system, ok, err := readPolicyFile(opts.SystemPath)
+	// The other layers of this device, under the logical names of the hook's policy cache: the
+	// built-in layer, the system policy, and the user documents of the Guard home.
+	builtin := mustBuiltin()
+	if builtin == nil {
+		return ExitInternal
+	}
+	inputs := []policy.Input{{Data: []byte(builtinLayer), File: "builtin", Layer: policy.LayerBuiltin}}
+	for _, l := range []struct {
+		path, name string
+		layer      policy.Layer
+	}{
+		{opts.SystemPath, "system", policy.LayerSystem},
+		{filepath.Join(store.Home, "policy.yaml"), "user-0-policy", policy.LayerUser},
+		{filepath.Join(store.Home, "exceptions.yaml"), "user-1-exceptions", policy.LayerUser},
+	} {
+		if l.path == "" {
+			continue
+		}
+		doc, ok, err := readPolicyFile(l.path)
 		if err != nil {
-			_, _ = fmt.Fprintln(stderr, "secruna guard trust: the system policy cannot be read.")
+			_, _ = fmt.Fprintf(stderr, "secruna guard trust: the %s layer cannot be read.\n", l.name)
 			return ExitInternal
 		}
 		if ok {
-			inputs = append(inputs, policy.Input{Data: system, File: "system", Layer: policy.LayerSystem})
+			inputs = append(inputs, policy.Input{Data: doc, File: l.name, Layer: l.layer})
 		}
 	}
 	inputs = append(inputs, policy.Input{Data: data, File: "repo", Layer: policy.LayerRepo})
 	res := policy.Validate(inputs, policy.CheckOptions{
-		Checks: policy.ValidateOptions{Today: store.Now().UTC().Format("2006-01-02")},
-		Merge:  policy.MergeOptions{RepoTrusted: true},
+		Checks:  policy.ValidateOptions{Today: store.Now().UTC().Format("2006-01-02")},
+		Merge:   policy.MergeOptions{RepoTrusted: true},
+		Builtin: builtin,
 	})
 
 	var b strings.Builder
@@ -163,7 +184,7 @@ func guardTrust(ctx context.Context, opts guardTrustOptions, caller tty.Inputs, 
 	for _, d := range res.Diagnostics {
 		b.WriteString("  " + printable(d.String()) + "\n")
 	}
-	describeRules(&b, data, res.Diagnostics)
+	describeRules(&b, data, res)
 	if found {
 		if previous, ok, err := store.Previous(ctx, entry); err == nil && ok {
 			fmt.Fprintf(&b, "Changes since the trusted version %s:\n", entry.PolicySHA256)
@@ -189,18 +210,24 @@ func guardTrust(ctx context.Context, opts guardTrustOptions, caller tty.Inputs, 
 		_, _ = fmt.Fprintln(stdout, "\nNot trusted.")
 		return ExitFindings
 	}
-	if _, err := store.Trust(ctx, root, "", data, state.TrustLint{Errors: res.Errors, Warnings: res.Warnings}); err != nil {
+	_, err = store.Trust(ctx, root, "", data, state.TrustLint{Errors: res.Errors, Warnings: res.Warnings})
+	if err != nil && !errors.Is(err, state.ErrTrustEvent) {
 		_, _ = fmt.Fprintln(stderr, "secruna guard trust: the trust store could not be updated.")
 		return ExitInternal
 	}
 	_, _ = fmt.Fprintln(stdout, "Trusted. Guard applies this repository policy until the file changes.")
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "secruna guard trust: the policy is trusted, but the guard.trusted event could not be written to the event log.")
+		return ExitInternal
+	}
 	return ExitOK
 }
 
 // describeRules prints the rules the repository document adds and every relaxation it
-// attempts with the verdict of policy-language A.6: rejected with the diagnostic of the
-// semantic check, else accepted.
-func describeRules(b *strings.Builder, data []byte, diags []policy.Diagnostic) {
+// attempts with the verdict of policy-language A.6: rejected with the diagnostic the semantic
+// check reported on the entry, accepted only when the whole document validates, else not
+// accepted. A rejection that cannot be placed is therefore never shown as accepted.
+func describeRules(b *strings.Builder, data []byte, res policy.Result) {
 	doc, err := policy.Parse(data, policy.Options{File: "repo", Layer: policy.LayerRepo})
 	if err != nil {
 		b.WriteString("Rules added:\n  (not shown: the document does not parse)\n")
@@ -213,10 +240,19 @@ func describeRules(b *strings.Builder, data []byte, diags []policy.Diagnostic) {
 		if r.Relaxes == "" {
 			return
 		}
-		verdict := "accepted"
-		line, column, _ := doc.Position(fmt.Sprintf("%s/%d/relaxes", at, i))
-		for _, d := range diags {
-			if d.File == "repo" && d.Line == line && d.Column == column && slices.Contains(relaxCodes, d.Code) {
+		verdict := "not accepted (the document does not validate)"
+		if res.Valid {
+			verdict = "accepted"
+		}
+		// The checks report a relaxation at relaxes, relaxes_layer or then of its entry.
+		var places [][2]int
+		for _, field := range []string{"relaxes", "relaxes_layer", "then"} {
+			if line, column, ok := doc.Position(fmt.Sprintf("%s/%d/%s", at, i, field)); ok {
+				places = append(places, [2]int{line, column})
+			}
+		}
+		for _, d := range res.Diagnostics {
+			if d.File == "repo" && slices.Contains(relaxCodes, d.Code) && slices.Contains(places, [2]int{d.Line, d.Column}) {
 				verdict = "rejected (" + printable(d.Code+" "+d.Message) + ")"
 				break
 			}

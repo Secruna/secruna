@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -74,10 +75,19 @@ func (f *trustFixture) write(t *testing.T, text string) {
 	}
 }
 
+// system writes the system policy, a layer above the repository layer.
 func (f *trustFixture) system(t *testing.T, text string) {
 	t.Helper()
 	f.opts.SystemPath = filepath.Join(t.TempDir(), "policy.yaml")
 	if err := os.WriteFile(f.opts.SystemPath, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// user writes the user policy under the Guard home, a layer below the repository layer.
+func (f *trustFixture) user(t *testing.T, text string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(f.store.Home, "policy.yaml"), []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -334,5 +344,70 @@ func TestGuardTrustRevokeAndAbsent(t *testing.T) {
 	}
 	if code, _, stderr := g.run(t, person("y\n")); code != 1 || !strings.Contains(stderr, "No repository policy") {
 		t.Fatalf("absent policy: exit %d %q", code, stderr)
+	}
+}
+
+// TestGuardTrustLogFailure: when the event cannot be logged, the person is told the store was
+// changed and the event is missing, not that the update failed.
+func TestGuardTrustLogFailure(t *testing.T) {
+	t.Parallel()
+	f := newTrustFixture(t, trustV1)
+	f.store.Log = func(context.Context, string, string, string) error { return errors.New("disk full") }
+	code, stdout, stderr := f.run(t, person("y\n"))
+	if code != 3 || !strings.Contains(stdout, "Trusted.") || len(f.entries(t)) != 1 ||
+		!strings.Contains(stderr, "the policy is trusted, but the guard.trusted event could not be written to the event log") ||
+		strings.Contains(stderr, "could not be updated") {
+		t.Fatalf("trust: exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	f.opts.Revoke = true
+	code, stdout, stderr = f.run(t, person(""))
+	if code != 3 || !strings.Contains(stdout, "Trust revoked") || len(f.entries(t)) != 0 ||
+		!strings.Contains(stderr, "the trust is revoked, but the guard.untrusted event could not be written to the event log") {
+		t.Fatalf("revoke: exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+}
+
+// TestGuardTrustDeviceLayers: the check runs with the layers the hook merges: a relaxation of
+// a built-in rule is rejected as final, and an invalid user document is reported, because the
+// hook would not apply the effective policy either.
+func TestGuardTrustDeviceLayers(t *testing.T) {
+	t.Parallel()
+	f := newTrustFixture(t, "version: 1\nname: acme-repo\nrules:\n  - {id: open, relaxes: secrets-in-args, when: {kind: shell}, then: auto, reason: Relax.}\n")
+	code, stdout, _ := f.run(t, person("y\n"))
+	if code != 1 || !strings.Contains(stdout, "repo/open relaxes secrets-in-args: rejected (POL-E031") || len(f.entries(t)) != 0 {
+		t.Fatalf("built-in layer: exit %d\n%s", code, stdout)
+	}
+	g := newTrustFixture(t, trustV1)
+	g.user(t, "version: 1\nname: alice\nrules:\n  - {id: mine, relaxes: nothing, when: {kind: shell}, then: auto, reason: Mine.}\n")
+	code, stdout, _ = g.run(t, person("y\n"))
+	if code != 1 || !strings.Contains(stdout, "user-0-policy:4:") || strings.Contains(stdout, "[y/N]") || len(g.entries(t)) != 0 {
+		t.Fatalf("user layer: exit %d\n%s", code, stdout)
+	}
+}
+
+// TestGuardTrustBlockStyleRelaxation:the verdict is found for a block-style document too.
+func TestGuardTrustBlockStyleRelaxation(t *testing.T) {
+	t.Parallel()
+	block := "version: 1\nname: acme-repo\nrules:\n  - id: open\n    relaxes: no-push\n    when:\n      kind: shell\n    then: ask\n    reason: Relax.\n"
+	f := newTrustFixture(t, block)
+	f.system(t, strings.Replace(trustSystem, "%s", "", 1))
+	code, stdout, _ := f.run(t, person("y\n"))
+	if code != 1 || !strings.Contains(stdout, "repo/open relaxes no-push: rejected (POL-E032") || len(f.entries(t)) != 0 {
+		t.Fatalf("exit %d\n%s", code, stdout)
+	}
+}
+
+// TestGuardTrustVerdictFailsClosed: a relaxation is shown as accepted only when the document
+// validates; otherwise it is never shown as accepted.
+func TestGuardTrustVerdictFailsClosed(t *testing.T) {
+	t.Parallel()
+	text := trustV1 + "  - {id: open, relaxes: no-push, when: {kind: shell}, then: ask, reason: Relax.}\n" +
+		"tests:\n  - {action: {fetch: \"https://example.com/\"}, expect: auto}\n"
+	f := newTrustFixture(t, text)
+	f.system(t, strings.Replace(trustSystem, "%s", ", relaxable_by: [repo]", 1))
+	code, stdout, _ := f.run(t, person("y\n"))
+	if code != 1 || strings.Contains(stdout, ": accepted") ||
+		!strings.Contains(stdout, "repo/open relaxes no-push: not accepted (the document does not validate)") {
+		t.Fatalf("exit %d\n%s", code, stdout)
 	}
 }
