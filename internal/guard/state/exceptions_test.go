@@ -304,6 +304,39 @@ func TestExceptionFailClosed(t *testing.T) {
 	}
 }
 
+// TestExceptionLoggedBeforeWritten: guard.exception.added is recorded while exceptions.yaml
+// still holds the previous content, so a process killed between the two steps leaves an event
+// without an exception, never an exception without its event; a write that fails after the
+// event adds nothing. guard.exception.removed is recorded after the exception is gone, the
+// stricter side for a removal.
+func TestExceptionLoggedBeforeWritten(t *testing.T) {
+	t.Parallel()
+	f := newExcFixture(t)
+	var seen []string
+	f.store.Log = func(_ context.Context, typ, id, _, _ string) error {
+		seen = append(seen, typ+" "+id+" "+fmt.Sprint(strings.Contains(f.file(t), id)))
+		return nil
+	}
+	x, _, err := f.store.Add(t.Context(), fetchRequest("2026-11-30"), f.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.Remove(t.Context(), x.ID); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{state.EventExceptionAdded + " " + x.ID + " false", state.EventExceptionRemoved + " " + x.ID + " false"}
+	if diff := cmp.Diff(want, seen); diff != "" {
+		t.Fatalf("file content when logged (-want +got):\n%s", diff)
+	}
+
+	g := newExcFixture(t)
+	t.Cleanup(func() { _ = os.Chmod(g.store.Home, 0o700) })
+	g.store.Log = func(context.Context, string, string, string, string) error { return os.Chmod(g.store.Home, 0o500) }
+	if _, _, err := g.store.Add(t.Context(), fetchRequest("2026-11-30"), g.base); !errors.Is(err, state.ErrExceptionStore) || g.file(t) != "" {
+		t.Fatalf("Add with an unwritable home = %v\n%s", err, g.file(t))
+	}
+}
+
 // TestExceptionFragment: --scope repo validates as a repository layer and returns the YAML
 // fragment without writing anything.
 func TestExceptionFragment(t *testing.T) {

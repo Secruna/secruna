@@ -190,7 +190,7 @@ func (s ExceptionStore) validate(base []policy.Input, data []byte, file string, 
 // Add validates req against base (the other layers: system, user policy) and appends it to
 // exceptions.yaml atomically, then logs guard.exception.added. A rejected exception leaves the
 // file unchanged and returns ErrExceptionInvalid with the diagnostics; one that cannot be logged
-// is rolled back.
+// is not written.
 func (s ExceptionStore) Add(ctx context.Context, req ExceptionRequest, base []policy.Input) (policy.Exception, []policy.Diagnostic, error) {
 	var added policy.Exception
 	var diags []policy.Diagnostic
@@ -256,7 +256,10 @@ func (s ExceptionStore) Remove(ctx context.Context, id string) (policy.Exception
 }
 
 // update changes the document under its lock, writes it atomically and logs typ for the entry
-// change returns; when the log fails the previous content is restored.
+// change returns. An addition is logged before the write, so an interrupted add leaves at most
+// an event without an exception; a removal is logged after it, so an interrupted remove leaves
+// at most a removed exception without an event. When the log of a removal fails the previous
+// content is restored.
 func (s ExceptionStore) update(ctx context.Context, change func(*exceptionsDoc) (exceptionEntry, error), typ string) error {
 	if err := os.MkdirAll(filepath.Join(s.Home, "state"), 0o700); err != nil {
 		return ErrExceptionStore
@@ -275,7 +278,19 @@ func (s ExceptionStore) update(ctx context.Context, change func(*exceptionsDoc) 
 		return err
 	}
 	data, err := yaml.Marshal(doc)
-	if err != nil || atomicWrite(ctx, s.Path(), data) != nil {
+	if err != nil {
+		return ErrExceptionStore
+	}
+	if typ == EventExceptionAdded {
+		if err := s.Log(ctx, typ, e.ID, e.Expires, e.ruleID()); err != nil {
+			return err
+		}
+		if atomicWrite(ctx, s.Path(), data) != nil {
+			return ErrExceptionStore
+		}
+		return nil
+	}
+	if atomicWrite(ctx, s.Path(), data) != nil {
 		return ErrExceptionStore
 	}
 	if err := s.Log(ctx, typ, e.ID, e.Expires, e.ruleID()); err != nil {

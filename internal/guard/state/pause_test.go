@@ -8,13 +8,16 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/guard/selfprotect"
 	"github.com/secruna/secruna/internal/guard/state"
 	"github.com/secruna/secruna/pkg/policy"
 )
@@ -357,4 +360,55 @@ func FuzzPauseFile(f *testing.F) {
 			t.Fatalf("invalid pause reported: %+v %v", p, err)
 		}
 	})
+}
+
+// TestPauseLoggedBeforeWritten: guard.paused is recorded before state/pause.json exists, so a
+// process killed between the two steps leaves an event without a pause, never a pause without
+// its event. A write that fails after the event leaves no pause in force.
+func TestPauseLoggedBeforeWritten(t *testing.T) {
+	t.Parallel()
+	s, _, _ := newPauseStore(t)
+	var existed []bool
+	s.Log = func(context.Context, string, state.Pause, string) error {
+		_, err := os.Stat(pauseFile(s.Home))
+		existed = append(existed, !errors.Is(err, os.ErrNotExist))
+		return nil
+	}
+	if _, err := s.Start(t.Context(), 15*time.Minute, "bootstrap script", allowed()); err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff([]bool{false}, existed); diff != "" {
+		t.Fatalf("pause.json present when guard.paused was logged (-want +got):\n%s", diff)
+	}
+
+	w, _, _ := newPauseStore(t)
+	dir := filepath.Dir(pauseFile(w.Home))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	w.Log = func(context.Context, string, state.Pause, string) error { return os.Chmod(dir, 0o500) }
+	if _, err := w.Start(t.Context(), 15*time.Minute, "bootstrap script", allowed()); !errors.Is(err, state.ErrPauseStore) {
+		t.Fatalf("Start with an unwritable state directory = %v, want ErrPauseStore", err)
+	}
+	if _, err := os.Stat(pauseFile(w.Home)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a pause is in force although it was not written: %v", err)
+	}
+}
+
+// TestPauseStateFilesProtected: state/pause-ended.json, on which pause_cooldown depends, and
+// state/exceptions.lock lie inside the Guard home, which the protected set of the built-in rule
+// guard-files-write covers as a whole, so an agent cannot delete them to skip the cooldown.
+func TestPauseStateFilesProtected(t *testing.T) {
+	t.Parallel()
+	home := "/home/alice/.secruna"
+	set, err := selfprotect.Protected(selfprotect.Host{OS: "linux", Home: "/home/alice", GuardHome: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(set, home+"/**") {
+		t.Fatalf("the Guard home is not protected as a whole: %v", set)
+	}
+	for _, name := range []string{"state/pause.json", "state/pause-ended.json", "state/exceptions.lock", "exceptions.yaml"} {
+		if p := path.Join(home, name); !strings.HasPrefix(p, home+"/") {
+			t.Fatalf("%s is outside the Guard home", p)
+		}
+	}
 }

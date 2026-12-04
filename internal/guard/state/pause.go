@@ -162,8 +162,10 @@ func (s PauseStore) finish(ctx context.Context, p Pause, at time.Time, endedBy s
 	return s.Log(ctx, EventResumed, p, endedBy)
 }
 
-// Start writes a pause of d with reason (redacted) after the checks of §12.4 items 1 and 2,
-// and logs guard.paused. A pause that cannot be logged is removed again (fail closed).
+// Start logs guard.paused for a pause of d with reason (redacted) after the checks of §12.4
+// items 1 and 2, and only then writes it, so an interrupted Start leaves at most an event
+// without a pause, never a pause without its event. A pause that cannot be logged is not
+// written; one that cannot be written after its event is not in force (fail closed).
 func (s PauseStore) Start(ctx context.Context, d time.Duration, reason string, set PauseSettings) (Pause, error) {
 	trimmed := strings.TrimSpace(reason)
 	if d < MinPause || d > MaxPause || trimmed == "" || utf8.RuneCountInString(reason) > MaxPauseReason ||
@@ -198,12 +200,14 @@ func (s PauseStore) Start(ctx context.Context, d time.Duration, reason string, s
 	if err != nil {
 		return Pause{}, ErrPauseStore
 	}
-	if os.MkdirAll(s.path(""), 0o700) != nil || atomicWrite(ctx, s.path("pause.json"), append(data, '\n')) != nil {
+	if os.MkdirAll(s.path(""), 0o700) != nil {
 		return Pause{}, ErrPauseStore
 	}
 	if err := s.Log(ctx, EventPaused, p, ""); err != nil {
-		_ = os.Remove(s.path("pause.json"))
 		return Pause{}, err
+	}
+	if atomicWrite(ctx, s.path("pause.json"), append(data, '\n')) != nil {
+		return Pause{}, ErrPauseStore
 	}
 	return p, nil
 }
