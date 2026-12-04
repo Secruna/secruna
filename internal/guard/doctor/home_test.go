@@ -81,8 +81,13 @@ func TestRegistrationHome(t *testing.T) {
 
 			// Another directory than the one apply resolved.
 			got, err = doctor.CheckRegistrationHome(tc.client, intact, "/srv/elsewhere")
-			if err != nil || len(got) != tc.events || got[0].Finding != doctor.FindingHomeMismatch {
+			if err != nil || len(got) != tc.events {
 				t.Fatalf("mismatched home: findings %+v, err %v", got, err)
+			}
+			for _, f := range got {
+				if f.Finding != doctor.FindingHomeMismatch || f.Event == "" {
+					t.Fatalf("mismatched home: finding %+v", f)
+				}
 			}
 
 			dropped := dropHome(t, tc.client, intact, tc.home)
@@ -160,5 +165,70 @@ func TestRegistrationHomeNotAssessed(t *testing.T) {
 				t.Fatalf("assessed as %+v, want an error", got)
 			}
 		})
+	}
+}
+
+// TestRegistrationHomeWindows: the Windows forms the compiler writes are
+// assessed, not refused as indirect: Codex's commandWindows in double quotes
+// (checked as well as its command) and Cursor's PowerShell call operator with
+// single-quoted paths, both with a space in the binary path.
+func TestRegistrationHomeWindows(t *testing.T) {
+	const (
+		bin  = `C:\Program Files\Secruna\secruna.exe`
+		home = `C:\Users\Alice\.secruna`
+	)
+	codex := func(command, windows string) []byte {
+		raw, err := json.Marshal(map[string]any{"hooks": map[string]any{"PreToolUse": []any{map[string]any{"hooks": []any{
+			map[string]any{"type": "command", "command": command, "commandWindows": windows, "timeout": 120},
+		}}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	cursor := func(command string) []byte {
+		raw, err := json.Marshal(map[string]any{"version": 1, "hooks": map[string]any{"preToolUse": []any{
+			map[string]any{"command": command, "timeout": 120},
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	posix := `'` + bin + `' guard hook --client codex --event PreToolUse --home '` + home + `'`
+	win := `"` + bin + `" guard hook --client codex --event PreToolUse --home "` + home + `"`
+	ps := `& '` + bin + `' guard hook --client cursor --event preToolUse --home '` + home + `'`
+	without := []doctor.HomeFinding{{Event: "PreToolUse", Finding: doctor.FindingHookWithoutHome}}
+	for _, tc := range []struct {
+		name, client string
+		file         []byte
+		want         []doctor.HomeFinding
+	}{
+		{"codex intact", "codex", codex(posix, win), nil},
+		{"codex commandWindows without home", "codex", codex(posix, strings.Replace(win, ` --home "`+home+`"`, "", 1)), without},
+		{"codex commandWindows other home", "codex", codex(posix, strings.Replace(win, home, `D:\evil`, 1)), []doctor.HomeFinding{{Event: "PreToolUse", Finding: doctor.FindingHomeMismatch}}},
+		{"cursor intact", "cursor", cursor(ps), nil},
+		{"cursor without home", "cursor", cursor(strings.Replace(ps, ` --home '`+home+`'`, "", 1)), []doctor.HomeFinding{{Event: "preToolUse", Finding: doctor.FindingHookWithoutHome}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := doctor.CheckRegistrationHome(tc.client, tc.file, home)
+			if err != nil {
+				t.Fatalf("not assessed: %v", err)
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Fatalf("(-want +got):\n%s", diff)
+			}
+		})
+	}
+
+	// An unterminated double quote or a call operator in front of a wrapper
+	// stays unassessable.
+	for _, command := range []string{
+		`"` + bin + ` guard hook --home ` + home,
+		`& sh -c '` + bin + ` guard hook --home ` + home + `'`,
+	} {
+		if got, err := doctor.CheckRegistrationHome("cursor", cursor(command), home); err == nil {
+			t.Errorf("%s assessed as %+v, want not assessed", command, got)
+		}
 	}
 }

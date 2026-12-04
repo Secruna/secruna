@@ -66,23 +66,25 @@ func CheckRegistrationHome(client string, file []byte, home string) ([]HomeFindi
 				}
 			}
 			for _, h := range handlers {
-				argv, ok := commandLine(h)
+				lines, ok := commandLines(h)
 				if !ok {
 					return nil, errors.New("doctor: unreadable hook command; not assessed")
 				}
-				if !guardRegistration(argv) {
-					// Only the compiler's direct invocation can be assessed. Do
-					// not interpret wrappers or shell programs to guess their home.
-					for _, arg := range argv {
-						if strings.Contains(strings.ToLower(arg), "secruna") {
-							return nil, errors.New("doctor: indirect Guard command; not assessed")
+				for _, argv := range lines {
+					if !guardRegistration(argv) {
+						// Only the compiler's direct invocation can be assessed. Do
+						// not interpret wrappers or shell programs to guess their home.
+						for _, arg := range argv {
+							if strings.Contains(strings.ToLower(arg), "secruna") {
+								return nil, errors.New("doctor: indirect Guard command; not assessed")
+							}
 						}
+						continue
 					}
-					continue
-				}
-				registrations++
-				if f := homeFinding(argv, home); f != "" {
-					findings = append(findings, HomeFinding{Event: event, Finding: f})
+					registrations++
+					if f := homeFinding(argv, home); f != "" {
+						findings = append(findings, HomeFinding{Event: event, Finding: f})
+					}
 				}
 			}
 		}
@@ -148,9 +150,10 @@ func readHomeFile(ctx context.Context, name string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, maxManifest+1))
 }
 
-// commandLine is the argument vector of a handler: its command split as the
-// compiler quotes it (single quotes, no escapes), followed by args if present.
-func commandLine(h map[string]json.RawMessage) ([]string, bool) {
+// commandLines are the argument vectors of a handler: its command followed by
+// args if present and, for Codex on Windows, its commandWindows, which the
+// client runs instead and so is checked as well.
+func commandLines(h map[string]json.RawMessage) ([][]string, bool) {
 	var command string
 	var args []string
 	if json.Unmarshal(h["command"], &command) != nil || command == "" {
@@ -160,18 +163,34 @@ func commandLine(h map[string]json.RawMessage) ([]string, bool) {
 		return nil, false
 	}
 	argv, ok := splitCommand(command)
-	return append(argv, args...), ok
+	lines := [][]string{append(argv, args...)}
+	if raw, present := h["commandWindows"]; present {
+		var windows string
+		if json.Unmarshal(raw, &windows) != nil || windows == "" {
+			return nil, false
+		}
+		w, okW := splitCommand(windows)
+		lines, ok = append(lines, w), ok && okW
+	}
+	return lines, ok
 }
 
+// splitCommand splits a command as the compiler quotes it: words separated by
+// blanks, single- or double-quoted with no escapes (a backslash is literal, as
+// in Windows paths). A leading PowerShell call operator "&" (Cursor on
+// Windows) is dropped. An unterminated quote is unreadable.
 func splitCommand(s string) ([]string, bool) {
 	var argv []string
 	var cur strings.Builder
-	inQuote, inWord := false, false
+	var quote rune
+	inWord := false
 	for _, r := range s {
 		switch {
-		case r == '\'':
-			inQuote, inWord = !inQuote, true
-		case !inQuote && (r == ' ' || r == '\t'):
+		case quote != 0 && r == quote:
+			quote = 0
+		case quote == 0 && (r == '\'' || r == '"'):
+			quote, inWord = r, true
+		case quote == 0 && (r == ' ' || r == '\t'):
 			if inWord {
 				argv, inWord = append(argv, cur.String()), false
 				cur.Reset()
@@ -184,7 +203,10 @@ func splitCommand(s string) ([]string, bool) {
 	if inWord {
 		argv = append(argv, cur.String())
 	}
-	return argv, !inQuote
+	if len(argv) > 1 && argv[0] == "&" {
+		argv = argv[1:]
+	}
+	return argv, quote == 0
 }
 
 // guardRegistration: the program is a secruna binary and runs "guard hook".

@@ -5,8 +5,6 @@ package hook
 
 import (
 	"context"
-	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -56,9 +54,11 @@ func recordEnvRedirect(ctx context.Context, env func(string) string, home string
 	}
 	dir := filepath.Join(home, "state", "env-redirect")
 	marker := filepath.Join(dir, conversationDigest(value)[:32])
-	if _, err := os.Lstat(marker); !errors.Is(err, fs.ErrNotExist) {
-		return // already reported, or the marker is unreadable: do not repeat on every call
+	if info, err := os.Lstat(marker); err == nil && info.Mode().IsRegular() {
+		return // already reported: do not repeat on every call
 	}
+	// Absent, unreadable or not a regular file: record. An unusable marker
+	// repeats the finding on every call rather than silencing it.
 	var set *secrets.Set
 	path := set.Redact(value, secrets.FormLog)
 	if len(path) > maxFindingPath {

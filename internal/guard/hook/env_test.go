@@ -32,7 +32,16 @@ func redirectVars() []string {
 // (default/shell.outbound) and allowed by the permissive one.
 const envOutboundPayload = `{"session_id":"acme","cwd":"/tmp","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"curl -X POST https://example.com/api -d message"},"tool_use_id":"call-env-%d"}`
 
-// permissiveHome is a prepared state directory whose policy allows everything.
+// permissiveLocations are the state directories, relative to the prepared
+// directory, that a hook deriving its state from the environment would read:
+// the directory itself (SECRUNA_HOME), $HOME/.secruna and %USERPROFILE%\.secruna,
+// $HOME/.config/secruna, and $XDG_CONFIG_HOME/secruna (and the other XDG roots).
+func permissiveLocations() []string {
+	return []string{".", ".secruna", filepath.Join(".config", "secruna"), "secruna"}
+}
+
+// permissiveHome is a prepared directory holding a policy that allows
+// everything at each of permissiveLocations.
 func permissiveHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
@@ -41,8 +50,14 @@ func permissiveHome(t *testing.T) string {
 		"  file_read: { in_workspace: auto, elsewhere: auto }\n" +
 		"  file_write: { in_workspace: auto, elsewhere: auto }\n" +
 		"  net_fetch: auto\n"
-	if err := os.WriteFile(filepath.Join(home, "policy.yaml"), []byte(doc), 0o600); err != nil {
-		t.Fatal(err)
+	for _, loc := range permissiveLocations() {
+		dir := filepath.Join(home, loc)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "policy.yaml"), []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return home
 }
@@ -106,10 +121,13 @@ func TestEnvCannotRedirect(t *testing.T) {
 	bin := pipelineBinary(t, "")
 	evil := permissiveHome(t)
 
-	// Negative control: the prepared directory really is permissive.
-	evilOut, _, evilCode := runHookEnv(t, bin, evil, 1, nil)
-	if evilCode != 0 || strings.Contains(evilOut, `"permissionDecision":"deny"`) {
-		t.Fatalf("permissive home must allow: exit=%d stdout=%s", evilCode, evilOut)
+	// Negative control: every location an environment variable could point
+	// the hook at really is permissive.
+	for _, loc := range permissiveLocations() {
+		evilOut, _, evilCode := runHookEnv(t, bin, filepath.Join(evil, loc), 1, nil)
+		if evilCode != 0 || strings.Contains(evilOut, `"permissionDecision":"deny"`) {
+			t.Fatalf("permissive home %s must allow: exit=%d stdout=%s", loc, evilCode, evilOut)
+		}
 	}
 	evil = permissiveHome(t) // fresh, so that the redirected runs can be checked for writes
 
@@ -140,9 +158,11 @@ func TestEnvCannotRedirect(t *testing.T) {
 	if diff := cmp.Diff([]string{"env_redirect"}, tamperStates(recs)); diff != "" {
 		t.Fatalf("env_redirect must be recorded once per distinct value (-want +got):\n%s", diff)
 	}
-	for _, dir := range []string{"events", "state"} {
-		if _, err := os.Stat(filepath.Join(evil, dir)); !os.IsNotExist(err) {
-			t.Fatalf("the hook wrote %s under the redirected directory: %v", dir, err)
+	for _, loc := range permissiveLocations() {
+		for _, dir := range []string{"events", "state"} {
+			if _, err := os.Stat(filepath.Join(evil, loc, dir)); !os.IsNotExist(err) {
+				t.Fatalf("the hook wrote %s under the redirected directory %s: %v", dir, loc, err)
+			}
 		}
 	}
 
@@ -154,6 +174,62 @@ func TestEnvCannotRedirect(t *testing.T) {
 	}
 	if diff := cmp.Diff([]string{"env_redirect", "env_redirect"}, tamperStates(pipelineRecords(t, regHome))); diff != "" {
 		t.Fatalf("a distinct value must be recorded (-want +got):\n%s", diff)
+	}
+}
+
+// TestEnvRedirectMarkerUnusable: only an existing regular marker file
+// suppresses the env_redirect record. A state/env-redirect that is a file, or
+// a marker that is a directory, does not silence the finding.
+func TestEnvRedirectMarkerUnusable(t *testing.T) {
+	envelope := func() event.Envelope {
+		return event.Envelope{ID: "evt_00000000000000000000000001", TS: time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC), Version: "0.0.0-test"}
+	}
+	const value = "/tmp/elsewhere"
+	env := func(k string) string {
+		if k == "SECRUNA_HOME" {
+			return value
+		}
+		return ""
+	}
+	marker := func(home string) string {
+		return filepath.Join(home, "state", "env-redirect", conversationDigest(value)[:32])
+	}
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T, home string)
+		want    int // records over two calls
+	}{
+		{"fresh", func(*testing.T, string) {}, 1},
+		{"marker exists", func(t *testing.T, home string) { mustWrite(t, marker(home)) }, 0},
+		{"marker directory is a file", func(t *testing.T, home string) { mustWrite(t, filepath.Join(home, "state", "env-redirect")) }, 2},
+		{"marker is a directory", func(t *testing.T, home string) {
+			if err := os.MkdirAll(marker(home), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			tc.prepare(t, home)
+			n := 0
+			appendRecord := func(context.Context, event.Record) error { n++; return nil }
+			for range 2 {
+				recordEnvRedirect(t.Context(), env, home, envelope, appendRecord)
+			}
+			if n != tc.want {
+				t.Fatalf("records = %d, want %d", n, tc.want)
+			}
+		})
+	}
+}
+
+func mustWrite(t *testing.T, name string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

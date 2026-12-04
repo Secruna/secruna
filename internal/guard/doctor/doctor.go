@@ -282,7 +282,11 @@ func registrations(in Install) (map[string]registration, Result) {
 					continue
 				}
 				for _, h := range handlers {
-					if argv, ok := commandLine(h); ok && guardRegistration(argv) && slices.Contains(argv, in.Client) {
+					lines, ok := commandLines(h)
+					if !ok {
+						continue
+					}
+					if argv := lines[0]; guardRegistration(argv) && slices.Contains(argv, in.Client) {
 						var r struct {
 							Timeout    int    `json:"timeout"`
 							OnFailure  string `json:"onFailure"`
