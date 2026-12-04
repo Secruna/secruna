@@ -269,7 +269,8 @@ PATH="` + fakeGoDir + `:/usr/bin:/bin" HOME="$src_host" FAKE_TAMPER="${FAKE_TAMP
 		makeArgs := append([]string{"reproduce", "GO=true", "REPRODUCE=" + reproduceBin}, args...)
 		cmd := exec.CommandContext(t.Context(), "make", makeArgs...)
 		cmd.Dir = repo
-		cmd.Env = append([]string{"PATH=" + pathEnv, "HOME=" + repo}, extraEnv...)
+		// mktemp of the recipe writes below TMPDIR; /tmp may be read-only.
+		cmd.Env = append([]string{"PATH=" + pathEnv, "HOME=" + repo, "TMPDIR=" + t.TempDir()}, extraEnv...)
 
 		out, err := cmd.CombinedOutput()
 
@@ -361,6 +362,8 @@ func TestMakeRebuildTargets(t *testing.T) {
 
 	goCache := strings.TrimSpace(string(goCacheOut))
 
+	// The go and make children write below TMPDIR; /tmp may be read-only.
+	scratch := t.TempDir()
 	repo := t.TempDir()
 	root := filepath.Join("..", "..", "..")
 
@@ -414,6 +417,7 @@ func main() {
 		cmd.Env = []string{
 			"PATH=" + filepath.Dir(goBin) + ":/usr/bin:/bin",
 			"HOME=" + repo,
+			"TMPDIR=" + scratch,
 			"GOWORK=off",
 			"GOTOOLCHAIN=local",
 			"GOCACHE=" + goCache,
@@ -438,6 +442,7 @@ func main() {
 		cmd.Env = []string{
 			"PATH=" + filepath.Dir(goBin) + ":/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
 			"HOME=" + repo,
+			"TMPDIR=" + scratch,
 		}
 
 		out, err := cmd.CombinedOutput()

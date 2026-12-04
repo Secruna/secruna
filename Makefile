@@ -61,7 +61,7 @@ PLATFORMS := darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64
 
 .PHONY: help setup tools hooks fmt repo-checks \
 	lint lint-go lint-repo type test test-go scan-core build build-cross snapshot snapshot-repro \
-	release-sums rebuild-compare rebuild-negctl reproduce reproduce-tool \
+	release-sums rebuild-compare rebuild-negctl rebuild-local reproduce reproduce-tool \
 	gen gen-docs gen-notices gen-feed generated generated-feed deps negative-controls required-tests claims names names-self-test ownerids \
 	commit-messages workflows vuln sast licences secrets check clean bench
 
@@ -411,6 +411,21 @@ rebuild-negctl: reproduce-tool ## negative control: a linux/amd64 binary that em
 		*"DIFFERENT linux/amd64"*"4/5 identical"*) echo "rebuild-negctl: the host-name build fails the comparison and is named" ;; \
 		*) echo "rebuild-negctl: expected only linux/amd64 to differ (4/5 identical)"; exit 1 ;; \
 		esac
+
+# The rebuild job on one machine: a GoReleaser snapshot of HEAD (the pinned GoReleaser, the dist layout
+# release-sums reads), its checksums-unsigned.txt, a rebuild of that commit in the clean Linux container
+# of `make reproduce` (another host OS, and another architecture on an x86-64 machine), then the
+# negative control. Needs the pinned GoReleaser and Docker; a clean work tree, as reproduce clones HEAD.
+REBUILD_LOCAL_SUMS := .cache/rebuild-local.sums
+
+rebuild-local: ## snapshot here, rebuild in the clean container, compare the five binaries, run the negative control
+	@$(MAKE) snapshot SNAPSHOT_SKIP=docker
+	@$(MAKE) release-sums
+	@mkdir -p .cache && cp $(UNSIGNED_SUMS) $(REBUILD_LOCAL_SUMS)
+	@version=$$(jq -er .version $(RELEASE_DIST)/metadata.json 2>/dev/null) || \
+		{ echo "rebuild-local: no snapshot version in $(RELEASE_DIST)/metadata.json"; exit 2; }; \
+		$(MAKE) reproduce VERSION="$$version" CHECKSUMS=$(REBUILD_LOCAL_SUMS)
+	@$(MAKE) rebuild-negctl WANT=$(REBUILD_LOCAL_SUMS)
 
 reproduce: reproduce-tool ## rebuild VERSION=vX.Y.Z (or a snapshot version) in a clean container; compare with CHECKSUMS=<file>
 	@if [ "$(origin VERSION)" != "command line" ]; then echo "reproduce: VERSION=vX.Y.Z is required"; exit 2; fi
