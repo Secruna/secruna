@@ -5,7 +5,10 @@ Render with `python3 docs/ci/render.py bitbucket` and save the result as `bitbuc
 For a shell runner, render with `python3 docs/ci/render.py bitbucket --shell` and use the
 checkout, platform environment and artefact settings below, omitting the container selection.
 
-Use the presence of `BITBUCKET_PR_ID` and `BITBUCKET_PR_DESTINATION_COMMIT`.
+Use the presence of `BITBUCKET_PR_ID`, with `BITBUCKET_PR_DESTINATION_COMMIT` and `BITBUCKET_PR_DESTINATION_BRANCH`.
+The destination commit may be an abbreviated hash. The script fetches the destination branch, expands the hash and
+stops with exit code 2 unless the commit is on that branch, so a pull request cannot name one of its own commits.
+Whether the platform supplies the full or the abbreviated hash is unverified here.
 Do not add a `default` pipeline with this step. A branch build scans with the head configuration, so on a
 pull request's source branch it would give the head commit a passing build next to the failing pull-request build,
 and a minimum-successful-builds merge check may count it. Branches other than `main` are scanned through their
@@ -29,6 +32,15 @@ definitions:
             set --
             if [ "${BITBUCKET_PR_ID+x}" = x ]; then
               base=${BITBUCKET_PR_DESTINATION_COMMIT:-}
+              branch=${BITBUCKET_PR_DESTINATION_BRANCH:-}
+              case "$base" in *[!0-9a-f]*|'') echo 'Bitbucket: invalid PR destination commit' >&2; exit 2;; esac
+              case "$branch" in -*|'') echo 'Bitbucket: invalid PR destination branch' >&2; exit 2;; esac
+              git check-ref-format "refs/heads/$branch" >/dev/null || exit 2
+              git fetch --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch" || exit 2
+              base=$(git rev-parse --verify -q "$base^{commit}") ||
+                { echo 'Bitbucket: PR destination commit not found' >&2; exit 2; }
+              git merge-base --is-ancestor "$base" "refs/remotes/origin/$branch" ||
+                { echo 'Bitbucket: PR destination commit is not on the destination branch' >&2; exit 2; }
               secruna-pr-base "$base" "$work/base" .secruna/baseline.json || exit 2
               set -- --pr-base-dir "$work/base"
             fi

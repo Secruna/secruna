@@ -5,21 +5,25 @@ Render with `python3 docs/ci/render.py circleci` and save the result as `.circle
 For a shell runner, render with `python3 docs/ci/render.py circleci --shell` and use the
 checkout, platform environment and artefact settings below, omitting the container selection.
 
-Use the presence of `CIRCLE_PULL_REQUEST`. Supply the target branch through the `base-branch`
-pipeline parameter on every PR run. Keep the parameter in the environment mapping, not in shell text.
+Use the presence of `CIRCLE_PULL_REQUEST`. The target branch comes from the `base-branch` pipeline parameter.
+Pipelines started by a push webhook cannot pass parameters, so those runs use its default: set the default to the
+branch that pull requests target. A pipeline started through the API may pass another branch. An empty value
+stops a pull-request run with exit code 2. Keep the parameter in the environment mapping, not in shell text.
 Do not use `pipeline.git.base_revision` as a PR base; it identifies the previous build.
 Use a checkout with sufficient history for the merge base; shallow history may require a fuller checkout.
 The artefact steps carry `when: always` so that reports of a failed scan are kept; CircleCI's acceptance of that
 key on `store_artifacts` is unverified here, so validate the rendered configuration before use.
 A build of a branch before its pull request is opened runs the plain scan; do not count that result for the
 pull request.
+CircleCI configuration has no limit on a job's total run time; `no_output_timeout: 10m` stops the step only after
+ten minutes without output. Use the plan's or the organisation's maximum job run time as the overall limit.
 
 ```yaml
 version: 2.1
 parameters:
   base-branch:
     type: string
-    default: ""
+    default: main
 jobs:
   secruna:
     docker:

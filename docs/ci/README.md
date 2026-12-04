@@ -10,6 +10,7 @@ Set `SECRUNA_CI_IMAGE` to the verified release reference in the form
 Obtain the digest from the verified release, not from an untrusted pull request.
 Run the renderer named on the platform page and install its output as the pipeline file.
 Never paste the unrendered `@@CI_IMAGE@@` template into an active pipeline.
+Refer to every image by digest, never by tag.
 Python 3 is required for rendering only; the rendered scan scripts use POSIX shell and Git.
 
 The renderer rejects missing or malformed release pins before emitting a recipe. <!-- claim: CLM-ci-recipe-pins -->
@@ -28,7 +29,8 @@ Set `SECRUNA_INSTALL_VERSION` to the release version without `v` and `SECRUNA_IN
 SHA-256 of that release's `install-ci.sh`. Render the platform page with `--shell`.
 The output combines this bootstrap with the same scan script extracted from the YAML recipe. <!-- claim: CLM-ci-recipe-shell -->
 Provide POSIX shell, Git, curl, a SHA-256 utility and the archive utilities required by the release installer.
-Run it after checkout, with the platform variables present, inside a secret-free job with a ten-minute time limit.
+Run it after checkout, with the platform variables present, inside a secret-free job with a ten-minute time limit
+where the platform offers one (CircleCI bounds only a step's time without output; see its page).
 Retain the platform's artefact steps and propagate the script's exit status. Remove the container selection.
 Use a temporary installation directory and remove it at shell exit, as in this bootstrap.
 

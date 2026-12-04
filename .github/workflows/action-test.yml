@@ -1,8 +1,9 @@
 # Integration test of the composite action integrations/scan-action (scan-engine.md §10.1, FR-1.15).
 # Linux here, on every pull request: the job is a required check, and a required check
-# may not sit behind a path filter (sdl.md §3.3). The same steps run on macOS and Windows in
-# the jobs `test (macos)` and `test (windows)` of platforms.yml, so that G28 `platforms / gate`
-# covers them (ADR 0026 item 6).
+# may not sit behind a path filter (sdl.md §3.3). The action's steps also run on macOS and Windows
+# in the jobs `test (macos)` and `test (windows)` of platforms.yml, so that G28 `platforms / gate`
+# covers them (ADR 0026 item 6). The step "Tests of the four CI recipes" runs on Linux only: the
+# recipes target Linux CI containers and runners, and platforms.yml does not run it.
 #
 # The job runs test/install_test.sh and test/scan_test.sh (summary, outputs, exit code 1 for a high
 # finding, truncation, injection, self-scan), then the action itself on the high fixture with

@@ -11,6 +11,8 @@ The PR checkout must be the platform merge commit, with its first parent availab
 Do not check out the PR head instead: the first parent of an unmerged head commit is under the author's control.
 For that reason the script stops with exit code 2 when HEAD differs from `BUILD_SOURCEVERSION` or that commit has
 no second parent.
+`vmImage` names the hosted agent that starts the job container; it cannot be pinned by digest, so the recipe names
+a fixed version rather than `ubuntu-latest`. The scan runs in the container pinned by digest.
 
 ```yaml
 trigger:
@@ -18,7 +20,7 @@ trigger:
 pr:
   - main
 pool:
-  vmImage: ubuntu-latest
+  vmImage: ubuntu-24.04
 jobs:
   - job: secruna
     timeoutInMinutes: 10

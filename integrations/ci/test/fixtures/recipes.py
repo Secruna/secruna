@@ -12,6 +12,10 @@ import sys
 import tempfile
 import textwrap
 
+if not __debug__:
+    # Every check below is an assert; -O or PYTHONOPTIMIZE would remove them and let any recipe pass.
+    sys.exit("recipes.py: assertions are disabled (python -O or PYTHONOPTIMIZE); refusing to run")
+
 ROOT = Path(__file__).resolve().parents[4]
 SYSTEMS = ("gitlab", "azure-pipelines", "bitbucket", "circleci")
 NAMES = (".gitlab-ci.yml", "azure-pipelines.yml", "bitbucket-pipelines.yml", ".circleci/config.yml")
@@ -143,7 +147,8 @@ with tempfile.TemporaryDirectory(prefix="secruna-recipes-") as temporary:
         variables = {
             "gitlab": dict(CI_PIPELINE_SOURCE="merge_request_event", CI_MERGE_REQUEST_DIFF_BASE_SHA=base),
             "azure-pipelines": dict(BUILD_REASON="PullRequest", BUILD_SOURCEVERSION=merge),
-            "bitbucket": dict(BITBUCKET_PR_ID="1", BITBUCKET_PR_DESTINATION_COMMIT=base),
+            "bitbucket": dict(BITBUCKET_PR_ID="1", BITBUCKET_PR_DESTINATION_COMMIT=base,
+                              BITBUCKET_PR_DESTINATION_BRANCH="main"),
             "circleci": dict(CIRCLE_PULL_REQUEST="https://example.com/acme/pull/1", SECRUNA_BASE_BRANCH="main"),
         }[system]
         run_script(path, repo, variables, 1)
@@ -160,6 +165,18 @@ with tempfile.TemporaryDirectory(prefix="secruna-recipes-") as temporary:
             run_script(path, repo, dict(CI_PIPELINE_SOURCE="push", CI_COMMIT_BRANCH="merge",
                                         CI_OPEN_MERGE_REQUESTS="acme/app!1"), 2)
             assert not (repo / "secruna-reports/scan.json").exists(), "open merge request fell back to head"
+        if system == "bitbucket":
+            # The platform may supply an abbreviated destination hash; it is expanded, not refused.
+            run_script(path, repo, dict(variables, BITBUCKET_PR_DESTINATION_COMMIT=base[:12]), 1)
+            assert "SCN-710" in {f["rule_id"] for f in reports()["findings"]}, "short destination hash"
+            shutil.rmtree(repo / "secruna-reports")
+            # A destination commit that is not on the destination branch (here the attacker's head) is refused.
+            for commit in (head, head[:12]):
+                run_script(path, repo, dict(variables, BITBUCKET_PR_DESTINATION_COMMIT=commit), 2)
+                assert not (repo / "secruna-reports/scan.json").exists(), "off-branch destination fell back to head"
+            for branch in ("", "-main", "main..x"):
+                run_script(path, repo, dict(variables, BITBUCKET_PR_DESTINATION_BRANCH=branch), 2)
+                assert not (repo / "secruna-reports/scan.json").exists(), "invalid destination branch"
         if system == "azure-pipelines":
             # The suppression lands one commit before the hook: a non-merge source version's first parent
             # would be attacker-controlled. Both the unmerged head and a checkout mismatch are refused.
