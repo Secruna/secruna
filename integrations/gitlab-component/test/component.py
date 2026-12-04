@@ -39,6 +39,7 @@ def command(args, want=0, **kwargs):
 
 # Release rendering must fail before emitting any executable YAML.
 renderer = ROOT / 'integrations/gitlab-component/render.py'
+command(['python3', str(renderer.parent / 'test/render_test.py')])
 pins = work / 'invalid.json'
 for version, mapping in [('', {}), ('latest', {}), ('0.2.0', {}),
                          ('0.2.0', {'0.2.0': ''}), ('0.2.0', {'0.2.0': 'sha256:bad'}),
