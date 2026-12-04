@@ -93,7 +93,8 @@ func ParsePauseDuration(s string) (time.Duration, error) {
 	return d, nil
 }
 
-// PauseStore is $SECRUNA_HOME/state/pause.json. Home is absolute; Now and Log are required.
+// PauseStore is $SECRUNA_HOME/state/pause.json. Home is absolute; Now is required; Log is
+// required to start or end a pause.
 type PauseStore struct {
 	Home string
 	Now  func() time.Time
@@ -122,7 +123,8 @@ func (s PauseStore) read(ctx context.Context) (Pause, bool, error) {
 
 // Active reports the pause in force now. The first process that sees an expired pause deletes
 // the file and logs guard.resumed with ended_by: expiry (§12.4 item 5). An invalid file, or one
-// that starts in the future, is not a pause.
+// that starts in the future, is not a pause. A store without Log (a reader such as guard status)
+// reports an expired pause as none and leaves the file for a process that can log its end.
 func (s PauseStore) Active(ctx context.Context) (Pause, bool, error) {
 	p, ok, err := s.read(ctx)
 	if err != nil || !ok {
@@ -135,12 +137,18 @@ func (s PauseStore) Active(ctx context.Context) (Pause, bool, error) {
 	if now.Before(p.Until) {
 		return p, true, nil
 	}
+	if s.Log == nil {
+		return Pause{}, false, nil
+	}
 	return Pause{}, false, s.finish(ctx, p, p.Until, EndedByExpiry)
 }
 
 // finish removes the pause file and, when this process removed it, records the end and logs
 // guard.resumed; a process that lost the race to remove it logs nothing.
 func (s PauseStore) finish(ctx context.Context, p Pause, at time.Time, endedBy string) error {
+	if s.Log == nil {
+		return ErrPauseStore
+	}
 	if err := os.Remove(s.path("pause.json")); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -164,6 +172,9 @@ func (s PauseStore) Start(ctx context.Context, d time.Duration, reason string, s
 	}
 	if !set.AllowPause {
 		return Pause{}, ErrPauseForbidden
+	}
+	if s.Log == nil {
+		return Pause{}, ErrPauseStore
 	}
 	switch _, ok, err := s.Active(ctx); {
 	case err != nil:

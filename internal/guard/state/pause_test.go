@@ -295,6 +295,47 @@ func TestPauseSettingsOf(t *testing.T) {
 	}
 }
 
+// TestPauseActiveWithoutLog: a reader without a Log (guard status) sees an expired pause as no
+// pause, does not panic, and leaves the file for a reader with a Log to record guard.resumed;
+// a running pause is still reported.
+func TestPauseActiveWithoutLog(t *testing.T) {
+	t.Parallel()
+	s, c, events := newPauseStore(t)
+	if _, err := s.Start(t.Context(), 15*time.Minute, "bootstrap script", allowed()); err != nil {
+		t.Fatal(err)
+	}
+	reader := state.PauseStore{Home: s.Home, Now: c.Now}
+	if !active(t, reader) {
+		t.Fatal("a running pause is not reported")
+	}
+	if _, err := reader.End(t.Context()); !errors.Is(err, state.ErrPauseStore) {
+		t.Fatalf("End without Log = %v, want ErrPauseStore", err)
+	}
+	if !active(t, s) {
+		t.Fatal("End without Log removed the pause")
+	}
+	c.now = pauseAt(15 * time.Minute)
+	if active(t, reader) {
+		t.Fatal("an expired pause is reported")
+	}
+	if _, err := os.Stat(pauseFile(s.Home)); err != nil {
+		t.Fatalf("the reader removed the expired pause without logging guard.resumed: %v", err)
+	}
+	if _, err := reader.Start(t.Context(), 15*time.Minute, "again", allowed()); !errors.Is(err, state.ErrPauseStore) {
+		t.Fatalf("Start without Log = %v, want ErrPauseStore", err)
+	}
+	if active(t, s) {
+		t.Fatal("expired pause is active")
+	}
+	if active(t, s) {
+		t.Fatal("expired pause is active on a subsequent read")
+	}
+	want := []pauseEvent{{state.EventPaused, ""}, {state.EventResumed, state.EndedByExpiry}}
+	if diff := cmp.Diff(want, *events); diff != "" {
+		t.Fatalf("events (-want +got):\n%s", diff)
+	}
+}
+
 // FuzzPauseFile: no content of pause.json panics Active, an error is never a pause, and a pause
 // it reports lasts at most 60 minutes and contains now.
 func FuzzPauseFile(f *testing.F) {

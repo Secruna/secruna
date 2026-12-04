@@ -96,9 +96,9 @@ func (f *pauseFixture) paused(t *testing.T) bool {
 
 // TestGuardPauseInteractive: acceptance criterion 2 (US-3.17 row 1). In a fake terminal,
 // guard pause --for 15m --reason "bootstrap script" asks for the typed code, writes the pause
-// and logs guard.paused; for 15 minutes the hook makes non-builtin decisions of interactive
-// sessions no_objection while builtin rules stay enforced; the first look after expiry logs
-// guard.resumed with ended_by: expiry.
+// and logs guard.paused. The store and resolver are also checked in isolation: the resolver
+// honours the supplied pause flag, and reading the store after expiry logs guard.resumed.
+// TestPipelineFollowsPauseStore exercises the hook's own pause-file handling.
 func TestGuardPauseInteractive(t *testing.T) {
 	t.Parallel()
 	f := newPauseFixture(t, "")
@@ -120,7 +120,7 @@ func TestGuardPauseInteractive(t *testing.T) {
 	}
 
 	resolve := func(rule, decision, session string) hook.Outcome {
-		paused := session == "interactive" && f.paused(t) // the hook's rule (pipeline.go)
+		paused := session == "interactive" && f.paused(t) // supplied explicitly for this resolver unit check
 		return hook.Resolver{NativePrompt: hook.DefaultNativePrompt()}.Resolve(t.Context(), hook.Request{
 			Decision: decision, Mode: "enforce", RuleID: rule, Reason: "Policy rule.", SessionMode: session,
 			Client: "claude-code", Event: "PreToolUse", Paused: paused,
