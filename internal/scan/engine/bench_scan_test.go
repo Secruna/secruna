@@ -28,10 +28,21 @@ import (
 // The bench-10k tree of tools/gen/benchrepo is the first argument after
 // -args, which the other test binaries of ./internal/scan/... ignore.
 // Without the fixture the benchmark fails: no fixture is no measurement.
+// An optional second argument, a duration, sleeps that long inside the walk
+// stage of every iteration: the slowed run of the gate's negative control
+// (tools/repo-checks/bench/run.sh negctl), which must fail stage walk.
 func BenchmarkScan10k(b *testing.B) {
 	dir := flag.Arg(0)
 	if dir == "" {
 		b.Fatal("no fixture: pass the bench-10k tree of tools/gen/benchrepo after -args")
+	}
+	var walkDelay time.Duration
+	if s := flag.Arg(1); s != "" {
+		d, err := time.ParseDuration(s)
+		if err != nil || d < 0 || d > time.Minute {
+			b.Fatal("the walk delay after the fixture is not a duration between 0 and 1m")
+		}
+		walkDelay = d
 	}
 	var cat rules.Catalogue
 	all, err := cat.Rules()
@@ -85,6 +96,7 @@ func BenchmarkScan10k(b *testing.B) {
 			b.Fatal(err)
 		}
 		addWalk(&res, u.ID, wr)
+		time.Sleep(walkDelay)
 		lap("walk")
 
 		files, err := withDiscoveryRows(wr.Files, rowOf)

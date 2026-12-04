@@ -226,8 +226,8 @@ func evaluate(w io.Writer, p profile, platform string, m measured, cur, base ben
 			continue
 		}
 		line := fmt.Sprintf("stage %-13s median %.3f s (limit %s s)", s.name, v, num(limit))
-		if v > limit {
-			fail("stage %s: median %.3f s exceeds the limit %s s", s.name, v, num(limit))
+		if f := budgetFail(s.name, v, limit); f != "" {
+			fails = append(fails, f)
 		}
 		b, ok := base.stages[s.name]
 		if !ok {
@@ -235,13 +235,10 @@ func evaluate(w io.Writer, p profile, platform string, m measured, cur, base ben
 			pr("%s", line)
 			continue
 		}
-		delta := math.Inf(1)
-		if b > 0 {
-			delta = (v - b) / b * 100
-		}
+		f, delta := regressionFail(s.name, v, b)
 		pr("%s  baseline %.3f s  %+.1f %%", line, b, delta)
-		if delta > maxRegression+1e-9 {
-			fail("stage %s: %.3f s is %.1f %% above the baseline %.3f s (more than %s %%)", s.name, v, delta, b, num(maxRegression))
+		if f != "" {
+			fails = append(fails, f)
 		}
 	}
 	for _, s := range sortedKeys(cur.stages) {
@@ -260,6 +257,28 @@ func evaluate(w io.Writer, p profile, platform string, m measured, cur, base ben
 	}
 	pr("bench-scan (%s): %s", p.name, verdict)
 	return fails
+}
+
+// budgetFail names stage when its median v exceeds limit; "" when within.
+func budgetFail(stage string, v, limit float64) string {
+	if v > limit {
+		return fmt.Sprintf("stage %s: median %.3f s exceeds the limit %s s", stage, v, num(limit))
+	}
+	return ""
+}
+
+// regressionFail names stage when v is more than maxRegression per cent
+// above the baseline b, and returns the slow-down in per cent. A baseline of
+// zero cannot bound anything: it fails.
+func regressionFail(stage string, v, b float64) (string, float64) {
+	delta := math.Inf(1)
+	if b > 0 {
+		delta = (v - b) / b * 100
+	}
+	if delta > maxRegression+1e-9 {
+		return fmt.Sprintf("stage %s: %.3f s is %.1f %% above the baseline %.3f s (more than %s %%)", stage, v, delta, b, num(maxRegression)), delta
+	}
+	return "", delta
 }
 
 // m1Line lists the M1 stage budgets.

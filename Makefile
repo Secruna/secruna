@@ -63,7 +63,7 @@ PLATFORMS := darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64
 	lint lint-go lint-repo type test test-go scan-core build build-cross snapshot snapshot-repro \
 	release-sums rebuild-compare rebuild-negctl rebuild-local reproduce reproduce-tool \
 	gen gen-docs gen-notices gen-feed generated generated-feed deps negative-controls required-tests claims names names-self-test ownerids \
-	commit-messages workflows vuln sast licences secrets check clean bench
+	commit-messages workflows vuln sast licences secrets check clean bench bench-negctl
 
 help: ## list the targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-z][a-z-]*:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -622,6 +622,11 @@ check: lint type test test-azure scan-core scan-conformance build generated deps
 BENCH_DIR ?= .cache/bench
 bench: ## scan benchmark: bench-10k, bench-user, --version, per-stage times (M1 budgets); BENCH_DIR, BENCH_BASELINE
 	@tools/repo-checks/bench/run.sh m1 "$(BENCH_DIR)" $(BENCH_BASELINE)
+
+# The negative control of that gate on this machine's measurement: a 2 s sleep in the walk fails stage
+# walk, a baseline 25 % faster than the run fails every stage.
+bench-negctl: ## negative control of the scan benchmark gate (slept walk, 25 % regression); BENCH_DIR
+	@tools/repo-checks/bench/run.sh negctl "$(BENCH_DIR)"
 
 clean: ## remove build output and caches (keeps ./bin)
 	@if [ -d .cache ]; then chmod -R u+w .cache; fi

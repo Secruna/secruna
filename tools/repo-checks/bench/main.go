@@ -26,6 +26,9 @@ func main() { os.Exit(runMain(context.Background(), os.Args[1:], os.Stdout, os.S
 // runMain parses the flags, reads the benchmark output and the baseline,
 // measures the binary and evaluates. Exit 0 pass, 1 fail, 2 usage.
 func runMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "negctl" {
+		return runNegctl(args[1:], stdout, stderr)
+	}
 	fs := flag.NewFlagSet("bench", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	prof := fs.String("profile", "", "ci or m1")
@@ -51,7 +54,7 @@ func runMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	// An unreadable baseline has no stage: every stage fails as absent from
 	// it, after the measurement is printed for the owner to record.
-	platform := runtime.GOOS + "/" + runtime.GOARCH
+	platform := platformOf()
 	base, err := readBench(*basePath)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "bench-scan: the baseline %s: %v; the regression is not assessed (record it as bench/README.md says)\n", *basePath, err)

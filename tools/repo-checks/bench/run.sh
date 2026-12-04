@@ -7,16 +7,21 @@
 # per-stage benchmark (go test -bench Scan -benchtime 5x), then run the binary five times per case and
 # gate everything with tools/repo-checks/bench. Run it from the repository root.
 #
-#   tools/repo-checks/bench/run.sh ci|m1 [DIR [BASELINE]]
+#   tools/repo-checks/bench/run.sh ci|m1|negctl [DIR [BASELINE]]
 #
 # DIR      fixtures and output (default .cache/bench)
 # BASELINE the stored baseline (default bench/scan-GOOS-GOARCH.txt)
+#
+# negctl is the gate's negative control on this machine's own measurement,
+# independent of the stored baseline: a run with a 2 s sleep inside the walk
+# (above the walk budget of both profiles, 1.6 s on CI) must fail stage walk,
+# and a baseline 25 % faster than the normal run must fail every stage.
 set -eu
 
 case "${1:-}" in
-ci | m1) profile=$1 ;;
+ci | m1 | negctl) profile=$1 ;;
 *)
-	echo "usage: tools/repo-checks/bench/run.sh ci|m1 [DIR [BASELINE]]" >&2
+	echo "usage: tools/repo-checks/bench/run.sh ci|m1|negctl [DIR [BASELINE]]" >&2
 	exit 2
 	;;
 esac
@@ -26,14 +31,26 @@ baseline=${3:-bench/scan-$(tools/go env GOOS)-$(tools/go env GOARCH).txt}
 mkdir -p "$dir"
 [ -d "$dir/bench-10k" ] || tools/go run ./tools/gen/benchrepo --seed 1 --out "$dir/bench-10k"
 [ -d "$dir/bench-user" ] || tools/go run ./tools/gen/benchhome --seed 1 --out "$dir/bench-user"
-tools/go build -o dist/secruna ./cmd/secruna
 
-if ! tools/go test ./internal/scan/... -run XXX -bench Scan -benchtime 5x -args "$dir/bench-10k" >"$dir/scan-bench.txt" 2>&1; then
-	cat "$dir/scan-bench.txt"
-	echo "bench-scan: the per-stage benchmark failed" >&2
-	exit 1
+# bench OUT [WALK-DELAY]: the per-stage benchmark into OUT.
+bench() {
+	if ! tools/go test ./internal/scan/... -run XXX -bench Scan -benchtime 5x -args "$dir/bench-10k" ${2:+"$2"} >"$1" 2>&1; then
+		cat "$1"
+		echo "bench-scan: the per-stage benchmark failed" >&2
+		exit 1
+	fi
+	grep -E '^(goos|goarch|pkg|cpu|Benchmark)' "$1"
+}
+
+if [ "$profile" = negctl ]; then
+	bench "$dir/scan-bench.txt"
+	bench "$dir/scan-bench-slowed.txt" 2s
+	exec tools/go run ./tools/repo-checks/bench negctl --profile ci --bench "$dir/scan-bench.txt" \
+		--slowed "$dir/scan-bench-slowed.txt" --stage walk --factor 1.25
 fi
-grep -E '^(goos|goarch|pkg|cpu|Benchmark)' "$dir/scan-bench.txt"
+
+tools/go build -o dist/secruna ./cmd/secruna
+bench "$dir/scan-bench.txt"
 
 exec tools/go run ./tools/repo-checks/bench --profile "$profile" --binary dist/secruna \
 	--repo "$dir/bench-10k" --home "$dir/bench-user" --bench "$dir/scan-bench.txt" --baseline "$baseline"

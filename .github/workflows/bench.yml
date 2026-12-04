@@ -20,7 +20,10 @@
 # bench-user, runs BenchmarkScan10k (go test ./internal/scan/... -bench Scan -benchtime 5x) and the built
 # binary five times per case, and fails when the median of bench-10k exceeds 10 s, its peak RSS reaches
 # 300 MB, bench-user exceeds 2 s, --version exceeds 100 ms, a stage exceeds twice its M1 budget of §11.2,
-# or a stage is more than 20 % slower than bench/scan-linux-amd64.txt. A change to a bench/scan-*.txt
+# or a stage is more than 20 % slower than bench/scan-linux-amd64.txt. Its negative control (run.sh
+# negctl, also when the gate failed) measures again on the runner, independent of the stored baseline:
+# a 2 s sleep inside the walk must fail stage walk on its budget, and a baseline derived from the run,
+# 25 % faster in every stage, must fail every stage for regression. A change to a bench/scan-*.txt
 # baseline fails unless the pull request carries the label gate-change-reviewed (re-run after labelling).
 # It runs on every pull request (a superset of those touching internal/scan, pkg or rules) and on release tags.
 #
@@ -109,6 +112,9 @@ jobs:
           fi
       - name: Wall time, RSS, per-stage budgets and the 20 % regression gate (bench/scan-linux-amd64.txt)
         run: tools/repo-checks/bench/run.sh ci "$RUNNER_TEMP/bench"
+      - name: Negative control on this runner (2 s sleep in the walk fails stage walk; a 25 % regression fails)
+        if: ${{ !cancelled() }}
+        run: tools/repo-checks/bench/run.sh negctl "$RUNNER_TEMP/bench"
 
   concurrency-linux:
     name: concurrency and kill (linux)

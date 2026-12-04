@@ -25,3 +25,8 @@ log (`linux/amd64`) or from `make bench` on the M1 reference (`darwin/arm64`) in
 request needs the label `gate-change-reviewed`. A line starting `# provisional` marks a file that is not a
 measurement; the gate reports regression as not assessed and fails. The current Linux file must be
 replaced with measurements from the reference runner before `bench-scan` can pass.
+
+The negative control (`run.sh negctl`, the last step of `bench-scan`, and `make bench-negctl`) does
+not use the stored file: it runs the benchmark twice on the same machine, once with a 2 s sleep inside
+the walk, and fails unless the slept run fails stage `walk` on its budget and a baseline derived from
+the normal run, every stage divided by 1.25, fails every stage for regression.
