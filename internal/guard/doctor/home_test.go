@@ -68,8 +68,8 @@ func TestRegistrationHome(t *testing.T) {
 		{"cursor", "cursor/user/hooks.json", goldenHome, 7},
 		{"cursor", "cursor/system/hooks.after-enforce.json", "/var/db/secruna", 7},
 		// The Codex fixtures equal the documentation examples byte for byte,
-		// whose state directory is /Users/dev/.secruna.
-		{"codex", "codex/user/hooks.json", "/Users/dev/.secruna", 3},
+		// whose state directory is /home/dev/.secruna.
+		{"codex", "codex/user/hooks.json", "/home/dev/.secruna", 3},
 		{"codex", "codex/system/hooks.json", "/var/db/secruna", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

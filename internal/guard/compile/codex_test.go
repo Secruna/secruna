@@ -73,7 +73,7 @@ func codexLocks(t *testing.T, c *policy.Compiled, o *compile.CodexOptions) {
 // fixtureUser and fixtureHome are the user home and the absolute user Guard home
 // of codexFixture; they are the ones the documentation examples print.
 const (
-	fixtureUser = "/Users/dev"
+	fixtureUser = "/home/dev"
 	fixtureHome = fixtureUser + "/.secruna"
 )
 
