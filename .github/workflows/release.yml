@@ -140,6 +140,15 @@ jobs:
           cache: false
       - name: Build the CLI
         run: go build -o "$RUNNER_TEMP/secruna" ./cmd/secruna
+      - name: Prepare local action inputs for self-scan
+        id: prepare-action-inputs
+        # the action-mirror job (public mode only) uses ./dist/action-mirror, which a plain checkout lacks
+        if: ${{ vars.RELEASE_MODE == 'public' }}
+        run: |
+          set -eu
+          test ! -e dist/action-mirror
+          mkdir -p dist
+          cp -R integrations/scan-action dist/action-mirror
       - name: Scan the release commit; no finding at low or above
         run: '"$RUNNER_TEMP/secruna" scan . --strict --deterministic --min-severity info --fail-on low --format md'
 
@@ -174,6 +183,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Install the pinned golangci-lint (cryptolint's negative-control tests run it, SEC-6)
+        run: make tools TOOLS=golangci-lint
       - name: Every test of testdata/required-tests.yaml ran and passed (G15)
         run: make required-tests
 
