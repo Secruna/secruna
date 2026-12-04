@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -447,6 +448,11 @@ func TestKeySetUpdateRefusals(t *testing.T) {
 		{"not an envelope", "", "not json", feed.ErrKeySetInvalid},
 		{"key valid 401 days", "", keySetEnv(t, rootKey(), rootKeyID, 2,
 			feedKeyDoc(key2ID, key2(), "2026-11-01T00:00:00.000Z", "2027-12-06T00:00:00.001Z", "")), sign.ErrKeyLifetime},
+		// A key without not_after (or not_before) is not a key without expiry: the key set does not parse.
+		{"key without not_after", "", keySetEnv(t, rootKey(), rootKeyID, 2,
+			feedKeyDoc(key2ID, key2(), "2026-11-01T00:00:00.000Z", "", "")), sign.ErrNotCertified},
+		{"key without not_before", "", keySetEnv(t, rootKey(), rootKeyID, 2,
+			feedKeyDoc(key2ID, key2(), "", "2027-12-06T00:00:00.000Z", "")), sign.ErrNotCertified},
 		{"same version", v2, v2, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -483,26 +489,59 @@ func TestKeySetUpdateRefusals(t *testing.T) {
 	}
 }
 
+// TestKeySetDownloadError: a key set that cannot be downloaded is an error of the download (ErrDownload, as for the
+// feed), not a refused key set (ErrKeySetInvalid), and nothing is written.
+func TestKeySetDownloadError(t *testing.T) {
+	t.Parallel()
+
+	o, _ := serve(t, http.NotFound)
+
+	keys, err := feed.UpdateKeySet(t.Context(), o, "")
+	if keys != nil || !errors.Is(err, feed.ErrDownload) || errors.Is(err, feed.ErrKeySetInvalid) {
+		t.Errorf("UpdateKeySet on HTTP 404: keys %t, error %v; want no keys and ErrDownload only", keys != nil, err)
+	}
+
+	if entries, _ := os.ReadDir(o.Home); len(entries) != 0 {
+		t.Errorf("%d entries written below home, want none", len(entries))
+	}
+}
+
 // TestStateFailsClosed: a state.json that does not verify under the embedded root makes the keys unusable (no
 // fallback to the embedded key set, which could still list a revoked key); a kept key set that is not newer than
 // the embedded one (a new binary) gives way to the embedded keys; no state.json is the embedded keys.
 func TestStateFailsClosed(t *testing.T) {
 	t.Parallel()
 
-	embeddedKeys := testKeys(t)
+	v01Keys := testKeys(t)
 	v2 := keySetEnv(t, rootKey(), rootKeyID, 2, key2Doc(""))
+	v3 := keySetEnv(t, rootKey(), rootKeyID, 3, key2Doc(""))
+
+	// A newer binary that embeds key set 3: key 2 is listed in key set 3 and in the kept key set 2, so only the
+	// version tells which keys were returned.
+	root, err := sign.ParseKeySet([]byte(rootSetText()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	v3Keys, err := sign.CertifyFeedKeys(root, parseEnv(t, v3))
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	for _, tc := range []struct {
 		name, state string
+		embedded    *sign.FeedKeys // nil is the key set of Scan v0.1
 		wantVersion int
 		wantErr     bool
 	}{
-		{"absent", "", 0, false},
-		{"kept version 2", `{"keyset":` + v2 + `,"keyset_version":2}`, 2, false},
-		{"version mismatch", `{"keyset":` + v2 + `,"keyset_version":3}`, 0, true},
-		{"not root-signed", `{"keyset":` + keySetEnv(t, key3(), rootKeyID, 2, key2Doc("")) + `,"keyset_version":2}`, 0, true},
-		{"not json", `{`, 0, true},
-		{"unknown member", `{"keyset":` + v2 + `,"keyset_version":2,"x":1}`, 0, true},
+		{"absent", "", nil, 0, false},
+		{"kept version 2", `{"keyset":` + v2 + `,"keyset_version":2}`, nil, 2, false},
+		{"kept older than embedded", `{"keyset":` + v2 + `,"keyset_version":2}`, v3Keys, 3, false},
+		{"kept same as embedded", `{"keyset":` + v3 + `,"keyset_version":3}`, v3Keys, 3, false},
+		{"version mismatch", `{"keyset":` + v2 + `,"keyset_version":3}`, nil, 0, true},
+		{"not root-signed", `{"keyset":` + keySetEnv(t, key3(), rootKeyID, 2, key2Doc("")) + `,"keyset_version":2}`, nil, 0, true},
+		{"not json", `{`, nil, 0, true},
+		{"unknown member", `{"keyset":` + v2 + `,"keyset_version":2,"x":1}`, nil, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -518,6 +557,11 @@ func TestStateFailsClosed(t *testing.T) {
 				}
 			}
 
+			embeddedKeys := tc.embedded
+			if embeddedKeys == nil {
+				embeddedKeys = v01Keys
+			}
+
 			keys, err := feed.KeysInUse(embeddedKeys, home)
 
 			switch {
@@ -525,7 +569,141 @@ func TestStateFailsClosed(t *testing.T) {
 				t.Errorf("KeysInUse: keys %v, error %v; want no keys and an error", keys != nil, err)
 			case !tc.wantErr && (err != nil || keys.Version() != tc.wantVersion):
 				t.Errorf("KeysInUse: error %v; want the keys of version %d", err, tc.wantVersion)
+			case !tc.wantErr && tc.embedded != nil && keys != tc.embedded:
+				t.Error("KeysInUse: a kept key set that is not newer than the embedded one was used")
 			}
 		})
+	}
+}
+
+// loadInUse is the selection of LoadInUse for the embedded keys k, the embedded test feed and home.
+func loadInUse(t *testing.T, k *sign.FeedKeys, home string) state {
+	t.Helper()
+
+	s, diags, err := feed.LoadInUseWith(t.Context(), func() (*sign.FeedKeys, error) { return k, nil }, embedded(t), home, "2026-11-25")
+	if err != nil {
+		t.Fatalf("LoadInUse: %v", err)
+	}
+
+	st := state{Source: s.Source(), PublishedAt: s.PublishedAt(), Version: s.Version(), Entries: s.EntryCount()}
+	for _, d := range diags {
+		st.Codes = append(st.Codes, d.Code)
+	}
+
+	return st
+}
+
+// TestInUseEntryPointsRotateAndRevoke drives UpdateInUse and LoadInUse, the entry points of the feed update and of
+// the selection with rotation, from nothing but the embedded keys of the build: a feed of a second signing key is
+// installed and selected once the newer root-signed key set is fetched, and a later key set that revokes that key
+// makes the installed feed invalid at the next selection, without a new binary.
+func TestInUseEntryPointsRotateAndRevoke(t *testing.T) {
+	byKey2 := feedBy(t, key2(), key2ID, newFeedDate)
+	o := serveKeySet(t, keySetEnv(t, rootKey(), rootKeyID, 2, key2Doc("")), byKey2)
+	embeddedKeys := o.Keys
+
+	res, err := feed.UpdateInUseWith(t.Context(), o)
+	if err != nil || res.Version != 4 {
+		t.Fatalf("UpdateInUse with key set 2: result %+v, error %v; want feed version 4 installed", res, err)
+	}
+
+	// The embedded test feed is signed by the Scan v0.1 key, which key sets 2 and 3 no longer list: it is invalid
+	// under the keys in use from here on.
+	rotated := state{Source: feed.SourceUpdated, PublishedAt: newFeedDate, Version: 4, Entries: 1, Codes: []string{"feed_invalid"}}
+	if diff := cmp.Diff(rotated, loadInUse(t, embeddedKeys, o.Home)); diff != "" {
+		t.Errorf("LoadInUse after the rotation (-want +got):\n%s", diff)
+	}
+
+	revoking := serveKeySet(t, keySetEnv(t, rootKey(), rootKeyID, 3, key2Doc("2026-11-20T00:00:00.000Z")), byKey2)
+	revoking.Home, revoking.Keys = o.Home, embeddedKeys
+
+	if _, err := feed.UpdateInUseWith(t.Context(), revoking); !errors.Is(err, feed.ErrInvalid) {
+		t.Fatalf("UpdateInUse with the revoking key set 3: %v, want ErrInvalid for the feed of the revoked key", err)
+	}
+
+	// The installed feed of the revoked key is no longer used: no candidate verifies, so the selection reports both
+	// as feed_invalid and falls back (feed.DevelopmentFallback).
+	fallback := feed.DevelopmentFallback()
+	revoked := state{Source: fallback.Source(), PublishedAt: fallback.PublishedAt(), Version: fallback.Version(), Codes: []string{"feed_invalid", "feed_invalid"}}
+
+	if diff := cmp.Diff(revoked, loadInUse(t, embeddedKeys, o.Home)); diff != "" {
+		t.Errorf("LoadInUse after the revocation (-want +got):\n%s", diff)
+	}
+}
+
+// TestUpdateInUseRefusesBeforeTheFeed: a key set that the embedded root did not sign stops UpdateInUse before the
+// feed is requested, and nothing is written. Without certified keys nothing is requested at all.
+func TestUpdateInUseRefusesBeforeTheFeed(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		noKeys bool
+		want   error
+	}{
+		{name: "not root-signed", want: sign.ErrNotCertified},
+		{name: "no certified keys", noKeys: true, want: feed.ErrKeySetInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var feedRequests, requests atomic.Int32
+
+			keySet := keySetEnv(t, feedKey(), feedKeyID, 2, key2Doc(""))
+			byKey2 := feedBy(t, key2(), key2ID, newFeedDate)
+
+			o, _ := serve(t, func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+
+				if r.URL.Path == keySetPath {
+					_, _ = w.Write([]byte(keySet))
+					return
+				}
+
+				feedRequests.Add(1)
+				_, _ = w.Write([]byte(byKey2))
+			})
+			if tc.noKeys {
+				o.Keys = nil
+			}
+
+			if _, err := feed.UpdateInUseWith(t.Context(), o); !errors.Is(err, tc.want) {
+				t.Errorf("UpdateInUse: %v, want %v", err, tc.want)
+			}
+
+			if feedRequests.Load() != 0 || (tc.noKeys && requests.Load() != 0) {
+				t.Errorf("%d requests, %d for the feed; want the feed never requested", requests.Load(), feedRequests.Load())
+			}
+
+			if entries, _ := os.ReadDir(o.Home); len(entries) != 0 {
+				t.Errorf("%d entries written below home, want none", len(entries))
+			}
+		})
+	}
+}
+
+// TestLoadInUseFailsClosed: a development build (no embedded keys) gets the development fallback; a state.json
+// that does not verify is ErrKeys and no snapshot, never the embedded keys.
+func TestLoadInUseFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	noKeys := func() (*sign.FeedKeys, error) { return nil, sign.ErrNoEmbeddedKeys }
+
+	s, _, err := feed.LoadInUseWith(t.Context(), noKeys, nil, t.TempDir(), "2026-11-25")
+	if err != nil || s.Source() != feed.SourceEmbedded || s.StaleEvaluated() {
+		t.Errorf("development build: source %q, stale evaluated %t, error %v; want the development fallback",
+			s.Source(), s.StaleEvaluated(), err)
+	}
+
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "feed"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(statePath(home), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	keys := testKeys(t)
+
+	s, _, err = feed.LoadInUseWith(t.Context(), func() (*sign.FeedKeys, error) { return keys, nil }, embedded(t), home, "2026-11-25")
+	if !errors.Is(err, feed.ErrKeys) || s.Source() != "" {
+		t.Errorf("broken state.json: source %q, error %v; want ErrKeys and no snapshot", s.Source(), err)
 	}
 }
