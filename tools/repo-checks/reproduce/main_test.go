@@ -141,7 +141,8 @@ func TestMainWorkflow(t *testing.T) {
 		t.Errorf("workflow(good) = %d (%q, %q), want 0", code, stdout, stderr)
 	}
 
-	if code, stdout, _ := run(t, "workflow", "-file", bad); code != kit.ExitViolation || !strings.Contains(stdout, "release") {
-		t.Errorf("workflow(bad) = %d (%q), want 1 naming the job release", code, stdout)
+	const want = "job release: signs or publishes without needing the job rebuild"
+	if code, stdout, _ := run(t, "workflow", "-file", bad); code != kit.ExitViolation || !strings.Contains(stdout, want) {
+		t.Errorf("workflow(bad) = %d (%q), want 1 and %q", code, stdout, want)
 	}
 }

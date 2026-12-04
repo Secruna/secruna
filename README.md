@@ -185,9 +185,11 @@ See [SECURITY.md](SECURITY.md).
 ## Rebuilding a release
 
 Each release will carry `checksums-unsigned.txt`, the SHA-256 of the five binaries
-(darwin amd64 and arm64, linux amd64 and arm64, windows amd64) before signing. Use it to check that a
-release binary was built from the source of its tag. The macOS binaries change when they are signed and
-notarised, so the archives listed in `checksums.txt` cannot be compared with a rebuild.
+(darwin amd64 and arm64, linux amd64 and arm64, windows amd64) before signing. Use it to check that the
+source of a tag builds to the hashes in that list. The macOS binaries change when they are signed and
+notarised, so the archives listed in `checksums.txt` cannot be compared with a rebuild. The list is not
+covered by `checksums.txt` or its signature: a match shows that the tag reproduces the list you
+downloaded, not that the list or a published binary is authentic.
 
 To rebuild a release yourself you need Docker, a clone of this repository with its tags, and access to
 the Go module proxy. Download `checksums-unsigned.txt` from the release page, then run:

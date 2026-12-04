@@ -6,6 +6,7 @@ package reproduce_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -63,28 +64,50 @@ func TestRebuildGateAcceptsTheDesignedWorkflow(t *testing.T) {
 	}
 }
 
-// Each case is the designed workflow with one
-// defect, and the gate must report it.
+// Each case is the designed workflow with one defect, and the gate must
+// report it with the message of its own check (want, a substring of one
+// violation), so that a case cannot pass on a side effect of another check.
 func TestRebuildGateReportsEachDefect(t *testing.T) {
 	t.Parallel()
 
 	compare := "      - run: make rebuild-compare WANT=\"$RUNNER_TEMP/rebuild.sums\"\n"
+	buildCompare := "      - run: make rebuild-compare WANT=\"$RUNNER_TEMP/build.sums\"\n"
+	negctl := "      - run: make rebuild-negctl WANT=\"$RUNNER_TEMP/build.sums\"\n"
+	releaseNeeds := "    needs: [tag, rebuild]\n"
+	rebuildNoCompare := "job rebuild: runs no make rebuild-compare"
+	signsEarly := "job release: signs or publishes npm packages before make rebuild-compare"
 
-	for name, tc := range map[string]struct{ old, replacement string }{
-		"no rebuild job":                 {"  rebuild:\n", "  rebuilt:\n"},
-		"rebuild on the same arch":       {"runs-on: ubuntu-24.04-arm", "runs-on: ubuntu-24.04"},
-		"rebuild without the build":      {"    needs: build\n", ""},
-		"rebuild needs no build":         {"    needs: build\n", "    needs: tag\n"},
-		"build on the arm runner":        {"  build:\n    runs-on: ubuntu-24.04\n", "  build:\n    runs-on: ubuntu-24.04-arm\n"},
-		"rebuild does not compare":       {"      - run: make rebuild-compare WANT=\"$RUNNER_TEMP/build.sums\"\n", ""},
-		"comparison only in a comment":   {"      - run: make rebuild-compare WANT=\"$RUNNER_TEMP/build.sums\"", "      - run: |\n          # make rebuild-compare"},
-		"rebuild without negative ctl":   {"      - run: make rebuild-negctl WANT=\"$RUNNER_TEMP/build.sums\"\n", ""},
-		"signing before rebuild":         {"needs: [tag, rebuild]", "needs: [tag]"},
-		"signing that always runs":       {"needs: [tag, rebuild]\n", "needs: [tag, rebuild]\n    if: ${{ always() }}\n"},
-		"signing without own comparison": {compare, ""},
-		"comparison after the signature": {compare + "      - run: bin/cosign sign-blob", "      - run: bin/cosign sign-blob --yes x\n" + compare + "      - run: bin/cosign sign-blob"},
-		"publishing outside the chain":   {"    needs: [release]\n", "    needs: [tag]\n"},
-		"needs that is not a list":       {"needs: [tag, rebuild]", "needs: {tag: rebuild}"},
+	for name, tc := range map[string]struct{ old, replacement, want string }{
+		"no rebuild job":                 {"  rebuild:\n", "  rebuilt:\n", "release.yml has no job rebuild"},
+		"rebuild on the same arch":       {"runs-on: ubuntu-24.04-arm", "runs-on: ubuntu-24.04", "job rebuild: runs-on must be ubuntu-24.04-arm"},
+		"rebuild without the build":      {"    needs: build\n", "", "job rebuild: needs no job that runs make release-sums"},
+		"rebuild needs no build":         {"    needs: build\n", "    needs: tag\n", "job rebuild: needs no job that runs make release-sums"},
+		"build on the arm runner":        {"  build:\n    runs-on: ubuntu-24.04\n", "  build:\n    runs-on: ubuntu-24.04-arm\n", "job rebuild: needs no job that runs make release-sums"},
+		"rebuild does not compare":       {buildCompare, "", rebuildNoCompare},
+		"comparison only in a comment":   {buildCompare, "      - run: |\n          # make rebuild-compare\n", rebuildNoCompare},
+		"comparison or true":             {buildCompare, "      - run: make rebuild-compare WANT=\"$RUNNER_TEMP/build.sums\" || true\n", rebuildNoCompare},
+		"comparison ignoring errors":     {buildCompare, "      - run: make -i rebuild-compare WANT=\"$RUNNER_TEMP/build.sums\"\n", rebuildNoCompare},
+		"comparison with trailing flag":  {buildCompare, "      - run: make rebuild-compare WANT=\"$RUNNER_TEMP/build.sums\" -i\n", rebuildNoCompare},
+		"comparison continue-on-error":   {buildCompare, "      - continue-on-error: true\n        run: make rebuild-compare WANT=\"$RUNNER_TEMP/build.sums\"\n", rebuildNoCompare},
+		"comparison continue-on-error x": {buildCompare, "      - continue-on-error: ${{ true }}\n        run: make rebuild-compare WANT=\"$RUNNER_TEMP/build.sums\"\n", rebuildNoCompare},
+		"comparison if false":            {buildCompare, "      - if: false\n        run: make rebuild-compare WANT=\"$RUNNER_TEMP/build.sums\"\n", rebuildNoCompare},
+		"comparison in another shell":    {buildCompare, "      - shell: bash {0}\n        run: make rebuild-compare WANT=\"$RUNNER_TEMP/build.sums\"\n", rebuildNoCompare},
+		"comparison after set +e":        {buildCompare, "      - run: |\n          set +e\n          make rebuild-compare WANT=\"$RUNNER_TEMP/build.sums\"\n", rebuildNoCompare},
+		"rebuild job continue-on-error":  {"    runs-on: ubuntu-24.04-arm\n", "    runs-on: ubuntu-24.04-arm\n    continue-on-error: true\n", "job rebuild: continue-on-error"},
+		"rebuild without negative ctl":   {negctl, "", "job rebuild: runs no make rebuild-negctl"},
+		"negative control or true":       {negctl, "      - run: make rebuild-negctl WANT=\"$RUNNER_TEMP/build.sums\" || true\n", "job rebuild: runs no make rebuild-negctl"},
+		"signing before rebuild":         {releaseNeeds, "    needs: [tag]\n", "job release: signs or publishes without needing the job rebuild"},
+		"signing that always runs":       {releaseNeeds, releaseNeeds + "    if: ${{ always() }}\n", "job release: signs or publishes and runs on always()"},
+		"signing that runs on failure":   {releaseNeeds, releaseNeeds + "    if: ${{ failure() }}\n", "job release: signs or publishes and runs on always()"},
+		"signing that runs on cancel":    {releaseNeeds, releaseNeeds + "    if: ${{ cancelled() }}\n", "job release: signs or publishes and runs on always()"},
+		"signing continue-on-error":      {releaseNeeds, releaseNeeds + "    continue-on-error: true\n", "job release: signs or publishes with continue-on-error"},
+		"signing without own comparison": {compare, "", signsEarly},
+		"comparison after the signature": {compare + "      - run: bin/cosign sign-blob", "      - run: bin/cosign sign-blob --yes x\n" + compare + "      - run: bin/cosign sign-blob", signsEarly},
+		"signature on a continued line":  {compare + "      - run: bin/cosign sign-blob", "      - run: |\n          bin/cosign \\\n            sign-blob --yes x\n" + compare + "      - run: bin/cosign sign-blob", signsEarly},
+		"own comparison or true":         {compare, "      - run: make rebuild-compare WANT=\"$RUNNER_TEMP/rebuild.sums\" || true\n", signsEarly},
+		"own comparison if false":        {compare, "      - if: false\n        run: make rebuild-compare WANT=\"$RUNNER_TEMP/rebuild.sums\"\n", signsEarly},
+		"publishing outside the chain":   {"    needs: [release]\n", "    needs: [tag]\n", "job npm-publish: signs or publishes without needing the job rebuild"},
+		"needs that is not a list":       {"needs: [tag, rebuild]", "needs: {tag: rebuild}", "job release: needs must be a job id or a list of job ids"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -94,10 +117,24 @@ func TestRebuildGateReportsEachDefect(t *testing.T) {
 			}
 
 			got, err := reproduce.CheckWorkflow([]byte(strings.Replace(goodWorkflow, tc.old, tc.replacement, 1)))
-			if err != nil || len(got) == 0 {
-				t.Fatalf("CheckWorkflow() = %v, %v; want a violation", got, err)
+			if err != nil || !slices.ContainsFunc(got, func(v string) bool { return strings.Contains(v, tc.want) }) {
+				t.Fatalf("CheckWorkflow() = %q, %v; want a violation containing %q", got, err, tc.want)
 			}
 		})
+	}
+}
+
+// A step that must not stop the job is fine when it is not the only
+// comparison: the gate counts the binding one.
+func TestRebuildGateAcceptsAnExtraConditionalComparison(t *testing.T) {
+	t.Parallel()
+
+	compare := "      - run: make rebuild-compare WANT=\"$RUNNER_TEMP/rebuild.sums\"\n"
+	extra := "      - if: ${{ vars.RELEASE_MODE == 'public' }}\n        run: make rebuild-compare WANT=\"$RUNNER_TEMP/image.sums\" || true\n"
+
+	got, err := reproduce.CheckWorkflow([]byte(strings.Replace(goodWorkflow, compare, extra+compare, 1)))
+	if err != nil || len(got) != 0 {
+		t.Fatalf("CheckWorkflow() = %q, %v; want no violation", got, err)
 	}
 }
 

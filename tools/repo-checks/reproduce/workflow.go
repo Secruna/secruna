@@ -20,40 +20,91 @@ const (
 	rebuildJob    = "rebuild"
 )
 
+// bindingRule says when a comparison counts: when its failure fails the job.
+const bindingRule = " (alone on its line, in a step without if:, continue-on-error, shell: or set +e)"
+
 var (
 	npmCommand     = regexp.MustCompile(`\bnpm\s+publish\b`)
 	buildCommand   = regexp.MustCompile(`\bgoreleaser\s+(release|build)\b`)
 	signCommand    = regexp.MustCompile(`\bcosign\s+sign`)
 	publishCommand = regexp.MustCompile(`\bgh\s+release\s+(create|upload|edit)\b|\bnpm\s+publish\b`)
 	sumsCommand    = regexp.MustCompile(`\bmake\s+release-sums\b`)
-	compareCommand = regexp.MustCompile(`\bmake\s+rebuild-compare\b`)
-	negctlCommand  = regexp.MustCompile(`\bmake\s+rebuild-negctl\b`)
 	statusFunction = regexp.MustCompile(`\b(always|failure|cancelled)\s*\(`)
+	// The make command alone on its line, so that no `|| true`, `-i`, `-k`
+	// or `&` can absorb its exit code.
+	compareCommand = regexp.MustCompile(`^make\s+rebuild-compare(\s+WANT=("[^"]*"|[^\s;&|]+))?$`)
+	negctlCommand  = regexp.MustCompile(`^make\s+rebuild-negctl(\s+WANT=("[^"]*"|[^\s;&|]+))?$`)
+	errexitOff     = regexp.MustCompile(`\bset\s+\+[a-zA-Z]*e`)
 )
 
+type workflowStep struct {
+	If              string `yaml:"if"`
+	Shell           string `yaml:"shell"`
+	ContinueOnError any    `yaml:"continue-on-error"`
+	Run             string `yaml:"run"`
+}
+
+// binding reports whether a failing command of the step fails the job: no
+// if:, no continue-on-error other than false, the default shell (bash -e)
+// and no set +e.
+func (s workflowStep) binding() bool {
+	return !continues(s.ContinueOnError) && strings.TrimSpace(s.If) == "" && s.Shell == "" &&
+		!errexitOff.MatchString(s.Run)
+}
+
 type workflowJob struct {
-	RunsOn any    `yaml:"runs-on"`
-	Needs  any    `yaml:"needs"`
-	If     string `yaml:"if"`
-	Steps  []struct {
-		Run string `yaml:"run"`
-	} `yaml:"steps"`
+	RunsOn          any            `yaml:"runs-on"`
+	Needs           any            `yaml:"needs"`
+	If              string         `yaml:"if"`
+	ContinueOnError any            `yaml:"continue-on-error"`
+	Steps           []workflowStep `yaml:"steps"`
+}
+
+// shellLine is one command line of a run: step; binding is true when the
+// step's failure fails the job.
+type shellLine struct {
+	text    string
+	binding bool
 }
 
 // lines returns the shell lines of the job's run: steps in order, without
-// comment lines.
-func (j workflowJob) lines() []string {
-	var lines []string
+// comment lines, with backslash continuations joined.
+func (j workflowJob) lines() []shellLine {
+	var lines []shellLine
 
 	for _, step := range j.Steps {
+		binding, pending := step.binding(), ""
+
 		for _, line := range strings.Split(step.Run, "\n") {
-			if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
-				lines = append(lines, line)
+			line = strings.TrimSpace(line)
+			if pending == "" && (line == "" || strings.HasPrefix(line, "#")) {
+				continue
 			}
+
+			if cut, ok := strings.CutSuffix(line, `\`); ok {
+				pending += cut + " "
+
+				continue
+			}
+
+			lines = append(lines, shellLine{text: pending + line, binding: binding})
+			pending = ""
+		}
+
+		if pending != "" {
+			lines = append(lines, shellLine{text: strings.TrimSpace(pending), binding: binding})
 		}
 	}
 
 	return lines
+}
+
+// stops reports whether some line runs the command of pattern so that its
+// failure stops the job.
+func stops(lines []shellLine, pattern *regexp.Regexp) bool {
+	return slices.ContainsFunc(lines, func(line shellLine) bool {
+		return line.binding && pattern.MatchString(line.text)
+	})
 }
 
 func (j workflowJob) runsOn(label string) bool {
@@ -62,15 +113,23 @@ func (j workflowJob) runsOn(label string) bool {
 	return ok && value == label
 }
 
+// continues reports whether a continue-on-error value lets the run go on
+// after a failure: anything but absent or false (an expression included).
+func continues(value any) bool {
+	set, ok := value.(bool)
+
+	return value != nil && (!ok || set)
+}
+
 // CheckWorkflow returns the violations of the rebuild gate in release.yml
 // (sdl.md §5.3): the job rebuild runs on
 // ubuntu-24.04-arm, needs a job that runs `make release-sums` on
 // ubuntu-24.04 and runs `make
-// rebuild-compare` and `make rebuild-negctl`; every job that signs or
-// publishes has rebuild among its needs (directly or through other jobs),
-// does not run on always(), failure() or cancelled(), and runs `make
-// rebuild-compare` on its own build before its first signature. A workflow
-// that does not parse is an error.
+// rebuild-compare` and `make rebuild-negctl` so that a failure stops it;
+// every job that signs or publishes has rebuild among its needs (directly or
+// through other jobs), does not run on always(), failure() or cancelled() or
+// with continue-on-error, and runs `make rebuild-compare` on its own build
+// before its first signature. A workflow that does not parse is an error.
 func CheckWorkflow(content []byte) ([]string, error) {
 	var workflow struct {
 		Jobs map[string]workflowJob `yaml:"jobs"`
@@ -101,6 +160,7 @@ func CheckWorkflow(content []byte) ([]string, error) {
 	}
 
 	slices.Sort(ids)
+	slices.Sort(violations)
 
 	violations = append(violations, checkRebuild(workflow.Jobs, needs)...)
 
@@ -124,20 +184,26 @@ func checkRebuild(jobs map[string]workflowJob, needs map[string][]string) []stri
 	}
 
 	builds := func(id string) bool {
-		return jobs[id].runsOn(buildRunner) && slices.ContainsFunc(jobs[id].lines(), sumsCommand.MatchString)
+		return jobs[id].runsOn(buildRunner) && slices.ContainsFunc(jobs[id].lines(), func(line shellLine) bool {
+			return sumsCommand.MatchString(line.text)
+		})
 	}
 
 	if !slices.ContainsFunc(needs[rebuildJob], builds) {
 		violations = append(violations, "job rebuild: needs no job that runs make release-sums on "+buildRunner+" to compare with")
 	}
 
-	lines := rebuild.lines()
-	if !slices.ContainsFunc(lines, compareCommand.MatchString) {
-		violations = append(violations, "job rebuild: runs no make rebuild-compare")
+	if continues(rebuild.ContinueOnError) {
+		violations = append(violations, "job rebuild: continue-on-error lets the release go on after a difference")
 	}
 
-	if !slices.ContainsFunc(lines, negctlCommand.MatchString) {
-		violations = append(violations, "job rebuild: runs no make rebuild-negctl (negative control)")
+	lines := rebuild.lines()
+	if !stops(lines, compareCommand) {
+		violations = append(violations, "job rebuild: runs no make rebuild-compare"+bindingRule)
+	}
+
+	if !stops(lines, negctlCommand) {
+		violations = append(violations, "job rebuild: runs no make rebuild-negctl (negative control)"+bindingRule)
 	}
 
 	return violations
@@ -148,24 +214,26 @@ func checkSigner(id string, job workflowJob, needs map[string][]string) []string
 	npmCompared := false
 
 	for _, line := range job.lines() {
+		binds := line.binding && compareCommand.MatchString(line.text)
+
 		// npm ships the unsigned build; a later build invalidates its comparison.
 		// The macOS signing run has a separate signed-archive check in release.yml.
-		if buildCommand.MatchString(line) {
+		if buildCommand.MatchString(line.text) {
 			npmCompared = false
 		}
 
-		if npmCommand.MatchString(line) {
+		if npmCommand.MatchString(line.text) {
 			early = early || !npmCompared
 		}
 
-		if signCommand.MatchString(line) {
+		if signCommand.MatchString(line.text) {
 			early = early || !compared
 			signs = true
 		}
 
-		publishes = publishes || publishCommand.MatchString(line)
-		compared = compared || compareCommand.MatchString(line)
-		npmCompared = npmCompared || compareCommand.MatchString(line)
+		publishes = publishes || publishCommand.MatchString(line.text)
+		compared = compared || binds
+		npmCompared = npmCompared || binds
 	}
 
 	if !signs && !publishes {
@@ -182,8 +250,12 @@ func checkSigner(id string, job workflowJob, needs map[string][]string) []string
 		violations = append(violations, "job "+id+": signs or publishes and runs on always(), failure() or cancelled()")
 	}
 
+	if continues(job.ContinueOnError) {
+		violations = append(violations, "job "+id+": signs or publishes with continue-on-error")
+	}
+
 	if early {
-		violations = append(violations, "job "+id+": signs or publishes npm packages before make rebuild-compare has compared its own binaries")
+		violations = append(violations, "job "+id+": signs or publishes npm packages before make rebuild-compare has compared its own binaries"+bindingRule)
 	}
 
 	return violations

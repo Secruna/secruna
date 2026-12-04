@@ -431,6 +431,11 @@ func main() {
 		}
 	}
 
+	// GoReleaser's metadata.json, from which rebuild-negctl reads the version
+	// and the commit of the build it relinks.
+	writeFile(t, repo, filepath.Join("dist", "release", "metadata.json"),
+		[]byte(`{"project_name":"secruna","version":"0.0.0-SNAPSHOT","commit":"`+fullCommit+`"}`+"\n"), 0o644)
+
 	// Copy the prebuilt reproduce binary to .cache/bin/reproduce and run real
 	// Makefile targets with GOTOOLCHAIN=local and a no-op reproduce-tool build.
 	copyRepoFile(t, reproduceBin, repo, filepath.Join(".cache", "bin", "reproduce"), 0o755)
@@ -511,5 +516,31 @@ exec "`+goBin+`" "$@"
 		if out, err := runMake(target, "GO=true"); err == nil {
 			t.Fatalf("make %s without WANT succeeded:\n%s", target, out)
 		}
+	}
+
+	// 6. The control must catch the host name, not any relink difference: a go
+	// that drops the host name from main.date (so the host name never reaches
+	// the binary) makes the host-name relink equal the release build, and
+	// rebuild-negctl must fail.
+	writeFile(t, goWrapperDir, "go-hostless", []byte(`#!/bin/sh
+set -eu
+for arg in "$@"; do
+	shift
+	case "$arg" in
+	*tools/repo-checks/reproduce*) exit 0 ;;
+	*main.date=*) arg=$(printf '%s' "$arg" | sed 's/main\.date=[^ ]*/main.date=2026-01-02T03:04:05Z/') ;;
+	esac
+	set -- "$@" "$arg"
+done
+exec "`+goBin+`" "$@"
+`), 0o755)
+
+	out, err = runMake("rebuild-negctl", "GO="+filepath.Join(goWrapperDir, "go-hostless"), "WANT="+wantFile)
+	if err == nil {
+		t.Fatalf("make rebuild-negctl passed although the host name does not change the binary:\n%s", out)
+	}
+
+	if !strings.Contains(out, "rebuild-negctl: the host name does not change linux/amd64") {
+		t.Errorf("make rebuild-negctl output = %q, want the host name named as the missing difference", out)
 	}
 }

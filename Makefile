@@ -410,22 +410,32 @@ rebuild-compare: reproduce-tool ## compare the five unsigned binaries of dist/re
 	@if [ -z "$(WANT)" ]; then echo "rebuild-compare: WANT=<checksums-unsigned.txt> is required"; exit 2; fi
 	@"$(REPRODUCE)" compare -want "$(WANT)" -dist $(RELEASE_DIST)
 
-# Negative control of rebuild-compare: dist/release with linux/amd64 relinked with the build host name
-# as its date must fail the comparison with exit code 1 and name linux/amd64. The relinked binary also
-# lacks main.version (a -trimpath build does not record its -ldflags, so the value cannot be read back).
+# Negative control of rebuild-compare. linux/amd64 of dist/release is relinked twice with the flags and
+# values of .goreleaser.yaml (version and commit from metadata.json, the commit date in UTC): first as
+# released, which must compare 5/5 identical, then with the build host name as main.date, which must
+# fail with exit code 1 and name linux/amd64 alone. So the host name, and nothing else, is what fails.
 rebuild-negctl: reproduce-tool ## negative control: a linux/amd64 binary that embeds the host name must fail rebuild-compare, named
 	@if [ -z "$(WANT)" ]; then echo "rebuild-negctl: WANT=<checksums-unsigned.txt> is required"; exit 2; fi
 	@rm -rf .cache/rebuild-negctl && mkdir -p .cache/rebuild-negctl
 	@for dir in $(RELEASE_DIST)/secruna_*/; do cp -R "$${dir%/}" .cache/rebuild-negctl/ || exit 2; done
-	@bin=$$(ls -d .cache/rebuild-negctl/secruna_linux_amd64*/secruna) || exit 2; \
-		host=$$(hostname); echo "== rebuild-negctl: relink linux/amd64 with main.date set to the host name"; \
-		GOWORK=off GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false \
-			-ldflags "-s -w -X main.commit=$(COMMIT) -X main.date=$$host" -o "$$bin" ./cmd/secruna || exit 2
-	@out=$$("$(REPRODUCE)" compare -want "$(WANT)" -dist .cache/rebuild-negctl); code=$$?; echo "$$out"; \
-		if [ "$$code" -ne 1 ]; then echo "rebuild-negctl: compare exited with $$code, want 1"; exit 1; fi; \
-		case "$$out" in \
-		*"DIFFERENT linux/amd64"*"4/5 identical"*) echo "rebuild-negctl: the host-name build fails the comparison and is named" ;; \
-		*) echo "rebuild-negctl: expected only linux/amd64 to differ (4/5 identical)"; exit 1 ;; \
+	@set -e; bin=$$(ls -d .cache/rebuild-negctl/secruna_linux_amd64*/secruna); \
+		version=$$(jq -er .version $(RELEASE_DIST)/metadata.json); commit=$$(jq -er .commit $(RELEASE_DIST)/metadata.json); \
+		date=$$(TZ=UTC0 git show -s --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd "$$commit^{commit}"); \
+		host=$$(hostname); test -n "$$host" && test "$$host" != "$$date"; \
+		relink() { GOWORK=off GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false \
+			-mod=readonly -ldflags "-s -w -X main.version=$$version -X main.commit=$$commit -X main.date=$$1" -o "$$bin" ./cmd/secruna; }; \
+		echo "== rebuild-negctl: relink linux/amd64 as released (main.date $$date)"; relink "$$date"; \
+		code=0; out=$$("$(REPRODUCE)" compare -want "$(WANT)" -dist .cache/rebuild-negctl) || code=$$?; echo "$$out"; \
+		case "$$code:$$out" in \
+		0:*"5/5 identical"*) ;; \
+		*) echo "rebuild-negctl: the relink as released does not reproduce the build, so the control cannot single out the host name"; exit 1 ;; \
+		esac; \
+		echo "== rebuild-negctl: relink linux/amd64 with main.date set to the host name"; relink "$$host"; \
+		code=0; out=$$("$(REPRODUCE)" compare -want "$(WANT)" -dist .cache/rebuild-negctl) || code=$$?; echo "$$out"; \
+		case "$$code:$$out" in \
+		0:*) echo "rebuild-negctl: the host name does not change linux/amd64; the control would not catch it"; exit 1 ;; \
+		1:*"DIFFERENT linux/amd64"*"4/5 identical"*) echo "rebuild-negctl: the host-name build fails the comparison and is named" ;; \
+		*) echo "rebuild-negctl: compare exited with $$code; expected only linux/amd64 to differ (4/5 identical)"; exit 1 ;; \
 		esac
 
 # The rebuild job on one machine: a GoReleaser snapshot of HEAD (the pinned GoReleaser, the dist layout
