@@ -107,8 +107,10 @@ report:
     kind: { from: branch, upload: true }
 tests:
   - { case: tp-1-claude-pretooluse-fail-open, kind: true_positive, description: "Claude Code PreToolUse command hook without onFailure and PermissionRequest http hook with onFailure continue are low; the blocking hook and the PostToolUse formatter are not findings" }
-  - { case: tp-3-disable-all-hooks-with-guard, kind: true_positive, description: "disableAllHooks true in project settings that configure a blocking PreToolUse hook is medium; a Codex PreToolUse hook is an info note (no fail-closed option), its Stop hook is not a finding" }
-  - { case: tp-4-disable-all-hooks-no-guard, kind: true_positive, description: "disableAllHooks true with only a PostToolUse formatter is low (Cursor and Copilot hooks do not raise it); Cursor beforeShellExecution without failClosed and beforeReadFile with failClosed false are low, failClosed true and afterFileEdit are not findings, a non-boolean failClosed is not assessed; the Copilot preToolUse hook is low (fail-open on timeout, D-12), sessionStart is not a finding" }
+  - { case: tp-2-cursor-fail-open, kind: true_positive, description: "Cursor beforeShellExecution without failClosed and beforeReadFile with failClosed false are low; failClosed true and afterFileEdit are not findings; a non-boolean failClosed is not assessed" }
+  - { case: tp-3-disable-all-hooks-with-guard, kind: true_positive, description: "disableAllHooks true in project settings that configure a blocking PreToolUse hook is medium" }
+  - { case: tp-4-disable-all-hooks-no-guard, kind: true_positive, description: "disableAllHooks true with only a PostToolUse formatter is low" }
+  - { case: tp-5-copilot-and-codex, kind: true_positive, description: "Copilot preToolUse hook is low (fail-open on timeout, D-12); Codex PreToolUse hook is an info note (no fail-closed option); Stop and sessionStart are not findings" }
   - { case: tn-1-posttooluse-formatter, kind: true_negative, description: "Claude Code PostToolUse formatter and Stop hooks are not findings" }
-  - { case: tn-2-fail-closed-everywhere, kind: true_negative, description: "onFailure block on Claude Code pre-execution hooks and disableAllHooks false: no finding" }
-  - { case: tn-3-not-pre-execution, kind: true_negative, description: "Cursor afterShellExecution and prompt hooks are not pre-execution" }
+  - { case: tn-2-fail-closed-everywhere, kind: true_negative, description: "onFailure block on Claude Code pre-execution hooks, failClosed true on Cursor, disableAllHooks false: no finding" }
+  - { case: tn-3-not-pre-execution, kind: true_negative, description: "Cursor afterShellExecution and prompt hooks, Copilot sessionStart and Codex Stop hooks are not pre-execution" }

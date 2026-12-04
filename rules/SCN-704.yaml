@@ -65,8 +65,8 @@ report:
     kind: { from: branch, upload: true }
 tests:
   - { case: tp-1-claude-and-mcp-unowned, kind: true_positive, description: ".claude/ and .mcp.json with a CODEOWNERS covering only src/: one finding listing both paths, fingerprint anchor unit:" }
-  - { case: tp-2-agent-workflow-unowned, kind: true_positive, description: "A workflow with an agent step in an unowned workflow path: one finding at the workflow file" }
-  - { case: tp-3-last-match-no-owner, kind: true_positive, description: "A later CODEOWNERS line without owners wins over the catch-all: .codex/ is unowned" }
+  - { case: tp-2-agent-workflow-unowned, kind: true_positive, description: "Unowned Copilot instructions and a workflow with an agent step: one finding, the workflow in related_locations; the owned .claude/ is not listed" }
+  - { case: tp-3-last-match-no-owner, kind: true_positive, description: "A later CODEOWNERS line without owners wins over the catch-all: .codex/ is unowned, .mcp.json is not listed" }
   - { case: tn-1-claude-and-mcp-owned, kind: true_negative, description: "CODEOWNERS covers .claude/ and .mcp.json: no finding" }
-  - { case: tn-2-catch-all-owner, kind: true_negative, description: "A catch-all owner in docs/CODEOWNERS covers the agent workflow" }
-  - { case: tn-3-no-agent-config, kind: true_negative, description: "A unit with a CODEOWNERS file and no agent configuration has no finding" }
+  - { case: tn-2-catch-all-owner, kind: true_negative, description: "A catch-all owner in docs/CODEOWNERS covers Copilot instructions, .codex/ and the agent workflow" }
+  - { case: tn-3-no-agent-config, kind: true_negative, description: "Unowned files that are not agent configuration and a workflow without an agent step are not findings" }

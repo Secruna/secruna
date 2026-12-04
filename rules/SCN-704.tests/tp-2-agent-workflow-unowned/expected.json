@@ -4,12 +4,15 @@
     "severity": "low",
     "fingerprint": "sha256:5ea93d62a06245a7c7f06f1b94742fe57dfac0cc4c7cc7c21c88ecd68a91ad13",
     "location": {
-      "path": ".github/workflows/review.yml",
+      "path": ".github/copilot-instructions.md",
       "start_line": 1
     },
+    "related_locations": [
+      { "path": ".github/workflows/review.yml", "start_line": 1 }
+    ],
     "evidence": {
-      "unprotected_paths": [".github/workflows/review.yml"],
-      "kind": ["workflow"],
+      "unprotected_paths": [".github/copilot-instructions.md", ".github/workflows/review.yml"],
+      "kind": ["file", "workflow"],
       "severity_modifiers": []
     }
   }

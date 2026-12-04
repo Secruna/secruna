@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      { "command": "./scripts/shell-guard.sh", "failClosed": true }
+    ]
+  }
+}

@@ -1,0 +1,34 @@
+[
+  {
+    "rule_id": "SCN-705",
+    "severity": "low",
+    "client": "cursor",
+    "location": {
+      "path": ".cursor/hooks.json"
+    },
+    "evidence": {
+      "client": "cursor",
+      "event": "beforeShellExecution",
+      "handler": "./scripts/shell-guard.sh",
+      "fail_closed": false,
+      "kind": "cursor",
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-705",
+    "severity": "low",
+    "client": "cursor",
+    "location": {
+      "path": ".cursor/hooks.json"
+    },
+    "evidence": {
+      "client": "cursor",
+      "event": "beforeReadFile",
+      "handler": "./scripts/read-guard.sh",
+      "fail_closed": false,
+      "kind": "cursor",
+      "severity_modifiers": []
+    }
+  }
+]

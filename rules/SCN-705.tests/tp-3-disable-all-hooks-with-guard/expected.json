@@ -20,28 +20,5 @@
         }
       ]
     }
-  },
-  {
-    "rule_id": "SCN-705",
-    "severity": "info",
-    "client": "codex",
-    "location": {
-      "path": ".codex/hooks.json"
-    },
-    "evidence": {
-      "client": "codex",
-      "event": "PreToolUse",
-      "handler": "bash .codex/hooks/guard.sh",
-      "fail_closed": "unsupported",
-      "kind": "codex",
-      "severity_modifiers": [
-        {
-          "modifier": "case:codex-note",
-          "from": "low",
-          "to": "info",
-          "note": "Codex documents no fail-closed option: treat its hooks as visibility, not as a gate."
-        }
-      ]
-    }
   }
 ]
