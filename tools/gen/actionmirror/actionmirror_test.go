@@ -46,7 +46,7 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	case "ok":
 		args := os.Args[1:]
-		want := []string{"verify-blob", "--bundle", "", "--certificate-identity-regexp", signerIdentity, "--certificate-oidc-issuer", signerIssuer, ""}
+		want := []string{"verify-blob", "--bundle", "", "--certificate-identity-regexp", releaseIdentity("0.1.0"), "--certificate-oidc-issuer", signerIssuer, ""}
 
 		if len(args) != len(want) || !strings.HasSuffix(args[2], bundleName) || !strings.HasSuffix(args[7], sumsName) {
 			os.Exit(3)
@@ -132,7 +132,7 @@ func offline(t *testing.T, verify error) Deps {
 	t.Helper()
 
 	return Deps{
-		Verify: func(context.Context, string, string) error { return verify },
+		Verify: func(context.Context, string, string, string) error { return verify },
 		Git: func(_ context.Context, _ []string, args ...string) (string, error) {
 			t.Errorf("git was called: %v", args)
 
@@ -289,6 +289,40 @@ func TestChecksumsFromVerifiedInputOnly(t *testing.T) {
 				t.Errorf("the output directory exists after a refusal")
 			}
 		})
+	}
+}
+
+// TestVerifiedBytesAreTheBytesUsed: the signature is checked on a private copy
+// against the identity of this release's tag, and the lines written are the
+// verified bytes even when the release's file changes after the check.
+func TestVerifiedBytesAreTheBytesUsed(t *testing.T) {
+	release, lines := fakeRelease(t, "0.1.0", true)
+	_, other := fakeRelease(t, "0.1.0", true)
+	other[0] = strings.Repeat("f", 64) + other[0][64:]
+	opts := options(release, filepath.Join(t.TempDir(), "mirror"))
+
+	deps := offline(t, nil)
+	deps.Verify = func(_ context.Context, sums, bundle, identity string) error {
+		if filepath.Dir(sums) == filepath.Clean(release) || filepath.Dir(bundle) == filepath.Clean(release) {
+			t.Errorf("cosign got the release's own files, not a private copy: %s %s", sums, bundle)
+		}
+
+		if identity != releaseIdentity("0.1.0") || !strings.HasSuffix(identity, `@refs/tags/v0\.1\.0$`) {
+			t.Errorf("identity %q is not bound to the tag v0.1.0", identity)
+		}
+
+		// The release directory changes after the check: the change must not be used.
+		writeFile(t, filepath.Join(release, sumsName), strings.Join(other, "\n")+"\n")
+
+		return nil
+	}
+
+	if err := Mirror(context.Background(), opts, deps, &bytes.Buffer{}); err != nil {
+		t.Fatalf("Mirror: %v", err)
+	}
+
+	if diff := cmp.Diff(lines, dataLines(t, filepath.Join(opts.Out, sumsName))); diff != "" {
+		t.Errorf("checksums.txt is not the verified bytes (-want +got):\n%s", diff)
 	}
 }
 
@@ -594,17 +628,21 @@ func TestCosignVerifier(t *testing.T) {
 
 	t.Setenv(fakeCosign, "ok")
 
-	if err := cosignVerifier(self)(context.Background(), sums, bundle); err != nil {
+	if err := cosignVerifier(self)(context.Background(), sums, bundle, releaseIdentity("0.1.0")); err != nil {
 		t.Errorf("verification with the expected arguments: %v", err)
+	}
+
+	if err := cosignVerifier(self)(context.Background(), sums, bundle, releaseIdentity("0.1.1")); err == nil {
+		t.Errorf("the identity of another release was passed to cosign and accepted")
 	}
 
 	t.Setenv(fakeCosign, "fail")
 
-	if err := cosignVerifier(self)(context.Background(), sums, bundle); err == nil {
+	if err := cosignVerifier(self)(context.Background(), sums, bundle, releaseIdentity("0.1.0")); err == nil {
 		t.Errorf("a failing cosign was accepted")
 	}
 
-	if err := cosignVerifier(filepath.Join(release, "no-cosign"))(context.Background(), sums, bundle); err == nil {
+	if err := cosignVerifier(filepath.Join(release, "no-cosign"))(context.Background(), sums, bundle, releaseIdentity("0.1.0")); err == nil {
 		t.Errorf("an absent cosign was accepted")
 	}
 }
@@ -891,6 +929,58 @@ func TestRun(t *testing.T) {
 	}
 }
 
+// TestRunVerifiesThroughCosign: the command line verifies a signed release
+// with the cosign named by --cosign (this test binary standing in for it);
+// a cosign that refuses, or none at all, refuses the release.
+func TestRunVerifiesThroughCosign(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatalf("executable: %v", err)
+	}
+
+	release, lines := fakeRelease(t, "0.1.0", true)
+	pin := "github/codeql-action@v4=" + pinnedSHA
+
+	tests := []struct {
+		name, mode, cosign string
+		want               int
+	}{
+		{name: "cosign verifies", mode: "ok", cosign: self, want: 0},
+		{name: "cosign refuses", mode: "fail", cosign: self, want: 1},
+		{name: "no cosign", mode: "ok", cosign: filepath.Join(release, "no-cosign"), want: 1},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv(fakeCosign, test.mode)
+
+			out := filepath.Join(t.TempDir(), "mirror")
+			args := []string{
+				"--dry-run", "--source", filepath.Join(repo, "integrations", "scan-action"), "--out", out,
+				"--release", release, "--version", "0.1.0", "--cosign", test.cosign, "--pins", "", "--pin", pin,
+			}
+
+			var stderr bytes.Buffer
+
+			if got := run(context.Background(), args, "", &stderr); got != test.want {
+				t.Fatalf("run: exit %d, want %d\n%s", got, test.want, stderr.String())
+			}
+
+			if test.want != 0 {
+				if _, err := os.Lstat(out); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("the output directory exists after a refusal")
+				}
+
+				return
+			}
+
+			if diff := cmp.Diff(lines, dataLines(t, filepath.Join(out, sumsName))); diff != "" {
+				t.Errorf("checksums.txt (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 // TestReleaseWorkflowActionMirror checks the action-mirror job of release.yml:
 // it reads reviewed pins from tools/gen/actionmirror/pins.txt, runs the
 // mirrored action without overriding version:, and publishes the tested
@@ -902,6 +992,7 @@ func TestReleaseWorkflowActionMirror(t *testing.T) {
 				Name string            `yaml:"name"`
 				Uses string            `yaml:"uses"`
 				With map[string]string `yaml:"with"`
+				Env  map[string]string `yaml:"env"`
 				Run  string            `yaml:"run"`
 			} `yaml:"steps"`
 		} `yaml:"jobs"`
@@ -916,9 +1007,17 @@ func TestReleaseWorkflowActionMirror(t *testing.T) {
 		t.Fatalf("release.yml has no action-mirror job")
 	}
 
-	var sawBuild, sawActionRun, sawPublish bool
+	var sawBuild, sawActionRun, sawPublish, sawScanTest bool
 
 	for _, step := range job.Steps {
+		if strings.Contains(step.Run, "dist/action-mirror/test/scan_test.sh") {
+			sawScanTest = true
+
+			if step.Env["SCAN_TEST_TREE"] != "mirrored" {
+				t.Errorf("scan_test.sh of the mirrored tree must run with SCAN_TEST_TREE=mirrored, got env %v", step.Env)
+			}
+		}
+
 		if strings.Contains(step.Run, "./tools/gen/actionmirror") && strings.Contains(step.Run, "--dry-run") {
 			sawBuild = true
 
@@ -952,8 +1051,8 @@ func TestReleaseWorkflowActionMirror(t *testing.T) {
 		}
 	}
 
-	if !sawBuild || !sawActionRun || !sawPublish {
-		t.Errorf("action-mirror steps missing: build=%v actionRun=%v publish=%v", sawBuild, sawActionRun, sawPublish)
+	if !sawBuild || !sawActionRun || !sawPublish || !sawScanTest {
+		t.Errorf("action-mirror steps missing: build=%v actionRun=%v publish=%v scanTest=%v", sawBuild, sawActionRun, sawPublish, sawScanTest)
 	}
 }
 
@@ -1240,9 +1339,11 @@ func TestMirroredActionIntegration(t *testing.T) {
 	}
 }
 
-// TestTokenOnlyInReleaseEnvironment: the token of
-// the action repository is named only in release.yml (the tag workflow), only
-// in the job action-mirror, and that job runs in the environment release.
+// TestTokenOnlyInReleaseEnvironment: the token of the action repository is
+// named only in release.yml (the tag workflow), only in jobs of the environment
+// release; its value is read once, by the job action-mirror, and the job
+// release only tests that it is set. No workflow reads the secrets by index or
+// as a whole, which would hand any job every secret of its environment.
 func TestTokenOnlyInReleaseEnvironment(t *testing.T) {
 	dir := filepath.Join(repo, ".github", "workflows")
 
@@ -1252,12 +1353,20 @@ func TestTokenOnlyInReleaseEnvironment(t *testing.T) {
 	}
 
 	jobLine := regexp.MustCompile(`^  ([A-Za-z0-9_-]+):\s*$`)
-	uses := 0
+	expression := regexp.MustCompile(`\$\{\{(.*?)\}\}`)
+	wholeSecrets := regexp.MustCompile(`(?i)\bsecrets\b\s*(?:$|[^.\s])`) // secrets[...], toJSON(secrets), ${{ secrets }}
+	presence := "${{ secrets." + tokenEnv + " != '' }}"
+	token := strings.ToLower(tokenEnv)
+	reads, presenceChecks := 0, 0
 
 	for _, entry := range entries {
 		job, environments := "", map[string]bool{}
 
-		var jobs []string
+		type mention struct {
+			job, line string
+		}
+
+		var mentions []mention
 
 		for _, line := range strings.Split(readFile(t, filepath.Join(dir, entry.Name())), "\n") {
 			if match := jobLine.FindStringSubmatch(line); match != nil {
@@ -1268,22 +1377,41 @@ func TestTokenOnlyInReleaseEnvironment(t *testing.T) {
 				environments[job] = true
 			}
 
-			if text, _, _ := strings.Cut(line, " #"); strings.Contains(text, "secrets."+tokenEnv) {
-				jobs = append(jobs, job)
+			if slices.ContainsFunc(expression.FindAllStringSubmatch(line, -1), func(m []string) bool { return wholeSecrets.MatchString(m[1]) }) {
+				t.Errorf("%s: job %q reads the secrets by index or as a whole: %s", entry.Name(), job, strings.TrimSpace(line))
+			}
+
+			if strings.Contains(strings.ToLower(line), token) {
+				mentions = append(mentions, mention{job, line})
 			}
 		}
 
-		for _, job := range jobs {
-			uses++
+		for _, m := range mentions {
+			if entry.Name() != "release.yml" || !environments[m.job] {
+				t.Errorf("%s: job %q names %s outside the environment release", entry.Name(), m.job, tokenEnv)
 
-			if entry.Name() != "release.yml" || job != "action-mirror" || !environments[job] {
-				t.Errorf("%s: job %q reads %s (want only release.yml, job action-mirror, environment release)", entry.Name(), job, tokenEnv)
+				continue
+			}
+
+			switch {
+			case m.job == "release" && strings.Contains(m.line, presence):
+				presenceChecks++
+			case m.job == "release":
+				t.Errorf("release.yml: job release may only test that %s is set: %s", tokenEnv, strings.TrimSpace(m.line))
+			case m.job != "action-mirror":
+				t.Errorf("release.yml: job %q names %s (want only action-mirror)", m.job, tokenEnv)
+			case strings.Contains(strings.ToLower(m.line), "secrets."+token):
+				reads++
 			}
 		}
 	}
 
-	if uses != 1 {
-		t.Errorf("secrets.%s is read %d times in the workflows, want once", tokenEnv, uses)
+	if reads != 1 {
+		t.Errorf("secrets.%s is read %d times in the workflows, want once", tokenEnv, reads)
+	}
+
+	if presenceChecks != 1 {
+		t.Errorf("job release tests %d times that %s is set before the release is published, want once", presenceChecks, tokenEnv)
 	}
 }
 

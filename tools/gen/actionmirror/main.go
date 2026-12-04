@@ -27,14 +27,14 @@ import (
 )
 
 // File names, the default pins file, the token variable and the signing
-// identity of release.yml.
+// issuer and workflow of release.yml.
 const (
-	sumsName       = "checksums.txt"
-	bundleName     = "checksums.txt.sigstore.json"
-	defaultPins    = "tools/gen/actionmirror/pins.txt"
-	tokenEnv       = "ACTION_MIRROR_TOKEN"
-	signerIssuer   = "https://token.actions.githubusercontent.com"
-	signerIdentity = `^https://github\.com/secruna/secruna/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`
+	sumsName     = "checksums.txt"
+	bundleName   = "checksums.txt.sigstore.json"
+	defaultPins  = "tools/gen/actionmirror/pins.txt"
+	tokenEnv     = "ACTION_MIRROR_TOKEN"
+	signerIssuer = "https://token.actions.githubusercontent.com"
+	signerPrefix = `^https://github\.com/secruna/secruna/\.github/workflows/release\.yml@refs/tags/v`
 )
 
 // Limits of the inputs and of the child processes.
@@ -74,8 +74,9 @@ type Options struct {
 
 // Deps are the effects of Mirror; tests replace them.
 type Deps struct {
-	// Verify returns nil only when the bundle is a valid signature of the checksums file by release.yml.
-	Verify func(ctx context.Context, sums, bundle string) error
+	// Verify returns nil only when the bundle is a valid signature of the checksums file
+	// by a certificate whose identity matches the identity regular expression.
+	Verify func(ctx context.Context, sums, bundle, identity string) error
 	// Git runs git with extra environment entries and returns its standard output.
 	Git func(ctx context.Context, env []string, args ...string) (string, error)
 }
@@ -274,7 +275,7 @@ func Mirror(ctx context.Context, opts Options, deps Deps, log io.Writer) error {
 // Comments and blank lines are ignored; any other line, repeated reference or
 // unreadable file is refused.
 func readPins(path string) (map[string]string, error) {
-	data, err := readBounded(path, maxFile)
+	data, err := readBounded(path)
 	if err != nil {
 		return nil, fmt.Errorf("read pins %s: %w", path, err)
 	}
@@ -327,25 +328,22 @@ func versionDefault(data []byte) (string, error) {
 }
 
 // verifiedChecksums returns the version and the text of the release's
-// checksums.txt. With a bundle beside it, the signature must verify before the
-// file is read. Without one, only a snapshot in a dry run is accepted, and
-// only when every archive beside the file has the listed digest.
-func verifiedChecksums(ctx context.Context, opts Options, verify func(context.Context, string, string) error) (string, []byte, bool, error) {
+// checksums.txt. The file is read once; with a bundle beside it, a private copy
+// of those bytes is verified against the identity of the tag of the version
+// they name, and only those bytes are returned. Without a bundle, only a
+// snapshot in a dry run is accepted, and only when every archive beside the
+// file has the listed digest.
+func verifiedChecksums(ctx context.Context, opts Options, verify func(context.Context, string, string, string) error) (string, []byte, bool, error) {
 	path, bundle := filepath.Join(opts.Release, sumsName), filepath.Join(opts.Release, bundleName)
 
 	_, statErr := os.Lstat(bundle)
 	signed := statErr == nil
 
-	switch {
-	case signed:
-		if err := verify(ctx, path, bundle); err != nil {
-			return "", nil, false, fmt.Errorf("the signature of %s does not verify: %w", sumsName, err)
-		}
-	case !errors.Is(statErr, os.ErrNotExist):
+	if !signed && !errors.Is(statErr, os.ErrNotExist) {
 		return "", nil, false, fmt.Errorf("the signature bundle cannot be checked: %w", statErr)
 	}
 
-	data, err := readBounded(path, maxFile)
+	data, err := readBounded(path)
 	if err != nil {
 		return "", nil, false, err
 	}
@@ -360,6 +358,10 @@ func verifiedChecksums(ctx context.Context, opts Options, verify func(context.Co
 	}
 
 	if signed {
+		if err := verifyCopy(ctx, data, bundle, releaseIdentity(version), verify); err != nil {
+			return "", nil, false, fmt.Errorf("the signature of %s does not verify: %w", sumsName, err)
+		}
+
 		return version, data, true, nil
 	}
 
@@ -382,6 +384,39 @@ func verifiedChecksums(ctx context.Context, opts Options, verify func(context.Co
 	}
 
 	return version, data, false, nil
+}
+
+// verifyCopy writes data and the bundle into a new private directory and
+// verifies that copy, so that the bytes verified are the bytes used.
+func verifyCopy(ctx context.Context, data []byte, bundle, identity string, verify func(context.Context, string, string, string) error) error {
+	bundleData, err := readBounded(bundle)
+	if err != nil {
+		return err
+	}
+
+	dir, err := os.MkdirTemp("", "actionmirror-verify-")
+	if err != nil {
+		return fmt.Errorf("temporary directory: %w", err)
+	}
+
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	sumsCopy, bundleCopy := filepath.Join(dir, sumsName), filepath.Join(dir, bundleName)
+	if err := os.WriteFile(sumsCopy, data, 0o600); err != nil {
+		return fmt.Errorf("copy %s: %w", sumsName, err)
+	}
+
+	if err := os.WriteFile(bundleCopy, bundleData, 0o600); err != nil {
+		return fmt.Errorf("copy %s: %w", bundleName, err)
+	}
+
+	return verify(ctx, sumsCopy, bundleCopy, identity)
+}
+
+// releaseIdentity is the signing identity of release.yml at the tag of version
+// only, so that a signature made for another release does not verify.
+func releaseIdentity(version string) string {
+	return signerPrefix + regexp.QuoteMeta(version) + "$"
 }
 
 // archiveNames follows name_template and format_overrides of .goreleaser.yaml:
@@ -638,15 +673,15 @@ func actionTag(version string) (string, error) {
 }
 
 // cosignVerifier verifies the bundle with the cosign at path against the
-// signing identity of release.yml. Any failure to run it is a refusal.
-func cosignVerifier(path string) func(context.Context, string, string) error {
-	return func(ctx context.Context, sums, bundle string) error {
+// given signing identity of release.yml. Any failure to run it is a refusal.
+func cosignVerifier(path string) func(context.Context, string, string, string) error {
+	return func(ctx context.Context, sums, bundle, identity string) error {
 		ctx, cancel := context.WithTimeout(ctx, childTimeout)
 		defer cancel()
 
 		//nolint:gosec // G204: the release workflow names the pinned cosign and the files by flag; no shell.
 		cmd := exec.CommandContext(ctx, path, "verify-blob", "--bundle", bundle,
-			"--certificate-identity-regexp", signerIdentity, "--certificate-oidc-issuer", signerIssuer, sums)
+			"--certificate-identity-regexp", identity, "--certificate-oidc-issuer", signerIssuer, sums)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("cosign verify-blob: %w: %s", err, tail(out))
 		}
@@ -809,7 +844,7 @@ func readSource(dir string) (map[string]file, error) {
 			return fmt.Errorf("%s: not a regular file, or more than %d files", path, maxFiles)
 		}
 
-		data, err := readBounded(path, maxFile)
+		data, err := readBounded(path)
 		if err != nil {
 			return err
 		}
@@ -877,16 +912,17 @@ func hashFile(path string) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-func readBounded(path string, limit int64) ([]byte, error) {
+// readBounded reads at most maxFile bytes of path and refuses a larger file.
+func readBounded(path string) ([]byte, error) {
 	f, err := os.Open(path) //nolint:gosec // G304: the caller names the inputs by flag; reading them is the purpose
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil || int64(len(data)) > limit {
-		return nil, fmt.Errorf("%s: unreadable or larger than %d bytes", path, limit)
+	data, err := io.ReadAll(io.LimitReader(f, maxFile+1))
+	if err != nil || len(data) > maxFile {
+		return nil, fmt.Errorf("%s: unreadable or larger than %d bytes", path, maxFile)
 	}
 
 	return data, nil

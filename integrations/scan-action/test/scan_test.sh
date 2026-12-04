@@ -2,7 +2,7 @@
 # Copyright 2026 ARNET IT Solutions
 # SPDX-License-Identifier: Apache-2.0
 #
-# Tests of scan.sh and action.yml (scan-engine §10.1, FR-1.15). Usage: scan_test.sh SECRUNA_BINARY.
+# Tests of scan.sh and action.yml (scan-engine §10.1, FR-1.15). Usage: [SCAN_TEST_TREE=mirrored] scan_test.sh SECRUNA_BINARY.
 # The binary scans testdata/fixtures/scan-action and the action directory; a stub `secruna` serves the
 # injection and truncation cases. No network. Exit 0 passed, 1 a case failed, 2 cannot run.
 set -euo pipefail
@@ -16,6 +16,15 @@ real=${1:-}
 	exit 2
 }
 real=$(CDPATH='' cd -- "$(dirname -- "$real")" && pwd)/$(basename -- "$real")
+# SCAN_TEST_TREE: source (default) expects upload-sarif at the tag v4; mirrored, at a full commit.
+case ${SCAN_TEST_TREE:-source} in
+source) upload_ref='v4' ;;
+mirrored) upload_ref='[0-9a-f]{40}' ;;
+*)
+	printf 'scan_test: SCAN_TEST_TREE must be source or mirrored\n' >&2
+	exit 2
+	;;
+esac
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/secruna-scan-test.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -257,9 +266,9 @@ run_action act-upload "$work/real" -- path="$work/fixtures/high" fail-on=critica
 	sarif-category=acme-scan version=9.9.9
 check "action upload: install got the version input" grep -qx 9.9.9 "$installed"
 check "action upload: the upload step would run" [ "$(step 'Upload SARIF')" = 'not run (uses)' ]
-# The reference is @v4 in the source tree and a full commit in the mirrored tree.
-check "action upload: upload-sarif at v4 or at a full commit" sh -c \
-	'head -n 1 "$1" | grep -qxE "uses=github/codeql-action/upload-sarif@(v4|[0-9a-f]{40})"' sh "$uses"
+# The reference is exactly @v4 in the source tree, and a full commit in the mirrored tree.
+check "action upload: upload-sarif at $upload_ref" sh -c \
+	'head -n 1 "$1" | grep -qxE "uses=github/codeql-action/upload-sarif@$2"' sh "$uses" "$upload_ref"
 check "action upload: upload-sarif with the SARIF file and category" sh -c \
 	'[ "$(tail -n +2 "$1")" = "$(printf "sarif_file=%s\ncategory=acme-scan" "$2/secruna/scan.sarif")" ]' \
 	sh "$uses" "$temp"
