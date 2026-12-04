@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Integration test of the npm packages (tech-stack §8; NFR-0.4, NFR-0.6). From the repo root:
-#   integrations/npm/test/install_test.sh [-host] DIST VERSION
-# DIST is the GoReleaser output (dist/release), VERSION has no "v"; -host skips the container.
+#   integrations/npm/test/install_test.sh DIST VERSION
+# DIST is the GoReleaser output (dist/release), VERSION has no "v".
 set -eu
 
 fail() {
@@ -12,7 +12,7 @@ fail() {
 	exit 1
 }
 
-# inside PKGS VERSION FIXTURE: step 3, run in the container (or on the host with -host).
+# inside PKGS VERSION FIXTURE: step 3, run in the container.
 inside() {
 	pkgs=$1 version=$2 fixture=$3
 	app=$(mktemp -d "${TMPDIR:-/tmp}/secruna-npm-app.XXXXXX")
@@ -57,12 +57,7 @@ if [ "${1:-}" = "-inside" ]; then
 	exit 0
 fi
 
-host=false
-if [ "${1:-}" = "-host" ]; then
-	host=true
-	shift
-fi
-[ $# -eq 2 ] || { echo "usage: $0 [-host] DIST VERSION" >&2; exit 2; }
+[ $# -eq 2 ] || { echo "usage: $0 DIST VERSION" >&2; exit 2; }
 dist=$1 version=$2
 root=$(pwd)
 [ -f "$root/integrations/npm/cli/package.json" ] || { echo "install_test: run from the repository root" >&2; exit 2; }
@@ -94,14 +89,10 @@ done
 [ "$n" -eq 6 ] || fail "$n packages, want 6"
 
 echo "== 3. install from the tarballs with scripts disabled; version; exit codes"
-if $host; then
-	(inside "$work/tgz" "$version" "$root/testdata/fixtures/scan-action/high")
-else
-	docker run --rm --network none \
-		-v "$work/tgz:/pkgs:ro" \
-		-v "$root/integrations/npm/test/install_test.sh:/t/install_test.sh:ro" \
-		-v "$root/testdata/fixtures/scan-action/high:/fx:ro" \
-		"${SECRUNA_NODE_IMAGE:-node:24.22.3-bookworm-slim}" sh /t/install_test.sh -inside /pkgs "$version" /fx \
-		|| fail "container step"
-fi
+docker run --rm --network none \
+	-v "$work/tgz:/pkgs:ro" \
+	-v "$root/integrations/npm/test/install_test.sh:/t/install_test.sh:ro" \
+	-v "$root/testdata/fixtures/scan-action/high:/fx:ro" \
+	"${SECRUNA_NODE_IMAGE:-node:24.22.3-bookworm-slim}" sh /t/install_test.sh -inside /pkgs "$version" /fx \
+	|| fail "container step"
 echo "install_test: PASS"

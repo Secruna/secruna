@@ -101,6 +101,27 @@ esac
 func TestReleaseNpmExercisesRealSnapshotInContainer(t *testing.T) {
 	t.Parallel()
 
+	t.Run("host fallback rejected", func(t *testing.T) {
+		t.Parallel()
+
+		scriptPath, err := filepath.Abs(filepath.Join(repo, "integrations", "npm", "test", "install_test.sh"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		cmd := exec.CommandContext(t.Context(), "sh", filepath.ToSlash(scriptPath), "-host", "dist/release", testVersion)
+		cmd.Dir = t.TempDir()
+		out, err := cmd.CombinedOutput()
+		if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 2 {
+			t.Fatalf("host fallback: %v, want exit 2; output: %s", err, out)
+		}
+		// Reject the mode at argument parsing, before generating or packing anything.
+		if !strings.Contains(string(out), "usage:") || strings.Contains(string(out), "[-host]") ||
+			strings.Contains(string(out), "install_test: PASS") {
+			t.Fatalf("host fallback must be unsupported; output: %s", out)
+		}
+	})
+
 	job := npmWorkflowJob(t, "build")
 	for _, name := range []string{"Node.js for npm snapshot packaging", "Pack the real snapshot and install it in a clean container"} {
 		found := false
