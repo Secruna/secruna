@@ -4,13 +4,19 @@
 package engine
 
 import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/secruna/secruna/internal/scan/discover"
 	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/parse"
 	"github.com/secruna/secruna/internal/scan/rules"
+	"github.com/secruna/secruna/pkg/schema"
 )
 
 // TestCommandOriginProduction runs SCN-701 through the production runRule:
@@ -144,16 +150,134 @@ func TestCommandOriginLineSources(t *testing.T) {
 	}
 }
 
-// TestSchemaClient: discovery client ids map to the result schema's client
-// enum; an id outside it becomes generic, never an invalid value.
+// TestSchemaClient: only the two discovery ids outside the result schema's
+// client enum are renamed (cross-tool, gemini). Every other id, including an
+// unknown or misspelled one, passes through unchanged, so scan-v1 validation
+// of the report still rejects it instead of hiding it as generic.
 func TestSchemaClient(t *testing.T) {
 	t.Parallel()
-	for in, want := range map[string]string{
-		"cross-tool": "generic", "gemini": "gemini-cli", "claude-code": "claude-code", "github-actions": "github-actions",
-		"windsurf": "windsurf", "": "generic",
+	cases := []struct{ in, want string }{
+		{"cross-tool", "generic"},
+		{"gemini", "gemini-cli"},
+		{"claude-code", "claude-code"},
+		{"cursor", "cursor"},
+		{"codex", "codex"},
+		{"copilot", "copilot"},
+		{"vscode", "vscode"},
+		{"claude-desktop", "claude-desktop"},
+		{"gemini-cli", "gemini-cli"},
+		{"windsurf", "windsurf"},
+		{"github-actions", "github-actions"},
+		{"generic", "generic"},
+		{"geminii", "geminii"},
+		{"Cross-Tool", "Cross-Tool"},
+		{"", ""},
+	}
+	for _, c := range cases {
+		if got := schemaClient(c.in); got != c.want {
+			t.Errorf("schemaClient(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// TestSchemaClientCoversDiscovery: every client id the discovery table emits
+// maps into the scan-v1 $defs/client enum (read from the embedded schema), and
+// every enum id passes through unchanged.
+func TestSchemaClientCoversDiscovery(t *testing.T) {
+	t.Parallel()
+	src, ok := schema.Source(schema.ScanV1)
+	if !ok {
+		t.Fatalf("embedded schema %s not found", schema.ScanV1)
+	}
+	var doc struct {
+		Defs struct {
+			Client struct {
+				Enum []string `json:"enum"`
+			} `json:"client"`
+		} `json:"$defs"`
+	}
+	if err := json.Unmarshal(src, &doc); err != nil {
+		t.Fatalf("decode %s: %v", schema.ScanV1, err)
+	}
+	enum := doc.Defs.Client.Enum
+	if len(enum) == 0 {
+		t.Fatalf("%s has empty $defs/client/enum", schema.ScanV1)
+	}
+	for _, id := range enum {
+		if got := schemaClient(id); got != id {
+			t.Errorf("schemaClient(%q) = %q, want enum id unchanged", id, got)
+		}
+	}
+	rows := discover.Table()
+	if len(rows) == 0 {
+		t.Fatal("discovery table is empty")
+	}
+	for _, r := range rows {
+		if got := schemaClient(r.Client); !slices.Contains(enum, got) {
+			t.Errorf("discovery client %q maps to %q, outside the scan-v1 client enum", r.Client, got)
+		}
+	}
+}
+
+// TestSchemaFindingKeepsUnknownClient: mapped discovery ids (cross-tool,
+// gemini), valid enum ids and an absent client validate against scan-v1; an id
+// outside the enum reaches the schema finding unchanged and is rejected by
+// scan-v1 validation at /findings/0/client (enum) (fail closed).
+func TestSchemaFindingKeepsUnknownClient(t *testing.T) {
+	t.Parallel()
+	fixture, err := os.ReadFile(filepath.FromSlash("../../../testdata/fixtures/skeleton/expected-result.json"))
+	if err != nil {
+		t.Fatalf("read skeleton result: %v", err)
+	}
+	var base schema.Result
+	if err := json.Unmarshal(fixture, &base); err != nil {
+		t.Fatalf("decode skeleton result: %v", err)
+	}
+	finding := func(client string) Finding {
+		return Finding{
+			ID: "f_dbc2fc9e0ef3", RuleID: "SCN-702", RuleVersion: 1, Severity: "high", Confidence: "high",
+			Title: "Shell alias skips permission prompts", Message: "Alias cc runs the client without permission prompts.",
+			Target: "repo", ASI: []string{"ASI02"}, Unit: "user", Client: client,
+			Location: Location{Path: "~/.zshrc", StartLine: 14, KeyFormat: KeyLine}, Scope: "user",
+			Evidence: map[string]any{}, Remediation: "Remove the alias.",
+			References:  []string{"https://docs.example.com/rules/SCN-702"},
+			Fingerprint: "sha256:6a21dd097845cc44e073897f49071f170a50c54f2616a4dae9f5dba106f0486d",
+		}
+	}
+	for _, tc := range []struct {
+		in, want string
+		wantErr  bool
+	}{
+		{in: "cross-tool", want: "generic"},
+		{in: "gemini", want: "gemini-cli"},
+		{in: "claude-code", want: "claude-code"},
+		{in: "", want: ""},
+		{in: "not-a-client", want: "not-a-client", wantErr: true},
+		{in: "geminii", want: "geminii", wantErr: true},
 	} {
-		if got := schemaClient(in); got != want {
-			t.Errorf("schemaClient(%q) = %q, want %q", in, got, want)
+		sf, err := schemaFinding(finding(tc.in))
+		if err != nil {
+			t.Fatalf("schemaFinding(%q): %v", tc.in, err)
+		}
+		if sf.Client != tc.want {
+			t.Errorf("schemaFinding(%q).Client = %q, want %q", tc.in, sf.Client, tc.want)
+		}
+		res := base
+		res.Findings = []schema.Finding{sf}
+		raw, err := json.Marshal(res)
+		if err != nil {
+			t.Fatalf("encode result for %q: %v", tc.in, err)
+		}
+		err = schema.Validate(schema.ScanV1, raw)
+		if !tc.wantErr {
+			if err != nil {
+				t.Errorf("scan-v1 validation for client %q (mapped %q) failed: %v", tc.in, sf.Client, err)
+			}
+			continue
+		}
+		var verr *schema.ValidationError
+		if !errors.As(err, &verr) || !slices.Contains(verr.Problems, schema.Problem{Pointer: "/findings/0/client", Keyword: "enum"}) {
+			t.Errorf("scan-v1 validation for unknown client %q = %v, want /findings/0/client (enum)", tc.in, err)
 		}
 	}
 }

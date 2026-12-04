@@ -1280,19 +1280,21 @@ func schemaFinding(f Finding) (schema.Finding, error) {
 }
 
 // schemaClient is the result schema's client id ($defs/client of
-// secruna.scan/v1) for a discovery client id. Discovery names Gemini CLI
-// "gemini" and the cross-tool rows (scripts, shell profiles) "cross-tool";
-// those and any id outside the enum are generic. The rule-test harness uses
-// it too (SchemaClient).
+// secruna.scan/v1) for a discovery client id. Only the two discovery ids
+// outside that enum are renamed, as the inventory does: Gemini CLI's
+// "gemini" and the "cross-tool" rows (scripts, shell profiles), which belong
+// to no client. Any other id passes through unchanged, so report validation
+// still rejects an unknown or misspelled one. The rule-test harness uses it
+// too (SchemaClient).
 func schemaClient(id string) string {
 	switch id {
 	case "gemini":
 		return "gemini-cli"
-	case "claude-code", "cursor", "codex", "copilot", "vscode", "claude-desktop", "gemini-cli", "windsurf", "github-actions":
-		return id
+	case "cross-tool":
+		return "generic"
 	}
 
-	return "generic"
+	return id
 }
 
 func schemaDiagnostic(d parse.Diagnostic) schema.Diagnostic {
