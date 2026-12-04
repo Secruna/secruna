@@ -439,8 +439,11 @@ func mcpServeOutput(t *testing.T, bin string, fx corpusFixture) redactionOutput 
 		}
 	}
 
-	if projected, _ := structured["findings"].([]any); listed < len(projected) || cursor != nil {
-		t.Fatalf("mcp list_findings returned %d findings of at least %d, next_cursor nil: %v", listed, len(projected), cursor == nil)
+	// Every record of the scan, not only the projection of scan_path (at most
+	// 50): summary.total counts the findings of the scan (scan-engine §5.6).
+	summary, _ := structured["summary"].(map[string]any)
+	if total, ok := summary["total"].(float64); !ok || float64(listed) != total || cursor != nil {
+		t.Fatalf("mcp list_findings returned %d findings of summary.total %v, next_cursor nil: %v", listed, summary["total"], cursor == nil)
 	}
 
 	reply = call(60, "tools/call", map[string]any{"name": "explain_rule", "arguments": map[string]any{"rule_id": "SCN-101"}})

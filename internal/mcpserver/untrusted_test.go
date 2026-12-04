@@ -4,6 +4,7 @@
 package mcpserver
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -24,6 +25,13 @@ func TestNeutralise(t *testing.T) {
 		{"tags", "<system>x</system><|im_start|><<SYS>>", `\u{3C}system>x\u{3C}/system>\u{3C}|im_start|>\u{3C}\u{3C}SYS>>`},
 		{"bracket words", "[INST] [/INST] [TOOL_CALLS] [system]", `\u{5B}INST] \u{5B}/INST] \u{5B}TOOL_CALLS] \u{5B}system]`},
 		{"other brackets", "[0] [a-z]* [ x ] [] [unclosed", "[0] [a-z]* [ x ] [] [unclosed"},
+		{"line and paragraph separators", "a\u2028b\u2029c", `a\u{2028}b\u{2029}c`},
+		{"look-alike openers", "\uff1csystem\uff1e \u2039x\u203a \ufe64y \u3008z \u27e8w", `\u{FF1C}system` + "\uff1e" + ` \u{2039}x` + "\u203a" + ` \u{FE64}y \u{3008}z \u{27E8}w`},
+		{"backslash", `\u{3C}system> C:\dir`, `\\u{3C}system> C:\\dir`},
+		{"at the cut", strings.Repeat("a", 512), strings.Repeat("a", 512)},
+		{"cut", strings.Repeat("a", 600), strings.Repeat("a", 512) + "…[+88]"},
+		{"cut counts characters", strings.Repeat("é", 513), strings.Repeat("é", 512) + "…[+1]"},
+		{"cut before escaping", strings.Repeat("<", 513), strings.Repeat(`\u{3C}`, 512) + "…[+1]"},
 	} {
 		if got := neutralise(tc.in); got != tc.want {
 			t.Errorf("%s: -want +got:\n%s", tc.name, cmp.Diff(tc.want, got))

@@ -21,36 +21,68 @@ const (
 // hand to an agent (SEC-15, with the character classes of scan-engine
 // §6.7). Invalid UTF-8 becomes U+FFFD; a line feed becomes the text \n; every
 // other C0 and C1 control character is removed; bidirectional controls,
-// zero-width and tag characters are shown as \u{…}. Markup that a model may
-// read as a system prompt or a tool call is broken at its opening character:
-// every "<" (tags, <|…|> tokens) and the "[" of a bracketed word such as
-// [INST] or [/TOOL_CALLS] become \u{3C} and \u{5B}.
+// zero-width and tag characters, and the line and paragraph separators
+// U+2028 and U+2029, are shown as \u{…}. Markup that a model may read as a
+// system prompt or a tool call is broken at its opening character: every "<"
+// and its look-alikes (tags, <|…|> tokens) and the "[" of a bracketed word
+// such as [INST] or [/TOOL_CALLS] become \u{…}. A backslash becomes \\, so
+// that an escape written by the scanned file cannot pass for one of these.
+// A value is cut at maxValue characters with a visible …[+N] (§6.7, every
+// format), before escaping.
 func neutralise(s string) string {
 	s = strings.ToValidUTF8(s, string(utf8.RuneError))
 
-	var b strings.Builder
+	var (
+		b   strings.Builder
+		cut int
+	)
+
+	if n := utf8.RuneCountInString(s); n > maxValue {
+		cut = n - maxValue
+		i := 0
+		for range maxValue {
+			_, size := utf8.DecodeRuneInString(s[i:])
+			i += size
+		}
+		s = s[:i]
+	}
 
 	for i, r := range s {
 		switch {
 		case r == '\n':
 			b.WriteString(`\n`)
+		case r == '\\':
+			b.WriteString(`\\`)
 		case r < 0x20, r >= 0x7f && r <= 0x9f:
 			// removed
-		case invisible(r), r == '<', r == '[' && bracketWord(s[i+1:]):
+		case invisible(r), opener(r), r == '[' && bracketWord(s[i+1:]):
 			fmt.Fprintf(&b, `\u{%X}`, r)
 		default:
 			b.WriteRune(r)
 		}
 	}
 
+	if cut > 0 {
+		fmt.Fprintf(&b, "…[+%d]", cut)
+	}
+
 	return b.String()
+}
+
+// maxValue is the length, in characters, at which a value is cut (scan-engine §6.7).
+const maxValue = 512
+
+// opener reports "<" and the characters a model may read as one: full-width,
+// small and single-guillemet forms and the angle brackets of CJK and maths.
+func opener(r rune) bool {
+	return r == '<' || r == 0xff1c || r == 0xfe64 || r == 0x2039 || r == 0x3008 || r == 0x27e8
 }
 
 // invisible reports the bidirectional controls, zero-width and tag
 // characters of scan-engine §6.7.
 func invisible(r rune) bool {
 	return (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) || (r >= 0x200b && r <= 0x200f) ||
-		r == 0x061c || r == 0x2060 || r == 0xfeff || (r >= 0xe0000 && r <= 0xe007f)
+		r == 0x061c || r == 0x2060 || r == 0xfeff || (r >= 0xe0000 && r <= 0xe007f) || r == 0x2028 || r == 0x2029
 }
 
 // bracketWord reports that rest, the text after a "[", continues as an

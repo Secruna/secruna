@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -601,5 +602,81 @@ func TestThreeTools(t *testing.T) {
 	got, code := call("explain_rule", map[string]any{"rule_id": "SCN-101"})
 	if diff := cmp.Diff(want, got); diff != "" || code != "" {
 		t.Fatalf("explain_rule SCN-101 (error %q), -want +got:\n%s", code, diff)
+	}
+}
+
+// TestPathGlobVisiblePath: a glob written against the path a client was
+// shown (neutralised) selects the finding, as a glob on the stored path does.
+func TestPathGlobVisiblePath(t *testing.T) {
+	paths := []string{"<x>.json", "a\x1b.json", "b/[INST].md", "c/plain.json"}
+	cs := connect(t, func(context.Context, string, string, []string) ([]byte, error) {
+		findings := make([]map[string]any, 0, len(paths))
+		for i, p := range paths {
+			findings = append(findings, map[string]any{
+				"id": fmt.Sprintf("f_%012d", i), "rule_id": "SCN-101", "severity": "high", "title": "fixture",
+				"location": map[string]any{"path": p},
+			})
+		}
+		return json.Marshal(map[string]any{"findings": findings, "summary": map[string]any{"total": len(paths)}})
+	})
+	call := func(name string, args map[string]any) map[string]any {
+		t.Helper()
+		res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil || res.IsError {
+			t.Fatalf("%s %v: %v %v", name, args, err, res)
+		}
+		return res.StructuredContent.(map[string]any)
+	}
+	scanID := call("scan_path", map[string]any{"path": "."})["scan_id"]
+	for _, tc := range []struct {
+		glob string
+		want []string
+	}{
+		{`\\u{3C}x>.json`, []string{`\u{3C}x>.json`}}, // the visible form, "\" escaped for path.Match
+		{"<x>.json", []string{`\u{3C}x>.json`}},       // the stored form
+		{"a.json", []string{"a.json"}},
+		{`b/\\u{5B}INST].md`, []string{`b/\u{5B}INST].md`}},
+		{"c/*", []string{"c/plain.json"}},
+	} {
+		var got []string
+		for _, f := range call("list_findings", map[string]any{"scan_id": scanID, "path_glob": tc.glob})["findings"].([]any) {
+			got = append(got, f.(map[string]any)["location"].(map[string]any)["path"].(string))
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("path_glob %q: got %q, want %q", tc.glob, got, tc.want)
+		}
+	}
+}
+
+// TestExplainRuleConcurrent: the catalogue, loaded on first use, is safe for
+// explain_rule calls that arrive together (run with -race).
+func TestExplainRuleConcurrent(t *testing.T) {
+	s, err := newServer(t.Context(), []string{t.TempDir()}, "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.roots.close)
+	var input map[string]any
+	if err := json.Unmarshal([]byte(ruleInput), &input); err != nil {
+		t.Fatal(err)
+	}
+	c := jsonschema.NewCompiler()
+	if err := c.AddResource("rule.json", input); err != nil {
+		t.Fatal(err)
+	}
+	validator, err := c.Compile("rule.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := make([]*mcp.CallToolResult, 16)
+	var wg sync.WaitGroup
+	for i := range results {
+		wg.Go(func() { results[i] = s.explain(json.RawMessage(`{"rule_id":"SCN-101"}`), validator) })
+	}
+	wg.Wait()
+	for i, res := range results {
+		if res.IsError || res.StructuredContent.(map[string]any)["id"] != "SCN-101" {
+			t.Fatalf("call %d: %v", i, res.Content)
+		}
 	}
 }
