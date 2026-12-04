@@ -172,6 +172,28 @@ func TestLoginPollingPinningAndRefresh(t *testing.T) {
 	}
 }
 
+// The golden file is shared with the server's pending-request test: the browser
+// shows its first eight characters, and only the CLI shows the last four.
+func TestLoginFingerprintGolden(t *testing.T) {
+	golden, err := os.ReadFile("testdata/device-auth-fingerprint.golden")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := loginFixture(t)
+	var shown string
+	cfg.Show = func(_ context.Context, _ Challenge, fingerprint string) error {
+		shown = fingerprint
+		return nil
+	}
+	loginServer(t, &cfg, func(w http.ResponseWriter, _ int) { _, _ = io.WriteString(w, loginResult()) })
+	if _, err = Login(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.TrimSpace(string(golden)); shown != want || len(shown) != 12 {
+		t.Fatalf("printed fingerprint %q, golden %q", shown, want)
+	}
+}
+
 func TestLoginRefusals(t *testing.T) {
 	for _, response := range []string{`{}`, `{"error":"access_denied"}`, `{"error":"expired_token"}`, `{"error":"unknown"}`, strings.Repeat("[", 40), strings.Repeat("x", (64<<10)+1), strings.Replace(loginResult(), "https://example.com", "http://example.com", 1), strings.Replace(loginResult(), "ed25519", "unknown", 1)} {
 		t.Run("response", func(t *testing.T) {

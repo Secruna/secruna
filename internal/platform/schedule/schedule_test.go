@@ -6,8 +6,10 @@ package schedule
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -84,6 +86,42 @@ func TestTimerCommandAndRefusal(t *testing.T) {
 		cfg.Binary = "/opt/acme/$(unsafe)"
 		if _, err = Files(cfg); err == nil {
 			t.Fatal("unsafe executable accepted")
+		}
+	}
+}
+
+// A job the person already unloaded must not block logout; a job that is still
+// registered after a failed unregister must.
+func TestRemoveAlreadyUnregistered(t *testing.T) {
+	unregister := map[string]string{"darwin": "bootout", "linux": "disable", "windows": "/delete"}
+	for _, platform := range []string{"darwin", "linux", "windows"} {
+		for _, stillRegistered := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/registered=%t", platform, stillRegistered), func(t *testing.T) {
+				cfg := Config{OS: platform, UserHome: t.TempDir(), Home: t.TempDir(), Binary: "/opt/acme/secruna", UID: "501", Run: func(context.Context, string, ...string) error { return nil }}
+				if err := Install(t.Context(), cfg); err != nil {
+					t.Fatal(err)
+				}
+				cfg.Run = func(_ context.Context, _ string, args ...string) error {
+					if slices.Contains(args, unregister[platform]) || !stillRegistered {
+						return errors.New("job operation failed")
+					}
+					return nil
+				}
+				err := Remove(t.Context(), cfg)
+				if (err != nil) != stillRegistered {
+					t.Fatalf("Remove = %v, still registered %t", err, stillRegistered)
+				}
+				files, err := Files(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, file := range files {
+					_, err := os.Stat(file.Path)
+					if removed := errors.Is(err, os.ErrNotExist); removed == stillRegistered {
+						t.Fatalf("definition removed=%t with job still registered=%t", removed, stillRegistered)
+					}
+				}
+			})
 		}
 	}
 }

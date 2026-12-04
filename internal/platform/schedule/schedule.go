@@ -139,6 +139,24 @@ func Status(ctx context.Context, c Config, persisted string) string {
 	return "installed"
 }
 
+// registered reports whether the scheduler still knows the job. Without a
+// command runner the answer is unknown, which counts as registered.
+func registered(ctx context.Context, c Config) bool {
+	if c.Run == nil {
+		return true
+	}
+	switch c.OS {
+	case "darwin":
+		return run(ctx, c, "launchctl", "print", "gui/"+c.UID+"/com.secruna.sync") == nil
+	case "linux":
+		return run(ctx, c, "systemctl", "--user", "is-enabled", "--quiet", "secruna-sync.timer") == nil ||
+			run(ctx, c, "systemctl", "--user", "is-active", "--quiet", "secruna-sync.timer") == nil
+	case "windows":
+		return run(ctx, c, "schtasks", "/query", "/tn", `\Secruna\Sync`) == nil
+	}
+	return true
+}
+
 // Remove unregisters the job, then removes definitions only when bytes match.
 func Remove(ctx context.Context, c Config) error {
 	files, err := Files(c)
@@ -153,7 +171,9 @@ func Remove(ctx context.Context, c Config) error {
 	case "windows":
 		err = run(ctx, c, "schtasks", "/delete", "/tn", `\Secruna\Sync`, "/f")
 	}
-	if err != nil {
+	// A job the person already unloaded cannot be unloaded again; only a job
+	// that is still registered blocks removal.
+	if err != nil && registered(ctx, c) {
 		return err
 	}
 	for _, file := range files {
