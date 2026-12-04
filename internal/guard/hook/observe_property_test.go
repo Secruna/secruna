@@ -147,6 +147,7 @@ func observeProblems(client, event string, a answer) []string {
 type observeRun struct {
 	problems []string
 	decided  bool // a guard.decision record was written
+	blocking bool // the client response, independently of record validation, violates observe
 }
 
 // runObserveCase runs the pipeline of this process once: a fresh home with the policy and an
@@ -185,7 +186,8 @@ func runObserveCase(t *testing.T, p corpusPayload, policy, mode, repo string, r 
 		got = known.render(got.kind)
 	}
 	records := h.records()
-	run := observeRun{problems: append(observeProblems(p.client, p.event, got), recordProblems(records)...)}
+	responseProblems := observeProblems(p.client, p.event, got)
+	run := observeRun{problems: append(responseProblems, recordProblems(records)...), blocking: len(responseProblems) > 0}
 	for _, rec := range records {
 		run.decided = run.decided || bytes.Contains(rec, []byte(`"type":"guard.decision"`))
 	}
@@ -202,7 +204,7 @@ func observeRepo(t *testing.T) string {
 
 // TestObserveProperty is guard-runtime §22 row 2 (FR-3.9): random policies in mode observe
 // times the whole payload corpus of all three clients never give a blocking or prompting
-// answer, and every record written validates and names its rule (NFR-0.11). With -rapid.checks
+// answer, every record written validates, and every decision names its rule (NFR-0.11). With -rapid.checks
 // at least the corpus size, check i runs payload i modulo the corpus, so every payload is run.
 func TestObserveProperty(t *testing.T) {
 	corpus := loadPayloadCorpus(t)
@@ -246,7 +248,7 @@ func TestObservePropertyCorpusNegativeControl(t *testing.T) {
 	for i := range 40 {
 		r := rand.New(rand.NewPCG(uint64(i), 0x0b5e)) //nolint:gosec // G404: deterministic test generator, not a secret
 		p := corpus[(i*5)%len(corpus)]                // every fifth payload: all three clients
-		if len(runObserveCase(t, p, randomPolicy(r, "enforce"), "enforce", repo, r).problems) > 0 {
+		if runObserveCase(t, p, randomPolicy(r, "enforce"), "enforce", repo, r).blocking {
 			caught[p.client]++
 		}
 	}

@@ -317,13 +317,13 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	}
 	paused := session.Mode == ModeInteractive && loaded.Policy.Settings.AllowPause && stamp.Before(pause.Until) && !stamp.Before(pause.StartedAt) && pause.Until.Sub(pause.StartedAt) <= time.Hour
 	resolve := func(d schema.Decision) Result {
-		res := (Resolver{Grants: localGrants{home: inv.Home, now: now}, NativePrompt: DefaultNativePrompt()}).Resolve(ctx, Request{Decision: d.Decision, Mode: d.Mode, Route: d.Route, RuleID: d.RuleID, Reason: d.Reason, ActionFingerprint: d.ActionFingerprint, SessionMode: d.SessionMode, SkipNativePrompt: d.SkipNativePrompt, UnattendedTransform: d.UnattendedTransform, Client: p.resolveClient, Surface: "cli", ClientVersion: a.ClientVersion, Event: p.resolveEvent, PermissionMode: p.permissionMode, EventID: newID(), Paused: paused})
+		res := (Resolver{Grants: localGrants{home: inv.Home, now: now}, NativePrompt: DefaultNativePrompt()}).Resolve(ctx, Request{Decision: d.Decision, Mode: d.Mode, Route: d.Route, RuleID: d.RuleID, Reason: d.Reason, AgentHint: decidingHint(loaded.Policy, d.RuleID), ActionFingerprint: d.ActionFingerprint, SessionMode: d.SessionMode, SkipNativePrompt: d.SkipNativePrompt, UnattendedTransform: d.UnattendedTransform, Client: p.resolveClient, Surface: "cli", ClientVersion: a.ClientVersion, Event: p.resolveEvent, PermissionMode: p.permissionMode, EventID: newID(), Paused: paused})
 		steps.mark(9)
 		return res
 	}
 	logDecision := func(d schema.Decision, res Result) (event.Record, error) {
 		d.Enforced = res.Enforced
-		rec, err := event.NewDecision(envelope(), call, d, event.Resolved{Resolution: string(res.Resolution), DecisionRef: res.DecisionID, Paused: paused, DurationMS: now().Sub(stamp).Milliseconds()})
+		rec, err := event.NewDecision(envelope(), call, d, event.Resolved{Resolution: string(res.Resolution), DecisionRef: auditDecisionRef(res.DecisionID), Paused: paused, DurationMS: now().Sub(stamp).Milliseconds()})
 		if err == nil {
 			err = appendRecord(ctx, rec)
 		}
@@ -350,6 +350,35 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		out.after = func() { maintenance(context.WithoutCancel(ctx), inv.Home, log, envelope, now, false) }
 	}
 	return out
+}
+
+// auditDecisionRef is the decision id in the form the event schema requires: Crockford base32
+// is case-insensitive, the grant store and the printed message use lower case, and the audit
+// record carries the canonical upper case after the "d_" prefix (event-v1 decision_ref).
+// "" stays "".
+func auditDecisionRef(id string) string {
+	if rest, ok := strings.CutPrefix(id, "d_"); ok {
+		return "d_" + strings.ToUpper(rest)
+	}
+	return id
+}
+
+// decidingHint reads only the deciding rule's hint, using its qualified identity.
+// Defaults and implicit rules without an authored hint return no hint.
+func decidingHint(compiled *policy.Compiled, ruleID string) string {
+	for _, layer := range compiled.Layers {
+		for _, rule := range layer.Rules {
+			if rule.ID == ruleID {
+				return rule.AgentHint
+			}
+		}
+	}
+	for _, exception := range compiled.Exceptions {
+		if exception.ID == ruleID {
+			return exception.AgentHint
+		}
+	}
+	return ""
 }
 
 // chainID is the chain identifier of a home in the form event-v1 requires (UUID version 7

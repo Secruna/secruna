@@ -416,8 +416,18 @@ func TestFaultReleaseBuildIgnoresSwitch(t *testing.T) {
 	}
 	for _, fault := range []string{"evaluator_panic", "deadline_exceeded", "log_not_writable"} {
 		t.Run(fault, func(t *testing.T) {
-			f := newFaultInstall(t, bin, "enforce", "interactive", "")
-			got := f.run(fault, f.payload(probeCommand))
+			// A loaded CI machine can hit the real 2,000 ms deadline, whose answer is the same
+			// bytes as a build that obeyed deadline_exceeded. A build that obeys the switch
+			// stalls on every run, so only that exact answer is retried, in a fresh install.
+			deadlineHit := faultAnswer{Stderr: deadlineMessage(), Code: 2}
+			var f *faultInstall
+			var got faultAnswer
+			for range 3 {
+				f = newFaultInstall(t, bin, "enforce", "interactive", "")
+				if got = f.run(fault, f.payload(probeCommand)); got != deadlineHit {
+					break
+				}
+			}
 			if got.Code != 0 || got.Stderr != "" || !strings.Contains(got.Stdout, `"permissionDecision":"deny"`) || len(f.records("guard.decision")) != 1 {
 				t.Fatalf("the release build acted on SECRUNA_TEST_FAULT=%s: %+v", fault, got)
 			}
