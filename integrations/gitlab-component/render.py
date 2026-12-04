@@ -29,8 +29,9 @@ def main():
         template = (ROOT / 'templates/scan.yml').read_text()
         images = '\n'.join('.secruna-image-' + v + ':\n  image: ghcr.io/secruna/secruna-ci@' + pins[v]
                            for v in sorted(pins))
-        rendered = template.replace('@@VERSION@@', sys.argv[1]).replace('@@VERSIONS@@', json.dumps(sorted(pins)))
-        rendered = rendered.replace('@@IMAGE_JOBS@@', images)
+        rendered = template.replace('@@VERSION@@', sys.argv[1])
+        rendered = rendered.replace("['@@VERSIONS@@']", json.dumps(sorted(pins)))
+        rendered = rendered.replace('# @@IMAGE_JOBS@@', images)
         if '@@' in rendered:
             raise ValueError()
     except (OSError, ValueError, TypeError):

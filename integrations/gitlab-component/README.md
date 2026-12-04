@@ -38,20 +38,24 @@ include:
       sarif-report: false
 ```
 
-Input contract: `stage` defaults to `test`; `path` is one literal directory (default `.`).
+Input contract: `stage` defaults to `test`; `path` is passed to the scanner as one argument,
+without word splitting (default `.`); the scanner requires a directory inside a git work tree.
 `fail-on` accepts critical/high/medium/low/none (default high). `format` selects stdout
 (table/md/json, default table). Markdown, JSON and Code Quality are requested independently.
-`baseline` is optional and repository-relative; merge requests select its base copy.
+`baseline` is optional and passed as one argument; in merge requests the helper reads it
+from the base commit, so it must name a file in the repository there.
 `version` must occur in the rendered mapping. `args` is whitespace-separated, with no shell
 quoting or glob expansion; this prototype accepts only `--strict`, `--deterministic`,
 `--no-color`, `--verbose`, and `--experimental`. Other options require a separate design
 change, particularly options overriding scan configuration, outputs or base protection.
-Path, baseline and args have an 8192-character wrapper limit; the helper imposes its own
-baseline limit. `sarif-report` is a boolean, default false. The job timeout is ten minutes.
+Path, baseline and args longer than 8192 characters are refused with exit 2; the helper
+imposes its own baseline limit. `sarif-report` is a boolean, default false. The job
+timeout is ten minutes. The job refuses to run (exit 2) when `secruna-reports` in the
+checkout is a symbolic link.
 
 ADR 0028 S2 specifies Code Quality in merge requests on Free, Premium and Ultimate;
-S3 specifies SARIF reports on Ultimate (GitLab 19.2+). Self-managed support is still to be
-confirmed. No live GitLab validation has been performed. Enable merge-request pipelines and
+S3 specifies SARIF reports on Ultimate. The minimum GitLab version and self-managed
+support are still to be confirmed. No live GitLab validation has been performed. Enable merge-request pipelines and
 provide the base commit in the checkout for offline tests. The job uses the runner's
 `CI_MERGE_REQUEST_DIFF_BASE_SHA`; never supply secrets as component inputs.
 

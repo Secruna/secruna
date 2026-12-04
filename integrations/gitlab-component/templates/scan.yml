@@ -1,6 +1,7 @@
 # Copyright 2026 ARNET IT Solutions
 # SPDX-License-Identifier: Apache-2.0
 # RELEASE SOURCE TEMPLATE: render.py requires a verified release digest table.
+# The placeholders are quoted or comments so that the source stays valid YAML.
 spec:
   inputs:
     stage:
@@ -17,14 +18,14 @@ spec:
       default: ''
     version:
       default: '@@VERSION@@'
-      options: @@VERSIONS@@
+      options: ['@@VERSIONS@@']
     args:
       default: ''
     sarif-report:
       type: boolean
       default: false
 ---
-@@IMAGE_JOBS@@
+# @@IMAGE_JOBS@@
 .secruna-reports-false:
   artifacts:
     when: always
@@ -78,6 +79,8 @@ secruna-scan:
     - |
       set -efu
       die() { printf '%s\n' 'secruna component: invalid input or setup' >&2; exit 2; }
+      # A committed symlink must not redirect report deletion or writes.
+      [ ! -L secruna-reports ] || die
       mkdir -p secruna-reports || die
       rm -f secruna-reports/scan.md secruna-reports/scan.json \
         secruna-reports/codequality.json secruna-reports/scan.sarif || die
@@ -96,7 +99,7 @@ secruna-scan:
           *) die ;;
         esac
       done
-      work=$(mktemp -d) || die
+      work=$(mktemp -d "${TMPDIR:-/tmp}/secruna.XXXXXX") || die
       trap 'rm -rf "$work"' 0
       if [ "${CI_PIPELINE_SOURCE:-}" = merge_request_event ]; then
         secruna-pr-base "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" "$work/base" "$SECRUNA_BASELINE" || exit 2
