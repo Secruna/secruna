@@ -28,6 +28,9 @@ import (
 // maxReplayCalls bounds the corpus that replay reads (guard-runtime §20.4 item 2).
 const maxReplayCalls = 200000
 
+// versionLine is `secruna <version> (commit <c>, built <date>, rules <v>)`.
+var versionLine = regexp.MustCompile(`^secruna [0-9A-Za-z.+-]{1,64} \(commit [0-9A-Za-z.+-]{1,64}, built [0-9A-Za-z.:+-]{1,64}, rules [0-9A-Za-z.+-]{1,64}\)$`)
+
 // modeLine is the top-level mode of a policy template.
 var modeLine = regexp.MustCompile(`(?m)^mode: [a-z]+$`)
 
@@ -98,13 +101,19 @@ func visitCorpus(dir string, visit func(call, [2]string)) error {
 			return errors.New("a corpus file name does not start with its UTC date")
 		}
 
-		raw, err := readBounded(name, maxPayloadBytes)
-		if err != nil {
-			return err
-		}
-
 		event := filepath.Dir(name)
 		client := filepath.Base(filepath.Dir(event))
+
+		// The names reach the hook as arguments and the client becomes a key of the committed evidence.
+		if !knownClient(client) || !eventName.MatchString(filepath.Base(event)) {
+			return errors.New("a corpus directory is not a known client and native event")
+		}
+
+		raw, err := readBounded(name, maxPayloadBytes)
+		if err != nil {
+			return errors.New("a corpus file is unreadable or too large") // readBounded names the file
+		}
+
 		key, err := corpusCallKey(client, raw)
 		if err != nil {
 			return err
@@ -167,14 +176,18 @@ func hookEnv(home, session string) []string {
 	return env
 }
 
-// readDecision returns the last guard.decision record of the event log under home.
+// readDecision returns the guard.decision record of the event log under home. A fresh home holds
+// at most one; more show a reused home, and the replay stops rather than pick one.
 func readDecision(home string) (outcome, error) {
 	files, err := filepath.Glob(filepath.Join(home, "events", "*.jsonl"))
 	if err != nil {
 		return outcome{}, errors.New("cannot list the event log")
 	}
 
-	var o outcome
+	var (
+		o outcome
+		n int
+	)
 
 	for _, name := range files {
 		err := scanLines(name, func(line []byte) {
@@ -189,11 +202,16 @@ func readDecision(home string) (outcome, error) {
 			}
 			if json.Unmarshal(line, &rec) == nil && rec.Type == "guard.decision" {
 				o = outcome{rec.Decision, rec.RuleID, cmp.Or(rec.Summary, rec.Local.Summary)}
+				n++
 			}
 		})
 		if err != nil {
 			return outcome{}, errors.New("cannot read the event log")
 		}
+	}
+
+	if n > 1 {
+		return outcome{}, errors.New("a fresh home holds more than one decision")
 	}
 
 	return o, nil
@@ -259,7 +277,17 @@ func replayCalls(ctx context.Context, calls []call, decide func(context.Context,
 	return results, nil
 }
 
-// binaryVersion is the first line of `bin version`.
+// checkVersion accepts only the version line of a secruna binary: each of its five values is a
+// token without a path separator, space or @, so that no build path or name reaches the evidence.
+func checkVersion(line string) error {
+	if !versionLine.MatchString(line) {
+		return errors.New("the binary's version line is not the version line of secruna")
+	}
+
+	return nil
+}
+
+// binaryVersion is the first line of `bin version`, when it passes checkVersion.
 func binaryVersion(ctx context.Context, bin string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, spawnTimeout)
 	defer cancel()
@@ -267,11 +295,11 @@ func binaryVersion(ctx context.Context, bin string) (string, error) {
 	out, err := exec.CommandContext(ctx, bin, "version").Output()
 	line, _, _ := strings.Cut(string(out), "\n")
 
-	if err != nil || line == "" || len(line) > 256 {
+	if err != nil {
 		return "", errors.New("cannot read the version of the binary")
 	}
 
-	return line, nil
+	return line, checkVersion(line)
 }
 
 // replayCmd is `benchhook replay --template baseline --mode enforce --session interactive`
@@ -302,7 +330,7 @@ func replayCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		return fail(stderr, exitUsage, "replay: --date is YYYY-MM-DD")
 	}
 
-	if insideWorkTree(*review) {
+	if insideWorkTree(*review, os.Getenv) {
 		return fail(stderr, exitUsage, "replay: --review is inside a git work tree; review files are Content and are never committed")
 	}
 

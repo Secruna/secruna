@@ -86,8 +86,12 @@ func TestGate(t *testing.T) {
 			CorpusSize: 5000, Days: 10, PerClient: map[string]int{"claude-code": 4000, "cursor": 1000},
 			Blocks: map[string]int{"legitimate": 0, "illegitimate": 2, "unlabelled": 0},
 			Asks:   map[string]int{"expected": 10, "noise": 3, "unlabelled": 0}, MedianAsksPerDay: 5,
+			Template: "baseline", Mode: "enforce", Session: "interactive",
 		}
 	}
+
+	// NFR-3.4 and NFR-3.9 hold for baseline, enforce, interactive only; any other run fails the gate.
+	const wrongRun = "FAIL: the gate needs --template baseline --mode enforce --session interactive"
 
 	for name, tc := range map[string]struct {
 		edit func(*evidence)
@@ -105,6 +109,10 @@ func TestGate(t *testing.T) {
 		"one client":         {func(e *evidence) { e.PerClient = map[string]int{"claude-code": 5000} }, []string{"FAIL: 1 clients, fewer than 2"}},
 		"absent label maps":  {func(e *evidence) { e.Blocks, e.Asks = nil, nil }, []string{"FAIL: the label counts are missing"}},
 		"two failures order": {func(e *evidence) { e.Blocks["legitimate"] = 1; e.Undecided = 2 }, []string{"FAIL: 1 legitimate block", "FAIL: 2 undecided calls"}},
+		"strict template":    {func(e *evidence) { e.Template = "strict" }, []string{wrongRun}},
+		"observe mode":       {func(e *evidence) { e.Mode = "observe" }, []string{wrongRun}},
+		"unattended session": {func(e *evidence) { e.Session = "unattended" }, []string{wrongRun}},
+		"no configuration":   {func(e *evidence) { e.Template, e.Mode, e.Session = "", "", "" }, []string{wrongRun}},
 	} {
 		ev := passing()
 		tc.edit(&ev)
@@ -358,6 +366,115 @@ func TestReplayCorpusIdentity(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestReplayCorpusRefusesUnknownNames: client and event come from directory names, reach the hook
+// as arguments and the client becomes a key of the committed evidence, so a directory that is not
+// a known client or a native event name fails the load instead of being replayed or committed.
+func TestReplayCorpusRefusesUnknownNames(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		client, event string
+		wantError     bool
+	}{
+		{"claude-code", "PreToolUse", false},
+		{"cursor", "preToolUse", false},
+		{"codex", "PreToolUse", false},
+		{"acme-corp", "PreToolUse", true},
+		{"claude-code", "Pre_Tool", true},
+		{"claude-code", "acme-app 2", true},
+	} {
+		dir := t.TempDir()
+		writeCorpusTestFile(t, filepath.Join(dir, tc.client, tc.event, "2026-11-02-a.json"), `{"tool_use_id":"call-1"}`)
+
+		if _, err := loadReplayCorpus(dir); (err != nil) != tc.wantError {
+			t.Errorf("%s/%s: error %v, want error %v", tc.client, tc.event, err, tc.wantError)
+		}
+	}
+}
+
+// TestVersionLine: the committed binary_version is the version line of a secruna binary and
+// nothing else; a line with a path, a name or other free text is refused.
+func TestVersionLine(t *testing.T) {
+	t.Parallel()
+
+	for line, ok := range map[string]bool{
+		"secruna 0.0.0-dev (commit unknown, built unknown, rules 2026.11)":                     true,
+		"secruna v1.2.3 (commit 0a1b2c3d, built 2026-11-30T10:00:00Z, rules 2026.11)":          true,
+		"secruna 1.2.3 (commit /home/alice/src/acme-app, built unknown, rules 2026.11)":        false,
+		"secruna 1.2.3 (commit unknown, built by alice@example.com on acme-ci, rules 2026.11)": false,
+		"acme-tool 1.0": false,
+		"secruna 1.2.3": false,
+		"":              false,
+		"secruna 1.2.3 (commit unknown, built unknown, rules 2026.11) " + strings.Repeat("x", 300): false,
+	} {
+		if err := checkVersion(line); (err == nil) != ok {
+			t.Errorf("checkVersion(%q) = %v, want accepted %v", line, err, ok)
+		}
+	}
+}
+
+// TestHookDeciderFreshHomeAndCwd runs hookDecider against a stub hook that answers blocked when
+// its SECRUNA_HOME already holds an event log or differs from --home, and ask when the payload's
+// cwd is not the rewritten checkout: every call gets a fresh home and the checkout as cwd.
+func TestHookDeciderFreshHomeAndCwd(t *testing.T) {
+	t.Parallel()
+
+	checkouts := t.TempDir()
+	checkout := filepath.Join(checkouts, "acme-app")
+
+	if err := os.Mkdir(checkout, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	stub := filepath.Join(t.TempDir(), "secruna")
+	script := `#!/bin/sh
+payload=$(cat)
+d=auto
+case "$payload" in *'"cwd":"` + checkout + `"'*) ;; *) d=ask ;; esac
+if [ -e "$SECRUNA_HOME/events" ] || [ "$8" != "$SECRUNA_HOME" ] || [ ! -f "$SECRUNA_HOME/policy.yaml" ]; then d=blocked; fi
+mkdir -p "$SECRUNA_HOME/events"
+printf '{"type":"guard.decision","decision":"%s","rule_id":"r"}\n' "$d" > "$SECRUNA_HOME/events/log.jsonl"
+`
+	if err := os.WriteFile(stub, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	decide := hookDecider(stub, t.TempDir(), []byte("mode: enforce\n"), "interactive", checkouts)
+
+	for i := range 3 {
+		c := call{Client: "claude-code", Event: "PreToolUse", Payload: []byte(`{"cwd":"/nonexistent/src/acme-app","tool_use_id":"c"}`)}
+
+		o, err := decide(t.Context(), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if o.Decision != "auto" {
+			t.Fatalf("call %d: decision %q; a reused home answers blocked, a cwd not rewritten answers ask", i, o.Decision)
+		}
+	}
+}
+
+// TestReadDecisionRefusesMoreThanOne: a fresh home holds the decision of one call; a log with
+// two decisions shows a reused home, and the replay stops instead of counting one of them.
+func TestReadDecisionRefusesMoreThanOne(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	rec := `{"type":"guard.decision","decision":"auto"}` + "\n"
+	writeCorpusTestFile(t, filepath.Join(home, "events", "log.jsonl"), rec)
+
+	if o, err := readDecision(home); err != nil || o.Decision != "auto" {
+		t.Fatalf("one decision: %+v, %v", o, err)
+	}
+
+	writeCorpusTestFile(t, filepath.Join(home, "events", "log.jsonl"), rec+rec)
+
+	if _, err := readDecision(home); err == nil {
+		t.Fatal("two decisions in one home were accepted")
 	}
 }
 

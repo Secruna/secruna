@@ -98,11 +98,13 @@ func (w *corpusWriter) emit(client, event string, ts time.Time, payload map[stri
 }
 
 // insideWorkTree reports whether dir, or the directory it would be created in, lies inside a git
-// work tree (a .git directory or file in it or any parent, also after resolving symbolic links).
-// A parent that cannot be inspected counts as inside: the corpus is never written there.
-func insideWorkTree(dir string) bool {
+// work tree: a .git directory or file in it or any parent (also after resolving symbolic links),
+// a bare git directory with an index in a parent (a work tree given by --work-tree, as in the
+// common dotfiles setup), GIT_WORK_TREE, or GIT_DIR (git then takes any directory it runs in as
+// the work tree). A parent that cannot be inspected counts as inside: the corpus is never written there.
+func insideWorkTree(dir string, getenv func(string) string) bool {
 	abs, err := filepath.Abs(dir)
-	if err != nil {
+	if err != nil || (getenv("GIT_DIR") != "" && getenv("GIT_WORK_TREE") == "") {
 		return true
 	}
 
@@ -117,14 +119,50 @@ func insideWorkTree(dir string) bool {
 	}
 
 	for _, start := range []string{abs, resolved} {
+		if wt := getenv("GIT_WORK_TREE"); wt != "" && within(start, wt) {
+			return true
+		}
+
 		for p := start; ; p = filepath.Dir(p) {
-			if _, err := os.Lstat(filepath.Join(p, ".git")); err == nil || !errors.Is(err, fs.ErrNotExist) {
+			if _, err := os.Lstat(filepath.Join(p, ".git")); err == nil || !errors.Is(err, fs.ErrNotExist) || hasBareWorkTree(p) {
 				return true
 			}
 
 			if filepath.Dir(p) == p {
 				break
 			}
+		}
+	}
+
+	return false
+}
+
+// within reports whether p is root or lies under it.
+func within(p, root string) bool {
+	rel, err := filepath.Rel(root, p)
+	return err != nil || rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// hasBareWorkTree reports whether a directory directly under p is a git directory (HEAD, objects)
+// with an index: a bare repository that has been used with a work tree, which p then most likely is.
+func hasBareWorkTree(p string) bool {
+	entries, err := os.ReadDir(p)
+	if err != nil {
+		return false // an unreadable parent cannot be a work tree that git uses either
+	}
+
+	for _, e := range entries {
+		g := filepath.Join(p, e.Name())
+		if !e.IsDir() || !isDir(filepath.Join(g, "objects")) {
+			continue
+		}
+
+		if _, err := os.Stat(filepath.Join(g, "HEAD")); err != nil {
+			continue
+		}
+
+		if _, err := os.Stat(filepath.Join(g, "index")); err == nil {
+			return true
 		}
 	}
 
@@ -169,7 +207,7 @@ func importTranscripts(root string, w *corpusWriter) error {
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("cannot read the transcripts: %w", err)
+		return errors.New("cannot read the transcript directory") // the walk error names a path
 	}
 
 	var emitErr error
@@ -229,9 +267,14 @@ func importTranscripts(root string, w *corpusWriter) error {
 	return nil
 }
 
-// importGuardLog converts the guard.decision records of $SECRUNA_HOME/events/*.jsonl that carry
-// the tool input at full detail (local.args_redacted, not truncated) into hook payloads of their
-// client and native event. Other decision records are skipped and counted.
+// knownClient reports whether c is a client whose hook replay can drive.
+func knownClient(c string) bool {
+	return slices.Contains([]string{"claude-code", "codex", "cursor"}, c)
+}
+
+// importGuardLog converts the observe-mode guard.decision records of $SECRUNA_HOME/events/*.jsonl
+// that carry the tool input at full detail (local.level full, local.args_redacted not truncated)
+// into hook payloads of their client and native event. Other decision records are skipped and counted.
 func importGuardLog(home string, w *corpusWriter) error {
 	files, err := filepath.Glob(filepath.Join(home, "events", "*.jsonl"))
 	if err != nil || len(files) > maxImportFiles {
@@ -244,6 +287,7 @@ func importGuardLog(home string, w *corpusWriter) error {
 		err := scanLines(name, func(raw []byte) {
 			var rec struct {
 				Type           string `json:"type"`
+				Mode           string `json:"mode"`
 				TS             string `json:"ts"`
 				Client         string `json:"client"`
 				NativeEvent    string `json:"native_event"`
@@ -252,6 +296,7 @@ func importGuardLog(home string, w *corpusWriter) error {
 				SessionID      string `json:"session_id"`
 				PermissionMode string `json:"client_permission_mode"`
 				Local          *struct {
+					Level     string `json:"level"`
 					Args      string `json:"args_redacted"`
 					Truncated bool   `json:"args_truncated"`
 					PathsAbs  struct {
@@ -269,8 +314,8 @@ func importGuardLog(home string, w *corpusWriter) error {
 			}
 
 			ts, err := time.Parse(time.RFC3339Nano, rec.TS)
-			if err != nil || emitErr != nil || rec.Local == nil || rec.Local.Truncated || !json.Valid([]byte(rec.Local.Args)) ||
-				!slices.Contains([]string{"claude-code", "codex", "cursor"}, rec.Client) || !eventName.MatchString(rec.NativeEvent) {
+			if err != nil || emitErr != nil || rec.Mode != "observe" || rec.Local == nil || rec.Local.Level != "full" ||
+				rec.Local.Truncated || !json.Valid([]byte(rec.Local.Args)) || !knownClient(rec.Client) || !eventName.MatchString(rec.NativeEvent) {
 				w.skipped++
 				return
 			}
@@ -336,7 +381,7 @@ func importCmd(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, exitUsage, "import: --from claude-transcripts and/or --from guard-log is required")
 	}
 
-	if insideWorkTree(*out) {
+	if insideWorkTree(*out, os.Getenv) {
 		return fail(stderr, exitUsage, "import: --out is inside a git work tree; the corpus is Content and is never committed")
 	}
 

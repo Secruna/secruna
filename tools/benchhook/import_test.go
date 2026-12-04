@@ -199,6 +199,11 @@ func TestImportGuardLog(t *testing.T) {
 		`{"type":"guard.decision","ts":"2026-11-05T10:01:00.000Z","client":"claude-code","native_event":"PreToolUse","native_tool":"Bash","tool_use_id":"toolu_10","session_id":"s-1","decision":"auto","summary":"ls"}`,
 		`{"type":"guard.decision","ts":"2026-11-05T10:02:00.000Z","client":"codex","native_event":"PreToolUse","native_tool":"Bash","tool_use_id":"call_1","session_id":"s-2","decision":"auto","local":{"level":"full","args_redacted":"{\"command\":\"echo","args_truncated":true}}`,
 		`{"type":"guard.outcome","ts":"2026-11-05T10:03:00.000Z","client":"claude-code","native_event":"PostToolUse","tool_use_id":"toolu_9","outcome":"success"}`,
+		// Only observe-mode records at full detail are the corpus: an enforce-mode record and a
+		// record whose local part is not at full detail are skipped although they carry arguments.
+		`{"type":"guard.decision","ts":"2026-11-05T10:04:00.000Z","client":"claude-code","native_event":"PreToolUse","native_tool":"Bash","tool_use_id":"toolu_11","session_id":"s-1","mode":"enforce","decision":"auto","local":{"level":"full","args_redacted":"{\"command\":\"ls\"}"}}`,
+		`{"type":"guard.decision","ts":"2026-11-05T10:05:00.000Z","client":"claude-code","native_event":"PreToolUse","native_tool":"Bash","tool_use_id":"toolu_12","session_id":"s-1","mode":"observe","decision":"auto","local":{"level":"standard","args_redacted":"{\"command\":\"ls\"}"}}`,
+		`{"type":"guard.decision","ts":"2026-11-05T10:06:00.000Z","client":"claude-code","native_event":"PreToolUse","native_tool":"Bash","tool_use_id":"toolu_13","session_id":"s-1","decision":"auto","local":{"args_redacted":"{\"command\":\"ls\"}"}}`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(filepath.Join(home, "events", "2026-11-05.jsonl"), []byte(lines), 0o600); err != nil {
 		t.Fatal(err)
@@ -226,8 +231,95 @@ func TestImportGuardLog(t *testing.T) {
 		t.Errorf("payload (-want +got):\n%s", diff)
 	}
 
-	if !strings.Contains(stdout.String(), "imported 1 payloads") || !strings.Contains(stdout.String(), "skipped 2") {
+	if !strings.Contains(stdout.String(), "imported 1 payloads") || !strings.Contains(stdout.String(), "skipped 5") {
 		t.Errorf("stdout = %q", stdout.String())
+	}
+}
+
+// TestInsideWorkTreeWithoutDotGit: a work tree whose git directory lies elsewhere is still a work
+// tree: one named by GIT_WORK_TREE, the current directory under GIT_DIR, and the work tree of a
+// bare repository used with --work-tree (a git directory with an index in a parent directory,
+// as in the common dotfiles setup).
+func TestInsideWorkTreeWithoutDotGit(t *testing.T) {
+	t.Parallel()
+
+	noEnv := func(string) string { return "" }
+
+	work := t.TempDir()
+	out := filepath.Join(work, ".secruna-bench", "corpus")
+
+	if insideWorkTree(out, noEnv) {
+		t.Fatal("a directory outside every work tree was refused")
+	}
+
+	if !insideWorkTree(out, func(k string) string { return map[string]string{"GIT_WORK_TREE": work}[k] }) {
+		t.Error("an --out under GIT_WORK_TREE was accepted")
+	}
+
+	if insideWorkTree(out, func(k string) string { return map[string]string{"GIT_WORK_TREE": t.TempDir()}[k] }) {
+		t.Error("an --out outside GIT_WORK_TREE was refused")
+	}
+
+	// With GIT_DIR alone, git takes the directory it runs in as the work tree: any directory can be one.
+	if !insideWorkTree(out, func(k string) string { return map[string]string{"GIT_DIR": "/elsewhere"}[k] }) {
+		t.Error("an --out with GIT_DIR set was accepted")
+	}
+
+	bare := filepath.Join(work, ".cfg")
+	for _, d := range []string{"objects", "refs"} {
+		if err := os.MkdirAll(filepath.Join(bare, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(bare, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if insideWorkTree(out, noEnv) {
+		t.Error("a bare repository without an index (never used with a work tree) refused its parent")
+	}
+
+	if err := os.WriteFile(filepath.Join(bare, "index"), []byte("DIRC"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if !insideWorkTree(out, noEnv) {
+		t.Error("an --out under the work tree of a bare repository was accepted")
+	}
+}
+
+// TestErrorsDoNotEchoInputPaths: an unreadable transcript directory or corpus file fails the
+// command without printing its path (S2, S11).
+func TestErrorsDoNotEchoInputPaths(t *testing.T) {
+	t.Parallel()
+
+	const marker = "acme-private-marker"
+
+	var stdout, stderr bytes.Buffer
+
+	missing := filepath.Join(t.TempDir(), marker)
+	if code := run([]string{"import", "--from", "claude-transcripts", "--transcripts", missing, "--out", filepath.Join(t.TempDir(), "c")}, &stdout, &stderr); code != exitFail {
+		t.Fatalf("import of a missing directory: exit %d, want %d", code, exitFail)
+	}
+
+	if strings.Contains(stderr.String(), marker) {
+		t.Errorf("import echoed an input path: %q", stderr.String())
+	}
+
+	corpus := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(corpus, "claude-code", "PreToolUse", "2026-11-02-"+marker+".json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	stderr.Reset()
+
+	if code := run([]string{"replay", "--binary", "/unused", "--corpus", corpus, "--review", t.TempDir(), "--evidence-dir", t.TempDir(), "--date", "2026-11-30"}, &stdout, &stderr); code != exitFail {
+		t.Fatalf("replay of an unreadable corpus: exit %d, want %d", code, exitFail)
+	}
+
+	if strings.Contains(stderr.String(), marker) || stdout.Len() != 0 {
+		t.Errorf("replay echoed an input path: stdout %q, stderr %q", stdout.String(), stderr.String())
 	}
 }
 

@@ -234,11 +234,16 @@ func count(n int, word string) string {
 	return fmt.Sprintf("%d %ss", n, word)
 }
 
-// gate is the release gate of NFR-3.4 and NFR-3.9: zero legitimate blocks, every block and ask
+// gate is the release gate of NFR-3.4 and NFR-3.9, which hold for a replay under the baseline
+// template in enforce mode with an interactive session only: zero legitimate blocks, every block and ask
 // labelled, every call decided, a median of at most 5 asks per day, and a corpus of at least
 // 5,000 calls over 10 days from 2 clients. It returns one FAIL line per violation, or PASS.
 func gate(ev evidence) []string {
 	var v []string
+
+	if ev.Template != "baseline" || ev.Mode != "enforce" || ev.Session != "interactive" {
+		v = append(v, "FAIL: the gate needs --template baseline --mode enforce --session interactive")
+	}
 
 	if ev.Blocks == nil || ev.Asks == nil {
 		v = append(v, "FAIL: the label counts are missing")
