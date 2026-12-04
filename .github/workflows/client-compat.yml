@@ -12,6 +12,8 @@
 # Name: the design notes (nfr.md, tech-stack.md, deployment.md, guard-runtime.md and sdl.md G24)
 # name this workflow `client-compat.yml`.
 #
+# A manual dispatch with fail_client set forces a failing fixture for that client (criterion 2).
+#
 # When it runs: weekly (schedule), on demand (workflow_dispatch) and before a release (workflow_call;
 # the release workflow does not call it yet). The release check is
 # `tools/go run ./tools/gen/compat check`: it fails when docs/compatibility.md shows no passing run
@@ -31,6 +33,16 @@ on:
   schedule:
     - cron: "29 3 * * 3"
   workflow_dispatch:
+    inputs:
+      fail_client:
+        description: "Forced failing fixture: append a failed scenario of this client to the clients suite"
+        type: choice
+        default: none
+        options:
+          - none
+          - claude-code
+          - cursor-cli
+          - codex
   workflow_call:
 
 permissions: {}
@@ -87,7 +99,10 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+          FAIL_CLIENT: ${{ inputs.fail_client }}
         # Every suite runs even when an earlier one failed; the step fails when any suite failed.
+        # FAIL_CLIENT (manual dispatch only) is the forced failing fixture: one failed scenario of
+        # that client in the clients suite, so the record step fails it and the issue job runs.
         run: |
           set -u
           s="$RUNNER_TEMP/suites"
@@ -99,6 +114,12 @@ jobs:
           tools/go test -count=1 -timeout 40m -json ./test/integration/native/ \
             -args -native.real -native.summary="$GITHUB_STEP_SUMMARY" > "$s/native" || failed=1
           tools/go test -count=1 -timeout 10m -json -run 'TestApplyRemoveByteIdentical' ./internal/guard/apply/ > "$s/apply" || failed=1
+          case "${FAIL_CLIENT:-none}" in
+            claude-code|cursor-cli|codex)
+              printf '{"Action":"fail","Test":"TestClientScenarios/%s/forced-failure"}\n' "$FAIL_CLIENT" >> "$s/clients"
+              failed=1
+              ;;
+          esac
           exit "$failed"
       - name: Record the run and regenerate docs/compatibility.md
         id: record
@@ -126,7 +147,8 @@ jobs:
   issue:
     name: issue
     needs: clients
-    if: ${{ failure() }}
+    # Any run that did not succeed opens the issue: a failure, a timeout or a cancellation.
+    if: ${{ always() && needs.clients.result != 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

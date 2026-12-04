@@ -5,13 +5,17 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"go.yaml.in/yaml/v3"
 )
 
 // ev is one line of `go test -json` output.
@@ -170,15 +174,25 @@ func TestRecordCommand(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("record exit=%d, want 1; stderr=%s", code, &stderr)
 	}
-	for file, want := range map[string]string{
-		mdPath:    "| Codex | none | none | none |",
-		"summary": codexLimit,
-		"title":   "client-compat: failure on Codex 0.172.0\n",
+	for file, wants := range map[string][]string{
+		mdPath: {"| Codex | none | none | none |", "| Claude Code | 2.1.330 | 2.1.330 | 2026-11-25 |"},
+		"summary": {
+			codexLimit, "## Compatibility run 2026-11-25\n",
+			"| Claude Code | 2.1.330 | pass |", "| Cursor CLI | 2026.11.20-abc123 | pass |", "| Codex | 0.172.0 | fail |",
+			"| clients | pass |", "| selfprotect | pass |", "| native | pass |", "| apply | pass |",
+		},
+		matrixPath: {`"date": "2026-11-25"`, `"version": "2.1.330"`},
+		goPath:     {`"claude-code": "2.1.330",`},
 	} {
 		b, err := os.ReadFile(filepath.Join(root, file))
-		if err != nil || !bytes.Contains(b, []byte(want)) {
-			t.Errorf("%s lacks %q: %v", file, want, err)
+		for _, want := range wants {
+			if err != nil || !bytes.Contains(b, []byte(want)) {
+				t.Errorf("%s lacks %q: %v", file, want, err)
+			}
 		}
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "title")); err != nil || string(b) != "client-compat: failure on Codex 0.172.0\n" {
+		t.Errorf("title file %q: %v", b, err)
 	}
 	if code := execute([]string{"check", "-root", root}, now, &stderr); code != 1 {
 		t.Errorf("release check exit=%d, want 1", code)
@@ -430,19 +444,69 @@ func TestGoSource(t *testing.T) {
 	}
 }
 
-// FuzzSuiteOutcome feeds arbitrary go test -json output to the suite reader: it never panics, and
-// output without a package pass never passes (fail closed).
+// FuzzSuiteOutcome feeds arbitrary go test -json output to the clients suite reader. It never
+// panics; a pass needs a package pass, no failed or skipped event, and for every client a passing
+// scenario subtest of that client (not a pass of any other test); and appending one failed event,
+// named for a client or not, never leaves the suite passing or that client unfailed.
 func FuzzSuiteOutcome(f *testing.F) {
 	f.Add(allPassing()["clients"])
 	f.Add([]byte(ev("pass", "")))
 	f.Add([]byte(ev("fail", "TestNativeMappings/07-N9-codex") + ev("fail", "")))
 	f.Add([]byte(ev("skip", "TestX") + ev("pass", "")))
+	f.Add(passing("TestOther/claude-code/x", "TestOther/cursor/x", "TestOther/codex/x"))
+	f.Add(passing("TestClientScenarios/claude-code", "TestClientScenarios/cursor", "TestClientScenarios/codex"))
 	f.Fuzz(func(t *testing.T, out []byte) {
 		ok, _, _ := suiteOutcome("clients", out)
-		if ok && !bytes.Contains(out, []byte(`"pass"`)) {
-			t.Errorf("passed without a pass event: %q", out)
+		if ok {
+			assertPassEvidence(t, out)
+		}
+		for _, extra := range []string{ev("fail", "TestClientScenarios/claude-code/forced"), ev("fail", "TestOther"), ev("fail", "")} {
+			grown := append(slices.Clone(out), "\n"+extra...)
+			ok, failed, all := suiteOutcome("clients", grown)
+			if ok {
+				t.Errorf("passed with an appended failure %q: %q", extra, out)
+			}
+			if strings.Contains(extra, "claude-code") && !failed["claude-code"] && !all {
+				t.Errorf("failed claude-code subtest did not fail claude-code: %q", out)
+			}
 		}
 	})
+}
+
+// assertPassEvidence is the fuzz oracle of a passing clients suite, written independently of
+// suiteOutcome.
+func assertPassEvidence(t *testing.T, out []byte) {
+	t.Helper()
+	pkgPass := false
+	evidence := map[string]bool{}
+	for _, line := range bytes.Split(out, []byte("\n")) {
+		var e testEvent
+		if json.Unmarshal(line, &e) != nil {
+			continue
+		}
+		switch {
+		case e.Action == fail || e.Action == "skip":
+			t.Errorf("passed with a %s event for %q: %q", e.Action, e.Test, out)
+		case e.Action == pass && e.Test == "":
+			pkgPass = true
+		case e.Action == pass:
+			for key, alias := range map[string][]string{"claude-code": {"claude-code"}, "cursor-cli": {"cursor-cli", "cursor"}, "codex": {"codex"}} {
+				for _, a := range alias {
+					if rest, ok := strings.CutPrefix(e.Test, "TestClientScenarios/"+a+"/"); ok && rest != "" {
+						evidence[key] = true
+					}
+				}
+			}
+		}
+	}
+	if !pkgPass {
+		t.Errorf("passed without a package pass: %q", out)
+	}
+	for _, key := range clientKeys() {
+		if !evidence[key] {
+			t.Errorf("passed without a passing scenario of %s: %q", key, out)
+		}
+	}
 }
 
 // TestGeneratedUpToDate fails when docs/compatibility.md or internal/cli/compat.gen.go differs
@@ -466,5 +530,167 @@ func TestGeneratedUpToDate(t *testing.T) {
 		if diff := cmp.Diff(string(want), string(got)); diff != "" {
 			t.Errorf("%s is out of date; run tools/go run ./tools/gen/compat (-want +got):\n%s", path, diff)
 		}
+	}
+}
+
+// compatRoot returns a repository root with an empty matrix and its generated files.
+func compatRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, dir := range []string{"tools/gen/compat", "internal/cli", "docs"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := write(root, Matrix{}); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// TestExecuteExitCodes asserts the exit-code contract of doc.go: 0 done, 1 a failed run or a
+// stale or unreadable matrix, 2 refused or could not run.
+func TestExecuteExitCodes(t *testing.T) {
+	now := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	fresh := func(root string) {
+		if err := os.WriteFile(filepath.Join(root, mdPath), []byte("Last passing run: 2026-11-20\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	noMatrix := func(root string) {
+		if err := os.Remove(filepath.Join(root, matrixPath)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	badMatrix := func(root string) {
+		if err := os.WriteFile(filepath.Join(root, matrixPath), []byte(`{"runs":[],"extra":1}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	noMD := func(root string) {
+		if err := os.Remove(filepath.Join(root, mdPath)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tests := []struct {
+		name  string
+		args  []string
+		setup func(root string)
+		want  int
+	}{
+		{"generate", nil, nil, 0},
+		{"generate without matrix", nil, noMatrix, 2},
+		{"generate with unknown field", nil, badMatrix, 2},
+		{"unknown flag", []string{"-nope"}, nil, 2},
+		{"extra argument", []string{"check", "extra"}, nil, 2},
+		{"check fresh", []string{"check"}, fresh, 0},
+		{"check fresh at the limit", []string{"check", "-today", "2026-12-04"}, fresh, 0},
+		{"check stale", []string{"check", "-today", "2026-12-05"}, fresh, 1},
+		{"check empty matrix", []string{"check"}, nil, 1},
+		{"check without document", []string{"check"}, noMD, 1},
+		{"check bad today", []string{"check", "-today", "30.11.2026"}, fresh, 2},
+		{"record without versions", []string{"record", "-suites", "x"}, nil, 2},
+		{"record without suites", []string{"record", "-versions", "x"}, nil, 2},
+		{"record bad date", []string{"record", "-date", "yesterday", "-versions", "x", "-suites", "x"}, nil, 2},
+		{"record without matrix", []string{"record", "-versions", "x", "-suites", "x"}, noMatrix, 2},
+		{"record with empty inputs fails the run", []string{"record", "-versions", "x", "-suites", "x"}, nil, 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			root := compatRoot(t)
+			if tc.setup != nil {
+				tc.setup(root)
+			}
+			args := tc.args
+			if len(args) > 0 && (args[0] == "check" || args[0] == "record") {
+				args = append([]string{args[0], "-root", root}, args[1:]...)
+			} else {
+				args = append([]string{"-root", root}, args...)
+			}
+			for i, a := range args {
+				if a == "x" {
+					args[i] = filepath.Join(root, "absent")
+				}
+			}
+			var stderr bytes.Buffer
+			if got := execute(args, now, &stderr); got != tc.want {
+				t.Errorf("exit %d, want %d; stderr=%s", got, tc.want, &stderr)
+			}
+		})
+	}
+}
+
+// workflow is the part of .github/workflows/client-compat.yml the tests read.
+type workflow struct {
+	On struct {
+		Dispatch struct {
+			Inputs map[string]struct {
+				Type    string   `yaml:"type"`
+				Default string   `yaml:"default"`
+				Options []string `yaml:"options"`
+			} `yaml:"inputs"`
+		} `yaml:"workflow_dispatch"`
+	} `yaml:"on"`
+	Jobs map[string]struct {
+		If    string `yaml:"if"`
+		Steps []struct {
+			Name string            `yaml:"name"`
+			Env  map[string]string `yaml:"env"`
+			Run  string            `yaml:"run"`
+		} `yaml:"steps"`
+	} `yaml:"jobs"`
+}
+
+var forcedEvent = regexp.MustCompile(`printf '([^']*)' "\$FAIL_CLIENT" >> "\$s/clients"`)
+
+// TestWorkflowForcedFailure asserts the forced failing fixture of the workflow (criterion 2): the
+// dispatch input fail_client appends a failed scenario of that client to the clients suite, which
+// the record step turns into an issue title with the client and its version; and the issue job
+// runs for any run that did not succeed (failed, cancelled, timed out).
+func TestWorkflowForcedFailure(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", ".github", "workflows", "client-compat.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w workflow
+	if err := yaml.Unmarshal(b, &w); err != nil {
+		t.Fatal(err)
+	}
+	in, ok := w.On.Dispatch.Inputs["fail_client"]
+	if !ok || in.Type != "choice" || in.Default != "none" {
+		t.Fatalf("workflow_dispatch input fail_client: %+v", in)
+	}
+	if want := append([]string{"none"}, clientKeys()...); !slices.Equal(in.Options, want) {
+		t.Errorf("fail_client options %v, want %v", in.Options, want)
+	}
+	if got := w.Jobs["issue"].If; got != "${{ always() && needs.clients.result != 'success' }}" {
+		t.Errorf("issue job condition %q", got)
+	}
+	var format string
+	for _, s := range w.Jobs["clients"].Steps {
+		if m := forcedEvent.FindStringSubmatch(s.Run); m != nil {
+			format = m[1]
+			if s.Env["FAIL_CLIENT"] != "${{ inputs.fail_client }}" {
+				t.Errorf("FAIL_CLIENT env %q", s.Env["FAIL_CLIENT"])
+			}
+		}
+	}
+	if format == "" {
+		t.Fatal("no forced failing event in the clients job")
+	}
+	versions := map[string]string{"claude-code": "2.1.330", "cursor-cli": "2026.11.20-abc123", "codex": "0.172.0"}
+	for _, key := range clientKeys() {
+		t.Run(key, func(t *testing.T) {
+			line := strings.ReplaceAll(strings.Replace(format, "%s", key, 1), `\n`, "\n")
+			s := allPassing()
+			s["clients"] = append(s["clients"], line...)
+			r := record("2026-11-25", versionsOut(), s)
+			if results(r)["suite clients"] != fail || results(r)[key] != versions[key]+" fail" {
+				t.Errorf("forced failure of %s not recorded: %v", key, results(r))
+			}
+			if title := issueTitle(r); !strings.Contains(title, nameOf(key)+" "+versions[key]) {
+				t.Errorf("issue title %q lacks %s %s", title, nameOf(key), versions[key])
+			}
+		})
 	}
 }
