@@ -35,6 +35,31 @@ func decodeJUnit(t *testing.T, data []byte) junitDocument {
 	return doc
 }
 
+func checkJUnitDisplayFields(t *testing.T, data []byte, visible string) {
+	t.Helper()
+	var doc struct {
+		Suites []junitSuite `xml:"testsuite"`
+	}
+	if err := xml.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Suites) != 1 || doc.Suites[0].Name != visible || len(doc.Suites[0].Cases) != 2 {
+		t.Fatalf("suite display fields differ: %+v", doc)
+	}
+	for _, c := range doc.Suites[0].Cases {
+		if c.Classname != visible {
+			t.Fatalf("class display differs: %q", c.Classname)
+		}
+		if c.Name == "unassessed" {
+			if c.Skipped == nil || c.Skipped.Message != visible+" "+visible {
+				t.Fatalf("skipped display differs: %+v", c)
+			}
+		} else if c.Name != visible || len(c.Failures) != 1 || c.Failures[0].Message != visible+": "+visible || c.Failures[0].Text != "dir/"+visible+".json:1\n"+visible {
+			t.Fatalf("failure display differs: %+v", c)
+		}
+	}
+}
+
 func TestJUnitGoldenMultiUnit(t *testing.T) {
 	res, selected := ciFixture(t)
 	data := ciRender(t, "junit", res, selected)

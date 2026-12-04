@@ -40,14 +40,28 @@ func RenderCodeQuality(res schema.Result) ([]byte, error) {
 
 // ciText redacts before truncation and encoding, including XML where a raw
 // late replacement could otherwise introduce markup. SafeWriter still scans
-// the final serialised bytes. JSON/XML encoders provide format escaping.
+// the final serialised bytes. Display controls use the visible forms of
+// scan-engine §6.7; JSON/XML encoders provide syntax escaping separately.
 func ciText(s string) string {
 	s = secrets.Redact(s)
-	r := []rune(s)
-	if len(r) > maxValueChars {
-		return string(r[:maxValueChars]) + fmt.Sprintf("…[+%d]", len(r)-maxValueChars)
+	var b strings.Builder
+	kept, total := 0, 0
+	for _, r := range s {
+		tok, n := string(r), 1
+		if shownAsCode(r) {
+			tok = fmt.Sprintf(`\u{%X}`, r)
+			n = len(tok) // Visible forms contain only ASCII.
+		}
+		total += n
+		if total <= maxValueChars && kept == total-n {
+			b.WriteString(tok)
+			kept = total
+		}
 	}
-	return s
+	if total > kept {
+		fmt.Fprintf(&b, "…[+%d]", total-kept)
+	}
+	return b.String()
 }
 
 func ciInputs(res schema.Result) ([]unitJSON, []schema.Finding, error) {

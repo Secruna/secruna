@@ -213,3 +213,67 @@ func TestCIValueLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestCITextDisplayControls(t *testing.T) {
+	controls := []rune{'\u061c', '\u200e', '\u200f', '\u2060', '\ufeff'}
+	for _, span := range [][2]rune{{0x202a, 0x202e}, {0x2066, 0x2069}, {0x200b, 0x200d}, {0xe0000, 0xe007f}} {
+		for r := span[0]; r <= span[1]; r++ {
+			controls = append(controls, r)
+		}
+	}
+	for _, r := range controls {
+		t.Run(fmt.Sprintf("U+%04X", r), func(t *testing.T) {
+			want := fmt.Sprintf(`é\u{%X}界`, r)
+			if got := ciText("é" + string(r) + "界"); got != want {
+				t.Fatalf("display control not neutralised: got %q want %q", got, want)
+			}
+		})
+	}
+	for _, tc := range []struct{ in, want string }{
+		{strings.Repeat("a", 504) + "\u202e", strings.Repeat("a", 504) + `\u{202E}`},
+		{strings.Repeat("a", 510) + "\u202e" + "bc", strings.Repeat("a", 510) + "…[+10]"},
+	} {
+		if got := ciText(tc.in); got != tc.want {
+			t.Errorf("display limit: got %q want %q", got, tc.want)
+		}
+	}
+}
+
+func TestCIDisplayNeutralisation(t *testing.T) {
+	const hostile = "é\u202e\u200b\U000e0041界"
+	const visible = `é\u{202E}\u{200B}\u{E0041}界`
+	for _, format := range []string{"codequality", "junit"} {
+		t.Run(format, func(t *testing.T) {
+			res, _ := ciFixture(t)
+			res.Findings = res.Findings[:1]
+			f := &res.Findings[0]
+			f.Title, f.Target, f.Remediation = hostile, hostile, hostile
+			f.RuleID, f.Fingerprint, f.Unit = hostile, hostile, hostile
+			f.Location.Path = "dir/" + hostile + ".json"
+			res.Units, _ = json.Marshal([]Unit{{ID: hostile, Kind: "repository"}})
+			res.NotAssessed = []schema.NotAssessed{{Unit: hostile, RuleID: "unassessed", Reason: hostile, Detail: hostile}}
+			selected := map[string][]RuleInfo{hostile: {{ID: hostile}, {ID: "unassessed"}}}
+			first := ciRender(t, format, res, selected)
+			if format == "codequality" {
+				var entries []struct {
+					Description string
+					CheckName   string `json:"check_name"`
+					Fingerprint string
+					Location    struct{ Path string }
+				}
+				if err := json.Unmarshal(first, &entries); err != nil {
+					t.Fatal(err)
+				}
+				if len(entries) != 1 || entries[0].Description != visible+": "+visible || entries[0].CheckName != visible || entries[0].Fingerprint != visible || entries[0].Location.Path != "dir/"+visible+".json" {
+					t.Fatalf("display controls survived JSON decoding: %+v", entries)
+				}
+			} else {
+				checkJUnitDisplayFields(t, first, visible)
+			}
+			slices.Reverse(selected[hostile])
+			if second := ciRender(t, format, res, selected); !bytes.Equal(first, second) {
+				t.Fatal("neutralised output depends on selection order")
+			}
+		})
+	}
+}
