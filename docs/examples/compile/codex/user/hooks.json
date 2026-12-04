@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/opt/homebrew/bin/secruna guard hook --client codex --event PreToolUse --home ~",
+            "command": "/opt/homebrew/bin/secruna guard hook --client codex --event PreToolUse --home /Users/dev/.secruna",
             "timeout": 120,
             "statusMessage": "Secruna Guard"
           }
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/opt/homebrew/bin/secruna guard hook --client codex --event PostToolUse --home ~",
+            "command": "/opt/homebrew/bin/secruna guard hook --client codex --event PostToolUse --home /Users/dev/.secruna",
             "timeout": 10,
             "statusMessage": "Secruna Guard"
           }
@@ -29,7 +29,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/opt/homebrew/bin/secruna guard hook --client codex --event SessionStart --home ~",
+            "command": "/opt/homebrew/bin/secruna guard hook --client codex --event SessionStart --home /Users/dev/.secruna",
             "timeout": 10,
             "statusMessage": "Secruna Guard"
           }

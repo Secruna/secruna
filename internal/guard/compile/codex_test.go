@@ -42,7 +42,7 @@ func codexFixture(t *testing.T) (*policy.Compiled, compile.CodexOptions) {
 		t.Fatal(err)
 	}
 	c.PolicyHash = docHash
-	return c, compile.CodexOptions{OS: "darwin", Scope: "user", UserHome: "/Volumes/Work/Dev", StateHome: "/Volumes/Work/Dev", BinaryPath: "/opt/homebrew/bin/secruna", ProjectRoot: "/Volumes/Work/Repo", ProjectTrust: "trusted"}
+	return c, compile.CodexOptions{OS: "darwin", Scope: "user", UserHome: fixtureUser, StateHome: fixtureHome, BinaryPath: "/opt/homebrew/bin/secruna", ProjectRoot: "/Volumes/Work/Repo", ProjectTrust: "trusted"}
 }
 
 // codexLocks configures the B.5.5 example: both locks and an MCP registry with
@@ -70,9 +70,15 @@ func codexLocks(t *testing.T, c *policy.Compiled, o *compile.CodexOptions) {
 	c.MCP[len(c.MCP)-1] = reg
 }
 
-// readCodex reads a fixture and checks that it equals the documentation example,
-// except for the one correction B.1 principle 2 names: "~ in the examples" is
-// the absolute state directory of the fixture.
+// fixtureUser and fixtureHome are the user home and the absolute user Guard home
+// of codexFixture; they are the ones the documentation examples print.
+const (
+	fixtureUser = "/Users/dev"
+	fixtureHome = fixtureUser + "/.secruna"
+)
+
+// readCodex reads a fixture and checks that it equals the documentation example
+// byte for byte.
 func readCodex(t *testing.T, name string) []byte {
 	t.Helper()
 	fixture, err := os.ReadFile(filepath.Join("testdata/codex", name))
@@ -83,11 +89,8 @@ func readCodex(t *testing.T, name string) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if name == "user/hooks.json" || name == "project/hooks.json" {
-		source = bytes.ReplaceAll(source, []byte(` --home ~"`), []byte(` --home /Volumes/Work/Dev"`))
-	}
 	if diff := cmp.Diff(string(source), string(fixture)); diff != "" {
-		t.Fatalf("documentation example differs beyond the home correction (-source +fixture):\n%s", diff)
+		t.Fatalf("fixture differs from the documentation example (-example +fixture):\n%s", diff)
 	}
 	return fixture
 }
@@ -145,7 +148,7 @@ func TestCodexGolden(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			root := map[string]string{"user": "/Volumes/Work/Dev/.codex/", "project": "/Volumes/Work/Repo/.codex/"}[scope]
+			root := map[string]string{"user": fixtureUser + "/.codex/", "project": "/Volumes/Work/Repo/.codex/"}[scope]
 			hooks, rules := file(t, p, "merge_json"), file(t, p, "owned_file")
 			if hooks.Path != root+"hooks.json" || rules.Path != root+"rules/secruna.rules" || len(p.Files) != 2 {
 				t.Fatalf("paths: %+v", p.Files)
