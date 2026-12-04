@@ -122,12 +122,13 @@ func renderHooks(t *testing.T, f compile.CodexFile) []byte {
 	return append(m.Data, '\n')
 }
 
+// strictTOML parses data with go-toml/v2, which follows the TOML 1.0
+// specification and refuses a redefined key or table (TestMergeTOMLRefuses).
+// Decoding into a map accepts every key; there is no schema check here.
 func strictTOML(t *testing.T, data []byte) {
 	t.Helper()
 	var v map[string]any
-	d := toml.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&v); err != nil {
+	if err := toml.Unmarshal(data, &v); err != nil {
 		t.Fatalf("not strict TOML: %v", err)
 	}
 }
@@ -228,10 +229,82 @@ func TestCodexNotes(t *testing.T) {
 	if !has(p, "not verified on this client version") {
 		t.Errorf("bypass lock not marked unverified: %v", p.Notes)
 	}
+}
+
+// nativeText is every rules file and every TOML value of a plan.
+func nativeText(p compile.CodexPlan) string {
+	var b strings.Builder
 	for _, f := range p.Files {
-		if bytes.Contains(f.Data, []byte(`"prompt"`)) || strings.Contains(strings.ToLower(f.Path), "prompt") {
-			t.Error("prompt rule generated")
+		b.Write(f.Data)
+		for _, t := range f.TOML {
+			for _, k := range t.Keys {
+				b.WriteString(k.Key + " = " + k.Value + "\n")
+			}
 		}
+	}
+	return b.String()
+}
+
+// TestCodexNoPromptRule: an ask rule never becomes an exec-policy prompt rule
+// (B.6 N25), in the owned rules file and in requirements.toml.
+func TestCodexNoPromptRule(t *testing.T) {
+	for _, scope := range []string{"user", "project", "system"} {
+		c, o := codexFixture(t)
+		o.Scope = scope
+		if scope == "system" {
+			codexLocks(t, c, &o)
+		}
+		layer := &c.Layers[len(c.Layers)-1]
+		layer.Rules = append(layer.Rules, policy.CompiledRule{ID: "user/ask-curl", When: json.RawMessage(`{"kind":["shell"],"program":["curl"]}`), Then: policy.CompiledThen{Decision: policy.DecisionAsk}, Mode: policy.ModeEnforce})
+		p, err := compile.Codex(c, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := nativeText(p)
+		if !strings.Contains(text, `decision = "forbidden"`) {
+			t.Fatalf("%s: no exec-policy rule inspected:\n%s", scope, text)
+		}
+		if strings.Contains(text, "prompt") || strings.Contains(text, "curl") {
+			t.Errorf("%s: prompt rule generated:\n%s", scope, text)
+		}
+	}
+}
+
+// TestCodexMCPNoServerAllowed: with unlisted servers blocked and no configured
+// server allowed, requirements.toml carries a present-but-empty [mcp_servers]
+// table, which disables every MCP server in Codex, and the report says so.
+func TestCodexMCPNoServerAllowed(t *testing.T) {
+	c, o := codexFixture(t)
+	codexLocks(t, c, &o)
+	o.Servers = o.Servers[2:] // only the blocked server remains
+	p, err := compile.Codex(c, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables := file(t, p, "merge_toml").TOML
+	if diff := cmp.Diff(compile.TOMLTable{Name: "mcp_servers", Whole: true}, tables[len(tables)-1]); diff != "" {
+		t.Fatalf("empty MCP allowlist (-want +got):\n%s", diff)
+	}
+	found := false
+	for _, n := range p.Notes {
+		found = found || n.RuleID == "codex_mcp_allowlist_empty"
+	}
+	if !found {
+		t.Errorf("empty allowlist not reported: %v", p.Notes)
+	}
+	m, err := apply.MergeTOML(context.Background(), "requirements.toml", nil, tables)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(string(m.Data), "[mcp_servers]\n# <<< secruna <<<\n") {
+		t.Fatalf("empty table not written:\n%s", m.Data)
+	}
+	m, err = apply.MergeTOML(context.Background(), "requirements.toml", []byte("[mcp_servers.other]\nidentity = { url = \"https://other.example.com\" }\n"), tables)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Conflicts) != 1 || m.Conflicts[0].Key != "mcp_servers" {
+		t.Fatalf("existing allowlist not reported as conflict: %v", m.Conflicts)
 	}
 }
 
@@ -289,17 +362,29 @@ func TestCodexShellPrefixRule(t *testing.T) {
 		policy.CompiledRule{ID: "user/no-merge", When: json.RawMessage(`{"kind":["shell"],"program":["gh"],"subcommand":["pr merge"]}`), Then: policy.CompiledThen{Decision: policy.DecisionBlocked}, Mode: policy.ModeEnforce, Reason: "Merges go through review."},
 		policy.CompiledRule{ID: "user/no-curl-ask", When: json.RawMessage(`{"kind":["shell"],"program":["curl"]}`), Then: policy.CompiledThen{Decision: policy.DecisionAsk}, Mode: policy.ModeEnforce},
 		policy.CompiledRule{ID: "user/odd", When: json.RawMessage(`{"kind":["shell"],"program":["a\"b"]}`), Then: policy.CompiledThen{Decision: policy.DecisionBlocked}, Mode: policy.ModeEnforce},
+		policy.CompiledRule{ID: "user/no-rm-rf", When: json.RawMessage(`{"kind":["shell"],"program":["rm"],"args_match":["-rf"]}`), Then: policy.CompiledThen{Decision: policy.DecisionBlocked}, Mode: policy.ModeEnforce},
+		policy.CompiledRule{ID: "user/no-env-file", When: json.RawMessage(`{"kind":["file"],"path_glob":["**/.env"]}`), Then: policy.CompiledThen{Decision: policy.DecisionBlocked}, Mode: policy.ModeEnforce},
 	)
 	p, err := compile.Codex(c, o)
 	if err != nil {
 		t.Fatal(err)
+	}
+	noted := map[string]bool{}
+	for _, n := range p.Notes {
+		if n.Note == "command has no exact native prefix form" {
+			noted[n.RuleID] = true
+		}
+	}
+	// user/no-destructive-outside-workspace is the baseline's path-scoped shell rule.
+	if diff := cmp.Diff(map[string]bool{"user/odd": true, "user/no-rm-rf": true, "user/no-destructive-outside-workspace": true}, noted); diff != "" {
+		t.Errorf("blocking shell rules without a prefix form (-want +got):\n%s", diff)
 	}
 	rules := string(file(t, p, "owned_file").Data)
 	want := "prefix_rule(\n    pattern = [\"gh\", \"pr\", \"merge\"],\n    decision = \"forbidden\",\n    justification = \"Secruna Guard: blocked by rule user/no-merge. Merges go through review.\",\n)\n# <<< secruna <<<\n"
 	if !strings.HasSuffix(rules, want) {
 		t.Fatalf("N10 rule missing:\n%s", rules)
 	}
-	if strings.Contains(rules, "curl") || strings.Contains(rules, `a\"b`) || strings.Contains(rules, "prompt") {
+	if strings.Contains(rules, "curl") || strings.Contains(rules, `a\"b`) || strings.Contains(rules, `"rm"`) || strings.Contains(rules, "prompt") {
 		t.Fatalf("ask or unrepresentable rule compiled:\n%s", rules)
 	}
 	o.Scope, o.StateHome = "system", "/var/db/secruna"

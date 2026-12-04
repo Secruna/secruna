@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/secruna/secruna/pkg/policy"
@@ -152,12 +153,9 @@ func codexRequirements(p *CodexPlan, c *policy.Compiled, o CodexOptions, rules [
 	if len(rules) > 0 {
 		tables = append(tables, TOMLTable{Name: "rules", Keys: []TOMLKey{{"prefix_rules", renderTOMLRules(rules)}}})
 	}
-	servers, err := codexMCP(p, c, o)
+	servers, err := codexMCP(p, c, o) // N20
 	if err != nil {
 		return nil, err
-	}
-	if len(servers) > 0 { // N20
-		p.note("codex_mcp_identity_unverified", "MCP allowlist written as [mcp_servers.<id>] identity; not verified on a real client (system scope)")
 	}
 	return append(tables, servers...), nil
 }
@@ -194,6 +192,18 @@ func codexMCP(p *CodexPlan, c *policy.Compiled, o CodexOptions) ([]TOMLTable, er
 			}
 			tables = append(tables, TOMLTable{Name: "mcp_servers." + tomlKey(s.Name), Keys: []TOMLKey{{"identity", identity}}, Whole: true})
 		}
+	}
+	switch {
+	case allowed == nil:
+	case len(tables) > 0:
+		p.note("codex_mcp_identity_unverified", "MCP allowlist written as [mcp_servers.<id>] identity; not verified on a real client (system scope)")
+	case len(allowed) == 0:
+		// A present but empty [mcp_servers] disables every MCP server
+		// (integrations/codex.md, requirements.toml).
+		tables = append(tables, TOMLTable{Name: "mcp_servers", Whole: true})
+		p.note("codex_mcp_allowlist_empty", "no configured MCP server is allowed; empty [mcp_servers] allowlist written, which disables every MCP server; not verified on a real client (system scope)")
+	default:
+		p.note("codex_mcp_allowlist_unmatched", "allowed MCP servers have no Codex identity; no native MCP allowlist written, the hook alone blocks unlisted servers")
 	}
 	return tables, nil
 }
@@ -234,9 +244,15 @@ func codexRules(p *CodexPlan, c *policy.Compiled) ([]prefixRule, error) {
 			if err := dec.Decode(&w); err != nil {
 				return nil, fmt.Errorf("%w: invalid native rule matcher", ErrInput)
 			}
+			if !slices.Contains(w.Kind, "shell") {
+				continue // exec policy covers shell commands only
+			}
 			rest := w
 			rest.Kind, rest.Program, rest.Subcommand = nil, nil, nil
-			if len(w.Kind) != 1 || w.Kind[0] != "shell" || len(w.Program) == 0 || !reflect.DeepEqual(rest, policy.When{}) {
+			if len(w.Kind) != 1 || len(w.Program) == 0 || !reflect.DeepEqual(rest, policy.When{}) {
+				// Other conditions (arguments, paths) have no argv-prefix form:
+				// a prefix rule would block more than the policy does.
+				p.note(r.ID, "command has no exact native prefix form")
 				continue
 			}
 			subs := w.Subcommand

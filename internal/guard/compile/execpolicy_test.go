@@ -4,15 +4,19 @@
 package compile_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/secruna/secruna/internal/guard/compile"
+	"github.com/secruna/secruna/pkg/policy"
 )
 
 // TestExecPolicyGeneratedRules runs the Codex parser over every generated rules
@@ -23,11 +27,18 @@ func TestExecPolicyGeneratedRules(t *testing.T) {
 	for _, scope := range []string{"user", "project"} {
 		c, o := codexFixture(t)
 		o.Scope = scope
+		// An N10 custom rule next to the N9 built-in rules.
+		layer := &c.Layers[len(c.Layers)-1]
+		layer.Rules = append(layer.Rules, policy.CompiledRule{ID: "user/no-merge", When: json.RawMessage(`{"kind":["shell"],"program":["gh"],"subcommand":["pr merge"]}`), Then: policy.CompiledThen{Decision: policy.DecisionBlocked}, Mode: policy.ModeEnforce, Reason: "Merges go through review."})
 		p, err := compile.Codex(c, o)
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = compile.ValidateRules(context.Background(), file(t, p, "owned_file").Data)
+		rules := file(t, p, "owned_file").Data
+		if !bytes.Contains(rules, []byte(`pattern = ["gh", "pr", "merge"]`)) {
+			t.Fatalf("%s: N10 rule missing:\n%s", scope, rules)
+		}
+		err = compile.ValidateRules(context.Background(), rules)
 		switch {
 		case lookErr != nil && !errors.Is(err, compile.ErrCodexAbsent):
 			t.Fatalf("%s: codex absent, want ErrCodexAbsent, got %v", scope, err)
@@ -52,6 +63,8 @@ func TestExecPolicyFakeCodex(t *testing.T) {
 		// PATH holds only the stand-in, so the script uses shell built-ins only.
 		{"accepts", `[ "$1 $2 $3" = "execpolicy check --rules" ] && [ "$5 $6" = "-- true" ] && read -r line < "$4" && [ "${line%%(*}" = prefix_rule ]`, true},
 		{"refuses", `echo "parse error" >&2; exit 1`, false},
+		// A check that never ends is killed at the timeout and refused.
+		{"hangs", `while :; do :; done`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -59,8 +72,8 @@ func TestExecPolicyFakeCodex(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", dir)
-			err := compile.ValidateRules(context.Background(), []byte("prefix_rule(pattern = [\"x\"], decision = \"forbidden\")\n"))
-			if (err == nil) != tc.ok {
+			err := compile.ValidateRulesWithin(context.Background(), []byte("prefix_rule(pattern = [\"x\"], decision = \"forbidden\")\n"), 200*time.Millisecond)
+			if (err == nil) != tc.ok || errors.Is(err, compile.ErrCodexAbsent) {
 				t.Fatalf("got %v", err)
 			}
 		})

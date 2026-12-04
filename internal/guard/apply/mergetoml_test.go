@@ -161,6 +161,11 @@ func TestMergeTOMLRefuses(t *testing.T) {
 		"redefined table":   "[x]\n[x]\n",
 		"unbalanced marker": begin + "a = 1\n",
 		"oversized":         strings.Repeat("#", 1<<20+1),
+		// A header-like line inside a multi-line string is not a table header:
+		// keys inserted after it would land in the string, so the merge refuses
+		// rather than leave the required keys unset.
+		"header in multi-line string": "note = \"\"\"\n[features]\n\"\"\"\n\n[features]\nother = false\n",
+		"header in literal string":    "note = '''\n[features]\n'''\n\n[features]\nother = false\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := MergeTOML(context.Background(), "requirements.toml", []byte(before), tomlPlan())
@@ -174,9 +179,19 @@ func TestMergeTOMLRefuses(t *testing.T) {
 	}
 }
 
-// FuzzMergeTOML: any input is refused or merges into strictly valid TOML.
+func conflicted(conflicts []TOMLConflict, key string) bool {
+	for _, c := range conflicts {
+		if c.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// FuzzMergeTOML: any input is refused or merges into strictly valid TOML in
+// which every key Guard wrote resolves.
 func FuzzMergeTOML(f *testing.F) {
-	for _, s := range []string{"", "# c\n\na = 1\n[features]\nx = 1\n", begin + "a = 1\n" + end, "[rules]\nprefix_rules = []\n", "a.b = 1\n[[x]]\n"} {
+	for _, s := range []string{"", "# c\n\na = 1\n[features]\nx = 1\n", begin + "a = 1\n" + end, "[rules]\nprefix_rules = []\n", "a.b = 1\n[[x]]\n", "s = \"\"\"\n[features]\n\"\"\"\n[features]\n"} {
 		f.Add([]byte(s))
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
@@ -187,8 +202,15 @@ func FuzzMergeTOML(f *testing.F) {
 			}
 			return
 		}
-		if err := toml.Unmarshal(got.Data, &map[string]any{}); err != nil {
+		merged := map[string]any{}
+		if err := toml.Unmarshal(got.Data, &merged); err != nil {
 			t.Fatalf("merged file does not parse: %v", err)
+		}
+		// Where hooks = true was written rather than reported, it takes effect.
+		if !strings.Contains(string(data), "hooks") && !conflicted(got.Conflicts, "features.hooks") {
+			if f, ok := merged["features"].(map[string]any); !ok || f["hooks"] != true {
+				t.Fatalf("features.hooks neither set nor reported")
+			}
 		}
 	})
 }

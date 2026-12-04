@@ -128,6 +128,10 @@ func plainRune(r rune, extra string) bool {
 // ErrCodexAbsent when codex is not on PATH; every other failure, including the
 // timeout, is an error. Only a nil result means the Codex parser accepted it.
 func ValidateRules(ctx context.Context, rules []byte) error {
+	return validateRules(ctx, rules, 5*time.Second)
+}
+
+func validateRules(ctx context.Context, rules []byte, timeout time.Duration) error {
 	bin, err := exec.LookPath("codex")
 	if err != nil {
 		return ErrCodexAbsent
@@ -141,7 +145,7 @@ func ValidateRules(ctx context.Context, rules []byte) error {
 	if err := os.WriteFile(path, rules, 0o600); err != nil {
 		return fmt.Errorf("exec-policy check: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	// The output is not echoed: it may quote the rules file.
 	//nolint:gosec // G204: bin is codex from PATH (B.4); the arguments are fixed and the rules path is our temp file.

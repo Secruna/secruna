@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -70,6 +71,7 @@ func MergeTOML(ctx context.Context, name string, data []byte, tables []compile.T
 	}
 	headers := tomlHeaders(lines)
 	var res MergedTOML
+	var wrote []tomlWrite
 	var head []string
 	var tail [][]string
 	after := map[int][]string{}
@@ -78,6 +80,10 @@ func MergeTOML(ctx context.Context, name string, data []byte, tables []compile.T
 		existing, found := tomlLookup(doc, path)
 		if t.Name != "" && !found {
 			tail = append(tail, append([]string{"[" + t.Name + "]"}, keyLines(t.Keys)...))
+			wrote = append(wrote, tomlWrite{path: path})
+			for _, k := range t.Keys {
+				wrote = append(wrote, tomlWrite{slices.Concat(path, splitTOMLKey(k.Key)), k.Value})
+			}
 			continue
 		}
 		profiles := t.Name == "allowed_permission_profiles"
@@ -105,9 +111,11 @@ func MergeTOML(ctx context.Context, name string, data []byte, tables []compile.T
 				head = append(head, k.Key+" = "+k.Value)
 			case !isTable || !hasHeader:
 				res.Conflicts = append(res.Conflicts, TOMLConflict{full, k.Value}) // no header line to insert after
+				continue
 			default:
 				after[at] = append(after[at], k.Key+" = "+k.Value)
 			}
+			wrote = append(wrote, tomlWrite{slices.Concat(path, splitTOMLKey(k.Key)), k.Value})
 		}
 	}
 	block := func(content []string) string {
@@ -144,8 +152,19 @@ func MergeTOML(ctx context.Context, name string, data []byte, tables []compile.T
 		out.WriteString(block(content))
 	}
 	result := out.String()
-	if err := toml.Unmarshal([]byte(result), &map[string]any{}); err != nil {
+	merged := map[string]any{}
+	if err := toml.Unmarshal([]byte(result), &merged); err != nil {
 		return refuse("merged file is not valid TOML")
+	}
+	// Valid is not enough: a header-like line inside a multi-line string is
+	// not a header, and keys inserted after it would be string content.
+	for _, w := range wrote {
+		got, found := tomlLookup(merged, w.path)
+		_, isTable := got.(map[string]any)
+		want, ok := tomlValue(w.value)
+		if !found || (w.value == "" && !isTable) || (w.value != "" && (!ok || !reflect.DeepEqual(got, want))) {
+			return refuse("a key Guard writes does not take effect in the merged file")
+		}
 	}
 	if hasBOM {
 		result = bom + result
@@ -242,6 +261,22 @@ func tomlLookup(doc map[string]any, path []string) (any, bool) {
 	return v, true
 }
 
+// tomlWrite is a key Guard inserts and its value as TOML text; an empty value
+// stands for a new table.
+type tomlWrite struct {
+	path  []string
+	value string
+}
+
+// tomlValue parses one TOML value.
+func tomlValue(s string) (any, bool) {
+	parsed := map[string]any{}
+	if toml.Unmarshal([]byte("v = "+s), &parsed) != nil {
+		return nil, false
+	}
+	return parsed["v"], true
+}
+
 func keyLines(keys []compile.TOMLKey) []string {
 	out := make([]string, 0, len(keys))
 	for _, k := range keys {
@@ -271,15 +306,15 @@ func permissionProfilesSubset(existing any, keys []compile.TOMLKey) bool {
 // atLeastAsStrictTOML reports whether an existing value equals the value Guard
 // requires or, for a list of allowed strings, allows a subset of it.
 func atLeastAsStrictTOML(have any, want string) bool {
-	parsed := map[string]any{}
-	if toml.Unmarshal([]byte("v = "+want), &parsed) != nil {
+	parsed, ok := tomlValue(want)
+	if !ok {
 		return false
 	}
-	if reflect.DeepEqual(have, parsed["v"]) {
+	if reflect.DeepEqual(have, parsed) {
 		return true
 	}
 	h, ok1 := have.([]any)
-	w, ok2 := parsed["v"].([]any)
+	w, ok2 := parsed.([]any)
 	if !ok1 || !ok2 {
 		return false
 	}
