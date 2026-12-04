@@ -465,6 +465,17 @@ func decisionRefProblems(records [][]byte, printed []string) []string {
 	return problems
 }
 
+// decisionRefOf returns the decision_ref of one record, or "".
+func decisionRefOf(rec []byte) string {
+	var r struct {
+		Ref string `json:"decision_ref"`
+	}
+	if json.Unmarshal(rec, &r) != nil {
+		return ""
+	}
+	return r.Ref
+}
+
 // expected changes only the random decision ids in a golden answer.
 func expected(f hookIOFile) hookIOAnswer {
 	return hookIOAnswer{decisionIDs.ReplaceAllString(f.Expected.Stdout, decisionPlaceholder), f.Expected.Stderr, f.Expected.ExitCode}
@@ -476,6 +487,16 @@ func (d *divergence) check(want, got hookIOAnswer) []string {
 	if len(compareAnswer(want, got)) == 0 {
 		return []string{"the answer now matches the golden file: remove the pinned divergence"}
 	}
+	pinned, problems := d.expect(want)
+	for _, p := range compareAnswer(pinned, got) {
+		problems = append(problems, "beyond the pinned divergence: "+p)
+	}
+	return problems
+}
+
+// expect is the golden answer with exactly the pinned differences applied, and the pairs whose
+// golden text does not occur in it.
+func (d *divergence) expect(want hookIOAnswer) (hookIOAnswer, []string) {
 	var problems []string
 	pinned := want
 	if d.stdout != "" {
@@ -487,10 +508,7 @@ func (d *divergence) check(want, got hookIOAnswer) []string {
 		}
 		pinned.Stdout = strings.ReplaceAll(pinned.Stdout, d.pairs[i], d.pairs[i+1])
 	}
-	for _, p := range compareAnswer(pinned, got) {
-		problems = append(problems, "beyond the pinned divergence: "+p)
-	}
-	return problems
+	return pinned, problems
 }
 
 // compareAnswer is the exact comparison of criterion 1, after the d_ placeholder. It also checks
@@ -695,10 +713,79 @@ func TestHookIOAllNegativeControl(t *testing.T) {
 			t.Error("an allow is not less strict than a deny")
 		}
 	})
+	// A pinned file is compared exactly outside its pin: a lost agent hint, an allow where the
+	// pin refuses, or a weaker refusal fails, and so does the golden answer itself.
+	t.Run("broken pinned answer", func(t *testing.T) {
+		t.Parallel()
+		for _, m := range []struct {
+			name   string
+			mutate func(string) string
+		}{
+			{"claude-code-PreToolUse-deny.json", func(s string) string {
+				return strings.Replace(s, " If the task needs a credential, ask the user to provide it through an environment variable.", "", 1)
+			}},
+			{"cursor-preToolUse-deferred.json", func(string) string { return `{"permission":"ask"}` + "\n" }},
+			{"cursor-beforeShellExecution-ask_native.json", func(s string) string { return strings.Replace(s, `"deny"`, `"ask"`, 1) }},
+			{"codex-PreToolUse-unattended.json", func(s string) string { return strings.Replace(s, "BLOCKED", "APPROVAL NEEDED", 1) }},
+		} {
+			d, f := cases[m.name].diverge, readHookIO(t, m.name)
+			want := expected(f)
+			pinned, problems := d.expect(want)
+			if len(problems) != 0 {
+				t.Fatalf("%s: %q", m.name, problems)
+			}
+			valid := func(a hookIOAnswer) hookIOAnswer {
+				a.Stdout = strings.ReplaceAll(a.Stdout, decisionPlaceholder, "d_7k2m4q")
+				return a
+			}
+			if problems := d.check(want, valid(pinned)); len(problems) != 0 {
+				t.Errorf("%s: the pinned answer fails: %q", m.name, problems)
+			}
+			broken := valid(pinned)
+			if broken.Stdout = m.mutate(broken.Stdout); broken == valid(pinned) {
+				t.Fatalf("%s: the mutation changed nothing", m.name)
+			}
+			if len(d.check(want, broken)) == 0 {
+				t.Errorf("%s: broken answer not caught: %+v", m.name, broken)
+			}
+			if len(d.check(want, valid(want))) == 0 {
+				t.Errorf("%s: the golden answer passed although the divergence is pinned", m.name)
+			}
+		}
+	})
 	t.Run("broken record", func(t *testing.T) {
 		t.Parallel()
 		if len(recordProblems([][]byte{[]byte(`{"type":"guard.decision"}`)})) == 0 {
 			t.Error("a record that does not validate was not caught")
+		}
+		// The records the binary really writes pass unchanged; the same record with its
+		// decision_ref in the lower case the grant store uses must fail the schema.
+		name := "codex-PreToolUse-deny_grant_needed.json"
+		c := cases[name]
+		f := readHookIO(t, name)
+		h := newHookIOHome(t, bin, c)
+		got := h.run(f.Client, f.Event, h.payload(f.Stdin, c.stdin), "", c.env)
+		records := h.records()
+		if problems := recordProblems(records); len(problems) != 0 {
+			t.Fatalf("the written records fail unchanged: %v", problems)
+		}
+		lowered := 0
+		for _, rec := range records {
+			ref := decisionRefOf(rec)
+			if ref == "" {
+				continue
+			}
+			lowered++
+			broken := bytes.Replace(rec, []byte(`"`+ref+`"`), []byte(`"`+strings.ToLower(ref)+`"`), 1)
+			if len(recordProblems([][]byte{broken})) == 0 {
+				t.Errorf("a record with the lower-case decision_ref %q validated", strings.ToLower(ref))
+			}
+			if len(decisionRefProblems([][]byte{broken}, printedDecisionIDs.FindAllString(got.Stdout+"\n"+got.Stderr, -1))) == 0 {
+				t.Errorf("a lower-case decision_ref %q was accepted as printed", strings.ToLower(ref))
+			}
+		}
+		if lowered == 0 {
+			t.Fatalf("%s wrote no record with a decision_ref; the control proves nothing", name)
 		}
 	})
 }
