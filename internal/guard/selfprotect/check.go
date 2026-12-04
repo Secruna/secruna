@@ -118,12 +118,20 @@ type Result struct {
 	Findings   []schema.TamperFinding
 	Digest     string // findings_digest
 	Recorded   bool   // a guard.tamper.detected record was appended
+	// Skipped are the steps this run did not assess (StepBinary, StepManaged), sorted.
+	Skipped []string
 }
 
+// The steps a run can skip (Result.Skipped).
+const (
+	StepBinary  = "binary"             // step 5: only status, doctor and sync hash the binary
+	StepManaged = "managed_precedence" // step 3: Options.Managed is nil
+)
+
 // ExitCode is the exit code of guard status for the tamper part (§13.1): 1 with an open finding
-// or a check that could not run.
+// or a check that could not run or was not due.
 func (r Result) ExitCode() int {
-	if r.Unassessed || len(r.Findings) > 0 {
+	if !r.Ran || r.Unassessed || len(r.Findings) > 0 {
 		return 1
 	}
 	return 0
@@ -132,7 +140,7 @@ func (r Result) ExitCode() int {
 // ClientStatus is what guard status reports for a client (US-3.11 row 2).
 func (r Result) ClientStatus(client string) string {
 	switch {
-	case r.Unassessed || slices.ContainsFunc(r.Findings, func(f schema.TamperFinding) bool { return f.Client == "secruna" }):
+	case !r.Ran || r.Unassessed || slices.ContainsFunc(r.Findings, func(f schema.TamperFinding) bool { return f.Client == "secruna" }):
 		return "not assessed"
 	case slices.ContainsFunc(r.Findings, func(f schema.TamperFinding) bool { return f.Client == client }):
 		return "tampered or removed"
@@ -180,6 +188,7 @@ type run struct {
 	logStamp     state.LogStamp
 	stats        map[string]lstat // one lstat per path and run
 	rewrite      bool             // tamper.json is absent or invalid
+	skipped      []string         // Result.Skipped
 }
 
 type lstat struct {
@@ -216,7 +225,7 @@ func Check(ctx context.Context, opt Options) (Result, error) {
 	if opt.Manifest == "" {
 		opt.Manifest = filepath.Join(opt.Home, "state", "applied.json")
 	}
-	r := &run{opt: opt, prior: st.Accepted, priorLog: st.Log, stats: make(map[string]lstat), rewrite: stErr != nil || st.LastCheckAt.IsZero()}
+	r := &run{opt: opt, skipped: []string{StepBinary}, prior: st.Accepted, priorLog: st.Log, stats: make(map[string]lstat), rewrite: stErr != nil || st.LastCheckAt.IsZero()}
 	data, ok, err := readFile(opt.Manifest, maxManifest)
 	if err == nil && !ok {
 		return Result{Unassessed: true}, ErrNotInstalled
@@ -231,11 +240,14 @@ func Check(ctx context.Context, opt Options) (Result, error) {
 			}
 		}
 		r.checkHookSettings(ctx, m, st.HookSettings)
-		if opt.Trigger != TriggerHook && m.Binary.Path != "" {
+		if (opt.Trigger == TriggerStatus || opt.Trigger == TriggerDoctor || opt.Trigger == TriggerSync) && m.Binary.Path != "" {
+			r.skipped = nil
 			r.binary(ctx, m.Binary.Path, m.Binary.SHA256)
 		}
 	}
-	if opt.Managed != nil {
+	if opt.Managed == nil {
+		r.skipped = append(r.skipped, StepManaged)
+	} else {
 		found, err := opt.Managed(ctx)
 		if err != nil {
 			found = []schema.TamperFinding{{Client: "secruna", Path: opt.Manifest, State: "managed_precedence_discards"}}
@@ -525,8 +537,11 @@ func (r *run) log() {
 		return
 	}
 	data, ok, err := readFile(headPath, 64<<10)
-	if err == nil && !ok {
-		return // no log yet
+	if err == nil && !ok { // no log yet, unless the head was removed with records left behind
+		if last, _, err := lastSeq(r.opt.Home); err != nil || last > 0 {
+			r.add("secruna", headPath, "", "removed")
+		}
+		return
 	}
 	var h struct {
 		Seq  *int64 `json:"seq"`
@@ -632,7 +647,7 @@ func (r *run) finish(ctx context.Context, st state.TamperState, now time.Time) (
 		return cmp.Or(cmp.Compare(a.Client, b.Client), cmp.Compare(a.Path, b.Path), cmp.Compare(a.Key, b.Key), cmp.Compare(a.State, b.State))
 	})
 	r.findings = slices.Compact(r.findings)
-	res := Result{Ran: true, Findings: r.findings, Digest: EmptyDigest}
+	res := Result{Ran: true, Findings: r.findings, Digest: EmptyDigest, Skipped: r.skipped}
 	next := st
 	next.LastCheckAt, next.Accepted, next.HookSettings, next.Log = now, r.accepted, r.hookSettings, r.logStamp
 	if len(r.findings) > 0 {

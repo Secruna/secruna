@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -257,8 +258,152 @@ func TestCheckUnrelatedEditAccepted(t *testing.T) {
 	if d := cmp.Diff(want, f.tamper().Accepted); d != "" {
 		t.Errorf("accepted_changes (-want +got):\n%s", d)
 	}
+	// The next check takes the shortcut: the file is neither read through the parser nor reported.
 	f.now = f.now.Add(11 * time.Minute)
-	wantFindings(t, f.check(selfprotect.TriggerHook))
+	o := f.options(selfprotect.TriggerHook)
+	o.Settings.JSON = func(context.Context, []byte) (selfprotect.JSONDoc, bool) {
+		t.Error("the accepted file was parsed again")
+		return nil, false
+	}
+	res, err = selfprotect.Check(t.Context(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFindings(t, res)
+}
+
+// An accepted change holds only against the written hash it was accepted for: after apply
+// writes a new hash, the same file is parsed again and checked against the new owned entries.
+func TestCheckAcceptedChangeBoundToWrittenHash(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.installClaude()
+	f.write(f.path(".claude/settings.json"), "{\"model\":\"sonnet\",\"hooks\":"+guardHooks+"}")
+	wantFindings(t, f.check(selfprotect.TriggerStatus))
+	f.files[0]["written_sha256"] = sha([]byte("rewritten by apply"))
+	f.files[0]["owned"] = append(f.files[0]["owned"].([]map[string]any),
+		map[string]any{"pointer": "/permissions/deny", "kind": "array_element", "value_sha256": jcs(t, `"Bash(rm:*)"`), "prior": "absent"})
+	f.manifest()
+	wantFindings(t, f.check(selfprotect.TriggerStatus), finding("claude-code", "~/.claude/settings.json", "/permissions/deny", "modified"))
+}
+
+// A torn last line (§8.6) may be the head's own record: it counts once, never more.
+func TestCheckLogTornLine(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		head int
+		want []schema.TamperFinding
+	}{
+		{3, nil},
+		{4, []schema.TamperFinding{finding("secruna", "~/.secruna/state/chain-head.json", "", "log_truncated")}},
+	} {
+		t.Run(fmt.Sprint(tc.head), func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.installClaude()
+			f.write(filepath.Join(f.guard, "events", "2026-11-22.jsonl"), `{"seq":1}`+"\n"+`{"seq":2}`+"\n"+`{"seq":3,"ty`)
+			f.write(filepath.Join(f.guard, "state", "chain-head.json"), fmt.Sprintf(`{"seq":%d,"file":"2026-11-22.jsonl"}`, tc.head))
+			wantFindings(t, f.check(selfprotect.TriggerStatus), tc.want...)
+		})
+	}
+}
+
+// chain-head.json removed while the log holds records hides a truncation: a finding, not "no log".
+func TestCheckLogHeadRemoved(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.installClaude()
+	f.write(filepath.Join(f.guard, "events", "2026-11-22.jsonl"), `{"seq":1}`+"\n")
+	wantFindings(t, f.check(selfprotect.TriggerStatus), finding("secruna", "~/.secruna/state/chain-head.json", "", "removed"))
+}
+
+// hooks_disabled belongs to the client whose setting it is: the same key in another client's
+// file is not a finding.
+func TestCheckHooksDisabledOtherClient(t *testing.T) {
+	t.Parallel()
+	t.Run("disableAllHooks in a cursor file", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		body := `{"disableAllHooks":true,"hooks":` + guardHooks + `}`
+		f.install("cursor", ".cursor/hooks.json", "json", "merge_json", body,
+			map[string]any{"pointer": "/hooks", "kind": "member", "value_sha256": jcs(t, guardHooks), "prior": "absent"})
+		f.write(f.path(".cursor/hooks.json"), body+"\n")
+		wantFindings(t, f.check(selfprotect.TriggerStatus))
+	})
+	t.Run("features.hooks in a non-codex TOML file", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		block := "# >>> secruna (managed by secruna guard apply; do not edit) >>>\n[hooks]\nenabled = true\n# <<< secruna <<<\n"
+		f.install("claude-code", ".other/config.toml", "toml", "merge_toml", block,
+			map[string]any{"pointer": "hooks", "kind": "block", "value_sha256": sha([]byte(block)), "prior": "absent"})
+		f.write(f.path(".other/config.toml"), block+"\n[features]\nhooks = false\n")
+		wantFindings(t, f.check(selfprotect.TriggerStatus))
+	})
+}
+
+// §10.4 step 5: the binary is checked only by status, doctor and sync; apply and the hook do
+// not hash it and say so in Skipped.
+func TestCheckBinaryTriggers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		trigger string
+		checked bool
+	}{
+		{selfprotect.TriggerStatus, true},
+		{selfprotect.TriggerDoctor, true},
+		{selfprotect.TriggerSync, true},
+		{selfprotect.TriggerApply, false},
+		{selfprotect.TriggerHook, false},
+	} {
+		t.Run(tc.trigger, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.installClaude()
+			f.write(f.binary["path"].(string), "binary v2")
+			res := f.check(tc.trigger)
+			if tc.checked {
+				wantFindings(t, res, finding("secruna", "~/bin/secruna", "", "modified"))
+				if slices.Contains(res.Skipped, selfprotect.StepBinary) {
+					t.Errorf("Skipped = %v, want no %q", res.Skipped, selfprotect.StepBinary)
+				}
+				return
+			}
+			wantFindings(t, res)
+			if !slices.Contains(res.Skipped, selfprotect.StepBinary) {
+				t.Errorf("Skipped = %v, want %q", res.Skipped, selfprotect.StepBinary)
+			}
+		})
+	}
+}
+
+// A check without a managed-precedence source says that step 3 did not run.
+func TestCheckManagedSkippedReported(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.installClaude()
+	if res := f.check(selfprotect.TriggerStatus); !slices.Contains(res.Skipped, selfprotect.StepManaged) {
+		t.Errorf("Managed nil: Skipped = %v, want %q", res.Skipped, selfprotect.StepManaged)
+	}
+	f.managed = func(context.Context) ([]schema.TamperFinding, error) { return nil, nil }
+	if res := f.check(selfprotect.TriggerStatus); slices.Contains(res.Skipped, selfprotect.StepManaged) {
+		t.Errorf("Managed set: Skipped = %v, want no %q", res.Skipped, selfprotect.StepManaged)
+	}
+}
+
+// A hook check that was not due is not a pass.
+func TestCheckSkippedIsNotOK(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.installClaude()
+	f.check(selfprotect.TriggerHook)
+	f.now = f.now.Add(time.Minute)
+	res := f.check(selfprotect.TriggerHook)
+	if res.Ran || res.ExitCode() != 1 || res.ClientStatus("claude-code") != "not assessed" {
+		t.Errorf("skipped check: ran %v, exit %d, status %q; want false, 1, not assessed", res.Ran, res.ExitCode(), res.ClientStatus("claude-code"))
+	}
+	if (selfprotect.Result{}).ExitCode() != 1 {
+		t.Error("the zero Result exits 0")
+	}
 }
 
 // Every finding kind of §10.4 steps 1 to 5.
