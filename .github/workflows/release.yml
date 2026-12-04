@@ -22,7 +22,10 @@
 #                windows archives must equal those of the compared run; cosign keyless signature of
 #                checksums.txt, one SPDX SBOM per archive, verification against the built files, then
 #                a DRAFT release that the owner publishes. Environment `release`: the signing and
-#                notarisation secrets.
+#                notarisation secrets. In public mode only, before the draft: both images for both
+#                architectures, built once and compared with rebuild, pushed to GHCR, signed by digest
+#                with SPDX attestations, digests in the release notes (packages: write; that grant
+#                cannot depend on RELEASE_MODE and no private step uses it).
 #   npm-publish  the npm channel, after the owner publishes the draft; verifies the reusable
 #                signing identity before packaging. Refuses the temporary product-workflow signer.
 #   cask-publish the Homebrew cask: after the owner has published the draft and approved the
@@ -738,7 +741,8 @@ jobs:
           printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$REGISTRY_USER" --password-stdin
           trap 'docker logout ghcr.io' EXIT
           version=${GITHUB_REF_NAME#v}
-          identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF"
+          # The identity the published verification commands name, not one built from this run.
+          identity="https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"
           issuer=https://token.actions.githubusercontent.com
           notes=dist/release/image-digests.md
           printf 'Container image digests (linux amd64 and arm64)\n\n' > "$notes"
@@ -749,6 +753,8 @@ jobs:
               docker push "$tag"
               digest=$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}')
               printf '%s\n' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'
+              # A tag moved after the push names another image: sign only the digest this run pushed.
+              docker image inspect "$tag" --format '{{join .RepoDigests "\n"}}' | grep -Fxq "$repo@$digest"
               ref=$repo@$digest
               printf '%s\n' "$ref" > "dist/release/$image-$arch.ref"
               sbom=dist/release/$image-$arch.spdx.json
@@ -764,6 +770,11 @@ jobs:
             digest=$(docker buildx imagetools inspect "$repo:$version" --format '{{.Manifest.Digest}}')
             printf '%s\n' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'
             index=$repo@$digest
+            # The index read by its digest must list exactly the two digests signed above.
+            signed=$(sed 's/.*@//' "dist/release/$image-amd64.ref" "dist/release/$image-arm64.ref" | sort)
+            listed=$(docker buildx imagetools inspect "$index" --raw | jq -r '.manifests[].digest' | sort)
+            test "$listed" = "$signed"
+            printf '%s\n' "$index" > "dist/release/$image.ref"
             bin/cosign sign --yes "$index"
             for arch in amd64 arm64; do
               sbom=dist/release/$image-$arch.spdx.json
@@ -778,7 +789,7 @@ jobs:
         if: ${{ vars.RELEASE_MODE == 'public' }}
         run: |
           set -euo pipefail
-          image="ghcr.io/secruna/secruna-ci@$(docker buildx imagetools inspect "ghcr.io/secruna/secruna-ci:${GITHUB_REF_NAME#v}" --format '{{.Manifest.Digest}}')"
+          image=$(cat dist/release/secruna-ci.ref)
           identity="https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"
           issuer=https://token.actions.githubusercontent.com
           bin/cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$image"

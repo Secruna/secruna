@@ -51,12 +51,15 @@ func checkReleaseImages(content string, report func(int, string, string)) {
 			// prescribed order, inside the loops covering both repositories and platforms.
 			required := []string{
 				"set -euo pipefail",
+				`identity="https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"`,
 				"for image in secruna secruna-ci; do",
 				"repo=ghcr.io/secruna/$image",
 				"for arch in amd64 arm64; do",
 				"tag=$repo:$version-$arch",
 				`docker push "$tag"`,
 				`digest=$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}')`,
+				// The digest read from the tag must be the one this run pushed.
+				`docker image inspect "$tag" --format '{{join .RepoDigests "\n"}}' | grep -Fxq "$repo@$digest"`,
 				"ref=$repo@$digest",
 				`printf '%s\n' "$ref" > "dist/release/$image-$arch.ref"`,
 				"sbom=dist/release/$image-$arch.spdx.json",
@@ -70,6 +73,11 @@ func checkReleaseImages(content string, report func(int, string, string)) {
 				`docker buildx imagetools create --tag "$repo:$version" "$(cat "dist/release/$image-amd64.ref")" "$(cat "dist/release/$image-arm64.ref")"`,
 				`digest=$(docker buildx imagetools inspect "$repo:$version" --format '{{.Manifest.Digest}}')`,
 				"index=$repo@$digest",
+				// The index, read by its digest, lists exactly the two signed digests.
+				`signed=$(sed 's/.*@//' "dist/release/$image-amd64.ref" "dist/release/$image-arm64.ref" | sort)`,
+				`listed=$(docker buildx imagetools inspect "$index" --raw | jq -r '.manifests[].digest' | sort)`,
+				`test "$listed" = "$signed"`,
+				`printf '%s\n' "$index" > "dist/release/$image.ref"`,
 				`bin/cosign sign --yes "$index"`,
 				"for arch in amd64 arm64; do",
 				"sbom=dist/release/$image-$arch.spdx.json",
@@ -203,7 +211,6 @@ func imageAncillaryLines() []string {
 		`printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$REGISTRY_USER" --password-stdin`,
 		`trap 'docker logout ghcr.io' EXIT`,
 		`version=${GITHUB_REF_NAME#v}`,
-		`identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF"`,
 		`issuer=https://token.actions.githubusercontent.com`,
 		`notes=dist/release/image-digests.md`,
 		`printf 'Container image digests (linux amd64 and arm64)\n\n' > "$notes"`,

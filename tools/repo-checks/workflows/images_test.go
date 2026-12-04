@@ -37,6 +37,34 @@ func TestReleaseImagesHaveSignaturesAndSBOMs(t *testing.T) {
 	}
 }
 
+const (
+	localDigestCheck = `docker image inspect "$tag" --format '{{join .RepoDigests "\n"}}' | grep -Fxq "$repo@$digest"`
+	fixedIdentity    = `identity="https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"`
+)
+
+// After the push, no step reads an image digest back from a tag except publish-images, which
+// compares it with the pushed image; the wrapper mapping takes the signed index from its file.
+func TestImageDigestsAreNotReadFromTagsAfterSigning(t *testing.T) {
+	var workflow struct {
+		Jobs map[string]struct{ Steps []struct{ ID, Run string } }
+	}
+	if err := yaml.Unmarshal([]byte(imageRelease(t)), &workflow); err != nil {
+		t.Fatal(err)
+	}
+	bound := false
+	for _, job := range workflow.Jobs {
+		for _, step := range job.Steps {
+			if step.ID != "publish-images" && strings.Contains(step.Run, "imagetools inspect") {
+				t.Errorf("step %q reads an image digest from the registry outside publish-images", step.ID)
+			}
+			bound = bound || strings.Contains(step.Run, `image=$(cat dist/release/secruna-ci.ref)`)
+		}
+	}
+	if !bound {
+		t.Error("the wrapper mapping does not take the signed index recorded by publish-images")
+	}
+}
+
 func TestReleaseImagesRejectMissingProtection(t *testing.T) {
 	text := imageRelease(t)
 	for _, tc := range []struct{ name, old, replacement string }{
@@ -50,6 +78,10 @@ func TestReleaseImagesRejectMissingProtection(t *testing.T) {
 		{"missing convenience image", "for image in secruna secruna-ci; do", "for image in secruna-ci; do"},
 		{"skipped signature", `bin/cosign sign --yes "$ref"`, `if false; then bin/cosign sign --yes "$ref"; fi`},
 		{"commented signature", `bin/cosign sign --yes "$ref"`, `# bin/cosign sign --yes "$ref"`},
+		{"registry digest not compared with the pushed image", localDigestCheck, `# compared`},
+		{"index not compared with the architecture digests", `test "$listed" = "$signed"`, `# compared`},
+		{"index contents not read by digest", `listed=$(docker buildx imagetools inspect "$index" --raw | jq -r '.manifests[].digest' | sort)`, `listed=$(docker buildx imagetools inspect "$repo:$version" --raw | jq -r '.manifests[].digest' | sort)`},
+		{"identity of the running job", fixedIdentity, `identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !strings.Contains(text, tc.old) {

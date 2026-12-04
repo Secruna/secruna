@@ -222,12 +222,7 @@ snapshot: ## GoReleaser snapshot: 5 archives, checksums.txt, both images; checks
 	@$(MAKE) snapshot-keys
 	@skip="$(SNAPSHOT_SKIP)"; \
 		case "$$skip" in ''|docker) ;; *) echo "snapshot: SNAPSHOT_SKIP must be empty or docker"; exit 2 ;; esac; \
-		if [ "$$skip" != docker ]; then \
-			for file in $(RELEASE_DOCKERFILES); do \
-				grep -Eq '^(FROM|ARG BASE_IMAGE=).*@sha256:[0-9a-f]{64}$$' "$$file" || \
-					{ echo "snapshot: unresolved base digest in $$file"; exit 2; }; \
-			done; \
-		fi; \
+		if [ "$$skip" != docker ]; then $(MAKE) -s snapshot-base-pins || exit $$?; fi; \
 		echo "== snapshot: goreleaser release --snapshot --clean$${skip:+ --skip=$$skip}"; \
 		"$(BIN)/goreleaser" release --snapshot --clean $${skip:+--skip=$$skip}
 	@$(MAKE) snapshot-binaries
@@ -262,6 +257,26 @@ snapshot: ## GoReleaser snapshot: 5 archives, checksums.txt, both images; checks
 		esac
 	@$(MAKE) release-sums
 	@echo "snapshot: done ($(RELEASE_DIST))"
+
+# Every FROM line of every release Dockerfile must name an image pinned by a full lower-case SHA-256 digest,
+# directly or through an ARG declared before the first FROM, or an earlier stage. One pinned line does not excuse
+# another; a FROM that this check cannot read (a continuation line, an unknown ARG, no FROM at all) fails.
+.PHONY: snapshot-base-pins
+snapshot-base-pins:
+	@for file in $(RELEASE_DOCKERFILES); do \
+		LC_ALL=C awk ' \
+			function pinned(ref, d) { d = ref; if (sub(/^[^@]*@sha256:/, "", d) != 1) return 0; return length(d) == 64 && d !~ /[^0-9a-f]/ } \
+			/^[[:space:]]*#/ { next } \
+			{ op = toupper($$1) } \
+			op == "ARG" && !from { for (i = 2; i <= NF; i++) { j = index($$i, "="); if (j) arg[substr($$i, 1, j - 1)] = substr($$i, j + 1); else arg[$$i] = "" } } \
+			op == "FROM" { from++; i = 2; while (i <= NF && $$i ~ /^--/) i++; ref = $$i; name = ref; \
+				if (ref ~ /^\$$\{[A-Za-z_][A-Za-z0-9_]*\}$$/) name = substr(ref, 3, length(ref) - 3); \
+				else if (ref ~ /^\$$[A-Za-z_][A-Za-z0-9_]*$$/) name = substr(ref, 2); \
+				if (name != ref) ref = (name in arg) ? arg[name] : ""; \
+				if (ref == "" || !(tolower(ref) in stage || pinned(ref))) bad = 1; \
+				if (toupper($$(i + 1)) == "AS" && $$(i + 2) != "") stage[tolower($$(i + 2))] = 1 } \
+			END { exit (bad || !from) }' "$$file" || { echo "snapshot: unresolved base digest in $$file"; exit 2; }; \
+	done
 
 # The feed provisioning step writes the envelope that embedded/ includes with go:embed. Verify those exact
 # source bytes before compilation and their presence in every cross-compiled binary afterwards.
