@@ -3,7 +3,8 @@
 #
 # Job `replay` runs tools/repo-checks/sarifupload over the recorded alert sessions of its testdata: the
 # matching session must exit 0; the negative controls (an alert on the wrong line, duplicates after a
-# re-upload, a new alert number after a moved line) must exit 1.
+# re-upload, a new alert number after a moved line, GitHub Actions enabled on the test repository) must
+# exit 1.
 # Job `upload` (schedule and manual runs only) scans the corpus fixture ms-actions-writeup, uploads the
 # SARIF to code scanning of the public test repository named by the repository variable
 # SARIF_TEST_REPOSITORY, reads the alerts back, uploads the same file again, uploads once more after a
@@ -14,7 +15,9 @@
 #
 # Secrets: SARIF_TEST_TOKEN lives in the environment sarif-upload, which the owner restricts to the
 # branch main. The token is a fine-grained token on the test repository only (code-scanning alerts and
-# contents, read and write; the fine-grained form of the security_events scope). This workflow has no
+# contents, read and write; the fine-grained form of the security_events scope; administration, read, so
+# that live.sh can refuse to push while GitHub Actions is enabled there: the fixture holds a deliberately
+# vulnerable pull_request_target workflow that must never be live). This workflow has no
 # pull_request trigger, so no job that a pull request starts can read it (sdl.md §2.3, rule W8).
 # The upload goes through the REST API, not through github/codeql-action/upload-sarif: that action
 # uploads only to the repository the job runs in, and rule W3 refuses it in workflows for now.
@@ -74,6 +77,13 @@ jobs:
               exit 1
             fi
           done
+          "$RUNNER_TEMP/sarifupload" actions-off -permissions "$data/actions-disabled.json"
+          status=0
+          "$RUNNER_TEMP/sarifupload" actions-off -permissions "$data/actions-enabled.json" || status=$?
+          if [ "$status" -ne 1 ]; then
+            echo "sarif-upload replay: the negative control actions-enabled.json did not fail with exit 1 (exit $status)"
+            exit 1
+          fi
 
   not-configured:
     name: not-configured

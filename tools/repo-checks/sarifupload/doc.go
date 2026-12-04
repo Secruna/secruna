@@ -23,6 +23,10 @@
 // upload succeeded on main within the last 7 days; a skipped job does not
 // count.
 //
+// The mode "actions-off" (live.sh, before every push) passes only when the
+// test repository answers "enabled": false for GitHub Actions: the corpus
+// fixture holds a deliberately vulnerable workflow that must never be live.
+//
 // Design: design notes, private: scan-engine §6.1 and §13.9 (row "SARIF schema
 // validity and GitHub upload"); FR-1.9; PRD §9.3 criterion 5.
 package sarifupload

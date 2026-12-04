@@ -1,0 +1,5 @@
+{
+  "enabled": true,
+  "allowed_actions": "all",
+  "selected_actions_url": "https://api.github.com/repos/example-org/sarif-test/actions/permissions/selected-actions"
+}

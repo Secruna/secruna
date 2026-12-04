@@ -8,7 +8,8 @@
 #     live.sh SECRUNA_BINARY SARIFUPLOAD_BINARY WORK_DIR
 #
 # Environment: TEST_REPO (owner/name of the public test repository), GH_TOKEN (token restricted to that
-# repository: contents and code-scanning alerts, read and write). Steps:
+# repository: contents and code-scanning alerts, read and write; administration, read). Steps:
+#   0. before every push, refuse unless GitHub Actions is disabled on TEST_REPO (sarifupload actions-off);
 #   1. materialise the corpus fixture ms-actions-writeup as a git repository, force-push it to the default
 #      branch of TEST_REPO, scan it and upload the SARIF through the code-scanning API; read the alerts;
 #   2. upload the same SARIF for the same commit again; read the alerts;
@@ -54,7 +55,17 @@ git -C "$repo" init -q -b main
 git -C "$repo" add -A
 git -C "$repo" commit -q -m "Corpus fixture ms-actions-writeup (SARIF upload test)"
 
+# The fixture's .github/workflows/agent-review.yml is a deliberately vulnerable incident reproduction
+# (pull_request_target, contents: write). Pushed to a repository with GitHub Actions enabled it would be a live
+# workflow that anyone can trigger with a pull request. Every push therefore first asks GitHub whether Actions is
+# disabled on the test repository and refuses to push unless the answer is an explicit "enabled": false.
+require_actions_off() {
+	gh api "repos/$TEST_REPO/actions/permissions" > "$work/actions-permissions.json"
+	"$checker" actions-off -permissions "$work/actions-permissions.json" >&2
+}
+
 push() {
+	require_actions_off
 	git -C "$repo" push -q --force "https://github.com/$TEST_REPO.git" "HEAD:$ref"
 	git -C "$repo" rev-parse HEAD
 }

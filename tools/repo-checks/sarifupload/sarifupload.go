@@ -273,9 +273,13 @@ func Main(_ context.Context, args []string, stdout, stderr io.Writer) int {
 	out, errs := kit.NewPrinter(stdout), kit.NewPrinter(stderr)
 
 	var code int
-	if len(args) > 0 && args[0] == "fresh" {
+
+	switch {
+	case len(args) > 0 && args[0] == "fresh":
 		code = runFresh(args[1:], out, errs)
-	} else {
+	case len(args) > 0 && args[0] == "actions-off":
+		code = runActionsOff(args[1:], out, errs)
+	default:
 		code = run(args, out, errs)
 	}
 
