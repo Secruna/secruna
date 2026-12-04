@@ -27,6 +27,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin" "$work/action"
 cp "$real" "$work/bin/secruna"
 cp "$action/action.yml" "$action/scan.sh" "$action/secruna-pr-base" "$work/action/"
+# shellcheck disable=SC2016 # the stub's variables expand when the stub runs, not here
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$SECRUNA_BIN" >>"$GITHUB_PATH"\n' >"$work/action/install.sh"
 chmod 0755 "$work/action/install.sh" "$work/action/scan.sh" "$work/action/secruna-pr-base"
 
@@ -73,7 +74,7 @@ commit() { g "$repo" add -A && g "$repo" commit -q -m "$1"; } # commit MESSAGE
 base_commit() { commit base && base=$(g "$repo" rev-parse HEAD); }
 
 # run NAME EVENT BASE_SHA [INPUT=VALUE...]: every step of action.yml in repo, as a runner on EVENT
-# would run it; on workflow_run the base comes from the event's pull_requests[0]. Sets steps, aout,
+# would run it; on workflow_run the base comes from the event's pull_requests[0]. Sets steps,
 # json, md, log.
 run() {
 	local name=$1 event=$2 sha=$3 pr_sha=$3 run_sha=""
@@ -85,17 +86,19 @@ run() {
 		GITHUB_STEP_SUMMARY="$work/$name/summary" SECRUNA_BIN="$work/bin" RUN_ACTION_EVENT_NAME="$event" \
 		RUN_ACTION_BASE_SHA="$pr_sha" RUN_ACTION_RUN_BASE_SHA="$run_sha" bash "$here/run_action.sh" "$work/action" "$work/$name/run" format=json "$@" \
 		>"$work/$name/log" 2>&1) || check "$name: run_action read action.yml" false
-	steps="$work/$name/run/steps" aout="$work/$name/run/outputs" json="$temp/secruna/scan.json" log="$work/$name/log"
+	steps="$work/$name/run/steps" json="$temp/secruna/scan.json" log="$work/$name/log"
 	md="$work/$name/summary"
 }
 step() { sed -n "s/^$1"$'\t'"//p" "$steps"; }
-aout() { sed -n "s/^$1=//p" "$aout"; }
 # member NAME: the lines of the top-level array NAME of the JSON result (indent two).
 member() { awk -v k="  \"$1\": [" 'index($0, k) == 1 { on = 1; next } on && /^  []}]/ { exit } on' "$json"; }
 in_member() { member "$1" | grep -qF -- "$2"; } # in_member NAME TEXT
+# shellcheck disable=SC2317,SC2329 # invoked indirectly as the condition of check
 not_in_member() { ! in_member "$1" "$2"; }
 # Match the finding itself, not a rule_id nested in related findings.
+# shellcheck disable=SC2317,SC2329 # invoked indirectly as the condition of check
 has_rule() { jq -e --arg member "$1" --arg rule "$2" 'any(.[$member][]; (.finding // .).rule_id == $rule)' "$json" >/dev/null; }
+# shellcheck disable=SC2317,SC2329 # invoked indirectly as the condition of check
 no_rule() { jq -e --arg member "$1" --arg rule "$2" 'all(.[$member][]; (.finding // .).rule_id != $rule)' "$json" >/dev/null; }
 
 # 1. The head adds a hook AND a suppression for it: the suppression of the head is not read, the

@@ -31,9 +31,14 @@ scan-engine §10.1 still describes the former Action extraction; §10.6 is pendi
 
 ## Local checks and Action packaging
 
-Run `bash integrations/ci/test/prbase_helper_test.sh` from the repository root (Bash, Git and jq required).
+Run `bash integrations/ci/test/prbase_helper_test.sh PATH_TO_SECRUNA` from the repository root (Bash, Git and
+jq required). Besides the helper cases, it self-scans the Action directory and the helper and proves with a
+negative control that each file it counts is actually read. The scanner does not read the extensionless helper
+or the composite `action.yml`, so the test prints `NOT ASSESSED` for them (the helper's content is scanned
+through a `.sh` copy).
 Run `bash integrations/scan-action/test/pr_weakening_test.sh PATH_TO_SECRUNA` for the Action regression.
-Run ShellCheck on the helper with `-s sh` and on the Bash tests and Action script with `-s bash`.
+Run `bash integrations/ci/test/shellcheck_test.sh`: ShellCheck at the default severity, `-s sh` for both helper
+copies and `-s bash` for `scan.sh` and the tests. Without ShellCheck on PATH it exits 2 (not assessed).
 
 After changing `secruna-pr-base`, copy it to `integrations/scan-action/secruna-pr-base`, retain executable
 permissions, and check both copies with `cmp`. Include that copy in the whole-directory Action mirror.

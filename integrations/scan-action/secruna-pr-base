@@ -8,7 +8,9 @@ export LC_ALL
 umask 077
 
 die() { printf '%s\n' "$1" >&2; exit 2; }
-[ "$#" -ge 2 ] && [ "$#" -le 3 ] || die 'usage: secruna-pr-base <base-commit> <dir> [baseline-path]'
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
+    die 'usage: secruna-pr-base <base-commit> <dir> [baseline-path]'
+fi
 base=$1 dir=$2 baseline=${3:-}
 case $base in ''|*[!0-9a-fA-F]*) die 'the base commit of the pull request is unknown' ;; esac
 [ "${#base}" -eq 40 ] || [ "${#base}" -eq 64 ] || die 'the base commit of the pull request is unknown'
@@ -30,9 +32,9 @@ case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
 top=$(git rev-parse --show-toplevel 2>/dev/null) || die 'a pull request scan needs the checked-out repository'
 cd "$top"
 if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-    git fetch --depth 1 origin "$base" >/dev/null 2>&1 &&
-        git cat-file -e "$base^{commit}" 2>/dev/null ||
+    if ! git fetch --depth 1 origin "$base" >/dev/null 2>&1 || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
         die 'the base commit of the pull request is not in the checkout and cannot be fetched; check out with fetch-depth: 2'
+    fi
 fi
 # Require a fresh destination: no stale copies or pre-existing symlinks are reused.
 mkdir "$dir" 2>/dev/null || die 'cannot create a new base directory'
@@ -45,6 +47,7 @@ git --literal-pathspecs ls-tree -r -z "$base" -- "$@" > "$scratch/tree" || die '
 : > "$scratch/entries"
 # xargs transports NUL-delimited tree records as arguments, never shell source.
 # The worker accepts only regular blob modes, and serializes path strings as JSON data.
+# shellcheck disable=SC2016 # the worker program is single-quoted on purpose: only its own sh expands it
 xargs -0 sh -c '
     set -eu
     dir=$1 entries=$2 baseline=$3

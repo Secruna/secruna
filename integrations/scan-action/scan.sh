@@ -19,7 +19,7 @@ die() {
 [[ -n ${RUNNER_TEMP:-} && $RUNNER_TEMP != *$'\n'* ]] || die "RUNNER_TEMP is not set"
 out="$RUNNER_TEMP/secruna"
 mkdir -p "$out" || die "cannot create ${out}"
-md="$out/scan.md" sarif= json=
+md="$out/scan.md" sarif='' json=''
 
 args=(scan --fail-on "${INPUT_FAIL_ON:-high}" --output table --output "md=$md")
 [[ ${INPUT_FORMAT:-} != *$'\n'* ]] || die "the input format must be one line"
