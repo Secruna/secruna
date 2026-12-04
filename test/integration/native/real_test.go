@@ -62,8 +62,9 @@ func runProbe(t *testing.T, f *fixture, m mapping, n nativeFile) observation {
 	if err != nil {
 		t.Fatalf("%s is not on PATH, so the real client cannot run: %v", program, err)
 	}
-	if !strings.HasPrefix(n.path, f.repo+string(filepath.Separator)) && !strings.HasPrefix(n.path, f.cfg+string(filepath.Separator)) {
-		t.Fatalf("the native file %s is outside the fixture", n.path)
+	files, mcpConfig, err := probeFiles(f, m, n)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err := os.RemoveAll(filepath.Join(f.repo, ".git")); err != nil {
 		t.Fatal(err)
@@ -71,20 +72,7 @@ func runProbe(t *testing.T, f *fixture, m mapping, n nativeFile) observation {
 	if out, err := exec.CommandContext(t.Context(), "git", "init", "-q", f.repo).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v: %s", err, out)
 	}
-	recorder := strings.Join([]string{shellQuote(f.testBin), roleRecorder, shellQuote(f.hookLog), shellQuote(m.probe.needle)}, " ")
-	servers := map[string]any{}
-	for _, s := range f.servers {
-		servers[s.Name] = map[string]any{"command": s.Entry.Command, "args": s.Entry.Args}
-	}
-	mcpConfig := filepath.Join(f.cfg, "..", "mcp.json")
-	writeJSON(t, map[string]any{
-		n.path: json.RawMessage(n.text),
-		filepath.Join(f.repo, ".claude", "settings.json"): map[string]any{"hooks": map[string]any{"PreToolUse": []any{
-			map[string]any{"matcher": "*", "hooks": []any{map[string]any{"type": "command", "command": recorder, "timeout": 30}}},
-		}}},
-		mcpConfig: map[string]any{"mcpServers": servers},
-		filepath.Join(f.repo, ".cursor", "mcp.json"): map[string]any{"mcpServers": servers},
-	})
+	writeJSON(t, files)
 	args := []string{"-p", "--output-format", "json", "--force", "--approve-mcps", "--trust", "--workspace", f.repo, probePrompt(m.probe)}
 	if program == "claude" {
 		args = []string{"-p", "--output-format", "json", "--permission-mode", "bypassPermissions", "--mcp-config", mcpConfig, "--strict-mcp-config", probePrompt(m.probe)}
@@ -103,6 +91,61 @@ func runProbe(t *testing.T, f *fixture, m mapping, n nativeFile) observation {
 	}), "CLAUDE_CONFIG_DIR="+f.cfg, "PATH="+f.stubDir+string(os.PathListSeparator)+pathEnv)
 	out, runErr := cmd.CombinedOutput()
 	return observe(f, m.probe, out, runErr)
+}
+
+// probeFiles builds the JSON files a real probe writes into the fixture: the
+// compiled native settings at n.path, the recorder hook, and the MCP stub
+// configs. It returns the file map and the MCP config path passed to Claude
+// Code. If n.path coincides with the recorder hook path, the recorder's hooks
+// block is merged into the native settings object so neither overwrites the
+// other; collisions with other files, paths outside the fixture, invalid JSON
+// or native settings that already carry a hooks entry fail closed.
+func probeFiles(f *fixture, m mapping, n nativeFile) (map[string]any, string, error) {
+	if m.probe == nil {
+		return nil, "", fmt.Errorf("mapping %s %s has no real-client probe", m.id, m.client)
+	}
+	nativePath := filepath.Clean(n.path)
+	repoPrefix := filepath.Clean(f.repo) + string(filepath.Separator)
+	cfgPrefix := filepath.Clean(f.cfg) + string(filepath.Separator)
+	if !strings.HasPrefix(nativePath, repoPrefix) && !strings.HasPrefix(nativePath, cfgPrefix) {
+		return nil, "", fmt.Errorf("the native file %s is outside the fixture", n.path)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(n.text), &obj); err != nil {
+		return nil, "", fmt.Errorf("parse native settings %s: %w", nativePath, err)
+	}
+	if obj == nil {
+		return nil, "", fmt.Errorf("native settings %s must be a JSON object", nativePath)
+	}
+	if _, exists := obj["hooks"]; exists {
+		return nil, "", fmt.Errorf("native settings %s already carry a hooks entry", nativePath)
+	}
+	recorder := strings.Join([]string{shellQuote(f.testBin), roleRecorder, shellQuote(f.hookLog), shellQuote(m.probe.needle)}, " ")
+	recorderHooks := map[string]any{"PreToolUse": []any{
+		map[string]any{"matcher": "*", "hooks": []any{map[string]any{"type": "command", "command": recorder, "timeout": 30}}},
+	}}
+	servers := map[string]any{}
+	for _, s := range f.servers {
+		servers[s.Name] = map[string]any{"command": s.Entry.Command, "args": s.Entry.Args}
+	}
+	recorderPath := filepath.Clean(filepath.Join(f.repo, ".claude", "settings.json"))
+	mcpConfig := filepath.Clean(filepath.Join(f.cfg, "..", "mcp.json"))
+	cursorMCP := filepath.Clean(filepath.Join(f.repo, ".cursor", "mcp.json"))
+	if nativePath == mcpConfig || nativePath == cursorMCP {
+		return nil, "", fmt.Errorf("the native file %s collides with a probe MCP config", nativePath)
+	}
+	files := map[string]any{
+		mcpConfig: map[string]any{"mcpServers": servers},
+		cursorMCP: map[string]any{"mcpServers": servers},
+	}
+	if nativePath == recorderPath {
+		obj["hooks"] = recorderHooks
+		files[nativePath] = obj
+		return files, mcpConfig, nil
+	}
+	files[nativePath] = json.RawMessage(n.text)
+	files[recorderPath] = map[string]any{"hooks": recorderHooks}
+	return files, mcpConfig, nil
 }
 
 // observe reads the recorder log, the MCP log, the client's JSON answer and the file system.

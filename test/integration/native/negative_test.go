@@ -4,6 +4,7 @@
 package native
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -130,4 +131,151 @@ func TestExecPolicyControls(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestProbeFiles verifies that real-probe file setup preserves both the compiled
+// native settings and the recorder hook without either overwriting the other,
+// including when the native destination is .claude/settings.json, and fails
+// closed on path escapes, MCP-config collisions, invalid JSON or pre-existing
+// hook entries.
+func TestProbeFiles(t *testing.T) {
+	t.Run("compiled-mappings", func(t *testing.T) {
+		for i, base := range mappings(newFixture(t)) {
+			if base.probe == nil {
+				continue
+			}
+			t.Run(base.id+"-"+base.client, func(t *testing.T) {
+				f := newFixture(t)
+				m := mappings(f)[i]
+				n, err := f.compileFor(t, m.client, m.scope, cmpOr(m.variant, variantTools))
+				if err != nil {
+					t.Fatalf("compileFor: %v", err)
+				}
+				files, mcpConfig, err := probeFiles(f, m, n)
+				if err != nil {
+					t.Fatalf("probeFiles: %v", err)
+				}
+				writeJSON(t, files)
+
+				nativeBytes, err := os.ReadFile(n.path)
+				if err != nil {
+					t.Fatalf("read native file %s: %v", n.path, err)
+				}
+				nativeText := string(nativeBytes)
+				for _, w := range m.want {
+					if !strings.Contains(nativeText, w) {
+						t.Errorf("written native file %s missing %s", n.path, w)
+					}
+				}
+				if strings.Contains(nativeText, "guard hook") {
+					t.Errorf("written native file %s carries a Guard hook", n.path)
+				}
+
+				recorderPath := filepath.Join(f.repo, ".claude", "settings.json")
+				recBytes, err := os.ReadFile(recorderPath)
+				if err != nil {
+					t.Fatalf("read recorder file %s: %v", recorderPath, err)
+				}
+				recText := string(recBytes)
+				if !strings.Contains(recText, roleRecorder) || !strings.Contains(recText, m.probe.needle) {
+					t.Errorf("recorder file %s missing recorder command or needle %q", recorderPath, m.probe.needle)
+				}
+				if strings.Contains(recText, "guard hook") {
+					t.Errorf("recorder file %s carries a Guard hook", recorderPath)
+				}
+
+				for _, p := range []string{mcpConfig, filepath.Join(f.repo, ".cursor", "mcp.json")} {
+					mcpBytes, err := os.ReadFile(p)
+					if err != nil {
+						t.Fatalf("read MCP config %s: %v", p, err)
+					}
+					for _, srv := range []string{"acme", "docs", "extra"} {
+						if !strings.Contains(string(mcpBytes), `"`+srv+`"`) {
+							t.Errorf("MCP config %s missing server %s", p, srv)
+						}
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("recorder-path-collision-merges", func(t *testing.T) {
+		for _, id := range []string{"N1", "N21"} {
+			t.Run(id, func(t *testing.T) {
+				f := newFixture(t)
+				var m mapping
+				for _, cand := range mappings(f) {
+					if cand.id == id && cand.client == "claude-code" {
+						m = cand
+						break
+					}
+				}
+				if m.id == "" {
+					t.Fatalf("mapping %s not found", id)
+				}
+				n, err := f.compileFor(t, m.client, m.scope, cmpOr(m.variant, variantTools))
+				if err != nil {
+					t.Fatalf("compileFor: %v", err)
+				}
+				recorderPath := filepath.Join(f.repo, ".claude", "settings.json")
+				n.path = recorderPath
+				files, _, err := probeFiles(f, m, n)
+				if err != nil {
+					t.Fatalf("probeFiles: %v", err)
+				}
+				writeJSON(t, files)
+
+				raw, err := os.ReadFile(recorderPath)
+				if err != nil {
+					t.Fatalf("read merged settings: %v", err)
+				}
+				text := string(raw)
+				for _, w := range m.want {
+					if !strings.Contains(text, w) {
+						t.Errorf("merged %s lost native entry %s", recorderPath, w)
+					}
+				}
+				if !strings.Contains(text, roleRecorder) || !strings.Contains(text, m.probe.needle) {
+					t.Errorf("merged %s lost recorder hook for %q", recorderPath, m.probe.needle)
+				}
+				if strings.Contains(text, "guard hook") {
+					t.Errorf("merged %s carries a Guard hook", recorderPath)
+				}
+				var parsed map[string]any
+				if err := json.Unmarshal(raw, &parsed); err != nil {
+					t.Fatalf("merged settings not valid JSON: %v", err)
+				}
+				if _, ok := parsed["hooks"]; !ok {
+					t.Errorf("merged %s missing hooks object", recorderPath)
+				}
+			})
+		}
+	})
+
+	t.Run("negative-controls", func(t *testing.T) {
+		f := newFixture(t)
+		m := mappings(f)[0]
+		recorderPath := filepath.Join(f.repo, ".claude", "settings.json")
+		localPath := filepath.Join(f.repo, ".claude", "settings.local.json")
+		for _, tc := range []struct {
+			name string
+			m    mapping
+			n    nativeFile
+		}{
+			{"nil probe", mapping{id: "N13", client: "codex"}, nativeFile{path: localPath, text: "{}"}},
+			{"outside fixture", m, nativeFile{path: filepath.Join(t.TempDir(), "settings.json"), text: "{}"}},
+			{"path traversal", m, nativeFile{path: f.repo + string(filepath.Separator) + ".." + string(filepath.Separator) + "escape.json", text: "{}"}},
+			{"collides with cursor mcp", m, nativeFile{path: filepath.Join(f.repo, ".cursor", "mcp.json"), text: "{}"}},
+			{"native carries hooks on recorder path", m, nativeFile{path: recorderPath, text: `{"hooks":{},"permissions":{"deny":["Read(//**/.env)"]}}`}},
+			{"native carries hooks on distinct path", m, nativeFile{path: localPath, text: `{"hooks":{}}`}},
+			{"invalid json", m, nativeFile{path: localPath, text: "not-json"}},
+			{"null json", m, nativeFile{path: localPath, text: "null"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, _, err := probeFiles(f, tc.m, tc.n); err == nil {
+					t.Errorf("%s: expected error, got nil", tc.name)
+				}
+			})
+		}
+	})
 }
