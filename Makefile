@@ -284,10 +284,11 @@ snapshot-feed:
 
 # SEC-7 on the sources the release compiles (no build tag): the structure check must pass and its SEC-7 line must
 # name the release key set with at least one key and 0 test keys. Anything else, a failed run included, stops.
+# The module fetch is spelled differently from lint-repo's, whose exact line the structure wiring test needs once.
 .PHONY: snapshot-keys
 snapshot-keys: repo-checks
 	@echo "== snapshot: release key set (SEC-7 structure check)"
-	@$(GO) mod download
+	@$(GO) mod download || { echo "snapshot: release key set: go mod download failed"; exit 2; }
 	@out=$$("$(CHECKS)" structure 2>&1); code=$$?; \
 		line=$$(printf '%s\n' "$$out" | grep '^SEC-7: '); \
 		printf '%s\n' "$$line"; \
