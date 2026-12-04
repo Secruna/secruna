@@ -317,19 +317,21 @@ func (p Payload) probe(m members, env action.Env) (action.Action, error) {
 // CallKey returns the correlation key Kc of guard-runtime §4.2 rule 1: the first 32
 // hexadecimal characters of the SHA-256 of conversation_id, generation_id, kind and subject
 // joined by newlines. The subject is the command of a shell call, the normalised path of a
-// file call (the input hash when it has none), and the tool and the input hash for an MCP call;
+// file read (the input hash when it has none), and the tool and the input hash for an MCP call;
 // the input hash is the SHA-256 of the JCS form of the arguments, the same for the object of
-// preToolUse and the decoded string of beforeMCPExecution. Other kinds use the input hash.
-// It returns "" (no record, always decide) when the conversation or generation is unknown.
+// preToolUse and the decoded string of beforeMCPExecution. It returns "" (no record, always
+// decide) when the conversation or generation is unknown, and for every other kind: Write,
+// Delete and the rest fire only preToolUse, so there is no later event to share a decision
+// with, and a key would replay one call's decision (and its single-use grant) for another.
 func CallKey(p Payload, a action.Action) string {
-	if p.ConversationID == "" || p.GenerationID == "" || a.Kind == "" {
+	if p.ConversationID == "" || p.GenerationID == "" {
 		return ""
 	}
 	subject := a.InputSHA256
 	switch a.Kind {
 	case "shell":
 		subject = p.subject
-	case "file_read", "file_write":
+	case "file_read":
 		for _, ref := range a.Paths {
 			if ref.Source == "tool" {
 				subject = ref.Path
@@ -340,6 +342,8 @@ func CallKey(p Payload, a action.Action) string {
 		if a.MCP != nil {
 			subject = a.MCP.Tool + "\n" + a.InputSHA256
 		}
+	default:
+		return ""
 	}
 	sum := sha256.Sum256([]byte(p.ConversationID + "\n" + p.GenerationID + "\n" + a.Kind + "\n" + subject))
 	return hex.EncodeToString(sum[:])[:32]

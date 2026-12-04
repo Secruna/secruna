@@ -214,6 +214,33 @@ func TestCallKeyAcrossEvents(t *testing.T) {
 	}
 }
 
+// TestCallKeyNoneForWrite: Write and Delete fire only preToolUse, so §4.2 rule 1 gives them no
+// Kc; two calls on one path in one generation (a clean write, then a write that holds a secret,
+// or a delete) are each decided, never replayed from the first.
+func TestCallKeyNoneForWrite(t *testing.T) {
+	t.Parallel()
+
+	payload := func(tool, input string) []byte {
+		return []byte(`{"conversation_id":"c-1","generation_id":"g-1","hook_event_name":"preToolUse",` +
+			`"workspace_roots":["/work/repo"],"cwd":"/work/repo","tool_name":"` + tool +
+			`","tool_use_id":"tu-` + tool + `","tool_input":` + input + `}`)
+	}
+	calls := map[string][]byte{
+		"clean write":  payload("Write", `{"file_path":"/work/repo/a.txt","contents":"hello"}`),
+		"secret write": payload("Write", `{"file_path":"/work/repo/a.txt","contents":"token"}`),
+		"delete":       payload("Delete", `{"file_path":"/work/repo/a.txt"}`),
+	}
+	for _, name := range []string{"clean write", "secret write", "delete"} {
+		p, a := decodeAction(t, EventPreToolUse, calls[name])
+		if a.Kind != "file_write" {
+			t.Fatalf("%s: kind %q, want file_write", name, a.Kind)
+		}
+		if k := CallKey(p, a); k != "" {
+			t.Errorf("%s: key %q, want none (no record, always decide)", name, k)
+		}
+	}
+}
+
 // corpus returns the Cursor payloads of the fixture corpus by event and file name, with the
 // secret templates of testdata/README.md replaced by synthetic values assembled from parts.
 func corpus(tb testing.TB) map[string][]byte {

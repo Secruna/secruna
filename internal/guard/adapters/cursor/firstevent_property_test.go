@@ -197,6 +197,84 @@ func TestNoSilentAllowWhicheverEventsFire(t *testing.T) {
 	t.Logf("%d simulated calls", calls)
 }
 
+// TestWriteCallsDecideIndependently exercises separate calls sharing one path and generation.
+// Every call must evaluate and log, including a retry after consuming a single-use grant.
+func TestWriteCallsDecideIndependently(t *testing.T) {
+	t.Parallel()
+
+	write := `{"file_path":"/work/repo/a.txt","contents":"hello"}`
+	tests := []struct {
+		name, tool, input, decision string
+		grant                       bool
+	}{
+		{"changed write blocked", "Write", `{"file_path":"/work/repo/a.txt","contents":"{{secret:github_token:1}}"}`, "blocked", false},
+		{"delete blocked", "Delete", `{"file_path":"/work/repo/a.txt"}`, "blocked", false},
+		{"changed write needs grant", "Write", `{"file_path":"/work/repo/a.txt","contents":"changed"}`, "ask", true},
+		{"delete needs grant", "Delete", `{"file_path":"/work/repo/a.txt"}`, "ask", true},
+		{"identical write needs new grant", "Write", write, "ask", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := map[string]Record{}
+			grant := tt.grant
+			for i := range 2 {
+				tool, input, decision := "Write", write, "auto"
+				if tt.grant {
+					decision = "ask"
+				}
+				if i == 1 {
+					tool, input, decision = tt.tool, tt.input, tt.decision
+				}
+				raw := []byte(`{"conversation_id":"c-1","generation_id":"g-1",` +
+					`"cwd":"/work/repo","workspace_roots":["/work/repo"],"tool_name":"` + tool +
+					`","tool_input":` + input + `}`)
+				p, a := decodeAction(t, EventPreToolUse, raw)
+				key := CallKey(p, a)
+				var found *Record
+				if rec, ok := store[key]; ok && key != "" {
+					found = &rec
+				}
+				evaluated, resolved := 0, 0
+				turn := Run(Call{
+					Event: p.Event, Found: found,
+					Evaluate: func() Verdict {
+						evaluated++
+						return Verdict{Decision: decision, Route: "self"}
+					},
+					Resolve: func(v Verdict) Resolved {
+						resolved++
+						switch v.Decision {
+						case "auto":
+							return Resolved{Outcome: NoObjection}
+						case "blocked":
+							return Resolved{Outcome: Deny}
+						default:
+							if grant {
+								grant = false
+								return Resolved{Outcome: AllowByGrant}
+							}
+							return Resolved{Outcome: DenyGrantNeeded}
+						}
+					},
+				})
+				if key != "" && turn.Save != nil {
+					store[key] = *turn.Save
+				}
+				want := "allow"
+				if i == 1 {
+					want = "deny"
+				}
+				if got := checkSchema(t, p.Event, turn.Output); got != want {
+					t.Errorf("call %d: permission %q, want %q", i, got, want)
+				}
+				if evaluated != 1 || resolved != 1 || !turn.Log || grant {
+					t.Errorf("call %d: evaluated=%d resolved=%d logged=%v grant=%v", i, evaluated, resolved, turn.Log, grant)
+				}
+			}
+		})
+	}
+}
+
 // TestDeferrable: rule 4 needs a native install and a co-firing row whose surface, version
 // range, tool kind, specific event and order all match; nothing else defers.
 func TestDeferrable(t *testing.T) {
