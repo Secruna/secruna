@@ -1,0 +1,379 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/applied/v1.json",
+  "title": "secruna.applied/v1 — manifest of what `secruna guard apply` wrote",
+  "description": "User and project scope: $SECRUNA_HOME/state/applied.json. System scope: /etc/secruna/applied.json (macOS, Linux) or C:\\ProgramData\\Secruna\\applied.json (Windows), owned by the administrator. Written atomically by apply and remove only. Readers ignore unknown members.",
+  "type": "object",
+  "required": [
+    "schema",
+    "revision",
+    "updated_at",
+    "secruna_version",
+    "binary",
+    "installs"
+  ],
+  "properties": {
+    "schema": {
+      "const": "secruna.applied/v1"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Incremented by every apply or remove that changes the manifest."
+    },
+    "updated_at": {
+      "$ref": "#/$defs/timestamp"
+    },
+    "secruna_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "binary": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "Absolute, stable (unresolved) launcher path written into every hook registration."
+        },
+        "resolved_path": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "install_channel": {
+          "enum": [
+            "homebrew",
+            "npm",
+            "release",
+            "plugin",
+            "unknown"
+          ],
+          "description": "Installation channel derived from the resolved path (SG-7, decision W5-37)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "installs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/install"
+      }
+    },
+    "state_home": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "description": "Absolute state directory written into every registration as --home (SG-1, ADR 0023)."
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "install": {
+      "type": "object",
+      "required": [
+        "install_id",
+        "client",
+        "scope",
+        "applied_at",
+        "policy_hash",
+        "mode",
+        "fail_closed",
+        "registration_timeout_s",
+        "files",
+        "verification"
+      ],
+      "properties": {
+        "install_id": {
+          "type": "string",
+          "pattern": "^ins_[0-9a-hjkmnp-tv-z]{26}$"
+        },
+        "client": {
+          "enum": [
+            "claude-code",
+            "cursor",
+            "codex"
+          ]
+        },
+        "surface": {
+          "enum": [
+            "cli",
+            "ide",
+            "any"
+          ],
+          "description": "Cursor distinguishes IDE and CLI files; other clients use 'any'."
+        },
+        "scope": {
+          "enum": [
+            "user",
+            "project",
+            "system"
+          ]
+        },
+        "project_root": {
+          "type": "string",
+          "maxLength": 4096,
+          "description": "Present for scope 'project'."
+        },
+        "client_version": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "applied_at": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "policy_hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "mode": {
+          "enum": [
+            "observe",
+            "enforce"
+          ]
+        },
+        "fail_closed": {
+          "type": "boolean",
+          "description": "Whether the client's fail-closed switch was written (onFailure: block, failClosed: true). Always false for Codex."
+        },
+        "registration_timeout_s": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 600
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "uniqueItems": true
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/file"
+          }
+        },
+        "verification": {
+          "type": "object",
+          "required": [
+            "status",
+            "checked_at"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "ok",
+                "managed_precedence_discards",
+                "managed_hooks_only_blocks",
+                "trust_pending",
+                "round_trip_failed",
+                "not_verifiable"
+              ]
+            },
+            "checked_at": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "notes": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 512
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "native": {
+          "type": "array",
+          "description": "Native settings written for FR-3.27, one entry per mapping applied.",
+          "items": {
+            "type": "object",
+            "required": [
+              "mapping",
+              "file",
+              "pointer"
+            ],
+            "properties": {
+              "mapping": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "rule_id": {
+                "type": "string",
+                "maxLength": 160
+              },
+              "file": {
+                "type": "string",
+                "maxLength": 4096
+              },
+              "pointer": {
+                "type": "string",
+                "maxLength": 1024
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "file": {
+      "type": "object",
+      "required": [
+        "path",
+        "format",
+        "strategy",
+        "created",
+        "written_sha256",
+        "written_size",
+        "owned"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "format": {
+          "enum": [
+            "json",
+            "jsonc",
+            "toml",
+            "starlark",
+            "text"
+          ]
+        },
+        "strategy": {
+          "enum": [
+            "owned_file",
+            "merge_json",
+            "merge_toml",
+            "append_line"
+          ],
+          "description": "owned_file: Guard created the file and owns all of it. merge_json: owned members inserted into an existing JSON or JSON-with-comments document. merge_toml: delimited text blocks inserted into an existing TOML document (top-level keys before the first table header; keys of an existing table directly after its header line; new tables at the end), each between a line '# >>> secruna (managed by secruna guard apply; do not edit) >>>' and a line '# <<< secruna <<<'. append_line: one line appended to a line-oriented file (.git/info/exclude). Scheduled-sync unit files (guard-runtime.md §2.7) are owned_file entries of the install that enrolment created."
+        },
+        "created": {
+          "type": "boolean",
+          "description": "True when the file did not exist before apply; remove deletes it."
+        },
+        "created_dirs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "description": "Directories apply created (deepest last); remove deletes them when empty."
+        },
+        "original_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "original_size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "original_mode": {
+          "type": "string",
+          "pattern": "^0[0-7]{3,4}$"
+        },
+        "backup_path": {
+          "type": "string",
+          "maxLength": 4096,
+          "description": "Byte-exact copy of the original; absent when created is true."
+        },
+        "written_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "written_size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "written_mtime_ns": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "owned": {
+          "type": "array",
+          "description": "Every member Guard inserted. For owned_file the single entry has pointer \"\".",
+          "items": {
+            "type": "object",
+            "required": [
+              "pointer",
+              "value_sha256",
+              "prior"
+            ],
+            "properties": {
+              "pointer": {
+                "type": "string",
+                "maxLength": 1024,
+                "description": "RFC 6901 JSON pointer (JSON), dotted key path (TOML), or \"\" for the whole file. Array elements are identified by value_sha256, not by index."
+              },
+              "kind": {
+                "enum": [
+                  "member",
+                  "array_element",
+                  "file",
+                  "block",
+                  "line"
+                ]
+              },
+              "value_sha256": {
+                "$ref": "#/$defs/sha256",
+                "description": "SHA-256 of the JCS form of the inserted value (JSON) or of its bytes (other formats)."
+              },
+              "prior": {
+                "enum": [
+                  "absent",
+                  "present"
+                ],
+                "description": "Whether the pointer existed before apply. Guard never overwrites a present scalar; 'present' occurs only for containers it appended into."
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "appended": {
+          "type": "object",
+          "description": "For append_line: byte range of the appended bytes in the written file.",
+          "required": [
+            "offset",
+            "length",
+            "sha256"
+          ],
+          "properties": {
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "length": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "sha256": {
+              "$ref": "#/$defs/sha256"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

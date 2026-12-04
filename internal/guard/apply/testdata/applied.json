@@ -1,6 +1,6 @@
 {
   "schema": "secruna.applied/v1",
-  "revision": 1,
+  "revision": 3,
   "updated_at": "2026-11-22T14:30:58.120Z",
   "secruna_version": "0.1.0",
   "binary": {
@@ -12,7 +12,7 @@
   "state_home": "/home/alice/.secruna",
   "installs": [
     {
-      "install_id": "ins_01m81tnknme00r000000000001",
+      "install_id": "ins_01m81tnknme00r000002f3eydh",
       "client": "claude-code",
       "surface": "any",
       "scope": "user",
@@ -38,7 +38,7 @@
           "original_sha256": "sha256:cc2e77be7446109802c58edcf2de411157cf163581216d8bf59b11be71a23ab8",
           "original_size": 549,
           "original_mode": "0644",
-          "backup_path": "/test/user/.secruna/state/backups/ins_01m81tnknme00r000000000001/cc2e77be7446.orig",
+          "backup_path": "/test/user/.secruna/state/backups/ins_01m81tnknme00r000002f3eydh/cc2e77be7446.orig",
           "written_sha256": "sha256:5213afbaee14943844f9eac76ad847dae4f5c3dc2ac7599a2084d6cd963f1cb0",
           "written_size": 6068,
           "written_mtime_ns": 1795357858120000000,
@@ -631,7 +631,14 @@
       },
       "native": [
         {
-          "mapping": "permissions.deny",
+          "mapping": "protected-path-deny",
+          "rule_id": "builtin/secrets-read",
+          "file": "/test/user/.claude/settings.json",
+          "pointer": "/permissions/deny"
+        },
+        {
+          "mapping": "shell-prefix-deny",
+          "rule_id": "builtin/guard-commands",
           "file": "/test/user/.claude/settings.json",
           "pointer": "/permissions/deny"
         }

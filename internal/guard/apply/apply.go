@@ -308,7 +308,8 @@ func FromClaude(p compile.ClaudePlan, c *policy.Compiled, scope, projectRoot, ve
 	ip := InstallPlan{
 		Client: "claude-code", Surface: "any", Scope: scope, ProjectRoot: projectRoot, ClientVersion: version,
 		PolicyHash: c.PolicyHash, Mode: string(c.PolicyMode), FailClosed: c.PolicyMode == policy.ModeEnforce, TimeoutS: 120,
-		Files: []FilePlan{{Path: p.Path, Root: root, Format: "json", Strategy: p.Strategy}},
+		Files:  []FilePlan{{Path: p.Path, Root: root, Format: "json", Strategy: p.Strategy}},
+		Native: reportNative(p, c, version),
 	}
 	for _, e := range p.Elements {
 		ip.Files[0].Elements = append(ip.Files[0].Elements, Element{Path: e.Path, Value: e.Value, Append: e.Append})
@@ -316,17 +317,39 @@ func FromClaude(p compile.ClaudePlan, c *policy.Compiled, scope, projectRoot, ve
 			ip.Events = append(ip.Events, e.Path[1])
 			continue
 		}
-		mapping := strings.Join(e.Path, ".")
-		if !slices.ContainsFunc(ip.Native, func(n Native) bool { return n.Mapping == mapping }) {
-			ptr := ""
-			for _, name := range e.Path {
-				ptr += "/" + strings.NewReplacer("~", "~0", "/", "~1").Replace(name)
-			}
-			ip.Native = append(ip.Native, Native{Mapping: mapping, File: p.Path, Pointer: ptr})
+		// A native element that no record of the compile report names is recorded by its path.
+		ptr := ""
+		for _, name := range e.Path {
+			ptr += "/" + strings.NewReplacer("~", "~0", "/", "~1").Replace(name)
+		}
+		if !slices.ContainsFunc(ip.Native, func(n Native) bool { return n.Pointer == ptr }) {
+			ip.Native = append(ip.Native, Native{Mapping: strings.Join(e.Path, "."), File: p.Path, Pointer: ptr})
 		}
 	}
 	for _, n := range p.Notes {
 		ip.Notes = append(ip.Notes, n.RuleID+": "+n.Note)
 	}
 	return ip
+}
+
+// reportNative lists the native settings of the compile report: one record per mapping (§11.2), named by the first
+// rule in report order that uses it; nil when the report cannot be built.
+func reportNative(p compile.ClaudePlan, c *policy.Compiled, version string) []Native {
+	r, err := compile.BuildReport(compile.ReportInput{
+		Policy: c, GeneratedAt: "-", Claude: &p, Versions: compile.ClientVersions{ClaudeCode: version},
+	})
+	if err != nil {
+		return nil
+	}
+	var out []Native
+	for _, row := range r.Rules {
+		if e := row.PerClient.ClaudeCode; e != nil {
+			for _, ns := range e.Native {
+				if !slices.ContainsFunc(out, func(n Native) bool { return n.Mapping == ns.Mapping }) {
+					out = append(out, Native{Mapping: ns.Mapping, RuleID: row.RuleID, File: ns.File, Pointer: ns.Pointer})
+				}
+			}
+		}
+	}
+	return out
 }

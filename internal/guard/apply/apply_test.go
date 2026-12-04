@@ -16,17 +16,16 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
-	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/secruna/secruna/internal/guard/compile"
 	"github.com/secruna/secruna/pkg/event"
 	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/schema"
 	"github.com/secruna/secruna/pkg/secrets"
 	"github.com/secruna/secruna/policies"
 )
@@ -365,21 +364,33 @@ func TestApplyTwiceIsIdempotent(t *testing.T) {
 	}
 }
 
-// TestManifestGolden: acceptance 4. The manifest validates against
-// applied-v1.schema.json and equals testdata/applied.json; its members are the
-// members of the design example's claude-code install.
+// exampleInstallID is the install id of the design example's claude-code install.
+const exampleInstallID = "ins_01m81tnknme00r000002f3eydh"
+
+// TestManifestGolden validates the persisted manifest against the published
+// schema and the complete local golden. Only the shared values are compared
+// with the example; compareWithExample documents the excluded fields.
 func TestManifestGolden(t *testing.T) {
 	f := newFixture(t)
 	// The golden records 0644; file creation alone applies the runner's umask.
 	if err := os.Chmod(f.settings, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res, err := Apply(context.Background(), f.options(), []InstallPlan{f.claudePlan(t, policy.ModeEnforce, "2.1.327")})
-	if err != nil {
-		t.Fatalf("Apply: %v", err)
+	o := f.options()
+	o.NewID = func() string { return exampleInstallID }
+	plan := f.claudePlan(t, policy.ModeEnforce, "2.1.327")
+	var res Result
+	for range 3 {
+		var err error
+		if res, err = Apply(context.Background(), o, []InstallPlan{plan}); err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
 	}
-	if err := validateApplied(t, res.Manifest); err != nil {
-		t.Fatalf("manifest does not validate: %v", err)
+	if !bytes.Equal(res.Manifest, readFile(t, f.manifestPath())) {
+		t.Fatal("persisted manifest differs from the returned manifest")
+	}
+	if err := schema.Validate("applied-v1", res.Manifest); err != nil {
+		t.Fatalf("manifest does not validate against schemas/applied-v1.schema.json: %v", err)
 	}
 	got := normalizeManifest(t, res.Manifest, f.dir)
 	golden := filepath.Join("testdata", "applied.json")
@@ -391,45 +402,185 @@ func TestManifestGolden(t *testing.T) {
 	if diff := cmp.Diff(string(readFile(t, golden)), string(got)); diff != "" {
 		t.Fatalf("manifest (-golden +got):\n%s", diff)
 	}
-	example, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "examples", "guard", "applied.json"))
-	if err != nil {
-		t.Fatal(err)
+	compareWithExample(t, readFile(t, filepath.FromSlash(examplePath)), res.Manifest, f)
+}
+
+// examplePath is the design example of the manifest.
+const examplePath = "../../../docs/examples/guard/applied.json"
+
+// TestManifestDiffersFromExample checks that changing shared values fails
+// comparison even when all member names and types remain unchanged.
+func TestManifestDiffersFromExample(t *testing.T) {
+	f := newFixture(t)
+	o := f.options()
+	o.NewID = func() string { return exampleInstallID }
+	plan := f.claudePlan(t, policy.ModeEnforce, "2.1.327")
+	var res Result
+	for range 3 {
+		var err error
+		if res, err = Apply(context.Background(), o, []InstallPlan{plan}); err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
 	}
-	// native[].rule_id: the compile plan does not name the rule of a native
-	// element yet (a known follow-up).
-	want := slices.DeleteFunc(memberPaths(t, example, "claude-code"), func(p string) bool { return p == "/installs/native/rule_id" })
-	if diff := cmp.Diff(want, memberPaths(t, got, "claude-code")); diff != "" {
-		t.Fatalf("members differ from the design example (-example +got):\n%s", diff)
+	example := readFile(t, filepath.FromSlash(examplePath))
+	compareWithExample(t, example, res.Manifest, f)
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Manifest)
+	}{
+		{"revision", func(m *Manifest) { m.Revision = 1 }},
+		{"mode", func(m *Manifest) { m.Installs[0].Mode = "observe" }},
+		{"fail_closed", func(m *Manifest) { m.Installs[0].FailClosed = false }},
+		{"rule_id", func(m *Manifest) { m.Installs[0].Native[0].RuleID = "builtin/guard-commands" }},
+		{"mapping", func(m *Manifest) { m.Installs[0].Native[0].Mapping = "permissions.deny" }},
+		{"pointer", func(m *Manifest) { m.Installs[0].Native[0].Pointer = "/permissions/allow" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var m Manifest
+			if err := json.Unmarshal(res.Manifest, &m); err != nil {
+				t.Fatal(err)
+			}
+			tc.mutate(&m)
+			data, err := m.encode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := &recorder{}
+			compareWithExample(rec, example, data, f)
+			if !rec.failed {
+				t.Fatal("changed value compared equal to the example")
+			}
+		})
 	}
 }
 
-// validateApplied validates a manifest against the design copy of
-// applied-v1.schema.json (docs/schemas), with no URL loader.
-func validateApplied(t *testing.T, doc []byte) error {
+func TestFromClaudeNativeMappings(t *testing.T) {
+	f := newFixture(t)
+	for _, mode := range []policy.Mode{policy.ModeEnforce, policy.ModeObserve} {
+		t.Run(string(mode), func(t *testing.T) {
+			var want []Native
+			if mode == policy.ModeEnforce {
+				want = []Native{
+					{Mapping: "protected-path-deny", RuleID: "builtin/secrets-read", File: f.settings, Pointer: "/permissions/deny"},
+					{Mapping: "shell-prefix-deny", RuleID: "builtin/guard-commands", File: f.settings, Pointer: "/permissions/deny"},
+				}
+			}
+			if diff := cmp.Diff(want, f.claudePlan(t, mode, "2.1.327").Native); diff != "" {
+				t.Fatalf("native mappings (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// reporter is the part of testing.T that compareWithExample uses.
+type reporter interface {
+	Helper()
+	Errorf(format string, args ...any)
+}
+
+// recorder is a reporter that only records a failure.
+type recorder struct{ failed bool }
+
+func (*recorder) Helper()                 {}
+func (r *recorder) Errorf(string, ...any) { r.failed = true }
+
+// compareWithExample compares shared values with the claude-code install of
+// the design example. This is a partial comparison, not full equality.
+// The example shows every path as "~"; the
+// manifest's paths are checked against the fixture and then shown the same
+// way. The example's policy, settings.json bytes and hook command lines are
+// illustrative (the design publishes no input that hashes to them), and its
+// verification records a successful doctor round trip, while Apply records
+// not_verifiable: policy_hash, verification, the file sizes, hashes
+// and mtime are compared by presence only. Every owned entry of the example
+// must be in the manifest with the same pointer and kind, the native deny
+// entries also with the same value hash and prior; every native record of the
+// example must be in the manifest.
+func compareWithExample(t reporter, example, manifest []byte, f fixture) {
 	t.Helper()
-	src, err := os.Open(filepath.Join("..", "..", "..", "docs", "schemas", "applied-v1.schema.json"))
-	if err != nil {
-		t.Fatal(err)
+	var want, got map[string]any
+	if json.Unmarshal(example, &want) != nil || json.Unmarshal(manifest, &got) != nil {
+		t.Errorf("unreadable manifest or example")
+		return
 	}
-	defer func() { _ = src.Close() }()
-	sch, err := jsonschema.UnmarshalJSON(src)
-	if err != nil {
-		t.Fatal(err)
+	want["installs"] = slices.DeleteFunc(want["installs"].([]any), func(in any) bool { return in.(map[string]any)["client"] != "claude-code" })
+	expectPath(t, got, "state_home", stateHome)
+	installs, _ := got["installs"].([]any)
+	if len(installs) != 1 {
+		t.Errorf("%d installs, want 1", len(installs))
+		return
 	}
-	c := jsonschema.NewCompiler()
-	c.DefaultDraft(jsonschema.Draft2020)
-	if err := c.AddResource("embedded:///applied-v1.schema.json", sch); err != nil {
-		t.Fatal(err)
+	in, wantIn := installs[0].(map[string]any), want["installs"].([]any)[0].(map[string]any)
+	presentIn(t, wantIn, in, "policy_hash", "verification")
+	files, _ := in["files"].([]any)
+	if len(files) != 1 {
+		t.Errorf("%d files, want 1", len(files))
+		return
 	}
-	compiled, err := c.Compile("embedded:///applied-v1.schema.json")
-	if err != nil {
-		t.Fatal(err)
+	file, wantFile := files[0].(map[string]any), wantIn["files"].([]any)[0].(map[string]any)
+	backups := filepath.Join(f.home, "state", "backups", exampleInstallID) + string(filepath.Separator)
+	if backup, _ := file["backup_path"].(string); !strings.HasPrefix(backup, backups) {
+		t.Errorf("backup_path %q is not below %s", backup, backups)
 	}
-	v, err := jsonschema.UnmarshalJSON(bytes.NewReader(doc))
-	if err != nil {
-		return err
+	file["backup_path"] = "~"
+	expectPath(t, file, "path", f.settings)
+	presentIn(t, wantFile, file, "original_sha256", "original_size", "written_sha256", "written_size", "written_mtime_ns")
+	gotOwned, _ := file["owned"].([]any)
+	for _, w := range wantFile["owned"].([]any) {
+		w := w.(map[string]any)
+		if !slices.ContainsFunc(gotOwned, func(e any) bool {
+			g := e.(map[string]any)
+			same := g["pointer"] == w["pointer"] && g["kind"] == w["kind"]
+			if w["pointer"] == "/permissions/deny" {
+				same = same && g["value_sha256"] == w["value_sha256"] && g["prior"] == w["prior"]
+			}
+			return same
+		}) {
+			t.Errorf("owned entry of the example missing: %v", w)
+		}
 	}
-	return compiled.Validate(v)
+	native, _ := in["native"].([]any)
+	for _, n := range native {
+		expectPath(t, n.(map[string]any), "file", f.settings)
+	}
+	for _, w := range wantIn["native"].([]any) {
+		if !slices.ContainsFunc(native, func(g any) bool { return cmp.Equal(g, w) }) {
+			t.Errorf("native record of the example missing: %v", w)
+		}
+	}
+	for _, m := range []map[string]any{file, wantFile} {
+		delete(m, "owned")
+	}
+	for _, m := range []map[string]any{in, wantIn} {
+		delete(m, "native")
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("manifest differs from the design example (-example +got):\n%s", diff)
+	}
+}
+
+// expectPath checks that member k of m holds the path p and replaces it with
+// "~", the example's form.
+func expectPath(t reporter, m map[string]any, k, p string) {
+	t.Helper()
+	if m[k] != p {
+		t.Errorf("%s = %v, want %s", k, m[k], p)
+	}
+	m[k] = "~"
+}
+
+// presentIn checks that each member is present in both and removes it from both.
+func presentIn(t reporter, want, got map[string]any, members ...string) {
+	t.Helper()
+	for _, k := range members {
+		_, inGot := got[k]
+		_, inWant := want[k]
+		if !inGot || !inWant {
+			t.Errorf("member %s: present in manifest %t, in example %t", k, inGot, inWant)
+		}
+		delete(got, k)
+		delete(want, k)
+	}
 }
 
 // normalizeManifest replaces the temporary directory and the file mtimes,
@@ -450,48 +601,4 @@ func normalizeManifest(t *testing.T, data []byte, dir string) []byte {
 		t.Fatal(err)
 	}
 	return append(bytes.ReplaceAll(out, []byte(dir), []byte("/test")), '\n')
-}
-
-// memberPaths lists the member paths of the manifest's top level and of the
-// first install of client, with array indices dropped.
-func memberPaths(t *testing.T, data []byte, client string) []string {
-	t.Helper()
-	var doc map[string]any
-	if err := json.Unmarshal(data, &doc); err != nil {
-		t.Fatal(err)
-	}
-	seen := map[string]bool{}
-	var walk func(prefix string, v any)
-	walk = func(prefix string, v any) {
-		switch x := v.(type) {
-		case map[string]any:
-			for k, e := range x {
-				seen[prefix+"/"+k] = true
-				walk(prefix+"/"+k, e)
-			}
-		case []any:
-			for _, e := range x {
-				walk(prefix, e)
-			}
-		}
-	}
-	for k, v := range doc {
-		if k == "installs" {
-			continue
-		}
-		seen["/"+k] = true
-		walk("/"+k, v)
-	}
-	for _, in := range doc["installs"].([]any) {
-		if in.(map[string]any)["client"] == client {
-			walk("/installs", in)
-			break
-		}
-	}
-	out := make([]string, 0, len(seen))
-	for k := range seen {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return slices.Compact(out)
 }
