@@ -9,6 +9,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"go/ast"
+	"go/format"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -18,6 +22,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/guard/state"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/schema"
 	"github.com/secruna/secruna/pkg/secrets"
@@ -205,6 +210,59 @@ func TestExplainWritesNothing(t *testing.T) {
 		}
 	}
 	code, stdout, _ := explain(t, f, "--shell", "terraform apply")
+	assertTerraformTrace(t, code, stdout)
+	if diff := cmp.Diff(before, tree(t, f.dev.Home)); diff != "" {
+		t.Errorf("SECRUNA_HOME changed (-before +after):\n%s", diff)
+	}
+}
+
+// repoTerraformRule is a repository document whose rule matches terraform apply.
+const repoTerraformRule = "version: 1\nname: payments-api\nrules:\n  - id: terraform-blocked\n    when: { kind: shell, program: terraform }\n    then: blocked\n    reason: \"Infrastructure changes go through the pipeline.\"\n"
+
+// TestExplainRepoLayerWritesNothing: with a repository policy under the baseline template the
+// trust store is consulted. A trusted document takes part and its rule is shown as the matching
+// and deciding rule of terraform apply; an untrusted one (a changed file) takes no part. In
+// neither case does any file under SECRUNA_HOME change, the trust store included.
+func TestExplainRepoLayerWritesNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name, onDisk, want string
+	}{
+		{"trusted", repoTerraformRule, "decided by repo/terraform-blocked\n"},
+		{"changed since trusted", repoTerraformRule + "# edited\n", "decided by default/shell.publish\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newExplainFixture(t, baselineTemplate(t))
+			path := state.PolicyPath(f.repo)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(tc.onDisk), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			store := state.TrustStore{Home: f.dev.Home, Now: f.dev.Now, Log: func(context.Context, string, string, string) error { return nil }}
+			if _, err := store.Trust(context.Background(), f.repo, "", []byte(repoTerraformRule), state.TrustLint{}); err != nil {
+				t.Fatal(err)
+			}
+			before := tree(t, f.dev.Home)
+			code, stdout, stderr := explain(t, f, "--shell", "terraform apply")
+			if code != ExitOK || !strings.Contains(stdout, tc.want) {
+				t.Errorf("exit %d, stderr %q; trace lacks %q:\n%s", code, stderr, tc.want, stdout)
+			}
+			if tc.name == "trusted" && !strings.Contains(stdout, "matched    repo/terraform-blocked ") {
+				t.Errorf("trace does not show the matching repository rule:\n%s", stdout)
+			}
+			if diff := cmp.Diff(before, tree(t, f.dev.Home)); diff != "" {
+				t.Errorf("SECRUNA_HOME changed (-before +after):\n%s", diff)
+			}
+		})
+	}
+}
+
+// assertTerraformTrace checks the baseline trace of terraform apply: the normalised action, no
+// matching rule (the baseline has none for it), the publish default as the deciding element.
+// A rule that does match terraform is shown by TestExplainRepoLayerWritesNothing.
+func assertTerraformTrace(t *testing.T, code int, stdout string) {
+	t.Helper()
 	if code != ExitOK || !strings.HasPrefix(stdout, "action     shell · class ") || !strings.Contains(stdout, "program terraform · subcommand apply") {
 		t.Errorf("trace does not show the normalised action:\n%s", stdout)
 	}
@@ -217,9 +275,6 @@ func TestExplainWritesNothing(t *testing.T) {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("baseline terraform trace lacks %q:\n%s", want, stdout)
 		}
-	}
-	if diff := cmp.Diff(before, tree(t, f.dev.Home)); diff != "" {
-		t.Errorf("SECRUNA_HOME changed (-before +after):\n%s", diff)
 	}
 }
 
@@ -349,10 +404,90 @@ func TestExplainFlags(t *testing.T) {
 			t.Errorf("%q: a refusal printed on stdout: %q", tc.args, stdout)
 		}
 	}
+	// --policy FILE stands in for the user documents only: the organisation and team layers of
+	// the device still apply, so the candidate cannot show auto where the hook would ask.
 	_, stdout, _ := explain(t, f, "--shell", "git push origin main", "--policy", policyFile)
-	if !strings.Contains(stdout, "decided by user/my-pushes-are-fine") {
-		t.Errorf("--policy FILE is not the evaluated policy:\n%s", stdout)
+	if !strings.Contains(stdout, "decided by team:payments/push-to-main-needs-lead\n") || !strings.Contains(stdout, "user/my-pushes-are-fine ") {
+		t.Errorf("--policy FILE dropped the higher layers or is not the user layer:\n%s", stdout)
 	}
+	_, stdout, _ = explain(t, newExplainFixture(t, nil), "--shell", "git push origin main", "--policy", policyFile)
+	if !strings.Contains(stdout, "decided by user/my-pushes-are-fine\n") {
+		t.Errorf("--policy FILE is not the evaluated policy on a device without other layers:\n%s", stdout)
+	}
+}
+
+// TestExplainAtIsDeviceLocal: --at is an instant; the action's local time and weekday are those
+// of the device's clock zone, as the hook stamps them, not of the offset written in the flag.
+func TestExplainAtIsDeviceLocal(t *testing.T) {
+	f := newExplainFixture(t, baselineTemplate(t))
+	zone := time.FixedZone("device", -10*3600)
+	f.dev.Now = func() time.Time { return time.Date(2026, 11, 23, 10, 0, 0, 0, zone) }
+	code, stdout, stderr := explain(t, f, "--shell", "ls", "--client", "claude-code", "--at", "2026-11-28T08:30:00Z", "--format", "json")
+	var doc struct {
+		Action struct{ Time schema.ActionTime }
+	}
+	if code != ExitOK || json.Unmarshal([]byte(stdout), &doc) != nil {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	if got, want := doc.Action.Time, (schema.ActionTime{Local: "2026-11-27T22:30:00", Weekday: "fri"}); got != want {
+		t.Errorf("action time %+v, want %+v (device zone UTC-10)", got, want)
+	}
+}
+
+// TestExplainGoldenIsThePolicyGolden: the A.5.5 golden of this package is the one pkg/policy
+// renders and checks byte for byte, so the two cannot diverge.
+func TestExplainGoldenIsThePolicyGolden(t *testing.T) {
+	want, err := os.ReadFile(filepath.Join("..", "..", "pkg", "policy", "testdata", "explain", "a55-git-push.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(string(want), string(readTestdata(t, "a55-git-push.txt"))); diff != "" {
+		t.Errorf("golden differs from pkg/policy's (-pkg/policy +cli):\n%s", diff)
+	}
+}
+
+// TestExplainNoteWithoutReport: when the compile report cannot be built, the per-client note
+// says so instead of naming an enforcement that no report backs.
+func TestExplainNoteWithoutReport(t *testing.T) {
+	d := schema.Decision{Decision: "ask", Route: "self", RuleID: "default/shell.publish"}
+	if got, want := explainNote(nil, explained{client: "cursor", d: d}, d), "compile report unavailable"; got != want {
+		t.Errorf("note %q, want %q", got, want)
+	}
+}
+
+// TestExplainClassifyIsTheHooks guards against drift between explainClassify and the hook's
+// classifyAction: both function bodies and signatures must print the same, comments aside.
+func TestExplainClassifyIsTheHooks(t *testing.T) {
+	hook := funcSource(t, filepath.Join("..", "guard", "hook", "pipeline.go"), "classifyAction")
+	mine := funcSource(t, "guard_explain.go", "explainClassify")
+	if diff := cmp.Diff(hook, mine); diff != "" {
+		t.Errorf("explainClassify differs from the hook's classifyAction (-hook +explain):\n%s", diff)
+	}
+}
+
+// funcSource is the printed signature and body of the function name in the Go file path.
+func funcSource(t *testing.T, path, name string) string {
+	t.Helper()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == name {
+			var b bytes.Buffer
+			if err := format.Node(&b, fset, fn.Type); err != nil {
+				t.Fatal(err)
+			}
+			b.WriteString("\n")
+			if err := format.Node(&b, fset, fn.Body); err != nil {
+				t.Fatal(err)
+			}
+			return b.String()
+		}
+	}
+	t.Fatalf("%s has no function %s", path, name)
+	return ""
 }
 
 // TestExplainFailsClosed: without a policy, or with one that does not parse, no decision is

@@ -126,7 +126,7 @@ func guardExplainCommand(ctx context.Context, stdout, stderr io.Writer, code *in
 	f.StringVar(&o.Client, "client", "", "claude-code, cursor or codex (default: all three)")
 	f.StringVar(&o.Repo, "repo", "", "Directory the action runs in (default: the current directory)")
 	f.StringVar(&o.At, "at", "", "Evaluation time, RFC 3339 (default: now)")
-	f.StringVar(&o.Policy, "policy", "", "Evaluate against this policy file, as the user layer, instead of the local layers")
+	f.StringVar(&o.Policy, "policy", "", "Evaluate with this policy file as the user layer, in place of the local user documents")
 	f.StringVar(&o.Format, "format", "text", "text or json")
 	return c
 }
@@ -188,7 +188,9 @@ func guardExplain(ctx context.Context, o guardExplainOptions, dev explainDevice)
 		s := explainClassify(&a, paths, scopes)
 		selfprotect.MarkOperands(&s, paths, scopes)
 		s.Now = at
-		// The wire form writes an always-present list as [] where the struct holds nil.
+		d := compiled.Evaluate(s) // on the action exactly as the hook holds it
+		// Only for display: the wire form writes an always-present list as [] where the
+		// struct holds nil.
 		doc, err := action.Encode(a)
 		if err == nil {
 			a, err = action.Decode(doc)
@@ -196,16 +198,19 @@ func guardExplain(ctx context.Context, o guardExplainOptions, dev explainDevice)
 		if err != nil {
 			return "", explainRefusal{ExitInternal, "the action of " + client + " is not a valid secruna.action/v1."}
 		}
-		runs = append(runs, explained{client: client, subject: s, d: compiled.Evaluate(s)})
+		runs = append(runs, explained{client: client, subject: s, d: d})
 		notes = append(notes, policy.ClientNote{Client: client})
 	}
 	if len(runs) == 0 {
 		return "", refuse("no selected client has a tool for this action.")
 	}
-	report, _ := compile.BuildReport(compile.ReportInput{
+	report, err := compile.BuildReport(compile.ReportInput{
 		Policy: compiled, GeneratedAt: at.UTC().Format(time.RFC3339), SecrunaVersion: dev.Version, Scope: "user",
 		Claude: &compile.ClaudePlan{}, Cursor: &compile.CursorPlan{}, Codex: &compile.CodexPlan{},
 	})
+	if err != nil {
+		report = nil // every note then says that no compile report backs it
+	}
 	for i, j := 0, 0; i < len(notes); i++ {
 		if notes[i].Note == "" {
 			notes[i].Note = explainNote(report, runs[j], runs[0].d)
@@ -257,13 +262,17 @@ func checkExplainFlags(o guardExplainOptions, now func() time.Time) (time.Time, 
 	if err != nil {
 		return time.Time{}, refuse("--at must be an RFC 3339 date and time.")
 	}
-	return at, nil
+	// The hook stamps the action in the zone of the device clock; the offset in the flag
+	// only fixes the instant.
+	return at.In(now().Location()), nil
 }
 
-// explainPolicy reads the layers the hook would read for root, or the --policy file alone, and
-// compiles them in memory: unlike the hook it neither reads nor writes the compiled cache, and
-// it checks repository trust without recording an untrusted hash. No policy beyond the built-in
-// layer, and a policy that does not compile, are refusals (the hook fails closed there).
+// explainPolicy reads the layers the hook would read for root, with the --policy file in place
+// of the user documents when given, and compiles them in memory: unlike the hook it neither
+// reads nor writes the compiled cache, and it checks repository trust without recording an
+// untrusted hash. The organisation, team, system and repository layers stay, so a candidate
+// user policy is shown under the same higher layers the hook applies. No policy beyond the
+// built-in layer, and a policy that does not compile, are refusals (the hook fails closed there).
 func explainPolicy(ctx context.Context, o guardExplainOptions, dev explainDevice, root string, at time.Time) (*policy.Compiled, error) {
 	builtin, _, err := explainBuiltin(dev)
 	if err != nil {
@@ -279,13 +288,13 @@ func explainPolicy(ctx context.Context, o guardExplainOptions, dev explainDevice
 		{filepath.Join(dev.Home, "policy.yaml"), "user-0-policy", policy.LayerUser},
 		{filepath.Join(dev.Home, "exceptions.yaml"), "user-1-exceptions", policy.LayerUser},
 	}
+	var candidate []byte
 	if o.Policy != "" {
-		inputs, files = nil, files[:0]
 		data, ok, err := readPolicyFile(o.Policy)
 		if err != nil || !ok {
 			return nil, refuse("--policy cannot be read.")
 		}
-		inputs = append(inputs, policy.Input{Data: data, File: "policy", Layer: policy.LayerUser})
+		candidate, files = data, files[:2]
 	}
 	for _, f := range files {
 		data, ok, err := readPolicyFile(f.path)
@@ -302,6 +311,9 @@ func explainPolicy(ctx context.Context, o guardExplainOptions, dev explainDevice
 			}
 		}
 		inputs = append(inputs, policy.Input{Data: data, File: f.name, Layer: f.layer})
+	}
+	if candidate != nil {
+		inputs = append(inputs, policy.Input{Data: candidate, File: "policy", Layer: policy.LayerUser})
 	}
 	invalid := refuse("the policy is not valid; the hook would fail closed (policy_invalid). Run secruna guard validate.")
 	sources, digests := []policy.Source{{Doc: builtin}}, map[string]string{}
@@ -401,7 +413,8 @@ func explainAction(client, event string, payload []byte, env action.Env) (action
 }
 
 // explainClassify is the hook's classifyAction (internal/guard/hook/pipeline.go): the shell
-// classification of a POSIX command and the argument words of its segments.
+// classification of a POSIX command and the argument words of its segments. The package cannot
+// import the hook; TestExplainClassifyIsTheHooks fails when the two bodies differ.
 func explainClassify(a *action.Action, paths action.PathContext, scopes *action.Scopes) policy.Subject {
 	s := policy.Subject{Action: a}
 	if a.Shell == nil || a.Shell.Dialect != "posix" || a.Shell.Truncated != nil {
@@ -469,7 +482,10 @@ func explainNote(report *compile.Report, run explained, shown schema.Decision) s
 		}
 	}
 	note := "hook"
-	if e != nil {
+	switch {
+	case report == nil:
+		note = "compile report unavailable"
+	case e != nil:
 		note = e.Enforcement
 	}
 	switch {
