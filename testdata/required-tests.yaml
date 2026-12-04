@@ -295,6 +295,9 @@ tests:
   - package: github.com/secruna/secruna/tools/repo-checks/claims
     test: TestUserDocsClaimsAreListedWithBacking
     requirements: [NFR-0.14, SEC-1]
+  - package: github.com/secruna/secruna/tools/repo-checks/claims
+    test: TestReleaseNotesCovered
+    requirements: [NFR-0.14, SEC-1]
   - package: github.com/secruna/secruna/tools/repo-checks/docs
     test: TestSecurityPolicyBaseline
     requirements: [SEC-145]

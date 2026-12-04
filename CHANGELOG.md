@@ -10,18 +10,26 @@ A user-visible change gets one line under "Unreleased"; a security-relevant chan
 
 ## [Unreleased]
 
+The entries below are planned for v0.1.0 (Scan v0.1). The [v0.1.0 release notes](docs/release-notes/v0.1.0.md) hold
+the precision table, the performance measurements and the known gaps.
+
 ### Added
 
-- Repository skeleton: the layout of tech-stack §3 (design notes, private) with placeholder packages, the pinned
-  toolchain, the `make` gates, the repository checks under `tools/repo-checks`, and workflow definitions. No
-  product function is implemented: the `secruna` binary prints its version and exits with code 2 for every other
-  invocation.
+- `secruna scan`: reads agent, MCP and workflow configuration and reports risky settings with the 46 rules of the
+  Scan v0.1 catalogue, in table, Markdown, JSON and SARIF output.
+- `secruna rules list` and `secruna rules show` print the rule catalogue offline.
+- Repository skeleton: the layout of tech-stack §3 (design notes, private), the pinned toolchain, the `make` gates,
+  the repository checks under `tools/repo-checks`, and workflow definitions.
 - `secruna guard status --limits` prints Guard's stated limits; `docs/public/guard-limits.md` carries the same text.
 - `secruna mcp serve`: the read-only tools `list_findings` (filters by severity, rule and path; paging) and
   `explain_rule` (rule text from the embedded catalogue).
+- `make reproduce`: rebuilds a given version in a clean container and compares the result with its checksums file.
 
 ### Security
 
 - `secruna guard apply` refuses to write through a symbolic link that leads out of the client's configuration
   directory and, at system scope, into a directory that is not owned by root or that group or others may write.
+- Guard refuses removal through symbolically linked configuration roots.
+- `secruna guard apply` at system scope keeps emitted fragments inside the home directory of the invoking account.
+- The GitLab Code Quality report neutralises display control characters taken from scanned files.
 - `builtin/unguarded-agent` reads its flags from a versioned data file.

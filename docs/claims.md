@@ -33,6 +33,8 @@ registered sentence, and a forbidden word in a scanned text.
 | CLM-release-signature-verification | Each release carries `checksums.txt` (the SHA-256 of every archive) and `checksums.txt.sigstore.json` (its cosign keyless signature, made by the release workflow of this repository at the release tag). | README.md | job:release / release | job | S1 | active |
 | CLM-install-matrix-time-limit | The install matrix (`.github/workflows/install-matrix.yml`) runs them on five platforms and fails a platform whose installation and scan take 300 seconds or more; it has not yet run on a hosted runner. | README.md | job:install-matrix / install (${{ matrix.platform }}) | job | S1 | active |
 | CLM-scan-stated-limits | Scan is not a runtime control. It reads configuration at rest; it does not watch what an agent does, does not stop a tool call and does not contact an MCP server. A report without findings means that the rules of this version found nothing in the files they read. It says nothing about the rules the report lists as "not assessed" or about the sources listed in What Scan cannot see. | README.md | doc:docs/scan/limits.md#limits-of-this-scan | doc | S1 | active |
+| CLM-scan-precision-baseline | The precision table below is the pre-tuning baseline of the labelled run of 2026-12-01, not a post-tuning measurement; it is copied from the precision report. | docs/release-notes/v0.1.0.md | doc:docs/release-notes/v0.1.0-precision.md#scan-v010-precision--pre-tuning-baseline | doc | S1 | active |
+| CLM-scan-performance-measured | On 2026-12-02 at commit `a8c201cd`, the median of five runs on an Apple M4 (native) and in Docker linux/arm64 with 8 CPU / 8 GB and with 4 CPU / 8 GB took 0.5 to 1.0 s for a 10,000-file repository and 2.09 to 2.20 s for `secruna scan --scope user`, which is above its limit of 2 s; the reference-machine figures follow when that measurement is recorded. | docs/release-notes/v0.1.0.md | doc:docs/release-notes/v0.1.0-performance.md#scan-v010-performance | doc | S1 | active |
 
 ## Reading the evidence
 
@@ -60,13 +62,9 @@ publishing job `release` needs it: a release cannot be drafted while the check f
 
 ## Claims of Scan v0.1 that have no row
 
-The claims below have no published evidence yet and therefore have no row. The Scan v0.1 acceptance step adds
-their sentences to the release notes, their markers and their rows here.
-
-| Claim | Backing to name when published |
-|---|---|
-| Precision measured | `job:precision / scan` and the precision table of the precision measurement |
-| Performance numbers | `job:bench / bench-scan` and the M1 reference-machine record; no number is published |
+None. The precision and performance rows are backed by generated documents, not by a CI job: the precision row by
+the pre-tuning baseline report, the performance row by the measurement of 2026-12-02 on development machines. The
+reference-machine measurement replaces the performance figures when it is recorded.
 
 The registered `TestCommandCases` runs `TestControlRequestRecording` and the negative cases in
 `tools/repo-checks/egress#TestControlDestinationBoundary`. They use a recording transport with no sockets;
