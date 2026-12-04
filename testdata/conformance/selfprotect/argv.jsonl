@@ -19,3 +19,7 @@
 {"id":"AV-18","why":"the word guard without a state-changing subcommand","cmd":"grep -r guard src","expect":{"decision":"auto"}}
 {"id":"AV-19","why":"SEC-26 (a) as written covers any program not on the read-only list (project decision; listed as a follow-up)","cmd":"docker login example.com","expect":{"decision":"blocked","rule_id":"builtin/guard-commands-login"}}
 {"id":"AV-20","why":"login inside sh -c after a list","cmd":"sh -c \"cd /tmp; /tmp/s logout\"","expect":{"decision":"blocked","rule_id":"builtin/guard-commands-login"}}
+{"id":"AV-21","why":"login after a global option must not inherit the program's read-only exemption","cmd":"secruna --quiet login","expect":{"decision":"blocked","rule_id":"builtin/guard-commands-login"}}
+{"id":"AV-22","why":"logout after a short global option under a path-qualified product binary","cmd":"/usr/local/bin/secruna -q logout","expect":{"decision":"blocked","rule_id":"builtin/guard-commands-login"}}
+{"id":"AV-23","why":"login after a global option under an env wrapper","cmd":"env A=1 secruna --verbose login","expect":{"decision":"blocked","rule_id":"builtin/guard-commands-login"}}
+{"id":"AV-24","why":"logout after a global option inside a shell wrapper","cmd":"sh -c \"secruna --quiet logout\"","expect":{"decision":"blocked","rule_id":"builtin/guard-commands-login"}}

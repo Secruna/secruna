@@ -196,7 +196,7 @@ func Builtin(h Host) (*policy.Document, error) {
 
 // markLogin is the login and logout part of builtin/guard-commands (b) (guard-runtime §10.2,
 // SEC-26 (a)): a segment whose first non-option argument is login or logout, under any program
-// name that is not on the read-only list, gets that word as its subcommand, which
+// name without a read-only exemption for that segment gets that word as its subcommand, which
 // guard-commands-login matches. The argument matchers cannot say "the first non-option
 // argument". A subcommand the classifier set is kept.
 func markLogin(s *policy.Subject, segs []segment) {
@@ -206,7 +206,7 @@ func markLogin(s *policy.Subject, segs []segment) {
 	}
 	for i, g := range segs {
 		word := strings.ToLower(subcommand(g))
-		if entry, _ := readOnly(g); (word == "login" || word == "logout") && entry == nil && sh.Segments[i].Subcommand == "" {
+		if _, exempt := readOnly(g); (word == "login" || word == "logout") && !exempt && sh.Segments[i].Subcommand == "" {
 			sh.Segments[i].Subcommand = word
 		}
 	}
