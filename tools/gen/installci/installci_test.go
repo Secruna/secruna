@@ -66,13 +66,12 @@ func TestVerifiedRender(t *testing.T) {
 				}
 				return nil
 			}
-			out := filepath.Join(dir, "install-ci.sh")
-			err := render(context.Background(), dir, "../../../integrations/ci", out, "checksums.txt.sigstore.json", verify)
+			script, err := render(context.Background(), dir, "../../../integrations/ci", "checksums.txt.sigstore.json", verify)
 			if tc.name != "verified" {
 				if err == nil {
 					t.Fatal("rendered unverified or malformed input")
 				}
-				if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+				if script != "" {
 					t.Fatal("refusal left output")
 				}
 				return
@@ -83,12 +82,8 @@ func TestVerifiedRender(t *testing.T) {
 			if !verified {
 				t.Fatal("verification was bypassed")
 			}
-			script, err := os.ReadFile(out)
-			if err != nil {
-				t.Fatal(err)
-			}
 			for _, line := range strings.Split(strings.TrimSpace(tc.sums), "\n") {
-				if strings.Count(string(script), line) != 1 {
+				if strings.Count(script, line) != 1 {
 					t.Fatal("archive checksum not embedded exactly once")
 				}
 			}
@@ -96,7 +91,7 @@ func TestVerifiedRender(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(string(script), string(helper)) {
+			if !strings.Contains(script, string(helper)) {
 				t.Fatal("helper not embedded")
 			}
 		})
@@ -139,6 +134,68 @@ func TestVerifierArguments(t *testing.T) {
 			}
 			if string(got) != want {
 				t.Fatal("incorrect verification arguments")
+			}
+		})
+	}
+}
+
+// A dry run prints the script and never creates the release asset; a release run writes the asset.
+// Both refuse after a failed verification and leave nothing behind.
+func TestDryRunOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		args           []string
+		reject, stdout bool
+		asset          string
+	}{
+		{"release asset", nil, false, false, "install-ci.sh"},
+		{"dry run", []string{"--dry-run"}, false, true, ""},
+		{"dry run to file", []string{"--dry-run", "--out", "rehearsal.sh"}, false, false, "rehearsal.sh"},
+		{"private release asset", []string{"--key", "release/cosign.pub"}, false, false, "install-ci.sh"},
+		{"release refused", nil, true, false, ""},
+		{"dry run refused", []string{"--dry-run"}, true, false, ""},
+		{"private dry run refused", []string{"--dry-run", "--key", "release/cosign.pub"}, true, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			put(t, filepath.Join(dir, "checksums.txt"), fixtureSums())
+			put(t, filepath.Join(dir, "checksums.txt.sigstore.json"), "fixture bundle")
+			put(t, filepath.Join(dir, "checksums.txt.sig"), "fixture signature")
+			args := append([]string{"--release", dir, "--cosign", "pinned-cosign"}, tc.args...)
+			for i, arg := range args {
+				if arg == "rehearsal.sh" {
+					args[i] = filepath.Join(dir, arg)
+				}
+			}
+			var stdout, stderr strings.Builder
+			var gotCosign, gotKey string
+			code := run(context.Background(), args, "../../../integrations/ci", &stdout, &stderr, func(cosign, key string) verifier {
+				gotCosign, gotKey = cosign, key
+				return func(context.Context, string, string, string) error {
+					if tc.reject {
+						return errors.New("invalid signature")
+					}
+					return nil
+				}
+			})
+			if gotCosign != "pinned-cosign" || (gotKey != "") != strings.Contains(strings.Join(tc.args, " "), "--key") {
+				t.Fatal("verifier not built from the flags")
+			}
+			if tc.reject {
+				if code == 0 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "signature does not verify") {
+					t.Fatalf("code %d: rendered after failed verification", code)
+				}
+			} else if code != 0 {
+				t.Fatalf("code %d: %s", code, stderr.String())
+			}
+			for _, name := range []string{"install-ci.sh", "rehearsal.sh"} {
+				_, err := os.Stat(filepath.Join(dir, name))
+				if exists := err == nil; exists != (name == tc.asset) {
+					t.Fatalf("%s exists=%v", name, exists)
+				}
+			}
+			if tc.stdout != strings.Contains(stdout.String(), strings.Split(fixtureSums(), "\n")[0]) {
+				t.Fatal("dry run must print the script, a release run must not")
 			}
 		})
 	}

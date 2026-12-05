@@ -18,75 +18,97 @@ import (
 )
 
 func main() {
-	release := flag.String("release", "dist/release", "directory containing checksums.txt and its Sigstore bundle")
-	out := flag.String("out", "", "output script (default: RELEASE/install-ci.sh)")
-	cosign := flag.String("cosign", "bin/cosign", "pinned cosign executable")
-	key := flag.String("key", "", "private-release verification public key (otherwise verify keyless identity)")
-	flag.Bool("dry-run", false, "render locally; verification is still required (this tool never publishes)")
-	flag.Parse()
-	if flag.NArg() != 0 {
-		os.Exit(2)
-	}
-	if *out == "" {
-		*out = filepath.Join(*release, "install-ci.sh")
+	os.Exit(run(context.Background(), os.Args[1:], "integrations/ci", os.Stdout, os.Stderr, cosignVerifier))
+}
+
+// verifier checks the signature over a private copy of checksums.txt.
+type verifier func(ctx context.Context, sums, bundle, version string) error
+
+// run renders the installer after verification. A release run writes RELEASE/install-ci.sh (or --out);
+// a dry run prints the script (or writes --out) and never creates the release asset.
+func run(ctx context.Context, args []string, source string, stdout, stderr io.Writer, newVerifier func(cosign, key string) verifier) int {
+	flags := flag.NewFlagSet("installci", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	release := flags.String("release", "dist/release", "directory containing checksums.txt and its Sigstore bundle")
+	out := flags.String("out", "", "output script (default: RELEASE/install-ci.sh; standard output with --dry-run)")
+	cosign := flags.String("cosign", "bin/cosign", "pinned cosign executable")
+	key := flags.String("key", "", "private-release verification public key (otherwise verify keyless identity)")
+	dry := flags.Bool("dry-run", false, "rehearse: verify and print the script instead of creating the release asset")
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
+		return 2
 	}
 	signature := "checksums.txt.sigstore.json"
 	if *key != "" {
 		signature = "checksums.txt.sig"
 	}
-	if err := render(context.Background(), *release, "integrations/ci", *out, signature, cosignVerifier(*cosign, *key)); err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "installci: refused: %v\n", err)
-		os.Exit(1)
+	script, err := render(ctx, *release, source, signature, newVerifier(*cosign, *key))
+	if err == nil {
+		switch {
+		case *out != "":
+			err = writeNew(*out, script)
+		case *dry:
+			_, err = io.WriteString(stdout, script)
+		default:
+			err = writeNew(filepath.Join(*release, "install-ci.sh"), script)
+		}
 	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "installci: refused: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 // render verifies private copies of the input bytes before producing any script.
-func render(ctx context.Context, release, source, out, signature string, verify func(context.Context, string, string, string) error) error {
+func render(ctx context.Context, release, source, signature string, verify verifier) (string, error) {
 	sums, err := readBounded(ctx, filepath.Join(release, "checksums.txt"))
 	if err != nil {
-		return err
+		return "", err
 	}
 	version, err := parseChecksums(sums)
 	if err != nil {
-		return err
+		return "", err
 	}
 	bundle, err := readBounded(ctx, filepath.Join(release, signature))
 	if err != nil {
-		return err
+		return "", err
 	}
 	scratch, err := os.MkdirTemp("", "installci-verify-")
 	if err != nil {
-		return fmt.Errorf("verification directory: %w", err)
+		return "", fmt.Errorf("verification directory: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
 	sumsPath, bundlePath := filepath.Join(scratch, "checksums.txt"), filepath.Join(scratch, "checksums.txt.sigstore.json")
 	if err := os.WriteFile(sumsPath, sums, 0o600); err != nil {
-		return fmt.Errorf("copy checksums: %w", err)
+		return "", fmt.Errorf("copy checksums: %w", err)
 	}
 	if err := os.WriteFile(bundlePath, bundle, 0o600); err != nil {
-		return fmt.Errorf("copy signature: %w", err)
+		return "", fmt.Errorf("copy signature: %w", err)
 	}
 	if err := verify(ctx, sumsPath, bundlePath, version); err != nil {
-		return fmt.Errorf("signature does not verify: %w", err)
+		return "", fmt.Errorf("signature does not verify: %w", err)
 	}
 	tmpl, err := readBounded(ctx, filepath.Join(source, "install-ci.sh.tmpl"))
 	if err != nil {
-		return err
+		return "", err
 	}
 	helper, err := readBounded(ctx, filepath.Join(source, "secruna-pr-base"))
 	if err != nil {
-		return err
+		return "", err
 	}
 	for _, marker := range []string{"@VERSION@", "@CHECKSUMS@", "@HELPER@"} {
 		if strings.Count(string(tmpl), marker) != 1 {
-			return errors.New("invalid template markers")
+			return "", errors.New("invalid template markers")
 		}
 	}
 	if strings.Contains(string(helper), "SECRUNA_HELPER_END") {
-		return errors.New("helper delimiter collision")
+		return "", errors.New("helper delimiter collision")
 	}
-	script := strings.NewReplacer("@VERSION@", version, "@CHECKSUMS@", strings.TrimSuffix(string(sums), "\n"), "@HELPER@", strings.TrimSuffix(string(helper), "\n")).Replace(string(tmpl))
-	// The caller chooses a local output path. Never overwrite an existing artifact.
+	return strings.NewReplacer("@VERSION@", version, "@CHECKSUMS@", strings.TrimSuffix(string(sums), "\n"), "@HELPER@", strings.TrimSuffix(string(helper), "\n")).Replace(string(tmpl)), nil
+}
+
+// writeNew writes a local output path and never overwrites an existing artifact.
+func writeNew(out, script string) error {
 	file, err := os.OpenFile(out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // G304: explicit local generator output, not scanned input.
 	if err != nil {
 		return fmt.Errorf("create script: %w", err)
@@ -143,7 +165,7 @@ func readBounded(ctx context.Context, path string) ([]byte, error) {
 	return data, nil
 }
 
-func cosignVerifier(path, key string) func(context.Context, string, string, string) error {
+func cosignVerifier(path, key string) verifier {
 	return func(ctx context.Context, sums, bundle, version string) error {
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()

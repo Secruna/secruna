@@ -752,14 +752,33 @@ jobs:
       - name: Render the private CI installer from verified release checksums
         id: private-installer
         if: ${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}
-        run: tools/go run ./tools/gen/installci --dry-run --release dist/release --cosign bin/cosign --key release/cosign.pub
+        run: tools/go run ./tools/gen/installci --release dist/release --cosign bin/cosign --key release/cosign.pub
       - name: Render the public CI installer from verified release checksums
         id: public-installer
         if: ${{ vars.RELEASE_MODE == 'public' }}
-        run: tools/go run ./tools/gen/installci --dry-run --release dist/release --cosign bin/cosign
+        run: tools/go run ./tools/gen/installci --release dist/release --cosign bin/cosign
       - name: Record the CI installer digest
         run: |
           (cd dist/release && sha256sum install-ci.sh > install-ci.sh.sha256)
+      # The installer is not covered by checksums.txt (it embeds it): sign the script itself, so the
+      # digest that pipelines pin comes from a verified signature, not from the file beside it.
+      - name: Private installer signature and immediate verification
+        id: private-installer-sign
+        if: ${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          bin/cosign sign-blob --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false --use-signing-config=false --output-signature dist/release/install-ci.sh.sig dist/release/install-ci.sh
+          bin/cosign verify-blob --key release/cosign.pub --signature dist/release/install-ci.sh.sig --insecure-ignore-tlog=true dist/release/install-ci.sh
+      - name: Sign the CI installer (cosign keyless, Sigstore bundle) and verify it
+        id: public-installer-sign
+        if: ${{ vars.RELEASE_MODE == 'public' }}
+        run: |
+          bin/cosign sign-blob --yes --bundle dist/release/install-ci.sh.sigstore.json dist/release/install-ci.sh
+          bin/cosign verify-blob --bundle dist/release/install-ci.sh.sigstore.json \
+            --certificate-identity-regexp '^https://github\.com/secruna/secruna/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com dist/release/install-ci.sh
       - name: Private draft with archives, checksums, signature and SBOMs
         id: private-draft
         if: ${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}
@@ -770,7 +789,7 @@ jobs:
           --notes "Private release. Public channels, keyless signatures and provenance attestations are deferred until the public switch."
           dist/release/secruna_*.tar.gz dist/release/secruna_*.zip dist/release/secruna_*.spdx.json
           dist/release/checksums.txt dist/release/checksums.txt.sig dist/release/checksums-unsigned.txt
-          dist/release/install-ci.sh dist/release/install-ci.sh.sha256
+          dist/release/install-ci.sh dist/release/install-ci.sh.sha256 dist/release/install-ci.sh.sig
       - name: Publish images, sign their digests and attach SPDX attestations
         id: publish-images
         if: ${{ vars.RELEASE_MODE == 'public' }}
@@ -846,7 +865,7 @@ jobs:
           --notes-file dist/release/image-digests.md
           dist/release/secruna_* dist/release/checksums.txt dist/release/checksums.txt.sigstore.json
           dist/release/checksums-unsigned.txt dist/release/homebrew/Casks/secruna.rb
-          dist/release/install-ci.sh dist/release/install-ci.sh.sha256
+          dist/release/install-ci.sh dist/release/install-ci.sh.sha256 dist/release/install-ci.sh.sigstore.json
           dist/release/secruna-*.spdx.json dist/release/image-digests.md
           dist/release/ciwrappers.json dist/release/ciwrappers.json.sigstore.json
 

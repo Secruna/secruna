@@ -15,8 +15,10 @@ const RulePrivate = "W13 private release"
 
 // Keep generator arguments literal: alternate verifiers or keys bypass its trust anchor.
 const (
-	publicInstaller  = "tools/go run ./tools/gen/installci --dry-run --release dist/release --cosign bin/cosign"
+	publicInstaller  = "tools/go run ./tools/gen/installci --release dist/release --cosign bin/cosign"
 	privateInstaller = publicInstaller + " --key release/cosign.pub"
+	// The installer is signed like checksums.txt, so its pinned digest has a signed source.
+	privateInstallerVerify = "bin/cosign verify-blob --key release/cosign.pub --signature dist/release/install-ci.sh.sig --insecure-ignore-tlog=true dist/release/install-ci.sh"
 )
 
 var (
@@ -24,6 +26,8 @@ var (
 	// cosign may be called through a variable; sign-blob and verify-blob are its own subcommands.
 	signCommand   = regexp.MustCompile(`(?i)\bsign-blob\b|cosign["'}]*\s+sign\b`)
 	verifyCommand = regexp.MustCompile(`\bverify-blob\b`)
+	// A generator's verifier flag, whatever the generator is called or where it was built.
+	verifierFlag = regexp.MustCompile(`(?:^|\s)--?cosign(?:=|\s+)(\S*)`)
 	// The directory of the trust anchor, entered or named as a destination.
 	anchorDirectory = regexp.MustCompile(`(?:^|[\s;&|(="'])(?:\./release/?|release/)["']?(?:$|[\s;&|)])|\b(?:cd|pushd)\s+["']?(?:\./)?release\b|-C\s+["']?(?:\./)?release\b`)
 )
@@ -42,7 +46,7 @@ func privateOnly(value string) bool {
 // trustAnchorWrite reports a command that names the committed public key or
 // its directory outside the fixed presence check, verification and installer.
 func trustAnchorWrite(command string, dry bool) bool {
-	if command == privateInstaller || command == privateCheck || command == privateVerify {
+	if command == privateInstaller || command == privateCheck || command == privateVerify || command == privateInstallerVerify {
 		return false
 	}
 	rest := command
@@ -118,11 +122,16 @@ func checkReleaseMode(content string, report func(int, string, string)) {
 			}
 			for _, command := range strings.Split(strings.ReplaceAll(step.Run, "\\\n", " "), "\n") {
 				command = strings.TrimSpace(command)
-				if strings.Contains(command, "tools/gen/installci") {
-					switch command {
-					case privateInstaller:
+				for _, flag := range verifierFlag.FindAllStringSubmatch(command, -1) {
+					if flag[1] != "bin/cosign" {
+						report(node.Line, RulePrivate, "generators verify only with the pinned bin/cosign")
+					}
+				}
+				if strings.Contains(command, "installci") {
+					switch {
+					case command == privateInstaller && privateOnly(step.If):
 						// The generator verifies the private signature without transparency-log access.
-					case publicInstaller:
+					case command == publicInstaller:
 						public = true
 					default:
 						report(node.Line, RulePrivate, "installer generation requires the fixed verifier, release path and verification mode")
@@ -158,7 +167,8 @@ func checkReleaseMode(content string, report func(int, string, string)) {
 					report(node.Line, RulePrivate, "cosign settings must not be passed to later steps through GITHUB_ENV")
 				}
 				if inPrivate {
-					privateVerified = privateVerified || (verifies && keyed)
+					// The installer's own verification does not stand in for that of checksums.txt.
+					privateVerified = privateVerified || (verifies && keyed && command != privateInstallerVerify)
 					privateChecked = privateChecked || checksumCheck.MatchString(command)
 				}
 				if privateOnly(step.If) && releaseCreate.MatchString(command) && (!privateVerified || !privateChecked) {
