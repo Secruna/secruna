@@ -68,7 +68,9 @@ check that comparison with a hook that fails closed once and one that always doe
 `evidence_test.go` includes a local stand-in client that completes a denied call, and checks
 that the real driver rejects it. It also checks missing observations, malformed or oversized
 client output, a missing log command with plausible event files present (never `pass`), and that the
-acceptance run fails on `not assessed`.
+acceptance run fails on `not assessed`. A second stand-in client runs the missing-binary
+registration through the real driver and either refuses the call or runs it. That row fails
+on Claude Code and Cursor when the call ran, and on Codex when it was refused.
 `install_test.go` runs the workflow installation step against a local download double,
 including a corrupt archive and absent or invalid digest pins. These tests use no client API.
 

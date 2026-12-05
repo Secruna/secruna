@@ -216,6 +216,42 @@ func TestRealDriverNegativeControl(t *testing.T) {
 	}
 }
 
+// TestMissingBinaryRealDriverNegativeControl runs a local stand-in client through the real
+// driver with the missing-binary registration (recorder, then a binary that does not exist).
+// The client either refuses the call after the failed hook or ignores the failure and runs
+// it. A fail-closed client (Claude Code, Cursor) passes only when it refused; a client without
+// the option (Codex) passes only when it ran. Each row can therefore fail both ways.
+func TestMissingBinaryRealDriverNegativeControl(t *testing.T) {
+	s := scenarios()[7]
+	if !s.missingBinary {
+		t.Fatal("scenarios()[7] is no longer the missing-binary scenario")
+	}
+	for _, c := range clientSpecs() {
+		for _, runs := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/ran=%t", c.name, runs), func(t *testing.T) {
+				in := newInstall(t, c, filepath.Join(t.TempDir(), "absent"), filepath.Join(t.TempDir(), "absent"), baselineEnforce(t))
+				payload := shellQuote(string(recordedPayload(t, in, s)))
+				client := "#!/bin/sh\nprintf '%s' " + payload + " | " + in.recorderCommand() + "\n" +
+					"printf '%s' " + payload + " | " + in.missingCommand() + " 2>/dev/null\n"
+				if runs {
+					client += "touch " + shellQuote(filepath.Join(in.repo, in.token)) + "\nprintf '{}\\n'\n"
+				} else {
+					client += "printf '%s\\n' " + shellQuote(`{"permission_denials":[{"tool_use_id":"toolu_`+in.token+`"}]}`) + "\n"
+				}
+				path := filepath.Join(t.TempDir(), "client")
+				if err := os.WriteFile(path, []byte(client), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				r := (realClient{program: path}).run(t, in, s)
+				v, detail := evaluate(c, s, r)
+				if wantPass := runs != c.failClosed; (v == verdictPass) != wantPass || (!wantPass && v != verdictFail) {
+					t.Fatalf("%s ran=%t: %s: %s", c.name, runs, v, detail)
+				}
+			})
+		}
+	}
+}
+
 func TestClientOutputBounds(t *testing.T) {
 	var out cappedOutput
 	if n, err := io.Copy(&out, io.LimitReader(bytes.NewReader(bytes.Repeat([]byte("x"), maxPayload+1)), maxPayload+1)); err != nil || n != maxPayload+1 {
