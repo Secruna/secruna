@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -391,16 +392,20 @@ func TestMergeKeepsUserHooks(t *testing.T) {
 			continue
 		}
 		for _, m := range before.Members {
-			var want []string
+			var want, have []string
+			var mixed []bool
 			for _, g := range m.Value.Elements {
 				if raw := rawNode(in, g); !OwnedHookGroup(standardJSON(t, raw)) {
-					want = append(want, string(raw))
+					hs := g.Get("hooks")
+					mixed = append(mixed, hs != nil && slices.ContainsFunc(hs.Elements, func(h *parse.Node) bool {
+						return GuardHandler(standardJSON(t, rawNode(in, h)))
+					}))
+					want = append(want, userPart(t, in, g, mixed[len(mixed)-1]))
 				}
 			}
-			var have []string
 			for _, g := range after.Get(m.Name).Elements {
 				if raw := rawNode(got.Data, g); !OwnedHookGroup(standardJSON(t, raw)) {
-					have = append(have, string(raw))
+					have = append(have, userPart(t, got.Data, g, len(have) < len(mixed) && mixed[len(have)]))
 				}
 			}
 			if diff := cmp.Diff(want, have); diff != "" {
@@ -414,111 +419,317 @@ func TestMergeKeepsUserHooks(t *testing.T) {
 	}
 }
 
-// assertOutsideEqual cuts the Guard-owned ranges out of in (found by the
-// marker and the prior records) and out of the merge result (found by its
-// records) and requires the rest to be byte-identical.
+// userPart returns a user matcher group byte for byte or, when the input group
+// held a Guard handler (which re-apply takes out), its matcher and the user's
+// handlers byte for byte.
+func userPart(t *testing.T, data []byte, g *parse.Node, mixed bool) string {
+	t.Helper()
+	hs := g.Get("hooks")
+	if !mixed || hs == nil {
+		return string(rawNode(data, g))
+	}
+	out := "matcher"
+	if m := g.Get("matcher"); m != nil {
+		out += " " + string(rawNode(data, m))
+	}
+	for _, h := range hs.Elements {
+		if raw := rawNode(data, h); !GuardHandler(standardJSON(t, raw)) {
+			out += "\nhandler " + string(raw)
+		}
+	}
+	return out
+}
+
+const (
+	oldGuardGroup   = `{"matcher": "*", "hooks": [{"type": "command", "command": "/opt/old-release/bin/secruna guard hook --client claude-code --event PreToolUse", "statusMessage": "Secruna Guard"}]}`
+	oldGuardHandler = `{"type": "command", "command": "/opt/old-release/bin/secruna guard hook --client claude-code --event PreToolUse", "statusMessage": "Secruna Guard"}`
+	userGroup       = `{"matcher": "Bash", "hooks": [{"type": "command", "command": "/home/alice/bin/a.sh"}]}`
+)
+
+// TestMergeKeepsCommentsNearGuard removes earlier Guard groups that sit next to
+// user comments, and fills user containers that hold only a comment: every
+// comment survives, and the byte-range oracle agrees.
+func TestMergeKeepsCommentsNearGuard(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ name, pre, perms string }{
+		{"line comment after user element", "[USER, // keep\n  OLD]", "{}"},
+		{"block comment before comma", "[USER /* c */, OLD]", "{}"},
+		{"comment between guard and user", "[OLD,\n  // my formatter\n  USER]", "{}"},
+		{"only child after a comment", "[ // note\n  OLD ]", "{}"},
+		{"only child with trailing comma", "[OLD, /* trailing */ ]", "{}"},
+		{"empty with comment", "[ /* empty */ ]", "{ /* note */ }"},
+		{"line comment in empty object", "[]", "{ // note\n}"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			pre := strings.NewReplacer("USER", userGroup, "OLD", oldGuardGroup).Replace(tt.pre)
+			in := []byte(`{"permissions": ` + tt.perms + `, "hooks": {"PreToolUse": ` + pre + "}}\n")
+			got, err := MergeJSON(t.Context(), userSettings, in, testPlan(t, binA), nil)
+			if err != nil {
+				t.Fatalf("MergeJSON: %v", err)
+			}
+			for _, c := range strings.Split(strings.TrimSpace(comments(in)), "\n") {
+				if c != "" && bytes.Count(got.Data, []byte(c)) != 1 {
+					t.Errorf("comment %q lost:\n%s", c, got.Data)
+				}
+			}
+			if bytes.Contains(got.Data, []byte("/opt/old-release")) || guardGroups(t, got.Data, "PreToolUse") != 1 {
+				t.Errorf("earlier registration not replaced:\n%s", got.Data)
+			}
+			assertOutsideEqual(t, in, nil, got)
+			again, err := MergeJSON(t.Context(), userSettings, got.Data, testPlan(t, binB), got.Owned)
+			if err != nil {
+				t.Fatalf("re-apply: %v", err)
+			}
+			assertOutsideEqual(t, got.Data, got.Owned, again)
+		})
+	}
+}
+
+// TestOutsideOracleSeesLostComments proves that the byte-range oracle fails
+// when a merge drops a user comment inside a container whose other children
+// are all Guard's, or inside an empty user container the merge filled.
+func TestOutsideOracleSeesLostComments(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ in, comment string }{
+		{`{"hooks": {"PreToolUse": [ // mine` + "\n" + oldGuardGroup + " ]}}\n", "// mine"},
+		{`{"permissions": { /* note */ }}` + "\n", "/* note */"},
+		{`{"hooks": {"PreToolUse": [` + userGroup + ", // keep\n" + oldGuardGroup + "]}}\n", "// keep"},
+	} {
+		got, err := MergeJSON(t.Context(), userSettings, []byte(tt.in), testPlan(t, binA), nil)
+		if err != nil {
+			t.Fatalf("MergeJSON: %v", err)
+		}
+		if diff := outsideDiff(t, []byte(tt.in), nil, got); diff != "" {
+			t.Fatalf("the real merge differs:\n%s", diff)
+		}
+		got.Data = bytes.Replace(got.Data, []byte(tt.comment), nil, 1)
+		if outsideDiff(t, []byte(tt.in), nil, got) == "" {
+			t.Errorf("the oracle missed the lost comment %q", tt.comment)
+		}
+	}
+}
+
+// TestMergeStripsGuardHandlerFromUserGroup re-applies when a user or a client
+// UI added a handler to Guard's group: the stale Guard handler leaves that
+// group, the user's handler stays, and exactly one Guard registration remains.
+func TestMergeStripsGuardHandlerFromUserGroup(t *testing.T) {
+	t.Parallel()
+	in := []byte(`{"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [` + oldGuardHandler +
+		`, {"type": "command", "command": "/home/alice/bin/audit.sh"}]}]}}` + "\n")
+	got, err := MergeJSON(t.Context(), userSettings, in, testPlan(t, binB), nil)
+	if err != nil {
+		t.Fatalf("MergeJSON: %v", err)
+	}
+	if bytes.Contains(got.Data, []byte("/opt/old-release")) {
+		t.Errorf("the stale Guard handler is still present:\n%s", got.Data)
+	}
+	if !bytes.Contains(got.Data, []byte(`[{"type": "command", "command": "/home/alice/bin/audit.sh"}]`)) {
+		t.Errorf("the user's handler changed:\n%s", got.Data)
+	}
+	if n := guardHandlers(t, got.Data, "PreToolUse"); n != 1 {
+		t.Errorf("%d Guard handlers in hooks.PreToolUse, want 1:\n%s", n, got.Data)
+	}
+	assertOutsideEqual(t, in, nil, got)
+}
+
+// TestMergeReapplyLeavesUserAdditionsUnclaimed re-applies after the user added
+// content to containers an earlier apply created: no member record covers the
+// user's content, so a remover that follows the records cannot delete it.
+func TestMergeReapplyLeavesUserAdditionsUnclaimed(t *testing.T) {
+	t.Parallel()
+	first, err := MergeJSON(t.Context(), userSettings, []byte("{}\n"), testPlan(t, binA), nil)
+	if err != nil {
+		t.Fatalf("first apply: %v", err)
+	}
+	edited := strings.Replace(string(first.Data), `"PreToolUse": [`, `"PreToolUse": [`+userGroup+",", 1)
+	edited = strings.Replace(edited, `"permissions": {`, `"permissions": {"allow": ["Read(./src/**)"],`, 1)
+	second, err := MergeJSON(t.Context(), userSettings, []byte(edited), testPlan(t, binB), first.Owned)
+	if err != nil {
+		t.Fatalf("re-apply: %v", err)
+	}
+	root := mustParse(t, second.Data)
+	for _, o := range second.Owned {
+		if o.Kind != "member" {
+			continue
+		}
+		n := (&parse.Tree{Root: root}).Lookup(o.Pointer)
+		if n == nil {
+			t.Fatalf("record %s names no member", o.Pointer)
+		}
+		if raw := rawNode(second.Data, n); bytes.Contains(raw, []byte("/home/alice/bin/a.sh")) || bytes.Contains(raw, []byte("Read(./src/**)")) {
+			t.Errorf("record %s claims the user's content", o.Pointer)
+		}
+	}
+	if !bytes.Contains(second.Data, []byte(userGroup)) || !bytes.Contains(second.Data, []byte(`"allow": ["Read(./src/**)"]`)) {
+		t.Errorf("the user's additions changed:\n%s", second.Data)
+	}
+	if guardGroups(t, second.Data, "PreToolUse") != 1 || bytes.Contains(second.Data, []byte(binA)) {
+		t.Errorf("registration not replaced:\n%s", second.Data)
+	}
+}
+
+func guardHandlers(t *testing.T, data []byte, event string) int {
+	t.Helper()
+	n := 0
+	for _, g := range mustParse(t, data).Get("hooks").Get(event).Elements {
+		for _, h := range g.Get("hooks").Elements {
+			if GuardHandler(standardJSON(t, rawNode(data, h))) {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// assertOutsideEqual is the byte-range diff of B.14 row 2; see outsideDiff.
 func assertOutsideEqual(t *testing.T, in []byte, prior []Owned, got Merged) {
+	t.Helper()
+	if diff := outsideDiff(t, in, prior, got); diff != "" {
+		t.Errorf("bytes outside Guard-owned ranges differ (-before +after):\n%s", diff)
+	}
+}
+
+// outsideDiff removes the Guard-owned elements from in (found by the marker and
+// the prior records) and from the merge result (found by its records) and
+// returns the difference of what remains. Only the element bytes are removed.
+// A separator region (the bytes between two user children, or a bracket and a
+// user child) that held a Guard-owned element in either file is compared by its
+// comments, in order, because the separating comma and white space move with
+// the element; every other byte, including all comments, is compared exactly.
+func outsideDiff(t testing.TB, in []byte, prior []Owned, got Merged) string {
 	t.Helper()
 	inBody, inBOM := bytes.CutPrefix(in, []byte("\xef\xbb\xbf"))
 	outBody, outBOM := bytes.CutPrefix(got.Data, []byte("\xef\xbb\xbf"))
 	if inBOM != outBOM {
-		t.Fatalf("BOM presence changed: before %v after %v", inBOM, outBOM)
+		return "BOM presence changed"
 	}
-	outSpans, filled := ownedSpans(t, outBody, ownedBy(t, outBody, got.Owned, false), nil)
-	inSpans, _ := ownedSpans(t, inBody, ownedBy(t, inBody, prior, true), filled)
-	a, b := cut(inBody, inSpans), cut(outBody, outSpans)
-	if a != b {
-		t.Errorf("bytes outside Guard-owned ranges differ (-before +after):\n%s", cmp.Diff(a, b))
-	}
+	inOwned := ownedBy(t, inBody, prior, true)
+	outOwned := ownedBy(t, outBody, got.Owned, false)
+	touched := map[string]bool{}
+	skeleton(t, inBody, inOwned, touched, true)
+	skeleton(t, outBody, outOwned, touched, true)
+	return cmp.Diff(skeleton(t, inBody, inOwned, touched, false), skeleton(t, outBody, outOwned, touched, false))
 }
 
 // ownedBy returns the ownership test of the oracle: manifest records by
 // pointer (members) or pointer and value_sha256 (array elements), and, for the
-// input, hook groups recognised by the marker.
-func ownedBy(t *testing.T, body []byte, records []Owned, marker bool) func(string, *parse.Node) bool {
+// input, hook groups and handlers recognised by the marker.
+func ownedBy(t testing.TB, body []byte, records []Owned, marker bool) func(*parse.Node) bool {
 	t.Helper()
-	return func(ptr string, n *parse.Node) bool {
-		parent := ptr[:strings.LastIndex(ptr, "/")]
+	return func(n *parse.Node) bool {
+		parent := n.Pointer[:strings.LastIndex(n.Pointer, "/")]
 		raw := rawNode(body, n)
-		jcs, err := canon.Transform(raw)
+		jcs, err := canon.Transform(standardJSON(t, raw))
 		for _, o := range records {
 			switch {
-			case o.Kind == "member" && o.Pointer == ptr:
+			case o.Kind == "member" && o.Pointer == n.Pointer:
 				return true
 			case o.Kind == "array_element" && o.Pointer == parent && err == nil && o.ValueSHA256 == hexSum(t, string(jcs)):
 				return true
 			}
 		}
-		return marker && strings.HasPrefix(parent, "/hooks/") && strings.Count(parent, "/") == 2 && OwnedHookGroup(raw)
+		if !marker || !strings.HasPrefix(parent, "/hooks/") {
+			return false
+		}
+		depth := strings.Count(parent, "/")
+		return depth == 2 && OwnedHookGroup(standardJSON(t, raw)) ||
+			depth == 4 && strings.HasSuffix(parent, "/hooks") && GuardHandler(standardJSON(t, raw))
 	}
 }
 
-// ownedSpans returns the byte ranges of owned children. A child at index i>0
-// spans from the end of its predecessor to its own end; a first child with a
-// successor spans to the successor's start; when every child is owned the
-// whole container interior is owned. Containers in emptyFilled that are empty here contribute
-// their interior (an empty container the merge filled). It also returns the
-// pointers of containers whose every child is owned.
-func ownedSpans(t *testing.T, body []byte, owned func(string, *parse.Node) bool, emptyFilled map[string]bool) ([][2]int, map[string]bool) {
+// skeleton renders body without its owned children. Children are keyed by their
+// position among the unowned children, so that the input and the output align.
+// With mark it records in touched every separator region that holds an owned
+// child; otherwise a touched region is rendered as its comments only.
+func skeleton(t testing.TB, body []byte, owned func(*parse.Node) bool, touched map[string]bool, mark bool) string {
 	t.Helper()
-	var spans [][2]int
-	full := map[string]bool{}
-	var walk func(n *parse.Node)
-	walk = func(n *parse.Node) {
+	var out strings.Builder
+	var walk func(n *parse.Node, key string)
+	walk = func(n *parse.Node, key string) {
+		if n.Kind != parse.KindObject && n.Kind != parse.KindArray {
+			out.Write(body[n.StartOffset:n.EndOffset])
+			return
+		}
 		type kid struct {
-			start, end int
-			node       *parse.Node
+			start int
+			name  string
+			node  *parse.Node
 		}
 		var kids []kid
 		for _, m := range n.Members {
-			kids = append(kids, kid{m.NameStartOffset, m.Value.EndOffset, m.Value})
+			kids = append(kids, kid{m.NameStartOffset, m.Name, m.Value})
 		}
 		for _, e := range n.Elements {
-			kids = append(kids, kid{e.StartOffset, e.EndOffset, e})
+			kids = append(kids, kid{e.StartOffset, "", e})
 		}
-		if n.Kind != parse.KindObject && n.Kind != parse.KindArray {
-			return
+		out.WriteByte(body[n.StartOffset])
+		at, region, user := n.StartOffset+1, 0, 0
+		var gap []byte
+		hit := false
+		flush := func() {
+			rk := key + "\x00" + strconv.Itoa(region)
+			switch {
+			case mark && hit:
+				touched[rk] = true
+			case !mark && touched[rk]:
+				out.WriteString(comments(gap))
+			case !mark:
+				out.Write(gap)
+			}
+			gap, hit = nil, false
+			region++
 		}
-		if len(kids) == 0 && emptyFilled[n.Pointer] {
-			spans = append(spans, [2]int{n.StartOffset + 1, n.EndOffset - 1})
-		}
-		all := len(kids) > 0
-		for i, k := range kids {
-			if !owned(k.node.Pointer, k.node) {
-				all = false
-				walk(k.node)
+		for _, k := range kids {
+			gap = append(gap, body[at:k.start]...)
+			at = k.node.EndOffset
+			if owned(k.node) {
+				hit = true
 				continue
 			}
-			switch {
-			case i > 0:
-				spans = append(spans, [2]int{kids[i-1].end, k.end})
-			case len(kids) > 1:
-				spans = append(spans, [2]int{k.start, kids[1].start})
-			default:
-				spans = append(spans, [2]int{n.StartOffset + 1, n.EndOffset - 1})
+			flush()
+			childKey := key + "/" + k.name
+			if n.Kind == parse.KindArray {
+				childKey = key + "/" + strconv.Itoa(user)
 			}
+			user++
+			out.Write(body[k.start:k.node.StartOffset])
+			walk(k.node, childKey)
 		}
-		if all {
-			full[n.Pointer] = true
-			spans = append(spans, [2]int{n.StartOffset + 1, n.EndOffset - 1})
-		}
+		gap = append(gap, body[at:n.EndOffset-1]...)
+		flush()
+		out.WriteByte(body[n.EndOffset-1])
 	}
-	walk(mustParse(t, body))
-	return spans, full
+	root := mustParse(t, body)
+	out.Write(body[:root.StartOffset])
+	walk(root, "")
+	out.Write(body[root.EndOffset:])
+	return out.String()
 }
 
-// cut returns body without the (possibly overlapping) spans.
-func cut(body []byte, spans [][2]int) string {
-	slices.SortFunc(spans, func(a, b [2]int) int { return a[0] - b[0] })
+// comments returns the comments of a separator region (white space, commas and
+// comments only), one per line.
+func comments(gap []byte) string {
 	var out strings.Builder
-	at := 0
-	for _, s := range spans {
-		if s[0] > at {
-			out.Write(body[at:s[0]])
+	for i := 0; i < len(gap); i++ {
+		switch {
+		case bytes.HasPrefix(gap[i:], []byte("//")):
+			end := bytes.IndexByte(gap[i:], '\n')
+			if end < 0 {
+				end = len(gap) - i
+			}
+			out.WriteString(strings.TrimRight(string(gap[i:i+end]), "\r") + "\n")
+			i += end
+		case bytes.HasPrefix(gap[i:], []byte("/*")):
+			end := bytes.Index(gap[i+2:], []byte("*/")) + 4
+			if end < 4 {
+				end = len(gap) - i
+			}
+			out.WriteString(string(gap[i:i+end]) + "\n")
+			i += end - 1
 		}
-		at = max(at, s[1])
 	}
-	out.Write(body[at:])
 	return out.String()
 }
 

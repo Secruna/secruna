@@ -42,17 +42,25 @@ func ExecCommandLine(command string, args []string) string {
 // JSON) is Guard-owned: its only handler carries the Guard statusMessage and a
 // command line matching the marker. Input that does not decode is the user's.
 func OwnedHookGroup(group []byte) bool {
+	handlers, ok := groupHandlers(group)
+	return ok && len(handlers) == 1 && GuardHandler(handlers[0])
+}
+
+// groupHandlers returns the handlers of a matcher group (standard JSON).
+func groupHandlers(group []byte) ([]json.RawMessage, bool) {
 	var g map[string]json.RawMessage
-	if !decodeExact(group, &g) {
-		return false
-	}
 	var handlers []json.RawMessage
-	if !decodeExact(g["hooks"], &handlers) || len(handlers) != 1 {
-		return false
-	}
+	return handlers, decodeExact(group, &g) && decodeExact(g["hooks"], &handlers)
+}
+
+// GuardHandler reports whether one handler of a matcher group (standard JSON)
+// is Guard's: it carries the Guard statusMessage and a command line matching
+// the marker. Re-apply uses it to take a stale Guard handler out of a group
+// that a user or a client UI merged other handlers into.
+func GuardHandler(handler []byte) bool {
 	var h map[string]json.RawMessage
 	var status, command string
-	if !decodeExact(handlers[0], &h) || !decodeExact(h["statusMessage"], &status) ||
+	if !decodeExact(handler, &h) || !decodeExact(h["statusMessage"], &status) ||
 		status != guardStatusMessage || !decodeExact(h["command"], &command) {
 		return false
 	}

@@ -80,6 +80,7 @@ func MergeJSON(ctx context.Context, name string, data []byte, elems []Element, p
 		return Merged{}, err
 	}
 	m.nl, m.unit = detectStyle(m.body)
+	m.keep(prior)
 	for _, e := range elems {
 		if err := m.element(e); err != nil {
 			return Merged{}, err
@@ -129,6 +130,7 @@ type merger struct {
 	nl, unit string
 	prior    []Owned
 	created  []int // indexes into res.Owned of containers Guard created
+	kept     map[string]bool
 	res      Merged
 }
 
@@ -197,6 +199,13 @@ func (m *merger) element(e Element) error {
 	if err := m.removeOwned(ptr); err != nil {
 		return err
 	}
+	if isHookEvent(ptr) {
+		for k := range len(m.lookup(ptr).Elements) {
+			if err := m.removeWhere(ptr+"/"+strconv.Itoa(k)+"/hooks", m.guardHandler); err != nil {
+				return err
+			}
+		}
+	}
 	prior := map[bool]string{true: "present", false: "absent"}[existed]
 	for _, it := range items {
 		if err := m.appendItem(ptr, it, prior); err != nil {
@@ -208,26 +217,108 @@ func (m *merger) element(e Element) error {
 
 // removeOwned removes every Guard-owned element of the array at ptr.
 func (m *merger) removeOwned(ptr string) error {
+	return m.removeWhere(ptr, func(n *parse.Node) bool { return m.owned(ptr, n) })
+}
+
+// removeWhere removes every element of the array at ptr that owned reports.
+// An element goes with the separator before it (after it when it is first,
+// the whole interior when it is alone), which undoes insert. When that range
+// holds a comment, only the element, the blanks before it on its line and one
+// separating comma go, so that every comment stays.
+func (m *merger) removeWhere(ptr string, owned func(*parse.Node) bool) error {
 	for {
 		arr := m.lookup(ptr)
-		i := slices.IndexFunc(arr.Elements, func(n *parse.Node) bool { return m.owned(ptr, n) })
-		if i < 0 {
+		if arr == nil || arr.Kind != parse.KindArray {
 			return nil
 		}
 		els := arr.Elements
-		var from, to int
-		switch {
-		case i > 0:
-			from, to = els[i-1].EndOffset, els[i].EndOffset
-		case len(els) > 1:
-			from, to = els[0].StartOffset, els[1].StartOffset
-		default:
-			from, to = arr.StartOffset+1, arr.EndOffset-1
+		i := slices.IndexFunc(els, owned)
+		if i < 0 {
+			return nil
 		}
-		if err := m.splice(from, to, ""); err != nil {
+		s, e := els[i].StartOffset, els[i].EndOffset
+		before, after := arr.StartOffset+1, arr.EndOffset-1
+		if i > 0 {
+			before = els[i-1].EndOffset
+		}
+		if i+1 < len(els) {
+			after = els[i+1].StartOffset
+		}
+		from, to := before, e
+		switch {
+		case i == 0 && len(els) > 1:
+			from, to = s, after
+		case i == 0:
+			to = after
+		}
+		cuts := [][2]int{{from, to}}
+		if bytes.ContainsRune(m.body[from:s], '/') || bytes.ContainsRune(m.body[e:to], '/') {
+			hs, he := s, e
+			for hs > before && (m.body[hs-1] == ' ' || m.body[hs-1] == '\t') {
+				hs--
+			}
+			c := commaIn(m.body, e, after)
+			if i > 0 {
+				c = commaIn(m.body, before, s)
+			}
+			if hs > 0 && m.body[hs-1] == '\n' { // the element had its line to itself: the line goes
+				j := e
+				for j < len(m.body) && (m.body[j] == ' ' || m.body[j] == '\t' || j == c) {
+					j++
+				}
+				if j < len(m.body) && m.body[j] == '\n' {
+					he = j + 1
+				} else if bytes.HasPrefix(m.body[j:], []byte("\r\n")) {
+					he = j + 2
+				}
+			}
+			cuts = [][2]int{{hs, he}}
+			if c >= 0 && (c < hs || c >= he) {
+				cuts = append(cuts, [2]int{c, c + 1})
+			}
+		}
+		slices.SortFunc(cuts, func(a, b [2]int) int { return b[0] - a[0] })
+		for _, c := range cuts {
+			m.body = slices.Delete(m.body, c[0], c[1])
+		}
+		if err := m.reparse(); err != nil {
 			return err
 		}
 	}
+}
+
+// commaIn returns the offset of the first comma in a separator region of
+// white space, commas and comments, or -1.
+func commaIn(body []byte, from, to int) int {
+	for i := from; i < to; i++ {
+		switch rest := body[i:to]; {
+		case rest[0] == ',':
+			return i
+		case bytes.HasPrefix(rest, []byte("//")):
+			n := bytes.IndexByte(rest, '\n')
+			if n < 0 {
+				return -1
+			}
+			i += n
+		case bytes.HasPrefix(rest, []byte("/*")):
+			n := bytes.Index(rest[2:], []byte("*/"))
+			if n < 0 {
+				return -1
+			}
+			i += n + 3
+		}
+	}
+	return -1
+}
+
+func isHookEvent(ptr string) bool {
+	return strings.HasPrefix(ptr, "/hooks/") && strings.Count(ptr, "/") == 2
+}
+
+// guardHandler reports whether a handler node is Guard's (marker.go).
+func (m *merger) guardHandler(n *parse.Node) bool {
+	std, _, err := m.canonical(n)
+	return err == nil && GuardHandler(std)
 }
 
 // owned reports whether an element of the array at ptr is Guard's: a hook
@@ -237,8 +328,13 @@ func (m *merger) owned(ptr string, n *parse.Node) bool {
 	if err != nil {
 		return false
 	}
-	if strings.HasPrefix(ptr, "/hooks/") && strings.Count(ptr, "/") == 2 && OwnedHookGroup(std) {
-		return true
+	if isHookEvent(ptr) {
+		// A group whose every handler is Guard's (B.4: whose only handler) is
+		// Guard's; a Guard handler next to a user's leaves by guardHandler.
+		hs, ok := groupHandlers(std)
+		if ok && len(hs) > 0 && !slices.ContainsFunc(hs, func(h json.RawMessage) bool { return !GuardHandler(h) }) {
+			return true
+		}
 	}
 	sum := sha256Hex(jcs)
 	return slices.ContainsFunc(m.prior, func(o Owned) bool {
@@ -351,11 +447,25 @@ func (m *merger) priorMember(ptr, sum string) bool {
 	})
 }
 
-// priorCreated reports whether an earlier apply created the container at ptr.
+// keep records the members an earlier apply created whose content in the file
+// as read still has the recorded value_sha256. A container the user added to
+// since is no longer Guard's, so the merge never claims the user's content.
+func (m *merger) keep(prior []Owned) {
+	m.kept = map[string]bool{}
+	for _, o := range prior {
+		if o.Kind != "member" || o.Prior != "absent" {
+			continue
+		}
+		if _, jcs, err := m.canonical(m.lookup(o.Pointer)); err == nil && sha256Hex(jcs) == o.ValueSHA256 {
+			m.kept[o.Pointer] = true
+		}
+	}
+}
+
+// priorCreated reports whether an earlier apply created the container at ptr
+// and its content is unchanged since.
 func (m *merger) priorCreated(ptr string) bool {
-	return slices.ContainsFunc(m.prior, func(o Owned) bool {
-		return o.Kind == "member" && o.Prior == "absent" && o.Pointer == ptr
-	})
+	return m.kept[ptr]
 }
 
 // markCreated records a container Guard created, unless an enclosing one is
@@ -405,7 +515,10 @@ func (m *merger) insert(c *parse.Node, name string, value []byte) error {
 	if last >= 0 {
 		return m.splice(last, last, ","+m.nl+text)
 	}
+	// An empty container may hold comments: the value goes after them, so that
+	// removeOwned takes exactly what insert added.
 	at := c.StartOffset + 1
+	at += len(bytes.TrimRight(m.body[at:c.EndOffset-1], " \t\r\n"))
 	tail := ""
 	if !bytes.ContainsRune(m.body[at:c.EndOffset-1], '\n') {
 		tail = m.nl + parent

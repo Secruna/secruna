@@ -15,7 +15,9 @@ import (
 // unrelated members, layouts (indent unit, CRLF, BOM, comments, trailing
 // commas) and optional existing hooks and permissions, and checks that every
 // unrelated member is preserved byte for byte and that the bytes outside the
-// Guard-owned ranges are identical (B.14 row 2, property).
+// Guard-owned ranges are identical (B.14 row 2, property), also after a
+// re-apply with another binary path. Comments next to earlier Guard groups and
+// inside otherwise empty containers are compared exactly.
 func TestMergePropertyUnrelatedMembers(t *testing.T) {
 	t.Parallel()
 	for seed := range uint64(300) {
@@ -33,6 +35,11 @@ func TestMergePropertyUnrelatedMembers(t *testing.T) {
 			}
 		}
 		assertOutsideEqual(t, []byte(doc), nil, got)
+		again, err := MergeJSON(t.Context(), userSettings, got.Data, testPlan(t, binB), got.Owned)
+		if err != nil {
+			t.Fatalf("seed %d: re-apply: %v", seed, err)
+		}
+		assertOutsideEqual(t, got.Data, got.Owned, again)
 		if t.Failed() {
 			t.Fatalf("seed %d input:\n%s", seed, doc)
 		}
@@ -52,10 +59,23 @@ func randomSettings(r *rand.Rand) (string, []string) {
 		members = append(members, strconv.Quote(name)+": "+randomValue(r, 0))
 	}
 	if r.IntN(2) == 0 {
-		members = append(members, `"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "/home/alice/bin/a.sh"}]}]}`)
+		hooks := []string{
+			"[USER]",
+			"[USER, // keep" + nl + unit + "OLD]",
+			"[OLD," + nl + unit + "/* mine */" + nl + unit + "USER]",
+			"[ // note" + nl + unit + "OLD ]",
+			"[ /* empty */ ]",
+			`[{"matcher": "*", "hooks": [` + oldGuardHandler + `, // added` + nl + unit + `{"type": "command", "command": "/home/alice/bin/b.sh"}]}]`,
+		}[r.IntN(6)]
+		hooks = strings.NewReplacer("USER", userGroup, "OLD", oldGuardGroup).Replace(hooks)
+		members = append(members, `"hooks": {"PreToolUse": `+hooks+`}`)
 	}
 	if r.IntN(2) == 0 {
-		members = append(members, `"permissions": {"allow": ["Read(./src/**)"], "deny": ["Bash(rm:*)"]}`)
+		members = append(members, []string{
+			`"permissions": {"allow": ["Read(./src/**)"], "deny": ["Bash(rm:*)"]}`,
+			`"permissions": { /* note */ }`,
+			`"permissions": {"deny": [ // mine` + nl + unit + `]}`,
+		}[r.IntN(3)])
 	}
 	r.Shuffle(len(members), func(i, j int) { members[i], members[j] = members[j], members[i] })
 	var b strings.Builder

@@ -1,0 +1,20 @@
+{
+  "permissions": { /* note */ },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {"type": "command", "command": "/opt/old-release/bin/secruna guard hook --client claude-code --event PreToolUse", "statusMessage": "Secruna Guard"},
+          // added to the Guard group by hand
+          {"type": "command", "command": "/home/alice/bin/audit.sh"}
+        ]
+      },
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "/home/alice/bin/a.sh"}]}, // keep
+      {"matcher": "*", "hooks": [{"type": "command", "command": "/opt/old-release/bin/secruna guard hook --client claude-code --event PreToolUse", "statusMessage": "Secruna Guard"}]}
+    ],
+    "SessionStart": [ // mine
+      {"hooks": [{"type": "command", "command": "/opt/old-release/bin/secruna guard hook --client claude-code --event SessionStart", "statusMessage": "Secruna Guard"}]}
+    ]
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "permissions": { /* note */
+    "deny": [
+      "Read(./secrets/**)",
+      "Edit(./secrets/**)",
+      "Bash(secruna guard remove:*)"
+    ],
+    "disableBypassPermissionsMode": "disable"
+   },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          // added to the Guard group by hand
+          {"type": "command", "command": "/home/alice/bin/audit.sh"}
+        ]
+      },
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "/home/alice/bin/a.sh"}]},
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/homebrew/bin/secruna",
+            "args": [
+              "guard",
+              "hook",
+              "--client",
+              "claude-code",
+              "--event",
+              "PreToolUse",
+              "--home",
+              "/home/alice/.secruna"
+            ],
+            "timeout": 10,
+            "statusMessage": "Secruna Guard"
+          }
+        ]
+      } // keep
+    ],
+    "SessionStart": [ // mine
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/homebrew/bin/secruna",
+            "args": [
+              "guard",
+              "hook",
+              "--client",
+              "claude-code",
+              "--event",
+              "SessionStart",
+              "--home",
+              "/home/alice/.secruna"
+            ],
+            "timeout": 10,
+            "statusMessage": "Secruna Guard"
+          }
+        ]
+      }
+    ]
+  }
+}

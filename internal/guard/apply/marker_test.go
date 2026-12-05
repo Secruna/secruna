@@ -105,6 +105,36 @@ func TestOwnedHookGroup(t *testing.T) {
 	}
 }
 
+// TestGuardHandler checks the handler-level rule that finds a Guard handler a
+// user or a client merged into a matcher group with other handlers: the Guard
+// statusMessage and a marker command line, in exec and string form.
+func TestGuardHandler(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		handler string
+		want    bool
+	}{
+		{"exec form", `{"type":"command","command":"/usr/local/bin/secruna","args":["guard","hook","--client","claude-code"],"statusMessage":"Secruna Guard"}`, true},
+		{"string form, earlier path", `{"type":"command","command":"/opt/old/secruna guard hook --client claude-code","statusMessage":"Secruna Guard"}`, true},
+		{"user handler", `{"type":"command","command":"/home/alice/bin/audit.sh"}`, false},
+		{"marker command, other status", `{"type":"command","command":"/usr/local/bin/secruna guard hook --client claude-code","statusMessage":"audit"}`, false},
+		{"marker status, user command", `{"type":"command","command":"/home/alice/bin/audit.sh","statusMessage":"Secruna Guard"}`, false},
+		{"non-string arg", `{"command":"/usr/local/bin/secruna","args":["guard","hook","--client",1],"statusMessage":"Secruna Guard"}`, false},
+		{"not an object", `"secruna guard hook --client claude-code"`, false},
+		{"invalid", `{`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := GuardHandler([]byte(tt.handler)); got != tt.want {
+				t.Fatalf("GuardHandler(%s) = %v, want %v", tt.handler, got, tt.want)
+			}
+		})
+	}
+}
+
 // TestOwnedCursorEntry checks the Cursor rule: an entry whose command matches.
 func TestOwnedCursorEntry(t *testing.T) {
 	t.Parallel()
