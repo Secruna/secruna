@@ -7,8 +7,10 @@ import (
 	"bytes"
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/secruna/secruna/tools/repo-checks/deps"
 	"github.com/secruna/secruna/tools/repo-checks/licences"
 )
 
@@ -65,6 +67,90 @@ func TestAllowedScopes(t *testing.T) {
 
 	if _, err := licences.Allowed("everything"); err == nil {
 		t.Error("Allowed accepted an unknown scope")
+	}
+}
+
+// The licences that only the web build and test tool chain uses stay in the
+// scope "tools": a production package under one of them is an offence.
+func TestToolChainLicencesStayOutOfTheShippedScope(t *testing.T) {
+	t.Parallel()
+
+	toolOnly := []string{"BlueOak-1.0.0", "CC-BY-4.0", "MPL-2.0", "Python-2.0"}
+
+	shipped, err := licences.Load(licences.ScopeShipped)
+	if err != nil {
+		t.Fatalf("Load(shipped): %v", err)
+	}
+
+	tools, err := licences.Load(licences.ScopeTools)
+	if err != nil {
+		t.Fatalf("Load(tools): %v", err)
+	}
+
+	for _, id := range toolOnly {
+		if slices.Contains(shipped.Allowed, id) {
+			t.Errorf("%q is allowed in the shipped scope", id)
+		}
+
+		if !slices.Contains(tools.Allowed, id) {
+			t.Errorf("%q is missing from the tools scope", id)
+		}
+	}
+
+	report := []byte(`{"Python-2.0":[{"name":"argparse"}],"0BSD":[{"name":"tslib"}]}`)
+
+	_, offences, exempted, err := licences.Evaluate(report, shipped)
+	if err != nil {
+		t.Fatalf("Evaluate(shipped): %v", err)
+	}
+
+	if want := []licences.Offence{{Licence: "Python-2.0", Package: "argparse"}}; !slices.Equal(offences, want) || len(exempted) != 0 {
+		t.Errorf("shipped offences = %v exempted = %v, want %v and none", offences, exempted, want)
+	}
+
+	if _, offences, _, err = licences.Evaluate(report, tools); err != nil || len(offences) != 0 {
+		t.Errorf("tools offences = %v err = %v, want none", offences, err)
+	}
+}
+
+// 0BSD is a shipped licence for every Go module, not a module exception: the
+// go-licenses report gate accepts it for any module, and it is on the list
+// handed to go-licenses check. A tool-only licence is still refused there.
+func TestZeroBSDIsAcceptedForGoModules(t *testing.T) {
+	t.Parallel()
+
+	policy, err := licences.Load(licences.ScopeShipped)
+	if err != nil {
+		t.Fatalf("Load(shipped): %v", err)
+	}
+
+	for _, exception := range policy.GoModules {
+		if exception.Licence == "0BSD" {
+			t.Errorf("0BSD is a module exception (%s), want a shipped entry", exception.Module)
+		}
+	}
+
+	modules := []deps.Component{
+		{Name: "example.com/zero", Licence: "0BSD"},
+		{Name: "example.com/tool", Licence: "Python-2.0"},
+		{Name: "example.com/bundler", Licence: "MPL-2.0"},
+	}
+
+	want := []string{
+		`example.com/bundler: licence "MPL-2.0" is not on the allow-list`,
+		`example.com/tool: licence "Python-2.0" is not on the allow-list`,
+	}
+	if got := deps.LicenceOffences(modules, policy); !slices.Equal(got, want) {
+		t.Errorf("LicenceOffences = %q, want %q", got, want)
+	}
+
+	var stdout, stderr bytes.Buffer
+
+	code := licences.Main(context.Background(), []string{"-print", "-scope", "shipped"}, &stdout, &stderr)
+	printed := strings.Split(strings.TrimSpace(stdout.String()), ",")
+
+	if code != 0 || !slices.Contains(printed, "0BSD") || slices.Contains(printed, "Python-2.0") {
+		t.Errorf("print exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
 }
 
