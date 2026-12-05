@@ -440,14 +440,44 @@ func headerRuleCount(t *testing.T, bin string) int {
 	out := runSecruna(t, bin, dir, "scan", ".", "--scope", "repo", "--output", "table", "--no-color", "--deterministic", "--today", "2026-11-30")
 	header, _, _ := strings.Cut(out, "\n")
 
-	m := regexp.MustCompile(`^Secruna Scan \S+ · rules \S+ \((\d+)\) · `).FindStringSubmatch(header)
-	if m == nil {
+	n, ok := headerCount(header)
+	if !ok {
 		t.Fatalf("report header without a rule count: %q", header)
 	}
 
-	n, _ := strconv.Atoi(m[1])
-
 	return n
+}
+
+// headerCount is the rule count of a table report header line; false when
+// the line has none.
+func headerCount(header string) (int, bool) {
+	m := regexp.MustCompile(`^Secruna Scan \S+ · rules \S+ \((\d+)\) · `).FindStringSubmatch(header)
+	if m == nil {
+		return 0, false
+	}
+
+	n, err := strconv.Atoi(m[1])
+
+	return n, err == nil
+}
+
+// countProblems compares the rule files on disk with the files loaded, the
+// active rules with `rules list`, and the report header with the active rules.
+func countProblems(files, loaded, active, listed, header int) []string {
+	var p []string
+	if files != loaded {
+		p = append(p, fmt.Sprintf("rule files %d, loaded %d", files, loaded))
+	}
+
+	if active != listed {
+		p = append(p, fmt.Sprintf("active %d, rules list %d", active, listed))
+	}
+
+	if header != active {
+		p = append(p, fmt.Sprintf("report header counts %d rules, %d are embedded", header, active))
+	}
+
+	return p
 }
 
 // embeddedRows are the built-in rules active in this build as rows.
@@ -543,12 +573,8 @@ func TestCatalogueComplete(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(files) != len(all) || len(listed) != len(embedded) {
-		t.Errorf("rule files %d, loaded %d; active %d, rules list %d: want each pair equal", len(files), len(all), len(embedded), len(listed))
-	}
-
-	if n := headerRuleCount(t, bin); n != len(embedded) {
-		t.Errorf("report header counts %d rules, %d are embedded", n, len(embedded))
+	for _, p := range countProblems(len(files), len(all), len(embedded), len(listed), headerRuleCount(t, bin)) {
+		t.Error(p)
 	}
 
 	switch err := releaseCheck(reports); {
@@ -745,8 +771,8 @@ func compareIDs(rows, embedded, listed, files []catalogueRow) []string {
 	return ids
 }
 
-// TestCatalogueCheckers is the negative control of the §1.2, Counts and
-// release checks.
+// TestCatalogueCheckers is the negative control of the §1.2, Counts, rule
+// count and release checks.
 func TestCatalogueCheckers(t *testing.T) {
 	t.Parallel()
 
@@ -772,6 +798,46 @@ func TestCatalogueCheckers(t *testing.T) {
 
 		if p := countsLine("no counts here", rows); len(p) == 0 {
 			t.Error("a document without a Counts line passed")
+		}
+	})
+
+	t.Run("rule counts", func(t *testing.T) {
+		t.Parallel()
+
+		const n = 46
+		if p := countProblems(n, n, n, n, n); len(p) != 0 {
+			t.Errorf("equal counts refused: %v", p)
+		}
+
+		for name, c := range map[string][5]int{
+			"rule file not loaded":   {n + 1, n, n, n, n},
+			"rule loaded, no file":   {n, n + 1, n, n, n},
+			"active rule not listed": {n, n, n, n - 1, n},
+			"listed, not active":     {n, n, n, n + 1, n},
+			"header counts one more": {n, n, n, n, n + 1},
+			"header counts zero":     {n, n, n, n, 0},
+			"rule active, not shown": {n, n, n + 1, n, n},
+		} {
+			if p := countProblems(c[0], c[1], c[2], c[3], c[4]); len(p) == 0 {
+				t.Errorf("%s: counts %v passed", name, c)
+			}
+		}
+
+		if got, ok := headerCount("Secruna Scan 0.1.0 · rules 2026.11 (46) · repo ."); !ok || got != n {
+			t.Errorf("headerCount of a valid header = %d, %v; want %d, true", got, ok, n)
+		}
+
+		for _, h := range []string{
+			"",
+			"Secruna Scan 0.1.0 · rules 2026.11 · repo .",
+			"Secruna Scan 0.1.0 · rules 2026.11 () · repo .",
+			"Secruna Scan 0.1.0 · rules 2026.11 (x46) · repo .",
+			"Secruna Scan 0.1.0 · rules 2026.11 (99999999999999999999) · repo .",
+			"  Secruna Scan 0.1.0 · rules 2026.11 (46) · repo .",
+		} {
+			if got, ok := headerCount(h); ok {
+				t.Errorf("headerCount(%q) = %d, want no count", h, got)
+			}
 		}
 	})
 
