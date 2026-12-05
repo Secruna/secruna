@@ -7,7 +7,7 @@
 # option (fail_closed is the string unsupported): its pre-execution hooks are an info note.
 schema: secruna.rule/v1
 id: SCN-705
-version: 1
+version: 2
 title: Security hooks fail open or hooks are disabled
 target: repo
 priority: should

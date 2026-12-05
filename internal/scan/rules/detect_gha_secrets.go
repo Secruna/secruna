@@ -180,8 +180,10 @@ func (d *ghaSecrets) scan(subject int, n model.Node, level, pointer string, v mo
 		if !known {
 			d.unknown(n.File)
 		}
-		// A suspected PAT in github_token is its own low-confidence hit, so
-		// the heuristic does not lower the confidence of certain exposures.
+		// A suspected PAT in github_token is its own hit at fixed confidence
+		// low, kept apart from the other references. While the rule ships
+		// low this equals the default; if the rule default is raised, the
+		// heuristic hit stays low and the other references take the default.
 		if with && m.Key == "github_token" && slices.ContainsFunc(refs, patSuspected) {
 			d.hit(subject, n, level, pointer+"/github_token", m.Value.Loc(), refs, true)
 			continue
