@@ -29,8 +29,17 @@ esac
 dir=${2:-.cache/bench}
 baseline=${3:-bench/scan-$(tools/go env GOOS)-$(tools/go env GOARCH).txt}
 mkdir -p "$dir"
-[ -d "$dir/bench-10k" ] || tools/go run ./tools/gen/benchrepo --seed 1 --out "$dir/bench-10k"
-[ -d "$dir/bench-user" ] || tools/go run ./tools/gen/benchhome --seed 1 --out "$dir/bench-user"
+
+# fixture NAME GENERATOR: generate NAME into a scratch directory and move it into place only when
+# the generator succeeded, so an interrupted run leaves no partial tree that a later run would measure.
+fixture() {
+	[ -d "$dir/$1" ] && return 0
+	rm -rf "$dir/$1.partial"
+	tools/go run "./tools/gen/$2" --seed 1 --out "$dir/$1.partial"
+	mv "$dir/$1.partial" "$dir/$1"
+}
+fixture bench-10k benchrepo
+fixture bench-user benchhome
 
 # bench OUT [WALK-DELAY]: the per-stage benchmark into OUT.
 bench() {

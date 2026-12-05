@@ -6,21 +6,30 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/internal/scan/rules"
 )
 
 // benchOutput is go test -bench output for BenchmarkScan10k with the given
 // stage medians in seconds, in the order walk, git-index, parse-model, rules,
-// report.
+// report and, optionally, engine. Without an engine value, engine.Scan takes
+// as long as the timed stages walk to rules.
 func benchOutput(goos, goarch string, s ...float64) string {
+	engine := math.Round((s[0]+s[1]+s[2]+s[3])*1000) / 1000
+	if len(s) > 5 {
+		engine = s[5]
+	}
 	return fmt.Sprintf("goos: %s\ngoarch: %s\npkg: github.com/secruna/secruna/internal/scan/engine\n"+
-		"BenchmarkScan10k-10   \t       5\t1234567 ns/op\t%g walk-s\t%g git-index-s\t%g parse-model-s\t%g rules-s\t%g report-s\nPASS\n",
-		goos, goarch, s[0], s[1], s[2], s[3], s[4])
+		"BenchmarkScan10k-10   \t       5\t1234567 ns/op\t%g walk-s\t%g git-index-s\t%g parse-model-s\t%g rules-s\t%g report-s\t%g engine-s\nPASS\n",
+		goos, goarch, s[0], s[1], s[2], s[3], s[4], engine)
 }
 
 func mustParse(t *testing.T, s string) benchFile {
@@ -125,6 +134,17 @@ func TestEvaluate(t *testing.T) {
 			want: []string{"stage extra: not in the budget of scan-engine.md §11.2"},
 		},
 		{
+			name: "engine.Scan just within the timed stages", current: benchOutput("linux", "amd64", 0.4, 0.05, 1.0, 0.5, 0.1, 2.5375),
+		},
+		{
+			name: "engine.Scan well above the timed stages (a step outside every stage)", current: benchOutput("linux", "amd64", 0.4, 0.05, 1.0, 0.5, 0.1, 2.6),
+			want: []string{"stage engine: engine.Scan median 2.600 s is more than 1.25 × the timed stages walk to rules 1.950 s + 0.1 s: a step of the shipped scan is outside every stage"},
+		},
+		{
+			name: "engine.Scan absent from the output", current: strings.Replace(base, "\t1.95 engine-s", "", 1),
+			want: []string{"stage engine: absent from the benchmark output"},
+		},
+		{
 			name: "output of another platform", current: benchOutput("darwin", "arm64", 0.4, 0.05, 1.0, 0.5, 0.1),
 			want: []string{"the benchmark output is for darwin/arm64, not linux/amd64"},
 		},
@@ -189,6 +209,7 @@ func TestEvaluatePrints(t *testing.T) {
 		"stage parse-model   median 1.000 s (limit 1.5 s)",
 		"stage rules         median 0.500 s (limit 1 s)",
 		"stage report        median 0.100 s (limit 0.3 s)",
+		"stage engine        median 1.950 s (timed stages walk to rules 1.950 s, limit 2.538 s)",
 		"bench-scan (m1): pass",
 	} {
 		if !strings.Contains(out.String(), want) {
@@ -309,7 +330,7 @@ func TestParseBench(t *testing.T) {
 	good := benchOutput("linux", "amd64", 0.4, 0.05, 1.0, 0.5, 0.1)
 	got := mustParse(t, "# provisional: not a measurement\n"+good)
 	want := benchFile{goos: "linux", goarch: "amd64", provisional: true, stages: map[string]float64{
-		"walk": 0.4, "git-index": 0.05, "parse-model": 1.0, "rules": 0.5, "report": 0.1,
+		"walk": 0.4, "git-index": 0.05, "parse-model": 1.0, "rules": 0.5, "report": 0.1, "engine": 1.95,
 	}}
 	if diff := cmp.Diff(want, got, cmp.AllowUnexported(benchFile{})); diff != "" {
 		t.Errorf("parse (-want +got):\n%s", diff)
@@ -343,7 +364,7 @@ func TestParseBench(t *testing.T) {
 func TestMeasure(t *testing.T) {
 	t.Parallel()
 
-	got, err := measureRuns(t.Context(), []string{"/usr/bin/true"}, nil, 5)
+	got, err := measureRuns(t.Context(), []string{"/usr/bin/true"}, nil, 5, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,8 +376,60 @@ func TestMeasure(t *testing.T) {
 			t.Errorf("run %+v has no wall time or RSS", r)
 		}
 	}
-	if _, err := measureRuns(t.Context(), []string{"/usr/bin/false"}, nil, 5); err == nil {
+	if _, err := measureRuns(t.Context(), []string{"/usr/bin/false"}, nil, 5, nil); err == nil {
 		t.Error("a failing run was measured")
+	}
+
+	// A run that exits 0 but whose report the check refuses is no run.
+	check := func(b []byte) error { return checkReport(b, 3, benchRepoFiles) }
+	if _, err := measureRuns(t.Context(), []string{"/bin/echo", report(true, 3, benchRepoFiles)}, nil, 2, check); err != nil {
+		t.Errorf("a complete report was refused: %v", err)
+	}
+	if _, err := measureRuns(t.Context(), []string{"/bin/echo", report(false, 3, benchRepoFiles)}, nil, 2, check); err == nil ||
+		!strings.Contains(err.Error(), "not complete") {
+		t.Errorf("an incomplete scan was measured: %v", err)
+	}
+	if _, err := measureRuns(t.Context(), []string{"/usr/bin/true"}, nil, 1, check); err == nil {
+		t.Error("a scan without a report was measured")
+	}
+}
+
+// report is the part of a JSON scan report that checkReport reads.
+func report(complete bool, rules, files int) string {
+	return fmt.Sprintf(`{"tool":{"rules_count":%d},"run":{"complete":%t,"files_examined":%d}}`, rules, complete, files)
+}
+
+// TestCheckReport: a scan report passes only when the run is complete, it
+// loaded every built-in rule and it examined the expected files; anything
+// absent or unreadable is refused (a fast scan that did nothing is no pass).
+func TestCheckReport(t *testing.T) {
+	t.Parallel()
+
+	if err := checkReport([]byte(report(true, 46, 10000)), 46, 10000); err != nil {
+		t.Errorf("complete bench-10k report refused: %v", err)
+	}
+	if err := checkReport([]byte(report(true, 46, 39)), 46, 0); err != nil {
+		t.Errorf("complete bench-user report refused: %v", err)
+	}
+	for _, tc := range []struct {
+		name, in  string
+		wantFiles int
+		want      string
+	}{
+		{"not JSON", "secruna 1.0", 0, "not JSON"},
+		{"empty", "", 0, "not JSON"},
+		{"incomplete", report(false, 46, 10000), 10000, "the scan is not complete"},
+		{"complete absent", `{"tool":{"rules_count":46},"run":{"files_examined":10000}}`, 10000, "the scan is not complete"},
+		{"a rule missing", report(true, 45, 10000), 10000, "did not load the 46 built-in rules"},
+		{"rules_count absent", `{"run":{"complete":true,"files_examined":10000}}`, 10000, "did not load the 46 built-in rules"},
+		{"part of the tree", report(true, 46, 9999), 10000, "examined 9999 files, not 10000"},
+		{"no file", report(true, 46, 0), 0, "examined no file"},
+		{"files_examined absent", `{"tool":{"rules_count":46},"run":{"complete":true}}`, 0, "examined no file"},
+	} {
+		err := checkReport([]byte(tc.in), 46, tc.wantFiles)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want %q", tc.name, err, tc.want)
+		}
 	}
 }
 
@@ -378,22 +451,56 @@ func TestRunUsage(t *testing.T) {
 }
 
 // TestRunAbsentBaseline: an absent baseline fails the gate (exit 1): the
-// regression is not assessed, so it is no pass.
+// regression is not assessed, so it is no pass. The benchmark output is of
+// this machine and the fake binary reports complete scans, so the five absent
+// stages are the only failures; with the baseline present the same run passes.
 func TestRunAbsentBaseline(t *testing.T) {
 	t.Parallel()
 
-	var stdout, stderr bytes.Buffer
-	dir := t.TempDir()
-	cur := dir + "/cur.txt"
-	if err := os.WriteFile(cur, []byte(benchOutput("linux", "amd64", 0.4, 0.05, 1.0, 0.5, 0.1)), 0o600); err != nil {
+	var cat rules.Catalogue
+	all, err := cat.Rules()
+	if err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"--profile", "ci", "--binary", "/usr/bin/true", "--repo", dir, "--home", dir, "--bench", cur, "--baseline", dir + "/absent.txt"}
-	if code := runMain(t.Context(), args, &stdout, &stderr); code != 1 {
+	dir := t.TempDir()
+	bin := dir + "/secruna"
+	script := fmt.Sprintf(`#!/bin/sh
+files=1
+case " $* " in *" --scope repo "*) files=%d ;; esac
+printf '{"tool":{"rules_count":%d},"run":{"complete":true,"files_examined":%%d}}\n' "$files"
+`, benchRepoFiles, len(all))
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cur := dir + "/cur.txt"
+	if err := os.WriteFile(cur, []byte(benchOutput(runtime.GOOS, runtime.GOARCH, 0.4, 0.05, 1.0, 0.5, 0.1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := func(baseline string) []string {
+		return []string{"--profile", "ci", "--binary", bin, "--repo", dir, "--home", dir, "--bench", cur, "--baseline", baseline}
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := runMain(t.Context(), args(cur), &stdout, &stderr); code != 0 {
+		t.Fatalf("with the baseline present: exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := runMain(t.Context(), args(dir+"/absent.txt"), &stdout, &stderr); code != 1 {
 		t.Errorf("exit = %d, want 1\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "baseline") {
-		t.Errorf("stderr does not name the baseline: %s", stderr.String())
+	if !strings.Contains(stderr.String(), "absent.txt: cannot be read; the regression is not assessed") {
+		t.Errorf("stderr does not name the unread baseline: %s", stderr.String())
+	}
+	want := []string{"bench-scan (ci): FAIL (5)"}
+	for _, s := range m1Stages() {
+		want = append(want, "FAIL stage "+s.name+": absent from the baseline")
+	}
+	for _, line := range want {
+		if !strings.Contains(stdout.String(), line) {
+			t.Errorf("stdout lacks %q:\n%s", line, stdout.String())
+		}
 	}
 }
 

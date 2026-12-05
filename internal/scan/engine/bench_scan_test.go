@@ -25,6 +25,10 @@ import (
 // per stage in seconds (unit "<stage>-s"), which tools/repo-checks/bench
 // compares with the stage budget and the stored baseline (NFR-0.5). The
 // stages are the steps of scanUnit; a change there must be mirrored here.
+// Each iteration then times the shipped Scan over the same tree (unit
+// "engine-s"): the gate fails when it is well above the timed stages walk to
+// rules, so a step added to the pipeline outside the copy is not missed, and
+// the benchmark fails when Scan and the copy disagree on what they examined.
 // The bench-10k tree of tools/gen/benchrepo is the first argument after
 // -args, which the other test binaries of ./internal/scan/... ignore.
 // Without the fixture the benchmark fails: no fixture is no measurement.
@@ -55,7 +59,7 @@ func BenchmarkScan10k(b *testing.B) {
 		b.Fatal(err)
 	}
 
-	stages := []string{"walk", "git-index", "parse-model", "rules", "report"}
+	stages := []string{"walk", "git-index", "parse-model", "rules", "report", "engine"}
 	times := map[string][]time.Duration{}
 	for b.Loop() {
 		mark := time.Now()
@@ -116,6 +120,10 @@ func BenchmarkScan10k(b *testing.B) {
 		}
 		ru.Workspace, ru.Facts = u.Root, runFacts(Options{})
 		ru.Facts.Inputs = append(ru.Facts.Inputs, "git_index")
+		if ui.Codeowners != nil {
+			ru.Facts.Inputs = append(ru.Facts.Inputs, "codeowners")
+		}
+		applyVersions(ru.Nodes, nil)
 		lap("parse-model")
 
 		if err := runRules(ctx, all, ru, "repo", &res, kinds, parsers); err != nil {
@@ -150,6 +158,17 @@ func BenchmarkScan10k(b *testing.B) {
 			b.Fatal(err)
 		}
 		lap("report")
+
+		start := time.Now()
+		er, err := Scan(ctx, Options{Paths: []string{dir}, Scope: "repo", Rules: all})
+		times["engine"] = append(times["engine"], time.Since(start))
+		if err != nil {
+			b.Fatal(err)
+		}
+		if got, want := examined(er), examined(res); got != want || !er.Complete || len(er.Findings) != len(res.Findings) {
+			b.Fatalf("Scan and the timed stages differ: files %d and %d, complete %t, findings %d and %d",
+				got, want, er.Complete, len(er.Findings), len(res.Findings))
+		}
 	}
 
 	for _, s := range stages {
@@ -157,4 +176,13 @@ func BenchmarkScan10k(b *testing.B) {
 		slices.Sort(d)
 		b.ReportMetric(d[len(d)/2].Seconds(), s+"-s")
 	}
+}
+
+// examined is the number of files examined over every unit of r.
+func examined(r Result) int {
+	n := 0
+	for _, u := range r.Units {
+		n += u.FilesExamined
+	}
+	return n
 }

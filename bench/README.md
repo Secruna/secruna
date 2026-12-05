@@ -27,7 +27,9 @@ A pull request that changes a `bench/baseline-*.json` file needs the label `gate
 The `goos`, `goarch` and `BenchmarkScan10k` lines that `tools/repo-checks/bench/run.sh` prints: the median
 seconds per stage (`walk-s`, `git-index-s`, `parse-model-s`, `rules-s`, `report-s`) over five iterations on
 `bench-10k`. The job `bench-scan` and `make bench` fail when a stage is more than 20 % slower than the
-baseline of their platform, and when the baseline is absent. To record one, copy those lines from the job
+baseline of their platform, and when the baseline is absent. The line also carries `engine-s`, the
+shipped `engine.Scan` timed over the same tree; it is not compared with the baseline, but the gate fails
+when it exceeds 1.25 × the stages walk to rules + 0.1 s (a step of the scan that no stage times). To record one, copy those lines from the job
 log (`linux/amd64`) or from `make bench` on the M1 reference (`darwin/arm64`) into the file; the pull
 request needs the label `gate-change-reviewed`. A line starting `# provisional` marks a file that is not a
 measurement; the gate reports regression as not assessed and fails. The current Linux file must be

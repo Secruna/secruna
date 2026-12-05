@@ -26,6 +26,17 @@ const benchName = "BenchmarkScan10k"
 // that passes, in per cent (NFR-0.5).
 const maxRegression = 20.0
 
+// engineStage is the metric of BenchmarkScan10k that times the shipped
+// engine.Scan over the same tree in the same iteration. The stage times come
+// from a copy of the steps of scanUnit; when engine.Scan takes more than
+// driftFactor times the timed stages walk to rules plus driftSlack seconds,
+// a step of the shipped pipeline is outside every stage and the gate fails.
+const (
+	engineStage = "engine"
+	driftFactor = 1.25
+	driftSlack  = 0.1
+)
+
 // stageBudget is the M1 budget of one stage (scan-engine.md §11.2).
 type stageBudget struct {
 	name    string
@@ -241,6 +252,10 @@ func evaluate(w io.Writer, p profile, platform string, m measured, cur, base ben
 			fails = append(fails, f)
 		}
 	}
+	known[engineStage] = true
+	if f := driftFail(w, cur); f != "" {
+		fails = append(fails, f)
+	}
 	for _, s := range sortedKeys(cur.stages) {
 		if !known[s] {
 			fail("stage %s: not in the budget of scan-engine.md §11.2", s)
@@ -257,6 +272,29 @@ func evaluate(w io.Writer, p profile, platform string, m measured, cur, base ben
 	}
 	pr("bench-scan (%s): %s", p.name, verdict)
 	return fails
+}
+
+// driftFail prints the engine.Scan time against the timed stages walk to
+// rules (report is assembled by the CLI, not by engine.Scan) and names stage
+// engine when it is absent or exceeds them by more than the drift allowance.
+func driftFail(w io.Writer, cur benchFile) string {
+	eng, ok := cur.stages[engineStage]
+	if !ok {
+		return "stage " + engineStage + ": absent from the benchmark output"
+	}
+	var timed float64
+	for _, s := range m1Stages() {
+		if s.name != "report" {
+			timed += cur.stages[s.name]
+		}
+	}
+	limit := timed*driftFactor + driftSlack
+	_, _ = fmt.Fprintf(w, "stage %-13s median %.3f s (timed stages walk to rules %.3f s, limit %.3f s)\n", engineStage, eng, timed, limit)
+	if eng > limit {
+		return fmt.Sprintf("stage %s: engine.Scan median %.3f s is more than %s × the timed stages walk to rules %.3f s + %s s: a step of the shipped scan is outside every stage",
+			engineStage, eng, num(driftFactor), timed, num(driftSlack))
+	}
+	return ""
 }
 
 // budgetFail names stage when its median v exceeds limit; "" when within.
