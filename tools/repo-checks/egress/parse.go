@@ -45,7 +45,7 @@ func parsePrivacy(doc string) (map[string][]string, error) {
 		}
 		var hosts []string
 		if strings.TrimSpace(cols[3]) == "configured Control origin" {
-			if c[1] != "login" && c[1] != "logout" {
+			if c[1] != "login" && c[1] != "logout" && c[1] != "sync" {
 				return nil, fmt.Errorf("unexpected configured Control origin")
 			}
 			hosts = []string{"configured Control origin"}

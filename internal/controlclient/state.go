@@ -5,8 +5,6 @@ package controlclient
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -88,34 +86,7 @@ func updateState(ctx context.Context, home, name, member string, value any, opti
 	if err != nil || len(data) > 64<<10 {
 		return errors.New("controlclient: state update too large")
 	}
-	root, err := os.OpenRoot(home)
-	if err != nil {
-		return errors.New("controlclient: state root unavailable")
-	}
-	defer func() { _ = root.Close() }()
-	// A per-write name: a file abandoned by a crash or held by a concurrent
-	// writer must not block later revocation or clock-offset updates.
-	suffix := make([]byte, 8)
-	if _, err = rand.Read(suffix); err != nil {
-		return errors.New("controlclient: state update unavailable")
-	}
-	tmp := name + "." + hex.EncodeToString(suffix) + ".tmp"
-	file, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return errors.New("controlclient: state update unavailable")
-	}
-	defer func() { _ = root.Remove(tmp) }()
-	_, writeErr := file.Write(data)
-	syncErr := file.Sync()
-	closeErr := file.Close()
-	if writeErr != nil || syncErr != nil || closeErr != nil {
-		return errors.New("controlclient: state write failed")
-	}
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	if err = root.Rename(tmp, name); err != nil {
-		return errors.New("controlclient: state replacement failed")
-	}
-	return nil
+	// writeFile uses a per-write name: a file abandoned by a crash or held by a
+	// concurrent writer must not block later revocation or clock-offset updates.
+	return writeFile(ctx, home, name, data)
 }

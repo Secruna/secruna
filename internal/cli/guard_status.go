@@ -159,9 +159,13 @@ func statusOptionsAt(home, version string, now func() time.Time) doctor.StatusOp
 	}
 }
 
-// statusPolicy is the policy member: the user policy compiled with its embedded tests, and the
-// repository layer of the working directory with its trust state.
+// statusPolicy is the policy member: the user policy compiled with its embedded tests, or on an enrolled
+// device with a held bundle the effective policy of that bundle (§14.5), and the repository layer of the
+// working directory with its trust state.
 func statusPolicy(ctx context.Context, home string) doctor.PolicyStatus {
+	if _, err := os.Stat(filepath.Join(home, "control", "bundle.dsse.json")); err == nil {
+		return controlPolicy(ctx, home)
+	}
 	path := filepath.Join(home, "policy.yaml")
 	c, err := compilePolicy(path)
 	if err != nil {
@@ -174,15 +178,51 @@ func statusPolicy(ctx context.Context, home string) doctor.PolicyStatus {
 			name = doc.Name
 		}
 	}
+	return doctor.PolicyStatus{
+		Name: name, PolicyHash: c.PolicyHash, Mode: string(c.PolicyMode), Source: "local",
+		Layers: []doctor.LayerStatus{statusRepoLayer(ctx, home), {Layer: "user", State: "active"}},
+	}
+}
+
+// statusRepoLayer is the repository layer of the working directory with its trust state.
+func statusRepoLayer(ctx context.Context, home string) doctor.LayerStatus {
 	repo := state.RepoUntrusted // unreadable: not trusted
 	if wd, err := os.Getwd(); err == nil {
 		repo, _ = state.TrustStore{Home: home}.RepoState(ctx, wd)
 	}
 	repo = map[string]string{state.RepoTrusted: "active", state.RepoAbsent: "absent"}[repo]
-	return doctor.PolicyStatus{
-		Name: name, PolicyHash: c.PolicyHash, Mode: string(c.PolicyMode), Source: "local",
-		Layers: []doctor.LayerStatus{{Layer: "repo", State: cmp.Or(repo, "present_not_trusted")}, {Layer: "user", State: "active"}},
+	return doctor.LayerStatus{Layer: "repo", State: cmp.Or(repo, "present_not_trusted")}
+}
+
+// controlPolicy is the policy member of the held, verified bundle: its version, its age (bundle_fetched_at,
+// FR-4.4), the membership's validity and the last sync error. A bundle that cannot be read is not assessed.
+func controlPolicy(ctx context.Context, home string) doctor.PolicyStatus {
+	c, held, err := heldPolicy(ctx, home)
+	if err != nil || c == nil {
+		msg := "the Control bundle cannot be read or compiled"
+		return doctor.PolicyStatus{LastError: &msg}
 	}
+	version := held.Bundle.BundleVersion
+	p := doctor.PolicyStatus{PolicyHash: c.PolicyHash, Mode: string(c.PolicyMode), Source: "control", BundleVersion: &version, SyncError: held.LastError}
+	if doc, err := policy.Parse([]byte(held.Stage.OrgPolicy.Content), policy.Options{File: "org", Layer: policy.LayerOrg}); err == nil {
+		p.Name = doc.Name
+	}
+	if held.BundleFetchedAt != "" {
+		p.BundleFetchedAt = &held.BundleFetchedAt
+	}
+	if held.Membership != nil {
+		p.MembershipValidUntil = &held.Membership.ValidUntil
+	}
+	p.Layers = []doctor.LayerStatus{{Layer: "org", State: "active"}}
+	for _, d := range held.Stage.Overlays {
+		p.Layers = append(p.Layers, doctor.LayerStatus{Layer: "team", Name: d.TeamName, State: "active"})
+	}
+	user := "absent"
+	if _, err := os.Stat(filepath.Join(home, "policy.yaml")); err == nil {
+		user = "active"
+	}
+	p.Layers = append(p.Layers, statusRepoLayer(ctx, home), doctor.LayerStatus{Layer: "user", State: user})
+	return p
 }
 
 func newEventID() string {

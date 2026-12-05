@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/secruna/secruna/internal/controlclient"
+	"github.com/secruna/secruna/pkg/event"
 )
 
 func controlRows(t *testing.T) map[string][]string {
@@ -33,7 +34,7 @@ func controlRows(t *testing.T) map[string][]string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, command := range []string{"login", "logout"} {
+	for _, command := range []string{"login", "logout", "sync"} {
 		if err := documented(rows, command); err != nil {
 			t.Fatal(err)
 		}
@@ -158,6 +159,54 @@ func TestControlRequestRecording(t *testing.T) {
 	if !reflect.DeepEqual(paths, []string{cancelPath, "/v1/device/state"}) {
 		t.Fatalf("missing logout recording: %v", paths)
 	}
+	recordSync(t, rows, home, origin, key, now)
+}
+
+// recordSync runs a real sync of an enrolled device with no held documents:
+// the membership and then the bundle are fetched, each answered with a
+// document that fails verification, so nothing is applied.
+func recordSync(t *testing.T, rows map[string][]string, home, origin string, key ed25519.PrivateKey, now time.Time) {
+	t.Helper()
+	documentedHeaders := []string{"Content-Digest", "If-None-Match", "Signature", "Signature-Input", "User-Agent"}
+	var paths []string
+	err := controlclient.Sync(t.Context(), controlclient.SyncConfig{
+		Home: home, Version: "0.1.0", OS: "linux", Arch: "amd64", Reason: "manual", GuardVersion: "0.1.0",
+		Now: func() time.Time { return now }, Jitter: func() float64 { return 0 },
+		Key: func(context.Context) (ed25519.PrivateKey, error) { return key, nil },
+		Transport: controlRecorder(func(r *http.Request) (*http.Response, error) {
+			if err := checkControlDestination(rows, "sync", origin, r.URL.String()); err != nil {
+				t.Fatal(err)
+			}
+			paths = append(paths, r.Method+" "+r.URL.Path)
+			if r.Header.Get("Signature") == "" || r.Header.Get("If-None-Match") != "" {
+				t.Fatal("unsigned or conditional fetch without a held document")
+			}
+			for name := range r.Header {
+				if !slices.Contains(documentedHeaders, name) {
+					t.Fatalf("undocumented header %s", name)
+				}
+			}
+			if r.Body != nil {
+				if raw, _ := io.ReadAll(io.LimitReader(r.Body, 1)); len(raw) != 0 {
+					t.Fatal("fetch with a body")
+				}
+			}
+			return controlResponse(200, `{}`), nil
+		}),
+		Log:     func(context.Context, func(event.Envelope) (event.Record, error)) error { return nil },
+		Compile: func(context.Context, controlclient.Held) (string, error) { return "", errors.New("nothing to compile") },
+	})
+	if !errors.Is(err, controlclient.ErrRejected) {
+		t.Fatalf("sync of rejected documents: %v", err)
+	}
+	if !reflect.DeepEqual(paths, []string{"GET /v1/device/membership", "GET /v1/device/bundle"}) {
+		t.Fatalf("missing sync recording: %v", paths)
+	}
+	for _, name := range []string{"membership", "bundle"} {
+		if _, err := os.Stat(home + "/control/" + name + ".dsse.json"); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("a rejected document was written")
+		}
+	}
 }
 
 type controlRecorder func(*http.Request) (*http.Response, error)
@@ -200,7 +249,7 @@ func requireFields(t *testing.T, body map[string]any, want []string) {
 
 func TestControlDestinationBoundary(t *testing.T) {
 	rows := controlRows(t)
-	for _, command := range []string{"login", "logout"} {
+	for _, command := range []string{"login", "logout", "sync"} {
 		for _, tc := range []struct {
 			target string
 			good   bool

@@ -1,0 +1,477 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package controlclient
+
+import (
+	"cmp"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/secruna/secruna/internal/platform/fslock"
+	"github.com/secruna/secruna/pkg/event"
+	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/policy/bundle"
+	"github.com/secruna/secruna/pkg/sign"
+)
+
+// DefaultSyncDeadline is the self-deadline of one sync run (guard-runtime §14.4 step 1).
+const DefaultSyncDeadline = 120 * time.Second
+
+// ErrSyncBusy means another sync holds state/sync.lock; the caller exits 0.
+var ErrSyncBusy = errors.New("controlclient: another sync is running")
+
+// ErrRejected means a fetched membership or bundle failed verification; the held documents stay in force.
+var ErrRejected = errors.New("controlclient: a fetched document was rejected")
+
+const (
+	membershipFile = "control/membership.dsse.json"
+	bundleFile     = "control/bundle.dsse.json"
+	syncStamp      = "2006-01-02T15:04:05.000Z"
+	zeroHash       = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	maxEnvelope    = 2 << 20
+)
+
+// SyncConfig injects what a sync run needs. Log appends one record built from the envelope it is given;
+// Compile returns the policy_hash of the effective policy for a held bundle and membership; FlushLog fsyncs the
+// newest log file; Housekeeping runs step 8. Jitter returns a value in [0, 1).
+type SyncConfig struct {
+	Home, Version, OS, Arch, Reason, GuardVersion string
+	Now                                           func() time.Time
+	Jitter                                        func() float64
+	Key                                           func(context.Context) (ed25519.PrivateKey, error)
+	Transport                                     http.RoundTripper
+	Builtin                                       *policy.Document
+	Deadline                                      time.Duration
+	Log                                           func(context.Context, func(event.Envelope) (event.Record, error)) error
+	Compile                                       func(context.Context, Held) (string, error)
+	FlushLog, Housekeeping                        func(context.Context) error
+}
+
+// Held is the verified state on the device: the held bundle with the stage selected for the held membership's
+// teams, and the sync state status shows.
+type Held struct {
+	Bundle                                 *bundle.Bundle
+	Stage                                  *bundle.Selection
+	Membership                             *bundle.Membership
+	BundleFetchedAt, PolicyHash, LastError string
+}
+
+// syncState is the part of state/sync.json that this run owns (guard-runtime §14.4 step 9). Other members,
+// such as the upload cursor and the clock offset, are kept as they are.
+type syncState struct {
+	LastSyncAt              string  `json:"last_sync_at"`
+	LastSuccessAt           string  `json:"last_success_at"`
+	MembershipEtag          string  `json:"membership_etag"`
+	BundleEtag              string  `json:"bundle_etag"`
+	LastBundleCheckAt       string  `json:"last_bundle_check_at"`
+	LastMembershipSuccessAt string  `json:"last_membership_success_at"`
+	BundleFetchedAt         string  `json:"bundle_fetched_at"`
+	PolicyHash              string  `json:"policy_hash"`
+	Backoff                 backoff `json:"backoff"`
+	LastError               *string `json:"last_error"`
+}
+
+type backoff struct {
+	Failures      int    `json:"failures"`
+	NextAttemptAt string `json:"next_attempt_at"`
+}
+
+// fetchFailure is a transport failure that ends the run with back-off.
+type fetchFailure struct {
+	code       string
+	retryAfter time.Duration
+}
+
+func (f *fetchFailure) Error() string { return "controlclient: sync failed: " + f.code }
+
+// Sync runs steps 1 to 5, 8 and 9 of guard-runtime §14.4: the lock, the back-off, the log fsync, the
+// membership and the bundle with verification (§14.5, policy-language C.5), housekeeping and sync.json.
+func Sync(ctx context.Context, cfg SyncConfig) (err error) {
+	if cfg.Home == "" || cfg.Now == nil || cfg.Jitter == nil || cfg.Log == nil || cfg.Compile == nil {
+		return errors.New("controlclient: invalid sync configuration")
+	}
+	if err = os.MkdirAll(filepath.Join(cfg.Home, "state"), 0o700); err != nil {
+		return errors.New("controlclient: state directory unavailable")
+	}
+	lock, err := fslock.Acquire(ctx, filepath.Join(cfg.Home, "state", "sync.lock"), fslock.Options{Budget: time.Nanosecond, Sleep: func(time.Duration) {}})
+	if errors.Is(err, fslock.ErrTimeout) {
+		return ErrSyncBusy
+	}
+	if err != nil {
+		return errors.New("controlclient: sync lock unavailable")
+	}
+	defer func() { err = errors.Join(err, lock.Release()) }()
+	device, err := ReadDevice(ctx, cfg.Home)
+	if err != nil {
+		return err
+	}
+	client, err := New(ctx, Config{Origin: device.ControlURL, Home: cfg.Home, DeviceID: device.DeviceID, Version: cfg.Version, OS: cfg.OS, Arch: cfg.Arch, Now: cfg.Now, Key: cfg.Key, Transport: cfg.Transport})
+	if err != nil {
+		return err
+	}
+	run, cancel := context.WithTimeout(ctx, cmp.Or(cfg.Deadline, DefaultSyncDeadline))
+	defer cancel()
+
+	var st syncState
+	raw, err := readState(ctx, cfg.Home, "state/sync.json", true)
+	if err != nil {
+		return err
+	}
+	if b, e := json.Marshal(raw); e != nil || json.Unmarshal(b, &st) != nil {
+		return errors.New("controlclient: invalid sync state")
+	}
+	now := cfg.Now().UTC()
+	next, _ := time.Parse(time.RFC3339Nano, st.Backoff.NextAttemptAt)
+	if now.Before(next) && !slices.Contains([]string{"manual", "login", "immediate"}, cfg.Reason) {
+		return errors.Join(housekeeping(run, cfg), writeSync(ctx, cfg.Home, st, now))
+	}
+	if cfg.FlushLog != nil && cfg.FlushLog(run) != nil {
+		st.LastError = ptr("log.fsync")
+	}
+	fetchErr := fetchAll(run, cfg, client, device, &st, now)
+	var failure *fetchFailure
+	switch {
+	case errors.As(fetchErr, &failure):
+		st.Backoff.Failures++
+		delay := time.Duration(float64(min(30*time.Minute, 30*time.Second*time.Duration(math.Pow(2, float64(min(st.Backoff.Failures-1, 16)))))) * (0.5 + 0.5*cfg.Jitter()))
+		st.Backoff.NextAttemptAt = now.Add(max(delay, failure.retryAfter)).Format(syncStamp)
+		st.LastError = ptr(failure.code)
+	case fetchErr == nil || errors.Is(fetchErr, ErrRejected):
+		st.Backoff = backoff{}
+		st.LastSuccessAt = now.Format(syncStamp)
+		if fetchErr == nil {
+			st.LastError = nil
+		}
+	case errors.Is(fetchErr, ErrRevoked):
+		st.LastError = ptr("sync.revoked")
+	default:
+		st.LastError = ptr("sync.local")
+	}
+	return errors.Join(fetchErr, housekeeping(run, cfg), writeSync(ctx, cfg.Home, st, now))
+}
+
+func ptr(s string) *string { return &s }
+
+func housekeeping(ctx context.Context, cfg SyncConfig) error {
+	if cfg.Housekeeping == nil {
+		return nil
+	}
+	return cfg.Housekeeping(ctx)
+}
+
+// fetchAll is steps 4 and 5: the membership, then the bundle when it is due.
+func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device, st *syncState, now time.Time) error {
+	held, err := ReadHeld(ctx, cfg.Home)
+	if err != nil {
+		return err
+	}
+	pinned, err := sign.LoadKeySet(device.Keyset)
+	if err != nil {
+		return errors.New("controlclient: pinned key set unreadable")
+	}
+	identity := bundle.Identity{OrgID: device.OrgID, DeviceID: device.DeviceID, GuardVersion: cfg.GuardVersion, Builtin: cfg.Builtin}
+	if held.Membership != nil {
+		identity.TeamIDs = teamIDs(held.Membership)
+	}
+	var rejected error
+	reject := func(r bundle.Rejection, what string) error {
+		st.LastError = ptr(what + " rejected: " + string(r))
+		rejected = ErrRejected
+		return cfg.Log(ctx, func(env event.Envelope) (event.Record, error) { return event.NewBundleRejected(env, string(r), 0) })
+	}
+
+	// Step 4: the membership, conditional while the held one is valid for more than an hour.
+	etag := ""
+	if held.Membership != nil {
+		if until, e := time.Parse(time.RFC3339Nano, held.Membership.ValidUntil); e == nil && until.Sub(now) > time.Hour {
+			etag = st.MembershipEtag
+		}
+	}
+	teamsChanged := false
+	status, header, body, err := client.fetch(ctx, "/v1/device/membership", etag)
+	if err != nil {
+		return err
+	}
+	if status == 200 {
+		res, r := bundle.Verify(body, bundle.MembershipPayloadType, pinned, nil, identity, now)
+		if r != "" {
+			if err := reject(r, "membership"); err != nil {
+				return err
+			}
+		} else {
+			if res.KeySet != nil {
+				if device.Keyset, err = keySetPayload(res.Membership.KeySet); err != nil {
+					return err
+				}
+				if err = SaveDevice(ctx, cfg.Home, device); err != nil {
+					return err
+				}
+				pinned = res.KeySet
+			}
+			if err = writeFile(ctx, cfg.Home, membershipFile, body); err != nil {
+				return err
+			}
+			teamsChanged = held.Membership == nil || !slices.Equal(teamIDs(held.Membership), teamIDs(res.Membership))
+			held.Membership = res.Membership
+			identity.TeamIDs = teamIDs(res.Membership)
+			st.MembershipEtag = header.Get("ETag")
+			st.LastMembershipSuccessAt = now.Add(time.Duration(client.offset) * time.Millisecond).Format(syncStamp)
+		}
+	}
+
+	// Step 5: the bundle when due.
+	interval := 300 * time.Second
+	if held.Membership != nil && held.Membership.Settings.PolicyFetchIntervalS > 0 {
+		interval = time.Duration(held.Membership.Settings.PolicyFetchIntervalS) * time.Second
+	}
+	lastCheck, e := time.Parse(time.RFC3339Nano, st.LastBundleCheckAt)
+	due := e != nil || now.Sub(lastCheck) >= interval || slices.Contains([]string{"session_start", "manual", "login"}, cfg.Reason) ||
+		held.Bundle == nil || (held.Membership != nil && held.Membership.BundleVersion > held.Bundle.BundleVersion)
+	accepted := false
+	if due {
+		etag = ""
+		if held.Bundle != nil {
+			etag = st.BundleEtag
+		}
+		status, header, body, err = client.fetch(ctx, "/v1/device/bundle", etag)
+		if err != nil {
+			return err
+		}
+		st.LastBundleCheckAt = now.Format(syncStamp)
+		switch status {
+		case 304:
+			if held.Bundle != nil {
+				st.BundleFetchedAt = now.Format(syncStamp)
+			}
+		case 200:
+			res, r := bundle.Verify(body, bundle.BundlePayloadType, pinned, held.Bundle, identity, now)
+			if r != "" {
+				if err := reject(r, "bundle"); err != nil {
+					return err
+				}
+				break
+			}
+			if err = writeFile(ctx, cfg.Home, bundleFile, body); err != nil {
+				return err
+			}
+			held.Bundle, held.Stage, accepted = res.Bundle, res.Stage, true
+			st.BundleEtag = header.Get("ETag")
+			st.BundleFetchedAt = now.Format(syncStamp)
+		}
+	}
+	if held.Bundle != nil && (accepted || teamsChanged) {
+		if sel, ok := bundle.Select(held.Bundle, identity.TeamIDs); ok {
+			held.Stage = &sel
+		}
+		hash, err := cfg.Compile(ctx, held)
+		if err != nil {
+			st.LastError = ptr("policy.compile")
+		} else if hash != st.PolicyHash {
+			prev := cmp.Or(st.PolicyHash, zeroHash)
+			st.PolicyHash = hash
+			version := int(held.Bundle.BundleVersion)
+			if err := cfg.Log(ctx, func(env event.Envelope) (event.Record, error) {
+				return event.NewPolicyUpdated(env, event.PolicyUpdate{PreviousPolicyHash: prev, PolicyHash: hash, BundleVersion: version, Source: "control"})
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	return rejected
+}
+
+func teamIDs(m *bundle.Membership) []string {
+	out := make([]string, 0, len(m.Teams))
+	for _, t := range m.Teams {
+		out = append(out, t.ID)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// keySetPayload returns the key set document of a key set envelope that bundle.Verify accepted.
+func keySetPayload(envelope []byte) ([]byte, error) {
+	var env struct {
+		Payload []byte `json:"payload"`
+	}
+	if json.Unmarshal(envelope, &env) != nil || len(env.Payload) == 0 {
+		return nil, errors.New("controlclient: key set unreadable")
+	}
+	return env.Payload, nil
+}
+
+// fetch is a GET of a device document. A 200 or 304 is returned; 408, 429, 5xx, another status, a transport
+// error and the deadline are a *fetchFailure; an oversized body is returned as 200 so that verification
+// rejects it as too_large.
+func (c *Client) fetch(ctx context.Context, path, etag string) (int, http.Header, []byte, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.revoked {
+		return 0, nil, nil, ErrRevoked
+	}
+	status, header, body, err := c.exchange(ctx, "GET", path, nil, false, "", etag)
+	switch {
+	case errors.Is(err, errOversized):
+		return 200, http.Header{}, make([]byte, maxEnvelope+1), nil
+	case errors.Is(err, ErrRevoked):
+		return 0, nil, nil, err
+	case err != nil:
+		return 0, nil, nil, &fetchFailure{code: "sync.network"}
+	case status == 200 || status == 304:
+		return status, header, body, nil
+	}
+	failure := &fetchFailure{code: "sync.http_" + strconv.Itoa(status)}
+	if s, e := strconv.Atoi(header.Get("Retry-After")); e == nil && s > 0 {
+		failure.retryAfter = time.Duration(min(s, 86400)) * time.Second
+	} else if t, e := http.ParseTime(header.Get("Retry-After")); e == nil {
+		failure.retryAfter = min(t.Sub(c.cfg.Now()), 24*time.Hour)
+	}
+	return 0, nil, nil, failure
+}
+
+// ReadHeld reads the held bundle and membership and the sync state. The documents were verified before they
+// were written; their signatures are checked again against the pinned key set so that a replaced file is refused.
+func ReadHeld(ctx context.Context, home string) (Held, error) {
+	var h Held
+	device, err := ReadDevice(ctx, home)
+	if err != nil {
+		return h, err
+	}
+	pinned, err := sign.LoadKeySet(device.Keyset)
+	if err != nil {
+		return h, errors.New("controlclient: pinned key set unreadable")
+	}
+	for _, doc := range []struct {
+		name, payloadType string
+		into              any
+	}{{membershipFile, bundle.MembershipPayloadType, &h.Membership}, {bundleFile, bundle.BundlePayloadType, &h.Bundle}} {
+		data, err := readFile(ctx, home, doc.name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return Held{}, err
+		}
+		env, err := sign.ParseEnvelope(data)
+		if err != nil || env.PayloadType() != doc.payloadType {
+			return Held{}, fmt.Errorf("controlclient: held %s unreadable", filepath.Base(doc.name))
+		}
+		payload, _, err := sign.Accept(env, pinned)
+		if err != nil || json.Unmarshal(payload, doc.into) != nil {
+			return Held{}, fmt.Errorf("controlclient: held %s not verified", filepath.Base(doc.name))
+		}
+	}
+	if h.Bundle != nil {
+		var teams []string
+		if h.Membership != nil {
+			teams = teamIDs(h.Membership)
+		}
+		sel, ok := bundle.Select(h.Bundle, teams)
+		if !ok {
+			return Held{}, errors.New("controlclient: held bundle has no stage")
+		}
+		h.Stage = &sel
+	}
+	raw, err := readState(ctx, home, "state/sync.json", true)
+	if err != nil {
+		return Held{}, err
+	}
+	var st syncState
+	if b, e := json.Marshal(raw); e != nil || json.Unmarshal(b, &st) != nil {
+		return Held{}, errors.New("controlclient: invalid sync state")
+	}
+	h.BundleFetchedAt, h.PolicyHash = st.BundleFetchedAt, st.PolicyHash
+	if st.LastError != nil {
+		h.LastError = *st.LastError
+	}
+	return h, nil
+}
+
+func readFile(ctx context.Context, home, name string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		return nil, errors.New("controlclient: state root unavailable")
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxEnvelope+1))
+	if err != nil || len(data) > maxEnvelope {
+		return nil, errors.New("controlclient: held document unreadable or too large")
+	}
+	return data, nil
+}
+
+// writeSync merges the run's members into the current sync.json, keeping members it does not own.
+func writeSync(ctx context.Context, home string, st syncState, now time.Time) error {
+	st.LastSyncAt = now.Format(syncStamp)
+	state, err := readState(ctx, home, "state/sync.json", true)
+	if err != nil {
+		return err
+	}
+	var mine map[string]json.RawMessage
+	raw, err := json.Marshal(st)
+	if err != nil || json.Unmarshal(raw, &mine) != nil {
+		return errors.New("controlclient: invalid sync state")
+	}
+	for k, v := range mine {
+		state[k] = v
+	}
+	data, err := json.Marshal(state)
+	if err != nil || len(data) > 64<<10 {
+		return errors.New("controlclient: state update too large")
+	}
+	return writeFile(ctx, home, "state/sync.json", data)
+}
+
+// writeFile replaces name below home atomically with a mode 0600 file under a per-write temporary name.
+func writeFile(ctx context.Context, home, name string, data []byte) error {
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		return errors.New("controlclient: state root unavailable")
+	}
+	defer func() { _ = root.Close() }()
+	suffix := make([]byte, 8)
+	if _, err = rand.Read(suffix); err != nil {
+		return errors.New("controlclient: state update unavailable")
+	}
+	tmp := name + "." + hex.EncodeToString(suffix) + ".tmp"
+	file, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return errors.New("controlclient: state update unavailable")
+	}
+	defer func() { _ = root.Remove(tmp) }()
+	_, writeErr := file.Write(data)
+	syncErr := file.Sync()
+	closeErr := file.Close()
+	if writeErr != nil || syncErr != nil || closeErr != nil {
+		return errors.New("controlclient: state write failed")
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	if err = root.Rename(tmp, name); err != nil {
+		return errors.New("controlclient: state replacement failed")
+	}
+	return nil
+}

@@ -133,74 +133,96 @@ func (c *Client) Send(ctx context.Context, method, path string, body Request, id
 	} else if idempotency != "" {
 		return nil, errors.New("controlclient: unexpected idempotency key")
 	}
+	status, _, data, err := c.exchange(ctx, method, path, payload, body != nil, idempotency, "")
+	if err != nil {
+		return nil, err
+	}
+	if status >= 200 && status < 300 {
+		return data, nil
+	}
+	if !boundedJSON(data, 32) || json.Unmarshal(data, &struct{}{}) != nil {
+		return nil, errors.New("controlclient: invalid error response")
+	}
+	return nil, fmt.Errorf("controlclient: HTTP status %d", status)
+}
+
+// errOversized is a response body above 2 MiB.
+var errOversized = errors.New("controlclient: response unreadable or oversized")
+
+// exchange signs and sends one request, applies clock-skew correction and revocation, and returns any other
+// response: its status, headers and bounded body. The caller holds c.mu.
+func (c *Client) exchange(ctx context.Context, method, path string, payload []byte, hasBody bool, idempotency, ifNoneMatch string) (int, http.Header, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	key, err := c.cfg.Key(ctx)
 	if err != nil {
-		return nil, errors.New("controlclient: device key unavailable")
+		return 0, nil, nil, errors.New("controlclient: device key unavailable")
 	}
 	if len(key) != ed25519.PrivateKeySize {
-		return nil, errors.New("controlclient: invalid device key")
+		return 0, nil, nil, errors.New("controlclient: invalid device key")
 	}
 	for attempt := 0; attempt < 2; attempt++ {
 		r, err := http.NewRequestWithContext(ctx, method, c.cfg.Origin+path, bytes.NewReader(payload))
 		if err != nil {
-			return nil, errors.New("controlclient: invalid request")
+			return 0, nil, nil, errors.New("controlclient: invalid request")
 		}
 		signRequest(r, payload, c.cfg.DeviceID, key, c.cfg.Now().Add(time.Duration(c.offset)*time.Millisecond))
 		r.Header.Set("User-Agent", fmt.Sprintf("secruna/%s (%s; %s)", c.cfg.Version, c.cfg.OS, c.cfg.Arch))
-		if body != nil {
+		if hasBody {
 			r.Header.Set("Content-Type", "application/json; charset=utf-8")
 		}
 		if idempotency != "" {
 			r.Header.Set("Idempotency-Key", idempotency)
 		}
+		if ifNoneMatch != "" {
+			r.Header.Set("If-None-Match", ifNoneMatch)
+		}
 		response, err := c.http.Do(r)
 		if err != nil {
-			return nil, errors.New("controlclient: request failed")
+			return 0, nil, nil, errors.New("controlclient: request failed")
 		}
 		data, readErr := io.ReadAll(io.LimitReader(response.Body, (2<<20)+1))
 		closeErr := response.Body.Close()
 		if readErr != nil || closeErr != nil || len(data) > 2<<20 {
-			return nil, errors.New("controlclient: response unreadable or oversized")
+			return 0, nil, nil, errOversized
 		}
-		if response.StatusCode >= 200 && response.StatusCode < 300 {
-			return data, nil
+		if response.StatusCode != 401 && response.StatusCode != 403 {
+			return response.StatusCode, response.Header, data, nil
 		}
 		var problem struct {
 			Code       string `json:"code"`
 			ServerTime string `json:"server_time"`
 		}
 		if !boundedJSON(data, 32) || json.Unmarshal(data, &problem) != nil {
-			return nil, errors.New("controlclient: invalid error response")
+			return 0, nil, nil, errors.New("controlclient: invalid error response")
 		}
 		if response.StatusCode == 403 && problem.Code == "device.revoked" {
 			c.revoked = true // latch before persistence: a write failure must not allow another send
 			at := c.cfg.Now().Add(time.Duration(c.offset) * time.Millisecond).UTC().Format(time.RFC3339Nano)
 			if err = updateState(ctx, c.cfg.Home, "control/device.json", "revoked_at", at, false); err != nil {
-				return nil, errors.Join(ErrRevoked, err)
+				return 0, nil, nil, errors.Join(ErrRevoked, err)
 			}
-			return nil, ErrRevoked
+			return 0, nil, nil, ErrRevoked
 		}
 		if response.StatusCode == 401 && problem.Code == "device.clock_skew" && attempt == 0 {
 			at, err := time.Parse(time.RFC3339Nano, problem.ServerTime)
 			if err != nil {
-				return nil, errors.New("controlclient: invalid server time")
+				return 0, nil, nil, errors.New("controlclient: invalid server time")
 			}
 			delta := at.Sub(c.cfg.Now())
 			if delta > 365*24*time.Hour || delta < -365*24*time.Hour {
-				return nil, errors.New("controlclient: excessive clock correction")
+				return 0, nil, nil, errors.New("controlclient: excessive clock correction")
 			}
 			offset := delta.Milliseconds()
 			if err = updateState(ctx, c.cfg.Home, "state/sync.json", "server_time_offset_ms", offset, true); err != nil {
-				return nil, err
+				return 0, nil, nil, err
 			}
 			c.offset = offset
 			continue
 		}
-		return nil, fmt.Errorf("controlclient: HTTP status %d", response.StatusCode)
+		return response.StatusCode, response.Header, data, nil
 	}
-	return nil, errors.New("controlclient: retry exhausted")
+	return 0, nil, nil, errors.New("controlclient: retry exhausted")
 }
 
 func approvalPath(path, suffix string) bool {

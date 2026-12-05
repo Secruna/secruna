@@ -97,6 +97,7 @@ func newRoot(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) 
 
 	root.AddCommand(newLogin(ctx, stdout, stderr, b, code))
 	root.AddCommand(newLogout(ctx, stdout, stderr, b, code))
+	root.AddCommand(newSync(ctx, stdout, stderr, b, code))
 	root.AddCommand(newScan(ctx, stdout, stderr, b, code))
 	root.AddCommand(newRules(ctx, stdout, stderr, code))
 	root.AddCommand(newFeed(ctx, stdout, stderr, code))

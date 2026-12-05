@@ -43,7 +43,7 @@ func TestCommandCases(t *testing.T) {
 	}
 	// otherInvocations runs through cli.Run here; its `guard hook` case takes
 	// the hook fast path of cmd/secruna only in the traced real binary.
-	for _, name := range []string{"--help", "--version", "help", "feed", "feed status", "mcp", "mcp serve", "rules", "rules list", "rules show", "scan", "version", "login", "logout", otherInvocations} {
+	for _, name := range []string{"--help", "--version", "help", "feed", "feed status", "mcp", "mcp serve", "rules", "rules list", "rules show", "scan", "version", "login", "logout", "sync", otherInvocations} {
 		if err := documented(rows, name); err != nil {
 			t.Fatal(err)
 		}

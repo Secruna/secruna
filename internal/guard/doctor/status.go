@@ -79,12 +79,19 @@ type Status struct {
 
 // PolicyStatus is the policy member: the effective policy and the state of each layer.
 type PolicyStatus struct {
-	Name       string        `json:"name"`
-	PolicyHash string        `json:"policy_hash"`
-	Mode       string        `json:"mode"`
-	Source     string        `json:"source"`
-	Layers     []LayerStatus `json:"layers"`
-	LastError  *string       `json:"last_error"`
+	Name       string `json:"name"`
+	PolicyHash string `json:"policy_hash"`
+	Mode       string `json:"mode"`
+	Source     string `json:"source"`
+	// BundleVersion, BundleFetchedAt and MembershipValidUntil describe the held Control bundle (§14.5);
+	// absent for a local policy.
+	BundleVersion        *int64        `json:"bundle_version,omitempty"`
+	BundleFetchedAt      *string       `json:"bundle_fetched_at,omitempty"`
+	MembershipValidUntil *string       `json:"membership_valid_until,omitempty"`
+	Layers               []LayerStatus `json:"layers"`
+	LastError            *string       `json:"last_error"`
+	// SyncError is the last_error of the last secruna sync; shown in the text form only.
+	SyncError string `json:"-"`
 }
 
 // LayerStatus is one layer: org, team, repo or user, and active, absent, present_not_trusted,
@@ -506,7 +513,24 @@ func RenderStatus(s Status) string {
 			map[bool]string{true: " (" + l.State + ")"}[l.State == "invalid" || l.State == "expired"])
 	}
 	line("layers", "%s", cmp.Or(strings.Join(layers, "   "), "—"))
-	line("device", "not enrolled")
+	if p.Source == "control" && p.LastError == nil && p.BundleVersion != nil {
+		line("device", "enrolled")
+		fetched, until := "fetched —", "—"
+		if p.BundleFetchedAt != nil {
+			if t, err := time.Parse(time.RFC3339Nano, *p.BundleFetchedAt); err == nil {
+				fetched = "fetched " + ago(s.now.Sub(t))
+			}
+		}
+		if p.MembershipValidUntil != nil {
+			until = clean(*p.MembershipValidUntil)
+		}
+		line("control", "bundle %d, %s · membership valid until %s", *p.BundleVersion, fetched, until)
+		if p.SyncError != "" {
+			line("", "last sync error: %s", clean(p.SyncError))
+		}
+	} else {
+		line("device", "not enrolled")
+	}
 	b.WriteString("\n")
 	tw := tabwriter.NewWriter(&b, 0, 0, 3, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "client\tversion\tscope\thook\tlast decision\tgaps")

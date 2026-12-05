@@ -1,0 +1,253 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package cli
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/secruna/secruna/internal/controlclient"
+	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/canon"
+	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/policy/bundle"
+	"github.com/secruna/secruna/pkg/schema"
+	"github.com/secruna/secruna/pkg/sign"
+)
+
+// syncVectorEnvelopes returns the key set and the envelopes of the shared bundle vectors by id.
+func syncVectorEnvelopes(t *testing.T) (json.RawMessage, map[string][]byte) {
+	t.Helper()
+	f, err := os.Open("../../testdata/conformance/bundle-verify.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	var keyset json.RawMessage
+	out := map[string][]byte{}
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 8<<20)
+	for sc.Scan() {
+		var v struct {
+			ID       string          `json:"id"`
+			KeySet   json.RawMessage `json:"keyset"`
+			Envelope json.RawMessage `json:"envelope"`
+		}
+		if err := json.Unmarshal(sc.Bytes(), &v); err != nil {
+			t.Fatal(err)
+		}
+		if v.ID == "BV-01" {
+			keyset = v.KeySet
+		}
+		out[v.ID] = v.Envelope
+	}
+	return keyset, out
+}
+
+// sealConformance signs v with the conformance key "bundle-7" of the shared vectors, whose seed is the SHA-256
+// of a public label.
+func sealConformance(t *testing.T, payloadType string, v any) []byte {
+	t.Helper()
+	kid := "org_01jcz8p4m2n6q8r0s2t4v6w8x0-bundle-7"
+	seed := sha256.Sum256([]byte("secruna-bundle-conformance-vector-key " + kid))
+	payload, err := canon.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := sign.NewEd25519Signer(kid, ed25519.NewKeyFromSeed(seed[:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := sign.Seal(context.Background(), signer, payloadType, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return env
+}
+
+type syncRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f syncRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type statusPolicyJSON struct {
+	Policy struct {
+		PolicyHash      string  `json:"policy_hash"`
+		Source          string  `json:"source"`
+		BundleVersion   *int64  `json:"bundle_version"`
+		BundleFetchedAt *string `json:"bundle_fetched_at"`
+		Layers          []struct {
+			Layer, State string
+		} `json:"layers"`
+	} `json:"policy"`
+}
+
+// TestSyncCommandBundleStatus runs secruna sync against a fake Control: a valid new bundle changes policy_hash in
+// guard status and logs guard.policy.updated (FR-4.4); with Control unreachable for a day, guard status shows a
+// bundle age of at least 24 hours and decisions still come from the held bundle (NFR-4.1).
+func TestSyncCommandBundleStatus(t *testing.T) {
+	keyset, envs := syncVectorEnvelopes(t)
+	dir := statusHome(t)
+	home := filepath.Join(dir, ".secruna")
+	pub, _ := ed25519.NewKeyFromSeed(make([]byte, 32)).Public().(ed25519.PublicKey)
+	if err := controlclient.SaveDevice(t.Context(), home, controlclient.Device{
+		Schema: "secruna.device/v1", DeviceID: "dev_01jd3m9x7k2q4w8e6r5t1y0v9z", OrgID: "org_01jcz8p4m2n6q8r0s2t4v6w8x0", OrgName: "acme",
+		User: "Alice", ControlURL: "https://control.example.com", KeyStorage: "file", PublicKey: base64.StdEncoding.EncodeToString(pub),
+		Keyset: keyset, Label: "acme", SyncTimer: "declined", EnrolledAt: "2026-11-22T14:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var e struct{ Payload []byte }
+	if err := json.Unmarshal(envs["BV-01"], &e); err != nil {
+		t.Fatal(err)
+	}
+	var next bundle.Bundle
+	if err := json.Unmarshal(e.Payload, &next); err != nil {
+		t.Fatal(err)
+	}
+	next.BundleVersion = 13
+	next.Rollout[0].Overlays = map[string]string{} // the payments stage without its overlay: another policy_hash
+	v13 := sealConformance(t, bundle.BundlePayloadType, &next)
+
+	var now time.Time
+	bundleBody := envs["BV-01"]
+	unreachable := false
+	ctx := withSyncDeps(t.Context(), syncDeps{
+		now:    func() time.Time { return now },
+		jitter: func() float64 { return 0 },
+		key: func(context.Context) (ed25519.PrivateKey, error) {
+			return ed25519.NewKeyFromSeed(make([]byte, 32)), nil
+		},
+		transport: syncRoundTrip(func(r *http.Request) (*http.Response, error) {
+			if unreachable {
+				return nil, errors.New("no route to host")
+			}
+			body := envs["BV-04"]
+			if r.URL.Path == "/v1/device/bundle" {
+				body = bundleBody
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(body)), Request: r}, nil
+		}),
+	})
+	runSync := func(at time.Time, reason string) int {
+		t.Helper()
+		now = at
+		var stdout, stderr bytes.Buffer
+		return Run(ctx, []string{"sync", "--home", home, "--reason", reason}, &stdout, &stderr, Build{Version: "0.1.0"})
+	}
+	status := func(at time.Time, args ...string) string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code := ExitOK
+		cmd := guardStatusCommand(ctx, &stdout, &stderr, Build{Version: "0.1.0"}, &code, func() time.Time { return at })
+		cmd.SetArgs(args)
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		return stdout.String()
+	}
+	policyOf := func(at time.Time) statusPolicyJSON {
+		t.Helper()
+		raw := status(at, "--json")
+		if err := validateGuardStatus([]byte(raw)); err != nil {
+			t.Fatalf("status JSON does not match its schema: %v\n%s", err, raw)
+		}
+		var s statusPolicyJSON
+		if err := json.Unmarshal([]byte(raw), &s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	t0 := time.Date(2026, 11, 22, 15, 0, 0, 0, time.UTC)
+	if code := runSync(t0, "login"); code != ExitOK {
+		t.Fatalf("first sync exit %d", code)
+	}
+	first := policyOf(t0.Add(time.Minute)).Policy
+	if first.Source != "control" || first.BundleVersion == nil || *first.BundleVersion != 12 || first.BundleFetchedAt == nil || *first.BundleFetchedAt != "2026-11-22T15:00:00.000Z" {
+		t.Fatalf("status after the first bundle = %+v", first)
+	}
+
+	bundleBody = v13
+	t1 := t0.Add(10 * time.Minute)
+	if code := runSync(t1, "manual"); code != ExitOK {
+		t.Fatalf("second sync exit %d", code)
+	}
+	second := policyOf(t1).Policy
+	if second.PolicyHash == first.PolicyHash || second.BundleVersion == nil || *second.BundleVersion != 13 {
+		t.Fatalf("a valid new bundle did not change policy_hash: %+v then %+v", first, second)
+	}
+	updates := guardEvents(t, home, "guard.policy.updated")
+	if len(updates) != 2 || updates[1].Lifecycle == nil || updates[1].Lifecycle.PolicyHash != second.PolicyHash || updates[1].Lifecycle.PreviousPolicyHash != first.PolicyHash {
+		t.Fatalf("guard.policy.updated events = %+v", updates)
+	}
+
+	unreachable = true
+	day := t1.Add(25 * time.Hour)
+	if code := runSync(day, "timer"); code == ExitOK {
+		t.Fatal("a sync with Control unreachable reported success")
+	}
+	offline := policyOf(day).Policy
+	fetched, err := time.Parse(time.RFC3339Nano, *offline.BundleFetchedAt)
+	if err != nil || day.Sub(fetched) < 24*time.Hour || offline.PolicyHash != second.PolicyHash || offline.Source != "control" {
+		t.Fatalf("status after a day offline = %+v (%v)", offline, err)
+	}
+	if text := status(day); !strings.Contains(text, "bundle 13, fetched 1 d ago") || !strings.Contains(text, "last sync error") {
+		t.Fatalf("status text does not show the Control state:\n%s", text)
+	}
+	compiled, held, err := heldPolicy(ctx, home)
+	if err != nil || held.Bundle == nil || held.Bundle.BundleVersion != 13 || compiled.PolicyHash != second.PolicyHash {
+		t.Fatalf("held policy = %v, %v", held.Bundle, err)
+	}
+	pctx := action.PathContext{OS: "linux", Home: "/home/alice"}
+	scopes, err := action.NewScopes(pctx, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := compiled.Bind(policy.Sets{Builtin: scopes, Paths: pctx}); err != nil {
+		t.Fatal(err)
+	}
+	d := compiled.Evaluate(policy.Subject{
+		Action: &action.Action{Kind: "file_read", Paths: []schema.PathRef{{Path: "/home/alice/.ssh/id_ed25519", Op: "read", Source: "tool_input"}}, Session: schema.Session{Mode: "interactive"}},
+		Now:    day,
+	})
+	if d.Decision != "blocked" || d.RuleID != "org/protect-secrets" {
+		t.Fatalf("decision under the held bundle = %s by %s", d.Decision, d.RuleID)
+	}
+}
+
+// guardEvents returns the records of type typ in the local event log of home, in order.
+func guardEvents(t *testing.T, home, typ string) []schema.Event {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(home, "events", "*.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []schema.Event
+	for _, name := range files {
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range bytes.SplitSeq(bytes.TrimSpace(raw), []byte("\n")) {
+			var r schema.Event
+			if json.Unmarshal(line, &r) == nil && r.Type == typ {
+				out = append(out, r)
+			}
+		}
+	}
+	return out
+}

@@ -111,6 +111,10 @@ func cases(command string) ([]invocation, error) {
 		}, nil
 	case "logout":
 		return []invocation{{args: []string{"logout"}, code: 2, await: "must be run by a person"}}, nil
+	case "sync":
+		// The fixture home is not enrolled: refused before any request.
+		// TestControlRequestRecording records the fetches of an enrolled device.
+		return []invocation{{args: []string{"sync", "--reason", "timer"}, code: 1, await: "secruna sync: controlclient: state unavailable"}}, nil
 	case "feed update":
 		return []invocation{{args: []string{"feed", "update"}, code: 2}}, nil
 	case "rules show":

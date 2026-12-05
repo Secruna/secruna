@@ -1,0 +1,196 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package cli
+
+import (
+	"cmp"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/secruna/secruna/internal/controlclient"
+	"github.com/secruna/secruna/internal/guard/apply"
+	"github.com/secruna/secruna/internal/guard/selfprotect"
+	"github.com/secruna/secruna/internal/platform/keychain"
+	"github.com/secruna/secruna/pkg/event"
+	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/schema"
+)
+
+// syncDeps replaces the clock, the jitter, the device key and the transport of secruna sync in tests.
+type syncDeps struct {
+	now       func() time.Time
+	jitter    func() float64
+	key       func(context.Context) (ed25519.PrivateKey, error)
+	transport http.RoundTripper
+}
+
+type syncDepsKey struct{}
+
+func withSyncDeps(ctx context.Context, d syncDeps) context.Context {
+	return context.WithValue(ctx, syncDepsKey{}, d)
+}
+
+// newSync is secruna sync (guard-runtime §14.4): fetch, verify and apply the membership and the bundle.
+func newSync(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) *cobra.Command {
+	var reason, home string
+	var background bool
+	c := &cobra.Command{
+		Use:   "sync",
+		Short: "Fetch, verify and apply the signed membership and policy bundle from Control",
+		Long: "Fetches the membership document and, when due, the policy bundle from Control, verifies both against the\n" +
+			"pinned key set and applies them. A document that fails verification is not applied: the held one stays in\n" +
+			"force. Exits 0 at once when another sync is running; exits 1 when Control could not be reached or a document\n" +
+			"was rejected.",
+		Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			*code = runSync(ctx, cmp.Or(home, secrunaHome()), reason, stdout, stderr, b)
+			return nil
+		},
+	}
+	c.Flags().StringVar(&reason, "reason", "manual", "Why the sync runs: hook, session_start, immediate, timer, manual or login")
+	c.Flags().StringVar(&home, "home", "", "Secruna home directory (default ~/.secruna)")
+	c.Flags().BoolVar(&background, "background", false, "Run without output, as started by the hook or the scheduled job")
+	return c
+}
+
+func runSync(ctx context.Context, home, reason string, _, stderr io.Writer, b Build) int {
+	if home == "" || !slices.Contains([]string{"hook", "session_start", "immediate", "timer", "manual", "login"}, reason) {
+		_, _ = io.WriteString(stderr, "secruna sync: no home directory or an unknown --reason\n")
+		return ExitUsage
+	}
+	version := cmp.Or(strings.TrimPrefix(b.Version, "v"), "0.0.0-dev")
+	d, _ := ctx.Value(syncDepsKey{}).(syncDeps)
+	if d.now == nil {
+		d.now, d.jitter = time.Now, func() float64 {
+			var b [8]byte
+			_, _ = rand.Read(b[:]) // crypto/rand.Read does not fail (Go 1.24)
+			return float64(binary.BigEndian.Uint64(b[:])>>11) / (1 << 53)
+		}
+		d.key = func(ctx context.Context) (ed25519.PrivateKey, error) {
+			device, err := controlclient.ReadDevice(ctx, home)
+			if err != nil {
+				return nil, err
+			}
+			key, _, err := keychain.Load(ctx, keychain.PurposeSync, keychain.Options{Home: home, Account: device.DeviceID})
+			return key, err
+		}
+	}
+	guardVersion, _, _ := strings.Cut(version, "-")
+	err := controlclient.Sync(ctx, controlclient.SyncConfig{
+		Home: home, Version: version, OS: runtime.GOOS, Arch: runtime.GOARCH, Reason: reason, GuardVersion: guardVersion,
+		Now: d.now, Jitter: d.jitter, Key: d.key, Transport: d.transport, Builtin: mustBuiltin(),
+		Log: func(ctx context.Context, build func(event.Envelope) (event.Record, error)) error {
+			return appendGuardEvent(ctx, home, version, d.now, build)
+		},
+		Compile: func(_ context.Context, held controlclient.Held) (string, error) {
+			c, err := compileHeld(held, home)
+			if err != nil {
+				return "", err
+			}
+			return c.PolicyHash, nil
+		},
+		FlushLog:     func(context.Context) error { return flushNewestLog(home) },
+		Housekeeping: func(ctx context.Context) error { syncTamperCheck(ctx, home, version, d.now); return nil },
+	})
+	switch {
+	case err == nil || errors.Is(err, controlclient.ErrSyncBusy):
+		return ExitOK
+	case errors.Is(err, controlclient.ErrRejected):
+		_, _ = io.WriteString(stderr, "secruna sync: a fetched document failed verification; the held policy stays in force\n")
+	default:
+		_, _ = fmt.Fprintf(stderr, "secruna sync: %v\n", err)
+	}
+	return ExitFindings
+}
+
+// syncTamperCheck is the tamper check of housekeeping (guard-runtime §14.4 step 8, §10.4); its findings are logged
+// by the check itself.
+func syncTamperCheck(ctx context.Context, home, version string, now func() time.Time) {
+	userHome, _ := os.UserHomeDir()
+	_, _ = selfprotect.Check(ctx, selfprotect.Options{
+		Home: home, UserHome: userHome, Trigger: selfprotect.TriggerSync, Version: version, Now: now, NewID: newEventID,
+		Settings: apply.TamperSettings(),
+		Append: func(ctx context.Context, rec schema.Event) error {
+			return appendGuardEvent(ctx, home, version, now, func(event.Envelope) (event.Record, error) { return rec, nil })
+		},
+	})
+}
+
+// flushNewestLog fsyncs the newest daily file of the event log (guard-runtime §14.4 step 3).
+func flushNewestLog(home string) error {
+	files, err := filepath.Glob(filepath.Join(home, "events", "*.jsonl"))
+	if err != nil || len(files) == 0 {
+		return err
+	}
+	slices.Sort(files)
+	f, err := os.OpenFile(files[len(files)-1], os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
+}
+
+// heldPolicy compiles the effective policy of the held, verified bundle; nil without a bundle.
+func heldPolicy(ctx context.Context, home string) (*policy.Compiled, controlclient.Held, error) {
+	held, err := controlclient.ReadHeld(ctx, home)
+	if err != nil || held.Bundle == nil {
+		return nil, held, err
+	}
+	c, err := compileHeld(held, home)
+	return c, held, err
+}
+
+// compileHeld compiles the documents of the selected stage, in the stage mode, with the user policy when present
+// (policy-language C.6).
+func compileHeld(held controlclient.Held, home string) (*policy.Compiled, error) {
+	sel := held.Stage
+	if sel == nil {
+		return nil, errors.New("the held bundle has no stage for this device")
+	}
+	inputs := []policy.Input{{Data: []byte(sel.OrgPolicy.Content), File: sel.OrgPolicy.ID, Layer: policy.LayerOrg}}
+	for _, d := range sel.Overlays {
+		inputs = append(inputs, policy.Input{Data: []byte(d.Content), File: d.ID, Layer: policy.LayerTeam, Team: d.TeamName})
+	}
+	user, err := os.ReadFile(filepath.Join(home, "policy.yaml")) //nolint:gosec // G304: the designed policy path.
+	switch {
+	case err == nil:
+		inputs = append(inputs, policy.Input{Data: user, File: "policy.yaml", Layer: policy.LayerUser})
+	case !errors.Is(err, os.ErrNotExist):
+		return nil, errors.New("the user policy cannot be read")
+	}
+	if !policy.Validate(inputs, policy.CheckOptions{Builtin: mustBuiltin(), Enrolled: true}).Valid {
+		return nil, errors.New("the effective policy does not validate")
+	}
+	sources := make([]policy.Source, 0, len(inputs))
+	digests := map[string]string{}
+	for _, in := range inputs {
+		doc, err := policy.Parse(in.Data, policy.Options{File: in.File, Layer: in.Layer})
+		if err != nil {
+			return nil, errors.New("the effective policy does not parse")
+		}
+		sources = append(sources, policy.Source{Doc: doc, Team: in.Team})
+		digests[in.File] = policy.Digest(in.Data)
+	}
+	c, err := policy.Compile(policy.Merge(sources, policy.MergeOptions{StageMode: policy.Mode(sel.Mode)}), policy.CompileOptions{
+		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: digests,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("the effective policy cannot be compiled: %w", err)
+	}
+	return c, nil
+}
