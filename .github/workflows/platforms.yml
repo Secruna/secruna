@@ -285,7 +285,8 @@ jobs:
         run: go build -trimpath -o "$RUNNER_TEMP/build/" ./cmd/secruna
       # Required (NFR-1.5): secruna.exe scans a fixture repository and a fixture user profile
       # (%USERPROFILE%, %APPDATA%); exit code, findings and "/" in every location.path. A failure
-      # fails this job, so the platform gate and a release that requires this workflow.
+      # fails this job, so the platform gate and the job `platforms` of release.yml, which every
+      # publishing job of the release needs.
       - name: "Scan: end-to-end smoke test (required)"
         shell: bash
         run: |

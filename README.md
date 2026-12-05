@@ -108,15 +108,18 @@ platform repository.
 Windows 10 22H2 and later and Windows 11 (x86_64) are tier 2 for Scan v0.1 (NFR-0.3, NFR-1.5). The Windows job of
 `.github/workflows/platforms.yml` builds `secruna.exe`, runs the unit suite and runs one end-to-end smoke test
 (`internal/cli/windows_smoke_test.go`) on a fixture repository and on a fixture user profile found through
-`%USERPROFILE%` and `%APPDATA%`. The smoke test must pass; a failure of the rest of the unit suite is listed in the job
-summary and does not block a v0.1 release.
+`%USERPROFILE%` and `%APPDATA%`. A failure of the smoke test fails that job. The release workflow
+(`.github/workflows/release.yml`, job `platforms`) calls `platforms.yml` on the release commit, and its publishing jobs
+need that job. A failure of the unit tests outside the Guard suites (`pkg/...`, `internal/guard/...`) is listed in the
+job summary and does not fail the job.
 
 Known gaps:
 
 1. Registry and Group Policy sources are not read: a report without findings says nothing about managed policy kept
    in the registry (`HKLM\SOFTWARE\Policies\…`) or set by Group Policy (What Scan cannot see).
 2. Windows binaries carry no Authenticode signature in v0.1.
-3. WSL counts as Linux: Scan run inside WSL reads the Linux locations and not the Windows side (`/mnt/c/…`).
+3. WSL counts as Linux: inside WSL, use the Linux build of Scan. Scan has no WSL-specific discovery of the Windows
+   profile under `/mnt/c/…`; to scan the Windows side, run `secruna.exe` on Windows.
 4. Windows is planned to become tier 1 with Scan v0.2.
 
 Unit tests that fail on Windows, each with its issue: none recorded yet. The Windows job has not run on a hosted
