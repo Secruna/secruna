@@ -25,8 +25,8 @@ const testChainID = "0190f3a2-7b1c-7d4e-8f00-0123456789ab"
 func testMidnight() time.Time { return time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC) }
 
 // fakeAppend stands in for one hook process: it appends one record to home's log with the clock at
-// now, the way the hook does with SECRUNA_TEST_NOW, and returns its id counter.
-func fakeAppend(ctx context.Context, home string, now time.Time, n int64, code string) error {
+// now, the way the hook does with SECRUNA_TEST_NOW; id is the record's tool_use_id ("" for none).
+func fakeAppend(ctx context.Context, home string, now time.Time, n int64, code, id string) error {
 	l, err := eventlog.Open(eventlog.Config{
 		Home: home, ChainID: testChainID, OS: "linux", Version: "0.1.0-test",
 		Now: func() time.Time { return now }, NewID: func() string { return fmt.Sprintf("evt_%026d", n) },
@@ -39,6 +39,8 @@ func fakeAppend(ctx context.Context, home string, now time.Time, n int64, code s
 	if err != nil {
 		return err
 	}
+
+	rec.ToolUseID = id
 
 	return l.Append(ctx, rec)
 }
@@ -56,7 +58,7 @@ func testConcurrency(t *testing.T, hold func(n int) []time.Duration, skip int) c
 			if c.N == skip {
 				return hold(c.N), nil // a lost record: the hook answered but wrote nothing
 			}
-			if err := fakeAppend(ctx, home, c.Now, ids.Add(1), "bench."+strings.ToLower(c.Event)); err != nil {
+			if err := fakeAppend(ctx, home, c.Now, ids.Add(1), "bench."+strings.ToLower(c.Event), benchID(c.N)); err != nil {
 				return nil, err
 			}
 			return hold(c.N), nil
@@ -66,6 +68,23 @@ func testConcurrency(t *testing.T, hold func(n int) []time.Duration, skip int) c
 }
 
 func oneMS(int) []time.Duration { return []time.Duration{time.Millisecond} }
+
+// benchID is the tool_use_id of call n as hookPayload writes it.
+func benchID(n int) string { return fmt.Sprintf("toolu_bench_%07d", n) }
+
+// alsoAppend makes call `at` append a second record, with tool_use_id id, after its own.
+func alsoAppend(at int, id string) func(*testing.T, *concurrencyConfig) {
+	return func(_ *testing.T, c *concurrencyConfig) {
+		spawn := c.Spawn
+		c.Spawn = func(ctx context.Context, call hookCall) ([]time.Duration, error) {
+			h, err := spawn(ctx, call)
+			if err != nil || call.N != at {
+				return h, err
+			}
+			return append(h, time.Millisecond), fakeAppend(ctx, c.Home, call.Now, int64(1_000_000+at), "bench.extra", id)
+		}
+	}
+}
 
 func TestConcurrencyPassesOnAnIntactLogAcrossMidnight(t *testing.T) {
 	t.Parallel()
@@ -130,6 +149,16 @@ func TestConcurrencyNegativeControls(t *testing.T) {
 				return h, err
 			}
 		}, expect: "1 hooks wrote no lock hold line"},
+		// The totals hold (100 records, 100 hold times) while one call lost its record (§20.3).
+		{name: "a lost record hidden by a second record of another call", hold: oneMS, skip: 7, mod: alsoAppend(8, benchID(8)), expect: "1 calls without a record (first: call 7)"},
+		{name: "a lost record hidden by a record of no call", hold: oneMS, skip: 7, mod: alsoAppend(8, ""), expect: "1 records of no benchmark call"},
+		{name: "a seq gap inside a daily file", hold: oneMS, skip: -1, after: dropSecondLine, expect: "seq gap after seq 1"},
+		{name: "an append without its hold time", hold: func(n int) []time.Duration {
+			if n == 9 {
+				return nil
+			}
+			return []time.Duration{time.Millisecond}
+		}, skip: -1, expect: "hold times of 99 appends, want one per record (100)"},
 		{name: "verify fails", hold: oneMS, skip: -1, mod: func(_ *testing.T, c *concurrencyConfig) {
 			c.Verify = func(context.Context) (string, int, error) { return "chain broken at seq 3: hash_mismatch", 1, nil }
 		}, expect: "guard log --verify"},
@@ -164,6 +193,27 @@ func TestConcurrencyNegativeControls(t *testing.T) {
 				t.Fatalf("violations %q do not name %q", v, tc.expect)
 			}
 		})
+	}
+}
+
+// dropSecondLine removes the second record of the oldest daily file: a hole in seq inside one file.
+func dropSecondLine(t *testing.T, home string) {
+	t.Helper()
+
+	files, err := filepath.Glob(filepath.Join(home, "events", "*.jsonl"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no daily file: %v", err)
+	}
+
+	raw, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+
+	lines := bytes.SplitAfter(raw, []byte("\n"))
+	raw = bytes.Join(append(lines[:1:1], lines[2:]...), nil)
+	if err := os.WriteFile(files[0], raw, 0o600); err != nil { //nolint:gosec // G703: a daily file of the test's own temporary log
+		t.Fatalf("write: %v", err)
 	}
 }
 
@@ -238,6 +288,12 @@ func TestParseHolds(t *testing.T) {
 		t.Fatalf("parseHolds = %v, %v; want [1.2µs 3.4µs]", ok, err)
 	}
 
+	// The appends after the answer (maintenance) come on their own line and count too.
+	ok, err = parseHolds([]byte(`{"lock_hold_ns":[1200]}` + "\n" + `{"lock_hold_after_ns":[3400,5600]}` + "\n"))
+	if err != nil || len(ok) != 3 || ok[0] != 1200 || ok[1] != 3400 || ok[2] != 5600 {
+		t.Fatalf("parseHolds with an after line = %v, %v; want [1.2µs 3.4µs 5.6µs]", ok, err)
+	}
+
 	for _, bad := range []string{
 		"",
 		"no line here\n",
@@ -247,6 +303,9 @@ func TestParseHolds(t *testing.T) {
 		`{"lock_hold_ns":[99000000000]}`,
 		`{"lock_hold_ns":[1]}` + "\n" + `{"lock_hold_ns":[1]}`,
 		`{"lock_hold_ns":[` + strings.Repeat("1,", 100) + `1]}`,
+		`{"lock_hold_after_ns":[1]}`,
+		`{"lock_hold_ns":[1]}` + "\n" + `{"lock_hold_after_ns":[1]}` + "\n" + `{"lock_hold_after_ns":[1]}`,
+		`{"lock_hold_ns":[1]}` + "\n" + `{"lock_hold_after_ns":[0]}`,
 	} {
 		if got, err := parseHolds([]byte(bad)); err == nil {
 			t.Errorf("parseHolds(%.40q) = %v, want an error", bad, got)

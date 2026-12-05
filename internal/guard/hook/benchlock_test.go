@@ -11,7 +11,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -275,6 +277,91 @@ func TestBenchlockWritesHoldTimes(t *testing.T) {
 
 	if got, want := stderr.String(), `{"lock_hold_ns":[]}`+"\n"; got != want {
 		t.Fatalf("stderr = %q, want %q", got, want)
+	}
+}
+
+// fakeHolds is a log's hold-time accessor whose values the test sets; this unit-test build has no
+// benchlock tag, so a real log measures nothing.
+type fakeHolds struct {
+	mu sync.Mutex
+	d  []time.Duration
+}
+
+func (f *fakeHolds) Holds() []time.Duration {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.d)
+}
+
+func (f *fakeHolds) add(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.d = append(f.d, d)
+}
+
+// TestBenchlockHoldValuesReachStderr: the hold times the log measured are the ones on the line, in
+// order; a seam that dropped or replaced them fails here, not only in the benchmark run.
+func TestBenchlockHoldValuesReachStderr(t *testing.T) {
+	t.Parallel()
+
+	src := &fakeHolds{d: []time.Duration{3 * time.Millisecond, 1500 * time.Microsecond}}
+	var stderr bytes.Buffer
+	withBenchlock(true, &stderr, pipelineInputs{env: testNowEnv(""), now: realNow}, func(in pipelineInputs) answer {
+		in.opened(src)
+		return answer{}
+	})
+
+	if got, want := stderr.String(), `{"lock_hold_ns":[3000000,1500000]}`+"\n"; got != want {
+		t.Fatalf("stderr = %q, want %q", got, want)
+	}
+}
+
+// TestBenchlockMeasuresAppendsAfterTheAnswer: an append of the maintenance that runs after the answer
+// (tamper, retention) reaches stderr on its own line once that work ends; work that appends nothing
+// adds no line. A build without benchlock writes nothing either way.
+func TestBenchlockMeasuresAppendsAfterTheAnswer(t *testing.T) {
+	t.Parallel()
+
+	for _, appends := range []bool{true, false} {
+		src := &fakeHolds{d: []time.Duration{time.Millisecond}}
+		ran := false
+		var stderr bytes.Buffer
+		out := withBenchlock(true, &stderr, pipelineInputs{env: testNowEnv(""), now: realNow}, func(in pipelineInputs) answer {
+			in.opened(src)
+			return answer{after: func() {
+				ran = true
+				if appends {
+					src.add(2 * time.Millisecond)
+				}
+			}}
+		})
+
+		first := `{"lock_hold_ns":[1000000]}` + "\n"
+		if stderr.String() != first {
+			t.Fatalf("before the maintenance: stderr = %q, want %q", stderr.String(), first)
+		}
+
+		if out.after == nil {
+			t.Fatal("the seam dropped the maintenance of the answer")
+		}
+		out.after()
+
+		want := first
+		if appends {
+			want += `{"lock_hold_after_ns":[2000000]}` + "\n"
+		}
+		if !ran || stderr.String() != want {
+			t.Fatalf("maintenance appends %v: ran %v, stderr = %q, want %q", appends, ran, stderr.String(), want)
+		}
+	}
+
+	var stderr bytes.Buffer
+	out := withBenchlock(false, &stderr, pipelineInputs{env: testNowEnv(""), now: realNow}, func(pipelineInputs) answer {
+		return answer{after: func() {}}
+	})
+	out.after()
+	if stderr.Len() != 0 {
+		t.Fatalf("a build without benchlock wrote %q, want nothing", stderr.String())
 	}
 }
 

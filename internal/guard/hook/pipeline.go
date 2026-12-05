@@ -41,8 +41,8 @@ type pipelineInputs struct {
 	now       func() time.Time
 	newID     func() string
 	timings   *stepTimes
-	opened    func(*eventlog.Log) // set by the benchlock seam (benchlock.go)
-	tearPause time.Duration       // set by the benchlock seam (benchlock.go)
+	opened    func(holdSource) // set by the benchlock seam (benchlock.go)
+	tearPause time.Duration    // set by the benchlock seam (benchlock.go)
 }
 
 func pipeline(inv Invocation, env func(string) string, version string, timings *stepTimes, known *failures) answer {

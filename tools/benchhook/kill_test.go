@@ -58,7 +58,7 @@ func testKill(t *testing.T, kills int) killConfig {
 	return killConfig{
 		Kills: kills, Workers: 1, MaxDelay: 30 * time.Millisecond, Seed: 1, Home: home,
 		Spawn: func(ctx context.Context, n int, _ time.Duration) (bool, error) {
-			if err := fakeAppend(ctx, home, killDay(), ids.Add(1), "bench.kill"); err != nil {
+			if err := fakeAppend(ctx, home, killDay(), ids.Add(1), "bench.kill", ""); err != nil {
 				return false, err
 			}
 			if n%3 != 0 {
@@ -68,7 +68,7 @@ func testKill(t *testing.T, kills int) killConfig {
 			return true, nil
 		},
 		Final: func(ctx context.Context) error {
-			return fakeAppend(ctx, home, killDay(), ids.Add(1), "bench.final") // runs recovery under the lock
+			return fakeAppend(ctx, home, killDay(), ids.Add(1), "bench.final", "") // runs recovery under the lock
 		},
 		Verify: verifyLog(home),
 	}

@@ -14,9 +14,11 @@
 # The jobs concurrency-linux and concurrency-macos (guard-runtime.md §20.3, NFR-3.5) run
 # `benchhook concurrency`: 16 workers × 1,000 hooks of a secruna built with -tags benchlock,testkeys
 # against one SECRUNA_HOME across a simulated UTC midnight; they fail unless the log holds exactly
-# 16,000 records in two daily files with no duplicate seq, the chain verifies, and the lock hold time
-# is p99 <= 5 ms and max <= 20 ms. Then `benchhook kill` ends at least 200 hooks with SIGKILL and fails
-# unless the chain verifies after recovery (§8.6).
+# 16,000 records, one per call, in at least two daily files with consecutive seq and no duplicate,
+# the chain verifies (eventlog.Verify, the check behind `guard log --verify`), every append reported
+# a lock hold time and the hold time is p99 <= 5 ms and max <= 20 ms. Then `benchhook kill` ends at
+# least 200 hooks with SIGKILL (benchlock hooks pause inside each write so that kills tear lines) and
+# fails unless at least one torn tail was recovered (§8.6) and the chain then verifies.
 #
 # The job bench-scan (scan-engine.md §11.3, NFR-1.1, NFR-0.5, NFR-0.16) runs
 # tools/repo-checks/bench/run.sh ci, the same script as `make bench`: it generates bench-10k and

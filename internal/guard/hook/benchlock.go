@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/pkg/sign/keysets"
 )
 
@@ -80,10 +79,26 @@ func testTearPause(env func(string) string) (time.Duration, error) {
 	return d, nil
 }
 
+// holdSource is the log's accessor of its lock hold times (*eventlog.Log).
+type holdSource interface{ Holds() []time.Duration }
+
+// writeHolds writes holds to stderr as one JSON line {"<key>":[ns,…]}.
+func writeHolds(stderr io.Writer, key string, holds []time.Duration) {
+	ns := make([]int64, 0, len(holds))
+	for _, d := range holds {
+		ns = append(ns, d.Nanoseconds())
+	}
+	raw, err := json.Marshal(map[string][]int64{key: ns})
+	if err == nil {
+		_, _ = stderr.Write(append(raw, '\n')) // measurement output only; the answer is unchanged
+	}
+}
+
 // withBenchlock runs the pipeline. In a benchlock build (on) it sets the clock from SECRUNA_TEST_NOW
 // and the split-write pause from SECRUNA_TEST_TEAR_PAUSE (unparsable: input_invalid, which blocks)
 // and, after the pipeline appended, writes the log's lock hold times to stderr as one JSON line
-// {"lock_hold_ns":[…]}.
+// {"lock_hold_ns":[…]}. The holds of appends in the maintenance after the answer follow, once it
+// ends, on a line {"lock_hold_after_ns":[…]}.
 func withBenchlock(on bool, stderr io.Writer, in pipelineInputs, run func(pipelineInputs) answer) answer {
 	if !on {
 		return run(in)
@@ -98,20 +113,21 @@ func withBenchlock(on bool, stderr io.Writer, in pipelineInputs, run func(pipeli
 	}
 	in.now = now
 	in.tearPause = pause
-	var log *eventlog.Log
-	in.opened = func(l *eventlog.Log) { log = l }
+	var log holdSource
+	in.opened = func(l holdSource) { log = l }
 	out := run(in)
-	holds := []int64{}
+	var holds []time.Duration
 	if log != nil {
-		for _, d := range log.Holds() {
-			holds = append(holds, d.Nanoseconds())
-		}
+		holds = log.Holds()
 	}
-	raw, err := json.Marshal(struct {
-		LockHoldNS []int64 `json:"lock_hold_ns"`
-	}{holds})
-	if err == nil {
-		_, _ = stderr.Write(append(raw, '\n')) // measurement output only; the answer is unchanged
+	writeHolds(stderr, "lock_hold_ns", holds)
+	if after := out.after; after != nil && log != nil {
+		out.after = func() {
+			after()
+			if later := log.Holds(); len(later) > len(holds) {
+				writeHolds(stderr, "lock_hold_after_ns", later[len(holds):])
+			}
+		}
 	}
 	return out
 }

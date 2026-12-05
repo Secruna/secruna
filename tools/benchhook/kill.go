@@ -195,7 +195,7 @@ func killCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	kills := fs.Int("kills", 200, "hooks to end with SIGKILL")
 	workers := fs.Int("workers", 8, "parallel goroutines")
-	maxDelay := fs.Duration("max-delay", 0, "each hook is killed after a delay below this (0: 1.5 × the slowest of 5 unkilled hooks)")
+	maxDelay := fs.Duration("max-delay", 0, "each hook is killed after a delay below this (0: 1.5 × the slowest of unkilled hooks 2-5; hook 1 warms the policy cache)")
 	tearPause := fs.Duration("tear-pause", defaultTearPause, "split-write pause in benchlock hooks (0 to 1s)")
 	seed := fs.Uint64("seed", 1, "seed of the kill delays")
 	binary := fs.String("binary", "", "the secruna binary (default: build one with -tags "+hookBuildTags+")")

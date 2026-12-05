@@ -34,6 +34,7 @@ const (
 	maxHoldsPerLine = 64
 	maxLogLine      = 64 << 10 // a stored record is at most 16 KiB (§8.6 step 1)
 	holdLinePrefix  = `{"lock_hold_ns":`
+	holdAfterPrefix = `{"lock_hold_after_ns":`
 	hookBuildTags   = "benchlock,testkeys" // benchlock: hold times; testkeys: SECRUNA_TEST_NOW (SEC-7)
 )
 
@@ -72,7 +73,7 @@ func hookPayload(event string, n int) []byte {
 	p := map[string]any{
 		"session_id": "4f1c2a90-7b3e-4d1a-9c55-2e8f0a6b0001", "transcript_path": "/home/alice/.claude/transcript-01.jsonl",
 		"cwd": "/home/alice/src/acme-app", "permission_mode": "default", "hook_event_name": event, "tool_name": "Bash",
-		"tool_input": map[string]any{"command": "npm test"}, "tool_use_id": fmt.Sprintf("toolu_bench_%07d", n),
+		"tool_input": map[string]any{"command": "npm test"}, "tool_use_id": toolUseID(n),
 	}
 	if event == "PostToolUse" {
 		p["tool_response"], p["duration_ms"] = map[string]string{"stdout": "ok"}, 41
@@ -86,6 +87,9 @@ func hookPayload(event string, n int) []byte {
 	return raw
 }
 
+// toolUseID is the tool_use_id of call n; its records carry it.
+func toolUseID(n int) string { return fmt.Sprintf("toolu_bench_%07d", n) }
+
 // logFile is one daily file of the log: its record count and its first and last seq.
 type logFile struct {
 	Name        string `json:"name"`
@@ -95,10 +99,14 @@ type logFile struct {
 
 // logScan is what scanLog reads from the daily files.
 type logScan struct {
-	Files        []logFile `json:"files"`
-	Records      int       `json:"records"`
-	DuplicateSeq int       `json:"duplicate_seq"`
-	TornTails    int       `json:"torn_tails"` // guard.error log.torn_tail records: recoveries of §8.6 step 5
+	Files        []logFile      `json:"files"`
+	Records      int            `json:"records"`
+	DuplicateSeq int            `json:"duplicate_seq"`
+	TornTails    int            `json:"torn_tails"` // guard.error log.torn_tail records: recoveries of §8.6 step 5
+	SeqGaps      int            `json:"seq_gaps"`   // records whose seq is not the previous record's + 1
+	FirstGap     int64          `json:"first_gap"`  // the seq before the first gap
+	Calls        map[string]int `json:"-"`          // records per tool_use_id ("" for a record of none)
+	lastSeq      *int64
 }
 
 // concurrencyReport is the outcome of one run.
@@ -188,8 +196,14 @@ func concurrencyViolations(rep concurrencyReport) []string {
 		v = append(v, fmt.Sprintf("%d records, want %d", rep.Records, want))
 	}
 
+	v = append(v, callViolations(rep.logScan, want)...)
+
 	if rep.DuplicateSeq > 0 {
 		v = append(v, fmt.Sprintf("%d duplicate seq", rep.DuplicateSeq))
+	}
+
+	if rep.SeqGaps > 0 {
+		v = append(v, fmt.Sprintf("seq not consecutive at %d record(s): first seq gap after seq %d", rep.SeqGaps, rep.FirstGap))
 	}
 
 	if len(rep.Files) < 2 {
@@ -208,8 +222,8 @@ func concurrencyViolations(rep concurrencyReport) []string {
 		v = append(v, fmt.Sprintf("%d hooks wrote no lock hold line (deadline, crash or not a benchlock build)", rep.Unmeasured))
 	}
 
-	if rep.Hold.N != want {
-		v = append(v, fmt.Sprintf("hold times of %d appends, want %d (the hook must be built with -tags %s)", rep.Hold.N, want, hookBuildTags))
+	if rep.Hold.N != rep.Records {
+		v = append(v, fmt.Sprintf("hold times of %d appends, want one per record (%d); the hook must be built with -tags %s", rep.Hold.N, rep.Records, hookBuildTags))
 	}
 
 	if rep.Hold.N > 0 && rep.Hold.P99 > holdP99LimitMS {
@@ -218,6 +232,43 @@ func concurrencyViolations(rep concurrencyReport) []string {
 
 	if rep.Hold.N > 0 && rep.Hold.Max > holdMaxLimitMS {
 		v = append(v, fmt.Sprintf("lock hold maximum %.3f ms is above %g ms", rep.Hold.Max, holdMaxLimitMS))
+	}
+
+	return v
+}
+
+// callViolations: each of the want calls has exactly one record, and no record belongs to no call,
+// so that a lost record cannot hide behind an extra one while the totals still match.
+func callViolations(scan logScan, want int) []string {
+	var v []string
+
+	missing, repeated, firstMissing, firstRepeated, ofCalls := 0, 0, -1, -1, 0
+	for n := range want {
+		c := scan.Calls[toolUseID(n)]
+		ofCalls += c
+
+		switch {
+		case c == 0:
+			if missing++; firstMissing < 0 {
+				firstMissing = n
+			}
+		case c > 1:
+			if repeated++; firstRepeated < 0 {
+				firstRepeated = n
+			}
+		}
+	}
+
+	if missing > 0 {
+		v = append(v, fmt.Sprintf("%d calls without a record (first: call %d)", missing, firstMissing))
+	}
+
+	if repeated > 0 {
+		v = append(v, fmt.Sprintf("%d calls with more than one record (first: call %d)", repeated, firstRepeated))
+	}
+
+	if other := scan.Records - ofCalls; other > 0 {
+		v = append(v, fmt.Sprintf("%d records of no benchmark call", other))
 	}
 
 	return v
@@ -234,7 +285,7 @@ func verifyViolation(line string, code int) []string {
 // scanLog reads every daily file of home in date order. A line that is not a record with a seq is
 // an error: the run is not assessed.
 func scanLog(home string) (logScan, error) {
-	var scan logScan
+	scan := logScan{Calls: map[string]int{}}
 
 	entries, err := os.ReadDir(filepath.Join(home, "events"))
 	if err != nil {
@@ -273,7 +324,8 @@ func scanFile(path string, seen map[int64]bool, scan *logScan) (logFile, error) 
 
 	for sc.Scan() {
 		var rec struct {
-			Seq *int64 `json:"seq"`
+			Seq       *int64 `json:"seq"`
+			ToolUseID string `json:"tool_use_id"`
 		}
 		if json.Unmarshal(sc.Bytes(), &rec) != nil || rec.Seq == nil {
 			return lf, fmt.Errorf("%s line %d is not a record", lf.Name, lf.Records+1)
@@ -283,7 +335,14 @@ func scanFile(path string, seen map[int64]bool, scan *logScan) (logFile, error) 
 			scan.DuplicateSeq++
 		}
 
-		seen[*rec.Seq] = true
+		if prev := scan.lastSeq; prev != nil && *rec.Seq != *prev+1 {
+			if scan.SeqGaps++; scan.SeqGaps == 1 {
+				scan.FirstGap = *prev
+			}
+		}
+
+		seen[*rec.Seq], scan.lastSeq = true, rec.Seq
+		scan.Calls[rec.ToolUseID]++
 
 		if lf.Records == 0 {
 			lf.First = *rec.Seq
@@ -305,17 +364,23 @@ func scanFile(path string, seen map[int64]bool, scan *logScan) (logFile, error) 
 	return lf, nil
 }
 
-// parseHolds reads the one hold-time line {"lock_hold_ns":[…]} that a benchlock hook writes to stderr.
+// parseHolds reads the one hold-time line {"lock_hold_ns":[…]} that a benchlock hook writes to stderr
+// and the at most one {"lock_hold_after_ns":[…]} of its appends after the answer (maintenance).
 func parseHolds(stderr []byte) ([]time.Duration, error) {
-	var line []byte
+	var line, after []byte
 
 	for l := range bytes.Lines(stderr) {
-		if bytes.HasPrefix(l, []byte(holdLinePrefix)) {
-			if line != nil {
-				return nil, errors.New("more than one lock hold line")
-			}
+		for _, h := range []struct {
+			prefix string
+			dst    *[]byte
+		}{{holdLinePrefix, &line}, {holdAfterPrefix, &after}} {
+			if bytes.HasPrefix(l, []byte(h.prefix)) {
+				if *h.dst != nil {
+					return nil, errors.New("more than one lock hold line of a kind")
+				}
 
-			line = l
+				*h.dst = l
+			}
 		}
 	}
 
@@ -324,10 +389,22 @@ func parseHolds(stderr []byte) ([]time.Duration, error) {
 	}
 
 	var v struct {
-		NS []int64 `json:"lock_hold_ns"`
+		NS    []int64 `json:"lock_hold_ns"`
+		After []int64 `json:"lock_hold_after_ns"`
 	}
-	if err := json.Unmarshal(line, &v); err != nil || len(v.NS) > maxHoldsPerLine {
+	if err := json.Unmarshal(line, &v); err != nil || v.After != nil || len(v.NS) > maxHoldsPerLine {
 		return nil, errors.New("the lock hold line is malformed")
+	}
+
+	if after != nil {
+		var a struct {
+			NS []int64 `json:"lock_hold_after_ns"`
+		}
+		if err := json.Unmarshal(after, &a); err != nil || len(a.NS) == 0 || len(a.NS) > maxHoldsPerLine {
+			return nil, errors.New("the lock hold line after the answer is malformed")
+		}
+
+		v.NS = append(v.NS, a.NS...)
 	}
 
 	out := make([]time.Duration, 0, len(v.NS))
