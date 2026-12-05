@@ -819,6 +819,71 @@ func TestCommandRawSourceSecrets(t *testing.T) {
 	}
 }
 
+// TestCommandGHARunEveryCommandOwned: every command of every run: block is
+// emitted once, under the job and step it comes from, for folded scalars,
+// line continuations, heredocs, scripts that fall back to lines and flow
+// style steps that share one source line.
+func TestCommandGHARunEveryCommandOwned(t *testing.T) {
+	t.Parallel()
+	const wf = "on: push\n" +
+		"jobs:\n" +
+		"  folded:\n" +
+		"    steps:\n" +
+		"      - run: >\n" +
+		"          codex exec\n" +
+		"          --dangerously-bypass-approvals-and-sandbox\n" +
+		"  continued:\n" +
+		"    steps:\n" +
+		"      - run: |\n" +
+		"          claude \\\n" +
+		"            --dangerously-skip-permissions\n" +
+		"          echo done\n" +
+		"  heredoc:\n" +
+		"    steps:\n" +
+		"      - run: |\n" +
+		"          cat <<EOF > out.txt\n" +
+		"          body\n" +
+		"          EOF\n" +
+		"          echo after\n" +
+		"  fallback:\n" +
+		"    steps:\n" +
+		"      - run: |\n" +
+		"          echo one\n" +
+		"          if then (\n" +
+		"  flow: {steps: [{run: echo first}, {run: echo second}]}\n" +
+		"  flow2: {steps: [{run: echo third}]}\n"
+	u := UnitInput{ID: acmeRepo, Kind: "repository", Files: []FileInput{{
+		Path: ".github/workflows/ci.yml", Client: "github-actions", Format: "yaml",
+		Scope: model.ScopeProject, Data: []byte(wf),
+	}}}
+	p := produceCommands(t, u, &fileReader{})
+	got := map[string][]string{}
+	for _, n := range p.Nodes {
+		if cmdShow(field(t, n, "source_kind")) != cmdGHA {
+			continue
+		}
+		key := cmdShow(field(t, n, "job")) + "/" + cmdShow(field(t, n, "index"))
+		got[key] = append(got[key], cmdShow(field(t, n, "command_line")))
+	}
+	want := map[string]int{
+		"folded/0": 1, "continued/0": 2, "heredoc/0": 2, "fallback/0": 2,
+		"flow/0": 1, "flow/1": 1, "flow2/0": 1,
+	}
+	for key, count := range want {
+		if len(got[key]) != count {
+			t.Errorf("%s: commands %q, want %d", key, got[key], count)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("command owners %v, want exactly %v", got, want)
+	}
+	for key, texts := range map[string]string{"flow/0": "first", "flow/1": "second", "flow2/0": "third"} {
+		if len(got[key]) != 1 || !strings.Contains(got[key][0], texts) {
+			t.Errorf("%s: commands %q, want the %q command", key, got[key], texts)
+		}
+	}
+}
+
 // TestCommandAliasSourceLine: an alias node keeps the whole profile line it
 // came from in source_line (the line anchor of scan-engine §5.5), while
 // command_line stays the alias body that rules evaluate. Other command nodes

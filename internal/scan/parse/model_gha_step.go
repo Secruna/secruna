@@ -342,9 +342,11 @@ func (sp *stepProducer) agentOf(e stepEntry, ownerRepo string, with *YAMLValue, 
 // accessGate is definition 5 for one agent step.
 func accessGate(kind, ownerRepo string, with *YAMLValue, ifs []*YAMLValue) string {
 	if kind == agentAction {
+		// A string matches exactly; a YAML boolean (true, True, TRUE, …)
+		// matches its value, as the model and SCN-603 read it.
 		equals := func(key, value string) bool {
 			v := yamlMember(with, key)
-			return v != nil && (v.Kind == YAMLString || v.Kind == YAMLBool) && v.Text == value
+			return v != nil && (v.Kind == YAMLString && v.Text == value || v.Kind == YAMLBool && strings.EqualFold(v.Text, value))
 		}
 		if ownerRepo == "anthropics/claude-code-action" && (yamlMember(with, "allowed_non_write_users") != nil ||
 			equals("allowed_bots", "*") || equals("allow_fork_prs", "true") || equals("restrict_untrusted_prs", "false")) ||

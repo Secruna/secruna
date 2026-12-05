@@ -393,19 +393,21 @@ func (p *commandProducer) workflow(f FileInput) {
 			}
 		}
 	}
-	sd, more := ShellScripts(p.ctx, in, scripts)
-	p.out.Diagnostics = append(p.out.Diagnostics, more...)
-	if sd == nil {
-		p.unparsed(f.Path)
-		return
-	}
-	for _, c := range sd.Commands {
-		for i, script := range scripts {
-			if slices.Contains(script.Lines, c.Line) {
-				p.emitShell(sources[i], &ShellDoc{Commands: []ShellCommand{c}}, cmdGHA, "", model.NewNull(model.Loc{}))
-				break
-			}
+	// Each script is parsed on its own, so every command it yields belongs to
+	// its step whatever line the parser gives it (folded scalars, line
+	// continuations, heredocs, fallback lines).
+	docs := make([]*ShellDoc, len(scripts))
+	for i, script := range scripts {
+		sd, more := ShellScripts(p.ctx, in, []Script{script})
+		p.out.Diagnostics = append(p.out.Diagnostics, more...)
+		if sd == nil {
+			p.unparsed(f.Path)
+			return
 		}
+		docs[i] = sd
+	}
+	for i, sd := range docs {
+		p.emitShell(sources[i], sd, cmdGHA, "", model.NewNull(model.Loc{}))
 	}
 }
 
