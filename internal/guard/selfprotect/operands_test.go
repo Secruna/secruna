@@ -157,6 +157,12 @@ func TestOperandVectors(t *testing.T) {
 			if v.Expect.Role != "" && !slices.ContainsFunc(ops, func(o selfprotect.Operand) bool { return o.Role == v.Expect.Role }) {
 				t.Errorf("%q: operands %+v lack the role %s", v.Cmd, ops, v.Expect.Role)
 			}
+			// A block that the operand pass owns: the operand of the role is not exempt, so the
+			// pass blocks it even where a path rule (guard-files-write) decides first.
+			own := v.Expect.Decision == "blocked" && v.Expect.Role != "" && v.Expect.RuleID != "builtin/guard-files-read-state"
+			if own && !slices.ContainsFunc(ops, func(o selfprotect.Operand) bool { return o.Role == v.Expect.Role && !o.Exempt }) {
+				t.Errorf("%q: the operand pass exempts every %s operand of %+v", v.Cmd, v.Expect.Role, ops)
+			}
 		})
 	}
 }

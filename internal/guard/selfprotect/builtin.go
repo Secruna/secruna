@@ -294,7 +294,53 @@ func markLogin(s *policy.Subject, segs []segment) {
 		if (word == "login" || word == "logout") && !exempt && sh.Segments[i].Subcommand == "" {
 			sh.Segments[i].Subcommand = word
 		}
+		if word == "guard" && len(s.Args) == len(segs) {
+			s.Args[i] = withGuardVerbs(g, s.Args[i])
+		}
 	}
+}
+
+// isGuardVerb reports whether w is a verb of builtin/guard-introspect-commands or
+// builtin/guard-commands.
+func isGuardVerb(w string) bool {
+	switch w {
+	case "explain", "status", "doctor", "log", "report", "replay", "pause", "trust", "except", "apply", "remove", "approve":
+		return true
+	}
+	return false
+}
+
+// withGuardVerbs returns args with "guard <verb>" appended for every verb that follows guard
+// after options. The CLI skips options it does not know, and one word after each, before it
+// looks up the subcommand, so "guard --format json log" runs guard log; the argument matchers
+// of the two rules read "guard <verb>" as consecutive words only.
+func withGuardVerbs(g segment, args []string) []string {
+	start := slices.Index(g.args, "guard")
+	if start < 0 {
+		return args
+	}
+	option, value := false, false
+	for _, w := range g.args[start+1:] {
+		switch {
+		case w == "--":
+			return args
+		case strings.HasPrefix(w, "-"):
+			option, value = true, !strings.Contains(w, "=")
+		case isGuardVerb(strings.ToLower(w)):
+			if option {
+				args = append(slices.Clip(args), "guard", strings.ToLower(w))
+			}
+			if !value {
+				return args
+			}
+			value = false
+		case value:
+			value = false
+		default:
+			return args
+		}
+	}
+	return args
 }
 
 // loginSubcommand returns the first non-option argument of g, skipping secruna's value-taking

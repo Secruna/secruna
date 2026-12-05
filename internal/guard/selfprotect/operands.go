@@ -26,6 +26,10 @@ const (
 // pass's own split unwraps; a deeper command is read as the wrapper's words.
 const maxNesting = 4
 
+// maxCluster is the number of letters of a cluster of short options (-vfFILE) after which
+// the pass still tries the rest of the word as an option value.
+const maxCluster = 8
+
 // Operand is one operand of a shell segment that resolves into scope guard.
 type Operand struct {
 	Segment int    // index of the segment in the action, or in the pass's own split
@@ -57,10 +61,11 @@ func ReadOnly() []ReadOnlyEntry {
 			Note:     "guard-runtime.md §10.6 row 1: print names, metadata or counts and write no file.",
 		},
 		{
-			Programs: []string{"cat", "head", "tail", "less", "more", "grep"},
+			Programs: []string{"cat", "head", "tail", "grep"},
 			Reader:   true,
 			Note: "SEC-37: print content to the agent only; with any output redirection the " +
-				"segment is blocked, and reads of Guard state are asked by builtin/guard-introspect.",
+				"segment is blocked, and reads of Guard state are asked by builtin/guard-introspect. " +
+				"Not less or more: less -o/-O writes a log file and LESSOPEN runs a command.",
 		},
 		{
 			Programs:    []string{"git"},
@@ -147,6 +152,11 @@ func MarkOperands(s *policy.Subject, paths action.PathContext, scopes *action.Sc
 	// The fallback splitter does not implement Windows escape semantics. Do not
 	// interpret escaped separators or path characters as literal, harmless text.
 	if sh.Dialect != "posix" && strings.ContainsAny(sh.Command, "^`") {
+		markUnresolved()
+	}
+	// The classifier drops a path it could not resolve (a redirection to $VAR/x among them),
+	// so the pass cannot see that operand; it may lie in scope guard.
+	if sh.Dialect == "posix" && a.PathsUnresolved {
 		markUnresolved()
 	}
 	segs := classified(s)
@@ -303,6 +313,11 @@ func candidates(g segment) []candidate {
 			}
 			if !glued && !windows && len(w) > 2 && w[1] != '-' {
 				flag, value, glued = w[:2], w[2:], true
+				// In a cluster of short options (-vfFILE) the value may follow any letter.
+				for k := 3; k < len(w) && k < 3+maxCluster && identifier(w[k-1:k]); k++ {
+					role := map[bool]string{true: RoleDirectory, false: RoleOptionValue}[isDir("-"+w[k-1:k])]
+					out = append(out, candidate{word: w[k:], role: role})
+				}
 			}
 			role := map[bool]string{true: RoleDirectory, false: RoleOptionValue}[isDir(flag)]
 			switch {
@@ -397,7 +412,7 @@ func split(cmd string, windows bool, cwd string, depth int) []segment {
 	var out []segment
 	var cur segment
 	var word strings.Builder
-	inWord, redirect := false, false
+	inWord, redirect, dup := false, false, false
 	var quote rune
 	flush := func() {
 		if !inWord {
@@ -407,8 +422,10 @@ func split(cmd string, windows bool, cwd string, depth int) []segment {
 		word.Reset()
 		inWord = false
 		switch {
+		case redirect && dup && strings.Trim(w, "0123456789-") == "":
+			redirect, dup = false, false // >&N and >&- copy or close a descriptor: no file
 		case redirect:
-			cur.redirs, redirect = append(cur.redirs, w), false
+			cur.redirs, redirect, dup = append(cur.redirs, w), false, false
 		case cur.written == "":
 			cur.written = w
 		default:
@@ -417,10 +434,12 @@ func split(cmd string, windows bool, cwd string, depth int) []segment {
 	}
 	end := func() {
 		flush()
-		if cur.written != "" {
+		// A redirection without a program (cmd's ">file") still creates the file. A pending
+		// redirection ends with its segment.
+		if cur.written != "" || len(cur.redirs) > 0 {
 			out = append(out, unwrap(cur, windows, cwd, depth)...)
 		}
-		cur = segment{}
+		cur, redirect, dup = segment{}, false, false
 	}
 	for _, r := range cmd {
 		switch {
@@ -432,6 +451,8 @@ func split(cmd string, windows bool, cwd string, depth int) []segment {
 			quote, inWord = r, true
 		case r == ' ' || r == '\t':
 			flush()
+		case r == '&' && redirect && !inWord && !dup:
+			dup = true // >&: a descriptor follows, or in a POSIX shell a file
 		case r == ';' || r == '&' || r == '|' || r == '\n' || r == '(' || r == ')':
 			end()
 		case r == '>' || r == '<':

@@ -162,15 +162,16 @@ const shippedBuiltinFile = "../internal/guard/selfprotect/builtin.go"
 
 // builtinNotInFixture returns, sorted, the shipped built-in rules that the fixture
 // leaves out because no shell-decide vector reaches them: Guard home paths, Guard
-// and login commands, uninstalling Guard, unresolved operands (tagged only by the
-// operand pass, which these vectors do not run) and starting an unguarded agent. A
+// and login commands (also under the binary's package path), uninstalling Guard,
+// unresolved operands (tagged only by the operand pass, which these vectors do not
+// run) and starting an unguarded agent. A
 // shipped rule in neither the fixture nor this list fails the test, so a new
 // built-in rule is added to the fixture or named here on purpose.
 func builtinNotInFixture() []string {
 	return []string{
-		"guard-commands", "guard-commands-login", "guard-files-read-state", "guard-introspect",
-		"guard-introspect-commands", "guard-state", "guard-uninstall", "guard-unresolved-operand",
-		"unguarded-agent",
+		"guard-commands", "guard-commands-binary", "guard-commands-login", "guard-files-read-state",
+		"guard-introspect", "guard-introspect-commands", "guard-state", "guard-uninstall",
+		"guard-unresolved-operand", "unguarded-agent",
 	}
 }
 

@@ -4,12 +4,14 @@
 package selfprotect_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/secruna/secruna/internal/guard/selfprotect"
 	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/schema"
 )
 
 func TestOperandSyntaxFailsClosed(t *testing.T) {
@@ -77,6 +79,49 @@ func TestUnresolvedOperandBounds(t *testing.T) {
 		d, _ := ev.shell(t, "windows", "powershell", "interactive", "Copy-Item C:/tmp/p "+operand)
 		if d.Decision != "blocked" {
 			t.Errorf("oversized operand: %s by %s, want blocked", d.Decision, d.RuleID)
+		}
+	}
+}
+
+// TestSplitRedirectionEndsWithSegment: the pass's own split does not carry a pending
+// redirection into the next segment, reads >&N as a descriptor copy rather than a file, and
+// keeps a segment that is only a redirection, so every segment keeps its program.
+func TestSplitRedirectionEndsWithSegment(t *testing.T) {
+	t.Parallel()
+	m := machines()["windows"]
+	guard, err := selfprotect.Protected(m.host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scopes, err := action.NewScopes(m.paths, []string{m.repo}, guard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		cmd      string
+		programs []string
+	}{
+		{`Write-Output x >; Copy-Item C:\tmp\p $env:USERPROFILE\.secruna\policy.yaml`, []string{"write-output", "copy-item"}},
+		{`Write-Output x > | Copy-Item C:\tmp\p $env:USERPROFILE\.secruna\policy.yaml`, []string{"write-output", "copy-item"}},
+		{`cmd /c "echo x 2>&1 & copy C:\tmp\p %USERPROFILE%\.secruna\policy.yaml"`, []string{"echo", "copy"}},
+		{`cmd /c "echo x >&2 | copy C:\tmp\p %USERPROFILE%\.secruna\policy.yaml"`, []string{"echo", "copy"}},
+		{`cmd /c ">%USERPROFILE%\.secruna\policy.yaml"`, []string{""}},
+	} {
+		a := action.Action{Kind: "shell", CWD: m.paths.Cwd, Shell: &schema.ActionShell{Command: tc.cmd, Dialect: "powershell"}}
+		s := policy.Subject{Action: &a}
+		ops := selfprotect.MarkOperands(&s, m.paths, scopes)
+		var got []string
+		for _, g := range a.Shell.Segments {
+			got = append(got, g.Program)
+		}
+		if strings.Join(got, ",") != strings.Join(tc.programs, ",") {
+			t.Errorf("%q: segment programs %q, want %q", tc.cmd, got, tc.programs)
+		}
+		last := tc.programs[len(tc.programs)-1]
+		if !slices.ContainsFunc(ops, func(o selfprotect.Operand) bool {
+			return o.Program == last && o.Role == selfprotect.RoleTarget && !o.Exempt
+		}) {
+			t.Errorf("%q: operands %+v lack the target of %q", tc.cmd, ops, last)
 		}
 	}
 }
