@@ -6,6 +6,7 @@ package selfprotect_test
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"os"
 	"testing"
@@ -13,10 +14,12 @@ import (
 
 // argvVector is one line of testdata/conformance/selfprotect/argv.jsonl.
 type argvVector struct {
-	ID     string `json:"id"`
-	Why    string `json:"why"`
-	Cmd    string `json:"cmd"`
-	Expect struct {
+	ID      string `json:"id"`
+	Why     string `json:"why"`
+	OS      string `json:"os"`      // empty is linux
+	Dialect string `json:"dialect"` // empty is posix
+	Cmd     string `json:"cmd"`
+	Expect  struct {
 		Decision string `json:"decision"`
 		RuleID   string `json:"rule_id"`
 	} `json:"expect"`
@@ -58,7 +61,7 @@ func TestArgvVectors(t *testing.T) {
 	for _, v := range argvVectors(t) {
 		t.Run(v.ID, func(t *testing.T) {
 			t.Parallel()
-			d, _ := ev.shell(t, "linux", "posix", "interactive", v.Cmd)
+			d, _ := ev.shell(t, cmp.Or(v.OS, "linux"), cmp.Or(v.Dialect, "posix"), "interactive", v.Cmd)
 			if d.Decision != v.Expect.Decision || v.Expect.RuleID != "" && d.RuleID != v.Expect.RuleID {
 				t.Errorf("%q: %s by %s, want %s by %q", v.Cmd, d.Decision, d.RuleID, v.Expect.Decision, v.Expect.RuleID)
 			}

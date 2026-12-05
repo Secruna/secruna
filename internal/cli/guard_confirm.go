@@ -51,10 +51,14 @@ func callerOf(ctx context.Context, stdout io.Writer) caller {
 
 // personAt is the second line of SEC-26 for guard apply and guard remove (guard-runtime
 // §10.2, §12.5). Only --yes given by root with standard input not a terminal (a system-scope
-// deployment) skips the check and the code: unattended is true and term nil. In every other
-// case the caller check must pass, and the caller then asks for the code on term.
+// deployment) skips the terminal and the code: unattended is true and term nil, once the agent
+// part of the check (environment markers, agent ancestors) has passed. In every other case the
+// whole caller check must pass, and the caller then asks for the code on term.
 func personAt(ctx context.Context, yes bool, c caller) (term io.ReadWriteCloser, unattended bool, err error) {
 	if yes && c.root && !c.in.StdinTerminal {
+		if tty.NotAgent(ctx, c.in) != nil {
+			return nil, false, errNotPerson
+		}
 		return nil, true, nil
 	}
 	term, err = tty.Check(ctx, c.in)

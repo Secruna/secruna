@@ -281,23 +281,37 @@ func escapeWordGlob(p string) string {
 // Part (c): a program whose written or cwd-resolved path lies in an installation channel's
 // package directory is the Guard binary under any name, so the read-only exemption of its base
 // name does not apply.
+//
+// An option whose value the pass does not know may be followed by its value, so the word after
+// that value counts as well (/tmp/s --profile x login). A login word replaces a subcommand the
+// classifier set: the classifier may have taken an option value for it. When the classifier's
+// segments do not line up with the pass's own split, a login word in any segment refuses the
+// action (self_modify and indirection with unresolved paths, which guard-unresolved-operand
+// blocks) instead of being dropped.
 func markLogin(s *policy.Subject, segs []segment) {
 	markUnmatchable(s, segs)
 	sh := s.Action.Shell
-	if len(segs) != len(sh.Segments) {
-		return
-	}
+	aligned := len(segs) == len(sh.Segments)
 	for i, g := range segs {
-		word := strings.ToLower(loginSubcommand(g))
 		_, exempt := readOnly(g)
 		exempt = exempt && !inChannelPackage(g)
-		if (word == "login" || word == "logout") && !exempt && sh.Segments[i].Subcommand == "" {
-			sh.Segments[i].Subcommand = word
+		words := loginWords(g)
+		if login := slices.ContainsFunc(words, isLoginWord); login && !exempt {
+			if !aligned {
+				refuseShell(s)
+				return
+			}
+			sh.Segments[i].Subcommand = strings.ToLower(words[slices.IndexFunc(words, isLoginWord)])
 		}
-		if word == "guard" && len(s.Args) == len(segs) {
+		if aligned && len(words) > 0 && strings.EqualFold(words[0], "guard") && len(s.Args) == len(segs) {
 			s.Args[i] = withGuardVerbs(g, s.Args[i])
 		}
 	}
+}
+
+// isLoginWord reports whether w is login or logout, in any case.
+func isLoginWord(w string) bool {
+	return strings.EqualFold(w, "login") || strings.EqualFold(w, "logout")
 }
 
 // isGuardVerb reports whether w is a verb of builtin/guard-introspect-commands or
@@ -343,22 +357,39 @@ func withGuardVerbs(g segment, args []string) []string {
 	return args
 }
 
-// loginSubcommand returns the first non-option argument of g, skipping secruna's value-taking
-// global flag (--home) for secruna or a binary in an installation channel package directory.
-func loginSubcommand(g segment) string {
-	if !strings.EqualFold(g.program, "secruna") && !inChannelPackage(g) {
-		return subcommand(g)
+// loginWords returns the first non-option argument of g and, when an option without "=" comes
+// right before it, the next non-option argument too: that first word may be the option's value.
+// The value-taking options the pass knows (secruna's global --home for secruna or a binary in an
+// installation channel package directory; the directory options and -c for any other program)
+// skip their value. After "--" the next word is the argument.
+func loginWords(g segment) []string {
+	value := slices.Concat(directoryFlags(g.program), []string{"-c"})
+	if strings.EqualFold(g.program, "secruna") || inChannelPackage(g) {
+		value = []string{"--home"}
 	}
+	var words []string
+	afterOption := false
 	for i := 0; i < len(g.args); i++ {
 		switch w := g.args[i]; {
-		case w == "--home":
+		case w == "--":
+			if i+1 < len(g.args) {
+				words = append(words, g.args[i+1])
+			}
+			return words
+		case slices.Contains(value, w):
 			i++
+			afterOption = false
 		case strings.HasPrefix(w, "-"):
+			afterOption = !strings.Contains(w, "=")
 		default:
-			return w
+			words = append(words, w)
+			if !afterOption || len(words) == 2 {
+				return words
+			}
+			afterOption = false
 		}
 	}
-	return ""
+	return words
 }
 
 // inChannelPackage reports whether g.written names a path (absolute or relative to g.cwd)
@@ -415,10 +446,16 @@ func markUnmatchable(s *policy.Subject, segs []segment) {
 	refuse := truncated || parseErr || len(sh.Segments) > 0 && !known() || slices.ContainsFunc(s.Written, long) ||
 		slices.ContainsFunc(s.Args, func(ws []string) bool { return slices.ContainsFunc(ws, long) }) ||
 		slices.ContainsFunc(sh.Segments, func(g schema.Segment) bool { return long(g.Program) || long(g.Subcommand) })
-	if !refuse {
-		return
+	if refuse {
+		refuseShell(s)
 	}
+}
+
+// refuseShell marks the shell action of s self_modify and indirection with unresolved paths,
+// which the final builtin/guard-unresolved-operand blocks.
+func refuseShell(s *policy.Subject) {
 	s.Action.PathsUnresolved = true
+	sh := s.Action.Shell
 	for _, tag := range []string{classify.TagSelfModify, classify.TagIndirection} {
 		if !slices.Contains(sh.Tags, tag) {
 			sh.Tags = append(sh.Tags, tag)

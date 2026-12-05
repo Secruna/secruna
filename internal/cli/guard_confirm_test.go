@@ -11,8 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/secruna/secruna/internal/cli"
+	"github.com/secruna/secruna/internal/guard/grants"
+	"github.com/secruna/secruna/internal/guard/state"
 	"github.com/secruna/secruna/internal/platform/tty"
 )
 
@@ -151,6 +154,92 @@ func TestStateChangingCommandsWithoutTerminal(t *testing.T) {
 		}
 		if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
 			t.Fatalf("%v: $SECRUNA_HOME changed: %v %v", c.args, entries, err)
+		}
+	}
+}
+
+// TestStateChangingCommandsStdinOnly is acceptance criterion 3 with standard input as the only
+// input of the caller check that fails: standard output is a terminal, the controlling terminal
+// opens, the environment and the process tree are a person's. approve, trust, pause and except
+// exit 2 with the refusal and write nothing below their home.
+func TestStateChangingCommandsStdinOnly(t *testing.T) {
+	ctx := t.Context()
+	now := func() time.Time { return time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC) }
+	for name, run := range map[string]func(home string, out, errOut io.Writer) int{
+		"approve": func(home string, out, errOut io.Writer) int {
+			return cli.GuardApprove(ctx, "d_abc123", notTerminal(), grants.Store{Home: home, Now: now}, out, errOut)
+		},
+		"trust": func(home string, out, errOut io.Writer) int {
+			return cli.GuardTrust(ctx, cli.GuardTrustOptions{Path: t.TempDir()}, notTerminal(), state.TrustStore{Home: home, Now: now}, out, errOut)
+		},
+		"pause": func(home string, out, errOut io.Writer) int {
+			opts := cli.GuardPauseOptions{For: "5m", Reason: "r", SystemPath: filepath.Join(home, "absent.yaml")}
+			return cli.GuardPause(ctx, opts, notTerminal(), state.PauseStore{Home: home, Now: now}, out, errOut)
+		},
+		"except add": func(home string, out, errOut io.Writer) int {
+			opts := cli.GuardExceptOptions{Rule: "system/r", When: "{kind: net_fetch}", Then: "auto", Reason: "r", Expires: "2026-11-30", Scope: "user"}
+			return cli.GuardExceptAdd(ctx, opts, notTerminal(), state.ExceptionStore{Home: home, Now: now}, out, errOut)
+		},
+		"except remove": func(home string, out, errOut io.Writer) int {
+			return cli.GuardExceptRemove(ctx, "exc-0000000a", cli.GuardExceptOptions{}, notTerminal(), state.ExceptionStore{Home: home, Now: now}, out, errOut)
+		},
+	} {
+		home := t.TempDir()
+		var out, errOut bytes.Buffer
+		if code := run(home, &out, &errOut); code != cli.ExitUsage || !strings.Contains(errOut.String(), refusal) {
+			t.Errorf("%s: exit %d, stderr %q; want 2 and the refusal", name, code, errOut.String())
+		}
+		if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+			t.Errorf("%s: home changed: %v %v", name, entries, err)
+		}
+	}
+}
+
+// TestApplyRemoveUnattendedRootAgent: the unattended case (--yes, root, standard input not a
+// terminal) skips the terminal and the code, not the agent part of the caller check. An agent
+// marker in the environment, an agent ancestor, or a process tree that cannot be read refuses
+// apply and remove with exit 2 and leaves the settings unchanged.
+func TestApplyRemoveUnattendedRootAgent(t *testing.T) {
+	dir, settings := guardHome(t, "observe", "2.1.327")
+	original, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := notTerminal()
+	marker.Getenv = func(name string) string {
+		if name == "CLAUDE_CODE_CHILD_SESSION" {
+			return "1"
+		}
+		return ""
+	}
+	ancestor := notTerminal()
+	ancestor.Processes = approveTree{parent: []string{"/usr/local/bin/claude", "-p"}}
+	unreadable := notTerminal()
+	unreadable.Parent = 7 // approveTree knows pid 100 only
+	callers := map[string]tty.Inputs{"marker": marker, "ancestor": ancestor, "unreadable tree": unreadable}
+	for name, in := range callers {
+		code, _, errs := guardApplyAs(t, in, true, "--client", "claude-code", "--yes")
+		if code != cli.ExitUsage || !strings.Contains(errs, refusal) {
+			t.Errorf("apply, %s: exit %d, stderr %q; want 2 and the refusal", name, code, errs)
+		}
+		if got, _ := os.ReadFile(settings); !bytes.Equal(got, original) || applied(t, dir) {
+			t.Fatalf("apply, %s: the settings changed", name)
+		}
+	}
+	if code, _, errs := guardApplyAs(t, notTerminal(), true, "--client", "claude-code", "--yes"); code != cli.ExitOK {
+		t.Fatalf("root with --yes: exit %d; stderr:\n%s", code, errs)
+	}
+	installed, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, in := range callers {
+		code, _, errs := guardRemoveAs(t, in, true, "--yes", "--client", "claude-code", "--scope", "user")
+		if code != cli.ExitUsage || !strings.Contains(errs, refusal) {
+			t.Errorf("remove, %s: exit %d, stderr %q; want 2 and the refusal", name, code, errs)
+		}
+		if got, _ := os.ReadFile(settings); !bytes.Equal(got, installed) || !applied(t, dir) {
+			t.Fatalf("remove, %s: the settings changed", name)
 		}
 	}
 }

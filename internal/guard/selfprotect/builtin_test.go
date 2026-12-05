@@ -776,6 +776,31 @@ func TestLoginLogoutBaseline(t *testing.T) {
 	}
 }
 
+// TestLoginLogoutClassifierDisagrees: login or logout as the subcommand under a renamed binary
+// stays blocked when the classifier took an option value for the subcommand, and when the
+// classifier's segments do not line up with the operand pass's own split.
+func TestLoginLogoutClassifierDisagrees(t *testing.T) {
+	t.Parallel()
+	p := compiled(t, user(permissive))
+	otherSubcommand := func(s *policy.Subject) { s.Action.Shell.Segments[0].Subcommand = "x" }
+	extraSegment := func(s *policy.Subject) {
+		sh := s.Action.Shell
+		sh.Segments = append(sh.Segments, schema.Segment{Program: "true", Class: "read"})
+		s.Args, s.Written = append(s.Args, nil), append(s.Written, "true")
+	}
+	for _, c := range []struct {
+		name   string
+		change func(*policy.Subject)
+	}{{"classifier subcommand", otherSubcommand}, {"segment count", extraSegment}} {
+		for _, command := range []string{"/tmp/acme --profile x login", "/tmp/acme logout"} {
+			d, _ := decideWith(t, p, "claude-code", op{"shell", command}, c.change)
+			if d.Decision != "blocked" || !d.Enforced || !strings.HasPrefix(d.RuleID, "builtin/guard-") {
+				t.Errorf("%s: %q: %s by %s, want blocked by a built-in rule", c.name, command, d.Decision, d.RuleID)
+			}
+		}
+	}
+}
+
 // TestFinalRulesFailClosedOnUnmatchableArguments: the evaluator treats an argument word over
 // its 64 KiB cap, and argument words it does not know, as no match of args_match, program and
 // subcommand. Such a shell action, as well as truncated or unparsable POSIX commands, is still

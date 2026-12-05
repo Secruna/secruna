@@ -73,6 +73,26 @@ func Confirm(ctx context.Context, term io.ReadWriter, rnd io.Reader) error {
 	}
 }
 
+// NotAgent is the part of Check that needs no terminal: the agent markers of the environment
+// and the agent ancestors (guard-runtime §12.5 steps 2 and 3). An unattended caller, which has
+// no terminal to check, still passes through it. Any look-up that fails refuses.
+func NotAgent(ctx context.Context, in Inputs) error {
+	in.StdinTerminal, in.StdoutTerminal = true, true
+	in.Open = func() (io.ReadWriteCloser, error) { return noTerminal{}, nil }
+	term, err := Check(ctx, in)
+	if err != nil {
+		return ErrRefused
+	}
+	return term.Close()
+}
+
+// noTerminal stands for the controlling terminal that NotAgent does not open.
+type noTerminal struct{}
+
+func (noTerminal) Read([]byte) (int, error)    { return 0, io.EOF }
+func (noTerminal) Write(p []byte) (int, error) { return len(p), nil }
+func (noTerminal) Close() error                { return nil }
+
 // newCode draws codeLength characters of CodeAlphabet from rnd without modulo bias.
 func newCode(rnd io.Reader) ([]byte, error) {
 	code := make([]byte, 0, codeLength)

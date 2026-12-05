@@ -23,3 +23,8 @@
 {"id":"AV-22","why":"logout after a short global option under a path-qualified product binary","cmd":"/usr/local/bin/secruna -q logout","expect":{"decision":"blocked","rule_id":"builtin/guard-commands-login"}}
 {"id":"AV-23","why":"login after a global option under an env wrapper","cmd":"env A=1 secruna --verbose login","expect":{"decision":"blocked","rule_id":"builtin/guard-commands-login"}}
 {"id":"AV-24","why":"logout after a global option inside a shell wrapper","cmd":"sh -c \"secruna --quiet logout\"","expect":{"decision":"blocked","rule_id":"builtin/guard-commands-login"}}
+{"id":"AV-25","why":"login after an option whose value the matcher does not know, under a renamed binary","cmd":"/tmp/s --profile x login","expect":{"decision":"blocked","rule_id":"builtin/guard-commands-login"}}
+{"id":"AV-26","why":"logout after an option with a path value under a renamed relative binary","cmd":"./renamed --config /tmp/c logout --all","expect":{"decision":"blocked","rule_id":"builtin/guard-commands-login"}}
+{"id":"AV-27","why":"login after an option value and a further option, under env","cmd":"env A=1 /tmp/s -p acme --verbose login","expect":{"decision":"blocked","rule_id":"builtin/guard-commands-login"}}
+{"id":"AV-28","why":"a read-only subcommand after a global option, with login as a later argument","cmd":"git --no-pager log --grep login","expect":{"decision":"auto"}}
+{"id":"AV-29","why":"PowerShell: logout after an option value under a renamed binary","os":"windows","dialect":"powershell","cmd":"& 'C:\\Tools\\s.exe' --profile x logout","expect":{"decision":"blocked"}}
