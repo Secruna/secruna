@@ -33,8 +33,18 @@ const (
 // macOS fixture for every client (policy-language B.12 worked example).
 func baselineInput(t *testing.T) ReportInput {
 	t.Helper()
+	return reportInput(t, nil)
+}
+
+// reportInput is baselineInput with the compiled policy changed by edit
+// before the clients are compiled.
+func reportInput(t *testing.T, edit func(*policy.Compiled)) ReportInput {
+	t.Helper()
 	c, o := claudeFixture(t, "baseline")
 	c.PolicyHash = reportPolicyHash
+	if edit != nil {
+		edit(c)
+	}
 	o.UserHome, o.StateHome = reportHome, reportHome+"/.secruna"
 	cc, err := ClaudeCode(c, o)
 	if err != nil {
@@ -271,6 +281,62 @@ func TestCompileReportFailClosed(t *testing.T) {
 		}) {
 			t.Errorf("version %q: no fail-open warning for claude-code in %q", version, r.Warnings)
 		}
+	}
+}
+
+// TestCompileReportUserNative: the native deny entries of user `blocked` rules
+// are counted for the user rule (hook+native), not for builtin/secrets-read
+// or another built-in rule (B.12 per_client enforcement).
+func TestCompileReportUserNative(t *testing.T) {
+	base, err := BuildReport(baselineInput(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := BuildReport(reportInput(t, func(c *policy.Compiled) {
+		c.Scopes["migrations"] = []string{"~/acme/**"}
+		last := &c.Layers[len(c.Layers)-1]
+		last.Rules = append(last.Rules,
+			policy.CompiledRule{ID: "user/no-push", When: json.RawMessage(`{"kind":["shell"],"program":["git"],"subcommand":["push"]}`), Then: policy.CompiledThen{Decision: policy.DecisionBlocked}, Mode: policy.ModeEnforce},
+			policy.CompiledRule{ID: "user/migrations", When: json.RawMessage(`{"kind":["file_write"],"path_in":["migrations"]}`), Then: policy.CompiledThen{Decision: policy.DecisionBlocked}, Mode: policy.ModeEnforce},
+		)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := func(r *Report) map[string]ReportRule {
+		m := map[string]ReportRule{}
+		for _, rr := range r.Rules {
+			m[rr.RuleID] = rr
+		}
+		return m
+	}
+	before, after := rules(base), rules(r)
+	for _, id := range []string{"builtin/secrets-read", "builtin/guard-files-write", "builtin/guard-commands"} {
+		if diff := cmp.Diff(before[id].PerClient, after[id].PerClient); diff != "" {
+			t.Errorf("%s changed by user rules (-baseline +with user rules):\n%s", id, diff)
+		}
+	}
+	for _, tc := range []struct {
+		id, target, mapping string
+		count               int
+	}{
+		{"user/no-push", TargetClaudeCode, "shell-prefix-deny", 2},
+		{"user/no-push", TargetCursorCLI, "shell-prefix-deny", 1},
+		{"user/no-push", TargetCodex, "exec-policy-forbidden", 1},
+		{"user/migrations", TargetClaudeCode, "protected-path-deny", 1},
+		{"user/migrations", TargetCursorCLI, "protected-path-deny", 1},
+	} {
+		rr, ok := after[tc.id]
+		if !ok {
+			t.Fatalf("%s absent from the report", tc.id)
+		}
+		e := *rr.PerClient.at(tc.target)
+		if e.Enforcement != "hook+native" || len(e.Native) != 1 || e.Native[0].Mapping != tc.mapping || e.Native[0].Count != tc.count {
+			t.Errorf("%s on %s: %+v, want hook+native %s x%d", tc.id, tc.target, e, tc.mapping, tc.count)
+		}
+	}
+	if e := after["user/migrations"].PerClient.CursorIDE; e.Enforcement != "hook" {
+		t.Errorf("user/migrations on cursor-ide: %+v, want hook (the IDE has no deny list)", e)
 	}
 }
 

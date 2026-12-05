@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/secruna/secruna/pkg/policy"
@@ -242,14 +243,14 @@ func BuildReport(in ReportInput) (*Report, error) {
 	}
 	if p := in.Claude; p != nil {
 		addTarget(TargetClaudeCode, "claude-code", "any", in.Versions.ClaudeCode, p.Path)
-		files[TargetClaudeCode], counts[TargetClaudeCode] = p.Path, denyCounts(p.Elements)
+		files[TargetClaudeCode], counts[TargetClaudeCode] = p.Path, denyCounts(p.Elements, userDeny(in, TargetClaudeCode))
 	}
 	if p := in.Cursor; p != nil {
 		addTarget(TargetCursorIDE, "cursor", "ide", in.Versions.CursorIDE, p.Hooks.Path)
 		cli := []string{p.Hooks.Path}
 		if p.CLI != nil {
 			cli = append(cli, p.CLI.Path)
-			files[TargetCursorCLI], counts[TargetCursorCLI] = p.CLI.Path, denyCounts(p.CLI.Elements)
+			files[TargetCursorCLI], counts[TargetCursorCLI] = p.CLI.Path, denyCounts(p.CLI.Elements, userDeny(in, TargetCursorCLI))
 		}
 		addTarget(TargetCursorCLI, "cursor", "cli", in.Versions.CursorCLI, cli...)
 	}
@@ -258,7 +259,7 @@ func BuildReport(in ReportInput) (*Report, error) {
 		for _, f := range p.Files {
 			paths = append(paths, f.Path)
 			if f.Strategy == "owned_file" && bytes.Contains(f.Data, []byte("prefix_rule(")) {
-				files[TargetCodex], counts[TargetCodex] = f.Path, codexCounts(f.Data)
+				files[TargetCodex], counts[TargetCodex] = f.Path, codexCounts(f.Data, c)
 			}
 		}
 		addTarget(TargetCodex, "codex", "any", in.Versions.Codex, paths...)
@@ -271,11 +272,7 @@ func BuildReport(in ReportInput) (*Report, error) {
 		for _, t := range targets {
 			e := &Enforcement{Enforcement: "hook", Notes: append([]string(nil), b.notes[t]...)}
 			if n := counts[t][b.id]; n > 0 && b.mapping[t] != "" {
-				pointer := "/permissions/deny"
-				if t == TargetCodex {
-					pointer = "prefix_rule"
-				}
-				e.Enforcement, e.Native = "hook+native", []NativeSetting{{files[t], pointer, b.mapping[t], n}}
+				e.Enforcement, e.Native = "hook+native", []NativeSetting{{files[t], denyPointer(t), b.mapping[t], n}}
 			}
 			*row.PerClient.at(t) = e
 		}
@@ -298,6 +295,14 @@ func BuildReport(in ReportInput) (*Report, error) {
 				switch {
 				case cr.Then.Decision == policy.DecisionAsk:
 					e = askEnforcement(t, kind)
+				case counts[t][cr.ID] > 0:
+					mapping := "protected-path-deny"
+					if t == TargetCodex {
+						mapping = "exec-policy-forbidden"
+					} else if len(w.PathIn) == 0 {
+						mapping = "shell-prefix-deny"
+					}
+					e.Enforcement, e.Native = "hook+native", []NativeSetting{{files[t], denyPointer(t), mapping, counts[t][cr.ID]}}
 				case cr.Then.Decision == policy.DecisionBlocked && kind == "shell":
 					e.Notes = []string{"needs shell classification and path scopes; no native equivalent"}
 				}
@@ -431,8 +436,73 @@ func guardMarkers() []string {
 	}
 }
 
-// denyCounts counts the native deny entries of a plan per built-in rule.
-func denyCounts(elements []ClaudeElement) map[string]int {
+func denyPointer(target string) string {
+	if target == TargetCodex {
+		return "prefix_rule"
+	}
+	return "/permissions/deny"
+}
+
+// userDeny maps each native deny entry that a user rule writes for target
+// (Claude Code or Cursor CLI) to the rule id, in the forms of nativeClaude and
+// nativeCursor. Entries of the built-in scopes secrets and guard stay with the
+// built-in rules.
+func userDeny(in ReportInput, target string) map[string]string {
+	c, out := in.Policy, map[string]string{}
+	add := func(id string, entries ...string) {
+		for _, e := range entries {
+			if _, seen := out[e]; !seen {
+				out[e] = id
+			}
+		}
+	}
+	for _, layer := range c.Layers {
+		for _, r := range layer.Rules {
+			var w policy.When
+			if strings.HasPrefix(r.ID, "builtin/") || !nativeBlocked(c, r) || json.Unmarshal(r.When, &w) != nil {
+				continue
+			}
+			read, write := slices.Contains(w.Kind, "file_read"), slices.Contains(w.Kind, "file_write")
+			for _, scope := range w.PathIn {
+				for _, g := range c.Scopes[scope] {
+					if target == TargetClaudeCode {
+						if native, ok := claudeGlob(g, in.Scope); ok {
+							if read {
+								add(r.ID, "Read("+native+")")
+							}
+							if write {
+								add(r.ID, "Edit("+native+")")
+							}
+						}
+					} else if native, ok := cursorGlob(g, CursorOptions{OS: in.Host.OS, Scope: in.Scope, UserHome: in.Host.Home}); ok {
+						add(r.ID, cursorPathDeny(native, read, write)...)
+					}
+				}
+			}
+			subs := w.Subcommand
+			if len(subs) == 0 {
+				subs = []string{""}
+			}
+			for _, program := range w.Program {
+				for _, sub := range subs {
+					switch {
+					case target == TargetClaudeCode:
+						add(r.ID, bashDeny(strings.TrimSpace(program+" "+sub))...)
+					case sub == "":
+						add(r.ID, "Shell("+program+")")
+					default:
+						add(r.ID, "Shell("+program+":"+sub+"*)")
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// denyCounts counts the native deny entries of a plan per rule: built-in
+// entries by their form, user-rule entries by user (entry to rule id).
+func denyCounts(elements []ClaudeElement, user map[string]string) map[string]int {
 	counts := map[string]int{}
 	for _, e := range elements {
 		var deny []string
@@ -440,7 +510,7 @@ func denyCounts(elements []ClaudeElement) map[string]int {
 			continue
 		}
 		for _, entry := range deny {
-			if id := categorise(entry); id != "" {
+			if id := categorise(entry, user); id != "" {
 				counts[id]++
 			}
 		}
@@ -448,18 +518,15 @@ func denyCounts(elements []ClaudeElement) map[string]int {
 	return counts
 }
 
-// categorise names the built-in rule a native deny entry belongs to; "" for
-// an entry of a user rule.
-func categorise(entry string) string {
+// categorise names the rule a native deny entry belongs to: a built-in rule by
+// the entry's form, a user rule by user; "" for any other entry (MCP tools).
+func categorise(entry string, user map[string]string) string {
 	tool, arg, ok := strings.Cut(entry, "(")
 	switch {
 	case !ok:
 		return ""
-	case tool == "Bash" || tool == "Shell":
-		if strings.Contains(arg, "secruna") {
-			return "builtin/guard-commands"
-		}
-		return ""
+	case (tool == "Bash" || tool == "Shell") && strings.HasPrefix(arg, "secruna"):
+		return "builtin/guard-commands"
 	case tool == "Read" && (strings.Contains(arg, ".secruna/control/") || strings.Contains(arg, ".secruna/state/grants/")):
 		return "builtin/guard-files-read-state"
 	case tool == "Edit" || tool == "Write":
@@ -469,14 +536,27 @@ func categorise(entry string) string {
 			}
 		}
 	}
-	return "builtin/secrets-read"
+	if id, ok := user[entry]; ok {
+		return id
+	}
+	if tool == "Read" || tool == "Edit" || tool == "Write" {
+		return "builtin/secrets-read"
+	}
+	return ""
 }
 
-// codexCounts counts the exec-policy rules of rules/secruna.rules per built-in rule.
-func codexCounts(data []byte) map[string]int {
+// codexCounts counts the exec-policy rules of rules/secruna.rules per rule.
+func codexCounts(data []byte, c *policy.Compiled) map[string]int {
 	counts := map[string]int{}
 	for _, b := range builtinRules() {
 		counts[b.id] = bytes.Count(data, []byte("blocked by rule "+b.id+"."))
+	}
+	for _, l := range c.Layers {
+		for _, r := range l.Rules {
+			if !strings.HasPrefix(r.ID, "builtin/") {
+				counts[r.ID] = bytes.Count(data, []byte("blocked by rule "+r.ID+"."))
+			}
+		}
 	}
 	return counts
 }
