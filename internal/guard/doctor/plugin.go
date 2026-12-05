@@ -70,28 +70,52 @@ func DetectClaudePlugin(pluginID string, settings, manifest, hooks []byte) (Plug
 		return absent, err
 	}
 	for _, event := range []string{"PreToolUse", "PostToolUse", "PostToolUseFailure", "SessionStart", "ConfigChange"} {
-		var groups []struct {
-			Matcher string `json:"matcher"`
-			Hooks   []struct {
-				Type    string   `json:"type"`
-				Command string   `json:"command"`
-				Args    []string `json:"args"`
-			} `json:"hooks"`
-		}
-		if json.Unmarshal(registrations[event], &groups) != nil || len(groups) != 1 || len(groups[0].Hooks) != 1 {
-			return absent, errors.New("plugin: missing or modified registration; not assessed")
-		}
-		matcher := ""
-		if event == "PreToolUse" || event == "PostToolUse" || event == "PostToolUseFailure" {
-			matcher = "*"
-		}
-		hook := groups[0].Hooks[0]
-		if groups[0].Matcher != matcher || hook.Type != "command" || hook.Command != "secruna" ||
-			!slices.Equal(hook.Args, []string{"guard", "hook", "--client", "claude-code", "--event", event}) {
+		if !pluginRegistration(registrations[event], event) {
 			return absent, errors.New("plugin: missing or modified registration; not assessed")
 		}
 	}
 	return PluginInstallation{Installed: true, Scope: "user", Gaps: []string{"hook_failure_does_not_block"}}, nil
+}
+
+// pluginRegistration checks one event's registration by exact key, as the client
+// reads it. encoding/json struct decoding folds case, so a key such as "Command"
+// could otherwise stand in for, or overwrite, the "command" the client runs.
+func pluginRegistration(raw json.RawMessage, event string) bool {
+	group, ok := pluginSingle(raw)
+	if !ok {
+		return false
+	}
+	matcher, hasMatcher := group["matcher"]
+	switch event {
+	case "PreToolUse", "PostToolUse", "PostToolUseFailure":
+		if string(matcher) != `"*"` {
+			return false
+		}
+	default:
+		if hasMatcher && string(matcher) != `""` {
+			return false
+		}
+	}
+	hook, ok := pluginSingle(group["hooks"])
+	if !ok {
+		return false
+	}
+	var args []string
+	return string(hook["type"]) == `"command"` && string(hook["command"]) == `"secruna"` &&
+		json.Unmarshal(hook["args"], &args) == nil &&
+		slices.Equal(args, []string{"guard", "hook", "--client", "claude-code", "--event", event})
+}
+
+// pluginSingle decodes a one-element array whose element is a JSON object with
+// exact keys. Raw values come from pluginObject, which already bounded and
+// validated the enclosing document.
+func pluginSingle(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+	var list []json.RawMessage
+	if json.Unmarshal(raw, &list) != nil || len(list) != 1 {
+		return nil, false
+	}
+	object, err := pluginObject(list[0])
+	return object, err == nil
 }
 
 func pluginObject(b []byte) (map[string]json.RawMessage, error) {
