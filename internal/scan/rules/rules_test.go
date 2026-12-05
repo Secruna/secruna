@@ -172,10 +172,13 @@ func TestSCN706CommittedCredentials(t *testing.T) {
 // After the case is materialised every credential store
 // in it is made unreadable (mode 000): an open by the walk would fail and be
 // refused as permission_denied, and a read (where the mode does not stop the
-// process) would set Content. The walk must list each store Unread, with no
-// content and no refusal, and the scan must still report it critical.
-// internal/scan/discover TestNameOnlyAndTrackedRows counts the walk's opens
-// on an in-memory file system for the same five names.
+// process, as for root) would set Content. The walk must list each store
+// Unread through a name-only pattern, with no content and no refusal, and the
+// scan must still report it critical. A name-only candidate returns before
+// any open whoever runs the test: internal/scan/discover TestOtherRepoRows and
+// TestNameOnlyAndTrackedRows count the walk's opens for the five names, and
+// internal/scan/engine TestRepoPatternsCredentialStoresNameOnly checks that
+// the pattern set of a repository scan lists them name-only.
 func TestSCN706CredentialStoresNeverOpened(t *testing.T) {
 	t.Parallel()
 	set, r := builtinRule(t, "SCN-706")
@@ -220,9 +223,9 @@ func TestSCN706CredentialStoresNeverOpened(t *testing.T) {
 				switch {
 				case j < 0:
 					t.Errorf("%s is no candidate of the walk", s)
-				case !res.Files[j].Unread || res.Files[j].Content != nil || res.Files[j].Refused != "":
-					t.Errorf("%s was opened: unread %t, content %d bytes, refused %q",
-						s, res.Files[j].Unread, len(res.Files[j].Content), res.Files[j].Refused)
+				case !res.Files[j].Pattern.NameOnly || !res.Files[j].Unread || res.Files[j].Content != nil || res.Files[j].Refused != "":
+					t.Errorf("%s was opened: name-only %t, unread %t, content %d bytes, refused %q", s,
+						res.Files[j].Pattern.NameOnly, res.Files[j].Unread, len(res.Files[j].Content), res.Files[j].Refused)
 				}
 			}
 			finals, _, err := ruletest.ScanMaterialised(t.Context(), c, work)

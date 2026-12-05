@@ -300,18 +300,10 @@ func withDiscoveryRows(files []discover.File, rowOf map[string]discover.Row) ([]
 	return out, nil
 }
 
-// scanUnit runs stages 1 to 5 for one repository unit and appends to res.
-// user is the user unit's MCP index (nil when the scope has no user unit).
-func scanUnit(ctx context.Context, u discover.Unit, opts Options, user *model.Index, userUnparsed []rules.UnparsedFile, res *Result, kinds map[string]bool, parsers *workPool) error {
-	indexPath := ""
-	if opts.Staged {
-		indexPath = opts.GitIndexFile
-	}
-	idx := gitindex.LoadFile(ctx, u.Root, indexPath)
-	if indexPath != "" && idx.State != gitindex.StateRead {
-		return fmt.Errorf("%w: staged index cannot be read", ErrUsage)
-	}
-
+// repoPatterns returns the candidate patterns a repository unit is walked
+// with, the read rows of the repository base, and the discovery row of each
+// pattern by client and path.
+func repoPatterns() ([]discover.Pattern, map[string]discover.Row) {
 	var (
 		patterns []discover.Pattern
 		rowOf    = map[string]discover.Row{}
@@ -328,6 +320,23 @@ func scanUnit(ctx context.Context, u discover.Unit, opts Options, user *model.In
 			}
 		}
 	}
+
+	return patterns, rowOf
+}
+
+// scanUnit runs stages 1 to 5 for one repository unit and appends to res.
+// user is the user unit's MCP index (nil when the scope has no user unit).
+func scanUnit(ctx context.Context, u discover.Unit, opts Options, user *model.Index, userUnparsed []rules.UnparsedFile, res *Result, kinds map[string]bool, parsers *workPool) error {
+	indexPath := ""
+	if opts.Staged {
+		indexPath = opts.GitIndexFile
+	}
+	idx := gitindex.LoadFile(ctx, u.Root, indexPath)
+	if indexPath != "" && idx.State != gitindex.StateRead {
+		return fmt.Errorf("%w: staged index cannot be read", ErrUsage)
+	}
+
+	patterns, rowOf := repoPatterns()
 
 	// The exclusions alone first, so that a malformed one is a configuration
 	// error and not a fault of the discovery table.

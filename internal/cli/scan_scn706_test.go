@@ -5,6 +5,8 @@ package cli_test
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -24,8 +26,9 @@ import (
 // (rules.TestProductionBranchRules). The git index of tree.git-index.yaml is
 // written as the golden harness writes it; a case without one has no
 // readable index and must be not_assessed git_state_unknown with no finding.
-// Findings match expected.json (rule, severity, location, evidence subset),
-// say that Scan does not replace a general secrets scanner, and the output
+// Findings match expected.json (rule, severity, location, evidence subset;
+// an expected null must be present as null), carry secret.sha256_8 of an
+// expanded secret where a summary is expected, say that Scan does not replace a general secrets scanner, and the output
 // holds no eight-character window of an expanded secret.
 func TestScanSCN706(t *testing.T) {
 	bin := buildBinary(t)
@@ -101,16 +104,50 @@ func TestScanSCN706(t *testing.T) {
 					if key == "severity_modifiers" {
 						continue
 					}
-					if g := subsetOf(value, evidence[key]); !jsonEqual(value, g) {
+					// An expected null must be a present null: an absent
+					// field would otherwise compare equal to it.
+					g, present := evidence[key]
+					if !present {
+						t.Errorf("evidence %s is absent, want %v", key, value)
+						continue
+					}
+					if g := subsetOf(value, g); !jsonEqual(value, g) {
 						t.Errorf("evidence %s = %v, want %v", key, evidence[key], value)
 					}
 				}
+				checkSecretHash(t, evidence["secret"], wantEvidence["secret"], secrets)
 				if !strings.Contains(f.Message, "does not replace a general secrets scanner") || strings.Contains(f.Message, "null") {
 					t.Errorf("message %q", f.Message)
 				}
 			}
 		})
 	}
+}
+
+// checkSecretHash: where a secret summary is expected, the finding carries
+// secret.sha256_8, the first eight hexadecimal characters of the SHA-256 of
+// one of the case's expanded secrets (FR-1.8); where null is expected, the
+// summary is null and carries no hash.
+func checkSecretHash(t *testing.T, got, want any, secrets []string) {
+	t.Helper()
+	if want == nil {
+		if got != nil {
+			t.Errorf("secret = %v, want null", got)
+		}
+		return
+	}
+	summary, ok := got.(map[string]any)
+	if !ok {
+		t.Fatalf("secret = %v, want a summary", got)
+	}
+	hash, _ := summary["sha256_8"].(string)
+	for _, s := range secrets {
+		sum := sha256.Sum256([]byte(s))
+		if hash == hex.EncodeToString(sum[:4]) {
+			return
+		}
+	}
+	t.Errorf("secret.sha256_8 = %q, want the first 8 hex characters of the SHA-256 of an expanded secret", hash)
 }
 
 // writeFixtureIndex writes repo/.git/index from the case's
