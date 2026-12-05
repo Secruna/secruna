@@ -718,3 +718,16 @@ func TestCorpusRealWorldPending(t *testing.T) {
 		})
 	}
 }
+
+// TestCorpusFixturesSkipRealWorld pins the one coupling to scan_e2e_test.go:
+// corpusFixtures, which feeds the built-binary incident tests, must leave
+// out the real-world directory, because it is a directory of fixtures and
+// not one incident fixture; TestCorpusRealWorld scans it instead.
+func TestCorpusFixturesSkipRealWorld(t *testing.T) {
+	if _, err := os.Stat(filepath.Join(corpusDir, realworldDir)); err != nil {
+		t.Fatalf("the real-world directory is missing: %v", err)
+	}
+	if slices.Contains(corpusFixtures(t), realworldDir) {
+		t.Errorf("corpusFixtures lists %q as an incident fixture", realworldDir)
+	}
+}
