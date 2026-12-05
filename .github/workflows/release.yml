@@ -999,6 +999,20 @@ jobs:
           integrations/npm/test/install_test.sh "$RUNNER_TEMP/npm-release" "${GITHUB_REF_NAME#v}"
       - name: Stamp the six packages (refuses any scripts key)
         run: tools/go run ./tools/gen/npm -dist "$RUNNER_TEMP/npm-release" -version "${GITHUB_REF_NAME#v}" -out dist/npm
+      - name: npm supports trusted publishing (11.5.1 or later); an unreadable version refuses
+        run: |
+          v=$(npm --version)
+          echo "npm: ${v:-absent}"
+          if ! printf '%s\n' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::cannot read the npm version: no publication"
+            exit 1
+          fi
+          major=${v%%.*} rest=${v#*.}
+          minor=${rest%%.*} patch=${rest#*.}
+          if [ "$major" -lt 11 ] || { [ "$major" -eq 11 ] && { [ "$minor" -lt 5 ] || { [ "$minor" -eq 5 ] && [ "$patch" -lt 1 ]; }; }; }; then
+            echo "::error::npm $v is older than 11.5.1, which trusted publishing needs: no publication"
+            exit 1
+          fi
       - name: Publish the platform packages, then the launcher (trusted publishing, provenance)
         run: |
           for pkg in cli-darwin-arm64 cli-darwin-x64 cli-linux-arm64 cli-linux-x64 cli-win32-x64 cli; do

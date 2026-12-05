@@ -48,6 +48,14 @@ inside() {
 	echo "unsupported platform: exit $code: $(cat err.txt)"
 	[ "$code" -eq 2 ] || fail "launcher on an unsupported platform exited $code, want 2"
 	grep -q 'aix-ppc64 is not supported' err.txt || fail "launcher message does not name the platform"
+
+	# Installed without the optional platform package (as with --omit=optional).
+	rm -rf "node_modules/@secruna/cli-$key"
+	code=0
+	node node_modules/@secruna/cli/bin/secruna.js version 2>err.txt || code=$?
+	echo "missing platform package: exit $code: $(cat err.txt)"
+	[ "$code" -eq 2 ] || fail "launcher without its platform package exited $code, want 2"
+	grep -q "@secruna/cli-$key is not installed" err.txt || fail "launcher message does not say the platform package is missing"
 	echo "install_test: install step passed"
 }
 
@@ -62,6 +70,10 @@ dist=$1 version=$2
 root=$(pwd)
 [ -f "$root/integrations/npm/cli/package.json" ] || { echo "install_test: run from the repository root" >&2; exit 2; }
 NPM=${NPM:-npm}
+# npm pack runs with the npm of the host Node.js, which must be the pinned one.
+want_node=v$(cat "$root/.nvmrc")
+got_node=$(node --version 2>/dev/null || true)
+[ "$got_node" = "$want_node" ] || fail "host Node.js is '${got_node:-absent}', want $want_node (.nvmrc)"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/secruna-npm.XXXXXX")
 trap 'rm -rf "$work"' EXIT

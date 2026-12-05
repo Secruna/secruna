@@ -35,6 +35,7 @@ func TestReleaseNpmUsesPublishedSignedArchives(t *testing.T) {
 		`--certificate-oidc-issuer https://token.actions.githubusercontent.com`,
 		`integrations/npm/test/install_test.sh "$RUNNER_TEMP/npm-release" "${GITHUB_REF_NAME#v}"`,
 		`tools/go run ./tools/gen/npm -dist "$RUNNER_TEMP/npm-release"`,
+		`npm --version`,
 		`npm publish --provenance --access public --ignore-scripts`,
 	})
 	for _, step := range job.Steps {
@@ -93,6 +94,50 @@ esac
 			_, err = os.Stat(filepath.Join(dir, "downloaded"))
 			if (err == nil) != tc.allowed {
 				t.Errorf("download marker: %v, want allowed=%t", err, tc.allowed)
+			}
+		})
+	}
+}
+
+func TestNpmPublicationRefusesAnNpmWithoutTrustedPublishing(t *testing.T) {
+	t.Parallel()
+
+	var command string
+	for _, step := range npmWorkflowJob(t, "npm-publish").Steps {
+		if strings.Contains(step.Run, "npm --version") && !strings.Contains(step.Run, "npm publish") {
+			command = step.Run
+		}
+	}
+	if command == "" {
+		t.Fatal("missing npm version check before publication")
+	}
+	// Trusted publishing needs npm 11.5.1 or later; anything unreadable refuses.
+	for _, tc := range []struct {
+		version, status string
+		allowed         bool
+	}{
+		{"11.5.1", "0", true},
+		{"11.19.0", "0", true},
+		{"12.0.0", "0", true},
+		{"11.5.0", "0", false},
+		{"11.4.9", "0", false},
+		{"10.9.2", "0", false},
+		{"", "0", false},
+		{"garbage", "0", false},
+		{"11.6.0-pre.1", "0", false},
+		{"11.6.0", "1", false},
+	} {
+		t.Run(tc.version+"/"+tc.status, func(t *testing.T) {
+			t.Parallel()
+
+			stub := `npm() { [ "$1" = --version ] || return 2; printf '%s\n' "$TEST_NPM"; return "$TEST_STATUS"; }
+`
+			cmd := exec.CommandContext(t.Context(), "bash", "-eo", "pipefail", "-c", stub+command)
+			cmd.Dir = t.TempDir()
+			cmd.Env = append(os.Environ(), "TEST_NPM="+tc.version, "TEST_STATUS="+tc.status)
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != tc.allowed {
+				t.Errorf("npm version check: %v, want allowed=%t; output: %s", err, tc.allowed, out)
 			}
 		})
 	}

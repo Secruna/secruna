@@ -116,6 +116,8 @@ func TestInstallScriptInsideReadOnlyFixtureAndFailsClosed(t *testing.T) {
 		{"scan exits 0", []string{"STUB_SCAN_CODE=0"}, "secruna scan exited 0"},
 		{"unsupported platform exits 0", []string{"STUB_UNSUPPORTED_CODE=0"}, "exited 0, want 2"},
 		{"unsupported platform missing message", []string{"STUB_UNSUPPORTED_ERR=generic error"}, "does not name the platform"},
+		{"missing platform package exits 0", []string{"STUB_MISSING_CODE=0"}, "without its platform package exited 0, want 2"},
+		{"missing platform package message", []string{"STUB_MISSING_ERR=generic error"}, "does not say the platform package is missing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -203,6 +205,11 @@ if [ "${1:-}" = "-p" ]; then
 	echo "linux-x64"
 	exit 0
 fi
+if [ "${1:-}" = "node_modules/@secruna/cli/bin/secruna.js" ]; then
+	if [ -e node_modules/@secruna/cli-linux-x64 ]; then echo "platform package still installed" >&2; exit 9; fi
+	printf '%s\n' "${STUB_MISSING_ERR:-secruna: the package @secruna/cli-linux-x64 is not installed}" >&2
+	exit "${STUB_MISSING_CODE:-2}"
+fi
 if [ "${1:-}" = "-r" ]; then
 	printf '%s\n' "${STUB_UNSUPPORTED_ERR:-secruna: the platform aix-ppc64 is not supported by the npm package}" >&2
 	exit "${STUB_UNSUPPORTED_CODE:-2}"
@@ -216,7 +223,7 @@ printf 'npm %s\n' "$*" >> "$STUB_LOG"
 if [ "${STUB_NPM_CODE:-0}" -ne 0 ]; then
 	exit "$STUB_NPM_CODE"
 fi
-mkdir -p node_modules/@secruna/cli/bin
+mkdir -p node_modules/@secruna/cli/bin node_modules/@secruna/cli-linux-x64/bin
 : > node_modules/@secruna/cli/bin/secruna.js
 if [ -n "${STUB_EXTRA_FILE:-}" ]; then
 	: > "node_modules/$STUB_EXTRA_FILE"
@@ -274,5 +281,35 @@ func writeShim(t *testing.T, path, content string) {
 
 	if err := os.WriteFile(path, []byte(content), 0o750); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestInstallScriptRefusesAnUnpinnedHostNode(t *testing.T) {
+	t.Parallel()
+
+	root, err := filepath.Abs(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	work := t.TempDir()
+	shims := filepath.Join(work, "shims")
+
+	if err := os.MkdirAll(shims, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	// A Node.js other than the one of .nvmrc; npm pack would run with its npm.
+	writeShim(t, filepath.Join(shims, "node"), "#!/bin/sh\necho v0.0.1\n")
+
+	cmd := exec.CommandContext(t.Context(), "bash", "-eu", "-c",
+		`PATH="$1:$PATH" exec sh integrations/npm/test/install_test.sh "$2" `+testVersion,
+		"--", filepath.ToSlash(shims), filepath.ToSlash(filepath.Join(work, "dist")))
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "TMPDIR="+filepath.ToSlash(work))
+
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "host Node.js is 'v0.0.1'") || strings.Contains(string(out), "== 1.") {
+		t.Fatalf("install_test.sh with an unpinned Node.js: %v, want a refusal before generating; output:\n%s", err, out)
 	}
 }
