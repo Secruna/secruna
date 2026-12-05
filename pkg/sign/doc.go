@@ -6,7 +6,8 @@
 //
 // # Public API
 //
-// ParseEnvelope reads an envelope; ParseKeySet and LoadKeySet read a secruna.keyset/v1 document. Verify
+// ParseEnvelope reads an envelope; ParseKeySet and LoadKeySet read a secruna.keyset/v1 document from
+// bytes the caller supplies, and LoadKeySet also validates it against the embedded schema. Verify
 // returns the payload when one signature verifies under a key of the asked purpose that is valid at the given
 // time: pure Ed25519 over PAE, or ECDSA P-256 over SHA-256(PAE). Accept takes that time from the signed
 // payload instead of the caller. There is no other way to the payload. CertifyFeedKeys and EmbeddedFeedKeys
@@ -19,9 +20,13 @@
 //
 // # Stated limits
 //
-// The package imports the standard library, pkg/canon and pkg/schema and no third-party module; it performs no
-// I/O and never reads the clock: the time of a
-// verification is the caller's or the signed payload's. Whether a key set is trusted is the caller's
+// The package imports directly only the standard library, pkg/canon, pkg/schema and its own
+// pkg/sign/keysets (the embedded key sets); it imports no third-party module itself, and depends
+// on one, the JSON Schema validator, only through pkg/schema (TestImports). It opens no file,
+// makes no network call, reads no environment variable and never reads the clock: every input
+// is a byte slice or a value the caller passes, the embedded key sets are compiled in, and the
+// time of a verification is the caller's or the signed payload's. A Signer that the caller
+// passes to Seal may do I/O; this package does not. Whether a key set is trusted is the caller's
 // decision; the package checks signatures, purposes and validity periods, not custody of the keys.
 //
 // Design notes (private): conventions §5;
