@@ -163,12 +163,49 @@ func TestLoginPollingPinningAndRefresh(t *testing.T) {
 	loginServer(t, &cfg, func(w http.ResponseWriter, _ int) {
 		_, _ = io.WriteString(w, strings.Replace(loginResult(), "dev_00000000000000000000000001", "dev_00000000000000000000000002", 1))
 	})
-	if _, err = Login(t.Context(), cfg); err == nil {
-		t.Fatal("refresh accepted a new identity")
+	// Login writes no state; a refused refresh must hand the caller nothing to save.
+	// The CLI's writer is covered by TestLoginRefusedRefreshPreservesPinsAndBundle.
+	if got, err := Login(t.Context(), cfg); err == nil || !reflect.DeepEqual(got, Device{}) {
+		t.Fatalf("refresh accepted a new identity or returned pins: %v", err)
 	}
-	after, err := os.ReadFile(filepath.Join(cfg.Home, "control/device.json"))
-	if err != nil || !bytes.Equal(before, after) {
-		t.Fatal("failed refresh replaced pins")
+}
+
+func TestLoginSendsHostFacts(t *testing.T) {
+	cfg, _ := loginFixture(t)
+	cfg.OSVersion = "14.5"
+	cfg.Clients = []LoginClient{{Client: "claude-code", Version: "2.1.0"}, {Client: "cursor", Version: "1.4.2"}}
+	loginServer(t, &cfg, func(w http.ResponseWriter, _ int) { _, _ = io.WriteString(w, loginResult()) })
+	inner := cfg.Transport
+	var start struct {
+		OSVersion string        `json:"os_version"`
+		Clients   []LoginClient `json:"clients"`
+	}
+	cfg.Transport = loginTransportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/device-auth/start" {
+			raw, err := io.ReadAll(r.Body)
+			if err != nil || json.Unmarshal(raw, &start) != nil {
+				t.Fatal("start body", err)
+			}
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+		}
+		return inner.RoundTrip(r)
+	})
+	if _, err := Login(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if start.OSVersion != "14.5" || !reflect.DeepEqual(start.Clients, cfg.Clients) {
+		t.Fatalf("host facts: %+v", start)
+	}
+	for _, clients := range [][]LoginClient{
+		{{Client: "claude-code\n", Version: "1"}},
+		{{Client: "claude-code", Version: ""}},
+		{{Client: "claude-code", Version: strings.Repeat("1", 65)}},
+		make([]LoginClient, 17),
+	} {
+		cfg.Clients = clients
+		if _, err := Login(t.Context(), cfg); err == nil {
+			t.Fatalf("invalid clients accepted: %v", clients)
+		}
 	}
 }
 

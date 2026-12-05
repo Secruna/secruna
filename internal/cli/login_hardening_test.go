@@ -1,0 +1,145 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package cli
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/secruna/secruna/internal/controlclient"
+	"github.com/secruna/secruna/internal/platform/keychain"
+)
+
+// A local file names the approval to cancel; its identifier must never change the
+// target of the device-signed request.
+func TestLogoutRefusesUnsafeApprovalID(t *testing.T) {
+	for _, id := range []string{
+		"../state", "apr_00000000000000000000000001/../../state", "apr_00000000000000000000000001?x=1",
+		"apr_00000000000000000000000001#x", "apr_0000000000000000000000000l", "dev_00000000000000000000000001",
+		"apr_00000000000000000000000000", "apr_8" + strings.Repeat("1", 25), "apr_" + strings.Repeat("1", 27),
+	} {
+		t.Run(id, func(t *testing.T) {
+			home := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(home, "state/approvals"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			raw := []byte(`{"request_id":"` + id + `"}`)
+			if err := os.WriteFile(filepath.Join(home, "state/approvals/a.json"), raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ops := logoutOperations{send: func(_ context.Context, path string, _ controlclient.Request) error {
+				t.Fatalf("signed request sent to %q", path)
+				return nil
+			}}
+			if err := logoutWith(t.Context(), home, loginDeviceFixture(t), ops); err == nil {
+				t.Fatal("unsafe approval identifier accepted")
+			}
+		})
+	}
+}
+
+func TestLoginPrintsEnrolmentLinesAndHostFacts(t *testing.T) {
+	for _, tc := range []struct {
+		name, policy, enrolled string
+		syncCode, exit         int
+	}{
+		{"synced", "acme-org", "✓ Enrolled as Alice on custom-label (organisation acme). Policy acme-org fetched.\n", ExitOK, ExitOK},
+		{"sync-failed", "", "✓ Enrolled as Alice on custom-label (organisation acme).\n", ExitInternal, ExitFindings},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv(keychain.EnvStorage, "file")
+			device := loginDeviceFixture(t)
+			device.User, device.OrgName = "Alice", "acme"
+			var out bytes.Buffer
+			var browsed string
+			clients := []controlclient.LoginClient{{Client: "claude-code", Version: "2.1.0"}}
+			ops := loginOperations{
+				newKey: func() (ed25519.PrivateKey, error) { return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32)), nil },
+				facts:  func(context.Context) (string, []controlclient.LoginClient) { return "14.5", clients },
+				browse: func(_ context.Context, target string) error { browsed = target; return nil },
+				login: func(ctx context.Context, cfg controlclient.LoginConfig) (controlclient.Device, error) {
+					if cfg.OSVersion != "14.5" || !reflect.DeepEqual(cfg.Clients, clients) {
+						t.Fatalf("host facts not sent: %q %v", cfg.OSVersion, cfg.Clients)
+					}
+					c := controlclient.Challenge{UserCode: "BCDF-GHJK", VerificationURI: "https://example.com/device", VerificationURIComplete: "https://example.com/device?user_code=BCDF-GHJK", ExpiresIn: 600}
+					if err := cfg.Show(ctx, c, "0123456789ab"); err != nil {
+						t.Fatal(err)
+					}
+					if strings.Contains(out.String(), "Enrolled") {
+						t.Fatal("enrolment printed before it completed")
+					}
+					return device, nil
+				},
+				sync: func(context.Context, []string, io.Writer, io.Writer, Build) int {
+					if strings.Contains(out.String(), "Enrolled") {
+						t.Fatal("enrolment line printed before the foreground sync")
+					}
+					return tc.syncCode
+				},
+				policy: func(context.Context) string { return tc.policy },
+			}
+			code := loginWith(t.Context(), loginFlags{origin: device.ControlURL, label: device.Label, noTimer: true}, home, &bytes.Buffer{}, &out, io.Discard, Build{Version: "0.1.0"}, ops)
+			want := "Open https://example.com/device and enter code  BCDF-GHJK   (expires in 10 minutes)\nKey fingerprint: 0123456789ab\n" + tc.enrolled
+			if code != tc.exit || out.String() != want {
+				t.Fatalf("exit %d, output:\n%s\nwant:\n%s", code, out.String(), want)
+			}
+			if browsed != "https://example.com/device?user_code=BCDF-GHJK" {
+				t.Fatalf("browser target %q", browsed)
+			}
+		})
+	}
+}
+
+func TestHostOSVersion(t *testing.T) {
+	for _, tc := range []struct{ goos, raw, want string }{
+		{"linux", "NAME=\"Debian GNU/Linux\"\nVERSION_ID=\"12\"\n", "12"},
+		{"linux", "ID=ubuntu\nVERSION_ID=24.04\n", "24.04"},
+		{"linux", "VERSION_ID=\"12; rm -rf\"\n", "unknown"},
+		{"linux", "NAME=Arch\n", "unknown"},
+		{"darwin", "<plist><dict><key>ProductName</key><string>macOS</string><key>ProductVersion</key>\n\t<string>14.5</string></dict></plist>", "14.5"},
+		{"darwin", "<plist><dict><key>ProductVersion</key><string></string></dict></plist>", "unknown"},
+		{"darwin", "", "unknown"},
+		{"windows", "", "unknown"},
+		{"plan9", "VERSION_ID=1\n", "unknown"},
+	} {
+		if got := parseOSVersion(tc.goos, []byte(tc.raw)); got != tc.want {
+			t.Errorf("%s %q: %q, want %q", tc.goos, tc.raw, got, tc.want)
+		}
+	}
+}
+
+// guard status --json of an enrolled device stays inside secruna.guard-status/v1.
+func TestDeviceStatusJSONSchema(t *testing.T) {
+	for _, timer := range []string{"", "declined", "unavailable"} {
+		t.Run("timer="+timer, func(t *testing.T) {
+			home := statusHome(t)
+			if timer != "" {
+				device := loginDeviceFixture(t)
+				device.SyncTimer = timer
+				if err := controlclient.SaveDevice(t.Context(), filepath.Join(home, ".secruna"), device); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, out := executeGuardStatus(t, "--json")
+			if err := validateGuardStatus([]byte(out)); err != nil {
+				t.Fatalf("schema: %v\n%s", err, out)
+			}
+			want := timer
+			if want == "" {
+				want = "not_enrolled"
+			}
+			if !strings.Contains(out, `"sync_timer": "`+want+`"`) {
+				t.Fatalf("timer %q missing:\n%s", want, out)
+			}
+		})
+	}
+}

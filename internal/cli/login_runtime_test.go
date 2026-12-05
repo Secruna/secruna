@@ -42,6 +42,8 @@ func TestLoginTimerAndForegroundSync(t *testing.T) {
 			installed, synced := false, false
 			device := loginDeviceFixture(t)
 			ops := loginOperations{
+				facts:  func(context.Context) (string, []controlclient.LoginClient) { return "unknown", nil },
+				policy: func(context.Context) string { return "" },
 				newKey: func() (ed25519.PrivateKey, error) { return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32)), nil },
 				login: func(ctx context.Context, cfg controlclient.LoginConfig) (controlclient.Device, error) {
 					if cfg.Label != "custom-label" {
@@ -110,9 +112,16 @@ func TestLoginRefusedRefreshPreservesPinsAndBundle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ops := loginOperations{login: func(context.Context, controlclient.LoginConfig) (controlclient.Device, error) {
-		return controlclient.Device{}, errors.New("refused")
-	}}
+	// The refused result carries other pins: only the refusal, not an empty device,
+	// may keep the CLI from saving them.
+	replaced := device
+	replaced.Keyset = json.RawMessage(`{"schema":"secruna.keyset/v1","keys":[]}`)
+	ops := loginOperations{
+		facts: func(context.Context) (string, []controlclient.LoginClient) { return "unknown", nil },
+		login: func(context.Context, controlclient.LoginConfig) (controlclient.Device, error) {
+			return replaced, errors.New("refused")
+		},
+	}
 	code := loginWith(t.Context(), loginFlags{origin: device.ControlURL, refresh: true}, home, &bytes.Buffer{}, io.Discard, io.Discard, Build{Version: "0.1.0"}, ops)
 	if code != ExitInternal {
 		t.Fatalf("refusal exit %d", code)

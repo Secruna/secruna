@@ -7,9 +7,19 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"os"
 	"os/exec"
 	"strings"
 )
+
+// usrBinExists reports whether the /usr/bin variant of a system tool exists.
+// Callers then pass a literal absolute path, so a missing tool fails to start
+// instead of being looked up through PATH. Windows paths assume the default
+// system root.
+func usrBinExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
 
 // The executable is selected here, independently of the server's URL. Keep the
 // validated URL as one argv entry; it is never a command or shell expression.
@@ -23,9 +33,13 @@ func loginBrowserCommand(ctx context.Context, platform, target string) (*exec.Cm
 	case "darwin":
 		cmd = exec.CommandContext(ctx, "/usr/bin/open")
 	case "linux":
-		cmd = exec.CommandContext(ctx, "xdg-open")
+		if usrBinExists("/usr/bin/xdg-open") {
+			cmd = exec.CommandContext(ctx, "/usr/bin/xdg-open")
+		} else {
+			cmd = exec.CommandContext(ctx, "/bin/xdg-open")
+		}
 	case "windows":
-		cmd = exec.CommandContext(ctx, "rundll32", "url.dll,FileProtocolHandler")
+		cmd = exec.CommandContext(ctx, `C:\Windows\System32\rundll32.exe`, "url.dll,FileProtocolHandler")
 	default:
 		return nil, errors.New("login: unsupported browser platform")
 	}
@@ -47,11 +61,15 @@ func loginScheduleCommand(ctx context.Context, name string, args ...string) (*ex
 	var cmd *exec.Cmd
 	switch name {
 	case "launchctl":
-		cmd = exec.CommandContext(ctx, "launchctl")
+		cmd = exec.CommandContext(ctx, "/bin/launchctl")
 	case "systemctl":
-		cmd = exec.CommandContext(ctx, "systemctl")
+		if usrBinExists("/usr/bin/systemctl") {
+			cmd = exec.CommandContext(ctx, "/usr/bin/systemctl")
+		} else {
+			cmd = exec.CommandContext(ctx, "/bin/systemctl")
+		}
 	case "schtasks":
-		cmd = exec.CommandContext(ctx, "schtasks")
+		cmd = exec.CommandContext(ctx, `C:\Windows\System32\schtasks.exe`)
 	default:
 		return nil, errors.New("schedule: unsupported command")
 	}

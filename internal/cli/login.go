@@ -14,12 +14,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/secruna/secruna/internal/controlclient"
+	"github.com/secruna/secruna/internal/guard/doctor"
 	"github.com/secruna/secruna/internal/platform/keychain"
 	"github.com/secruna/secruna/internal/platform/schedule"
 	"github.com/secruna/secruna/pkg/event"
@@ -59,6 +61,11 @@ type loginOperations struct {
 	login   func(context.Context, controlclient.LoginConfig) (controlclient.Device, error)
 	install func(context.Context, string) error
 	sync    func(context.Context, []string, io.Writer, io.Writer, Build) int
+	// facts returns the OS version and the detected clients sent at enrolment.
+	facts  func(context.Context) (string, []controlclient.LoginClient)
+	browse func(context.Context, string) error
+	// policy names the Control policy in force after the foreground sync, or "".
+	policy func(context.Context) string
 }
 
 func runLogin(ctx context.Context, f loginFlags, out, errOut io.Writer, b Build) int {
@@ -72,7 +79,28 @@ func runLogin(ctx context.Context, f loginFlags, out, errOut io.Writer, b Build)
 		login:   controlclient.Login,
 		install: func(ctx context.Context, home string) error { return schedule.Install(ctx, scheduleConfig(home)) },
 		sync:    Run,
+		facts: func(ctx context.Context) (string, []controlclient.LoginClient) {
+			return hostFacts(ctx, secrunaHome(), b)
+		},
+		browse: openBrowser,
+		policy: func(ctx context.Context) string {
+			if p := statusPolicy(ctx, secrunaHome()); p.LastError == nil && p.Source == "control" {
+				return p.Name
+			}
+			return ""
+		},
 	})
+}
+
+func openBrowser(ctx context.Context, target string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	command, err := loginBrowserCommand(ctx, runtime.GOOS, target)
+	if err != nil {
+		return err
+	}
+	_ = command.Run()
+	return nil
 }
 
 func loginWith(ctx context.Context, f loginFlags, home string, term io.ReadWriter, out, errOut io.Writer, b Build, ops loginOperations) int {
@@ -86,7 +114,8 @@ func loginWith(ctx context.Context, f loginFlags, home string, term io.ReadWrite
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return ExitInternal
 	}
-	cfg := controlclient.LoginConfig{Home: home, Origin: strings.TrimSuffix(f.origin, "/"), Label: f.label, OS: runtime.GOOS, OSVersion: "unknown", Arch: runtime.GOARCH, Version: strings.TrimPrefix(b.Version, "v"), Now: time.Now, Wait: loginWait}
+	cfg := controlclient.LoginConfig{Home: home, Origin: strings.TrimSuffix(f.origin, "/"), Label: f.label, OS: runtime.GOOS, Arch: runtime.GOARCH, Version: strings.TrimPrefix(b.Version, "v"), Now: time.Now, Wait: loginWait}
+	cfg.OSVersion, cfg.Clients = ops.facts(ctx)
 	options := keychain.Options{Home: home, Account: keychain.AccountPending, Warn: errOut}
 	var storage keychain.Storage
 	if f.refresh {
@@ -128,18 +157,15 @@ func loginWith(ctx context.Context, f loginFlags, home string, term io.ReadWrite
 	}
 	cfg.KeyStorage = string(storage)
 	cfg.Show = func(ctx context.Context, c controlclient.Challenge, fingerprint string) error {
-		_, err := fmt.Fprintf(out, "Open %s and enter code  %s   (expires in %d seconds)\nKey fingerprint: %s\n", c.VerificationURI, c.UserCode, c.ExpiresIn, fingerprint)
+		minutes, unit := (c.ExpiresIn+59)/60, "minutes"
+		if minutes == 1 {
+			unit = "minute"
+		}
+		_, err := fmt.Fprintf(out, "Open %s and enter code  %s   (expires in %d %s)\nKey fingerprint: %s\n", c.VerificationURI, c.UserCode, minutes, unit, fingerprint)
 		if err != nil {
 			return err
 		}
-		browserCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		command, err := loginBrowserCommand(browserCtx, runtime.GOOS, c.VerificationURIComplete)
-		if err != nil {
-			return err
-		}
-		_ = command.Run()
-		return nil
+		return ops.browse(ctx, c.VerificationURIComplete)
 	}
 	device, err := ops.login(ctx, cfg)
 	if err != nil {
@@ -174,12 +200,79 @@ func loginWith(ctx context.Context, f loginFlags, home string, term io.ReadWrite
 	if controlclient.SaveDevice(ctx, home, device) != nil {
 		return loginFailure(errOut)
 	}
-	_, _ = fmt.Fprintf(out, "Enrolled as %s on %s (organisation %s).\n", device.User, device.Label, device.OrgName)
-	if ops.sync(ctx, []string{"sync"}, out, errOut, b) != ExitOK {
+	synced := ops.sync(ctx, []string{"sync"}, out, errOut, b) == ExitOK
+	line := fmt.Sprintf("✓ Enrolled as %s on %s (organisation %s).", device.User, device.Label, device.OrgName)
+	if name := ops.policy(ctx); synced && name != "" {
+		line += " Policy " + name + " fetched."
+	}
+	_, _ = fmt.Fprintln(out, line)
+	if !synced {
 		_, _ = fmt.Fprintln(errOut, "secruna: enrolled; initial sync did not complete")
 		return ExitFindings
 	}
 	return ExitOK
+}
+
+// approvalID is the wire form of an approval request id; a value read from a local
+// file becomes a path segment of a signed request only when it matches.
+var approvalID = regexp.MustCompile(`^apr_[0-7][0-9a-hjkmnp-tv-z]{25}$`)
+
+// hostFacts reads the OS version and the installed clients whose version is known.
+func hostFacts(ctx context.Context, home string, b Build) (string, []controlclient.LoginClient) {
+	clients := []controlclient.LoginClient{}
+	if home != "" {
+		for _, c := range doctor.BuildStatus(ctx, statusOptions(home, b.Version)).Clients {
+			if c.Installed && c.Version != "" && len(clients) < 16 {
+				clients = append(clients, controlclient.LoginClient{Client: c.Client, Version: c.Version})
+			}
+		}
+	}
+	return parseOSVersion(runtime.GOOS, readOSRelease(runtime.GOOS)), clients
+}
+
+func readOSRelease(goos string) []byte {
+	var f *os.File
+	var err error
+	switch goos {
+	case "linux":
+		f, err = os.Open("/etc/os-release")
+	case "darwin":
+		f, err = os.Open("/System/Library/CoreServices/SystemVersion.plist")
+	default:
+		return nil
+	}
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(f, 64<<10))
+	return raw
+}
+
+var (
+	osVersionValue = regexp.MustCompile(`^[0-9A-Za-z._-]{1,64}$`)
+	darwinVersion  = regexp.MustCompile(`<key>ProductVersion</key>\s*<string>([^<]{0,64})</string>`)
+)
+
+// parseOSVersion returns VERSION_ID of os-release or ProductVersion of macOS, or "unknown".
+func parseOSVersion(goos string, raw []byte) string {
+	version := ""
+	switch goos {
+	case "linux":
+		for _, line := range strings.Split(string(raw), "\n") {
+			if value, ok := strings.CutPrefix(line, "VERSION_ID="); ok {
+				version = strings.Trim(strings.TrimSpace(value), `"'`)
+			}
+		}
+	case "darwin":
+		if m := darwinVersion.FindSubmatch(raw); m != nil {
+			version = string(m[1])
+		}
+	}
+	if !osVersionValue.MatchString(version) {
+		return "unknown"
+	}
+	return version
 }
 
 func loginWait(ctx context.Context, d time.Duration) error {
@@ -297,7 +390,7 @@ func logoutWith(ctx context.Context, home string, d controlclient.Device, ops lo
 			var pending struct {
 				RequestID string `json:"request_id"`
 			}
-			if json.Unmarshal(raw, &pending) != nil || pending.RequestID == "" {
+			if json.Unmarshal(raw, &pending) != nil || !approvalID.MatchString(pending.RequestID) || pending.RequestID == "apr_00000000000000000000000000" {
 				return errors.New("approval identifier unavailable")
 			}
 			if e = ops.send(ctx, "/v1/device/approvals/"+pending.RequestID+"/cancel", controlclient.ApprovalCancel{Reason: "device_logout"}); e != nil {

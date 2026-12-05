@@ -9,14 +9,41 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"io"
 	"math/big"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"testing/cryptotest"
 	"time"
 )
+
+// A challenge that points the person at plain HTTP is refused before anything is
+// shown or opened.
+func TestLoginRefusesHTTPVerificationURL(t *testing.T) {
+	for _, field := range []string{"verification_uri", "verification_uri_complete"} {
+		t.Run(field, func(t *testing.T) {
+			cfg, _ := loginFixture(t)
+			cfg.Show = func(context.Context, Challenge, string) error {
+				t.Fatal("downgraded verification URL shown")
+				return nil
+			}
+			challenge := map[string]any{"device_code": "abcdefghijklmnopqrstuvwxyz0123456789", "user_code": "BCDF-GHJK", "verification_uri": "https://example.com/device", "verification_uri_complete": "https://example.com/device?user_code=BCDF-GHJK", "interval": 5, "expires_in": 600}
+			challenge[field] = strings.Replace(challenge[field].(string), "https:", "http:", 1)
+			cfg.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/device-auth/start" {
+					t.Fatal("polled after a downgraded challenge")
+				}
+				_ = json.NewEncoder(w).Encode(challenge)
+			})}
+			if _, err := Login(t.Context(), cfg); err == nil {
+				t.Fatal("HTTP verification URL accepted")
+			}
+		})
+	}
+}
 
 // TestLoginTLS uses TLS over in-memory pipes: certificate and hostname checks
 // run in the real HTTP transport, without sockets or a wall-clock dependency.

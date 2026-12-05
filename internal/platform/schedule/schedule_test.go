@@ -46,7 +46,7 @@ func TestTimerLifecycle(t *testing.T) {
 					t.Fatal("unit survived")
 				}
 			}
-			if platform != "windows" && Status(t.Context(), cfg, "installed") != "missing" {
+			if Status(t.Context(), cfg, "installed") != "missing" {
 				t.Fatal("missing not reported")
 			}
 			if Status(t.Context(), cfg, "declined") != "declined" || Status(t.Context(), cfg, "unavailable") != "unavailable" {
@@ -123,6 +123,60 @@ func TestRemoveAlreadyUnregistered(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A failed registration leaves no definition behind, so a later install can succeed;
+// an identical definition is reused and a changed one is refused.
+func TestInstallRecoversFromPartialInstall(t *testing.T) {
+	for _, platform := range []string{"darwin", "linux", "windows"} {
+		t.Run(platform, func(t *testing.T) {
+			fail := true
+			cfg := Config{OS: platform, UserHome: t.TempDir(), Home: t.TempDir(), Binary: "/opt/acme/secruna", UID: "501", Run: func(context.Context, string, ...string) error {
+				if fail {
+					return errors.New("job operation failed")
+				}
+				return nil
+			}}
+			files, err := Files(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = Install(t.Context(), cfg); err == nil {
+				t.Fatal("registration failure hidden")
+			}
+			for _, file := range files {
+				if _, err = os.Stat(file.Path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("partial definition left behind: %s", file.Path)
+				}
+			}
+			// A definition left by an earlier interrupted install is identical and reused.
+			if err = os.MkdirAll(filepath.Dir(files[0].Path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(files[0].Path, []byte(files[0].Content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			fail = false
+			if err = Install(t.Context(), cfg); err != nil {
+				t.Fatalf("retry after partial install: %v", err)
+			}
+			if Status(t.Context(), cfg, "installed") != "installed" {
+				t.Fatal("retried job not installed")
+			}
+			if err = Remove(t.Context(), cfg); err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(files[0].Path, []byte(files[0].Content+"changed"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err = Install(t.Context(), cfg); err == nil {
+				t.Fatal("changed definition overwritten")
+			}
+			if raw, err := os.ReadFile(files[0].Path); err != nil || string(raw) != files[0].Content+"changed" {
+				t.Fatal("changed definition removed by a failed install", err)
+			}
+		})
 	}
 }
 

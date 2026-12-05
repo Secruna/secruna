@@ -71,25 +71,45 @@ func run(ctx context.Context, c Config, name string, args ...string) error {
 }
 
 // Install registers the owned job. Any error is reported as unavailable by login.
+// A definition identical to ours (an earlier interrupted install) is reused; a
+// changed one is refused. On failure, the definitions written by this call are removed.
 func Install(ctx context.Context, c Config) error {
 	files, err := Files(c)
 	if err != nil {
 		return err
 	}
+	var written []string
+	if err = install(ctx, c, files, &written); err != nil {
+		for _, path := range written {
+			_ = os.Remove(path)
+		}
+	}
+	return err
+}
+
+func install(ctx context.Context, c Config, files []File, written *[]string) error {
 	for _, file := range files {
-		if err = os.MkdirAll(filepath.Dir(file.Path), 0o700); err != nil {
+		if err := os.MkdirAll(filepath.Dir(file.Path), 0o700); err != nil {
 			return errors.New("schedule: job directory unavailable")
 		}
 		f, err := os.OpenFile(file.Path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err != nil {
-			return errors.New("schedule: job file exists or is unavailable")
+		if errors.Is(err, os.ErrExist) {
+			if raw, readErr := os.ReadFile(file.Path); readErr == nil && string(raw) == file.Content {
+				continue
+			}
+			return errors.New("schedule: a different job definition exists")
 		}
+		if err != nil {
+			return errors.New("schedule: job file unavailable")
+		}
+		*written = append(*written, file.Path)
 		_, writeErr := f.WriteString(file.Content)
 		closeErr := f.Close()
 		if writeErr != nil || closeErr != nil {
 			return errors.New("schedule: job write failed")
 		}
 	}
+	var err error
 	switch c.OS {
 	case "darwin":
 		return run(ctx, c, "launchctl", "bootstrap", "gui/"+c.UID, files[0].Path)

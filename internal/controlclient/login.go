@@ -59,6 +59,7 @@ type LoginConfig struct {
 	Wait                                                          func(context.Context, time.Duration) error
 	Show                                                          func(context.Context, Challenge, string) error
 	Transport                                                     http.RoundTripper
+	Clients                                                       []LoginClient
 }
 
 type loginStart struct {
@@ -71,13 +72,26 @@ type loginStart struct {
 	OSVersion  string        `json:"os_version"`
 	Arch       string        `json:"arch"`
 	Version    string        `json:"secruna_version"`
-	Clients    []loginClient `json:"clients"`
+	Clients    []LoginClient `json:"clients"`
 	Existing   string        `json:"existing_device_id,omitempty"`
 }
 
-type loginClient struct {
+// LoginClient is one detected agent client and its version, sent as a host fact.
+type LoginClient struct {
 	Client  string `json:"client"`
 	Version string `json:"version"`
+}
+
+func clientsOK(clients []LoginClient) bool {
+	if len(clients) > 16 {
+		return false
+	}
+	for _, c := range clients {
+		if !textOK(c.Client, 32) || !textOK(c.Version, 64) {
+			return false
+		}
+	}
+	return true
 }
 
 type loginResultBody struct {
@@ -129,7 +143,7 @@ func loginDecode(raw []byte, v any) error {
 // stores the key before calling and promotes it before atomically saving Device.
 func Login(ctx context.Context, c LoginConfig) (Device, error) {
 	var empty Device
-	if !originOK(c.Origin) || c.Now == nil || c.Wait == nil || c.Show == nil || len(c.Key) != ed25519.PrivateKeySize || !labelOK(c.Label) || (c.KeyStorage != "file" && c.KeyStorage != "os_keychain") || (c.OS != "linux" && c.OS != "darwin" && c.OS != "windows") || !textOK(c.OSVersion, 128) || !textOK(c.Arch, 32) || !regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`).MatchString(c.Version) {
+	if !originOK(c.Origin) || c.Now == nil || c.Wait == nil || c.Show == nil || len(c.Key) != ed25519.PrivateKeySize || !labelOK(c.Label) || (c.KeyStorage != "file" && c.KeyStorage != "os_keychain") || (c.OS != "linux" && c.OS != "darwin" && c.OS != "windows") || !textOK(c.OSVersion, 128) || !textOK(c.Arch, 32) || !clientsOK(c.Clients) || !regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`).MatchString(c.Version) {
 		return empty, errors.New("controlclient: invalid login configuration")
 	}
 	der, err := x509.MarshalPKIXPublicKey(c.Key.Public())
@@ -137,7 +151,7 @@ func Login(ctx context.Context, c LoginConfig) (Device, error) {
 		return empty, errors.New("controlclient: invalid public key")
 	}
 	pub := base64.StdEncoding.EncodeToString(der)
-	start := loginStart{ClientID: "secruna-cli", PublicKey: pub, KeyAlg: "ed25519", KeyStorage: c.KeyStorage, Label: c.Label, OS: c.OS, OSVersion: c.OSVersion, Arch: c.Arch, Version: c.Version, Clients: []loginClient{}}
+	start := loginStart{ClientID: "secruna-cli", PublicKey: pub, KeyAlg: "ed25519", KeyStorage: c.KeyStorage, Label: c.Label, OS: c.OS, OSVersion: c.OSVersion, Arch: c.Arch, Version: c.Version, Clients: append([]LoginClient{}, c.Clients...)}
 	if c.Existing != nil {
 		if !wireID(c.Existing.DeviceID, "dev") || c.Existing.ControlURL != c.Origin || c.Existing.PublicKey != pub {
 			return empty, errors.New("controlclient: refresh identity mismatch")
