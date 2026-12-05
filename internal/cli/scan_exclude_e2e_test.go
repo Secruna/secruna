@@ -5,6 +5,7 @@ package cli_test
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -37,5 +38,28 @@ func TestScanExcludePathsEndToEnd(t *testing.T) {
 				t.Errorf("findings %+v, want %d", r.Findings, tc.findings)
 			}
 		})
+	}
+}
+
+// TestScanExcludePathsInvalidGlob: an exclusion the walker cannot compile is
+// a configuration error (exit 2, no report), not an internal error, and the
+// message does not echo the pattern.
+func TestScanExcludePathsInvalidGlob(t *testing.T) {
+	bin := buildBinary(t)
+	tr := makeFlagTrees(t)
+	const pattern = "fixtures/{unclosed"
+	writeFile(t, filepath.Join(tr.skeleton, ".secruna", "scan.yaml"),
+		"schema: secruna.scan-config/v1\nwalk:\n  exclude_paths: [\""+pattern+"\"]\n")
+
+	got := runBinary(t, bin, tr.work, "scan", tr.skeleton, "--output", "json")
+	wantCode(t, got, 2)
+	if got.stdout != "" {
+		t.Errorf("stdout = %q, want no report", got.stdout)
+	}
+	if !strings.Contains(got.stderr, "invalid scan configuration: walk.exclude_paths") {
+		t.Errorf("stderr = %q, want the invalid configuration message", got.stderr)
+	}
+	if strings.Contains(got.stderr, pattern) {
+		t.Errorf("stderr echoes the pattern: %q", got.stderr)
 	}
 }

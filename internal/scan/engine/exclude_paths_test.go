@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -61,5 +62,25 @@ func TestScanExcludePaths(t *testing.T) {
 				t.Errorf("finding paths = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestScanExcludePathsInvalidGlob: an exclusion the walker cannot compile
+// fails the scan with ErrExcludePaths, so that the CLI reports a
+// configuration error, and never with an empty matcher.
+func TestScanExcludePathsInvalidGlob(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, exclude := range [][]string{{"fixtures/{unclosed"}, {"/absolute/**"}, {"testdata/**", "[bad"}} {
+		_, err := Scan(t.Context(), Options{Paths: []string{root}, ExcludePaths: exclude})
+		if !errors.Is(err, ErrExcludePaths) {
+			t.Errorf("exclude %q: err = %v, want ErrExcludePaths", exclude, err)
+		}
+		if errors.Is(err, ErrUsage) {
+			t.Errorf("exclude %q: err = %v is a PATH usage error", exclude, err)
+		}
 	}
 }

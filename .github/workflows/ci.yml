@@ -433,10 +433,12 @@ jobs:
             echo "self-scan: .secruna/scan.yaml is unchanged"
             exit 0
           fi
-          if grep -Eq "^[\"']?suppress[\"']?[[:space:]]*:" .secruna/scan.yaml && [ "$LABELLED" != "true" ]; then
-            echo "self-scan: .secruna/scan.yaml changes and holds a suppression; the label gate-change-reviewed is required"
-            exit 1
+          if [ "$LABELLED" = "true" ]; then
+            echo "self-scan: .secruna/scan.yaml changes; the label gate-change-reviewed is present"
+            exit 0
           fi
+          # Decided on the parsed file, so flow style or an alias cannot hide a suppression.
+          go test -tags selfscanlabel -count=1 -run '^TestUnlabelledConfigHasNoSuppression$' ./tools/repo-checks/selfscan
       - name: Build the CLI
         run: go build -o "$RUNNER_TEMP/secruna" ./cmd/secruna
       - name: Prepare local action inputs for self-scan
@@ -485,16 +487,19 @@ jobs:
         run: |
           set -eu
           cp tools/repo-checks/selfscan/testdata/negative-control/pr-target-agent.yml .github/workflows/selfscan-negative-control.yml
+          report="$RUNNER_TEMP/negative.md"
+          # The repository scan's exact command line and SCN-6xx check, which must both fire.
           status=0
-          "$RUNNER_TEMP/secruna" scan . --deterministic --fail-on low --format md > "$RUNNER_TEMP/negative.md" || status=$?
+          "$RUNNER_TEMP/secruna" scan . --strict --deterministic --min-severity info --fail-on low --output "md=$report" || status=$?
           rm .github/workflows/selfscan-negative-control.yml
-          cat "$RUNNER_TEMP/negative.md"
+          cat "$report"
           if [ "$status" -ne 1 ]; then
             echo "self-scan: the negative control exited $status, want 1"
             exit 1
           fi
-          grep -Eq '^### HIGH · SCN-601 .*' "$RUNNER_TEMP/negative.md"
-          grep -Fq 'Where: .github/workflows/selfscan-negative-control.yml' "$RUNNER_TEMP/negative.md"
+          grep -Eq '^### [A-Z]+ · SCN-6[0-9]{2} ' "$report"
+          grep -Eq '^### HIGH · SCN-601 .*' "$report"
+          grep -Fq 'Where: .github/workflows/selfscan-negative-control.yml' "$report"
 
   # The whole pipeline is deterministic (FR-1.21, NFR-0.10; scan-engine.md §13.2): every
   # corpus fixture and rule case scanned with --deterministic from two checkouts with different

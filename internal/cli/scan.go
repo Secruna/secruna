@@ -465,6 +465,11 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 		}
 
 		r, err := engine.Scan(ctx, engine.Options{Paths: []string{p}, Home: home, Rules: sel.Run, ExcludePaths: exclude, Scope: sf.scope, MaxDepth: sf.maxDepth, Staged: sf.staged, GitIndexFile: indexPath, DetectVersions: sf.detectVersions, Detector: det, Feed: fd, ConfigChanged: changed})
+		if errors.Is(err, engine.ErrExcludePaths) {
+			_, _ = fmt.Fprintln(stderr, "secruna scan: invalid scan configuration: walk.exclude_paths holds a malformed glob")
+			return sc, ExitUsage
+		}
+
 		if errors.Is(err, engine.ErrUsage) {
 			if indexPath != "" {
 				_, _ = fmt.Fprintln(stderr, "secruna scan: staged repository or index cannot be read")

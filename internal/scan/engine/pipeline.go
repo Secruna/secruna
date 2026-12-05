@@ -39,6 +39,11 @@ import (
 // with code 2 (scan-engine §5.8).
 var ErrUsage = errors.New("engine: PATH cannot be scanned")
 
+// ErrExcludePaths is returned by Scan when an entry of Options.ExcludePaths
+// is not a glob the walker can compile. The caller reports a configuration
+// error and exits with code 2; the text never carries the pattern.
+var ErrExcludePaths = errors.New("engine: walk.exclude_paths holds a malformed glob")
+
 // errResolve is the internal error of a PATH that exists and is a directory
 // but whose unit could not be resolved (an I/O or permission failure). Its
 // text never carries the path; the caller exits with code 3 (FR-1.10).
@@ -322,6 +327,12 @@ func scanUnit(ctx context.Context, u discover.Unit, opts Options, user *model.In
 				patterns, rowOf[p.Client+"\x00"+p.Path] = append(patterns, p), r
 			}
 		}
+	}
+
+	// The exclusions alone first, so that a malformed one is a configuration
+	// error and not a fault of the discovery table.
+	if _, err := discover.NewWalker(discover.WalkConfig{Patterns: []discover.Pattern{}, ExcludePaths: opts.ExcludePaths}); err != nil {
+		return ErrExcludePaths
 	}
 
 	w, err := discover.NewWalker(discover.WalkConfig{Patterns: patterns, ExcludePaths: opts.ExcludePaths, Tracked: idx.Tracked})
