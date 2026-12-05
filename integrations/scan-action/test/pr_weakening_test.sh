@@ -29,7 +29,12 @@ cp "$real" "$work/bin/secruna"
 cp "$action/action.yml" "$action/scan.sh" "$action/secruna-pr-base" "$work/action/"
 # shellcheck disable=SC2016 # the stub's variables expand when the stub runs, not here
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$SECRUNA_BIN" >>"$GITHUB_PATH"\n' >"$work/action/install.sh"
-chmod 0755 "$work/action/install.sh" "$work/action/scan.sh" "$work/action/secruna-pr-base"
+chmod 0755 "$work/action/install.sh" "$work/action/scan.sh"
+# The helper is staged with its shipped mode: scan.sh runs it directly, so a copy without the bit must fail here.
+[[ -x $work/action/secruna-pr-base ]] || {
+	printf 'pr_weakening_test: the shipped secruna-pr-base is not executable\n' >&2
+	exit 1
+}
 
 failed=0
 check() { # check DESCRIPTION CONDITION...

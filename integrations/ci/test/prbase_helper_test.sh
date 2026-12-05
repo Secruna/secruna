@@ -34,6 +34,7 @@ if [ "$1" = cat-file ] && [ "$2" = -e ] && [ "$FETCH_MODE" != local ] && [ ! -e 
     exit 1
 fi
 if [ "$1" = --literal-pathspecs ] && [ "$2" = ls-tree ] && [ "${TREE_FAIL:-0}" = 1 ]; then exit 1; fi
+if [ "$1" = --literal-pathspecs ] && [ "$2" = ls-tree ] && [ -n "${TREE_FLOOD:-}" ]; then exec cat "$TREE_FLOOD"; fi
 exec "$REAL_GIT" "$@"
 STUB
 chmod +x "$work/bin/git"
@@ -57,29 +58,37 @@ jq -e 'has("baseline") | not' "$work/no-baseline/.secruna-pr-base" >/dev/null
 mkdir -p .secruna/rules
 printf 'schema: secruna.scan-config/v1\n' > .secruna/scan.yaml
 printf '{}\n' > .secruna/baseline.json
+# Sentinel "pwned" is relative: an evaluation would create it in the helper's working directory inside $work,
+# which this test can write on every platform; /tmp/pwned is checked as well.
+touch pwned && [[ -e pwned ]] && rm pwned
 # shellcheck disable=SC2016 # hostile file names: the expansions and backticks must stay literal
-names=('space name.yaml' 'quote"and'"'"'.yaml' '$(touch /tmp/pwned)' 'back`tick`.yaml')
+names=('space name.yaml' 'quote"and'"'"'.yaml' '$(touch /tmp/pwned)' 'back`tick`.yaml' '$(touch pwned)' '`touch pwned`')
 for name in "${names[@]}"; do
     mkdir -p "$(dirname -- ".secruna/rules/$name")"
-    # shellcheck disable=SC2016 # hostile file content: the command substitution must stay literal
-    printf '%s\n' '$(touch /tmp/pwned)' > ".secruna/rules/$name"
+    # shellcheck disable=SC2016 # hostile file content: the command substitutions must stay literal
+    printf '%s\n' '$(touch /tmp/pwned)' '$(touch pwned)' '`touch pwned`' > ".secruna/rules/$name"
 done
+no_sentinel() { [[ ! -e /tmp/pwned && -z $(find "$work" -name pwned) ]]; }
 ln -s ../scan.yaml .secruna/rules/link.yaml
 git add .secruna
 git -c core.hooksPath=/dev/null commit -qm files
 base=$(git rev-parse HEAD)
 "$helper" "$base" "$work/present" .secruna/baseline.json
-jq -e '.files | length == 6 and all(.present)' "$work/present/.secruna-pr-base" >/dev/null
+jq -e '.files | length == 8 and all(.present)' "$work/present/.secruna-pr-base" >/dev/null
 cmp .secruna/scan.yaml "$work/present/.secruna/scan.yaml"
 cmp .secruna/baseline.json "$work/present/.secruna/baseline.json"
 for name in "${names[@]}"; do
     cmp ".secruna/rules/$name" "$work/present/.secruna/rules/$name"
     jq -e --arg path ".secruna/rules/$name" '.files | any(.path == $path and .present)' "$work/present/.secruna-pr-base" >/dev/null
 done
-[[ ! -e $work/present/.secruna/rules/link.yaml && ! -e /tmp/pwned ]]
+[[ ! -e $work/present/.secruna/rules/link.yaml ]]
+no_sentinel
 echo 'ok: present configuration, baseline, complete regular rule inventory and literal hostile names/content'
 refused 'HEAD; rm -rf /' "$work/invalid"
-for path in ../../etc/passwd /etc/passwd a..b .secruna-pr-base; do refused "$base" "$work/invalid" "$path"; done
+for path in ../../etc/passwd /etc/passwd a/../b .. ./.. .secruna/.. //etc/passwd .secruna-pr-base ./.secruna-pr-base \
+    . ./ a/ 'a:b.json' 'a\b.json'; do
+    refused "$base" "$work/invalid" "$path"
+done
 refused 0123 "$work/invalid"
 [[ ! -e $FETCH_LOG && ! -e $work/invalid ]]
 echo 'ok: invalid base and baseline refused with exit 2 before Git or writes'
@@ -96,10 +105,86 @@ refused "$base" "$work/tree-failed"
 [[ ! -e $work/tree-failed/.secruna-pr-base ]]
 unset TREE_FAIL
 refused "$base" "$work/present"
-[[ ! -e /tmp/pwned ]]
+no_sentinel
 echo 'ok: fetch/tree errors and reused destination fail closed'
+
+# Baseline spellings: "." components and repeated slashes are spelled as Git lists the path; ".." is refused only
+# as a path component, so a name such as base..json stays valid.
+for spelling in ./.secruna/baseline.json ././.secruna//baseline.json .secruna/./baseline.json; do
+    rm -rf "$work/spelling"
+    "$helper" "$base" "$work/spelling" "$spelling"
+    jq -e '.baseline == ".secruna/baseline.json" and
+        any(.files[]; .path == ".secruna/baseline.json" and .present)' "$work/spelling/.secruna-pr-base" >/dev/null
+done
+rm -rf "$work/spelling"
+"$helper" "$base" "$work/spelling" .secruna/base..json
+jq -e '.baseline == ".secruna/base..json" and
+    any(.files[]; .path == ".secruna/base..json" and (.present | not))' "$work/spelling/.secruna-pr-base" >/dev/null
+echo 'ok: baseline spellings normalised; ".." refused only as a path component'
+
+# Listing bound: a tree listing above 1 MiB is refused even when every record would be skipped.
+printf '120000 blob %s\t.secruna/rules/l\0' "$(git rev-parse HEAD:.secruna/scan.yaml)" > "$work/flood"
+for _ in $(seq 15); do cat "$work/flood" "$work/flood" > "$work/flood2"; mv "$work/flood2" "$work/flood"; done
+TREE_FLOOD=$work/flood refused "$base" "$work/flooded"
+[[ ! -e $work/flooded/.secruna-pr-base ]]
+echo 'ok: tree listing above its byte bound refused'
+
+# A configuration or baseline that is not a regular file at the base is refused, never recorded as absent.
+nonregular() { # nonregular SETUP_FUNCTION [baseline]
+    git rm -rq --cached .secruna
+    rm -rf .secruna
+    mkdir -p .secruna/rules
+    printf 'rule\n' > .secruna/rules/r.yaml
+    "$1"
+    git add .secruna
+    git -c core.hooksPath=/dev/null commit -qm nonregular
+    refused "$(git rev-parse HEAD)" "$work/nonregular-$1" "${@:2}"
+    grep -q 'not a regular file' "$work/error"
+    [[ ! -e $work/nonregular-$1/.secruna-pr-base ]]
+}
+config_link() { printf 'x\n' > .secruna/real.yaml; ln -s real.yaml .secruna/scan.yaml; }
+config_dir() { mkdir .secruna/scan.yaml; printf 'x\n' > .secruna/scan.yaml/x; }
+baseline_link() { printf 'x\n' > .secruna/scan.yaml; ln -s scan.yaml .secruna/baseline.json; }
+baseline_dir() { printf 'x\n' > .secruna/scan.yaml; mkdir .secruna/baseline.json; printf '{}\n' > .secruna/baseline.json/x; }
+nonregular config_link
+nonregular config_dir
+nonregular baseline_link .secruna/baseline.json
+nonregular baseline_dir .secruna/baseline.json
+echo 'ok: symlinked or directory configuration and baseline at the base refused'
+
+# Rule inventory bounds match the scan's reader: 200 rule files, 64 KiB each, at most 32 slashes in a path.
+commit_rules() { git add -A .secruna && git -c core.hooksPath=/dev/null commit -qm "$1" && git rev-parse HEAD; }
+git rm -rq --cached .secruna
+rm -rf .secruna
+mkdir -p .secruna/rules
+for i in $(seq 200); do printf 'rule %s\n' "$i" > ".secruna/rules/r$i.yaml"; done
+"$helper" "$(commit_rules rules200)" "$work/rules200"
+jq -e '.files | length == 201' "$work/rules200/.secruna-pr-base" >/dev/null
+printf 'rule 201\n' > .secruna/rules/r201.yaml
+refused "$(commit_rules rules201)" "$work/rules201"
+rm .secruna/rules/r201.yaml
+head -c 65537 /dev/zero | tr '\0' a > .secruna/rules/r1.yaml
+refused "$(commit_rules oversized)" "$work/oversized"
+printf 'rule 1\n' > .secruna/rules/r1.yaml
+rm .secruna/rules/r200.yaml
+deep=.secruna/rules$(printf '/d%.0s' $(seq 31))/r.yaml
+mkdir -p "$(dirname -- "$deep")" && printf 'rule\n' > "$deep"
+refused "$(commit_rules deep)" "$work/deep"
+for name in rules201 oversized deep; do [[ ! -e $work/$name/.secruna-pr-base ]]; done
+no_sentinel
+echo 'ok: rule count, rule size and path depth bounds refused'
+
 cmp "$helper" "$root/integrations/scan-action/secruna-pr-base"
-echo 'ok: action helper byte-identical'
+# Mode bits, not access(2): an access check can report "executable" for a 0644 file under some sandboxes.
+for copy in "$helper" "$root/integrations/scan-action/secruna-pr-base"; do
+    [[ -n $(find "$copy" -prune -type f -perm -755) ]] || { echo "FAIL: $copy is not mode 0755"; exit 1; }
+done
+if git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    modes=$(git -C "$root" ls-files -s -- integrations/ci/secruna-pr-base integrations/scan-action/secruna-pr-base |
+        cut -c1-6 | tr '\n' ' ')
+    [[ $modes == '100755 100755 ' ]]
+fi
+echo 'ok: action helper byte-identical and executable'
 
 # Self-scan: the Action directory and the helper show nothing above info. An empty result is evidence only for
 # a file the scanner evaluates, so each file gets a negative control: a bypass-flag line (rule SCN-702) appended

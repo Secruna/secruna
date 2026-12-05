@@ -16,18 +16,23 @@ secruna scan --pr-base-dir "$BASE_DIR" .
 
 Supply a full 40- or 64-character hexadecimal commit id and a **new, nonexistent** output directory
 whose parent exists. Use a runner temporary location outside the scanned tree. Omit the third argument
-when no baseline is selected. Use a repository-relative baseline path without `..`, control characters,
-backslashes, colons or `.` path components. Stop the job if extraction fails; do not fall back to a scan
-without `--pr-base-dir`. Remove the output directory before retrying extraction.
+when no baseline is selected. Use a repository-relative baseline path without `..` path components, control
+characters, backslashes or colons (the scan refuses the last two in the manifest); `.` components and repeated
+slashes are removed, so `./reports//base.json` selects `reports/base.json`. Stop the job if extraction fails;
+do not fall back to a scan without `--pr-base-dir`. Remove the output directory before retrying extraction.
+
+The helper exits 2 when `.secruna/scan.yaml` or the selected baseline is a symbolic link or a directory at the
+base commit, and when the base exceeds the limits the scan applies to the manifest: more than 200 rule files, a
+rule file above 64 KiB, a rule path with more than 32 slashes, or a tree listing above 1 MiB.
 
 Provide POSIX `sh`, Git, `mktemp`, NUL-capable `xargs` (`-0`), and the usual text/file utilities on PATH.
 Keep the base commit in the checkout for offline extraction; otherwise allow the helper's single-commit
-`git fetch --depth 1 origin "$BASE_COMMIT"`. Set the CI job's time and resource limits for Git operations.
+`git fetch --depth 1 origin "$BASE_COMMIT"`. The helper sets no time limit on Git; set the CI job's time
+and resource limits.
 Inspect `.secruna-pr-base` in the output directory for the explicit config/baseline presence entries and
 the regular-file rule inventory. The optional `baseline` field selects the baseline; omission selects none.
 
-Prototype limitations and remaining validation work are listed in `docs/ci/README.md`. The linked
-scan-engine §10.1 still describes the former Action extraction; §10.6 is pending in the design notes.
+Prototype limitations and remaining validation work are listed in `docs/ci/README.md`.
 
 ## Local checks and Action packaging
 
@@ -41,4 +46,4 @@ Run `bash integrations/ci/test/shellcheck_test.sh`: ShellCheck at the default se
 copies and `-s bash` for `scan.sh` and the tests. Without ShellCheck on PATH it exits 2 (not assessed).
 
 After changing `secruna-pr-base`, copy it to `integrations/scan-action/secruna-pr-base`, retain executable
-permissions, and check both copies with `cmp`. Include that copy in the whole-directory Action mirror.
+permissions (mode 0755 in Git), and check both copies with `cmp`; the helper test checks both. Include that copy in the whole-directory Action mirror.

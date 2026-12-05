@@ -16,16 +16,20 @@ case $base in ''|*[!0-9a-fA-F]*) die 'the base commit of the pull request is unk
 [ "${#base}" -eq 40 ] || [ "${#base}" -eq 64 ] || die 'the base commit of the pull request is unknown'
 base=$(printf '%s' "$base" | tr 'A-F' 'a-f')
 if [ -n "$baseline" ]; then
-    case $baseline in
-        /*|*..*|*\\*|*:*|./*|*/./*|*/.|*//*|*/|.secruna-pr-base|.)
-            die 'the input baseline must be a path inside the repository' ;;
-    esac
     [ "${#baseline}" -le 1024 ] || die 'the input baseline must be a path inside the repository'
     case $baseline in *'
 '*) die 'the input baseline must be a path inside the repository' ;; esac
     if printf '%s' "$baseline" | grep -q '[[:cntrl:]]'; then
         die 'the input baseline must be a path inside the repository'
     fi
+    # Spell the path as Git lists it: no repeated slashes, no "." components.
+    baseline=$(printf '%s' "$baseline" | sed -e 's#//*#/#g' -e ':a' -e 's#/\./#/#' -e 'ta' -e 's#/\.$##')
+    while :; do case $baseline in ./*) baseline=${baseline#./} ;; *) break ;; esac; done
+    # The scan's manifest reader refuses backslashes and colons, so they are refused here, before any Git work.
+    case $baseline in
+        ''|.|/*|..|../*|*/..|*/../*|*\\*|*:*|*/|.secruna-pr-base)
+            die 'the input baseline must be a path inside the repository' ;;
+    esac
 fi
 [ -n "$dir" ] || die 'a new base directory is required'
 case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
@@ -43,10 +47,14 @@ trap 'rm -rf "$scratch"' 0
 trap 'exit 2' HUP INT TERM
 set -- .secruna/scan.yaml .secruna/rules/
 [ -z "$baseline" ] || set -- "$@" "$baseline"
-git --literal-pathspecs ls-tree -r -z "$base" -- "$@" > "$scratch/tree" || die 'cannot enumerate the base scan configuration'
+# The listing is bounded before it is parsed: 1 MiB holds the 202 entries the manifest allows many times over.
+{ git --literal-pathspecs ls-tree -r -z "$base" -- "$@" || : > "$scratch/tree-failed"; } | head -c 1048577 > "$scratch/tree"
+[ ! -e "$scratch/tree-failed" ] && [ "$(($(wc -c < "$scratch/tree")))" -le 1048576 ] ||
+    die 'cannot enumerate the base scan configuration within its limits'
 : > "$scratch/entries"
 # xargs transports NUL-delimited tree records as arguments, never shell source.
 # The worker accepts only regular blob modes, and serializes path strings as JSON data.
+# Limits match the scan's reader: 200 rule files, 32 slashes in a rule path.
 # shellcheck disable=SC2016 # the worker program is single-quoted on purpose: only its own sh expands it
 xargs -0 sh -c '
     set -eu
@@ -56,13 +64,26 @@ xargs -0 sh -c '
     for record do
         meta=${record%%"$tab"*}
         name=${record#*"$tab"}
-        case $meta in "100644 blob "*|"100755 blob "*) ;; *) continue ;; esac
-        case $name in .secruna/scan.yaml|"$baseline"|.secruna/rules/*) ;; *) continue ;; esac
+        case $meta in "100644 blob "*|"100755 blob "*) ;; *) meta= ;; esac
+        case $name in
+        .secruna/scan.yaml|.secruna/scan.yaml/*|"$baseline"|"$baseline"/*)
+            [ -n "$meta" ] && { [ "$name" = .secruna/scan.yaml ] || [ "$name" = "$baseline" ]; } || {
+                echo "the base scan configuration or baseline is not a regular file" >&2
+                exit 2
+            } ;;
+        .secruna/rules/*) [ -n "$meta" ] || continue ;;
+        *) continue ;;
+        esac
         case $name in /*|*\\*|*:*|*/../*|*/./*|*//*|*/|*"
 "*) exit 2 ;; esac
         [ "${#name}" -le 1024 ] || exit 2
         if printf "%s" "$name" | grep -q "[[:cntrl:]]"; then exit 2; fi
-        [ "$(wc -l < "$entries")" -lt 202 ] || exit 2
+        case $name in .secruna/rules/*)
+            slashes=$(printf "%s" "$name" | tr -cd /)
+            [ "${#slashes}" -le 32 ] || exit 2
+            rules=$(grep -c "^{\"path\":\"\.secruna/rules/" "$entries" || :)
+            [ "$rules" -lt 200 ] || exit 2 ;;
+        esac
         oid=${meta##* }
         limit=4194304
         case $name in .secruna/scan.yaml) limit=262144 ;; .secruna/rules/*) limit=65536 ;; esac
