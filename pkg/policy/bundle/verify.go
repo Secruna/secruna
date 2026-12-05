@@ -84,11 +84,13 @@ type Selection struct {
 // 1 MiB; (2) a signature verifies under a pinned bundle key valid at the document's created_at or issued_at
 // (sign.Accept); (3) the payload matches its schema; (4) the organisation, for a membership the device and
 // valid_until after now; for a bundle (5) bundle_version above the held one, or equal with a byte-identical
-// payload; (6) the limits of C.2, the sha256 of every document, the documents the stages name, and a last stage
-// "all"; (7) the policy language and min_guard_version against device.GuardVersion; (8) the documents of the
-// stage selected for the device validate and their embedded tests pass. A membership that carries a key set is
-// accepted only when the key set verifies under the pinned key set (guard-runtime §14.5 step 6); Result.KeySet
-// is then the key set to pin. Verify reads no clock, file or network.
+// payload; (6) the limits of C.2 (counts are too_large even though the schema bounds them), the sha256 of every
+// document, unique document ids, the documents the stages name and their kinds, and a last stage "all"; (7) the
+// policy language and min_guard_version against device.GuardVersion; (8) the documents of the stage selected for
+// device.TeamIDs validate and their embedded tests pass. Check 8 holds for those teams only: when the teams of
+// the membership change, the caller verifies the held bundle again. A membership that carries a key set is
+// accepted only when the key set verifies under the pinned key set (guard-runtime §14.5 step 6) and names the
+// device's organisation; Result.KeySet is then the key set to pin. Verify reads no clock, file or network.
 func Verify(envelope []byte, expectedType string, pinned *sign.KeySet, held *Bundle, device Identity, now time.Time) (Result, Rejection) {
 	res, rej := verify(envelope, expectedType, pinned, held, device, now)
 	if rej != "" {
@@ -119,6 +121,12 @@ func verify(envelope []byte, expectedType string, pinned *sign.KeySet, held *Bun
 	}
 	if len(payload) > MaxPayloadBytes {
 		return Result{}, TooLarge
+	}
+	if typ == BundlePayloadType {
+		var counts struct{ Documents, Rollout []json.RawMessage }
+		if json.Unmarshal(payload, &counts) == nil && !countsWithinLimits(len(counts.Documents), len(counts.Rollout)) {
+			return Result{}, TooLarge
+		}
 	}
 	if schema.Validate(schemaName, payload) != nil {
 		return Result{}, SchemaInvalid
@@ -196,6 +204,9 @@ func verifyMembership(res Result, pinned *sign.KeySet, device Identity, now time
 		if res.KeySet, err = sign.VerifyRotation(pinned, env); err != nil {
 			return Result{}, rejection(err)
 		}
+		if keySetOrg(m.KeySet) != device.OrgID {
+			return Result{}, OrgMismatch
+		}
 	}
 	res.Membership = &m
 	return res, ""
@@ -252,6 +263,19 @@ func rejection(err error) Rejection {
 		return r
 	}
 	return SignatureInvalid
+}
+
+// keySetOrg returns the org_id of the key set in a key set envelope that sign.ParseEnvelope accepted and
+// sign.VerifyRotation verified, so the payload read here is the authenticated one; "" when there is none.
+func keySetOrg(envelope []byte) string {
+	var env struct {
+		Payload []byte `json:"payload"`
+	}
+	var ks KeySet
+	if json.Unmarshal(envelope, &env) != nil || !decode(env.Payload, &ks) {
+		return ""
+	}
+	return ks.OrgID
 }
 
 // decode reads a payload that matched its schema into v, refusing unknown members.

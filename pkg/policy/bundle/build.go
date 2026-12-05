@@ -35,13 +35,14 @@ var (
 
 // BuildBundle returns the RFC 8785 canonical payload of b, ready for signing, after checking the limits of
 // C.2 (64 documents, 16 stages, 256 KiB per document, 1 MiB payload; ErrTooLarge), the schema bundle-v1 and the
-// structure of C.5 check 6: every sha256 matches its content, every document a stage names exists, and the last
-// stage is "all" (ErrInvalid). The policy text of the documents is not validated here.
+// structure of C.5 check 6: every sha256 matches its content, document ids are unique, every document a stage
+// names exists and is of the right kind (org_policy an org document, an overlay the team document of its team),
+// and the last stage is "all" (ErrInvalid). The policy text of the documents is not validated here.
 func BuildBundle(b *Bundle) ([]byte, error) {
 	if b == nil {
 		return nil, ErrInvalid
 	}
-	if len(b.Documents) > MaxDocuments || len(b.Rollout) > MaxStages {
+	if !countsWithinLimits(len(b.Documents), len(b.Rollout)) {
 		return nil, ErrTooLarge
 	}
 	payload, err := build(b, bundleSchemaName)
@@ -86,18 +87,26 @@ func build(v any, schemaName string) ([]byte, error) {
 	return payload, nil
 }
 
-// checkStructure performs the bundle checks beyond the schema (C.2 limits, C.5 check 6) on a bundle that
-// matches the schema, and returns the rejection value of the first failure or "".
+// countsWithinLimits reports whether documents and stages are within the counts of C.2. The schema bounds them
+// too; BuildBundle and Verify check them first so that a count above the limit is too large, not invalid.
+func countsWithinLimits(documents, stages int) bool {
+	return documents <= MaxDocuments && stages <= MaxStages
+}
+
+// checkStructure performs the bundle checks beyond the schema (C.2 document size, C.5 check 6) on a bundle that
+// matches the schema and is within the counts of C.2, and returns the rejection value of the first failure or "".
+// Document ids are unique; a stage's org_policy is an org document and each overlay the team document of the
+// team it is listed under.
 func checkStructure(b *Bundle) Rejection {
-	if len(b.Documents) > MaxDocuments || len(b.Rollout) > MaxStages {
-		return TooLarge
-	}
-	ids := make(map[string]bool, len(b.Documents))
+	docs := make(map[string]Document, len(b.Documents))
 	for _, d := range b.Documents {
 		if len(d.Content) > MaxDocumentBytes {
 			return TooLarge
 		}
-		ids[d.ID] = true
+		if _, repeated := docs[d.ID]; repeated {
+			return SchemaInvalid
+		}
+		docs[d.ID] = d
 	}
 	for _, d := range b.Documents {
 		if policy.Digest([]byte(d.Content)) != d.SHA256 {
@@ -108,11 +117,11 @@ func checkStructure(b *Bundle) Rejection {
 		return SchemaInvalid
 	}
 	for _, s := range b.Rollout {
-		if !ids[s.OrgPolicy] {
+		if d, ok := docs[s.OrgPolicy]; !ok || d.Kind != "org" {
 			return SchemaInvalid
 		}
-		for _, doc := range s.Overlays {
-			if !ids[doc] {
+		for team, id := range s.Overlays {
+			if d, ok := docs[id]; !ok || d.Kind != "team" || d.TeamID != team {
 				return SchemaInvalid
 			}
 		}

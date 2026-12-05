@@ -51,6 +51,12 @@ func confKey(kid string) ed25519.PrivateKey {
 
 func keySetDoc(t *testing.T, kids ...string) []byte {
 	t.Helper()
+	return keySetWith(t, nil, kids...)
+}
+
+// keySetWith is keySetDoc with change, when not nil, applied to the document before it is made canonical.
+func keySetWith(t *testing.T, change func(*KeySet), kids ...string) []byte {
+	t.Helper()
 	ks := KeySet{
 		Schema: KeySetSchema, OrgID: exampleOrg, IssuedAt: "2026-11-01T00:00:00.000Z",
 		Note: "Conformance vector keys of pkg/policy/bundle, derived from public labels.",
@@ -62,6 +68,9 @@ func keySetDoc(t *testing.T, kids ...string) []byte {
 			PublicKey: base64.StdEncoding.EncodeToString(pub),
 			NotBefore: "2026-11-01T00:00:00.000Z", NotAfter: "2027-11-01T00:00:00.000Z",
 		})
+	}
+	if change != nil {
+		change(&ks)
 	}
 	return mustCanon(t, ks)
 }
@@ -221,7 +230,7 @@ func generateVectors(t *testing.T) []verifyVector {
 		padded,
 		v("BV-12", "bundle signed by a key that the pinned key set does not list", BundlePayloadType, seal(t, kidStranger, BundlePayloadType, mustCanon(t, exampleBundle(t))),
 			payments, reject(UnknownKey)),
-		v("BV-13", "bundle payload changed after signing", BundlePayloadType, tamper(t, bundleWith(nil)), payments, reject(SignatureInvalid)),
+		v("BV-13", "bundle payload changed after signing", BundlePayloadType, tamper(t, bundleWith(nil), "payments first", "Payments first"), payments, reject(SignatureInvalid)),
 		v("BV-14", "bundle of another organisation", BundlePayloadType, bundleWith(func(b *Bundle) { b.OrgID = "org_01jcz8p4m2n6q8r0s2t4v6w8x1" }),
 			payments, reject(OrgMismatch)),
 		v("BV-15", "membership of another device", MembershipPayloadType, membershipWith(func(m *Membership) { m.DeviceID = "dev_01jd3m9x7k2q4w8e6r5t1y0v9a" }),
@@ -241,8 +250,9 @@ func generateVectors(t *testing.T) []verifyVector {
 	}
 }
 
-// tamper changes one byte of the payload of a sealed envelope and keeps the signature.
-func tamper(t *testing.T, env []byte) []byte {
+// tamper replaces the first occurrence of from by to (of the same length) in the payload of a sealed envelope
+// and keeps the signature.
+func tamper(t *testing.T, env []byte, from, to string) []byte {
 	t.Helper()
 	var e struct {
 		PayloadType string            `json:"payloadType"`
@@ -252,8 +262,11 @@ func tamper(t *testing.T, env []byte) []byte {
 	if err := json.Unmarshal(env, &e); err != nil {
 		t.Fatal(err)
 	}
-	i := bytes.Index(e.Payload, []byte("payments first"))
-	e.Payload[i] = 'P'
+	i := bytes.Index(e.Payload, []byte(from))
+	if i < 0 || len(from) != len(to) {
+		t.Fatalf("tamper: %q not in the payload or not the length of %q", from, to)
+	}
+	copy(e.Payload[i:], to)
 	out, err := json.Marshal(e)
 	if err != nil {
 		t.Fatal(err)
