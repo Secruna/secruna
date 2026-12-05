@@ -6,6 +6,7 @@ package fuzzlist
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,34 +21,47 @@ const (
 	fuzzA = "package a\n\nimport \"testing\"\n\nfunc FuzzA(f *testing.F) {}\n\nfunc FuzzB(f *testing.F) {}\n"
 	fuzzC = "package b\n\nimport \"testing\"\n\nfunc FuzzA(f *testing.F) {}\n"
 
-	nightlyAll = `name: fuzz-nightly
-permissions: {}
-jobs:
-  fuzz:
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        include:
-          - { target: FuzzA, package: ./a }
-          - { target: FuzzB, package: ./a }
-          - target: FuzzA
-            package: ./b
-`
-	ciSmoke = `name: ci
-permissions: {}
-jobs:
-  other:
-    strategy:
-      matrix:
-        include:
-          - { target: FuzzNowhere, package: ./x }
-  fuzz-smoke:
-    strategy:
-      matrix:
-        include:
-          - { target: FuzzA, package: ./a }
+	matrixRunner = "${{ matrix.runner }}"
+
+	smokeStepProblem   = ".github/workflows/ci.yml job fuzz-smoke: no step fuzzes the matrix target for 60s and prints its execution count"
+	nightlyStepProblem = ".github/workflows/fuzz-nightly.yml job fuzz: no step fuzzes the matrix target for 10m and prints its execution count"
+
+	// fuzzStep is the step of both jobs with %s for the fuzz time.
+	fuzzStep = `    steps:
+      - name: Fuzz
+        env:
+          TARGET: ${{ matrix.target }}
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          set -euo pipefail
+          go test -run '^$' -fuzz "^${TARGET}\$" -fuzztime %s -fuzzminimizetime 200x "$PACKAGE" 2>&1 | tee "$RUNNER_TEMP/fuzz.log"
+          grep -E '^fuzz: elapsed: .*execs: [0-9]+' "$RUNNER_TEMP/fuzz.log" | tail -n 1
 `
 )
+
+// nightly is a nightly workflow whose job fuzz runs on jobRunner and names
+// the three targets of base, each on ubuntu-24.04, and the extra entries.
+func nightly(jobRunner string, extra ...string) string {
+	entries := []string{
+		"{ target: FuzzA, package: ./a, runner: ubuntu-24.04 }",
+		"{ target: FuzzB, package: ./a, runner: ubuntu-24.04 }",
+		"{ target: FuzzA, package: ./b, runner: ubuntu-24.04 }",
+	}
+
+	return "name: fuzz-nightly\npermissions: {}\njobs:\n  fuzz:\n    runs-on: '" + jobRunner + "'\n" +
+		"    strategy:\n      matrix:\n        include:\n          - " + strings.Join(append(entries, extra...), "\n          - ") + "\n" +
+		fmt.Sprintf(fuzzStep, "10m")
+}
+
+// ci is a ci workflow whose job fuzz-smoke names FuzzA of ./a and the extra
+// entries; another job's matrix is not the smoke matrix.
+func ci(extra ...string) string {
+	return "name: ci\npermissions: {}\njobs:\n  other:\n    strategy:\n      matrix:\n        include:\n" +
+		"          - { target: FuzzNowhere, package: ./x }\n  fuzz-smoke:\n    runs-on: ubuntu-24.04\n" +
+		"    strategy:\n      matrix:\n        include:\n          - " +
+		strings.Join(append([]string{"{ target: FuzzA, package: ./a }"}, extra...), "\n          - ") + "\n" +
+		fmt.Sprintf(fuzzStep, "60s")
+}
 
 // tree writes files (slash paths) under a fresh directory and returns it.
 func tree(t *testing.T, files map[string]string) string {
@@ -75,8 +89,8 @@ func base() map[string]string {
 	return map[string]string{
 		"a/a_test.go":   fuzzA,
 		"b/b_test.go":   fuzzC,
-		nightlyWorkflow: nightlyAll,
-		ciWorkflow:      ciSmoke,
+		nightlyWorkflow: nightly(matrixRunner),
+		ciWorkflow:      ci(),
 	}
 }
 
@@ -98,11 +112,11 @@ func TestCheck(t *testing.T) {
 		required []string
 		want     []string
 	}{
-		{name: "clean", files: base(), required: []string{"FuzzA"}},
+		{name: "clean", files: base(), required: []string{"./a FuzzA"}},
 		{
 			name:     "separate implementations need compatible runners",
 			files:    with(with(base(), "a/a_test.go", "//go:build linux\n\n"+fuzzA), "a/a_darwin_test.go", fuzzA),
-			required: []string{"FuzzA"},
+			required: []string{"./a FuzzA"},
 			want: []string{
 				"./a FuzzA: no compatible nightly runner for source build constraints",
 				"./a FuzzB: no compatible nightly runner for source build constraints",
@@ -111,43 +125,107 @@ func TestCheck(t *testing.T) {
 		{
 			name:     "a function missing from the nightly matrix",
 			files:    with(base(), "c/c_test.go", "package c\n\nimport \"testing\"\n\nfunc FuzzNew(f *testing.F) {}\n"),
-			required: []string{"FuzzA"},
+			required: []string{"./a FuzzA"},
 			want:     []string{"./c FuzzNew: a fuzz function that the matrix of .github/workflows/fuzz-nightly.yml does not name"},
 		},
 		{
 			name:     "same name in another package counts separately",
 			files:    with(base(), "b/b_test.go", "package b\n\nimport \"testing\"\n\nfunc FuzzA(f *testing.F) {}\n\nfunc FuzzB(f *testing.F) {}\n"),
-			required: []string{"FuzzA"},
+			required: []string{"./a FuzzA"},
 			want:     []string{"./b FuzzB: a fuzz function that the matrix of .github/workflows/fuzz-nightly.yml does not name"},
 		},
 		{
 			name:     "a stale nightly entry",
-			files:    with(base(), nightlyWorkflow, nightlyAll+"          - { target: FuzzGone, package: ./a }\n"),
-			required: []string{"FuzzA"},
+			files:    with(base(), nightlyWorkflow, nightly(matrixRunner, "{ target: FuzzGone, package: ./a, runner: ubuntu-24.04 }")),
+			required: []string{"./a FuzzA"},
 			want:     []string{"./a FuzzGone: .github/workflows/fuzz-nightly.yml names a fuzz function that does not exist"},
 		},
 		{
 			name:     "a stale smoke entry",
-			files:    with(base(), ciWorkflow, ciSmoke+"          - { target: FuzzB, package: ./b }\n"),
-			required: []string{"FuzzA"},
+			files:    with(base(), ciWorkflow, ci("{ target: FuzzB, package: ./b }")),
+			required: []string{"./a FuzzA"},
 			want:     []string{"./b FuzzB: .github/workflows/ci.yml job fuzz-smoke names a fuzz function that does not exist"},
 		},
 		{
 			name:     "a required target missing from the smoke job",
 			files:    base(),
-			required: []string{"FuzzA", "FuzzB"},
-			want:     []string{"FuzzB: a required target that .github/workflows/ci.yml job fuzz-smoke does not name"},
+			required: []string{"./a FuzzA", "./a FuzzB"},
+			want:     []string{"./a FuzzB: a required target that .github/workflows/ci.yml job fuzz-smoke does not name"},
+		},
+		{
+			name:     "a required target in another package does not count",
+			files:    with(base(), ciWorkflow, ci("{ target: FuzzA, package: ./b }")),
+			required: []string{"./b FuzzB", "./a FuzzA"},
+			want:     []string{"./b FuzzB: a required target that .github/workflows/ci.yml job fuzz-smoke does not name"},
+		},
+		{
+			name: "a matrix outside the nightly job fuzz does not schedule",
+			files: with(with(base(), "c/c_test.go", "package c\n\nimport \"testing\"\n\nfunc FuzzNew(f *testing.F) {}\n"),
+				nightlyWorkflow, nightly(matrixRunner)+"  report:\n    strategy:\n      matrix:\n        include:\n"+
+					"          - { target: FuzzNew, package: ./c, runner: ubuntu-24.04 }\n"),
+			required: []string{"./a FuzzA"},
+			want:     []string{"./c FuzzNew: a fuzz function that the matrix of .github/workflows/fuzz-nightly.yml does not name"},
+		},
+		{
+			name:     "the smoke job fuzzes for less than 60s",
+			files:    with(base(), ciWorkflow, strings.Replace(ci(), "-fuzztime 60s", "-fuzztime 1s", 1)),
+			required: []string{"./a FuzzA"},
+			want:     []string{smokeStepProblem},
+		},
+		{
+			name:     "the nightly job fuzzes for less than 10m",
+			files:    with(base(), nightlyWorkflow, strings.Replace(nightly(matrixRunner), "-fuzztime 10m", "-fuzztime 1s", 1)),
+			required: []string{"./a FuzzA"},
+			want:     []string{nightlyStepProblem},
+		},
+		{
+			name:     "the smoke step does not fuzz",
+			files:    with(base(), ciWorkflow, strings.Replace(ci(), ` -fuzz "^${TARGET}\$"`, "", 1)),
+			required: []string{"./a FuzzA"},
+			want:     []string{smokeStepProblem},
+		},
+		{
+			name:     "the smoke step does not print the execution count",
+			files:    with(base(), ciWorkflow, strings.Replace(ci(), "grep -E '^fuzz: elapsed", "# grep -E '^fuzz: elapsed", 1)),
+			required: []string{"./a FuzzA"},
+			want:     []string{smokeStepProblem},
+		},
+		{
+			name:     "the nightly step can mask a failure",
+			files:    with(base(), nightlyWorkflow, strings.Replace(nightly(matrixRunner), "set -euo pipefail", "set -eu", 1)),
+			required: []string{"./a FuzzA"},
+			want:     []string{nightlyStepProblem},
+		},
+		{
+			name:     "a skipped smoke step",
+			files:    with(base(), ciWorkflow, strings.Replace(ci(), "      - name: Fuzz\n", "      - name: Fuzz\n        if: false\n", 1)),
+			required: []string{"./a FuzzA"},
+			want:     []string{smokeStepProblem},
+		},
+		{
+			name:     "the step fuzzes another package than the matrix names",
+			files:    with(base(), nightlyWorkflow, strings.Replace(nightly(matrixRunner), "PACKAGE: ${{ matrix.package }}", "PACKAGE: ./a", 1)),
+			required: []string{"./a FuzzA"},
+			want:     []string{nightlyStepProblem},
+		},
+		{
+			name: "bin, dist and vendor are skipped at the root only",
+			files: with(with(with(with(base(),
+				"bin/x_test.go", fuzzC), "dist/x_test.go", fuzzC), "vendor/x_test.go", fuzzC),
+				"a/bin/x_test.go", "package bin\n\nimport \"testing\"\n\nfunc FuzzNew(f *testing.F) {}\n"),
+			required: []string{"./a FuzzA"},
+			want:     []string{"./a/bin FuzzNew: a fuzz function that the matrix of .github/workflows/fuzz-nightly.yml does not name"},
 		},
 		{
 			name:     "testdata is not a target",
 			files:    with(base(), "a/testdata/x_test.go", fuzzC),
-			required: []string{"FuzzA"},
+			required: []string{"./a FuzzA"},
 		},
 		{
 			name: "methods and lower-case names are not targets",
 			files: with(base(),
 				"a/m_test.go", "package a\n\nimport \"testing\"\n\ntype T struct{}\n\nfunc (T) FuzzM(f *testing.F) {}\n\nfunc Fuzzy(f *testing.F) {}\n"),
-			required: []string{"FuzzA"},
+			required: []string{"./a FuzzA"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -189,6 +267,7 @@ func TestCannotRun(t *testing.T) {
 		{"no ci workflow", noCI},
 		{"unparsable nightly workflow", with(base(), nightlyWorkflow, "jobs: [\n")},
 		{"empty nightly matrix", with(base(), nightlyWorkflow, "permissions: {}\njobs:\n  fuzz:\n    runs-on: ubuntu-24.04\n")},
+		{"no nightly job fuzz", with(base(), nightlyWorkflow, strings.Replace(nightly(matrixRunner), "  fuzz:", "  other:", 1))},
 		{"no smoke job", with(base(), ciWorkflow, "permissions: {}\njobs:\n  test:\n    runs-on: ubuntu-24.04\n")},
 		{"unparsable go file", with(base(), "a/bad_test.go", "package a\nfunc FuzzX(\n")},
 	} {
@@ -240,9 +319,30 @@ func TestRepository(t *testing.T) {
 	if len(got) > 0 {
 		t.Errorf("the repository's fuzz schedule has problems:\n%s", strings.Join(got, "\n"))
 	}
+}
 
-	if n := len(Smoke()); n != 12 {
-		t.Errorf("Smoke() has %d targets, want the twelve of scan-engine.md §13.4", n)
+// The smoke targets are the twelve parser targets of scan-engine.md §13.4,
+// each in its package: replacing one in Smoke() and in ci.yml fails here.
+func TestSmokeTargets(t *testing.T) {
+	t.Parallel()
+
+	want := []string{
+		"./internal/scan/parse FuzzJSONC",
+		"./internal/scan/parse FuzzClaudeJSON",
+		"./internal/scan/parse FuzzTOML",
+		"./internal/scan/parse FuzzYAMLWorkflow",
+		"./internal/scan/parse FuzzFrontMatter",
+		"./internal/scan/parse FuzzShell",
+		"./internal/scan/parse FuzzLines",
+		"./internal/scan/discover/gitindex FuzzGitIndex",
+		"./internal/scan/discover FuzzLooseObject",
+		"./internal/scan/parse FuzzGHAExpression",
+		"./pkg/mcpid FuzzMCPID",
+		"./internal/scan/rules FuzzRuleFile",
+	}
+
+	if diff := cmp.Diff(want, Smoke()); diff != "" {
+		t.Errorf("Smoke() (-want +got):\n%s", diff)
 	}
 }
 
@@ -273,13 +373,13 @@ func TestBuildContexts(t *testing.T) {
 			}
 			files["c/"+file] = tc.prefix + "package c\nimport \"testing\"\nfunc FuzzOther(f *testing.F) {}\n"
 			if tc.runner != "" {
-				jobRunner := "${{ matrix.runner }}"
+				jobRunner := matrixRunner
 				if tc.jobRunner != "" || tc.name == "missing runner" {
 					jobRunner = tc.jobRunner
 				}
-				files[nightlyWorkflow] += "  extra:\n    runs-on: '" + jobRunner + "'\n    strategy:\n      matrix:\n        include:\n          - { target: FuzzOther, package: ./c, runner: " + tc.runner + " }\n"
+				files[nightlyWorkflow] = nightly(jobRunner, "{ target: FuzzOther, package: ./c, runner: "+tc.runner+" }")
 			}
-			problems, err := check(tree(t, files), []string{"FuzzA"})
+			problems, err := check(tree(t, files), []string{"./a FuzzA"})
 			result := strings.Join(problems, "\n")
 			if err != nil {
 				result += err.Error()

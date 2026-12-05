@@ -4,7 +4,10 @@
 package rules
 
 import (
+	"fmt"
 	"io/fs"
+	"math"
+	"runtime/metrics"
 	"testing"
 	"time"
 
@@ -13,8 +16,9 @@ import (
 
 // FuzzRuleFile is the rule-file target of scan-engine §13.4:
 // random rule YAML yields either a load error or a complete plan, never both,
-// never neither and never a panic, within one second per input. The seeds are
-// the built-in rule files and a few malformed documents.
+// never neither and never a panic, within one second per input and with the
+// heap below 300 MB after it. The seeds are the built-in rule files and a few
+// malformed documents.
 func FuzzRuleFile(f *testing.F) {
 	names, err := fs.Glob(builtin.Files, "SCN-*.yaml")
 	if err != nil || len(names) == 0 {
@@ -38,20 +42,92 @@ func FuzzRuleFile(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		start := time.Now()
-		plan, err := Compile(data)
+		type result struct {
+			plan *Plan
+			err  error
+		}
 
-		if elapsed := time.Since(start); elapsed > time.Second {
-			t.Fatalf("Compile took %v", elapsed)
+		done := make(chan result, 1)
+
+		go func() {
+			plan, err := Compile(data)
+			done <- result{plan, err}
+		}()
+
+		var r result
+
+		// A watchdog, not a measurement after the fact: a Compile that hangs
+		// fails here after one second instead of at the fuzz timeout.
+		select {
+		case r = <-done:
+		case <-time.After(time.Second):
+			t.Fatal("Compile did not return within one second")
+		}
+
+		if heap := heapBytes(); heap > maxHeap {
+			t.Fatalf("heap is %d bytes after Compile, above %d", heap, maxHeap)
 		}
 
 		switch {
-		case err != nil && plan != nil:
-			t.Fatalf("Compile returned a plan and the error %v", err)
-		case err != nil && err.Error() == "":
+		case r.err != nil && r.plan != nil:
+			t.Fatalf("Compile returned a plan and the error %v", r.err)
+		case r.err != nil && r.err.Error() == "":
 			t.Fatal("Compile returned an error without a message")
-		case err == nil && (plan == nil || plan.Rule == nil):
-			t.Fatalf("Compile returned no error and the incomplete plan %+v", plan)
+		case r.err == nil:
+			if problem := incomplete(r.plan); problem != "" {
+				t.Fatalf("Compile returned no error and an incomplete plan: %s", problem)
+			}
 		}
 	})
+}
+
+// maxHeap is the heap bound of the parser fuzz targets (scan-engine §13.4).
+const maxHeap = 300 << 20
+
+// heapBytes is the size of the live and not yet collected heap objects.
+func heapBytes() uint64 {
+	sample := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	metrics.Read(sample)
+
+	if sample[0].Value.Kind() != metrics.KindUint64 {
+		return math.MaxUint64 // an unreadable heap is not below the bound
+	}
+
+	return sample[0].Value.Uint64()
+}
+
+// incomplete names what a plan without a load error lacks, or returns "": a
+// rule, one selector per match selector and branch in file order, and for
+// each selector every let binding in file order.
+func incomplete(p *Plan) string {
+	if p == nil || p.Rule == nil {
+		return "no rule"
+	}
+
+	want := len(p.Rule.Match.Branches)
+	if p.Rule.Match.Selector != nil {
+		want++
+	}
+
+	if len(p.selectors) != want {
+		return fmt.Sprintf("%d selectors for %d in the rule", len(p.selectors), want)
+	}
+
+	for i, s := range p.selectors {
+		if s.sel == nil {
+			return fmt.Sprintf("selector %d is nil", i)
+		}
+
+		if len(s.lets) != len(s.sel.Let) {
+			return fmt.Sprintf("selector %d has %d let names for %d bindings", i, len(s.lets), len(s.sel.Let))
+		}
+
+		for _, name := range s.lets {
+			if _, ok := s.sel.Let[name]; !ok {
+				return fmt.Sprintf("selector %d names the unbound let %q", i, name)
+			}
+		}
+	}
+
+	return ""
 }

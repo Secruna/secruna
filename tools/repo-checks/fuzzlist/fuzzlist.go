@@ -29,24 +29,58 @@ import (
 
 const (
 	nightlyWorkflow = ".github/workflows/fuzz-nightly.yml"
+	nightlyJob      = "fuzz"
+	nightlyTime     = "10m"
 	ciWorkflow      = ".github/workflows/ci.yml"
 	smokeJob        = "fuzz-smoke"
+	smokeTime       = "60s"
 )
 
 var errCannotRun = errors.New("cannot run")
 
-// Smoke returns the targets of scan-engine.md §13.4 that the job fuzz-smoke
-// runs on every push and pull request.
+// Smoke returns the targets of scan-engine.md §13.4, as "./package Name",
+// that the job fuzz-smoke runs on every push and pull request.
 func Smoke() []string {
 	return []string{
-		"FuzzJSONC", "FuzzClaudeJSON", "FuzzTOML", "FuzzYAMLWorkflow", "FuzzFrontMatter", "FuzzShell",
-		"FuzzLines", "FuzzGitIndex", "FuzzLooseObject", "FuzzGHAExpression", "FuzzMCPID", "FuzzRuleFile",
+		"./internal/scan/parse FuzzJSONC",
+		"./internal/scan/parse FuzzClaudeJSON",
+		"./internal/scan/parse FuzzTOML",
+		"./internal/scan/parse FuzzYAMLWorkflow",
+		"./internal/scan/parse FuzzFrontMatter",
+		"./internal/scan/parse FuzzShell",
+		"./internal/scan/parse FuzzLines",
+		"./internal/scan/discover/gitindex FuzzGitIndex",
+		"./internal/scan/discover FuzzLooseObject",
+		"./internal/scan/parse FuzzGHAExpression",
+		"./pkg/mcpid FuzzMCPID",
+		"./internal/scan/rules FuzzRuleFile",
 	}
 }
 
-// skipped returns the directory names that hold no scheduled test source.
-func skipped() []string {
-	return []string{".git", ".cache", "testdata", "node_modules", "vendor", "bin", "dist"}
+// skipped reports whether a directory holds no scheduled test source: what
+// go test skips at any depth (.git, testdata) and node_modules, and the
+// build and tool output directories at the root only, so that a package
+// named bin or dist further down is still listed.
+func skipped(rel, name string) bool {
+	switch name {
+	case ".git", "testdata", "node_modules":
+		return true
+	}
+
+	return rel == name && slices.Contains([]string{".cache", "bin", "dist", "vendor"}, name)
+}
+
+// fuzzLines are the lines that the run script of a fuzz step must hold, for
+// a fuzz time: fail on a failed go test despite the tee, fuzz exactly the
+// matrix target of the matrix package for that time, and print the
+// execution count.
+func fuzzLines(fuzztime string) []string {
+	return []string{
+		"set -euo pipefail",
+		`go test -run '^$' -fuzz "^${TARGET}\$" -fuzztime ` + fuzztime +
+			` -fuzzminimizetime 200x "$PACKAGE" 2>&1 | tee "$RUNNER_TEMP/fuzz.log"`,
+		`grep -E '^fuzz: elapsed: .*execs: [0-9]+' "$RUNNER_TEMP/fuzz.log" | tail -n 1`,
+	}
 }
 
 // target is one fuzz function: its package directory as "./dir" and its name.
@@ -122,17 +156,25 @@ func check(root string, required []string) ([]string, error) {
 }
 
 func compare(root string, sources []source, required []string) ([]string, error) {
-	nightly, err := matrix(root, nightlyWorkflow, "")
+	nightly, nightlyFuzzes, err := matrix(root, nightlyWorkflow, nightlyJob, nightlyTime)
 	if err != nil {
 		return nil, err
 	}
 
-	smoke, err := matrix(root, ciWorkflow, smokeJob)
+	smoke, smokeFuzzes, err := matrix(root, ciWorkflow, smokeJob, smokeTime)
 	if err != nil {
 		return nil, err
 	}
 
 	var problems []string
+
+	if !smokeFuzzes {
+		problems = append(problems, stepProblem(ciWorkflow, smokeJob, smokeTime))
+	}
+
+	if !nightlyFuzzes {
+		problems = append(problems, stepProblem(nightlyWorkflow, nightlyJob, nightlyTime))
+	}
 
 	for _, s := range sources {
 		if !slices.ContainsFunc(nightly, func(n scheduled) bool { return n.target == s.target }) {
@@ -166,13 +208,17 @@ func compare(root string, sources []source, required []string) ([]string, error)
 		}
 	}
 
-	for _, name := range required {
-		if !slices.ContainsFunc(smoke, func(t scheduled) bool { return t.name == name }) {
-			problems = append(problems, name+": a required target that "+ciWorkflow+" job "+smokeJob+" does not name")
+	for _, want := range required {
+		if !slices.ContainsFunc(smoke, func(t scheduled) bool { return t.String() == want }) {
+			problems = append(problems, want+": a required target that "+ciWorkflow+" job "+smokeJob+" does not name")
 		}
 	}
 
 	return problems, nil
+}
+
+func stepProblem(file, job, fuzztime string) string {
+	return file + " job " + job + ": no step fuzzes the matrix target for " + fuzztime + " and prints its execution count"
 }
 
 // fuzzFunctions lists the fuzz functions of the test files under root that
@@ -185,8 +231,17 @@ func fuzzFunctions(root string) ([]source, error) {
 		switch {
 		case err != nil:
 			return err
-		case entry.IsDir() && file != root && slices.Contains(skipped(), entry.Name()):
-			return filepath.SkipDir
+		case entry.IsDir() && file != root:
+			rel, err := filepath.Rel(root, file)
+			if err != nil {
+				return err
+			}
+
+			if skipped(filepath.ToSlash(rel), entry.Name()) {
+				return filepath.SkipDir
+			}
+
+			return nil
 		case entry.IsDir() || !strings.HasSuffix(entry.Name(), "_test.go"):
 			return nil
 		}
@@ -280,6 +335,13 @@ func isFuzzName(name string) bool {
 	return rest == "" || !unicode.IsLower(r)
 }
 
+// step is the part of a workflow step the check reads.
+type step struct {
+	If  string            `yaml:"if"`
+	Env map[string]string `yaml:"env"`
+	Run string            `yaml:"run"`
+}
+
 // workflow is the part of a workflow file the check reads.
 type workflow struct {
 	Jobs map[string]struct {
@@ -293,52 +355,63 @@ type workflow struct {
 				} `yaml:"include"`
 			} `yaml:"matrix"`
 		} `yaml:"strategy"`
+		Steps []step `yaml:"steps"`
 	} `yaml:"jobs"`
 }
 
+// fuzzes reports whether a step always runs and fuzzes the matrix target of
+// the matrix package for fuzztime, printing the execution count.
+func (s step) fuzzes(fuzztime string) bool {
+	if s.If != "" || s.Env["TARGET"] != "${{ matrix.target }}" || s.Env["PACKAGE"] != "${{ matrix.package }}" {
+		return false
+	}
+
+	var lines []string
+	for line := range strings.SplitSeq(s.Run, "\n") {
+		lines = append(lines, strings.TrimSpace(line))
+	}
+
+	want := fuzzLines(fuzztime)
+
+	return slices.Contains(lines, want[0]) && slices.Contains(lines, want[1]) &&
+		slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, want[2]) })
+}
+
 // matrix returns the matrix entries with a target of one job of a workflow,
-// or of every job when job is empty. No entry cannot run.
-func matrix(root, file, job string) ([]scheduled, error) {
+// and whether one of the job's steps fuzzes the matrix target for fuzztime.
+// No entry cannot run.
+func matrix(root, file, job, fuzztime string) ([]scheduled, bool, error) {
 	content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file)))
 	if err != nil {
-		return nil, fmt.Errorf("%w: read %s: %w", errCannotRun, file, err)
+		return nil, false, fmt.Errorf("%w: read %s: %w", errCannotRun, file, err)
 	}
 
 	var w workflow
 	if err := yaml.Unmarshal(content, &w); err != nil {
-		return nil, fmt.Errorf("%w: %s does not parse as a workflow", errCannotRun, file)
+		return nil, false, fmt.Errorf("%w: %s does not parse as a workflow", errCannotRun, file)
 	}
+
+	j := w.Jobs[job]
 
 	var entries []scheduled
 
-	for id, j := range w.Jobs {
-		if job != "" && id != job {
-			continue
-		}
-
-		for _, e := range j.Strategy.Matrix.Include {
-			if e.Target != "" {
-				runner := j.RunsOn
-				if runner == "${{ matrix.runner }}" {
-					runner = e.Runner
-				}
-				entries = append(entries, scheduled{target: target{pkg: e.Package, name: e.Target}, runner: runner})
+	for _, e := range j.Strategy.Matrix.Include {
+		if e.Target != "" {
+			runner := j.RunsOn
+			if runner == "${{ matrix.runner }}" {
+				runner = e.Runner
 			}
+			entries = append(entries, scheduled{target: target{pkg: e.Package, name: e.Target}, runner: runner})
 		}
 	}
 
 	if len(entries) == 0 {
-		where := file
-		if job != "" {
-			where += " job " + job
-		}
-
-		return nil, fmt.Errorf("%w: %s has no matrix entry with a target", errCannotRun, where)
+		return nil, false, fmt.Errorf("%w: %s job %s has no matrix entry with a target", errCannotRun, file, job)
 	}
 
 	slices.SortFunc(entries, func(a, b scheduled) int {
 		return strings.Compare(a.String()+" "+a.runner, b.String()+" "+b.runner)
 	})
 
-	return entries, nil
+	return entries, slices.ContainsFunc(j.Steps, func(s step) bool { return s.fuzzes(fuzztime) }), nil
 }

@@ -309,8 +309,9 @@ jobs:
 
   # Fuzz smoke (gate G7 of sdl.md §2.1, scan-engine.md §13.4, SEC-4): the twelve parser
   # targets, 60 s each, on every push and pull request. Every fuzz function of the source, among
-  # them FuzzClassify and FuzzEvaluate of the former nightly job here, runs 10
-  # minutes nightly in fuzz-nightly.yml; the job structure checks that none is missing.
+  # them FuzzClassify and FuzzEvaluate of the former nightly job here, is in the matrix of
+  # fuzz-nightly.yml for 10 minutes on a runner its build constraints allow (macos-15 for the
+  # darwin-only ones); the job structure checks that none is missing.
   fuzz-smoke:
     name: fuzz-smoke (${{ matrix.target }})
     runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}

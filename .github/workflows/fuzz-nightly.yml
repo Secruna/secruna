@@ -1,14 +1,15 @@
 # Nightly fuzzing (gate G7, SEC-4):
-# every fuzz function of the source, 10 minutes each, one matrix line per target. The seed corpora
-# are the f.Add seeds and the committed testdata/fuzz/<target>/ of each package. A crash fails the
-# job and prints the failing input; a follow-up task commits it as a regression input under
-# testdata/fuzz/. A failed scheduled run opens an issue (job report, the only job with
-# issues: write).
+# every fuzz function of the source, 10 minutes each, one matrix line per target, on a runner
+# whose OS its build constraints allow. The seed corpora are the f.Add seeds and the committed
+# testdata/fuzz/<target>/ of each package. A crash fails the job and prints the failing input as
+# a hex dump; it is committed by hand as a regression input under testdata/fuzz/. A failed
+# scheduled run opens an issue (job report, the only job with issues: write).
 #
 # `go run ./tools/repo-checks fuzzlist` (job structure of ci.yml, and its unit test
-# in make test) fails when a Fuzz function is missing from this matrix or a line names none.
+# in make test) fails when a Fuzz function is missing from the matrix of the job fuzz, a line
+# names none, a runner cannot build the target, or the fuzz step does not fuzz for 10 minutes.
 #
-# STATUS: local only. The repository has no remote; nothing here has run on a hosted runner.
+# STATUS: this workflow has not yet run on a hosted runner.
 name: fuzz-nightly
 
 on:
@@ -142,14 +143,14 @@ jobs:
           go test -run '^$' -fuzz "^${TARGET}\$" -fuzztime 10m -fuzzminimizetime 200x "$PACKAGE" 2>&1 | tee "$RUNNER_TEMP/fuzz.log"
           if grep -q 'no fuzz tests to fuzz' "$RUNNER_TEMP/fuzz.log"; then echo "no fuzz target ${TARGET} in ${PACKAGE}"; exit 1; fi
           grep -E '^fuzz: elapsed: .*execs: [0-9]+' "$RUNNER_TEMP/fuzz.log" | tail -n 1 | sed "s|^|${PACKAGE} ${TARGET}: |"
-      - name: Print the failing input (committed as a regression input by a follow-up task)
+      - name: Print the failing input as a hex dump (no line of it can be read as a runner command)
         if: failure()
         env:
           PACKAGE: ${{ matrix.package }}
         run: |
           git ls-files --others -- "$PACKAGE/testdata/fuzz" | while read -r file; do
             echo "== $file"
-            cat "$file"
+            od -A x -t x1 -v "$file"
           done
 
   report:
