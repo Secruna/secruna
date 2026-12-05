@@ -8,6 +8,7 @@ import (
 	"io"
 
 	"github.com/secruna/secruna/internal/scan/feed"
+	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/pkg/schema"
 	"github.com/secruna/secruna/pkg/sign"
 )
@@ -26,3 +27,6 @@ func RunWithFeed(ctx context.Context, args []string, stdout, stderr io.Writer, b
 func FeedUpdate(ctx context.Context, update func(context.Context) (feed.UpdateResult, error), stdout, stderr io.Writer) int {
 	return feedUpdate(ctx, update, stdout, stderr)
 }
+
+// RulesFeed exposes rulesFeed, the selected feed as the detectors read it.
+func RulesFeed(snap feed.Snapshot) *rules.Feed { return rulesFeed(snap) }

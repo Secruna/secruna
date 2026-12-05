@@ -4,13 +4,16 @@
 package engine
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 
+	"github.com/secruna/secruna/internal/platform/paths"
 	"github.com/secruna/secruna/internal/scan/report"
 	"github.com/secruna/secruna/internal/scan/rules"
+	"github.com/secruna/secruna/internal/scan/versions"
 	"github.com/secruna/secruna/pkg/schema"
 )
 
@@ -82,5 +85,93 @@ func TestScanClientVersionAdvisory(t *testing.T) {
 		return na.RuleID == "SCN-707" && na.Path == ".claude/settings.json"
 	}) {
 		t.Errorf("with the flag and no version: not assessed %+v, findings %d; want SCN-707 not assessed for .claude/settings.json", with.NotAssessed, len(with.Findings))
+	}
+}
+
+// claudeRunner answers with the output a real claude prints for --version:
+// the version followed by " (Claude Code)".
+type claudeRunner struct{ version string }
+
+func (r claudeRunner) Run(context.Context, string, []string, []string) ([]byte, error) {
+	return []byte(r.version + " (Claude Code)\n"), nil
+}
+
+// TestScanClientVersionUserScope: a client detected in the home directory
+// (--scope user) whose program prints its real --version output reaches
+// SCN-707 as a parsed version: below fixed_in is one high finding located at
+// the home configuration file, equal to fixed_in is no finding and nothing
+// not assessed. The suffix the program prints is not "version not recognised".
+func TestScanClientVersionUserScope(t *testing.T) {
+	t.Parallel()
+
+	all, err := new(rules.Catalogue).Rules()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	run := slices.DeleteFunc(all, func(r *rules.Rule) bool { return r.ID != "SCN-707" })
+	if len(run) != 1 {
+		t.Fatalf("catalogue rule SCN-707: found %d", len(run))
+	}
+
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// The home is a real directory with every user root of Linux: the
+	// detector runs a program only when it can verify that the program is
+	// outside every scanned root, and a root it cannot stat refuses the run.
+	home := t.TempDir()
+	for _, dir := range []string{".claude", ".codex", ".copilot", ".cursor", ".config/Code", ".config/fish"} {
+		if err := os.MkdirAll(filepath.Join(home, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(home, ".claude", "settings.json"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h := homeFS{os.DirFS("/")}
+	feed := &rules.Feed{Version: 3, PublishedAt: "2026-11-20T08:00:00.000Z", ClientAdvisories: []rules.ClientAdvisory{{
+		Client: "claude-code", AdvisoryID: "GHSA-aaaa-bbbb-cccc", FixedIn: "1.0.111", Severity: "high", SourceURL: "https://advisories.example.com/a",
+	}}}
+
+	scan := func(version string) Result {
+		t.Helper()
+
+		det := versions.NewDetector(versions.Options{
+			Getenv: func(k string) string { return map[string]string{"PATH": bin}[k] },
+			Runner: claudeRunner{version},
+		})
+
+		res, err := Scan(t.Context(), Options{
+			Scope: "user", Rules: run, Feed: feed, DetectVersions: true, Detector: det,
+			User: &UserEnv{
+				Env: paths.Env{OS: "linux", Home: home, LookupEnv: func(string) (string, bool) { return "", false }, Exists: h.isDir},
+				FS:  h,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return res
+	}
+
+	below := scan("1.0.110")
+	if len(below.Findings) != 1 || below.Findings[0].RuleID != "SCN-707" || below.Findings[0].Severity != "high" {
+		t.Fatalf("1.0.110: findings %+v, not assessed %+v; want one high SCN-707 finding", below.Findings, below.NotAssessed)
+	}
+
+	if got := below.Findings[0].Location.Path; got != "~/.claude/settings.json" {
+		t.Errorf("1.0.110: location %q, want the home configuration file", got)
+	}
+
+	if fixed := scan("1.0.111"); len(fixed.Findings) != 0 || slices.ContainsFunc(fixed.NotAssessed, func(na schema.NotAssessed) bool {
+		return na.RuleID == "SCN-707"
+	}) {
+		t.Errorf("1.0.111: findings %+v, not assessed %+v; want no finding and SCN-707 assessed", fixed.Findings, fixed.NotAssessed)
 	}
 }

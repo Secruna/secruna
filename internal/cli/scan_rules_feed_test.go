@@ -1,0 +1,55 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package cli_test
+
+import (
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/internal/cli"
+	"github.com/secruna/secruna/internal/scan/feed"
+	"github.com/secruna/secruna/internal/scan/rules"
+)
+
+// TestRulesFeedClientAdvisories: the client_advisories of a verified feed reach the detectors' feed (SCN-707)
+// field by field and in the order of the feed. Every field has a distinct value, so that a dropped or swapped
+// field (fixed_in for introduced_in) fails; a feed without advisories gives none.
+func TestRulesFeedClientAdvisories(t *testing.T) {
+	t.Parallel()
+
+	keys, _ := testFeed(t)
+	signed := resignWith(t, func(doc map[string]any) {
+		doc["client_advisories"] = []any{
+			map[string]any{
+				"client": "cursor", "advisory_id": "CVE-2025-0001", "aliases": []any{"GHSA-2222-3333-4444"}, "fixed_in": "1.3.9",
+				"introduced_in": "1.0.0", "severity": "high", "summary": "s", "source_url": "https://advisories.example.com/c",
+			},
+			map[string]any{
+				"client": "claude-code", "advisory_id": "CVE-2025-0002", "fixed_in": "1.0.111", "severity": "medium",
+				"source_url": "https://advisories.example.com/a",
+			},
+		}
+	})
+
+	snap, _, err := feed.Select(t.Context(), feed.Options{Keys: keys, Embedded: []byte(signed), Today: "2026-11-27"})
+	if err != nil {
+		t.Fatalf("Select: %v", err)
+	}
+
+	want := []rules.ClientAdvisory{
+		{
+			Client: "cursor", AdvisoryID: "CVE-2025-0001", FixedIn: "1.3.9", IntroducedIn: "1.0.0", Severity: "high",
+			SourceURL: "https://advisories.example.com/c",
+		},
+		{Client: "claude-code", AdvisoryID: "CVE-2025-0002", FixedIn: "1.0.111", Severity: "medium", SourceURL: "https://advisories.example.com/a"},
+	}
+	if diff := cmp.Diff(want, cli.RulesFeed(snap).ClientAdvisories); diff != "" {
+		t.Errorf("client advisories (-want +got):\n%s", diff)
+	}
+
+	if got := cli.RulesFeed(feed.DevelopmentFallback()).ClientAdvisories; got != nil {
+		t.Errorf("the fallback gives advisories %+v, want none", got)
+	}
+}

@@ -70,6 +70,13 @@ func testFeed(t *testing.T) (*sign.FeedKeys, []byte) {
 func resign(t *testing.T, version int, published string) string {
 	t.Helper()
 
+	return resignWith(t, func(doc map[string]any) { doc["feed_version"], doc["published_at"] = version, published })
+}
+
+// resignWith returns the test feed with edit applied to its payload, signed with the public test seed.
+func resignWith(t *testing.T, edit func(doc map[string]any)) string {
+	t.Helper()
+
 	_, data := testFeed(t)
 
 	var (
@@ -82,7 +89,7 @@ func resign(t *testing.T, version int, published string) string {
 		t.Fatalf("the test feed does not decode: %v", err)
 	}
 
-	doc["feed_version"], doc["published_at"] = version, published
+	edit(doc)
 
 	payload, err := canon.Marshal(doc)
 	if err != nil {
