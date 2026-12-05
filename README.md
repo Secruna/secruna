@@ -40,6 +40,7 @@ installation and scan take 300 seconds or more; it has not yet run on a hosted r
 VERSION=0.1.0
 ARCHIVE=secruna_${VERSION}_linux_amd64.tar.gz
 BASE=https://github.com/secruna/secruna/releases/download/v${VERSION}
+mkdir -p bin
 for f in checksums.txt checksums.txt.sigstore.json "$ARCHIVE"; do curl -fsSL -o "$f" "$BASE/$f"; done
 cosign verify-blob --bundle checksums.txt.sigstore.json \
   --certificate-identity-regexp '^https://github\.com/secruna/secruna/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
@@ -47,7 +48,7 @@ cosign verify-blob --bundle checksums.txt.sigstore.json \
 awk -v f="$ARCHIVE" '$2 == f' checksums.txt > one.txt
 [ "$(grep -c . one.txt)" -eq 1 ]
 sha256sum -c one.txt
-mkdir -p bin && tar -xzf "$ARCHIVE" -C bin
+tar -xzf "$ARCHIVE" -C bin
 ./bin/secruna version
 ./bin/secruna scan --quiet --deterministic --output md=report.md --output json=report.json .
 ```

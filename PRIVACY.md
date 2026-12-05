@@ -5,7 +5,9 @@ fields it sends (requirement NFR-0.1); what Scan reads and never reads; and wher
 a network destination adds its row here in the same change, and the sentence about it gets a row in the
 [claims register](docs/claims.md). The CI job `ci / egress` runs every command of the `secruna` binary listed
 below with its network traffic traced and fails on a host that this table does not list for that command. The
-`secruna/scan-pipe` row is checked by the pipe's own test instead (see the end of this file). Login/logout caller
+`secruna/scan-pipe` row is checked by the pipe's own test instead (see the end of this file). The
+`secruna/scan-action` row is taken from the action's source (`integrations/scan-action/`); no test traces its
+traffic. Login/logout caller
 refusals are traced; their Control requests are additionally recorded through an injected transport in
 `TestControlRequestRecording`. That test does not exercise an interactive browser or the OS keychain.
 
@@ -20,6 +22,7 @@ This pre-alpha CLI has no usage telemetry; `secruna feed update`, `secruna login
 | `secruna` | `secruna logout` | configured Control origin | Only after an interactive caller check and typed confirmation, for an enrolled device | Signed HTTPS `POST /v1/device/approvals/{request_id}/cancel` for pending approvals, body `reason: device_logout`; then `POST /v1/device/state` with `logout: true` and the state fields below. Headers include `Signature`, `Signature-Input` (device id and creation time), `Content-Digest`, `Content-Type`, and `User-Agent` (Secruna version, OS, architecture) |
 | `secruna` | `secruna scan` | none | — | — |
 | `secruna/scan-pipe` | pipe run | `host.docker.internal:29418` (HTTP authentication proxy) and `api.bitbucket.org` (HTTP API authority through that proxy); the clone's `origin` remote (the Bitbucket repository) | The first two only with `CODE_INSIGHTS=true`, with no user credential or OIDC token (the pipeline proxy supplies authentication). `origin` only in a pull-request pipeline whose destination commit is not in the clone: one `git fetch --depth 1 origin <commit>` with the clone's own git configuration | Reporting: workspace, repository slug and commit in the URL; scan exit result and finding count; at most 1,000 annotations with redacted rule id, rule title and path, severity, line and opaque annotation identifier. No finding message, evidence or file content. Fetch: the git protocol request for that one commit |
+| `secruna/scan-action` | action run | `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com` (release download; the last two are redirect targets); `api.github.com` (GitHub code scanning); the checkout's `origin` remote | The download on every run, before the scan. `api.github.com` only with `upload-sarif: true`, through `github/codeql-action/upload-sarif` with the workflow's token. `origin` only in a pull-request run whose base commit is not in the checkout: one `git fetch --depth 1 origin <commit>` | Download: one HTTPS `GET` of `https://github.com/secruna/secruna/releases/download/v<version>/<archive>` and its redirects with the standard headers of curl; no body. Upload: the SARIF file of the scan with the commit, the ref and `sarif-category`. Fetch: the git protocol request for that one commit |
 | `secruna` | `secruna rules` | none | — | — |
 | `secruna` | `secruna rules list` | none | — | — |
 | `secruna` | `secruna rules show` | none | — | — |

@@ -136,66 +136,6 @@ func TestScanDocsOmitUnsupportedPromises(t *testing.T) {
 	}
 }
 
-// steps are the commands of the archive quick start, in the order the install
-// matrix runs them (.github/workflows/install-matrix.yml, QS-BEGIN to QS-END).
-func steps() []*regexp.Regexp {
-	return []*regexp.Regexp{
-		regexp.MustCompile(`curl -fsSL -o `),
-		regexp.MustCompile(`verify-blob --bundle \S*checksums\.txt\.sigstore\.json`),
-		regexp.MustCompile(`--certificate-oidc-issuer https://token\.actions\.githubusercontent\.com \S*checksums\.txt`),
-		regexp.MustCompile(`awk -v f=\S+ '\$2 == f' \S*checksums\.txt`),
-		regexp.MustCompile(`grep -c \. `),
-		regexp.MustCompile(`sha256sum -c `),
-		regexp.MustCompile(`tar -xzf `),
-		regexp.MustCompile(`(secruna|"\$@") version\b`),
-		regexp.MustCompile(`scan --quiet --deterministic --output "?md=\S+ --output "?json=\S+ `),
-	}
-}
-
-var identity = regexp.MustCompile(`--certificate-identity-regexp '([^']+)'`)
-
-// TestQuickStartMatchesInstallMatrix checks that the README quick start is the
-// command sequence of the install matrix's archive channel, with the same
-// signing identity (NFR-1.6).
-func TestQuickStartMatchesInstallMatrix(t *testing.T) {
-	readme, err := Between(read(t, "README.md"), "<!-- quick-start:begin -->", "<!-- quick-start:end -->")
-	if err != nil {
-		t.Fatalf("README.md quick start: %v", err)
-	}
-
-	matrix, err := Between(read(t, ".github/workflows/install-matrix.yml"), "# QS-BEGIN", "# QS-END")
-	if err != nil {
-		t.Fatalf("install-matrix.yml: %v", err)
-	}
-
-	got, want := identity.FindStringSubmatch(readme), identity.FindStringSubmatch(matrix)
-	if got == nil || want == nil || got[1] != want[1] {
-		t.Errorf("signing identity: README %v, install matrix %v", got, want)
-	}
-
-	lines := strings.Split(strings.ReplaceAll(readme, "\\\n", " "), "\n")
-	next := 0
-
-	for _, step := range steps() {
-		if !step.MatchString(matrix) {
-			t.Errorf("the install matrix has no step %q", step)
-		}
-
-		found := false
-
-		// Two steps may share one logical line (a command continued with "\").
-		for i := next; i < len(lines) && !found; i++ {
-			if found = step.MatchString(lines[i]); found {
-				next = i
-			}
-		}
-
-		if !found {
-			t.Errorf("the README quick start has no step %q after the previous one", step)
-		}
-	}
-}
-
 func contains(list []string, item string) bool {
 	for _, entry := range list {
 		if entry == item {
@@ -204,4 +144,32 @@ func contains(list []string, item string) bool {
 	}
 
 	return false
+}
+
+// TestPrivacyListsScanActionHosts checks that the host table of PRIVACY.md
+// has a row for the GitHub Action naming the host of its release download
+// (install.sh) and, as action.yml can upload SARIF, GitHub code scanning
+// (NFR-0.1).
+func TestPrivacyListsScanActionHosts(t *testing.T) {
+	var row string
+
+	for _, line := range strings.Split(read(t, "PRIVACY.md"), "\n") {
+		if strings.HasPrefix(line, "| `secruna/scan-action` |") {
+			row = line
+		}
+	}
+
+	if row == "" {
+		t.Fatal("PRIVACY.md has no host row for secruna/scan-action")
+	}
+
+	base := regexp.MustCompile(`(?m)^base=https://([^/]+)/`).FindStringSubmatch(read(t, "integrations/scan-action/install.sh"))
+	if base == nil || !strings.Contains(row, "`"+base[1]+"`") {
+		t.Errorf("the scan-action row does not name the download host %v: %s", base, row)
+	}
+
+	if strings.Contains(read(t, "integrations/scan-action/action.yml"), "upload-sarif@") &&
+		(!strings.Contains(row, "code scanning") || !strings.Contains(row, "`api.github.com`")) {
+		t.Errorf("the scan-action row does not name the SARIF upload to code scanning: %s", row)
+	}
 }

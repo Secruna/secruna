@@ -7,14 +7,32 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
-// userDocs are the user documents of Scan v0.1 whose claims the register lists,
-// with the least number of markers each must carry.
-func userDocs() map[string]int {
-	return map[string]int{"README.md": 3, "PRIVACY.md": 6, "docs/scan/README.md": 1}
+// userDocs are the user documents of Scan v0.1 with the claim ids that their
+// markers carry, in the order of the text. Adding or dropping a marker changes
+// this list on purpose.
+func userDocs() map[string][]string {
+	return map[string][]string{
+		"README.md": {
+			"CLM-scan-no-host", "CLM-no-telemetry", "CLM-scan-stated-limits", "CLM-quick-start-is-install-matrix",
+			"CLM-install-matrix-time-limit", "CLM-release-signature-verification",
+		},
+		"PRIVACY.md": {
+			"CLM-no-telemetry", "CLM-control-device-egress", "CLM-secruna-feed-update-hosts", "CLM-secruna-version-no-host",
+			"CLM-scan-no-host", "CLM-mcp-serve-no-host", "CLM-scan-client-version-probes", "CLM-claude-json-three-keys",
+			"CLM-scan-codex-user-exclusions", "CLM-pipe-egress", "CLM-pipe-redaction",
+		},
+		"docs/scan/README.md": {
+			"CLM-scan-no-execution", "CLM-scan-redaction-corpus", "CLM-scan-deterministic-output", "CLM-mcp-serve-no-host",
+		},
+	}
 }
 
 // TestUserDocsClaimsAreListedWithBacking runs the check over the real user
@@ -22,13 +40,38 @@ func userDocs() map[string]int {
 // them has a finding, and the output lists every marker with its backing
 // (NFR-0.14, SEC-1).
 func TestUserDocsClaimsAreListedWithBacking(t *testing.T) {
+	// The check scans the user documents and every document that a register
+	// row names, so that a finding anywhere makes the exit code non-zero.
+	content, err := readFile("../../..", "docs/claims.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reg, err := parseRegister("docs/claims.md", content)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	files := map[string]bool{}
+	for file := range userDocs() {
+		files[file] = true
+	}
+
+	for _, r := range reg.rows {
+		for _, where := range r.where {
+			files[where] = true
+		}
+	}
+
 	list := func(context.Context, string) ([]string, error) {
-		return []string{"PRIVACY.md", "README.md", "docs/scan/README.md", "docs/release-notes/v0.1.0.md"}, nil
+		return slices.Sorted(maps.Keys(files)), nil
 	}
 
 	var stdout, stderr bytes.Buffer
 
-	run(context.Background(), []string{"-root", "../../.."}, &stdout, &stderr, list)
+	if code := run(context.Background(), []string{"-root", "../../.."}, &stdout, &stderr, list); code != 0 {
+		t.Errorf("exit %d, want 0\n%s", code, stdout.String())
+	}
 
 	out := stdout.String()
 	if stderr.Len() > 0 {
@@ -48,8 +91,7 @@ func TestUserDocsClaimsAreListedWithBacking(t *testing.T) {
 		}
 	}
 
-	ids := map[string]bool{}
-	count := map[string]int{}
+	listed := map[string][]string{}
 	privacyBackings := map[string]string{}
 
 	for _, line := range strings.Split(out, "\n") {
@@ -58,12 +100,13 @@ func TestUserDocsClaimsAreListedWithBacking(t *testing.T) {
 			continue
 		}
 
-		ids[id] = true
 		if id == "CLM-scan-no-execution" && backing != noExecution {
 			t.Error("the no-execution claim must run the combined structure and end-to-end backing")
 		}
+
 		file, _, _ := strings.Cut(where, ":")
-		count[file]++
+		listed[file] = append(listed[file], id+" "+where)
+
 		if file == "PRIVACY.md" {
 			privacyBackings[id] = backing
 		}
@@ -72,13 +115,27 @@ func TestUserDocsClaimsAreListedWithBacking(t *testing.T) {
 			t.Errorf("%s: backing %q has no kind", id, backing)
 		}
 	}
-	if !ids["CLM-scan-no-execution"] {
-		t.Error("the no-execution claim is missing")
-	}
 
-	for file, least := range userDocs() {
-		if count[file] < least {
-			t.Errorf("%s: %d marked claims listed, want at least %d\n%s", file, count[file], least, out)
+	// Each document carries exactly the expected markers, and the output lists
+	// every marker that the scanner finds in it: none is skipped silently.
+	for file, ids := range userDocs() {
+		text, err := readFile("../../..", file)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var found, foundIDs []string
+		for _, m := range scanText(file, text, nil, true).markers {
+			found = append(found, fmt.Sprintf("%s %s:%d", m.id, m.file, m.line))
+			foundIDs = append(foundIDs, m.id)
+		}
+
+		if diff := cmp.Diff(ids, foundIDs); diff != "" {
+			t.Errorf("%s: claim markers differ (-want +got):\n%s", file, diff)
+		}
+
+		if diff := cmp.Diff(found, listed[file]); diff != "" {
+			t.Errorf("%s: markers not listed with a backing (-markers +listed):\n%s", file, diff)
 		}
 	}
 
@@ -90,24 +147,6 @@ func TestUserDocsClaimsAreListedWithBacking(t *testing.T) {
 	} {
 		if privacyBackings[claim.id] != claim.backing {
 			t.Errorf("privacy claim %s missing with backing %s", claim.id, claim.backing)
-		}
-	}
-
-	for _, line := range strings.Split(out, "\n") {
-		if !strings.HasPrefix(line, "CLAIM") {
-			continue
-		}
-
-		for file := range userDocs() {
-			if strings.Contains(line, " "+file+":") || strings.HasSuffix(line, " "+file) {
-				t.Errorf("finding in a user document: %s", line)
-			}
-		}
-
-		for id := range ids {
-			if strings.Contains(line, id+" ") || strings.HasSuffix(line, id) {
-				t.Errorf("finding for a listed claim: %s", line)
-			}
 		}
 	}
 }
