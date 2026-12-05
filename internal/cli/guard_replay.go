@@ -29,8 +29,9 @@ import (
 
 // replayBasis is the header's statement of what the new policy is merged with (guard-runtime
 // §13.4 step 3). This build does not look up the cached compiled policy of the logged
-// policy_hash, so the new policy is always evaluated alone, with the built-in layer.
-const replayBasis = "new policy alone (with the built-in layer; the layers of the logged policy_hash are not looked up) · against the current policy"
+// policy_hash, so the new policy is evaluated alone: the built-in layer and the new document,
+// without the organisation, system, repository or user layers of the device.
+const replayBasis = "new policy alone (built-in layer only; the layers of the logged policy_hash are not looked up) · against the current policy"
 
 // redactedToken is a replacement token of the log form of redaction ([REDACTED:<pattern>]).
 // It compiles on first use, not at initialisation (guard-runtime §2.1 rule 3).
@@ -108,7 +109,7 @@ func guardReplay(ctx context.Context, o guardReplayOptions, dev explainDevice) (
 	if err != nil {
 		return "", refuse("the current policy cannot be compiled, so there is nothing to compare with. Run secruna guard validate.")
 	}
-	next, err := explainPolicy(ctx, guardExplainOptions{Policy: o.Policy}, dev, root, now)
+	next, err := replayNewPolicy(o.Policy, dev, now)
 	if err != nil {
 		return "", refuse("--policy cannot be read or is not a valid policy. Run secruna guard validate --policy on it.")
 	}
@@ -120,7 +121,7 @@ func guardReplay(ctx context.Context, o guardReplayOptions, dev explainDevice) (
 	r := report.Replay(events, unreadable, report.ReplayOptions{
 		Since: from, Until: now, Basis: replayBasis,
 		Evaluate: func(e schema.Event, s report.Standard) (report.Outcome, report.Outcome, bool, error) {
-			subject, sets, err := replaySubject(e, s, dev)
+			subject, sets, placeholder, err := replaySubject(e, s, dev)
 			if err != nil {
 				return report.Outcome{}, report.Outcome{}, false, err
 			}
@@ -132,19 +133,60 @@ func guardReplay(ctx context.Context, o guardReplayOptions, dev explainDevice) (
 				d := c.Evaluate(subject)
 				out[i] = report.Outcome{Decision: d.Decision, RuleID: d.RuleID}
 			}
-			return out[0], out[1], s.Truncated || (e.MCP != nil && argRules), nil
+			return out[0], out[1], placeholder || s.Truncated || (e.MCP != nil && argRules), nil
 		},
 	})
 	return r.Text(), nil
 }
 
-// usesArgValues reports whether a rule of c needs MCP argument values, which the log never keeps.
+// replayNewPolicy compiles the policy file at path alone, merged with the built-in layer only
+// (guard-runtime §13.4 step 3, the fallback without the cached layers of the logged policy_hash).
+// A file that cannot be read, parsed, validated or compiled is an error.
+func replayNewPolicy(path string, dev explainDevice, at time.Time) (*policy.Compiled, error) {
+	builtin, _, err := explainBuiltin(dev)
+	if err != nil {
+		return nil, err
+	}
+	data, ok, err := readPolicyFile(path)
+	if err != nil || !ok {
+		return nil, errors.New("replay: the new policy cannot be read")
+	}
+	doc, err := policy.Parse(data, policy.Options{File: "policy", Layer: policy.LayerUser})
+	if err != nil {
+		return nil, fmt.Errorf("replay: parse: %w", err)
+	}
+	e := policy.Merge([]policy.Source{{Doc: builtin}, {Doc: doc}}, policy.MergeOptions{})
+	for _, d := range policy.Check(e, policy.ValidateOptions{Today: at.UTC().Format("2006-01-02")}) {
+		if strings.HasPrefix(d.Code, "POL-E") {
+			return nil, errors.New("replay: the new policy is not valid")
+		}
+	}
+	c, err := policy.Compile(e, policy.CompileOptions{
+		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: map[string]string{"policy": policy.Digest(data)},
+		CompiledAt: at.UTC().Format("2006-01-02T15:04:05Z"), SecrunaVersion: dev.Version,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("replay: compile: %w", err)
+	}
+	return c, nil
+}
+
+// usesArgValues reports whether a rule or an exception of c needs MCP argument values, which the
+// log never keeps. The MCP registry decides by server and tool only and has no argument matchers.
 func usesArgValues(c *policy.Compiled) bool {
+	args := func(when []byte) bool {
+		return bytes.Contains(when, []byte(`"arg_equals"`)) || bytes.Contains(when, []byte(`"arg_matches"`))
+	}
 	for _, l := range c.Layers {
 		for _, r := range l.Rules {
-			if bytes.Contains(r.When, []byte(`"arg_equals"`)) || bytes.Contains(r.When, []byte(`"arg_matches"`)) {
+			if args(r.When) {
 				return true
 			}
+		}
+	}
+	for _, x := range c.Exceptions {
+		if args(x.When) {
+			return true
 		}
 	}
 	return false
@@ -152,18 +194,23 @@ func usesArgValues(c *policy.Compiled) bool {
 
 // replaySubject reconstructs the Action of a decision record from the members of §13.4 step 2,
 // re-classifies a shell command from its redacted summary, and returns the subject at the
-// record's time with the device sets to bind the policies to.
-func replaySubject(e schema.Event, s report.Standard, dev explainDevice) (policy.Subject, policy.Sets, error) {
+// record's time with the device sets to bind the policies to. A record with only the hashed,
+// root-relative forms (no local.paths_abs) is placed under a placeholder repository root, and
+// placeholder is true: its evaluation is approximate.
+func replaySubject(e schema.Event, s report.Standard, dev explainDevice) (policy.Subject, policy.Sets, bool, error) {
 	ts, err := time.Parse(time.RFC3339Nano, e.TS)
-	root, cwd := s.RepoRoot, s.CWD
-	if !filepath.IsAbs(root) {
-		root = ""
+	root, cwd, placeholder := s.RepoRoot, s.CWD, false
+	if cwd == "~" || strings.HasPrefix(cwd, "~/") {
+		cwd = filepath.Join(dev.UserHome, filepath.FromSlash(cwd[1:]))
+	}
+	if root != "" && !filepath.IsAbs(root) {
+		root, placeholder = replayPlaceholderRoot(dev), true
 	}
 	if !filepath.IsAbs(cwd) && root != "" {
-		cwd = filepath.Join(root, cwd)
+		cwd = filepath.Join(root, filepath.FromSlash(cwd))
 	}
 	if err != nil || !filepath.IsAbs(cwd) || e.SessionMode == "" || (e.Kind == "shell" && e.Shell == nil) {
-		return policy.Subject{}, policy.Sets{}, errors.New("replay: the record lacks a member the action needs")
+		return policy.Subject{}, policy.Sets{}, false, errors.New("replay: the record lacks a member the action needs")
 	}
 	a := action.Action{
 		Schema: "secruna.action/v1", Client: e.Client, NativeEvent: e.NativeEvent, NativeTool: e.NativeTool, Kind: e.Kind,
@@ -205,9 +252,15 @@ func replaySubject(e schema.Event, s report.Standard, dev explainDevice) (policy
 	paths := action.PathContext{OS: dev.OS, Home: dev.UserHome, Cwd: a.CWD}
 	scopes, err := action.NewScopes(paths, a.WorkspaceRoots, []string{filepath.ToSlash(dev.Home) + "/**"})
 	if err != nil {
-		return policy.Subject{}, policy.Sets{}, fmt.Errorf("replay: scopes: %w", err)
+		return policy.Subject{}, policy.Sets{}, false, fmt.Errorf("replay: scopes: %w", err)
 	}
 	subject := explainClassify(&a, paths, scopes)
 	subject.Now = ts
-	return subject, policy.Sets{Builtin: scopes, Paths: paths, WorkspaceRoots: a.WorkspaceRoots}, nil
+	return subject, policy.Sets{Builtin: scopes, Paths: paths, WorkspaceRoots: a.WorkspaceRoots}, placeholder, nil
+}
+
+// replayPlaceholderRoot is the absolute repository root that stands in for the unknown one of a
+// record without local.paths_abs, on the volume of the user's home directory.
+func replayPlaceholderRoot(dev explainDevice) string {
+	return filepath.Join(filepath.VolumeName(dev.UserHome)+string(filepath.Separator), "secruna-replay-root")
 }

@@ -1,4 +1,4 @@
-Guard replay · 2026-11-09 → 2026-11-23 · new policy alone (with the built-in layer; the layers of the logged policy_hash are not looked up) · against the current policy
+Guard replay · 2026-11-09 → 2026-11-23 · new policy alone (built-in layer only; the layers of the logged policy_hash are not looked up) · against the current policy
 Decisions 70 · replayed 56 · not replayable (minimal detail) 14 · not evaluated 0
 
 current → new                 count   rule

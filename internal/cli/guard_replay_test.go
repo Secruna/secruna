@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/schema"
 )
 
@@ -29,6 +30,12 @@ const replayTestdata = "../guard/report/testdata/replay"
 // detail (hashed part relative, absolute forms in local.paths_abs) and one git push at minimal
 // detail. Day 0 has a push whose summary carries a redacted token; day 1 a truncated summary.
 func replayLog(t *testing.T, f explainFixture) {
+	t.Helper()
+	replayLogWith(t, f, nil)
+}
+
+// replayLogWith writes the log of replayLog after mutate has changed every record.
+func replayLogWith(t *testing.T, f explainFixture, mutate func(*schema.Event)) {
 	t.Helper()
 	start := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
 	yes, no := true, false
@@ -71,6 +78,9 @@ func replayLog(t *testing.T, f explainFixture) {
 		}
 		var b bytes.Buffer
 		for _, e := range records {
+			if mutate != nil {
+				mutate(&e)
+			}
 			line, err := json.Marshal(e)
 			if err != nil {
 				t.Fatal(err)
@@ -175,6 +185,109 @@ func currentPolicy(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+// TestGuardReplayHashedOnly: records whose standard detail is only in the hashed part (relative
+// paths, no local.paths_abs) are replayed against a placeholder repository root and flagged
+// approximate, not counted as not evaluated (guard-runtime §13.4 step 1, §8.4 path form).
+func TestGuardReplayHashedOnly(t *testing.T) {
+	f := newExplainFixture(t, currentPolicy(t))
+	replayLogWith(t, f, func(e *schema.Event) { e.Local = nil })
+	code, out, errOut := replay(t, f, "--policy", filepath.Join(replayTestdata, "draft.yaml"))
+	if code != ExitOK || errOut != "" {
+		t.Fatalf("exit %d, stderr %q, want 0 and nothing", code, errOut)
+	}
+	for _, want := range []string{
+		"replayed 56 · not replayable (minimal detail) 14 · not evaluated 0",
+		"  ask → blocked                  28   user/no-push (28 approximate)",
+		"56 approximate",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// TestGuardReplayNewPolicyAlone: without the layers of the logged policy_hash the new policy is
+// evaluated alone (with the built-in layer only), as the header states (guard-runtime §13.4
+// step 3): a system rule of the device decides under the current policy, not under the new one.
+func TestGuardReplayNewPolicyAlone(t *testing.T) {
+	f := newExplainFixture(t, currentPolicy(t))
+	replayLog(t, f)
+	system := `version: 1
+name: system
+mode: enforce
+rules:
+  - id: no-status
+    when: { kind: shell, program: git, subcommand: status }
+    then: blocked
+    reason: "Test."
+`
+	if err := os.MkdirAll(filepath.Dir(f.dev.SystemPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.dev.SystemPath, []byte(system), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := replay(t, f, "--policy", filepath.Join(replayTestdata, "draft.yaml"))
+	if code != ExitOK || errOut != "" {
+		t.Fatalf("exit %d, stderr %q, want 0 and nothing", code, errOut)
+	}
+	for _, want := range []string{"new policy alone", "blocked → auto", "git status"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// TestReplayArgRules: a rule or an exception that matches MCP argument values makes MCP records
+// approximate; the registry has no argument matchers (guard-runtime §13.4 step 2).
+func TestReplayArgRules(t *testing.T) {
+	f := newExplainFixture(t, currentPolicy(t))
+	head := `version: 1
+name: draft
+mode: enforce
+rules:
+  - id: pg-ask
+    when: { kind: mcp_call, mcp: { server: pg } }
+    then: ask
+    reason: "Test."
+`
+	rule := `  - id: pg-drop
+    when: { kind: mcp_call, mcp: { server: pg, arg_matches: { sql: "(?i)drop" } } }
+    then: blocked
+    reason: "Test."
+`
+	tests := []struct {
+		name, text string
+		want       bool
+	}{
+		{"no argument matcher", head, false},
+		{"rule arg_matches", head + rule, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "draft.yaml")
+			if err := os.WriteFile(path, []byte(tt.text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c, err := replayNewPolicy(path, f.dev, f.dev.Now())
+			if err != nil {
+				t.Fatalf("compile: %v", err)
+			}
+			if got := usesArgValues(c); got != tt.want {
+				t.Errorf("usesArgValues = %v, want %v", got, tt.want)
+			}
+		})
+	}
+	// An exception relaxes a rule of a higher layer, so it reaches a merged current policy, not a
+	// new policy alone; the compiled exception carries the matcher in its normal form.
+	exception := &policy.Compiled{Exceptions: []policy.CompiledException{{CompiledRule: policy.CompiledRule{
+		ID: "user/pg-read", When: json.RawMessage(`{"kind":["mcp_call"],"mcp":{"server":["pg"],"arg_equals":{"readonly":true}}}`),
+	}}}}
+	if !usesArgValues(exception) {
+		t.Error("usesArgValues = false for an exception with arg_equals, want true")
+	}
 }
 
 // TestNewGuardReplay: the subcommand the guard command will register is named replay.
