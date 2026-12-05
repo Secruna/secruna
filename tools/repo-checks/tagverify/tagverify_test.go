@@ -11,6 +11,7 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"math"
 	"os"
 	"os/exec"
@@ -66,14 +67,27 @@ func (s signer) allowedLine(principal string) string {
 // `git tag -s` with gpg.format=ssh appends it. flags is the FIDO flags byte of
 // an sk key.
 func (s signer) sign(payload []byte, namespace string, flags byte) string {
-	digest := sha512.Sum512(payload)
+	return s.signWith(payload, namespace, "sha512", flags)
+}
+
+// signWith signs with the named SSHSIG hash ("sha256" or "sha512").
+func (s signer) signWith(payload []byte, namespace, hash string, flags byte) string {
+	var digest []byte
+
+	if hash == "sha256" {
+		sum := sha256.Sum256(payload)
+		digest = sum[:]
+	} else {
+		sum := sha512.Sum512(payload)
+		digest = sum[:]
+	}
 
 	var signed []byte
 	signed = append(signed, "SSHSIG"...)
 	signed = append(signed, sshString([]byte(namespace))...)
 	signed = append(signed, sshString(nil)...)
-	signed = append(signed, sshString([]byte("sha512"))...)
-	signed = append(signed, sshString(digest[:])...)
+	signed = append(signed, sshString([]byte(hash))...)
+	signed = append(signed, sshString(digest)...)
 
 	var signature []byte
 
@@ -93,7 +107,7 @@ func (s signer) sign(payload []byte, namespace string, flags byte) string {
 	blob = append(blob, sshString(s.blob())...)
 	blob = append(blob, sshString([]byte(namespace))...)
 	blob = append(blob, sshString(nil)...)
-	blob = append(blob, sshString([]byte("sha512"))...)
+	blob = append(blob, sshString([]byte(hash))...)
 	blob = append(blob, sshString(signature)...)
 
 	encoded := base64.StdEncoding.EncodeToString(blob)
@@ -289,5 +303,66 @@ func TestVerifyTagRefusesAnAllowedKeyWithAForeignSignature(t *testing.T) {
 
 	if commit, err := tagverify.VerifyTag([]byte(object+owner.sign([]byte(object), "git", 0)), "v1.0.0", keys); err != nil || commit != strings.Repeat("a", 40) {
 		t.Fatalf("VerifyTag = %q, %v; want the commit and no error", commit, err)
+	}
+}
+
+// The sha256 form of SSHSIG (ssh-keygen -Y sign -O hashalg=sha256) is
+// verified like sha512: a valid signature by an allowed key passes, and a
+// changed message, a foreign signature under the allowed key, a sha512
+// signature relabelled as sha256 and an unknown hash are refused.
+func TestVerifyTagChecksTheSHA256FormOfTheSignature(t *testing.T) {
+	t.Parallel()
+
+	owner, ownerSK, other := fixtureSigners()
+	commit := strings.Repeat("b", 40)
+	object := tagObject(commit, "v1.0.0", "Release")
+
+	keys, err := tagverify.ParseAllowedSigners(strings.NewReader(owner.allowedLine("o") + ownerSK.allowedLine("o")))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// rewrite decodes an armored signature, applies change to its blob and
+	// armors it again.
+	rewrite := func(armor string, change func([]byte) []byte) string {
+		lines := strings.Split(strings.TrimSpace(armor), "\n")
+
+		blob, err := base64.StdEncoding.DecodeString(strings.Join(lines[1:len(lines)-1], ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return "-----BEGIN SSH SIGNATURE-----\n" + base64.StdEncoding.EncodeToString(change(blob)) + "\n-----END SSH SIGNATURE-----\n"
+	}
+	foreign := rewrite(other.signWith([]byte(object), "git", "sha256", 0), func(blob []byte) []byte {
+		return bytes.Replace(blob, other.blob(), owner.blob(), 1)
+	})
+	relabelled := rewrite(owner.signWith([]byte(object), "git", "sha512", 0), func(blob []byte) []byte {
+		return bytes.Replace(blob, []byte("sha512"), []byte("sha256"), 1)
+	})
+
+	for name, tc := range map[string]struct {
+		tag  string
+		pass bool
+	}{
+		"sha256 by an allowed ed25519 key":    {object + owner.signWith([]byte(object), "git", "sha256", 0), true},
+		"sha256 by an allowed ed25519-sk key": {object + ownerSK.signWith([]byte(object), "git", "sha256", 0x01), true},
+		"sha256, message changed":             {strings.Replace(object, "Release", "Changed", 1) + owner.signWith([]byte(object), "git", "sha256", 0), false},
+		"sha256, foreign signature":           {object + foreign, false},
+		"sha512 relabelled as sha256":         {object + relabelled, false},
+		"unknown hash":                        {object + owner.signWith([]byte(object), "git", "sha384", 0), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := tagverify.VerifyTag([]byte(tc.tag), "v1.0.0", keys)
+
+			switch {
+			case tc.pass && (err != nil || got != commit):
+				t.Fatalf("VerifyTag = %q, %v; want %q and no error", got, err, commit)
+			case !tc.pass && (err == nil || !errors.Is(err, tagverify.ErrRefused)):
+				t.Fatalf("VerifyTag = %q, %v; want a refusal", got, err)
+			}
+		})
 	}
 }

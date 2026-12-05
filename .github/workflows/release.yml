@@ -52,11 +52,15 @@
 #                (contents: read; id-token: write for the package signatures). No catalogue credential.
 # The environment `release` is named in this file only, and this file starts on a tag only: no job
 # that a pull request starts can read its secrets (`tools/repo-checks workflows` rule W12).
-# Rule W11 of the same check asserts the order, the platforms call and --draft; the
-# `reproduce workflow` step of `make workflows` asserts that signing and publishing need rebuild.
+# Rule W11 of the same check asserts that every publishing job needs the platforms call and,
+# directly or through other jobs, the tag check, and never runs on always(), failure() or
+# cancelled(); that the release is created only as a draft, after cosign verify-blob and
+# sha256sum --check that stop the job when they fail; and that no job runs gh release edit.
+# It does not assert the rest of the order above. The `reproduce workflow` step of
+# `make workflows` asserts that signing and publishing need rebuild.
 # The temporary signer is this file at the requested tag (project decision), until releases
 # move to the reusable signing workflow. No SLSA level is asserted here. Permissions: the owner's release procedure (private).
-# STATUS: local only; nothing has run.
+# STATUS: never run; Actions are not enabled for this repository yet.
 name: release
 
 on:
@@ -87,6 +91,9 @@ jobs:
           allowed-endpoints: >
             github.com:443
             api.github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443
             go.dev:443
             dl.google.com:443
             storage.googleapis.com:443
@@ -115,12 +122,25 @@ jobs:
         run: |
           git worktree add --detach "$RUNNER_TEMP/main" refs/remotes/origin/main
           go -C "$RUNNER_TEMP/main" build -trimpath -o "$RUNNER_TEMP/repo-checks" ./tools/repo-checks
+      # actions/checkout re-fetches "+<commit>:refs/tags/<tag>" when the tag ref does not name the
+      # commit, which turns an annotated tag into a lightweight one; the check refuses that. Fetch
+      # the tag object itself. The token goes through the environment, not the command line.
+      - name: Fetch the annotated tag object of the pushed tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+            git fetch --no-tags --force origin "+refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
       - name: Refuse an unsigned tag, an unknown signer and a commit that is not on main
         env:
           ALLOWED_SIGNERS: ${{ vars.RELEASE_ALLOWED_SIGNERS }}
         run: |
           printf '%s\n' "$ALLOWED_SIGNERS" > "$RUNNER_TEMP/allowed_signers"
-          "$RUNNER_TEMP/repo-checks" tag-verify -repo . -tag "$GITHUB_REF_NAME" -commit "$GITHUB_SHA" \
+          commit=$(git rev-parse --verify "$GITHUB_SHA^{commit}")
+          "$RUNNER_TEMP/repo-checks" tag-verify -repo . -tag "$GITHUB_REF_NAME" -commit "$commit" \
             -main refs/remotes/origin/main -signers "$RUNNER_TEMP/allowed_signers"
 
   self-scan:
@@ -142,6 +162,9 @@ jobs:
           allowed-endpoints: >
             github.com:443
             api.github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443
             go.dev:443
             dl.google.com:443
             storage.googleapis.com:443
@@ -187,6 +210,9 @@ jobs:
           allowed-endpoints: >
             github.com:443
             api.github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443
             go.dev:443
             dl.google.com:443
             storage.googleapis.com:443
@@ -227,6 +253,9 @@ jobs:
           allowed-endpoints: >
             github.com:443
             api.github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443
             go.dev:443
             dl.google.com:443
             storage.googleapis.com:443
@@ -262,6 +291,9 @@ jobs:
           allowed-endpoints: >
             github.com:443
             api.github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443
             go.dev:443
             dl.google.com:443
             storage.googleapis.com:443
@@ -324,6 +356,9 @@ jobs:
           allowed-endpoints: >
             github.com:443
             api.github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443
             go.dev:443
             dl.google.com:443
             storage.googleapis.com:443
@@ -401,6 +436,9 @@ jobs:
           allowed-endpoints: >
             github.com:443
             api.github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443
             go.dev:443
             dl.google.com:443
             storage.googleapis.com:443
@@ -469,6 +507,9 @@ jobs:
           allowed-endpoints: >
             github.com:443
             api.github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443
             go.dev:443
             dl.google.com:443
             storage.googleapis.com:443
@@ -559,6 +600,9 @@ jobs:
             github.com:443
             api.github.com:443
             uploads.github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443
             go.dev:443
             dl.google.com:443
             storage.googleapis.com:443
@@ -576,6 +620,9 @@ jobs:
             github.com:443
             api.github.com:443
             uploads.github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443
             go.dev:443
             dl.google.com:443
             storage.googleapis.com:443
@@ -590,6 +637,7 @@ jobs:
             fulcio.sigstore.dev:443
             rekor.sigstore.dev:443
             tuf-repo-cdn.sigstore.dev:443
+            *.actions.githubusercontent.com:443
             appstoreconnect.apple.com:443
             notary-submissions-prod.s3.us-west-2.amazonaws.com:443
             timestamp.apple.com:80
@@ -899,6 +947,7 @@ jobs:
             fulcio.sigstore.dev:443
             rekor.sigstore.dev:443
             tuf-repo-cdn.sigstore.dev:443
+            *.actions.githubusercontent.com:443
             registry-1.docker.io:443
             auth.docker.io:443
             production.cloudflare.docker.com:443
@@ -1129,6 +1178,7 @@ jobs:
             api.github.com:443
             objects.githubusercontent.com:443
             release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443
             go.dev:443
             dl.google.com:443
             storage.googleapis.com:443
@@ -1139,6 +1189,7 @@ jobs:
             tuf-repo-cdn.sigstore.dev:443
             fulcio.sigstore.dev:443
             rekor.sigstore.dev:443
+            *.actions.githubusercontent.com:443
             registry.npmjs.org:443
             nodejs.org:443
       - name: Check out release source

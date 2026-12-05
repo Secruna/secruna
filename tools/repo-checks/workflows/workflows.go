@@ -705,6 +705,15 @@ var (
 	draftFlag      = regexp.MustCompile(`\s--draft(\s|$)`)
 	verifyBlob     = regexp.MustCompile(`\bcosign\s+verify-blob\s`)
 	checksumCheck  = regexp.MustCompile(`\bsha256sum\s+(-c|--check)\b`)
+	tagCheck       = regexp.MustCompile(`\btag-verify\s`)
+	stepStatusIf   = regexp.MustCompile(`^\s{6,}(-\s+)?if:.*\b(always|failure|cancelled)\s*\(`)
+	stepShell      = regexp.MustCompile(`^\s{6,}(-\s+)?shell:\s*(.*)$`)
+	errexitOff     = regexp.MustCompile(`\bset\s+(\+[A-Za-z]*e[A-Za-z]*\b|\+o\s+errexit\b)`)
+	// Around a verification, these let the job go on when it fails: a
+	// fallback, a pipe or an and-list after it, a condition, a negation or
+	// an and-list or or-list before it.
+	failOpenAfter  = regexp.MustCompile(`\||&&`)
+	failOpenBefore = regexp.MustCompile(`&&|\|\||(^|[;|(]|\bthen|\bdo|\belse)\s*(if|elif|while|until|!)\s`)
 )
 
 type workflowJob struct {
@@ -713,24 +722,34 @@ type workflowJob struct {
 	needs              []string
 	hasNeeds, needsOK  bool
 	calls, statusCheck bool
+	stepStatus         bool // a step runs on always(), failure() or cancelled()
+	shellNoErrexit     bool // a step shell template without -e
 	runs               []script
 }
 
 // checkRelease applies rule W11 to release.yml (ADR 0026, sdl.md
-// §5.1 and §6 items 11 and 26): the workflow calls platforms.yml; every
-// publishing job (by its id or name, or because it creates, uploads, signs or
-// publishes) needs that call on a one-line needs: and does not run on
-// always(), failure() or cancelled(); the release is created only with
-// --draft, after cosign verify-blob and sha256sum --check in the same job;
-// gh release edit is refused, because the owner publishes the draft.
+// §5.1 and §6 items 11 and 26): the workflow runs the tag check
+// (tag-verify) and calls platforms.yml; every publishing job (by its id or
+// name, or because it creates, uploads, signs or publishes) needs the call on
+// a one-line needs:, needs the tag check directly or through other jobs, and
+// does not run on always(), failure() or cancelled(); the release is created
+// only with --draft, after cosign verify-blob and sha256sum --check in the
+// same job; in that job a failed verification stops the job (no fallback,
+// pipe, and-list, condition or negation around it, no set +e, no shell
+// without -e, no step on always(), failure() or cancelled()); gh release
+// edit is refused, because the owner publishes the draft.
 func checkRelease(lines []string, runs []script, report func(line int, rule, text string)) {
 	jobs := releaseJobs(lines, runs)
 
-	var calls []string
+	var calls, tagChecks []string
 
 	for _, current := range jobs {
 		if current.calls {
 			calls = append(calls, current.id)
+		}
+
+		if slices.ContainsFunc(current.runs, func(run script) bool { return tagCheck.MatchString(run.text) }) {
+			tagChecks = append(tagChecks, current.id)
 		}
 	}
 
@@ -738,17 +757,25 @@ func checkRelease(lines []string, runs []script, report func(line int, rule, tex
 		report(1, RuleRelease, "release.yml must call ./.github/workflows/platforms.yml in a job that every publishing job needs (ADR 0026)")
 	}
 
+	if len(tagChecks) == 0 {
+		report(1, RuleRelease, "release.yml must run the tag check (tag-verify) in a job that every publishing job needs")
+	}
+
 	created := false
 
 	for _, current := range jobs {
 		publishes, verified, checked := releaseJob.MatchString(current.id) || releaseJob.MatchString(current.name), false, false
+		creates := slices.ContainsFunc(current.runs, func(run script) bool { return releaseCreate.MatchString(run.text) })
+
+		if creates {
+			checkFailClosed(current, report)
+		}
 
 		for _, run := range current.runs {
-			for _, line := range strings.Split(run.text, "\n") {
-				line = stripComment(line)
+			for _, line := range logicalLines(run.text) {
 				publishes = publishes || publishCommand.MatchString(line)
-				verified = verified || verifyBlob.MatchString(line)
-				checked = checked || checksumCheck.MatchString(line)
+				verified = verified || verifyBlob.MatchString(line) && !failsOpen(line, verifyBlob)
+				checked = checked || checksumCheck.MatchString(line) && !failsOpen(line, checksumCheck)
 
 				switch {
 				case releaseEdit.MatchString(line):
@@ -773,11 +800,106 @@ func checkRelease(lines []string, runs []script, report func(line int, rule, tex
 		case current.statusCheck:
 			report(current.line, RuleRelease, "a publishing job does not run on always(), failure() or cancelled()")
 		}
+
+		if publishes && !current.calls && len(tagChecks) > 0 && !slices.Contains(tagChecks, current.id) && !needsAny(jobs, current, tagChecks) {
+			report(current.line, RuleRelease, "a publishing job needs the tag check ("+strings.Join(tagChecks, ", ")+"), directly or through other jobs")
+		}
 	}
 
 	if !created {
 		report(1, RuleRelease, "release.yml must create the release with gh release create --draft after the verification")
 	}
+}
+
+// checkFailClosed reports what lets the job that creates the release go on
+// after a failed verification (bash -e is the default shell of a step).
+func checkFailClosed(job *workflowJob, report func(line int, rule, text string)) {
+	if job.stepStatus {
+		report(job.line, RuleRelease, "no step of the job that creates the release runs on always(), failure() or cancelled()")
+	}
+
+	if job.shellNoErrexit {
+		report(job.line, RuleRelease, "the job that creates the release keeps the default shell or one with -e")
+	}
+
+	for _, run := range job.runs {
+		for _, line := range logicalLines(run.text) {
+			switch {
+			case errexitOff.MatchString(line):
+				report(run.line, RuleRelease, "the job that creates the release must not switch errexit off (set +e)")
+			case failsOpen(line, verifyBlob), failsOpen(line, checksumCheck):
+				report(run.line, RuleRelease, "a verification must stop the job when it fails: no ||, |, && or condition around it")
+			}
+		}
+	}
+}
+
+// failsOpen reports whether command, in a logical line, sits where its
+// failure does not stop a bash -e script.
+func failsOpen(line string, command *regexp.Regexp) bool {
+	loc := command.FindStringIndex(line)
+
+	return loc != nil && (failOpenBefore.MatchString(line[:loc[0]]) || failOpenAfter.MatchString(line[loc[1]:]))
+}
+
+// logicalLines splits a script into lines without comments, a line ending
+// in a backslash joined with the next.
+func logicalLines(text string) []string {
+	var (
+		out     []string
+		pending string
+	)
+
+	for _, line := range strings.Split(text, "\n") {
+		line = stripComment(line)
+		if trimmed := strings.TrimRight(line, " \t"); strings.HasSuffix(trimmed, `\`) {
+			pending += strings.TrimSuffix(trimmed, `\`) + " "
+
+			continue
+		}
+
+		out = append(out, pending+line)
+		pending = ""
+	}
+
+	if pending != "" {
+		out = append(out, pending)
+	}
+
+	return out
+}
+
+// needsAny reports whether job needs one of targets, directly or through
+// the jobs it needs.
+func needsAny(jobs []*workflowJob, job *workflowJob, targets []string) bool {
+	byID := make(map[string]*workflowJob, len(jobs))
+	for _, current := range jobs {
+		byID[current.id] = current
+	}
+
+	seen := map[string]bool{}
+	queue := slices.Clone(job.needs)
+
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+
+		if seen[id] {
+			continue
+		}
+
+		seen[id] = true
+
+		if slices.Contains(targets, id) {
+			return true
+		}
+
+		if next, ok := byID[id]; ok {
+			queue = append(queue, next.needs...)
+		}
+	}
+
+	return false
 }
 
 func releaseJobs(lines []string, runs []script) []*workflowJob {
@@ -815,6 +937,11 @@ func releaseJobs(lines []string, runs []script) []*workflowJob {
 			current.calls = true
 		case statusIf.MatchString(line):
 			current.statusCheck = true
+		case stepStatusIf.MatchString(line):
+			current.stepStatus = true
+		case stepShell.MatchString(line):
+			shell := stepShell.FindStringSubmatch(line)[2]
+			current.shellNoErrexit = current.shellNoErrexit || strings.Contains(shell, "{0}") && !strings.Contains(shell, " -e")
 		}
 	}
 
