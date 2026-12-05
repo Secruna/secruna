@@ -96,8 +96,9 @@ func TestGuardValidateCompile(t *testing.T) {
 	}
 }
 
-// TestGuardAuthoringCommands: the cobra commands parse their flags and arguments; an unknown
-// flag or a second FILE is a usage error (exit 2).
+// TestGuardAuthoringCommands: guard init, validate and test are reachable from the command tree
+// of the binary and parse their flags and arguments; an unknown flag or a second FILE is a usage
+// error (exit 2).
 func TestGuardAuthoringCommands(t *testing.T) {
 	t.Setenv("SECRUNA_HOME", t.TempDir())
 	for _, tc := range []struct {
@@ -114,7 +115,8 @@ func TestGuardAuthoringCommands(t *testing.T) {
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			if code := cli.RunGuardAuthoring(t.Context(), tc.args, &stdout, &stderr); code != tc.code {
+			args := append([]string{"guard"}, tc.args...)
+			if code := cli.Run(t.Context(), args, &stdout, &stderr, cli.Build{Version: "0.0.0-test"}); code != tc.code {
 				t.Fatalf("exit %d, want %d; stdout:\n%s\nstderr:\n%s", code, tc.code, stdout.String(), stderr.String())
 			}
 		})

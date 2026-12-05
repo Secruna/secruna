@@ -62,7 +62,14 @@ func newGuard(ctx context.Context, stdout, stderr io.Writer, b Build, code *int)
 	c.Flags().BoolVar(&f.dryRun, "dry-run", false, "Print the diff and the compile report; write nothing")
 	c.Flags().BoolVar(&f.yes, "yes", false, "Skip the typed code; only as root with standard input not a terminal")
 	c.Flags().BoolVar(&f.failOpen, "allow-fail-open", false, "Allow enforce on a client version that cannot fail closed")
-	g.AddCommand(c, newGuardStatus(ctx, stdout, stderr, b, code))
+	authoring := []*cobra.Command{
+		newGuardInit(ctx, stdout, stderr, code),
+		newGuardValidate(ctx, stdout, stderr, b, code, false), newGuardValidate(ctx, stdout, stderr, b, code, true),
+	}
+	for _, a := range authoring {
+		a.Hidden = true // runnable, not yet in help: PRIVACY.md lists every command help shows
+	}
+	g.AddCommand(append([]*cobra.Command{c, newGuardStatus(ctx, stdout, stderr, b, code)}, authoring...)...)
 	return g
 }
 

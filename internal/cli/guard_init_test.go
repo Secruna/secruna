@@ -5,6 +5,7 @@ package cli_test
 
 import (
 	"bytes"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/secruna/secruna/internal/cli"
+	"github.com/secruna/secruna/internal/platform/tty"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/policies"
 )
@@ -172,20 +174,24 @@ func TestGuardInitForce(t *testing.T) {
 			t.Errorf("stdout does not name the backup:\n%s", out)
 		}
 	})
+	// The caller check of --force comes first, also when there is nothing to replace.
+	t.Run("agent, no file", func(t *testing.T) {
+		f := newInitFixture(t)
+		code, out, errs := f.run(t, cli.GuardInitOptions{Template: "strict", Scope: "user", Force: true, Caller: agentCaller()})
+		if code != cli.ExitUsage || out != "" || !strings.Contains(errs, "interactive terminal") {
+			t.Fatalf("exit %d, stdout %q, stderr %q; want the §12.5 refusal", code, out, errs)
+		}
+		if _, err := os.Lstat(f.target("user")); err == nil {
+			t.Fatal("a policy was written on refusal")
+		}
+	})
 	t.Run("agent", func(t *testing.T) {
 		f := newInitFixture(t)
 		path := f.target("user")
 		if err := os.WriteFile(path, old, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		agent := person("")
-		agent.Getenv = func(name string) string {
-			if name == "CLAUDE_CODE_CHILD_SESSION" {
-				return "1"
-			}
-			return ""
-		}
-		code, out, errs := f.run(t, cli.GuardInitOptions{Template: "strict", Scope: "user", Force: true, Caller: agent})
+		code, out, errs := f.run(t, cli.GuardInitOptions{Template: "strict", Scope: "user", Force: true, Caller: agentCaller()})
 		if code != cli.ExitUsage || out != "" || !strings.Contains(errs, "interactive terminal") {
 			t.Fatalf("exit %d, stdout %q, stderr %q; want the §12.5 refusal", code, out, errs)
 		}
@@ -196,6 +202,45 @@ func TestGuardInitForce(t *testing.T) {
 			t.Fatalf("backup written on refusal: %v", matches)
 		}
 	})
+}
+
+// agentCaller is a caller that the §12.5 check refuses: it runs inside an agent's session.
+func agentCaller() tty.Inputs {
+	agent := person("")
+	agent.Getenv = func(name string) string {
+		if name == "CLAUDE_CODE_CHILD_SESSION" {
+			return "1"
+		}
+		return ""
+	}
+	return agent
+}
+
+// TestGuardInitNoReplace: the write without --force never replaces a file, also one created after
+// the existence check: the final step fails, the file keeps its content and no temporary is left.
+func TestGuardInitNoReplace(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "policy.yaml")
+	mine, template := []byte("version: 1\nname: mine\n"), []byte("version: 1\nname: template\n")
+	if err := os.WriteFile(path, mine, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.WritePolicyNew(path, template, 0o600); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("err %v; want fs.ErrExist", err)
+	}
+	if got, _ := os.ReadFile(path); !bytes.Equal(got, mine) {
+		t.Fatalf("the existing file was replaced: %q", got)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Fatalf("left behind: %v", entries)
+	}
+	fresh := filepath.Join(dir, "new", "policy.yaml")
+	if err := cli.WritePolicyNew(fresh, template, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(fresh); !bytes.Equal(got, template) {
+		t.Fatalf("written %q", got)
+	}
 }
 
 // TestGuardInitUsage: an unknown template or scope, and --scope project outside a repository,

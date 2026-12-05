@@ -37,7 +37,7 @@ type guardInitOptions struct {
 
 // newGuardInit returns guard init [--template baseline|strict|unattended] [--scope
 // user|project] [--force] (guard-runtime §11.4).
-func newGuardInit(ctx context.Context, stdin *os.File, stdout, stderr io.Writer, code *int) *cobra.Command {
+func newGuardInit(ctx context.Context, stdout, stderr io.Writer, code *int) *cobra.Command {
 	opts := guardInitOptions{Now: time.Now}
 	c := &cobra.Command{
 		Use:   "init",
@@ -47,8 +47,7 @@ func newGuardInit(ctx context.Context, stdin *os.File, stdout, stderr io.Writer,
 			"which keeps a copy <name>.bak-<UTC timestamp> and must be run by a person in an interactive terminal.",
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
-			out, _ := stdout.(*os.File)
-			opts.Caller = tty.System(stdin, out)
+			opts.Caller = callerOf(ctx, stdout).in
 			home, err := guardHome(opts.Caller.Getenv)
 			dir, derr := os.Getwd()
 			if err != nil || derr != nil {
@@ -94,26 +93,33 @@ func guardInit(ctx context.Context, opts guardInitOptions, stdout, stderr io.Wri
 	if err != nil || opts.Home == "" || opts.Now == nil {
 		return say(ExitInternal, "the template cannot be read.")
 	}
-	shown := oneLine(path)
-	backup := ""
-	switch _, err := os.Lstat(path); {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
-		return say(ExitInternal, "%s cannot be inspected; nothing was written.", shown)
-	case !opts.Force:
-		return say(ExitUsage, "%s exists and was left as it is. Use --force to replace it (a .bak copy is kept).", shown)
-	default:
+	if opts.Force { // the caller check comes first, whether or not there is a file to replace
 		term, err := tty.Check(ctx, opts.Caller)
 		if err != nil {
 			return say(ExitUsage, initRefusal)
 		}
 		_ = term.Close()
-		backup = path + ".bak-" + opts.Now().UTC().Format("20060102T150405Z")
+	}
+	shown := oneLine(path)
+	exists := func() int {
+		return say(ExitUsage, "%s exists and was left as it is. Use --force to replace it (a .bak copy is kept).", shown)
+	}
+	backup, replace := "", false
+	switch _, err := os.Lstat(path); {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return say(ExitInternal, "%s cannot be inspected; nothing was written.", shown)
+	case !opts.Force:
+		return exists()
+	default:
+		backup, replace = path+".bak-"+opts.Now().UTC().Format("20060102T150405Z"), true
 		if err := copyBackup(path, backup, mode); err != nil {
 			return say(ExitInternal, "%s cannot be backed up; nothing was written.", shown)
 		}
 	}
-	if err := writeAtomic(path, data, mode); err != nil {
+	if err := writeAtomic(path, data, mode, replace); errors.Is(err, fs.ErrExist) {
+		return exists() // created after the check above: never replaced without --force
+	} else if err != nil {
 		return say(ExitInternal, "%s cannot be written.", shown)
 	}
 	res := policy.Validate([]policy.Input{{Data: data, File: path, Layer: layer}}, policy.CheckOptions{
@@ -166,8 +172,10 @@ func copyBackup(path, backup string, mode fs.FileMode) error {
 }
 
 // writeAtomic writes data to path through a temporary file in the same directory, fsync and
-// rename, with the given mode.
-func writeAtomic(path string, data []byte, mode fs.FileMode) error {
+// rename, with the given mode. Unless replace, the last step is a hard link, which fails with
+// fs.ErrExist when path exists (also one created after the caller looked); on a file system
+// without hard links it falls back to an exclusive create.
+func writeAtomic(path string, data []byte, mode fs.FileMode, replace bool) error {
 	dir, dirMode := filepath.Dir(path), fs.FileMode(0o700)
 	if mode&0o004 != 0 {
 		dirMode = 0o755 // a project policy is readable by everyone, like the repository
@@ -186,8 +194,33 @@ func writeAtomic(path string, data []byte, mode fs.FileMode) error {
 	if cerr := tmp.Close(); werr != nil || merr != nil || serr != nil || cerr != nil {
 		return errors.New("policy: write failed")
 	}
+	if !replace {
+		return linkNew(tmp.Name(), path, data, mode)
+	}
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		return fmt.Errorf("policy: %w", err)
+	}
+	return nil
+}
+
+// linkNew makes path the written temporary file without replacing an existing path.
+func linkNew(tmp, path string, data []byte, mode fs.FileMode) error {
+	err := os.Link(tmp, path)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("policy: %w", err)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode) //nolint:gosec // G304: the designed policy path.
+	if err != nil {
+		return fmt.Errorf("policy: %w", err)
+	}
+	_, werr := f.Write(data)
+	serr := f.Sync()
+	if cerr := f.Close(); werr != nil || serr != nil || cerr != nil {
+		_ = os.Remove(path)
+		return errors.New("policy: write failed")
 	}
 	return nil
 }
