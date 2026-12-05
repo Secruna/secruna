@@ -38,6 +38,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "ciwrappers: --dry-run is required; no publication mode")
 		os.Exit(2)
 	}
+	if *tag == "" {
+		fmt.Fprintln(os.Stderr, "ciwrappers: --tag vX.Y.Z is required: the requested release, independent of the input")
+		os.Exit(2)
+	}
 	suffix := ".sigstore.json"
 	if *snapshotKey != "" {
 		suffix = ".sig"
@@ -250,6 +254,11 @@ func readBounded(ctx context.Context, path string) ([]byte, error) {
 		return nil, errors.New("input unavailable")
 	}
 	defer func() { _ = f.Close() }()
+	// The opened file must be the regular file checked above, not a later swap.
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return nil, errors.New("input changed while opening")
+	}
 	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
 	if err != nil || len(data) > 1<<20 {
 		return nil, errors.New("input read refused")

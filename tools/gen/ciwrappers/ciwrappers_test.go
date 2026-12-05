@@ -36,15 +36,26 @@ func fixture(t *testing.T) (string, verifier) {
 		}
 		return nil
 	}
-	sums := ""
-	for _, platform := range []string{"darwin_amd64.tar.gz", "darwin_arm64.tar.gz", "linux_amd64.tar.gz", "linux_arm64.tar.gz", "windows_amd64.zip"} {
-		sums += strings.Repeat("a", 64) + "  secruna_0.2.0_" + platform + "\n"
-	}
-	for name, data := range map[string]string{"checksums.txt": sums, "ciwrappers.json": `{"version":"0.2.0","image":"ghcr.io/secruna/secruna-ci@sha256:` + strings.Repeat("b", 64) + `"}`} {
-		write(t, filepath.Join(dir, name), []byte(data))
-		write(t, filepath.Join(dir, name+".sigstore.json"), ed25519.Sign(key, []byte(data)))
+	for name, data := range map[string]string{"checksums.txt": fixtureSums, "ciwrappers.json": `{"version":"0.2.0","image":"ghcr.io/secruna/secruna-ci@sha256:` + strings.Repeat("b", 64) + `"}`} {
+		signed(t, dir, name, data)
 	}
 	return dir, verify
+}
+
+// Every archive has its own digest, so a test can tell which lines were pinned.
+const fixtureSums = "" +
+	"1111111111111111111111111111111111111111111111111111111111111111  secruna_0.2.0_darwin_amd64.tar.gz\n" +
+	"2222222222222222222222222222222222222222222222222222222222222222  secruna_0.2.0_darwin_arm64.tar.gz\n" +
+	"3333333333333333333333333333333333333333333333333333333333333333  secruna_0.2.0_linux_amd64.tar.gz\n" +
+	"4444444444444444444444444444444444444444444444444444444444444444  secruna_0.2.0_linux_arm64.tar.gz\n" +
+	"5555555555555555555555555555555555555555555555555555555555555555  secruna_0.2.0_windows_amd64.zip\n"
+
+// signed writes a payload with a valid fixture signature, as a release would.
+func signed(t *testing.T, dir, name, data string) {
+	t.Helper()
+	key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+	write(t, filepath.Join(dir, name), []byte(data))
+	write(t, filepath.Join(dir, name+".sigstore.json"), ed25519.Sign(key, []byte(data)))
 }
 
 func write(t *testing.T, path string, data []byte) {
@@ -89,8 +100,16 @@ func TestVerifiedTrees(t *testing.T) {
 	if err := json.Unmarshal(data, &azure); err != nil {
 		t.Fatal(err)
 	}
-	if len(strings.Split(strings.TrimSpace(azure.Checksums), "\n")) != 4 || strings.Contains(azure.Checksums, "windows") {
-		t.Fatal("Azure must receive four supported archive checksums")
+	// Exactly the four non-Windows input lines, in input order: the Azure task installs only these.
+	if want := strings.Join(strings.Split(fixtureSums, "\n")[:4], "\n") + "\n"; azure.Version != "0.2.0" || azure.Checksums != want {
+		t.Fatalf("Azure pins = %q %q, want %q", azure.Version, azure.Checksums, want)
+	}
+	digests, err := os.ReadFile(filepath.Join(out, "gitlab-component/digests.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"0.2.0":"sha256:` + strings.Repeat("b", 64) + "\"}\n"; string(digests) != want {
+		t.Fatalf("GitLab digest map = %q, want %q", digests, want)
 	}
 	if err := render(t.Context(), dir, "../../../integrations", out, "v0.2.0", ".sigstore.json", verify); err == nil {
 		t.Fatal("overwrote previous tree")
@@ -98,7 +117,7 @@ func TestVerifiedTrees(t *testing.T) {
 }
 
 func TestRefusesUnverifiedInputs(t *testing.T) {
-	for _, name := range []string{"missing sums", "missing signature", "bad signature", "changed sums", "changed image", "wrong release", "oversized", "missing image signature", "unknown metadata", "mixed archives"} {
+	for _, name := range []string{"missing sums", "missing signature", "bad signature", "changed sums", "changed image", "wrong release", "oversized", "missing image signature", "unknown metadata", "mixed archives", "signed other version", "signed other release", "signed other archives", "symlinked sums"} {
 		t.Run(name, func(t *testing.T) {
 			dir, verify := fixture(t)
 			tag := "v0.2.0"
@@ -119,6 +138,22 @@ func TestRefusesUnverifiedInputs(t *testing.T) {
 				write(t, filepath.Join(dir, "ciwrappers.json"), []byte(`{"version":"0.2.0","image":"changed"}`))
 			case "wrong release":
 				tag = "v0.3.0"
+			case "signed other version":
+				// Validly signed, but for another release than the requested tag.
+				signed(t, dir, "ciwrappers.json", `{"version":"0.3.0","image":"ghcr.io/secruna/secruna-ci@sha256:`+strings.Repeat("b", 64)+`"}`)
+			case "signed other release":
+				// Both payloads consistently signed for 0.3.0: only the requested tag refuses them.
+				signed(t, dir, "ciwrappers.json", `{"version":"0.3.0","image":"ghcr.io/secruna/secruna-ci@sha256:`+strings.Repeat("b", 64)+`"}`)
+				signed(t, dir, "checksums.txt", strings.ReplaceAll(fixtureSums, "0.2.0", "0.3.0"))
+			case "signed other archives":
+				signed(t, dir, "checksums.txt", strings.ReplaceAll(fixtureSums, "0.2.0", "0.3.0"))
+			case "symlinked sums":
+				if err := os.Rename(filepath.Join(dir, "checksums.txt"), filepath.Join(dir, "real.txt")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("real.txt", filepath.Join(dir, "checksums.txt")); err != nil {
+					t.Fatal(err)
+				}
 			case "oversized":
 				write(t, filepath.Join(dir, "checksums.txt"), make([]byte, (1<<20)+1))
 			case "missing image signature":
@@ -281,7 +316,11 @@ func TestCommandProcess(_ *testing.T) {
 		return
 	}
 	flag.CommandLine = flag.NewFlagSet("ciwrappers", flag.ExitOnError)
-	os.Args = []string{"ciwrappers", "--dry-run", "--release", os.Getenv("TEST_RELEASE"), "--tag", "v0.2.0", "--out", os.Getenv("TEST_OUT"), "--cosign", os.Getenv("TEST_VERIFIER")}
+	tag, ok := os.LookupEnv("TEST_TAG")
+	if !ok {
+		tag = "v0.2.0"
+	}
+	os.Args = []string{"ciwrappers", "--dry-run", "--release", os.Getenv("TEST_RELEASE"), "--tag", tag, "--out", os.Getenv("TEST_OUT"), "--cosign", os.Getenv("TEST_VERIFIER")}
 	main()
 	os.Exit(0)
 }
@@ -304,7 +343,7 @@ func TestCommandVerifierFailure(t *testing.T) {
 			}
 			cmd := exec.CommandContext(t.Context(), executable, "-test.run=^TestCommandProcess$")
 			cmd.Dir = "../../.."
-			cmd.Env = []string{"CIWRAPPERS_TEST_COMMAND=1", "TEST_RELEASE=" + release, "TEST_OUT=" + out, "TEST_VERIFIER=" + verifierPath, "TEST_CALLS=" + log, "TEST_REFUSED=" + refused}
+			cmd.Env = []string{"CIWRAPPERS_TEST_COMMAND=1", "TEST_RELEASE=" + release, "TEST_OUT=" + out, "TEST_VERIFIER=" + verifierPath, "TEST_CALLS=" + log, "TEST_REFUSED=" + refused, "TMPDIR=" + os.TempDir()}
 			output, err := cmd.CombinedOutput()
 			if refused == "none" {
 				if err != nil || string(output) != "ciwrappers: four verified pinned trees; no publication\n" {
@@ -328,5 +367,94 @@ func TestCommandVerifierFailure(t *testing.T) {
 				t.Fatalf("verifier calls = %q, %v; want %q", calls, err, want)
 			}
 		})
+	}
+}
+
+// Without --tag the command names the missing flag instead of blaming the release.
+func TestCommandRequiresTag(t *testing.T) {
+	release, _ := fixture(t)
+	out := filepath.Join(t.TempDir(), "trees")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), executable, "-test.run=^TestCommandProcess$")
+	cmd.Dir = "../../.."
+	cmd.Env = []string{"CIWRAPPERS_TEST_COMMAND=1", "TEST_RELEASE=" + release, "TEST_OUT=" + out, "TEST_VERIFIER=/nonexistent", "TEST_TAG="}
+	output, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 || string(output) != "ciwrappers: --tag vX.Y.Z is required: the requested release, independent of the input\n" {
+		t.Fatalf("missing tag: %v: %s", err, output)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatal("missing tag left output")
+	}
+}
+
+// The Azure packager must read the rendered release.json, not the unprovisioned one.
+func TestAzurePackagingUsesRenderedPins(t *testing.T) {
+	script, err := os.ReadFile("package.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(script), `node "$tree/azure-devops/package.cjs" "$tree/azure-extension" "$tree/azure-devops/release.json"`) {
+		t.Fatal("package.sh does not pass the rendered release.json to package.cjs")
+	}
+}
+
+// The pipe has no RUN step, so each architecture builds without emulation, but
+// only from a base of that architecture: public packaging pulls each one first.
+func TestPipePullsEachArchitecture(t *testing.T) {
+	template, err := os.ReadFile("../../../integrations/bitbucket-pipe/Dockerfile.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(template), "\n") {
+		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(line)), "RUN") {
+			t.Fatal("pipe Dockerfile runs code; the cross-architecture build would need emulation")
+		}
+	}
+	release, verify := fixture(t)
+	tree := filepath.Join(t.TempDir(), "trees")
+	if err := render(t.Context(), release, "../../../integrations", tree, "v0.2.0", ".sigstore.json", verify); err != nil {
+		t.Fatal(err)
+	}
+	work, stubs := t.TempDir(), t.TempDir()
+	log := filepath.Join(t.TempDir(), "calls")
+	// Doubles for docker, the pinned tools and the harness; save, build and sign create their output.
+	double := "#!/bin/sh\nprintf '%s\\n' \"${0##*/} $*\" >> \"$TEST_CALLS\"\n" +
+		"prev=; for a; do case \"$prev\" in --output|-o|--bundle) : > \"${a#*=}\";; esac; prev=$a; done\n"
+	for _, path := range []string{filepath.Join(stubs, "docker"), filepath.Join(work, "bin/cosign"), filepath.Join(work, "bin/syft"), filepath.Join(work, "tools/go"), filepath.Join(work, "integrations/ci/test/bitbucket_pipe_test.sh")} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		write(t, path, []byte(double))
+		if err := os.Chmod(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script, err := filepath.Abs("package.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "bash", script, "bitbucket", tree, "public")
+	cmd.Dir = work
+	cmd.Env = []string{"PATH=" + stubs + string(os.PathListSeparator) + os.Getenv("PATH"), "RELEASE_MODE=public", "TEST_CALLS=" + log}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("package.sh bitbucket: %v: %s", err, out)
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	image := "ghcr.io/secruna/secruna-ci@sha256:" + strings.Repeat("b", 64)
+	last := -1
+	for _, arch := range []string{"amd64", "arm64"} {
+		pull := strings.Index(string(calls), "docker pull --platform linux/"+arch+" "+image+"\n")
+		build := strings.Index(string(calls), "docker build --network=none --pull=false --platform linux/"+arch+" ")
+		if pull < 0 || build < 0 || pull > build || pull < last {
+			t.Fatalf("linux/%s base not pulled before its build:\n%s", arch, calls)
+		}
+		last = build
 	}
 }

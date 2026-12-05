@@ -88,3 +88,55 @@ func TestWrapperReleaseBoundary(t *testing.T) {
 		t.Fatalf("workflow violations: %v", got)
 	}
 }
+
+// The private dry run reaches no package registry: no Node, no npm, no wrapper
+// packaging. Snapshot wrapper rehearsals run on a prepared host, not here.
+func TestPrivateSelfTestHasNoPackageEgress(t *testing.T) {
+	data, err := os.ReadFile("../../../.github/workflows/release.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Run, Uses string
+				With      map[string]any
+			}
+		}
+	}
+	if err := yaml.Unmarshal(data, &w); err != nil {
+		t.Fatal(err)
+	}
+	job, ok := w.Jobs["private-self-test"]
+	if !ok || len(job.Steps) == 0 {
+		t.Fatal("missing private-self-test")
+	}
+	for _, step := range job.Steps {
+		endpoints, _ := step.With["allowed-endpoints"].(string)
+		for _, banned := range []string{"registry.npmjs.org", "nodejs.org", "ghcr.io"} {
+			if strings.Contains(endpoints, banned) {
+				t.Errorf("private-self-test egress allows %s", banned)
+			}
+		}
+		if strings.Contains(step.Uses, "setup-node") || strings.Contains(step.Run, "pnpm") || strings.Contains(step.Run, "tools/gen/ciwrappers") {
+			t.Errorf("private-self-test runs package tooling: %s%s", step.Uses, step.Run)
+		}
+	}
+}
+
+// The release verifies its own signatures with the exact identity of the requested
+// tag, as the wrapper generator and the published commands do: no pattern.
+func TestReleaseVerifiesExactTagIdentity(t *testing.T) {
+	data, err := os.ReadFile("../../../.github/workflows/release.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	if strings.Contains(text, `--certificate-identity-regexp '^https://github\.com/secruna/secruna/`) {
+		t.Fatal("release.yml verifies its own signatures with an identity pattern")
+	}
+	exact := `--certificate-identity "https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"`
+	if got := strings.Count(text, exact); got != 2 {
+		t.Fatalf("exact identity in %d checksum and installer verifications, want 2", got)
+	}
+}

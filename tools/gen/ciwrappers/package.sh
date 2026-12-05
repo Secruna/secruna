@@ -56,7 +56,7 @@ case "$system" in
     # The existing lock pins tfx and the task library. Install only before packaging;
     # package.cjs includes production edges without their install scripts.
     (cd "$tree/azure-devops" && corepack pnpm install --frozen-lockfile --ignore-scripts)
-    node "$tree/azure-devops/package.cjs" "$tree/azure-extension"
+    node "$tree/azure-devops/package.cjs" "$tree/azure-extension" "$tree/azure-devops/release.json"
     (cd "$tree/azure-extension" && "$tree/azure-devops/node_modules/.bin/tfx" extension create \
       --manifest-globs vss-extension.json --output-path "$tree/packages/azure.vsix")
     ;;
@@ -67,6 +67,8 @@ case "$system" in
       cp "$tree/bitbucket-pipe/pipe.sh" "$context/integrations/bitbucket-pipe/pipe.sh"
       CGO_ENABLED=0 GOOS=linux GOARCH=$arch tools/go build -trimpath -o "$context/secruna-bitbucket" ./integrations/bitbucket-pipe
       tag="secruna-wrapper-rehearsal:$version-$arch"
+      # The Dockerfile has no RUN step: no emulation, but the base must be of this architecture.
+      if [ "$mode" = public ]; then docker pull --platform "linux/$arch" "$image"; fi
       docker build --network=none --pull=false --platform "linux/$arch" -f "$tree/bitbucket-pipe/Dockerfile" -t "$tag" "$context"
       if [ "$arch" = amd64 ]; then sh integrations/ci/test/bitbucket_pipe_test.sh container "$tag"; fi
       archive="$tree/packages/pipe-$arch.tar"

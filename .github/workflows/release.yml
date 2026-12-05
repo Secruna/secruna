@@ -42,6 +42,11 @@
 #                of the release (cosign-verified) and every action reference at a commit, scans and tests that
 #                tree, then commits it to the action repository, creates the tag v1.X.Y once and
 #                moves v1. The repository is the variable ACTION_MIRROR_REPOSITORY.
+#   ciwrappers   public mode only, after the owner publishes the draft and approves the environment
+#                `release`: one matrix job per CI wrapper (gitlab, azure, bitbucket, circleci) verifies
+#                checksums.txt and ciwrappers.json against the exact identity of the requested tag,
+#                renders the pinned trees, packages and signs them, and stops before publication
+#                (contents: read; id-token: write for the package signatures). No catalogue credential.
 # The environment `release` is named in this file only, and this file starts on a tag only: no job
 # that a pull request starts can read its secrets (`tools/repo-checks workflows` rule W12).
 # Rule W11 of the same check asserts the order, the platforms call and --draft; the
@@ -464,8 +469,6 @@ jobs:
             storage.googleapis.com:443
             proxy.golang.org:443
             sum.golang.org:443
-            nodejs.org:443
-            registry.npmjs.org:443
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -516,17 +519,6 @@ jobs:
             echo "::error::changed checksums were accepted"; exit 1
           fi
           echo "private dry run: archives, SBOMs, signature verified; changed checksums refused"
-
-      - name: Node for snapshot wrapper packaging
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-      - name: Snapshot wrapper packages with an isolated throw-away key
-        working-directory: ${{ runner.temp }}/private-dry-run
-        env:
-          SNAPSHOT_IMAGE: ${{ vars.CIWRAPPERS_SNAPSHOT_IMAGE }}
-        run: bash tools/gen/ciwrappers/rehearse.sh dist/release "$GITHUB_REF_NAME" "$SNAPSHOT_IMAGE" "$RUNNER_TEMP/snapshot-wrappers"
 
   release:
     name: release
@@ -732,7 +724,7 @@ jobs:
         working-directory: dist/release
         run: |
           ../../bin/cosign verify-blob --bundle checksums.txt.sigstore.json \
-            --certificate-identity-regexp '^https://github\.com/secruna/secruna/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+            --certificate-identity "https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
           sha256sum --check --strict checksums.txt
           for archive in secruna_*.tar.gz secruna_*.zip; do
@@ -777,7 +769,7 @@ jobs:
         run: |
           bin/cosign sign-blob --yes --bundle dist/release/install-ci.sh.sigstore.json dist/release/install-ci.sh
           bin/cosign verify-blob --bundle dist/release/install-ci.sh.sigstore.json \
-            --certificate-identity-regexp '^https://github\.com/secruna/secruna/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+            --certificate-identity "https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com dist/release/install-ci.sh
       - name: Private draft with archives, checksums, signature and SBOMs
         id: private-draft
