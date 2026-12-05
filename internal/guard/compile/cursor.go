@@ -15,7 +15,9 @@ const cursorClient = "cursor"
 
 // CursorOptions supplies resolved device paths and Scan results to the pure
 // Cursor compiler (policy-language B.2). ConfigDir is the resolved
-// CURSOR_CONFIG_DIR and XDGConfigHome the resolved XDG_CONFIG_HOME, when set.
+// CURSOR_CONFIG_DIR and XDGConfigHome the resolved XDG_CONFIG_HOME, when set;
+// a ConfigDir other than ~/.cursor, or one set together with XDGConfigHome,
+// refuses the user scope.
 // BuiltinScopes and Servers have the meaning of ClaudeOptions; Servers are the
 // MCP servers configured in Cursor. No environment is read.
 type CursorOptions struct {
@@ -46,8 +48,8 @@ type cursorEntry struct {
 	FailClosed bool   `json:"failClosed,omitempty"`
 }
 
-// Cursor compiles policy-language B.1–B.3 and B.6 (N2, N4, N5, N8, N11, N23)
-// for Cursor. c must be a validated effective policy. Unknown or unresolved
+// Cursor compiles policy-language B.1–B.3 and B.6 (N2, N4, N5, N6, N8, N11,
+// N23) for Cursor. c must be a validated effective policy. Unknown or unresolved
 // input refuses the whole plan; native settings are written only in enforce.
 func Cursor(c *policy.Compiled, o CursorOptions) (CursorPlan, error) {
 	var p CursorPlan
@@ -144,15 +146,18 @@ func cursorPaths(o CursorOptions) (hooks, cli string, err error) {
 	}
 	switch o.Scope {
 	case "user":
-		root := o.ConfigDir
-		if root == "" && absoluteClaude(o.OS, o.UserHome) {
-			root = join(o.UserHome, ".cursor")
+		if !absoluteClaude(o.OS, o.UserHome) {
+			break
 		}
-		if !absoluteClaude(o.OS, root) {
+		root := join(o.UserHome, ".cursor")
+		// Where the IDE reads hooks.json under a relocated CURSOR_CONFIG_DIR, and
+		// whether it or XDG_CONFIG_HOME wins for the CLI file, is not documented:
+		// refuse rather than write a hooks file no client may read.
+		if o.ConfigDir != "" && (o.XDGConfigHome != "" || join(o.ConfigDir, "") != join(root, "")) {
 			break
 		}
 		cli = join(root, "cli-config.json")
-		if o.ConfigDir == "" && o.XDGConfigHome != "" {
+		if o.XDGConfigHome != "" {
 			if !absoluteClaude(o.OS, o.XDGConfigHome) {
 				break
 			}

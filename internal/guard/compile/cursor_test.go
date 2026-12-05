@@ -80,23 +80,43 @@ func renderCursor(t *testing.T, before []byte, f compile.CursorFile) []byte {
 	return m.Data
 }
 
-// correctedCursorLine allows only the two placeholder corrections of the documentation
-// examples: "--home ~" becomes the absolute test home, and a "Read(~)" or
-// "Write(~)" home glob becomes the same verb on an absolute path under that home.
-func correctedCursorLine(source, copied string) bool {
-	if strings.ReplaceAll(source, `--home ~"`, `--home `+cursorHome+`"`) == copied {
-		return true
+// cursorHomeGlobs returns the home globs, in order and relative to the home,
+// that the Cursor CLI examples write as absolute paths and that the published
+// examples show collapsed to "Read(~)" or "Write(~)". The user and project CLI
+// examples share the sequence.
+func cursorHomeGlobs() []string {
+	return []string{
+		"Read(.ssh/**)", "Write(.ssh/**)", "Read(.aws/**)", "Write(.aws/**)", "Read(.azure/**)", "Write(.azure/**)",
+		"Read(.config/gcloud/**)", "Write(.config/gcloud/**)", "Read(.kube/config)", "Write(.kube/config)",
+		"Read(.gnupg/**)", "Write(.gnupg/**)", "Read(.netrc)", "Write(.netrc)", "Read(.npmrc)", "Write(.npmrc)",
+		"Read(.pypirc)", "Write(.pypirc)", "Read(.docker/config.json)", "Write(.docker/config.json)",
+		"Read(.git-credentials)", "Write(.git-credentials)", "Read(.config/gh/hosts.yml)", "Write(.config/gh/hosts.yml)",
+		"Read(.claude.json)", "Write(.claude.json)", "Read(.claude/.credentials.json)", "Write(.claude/.credentials.json)",
+		"Read(.codex/auth.json)", "Write(.codex/auth.json)", "Read(Library/Keychains/**)", "Write(Library/Keychains/**)",
+		"Read(.secruna/control/**)", "Read(.secruna/state/grants/**)", "Write(.secruna/**)",
+		"Write(.claude/settings.json)", "Write(.cursor/hooks.json)", "Write(.cursor/cli-config.json)",
+		"Write(.codex/config.toml)", "Write(.codex/hooks.json)", "Write(.codex/rules/**)",
 	}
-	for _, verb := range []string{"Read", "Write"} {
-		for _, end := range []string{`)",`, `)"`} {
-			if strings.TrimSpace(source) == `"`+verb+`(~`+end {
-				indent := source[:strings.Index(source, `"`)]
-				rest, ok := strings.CutPrefix(copied, indent+`"`+verb+`(`+cursorHome+`/`)
-				return ok && strings.HasSuffix(rest, end) && !strings.ContainsAny(strings.TrimSuffix(rest, end), "()\"~")
-			}
-		}
+}
+
+// cursorPlaceholder reports whether a documentation line is a collapsed
+// "Read(~)" or "Write(~)" home glob.
+func cursorPlaceholder(source string) bool {
+	line := strings.TrimSuffix(strings.TrimSpace(source), ",")
+	return line == `"Read(~)"` || line == `"Write(~)"`
+}
+
+// correctedCursorLine allows only the two placeholder corrections of the
+// documentation examples: "--home ~" becomes the absolute test home, and a
+// collapsed home glob becomes homeGlob, the next stored home glob, on an
+// absolute path under that home.
+func correctedCursorLine(source, copied, homeGlob string) bool {
+	if cursorPlaceholder(source) {
+		verb, tail, _ := strings.Cut(homeGlob, "(")
+		want := strings.Replace(source, `"`+verb+`(~)`, `"`+verb+`(`+cursorHome+`/`+tail, 1)
+		return tail != "" && want != source && copied == want
 	}
-	return false
+	return strings.ReplaceAll(source, `--home ~"`, `--home `+cursorHome+`"`) == copied
 }
 
 func readCursor(t *testing.T, name string) []byte {
@@ -113,30 +133,46 @@ func readCursor(t *testing.T, name string) []byte {
 	if len(s) != len(c) {
 		t.Fatalf("%s: documentation example and fixture differ in length", name)
 	}
+	stored, globs := cursorHomeGlobs(), 0
 	for i := range s {
-		if !correctedCursorLine(s[i], c[i]) {
+		homeGlob := ""
+		if cursorPlaceholder(s[i]) {
+			if globs == len(stored) {
+				t.Fatalf("%s line %d: more home globs than stored", name, i+1)
+			}
+			homeGlob = stored[globs]
+			globs++
+		}
+		if !correctedCursorLine(s[i], c[i], homeGlob) {
 			t.Fatalf("%s line %d differs beyond the placeholder corrections:\n%s\n%s", name, i+1, s[i], c[i])
 		}
+	}
+	if globs != 0 && globs != len(stored) {
+		t.Fatalf("%s: %d home globs, %d stored", name, globs, len(stored))
 	}
 	return copied
 }
 
 func TestCursorGoldenProvenanceAllowances(t *testing.T) {
 	for _, tc := range []struct {
-		source, copied string
-		valid          bool
+		source, copied, homeGlob string
+		valid                    bool
 	}{
-		{`  "command": "x --home ~",`, `  "command": "x --home ` + cursorHome + `",`, true},
-		{`  "command": "x --home ~",`, `  "command": "x --home /elsewhere",`, false},
-		{`      "Read(~)",`, `      "Read(` + cursorHome + `/.ssh/**)",`, true},
-		{`      "Write(~)"`, `      "Write(` + cursorHome + `/.codex/rules/**)"`, true},
-		{`      "Read(~)",`, `      "Write(` + cursorHome + `/.ssh/**)",`, false},
-		{`      "Read(~)",`, `      "Read(/elsewhere/.ssh/**)",`, false},
-		{`      "Read(~)",`, `      "Read(` + cursorHome + `/a)", "Shell(rm)",`, false},
-		{`      "Read(**/.env)",`, `      "Read(` + cursorHome + `/.env)",`, false},
+		{`  "command": "x --home ~",`, `  "command": "x --home ` + cursorHome + `",`, "", true},
+		{`  "command": "x --home ~",`, `  "command": "x --home /elsewhere",`, "", false},
+		{`      "Read(~)",`, `      "Read(` + cursorHome + `/.ssh/**)",`, "Read(.ssh/**)", true},
+		{`      "Write(~)"`, `      "Write(` + cursorHome + `/.codex/rules/**)"`, "Write(.codex/rules/**)", true},
+		{`      "Read(~)",`, `      "Read(` + cursorHome + `/.aws/**)",`, "Read(.ssh/**)", false},
+		{`      "Read(~)",`, `      "Read(` + cursorHome + `/.ssh/*)",`, "Read(.ssh/**)", false},
+		{`      "Read(~)",`, `      "Write(` + cursorHome + `/.ssh/**)",`, "Read(.ssh/**)", false},
+		{`      "Read(~)",`, `      "Read(` + cursorHome + `/.ssh/**)",`, "Write(.ssh/**)", false},
+		{`      "Read(~)",`, `      "Read(/elsewhere/.ssh/**)",`, "Read(.ssh/**)", false},
+		{`      "Read(~)",`, `      "Read(~)",`, "Read(.ssh/**)", false},
+		{`      "Read(~)",`, `      "Read(` + cursorHome + `/a)", "Shell(rm)",`, "Read(a)", false},
+		{`      "Read(**/.env)",`, `      "Read(` + cursorHome + `/.env)",`, "", false},
 	} {
-		if correctedCursorLine(tc.source, tc.copied) != tc.valid {
-			t.Errorf("incorrect allowance for %q -> %q", tc.source, tc.copied)
+		if correctedCursorLine(tc.source, tc.copied, tc.homeGlob) != tc.valid {
+			t.Errorf("incorrect allowance for %q -> %q (%s)", tc.source, tc.copied, tc.homeGlob)
 		}
 	}
 }
@@ -249,7 +285,8 @@ func TestCursorQuoting(t *testing.T) {
 		t.Run(tc.bin+tc.home, func(t *testing.T) {
 			c, o := cursorFixture(t, policy.ModeEnforce, "user")
 			o.BinaryPath, o.StateHome = tc.bin, tc.home
-			for event, h := range cursorEntries(t, mustCursor(t, c, o)) {
+			p := mustCursor(t, c, o)
+			for event, h := range cursorEntries(t, p) {
 				want := tc.wantPrefix + " --client cursor --event " + event + tc.wantHome
 				if h.Command != want {
 					t.Errorf("command\n got %s\nwant %s", h.Command, want)
@@ -257,10 +294,24 @@ func TestCursorQuoting(t *testing.T) {
 				if !apply.MatchesMarker(h.Command) {
 					t.Errorf("command does not match the ownership marker: %s", h.Command)
 				}
-				raw, _ := json.Marshal(h)
-				if !apply.OwnedCursorEntry(raw) {
-					t.Errorf("entry not recognised as Guard-owned: %s", raw)
+			}
+			// The bytes Guard writes, not a re-encoding, must be recognised as Guard's.
+			owned := 0
+			for _, e := range p.Hooks.Elements {
+				if e.Path[0] != "hooks" {
+					continue
 				}
+				var raw []json.RawMessage
+				if err := json.Unmarshal(e.Value, &raw); err != nil || len(raw) != 1 {
+					t.Fatalf("%v: %s", e.Path, e.Value)
+				}
+				if !apply.OwnedCursorEntry(raw[0]) {
+					t.Errorf("entry not recognised as Guard-owned: %s", raw[0])
+				}
+				owned++
+			}
+			if owned != len(cursorEvents()) {
+				t.Errorf("checked %d entries, want %d", owned, len(cursorEvents()))
 			}
 		})
 	}
@@ -326,7 +377,7 @@ func TestCursorPaths(t *testing.T) {
 	for _, tc := range []struct{ os, scope, home, repo, config, xdg, state, hooks, cli string }{
 		{"darwin", "user", cursorHome, "", "", "", cursorHome, cursorHome + "/.cursor/hooks.json", cursorHome + "/.cursor/cli-config.json"},
 		{"linux", "user", "/home/alice", "", "", "/home/alice/.xdg", "/home/alice", "/home/alice/.cursor/hooks.json", "/home/alice/.xdg/cursor/cli-config.json"},
-		{"linux", "user", "/home/alice", "", "/srv/cursor", "/home/alice/.xdg", "/home/alice", "/srv/cursor/hooks.json", "/srv/cursor/cli-config.json"},
+		{"linux", "user", "/home/alice", "", "/home/alice/.cursor/", "", "/home/alice", "/home/alice/.cursor/hooks.json", "/home/alice/.cursor/cli-config.json"},
 		{"windows", "user", `C:\Users\Alice`, "", "", "", `C:\Users\Alice`, `C:\Users\Alice\.cursor\hooks.json`, `C:\Users\Alice\.cursor\cli-config.json`},
 		{"darwin", "project", cursorHome, "/Volumes/Work/Repo", "", "", cursorHome, "/Volumes/Work/Repo/.cursor/hooks.json", "/Volumes/Work/Repo/.cursor/cli.json"},
 		{"windows", "project", `C:\Users\Alice`, `C:\Work\Repo`, "", "", `C:\Users\Alice`, `C:\Work\Repo\.cursor\hooks.json`, `C:\Work\Repo\.cursor\cli.json`},
@@ -369,6 +420,14 @@ func TestCursorInvalidInputs(t *testing.T) {
 		"env bin":      func(_ *policy.Compiled, o *compile.CursorOptions) { o.BinaryPath = "$HOME/secruna" },
 		"user home":    func(_ *policy.Compiled, o *compile.CursorOptions) { o.UserHome = "" },
 		"system state": func(_ *policy.Compiled, o *compile.CursorOptions) { o.Scope = "system" },
+		// Where the IDE reads hooks.json under a relocated CURSOR_CONFIG_DIR, and
+		// whether it or XDG_CONFIG_HOME wins for the CLI file, is undocumented:
+		// refuse rather than write where no client reads.
+		"relocated config dir": func(_ *policy.Compiled, o *compile.CursorOptions) { o.ConfigDir = "/srv/cursor" },
+		"relative config dir":  func(_ *policy.Compiled, o *compile.CursorOptions) { o.ConfigDir = ".cursor" },
+		"config dir and xdg": func(_ *policy.Compiled, o *compile.CursorOptions) {
+			o.ConfigDir, o.XDGConfigHome = o.UserHome+"/.cursor", o.UserHome+"/.xdg"
+		},
 		"bad scope glob": func(_ *policy.Compiled, o *compile.CursorOptions) {
 			o.BuiltinScopes["secrets"] = append(slices.Clone(o.BuiltinScopes["secrets"]), "relative(x)")
 		},
@@ -403,6 +462,35 @@ func cliDeny(t *testing.T, p compile.CursorPlan) []string {
 		all = append(all, d...)
 	}
 	return all
+}
+
+// TestCursorNativeGlobsUseUserHome separates the user home from the state home
+// (as in production, ~/.secruna): home globs resolve under the user home, and
+// the hook commands carry the state home.
+func TestCursorNativeGlobsUseUserHome(t *testing.T) {
+	for _, scope := range []string{"user", "project"} {
+		t.Run(scope, func(t *testing.T) {
+			c, o := cursorFixture(t, policy.ModeEnforce, scope)
+			o.StateHome = cursorHome + "/.secruna"
+			p := mustCursor(t, c, o)
+			deny := cliDeny(t, p)
+			for _, w := range []string{"Read(" + cursorHome + "/.ssh/**)", "Write(" + cursorHome + "/.ssh/**)", "Read(" + cursorHome + "/.secruna/control/**)", "Write(" + cursorHome + "/.secruna/**)"} {
+				if !slices.Contains(deny, w) {
+					t.Errorf("missing %s in %v", w, deny)
+				}
+			}
+			for _, d := range deny {
+				if strings.Contains(d, o.StateHome+"/.") {
+					t.Errorf("home glob resolved under the state home: %s", d)
+				}
+			}
+			for event, h := range cursorEntries(t, p) {
+				if !strings.HasSuffix(h.Command, " --home "+o.StateHome) {
+					t.Errorf("%s: command %s does not carry the state home", event, h.Command)
+				}
+			}
+		})
+	}
 }
 
 func TestCursorNativeRules(t *testing.T) {
