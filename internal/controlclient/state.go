@@ -5,6 +5,8 @@ package controlclient
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -91,7 +93,13 @@ func updateState(ctx context.Context, home, name, member string, value any, opti
 		return errors.New("controlclient: state root unavailable")
 	}
 	defer func() { _ = root.Close() }()
-	tmp := name + ".tmp"
+	// A per-write name: a file abandoned by a crash or held by a concurrent
+	// writer must not block later revocation or clock-offset updates.
+	suffix := make([]byte, 8)
+	if _, err = rand.Read(suffix); err != nil {
+		return errors.New("controlclient: state update unavailable")
+	}
+	tmp := name + "." + hex.EncodeToString(suffix) + ".tmp"
 	file, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return errors.New("controlclient: state update unavailable")

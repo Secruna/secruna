@@ -192,9 +192,13 @@ func (a ApprovalUpload) wire() ([]byte, error) {
 	if a.Context.Level == "minimal" && (a.Action.Summary != "" || len(a.Action.Paths) > 0 || len(a.Action.Hosts) > 0) {
 		return nil, errors.New("controlclient: minimal approval includes context")
 	}
+	// A stat (counts only) may accompany any file_write (§14.6); hunks need the rule's opt-in.
+	if a.Context.Diff != nil && a.Action.Kind != "file_write" {
+		return nil, errors.New("controlclient: diff outside a file write")
+	}
 	if a.Context.Diff != nil && a.Context.Diff.Hunks != "" {
 		h := a.Context.Diff.Hunks
-		if !a.IncludeDiff || a.Action.Kind != "file_write" || len(h) > 64<<10 || strings.Count(strings.TrimSuffix(h, "\n"), "\n") >= 60 {
+		if !a.IncludeDiff || len(h) > 64<<10 || strings.Count(strings.TrimSuffix(h, "\n"), "\n") >= 60 {
 			return nil, errors.New("controlclient: diff exceeds rule")
 		}
 	}

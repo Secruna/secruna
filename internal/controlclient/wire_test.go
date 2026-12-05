@@ -64,6 +64,13 @@ func schemaAt(t *testing.T, name string) map[string]any {
 
 func checkKeys(t *testing.T, value any, s, root map[string]any, path string) {
 	t.Helper()
+	if err := keyMismatch(value, s, root, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// keyMismatch reports the first object whose key set differs from the schema.
+func keyMismatch(value any, s, root map[string]any, path string) error {
 	if ref, ok := s["$ref"].(string); ok {
 		s = root
 		for _, p := range strings.Split(strings.TrimPrefix(ref, "#/"), "/") {
@@ -81,7 +88,7 @@ func checkKeys(t *testing.T, value any, s, root map[string]any, path string) {
 	}
 	switch v := value.(type) {
 	case map[string]any:
-		props := s["properties"].(map[string]any)
+		props, _ := s["properties"].(map[string]any)
 		got, want := []string{}, []string{}
 		for k := range v {
 			got = append(got, k)
@@ -95,15 +102,102 @@ func checkKeys(t *testing.T, value any, s, root map[string]any, path string) {
 		sort.Strings(got)
 		sort.Strings(want)
 		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("%s keys got %v want %v", path, got, want)
+			return fmt.Errorf("%s keys got %v want %v", path, got, want)
 		}
-		for k, x := range v {
-			checkKeys(t, x, props[k].(map[string]any), root, path+"."+k)
+		for _, k := range got {
+			if err := keyMismatch(v[k], props[k].(map[string]any), root, path+"."+k); err != nil {
+				return err
+			}
 		}
 	case []any:
 		for _, x := range v {
-			checkKeys(t, x, s["items"].(map[string]any), root, path+"[]")
+			if err := keyMismatch(x, s["items"].(map[string]any), root, path+"[]"); err != nil {
+				return err
+			}
 		}
+	}
+	return nil
+}
+
+// withStdout returns t with a `stdout` member added to the struct reached by
+// following the JSON member names in path, as a later edit of a wire type would.
+func withStdout(t reflect.Type, path ...string) reflect.Type {
+	if t.Kind() == reflect.Pointer {
+		return reflect.PointerTo(withStdout(t.Elem(), path...))
+	}
+	if t.Kind() == reflect.Slice {
+		return reflect.SliceOf(withStdout(t.Elem(), path...))
+	}
+	if t.Kind() != reflect.Struct {
+		panic("withStdout: no struct at " + t.String())
+	}
+	fields := make([]reflect.StructField, 0, t.NumField()+1)
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if len(path) > 0 && strings.Split(f.Tag.Get("json"), ",")[0] == path[0] {
+			f.Type = withStdout(f.Type, path[1:]...)
+		}
+		fields = append(fields, f)
+	}
+	if len(path) == 0 {
+		fields = append(fields, reflect.StructField{Name: "Stdout", Type: reflect.TypeFor[*string](), Tag: `json:"stdout,omitempty"`})
+	}
+	return reflect.StructOf(fields)
+}
+
+func uploadSchema(t *testing.T, name string) map[string]any {
+	t.Helper()
+	s := schemaAt(t, name)
+	if name == "event-batch" {
+		event := schemaAt(t, "event")
+		for _, key := range []string{"local", "device_id", "user_id"} {
+			delete(event["properties"].(map[string]any), key)
+		}
+		s["properties"].(map[string]any)["records"].(map[string]any)["items"] = event
+		s["$defs"] = event["$defs"]
+	}
+	return s
+}
+
+// The key check must fail when stdout is added to a wire type, at the top level
+// or nested; this negative control runs with every test run.
+func TestWireKeySetsRejectStdout(t *testing.T) {
+	for _, tc := range []struct {
+		name, schema string
+		typ          reflect.Type
+		path         []string
+	}{
+		{"event", "event", reflect.TypeFor[UploadEvent](), nil},
+		{"event.matched_rules", "event", reflect.TypeFor[UploadEvent](), []string{"matched_rules"}},
+		{"event.shell", "event", reflect.TypeFor[UploadEvent](), []string{"shell"}},
+		{"batch.records", "event-batch", reflect.TypeFor[EventUpload](), []string{"records"}},
+		{"batch.records.matched_rules", "event-batch", reflect.TypeFor[EventUpload](), []string{"records", "matched_rules"}},
+		{"state", "device-state", reflect.TypeFor[DeviceState](), nil},
+		{"state.policy", "device-state", reflect.TypeFor[DeviceState](), []string{"policy"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value := reflect.New(withStdout(tc.typ, tc.path...))
+			populated(value.Elem())
+			raw, err := json.Marshal(value.Interface())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(raw, []byte(`"stdout":"acme"`)) {
+				t.Fatal("sabotaged type does not serialise stdout")
+			}
+			var data any
+			if err = json.Unmarshal(raw, &data); err != nil {
+				t.Fatal(err)
+			}
+			s := uploadSchema(t, tc.schema)
+			err = keyMismatch(data, s, s, strings.TrimSuffix(tc.schema, "-batch"))
+			if tc.schema == "event-batch" {
+				err = keyMismatch(data, s, s, "batch")
+			}
+			if err == nil || !strings.Contains(err.Error(), "stdout") {
+				t.Fatalf("stdout in %s not rejected: %v", tc.name, err)
+			}
+		})
 	}
 }
 
@@ -126,15 +220,7 @@ func TestWireKeySets(t *testing.T) {
 			if err = json.Unmarshal(raw, &data); err != nil {
 				t.Fatal(err)
 			}
-			s := schemaAt(t, tc.schema)
-			if tc.name == "batch" {
-				event := schemaAt(t, "event")
-				for _, key := range []string{"local", "device_id", "user_id"} {
-					delete(event["properties"].(map[string]any), key)
-				}
-				s["properties"].(map[string]any)["records"].(map[string]any)["items"] = event
-				s["$defs"] = event["$defs"]
-			}
+			s := uploadSchema(t, tc.schema)
 			checkKeys(t, data, s, s, tc.name)
 		})
 	}
@@ -386,6 +472,32 @@ func TestApprovalContextOptIn(t *testing.T) {
 	a.Context.Level = "minimal"
 	if _, err := a.wire(); err == nil {
 		t.Fatal("minimal includes summary")
+	}
+}
+
+// A diff stat carries counts only and needs no opt-in, but only for a file write;
+// hunks always need the rule's include_diff.
+func TestApprovalDiffStat(t *testing.T) {
+	for _, tc := range []struct {
+		kind, hunks string
+		includeDiff bool
+		ok          bool
+	}{
+		{"file_write", "", false, true},
+		{"file_write", "", true, true},
+		{"file_write", "-a\n+b\n", false, false},
+		{"file_write", "-a\n+b\n", true, true},
+		{"shell", "", false, false},
+		{"shell", "", true, false},
+		{"mcp", "", false, false},
+	} {
+		var a ApprovalUpload
+		populated(reflect.ValueOf(&a).Elem())
+		a.Action.Kind, a.Context.Level, a.Context.ArgsRedacted = tc.kind, "redacted", ""
+		a.Context.Diff.Hunks, a.IncludeDiff = tc.hunks, tc.includeDiff
+		if _, err := a.wire(); (err == nil) != tc.ok {
+			t.Errorf("kind=%s hunks=%q include_diff=%v: err=%v", tc.kind, tc.hunks, tc.includeDiff, err)
+		}
 	}
 }
 

@@ -242,15 +242,12 @@ func TestPersistenceFailuresStopRetryAndRevocation(t *testing.T) {
 	for _, revoked := range []bool{false, true} {
 		cfg := config(t)
 		calls := 0
-		name := "state/sync.json.tmp"
+		name := "state/sync.json"
 		status, body := 401, `{"code":"device.clock_skew","server_time":"2026-11-22T14:32:35Z"}`
 		if revoked {
-			name = "control/device.json.tmp"
+			name = "control/device.json"
 			status = 403
 			body = `{"code":"device.revoked"}`
-		}
-		if err := os.WriteFile(filepath.Join(cfg.Home, name), []byte("acme"), 0o600); err != nil {
-			t.Fatal(err)
 		}
 		cfg.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			calls++
@@ -259,6 +256,15 @@ func TestPersistenceFailuresStopRetryAndRevocation(t *testing.T) {
 		})}
 		c, err := New(t.Context(), cfg)
 		if err != nil {
+			t.Fatal(err)
+		}
+		// Fault injection: the state file becomes a directory after start-up,
+		// so the update fails regardless of the user running the test.
+		target := filepath.Join(cfg.Home, name)
+		if err = os.RemoveAll(target); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.Mkdir(target, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		if _, err = c.Send(t.Context(), "GET", "/v1/device/membership", nil, ""); err == nil {
