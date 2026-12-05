@@ -19,6 +19,18 @@ tests:
   - package: github.com/secruna/secruna/integrations/ci/test
     test: TestRecipes
     requirements: [FR-1.24, SEC-1, SEC-16]
+  - package: github.com/secruna/secruna/integrations/bitbucket-pipe
+    test: TestPipe
+    requirements: [FR-2.18, FR-1.24, NFR-1.4, SEC-1]
+  - package: github.com/secruna/secruna/integrations/bitbucket-pipe
+    test: TestPipeDisabled
+    requirements: [FR-2.18, FR-1.24]
+  - package: github.com/secruna/secruna/integrations/bitbucket-pipe
+    test: TestRedactionCorpus
+    requirements: [FR-2.18, SEC-1]
+  - package: github.com/secruna/secruna/integrations/bitbucket-pipe
+    test: TestPrivacyRow
+    requirements: [NFR-1.4, SEC-1]
   - package: github.com/secruna/secruna/tools/repo-checks/names
     test: TestMainFailsClosedWithoutAUsableList
     requirements: [SEC-131, NFR-0.8]

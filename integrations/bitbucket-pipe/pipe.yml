@@ -13,6 +13,8 @@ variables:
     default: '.'
   - name: FAIL_ON
     default: 'high'
+  - name: FORMAT
+    default: 'sarif'
   - name: BASELINE
     default: ''
   - name: ARGS

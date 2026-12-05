@@ -3,8 +3,9 @@
 This file lists, for every command of every Secruna component, the hosts the command contacts, when, and which
 fields it sends (requirement NFR-0.1); what Scan reads and never reads; and where output goes. A command that gains
 a network destination adds its row here in the same change, and the sentence about it gets a row in the
-[claims register](docs/claims.md). The CI job `ci / egress` runs every command listed below with its network
-traffic traced and fails on a host that this table does not list for that command. Login/logout caller
+[claims register](docs/claims.md). The CI job `ci / egress` runs every command of the `secruna` binary listed
+below with its network traffic traced and fails on a host that this table does not list for that command. The
+`secruna/scan-pipe` row is checked by the pipe's own test instead (see the end of this file). Login/logout caller
 refusals are traced; their Control requests are additionally recorded through an injected transport in
 `TestControlRequestRecording`. That test does not exercise an interactive browser or the OS keychain.
 
@@ -18,7 +19,7 @@ This pre-alpha CLI has no usage telemetry; `secruna feed update`, `secruna login
 | `secruna` | `secruna login` | configured Control origin | Only after an interactive caller check and typed confirmation; `--refresh-keys` repeats browser confirmation at the saved origin | HTTPS `POST /v1/device-auth/start`: `client_id`, `device_public_key` (public key only), `key_alg`, `key_storage`, `device_label`, `os`, `os_version` (currently `unknown`), `arch`, `secruna_version`, `clients` (currently empty); refresh adds `existing_device_id`. `POST /v1/device-auth/poll`: `grant_type`, `client_id`, `device_code`, `proof`. The browser opens `/device?user_code=…` on the same origin; see below |
 | `secruna` | `secruna logout` | configured Control origin | Only after an interactive caller check and typed confirmation, for an enrolled device | Signed HTTPS `POST /v1/device/approvals/{request_id}/cancel` for pending approvals, body `reason: device_logout`; then `POST /v1/device/state` with `logout: true` and the state fields below. Headers include `Signature`, `Signature-Input` (device id and creation time), `Content-Digest`, `Content-Type`, and `User-Agent` (Secruna version, OS, architecture) |
 | `secruna` | `secruna scan` | none | — | — |
-| `secruna/scan-pipe` | Code Insights reporting | `host.docker.internal:29418` (HTTP authentication proxy), `api.bitbucket.org` (HTTP API authority through that proxy) | Only with `CODE_INSIGHTS=true`; no user credential or OIDC token; the pipeline proxy supplies authentication | Workspace, repository slug and commit in the URL; scan exit result and finding count; at most 1,000 annotations with redacted rule/title/message/path, severity, line and opaque annotation identifier. No evidence or source file bodies |
+| `secruna/scan-pipe` | pipe run | `host.docker.internal:29418` (HTTP authentication proxy) and `api.bitbucket.org` (HTTP API authority through that proxy); the clone's `origin` remote (the Bitbucket repository) | The first two only with `CODE_INSIGHTS=true`, with no user credential or OIDC token (the pipeline proxy supplies authentication). `origin` only in a pull-request pipeline whose destination commit is not in the clone: one `git fetch --depth 1 origin <commit>` with the clone's own git configuration | Reporting: workspace, repository slug and commit in the URL; scan exit result and finding count; at most 1,000 annotations with redacted rule/title/message/path, severity, line and opaque annotation identifier. No evidence or source file bodies. Fetch: the git protocol request for that one commit |
 | `secruna` | `secruna rules` | none | — | — |
 | `secruna` | `secruna rules list` | none | — | — |
 | `secruna` | `secruna rules show` | none | — | — |
@@ -107,7 +108,16 @@ and the command host table above.
 - The GitHub Action writes its reports under `${RUNNER_TEMP}/secruna/`, the Markdown report to the job summary and,
   only with `upload-sarif: true`, the SARIF file to GitHub code scanning of the same repository.
 
-The pipe-specific egress test is `integrations/ci/test/bitbucket_pipe_test.sh`: its production allow-list is
-`host.docker.internal:29418` as transport and `api.bitbucket.org` as API authority. Treat the local recording
-server as a test-only substitute. Keep the scanner itself offline. Disable redirects and ambient proxy
-bypasses for reporting. API authentication is supplied by the pipeline proxy, not by a pipe variable.
+- The Bitbucket pipe writes the Markdown report to the job log and the files that its `FORMAT` variable names
+  under `secruna-reports/` in the clone.
+
+<!-- claim: CLM-pipe-egress -->
+The Bitbucket pipe test fails when the Code Insights reporter dials any address other than `host.docker.internal:29418` or requests an authority other than `api.bitbucket.org`.
+
+<!-- claim: CLM-pipe-redaction -->
+The Bitbucket pipe sends secrets in Code Insights annotation text only in redacted form.
+
+The pipe test runs the real scanner and the shipped `secruna-pr-base` helper; it fetches a missing base from a
+local `origin`. It does not trace the scanner or the helper (the scanner is covered by `ci / egress`). The
+reporter refuses redirects and ignores `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`; API authentication is
+supplied by the pipeline proxy, not by a pipe variable.

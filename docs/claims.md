@@ -19,6 +19,8 @@ registered sentence, and a forbidden word in a scanned text.
 | CLM-ci-recipe-pins | The renderer rejects missing or malformed release pins before emitting a recipe. | docs/ci/README.md | test:integrations/ci/test#TestRecipes | test | S1 | active |
 | CLM-ci-recipe-fixtures | In the offline recipe fixtures, all four PR scripts exit 1 with SCN-701 and SCN-710 despite head suppressions, branch scripts exit 0, and both runs write Markdown, JSON and SARIF reports. | docs/ci/README.md | test:integrations/ci/test#TestRecipes | test | S1 | active |
 | CLM-ci-recipe-installer | The shell bootstrap verifies the downloaded installer's SHA-256 before executing it. | docs/ci/README.md | test:integrations/ci/test#TestRecipes | test | S1 | active |
+| CLM-pipe-egress | The Bitbucket pipe test fails when the Code Insights reporter dials any address other than `host.docker.internal:29418` or requests an authority other than `api.bitbucket.org`. | PRIVACY.md | test:integrations/bitbucket-pipe#TestPipe | test | S2 | active |
+| CLM-pipe-redaction | The Bitbucket pipe sends secrets in Code Insights annotation text only in redacted form. | PRIVACY.md | test:integrations/bitbucket-pipe#TestRedactionCorpus | test | S2 | active |
 | CLM-secruna-version-no-host | `secruna version` contacts no host. | PRIVACY.md | test:tools/repo-checks/claims#TestSecrunaVersionContactsNoHost | test | S1 | active |
 | CLM-secruna-feed-update-hosts | `secruna feed update` contacts only github.com, objects.githubusercontent.com and release-assets.githubusercontent.com. | PRIVACY.md | test:internal/scan/feed#TestUpdateRefusesAnUnlistedRedirect | test | S1 | active |
 | CLM-scan-no-host | `secruna scan` contacts no host. | README.md; PRIVACY.md | job:ci / egress | job | S1 | active |

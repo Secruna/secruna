@@ -127,6 +127,12 @@ func TestPipeDisabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	command(0, nil, "git", "init", "-q", "--template=", "-b", "main")
+	if err := os.Mkdir(repo+"/.git/info", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(repo+"/.git/info/exclude", []byte("secruna-reports/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	command(0, nil, bin+"/secruna", "scan", ".", "--today=2026-12-01", "--deterministic", "--write-baseline", ".secruna/base.json")
 	command(0, nil, "git", "add", ".")
 	command(0, nil, "git", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "base")
