@@ -23,7 +23,7 @@ func userDocs() map[string]int {
 // (NFR-0.14, SEC-1).
 func TestUserDocsClaimsAreListedWithBacking(t *testing.T) {
 	list := func(context.Context, string) ([]string, error) {
-		return []string{"PRIVACY.md", "README.md", "docs/scan/README.md"}, nil
+		return []string{"PRIVACY.md", "README.md", "docs/scan/README.md", "docs/release-notes/v0.1.0.md"}, nil
 	}
 
 	var stdout, stderr bytes.Buffer
