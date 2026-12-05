@@ -48,13 +48,21 @@ negative control over the `multi-client` corpus fixture: deliberately executing 
 or MCP command must create its sentinel in the fixture home, tripping the filesystem comparison used by the
 read-only scan. All four tests are required in `testdata/required-tests.yaml`. The import check rejects
 `os/exec` importers outside the explicit allowances; it is not a call-path proof for every command in an
-allowed package. Optional client version detection is separate from executing scanned configuration.
+allowed package. Optional client version detection is separate from executing scanned configuration: with
+`--detect-versions`, Scan runs installed client binaries with `--version`, and the required tests
+`internal/scan/versions#TestNeverExecutesFromScannedRoot` and `#TestNeverExecutesRelativePath` refuse a binary
+resolved inside the scanned root or through a relative path. The owner reviews whether the row's sentence needs
+that qualification in its own text.
 
 The redaction row describes the corpus test's eight-character leak threshold, not detection of every possible
 secret. The determinism row is limited to the formats, fixed date and checkout comparison of `ci / determinism`.
-The signed-release row names `release / release`, specifically its step "Verify the signature, the checksums and
-the SBOMs against the built files", before creation of the draft. No release has shipped yet. The install-matrix
-row describes an enforced time limit, not a published performance measurement.
+The signed-release row names `release / release`. `make claims` confirms only that this job exists; what it
+does is asserted by the required test `tools/repo-checks/claims#TestJobBackingsHoldTheirSteps`: its step
+"Verify the signature, the checksums and the SBOMs against the built files" runs `cosign verify-blob` against
+the identity of the release workflow at the tag, `sha256sum --check --strict` and an SBOM presence check,
+without tolerating a failure, before the step that creates the draft. No release has shipped yet. The
+install-matrix row describes an enforced time limit, not a published performance measurement; the same test
+asserts that the job `install` lists five platforms and fails a cell at 300 seconds.
 
 ## Release gate
 

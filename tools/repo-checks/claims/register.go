@@ -10,6 +10,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/secruna/secruna/tools/repo-checks/requiredtests"
 )
 
 var errNoTable = errors.New("has no register table")
@@ -236,11 +238,13 @@ func testExists(root, dir, name string) bool {
 }
 
 // requiredTestsPath is the required-tests manifest (gate G15).
-const requiredTestsPath = "testdata/required-tests.yaml"
+const requiredTestsPath = requiredtests.DefaultManifest
 
 // required reports whether the test of a test backing is listed in the
 // required-tests manifest, so that deleting or skipping it fails CI
-// (claims-register.md §2). An absent or unreadable manifest lists nothing.
+// (claims-register.md §2). The manifest is read with the parser of the
+// requiredtests gate itself: a manifest that gate refuses (absent, unreadable,
+// a duplicate entry, an unknown key) lists nothing.
 func required(root, backing string) bool {
 	dir, name, ok := strings.Cut(strings.TrimPrefix(backing, "test:"), "#")
 	if !ok {
@@ -252,16 +256,15 @@ func required(root, backing string) bool {
 		return false
 	}
 
-	// The manifest's format is fixed by tools/repo-checks requiredtests: a
-	// "- package:" line followed by a "test:" line, indented with spaces.
+	entries, err := requiredtests.ParseManifest(content)
+	if err != nil {
+		return false
+	}
+
 	want := "github.com/secruna/secruna/" + path.Clean(dir)
-	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 
-	for i := 0; i+1 < len(lines); i++ {
-		pkg, isPkg := strings.CutPrefix(lines[i], "  - package: ")
-		test, isTest := strings.CutPrefix(lines[i+1], "    test: ")
-
-		if isPkg && isTest && strings.TrimSpace(pkg) == want && strings.TrimSpace(test) == name {
+	for _, entry := range entries {
+		if entry.Package == want && entry.Test == name {
 			return true
 		}
 	}

@@ -169,6 +169,14 @@ func TestBackingTestMustBeRequired(t *testing.T) {
 		"not yaml":       "tests: [\n",
 		"wrong shape":    "tests: TestNoHost\n",
 		"test name only": "TestNoHost\n",
+		// The requiredtests gate refuses these manifests as a whole, so the
+		// claims check must not count the entry as required either.
+		"duplicate entry":   requiredTests + strings.TrimPrefix(requiredTests, "tests:\n"),
+		"unknown key":       requiredTests + "    owner: someone\n",
+		"other top-level":   "other:\n" + strings.TrimPrefix(requiredTests, "tests:\n"),
+		"no requirements":   "tests:\n  - package: github.com/secruna/secruna/pkg/a\n    test: TestNoHost\n",
+		"bad requirement":   strings.Replace(requiredTests, "NFR-0.14", "ISSUE-1", 1),
+		"later entry fails": requiredTests + "  - package: github.com/secruna/secruna/pkg/b\n    test: TestB\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -344,6 +344,9 @@ tests:
     test: TestReleaseNeedsTheClaimsJob
     requirements: [NFR-0.14, SEC-1]
   - package: github.com/secruna/secruna/tools/repo-checks/claims
+    test: TestJobBackingsHoldTheirSteps
+    requirements: [NFR-0.14, SEC-1]
+  - package: github.com/secruna/secruna/tools/repo-checks/claims
     test: TestExecutionImportBoundary
     requirements: [NFR-0.14, SEC-1]
   - package: github.com/secruna/secruna/tools/repo-checks/claims

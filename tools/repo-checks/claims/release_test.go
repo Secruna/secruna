@@ -37,8 +37,11 @@ func jobBlocks(data string) map[string][]string {
 }
 
 // releaseGateProblems returns why a release workflow could draft a release
-// while the claims check fails (claims-register.md §7): a job "claims" must run `make claims` without tolerating its
-// failure, and the publishing job "release" must need it directly.
+// while the claims check fails (claims-register.md §7): a job "claims" must run
+// `make claims` without tolerating its failure (no continue-on-error, no
+// condition, no shell override, no MAKEFLAGS), and the publishing job
+// "release" must need it directly and carry no job condition that would let it
+// run after a failed or skipped need.
 func releaseGateProblems(data string) []string {
 	jobs := jobBlocks(data)
 
@@ -52,9 +55,10 @@ func releaseGateProblems(data string) []string {
 	case slices.ContainsFunc(claims, func(l string) bool {
 		trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "- "))
 
-		return strings.HasPrefix(trimmed, "continue-on-error:") || strings.HasPrefix(trimmed, "if:")
+		return strings.HasPrefix(trimmed, "continue-on-error:") || strings.HasPrefix(trimmed, "if:") ||
+			strings.HasPrefix(trimmed, "shell:") || strings.Contains(trimmed, "MAKEFLAGS")
 	}):
-		problems = append(problems, "job claims: continue-on-error or if is not allowed")
+		problems = append(problems, "job claims: continue-on-error, if, shell or MAKEFLAGS is not allowed")
 	case !slices.ContainsFunc(claims, func(l string) bool {
 		return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "- ")) == "run: make claims"
 	}):
@@ -69,6 +73,12 @@ func releaseGateProblems(data string) []string {
 	needs := regexp.MustCompile(`^    needs:\s*(?:\[([^\]]*)\]|([A-Za-z0-9_-]+))\s*$`)
 
 	needed := false
+
+	// A job-level condition such as always() or !cancelled() runs the job
+	// after a failed need; step conditions (deeper indentation) do not.
+	if slices.ContainsFunc(release, func(l string) bool { return strings.HasPrefix(l, "    if:") }) {
+		problems = append(problems, "job release: a job condition could run it after claims failed")
+	}
 
 	for _, line := range release {
 		if m := needs.FindStringSubmatch(line); m != nil {
@@ -87,7 +97,8 @@ func releaseGateProblems(data string) []string {
 
 // TestReleaseNeedsTheClaimsJob: the publishing job of release.yml cannot run
 // unless the job claims passed. Negative controls remove the job, remove it
-// from needs, tolerate or skip its failure, and replace the check.
+// from needs, tolerate or skip its failure, swallow its exit code, replace the
+// check, and give the publishing job a condition that runs it anyway.
 func TestReleaseNeedsTheClaimsJob(t *testing.T) {
 	t.Parallel()
 
@@ -116,6 +127,16 @@ func TestReleaseNeedsTheClaimsJob(t *testing.T) {
 		"step skipped":    "jobs:\n  claims:\n    steps:\n      - if: false\n        run: make claims\n  release:\n    needs: claims\n",
 		"needs elsewhere": "jobs:\n  claims:\n    steps:\n      - run: make claims\n  release:\n    env:\n      needs: claims\n",
 		"not a workflow":  "jobs: [\n",
+		// The publishing job must not run when claims failed or was skipped.
+		"release always":    "jobs:\n  claims:\n    steps:\n      - run: make claims\n  release:\n    if: always()\n    needs: claims\n",
+		"release cancelled": "jobs:\n  claims:\n    steps:\n      - run: make claims\n  release:\n    needs: claims\n    if: ${{ !cancelled() }}\n",
+		// make must not ignore errors, and the shell must not swallow them.
+		"makeflags":      "jobs:\n  claims:\n    env:\n      MAKEFLAGS: -i\n    steps:\n      - run: make claims\n  release:\n    needs: claims\n",
+		"step makeflags": "jobs:\n  claims:\n    steps:\n      - run: make claims\n        env:\n          MAKEFLAGS: -i\n  release:\n    needs: claims\n",
+		"step shell":     "jobs:\n  claims:\n    steps:\n      - shell: bash +e {0}\n        run: make claims\n  release:\n    needs: claims\n",
+		"default shell":  "jobs:\n  claims:\n    defaults:\n      run:\n        shell: bash +e {0}\n    steps:\n      - run: make claims\n  release:\n    needs: claims\n",
+		"make ignores":   "jobs:\n  claims:\n    steps:\n      - run: make -i claims\n  release:\n    needs: claims\n",
+		"swallowed":      "jobs:\n  claims:\n    steps:\n      - run: make claims || true\n  release:\n    needs: claims\n",
 	} {
 		if problems := releaseGateProblems(sabotage); len(problems) == 0 {
 			t.Errorf("%s: no problem found", name)

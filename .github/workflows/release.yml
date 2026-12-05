@@ -9,6 +9,9 @@
 #                one of them did not run or failed. No job that publishes starts without it. The
 #                security-requirement check of the release checklist (item 2) runs in the platform
 #                repository, which holds the requirements.
+#   claims       `make claims` on the tagged commit: refuses the release when a claim marker has no
+#                row, a row has no marker, a backing does not exist or is not a required test, or a
+#                forbidden phrase appears (NFR-0.14, SEC-1). Job release needs it.
 #   sarif-fresh  refuses the release unless job upload of sarif-upload.yml succeeded on main within
 #                the last 7 days; a skipped upload does not count (sdl.md §6 item 27).
 #                Reads the Actions API with the job token (actions: read), no secret.
@@ -204,8 +207,10 @@ jobs:
         run: make required-tests
 
   # The claims register gate (NFR-0.14, SEC-1; claims-register.md §7). Runs the claims
-  # check on the tagged commit; the publishing job needs it, so a release cannot be drafted while a
-  # public claim lacks a row, a marker or a required backing.
+  # check on the tagged commit; the publishing job needs it, so a release cannot be drafted while
+  # the check fails: a claim marker without a row, a row without its markers, a backing that does
+  # not exist or is not a required test, or a forbidden phrase. A claim sentence without a marker
+  # is not detected by this job.
   claims:
     name: claims
     runs-on: ubuntu-24.04
