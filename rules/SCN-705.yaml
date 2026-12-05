@@ -65,9 +65,8 @@ match:
         all_of:
           - { path: /pre_execution, equals: true }
           - { path: /handler_type, in: [command, http] }
-          - any_of:
-              - { path: /on_failure, type: "null" }
-              - { path: /on_failure, equals: continue }
+          # Anything but block fails open: absent (null), continue, or any other value.
+          - { path: /on_failure, not_equals: block }
     - name: cursor
       subject:
         kind: hook

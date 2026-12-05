@@ -9,11 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/secruna/secruna/internal/scan/model"
+	"github.com/secruna/secruna/internal/scan/parse"
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/pkg/schema"
 )
@@ -101,11 +103,30 @@ func TestBuildUnitAggregateFailsClosed(t *testing.T) {
 	}
 }
 
+// writeRepo writes files (unit-relative path to content) into a new git
+// repository and returns its root.
+func writeRepo(t *testing.T, files map[string]string) string {
+	t.Helper()
+	repo := t.TempDir()
+	files[".git/HEAD"] = "ref: refs/heads/main\n"
+	for name, data := range files {
+		p := filepath.Join(repo, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return repo
+}
+
 // TestScanCodeownersInput: a repository unit whose CODEOWNERS file was read
 // and parsed gives the rules the codeowners input, so SCN-704 (requires
 // codeowners) is evaluated and reports one unit finding listing both
-// unowned paths; owned paths give nothing; a unit without CODEOWNERS fails
-// closed as rule_skipped with no finding.
+// unowned paths; owned paths give nothing; a unit without CODEOWNERS, or
+// whose CODEOWNERS file does not parse (too many pattern segments) or is
+// over GitHub's size limit, fails closed as rule_skipped with no finding.
 func TestScanCodeownersInput(t *testing.T) {
 	r := builtinRule(t, "SCN-704")
 	for _, tc := range []struct {
@@ -117,6 +138,9 @@ func TestScanCodeownersInput(t *testing.T) {
 		{"src only", "/src/ @acme/dev\n", true, false},
 		{"agent config owned", "/.claude/ @acme/sec\n/.mcp.json @acme/sec\n", false, false},
 		{"no codeowners", "", false, true},
+		// Valid lines whose pattern segments together exceed the file-wide limit.
+		{"unparsable codeowners", strings.Repeat("/a/b/c/d/e/f/g/h @acme/dev\n", parse.MaxCodeownersSegments/8+1), false, true},
+		{"oversized codeowners", "/src/ @acme/dev\n#" + strings.Repeat("x", parse.MaxCodeownersBytes) + "\n", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := t.TempDir()
@@ -169,6 +193,127 @@ func TestScanCodeownersInput(t *testing.T) {
 			}
 			if len(f.RelatedLocations) != 1 || f.RelatedLocations[0].Path != ".mcp.json" {
 				t.Errorf("related_locations = %+v, want .mcp.json", f.RelatedLocations)
+			}
+		})
+	}
+}
+
+// TestScanSCN704WorkflowBranch: through the production path (rules with a
+// requires block are evaluated by rules.EvaluateContext, then grouped per
+// unit), a GitHub Actions job with an agent step in an unowned workflow is a
+// hit of the workflow branch (unit_has with same: [file]); hits of the file
+// and workflow branches group into one finding; an owned workflow, and a
+// workflow without an agent step, are left out.
+func TestScanSCN704WorkflowBranch(t *testing.T) {
+	r := builtinRule(t, "SCN-704")
+	const (
+		instructions = ".github/copilot-instructions.md"
+		review       = ".github/workflows/review.yml"
+		agentJob     = "on: pull_request\npermissions:\n  contents: read\njobs:\n  review:\n    runs-on: ubuntu-latest\n" +
+			"    steps:\n      - uses: anthropics/claude-code-action@v1\n"
+		plainJob = "on: push\npermissions:\n  contents: read\njobs:\n  test:\n    runs-on: ubuntu-latest\n" +
+			"    steps:\n      - uses: actions/checkout@v4\n      - run: make test\n"
+	)
+	type want struct {
+		Location string
+		Related  []string
+		Paths    []string `json:"unprotected_paths"`
+		Kind     []string `json:"kind"`
+	}
+	for _, tc := range []struct {
+		name       string
+		codeowners string
+		workflow   string
+		want       *want // nil for no finding
+	}{
+		{
+			"file and workflow group into one finding", "/.claude/ @acme/platform\n", agentJob,
+			&want{instructions, []string{review}, []string{instructions, review}, []string{"file", "workflow"}},
+		},
+		{
+			"workflow branch alone", "/.claude/ @acme/platform\n/.github/copilot-instructions.md @acme/platform\n", agentJob,
+			&want{review, nil, []string{review}, []string{"workflow"}},
+		},
+		{"owned workflow", "/.claude/ @acme/platform\n/.github/ @acme/platform\n", agentJob, nil},
+		{"workflow without an agent step", "/.claude/ @acme/platform\n/.github/copilot-instructions.md @acme/platform\n", plainJob, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := writeRepo(t, map[string]string{
+				".github/CODEOWNERS":    tc.codeowners,
+				instructions:            "Run the unit tests before you commit.\n",
+				review:                  tc.workflow,
+				".claude/settings.json": "{ \"permissions\": { \"allow\": [\"Bash(npm test)\"] } }\n",
+			})
+			got, err := Scan(t.Context(), Options{Paths: []string{repo}, Rules: []*rules.Rule{r}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.NotAssessed) != 0 {
+				t.Errorf("not assessed = %+v, want none", got.NotAssessed)
+			}
+			if tc.want == nil {
+				if len(got.Findings) != 0 {
+					t.Errorf("findings = %+v, want none", got.Findings)
+				}
+				return
+			}
+			if len(got.Findings) != 1 {
+				t.Fatalf("findings = %+v, want one", got.Findings)
+			}
+			f := got.Findings[0]
+			var g want
+			if err := json.Unmarshal(f.Evidence, &g); err != nil {
+				t.Fatal(err)
+			}
+			g.Location = f.Location.Path
+			for _, l := range f.RelatedLocations {
+				g.Related = append(g.Related, l.Path)
+			}
+			if diff := cmp.Diff(*tc.want, g); diff != "" {
+				t.Errorf("finding (-want +got):\n%s", diff)
+			}
+			if f.Fingerprint != scn704Fingerprint || f.Location.StartLine != 1 {
+				t.Errorf("fingerprint, line = %s, %d; want %s, 1", f.Fingerprint, f.Location.StartLine, scn704Fingerprint)
+			}
+		})
+	}
+}
+
+// TestSCN705ClaudeOnFailure: the Claude Code branch matches a pre-execution
+// hook whose on_failure is anything but block, so a value the hook producer
+// might pass through unchecked is a finding, never a silent pass; block is
+// not a finding; an Unknown on_failure is not assessed.
+func TestSCN705ClaudeOnFailure(t *testing.T) {
+	t.Parallel()
+	r := builtinRule(t, "SCN-705")
+	p, err := compileRule(r) // SCN-705 has no requires block: the engine runs its plan
+	if err != nil {
+		t.Fatal(err)
+	}
+	hook := func(onFailure model.Value) model.Node {
+		return model.Node{Kind: "hook", Unit: acme, File: ".claude/settings.json", Scope: model.ScopeProject, Client: "claude-code", Fields: []model.Member{
+			{Key: "event", Value: model.NewString("PreToolUse", "", model.Loc{})},
+			{Key: "pre_execution", Value: model.NewBool(true, model.Loc{})},
+			{Key: "handler_type", Value: model.NewString("command", "", model.Loc{})},
+			{Key: "on_failure", Value: onFailure},
+		}}
+	}
+	for _, tc := range []struct {
+		name      string
+		onFailure model.Value
+		want      rules.Outcome
+	}{
+		{"absent", model.NewNull(model.Loc{}), rules.OutcomeMatch},
+		{"continue", model.NewString("continue", "", model.Loc{}), rules.OutcomeMatch},
+		{"unrecognised string", model.NewString("ignore", "", model.Loc{}), rules.OutcomeMatch},
+		{"block", model.NewString("block", "", model.Loc{}), rules.OutcomeNoMatch},
+		{"unknown", model.NewUnknown("input_unparsed", model.Loc{}), rules.OutcomeNotAssessed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := p.Evaluate(rules.Unit{ID: acme, Nodes: []model.Node{hook(tc.onFailure)}}, rules.Env{})
+			if got.Outcome != tc.want {
+				t.Errorf("outcome = %v (%+v), want %v", got.Outcome, got, tc.want)
 			}
 		})
 	}
