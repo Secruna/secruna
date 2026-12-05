@@ -1,5 +1,5 @@
 # Client compatibility (guard-runtime.md §15 items 4 and 5, §22; NFR-0.9; gate G24).
-# Installs the latest stable Claude Code, Cursor CLI and Codex, runs the integration suites
+# Installs a digest-pinned bundle of Claude Code, Cursor CLI and Codex, runs the integration suites
 # (test/integration/clients: hook round trip, deny, ask where native, fail-closed on a
 # crash; test/integration/selfprotect; test/integration/native; the apply and remove byte identity
 # of internal/guard/apply), records the run in tools/gen/compat/matrix.json, regenerates
@@ -75,19 +75,53 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Install the latest Claude Code, Cursor CLI and Codex
-        # A failed install is not fatal here: its client then has no version and the record step
-        # fails the run for it. Codex comes from the latest release archive of its repository (the
-        # asset name was not verified against a release at the time of writing).
+      - name: Install verified client bundle
+        # Environment variables pin an independently verified bundle of current clients.
+        # The tar.gz contains bin/claude, bin/cursor-agent, bin/codex and their runtimes.
+        # Refresh the URL and SHA-256 together; absent or invalid pins fail before suites.
+        env:
+          CLIENT_BUNDLE_URL: ${{ vars.CLIENT_BUNDLE_URL }}
+          CLIENT_BUNDLE_SHA256: ${{ vars.CLIENT_BUNDLE_SHA256 }}
         run: |
-          set -u
-          mkdir -p "$HOME/.local/bin"
-          curl -fsSL https://claude.ai/install.sh | bash || echo "::error::Claude Code install failed"
-          curl -fsSL https://cursor.com/install | bash || echo "::error::Cursor CLI install failed"
-          curl -fsSL https://github.com/openai/codex/releases/latest/download/codex-x86_64-unknown-linux-musl.tar.gz \
-            | tar -xz -C "$HOME/.local/bin" && mv "$HOME/.local/bin/codex-x86_64-unknown-linux-musl" "$HOME/.local/bin/codex" \
-            || echo "::error::Codex install failed"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          set -euo pipefail
+          [[ "$CLIENT_BUNDLE_URL" == https://* ]]
+          [[ "$CLIENT_BUNDLE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error --location \
+            --max-time 180 --max-filesize 536870912 --output "$RUNNER_TEMP/clients.tar.gz" "$CLIENT_BUNDLE_URL"
+          python3 - <<'PYTHON'
+          import hashlib
+          import os
+          from pathlib import Path
+          import tarfile
+
+          root = Path(os.environ["RUNNER_TEMP"])
+          archive = root / "clients.tar.gz"
+          digest = hashlib.sha256()
+          with archive.open("rb") as source:
+              for chunk in iter(lambda: source.read(1 << 20), b""):
+                  digest.update(chunk)
+          if digest.hexdigest() != os.environ["CLIENT_BUNDLE_SHA256"]:
+              raise SystemExit("client bundle digest mismatch")
+
+          def inside(name):
+              parts = Path(name).parts
+              return bool(parts) and not Path(name).is_absolute() and ".." not in parts
+
+          # Every member is checked before anything is written, on any Python 3.
+          with tarfile.open(archive, "r:gz") as bundle:
+              members = bundle.getmembers()
+              for m in members:
+                  link = m.issym() or m.islnk()
+                  target = os.path.join(os.path.dirname(m.name), m.linkname) if m.issym() else m.linkname
+                  if not (m.isfile() or m.isdir() or link) or not inside(m.name) or (link and not inside(os.path.normpath(target))):
+                      raise SystemExit("client bundle has an unsafe member")
+              extra = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
+              bundle.extractall(root / "clients", members=members, **extra)
+          PYTHON
+          for client in claude cursor-agent codex; do
+            test -x "$RUNNER_TEMP/clients/bin/$client"
+          done
+          echo "$RUNNER_TEMP/clients/bin" >> "$GITHUB_PATH"
       - name: Client versions
         run: |
           set -u

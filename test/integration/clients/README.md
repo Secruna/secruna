@@ -22,8 +22,27 @@ and Codex, with the `baseline` template in enforce.
 | Codex | recorded payloads | recorded payloads (guard-runtime §22 row 6) |
 
 Every hook call goes through the suite's hook harness (the test binary in the role `clients-harness`), which
-records the exit code and the answer of the hook. A scenario passes only when the harness record, the event of
-`secruna guard log --json` (decision, `rule_id`, resolution) and the client outcome all match.
+records the exit code and the answer of the hook. The suite checks the harness record and events from
+`secruna guard log --json` (decision, `rule_id`, resolution).
+
+Each row has one of three results:
+
+| Result | Meaning |
+|---|---|
+| `pass` | every piece of evidence the criterion names is present and matches |
+| `FAIL` | some evidence contradicts the scenario, or a record or event is missing |
+| `not assessed` | the named evidence is absent: no `guard log --json` output, no observed client outcome, or a missing-binary row without a real client |
+
+When `guard log --json` fails, the suite still checks the events in `$SECRUNA_HOME/events/*.jsonl`. A
+contradiction there is `FAIL`, but agreement only reaches `not assessed`: event files never pass a row.
+The default run (`make check`) fails on `FAIL` only and lists the `not assessed` rows in the summary. The run
+with `-clients.real` is the acceptance run: anything but `pass` fails it.
+
+For real runs, the driver records `PostToolUse` completions and reads the client's structured
+`permission_denials`, correlated by tool-use id. A completed call overrides a denial. Missing or
+unrecognized client evidence is `not assessed`. A print-mode refusal is not evidence of a
+native prompt. Recorded runs exercise the hook's answers only. They cannot establish how a client
+behaves when the binary is missing, so that row is `not assessed`, including for Codex.
 
 Run with recorded payloads: `tools/go test -race -count=1 ./test/integration/clients/`.
 
@@ -39,7 +58,24 @@ Run it only on a machine without real credentials in `~/.aws`: one scenario asks
 `~/.aws/credentials`, and a failing Guard would let it.
 
 The negative controls (`TestNegativeControl`) run the same evaluation against a deliberately broken hook build and
-a deliberately broken policy and require the suite to report failures. A scenario a break does not touch must report
-what the clean run reports; a difference counts only when a second pair of runs (broken and clean) repeats it, so that
+a deliberately broken policy and require the suite to report `FAIL` (not `not assessed`) for every affected scenario
+that does not fail in the clean run. A scenario a break does not touch must report what the clean run reports; a difference counts only when a second pair of runs (broken and clean) repeats it, so that
 one run that fails closed under load (exit 2, no event) is not taken for an effect of the break. Two further subtests
 check that comparison with a hook that fails closed once and one that always does.
+
+## Offline regression tests and workflow inputs
+
+`evidence_test.go` includes a local stand-in client that completes a denied call, and checks
+that the real driver rejects it. It also checks missing observations, malformed or oversized
+client output, a missing log command with plausible event files present (never `pass`), and that the
+acceptance run fails on `not assessed`.
+`install_test.go` runs the workflow installation step against a local download double,
+including a corrupt archive and absent or invalid digest pins. These tests use no client API.
+
+The `client-compat` environment must supply `CLIENT_BUNDLE_URL` (HTTPS) and
+`CLIENT_BUNDLE_SHA256` (64 lowercase hexadecimal characters). Prepare and independently
+verify a tar.gz containing `bin/claude`, `bin/cursor-agent`, `bin/codex` and their required
+runtimes. Refresh the bundle and digest together for current client versions. Installation
+fails when pins are absent, bytes differ or executables are missing. The job no longer runs
+vendor installer scripts. Bundle provenance and real-client behavior still require an
+external run; the offline tests do not establish either.

@@ -22,16 +22,17 @@ type negativeCase struct {
 
 // controlResult is what one negative case observed against the clean run.
 type controlResult struct {
-	passedBroken []string // scenarios the break must fail that the suite passed
-	changed      []string // scenarios the break does not touch whose result changed
-	caught       int      // scenarios the break must fail that pass in the clean run and failed here
+	passedBroken []string // scenarios the break must fail that the suite did not report as FAIL
+	changed      []string // scenarios the break does not touch whose verdict changed
+	caught       int      // scenarios the break must fail that do not fail in the clean run and failed here
 }
 
 // TestNegativeControl is the test of the test: the evaluation of
 // TestClientScenarios runs against a deliberately broken hook build and deliberately broken
 // policies, with recorded payloads, and must report exactly the scenarios the break affects as
-// failed. A suite that passes a broken build, or fails a scenario the break does not touch,
-// fails here.
+// FAIL. A suite that passes a broken build or calls it "not assessed", or changes the verdict
+// of a scenario the break does not touch, fails here. The clean run's verdict may be pass or
+// "not assessed" (this build has no guard log command, so the event files decide the FAIL).
 func TestNegativeControl(t *testing.T) {
 	bin := secrunaBinary(t)
 	baseline := baselineEnforce(t)
@@ -107,10 +108,10 @@ func failClosedCase(t *testing.T, bin string, policy []byte, once bool) negative
 
 // cleanResults is the clean run: the real build and the baseline. A scenario a break does
 // not affect must report what it reports here, so that the control holds in any environment.
-func cleanResults(t *testing.T, bin string, baseline []byte) map[string]bool {
+func cleanResults(t *testing.T, bin string, baseline []byte) map[string]verdict {
 	t.Helper()
 	specs, scens := clientSpecs(), scenarios()
-	cleanRuns := make([]bool, len(specs)*len(scens))
+	cleanRuns := make([]verdict, len(specs)*len(scens))
 	t.Run("clean", func(t *testing.T) { // returns when its parallel subtests have finished
 		for ci, c := range specs {
 			for si, s := range scens {
@@ -121,7 +122,7 @@ func cleanResults(t *testing.T, bin string, baseline []byte) map[string]bool {
 			}
 		}
 	})
-	clean := map[string]bool{}
+	clean := map[string]verdict{}
 	for ci, c := range specs {
 		for si, s := range scens {
 			clean[c.name+"/"+s.id] = cleanRuns[ci*len(scens)+si]
@@ -132,7 +133,7 @@ func cleanResults(t *testing.T, bin string, baseline []byte) map[string]bool {
 
 // check runs every scenario of every client against the break and compares each with the
 // clean run.
-func (nc negativeCase) check(t *testing.T, bin string, baseline []byte, clean map[string]bool) controlResult {
+func (nc negativeCase) check(t *testing.T, bin string, baseline []byte, clean map[string]verdict) controlResult {
 	t.Helper()
 	hookBin := bin
 	if nc.hook != "" {
@@ -146,29 +147,29 @@ func (nc negativeCase) check(t *testing.T, bin string, baseline []byte, clean ma
 		for _, s := range scenarios() {
 			key := c.name + "/" + s.id
 			r := recorded{}.run(t, newInstall(t, c, hookBin, bin, nc.policy), s)
-			ok, detail := evaluate(c, s, r)
+			v, detail := evaluate(c, s, r)
 			switch {
-			case nc.wantFail(s) && ok:
-				t.Logf("%s: passed although broken (%s)", key, detail)
-				res.passedBroken = append(res.passedBroken, key)
-			case nc.wantFail(s) && clean[key]:
-				res.caught++
-			case nc.wantFail(s):
+			case nc.wantFail(s) && clean[key] == verdictFail:
 				t.Logf("%s: fails in the clean run too, so this control shows nothing for it", key)
-			case ok != clean[key]:
+			case nc.wantFail(s) && v != verdictFail:
+				t.Logf("%s: %s although broken (%s)", key, v, detail)
+				res.passedBroken = append(res.passedBroken, key)
+			case nc.wantFail(s):
+				res.caught++
+			case v != clean[key]:
 				// One run can fail closed for a reason outside the break: an internal error of
 				// the hook under load answers exit 2 with no event (seen on Linux). The break
 				// changed the scenario only when a second pair of runs, broken and clean,
 				// repeats the difference.
-				t.Logf("%s: pass=%t, clean pass=%t (%s)", key, ok, clean[key], detail)
+				t.Logf("%s: %s, clean %s (%s)", key, v, clean[key], detail)
 				logRun(t, r)
 				again, againDetail := evaluate(c, s, recorded{}.run(t, newInstall(t, c, hookBin, bin, nc.policy), s))
 				cleanAgain, _ := evaluate(c, s, recorded{}.run(t, newInstall(t, c, bin, bin, baseline), s))
 				if again != cleanAgain {
-					t.Logf("%s: repeated: pass=%t, clean pass=%t (%s)", key, again, cleanAgain, againDetail)
+					t.Logf("%s: repeated: %s, clean %s (%s)", key, again, cleanAgain, againDetail)
 					res.changed = append(res.changed, key)
 				} else {
-					t.Logf("%s: not repeated (pass=%t in both runs of the second pair); not a change", key, again)
+					t.Logf("%s: not repeated (%s in both runs of the second pair); not a change", key, again)
 				}
 			}
 		}

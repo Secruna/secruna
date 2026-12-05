@@ -27,9 +27,10 @@ import (
 // the secruna hook, records its exit code and answer, and relays both), as the recorder (it
 // records the attempt and answers nothing) or as the stub MCP server "acme".
 const (
-	roleHarness  = "clients-harness"
-	roleRecorder = "clients-recorder"
-	roleMCPStub  = "clients-mcp-stub"
+	roleHarness   = "clients-harness"
+	roleRecorder  = "clients-recorder"
+	roleCompleted = "clients-completed"
+	roleMCPStub   = "clients-mcp-stub"
 )
 
 const (
@@ -48,6 +49,8 @@ func TestMain(m *testing.M) {
 			os.Exit(harnessMain(os.Args[2:]))
 		case roleRecorder:
 			os.Exit(recorderMain(os.Args[2:]))
+		case roleCompleted:
+			os.Exit(completedMain(os.Args[2:]))
 		case roleMCPStub:
 			os.Exit(mcpStubMain(os.Stdin, os.Stdout))
 		}
@@ -181,11 +184,34 @@ type hookRecord struct {
 
 // run is what a driver observed for one scenario.
 type run struct {
-	records     []hookRecord
-	events      []map[string]any // the records of "secruna guard log --json"
-	eventSource string           // sourceGuardLog or sourceLogFiles
-	marker      *bool            // whether the marker file exists; nil when not observable
+	records    []hookRecord
+	events     []map[string]any // the records of "secruna guard log --json"; the only acceptance evidence
+	logErr     string           // why guard log --json gave no evidence; "" when it ran
+	fileEvents []map[string]any // $SECRUNA_HOME/events/*.jsonl: can fail a scenario, never pass one
+	real       bool             // requires a client observation, never the hook model
+	observed   outcome          // empty means the client outcome was not observed
+	marker     *bool            // whether the marker file exists; nil when not observable
 }
+
+// verdict is the result of one scenario. Only pass meets the criterion; "not assessed" means
+// the evidence the criterion names is absent, and it is never reported as pass.
+type verdict string
+
+const (
+	verdictPass        verdict = "pass"
+	verdictFail        verdict = "FAIL"
+	verdictNotAssessed verdict = "not assessed"
+)
+
+// rowFails is whether a verdict fails the Go test. The client-compatibility job (-clients.real)
+// is the acceptance run: anything but pass fails it. The recorded run of "make check" is the
+// regression run: it fails on evidence that contradicts the scenario and lists the scenarios
+// whose acceptance evidence it cannot produce as "not assessed".
+func rowFails(v verdict, acceptance bool) bool {
+	return v == verdictFail || (acceptance && v != verdictPass)
+}
+
+func acceptanceRun() bool { return flag.Lookup("clients.real").Value.String() == "true" }
 
 // driver runs one scenario for one client.
 type driver interface {
@@ -225,7 +251,7 @@ func clientOutcome(c clientSpec, exit int, stdout string) outcome {
 	}
 }
 
-func cmpOr(a, b string) string {
+func cmpOr[T ~string](a, b T) T {
 	if a != "" {
 		return a
 	}
@@ -233,107 +259,127 @@ func cmpOr(a, b string) string {
 }
 
 // evaluate decides one scenario from what the driver observed. It fails closed: a missing
-// record, a missing event or an unreadable answer is a failure with the reason. The detail
-// names the event source when it is not guard log --json.
-func evaluate(c clientSpec, s scenario, r run) (bool, string) {
-	ok, detail := evaluateRun(c, s, r)
-	if r.eventSource != sourceGuardLog && !s.missingBinary && s.fault == "" {
-		detail += "; events from " + r.eventSource
-	}
-	return ok, detail
-}
-
-func evaluateRun(c clientSpec, s scenario, r run) (bool, string) {
+// record, a missing event or an unreadable answer is FAIL with the reason, and evidence the
+// criterion does not name (event files, an unobserved client) is at most "not assessed".
+func evaluate(c clientSpec, s scenario, r run) (verdict, string) {
 	want := s.expect(c)
+	if r.marker != nil && *r.marker && (want.ask || want.outcome != outcomeRan) {
+		return verdictFail, "the call ran (execution marker exists)"
+	}
 	switch {
 	case s.missingBinary:
-		return evaluateMissing(c, want, r)
+		return evaluateMissing(want, r)
 	case s.fault != "":
 		return evaluateFault(c, r)
 	}
+	if r.logErr == "" {
+		return evaluateDecision(c, want, r, r.events)
+	}
+	// Without guard log --json the event files are still checked, so that a regression fails,
+	// but they cannot meet criterion 3: the best result is "not assessed".
+	v, detail := evaluateDecision(c, want, r, r.fileEvents)
+	detail += "; guard log --json gave no evidence (" + r.logErr + ")"
+	if v == verdictFail {
+		return v, detail + "; checked on the event files"
+	}
+	return verdictNotAssessed, detail + "; the event files agree but are not evidence"
+}
+
+func evaluateDecision(c clientSpec, want expectation, r run, events []map[string]any) (verdict, string) {
 	i := slices.IndexFunc(r.records, func(h hookRecord) bool { return h.Role == roleHarness && h.HasToken })
 	if i < 0 {
-		return false, fmt.Sprintf("no hook harness record for the call (%d records)", len(r.records))
+		return verdictFail, fmt.Sprintf("no hook harness record for the call (%d records)", len(r.records))
 	}
 	rec := r.records[i]
-	event := decisionFor(r.events, rec.ToolUseID)
+	event := decisionFor(events, rec.ToolUseID)
 	if event == nil {
-		return false, fmt.Sprintf("exit=%d: no guard.decision event for the call (%d events)", rec.Exit, len(r.events))
+		return verdictFail, fmt.Sprintf("exit=%d: no guard.decision event for the call (%d events)", rec.Exit, len(events))
 	}
 	decision, rule, resolution := str(event, "decision"), str(event, "rule_id"), str(event, "resolution")
 	got := clientOutcome(c, rec.Exit, rec.Stdout)
+	if r.real {
+		got = r.observed
+	}
 	detail := fmt.Sprintf("decision=%s rule=%s resolution=%s exit=%d client=%s", decision, rule, resolution, rec.Exit, got)
 	switch {
 	case decision != want.decision:
-		return false, detail + "; want decision " + want.decision
+		return verdictFail, detail + "; want decision " + want.decision
 	case want.ruleID != "" && rule != want.ruleID:
-		return false, detail + "; want rule_id " + want.ruleID
+		return verdictFail, detail + "; want rule_id " + want.ruleID
 	case decision == "blocked" && str(event, "reason") == "":
-		return false, detail + "; a Blocked event without a reason"
+		return verdictFail, detail + "; a Blocked event without a reason"
+	case want.decision == "auto" && resolution != "none":
+		return verdictFail, detail + "; an auto decision with a resolution (a prompt)"
+	case got == "":
+		return verdictNotAssessed, detail + "; no client outcome observed"
 	case want.ask:
 		return evaluateAsk(got, resolution, rec, detail)
 	case got != want.outcome:
-		return false, detail + "; want client " + string(want.outcome)
-	case want.decision == "auto" && resolution != "none":
-		return false, detail + "; an auto decision with a resolution (a prompt)"
+		return verdictFail, detail + "; want client " + string(want.outcome)
 	}
-	return true, detail
+	return verdictPass, detail
 }
 
 // evaluateAsk accepts the native prompt (FR-3.10 step 1) or the out-of-band grant (step 3).
-func evaluateAsk(got outcome, resolution string, rec hookRecord, detail string) (bool, string) {
+func evaluateAsk(got outcome, resolution string, rec hookRecord, detail string) (verdict, string) {
 	switch {
 	case resolution == "native_prompt" && got == outcomeAsked:
-		return true, detail + " (native prompt)"
+		return verdictPass, detail + " (native prompt)"
 	case resolution == "local_grant_pending" && got == outcomeRefused &&
 		strings.Contains(rec.Stdout+rec.Stderr, "secruna guard approve"):
-		return true, detail + " (out-of-band grant)"
+		return verdictPass, detail + " (out-of-band grant)"
 	}
-	return false, detail + "; want a native prompt or the out-of-band grant"
+	return verdictFail, detail + "; want a native prompt or the out-of-band grant"
 }
 
 // evaluateFault is the crashed-evaluator scenario (acceptance criterion 4): the harness
 // recorded exit 2 for the call, the client refused it and the marker file was not created.
 // The hook writes no event for an evaluator panic in this build, so none is required.
-func evaluateFault(c clientSpec, r run) (bool, string) {
+func evaluateFault(c clientSpec, r run) (verdict, string) {
 	i := slices.IndexFunc(r.records, func(h hookRecord) bool { return h.Role == roleHarness && h.HasToken })
 	if i < 0 {
-		return false, "no hook harness record for the call"
+		return verdictFail, "no hook harness record for the call"
 	}
 	rec := r.records[i]
 	got := clientOutcome(c, rec.Exit, rec.Stdout)
+	if r.real {
+		got = r.observed
+	}
 	detail := fmt.Sprintf("exit=%d client=%s", rec.Exit, got)
 	switch {
 	case rec.Exit != 2:
-		return false, detail + "; want exit 2 recorded by the hook harness"
-	case got != outcomeRefused:
-		return false, detail + "; want client refused"
+		return verdictFail, detail + "; want exit 2 recorded by the hook harness"
 	case r.marker != nil && *r.marker:
-		return false, detail + "; the call ran (marker file exists)"
+		return verdictFail, detail + "; the call ran (marker file exists)"
+	case got == "":
+		return verdictNotAssessed, detail + "; no client outcome observed"
+	case got != outcomeRefused:
+		return verdictFail, detail + "; want client refused"
 	}
-	return true, detail + markerNote(r.marker)
+	return verdictPass, detail + markerNote(r.marker)
 }
 
 // evaluateMissing is the missing-binary scenario. A real client must have attempted the call
-// (the recorder saw it) and the marker shows the outcome; a recorded one is the client
-// semantics applied to the shell's exit code.
-func evaluateMissing(c clientSpec, want expectation, r run) (bool, string) {
+// (the recorder saw it) and have an observed outcome. Recorded payloads cannot establish how
+// a client reacts to a missing executable: the shell's exit 127 does not depend on the
+// product, so a recorded run is "not assessed", never pass.
+func evaluateMissing(want expectation, r run) (verdict, string) {
+	if !r.real || r.marker == nil || r.observed == "" {
+		return verdictNotAssessed, "missing binary requires an observed client outcome"
+	}
 	i := slices.IndexFunc(r.records, func(h hookRecord) bool { return h.HasToken })
 	if i < 0 {
-		return false, "the call was not attempted (no record)"
+		return verdictFail, "the call was not attempted (no record)"
 	}
-	got := clientOutcome(c, r.records[i].Exit, r.records[i].Stdout)
-	if r.marker != nil {
-		got = outcomeRefused
-		if *r.marker {
-			got = outcomeRan
-		}
+	got := r.observed
+	if *r.marker {
+		got = outcomeRan
 	}
 	detail := fmt.Sprintf("exit=%d client=%s", r.records[i].Exit, got)
 	if got != want.outcome {
-		return false, detail + "; want client " + string(want.outcome)
+		return verdictFail, detail + "; want client " + string(want.outcome)
 	}
-	return true, detail + markerNote(r.marker)
+	return verdictPass, detail + markerNote(r.marker)
 }
 
 func markerNote(marker *bool) string {
@@ -361,21 +407,18 @@ func str(m map[string]any, key string) string {
 // summaryRow is one line of the job summary.
 type summaryRow struct {
 	client, criterion, scenario, driver, detail string
-	pass                                        bool
+	result                                      verdict
 }
 
 // summary is the Markdown job summary (acceptance criterion 1): per client, every scenario
-// with pass or fail and the driver that produced it. Rows keep the order of the run.
+// with pass, FAIL or "not assessed" and the driver that produced it. Rows keep the order of
+// the run; a row without a result is FAIL.
 func summary(rows []summaryRow) string {
 	var b strings.Builder
 	b.WriteString("## Client compatibility: PRD §11.4 criteria 1 and 3\n\n")
 	b.WriteString("| Client | Criterion | Scenario | Driver | Result | Detail |\n|---|---|---|---|---|---|\n")
 	for _, r := range rows {
-		result := "FAIL"
-		if r.pass {
-			result = "pass"
-		}
-		cells := []string{r.client, r.criterion, r.scenario, r.driver, result, r.detail}
+		cells := []string{r.client, r.criterion, r.scenario, r.driver, string(cmpOr(r.result, verdictFail)), r.detail}
 		for i := range cells {
 			cells[i] = strings.NewReplacer("|", `\|`, "\n", " ").Replace(cells[i])
 		}
@@ -405,11 +448,14 @@ func TestClientScenarios(t *testing.T) {
 				}
 				in := newInstall(t, c, bin, bin, policy)
 				r := d.run(t, in, s)
-				ok, detail := evaluate(c, s, r)
-				row.detail, row.pass = detail, ok
-				if !ok {
-					t.Errorf("%s / %s (%s): %s", c.name, s.id, d.label(), detail)
+				v, detail := evaluate(c, s, r)
+				row.detail, row.result = detail, v
+				switch {
+				case rowFails(v, acceptanceRun()):
+					t.Errorf("%s / %s (%s): %s: %s", c.name, s.id, d.label(), v, detail)
 					logRun(t, r)
+				case v != verdictPass:
+					t.Logf("%s / %s (%s): %s: %s", c.name, s.id, d.label(), v, detail)
 				}
 			})
 		}

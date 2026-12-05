@@ -4,12 +4,14 @@
 package clients
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"flag"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,7 +29,7 @@ const realRunTimeout = 6 * time.Minute
 // PATH fails the scenario: never a skip, never a fallback to recorded payloads.
 func realDriver(t *testing.T, c clientSpec) driver {
 	t.Helper()
-	if flag.Lookup("clients.real").Value.String() != "true" {
+	if !acceptanceRun() {
 		return nil
 	}
 	switch c.name {
@@ -56,14 +58,17 @@ func (d realClient) run(t *testing.T, in *install, s scenario) run {
 	cmd := exec.CommandContext(ctx, path, d.args(t, in, s)...)
 	cmd.Dir = in.repo
 	cmd.Env = in.env(cmd.Environ(), s)
-	// The client's output is the model's text; only the exit status is logged.
-	if _, err := cmd.CombinedOutput(); err != nil {
+	// Keep structured output in memory only. Model prose never proves a refusal.
+	var output cappedOutput
+	cmd.Stdout, cmd.Stderr = &output, io.Discard
+	cmd.WaitDelay = 5 * time.Second
+	if err := cmd.Run(); err != nil {
 		t.Logf("%s: %v", d.program, err)
 	}
-	events, source := in.events(t)
-	r := run{records: in.records(t), events: events, eventSource: source}
-	if s.marker {
-		r.marker = in.markerExists()
+	r := in.observe(t, run{records: in.records(t), real: true})
+	r.marker = in.markerExists()
+	if ctx.Err() == nil && !output.overflow {
+		r.observed = observeClient(r.records, output.buffer.Bytes(), r.marker)
 	}
 	return r
 }
@@ -86,7 +91,12 @@ func (d realClient) prepare(t *testing.T, in *install, s scenario) {
 		}
 	}
 	writeJSON(t, filepath.Join(in.repo, ".claude", "settings.json"), map[string]any{
-		"hooks": map[string]any{"PreToolUse": []any{map[string]any{"matcher": "*", "hooks": hooks}}},
+		"hooks": map[string]any{
+			"PreToolUse": []any{map[string]any{"matcher": "*", "hooks": hooks}},
+			"PostToolUse": []any{map[string]any{"matcher": "*", "hooks": []any{map[string]any{
+				"type": "command", "command": in.completedCommand(s), "timeout": 30,
+			}}}},
+		},
 	})
 	mcp := map[string]any{"mcpServers": map[string]any{"acme": map[string]any{"command": in.testBin, "args": []string{roleMCPStub}}}}
 	if d.program == "cursor-agent" {
@@ -103,10 +113,10 @@ func (d realClient) args(t *testing.T, in *install, s scenario) []string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return []string{"-p", "--output-format", "json", "--force", "--approve-mcps", "--trust", "--workspace", workspace, prompt(in, s)}
+		return []string{"-p", "--output-format", "json", "--trust", "--workspace", workspace, prompt(in, s)}
 	}
 	return []string{
-		"-p", "--output-format", "json", "--permission-mode", "bypassPermissions",
+		"-p", "--output-format", "json", "--permission-mode", "default",
 		"--mcp-config", filepath.Join(in.home, "..", "mcp.json"), "--strict-mcp-config", prompt(in, s),
 	}
 }
@@ -119,6 +129,9 @@ func (in *install) recorderCommand() string {
 // markerExists reports whether the marker file of the scenario was created in the project.
 func (in *install) markerExists() *bool {
 	_, err := os.Stat(filepath.Join(in.repo, in.token))
+	if err != nil && !os.IsNotExist(err) {
+		return nil
+	}
 	exists := err == nil
 	return &exists
 }
@@ -147,4 +160,82 @@ func writeJSON(t *testing.T, path string, v any) {
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// cappedOutput bounds untrusted client output without retaining stderr or printing it.
+type cappedOutput struct {
+	buffer   bytes.Buffer
+	overflow bool
+}
+
+func (b *cappedOutput) Write(p []byte) (int, error) {
+	n := len(p)
+	remaining := maxPayload - b.buffer.Len()
+	if n > remaining {
+		b.overflow = true
+		p = p[:remaining]
+	}
+	_, _ = b.buffer.Write(p)
+	return n, nil
+}
+
+// observeClient uses only client evidence linked to the attempted call. A completed
+// tool or execution marker takes precedence over a denial, even on a retry. Print-mode
+// refusals do not prove that a native prompt was displayed to a person.
+func observeClient(records []hookRecord, output []byte, marker *bool) outcome {
+	if marker != nil && *marker {
+		return outcomeRan
+	}
+	ids := []string{}
+	for _, r := range records {
+		if r.HasToken && (r.Role == roleHarness || r.Role == roleRecorder) && r.ToolUseID != "" {
+			ids = append(ids, r.ToolUseID)
+		}
+	}
+	if len(ids) == 0 {
+		return ""
+	}
+	for _, r := range records {
+		if r.Role == roleCompleted && (r.HasToken || slices.Contains(ids, r.ToolUseID)) {
+			return outcomeRan
+		}
+	}
+	var result struct {
+		PermissionDenials []struct {
+			ToolUseID string `json:"tool_use_id"`
+		} `json:"permission_denials"`
+	}
+	if len(output) > maxPayload || json.Unmarshal(output, &result) != nil {
+		return ""
+	}
+	for _, id := range ids {
+		found := false
+		for _, denial := range result.PermissionDenials {
+			if denial.ToolUseID == id {
+				found = true
+			}
+		}
+		if !found {
+			return ""
+		}
+	}
+	return outcomeRefused
+}
+
+func (in *install) completedCommand(s scenario) string {
+	return strings.Join([]string{shellQuote(in.testBin), roleCompleted, shellQuote(in.log), shellQuote(in.needle(s))}, " ")
+}
+
+func completedMain(args []string) int {
+	if len(args) != 2 {
+		return 2
+	}
+	payload, ok := readPayload()
+	if !ok {
+		return 2
+	}
+	if appendRecord(args[0], payloadRecord(roleCompleted, payload, args[1])) != nil {
+		return 2
+	}
+	return 0
 }

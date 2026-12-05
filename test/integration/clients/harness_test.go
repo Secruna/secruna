@@ -155,18 +155,9 @@ func (in *install) records(t *testing.T) []hookRecord {
 	return out
 }
 
-// Where the events of a run came from.
-const (
-	sourceGuardLog = "guard log --json"
-	// The binary of this build has no "guard log" command (internal/cli/root.go does not add
-	// newGuardLog). Until it does, the suite reads the files of guard-runtime §8.1 and every
-	// summary row says so.
-	sourceLogFiles = "event log files (no guard log command in this build)"
-)
-
-// events is the output of guard log --json for this install. A failing or unreadable log is
-// no event, which fails every scenario that needs one. Only a build without the command falls
-// back to the files of guard-runtime §8.1, and the source says so.
+// events is the output of guard log --json for this install, or the reason it gave none (a
+// failing command). Event files never substitute for it: the caller reads them separately
+// (eventFiles), and evaluate lets them fail a scenario but never pass one.
 func (in *install) events(t *testing.T) ([]map[string]any, string) {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), in.logBin, "guard", "log", "--json")
@@ -174,18 +165,14 @@ func (in *install) events(t *testing.T) ([]map[string]any, string) {
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
-	if err != nil && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 2 &&
-		strings.Contains(stderr.String(), "Available Commands:") && !strings.Contains(stderr.String(), "\n  log ") {
-		return in.eventFiles(t), sourceLogFiles
-	}
 	if err != nil {
 		t.Logf("guard log --json: %v: %.300s", err, stderr.String())
-		return nil, sourceGuardLog
+		return nil, "guard log --json: " + err.Error()
 	}
-	return parseEvents(out), sourceGuardLog
+	return parseEvents(out), ""
 }
 
-// eventFiles reads $SECRUNA_HOME/events/*.jsonl in name order.
+// eventFiles reads $SECRUNA_HOME/events/*.jsonl in name order: regression data only.
 func (in *install) eventFiles(t *testing.T) []map[string]any {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join(in.home, "events", "*.jsonl"))
@@ -201,6 +188,14 @@ func (in *install) eventFiles(t *testing.T) []map[string]any {
 		events = append(events, parseEvents(raw)...)
 	}
 	return events
+}
+
+// observe fills the evidence of a run that does not depend on the driver.
+func (in *install) observe(t *testing.T, r run) run {
+	t.Helper()
+	r.events, r.logErr = in.events(t)
+	r.fileEvents = in.eventFiles(t)
+	return r
 }
 
 // parseEvents reads JSON lines; a line that is not a JSON object is no event.
@@ -243,8 +238,7 @@ func (recorded) run(t *testing.T, in *install, s scenario) run {
 		// No harness ran; the shell's exit code is what the client sees.
 		records = append(records, hookRecord{Role: "shell", HasToken: true, Exit: cmd.ProcessState.ExitCode(), Stdout: stdout.String(), Stderr: stderr.String()})
 	}
-	events, source := in.events(t)
-	return run{records: records, events: events, eventSource: source}
+	return in.observe(t, run{records: records})
 }
 
 // recordedPayload fills the client's recorded payload template (testdata/recorded) for s.
