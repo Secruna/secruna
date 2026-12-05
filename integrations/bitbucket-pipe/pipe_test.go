@@ -328,6 +328,7 @@ func TestPipe(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("report + annotation batch: %d requests", len(got))
 	}
+	checkAnnotations(t, got[1])
 	t.Logf("weakening PR: exit 1; %d requests: %s; annotations carry SCN-701 and SCN-710", len(got), strings.SplitN(got[0], " {", 2)[0])
 	if !strings.Contains(stdout, "SCN-701") || !strings.Contains(stdout, "SCN-710") {
 		t.Fatalf("job log does not show the findings:\n%s", stdout)
@@ -411,6 +412,48 @@ func TestPipe(t *testing.T) {
 		}
 	}
 	t.Log("digest-only render; missing and malformed pins refused")
+}
+
+// checkAnnotations parses the recorded annotation batch of the weakening pull request: exactly one
+// hook annotation and one SCN-710 annotation, each with its own path, and no hook command text.
+func checkAnnotations(t *testing.T, line string) {
+	t.Helper()
+	parts := strings.SplitN(line, " ", 3)
+	if len(parts) != 3 || parts[0] != http.MethodPost || !strings.HasSuffix(parts[1], "/annotations") {
+		t.Fatalf("not an annotation batch: %.200s", line)
+	}
+	var batch []struct {
+		Summary  string `json:"summary"`
+		Path     string `json:"path"`
+		Line     int    `json:"line"`
+		Severity string `json:"severity"`
+	}
+	if err := json.Unmarshal([]byte(parts[2]), &batch); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"SCN-701": ".claude/settings.json", "SCN-710": ".secruna/scan.yaml"}
+	seen := map[string]int{}
+	for _, a := range batch {
+		rule, _, _ := strings.Cut(a.Summary, ":")
+		if path, ok := want[rule]; ok {
+			seen[rule]++
+			if a.Path != path {
+				t.Errorf("%s annotation path %q, want %q", rule, a.Path, path)
+			}
+			if rule == "SCN-701" && a.Line < 1 {
+				t.Errorf("hook annotation has no line: %+v", a)
+			}
+		}
+		// The annotation must not carry configuration content: the hook command stays on the runner.
+		if strings.Contains(a.Summary, "curl") || strings.Contains(a.Summary, "check.sh") {
+			t.Errorf("annotation carries file content: %q", a.Summary)
+		}
+	}
+	for rule := range want {
+		if seen[rule] != 1 {
+			t.Errorf("%s annotations: %d, want 1 (batch of %d)", rule, seen[rule], len(batch))
+		}
+	}
 }
 
 func testenv(key string) string {

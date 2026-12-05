@@ -1,13 +1,14 @@
 # Copyright 2026 ARNET IT Solutions
 # SPDX-License-Identifier: Apache-2.0
+# RELEASE SOURCE TEMPLATE: `render.py --pipe-yml` fills the image with a version and digest pin.
 name: Secruna Scan
 description: Code Insights adapter for Secruna Scan
-image: secruna/scan-pipe
+image: '@@PIPE_IMAGE@@'
 category: Security
 repository: https://bitbucket.org/secruna/scan-pipe
 maintainer:
   name: Secruna
-  website: https://example.com
+  website: https://github.com/secruna/secruna
 variables:
   - name: PATH_ARG
     default: '.'

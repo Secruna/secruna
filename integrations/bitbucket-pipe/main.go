@@ -87,15 +87,20 @@ func publish(ctx context.Context, client *http.Client, workspace, repo, commit s
 		batch := make([]map[string]any, 0, 100)
 		for i := start; i < min(start+100, len(r.Findings), 1000); i++ {
 			f := r.Findings[i]
-			severity := "MEDIUM"
+			// An unknown severity is shown as HIGH, never understated.
+			severity := "HIGH"
 			switch f.Severity {
-			case "critical", "high":
-				severity = "HIGH"
+			case "critical":
+				severity = "CRITICAL"
+			case "medium":
+				severity = "MEDIUM"
 			case "low", "info":
 				severity = "LOW"
 			}
 			id := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%d:%s", i, f.Fingerprint))))
-			a := map[string]any{"external_id": id, "annotation_type": "VULNERABILITY", "severity": severity, "summary": redact(f.RuleID+": "+f.Title+" — "+f.Message, 450)}
+			// The message may quote configuration content, so only the rule id and title leave the
+			// runner; the full message stays in the job log and the report files.
+			a := map[string]any{"external_id": id, "annotation_type": "VULNERABILITY", "severity": severity, "summary": redact(f.RuleID+": "+f.Title, 450)}
 			if f.Location.Path != "" {
 				a["path"] = redact(f.Location.Path, 1024)
 				if f.Location.StartLine > 0 {

@@ -9,6 +9,10 @@ For prototype packaging, set `SECRUNA_CI_IMAGE` to the verified release referenc
 Build `./integrations/bitbucket-pipe` with `tools/go build`, `CGO_ENABLED=0` and the
 release's target GOOS/GOARCH, placing the executable at `secruna-bitbucket` in the
 repository-root build context. Pass the rendered Dockerfile to the image builder.
+Render the catalogue metadata the same way: set `SECRUNA_PIPE_IMAGE` to
+`secruna/scan-pipe:<version>@sha256:<64 lowercase hexadecimal characters>` and run
+`python3 integrations/bitbucket-pipe/render.py --pipe-yml > pipe.yml`; the committed `pipe.yml`
+names only a placeholder image and is not published as is.
 Verified release pins, per-platform builds, container validation, real-platform
 verification and publication are still outstanding. Do not publish this template.
 
@@ -38,8 +42,12 @@ Authentication (Atlassian documentation verified 2026-12-02:
 through `http://host.docker.internal:29418`; the pipeline proxy supplies authentication.
 Supply no user credential or OIDC token. See the pipe row in `PRIVACY.md` for destinations and payload fields.
 
+Annotations carry the rule id and title, redacted and cut to 450 bytes, the path and the line; the
+finding message, which may quote configuration, stays in the job log and the report files.
+
 Run `sh integrations/ci/test/bitbucket_pipe_test.sh local` for the real local scanner,
 shipped helper and recording proxy. On Linux, run the same command with
-`container LOCAL_PIPE_IMAGE` for an already-built pipe image (no pull); the container runs
-with `--network=none`. The recording proxy is served over in-memory connections inside the test
+`container LOCAL_PIPE_IMAGE` to run the image's `pipe.sh` with its shell and `git` (no pull;
+`--network=none`). That mode puts the test's own scanner build and recording reporter first on
+`PATH`, so it does not test the image's packaged `secruna`, `secruna-bitbucket` or entrypoint. The recording proxy is served over in-memory connections inside the test
 reporter, so no port is bound. Only the test executable contains this routing; never package it into the pipe.

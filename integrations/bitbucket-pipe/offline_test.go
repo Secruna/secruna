@@ -209,6 +209,31 @@ func TestPins(t *testing.T) {
 			t.Fatal("invalid pin accepted")
 		}
 	}
+	// pipe.yml is a release source template: the committed file names no mutable image, and the
+	// renderer emits catalogue metadata only for a version and digest pin.
+	source, err := os.ReadFile("pipe.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(source), "image: '@@PIPE_IMAGE@@'\n") || strings.Contains(string(source), "example.com") {
+		t.Fatal("committed pipe.yml must carry only the image placeholder and no placeholder website")
+	}
+	image := "secruna/scan-pipe:0.2.0@sha256:" + strings.Repeat("b", 64)
+	for _, value := range []string{image, "", "secruna/scan-pipe", "secruna/scan-pipe:0.2.0", "secruna/scan-pipe@sha256:" + strings.Repeat("b", 64), image + "x", "other/scan-pipe:0.2.0@sha256:" + strings.Repeat("b", 64)} {
+		cmd := exec.CommandContext(t.Context(), "python3", "render.py", "--pipe-yml")
+		cmd.Env = []string{"PATH=" + testenv("PATH"), "SECRUNA_PIPE_IMAGE=" + value}
+		var stdout bytes.Buffer
+		cmd.Stdout = &stdout
+		err := cmd.Run()
+		out := stdout.String()
+		if value == image {
+			if err != nil || !strings.Contains(out, "image: '"+image+"'\n") || strings.Contains(out, "@@") {
+				t.Fatalf("valid pipe pin: %v\n%s", err, out)
+			}
+		} else if err == nil || out != "" {
+			t.Fatalf("pipe pin %q accepted", value)
+		}
+	}
 	t.Log("digest-only render; missing and malformed pins refused")
 }
 

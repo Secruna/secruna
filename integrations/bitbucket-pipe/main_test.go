@@ -142,6 +142,82 @@ func TestRedactionCorpus(t *testing.T) {
 	t.Logf("redaction corpus: %d positive vectors", count)
 }
 
+// TestAnnotationSeverity keeps every scanner severity distinct where Code Insights allows it.
+func TestAnnotationSeverity(t *testing.T) {
+	r := sample(0)
+	in := []string{"critical", "high", "medium", "low", "info", "unknown"}
+	for _, s := range in {
+		r.Findings = append(r.Findings, schema.Finding{RuleID: "SCN-701", Severity: s, Title: "Hook"})
+	}
+	rec := &recorder{status: 200}
+	if err := publish(t.Context(), &http.Client{Transport: rec}, "acme", "repo", strings.Repeat("a", 40), r, 1); err != nil {
+		t.Fatal(err)
+	}
+	var batch []struct {
+		Severity string `json:"severity"`
+	}
+	if err := json.Unmarshal(rec.bodies[1], &batch); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"CRITICAL", "HIGH", "MEDIUM", "LOW", "LOW", "HIGH"}
+	for i := range want {
+		if batch[i].Severity != want[i] {
+			t.Errorf("%s: severity %s, want %s", in[i], batch[i].Severity, want[i])
+		}
+	}
+}
+
+// TestRedactionAtTruncation puts each corpus secret across the 450-byte summary limit: a reporter
+// that cut before redacting would leave a secret prefix that the detector no longer matches.
+func TestRedactionAtTruncation(t *testing.T) {
+	data, err := os.ReadFile("../../testdata/conformance/secrets.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var row struct {
+			Parts []string `json:"parts"`
+		}
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatal(err)
+		}
+		raw := strings.Join(row.Parts, "")
+		for _, m := range secrets.Detect(raw, "") {
+			secret := raw[m.Start:m.End]
+			if len(secret) < 16 {
+				continue
+			}
+			// Summary is "SCN-701: " + title; place the middle of the secret at byte 450.
+			lead := "SCN-701: "
+			pad := 450 - len(lead) - m.Start - len(secret)/2
+			if pad < 0 {
+				continue
+			}
+			count++
+			r := sample(1)
+			// Spaces keep the secret's own word boundary, as in a real message.
+			r.Findings[0].Title = strings.Repeat(" ", pad) + raw
+			rec := &recorder{status: 200}
+			if err := publish(t.Context(), &http.Client{Transport: rec}, "acme", "repo", strings.Repeat("a", 40), r, 1); err != nil {
+				t.Fatal(err)
+			}
+			var batch []struct {
+				Summary string `json:"summary"`
+			}
+			if err := json.Unmarshal(rec.bodies[1], &batch); err != nil {
+				t.Fatal(err)
+			}
+			if len(batch[0].Summary) > 450 || strings.Contains(batch[0].Summary, secret[:len(secret)/2]) {
+				t.Fatalf("secret prefix survived truncation (%s)", m.Pattern)
+			}
+		}
+	}
+	if count < 10 {
+		t.Fatalf("corpus not exercised: %d", count)
+	}
+}
+
 func TestReportRefusals(t *testing.T) {
 	for _, status := range []int{301, 302, 400, 401, 500} {
 		rec := &recorder{status: status}
