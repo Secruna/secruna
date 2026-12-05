@@ -8,6 +8,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -110,6 +111,37 @@ func TestCommandCases(t *testing.T) {
 	if err := coveredFlags(flags, runs); err != nil {
 		t.Fatal(err)
 	}
+	// Negative control, last because it removes the fixture policy: without the
+	// approver-routed policy, guard status no longer reports it and the dry run
+	// of guard apply refuses, so each guard case proves the policy was read.
+	t.Run("guard commands without the fixture policy", func(t *testing.T) {
+		if err := os.Remove(filepath.Join(dir, "home", ".secruna", "policy.yaml")); err != nil {
+			t.Fatal(err)
+		}
+		status, err := cases("guard status")
+		if err != nil {
+			t.Fatal(err)
+		}
+		apply, err := cases("guard apply")
+		if err != nil {
+			t.Fatal(err)
+		}
+		reads := 0
+		for _, command := range append(status, apply...) {
+			if !slices.Contains(command.args, "--json") && !slices.Contains(command.args, "--dry-run") {
+				continue // a usage refusal or the limits table: no policy is read
+			}
+			reads++
+			var out, errOut bytes.Buffer
+			code := cli.Run(ctx, command.args, &out, &errOut, cli.Build{Version: "0.0.0-test", Commit: "unknown", Date: "unknown"})
+			if code == command.code && command.complete(out.String()+errOut.String()) {
+				t.Errorf("secruna %s passes without the approver-routed policy", strings.Join(command.args, " "))
+			}
+		}
+		if reads != 2 {
+			t.Fatalf("%d guard cases read the policy, want 2 (status --json and apply --dry-run)", reads)
+		}
+	})
 }
 
 // withStdin feeds a scripted client to a command that reads os.Stdin through

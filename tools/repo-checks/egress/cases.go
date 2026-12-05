@@ -26,6 +26,9 @@ type invocation struct {
 	// programs are the program names this invocation runs by design
 	// (--detect-versions); empty means no program may be executed.
 	programs []string
+	// home is the SECRUNA_HOME of the traced process; empty means the
+	// fixture home. The hook gets its --home: a differing value is tampering.
+	home string
 }
 
 // executionNote is the transcript line that the execution check of inv
@@ -88,7 +91,8 @@ func cases(command string) ([]invocation, error) {
 		return []invocation{{args: []string{"guard"}, code: 2}}, nil
 	case "guard apply":
 		// Usage level: refused before any file is read or written. The dry run
-		// compiles the fixture's approver-routed policy and writes nothing.
+		// compiles the fixture's approver-routed policy and writes nothing; it
+		// refuses without a readable policy, so exit 0 proves the policy was read.
 		var probes []string
 		for _, p := range versions.Programs() {
 			probes = append(probes, p.Name)
@@ -99,8 +103,8 @@ func cases(command string) ([]invocation, error) {
 		}, nil
 	case "guard status":
 		// Local state only, in the fixture home where Guard is not installed;
-		// it reads the fixture's approver-routed policy.
-		return []invocation{{args: []string{"guard", "status", "--json"}, code: 1}, {args: []string{"guard", "status", "--limits"}, code: 0}}, nil
+		// the JSON status must name the fixture's approver-routed policy.
+		return []invocation{{args: []string{"guard", "status", "--json"}, code: 1, await: `"name": "approver-routes"`}, {args: []string{"guard", "status", "--limits"}, code: 0}}, nil
 	case "feed status":
 		return []invocation{{args: []string{"feed", "status", "--today", "2026-11-26"}, code: 0}}, nil
 	case otherInvocations:
@@ -193,7 +197,9 @@ func proxied(key string) bool {
 
 // approverPolicy is the fixture's user policy: one rule routes an Ask to
 // approvers, so the guard commands read an approver route. The device is not
-// enrolled; no command may contact Control for it.
+// enrolled; no command may contact Control for it. It is written to
+// home/.secruna/policy.yaml because the guard commands resolve their home as
+// $HOME/.secruna (HOME is the fixture home) and do not read SECRUNA_HOME.
 const approverPolicy = `version: 1
 name: approver-routes
 mode: enforce

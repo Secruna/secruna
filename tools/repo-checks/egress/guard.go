@@ -5,6 +5,7 @@ package egress
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -34,8 +35,9 @@ var hookSummary = regexp.MustCompile(`^hook corpus: ([0-9]+) payloads x ([0-9]+)
 // of policies. A policy that names approvers is refused: the local decision
 // path is the one that contacts nothing. Each process is traced like a
 // scripted case (no connection, no DNS query, no execution) and may answer
-// with 0 or block with 2. A home whose compiled cache is missing afterwards
-// means the hook never evaluated, which fails.
+// with 0 or block with 2. Afterwards each home must hold the compiled cache
+// and at least minHookPayloads logged policy decisions and nothing else, so a
+// hook that refuses payloads before the policy decides fails.
 func (d driver) hookCorpus(ctx context.Context, corpus, policies string) error {
 	payloads, err := filepath.Glob(filepath.Join(corpus, "*", "*", "*.json"))
 	if err != nil || len(payloads) < minHookPayloads {
@@ -74,11 +76,7 @@ func (d driver) hookCorpus(ctx context.Context, corpus, policies string) error {
 				return fmt.Errorf("hook %s %s: %w", name, rel, err)
 			}
 			parts := strings.Split(rel, "/")
-			inv := invocation{
-				args:  []string{"guard", "hook", "--client", parts[0], "--event", parts[1], "--home", home},
-				codes: []int{2}, stdin: body,
-			}
-			if _, err := quiet.trace(ctx, inv, ""); err != nil {
+			if _, err := quiet.trace(ctx, hookInvocation(parts[0], parts[1], home, body), ""); err != nil {
 				return fmt.Errorf("hook %s %s: %w", name, rel, err)
 			}
 			if _, err := fmt.Fprintf(d.out, "hook: %s %s: %s\n", name, rel, hookNote); err != nil {
@@ -88,9 +86,58 @@ func (d driver) hookCorpus(ctx context.Context, corpus, policies string) error {
 		if _, err := os.Stat(filepath.Join(home, "state", "compiled", "index.json")); err != nil {
 			return fmt.Errorf("hook never compiled policy %s", name)
 		}
+		decisions, err := hookDecisions(ctx, home)
+		if err != nil {
+			return fmt.Errorf("hook log of policy %s: %w", name, err)
+		}
+		if decisions < minHookPayloads {
+			return fmt.Errorf("hook logged %d local decisions under policy %s, fewer than %d", decisions, name, minHookPayloads)
+		}
 	}
 	_, err = fmt.Fprintf(d.out, "hook corpus: %d payloads x %d policies without approver routes: 0 connections, 0 DNS queries\n", len(payloads), len(files))
 	return err
+}
+
+// hookInvocation is one traced hook run: the registration's command line, the
+// payload on stdin and SECRUNA_HOME equal to --home, so the hook evaluates the
+// payload instead of recording env_redirect. It may answer with 0 or block
+// with 2; the event log proves that the policy decided.
+func hookInvocation(client, event, home, payload string) invocation {
+	return invocation{
+		args:  []string{"guard", "hook", "--client", client, "--event", event, "--home", home},
+		codes: []int{2}, stdin: payload, home: home,
+	}
+}
+
+// hookDecisions counts the policy decisions in the event log of a hook home.
+// Every record must be a guard.decision without a failure member: a failure
+// rule answer, an env_redirect finding, an error or an unparsable line fails.
+func hookDecisions(ctx context.Context, home string) (int, error) {
+	files, err := filepath.Glob(filepath.Join(home, "events", "*.jsonl"))
+	if err != nil {
+		return 0, fmt.Errorf("event log: %w", err)
+	}
+	decisions := 0
+	for _, file := range files {
+		text, err := readBounded(ctx, file)
+		if err != nil {
+			return 0, err
+		}
+		for _, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+			var rec struct {
+				Type    string          `json:"type"`
+				Failure json.RawMessage `json:"failure"`
+			}
+			if line == "" {
+				continue
+			}
+			if err := json.Unmarshal([]byte(line), &rec); err != nil || rec.Type != "guard.decision" || rec.Failure != nil {
+				return 0, fmt.Errorf("unexpected hook record in %s", filepath.Base(file))
+			}
+			decisions++
+		}
+	}
+	return decisions, nil
 }
 
 // proxied traces a scripted case with HTTPS_PROXY set to a recording proxy

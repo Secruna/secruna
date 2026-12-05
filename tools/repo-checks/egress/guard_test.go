@@ -24,13 +24,21 @@ const (
 	realPolicies = "../../../policies"
 )
 
+// Event log lines as the real hook appends them to <home>/events/<day>.jsonl (shortened to the members the gate reads).
+const (
+	decisionRecord = `{"type":"guard.decision","decision":"ask","mode":"observe","native_event":"PreToolUse"}`
+	failureRecord  = `{"type":"guard.decision","decision":"blocked","rule_id":"builtin/internal-error","failure":{"kind":"input_invalid"}}`
+	tamperRecord   = `{"type":"guard.tamper.detected","findings":[{"key":"SECRUNA_HOME","state":"env_redirect"}]}`
+)
+
 // fakeHook stands in for the traced hook: it checks the command line and the home that the driver prepared, records
-// the call, writes the compiled cache that a real hook leaves behind, and fails the payloads named in leak the way
-// checkTrace fails a connection.
+// the call, writes the compiled cache that a real hook leaves behind, appends record (if set) to the home's event log
+// as the real hook logs its decision, and fails the payloads named in leak the way checkTrace fails a connection.
 type fakeHook struct {
 	calls   []string
 	leak    string
 	compile bool
+	record  string
 }
 
 func (f *fakeHook) trace(_ context.Context, args []string, expected int, proxy string) (string, error) {
@@ -53,6 +61,20 @@ func (f *fakeHook) trace(_ context.Context, args []string, expected int, proxy s
 			return "", err
 		}
 		if err := os.WriteFile(filepath.Join(dir, "index.json"), []byte("{}"), 0o600); err != nil {
+			return "", err
+		}
+	}
+	if f.record != "" {
+		dir := filepath.Join(home, "events")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", err
+		}
+		log, err := os.OpenFile(filepath.Join(dir, "2026-12-05.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = log.Close() }()
+		if _, err := log.WriteString(f.record + "\n"); err != nil {
 			return "", err
 		}
 	}
@@ -89,7 +111,7 @@ func TestHookCorpusZeroConnections(t *testing.T) {
 		t.Fatalf("no policies: %v", err)
 	}
 	var out bytes.Buffer
-	hook := &fakeHook{compile: true}
+	hook := &fakeHook{compile: true, record: decisionRecord}
 	d := driver{dir: t.TempDir(), out: &out, traceCommand: hook.trace}
 	if err := d.hookCorpus(context.Background(), realCorpus, realPolicies); err != nil {
 		t.Fatal(err)
@@ -138,12 +160,18 @@ func TestHookCorpusNegativeControls(t *testing.T) {
 		name, corpus, policies, want string
 		hook                         *fakeHook
 	}{
-		{"connection on one payload", realCorpus, realPolicies, "connection or DNS attempt: 192.0.2.53", &fakeHook{leak: "yes", compile: true}},
-		{"corpus below the minimum", small, realPolicies, "fewer than 180", &fakeHook{compile: true}},
-		{"missing corpus", filepath.Join(small, "absent"), realPolicies, "fewer than 180", &fakeHook{compile: true}},
-		{"approver routes", realCorpus, approvers, "routes to approvers", &fakeHook{compile: true}},
-		{"no policy", realCorpus, t.TempDir(), "no policy", &fakeHook{compile: true}},
-		{"policy never compiled", realCorpus, realPolicies, "never compiled", &fakeHook{}},
+		{"connection on one payload", realCorpus, realPolicies, "connection or DNS attempt: 192.0.2.53", &fakeHook{leak: "yes", compile: true, record: decisionRecord}},
+		{"corpus below the minimum", small, realPolicies, "fewer than 180", &fakeHook{compile: true, record: decisionRecord}},
+		{"missing corpus", filepath.Join(small, "absent"), realPolicies, "fewer than 180", &fakeHook{compile: true, record: decisionRecord}},
+		{"approver routes", realCorpus, approvers, "routes to approvers", &fakeHook{compile: true, record: decisionRecord}},
+		{"no policy", realCorpus, t.TempDir(), "no policy", &fakeHook{compile: true, record: decisionRecord}},
+		{"policy never compiled", realCorpus, realPolicies, "never compiled", &fakeHook{record: decisionRecord}},
+		// A hook that compiles once and then refuses every payload (invalid input, empty stdin) logs no decision.
+		{"no decision logged", realCorpus, realPolicies, "logged 0 local decisions", &fakeHook{compile: true}},
+		// A refusal of the failure rule is logged as a decision with a failure member, not as a policy decision.
+		{"failure decisions", realCorpus, realPolicies, "unexpected hook record", &fakeHook{compile: true, record: failureRecord}},
+		// A SECRUNA_HOME that differs from --home is recorded as env_redirect tampering.
+		{"env redirect", realCorpus, realPolicies, "unexpected hook record", &fakeHook{compile: true, record: tamperRecord}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
@@ -159,6 +187,44 @@ func TestHookCorpusNegativeControls(t *testing.T) {
 				t.Fatalf("the failing payload is not named: %v", err)
 			}
 		})
+	}
+}
+
+// The traced hook gets SECRUNA_HOME equal to its --home, so it evaluates the payload without an env_redirect finding;
+// every other traced command keeps the fixture home. Negative control: an invocation without a home of its own gets
+// the fixture home, which differs from the hook's --home.
+func TestHookTraceHome(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "run")
+	home := filepath.Join(dir, "hook-strict")
+	inv := hookInvocation("cursor", "beforeShellExecution", home, "{}")
+	if want := []string{"guard", "hook", "--client", "cursor", "--event", "beforeShellExecution", "--home", home}; !slices.Equal(inv.args, want) {
+		t.Fatalf("args %q, want %q", inv.args, want)
+	}
+	if inv.stdin != "{}" || !slices.Equal(inv.codes, []int{2}) {
+		t.Fatalf("payload or exit codes not set: %+v", inv)
+	}
+	secrunaHome := func(env []string) []string {
+		var got []string
+		for _, kv := range env {
+			if v, ok := strings.CutPrefix(kv, "SECRUNA_HOME="); ok {
+				got = append(got, v)
+			}
+		}
+		return got
+	}
+	if got := secrunaHome(traceEnv(dir, inv, "")); !slices.Equal(got, []string{home}) {
+		t.Fatalf("hook SECRUNA_HOME %q, want exactly %q", got, home)
+	}
+	other := invocation{args: []string{"guard", "status", "--json"}, code: 1}
+	if got := secrunaHome(traceEnv(dir, other, "127.0.0.1:1234")); !slices.Equal(got, []string{filepath.Join(dir, "home")}) {
+		t.Fatalf("command SECRUNA_HOME %q, want the fixture home", got)
+	}
+	if got := secrunaHome(traceEnv(dir, invocation{args: inv.args}, "")); slices.Equal(got, []string{home}) {
+		t.Fatal("negative control: an invocation without its own home must not get the hook's --home")
+	}
+	if env := traceEnv(dir, other, "127.0.0.1:1234"); !slices.Contains(env, "HTTPS_PROXY=http://127.0.0.1:1234") {
+		t.Fatalf("proxy not set: %q", env)
 	}
 }
 

@@ -256,10 +256,7 @@ func (d driver) trace(ctx context.Context, inv invocation, proxy string) (string
 	cmd := exec.CommandContext(ctx, "sh", append(bounded, argv...)...)
 	cmd.WaitDelay = time.Second
 	cmd.Dir = d.dir
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "GODEBUG=netdns=go", "HOME=" + filepath.Join(d.dir, "home"), "XDG_CONFIG_HOME=" + filepath.Join(d.dir, "config"), "SECRUNA_HOME=" + filepath.Join(d.dir, "home"), "TMPDIR=" + filepath.Join(d.dir, "tmp")}
-	if proxy != "" {
-		cmd.Env = append(cmd.Env, "HTTPS_PROXY=http://"+proxy)
-	}
+	cmd.Env = traceEnv(d.dir, inv, proxy)
 	output := newCappedBuffer(inv.await)
 	cmd.Stdout, cmd.Stderr = output, output
 	err := runScripted(ctx, cmd, inv, output)
@@ -299,6 +296,20 @@ func (d driver) trace(ctx context.Context, inv invocation, proxy string) (string
 		return "", fmt.Errorf("write log: %w", err)
 	}
 	return output.String(), nil
+}
+
+// traceEnv is the whole environment of a traced command below dir: the
+// fixture home, or inv.home as SECRUNA_HOME, and the recording proxy if set.
+func traceEnv(dir string, inv invocation, proxy string) []string {
+	home := inv.home
+	if home == "" {
+		home = filepath.Join(dir, "home")
+	}
+	env := []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "GODEBUG=netdns=go", "HOME=" + filepath.Join(dir, "home"), "XDG_CONFIG_HOME=" + filepath.Join(dir, "config"), "SECRUNA_HOME=" + home, "TMPDIR=" + filepath.Join(dir, "tmp")}
+	if proxy != "" {
+		env = append(env, "HTTPS_PROXY=http://"+proxy)
+	}
+	return env
 }
 
 // straceArgv follows forks into one file. -q keeps attach messages off the
