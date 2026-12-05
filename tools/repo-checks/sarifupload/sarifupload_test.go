@@ -214,6 +214,45 @@ func TestCheck(t *testing.T) {
 	}
 }
 
+// The re-upload verdict says "yes" only when the re-upload added an alert or
+// renumbered one. An alert that disappeared without a new one is no evidence of
+// duplicates either way: "not-assessed", never "no".
+func TestReuploadVerdict(t *testing.T) {
+	t.Parallel()
+
+	expected := []Finding{
+		{RuleID: "SCN-608", Path: "a.yml", StartLine: 12},
+		{RuleID: "SCN-601", Path: "a.yml", StartLine: 17},
+	}
+	first := []Alert{alert(1, "open", "SCN-608", "a.yml", 12), alert(2, "open", "SCN-601", "a.yml", 17)}
+
+	tests := []struct {
+		name   string
+		first  []Alert
+		second []Alert
+		want   string
+	}{
+		{name: "same alerts", first: first, second: first, want: "no"},
+		{name: "an alert disappeared", first: first, second: first[:1], want: "not-assessed"},
+		{name: "every alert disappeared", first: first, second: []Alert{}, want: "not-assessed"},
+		{name: "a duplicate alert", first: first, second: append([]Alert{alert(3, "open", "SCN-601", "a.yml", 17)}, first...), want: "yes"},
+		{name: "a renumbered alert", first: first, second: []Alert{alert(1, "open", "SCN-608", "a.yml", 12), alert(3, "open", "SCN-601", "a.yml", 17)}, want: "yes"},
+		{name: "one disappeared, one renumbered", first: first, second: []Alert{alert(3, "open", "SCN-601", "a.yml", 17)}, want: "yes"},
+		{name: "the first upload failed", first: first[:1], second: first, want: "not-assessed"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			session := Session{First: test.first, Second: test.second, Moved: first}
+			if got := Check(expected, session, Move{Path: "b.yml", Lines: 1}).ReuploadDuplicate; got != test.want {
+				t.Errorf("ReuploadDuplicate = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 // Absent, empty or unparsable input never passes: exit 2.
 func TestFailsClosed(t *testing.T) {
 	t.Parallel()

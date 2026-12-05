@@ -72,7 +72,8 @@ push() {
 
 scan() {
 	local status=0
-	"$secruna" scan --deterministic --fail-on none --output "sarif=$1" "$repo" > /dev/null || status=$?
+	# The scanner gets no token: it needs none, and it is the binary of the commit under test.
+	env -u GH_TOKEN "$secruna" scan --deterministic --fail-on none --output "sarif=$1" "$repo" > /dev/null || status=$?
 	if [ "$status" -ne 0 ]; then
 		echo "sarif-upload: secruna scan exited with $status" >&2
 		exit 1

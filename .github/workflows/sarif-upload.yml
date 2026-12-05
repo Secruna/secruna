@@ -14,10 +14,12 @@
 # skipped, never green: only a successful `upload` counts for the release checklist.
 #
 # Secrets: SARIF_TEST_TOKEN lives in the environment sarif-upload, which the owner restricts to the
-# branch main. The token is a fine-grained token on the test repository only (code-scanning alerts and
-# contents, read and write; the fine-grained form of the security_events scope; administration, read, so
-# that live.sh can refuse to push while GitHub Actions is enabled there: the fixture holds a deliberately
-# vulnerable pull_request_target workflow that must never be live). This workflow has no
+# branch main. The token is a fine-grained token on the test repository only, with three permissions:
+# code-scanning alerts, read and write (the fine-grained form of the security_events scope); contents,
+# read and write (beyond security_events: live.sh force-pushes the fixture so that the uploaded commit
+# exists); administration, read (beyond security_events: live.sh refuses to push while GitHub Actions is
+# enabled there, because the fixture holds a deliberately vulnerable pull_request_target workflow that must
+# never be live). live.sh removes the token from the environment of `secruna scan`. This workflow has no
 # pull_request trigger, so no job that a pull request starts can read it (sdl.md §2.3, rule W8).
 # The upload goes through the REST API, not through github/codeql-action/upload-sarif: that action
 # uploads only to the repository the job runs in, and rule W3 refuses it in workflows for now.
@@ -107,11 +109,22 @@ jobs:
     environment: sarif-upload
     permissions:
       contents: read
+    env:
+      GOTOOLCHAIN: local
     steps:
-      - name: Harden the runner (audit egress)
+      # The job holds SARIF_TEST_TOKEN: egress is blocked except GitHub and the Go toolchain hosts.
+      - name: Harden the runner (block egress)
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
         with:
-          egress-policy: audit
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            go.dev:443
+            dl.google.com:443
+            storage.googleapis.com:443
+            proxy.golang.org:443
+            sum.golang.org:443
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

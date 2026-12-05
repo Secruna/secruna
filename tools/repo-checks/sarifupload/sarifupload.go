@@ -100,7 +100,7 @@ type Move struct {
 // Result is the outcome of Check: the problems of the three steps in step
 // order, sorted within a step, and the two behaviours scan-engine.md §6.1
 // marks UNVERIFIED ("yes", "no" or "not-assessed" when the first upload
-// already failed).
+// already failed or, for duplicates, the re-upload only lost alerts).
 type Result struct {
 	Problems          []string
 	FirstAlerts       int
@@ -164,9 +164,9 @@ func ParseSession(content []byte) (Session, error) {
 
 // match pairs each open alert of the tool with an expected finding at the same
 // rule, path and line, lowest alert number first. It returns the alert numbers
-// per finding (in the order of expected), the problems, and the number of open
-// alerts of the tool.
-func match(step string, expected []Finding, alerts []Alert) ([]int, []string, int) {
+// per finding (in the order of expected), the problems, the number of open
+// alerts of the tool and the number of those that match no finding.
+func match(step string, expected []Finding, alerts []Alert) ([]int, []string, int, int) {
 	open := make([]Alert, 0, len(alerts))
 
 	for _, a := range alerts {
@@ -181,6 +181,8 @@ func match(step string, expected []Finding, alerts []Alert) ([]int, []string, in
 
 	var problems []string
 
+	extra := 0
+
 	for _, a := range open {
 		found := false
 
@@ -193,6 +195,7 @@ func match(step string, expected []Finding, alerts []Alert) ([]int, []string, in
 		}
 
 		if !found {
+			extra++
 			problems = append(problems, fmt.Sprintf("%s: alert %d %s matches no expected finding", step, a.Number, a.finding()))
 		}
 	}
@@ -205,7 +208,7 @@ func match(step string, expected []Finding, alerts []Alert) ([]int, []string, in
 
 	sort.Strings(problems)
 
-	return numbers, problems, len(open)
+	return numbers, problems, len(open), extra
 }
 
 // sameNumbers reports a finding whose alert number differs from the first
@@ -227,12 +230,13 @@ func sameNumbers(step string, expected []Finding, first, numbers []int) []string
 // Check compares the session with the expected findings; move tells which
 // lines the moved-line commit inserted.
 func Check(expected []Finding, session Session, move Move) Result {
-	firstNumbers, problems, firstCount := match("first upload", expected, session.First)
+	firstNumbers, problems, firstCount, _ := match("first upload", expected, session.First)
 	result := Result{FirstAlerts: firstCount, ReuploadDuplicate: "not-assessed", MovedKeptIdentity: "not-assessed"}
 	firstOK := len(problems) == 0
 
-	secondNumbers, secondProblems, secondCount := match("re-upload", expected, session.Second)
-	secondProblems = append(secondProblems, sameNumbers("re-upload", expected, firstNumbers, secondNumbers)...)
+	secondNumbers, secondProblems, _, secondExtra := match("re-upload", expected, session.Second)
+	renumbered := sameNumbers("re-upload", expected, firstNumbers, secondNumbers)
+	secondProblems = append(secondProblems, renumbered...)
 
 	shifted := make([]Finding, len(expected))
 	for i, finding := range expected {
@@ -243,17 +247,31 @@ func Check(expected []Finding, session Session, move Move) Result {
 		shifted[i] = finding
 	}
 
-	movedNumbers, movedProblems, _ := match("moved line", shifted, session.Moved)
+	movedNumbers, movedProblems, _, _ := match("moved line", shifted, session.Moved)
 	movedProblems = append(movedProblems, sameNumbers("moved line", shifted, firstNumbers, movedNumbers)...)
 
 	if firstOK {
-		result.ReuploadDuplicate = yesNo(secondCount > firstCount || len(secondProblems) != 0)
+		result.ReuploadDuplicate = reuploadVerdict(secondExtra+len(renumbered), len(secondProblems))
 		result.MovedKeptIdentity = yesNo(len(movedProblems) == 0)
 	}
 
 	result.Problems = append(append(problems, secondProblems...), movedProblems...)
 
 	return result
+}
+
+// reuploadVerdict: duplicates are proven by an added or a renumbered alert. A
+// re-upload that only lost alerts proves nothing about them: "not-assessed",
+// never "no".
+func reuploadVerdict(addedOrRenumbered, problems int) string {
+	switch {
+	case addedOrRenumbered != 0:
+		return "yes"
+	case problems != 0:
+		return "not-assessed"
+	default:
+		return "no"
+	}
 }
 
 func yesNo(value bool) string {
