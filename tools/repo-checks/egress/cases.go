@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+
+	"github.com/secruna/secruna/internal/scan/versions"
 )
 
 type invocation struct {
@@ -19,6 +22,18 @@ type invocation struct {
 	// then are sent in order, each once the output awaited before it has
 	// appeared; SCAN_ID in a step stands for the scan_id of the output so far.
 	then []step
+	// programs are the program names this invocation runs by design
+	// (--detect-versions); empty means no program may be executed.
+	programs []string
+}
+
+// executionNote is the transcript line that the execution check of inv
+// proves: zero executions, or only the documented clients.
+func executionNote(inv invocation) string {
+	if len(inv.programs) == 0 {
+		return "0 subsequent program executions"
+	}
+	return "program executions limited to documented clients: " + strings.Join(inv.programs, ", ")
 }
 
 // step is one later request of a scripted client and the output it awaits.
@@ -141,7 +156,13 @@ func cases(command string) ([]invocation, error) {
 			{"--output", "json=result.json", "--output", "sarif=result.sarif", "--output", "md=result.md", "--output", "table=result.txt"},
 		} {
 			args := []string{"scan", "repo", "--fail-on", "none", "--today", "2026-11-26"}
-			result = append(result, invocation{args: append(args, flags...)})
+			inv := invocation{args: append(args, flags...)}
+			if slices.Contains(flags, "--detect-versions") {
+				for _, p := range versions.Programs() {
+					inv.programs = append(inv.programs, p.Name)
+				}
+			}
+			result = append(result, inv)
 		}
 		return result, nil
 	default:

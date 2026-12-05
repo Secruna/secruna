@@ -29,7 +29,7 @@ func TestEgressTranscript(t *testing.T) {
 				note = " outside the recording proxy"
 			}
 			lines = append(lines, "case: secruna "+strings.Join(c.args, " ")+": 0 connections"+note)
-			lines = append(lines, "case: secruna "+strings.Join(c.args, " ")+": 0 subsequent program executions")
+			lines = append(lines, "case: secruna "+strings.Join(c.args, " ")+": "+executionNote(c))
 		}
 	}
 	lines = append(lines, "secruna feed update: recorded hosts example.com:443 (documented)")
@@ -40,6 +40,7 @@ func TestEgressTranscript(t *testing.T) {
 	}{
 		{"complete", complete, 0},
 		{"missing executions", strings.ReplaceAll(complete, "0 subsequent program executions", "unassessed executions"), 1},
+		{"undocumented client allowance", strings.ReplaceAll(complete, "documented clients: claude,", "documented clients: sh, claude,"), 1},
 		{"help only", "secruna --help: 0 connections\nsecruna scan --help: 0 connections\n", 1},
 		{"discovery cannot replace scripted help", strings.ReplaceAll(complete, "case: secruna --help", "secruna --help"), 1},
 		{"no proxy recording", strings.Join(lines[:len(lines)-1], "\n") + "\n", 1},

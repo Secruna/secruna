@@ -266,7 +266,7 @@ func (d driver) trace(ctx context.Context, inv invocation, proxy string) (string
 	if readErr != nil {
 		return "", fmt.Errorf("trace unavailable: %w", readErr)
 	}
-	network, execErr := checkExecutions(text, d.binary)
+	network, execErr := checkExecutions(text, d.binary, inv.programs)
 	if execErr != nil {
 		return "", fmt.Errorf("secruna %s: %w", strings.Join(args, " "), execErr)
 	}
@@ -294,7 +294,7 @@ func (d driver) trace(ctx context.Context, inv invocation, proxy string) (string
 	if _, err := fmt.Fprintf(d.out, "%ssecruna %s: 0 connections%s\n", prefix, strings.Join(args, " "), proxyNote(proxy)); err != nil {
 		return "", fmt.Errorf("write log: %w", err)
 	}
-	if _, err := fmt.Fprintf(d.out, "%ssecruna %s: 0 subsequent program executions\n", prefix, strings.Join(args, " ")); err != nil {
+	if _, err := fmt.Fprintf(d.out, "%ssecruna %s: %s\n", prefix, strings.Join(args, " "), executionNote(inv)); err != nil {
 		return "", fmt.Errorf("write log: %w", err)
 	}
 	return output.String(), nil

@@ -45,7 +45,7 @@ func verifyLog(ctx context.Context, privacy, path string) error {
 		}
 		for _, command := range commands {
 			name := "secruna " + strings.Join(command.args, " ")
-			if !slices.Contains(lines, "case: "+name+": 0 subsequent program executions") {
+			if !slices.Contains(lines, "case: "+name+": "+executionNote(command)) {
 				return fmt.Errorf("missing execution trace: %s", name)
 			}
 			if !slices.Contains(lines, "case: "+name+": 0 connections"+note) {

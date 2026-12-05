@@ -61,26 +61,28 @@ func TestPRBaseWeakening(t *testing.T) {
 
 func TestPRBaseInvalid(t *testing.T) {
 	good := manifestText("", presence(RepoConfigPath, false))
-	for _, tc := range []struct{ name, manifest, file string }{
-		{"missing", "", ""},
-		{"syntax", "{", ""},
-		{"schema", strings.Replace(good, "pr-base/v1", "pr-base/v2", 1), ""},
-		{"object name", strings.Replace(good, strings.Repeat("a", 40), "no", 1), ""},
-		{"parent", manifestText("", presence(RepoConfigPath, false), presence("../x", false)), ""},
-		{"absolute", manifestText("", presence(RepoConfigPath, false), presence("/x", false)), ""},
-		{"unclean", manifestText("", presence(RepoConfigPath, false), presence(".secruna/rules/a/../x", false)), ""},
-		{"outside", manifestText("", presence(RepoConfigPath, false), presence("other", false)), ""},
-		{"duplicate", manifestText("", presence(RepoConfigPath, false), presence(RepoConfigPath, false)), ""},
-		{"missing copy", manifestText("", presence(RepoConfigPath, true)), ""},
-		{"contradiction", good, RepoConfigPath},
-		{"incomplete rules", good, ".secruna/rules/a.yaml"},
-		{"missing config entry", manifestText("", presence(".secruna/rules/a.yaml", false)), ""},
-		{"missing baseline entry", manifestText("baseline.json", presence(RepoConfigPath, false)), ""},
-		{"missing present", manifestText("", map[string]any{"path": RepoConfigPath}), ""},
-		{"duplicate key", strings.Replace(good, `"schema":`, `"schema":"secruna.pr-base/v1","schema":`, 1), ""},
-		{"unknown key", strings.Replace(good, `"base":`, `"unknown":true,"base":`, 1), ""},
-		{"size bomb", strings.Repeat(" ", 5<<20) + good, ""},
-		{"depth bomb", strings.Repeat("[", 140) + strings.Repeat("]", 140), ""},
+	for _, tc := range []struct{ name, manifest, file, want string }{
+		{"missing", "", "", "manifest is missing"},
+		{"syntax", "{", "", "manifest is not valid bounded JSON"},
+		{"schema", strings.Replace(good, "pr-base/v1", "pr-base/v2", 1), "", "does not match secruna.pr-base/v1"},
+		{"object name", strings.Replace(good, strings.Repeat("a", 40), "no", 1), "", "does not match secruna.pr-base/v1"},
+		{"parent", manifestText("", presence(RepoConfigPath, false), presence("../x", false)), "", "pr-base path is unsafe"},
+		{"parent baseline", manifestText("../x", presence(RepoConfigPath, false), presence("../x", false)), "", "baseline path is unsafe"},
+		{"absolute", manifestText("", presence(RepoConfigPath, false), presence("/x", false)), "", "pr-base path is unsafe"},
+		{"unclean", manifestText("", presence(RepoConfigPath, false), presence(".secruna/rules/a/../x", false)), "", "pr-base path is unsafe"},
+		{"format character", manifestText("", presence(RepoConfigPath, false), presence(".secruna/rules/a\u202eb", false)), "", "pr-base path is unsafe"},
+		{"outside", manifestText("", presence(RepoConfigPath, false), presence("other", false)), "", "outside the watched set"},
+		{"duplicate", manifestText("", presence(RepoConfigPath, false), presence(RepoConfigPath, false)), "", "duplicate path"},
+		{"missing copy", manifestText("", presence(RepoConfigPath, true)), "", "listed file is absent from the directory"},
+		{"contradiction", good, RepoConfigPath, "absent entry has a file in the directory"},
+		{"incomplete rules", good, ".secruna/rules/a.yaml", "rule inventory is incomplete"},
+		{"missing config entry", manifestText("", presence(".secruna/rules/a.yaml", false)), "", "lacks the configuration entry"},
+		{"missing baseline entry", manifestText("baseline.json", presence(RepoConfigPath, false)), "", "lacks the selected baseline entry"},
+		{"missing present", manifestText("", map[string]any{"path": RepoConfigPath}), "", "does not match secruna.pr-base/v1"},
+		{"duplicate key", strings.Replace(good, `"schema":`, `"schema":"secruna.pr-base/v1","schema":`, 1), "", "manifest is not valid bounded JSON"},
+		{"unknown key", strings.Replace(good, `"base":`, `"unknown":true,"base":`, 1), "", "does not match secruna.pr-base/v1"},
+		{"size bomb", strings.Repeat(" ", 5<<20) + good, "", "manifest is unreadable, nonregular or oversized"},
+		{"depth bomb", strings.Repeat("[", 140) + strings.Repeat("]", 140), "", "manifest is not valid bounded JSON"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -90,15 +92,49 @@ func TestPRBaseInvalid(t *testing.T) {
 			if tc.file != "" {
 				prWrite(t, dir, tc.file, "bytes")
 			}
-			if got, err := LoadPRBase(t.Context(), dir); err == nil || got != nil {
-				t.Fatalf("accepted: %+v %v", got, err)
+			got, err := LoadPRBase(t.Context(), dir)
+			if err == nil || got != nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %+v, error %v, want %q", got, err, tc.want)
 			}
 		})
 	}
 }
 
+func TestPRRelative(t *testing.T) {
+	for name, ok := range map[string]bool{
+		".secruna/scan.yaml": true, "baseline.json": true, ".secruna/rules/é.yaml": true,
+		"": false, ".": false, "..": false, "../x": false, "/x": false, "a//b": false, "a/./b": false,
+		"a\\b": false, "c:x": false, "a\x00b": false, "a\nb": false, "a\u202eb": false, "a\u2066b": false,
+		"a\u200bb": false, "a\ufeffb": false, "a\U000e0041b": false, "a\u2028b": false, "a\xffb": false,
+		strings.Repeat("a", 1025): false,
+	} {
+		if prRelative(name) != ok {
+			t.Errorf("prRelative(%q) = %v", name, !ok)
+		}
+	}
+}
+
+func TestPRBaseHeadFormatCharacter(t *testing.T) {
+	base, head := t.TempDir(), t.TempDir()
+	prWrite(t, head, ".secruna/rules/a\u202egnp.yaml", "x")
+	prWrite(t, base, ".secruna-pr-base", manifestText("", presence(RepoConfigPath, false)))
+	got, err := LoadPRBase(t.Context(), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := got.Changed(t.Context(), head); err == nil || changed != nil || !strings.Contains(err.Error(), "rules path is unsafe") {
+		t.Fatalf("changed %q, error %v", changed, err)
+	}
+}
+
 func TestPRBaseConfinedAndLimited(t *testing.T) {
-	for _, kind := range []string{"escape", "config size", "rule size", "depth", "canceled"} {
+	for kind, want := range map[string]string{
+		"escape":      "listed copy is unreadable, nonregular or oversized",
+		"config size": "listed copy is unreadable, nonregular or oversized",
+		"rule size":   "listed copy is unreadable, nonregular or oversized",
+		"depth":       "rules walk limit reached",
+		"canceled":    context.Canceled.Error(),
+	} {
 		t.Run(kind, func(t *testing.T) {
 			dir := t.TempDir()
 			entries := []map[string]any{presence(RepoConfigPath, true)}
@@ -128,8 +164,8 @@ func TestPRBaseConfinedAndLimited(t *testing.T) {
 				ctx, cancel = context.WithCancel(ctx)
 				cancel()
 			}
-			if _, err := LoadPRBase(ctx, dir); err == nil {
-				t.Fatal("accepted unsafe input")
+			if _, err := LoadPRBase(ctx, dir); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("error %v, want %q", err, want)
 			}
 		})
 	}

@@ -55,6 +55,18 @@ func TestEgressLocalRunner(t *testing.T) {
 			t.Errorf("missing step %d was not detected", i)
 		}
 	}
+	// The child-execution negative control is not a CI step yet; the local
+	// runner must keep its build, its failure branch and both checks.
+	for _, command := range []string{
+		"-o .cache/bin/secruna-execleak ./tools/repo-checks/egress/testdata/execleak",
+		"echo 'execleak was not detected'\n  exit 1",
+		"grep -F -- '--pr-base-dir' .cache/execleak.log",
+		"grep -F 'subsequent program execution attempt' .cache/execleak.log",
+	} {
+		if !strings.Contains(string(script), command) {
+			t.Errorf("local runner lacks the child-execution control: %q", command)
+		}
+	}
 	for _, command := range []string{
 		"-verify-log .cache/egress.log",
 		"-verify-log .cache/egress-offline.log",

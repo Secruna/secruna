@@ -46,14 +46,20 @@ type prManifest struct {
 // LoadPRBase validates the manifest and complete base inventory, then reads
 // bounded copies through os.Root (§2.5). No later consumer reopens a copy.
 func LoadPRBase(ctx context.Context, dir string) (*PRBase, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, invalid("pr-base directory cannot be opened")
 	}
 	defer func() { _ = root.Close() }()
 	raw, err := prRead(ctx, root, prManifestPath)
-	if err != nil || raw == nil {
-		return nil, invalid("pr-base manifest is missing, unreadable or oversized")
+	if err != nil {
+		return nil, invalid("pr-base manifest is unreadable, nonregular or oversized")
+	}
+	if raw == nil {
+		return nil, invalid("pr-base manifest is missing")
 	}
 	m, err := parsePRManifest(ctx, raw)
 	if err != nil {
@@ -68,8 +74,11 @@ func LoadPRBase(ctx context.Context, dir string) (*PRBase, error) {
 	}
 	for _, entry := range m.Files {
 		name := entry.Path
-		if !prRelative(name) || (name != RepoConfigPath && name != m.Baseline && !strings.HasPrefix(name, prRulesPath+"/")) {
-			return nil, invalid("pr-base path is unsafe or outside the watched set")
+		if !prRelative(name) {
+			return nil, invalid("pr-base path is unsafe")
+		}
+		if name != RepoConfigPath && name != m.Baseline && !strings.HasPrefix(name, prRulesPath+"/") {
+			return nil, invalid("pr-base path is outside the watched set")
 		}
 		if _, ok := out.files[name]; ok {
 			return nil, invalid("pr-base inventory contains a duplicate path")
@@ -78,8 +87,11 @@ func LoadPRBase(ctx context.Context, dir string) (*PRBase, error) {
 		if err != nil {
 			return nil, invalid("pr-base listed copy is unreadable, nonregular or oversized")
 		}
-		if (data != nil) != entry.Present {
-			return nil, invalid("pr-base listed copy contradicts its presence entry")
+		if entry.Present && data == nil {
+			return nil, invalid("pr-base listed file is absent from the directory")
+		}
+		if !entry.Present && data != nil {
+			return nil, invalid("pr-base absent entry has a file in the directory")
 		}
 		out.files[name] = data
 	}
@@ -154,11 +166,16 @@ func (b *PRBase) Changed(ctx context.Context, head string) ([]string, error) {
 	return changed, nil
 }
 
+// prRelative accepts a clean relative slash path. Control, format (bidi,
+// zero-width, tag) and line or paragraph separator characters are refused:
+// a head rule file name reaches reports as an SCN-710 path.
 func prRelative(name string) bool {
 	return name != "" && name != "." && len(name) <= 1024 && utf8.ValidString(name) && path.Clean(name) == name &&
 		!strings.HasPrefix(name, "/") && !strings.ContainsAny(name, "\\:") && name != ".." && !strings.HasPrefix(name, "../") &&
-		!strings.ContainsFunc(name, unicode.IsControl)
+		!strings.ContainsFunc(name, unsafeRune)
 }
+
+func unsafeRune(r rune) bool { return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) }
 
 func prRead(ctx context.Context, root *os.Root, name string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {

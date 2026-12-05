@@ -78,11 +78,12 @@ const maxConfigChanged = 202
 const maxConfigChangedPath = 1024
 
 // repoRelative reports whether p is a clean, repository-relative path in
-// slash form: not empty, not absolute, no .. segment, no control character.
+// slash form: not empty, not absolute, no .. segment, no control, format
+// (bidi, zero-width, tag) or line or paragraph separator character.
 func repoRelative(p string) bool {
 	return p != "" && len(p) <= maxConfigChangedPath && utf8.ValidString(p) && path.Clean(p) == p &&
 		!strings.HasPrefix(p, "/") && !strings.ContainsAny(p, "\\:") && p != ".." && !strings.HasPrefix(p, "../") &&
-		!strings.ContainsFunc(p, unicode.IsControl)
+		!strings.ContainsFunc(p, func(r rune) bool { return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) })
 }
 
 // scanFlags are the flags of secruna scan (ux §2.2, scan-engine §4.12,
@@ -450,6 +451,12 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 			changed = append(changed, paths...)
 			slices.Sort(changed)
 			changed = slices.Compact(changed)
+			if len(changed) > maxConfigChanged {
+				// The merged list keeps the --config-changed limit; refuse
+				// rather than drop paths from SCN-710.
+				_, _ = fmt.Fprintln(stderr, "secruna scan: changed scan configuration paths exceed 202")
+				return sc, ExitUsage
+			}
 		}
 
 		sel, exclude, code := selectRules(ctx, sf, all, u.Root, minSev, stderr)
