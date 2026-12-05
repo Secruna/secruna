@@ -67,7 +67,8 @@ func generatedExport(t *testing.T, key auditKey, n int) *auditExport {
 // TestAuditVerifyPropertySingleMutation (NFR-4.6, SEC-96): one random modification, payload change, removal,
 // reordering, renumbering or duplication of a record in a generated export, whose manifest is re-hashed and
 // re-signed over the changed file, always fails and names the line of the first changed record. Removing the
-// last record is reported as truncated_or_extended against the manifest's count. The export key is generated
+// last record is reported as truncated_or_extended with the line and seq of the missing record and the record
+// counts of the file and the manifest. The export key is generated
 // by the run; the generator of mutations is seeded with a constant.
 func TestAuditVerifyPropertySingleMutation(t *testing.T) {
 	t.Parallel()
@@ -116,17 +117,25 @@ func TestAuditVerifyPropertySingleMutation(t *testing.T) {
 		e.setLines(lines)
 		stdout, stderr, code := runCLI(t, "audit", "verify", e.write(t), "--keyset", keySet, "--format", "json")
 
-		var got auditWant
+		var got struct {
+			auditWant
+			Records  int `json:"records"`
+			Expected int `json:"expected"`
+		}
 		if err := json.Unmarshal([]byte(stdout), &got); err != nil {
 			t.Fatalf("check %d: output is not JSON (%v); exit %d, stderr %q", i, err, code, stderr)
+		}
+
+		tailWant := auditWant{
+			Status: "failed", Reason: "truncated_or_extended", File: auditJSONL, Line: n, ExpectedSeq: int64(n),
 		}
 
 		switch {
 		case code != 1 || got.Status != "failed":
 			t.Errorf("check %d (n %d, kind %d, pos %d): exit %d, status %q; want 1, failed", i, n, kind, p, code, got.Status)
-		case tail && got.Reason != "truncated_or_extended":
-			t.Errorf("check %d (n %d, kind %d): tail removal reported as %q", i, n, kind, got.Reason)
-		case !tail && (got.Line != wantLine || got.File != auditJSONL):
+		case tail && (got.auditWant != tailWant || got.Records != n-1 || got.Expected != n):
+			t.Errorf("check %d (n %d, kind %d): tail removal reported as %+v, %d of %d records", i, n, kind, got.auditWant, got.Records, got.Expected)
+		case got.Line != wantLine || got.File != auditJSONL:
 			t.Errorf("check %d (n %d, kind %d, pos %d): line %d of %q (%s), want line %d", i, n, kind, p, got.Line, got.File, got.Reason, wantLine)
 		}
 	}

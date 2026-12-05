@@ -88,13 +88,15 @@ func (k auditKey) seal(t testing.TB, payloadType string, doc any) []byte {
 }
 
 // auditExport is an export that the harness can change and write: the manifest and the checkpoint and anchor
-// payloads as JSON values, the file contents by name, and the key that signs on write.
+// payloads as JSON values, the file contents by name, and the key that signs on write. When cpKey is set, it
+// signs the embedded checkpoint instead and the embedded key set lists it beside key.
 type auditExport struct {
 	manifest   map[string]any
 	checkpoint map[string]any
 	anchor     map[string]any
 	files      map[string][]byte
 	key        auditKey
+	cpKey      *auditKey
 }
 
 // loadAuditExport reads the fixture into a model signed by key on write.
@@ -117,7 +119,7 @@ func loadAuditExport(t testing.TB, key auditKey) *auditExport {
 func (e *auditExport) clone(t testing.TB) *auditExport {
 	t.Helper()
 
-	c := &auditExport{files: map[string][]byte{}, key: e.key}
+	c := &auditExport{files: map[string][]byte{}, key: e.key, cpKey: e.cpKey}
 	c.manifest = auditUnmarshal(t, auditMarshal(t, e.manifest))
 	c.checkpoint = auditUnmarshal(t, auditMarshal(t, e.checkpoint))
 	c.anchor = auditUnmarshal(t, auditMarshal(t, e.anchor))
@@ -148,6 +150,16 @@ func (e *auditExport) write(t testing.TB) string {
 	dir := t.TempDir()
 	m := e.manifest
 	m["keyset"] = e.key.keySet()
+	cpKey := e.key
+
+	if e.cpKey != nil {
+		cpKey = *e.cpKey
+		ks, _ := m["keyset"].(map[string]any)
+		keys, _ := ks["keys"].([]any)
+		other, _ := cpKey.keySet()["keys"].([]any)
+		ks["keys"] = append(keys, other...)
+	}
+
 	m["keyset_sha256"] = auditDigest(auditCanon(t, m["keyset"]))
 
 	files, _ := m["files"].([]any)
@@ -159,7 +171,7 @@ func (e *auditExport) write(t testing.TB) string {
 		auditWrite(t, filepath.Join(dir, name), data)
 	}
 
-	m["checkpoint"] = json.RawMessage(e.key.seal(t, auditCheckPT, e.checkpoint))
+	m["checkpoint"] = json.RawMessage(cpKey.seal(t, auditCheckPT, e.checkpoint))
 	auditWrite(t, filepath.Join(dir, auditManifest), e.key.seal(t, auditExportPT, m))
 	auditWrite(t, filepath.Join(dir, "anchor.json"), e.key.seal(t, auditCheckPT, e.anchor))
 
@@ -174,6 +186,7 @@ type auditWant struct {
 	Line        int    `json:"line,omitempty"`
 	Seq         int64  `json:"seq,omitempty"`
 	ExpectedSeq int64  `json:"expected_seq,omitempty"`
+	Erased      int    `json:"erased_payloads,omitempty"`
 }
 
 // auditCase is one case of audit_ref.py: it prepares an export and returns the command line.
@@ -191,8 +204,9 @@ type auditEnv struct {
 	model               *auditExport
 }
 
-// auditCases are the 17 cases of audit_ref.py, in the script's order, with the status and reason it prints
-// (control-plane §11.5).
+// auditCases are the 17 cases of audit_ref.py, in the order in which its main function checks them (the
+// excerpt of its output in the design lists some cases in another order), with the status and reason it prints
+// and, for the erased payload, the erasure count it reports.
 func auditCases() []auditCase {
 	verify := func(dir string, extra ...string) []string {
 		return append([]string{"audit", "verify", dir, "--format", "json"}, extra...)
@@ -258,7 +272,7 @@ func auditCases() []auditCase {
 				l[5] = member(t, l[5], func(r map[string]any) { delete(r, "payload") })
 				return l
 			})
-		}, auditWant{Status: "ok"}, 0},
+		}, auditWant{Status: "ok", Erased: 1}, 0},
 		{"last line removed from the exported file (PRD §12.3 criterion 5)", func(t *testing.T, env auditEnv) []string {
 			dir := auditCopy(t, env.dir)
 			auditWrite(t, filepath.Join(dir, auditJSONL), []byte(strings.Join(env.model.lines()[:5], "\n")+"\n"))

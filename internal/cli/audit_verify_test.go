@@ -54,7 +54,7 @@ func TestAuditVerifyCriterion1(t *testing.T) {
 	stdout, stderr, code := runCLI(t, "audit", "verify", auditFixture, "--keyset", keySet)
 	want := `chain intact
 status     ok
-records    6 (erased payloads 0), seq 1 to 6
+records    6 (erased payloads 0), seq 1 to 6, period 2026-11-22T09:00:00.000Z to 2026-11-22T14:31:44.007Z
 head       sha256:f5d6958e27d0a984b44d322951c313a0fd87685a45d6e81070c19ea9061e674b
 checkpoint seq 6 covers the export
 anchor     not supplied

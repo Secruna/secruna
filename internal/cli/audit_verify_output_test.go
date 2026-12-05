@@ -34,9 +34,10 @@ func TestAuditVerifyOutputFormats(t *testing.T) {
 	}{
 		{"intact", []string{env.dir, "--keyset", env.keySet, "--anchor", env.anchor}, 0, map[string][]string{
 			"text": {
-				"chain intact\n", "status     ok\n", "records    6 (erased payloads 0), seq 1 to 6\n",
+				"chain intact\n", "status     ok\n",
+				"records    6 (erased payloads 0), seq 1 to 6, period 2026-11-22T09:00:00.000Z to 2026-11-22T14:31:44.007Z\n",
 				"head       " + head + "\n", "checkpoint seq 6 covers the export\n",
-				"anchor     matches the head recorded at seq 3\n",
+				"anchor     matches the head recorded at seq 3 on 2026-11-22T14:31:05.100Z\n",
 				"signature  valid (key secruna-audit-run, key set from --keyset)\n", "key set    sha256:",
 			},
 			"md": {

@@ -54,10 +54,11 @@ func (e auditInputError) Error() string { return string(e) }
 
 // auditSummary is what a verification that walked the whole export reports.
 type auditSummary struct {
-	Records        int    `json:"records"`
 	ErasedPayloads int    `json:"erased_payloads"`
 	FirstSeq       int64  `json:"first_seq"`
 	LastSeq        int64  `json:"last_seq"`
+	FromTS         string `json:"from_ts,omitempty"`
+	ToTS           string `json:"to_ts,omitempty"`
 	HeadHash       string `json:"head_hash"`
 	CheckpointSeq  int64  `json:"checkpoint_seq"`
 	Anchor         string `json:"anchor"`
@@ -76,6 +77,8 @@ type auditResult struct {
 	Line        int    `json:"line,omitempty"`
 	Seq         *int64 `json:"seq,omitempty"`
 	ExpectedSeq *int64 `json:"expected_seq,omitempty"`
+	Records     *int   `json:"records,omitempty"`  // walked records, for a result and a count mismatch
+	Expected    *int   `json:"expected,omitempty"` // the manifest's record count, for a count mismatch
 	*auditSummary
 }
 
@@ -86,8 +89,10 @@ type auditManifest struct {
 	Schema string `json:"schema"`
 	OrgID  string `json:"org_id"`
 	Range  struct {
-		FromSeq int64 `json:"from_seq"`
-		ToSeq   int64 `json:"to_seq"`
+		FromSeq int64  `json:"from_seq"`
+		ToSeq   int64  `json:"to_seq"`
+		FromTS  string `json:"from_ts"`
+		ToTS    string `json:"to_ts"`
 	} `json:"range"`
 	FirstPrevHash string          `json:"first_prev_hash"`
 	LastHash      string          `json:"last_hash"`
@@ -104,10 +109,11 @@ type auditFile struct {
 
 // auditCheckpoint is the part of secruna.checkpoint/v1 that verification reads.
 type auditCheckpoint struct {
-	Schema   string `json:"schema"`
-	OrgID    string `json:"org_id"`
-	Seq      *int64 `json:"seq"`
-	HeadHash string `json:"head_hash"`
+	Schema    string `json:"schema"`
+	OrgID     string `json:"org_id"`
+	Seq       *int64 `json:"seq"`
+	HeadHash  string `json:"head_hash"`
+	CreatedAt string `json:"created_at"`
 }
 
 // newAudit returns the audit command with its verify subcommand.
@@ -262,7 +268,7 @@ func auditVerify(target string, f auditVerifyFlags) (auditResult, error) {
 		failure.File = jsonl
 		return *failure, nil
 	case walked.Records != m.RecordCount || walked.Head.Seq != m.Range.ToSeq || walked.Head.Hash != m.LastHash:
-		return auditFail("truncated_or_extended"), nil
+		return truncated(walked.Records, m, jsonl), nil
 	}
 
 	// (5) the embedded checkpoint covers the export.
@@ -278,8 +284,12 @@ func auditVerify(target string, f auditVerifyFlags) (auditResult, error) {
 	}
 
 	sum := &auditSummary{
-		Records: walked.Records, ErasedPayloads: walked.Erased, FirstSeq: m.Range.FromSeq, LastSeq: walked.Head.Seq,
-		HeadHash: walked.Head.Hash, CheckpointSeq: *cp.Seq, Anchor: "not supplied", KeyID: keyID, KeySet: keySetSource,
+		ErasedPayloads: walked.Erased, FirstSeq: m.Range.FromSeq, LastSeq: walked.Head.Seq, HeadHash: walked.Head.Hash,
+		CheckpointSeq: *cp.Seq, Anchor: "not supplied", KeyID: keyID, KeySet: keySetSource,
+	}
+
+	if isAuditTime(m.Range.FromTS) && isAuditTime(m.Range.ToTS) {
+		sum.FromTS, sum.ToTS = m.Range.FromTS, m.Range.ToTS
 	}
 
 	// (6) the anchor.
@@ -298,7 +308,32 @@ func auditVerify(target string, f auditVerifyFlags) (auditResult, error) {
 		status = auditSelfConsistent
 	}
 
-	return auditResult{Status: status, auditSummary: sum}, nil
+	return auditResult{Status: status, Records: &walked.Records, auditSummary: sum}, nil
+}
+
+// truncated reports a file whose walked records depart from the manifest's count, last seq or last hash, with
+// both counts (audit_ref.py) and the position: the first line after the shorter of the two (a missing record,
+// with the seq it should have, or an extra record, with its seq), or the last line when the counts agree.
+func truncated(walked int, m auditManifest, jsonl string) auditResult {
+	res := auditFail("truncated_or_extended")
+	res.File, res.Records, res.Expected = jsonl, &walked, &m.RecordCount
+
+	res.Line = min(walked, m.RecordCount) + 1
+	if walked == m.RecordCount {
+		res.Line = walked
+	}
+
+	seq := m.Range.FromSeq + int64(res.Line) - 1
+
+	switch {
+	case res.Line == 0: // no record in the file and none in the manifest
+	case walked < m.RecordCount:
+		res.ExpectedSeq = &seq
+	default:
+		res.Seq = &seq
+	}
+
+	return res
 }
 
 // compareAnchor checks the anchor against the walked export (audit_ref.py). It returns the failure and false, or
@@ -314,19 +349,24 @@ func compareAnchor(anchor *auditCheckpoint, anchorErr error, anchorHash string, 
 	seq := *anchor.Seq
 	mismatch := auditResult{Status: auditFailed, Reason: "anchor_mismatch", Seq: &seq}
 
+	matches := "matches the head recorded at seq " + strconv.FormatInt(seq, 10)
+	if isAuditTime(anchor.CreatedAt) {
+		matches += " on " + anchor.CreatedAt
+	}
+
 	switch {
 	case seq >= m.Range.FromSeq && seq <= m.Range.ToSeq:
 		if anchorHash != anchor.HeadHash {
 			return mismatch, false
 		}
 
-		sum.Anchor = "matches the head recorded at seq " + strconv.FormatInt(seq, 10)
+		sum.Anchor = matches
 	case seq == m.Range.FromSeq-1:
 		if anchor.HeadHash != m.FirstPrevHash {
 			return mismatch, false
 		}
 
-		sum.Anchor = "matches the record before the export (seq " + strconv.FormatInt(seq, 10) + ")"
+		sum.Anchor = matches + " (the record before the export)"
 	default:
 		sum.Anchor = "outside the exported range (not comparable)"
 	}
@@ -485,6 +525,12 @@ func isAuditFileName(name string) bool {
 	}
 
 	return strings.Trim(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") == ""
+}
+
+// isAuditTime accepts the characters of an RFC 3339 time of at most 35 bytes, so that a time from the export
+// is printed only when it cannot carry a line break, an escape sequence or Markdown.
+func isAuditTime(s string) bool {
+	return s != "" && len(s) <= 35 && strings.Trim(s, "0123456789TZ:.+-") == ""
 }
 
 func isAuditHash(s string) bool {
@@ -668,6 +714,10 @@ func (r auditResult) rows() (string, [][2]string) {
 			add("expected", "seq "+strconv.FormatInt(*r.ExpectedSeq, 10))
 		}
 
+		if r.Records != nil && r.Expected != nil {
+			add("records", fmt.Sprintf("%d in the file, %d in the manifest", *r.Records, *r.Expected))
+		}
+
 		return "verification failed", rows
 	}
 
@@ -681,8 +731,13 @@ func (r auditResult) rows() (string, [][2]string) {
 		signature = "valid only under the key set embedded in the export (key " + s.KeyID + "); signer not verified"
 	}
 
+	records := fmt.Sprintf("%d (erased payloads %d), seq %d to %d", *r.Records, s.ErasedPayloads, s.FirstSeq, s.LastSeq)
+	if s.FromTS != "" {
+		records += ", period " + s.FromTS + " to " + s.ToTS
+	}
+
 	rows = append(rows,
-		[2]string{"records", fmt.Sprintf("%d (erased payloads %d), seq %d to %d", s.Records, s.ErasedPayloads, s.FirstSeq, s.LastSeq)},
+		[2]string{"records", records},
 		[2]string{"head", s.HeadHash},
 		[2]string{"checkpoint", fmt.Sprintf("seq %d covers the export", s.CheckpointSeq)},
 		[2]string{"anchor", s.Anchor},
