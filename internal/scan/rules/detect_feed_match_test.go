@@ -152,6 +152,11 @@ func TestFeedMatchRanges(t *testing.T) {
 		{"versions-exact", nil, []string{"1.0.3", "1.0.5"}, "1.0.5", true},
 		{"versions-other", nil, []string{"1.0.3", "1.0.5"}, "1.0.4", false},
 		{"build-metadata-ignored", postmarkRange(), nil, "1.0.16+build.7", true},
+		// A bound or exact version that cannot be compared does not hide a
+		// later one that matches: the match wins over "not comparable".
+		{"bad-range-then-match", []rules.FeedRange{{Introduced: "one"}, {Introduced: "1.0.0"}}, nil, "1.0.16", true},
+		{"bad-exact-then-exact", nil, []string{"one", "1.0.16"}, "1.0.16", true},
+		{"bad-exact-then-range", postmarkRange(), []string{"one"}, "1.0.16", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -276,6 +281,13 @@ func TestFeedMatchUnknown(t *testing.T) {
 	}
 	if diff := cmp.Diff(want, na); diff != "" {
 		t.Errorf("unassessed (-want +got):\n%s", diff)
+	}
+	// A range that cannot be compared next to one that does not match is
+	// still not assessed, never "no finding".
+	mixed := feedOf(entry("SKB-2026-0012", npmPkg("bad-mixed", []rules.FeedRange{{Introduced: "one"}, {Introduced: "2.0.0"}})))
+	hits, na = feedRun(t, feedInput(mixed, server{name: "e", manager: "npm", pkg: "bad-mixed", version: "1.0.0", pinned: true}))
+	if diff := cmp.Diff([]string{"input_unparsed version not comparable"}, na); hits != nil || diff != "" {
+		t.Errorf("mixed ranges: hits %v, unassessed (-want +got):\n%s", hits, diff)
 	}
 }
 
