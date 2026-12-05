@@ -1030,6 +1030,44 @@ func TestExcludesMCPJSONFileFilter(t *testing.T) {
 	}
 }
 
+// TestExcludesMCPJSONLetFilter: a selector rule with lets runs on its plan,
+// but a command subject still leaves the SEC-12 count through a file or
+// source_kind filter only when its id is on the reviewed list fileFilterExempt.
+func TestExcludesMCPJSONLetFilter(t *testing.T) {
+	for _, tc := range []struct {
+		name, id, key, filter string
+		kind                  string
+		requires              bool
+		want                  bool
+	}{
+		{"unlisted command rule, settings files only", "SCN-999", "file", `[".claude/settings.json"]`, parse.KindCommand, false, false},
+		{"unlisted command rule, hook sources only", "SCN-999", "source_kind", `["hook"]`, parse.KindCommand, false, false},
+		{"listed command rule, settings files only", "SCN-107", "file", `[".claude/settings.json"]`, parse.KindCommand, false, true},
+		{"listed command rule, hook sources only", "SCN-107", "source_kind", `["hook"]`, parse.KindCommand, false, true},
+		{"listed command rule, filter names .mcp.json", "SCN-107", "file", `[".mcp.json"]`, parse.KindCommand, false, false},
+		{"listed command rule, no filter", "SCN-107", "", ``, parse.KindCommand, false, false},
+		{"unlisted settings rule", "SCN-999", "", ``, parse.KindSettings, false, true},
+		{"unlisted MCP rule", "SCN-999", "", ``, parse.KindMCPServer, false, false},
+		{"listed command rule with requires block", "SCN-107", "file", `[".claude/settings.json"]`, parse.KindCommand, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &rules.Rule{ID: tc.id, Match: rules.Match{Selector: &rules.Selector{
+				Subject: rules.Subject{Kind: rules.OneOrMany{Values: []string{tc.kind}}},
+				Let:     map[string]rules.Condition{"pending": {}},
+			}}}
+			if tc.key != "" {
+				r.Match.Subject.Filter = map[string]json.RawMessage{tc.key: json.RawMessage(tc.filter)}
+			}
+			if tc.requires {
+				r.Requires = &rules.Requires{Flags: []string{"detect_versions"}}
+			}
+			if diff := cmp.Diff(tc.want, excludesMCPJSON(t, r)); diff != "" {
+				t.Errorf("let rule MCP applicability (-want +got): %s", diff)
+			}
+		})
+	}
+}
+
 // TestFileFilterExemptListed: every rule on fileFilterExempt is built in and
 // its filter leaves out .mcp.json, so the list cannot go stale silently.
 func TestFileFilterExemptListed(t *testing.T) {
@@ -1120,9 +1158,17 @@ func excludesMCPJSON(t *testing.T, r *rules.Rule) bool {
 		return false
 	}
 	// A selector rule with lets and no requires block runs on its plan in
-	// production (engine.planOnly), as a branch does.
+	// production (engine.planOnly), as a branch does. A command subject
+	// still leaves the count through a filter only by review of
+	// fileFilterExempt.
 	if len(sel.Let) > 0 {
-		return r.Requires == nil && selectorExcludesMCPJSON(sel)
+		if r.Requires != nil {
+			return false
+		}
+		if _, listed := fileFilterExempt()[r.ID]; !listed && slices.Contains(sel.Subject.Kind.Values, parse.KindCommand) {
+			return false
+		}
+		return selectorExcludesMCPJSON(sel)
 	}
 	if slices.Contains(sel.Subject.Kind.Values, parse.KindMCPServer) {
 		return false

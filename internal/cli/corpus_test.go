@@ -104,6 +104,18 @@ func corpusProblems(name string, want corpusExpectation, res schema.Result) []st
 			problems = append(problems, fmt.Sprintf("missing not_assessed %s %s %s", r.RuleID, r.Unit, r.Reason))
 		}
 	}
+	// The expected records of the incident rules are the whole list: an
+	// incident rule that is also not assessed elsewhere must fail.
+	for _, n := range res.NotAssessed {
+		if !slices.Contains(incidentRules[name], n.RuleID) {
+			continue
+		}
+		if !slices.ContainsFunc(want.NotAssessed, func(r corpusRecord) bool {
+			return n.RuleID == r.RuleID && n.Unit == r.Unit && n.Reason == r.Reason
+		}) {
+			problems = append(problems, fmt.Sprintf("unexpected not_assessed %s %s %s %s", n.RuleID, n.Unit, n.Path, n.Reason))
+		}
+	}
 
 	unit := "github.com/acme/" + name
 	if name == windowsFixture {
@@ -371,6 +383,25 @@ func TestCorpusNegativeControls(t *testing.T) {
 		recorded.NotAssessed = []corpusRecord{{RuleID: "SCN-101", Unit: "github.com/acme/cve-2025-59536", Reason: "rule_skipped"}}
 		if len(corpusProblems("cve-2025-59536", recorded, res)) == 0 {
 			t.Error("a result without the expected not_assessed record passed")
+		}
+		// A result that finds an incident rule but also leaves it not
+		// assessed on another file must fail: "not_assessed: []" means none.
+		full := cve
+		var extra schema.Result
+		for _, f := range cve.Findings {
+			extra.Findings = append(extra.Findings, schema.Finding{RuleID: f.RuleID, Severity: f.Severity, Unit: f.Unit, Location: schema.Location{Path: f.Path, StartLine: f.StartLine}})
+		}
+		if p := corpusProblems("cve-2025-59536", full, extra); len(p) != 0 {
+			t.Fatalf("the expected cve-2025-59536 findings themselves fail: %v", p)
+		}
+		extra.NotAssessed = []schema.NotAssessed{{RuleID: "SCN-101", Unit: "github.com/acme/cve-2025-59536", Path: ".claude/settings.local.json", Reason: "input_unparsed"}}
+		if p := corpusProblems("cve-2025-59536", full, extra); !strings.Contains(strings.Join(p, "\n"), "unexpected not_assessed SCN-101") {
+			t.Errorf("an extra not_assessed record of an incident rule passed: %v", p)
+		}
+		// A record of a rule outside the incident list is not this check's.
+		extra.NotAssessed = []schema.NotAssessed{{RuleID: "SCN-711", Unit: "github.com/acme/cve-2025-59536", Reason: "rule_skipped"}}
+		if p := corpusProblems("cve-2025-59536", full, extra); len(p) != 0 {
+			t.Errorf("a record of a non-incident rule failed the comparison: %v", p)
 		}
 	})
 
