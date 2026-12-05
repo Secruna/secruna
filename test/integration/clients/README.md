@@ -21,6 +21,14 @@ and Codex, with the `baseline` template in enforce.
 | Cursor CLI | recorded payloads | real client: `cursor-agent -p`, imported Claude Code registration |
 | Codex | recorded payloads | recorded payloads (guard-runtime §22 row 6) |
 
+Codex stays on recorded payloads because every probed `codex exec` run (codex-cli 0.172.0) reported
+`bypassPermissions`, which makes the session unattended, ran user hooks only with `--dangerously-bypass-hook-trust`,
+and could end the turn before a hook answered; the interactive client did not render under a test terminal. Its
+client outcome is modelled from the hook's answer, shown as `client(modelled)` in the summary.
+
+Ask must resolve to the out-of-band grant on every client: neither print mode nor recorded payloads is a verified
+native-prompt mode (`internal/guard/adapters/nativeprompt.yaml`), so a native prompt fails the scenario.
+
 Every hook call goes through the suite's hook harness (the test binary in the role `clients-harness`), which
 records the exit code and the answer of the hook. The suite checks the harness record and events from
 `secruna guard log --json` (decision, `rule_id`, resolution).
@@ -50,7 +58,7 @@ Run the real clients (needs `claude` and `cursor-agent` on `PATH`, signed in, an
 skips, when one is missing):
 
 ```sh
-tools/go test -count=1 -timeout 80m -v -run TestClientScenarios ./test/integration/clients/ \
+tools/go test -count=1 -timeout 110m -v -run TestClientScenarios ./test/integration/clients/ \
   -args -clients.real -clients.summary="$PWD/summary.md"
 ```
 

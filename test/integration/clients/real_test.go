@@ -29,16 +29,34 @@ const realRunTimeout = 6 * time.Minute
 // PATH fails the scenario: never a skip, never a fallback to recorded payloads.
 func realDriver(t *testing.T, c clientSpec) driver {
 	t.Helper()
-	if !acceptanceRun() {
-		return nil
-	}
-	switch c.name {
-	case "claude-code":
-		return realClient{program: "claude"}
-	case "cursor":
-		return realClient{program: "cursor-agent"}
+	if program := realProgram(c.name); acceptanceRun() && program != "" {
+		return realClient{program: program}
 	}
 	return nil
+}
+
+// realProgram is the executable of the real client of a client name; "" for a client that
+// always runs from recorded payloads (Codex: doc.go).
+func realProgram(name string) string {
+	switch name {
+	case "claude-code":
+		return "claude"
+	case "cursor":
+		return "cursor-agent"
+	}
+	return ""
+}
+
+// realClientCount is the number of clients the acceptance run drives for real; their runs are
+// sequential, so the clients suite needs this many times every scenario's realRunTimeout.
+func realClientCount() int {
+	n := 0
+	for _, c := range clientSpecs() {
+		if realProgram(c.name) != "" {
+			n++
+		}
+	}
+	return n
 }
 
 type realClient struct{ program string }

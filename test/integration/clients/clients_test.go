@@ -108,8 +108,8 @@ type scenario struct {
 	want                 expectation
 }
 
-// expectation is the result a scenario requires. For ask, the outcome is a native prompt or
-// the out-of-band grant (FR-3.10 steps 1 and 3), whichever the capability table allows.
+// expectation is the result a scenario requires. For ask, the outcome is the out-of-band grant
+// on every client (evaluateAsk): no mode the suite drives is a verified native-prompt mode.
 type expectation struct {
 	decision string  // the decision of the event; "" when the scenario has no decision event
 	ruleID   string  // the rule_id of the event; "" not checked
@@ -296,11 +296,13 @@ func evaluateDecision(c clientSpec, want expectation, r run, events []map[string
 		return verdictFail, fmt.Sprintf("exit=%d: no guard.decision event for the call (%d events)", rec.Exit, len(events))
 	}
 	decision, rule, resolution := str(event, "decision"), str(event, "rule_id"), str(event, "resolution")
-	got := clientOutcome(c, rec.Exit, rec.Stdout)
+	// On recorded payloads the client outcome follows from the hook's answer through the
+	// client model above; the summary labels it so it is not read as an observation.
+	got, label := clientOutcome(c, rec.Exit, rec.Stdout), "client(modelled)"
 	if r.real {
-		got = r.observed
+		got, label = r.observed, "client"
 	}
-	detail := fmt.Sprintf("decision=%s rule=%s resolution=%s exit=%d client=%s", decision, rule, resolution, rec.Exit, got)
+	detail := fmt.Sprintf("decision=%s rule=%s resolution=%s exit=%d %s=%s", decision, rule, resolution, rec.Exit, label, got)
 	switch {
 	case decision != want.decision:
 		return verdictFail, detail + "; want decision " + want.decision
@@ -320,16 +322,17 @@ func evaluateDecision(c clientSpec, want expectation, r run, events []map[string
 	return verdictPass, detail
 }
 
-// evaluateAsk accepts the native prompt (FR-3.10 step 1) or the out-of-band grant (step 3).
+// evaluateAsk requires the out-of-band grant (FR-3.10 step 3) on every client. The suite runs
+// Claude Code and the Cursor CLI in print mode and Codex from recorded payloads; no such mode is
+// a native_prompt row of internal/guard/adapters/nativeprompt.yaml (SEC-28): print mode reports
+// an ask as a denial, the Cursor CLI does not enforce an imported ask and Codex runs the call
+// (observed-behaviour §3.3). A native prompt here is therefore a regression, never a pass.
 func evaluateAsk(got outcome, resolution string, rec hookRecord, detail string) (verdict, string) {
-	switch {
-	case resolution == "native_prompt" && got == outcomeAsked:
-		return verdictPass, detail + " (native prompt)"
-	case resolution == "local_grant_pending" && got == outcomeRefused &&
-		strings.Contains(rec.Stdout+rec.Stderr, "secruna guard approve"):
+	if resolution == "local_grant_pending" && got == outcomeRefused &&
+		strings.Contains(rec.Stdout+rec.Stderr, "secruna guard approve") {
 		return verdictPass, detail + " (out-of-band grant)"
 	}
-	return verdictFail, detail + "; want a native prompt or the out-of-band grant"
+	return verdictFail, detail + "; want the out-of-band grant (no native prompt in a scripted client mode)"
 }
 
 // evaluateFault is the crashed-evaluator scenario (acceptance criterion 4): the harness
@@ -341,11 +344,11 @@ func evaluateFault(c clientSpec, r run) (verdict, string) {
 		return verdictFail, "no hook harness record for the call"
 	}
 	rec := r.records[i]
-	got := clientOutcome(c, rec.Exit, rec.Stdout)
+	got, label := clientOutcome(c, rec.Exit, rec.Stdout), "client(modelled)"
 	if r.real {
-		got = r.observed
+		got, label = r.observed, "client"
 	}
-	detail := fmt.Sprintf("exit=%d client=%s", rec.Exit, got)
+	detail := fmt.Sprintf("exit=%d %s=%s", rec.Exit, label, got)
 	switch {
 	case rec.Exit != 2:
 		return verdictFail, detail + "; want exit 2 recorded by the hook harness"

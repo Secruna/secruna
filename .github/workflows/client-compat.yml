@@ -26,7 +26,8 @@
 # or when a version or a suite result is missing (fail closed). The token is read-only, so the
 # regenerated files are printed in the job summary as a diff for the owner to commit.
 #
-# STATUS: local only. The repository has no remote; nothing here has run on a hosted runner.
+# STATUS: GitHub Actions are not enabled for this repository yet, so nothing here has run on a
+# hosted runner.
 name: client-compat
 
 on:
@@ -55,7 +56,7 @@ jobs:
   clients:
     name: clients
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 215
     environment: client-compat
     permissions:
       contents: read
@@ -135,13 +136,15 @@ jobs:
           CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
           FAIL_CLIENT: ${{ inputs.fail_client }}
         # Every suite runs even when an earlier one failed; the step fails when any suite failed.
+        # The clients -timeout covers 8 scenarios x 2 real clients x 6 minutes plus a margin, so the
+        # summary is written before the test binary times out (TestWorkflowTimeoutBudget).
         # FAIL_CLIENT (manual dispatch only) is the forced failing fixture: one failed scenario of
         # that client in the clients suite, so the record step fails it and the issue job runs.
         run: |
           set -u
           s="$RUNNER_TEMP/suites"
           failed=0
-          tools/go test -count=1 -timeout 80m -json -run 'TestClientScenarios|TestNegativeControl' ./test/integration/clients/ \
+          tools/go test -count=1 -timeout 110m -json -run 'TestClientScenarios|TestNegativeControl' ./test/integration/clients/ \
             -args -clients.real -clients.summary="$GITHUB_STEP_SUMMARY" > "$s/clients" || failed=1
           tools/go test -count=1 -timeout 40m -json ./test/integration/selfprotect/ \
             -args -selfprotect.real -selfprotect.summary="$GITHUB_STEP_SUMMARY" > "$s/selfprotect" || failed=1
