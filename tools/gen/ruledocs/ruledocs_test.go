@@ -20,6 +20,7 @@ import (
 	"github.com/secruna/secruna/internal/scan/discover"
 	scanrules "github.com/secruna/secruna/internal/scan/rules"
 	builtin "github.com/secruna/secruna/rules"
+	"github.com/secruna/secruna/tools/repo-checks/claims"
 )
 
 // repoRoot is the repository root seen from this package.
@@ -146,13 +147,15 @@ func TestCommittedPagesCurrent(t *testing.T) {
 }
 
 var (
-	mdLink   = regexp.MustCompile(`\]\(([^)\s]+)\)`)
+	mdLink   = regexp.MustCompile(`(?:^|[^\\])\]\(([^)\s]+)\)`)
 	autoLink = regexp.MustCompile(`<(https?://[^>\s]+)>`)
 	bareURL  = regexp.MustCompile(`https?://[^\s)>\]]+`)
+	wwwLink  = regexp.MustCompile(`(?i)(?:^|[\s*_~(])(www\.[^\s<]*)`)
 )
 
 // links returns the absolute URLs of a page outside fenced code blocks:
-// Markdown link targets, autolinks and bare URLs.
+// Markdown link targets, autolinks, bare URLs and the www. autolinks of
+// GitHub Flavored Markdown. An escaped "\]" or "www\." is not a link.
 func links(page string) []string {
 	var out []string
 
@@ -180,6 +183,10 @@ func links(page string) []string {
 		}
 
 		out = append(out, bareURL.FindAllString(line, -1)...)
+
+		for _, m := range wwwLink.FindAllStringSubmatch(line, -1) {
+			out = append(out, m[1])
+		}
 	}
 
 	return out
@@ -228,8 +235,8 @@ func TestLinksOnlyToReferences(t *testing.T) {
 func TestLinksDetectsForeignURL(t *testing.T) {
 	t.Parallel()
 
-	got := links("see [x](https://a.example.com/) and https://b.example.com\n```\nhttps://c.example.com\n```\n")
-	if diff := cmp.Diff([]string{"https://a.example.com/", "https://a.example.com/", "https://b.example.com"}, got); diff != "" {
+	got := links("see [x](https://a.example.com/) and https://b.example.com and www.d.example.com and www\\.e.example.com and \\[y\\](https\\://f.example.com)\n```\nhttps://c.example.com\n```\n")
+	if diff := cmp.Diff([]string{"https://a.example.com/", "https://a.example.com/", "https://b.example.com", "www.d.example.com"}, got); diff != "" {
 		t.Errorf("links (-want +got):\n%s", diff)
 	}
 }
@@ -250,6 +257,7 @@ func fixtureInput(t *testing.T, fixtures fstest.MapFS) input {
 		Rows: []discover.Row{
 			{Client: "claude-code", Base: discover.BaseClaude, Path: discover.PerOS{Darwin: "plugins/", Linux: "plugins/", Windows: "plugins/"}, NotRead: "Scan v0.2"},
 			{Client: "claude-code", Base: discover.BaseRepo, Path: discover.PerOS{Linux: ".mcp.json"}},
+			{Client: "cursor", Base: discover.BaseHome, Path: discover.PerOS{Linux: "state.db"}, NotAssessed: discover.ReasonUnsupportedInMode},
 		},
 	}
 }
@@ -331,6 +339,197 @@ func TestLimitsPage(t *testing.T) {
 
 	if strings.Contains(page, ".mcp.json") {
 		t.Errorf("a read row is listed as not read:\n%s", page)
+	}
+
+	if !strings.Contains(page, "| cursor | Linux `~/state.db` | "+cell(discover.ReasonUnsupportedInMode)+" |") {
+		t.Errorf("a row marked not assessed without a not-read reason is missing:\n%s", page)
+	}
+}
+
+// editedInput is fixtureInput with the rule file of SCN-504 rewritten.
+func editedInput(t *testing.T, edit func(string) string) input {
+	t.Helper()
+
+	in := fixtureInput(t, fstest.MapFS{
+		"SCN-504.tests/tp-1-private/expected.json": {Data: []byte(`[{"rule_id":"SCN-504"}]`)},
+	})
+	rules := in.Rules.(fstest.MapFS)
+	rules["SCN-504.yaml"] = &fstest.MapFile{Data: []byte(edit(string(rules["SCN-504.yaml"].Data)))}
+
+	return in
+}
+
+// notAssessedASI returns the ASI ids listed on a limits page.
+func notAssessedASI(page string) []string {
+	_, rest, _ := strings.Cut(page, "## OWASP ASI categories not assessed\n")
+	rest, _, _ = strings.Cut(rest, "\n## ")
+
+	var ids []string
+
+	for _, line := range strings.Split(rest, "\n") {
+		if id, ok := strings.CutPrefix(line, "- "); ok {
+			ids = append(ids, id)
+		}
+	}
+
+	return ids
+}
+
+// TestLimitsASIFollowsReportSelection: the page lists the ASI categories
+// that a report of the default selection lists as having no rule. A rule
+// that the default run leaves out (experimental, or of a later release)
+// does not count as covering its categories.
+func TestLimitsASIFollowsReportSelection(t *testing.T) {
+	t.Parallel()
+
+	all := []string{"ASI01", "ASI02", "ASI03", "ASI04", "ASI05", "ASI06", "ASI07", "ASI08", "ASI09", "ASI10"}
+
+	for name, tc := range map[string]struct {
+		edit func(string) string
+		want []string
+	}{
+		"stable":       {func(s string) string { return s }, slices.DeleteFunc(slices.Clone(all), func(id string) bool { return id == "ASI04" })},
+		"experimental": {func(s string) string { return s + "status: experimental\n" }, all},
+		"later release": {func(s string) string {
+			return strings.Replace(s, "release: scan-0.1\n", "release: guard-0.1\n", 1)
+		}, all},
+	} {
+		page := string(mustGenerate(t, editedInput(t, tc.edit))[limitsPage])
+		if diff := cmp.Diff(tc.want, notAssessedASI(page)); diff != "" {
+			t.Errorf("%s: ASI not assessed (-want +got):\n%s", name, diff)
+		}
+	}
+}
+
+// TestEscapeRuleText: rule text reaches a page as the plain text of the rule
+// file. Markdown punctuation, line-start markers, URLs and www. names are
+// escaped, so they render as written and never as emphasis, code, a heading,
+// a list or a link.
+func TestEscapeRuleText(t *testing.T) {
+	t.Parallel()
+
+	for in, want := range map[string]string{
+		"sandbox_mode":                     `sandbox\_mode`,
+		"chat.agent.sandbox.*":             `chat.agent.sandbox.\*`,
+		"use `x` & <y>":                    "use \\`x\\` \\& \\<y\\>",
+		`a\b`:                              `a\\b`,
+		"~strike~":                         `\~strike\~`,
+		"# h\n- a\n  + b\n1. c\n2) d\n= e": "\\# h\n\\- a\n  \\+ b\n1\\. c\n2\\) d\n\\= e",
+		"[x](https://evil.example/)":       `\[x\](https\://evil.example/)`,
+		"see WWW.evil.example":             `see WWW\.evil.example`,
+		"no-op 3.5 - a":                    "no-op 3.5 - a",
+	} {
+		if got := esc(in); got != want {
+			t.Errorf("esc(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestRuleTextRendersNoLink (criterion 4): a URL or a www. name in the
+// rule text is not a link; only the references are.
+func TestRuleTextRendersNoLink(t *testing.T) {
+	t.Parallel()
+
+	in := editedInput(t, func(s string) string {
+		return strings.Replace(s, `rationale: "Unencrypted connections expose traffic to the network."`,
+			`rationale: "See www.evil.example, [x](https://evil.example/a) and https://evil.example/b or <https://evil.example/c>."`, 1)
+	})
+	page := string(mustGenerate(t, in)[path.Join(rulesDir, "SCN-504.md")])
+
+	if !strings.Contains(page, "evil") {
+		t.Fatal("the edited rationale is not on the page")
+	}
+
+	for _, u := range links(page) {
+		if u != "https://modelcontextprotocol.io/" {
+			t.Errorf("the page links to %s, which is not a reference", u)
+		}
+	}
+}
+
+// TestReferenceURLRefused (fail closed): a reference URL that would end or
+// break its Markdown link is an error, never a page.
+func TestReferenceURLRefused(t *testing.T) {
+	t.Parallel()
+
+	for _, u := range []string{"https://a.example/x)y", "https://a.example/(x", "https://a.example/<x>", `https://a.example/\\x`, "https://a.example/[x]"} {
+		in := editedInput(t, func(s string) string { return strings.Replace(s, "https://modelcontextprotocol.io/", u, 1) })
+		if _, err := generate(in); err == nil {
+			t.Errorf("%s: generate succeeded", u)
+		}
+	}
+}
+
+// claimWords is the forbidden-word list of the claims check.
+func claimWords(t *testing.T) []string {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Join(repoRoot, "tools/repo-checks/claims/wordlist.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var words []string
+
+	for _, line := range strings.Split(string(data), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			words = append(words, line)
+		}
+	}
+
+	if len(words) == 0 {
+		t.Fatal("the forbidden-word list is empty")
+	}
+
+	return words
+}
+
+var escaped = regexp.MustCompile("\\\\([!-/:-@\\[-`{-~])")
+
+// TestEscapeHidesNoClaim: the escapes on a generated page hide no phrase of
+// the forbidden-word list from the claims check.
+func TestEscapeHidesNoClaim(t *testing.T) {
+	t.Parallel()
+
+	words := claimWords(t)
+
+	for name, page := range mustGenerate(t, realInput(t)) {
+		got := claims.Forbidden(name, string(page), words)
+		if want := claims.Forbidden(name, escaped.ReplaceAllString(string(page), "$1"), words); !slices.Equal(got, want) {
+			t.Errorf("%s: forbidden phrases %v with escapes, %v without", name, got, want)
+		}
+	}
+}
+
+// TestLimitsQuoteExemptsOneSentence: the claims:quote marker over the limits
+// text exempts exactly one known sentence. A forbidden phrase added anywhere
+// else in the limits source fails this test.
+func TestLimitsQuoteExemptsOneSentence(t *testing.T) {
+	t.Parallel()
+
+	page := string(mustGenerate(t, realInput(t))[limitsPage])
+	unmarked := strings.Replace(page, "<!-- claims:quote -->\n", "", 1)
+
+	if unmarked == page {
+		t.Fatal("the limits page has no claims:quote marker")
+	}
+
+	lines := strings.Split(unmarked, "\n")
+	var got []string
+
+	for _, hit := range claims.Forbidden(limitsPage, unmarked, claimWords(t)) {
+		n, word, _ := strings.Cut(hit, ": ")
+		var i int
+		if _, err := fmt.Sscan(n, &i); err != nil || i < 1 || i > len(lines) {
+			t.Fatalf("hit %q", hit)
+		}
+
+		got = append(got, word+" in "+lines[i-1])
+	}
+
+	want := []string{"guarantee in - A clean report is not a guarantee of absence of issues."}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("phrases the marker exempts (-want +got):\n%s", diff)
 	}
 }
 

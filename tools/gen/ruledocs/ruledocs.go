@@ -5,15 +5,18 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/secruna/secruna/internal/scan/discover"
+	"github.com/secruna/secruna/internal/scan/report"
 	scanrules "github.com/secruna/secruna/internal/scan/rules"
 )
 
@@ -80,16 +83,59 @@ func generate(in input) (map[string][]byte, error) {
 		rules = append(rules, r)
 	}
 
+	notAssessed, err := asiWithoutRules(rules)
+	if err != nil {
+		return nil, err
+	}
+
 	out[indexPage] = index(rules)
-	out[limitsPage] = limits(rules, in.Limits, in.Rows)
+	out[limitsPage] = limits(notAssessed, in.Limits, in.Rows)
 
 	return out, nil
 }
 
-// esc escapes rule text for Markdown: angle brackets such as <repo> would
-// otherwise be read as HTML, and asterisks as emphasis.
+// punct escapes the inline Markdown punctuation of rule text: "\" escapes,
+// "`" code, "*", "_" and "~" emphasis, "[" and "]" links, "<" and ">"
+// HTML and autolinks, "&" character references.
+func punct() *strings.Replacer {
+	return strings.NewReplacer(`\`, `\\`, "`", "\\`", "*", `\*`, "_", `\_`, "~", `\~`,
+		"[", `\[`, "]", `\]`, "<", `\<`, ">", `\>`, "&", `\&`)
+}
+
+var (
+	// lineStart matches a marker that starts a heading, a list item, a
+	// setext underline or an ordered list item at the start of a line.
+	lineStart = regexp.MustCompile(`(?m)^([ \t]*)([#+=-]|[0-9]+[.)])`)
+	wwwName   = regexp.MustCompile(`(?i)\b(www)\.`)
+)
+
+// esc escapes rule text for Markdown, so that it renders as the plain text
+// of the rule file: never as emphasis, code, HTML, a heading, a list or a
+// link. "://" and "www." are escaped, so that a URL in the text is not an
+// autolink; only the references are links (criterion 4).
 func esc(s string) string {
-	return strings.NewReplacer(`\`, `\\`, "<", `\<`, ">", `\>`, "*", `\*`).Replace(s)
+	s = punct().Replace(s)
+	s = strings.ReplaceAll(s, "://", `\://`)
+	s = wwwName.ReplaceAllString(s, `$1\.`)
+
+	return lineStart.ReplaceAllStringFunc(s, func(m string) string {
+		i := len(m) - 1
+		if m[i] != '.' && m[i] != ')' {
+			i = len(m) - len(strings.TrimLeft(m, " \t"))
+		}
+
+		return m[:i] + `\` + m[i:]
+	})
+}
+
+// linkURL refuses a reference URL that is not https or holds a character
+// that would end or break its Markdown link.
+func linkURL(id, u string) (string, error) {
+	if !strings.HasPrefix(u, "https://") || strings.ContainsAny(u, " \t\r\n()<>[]\\`\"") {
+		return "", fmt.Errorf("%s: a reference URL is not a plain https URL", id)
+	}
+
+	return u, nil
 }
 
 // cell escapes text for a table cell.
@@ -128,7 +174,12 @@ func rulePage(r *scanrules.Rule, fixtures fs.FS) ([]byte, error) {
 	b.WriteString("## References\n\n")
 
 	for _, ref := range r.References {
-		fmt.Fprintf(&b, "- [%s](%s) (%s)\n", strings.NewReplacer("[", `\[`, "]", `\]`).Replace(esc(ref.Title)), ref.URL, esc(ref.Kind))
+		u, err := linkURL(r.ID, ref.URL)
+		if err != nil {
+			return nil, err
+		}
+
+		fmt.Fprintf(&b, "- [%s](%s) (%s)\n", esc(ref.Title), u, esc(ref.Kind))
 	}
 
 	if len(r.References) == 0 {
@@ -256,7 +307,49 @@ func index(rules []*scanrules.Rule) []byte {
 	return []byte(b.String())
 }
 
-func limits(rules []*scanrules.Rule, text []byte, rows []discover.Row) []byte {
+// asiWithoutRules returns the ASI categories that a report of the default
+// rule selection lists as having no rule: it applies the selection of a
+// plain `secruna scan` (rules of this build's release, not experimental) and
+// the report's own coverage computation.
+func asiWithoutRules(all []*scanrules.Rule) ([]string, error) {
+	active := make([]*scanrules.Rule, 0, len(all))
+
+	for _, r := range all {
+		in, err := scanrules.InBuild(r.Release, scanrules.BuildRelease)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", r.ID, err)
+		}
+
+		if in {
+			active = append(active, r)
+		}
+	}
+
+	sel, err := scanrules.Select(active, scanrules.Selection{})
+	if err != nil {
+		return nil, fmt.Errorf("default rule selection: %w", err)
+	}
+
+	infos := make([]report.RuleInfo, 0, len(sel.Run))
+	for _, r := range sel.Run {
+		infos = append(infos, report.RuleInfo{ID: r.ID, ASI: r.ASI})
+	}
+
+	cov := report.Coverage(report.CoverageInput{Rules: infos})
+
+	var out []string
+
+	for i := 1; i <= asiCount; i++ {
+		id := fmt.Sprintf("ASI%02d", i)
+		if e, ok := cov[id]; !ok || len(e.Rules) == 0 {
+			out = append(out, id)
+		}
+	}
+
+	return out, nil
+}
+
+func limits(notAssessed []string, text []byte, rows []discover.Row) []byte {
 	var b strings.Builder
 
 	b.WriteString(banner(limitsSrc + ", rules/SCN-*.yaml and the discovery table of internal/scan/discover"))
@@ -264,20 +357,13 @@ func limits(rules []*scanrules.Rule, text []byte, rows []discover.Row) []byte {
 	b.WriteString("## Limits of this scan\n\n<!-- claims:quote -->\n")
 	b.Write(text)
 	b.WriteString("\n## OWASP ASI categories not assessed\n\n")
-	b.WriteString("No built-in rule maps to these categories; a report lists them as not assessed.\n\n")
+	b.WriteString("No rule that a scan runs by default maps to these categories; a report lists them as not assessed.\n\n")
 
-	missing := 0
-
-	for i := 1; i <= asiCount; i++ {
-		id := fmt.Sprintf("ASI%02d", i)
-		if !slices.ContainsFunc(rules, func(r *scanrules.Rule) bool { return slices.Contains(r.ASI, id) }) {
-			fmt.Fprintf(&b, "- %s\n", id)
-
-			missing++
-		}
+	for _, id := range notAssessed {
+		fmt.Fprintf(&b, "- %s\n", id)
 	}
 
-	if missing == 0 {
+	if len(notAssessed) == 0 {
 		b.WriteString("None.\n")
 	}
 
@@ -285,11 +371,12 @@ func limits(rules []*scanrules.Rule, text []byte, rows []discover.Row) []byte {
 	b.WriteString("| Client | Location | Reason |\n|---|---|---|\n")
 
 	for _, r := range rows {
-		if r.NotRead == "" {
+		reason := cmp.Or(r.NotRead, r.NotAssessed)
+		if reason == "" {
 			continue
 		}
 
-		fmt.Fprintf(&b, "| %s | %s | %s |\n", cell(r.Client), location(r), cell(r.NotRead))
+		fmt.Fprintf(&b, "| %s | %s | %s |\n", cell(r.Client), location(r), cell(reason))
 	}
 
 	b.WriteString("\n[All rules](rules/README.md)\n")

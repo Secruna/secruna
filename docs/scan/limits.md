@@ -15,7 +15,7 @@
 
 ## OWASP ASI categories not assessed
 
-No built-in rule maps to these categories; a report lists them as not assessed.
+No rule that a scan runs by default maps to these categories; a report lists them as not assessed.
 
 - ASI07
 - ASI08
