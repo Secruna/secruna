@@ -2,7 +2,9 @@
 # (command nodes of kind script_line, profile_line and alias with dangerous_command bypass_flag; the CLIs and flags
 # are the data list bypass_flags). Co-located tests: rules/SCN-702.tests/<case>/
 #
-# Profile lines and aliases exist only in the unit user, so the user-scope part needs --scope user or all. Comment
+# Profile lines and aliases exist only in the unit user, so the user-scope part needs --scope user or all. A
+# repository-scope scan runs the script part only and records nothing for the profile part: the rule language has
+# no per-branch requires, and a rule-level requires scopes [user] would drop the script part as well. Comment
 # lines and documentation yield no command node. A command that does not parse is not assessed, never "no finding".
 # The branch name is the catalogue's context (profile_alias is spelled profile-alias: branch names take no "_").
 schema: secruna.rule/v1
@@ -80,11 +82,15 @@ report:
   evidence:
     file: { from: "path:/file" }
     line: { from: "path:/line" }
-    # The program of the command's first segment (the engine does not build capture: evidence yet).
+    # The program of the command's first segment (the engine does not build capture: evidence yet), so for
+    # "npm ci && claude --yolo" it names npm, not the agent CLI.
     tool: { from: "path:/program" }
     context: { from: branch, upload: true }
     source_kind: { from: "path:/source_kind", upload: true }
-    # Local only: a command argument is never uploaded. It shows the flag (catalogue evidence "flag").
+    # Local only: a command argument is never uploaded. This is the redacted command line, which does not always
+    # show the flag: the secret redactor can take a long flag for a high-entropy value and mask it (tp-3:
+    # codex --dangerously-bypass-approvals-and-sandbox). The catalogue evidence "flag" has no field: the engine
+    # does not yet report which flag of the data list matched.
     command_redacted: { from: "path:/command_line", fn: redact }
 tests:
   - { case: tp-1-zshrc-alias, kind: true_positive, description: "~/.zshrc alias with the Claude Code bypass flag is high; the commented alias and aliases without bypass flags are not" }
