@@ -295,3 +295,68 @@ func TestFeedUnparsableVersion(t *testing.T) {
 		}
 	}
 }
+
+// detectPinned runs the feed detector on one server pinned to version against
+// one package condition.
+func detectPinned(t *testing.T, version string, cond FeedCondition) DetectOutput {
+	t.Helper()
+	var none model.Loc
+	str := func(v string) model.Value { return model.NewString(v, "", none) }
+	ix := model.NewIndex()
+	ix.Add(model.Node{
+		Kind: "mcp_server", Unit: "u1", File: ".mcp.json", Scope: model.ScopeProject, Client: "claude-code",
+		Fields: []model.Member{
+			{Key: "name", Value: str("s")},
+			{Key: "key", Value: str("/mcpServers/s")},
+			{Key: "package", Value: model.NewMap([]model.Member{
+				{Key: "manager", Value: str(cond.Ecosystem)},
+				{Key: "name", Value: str(cond.Name)},
+				{Key: "version", Value: str(version)},
+				{Key: "pinned", Value: model.NewBool(true, none)},
+			}, none)},
+		},
+	})
+	feed := &Feed{Version: 1, PublishedAt: "2026-11-01T00:00:00Z", Entries: []FeedEntry{{
+		ID: "SKB-2026-0001", Kind: "malicious", Status: "active", Match: []FeedCondition{cond},
+	}}}
+	out, err := KnownBadFeed{}.Detect(context.Background(), DetectInput{Unit: "u1", Nodes: ix, Feed: feed})
+	if err != nil {
+		t.Fatalf("%s %q: %v", cond.Ecosystem, version, err)
+	}
+	return out
+}
+
+// TestFeedExactVersions: a PyPI or NuGet version listed in an entry's
+// versions[] is a finding; a version that equals a listed one only under its
+// ecosystem's rules (PEP 440 "1.0" == "1.0.0", NuGet case-insensitive labels
+// and missing parts) against an entry with ranges is a finding or not
+// assessed, never a silent "no finding".
+func TestFeedExactVersions(t *testing.T) {
+	ranges := []FeedRange{{Introduced: "0", Fixed: "2.0"}}
+	for _, tc := range []struct{ eco, name, installed, listed string }{
+		{"pypi", "acme-mcp", "1.0.0", "1.0.0"},
+		{"nuget", "Acme.Mcp", "1.0.0-beta", "1.0.0-beta"},
+	} {
+		out := detectPinned(t, tc.installed, FeedCondition{
+			Type: "package", Ecosystem: tc.eco, Name: tc.name, Versions: []string{tc.listed},
+		})
+		if len(out.Hits) != 1 || len(out.Unassessed) != 0 {
+			t.Errorf("%s %q in versions[%q]: %d findings, %d unassessed; want 1, 0",
+				tc.eco, tc.installed, tc.listed, len(out.Hits), len(out.Unassessed))
+		}
+	}
+	for _, tc := range []struct{ eco, name, installed, listed string }{
+		{"pypi", "acme-mcp", "1.0", "1.0.0"},
+		{"pypi", "acme-mcp", "1.0.0a1", "1.0.0-alpha.1"},
+		{"nuget", "Acme.Mcp", "1.0.0-Beta", "1.0.0-beta"},
+		{"nuget", "Acme.Mcp", "1.0", "1.0.0.0"},
+	} {
+		out := detectPinned(t, tc.installed, FeedCondition{
+			Type: "package", Ecosystem: tc.eco, Name: tc.name, Versions: []string{tc.listed}, Affected: ranges,
+		})
+		if len(out.Hits) == 0 && len(out.Unassessed) == 0 {
+			t.Errorf("%s %q against versions[%q]: no finding and not unassessed (reads as clean)",
+				tc.eco, tc.installed, tc.listed)
+		}
+	}
+}
