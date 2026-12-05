@@ -1,6 +1,9 @@
 # Copyright 2026 ARNET IT Solutions
 # SPDX-License-Identifier: Apache-2.0
-"""C.9 test adapter; stdin/stdout JSON only. Never runs the reference generator."""
+"""C.9 test adapter; stdin/stdout JSON only.
+
+The bundle script is loaded under another module name, so its `if __name__ == "__main__"` guard keeps its
+generator (the only code that writes files) from running; the Go driver checks that no file changes."""
 import base64
 import copy
 import hashlib
@@ -21,7 +24,12 @@ spec.loader.exec_module(ref)
 
 def verify(env, keyset, algorithm):
     if algorithm == "ed25519":
-        return ref.verify(env, keyset, "bundle")
+        # ref.verify raises on a bad signature and exits without an acceptable one; only the decoded payload,
+        # returned as a JSON object, counts as acceptance.
+        got = ref.verify(env, keyset, "bundle")
+        if not isinstance(got, dict) or got != json.loads(base64.b64decode(env["payload"])):
+            raise AssertionError("reference verify did not return the payload")
+        return got
     if algorithm != "ecdsa-p256-sha256":
         raise ValueError("unknown algorithm")
     key = keyset["keys"][0]

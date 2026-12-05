@@ -10,6 +10,7 @@ import (
 	"crypto/elliptic"
 	"crypto/sha256"
 	"crypto/x509"
+	"errors"
 	"testing"
 )
 
@@ -75,25 +76,35 @@ func TestPayloadMutationProperty(t *testing.T) {
 				if _, _, err := Verify(env, ks, PurposeBundle, mustTime(t, signedAt)); err != nil {
 					t.Fatal(err)
 				}
-				index := int(state[0]) % len(payload)
-				payload[index] ^= 1
-				assertRejected(t, env, ks)
-				payload[index] ^= 1
-				mutated := []byte(typ)
-				mutated[int(state[1])%len(mutated)] ^= 1
-				env.payloadType = string(mutated)
-				assertRejected(t, env, ks)
-				// Another valid bundle-purpose type must fail cryptographically too.
+				// Any byte value, not only one bit: delta is in 1..255.
+				index, delta := int(state[0])%len(payload), 1+state[2]%255
+				payload[index] ^= delta
+				assertRejected(t, env, ks, ErrSignatureMismatch)
+				payload[index] ^= delta
+				// Every position of the type, each with a sample-dependent byte change. Verify refuses the
+				// unknown type before any cryptography, so the signature is also checked over the changed type.
+				for i := range len(typ) {
+					mutated := []byte(typ)
+					mutated[i] ^= 1 + state[(3+i)%len(state)]%255
+					env.payloadType = string(mutated)
+					assertRejected(t, env, ks, ErrPayloadType)
+					if ks.keys[0].verifies(PAE(env.payloadType, payload), sig) {
+						t.Fatalf("signature verifies over changed type %q", env.payloadType)
+					}
+				}
+				// Another valid bundle-purpose type reaches the signature check and fails there.
 				env.payloadType = "application/vnd.secruna.membership.v1+json"
-				assertRejected(t, env, ks)
+				assertRejected(t, env, ks, ErrSignatureMismatch)
 			}
 		})
 	}
 }
 
-func assertRejected(t *testing.T, env *Envelope, ks *KeySet) {
+// assertRejected checks that Verify releases nothing and rejects for the expected reason.
+func assertRejected(t *testing.T, env *Envelope, ks *KeySet, want error) {
 	t.Helper()
-	if payload, kid, err := Verify(env, ks, PurposeBundle, mustTime(t, signedAt)); err == nil || payload != nil || kid != "" {
-		t.Fatal("mutation released a payload")
+	payload, kid, err := Verify(env, ks, PurposeBundle, mustTime(t, signedAt))
+	if payload != nil || kid != "" || !errors.Is(err, want) {
+		t.Fatalf("mutation: got %v, want %v", err, want)
 	}
 }

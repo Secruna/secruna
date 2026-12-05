@@ -15,6 +15,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -98,6 +99,53 @@ func TestReferencePython(t *testing.T) {
 	}
 }
 
+// pythonKeyID returns the key id that only the Python side signs with: the bundle script's KID for Ed25519 and
+// the adapter's P-256 key otherwise. An unknown algorithm gets an id that no vector carries.
+func pythonKeyID(algorithm string) string {
+	switch algorithm {
+	case "ed25519":
+		return "org_01jcz8p4m2n6q8r0s2t4v6w8x0-bundle-1"
+	case "ecdsa-p256-sha256":
+		return "test-python-p256"
+	default:
+		return "\x00unknown-algorithm"
+	}
+}
+
+// treeDigest hashes the names, modification times and contents of every file under dirs, in lexical order, so
+// that rewriting a file with the same bytes also changes it.
+func treeDigest(t *testing.T, dirs ...string) [32]byte {
+	t.Helper()
+	h := sha256.New()
+	for _, dir := range dirs {
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fsys := root.FS()
+		err = fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			data, err := fs.ReadFile(fsys, path)
+			h.Write(fmt.Appendf(nil, "%s\x00%s\x00%d\x00%d\x00", dir, path, info.ModTime().UnixNano(), len(data)))
+			h.Write(data)
+			return err
+		})
+		if cerr := root.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return [32]byte(h.Sum(nil))
+}
+
 func TestCrossImplementationPython(t *testing.T) {
 	seed := sha256.Sum256([]byte("secruna-public-test-crossimpl-fixture"))
 	private := ed25519.NewKeyFromSeed(seed[:])
@@ -144,6 +192,9 @@ func TestCrossImplementationPython(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The generator writes schemas and examples; the adapter must not run it.
+	written := []string{"../../docs/examples/bundle", "../../docs/examples/mcpid", "../../docs/schemas", "."}
+	before := treeDigest(t, written...)
 	cmd := exec.CommandContext(ctx, python, "-I", "-B", "reference.py")
 	cmd.Stdin = bytes.NewReader(input)
 	var stderr bytes.Buffer
@@ -151,6 +202,9 @@ func TestCrossImplementationPython(t *testing.T) {
 	output, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("Python reference: %v\n%s", err, stderr.Bytes())
+	}
+	if treeDigest(t, written...) != before {
+		t.Fatal("Python reference changed files")
 	}
 	var returned []vector
 	if err := json.Unmarshal(output, &returned); err != nil {
@@ -162,6 +216,26 @@ func TestCrossImplementationPython(t *testing.T) {
 	for i, v := range returned {
 		if v.Algorithm != vectors[i].Algorithm {
 			t.Fatal("wrong algorithm returned")
+		}
+		// Python must sign with its own key: an adapter that echoes the Go vectors fails here.
+		var wireKS struct {
+			Keys []struct {
+				Kid       string `json:"kid"`
+				PublicKey string `json:"public_key"`
+			} `json:"keys"`
+		}
+		var wireEnv struct {
+			Signatures []struct {
+				KeyID string `json:"keyid"`
+			} `json:"signatures"`
+		}
+		if json.Unmarshal(v.KeySet, &wireKS) != nil || json.Unmarshal(v.Envelope, &wireEnv) != nil ||
+			len(wireKS.Keys) != 1 || len(wireEnv.Signatures) != 1 {
+			t.Fatal("malformed Python vector")
+		}
+		want := pythonKeyID(v.Algorithm)
+		if wireKS.Keys[0].Kid != want || wireEnv.Signatures[0].KeyID != want || bytes.Contains(vectors[i].KeySet, []byte(wireKS.Keys[0].PublicKey)) {
+			t.Fatalf("Python %s vector is not signed with the Python key %q", v.Algorithm, want)
 		}
 		ks, err := sign.LoadKeySet(v.KeySet)
 		if err != nil {

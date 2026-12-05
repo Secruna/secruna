@@ -10,7 +10,11 @@ environment does not exist, with `-I -B reference.py`, calling the shared bundle
 `verify(env, keyset, purpose)` entry point for Ed25519. The adapter adds P-256
 verification with the reference environment's existing `cryptography` dependency.
 It returns Python-signed envelopes for Go to verify and checks mutations in both
-languages. No files are written by Python and no network is used.
+languages. Acceptance by the reference verifier counts only when it returns the
+envelope's payload. Go checks that the returned envelopes carry the Python key ids,
+so an adapter that echoes its input fails. The bundle script is loaded under its own
+module name, so its generator does not run; the test checks that no file under the
+example, schema and adapter directories changes (name, time or content). No network is used.
 
 Before tests, the trusted runner provisions the environment with CPython 3.13 or
 3.14 on PATH:
