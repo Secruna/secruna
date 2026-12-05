@@ -18,6 +18,7 @@ chmod 0750 .cache/bin
 tools/go build -o .cache/bin/repo-checks ./tools/repo-checks
 tools/go build -o .cache/bin/secruna ./cmd/secruna
 tools/go build -tags egressleak -o .cache/bin/secruna-egressleak ./tools/repo-checks/egress/testdata/egressleak
+tools/go build -tags egressleak -o .cache/bin/secruna-hookleak ./tools/repo-checks/egress/testdata/hookleak
 
 echo 'egress: normal run'
 sudo .cache/bin/repo-checks egress -binary .cache/bin/secruna -privacy PRIVACY.md > .cache/egress.log
@@ -37,6 +38,15 @@ fi
 cat .cache/leak.log
 grep -F 'secruna scan' .cache/leak.log
 grep -F '192.0.2.53' .cache/leak.log
+
+echo 'egress: hook DNS negative control'
+if sudo .cache/bin/repo-checks egress -binary .cache/bin/secruna-hookleak -privacy PRIVACY.md > .cache/hookleak.log 2>&1; then
+  echo 'hookleak was not detected'
+  exit 1
+fi
+cat .cache/hookleak.log
+grep -F 'secruna guard hook --client' .cache/hookleak.log
+grep -F '192.0.2.53' .cache/hookleak.log
 
 echo 'egress: missing command negative control'
 sed '/| `secruna` | `secruna scan` |/d' PRIVACY.md > .cache/privacy-missing.md

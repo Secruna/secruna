@@ -47,7 +47,8 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "egress: Linux network namespaces and strace required")
 		return 2
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	// The hook corpus adds one traced process per payload and policy.
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	binPath, err := filepath.Abs(*bin)
 	if err != nil {
@@ -281,7 +282,7 @@ func (d driver) trace(ctx context.Context, inv invocation, proxy string) (string
 		}
 		code = exit.ExitCode()
 	}
-	if code != expected {
+	if code != expected && !slices.Contains(inv.codes, code) {
 		return "", fmt.Errorf("secruna %s: exit %d, expected %d", strings.Join(args, " "), code, expected)
 	}
 	if !inv.complete(output.String()) {
@@ -326,6 +327,9 @@ func suite(ctx context.Context, binary, privacy string, out io.Writer) error {
 	if err := documented(rows, otherInvocations); err != nil {
 		return err
 	}
+	if err := documented(rows, hookRow); err != nil {
+		return err
+	}
 	dir, err := os.MkdirTemp("", "secruna-egress-")
 	if err != nil {
 		return fmt.Errorf("create fixture: %w", err)
@@ -345,24 +349,31 @@ func suite(ctx context.Context, binary, privacy string, out io.Writer) error {
 	}
 	slices.Sort(keys)
 	for _, key := range keys {
+		if len(rows[key]) != 0 && key != "feed update" && key != "login" && key != "logout" {
+			return fmt.Errorf("unexpected network command: %s", key)
+		}
+		if key == hookRow {
+			continue // the corpus run below
+		}
 		commands, err := cases(key)
 		if err != nil {
 			return err
 		}
-		if len(rows[key]) != 0 && key != "feed update" && key != "login" && key != "logout" {
-			return fmt.Errorf("unexpected network command: %s", key)
-		}
 		for _, command := range commands {
-			if key == "feed update" {
-				if err := d.feed(ctx, command, rows[key]); err != nil {
-					return err
-				}
-			} else if _, err := d.trace(ctx, command, ""); err != nil {
+			switch {
+			case key == "feed update":
+				err = d.feed(ctx, command, rows[key])
+			case proxied(key):
+				err = d.proxied(ctx, command, rows[key])
+			default:
+				_, err = d.trace(ctx, command, "")
+			}
+			if err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	return d.hookCorpus(ctx, hookCorpusDir, hookPolicyDir)
 }
 
 func (d driver) discover(ctx context.Context, rows map[string][]string, path []string, depth int) error {

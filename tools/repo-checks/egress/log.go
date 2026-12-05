@@ -24,6 +24,9 @@ func verifyLog(ctx context.Context, privacy, path string) error {
 	if err := documented(rows, otherInvocations); err != nil {
 		return err
 	}
+	if err := documented(rows, hookRow); err != nil {
+		return err
+	}
 	log, err := readBounded(ctx, path)
 	if err != nil {
 		return err
@@ -35,12 +38,18 @@ func verifyLog(ctx context.Context, privacy, path string) error {
 	}
 	slices.Sort(keys)
 	for _, key := range keys {
+		if key == hookRow {
+			if err := verifyHookLog(lines); err != nil {
+				return err
+			}
+			continue
+		}
 		commands, err := cases(key)
 		if err != nil {
 			return err
 		}
 		note := ""
-		if key == "feed update" {
+		if key == "feed update" || proxied(key) {
 			note = proxyNote("recording")
 		}
 		for _, command := range commands {
@@ -50,6 +59,9 @@ func verifyLog(ctx context.Context, privacy, path string) error {
 			}
 			if !slices.Contains(lines, "case: "+name+": 0 connections"+note) {
 				return fmt.Errorf("missing command trace: %s", name)
+			}
+			if proxied(key) && !slices.Contains(lines, "case: "+name+": recorded hosts none") {
+				return fmt.Errorf("missing proxy recording: %s", name)
 			}
 		}
 		if key != "feed update" {

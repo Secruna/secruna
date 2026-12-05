@@ -16,7 +16,7 @@ import (
 // Verify the transcript independently of suite's execution loop. Omitting that
 // loop, feed(), or its host check must not yield an accepted CI transcript.
 func TestEgressTranscript(t *testing.T) {
-	const privacy = "| `secruna` | `secruna login` | configured Control origin | explicit | fields |\n| `secruna` | `secruna logout` | configured Control origin | explicit | fields |\n| `secruna` | `secruna scan` | none | — | — |\n| `secruna` | `secruna feed update` | `example.com` | explicit | GET |\n| `secruna` | `secruna --help` | none | — | — |\n| `secruna` | " + otherInvocations + " | none | — | — |\n"
+	const privacy = "| `secruna` | `secruna login` | configured Control origin | explicit | fields |\n| `secruna` | `secruna logout` | configured Control origin | explicit | fields |\n| `secruna` | `secruna scan` | none | — | — |\n| `secruna` | `secruna feed update` | `example.com` | explicit | GET |\n| `secruna` | `secruna --help` | none | — | — |\n| `secruna` | `secruna guard hook` | none | — | — |\n| `secruna` | " + otherInvocations + " | none | — | — |\n"
 	var lines []string
 	for _, key := range []string{"scan", "feed update", "--help", "login", "logout", otherInvocations} {
 		commands, err := cases(key)
@@ -33,6 +33,9 @@ func TestEgressTranscript(t *testing.T) {
 		}
 	}
 	lines = append(lines, "secruna feed update: recorded hosts example.com:443 (documented)")
+	// The hook corpus: one line per payload and policy, then the summary (TestHookTranscript has its controls).
+	hook := guardTranscript(t, minHookPayloads)
+	lines = append(lines, hook[len(hook)-minHookPayloads-1:]...)
 	complete := strings.Join(lines, "\n") + "\n"
 	for _, tc := range []struct {
 		name, log string

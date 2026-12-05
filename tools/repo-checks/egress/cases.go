@@ -17,6 +17,7 @@ import (
 type invocation struct {
 	args  []string
 	code  int
+	codes []int  // further accepted exit codes (the hook: 0 for an answer, 2 for a block or a fail-closed refusal)
 	stdin string // scripted client input; empty means no input
 	await string // output that must appear before stdin is closed
 	// then are sent in order, each once the output awaited before it has
@@ -86,10 +87,19 @@ func cases(command string) ([]invocation, error) {
 	case "guard":
 		return []invocation{{args: []string{"guard"}, code: 2}}, nil
 	case "guard apply":
-		// Usage level: refused before any file is read or written.
-		return []invocation{{args: []string{"guard", "apply", "--scope", "project"}, code: 2}}, nil
+		// Usage level: refused before any file is read or written. The dry run
+		// compiles the fixture's approver-routed policy and writes nothing.
+		var probes []string
+		for _, p := range versions.Programs() {
+			probes = append(probes, p.Name)
+		}
+		return []invocation{
+			{args: []string{"guard", "apply", "--scope", "project"}, code: 2},
+			{args: []string{"guard", "apply", "--dry-run", "--allow-fail-open"}, code: 0, programs: probes},
+		}, nil
 	case "guard status":
-		// Local state only, in the fixture home where Guard is not installed.
+		// Local state only, in the fixture home where Guard is not installed;
+		// it reads the fixture's approver-routed policy.
 		return []invocation{{args: []string{"guard", "status", "--json"}, code: 1}, {args: []string{"guard", "status", "--limits"}, code: 0}}, nil
 	case "feed status":
 		return []invocation{{args: []string{"feed", "status", "--today", "2026-11-26"}, code: 0}}, nil
@@ -174,11 +184,31 @@ func cases(command string) ([]invocation, error) {
 	}
 }
 
+// proxied reports whether the scripted cases of a privacy row run behind the
+// recording proxy: every guard command except the hook, which has its own
+// corpus run (hookCorpus).
+func proxied(key string) bool {
+	return key == "guard" || strings.HasPrefix(key, "guard ") && key != "guard hook"
+}
+
+// approverPolicy is the fixture's user policy: one rule routes an Ask to
+// approvers, so the guard commands read an approver route. The device is not
+// enrolled; no command may contact Control for it.
+const approverPolicy = `version: 1
+name: approver-routes
+mode: enforce
+rules:
+  - id: install-approvers
+    when: { kind: shell, tags: [install] }
+    then: { ask: { approvers: release } }
+    reason: "Installing software needs a release approver."
+`
+
 func fixture(ctx context.Context, dir string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	for _, name := range []string{"home", "config", "repo/.git", "base", "sarif", "tmp"} {
+	for _, name := range []string{"home", "home/.secruna", "config", "repo/.git", "base", "sarif", "tmp"} {
 		if err := os.MkdirAll(filepath.Join(dir, name), 0o700); err != nil {
 			return fmt.Errorf("fixture directory: %w", err)
 		}
@@ -187,6 +217,7 @@ func fixture(ctx context.Context, dir string) error {
 		{"base/.secruna-pr-base", `{"schema":"secruna.pr-base/v1","base":"` + strings.Repeat("a", 40) + `","files":[{"path":".secruna/scan.yaml","present":false}]}`},
 		{"repo/.mcp.json", `{"mcpServers":{}}`},
 		{"scan.yaml", "schema: secruna.scan-config/v1\n"},
+		{"home/.secruna/policy.yaml", approverPolicy},
 	} {
 		if err := os.WriteFile(filepath.Join(dir, file.name), []byte(file.data), 0o600); err != nil {
 			return fmt.Errorf("fixture file: %w", err)

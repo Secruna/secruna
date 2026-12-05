@@ -43,7 +43,7 @@ func TestCommandCases(t *testing.T) {
 	}
 	// otherInvocations runs through cli.Run here; its `guard hook` case takes
 	// the hook fast path of cmd/secruna only in the traced real binary.
-	for _, name := range []string{"--help", "--version", "help", "feed", "feed status", "mcp", "mcp serve", "rules", "rules list", "rules show", "scan", "version", "login", "logout", "sync", otherInvocations} {
+	for _, name := range []string{"--help", "--version", "help", "feed", "feed status", "mcp", "mcp serve", "rules", "rules list", "rules show", "scan", "version", "login", "logout", "sync", "guard", "guard apply", "guard status", otherInvocations} {
 		if err := documented(rows, name); err != nil {
 			t.Fatal(err)
 		}
@@ -199,10 +199,11 @@ type ciStep struct {
 // egressSteps lists, per required step, the commands that must share it.
 func egressSteps() [][]string {
 	return [][]string{
-		{"command -v unshare strace ip", "chmod 0750 .cache/bin", "tools/go build -o .cache/bin/repo-checks ./tools/repo-checks", "tools/go build -o .cache/bin/secruna ./cmd/secruna", "tools/go build -tags egressleak -o .cache/bin/secruna-egressleak"},
+		{"command -v unshare strace ip", "chmod 0750 .cache/bin", "tools/go build -o .cache/bin/repo-checks ./tools/repo-checks", "tools/go build -o .cache/bin/secruna ./cmd/secruna", "tools/go build -tags egressleak -o .cache/bin/secruna-egressleak", "tools/go build -tags egressleak -o .cache/bin/secruna-hookleak ./tools/repo-checks/egress/testdata/hookleak"},
 		{"sudo .cache/bin/repo-checks egress -binary .cache/bin/secruna -privacy PRIVACY.md > .cache/egress.log", ".cache/bin/repo-checks egress -privacy PRIVACY.md -verify-log .cache/egress.log"},
 		{"sudo unshare --net .cache/bin/repo-checks egress -binary .cache/bin/secruna -privacy PRIVACY.md > .cache/egress-offline.log", ".cache/bin/repo-checks egress -privacy PRIVACY.md -verify-log .cache/egress-offline.log"},
 		{"sudo .cache/bin/repo-checks egress -binary .cache/bin/secruna-egressleak", "exit 1", "grep -F 'secruna scan' .cache/leak.log", "grep -F '192.0.2.53' .cache/leak.log"},
+		{"sudo .cache/bin/repo-checks egress -binary .cache/bin/secruna-hookleak", "exit 1", "grep -F 'secruna guard hook --client' .cache/hookleak.log", "grep -F '192.0.2.53' .cache/hookleak.log"},
 		{"sed '/| `secruna` | `secruna scan` |/d' PRIVACY.md", "exit 1", "grep -F 'command not documented: scan' .cache/missing.log"},
 		{"sudo .cache/bin/repo-checks egress -inside -binary .cache/bin/secruna -privacy PRIVACY.md", "exit 1", "grep -F 'namespace must contain only active loopback' .cache/host.log"},
 	}

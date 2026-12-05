@@ -12,7 +12,7 @@ import (
 )
 
 // This is a parity check, not Linux runtime evidence: the local entry point
-// must retain all six CI command blocks, including the three negative controls.
+// must retain all seven CI command blocks, including the four negative controls.
 func TestEgressLocalRunner(t *testing.T) {
 	workflow, err := os.ReadFile("../../../.github/workflows/ci.yml")
 	if err != nil {
@@ -35,8 +35,8 @@ func TestEgressLocalRunner(t *testing.T) {
 			blocks = append(blocks, strings.TrimSpace(step.Run))
 		}
 	}
-	if len(blocks) != 6 {
-		t.Fatalf("want build and five runtime checks, got %d blocks", len(blocks))
+	if len(blocks) != 7 {
+		t.Fatalf("want build and six runtime checks, got %d blocks", len(blocks))
 	}
 	script, err := os.ReadFile("run-linux.sh")
 	if err != nil {
@@ -72,6 +72,7 @@ func TestEgressLocalRunner(t *testing.T) {
 		"-verify-log .cache/egress-offline.log",
 		"grep -F 'secruna scan'",
 		"grep -F '192.0.2.53'",
+		"grep -F 'secruna guard hook --client'",
 		"grep -F 'command not documented: scan'",
 		"grep -F 'namespace must contain only active loopback'",
 	} {

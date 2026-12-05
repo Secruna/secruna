@@ -36,6 +36,7 @@ This pre-alpha CLI has no usage telemetry; `secruna feed update`, `secruna login
 | `secruna` | `secruna guard` | none | — | — |
 | `secruna` | `secruna guard apply` | none | — | — |
 | `secruna` | `secruna guard status` | none | — | — |
+| `secruna` | `secruna guard hook` | none | Every hook call of Claude Code, Cursor and Codex: the local decision path (allow, ask, block, fail closed) contacts nothing | — |
 | `secruna` | `secruna version` | none | — | — |
 | `secruna` | `secruna --version` | none | — | — |
 | `secruna` | `secruna help` | none | — | — |

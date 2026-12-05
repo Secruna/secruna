@@ -551,7 +551,8 @@ jobs:
   egress:
     name: egress
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Two complete suites, each with the hook traced over the corpus once per shipped policy.
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -577,6 +578,7 @@ jobs:
           tools/go build -o .cache/bin/repo-checks ./tools/repo-checks
           tools/go build -o .cache/bin/secruna ./cmd/secruna
           tools/go build -tags egressleak -o .cache/bin/secruna-egressleak ./tools/repo-checks/egress/testdata/egressleak
+          tools/go build -tags egressleak -o .cache/bin/secruna-hookleak ./tools/repo-checks/egress/testdata/hookleak
       - name: Trace every command and record feed hosts
         run: |
           sudo .cache/bin/repo-checks egress -binary .cache/bin/secruna -privacy PRIVACY.md > .cache/egress.log
@@ -596,6 +598,15 @@ jobs:
           cat .cache/leak.log
           grep -F 'secruna scan' .cache/leak.log
           grep -F '192.0.2.53' .cache/leak.log
+      - name: The hook DNS negative control must fail naming the hook and the address
+        run: |
+          if sudo .cache/bin/repo-checks egress -binary .cache/bin/secruna-hookleak -privacy PRIVACY.md > .cache/hookleak.log 2>&1; then
+            echo 'hookleak was not detected'
+            exit 1
+          fi
+          cat .cache/hookleak.log
+          grep -F 'secruna guard hook --client' .cache/hookleak.log
+          grep -F '192.0.2.53' .cache/hookleak.log
       - name: A deleted privacy command row must fail
         run: |
           sed '/| `secruna` | `secruna scan` |/d' PRIVACY.md > .cache/privacy-missing.md
@@ -613,3 +624,37 @@ jobs:
           fi
           cat .cache/host.log
           grep -F 'namespace must contain only active loopback' .cache/host.log
+
+  # NFR-0.2: Guard decides without a network. The Guard and pkg suites run in a new network namespace whose only
+  # interface, loopback, stays down, as the runner's user. Modules and test binaries are prepared first, online.
+  offline:
+    name: offline
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Fetch the modules and build the test binaries while the network is up
+        run: tools/go test -race -count=1 -run '^$' ./internal/guard/... ./pkg/...
+      - name: Run the Guard and pkg suites without a network
+        run: |
+          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups -- \
+            env "PATH=$PATH" "HOME=$HOME" sh -eu -c '
+              ip -o link show
+              test "$(ip -o link show | wc -l)" -eq 1
+              test -z "$(ip -o link show up)"
+              tools/go test -race -count=1 ./internal/guard/... ./pkg/...
+            '

@@ -300,7 +300,7 @@ func developerTag(tag string) bool {
 
 // sabotageTags returns the sabotage build tags (sabotage_*) that the build constraints of the files name, and the
 // tag of the test keys (SEC-7), the test-suite tags integration and e2e, the
-// tag race and the developer tags if they name them, joined for -tags. Only these tags are loaded: any
+// tags race and selfscanlabel and the developer tags if they name them, joined for -tags. Only these tags are loaded: any
 // other tag leaves its file unbuilt, which fails the check.
 func sabotageTags(root string, files []string) string {
 	var tags []string
@@ -331,8 +331,11 @@ func sabotageTags(root string, files []string) string {
 }
 
 // loadedTags lists the tags other than sabotage_* whose files are loaded in a further set of graphs. race is the
-// tag that go test -race sets (make test, G4); its files are test code as any other.
-func loadedTags() []string { return []string{testKeysTag, "integration", "e2e", "race"} }
+// tag that go test -race sets (make test, G4); its files are test code as any other. selfscanlabel is the tag of
+// the label-gate test of the self-scan check, run by its own CI step.
+func loadedTags() []string {
+	return []string{testKeysTag, "integration", "e2e", "race", "selfscanlabel"}
+}
 
 // quote returns the entries, sorted and without duplicates, as indented lines for a message. With the first line
 // of the message and the line that counts what is left out, the message has at most maxLines lines.

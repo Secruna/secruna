@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/secruna/secruna/internal/controlclient"
@@ -214,8 +215,17 @@ func loginWith(ctx context.Context, f loginFlags, home string, term io.ReadWrite
 }
 
 // approvalID is the wire form of an approval request id; a value read from a local
-// file becomes a path segment of a signed request only when it matches.
-var approvalID = regexp.MustCompile(`^apr_[0-7][0-9a-hjkmnp-tv-z]{25}$`)
+// file becomes a path segment of a signed request only when it matches. It compiles on first use,
+// not at initialisation (guard-runtime §2.1 rule 3).
+var approvalID = sync.OnceValues(func() (*regexp.Regexp, error) { //nolint:gochecknoglobals // immutable, compiled once
+	return regexp.MustCompile(`^apr_[0-7][0-9a-hjkmnp-tv-z]{25}$`), nil
+})
+
+// approvalIDMatches reports whether id has the wire form of an approval request id.
+func approvalIDMatches(id string) bool {
+	re, _ := approvalID() // the error is always nil
+	return re.MatchString(id)
+}
 
 // hostFacts reads the OS version and the installed clients whose version is known.
 func hostFacts(ctx context.Context, home string, b Build) (string, []controlclient.LoginClient) {
@@ -249,9 +259,14 @@ func readOSRelease(goos string) []byte {
 	return raw
 }
 
+// osVersionValue and darwinVersion compile on first use, not at initialisation (guard-runtime §2.1 rule 3).
 var (
-	osVersionValue = regexp.MustCompile(`^[0-9A-Za-z._-]{1,64}$`)
-	darwinVersion  = regexp.MustCompile(`<key>ProductVersion</key>\s*<string>([^<]{0,64})</string>`)
+	osVersionValue = sync.OnceValues(func() (*regexp.Regexp, error) { //nolint:gochecknoglobals // immutable, compiled once
+		return regexp.MustCompile(`^[0-9A-Za-z._-]{1,64}$`), nil
+	})
+	darwinVersion = sync.OnceValues(func() (*regexp.Regexp, error) { //nolint:gochecknoglobals // immutable, compiled once
+		return regexp.MustCompile(`<key>ProductVersion</key>\s*<string>([^<]{0,64})</string>`), nil
+	})
 )
 
 // parseOSVersion returns VERSION_ID of os-release or ProductVersion of macOS, or "unknown".
@@ -265,11 +280,13 @@ func parseOSVersion(goos string, raw []byte) string {
 			}
 		}
 	case "darwin":
-		if m := darwinVersion.FindSubmatch(raw); m != nil {
+		darwin, _ := darwinVersion() // the error is always nil
+		if m := darwin.FindSubmatch(raw); m != nil {
 			version = string(m[1])
 		}
 	}
-	if !osVersionValue.MatchString(version) {
+	valid, _ := osVersionValue() // the error is always nil
+	if !valid.MatchString(version) {
 		return "unknown"
 	}
 	return version
@@ -390,7 +407,7 @@ func logoutWith(ctx context.Context, home string, d controlclient.Device, ops lo
 			var pending struct {
 				RequestID string `json:"request_id"`
 			}
-			if json.Unmarshal(raw, &pending) != nil || !approvalID.MatchString(pending.RequestID) || pending.RequestID == "apr_00000000000000000000000000" {
+			if json.Unmarshal(raw, &pending) != nil || !approvalIDMatches(pending.RequestID) || pending.RequestID == "apr_00000000000000000000000000" {
 				return errors.New("approval identifier unavailable")
 			}
 			if e = ops.send(ctx, "/v1/device/approvals/"+pending.RequestID+"/cancel", controlclient.ApprovalCancel{Reason: "device_logout"}); e != nil {

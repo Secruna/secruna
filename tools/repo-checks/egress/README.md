@@ -22,6 +22,22 @@ row "every other invocation" is required and its cases trace a usage error, an
 unknown flag, cobra's hidden `__complete` command and `guard hook`, which
 `cmd/secruna` dispatches before the command tree.
 
+Guard: the `secruna guard` commands other than the hook run with `HTTPS_PROXY` set to
+the recording proxy and an approver-routed policy in the fixture home; a recorded
+host fails, since their rows list none. The row `secruna guard hook` is required:
+the driver traces `guard hook --client C --event E --home H` once per payload of
+`testdata/fixtures/hook-payloads/<client>/<event>/*.json` (at least 180) and per
+template under `policies/` (refused if it names approvers). Exit 0 or 2 is
+accepted; a home without a compiled cache afterwards fails. The `hookleak`
+fixture (tag `egressleak`, imports `internal/guard/hook`) queries 192.0.2.53
+only from a hook called with `--client`; CI requires the failure to name
+`secruna guard hook --client` and that address. `-verify-log` requires one
+`hook:` line per payload and policy and the `hook corpus:` summary.
+`TestR4NetHTTPReachableFromTheHookFailsTheStructureCheck` is the static half:
+`net/http` added to the package the hook reaches deepest fails rule R4 of the
+structure check on a copy of the tree. The separate `ci / offline` job runs
+`go test ./internal/guard/... ./pkg/...` in a namespace with no interface up.
+
 The local proxy records CONNECT authorities and returns 502 without forwarding.
 This exercises feed update's initial destination and refusal path offline; it
 does not exercise TLS, redirects or a successful installation, and this gate
@@ -54,8 +70,8 @@ For a local run while Actions are unavailable, an authorized Linux operator can
 run `sh tools/repo-checks/egress/run-linux.sh` from the repository root. Prepare
 the pinned toolchain and module cache first; the script installs no tools.
 It requires `sudo`, `unshare`, `ip` and `strace`, builds the three binaries, and
-runs the same five checks as CI. Logs are left in `.cache/egress.log`,
-`.cache/egress-offline.log`, `.cache/leak.log`, `.cache/missing.log` and
+runs the same six checks as CI. Logs are left in `.cache/egress.log`,
+`.cache/egress-offline.log`, `.cache/leak.log`, `.cache/hookleak.log`, `.cache/missing.log` and
 `.cache/host.log`.
 `TestEgressLocalRunner` checks parity with the CI command blocks and detects
 removed checks. Passing that portable test does not establish a Linux result;

@@ -1,0 +1,350 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package egress
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+	"go.yaml.in/yaml/v3"
+)
+
+const (
+	realCorpus   = "../../../testdata/fixtures/hook-payloads"
+	realPolicies = "../../../policies"
+)
+
+// fakeHook stands in for the traced hook: it checks the command line and the home that the driver prepared, records
+// the call, writes the compiled cache that a real hook leaves behind, and fails the payloads named in leak the way
+// checkTrace fails a connection.
+type fakeHook struct {
+	calls   []string
+	leak    string
+	compile bool
+}
+
+func (f *fakeHook) trace(_ context.Context, args []string, expected int, proxy string) (string, error) {
+	if len(args) != 8 || args[0] != "guard" || args[1] != "hook" || args[2] != "--client" || args[4] != "--event" ||
+		args[6] != "--home" || expected != 0 || proxy != "" {
+		return "", fmt.Errorf("unexpected hook invocation %q", args)
+	}
+	home := args[7]
+	policy, err := os.ReadFile(filepath.Join(home, "policy.yaml"))
+	if err != nil || len(policy) == 0 || strings.Contains(string(policy), "approvers") {
+		return "", errors.New("home without a policy free of approver routes")
+	}
+	f.calls = append(f.calls, filepath.Base(home)+" "+args[3]+"/"+args[5])
+	if f.leak != "" && len(f.calls) == 7 {
+		return "", errors.New("secruna guard hook: connection or DNS attempt: 192.0.2.53")
+	}
+	if f.compile {
+		dir := filepath.Join(home, "state", "compiled")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(filepath.Join(dir, "index.json"), []byte("{}"), 0o600); err != nil {
+			return "", err
+		}
+	}
+	return "", nil
+}
+
+// corpusFiles counts the payloads independently of the driver's glob, so a payload outside <client>/<event>/ is seen.
+func corpusFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	var files []string
+	err := filepath.WalkDir(dir, func(path string, e fs.DirEntry, err error) error {
+		if err == nil && !e.IsDir() && strings.HasSuffix(path, ".json") {
+			rel, _ := filepath.Rel(dir, path)
+			files = append(files, filepath.ToSlash(rel))
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// NFR-3.2: the hook runs over every payload of the corpus with every shipped policy, none of which routes to
+// approvers; each run is traced and logged as zero connections and zero DNS queries.
+func TestHookCorpusZeroConnections(t *testing.T) {
+	t.Parallel()
+	payloads := corpusFiles(t, realCorpus)
+	if len(payloads) < minHookPayloads {
+		t.Fatalf("corpus has %d payloads, want at least %d", len(payloads), minHookPayloads)
+	}
+	policies, err := filepath.Glob(filepath.Join(realPolicies, "*.yaml"))
+	if err != nil || len(policies) == 0 {
+		t.Fatalf("no policies: %v", err)
+	}
+	var out bytes.Buffer
+	hook := &fakeHook{compile: true}
+	d := driver{dir: t.TempDir(), out: &out, traceCommand: hook.trace}
+	if err := d.hookCorpus(context.Background(), realCorpus, realPolicies); err != nil {
+		t.Fatal(err)
+	}
+	var want, lines []string
+	for _, p := range policies {
+		name := strings.TrimSuffix(filepath.Base(p), ".yaml")
+		for _, payload := range payloads {
+			client, rest, _ := strings.Cut(payload, "/")
+			event, _, _ := strings.Cut(rest, "/")
+			want = append(want, "hook-"+name+" "+client+"/"+event)
+			lines = append(lines, "hook: "+name+".yaml "+payload+": "+hookNote)
+		}
+	}
+	if diff := cmp.Diff(want, hook.calls); diff != "" {
+		t.Errorf("hook calls (-want +got):\n%s", diff)
+	}
+	lines = append(lines, fmt.Sprintf("hook corpus: %d payloads x %d policies without approver routes: 0 connections, 0 DNS queries", len(payloads), len(policies)))
+	if diff := cmp.Diff(lines, strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")); diff != "" {
+		t.Errorf("log (-want +got):\n%s", diff)
+	}
+	if err := verifyHookLog(lines); err != nil {
+		t.Errorf("the driver's own log is refused: %v", err)
+	}
+}
+
+// Negative controls of the corpus run: a connection on one payload, a corpus below the minimum, a policy that
+// routes to approvers, no policy at all and a hook that never compiled its policy must each fail.
+func TestHookCorpusNegativeControls(t *testing.T) {
+	t.Parallel()
+	small := t.TempDir()
+	for i := range minHookPayloads - 1 {
+		dir := filepath.Join(small, "claude-code", "PreToolUse")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%03d.json", i)), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	approvers := t.TempDir()
+	if err := os.WriteFile(filepath.Join(approvers, "routed.yaml"), []byte("version: 1\nrules:\n  - then: { ask: { approvers: release } }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, corpus, policies, want string
+		hook                         *fakeHook
+	}{
+		{"connection on one payload", realCorpus, realPolicies, "connection or DNS attempt: 192.0.2.53", &fakeHook{leak: "yes", compile: true}},
+		{"corpus below the minimum", small, realPolicies, "fewer than 180", &fakeHook{compile: true}},
+		{"missing corpus", filepath.Join(small, "absent"), realPolicies, "fewer than 180", &fakeHook{compile: true}},
+		{"approver routes", realCorpus, approvers, "routes to approvers", &fakeHook{compile: true}},
+		{"no policy", realCorpus, t.TempDir(), "no policy", &fakeHook{compile: true}},
+		{"policy never compiled", realCorpus, realPolicies, "never compiled", &fakeHook{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			d := driver{dir: t.TempDir(), out: &out, traceCommand: tc.hook.trace}
+			err := d.hookCorpus(context.Background(), tc.corpus, tc.policies)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+			if strings.Contains(out.String(), "hook corpus:") {
+				t.Fatalf("summary written for a failed run: %s", out.String())
+			}
+			if tc.hook.leak != "" && !strings.Contains(err.Error(), "/") {
+				t.Fatalf("the failing payload is not named: %v", err)
+			}
+		})
+	}
+}
+
+// Every guard command except the hook runs with an approver-routed policy behind the recording proxy; a recorded
+// host that PRIVACY.md does not list for it fails, and a clean run logs "recorded hosts none".
+func TestGuardCommandsBehindProxy(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"guard", "guard apply", "guard status"} {
+		if !proxied(key) {
+			t.Errorf("%s does not run behind the recording proxy", key)
+		}
+	}
+	for _, key := range []string{"guard hook", "scan", "feed update", "guardian"} {
+		if proxied(key) {
+			t.Errorf("%s runs behind the recording proxy", key)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		hosts []string
+		want  string
+	}{
+		{"none", nil, ""},
+		{"undocumented host", []string{"control.example.com:443"}, "undocumented proxy host"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			closed := false
+			d := driver{
+				out: &out, scripted: true,
+				startProxy: func(context.Context) (recordingProxy, error) {
+					return recordingProxy{address: "127.0.0.1:1234", hosts: func() []string { return tc.hosts }, close: func() { closed = true }}, nil
+				},
+				traceCommand: func(_ context.Context, _ []string, _ int, proxy string) (string, error) {
+					if proxy != "127.0.0.1:1234" {
+						t.Fatal("guard command traced without the recording proxy")
+					}
+					return "", nil
+				},
+			}
+			err := d.proxied(context.Background(), invocation{args: []string{"guard", "status", "--json"}, code: 1}, nil)
+			if !closed {
+				t.Fatal("proxy not closed")
+			}
+			if tc.want == "" {
+				if err != nil || out.String() != "case: secruna guard status --json: recorded hosts none\n" {
+					t.Fatalf("err %v, log %q", err, out.String())
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+	// The fixture home holds a policy with an approver route, so the guard commands read one.
+	dir := t.TempDir()
+	if err := fixture(context.Background(), dir); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := os.ReadFile(filepath.Join(dir, "home", ".secruna", "policy.yaml"))
+	if err != nil || !strings.Contains(string(policy), "approvers:") {
+		t.Fatalf("fixture home has no approver-routed policy: %v", err)
+	}
+	apply, err := cases("guard apply")
+	if err != nil || !slices.ContainsFunc(apply, func(c invocation) bool { return slices.Contains(c.args, "--dry-run") && c.code == 0 }) {
+		t.Fatalf("guard apply never compiles the approver-routed policy: %v", err)
+	}
+}
+
+// guardPrivacy is a privacy table with the rows the hook corpus and the proxied guard commands need.
+const guardPrivacy = "| `secruna` | `secruna guard status` | none | — | — |\n" +
+	"| `secruna` | `secruna guard hook` | none | — | — |\n" +
+	"| `secruna` | " + otherInvocations + " | none | — | — |\n"
+
+func guardTranscript(t *testing.T, payloads int) []string {
+	t.Helper()
+	var lines []string
+	for _, key := range []string{"guard status", otherInvocations} {
+		commands, err := cases(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range commands {
+			name := "case: secruna " + strings.Join(c.args, " ")
+			if proxied(key) {
+				lines = append(lines, name+": 0 connections outside the recording proxy", name+": recorded hosts none")
+			} else {
+				lines = append(lines, name+": 0 connections")
+			}
+			lines = append(lines, name+": "+executionNote(c))
+		}
+	}
+	for i := range payloads {
+		lines = append(lines, fmt.Sprintf("hook: baseline.yaml claude-code/PreToolUse/%03d.json: %s", i, hookNote))
+	}
+	return append(lines, fmt.Sprintf("hook corpus: %d payloads x 1 policies without approver routes: 0 connections, 0 DNS queries", payloads))
+}
+
+// The CI transcript must hold the hook corpus summary for at least 180 payloads, one line per payload and policy,
+// and the proxy recording of every guard command; the guard hook row of PRIVACY.md is required.
+func TestHookTranscript(t *testing.T) {
+	complete := guardTranscript(t, minHookPayloads)
+	join := func(lines []string) string { return strings.Join(lines, "\n") + "\n" }
+	verifyTranscriptCLI(t, guardPrivacy, join(complete), 0)
+	summary := len(complete) - 1
+	for _, tc := range []struct {
+		name, privacy, log string
+	}{
+		{"no guard hook row", strings.Replace(guardPrivacy, "| `secruna` | `secruna guard hook` | none | — | — |\n", "", 1), join(complete)},
+		{"no summary", guardPrivacy, join(complete[:summary])},
+		{"two summaries", guardPrivacy, join(append(slices.Clone(complete), complete[summary]))},
+		{"below the minimum", guardPrivacy, join(guardTranscript(t, minHookPayloads-1))},
+		{"one payload line missing", guardPrivacy, join(slices.Delete(slices.Clone(complete), summary-1, summary))},
+		{"one payload line repeated", guardPrivacy, join(slices.Replace(slices.Clone(complete), summary-1, summary, complete[summary-2]))},
+		{"a connection", guardPrivacy, strings.Replace(join(complete), "001.json: 0 connections", "001.json: 1 connections", 1)},
+		{"no proxy recording", guardPrivacy, strings.ReplaceAll(join(complete), ": recorded hosts none", ": recorded hosts skipped")},
+		{"guard status without the proxy", guardPrivacy, strings.ReplaceAll(join(complete), " outside the recording proxy", "")},
+	} {
+		t.Run(tc.name, func(t *testing.T) { verifyTranscriptCLI(t, tc.privacy, tc.log, 1) })
+	}
+}
+
+// NFR-0.2: the offline job runs the Guard and pkg suites in a new network namespace with no interface up, as the
+// runner's user. Each sabotage of the job must be found.
+func TestOfflineCI(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("../../../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc ciWorkflow
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if problems := offlineJobProblems(doc); len(problems) != 0 {
+		t.Fatal(problems)
+	}
+	for _, sabotage := range []struct{ name, from, to string }{
+		{"no namespace", "sudo unshare --net", "sudo"},
+		{"interface check removed", `test -z "$(ip -o link show up)"`, "true"},
+		{"suite narrowed", "./internal/guard/... ./pkg/...", "./pkg/..."},
+		{"tolerated failure", "", ""},
+	} {
+		var broken ciWorkflow
+		if err := yaml.Unmarshal(data, &broken); err != nil {
+			t.Fatal(err)
+		}
+		job := broken.Jobs["offline"]
+		for i := range job.Steps {
+			if sabotage.from == "" {
+				job.Steps[i].ContinueOnError = true
+			} else {
+				job.Steps[i].Run = strings.ReplaceAll(job.Steps[i].Run, sabotage.from, sabotage.to)
+			}
+		}
+		broken.Jobs["offline"] = job
+		if len(offlineJobProblems(broken)) == 0 {
+			t.Errorf("sabotage %q accepted", sabotage.name)
+		}
+	}
+}
+
+func offlineJobProblems(doc ciWorkflow) []string {
+	job, ok := doc.Jobs["offline"]
+	if !ok {
+		return []string{"CI has no offline job"}
+	}
+	var problems []string
+	if job.RunsOn != "ubuntu-24.04" {
+		problems = append(problems, "offline must run on ubuntu-24.04")
+	}
+	found := false
+	for _, step := range job.Steps {
+		if step.ContinueOnError {
+			problems = append(problems, "offline step tolerates failure: "+step.Name)
+		}
+		all := true
+		for _, command := range []string{
+			"sudo unshare --net -- setpriv --reuid=", `test -z "$(ip -o link show up)"`,
+			"tools/go test -race -count=1 ./internal/guard/... ./pkg/...",
+		} {
+			all = all && strings.Contains(step.Run, command)
+		}
+		found = found || all
+	}
+	if !found {
+		problems = append(problems, "offline lacks one step that runs the Guard and pkg suites in an empty network namespace")
+	}
+	return problems
+}
