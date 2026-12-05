@@ -90,7 +90,9 @@ func askProblems(client, event, outcome string, stdout []byte) []string {
 // beforeReadFile and on every Codex event never becomes ask in the hook's answer, for every
 // outcome and message, through Render and through Cursor's first-event rule (Run) with random
 // recorded decisions and verdicts. Every Cursor and Codex event is checked; ask appears only on
-// beforeShellExecution and beforeMCPExecution for ask_native.
+// beforeShellExecution and beforeMCPExecution for ask_native. This is the renderers' half of the
+// property; TestAskResolutionProperty of internal/guard/hook proves the other half through Ask
+// resolution, including the Claude Code registration that Cursor imports.
 func TestAskProperty(t *testing.T) {
 	cursorEvents, codexEvents, outcomes := askDomain()
 	seen := map[string]bool{}

@@ -21,6 +21,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/secruna/secruna/internal/guard/adapters/claudecode"
+	"github.com/secruna/secruna/internal/guard/adapters/cursor"
 	"github.com/secruna/secruna/internal/guard/compile/runtimecache"
 	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/internal/guard/selfprotect"
@@ -328,7 +330,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	}
 	paused := session.Mode == ModeInteractive && loaded.Policy.Settings.AllowPause && stamp.Before(pause.Until) && !stamp.Before(pause.StartedAt) && pause.Until.Sub(pause.StartedAt) <= time.Hour
 	resolve := func(d schema.Decision) Result {
-		res := (Resolver{Grants: localGrants{home: inv.Home, now: now}, NativePrompt: DefaultNativePrompt()}).Resolve(ctx, Request{Decision: d.Decision, Mode: d.Mode, Route: d.Route, RuleID: d.RuleID, Reason: d.Reason, AgentHint: decidingHint(loaded.Policy, d.RuleID), ActionFingerprint: d.ActionFingerprint, SessionMode: d.SessionMode, SkipNativePrompt: d.SkipNativePrompt, UnattendedTransform: d.UnattendedTransform, Client: p.resolveClient, Surface: "cli", ClientVersion: a.ClientVersion, Event: p.resolveEvent, PermissionMode: p.permissionMode, EventID: newID(), Paused: paused})
+		res := (Resolver{Grants: localGrants{home: inv.Home, now: now}, NativePrompt: askingRows(DefaultNativePrompt(), p.resolveClient, p.resolveEvent)}).Resolve(ctx, Request{Decision: d.Decision, Mode: d.Mode, Route: d.Route, RuleID: d.RuleID, Reason: d.Reason, AgentHint: decidingHint(loaded.Policy, d.RuleID), ActionFingerprint: d.ActionFingerprint, SessionMode: d.SessionMode, SkipNativePrompt: d.SkipNativePrompt, UnattendedTransform: d.UnattendedTransform, Client: p.resolveClient, Surface: "cli", ClientVersion: a.ClientVersion, Event: p.resolveEvent, PermissionMode: p.permissionMode, EventID: newID(), Paused: paused})
 		steps.mark(9)
 		return res
 	}
@@ -391,6 +393,21 @@ func auditDecisionRef(id string) string {
 		return "d_" + strings.ToUpper(rest)
 	}
 	return id
+}
+
+// askingRows is the native-prompt table for the client and event that decide an Ask: the rows
+// only where that client's answer can carry ask (Claude Code PreToolUse, Cursor
+// beforeShellExecution and beforeMCPExecution; guard-runtime §4.2, §4.3), else none. Cursor
+// preToolUse and beforeReadFile, every Codex event and a Claude Code registration imported by
+// Cursor (decided as Cursor preToolUse, answered in Claude Code's format) therefore never resolve
+// to ask_native, whatever the table lists (policy-language B.14 row 10).
+func askingRows(rows []NativePromptRow, client, event string) []NativePromptRow {
+	switch {
+	case client == claudecode.Client && event == claudecode.EventPreToolUse,
+		client == cursor.Client && (event == cursor.EventBeforeShell || event == cursor.EventBeforeMCP):
+		return rows
+	}
+	return nil
 }
 
 // decidingHint reads only the deciding rule's hint, using its qualified identity.

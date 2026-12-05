@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/secruna/secruna/pkg/policy"
 )
 
 // checksFlag is the number of generated cases per property run. The flag carries the name of
@@ -25,8 +27,8 @@ import (
 const checksFlag = "rapid.checks"
 
 func TestMain(m *testing.M) {
-	// 100 by default keeps the -race run of make test short (a check takes about a second
-	// there); the full run uses -rapid.checks=2000, which covers every payload.
+	// 100 by default keeps the -race run of make test short; every run covers every payload of
+	// the corpus, and -rapid.checks=2000 draws a policy for each payload many times over.
 	flag.Int(checksFlag, 100, "number of generated cases per property")
 	m.Run()
 }
@@ -116,14 +118,18 @@ func randomPolicy(r *rand.Rand, mode string) string {
 	fmt.Fprintf(&b, "  file_read: { in_workspace: %s, elsewhere: %s }\n  file_write: { in_workspace: %s, elsewhere: %s }\n", word(), word(), word(), word())
 	fmt.Fprintf(&b, "  net_fetch: %s\n  subagent: %s\n  other: %s\nmcp:\n  unlisted: %s\n", word(), word(), word(), word())
 	if r.IntN(3) == 0 {
-		fmt.Fprintf(&b, "settings:\n  on_error: %s\n", pickOne(r, "allow", "deny"))
+		fmt.Fprintf(&b, "settings:\n  on_error: %s\n", pickOne(r, "allow", "block"))
 	}
 	if n := r.IntN(5); n > 0 {
 		b.WriteString("rules:\n")
 		for j := range n {
 			kind := pickOne(r, "shell", "file_read", "file_write", "mcp_call", "net_fetch", "subagent", "[shell, file_read, file_write, mcp_call]")
 			then := pickOne(r, "auto", "ask", "blocked", "blocked", "{auto: {skip_native_prompt: true}}", "{ask: {approvers: leads}}")
-			fmt.Fprintf(&b, "  - {id: r%d, when: {kind: %s}, then: %s, reason: \"Generated rule %d.\"}\n", j, kind, then, j)
+			guard := "" // a rule that may write leaves Guard's own files to the final built-in rule
+			if strings.Contains(kind, "file_write") {
+				guard = ", path_not_in: guard"
+			}
+			fmt.Fprintf(&b, "  - {id: r%d, when: {kind: %s%s}, then: %s, reason: \"Generated rule %d.\"}\n", j, kind, guard, then, j)
 		}
 	}
 	return b.String()
@@ -146,8 +152,19 @@ func observeProblems(client, event string, a answer) []string {
 // observeRun is the result of one generated case.
 type observeRun struct {
 	problems []string
-	decided  bool // a guard.decision record was written
-	blocking bool // the client response, independently of record validation, violates observe
+	decided  bool        // a guard.decision record was written
+	blocking bool        // the client response, independently of record validation, violates observe
+	kind     FailureKind // the failure the hook answered by the failure rule; "" for none
+}
+
+// undecided is the problem of a run that wrote no decision record although its payload was
+// usable: only a payload the hook cannot read (input_invalid, input_too_large) may end without
+// one, so a broken generator or a log that records nothing cannot pass as an observe decision.
+func (run observeRun) undecided() []string {
+	if run.decided || run.kind == FailureInputInvalid || run.kind == FailureInputTooLarge {
+		return nil
+	}
+	return []string{fmt.Sprintf("no guard.decision record (failure %q): the check proves nothing about observe decisions", run.kind)}
 }
 
 // runObserveCase runs the pipeline of this process once: a fresh home with the policy and an
@@ -182,12 +199,13 @@ func runObserveCase(t *testing.T, p corpusPayload, policy, mode, repo string, r 
 	inputs.failures = known
 	inv := Invocation{Client: p.client, Event: p.event, Home: h.home}
 	got := runPipeline(t.Context(), inv, bytes.NewReader(inRepo(t, p.raw, repo)), inputs)
-	if got.kind != "" {
-		got = known.render(got.kind)
+	kind := got.kind
+	if kind != "" {
+		got = known.render(kind)
 	}
 	records := h.records()
 	responseProblems := observeProblems(p.client, p.event, got)
-	run := observeRun{problems: append(responseProblems, recordProblems(records)...), blocking: len(responseProblems) > 0}
+	run := observeRun{problems: append(responseProblems, recordProblems(records)...), blocking: len(responseProblems) > 0, kind: kind}
 	for _, rec := range records {
 		run.decided = run.decided || bytes.Contains(rec, []byte(`"type":"guard.decision"`))
 	}
@@ -204,37 +222,33 @@ func observeRepo(t *testing.T) string {
 
 // TestObserveProperty is guard-runtime §22 row 2 (FR-3.9): random policies in mode observe
 // times the whole payload corpus of all three clients never give a blocking or prompting
-// answer, every record written validates, and every decision names its rule (NFR-0.11). With -rapid.checks
-// at least the corpus size, check i runs payload i modulo the corpus, so every payload is run.
+// answer, every record written validates, and every decision names its rule (NFR-0.11). Every
+// run covers the whole corpus: with fewer checks than payloads, check i runs payloads i, i+n,
+// i+2n, ... under its one policy; with more, check i runs payload i modulo the corpus. Every
+// usable payload must reach a decision record.
 func TestObserveProperty(t *testing.T) {
 	corpus := loadPayloadCorpus(t)
 	repo := observeRepo(t)
 	n := checks(t)
 	decided, covered := map[string]int{}, map[string]bool{}
-	stride := max(1, len(corpus)/n) // fewer checks than payloads: spread them over all clients
 	for i := range n {
 		r := rand.New(rand.NewPCG(uint64(i), 0x0b5e)) //nolint:gosec // G404: deterministic test generator, not a secret
-		p := corpus[(i*stride)%len(corpus)]
 		policy := randomPolicy(r, "observe")
-		run := runObserveCase(t, p, policy, "observe", repo, r)
-		for _, problem := range run.problems {
-			t.Errorf("check %d, payload %s: %s\npolicy:\n%s", i, p.name, problem, policy)
+		for j := i % len(corpus); j < len(corpus); j += n {
+			p := corpus[j]
+			run := runObserveCase(t, p, policy, "observe", repo, r)
+			for _, problem := range append(run.problems, run.undecided()...) {
+				t.Errorf("check %d, payload %s: %s\npolicy:\n%s", i, p.name, problem, policy)
+			}
+			if run.decided {
+				decided[p.client+"/"+p.event]++
+			}
+			covered[p.name] = true
 		}
-		if run.decided {
-			decided[p.client+"/"+p.event]++
-		}
-		covered[p.name] = true
 	}
-	t.Logf("%d checks over %d payloads (%d covered); decisions by event: %v", n, len(corpus), len(covered), decided)
-	if n >= len(corpus) && len(covered) != len(corpus) {
+	t.Logf("%d checks over %d payloads; decisions by event: %v", n, len(corpus), decided)
+	if len(covered) != len(corpus) {
 		t.Errorf("%d of %d payloads covered", len(covered), len(corpus))
-	}
-	total := 0
-	for _, d := range decided {
-		total += d
-	}
-	if total*2 < n {
-		t.Errorf("only %d of %d checks reached a decision: the generator mostly tests failures", total, n)
 	}
 }
 
@@ -270,5 +284,30 @@ func TestObservePropertyCorpusNegativeControl(t *testing.T) {
 	}
 	if len(observeProblems("cursor", "beforeReadFile", answer{stdout: `{"permission":"allow"}` + "\n"})) != 0 {
 		t.Error("a Cursor allow was reported")
+	}
+	// A usable payload without a decision record (a log that records nothing, or a policy that
+	// fails to compile and answers by the failure rule) fails; an unreadable payload may not decide.
+	for _, run := range []observeRun{{}, {kind: FailurePolicyInvalid}, {kind: FailureEvaluatorPanic}} {
+		if len(run.undecided()) == 0 {
+			t.Errorf("a run without a decision record passed: %+v", run)
+		}
+	}
+	if len((observeRun{kind: FailureInputInvalid}).undecided()) != 0 || len((observeRun{decided: true}).undecided()) != 0 {
+		t.Error("an unreadable payload or a decided run was reported")
+	}
+	// The generator writes only policies that compile: a broken one would answer every check
+	// by the failure rule instead of an observe decision.
+	for i := range 200 {
+		r := rand.New(rand.NewPCG(uint64(i), 0x0b5e)) //nolint:gosec // G404: deterministic test generator, not a secret
+		doc := randomPolicy(r, "observe")
+		d, err := policy.Parse([]byte(doc), policy.Options{File: "policy.yaml", Layer: policy.LayerUser})
+		if err != nil {
+			t.Fatalf("generated policy %d does not parse: %v\n%s", i, err, doc)
+		}
+		for _, diag := range policy.Check(policy.Merge([]policy.Source{{Doc: d}}, policy.MergeOptions{}), policy.ValidateOptions{Today: "2026-11-26"}) {
+			if strings.HasPrefix(diag.Code, "POL-E") {
+				t.Fatalf("generated policy %d is invalid: %s %s\n%s", i, diag.Code, diag.Message, doc)
+			}
+		}
 	}
 }

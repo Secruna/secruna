@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -20,7 +19,6 @@ import (
 
 	"github.com/secruna/secruna/internal/guard/grants"
 	"github.com/secruna/secruna/internal/guard/state"
-	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/schema"
 
 	"github.com/google/go-cmp/cmp"
@@ -236,7 +234,12 @@ type hookIOHome struct {
 
 func newHookIOHome(t *testing.T, bin string, c hookIOCase) *hookIOHome {
 	t.Helper()
-	h := &hookIOHome{t: t, bin: bin, home: realDir(t), repo: realDir(t)}
+	// The repository's name has capitals, so that a trusted repository layer is looked up through
+	// the case folding of pkg/action on macOS and Windows.
+	h := &hookIOHome{t: t, bin: bin, home: realDir(t), repo: filepath.Join(realDir(t), "Acme-Repo")}
+	if err := os.Mkdir(h.repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	h.write(h.home, "policy.yaml", c.policy)
 	h.write(h.repo, ".git/config", "[remote \"origin\"]\nurl = https://example.com/acme/repo.git\n")
 	if c.repo != "" {
@@ -245,10 +248,9 @@ func newHookIOHome(t *testing.T, bin string, c hookIOCase) *hookIOHome {
 			Home: h.home, Now: func() time.Time { return time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC) },
 			Log: func(context.Context, string, string, string) error { return nil },
 		}
-		// The hook looks the root up in the form pkg/action normalises it to, which folds the case
-		// on macOS while the trust store keeps it (a known follow-up); trust that form.
-		root, _ := action.NormalisePath(h.repo, action.PathContext{OS: runtime.GOOS, Cwd: h.repo})
-		if _, err := store.Trust(t.Context(), root, "", []byte(c.repo), state.TrustLint{}); err != nil {
+		// The root as "secruna guard trust" stores it, in its own spelling: the hook must find it
+		// although pkg/action folds the case of the root on macOS and Windows.
+		if _, err := store.Trust(t.Context(), h.repo, "", []byte(c.repo), state.TrustLint{}); err != nil {
 			t.Fatalf("trust the repository policy: %v", err)
 		}
 	}
@@ -465,6 +467,49 @@ func decisionRefProblems(records [][]byte, printed []string) []string {
 	return problems
 }
 
+// countType counts the records of type typ.
+func countType(records [][]byte, typ string) int {
+	n := 0
+	for _, rec := range records {
+		var r struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(rec, &r) == nil && r.Type == typ {
+			n++
+		}
+	}
+	return n
+}
+
+// wantRecords is how many guard.decision and guard.outcome records the run of a hook-io file
+// appends: a permission event that is evaluated writes exactly one decision, a post-execution
+// event one outcome, and a session start, a replay of a recorded decision and a fault of the
+// evaluator in a home without an install manifest (no watchdog snapshot) write neither.
+func wantRecords(name string, f hookIOFile) (decisions, outcomes int) {
+	switch {
+	case strings.Contains(name, "-log_only") && strings.Contains(strings.ToLower(f.Event), "posttooluse"):
+		return 0, 1
+	case strings.Contains(name, "-log_only"), strings.Contains(name, "-fail_closed"), strings.Contains(name, "-fail_open"),
+		f.Expected.LogAppended != nil && !*f.Expected.LogAppended:
+		return 0, 0
+	}
+	return 1, 0
+}
+
+// recordCountProblems compares the records a run appended with wantRecords, so that a hook that
+// answers but logs nothing cannot pass the record check of criterion 4 vacuously.
+func recordCountProblems(name string, f hookIOFile, appended [][]byte) []string {
+	decisions, outcomes := wantRecords(name, f)
+	var problems []string
+	if got := countType(appended, "guard.decision"); got != decisions {
+		problems = append(problems, fmt.Sprintf("the run appended %d guard.decision records, want %d", got, decisions))
+	}
+	if got := countType(appended, "guard.outcome"); got != outcomes {
+		problems = append(problems, fmt.Sprintf("the run appended %d guard.outcome records, want %d", got, outcomes))
+	}
+	return problems
+}
+
 // decisionRefOf returns the decision_ref of one record, or "".
 func decisionRefOf(rec []byte) string {
 	var r struct {
@@ -588,6 +633,7 @@ func runHookIOCase(t *testing.T, bin, name string, c hookIOCase) []string {
 	got := h.run(f.Client, f.Event, stdin, c.fault, c.env)
 	records := h.records()
 	problems := recordProblems(records)
+	problems = append(problems, recordCountProblems(name, f, records[logged:])...)
 	printed := slices.Concat(first, seeded, printedDecisionIDs.FindAllString(got.Stdout+"\n"+got.Stderr, -1))
 	problems = append(problems, decisionRefProblems(records, printed)...)
 
@@ -666,6 +712,42 @@ func TestHookIOAll(t *testing.T) {
 		})
 	}
 	t.Logf("%d of %d files compared byte for byte; %d with a pinned divergence; %d owned by the approvals integration", exact, len(files), pinned, len(files)-exact-pinned)
+}
+
+// TestHookIOImportBesideNativeCursor is guard-runtime §4.2 rule 6 through the binary: with a
+// native Cursor install in state/applied.json, a Claude Code registration that Cursor ran (its
+// payload names cursor_version or conversation_id) is left to the native Cursor hook, which
+// decides and logs the call: no answer and no record. A genuine Claude Code payload in the same
+// home is still evaluated, answered and logged, so the install does not silence Claude Code.
+func TestHookIOImportBesideNativeCursor(t *testing.T) {
+	bin := hookIOBinary(t)
+	cases := hookIOCases()
+	const manifest = `{"schema":"secruna.applied/v1","installs":[{"client":"claude-code","mode":"enforce","files":[]},{"client":"cursor","mode":"enforce","files":[]}]}`
+	run := func(name string) (hookIOFile, hookIOAnswer, [][]byte) {
+		c, f := cases[name], readHookIO(t, name)
+		h := newHookIOHome(t, bin, c)
+		h.write(h.home, "state/applied.json", manifest)
+		got := h.run(f.Client, f.Event, h.payload(f.Stdin, c.stdin), c.fault, c.env)
+		return f, got, h.records()
+	}
+
+	imported := "claude-code-imported-cursor-deny_grant_needed.json"
+	f, got, records := run(imported)
+	if want := (hookIOAnswer{}); got != want || len(records) != 0 {
+		t.Errorf("%s beside a native Cursor install: answer %+v and %d records, want no answer and no record", imported, got, len(records))
+	}
+	if f.Expected.Stdout == "" {
+		t.Fatalf("%s: the golden answer is empty; the control proves nothing", imported)
+	}
+
+	genuine := "claude-code-PreToolUse-deny.json"
+	f, got, records = run(genuine)
+	for _, p := range cases[genuine].diverge.check(expected(f), got) {
+		t.Errorf("%s beside a native Cursor install: %s", genuine, p)
+	}
+	for _, p := range slices.Concat(recordProblems(records), recordCountProblems(genuine, f, records)) {
+		t.Errorf("%s beside a native Cursor install: %s", genuine, p)
+	}
 }
 
 // TestHookIOAllNegativeControl verifies that a broken
@@ -786,6 +868,20 @@ func TestHookIOAllNegativeControl(t *testing.T) {
 		}
 		if lowered == 0 {
 			t.Fatalf("%s wrote no record with a decision_ref; the control proves nothing", name)
+		}
+		// A hook that answers but appends no record (or an extra one) is caught.
+		if problems := recordCountProblems(name, f, records); len(problems) != 0 {
+			t.Fatalf("the written records fail the count: %v", problems)
+		}
+		if len(recordCountProblems(name, f, nil)) == 0 {
+			t.Error("a run that appended no decision record passed")
+		}
+		if len(recordCountProblems(name, f, append(records, records...))) == 0 {
+			t.Error("a run that appended two decision records passed")
+		}
+		post := readHookIO(t, "codex-PostToolUse-log_only.json")
+		if len(recordCountProblems("codex-PostToolUse-log_only.json", post, nil)) == 0 {
+			t.Error("a post-execution run that appended no outcome record passed")
 		}
 	})
 }
