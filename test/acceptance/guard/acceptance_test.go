@@ -66,8 +66,7 @@ func blocks(r result) bool {
 }
 
 // criterion2: in observe mode each criterion-1 action runs, and "guard log" shows it with the
-// decision that the same payload gets in enforce, enforced false unless that decision is auto
-// (guard-runtime §3.1: an auto decision is enforced in either mode).
+// decision that the same payload gets in enforce.
 func criterion2(t *testing.T, bin string, enforce, observe *home) []string {
 	t.Helper()
 	var problems []string
@@ -84,6 +83,16 @@ func criterion2(t *testing.T, bin string, enforce, observe *home) []string {
 	if why != "" || gwhy != "" {
 		return append(problems, "enforce: "+why, "observe: "+gwhy)
 	}
+	return append(problems, observeProblems(actions, want, got)...)
+}
+
+// observeProblems compares the observe records (got) of the actions with the enforce records
+// (want): the same decision and rule, mode observe, and enforced false unless the decision is
+// auto. The card asks enforced false for every action (as PRD PR-6 does); guard-runtime §3.1
+// and the hook enforce an auto decision in either mode. The suite follows the code until that
+// conflict is settled.
+func observeProblems(actions []action, want, got []map[string]any) []string {
+	var problems []string
 	for _, a := range actions {
 		w, g := decisionFor(want, "toolu_"+a.id), decisionFor(got, "toolu_"+a.id)
 		switch {

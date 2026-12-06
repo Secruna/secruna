@@ -22,7 +22,13 @@ the built `secruna` binary with the payload corpus of `testdata/payloads`.
 | `criterion-7` | A command line with a literal token is Ask by `builtin/secrets-in-args` naming the pattern; the token is in no answer, no `guard log` line and no file under `SECRUNA_HOME` (`grep -r` exits 1); the same command with `$TOKEN` does not match the secret rule |
 | `criterion-8` | `guard explain --shell "terraform apply"` prints a rule and a decision and changes no file of the test directory |
 
-`TestNegativeControl` runs the same checks on broken input (an enforce home in place of the observe home, a token
-planted under `SECRUNA_HOME`) and requires each to fail.
+`TestNegativeControl` runs the same checks on broken input (an enforce home in place of the observe home, forged
+observe records, a token planted under `SECRUNA_HOME`) and requires each to fail.
+
+`enforced` of an observed `auto` decision: the suite requires `true`, as the hook does (an `auto` decision is enforced in
+either mode); the card's criterion and PRD PR-6 say `false` for every observed action. That conflict is open.
+
+CI: `make test` (`go test -race ./...`) runs the suite on Linux (`ci.yml`, job `test (linux)`) and macOS
+(`platforms.yml`, job `test (macos)`).
 
 Run: `tools/go test -count=1 -v ./test/acceptance/guard/`.

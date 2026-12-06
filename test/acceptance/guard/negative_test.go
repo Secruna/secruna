@@ -21,6 +21,34 @@ func TestNegativeControl(t *testing.T) {
 		}
 	})
 
+	t.Run("criterion-2 comparison catches each forged observe record", func(t *testing.T) {
+		acts := []action{{id: "a"}}
+		rec := func(decision, rule, mode string, enforced bool) []map[string]any {
+			return []map[string]any{{"type": "guard.decision", "tool_use_id": "toolu_a", "decision": decision, "rule_id": rule, "mode": mode, "enforced": enforced}}
+		}
+		ask := rec("ask", "builtin/r", "enforce", true)
+		if p := observeProblems(acts, ask, rec("ask", "builtin/r", "observe", false)); len(p) != 0 {
+			t.Fatalf("a correct observe record is reported: %v", p)
+		}
+		other := rec("ask", "builtin/r", "observe", false)
+		other[0]["tool_use_id"] = "toolu_b"
+		for _, tc := range []struct {
+			name      string
+			want, got []map[string]any
+		}{
+			{"ask enforced in observe", ask, rec("ask", "builtin/r", "observe", true)},
+			{"other decision", ask, rec("blocked", "builtin/r", "observe", false)},
+			{"other rule", ask, rec("ask", "builtin/s", "observe", false)},
+			{"mode enforce", ask, rec("ask", "builtin/r", "enforce", false)},
+			{"auto not enforced", rec("auto", "builtin/r", "enforce", true), rec("auto", "builtin/r", "observe", false)},
+			{"not in the observe log", ask, other},
+		} {
+			if p := observeProblems(acts, tc.want, tc.got); len(p) != 1 {
+				t.Errorf("%s: problems %v, want one", tc.name, p)
+			}
+		}
+	})
+
 	t.Run("criterion-7 with the token planted under SECRUNA_HOME", func(t *testing.T) {
 		h := newHome(t, c, "enforce")
 		writeFiles(t, map[string][]byte{filepath.Join(h.home, "state", "planted.json"): []byte(`{"v":"` + marker(t) + `"}`)})
