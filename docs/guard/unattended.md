@@ -16,6 +16,9 @@ Otherwise the session is interactive. A run that sets none of these signals, suc
 from a terminal, is treated as interactive ([What Guard cannot do](limits.md), item 4). Set
 `SECRUNA_UNATTENDED=1` for such runs.
 
+The client rows refer to the client versions in [Client compatibility](../compatibility.md); `secruna guard
+status` reports `untested_version` for a client newer than the highest version that passed there.
+
 ## What changes in an unattended session
 
 - Nobody can answer an Ask, so the `unattended` section of the policy applies: its `defaults`, `mcp.unlisted` and

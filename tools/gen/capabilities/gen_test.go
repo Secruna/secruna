@@ -5,6 +5,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -37,7 +38,11 @@ func TestPageCoversTheTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := string(b)
-	for _, c := range columns() {
+	cols, err := columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cols {
 		if !strings.Contains(got, "| "+c.Column+" |") && !strings.Contains(got, " "+c.Column+" |") {
 			t.Errorf("column %q missing", c.Column)
 		}
@@ -56,7 +61,18 @@ func TestPageCoversTheTable(t *testing.T) {
 	if err != nil || !strings.Contains(got, unknown.Column) {
 		t.Errorf("the column of an unknown Claude Code version (%q, %v) is not on the page", unknown.Column, err)
 	}
-	if len(columns()) != 6 {
-		t.Errorf("columns() = %d, want the six columns of the table", len(columns()))
+	if len(cols) != 6 {
+		t.Errorf("columns() = %d, want the six columns of the table", len(cols))
+	}
+}
+
+// TestRunReportsTheCause: a failed write returns an error that names the cause, so main can print it.
+func TestRunReportsTheCause(t *testing.T) {
+	err := run(filepath.Join(t.TempDir(), "missing", "capabilities.md"))
+	if err == nil {
+		t.Fatal("run wrote into a directory that does not exist")
+	}
+	if !strings.Contains(err.Error(), "write") {
+		t.Errorf("run error %q does not name the failed step", err)
 	}
 }

@@ -5,9 +5,10 @@ its hook, decides, and answers the client. It does not watch what a program does
 started by an allowed command can open connections Guard never sees. Guard is not an isolation mechanism and
 does not stop a process that runs outside the hook path.
 
-The limits below apply to every build of Guard. `secruna guard status --limits` prints the first list. What each
-client and version supports is in the [capability matrix](capabilities.md); the versions tested by the weekly job
-are in [Client compatibility](../compatibility.md).
+The limits below apply to every build of Guard. `secruna guard status --limits` prints the stated limits built
+into the binary, in shorter wording than this page. What each client and version supports is in the
+[capability matrix](capabilities.md); the versions tested by the weekly job are in
+[Client compatibility](../compatibility.md), which every statement about a client on this page refers to.
 
 ## Limits of the hook model
 
@@ -28,13 +29,14 @@ are in [Client compatibility](../compatibility.md).
 2. Classification is a heuristic over command text; an obfuscated command is at best `unknown`. Aliases, shell
    functions defined outside the command line, `PATH` lookups and the contents of scripts are not known.
 3. Host extraction sees only syntactically visible destinations; configuration files (`.npmrc`, `~/.ssh/config`
-   host aliases, `git` `insteadOf` in included files) are not followed.
+   host aliases, `git` `insteadOf` in included files) are not followed beyond the repository's own `git`
+   configuration, which Guard reads to identify the repository.
 4. Path case folding is by operating system, not by volume.
 5. Secret detection is pattern-based; a secret without a known shape, below the minimum length or under a key name
    that does not suggest a credential is not found. Redaction errs towards removing random-looking strings.
-6. PowerShell and `cmd` command lines are classified by a coarse rule; most are `unknown`.
+6. PowerShell and `cmd` command lines are classified by a coarse rule.
 7. The Cursor file-tool input key names and the Codex `apply_patch` grammar are unverified; an input Guard cannot
-   parse is treated as having unresolved paths, which counts as outside every scope.
+   parse is treated as having unresolved paths.
 
 ## Limits of self-protection
 
@@ -61,7 +63,7 @@ release notes instead of blocking a release. Known gaps:
    sets no other signal is treated as interactive.
 2. PowerShell and `cmd` command lines are mostly classified `unknown`, which gives more Ask decisions.
 3. Cursor runs hook commands through PowerShell, which adds start-up time to every hook call; the amount has not
-   been measured.
+   been measured ([Client compatibility](../compatibility.md)).
 4. The hook latency budget is not a release gate on Windows.
 
 ## The Claude Code plugin
@@ -74,5 +76,6 @@ claude-code --scope user`, without editing settings files. It is weaker than `gu
 2. The plugin writes no native settings: no `permissions.deny`, no managed keys, no fail-closed configuration.
    `guard status` reports the client with `fail_closed: false` and the gap `hook_failure_does_not_block`.
 3. Under the managed setting `allowManagedHooksOnly`, plugin hooks do not run unless the organisation force-enables
-   the plugin in the managed `enabledPlugins`. The other path is an installation at system scope
-   (`guard apply --scope system`), which this build does not offer yet.
+   the plugin in the managed `enabledPlugins` ([plugin reference](../../integrations/claude-plugin-guard/README.md)).
+   The other path is an installation at system scope (`guard apply --scope system`), which this build does not
+   offer yet.

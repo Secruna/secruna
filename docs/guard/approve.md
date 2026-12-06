@@ -12,6 +12,8 @@ versions in [Client compatibility](../compatibility.md)):
 | Cursor | shell and MCP calls, in the recorded modes | file reads, file writes and other tools |
 | Codex | none (gap `no_native_ask`) | every `ask` decision |
 
+Every row refers to the client versions and gap codes in [Client compatibility](../compatibility.md).
+
 ## Approving a call
 
 When a call needs a grant, the hook writes a pending decision and the message names its id, for example

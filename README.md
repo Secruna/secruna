@@ -180,9 +180,10 @@ Rules for changes are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Documentation
 
-[docs/README.md](docs/README.md) lists the user documentation in this repository: the
-[Scan user guide](docs/scan/README.md), the [Guard user guide](docs/guard/README.md), the [CI guides](docs/ci/README.md), the published
-[JSON Schemas](docs/schemas) and [examples](docs/examples), and the release notes. The architecture, decision,
+The user documentation in this repository is the [Scan user guide](docs/scan/README.md), the
+[Guard user guide](docs/guard/README.md), the [CI guides](docs/ci/README.md), the published
+[JSON Schemas](docs/schemas) and [examples](docs/examples), and the release notes; [docs/README.md](docs/README.md)
+describes the `docs/` folder. The architecture, decision,
 security and product documents are design notes kept in the private platform repository; READMEs and code comments
 cite them by name and section ("design notes, private"), not by path.
 

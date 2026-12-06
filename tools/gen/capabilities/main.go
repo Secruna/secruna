@@ -17,7 +17,7 @@ const outPath = "docs/guard/capabilities.md"
 // columns returns one column per row of the table, in table order. The version that selects
 // each column comes from the minimums: for Claude Code the enforce floor, the install floor
 // and an unknown version (which falls into the lowest column, fail closed).
-func columns() []compile.Capability {
+func columns() ([]compile.Capability, error) {
 	var out []compile.Capability
 	for _, m := range compile.Minimums() {
 		versions := []string{m.Install}
@@ -26,17 +26,21 @@ func columns() []compile.Capability {
 		}
 		for _, v := range versions {
 			c, err := compile.Capabilities(m.Target, v)
-			if err == nil {
-				out = append(out, c)
+			if err != nil {
+				return nil, fmt.Errorf("capabilities of %s %q: %w", m.Target, v, err)
 			}
+			out = append(out, c)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // page renders docs/guard/capabilities.md.
 func page() ([]byte, error) {
-	cols := columns()
+	cols, err := columns()
+	if err != nil {
+		return nil, err
+	}
 	if len(cols) == 0 {
 		return nil, fmt.Errorf("the capability table is empty")
 	}
@@ -124,13 +128,21 @@ func name(target string) string {
 	return target
 }
 
-func main() {
+// run renders the page and writes it to path.
+func run(path string) error {
 	b, err := page()
-	if err == nil {
-		err = os.WriteFile(outPath, b, 0o600)
-	}
 	if err != nil {
-		_, _ = fmt.Fprintln(os.Stderr, "capabilities: generation failed")
+		return fmt.Errorf("render: %w", err)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
+}
+
+func main() {
+	if err := run(outPath); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "capabilities: generation failed:", err)
 		os.Exit(1)
 	}
 }
