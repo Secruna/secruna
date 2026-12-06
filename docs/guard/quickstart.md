@@ -8,8 +8,11 @@ You need Claude Code on your `PATH`: at least version 2.1.274 to install, and 2.
 `--allow-fail-open` ([capability matrix](capabilities.md); tested versions in
 [Client compatibility](../compatibility.md)).
 
-Every command on this page is run, in this order, by the docs test `docs/guard/quickstart_test.go` on a fixture
-home with a stand-in `claude` program, and must exit 0.
+The test `internal/cli/guard_quickstart_doc_test.go` runs every command on this page, in this order, on a fixture
+home with a stand-in `claude` program, and fails unless each exits 0. In that test the code that `guard apply`
+asks for is typed through a test interface, not on a terminal. The docs test `docs/guard/quickstart_test.go` runs
+the same commands with `guard apply` on a pseudo-terminal. It needs a machine that allows one, and a parent
+process that is not an agent client.
 
 ## 1. Write a starter policy
 
