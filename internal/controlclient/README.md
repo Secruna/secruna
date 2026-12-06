@@ -7,15 +7,15 @@ Enrolment, request signing, sync, bundle and membership fetch and verification, 
 | Module and licence | `github.com/secruna/secruna` — Apache-2.0 |
 | First release | Control beta (CB) |
 | May import (besides the standard library and approved libraries) | `pkg/sign`, `pkg/event`, `pkg/schema`, `pkg/secrets`, `pkg/policy`, `pkg/policy/bundle`, `internal/guard/eventlog`, `internal/platform/keychain`, `internal/platform/fslock` |
-| Imported by | `internal/guard/hook`, `internal/cli` |
+| Imported by | `internal/cli` (the hook declares the approvals types it consumes and does not import this package) |
 | Design | Design notes (private): guard-runtime §14, overview §7 |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../docs/dependency-rules.md)) |
-| Status | Signing transport, wire projections, and `Sync`: membership and bundle, event upload and the device-state report (`secruna sync` does not yet supply `SyncConfig.State`, so it sends no state report); `Probe`, the network part of `guard doctor` check 9 (§13.2). `--dry-run --show` belongs to later work |
+| Status | Signing transport, wire projections, and `Sync`: membership and bundle, event upload and the device-state report (`secruna sync` does not yet supply `SyncConfig.State`, so it sends no state report); `Probe`, the network part of `guard doctor` check 9 (§13.2); `Approvals`, the approver route of an Ask (§14.6, §4.4 steps 3.2 to 3.7: stored request, create with its Idempotency-Key, hold, consume). `--dry-run --show` belongs to later work |
 
-Implementation: `client.go`, `sig.go`, `state.go`, `wire.go`, `sync.go`, `upload.go` and generated `wire.gen.go`.
+Implementation: `client.go`, `sig.go`, `state.go`, `wire.go`, `sync.go`, `upload.go`, `approvals.go` and generated `wire.gen.go`.
 Tests: `sig_test.go`, `wire_test.go`, `client_test.go`, `sync_fetch_test.go` (a fake Control serving the shared
 vectors of `testdata/conformance/bundle-verify.jsonl`), `sync_test.go` (event upload and state report against a
-fake Control and a fake clock); server-side conformance tests live in the private repository.
+fake Control and a fake clock), `approvals_test.go` (every branch of the approver route against a fake Control with latency and faults); server-side conformance tests live in the private repository.
 
 The upload reads the records after `uploaded_through_seq` from the daily files (the log is the queue). Records
 more than 7 days old, and the oldest beyond 52,428,800 bytes, leave the queue unsent and one `guard.sync.gap`

@@ -45,12 +45,23 @@ type pipelineInputs struct {
 	timings   *stepTimes
 	opened    func(holdSource) // set by the benchlock seam (benchlock.go)
 	tearPause time.Duration    // set by the benchlock seam (benchlock.go)
+	approvals ApprovalsFactory // nil: Control is unreachable from this process
+	extend    func(time.Duration)
 }
 
-func pipeline(inv Invocation, env func(string) string, version string, timings *stepTimes, known *failures) answer {
-	ctx, cancel := context.WithTimeout(context.Background(), LocalDeadline)
+func pipeline(inv Invocation, env func(string) string, version string, timings *stepTimes, known *failures, approvals ApprovalsFactory, watchdog func(time.Duration)) answer {
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	deadline := time.AfterFunc(LocalDeadline, cancel)
+	defer deadline.Stop()
 	in := pipelineInputs{failures: known, timings: timings, env: env, version: version, now: time.Now, newID: func() string { return "evt_" + randomID(16) }}
+	in.approvals = approvals
+	in.extend = func(d time.Duration) { // the approver deadline moves the context and the watchdog together
+		deadline.Reset(d)
+		if watchdog != nil {
+			watchdog(d)
+		}
+	}
 	run := func(in pipelineInputs) answer { return runPipeline(ctx, inv, os.Stdin, in) }
 	if keysets.TestKeys && benchlockActive() { // a constant: a release build drops the seam (§20.3)
 		return withBenchlock(true, os.Stderr, in, run)
@@ -347,7 +358,10 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	}
 	paused := session.Mode == ModeInteractive && loaded.Policy.Settings.AllowPause && stamp.Before(pause.Until) && !stamp.Before(pause.StartedAt) && pause.Until.Sub(pause.StartedAt) <= time.Hour
 	resolve := func(d schema.Decision) Result {
-		res := (Resolver{Grants: localGrants{home: inv.Home, now: now}, NativePrompt: askingRows(DefaultNativePrompt(), p.resolveClient, p.resolveEvent)}).Resolve(ctx, Request{Decision: d.Decision, Mode: d.Mode, Route: d.Route, RuleID: d.RuleID, Reason: d.Reason, AgentHint: decidingHint(loaded.Policy, d.RuleID), ActionFingerprint: d.ActionFingerprint, SessionMode: d.SessionMode, SkipNativePrompt: d.SkipNativePrompt, UnattendedTransform: d.UnattendedTransform, Client: p.resolveClient, Surface: "cli", ClientVersion: a.ClientVersion, Event: p.resolveEvent, PermissionMode: p.permissionMode, EventID: newID(), Paused: paused})
+		r := Resolver{Grants: localGrants{home: inv.Home, now: now}, NativePrompt: askingRows(DefaultNativePrompt(), p.resolveClient, p.resolveEvent)}
+		req := Request{Decision: d.Decision, Mode: d.Mode, Route: d.Route, RuleID: d.RuleID, Reason: d.Reason, AgentHint: decidingHint(loaded.Policy, d.RuleID), ActionFingerprint: d.ActionFingerprint, SessionMode: d.SessionMode, SkipNativePrompt: d.SkipNativePrompt, UnattendedTransform: d.UnattendedTransform, Client: p.resolveClient, Surface: "cli", ClientVersion: a.ClientVersion, Event: p.resolveEvent, PermissionMode: p.permissionMode, EventID: newID(), Paused: paused}
+		approverRoute(ctx, &r, &req, d, inv.Home, in, stamp)
+		res := r.Resolve(ctx, req)
 		steps.mark(9)
 		return res
 	}
@@ -381,6 +395,31 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		out.after, out.gate = background, gate
 	}
 	return out
+}
+
+// approverRoute sets what the approver route of §4.4 step 3 reads: the enrolment (P11), the
+// rule's resolved ask options, the approvals client and the deadline extension. Only an
+// approver-routed Ask of an enrolled device builds a client; every other call stays local (R4).
+func approverRoute(ctx context.Context, r *Resolver, req *Request, d schema.Decision, home string, in pipelineInputs, stamp time.Time) {
+	if !strings.HasPrefix(d.Route, "approvers:") {
+		return
+	}
+	_, err := os.Lstat(filepath.Join(home, "control", "device.json"))
+	req.Enrolled, req.PolicyHash, req.Started = err == nil, d.PolicyHash, stamp
+	if d.Ask != nil {
+		req.HoldS, req.TimeoutS, req.OnUnreachable = d.Ask.HoldS, d.Ask.TimeoutS, d.Ask.OnUnreachable
+		if d.Ask.GrantValidS != nil {
+			req.GrantValidS = *d.Ask.GrantValidS
+		}
+	}
+	if in.extend != nil {
+		r.Extend = func(total time.Duration) { in.extend(total - in.now().Sub(stamp)) }
+	}
+	if req.Enrolled && in.approvals != nil {
+		if fn, err := in.approvals(ctx, home, in.version); err == nil {
+			r.Approvals = fn
+		}
+	}
 }
 
 // recordSilentFailure appends guard.error "hook.<kind>" for a failure the client

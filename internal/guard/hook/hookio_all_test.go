@@ -51,9 +51,10 @@ func hookIOPolicy(mode string, rules ...string) string {
 	return doc
 }
 
-// The approver route requires a separate integration with Control. These cases still
-// exercise the binary and validate its records, but do not prove the golden contract.
-const ownerApprover = "approver-routed outcome: the Control approvals integration must compare this golden byte for byte"
+// The approver route needs an enrolled device and a Control. These cases still exercise the
+// binary (not enrolled) and validate its records; approver_golden_test.go compares the golden
+// answers in process against a fake Control.
+const ownerApprover = "approver-routed outcome: compared byte for byte in process by approver_golden_test.go"
 
 // divergence is a known difference between the binary and one golden file whose source lies
 // outside the hook pipeline (the policy layers, the message texts, the built-in rules, the

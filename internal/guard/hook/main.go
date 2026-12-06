@@ -57,6 +57,13 @@ type answer struct {
 // caller passes os.Args[3:], its environment reader and linker-set version. It writes exactly one answer and ends the process;
 // it does not return.
 func Main(args []string, env func(string) string, version string) {
+	MainWith(args, env, version, nil)
+}
+
+// MainWith is Main with the approvals client of an enrolled device (guard-runtime §4.4 step 3).
+// The caller builds it from internal/controlclient, which this package must not link (§2.1
+// rule 2); nil leaves Control unreachable, which the rule's on_unreachable resolves.
+func MainWith(args []string, env func(string) string, version string, approvals ApprovalsFactory) {
 	timings := &stepTimes{now: time.Now, last: time.Now()}
 	debug.SetMemoryLimit(memoryLimit)
 	debug.SetGCPercent(gcPercent)
@@ -67,7 +74,7 @@ func Main(args []string, env func(string) string, version string) {
 	known := &failures{}
 	run(args, &output{stdout: os.Stdout, stderr: os.Stderr, exit: os.Exit, failures: known}, deadline.C, func(inv Invocation) answer {
 		timings.mark(1)
-		return pipeline(inv, env, version, timings, known)
+		return pipeline(inv, env, version, timings, known, approvals, func(d time.Duration) { deadline.Reset(d) })
 	})
 
 	// Reached only when the watchdog took the output first: it is ending the process.

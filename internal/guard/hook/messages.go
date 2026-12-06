@@ -93,10 +93,14 @@ func Message(set *secrets.Set, in MessageInput) string {
 			" UTC. Do not retry before the user confirms it was approved; then retry the same command once."
 	case SituationApproverDenied:
 		text = prefix + "DENIED by an approver (request " + rid + ")"
+		stop := "."
 		if comment := clean(in.Comment, maxReason); comment != "" {
 			text += `: "` + comment + `"`
+			if strings.HasSuffix(comment, ".") || strings.HasSuffix(comment, "!") || strings.HasSuffix(comment, "?") {
+				stop = "" // the comment ends its own sentence, as in the hook-io example
+			}
 		}
-		text += ". Do not retry."
+		text += stop + " Do not retry."
 	case SituationExpired:
 		text = prefix + "DENIED — no approver answered within " + strconv.Itoa(in.TimeoutMinutes) + " minutes (request " + rid + ")."
 	case SituationLapsed:

@@ -100,50 +100,63 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 // Send signs a closed request body and returns a bounded response. Only GET fetches
 // accept a nil body. Idempotency keys are supplied by the caller and reused on retry.
 func (c *Client) Send(ctx context.Context, method, path string, body Request, idempotency string) ([]byte, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.revoked {
-		return nil, ErrRevoked
-	}
-	u, err := url.Parse(path)
-	if err != nil || u.IsAbs() || u.Host != "" || u.Fragment != "" || !strings.HasPrefix(path, "/v1/device/") || strings.ContainsAny(path, "\r\n") || len(path) > 8192 {
-		return nil, errors.New("controlclient: invalid target")
-	}
-	var payload []byte
-	if body != nil && reflect.ValueOf(body).Kind() == reflect.Pointer && reflect.ValueOf(body).IsNil() {
-		return nil, errors.New("controlclient: nil request body")
-	}
-	if body == nil {
-		if method != "GET" || (u.Path != "/v1/device/membership" && u.Path != "/v1/device/bundle" && !approvalPath(u.Path, "/wait")) {
-			return nil, errors.New("controlclient: invalid fetch")
-		}
-	} else {
-		if method != "POST" || !body.matches(u.Path) {
-			return nil, errors.New("controlclient: invalid request type")
-		}
-		payload, err = body.wire()
-		if err != nil {
-			return nil, err
-		}
-	}
-	if method == "POST" && (u.Path == "/v1/device/events" || u.Path == "/v1/device/approvals") {
-		if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(idempotency) {
-			return nil, errors.New("controlclient: idempotency key required")
-		}
-	} else if idempotency != "" {
-		return nil, errors.New("controlclient: unexpected idempotency key")
-	}
-	status, _, data, err := c.exchange(ctx, method, path, payload, body != nil, idempotency, "", "")
+	status, data, err := c.call(ctx, method, path, body, idempotency)
 	if err != nil {
 		return nil, err
 	}
 	if status >= 200 && status < 300 {
 		return data, nil
 	}
-	if !boundedJSON(data, 32) || json.Unmarshal(data, &struct{}{}) != nil {
-		return nil, errors.New("controlclient: invalid error response")
-	}
 	return nil, fmt.Errorf("controlclient: HTTP status %d", status)
+}
+
+// call is Send that returns any answered status with its bounded body; a body of a status other
+// than 2xx is a bounded JSON object (problem details), else an error.
+func (c *Client) call(ctx context.Context, method, path string, body Request, idempotency string) (int, []byte, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.revoked {
+		return 0, nil, ErrRevoked
+	}
+	u, err := url.Parse(path)
+	if err != nil || u.IsAbs() || u.Host != "" || u.Fragment != "" || !strings.HasPrefix(path, "/v1/device/") || strings.ContainsAny(path, "\r\n") || len(path) > 8192 {
+		return 0, nil, errors.New("controlclient: invalid target")
+	}
+	var payload []byte
+	if body != nil && reflect.ValueOf(body).Kind() == reflect.Pointer && reflect.ValueOf(body).IsNil() {
+		return 0, nil, errors.New("controlclient: nil request body")
+	}
+	if body == nil {
+		if method != "GET" || (u.Path != "/v1/device/membership" && u.Path != "/v1/device/bundle" && !approvalPath(u.Path, "/wait")) {
+			return 0, nil, errors.New("controlclient: invalid fetch")
+		}
+	} else {
+		if method != "POST" || !body.matches(u.Path) {
+			return 0, nil, errors.New("controlclient: invalid request type")
+		}
+		payload, err = body.wire()
+		if err != nil {
+			return 0, nil, err
+		}
+	}
+	if method == "POST" && (u.Path == "/v1/device/events" || u.Path == "/v1/device/approvals") {
+		if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(idempotency) {
+			return 0, nil, errors.New("controlclient: idempotency key required")
+		}
+	} else if idempotency != "" {
+		return 0, nil, errors.New("controlclient: unexpected idempotency key")
+	}
+	status, _, data, err := c.exchange(ctx, method, path, payload, body != nil, idempotency, "", "")
+	if err != nil {
+		return 0, nil, err
+	}
+	if status >= 200 && status < 300 {
+		return status, data, nil
+	}
+	if !boundedJSON(data, 32) || json.Unmarshal(data, &struct{}{}) != nil {
+		return 0, nil, errors.New("controlclient: invalid error response")
+	}
+	return status, data, nil
 }
 
 // errOversized is a response body above 2 MiB.

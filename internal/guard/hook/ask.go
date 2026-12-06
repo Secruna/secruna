@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/secruna/secruna/pkg/secrets"
 )
@@ -64,6 +65,12 @@ type Resolver struct {
 	NativePrompt []NativePromptRow
 	// Secrets is the redaction set of the messages; nil means the built-in set.
 	Secrets *secrets.Set
+	// Approvals reaches Control for an approver-routed Ask of an enrolled device; nil is
+	// Control unreachable.
+	Approvals ApprovalFunc
+	// Extend moves the hook's own deadline to the given time after the hook started (the
+	// approver deadline hold_s + 5 s, SEC-22); nil in tests.
+	Extend func(time.Duration)
 }
 
 // Request is the decision of one hook call and the state the resolution reads. The decision
@@ -92,6 +99,14 @@ type Request struct {
 	Enrolled       bool   // the device is enrolled with Control (P11)
 	OnErrorAllow   bool   // on_error: allow at a layer that may set it (§9.1)
 	StaleHours     int    // > 0: the policy is older than this many hours (SEC-159)
+
+	// The resolved options of an approver route (policy-language A.3.1) and the call.
+	HoldS         int       // 0: DefaultHold
+	TimeoutS      int       // the request timeout
+	GrantValidS   int       // 0: Control's default for the session
+	OnUnreachable string    // deny, ask_self; anything else is deny
+	PolicyHash    string    // the hash of the evaluated policy
+	Started       time.Time // when the hook started
 }
 
 // Resolve returns the one outcome of req (§3.1, §4.4 steps 1, 2 and 3.1). Unknown decision
@@ -156,15 +171,83 @@ func (r Resolver) ask(ctx context.Context, req Request, session string, msg Mess
 	case !approvers || group == "":
 		return internalError(session, req.OnErrorAllow)
 	case req.Enrolled:
-		// CBB-client-approvals: the approvals client of §4.4 steps 3.2 to 3.7 replaces this stub.
-		// Until then Control cannot be reached from the hook, which is on_unreachable: deny.
-		msg.Situation = SituationUnreachable
-		return Result{Outcome: Deny, Enforced: true, Resolution: ResolutionUnreachableDenied, Message: Message(r.Secrets, msg)}
+		return r.approver(ctx, req, session, msg, group) // steps 3.2 to 3.7
 	case session == string(ModeUnattended):
 		return r.unattended(msg) // step 3.1, unattended
 	}
 
 	return r.local(ctx, req, session, msg, false) // step 3.1, interactive: step 2.2, never the native prompt
+}
+
+// approver is steps 3.2 to 3.7: the request to Control, bound to F and R through K, and the
+// outcome of its answer. It never offers the native prompt: the requester would approve their
+// own request (§4.4 interpretation). An unknown answer is an internal error.
+func (r Resolver) approver(ctx context.Context, req Request, session string, msg MessageInput, group string) Result {
+	if req.ActionFingerprint == "" || req.RuleID == "" {
+		return internalError(session, req.OnErrorAllow)
+	}
+
+	hold := req.HoldS
+	if hold <= 0 {
+		hold = DefaultHold
+	}
+
+	if r.Extend != nil {
+		r.Extend(time.Duration(hold+5) * time.Second) // the approver deadline (brief G1, SEC-22)
+	}
+
+	ans := ApprovalAnswer{State: ApprovalUnreachable}
+	if r.Approvals != nil {
+		ans = r.Approvals(ctx, ApprovalQuery{
+			Key: grantKeyOf(req.ActionFingerprint, req.RuleID), Fingerprint: req.ActionFingerprint, RuleID: req.RuleID, Group: group,
+			Reason: req.Reason, PolicyHash: req.PolicyHash, SessionMode: session, Client: req.Client, EventID: req.EventID,
+			TimeoutS: req.TimeoutS, HoldS: hold, GrantValidS: req.GrantValidS, Started: req.Started,
+		})
+	}
+
+	msg.RequestID, msg.Group, msg.Comment = ans.RequestID, group, ans.Comment
+	deny := func(s Situation, res Resolution) Result {
+		msg.Situation = s
+		return Result{Outcome: Deny, Enforced: true, Resolution: res, Message: Message(r.Secrets, msg)}
+	}
+
+	switch ans.State {
+	case ApprovalAllowed:
+		return Result{Outcome: AllowByGrant, Enforced: true, Resolution: ResolutionApproverApproved}
+	case ApprovalDenied:
+		return deny(SituationApproverDenied, ResolutionApproverDenied)
+	case ApprovalExpired:
+		msg.TimeoutMinutes = req.TimeoutS / 60
+		if msg.TimeoutMinutes <= 0 {
+			msg.TimeoutMinutes = 30
+		}
+		return deny(SituationExpired, ResolutionExpired)
+	case ApprovalLapsed:
+		return deny(SituationLapsed, ResolutionLapsed)
+	case ApprovalWaiting:
+		msg.Situation, msg.At = SituationWaiting, ans.ExpiresAt
+		return Result{Outcome: DenyWaiting, Enforced: true, Resolution: ResolutionHoldElapsed, Message: Message(r.Secrets, msg)}
+	case ApprovalRevoked:
+		return deny(SituationRevoked, ResolutionUnreachableDenied)
+	case ApprovalOutdated:
+		return deny(SituationOutdated, ResolutionUnreachableDenied)
+	case ApprovalEmergency:
+		msg.At = ans.Until
+		return deny(SituationEmergency, ResolutionUnreachableDenied)
+	case ApprovalUnreachable: // step 3.6
+		if req.OnUnreachable == "ask_self" && session == string(ModeInteractive) {
+			return r.local(ctx, req, session, msg, false)
+		}
+		return deny(SituationUnreachable, ResolutionUnreachableDenied)
+	}
+
+	return internalError(session, req.OnErrorAllow)
+}
+
+// grantKeyOf is K = hex(sha256(F "\n" R))[:32] (§4.4).
+func grantKeyOf(fingerprint, ruleID string) string {
+	sum := sha256.Sum256([]byte(fingerprint + "\n" + ruleID))
+	return hex.EncodeToString(sum[:])[:32]
 }
 
 // local is steps 2.2 to 2.4: consume a matching grant, else the native prompt where the table
@@ -174,8 +257,7 @@ func (r Resolver) local(ctx context.Context, req Request, session string, msg Me
 		return internalError(session, req.OnErrorAllow)
 	}
 
-	sum := sha256.Sum256([]byte(req.ActionFingerprint + "\n" + req.RuleID))
-	ref := GrantRef{Key: hex.EncodeToString(sum[:])[:32], Fingerprint: req.ActionFingerprint, RuleID: req.RuleID, EventID: req.EventID}
+	ref := GrantRef{Key: grantKeyOf(req.ActionFingerprint, req.RuleID), Fingerprint: req.ActionFingerprint, RuleID: req.RuleID, EventID: req.EventID}
 
 	// An unreadable grant store is no grant (§9.2, state_unreadable).
 	if r.Grants != nil {
