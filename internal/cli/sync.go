@@ -58,7 +58,10 @@ func newSync(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) 
 			"force. Exits 0 at once when another sync is running; exits 1 when Control could not be reached or a document\n" +
 			"was rejected.\n\n" +
 			"With --dry-run --show it prints, as one JSON document, the requests the next sync would send instead of\n" +
-			"sending them: {\"requests\":[{\"method\",\"path\",\"body\"}]}.",
+			"sending them: {\"requests\":[{\"method\",\"path\",\"body\"}]}. The prediction assumes that Control answers\n" +
+			"with the membership and the policy bundle already held. When Control returns a new one, the real sync can\n" +
+			"send more: event records projected at a higher upload detail the new membership allows, and the records\n" +
+			"it appends on applying a new document or detecting a gap.",
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			if dryRun != show {
@@ -78,7 +81,7 @@ func newSync(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) 
 	c.Flags().StringVar(&home, "home", "", "Secruna home directory (default ~/.secruna)")
 	c.Flags().BoolVar(&background, "background", false, "Run without output, as started by the hook or the scheduled job")
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "With --show: send nothing and change nothing")
-	c.Flags().BoolVar(&show, "show", false, "With --dry-run: print the requests the next sync would send, as JSON")
+	c.Flags().BoolVar(&show, "show", false, "With --dry-run: print the requests the next sync would send while the held documents stay current, as JSON")
 	return c
 }
 

@@ -670,3 +670,36 @@ func jsonNames(t reflect.Type) []string {
 	}
 	return out
 }
+
+// TestPathRecheckScope (SEC-152): the home directory is looked for in every string member, and
+// the user name as a whole word in the path members (cwd, repo.root, paths[]) and as a path
+// segment anywhere. A user name that is also a common word or program name does not withhold a
+// record that merely uses that word outside a path.
+func TestPathRecheckScope(t *testing.T) {
+	id := identity{home: "/home/git", user: "git"}
+	for _, c := range []struct {
+		record string
+		want   bool
+	}{
+		{`{"summary":"git status","cwd":"cmd","repo":{"root":"."},"shell":{"program":"git","subcommand":"status"},"rule_id":"git.read"}`, false},
+		{`{"summary":"git push","cwd":"~/src/app","paths":["~/src/app/x"]}`, false},
+		{`{"reason":"Runs git as a build step.","hosts":["git.example.test"]}`, false},
+		{`{"summary":"write /home/git/notes"}`, true},
+		{`{"summary":"write /HOME/GIT/notes"}`, true},
+		{`{"summary":"cat /tmp/git/x"}`, true},
+		{`{"summary":"type C:\\tmp\\git\\x"}`, true},
+		{`{"cwd":"/tmp/git-work"}`, true},
+		{`{"repo":{"root":"/opt/git"}}`, true},
+		{`{"paths":["/srv/a","/srv/GIT.d"]}`, true},
+		{`{"cwd":"/tmp/legit"}`, false},
+		{`not json`, true},
+	} {
+		if got := id.names([]byte(c.record)); got != c.want {
+			t.Errorf("names(%s) = %v, want %v", c.record, got, c.want)
+		}
+	}
+	// A user name given as DOMAIN\user is matched by its last element.
+	if !(identity{home: `C:\Users\git`, user: `ACME\git`}).names([]byte(`{"cwd":"D:\\git\\src"}`)) {
+		t.Error(`DOMAIN\user: the user element in cwd was not found`)
+	}
+}

@@ -20,6 +20,7 @@ import (
 	"github.com/secruna/secruna/internal/guard/adapters/claudecode"
 	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/schema"
+	"github.com/secruna/secruna/pkg/secrets"
 
 	"github.com/google/go-cmp/cmp"
 )
@@ -519,11 +520,22 @@ func TestPipelineRecordsPathForm(t *testing.T) {
 	abs, _ := local["paths_abs"].(map[string]any)
 	cwd, _ := abs["cwd"].(string)
 	rootAbs, _ := abs["repo_root"].(string)
-	// A temporary directory with a random name may be redacted as a whole (R2); otherwise it is absolute.
-	redacted := func(s string) bool { return strings.HasPrefix(s, "[REDACTED:") }
-	if cwd == "" || rootAbs == "" ||
-		(!redacted(cwd) && (!filepath.IsAbs(cwd) || filepath.Base(cwd) != "cmd")) ||
-		(!redacted(rootAbs) && (!filepath.IsAbs(rootAbs) || filepath.Base(rootAbs) != filepath.Base(repo))) {
+	// local.paths_abs holds exactly the absolute path (as given, or with symbolic links resolved),
+	// passed through the same R2 redaction as every other logged string and through nothing else.
+	// No other value, and no redaction token the absolute path itself would not produce, is accepted.
+	exact := func(got, path string) bool {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []string{path, resolved} {
+			if got == secrets.Default().RedactLimit(p, secrets.FormLog, 4096) {
+				return true
+			}
+		}
+		return false
+	}
+	if !exact(cwd, payload["cwd"].(string)) || !exact(rootAbs, repo) {
 		t.Errorf("local.paths_abs = %v, want the absolute cwd and repository root", local["paths_abs"])
 	}
 }

@@ -248,10 +248,13 @@ func admit(line []byte, maxDetail string) (UploadEvent, bool) {
 // identity is the home directory and the operating-system user name of the path re-check.
 type identity struct{ home, user string }
 
-// names reports whether a string member of the serialised record raw contains the home directory
-// (case-insensitively, in either separator form) or the user name as a whole word: delimited by
-// characters other than letters and digits, so that "alice" matches "/Users/alice/x" and "alice-x" but
-// not "malice". A record that cannot be read is treated as naming the user.
+// names reports whether the serialised record raw names the user, case-insensitively: any string
+// member contains the home directory (in either separator form) or the user name as a path segment
+// ("/alice/" or "\alice\"), or a path member (cwd, repo.root, paths[]) contains the user name as a
+// whole word: delimited by characters other than letters and digits, so that "alice" matches
+// "/tmp/alice-x" but not "/tmp/malice". Outside the path members the user name alone is not matched,
+// so that a user named like a program ("git") does not withhold the summary "git status". A record
+// that cannot be read is treated as naming the user.
 func (id identity) names(raw []byte) bool {
 	var tree any
 	if json.Unmarshal(raw, &tree) != nil {
@@ -262,10 +265,22 @@ func (id identity) names(raw []byte) bool {
 	found := false
 	walkStrings(tree, func(s string) {
 		s = strings.ToLower(s)
-		if (len(home) > 1 && (strings.Contains(s, home) || strings.Contains(s, filepath.ToSlash(home)))) || hasWord(s, user) {
+		if len(home) > 1 && (strings.Contains(s, home) || strings.Contains(s, filepath.ToSlash(home))) {
+			found = true
+		}
+		if user != "" && (strings.Contains(s, "/"+user+"/") || strings.Contains(s, `\`+user+`\`)) {
 			found = true
 		}
 	})
+	m, _ := tree.(map[string]any)
+	repo, _ := m["repo"].(map[string]any)
+	for _, v := range []any{m["cwd"], m["paths"], repo["root"]} {
+		walkStrings(v, func(s string) {
+			if hasWord(strings.ToLower(s), user) {
+				found = true
+			}
+		})
+	}
 	return found
 }
 

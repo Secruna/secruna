@@ -65,7 +65,10 @@ func (d *dryControl) RoundTrip(r *http.Request) (*http.Response, error) {
 // re-checks; the device-state report is listed when it is due. It loads no device key, opens no
 // connection, appends no record and changes no file: cfg.Transport, cfg.Key, cfg.Log, cfg.FlushLog
 // and cfg.Housekeeping are not used. The prediction assumes that Control answers the fetches with
-// the documents already held.
+// the documents already held. When it does not, the real sync can send more than was printed: a
+// new membership may raise max_upload_detail, so the batches carry members the dry run projected
+// away, and applying a new document or detecting a gap appends guard.policy.updated or
+// guard.sync.gap before the upload.
 func DryRun(ctx context.Context, cfg SyncConfig) ([]byte, error) {
 	if cfg.Home == "" || cfg.Now == nil {
 		return nil, errors.New("controlclient: invalid sync configuration")

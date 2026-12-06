@@ -24,7 +24,9 @@ the precision table, the performance measurements and the known gaps.
 - `secruna mcp serve`: the read-only tools `list_findings` (filters by severity, rule and path; paging) and
   `explain_rule` (rule text from the embedded catalogue).
 - `make reproduce`: rebuilds a given version in a clean container and compares the result with its checksums file.
-- `secruna sync --dry-run --show` prints, as JSON, the requests the next sync would send, without sending them.
+- `secruna sync --dry-run --show` prints, as JSON, the requests the next sync would send, without sending them,
+  assuming Control returns the membership and policy bundle already held; a sync that receives a new one can send
+  more (a higher upload detail, or the records written on applying it).
 
 ### Security
 
@@ -42,4 +44,5 @@ the precision table, the performance measurements and the known gaps.
 - `builtin/unguarded-agent` reads its flags from a versioned data file.
 - Guard writes `cwd` and `repo.root` of each event record relative to the repository root, with `~` under the home
   directory, or absolute elsewhere; the absolute forms stay in the local-only member. `secruna sync` withholds a
-  record that still contains the home directory or the user name.
+  record that still contains the home directory, the user name as a path segment, or the user name as a whole word
+  in `cwd`, `repo.root` or `paths`; the user name inside a longer word or in an encoded form is not detected.
