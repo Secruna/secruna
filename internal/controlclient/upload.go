@@ -336,6 +336,9 @@ func report(ctx context.Context, cfg SyncConfig, client *Client, st *syncState, 
 	if err != nil {
 		return errors.New("controlclient: device state unavailable")
 	}
+	if err = reportRuntimeFailure(ctx, cfg.Home, &s); err != nil {
+		return err
+	}
 	recent, err := eventlog.Read(ctx, cfg.Home, 0, now.Add(-24*time.Hour))
 	if err != nil {
 		return err

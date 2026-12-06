@@ -28,6 +28,12 @@ the precision table, the performance measurements and the known gaps.
 
 ### Security
 
+- Device sync keeps the previous verified bundle. The device client can record evaluation failures: after three
+  consecutive `evaluator_panic` or `deadline_exceeded` failures under a bundle received less than 24 hours ago it
+  switches back to that bundle, reports `runtime_failure` and does not accept the failing version again. The Guard
+  hook does not record failures yet.
+- `pkg/policy` computes a weakening summary between two policies (rules or stages moving to observe, removed or
+  loosened rules, new `skip_native_prompt`, loosened defaults and `mcp.unlisted`, settings and secret patterns).
 - `secruna guard apply` refuses to write through a symbolic link that leads out of the client's configuration
   directory and, at system scope, into a directory that is not owned by root or that group or others may write.
 - Guard refuses removal through symbolically linked configuration roots.

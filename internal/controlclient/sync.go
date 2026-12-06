@@ -352,12 +352,28 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 				}
 				break
 			}
+			// A version that failed at runtime on this device is not accepted again (policy-language C.5 rule 9).
+			if refused, e := runtimeRejected(ctx, cfg.Home, res.Bundle.BundleVersion); e != nil || refused {
+				st.LastError, rejected = ptr("bundle rejected: "+RejectionRuntimeFailure), ErrRejected
+				if e != nil {
+					return e
+				}
+				break
+			}
 			next := held
 			next.Bundle, next.Stage = res.Bundle, res.Stage
 			if hash, compiled = compile(next); !compiled {
 				break
 			}
+			if held.Bundle != nil && res.Bundle.BundleVersion > held.Bundle.BundleVersion {
+				if err = keepPrevious(ctx, cfg.Home); err != nil {
+					return err
+				}
+			}
 			if err = writeFile(ctx, cfg.Home, bundleFile, body); err != nil {
+				return err
+			}
+			if err = markReceived(ctx, cfg.Home, now); err != nil {
 				return err
 			}
 			held = next
