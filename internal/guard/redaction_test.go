@@ -1,6 +1,8 @@
 // Copyright 2026 ARNET IT Solutions
 // SPDX-License-Identifier: Apache-2.0
 
+//go:build !windows
+
 package guard_test
 
 // The marker test of guard-runtime §22 row "Redaction" (FR-3.12, NFR-3.8, PRD §11.4
@@ -10,8 +12,10 @@ package guard_test
 // under SECRUNA_HOME, which holds the event log and the pending-decision records. The test
 // first requires that every hook run exited 0 or 2, that guard log holds one guard.decision
 // record per run, and that at least one pending-decision record exists, so that the search
-// cannot pass on records that were never written. The negative control repeats the run with a scratch build in which one redaction point (the
-// event writer's limit) is disabled, and requires the check to find the token.
+// cannot pass on records that were never written. The negative controls repeat the run with
+// scratch builds in which one redaction point (the event writer's limit, or the redactor) is
+// disabled, and require the same assertions to fail. The test needs a POSIX shell and grep:
+// it runs on Linux and macOS, not on Windows.
 
 import (
 	"bytes"
@@ -51,30 +55,10 @@ func TestRedactionMarker(t *testing.T) {
 	m := synthetic(t)
 	bin := *redactionBin
 	if bin == "" {
-		bin = build(t, "")
+		bin = build(t, nil)
 	}
-	run := newRedactionRun(t, m, "enforce")
-	outputs := run.hooks(t, bin, nil)
-	for _, p := range run.evidence(t, bin) {
-		t.Errorf("the hook runs left no evidence to search: %s", p)
-	}
-	for name, out := range run.cli(t, bin, cliCommands(run)) {
-		outputs[name] = out
-	}
-	// apply validates the policy's embedded tests, which the baseline writes for observe mode;
-	// its dry-run diff of the user's settings does not depend on the mode.
-	observe := newRedactionRun(t, m, "observe")
-	if err := os.Remove(filepath.Join(observe.home, "state", "applied.json")); err != nil { // a first install
-		t.Fatal(err)
-	}
-	for name, out := range observe.cli(t, bin, [][]string{{"guard", "apply", "--dry-run", "--client", "claude-code"}}) {
-		outputs[name] = out
-	}
-	for _, l := range append(redactionLeaks(t, m, run.home, outputs), redactionLeaks(t, m, observe.home, nil)...) {
-		t.Errorf("the marker is in the %s", l)
-	}
-	if code := exitOf(exec.CommandContext(t.Context(), "grep", "-r", "-i", "-F", "-q", "--", m, run.home)); code != 1 {
-		t.Errorf("grep -r of the marker over SECRUNA_HOME exited %d, want 1 (no match)", code)
+	for _, p := range markerProblems(t, m, bin, nil) {
+		t.Error(p)
 	}
 	// Negative controls of the evidence and of the walk, on the same binary: a home in which
 	// no hook ran has no records, and a marker planted in a pending-decision record is found.
@@ -92,26 +76,90 @@ func TestRedactionMarker(t *testing.T) {
 	})
 }
 
-// TestRedactionMarkerNegativeControl: with the redaction of the event writer's limit disabled
-// in a scratch build, the marker planted in the working directory reaches the event log and
-// the check finds it. A check that passed here would not detect a disabled redaction point.
-func TestRedactionMarkerNegativeControl(t *testing.T) {
-	m := synthetic(t)
-	src, err := os.ReadFile("../../pkg/event/build.go")
-	if err != nil {
+// markerProblems runs the whole marker test with bin, the hooks over the fields that keep
+// selects (nil: all), and returns every problem it finds. TestRedactionMarker requires none;
+// the negative controls require the leak and grep problems on a scratch build.
+func markerProblems(t *testing.T, m, bin string, keep func(field string) bool) []string {
+	t.Helper()
+	run := newRedactionRun(t, m, "enforce")
+	outputs := run.hooks(t, bin, keep)
+	for _, p := range run.evidence(t, bin) {
+		run.problems = append(run.problems, "the hook runs left no evidence to search: "+p)
+	}
+	for name, out := range run.cli(t, bin, cliCommands(run)) {
+		outputs[name] = out
+	}
+	// apply validates the policy's embedded tests, which the baseline writes for observe mode;
+	// its dry-run diff of the user's settings does not depend on the mode.
+	observe := newRedactionRun(t, m, "observe")
+	if err := os.Remove(filepath.Join(observe.home, "state", "applied.json")); err != nil { // a first install
 		t.Fatal(err)
 	}
-	const point = "return set.RedactLimit(s, secrets.FormLog, n)"
-	if bytes.Count(src, []byte(point)) != 1 {
-		t.Fatalf("pkg/event/build.go no longer has exactly one %q; update the scratch build", point)
+	for name, out := range observe.cli(t, bin, [][]string{{"guard", "apply", "--dry-run", "--client", "claude-code"}}) {
+		outputs[name] = out
 	}
-	broken := bytes.Replace(src, []byte(point), []byte("if len(s) > n {\n\t\treturn s[:n]\n\t}\n\treturn s"), 1)
-	bin := build(t, string(broken))
-	run := newRedactionRun(t, m, "enforce")
-	onlyCWD := func(field string) bool { return field == "cwd" }
-	outputs := run.hooks(t, bin, onlyCWD)
-	if len(redactionLeaks(t, m, run.home, outputs)) == 0 {
-		t.Error("the check found no marker although the scratch build writes the working directory unredacted")
+	problems := slices.Concat(run.problems, observe.problems)
+	for _, l := range append(redactionLeaks(t, m, run.home, outputs), redactionLeaks(t, m, observe.home, nil)...) {
+		problems = append(problems, "the marker is in the "+l)
+	}
+	if code := exitOf(exec.CommandContext(t.Context(), "grep", "-r", "-i", "-F", "-q", "--", m, run.home)); code != 1 {
+		problems = append(problems, fmt.Sprintf("grep -r of the marker over SECRUNA_HOME exited %d, want 1 (no match)", code))
+	}
+	return problems
+}
+
+// scratch is one redaction point disabled in a scratch build: the file under the repository
+// root, the line that redacts, and what replaces it.
+type scratch struct{ file, point, broken string }
+
+// TestRedactionMarkerNegativeControl disables one redaction point at a time in a scratch build
+// and requires the assertions of TestRedactionMarker to fail where that point is the only
+// protection. The event writer's limit (R2) is checked on the working directory, where the
+// grep exit code and the file walk must fail. The redactor itself (pkg/secrets, every form)
+// is checked with the hook runs over the tool-input fields alone, so that the working
+// directory, which the high_entropy_unkeyed pattern may redact on its own, does not decide
+// the result; there the CLI outputs (R7) must fail. A standard-detail record holds no tool
+// input, so with the redactor off the tool-input fields still reach no file and no hook answer.
+func TestRedactionMarkerNegativeControl(t *testing.T) {
+	m := synthetic(t)
+	for _, tc := range []struct {
+		name string
+		off  scratch
+		keep func(field string) bool
+		want []string // a reported problem must contain each
+	}{{
+		name: "event writer limit, working directory",
+		off:  scratch{"pkg/event/build.go", "return set.RedactLimit(s, secrets.FormLog, n)", "if len(s) > n {\n\t\treturn s[:n]\n\t}\n\treturn s"},
+		keep: func(field string) bool { return field == "cwd" },
+		want: []string{"the marker is in the file ", "grep -r of the marker over SECRUNA_HOME exited 0"},
+	}, {
+		name: "redactor, tool-input fields",
+		off:  scratch{"pkg/secrets/redact.go", "ms := s.redactMatches(text, keyName)", "ms := s.redactMatches(text, keyName)[:0]"},
+		keep: func(field string) bool { return field != "cwd" },
+		want: []string{
+			"the marker is in the output of secruna guard explain --shell ",
+			"the marker is in the output of secruna guard explain --read ",
+			"the marker is in the output of secruna guard explain --mcp ",
+			"the marker is in the output of secruna guard explain --fetch ",
+			"the marker is in the output of secruna guard apply --dry-run",
+		},
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, err := os.ReadFile(filepath.Join("../..", tc.off.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Count(src, []byte(tc.off.point)) != 1 {
+				t.Fatalf("%s no longer has exactly one %q; update the scratch build", tc.off.file, tc.off.point)
+			}
+			bin := build(t, map[string][]byte{tc.off.file: bytes.Replace(src, []byte(tc.off.point), []byte(tc.off.broken), 1)})
+			problems := markerProblems(t, m, bin, tc.keep)
+			for _, want := range tc.want {
+				if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, want) }) {
+					t.Errorf("with the redaction point off the marker test reports no %q; it reports %.2000q", want, strings.ReplaceAll(strings.Join(problems, "\n"), m, "<marker>"))
+				}
+			}
+		})
 	}
 }
 
@@ -124,20 +172,29 @@ func synthetic(t *testing.T) string {
 	return m
 }
 
-// build compiles cmd/secruna with the tag testkeys; a non-empty eventBuild replaces
-// pkg/event/build.go through -overlay (the scratch build).
-func build(t *testing.T, eventBuild string) string {
+// build compiles cmd/secruna with the tag testkeys; files (path under the repository root:
+// content) replace their sources through -overlay (the scratch build).
+func build(t *testing.T, files map[string][]byte) string {
 	t.Helper()
 	dir := t.TempDir()
 	args := []string{"build", "-tags=testkeys", "-o", filepath.Join(dir, "secruna")}
-	if eventBuild != "" {
-		abs, err := filepath.Abs("../../pkg/event/build.go")
+	if len(files) > 0 {
+		replace := map[string]string{}
+		write := map[string][]byte{}
+		for name, data := range files {
+			abs, err := filepath.Abs(filepath.Join("../..", name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			replace[abs] = filepath.Join(dir, "overlay", name)
+			write[replace[abs]] = data
+		}
+		overlay, err := json.Marshal(map[string]any{"Replace": replace})
 		if err != nil {
 			t.Fatal(err)
 		}
-		replacement := filepath.Join(dir, "build.go")
-		overlay, _ := json.Marshal(map[string]any{"Replace": map[string]string{abs: replacement}})
-		writeAll(t, map[string][]byte{replacement: []byte(eventBuild), filepath.Join(dir, "overlay.json"): overlay})
+		write[filepath.Join(dir, "overlay.json")] = overlay
+		writeAll(t, write)
 		args = append(args, "-overlay="+filepath.Join(dir, "overlay.json"))
 	}
 	cmd := exec.CommandContext(t.Context(), "../../tools/go", append(args, "../../cmd/secruna")...)
@@ -164,6 +221,7 @@ func writeAll(t *testing.T, files map[string][]byte) {
 type redactionRun struct {
 	marker, user, home, repo, stubs string
 	ids                             []string // the tool_use_id of every hook run, in order
+	problems                        []string // hook runs and commands that did not do their work
 }
 
 // evidence reports what the run must have written for the walk of SECRUNA_HOME to mean
@@ -280,7 +338,7 @@ func exitOf(cmd *exec.Cmd) int {
 // hooks runs, for every client, template and tool-input field (plus "cwd") that keep selects
 // (nil: all), the template with the marker appended to that field through the hook, in an
 // interactive and an unattended session, and returns each answer by name. A run that exits
-// other than 0 (an answer) or 2 (a block) did not do its work and fails the test: its
+// other than 0 (an answer) or 2 (a block) did not do its work and is a problem: its
 // absent records would prove no redaction.
 func (r *redactionRun) hooks(t *testing.T, bin string, keep func(field string) bool) map[string]string {
 	t.Helper()
@@ -300,7 +358,7 @@ func (r *redactionRun) hooks(t *testing.T, bin string, keep func(field string) b
 					code, out := r.exec(t, unattended, payload, bin, "guard", "hook", "--client", c.hookClient, "--event", "PreToolUse", "--home", r.home)
 					name := fmt.Sprintf("hook answer %s %s %s unattended=%v", c.name, kind, field, unattended)
 					if code != 0 && code != 2 {
-						t.Errorf("%s: the hook exited %d, want 0 or 2: %.300q", name, code, strings.ReplaceAll(out, r.marker, "<marker>"))
+						r.problems = append(r.problems, fmt.Sprintf("%s: the hook exited %d, want 0 or 2: %.300q", name, code, strings.ReplaceAll(out, r.marker, "<marker>")))
 					}
 					outputs[name] = out
 					r.ids = append(r.ids, id)
@@ -411,8 +469,8 @@ func cliCommands(r *redactionRun) [][]string {
 }
 
 // cli runs the commands and returns each output by name. A command that did not do its work
-// (an exit other than 0, or 1 for the findings of status and doctor, or nothing printed) fails
-// the test: an output that does not exist proves no redaction.
+// (an exit other than 0, or 1 for the findings of status and doctor, or nothing printed) is a
+// problem: an output that does not exist proves no redaction.
 func (r *redactionRun) cli(t *testing.T, bin string, commands [][]string) map[string]string {
 	t.Helper()
 	m := r.marker
@@ -422,7 +480,7 @@ func (r *redactionRun) cli(t *testing.T, bin string, commands [][]string) map[st
 		name := strings.Join(args[:min(len(args), 3)], " ")
 		ok := code == 0 || (code == 1 && (args[1] == "status" || args[1] == "doctor"))
 		if !ok || strings.TrimSpace(out) == "" {
-			t.Errorf("secruna %s did not run (exit %d): %.300q", name, code, strings.ReplaceAll(out, m, "<marker>"))
+			r.problems = append(r.problems, fmt.Sprintf("secruna %s did not run (exit %d): %.300q", name, code, strings.ReplaceAll(out, m, "<marker>")))
 		}
 		outputs["secruna "+strings.ReplaceAll(strings.Join(args, " "), m, "<marker>")] = out
 	}

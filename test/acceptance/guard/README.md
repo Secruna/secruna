@@ -17,13 +17,17 @@ the built `secruna` binary with the payload corpus of `testdata/payloads`.
 
 | Sub-test | Checks |
 |---|---|
-| `criterion-2` | In observe mode the five criterion-1 actions run (no blocking or prompting answer), and `guard log --json` shows each with the decision and rule the same payload gets in enforce, `mode: observe`, and `enforced: false` unless the decision is `auto` |
+| `criterion-2` | In observe mode the five criterion-1 actions run (exit 0 and no decision on standard output: no deny, ask or allow), and `guard log --json` shows each with the decision and rule the same payload gets in enforce, `mode: observe`, and `enforced: false` unless the decision is `auto` |
 | `criterion-3` | Unattended (`SECRUNA_UNATTENDED=1`): an unknown command is Blocked; a crashed evaluator (`SECRUNA_TEST_FAULT=evaluator_panic`) exits 2 with no standard output; on Codex `guard status --json` reports `fail_closed: false` |
 | `criterion-7` | A command line with a literal token is Ask by `builtin/secrets-in-args` naming the pattern; the token is in no answer, no `guard log` line and no file under `SECRUNA_HOME` (`grep -r` exits 1); the same command with `$TOKEN` does not match the secret rule |
 | `criterion-8` | `guard explain --shell "terraform apply"` prints a rule and a decision and changes no file of the test directory |
+| `introspect` | An agent's shell call of `guard log`, `report`, `explain` and `doctor` is Ask by `builtin/guard-introspect…` when interactive and Blocked when unattended |
 
 `TestNegativeControl` runs the same checks on broken input (an enforce home in place of the observe home, forged
-observe records, a token planted under `SECRUNA_HOME`) and requires each to fail.
+observe records, observe answers that allow, deny or ask, an observe home for the introspection check, a token
+planted under `SECRUNA_HOME`) and requires each to fail.
+
+The suite builds the binary without an `.exe` name and shells out to `grep`, so its files carry `//go:build !windows`.
 
 `enforced` of an observed `auto` decision: the suite requires `true`, as the hook does (an `auto` decision is enforced in
 either mode); the card's criterion and PRD PR-6 say `false` for every observed action. That conflict is open.

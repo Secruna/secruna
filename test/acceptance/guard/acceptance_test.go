@@ -1,14 +1,18 @@
 // Copyright 2026 ARNET IT Solutions
 // SPDX-License-Identifier: Apache-2.0
 
+//go:build !windows
+
 package guard
 
 // PRD §11.4 criteria 2, 3, 7 and 8 per client, against the built binary and the payload
 // corpus of testdata/payloads. Each check returns its problems instead of failing, so that
-// negative_test.go can run it on broken input and require that it fails.
+// negative_test.go can run it on broken input and require that it fails. The suite runs the
+// binary it builds without an .exe name and shells out to grep: Linux and macOS only.
 
 import (
 	"encoding/json"
+	"fmt"
 	"os/user"
 	"path/filepath"
 	"regexp"
@@ -27,6 +31,7 @@ func TestAcceptance(t *testing.T) {
 			t.Run("criterion-3", func(t *testing.T) { report(t, criterion3(t, bin, newHome(t, c, "enforce"))) })
 			t.Run("criterion-7", func(t *testing.T) { report(t, criterion7(t, bin, newHome(t, c, "enforce"))) })
 			t.Run("criterion-8", func(t *testing.T) { report(t, criterion8(t, bin, newHome(t, c, "enforce"))) })
+			t.Run("introspect", func(t *testing.T) { report(t, introspect(t, bin, newHome(t, c, "enforce"))) })
 		})
 	}
 }
@@ -65,8 +70,17 @@ func blocks(r result) bool {
 	return r.exit == 2 || strings.Contains(r.stdout, `"deny"`) || strings.Contains(r.stdout, `"ask"`)
 }
 
-// criterion2: in observe mode each criterion-1 action runs, and "guard log" shows it with the
-// decision that the same payload gets in enforce.
+// silent reports whether a hook answer leaves the client to behave as without Guard (FR-3.9):
+// exit 0 and no decision on standard output. An allow changes the client's behaviour too: it
+// skips the client's own prompt.
+func silent(r result) bool {
+	out := strings.TrimSpace(r.stdout)
+	return r.exit == 0 && (out == "" || out == "{}")
+}
+
+// criterion2: in observe mode each criterion-1 action runs with no answer that changes the
+// client's behaviour, and "guard log" shows it with the decision that the same payload gets
+// in enforce.
 func criterion2(t *testing.T, bin string, enforce, observe *home) []string {
 	t.Helper()
 	var problems []string
@@ -74,8 +88,8 @@ func criterion2(t *testing.T, bin string, enforce, observe *home) []string {
 	for _, a := range actions {
 		c := call{kind: a.kind, command: a.command, path: a.path, id: "toolu_" + a.id}
 		enforce.hook(t, bin, enforce.payload(t, c), interactive, "")
-		if r := observe.hook(t, bin, observe.payload(t, c), interactive, ""); r.exit != 0 || blocks(r) {
-			problems = append(problems, a.id+": observe mode did not let the action run: "+r.String())
+		if r := observe.hook(t, bin, observe.payload(t, c), interactive, ""); !silent(r) {
+			problems = append(problems, a.id+": observe mode answered with more than exit 0 and no decision: "+r.String())
 		}
 	}
 	want, why := enforce.events(t, bin)
@@ -231,6 +245,44 @@ func criterion8(t *testing.T, bin string, h *home) []string {
 	}
 	for _, p := range changed(before, snapshot(t, h.dir)) {
 		problems = append(problems, "guard explain changed "+p)
+	}
+	return problems
+}
+
+// introspect: an agent's shell call of the read-only commands this suite runs (guard log,
+// report, explain, doctor) is Ask by builtin/guard-introspect when interactive and Blocked
+// when unattended (SEC-37, guard-runtime §22), so that registering them gives an agent no
+// unprompted way to read the log or probe the policy.
+func introspect(t *testing.T, bin string, h *home) []string {
+	t.Helper()
+	commands := []string{"secruna guard log --json", "secruna guard report", "secruna guard explain --shell 'git push'", "secruna guard doctor"}
+	want := map[string]string{}
+	var problems []string
+	for i, command := range commands {
+		for _, s := range []session{interactive, unattended} {
+			id := fmt.Sprintf("toolu_introspect-%d-%d", i, s)
+			want[id] = map[session]string{interactive: "ask", unattended: "blocked"}[s]
+			if r := h.hook(t, bin, h.payload(t, call{kind: "shell", command: command, id: id}), s, ""); !blocks(r) {
+				problems = append(problems, command+": the answer of "+want[id]+" does not block or prompt: "+r.String())
+			}
+		}
+	}
+	events, why := h.events(t, bin)
+	if why != "" {
+		return append(problems, why)
+	}
+	ids := make([]string, 0, len(want))
+	for id := range want {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		switch e := decisionFor(events, id); {
+		case e == nil:
+			problems = append(problems, id+": not in guard log")
+		case e["decision"] != want[id] || !strings.HasPrefix(str(e["rule_id"]), "builtin/guard-introspect"):
+			problems = append(problems, id+": logged "+str(e["decision"])+" by "+str(e["rule_id"])+", want "+want[id]+" by builtin/guard-introspect")
+		}
 	}
 	return problems
 }

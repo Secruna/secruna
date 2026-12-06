@@ -1,6 +1,8 @@
 // Copyright 2026 ARNET IT Solutions
 // SPDX-License-Identifier: Apache-2.0
 
+//go:build !windows
+
 package guard
 
 import (
@@ -46,6 +48,29 @@ func TestNegativeControl(t *testing.T) {
 			if p := observeProblems(acts, tc.want, tc.got); len(p) != 1 {
 				t.Errorf("%s: problems %v, want one", tc.name, p)
 			}
+		}
+	})
+
+	t.Run("criterion-2 observe answer that changes the client's behaviour", func(t *testing.T) {
+		if !silent(result{stdout: "\n"}) || !silent(result{stdout: "{}"}) {
+			t.Fatal("an empty observe answer is reported")
+		}
+		for _, r := range []result{
+			{stdout: `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}`},
+			{stdout: `{"hookSpecificOutput":{"permissionDecision":"deny"}}`},
+			{stdout: `{"permission":"ask"}`},
+			{exit: 2},
+			{exit: 1},
+		} {
+			if silent(r) {
+				t.Errorf("silent accepts %s", r)
+			}
+		}
+	})
+
+	t.Run("introspect with an observe home", func(t *testing.T) {
+		if p := introspect(t, bin, newHome(t, c, "observe")); len(p) == 0 {
+			t.Error("the introspect check passed although observe mode never asks or blocks")
 		}
 	})
 
