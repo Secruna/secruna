@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -154,24 +155,42 @@ func (d deviceSender) SendScan(ctx context.Context, key string, body []byte) err
 // (guard-runtime §14.2), and scan uploads are not yet one of them. The upload fails closed until they are.
 var errNoScanKey = errors.New("cli: the device key is not available to scan uploads")
 
+// uploadDeps are the clock, the randomness of the client scan id, the device key and the transport of a scan
+// upload; tests replace them.
+type uploadDeps struct {
+	now       func() time.Time
+	rand      io.Reader
+	key       func(context.Context) (ed25519.PrivateKey, error)
+	transport http.RoundTripper
+}
+
 // newUploadRun builds the upload step of a run from the enrolment in home and the upload marks of the built-in
-// rules. An enrolment the device client refuses leaves no sender: the upload then fails closed.
+// rules. The device key source is errNoScanKey, so a real upload fails closed until scan uploads may load the key.
 func newUploadRun(ctx context.Context, uf uploadFlags, home string, b Build, all []*rules.Rule) uploadRun {
+	return deviceUploadRun(ctx, uf, home, b, all, uploadDeps{
+		now: time.Now, rand: rand.Reader,
+		key: func(context.Context) (ed25519.PrivateKey, error) { return nil, errNoScanKey },
+	})
+}
+
+// deviceUploadRun is newUploadRun with its sources given. An enrolment the device client refuses leaves no
+// sender: the upload then fails closed.
+func deviceUploadRun(ctx context.Context, uf uploadFlags, home string, b Build, all []*rules.Rule, d uploadDeps) uploadRun {
 	marks := make(map[string][]string, len(all))
 	for _, r := range all {
 		marks[r.ID] = (&rules.Plan{Rule: r}).UploadFields()
 	}
 
-	u := uploadRun{Flags: uf, Fields: func(id string) []string { return marks[id] }, Now: time.Now, Rand: rand.Reader}
+	u := uploadRun{Flags: uf, Fields: func(id string) []string { return marks[id] }, Now: d.now, Rand: d.rand}
 
-	d, err := controlclient.ReadDevice(ctx, home)
+	dev, err := controlclient.ReadDevice(ctx, home)
 	if err != nil {
 		return u
 	}
 
 	c, err := controlclient.New(ctx, controlclient.Config{
-		Home: home, Origin: d.ControlURL, DeviceID: d.DeviceID, Version: trimV(b.Version), OS: runtime.GOOS, Arch: runtime.GOARCH,
-		Now: time.Now, Key: func(context.Context) (ed25519.PrivateKey, error) { return nil, errNoScanKey },
+		Home: home, Origin: dev.ControlURL, DeviceID: dev.DeviceID, Version: trimV(b.Version), OS: runtime.GOOS, Arch: runtime.GOARCH,
+		Now: d.now, Key: d.key, Transport: d.transport,
 	})
 	if err == nil {
 		u.Sender = deviceSender{c}
