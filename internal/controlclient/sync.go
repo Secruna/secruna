@@ -365,7 +365,9 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 			if hash, compiled = compile(next); !compiled {
 				break
 			}
-			if held.Bundle != nil && res.Bundle.BundleVersion > held.Bundle.BundleVersion {
+			// Only a new version starts the fallback window; the same version fetched again keeps its reception time.
+			newer := held.Bundle == nil || res.Bundle.BundleVersion > held.Bundle.BundleVersion
+			if newer && held.Bundle != nil {
 				if err = keepPrevious(ctx, cfg.Home); err != nil {
 					return err
 				}
@@ -373,8 +375,10 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 			if err = writeFile(ctx, cfg.Home, bundleFile, body); err != nil {
 				return err
 			}
-			if err = markReceived(ctx, cfg.Home, now); err != nil {
-				return err
+			if newer {
+				if err = markReceived(ctx, cfg.Home, now); err != nil {
+					return err
+				}
 			}
 			held = next
 			st.BundleEtag = header.Get("ETag")
@@ -458,6 +462,11 @@ func (c *Client) failure(status int, header http.Header) *fetchFailure {
 // errHeldUnverified: it is not in force, and sync fetches a replacement. An expired membership stays in force for
 // stage selection (guard-runtime §14.5).
 func ReadHeld(ctx context.Context, home string) (Held, error) {
+	return readHeld(ctx, home, bundleFile)
+}
+
+// readHeld is ReadHeld with the bundle read and verified from bundleName.
+func readHeld(ctx context.Context, home, bundleName string) (Held, error) {
 	var h Held
 	device, err := ReadDevice(ctx, home)
 	if err != nil {
@@ -470,7 +479,7 @@ func ReadHeld(ctx context.Context, home string) (Held, error) {
 	for _, doc := range []struct {
 		name, payloadType string
 		into              any
-	}{{membershipFile, bundle.MembershipPayloadType, &h.Membership}, {bundleFile, bundle.BundlePayloadType, &h.Bundle}} {
+	}{{membershipFile, bundle.MembershipPayloadType, &h.Membership}, {bundleName, bundle.BundlePayloadType, &h.Bundle}} {
 		data, err := readFile(ctx, home, doc.name)
 		if errors.Is(err, os.ErrNotExist) {
 			continue

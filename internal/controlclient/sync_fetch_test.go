@@ -599,9 +599,7 @@ func TestSyncDeadline(t *testing.T) {
 	h := newSyncHome(t, v.KeySet, []byte(vs["BV-04"].Envelope), v.Envelope, "")
 	h.now = at(t, v.Now)
 	cfg := h.config("manual")
-	// Long enough that reading and verifying the held documents under a loaded -race run finishes before the
-	// first request; the bound below (applied within one second of the start) is unchanged.
-	cfg.Deadline = 500 * time.Millisecond
+	cfg.Deadline = 50 * time.Millisecond
 	var deadline time.Time
 	cfg.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
 		deadline, _ = r.Context().Deadline()

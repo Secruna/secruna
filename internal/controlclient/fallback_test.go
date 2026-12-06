@@ -7,15 +7,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/secruna/secruna/pkg/event"
+	"github.com/secruna/secruna/pkg/policy/bundle"
 )
 
 // stateControl serves the membership, a bundle and the device-state endpoint, and keeps every state report.
@@ -167,24 +170,30 @@ func TestFallbackKeepsBundle(t *testing.T) {
 		failures []string
 		noPrev   bool
 		check    time.Duration // when > 0, a sync answered 304 at accepted+check, before the failures
+		refetch  bool          // the sync at accepted+check serves the same version again with 200
 	}{
-		{"success between failures", time.Hour, []string{FailureEvaluatorPanic, FailureDeadlineExceeded, "", FailureEvaluatorPanic, FailureDeadlineExceeded}, false, 0},
-		{"other failure kinds", time.Hour, []string{"input_invalid", "log_write_failed", FailureEvaluatorPanic, "input_invalid", FailureEvaluatorPanic}, false, 0},
-		{"bundle older than 24 hours", 25 * time.Hour, []string{FailureEvaluatorPanic, FailureEvaluatorPanic, FailureEvaluatorPanic, FailureEvaluatorPanic}, false, 0},
-		{"no previous bundle", time.Hour, []string{FailureDeadlineExceeded, FailureDeadlineExceeded, FailureDeadlineExceeded}, true, 0},
-		{"received more than 24 hours ago, checked since", 25 * time.Hour, []string{FailureEvaluatorPanic, FailureEvaluatorPanic, FailureEvaluatorPanic}, false, 23 * time.Hour},
+		{"success between failures", time.Hour, []string{FailureEvaluatorPanic, FailureDeadlineExceeded, "", FailureEvaluatorPanic, FailureDeadlineExceeded}, false, 0, false},
+		{"other failure kinds", time.Hour, []string{"input_invalid", "log_write_failed", FailureEvaluatorPanic, "input_invalid", FailureEvaluatorPanic}, false, 0, false},
+		{"bundle older than 24 hours", 25 * time.Hour, []string{FailureEvaluatorPanic, FailureEvaluatorPanic, FailureEvaluatorPanic, FailureEvaluatorPanic}, false, 0, false},
+		{"no previous bundle", time.Hour, []string{FailureDeadlineExceeded, FailureDeadlineExceeded, FailureDeadlineExceeded}, true, 0, false},
+		{"received more than 24 hours ago, checked since", 25 * time.Hour, []string{FailureEvaluatorPanic, FailureEvaluatorPanic, FailureEvaluatorPanic}, false, 23 * time.Hour, false},
+		{"received more than 24 hours ago, fetched again since", 25 * time.Hour, []string{FailureEvaluatorPanic, FailureEvaluatorPanic, FailureEvaluatorPanic}, false, 23 * time.Hour, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			h, _, _, accepted := fallbackHome(t)
+			h, control, _, accepted := fallbackHome(t)
 			if tc.noPrev {
 				if err := os.Remove(h.home + "/" + previousBundleFile); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if tc.check > 0 {
-				if err := h.sync("timer", accepted.Add(tc.check), serveBoth(notModified(), notModified())); err != nil {
-					t.Fatalf("304 sync: %v", err)
+				bundleReply := notModified()
+				if tc.refetch {
+					bundleReply = ok200(control.bundle)
+				}
+				if err := h.sync("timer", accepted.Add(tc.check), serveBoth(notModified(), bundleReply)); err != nil {
+					t.Fatalf("sync at %v: %v", tc.check, err)
 				}
 			}
 			current := h.file(bundleFile)
@@ -211,5 +220,144 @@ func TestFallbackCountsPerPolicyHash(t *testing.T) {
 		if reverted, err := RecordEvaluation(t.Context(), h.fallback(), hash, FailureEvaluatorPanic); err != nil || reverted {
 			t.Fatalf("call %d: reverted = %v, err = %v", i, reverted, err)
 		}
+	}
+}
+
+// threeFailures records three evaluator panics under the held policy two hours after accepted.
+func threeFailures(t *testing.T, h *syncHome, cfg FallbackConfig, accepted time.Time) (reverted bool, err error) {
+	t.Helper()
+	hash := h.state().PolicyHash
+	h.logs, h.now = nil, accepted.Add(2*time.Hour)
+	for range 3 {
+		if reverted, err = RecordEvaluation(t.Context(), cfg, hash, FailureEvaluatorPanic); err != nil {
+			return reverted, err
+		}
+	}
+	return reverted, nil
+}
+
+// TestFallbackRevertRefused: a previous bundle that the pinned key set no longer verifies, or that does not
+// compile, is never switched to. The held bundle, its policy_hash, the previous-bundle file and the version floor
+// stay as they were, and no rejection is logged.
+func TestFallbackRevertRefused(t *testing.T) {
+	cases := []struct {
+		name    string
+		prepare func(t *testing.T, h *syncHome, cfg *FallbackConfig)
+	}{
+		{"previous signed by a key that is not pinned", func(t *testing.T, h *syncHome, _ *FallbackConfig) {
+			b := payloadOf[bundle.Bundle](t, h.file(previousBundleFile))
+			if err := os.WriteFile(filepath.Join(h.home, previousBundleFile), sealWith(t, kidStranger, bundle.BundlePayloadType, b), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"previous does not compile", func(_ *testing.T, _ *syncHome, cfg *FallbackConfig) {
+			compile := cfg.Compile
+			cfg.Compile = func(ctx context.Context, held Held) (string, error) {
+				if held.Bundle.BundleVersion == heldBundleVersion {
+					return "", errors.New("does not compile")
+				}
+				return compile(ctx, held)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, _, accepted := fallbackHome(t)
+			cfg := h.fallback()
+			tc.prepare(t, h, &cfg)
+			current, previous, before := h.file(bundleFile), h.file(previousBundleFile), h.state()
+			reverted, err := threeFailures(t, h, cfg, accepted)
+			if err == nil || reverted {
+				t.Fatalf("revert to an unusable previous bundle: reverted = %v, err = %v", reverted, err)
+			}
+			if !bytes.Equal(h.file(bundleFile), current) || !bytes.Equal(h.file(previousBundleFile), previous) {
+				t.Fatal("a failed revert replaced the held bundle or the previous-bundle file")
+			}
+			if after := h.state(); after.PolicyHash != before.PolicyHash || after.BundleEtag != before.BundleEtag {
+				t.Fatalf("a failed revert changed state/sync.json: %+v", after)
+			}
+			if len(h.logs) != 0 {
+				t.Fatalf("events = %+v; want none", h.logs)
+			}
+			if refused, err := runtimeRejected(t.Context(), h.home, 12); err != nil || refused {
+				t.Fatalf("a failed revert set the runtime version floor: %v, %v", refused, err)
+			}
+			f, err := readFailures(t.Context(), h.home)
+			if err != nil || f.Count != 3 {
+				t.Fatalf("failure count = %d, %v; want 3 kept", f.Count, err)
+			}
+		})
+	}
+}
+
+// reportAfterSync runs one sync against control at now and returns its one device-state report.
+func reportAfterSync(t *testing.T, h *syncHome, control *stateControl, now time.Time) DeviceState {
+	t.Helper()
+	example, err := os.ReadFile(examples + "state.request.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := h.config("immediate")
+	h.now, cfg.Transport = now, control
+	cfg.State = func(context.Context) (DeviceState, error) {
+		var s DeviceState
+		return s, json.Unmarshal(example, &s)
+	}
+	if err := Sync(t.Context(), cfg); err != nil && !errors.Is(err, ErrRejected) {
+		t.Fatalf("Sync: %v", err)
+	}
+	if len(control.states) != 1 {
+		t.Fatalf("%d state reports; want 1", len(control.states))
+	}
+	var sent DeviceState
+	if err := json.Unmarshal(control.states[0], &sent); err != nil {
+		t.Fatal(err)
+	}
+	return sent
+}
+
+// TestFallbackRecoversAtNewerVersion: once the device accepts a version above the rejected one, it no longer
+// reports runtime_failure, neither as policy.runtime_failure nor as last_error.
+func TestFallbackRecoversAtNewerVersion(t *testing.T) {
+	h, control, _, accepted := fallbackHome(t)
+	if reverted, err := threeFailures(t, h, h.fallback(), accepted); err != nil || !reverted {
+		t.Fatalf("revert: %v, %v", reverted, err)
+	}
+	b := payloadOf[bundle.Bundle](t, control.bundle)
+	b.BundleVersion = 13
+	control.bundle = sealWith(t, kidPinned, bundle.BundlePayloadType, b)
+	sent := reportAfterSync(t, h, control, accepted.Add(3*time.Hour))
+	if !bytes.Equal(h.file(bundleFile), control.bundle) {
+		t.Fatal("version 13 was not accepted after the runtime rejection of version 12")
+	}
+	if sent.Policy.RuntimeFailure != nil || sent.Policy.LastError != nil {
+		t.Fatalf("report after recovery: runtime_failure = %+v, last_error = %v; want neither", sent.Policy.RuntimeFailure, sent.Policy.LastError)
+	}
+}
+
+// TestReportRuntimeFailureKeepsOtherError: the runtime rejection is added to the report, and an error the report
+// already carries is never replaced by it.
+func TestReportRuntimeFailureKeepsOtherError(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "state"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFailures(t.Context(), home, runtimeFailures{PolicyHash: "sha256:a", RejectedBundleVersion: 12}); err != nil {
+		t.Fatal(err)
+	}
+	var s DeviceState
+	s.Policy.LastError = ptr("bundle rejected: signature")
+	if err := reportRuntimeFailure(t.Context(), home, &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Policy.LastError == nil || *s.Policy.LastError != "bundle rejected: signature" {
+		t.Fatalf("last_error = %v; want the signature rejection kept", s.Policy.LastError)
+	}
+	if rf := s.Policy.RuntimeFailure; rf == nil || rf.RejectedBundleVersion == nil || *rf.RejectedBundleVersion != 12 {
+		t.Fatalf("runtime_failure = %+v; want rejected_bundle_version 12", rf)
+	}
+	var none DeviceState
+	if err := reportRuntimeFailure(t.Context(), home, &none); err != nil || none.Policy.LastError == nil || *none.Policy.LastError != "bundle rejected: "+RejectionRuntimeFailure {
+		t.Fatalf("last_error without another error = %v, %v; want runtime_failure", none.Policy.LastError, err)
 	}
 }

@@ -74,15 +74,17 @@ func RecordEvaluation(ctx context.Context, cfg FallbackConfig, policyHash, failu
 	}
 	f.Count++
 	reverted := false
+	var revertErr error
 	if f.Count >= fallbackThreshold {
-		if reverted, err = revert(ctx, cfg, &f); err != nil {
-			return false, err
-		}
+		reverted, revertErr = revert(ctx, cfg, &f)
 	}
-	return reverted, writeFailures(ctx, cfg.Home, f)
+	// The count is kept also when the revert failed: the held bundle and its state are unchanged then.
+	return reverted, errors.Join(revertErr, writeFailures(ctx, cfg.Home, f))
 }
 
-// revert switches the device to the previous verified bundle when the rule allows it.
+// revert switches the device to the previous verified bundle when the rule allows it. The previous bundle is
+// verified against the pinned key set and compiled before anything is replaced: when it fails, the held bundle,
+// its state and the previous-bundle file stay as they are.
 func revert(ctx context.Context, cfg FallbackConfig, f *runtimeFailures) (bool, error) {
 	held, err := ReadHeld(ctx, cfg.Home)
 	if err != nil || held.Bundle == nil {
@@ -100,21 +102,21 @@ func revert(ctx context.Context, cfg FallbackConfig, f *runtimeFailures) (bool, 
 	if err != nil {
 		return false, err
 	}
+	rejected := held.Bundle.BundleVersion
+	now, err := readHeld(ctx, cfg.Home, previousBundleFile)
+	if err != nil || now.Bundle == nil || now.Bundle.BundleVersion >= rejected {
+		return false, errors.New("controlclient: previous bundle not verified")
+	}
+	hash, err := cfg.Compile(ctx, now)
+	if err != nil {
+		return false, errors.New("controlclient: previous bundle does not compile")
+	}
 	if err = writeFile(ctx, cfg.Home, bundleFile, previous); err != nil {
 		return false, err
 	}
 	// The previous bundle is now the held one; it is not a fallback for itself.
 	if err = removeFile(cfg.Home, previousBundleFile); err != nil {
 		return false, err
-	}
-	rejected := held.Bundle.BundleVersion
-	now, err := ReadHeld(ctx, cfg.Home)
-	if err != nil || now.Bundle == nil {
-		return false, errors.Join(errors.New("controlclient: previous bundle unreadable"), err)
-	}
-	hash, err := cfg.Compile(ctx, now)
-	if err != nil {
-		return false, errors.New("controlclient: previous bundle does not compile")
 	}
 	f.PolicyHash, f.Count, f.RejectedBundleVersion, f.BundleReceivedAt = hash, 0, rejected, ""
 	state, err := readState(ctx, cfg.Home, "state/sync.json", true)
@@ -150,13 +152,15 @@ func keepPrevious(ctx context.Context, home string) error {
 	return writeFile(ctx, home, previousBundleFile, data)
 }
 
-// markReceived records when sync accepted a new held bundle, which starts its 24-hour fallback window.
+// markReceived records when sync accepted a new, higher held bundle, which starts its 24-hour fallback window.
+// The runtime rejection ends there: sync admits only versions above the rejected one, and the version floor of
+// the held bundle now refuses the rejected version.
 func markReceived(ctx context.Context, home string, now time.Time) error {
 	f, err := readFailures(ctx, home)
 	if err != nil {
 		return err
 	}
-	f.BundleReceivedAt = now.UTC().Format(time.RFC3339Nano)
+	f.BundleReceivedAt, f.RejectedBundleVersion = now.UTC().Format(time.RFC3339Nano), 0
 	return writeFailures(ctx, home, f)
 }
 
@@ -167,7 +171,8 @@ func runtimeRejected(ctx context.Context, home string, version int64) (bool, err
 	return f.RejectedBundleVersion > 0 && version <= f.RejectedBundleVersion, err
 }
 
-// reportRuntimeFailure adds the failure count and the rejected version to the device-state report.
+// reportRuntimeFailure adds the failure count and the rejected version to the device-state report. It sets
+// last_error only when the report carries no other error, which it never replaces.
 func reportRuntimeFailure(ctx context.Context, home string, s *DeviceState) error {
 	f, err := readFailures(ctx, home)
 	if err != nil || (f.Count == 0 && f.RejectedBundleVersion == 0) {
@@ -177,7 +182,7 @@ func reportRuntimeFailure(ctx context.Context, home string, s *DeviceState) erro
 	if err == nil {
 		err = json.Unmarshal(raw, &s.Policy.RuntimeFailure)
 	}
-	if f.RejectedBundleVersion > 0 {
+	if f.RejectedBundleVersion > 0 && s.Policy.LastError == nil {
 		s.Policy.LastError = ptr("bundle rejected: " + RejectionRuntimeFailure)
 	}
 	return err
