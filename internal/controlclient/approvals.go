@@ -111,7 +111,7 @@ func (a Approvals) Resolve(ctx context.Context, q ApprovalQuery) ApprovalAnswer 
 	rec := a.load(ctx, q)
 	for range 2 { // a fingerprint mismatch at consume creates one new request
 		if rec != nil && rec.ID != "" { // step 3.2
-			v, ans, ok := a.wait(ctx, rec, 0)
+			v, ans, ok := a.wait(ctx, q, rec, 0)
 			if !ok {
 				return ans
 			}
@@ -175,11 +175,7 @@ func (a Approvals) settle(ctx context.Context, q ApprovalQuery, rec *approvalRec
 // hold is step 3.4: long polls of at most 25 s until the request is decided or hold_s elapsed
 // since the hook started. Without one answer during the hold, Control is unreachable (step 3.6).
 func (a Approvals) hold(ctx context.Context, q ApprovalQuery, rec *approvalRecord) (ApprovalAnswer, bool) {
-	holdS := q.HoldS
-	if holdS <= 0 {
-		holdS = 90
-	}
-	deadline := q.Started.Add(time.Duration(holdS) * time.Second)
+	deadline := q.Started.Add(holdOf(q))
 	tried, reached := false, false
 	for {
 		remaining := deadline.Sub(a.Now())
@@ -191,12 +187,12 @@ func (a Approvals) hold(ctx context.Context, q ApprovalQuery, rec *approvalRecor
 			return ApprovalAnswer{State: ApprovalWaiting, RequestID: rec.DisplayID, ExpiresAt: expires}, false
 		}
 		tried = true
-		v, ans, ok := a.wait(ctx, rec, min(25, int(math.Ceil(remaining.Seconds()))))
+		v, ans, ok := a.wait(ctx, q, rec, min(25, int(math.Ceil(remaining.Seconds()))))
 		if !ok {
 			if ans.State != ApprovalUnreachable {
 				return ans, false
 			}
-			a.pause(ctx, min(time.Second, remaining))
+			a.pause(ctx, min(time.Second, deadline.Sub(a.Now())))
 			continue
 		}
 		reached = true
@@ -213,7 +209,7 @@ func (a Approvals) consume(ctx context.Context, q ApprovalQuery, rec *approvalRe
 		ActionFingerprint: q.Fingerprint, FingerprintVersion: 1, BindingsSHA256: "sha256:" + hex.EncodeToString(empty[:]),
 		RuleID: q.RuleID, LocalEventID: q.EventID,
 	}
-	status, data, err := a.call(ctx, 5*time.Second, "POST", "/v1/device/approvals/"+rec.ID+"/consume", body, "")
+	status, data, err := a.call(ctx, q, 5*time.Second, "POST", "/v1/device/approvals/"+rec.ID+"/consume", body, "")
 	if err != nil {
 		return failed(err), false
 	}
@@ -244,17 +240,17 @@ func (a Approvals) create(ctx context.Context, q ApprovalQuery, rec *approvalRec
 	body.BindingsDisplay.Files, body.BindingsDisplay.EnvNames = []string{}, []string{}
 	body.Session.Mode, body.Session.Client = q.SessionMode, q.Client
 	body.Context.Level = "minimal" // no card material leaves the device until the rule's context is wired
-	status, data, err := a.call(ctx, 5*time.Second, "POST", "/v1/device/approvals", body, rec.IdempotencyKey)
+	status, data, err := a.call(ctx, q, 5*time.Second, "POST", "/v1/device/approvals", body, rec.IdempotencyKey)
 	return a.view(status, data, err, "")
 }
 
-// wait is GET …/wait?timeout_s=t, bounded by t + 5 s.
-func (a Approvals) wait(ctx context.Context, rec *approvalRecord, t int) (approvalView, ApprovalAnswer, bool) {
+// wait is GET …/wait?timeout_s=t, bounded by t + 5 s and by the end of the approver path.
+func (a Approvals) wait(ctx context.Context, q ApprovalQuery, rec *approvalRecord, t int) (approvalView, ApprovalAnswer, bool) {
 	if !matches(approvalID, rec.ID) {
 		return approvalView{}, unreachable(), false
 	}
 	path := fmt.Sprintf("/v1/device/approvals/%s/wait?timeout_s=%d", rec.ID, t)
-	status, data, err := a.call(ctx, time.Duration(t+5)*time.Second, "GET", path, nil, "")
+	status, data, err := a.call(ctx, q, time.Duration(t+5)*time.Second, "GET", path, nil, "")
 	if status == 404 && err == nil {
 		return approvalView{State: "gone"}, ApprovalAnswer{}, true // the request is unknown: ask again
 	}
@@ -281,13 +277,34 @@ func (a Approvals) view(status int, data []byte, err error, id string) (approval
 	return approvalView{}, unreachable(), false
 }
 
-func (a Approvals) call(ctx context.Context, limit time.Duration, method, path string, body Request, idempotency string) (int, []byte, error) {
+// holdGrace is how long after hold_s every call of the approver path has ended: the watchdog
+// fires at hold_s + 5 s (SEC-22), so the hook's own answer has 3 s to be written before it. A
+// long poll asks for at most ceil(remaining) s, so Control's own answer still fits.
+const holdGrace = 2 * time.Second
+
+func holdOf(q ApprovalQuery) time.Duration {
+	if q.HoldS <= 0 {
+		return 90 * time.Second
+	}
+	return time.Duration(q.HoldS) * time.Second
+}
+
+// call is one exchange bounded by limit and by hold_s + holdGrace after the hook started, so a
+// call that Control accepts and never answers cannot run into the watchdog.
+func (a Approvals) call(ctx context.Context, q ApprovalQuery, limit time.Duration, method, path string, body Request, idempotency string) (int, []byte, error) {
+	limit = min(limit, q.Started.Add(holdOf(q)+holdGrace).Sub(a.Now()))
+	if limit <= 0 {
+		return 0, nil, context.DeadlineExceeded
+	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	return a.Client.call(ctx, method, path, body, idempotency)
 }
 
 func (a Approvals) pause(ctx context.Context, d time.Duration) {
+	if d <= 0 {
+		return
+	}
 	if a.Sleep != nil {
 		a.Sleep(ctx, d)
 		return

@@ -5,6 +5,9 @@ package hook
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"math/rand/v2"
 	"testing"
 	"time"
@@ -94,6 +97,37 @@ func TestApproverOutcomes(t *testing.T) {
 				t.Errorf("deadline extended to %v, want hold_s + 5 s", extended)
 			}
 		})
+	}
+}
+
+// TestApproverQueryBinding: the query the hook sends is bound to the action's own fingerprint and
+// the deciding rule, and its key is K = hex(sha256(F "\n" R))[:32] computed here independently
+// (§4.4, conventions §4.2). Neither member may be replaced, dropped or shared between actions.
+func TestApproverQueryBinding(t *testing.T) {
+	rng := rand.New(rand.NewPCG(3, 5)) //nolint:gosec // G404: a fixed seed makes the property test reproducible; nothing here is a secret.
+	keys := map[string]string{}
+	for i := range 64 {
+		req := approverRequest("interactive", "deny")
+		if i > 0 {
+			sum := sha256.Sum256(fmt.Appendf(nil, "action-%d", rng.IntN(16)))
+			req.ActionFingerprint = "sha256:" + hex.EncodeToString(sum[:])
+			req.RuleID = fmt.Sprintf("user/rule-%d", rng.IntN(4))
+		}
+		var q ApprovalQuery
+		r := Resolver{Grants: &fakeGrants{dID: testDID}, Approvals: answering(ApprovalAnswer{State: ApprovalDenied}, &q)}
+		r.Resolve(t.Context(), req)
+		k := sha256.Sum256([]byte(req.ActionFingerprint + "\n" + req.RuleID))
+		if want := hex.EncodeToString(k[:])[:32]; q.Key != want {
+			t.Fatalf("case %d: key %q, want %q", i, q.Key, want)
+		}
+		if q.Fingerprint != req.ActionFingerprint || q.RuleID != req.RuleID {
+			t.Fatalf("case %d: query bound to %q/%q, want %q/%q", i, q.Fingerprint, q.RuleID, req.ActionFingerprint, req.RuleID)
+		}
+		pair := req.ActionFingerprint + "\n" + req.RuleID
+		if prev, ok := keys[q.Key]; ok && prev != pair {
+			t.Fatalf("case %d: key %q shared by %q and %q", i, q.Key, prev, pair)
+		}
+		keys[q.Key] = pair
 	}
 }
 

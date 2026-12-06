@@ -37,6 +37,7 @@ type apRequest struct {
 // apFault is an injected answer for one endpoint: an error (no response) or a status and code.
 type apFault struct {
 	err    bool
+	hang   bool // accepted, never answered
 	status int
 	code   string
 	until  string
@@ -57,7 +58,8 @@ type approvalControl struct {
 	reqs     map[string]*apRequest
 	order    []string
 	byIdem   map[string]string
-	waits    []int // the timeout_s of every wait call
+	waits    []int           // the timeout_s of every wait call
+	hung     []time.Duration // the limit of every call that hung
 	creates  int
 	consumes int
 }
@@ -117,10 +119,21 @@ func (f *approvalControl) RoundTrip(r *http.Request) (*http.Response, error) {
 	return apReply(404, map[string]any{"code": "resource.not_found"}), nil
 }
 
-func (f *approvalControl) fault(kind string) (*http.Response, bool, error) {
+func (f *approvalControl) fault(r *http.Request, kind string) (*http.Response, bool, error) {
 	ft := f.faults[kind]
 	if ft == nil {
 		return nil, false, nil
+	}
+	if ft.hang { // the connection is accepted and never answered: the call ends at its own limit
+		dl, ok := r.Context().Deadline()
+		if !ok {
+			f.t.Errorf("%s call without a deadline", kind)
+			return nil, true, errors.New("hung")
+		}
+		limit := time.Until(dl).Round(100 * time.Millisecond) // the limit given, not the time of day
+		f.hung = append(f.hung, limit)
+		f.now = f.now.Add(limit)
+		return nil, true, context.DeadlineExceeded
 	}
 	if ft.err {
 		return nil, true, errors.New("injected")
@@ -134,7 +147,7 @@ func (f *approvalControl) create(r *http.Request, body map[string]any) (*http.Re
 	if !f.recordHolds(idem) {
 		f.t.Errorf("create with Idempotency-Key %q before the local record holds it", idem)
 	}
-	if resp, ok, err := f.fault("create"); ok {
+	if resp, ok, err := f.fault(r, "create"); ok {
 		return resp, err
 	}
 	if id, ok := f.byIdem[idem]; ok && idem != "" {
@@ -188,7 +201,10 @@ func (f *approvalControl) wait(r *http.Request) (*http.Response, error) {
 		f.t.Errorf("wait with timeout_s %q", r.URL.Query().Get("timeout_s"))
 	}
 	f.waits = append(f.waits, timeout)
-	if resp, ok, err := f.fault("wait"); ok {
+	if resp, ok, err := f.fault(r, "wait"); ok {
+		if f.faults["wait"].hang {
+			return resp, err
+		}
 		f.now = f.now.Add(time.Duration(timeout) * time.Second)
 		return resp, err
 	}
@@ -210,7 +226,7 @@ func (f *approvalControl) wait(r *http.Request) (*http.Response, error) {
 
 func (f *approvalControl) consume(r *http.Request, body map[string]any) (*http.Response, error) {
 	f.consumes++
-	if resp, ok, err := f.fault("consume"); ok {
+	if resp, ok, err := f.fault(r, "consume"); ok {
 		return resp, err
 	}
 	q := f.reqs[strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/device/approvals/"), "/consume")]
@@ -442,6 +458,81 @@ func TestApprovalFingerprintBinding(t *testing.T) {
 		if q.state == "consumed" {
 			t.Fatalf("case %d: the approved request was consumed by another pair", i)
 		}
+	}
+}
+
+// TestApprovalHangingCallEndsBeforeTheWatchdog: Control accepts a call and never answers. Every call
+// of the approver path still ends at least 3 s before the watchdog (hold_s + 5 s after the hook
+// started), so the hook's own refusing answer is written first (SEC-22, guard-runtime §9.2).
+func TestApprovalHangingCallEndsBeforeTheWatchdog(t *testing.T) {
+	cases := []struct {
+		name  string
+		hold  int
+		plan  []apPlan
+		fault string
+	}{
+		{name: "wait, short hold", hold: 20, fault: "wait"},
+		{name: "wait, default hold", hold: 90, fault: "wait"},
+		{name: "consume at the end of the hold", hold: 20, plan: []apPlan{{after: 19 * time.Second, decision: "approved"}}, fault: "consume"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, a := newApprovalControl(t)
+			f.plan, f.faults = tc.plan, map[string]*apFault{tc.fault: {hang: true}}
+			q := apQuery("/work/app", apRule, apStart())
+			q.HoldS = tc.hold
+			if got := a.Resolve(t.Context(), q); got.State != ApprovalUnreachable {
+				t.Errorf("answer %+v, want unreachable", got)
+			}
+			if len(f.hung) == 0 {
+				t.Fatal("no call hung")
+			}
+			watchdog := time.Duration(tc.hold+5) * time.Second
+			if elapsed := f.Now().Sub(apStart()); elapsed > watchdog-3*time.Second {
+				t.Errorf("answered %v after the start (calls limited to %v), want at least 3 s before the watchdog at %v", elapsed, f.hung, watchdog)
+			}
+		})
+	}
+}
+
+// TestApprovalHookSeam drives the hook's resolver through this client against the fake Control:
+// the request Control receives carries the action's own fingerprint and deciding rule, a second
+// action under the same rule gets its own request, and only the approved action passes, once.
+func TestApprovalHookSeam(t *testing.T) {
+	f, a := newApprovalControl(t)
+	f.plan = []apPlan{{after: 3 * time.Minute, decision: "approved"}}
+	r := hook.Resolver{Approvals: func(ctx context.Context, q hook.ApprovalQuery) hook.ApprovalAnswer {
+		return hook.ApprovalAnswer(a.Resolve(ctx, ApprovalQuery(q)))
+	}}
+	request := func(cwd string) hook.Request {
+		q := apQuery(cwd, apRule, f.Now())
+		return hook.Request{
+			Decision: "ask", Mode: "enforce", Route: "approvers:payments-leads", RuleID: apRule, Reason: q.Reason,
+			ActionFingerprint: q.Fingerprint, SessionMode: "interactive", Client: "claude-code", Event: "PreToolUse",
+			EventID: q.EventID, Enrolled: true, TimeoutS: 1800, OnUnreachable: "deny", Started: f.Now(),
+		}
+	}
+	first := request("/work/app")
+	if got := r.Resolve(t.Context(), first); got.Outcome != hook.DenyWaiting {
+		t.Fatalf("first call: %+v, want deny_waiting", got)
+	}
+	created := f.reqs[f.order[0]]
+	if created.fingerprint != first.ActionFingerprint || created.rule != first.RuleID {
+		t.Fatalf("Control received %q/%q, want %q/%q", created.fingerprint, created.rule, first.ActionFingerprint, first.RuleID)
+	}
+	f.advance(5 * time.Minute) // approved at 3 minutes
+	other := request("/work/other")
+	if got := r.Resolve(t.Context(), other); got.Outcome == hook.AllowByGrant {
+		t.Fatalf("another action under the same rule passed: %+v", got)
+	}
+	if f.creates != 2 || created.state == "consumed" || f.reqs[f.order[1]].fingerprint != other.ActionFingerprint {
+		t.Fatalf("creates %d, first request %q, second fingerprint %q", f.creates, created.state, f.reqs[f.order[1]].fingerprint)
+	}
+	if got := r.Resolve(t.Context(), request("/work/app")); got.Outcome != hook.AllowByGrant {
+		t.Fatalf("retry of the approved action: %+v, want allow_by_grant", got)
+	}
+	if got := r.Resolve(t.Context(), request("/work/app")); got.Outcome == hook.AllowByGrant {
+		t.Fatalf("second retry passed again: %+v", got)
 	}
 }
 
