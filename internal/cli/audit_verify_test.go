@@ -125,42 +125,9 @@ func TestAuditVerifyCriteria2to5Text(t *testing.T) {
 	}
 }
 
-// TestAuditVerifyForeignKeySetRefused: an export re-signed with a foreign key that carries that key's set as its
-// own is not a pass by default (exit 1, "self-consistent; signer not verified"); only the explicit
-// --trust-embedded-keys gives exit 0, and then a warning that the signer is not verified goes to stderr. The
-// independent key set refuses the signature.
+// TestAuditVerifyForeignKeySetRefused runs runForeignKeySetRefused (audit_verify_cases_test.go) over the
+// committed fixture.
 func TestAuditVerifyForeignKeySetRefused(t *testing.T) {
 	t.Parallel()
-
-	env := fixtureAuditEnv(t)
-	foreign := env.model.clone(t)
-	foreign.key = auditGeneratedKey(t, env.model.key.kid)
-	dir := foreign.write(t)
-
-	const warning = "secruna audit verify: warning: signer not verified; the key set embedded in the export " +
-		"is trusted only because --trust-embedded-keys was given\n"
-
-	for _, tc := range []struct {
-		name               string
-		args               []string
-		code               int
-		stdout, wantStderr string
-	}{
-		{"default", nil, 1, "self-consistent; signer not verified\nstatus     self_consistent\n", ""},
-		{"trust flag", []string{"--trust-embedded-keys"}, 0, "chain intact\nstatus     ok\n", warning},
-		{"independent key set", []string{"--keyset", env.keySet}, 1, "verification failed\nstatus     failed\nreason     manifest_signature\n", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			stdout, stderr, code := runCLI(t, append([]string{"audit", "verify", dir}, tc.args...)...)
-			if code != tc.code || !strings.HasPrefix(stdout, tc.stdout) {
-				t.Errorf("exit %d (want %d), output:\n%s", code, tc.code, stdout)
-			}
-
-			if diff := cmp.Diff(tc.wantStderr, stderr); diff != "" {
-				t.Errorf("stderr (-want +got):\n%s", diff)
-			}
-		})
-	}
+	runForeignKeySetRefused(t, fixtureAuditEnv(t))
 }

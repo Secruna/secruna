@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -325,6 +326,19 @@ func auditCases() []auditCase {
 func auditRewritten(t *testing.T, base *auditExport) string {
 	t.Helper()
 
+	return auditRechained(t, base, func(r map[string]any) {
+		if r["type"] == "policy.published" {
+			p, _ := r["payload"].(map[string]any)
+			p["change_comment"] = "(rewritten)"
+		}
+	})
+}
+
+// auditRechained applies change to every record, re-chains the records from genesis and re-signs the export with
+// the model's key, with the JSON Lines file only: a change that only the record checks can see.
+func auditRechained(t *testing.T, base *auditExport, change func(map[string]any)) string {
+	t.Helper()
+
 	e := base.clone(t)
 
 	app, err := chain.NewAppender(chain.AuditLog(), chain.GenesisLink())
@@ -336,13 +350,10 @@ func auditRewritten(t *testing.T, base *auditExport) string {
 
 	for _, l := range e.lines() {
 		r := auditUnmarshal(t, []byte(l))
+		change(r)
+
 		for _, k := range []string{"seq", "prev_hash", "hash", "payload_sha256"} {
 			delete(r, k)
-		}
-
-		if r["type"] == "policy.published" {
-			p, _ := r["payload"].(map[string]any)
-			p["change_comment"] = "(rewritten)"
 		}
 
 		line, err := app.Append(r)
@@ -406,6 +417,92 @@ func generatedAuditEnv(t *testing.T) auditEnv {
 func TestAuditVerifyCasesResigned(t *testing.T) {
 	t.Parallel()
 	runAuditCases(t, generatedAuditEnv)
+}
+
+// TestAuditVerifyForeignKeySetRefusedResigned runs the foreign-key-set case of acceptance criterion 4 in the
+// default build, where the fixture's own test key is refused (SEC-98).
+func TestAuditVerifyForeignKeySetRefusedResigned(t *testing.T) {
+	t.Parallel()
+	runForeignKeySetRefused(t, generatedAuditEnv(t))
+}
+
+// runForeignKeySetRefused: an export re-signed with a foreign key that carries that key's set as its own is not a
+// pass by default (exit 1, "self-consistent; signer not verified"); only the explicit --trust-embedded-keys gives
+// exit 0, and then a warning that the signer is not verified goes to stderr. The independent key set refuses the
+// signature.
+func runForeignKeySetRefused(t *testing.T, env auditEnv) {
+	t.Helper()
+
+	foreign := env.model.clone(t)
+	foreign.key = auditGeneratedKey(t, env.model.key.kid)
+	dir := foreign.write(t)
+
+	const warning = "secruna audit verify: warning: signer not verified; the key set embedded in the export " +
+		"is trusted only because --trust-embedded-keys was given\n"
+
+	for _, tc := range []struct {
+		name               string
+		args               []string
+		code               int
+		stdout, wantStderr string
+	}{
+		{"default", nil, 1, "self-consistent; signer not verified\nstatus     self_consistent\n", ""},
+		{"trust flag", []string{"--trust-embedded-keys"}, 0, "chain intact\nstatus     ok\n", warning},
+		{"independent key set", []string{"--keyset", env.keySet}, 1, "verification failed\nstatus     failed\nreason     manifest_signature\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			stdout, stderr, code := runCLI(t, append([]string{"audit", "verify", dir}, tc.args...)...)
+			if code != tc.code || !strings.HasPrefix(stdout, tc.stdout) {
+				t.Errorf("exit %d (want %d), output:\n%s", code, tc.code, stdout)
+			}
+
+			if diff := cmp.Diff(tc.wantStderr, stderr); diff != "" {
+				t.Errorf("stderr (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestAuditVerifyRecordSource: a record whose source is absent, unknown, or "server" on a device-reported guard.*
+// type fails as record_malformed at its line, even when the chain over it is consistent and re-signed (SEC-99).
+func TestAuditVerifyRecordSource(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		seq  int
+		set  func(map[string]any)
+	}{
+		{"absent", 3, func(r map[string]any) { delete(r, "source") }},
+		{"unknown", 2, func(r map[string]any) { r["source"] = "observed" }},
+		{"not a string", 4, func(r map[string]any) { r["source"] = true }},
+		{"guard type as server", 6, func(r map[string]any) { r["source"] = "server" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := generatedAuditEnv(t)
+			dir := auditRechained(t, env.model, func(r map[string]any) {
+				if r["seq"] == json.Number(strconv.Itoa(tc.seq)) {
+					tc.set(r)
+				}
+			})
+
+			stdout, _, code := runCLI(t, "audit", "verify", dir, "--format", "json", "--keyset", env.keySet)
+
+			var got auditWant
+			if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+				t.Fatalf("output is not JSON (%v): %s", err, stdout)
+			}
+
+			want := auditWant{Status: "failed", Reason: "record_malformed", File: auditJSONL, Line: tc.seq, Seq: int64(tc.seq)}
+			if diff := cmp.Diff(want, got); diff != "" || code != 1 {
+				t.Errorf("exit %d (want 1), outcome (-want +got):\n%s", code, diff)
+			}
+		})
+	}
 }
 
 // auditPayload returns the decoded payload of an envelope as a JSON object.

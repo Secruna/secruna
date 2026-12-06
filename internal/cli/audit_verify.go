@@ -600,6 +600,10 @@ func walkRecords(path string, m auditManifest, anchorSeq int64) (chain.Result, s
 			return chain.Result{}, "", recordFailure(line, sc.Bytes(), failure), nil
 		}
 
+		if !recordSourceValid(sc.Bytes()) {
+			return chain.Result{}, "", recordFailure(line, sc.Bytes(), &chain.Failure{Reason: chain.ReasonParseError}), nil
+		}
+
 		if rec.Seq == anchorSeq {
 			anchorHash = rec.Hash
 		}
@@ -616,6 +620,28 @@ func walkRecords(path string, m auditManifest, anchorSeq int64) (chain.Result, s
 	}
 
 	return res, anchorHash, nil, nil
+}
+
+// recordSourceValid reports whether a record states its source as the audit-v1 schema requires: "server" or
+// "device", and "device" for every guard.* type (SEC-99). An absent or unknown source fails closed.
+func recordSourceValid(raw []byte) bool {
+	var rec struct {
+		Type   string `json:"type"`
+		Source any    `json:"source"`
+	}
+
+	if json.Unmarshal(raw, &rec) != nil {
+		return false
+	}
+
+	switch rec.Source {
+	case "device":
+		return true
+	case "server":
+		return !strings.HasPrefix(rec.Type, "guard.")
+	default:
+		return false
+	}
 }
 
 // recordFailure maps a chain failure to the reasons of audit_ref.py, with the record's own seq.
