@@ -213,10 +213,8 @@ func controlPolicy(ctx context.Context, home string) doctor.PolicyStatus {
 	if held.Membership != nil {
 		p.MembershipValidUntil = &held.Membership.ValidUntil
 	}
-	p.Layers = []doctor.LayerStatus{{Layer: "org", State: "active"}}
-	for _, d := range held.Stage.Overlays {
-		p.Layers = append(p.Layers, doctor.LayerStatus{Layer: "team", Name: d.TeamName, State: "active"})
-	}
+	// The hook does not read the held bundle yet (HookEnforced false): its org and team layers are not listed,
+	// so that status never presents an organisation rule as enforced.
 	user := "absent"
 	if _, err := os.Stat(filepath.Join(home, "policy.yaml")); err == nil {
 		user = "active"

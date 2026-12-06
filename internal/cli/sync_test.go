@@ -212,6 +212,14 @@ func TestSyncCommandBundleStatus(t *testing.T) {
 	if text := status(day); !strings.Contains(text, "held bundle not yet enforced") {
 		t.Fatalf("status text presents the held bundle as enforced:\n%s", text)
 	}
+	for _, l := range offline.Layers {
+		if l.Layer == "org" || l.Layer == "team" {
+			t.Fatalf("status JSON lists the held bundle's %s layer as %s while the hook does not enforce it", l.Layer, l.State)
+		}
+	}
+	if text := status(day); strings.Contains(text, "organisation ✓") || strings.Contains(text, "team ") {
+		t.Fatalf("status text lists the held bundle's layers as enforced:\n%s", text)
+	}
 	compiled, held, err := heldPolicy(ctx, home)
 	if err != nil || held.Bundle == nil || held.Bundle.BundleVersion != 13 || compiled.PolicyHash != second.PolicyHash {
 		t.Fatalf("held policy = %v, %v", held.Bundle, err)
