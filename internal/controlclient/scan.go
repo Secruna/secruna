@@ -35,14 +35,12 @@ type ScanReceipt struct {
 	Replay bool
 }
 
-var (
-	uuidV7RE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-	scanIDRE = regexp.MustCompile(`^scn_[0-7][0-9a-hjkmnp-tv-z]{25}$`)
-)
-
 // SendScan sends the scan upload to POST /v1/device/scans with Content-Encoding gzip. The signature's
 // Content-Digest covers the compressed bytes. Only 201 and 200 with an scn_ id are success.
 func (c *Client) SendScan(ctx context.Context, s ScanUpload) (ScanReceipt, error) {
+	// Built on use, not at initialisation (guard-runtime §2.1 rule 3).
+	uuidV7RE := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	scanIDRE := regexp.MustCompile(`^scn_[0-7][0-9a-hjkmnp-tv-z]{25}$`)
 	switch {
 	case !uuidV7RE.MatchString(s.ClientScanID):
 		return ScanReceipt{}, errors.New("controlclient: client scan id must be a UUIDv7")
