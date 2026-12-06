@@ -5,8 +5,11 @@
 """Exercise the snapshot feed guards with local, inert build fixtures."""
 
 import hashlib
+import io
 from pathlib import Path
+import platform
 import subprocess
+import tarfile
 import tempfile
 import unittest
 
@@ -16,6 +19,36 @@ FEED = b'{"payload":"eyJjbGllbnRfYWR2aXNvcmllcyI6fixture","signatures":[]}\n'
 LOCK = "feed: sha256:" + hashlib.sha256(FEED).hexdigest() + "\nreason: fixture\n"
 PLATFORMS = ("darwin_amd64", "darwin_arm64", "linux_amd64", "linux_arm64", "windows_amd64")
 KEYS_OK = "SEC-7: ok, release key set: 0 test keys among 2 keys in 2 embedded files"
+HOST_OS = platform.system().lower()
+HOST_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine().lower(), platform.machine().lower())
+EMBEDS = "rules/SCN-101.yaml\ninternal/scan/feed/embedded/feed.dsse.json\n"
+PIN = "@sha256:" + "a" * 64
+GORELEASER = '      - "--build-arg=SOURCE_DATE_EPOCH={{ .CommitTimestamp }}"\n'
+# A stand-in go: `list` prints the fixture's embed listings, `env` the host, anything else a -trimpath build line.
+FAKE_GO = (
+    "#!/bin/sh\n"
+    'd=$(dirname "$0")\n'
+    'case "$1" in\n'
+    "list) for a; do last=$a; done\n"
+    '  case "$last" in ./cmd/secruna) sed "s|^|$PWD/|" "$d/fake/deps.txt" ;; *) cat "$d/fake/feedembed.txt" ;; esac ;;\n'
+    'env) case "$2" in GOHOSTOS) echo ' + HOST_OS + " ;; GOHOSTARCH) echo " + HOST_ARCH + " ;; esac ;;\n"
+    "*) printf '\\tbuild\\t-trimpath=true\\n' ;;\n"
+    "esac\n"
+)
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+COMMIT_UTC = "2026-12-01T09:00:00Z"
+# A stand-in git (the sandbox of the checks may not create a repository): the files of fake/tracked.txt are
+# tracked, HEAD is COMMIT, and the commit time is COMMIT_UTC.
+FAKE_GIT = (
+    "#!/bin/sh\n"
+    'd=$(dirname "$0")\n'
+    'case "$1" in\n'
+    'ls-files) for a; do f=$a; done; grep -qxF -- "${f#"$PWD/"}" "$d/fake/tracked.txt" ;;\n'
+    "rev-parse) echo " + COMMIT + " ;;\n"
+    'log) case "$*" in *%cI*) echo 2026-12-01T10:00:00+01:00 ;; *) echo ' + COMMIT_UTC + " ;; esac ;;\n"
+    "*) exit 64 ;;\n"
+    "esac\n"
+)
 
 
 def fake_checks(output, code):
@@ -35,7 +68,15 @@ class SnapshotFeedTest(unittest.TestCase):
         self.write("feed.lock", LOCK)
         self.write("internal/scan/feed/embedded/feed.dsse.json", FEED)
         self.write("bin/goreleaser", "#!/bin/sh\necho BUILD_STARTED\nexit 97\n", executable=True)
-        self.write("go", "#!/bin/sh\nprintf '\tbuild\t-trimpath=true\\n'\n", executable=True)
+        self.write("go", FAKE_GO, executable=True)
+        self.write("git", FAKE_GIT, executable=True)
+        self.write("fake/tracked.txt", EMBEDS)
+        self.write("fake/deps.txt", EMBEDS)
+        self.write("fake/feedembed.txt", "feed.dsse.json\n")
+        self.write("rules/SCN-101.yaml", "id: SCN-101\n")
+        self.write(".goreleaser.yaml", GORELEASER)
+        for name in ("integrations/docker/secruna.Dockerfile", "integrations/ci/Dockerfile"):
+            self.write(name, "ARG BASE_IMAGE=example.com/base" + PIN + "\nFROM ${BASE_IMAGE}\n")
         self.write(".cache/bin/repo-checks", fake_checks(KEYS_OK, 0), executable=True)
         for platform in PLATFORMS:
             self.write(self.binary(platform), b"binary-prefix\x00" + FEED + b"\x00binary-suffix")
@@ -54,7 +95,7 @@ class SnapshotFeedTest(unittest.TestCase):
     def run_make(self, target):
         return subprocess.run(
             ["make", target, "PINS=true", "SNAPSHOT_SKIP=docker",
-             f"GO={self.root / 'go'}", "VERSION=fixture", "COMMIT=fixture", "DATE=2026-12-01"],
+             f"GO={self.root / 'go'}", f"GIT={self.root / 'git'}","VERSION=fixture", "COMMIT=fixture", "DATE=2026-12-01"],
             cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30,
             check=False,
         )
@@ -149,12 +190,105 @@ class SnapshotFeedTest(unittest.TestCase):
 
     def test_none_still_rejects_embedded_feed(self):
         self.write("feed.lock", "feed: none\nreason: fixture\n")
+        self.write("internal/scan/feed/embedded/feed.dsse.json", b"")
         result = self.run_make("snapshot-binaries")
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("embeds a feed, but feed.lock is none", result.stdout)
         for platform in PLATFORMS:
             self.write(self.binary(platform), b"no feed")
         result = self.run_make("snapshot-binaries")
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_none_requires_an_empty_release_feed_source(self):
+        self.write("feed.lock", "feed: none\nreason: fixture\n")
+        source = self.root / "internal/scan/feed/embedded/feed.dsse.json"
+        for name in ("feed source present", "feed source absent"):
+            with self.subTest(name=name):
+                if name == "feed source absent":
+                    source.unlink()
+                result = self.run_make("snapshot")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertNotIn("BUILD_STARTED", result.stdout)
+                self.assertIn("feed.lock is none, but", result.stdout)
+        source.write_bytes(b"")
+        result = self.run_make("snapshot")
+        self.assertIn("BUILD_STARTED", result.stdout)
+
+    def test_release_build_must_embed_the_feed_from_the_locked_file(self):
+        for listing in ("feed.gen.dsse.json\n", "", "feed.dsse.json feed.gen.dsse.json\n"):
+            with self.subTest(listing=listing):
+                self.write("fake/feedembed.txt", listing)
+                result = self.run_make("snapshot")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertNotIn("BUILD_STARTED", result.stdout)
+                self.assertIn("the release build embeds", result.stdout)
+
+    def test_every_embedded_file_is_tracked(self):
+        result = self.run_make("snapshot-embeds")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("2 embedded files, all tracked", result.stdout)
+        self.write("web/dist/index.html", "<html></html>\n")
+        self.write("fake/deps.txt", EMBEDS + "web/dist/index.html\n")
+        result = self.run_make("snapshot")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("BUILD_STARTED", result.stdout)
+        self.assertIn("embedded but not tracked by git: " + str(self.root / "web/dist/index.html"), result.stdout)
+        self.write("fake/deps.txt", "")
+        result = self.run_make("snapshot-embeds")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("no embedded files listed", result.stdout)
+
+    def host_archive(self, version, line):
+        """Write the host's archive under version, holding a secruna that prints line for `secruna version`."""
+        script = ("#!/bin/sh\n[ \"$1\" = version ] || exit 64\nprintf '%s\\n' '" + line + "'\n").encode()
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            info = tarfile.TarInfo("secruna")
+            info.size, info.mode = len(script), 0o755
+            tar.addfile(info, io.BytesIO(script))
+        self.write(f"dist/release/secruna_{version}_{HOST_OS}_{HOST_ARCH}.tar.gz", buf.getvalue())
+
+    def test_version_line_names_the_archive_version_commit_and_time(self):
+        commit, utc = COMMIT, COMMIT_UTC
+        version = "1.2.3-SNAPSHOT-abc1234"
+        self.host_archive(version, f"secruna {version} (commit {commit}, built {utc}, rules 1)")
+        result = self.run_make("snapshot-version")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        cases = {
+            "version flag lost": f"secruna 0.0.0-dev (commit {commit}, built {utc}, rules 1)",
+            "other version": f"secruna 9.9.9 (commit {commit}, built {utc}, rules 1)",
+            "commit flag lost": f"secruna {version} (commit unknown, built {utc}, rules 1)",
+            "date flag lost": f"secruna {version} (commit {commit}, built unknown, rules 1)",
+        }
+        for name, line in cases.items():
+            with self.subTest(name=name):
+                self.host_archive(version, line)
+                result = self.run_make("snapshot-version")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("snapshot: want 'secruna " + version, result.stdout)
+
+    def test_goreleaser_must_not_override_the_base_pin(self):
+        result = self.run_make("snapshot-base-pins")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        overrides = (
+            '      - "--build-arg=BASE_IMAGE=example.com/base:latest"\n',
+            '      - "--build-arg"\n      - "BASE_IMAGE=example.com/base:latest"\n',
+            '      - "--build-arg BASE_IMAGE=example.com/base:latest"\n',
+        )
+        for override in overrides:
+            with self.subTest(override=override):
+                self.write(".goreleaser.yaml", GORELEASER + override)
+                result = self.run_make("snapshot-base-pins")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("overrides a Dockerfile build argument", result.stdout)
+        (self.root / ".goreleaser.yaml").unlink()
+        result = self.run_make("snapshot-base-pins")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+
+    def test_unpinned_text_in_a_comment_does_not_hide_a_pinned_base(self):
+        self.write("integrations/docker/secruna.Dockerfile",
+                   "# was sha256:UNPINNED before the pin\nARG BASE_IMAGE=example.com/base" + PIN + "\nFROM ${BASE_IMAGE}\n")
+        result = self.run_make("snapshot-base-pins")
         self.assertEqual(result.returncode, 0, result.stdout)
 
 

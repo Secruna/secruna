@@ -214,12 +214,15 @@ RELEASE_DOCKERFILES := integrations/docker/secruna.Dockerfile integrations/ci/Do
 RELEASE_FILES := LICENSE NOTICE THIRD_PARTY_NOTICES
 # SNAPSHOT_SKIP=docker explicitly requests archives only; images are otherwise mandatory.
 SNAPSHOT_SKIP ?=
+# The git of the snapshot checks (tools/snapshot_feed_test.py replaces it with a stand-in).
+GIT ?= git
 SHA256 := $(shell command -v sha256sum >/dev/null 2>&1 && echo sha256sum || echo shasum -a 256)
 
 snapshot: ## GoReleaser snapshot: 5 archives, checksums.txt, both images; checks the binaries; publishes nothing
 	@$(PINS) verify goreleaser
 	@$(MAKE) snapshot-feed
 	@$(MAKE) snapshot-keys
+	@$(MAKE) snapshot-embeds
 	@skip="$(SNAPSHOT_SKIP)"; \
 		case "$$skip" in ''|docker) ;; *) echo "snapshot: SNAPSHOT_SKIP must be empty or docker"; exit 2 ;; esac; \
 		if [ "$$skip" != docker ]; then $(MAKE) -s snapshot-base-pins || exit $$?; fi; \
@@ -242,21 +245,31 @@ snapshot: ## GoReleaser snapshot: 5 archives, checksums.txt, both images; checks
 	@lines=$$(grep -c . $(RELEASE_DIST)/checksums.txt) || { echo "snapshot: no checksums.txt"; exit 1; }; \
 		if [ "$$lines" -ne 5 ]; then echo "snapshot: checksums.txt has $$lines lines, want 5"; exit 1; fi
 	@cd $(RELEASE_DIST) && $(SHA256) -c checksums.txt
+	@$(MAKE) snapshot-version
+	@$(MAKE) release-sums
+	@echo "snapshot: done ($(RELEASE_DIST))"
+
+# `secruna version` from the archive of this host must start with the version of the archive name, then the commit
+# and the commit time: a binary that lost one of its -X flags prints its default there and fails.
+.PHONY: snapshot-version
+snapshot-version:
 	@echo "== snapshot: secruna version from the archive of this host"
-	@a=$$(find $(RELEASE_DIST) -maxdepth 1 -type f -name "secruna_*_$$($(GO) env GOHOSTOS)_$$($(GO) env GOHOSTARCH).*" | head -n 1); \
+	@os=$$($(GO) env GOHOSTOS); arch=$$($(GO) env GOHOSTARCH); \
+		a=$$(find $(RELEASE_DIST) -maxdepth 1 -type f -name "secruna_*_$${os}_$${arch}.*" | head -n 1); \
 		if [ -z "$$a" ]; then echo "snapshot: no archive for this host"; exit 1; fi; \
+		version=$${a##*/secruna_}; version=$${version%_$${os}_$${arch}.*}; \
+		case "$$version" in ''|0.0.0-dev|*[!A-Za-z0-9.+-]*) echo "snapshot: no release version in the name of $$a"; exit 1 ;; esac; \
 		tmp=.cache/snapshot-host; rm -rf "$$tmp"; mkdir -p "$$tmp" || exit 2; \
 		case "$$a" in *.zip) unzip -q "$$a" -d "$$tmp" ;; *) tar -xzf "$$a" -C "$$tmp" ;; esac || exit 2; \
 		out=$$("$$tmp/secruna" version) || { echo "snapshot: secruna version failed"; exit 1; }; \
 		echo "$$out"; \
-		commit=$$(git rev-parse HEAD); iso=$$(git log -1 --format=%cI); \
-		utc=$$(TZ=UTC0 git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd); \
+		commit=$$($(GIT) rev-parse HEAD) && iso=$$($(GIT) log -1 --format=%cI) && \
+		utc=$$(TZ=UTC0 $(GIT) log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd) || exit 2; \
 		case "$$out" in \
-		*"(commit $$commit, built $$utc,"*|*"(commit $$commit, built $$iso,"*) echo "snapshot: version, commit $$commit and commit time present" ;; \
-		*) echo "snapshot: want commit $$commit and commit time $$utc"; exit 1 ;; \
+		"secruna $$version (commit $$commit, built $$utc,"*|"secruna $$version (commit $$commit, built $$iso,"*) \
+			echo "snapshot: version $$version, commit $$commit and commit time present" ;; \
+		*) echo "snapshot: want 'secruna $$version (commit $$commit, built $$utc, ...'"; exit 1 ;; \
 		esac
-	@$(MAKE) release-sums
-	@echo "snapshot: done ($(RELEASE_DIST))"
 
 # Every FROM line of every release Dockerfile must name an image pinned by a full lower-case SHA-256 digest,
 # directly or through an ARG declared before the first FROM, or an earlier stage. One pinned line does not excuse
@@ -277,6 +290,10 @@ snapshot-base-pins:
 				if (toupper($$(i + 1)) == "AS" && $$(i + 2) != "") stage[tolower($$(i + 2))] = 1 } \
 			END { exit (bad || !from) }' "$$file" || { echo "snapshot: unresolved base digest in $$file"; exit 2; }; \
 	done
+	@[ -r .goreleaser.yaml ] || { echo "snapshot: .goreleaser.yaml is absent"; exit 2; }; \
+		over=$$(grep -n -e '--build-arg' -e 'build_args' .goreleaser.yaml | grep -v -e '"--build-arg=SOURCE_DATE_EPOCH=' -e '^[0-9]*:[[:space:]]*#'); \
+		if [ -n "$$over" ]; then printf '%s\n' "$$over"; \
+			echo "snapshot: .goreleaser.yaml overrides a Dockerfile build argument; the base pin comes from the Dockerfile alone"; exit 2; fi
 
 # The feed provisioning step writes the envelope that embedded/ includes with go:embed. Verify those exact
 # source bytes before compilation and their presence in every cross-compiled binary afterwards.
@@ -286,7 +303,9 @@ snapshot-feed:
 	@feed=$$(awk '/^[[:space:]]*(#|$$)/ { next } $$1 == "feed:" && NF == 2 { n++; v = $$2; next } $$1 == "reason:" && NF >= 2 { r++; next } { bad = 1 } END { if (bad || n != 1 || r > 1) exit 1; print v }' feed.lock) \
 		|| { echo "snapshot: feed.lock is absent or malformed"; exit 2; }; \
 		case "$$feed" in \
-		none) echo "snapshot: feed.lock is none: no binary may embed a feed" ;; \
+		none) [ -f "$(RELEASE_FEED)" ] && [ ! -s "$(RELEASE_FEED)" ] || \
+				{ echo "snapshot: feed.lock is none, but $(RELEASE_FEED) is absent or not empty"; exit 1; }; \
+			echo "snapshot: feed.lock is none and the release feed source is empty: no binary may embed a feed" ;; \
 		sha256:*) \
 			printf '%s\n' "$$feed" | LC_ALL=C grep -Eq '^sha256:[0-9a-f]{64}$$' || \
 				{ echo "snapshot: feed.lock has an invalid SHA-256 digest"; exit 2; }; \
@@ -296,6 +315,30 @@ snapshot-feed:
 			echo "snapshot: release feed matches feed.lock" ;; \
 		*) echo "snapshot: feed.lock: unknown state (want none or sha256:<hex>)"; exit 2 ;; \
 		esac
+
+# What the release build embeds. Every go:embed file of this module that a release platform compiles must be tracked
+# by git, so that a clean checkout (the release-snapshot job) builds the same binary. The feed package must embed
+# RELEASE_FEED and nothing else under the release build (no tag), so that feed.lock speaks for the binaries.
+.PHONY: snapshot-embeds
+snapshot-embeds:
+	@echo "== snapshot: embedded files (tracked by git; the feed from $(RELEASE_FEED) alone)"
+	@mkdir -p .cache; list=.cache/snapshot-embeds.txt; : > "$$list" || exit 2; \
+		for t in $(PLATFORMS); do \
+			GOOS=$${t%/*} GOARCH=$${t#*/} CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=readonly $(GO) list -deps \
+				-f '{{if and .Module .Module.Main}}{{$$d := .Dir}}{{range .EmbedFiles}}{{$$d}}/{{.}}{{"\n"}}{{end}}{{end}}' \
+				./cmd/secruna >> "$$list" || { echo "snapshot: go list of the embedded files failed ($$t)"; exit 2; }; \
+		done; \
+		files=$$(LC_ALL=C sort -u "$$list"); \
+		[ -n "$$files" ] || { echo "snapshot: no embedded files listed"; exit 2; }; \
+		untracked=$$(printf '%s\n' "$$files" | while IFS= read -r f; do \
+			$(GIT) ls-files --error-unmatch -- "$$f" >/dev/null 2>&1 || printf '%s\n' "$$f"; done); \
+		if [ -n "$$untracked" ]; then printf 'snapshot: embedded but not tracked by git: %s\n' $$untracked; exit 1; fi; \
+		echo "snapshot: $$(printf '%s\n' "$$files" | wc -l | tr -d ' ') embedded files, all tracked"
+	@want=$(notdir $(RELEASE_FEED)); \
+		got=$$(CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=readonly $(GO) list -f '{{join .EmbedFiles " "}}' ./$(patsubst %/,%,$(dir $(RELEASE_FEED)))) || \
+			{ echo "snapshot: go list of the feed package failed"; exit 2; }; \
+		[ "$$got" = "$$want" ] || { echo "snapshot: the release build embeds '$$got' as its feed, want '$$want'"; exit 1; }; \
+		echo "snapshot: the release build embeds the feed from $(RELEASE_FEED) alone"
 
 # SEC-7 on the sources the release compiles (no build tag): the structure check must pass and its SEC-7 line must
 # name the release key set with at least one key and 0 test keys. Anything else, a failed run included, stops.
