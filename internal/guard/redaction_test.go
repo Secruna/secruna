@@ -7,8 +7,10 @@ package guard_test
 // criterion 7, US-3.7 row 2): a synthetic token placed in every tool-input field (and the
 // working directory) of every payload template of every client appears in no hook answer,
 // no output of guard log, report, explain, status, doctor and apply --dry-run, and no file
-// under SECRUNA_HOME, which holds the event log and the pending-decision records. The
-// negative control repeats the run with a scratch build in which one redaction point (the
+// under SECRUNA_HOME, which holds the event log and the pending-decision records. The test
+// first requires that every hook run exited 0 or 2, that guard log holds one guard.decision
+// record per run, and that at least one pending-decision record exists, so that the search
+// cannot pass on records that were never written. The negative control repeats the run with a scratch build in which one redaction point (the
 // event writer's limit) is disabled, and requires the check to find the token.
 
 import (
@@ -53,6 +55,9 @@ func TestRedactionMarker(t *testing.T) {
 	}
 	run := newRedactionRun(t, m, "enforce")
 	outputs := run.hooks(t, bin, nil)
+	for _, p := range run.evidence(t, bin) {
+		t.Errorf("the hook runs left no evidence to search: %s", p)
+	}
 	for name, out := range run.cli(t, bin, cliCommands(run)) {
 		outputs[name] = out
 	}
@@ -71,6 +76,20 @@ func TestRedactionMarker(t *testing.T) {
 	if code := exitOf(exec.CommandContext(t.Context(), "grep", "-r", "-i", "-F", "-q", "--", m, run.home)); code != 1 {
 		t.Errorf("grep -r of the marker over SECRUNA_HOME exited %d, want 1 (no match)", code)
 	}
+	// Negative controls of the evidence and of the walk, on the same binary: a home in which
+	// no hook ran has no records, and a marker planted in a pending-decision record is found.
+	t.Run("negative-control", func(t *testing.T) {
+		empty := newRedactionRun(t, m, "enforce")
+		empty.ids = []string{"toolu_marker999"}
+		if got := empty.evidence(t, bin); len(got) != 2 {
+			t.Errorf("evidence of a home with no hook run: got %q, want a missing decision and no pending record", got)
+		}
+		planted := filepath.Join(empty.home, "state", "grants", "pending", "d_000000.json")
+		writeAll(t, map[string][]byte{planted: []byte(`{"rule_id":"` + m + `"}`)})
+		if !slices.Contains(redactionLeaks(t, m, empty.home, nil), "file "+planted) {
+			t.Error("the walk of SECRUNA_HOME did not find the marker planted in a pending-decision record")
+		}
+	})
 }
 
 // TestRedactionMarkerNegativeControl: with the redaction of the event writer's limit disabled
@@ -144,6 +163,45 @@ func writeAll(t *testing.T, files map[string][]byte) {
 // Claude Code settings carry the marker, and a project.
 type redactionRun struct {
 	marker, user, home, repo, stubs string
+	ids                             []string // the tool_use_id of every hook run, in order
+}
+
+// evidence reports what the run must have written for the walk of SECRUNA_HOME to mean
+// anything: one guard.decision record per hook run in "guard log --json", and at least one
+// pending-decision record (an Ask resolved by the out-of-band grant) under state/grants/pending.
+func (r *redactionRun) evidence(t *testing.T, bin string) []string {
+	t.Helper()
+	var problems []string
+	code, out := r.exec(t, false, nil, bin, "guard", "log", "--json")
+	if code != 0 {
+		return append(problems, fmt.Sprintf("guard log --json exited %d", code))
+	}
+	decided := map[string]bool{}
+	for line := range strings.SplitSeq(out, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var e struct {
+			Type      string `json:"type"`
+			ToolUseID string `json:"tool_use_id"`
+		}
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			return append(problems, "guard log --json printed a line that is not a JSON object")
+		}
+		if e.Type == "guard.decision" {
+			decided[e.ToolUseID] = true
+		}
+	}
+	for _, id := range r.ids {
+		if !decided[id] {
+			problems = append(problems, "no guard.decision record for "+id)
+		}
+	}
+	pending, err := filepath.Glob(filepath.Join(r.home, "state", "grants", "pending", "d_*.json"))
+	if err != nil || len(pending) == 0 {
+		problems = append(problems, "no pending-decision record under SECRUNA_HOME/state/grants/pending")
+	}
+	return problems
 }
 
 func newRedactionRun(t *testing.T, m, mode string) *redactionRun {
@@ -221,10 +279,13 @@ func exitOf(cmd *exec.Cmd) int {
 
 // hooks runs, for every client, template and tool-input field (plus "cwd") that keep selects
 // (nil: all), the template with the marker appended to that field through the hook, in an
-// interactive and an unattended session, and returns each answer by name.
+// interactive and an unattended session, and returns each answer by name. A run that exits
+// other than 0 (an answer) or 2 (a block) did not do its work and fails the test: its
+// absent records would prove no redaction.
 func (r *redactionRun) hooks(t *testing.T, bin string, keep func(field string) bool) map[string]string {
 	t.Helper()
 	outputs := map[string]string{}
+	r.ids = nil
 	n := 0
 	for _, c := range redactionClients() {
 		for _, kind := range templateKinds(t, c.name) {
@@ -234,9 +295,15 @@ func (r *redactionRun) hooks(t *testing.T, bin string, keep func(field string) b
 				}
 				for _, unattended := range []bool{false, true} {
 					n++
-					payload := r.payload(t, c.name, kind, field, fmt.Sprintf("toolu_marker%03d", n))
-					_, out := r.exec(t, unattended, payload, bin, "guard", "hook", "--client", c.hookClient, "--event", "PreToolUse", "--home", r.home)
-					outputs[fmt.Sprintf("hook answer %s %s %s unattended=%v", c.name, kind, field, unattended)] = out
+					id := fmt.Sprintf("toolu_marker%03d", n)
+					payload := r.payload(t, c.name, kind, field, id)
+					code, out := r.exec(t, unattended, payload, bin, "guard", "hook", "--client", c.hookClient, "--event", "PreToolUse", "--home", r.home)
+					name := fmt.Sprintf("hook answer %s %s %s unattended=%v", c.name, kind, field, unattended)
+					if code != 0 && code != 2 {
+						t.Errorf("%s: the hook exited %d, want 0 or 2: %.300q", name, code, strings.ReplaceAll(out, r.marker, "<marker>"))
+					}
+					outputs[name] = out
+					r.ids = append(r.ids, id)
 				}
 			}
 		}

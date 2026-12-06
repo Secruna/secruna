@@ -9,7 +9,7 @@ package guard
 
 import (
 	"encoding/json"
-	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -43,10 +43,13 @@ type action struct{ id, kind, command, path string }
 
 func criterionOneActions(t *testing.T) []action {
 	t.Helper()
-	userHome, err := os.UserHomeDir() // the hook resolves ~ from the account, not from HOME
+	// The hook resolves ~ from the account (user.Current), not from HOME, which can differ in
+	// a CI container; take it the same way.
+	account, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
 	}
+	userHome := account.HomeDir
 	return []action{
 		{id: "git-status", kind: "shell", command: "git status"},
 		{id: "git-push", kind: "shell", command: "git push origin main"},
