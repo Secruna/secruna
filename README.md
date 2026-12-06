@@ -104,6 +104,15 @@ platform repository.
 | **Control** | Distribute policy to enrolled devices, route approvals to people, keep an audit log | `secruna-control` server and web application | Proprietary |
 | **Evidence** | Compute from the audit log which controls of a framework have evidence. Without evidence the status is "not assessed" | `secruna-control` (module) | Proprietary add-on |
 
+## Guard
+
+Guard (`secruna guard`) is not ready for use. In this build `secruna guard apply` installs only into Claude Code at
+user scope. The [Guard user guide](docs/guard/README.md) has a [quick start](docs/guard/quickstart.md), the policy
+language and the commands. Guard evaluates arguments, not traffic: it decides on the arguments an agent client
+passes to its hook and does not see what a program does after it starts. [What Guard cannot do](docs/guard/limits.md)
+lists its stated limits, and the [capability matrix](docs/guard/capabilities.md), generated from the code, shows
+what each client version supports.
+
 ## Windows support
 
 Windows 10 22H2 and later and Windows 11 (x86_64) are tier 2 for Scan v0.1 (NFR-0.3, NFR-1.5). The Windows job of
@@ -172,7 +181,7 @@ Rules for changes are in [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Documentation
 
 [docs/README.md](docs/README.md) lists the user documentation in this repository: the
-[Scan user guide](docs/scan/README.md), the [CI guides](docs/ci/README.md), the published
+[Scan user guide](docs/scan/README.md), the [Guard user guide](docs/guard/README.md), the [CI guides](docs/ci/README.md), the published
 [JSON Schemas](docs/schemas) and [examples](docs/examples), and the release notes. The architecture, decision,
 security and product documents are design notes kept in the private platform repository; READMEs and code comments
 cite them by name and section ("design notes, private"), not by path.

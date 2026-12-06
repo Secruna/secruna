@@ -1,0 +1,41 @@
+# The event log
+
+The hook appends one record per decision, and records for errors, pauses and other Guard events, to daily files
+under `~/.secruna/events/`. Each record carries a sequence number and the hash of the previous record, so that a
+changed, inserted or removed record breaks the chain. Values that look like secrets are redacted before a record
+is written.
+
+## Reading the log
+
+```text
+secruna guard log
+secruna guard log --since 2h --decision ask,blocked
+secruna guard log --rule user/installs-ask --client claude-code --json
+secruna guard log --enforced false
+secruna guard log --follow
+```
+
+| Flag | Meaning |
+|---|---|
+| `--since`, `--until` | The period; a duration such as `2h` or `7d`, or a time |
+| `--decision` | Only these decisions: `auto`, `ask`, `blocked` |
+| `--rule`, `--client` | Only records decided by this rule, or from this client |
+| `--enforced` | `true` or `false`; in observe mode decisions are recorded with `enforced: false` |
+| `--json` | One JSON object per line |
+| `--follow` | Print new records as they are written |
+
+`secruna guard report` summarises the same records for a period ([Quick start](quickstart.md), step 6).
+
+## Verifying the chain
+
+```text
+secruna guard log --verify
+```
+
+`--verify` reads every record in order, checks each sequence number and previous hash, recomputes each hash, and
+compares the last record with the recorded head of the log. It prints `chain intact · <n> records · head <hash>`
+and exits 0, or names the first failing sequence number and the reason and exits 1. A log with no records does not
+verify.
+
+The log is tamper-evident, not proof against a person who can write to `~/.secruna`: such a person can remove the
+newest records unnoticed until the next upload to Control ([What Guard cannot do](limits.md), item 5).
