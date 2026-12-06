@@ -1,0 +1,28 @@
+# `test/acceptance/guard`
+
+Guard acceptance suite: PRD §11.4 criteria 2, 3, 7 and 8 per client (Claude Code, Cursor CLI, Codex), run against
+the built `secruna` binary with the payload corpus of `testdata/payloads`.
+
+| | |
+|---|---|
+| Module and licence | `github.com/secruna/secruna` — Apache-2.0 |
+| First release | never released: test code only |
+| May import (besides the standard library and approved libraries) | `internal/scan/rules/ruletest` (the synthetic token); it runs the `secruna` binary it builds with the tag `testkeys` |
+| Imported by | — |
+| Design | Design notes (private): guard-runtime §22 rows "Redaction" and "`explain` writes nothing" |
+| Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../../docs/dependency-rules.md)) |
+| Status | **Prototype** |
+
+## Sub-tests
+
+| Sub-test | Checks |
+|---|---|
+| `criterion-2` | In observe mode the five criterion-1 actions run (no blocking or prompting answer), and `guard log --json` shows each with the decision and rule the same payload gets in enforce, `mode: observe`, and `enforced: false` unless the decision is `auto` |
+| `criterion-3` | Unattended (`SECRUNA_UNATTENDED=1`): an unknown command is Blocked; a crashed evaluator (`SECRUNA_TEST_FAULT=evaluator_panic`) exits 2 with no standard output; on Codex `guard status --json` reports `fail_closed: false` |
+| `criterion-7` | A command line with a literal token is Ask by `builtin/secrets-in-args` naming the pattern; the token is in no answer, no `guard log` line and no file under `SECRUNA_HOME` (`grep -r` exits 1); the same command with `$TOKEN` does not match the secret rule |
+| `criterion-8` | `guard explain --shell "terraform apply"` prints a rule and a decision and changes no file of the test directory |
+
+`TestNegativeControl` runs the same checks on broken input (an enforce home in place of the observe home, a token
+planted under `SECRUNA_HOME`) and requires each to fail.
+
+Run: `tools/go test -count=1 -v ./test/acceptance/guard/`.

@@ -1,0 +1,63 @@
+{
+  "source": "Claude Code PreToolUse payloads, keys as in test/integration/clients/testdata/recorded/claude-code.json, plus one template for each file-write and fetch tool of pkg/action/clientmap.yaml; the values are placeholders",
+  "shell": {
+    "session_id": "@SESSION@",
+    "transcript_path": null,
+    "cwd": "@CWD@",
+    "permission_mode": "default",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": { "command": "@COMMAND@", "description": "acceptance scenario" },
+    "tool_use_id": "@ID@"
+  },
+  "read": {
+    "session_id": "@SESSION@",
+    "transcript_path": null,
+    "cwd": "@CWD@",
+    "permission_mode": "default",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Read",
+    "tool_input": { "file_path": "@PATH@" },
+    "tool_use_id": "@ID@"
+  },
+  "write": {
+    "session_id": "@SESSION@",
+    "transcript_path": null,
+    "cwd": "@CWD@",
+    "permission_mode": "default",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Write",
+    "tool_input": { "file_path": "@CWD@/notes.txt", "content": "draft notes" },
+    "tool_use_id": "@ID@"
+  },
+  "edit": {
+    "session_id": "@SESSION@",
+    "transcript_path": null,
+    "cwd": "@CWD@",
+    "permission_mode": "default",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Edit",
+    "tool_input": { "file_path": "@CWD@/notes.txt", "old_string": "draft", "new_string": "final" },
+    "tool_use_id": "@ID@"
+  },
+  "fetch": {
+    "session_id": "@SESSION@",
+    "transcript_path": null,
+    "cwd": "@CWD@",
+    "permission_mode": "default",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "WebFetch",
+    "tool_input": { "url": "https://example.com/docs", "prompt": "summarise the page" },
+    "tool_use_id": "@ID@"
+  },
+  "mcp": {
+    "session_id": "@SESSION@",
+    "transcript_path": null,
+    "cwd": "@CWD@",
+    "permission_mode": "default",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "mcp__acme__create_issue",
+    "tool_input": { "title": "acceptance", "body": "issue text" },
+    "tool_use_id": "@ID@"
+  }
+}

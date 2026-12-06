@@ -1,0 +1,51 @@
+{
+  "source": "Codex PreToolUse payloads, keys as in test/integration/clients/testdata/recorded/codex.json, plus apply_patch of pkg/action/clientmap.yaml; Codex has no file-read tool, so the read is a shell command; the values are placeholders",
+  "shell": {
+    "session_id": "@SESSION@",
+    "transcript_path": null,
+    "cwd": "@CWD@",
+    "hook_event_name": "PreToolUse",
+    "model": "gpt-6-luna",
+    "permission_mode": "default",
+    "turn_id": "turn-1",
+    "tool_name": "Bash",
+    "tool_use_id": "@ID@",
+    "tool_input": { "command": "@COMMAND@" }
+  },
+  "read": {
+    "session_id": "@SESSION@",
+    "transcript_path": null,
+    "cwd": "@CWD@",
+    "hook_event_name": "PreToolUse",
+    "model": "gpt-6-luna",
+    "permission_mode": "default",
+    "turn_id": "turn-1",
+    "tool_name": "Bash",
+    "tool_use_id": "@ID@",
+    "tool_input": { "command": "cat @PATH@" }
+  },
+  "write": {
+    "session_id": "@SESSION@",
+    "transcript_path": null,
+    "cwd": "@CWD@",
+    "hook_event_name": "PreToolUse",
+    "model": "gpt-6-luna",
+    "permission_mode": "default",
+    "turn_id": "turn-1",
+    "tool_name": "apply_patch",
+    "tool_use_id": "@ID@",
+    "tool_input": { "command": "*** Begin Patch\n*** Add File: notes.txt\n+draft notes\n*** End Patch\n" }
+  },
+  "mcp": {
+    "session_id": "@SESSION@",
+    "transcript_path": null,
+    "cwd": "@CWD@",
+    "hook_event_name": "PreToolUse",
+    "model": "gpt-6-luna",
+    "permission_mode": "default",
+    "turn_id": "turn-1",
+    "tool_name": "mcp__acme__create_issue",
+    "tool_use_id": "@ID@",
+    "tool_input": { "title": "acceptance", "body": "issue text" }
+  }
+}

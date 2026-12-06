@@ -1,0 +1,49 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package guard
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// TestNegativeControl runs the checks of TestAcceptance on deliberately broken input and
+// requires each to fail: a suite that passes these would check nothing.
+func TestNegativeControl(t *testing.T) {
+	bin := secrunaBinary(t)
+	c := clients()[0]
+
+	t.Run("criterion-2 with an enforce home in place of the observe home", func(t *testing.T) {
+		if p := criterion2(t, bin, newHome(t, c, "enforce"), newHome(t, c, "enforce")); len(p) == 0 {
+			t.Error("criterion 2 passed although the observe home is in enforce mode")
+		}
+	})
+
+	t.Run("criterion-7 with the token planted under SECRUNA_HOME", func(t *testing.T) {
+		h := newHome(t, c, "enforce")
+		writeFiles(t, map[string][]byte{filepath.Join(h.home, "state", "planted.json"): []byte(`{"v":"` + marker(t) + `"}`)})
+		if p := criterion7(t, bin, h); len(p) == 0 {
+			t.Error("criterion 7 passed although a file under SECRUNA_HOME holds the token")
+		}
+	})
+
+	t.Run("criterion-7 leak check finds an eight-character fragment in an output", func(t *testing.T) {
+		m := marker(t)
+		if found := leaks(t, m, t.TempDir(), map[string]string{"out": "x" + m[6:14] + "x"}); len(found) != 1 {
+			t.Errorf("leaks found %v, want the one output", found)
+		}
+	})
+
+	t.Run("criterion-8 snapshot sees a changed file", func(t *testing.T) {
+		dir := t.TempDir()
+		before := snapshot(t, dir)
+		if err := os.WriteFile(filepath.Join(dir, "written"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := changed(before, snapshot(t, dir)); len(got) == 0 {
+			t.Error("a written file is not reported as a change")
+		}
+	})
+}

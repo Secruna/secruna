@@ -65,6 +65,8 @@ func newGuard(ctx context.Context, stdout, stderr io.Writer, b Build, code *int)
 	authoring := []*cobra.Command{
 		newGuardInit(ctx, stdout, stderr, code),
 		newGuardValidate(ctx, stdout, stderr, b, code, false), newGuardValidate(ctx, stdout, stderr, b, code, true),
+		newGuardLog(ctx, stdout, stderr, code), newGuardReport(ctx, stdout, stderr, b, code),
+		newGuardExplain(ctx, stdout, stderr, b, code), newGuardDoctor(ctx, stdout, stderr, b, code),
 	}
 	for _, a := range authoring {
 		a.Hidden = true // runnable, not yet in help: PRIVACY.md lists every command help shows
