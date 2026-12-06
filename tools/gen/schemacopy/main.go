@@ -16,6 +16,7 @@ func files() []string {
 	return []string{
 		"action-v1.schema.json",
 		"audit-export-v1.schema.json",
+		"audit-v1.schema.json",
 		"baseline-v1.schema.json",
 		"bundle-v1.schema.json",
 		"classify-table-v1.schema.json",

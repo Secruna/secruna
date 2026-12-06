@@ -133,7 +133,8 @@ func newAudit(stdout, stderr io.Writer, code *int) *cobra.Command {
 			"embedded checkpoint and, with --anchor, a checkpoint you kept. The command makes no network call.\n" +
 			"Exit 0 only when the signer is verified against a key set you supplied with --keyset, or with\n" +
 			"--trust-embedded-keys. With only the key set embedded in the export the result is \"self-consistent;\n" +
-			"signer not verified\" and the exit code is 1. Exit 1 when verification fails (the first failing line and\n" +
+			"signer not verified\" and the exit code is 1; with --trust-embedded-keys a warning that the signer is not\n" +
+			"verified goes to stderr. Exit 1 when verification fails (the first failing line and\n" +
 			"seq are printed), 2 for a usage error or unreadable input. No colour is used.",
 		RunE: func(_ *cobra.Command, args []string) error {
 			if len(args) != 1 || !slices.Contains([]string{"text", "table", "md", "json"}, f.format) ||
@@ -156,6 +157,12 @@ func newAudit(stdout, stderr io.Writer, code *int) *cobra.Command {
 			}
 
 			_, _ = io.WriteString(stdout, out)
+
+			// The embedded key set came with the export, so trusting it does not verify who signed it.
+			if res.auditSummary != nil && res.KeySet == "embedded_trusted" {
+				_, _ = io.WriteString(stderr, "secruna audit verify: warning: signer not verified; the key set embedded in "+
+					"the export is trusted only because --trust-embedded-keys was given\n")
+			}
 
 			if res.Status != auditOK {
 				*code = ExitFindings
