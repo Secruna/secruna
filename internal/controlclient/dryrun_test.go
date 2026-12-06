@@ -10,7 +10,9 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -53,6 +55,66 @@ func (r *recordingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		return nil, errors.New("no route to Control")
 	}
 	return r.inner.RoundTrip(req)
+}
+
+// egressWatch records every attempt of this process to reach a host by name: each look-up through
+// net.DefaultResolver (which every net.Dialer and http.Transport without a resolver of its own
+// uses) and each request through http.DefaultTransport. Both are refused.
+type egressWatch struct {
+	mu   sync.Mutex
+	seen []string
+}
+
+func (w *egressWatch) add(what string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.seen = append(w.seen, what)
+}
+
+func (w *egressWatch) count() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.seen)
+}
+
+// watchEgress installs the watch until the test ends; the test must not run in parallel. It first
+// proves that the watch sees a dial and a request to host, so that a count of zero afterwards
+// means no attempt and not a watch that sees nothing.
+func watchEgress(t *testing.T, host string) *egressWatch {
+	t.Helper()
+	w := &egressWatch{}
+	resolver, transport := net.DefaultResolver, http.DefaultTransport
+	t.Cleanup(func() { net.DefaultResolver, http.DefaultTransport = resolver, transport })
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(_ context.Context, network, _ string) (net.Conn, error) {
+		w.add("resolve " + network)
+		return nil, errors.New("egress refused")
+	}}
+	http.DefaultTransport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		w.add("request " + r.URL.Host)
+		return nil, errors.New("egress refused")
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(host, "443")); err == nil {
+		_ = conn.Close()
+		t.Fatal("the egress watch let a dial through")
+	}
+	dialed := w.count()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("the egress watch let a request through")
+	}
+	if dialed == 0 || w.count() == dialed {
+		t.Fatalf("the egress watch is blind: %d look-ups, %d requests", dialed, w.count()-dialed)
+	}
+	w.mu.Lock()
+	w.seen = nil
+	w.mu.Unlock()
+	return w
 }
 
 // snapshot returns every file below dir with its content and mode.
@@ -125,22 +187,33 @@ func TestDryRunShowMatchesRealSync(t *testing.T) {
 	h.now = now
 	cfg := h.config("timer")
 	cfg.ChainID, cfg.State = uploadChain, h.report
-	egress := &recordingTransport{}
-	cfg.Transport = egress
+	cfg.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+		t.Error("the dry run used the transport of a real sync")
+		return nil, errors.New("no route to Control")
+	})
 	cfg.Log = func(context.Context, func(event.Envelope) (event.Record, error)) error {
 		t.Error("the dry run appended a record to the event log")
 		return nil
 	}
+	device, err := ReadDevice(t.Context(), h.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	control, err := url.Parse(device.ControlURL)
+	if err != nil {
+		t.Fatal(err)
+	}
 	before := snapshot(t, h.home)
+	egress := watchEgress(t, control.Hostname())
 	printed, err := DryRun(t.Context(), cfg)
 	if err != nil {
 		t.Fatalf("DryRun: %v", err)
 	}
+	if n := egress.count(); n != 0 {
+		t.Errorf("the dry run tried to reach the network %d times, want none", n)
+	}
 	if diff := cmp.Diff(before, snapshot(t, h.home)); diff != "" {
 		t.Errorf("the dry run changed the home (-before +after):\n%s", diff)
-	}
-	if len(egress.seen) != 0 {
-		t.Errorf("the dry run made %d connections, want none", len(egress.seen))
 	}
 	if !bytes.HasSuffix(printed, []byte("\n")) || bytes.Count(printed, []byte("\n")) != 1 {
 		t.Error("the dry run does not print one JSON document on one line")

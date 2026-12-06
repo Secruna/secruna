@@ -309,7 +309,6 @@ func TestSyncDryRunShow(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	connections := 0
 	ctx := withSyncDeps(t.Context(), syncDeps{
 		now:    func() time.Time { return time.Date(2026, 11, 22, 15, 0, 0, 0, time.UTC) },
 		jitter: func() float64 { return 0 },
@@ -318,10 +317,11 @@ func TestSyncDryRunShow(t *testing.T) {
 			return nil, errors.New("no key")
 		},
 		transport: syncRoundTrip(func(*http.Request) (*http.Response, error) {
-			connections++
+			t.Error("the dry run used the transport of a real sync")
 			return nil, errors.New("no route to host")
 		}),
 	})
+	attempts := watchEgress(t, "control.example.com")
 	for _, args := range [][]string{{"--dry-run"}, {"--show"}} {
 		var stdout, stderr bytes.Buffer
 		if code := Run(ctx, append([]string{"sync", "--home", home}, args...), &stdout, &stderr, Build{Version: "0.1.0"}); code != ExitUsage {
@@ -341,8 +341,8 @@ func TestSyncDryRunShow(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &shown); err != nil || len(shown.Requests) == 0 || shown.Requests[0].Path != "/v1/device/membership" {
 		t.Fatalf("printed %q (%v), want the requests of the next sync", stdout.String(), err)
 	}
-	if connections != 0 {
-		t.Errorf("%d connections, want none", connections)
+	if n := attempts(); n != 0 {
+		t.Errorf("the dry run tried to reach the network %d times, want none", n)
 	}
 }
 

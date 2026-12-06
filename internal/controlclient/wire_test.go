@@ -5,7 +5,6 @@ package controlclient
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -526,7 +525,7 @@ func TestMinimalWireRejectsStandardFields(t *testing.T) {
 	}
 }
 
-// pathMarker is in the home directory, the user name and the host name of the tests below; it
+// pathMarker is in the home directory and the user name of the tests below; it
 // must reach no request body.
 const pathMarker = "zq7marker"
 
@@ -617,22 +616,16 @@ func TestUploadWithoutUserIdentitySendsNothing(t *testing.T) {
 	}
 }
 
-// TestLabelReplacesHostName (SEC-160): a device enrolled with --label build-laptop sends that
-// label and never the host name: not in the enrolment requests, not in the event batches, not
-// in the device-state report. The command line reads the host name only as the default of an
-// empty label, and no request type has a member that could carry it.
+// TestLabelReplacesHostName (SEC-160), client part: the enrolment client sends the label it is
+// given as device_label, and no request type of enrolment, event upload or device state has a
+// member that could carry a host name. That the command line passes the --label value and never
+// the host name, through enrolment and sync, is TestLoginLabelKeepsHostNameOutOfRequests of the
+// command-line package, which runs the product's login and reads the real host name.
 func TestLabelReplacesHostName(t *testing.T) {
-	const label, host = "build-laptop", "alice-" + pathMarker + "-macbook"
+	const label = "build-laptop"
 	var bodies [][]byte
 	cfg, _ := loginFixture(t)
-	// What the command line does with --label: the host name is the default of an empty label only.
-	orHost := func(flag string) string {
-		if flag == "" {
-			return host
-		}
-		return flag
-	}
-	cfg.Label = orHost(label)
+	cfg.Label = label
 	cfg.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -649,40 +642,8 @@ func TestLabelReplacesHostName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if device.Label != label {
-		t.Fatalf("enrolled label %q, want %q", device.Label, label)
-	}
-	example, err := os.ReadFile(examples + "state.request.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := newUploadHome(t, "")
-	h.report = func(context.Context) (DeviceState, error) {
-		var s DeviceState
-		err := json.Unmarshal(example, &s)
-		s.DeviceLabel = device.Label
-		return s, err
-	}
-	now := epoch().Add(time.Hour)
-	h.decision(now, "", "interactive", "default", "")
-	if err := h.run("timer", now); err != nil {
-		t.Fatalf("Sync: %v", err)
-	}
-	for _, b := range h.control.seen() {
-		bodies = append(bodies, b.body)
-	}
-	bodies = append(bodies, h.control.states...)
-	if len(bodies) < 4 {
-		t.Fatalf("%d bodies captured, want enrolment start and poll, a batch and a state report", len(bodies))
-	}
-	for i, b := range bodies {
-		if bytes.Contains(bytes.ToLower(b), []byte(pathMarker)) {
-			t.Errorf("body %d carries the host name marker", i)
-		}
-	}
-	want := []byte(`"device_label":"` + label + `"`)
-	if !bytes.Contains(bodies[0], want) || !bytes.Contains(bodies[len(bodies)-1], want) {
-		t.Error("the label is not what enrolment and the state report send")
+	if device.Label != label || len(bodies) != 2 || !bytes.Contains(bodies[0], []byte(`"device_label":"`+label+`"`)) {
+		t.Fatalf("enrolled label %q, %d bodies; want %q sent at the start", device.Label, len(bodies), label)
 	}
 	for _, typ := range []reflect.Type{reflect.TypeFor[loginStart](), reflect.TypeFor[DeviceState](), reflect.TypeFor[UploadEvent]()} {
 		for _, name := range jsonNames(typ) {
