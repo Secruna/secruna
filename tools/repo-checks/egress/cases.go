@@ -187,6 +187,13 @@ func cases(command string) ([]invocation, error) {
 			}
 			result = append(result, inv)
 		}
+		// The fixture home is not enrolled: --upload is refused as a usage
+		// error before the scan runs, so no request can be made.
+		// TestControlRequestRecording covers the requests of an enrolled device.
+		for _, flags := range [][]string{{"--upload"}, {"--upload", "--upload-required"}} {
+			args := append([]string{"scan", "repo", "--fail-on", "none", "--today", "2026-11-26"}, flags...)
+			result = append(result, invocation{args: args, code: 2, await: "--upload needs an enrolled device"})
+		}
 		return result, nil
 	default:
 		return nil, fmt.Errorf("command has no scripted case: %s", command)

@@ -796,3 +796,59 @@ func TestScanStrict(t *testing.T) {
 		t.Errorf("run = %+v, want exit_code 2 and --strict in flags", r.Run)
 	}
 }
+
+// TestScanUploadFlags runs secruna scan --upload end to end (scan-engine §10.5): without an enrolment
+// ($SECRUNA_HOME/control/device.json) the flag is a usage error before the scan; with one, every output is
+// written first and a failed upload warns and keeps the scan's exit code, or exits 3 with --upload-required.
+func TestScanUploadFlags(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	repo := filepath.Join(t.TempDir(), "clean")
+	gitRepo(t, repo, "clean")
+
+	for _, tc := range []struct {
+		name     string
+		enrolled bool
+		args     []string
+		code     int
+		result   bool
+		warning  string
+	}{
+		{"upload without enrolment", false, []string{"--upload"}, 2, false, "enrolled device"},
+		{"upload-required without upload", true, []string{"--upload-required"}, 2, false, "needs --upload"},
+		{"upload fails, scan code kept", true, []string{"--upload"}, 0, true, "not uploaded"},
+		{"upload fails, required", true, []string{"--upload", "--upload-required"}, 3, true, "not uploaded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			device := filepath.Join(home, ".secruna", "control", "device.json")
+			_ = os.RemoveAll(filepath.Join(home, ".secruna"))
+
+			if tc.enrolled {
+				// An unreadable enrolment: the device client refuses it, so the upload fails closed.
+				writeFile(t, device, `{}`)
+			}
+
+			args := append([]string{"scan", repo, "--output", "json", "--fail-on", "none"}, tc.args...)
+
+			stdout, stderr, code := runCLI(t, args...)
+			if code != tc.code {
+				t.Fatalf("exit code = %d, want %d; stderr:\n%s", code, tc.code, stderr)
+			}
+
+			if !strings.Contains(stderr, tc.warning) {
+				t.Errorf("stderr = %q, want %q", stderr, tc.warning)
+			}
+
+			if got := stdout != ""; got != tc.result {
+				t.Errorf("result written = %v, want %v", got, tc.result)
+			}
+
+			if tc.result {
+				if r := decodeFlags(t, stdout); r.Run.ExitCode != 0 {
+					t.Errorf("run.exit_code = %d, want the scan's 0", r.Run.ExitCode)
+				}
+			}
+		})
+	}
+}

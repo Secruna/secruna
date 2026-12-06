@@ -370,7 +370,7 @@ func (c *Client) fetch(ctx context.Context, path, etag string) (int, http.Header
 	if c.revoked {
 		return 0, nil, nil, ErrRevoked
 	}
-	status, header, body, err := c.exchange(ctx, "GET", path, nil, false, "", etag)
+	status, header, body, err := c.exchange(ctx, "GET", path, nil, false, "", etag, "")
 	switch {
 	case errors.Is(err, errOversized):
 		return 200, http.Header{}, make([]byte, maxEnvelope+1), nil

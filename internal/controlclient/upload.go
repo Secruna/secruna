@@ -330,7 +330,7 @@ func (c *Client) post(ctx context.Context, path string, body Request, key string
 	if c.revoked {
 		return 0, nil, nil, ErrRevoked
 	}
-	status, header, data, err := c.exchange(ctx, "POST", path, payload, true, key, "")
+	status, header, data, err := c.exchange(ctx, "POST", path, payload, true, key, "", "")
 	switch {
 	case errors.Is(err, ErrRevoked):
 		return 0, nil, nil, err

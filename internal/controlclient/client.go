@@ -133,7 +133,7 @@ func (c *Client) Send(ctx context.Context, method, path string, body Request, id
 	} else if idempotency != "" {
 		return nil, errors.New("controlclient: unexpected idempotency key")
 	}
-	status, _, data, err := c.exchange(ctx, method, path, payload, body != nil, idempotency, "")
+	status, _, data, err := c.exchange(ctx, method, path, payload, body != nil, idempotency, "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -150,8 +150,9 @@ func (c *Client) Send(ctx context.Context, method, path string, body Request, id
 var errOversized = errors.New("controlclient: response unreadable or oversized")
 
 // exchange signs and sends one request, applies clock-skew correction and revocation, and returns any other
-// response: its status, headers and bounded body. The caller holds c.mu.
-func (c *Client) exchange(ctx context.Context, method, path string, payload []byte, hasBody bool, idempotency, ifNoneMatch string) (int, http.Header, []byte, error) {
+// response: its status, headers and bounded body. The caller holds c.mu. A contentEncoding names the encoding of
+// payload as sent; the signature covers those bytes.
+func (c *Client) exchange(ctx context.Context, method, path string, payload []byte, hasBody bool, idempotency, ifNoneMatch, contentEncoding string) (int, http.Header, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	key, err := c.cfg.Key(ctx)
@@ -170,6 +171,9 @@ func (c *Client) exchange(ctx context.Context, method, path string, payload []by
 		r.Header.Set("User-Agent", fmt.Sprintf("secruna/%s (%s; %s)", c.cfg.Version, c.cfg.OS, c.cfg.Arch))
 		if hasBody {
 			r.Header.Set("Content-Type", "application/json; charset=utf-8")
+		}
+		if contentEncoding != "" {
+			r.Header.Set("Content-Encoding", contentEncoding)
 		}
 		if idempotency != "" {
 			r.Header.Set("Idempotency-Key", idempotency)

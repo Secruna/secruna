@@ -109,6 +109,7 @@ type scanFlags struct {
 	prBaseDir                    string
 	prBase                       *config.PRBase
 	sarif                        sarifFlags
+	upload                       uploadFlags
 }
 
 // sarifFlags are the --sarif-* flags (scan-engine §6.1).
@@ -153,6 +154,10 @@ func newScan(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) 
 				return err
 			}
 
+			if err := checkUpload(sf.upload, secrunaHome()); err != nil {
+				return err
+			}
+
 			*code = runScan(ctx, &sf, stdout, stderr, b)
 
 			return nil
@@ -191,6 +196,7 @@ func newScan(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) 
 	f.StringVar(&sf.sarif.split, "sarif-split", "", "with --output sarif: write one file per unit into the directory DIR")
 	f.BoolVar(&sf.sarif.includeUser, "sarif-include-user", false, "with --output sarif: add user-scope findings in a separate run")
 	f.StringVar(&sf.sarif.category, "sarif-category", "", "with --output sarif: the automationDetails.id prefix (default secruna-scan)")
+	addUploadFlags(cmd, &sf.upload)
 
 	return cmd
 }
@@ -335,7 +341,17 @@ func runScan(ctx context.Context, sf *scanFlags, stdout, stderr io.Writer, b Bui
 		warn(sf, stderr, "the run is incomplete: "+sc.res.IncompleteReason)
 	}
 
-	return writeOutputs(ctx, sf, &sc, start, exit, len(all), stdout, stderr, b)
+	code = writeOutputs(ctx, sf, &sc, start, exit, len(all), stdout, stderr, b)
+	if !sf.upload.upload || code != exit {
+		return code // no upload, or an output failed: the upload comes only after every output is written
+	}
+
+	res, err := assemble(sf, &sc, start, exit, len(all), b)
+	if err != nil {
+		return internalError(stderr, "the result is invalid")
+	}
+
+	return finishUpload(ctx, newUploadRun(ctx, sf.upload, secrunaHome(), b, all), res, code, stderr)
 }
 
 // rulesFeed is the selected feed as the feed_match detector reads it.

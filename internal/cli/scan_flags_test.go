@@ -305,8 +305,8 @@ var scanFlagsV01 = []string{ //nolint:gochecknoglobals // test table
 	"--format", "--no-color", "--quiet", "--verbose", "--detect-versions",
 }
 
-// TestScanHelp checks that --help lists every Scan v0.1 flag
-// and none of Scan v0.2.
+// TestScanHelp checks that --help lists every Scan v0.1 flag, the
+// upload flags (scan-engine §10.5) and no other flag of Scan v0.2.
 func TestScanHelp(t *testing.T) {
 	bin := buildBinary(t)
 
@@ -319,9 +319,15 @@ func TestScanHelp(t *testing.T) {
 		}
 	}
 
+	for _, f := range []string{"--upload ", "--upload-required "} {
+		if !strings.Contains(got.stdout, f) {
+			t.Errorf("scan --help does not list %s", f)
+		}
+	}
+
 	for _, f := range []string{
 		"--github-org", "--github-repo", "--mcp-introspect", "--allow-exec", "--verify-lock",
-		"--emit-policy", "--compare", "--fix", "--upload",
+		"--emit-policy", "--compare", "--fix",
 	} {
 		if strings.Contains(got.stdout, f) {
 			t.Errorf("scan --help lists the Scan v0.2 flag %s", f)

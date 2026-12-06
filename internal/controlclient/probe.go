@@ -51,7 +51,7 @@ func (c *Client) Probe(ctx context.Context) error {
 	if c.revoked {
 		return errors.Join(ErrMembership, ErrRevoked)
 	}
-	status, _, _, err := c.exchange(ctx, http.MethodGet, "/v1/device/membership", nil, false, "", "")
+	status, _, _, err := c.exchange(ctx, http.MethodGet, "/v1/device/membership", nil, false, "", "", "")
 	if err != nil {
 		return errors.Join(ErrMembership, err)
 	}
