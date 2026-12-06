@@ -176,6 +176,12 @@ func housekeeping(ctx context.Context, cfg SyncConfig) error {
 // fetchAll is steps 4 and 5: the membership, then the bundle when it is due.
 func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device, st *syncState, now time.Time) error {
 	held, err := ReadHeld(ctx, cfg.Home)
+	floor := held.Bundle
+	if errors.Is(err, errHeldUnverified) {
+		// A held document no longer signed by a pinned key (a retired or revoked key, policy-language C.7) is
+		// not in force; fetch fresh documents and keep the held bundle's version only as the rollback floor.
+		held, floor, err = Held{}, unverifiedBundle(ctx, cfg.Home), nil
+	}
 	if err != nil {
 		return err
 	}
@@ -214,7 +220,7 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 			}
 		} else {
 			if res.KeySet != nil {
-				if device.Keyset, err = keySetPayload(res.Membership.KeySet); err != nil {
+				if device.Keyset, err = envelopePayload(res.Membership.KeySet); err != nil {
 					return err
 				}
 				if err = SaveDevice(ctx, cfg.Home, device); err != nil {
@@ -241,7 +247,19 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 	lastCheck, e := time.Parse(time.RFC3339Nano, st.LastBundleCheckAt)
 	due := e != nil || now.Sub(lastCheck) >= interval || slices.Contains([]string{"session_start", "manual", "login"}, cfg.Reason) ||
 		held.Bundle == nil || (held.Membership != nil && held.Membership.BundleVersion > held.Bundle.BundleVersion)
-	accepted := false
+	// compile selects the stage and compiles the effective policy; a failure keeps the held documents in force.
+	compile := func(h Held) (string, bool) {
+		if sel, ok := bundle.Select(h.Bundle, identity.TeamIDs); ok {
+			h.Stage = &sel
+		}
+		hash, err := cfg.Compile(ctx, h)
+		if err != nil {
+			st.LastError, rejected = ptr("policy.compile"), ErrRejected
+			return "", false
+		}
+		return hash, true
+	}
+	hash, compiled := "", false
 	if due {
 		etag = ""
 		if held.Bundle != nil {
@@ -258,37 +276,37 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 				st.BundleFetchedAt = now.Format(syncStamp)
 			}
 		case 200:
-			res, r := bundle.Verify(body, bundle.BundlePayloadType, pinned, held.Bundle, identity, now)
+			res, r := bundle.Verify(body, bundle.BundlePayloadType, pinned, floor, identity, now)
 			if r != "" {
 				if err := reject(r, "bundle"); err != nil {
 					return err
 				}
 				break
 			}
+			next := held
+			next.Bundle, next.Stage = res.Bundle, res.Stage
+			if hash, compiled = compile(next); !compiled {
+				break
+			}
 			if err = writeFile(ctx, cfg.Home, bundleFile, body); err != nil {
 				return err
 			}
-			held.Bundle, held.Stage, accepted = res.Bundle, res.Stage, true
+			held = next
 			st.BundleEtag = header.Get("ETag")
 			st.BundleFetchedAt = now.Format(syncStamp)
 		}
 	}
-	if held.Bundle != nil && (accepted || teamsChanged) {
-		if sel, ok := bundle.Select(held.Bundle, identity.TeamIDs); ok {
-			held.Stage = &sel
-		}
-		hash, err := cfg.Compile(ctx, held)
-		if err != nil {
-			st.LastError = ptr("policy.compile")
-		} else if hash != st.PolicyHash {
-			prev := cmp.Or(st.PolicyHash, zeroHash)
-			st.PolicyHash = hash
-			version := int(held.Bundle.BundleVersion)
-			if err := cfg.Log(ctx, func(env event.Envelope) (event.Record, error) {
-				return event.NewPolicyUpdated(env, event.PolicyUpdate{PreviousPolicyHash: prev, PolicyHash: hash, BundleVersion: version, Source: "control"})
-			}); err != nil {
-				return err
-			}
+	if held.Bundle != nil && !compiled && teamsChanged {
+		hash, compiled = compile(held)
+	}
+	if compiled && hash != st.PolicyHash {
+		prev := cmp.Or(st.PolicyHash, zeroHash)
+		st.PolicyHash = hash
+		version := int(held.Bundle.BundleVersion)
+		if err := cfg.Log(ctx, func(env event.Envelope) (event.Record, error) {
+			return event.NewPolicyUpdated(env, event.PolicyUpdate{PreviousPolicyHash: prev, PolicyHash: hash, BundleVersion: version, Source: "control"})
+		}); err != nil {
+			return err
 		}
 	}
 	return rejected
@@ -303,13 +321,14 @@ func teamIDs(m *bundle.Membership) []string {
 	return out
 }
 
-// keySetPayload returns the key set document of a key set envelope that bundle.Verify accepted.
-func keySetPayload(envelope []byte) ([]byte, error) {
+// envelopePayload returns the payload of a DSSE envelope without checking its signature: for a key set that
+// bundle.Verify accepted, or for the rollback floor of unverifiedBundle.
+func envelopePayload(envelope []byte) ([]byte, error) {
 	var env struct {
 		Payload []byte `json:"payload"`
 	}
 	if json.Unmarshal(envelope, &env) != nil || len(env.Payload) == 0 {
-		return nil, errors.New("controlclient: key set unreadable")
+		return nil, errors.New("controlclient: envelope unreadable")
 	}
 	return env.Payload, nil
 }
@@ -372,7 +391,7 @@ func ReadHeld(ctx context.Context, home string) (Held, error) {
 		}
 		payload, _, err := sign.Accept(env, pinned)
 		if err != nil || json.Unmarshal(payload, doc.into) != nil {
-			return Held{}, fmt.Errorf("controlclient: held %s not verified", filepath.Base(doc.name))
+			return Held{}, fmt.Errorf("%w: %s", errHeldUnverified, filepath.Base(doc.name))
 		}
 	}
 	if h.Bundle != nil {
@@ -399,6 +418,24 @@ func ReadHeld(ctx context.Context, home string) (Held, error) {
 		h.LastError = *st.LastError
 	}
 	return h, nil
+}
+
+// errHeldUnverified means a held document is not signed by a key of the pinned key set.
+var errHeldUnverified = errors.New("controlclient: held document not verified")
+
+// unverifiedBundle reads the held bundle without its signature, only as the rollback floor of the next fetch:
+// a higher floor can refuse a bundle, never admit one. Nil when the file is absent or unreadable.
+func unverifiedBundle(ctx context.Context, home string) *bundle.Bundle {
+	data, err := readFile(ctx, home, bundleFile)
+	if err != nil {
+		return nil
+	}
+	payload, err := envelopePayload(data)
+	var b bundle.Bundle
+	if err != nil || json.Unmarshal(payload, &b) != nil {
+		return nil
+	}
+	return &b
 }
 
 func readFile(ctx context.Context, home, name string) ([]byte, error) {

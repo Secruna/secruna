@@ -208,6 +208,10 @@ func TestSyncCommandBundleStatus(t *testing.T) {
 	if text := status(day); !strings.Contains(text, "bundle 13, fetched 1 d ago") || !strings.Contains(text, "last sync error") {
 		t.Fatalf("status text does not show the Control state:\n%s", text)
 	}
+	// The hook does not read the held bundle yet: status must not present its layers as enforced.
+	if text := status(day); !strings.Contains(text, "held bundle not yet enforced") {
+		t.Fatalf("status text presents the held bundle as enforced:\n%s", text)
+	}
 	compiled, held, err := heldPolicy(ctx, home)
 	if err != nil || held.Bundle == nil || held.Bundle.BundleVersion != 13 || compiled.PolicyHash != second.PolicyHash {
 		t.Fatalf("held policy = %v, %v", held.Bundle, err)

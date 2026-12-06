@@ -134,14 +134,14 @@ func payloadOf[T any](t *testing.T, env []byte) *T {
 	return &v
 }
 
-// heldBundle is the bundle of BV-01 with another version and, when change is set, other content.
-func heldBundle(t *testing.T, vs map[string]syncVector, version int64, change func(*bundle.Bundle)) []byte {
+// heldBundleVersion is the version of the bundle a device holds before a sync.
+const heldBundleVersion = 11
+
+// heldBundle is the bundle of BV-01 with the held version, signed by the pinned key.
+func heldBundle(t *testing.T, vs map[string]syncVector) []byte {
 	t.Helper()
 	b := payloadOf[bundle.Bundle](t, vs["BV-01"].Envelope)
-	b.BundleVersion = version
-	if change != nil {
-		change(b)
-	}
+	b.BundleVersion = heldBundleVersion
 	return sealWith(t, kidPinned, bundle.BundlePayloadType, b)
 }
 
@@ -327,7 +327,7 @@ func TestSyncConformanceRejections(t *testing.T) {
 				t.Fatal("not a rejection vector")
 			}
 			seen[v.Expect.Rejection] = true
-			held := heldBundle(t, vs, 11, nil)
+			held := heldBundle(t, vs)
 			if v.Held != nil {
 				held = sealWith(t, kidPinned, bundle.BundlePayloadType, v.Held)
 			}
@@ -366,7 +366,7 @@ func TestSyncConformanceRejections(t *testing.T) {
 func TestSyncAcceptsNewBundle(t *testing.T) {
 	vs := syncVectors(t)
 	v := vs["BV-01"]
-	held := heldBundle(t, vs, 11, nil)
+	held := heldBundle(t, vs)
 	membership := []byte(vs["BV-04"].Envelope)
 	h := newSyncHome(t, v.KeySet, membership, held, "")
 	now := at(t, v.Now)
@@ -593,3 +593,63 @@ func TestSyncDeadline(t *testing.T) {
 type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestSyncCompileFailureKeepsHeld verifies a valid new bundle whose effective policy does not compile: the held
+// bundle stays in force, last_error is policy.compile, no guard.policy.updated is logged and the run fails.
+func TestSyncCompileFailureKeepsHeld(t *testing.T) {
+	vs := syncVectors(t)
+	v := vs["BV-01"]
+	held := heldBundle(t, vs)
+	h := newSyncHome(t, v.KeySet, []byte(vs["BV-04"].Envelope), held, "")
+	h.now = at(t, v.Now)
+	h.fake.serve = serveBoth(notModified(), ok200(v.Envelope))
+	cfg := h.config("timer")
+	cfg.Compile = func(context.Context, Held) (string, error) { return "", errors.New("does not compile") }
+	if err := Sync(t.Context(), cfg); !errors.Is(err, ErrRejected) {
+		t.Fatalf("Sync = %v, want ErrRejected", err)
+	}
+	if !bytes.Equal(h.file("control/bundle.dsse.json"), held) {
+		t.Fatal("a bundle that does not compile replaced the held one")
+	}
+	if s := h.state(); s.LastError == nil || *s.LastError != "policy.compile" || s.PolicyHash != "" || s.BundleFetchedAt != "" {
+		t.Fatalf("sync.json = %+v", s)
+	}
+	if len(h.logs) != 0 {
+		t.Fatalf("events = %+v", h.logs)
+	}
+}
+
+// TestSyncRecoversFromRetiredKey holds documents signed by a key the pinned set no longer lists (a retired or
+// revoked key, policy-language C.7): sync still fetches, accepts a higher bundle signed by a pinned key, and keeps
+// the held version as the floor against a rollback (SEC-43, SEC-44).
+func TestSyncRecoversFromRetiredKey(t *testing.T) {
+	vs := syncVectors(t)
+	v := vs["BV-01"]
+	now := at(t, v.Now)
+	m := payloadOf[bundle.Membership](t, vs["BV-04"].Envelope)
+	membership := sealWith(t, kidNext, bundle.MembershipPayloadType, m)
+	signed := func(version int64) []byte {
+		b := payloadOf[bundle.Bundle](t, v.Envelope)
+		b.BundleVersion = version
+		return sealWith(t, kidNext, bundle.BundlePayloadType, b)
+	}
+
+	h := newSyncHome(t, keySetOf(t, kidNext), []byte(vs["BV-04"].Envelope), heldBundle(t, vs), "")
+	if err := h.sync("timer", now, serveBoth(ok200(membership), ok200(signed(10)))); !errors.Is(err, ErrRejected) {
+		t.Fatalf("Sync of a lower version = %v, want ErrRejected", err)
+	}
+	if len(h.logs) != 1 || h.logs[0].Rejection != string(bundle.Rollback) {
+		t.Fatalf("events = %+v", h.logs)
+	}
+	h.logs = nil
+	next := signed(12)
+	if err := h.sync("manual", now.Add(time.Minute), serveBoth(ok200(membership), ok200(next))); err != nil {
+		t.Fatalf("Sync after the key was retired = %v", err)
+	}
+	if !bytes.Equal(h.file("control/bundle.dsse.json"), next) || len(h.logs) != 1 || h.logs[0].Type != string(event.TypePolicyUpdated) {
+		t.Fatalf("bundle not replaced; events = %+v", h.logs)
+	}
+	if held, err := ReadHeld(t.Context(), h.home); err != nil || held.Bundle == nil || held.Bundle.BundleVersion != 12 {
+		t.Fatalf("ReadHeld = %+v, %v", held, err)
+	}
+}

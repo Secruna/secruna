@@ -92,6 +92,9 @@ type PolicyStatus struct {
 	LastError            *string       `json:"last_error"`
 	// SyncError is the last_error of the last secruna sync; shown in the text form only.
 	SyncError string `json:"-"`
+	// HookEnforced reports that the hook decides by the held Control bundle; while false the text form says
+	// that the bundle is held but not enforced.
+	HookEnforced bool `json:"-"`
 }
 
 // LayerStatus is one layer: org, team, repo or user, and active, absent, present_not_trusted,
@@ -525,6 +528,9 @@ func RenderStatus(s Status) string {
 			until = clean(*p.MembershipValidUntil)
 		}
 		line("control", "bundle %d, %s · membership valid until %s", *p.BundleVersion, fetched, until)
+		if !p.HookEnforced {
+			line("", "held bundle not yet enforced: hook decisions use the local policy layers")
+		}
 		if p.SyncError != "" {
 			line("", "last sync error: %s", clean(p.SyncError))
 		}
