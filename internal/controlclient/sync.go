@@ -59,6 +59,14 @@ type SyncConfig struct {
 	Log                                           func(context.Context, func(event.Envelope) (event.Record, error)) error
 	Compile                                       func(context.Context, Held) (string, error)
 	FlushLog, Housekeeping                        func(context.Context) error
+	// ChainID is the chain_id of the local event log, sent with every event batch (§14.4.1); ""
+	// reads it from state/chain-head.json.
+	ChainID string
+	// State builds the device-state report of §14.7; nil sends none. Sync sets reported_at, the
+	// upload members of log and session_modes_seen_24h.
+	State func(context.Context) (DeviceState, error)
+	// NewKey returns a new Idempotency-Key (a UUID); nil uses crypto/rand.
+	NewKey func() string
 }
 
 // Held is the verified state on the device: the held bundle with the stage selected for the held membership's
@@ -83,6 +91,15 @@ type syncState struct {
 	PolicyHash              string  `json:"policy_hash"`
 	Backoff                 backoff `json:"backoff"`
 	LastError               *string `json:"last_error"`
+	// The upload cursor and the acknowledged position (§14.4.1); the gaps not yet acknowledged and
+	// the batch in flight; the digest and time of the last device-state report (§14.7).
+	UploadedThroughSeq      int64         `json:"uploaded_through_seq"`
+	AcknowledgedThroughSeq  int64         `json:"acknowledged_through_seq"`
+	AcknowledgedThroughHash string        `json:"acknowledged_through_hash"`
+	UploadGaps              []batchGap    `json:"upload_gaps"`
+	UploadBatch             *pendingBatch `json:"upload_batch"`
+	StateDigest             string        `json:"state_digest"`
+	LastStateAt             string        `json:"last_state_report_at"`
 }
 
 type backoff struct {
@@ -143,6 +160,17 @@ func Sync(ctx context.Context, cfg SyncConfig) (err error) {
 		st.LastError = ptr("log.fsync")
 	}
 	fetchErr := fetchAll(run, cfg, client, device, &st, now)
+	var sendErr error
+	if fetchErr == nil || errors.Is(fetchErr, ErrRejected) {
+		// Steps 6 and 7: the event upload, then the device-state report.
+		queue, err := upload(run, cfg, client, &st, now)
+		if err == nil {
+			err = report(run, cfg, client, &st, now, queue)
+		}
+		if err != nil {
+			sendErr, fetchErr = err, errors.Join(fetchErr, err)
+		}
+	}
 	var failure *fetchFailure
 	switch {
 	case errors.As(fetchErr, &failure):
@@ -150,7 +178,7 @@ func Sync(ctx context.Context, cfg SyncConfig) (err error) {
 		delay := time.Duration(float64(min(30*time.Minute, 30*time.Second*time.Duration(math.Pow(2, float64(min(st.Backoff.Failures-1, 16)))))) * (0.5 + 0.5*cfg.Jitter()))
 		st.Backoff.NextAttemptAt = now.Add(max(delay, failure.retryAfter)).Format(syncStamp)
 		st.LastError = ptr(failure.code)
-	case fetchErr == nil || errors.Is(fetchErr, ErrRejected):
+	case fetchErr == nil || (sendErr == nil && errors.Is(fetchErr, ErrRejected)):
 		st.Backoff = backoff{}
 		st.LastSuccessAt = now.Format(syncStamp)
 		if fetchErr == nil {
@@ -353,13 +381,18 @@ func (c *Client) fetch(ctx context.Context, path, etag string) (int, http.Header
 	case status == 200 || status == 304:
 		return status, header, body, nil
 	}
+	return 0, nil, nil, c.failure(status, header)
+}
+
+// failure is the back-off failure of an HTTP status, with its Retry-After (at most a day).
+func (c *Client) failure(status int, header http.Header) *fetchFailure {
 	failure := &fetchFailure{code: "sync.http_" + strconv.Itoa(status)}
 	if s, e := strconv.Atoi(header.Get("Retry-After")); e == nil && s > 0 {
 		failure.retryAfter = time.Duration(min(s, 86400)) * time.Second
 	} else if t, e := http.ParseTime(header.Get("Retry-After")); e == nil {
 		failure.retryAfter = min(t.Sub(c.cfg.Now()), 24*time.Hour)
 	}
-	return 0, nil, nil, failure
+	return failure
 }
 
 // ReadHeld reads the held bundle and membership and the sync state. The documents were verified before they

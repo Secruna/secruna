@@ -6,15 +6,25 @@ Enrolment, request signing, sync, bundle and membership fetch and verification, 
 |---|---|
 | Module and licence | `github.com/secruna/secruna` — Apache-2.0 |
 | First release | Control beta (CB) |
-| May import (besides the standard library and approved libraries) | `pkg/sign`, `pkg/event`, `pkg/policy`, `pkg/policy/bundle`, `internal/platform/keychain`, `internal/platform/fslock` |
+| May import (besides the standard library and approved libraries) | `pkg/sign`, `pkg/event`, `pkg/schema`, `pkg/secrets`, `pkg/policy`, `pkg/policy/bundle`, `internal/guard/eventlog`, `internal/platform/keychain`, `internal/platform/fslock` |
 | Imported by | `internal/guard/hook`, `internal/cli` |
 | Design | Design notes (private): guard-runtime §14, overview §7 |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../docs/dependency-rules.md)) |
-| Status | Signing transport, wire projections, and the membership and bundle half of `secruna sync`; event upload and the device-state report belong to later work |
+| Status | Signing transport, wire projections, and `secruna sync`: membership and bundle, event upload and the device-state report; the hook-triggered spawn and `--dry-run --show` belong to later work |
 
-Implementation: `client.go`, `sig.go`, `state.go`, `wire.go`, `sync.go` and generated `wire.gen.go`.
+Implementation: `client.go`, `sig.go`, `state.go`, `wire.go`, `sync.go`, `upload.go` and generated `wire.gen.go`.
 Tests: `sig_test.go`, `wire_test.go`, `client_test.go`, `sync_fetch_test.go` (a fake Control serving the shared
-vectors of `testdata/conformance/bundle-verify.jsonl`); server-side conformance tests live in the private repository.
+vectors of `testdata/conformance/bundle-verify.jsonl`), `sync_test.go` (event upload and state report against a
+fake Control and a fake clock); server-side conformance tests live in the private repository.
+
+The upload reads the records after `uploaded_through_seq` from the daily files (the log is the queue). Records
+more than 7 days old, and the oldest beyond 52,428,800 bytes, leave the queue unsent and one `guard.sync.gap`
+record describes them; the batch declares every skipped range in `gaps`. Each record is checked again before it
+is sent: it must project to the closed wire shape without `local`, be at `minimal` or `standard` detail within
+the membership's `max_upload_detail`, and hold no secret of the current pattern set; otherwise it is listed in
+`skipped`. Batches hold at most 500 records or 1 MiB, carry an `Idempotency-Key` reused when the same batch is
+sent again, halve on `413`, and number at most 40 per run; the cursor moves only on `200`. The device-state
+report is sent when its digest changed or 15 minutes passed, with the session modes of the last 24 hours.
 
 `Sync` takes `state/sync.lock` without waiting (`ErrSyncBusy` when held) and runs under a 120-second
 self-deadline. It honours the back-off of `state/sync.json`, fetches the membership (conditionally while

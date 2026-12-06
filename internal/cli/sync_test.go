@@ -136,8 +136,17 @@ func TestSyncCommandBundleStatus(t *testing.T) {
 				return nil, errors.New("no route to host")
 			}
 			body := envs["BV-04"]
-			if r.URL.Path == "/v1/device/bundle" {
+			switch r.URL.Path {
+			case "/v1/device/bundle":
 				body = bundleBody
+			case "/v1/device/events": // acknowledge each batch through its last record
+				var batch struct {
+					LastSeq int64 `json:"last_seq"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&batch); err != nil {
+					return nil, err
+				}
+				body, _ = json.Marshal(map[string]any{"accepted": 1, "duplicates": 0, "acknowledged_through_seq": batch.LastSeq, "acknowledged_through_hash": "", "chain_status": "continuous"})
 			}
 			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(body)), Request: r}, nil
 		}),
