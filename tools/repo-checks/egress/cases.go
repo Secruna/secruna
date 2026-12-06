@@ -91,15 +91,20 @@ func cases(command string) ([]invocation, error) {
 		return []invocation{{args: []string{"guard"}, code: 2}}, nil
 	case "guard apply":
 		// Usage level: refused before any file is read or written. The dry run
-		// compiles the fixture's approver-routed policy and writes nothing; it
-		// refuses without a readable policy, so exit 0 proves the policy was read.
+		// compiles the fixture's approver-routed policy and writes nothing; the
+		// awaited compilation line names the policy's enforce mode (the default
+		// is observe), so it proves the policy was read. --allow-fail-open: with
+		// no Claude Code installed its version is unknown, and enforce on an
+		// unknown version is refused before the plan. The dry run detects client
+		// versions as scan --detect-versions does (guard_apply.go), so it may
+		// run only the documented clients, each with --version alone.
 		var probes []string
 		for _, p := range versions.Programs() {
 			probes = append(probes, p.Name)
 		}
 		return []invocation{
 			{args: []string{"guard", "apply", "--scope", "project"}, code: 2},
-			{args: []string{"guard", "apply", "--dry-run", "--allow-fail-open"}, code: 0, programs: probes},
+			{args: []string{"guard", "apply", "--dry-run", "--allow-fail-open"}, code: 0, await: "claude-code: mode enforce, policy sha256:", programs: probes},
 		}, nil
 	case "guard status":
 		// Local state only, in the fixture home where Guard is not installed;
@@ -198,8 +203,10 @@ func proxied(key string) bool {
 // approverPolicy is the fixture's user policy: one rule routes an Ask to
 // approvers, so the guard commands read an approver route. The device is not
 // enrolled; no command may contact Control for it. It is written to
-// home/.secruna/policy.yaml because the guard commands resolve their home as
-// $HOME/.secruna (HOME is the fixture home) and do not read SECRUNA_HOME.
+// home/.secruna/policy.yaml: the guard commands resolve their home as
+// $HOME/.secruna (HOME is the fixture home), which is also the fixture's
+// SECRUNA_HOME (traceEnv). TestRealBinaryCorpusRun shows that guard status
+// and the guard apply dry run read it.
 const approverPolicy = `version: 1
 name: approver-routes
 mode: enforce

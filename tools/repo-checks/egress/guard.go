@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/secruna/secruna/pkg/policy"
 )
 
 const (
@@ -55,7 +57,11 @@ func (d driver) hookCorpus(ctx context.Context, corpus, policies string) error {
 		if err != nil {
 			return err
 		}
-		if strings.Contains(text, "approvers") {
+		routed, err := routesToApprovers(text)
+		if err != nil {
+			return fmt.Errorf("policy %s does not parse", name)
+		}
+		if routed {
 			return fmt.Errorf("policy %s routes to approvers", name)
 		}
 		home := filepath.Join(d.dir, "hook-"+strings.TrimSuffix(name, ".yaml"))
@@ -96,6 +102,39 @@ func (d driver) hookCorpus(ctx context.Context, corpus, policies string) error {
 	}
 	_, err = fmt.Fprintf(d.out, "hook corpus: %d payloads x %d policies without approver routes: 0 connections, 0 DNS queries\n", len(payloads), len(files))
 	return err
+}
+
+// routesToApprovers parses a policy with pkg/policy and reports whether any
+// decision in it (a rule, an exception, an MCP server's default or tool) asks
+// approvers. A policy that does not parse is an error, never "no route".
+func routesToApprovers(text string) (bool, error) {
+	doc, err := policy.Parse([]byte(text), policy.Options{File: "policy.yaml", Layer: policy.LayerUser})
+	if err != nil {
+		return false, err
+	}
+	thens := make([]policy.Then, 0, len(doc.Rules)+len(doc.Exceptions))
+	for _, r := range doc.Rules {
+		thens = append(thens, r.Then)
+	}
+	for _, e := range doc.Exceptions {
+		thens = append(thens, e.Then)
+	}
+	if doc.MCP != nil {
+		for _, s := range doc.MCP.Servers {
+			if s.Default != nil {
+				thens = append(thens, *s.Default)
+			}
+			for _, t := range s.Tools {
+				thens = append(thens, t)
+			}
+		}
+	}
+	for _, t := range thens {
+		if t.Ask.Approvers != "" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // hookInvocation is one traced hook run: the registration's command line, the

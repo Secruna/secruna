@@ -48,8 +48,8 @@ func (f *fakeHook) trace(_ context.Context, args []string, expected int, proxy s
 	}
 	home := args[7]
 	policy, err := os.ReadFile(filepath.Join(home, "policy.yaml"))
-	if err != nil || len(policy) == 0 || strings.Contains(string(policy), "approvers") {
-		return "", errors.New("home without a policy free of approver routes")
+	if err != nil || len(policy) == 0 {
+		return "", errors.New("home without a policy")
 	}
 	f.calls = append(f.calls, filepath.Base(home)+" "+args[3]+"/"+args[5])
 	if f.leak != "" && len(f.calls) == 7 {
@@ -152,10 +152,17 @@ func TestHookCorpusNegativeControls(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	approvers := t.TempDir()
-	if err := os.WriteFile(filepath.Join(approvers, "routed.yaml"), []byte("version: 1\nrules:\n  - then: { ask: { approvers: release } }\n"), 0o600); err != nil {
-		t.Fatal(err)
+	policyDir := func(text string) string {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "routed.yaml"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return dir
 	}
+	approvers := policyDir(routedPolicy("approvers"))
+	// The key spelled with a YAML escape: the parsed policy routes to approvers although the text never names them.
+	escaped := policyDir(routedPolicy(`"appr\x6fvers"`))
+	unparsable := policyDir("version: 1\nname: extended\nextends: other.yaml\n")
 	for _, tc := range []struct {
 		name, corpus, policies, want string
 		hook                         *fakeHook
@@ -164,6 +171,8 @@ func TestHookCorpusNegativeControls(t *testing.T) {
 		{"corpus below the minimum", small, realPolicies, "fewer than 180", &fakeHook{compile: true, record: decisionRecord}},
 		{"missing corpus", filepath.Join(small, "absent"), realPolicies, "fewer than 180", &fakeHook{compile: true, record: decisionRecord}},
 		{"approver routes", realCorpus, approvers, "routes to approvers", &fakeHook{compile: true, record: decisionRecord}},
+		{"escaped approver key", realCorpus, escaped, "routes to approvers", &fakeHook{compile: true, record: decisionRecord}},
+		{"unparsable policy", realCorpus, unparsable, "does not parse", &fakeHook{compile: true, record: decisionRecord}},
 		{"no policy", realCorpus, t.TempDir(), "no policy", &fakeHook{compile: true, record: decisionRecord}},
 		{"policy never compiled", realCorpus, realPolicies, "never compiled", &fakeHook{record: decisionRecord}},
 		// A hook that compiles once and then refuses every payload (invalid input, empty stdin) logs no decision.
@@ -187,6 +196,31 @@ func TestHookCorpusNegativeControls(t *testing.T) {
 				t.Fatalf("the failing payload is not named: %v", err)
 			}
 		})
+	}
+}
+
+// routedPolicy is a valid policy whose one rule asks the approver group release, with key as the spelling of the
+// approvers key.
+func routedPolicy(key string) string {
+	return "version: 1\nname: routed\nmode: enforce\nrules:\n  - id: install-approvers\n" +
+		"    when: { kind: shell, tags: [install] }\n    then: { ask: { " + key + ": release } }\n    reason: \"Needs a release approver.\"\n"
+}
+
+// A policy without an approver route runs even when a comment or a reason names approvers: the route is read from
+// the parsed policy, not from its text.
+func TestHookCorpusApproverWordAccepted(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	text := "# No rule routes to approvers.\nversion: 1\nname: local\nmode: enforce\nrules:\n  - id: install-self\n" +
+		"    when: { kind: shell, tags: [install] }\n    then: ask\n    reason: \"Local ask, no approvers.\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "local.yaml"), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	hook := &fakeHook{compile: true, record: decisionRecord}
+	d := driver{dir: t.TempDir(), out: &out, traceCommand: hook.trace}
+	if err := d.hookCorpus(context.Background(), realCorpus, dir); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -217,8 +251,9 @@ func TestHookTraceHome(t *testing.T) {
 		t.Fatalf("hook SECRUNA_HOME %q, want exactly %q", got, home)
 	}
 	other := invocation{args: []string{"guard", "status", "--json"}, code: 1}
-	if got := secrunaHome(traceEnv(dir, other, "127.0.0.1:1234")); !slices.Equal(got, []string{filepath.Join(dir, "home")}) {
-		t.Fatalf("command SECRUNA_HOME %q, want the fixture home", got)
+	// The fixture's SECRUNA_HOME is its documented default, $HOME/.secruna, where the fixture's policy lies.
+	if got := secrunaHome(traceEnv(dir, other, "127.0.0.1:1234")); !slices.Equal(got, []string{filepath.Join(dir, "home", ".secruna")}) {
+		t.Fatalf("command SECRUNA_HOME %q, want the fixture home's .secruna", got)
 	}
 	if got := secrunaHome(traceEnv(dir, invocation{args: inv.args}, "")); slices.Equal(got, []string{home}) {
 		t.Fatal("negative control: an invocation without its own home must not get the hook's --home")
@@ -288,7 +323,12 @@ func TestGuardCommandsBehindProxy(t *testing.T) {
 		t.Fatalf("fixture home has no approver-routed policy: %v", err)
 	}
 	apply, err := cases("guard apply")
-	if err != nil || !slices.ContainsFunc(apply, func(c invocation) bool { return slices.Contains(c.args, "--dry-run") && c.code == 0 }) {
+	// The dry run must print the compilation of the fixture's enforce policy (the default mode is observe), and it
+	// takes --allow-fail-open only because no Claude Code version is detectable in the fixture: without it, enforce
+	// refuses before the plan (TestRealBinaryCorpusRun runs both against the real binary).
+	if err != nil || !slices.ContainsFunc(apply, func(c invocation) bool {
+		return slices.Contains(c.args, "--dry-run") && c.code == 0 && c.await == "claude-code: mode enforce, policy sha256:"
+	}) {
 		t.Fatalf("guard apply never compiles the approver-routed policy: %v", err)
 	}
 }
@@ -366,6 +406,9 @@ func TestOfflineCI(t *testing.T) {
 		{"interface check removed", `test -z "$(ip -o link show up)"`, "true"},
 		{"suite narrowed", "./internal/guard/... ./pkg/...", "./pkg/..."},
 		{"tolerated failure", "", ""},
+		{"swallowed failure", "./internal/guard/... ./pkg/...\n", "./internal/guard/... ./pkg/... || true\n"},
+		{"suite commented out", "tools/go test -race -count=1 ./internal", "# tools/go test -race -count=1 ./internal"},
+		{"suite never run", "test -z \"$(ip -o link show up)\"\n", "test -z \"$(ip -o link show up)\"\n              exit 0\n"},
 	} {
 		var broken ciWorkflow
 		if err := yaml.Unmarshal(data, &broken); err != nil {
@@ -386,6 +429,21 @@ func TestOfflineCI(t *testing.T) {
 	}
 }
 
+// offlineScript is the offline step's run script with each line trimmed: a new network namespace entered as the
+// runner's user under sh -eu, only the loopback interface and none up, then the Guard and pkg suites as its last
+// command, so the step's exit status is the suites'.
+func offlineScript() []string {
+	return []string{
+		`sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups -- \`,
+		`env "PATH=$PATH" "HOME=$HOME" sh -eu -c '`,
+		"ip -o link show",
+		`test "$(ip -o link show | wc -l)" -eq 1`,
+		`test -z "$(ip -o link show up)"`,
+		"tools/go test -race -count=1 ./internal/guard/... ./pkg/...",
+		"'",
+	}
+}
+
 func offlineJobProblems(doc ciWorkflow) []string {
 	job, ok := doc.Jobs["offline"]
 	if !ok {
@@ -400,14 +458,13 @@ func offlineJobProblems(doc ciWorkflow) []string {
 		if step.ContinueOnError {
 			problems = append(problems, "offline step tolerates failure: "+step.Name)
 		}
-		all := true
-		for _, command := range []string{
-			"sudo unshare --net -- setpriv --reuid=", `test -z "$(ip -o link show up)"`,
-			"tools/go test -race -count=1 ./internal/guard/... ./pkg/...",
-		} {
-			all = all && strings.Contains(step.Run, command)
+		// The step is exactly this script, line by line: a test command that is commented out, never reached or
+		// followed by "|| true" changes a line and is refused.
+		var lines []string
+		for _, line := range strings.Split(strings.TrimSpace(step.Run), "\n") {
+			lines = append(lines, strings.TrimSpace(line))
 		}
-		found = found || all
+		found = found || slices.Equal(lines, offlineScript())
 	}
 	if !found {
 		problems = append(problems, "offline lacks one step that runs the Guard and pkg suites in an empty network namespace")

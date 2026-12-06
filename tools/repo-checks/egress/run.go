@@ -299,11 +299,12 @@ func (d driver) trace(ctx context.Context, inv invocation, proxy string) (string
 }
 
 // traceEnv is the whole environment of a traced command below dir: the
-// fixture home, or inv.home as SECRUNA_HOME, and the recording proxy if set.
+// fixture home with SECRUNA_HOME at its default $HOME/.secruna, or inv.home as
+// SECRUNA_HOME, and the recording proxy if set.
 func traceEnv(dir string, inv invocation, proxy string) []string {
 	home := inv.home
 	if home == "" {
-		home = filepath.Join(dir, "home")
+		home = filepath.Join(dir, "home", ".secruna")
 	}
 	env := []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "GODEBUG=netdns=go", "HOME=" + filepath.Join(dir, "home"), "XDG_CONFIG_HOME=" + filepath.Join(dir, "config"), "SECRUNA_HOME=" + home, "TMPDIR=" + filepath.Join(dir, "tmp")}
 	if proxy != "" {

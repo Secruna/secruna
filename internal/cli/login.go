@@ -18,7 +18,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/secruna/secruna/internal/controlclient"
@@ -214,17 +213,11 @@ func loginWith(ctx context.Context, f loginFlags, home string, term io.ReadWrite
 	return ExitOK
 }
 
-// approvalID is the wire form of an approval request id; a value read from a local
-// file becomes a path segment of a signed request only when it matches. It compiles on first use,
-// not at initialisation (guard-runtime §2.1 rule 3).
-var approvalID = sync.OnceValues(func() (*regexp.Regexp, error) { //nolint:gochecknoglobals // immutable, compiled once
-	return regexp.MustCompile(`^apr_[0-7][0-9a-hjkmnp-tv-z]{25}$`), nil
-})
-
-// approvalIDMatches reports whether id has the wire form of an approval request id.
+// approvalIDMatches reports whether id has the wire form of an approval request id; a value read from
+// a local file becomes a path segment of a signed request only when it matches. The pattern compiles
+// at the call, not at initialisation (guard-runtime §2.1 rule 3); login calls it once.
 func approvalIDMatches(id string) bool {
-	re, _ := approvalID() // the error is always nil
-	return re.MatchString(id)
+	return regexp.MustCompile(`^apr_[0-7][0-9a-hjkmnp-tv-z]{25}$`).MatchString(id)
 }
 
 // hostFacts reads the OS version and the installed clients whose version is known.
@@ -259,17 +252,8 @@ func readOSRelease(goos string) []byte {
 	return raw
 }
 
-// osVersionValue and darwinVersion compile on first use, not at initialisation (guard-runtime §2.1 rule 3).
-var (
-	osVersionValue = sync.OnceValues(func() (*regexp.Regexp, error) { //nolint:gochecknoglobals // immutable, compiled once
-		return regexp.MustCompile(`^[0-9A-Za-z._-]{1,64}$`), nil
-	})
-	darwinVersion = sync.OnceValues(func() (*regexp.Regexp, error) { //nolint:gochecknoglobals // immutable, compiled once
-		return regexp.MustCompile(`<key>ProductVersion</key>\s*<string>([^<]{0,64})</string>`), nil
-	})
-)
-
-// parseOSVersion returns VERSION_ID of os-release or ProductVersion of macOS, or "unknown".
+// parseOSVersion returns VERSION_ID of os-release or ProductVersion of macOS, or "unknown". Its
+// patterns compile at the call, not at initialisation (guard-runtime §2.1 rule 3).
 func parseOSVersion(goos string, raw []byte) string {
 	version := ""
 	switch goos {
@@ -280,13 +264,11 @@ func parseOSVersion(goos string, raw []byte) string {
 			}
 		}
 	case "darwin":
-		darwin, _ := darwinVersion() // the error is always nil
-		if m := darwin.FindSubmatch(raw); m != nil {
+		if m := regexp.MustCompile(`<key>ProductVersion</key>\s*<string>([^<]{0,64})</string>`).FindSubmatch(raw); m != nil {
 			version = string(m[1])
 		}
 	}
-	valid, _ := osVersionValue() // the error is always nil
-	if !valid.MatchString(version) {
+	if !regexp.MustCompile(`^[0-9A-Za-z._-]{1,64}$`).MatchString(version) {
 		return "unknown"
 	}
 	return version
