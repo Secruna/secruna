@@ -150,8 +150,8 @@ func projectRun(raw json.RawMessage) (json.RawMessage, error) {
 	delete(run, "roots")
 	run["projection"] = json.RawMessage(`"upload"`)
 
-	// run.executed records absolute program paths; only the program name and
-	// its arguments are uploaded.
+	// run.executed records absolute program paths, which may hold spaces;
+	// only the program's base name is uploaded (executedName).
 	if e, ok := run["executed"]; ok {
 		var executed []string
 		if json.Unmarshal(e, &executed) != nil {
@@ -159,9 +159,7 @@ func projectRun(raw json.RawMessage) (json.RawMessage, error) {
 		}
 
 		for i, x := range executed {
-			program, args, _ := strings.Cut(x, " ")
-			program = program[strings.LastIndexAny(program, `/\`)+1:]
-			executed[i] = strings.TrimSpace(program + " " + args)
+			executed[i] = executedName(x)
 		}
 
 		if run["executed"], err = encode(executed); err != nil {
@@ -170,6 +168,26 @@ func projectRun(raw json.RawMessage) (json.RawMessage, error) {
 	}
 
 	return encode(run)
+}
+
+// executedArgs is the only argument list of run.executed that is uploaded:
+// the one version detection runs.
+const executedArgs = " --version"
+
+// executedName reduces one run.executed entry, "<program path> <arguments>",
+// to the text after its last path separator. The program path may contain
+// spaces, so the entry is not split at one: the known arguments are kept
+// after the base name, and anything else keeps only what follows the last
+// separator. The result never holds a path separator.
+func executedName(x string) string {
+	program, known := strings.CutSuffix(x, executedArgs)
+	name := strings.TrimSpace(program[strings.LastIndexAny(program, `/\`)+1:])
+
+	if known {
+		return name + executedArgs
+	}
+
+	return name
 }
 
 func projectUnits(raw json.RawMessage) (json.RawMessage, error) {

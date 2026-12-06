@@ -5,7 +5,9 @@ package cli_test
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -23,6 +25,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/controlclient"
 	"github.com/secruna/secruna/internal/scan/discover/gitindex"
 	"github.com/secruna/secruna/internal/scan/rules/ruletest"
 )
@@ -797,9 +800,23 @@ func TestScanStrict(t *testing.T) {
 	}
 }
 
+// uploadDevice is a valid enrolment record with a placeholder organisation and an example.com origin.
+func uploadDevice() controlclient.Device {
+	pub := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize)).Public().(ed25519.PublicKey)
+	pins := `{"schema":"secruna.keyset/v1","keys":[{"kid":"acme-bundle-1","alg":"ed25519","purpose":"bundle","public_key":"` +
+		base64.StdEncoding.EncodeToString(pub) + `","not_before":"2026-01-01T00:00:00.000Z","not_after":"2027-01-01T00:00:00.000Z"}]}`
+
+	return controlclient.Device{
+		Schema: "secruna.device/v1", DeviceID: "dev_00000000000000000000000001", OrgID: "org_00000000000000000000000001",
+		ControlURL: "https://example.com", KeyStorage: "file", Label: "upload-test", Keyset: json.RawMessage(pins), SyncTimer: "declined",
+	}
+}
+
 // TestScanUploadFlags runs secruna scan --upload end to end (scan-engine §10.5): without an enrolment
 // ($SECRUNA_HOME/control/device.json) the flag is a usage error before the scan; with one, every output is
 // written first and a failed upload warns and keeps the scan's exit code, or exits 3 with --upload-required.
+// A valid enrolment goes through the device client, whose request fails at the device key before any
+// connection; an enrolment the client refuses fails the same way.
 func TestScanUploadFlags(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -809,24 +826,29 @@ func TestScanUploadFlags(t *testing.T) {
 
 	for _, tc := range []struct {
 		name     string
-		enrolled bool
+		enrolled string // "", "valid" or "unreadable"
 		args     []string
 		code     int
 		result   bool
 		warning  string
 	}{
-		{"upload without enrolment", false, []string{"--upload"}, 2, false, "enrolled device"},
-		{"upload-required without upload", true, []string{"--upload-required"}, 2, false, "needs --upload"},
-		{"upload fails, scan code kept", true, []string{"--upload"}, 0, true, "not uploaded"},
-		{"upload fails, required", true, []string{"--upload", "--upload-required"}, 3, true, "not uploaded"},
+		{"upload without enrolment", "", []string{"--upload"}, 2, false, "enrolled device"},
+		{"upload-required without upload", "valid", []string{"--upload-required"}, 2, false, "needs --upload"},
+		{"upload fails, scan code kept", "valid", []string{"--upload"}, 0, true, "not uploaded"},
+		{"upload fails, required", "valid", []string{"--upload", "--upload-required"}, 3, true, "not uploaded"},
+		{"unreadable enrolment, required", "unreadable", []string{"--upload", "--upload-required"}, 3, true, "not uploaded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			device := filepath.Join(home, ".secruna", "control", "device.json")
-			_ = os.RemoveAll(filepath.Join(home, ".secruna"))
+			state := filepath.Join(home, ".secruna")
+			_ = os.RemoveAll(state)
 
-			if tc.enrolled {
-				// An unreadable enrolment: the device client refuses it, so the upload fails closed.
-				writeFile(t, device, `{}`)
+			switch tc.enrolled {
+			case "valid":
+				if err := controlclient.SaveDevice(t.Context(), state, uploadDevice()); err != nil {
+					t.Fatal(err)
+				}
+			case "unreadable":
+				writeFile(t, filepath.Join(state, "control", "device.json"), `{}`)
 			}
 
 			args := append([]string{"scan", repo, "--output", "json", "--fail-on", "none"}, tc.args...)

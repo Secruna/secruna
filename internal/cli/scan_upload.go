@@ -37,7 +37,7 @@ type uploadFlags struct {
 // addUploadFlags registers --upload and --upload-required on the scan command.
 func addUploadFlags(c *cobra.Command, uf *uploadFlags) {
 	f := c.Flags()
-	f.BoolVar(&uf.upload, "upload", false, "after every output is written, send the upload projection of the result (no file content, no secret value) to the Control organisation of the enrolled device")
+	f.BoolVar(&uf.upload, "upload", false, "after every output is written, try to send the upload projection of the result to Control as the enrolled device; scan uploads cannot use the device key yet, so the upload fails with a warning")
 	f.BoolVar(&uf.required, "upload-required", false, "with --upload, exit 3 when the upload fails instead of warning")
 }
 
@@ -167,11 +167,11 @@ type uploadDeps struct {
 // newUploadRun builds the upload step of a run from the enrolment in home and the upload marks of the built-in
 // rules. The device key source is errNoScanKey, so a real upload fails closed until scan uploads may load the key.
 func newUploadRun(ctx context.Context, uf uploadFlags, home string, b Build, all []*rules.Rule) uploadRun {
-	return deviceUploadRun(ctx, uf, home, b, all, uploadDeps{
-		now: time.Now, rand: rand.Reader,
-		key: func(context.Context) (ed25519.PrivateKey, error) { return nil, errNoScanKey },
-	})
+	return deviceUploadRun(ctx, uf, home, b, all, uploadDeps{now: time.Now, rand: rand.Reader, key: noScanKey})
 }
+
+// noScanKey is the device key source of scan uploads: none yet (errNoScanKey).
+func noScanKey(context.Context) (ed25519.PrivateKey, error) { return nil, errNoScanKey }
 
 // deviceUploadRun is newUploadRun with its sources given. An enrolment the device client refuses leaves no
 // sender: the upload then fails closed.

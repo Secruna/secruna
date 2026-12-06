@@ -34,6 +34,14 @@ const (
 	// plantedHost and plantedExecutable stand in for the host name and an
 	// absolute program path of a real run; the projection must drop both.
 	plantedHost = "workstation-17.example.test"
+	// plantedUserDir is a home directory name with a space, as a user name
+	// gives it; no word of it may reach the projection.
+	plantedUserDir = "Plantedfirst Plantedlast"
+	// uploadMinContent is the shortest trimmed line of a fixture file, and
+	// uploadMinValue the shortest env or header value, that the corpus test
+	// looks for inside every string of the projection.
+	uploadMinContent = 8
+	uploadMinValue   = 4
 )
 
 // exampleUploadFields are the evidence fields marked upload: true for the
@@ -179,6 +187,48 @@ func TestUploadProjectionFailsClosed(t *testing.T) {
 	}
 }
 
+// TestUploadProjectionExecuted: run.executed keeps only the program's base
+// name, also when its path holds spaces or another argument holds a path
+// (scan-engine §10.5: no absolute path).
+func TestUploadProjectionExecuted(t *testing.T) {
+	executed := []string{
+		"/Users/Jane Doe/.local/bin/claude --version",
+		`C:\Program Files\Jane Doe\codex.exe --version`,
+		"/opt/tools/gemini --version",
+		"node /Users/jdoe/s.js",
+		"/Users/Jane Doe/bin/claude --flag /home/jdoe/x",
+		"cursor",
+	}
+	want := []string{"claude --version", "codex.exe --version", "gemini --version", "s.js", "x", "cursor"}
+
+	raw, err := json.Marshal(map[string]any{"executed": executed})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	up, err := report.UploadProjection(schema.Result{Run: raw, Units: json.RawMessage(`[]`)}, func(string) []string { return nil })
+	if err != nil {
+		t.Fatalf("UploadProjection: %v", err)
+	}
+
+	var run struct {
+		Executed []string `json:"executed"`
+	}
+	if err := json.Unmarshal(up.Run, &run); err != nil {
+		t.Fatal(err)
+	}
+
+	if d := cmp.Diff(want, run.Executed); d != "" {
+		t.Errorf("run.executed (-want +got):\n%s", d)
+	}
+
+	for _, needle := range []string{"Jane", "Doe", "jdoe", "Users", "/", `\`} {
+		if strings.Contains(strings.Join(run.Executed, "|"), needle) {
+			t.Errorf("run.executed holds %q: %q", needle, run.Executed)
+		}
+	}
+}
+
 // TestUploadRequestLimits: the request refuses a projection above 5 MiB, a
 // client scan id that is not a UUIDv7, and a result that is not a projection.
 func TestUploadRequestLimits(t *testing.T) {
@@ -221,8 +271,8 @@ func TestUploadRequestLimits(t *testing.T) {
 type uploadFixture struct {
 	work, repo, home string
 	secrets          []string
-	// lines are the trimmed lines of the fixture files of at least 24
-	// characters: file content.
+	// lines are the trimmed lines of the fixture files of at least
+	// uploadMinContent characters: file content.
 	lines []string
 	// values are the values of env and headers objects of the JSON files.
 	values []string
@@ -252,7 +302,7 @@ func collectValues(v any, under bool, out *[]string) {
 			collectValues(c, under, out)
 		}
 	case string:
-		if under && len(x) >= 4 {
+		if under && len(x) >= uploadMinValue {
 			*out = append(*out, x)
 		}
 	}
@@ -299,7 +349,7 @@ func materialise(t *testing.T, src string) uploadFixture {
 			fx.secrets = append(fx.secrets, values...)
 
 			for _, line := range strings.Split(string(data), "\n") {
-				if line = strings.TrimSpace(line); len(line) >= 24 {
+				if line = strings.TrimSpace(line); len(line) >= uploadMinContent {
 					fx.lines = append(fx.lines, line)
 				}
 			}
@@ -365,7 +415,7 @@ func corpusResult(t *testing.T, fx uploadFixture, all []*rules.Rule) schema.Resu
 		Run: report.Run{
 			Scope: "all", Mode: "local", Complete: r.Complete, IncompleteReason: r.IncompleteReason, FailOn: "high",
 			Flags: []string{"--scope", "--detect-versions"}, Roots: []string{fx.repo, fx.home}, Host: plantedHost,
-			Executed: []string{filepath.Join(fx.home, "bin", "claude") + " --version"},
+			Executed: []string{filepath.Join(fx.home, plantedUserDir, "bin", "claude") + " --version"},
 		},
 		Findings: r.Findings, Diagnostics: r.Diagnostics, NotAssessed: r.NotAssessed,
 	}
@@ -458,6 +508,36 @@ func leaked(data []byte, secret string, spans [][2]string) bool {
 	return false
 }
 
+// jsonTexts returns every string value and object key of a JSON document,
+// decoded.
+func jsonTexts(t *testing.T, data []byte) []string {
+	t.Helper()
+
+	var out []string
+
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, c := range x {
+				out = append(out, k)
+				walk(c)
+			}
+		case []any:
+			for _, c := range x {
+				walk(c)
+			}
+		case string:
+			out = append(out, x)
+		}
+	}
+	walk(generic(t, data))
+
+	slices.Sort(out)
+
+	return out
+}
+
 // absPathExpr matches a string that begins like an absolute path of a home,
 // temporary or Windows drive directory.
 var absPathExpr = regexp.MustCompile(`(?i)"(/(users|home|tmp|var|private|root|opt)/|[a-z]:[\\/]|\\\\)`)
@@ -494,7 +574,7 @@ func TestUploadProjectionCorpus(t *testing.T) {
 		t.Fatalf("the redaction fixture is missing from %v", fixtures)
 	}
 
-	planted, spans := 0, publicSpans(t)
+	planted, inFull, spans := 0, 0, publicSpans(t)
 
 	for _, src := range fixtures {
 		t.Run(filepath.ToSlash(strings.TrimPrefix(src, uploadCorpusDir)), func(t *testing.T) {
@@ -553,14 +633,34 @@ func TestUploadProjectionCorpus(t *testing.T) {
 				t.Errorf("the projection holds an absolute path beginning %s", m)
 			}
 
+			for _, word := range strings.Fields(plantedUserDir) {
+				if bytes.Contains(data, []byte(word)) {
+					t.Errorf("the projection holds a part of the home path %q", word)
+				}
+			}
+
+			// Content and values are looked for inside every decoded string
+			// and key of the projection, so JSON escaping hides nothing.
+			texts := strings.Join(jsonTexts(t, data), "\x00")
+
+			// Negative control: the full result carries content or values
+			// that the projection must drop.
+			fullTexts := strings.Join(jsonTexts(t, full), "\x00")
+			for _, s := range append(slices.Clone(fx.lines), fx.values...) {
+				if strings.Contains(fullTexts, s) {
+					inFull++
+					break
+				}
+			}
+
 			for _, v := range fx.values {
-				if bytes.Contains(data, []byte(`"`+v+`"`)) {
+				if strings.Contains(texts, v) {
 					t.Errorf("the projection holds an environment or header value of %d characters", len(v))
 				}
 			}
 
 			for _, line := range fx.lines {
-				if bytes.Contains(data, []byte(line)) {
+				if strings.Contains(texts, line) {
 					t.Errorf("the projection holds a line of file content of %d characters", len(line))
 				}
 			}
@@ -569,5 +669,9 @@ func TestUploadProjectionCorpus(t *testing.T) {
 
 	if planted == 0 {
 		t.Fatal("the corpus planted no secret: the property was not exercised")
+	}
+
+	if inFull == 0 {
+		t.Fatal("negative control: no full result carries file content or an env or header value")
 	}
 }

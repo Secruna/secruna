@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -85,6 +86,14 @@ func TestUploadThroughDeviceClient(t *testing.T) {
 	}
 
 	production := newUploadRun(t.Context(), uploadFlags{upload: true, required: true}, home, Build{Version: "v0.1.0"}, nil)
+	if _, ok := production.Sender.(deviceSender); !ok {
+		t.Fatalf("production sender = %T, want the device client", production.Sender)
+	}
+
+	if _, err := noScanKey(t.Context()); !errors.Is(err, errNoScanKey) {
+		t.Fatalf("production key source: %v, want errNoScanKey", err)
+	}
+
 	production.Now, production.Rand = func() time.Time { return now }, bytes.NewReader(bytes.Repeat([]byte{0xa5}, 64))
 
 	var stderr bytes.Buffer
