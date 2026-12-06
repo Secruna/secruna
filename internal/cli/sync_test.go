@@ -250,6 +250,51 @@ func TestSyncCommandBundleStatus(t *testing.T) {
 	}
 }
 
+// TestStatusUnreadableHeldBundle: on an enrolled device whose held bundle cannot be read, guard status says the
+// device is enrolled, holds no verified bundle, does not assess the policy and exits 1.
+func TestStatusUnreadableHeldBundle(t *testing.T) {
+	keyset, _ := syncVectorEnvelopes(t)
+	home := filepath.Join(statusHome(t), ".secruna")
+	pub, _ := ed25519.NewKeyFromSeed(make([]byte, 32)).Public().(ed25519.PublicKey)
+	if err := controlclient.SaveDevice(t.Context(), home, controlclient.Device{
+		Schema: "secruna.device/v1", DeviceID: "dev_01jd3m9x7k2q4w8e6r5t1y0v9z", OrgID: "org_01jcz8p4m2n6q8r0s2t4v6w8x0", OrgName: "acme",
+		User: "Alice", ControlURL: "https://control.example.com", KeyStorage: "file", PublicKey: base64.StdEncoding.EncodeToString(pub),
+		Keyset: keyset, Label: "acme", SyncTimer: "declined", EnrolledAt: "2026-11-22T14:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "control", "bundle.dsse.json"), []byte("{not a bundle"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status := func(args ...string) (string, int) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code := ExitOK
+		cmd := guardStatusCommand(t.Context(), &stdout, &stderr, Build{Version: "0.1.0"}, &code, func() time.Time { return time.Date(2026, 11, 22, 15, 0, 0, 0, time.UTC) })
+		cmd.SetArgs(args)
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		return stdout.String(), code
+	}
+	text, code := status()
+	if code != ExitFindings || !strings.Contains(text, "policy        not assessed") || !strings.Contains(text, "device        enrolled\n") || !strings.Contains(text, "no verified bundle held") {
+		t.Fatalf("exit %d, text:\n%s", code, text)
+	}
+	raw, code := status("--json")
+	var s struct {
+		Policy struct {
+			LastError *string `json:"last_error"`
+		} `json:"policy"`
+		Device struct {
+			Enrolled bool `json:"enrolled"`
+		} `json:"device"`
+	}
+	if err := json.Unmarshal([]byte(raw), &s); err != nil || code != ExitFindings || s.Policy.LastError == nil || !s.Device.Enrolled {
+		t.Fatalf("exit %d, JSON %s (%v)", code, raw, err)
+	}
+}
+
 // guardEvents returns the records of type typ in the local event log of home, in order.
 func guardEvents(t *testing.T, home, typ string) []schema.Event {
 	t.Helper()

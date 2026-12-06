@@ -191,8 +191,8 @@ func ok200(body []byte) reply {
 func notModified() reply { return reply{status: 304} }
 
 type logged struct {
-	Type, Rejection, Previous, Hash string
-	Version                         int
+	Type, Rejection, Previous, Hash, Code string
+	Version                               int
 }
 
 // syncHome is an enrolled home with the pinned key set and the held documents (nil: none).
@@ -241,6 +241,9 @@ func (h *syncHome) config(reason string) SyncConfig {
 				return err
 			}
 			l := logged{Type: r.Type}
+			if r.Error != nil {
+				l.Code = r.Error.Code
+			}
 			if r.Lifecycle != nil {
 				l.Rejection, l.Previous, l.Hash = r.Lifecycle.Rejection, r.Lifecycle.PreviousPolicyHash, r.Lifecycle.PolicyHash
 				if r.Lifecycle.BundleVersion != nil {
@@ -279,6 +282,7 @@ type syncJSON struct {
 	BundleFetchedAt string `json:"bundle_fetched_at"`
 	PolicyHash      string `json:"policy_hash"`
 	LastSuccessAt   string `json:"last_success_at"`
+	MembershipAt    string `json:"last_membership_success_at"`
 	Backoff         struct {
 		Failures      int    `json:"failures"`
 		NextAttemptAt string `json:"next_attempt_at"`
@@ -352,6 +356,9 @@ func TestSyncConformanceRejections(t *testing.T) {
 			if s := h.state(); s.LastError == nil || !strings.Contains(*s.LastError, v.Expect.Rejection) {
 				t.Fatalf("last_error = %v", s.LastError)
 			}
+			if s := h.state(); s.LastSuccessAt != "" {
+				t.Fatalf("a rejected run recorded last_success_at %s", s.LastSuccessAt)
+			}
 		})
 	}
 	for _, r := range []bundle.Rejection{bundle.SchemaInvalid, bundle.TooLarge, bundle.UnknownKey, bundle.SignatureInvalid, bundle.OrgMismatch, bundle.DeviceMismatch, bundle.MembershipExpired, bundle.Rollback, bundle.HashMismatch, bundle.UnsupportedVersion, bundle.PolicyInvalid} {
@@ -412,6 +419,10 @@ func TestSyncConditionalFetch(t *testing.T) {
 	if diff := cmp.Diff([]string{`GET /v1/device/membership "m1"`}, h.fake.seen()); diff != "" {
 		t.Fatalf("requests (-want +got):\n%s", diff)
 	}
+	// A 304 confirms the held membership: the clock of policy.max_age_hours moves on.
+	if s := h.state(); s.MembershipAt != now.Format(stampLayout) {
+		t.Fatalf("last_membership_success_at after a 304 = %q", s.MembershipAt)
+	}
 	if err := h.sync("timer", now.Add(301*time.Second), serveBoth(notModified(), notModified())); err != nil {
 		t.Fatal(err)
 	}
@@ -460,8 +471,27 @@ func TestSyncKeyRotation(t *testing.T) {
 		t.Fatal("a key set signed by the pinned key did not replace the pinned set")
 	}
 
+	// A rotation that drops the key of the held documents: the next run still reaches Control and takes
+	// documents signed by the new key.
 	h = newSyncHome(t, v.KeySet, membership, v.Envelope, `{"last_bundle_check_at":"2026-11-22T14:59:00.000Z"}`)
 	m := payloadOf[bundle.Membership](t, membership)
+	m.KeySet = sealWith(t, kidPinned, sign.KeySetPayloadType, keySetOf(t, kidNext))
+	if err := h.sync("timer", now, serveBoth(ok200(sealWith(t, kidPinned, bundle.MembershipPayloadType, m)), notModified())); err != nil {
+		t.Fatal(err)
+	}
+	m.KeySet = nil
+	b := payloadOf[bundle.Bundle](t, v.Envelope)
+	b.BundleVersion = 13
+	nextMembership, nextBundle := sealWith(t, kidNext, bundle.MembershipPayloadType, m), sealWith(t, kidNext, bundle.BundlePayloadType, b)
+	if err := h.sync("timer", now.Add(time.Minute), serveBoth(ok200(nextMembership), ok200(nextBundle))); err != nil {
+		t.Fatalf("Sync after the rotation = %v", err)
+	}
+	if !bytes.Equal(h.file("control/bundle.dsse.json"), nextBundle) || !bytes.Equal(h.file("control/membership.dsse.json"), nextMembership) {
+		t.Fatal("the documents signed by the new key were not taken after the rotation")
+	}
+
+	h = newSyncHome(t, v.KeySet, membership, v.Envelope, `{"last_bundle_check_at":"2026-11-22T14:59:00.000Z"}`)
+	m = payloadOf[bundle.Membership](t, membership)
 	m.KeySet = sealWith(t, kidStranger, sign.KeySetPayloadType, keySetOf(t, kidPinned, kidNext))
 	stranger := sealWith(t, kidPinned, bundle.MembershipPayloadType, m)
 	if err := h.sync("timer", now, serveBoth(ok200(stranger), notModified())); !errors.Is(err, ErrRejected) {
@@ -651,5 +681,85 @@ func TestSyncRecoversFromRetiredKey(t *testing.T) {
 	}
 	if held, err := ReadHeld(t.Context(), h.home); err != nil || held.Bundle == nil || held.Bundle.BundleVersion != 12 {
 		t.Fatalf("ReadHeld = %+v, %v", held, err)
+	}
+}
+
+// TestSyncReplacesBadHeldDocument holds a corrupted document, or one of another organisation or device signed by
+// a pinned key: it is not in force, and sync fetches and writes fresh documents instead of failing before Control.
+func TestSyncReplacesBadHeldDocument(t *testing.T) {
+	vs := syncVectors(t)
+	v := vs["BV-01"]
+	membership := []byte(vs["BV-04"].Envelope)
+	foreignBundle := payloadOf[bundle.Bundle](t, v.Envelope)
+	foreignBundle.OrgID, foreignBundle.BundleVersion = "org_01jcz8p4m2n6q8r0s2t4v6w8x1", heldBundleVersion
+	foreignMembership := payloadOf[bundle.Membership](t, membership)
+	foreignMembership.DeviceID = "dev_01jd3m9x7k2q4w8e6r5t1y0v9y"
+	for _, tc := range []struct {
+		name               string
+		membership, bundle []byte
+	}{
+		{"corrupted bundle", membership, []byte("{not a bundle")},
+		{"corrupted membership", []byte("\x00"), heldBundle(t, vs)},
+		{"bundle of another organisation", membership, sealWith(t, kidPinned, bundle.BundlePayloadType, foreignBundle)},
+		{"membership of another device", sealWith(t, kidPinned, bundle.MembershipPayloadType, foreignMembership), heldBundle(t, vs)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newSyncHome(t, v.KeySet, tc.membership, tc.bundle, "")
+			if _, err := ReadHeld(t.Context(), h.home); err == nil {
+				t.Fatal("ReadHeld accepted the bad held document")
+			}
+			if err := h.sync("timer", at(t, v.Now), serveBoth(ok200(membership), ok200(v.Envelope))); err != nil {
+				t.Fatalf("Sync = %v", err)
+			}
+			if !bytes.Equal(h.file("control/bundle.dsse.json"), v.Envelope) || !bytes.Equal(h.file("control/membership.dsse.json"), membership) {
+				t.Fatal("the bad held document was not replaced")
+			}
+			if held, err := ReadHeld(t.Context(), h.home); err != nil || held.Bundle == nil || held.Bundle.BundleVersion != 12 {
+				t.Fatalf("ReadHeld = %+v, %v", held, err)
+			}
+		})
+	}
+}
+
+// TestSyncStatusFailures covers the remaining answers of guard-runtime §14.4: another 4xx is logged as guard.error
+// and retried with back-off, a Retry-After date is honoured, and 403 device.revoked stops without back-off.
+func TestSyncStatusFailures(t *testing.T) {
+	vs := syncVectors(t)
+	v := vs["BV-01"]
+	now := at(t, v.Now)
+	newHome := func() *syncHome {
+		return newSyncHome(t, v.KeySet, []byte(vs["BV-04"].Envelope), v.Envelope, `{"last_bundle_check_at":"2026-11-22T14:59:00.000Z"}`)
+	}
+
+	h := newHome()
+	if err := h.sync("timer", now, serveBoth(reply{status: 404, body: []byte("not here")}, notModified())); err == nil {
+		t.Fatal("a 404 reported success")
+	}
+	if diff := cmp.Diff([]logged{{Type: string(event.TypeError), Code: "sync.http_404"}}, h.logs); diff != "" {
+		t.Fatalf("events (-want +got):\n%s", diff)
+	}
+	if s := h.state(); s.Backoff.Failures != 1 || s.LastError == nil || *s.LastError != "sync.http_404" || s.LastSuccessAt != "" {
+		t.Fatalf("sync.json = %+v", s)
+	}
+
+	h = newHome()
+	later := http.Header{"Retry-After": {now.Add(10 * time.Minute).Format(http.TimeFormat)}}
+	if err := h.sync("timer", now, serveBoth(reply{status: 503, header: later}, notModified())); err == nil {
+		t.Fatal("a 503 reported success")
+	}
+	if s := h.state(); s.Backoff.NextAttemptAt != now.Add(10*time.Minute).Format(stampLayout) || len(h.logs) != 0 {
+		t.Fatalf("back-off after a Retry-After date = %+v, events %+v", s.Backoff, h.logs)
+	}
+
+	h = newHome()
+	revoked := reply{status: 403, body: []byte(`{"code":"device.revoked"}`)}
+	if err := h.sync("timer", now, serveBoth(revoked, notModified())); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("Sync = %v, want ErrRevoked", err)
+	}
+	if s := h.state(); s.LastError == nil || *s.LastError != "sync.revoked" || s.Backoff.Failures != 0 || len(h.logs) != 0 {
+		t.Fatalf("sync.json = %+v, events %+v", s, h.logs)
+	}
+	if err := h.sync("manual", now.Add(time.Minute), serveBoth(notModified(), notModified())); !errors.Is(err, ErrRevoked) || len(h.fake.seen()) != 1 {
+		t.Fatalf("Sync of a revoked device = %v, requests %v", err, h.fake.seen())
 	}
 }

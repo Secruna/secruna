@@ -352,6 +352,56 @@ func TestStatusText(t *testing.T) {
 	}
 }
 
+// TestStatusDeviceLines renders the device and Control lines from the enrolment, not from the policy: an enrolled
+// device without a readable bundle says so, keeps the sync error, and its unreadable policy is not assessed.
+func TestStatusDeviceLines(t *testing.T) {
+	version, fetched := int64(13), "2026-11-22T14:30:02.118Z"
+	unreadable := "the Control bundle cannot be read or compiled"
+	for _, tc := range []struct {
+		name     string
+		enrolled bool
+		policy   func(PolicyStatus) PolicyStatus
+		want     []string
+		failed   bool
+	}{
+		{"not enrolled", false, func(p PolicyStatus) PolicyStatus { return p }, []string{"device        not enrolled\n"}, false},
+		{
+			"enrolled without a bundle", true, func(p PolicyStatus) PolicyStatus { p.SyncError = "sync.network"; return p },
+			[]string{"device        enrolled\n", "control       no verified bundle held\n", "last sync error: sync.network\n"},
+			false,
+		},
+		{"enrolled, bundle unreadable", true, func(PolicyStatus) PolicyStatus {
+			return PolicyStatus{LastError: &unreadable, SyncError: "bundle rejected: rollback"}
+		}, []string{"policy        not assessed (" + unreadable + ")\n", "device        enrolled\n", "control       no verified bundle held\n", "last sync error: bundle rejected: rollback\n"}, true},
+		{"enrolled with a bundle", true, func(p PolicyStatus) PolicyStatus {
+			p.Source, p.BundleVersion, p.BundleFetchedAt, p.HookEnforced = "control", &version, &fetched, true
+			return p
+		}, []string{"device        enrolled\n", "control       bundle 13, fetched 10 min ago · membership valid until —\n"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := statusInstalls(t, "ok")
+			o := f.options(nil)
+			local := o.Policy
+			o.Policy = func(ctx context.Context) PolicyStatus { return tc.policy(local(ctx)) }
+			o.Enrolled = tc.enrolled
+			s := BuildStatus(t.Context(), o)
+			text := RenderStatus(s)
+			for _, w := range tc.want {
+				if !strings.Contains(text, w) {
+					t.Errorf("text form lacks %q:\n%s", w, text)
+				}
+			}
+			if s.Device.Enrolled != tc.enrolled || s.Failed() != tc.failed {
+				t.Errorf("enrolled %t, failed %t", s.Device.Enrolled, s.Failed())
+			}
+			raw, _ := s.JSON()
+			if err := validateGuardStatus(raw); err != nil {
+				t.Errorf("does not validate: %v\n%s", err, raw)
+			}
+		})
+	}
+}
+
 func TestIsDigest(t *testing.T) {
 	good := "sha256:" + strings.Repeat("0123456789abcdef", 4)
 	for in, want := range map[string]bool{

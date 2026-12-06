@@ -25,6 +25,7 @@ import (
 	"github.com/secruna/secruna/pkg/event"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/policy/bundle"
+	"github.com/secruna/secruna/pkg/schema"
 	"github.com/secruna/secruna/pkg/sign"
 )
 
@@ -110,6 +111,7 @@ type backoff struct {
 // fetchFailure is a transport failure that ends the run with back-off.
 type fetchFailure struct {
 	code       string
+	status     int // the HTTP status; 0 for a transport failure
 	retryAfter time.Duration
 }
 
@@ -172,24 +174,32 @@ func Sync(ctx context.Context, cfg SyncConfig) (err error) {
 		}
 	}
 	var failure *fetchFailure
+	var logErr error
 	switch {
 	case errors.As(fetchErr, &failure):
 		st.Backoff.Failures++
 		delay := time.Duration(float64(min(30*time.Minute, 30*time.Second*time.Duration(math.Pow(2, float64(min(st.Backoff.Failures-1, 16)))))) * (0.5 + 0.5*cfg.Jitter()))
 		st.Backoff.NextAttemptAt = now.Add(max(delay, failure.retryAfter)).Format(syncStamp)
 		st.LastError = ptr(failure.code)
-	case fetchErr == nil || (sendErr == nil && errors.Is(fetchErr, ErrRejected)):
-		st.Backoff = backoff{}
-		st.LastSuccessAt = now.Format(syncStamp)
-		if fetchErr == nil {
-			st.LastError = nil
+		if failure.status >= 400 && failure.status < 500 && failure.status != 408 && failure.status != 429 {
+			// Any other 4xx is logged as guard.error and retried with the same back-off (§14.4).
+			logErr = cfg.Log(ctx, func(env event.Envelope) (event.Record, error) {
+				return event.NewError(env, schema.EventError{Code: failure.code})
+			})
 		}
+	case fetchErr == nil:
+		st.Backoff, st.LastError = backoff{}, nil
+		st.LastSuccessAt = now.Format(syncStamp)
+	case sendErr == nil && errors.Is(fetchErr, ErrRejected):
+		// Control answered, so the back-off ends; a rejected document is not a success, and last_success_at
+		// stays at the last run that applied or confirmed everything.
+		st.Backoff = backoff{}
 	case errors.Is(fetchErr, ErrRevoked):
 		st.LastError = ptr("sync.revoked")
 	default:
 		st.LastError = ptr("sync.local")
 	}
-	return errors.Join(fetchErr, housekeeping(run, cfg), writeSync(ctx, cfg.Home, st, now))
+	return errors.Join(fetchErr, logErr, housekeeping(run, cfg), writeSync(ctx, cfg.Home, st, now))
 }
 
 func ptr(s string) *string { return &s }
@@ -240,6 +250,12 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 	if err != nil {
 		return err
 	}
+	serverNow := now.Add(time.Duration(client.offset) * time.Millisecond).Format(syncStamp)
+	if status == 304 && etag != "" {
+		// Control confirmed the held membership, which is valid for more than an hour: the clock of
+		// policy.max_age_hours (§14.5) moves on as for a fresh document.
+		st.LastMembershipSuccessAt = serverNow
+	}
 	if status == 200 {
 		res, r := bundle.Verify(body, bundle.MembershipPayloadType, pinned, nil, identity, now)
 		if r != "" {
@@ -263,7 +279,7 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 			held.Membership = res.Membership
 			identity.TeamIDs = teamIDs(res.Membership)
 			st.MembershipEtag = header.Get("ETag")
-			st.LastMembershipSuccessAt = now.Add(time.Duration(client.offset) * time.Millisecond).Format(syncStamp)
+			st.LastMembershipSuccessAt = serverNow
 		}
 	}
 
@@ -386,7 +402,7 @@ func (c *Client) fetch(ctx context.Context, path, etag string) (int, http.Header
 
 // failure is the back-off failure of an HTTP status, with its Retry-After (at most a day).
 func (c *Client) failure(status int, header http.Header) *fetchFailure {
-	failure := &fetchFailure{code: "sync.http_" + strconv.Itoa(status)}
+	failure := &fetchFailure{code: "sync.http_" + strconv.Itoa(status), status: status}
 	if s, e := strconv.Atoi(header.Get("Retry-After")); e == nil && s > 0 {
 		failure.retryAfter = time.Duration(min(s, 86400)) * time.Second
 	} else if t, e := http.ParseTime(header.Get("Retry-After")); e == nil {
@@ -396,7 +412,10 @@ func (c *Client) failure(status int, header http.Header) *fetchFailure {
 }
 
 // ReadHeld reads the held bundle and membership and the sync state. The documents were verified before they
-// were written; their signatures are checked again against the pinned key set so that a replaced file is refused.
+// were written; their signatures (purpose and validity, sign.Accept), organisation and device are checked again so
+// that a replaced file is refused. A held document that fails any check, or cannot be read, wraps
+// errHeldUnverified: it is not in force, and sync fetches a replacement. An expired membership stays in force for
+// stage selection (guard-runtime §14.5).
 func ReadHeld(ctx context.Context, home string) (Held, error) {
 	var h Held
 	device, err := ReadDevice(ctx, home)
@@ -415,17 +434,21 @@ func ReadHeld(ctx context.Context, home string) (Held, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if err != nil {
-			return Held{}, err
+		var payload []byte
+		if err == nil {
+			var env *sign.Envelope
+			if env, err = sign.ParseEnvelope(data); err == nil && env.PayloadType() == doc.payloadType {
+				payload, _, err = sign.Accept(env, pinned)
+			} else {
+				err = errHeldUnverified
+			}
 		}
-		env, err := sign.ParseEnvelope(data)
-		if err != nil || env.PayloadType() != doc.payloadType {
-			return Held{}, fmt.Errorf("controlclient: held %s unreadable", filepath.Base(doc.name))
-		}
-		payload, _, err := sign.Accept(env, pinned)
 		if err != nil || json.Unmarshal(payload, doc.into) != nil {
 			return Held{}, fmt.Errorf("%w: %s", errHeldUnverified, filepath.Base(doc.name))
 		}
+	}
+	if (h.Bundle != nil && h.Bundle.OrgID != device.OrgID) || (h.Membership != nil && (h.Membership.OrgID != device.OrgID || h.Membership.DeviceID != device.DeviceID)) {
+		return Held{}, fmt.Errorf("%w: another organisation or device", errHeldUnverified)
 	}
 	if h.Bundle != nil {
 		var teams []string
@@ -434,7 +457,7 @@ func ReadHeld(ctx context.Context, home string) (Held, error) {
 		}
 		sel, ok := bundle.Select(h.Bundle, teams)
 		if !ok {
-			return Held{}, errors.New("controlclient: held bundle has no stage")
+			return Held{}, fmt.Errorf("%w: held bundle has no stage", errHeldUnverified)
 		}
 		h.Stage = &sel
 	}

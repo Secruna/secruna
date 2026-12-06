@@ -179,6 +179,9 @@ type StatusOptions struct {
 	Tamper     func(ctx context.Context) ([]TamperFinding, error)
 	Exceptions func(ctx context.Context) (ExceptionCounts, error)
 	Pause      func(ctx context.Context) (*PauseStatus, error)
+	// Enrolled reports that the device is enrolled with Control (control/device.json is present), whether or
+	// not it holds a readable bundle.
+	Enrolled bool
 }
 
 // statusManifest is the part of secruna.applied/v1 that status reads.
@@ -204,6 +207,7 @@ func BuildStatus(ctx context.Context, o StatusOptions) Status {
 	now := o.Now().UTC()
 	s := Status{Schema: statusSchema, GeneratedAt: now.Format(stampLayout), SecrunaVersion: cmp.Or(o.Version, "0.0.0-dev"), now: now}
 	s.Policy = policyOf(ctx, o)
+	s.Device.Enrolled = o.Enrolled
 	findings, tamperErr := []TamperFinding(nil), errors.New("not assessed")
 	if o.Tamper != nil {
 		findings, tamperErr = o.Tamper(ctx)
@@ -283,9 +287,13 @@ func policyOf(ctx context.Context, o StatusOptions) PolicyStatus {
 	p := o.Policy(ctx)
 	switch {
 	case p.LastError != nil:
-		return unknown(*p.LastError)
+		u := unknown(*p.LastError)
+		u.SyncError = p.SyncError
+		return u
 	case !isDigest(p.PolicyHash) || (p.Mode != "observe" && p.Mode != "enforce") || (p.Source != "local" && p.Source != "control"):
-		return unknown("the policy state is not readable")
+		u := unknown("the policy state is not readable")
+		u.SyncError = p.SyncError
+		return u
 	}
 	if p.Layers == nil {
 		p.Layers = []LayerStatus{}
@@ -516,7 +524,9 @@ func RenderStatus(s Status) string {
 			map[bool]string{true: " (" + l.State + ")"}[l.State == "invalid" || l.State == "expired"])
 	}
 	line("layers", "%s", cmp.Or(strings.Join(layers, "   "), "—"))
-	if p.Source == "control" && p.LastError == nil && p.BundleVersion != nil {
+	held := p.Source == "control" && p.LastError == nil && p.BundleVersion != nil
+	switch {
+	case held:
 		line("device", "enrolled")
 		fetched, until := "fetched —", "—"
 		if p.BundleFetchedAt != nil {
@@ -531,11 +541,15 @@ func RenderStatus(s Status) string {
 		if !p.HookEnforced {
 			line("", "held bundle not yet enforced: hook decisions use the local policy layers")
 		}
-		if p.SyncError != "" {
-			line("", "last sync error: %s", clean(p.SyncError))
-		}
-	} else {
+	case s.Device.Enrolled:
+		// Enrolled, but no bundle that verifies and compiles: say so rather than "not enrolled".
+		line("device", "enrolled")
+		line("control", "no verified bundle held")
+	default:
 		line("device", "not enrolled")
+	}
+	if (held || s.Device.Enrolled) && p.SyncError != "" {
+		line("", "last sync error: %s", clean(p.SyncError))
 	}
 	b.WriteString("\n")
 	tw := tabwriter.NewWriter(&b, 0, 0, 3, ' ', 0)

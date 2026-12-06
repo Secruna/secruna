@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/secruna/secruna/internal/controlclient"
 	"github.com/secruna/secruna/internal/guard"
 	"github.com/secruna/secruna/internal/guard/apply"
 	"github.com/secruna/secruna/internal/guard/compile"
@@ -95,8 +96,9 @@ func statusOptions(home, version string) doctor.StatusOptions {
 }
 
 func statusOptionsAt(home, version string, now func() time.Time) doctor.StatusOptions {
+	_, enrolled := os.Stat(filepath.Join(home, "control", "device.json")) // unexaminable counts as enrolled, as deviceTimer
 	return doctor.StatusOptions{
-		Home: home, Version: version, Now: now, Tested: testedVersions(),
+		Home: home, Version: version, Now: now, Tested: testedVersions(), Enrolled: !errors.Is(enrolled, os.ErrNotExist),
 		Policy: func(ctx context.Context) doctor.PolicyStatus { return statusPolicy(ctx, home) },
 		Gaps: func(target, v string) []string {
 			c, err := compile.Capabilities(target, v)
@@ -178,10 +180,14 @@ func statusPolicy(ctx context.Context, home string) doctor.PolicyStatus {
 			name = doc.Name
 		}
 	}
-	return doctor.PolicyStatus{
+	p := doctor.PolicyStatus{
 		Name: name, PolicyHash: c.PolicyHash, Mode: string(c.PolicyMode), Source: "local",
 		Layers: []doctor.LayerStatus{statusRepoLayer(ctx, home), {Layer: "user", State: "active"}},
 	}
+	if held, err := controlclient.ReadHeld(ctx, home); err == nil { // enrolled, no bundle yet: the last sync error
+		p.SyncError = held.LastError
+	}
+	return p
 }
 
 // statusRepoLayer is the repository layer of the working directory with its trust state.
