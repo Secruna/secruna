@@ -26,9 +26,6 @@ var ErrUploadTooLarge = errors.New("report: the upload is larger than 5 MiB; sca
 // An unknown rule returns none, so its evidence does not leave the machine.
 type UploadFields func(ruleID string) []string
 
-// clientScanID is a UUIDv7 in its lowercase text form.
-var clientScanID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-
 // modifierFields are the members of a severity modifier that are uploaded;
 // the free-text note is not.
 var modifierFields = []string{"modifier", "from", "to"} //nolint:gochecknoglobals // immutable allow-list
@@ -87,6 +84,9 @@ func UploadProjection(res schema.Result, fields UploadFields) (schema.Result, er
 // result an upload projection that validates against secruna.scan/v1, and
 // the body at most MaxUploadBytes (ErrUploadTooLarge otherwise).
 func UploadRequest(id string, projection schema.Result) ([]byte, error) {
+	// client_scan_id is a UUIDv7 in its lowercase text form. Built on use, not at
+	// initialisation (guard-runtime §2.1 rule 3).
+	clientScanID := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 	if !clientScanID.MatchString(id) {
 		return nil, fmt.Errorf("%w: client_scan_id is not a UUIDv7", ErrInvalid)
 	}

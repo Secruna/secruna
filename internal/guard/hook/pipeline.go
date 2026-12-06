@@ -234,7 +234,14 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		f.snapshot.Store(nil)
 	})
 	known.prepare(ctx)
-	call := event.Call{Client: a.Client, ClientVersion: a.ClientVersion, NativeEvent: a.NativeEvent, NativeTool: a.NativeTool, ToolUseID: a.ToolUseID, Kind: a.Kind, SessionID: a.Session.ID, SessionMode: a.Session.Mode, SessionModeSource: a.Session.ModeSource, ClientPermissionMode: a.Session.ClientPermission, Secrets: a.Secrets, RepoRemote: a.Repo.Remote, CWD: a.CWD, RepoRoot: a.Repo.Root}
+	call := event.Call{
+		Client: a.Client, ClientVersion: a.ClientVersion, NativeEvent: a.NativeEvent, NativeTool: a.NativeTool, ToolUseID: a.ToolUseID, Kind: a.Kind, SessionID: a.Session.ID, SessionMode: a.Session.Mode, SessionModeSource: a.Session.ModeSource, ClientPermissionMode: a.Session.ClientPermission, Secrets: a.Secrets, RepoRemote: a.Repo.Remote,
+		// The hashed record carries the path form of §8.4 (SEC-152); local.paths_abs keeps the absolute forms.
+		CWD: event.PathForm(env.Home, a.Repo.Root, a.CWD), RepoRoot: event.PathForm(env.Home, a.Repo.Root, a.Repo.Root),
+	}
+	if a.CWD != "" || a.Repo.Root != "" {
+		call.PathsAbs = &schema.PathsAbs{CWD: a.CWD, RepoRoot: a.Repo.Root}
+	}
 	if p.handling == handleLog {
 		out := postOutcome(ctx, appendRecord, envelope(), call, a.Fingerprint, p.result, p.durationMS)
 		if out.kind != "" {

@@ -163,6 +163,8 @@ type uploadHome struct {
 	control *eventsControl
 	ids     int
 	report  func(context.Context) (DeviceState, error)
+	// configure, when set, changes the configuration of each run after the defaults.
+	configure func(*SyncConfig)
 }
 
 func newUploadHome(t *testing.T, state string) *uploadHome {
@@ -246,6 +248,9 @@ func (h *uploadHome) run(reason string, now time.Time) error {
 			return err
 		}
 		return h.log.Append(ctx, rec)
+	}
+	if h.configure != nil {
+		h.configure(&cfg)
 	}
 	return Sync(h.t.Context(), cfg)
 }

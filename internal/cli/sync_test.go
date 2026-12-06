@@ -295,6 +295,57 @@ func TestStatusUnreadableHeldBundle(t *testing.T) {
 	}
 }
 
+// TestSyncDryRunShow (SEC-153): sync --dry-run --show prints the requests of the next sync as
+// one JSON document, loads no device key and makes no connection; either flag alone is a usage
+// error.
+func TestSyncDryRunShow(t *testing.T) {
+	keyset, _ := syncVectorEnvelopes(t)
+	home := filepath.Join(statusHome(t), ".secruna")
+	pub, _ := ed25519.NewKeyFromSeed(make([]byte, 32)).Public().(ed25519.PublicKey)
+	if err := controlclient.SaveDevice(t.Context(), home, controlclient.Device{
+		Schema: "secruna.device/v1", DeviceID: "dev_01jd3m9x7k2q4w8e6r5t1y0v9z", OrgID: "org_01jcz8p4m2n6q8r0s2t4v6w8x0", OrgName: "acme",
+		User: "Alice", ControlURL: "https://control.example.com", KeyStorage: "file", PublicKey: base64.StdEncoding.EncodeToString(pub),
+		Keyset: keyset, Label: "acme", SyncTimer: "declined", EnrolledAt: "2026-11-22T14:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	connections := 0
+	ctx := withSyncDeps(t.Context(), syncDeps{
+		now:    func() time.Time { return time.Date(2026, 11, 22, 15, 0, 0, 0, time.UTC) },
+		jitter: func() float64 { return 0 },
+		key: func(context.Context) (ed25519.PrivateKey, error) {
+			t.Error("the dry run loaded the device key")
+			return nil, errors.New("no key")
+		},
+		transport: syncRoundTrip(func(*http.Request) (*http.Response, error) {
+			connections++
+			return nil, errors.New("no route to host")
+		}),
+	})
+	for _, args := range [][]string{{"--dry-run"}, {"--show"}} {
+		var stdout, stderr bytes.Buffer
+		if code := Run(ctx, append([]string{"sync", "--home", home}, args...), &stdout, &stderr, Build{Version: "0.1.0"}); code != ExitUsage {
+			t.Errorf("sync %v: exit %d, want %d", args, code, ExitUsage)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Run(ctx, []string{"sync", "--home", home, "--dry-run", "--show"}, &stdout, &stderr, Build{Version: "0.1.0"}); code != ExitOK {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	var shown struct {
+		Requests []struct {
+			Method, Path string
+			Body         json.RawMessage
+		} `json:"requests"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &shown); err != nil || len(shown.Requests) == 0 || shown.Requests[0].Path != "/v1/device/membership" {
+		t.Fatalf("printed %q (%v), want the requests of the next sync", stdout.String(), err)
+	}
+	if connections != 0 {
+		t.Errorf("%d connections, want none", connections)
+	}
+}
+
 // guardEvents returns the records of type typ in the local event log of home, in order.
 func guardEvents(t *testing.T, home, typ string) []schema.Event {
 	t.Helper()

@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -48,16 +49,27 @@ func withSyncDeps(ctx context.Context, d syncDeps) context.Context {
 // newSync is secruna sync (guard-runtime §14.4): fetch, verify and apply the membership and the bundle.
 func newSync(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) *cobra.Command {
 	var reason, home string
-	var background bool
+	var background, dryRun, show bool
 	c := &cobra.Command{
 		Use:   "sync",
 		Short: "Fetch, verify and apply the signed membership and policy bundle from Control",
 		Long: "Fetches the membership document and, when due, the policy bundle from Control, verifies both against the\n" +
 			"pinned key set and applies them. A document that fails verification is not applied: the held one stays in\n" +
 			"force. Exits 0 at once when another sync is running; exits 1 when Control could not be reached or a document\n" +
-			"was rejected.",
+			"was rejected.\n\n" +
+			"With --dry-run --show it prints, as one JSON document, the requests the next sync would send instead of\n" +
+			"sending them: {\"requests\":[{\"method\",\"path\",\"body\"}]}.",
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
+			if dryRun != show {
+				_, _ = io.WriteString(stderr, "secruna sync: --dry-run and --show are used together\n")
+				*code = ExitUsage
+				return nil
+			}
+			if dryRun {
+				*code = runSyncDryRun(ctx, cmp.Or(home, secrunaHome()), reason, stdout, stderr, b)
+				return nil
+			}
 			*code = runSync(ctx, cmp.Or(home, secrunaHome()), reason, stdout, stderr, b)
 			return nil
 		},
@@ -65,13 +77,58 @@ func newSync(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) 
 	c.Flags().StringVar(&reason, "reason", "manual", "Why the sync runs: hook, session_start, immediate, timer, manual or login")
 	c.Flags().StringVar(&home, "home", "", "Secruna home directory (default ~/.secruna)")
 	c.Flags().BoolVar(&background, "background", false, "Run without output, as started by the hook or the scheduled job")
+	c.Flags().BoolVar(&dryRun, "dry-run", false, "With --show: send nothing and change nothing")
+	c.Flags().BoolVar(&show, "show", false, "With --dry-run: print the requests the next sync would send, as JSON")
 	return c
 }
 
+// runSyncDryRun is secruna sync --dry-run --show: the requests of the next sync on stdout, nothing sent.
+func runSyncDryRun(ctx context.Context, home, reason string, stdout, stderr io.Writer, b Build) int {
+	cfg, ok := syncConfig(ctx, home, reason, stderr, b)
+	if !ok {
+		return ExitUsage
+	}
+	out, err := controlclient.DryRun(ctx, cfg)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "secruna sync: %v\n", err)
+		return ExitFindings
+	}
+	_, _ = stdout.Write(out)
+	return ExitOK
+}
+
+// userIdentity returns the home directory and the user name of the account running this process, as
+// the hook reads them; empty values when the account cannot be read (the upload then sends nothing).
+func userIdentity() (home, name string) {
+	account, err := user.Current()
+	if err != nil {
+		return "", ""
+	}
+	return account.HomeDir, account.Username
+}
+
 func runSync(ctx context.Context, home, reason string, _, stderr io.Writer, b Build) int {
+	cfg, ok := syncConfig(ctx, home, reason, stderr, b)
+	if !ok {
+		return ExitUsage
+	}
+	err := controlclient.Sync(ctx, cfg)
+	switch {
+	case err == nil || errors.Is(err, controlclient.ErrSyncBusy):
+		return ExitOK
+	case errors.Is(err, controlclient.ErrRejected):
+		_, _ = io.WriteString(stderr, "secruna sync: a fetched document failed verification; the held policy stays in force\n")
+	default:
+		_, _ = fmt.Fprintf(stderr, "secruna sync: %v\n", err)
+	}
+	return ExitFindings
+}
+
+// syncConfig builds the configuration of a sync run; false after a usage error was written.
+func syncConfig(ctx context.Context, home, reason string, stderr io.Writer, b Build) (controlclient.SyncConfig, bool) {
 	if home == "" || !slices.Contains([]string{"hook", "session_start", "immediate", "timer", "manual", "login"}, reason) {
 		_, _ = io.WriteString(stderr, "secruna sync: no home directory or an unknown --reason\n")
-		return ExitUsage
+		return controlclient.SyncConfig{}, false
 	}
 	version := cmp.Or(strings.TrimPrefix(b.Version, "v"), "0.0.0-dev")
 	d, _ := ctx.Value(syncDepsKey{}).(syncDeps)
@@ -91,8 +148,10 @@ func runSync(ctx context.Context, home, reason string, _, stderr io.Writer, b Bu
 		}
 	}
 	guardVersion, _, _ := strings.Cut(version, "-")
-	err := controlclient.Sync(ctx, controlclient.SyncConfig{
+	userHome, userName := userIdentity()
+	return controlclient.SyncConfig{
 		Home: home, Version: version, OS: runtime.GOOS, Arch: runtime.GOARCH, Reason: reason, GuardVersion: guardVersion,
+		UserHome: userHome, UserName: userName,
 		Now: d.now, Jitter: d.jitter, Key: d.key, Transport: d.transport, Builtin: mustBuiltin(),
 		Log: func(ctx context.Context, build func(event.Envelope) (event.Record, error)) error {
 			return appendGuardEvent(ctx, home, version, d.now, build)
@@ -106,16 +165,7 @@ func runSync(ctx context.Context, home, reason string, _, stderr io.Writer, b Bu
 		},
 		FlushLog:     func(context.Context) error { return flushNewestLog(home) },
 		Housekeeping: func(ctx context.Context) error { syncTamperCheck(ctx, home, version, d.now); return nil },
-	})
-	switch {
-	case err == nil || errors.Is(err, controlclient.ErrSyncBusy):
-		return ExitOK
-	case errors.Is(err, controlclient.ErrRejected):
-		_, _ = io.WriteString(stderr, "secruna sync: a fetched document failed verification; the held policy stays in force\n")
-	default:
-		_, _ = fmt.Fprintf(stderr, "secruna sync: %v\n", err)
-	}
-	return ExitFindings
+	}, true
 }
 
 // syncTamperCheck is the tamper check of housekeeping (guard-runtime §14.4 step 8, §10.4); its findings are logged

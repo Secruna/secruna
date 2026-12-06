@@ -13,9 +13,13 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/pkg/event"
@@ -32,6 +36,7 @@ const (
 	maxBatches      = 40
 	stateInterval   = 15 * time.Minute
 	recheckReason   = "redaction_recheck"
+	pathReason      = "path_recheck"
 )
 
 // batchGap and skipEntry are the element types of EventUpload.Gaps and EventUpload.Skipped.
@@ -80,6 +85,11 @@ func upload(ctx context.Context, cfg SyncConfig, client *Client, st *syncState, 
 		st.UploadGaps = append(st.UploadGaps, batchGap{FromSeq: st.UploadedThroughSeq + 1, ToSeq: first.Seq - 1, Count: first.Seq - 1 - st.UploadedThroughSeq, LastHash: first.PrevHash, Reason: "retention"})
 		st.UploadedThroughSeq = first.Seq - 1
 	}
+	// The path re-check (§14.4.1 step 3a) needs the home directory and the user name: without
+	// them nothing is sent.
+	if cfg.UserHome == "" || cfg.UserName == "" {
+		return queue, errors.New("controlclient: user identity unavailable")
+	}
 	if queue, err = dropOldest(ctx, cfg, st, queue, now); err != nil {
 		return queue, err
 	}
@@ -97,7 +107,7 @@ func upload(ctx context.Context, cfg SyncConfig, client *Client, st *syncState, 
 		if p := st.UploadBatch; p != nil && p.FirstSeq == queue[0].Seq {
 			through, key = p.LastSeq, p.Key
 		}
-		b, n := buildBatch(cfg.ChainID, queue, size, through, maxDetail, st.UploadGaps)
+		b, n := buildBatch(cfg.ChainID, queue, size, through, maxDetail, st.UploadGaps, identity{cfg.UserHome, cfg.UserName})
 		if n == 0 {
 			break // the next record alone exceeds the batch byte limit
 		}
@@ -126,7 +136,7 @@ func upload(ctx context.Context, cfg SyncConfig, client *Client, st *syncState, 
 		st.UploadedThroughSeq, st.AcknowledgedThroughSeq, st.AcknowledgedThroughHash = queue[n-1].Seq, *ack.Seq, ack.Hash
 		st.UploadGaps, st.UploadBatch = nil, nil
 		for _, s := range b.Skipped { // R6: each withheld record is also recorded in the log
-			g := schema.Gap{FromSeq: s.Seq, ToSeq: s.Seq, Count: 1, LastHash: s.Hash, Reason: recheckReason}
+			g := schema.Gap{FromSeq: s.Seq, ToSeq: s.Seq, Count: 1, LastHash: s.Hash, Reason: s.Reason}
 			if err := cfg.Log(ctx, func(env event.Envelope) (event.Record, error) { return event.NewSyncGap(env, g) }); err != nil {
 				return queue[n:], err
 			}
@@ -174,9 +184,9 @@ func dropOldest(ctx context.Context, cfg SyncConfig, st *syncState, queue []even
 }
 
 // buildBatch takes up to size records from the front of queue, none after through, within 1 MiB of
-// serialised records. A record that admit refuses is listed in skipped. It returns the batch and the
-// number of queue entries it covers.
-func buildBatch(chainID string, queue []eventlog.Stored, size int, through int64, maxDetail string, gaps []batchGap) (EventUpload, int) {
+// serialised records. A record that admit refuses, or that still names the user (id.names), is listed
+// in skipped. It returns the batch and the number of queue entries it covers.
+func buildBatch(chainID string, queue []eventlog.Stored, size int, through int64, maxDetail string, gaps []batchGap, id identity) (EventUpload, int) {
 	b := EventUpload{Schema: "secruna.event-batch/v1", ChainID: chainID, Gaps: append([]batchGap{}, gaps...), Skipped: []skipEntry{}, Records: []UploadEvent{}}
 	used, n := 1024+256*len(gaps), 0
 	for _, r := range queue {
@@ -184,18 +194,22 @@ func buildBatch(chainID string, queue []eventlog.Stored, size int, through int64
 			break
 		}
 		ev, ok := admit(r.Line, maxDetail)
+		reason := recheckReason
 		cost := 128
 		var raw []byte
 		if ok {
 			raw, _ = json.Marshal(ev)
 			cost = len(raw) + 1
+			if id.names(raw) {
+				ok, reason, cost = false, pathReason, 128
+			}
 		}
 		if used+cost > maxBatchBytes {
 			break
 		}
 		used, n = used+cost, n+1
 		if !ok {
-			b.Skipped = append(b.Skipped, skipEntry{Seq: r.Seq, Hash: r.Hash, Reason: recheckReason})
+			b.Skipped = append(b.Skipped, skipEntry{Seq: r.Seq, Hash: r.Hash, Reason: reason})
 			continue
 		}
 		if len(b.Records) == 0 {
@@ -229,6 +243,67 @@ func admit(line []byte, maxDetail string) (UploadEvent, bool) {
 		return UploadEvent{}, false
 	}
 	return ev, true
+}
+
+// identity is the home directory and the operating-system user name of the path re-check.
+type identity struct{ home, user string }
+
+// names reports whether a string member of the serialised record raw contains the home directory
+// (case-insensitively, in either separator form) or the user name as a whole word: delimited by
+// characters other than letters and digits, so that "alice" matches "/Users/alice/x" and "alice-x" but
+// not "malice". A record that cannot be read is treated as naming the user.
+func (id identity) names(raw []byte) bool {
+	var tree any
+	if json.Unmarshal(raw, &tree) != nil {
+		return true
+	}
+	home := strings.ToLower(filepath.Clean(id.home))
+	user := strings.ToLower(id.user[strings.LastIndexAny(id.user, `\/`)+1:])
+	found := false
+	walkStrings(tree, func(s string) {
+		s = strings.ToLower(s)
+		if (len(home) > 1 && (strings.Contains(s, home) || strings.Contains(s, filepath.ToSlash(home)))) || hasWord(s, user) {
+			found = true
+		}
+	})
+	return found
+}
+
+// hasWord reports whether word occurs in s delimited by non-alphanumeric characters or the ends of s.
+func hasWord(s, word string) bool {
+	if word == "" {
+		return false
+	}
+	alnum := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+	for i := 0; ; {
+		j := strings.Index(s[i:], word)
+		if j < 0 {
+			return false
+		}
+		start, end := i+j, i+j+len(word)
+		before, _ := utf8.DecodeLastRuneInString(s[:start])
+		after, _ := utf8.DecodeRuneInString(s[end:])
+		if (start == 0 || !alnum(before)) && (end == len(s) || !alnum(after)) {
+			return true
+		}
+		i = start + 1
+	}
+}
+
+// walkStrings calls f with every string value of a decoded JSON tree.
+func walkStrings(v any, f func(string)) {
+	switch x := v.(type) {
+	case string:
+		f(x)
+	case map[string]any:
+		for _, m := range x {
+			walkStrings(m, f)
+		}
+	case []any:
+		for _, m := range x {
+			walkStrings(m, f)
+		}
+	}
 }
 
 func holdsSecret(v any, key string) bool {

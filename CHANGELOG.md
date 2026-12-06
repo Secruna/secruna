@@ -24,6 +24,7 @@ the precision table, the performance measurements and the known gaps.
 - `secruna mcp serve`: the read-only tools `list_findings` (filters by severity, rule and path; paging) and
   `explain_rule` (rule text from the embedded catalogue).
 - `make reproduce`: rebuilds a given version in a clean container and compares the result with its checksums file.
+- `secruna sync --dry-run --show` prints, as JSON, the requests the next sync would send, without sending them.
 
 ### Security
 
@@ -33,3 +34,6 @@ the precision table, the performance measurements and the known gaps.
 - `secruna guard apply` at system scope keeps emitted fragments inside the home directory of the invoking account.
 - The GitLab Code Quality report neutralises display control characters taken from scanned files.
 - `builtin/unguarded-agent` reads its flags from a versioned data file.
+- Guard writes `cwd` and `repo.root` of each event record relative to the repository root, with `~` under the home
+  directory, or absolute elsewhere; the absolute forms stay in the local-only member. `secruna sync` withholds a
+  record that still contains the home directory or the user name.

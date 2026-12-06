@@ -231,6 +231,7 @@ func newSyncHome(t *testing.T, keyset, membership, bundleEnv []byte, state strin
 func (h *syncHome) config(reason string) SyncConfig {
 	return SyncConfig{
 		Home: h.home, Version: "0.1.0", OS: "linux", Arch: "amd64", Reason: reason, GuardVersion: "0.1.0",
+		UserHome: "/home/acme-tester", UserName: "acme-tester",
 		Now:       func() time.Time { return h.now },
 		Jitter:    func() float64 { return h.jitter },
 		Key:       func(context.Context) (ed25519.PrivateKey, error) { return testKey(), nil },

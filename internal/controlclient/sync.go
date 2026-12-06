@@ -68,6 +68,10 @@ type SyncConfig struct {
 	State func(context.Context) (DeviceState, error)
 	// NewKey returns a new Idempotency-Key (a UUID); nil uses crypto/rand.
 	NewKey func() string
+	// UserHome and UserName are the home directory and the operating-system user name of the person
+	// running Guard. A record whose strings still contain either is withheld (path_recheck, §14.4.1
+	// step 3a); when either is empty no event batch is sent.
+	UserHome, UserName string
 }
 
 // Held is the verified state on the device: the held bundle with the stage selected for the held membership's
@@ -146,17 +150,12 @@ func Sync(ctx context.Context, cfg SyncConfig) (err error) {
 	run, cancel := context.WithTimeout(ctx, cmp.Or(cfg.Deadline, DefaultSyncDeadline))
 	defer cancel()
 
-	var st syncState
-	raw, err := readState(ctx, cfg.Home, "state/sync.json", true)
+	st, err := loadSync(ctx, cfg.Home)
 	if err != nil {
 		return err
 	}
-	if b, e := json.Marshal(raw); e != nil || json.Unmarshal(b, &st) != nil {
-		return errors.New("controlclient: invalid sync state")
-	}
 	now := cfg.Now().UTC()
-	next, _ := time.Parse(time.RFC3339Nano, st.Backoff.NextAttemptAt)
-	if now.Before(next) && !slices.Contains([]string{"manual", "login", "immediate"}, cfg.Reason) {
+	if backingOff(st, cfg.Reason, now) {
 		return errors.Join(housekeeping(run, cfg), writeSync(ctx, cfg.Home, st, now))
 	}
 	if cfg.FlushLog != nil && cfg.FlushLog(run) != nil {
@@ -204,6 +203,37 @@ func Sync(ctx context.Context, cfg SyncConfig) (err error) {
 }
 
 func ptr(s string) *string { return &s }
+
+// loadSync reads the members of state/sync.json that a run owns.
+func loadSync(ctx context.Context, home string) (syncState, error) {
+	var st syncState
+	raw, err := readState(ctx, home, "state/sync.json", true)
+	if err != nil {
+		return st, err
+	}
+	if b, e := json.Marshal(raw); e != nil || json.Unmarshal(b, &st) != nil {
+		return st, errors.New("controlclient: invalid sync state")
+	}
+	return st, nil
+}
+
+// backingOff is step 2 of §14.4: inside the back-off window only a manual, login or immediate run
+// contacts Control.
+func backingOff(st syncState, reason string, now time.Time) bool {
+	next, _ := time.Parse(time.RFC3339Nano, st.Backoff.NextAttemptAt)
+	return now.Before(next) && !slices.Contains([]string{"manual", "login", "immediate"}, reason)
+}
+
+// bundleDue is the condition of step 5 of §14.4 for the held documents.
+func bundleDue(held Held, st *syncState, reason string, now time.Time) bool {
+	interval := 300 * time.Second
+	if held.Membership != nil && held.Membership.Settings.PolicyFetchIntervalS > 0 {
+		interval = time.Duration(held.Membership.Settings.PolicyFetchIntervalS) * time.Second
+	}
+	lastCheck, e := time.Parse(time.RFC3339Nano, st.LastBundleCheckAt)
+	return e != nil || now.Sub(lastCheck) >= interval || slices.Contains([]string{"session_start", "manual", "login"}, reason) ||
+		held.Bundle == nil || (held.Membership != nil && held.Membership.BundleVersion > held.Bundle.BundleVersion)
+}
 
 func housekeeping(ctx context.Context, cfg SyncConfig) error {
 	if cfg.Housekeeping == nil {
@@ -285,13 +315,7 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 	}
 
 	// Step 5: the bundle when due.
-	interval := 300 * time.Second
-	if held.Membership != nil && held.Membership.Settings.PolicyFetchIntervalS > 0 {
-		interval = time.Duration(held.Membership.Settings.PolicyFetchIntervalS) * time.Second
-	}
-	lastCheck, e := time.Parse(time.RFC3339Nano, st.LastBundleCheckAt)
-	due := e != nil || now.Sub(lastCheck) >= interval || slices.Contains([]string{"session_start", "manual", "login"}, cfg.Reason) ||
-		held.Bundle == nil || (held.Membership != nil && held.Membership.BundleVersion > held.Bundle.BundleVersion)
+	due := bundleDue(held, st, cfg.Reason, now)
 	// compile selects the stage and compiles the effective policy; a failure keeps the held documents in force.
 	compile := func(h Held) (string, bool) {
 		if sel, ok := bundle.Select(h.Bundle, identity.TeamIDs); ok {

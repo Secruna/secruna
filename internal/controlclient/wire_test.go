@@ -5,14 +5,20 @@ package controlclient
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"reflect"
 	"sort"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/secruna/secruna/pkg/canon"
 	"github.com/secruna/secruna/pkg/event"
@@ -518,4 +524,188 @@ func TestMinimalWireRejectsStandardFields(t *testing.T) {
 	if _, err := ProjectEvent(raw); err == nil {
 		t.Fatal("minimal projection carries standard context")
 	}
+}
+
+// pathMarker is in the home directory, the user name and the host name of the tests below; it
+// must reach no request body.
+const pathMarker = "zq7marker"
+
+// TestUploadPathsCarryNoHomeOrUserName (SEC-152): records written in the path form of
+// guard-runtime §8.4 are sent unchanged, and the chain verifies on the server; a record that
+// still carries the home directory or the user name is withheld with reason path_recheck,
+// declared by its hash, and logged as a gap. No body contains the marker.
+func TestUploadPathsCarryNoHomeOrUserName(t *testing.T) {
+	user := "alice-" + pathMarker
+	home := "/home/" + user
+	repo := home + "/src/acme-app"
+	h := newUploadHome(t, "")
+	h.configure = func(cfg *SyncConfig) { cfg.UserHome, cfg.UserName = home, user }
+	now := epoch().Add(time.Hour)
+	write := func(cwd, root string, abs *schema.PathsAbs) {
+		t.Helper()
+		call := event.Call{Client: "claude-code", NativeEvent: "PreToolUse", NativeTool: "Bash", Kind: "shell", SessionModeSource: "default", Summary: "git status", CWD: cwd, RepoRoot: root, PathsAbs: abs}
+		d := schema.Decision{Decision: "auto", Enforced: true, Mode: "enforce", RuleID: "default/shell.read", Reason: "Reads local state only.", MatchedRules: []schema.MatchedRule{}, PolicyHash: "sha256:" + strings.Repeat("7", 64), SessionMode: "interactive", ActionFingerprint: "sha256:" + strings.Repeat("0", 64)}
+		rec, err := event.NewDecision(h.env(now, ""), call, d, event.Resolved{Resolution: "none", DurationMS: 9})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.appendRecord(rec)
+	}
+	// 1-3: the path form the hook writes: inside the repository, under home, elsewhere.
+	write(event.PathForm(home, repo, repo+"/cmd"), event.PathForm(home, repo, repo), &schema.PathsAbs{CWD: repo + "/cmd", RepoRoot: repo})
+	write(event.PathForm(home, "", home+"/notes"), "", &schema.PathsAbs{CWD: home + "/notes"})
+	write(event.PathForm(home, "", "/srv/build"), "", nil)
+	// 4-5: a record written before the path form, and one naming the user outside home.
+	write(home+"/legacy", home+"/legacy", nil)
+	write("/tmp/"+strings.ToUpper(user)+"/x", "", nil)
+	if err := h.run("timer", now); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	batches := h.control.seen()
+	if len(batches) == 0 {
+		t.Fatal("no batch sent")
+	}
+	var sent, skipped []int64
+	for _, b := range batches {
+		if bytes.Contains(bytes.ToLower(b.body), []byte(pathMarker)) {
+			t.Errorf("batch %d-%d carries the home directory or user name marker", b.first, b.last)
+		}
+		var up EventUpload
+		if err := json.Unmarshal(b.body, &up); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range up.Records {
+			sent = append(sent, r.Seq)
+		}
+		for _, s := range up.Skipped {
+			if s.Reason != "path_recheck" {
+				t.Errorf("skipped %d reason %q, want path_recheck", s.Seq, s.Reason)
+			}
+			skipped = append(skipped, s.Seq)
+		}
+	}
+	if diff := cmp.Diff([]int64{1, 2, 3}, sent); diff != "" {
+		t.Errorf("sent records (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([]int64{4, 5}, skipped); diff != "" {
+		t.Errorf("withheld records (-want +got):\n%s", diff)
+	}
+	if h.control.breaks != 0 {
+		t.Errorf("%d chain breaks on the server: a record was rewritten", h.control.breaks)
+	}
+	var reasons []string
+	for _, g := range h.gapRecords() {
+		reasons = append(reasons, g.Reason)
+	}
+	if diff := cmp.Diff([]string{"path_recheck", "path_recheck"}, reasons); diff != "" {
+		t.Errorf("gap records (-want +got):\n%s", diff)
+	}
+}
+
+// TestUploadWithoutUserIdentitySendsNothing: when the home directory and the user name are
+// unknown, the re-check cannot run, so no event batch is sent and the cursor stays.
+func TestUploadWithoutUserIdentitySendsNothing(t *testing.T) {
+	h := newUploadHome(t, "")
+	h.configure = func(cfg *SyncConfig) { cfg.UserHome, cfg.UserName = "", "" }
+	now := epoch().Add(time.Hour)
+	h.decision(now, "", "interactive", "default", "")
+	if err := h.run("timer", now); err == nil {
+		t.Error("Sync succeeded without the user identity")
+	}
+	if n := len(h.control.seen()); n != 0 || h.uploaded() != 0 {
+		t.Errorf("%d batches sent, cursor %d; want none and 0", n, h.uploaded())
+	}
+}
+
+// TestLabelReplacesHostName (SEC-160): a device enrolled with --label build-laptop sends that
+// label and never the host name: not in the enrolment requests, not in the event batches, not
+// in the device-state report. The command line reads the host name only as the default of an
+// empty label, and no request type has a member that could carry it.
+func TestLabelReplacesHostName(t *testing.T) {
+	const label, host = "build-laptop", "alice-" + pathMarker + "-macbook"
+	var bodies [][]byte
+	cfg, _ := loginFixture(t)
+	// What the command line does with --label: the host name is the default of an empty label only.
+	orHost := func(flag string) string {
+		if flag == "" {
+			return host
+		}
+		return flag
+	}
+	cfg.Label = orHost(label)
+	cfg.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bodies = append(bodies, raw)
+		if r.URL.Path == "/v1/device-auth/start" {
+			_, _ = io.WriteString(w, `{"device_code":"abcdefghijklmnopqrstuvwxyz0123456789","user_code":"BCDF-GHJK","verification_uri":"https://example.com/device","verification_uri_complete":"https://example.com/device?user_code=BCDF-GHJK","interval":5,"expires_in":600}`)
+			return
+		}
+		_, _ = io.WriteString(w, loginResult())
+	})}
+	device, err := Login(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if device.Label != label {
+		t.Fatalf("enrolled label %q, want %q", device.Label, label)
+	}
+	example, err := os.ReadFile(examples + "state.request.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newUploadHome(t, "")
+	h.report = func(context.Context) (DeviceState, error) {
+		var s DeviceState
+		err := json.Unmarshal(example, &s)
+		s.DeviceLabel = device.Label
+		return s, err
+	}
+	now := epoch().Add(time.Hour)
+	h.decision(now, "", "interactive", "default", "")
+	if err := h.run("timer", now); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	for _, b := range h.control.seen() {
+		bodies = append(bodies, b.body)
+	}
+	bodies = append(bodies, h.control.states...)
+	if len(bodies) < 4 {
+		t.Fatalf("%d bodies captured, want enrolment start and poll, a batch and a state report", len(bodies))
+	}
+	for i, b := range bodies {
+		if bytes.Contains(bytes.ToLower(b), []byte(pathMarker)) {
+			t.Errorf("body %d carries the host name marker", i)
+		}
+	}
+	want := []byte(`"device_label":"` + label + `"`)
+	if !bytes.Contains(bodies[0], want) || !bytes.Contains(bodies[len(bodies)-1], want) {
+		t.Error("the label is not what enrolment and the state report send")
+	}
+	for _, typ := range []reflect.Type{reflect.TypeFor[loginStart](), reflect.TypeFor[DeviceState](), reflect.TypeFor[UploadEvent]()} {
+		for _, name := range jsonNames(typ) {
+			if n := strings.ToLower(name); strings.Contains(n, "hostname") || strings.Contains(n, "host_name") || n == "host" {
+				t.Errorf("%s has a host-name member %q", typ, name)
+			}
+		}
+	}
+}
+
+// jsonNames returns the JSON member names of a struct type and of its nested structs.
+func jsonNames(t reflect.Type) []string {
+	for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return nil
+	}
+	var out []string
+	for i := range t.NumField() {
+		f := t.Field(i)
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		out = append(append(out, name), jsonNames(f.Type)...)
+	}
+	return out
 }

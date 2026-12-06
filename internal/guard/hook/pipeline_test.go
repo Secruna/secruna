@@ -484,6 +484,50 @@ func nativePipelinePayload(t *testing.T, raw []byte) []byte {
 	return mapped
 }
 
+// TestPipelineRecordsPathForm (SEC-152): the hashed record carries the path form of
+// guard-runtime §8.4 (cwd relative to the repository root, repo.root "."), and the absolute
+// forms are kept only in local.paths_abs, which is neither hashed nor uploaded.
+func TestPipelineRecordsPathForm(t *testing.T) {
+	bin, home := pipelineBinary(t, ""), pipelineHome(t)
+	raw := nativePipelinePayload(t, []byte(`{"session_id":"acme","cwd":"/tmp","tool_name":"Bash","tool_input":{"command":"true"},"tool_use_id":"call-path-form"}`))
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	repo := payload["cwd"].(string)
+	payload["cwd"] = filepath.Join(repo, "cmd")
+	if err := os.Mkdir(payload["cwd"].(string), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := invokePipeline(t, bin, home, "PreToolUse", raw); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	recs := pipelineRecords(t, home)
+	if len(recs) != 1 {
+		t.Fatalf("%d records, want 1", len(recs))
+	}
+	r := recs[0]
+	root, _ := r["repo"].(map[string]any)
+	if r["cwd"] != "cmd" || root == nil || root["root"] != "." {
+		t.Errorf("hashed paths cwd=%v repo=%v, want cmd and .", r["cwd"], r["repo"])
+	}
+	local, _ := r["local"].(map[string]any)
+	abs, _ := local["paths_abs"].(map[string]any)
+	cwd, _ := abs["cwd"].(string)
+	rootAbs, _ := abs["repo_root"].(string)
+	// A temporary directory with a random name may be redacted as a whole (R2); otherwise it is absolute.
+	redacted := func(s string) bool { return strings.HasPrefix(s, "[REDACTED:") }
+	if cwd == "" || rootAbs == "" ||
+		(!redacted(cwd) && (!filepath.IsAbs(cwd) || filepath.Base(cwd) != "cmd")) ||
+		(!redacted(rootAbs) && (!filepath.IsAbs(rootAbs) || filepath.Base(rootAbs) != filepath.Base(repo))) {
+		t.Errorf("local.paths_abs = %v, want the absolute cwd and repository root", local["paths_abs"])
+	}
+}
+
 func TestPipelineForeignRootRefused(t *testing.T) {
 	bin := pipelineBinary(t, "")
 	names := []string{"010-powershell-list.json", "011-powershell-fetch.json", "014-read-windows.json"}
