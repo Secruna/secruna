@@ -117,8 +117,9 @@ type fetchFailure struct {
 
 func (f *fetchFailure) Error() string { return "controlclient: sync failed: " + f.code }
 
-// Sync runs steps 1 to 5, 8 and 9 of guard-runtime §14.4: the lock, the back-off, the log fsync, the
-// membership and the bundle with verification (§14.5, policy-language C.5), housekeeping and sync.json.
+// Sync runs steps 1 to 9 of guard-runtime §14.4: the lock, the back-off, the log fsync, the membership
+// and the bundle with verification (§14.5, policy-language C.5), the event upload, the device-state
+// report when cfg.State is set, housekeeping and sync.json.
 func Sync(ctx context.Context, cfg SyncConfig) (err error) {
 	if cfg.Home == "" || cfg.Now == nil || cfg.Jitter == nil || cfg.Log == nil || cfg.Compile == nil {
 		return errors.New("controlclient: invalid sync configuration")

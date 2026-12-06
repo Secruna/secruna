@@ -551,6 +551,45 @@ func TestUploadNeverFull(t *testing.T) {
 	}
 }
 
+// TestUploadWithheldWindowDoesNotStall: a batch window that holds only withheld records is sent as
+// a batch of skipped entries, so the records behind it still upload in the same run.
+func TestUploadWithheldWindowDoesNotStall(t *testing.T) {
+	h := newUploadHome(t, "")
+	for i := range 3 { // seq 1..3 claim full in their hashed part: withheld
+		forged, err := event.NewError(h.env(epoch().Add(time.Duration(i)*time.Second), ""), schema.EventError{Code: "test.forged"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		forged.Detail = "full"
+		h.appendRecord(forged)
+	}
+	h.decision(epoch().Add(3*time.Second), "", "interactive", "default", "")
+	h.decision(epoch().Add(4*time.Second), "", "interactive", "default", "")
+	h.control.answer = func(n int, _ EventUpload) (int, error, bool) {
+		if n == 0 {
+			return http.StatusRequestEntityTooLarge, nil, false // halves the window to 2: seq 1..2, both withheld
+		}
+		return 200, nil, true
+	}
+	if err := h.run("timer", epoch().Add(time.Hour)); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	c := h.control
+	if diff := cmp.Diff([]int64{4, 5}, c.seqs); diff != "" {
+		t.Errorf("records the server stored (-want +got):\n%s", diff)
+	}
+	if c.breaks != 0 || h.uploaded() != 5 {
+		t.Errorf("server: %d chain breaks; uploaded_through_seq = %d; want 0 and 5", c.breaks, h.uploaded())
+	}
+	b := c.seen()
+	if len(b) < 2 || b[1].records != 0 || b[1].skip != 2 || b[1].first != 1 || b[1].last != 2 {
+		for i, s := range b {
+			t.Logf("batch %d: status %d, seq %d..%d, %d records, %d skipped", i, s.status, s.first, s.last, s.records, s.skip)
+		}
+		t.Error("want the second batch to hold seq 1..2 as skipped entries only")
+	}
+}
+
 // TestAdmitDetailCapAndRedaction is the per-record check before a batch is serialised: the
 // membership's max_upload_detail caps the detail, full is never sent, and a record that still
 // holds a secret for the current pattern set is withheld (R6).

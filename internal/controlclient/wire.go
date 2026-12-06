@@ -75,7 +75,7 @@ func validEventDetail(r UploadEvent) bool {
 }
 
 func (e EventUpload) wire() ([]byte, error) {
-	if len(e.Records) == 0 || len(e.Records) > 500 {
+	if len(e.Records)+len(e.Skipped) == 0 || len(e.Records) > 500 || len(e.Skipped) > 500 {
 		return nil, errors.New("controlclient: invalid event batch size")
 	}
 	for _, r := range e.Records {

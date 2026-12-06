@@ -98,8 +98,8 @@ func upload(ctx context.Context, cfg SyncConfig, client *Client, st *syncState, 
 			through, key = p.LastSeq, p.Key
 		}
 		b, n := buildBatch(cfg.ChainID, queue, size, through, maxDetail, st.UploadGaps)
-		if len(b.Records) == 0 {
-			break // only withheld records: they travel with the next record that can be sent
+		if n == 0 {
+			break // the next record alone exceeds the batch byte limit
 		}
 		if key == "" {
 			key = newKey(cfg)
@@ -203,6 +203,10 @@ func buildBatch(chainID string, queue []eventlog.Stored, size int, through int64
 		}
 		b.LastSeq = ev.Seq
 		b.Records = append(b.Records, ev)
+	}
+	if len(b.Records) == 0 && len(b.Skipped) > 0 {
+		// A window of withheld records only is sent as skipped entries, so it never stalls the queue.
+		b.FirstSeq, b.LastSeq = b.Skipped[0].Seq, b.Skipped[len(b.Skipped)-1].Seq
 	}
 	return b, n
 }
