@@ -76,9 +76,13 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		fault = in.env("SECRUNA_TEST_FAULT")
 	}
 	var recordFailure func(FailureKind)
+	spawn := "" // "hook" or "session_start" once the event is known and is not a self-test (§2.6)
 	defer func() {
 		if recover() != nil {
 			out = failure(FailureEvaluatorPanic)
+		}
+		if spawn != "" {
+			startSync(ctx, inv.Home, spawn == "session_start", in)
 		}
 		if out.kind != "" {
 			known.prepare(ctx)
@@ -118,6 +122,12 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	}
 	if p.handling == handleNone {
 		return answer{}
+	}
+	if st == nil {
+		spawn = "hook"
+		if p.handling == handleSession {
+			spawn = "session_start"
+		}
 	}
 	session := DetectSession(ctx, SessionInputs{Client: inv.Client, SessionID: p.sessionID, ConversationID: p.conversationID, Env: in.env, PermissionMode: p.permissionMode, Home: inv.Home})
 	known.set(func(f *failures) { f.session = &session })
@@ -369,10 +379,29 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 // recordSilentFailure appends guard.error "hook.<kind>" for a failure the client
 // never sees; when the log cannot take it, the failure is counted for status.
 func recordSilentFailure(ctx context.Context, home string, in pipelineInputs, kind FailureKind) {
+	recordError(ctx, home, in, "hook."+string(kind))
+}
+
+// startSync spawns secruna sync detached when it is due (spawnSync); a failed spawn is logged as guard.error
+// sync.spawn_failed at most once per hour. A panic in it is dropped: the spawn never changes the answer.
+func startSync(ctx context.Context, home string, session bool, in pipelineInputs) {
+	defer func() { _ = recover() }()
+	spawnSync(ctx, syncSpawn{
+		Home: home, Session: session, Now: in.now, Env: in.env, Start: os.StartProcess,
+		Failed: func(ctx context.Context) {
+			if spawnFailureDue(ctx, home, in.now()) {
+				recordError(ctx, home, in, "sync.spawn_failed")
+			}
+		},
+	})
+}
+
+// recordError appends guard.error with code; when the log cannot take it, the failure is counted for status.
+func recordError(ctx context.Context, home string, in pipelineInputs, code string) {
 	if home == "" {
 		return
 	}
-	rec, err := event.NewError(event.Envelope{ID: in.newID(), TS: in.now(), Version: in.version}, schema.EventError{Code: "hook." + string(kind)})
+	rec, err := event.NewError(event.Envelope{ID: in.newID(), TS: in.now(), Version: in.version}, schema.EventError{Code: code})
 	if err == nil {
 		var log *eventlog.Log
 		if log, err = eventlog.Open(eventlog.Config{Home: home, ChainID: chainID(home), OS: runtime.GOOS, Version: in.version, Now: in.now, NewID: in.newID}); err == nil {

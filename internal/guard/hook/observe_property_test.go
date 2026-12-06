@@ -27,6 +27,7 @@ import (
 const checksFlag = "rapid.checks"
 
 func TestMain(m *testing.M) {
+	helperMain() // the test binary as a hook or sync process of the spawn tests (spawn_test.go)
 	// 100 by default keeps the -race run of make test short; every run covers every payload of
 	// the corpus, and -rapid.checks=2000 draws a policy for each payload many times over.
 	flag.Int(checksFlag, 100, "number of generated cases per property")

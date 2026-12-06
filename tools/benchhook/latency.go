@@ -369,6 +369,8 @@ func latencyCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	corpus := fs.String("corpus", "testdata/fixtures/hook-payloads", "payload corpus <client>/<event>/*.json")
 	out := fs.String("out", "bench/latency.json", "report file")
 	withSteps := fs.Bool("steps", false, "aggregate the step timings of a benchsteps build")
+	enrolled := fs.Bool("enrolled", false, "measure an enrolled device: each home holds control/device.json and an "+
+		"applied.json naming --binary, so the hook spawns secruna sync detached as it does when enrolled")
 
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *binary == "" ||
 		*runs < 1 || *runs > maxRuns || *warmup < 0 || *warmup > maxRuns || *missRuns < 1 || *missRuns > 1000 {
@@ -401,7 +403,12 @@ func latencyCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		Runs: *runs, Warmup: *warmup, MissRuns: *missRuns, Steps: *withSteps, Groups: groups,
 		NewHome: func() (string, error) {
 			homes++
-			return newHome(tmp, homes, pol)
+			home, err := newHome(tmp, homes, pol)
+			if err == nil && *enrolled {
+				err = enrol(home, bin)
+			}
+
+			return home, err
 		},
 		Ready: func(home string) error {
 			_, err := os.Stat(filepath.Join(home, "state", "compiled", "index.json"))
@@ -463,6 +470,28 @@ func newHome(tmp string, n int, pol []byte) (string, error) {
 	}
 
 	return resolved, nil
+}
+
+// enrol makes home look enrolled to the hook: control/device.json exists (the hook reads nothing else of it) and
+// state/applied.json names bin as binary.path, the program the hook spawns as secruna sync. The device record is
+// not a complete enrolment, so the spawned sync refuses it at once and contacts no Control.
+func enrol(home, bin string) error {
+	applied, err := json.Marshal(map[string]any{"schema": "secruna.applied/v1", "binary": map[string]string{"path": bin}, "installs": []any{}})
+	if err != nil {
+		return errors.New("cannot encode applied.json")
+	}
+
+	for name, content := range map[string][]byte{
+		"control/device.json": []byte(`{"schema":"secruna.device/v1"}`),
+		"state/applied.json":  applied,
+	} {
+		path := filepath.Join(home, filepath.FromSlash(name))
+		if os.MkdirAll(filepath.Dir(path), 0o700) != nil || os.WriteFile(path, content, 0o600) != nil {
+			return errors.New("cannot enrol a home")
+		}
+	}
+
+	return nil
 }
 
 // overheadCommand is the empty process whose spawn time is the harness overhead.

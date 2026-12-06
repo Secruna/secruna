@@ -381,7 +381,7 @@ func passed(out, rule string) bool {
 
 // registered lists the rules that the check registers, in the order of its output.
 func registered() []string {
-	return []string{"R1", "R3", "R4", "R5", "R10", "SEC-7", "SEC-19"}
+	return []string{"R1", "R3", "R4", "R5", "SEC-36", "R10", "SEC-7", "SEC-19"}
 }
 
 // anyRule reports whether the output has a result line of a registered rule.
@@ -549,10 +549,29 @@ func TestR4HookReachesNetworkOnlyThroughControlclient(t *testing.T) {
 		// controlclient is imported as well; the route around it still counts.
 		"r4-hook-net-http":      hook + state + "net/http on ",
 		"r4-hook-x509":          hook + "crypto/x509 on ", // x509 imports net
-		"r4-no-hook":            "no package of " + root + "internal/guard/hook in the import graph",
 		"r4-importer":           importer,
 		"r4-importer-test-file": importer, // test code is in scope, as for R5
+		// A net/http import planted in the code that spawns secruna sync is on the local decision path.
+		"r4-hook-spawn-net-http": hook + "net/http on ",
 	})
+	// Without the hook neither R4 nor SEC-36 checks anything.
+	violates(t, "r4-no-hook", "R4", "no package of "+root+"internal/guard/hook in the import graph", "SEC-36")
+}
+
+// Rule SEC-36: the code of the hook that ships reaches no os/exec, so neither exec.LookPath nor a start by a
+// relative name is reachable from it; it starts secruna sync with os.StartProcess by an absolute path. The hook's
+// tests may use os/exec.
+func TestSEC36HookReachesNoOsExec(t *testing.T) {
+	const hook = root + "internal/guard/hook -> "
+
+	testRule(t, "SEC-36", map[string]string{
+		"sec36-os-exec":    hook + "os/exec on ",
+		"sec36-transitive": hook + root + "internal/guard/state -> os/exec on ",
+	})
+
+	if code, out := check(t, fixture(t, "sec36-test-file")); code != kit.ExitClean || !passed(out, "SEC-36") {
+		t.Errorf("sec36-test-file: exit code %d, want 0 and SEC-36 ok:\n%s", code, out)
+	}
 }
 
 // Rule R5: (a) internal/scan/* reaches a network package only through github, introspect or

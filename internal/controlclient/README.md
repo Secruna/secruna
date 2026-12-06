@@ -10,7 +10,7 @@ Enrolment, request signing, sync, bundle and membership fetch and verification, 
 | Imported by | `internal/guard/hook`, `internal/cli` |
 | Design | Design notes (private): guard-runtime §14, overview §7 |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../docs/dependency-rules.md)) |
-| Status | Signing transport, wire projections, and `secruna sync`: membership and bundle, event upload and the device-state report; the hook-triggered spawn and `--dry-run --show` belong to later work |
+| Status | Signing transport, wire projections, and `secruna sync`: membership and bundle, event upload and the device-state report; `Probe`, the network part of `guard doctor` check 9 (§13.2). `--dry-run --show` belongs to later work |
 
 Implementation: `client.go`, `sig.go`, `state.go`, `wire.go`, `sync.go`, `upload.go` and generated `wire.gen.go`.
 Tests: `sig_test.go`, `wire_test.go`, `client_test.go`, `sync_fetch_test.go` (a fake Control serving the shared

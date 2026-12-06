@@ -30,9 +30,10 @@ const (
 	StatusFail = "fail"
 )
 
-// The checks of guard-runtime §13.2 that doctor runs (1 to 8 and registration home). A failing check is logged
+// The checks of guard-runtime §13.2 that doctor runs (1 to 9 and registration home). A failing check is logged
 // as guard.error with code "doctor.<check>".
 const (
+	CheckControl       = "control"           // 9 (enrolled only)
 	CheckBinary        = "binary"            // 1
 	CheckRegistration  = "registration"      // 2
 	CheckClientVersion = "client_version"    // 3
@@ -86,7 +87,10 @@ type Options struct {
 	NewNonce         func() string
 	Version, Managed func(context.Context, Install) Result
 	Policy           func(context.Context) Result
-	Emit             func(ctx context.Context, code string) error
+	// Control is check 9 on an enrolled device (GET /healthz, a signed membership request, the clock offset),
+	// supplied by the caller, which may import the device client; nil fails as not assessed.
+	Control func(context.Context) Result
+	Emit    func(ctx context.Context, code string) error
 	// RoundTripBudget is the longest wall time of one round trip; zero is the design's 150 ms.
 	RoundTripBudget time.Duration
 }
@@ -138,6 +142,10 @@ func Run(ctx context.Context, o Options) []Line {
 		lines = append(lines, Line{in.Client, CheckRoundTrip, trip}, Line{in.Client, CheckFailurePath, path})
 	}
 	lines = append(lines, Line{"all", CheckLog, checkLog(ctx, o.Home)})
+	// Check 9 runs on an enrolled device; an enrolment that cannot be examined counts as enrolled.
+	if _, err := os.Lstat(filepath.Join(o.Home, "control", "device.json")); !errors.Is(err, os.ErrNotExist) {
+		lines = append(lines, Line{"all", CheckControl, call(o.Control == nil, func() Result { return o.Control(ctx) })})
+	}
 	var failed []string
 	for _, l := range lines {
 		if l.Status == StatusFail && !slices.Contains(failed, l.Check) {

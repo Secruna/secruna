@@ -1,0 +1,3 @@
+SEC-36: the hook reaches os/exec through a package it imports (state, imported by the hook in base).
+-- internal/guard/state/state.go --
+package state; import _ "os/exec"

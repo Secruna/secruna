@@ -12,7 +12,9 @@
 // hook reaches a network package only through internal/controlclient; internal/scan/* reaches one only through
 // github, introspect or feed. The importer tables of R4 and R5 in this package are the source of those two rules;
 // they were the column "Imported by" of the package table of the design notes, which are kept outside this
-// repository. The rule ids R2 and R6 to R9 and R11 checked the former ee module and are retired.
+// repository. The rule ids R2 and R6 to R9 and R11 checked the former ee module and are retired. SEC-36 is an
+// import-graph rule as well: the non-test code of the hook reaches no os/exec, so exec.LookPath and a start by a
+// relative name are out of its reach; it starts secruna sync with os.StartProcess by an absolute path.
 //
 // R10: the generated set of the Makefile target generated (G17, ADR 0018) is unchanged after make gen runs in a
 // copy of the work tree outside it. SEC-7 (ADR 0012, ADR 0022): the key sets that a release build embeds

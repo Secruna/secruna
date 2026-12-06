@@ -6,18 +6,22 @@ package cli
 import (
 	"cmp"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"io"
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/secruna/secruna/internal/controlclient"
 	"github.com/secruna/secruna/internal/guard/apply"
 	"github.com/secruna/secruna/internal/guard/compile"
 	"github.com/secruna/secruna/internal/guard/doctor"
+	"github.com/secruna/secruna/internal/platform/keychain"
 	"github.com/secruna/secruna/internal/platform/paths"
 	"github.com/secruna/secruna/pkg/event"
 	"github.com/secruna/secruna/pkg/policy"
@@ -107,11 +111,49 @@ func doctorOptions(home string, clients []string, version string) doctor.Options
 			}
 			return doctor.Result{Status: doctor.StatusOK, Detail: "compiles; embedded tests pass; cache entry present"}
 		},
+		Control: func(ctx context.Context) doctor.Result { return controlCheck(ctx, home, version, syncDeps{}) },
 		Emit: func(ctx context.Context, code string) error {
 			return appendGuardEvent(ctx, home, version, time.Now, func(env event.Envelope) (event.Record, error) {
 				return event.NewError(env, schema.EventError{Code: code})
 			})
 		},
+	}
+}
+
+// controlCheck is check 9 of guard-runtime §13.2 through the device client. d replaces the clock, the key and the
+// transport in tests; its zero value uses the real ones.
+func controlCheck(ctx context.Context, home, version string, d syncDeps) doctor.Result {
+	device, err := controlclient.ReadDevice(ctx, home)
+	if err != nil {
+		return doctor.Result{Status: doctor.StatusFail, Detail: "the enrolment in control/device.json cannot be read", Remedy: "run secruna login again"}
+	}
+	if d.now == nil {
+		d.now = time.Now
+	}
+	if d.key == nil {
+		d.key = func(ctx context.Context) (ed25519.PrivateKey, error) {
+			key, _, err := keychain.Load(ctx, keychain.PurposeSync, keychain.Options{Home: home, Account: device.DeviceID})
+			return key, err
+		}
+	}
+	client, err := controlclient.New(ctx, controlclient.Config{
+		Origin: device.ControlURL, Home: home, DeviceID: device.DeviceID, Version: strings.TrimPrefix(version, "v"),
+		OS: runtime.GOOS, Arch: runtime.GOARCH, Now: d.now, Key: d.key, Transport: d.transport,
+	})
+	if err != nil {
+		return doctor.Result{Status: doctor.StatusFail, Detail: "the device client cannot start from the enrolment and sync state", Remedy: "run secruna login again"}
+	}
+	switch err := client.Probe(ctx); {
+	case err == nil:
+		return doctor.Result{Status: doctor.StatusOK, Detail: "Control answers /healthz; the signed membership request is accepted; clock within 30 s"}
+	case errors.Is(err, controlclient.ErrHealth):
+		return doctor.Result{Status: doctor.StatusFail, Detail: "Control did not answer GET /healthz with 200 within 3 s", Remedy: "check the network, the proxy settings and the Control URL, or ask your administrator whether Control is up; local decisions are not affected"}
+	case errors.Is(err, controlclient.ErrClockOffset):
+		return doctor.Result{Status: doctor.StatusFail, Detail: "the clock differs from Control's by more than 30 s", Remedy: "turn on automatic date and time on this machine"}
+	case errors.Is(err, controlclient.ErrRevoked):
+		return doctor.Result{Status: doctor.StatusFail, Detail: "the device was revoked", Remedy: "ask your administrator, then run secruna login again"}
+	default:
+		return doctor.Result{Status: doctor.StatusFail, Detail: "the signed membership request did not return 200 or 304", Remedy: "run secruna sync; if it keeps failing, run secruna login again"}
 	}
 }
 

@@ -1,0 +1,3 @@
+SEC-36 holds: the hook's tests may start processes with os/exec; the rule covers the code that ships.
+-- internal/guard/hook/hook_test.go --
+package hook; import ("testing"; _ "os/exec"); func TestHook(*testing.T) {}

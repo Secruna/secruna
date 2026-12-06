@@ -665,6 +665,12 @@ func rules(listed map[string]bool) []rule {
 			"the importers of tech-stack.md §3.1 import",
 		sources: scan + "/*", source: func(_ *graph, id string) bool { return within(id, scan) && !isExempt(id) },
 		stop: isExempt, target: network, edges: misimported(exemptImporters()),
+	}, {
+		// The hook starts secruna sync with os.StartProcess by the absolute path of applied.json; os/exec, which
+		// holds exec.LookPath and the start by a relative name, is not reachable from the code that ships.
+		id: "SEC-36", text: "the non-test code of internal/guard/hook reaches no os/exec (exec.LookPath, start by relative name)",
+		sources: hook, source: func(_ *graph, id string) bool { return pkgPath(id) == hook && !isTest(id) },
+		target: func(_ *graph, _, to string) bool { return pkgPath(to) == "os/exec" },
 	}}
 }
 

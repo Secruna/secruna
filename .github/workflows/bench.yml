@@ -2,7 +2,9 @@
 # NFR-3.1, NFR-0.5, NFR-0.16).
 #
 # The job builds `secruna`, runs `benchhook latency` (500 rounds over every corpus client and event,
-# 20 warm-up rounds, a fresh pre-compiled state directory) and fails when a p95, per hook process or
+# 20 warm-up rounds, a fresh pre-compiled state directory that looks enrolled, so that the hook takes its
+# detached `secruna sync` spawn path; the spawned sync finds no complete enrolment and contacts no
+# Control) and fails when a p95, per hook process or
 # per Cursor tool call, is more than 20 % above bench/baseline-linux-amd64.json, or when the peak RSS
 # reaches 40 MiB (guard-runtime.md §2.4). An absent baseline fails: the owner records it from the
 # report this job prints (step "Show the report"). compare also fails when the baseline is not
@@ -93,8 +95,8 @@ jobs:
           set -eu
           tools/go build -o dist/secruna ./cmd/secruna
           tools/go build -tags benchsteps -o dist/secruna-steps ./cmd/secruna
-      - name: Measure latency and RSS
-        run: tools/go run ./tools/benchhook latency --binary ./dist/secruna --runs 500 --warmup 20 --out bench/latency.json
+      - name: Measure latency and RSS (enrolled device, so the hook's detached sync spawn is on the measured path)
+        run: tools/go run ./tools/benchhook latency --binary ./dist/secruna --runs 500 --warmup 20 --enrolled --out bench/latency.json
       - name: Show the report
         run: cat bench/latency.json
       - name: Step timings (attribution only)
