@@ -171,7 +171,7 @@ func crossCheck(opts options, reg *register, markers []marker) []finding {
 		switch {
 		case !backed(opts.root, r.backing):
 			findings = append(findings, finding{"CLAIM003", reg.path, r.line, r.id, r.id + " backing does not exist: " + r.backing})
-		case r.kind == "test" && !required(opts.root, opts.module, r.backing):
+		case r.kind == "test" && !required(opts.root, opts.module, opts.nested, r.backing):
 			findings = append(findings, finding{"CLAIM003", reg.path, r.line, r.id, r.id + " backing is not in " + requiredTestsPath + ": " + r.backing})
 		}
 	}
@@ -244,14 +244,25 @@ const requiredTestsPath = requiredtests.DefaultManifest
 // required-tests manifest, so that deleting or skipping it fails CI
 // (claims-register.md §2). The manifest is read with the parser of the
 // requiredtests gate itself: a manifest that gate refuses (absent, unreadable,
-// a duplicate entry, an unknown key) lists nothing.
-func required(root, module, backing string) bool {
+// a duplicate entry, an unknown key) lists nothing. A backing under a nested
+// repository's directory is looked up in that repository's manifest only.
+func required(root, module string, nested []nestedRepo, backing string) bool {
 	dir, name, ok := strings.Cut(strings.TrimPrefix(backing, "test:"), "#")
 	if !ok {
 		return false
 	}
 
-	content, err := readFile(root, requiredTestsPath)
+	manifest := requiredTestsPath
+
+	for _, n := range nested {
+		if rest, found := strings.CutPrefix(path.Clean(dir), n.dir+"/"); found {
+			manifest, module, dir = n.dir+"/"+requiredTestsPath, n.module, rest
+
+			break
+		}
+	}
+
+	content, err := readFile(root, manifest)
 	if err != nil {
 		return false
 	}

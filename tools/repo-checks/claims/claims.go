@@ -79,7 +79,16 @@ type options struct {
 	// include, when not empty, limits the scanned files to those under one of
 	// these repository-relative prefixes.
 	include []string
+
+	// nested lists repositories checked out below the root: a test backing
+	// under one of their directories counts only when that repository's own
+	// manifest lists it under its module.
+	nested []nestedRepo
 }
+
+// nestedRepo is one -nested value: a repository-relative directory and the
+// module of the repository checked out there.
+type nestedRepo struct{ dir, module string }
 
 // defaultModule is the module of this repository.
 const defaultModule = "github.com/secruna/secruna"
@@ -143,6 +152,10 @@ func parseFlags(args []string, stderr io.Writer) (options, bool) {
 	flags.StringVar(&opts.module, "module", defaultModule, "module path under which the manifest lists the backing tests")
 	flags.Var((*prefixes)(&opts.include), "include", "scan only files under this repository-relative prefix (repeatable)")
 
+	var nested prefixes
+
+	flags.Var(&nested, "nested", "dir=module: back tests under dir by the manifest of the repository checked out there (repeatable)")
+
 	if err := flags.Parse(args); err != nil {
 		return opts, false
 	}
@@ -171,6 +184,19 @@ func parseFlags(args []string, stderr io.Writer) (options, bool) {
 
 			return opts, false
 		}
+	}
+
+	for _, value := range nested {
+		dir, module, found := strings.Cut(value, "=")
+		dir = filepath.ToSlash(filepath.Clean(filepath.FromSlash(dir)))
+
+		if !found || dir == "." || !filepath.IsLocal(filepath.FromSlash(dir)) || !modulePath.MatchString(module) {
+			_, _ = fmt.Fprintf(stderr, "claims: -nested %q is not dir=module with a directory inside the repository\n", value)
+
+			return opts, false
+		}
+
+		opts.nested = append(opts.nested, nestedRepo{dir: dir, module: module})
 	}
 
 	opts.register = filepath.ToSlash(filepath.Clean(opts.register))
