@@ -314,6 +314,9 @@ tests:
     test: TestIncludeLimitsScannedFiles
     requirements: [NFR-0.14, SEC-1]
   - package: github.com/secruna/secruna/tools/repo-checks/claims
+    test: TestIncludePrefixIsNormalisedAndMatchesWholeElements
+    requirements: [NFR-0.14, SEC-1]
+  - package: github.com/secruna/secruna/tools/repo-checks/claims
     test: TestNestedBacking
     requirements: [NFR-0.14, SEC-1]
   - package: github.com/secruna/secruna/tools/repo-checks/claims

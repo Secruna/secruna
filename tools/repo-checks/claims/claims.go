@@ -178,12 +178,17 @@ func parseFlags(args []string, stderr io.Writer) (options, bool) {
 		return opts, false
 	}
 
-	for _, prefix := range opts.include {
-		if prefix == "" || !filepath.IsLocal(filepath.FromSlash(prefix)) {
+	for i, prefix := range opts.include {
+		// Cleaned, "./docs/x/" and "docs/x" name the same directory as
+		// "docs/x/"; "." would select every file and narrows nothing.
+		clean := filepath.Clean(filepath.FromSlash(prefix))
+		if prefix == "" || clean == "." || !filepath.IsLocal(clean) {
 			_, _ = fmt.Fprintf(stderr, "claims: -include %q is not a path inside the repository\n", prefix)
 
 			return opts, false
 		}
+
+		opts.include[i] = filepath.ToSlash(clean)
 	}
 
 	for _, value := range nested {
@@ -234,9 +239,11 @@ func inspect(ctx context.Context, opts options, list lister) ([]finding, counts,
 
 	var markers []marker
 
+	selected := make([]int, len(opts.include))
+
 	for _, path := range files {
 		scan, withMarkers := scanned(path, opts.register)
-		if !scan || !included(opts.include, path) {
+		if !scan || !included(opts.include, selected, path) {
 			continue
 		}
 
@@ -252,6 +259,13 @@ func inspect(ctx context.Context, opts options, list lister) ([]finding, counts,
 		tally.FilesScanned++
 	}
 
+	// A prefix that selects nothing would let the check pass over no text.
+	for i, n := range selected {
+		if n == 0 {
+			return nil, tally, fmt.Errorf("-include %q selects no scanned file", opts.include[i])
+		}
+	}
+
 	if tally.Quoted > maxQuoted {
 		findings = append(findings, finding{Code: "CLAIM007", Message: fmt.Sprintf("quoted prohibitions: %d (limit %d)", tally.Quoted, maxQuoted)})
 	}
@@ -263,20 +277,25 @@ func inspect(ctx context.Context, opts options, list lister) ([]finding, counts,
 	return findings, tally, nil
 }
 
-// included reports whether a file is under one of the prefixes; no prefixes
-// include every file.
-func included(include []string, file string) bool {
+// included reports whether a file is the path of one of the cleaned prefixes
+// or lies below it, counting the match in selected; no prefixes include every
+// file. A prefix matches whole path elements: "docs/a" selects "docs/a/x.md",
+// not "docs/ab/x.md".
+func included(include []string, selected []int, file string) bool {
 	if len(include) == 0 {
 		return true
 	}
 
-	for _, prefix := range include {
-		if strings.HasPrefix(file, prefix) {
-			return true
+	found := false
+
+	for i, prefix := range include {
+		if file == prefix || strings.HasPrefix(file, prefix+"/") {
+			selected[i]++
+			found = true
 		}
 	}
 
-	return false
+	return found
 }
 
 func report(out *kit.Printer, format string, findings []finding, tally counts) {

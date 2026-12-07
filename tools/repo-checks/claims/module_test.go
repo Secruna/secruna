@@ -99,3 +99,31 @@ func TestIncludeLimitsScannedFiles(t *testing.T) {
 		t.Fatalf("-include ../docs/: exit %d, want %d", code, kit.ExitCannotRun)
 	}
 }
+
+// TestIncludePrefixIsNormalisedAndMatchesWholeElements: a prefix is cleaned
+// before matching, so "./docs/control/" and "docs/control" select the same
+// files as "docs/control/"; it matches whole path elements, so "docs/control"
+// does not select "docs/control-old/"; and a prefix that selects no scanned
+// file stops the check instead of passing with nothing scanned.
+func TestIncludePrefixIsNormalisedAndMatchesWholeElements(t *testing.T) {
+	t.Parallel()
+
+	const word = "Acme is " + "certified."
+
+	files := with(base(), "docs/control/a.md", "Plain text.\n")
+	files["docs/control-old/a.md"] = word + "\n"
+
+	for _, prefix := range []string{"docs/control/", "./docs/control/", "docs/control", "docs//control/"} {
+		code, stdout, stderr := check(t, files, "-include", prefix, "-include", "README.md")
+		if code != kit.ExitClean || !strings.Contains(stdout, "2 files scanned") || strings.Contains(stdout, "control-old") {
+			t.Errorf("-include %q: exit %d (want %d)\n%s%s", prefix, code, kit.ExitClean, stdout, stderr)
+		}
+	}
+
+	for _, prefix := range []string{"docs/nothing/", "docs/control/a", ".", "./"} {
+		code, stdout, stderr := check(t, files, "-include", prefix, "-include", "README.md")
+		if code != kit.ExitCannotRun || strings.Contains(stdout, "0 findings") {
+			t.Errorf("-include %q: exit %d (want %d)\n%s%s", prefix, code, kit.ExitCannotRun, stdout, stderr)
+		}
+	}
+}
