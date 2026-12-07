@@ -1062,3 +1062,71 @@ func TestZeroFeedKeysAcceptNothing(t *testing.T) {
 		}
 	}
 }
+
+// TestReleaseDigestsPayloadType: a release digest list has its own payload type, signed by a certified feed key at
+// published_at. Only VerifyReleaseDigests accepts it, and it accepts nothing else, so a feed reader never receives a
+// digest list and a digest-list reader never receives a feed.
+func TestReleaseDigestsPayloadType(t *testing.T) {
+	t.Parallel()
+	fk := mustFeedKeys(t, edKey(feedKeyID, "feed", feedKey()))
+	digests := func(key ed25519.PrivateKey, keyID, published string) *Envelope {
+		t.Helper()
+		doc := map[string]any{"schema": "secruna.release-digests/v1"}
+		if published != "" {
+			doc["published_at"] = published
+		}
+		payload, err := canon.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env, err := ParseEnvelope([]byte(signed(key, keyID, ReleaseDigestsPayloadType, payload).text(t)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return env
+	}
+	good := digests(feedKey(), feedKeyID, publishedAt)
+	if payload, id, err := fk.VerifyReleaseDigests(good); err != nil || len(payload) == 0 || id != feedKeyID {
+		t.Fatalf("VerifyReleaseDigests(signed list) = %q, %q, %v", payload, id, err)
+	}
+	if payload, id, err := fk.Verify(good); !errors.Is(err, ErrPayloadType) || payload != nil || id != "" {
+		t.Fatalf("feed Verify accepted a digest list: %v", err)
+	}
+	feed, err := ParseEnvelope(feedAt(t, feedKey(), feedKeyID, publishedAt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		keys *FeedKeys
+		env  *Envelope
+		want error
+	}{
+		{"a feed", fk, feed, ErrPayloadType},
+		{"missing published_at", fk, digests(feedKey(), feedKeyID, ""), ErrNoTimestamp},
+		{"outside key validity", fk, digests(feedKey(), feedKeyID, "2028-01-01T00:00:00.000Z"), ErrKeyNotValid},
+		{"root signer", fk, digests(rootKey(), rootKeyID, publishedAt), ErrSignedByRoot},
+		{"no certified keys", nil, good, ErrNotCertified},
+		{"zero keys", &FeedKeys{}, good, ErrNotCertified},
+	} {
+		if payload, id, err := tc.keys.VerifyReleaseDigests(tc.env); !errors.Is(err, tc.want) || payload != nil || id != "" {
+			t.Errorf("%s: VerifyReleaseDigests = %q, %q, %v; want %v", tc.name, payload, id, err, tc.want)
+		}
+	}
+	// The release workflow signs the list with Seal under the feed key.
+	signer, err := NewEd25519Signer(feedKeyID, feedKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := Seal(t.Context(), signer, ReleaseDigestsPayloadType, []byte(`{"schema":"secruna.release-digests/v1","published_at":"`+publishedAt+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := ParseEnvelope(sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, id, err := fk.VerifyReleaseDigests(env); err != nil || id != feedKeyID {
+		t.Fatalf("a sealed digest list: %q, %v", id, err)
+	}
+}

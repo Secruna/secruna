@@ -132,10 +132,13 @@ func refuseTestKeys(ks *KeySet, release bool) error {
 // carries. A feed (FeedPayloadType) needs a key of purpose feed that is valid at published_at; the key set that
 // lists the feed keys (KeySetPayloadType) needs a key of purpose feed-root that is valid at issued_at.
 
-// The payload types that this release verifies.
+// The payload types that this release verifies. A release digest list (the SHA-256 digests of the published
+// secruna binaries) is signed by a feed key at published_at like a feed, but has its own type, so that a feed reader
+// never accepts a digest list and a digest-list reader never accepts a feed.
 const (
-	FeedPayloadType   = "application/vnd.secruna.feed.v1+json"
-	KeySetPayloadType = "application/vnd.secruna.keyset.v1+json"
+	FeedPayloadType           = "application/vnd.secruna.feed.v1+json"
+	KeySetPayloadType         = "application/vnd.secruna.keyset.v1+json"
+	ReleaseDigestsPayloadType = "application/vnd.secruna.release-digests.v1+json"
 )
 
 // Errors of CertifyFeedKeys, EmbeddedFeedKeys and FeedKeys.Check.
@@ -287,7 +290,14 @@ func EmbeddedFeedKeys() (*FeedKeys, error) {
 // Verify returns a feed payload and signer only after checking the certified hierarchy, payload type and
 // published_at. Callers cannot select a different timestamp or extract the certified keys for generic Verify.
 func (f *FeedKeys) Verify(env *Envelope) (payload []byte, keyID string, err error) {
-	payload, keyID, _, err = f.verify(env)
+	payload, keyID, _, err = f.verify(env, FeedPayloadType)
+	return payload, keyID, err
+}
+
+// VerifyReleaseDigests returns the payload of a release digest list (ReleaseDigestsPayloadType) and its signer under
+// the same rules as Verify: a certified feed key, valid and not revoked at published_at. It accepts no other type.
+func (f *FeedKeys) VerifyReleaseDigests(env *Envelope) (payload []byte, keyID string, err error) {
+	payload, keyID, _, err = f.verify(env, ReleaseDigestsPayloadType)
 	return payload, keyID, err
 }
 
@@ -299,11 +309,11 @@ func (f *FeedKeys) Verify(env *Envelope) (payload []byte, keyID string, err erro
 // ErrKeyNotValid, ErrKeyRevoked, ErrAlgorithmNotAvailable and the other errors of Verify, ErrPayloadType,
 // ErrNoTimestamp, ErrNotCertified without feed keys, and ErrSignedByRoot when a signature names a feed-root key.
 func (f *FeedKeys) Check(env *Envelope) (publishedAt time.Time, keyID string, err error) {
-	_, keyID, publishedAt, err = f.verify(env)
+	_, keyID, publishedAt, err = f.verify(env, FeedPayloadType)
 	return publishedAt, keyID, err
 }
 
-func (f *FeedKeys) verify(env *Envelope) ([]byte, string, time.Time, error) {
+func (f *FeedKeys) verify(env *Envelope, payloadType string) ([]byte, string, time.Time, error) {
 	if f == nil || f.root == nil || f.feed == nil {
 		return nil, "", time.Time{}, ErrNotCertified
 	}
@@ -323,7 +333,7 @@ func (f *FeedKeys) verify(env *Envelope) ([]byte, string, time.Time, error) {
 		}
 		active = &copyEnv
 	}
-	payload, keyID, publishedAt, err := accept(active, f.feed, FeedPayloadType, PurposeFeed, "published_at")
+	payload, keyID, publishedAt, err := accept(active, f.feed, payloadType, PurposeFeed, "published_at")
 	if err == nil {
 		return payload, keyID, publishedAt, nil
 	}

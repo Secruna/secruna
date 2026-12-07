@@ -8,10 +8,10 @@ import "errors"
 // Accept returns the payload of the envelope and the id of the key that signed it, when the key set passes
 // CheckRelease and a signature verifies under a key whose purpose is the one that signs the payload type
 // (conventions §5.2: bundle and membership documents by bundle, checkpoints, exports, evidence manifests and
-// deletion statements by audit, the feed by feed, licences by licence), valid at the timestamp in the canonical
-// signed payload and not revoked then. The timestamp field is created_at for bundles, checkpoints and audit
-// exports, issued_at for membership and licences, published_at for feeds, generated_at for evidence manifests,
-// and completed_at for deletion statements. Callers cannot substitute a different time. One accepted signature
+// deletion statements by audit, the feed and release digest lists by feed, licences by licence), valid at the
+// timestamp in the canonical signed payload and not revoked then. The timestamp field is created_at for bundles,
+// checkpoints and audit exports, issued_at for membership and licences, published_at for feeds and release digest
+// lists, generated_at for evidence manifests, and completed_at for deletion statements. Callers cannot substitute a different time. One accepted signature
 // suffices; the first in envelope order names the key. A key set
 // envelope is not accepted here: VerifyRotation and CertifyFeedKeys verify those. In every other case Accept
 // returns no payload, no key id and an error (Verify lists the reason of every signature).
@@ -38,7 +38,7 @@ func purposeOf(payloadType string) (Purpose, string) {
 		return PurposeBundle, "created_at"
 	case "application/vnd.secruna.membership.v1+json":
 		return PurposeBundle, "issued_at"
-	case FeedPayloadType:
+	case FeedPayloadType, ReleaseDigestsPayloadType:
 		return PurposeFeed, "published_at"
 	case "application/vnd.secruna.licence.v1+json":
 		return PurposeLicence, "issued_at"

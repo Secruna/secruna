@@ -275,7 +275,7 @@ func purposeAcceptsType(p Purpose, typ string) bool {
 	case PurposeFeedRoot:
 		return typ == KeySetPayloadType
 	case PurposeFeed:
-		return typ == FeedPayloadType
+		return typ == FeedPayloadType || typ == ReleaseDigestsPayloadType
 	case PurposeLicence:
 		return typ == "application/vnd.secruna.licence.v1+json"
 	case PurposeBundle:

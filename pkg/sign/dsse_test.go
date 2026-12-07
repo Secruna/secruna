@@ -756,7 +756,7 @@ func TestNoUnverifiedPayloadAccess(t *testing.T) {
 			return true
 		})
 	}
-	if want := []string{"Accept", "*ed25519Signer.Sign", "*FeedKeys.Verify", "PAE", "Seal", "Verify"}; !slices.Equal(returnBytes, want) {
+	if want := []string{"Accept", "*ed25519Signer.Sign", "*FeedKeys.Verify", "*FeedKeys.VerifyReleaseDigests", "PAE", "Seal", "Verify"}; !slices.Equal(returnBytes, want) {
 		t.Errorf("exported functions that return bytes: %v, want %v", returnBytes, want)
 	}
 	if len(exportedFields) != 0 {
