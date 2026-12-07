@@ -113,12 +113,23 @@ const (
 // unreachable is the answer when Control gave no usable reply: the rule's on_unreachable decides.
 func unreachable() ApprovalAnswer { return ApprovalAnswer{State: ApprovalUnreachable} }
 
+// unbound is the answer when the bindings of the action cannot be computed (no binder, an error,
+// a malformed result): a refusal, never unreachable. Control may be reachable, and the agent can
+// cause the failure, so the rule's on_unreachable (ask_self) must not hand the decision to the
+// requester (step 3.6 applies only when Control cannot be reached; FR-4.6 self-approval).
+func unbound(requestID string) ApprovalAnswer {
+	return ApprovalAnswer{State: ApprovalRefused, RequestID: requestID}
+}
+
 // Resolve runs steps 3.2 to 3.7 of §4.4 for q: reuse the stored request of the same action and
 // rule, else create one; hold until it is decided or hold_s elapsed; consume an approval. Every
 // failure ends in a refusing answer; nothing here answers "allowed" without a 200 from consume.
 func (a Approvals) Resolve(ctx context.Context, q ApprovalQuery) ApprovalAnswer {
-	if a.Client == nil || a.Now == nil || a.NewUUID == nil || !matches(approvalKey, q.Key) || q.Fingerprint == "" || q.RuleID == "" || q.Group == "" || q.Bind == nil {
+	if a.Client == nil || a.Now == nil || a.NewUUID == nil || !matches(approvalKey, q.Key) || q.Fingerprint == "" || q.RuleID == "" || q.Group == "" {
 		return unreachable()
+	}
+	if q.Bind == nil {
+		return unbound("")
 	}
 	rec := a.load(ctx, q)
 	for range 2 { // a fingerprint mismatch at consume creates one new request
@@ -139,7 +150,7 @@ func (a Approvals) Resolve(ctx context.Context, q ApprovalQuery) ApprovalAnswer 
 			rec = &approvalRecord{IdempotencyKey: a.NewUUID(), Fingerprint: q.Fingerprint, RuleID: q.RuleID}
 			var err error // step 3.3: the bindings and F2 of this moment; without them no request
 			if rec.F2, rec.Digest, rec.Bindings, rec.EnvNames, err = q.Bind(); err != nil || !matches(approvalHash, rec.F2) || !matches(approvalHash, rec.Digest) {
-				return unreachable()
+				return unbound("")
 			}
 			if !matches(approvalUUID, rec.IdempotencyKey) || a.save(ctx, q.Key, rec) != nil {
 				return unreachable()
@@ -237,7 +248,11 @@ func (a Approvals) consume(ctx context.Context, q ApprovalQuery, rec *approvalRe
 		expires, _ := time.Parse(time.RFC3339Nano, rec.ExpiresAt)
 		return ApprovalAnswer{State: ApprovalWaiting, RequestID: rec.DisplayID, ExpiresAt: expires}, false
 	}
-	if f2, digest, _, _, err := q.Bind(); err != nil || f2 != rec.F2 || digest != rec.Digest {
+	f2, digest, _, _, err := q.Bind()
+	if err != nil || !matches(approvalHash, f2) || !matches(approvalHash, digest) {
+		return unbound(rec.DisplayID), false // the grant stays unconsumed; no new request either
+	}
+	if f2 != rec.F2 || digest != rec.Digest {
 		return unreachable(), true
 	}
 	body := ApprovalConsume{

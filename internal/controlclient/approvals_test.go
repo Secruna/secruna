@@ -719,7 +719,7 @@ func TestApprovalOutcomesThroughTheHook(t *testing.T) {
 		name, session, onUnreachable string
 		plan                         []apPlan
 		latency                      time.Duration
-		down                         bool
+		down, unbound                bool // unbound: the binder fails
 		faults                       map[string]*apFault
 		outcome                      hook.Outcome
 		resolution                   hook.Resolution
@@ -746,6 +746,7 @@ func TestApprovalOutcomesThroughTheHook(t *testing.T) {
 		{name: "unreachable, ask_self", onUnreachable: "ask_self", down: true, outcome: hook.DenyGrantNeeded, resolution: hook.ResolutionLocalGrantPending, message: `~"secruna guard approve d_7KQ2M"`},
 		{name: "unreachable, ask_self unattended", session: "unattended", onUnreachable: "ask_self", down: true, outcome: hook.Deny, resolution: hook.ResolutionUnreachableDenied, message: unreachable},
 		{name: "server error, ask_self", onUnreachable: "ask_self", faults: map[string]*apFault{"create": {status: 503, code: "server.unavailable"}}, outcome: hook.DenyGrantNeeded, resolution: hook.ResolutionLocalGrantPending, message: "~d_7KQ2M"},
+		{name: "bindings unavailable, ask_self", onUnreachable: "ask_self", unbound: true, outcome: hook.Deny, resolution: hook.ResolutionUnreachableDenied, message: unreachable},
 		{name: "refused, ask_self", onUnreachable: "ask_self", faults: map[string]*apFault{"create": {status: 422, code: "approval.invalid"}}, outcome: hook.Deny, resolution: hook.ResolutionUnreachableDenied, message: unreachable},
 		{
 			name: "revoked", onUnreachable: "ask_self", faults: map[string]*apFault{"create": {status: 403, code: "device.revoked"}}, outcome: hook.Deny, resolution: hook.ResolutionUnreachableDenied,
@@ -772,6 +773,11 @@ func TestApprovalOutcomesThroughTheHook(t *testing.T) {
 				f.faults = tc.faults
 			}
 			q := apQuery("/work/app", apRule, apStart())
+			if tc.unbound {
+				q.Bind = func() (string, string, schema.Bindings, []string, error) {
+					return "", "", schema.Bindings{}, nil, errors.New("remote defined in an included file")
+				}
+			}
 			r := hook.Resolver{Grants: apGrants{}, NativePrompt: hook.DefaultNativePrompt(), Approvals: func(ctx context.Context, q hook.ApprovalQuery) hook.ApprovalAnswer {
 				return hook.ApprovalAnswer(a.Resolve(ctx, ApprovalQuery(q)))
 			}}
@@ -989,7 +995,9 @@ func TestApprovalContentBindings(t *testing.T) {
 
 // TestApprovalBindingsFailClosed: without a binder, or when the bindings cannot be computed, no
 // request is created; when they cannot be computed at consumption, the approved request is not
-// consumed. A stored request without a version-2 fingerprint is no record.
+// consumed. Both are refusals, never unreachable: the agent can make the bindings fail, so the
+// rule's on_unreachable (ask_self) must not apply. A stored request without a version-2
+// fingerprint is no record.
 func TestApprovalBindingsFailClosed(t *testing.T) {
 	failing := func() (string, string, schema.Bindings, []string, error) {
 		return "", "", schema.Bindings{}, nil, errors.New("unreadable")
@@ -1002,8 +1010,8 @@ func TestApprovalBindingsFailClosed(t *testing.T) {
 		f.plan = []apPlan{{decision: "approved"}}
 		q := apQuery("/work/app", apRule, f.Now())
 		q.Bind = tc.bind
-		if got := a.Resolve(t.Context(), q); got.State != ApprovalUnreachable || f.creates != 0 || f.consumes != 0 {
-			t.Errorf("%s: %+v with %d create and %d consume calls; want unreachable and none", tc.name, got, f.creates, f.consumes)
+		if got := a.Resolve(t.Context(), q); got.State != ApprovalRefused || f.creates != 0 || f.consumes != 0 {
+			t.Errorf("%s: %+v with %d create and %d consume calls; want refused and none", tc.name, got, f.creates, f.consumes)
 		}
 	}
 
@@ -1015,8 +1023,8 @@ func TestApprovalBindingsFailClosed(t *testing.T) {
 	}
 	f.advance(10 * time.Minute)
 	q.Started, q.Bind = f.Now(), failing
-	if got := a.Resolve(t.Context(), q); got.State == ApprovalAllowed || f.consumes != 0 || f.reqs[f.order[0]].state != "approved" {
-		t.Errorf("bindings unreadable at consumption: %+v, %d consume calls, request %s; want a refusal, 0 and approved", got, f.consumes, f.reqs[f.order[0]].state)
+	if got := a.Resolve(t.Context(), q); got.State != ApprovalRefused || f.consumes != 0 || f.creates != 1 || f.reqs[f.order[0]].state != "approved" {
+		t.Errorf("bindings unreadable at consumption: %+v, %d consume and %d create calls, request %s; want refused, 0, 1 and approved", got, f.consumes, f.creates, f.reqs[f.order[0]].state)
 	}
 
 	// A record written by the version-1 client: its approved request is not reused.
