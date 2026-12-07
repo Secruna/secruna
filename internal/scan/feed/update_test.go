@@ -410,7 +410,7 @@ func TestUpdatePrivacyHosts(t *testing.T) {
 		switch command {
 		case "`secruna feed update`":
 			want = "`github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`"
-		case "`secruna login`", "`secruna logout`":
+		case "`secruna login`", "`secruna logout`", "`secruna sync`":
 			want = "configured Control origin"
 		}
 		if diff := cmp.Diff(want, strings.TrimSpace(cols[3])); diff != "" {

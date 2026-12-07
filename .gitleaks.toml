@@ -20,3 +20,14 @@ regexTarget = "line"
 regexes = [
   '''^\s*"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ sha256:[0-9a-f]{64}": \{rule_id: SCN-[0-9]{3}, ''',
 ]
+
+# Synthetic values of tests that the generic-api-key rule reads as keys: the Idempotency-Key header of a golden
+# request (a UUIDv7 client scan id) and the device key fingerprint that "secruna login" prints (12 hex digits of a
+# public-key hash). Neither is a credential.
+[[allowlists]]
+description = "idempotency keys and key fingerprints in tests"
+regexTarget = "line"
+regexes = [
+  '''Idempotency-Key: [0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b''',
+  '''Key fingerprint: [0-9a-f]{12}\\n''',
+]

@@ -1,0 +1,2 @@
+# Commits published before the commit-messages check ran on every merge (see published in commitmsg.go).
+8d7085cfab350bcdd34a5d5b79ed85da7f5d291d subject of 76 characters, published 2026-12-04

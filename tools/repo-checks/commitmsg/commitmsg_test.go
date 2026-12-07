@@ -18,6 +18,7 @@ func TestCheckAcceptsWellFormedMessages(t *testing.T) {
 		"feat(scan): parse JSONC with positions",
 		"build: bootstrap the toolchain\n\nTwo Go modules and one workspace.\n\nRefs: #1\n",
 		"fix(pkg)!: reject duplicate members\n",
+		"perf(scan): evaluate the rules of a unit concurrently",
 		"docs: describe the layout\n# Please enter the commit message\n# On branch main\n",
 		"Merge branch 'feature/parse-jsonc'",
 		"Revert \"feat(scan): parse JSONC with positions\"\n\nThis reverts commit 0123abc.",
@@ -67,5 +68,17 @@ func TestSplitLog(t *testing.T) {
 
 	if !slices.Equal(got, want) {
 		t.Fatalf("SplitLog = %q, want %q", got, want)
+	}
+}
+
+func TestPublishedExemptions(t *testing.T) {
+	t.Parallel()
+	if !commitmsg.Exempt("8d7085c") {
+		t.Error("the published commit 8d7085c is not exempt")
+	}
+	for _, hash := range []string{"", "8d70", "0000000", "subject"} {
+		if commitmsg.Exempt(hash) {
+			t.Errorf("%q is exempt", hash)
+		}
 	}
 }

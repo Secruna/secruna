@@ -3,6 +3,7 @@
 /dist/
 /.cache/
 node_modules
+.pnpm-store
 
 # Go
 *.test

@@ -132,7 +132,7 @@ func controlCheck(ctx context.Context, home, version string, d syncDeps) doctor.
 	}
 	if d.key == nil {
 		d.key = func(ctx context.Context) (ed25519.PrivateKey, error) {
-			key, _, err := keychain.Load(ctx, keychain.PurposeSync, keychain.Options{Home: home, Account: device.DeviceID})
+			key, _, err := keychain.Load(ctx, keychain.PurposeDoctor, keychain.Options{Home: home, Account: device.DeviceID})
 			return key, err
 		}
 	}

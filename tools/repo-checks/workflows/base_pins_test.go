@@ -44,7 +44,7 @@ func TestSnapshotBasePinsEveryStage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			// The Makefile reads the toolchain line of go.mod when it is parsed.
-			for name, body := range map[string]string{"Makefile": string(makefile), "go.mod": "module example.test/m\n\ntoolchain go1.0.0\n", "Dockerfile": tc.dockerfile, "Pinned.Dockerfile": "FROM example.test/base:1" + pin + "\n"} {
+			for name, body := range map[string]string{"Makefile": string(makefile), "go.mod": "module example.test/m\n\ntoolchain go1.0.0\n", ".goreleaser.yaml": "version: 2\n", "Dockerfile": tc.dockerfile, "Pinned.Dockerfile": "FROM example.test/base:1" + pin + "\n"} {
 				if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o600); err != nil {
 					t.Fatal(err)
 				}

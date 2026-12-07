@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -37,7 +36,7 @@ type syncDeps struct {
 	now       func() time.Time
 	jitter    func() float64
 	key       func(context.Context) (ed25519.PrivateKey, error)
-	transport http.RoundTripper
+	transport controlclient.RoundTripper
 }
 
 type syncDepsKey struct{}

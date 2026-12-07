@@ -199,7 +199,13 @@ func trees(ctx context.Context, source string, pin pins, sums string) (map[strin
 			return nil, err
 		}
 		text := replace.Replace(string(data))
-		if strings.Contains(text, "@@") {
+		check := text
+		if path == "bitbucket-pipe/pipe.yml" {
+			// pipe.yml names the pipe image by version and digest, known only after the image is pushed; it stays a
+			// release source template here and render.py --pipe-yml fills it (integrations/bitbucket-pipe).
+			check = strings.Replace(check, "image: '@@PIPE_IMAGE@@'\n", "", 1)
+		}
+		if strings.Contains(check, "@@") {
 			return nil, errors.New("unfilled template marker")
 		}
 		if path == "bitbucket-pipe/Dockerfile.tmpl" {

@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -161,7 +160,7 @@ type uploadDeps struct {
 	now       func() time.Time
 	rand      io.Reader
 	key       func(context.Context) (ed25519.PrivateKey, error)
-	transport http.RoundTripper
+	transport controlclient.RoundTripper
 }
 
 // newUploadRun builds the upload step of a run from the enrolment in home and the upload marks of the built-in

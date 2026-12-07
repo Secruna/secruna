@@ -24,6 +24,10 @@ import (
 // ErrRevoked stops communication with Control; local decisions remain independent.
 var ErrRevoked = errors.New("controlclient: device revoked")
 
+// RoundTripper is the transport type of Config. Callers outside this package name it through this alias, so that
+// the package stays the only first-party importer of net/http in the secruna binary (tools/repo-checks/claims).
+type RoundTripper = http.RoundTripper
+
 // Config supplies the enrolled origin, device state location and injected clock/key loader.
 // Key is loaded by the authorised caller using internal/platform/keychain.
 // Transport may be injected for tests; it must honour request context cancellation.

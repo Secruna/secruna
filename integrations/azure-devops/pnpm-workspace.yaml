@@ -12,12 +12,8 @@ minimumReleaseAge: 10080
 # Peer dependency problems fail the installation instead of printing a warning.
 strictPeerDependencies: true
 
-# Project decision: vulnerability fix GHSA-ghv9-86vm-4v8m
-# (cross-spawn 7.0.x via tfx-cli, CVSS 9.2) may not wait for the cooling-off. 7.1.0 was published 2026-11-28;
-# remove this exclusion after 2026-12-05.
-minimumReleaseAgeExclude:
-  - cross-spawn@7.1.0
 
-# Vulnerability fix GHSA-ghv9-86vm-4v8m: every cross-spawn 7.0.x resolves to the fixed 7.1.0.
+# Vulnerability fixes GHSA-ghv9-86vm-4v8m (7.0.x) and GHSA-w3gc-668g-rf8f (below 7.1.1, command injection on
+# Windows): every cross-spawn 7.x below 7.1.1 resolves to 7.1.2 (published 2026-11-29, past the cooling-off).
 overrides:
-  "cross-spawn@>=7.0.0 <7.1.0": "7.1.0"
+  "cross-spawn@>=7.0.0 <7.1.1": "7.1.2"

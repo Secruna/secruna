@@ -36,10 +36,12 @@ const (
 // A test file may pass the purposes of the non-test files of its directory.
 func keychainCallers() map[string][]string {
 	return map[string][]string{
-		"internal/cli/sync.go":   {"PurposeSync"},
-		"internal/cli/login.go":  {"PurposeSync", "PurposeLogout"},
-		"internal/guard/doctor":  {"PurposeDoctor"},
-		"internal/controlclient": {"PurposeApprover"},
+		"internal/cli/sync.go":  {"PurposeSync"},
+		"internal/cli/login.go": {"PurposeSync", "PurposeLogout"},
+		// check 9 of guard doctor (guard-runtime §13.2) signs the membership probe with the device key
+		"internal/cli/guard_doctor.go": {"PurposeDoctor"},
+		"internal/guard/doctor":        {"PurposeDoctor"},
+		"internal/controlclient":       {"PurposeApprover"},
 	}
 }
 

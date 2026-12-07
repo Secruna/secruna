@@ -36,6 +36,7 @@ jobs:
         include:
           - { target: FuzzAuditVerifyManifest, package: ./internal/cli, runner: ubuntu-24.04 }
           - { target: FuzzAuditVerifyRecords, package: ./internal/cli, runner: ubuntu-24.04 }
+          - { target: FuzzApprovalAnswer, package: ./internal/controlclient, runner: ubuntu-24.04 }
           - { target: FuzzEventProjection, package: ./internal/controlclient, runner: ubuntu-24.04 }
           - { target: FuzzClaudeAdapter, package: ./internal/guard/adapters/claudecode, runner: ubuntu-24.04 }
           - { target: FuzzApplyPatch, package: ./internal/guard/adapters/codex, runner: ubuntu-24.04 }
@@ -98,6 +99,7 @@ jobs:
           - { target: FuzzDecode, package: ./pkg/policy, runner: ubuntu-24.04 }
           - { target: FuzzEvaluate, package: ./pkg/policy, runner: ubuntu-24.04 }
           - { target: FuzzParsePolicy, package: ./pkg/policy, runner: ubuntu-24.04 }
+          - { target: FuzzWeakening, package: ./pkg/policy, runner: ubuntu-24.04 }
           - { target: FuzzValidate, package: ./pkg/schema, runner: ubuntu-24.04 }
           - { target: FuzzParse, package: ./pkg/schema/conformance, runner: ubuntu-24.04 }
           - { target: FuzzDetectRedact, package: ./pkg/secrets, runner: ubuntu-24.04 }
