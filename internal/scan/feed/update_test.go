@@ -388,7 +388,16 @@ func TestUpdatePrivacyHosts(t *testing.T) {
 		t.Fatal(err)
 	}
 	seen := map[string]bool{}
-	for _, line := range strings.Split(string(data), "\n") {
+	// Only the host table of "## Hosts per command" is checked: later tables of the same section (enrolled-device
+	// destinations) start their rows with a command too but have other columns.
+	_, hosts, found := strings.Cut(string(data), "\n## Hosts per command\n")
+	if !found {
+		t.Fatal("PRIVACY.md has no section \"Hosts per command\"")
+	}
+	if end := strings.Index(hosts, "\n#"); end >= 0 {
+		hosts = hosts[:end]
+	}
+	for _, line := range strings.Split(hosts, "\n") {
 		if !strings.HasPrefix(line, "| `secruna") {
 			continue
 		}
