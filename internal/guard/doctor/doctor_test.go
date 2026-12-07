@@ -155,6 +155,44 @@ func logBytes(t *testing.T, home string) string {
 
 // runDoctor runs doctor on home with the checks the caller supplies (3 to 5) reported ok, and
 // returns its lines and the guard.error codes it emitted. budget zero is the design's 150 ms.
+// timedAttempts is how often runDoctorTimed measures the round trip before a slow one counts (owner decision
+// 2026-12-07): one hook start can exceed 150 ms on a loaded CI host although the code did not change.
+const timedAttempts = 3
+
+// runDoctorTimed runs the doctor with the design's 150 ms round-trip budget (acceptance criterion 2). When the only
+// failing lines are round trips over that budget it measures again, up to timedAttempts times; any other failure,
+// and a round trip that is slow in every attempt, is returned as it is.
+func runDoctorTimed(t *testing.T, home string) ([]Line, []string) {
+	t.Helper()
+	var (
+		lines   []Line
+		emitted []string
+	)
+	for attempt := 1; attempt <= timedAttempts; attempt++ {
+		lines, emitted = runDoctor(t, home, 0)
+		if !onlySlowRoundTrips(lines) || attempt == timedAttempts {
+			return lines, emitted
+		}
+		t.Logf("attempt %d: a round trip exceeded the budget; measuring again", attempt)
+	}
+	return lines, emitted
+}
+
+// onlySlowRoundTrips reports whether at least one line failed and every failed line is a round trip over budget.
+func onlySlowRoundTrips(lines []Line) bool {
+	slow := false
+	for _, l := range lines {
+		if l.Status != StatusFail {
+			continue
+		}
+		if l.Check != CheckRoundTrip || !strings.Contains(l.Detail, "more than") {
+			return false
+		}
+		slow = true
+	}
+	return slow
+}
+
 func runDoctor(t *testing.T, home string, budget time.Duration, clients ...string) ([]Line, []string) {
 	t.Helper()
 	var emitted []string
@@ -188,7 +226,7 @@ func TestDoctorHealthyInstalls(t *testing.T) {
 			t.Run(client+"/"+mode, func(t *testing.T) {
 				f := install(t, client, mode, bin)
 				before := logBytes(t, f.home)
-				lines, emitted := runDoctor(t, f.home, 0) // the design's 150 ms (acceptance criterion 2)
+				lines, emitted := runDoctorTimed(t, f.home)
 				t.Log("\n" + Render(lines))
 				for _, l := range lines {
 					if l.Status != StatusOK && (l.Check != CheckBinary || l.Status != StatusWarn) {
@@ -394,5 +432,24 @@ func TestDoctorRoundTripUsesFirstMeasurement(t *testing.T) {
 				t.Errorf("missing latency failure/remedy: %+v", trip)
 			}
 		})
+	}
+}
+
+// TestOnlySlowRoundTrips: the retry of runDoctorTimed covers only round trips over budget, never another failure.
+func TestOnlySlowRoundTrips(t *testing.T) {
+	ok := Line{Client: "codex", Check: CheckLog, Result: Result{Status: StatusOK}}
+	slow := Line{Client: "codex", Check: CheckRoundTrip, Result: Result{Status: StatusFail, Detail: "PreToolUse: 212 ms, more than 150 ms"}}
+	broken := Line{Client: "codex", Check: CheckRoundTrip, Result: Result{Status: StatusFail, Detail: "PreToolUse: no decision"}}
+	other := Line{Client: "codex", Check: CheckRegistration, Result: Result{Status: StatusFail, Detail: "missing"}}
+	for name, tc := range map[string]struct {
+		lines []Line
+		want  bool
+	}{
+		"all ok": {[]Line{ok}, false}, "slow only": {[]Line{ok, slow}, true},
+		"broken round trip": {[]Line{slow, broken}, false}, "other failure": {[]Line{slow, other}, false},
+	} {
+		if got := onlySlowRoundTrips(tc.lines); got != tc.want {
+			t.Errorf("%s: got %t, want %t", name, got, tc.want)
+		}
 	}
 }
