@@ -27,6 +27,8 @@ the precision table, the performance measurements and the known gaps.
 - `secruna sync --dry-run --show` prints, as JSON, the requests the next sync would send, without sending them,
   assuming Control returns the membership and policy bundle already held; a sync that receives a new one can send
   more (a higher upload detail, or the records written on applying it).
+- `secruna guard hook` sends an approver-routed Ask of an enrolled device to Control's approvers and holds the call
+  for the rule's hold; before, every such Ask was answered as if the approvers were unreachable.
 
 ### Security
 

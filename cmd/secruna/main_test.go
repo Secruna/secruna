@@ -178,7 +178,9 @@ func TestProbeBuildShowsTheFastPathNeverConstructsTheRootCommand(t *testing.T) {
 // TestOnlyNewRootReachesTheCommandTree keeps the probe of the test above on
 // the real constructor: internal/cli builds the cobra root inside cli.Run, so
 // every reference from package main into internal/cli, except the cli.Build
-// type, must sit in newRoot, the function that carries the probe.
+// type and the hook's approvals factory cli.HookApprovals in main (it builds
+// no command tree; TestMainHandsTheHookTheApproverRoute pins that use), must
+// sit in newRoot, the function that carries the probe.
 func TestOnlyNewRootReachesTheCommandTree(t *testing.T) {
 	t.Parallel()
 
@@ -212,6 +214,10 @@ func TestOnlyNewRootReachesTheCommandTree(t *testing.T) {
 				}
 
 				if pkg, ok := sel.X.(*ast.Ident); !ok || pkg.Name != "cli" || sel.Sel.Name == "Build" {
+					return true
+				}
+
+				if sel.Sel.Name == "HookApprovals" && owner == "main" {
 					return true
 				}
 

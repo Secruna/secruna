@@ -39,7 +39,9 @@ var rootProbe string //nolint:gochecknoglobals // set by the linker with -ldflag
 // §2.1 rule 2): "guard hook" never reaches the root command.
 func main() {
 	if isHookFastPath(os.Args[1:]) {
-		hook.Main(os.Args[3:], os.Getenv, version) // answers and exits; does not return
+		// cli.HookApprovals builds the approvals client only for an approver-routed Ask of an
+		// enrolled device (rule R4); it builds no command tree.
+		hook.MainWith(os.Args[3:], os.Getenv, version, cli.HookApprovals) // answers and exits; does not return
 	}
 
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
