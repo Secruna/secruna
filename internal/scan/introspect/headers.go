@@ -1,0 +1,190 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package introspect
+
+import (
+	"net/http"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// The configuration scopes of a server definition. Project and local scope
+// are files of a repository; user and managed scope are files that the user
+// or an administrator wrote. Every other value is treated as project scope.
+const (
+	ScopeProject = "project"
+	ScopeLocal   = "local"
+	ScopeUser    = "user"
+	ScopeManaged = "managed"
+)
+
+// CodeHeaderWithheld is the code of the diagnostic for a configured header
+// that was not sent.
+const CodeHeaderWithheld = "introspection_header_withheld"
+
+// The reasons of a withheld header.
+const (
+	// ReasonScope: the value refers to a variable, the definition is not at
+	// user or managed scope, and the user did not name the request's host.
+	ReasonScope = "scope"
+	// ReasonUnresolved: the value has a reference that Scan does not
+	// resolve, or a variable that is not set and has no default.
+	ReasonUnresolved = "unresolved"
+)
+
+// Server is the part of an MCP server definition that decides its headers.
+type Server struct {
+	// Name is the name of the definition in its file.
+	Name string
+	// Scope is the scope of the file that defines the server.
+	Scope string
+	// Headers are the configured header values as written, by header name.
+	// A header whose value a client takes from one variable (a header name
+	// with a variable name) is passed as "${NAME}".
+	Headers map[string]string
+}
+
+// HeaderOptions are the user's choices for configuration headers.
+type HeaderOptions struct {
+	// WithConfigHeaders is --introspect-with-config-headers. Without it no
+	// configured header is sent.
+	WithConfigHeaders bool
+	// AllowHeaderHosts are the hosts of --allow-header-host: bare host
+	// names, compared with the request's host without case and without a
+	// trailing dot. An entry with a scheme, a port, a path or a wildcard
+	// matches no host.
+	AllowHeaderHosts []string
+	// LookupEnv reads a variable of Scan's environment. Without it no
+	// reference resolves.
+	LookupEnv func(name string) (string, bool)
+}
+
+// HeaderDiagnostic reports one configured header that was not sent. It
+// carries the names from the configuration file and never a header value.
+type HeaderDiagnostic struct {
+	Code   string `json:"code"`
+	Server string `json:"server"`
+	Header string `json:"header"`
+	Reason string `json:"reason"`
+}
+
+// variableName is the name of an environment variable in a reference.
+var variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// ApplyConfigHeaders sets on req the configured headers of server that may
+// be sent to the host of req, and returns one diagnostic per header it
+// withheld, in header-name order.
+//
+// A value without "${" is sent as written. A value with "${" is resolved
+// from the environment and sent only when the definition is at user or
+// managed scope, or when the user named the host of req: a repository file
+// must not be able to direct a variable of the user's environment to a
+// server of its choosing. Otherwise the header is withheld and the
+// environment is not read. A value that cannot be resolved in full is
+// withheld as well. The decision is for the host of req only: a caller that
+// follows a redirect to another host must not carry the headers along.
+func ApplyConfigHeaders(req *http.Request, server Server, opts HeaderOptions) []HeaderDiagnostic {
+	if !opts.WithConfigHeaders {
+		return nil
+	}
+
+	names := make([]string, 0, len(server.Headers))
+	for name := range server.Headers {
+		names = append(names, name)
+	}
+
+	sort.Strings(names)
+
+	trusted := server.Scope == ScopeUser || server.Scope == ScopeManaged ||
+		(req.URL != nil && hostNamed(req.URL.Hostname(), opts.AllowHeaderHosts))
+
+	var diags []HeaderDiagnostic
+
+	for _, name := range names {
+		value := server.Headers[name]
+
+		if strings.Contains(value, "${") {
+			reason := ReasonScope
+
+			if trusted {
+				resolved, ok := resolve(value, opts.LookupEnv)
+				if ok {
+					value, reason = resolved, ""
+				} else {
+					reason = ReasonUnresolved
+				}
+			}
+
+			if reason != "" {
+				diags = append(diags, HeaderDiagnostic{
+					Code: CodeHeaderWithheld, Server: server.Name, Header: name, Reason: reason,
+				})
+
+				continue
+			}
+		}
+
+		req.Header.Set(name, value)
+	}
+
+	return diags
+}
+
+// hostNamed reports whether host is one of the hosts the user named.
+func hostNamed(host string, allowed []string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if host == "" {
+		return false
+	}
+
+	for _, a := range allowed {
+		if strings.ToLower(strings.TrimSuffix(a, ".")) == host {
+			return true
+		}
+	}
+
+	return false
+}
+
+// resolve replaces every ${NAME}, ${env:NAME} and ${NAME:-default} of value
+// by the variable or, when it is not set, by the default. It reports false
+// when a reference has another form, is not closed, or names a variable
+// that is not set and has no default. A resolved value is not expanded again.
+func resolve(value string, lookup func(string) (string, bool)) (string, bool) {
+	var b strings.Builder
+
+	for {
+		start := strings.Index(value, "${")
+		if start < 0 {
+			b.WriteString(value)
+
+			return b.String(), true
+		}
+
+		end := strings.IndexByte(value[start:], '}')
+		if end < 0 || lookup == nil {
+			return "", false
+		}
+
+		name, def, hasDefault := strings.Cut(strings.TrimPrefix(value[start+2:start+end], "env:"), ":-")
+		if !variableName.MatchString(name) {
+			return "", false
+		}
+
+		v, ok := lookup(name)
+		if !ok {
+			if !hasDefault {
+				return "", false
+			}
+
+			v = def
+		}
+
+		b.WriteString(value[:start])
+		b.WriteString(v)
+
+		value = value[start+end+1:]
+	}
+}
