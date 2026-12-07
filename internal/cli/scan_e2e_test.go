@@ -46,7 +46,8 @@ const noTimingEnv = "SECRUNA_E2E_NO_TIMING"
 
 func userScopeBudgetExceeded(elapsed time.Duration) bool {
 	// The benchmark job measures NFR-1.1 without race instrumentation.
-	return !scanE2ERaceEnabled && os.Getenv(noTimingEnv) != "1" && elapsed >= userScopeBudget
+	off := os.Getenv(noTimingEnv) == "1" //nolint:forbidigo // test switch of make required-tests, not configuration
+	return !scanE2ERaceEnabled && !off && elapsed >= userScopeBudget
 }
 
 // TestScanE2EUserScopeBudget uses synthetic durations, including an over-budget
