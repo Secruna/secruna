@@ -369,6 +369,20 @@ func TestHeaderDecisions(t *testing.T) {
 			},
 		},
 		{
+			name: "a nested reference in a default withholds the header", scope: ScopeUser,
+			headers: map[string]string{
+				"X-A": "${TOKEN:-${OTHER}}", "X-B": "${UNSET:-${TOKEN}}", "X-C": "${UNSET:-{x}}", "X-D": "${UNSET:-a$b}",
+			},
+			opts: HeaderOptions{WithConfigHeaders: true},
+			want: map[string]string{},
+			wantDiags: []HeaderDiagnostic{
+				{Code: CodeHeaderWithheld, Server: "s", Header: "X-A", Reason: ReasonUnresolved},
+				{Code: CodeHeaderWithheld, Server: "s", Header: "X-B", Reason: ReasonUnresolved},
+				{Code: CodeHeaderWithheld, Server: "s", Header: "X-C", Reason: ReasonUnresolved},
+				{Code: CodeHeaderWithheld, Server: "s", Header: "X-D", Reason: ReasonUnresolved},
+			},
+		},
+		{
 			name: "no environment withholds the header", scope: ScopeUser, noEnv: true,
 			headers: map[string]string{"X-Key": "${TOKEN}"}, opts: HeaderOptions{WithConfigHeaders: true},
 			want: map[string]string{}, wantDiags: withheld("X-Key", ReasonUnresolved),

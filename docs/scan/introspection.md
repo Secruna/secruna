@@ -40,13 +40,15 @@ dot. A subdomain is a different host. An entry with a scheme, a port, a path or 
 | `${NAME}`, `${env:NAME}` | The variable `NAME` of Scan's environment |
 | `${NAME:-default}` | The variable `NAME`, or `default` when it is not set |
 
-A value with any other reference (`${input:…}`, `${{ … }}`, an unclosed `${`), or with a variable that is not set
-and has no default, is not sent at any scope. A resolved value is not expanded a second time.
+A value with any other reference (`${input:…}`, `${{ … }}`, an unclosed `${`), with a default that contains `$`
+or `{` (such as a nested reference, `${A:-${B}}`), or with a variable that is not set and has no default, is not
+sent at any scope. A resolved value is not expanded a second time.
 
 ## The diagnostic `introspection_header_withheld`
 
-Each header that was not sent produces one diagnostic with the code `introspection_header_withheld`. It names the
-server, the header name and a reason:
+With `--introspect-with-config-headers`, each configured header that was not sent produces one diagnostic with the
+code `introspection_header_withheld`. Without the switch no configured header is sent and no such diagnostic is
+produced. The diagnostic names the server, the header name and a reason:
 
 | Reason | Meaning |
 |---|---|

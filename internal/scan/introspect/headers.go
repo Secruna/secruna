@@ -150,8 +150,9 @@ func hostNamed(host string, allowed []string) bool {
 
 // resolve replaces every ${NAME}, ${env:NAME} and ${NAME:-default} of value
 // by the variable or, when it is not set, by the default. It reports false
-// when a reference has another form, is not closed, or names a variable
-// that is not set and has no default. A resolved value is not expanded again.
+// when a reference has another form, is not closed, has a default that
+// contains "$" or "{" (such as a nested reference), or names a variable that
+// is not set and has no default. A resolved value is not expanded again.
 func resolve(value string, lookup func(string) (string, bool)) (string, bool) {
 	var b strings.Builder
 
@@ -169,7 +170,7 @@ func resolve(value string, lookup func(string) (string, bool)) (string, bool) {
 		}
 
 		name, def, hasDefault := strings.Cut(strings.TrimPrefix(value[start+2:start+end], "env:"), ":-")
-		if !variableName.MatchString(name) {
+		if !variableName.MatchString(name) || strings.ContainsAny(def, "${") {
 			return "", false
 		}
 
