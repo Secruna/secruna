@@ -1,0 +1,503 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package report
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/secruna/secruna/pkg/classify"
+	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/secrets"
+)
+
+// ErrEmitPolicy is returned when no starter policy can be emitted: the version or the
+// scan date is missing or malformed, or the generated document does not validate. Its
+// text never carries a value of the inventory.
+var ErrEmitPolicy = errors.New("report: cannot emit a starter policy")
+
+// Limits of the starter policy: those of the policy schema for servers and tools, and
+// the size of a script that ScriptPublishTooling reads.
+const (
+	maxEmitServers = 100
+	maxEmitTools   = 200
+	maxScriptBytes = 1 << 20
+	maxScriptLine  = 4096
+	maxIDBase      = 60
+	// defaultCheckTool is the tool name the embedded test of a server default calls.
+	defaultCheckTool = "starter-default-check"
+)
+
+// The forms a value must have to be copied into the policy. Anything else is left out
+// and counted in a comment, never written.
+var (
+	emitServerName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+	emitToolName   = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`) // no glob characters
+	emitLaunchID   = regexp.MustCompile(`^sl1:[0-9a-hjkmnp-tv-z]{26}$`)
+	emitWord       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
+	emitLabel      = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
+	emitSource     = regexp.MustCompile(`^[A-Za-z0-9._/@+-]{1,120}$`)
+	emitVersion    = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]{1,64})?$`)
+	emitDate       = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
+	emitIDUnsafe   = regexp.MustCompile(`[^a-z0-9]+`)
+	emitNameUnsafe = regexp.MustCompile(`[^a-z0-9._-]+`)
+)
+
+// IntrospectedTool is one tool that MCP introspection listed for the server Server with
+// the launch identity LaunchID, with its self-declared annotations (nil: not declared).
+type IntrospectedTool struct {
+	Server, LaunchID, Name        string
+	ReadOnlyHint, DestructiveHint *bool
+}
+
+// PublishTool is one record of inventory.publish_tooling: a command of a repository
+// script that pkg/classify classifies as publish. Program and sub-command only.
+type PublishTool struct {
+	Unit       string   `json:"unit"`
+	Program    string   `json:"program"`
+	Subcommand string   `json:"subcommand,omitempty"`
+	Sources    []string `json:"sources"`
+}
+
+// EmitPolicyInput is the inventory EmitPolicy reads (scan-engine §9). Servers are the
+// MCP records of the unit (all clients and scopes; for --scope user, the user unit);
+// Version is the Secruna version and ScanDate the scan date as YYYY-MM-DD.
+type EmitPolicyInput struct {
+	Unit, Version, ScanDate string
+	Servers                 []MCPServerRecord
+	Tools                   []IntrospectedTool
+	Publish                 []PublishTool
+}
+
+// copyable reports whether s has the form re and does not look like a secret.
+func copyable(s string, re *regexp.Regexp) bool {
+	return re.MatchString(s) && len(secrets.Detect(s, "")) == 0
+}
+
+// scopeRank is the client precedence of a scope: local over project over user (the
+// SCN-507 order); other scopes rank last.
+func scopeRank(s string) int {
+	return map[string]int{"user": 1, "project": 2, "local": 3}[s]
+}
+
+type starterServer struct {
+	name, identity string
+	unpinned       bool
+	others         []string // "<launch_id> (<client>, <scope>)" of the other definitions
+	auto           []string // tool names whose annotations say read-only and not destructive
+}
+
+type publishRule struct {
+	id, program, sub, source string
+}
+
+// EmitPolicy returns the starter Guard policy of scan-engine §9 for the inventory: observe
+// mode, the PR-4 defaults with every blocked replaced by ask, one registry entry per MCP
+// server name with default ask, one Ask rule per publish command, and one embedded test per
+// rule and per server default. Keys and entries are in a fixed order. Of the inventory it
+// copies only server names, tool names, launch identities, programs and sub-commands, each
+// only when it has a safe form and does not look like a secret. The document is validated
+// with pkg/policy before it is returned; a document that does not validate is an error.
+func EmitPolicy(in EmitPolicyInput) ([]byte, error) {
+	if !emitVersion.MatchString(in.Version) || !emitDate.MatchString(in.ScanDate) {
+		return nil, fmt.Errorf("%w: no valid version or scan date", ErrEmitPolicy)
+	}
+
+	servers, leftOut := starterServers(in)
+	rules, dropped := publishRules(in.Publish)
+
+	var b strings.Builder
+
+	b.WriteString("# Starter Guard policy generated from a Secruna scan inventory.\n")
+	b.WriteString("# It starts in observe mode: review it, then set mode: enforce.\n")
+	fmt.Fprintf(&b, "version: 1\nname: %s\n", strconv.Quote("starter-"+unitName(in.Unit)))
+	fmt.Fprintf(&b, "description: %s\nmode: observe\n\n", strconv.Quote(fmt.Sprintf(
+		"Starter policy from secruna scan --emit-policy: Secruna %s, scan date %s. Review it before switching to enforce.",
+		in.Version, in.ScanDate)))
+	b.WriteString("defaults:\n" +
+		"  # The product defaults, with outbound shell commands at ask instead of blocked.\n" +
+		"  shell: { read: auto, local: auto, publish: ask, outbound: ask, unknown: ask }\n" +
+		"  file_read: { in_workspace: auto, elsewhere: ask }\n" +
+		"  file_write: { in_workspace: auto, elsewhere: ask }\n" +
+		"  net_fetch: ask\n  subagent: auto\n  other: ask\n\n")
+	b.WriteString(registryText(servers, leftOut) + rulesText(rules, dropped) + testsText(servers, rules))
+
+	data := []byte(b.String())
+
+	res := policy.Validate([]policy.Input{{Data: data, File: "starter policy", Layer: policy.LayerUser}},
+		policy.CheckOptions{Merge: policy.MergeOptions{RepoTrusted: true}})
+	if !res.Valid {
+		return nil, fmt.Errorf("%w: the generated policy does not validate (%d errors, %d failed tests)",
+			ErrEmitPolicy, res.Errors, res.TestsFailed)
+	}
+
+	return data, nil
+}
+
+// unitName is the unit id in the form of a policy name, or workstation.
+func unitName(unit string) string {
+	if unit == "" || unit == "user" {
+		return "workstation"
+	}
+
+	s := emitNameUnsafe.ReplaceAllString(strings.ToLower(unit), "-")
+	s = strings.Trim(s, "-._")
+	s = strings.TrimRight(s[:min(len(s), 64-len("starter-"))], "-._")
+
+	return cmp.Or(s, "workstation")
+}
+
+// starterServers groups the records by name, picks the client precedence winner of each
+// name, and returns the entries sorted by name with the number of records left out.
+func starterServers(in EmitPolicyInput) ([]starterServer, int) {
+	byName := map[string][]MCPServerRecord{}
+	leftOut := 0
+
+	for _, r := range in.Servers {
+		if !copyable(r.Name, emitServerName) {
+			leftOut++
+			continue
+		}
+
+		byName[r.Name] = append(byName[r.Name], r)
+	}
+
+	var out []starterServer
+
+	for _, name := range slices.Sorted(mapKeys(byName)) {
+		recs := byName[name]
+		slices.SortFunc(recs, func(x, y MCPServerRecord) int {
+			return cmp.Or(cmp.Compare(scopeRank(y.Scope), scopeRank(x.Scope)), strings.Compare(x.Client, y.Client),
+				strings.Compare(x.LaunchID, y.LaunchID), strings.Compare(x.Scope, y.Scope))
+		})
+
+		win := recs[0]
+		s := starterServer{name: name, unpinned: win.Pinned != nil && !*win.Pinned}
+
+		if emitLaunchID.MatchString(win.LaunchID) {
+			s.identity = win.LaunchID
+		}
+
+		for _, r := range recs[1:] {
+			if r.LaunchID == win.LaunchID || !emitLaunchID.MatchString(r.LaunchID) {
+				continue
+			}
+
+			o := fmt.Sprintf("%s (%s, %s)", r.LaunchID, label(r.Client), label(r.Scope))
+			if !slices.Contains(s.others, o) {
+				s.others = append(s.others, o)
+			}
+		}
+
+		s.auto = autoTools(in.Tools, name, s.identity)
+		out = append(out, s)
+	}
+
+	if len(out) > maxEmitServers {
+		leftOut += len(out) - maxEmitServers
+		out = out[:maxEmitServers]
+	}
+
+	return out, leftOut
+}
+
+func label(s string) string {
+	if emitLabel.MatchString(s) {
+		return s
+	}
+
+	return "unknown"
+}
+
+// autoTools returns the sorted tool names of the server with the identity whose
+// annotations declare readOnlyHint true and destructiveHint false. Without an identity
+// no tool is auto: a name alone does not say which server declared the annotations.
+func autoTools(tools []IntrospectedTool, name, identity string) []string {
+	var out []string
+
+	for _, t := range tools {
+		if identity == "" || t.Server != name || t.LaunchID != identity || !copyable(t.Name, emitToolName) ||
+			t.ReadOnlyHint == nil || !*t.ReadOnlyHint || t.DestructiveHint == nil || *t.DestructiveHint {
+			continue
+		}
+
+		if !slices.Contains(out, t.Name) {
+			out = append(out, t.Name)
+		}
+	}
+
+	slices.Sort(out)
+
+	return out[:min(len(out), maxEmitTools)]
+}
+
+// publishRules returns one rule per (program, sub-command) that pkg/classify classifies as
+// publish with that program and sub-command, sorted, with unique ids, and the number of
+// records left out.
+func publishRules(tools []PublishTool) ([]publishRule, int) {
+	table, err := classify.Builtin()
+	if err != nil {
+		return nil, len(tools)
+	}
+
+	sources := map[[2]string][]string{}
+	dropped := 0
+
+	for _, p := range tools {
+		key := [2]string{p.Program, p.Subcommand}
+		if _, seen := sources[key]; !seen && !publishCommand(table, p.Program, p.Subcommand) {
+			dropped++
+			continue
+		}
+
+		for _, src := range p.Sources {
+			if copyable(src, emitSource) {
+				sources[key] = append(sources[key], src)
+			}
+		}
+
+		if sources[key] == nil {
+			sources[key] = []string{}
+		}
+	}
+
+	keys := slices.SortedFunc(mapKeys(sources), func(x, y [2]string) int {
+		return cmp.Or(strings.Compare(x[0], y[0]), strings.Compare(x[1], y[1]))
+	})
+	ids := map[string]bool{}
+
+	var out []publishRule
+
+	for _, k := range keys {
+		base := "ask-" + slug(k[0])
+		if k[1] != "" {
+			base += "-" + slug(k[1])
+		}
+
+		base = strings.TrimRight(base[:min(len(base), maxIDBase)], "-")
+		id := base
+
+		for n := 2; ids[id]; n++ {
+			id = base + "-" + strconv.Itoa(n)
+		}
+
+		ids[id] = true
+		src := slices.Min(append(sources[k], "~")) // "~" sorts after every copyable path
+
+		out = append(out, publishRule{id: id, program: k[0], sub: k[1], source: src})
+	}
+
+	return out, dropped
+}
+
+// publishCommand reports whether program and sub-command have a safe form and pkg/classify
+// classifies "<program> <sub-command>" as one publish segment with exactly these words.
+func publishCommand(table *classify.Table, program, sub string) bool {
+	if !copyable(program, emitWord) || len(secrets.Detect(sub, "")) > 0 {
+		return false
+	}
+
+	for _, w := range strings.Fields(sub) {
+		if !emitWord.MatchString(w) {
+			return false
+		}
+	}
+
+	if sub != strings.Join(strings.Fields(sub), " ") {
+		return false
+	}
+
+	c := classify.Classify(strings.TrimSpace(program+" "+sub), classify.Scope{}, table)
+
+	return len(c.Segments) == 1 && c.Segments[0].Class == classify.ClassPublish &&
+		c.Segments[0].Program == program && c.Segments[0].Subcommand == sub
+}
+
+func slug(s string) string {
+	return strings.Trim(emitIDUnsafe.ReplaceAllString(strings.ToLower(s), "-"), "-")
+}
+
+func mapKeys[K comparable, V any](m map[K]V) func(func(K) bool) {
+	return func(yield func(K) bool) {
+		for k := range m {
+			if !yield(k) {
+				return
+			}
+		}
+	}
+}
+
+func registryText(servers []starterServer, leftOut int) string {
+	var b strings.Builder
+
+	b.WriteString("mcp:\n  unlisted: ask\n")
+
+	if leftOut > 0 {
+		fmt.Fprintf(&b, "  # %d server entries were left out: the policy cannot hold their names or holds at most %d.\n",
+			leftOut, maxEmitServers)
+	}
+
+	if len(servers) > 0 {
+		b.WriteString("  servers:\n")
+	}
+
+	for _, s := range servers {
+		fmt.Fprintf(&b, "    %s:\n", strconv.Quote(s.name))
+
+		if s.unpinned {
+			b.WriteString("      # unpinned: identity does not pin the code; see SCN-502\n")
+		}
+
+		for _, o := range s.others {
+			fmt.Fprintf(&b, "      # also defined with identity %s\n", o)
+		}
+
+		if s.identity == "" {
+			b.WriteString("      # no usable launch identity: the entry matches the name only\n")
+		} else {
+			fmt.Fprintf(&b, "      identity: %s\n", strconv.Quote(s.identity))
+		}
+
+		b.WriteString("      default: ask\n")
+
+		if len(s.auto) > 0 {
+			b.WriteString("      # auto: tools annotated readOnlyHint true and destructiveHint false;" +
+				" annotations are self-declared by the server and not verified.\n      tools:\n")
+
+			for _, t := range s.auto {
+				fmt.Fprintf(&b, "        %s: auto\n", strconv.Quote(t))
+			}
+		}
+	}
+
+	b.WriteString("\n")
+
+	return b.String()
+}
+
+func rulesText(rules []publishRule, dropped int) string {
+	var b strings.Builder
+
+	if dropped > 0 {
+		fmt.Fprintf(&b, "# %d publish tooling records were left out: not a publish command in a safe form.\n", dropped)
+	}
+
+	if len(rules) == 0 {
+		return b.String()
+	}
+
+	b.WriteString("rules:\n")
+
+	for _, r := range rules {
+		fmt.Fprintf(&b, "  - id: %s\n    when: { kind: shell, program: %s", strconv.Quote(r.id), strconv.Quote(r.program))
+
+		if r.sub != "" {
+			fmt.Fprintf(&b, ", subcommand: %s", strconv.Quote(r.sub+"*"))
+		}
+
+		reason := "Publishing command found in a repository script"
+		if r.source != "~" {
+			reason = "Publishing command found in " + r.source
+		}
+
+		fmt.Fprintf(&b, " }\n    then: ask\n    reason: %s\n", strconv.Quote(reason))
+	}
+
+	b.WriteString("\n")
+
+	return b.String()
+}
+
+func testsText(servers []starterServer, rules []publishRule) string {
+	var t strings.Builder
+
+	for _, r := range rules {
+		fmt.Fprintf(&t, "  - name: %s\n    action: { shell: %s }\n    expect: ask\n",
+			strconv.Quote(r.id), strconv.Quote(strings.TrimSpace(r.program+" "+r.sub)))
+	}
+
+	for _, s := range servers {
+		if strings.Contains(s.name, ".") {
+			// A test names the call server.tool, which cannot hold a server name with a dot.
+			continue
+		}
+
+		tool := defaultCheckTool
+		for slices.Contains(s.auto, tool) {
+			tool += "-x"
+		}
+
+		fmt.Fprintf(&t, "  - name: %s\n    action: { mcp: %s", strconv.Quote("mcp-default-"+s.name), strconv.Quote(s.name+"."+tool))
+
+		if s.identity != "" {
+			fmt.Fprintf(&t, ", identity: %s", strconv.Quote(s.identity))
+		}
+
+		t.WriteString(" }\n    expect: ask\n")
+	}
+
+	if t.Len() == 0 {
+		return ""
+	}
+
+	return "tests:\n" + t.String()
+}
+
+// WriteEmitPolicy writes the starter policy of EmitPolicy to path, the FILE the user named
+// with --emit-policy, atomically through the SafeWriter in strict mode: an output that
+// looks like it holds a secret is not written. Nothing is written when EmitPolicy fails.
+func WriteEmitPolicy(ctx context.Context, path string, in EmitPolicyInput) error {
+	data, err := EmitPolicy(in)
+	if err != nil {
+		return err
+	}
+
+	if _, err := (SafeWriter{StrictLate: true}).ToFile(ctx, path, Output{Format: "emit-policy", Data: data}); err != nil {
+		return fmt.Errorf("%w: %w", ErrEmitPolicy, err)
+	}
+
+	return nil
+}
+
+// ScriptPublishTooling returns the publish_tooling records of one repository script: each
+// distinct (program, sub-command) of a segment that pkg/classify classifies as publish, one
+// line at a time, sorted. Arguments are never kept. A script larger than 1 MiB, and lines
+// longer than 4 KiB, comments and empty lines, give nothing.
+func ScriptPublishTooling(unit, source string, script []byte) []PublishTool {
+	table, err := classify.Builtin()
+	if err != nil || len(script) > maxScriptBytes {
+		return []PublishTool{}
+	}
+
+	seen := map[[2]string]bool{}
+
+	for line := range strings.SplitSeq(string(script), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || len(line) > maxScriptLine {
+			continue
+		}
+
+		for _, s := range classify.Classify(line, classify.Scope{}, table).Segments {
+			if s.Class == classify.ClassPublish && s.Program != "" {
+				seen[[2]string{s.Program, s.Subcommand}] = true
+			}
+		}
+	}
+
+	out := []PublishTool{}
+
+	for _, k := range slices.SortedFunc(mapKeys(seen), func(x, y [2]string) int {
+		return cmp.Or(strings.Compare(x[0], y[0]), strings.Compare(x[1], y[1]))
+	}) {
+		out = append(out, PublishTool{Unit: unit, Program: k[0], Subcommand: k[1], Sources: []string{source}})
+	}
+
+	return out
+}

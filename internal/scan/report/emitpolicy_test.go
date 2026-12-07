@@ -1,0 +1,485 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package report_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/secruna/secruna/internal/scan/model"
+	"github.com/secruna/secruna/internal/scan/parse"
+	"github.com/secruna/secruna/internal/scan/report"
+	"github.com/secruna/secruna/internal/scan/rules/ruletest"
+	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/mcpid"
+	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/schema"
+)
+
+const (
+	emitDir        = "testdata/emitpolicy"
+	emitUnit       = "github.com/acme/app"
+	emitSeed       = "emitpolicy"
+	hookCorpusDir  = "../../../testdata/fixtures/hook-payloads"
+	redactionTree  = "../../../testdata/fixtures/corpus/redaction"
+	builtinFixture = "../../../pkg/policy/testdata/selftest/builtin.yaml"
+	// minReplayed is the least number of corpus payloads that must reach the policy.
+	minReplayed = 150
+	// minLeak is the shortest run of a planted secret that counts as a leak (FR-1.8).
+	minLeak = 8
+)
+
+func ptr[T any](v T) *T { return &v }
+
+// emitFile reads a fixture file and expands its secret templates; it returns the
+// expanded values with the data.
+func emitFile(t *testing.T, name string) ([]byte, []string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(emitDir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, values, err := ruletest.Expand(raw, emitSeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data, values
+}
+
+// mcpRecords parses one MCP configuration file into inventory records.
+func mcpRecords(t *testing.T, u parse.UnitInput, f parse.FileInput, ids mcpid.Context) []report.MCPServerRecord {
+	t.Helper()
+	p := parse.ModelMCPServers(context.Background(), u, f, ids)
+	recs, skipped := report.MCPInventory(p.Nodes)
+	if len(skipped) > 0 || len(recs) == 0 {
+		t.Fatalf("%s: %d records, %d skipped", f.Path, len(recs), len(skipped))
+	}
+	return recs
+}
+
+// fixtureInput is the inventory of the fixture: three MCP servers in .mcp.json, a
+// second definition of github in ~/.claude.json, the publish commands of
+// scripts/deploy.sh and the introspected tools of github.
+func fixtureInput(t *testing.T) (report.EmitPolicyInput, []string) {
+	t.Helper()
+	project, v1 := emitFile(t, "dot-mcp.json")
+	user, v2 := emitFile(t, "dot-claude.json")
+	script, v3 := emitFile(t, "scripts/deploy.sh")
+	repo := parse.UnitInput{ID: emitUnit, Kind: "repository", OS: "linux", Mode: "local", Environment: "workstation"}
+	home := parse.UnitInput{ID: "user", Kind: "user", OS: "linux", Mode: "local", Environment: "workstation"}
+	servers := slices.Concat(
+		mcpRecords(t, repo, parse.FileInput{Path: ".mcp.json", Client: "claude-code", Scope: model.ScopeProject, Format: "json", Size: int64(len(project)), Data: project},
+			mcpid.Context{Home: "/home/alice", Workspace: "/work/acme"}),
+		mcpRecords(t, home, parse.FileInput{Path: "~/.claude.json", Client: "claude-code", Scope: model.ScopeUser, Format: "json", Size: int64(len(user)), Data: user},
+			mcpid.Context{Home: "/home/alice"}),
+	)
+	in := report.EmitPolicyInput{
+		Unit: emitUnit, Version: "0.2.0", ScanDate: "2026-12-07", Servers: servers,
+		Publish: report.ScriptPublishTooling(emitUnit, "scripts/deploy.sh", script),
+	}
+	github := launchOf(t, servers, "github", model.ScopeProject)
+	in.Tools = []report.IntrospectedTool{
+		{Server: "github", LaunchID: github, Name: "get_issue", ReadOnlyHint: ptr(true), DestructiveHint: ptr(false)},
+		{Server: "github", LaunchID: github, Name: "create_issue", ReadOnlyHint: ptr(false), DestructiveHint: ptr(false)},
+		{Server: "github", LaunchID: github, Name: "list_repos", ReadOnlyHint: ptr(true)},
+	}
+	return in, slices.Concat(v1, v2, v3)
+}
+
+func launchOf(t *testing.T, recs []report.MCPServerRecord, name string, scope model.Scope) string {
+	t.Helper()
+	for _, r := range recs {
+		if r.Name == name && r.Scope == string(scope) {
+			return r.LaunchID
+		}
+	}
+	t.Fatalf("no record %s in scope %s", name, scope)
+	return ""
+}
+
+// guardValidate builds the secruna binary and runs secruna guard validate FILE with a
+// fresh SECRUNA_HOME; it returns the exit code and the output. The command runs as a
+// child process, so this package does not import internal/cli and its network clients.
+func guardValidate(t *testing.T, file string) (int, string) {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "secruna")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "github.com/secruna/secruna/cmd/secruna")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	t.Setenv("SECRUNA_HOME", t.TempDir()) // the child inherits the test's environment
+	cmd := exec.CommandContext(t.Context(), bin, "guard", "validate", file)
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return 0, string(out)
+	case errors.As(err, &exit):
+		return exit.ExitCode(), string(out)
+	}
+	t.Fatalf("run guard validate: %v", err)
+	return -1, ""
+}
+
+// TestEmitPolicyFixture is criterion 1 (FR-2.9, US-2.4, PRD §10.3 criterion 3): three
+// servers with identities and default ask, an Ask rule for terraform apply, observe
+// mode, and secruna guard validate exits 0.
+func TestEmitPolicyFixture(t *testing.T) {
+	in, _ := fixtureInput(t)
+	file := filepath.Join(t.TempDir(), "starter.yaml")
+	if err := report.WriteEmitPolicy(context.Background(), file, in); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out := guardValidate(t, file)
+	if code != 0 {
+		t.Fatalf("guard validate exit %d:\n%s\n%s", code, out, data)
+	}
+	t.Logf("secruna guard validate exit %d:\n%s\nemitted file:\n%s", code, out, data)
+	doc, err := policy.Parse(data, policy.Options{File: "starter.yaml", Layer: policy.LayerUser})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Mode != policy.ModeObserve || doc.Version != 1 || doc.Name != "starter-github.com-acme-app" {
+		t.Errorf("mode %q version %d name %q", doc.Mode, doc.Version, doc.Name)
+	}
+	if !strings.Contains(doc.Description, "0.2.0") || !strings.Contains(doc.Description, "2026-12-07") {
+		t.Errorf("description %q names no version or scan date", doc.Description)
+	}
+	if doc.MCP == nil || doc.MCP.Unlisted != policy.DecisionAsk || len(doc.MCP.Servers) != 3 {
+		t.Fatalf("mcp registry: %+v", doc.MCP)
+	}
+	for _, name := range []string{"github", "tracker", "files"} {
+		s, ok := doc.MCP.Servers[name]
+		switch {
+		case !ok:
+			t.Errorf("server %s missing", name)
+		case !strings.HasPrefix(s.Identity, "sl1:") || launchOf(t, in.Servers, name, model.ScopeProject) != s.Identity:
+			t.Errorf("server %s identity %q is not the project definition", name, s.Identity)
+		case s.Default == nil || s.Default.Decision != policy.DecisionAsk:
+			t.Errorf("server %s default %+v", name, s.Default)
+		}
+	}
+	if got := doc.MCP.Servers["github"].Tools; len(got) != 1 || got["get_issue"].Decision != policy.DecisionAuto {
+		t.Errorf("github tools %+v, want only get_issue: auto", got)
+	}
+	other := launchOf(t, in.Servers, "github", model.ScopeUser)
+	text := string(data)
+	for _, want := range []string{
+		"# also defined with identity " + other, "annotations are self-declared",
+		"unpinned: identity does not pin the code; see SCN-502",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("output lacks %q", want)
+		}
+	}
+	rules := map[string]policy.Rule{}
+	for _, r := range doc.Rules {
+		rules[r.ID] = r
+	}
+	tf, ok := rules["ask-terraform-apply"]
+	if !ok || tf.Then.Decision != policy.DecisionAsk || !strings.Contains(tf.Reason, "scripts/deploy.sh") {
+		t.Errorf("terraform apply rule %+v (rules %v)", tf, slices.Sorted(mapsKeys(rules)))
+	}
+	if _, ok := rules["ask-npm-publish"]; !ok || len(rules) != 2 {
+		t.Errorf("rules %v, want ask-terraform-apply and ask-npm-publish", slices.Sorted(mapsKeys(rules)))
+	}
+	if n := len(doc.Tests); n != len(rules)+3 {
+		t.Errorf("%d tests, want one per publish rule and one per server", n)
+	}
+	for _, c := range doc.Tests {
+		if c.Expect.Decision != policy.DecisionAsk && (c.Expect.Then == nil || c.Expect.Then.Decision != policy.DecisionAsk) {
+			t.Errorf("test %s does not expect ask", c.Name)
+		}
+	}
+	if strings.Contains(text, "-auto-approve") || strings.Contains(text, "--access") || strings.Contains(text, "@acme/") {
+		t.Error("an argument or a package of the configuration was copied into the policy")
+	}
+}
+
+func mapsKeys[V any](m map[string]V) func(func(string) bool) {
+	return func(yield func(string) bool) {
+		for k := range m {
+			if !yield(k) {
+				return
+			}
+		}
+	}
+}
+
+// TestEmitPolicyDeterministic: the same inventory in another order gives the same bytes.
+func TestEmitPolicyDeterministic(t *testing.T) {
+	in, _ := fixtureInput(t)
+	a, err := report.EmitPolicy(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Reverse(in.Servers)
+	slices.Reverse(in.Tools)
+	slices.Reverse(in.Publish)
+	b, err := report.EmitPolicy(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(a, b) {
+		t.Errorf("output depends on input order:\n%s\n---\n%s", a, b)
+	}
+}
+
+// TestEmitPolicyRefusesBadInput: no version, no scan date or a malformed one is
+// refused and nothing is written (fail closed).
+func TestEmitPolicyRefusesBadInput(t *testing.T) {
+	good, _ := fixtureInput(t)
+	for name, mutate := range map[string]func(*report.EmitPolicyInput){
+		"no version":    func(in *report.EmitPolicyInput) { in.Version = "" },
+		"bad version":   func(in *report.EmitPolicyInput) { in.Version = "1.0\nmode: enforce" },
+		"no date":       func(in *report.EmitPolicyInput) { in.ScanDate = "" },
+		"date and time": func(in *report.EmitPolicyInput) { in.ScanDate = "2026-12-07T10:00:00Z" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := good
+			mutate(&in)
+			file := filepath.Join(t.TempDir(), "starter.yaml")
+			err := report.WriteEmitPolicy(context.Background(), file, in)
+			if !errors.Is(err, report.ErrEmitPolicy) {
+				t.Errorf("error %v, want ErrEmitPolicy", err)
+			}
+			if _, statErr := os.Stat(file); !errors.Is(statErr, fs.ErrNotExist) {
+				t.Error("a file was written for refused input")
+			}
+		})
+	}
+}
+
+// TestEmitPolicyNoSecret is criterion 4 and the redaction-corpus entry of the emitted
+// file (scan-engine §13.5): the secrets planted in the fixture and in every MCP file of
+// the redaction corpus, including one used as a server name, appear nowhere in the
+// emitted file, not even as a run of minLeak characters.
+func TestEmitPolicyNoSecret(t *testing.T) {
+	in, values := fixtureInput(t)
+	repo := parse.UnitInput{ID: emitUnit, Kind: "repository", OS: "linux", Mode: "local", Environment: "workstation"}
+	ids := mcpid.Context{Home: "/home/alice", Workspace: "/work/acme"}
+	for _, f := range []struct{ src, path, client, format string }{
+		{"tree/dot-mcp.json", ".mcp.json", "claude-code", "json"},
+		{"tree/dot-cursor/mcp.json", ".cursor/mcp.json", "cursor", "json"},
+		{"tree/dot-vscode/mcp.json", ".vscode/mcp.json", "vscode", "jsonc"},
+		{"tree/dot-codex/config.toml", ".codex/config.toml", "codex", "toml"},
+		{"negative/tree/dot-mcp.json", ".mcp.json", "copilot", "json"},
+	} {
+		raw, err := os.ReadFile(filepath.Join(redactionTree, f.src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, v, err := ruletest.Expand(raw, emitSeed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		values = append(values, v...)
+		p := parse.ModelMCPServers(context.Background(), repo, parse.FileInput{
+			Path: f.path, Client: f.client, Scope: model.ScopeProject, Format: f.format, Size: int64(len(data)), Data: data,
+		}, ids)
+		recs, _ := report.MCPInventory(p.Nodes)
+		in.Servers = append(in.Servers, recs...)
+	}
+	if len(values) < 20 {
+		t.Fatalf("only %d planted values", len(values))
+	}
+	file := filepath.Join(t.TempDir(), "starter.yaml")
+	if err := report.WriteEmitPolicy(context.Background(), file, in); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(out, []byte(`"vault-env"`)) {
+		t.Fatal("the redaction corpus servers are not in the policy: the check proves nothing")
+	}
+	for i, v := range values {
+		if leak(string(out), v) {
+			t.Errorf("planted value #%d leaks into the emitted policy", i+1)
+		}
+	}
+}
+
+// leak reports whether out holds v or a run of minLeak characters of it.
+func leak(out, v string) bool {
+	if len(v) < minLeak {
+		return strings.Contains(out, v)
+	}
+	for i := 0; i+minLeak <= len(v); i++ {
+		if strings.Contains(out, v[i:i+minLeak]) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestLeakNegativeControl(t *testing.T) {
+	if !leak("x ghp_abcdefgh y", "ghp_abcdefghijklmnop") || leak("x ghp_abc y", "ghp_abcdefghijklmnop") {
+		t.Fatal("leak check is broken")
+	}
+}
+
+// replayed is one corpus payload normalised to an action.
+type replayed struct {
+	name string
+	a    action.Action
+}
+
+// hookCorpus normalises every payload of the hook corpus in a session of mode.
+// Payloads that pkg/action refuses never reach a policy (the hook fails closed
+// before it); they are counted and the rest must reach minReplayed.
+func hookCorpus(t *testing.T, mode string) []replayed {
+	t.Helper()
+	var out []replayed
+	refused := 0
+	err := fs.WalkDir(os.DirFS(hookCorpusDir), ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || path.Ext(name) != ".json" {
+			return err
+		}
+		parts := strings.Split(name, "/")
+		raw, err := os.ReadFile(filepath.Join(hookCorpusDir, filepath.FromSlash(name)))
+		if err != nil {
+			return err
+		}
+		data, _, err := ruletest.Expand(raw, emitSeed)
+		if err != nil {
+			return err
+		}
+		a, nerr := action.Normalise(parts[0], parts[1], data, action.Env{
+			OS: "linux", Home: "/home/alice", Vars: map[string]string{"HOME": "/home/alice"},
+			Mode: mode, ModeSource: "env_explicit", Time: &schema.ActionTime{Local: "2026-12-07T10:00:00", Weekday: "mon"},
+		})
+		if nerr == nil {
+			out = append(out, replayed{name: name, a: a})
+		} else {
+			refused++
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) < minReplayed {
+		t.Fatalf("%d payloads replayed (%d refused), want at least %d", len(out), refused, minReplayed)
+	}
+	return out
+}
+
+// compile merges the documents (highest first: builtin, then the policy) and
+// compiles them for a device whose workspace is the corpus repository.
+func compile(t *testing.T, docs ...*policy.Document) *policy.Policy {
+	t.Helper()
+	var src []policy.Source
+	for _, d := range docs {
+		src = append(src, policy.Source{Doc: d})
+	}
+	e := policy.Merge(src, policy.MergeOptions{RepoTrusted: true})
+	ctx := action.PathContext{OS: "linux", Home: "/home/alice"}
+	roots := []string{"/home/alice/src/acme-app"}
+	scopes, err := action.NewScopes(ctx, roots, []string{"~/.secruna/**", "**/.secruna/**"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := policy.NewPolicy(e, policy.Sets{Builtin: scopes, Paths: ctx, WorkspaceRoots: roots})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func emittedDoc(t *testing.T) *policy.Document {
+	t.Helper()
+	in, _ := fixtureInput(t)
+	data, err := report.EmitPolicy(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := policy.Parse(data, policy.Options{Layer: policy.LayerUser})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
+// TestEmitPolicyReplayNoBlocked is criterion 3 (scan-engine §13.9 "--emit-policy
+// output validates and yields no Blocked"): every action of the hook corpus,
+// evaluated by pkg/policy with the emitted policy, gets no blocked decision.
+// Interactive sessions: an unattended session turns every ask into blocked (PR-5)
+// whatever the policy says, which the generator cannot change.
+func TestEmitPolicyReplayNoBlocked(t *testing.T) {
+	p := compile(t, emittedDoc(t))
+	counts := map[string]int{}
+	for _, r := range hookCorpus(t, "interactive") {
+		rec := policy.Evaluate(policy.Subject{Action: &r.a}, p)
+		counts[rec.Decision]++
+		if rec.Decision == string(policy.DecisionBlocked) || (rec.Would != nil && rec.Would.Decision == string(policy.DecisionBlocked)) {
+			t.Errorf("%s: blocked by %s", r.name, rec.RuleID)
+		}
+		if rec.Mode != string(policy.ModeObserve) {
+			t.Errorf("%s: mode %s", r.name, rec.Mode)
+		}
+	}
+	if counts["ask"] == 0 || counts["auto"] == 0 {
+		t.Errorf("decisions %v: the replay reaches neither ask nor auto", counts)
+	}
+	t.Logf("decisions %v", counts)
+}
+
+// TestEmitPolicyReplayNothingEnforced: on top of the built-in layer, in interactive
+// and unattended sessions, no action of the corpus is enforced as blocked: the
+// emitted policy is in observe mode, so built-in rules observe too.
+func TestEmitPolicyReplayNothingEnforced(t *testing.T) {
+	raw, err := os.ReadFile(builtinFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	builtin, err := policy.Parse(raw, policy.Options{Layer: policy.LayerBuiltin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := compile(t, builtin, emittedDoc(t))
+	for _, mode := range []string{"interactive", "unattended"} {
+		for _, r := range hookCorpus(t, mode) {
+			rec := policy.Evaluate(policy.Subject{Action: &r.a}, p)
+			if rec.Decision != string(policy.DecisionAuto) && rec.Enforced {
+				t.Errorf("%s %s: %s enforced by %s", mode, r.name, rec.Decision, rec.RuleID)
+			}
+		}
+	}
+}
+
+// TestScriptPublishTooling: publish commands of a script give program and
+// sub-command only; read and local commands, comments and arguments give nothing.
+func TestScriptPublishTooling(t *testing.T) {
+	script, _ := emitFile(t, "scripts/deploy.sh")
+	got := report.ScriptPublishTooling(emitUnit, "scripts/deploy.sh", script)
+	want := `[{"unit":"github.com/acme/app","program":"npm","subcommand":"publish","sources":["scripts/deploy.sh"]},` +
+		`{"unit":"github.com/acme/app","program":"terraform","subcommand":"apply","sources":["scripts/deploy.sh"]}]`
+	b, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != want {
+		t.Errorf("got %s\nwant %s", b, want)
+	}
+}
