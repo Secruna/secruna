@@ -395,6 +395,36 @@ func TestSecondaryLimitRepeatsUntilRetryAfterAndSupports429(t *testing.T) {
 	}
 }
 
+// An unauthenticated request is refused before the limits; it must not use
+// up an injection's request number, or the injected answer is lost.
+func TestInjectionCountsAuthenticatedRequestsOnly(t *testing.T) {
+	t.Parallel()
+
+	s, _ := newSim(t, 1, func(c *ghsim.Config) {
+		c.Inject = []ghsim.Injection{{At: 2, Status: http.StatusForbidden, RetryAfter: 30}}
+	})
+
+	steps := []struct {
+		auth bool
+		want int
+	}{{true, 200}, {false, 401}, {true, 403}}
+	for i, st := range steps {
+		hdr := map[string]string{}
+		if !st.auth {
+			hdr["Authorization"] = ""
+		}
+
+		a := call(t, s, http.MethodGet, "/orgs/acme/repos", hdr, "")
+		if a.Status != st.want {
+			t.Fatalf("request %d = %d, want %d", i+1, a.Status, st.want)
+		}
+
+		if st.want == http.StatusForbidden && a.Header.Get("Retry-After") != "30" {
+			t.Fatalf("retry-after = %q, want 30", a.Header.Get("Retry-After"))
+		}
+	}
+}
+
 func TestPrimaryLimitAndReset(t *testing.T) {
 	t.Parallel()
 

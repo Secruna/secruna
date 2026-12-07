@@ -60,7 +60,8 @@ type File struct {
 	Content []byte
 }
 
-// Injection answers request number At (1-based, every request counts) with
+// Injection answers authenticated request number At (1-based; requests
+// refused for a missing Authorization header do not count) with
 // a secondary-limit Status (403 or 429) and retry-after RetryAfter seconds;
 // requests before the retry-after has passed get the same answer.
 type Injection struct {
@@ -144,6 +145,7 @@ type Server struct {
 	reObj   *regexp.Regexp
 	mu      sync.Mutex
 	seq     int
+	authSeq int // authenticated requests, the numbering of Injection.At
 	log     []Entry
 	buckets map[string]*bucket
 	blocked time.Time
@@ -298,7 +300,8 @@ func (s *Server) serve(r *http.Request, now time.Time, e *Entry) reply {
 
 	var res reply
 
-	if in, ok := s.inject[e.Seq]; ok {
+	s.authSeq++
+	if in, ok := s.inject[s.authSeq]; ok {
 		s.blocked, s.status = now.Add(time.Duration(in.RetryAfter)*time.Second), in.Status
 	}
 
