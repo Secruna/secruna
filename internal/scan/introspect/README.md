@@ -1,16 +1,24 @@
 # `internal/scan/introspect`
 
-Sandboxed MCP introspection.
+MCP introspection: what a configured server says about itself and its tools.
 
 | | |
 |---|---|
 | Module and licence | `github.com/secruna/secruna` — Apache-2.0 |
 | First release | Scan v0.2 (S2) |
-| May import (besides the standard library and approved libraries) | `pkg/mcpid` |
+| May import (besides the standard library and approved libraries) | `pkg/mcpid`, `internal/scan/model` (the `mcp_tool` texts for the tool-description rules) |
 | Imported by | `internal/scan/engine` |
 | Design | Design notes (private): scan-engine §8, mcp notes |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../../docs/dependency-rules.md)) |
-| Status | **Placeholder.** The repository bootstrap created this package with no behaviour |
+| Status | **Remote servers implemented; not yet called by the scan command.** `Run` introspects the `http` servers of the inventory when introspection is enabled: `server/discover`, or `initialize` and `notifications/initialized` when the server does not answer it, then `tools/list` page by page. It sends no other method. It records the protocol version, the server name and version, the length of the instructions, the authentication posture, per tool the name, `tool_hash`, description length, boolean annotation hints and classes of invisible characters, and the `surface_hash` of a complete listing. Description, title and instruction text is returned in memory only (`ServerRecord.Texts`) and is never part of the encoded record; header values are never recorded. Limits: connect 10 s, 30 s per server, 50 pages, 1,000 tools, 8 MiB of response bodies. stdio servers are listed as not introspected; `sse` and `ws` servers are not supported yet |
 
-The first task that implements this package deletes `placeholder.go` and `placeholder_test.go`, keeps `doc.go`,
-and replaces the status row.
+## What a caller must know
+
+- A record with status `introspected` is complete. `truncated` (a limit cut the listing) and `failed` carry no
+  `surface_hash`; `not_introspected` carries the reason, for example `requires --allow-exec`.
+- Requests go only to the host of the server's own `https` URL. A redirect to another host ends the introspection.
+- Configured header values are sent only when the caller enables it. A value with a `${VAR}` reference is resolved
+  and sent only for a server defined at user or managed scope, or for a host the caller allows; otherwise the header
+  is not sent and a `header_withheld` diagnostic names it.
+- Every diagnostic detail is one of the package's constants. No detail carries text from a server, a URL, a header
+  value or an error message.
