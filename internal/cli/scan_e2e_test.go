@@ -38,9 +38,15 @@ const corpusDir = "../../testdata/fixtures/corpus"
 // userScopeBudget is NFR-1.1's bound for --scope user.
 const userScopeBudget = 2 * time.Second
 
+// noTimingEnv switches the wall-time check of the end-to-end scans off. `make required-tests` sets it: that run
+// starts every listed package at once, and on a four-core CI runner a scan then took longer than the bound although
+// the code had not changed (release v0.1.0-rc.1, owner decision 2026-12-07). NFR-1.1 stays enforced by the bench
+// job (bench.yml, tools/repo-checks/bench: bench-user under 2 s) and by every other run of this test.
+const noTimingEnv = "SECRUNA_E2E_NO_TIMING"
+
 func userScopeBudgetExceeded(elapsed time.Duration) bool {
 	// The benchmark job measures NFR-1.1 without race instrumentation.
-	return !scanE2ERaceEnabled && elapsed >= userScopeBudget
+	return !scanE2ERaceEnabled && os.Getenv(noTimingEnv) != "1" && elapsed >= userScopeBudget
 }
 
 // TestScanE2EUserScopeBudget uses synthetic durations, including an over-budget
@@ -59,10 +65,22 @@ func TestScanE2EUserScopeBudget(t *testing.T) {
 		{"over budget negative control", 3 * time.Second, !scanE2ERaceEnabled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(noTimingEnv, "")
 			if got := userScopeBudgetExceeded(tc.elapsed); got != tc.want {
 				t.Errorf("budget exceeded = %t, want %t (race = %t)", got, tc.want, scanE2ERaceEnabled)
 			}
 		})
+	}
+}
+
+// TestScanE2EUserScopeBudgetSwitch: the switch of `make required-tests` turns only the wall-time check off, and only
+// for the exact value 1.
+func TestScanE2EUserScopeBudgetSwitch(t *testing.T) {
+	for value, want := range map[string]bool{"1": false, "": !scanE2ERaceEnabled, "0": !scanE2ERaceEnabled, "true": !scanE2ERaceEnabled} {
+		t.Setenv(noTimingEnv, value)
+		if got := userScopeBudgetExceeded(3 * time.Second); got != want {
+			t.Errorf("%s=%q: budget exceeded = %t, want %t", noTimingEnv, value, got, want)
+		}
 	}
 }
 

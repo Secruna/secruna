@@ -402,6 +402,9 @@ tests:
     test: TestScanE2EUserScopeBudget
     requirements: [NFR-1.1]
   - package: github.com/secruna/secruna/internal/cli
+    test: TestScanE2EUserScopeBudgetSwitch
+    requirements: [NFR-1.1]
+  - package: github.com/secruna/secruna/internal/cli
     test: TestCorpusWindows
     requirements: [NFR-1.5]
   - package: github.com/secruna/secruna/internal/scan/report

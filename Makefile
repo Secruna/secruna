@@ -577,11 +577,13 @@ negative-controls: repo-checks ## G16: each sabotaged build must make its test f
 	@echo "== negative-controls"
 	@"$(CHECKS)" negative-controls
 
+# SECRUNA_E2E_NO_TIMING: this run starts every listed package at once; the end-to-end scans skip their wall-time
+# bound here (internal/cli scan_e2e_test.go), the bench job keeps NFR-1.1.
 required-tests: repo-checks ## G15: every test of testdata/required-tests.yaml ran and passed (not deleted, renamed, skipped)
 	@echo "== required-tests"
 	@mkdir -p .cache && rm -f .cache/required-tests.json
 	@packages=$$("$(CHECKS)" required-tests -packages) || exit 2; \
-		code=0; $(GO) test -timeout 30m -json $$packages >.cache/required-tests.json 2>.cache/required-tests.log || code=$$?; \
+		code=0; SECRUNA_E2E_NO_TIMING=1 $(GO) test -timeout 30m -json $$packages >.cache/required-tests.json 2>.cache/required-tests.log || code=$$?; \
 		if [ "$$code" -ne 0 ] && [ "$$code" -ne 1 ]; then \
 			cat .cache/required-tests.log; echo "required-tests: go test could not run (exit code $$code)"; exit 2; \
 		fi

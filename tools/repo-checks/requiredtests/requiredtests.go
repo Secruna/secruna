@@ -36,7 +36,13 @@ type Entry struct {
 type Finding struct {
 	Entry   Entry
 	Problem string
+	// Output is the tail of the "go test -json" output of the failing test and of its failing subtests, so that a
+	// CI log names the cause without the report file (owner 2026-12-07: the release log said only "failed").
+	Output []string
 }
+
+// outputLines is the most output lines a finding prints per failing test or subtest.
+const outputLines = 40
 
 // Problems a finding can carry.
 const (
@@ -247,6 +253,9 @@ func Main(_ context.Context, args []string, stdout, stderr io.Writer) int {
 			entry := finding.Entry
 			out.Printf("%s:%d: %s %s [%s]: %s\n", filepath.Base(*manifest), entry.Line, entry.Package, entry.Test,
 				strings.Join(entry.Requirements, " "), finding.Problem)
+			for _, line := range finding.Output {
+				out.Printf("    | %s\n", line)
+			}
 		}
 
 		out.Printf("required-tests: %d listed tests, %d problems\n", total, len(findings))
@@ -311,5 +320,60 @@ func run(manifest, report string, packages bool, out *kit.Printer) ([]Finding, i
 		return nil, 0, errors.New("the report holds no test events: go test did not run")
 	}
 
-	return Check(entries, outcomes), len(entries), nil
+	findings := Check(entries, outcomes)
+	attachOutput(findings, outcomes, data)
+
+	return findings, len(entries), nil
+}
+
+// attachOutput adds to every failed finding the last outputLines lines that go test printed for the failing test
+// and for each of its failing subtests, in the order of the report.
+func attachOutput(findings []Finding, outcomes map[string]string, report []byte) {
+	want := make(map[string]int)
+	for i, f := range findings {
+		if f.Problem != ProblemFailed {
+			continue
+		}
+		key := f.Entry.Package + " " + f.Entry.Test
+		for other, outcome := range outcomes {
+			if outcome == "fail" && (other == key || strings.HasPrefix(other, key+"/")) {
+				want[other] = i
+			}
+		}
+	}
+	if len(want) == 0 {
+		return
+	}
+	lines := make(map[string][]string)
+	var order []string
+	scanner := bufio.NewScanner(bytes.NewReader(report))
+	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+	for scanner.Scan() {
+		var event struct {
+			Action, Package, Test, Output string
+		}
+		if json.Unmarshal(scanner.Bytes(), &event) != nil || event.Action != "output" {
+			continue
+		}
+		key := event.Package + " " + event.Test
+		if _, ok := want[key]; !ok {
+			continue
+		}
+		text := strings.TrimRight(event.Output, "\n")
+		if text == "" || strings.HasPrefix(strings.TrimSpace(text), "=== ") {
+			continue
+		}
+		if _, seen := lines[key]; !seen {
+			order = append(order, key)
+		}
+		lines[key] = append(lines[key], text)
+	}
+	for _, key := range order {
+		got := lines[key]
+		if len(got) > outputLines {
+			got = append([]string{fmt.Sprintf("... %d earlier lines", len(got)-outputLines)}, got[len(got)-outputLines:]...)
+		}
+		i := want[key]
+		findings[i].Output = append(findings[i].Output, got...)
+	}
 }

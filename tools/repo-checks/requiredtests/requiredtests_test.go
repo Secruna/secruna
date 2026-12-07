@@ -225,3 +225,40 @@ func TestRepositoryManifestParses(t *testing.T) {
 		t.Fatalf("ParseManifest = %d entries, %v; want at least one and no error", len(entries), err)
 	}
 }
+
+// TestMainPrintsTheOutputOfFailedTests: a failed listed test prints what go test wrote for it and its failing subtest,
+// without the === RUN lines and without the output of passing tests.
+func TestMainPrintsTheOutputOfFailedTests(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	manifestPath := filepath.Join(dir, "required-tests.yaml")
+	report := filepath.Join(dir, "fail.json")
+	out := func(test, text string) string {
+		return `{"Action":"output","Package":"` + pkg + `","Test":"` + test + `","Output":"` + text + `\n"}` + "\n"
+	}
+	content := out("TestDeniesByDefault", "=== RUN   TestDeniesByDefault") +
+		out("TestDeniesByDefault", "    deny_test.go:12: got allow, want deny") +
+		event("fail", "TestDeniesByDefault") +
+		out("TestTable/empty_list", "    table_test.go:3: this subtest passed") +
+		event("pass", "TestTable/empty_list")
+	for path, body := range map[string]string{manifestPath: manifest, report: content} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := requiredtests.Main(context.Background(), []string{"-manifest", manifestPath, "-report", report}, &stdout, &stderr); code != kit.ExitViolation {
+		t.Fatalf("exit code = %d; stdout %q", code, stdout.String())
+	}
+	got := stdout.String()
+	if !strings.Contains(got, "    |     deny_test.go:12: got allow, want deny\n") {
+		t.Errorf("the failure output is missing:\n%s", got)
+	}
+	for _, unwanted := range []string{"=== RUN", "this subtest passed"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("stdout holds %q:\n%s", unwanted, got)
+		}
+	}
+}
