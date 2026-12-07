@@ -5,6 +5,7 @@ package mcpid
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -18,9 +19,40 @@ const vectorPath = "../../testdata/conformance/mcpid/vectors.json"
 type vectorFile struct {
 	AlgorithmVersions map[string]string `json:"algorithm_versions"`
 	LaunchID          []launchVector    `json:"launch_id"`
-	Surface           []struct {
-		ID string `json:"id"`
-	} `json:"surface"`
+	Surface           []surfaceVector   `json:"surface"`
+}
+
+type surfaceVector struct {
+	ID         string `json:"id"`
+	ServerInfo struct {
+		Name    *string `json:"name"`
+		Version *string `json:"version"`
+	} `json:"server_info"`
+	Instructions *string           `json:"instructions"`
+	Tools        []json.RawMessage `json:"tools"`
+	Canonical    string            `json:"canonical"`
+	SurfaceHash  string            `json:"surface_hash"`
+	ToolHashes   map[string]string `json:"tool_hashes"`
+}
+
+func (v surfaceVector) input() SurfaceInput {
+	return SurfaceInput{
+		ServerName:    v.ServerInfo.Name,
+		ServerVersion: v.ServerInfo.Version,
+		Instructions:  v.Instructions,
+		Tools:         v.Tools,
+	}
+}
+
+func surfaceByID(tb testing.TB, id string) surfaceVector {
+	tb.Helper()
+	for _, v := range loadVectors(tb).Surface {
+		if v.ID == id {
+			return v
+		}
+	}
+	tb.Fatalf("surface vector %q not found", id)
+	return surfaceVector{}
 }
 
 type launchVector struct {
@@ -108,8 +140,8 @@ func pinnedString(p *bool) string {
 }
 
 // TestVectors asserts the exact canonical bytes, the launch_id and pinned of every launch_id
-// vector (scan-engine §8.4); none is skipped. The three surface vectors are out of scope and
-// pinned by name, not run.
+// vector, and the canonical bytes, the surface_hash and every tool_hash of every surface vector
+// (scan-engine §8.4); none is skipped.
 func TestVectors(t *testing.T) {
 	t.Parallel()
 	vf := loadVectors(t)
@@ -133,15 +165,74 @@ func TestVectors(t *testing.T) {
 			}
 		})
 	}
-	// The surface vectors belong to Scan v0.2 and are out of scope here. They are not
-	// run as subtests; the exact set is pinned so that a new surface vector fails here.
-	deferredSurface := []string{"surface-basic", "surface-description-changed", "surface-raw-unicode"}
+	// The exact set of surface vectors is pinned so that a dropped vector fails here.
+	wantSurface := []string{"surface-basic", "surface-description-changed", "surface-raw-unicode"}
 	ids := make([]string, 0, len(vf.Surface))
 	for _, s := range vf.Surface {
 		ids = append(ids, s.ID)
 	}
-	if !slices.Equal(ids, deferredSurface) {
-		t.Fatalf("surface vectors %q, want exactly the deferred %q", ids, deferredSurface)
+	if !slices.Equal(ids, wantSurface) {
+		t.Fatalf("surface vectors %q, want exactly %q", ids, wantSurface)
+	}
+	if vf.AlgorithmVersions["surface_hash"] != "ss1" || vf.AlgorithmVersions["tool_hash"] != "st1" {
+		t.Fatalf("algorithm versions = %v, want ss1 and st1", vf.AlgorithmVersions)
+	}
+	for _, v := range vf.Surface {
+		t.Run(v.ID, func(t *testing.T) {
+			t.Parallel()
+			got, err := SurfaceHash(v.input())
+			if err != nil {
+				t.Fatalf("SurfaceHash: %v", err)
+			}
+			if string(got.Canonical) != v.Canonical {
+				t.Errorf("canonical\n got %s\nwant %s", got.Canonical, v.Canonical)
+			}
+			if got.Hash != v.SurfaceHash {
+				t.Errorf("surface_hash = %s, want %s", got.Hash, v.SurfaceHash)
+			}
+			if !maps.Equal(v.ToolHashes, got.ToolHashes) {
+				t.Errorf("tool_hashes\n got %v\nwant %v", got.ToolHashes, v.ToolHashes)
+			}
+			if len(got.DuplicateNames) != 0 {
+				t.Errorf("duplicate names %q in a vector without duplicates", got.DuplicateNames)
+			}
+			// Every tool on its own hashes to its tool_hash as well.
+			for _, raw := range v.Tools {
+				var named struct {
+					Name string `json:"name"`
+				}
+				if err := json.Unmarshal(raw, &named); err != nil {
+					t.Fatalf("decode tool: %v", err)
+				}
+				h, err := ToolHash(raw)
+				if err != nil || h != v.ToolHashes[named.Name] {
+					t.Errorf("ToolHash(%s) = %s, %v; want %s", named.Name, h, err, v.ToolHashes[named.Name])
+				}
+			}
+		})
+	}
+}
+
+// TestSurfaceDescriptionChanged: between surface-basic and surface-description-changed only
+// the changed tool's tool_hash and the surface_hash differ (scan-engine §8.3).
+func TestSurfaceDescriptionChanged(t *testing.T) {
+	t.Parallel()
+	before, errB := SurfaceHash(surfaceByID(t, "surface-basic").input())
+	after, errA := SurfaceHash(surfaceByID(t, "surface-description-changed").input())
+	if errB != nil || errA != nil {
+		t.Fatalf("SurfaceHash: %v, %v", errB, errA)
+	}
+	if before.Hash == after.Hash {
+		t.Error("surface_hash unchanged after a description change")
+	}
+	if before.ToolHashes["search"] == after.ToolHashes["search"] {
+		t.Error("tool_hash of the changed tool search is unchanged")
+	}
+	if before.ToolHashes["fetch"] == "" || before.ToolHashes["fetch"] != after.ToolHashes["fetch"] {
+		t.Errorf("tool_hash of the unchanged tool fetch: %q -> %q", before.ToolHashes["fetch"], after.ToolHashes["fetch"])
+	}
+	if !slices.Equal(slices.Sorted(maps.Keys(before.ToolHashes)), slices.Sorted(maps.Keys(after.ToolHashes))) {
+		t.Errorf("tool names differ: %v, %v", before.ToolHashes, after.ToolHashes)
 	}
 }
 
