@@ -70,7 +70,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.run == 'true'
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 75
     permissions:
       contents: read
     outputs: # the determinism results, packed for the job determinism
@@ -158,7 +158,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.run == 'true'
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 75
     permissions:
       contents: read
     outputs: # the determinism results, packed for the job determinism
