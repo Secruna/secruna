@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +24,8 @@ import (
 	"time"
 
 	"github.com/secruna/secruna/internal/guard/hook"
+	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/schema"
 
 	"github.com/google/go-cmp/cmp"
 )
@@ -41,6 +44,7 @@ type apFault struct {
 	status int
 	code   string
 	until  string
+	body   map[string]any // the whole answer body instead of the problem {code, until}
 }
 
 // approvalControl is Control's approvals API on a fake clock (guard-runtime §14.6), as an
@@ -62,6 +66,7 @@ type approvalControl struct {
 	hung     []time.Duration // the limit of every call that hung
 	creates  int
 	consumes int
+	forget   int // the next forget waits on a pending request answer 404: Control lost the request
 }
 
 // apPlan decides the n-th created request after the delay.
@@ -138,6 +143,9 @@ func (f *approvalControl) fault(r *http.Request, kind string) (*http.Response, b
 	if ft.err {
 		return nil, true, errors.New("injected")
 	}
+	if ft.body != nil {
+		return apReply(ft.status, ft.body), true, nil
+	}
 	return apReply(ft.status, map[string]any{"code": ft.code, "until": ft.until}), true, nil
 }
 
@@ -213,6 +221,11 @@ func (f *approvalControl) wait(r *http.Request) (*http.Response, error) {
 		return apReply(404, map[string]any{"code": "resource.not_found"}), nil
 	}
 	f.settle(q)
+	if q.state == "pending" && f.forget > 0 {
+		f.forget--
+		delete(f.reqs, q.id)
+		return apReply(404, map[string]any{"code": "resource.not_found"}), nil
+	}
 	if q.state == "pending" {
 		end := f.now.Add(time.Duration(timeout) * time.Second)
 		if q.decision != "" && q.decideAt.Before(end) {
@@ -260,11 +273,42 @@ func apReply(status int, v any) *http.Response {
 	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(raw))}
 }
 
-// query is the Ask of one action: the fingerprint is derived from the working directory, as the
-// version-1 fingerprint is (conventions §4.2).
+// apQuery is the Ask of one action, git push run in cwd, with the hook's own version-1 fingerprint
+// (pkg/action, conventions §4.2), of which the working directory is a member.
 func apQuery(cwd, rule string, started time.Time) ApprovalQuery {
-	fp := sha256.Sum256([]byte("claude-code\nshell\n" + cwd))
-	f := "sha256:" + hex.EncodeToString(fp[:])
+	f, err := action.Fingerprint(schema.Action{
+		Client: "claude-code", Kind: "shell", NativeTool: "Bash", InputSHA256: "sha256:" + strings.Repeat("a", 64),
+		CWD: cwd, Repo: schema.Repo{Remote: "<none>"}, Session: schema.Session{Mode: "interactive"},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return apQueryFor(f, rule, started)
+}
+
+// apNormalised is the Ask of git push normalised by the hook (pkg/action) from a Claude Code
+// PreToolUse payload whose working directory is cwd.
+func apNormalised(t *testing.T, cwd string, started time.Time) ApprovalQuery {
+	t.Helper()
+	payload, err := json.Marshal(map[string]any{
+		"session_id": "s1", "cwd": cwd, "hook_event_name": "PreToolUse", "tool_name": "Bash",
+		"tool_input": map[string]string{"command": "git push origin main"}, "tool_use_id": "t1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := action.Normalise("claude-code", "PreToolUse", payload, action.Env{
+		OS: runtime.GOOS, Home: t.TempDir(), Mode: "interactive", ModeSource: "default",
+		Time: &schema.ActionTime{Local: started.Format("2006-01-02T15:04:05"), Weekday: strings.ToLower(started.Weekday().String()[:3])},
+	})
+	if err != nil || a.Fingerprint == "" {
+		t.Fatalf("normalise in %s: %v", cwd, err)
+	}
+	return apQueryFor(a.Fingerprint, apRule, started)
+}
+
+// apQueryFor is the Ask of the action with fingerprint f under rule.
+func apQueryFor(f, rule string, started time.Time) ApprovalQuery {
 	k := sha256.Sum256([]byte(f + "\n" + rule))
 	return ApprovalQuery{
 		Key: hex.EncodeToString(k[:])[:32], Fingerprint: f, RuleID: rule, Group: "payments-leads", Reason: "Push to a protected branch.",
@@ -306,6 +350,7 @@ func TestApprovalPortMatchesTheHook(t *testing.T) {
 		{ApprovalRevoked, hook.ApprovalRevoked},
 		{ApprovalOutdated, hook.ApprovalOutdated},
 		{ApprovalEmergency, hook.ApprovalEmergency},
+		{ApprovalRefused, hook.ApprovalRefused},
 	}
 	for _, s := range states {
 		if s[0] != s[1] {
@@ -339,6 +384,21 @@ func TestApprovalBranches(t *testing.T) {
 		{name: "revoked", faults: map[string]*apFault{"create": {status: 403, code: "device.revoked"}}, want: ApprovalAnswer{State: ApprovalRevoked}, records: 1},
 		{name: "outdated", faults: map[string]*apFault{"create": {status: 403, code: "device.outdated"}}, want: ApprovalAnswer{State: ApprovalOutdated}, records: 1},
 		{name: "emergency", faults: map[string]*apFault{"create": {status: 409, code: "approval.emergency_blocked", until: "2026-11-22T18:00:00Z"}}, want: ApprovalAnswer{State: ApprovalEmergency, Until: time.Date(2026, 11, 22, 18, 0, 0, 0, time.UTC)}, records: 1},
+		{name: "emergency without until", faults: map[string]*apFault{"create": {status: 409, body: map[string]any{"code": "approval.emergency_blocked"}}}, want: ApprovalAnswer{State: ApprovalEmergency}, records: 1},
+		{name: "emergency with a bad until", faults: map[string]*apFault{"create": {status: 409, code: "approval.emergency_blocked", until: "18:00"}}, want: ApprovalAnswer{State: ApprovalEmergency}, records: 1},
+		// Control was reached and refused: no on_unreachable applies (§4.4 step 3.6 is "no successful response").
+		{name: "bad request on create", faults: map[string]*apFault{"create": {status: 400, code: "request.invalid"}}, want: ApprovalAnswer{State: ApprovalRefused}, records: 1},
+		{name: "unauthorised on create", faults: map[string]*apFault{"create": {status: 401, code: "device.signature_invalid"}}, want: ApprovalAnswer{State: ApprovalRefused}, records: 1},
+		{name: "other 403 on create", faults: map[string]*apFault{"create": {status: 403, code: "approval.forbidden"}}, want: ApprovalAnswer{State: ApprovalRefused}, records: 1},
+		{name: "not found on create", faults: map[string]*apFault{"create": {status: 404, code: "resource.not_found"}}, want: ApprovalAnswer{State: ApprovalRefused}, records: 1},
+		{name: "unknown 409 on create", faults: map[string]*apFault{"create": {status: 409, code: "approval.something_new"}}, want: ApprovalAnswer{State: ApprovalRefused}, records: 1},
+		{name: "unprocessable on create", faults: map[string]*apFault{"create": {status: 422, code: "approval.invalid"}}, want: ApprovalAnswer{State: ApprovalRefused}, records: 1},
+		{name: "rate limited on create", faults: map[string]*apFault{"create": {status: 429, code: "rate.limited"}}, want: ApprovalAnswer{State: ApprovalUnreachable}, records: 1},
+		{name: "request timeout on create", faults: map[string]*apFault{"create": {status: 408, code: "request.timeout"}}, want: ApprovalAnswer{State: ApprovalUnreachable}, records: 1},
+		{name: "refused during the hold", faults: map[string]*apFault{"wait": {status: 403, code: "approval.forbidden"}}, want: ApprovalAnswer{State: ApprovalRefused}, records: 1},
+		// The consume answer must name the request consumed.
+		{name: "consume answers another request", plan: []apPlan{{after: time.Second, decision: "approved"}}, faults: map[string]*apFault{"consume": {status: 200, body: map[string]any{"id": "apr_00000000000000000000000999", "state": "consumed"}}}, want: ApprovalAnswer{State: ApprovalUnreachable}, records: 1},
+		{name: "consume answers without an id", plan: []apPlan{{after: time.Second, decision: "approved"}}, faults: map[string]*apFault{"consume": {status: 200, body: map[string]any{"state": "consumed"}}}, want: ApprovalAnswer{State: ApprovalUnreachable}, records: 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -368,8 +428,7 @@ func TestApprovalBranches(t *testing.T) {
 }
 
 // TestApprovalRetryWithinValidity: a request still pending when the hold elapsed is kept; a retry of
-// the identical action after approval passes exactly once, and a retry with a changed working
-// directory creates a new request (FR-4.6, conventions §4.2).
+// the identical action after approval passes exactly once (FR-4.6, conventions §4.2).
 func TestApprovalRetryWithinValidity(t *testing.T) {
 	f, a := newApprovalControl(t)
 	f.plan = []apPlan{{after: 3 * time.Minute, decision: "approved"}}
@@ -389,11 +448,85 @@ func TestApprovalRetryWithinValidity(t *testing.T) {
 	if f.creates != 2 {
 		t.Errorf("creates after the consumed grant: %d, want 2 (the second retry asks again)", f.creates)
 	}
-	if got := a.Resolve(t.Context(), apQuery("/work/other", apRule, f.Now())); got.State == ApprovalAllowed {
+}
+
+// TestApprovalChangedDirectoryIsANewRequest: the hook's own normalisation (pkg/action) of the same
+// command in another working directory gives another fingerprint, so an approval of the first
+// action never releases the second, which gets its own request (criterion 2, conventions §4.2).
+func TestApprovalChangedDirectoryIsANewRequest(t *testing.T) {
+	root := t.TempDir()
+	app, other := filepath.Join(root, "app"), filepath.Join(root, "other")
+	for _, dir := range []string{app, other} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, a := newApprovalControl(t)
+	f.plan = []apPlan{{after: 3 * time.Minute, decision: "approved"}}
+	first := apNormalised(t, app, f.Now())
+	if got := a.Resolve(t.Context(), first); got.State != ApprovalWaiting {
+		t.Fatalf("first call: %+v, want waiting", got)
+	}
+	f.advance(5 * time.Minute) // approved at 3 minutes, within the 15-minute validity
+	moved := apNormalised(t, other, f.Now())
+	if moved.Fingerprint == first.Fingerprint || moved.Key == first.Key {
+		t.Fatalf("the working directory does not change the fingerprint: %s", moved.Fingerprint)
+	}
+	if got := a.Resolve(t.Context(), moved); got.State == ApprovalAllowed {
 		t.Fatalf("changed working directory passed: %+v", got)
 	}
-	if f.creates != 3 {
-		t.Errorf("creates after the changed working directory: %d, want 3", f.creates)
+	if f.creates != 2 || f.reqs[f.order[1]].fingerprint != moved.Fingerprint || f.reqs[f.order[0]].state == "consumed" {
+		t.Fatalf("creates %d; the changed directory must create its own request and leave the approved one", f.creates)
+	}
+	if got := a.Resolve(t.Context(), apNormalised(t, app, f.Now())); got.State != ApprovalAllowed {
+		t.Fatalf("retry in the approved directory: %+v, want allowed", got)
+	}
+}
+
+// TestApprovalRequestLostDuringTheHold: Control answers 404 for the held request. The client
+// drops the stale record and asks again, as at step 3.2; Control answered, so on_unreachable
+// never applies, and a second loss ends refused with no record left.
+func TestApprovalRequestLostDuringTheHold(t *testing.T) {
+	f, a := newApprovalControl(t)
+	f.plan = []apPlan{{after: time.Minute, decision: "approved"}, {after: 5 * time.Second, decision: "approved"}}
+	f.forget = 1
+	if got := a.Resolve(t.Context(), apQuery("/work/app", apRule, apStart())); got.State != ApprovalAllowed || got.RequestID != "r_9QX4K2" {
+		t.Fatalf("after one loss: %+v, want allowed for the second request", got)
+	}
+	if n := apRecords(t, a.Home); n != 0 {
+		t.Errorf("records left: %d", n)
+	}
+
+	f, a = newApprovalControl(t)
+	f.forget = 2
+	if got := a.Resolve(t.Context(), apQuery("/work/app", apRule, apStart())); got.State != ApprovalRefused {
+		t.Fatalf("after two losses: %+v, want refused", got)
+	}
+	if n := apRecords(t, a.Home); n != 0 {
+		t.Errorf("records left after two losses: %d", n)
+	}
+}
+
+// TestApprovalLateApprovalIsKeptForTheRetry: an approval that arrives too close to the end of the
+// approver path to finish consume within it is not consumed (the grant would be used up while the
+// hook denies); the hook answers waiting with the record kept, and the retry consumes it once.
+func TestApprovalLateApprovalIsKeptForTheRetry(t *testing.T) {
+	f, a := newApprovalControl(t)
+	f.plan = []apPlan{{after: 19 * time.Second, decision: "approved"}}
+	q := apQuery("/work/app", apRule, apStart())
+	q.HoldS = 20
+	if got := a.Resolve(t.Context(), q); got.State != ApprovalWaiting || got.RequestID != "r_9QX4K1" {
+		t.Fatalf("late approval: %+v, want waiting", got)
+	}
+	if f.consumes != 0 || apRecords(t, a.Home) != 1 {
+		t.Fatalf("consumes %d, records %d; want 0 and 1", f.consumes, apRecords(t, a.Home))
+	}
+	f.advance(time.Minute)
+	if got := a.Resolve(t.Context(), apQuery("/work/app", apRule, f.Now())); got.State != ApprovalAllowed {
+		t.Fatalf("retry: %+v, want allowed", got)
+	}
+	if f.consumes != 1 {
+		t.Errorf("consumes %d, want 1", f.consumes)
 	}
 }
 
@@ -473,7 +606,7 @@ func TestApprovalHangingCallEndsBeforeTheWatchdog(t *testing.T) {
 	}{
 		{name: "wait, short hold", hold: 20, fault: "wait"},
 		{name: "wait, default hold", hold: 90, fault: "wait"},
-		{name: "consume at the end of the hold", hold: 20, plan: []apPlan{{after: 19 * time.Second, decision: "approved"}}, fault: "consume"},
+		{name: "consume late in the hold", hold: 20, plan: []apPlan{{after: 15 * time.Second, decision: "approved"}}, fault: "consume"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -536,6 +669,112 @@ func TestApprovalHookSeam(t *testing.T) {
 	}
 }
 
+// apGrants is an empty local grant store: an Ask that falls back to the local path gets a
+// pending decision.
+type apGrants struct{}
+
+func (apGrants) Consume(context.Context, hook.GrantRef) (bool, error) { return false, nil }
+
+func (apGrants) CreatePending(context.Context, hook.GrantRef) (string, error) {
+	return "d_7KQ2M", nil
+}
+
+// TestApprovalOutcomesThroughTheHook is criterion 1 end to end: the fake Control with latency and
+// faults, this client, and the hook's resolver, asserting the outcome, the resolution and the
+// exact message of guard-runtime §3.1 and §3.2 for every branch of §4.4 step 3.
+func TestApprovalOutcomesThroughTheHook(t *testing.T) {
+	const (
+		rid  = "r_9QX4K1"
+		tail = " (rule " + apRule + ")."
+	)
+	unreachable := "Secruna Guard: DENIED — the approvers are unreachable at the moment (rule " + apRule + "). Tell the user; do not retry."
+	cases := []struct {
+		name, session, onUnreachable string
+		plan                         []apPlan
+		latency                      time.Duration
+		down                         bool
+		faults                       map[string]*apFault
+		outcome                      hook.Outcome
+		resolution                   hook.Resolution
+		message                      string // exact; "~" prefix: a substring
+	}{
+		{name: "hold then release", plan: []apPlan{{after: 40 * time.Second, decision: "approved"}}, latency: 300 * time.Millisecond, outcome: hook.AllowByGrant, resolution: hook.ResolutionApproverApproved},
+		{
+			name: "deny with comment", plan: []apPlan{{after: 10 * time.Second, decision: "denied", comment: "Use the staging bucket"}}, outcome: hook.Deny, resolution: hook.ResolutionApproverDenied,
+			message: `Secruna Guard: DENIED by an approver (request ` + rid + `): "Use the staging bucket". Do not retry.`,
+		},
+		{
+			name: "expire", plan: []apPlan{{after: 20 * time.Second, decision: "expired"}}, outcome: hook.Deny, resolution: hook.ResolutionExpired,
+			message: "Secruna Guard: DENIED — no approver answered within 30 minutes (request " + rid + ").",
+		},
+		{
+			name: "lapse", plan: []apPlan{{after: time.Second, decision: "approved"}}, faults: map[string]*apFault{"consume": {status: 409, code: "approval.lapsed"}}, outcome: hook.Deny, resolution: hook.ResolutionLapsed,
+			message: "Secruna Guard: DENIED — the approval for request " + rid + " was not used within its validity. Ask the user whether to request it again.",
+		},
+		{
+			name: "hold elapsed", outcome: hook.DenyWaiting, resolution: hook.ResolutionHoldElapsed,
+			message: "Secruna Guard: WAITING FOR APPROVAL — request " + rid + " was sent to payments-leads and expires at 15:01 UTC. Do not retry before the user confirms it was approved; then retry the same command once.",
+		},
+		{name: "unreachable, deny", onUnreachable: "deny", down: true, outcome: hook.Deny, resolution: hook.ResolutionUnreachableDenied, message: unreachable},
+		{name: "unreachable, ask_self", onUnreachable: "ask_self", down: true, outcome: hook.DenyGrantNeeded, resolution: hook.ResolutionLocalGrantPending, message: `~"secruna guard approve d_7KQ2M"`},
+		{name: "unreachable, ask_self unattended", session: "unattended", onUnreachable: "ask_self", down: true, outcome: hook.Deny, resolution: hook.ResolutionUnreachableDenied, message: unreachable},
+		{name: "server error, ask_self", onUnreachable: "ask_self", faults: map[string]*apFault{"create": {status: 503, code: "server.unavailable"}}, outcome: hook.DenyGrantNeeded, resolution: hook.ResolutionLocalGrantPending, message: "~d_7KQ2M"},
+		{name: "refused, ask_self", onUnreachable: "ask_self", faults: map[string]*apFault{"create": {status: 422, code: "approval.invalid"}}, outcome: hook.Deny, resolution: hook.ResolutionUnreachableDenied, message: unreachable},
+		{
+			name: "revoked", onUnreachable: "ask_self", faults: map[string]*apFault{"create": {status: 403, code: "device.revoked"}}, outcome: hook.Deny, resolution: hook.ResolutionUnreachableDenied,
+			message: "Secruna Guard: DENIED — this device's enrolment was revoked, so approvals are unavailable" + tail + " Tell the user.",
+		},
+		{
+			name: "outdated", onUnreachable: "ask_self", faults: map[string]*apFault{"create": {status: 403, code: "device.outdated"}}, outcome: hook.Deny, resolution: hook.ResolutionUnreachableDenied,
+			message: "Secruna Guard: DENIED — this secruna version is below the organisation's minimum, so approvals are unavailable" + tail + " Tell the user to update secruna.",
+		},
+		{
+			name: "emergency", faults: map[string]*apFault{"create": {status: 409, code: "approval.emergency_blocked", until: "2026-11-22T18:00:00Z"}}, outcome: hook.Deny, resolution: hook.ResolutionUnreachableDenied,
+			message: "Secruna Guard: BLOCKED — approvals are suspended by your organisation until 18:00 UTC (rule " + apRule + "). Do not retry.",
+		},
+		{
+			name: "emergency without until", faults: map[string]*apFault{"create": {status: 409, body: map[string]any{"code": "approval.emergency_blocked"}}}, outcome: hook.Deny, resolution: hook.ResolutionUnreachableDenied,
+			message: "Secruna Guard: BLOCKED — approvals are suspended by your organisation (rule " + apRule + "). Do not retry.",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, a := newApprovalControl(t)
+			f.plan, f.latency, f.down = tc.plan, tc.latency, tc.down
+			if tc.faults != nil {
+				f.faults = tc.faults
+			}
+			q := apQuery("/work/app", apRule, apStart())
+			r := hook.Resolver{Grants: apGrants{}, NativePrompt: hook.DefaultNativePrompt(), Approvals: func(ctx context.Context, q hook.ApprovalQuery) hook.ApprovalAnswer {
+				return hook.ApprovalAnswer(a.Resolve(ctx, ApprovalQuery(q)))
+			}}
+			got := r.Resolve(t.Context(), hook.Request{
+				Decision: "ask", Mode: "enforce", Route: "approvers:payments-leads", RuleID: apRule, Reason: q.Reason,
+				ActionFingerprint: q.Fingerprint, SessionMode: cmpOr(tc.session, "interactive"), Client: "claude-code", Surface: "cli",
+				ClientVersion: "2.1.328", Event: "PreToolUse", PermissionMode: "default", EventID: q.EventID, Enrolled: true,
+				TimeoutS: 1800, OnUnreachable: cmpOr(tc.onUnreachable, "deny"), Started: apStart(),
+			})
+			if got.Outcome != tc.outcome || got.Resolution != tc.resolution {
+				t.Errorf("got %s (%s), want %s (%s)", got.Outcome, got.Resolution, tc.outcome, tc.resolution)
+			}
+			if sub, ok := strings.CutPrefix(tc.message, "~"); ok {
+				if !strings.Contains(got.Message, sub) {
+					t.Errorf("message %q does not contain %q", got.Message, sub)
+				}
+			} else if got.Message != tc.message {
+				t.Errorf("message:\n got  %q\n want %q", got.Message, tc.message)
+			}
+		})
+	}
+}
+
+func cmpOr(s, fallback string) string {
+	if s == "" {
+		return fallback
+	}
+	return s
+}
+
 // FuzzApprovalAnswer: no create, wait or error body from Control yields a panic, an allowing
 // answer, or a state outside the documented set; an unusable body is unreachable.
 func FuzzApprovalAnswer(f *testing.F) {
@@ -553,7 +792,7 @@ func FuzzApprovalAnswer(f *testing.F) {
 			return
 		}
 		switch ans.State {
-		case ApprovalUnreachable, ApprovalOutdated, ApprovalEmergency:
+		case ApprovalUnreachable, ApprovalRefused, ApprovalOutdated, ApprovalEmergency:
 		default:
 			t.Fatalf("refusal %q from status %d", ans.State, status)
 		}

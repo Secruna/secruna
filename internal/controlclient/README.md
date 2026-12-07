@@ -15,7 +15,9 @@ Enrolment, request signing, sync, bundle and membership fetch and verification, 
 Implementation: `client.go`, `sig.go`, `state.go`, `wire.go`, `sync.go`, `upload.go`, `approvals.go` and generated `wire.gen.go`.
 Tests: `sig_test.go`, `wire_test.go`, `client_test.go`, `sync_fetch_test.go` (a fake Control serving the shared
 vectors of `testdata/conformance/bundle-verify.jsonl`), `sync_test.go` (event upload and state report against a
-fake Control and a fake clock), `approvals_test.go` (every branch of the approver route against a fake Control with latency and faults); server-side conformance tests live in the private repository.
+fake Control and a fake clock), `approvals_test.go` (every branch of the approver route against a fake Control with latency and faults, also through the hook's resolver); server-side conformance tests live in the private repository.
+Only `approvals_test.go` imports `internal/guard/hook` (its approver port and resolver) and `pkg/action` (the
+fingerprint of a normalised action); the package itself does not, and the import-graph rules allow both edges.
 
 The upload reads the records after `uploaded_through_seq` from the daily files (the log is the queue). Records
 more than 7 days old, and the oldest beyond 52,428,800 bytes, leave the queue unsent and one `guard.sync.gap`

@@ -234,6 +234,8 @@ func (r Resolver) approver(ctx context.Context, req Request, session string, msg
 	case ApprovalEmergency:
 		msg.At = ans.Until
 		return deny(SituationEmergency, ResolutionUnreachableDenied)
+	case ApprovalRefused: // Control answered with a refusal: not step 3.6, so never ask_self
+		return deny(SituationUnreachable, ResolutionUnreachableDenied)
 	case ApprovalUnreachable: // step 3.6
 		if req.OnUnreachable == "ask_self" && session == string(ModeInteractive) {
 			return r.local(ctx, req, session, msg, false)

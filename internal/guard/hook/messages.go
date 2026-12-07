@@ -114,7 +114,11 @@ func Message(set *secrets.Set, in MessageInput) string {
 		text = prefix + "DENIED — this secruna version is below the organisation's minimum, so approvals are unavailable (rule " +
 			id + "). Tell the user to update secruna."
 	case SituationEmergency:
-		text = prefix + "BLOCKED — approvals are suspended by your organisation until " + hhmm + " UTC (rule " + id + "). Do not retry."
+		until := " until " + hhmm + " UTC"
+		if in.At.IsZero() {
+			until = "" // Control sent no end: name no time rather than a made-up one
+		}
+		text = prefix + "BLOCKED — approvals are suspended by your organisation" + until + " (rule " + id + "). Do not retry."
 	case SituationUnattended:
 		text = prefix + "BLOCKED — " + reason + " (rule " + id + "). This is an unattended run with no person to approve it;" +
 			" do not work around this, list it for the user in your report."

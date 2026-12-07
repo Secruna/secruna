@@ -130,6 +130,28 @@ func TestMessageTextsMatchSpec(t *testing.T) {
 	}
 }
 
+// TestMessageDivergencesFromSpec pins the two texts that differ from the §3.2 templates until the
+// document is aligned: a comment that ends its own sentence gets no second full stop (as the
+// hook-io example deny_approver_denied shows), and an emergency suspension whose end Control did
+// not send names no time instead of a made-up one.
+func TestMessageDivergencesFromSpec(t *testing.T) {
+	cases := []struct {
+		in   MessageInput
+		want string
+	}{
+		{MessageInput{Situation: SituationApproverDenied, RequestID: "r_1", Comment: "Not before the release review."}, `Secruna Guard: DENIED by an approver (request r_1): "Not before the release review." Do not retry.`},
+		{MessageInput{Situation: SituationApproverDenied, RequestID: "r_1", Comment: "Why now?"}, `Secruna Guard: DENIED by an approver (request r_1): "Why now?" Do not retry.`},
+		{MessageInput{Situation: SituationApproverDenied, RequestID: "r_1", Comment: "No!"}, `Secruna Guard: DENIED by an approver (request r_1): "No!" Do not retry.`},
+		{MessageInput{Situation: SituationApproverDenied, RequestID: "r_1", Comment: "Use staging"}, `Secruna Guard: DENIED by an approver (request r_1): "Use staging". Do not retry.`},
+		{MessageInput{Situation: SituationEmergency, RuleID: testRule}, "Secruna Guard: BLOCKED — approvals are suspended by your organisation (rule " + testRule + "). Do not retry."},
+	}
+	for _, c := range cases {
+		if got := Message(nil, c.in); got != c.want {
+			t.Errorf("%s:\n got  %q\n want %q", c.in.Situation, got, c.want)
+		}
+	}
+}
+
 // TestMessageCapsInCharacters proves the reason and the comment are capped at 200 characters
 // (§3.2), not bytes, and that the cap never cuts a redaction token.
 func TestMessageCapsInCharacters(t *testing.T) {

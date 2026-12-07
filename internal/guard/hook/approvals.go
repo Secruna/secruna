@@ -20,6 +20,7 @@ const (
 	ApprovalRevoked     = "revoked"
 	ApprovalOutdated    = "outdated"
 	ApprovalEmergency   = "emergency"
+	ApprovalRefused     = "refused" // Control refused the request: deny, never on_unreachable
 )
 
 // ApprovalQuery is one approver-routed Ask. It has the fields of controlclient.ApprovalQuery

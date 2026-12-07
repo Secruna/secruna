@@ -29,6 +29,7 @@ const (
 	ApprovalRevoked     = "revoked"     // 403 device.revoked
 	ApprovalOutdated    = "outdated"    // 403 device.outdated
 	ApprovalEmergency   = "emergency"   // 409 approval.emergency_blocked
+	ApprovalRefused     = "refused"     // Control answered with a refusal: deny, never on_unreachable
 )
 
 // ApprovalQuery is one approver-routed Ask. The hook declares a type with the same fields, so
@@ -144,13 +145,18 @@ func (a Approvals) Resolve(ctx context.Context, q ApprovalQuery) ApprovalAnswer 
 		a.remove(q.Key)
 		rec = nil
 	}
-	return unreachable()
+	// Control answered twice that the request is gone or bound to another action: a refusal, not
+	// unreachability, so the rule's on_unreachable does not apply.
+	return ApprovalAnswer{State: ApprovalRefused}
 }
 
 // settle continues from a known state of the request: approved is consumed, pending is held,
-// the final states end the request. restart asks for a new request (fingerprint mismatch).
+// the final states end the request. restart asks for a new request (fingerprint mismatch, or a
+// request Control no longer knows).
 func (a Approvals) settle(ctx context.Context, q ApprovalQuery, rec *approvalRecord, v approvalView) (ApprovalAnswer, bool) {
 	switch v.State {
+	case "gone":
+		return unreachable(), true
 	case "approved":
 		return a.consume(ctx, q, rec)
 	case "pending":
@@ -202,20 +208,30 @@ func (a Approvals) hold(ctx context.Context, q ApprovalQuery, rec *approvalRecor
 	}
 }
 
-// consume is step 3.5 with the fingerprint and the rule id the request was created for.
+// consumeLimit is the total time of one consume call.
+const consumeLimit = 5 * time.Second
+
+// consume is step 3.5 with the fingerprint and the rule id the request was created for. An
+// approval that arrives too late for a whole consume call before the end of the approver path is
+// left for the retry (waiting): a consume that Control accepts after the hook gave up would use
+// the grant up while the action is denied.
 func (a Approvals) consume(ctx context.Context, q ApprovalQuery, rec *approvalRecord) (ApprovalAnswer, bool) {
+	if q.Started.Add(holdOf(q)+holdGrace).Sub(a.Now()) < consumeLimit {
+		expires, _ := time.Parse(time.RFC3339Nano, rec.ExpiresAt)
+		return ApprovalAnswer{State: ApprovalWaiting, RequestID: rec.DisplayID, ExpiresAt: expires}, false
+	}
 	empty := sha256.Sum256([]byte("{}"))
 	body := ApprovalConsume{
 		ActionFingerprint: q.Fingerprint, FingerprintVersion: 1, BindingsSHA256: "sha256:" + hex.EncodeToString(empty[:]),
 		RuleID: q.RuleID, LocalEventID: q.EventID,
 	}
-	status, data, err := a.call(ctx, q, 5*time.Second, "POST", "/v1/device/approvals/"+rec.ID+"/consume", body, "")
+	status, data, err := a.call(ctx, q, consumeLimit, "POST", "/v1/device/approvals/"+rec.ID+"/consume", body, "")
 	if err != nil {
 		return failed(err), false
 	}
 	if status == 200 {
 		var v approvalView
-		if json.Unmarshal(data, &v) != nil || v.State != "consumed" {
+		if !boundedJSON(data, 8) || json.Unmarshal(data, &v) != nil || !matches(approvalID, v.ID) || v.ID != rec.ID || v.State != "consumed" {
 			return unreachable(), false
 		}
 		a.remove(q.Key)
@@ -336,16 +352,24 @@ func problem(data []byte) problemBody {
 	return p
 }
 
-// refused maps the documented refusals of §4.4 step 3.7; any other status is unreachable (5xx,
-// 429, unknown codes), which the rule's on_unreachable resolves.
+// refused maps the documented refusals of §4.4 step 3.7. Any other 4xx is Control refusing the
+// request: refused, which never reaches the rule's on_unreachable. 408, 429, 5xx and anything
+// else are no successful response (step 3.6): unreachable.
 func refused(status int, data []byte) ApprovalAnswer {
 	p := problem(data)
 	switch {
 	case status == 403 && p.Code == "device.outdated":
 		return ApprovalAnswer{State: ApprovalOutdated}
 	case status == 409 && p.Code == "approval.emergency_blocked":
-		until, _ := time.Parse(time.RFC3339Nano, p.Until)
+		until, err := time.Parse(time.RFC3339Nano, p.Until)
+		if err != nil {
+			until = time.Time{} // unknown end: the message names no time
+		}
 		return ApprovalAnswer{State: ApprovalEmergency, Until: until}
+	case status == 408 || status == 429:
+		return unreachable()
+	case status >= 400 && status < 500:
+		return ApprovalAnswer{State: ApprovalRefused}
 	}
 	return unreachable()
 }

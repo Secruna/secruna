@@ -79,10 +79,18 @@ func TestApproverOutcomes(t *testing.T) {
 			Outcome: Deny, Enforced: true, Resolution: ResolutionUnreachableDenied,
 			Message: "Secruna Guard: BLOCKED — approvals are suspended by your organisation until 18:00 UTC (rule " + approverRule + "). Do not retry.",
 		}},
+		{ApprovalAnswer{State: ApprovalEmergency}, Result{
+			Outcome: Deny, Enforced: true, Resolution: ResolutionUnreachableDenied,
+			Message: "Secruna Guard: BLOCKED — approvals are suspended by your organisation (rule " + approverRule + "). Do not retry.",
+		}},
+		{ApprovalAnswer{State: ApprovalRefused}, Result{
+			Outcome: Deny, Enforced: true, Resolution: ResolutionUnreachableDenied,
+			Message: "Secruna Guard: DENIED — the approvers are unreachable at the moment (rule " + approverRule + "). Tell the user; do not retry.",
+		}},
 		{ApprovalAnswer{State: "something new"}, Result{Outcome: FailClosed, Enforced: true, Resolution: ResolutionInternalError, Message: failClosedText}},
 	}
 	for _, tc := range cases {
-		t.Run(tc.answer.State, func(t *testing.T) {
+		t.Run(tc.answer.State+tc.answer.Until.Format("1504"), func(t *testing.T) {
 			var q ApprovalQuery
 			var extended time.Duration
 			r := Resolver{Grants: &fakeGrants{dID: testDID}, Approvals: answering(tc.answer, &q), Extend: func(d time.Duration) { extended = d }}
@@ -146,6 +154,8 @@ func TestApproverUnreachable(t *testing.T) {
 		{"ask_self unattended", "unattended", "ask_self", answering(ApprovalAnswer{State: ApprovalUnreachable}, nil), Deny, ResolutionUnreachableDenied},
 		{"ask_self unknown session", "", "ask_self", answering(ApprovalAnswer{State: ApprovalUnreachable}, nil), Deny, ResolutionUnreachableDenied},
 		{"unknown on_unreachable", "interactive", "allow", answering(ApprovalAnswer{State: ApprovalUnreachable}, nil), Deny, ResolutionUnreachableDenied},
+		// Control was reached and refused: never the requester's own grant (step 3.6 is "no successful response").
+		{"refused, ask_self interactive", "interactive", "ask_self", answering(ApprovalAnswer{State: ApprovalRefused}, nil), Deny, ResolutionUnreachableDenied},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -161,7 +171,7 @@ func TestApproverUnreachable(t *testing.T) {
 // TestApproverNeverNative: no answer, session, on_unreachable or client mode gives an approver
 // route the requester's own native prompt (§4.4 interpretation; FR-4.6).
 func TestApproverNeverNative(t *testing.T) {
-	states := []string{ApprovalAllowed, ApprovalDenied, ApprovalExpired, ApprovalLapsed, ApprovalWaiting, ApprovalUnreachable, ApprovalRevoked, ApprovalOutdated, ApprovalEmergency, ""}
+	states := []string{ApprovalAllowed, ApprovalDenied, ApprovalExpired, ApprovalLapsed, ApprovalWaiting, ApprovalUnreachable, ApprovalRevoked, ApprovalOutdated, ApprovalEmergency, ApprovalRefused, ""}
 	rows := []NativePromptRow{{Client: "claude-code", Surface: "any", Versions: "any", Event: "PreToolUse", PermissionModes: []string{"any"}}}
 	rng := rand.New(rand.NewPCG(3, 5)) //nolint:gosec // G404: a fixed seed makes the property test reproducible; nothing here is a secret.
 	for i := range 500 {
