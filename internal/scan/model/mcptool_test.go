@@ -126,3 +126,27 @@ func TestMCPToolNodeAbsentAndUnparsed(t *testing.T) {
 		t.Errorf("non-integer minimum = %+v, %v; want Unknown", res, err)
 	}
 }
+
+// TestMCPToolHiddenEmojiJoiner: a zero-width joiner between two emoji is part of an emoji
+// sequence and is not reported, as in the instruction-file scan; a joiner next to other
+// characters, at a text edge or after an emoji only, still is.
+func TestMCPToolHiddenEmojiJoiner(t *testing.T) {
+	t.Parallel()
+	zwj, zws, vs16 := string(rune(0x200D)), string(rune(0x200B)), string(rune(0xFE0F))
+	for text, want := range map[string][]string{
+		"Woman coder \U0001F469" + zwj + "\U0001F4BB here":          {},
+		"Flag \U0001F3F3" + vs16 + zwj + "\U0001F308":               {},
+		"Heart " + string(rune(0x2764)) + vs16 + zwj + "\U0001F525": {},
+		"a" + zwj + "b":                          {"zero_width"},
+		"\U0001F469" + zwj:                       {"zero_width"},
+		zwj + "\U0001F4BB":                       {"zero_width"},
+		"\U0001F469" + zwj + "x":                 {"zero_width"},
+		"\U0001F469" + zws + "\U0001F4BB":        {"zero_width"},
+		"\U0001F469" + zwj + "\U0001F4BB " + zwj: {"zero_width"},
+	} {
+		n := MCPToolNode(Node{}, MCPTool{Name: "t", Description: strPtr(text)})
+		if diff := cmp.Diff(want, strs(t, field(t, n, "hidden_chars"))); diff != "" {
+			t.Errorf("hidden_chars of %+q (-want +got):\n%s", text, diff)
+		}
+	}
+}

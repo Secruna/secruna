@@ -214,25 +214,54 @@ func TestVectors(t *testing.T) {
 }
 
 // TestSurfaceDescriptionChanged: between surface-basic and surface-description-changed only
-// the changed tool's tool_hash and the surface_hash differ (scan-engine §8.3).
+// the changed tool's tool_hash and the surface_hash differ (scan-engine §8.3). The changed
+// tool is found from the inputs (the one whose description differs), and every other tool's
+// hash, however many the vectors hold, must be unchanged.
 func TestSurfaceDescriptionChanged(t *testing.T) {
 	t.Parallel()
-	before, errB := SurfaceHash(surfaceByID(t, "surface-basic").input())
-	after, errA := SurfaceHash(surfaceByID(t, "surface-description-changed").input())
+	basic, changed := surfaceByID(t, "surface-basic"), surfaceByID(t, "surface-description-changed")
+	before, errB := SurfaceHash(basic.input())
+	after, errA := SurfaceHash(changed.input())
 	if errB != nil || errA != nil {
 		t.Fatalf("SurfaceHash: %v, %v", errB, errA)
 	}
 	if before.Hash == after.Hash {
 		t.Error("surface_hash unchanged after a description change")
 	}
-	if before.ToolHashes["search"] == after.ToolHashes["search"] {
-		t.Error("tool_hash of the changed tool search is unchanged")
-	}
-	if before.ToolHashes["fetch"] == "" || before.ToolHashes["fetch"] != after.ToolHashes["fetch"] {
-		t.Errorf("tool_hash of the unchanged tool fetch: %q -> %q", before.ToolHashes["fetch"], after.ToolHashes["fetch"])
-	}
 	if !slices.Equal(slices.Sorted(maps.Keys(before.ToolHashes)), slices.Sorted(maps.Keys(after.ToolHashes))) {
-		t.Errorf("tool names differ: %v, %v", before.ToolHashes, after.ToolHashes)
+		t.Fatalf("tool names differ: %v, %v", before.ToolHashes, after.ToolHashes)
+	}
+	descs := func(v surfaceVector) map[string]string {
+		out := map[string]string{}
+		for _, raw := range v.Tools {
+			var tool struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+			}
+			if err := json.Unmarshal(raw, &tool); err != nil {
+				t.Fatalf("decode tool: %v", err)
+			}
+			out[tool.Name] = tool.Description
+		}
+		return out
+	}
+	was, now := descs(basic), descs(changed)
+	var changedNames []string
+	for name := range now {
+		if was[name] != now[name] {
+			changedNames = append(changedNames, name)
+		}
+	}
+	if len(changedNames) != 1 || len(before.ToolHashes) < 2 {
+		t.Fatalf("vectors change descriptions %q of %d tools; want exactly one of at least two", changedNames, len(before.ToolHashes))
+	}
+	for name, h := range before.ToolHashes {
+		switch {
+		case name == changedNames[0] && h == after.ToolHashes[name]:
+			t.Errorf("tool_hash of the changed tool %s is unchanged", name)
+		case name != changedNames[0] && h != after.ToolHashes[name]:
+			t.Errorf("tool_hash of the unchanged tool %s: %s -> %s", name, h, after.ToolHashes[name])
+		}
 	}
 }
 

@@ -196,16 +196,24 @@ func optString(s *string, key string) Value {
 }
 
 // hiddenClasses returns the sorted, distinct SCN-703 classes of the hidden characters in texts.
+// As in the instruction-file scan (internal/scan/parse), a zero-width joiner between two emoji
+// is part of an emoji sequence and is not reported.
 func hiddenClasses(texts []*string) Value {
 	found := map[string]bool{}
 	for _, s := range texts {
 		if s == nil {
 			continue
 		}
-		for _, r := range *s {
-			if c := hiddenClass(r); c != "" {
-				found[c] = true
+		runes := []rune(*s)
+		for i, r := range runes {
+			c := hiddenClass(r)
+			if c == "" {
+				continue
 			}
+			if r == zeroWidthJoiner && i > 0 && i+1 < len(runes) && isEmoji(runes[i-1]) && isEmoji(runes[i+1]) {
+				continue
+			}
+			found[c] = true
 		}
 	}
 	classes := make([]string, 0, len(found))
@@ -235,4 +243,13 @@ func hiddenClass(r rune) string {
 		return "bom_inside"
 	}
 	return ""
+}
+
+const zeroWidthJoiner = 0x200D
+
+// isEmoji is the coarse emoji test of the instruction-file scan (internal/scan/parse.isEmoji):
+// the pictographic blocks, the variation selector U+FE0F and the skin-tone modifiers.
+func isEmoji(r rune) bool {
+	return r >= 0x1F000 && r <= 0x1FAFF || r >= 0x2300 && r <= 0x23FF || r >= 0x2600 && r <= 0x27BF ||
+		r >= 0x2B00 && r <= 0x2BFF || r == 0xFE0F
 }

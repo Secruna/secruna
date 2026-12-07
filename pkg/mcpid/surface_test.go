@@ -37,9 +37,40 @@ func TestToolHashZeroWidth(t *testing.T) {
 	}
 }
 
+// TestToolCanonicalForm pins scan-engine §8.3 item 3 and the JCS form of one tool: numbers in
+// RFC 8785 form (1.0 -> 1, 1e2 -> 100), members sorted at every depth inside inputSchema and
+// annotations, whitespace removed, and the order of the members as received ignored.
+func TestToolCanonicalForm(t *testing.T) {
+	t.Parallel()
+	received := json.RawMessage(`{ "name" : "n",
+		"inputSchema" : { "type" : "object", "properties" : { "z" : { "maximum" : 1.0, "minimum" : -0.0 },
+		"a" : { "default" : 1e2, "enum" : [ 0.50, 2E-1 ] } } },
+		"annotations" : { "title" : "x", "idempotentHint" : false } }`)
+	want := `{"annotations":{"idempotentHint":false,"title":"x"},"inputSchema":{"properties":` +
+		`{"a":{"default":100,"enum":[0.5,0.2]},"z":{"maximum":1,"minimum":0}},"type":"object"},"name":"n"}`
+	got, err := SurfaceHash(SurfaceInput{Tools: []json.RawMessage{received}})
+	if err != nil {
+		t.Fatalf("SurfaceHash: %v", err)
+	}
+	if string(got.Canonical) != `{"tools":[`+want+`]}` {
+		t.Errorf("canonical\n got %s\nwant %s", got.Canonical, `{"tools":[`+want+`]}`)
+	}
+	h, err := ToolHash(received)
+	if err != nil {
+		t.Fatalf("ToolHash: %v", err)
+	}
+	if wantHash := st1([]byte(want)); h != wantHash || got.ToolHashes["n"] != wantHash {
+		t.Errorf("tool_hash %s, tool_hashes[n] %s; want %s", h, got.ToolHashes["n"], wantHash)
+	}
+	// The same tool with its members in canonical order hashes identically.
+	if h2, err := ToolHash(json.RawMessage(want)); err != nil || h2 != h {
+		t.Errorf("tool_hash of the canonical form %s, %v; want %s", h2, err, h)
+	}
+}
+
 // TestSurfaceMembers: only the kept members count; absent and null members are omitted; the
-// order of tools and of their members does not change the hash; an absent server object and
-// absent instructions are omitted.
+// order of the tools does not change the hash (member order and number form are pinned by
+// TestToolCanonicalForm); an absent server object and absent instructions are omitted.
 func TestSurfaceMembers(t *testing.T) {
 	t.Parallel()
 	in := SurfaceInput{Tools: []json.RawMessage{
@@ -133,13 +164,17 @@ func TestSurfaceRejects(t *testing.T) {
 }
 
 // FuzzSurface feeds one random tool to SurfaceHash. Properties: no panic; an error is
-// ErrInvalidSurface with no hash; a success is an ss1 hash and agrees with ToolHash.
+// ErrInvalidSurface with no hash; a success is an ss1 hash and agrees with ToolHash: a tool
+// with a string name has exactly that tool_hashes entry, equal to ToolHash, and a tool without
+// one (absent or null) has none.
 func FuzzSurface(f *testing.F) {
 	for _, v := range loadVectors(f).Surface {
 		for _, tool := range v.Tools {
 			f.Add([]byte(tool))
 		}
 	}
+	f.Add([]byte(`{"name":null,"description":"d"}`))
+	f.Add([]byte(`{"Name":"x"}`))
 	f.Fuzz(func(t *testing.T, tool []byte) {
 		got, err := SurfaceHash(SurfaceInput{Tools: []json.RawMessage{tool}})
 		h, herr := ToolHash(tool)
@@ -151,6 +186,27 @@ func FuzzSurface(f *testing.F) {
 		}
 		if !strings.HasPrefix(got.Hash, "ss1:") || herr != nil || !strings.HasPrefix(h, "st1:") {
 			t.Fatalf("hash %q, tool hash %q, %v", got.Hash, h, herr)
+		}
+		// A successful hash implies a JSON object without duplicate members, so the exact
+		// (case-sensitive) member "name" is read from a map.
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(tool, &members); err != nil {
+			t.Fatalf("hashed tool is not an object: %v", err)
+		}
+		var name *string
+		if raw, ok := members["name"]; ok {
+			if err := json.Unmarshal(raw, &name); err != nil {
+				t.Fatalf("hashed tool has a name that is not a string: %v", err)
+			}
+		}
+		if name == nil {
+			if len(got.ToolHashes) != 0 {
+				t.Fatalf("tool without a name has tool_hashes %v", got.ToolHashes)
+			}
+			return
+		}
+		if len(got.ToolHashes) != 1 || got.ToolHashes[*name] != h {
+			t.Fatalf("tool_hashes %v, want only %q: %s", got.ToolHashes, *name, h)
 		}
 	})
 }
