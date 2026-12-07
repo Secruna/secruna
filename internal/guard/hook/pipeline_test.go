@@ -565,8 +565,8 @@ func TestPipelineForeignRootRefused(t *testing.T) {
 // TestPipelineBindsApproverAsk: an approver-routed Ask of an enrolled device reaches the
 // approvals client with the binder of the action (guard-runtime §4.4 steps 3.3 and 3.5), and
 // the binder answers the commit, the remote and the environment digest of the work tree the
-// hook ran in. A device that is not enrolled and a self-routed Ask build no client and ask
-// none, so no binder leaves the pipeline and nothing is computed for them.
+// hook ran in. A device that is not enrolled and a self-routed Ask build no client, ask none,
+// and their request carries no binder, so nothing is computed for them.
 func TestPipelineBindsApproverAsk(t *testing.T) {
 	f := readHookIO(t, "claude-code-PreToolUse-allow_by_grant.json") // git push origin main in the repository
 	for _, tc := range []struct {
@@ -599,11 +599,19 @@ func TestPipelineBindsApproverAsk(t *testing.T) {
 				}, nil
 			}
 			ids := 0
+			var requests []Request
 			in := pipelineInputs{
 				env: getenv, version: "0.1.0", now: goldenStart, approvals: factory,
-				newID: func() string { ids++; return fmt.Sprintf("evt_%026d", ids) },
+				newID:     func() string { ids++; return fmt.Sprintf("evt_%026d", ids) },
+				resolving: func(r Request) { requests = append(requests, r) },
 			}
 			runPipeline(t.Context(), Invocation{Client: f.Client, Event: f.Event, Home: h.home}, bytes.NewReader(h.payload(f.Stdin, nil)), in)
+			if len(requests) != 1 {
+				t.Fatalf("built requests = %d, want 1", len(requests))
+			}
+			if req := requests[0]; req.Decision != "ask" || (req.Bind != nil) != tc.asked { // the binder only where the approvals client runs
+				t.Fatalf("request: decision %q, binder set %v; want an ask with a binder = %v", req.Decision, req.Bind != nil, tc.asked)
+			}
 			if !tc.asked {
 				if built != 0 || asked != 0 {
 					t.Fatalf("clients built = %d, asked = %d; want no client and so no binder", built, asked)

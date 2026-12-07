@@ -82,8 +82,9 @@ def git(head=HEAD, remote=SSH, env=E1):
     return {"git.head": head, "git.remote_url": remote, "env.sha256": env_sha(env)}
 
 
-ok("FP2-01", "the worked example of the design (git push in a work tree, one set variable of the list) with the "
-   "working directory of ACT-claude-code-bash-git-push in action-normalise.jsonl", PUSH, git(), env=E1)
+ok("FP2-01", "the bindings of the worked example (git push in a work tree, one set variable of the list) on the action "
+   "of ACT-claude-code-bash-git-push in action-normalise.jsonl, whose working directory differs from the worked "
+   "example's (FP2-13)", PUSH, git(), env=E1)
 ok("FP2-02", "a commit added after the request: only git.head differs from FP2-01", PUSH, git(head=hx("next", 40)),
    differs="FP2-01")
 ok("FP2-03", "the remote changed after the request: only git.remote_url differs from FP2-01", PUSH,
@@ -107,6 +108,16 @@ ok("FP2-11", "a local MCP call whose tool hash is not known: the member is absen
    {"mcp.launch_id": LAUNCH, "env.sha256": E}, differs="FP2-10")
 ok("FP2-12", "a remote URL outside ASCII is hashed as UTF-8 without escapes", PUSH,
    git(remote="https://git.example.com/acme/répo.git"), differs="FP2-01")
+# The published worked example: its cwd "~" is the home /users/dev/src/app of the design. The expected
+# values are computed here like every other vector and must equal the values the example file publishes.
+WORKED = json.loads((HERE.parents[2] / "docs" / "examples" / "classification" / "actions" /
+                     "claude-code-bash-git-push-bindings.json").read_text(encoding="utf-8"))
+ok("FP2-13", "the worked example docs/examples/classification/actions/claude-code-bash-git-push-bindings.json "
+   "with its home expanded: the published version-1 and version-2 fingerprints", dict(PUSH, cwd="/users/dev/src/app"),
+   git(), env=E1)
+assert OUT[-1]["bindings"] == WORKED["bindings"], "FP2-13 bindings differ from the worked example"
+assert OUT[-1]["expect"]["fingerprint"] == WORKED["fingerprint"], "FP2-13 version 1 differs from the worked example"
+assert OUT[-1]["expect"]["fingerprint_v2"] == WORKED["fingerprint_v2"], "FP2-13 version 2 differs from the worked example"
 
 bad("FP2-E01", "env.sha256 always applies: bindings without it give no fingerprint",
     {"git.head": HEAD, "git.remote_url": SSH})
@@ -121,10 +132,12 @@ bad("FP2-E08", "a file digest that is not sha256: and 64 hexadecimal characters"
     {"file.sha256": [dict(FA, sha256="sha256:abc")], "env.sha256": E})
 bad("FP2-E09", "mcp.tool_hash without mcp.launch_id", {"mcp.tool_hash": "sha256:" + hx("tool"), "env.sha256": E})
 
-ORIGIN = ("new: the version-2 action fingerprint with content bindings; FP2-01 is the worked example of the design "
-          "and reproduces the version-1 fingerprint of ACT-claude-code-bash-git-push in action-normalise.jsonl. "
+ORIGIN = ("new: the version-2 action fingerprint with content bindings; FP2-13 is the published worked example "
+          "(docs/examples/classification/actions/claude-code-bash-git-push-bindings.json, home /users/dev) and the "
+          "generator asserts its published values; FP2-01 carries the same bindings on the action of "
+          "ACT-claude-code-bash-git-push in action-normalise.jsonl and reproduces its version-1 fingerprint. "
           "Expected values computed with the reference canonicaliser docs/examples/mcpid/mcpid_ref.py (jcs) and "
-          "SHA-256, not with the Go implementation. Synthetic homes /volumes/work/dev and /home/alice, placeholder "
+          "SHA-256, not with the Go implementation. Synthetic homes /users/dev, /volumes/work/dev and /home/alice, placeholder "
           "organisation acme, hosts github.com and example.com, digests derived from fixed labels")
 PROVENANCE = dict(provenance=dict(origin=ORIGIN, date="2026-12-06", reviewed_for_client_names=True,
                                   reviewed_for_confidential_content=True))

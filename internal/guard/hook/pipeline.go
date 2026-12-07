@@ -47,6 +47,7 @@ type pipelineInputs struct {
 	tearPause time.Duration    // set by the benchlock seam (benchlock.go)
 	approvals ApprovalsFactory // nil: Control is unreachable from this process
 	extend    func(time.Duration)
+	resolving func(Request) // tests only: sees each request before it is resolved; nil in a release
 }
 
 func pipeline(inv Invocation, env func(string) string, version string, timings *stepTimes, known *failures, approvals ApprovalsFactory, watchdog func(time.Duration)) answer {
@@ -363,6 +364,9 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		approverRoute(ctx, &r, &req, d, inv.Home, in, stamp)
 		if req.Enrolled {
 			req.Bind = Binder(a, in.env)
+		}
+		if in.resolving != nil {
+			in.resolving(req)
 		}
 		res := r.Resolve(ctx, req)
 		steps.mark(9)

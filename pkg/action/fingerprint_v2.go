@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/url"
 	"os"
@@ -192,9 +193,14 @@ func ChangedBindings(before, after Bindings) []string {
 // request is created and again when the grant is consumed. It returns no bindings and an
 // error that wraps ErrBindings when a git binding applies and cannot be read.
 //
-// Limits: a program found through PATH is not bound; only the first publishing segment in a
-// work tree gives the git bindings; mcp.tool_hash is not computed (no inventory is read); a
-// command line that was not parsed gives file.unbound.
+// Every publishing segment is bound in the directory git runs in (cd, git -C). Segments in
+// different work trees or to different remotes, a git directory chosen by GIT_DIR,
+// GIT_WORK_TREE, --git-dir or --work-tree, a git -C directory that is not a plain path, and a
+// search for the git directory that cannot decide give an error: one git binding cannot
+// cover them.
+//
+// Limits: a program found through PATH is not bound; mcp.tool_hash is not computed (no
+// inventory is read); a command line that was not parsed gives file.unbound.
 func ComputeBindings(a Action, env func(string) string) (Bindings, error) {
 	var b Bindings
 
@@ -210,7 +216,7 @@ func ComputeBindings(a Action, env func(string) string) (Bindings, error) {
 	}
 
 	if a.Shell != nil {
-		if err := bindShell(a, &b); err != nil {
+		if err := bindShell(a, env("GIT_DIR") != "" || env("GIT_WORK_TREE") != "", &b); err != nil {
 			return Bindings{}, err
 		}
 	}
@@ -218,8 +224,9 @@ func ComputeBindings(a Action, env func(string) string) (Bindings, error) {
 	return b, nil
 }
 
-// bindShell adds the git and file bindings of the segments of a shell command.
-func bindShell(a Action, b *Bindings) error {
+// bindShell adds the git and file bindings of the segments of a shell command. redirected
+// is true when the environment chooses the git directory.
+func bindShell(a Action, redirected bool, b *Bindings) error {
 	sh := a.Shell
 
 	var flat []classify.Effective
@@ -239,17 +246,34 @@ func bindShell(a Action, b *Bindings) error {
 		return nil
 	}
 
-	files, unbound := map[string]string{}, a.PathsUnresolved
+	files, unbound, nestedCD := map[string]string{}, a.PathsUnresolved, false
 
 	for i, e := range flat {
 		seg := sh.Segments[i]
 
-		push := e.Program == "git" && seg.Subcommand == "push"
-		if (push || seg.Class == classPublish) && b.GitHead == "" {
-			if err := bindGit(a, seg.CWD, e.Args, push, b); err != nil {
+		dir, push, named, plain := seg.CWD, false, "", true
+		if e.Program == "git" {
+			var sub string
+
+			dir, sub, named, plain = gitCommand(seg.CWD, e.Args)
+			push = sub == "push"
+		}
+
+		for _, as := range e.Source.Assigns {
+			plain = plain && as.Name != "GIT_DIR" && as.Name != "GIT_WORK_TREE"
+		}
+
+		if push || seg.Class == classPublish {
+			if redirected || !plain || (nestedCD && e.Depth > 0) { // a cd in a subshell moves what Normalise does not track
+				return fmt.Errorf("%w: the git directory of a publishing command is not known", ErrBindings)
+			}
+
+			if err := bindGit(a, dir, named, push, b); err != nil {
 				return err
 			}
 		}
+
+		nestedCD = nestedCD || (e.Depth > 0 && slices.Contains([]string{"cd", "pushd", "popd"}, e.Program))
 
 		words := []string{}
 		if strings.ContainsRune(e.Word, '/') {
@@ -335,31 +359,90 @@ func bindFile(roots []string, dir, word string, files map[string]string) (unboun
 	return false
 }
 
-// bindGit sets git.head and git.remote_url when dir is inside a work tree. args are the words
-// after git for a push, which may name the remote. An unreadable commit is an error; so is an
-// unreadable remote of a push, while another publishing command is bound to the commit alone.
-func bindGit(a Action, dir string, args []string, push bool, b *Bindings) error {
+// gitCommand reads the words after git: the directory git runs in (-C, relative to dir), the
+// subcommand, and for a push the remote it names. plain is false when --git-dir or
+// --work-tree chooses the git directory, or -C names no plain path (a variable, a home, a glob).
+func gitCommand(dir string, args []string) (runDir, sub, named string, plain bool) {
+	plain = true
+
+	for i := 0; i < len(args); i++ {
+		w := args[i]
+		option, _, attached := strings.Cut(w, "=")
+
+		switch {
+		case option == "--git-dir" || option == "--work-tree":
+			plain = false
+			if !attached {
+				i++
+			}
+		case w == "-C":
+			if i++; i >= len(args) || args[i] == "" || strings.ContainsAny(args[i], "$`~*?[") {
+				plain = false
+
+				continue
+			}
+
+			if next := filepath.FromSlash(args[i]); filepath.IsAbs(next) {
+				dir = filepath.Clean(next)
+			} else {
+				dir = filepath.Join(dir, next)
+			}
+		case w == "-c" || w == "--namespace" || w == "--config-env":
+			i++
+		case strings.HasPrefix(w, "-"):
+		default:
+			if w == "push" {
+				named = pushRemote(args[i+1:])
+			}
+
+			return dir, w, named, plain
+		}
+	}
+
+	return dir, "", "", plain
+}
+
+// pushRemote returns the remote that the words after push name: the value of --repo, else the
+// first word that is neither an option nor the value of one, or "".
+func pushRemote(rest []string) string {
+	for i := 0; i < len(rest); i++ {
+		switch w := rest[i]; {
+		case strings.HasPrefix(w, "--repo="):
+			return strings.TrimPrefix(w, "--repo=")
+		case w == "--repo" || w == "--":
+			if i+1 < len(rest) {
+				return rest[i+1]
+			}
+
+			return ""
+		case slices.Contains([]string{"-o", "--push-option", "--receive-pack", "--exec"}, w):
+			i++
+		case strings.HasPrefix(w, "-"):
+		default:
+			return w
+		}
+	}
+
+	return ""
+}
+
+// bindGit sets git.head and git.remote_url when dir is inside a work tree; named is the remote
+// a push names. An unreadable commit is an error; so is an unreadable remote of a push, while
+// another publishing command is bound to the commit alone. A commit or a remote that differs
+// from that of an earlier segment is an error: one binding cannot hold both.
+func bindGit(a Action, dir, named string, push bool, b *Bindings) error {
 	if a.PathsUnresolved {
 		return fmt.Errorf("%w: the directory of a publishing command is not known", ErrBindings)
 	}
 
-	gitDir, commonDir, ok := gitDirs(dir)
-	if !ok {
-		return nil
+	gitDir, commonDir, found, err := gitDirs(dir)
+	if err != nil || !found {
+		return err
 	}
 
 	head, branch, ok := readHead(gitDir, commonDir)
 	if !ok {
 		return fmt.Errorf("%w: git.head", ErrBindings)
-	}
-
-	named := ""
-
-	if push {
-		rest := args[slices.Index(args, "push")+1:]
-		if i := slices.IndexFunc(rest, func(w string) bool { return !strings.HasPrefix(w, "-") }); i >= 0 {
-			named = rest[i]
-		}
 	}
 
 	config, _ := readCapped(filepath.Join(commonDir, "config"), maxGitConfigBytes)
@@ -369,52 +452,69 @@ func bindGit(a Action, dir string, args []string, push bool, b *Bindings) error 
 		return fmt.Errorf("%w: git.remote_url", ErrBindings)
 	}
 
-	b.GitHead, b.GitRemoteURL = head, remote
+	if (b.GitHead != "" && b.GitHead != head) || (b.GitRemoteURL != "" && remote != "" && b.GitRemoteURL != remote) {
+		return fmt.Errorf("%w: publishing segments in different work trees or to different remotes", ErrBindings)
+	}
+
+	b.GitHead, b.GitRemoteURL = head, cmp.Or(b.GitRemoteURL, remote)
 
 	return nil
 }
 
 // gitDirs returns the git directory and the common directory of the work tree that holds
-// the absolute directory dir.
-func gitDirs(dir string) (gitDir, commonDir string, ok bool) {
+// the absolute directory dir; found is false when no directory up to the root holds .git.
+// The error wraps ErrBindings when the search cannot decide: dir is not absolute, a .git
+// cannot be examined or has no gitdir line, or the root is more than maxRepoLevels parents
+// away (git searches on, so a work tree may hold dir).
+func gitDirs(dir string) (gitDir, commonDir string, found bool, err error) {
+	undecided := func(why string) (string, string, bool, error) {
+		return "", "", false, fmt.Errorf("%w: git directory: %s", ErrBindings, why)
+	}
+
 	if !filepath.IsAbs(dir) {
-		return "", "", false
+		return undecided("a relative directory")
 	}
 
 	dir = filepath.Clean(dir)
 	for range maxRepoLevels + 1 {
 		dotGit := filepath.Join(dir, ".git")
-		if fi, err := os.Stat(dotGit); err == nil {
+
+		fi, err := os.Stat(dotGit)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return undecided(".git cannot be examined")
+		}
+
+		if err == nil {
 			gitDir = dotGit
 
 			if !fi.IsDir() { // a linked work tree or a submodule: "gitdir: <path>"
 				data, _ := readCapped(dotGit, maxGitFileBytes)
 
-				target, found := strings.CutPrefix(firstLine(data), "gitdir:")
-				if target = strings.TrimSpace(target); !found || target == "" {
-					return "", "", false
+				target, ok := strings.CutPrefix(firstLine(data), "gitdir:")
+				if target = strings.TrimSpace(target); !ok || target == "" {
+					return undecided("a .git file without gitdir")
 				}
 
 				gitDir = resolvePath(dir, target)
 			}
 
 			commonDir = gitDir
-			if data, found := readCapped(filepath.Join(gitDir, "commondir"), maxGitFileBytes); found && firstLine(data) != "" {
+			if data, ok := readCapped(filepath.Join(gitDir, "commondir"), maxGitFileBytes); ok && firstLine(data) != "" {
 				commonDir = resolvePath(gitDir, firstLine(data))
 			}
 
-			return gitDir, commonDir, true
+			return gitDir, commonDir, true, nil
 		}
 
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			break
+			return "", "", false, nil
 		}
 
 		dir = parent
 	}
 
-	return "", "", false
+	return undecided("deeper than the search")
 }
 
 // readHead returns the commit of HEAD (40 hexadecimal characters) and its branch, "" for a
