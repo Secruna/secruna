@@ -5,6 +5,7 @@ package hook
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -556,6 +557,72 @@ func TestPipelineForeignRootRefused(t *testing.T) {
 			stdout, stderr, code := invokePipeline(t, bin, home, "PreToolUse", raw)
 			if code != 2 || stdout != "" || stderr != failClosedText+"\n" || len(pipelineRecords(t, home)) != 0 {
 				t.Fatalf("foreign root: exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+			}
+		})
+	}
+}
+
+// TestPipelineBindsApproverAsk: an approver-routed Ask of an enrolled device reaches the
+// approvals client with the binder of the action (guard-runtime §4.4 steps 3.3 and 3.5), and
+// the binder answers the commit, the remote and the environment digest of the work tree the
+// hook ran in. A device that is not enrolled and a self-routed Ask build no client and ask
+// none, so no binder leaves the pipeline and nothing is computed for them.
+func TestPipelineBindsApproverAsk(t *testing.T) {
+	f := readHookIO(t, "claude-code-PreToolUse-allow_by_grant.json") // git push origin main in the repository
+	for _, tc := range []struct {
+		name, then      string
+		enrolled, asked bool
+	}{
+		{"enrolled approver route", "{ask: {approvers: payments-leads}}", true, true},
+		{"approver route, not enrolled", "{ask: {approvers: payments-leads}}", false, false},
+		{"self-routed", "ask", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHookIOHome(t, "", hookIOCase{policy: hookIOPolicy("enforce",
+				`{id: push-needs-ok, when: {kind: shell, class: publish}, then: `+tc.then+`, reason: "Push to a protected branch."}`)})
+			h.write(h.repo, ".git/HEAD", "ref: refs/heads/main\n")
+			h.write(h.repo, ".git/refs/heads/main", bindHeadOne+"\n")
+			if tc.enrolled {
+				h.write(h.home, "control/device.json", `{"device_id":"dev_00000000000000000000000001"}`)
+			}
+			getenv := func(name string) string { return map[string]string{"AWS_PROFILE": "payments-prod"}[name] }
+			var (
+				built, asked int
+				query        ApprovalQuery
+			)
+			factory := func(context.Context, string, string) (ApprovalFunc, error) {
+				built++
+				return func(_ context.Context, q ApprovalQuery) ApprovalAnswer {
+					asked++
+					query = q
+					return ApprovalAnswer{State: ApprovalDenied, RequestID: "r_9QX4KM"}
+				}, nil
+			}
+			ids := 0
+			in := pipelineInputs{
+				env: getenv, version: "0.1.0", now: goldenStart, approvals: factory,
+				newID: func() string { ids++; return fmt.Sprintf("evt_%026d", ids) },
+			}
+			runPipeline(t.Context(), Invocation{Client: f.Client, Event: f.Event, Home: h.home}, bytes.NewReader(h.payload(f.Stdin, nil)), in)
+			if !tc.asked {
+				if built != 0 || asked != 0 {
+					t.Fatalf("clients built = %d, asked = %d; want no client and so no binder", built, asked)
+				}
+				return
+			}
+			if asked != 1 || query.Bind == nil {
+				t.Fatalf("the client was asked %d times, binder set = %v; want once with a binder", asked, query.Bind != nil)
+			}
+			wantEnv, _, err := action.EnvSHA256(getenv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f2, digest, b, names, err := query.Bind()
+			if err != nil || b.GitHead != bindHeadOne || b.GitRemoteURL != "https://example.com/acme/repo.git" || b.EnvSHA256 != wantEnv || !slices.Equal(names, []string{"AWS_PROFILE"}) {
+				t.Errorf("Bind = %+v, %q, %v; want head %s, the origin remote and env %s", b, names, err, bindHeadOne, wantEnv)
+			}
+			if !strings.HasPrefix(f2, "sha256:") || f2 == query.Fingerprint || !strings.HasPrefix(digest, "sha256:") {
+				t.Errorf("fingerprint %q (version 1 %q), digest %q; want a version-2 fingerprint and a digest", f2, query.Fingerprint, digest)
 			}
 		})
 	}

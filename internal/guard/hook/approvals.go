@@ -6,6 +6,8 @@ package hook
 import (
 	"context"
 	"time"
+
+	"github.com/secruna/secruna/pkg/schema"
 )
 
 // The answers of the approver route (guard-runtime §4.4 step 3), as internal/controlclient
@@ -40,7 +42,15 @@ type ApprovalQuery struct {
 	HoldS       int
 	GrantValidS int
 	Started     time.Time
+	Bind        BindFunc // nil: no request can be created
 }
+
+// BindFunc computes the content bindings of the action from the state of the device at the
+// moment of the call (§4.6): the version-2 fingerprint F2, the digest of the bindings, the
+// bindings, and the names of the set variables of the fixed list for the card. The client
+// calls it when it creates the request (step 3.3) and again before it consumes the grant
+// (step 3.5). It is an alias of an unnamed type, which controlclient repeats.
+type BindFunc = func() (fingerprint, digest string, bindings schema.Bindings, envNames []string, err error)
 
 // ApprovalAnswer is the result of one approver-routed Ask (controlclient.ApprovalAnswer).
 type ApprovalAnswer struct {

@@ -107,6 +107,7 @@ type Request struct {
 	OnUnreachable string    // deny, ask_self; anything else is deny
 	PolicyHash    string    // the hash of the evaluated policy
 	Started       time.Time // when the hook started
+	Bind          BindFunc  // the content bindings of the action (§4.6), Binder(action, env); called by the approvals client only
 }
 
 // Resolve returns the one outcome of req (§3.1, §4.4 steps 1, 2 and 3.1). Unknown decision
@@ -201,7 +202,7 @@ func (r Resolver) approver(ctx context.Context, req Request, session string, msg
 		ans = r.Approvals(ctx, ApprovalQuery{
 			Key: grantKeyOf(req.ActionFingerprint, req.RuleID), Fingerprint: req.ActionFingerprint, RuleID: req.RuleID, Group: group,
 			Reason: req.Reason, PolicyHash: req.PolicyHash, SessionMode: session, Client: req.Client, EventID: req.EventID,
-			TimeoutS: req.TimeoutS, HoldS: hold, GrantValidS: req.GrantValidS, Started: req.Started,
+			TimeoutS: req.TimeoutS, HoldS: hold, GrantValidS: req.GrantValidS, Started: req.Started, Bind: req.Bind,
 		})
 	}
 

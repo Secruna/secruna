@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,16 +26,19 @@ import (
 
 	"github.com/secruna/secruna/internal/guard/hook"
 	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/canon"
 	"github.com/secruna/secruna/pkg/schema"
 
 	"github.com/google/go-cmp/cmp"
 )
 
-// apRequest is one approval request held by the fake Control.
+// apRequest is one approval request held by the fake Control: the version-2 fingerprint and the
+// digest of the bindings it was created with, and the bodies of its create and consume calls.
 type apRequest struct {
-	id, display, state, fingerprint, rule, comment string
-	expires, decideAt, grantUntil                  time.Time
-	decision                                       string // the state the request takes at decideAt
+	id, display, state, fingerprint, digest, rule, comment string
+	expires, decideAt, grantUntil                          time.Time
+	decision                                               string // the state the request takes at decideAt
+	created, consumed                                      map[string]any
 }
 
 // apFault is an injected answer for one endpoint: an error (no response) or a status and code.
@@ -166,7 +170,7 @@ func (f *approvalControl) create(r *http.Request, body map[string]any) (*http.Re
 	timeout, _ := body["timeout_s"].(float64)
 	q := &apRequest{
 		id: fmt.Sprintf("apr_%026d", n), display: "r_9QX4K" + strconv.Itoa(n), state: "pending",
-		fingerprint: fmt.Sprint(body["action_fingerprint"]), rule: fmt.Sprint(body["rule_id"]),
+		fingerprint: fmt.Sprint(body["action_fingerprint"]), rule: fmt.Sprint(body["rule_id"]), digest: apDigest(body["bindings"]), created: body,
 		expires: f.now.Add(time.Duration(timeout) * time.Second),
 	}
 	if n <= len(f.plan) {
@@ -253,10 +257,10 @@ func (f *approvalControl) consume(r *http.Request, body map[string]any) (*http.R
 	case f.now.After(q.grantUntil):
 		q.state = "lapsed"
 		return apReply(409, map[string]any{"code": "approval.lapsed"}), nil
-	case body["action_fingerprint"] != q.fingerprint || body["rule_id"] != q.rule:
+	case body["action_fingerprint"] != q.fingerprint || body["rule_id"] != q.rule || body["fingerprint_version"] != float64(2) || body["bindings_sha256"] != q.digest:
 		return apReply(409, map[string]any{"code": "approval.fingerprint_mismatch"}), nil
 	}
-	q.state = "consumed"
+	q.state, q.consumed = "consumed", body
 	return apReply(200, map[string]any{"id": q.id, "state": "consumed"}), nil
 }
 
@@ -313,7 +317,28 @@ func apQueryFor(f, rule string, started time.Time) ApprovalQuery {
 	return ApprovalQuery{
 		Key: hex.EncodeToString(k[:])[:32], Fingerprint: f, RuleID: rule, Group: "payments-leads", Reason: "Push to a protected branch.",
 		PolicyHash: "sha256:" + strings.Repeat("7", 64), SessionMode: "interactive", Client: "claude-code", EventID: "evt_01jd4a9c2e5h8k1n4q7t0w3z6b",
-		TimeoutS: 1800, HoldS: 90, Started: started,
+		TimeoutS: 1800, HoldS: 90, Started: started, Bind: apBind(f),
+	}
+}
+
+// apDigest is the digest Control computes over the bindings of a request (control-plane §9.1).
+func apDigest(bindings any) string {
+	doc, err := canon.Marshal(bindings)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(doc)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// apBind is the binder of an action whose content does not change: a version-2 fingerprint
+// derived from the version-1 fingerprint f, and the environment digest as the only binding.
+func apBind(f string) func() (string, string, schema.Bindings, []string, error) {
+	f2, env := sha256.Sum256([]byte("v2\n"+f)), sha256.Sum256([]byte("env\n"+f))
+	b := schema.Bindings{EnvSHA256: "sha256:" + hex.EncodeToString(env[:])}
+	return func() (string, string, schema.Bindings, []string, error) {
+		digest, err := action.BindingsSHA256(b)
+		return "sha256:" + hex.EncodeToString(f2[:]), digest, b, []string{}, err
 	}
 }
 
@@ -475,7 +500,7 @@ func TestApprovalChangedDirectoryIsANewRequest(t *testing.T) {
 	if got := a.Resolve(t.Context(), moved); got.State == ApprovalAllowed {
 		t.Fatalf("changed working directory passed: %+v", got)
 	}
-	if f.creates != 2 || f.reqs[f.order[1]].fingerprint != moved.Fingerprint || f.reqs[f.order[0]].state == "consumed" {
+	if f2, _, _, _, _ := moved.Bind(); f.creates != 2 || f.reqs[f.order[1]].fingerprint != f2 || f.reqs[f.order[0]].state == "consumed" {
 		t.Fatalf("creates %d; the changed directory must create its own request and leave the approved one", f.creates)
 	}
 	if got := a.Resolve(t.Context(), apNormalised(t, app, f.Now())); got.State != ApprovalAllowed {
@@ -577,10 +602,12 @@ func TestApprovalFingerprintBinding(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.mu.Lock()
-		q := &apRequest{id: fmt.Sprintf("apr_%026d", 900+i), display: "r_OTHER", state: "approved", fingerprint: approved.Fingerprint, rule: approved.RuleID, expires: f.now.Add(time.Hour), grantUntil: f.now.Add(15 * time.Minute)}
+		f2, digest, _, _, _ := approved.Bind()
+		q := &apRequest{id: fmt.Sprintf("apr_%026d", 900+i), display: "r_OTHER", state: "approved", fingerprint: f2, digest: digest, rule: approved.RuleID, expires: f.now.Add(time.Hour), grantUntil: f.now.Add(15 * time.Minute)}
 		f.reqs[q.id] = q
 		f.mu.Unlock()
-		rec := fmt.Sprintf(`{"idempotency_key":"00000000-0000-4000-8000-999999999999","id":%q,"display_id":"r_OTHER","fingerprint":%q,"rule_id":%q,"expires_at":"2026-11-22T16:00:00Z"}`, q.id, other.Fingerprint, other.RuleID)
+		otherF2, otherDigest, otherBindings, _, _ := other.Bind()
+		rec := fmt.Sprintf(`{"idempotency_key":"00000000-0000-4000-8000-999999999999","id":%q,"display_id":"r_OTHER","fingerprint":%q,"rule_id":%q,"expires_at":"2026-11-22T16:00:00Z","fingerprint_v2":%q,"bindings_sha256":%q,"bindings":{"env.sha256":%q}}`, q.id, other.Fingerprint, other.RuleID, otherF2, otherDigest, otherBindings.EnvSHA256)
 		if err := os.WriteFile(filepath.Join(a.Home, "state", "approvals", other.Key+".json"), []byte(rec), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -642,7 +669,7 @@ func TestApprovalHookSeam(t *testing.T) {
 		return hook.Request{
 			Decision: "ask", Mode: "enforce", Route: "approvers:payments-leads", RuleID: apRule, Reason: q.Reason,
 			ActionFingerprint: q.Fingerprint, SessionMode: "interactive", Client: "claude-code", Event: "PreToolUse",
-			EventID: q.EventID, Enrolled: true, TimeoutS: 1800, OnUnreachable: "deny", Started: f.Now(),
+			EventID: q.EventID, Enrolled: true, TimeoutS: 1800, OnUnreachable: "deny", Started: f.Now(), Bind: q.Bind,
 		}
 	}
 	first := request("/work/app")
@@ -650,15 +677,15 @@ func TestApprovalHookSeam(t *testing.T) {
 		t.Fatalf("first call: %+v, want deny_waiting", got)
 	}
 	created := f.reqs[f.order[0]]
-	if created.fingerprint != first.ActionFingerprint || created.rule != first.RuleID {
-		t.Fatalf("Control received %q/%q, want %q/%q", created.fingerprint, created.rule, first.ActionFingerprint, first.RuleID)
+	if f2, _, _, _, _ := first.Bind(); created.fingerprint != f2 || created.rule != first.RuleID {
+		t.Fatalf("Control received %q/%q, want %q/%q", created.fingerprint, created.rule, f2, first.RuleID)
 	}
 	f.advance(5 * time.Minute) // approved at 3 minutes
 	other := request("/work/other")
 	if got := r.Resolve(t.Context(), other); got.Outcome == hook.AllowByGrant {
 		t.Fatalf("another action under the same rule passed: %+v", got)
 	}
-	if f.creates != 2 || created.state == "consumed" || f.reqs[f.order[1]].fingerprint != other.ActionFingerprint {
+	if f2, _, _, _, _ := other.Bind(); f.creates != 2 || created.state == "consumed" || f.reqs[f.order[1]].fingerprint != f2 {
 		t.Fatalf("creates %d, first request %q, second fingerprint %q", f.creates, created.state, f.reqs[f.order[1]].fingerprint)
 	}
 	if got := r.Resolve(t.Context(), request("/work/app")); got.Outcome != hook.AllowByGrant {
@@ -752,7 +779,7 @@ func TestApprovalOutcomesThroughTheHook(t *testing.T) {
 				Decision: "ask", Mode: "enforce", Route: "approvers:payments-leads", RuleID: apRule, Reason: q.Reason,
 				ActionFingerprint: q.Fingerprint, SessionMode: cmpOr(tc.session, "interactive"), Client: "claude-code", Surface: "cli",
 				ClientVersion: "2.1.328", Event: "PreToolUse", PermissionMode: "default", EventID: q.EventID, Enrolled: true,
-				TimeoutS: 1800, OnUnreachable: cmpOr(tc.onUnreachable, "deny"), Started: apStart(),
+				TimeoutS: 1800, OnUnreachable: cmpOr(tc.onUnreachable, "deny"), Started: apStart(), Bind: q.Bind,
 			})
 			if got.Outcome != tc.outcome || got.Resolution != tc.resolution {
 				t.Errorf("got %s (%s), want %s (%s)", got.Outcome, got.Resolution, tc.outcome, tc.resolution)
@@ -797,4 +824,214 @@ func FuzzApprovalAnswer(f *testing.F) {
 			t.Fatalf("refusal %q from status %d", ans.State, status)
 		}
 	})
+}
+
+// apTree is a work tree on disk with a commit, a remote and a script, and the environment of the
+// hook process.
+type apTree struct {
+	t    *testing.T
+	root string
+	env  map[string]string
+}
+
+const apHeadOne, apHeadTwo = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+
+func newAPTree(t *testing.T) *apTree {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &apTree{t: t, root: root, env: map[string]string{"AWS_PROFILE": "payments-prod"}}
+	s.write(".git/HEAD", "ref: refs/heads/main\n")
+	s.write(".git/refs/heads/main", apHeadOne+"\n")
+	s.write(".git/config", "[remote \"origin\"]\n\turl = git@github.com:acme/app.git\n")
+	s.write("deploy.sh", "#!/bin/sh\necho deploy\n")
+	return s
+}
+
+func (s *apTree) write(name, content string) {
+	s.t.Helper()
+	path := filepath.Join(s.root, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		s.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+func (s *apTree) getenv(name string) string { return s.env[name] }
+
+// action is the action of a Bash call of command in the root of the tree.
+func (s *apTree) action(command string) schema.Action {
+	s.t.Helper()
+	payload, err := json.Marshal(map[string]any{
+		"session_id": "4f1c2a90-7b3e-4d1a-9c55-2e8f0a6b1d37", "hook_event_name": "PreToolUse", "cwd": s.root,
+		"tool_name": "Bash", "tool_input": map[string]string{"command": command},
+	})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	a, err := action.Normalise("claude-code", "PreToolUse", payload, action.Env{
+		OS: runtime.GOOS, Home: filepath.Dir(s.root), Mode: "interactive", ModeSource: "default",
+		Time: &schema.ActionTime{Local: "2026-11-22T14:31:05", Weekday: "sun"},
+	})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return a
+}
+
+// query is the approver-routed Ask of command, keyed by its version-1 fingerprint, with the
+// binder the hook builds for the action.
+func (s *apTree) query(command string, started time.Time) ApprovalQuery {
+	a := s.action(command)
+	q := apQuery(s.root, apRule, started)
+	k := sha256.Sum256([]byte(a.Fingerprint + "\n" + q.RuleID))
+	q.Fingerprint, q.Key, q.Bind = a.Fingerprint, hex.EncodeToString(k[:])[:32], hook.Binder(a, s.getenv)
+	return q
+}
+
+// TestApprovalContentBindings is SEC-78 on the device (guard-runtime §4.4 steps 3.3 and 3.5, §4.6):
+// the request carries the version-2 fingerprint, the bindings and the card material computed
+// when it is created, and they are computed again when the grant is consumed. A commit added, a
+// script edited, another remote or another cloud profile after the approval means that the
+// approved request is not consumed and a new request is created for the new state. An unchanged
+// action consumes the grant once.
+func TestApprovalContentBindings(t *testing.T) {
+	cases := []struct {
+		name, command string
+		change        func(*apTree)
+		member        string // the one binding that differs in the new request; "" is unchanged
+	}{
+		{"unchanged push", "git push origin main", func(*apTree) {}, ""},
+		{"unchanged script", "./deploy.sh", func(*apTree) {}, ""},
+		{"commit added", "git push origin main", func(s *apTree) { s.write(".git/refs/heads/main", apHeadTwo+"\n") }, "git.head"},
+		{"script edited", "./deploy.sh", func(s *apTree) { s.write("deploy.sh", "#!/bin/sh\necho other\n") }, "file.sha256"},
+		{"remote changed", "git push origin main", func(s *apTree) {
+			s.write(".git/config", "[remote \"origin\"]\n\turl = git@git.example.com:mallory/app.git\n")
+		}, "git.remote_url"},
+		{"profile changed", "git push origin main", func(s *apTree) { s.env["AWS_PROFILE"] = "payments-dev" }, "env.sha256"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, a := newApprovalControl(t)
+			f.plan = []apPlan{{after: 3 * time.Minute, decision: "approved"}}
+			s := newAPTree(t)
+			want, err := hook.BindApprover(s.action(tc.command), s.getenv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := a.Resolve(t.Context(), s.query(tc.command, f.Now())); got.State != ApprovalWaiting || got.RequestID != "r_9QX4K1" {
+				t.Fatalf("first call: %+v, want waiting for r_9QX4K1", got)
+			}
+			first := f.reqs[f.order[0]]
+			wantDisplay := map[string]any{"files": []any{}, "env_names": []any{"AWS_PROFILE"}}
+			if want.Commit != "" {
+				wantDisplay["commit"], wantDisplay["remote"] = want.Commit, want.Remote
+			}
+			for _, name := range want.Files {
+				wantDisplay["files"] = append(wantDisplay["files"].([]any), name)
+			}
+			if diff := cmp.Diff(wantDisplay, first.created["bindings_display"]); diff != "" {
+				t.Errorf("bindings_display (-want +got):\n%s", diff)
+			}
+			if first.created["fingerprint_version"] != float64(2) || first.fingerprint != want.Fingerprint || first.digest != want.Digest {
+				t.Errorf("create body %v; want version 2, fingerprint %s and bindings with the digest %s", first.created, want.Fingerprint, want.Digest)
+			}
+			if raw, _ := json.Marshal(first.created); bytes.Contains(raw, []byte("payments-prod")) || bytes.Contains(raw, []byte("echo deploy")) {
+				t.Errorf("the request carries a variable value or file content: %s", raw)
+			}
+
+			f.advance(10 * time.Minute) // approved at 3 minutes
+			tc.change(s)
+			got := a.Resolve(t.Context(), s.query(tc.command, f.Now()))
+			if tc.member == "" {
+				if got.State != ApprovalAllowed || first.state != "consumed" || f.consumes != 1 || f.creates != 1 {
+					t.Fatalf("unchanged action: %+v, request %s, %d consume and %d create calls; want allowed, consumed, 1 and 1", got, first.state, f.consumes, f.creates)
+				}
+				if first.consumed["bindings_sha256"] != want.Digest || first.consumed["action_fingerprint"] != want.Fingerprint {
+					t.Errorf("consume body %v; want fingerprint %s and digest %s", first.consumed, want.Fingerprint, want.Digest)
+				}
+				if again := a.Resolve(t.Context(), s.query(tc.command, f.Now())); again.State == ApprovalAllowed || f.creates != 2 {
+					t.Errorf("second use of the grant: %+v with %d create calls; want a refusal and a new request", again, f.creates)
+				}
+				return
+			}
+			if got.State != ApprovalWaiting || got.RequestID != "r_9QX4K2" {
+				t.Fatalf("changed %s: %+v, want waiting for the new request r_9QX4K2", tc.member, got)
+			}
+			if first.state != "approved" || f.consumes != 0 {
+				t.Errorf("changed %s: the approved request is %s after %d consume calls; want approved and 0", tc.member, first.state, f.consumes)
+			}
+			second := f.reqs[f.order[1]]
+			before, _ := first.created["bindings"].(map[string]any)
+			after, _ := second.created["bindings"].(map[string]any)
+			if second.fingerprint == first.fingerprint || second.digest == first.digest {
+				t.Errorf("changed %s: the new request has the fingerprint %s and the digest %s of the approved one", tc.member, second.fingerprint, second.digest)
+			}
+			var changed []string
+			for name := range before {
+				if fmt.Sprint(before[name]) != fmt.Sprint(after[name]) {
+					changed = append(changed, name)
+				}
+			}
+			if !slices.Equal(changed, []string{tc.member}) {
+				t.Errorf("changed members %q (%v, then %v), want only %s", changed, before, after, tc.member)
+			}
+			if n := apRecords(t, a.Home); n != 1 {
+				t.Errorf("records left: %d, want the one of the new request", n)
+			}
+		})
+	}
+}
+
+// TestApprovalBindingsFailClosed: without a binder, or when the bindings cannot be computed, no
+// request is created; when they cannot be computed at consumption, the approved request is not
+// consumed. A stored request without a version-2 fingerprint is no record.
+func TestApprovalBindingsFailClosed(t *testing.T) {
+	failing := func() (string, string, schema.Bindings, []string, error) {
+		return "", "", schema.Bindings{}, nil, errors.New("unreadable")
+	}
+	for _, tc := range []struct {
+		name string
+		bind func() (string, string, schema.Bindings, []string, error)
+	}{{"no binder", nil}, {"binder fails", failing}} {
+		f, a := newApprovalControl(t)
+		f.plan = []apPlan{{decision: "approved"}}
+		q := apQuery("/work/app", apRule, f.Now())
+		q.Bind = tc.bind
+		if got := a.Resolve(t.Context(), q); got.State != ApprovalUnreachable || f.creates != 0 || f.consumes != 0 {
+			t.Errorf("%s: %+v with %d create and %d consume calls; want unreachable and none", tc.name, got, f.creates, f.consumes)
+		}
+	}
+
+	f, a := newApprovalControl(t)
+	f.plan = []apPlan{{after: 3 * time.Minute, decision: "approved"}}
+	q := apQuery("/work/app", apRule, f.Now())
+	if got := a.Resolve(t.Context(), q); got.State != ApprovalWaiting {
+		t.Fatalf("first call: %+v, want waiting", got)
+	}
+	f.advance(10 * time.Minute)
+	q.Started, q.Bind = f.Now(), failing
+	if got := a.Resolve(t.Context(), q); got.State == ApprovalAllowed || f.consumes != 0 || f.reqs[f.order[0]].state != "approved" {
+		t.Errorf("bindings unreadable at consumption: %+v, %d consume calls, request %s; want a refusal, 0 and approved", got, f.consumes, f.reqs[f.order[0]].state)
+	}
+
+	// A record written by the version-1 client: its approved request is not reused.
+	f, a = newApprovalControl(t)
+	q = apQuery("/work/app", apRule, f.Now())
+	const old = "apr_00000000000000000000000900"
+	f.reqs[old] = &apRequest{id: old, display: "r_OLD", state: "approved", fingerprint: q.Fingerprint, rule: q.RuleID, expires: f.now.Add(time.Hour), grantUntil: f.now.Add(15 * time.Minute)}
+	if err := os.MkdirAll(filepath.Join(a.Home, "state", "approvals"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rec := fmt.Sprintf(`{"idempotency_key":"00000000-0000-4000-8000-999999999999","id":%q,"display_id":"r_OLD","fingerprint":%q,"rule_id":%q}`, old, q.Fingerprint, q.RuleID)
+	if err := os.WriteFile(filepath.Join(a.Home, "state", "approvals", q.Key+".json"), []byte(rec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.Resolve(t.Context(), q); got.State != ApprovalWaiting || got.RequestID == "r_OLD" || f.consumes != 0 || f.creates != 1 {
+		t.Errorf("version-1 record: %+v, %d consume and %d create calls; want waiting for a new request, 0 and 1", got, f.consumes, f.creates)
+	}
 }

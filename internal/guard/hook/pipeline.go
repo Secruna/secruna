@@ -361,6 +361,9 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		r := Resolver{Grants: localGrants{home: inv.Home, now: now}, NativePrompt: askingRows(DefaultNativePrompt(), p.resolveClient, p.resolveEvent)}
 		req := Request{Decision: d.Decision, Mode: d.Mode, Route: d.Route, RuleID: d.RuleID, Reason: d.Reason, AgentHint: decidingHint(loaded.Policy, d.RuleID), ActionFingerprint: d.ActionFingerprint, SessionMode: d.SessionMode, SkipNativePrompt: d.SkipNativePrompt, UnattendedTransform: d.UnattendedTransform, Client: p.resolveClient, Surface: "cli", ClientVersion: a.ClientVersion, Event: p.resolveEvent, PermissionMode: p.permissionMode, EventID: newID(), Paused: paused}
 		approverRoute(ctx, &r, &req, d, inv.Home, in, stamp)
+		if req.Enrolled {
+			req.Bind = Binder(a, in.env)
+		}
 		res := r.Resolve(ctx, req)
 		steps.mark(9)
 		return res

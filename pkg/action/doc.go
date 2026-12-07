@@ -37,7 +37,11 @@
 // every other segment is class unknown, never read or local. The task that wires Classify in
 // replaces those rules by a copy of its result.
 //
-// Not here yet: fingerprint version 2 with its bindings (§2.3, ADR 0024).
+// FingerprintV2 is the version-2 fingerprint of an approver-routed request (§2.3, ADR 0024):
+// the version-1 members and the content bindings that ComputeBindings reads from the work
+// tree and the environment. BindingsSHA256 is the digest sent when a grant is consumed, and
+// ChangedBindings names the members that differ between two moments. The hook computes them
+// on the approver route only; local grants keep version 1.
 //
 // # Stated limits
 //

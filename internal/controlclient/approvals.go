@@ -5,8 +5,6 @@ package controlclient
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +13,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"time"
+
+	"github.com/secruna/secruna/pkg/schema"
 )
 
 // The answers of the approver route (guard-runtime §4.4 step 3). The hook maps each to its
@@ -48,6 +48,10 @@ type ApprovalQuery struct {
 	HoldS       int       // the hold of the rule; 0 is the default 90
 	GrantValidS int       // the grant validity of the rule; 0 lets Control choose
 	Started     time.Time // when the hook started; the hold is counted from it
+	// Bind computes the content bindings of the action from the state of the device now (§4.6):
+	// the version-2 fingerprint F2, the digest of the bindings, the bindings, and the names of
+	// the set variables for the card. Nil, or an error, means that no request can be created.
+	Bind func() (fingerprint, digest string, bindings schema.Bindings, envNames []string, err error)
 }
 
 // ApprovalAnswer is the result of one approver-routed Ask.
@@ -69,14 +73,20 @@ type Approvals struct {
 }
 
 // approvalRecord is state/approvals/K.json: the request of one action and one deciding rule.
-// The Idempotency-Key is written before the first create attempt (§14.6).
+// The Idempotency-Key is written before the first create attempt (§14.6). F2, the bindings and
+// their digest are those of the moment the request was made (§4.4 step 3.3); a retried create
+// sends them again, and the consumption compares them with the state of that moment (step 3.5).
 type approvalRecord struct {
-	IdempotencyKey string `json:"idempotency_key"`
-	ID             string `json:"id,omitempty"`
-	DisplayID      string `json:"display_id,omitempty"`
-	Fingerprint    string `json:"fingerprint"`
-	RuleID         string `json:"rule_id"`
-	ExpiresAt      string `json:"expires_at,omitempty"`
+	IdempotencyKey string          `json:"idempotency_key"`
+	ID             string          `json:"id,omitempty"`
+	DisplayID      string          `json:"display_id,omitempty"`
+	Fingerprint    string          `json:"fingerprint"`
+	RuleID         string          `json:"rule_id"`
+	ExpiresAt      string          `json:"expires_at,omitempty"`
+	F2             string          `json:"fingerprint_v2"`
+	Digest         string          `json:"bindings_sha256"`
+	Bindings       schema.Bindings `json:"bindings"`
+	EnvNames       []string        `json:"env_names"`
 }
 
 // approvalView is the request as create and wait return it (§14.6).
@@ -97,6 +107,7 @@ const (
 	approvalID      = `^apr_[0-9a-hjkmnp-tv-z]{26}$`
 	approvalDisplay = `^r_[0-9A-Za-z]{1,32}$`
 	approvalUUID    = `^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`
+	approvalHash    = `^sha256:[0-9a-f]{64}$`
 )
 
 // unreachable is the answer when Control gave no usable reply: the rule's on_unreachable decides.
@@ -106,7 +117,7 @@ func unreachable() ApprovalAnswer { return ApprovalAnswer{State: ApprovalUnreach
 // rule, else create one; hold until it is decided or hold_s elapsed; consume an approval. Every
 // failure ends in a refusing answer; nothing here answers "allowed" without a 200 from consume.
 func (a Approvals) Resolve(ctx context.Context, q ApprovalQuery) ApprovalAnswer {
-	if a.Client == nil || a.Now == nil || a.NewUUID == nil || !matches(approvalKey, q.Key) || q.Fingerprint == "" || q.RuleID == "" || q.Group == "" {
+	if a.Client == nil || a.Now == nil || a.NewUUID == nil || !matches(approvalKey, q.Key) || q.Fingerprint == "" || q.RuleID == "" || q.Group == "" || q.Bind == nil {
 		return unreachable()
 	}
 	rec := a.load(ctx, q)
@@ -126,6 +137,10 @@ func (a Approvals) Resolve(ctx context.Context, q ApprovalQuery) ApprovalAnswer 
 		}
 		if rec == nil {
 			rec = &approvalRecord{IdempotencyKey: a.NewUUID(), Fingerprint: q.Fingerprint, RuleID: q.RuleID}
+			var err error // step 3.3: the bindings and F2 of this moment; without them no request
+			if rec.F2, rec.Digest, rec.Bindings, rec.EnvNames, err = q.Bind(); err != nil || !matches(approvalHash, rec.F2) || !matches(approvalHash, rec.Digest) {
+				return unreachable()
+			}
 			if !matches(approvalUUID, rec.IdempotencyKey) || a.save(ctx, q.Key, rec) != nil {
 				return unreachable()
 			}
@@ -211,18 +226,22 @@ func (a Approvals) hold(ctx context.Context, q ApprovalQuery, rec *approvalRecor
 // consumeLimit is the total time of one consume call.
 const consumeLimit = 5 * time.Second
 
-// consume is step 3.5 with the fingerprint and the rule id the request was created for. An
-// approval that arrives too late for a whole consume call before the end of the approver path is
-// left for the retry (waiting): a consume that Control accepts after the hook gave up would use
-// the grant up while the action is denied.
+// consume is step 3.5 with F2, the bindings digest and the rule id the request was created for.
+// An approval that arrives too late for a whole consume call before the end of the approver path
+// is left for the retry (waiting): a consume that Control accepts after the hook gave up would
+// use the grant up while the action is denied. Otherwise the bindings are computed again first:
+// when they differ from those of the request, or cannot be computed, the grant is not consumed
+// and a new request is made for the state of now.
 func (a Approvals) consume(ctx context.Context, q ApprovalQuery, rec *approvalRecord) (ApprovalAnswer, bool) {
 	if q.Started.Add(holdOf(q)+holdGrace).Sub(a.Now()) < consumeLimit {
 		expires, _ := time.Parse(time.RFC3339Nano, rec.ExpiresAt)
 		return ApprovalAnswer{State: ApprovalWaiting, RequestID: rec.DisplayID, ExpiresAt: expires}, false
 	}
-	empty := sha256.Sum256([]byte("{}"))
+	if f2, digest, _, _, err := q.Bind(); err != nil || f2 != rec.F2 || digest != rec.Digest {
+		return unreachable(), true
+	}
 	body := ApprovalConsume{
-		ActionFingerprint: q.Fingerprint, FingerprintVersion: 1, BindingsSHA256: "sha256:" + hex.EncodeToString(empty[:]),
+		ActionFingerprint: rec.F2, FingerprintVersion: 2, BindingsSHA256: rec.Digest,
 		RuleID: q.RuleID, LocalEventID: q.EventID,
 	}
 	status, data, err := a.call(ctx, q, consumeLimit, "POST", "/v1/device/approvals/"+rec.ID+"/consume", body, "")
@@ -247,13 +266,24 @@ func (a Approvals) consume(ctx context.Context, q ApprovalQuery, rec *approvalRe
 	return refused(status, data), false
 }
 
-// create is step 3.3: POST /v1/device/approvals with the stored Idempotency-Key, total 5 s.
+// create is step 3.3: POST /v1/device/approvals with the stored Idempotency-Key, F2, the bindings
+// and the card material of the record (names and hashes, never a value), total 5 s.
 func (a Approvals) create(ctx context.Context, q ApprovalQuery, rec *approvalRecord) (approvalView, ApprovalAnswer, bool) {
+	b := rec.Bindings
 	body := ApprovalUpload{
-		ActionFingerprint: q.Fingerprint, FingerprintVersion: 1, RuleID: q.RuleID, RouteGroup: q.Group, PolicyHash: q.PolicyHash,
+		ActionFingerprint: rec.F2, FingerprintVersion: 2, RuleID: q.RuleID, RouteGroup: q.Group, PolicyHash: q.PolicyHash,
 		Reason: q.Reason, TimeoutS: int64(q.TimeoutS), HoldS: int64(q.HoldS), GrantValidS: int64(q.GrantValidS), LocalEventID: q.EventID,
+		Bindings: Bindings{
+			GitHead: b.GitHead, GitRemoteURL: b.GitRemoteURL, FileUnbound: b.FileUnbound != nil && *b.FileUnbound,
+			EnvSHA256: b.EnvSHA256, MCPLaunchID: b.MCPLaunchID, MCPToolHash: b.MCPToolHash,
+		},
 	}
-	body.BindingsDisplay.Files, body.BindingsDisplay.EnvNames = []string{}, []string{}
+	body.BindingsDisplay.Commit, body.BindingsDisplay.Remote = b.GitHead[:min(7, len(b.GitHead))], b.GitRemoteURL
+	body.BindingsDisplay.Files, body.BindingsDisplay.EnvNames = []string{}, append([]string{}, rec.EnvNames...)
+	for _, f := range b.FileSHA256 {
+		body.Bindings.FileSHA256 = append(body.Bindings.FileSHA256, FileBinding{Path: f.Path, SHA256: f.SHA256})
+		body.BindingsDisplay.Files = append(body.BindingsDisplay.Files, f.Path)
+	}
 	body.Session.Mode, body.Session.Client = q.SessionMode, q.Client
 	body.Context.Level = "minimal" // no card material leaves the device until the rule's context is wired
 	status, data, err := a.call(ctx, q, 5*time.Second, "POST", "/v1/device/approvals", body, rec.IdempotencyKey)
@@ -388,7 +418,8 @@ func (a Approvals) load(ctx context.Context, q ApprovalQuery) *approvalRecord {
 	}
 	raw, _ := json.Marshal(state)
 	var rec approvalRecord
-	if json.Unmarshal(raw, &rec) != nil || rec.Fingerprint != q.Fingerprint || rec.RuleID != q.RuleID || !matches(approvalUUID, rec.IdempotencyKey) {
+	if json.Unmarshal(raw, &rec) != nil || rec.Fingerprint != q.Fingerprint || rec.RuleID != q.RuleID || !matches(approvalUUID, rec.IdempotencyKey) ||
+		!matches(approvalHash, rec.F2) || !matches(approvalHash, rec.Digest) {
 		a.remove(q.Key)
 		return nil
 	}
