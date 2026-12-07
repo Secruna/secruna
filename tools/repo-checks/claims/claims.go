@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -31,6 +32,11 @@ const maxQuoted = 10
 const maxFileSize = 4 << 20
 
 var errNoWords = errors.New("the forbidden-word list is empty")
+
+// modulePath is the accepted form of -module: slash-separated elements of
+// letters, digits, dots, hyphens and underscores, without a leading or
+// trailing slash.
+var modulePath = regexp.MustCompile(`^[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*$`)
 
 type lister func(ctx context.Context, root string) ([]string, error)
 
@@ -65,6 +71,28 @@ type counts struct {
 
 type options struct {
 	root, register, format string
+
+	// module is the module path of the repository under root: a test backing
+	// counts only when the manifest lists it under this module.
+	module string
+
+	// include, when not empty, limits the scanned files to those under one of
+	// these repository-relative prefixes.
+	include []string
+}
+
+// defaultModule is the module of this repository.
+const defaultModule = "github.com/secruna/secruna"
+
+// prefixes is a repeatable string flag.
+type prefixes []string
+
+func (p *prefixes) String() string { return strings.Join(*p, ",") }
+
+func (p *prefixes) Set(value string) error {
+	*p = append(*p, value)
+
+	return nil
 }
 
 // Main runs the check over the files that git lists and returns its exit
@@ -112,6 +140,8 @@ func parseFlags(args []string, stderr io.Writer) (options, bool) {
 	flags.StringVar(&opts.root, "root", ".", "repository root")
 	flags.StringVar(&opts.register, "register", "docs/claims.md", "the register, relative to the root")
 	flags.StringVar(&opts.format, "format", "text", "text or json")
+	flags.StringVar(&opts.module, "module", defaultModule, "module path under which the manifest lists the backing tests")
+	flags.Var((*prefixes)(&opts.include), "include", "scan only files under this repository-relative prefix (repeatable)")
 
 	if err := flags.Parse(args); err != nil {
 		return opts, false
@@ -127,6 +157,20 @@ func parseFlags(args []string, stderr io.Writer) (options, bool) {
 		_, _ = fmt.Fprintf(stderr, "claims: unknown format %q (text or json)\n", opts.format)
 
 		return opts, false
+	}
+
+	if !modulePath.MatchString(opts.module) {
+		_, _ = fmt.Fprintf(stderr, "claims: invalid module %q\n", opts.module)
+
+		return opts, false
+	}
+
+	for _, prefix := range opts.include {
+		if prefix == "" || !filepath.IsLocal(filepath.FromSlash(prefix)) {
+			_, _ = fmt.Fprintf(stderr, "claims: -include %q is not a path inside the repository\n", prefix)
+
+			return opts, false
+		}
 	}
 
 	opts.register = filepath.ToSlash(filepath.Clean(opts.register))
@@ -166,7 +210,7 @@ func inspect(ctx context.Context, opts options, list lister) ([]finding, counts,
 
 	for _, path := range files {
 		scan, withMarkers := scanned(path, opts.register)
-		if !scan {
+		if !scan || !included(opts.include, path) {
 			continue
 		}
 
@@ -191,6 +235,22 @@ func inspect(ctx context.Context, opts options, list lister) ([]finding, counts,
 	tally.listed = listing(reg, markers)
 
 	return findings, tally, nil
+}
+
+// included reports whether a file is under one of the prefixes; no prefixes
+// include every file.
+func included(include []string, file string) bool {
+	if len(include) == 0 {
+		return true
+	}
+
+	for _, prefix := range include {
+		if strings.HasPrefix(file, prefix) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func report(out *kit.Printer, format string, findings []finding, tally counts) {

@@ -171,7 +171,7 @@ func crossCheck(opts options, reg *register, markers []marker) []finding {
 		switch {
 		case !backed(opts.root, r.backing):
 			findings = append(findings, finding{"CLAIM003", reg.path, r.line, r.id, r.id + " backing does not exist: " + r.backing})
-		case r.kind == "test" && !required(opts.root, r.backing):
+		case r.kind == "test" && !required(opts.root, opts.module, r.backing):
 			findings = append(findings, finding{"CLAIM003", reg.path, r.line, r.id, r.id + " backing is not in " + requiredTestsPath + ": " + r.backing})
 		}
 	}
@@ -240,12 +240,12 @@ func testExists(root, dir, name string) bool {
 // requiredTestsPath is the required-tests manifest (gate G15).
 const requiredTestsPath = requiredtests.DefaultManifest
 
-// required reports whether the test of a test backing is listed in the
+// required reports whether the test of a test backing is listed under module in the
 // required-tests manifest, so that deleting or skipping it fails CI
 // (claims-register.md §2). The manifest is read with the parser of the
 // requiredtests gate itself: a manifest that gate refuses (absent, unreadable,
 // a duplicate entry, an unknown key) lists nothing.
-func required(root, backing string) bool {
+func required(root, module, backing string) bool {
 	dir, name, ok := strings.Cut(strings.TrimPrefix(backing, "test:"), "#")
 	if !ok {
 		return false
@@ -261,7 +261,7 @@ func required(root, backing string) bool {
 		return false
 	}
 
-	want := "github.com/secruna/secruna/" + path.Clean(dir)
+	want := module + "/" + path.Clean(dir)
 
 	for _, entry := range entries {
 		if entry.Package == want && entry.Test == name {

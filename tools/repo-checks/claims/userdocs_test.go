@@ -86,7 +86,7 @@ func TestUserDocsClaimsAreListedWithBacking(t *testing.T) {
 		"test:internal/cli#TestScanE2E",
 		"test:internal/cli#TestScanE2EExecutableSentinels",
 	} {
-		if !backed("../../..", backing) || !required("../../..", backing) {
+		if !backed("../../..", backing) || !required("../../..", defaultModule, backing) {
 			t.Errorf("no-execution evidence must exist and be required: %s", backing)
 		}
 	}
