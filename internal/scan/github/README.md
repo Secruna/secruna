@@ -10,7 +10,9 @@ Organisation mode over the GitHub API.
 | Imported by | `internal/scan/engine` |
 | Design | Design notes (private): scan-engine §2, github-actions notes |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../../docs/dependency-rules.md)) |
-| Status | **Placeholder.** The repository bootstrap created this package with no behaviour |
+| Status | **Prototype.** The read-only client exists (`client.go`, `ratelimit.go`, `token.go`); nothing calls it yet, so the binary contacts no GitHub host |
 
-The first task that implements this package deletes `placeholder.go` and `placeholder_test.go`, keeps `doc.go`,
-and replaces the status row.
+The client is built with `New(Config)`. The token is read from the environment variable named by `Config.TokenEnv`
+(default `GITHUB_TOKEN`) and from nowhere else; the configuration has no field for its value. Tests reach the replay
+server `ghsim` through `Config.Transport`, without a socket, and inject the clock through `Config.Now` and
+`Config.Sleep`.
