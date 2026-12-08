@@ -20,6 +20,7 @@ import (
 	"github.com/secruna/secruna/internal/scan/engine"
 	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/parse"
+	"github.com/secruna/secruna/internal/scan/parse/cibitbucket"
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/pkg/mcpid"
 )
@@ -70,7 +71,9 @@ func scanUnits(ctx context.Context, work string, cfg caseConfig) ([]caseUnit, er
 		}
 		idx := gitindex.Load(ctx, u.Root)
 		var rows []discover.Row
-		for _, r := range discover.Table() {
+		// The engine does not read Bitbucket Pipelines files yet; the
+		// harness does, so that the draft rules over them can be tested.
+		for _, r := range append(discover.Table(), discover.BitbucketCIRows()...) {
 			if r.Base == discover.BaseRepo {
 				rows = append(rows, r)
 			}
@@ -318,6 +321,9 @@ func modelUnit(ctx context.Context, ui parse.UnitInput, files []candidate, works
 		fi := in.file
 		if fi.Parsed && slices.Contains(in.kinds, parse.KindWorkflow) {
 			add(parse.ModelWorkflowSteps(ctx, ui, fi, parse.StepInput{ReadFile: read}))
+		}
+		if fi.Parsed && fi.Client == cibitbucket.Client {
+			add(cibitbucket.Parse(ctx, cibitbucket.Input{Unit: ui.ID, Path: fi.Path, Data: fi.Data}))
 		}
 	}
 	cmds := parse.ModelCommands(ctx, ui, parse.CommandInput{Nodes: slices.Clone(ru.Nodes), ReadFile: read})

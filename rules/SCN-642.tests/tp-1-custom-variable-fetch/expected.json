@@ -1,0 +1,25 @@
+[
+  {
+    "rule_id": "SCN-642",
+    "severity": "critical",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "bitbucket-pipelines.yml",
+      "start_line": 17
+    },
+    "evidence": {
+      "file": "bitbucket-pipelines.yml",
+      "pipeline": "custom/ai-review",
+      "step": "AI review",
+      "fetch_command": "git fetch origin \"$PR_BRANCH\"",
+      "ref_expression": "$PR_BRANCH",
+      "ref_source": "custom_variable",
+      "allowed_values": "not_assessed",
+      "api_caller": "not_assessed",
+      "checkout_dir": null,
+      "agent": "claude",
+      "repository_variables": "not_assessed"
+    }
+  }
+]

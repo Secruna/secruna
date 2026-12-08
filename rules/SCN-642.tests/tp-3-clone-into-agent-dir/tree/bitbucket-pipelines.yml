@@ -1,0 +1,17 @@
+# Draft fixture. It leans on rows of the Bitbucket Pipelines integration notes
+# (private) that are not yet verified against the vendor documentation:
+# §1.3 (custom-pipeline variables, and whether allowed-values binds a run
+# started through the API) and §4 (the values a contributor controls).
+pipelines:
+  custom:
+    review-branch:
+      - variables:
+          - name: TARGET
+            default: main
+            allowed-values: [main, develop]
+      - step:
+          name: Review a branch
+          script:
+            - git clone --depth 1 --branch "${TARGET}" "https://bitbucket.org/$BITBUCKET_REPO_FULL_NAME.git" work
+            - cd work
+            - claude -p "Summarise the open risks in this branch."

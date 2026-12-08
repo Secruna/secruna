@@ -1,0 +1,12 @@
+# Draft fixture. It leans on rows of the Bitbucket Pipelines integration notes
+# (private) that are not yet verified against the vendor documentation:
+# §1.2 (a fork's pull request starts no pipeline) and §4 (the checkout of a
+# pull-request run is the merge of a branch a member pushed).
+pipelines:
+  pull-requests:
+    '**':
+      - step:
+          name: AI review
+          script:
+            - git log --oneline -n 20 > commits.txt
+            - claude -p "Review the change against $BITBUCKET_PR_DESTINATION_BRANCH."

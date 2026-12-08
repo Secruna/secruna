@@ -1,0 +1,17 @@
+# Draft fixture. It leans on rows of the Bitbucket Pipelines integration notes
+# (private) that are not yet verified against the vendor documentation:
+# §1.2 (a fork's pull request starts no pipeline, so its code arrives only
+# through a fetch like this one), §1.3 (custom pipelines and schedules) and §4
+# (pull-request fields read through the pullrequests API).
+pipelines:
+  custom:
+    nightly-review:
+      - step:
+          name: Review the newest pull request
+          script:
+            - PR_JSON=$(curl -s -u "$BB_USER:$BB_APP_PASSWORD" "https://api.bitbucket.org/2.0/repositories/$BITBUCKET_REPO_FULL_NAME/pullrequests?state=OPEN&pagelen=1")
+            - PR_REPO=$(echo "$PR_JSON" | jq -r '.values[0].source.repository.full_name')
+            - PR_COMMIT=$(echo "$PR_JSON" | jq -r '.values[0].source.commit.hash')
+            - git fetch "https://bitbucket.org/${PR_REPO}.git" "$PR_COMMIT"
+            - git checkout FETCH_HEAD
+            - codex exec "Review this pull request."

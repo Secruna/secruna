@@ -1,0 +1,25 @@
+[
+  {
+    "rule_id": "SCN-642",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "bitbucket-pipelines.yml",
+      "start_line": 17
+    },
+    "evidence": {
+      "file": "bitbucket-pipelines.yml",
+      "pipeline": "custom/nightly-review",
+      "step": "Review the newest pull request",
+      "fetch_command": "git fetch \"https://bitbucket.org/${PR_REPO}.git\" \"$PR_COMMIT\"",
+      "ref_expression": "${PR_REPO}",
+      "ref_source": "pr_api",
+      "allowed_values": "not_assessed",
+      "api_caller": "not_assessed",
+      "checkout_dir": null,
+      "agent": "codex",
+      "repository_variables": "not_assessed"
+    }
+  }
+]

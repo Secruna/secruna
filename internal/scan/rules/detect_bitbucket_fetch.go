@@ -1,0 +1,554 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package rules
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/secruna/secruna/internal/scan/model"
+)
+
+// The ref sources of bitbucket_untrusted_fetch (evidence ref_source).
+const (
+	refSourcePRAPI  = "pr_api"
+	refSourceCustom = "custom_variable"
+)
+
+// bitbucketPlatform is the platform of the nodes the detector reads.
+const bitbucketPlatform = "bitbucket-pipelines"
+
+// notAssessed is the evidence value of a fact that is not in the file.
+const notAssessed = "not_assessed"
+
+// The details of the detector's unassessed records (fixed text, SEC-4).
+const (
+	detailFetchDir  = "the agent's directory after an untrusted fetch cannot be judged"
+	detailFetchPipe = "a pipe after an untrusted fetch may run an agent"
+	detailFetchLine = "a script line before the agent cannot be judged"
+)
+
+// prAPIResource marks a read of the pull-request API of Bitbucket Cloud:
+// /2.0/repositories/{workspace}/{repo_slug}/pullrequests and its
+// sub-resources.
+const prAPIResource = "/pullrequests"
+
+var (
+	shellAssign = regexp.MustCompile(`^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$`)
+	shellVarRef = regexp.MustCompile(`\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))`)
+	gitFetchCmd = regexp.MustCompile(`^git\s+(?:-C\s+(\S+)\s+)?(fetch|checkout|switch|reset|clone)\b(.*)$`)
+)
+
+var errFetchParams = errors.New("rules: bitbucket_untrusted_fetch: invalid params")
+
+// BitbucketUntrustedFetch is the detector bitbucket_untrusted_fetch of
+// SCN-642: in one Bitbucket Pipelines step, a git fetch, checkout, switch,
+// reset or clone whose ref, commit or repository comes from a
+// custom-pipeline variable or from the pull-request API, into the directory
+// in which an agent CLI of the same step is started later. It reads the
+// ci_job and ci_step nodes of the Bitbucket parser.
+type BitbucketUntrustedFetch struct{}
+
+// Name is the detector name used in rule files.
+func (BitbucketUntrustedFetch) Name() string { return "bitbucket_untrusted_fetch" }
+
+// Version is the detector version.
+func (BitbucketUntrustedFetch) Version() int { return 1 }
+
+// Kinds lists the node kinds the detector reads.
+func (BitbucketUntrustedFetch) Kinds() []string {
+	return []string{model.KindCIJob, model.KindCIStep}
+}
+
+// CheckParams validates the params: agent_clis, the name of a data list of
+// "<program> <marker>" entries. Unknown keys are errors.
+func (BitbucketUntrustedFetch) CheckParams(params map[string]any, lists DataLists) error {
+	_, err := fetchParamsOf(params, lists)
+	return err
+}
+
+// agentCLI is a program of agent_clis with its non-interactive markers: an
+// option (flags) or a first positional argument (sub).
+type agentCLI struct {
+	program string
+	flags   []string
+	sub     string
+}
+
+func fetchParamsOf(params map[string]any, lists DataLists) ([]agentCLI, error) {
+	name, ok := params["agent_clis"].(string)
+	if !ok || len(params) != 1 {
+		return nil, errFetchParams
+	}
+	items, ok := lists.Get(name)
+	if !ok {
+		return nil, errFetchParams
+	}
+	var out []agentCLI
+	for _, v := range items {
+		program, marker, _ := strings.Cut(v, " ")
+		i := slices.IndexFunc(out, func(c agentCLI) bool { return c.program == program })
+		if i < 0 {
+			out, i = append(out, agentCLI{program: program}), len(out)
+		}
+		if strings.HasPrefix(marker, "-") {
+			out[i].flags = append(out[i].flags, marker)
+		} else {
+			out[i].sub = marker
+		}
+	}
+	return out, nil
+}
+
+// untrustedFetch is a git command of a step that fetches untrusted code.
+type untrustedFetch struct {
+	loc      Location
+	cmd, ref string
+	source   string
+	dir      string // relative to the clone directory; "" when unknown
+}
+
+// fetchJob is the state of one step (ci_job) while its lines are walked.
+type fetchJob struct {
+	job     model.Value
+	custom  []string // custom-pipeline variables
+	vars    map[string]string
+	cwd     string // "" when unknown
+	phase   string
+	fetches []untrustedFetch
+	pending string // reason of an earlier line that cannot be judged
+	reason  string
+	detail  string
+}
+
+// Detect runs on one unit: ci_step nodes of Bitbucket Pipelines grouped by
+// (file, job) in model order, each walked in line order.
+func (BitbucketUntrustedFetch) Detect(ctx context.Context, in DetectInput) (DetectOutput, error) {
+	clis, err := fetchParamsOf(in.Params, in.Lists)
+	if err != nil {
+		return DetectOutput{}, err
+	}
+	nodes := in.Nodes.Nodes()
+	jobs := map[string]model.Value{}
+	var order []string
+	byJob := map[string][]int{}
+	for i, n := range nodes {
+		root := n.Root()
+		if stringAt(root, "platform") != bitbucketPlatform {
+			continue
+		}
+		switch n.Kind {
+		case model.KindCIJob:
+			jobs[n.File+"\x00"+stringAt(root, "id")] = root
+		case model.KindCIStep:
+			k := n.File + "\x00" + stringAt(root, "job")
+			if _, seen := byJob[k]; !seen {
+				order = append(order, k)
+			}
+			byJob[k] = append(byJob[k], i)
+		}
+	}
+	var out DetectOutput
+	for _, k := range order {
+		if err := ctx.Err(); err != nil {
+			return DetectOutput{}, err
+		}
+		file, _, _ := strings.Cut(k, "\x00")
+		j := &fetchJob{job: jobs[k]}
+		env, _ := j.job.Get("reachable_variables")
+		custom, _ := env.Get("env")
+		for _, m := range custom.Members() {
+			j.custom = append(j.custom, m.Key)
+		}
+		out.Hits = append(out.Hits, j.walk(nodes, byJob[k], clis)...)
+		if j.reason != "" {
+			out.Unassessed = append(out.Unassessed, Unassessed{Path: file, Reason: j.reason, Detail: j.detail})
+		}
+	}
+	slices.SortStableFunc(out.Hits, CompareHits)
+	slices.SortFunc(out.Unassessed, func(a, b Unassessed) int {
+		return strings.Compare(a.Path+"\x00"+a.Reason+"\x00"+a.Detail, b.Path+"\x00"+b.Reason+"\x00"+b.Detail)
+	})
+	out.Unassessed = slices.Compact(out.Unassessed)
+	return out, nil
+}
+
+// unassessed records the first reason why the step cannot be judged.
+func (j *fetchJob) unassessed(reason, detail string) {
+	if j.reason == "" {
+		j.reason, j.detail = reason, detail
+	}
+}
+
+// walk reads the lines of one step. script and after-script are separate
+// shells: each starts in the clone directory with no shell variable, while
+// the files a fetch wrote stay.
+func (j *fetchJob) walk(nodes []model.Node, steps []int, clis []agentCLI) []DetectHit {
+	var hits []DetectHit
+	for _, i := range steps {
+		root := nodes[i].Root()
+		if phase := stringAt(root, "phase"); phase != j.phase {
+			j.phase, j.cwd, j.vars = phase, ".", map[string]string{}
+		}
+		if pipe, _ := root.Get("pipe"); pipe.Kind() != model.KindNull {
+			if len(j.fetches) > 0 {
+				j.unassessed(reasonUnsupported, detailFetchPipe)
+			}
+			continue
+		}
+		run, _ := root.Get("run")
+		text, ok := run.Str()
+		if !ok {
+			if run.Kind() != model.KindNull {
+				j.pending = cmp.Or(j.pending, unjudged(run))
+			}
+			continue
+		}
+		line := lineLocation(nodes[i])
+		for _, seg := range shellSegments(text) {
+			if h, ok := j.segment(nodes[i], i, line, seg, clis); ok {
+				hits = append(hits, h)
+			}
+		}
+	}
+	return hits
+}
+
+// segment reads one simple command of a line; it returns the hit when the
+// command is an agent call after an untrusted fetch into its directory.
+func (j *fetchJob) segment(n model.Node, i int, line Location, seg string, clis []agentCLI) (DetectHit, bool) {
+	words := shellWords(seg)
+	if len(words) == 1 {
+		if m := shellAssign.FindStringSubmatch(seg); m != nil {
+			if _, src := j.taint(m[2]); src != "" {
+				j.vars[m[1]] = src
+			} else {
+				delete(j.vars, m[1])
+			}
+			return DetectHit{}, false
+		}
+	}
+	for len(words) > 0 && shellAssign.MatchString(words[0]) {
+		words, seg = words[1:], strings.TrimSpace(strings.TrimPrefix(seg, words[0]))
+	}
+	if len(words) == 0 {
+		return DetectHit{}, false
+	}
+	switch words[0] {
+	case "cd":
+		j.cwd = changeDir(j.cwd, words[1:])
+	case "git":
+		j.git(line, seg)
+	default:
+		agent := agentOf(words, clis)
+		if agent == "" {
+			return DetectHit{}, false
+		}
+		if len(j.fetches) == 0 {
+			if j.pending != "" {
+				j.unassessed(j.pending, detailFetchLine)
+			}
+			return DetectHit{}, false
+		}
+		for _, f := range j.fetches {
+			if f.dir != "" && j.cwd != "" && f.dir == j.cwd {
+				return j.hit(n, i, line, agent, f), true
+			}
+		}
+		if j.cwd == "" || slices.ContainsFunc(j.fetches, func(f untrustedFetch) bool { return f.dir == "" }) {
+			j.unassessed(reasonUnsupported, detailFetchDir)
+		}
+	}
+	return DetectHit{}, false
+}
+
+// git records a git command that fetches a ref from an untrusted source.
+func (j *fetchJob) git(line Location, seg string) {
+	m := gitFetchCmd.FindStringSubmatch(seg)
+	if m == nil {
+		return
+	}
+	ref, src := j.taint(m[3])
+	if src == "" {
+		return
+	}
+	dir := j.cwd
+	if m[1] != "" {
+		dir = joinDir(dir, m[1])
+	}
+	if m[2] == "clone" {
+		dir = joinDir(dir, cloneDir(shellWords(m[3])))
+	}
+	j.fetches = append(j.fetches, untrustedFetch{loc: line, cmd: strings.TrimSpace(seg), ref: ref, source: src, dir: dir})
+}
+
+// taint returns the first expression of text whose value comes from a
+// custom-pipeline variable, a shell variable that holds such a value, or a
+// command substitution that reads the pull-request API, with its source.
+func (j *fetchJob) taint(text string) (expr, source string) {
+	at := -1
+	for _, m := range shellVarRef.FindAllStringSubmatchIndex(text, -1) {
+		var name string
+		if m[2] >= 0 {
+			name = text[m[2]:m[3]] // ${NAME}
+		} else {
+			name = text[m[4]:m[5]] // $NAME
+		}
+		src := j.vars[name]
+		if slices.Contains(j.custom, name) {
+			src = refSourceCustom
+		}
+		if src != "" {
+			at, expr, source = m[0], text[m[0]:m[1]], src
+			break
+		}
+	}
+	if s, e := substitution(text, prAPIResource); s >= 0 && (at < 0 || s < at) {
+		expr, source = text[s:e], refSourcePRAPI
+	}
+	return expr, source
+}
+
+// substitution returns the bounds of the first $( … ) of text that contains
+// marker, or -1.
+func substitution(text, marker string) (int, int) {
+	for start := 0; ; {
+		i := strings.Index(text[start:], "$(")
+		if i < 0 {
+			return -1, -1
+		}
+		i += start
+		depth, end := 0, len(text)
+		for k := i + 1; k < len(text); k++ {
+			switch text[k] {
+			case '(':
+				depth++
+			case ')':
+				depth--
+			}
+			if depth == 0 {
+				end = k + 1
+				break
+			}
+		}
+		if strings.Contains(text[i:end], marker) {
+			return i, end
+		}
+		start = i + 2
+	}
+}
+
+// hit is the hit of the agent call of the step node n (position i) after f.
+func (j *fetchJob) hit(n model.Node, i int, line Location, agent string, f untrustedFetch) DetectHit {
+	str := func(s string) model.Value { return model.NewString(s, "", model.Loc{}) }
+	dir := model.NewNull(model.Loc{}) // the clone directory, where Bitbucket starts the step
+	if f.dir != "." {
+		dir = str(f.dir)
+	}
+	root := n.Root()
+	step := cmp.Or(stringAt(j.job, "name"), stringAt(root, "job"))
+	return DetectHit{
+		Subject:  i,
+		Location: line,
+		Related:  []Location{f.loc},
+		Evidence: map[string]model.Value{
+			"file":                 str(n.File),
+			"pipeline":             str(stringAt(j.job, "pipeline")),
+			"step":                 str(step),
+			"fetch_command":        str(f.cmd),
+			"ref_expression":       str(f.ref),
+			"ref_source":           str(f.source),
+			"allowed_values":       str(notAssessed), // the parser does not record allowed-values
+			"api_caller":           str(notAssessed),
+			"checkout_dir":         dir,
+			"agent":                str(agent),
+			"repository_variables": str(notAssessed),
+		},
+	}
+}
+
+// lineLocation is the location of a script line: its file and line.
+func lineLocation(n model.Node) Location {
+	idx, _ := n.Root().Get("index")
+	return Location{Path: n.File, Line: idx.Loc().Line}
+}
+
+// agentOf returns the program of an agent CLI call with its
+// non-interactive marker, or "".
+func agentOf(words []string, clis []agentCLI) string {
+	program := path.Base(words[0])
+	for _, c := range clis {
+		if c.program != program {
+			continue
+		}
+		args := words[1:]
+		if c.sub != "" {
+			if i := slices.IndexFunc(args, func(a string) bool { return !strings.HasPrefix(a, "-") }); i >= 0 && args[i] == c.sub {
+				return program
+			}
+			continue
+		}
+		if slices.ContainsFunc(args, func(a string) bool {
+			return slices.ContainsFunc(c.flags, func(f string) bool {
+				return a == f || (strings.HasPrefix(f, "--") && strings.HasPrefix(a, f+"="))
+			})
+		}) {
+			return program
+		}
+	}
+	return ""
+}
+
+// changeDir is the directory after cd with args from cwd, or "" when it
+// cannot be judged (a variable, an absolute path, no argument, "-").
+func changeDir(cwd string, args []string) string {
+	if cwd == "" || len(args) != 1 || strings.ContainsAny(args[0], "$`~") || strings.HasPrefix(args[0], "/") || args[0] == "-" {
+		return ""
+	}
+	return joinDir(cwd, args[0])
+}
+
+// joinDir joins a relative directory to dir; "" when either is unknown or
+// rel leaves the clone directory.
+func joinDir(dir, rel string) string {
+	if dir == "" || rel == "" || strings.ContainsAny(rel, "$`~") || strings.HasPrefix(rel, "/") {
+		return ""
+	}
+	out := path.Clean(path.Join(dir, rel))
+	if out == ".." || strings.HasPrefix(out, "../") {
+		return ""
+	}
+	return out
+}
+
+// cloneOptsWithValue are the git clone options that take the next word.
+var cloneOptsWithValue = []string{ //nolint:gochecknoglobals // immutable table
+	"-b", "--branch", "-o", "--origin", "-c", "--config", "--depth", "--reference", "--separate-git-dir",
+	"--template", "-j", "--jobs", "--filter", "--shallow-since", "--shallow-exclude", "-u", "--upload-pack",
+}
+
+// cloneDir is the directory git clone writes, from its arguments: the
+// second positional argument, else the repository's base name without
+// .git; "" when it cannot be judged.
+func cloneDir(args []string) string {
+	var pos []string
+	for k := 0; k < len(args); k++ {
+		a := args[k]
+		switch {
+		case a == "--":
+			pos = append(pos, args[k+1:]...)
+			k = len(args)
+		case slices.Contains(cloneOptsWithValue, a):
+			k++
+		case strings.HasPrefix(a, "-"):
+		default:
+			pos = append(pos, a)
+		}
+	}
+	switch {
+	case len(pos) >= 2:
+		return pos[1]
+	case len(pos) == 1:
+		base := strings.TrimSuffix(path.Base(strings.TrimRight(pos[0], "/")), ".git")
+		if base == "" || base == "." || strings.ContainsAny(base, "$`:") {
+			return ""
+		}
+		return base
+	}
+	return ""
+}
+
+// shellSegments splits a script line into simple commands at ;, &, |, &&,
+// || and newlines outside quotes and command substitutions.
+func shellSegments(text string) []string {
+	var (
+		out          []string
+		cur          strings.Builder
+		quote        byte
+		depth        int
+		prevDollarAt = -2
+	)
+	flush := func() {
+		if s := strings.TrimSpace(cur.String()); s != "" {
+			out = append(out, s)
+		}
+		cur.Reset()
+	}
+	for k := 0; k < len(text); k++ {
+		c := text[k]
+		switch {
+		case quote == '\'':
+			if c == '\'' {
+				quote = 0
+			}
+		case c == '\\' && k+1 < len(text):
+			cur.WriteByte(c)
+			k++
+			c = text[k]
+		case c == '$':
+			prevDollarAt = k
+		case c == '(' && prevDollarAt == k-1:
+			depth++
+		case c == ')' && depth > 0:
+			depth--
+		case quote == '"':
+			if c == '"' {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case depth == 0 && (c == ';' || c == '&' || c == '|' || c == '\n'):
+			flush()
+			continue
+		}
+		cur.WriteByte(c)
+	}
+	flush()
+	return out
+}
+
+// shellWords splits a simple command into words at blanks outside quotes
+// and command substitutions, and removes the quotes.
+func shellWords(seg string) []string {
+	var (
+		out   []string
+		cur   strings.Builder
+		quote byte
+		depth int
+		word  bool
+	)
+	for k := 0; k < len(seg); k++ {
+		c := seg[k]
+		switch {
+		case quote != 0 && c == quote && depth == 0:
+			quote = 0
+			continue
+		case quote == 0 && depth == 0 && (c == '"' || c == '\''):
+			quote, word = c, true
+			continue
+		case quote != '\'' && c == '$' && k+1 < len(seg) && seg[k+1] == '(':
+			depth++
+		case depth > 0 && c == ')':
+			depth--
+		case quote == 0 && depth == 0 && (c == ' ' || c == '\t'):
+			if word {
+				out = append(out, cur.String())
+				cur.Reset()
+			}
+			word = false
+			continue
+		}
+		cur.WriteByte(c)
+		word = true
+	}
+	if word {
+		out = append(out, cur.String())
+	}
+	return out
+}

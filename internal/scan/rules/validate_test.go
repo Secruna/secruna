@@ -199,6 +199,16 @@ func TestLoadTimeCheckTargetBlocks(t *testing.T) {
 			t.Errorf("%s with target %s: error %v, want check %s", id, other, err, CheckTarget)
 		}
 	}
+	// SCN-641 to SCN-649 are the Bitbucket Pipelines family of block 6.
+	var ve *ValidationError
+	if err := load("SCN-642", "bitbucket-pipelines", "scan-0.2"); err != nil {
+		t.Errorf("SCN-642 with target bitbucket-pipelines: %v", err)
+	}
+	for _, tc := range [][2]string{{"SCN-642", "gha"}, {"SCN-602", "bitbucket-pipelines"}} {
+		if err := load(tc[0], tc[1], "scan-0.1"); !errors.As(err, &ve) || ve.Check != CheckTarget {
+			t.Errorf("%s with target %s: error %v, want check %s", tc[0], tc[1], err, CheckTarget)
+		}
+	}
 	for _, id := range []string{"SCN-001", "SCN-801", "SCN-999"} {
 		if err := load(id, "mcp", "scan-0.1"); err == nil {
 			t.Errorf("%s (no target block) was accepted", id)

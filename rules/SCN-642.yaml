@@ -1,0 +1,78 @@
+schema: secruna.rule/v1
+id: SCN-642
+version: 1
+title: Unmerged pull-request code fetched before the agent runs
+target: bitbucket-pipelines
+priority: should
+release: scan-0.2
+# Draft: the platform facts it rests on are not yet verified against the
+# vendor documentation, so the rule stays out of every release build and runs
+# only with --experimental.
+status: experimental
+asi: [ASI01, ASI05]
+tags: [bitbucket-pipelines, taint]
+confidence: low
+severity:
+  default: high
+  cases:
+    - id: custom-variable
+      when: { evidence: /ref_source, equals: custom_variable }
+      severity: critical
+      note: "The ref comes from a custom-pipeline variable: whoever starts the run through the API chooses it, and who that is is not in the file."
+requires:
+  inputs: [local_filesystem]
+description:
+  checks: >-
+    A step of bitbucket-pipelines.yml runs git fetch, git checkout, git switch, git reset or git clone with a
+    ref, a commit or a repository taken from the pull-request API (a pullrequests resource read in the step) or
+    from a custom-pipeline variable, into the directory in which an agent CLI of the step is started later.
+  rationale: >-
+    A fork's content otherwise reaches a run only after a member merges it. Such a fetch loads the unmerged
+    files of the pull request (agent settings, AGENTS.md, scripts) into a run that holds every workspace and
+    repository variable. The checkout that Bitbucket makes itself is not matched.
+  false_positives: >-
+    A fetch into a separate directory that the agent is not started in is not matched. A custom-pipeline
+    variable that names a branch of the same repository matches, because the file cannot tell a branch from a
+    fork's ref; one with allowed-values matches too.
+remediation: >-
+  Start the agent in the checkout that Bitbucket makes. If it must read a pull request's files, fetch them into
+  a separate directory and pass that directory as data, and run that step without oidc: true and without
+  deployment:.
+references:
+  - title: "Microsoft: Securing CI/CD in an agentic world (Claude Code GitHub Action)"
+    url: https://www.microsoft.com/en-us/security/blog/2026/06/05/securing-ci-cd-in-agentic-world-claude-code-github-action-case/
+    kind: incident
+  - title: "Bitbucket Cloud: pipeline start conditions"
+    url: https://support.atlassian.com/bitbucket-cloud/docs/pipeline-start-conditions/
+    kind: vendor
+  - title: "Bitbucket Cloud: variables and secrets"
+    url: https://support.atlassian.com/bitbucket-cloud/docs/variables-and-secrets/
+    kind: vendor
+match:
+  detector: bitbucket_untrusted_fetch
+  params:
+    agent_clis: gha_agent_clis
+report:
+  message: "Step \"{{step}}\" of {{file}} fetches unmerged code ({{ref_source}}) into the directory of the agent {{agent}} before it runs."
+  location: detector
+  evidence:
+    file: { from: "detector", description: "pipeline file path", upload: true }
+    pipeline: { from: "detector", upload: true }
+    step: { from: "detector", upload: true }
+    fetch_command: { from: "detector", fn: redact, max_length: 200 }
+    ref_expression: { from: "detector", fn: redact, max_length: 200 }
+    ref_source: { from: "detector", upload: true }
+    allowed_values: { from: "detector" }
+    api_caller: { from: "detector" }
+    checkout_dir: { from: "detector" }
+    agent: { from: "detector", upload: true }
+    repository_variables: { from: "detector" }
+  fingerprint:
+    discriminator: "{{pipeline}}|{{step}}|{{agent}}"
+tests:
+  - { case: tp-1-custom-variable-fetch, kind: true_positive, description: "custom pipeline: git fetch of a variable's ref, checkout, then claude -p" }
+  - { case: tp-2-pr-api-ref, kind: true_positive, description: "pull-requests pipeline: source branch read from the pullrequests API, fetched and checked out, then codex exec" }
+  - { case: tp-3-clone-into-agent-dir, kind: true_positive, description: "custom pipeline with allowed-values: git clone of the variable's branch into work/, agent started in work/" }
+  - { case: tn-1-separate-directory, kind: true_negative, description: "the variable's branch is cloned into pr-src/, the agent runs in the clone root" }
+  - { case: tn-2-own-checkout, kind: true_negative, description: "pull-requests pipeline: the agent runs in the checkout that Bitbucket makes" }
+  - { case: tn-3-fetch-in-other-step, kind: true_negative, description: "the fetch and the agent are in different steps, each with its own clone" }

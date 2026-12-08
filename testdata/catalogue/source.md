@@ -67,6 +67,7 @@ The report prints this table with counts (FR-1.13). Scan v0.1 inspects configura
 | SCN-607 | Agent job has no explicit or an excessive token scope | gha | MUST | medium | 03 | S1 |
 | SCN-608 | Additional secrets exposed to the agent | gha | MUST | high | 03 | S1 |
 | SCN-609 | Agent output may publish secrets | gha | SHOULD | medium | 03 | S1 |
+| SCN-642 | Unmerged pull-request code fetched before the agent runs | bitbucket-pipelines | SHOULD | high | 01, 05 | S2 |
 | SCN-701 | Agent hook or helper downloads and executes code, or reads credentials | repo | MUST | critical | 05 | S1 |
 | SCN-702 | Agent started with permission checks disabled in scripts or shell profiles | repo | MUST | high | 02 | S1 |
 | SCN-703 | Hidden or deceptive characters in agent instruction files | repo | MUST | high | 01, 06 | S1 |
@@ -79,7 +80,7 @@ The report prints this table with counts (FR-1.13). Scan v0.1 inspects configura
 
 Release: S1 = Scan v0.1, S2 = Scan v0.2, G1 = the Guard v0.1 release of the `secruna` binary.
 
-Counts: 51 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9, repo 9. By release: Scan v0.1 46 (MUST 32, SHOULD 14), Scan v0.2 4 (SHOULD 3, COULD 1), Guard v0.1 1 (MUST). The completeness test requires, in a build of a release, exactly the rules of that release and of earlier ones.
+Counts: 52 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9, bitbucket-pipelines 1, repo 9. By release: Scan v0.1 46 (MUST 32, SHOULD 14), Scan v0.2 5 (SHOULD 4, COULD 1), Guard v0.1 1 (MUST). The completeness test requires, in a build of a release, exactly the rules of that release and of earlier ones.
 
 ---
 
@@ -236,6 +237,10 @@ Counts: 51 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9,
 #### SCN-609 — Agent output may publish secrets
 
 | Remediation | "Keep full agent output off in workflows that handle secrets, and never enable it on workflows that outside users can trigger." |
+
+#### SCN-642 — Unmerged pull-request code fetched before the agent runs
+
+| Remediation | "Start the agent in the checkout that Bitbucket makes. If it must read a pull request's files, fetch them into a separate directory and pass that directory as data, and run that step without `oidc: true` and without `deployment:`." |
 
 #### SCN-701 — Agent hook or helper downloads and executes code, or reads credentials
 

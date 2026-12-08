@@ -13,7 +13,7 @@ existing harness still checks those cases; its result is not product-scan eviden
 |---|---|
 | Module and licence | `github.com/secruna/secruna` — Apache-2.0 |
 | First release | Scan v0.1 (S1) |
-| May import (besides the standard library and approved libraries) | `internal/scan/discover`, `internal/scan/discover/gitindex`, `internal/scan/parse`, `internal/scan/model`, `internal/scan/rules`, `internal/scan/engine`, `pkg/secrets`, `pkg/mcpid` |
+| May import (besides the standard library and approved libraries) | `internal/scan/discover`, `internal/scan/discover/gitindex`, `internal/scan/parse`, `internal/scan/parse/cibitbucket`, `internal/scan/model`, `internal/scan/rules`, `internal/scan/engine`, `pkg/secrets`, `pkg/mcpid` |
 | Imported by | `internal/scan/rules` (tests only) |
 | Design | Design notes (private): scan-engine §4.14, §13.1 |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../../../docs/dependency-rules.md)) |
@@ -43,6 +43,7 @@ The trust probe of the unit `user` lists only the materialised `home/`: a truste
 logical `~`) is probed there (`home/src/app-a/dot-git/HEAD` makes `~/src/app-a` a work tree); any other path is
 never listed on the host and its `work_trees_found` is Unknown.
 
+`bitbucket-pipelines.yml` at the tree root is walked and parsed by `cibitbucket.Parse` (the engine does not read it yet).
 GitHub Actions candidates use `ModelWorkflowSteps`, including bounded local composite/reusable workflow reads.
 `accept_tag_pinning_for` in `case.yaml` supplies the scan configuration's owner allow-list (empty when omitted).
 `expected_not_assessed` is the exact list of `RULE path: reason` records the case expects; missing, extra or

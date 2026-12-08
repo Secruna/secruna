@@ -1,0 +1,25 @@
+[
+  {
+    "rule_id": "SCN-642",
+    "severity": "critical",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "bitbucket-pipelines.yml",
+      "start_line": 17
+    },
+    "evidence": {
+      "file": "bitbucket-pipelines.yml",
+      "pipeline": "custom/review-branch",
+      "step": "Review a branch",
+      "fetch_command": "git clone --depth 1 --branch \"${TARGET}\" \"https://bitbucket.org/$BITBUCKET_REPO_FULL_NAME.git\" work",
+      "ref_expression": "${TARGET}",
+      "ref_source": "custom_variable",
+      "allowed_values": "not_assessed",
+      "api_caller": "not_assessed",
+      "checkout_dir": "work",
+      "agent": "claude",
+      "repository_variables": "not_assessed"
+    }
+  }
+]

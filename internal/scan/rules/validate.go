@@ -250,6 +250,11 @@ func checkRule(r *Rule, reg Registry) []Check {
 		if len(rest) == 3 {
 			target, ok = idBlocks()[rest[0]]
 		}
+		// SCN-641 to SCN-649 mirror the GitHub Actions family for Bitbucket
+		// Pipelines (catalogue §4.9).
+		if len(rest) == 3 && rest[:2] == "64" {
+			target = bitbucketPlatform
+		}
 		fail(CheckTarget, !ok || target != r.Target)
 	}
 	slices.SortStableFunc(failed, func(a, b Check) int {

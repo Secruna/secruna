@@ -88,6 +88,7 @@
         "copilot",
         "mcp",
         "gha",
+        "bitbucket-pipelines",
         "repo"
       ]
     },
