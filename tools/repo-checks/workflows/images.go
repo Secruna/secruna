@@ -69,8 +69,8 @@ func checkReleaseImages(content string, report func(int, string, string)) {
 				`test -s "$sbom"`,
 				`bin/cosign sign --yes "$ref"`,
 				`bin/cosign attest --yes --type spdxjson --predicate "$sbom" "$ref"`,
-				`bin/cosign verify --certificate-identity-regexp "$identity" --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$ref"`,
-				`bin/cosign verify-attestation --type spdxjson --certificate-identity-regexp "$identity" --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$ref"`,
+				`bin/cosign verify --certificate-identity-regexp "$identity" --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$ref" >/dev/null`,
+				`bin/cosign verify-attestation --type spdxjson --certificate-identity-regexp "$identity" --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$ref" >/dev/null`,
 				"done",
 				`docker buildx imagetools create --tag "$repo:$version" "$(cat "dist/release/$image-amd64.ref")" "$(cat "dist/release/$image-arm64.ref")"`,
 				`digest=$(docker buildx imagetools inspect "$repo:$version" --format '{{.Manifest.Digest}}')`,
@@ -85,8 +85,8 @@ func checkReleaseImages(content string, report func(int, string, string)) {
 				"sbom=dist/release/$image-$arch.spdx.json",
 				`bin/cosign attest --yes --type spdxjson --predicate "$sbom" "$index"`,
 				"done",
-				`bin/cosign verify --certificate-identity-regexp "$identity" --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$index"`,
-				`bin/cosign verify-attestation --type spdxjson --certificate-identity-regexp "$identity" --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$index"`,
+				`bin/cosign verify --certificate-identity-regexp "$identity" --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$index" >/dev/null`,
+				`bin/cosign verify-attestation --type spdxjson --certificate-identity-regexp "$identity" --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$index" >/dev/null`,
 				"done",
 			}
 			next := 0
