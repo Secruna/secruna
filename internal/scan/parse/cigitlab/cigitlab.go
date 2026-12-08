@@ -36,6 +36,14 @@ const (
 	maxIncludeBytes = 2 * parse.MaxFileBytes
 )
 
+// The limits of include resolution that parse_limit_exceeded names.
+const (
+	// limitIncludeDepth is MaxIncludeDepth.
+	limitIncludeDepth parse.Limit = "include_depth"
+	// limitIncludes is the budget of files, bytes and nodes of the includes.
+	limitIncludes parse.Limit = "includes"
+)
+
 // Input is one .gitlab-ci.yml and the reader of its unit.
 type Input struct {
 	// Unit is the unit id; Path the unit-relative path of the file.
@@ -70,6 +78,8 @@ type loader struct {
 	files, bytes, nodes, work int
 	// failed is the limit or error that ends the parse without nodes.
 	failed *parse.Diagnostic
+	// limited holds the include limits already reported.
+	limited map[parse.Limit]bool
 }
 
 // Parse builds the CI nodes of one pipeline file: a ci_pipeline node, then
@@ -79,6 +89,7 @@ func Parse(ctx context.Context, in Input) parse.Produced {
 	l := &loader{
 		ctx: ctx, in: in, complete: true, fileOf: map[*parse.YAMLValue]string{},
 		values: map[*parse.YAMLValue]model.Value{}, names: map[string]model.Value{},
+		limited: map[parse.Limit]bool{},
 	}
 	var nodes []model.Node
 	root, ok := l.load(in.Path, in.Data, []string{in.Path})
@@ -345,6 +356,18 @@ func localPath(target string) (string, string) {
 	return p, ""
 }
 
+// limit reports an include limit at the include of file that it refuses;
+// each limit is reported once per pipeline.
+func (l *loader) limit(lim parse.Limit, file string, pos parse.YAMLPos) {
+	if l.limited[lim] {
+		return
+	}
+	l.limited[lim] = true
+	d := l.diag(parse.CodeParseLimitExceeded, file, pos, "limit: "+string(lim))
+	d.Limit = lim
+	l.diags = append(l.diags, d)
+}
+
 // local resolves one include of kind local. Whatever is not read (a cycle,
 // a chain deeper than MaxIncludeDepth, a path outside the unit, an absent
 // or unparsable file) is recorded as unresolved and leaves the pipeline
@@ -369,6 +392,12 @@ func (l *loader) local(target *parse.YAMLValue, file string, stack []string) *pa
 		reason = "no_reader"
 	case l.files >= MaxIncludeFiles || l.bytes >= maxIncludeBytes || l.nodes >= parse.MaxYAMLNodes:
 		reason = "limit"
+	}
+	switch reason {
+	case "depth":
+		l.limit(limitIncludeDepth, file, target.Pos)
+	case "limit":
+		l.limit(limitIncludes, file, target.Pos)
 	}
 	if reason != "" {
 		return unresolved(reason)

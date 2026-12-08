@@ -476,6 +476,20 @@ func unresolvedOpened() []string {
 	return []string{"ci/a.yml", "ci/b.yml", "ci/d1.yml", "ci/d2.yml", "ci/d3.yml", "ci/d4.yml", "ci/d5.yml", "ci/missing.yml", "ci/broken.yml"}
 }
 
+// diagLines returns the diagnostics as "code|path|message"; the message of a
+// parse_error is left out, since it comes from the YAML parser.
+func diagLines(out parse.Produced) []string {
+	got := []string{}
+	for _, d := range out.Diagnostics {
+		msg := d.Message
+		if d.Code == parse.CodeParseError {
+			msg = ""
+		}
+		got = append(got, string(d.Code)+"|"+d.Path+"|"+msg)
+	}
+	return got
+}
+
 // Criterion 2: an include outside the unit, behind a cycle or beyond the
 // depth limit, and every template, is recorded as unresolved.
 func TestUnresolvedIncludes(t *testing.T) {
@@ -491,9 +505,10 @@ func TestUnresolvedIncludes(t *testing.T) {
 		diff(t, fmt.Sprintf("job %v complete", j["id"]), j["model_complete"], false)
 	}
 	diff(t, "extends of a template job", jobNode(t, nodes, "job")["extends_unresolved"], any([]any{".from-template"}))
-	if len(out.Diagnostics) != 1 || out.Diagnostics[0].Code != parse.CodeParseError || out.Diagnostics[0].Path != "ci/broken.yml" {
-		t.Errorf("diagnostics = %+v, want one parse_error of ci/broken.yml", out.Diagnostics)
-	}
+	diff(t, "diagnostics", diagLines(out), []string{
+		"parse_limit_exceeded|ci/d5.yml|limit: include_depth",
+		"parse_error|ci/broken.yml|",
+	})
 	diff(t, "unparsed", len(out.Unparsed), 0)
 
 	// Without a reader no local include is resolved.

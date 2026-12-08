@@ -1,6 +1,15 @@
 {
   "diagnostics": [
     {
+      "code": "parse_limit_exceeded",
+      "class": "error",
+      "unit": "local/test",
+      "path": "ci/d5.yml",
+      "line": 2,
+      "column": 12,
+      "message": "limit: include_depth"
+    },
+    {
       "code": "parse_error",
       "class": "error",
       "unit": "local/test",
