@@ -459,6 +459,9 @@ func render(sf *scanFlags, res *schema.Result, sc *scanned, start engine.Start, 
 			}
 
 			data, err = report.RenderTable(*res, opts)
+			if err == nil {
+				data, err = report.AddComparisonTable(data, *res, compareDetail(sc.comparison), opts)
+			}
 		case "sarif":
 			files, d, code := renderSARIF(sf, res, stderr)
 			if code != ExitOK {

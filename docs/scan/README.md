@@ -51,8 +51,8 @@ the report; the user scope is one more unit.
 | `--ignore-repo-config` | Ignore `<repo>/.secruna/scan.yaml` |
 | `--baseline FILE` | Report only findings that are not in this baseline |
 | `--write-baseline FILE` | Record the current findings as a baseline |
-| `--compare FILE` | Compare with a previous `secruna.scan/v1` result: new, fixed, changed and unchanged findings, keyed by unit and fingerprint. A previous finding counts as fixed only if this run assessed it: the run is complete, its rule ran on its unit, and its file parsed; otherwise Markdown counts it as "Not assessed now". JSON adds the member `comparison`; Markdown adds the section "Changes since" after Summary. The exit code stays as without it |
-| `--fail-on-new` | With `--compare`: only new findings count for `--fail-on` |
+| `--compare FILE` | Compare with a previous `secruna.scan/v1` result: new, fixed, changed and unchanged findings, keyed by unit and fingerprint. A previous finding counts as fixed only if this run assessed it: the run is complete, its rule ran on its unit, and its file parsed; otherwise Markdown and the table count it as "Not assessed now". JSON adds the member `comparison`; Markdown adds the section "Changes since" after Summary; the table ends with a "Changes since" block of counts and one line per new, fixed and changed finding. The exit code stays as without it |
+| `--fail-on-new` | With `--compare`: only new findings count for `--fail-on`, by the same rule (`counts_for_fail_on`) |
 | `--deterministic` | Omit timestamps and host-specific paths |
 | `--today YYYY-MM-DD` | Fix the run date used for suppression expiry and feed staleness |
 | `--strict` | Exit 2 on any error-class diagnostic (for example a file that does not parse) or an incomplete run |

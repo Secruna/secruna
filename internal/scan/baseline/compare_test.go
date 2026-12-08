@@ -295,31 +295,57 @@ func TestCompareDoesNotMutateInput(t *testing.T) {
 	}
 }
 
-// TestFailsOnNew: with --fail-on-new only new findings count, and only at
-// or above --fail-on; low-confidence findings never count, as for --fail-on.
+// TestFailsOnNew: with --fail-on-new a new finding counts exactly when the
+// engine set its counts_for_fail_on; severity and confidence are not judged
+// again. A new finding without counts_for_fail_on counts (fail closed).
 func TestFailsOnNew(t *testing.T) {
 	t.Parallel()
 
 	c, _ := fixtureComparison(t) // new: SCN-509 high (medium confidence), SCN-606 low
+	if len(c.NewFindings) != 2 {
+		t.Fatalf("fixture has %d new findings, want 2", len(c.NewFindings))
+	}
 
-	tests := map[string]bool{"critical": false, "high": true, "medium": true, "low": true, "none": false, "bogus": true}
-	for failOn, want := range tests {
-		if got := baseline.FailsOnNew(c, failOn); got != want {
-			t.Errorf("FailsOnNew(fail-on %s) = %v, want %v", failOn, got, want)
+	yes, no := true, false
+
+	tests := []struct {
+		name   string
+		counts []*bool
+		want   bool
+	}{
+		{"none counts", []*bool{&no, &no}, false},
+		{"one counts", []*bool{&no, &yes}, true},
+		{"not set counts", []*bool{&no, nil}, true},
+	}
+	for _, tt := range tests {
+		got := c
+		got.NewFindings = slices.Clone(c.NewFindings)
+
+		for i := range got.NewFindings {
+			got.NewFindings[i].CountsForFailOn = tt.counts[i]
+		}
+
+		if baseline.FailsOnNew(got) != tt.want {
+			t.Errorf("%s: FailsOnNew = %v, want %v", tt.name, !tt.want, tt.want)
 		}
 	}
 
-	low := c
-	low.NewFindings = slices.Clone(c.NewFindings)
-	for i := range low.NewFindings {
-		low.NewFindings[i].Confidence = "low"
+	// The engine's decision wins: a low-confidence info finding it counts
+	// counts, a critical one it does not count does not.
+	judged := c
+	judged.NewFindings = slices.Clone(c.NewFindings)
+	judged.NewFindings[0].Severity, judged.NewFindings[0].Confidence, judged.NewFindings[0].CountsForFailOn = "info", "low", &yes
+	judged.NewFindings[1].Severity, judged.NewFindings[1].CountsForFailOn = "critical", &no
+
+	if !baseline.FailsOnNew(baseline.Comparison{NewFindings: judged.NewFindings[:1]}) {
+		t.Error("a low-confidence info finding the engine counts does not count")
 	}
 
-	if baseline.FailsOnNew(low, "info") {
-		t.Error("low-confidence new findings count for --fail-on-new")
+	if baseline.FailsOnNew(baseline.Comparison{NewFindings: judged.NewFindings[1:]}) {
+		t.Error("a critical finding the engine does not count counts")
 	}
 
-	if baseline.FailsOnNew(baseline.Comparison{}, "info") {
+	if baseline.FailsOnNew(baseline.Comparison{}) {
 		t.Error("an empty comparison fails")
 	}
 }

@@ -36,7 +36,8 @@ import (
 const scanLong = `Scans the agent and MCP configuration of each PATH (default: the current
 directory).
 
-Exit codes: 0 no finding at or above --fail-on, 1 at least one such finding,
+Exit codes: 0 no finding at or above --fail-on, 1 at least one such finding
+(with --compare and --fail-on-new: at least one such new finding),
 2 usage, configuration or (with --strict) parse error or incomplete run,
 3 internal error or output write failure (nothing is written then).
 When several apply, the highest code wins.`
@@ -811,8 +812,8 @@ func compareWith(sf *scanFlags, sc *scanned, prev schema.Result) baseline.Compar
 }
 
 // failOnNew is the exit code under --fail-on-new (scan-engine §7.3): only
-// new findings at or above --fail-on count, and only they keep
-// counts_for_fail_on; --strict applies as without it.
+// new findings count, and only they keep the counts_for_fail_on that
+// scanExit set for --fail-on; --strict applies as without it.
 func failOnNew(findings []schema.Finding, c baseline.Comparison, diags []schema.Diagnostic, complete, strict bool, failOn string) int {
 	isNew := make(map[[2]string]bool, len(c.NewFindings))
 	for _, f := range c.NewFindings {
@@ -827,7 +828,7 @@ func failOnNew(findings []schema.Finding, c baseline.Comparison, diags []schema.
 	}
 
 	code := scanExit(nil, diags, complete, strict, failOn)
-	if baseline.FailsOnNew(c, failOn) {
+	if baseline.FailsOnNew(c) {
 		code = max(code, ExitFindings)
 	}
 

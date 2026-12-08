@@ -221,3 +221,62 @@ func TestCompareMarkdownNotAssessed(t *testing.T) {
 		t.Errorf("section:\n%s", sec)
 	}
 }
+
+const compareTableGolden = "testdata/compare/table.golden.txt"
+
+// TestCompareTableGolden: the terminal table of a --compare run ends with
+// the block "Changes since <previous>": the counts, then one line per new,
+// fixed and changed finding; the table before it is unchanged.
+func TestCompareTableGolden(t *testing.T) {
+	t.Parallel()
+
+	res := loadResult(t, compareResult)
+	opts := TableOptions{Width: 100}
+
+	doc, err := RenderTable(res, opts)
+	if err != nil {
+		t.Fatalf("RenderTable: %v", err)
+	}
+
+	got, err := AddComparisonTable(doc, res, CompareDetail{New: newOf(t, res), NotAssessed: 2}, opts)
+	if err != nil {
+		t.Fatalf("AddComparisonTable: %v", err)
+	}
+
+	block, ok := strings.CutPrefix(string(got), string(doc))
+	if !ok {
+		t.Fatalf("the table before the block changed:\n%s", got)
+	}
+
+	checkGolden(t, compareTableGolden, block)
+
+	plain := res
+	plain.Comparison = nil
+
+	same, err := AddComparisonTable(doc, plain, CompareDetail{}, opts)
+	if err != nil || string(same) != string(doc) {
+		t.Errorf("a table without comparison changed: %v", err)
+	}
+
+	if got, err := AddComparisonTable(doc, res, CompareDetail{}, opts); !errors.Is(err, ErrInvalid) || got != nil {
+		t.Errorf("new findings not given: AddComparisonTable = %q, %v; want nil, ErrInvalid", got, err)
+	}
+}
+
+// TestCompareTableSanitises: a previous file name is data: control
+// characters are not written to the terminal.
+func TestCompareTableSanitises(t *testing.T) {
+	t.Parallel()
+
+	res := loadResult(t, sampleMarkdownResult)
+	res.Comparison = json.RawMessage(`{"previous":"\u001b[31mx.json","new":[],"fixed":[],"unchanged":7,"changed":[]}`)
+
+	got, err := AddComparisonTable(nil, res, CompareDetail{}, TableOptions{})
+	if err != nil {
+		t.Fatalf("AddComparisonTable: %v", err)
+	}
+
+	if strings.ContainsRune(string(got), 0x1b) || !strings.Contains(string(got), "7 unchanged") {
+		t.Errorf("block:\n%q", got)
+	}
+}

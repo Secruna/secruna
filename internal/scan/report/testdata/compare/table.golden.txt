@@ -1,0 +1,6 @@
+
+Changes   since 2026-11-07: 2 new · 1 fixed · 1 severity changed · 5 unchanged · 2 not assessed now
+New       HIGH  SCN-509  github.com/acme/app  .mcp.json:13
+New       LOW  SCN-606  github.com/acme/app  .github/workflows/claude-review.yml:27
+Fixed     SCN-103  github.com/acme/app  .claude/settings.local.json
+Changed   SCN-101  github.com/acme/app  .claude/settings.json:14  medium → high

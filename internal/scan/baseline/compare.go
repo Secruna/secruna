@@ -246,23 +246,12 @@ func (c Comparison) JSON() (json.RawMessage, error) {
 	return data, nil
 }
 
-// FailsOnNew reports whether a new finding counts for --fail-on-new: at or
-// above failOn and not of low confidence, as for --fail-on. With none
-// nothing counts; an unknown severity or level counts (fail closed).
-func FailsOnNew(c Comparison, failOn string) bool {
-	if failOn == "none" {
-		return false
-	}
-
-	order := []string{"critical", "high", "medium", "low", "info"}
-	limit := slices.Index(order, failOn)
-
-	for _, f := range c.NewFindings {
-		i := slices.Index(order, f.Severity)
-		if f.Confidence != "low" && (i < 0 || limit < 0 || i <= limit) {
-			return true
-		}
-	}
-
-	return false
+// FailsOnNew reports whether a new finding counts for --fail-on-new: its
+// counts_for_fail_on, as the engine set it for --fail-on, is true. The rule
+// of --fail-on is not judged again here. A new finding without
+// counts_for_fail_on counts (fail closed).
+func FailsOnNew(c Comparison) bool {
+	return slices.ContainsFunc(c.NewFindings, func(f schema.Finding) bool {
+		return f.CountsForFailOn == nil || *f.CountsForFailOn
+	})
 }

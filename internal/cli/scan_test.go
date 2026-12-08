@@ -961,15 +961,16 @@ func makeCompareRun(t *testing.T) compareRun {
 // results (FR-2.10, US-2.8): Markdown prints the section with the new,
 // fixed, changed and unchanged counts right after Summary; JSON carries a
 // comparison member valid against secruna.scan/v1, with changed from and to;
-// --compare alone keeps the exit code. One scan writes both formats, because
+// the terminal table ends with the same counts and lines; --compare alone
+// keeps the exit code. One scan writes every format, because
 // each scan is slow under -race.
 func TestScanCompare(t *testing.T) {
 	t.Parallel()
 
 	cr := makeCompareRun(t)
-	md := filepath.Join(cr.work, "result.md")
+	md, tbl := filepath.Join(cr.work, "result.md"), filepath.Join(cr.work, "result.txt")
 
-	out, stderr, code := runCLI(t, append(slices.Clone(cr.scan), "--output", "json", "--output", "md="+md, "--compare", cr.last)...)
+	out, stderr, code := runCLI(t, append(slices.Clone(cr.scan), "--output", "json", "--output", "md="+md, "--output", "table="+tbl, "--compare", cr.last)...)
 	checkFailOnCounts(t, "--compare alone keeps 1", out, code, 3)
 
 	if code != 1 {
@@ -983,6 +984,23 @@ func TestScanCompare(t *testing.T) {
 		}
 
 		checkCompareMarkdown(t, string(data))
+	})
+
+	t.Run("table block", func(t *testing.T) {
+		data, err := os.ReadFile(tbl)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, want := range []string{
+			"\nChanges   since last.json: 1 new · 1 fixed · 1 severity changed · 1 unchanged\n",
+			"\nNew       HIGH  SCN-501  github.com/acme/fresh  ", "\nFixed     SCN-501  github.com/acme/app  .cursor/mcp.json\n",
+			"\nChanged   SCN-501  github.com/acme/kept  ", "  medium → high\n",
+		} {
+			if !strings.Contains(string(data), want) {
+				t.Errorf("table lacks %q:\n%s", want, data)
+			}
+		}
 	})
 
 	t.Run("json comparison validates", func(t *testing.T) { checkCompareJSON(t, cr, out) })
