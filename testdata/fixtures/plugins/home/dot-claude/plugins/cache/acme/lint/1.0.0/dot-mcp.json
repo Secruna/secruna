@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "acme-docs": { "command": "npx", "args": ["-y", "@acme/docs-server@1.2.3"] }
+  }
+}

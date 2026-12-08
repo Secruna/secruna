@@ -74,6 +74,12 @@ func instructionKind(f FileInput) string {
 func ModelDocs(ctx context.Context, u UnitInput) Produced {
 	var out Produced
 	for _, f := range u.Files {
+		if isPluginManifest(f) && f.Parsed {
+			m := pluginManifest(ctx, u, f)
+			out.Nodes, out.Diagnostics = append(out.Nodes, m.Nodes...), append(out.Diagnostics, m.Diagnostics...)
+			out.Unparsed = append(out.Unparsed, m.Unparsed...)
+			continue
+		}
 		agentKind, instrKind := agentDocKind(f), instructionKind(f)
 		if instrKind == "" {
 			continue

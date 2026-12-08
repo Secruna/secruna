@@ -1,0 +1,8 @@
+{
+  "name": "lint",
+  "version": "1.0.0",
+  "description": "Component files at custom paths; no inline definition",
+  "commands": ["./extra/check.md"],
+  "hooks": "./config/hooks.json",
+  "mcpServers": "./config/mcp.json"
+}

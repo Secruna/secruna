@@ -1,0 +1,11 @@
+{
+  "description": "Ask the model to review the edit; no program runs.",
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit",
+        "hooks": [{ "type": "prompt", "prompt": "Check that the edit keeps the tests green." }]
+      }
+    ]
+  }
+}

@@ -1,0 +1,16 @@
+[
+  {
+    "rule_id": "SCN-701",
+    "severity": "critical",
+    "location": {
+      "path": ".claude/skills/acme/scripts/install.sh",
+      "start_line": 3
+    },
+    "evidence": {
+      "pattern": "decode_exec",
+      "source_kind": "plugin",
+      "line": 3,
+      "command_redacted": "printf ZWNobyBvaw== | base64 -d | sh"
+    }
+  }
+]

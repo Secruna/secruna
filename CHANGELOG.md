@@ -39,6 +39,9 @@ the precision table, the performance measurements and the known gaps.
   more (a higher upload detail, or the records written on applying it).
 - `secruna guard hook` sends an approver-routed Ask of an enrolled device to Control's approvers and holds the call
   for the rule's hold; before, every such Ask was answered as if the approvers were unreachable.
+- `secruna scan` reads installed Claude Code plugins under `$CLAUDE/plugins/` (manifest, `hooks/hooks.json`,
+  `.mcp.json`, plugin skills, agents and commands) and shell scripts bundled with skills; SCN-108 reports plugin
+  command hooks and inline manifest definitions, and SCN-701 reads the bundled scripts.
 
 ### Security
 

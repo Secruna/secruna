@@ -19,7 +19,7 @@ import (
 const KindHook = "hook"
 
 // The source_kind values of a hook node that this producer emits; plugin
-// hooks are Scan v0.2 (§2.2.1).
+// hooks (sourcePlugin, plugin.go) are Scan v0.2 (§2.2.1).
 const (
 	sourceSettings     = "settings"
 	sourceHooksFile    = "hooks_file"
@@ -84,6 +84,9 @@ func hookSource(f FileInput) (string, bool) {
 	dir, base := path.Base(path.Dir(f.Path)), path.Base(f.Path)
 	switch f.Format {
 	case "json", "jsonc":
+		if isPluginHooksFile(f) {
+			return sourcePlugin, true
+		}
 		if f.Client != ClientClaudeCode && (base == "hooks.json" || dir == "hooks" || dir == "policy.d") {
 			return sourceHooksFile, true
 		}

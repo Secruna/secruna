@@ -1,0 +1,10 @@
+{
+  "name": "lint",
+  "version": "1.0.0",
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "lint-daemon start" }] }]
+  },
+  "mcpServers": {
+    "acme-lint": { "command": "npx", "args": ["-y", "@acme/lint-server@2.0.0"] }
+  }
+}

@@ -1,4 +1,4 @@
-# scan-rules-catalogue §4.1; v0.1 front matter and inline shell only.
+# scan-rules-catalogue §4.1; v0.1 front matter and inline shell; v0.2 installed plugin hooks and manifests.
 schema: secruna.rule/v1
 id: SCN-108
 version: 1
@@ -17,13 +17,16 @@ severity:
         any_of:
           - { each_key: true, in: [hooks, mcpServers] }
           - { value: "", equals: bypassPermissions }
+          - { path: /source_kind, equals: plugin }
       severity: high
-      note: Bypass permissions, hooks or inline MCP definitions.
+      note: Bypass permissions, hooks, inline MCP definitions, or a plugin that runs commands.
 description:
   checks: >-
     Agent permissionMode bypassPermissions, dontAsk or auto; non-empty agent hooks and inline
     mcpServers definitions (entries that are maps, not server names); non-empty skill and command
-    hooks, broad allowed-tools and inline shell blocks.
+    hooks, broad allowed-tools and inline shell blocks. Installed Claude Code plugins: command, http and
+    mcp_tool handlers of hooks/hooks.json, and inline hooks or mcpServers in the plugin manifest; plugin
+    skills, agents and commands are checked as above.
   rationale: >-
     Repository agent documents can request extra permissions and supply executable configuration.
   false_positives: >-
@@ -74,6 +77,24 @@ match:
         filter: { client: claude-code, doc_kind: [skill, command] }
         each: /inline_shell_count
       where: { value: "", gt: 0 }
+    - name: plugin-hooks
+      subject:
+        kind: hook
+        filter: { client: claude-code, source_kind: plugin }
+        each: /handler_type
+      # A command, http or mcp_tool handler of an installed plugin runs on every matching event, like a
+      # repository hook (SCN-101); prompt and agent handlers run no program.
+      where: { value: "", in: [command, http, mcp_tool] }
+    - name: plugin-manifest
+      subject:
+        kind: agent_doc
+        filter: { client: claude-code, doc_kind: plugin_manifest }
+        each: [/front_matter/hooks, /front_matter/mcpServers]
+      # A string or a list names component files by path; a non-empty object is an inline definition.
+      where:
+        all_of:
+          - { value: "", type: object }
+          - { value: "", length_gt: 0 }
 report:
   message: "Agent document declares {{key}} ({{kind}})."
   location: value
@@ -84,6 +105,7 @@ report:
     value: { from: value, fn: redact, max_length: 512 }
     inline_shell_count: { from: "path:/inline_shell_count", upload: true }
     git_tracked: { from: "path:/git_tracked", upload: true }
+    source_kind: { from: "path:/source_kind", upload: true }
 tests:
   - { case: tp-1-agent, kind: true_positive, description: Bypass mode and hooks and inline MCP are high }
   - { case: tp-2-tools, kind: true_positive, description: Broad shell and web approvals are medium }
@@ -96,3 +118,7 @@ tests:
   - { case: tp-6-count, kind: true_positive, description: Inline shell count is reported as evidence }
   - { case: tp-7-mcp-list, kind: true_positive, description: Inline MCP definition in a list beside a server reference is high }
   - { case: tn-4-references, kind: true_negative, description: "MCP server references by name, empty hooks and empty mcpServers" }
+  - { case: tp-8-plugin-hook, kind: true_positive, description: "Installed plugin hooks.json PreToolUse command handler is high, with source_kind plugin" }
+  - { case: tp-9-plugin-manifest, kind: true_positive, description: Plugin manifest with inline hooks and inline mcpServers is high }
+  - { case: tn-5-plugin-prompt-hook, kind: true_negative, description: Plugin prompt hook runs no program }
+  - { case: tn-6-plugin-manifest-paths, kind: true_negative, description: Plugin manifest names component files by path only }

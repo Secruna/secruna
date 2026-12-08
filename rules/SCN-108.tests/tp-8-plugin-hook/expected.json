@@ -1,0 +1,17 @@
+[
+  {
+    "rule_id": "SCN-108",
+    "severity": "high",
+    "unit": "user",
+    "scope": "user",
+    "location": {
+      "path": "~/.claude/plugins/cache/acme/lint/1.0.0/hooks/hooks.json",
+      "start_line": 6
+    },
+    "evidence": {
+      "key": "handler_type",
+      "value": "command",
+      "source_kind": "plugin"
+    }
+  }
+]

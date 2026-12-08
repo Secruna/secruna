@@ -203,6 +203,13 @@ func otherListable(goos string) []string {
 	for depth := 0; depth <= 4; depth++ {
 		listable = append(listable, home+"/.claude/commands"+strings.Repeat("/*", depth))
 	}
+	// Plugin roots up to four levels below plugins/ and their skills, agents
+	// and commands directories; skill scripts up to two levels below a skill.
+	for depth := 0; depth <= 4; depth++ {
+		dir := home + "/.claude/plugins" + strings.Repeat("/*", depth)
+		listable = append(listable, dir, dir+"/skills", dir+"/agents", dir+"/commands")
+	}
+	listable = append(listable, home+"/.claude/skills/*/*", home+"/.claude/skills/*/*/*")
 	return listable
 }
 
@@ -241,8 +248,9 @@ func TestOtherListingAllowlistRejectsExtraDirectories(t *testing.T) {
 		t.Run(goos, func(t *testing.T) {
 			home := strings.ReplaceAll(fixtureHome(goos), `\`, "/")
 			for _, dir := range []string{
-				home + "/.claude/agents", home + "/.claude/skills/x",
+				home + "/.claude/agents", home + "/.claude/skills/x", home + "/.claude/skills/x/scripts/sub",
 				home + "/.claude/commands", home + "/.claude/commands/a/b/c/d",
+				home + "/.claude/plugins/cache/acme/lint/1.0.0/skills",
 				home + "/.cursor/managed/team_acme/hooks",
 			} {
 				if !otherDirectoryListable(goos, dir) {
@@ -251,7 +259,8 @@ func TestOtherListingAllowlistRejectsExtraDirectories(t *testing.T) {
 			}
 			for _, dir := range []string{
 				home, home + "/.claude", home + "/.claude/unlisted",
-				home + "/.claude/agents/nested", home + "/.claude/skills/x/nested",
+				home + "/.claude/agents/nested", home + "/.claude/skills/x/scripts/sub/nested",
+				home + "/.claude/plugins/a/b/c/d/e", home + "/.claude/plugins/cache/acme/lint/1.0.0/hooks",
 				home + "/.claude/commands/a/b/c/d/e",
 				home + "/managed-settings.d", "/etc/claude-code/managed-settings.d/nested",
 				home + "/.copilot/hooks/nested", home + "/.cursor/managed/team_acme/hooks/nested",

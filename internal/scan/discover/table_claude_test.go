@@ -378,8 +378,9 @@ func TestClaudeNotReadRows(t *testing.T) {
 			got[r.Path.Darwin+"|"+r.Path.Windows] = r
 		}
 	}
-	if len(got) != 3 {
-		t.Fatalf("want 3 not-read rows (legacy Windows path, MDM and registry, plugins), got %d: %+v", len(got), got)
+	// The plugin directory is read since Scan v0.2 (plugins.go).
+	if len(got) != 2 {
+		t.Fatalf("want 2 not-read rows (legacy Windows path, MDM and registry), got %d: %+v", len(got), got)
 	}
 	var mdm int
 	for _, r := range got {
@@ -405,6 +406,7 @@ func TestClaudeRowParsersAndNodes(t *testing.T) {
 	mcp := "jsonc file mcp_server command"
 	doc := "frontmatter file agent_doc instruction_file hook command"
 	instr := "frontmatter file instruction_file"
+	script := "shell file command"
 	want := map[string]string{
 		"settings.json": settings, "agents/*.md": doc, "skills/*/SKILL.md": doc, "commands/**/*.md": doc,
 		"CLAUDE.md": instr, ".claude.json": "claudejson file mcp_server trust_entry command",
@@ -414,6 +416,11 @@ func TestClaudeRowParsersAndNodes(t *testing.T) {
 		"CLAUDE.local.md": instr, "**/CLAUDE.md": instr,
 		"/etc/claude-code/managed-settings.json": settings, "/etc/claude-code/managed-settings.d/*.json": settings,
 		"/etc/claude-code/managed-mcp.json": mcp,
+		// Scan v0.2 plugin and skill-script rows (plugins.go).
+		"plugins/**/.claude-plugin/plugin.json": "jsonc file agent_doc", "plugins/**/hooks/hooks.json": "jsonc file hook command",
+		"plugins/**/.mcp.json": mcp, "plugins/**/skills/*/SKILL.md": doc, "plugins/**/agents/*.md": doc,
+		"plugins/**/commands/*.md": doc, "skills/*/**/*.sh": script, "skills/*/**/*.bash": script,
+		".claude/skills/*/**/*.sh": script, ".claude/skills/*/**/*.bash": script,
 	}
 	got := map[string]string{}
 	for _, r := range rowsOf("claude-code") {
@@ -555,7 +562,7 @@ func TestClaudeUserScopeOpensOnlyTablePaths(t *testing.T) {
 			claude := home + sep + ".claude"
 			managed := strings.ReplaceAll(managedDir(goos), "/", sep)
 			listable := []string{
-				claude + sep + "agents", claude + sep + "skills", claude + sep + "commands",
+				claude + sep + "agents", claude + sep + "skills", claude + sep + "commands", claude + sep + "plugins",
 				managed + sep + "managed-settings.d",
 			}
 			// The bounded globs of the other rows (scan-engine §2.2.4 to §2.2.6), present in Table().

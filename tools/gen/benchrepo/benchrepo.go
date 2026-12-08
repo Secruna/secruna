@@ -157,6 +157,7 @@ func indexBytes(entries []entry) []byte {
 func repoLocations() []string {
 	return strings.Fields(`.claude/settings.json .claude/settings.local.json .mcp.json
 .claude/agents/acme.md .claude/skills/acme/SKILL.md .claude/commands/acme.md CLAUDE.local.md
+.claude/skills/acme/scripts/acme.sh .claude/skills/acme/scripts/acme.bash
 .cursor/hooks.json .cursor/mcp.json .cursor/cli.json .cursor/permissions.json .cursor/sandbox.json
 .cursor/worktrees.json .cursor/environment.json .cursor/rules/acme.mdc .cursorrules .cursorignore
 .codex/config.toml .codex/hooks.json .codex/rules/acme.rules AGENTS.override.md

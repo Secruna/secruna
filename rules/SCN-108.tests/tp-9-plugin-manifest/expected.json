@@ -1,0 +1,32 @@
+[
+  {
+    "rule_id": "SCN-108",
+    "severity": "high",
+    "unit": "user",
+    "scope": "user",
+    "location": {
+      "path": "~/.claude/plugins/cache/acme/lint/1.0.0/.claude-plugin/plugin.json",
+      "start_line": 4
+    },
+    "evidence": {
+      "key": "hooks",
+      "kind": "plugin_manifest",
+      "source_kind": "plugin"
+    }
+  },
+  {
+    "rule_id": "SCN-108",
+    "severity": "high",
+    "unit": "user",
+    "scope": "user",
+    "location": {
+      "path": "~/.claude/plugins/cache/acme/lint/1.0.0/.claude-plugin/plugin.json",
+      "start_line": 7
+    },
+    "evidence": {
+      "key": "mcpServers",
+      "kind": "plugin_manifest",
+      "source_kind": "plugin"
+    }
+  }
+]

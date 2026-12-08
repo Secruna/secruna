@@ -17,8 +17,8 @@ severity:
       severity: high
 description:
   checks: >-
-    Executable hook, helper, setup, notify and MCP commands, and the first 200 lines of tracked scripts
-    they invoke, matched against download_exec, decode_exec, reverse_shell, env_exfil and credential_read.
+    Executable hook, helper, setup, notify and MCP commands, the first 200 lines of tracked scripts they
+    invoke, and shell scripts bundled with Claude Code skills, matched against download_exec, decode_exec, reverse_shell, env_exfil and credential_read.
   rationale: >-
     These patterns warrant investigation beyond the presence of an executable configuration entry.
   false_positives: >-
@@ -35,7 +35,7 @@ match:
   subject:
     kind: command
     filter:
-      source_kind: [hook, helper, setup_script, notify, mcp_server, followed_script]
+      source_kind: [hook, helper, setup_script, notify, mcp_server, followed_script, plugin]
     each: /dangerous_patterns/*/pattern
   where:
     all_of:
@@ -70,3 +70,6 @@ tests:
   - { case: tn-1-line-201, kind: true_negative, description: "Script comments are ignored and executable line 201 is not followed" }
   - { case: tn-2-documentation, kind: true_negative, description: "README download one-liner is not scanned" }
   - { case: tn-4-uncollected-script, kind: true_negative, description: "A package script is not executable agent configuration" }
+  - { case: tp-9-skill-script, kind: true_positive, description: "Script bundled with a user skill, and an installed plugin PreToolUse hook, download and run code; located at the script and hook lines" }
+  - { case: tp-12-repo-skill-script, kind: true_positive, description: Script bundled with a project skill decodes into sh }
+  - { case: tn-5-skill-script-benign, kind: true_negative, description: "Skill script without dangerous commands; a commented download line is ignored" }

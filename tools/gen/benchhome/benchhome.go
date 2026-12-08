@@ -122,7 +122,9 @@ func projects(seed int64) ([]byte, error) {
 func homeLocations() []string {
 	files := strings.Fields(`.claude/settings.json .claude/agents/acme.md .claude/skills/acme/SKILL.md
 .claude/commands/acme.md .claude/CLAUDE.md .claude.json .claude/remote-settings.json
-.claude/plugins/acme/.claude-plugin/plugin.json .claude/plugins/acme/hooks/hooks.json .claude/plugins/acme/.mcp.json
+.claude/plugins/.claude-plugin/plugin.json .claude/plugins/hooks/hooks.json .claude/plugins/.mcp.json
+.claude/plugins/skills/acme/SKILL.md .claude/plugins/agents/acme.md .claude/plugins/commands/acme.md
+.claude/skills/acme/acme.sh .claude/skills/acme/acme.bash
 .cursor/hooks.json .cursor/mcp.json .cursor/permissions.json .cursor/sandbox.json .cursor/cli-config.json
 .config/cursor/cli-config.json .cursor/managed/team_acme/hooks/acme.json
 .codex/config.toml .codex/acme.config.toml .codex/hooks.json .codex/rules/acme.rules .codex/managed_config.toml

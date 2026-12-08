@@ -1,0 +1,5 @@
+{
+  "name": "lint",
+  "version": "1.0.0",
+  "description": "Formatting checks for acme projects"
+}

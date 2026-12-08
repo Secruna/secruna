@@ -3,8 +3,8 @@
 
 package discover
 
-// claudeRows are the rows of scan-engine §2.2.1 in table order. Plugin
-// directories are Scan v0.2 (FR-2.6) and are listed as not read.
+// claudeRows are the rows of scan-engine §2.2.1 in table order, then the
+// Scan v0.2 plugin and skill-script rows (plugins.go).
 func claudeRows() []Row {
 	// The node kinds of scan-engine §3.4 that the files produce.
 	var (
@@ -37,7 +37,7 @@ func claudeRows() []Row {
 	sys := func(name string, nodes []string) Row {
 		return Row{Client: cc, Scope: FindingManaged, Base: BaseSystem, Path: managed(name), Format: json, Parser: jsonc, Nodes: nodes}
 	}
-	return []Row{
+	rows := []Row{
 		user("settings.json", json, jsonc, 0, nodesSettings),
 		user("agents/*.md", markdown, fm, 0, nodesAgentDoc),
 		user("skills/*/SKILL.md", markdown, fm, 0, nodesAgentDoc),
@@ -83,9 +83,6 @@ func claudeRows() []Row {
 			Path:    PerOS{Darwin: "MDM preferences com.anthropic.claudecode", Windows: `registry HKLM\SOFTWARE\Policies\ClaudeCode`},
 			NotRead: "no file format", NotAssessed: ReasonUnsupportedInMode, Detail: "MDM and registry policy sources",
 		},
-		{
-			Client: cc, Scope: FindingUser, Base: BaseClaude, Path: same("plugins/"),
-			NotRead: "Scan v0.2 (FR-2.6)",
-		},
 	}
+	return append(rows, pluginRows()...)
 }

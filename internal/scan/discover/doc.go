@@ -13,5 +13,18 @@
 // ListCandidates reports the candidates of a unit with their size, mode and
 // symbolic-link facts, without reading them.
 //
+// Installed Claude Code plugins (Scan v0.2, plugins.go). The client's
+// plugin directory layout is not verified against vendor documentation, so
+// the rows read whatever is present and require nothing: a plugin root is any
+// directory at most four levels below $CLAUDE/plugins (this covers
+// cache/<marketplace>/<plugin>/<version>/ and
+// marketplaces/<marketplace>/plugins/<plugin>/), and below a root the rows
+// read .claude-plugin/plugin.json, hooks/hooks.json, .mcp.json,
+// skills/*/SKILL.md, agents/*.md and commands/*.md, each optional. Shell
+// scripts (*.sh, *.bash) bundled with a skill are read up to two levels below
+// $CLAUDE/skills/<skill>/ and <repo>/.claude/skills/<skill>/. A missing
+// plugins or skills directory is an empty result, not an error. Nothing that
+// is read is executed.
+//
 // Design notes (private): scan-engine §2 (§2.1 units and scopes, §2.2.1, §2.5 step 9).
 package discover
