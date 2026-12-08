@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/secruna/secruna/pkg/classify"
 	"github.com/secruna/secruna/pkg/policy"
@@ -35,20 +36,35 @@ const (
 	defaultCheckTool = "starter-default-check"
 )
 
-// The forms a value must have to be copied into the policy. Anything else is left out
-// and counted in a comment, never written.
-var (
-	emitServerName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
-	emitToolName   = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`) // no glob characters
-	emitLaunchID   = regexp.MustCompile(`^sl1:[0-9a-hjkmnp-tv-z]{26}$`)
-	emitWord       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
-	emitLabel      = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
-	emitSource     = regexp.MustCompile(`^[A-Za-z0-9._/@+-]{1,120}$`)
-	emitVersion    = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]{1,64})?$`)
-	emitDate       = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
-	emitIDUnsafe   = regexp.MustCompile(`[^a-z0-9]+`)
-	emitNameUnsafe = regexp.MustCompile(`[^a-z0-9._-]+`)
-)
+// emitPatterns are the forms a value must have to be copied into the policy. Anything
+// else is left out and counted in a comment, never written.
+type emitPatterns struct {
+	serverName, toolName, launchID, word, label, source, version, date *regexp.Regexp
+	idUnsafe, nameUnsafe                                               *regexp.Regexp
+}
+
+// emitForms compiles the forms on first use, not at initialisation (guard-runtime §2.1
+// rule 3).
+var emitForms = sync.OnceValues(func() (*emitPatterns, error) { //nolint:gochecknoglobals // immutable, compiled once
+	return &emitPatterns{
+		serverName: regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`),
+		toolName:   regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`), // no glob characters
+		launchID:   regexp.MustCompile(`^sl1:[0-9a-hjkmnp-tv-z]{26}$`),
+		word:       regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`),
+		label:      regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`),
+		source:     regexp.MustCompile(`^[A-Za-z0-9._/@+-]{1,120}$`),
+		version:    regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]{1,64})?$`),
+		date:       regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`),
+		idUnsafe:   regexp.MustCompile(`[^a-z0-9]+`),
+		nameUnsafe: regexp.MustCompile(`[^a-z0-9._-]+`),
+	}, nil
+})
+
+// forms returns the compiled forms.
+func forms() *emitPatterns {
+	f, _ := emitForms() // the error is always nil
+	return f
+}
 
 // IntrospectedTool is one tool that MCP introspection listed for the server Server with
 // the launch identity LaunchID, with its self-declared annotations (nil: not declared).
@@ -106,7 +122,7 @@ type publishRule struct {
 // only when it has a safe form and does not look like a secret. The document is validated
 // with pkg/policy before it is returned; a document that does not validate is an error.
 func EmitPolicy(in EmitPolicyInput) ([]byte, error) {
-	if !emitVersion.MatchString(in.Version) || !emitDate.MatchString(in.ScanDate) {
+	if !forms().version.MatchString(in.Version) || !forms().date.MatchString(in.ScanDate) {
 		return nil, fmt.Errorf("%w: no valid version or scan date", ErrEmitPolicy)
 	}
 
@@ -147,7 +163,7 @@ func unitName(unit string) string {
 		return "workstation"
 	}
 
-	s := emitNameUnsafe.ReplaceAllString(strings.ToLower(unit), "-")
+	s := forms().nameUnsafe.ReplaceAllString(strings.ToLower(unit), "-")
 	s = strings.Trim(s, "-._")
 	s = strings.TrimRight(s[:min(len(s), 64-len("starter-"))], "-._")
 
@@ -161,7 +177,7 @@ func starterServers(in EmitPolicyInput) ([]starterServer, int) {
 	leftOut := 0
 
 	for _, r := range in.Servers {
-		if !copyable(r.Name, emitServerName) {
+		if !copyable(r.Name, forms().serverName) {
 			leftOut++
 			continue
 		}
@@ -181,12 +197,12 @@ func starterServers(in EmitPolicyInput) ([]starterServer, int) {
 		win := recs[0]
 		s := starterServer{name: name, unpinned: win.Pinned != nil && !*win.Pinned}
 
-		if emitLaunchID.MatchString(win.LaunchID) {
+		if forms().launchID.MatchString(win.LaunchID) {
 			s.identity = win.LaunchID
 		}
 
 		for _, r := range recs[1:] {
-			if r.LaunchID == win.LaunchID || !emitLaunchID.MatchString(r.LaunchID) {
+			if r.LaunchID == win.LaunchID || !forms().launchID.MatchString(r.LaunchID) {
 				continue
 			}
 
@@ -209,7 +225,7 @@ func starterServers(in EmitPolicyInput) ([]starterServer, int) {
 }
 
 func label(s string) string {
-	if emitLabel.MatchString(s) {
+	if forms().label.MatchString(s) {
 		return s
 	}
 
@@ -223,7 +239,7 @@ func autoTools(tools []IntrospectedTool, name, identity string) []string {
 	var out []string
 
 	for _, t := range tools {
-		if identity == "" || t.Server != name || t.LaunchID != identity || !copyable(t.Name, emitToolName) ||
+		if identity == "" || t.Server != name || t.LaunchID != identity || !copyable(t.Name, forms().toolName) ||
 			t.ReadOnlyHint == nil || !*t.ReadOnlyHint || t.DestructiveHint == nil || *t.DestructiveHint {
 			continue
 		}
@@ -258,7 +274,7 @@ func publishRules(tools []PublishTool) ([]publishRule, int) {
 		}
 
 		for _, src := range p.Sources {
-			if copyable(src, emitSource) {
+			if copyable(src, forms().source) {
 				sources[key] = append(sources[key], src)
 			}
 		}
@@ -300,12 +316,12 @@ func publishRules(tools []PublishTool) ([]publishRule, int) {
 // publishCommand reports whether program and sub-command have a safe form and pkg/classify
 // classifies "<program> <sub-command>" as one publish segment with exactly these words.
 func publishCommand(table *classify.Table, program, sub string) bool {
-	if !copyable(program, emitWord) || len(secrets.Detect(sub, "")) > 0 {
+	if !copyable(program, forms().word) || len(secrets.Detect(sub, "")) > 0 {
 		return false
 	}
 
 	for _, w := range strings.Fields(sub) {
-		if !emitWord.MatchString(w) {
+		if !forms().word.MatchString(w) {
 			return false
 		}
 	}
@@ -321,7 +337,7 @@ func publishCommand(table *classify.Table, program, sub string) bool {
 }
 
 func slug(s string) string {
-	return strings.Trim(emitIDUnsafe.ReplaceAllString(strings.ToLower(s), "-"), "-")
+	return strings.Trim(forms().idUnsafe.ReplaceAllString(strings.ToLower(s), "-"), "-")
 }
 
 func mapKeys[K comparable, V any](m map[K]V) func(func(K) bool) {

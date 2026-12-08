@@ -53,6 +53,8 @@ var (
 	// ErrName means that an organisation, repository or reference name
 	// holds characters the client does not put into a request.
 	ErrName = errors.New("github: a name has characters outside the accepted set")
+	// ErrClock means that the configuration has no clock or no wait.
+	ErrClock = errors.New("github: the configuration needs Now and Sleep")
 )
 
 // endpoint is a kind of request. Requests to one endpoint are serial.
@@ -80,14 +82,16 @@ func (e endpoint) resource() string {
 
 // Config configures a Client. It has no field for the token: the token is
 // read from the environment variable named by TokenEnv and from nowhere else.
+// The caller passes the clock and the wait: the client reads no clock of its
+// own (scan-engine §5.7; structure test TestSingleClockAccess).
 type Config struct {
 	APIURL    string                                     // "" is https://api.github.com; else https://<host>/api/v3
 	TokenEnv  string                                     // "" is DefaultEnv
 	LookupEnv func(string) (string, bool)                // the environment; required
 	CacheDir  string                                     // "" sends no conditional request and writes no file
 	Transport http.RoundTripper                          // nil is http.DefaultTransport
-	Now       func() time.Time                           // nil is time.Now
-	Sleep     func(context.Context, time.Duration) error // nil waits on a timer
+	Now       func() time.Time                           // the clock; required
+	Sleep     func(context.Context, time.Duration) error // waits or returns the context's error; required
 	Warn      func(message string)                       // receives the read-only warning; may be nil
 }
 
@@ -108,6 +112,10 @@ type Client struct {
 
 // New validates the configuration and reads the token. It sends nothing.
 func New(cfg Config) (*Client, error) {
+	if cfg.Now == nil || cfg.Sleep == nil {
+		return nil, ErrClock
+	}
+
 	u, err := url.Parse(cmp.Or(cfg.APIURL, "https://"+publicHost))
 	if err != nil {
 		return nil, ErrHost
@@ -134,14 +142,6 @@ func New(cfg Config) (*Client, error) {
 		cfg.Transport = http.DefaultTransport
 	}
 
-	if cfg.Now == nil {
-		cfg.Now = time.Now
-	}
-
-	if cfg.Sleep == nil {
-		cfg.Sleep = sleep
-	}
-
 	g := guarded{host: u.Host, cred: cred, next: cfg.Transport}
 	c := &Client{
 		rest: "https://" + u.Host + p, graphql: "https://" + u.Host + "/graphql", host: u.Host,
@@ -159,18 +159,6 @@ func New(cfg Config) (*Client, error) {
 	}
 
 	return c, nil
-}
-
-func sleep(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-
-	select {
-	case <-t.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }
 
 // do takes the endpoint's turn and one of the 4 slots, then sends.

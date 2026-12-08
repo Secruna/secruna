@@ -101,24 +101,39 @@ func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	// The request ends with its own context or with the server's, whichever ends first, and
-	// when it has no connection (dial, proxy and TLS handshake) after the connect limit. For a
-	// transport that reports no connection to httptrace the connect limit lasts until the
-	// response headers, which is stricter. release runs on an error here, or when the body is
-	// closed; the goroutine returns with it.
+	// when it has no connection (dial, proxy and TLS handshake) after the connect limit. The
+	// connect limit is a context deadline, like the total limit, so the package reads no clock
+	// (structure test TestSingleClockAccess); connected ends it without cancelling the request.
+	// For a transport that reports no connection to httptrace the connect limit lasts until
+	// the response headers, which is stricter. release runs on an error here, or when the body
+	// is closed; the goroutine returns with it.
 	reqCtx, cancel := context.WithCancel(req.Context())
+	connectCtx, connected := context.WithTimeout(reqCtx, g.connect)
 	go func() {
-		select {
-		case <-g.ctx.Done():
-			cancel()
-		case <-reqCtx.Done():
+		connect := connectCtx.Done()
+		for {
+			select {
+			case <-g.ctx.Done():
+				cancel()
+
+				return
+			case <-reqCtx.Done():
+				return
+			case <-connect:
+				if errors.Is(connectCtx.Err(), context.DeadlineExceeded) {
+					cancel()
+
+					return
+				}
+				connect = nil // connected in time; the request goes on
+			}
 		}
 	}()
-	connect := time.AfterFunc(g.connect, cancel)
 	release := func() {
-		connect.Stop()
+		connected()
 		cancel()
 	}
-	ctx := httptrace.WithClientTrace(reqCtx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connect.Stop() }})
+	ctx := httptrace.WithClientTrace(reqCtx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected() }})
 
 	req = req.Clone(ctx)
 	if req.Method != http.MethodGet {
@@ -132,7 +147,7 @@ func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	g.contacted.Store(true)
 	resp, err := g.base.RoundTrip(req)
-	connect.Stop()
+	connected()
 	if err != nil {
 		release()
 
