@@ -51,8 +51,13 @@ want=$(awk -v f="$file" '!/^#/ && $2 == f { print $1; n++ } END { exit n != 1 }'
 [[ $want =~ ^[0-9a-f]{64}$ ]] || die "malformed checksum line for ${file}"
 
 base=https://github.com/secruna/secruna/releases/download
+ca=()
 if [[ ${SECRUNA_ACTION_TEST:-} == 1 && -n ${SECRUNA_DOWNLOAD_BASE:-} ]]; then
 	base=$SECRUNA_DOWNLOAD_BASE
+	# curl built with Schannel (Windows) ignores CURL_CA_BUNDLE: name the harness certificate.
+	if [[ -n ${CURL_CA_BUNDLE:-} ]]; then
+		ca=(--cacert "$CURL_CA_BUNDLE")
+	fi
 fi
 url="${base}/v${version}/${file}"
 
@@ -64,7 +69,7 @@ archive="$work/$file"
 
 printf 'secruna install: downloading %s\n' "$url"
 curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --max-time 300 --max-filesize 268435456 \
-	-o "$archive" "$url" || die "download failed: ${url}"
+	${ca[@]+"${ca[@]}"} -o "$archive" "$url" || die "download failed: ${url}"
 
 if command -v sha256sum >/dev/null 2>&1; then
 	got=$(sha256sum "$archive" | awk '{ print $1 }')
