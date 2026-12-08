@@ -44,6 +44,11 @@ type Input struct {
 	// Data is the content; MaxFileBytes the configured size limit (zero: default).
 	Data         []byte
 	MaxFileBytes int64
+	// ReadFile is the reader of the unit that the parsers of the other CI
+	// systems use for local includes. It is never called: a continuation
+	// configuration is a file of its own when discovery finds it, and orbs
+	// are recorded as unresolved.
+	ReadFile func(ctx context.Context, path string, limit int64) ([]byte, error)
 }
 
 // orb is one entry of orbs: with its reference and what a use of it inherits.
@@ -63,8 +68,10 @@ type loader struct {
 	jobs   []*job
 	// usedDefs holds the job names that a workflow runs.
 	usedDefs map[string]bool
-	// forkMatch caches whether a filter pattern matches a fork branch.
-	forkMatch map[string][2]bool
+	// branchTrusts caches the trust of a branch filter; filterWork counts the
+	// instructions its searches visited.
+	branchTrusts map[string]string
+	filterWork   int
 	// continuations are the configurations a setup workflow continues with.
 	continuations []model.Value
 	// triggers is the union of the triggers of every job, in first-seen order.
@@ -80,7 +87,7 @@ type loader struct {
 // its steps. A file that does not parse, or that exceeds a limit, yields a diagnostic, no node and an Unparsed record.
 func Parse(ctx context.Context, in Input) parse.Produced {
 	doc, diags := parse.YAML(ctx, parse.Input{Unit: in.Unit, Path: in.Path, Data: in.Data, MaxFileBytes: in.MaxFileBytes})
-	l := &loader{ctx: ctx, in: in, orbs: map[string]orb{}, seen: map[string]bool{}, usedDefs: map[string]bool{}, forkMatch: map[string][2]bool{}, values: map[*parse.YAMLValue]model.Value{}}
+	l := &loader{ctx: ctx, in: in, orbs: map[string]orb{}, seen: map[string]bool{}, usedDefs: map[string]bool{}, branchTrusts: map[string]string{}, values: map[*parse.YAMLValue]model.Value{}}
 	var nodes []model.Node
 	if doc != nil {
 		nodes = l.build(doc.Root)

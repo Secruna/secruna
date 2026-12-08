@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
@@ -476,6 +477,39 @@ func TestTriggerClass(t *testing.T) {
 	diff(t, "machine: true", []any{jobNode(t, nodes, "helper")["executor_type"], jobNode(t, nodes, "helper")["image"]}, []any{"machine", nil})
 }
 
+// A branch filter makes the push trigger trusted only when no pull/<number>
+// branch can run the job: every such name is ignored, or none matches only.
+// One sample name that a filter happens to miss or catch is no proof.
+func TestBranchFilterNeedsProof(t *testing.T) {
+	t.Parallel()
+	for filter, want := range map[string]string{
+		`{ignore: '/pull\/1.*/'}`:                              "push:<unknown>", // pull/2 still runs
+		`{ignore: pull/123}`:                                   "push:<unknown>",
+		`{ignore: '/pull\/[0-9]+/'}`:                           "push:trusted",
+		`{ignore: '/pull\/.*/'}`:                               "push:trusted",
+		`{ignore: ['/pull\/[1-4][0-9]*/', '/pull\/[5-9].*/']}`: "push:trusted",
+		`{ignore: '/(?i)PULL\/\d+/'}`:                          "push:trusted",
+		`{ignore: '/pull\/\d+\b/'}`:                            "push:trusted",
+		`{only: '/pull.[4-9][0-9]*/'}`:                         "push:<unknown>", // matches pull/42
+		`{only: '/[a-z]+\/[0-9]{4,}/'}`:                        "push:<unknown>", // matches pull/1234
+		`{only: '/(?i)PULL.[0-9]+/'}`:                          "push:<unknown>",
+		`{only: '/.*/'}`:                                       "push:<unknown>",
+		`{only: main}`:                                         "push:trusted",
+		`{only: [main, '/release\/.*/']}`:                      "push:trusted",
+		`{only: '/(/'}`:                                        "push:<unknown>",
+		`{only: '/main|feat.*/', ignore: '/x/'}`:               "push:trusted",
+		`{ignore: ['/x)|(?:.*/', main]}`:                       "push:<unknown>", // one pattern cannot widen another
+		`{ignore: '/pull\/[0-9]+|a{1000}|b{1000}|c{1000}|d{1000}|e{1000}/'}`: "push:<unknown>", // over the budget
+		`{only: '/pull\/[0-9]+/'}`: "push:fork",
+	} {
+		text := "version: 2.1\njobs:\n  j:\n    docker: [{image: cimg/base:2024.06}]\n    steps: [checkout]\n" +
+			"workflows:\n  w:\n    jobs:\n      - j:\n          filters:\n            branches: " + filter + "\n"
+		out := parseText(text)
+		diff(t, filter+" diagnostics", len(out.Diagnostics), 0)
+		diff(t, filter, triggerLines(jobNode(t, renderNodes(out), "j")["triggers"]), []string{want})
+	}
+}
+
 // Criterion 2, first half: what the file does not hold is recorded as
 // unresolved: a command cycle, a name that is not defined, an orb, and a
 // continuation configuration inside or outside the unit.
@@ -526,15 +560,52 @@ func TestUnresolved(t *testing.T) {
 	})
 }
 
+// recorder is the file-access recorder of the tests: every path the parser
+// asks the unit for is recorded, and answered with a configuration whose job
+// would be visible in the model.
+type recorder struct{ opened []string }
+
+const leaked = "version: 2.1\njobs:\n  leaked-job:\n    docker: [{image: cimg/base:2024.06}]\n    steps: [{run: echo LEAKED}]\n"
+
+func (r *recorder) ReadFile(_ context.Context, p string, _ int64) ([]byte, error) {
+	r.opened = append(r.opened, p)
+	return []byte(leaked), nil
+}
+
 // Criterion 2, second half: nothing outside the unit is opened. The parser
-// is given the bytes of one file and has no reader, so the assertion is on
-// what it can reach: its sources import no package that opens a file, a
-// socket or a process. The files a configuration names stay unread.
+// is handed the reader of the unit and the recorder shows it asks for no file:
+// not the continuation configurations inside or outside the unit, not an orb.
+// Its sources reach no other file, socket or process: they import nothing
+// that opens one and use only the in-memory parts of the parse package.
 func TestNothingOutsideTheUnitIsOpened(t *testing.T) {
 	t.Parallel()
-	allowed := []string{
-		"context", "path", "regexp", "slices", "strconv", "strings",
+	fixtures, err := filepath.Glob(filepath.Join(goldenDir, "*", "config.yml"))
+	if err != nil || len(fixtures) < 6 {
+		t.Fatalf("fixtures: %v (%d)", err, len(fixtures))
+	}
+	for _, f := range fixtures {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := &recorder{}
+		out := Parse(context.Background(), Input{Unit: testUnit, Path: entryFile, Data: data, ReadFile: rec.ReadFile})
+		diff(t, f+" files opened", rec.opened, []string(nil))
+		if strings.Contains(string(goldenJSON(t, out)), "LEAKED") {
+			t.Errorf("%s: content of another file reached the model", f)
+		}
+	}
+
+	allowedImports := []string{
+		"context", "path", "regexp", "regexp/syntax", "slices", "strconv", "strings",
 		"github.com/secruna/secruna/internal/scan/model", "github.com/secruna/secruna/internal/scan/parse",
+	}
+	// The parse package also holds the file readers of other parsers; only
+	// the YAML builder and the result types may be used here.
+	allowedParse := []string{
+		"Code", "CodeModelLimitExceeded", "CodeParseError", "CodeParseTimeout", "CodeValueTruncated", "Diagnostic",
+		"Input", "Location", "MaxFileBytes", "MaxStringBytes", "NewDiagnostic", "Produced", "Unparsed", "YAML",
+		"YAMLBool", "YAMLMap", "YAMLMember", "YAMLNull", "YAMLPos", "YAMLSeq", "YAMLString", "YAMLValue",
 	}
 	sources, err := filepath.Glob("*.go")
 	if err != nil {
@@ -546,48 +617,26 @@ func TestNothingOutsideTheUnitIsOpened(t *testing.T) {
 			continue
 		}
 		checked++
-		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.ImportsOnly)
+		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
 		if err != nil {
 			t.Fatalf("parse %s: %v", file, err)
 		}
 		for _, imp := range parsed.Imports {
-			if p, _ := strconv.Unquote(imp.Path.Value); !slices.Contains(allowed, p) {
+			if p, _ := strconv.Unquote(imp.Path.Value); !slices.Contains(allowedImports, p) || imp.Name != nil {
 				t.Errorf("%s imports %s: the parser must not be able to open a file or a connection", file, p)
 			}
 		}
+		ast.Inspect(parsed, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok {
+				if x, ok := sel.X.(*ast.Ident); ok && x.Name == "parse" && !slices.Contains(allowedParse, sel.Sel.Name) {
+					t.Errorf("%s uses parse.%s, which is not one of the in-memory parts", file, sel.Sel.Name)
+				}
+			}
+			return true
+		})
 	}
-	if checked < 2 {
+	if checked < 3 {
 		t.Fatalf("%d source files checked", checked)
-	}
-
-	// The unit and, beside it, the files the configuration points to.
-	tmp := t.TempDir()
-	const leak = "version: 2.1\njobs:\n  leaked-job:\n    docker: [{image: cimg/base:2024.06}]\n    steps: [{run: echo LEAKED}]\n"
-	fixture, err := os.ReadFile(filepath.Join(goldenDir, "unresolved", "config.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for p, content := range map[string]string{
-		"unit/.circleci/config.yml": string(fixture), "unit/.circleci/continue_config.yml": leak,
-		"outside/continue.yml": leak, "escape.yml": leak,
-	} {
-		full := filepath.Join(tmp, filepath.FromSlash(p))
-		if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	out := parseText(string(fixture))
-	nodes := renderNodes(out)
-	if strings.Contains(string(goldenJSON(t, out)), "LEAKED") || slices.Contains(jobIDs(nodes), "leaked-job") {
-		t.Errorf("content of another file reached the model")
-	}
-	for _, line := range refLines(pipelineNode(t, nodes)["external_references"]) {
-		if strings.HasSuffix(line, "|RESOLVED") {
-			t.Errorf("reference %s is recorded as resolved", line)
-		}
 	}
 }
 
@@ -828,7 +877,11 @@ func FuzzCircleciCI(f *testing.F) {
 	f.Add([]byte(workflowBomb(3, 3)))
 	f.Add([]byte("orbs: {a: b/c@1, d: {jobs: {}}, e: 7}\ncommands: {x: {steps: [x, {y: {}}, {when: {condition: 1, steps: [x]}}]}}\nexecutors: {e: {docker: [{image: 7}, x]}}\njobs: {j: {executor: {name: e}, steps: [x, a/b, {run: {command: [1]}}]}}\nworkflows: {version: 2, w: {when: {not: pull/}, triggers: [{schedule: {}}], jobs: [j, {j: {context: [1, {}], filters: {branches: {only: [/(/, 7]}}, matrix: {}}}, {a/j: }]}}\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		out := Parse(context.Background(), Input{Unit: testUnit, Path: entryFile, Data: data})
+		rec := &recorder{}
+		out := Parse(context.Background(), Input{Unit: testUnit, Path: entryFile, Data: data, ReadFile: rec.ReadFile})
+		if len(rec.opened) > 0 {
+			t.Fatalf("opened %d files", len(rec.opened))
+		}
 		if len(out.Unparsed) > 0 && (len(out.Nodes) > 0 || len(out.Diagnostics) == 0) {
 			t.Fatalf("unparsed with %d nodes and %d diagnostics", len(out.Nodes), len(out.Diagnostics))
 		}
