@@ -1,7 +1,7 @@
 # scan-rules-catalogue §4.1; v0.1 front matter and inline shell; v0.2 installed plugin hooks and manifests.
 schema: secruna.rule/v1
 id: SCN-108
-version: 1
+version: 2
 title: Project agents or skills grant themselves elevated permissions
 target: claude-code
 priority: should

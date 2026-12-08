@@ -1,7 +1,7 @@
 # scan-rules-catalogue §2.4 and §4.7; executable configuration only.
 schema: secruna.rule/v1
 id: SCN-701
-version: 1
+version: 2
 title: Agent hook or helper downloads and executes code, or reads credentials
 target: repo
 priority: must
