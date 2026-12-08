@@ -59,8 +59,8 @@ type StdioOptions struct {
 	// Limits: Connect is the time the container has for the handshake (60 s when not
 	// positive), Total the time for everything (90 s); the others are as for remote servers.
 	Limits Limits
-	// Timeout is context.WithTimeout; tests replace it. The two time limits are waited
-	// for through it, as the limit of a remote server is.
+	// Timeout is required and has no default: the two time limits are waited for through it
+	// only, so that the timer comes from the caller's clock. RunStdio refuses nil (ErrNoTimer).
 	Timeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	// NewID returns the unique part of a container name; nil draws it at random.
 	NewID         func() string
@@ -87,6 +87,9 @@ func RunStdio(ctx context.Context, o StdioOptions) (StdioResult, error) {
 	if !o.Enabled || !o.AllowExec {
 		return res, nil
 	}
+	if o.Timeout == nil {
+		return res, ErrNoTimer
+	}
 	network := "none"
 	switch o.Network {
 	case "", "none":
@@ -107,9 +110,6 @@ func RunStdio(ctx context.Context, o StdioOptions) (StdioResult, error) {
 		o.Limits.Total = 90 * time.Second
 	}
 	o.Limits = o.Limits.withDefaults()
-	if o.Timeout == nil {
-		o.Timeout = context.WithTimeout
-	}
 	if o.NewID == nil {
 		o.NewID = func() string {
 			var b [8]byte

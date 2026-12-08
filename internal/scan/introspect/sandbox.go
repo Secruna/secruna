@@ -25,6 +25,8 @@ var (
 	ErrNoRuntime = errors.New(Refusal)
 	// ErrSandboxNetwork: --sandbox-network has a value other than none or bridge.
 	ErrSandboxNetwork = errors.New("introspect: --sandbox-network takes none or bridge")
+	// ErrNoTimer: StdioOptions.Timeout is nil. The time limits have no default timer.
+	ErrNoTimer = errors.New("introspect: StdioOptions.Timeout is required")
 )
 
 // Host is how RunStdio reaches the machine. This package starts no program by itself: every
@@ -61,13 +63,22 @@ func findRuntime(h Host) (path string, podman bool, err error) {
 func sandboxArgs(podman bool, name, network, image string, command []string) []string {
 	args := []string{"run"}
 	if podman {
-		// podman copies the proxy variables of its own environment into a container.
-		args = append(args, "--http-proxy=false")
+		// podman copies the proxy variables of its own environment into a container, and with
+		// env_host in containers.conf its whole environment.
+		args = append(args, "--http-proxy=false", "--env-host=false")
 	}
 	args = append(args,
 		"--rm", "-i", "--network", network, "--read-only", "--tmpfs", "/tmp:rw,size=256m", "--cap-drop", "ALL",
 		"--security-opt", "no-new-privileges", "--pids-limit", "256", "--memory", "512m", "--cpus", "1", "--user", "65532:65532",
-		"--env", "HOME=/tmp", "--name", name, image)
+		"--env", "HOME=/tmp")
+	if !podman {
+		// The docker client adds the proxies of its config.json, which may carry credentials, to
+		// every container, except a name that the command line sets: set each one empty.
+		for _, n := range []string{"HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "NO_PROXY", "ALL_PROXY"} {
+			args = append(args, "--env", n+"=", "--env", strings.ToLower(n)+"=")
+		}
+	}
+	args = append(args, "--name", name, image)
 
 	return append(args, command...)
 }

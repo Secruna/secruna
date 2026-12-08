@@ -84,10 +84,41 @@ func TestRuntimeLookup(t *testing.T) {
 		if len(calls) != 2 || calls[0][0] != c.want || calls[1][0] != c.want {
 			t.Errorf("PATH %v: programs started = %v, want %s twice", c.onPath, calls, c.want)
 		}
-		// podman passes the proxy variables of the host into a container unless told not to.
-		if podman := strings.HasSuffix(c.want, "podman"); podman != (len(calls) > 0 && calls[0][2] == "--http-proxy=false") {
+		// podman passes the proxy variables, and with env_host its whole environment, into a
+		// container unless told not to; the docker client adds the proxies of its config.json
+		// unless the names are set on the command line.
+		podman := strings.HasSuffix(c.want, "podman")
+		args := strings.Join(calls[0][1:], " ")
+		if podman != strings.HasPrefix(args, "run --http-proxy=false --env-host=false ") ||
+			podman == strings.Contains(args, " --env HTTP_PROXY= --env http_proxy=") {
 			t.Errorf("PATH %v: arguments = %v", c.onPath, calls)
 		}
+		if !podman {
+			for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "NO_PROXY", "ALL_PROXY"} {
+				for _, n := range []string{name, strings.ToLower(name)} {
+					if !strings.Contains(args, " --env "+n+"= ") {
+						t.Errorf("PATH %v: %s is not emptied: %v", c.onPath, n, calls)
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestStdioNeedsTimer: RunStdio waits for its time limits only through the caller's Timeout;
+// without one it refuses before it looks up or starts anything.
+func TestStdioNeedsTimer(t *testing.T) {
+	t.Parallel()
+
+	h := &fakeHost{}
+	o := stdioOptions(h, stdioTarget(t, "docker", "run", "acme/files:1.0"))
+	o.Timeout = nil
+	res, err := RunStdio(t.Context(), o)
+	if !errors.Is(err, ErrNoTimer) {
+		t.Fatalf("error = %v, want ErrNoTimer", err)
+	}
+	if len(h.looked)+len(h.recorded())+len(res.Executed)+len(res.Servers) != 0 {
+		t.Errorf("looked up = %v, started = %v, result = %+v; want nothing", h.looked, h.recorded(), res)
 	}
 }
 

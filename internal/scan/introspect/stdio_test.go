@@ -247,7 +247,12 @@ func wantRun(network, image string, command ...string) []string {
 	return append([]string{
 		"/usr/bin/docker", "run", "--rm", "-i", "--network", network, "--read-only", "--tmpfs", "/tmp:rw,size=256m",
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256", "--memory", "512m", "--cpus", "1",
-		"--user", "65532:65532", "--env", "HOME=/tmp", "--name", "secruna-introspect-t1", image,
+		"--user", "65532:65532", "--env", "HOME=/tmp",
+		// the docker client copies the proxies of its own configuration unless the names are set
+		"--env", "HTTP_PROXY=", "--env", "http_proxy=", "--env", "HTTPS_PROXY=", "--env", "https_proxy=",
+		"--env", "FTP_PROXY=", "--env", "ftp_proxy=", "--env", "NO_PROXY=", "--env", "no_proxy=",
+		"--env", "ALL_PROXY=", "--env", "all_proxy=",
+		"--name", "secruna-introspect-t1", image,
 	}, command...)
 }
 

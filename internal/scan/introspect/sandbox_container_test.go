@@ -119,7 +119,9 @@ func TestContainerSeesNoHost(t *testing.T) {
 
 	target := stdioTarget(t, "docker", "run", "-i", "--rm", "-v", home+":/data", "-e", "SECRUNA_PROBE_HOST_VALUE", "-e", "MODE=fast",
 		"--network", "host", "--privileged", image)
-	res, err := RunStdio(t.Context(), StdioOptions{Enabled: true, AllowExec: true, Servers: []StdioTarget{target}, Host: execHost{}})
+	res, err := RunStdio(t.Context(), StdioOptions{
+		Enabled: true, AllowExec: true, Servers: []StdioTarget{target}, Host: execHost{}, Timeout: context.WithTimeout,
+	})
 	if err != nil || len(res.Servers) != 1 || res.Servers[0].Status != StatusIntrospected {
 		t.Fatalf("RunStdio: %v, result = %+v", err, res)
 	}
@@ -138,12 +140,21 @@ func TestContainerSeesNoHost(t *testing.T) {
 	t.Logf("environment: %q\ninterfaces: %q\nmount table:\n%s", probe.Env, probe.Interfaces, probe.Mounts)
 
 	// HOSTNAME (the container's own name) and, with podman, "container" are set by the runtime
-	// inside every container; they carry nothing of the host or of the configuration.
+	// inside every container; they carry nothing of the host or of the configuration. With
+	// docker the proxy names are present and empty: the command line sets them so, so that the
+	// docker client cannot copy the proxies of its configuration.
 	var names []string
 	for _, kv := range probe.Env {
 		name, value, _ := strings.Cut(kv, "=")
 		if name == "HOME" && value != "/tmp" || strings.Contains(value, "must-not-travel") || strings.Contains(value, home) {
 			t.Errorf("environment variable %s", kv)
+		}
+		if strings.HasSuffix(strings.ToUpper(name), "_PROXY") {
+			if value != "" || strings.HasSuffix(runtimePath, "podman") {
+				t.Errorf("proxy variable %s", kv)
+			}
+
+			continue
 		}
 		if name != "HOSTNAME" && name != "container" {
 			names = append(names, name)
@@ -184,7 +195,7 @@ func TestContainerHangIsKilled(t *testing.T) {
 	runtimePath := containerRuntime(t)
 	target := stdioTarget(t, "docker", "run", probeImage(t, runtimePath), "hang")
 	o := StdioOptions{
-		Enabled: true, AllowExec: true, Servers: []StdioTarget{target}, Host: execHost{},
+		Enabled: true, AllowExec: true, Servers: []StdioTarget{target}, Host: execHost{}, Timeout: context.WithTimeout,
 		NewID:  func() string { return "hang-test" },
 		Limits: Limits{Connect: 2 * time.Second},
 	}
