@@ -51,7 +51,7 @@ jobs:
           bin/cosign verify-blob --bundle checksums.txt.sigstore.json checksums.txt
           sha256sum --check --strict checksums.txt
       - name: Create
-        run: gh release create "$TAG" --draft --verify-tag dist/*
+        run: gh release create "$TAG" --draft --verify-tag dist/*.tar.gz
   npm-publish:
     if: ${{ vars.RELEASE_MODE == 'public' }}
     name: npm-publish
@@ -77,7 +77,7 @@ func TestReleaseRuleReportsEachDefect(t *testing.T) {
 	t.Parallel()
 
 	verify := "      - name: Verify\n        if: ${{ vars.RELEASE_MODE == 'public' }}\n        run: |\n          bin/cosign verify-blob --bundle checksums.txt.sigstore.json checksums.txt\n          sha256sum --check --strict checksums.txt\n"
-	create := "      - name: Create\n        run: gh release create \"$TAG\" --draft --verify-tag dist/*\n"
+	create := "      - name: Create\n        run: gh release create \"$TAG\" --draft --verify-tag dist/*.tar.gz\n"
 	blob := "          bin/cosign verify-blob --bundle checksums.txt.sigstore.json checksums.txt"
 	sum := "          sha256sum --check --strict checksums.txt"
 
@@ -113,6 +113,8 @@ func TestReleaseRuleReportsEachDefect(t *testing.T) {
 		"no release created":                     {create, ""},
 		"draft published by the workflow":        {create, create + "      - run: gh release edit \"$TAG\" --draft=false\n"},
 		"no verification step":                   {verify, ""},
+		"draft asset as a bare glob":             {" --verify-tag dist/*.tar.gz", " --verify-tag dist/release/secruna_* dist/*.tar.gz"},
+		"draft asset as a quoted bare glob":      {" --verify-tag dist/*.tar.gz", " --verify-tag \"dist/*\""},
 		"signature step without verification":    {"          bin/cosign verify-blob --bundle checksums.txt.sigstore.json checksums.txt\n", ""},
 	} {
 		t.Run(name, func(t *testing.T) {

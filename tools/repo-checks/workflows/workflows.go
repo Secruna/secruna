@@ -828,7 +828,8 @@ type workflowJob struct {
 // a one-line needs:, needs the tag check directly or through other jobs, and
 // does not run on always(), failure() or cancelled(); the release is created
 // only with --draft, after cosign verify-blob and sha256sum --check in the
-// same job; in that job a failed verification stops the job (no fallback,
+// same job, every asset named with a fixed suffix (no argument that ends in
+// *); in that job a failed verification stops the job (no fallback,
 // pipe, and-list, condition or negation around it, no set +e, no shell
 // without -e, no step on always(), failure() or cancelled()); gh release
 // edit is refused, because the owner publishes the draft. In release.yml a
@@ -884,6 +885,8 @@ func checkRelease(lines []string, runs []script, signer bool, report func(line i
 					report(run.line, RuleRelease, "gh release create must carry --draft; the owner publishes the release")
 				case !verified || !checked:
 					report(run.line, RuleRelease, "gh release create must follow cosign verify-blob and sha256sum --check in the same job")
+				case bareGlob(line):
+					report(run.line, RuleRelease, "gh release create names each asset with a fixed suffix: a glob that ends in * also matches build directories")
 				default:
 					created = true
 				}
@@ -909,6 +912,18 @@ func checkRelease(lines []string, runs []script, signer bool, report func(line i
 	if !created {
 		report(1, RuleRelease, "the release workflow must create the release with gh release create --draft after the verification, or call the signing workflow at a commit")
 	}
+}
+
+// bareGlob reports whether an argument of a gh release create line ends in
+// *, such as dist/release/secruna_*, which also matches goreleaser's build
+// directories; gh release create cannot upload a directory, so the draft
+// would stop half uploaded.
+func bareGlob(line string) bool {
+	return slices.ContainsFunc(strings.Fields(line), func(field string) bool {
+		field = strings.Trim(field, `"'`)
+
+		return !strings.HasPrefix(field, "-") && strings.HasSuffix(field, "*")
+	})
 }
 
 // checkFailClosed reports what lets the job that creates the release go on

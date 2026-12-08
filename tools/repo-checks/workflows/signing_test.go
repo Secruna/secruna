@@ -63,7 +63,7 @@ jobs:
           bin/cosign verify-blob --bundle checksums.txt.sigstore.json checksums.txt
           sha256sum --check --strict checksums.txt
       - name: Create
-        run: gh release create "$TAG" --draft --verify-tag dist/*
+        run: gh release create "$TAG" --draft --verify-tag dist/*.tar.gz
 `
 
 // goodCaller is the shape the rules require of release.yml: it calls the
@@ -353,6 +353,8 @@ func TestSigningTreePassesTheCheck(t *testing.T) {
 		"draft in a rehearsal":         strings.Replace(signer, "if: ${{ vars.RELEASE_MODE == 'public' && !inputs.dry-run }}\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: >-\n          gh release create", "if: ${{ vars.RELEASE_MODE == 'public' }}\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: >-\n          gh release create", 1),
 		"images pushed in a rehearsal": strings.Replace(signer, "id: publish-images\n        if: ${{ vars.RELEASE_MODE == 'public' && !inputs.dry-run }}", "id: publish-images\n        if: ${{ vars.RELEASE_MODE == 'public' }}", 1),
 		"draft published by itself":    strings.Replace(signer, " --draft --verify-tag", " --verify-tag", 1),
+		// A bare secruna_* also names goreleaser's build directories, which gh release create cannot upload.
+		"draft with a bare glob": strings.Replace(signer, "dist/release/secruna_*.tar.gz dist/release/secruna_*.zip dist/release/secruna_*.spdx.json\n          dist/release/checksums.txt dist/release/checksums.txt.sigstore.json", "dist/release/secruna_* dist/release/checksums.txt dist/release/checksums.txt.sigstore.json", 1),
 	} {
 		if broken == signer {
 			t.Errorf("%s: the signing workflow lacks the text this case changes", name)
