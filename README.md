@@ -139,8 +139,20 @@ Known gaps:
    profile under `/mnt/c/…`; to scan the Windows side, run `secruna.exe` on Windows.
 4. Windows is planned to become tier 1 with Scan v0.2.
 
-Unit tests that fail on Windows, each with its issue: none recorded yet. The Windows job has not run on a hosted
-runner while the repository has no remote; the first run's failures are added here.
+Unit tests that fail on Windows. The first complete Windows run (v0.1.0-rc.10,
+[run 48064761839](https://github.com/Secruna/secruna/actions/runs/48064761839), job summary) failed 240 tests in 44
+packages outside the required checks; the Guard suites, the Scan smoke test, the Action end-to-end test and the
+determinism comparison passed. The failures fall into these groups, each still waiting for its issue:
+
+| Group | Tests (about) | Cause seen in the run |
+|---|---|---|
+| Guard apply round trip | 80 | Tests assume symbolic links and Unix file ownership |
+| Unattended-mode conformance | 65 | Shell commands are classified `shell.unknown` on Windows |
+| Claude Code settings compile | 34 | The Claude Code registry path is not resolved on Windows |
+| Action repository members | 17 | A repository member is reported as `remote` |
+| Schedule | 15 | Paths are rejected as `invalid path` |
+| Base pins | 11 | A pin is reported without its reason |
+| Tool `main` tests | few | Scan exit codes differ from the expected ones |
 
 ## Repository map
 
