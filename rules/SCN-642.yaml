@@ -71,7 +71,7 @@ report:
     discriminator: "{{pipeline}}|{{step}}|{{agent}}"
 tests:
   - { case: tp-1-custom-variable-fetch, kind: true_positive, description: "custom pipeline: git fetch of a variable's ref, checkout, then claude -p" }
-  - { case: tp-2-pr-api-ref, kind: true_positive, description: "pull-requests pipeline: source branch read from the pullrequests API, fetched and checked out, then codex exec" }
+  - { case: tp-2-pr-api-ref, kind: true_positive, description: "custom pipeline: repository and commit of an open pull request read from the pullrequests API, fetched and checked out, then codex exec" }
   - { case: tp-3-clone-into-agent-dir, kind: true_positive, description: "custom pipeline with allowed-values: git clone of the variable's branch into work/, agent started in work/" }
   - { case: tn-1-separate-directory, kind: true_negative, description: "the variable's branch is cloned into pr-src/, the agent runs in the clone root" }
   - { case: tn-2-own-checkout, kind: true_negative, description: "pull-requests pipeline: the agent runs in the checkout that Bitbucket makes" }

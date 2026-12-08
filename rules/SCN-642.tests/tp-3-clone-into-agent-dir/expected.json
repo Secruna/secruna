@@ -17,7 +17,7 @@
       "ref_source": "custom_variable",
       "allowed_values": "not_assessed",
       "api_caller": "not_assessed",
-      "checkout_dir": "work",
+      "checkout_dir": null,
       "agent": "claude",
       "repository_variables": "not_assessed"
     }

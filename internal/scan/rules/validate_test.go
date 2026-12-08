@@ -204,7 +204,11 @@ func TestLoadTimeCheckTargetBlocks(t *testing.T) {
 	if err := load("SCN-642", "bitbucket-pipelines", "scan-0.2"); err != nil {
 		t.Errorf("SCN-642 with target bitbucket-pipelines: %v", err)
 	}
-	for _, tc := range [][2]string{{"SCN-642", "gha"}, {"SCN-602", "bitbucket-pipelines"}} {
+	// SCN-640 is outside the family and stays in the GitHub Actions block.
+	if err := load("SCN-640", "gha", "scan-0.1"); err != nil {
+		t.Errorf("SCN-640 with target gha: %v", err)
+	}
+	for _, tc := range [][2]string{{"SCN-642", "gha"}, {"SCN-602", "bitbucket-pipelines"}, {"SCN-640", "bitbucket-pipelines"}} {
 		if err := load(tc[0], tc[1], "scan-0.1"); !errors.As(err, &ve) || ve.Check != CheckTarget {
 			t.Errorf("%s with target %s: error %v, want check %s", tc[0], tc[1], err, CheckTarget)
 		}

@@ -252,7 +252,7 @@ func checkRule(r *Rule, reg Registry) []Check {
 		}
 		// SCN-641 to SCN-649 mirror the GitHub Actions family for Bitbucket
 		// Pipelines (catalogue §4.9).
-		if len(rest) == 3 && rest[:2] == "64" {
+		if len(rest) == 3 && rest[:2] == "64" && rest[2] != '0' {
 			target = bitbucketPlatform
 		}
 		fail(CheckTarget, !ok || target != r.Target)

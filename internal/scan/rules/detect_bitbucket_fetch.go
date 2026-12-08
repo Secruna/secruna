@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -32,7 +33,12 @@ const (
 	detailFetchDir  = "the agent's directory after an untrusted fetch cannot be judged"
 	detailFetchPipe = "a pipe after an untrusted fetch may run an agent"
 	detailFetchLine = "a script line before the agent cannot be judged"
+	detailFetchGit  = "a git command with an untrusted value cannot be judged"
+	detailFetchEval = "a command built from an untrusted value cannot be judged"
 )
+
+// maxShellDepth bounds the nesting of sh -c and eval the detector reads.
+const maxShellDepth = 4
 
 // prAPIResource marks a read of the pull-request API of Bitbucket Cloud:
 // /2.0/repositories/{workspace}/{repo_slug}/pullrequests and its
@@ -42,7 +48,6 @@ const prAPIResource = "/pullrequests"
 var (
 	shellAssign = regexp.MustCompile(`^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$`)
 	shellVarRef = regexp.MustCompile(`\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))`)
-	gitFetchCmd = regexp.MustCompile(`^git\s+(?:-C\s+(\S+)\s+)?(fetch|checkout|switch|reset|clone)\b(.*)$`)
 )
 
 var errFetchParams = errors.New("rules: bitbucket_untrusted_fetch: invalid params")
@@ -121,10 +126,12 @@ type fetchJob struct {
 	vars    map[string]string
 	cwd     string // "" when unknown
 	phase   string
+	depth   int // nesting of sh -c and eval
 	fetches []untrustedFetch
-	pending string // reason of an earlier line that cannot be judged
-	reason  string
-	detail  string
+	// pending is the reason and detail of an earlier line that cannot be
+	// judged, recorded when an agent call is not matched.
+	pending, pendingDetail string
+	reason, detail         string
 }
 
 // Detect runs on one unit: ci_step nodes of Bitbucket Pipelines grouped by
@@ -142,7 +149,7 @@ func (BitbucketUntrustedFetch) Detect(ctx context.Context, in DetectInput) (Dete
 			return DetectOutput{}, err
 		}
 		file, _, _ := strings.Cut(k, "\x00")
-		j := &fetchJob{job: jobs[k]}
+		j := &fetchJob{job: jobs[k], cwd: ".", vars: map[string]string{}}
 		env, _ := j.job.Get("reachable_variables")
 		custom, _ := env.Get("env")
 		for _, m := range custom.Members() {
@@ -159,6 +166,13 @@ func (BitbucketUntrustedFetch) Detect(ctx context.Context, in DetectInput) (Dete
 	})
 	out.Unassessed = slices.Compact(out.Unassessed)
 	return out, nil
+}
+
+// later keeps the first reason why an earlier line cannot be judged.
+func (j *fetchJob) later(reason, detail string) {
+	if j.pending == "" {
+		j.pending, j.pendingDetail = reason, detail
+	}
 }
 
 // unassessed records the first reason why the step cannot be judged.
@@ -188,7 +202,7 @@ func (j *fetchJob) walk(nodes []model.Node, steps []int, clis []agentCLI) []Dete
 		text, ok := run.Str()
 		if !ok {
 			if run.Kind() != model.KindNull {
-				j.pending = cmp.Or(j.pending, unjudged(run))
+				j.later(unjudged(run), detailFetchLine)
 			}
 			continue
 		}
@@ -222,50 +236,131 @@ func (j *fetchJob) segment(n model.Node, i int, line Location, seg string, clis 
 	if len(words) == 0 {
 		return DetectHit{}, false
 	}
-	switch words[0] {
-	case "cd":
+	if _, src := j.taint(words[0]); src != "" {
+		j.later(reasonUnsupported, detailFetchEval)
+		return DetectHit{}, false
+	}
+	program := path.Base(words[0])
+	switch {
+	case words[0] == "cd":
 		j.cwd = changeDir(j.cwd, words[1:])
-	case "git":
-		j.git(line, seg)
+	case program == "git":
+		j.git(line, seg, words[1:])
+	case words[0] == "eval":
+		return j.nested(n, i, line, strings.Join(words[1:], " "), clis, false)
+	case slices.Contains(shellPrograms, program):
+		if script, ok := shellScript(words[1:]); ok {
+			return j.nested(n, i, line, script, clis, true)
+		}
 	default:
-		agent := agentOf(words, clis)
-		if agent == "" {
-			return DetectHit{}, false
+		return j.agentCall(n, i, line, agentOf(words, clis))
+	}
+	return DetectHit{}, false
+}
+
+// shellPrograms are the shells whose -c script the detector reads.
+var shellPrograms = []string{"sh", "bash", "dash", "zsh", "ksh"} //nolint:gochecknoglobals // immutable table
+
+// shellScript is the script of a shell's -c option, from its arguments:
+// the first word after the options when one of them holds c.
+func shellScript(args []string) (string, bool) {
+	c := false
+	for _, a := range args {
+		if a == "--" || !strings.HasPrefix(a, "-") {
+			return a, c && a != "--"
 		}
-		if len(j.fetches) == 0 {
-			if j.pending != "" {
-				j.unassessed(j.pending, detailFetchLine)
-			}
-			return DetectHit{}, false
+		c = c || (!strings.HasPrefix(a, "--") && strings.Contains(a, "c"))
+	}
+	return "", false
+}
+
+// nested reads the script of eval (the same shell) or of sh -c (a child
+// shell: its directory and variables do not carry back, its files do).
+func (j *fetchJob) nested(n model.Node, i int, line Location, script string, clis []agentCLI, child bool) (DetectHit, bool) {
+	if j.depth >= maxShellDepth {
+		j.later(reasonUnsupported, detailFetchEval)
+		return DetectHit{}, false
+	}
+	cwd, vars := j.cwd, j.vars
+	if child {
+		j.vars = maps.Clone(vars)
+	}
+	j.depth++
+	defer func() {
+		j.depth--
+		if child {
+			j.cwd, j.vars = cwd, vars
 		}
-		for _, f := range j.fetches {
-			if f.dir != "" && j.cwd != "" && f.dir == j.cwd {
-				return j.hit(n, i, line, agent, f), true
-			}
-		}
-		if j.cwd == "" || slices.ContainsFunc(j.fetches, func(f untrustedFetch) bool { return f.dir == "" }) {
-			j.unassessed(reasonUnsupported, detailFetchDir)
+	}()
+	for _, seg := range shellSegments(script) {
+		if h, ok := j.segment(n, i, line, seg, clis); ok {
+			return h, true
 		}
 	}
 	return DetectHit{}, false
 }
 
-// git records a git command that fetches a ref from an untrusted source.
-func (j *fetchJob) git(line Location, seg string) {
-	m := gitFetchCmd.FindStringSubmatch(seg)
-	if m == nil {
+// agentCall returns the hit of an agent call after an untrusted fetch into
+// its directory, or records why the call cannot be judged.
+func (j *fetchJob) agentCall(n model.Node, i int, line Location, agent string) (DetectHit, bool) {
+	if agent == "" {
+		return DetectHit{}, false
+	}
+	for _, f := range j.fetches {
+		if f.dir != "" && j.cwd != "" && f.dir == j.cwd {
+			return j.hit(n, i, line, agent, f), true
+		}
+	}
+	if len(j.fetches) > 0 && (j.cwd == "" || slices.ContainsFunc(j.fetches, func(f untrustedFetch) bool { return f.dir == "" })) {
+		j.unassessed(reasonUnsupported, detailFetchDir)
+	}
+	if j.pending != "" {
+		j.unassessed(j.pending, j.pendingDetail)
+	}
+	return DetectHit{}, false
+}
+
+// gitFetchCommands are the git commands that put a ref's files into a
+// directory.
+var gitFetchCommands = []string{"fetch", "checkout", "switch", "reset", "clone", "pull"} //nolint:gochecknoglobals // immutable table
+
+// gitOptsWithValue are the global git options that take the next word.
+var gitOptsWithValue = []string{"-c", "--config-env", "--namespace", "--super-prefix"} //nolint:gochecknoglobals // immutable table
+
+// git records a git command (args after the program) that fetches a ref
+// from an untrusted source. Another git command with an untrusted value
+// cannot be judged; a separate git or work-tree directory leaves the
+// fetch's directory unknown.
+func (j *fetchJob) git(line Location, seg string, args []string) {
+	dir, k := j.cwd, 0
+	for ; k < len(args) && strings.HasPrefix(args[k], "-"); k++ {
+		switch a := args[k]; {
+		case a == "-C" && k+1 < len(args):
+			k++
+			dir = joinDir(dir, args[k])
+		case a == "--git-dir" || a == "--work-tree":
+			k++
+			dir = ""
+		case strings.HasPrefix(a, "--git-dir=") || strings.HasPrefix(a, "--work-tree="):
+			dir = ""
+		case slices.Contains(gitOptsWithValue, a):
+			k++
+		}
+	}
+	if k >= len(args) {
 		return
 	}
-	ref, src := j.taint(m[3])
+	rest := args[k+1:]
+	ref, src := j.taint(strings.Join(rest, " "))
 	if src == "" {
 		return
 	}
-	dir := j.cwd
-	if m[1] != "" {
-		dir = joinDir(dir, m[1])
+	if !slices.Contains(gitFetchCommands, args[k]) {
+		j.later(reasonUnsupported, detailFetchGit)
+		return
 	}
-	if m[2] == "clone" {
-		dir = joinDir(dir, cloneDir(shellWords(m[3])))
+	if args[k] == "clone" {
+		dir = joinDir(dir, cloneDir(rest))
 	}
 	j.fetches = append(j.fetches, untrustedFetch{loc: line, cmd: strings.TrimSpace(seg), ref: ref, source: src, dir: dir})
 }
@@ -291,10 +386,35 @@ func (j *fetchJob) taint(text string) (expr, source string) {
 			break
 		}
 	}
-	if s, e := substitution(text, prAPIResource); s >= 0 && (at < 0 || s < at) {
+	s, e := substitution(text, prAPIResource)
+	if bs, be := backticks(text, prAPIResource); bs >= 0 && (s < 0 || bs < s) {
+		s, e = bs, be
+	}
+	if s >= 0 && (at < 0 || s < at) {
 		expr, source = text[s:e], refSourcePRAPI
 	}
 	return expr, source
+}
+
+// backticks returns the bounds of the first `…` of text that contains
+// marker, or -1; an unclosed one runs to the end of text.
+func backticks(text, marker string) (int, int) {
+	for start := 0; start < len(text); {
+		i := strings.IndexByte(text[start:], '`')
+		if i < 0 {
+			break
+		}
+		i += start
+		end := len(text)
+		if k := strings.IndexByte(text[i+1:], '`'); k >= 0 {
+			end = i + k + 2
+		}
+		if strings.Contains(text[i:end], marker) {
+			return i, end
+		}
+		start = end
+	}
+	return -1, -1
 }
 
 // substitution returns the bounds of the first $( … ) of text that contains
@@ -329,10 +449,6 @@ func substitution(text, marker string) (int, int) {
 // hit is the hit of the agent call of the step node n (position i) after f.
 func (j *fetchJob) hit(n model.Node, i int, line Location, agent string, f untrustedFetch) DetectHit {
 	str := func(s string) model.Value { return model.NewString(s, "", model.Loc{}) }
-	dir := model.NewNull(model.Loc{}) // the clone directory, where Bitbucket starts the step
-	if f.dir != "." {
-		dir = str(f.dir)
-	}
 	root := n.Root()
 	step := cmp.Or(stringAt(j.job, "name"), stringAt(root, "job"))
 	return DetectHit{
@@ -348,7 +464,7 @@ func (j *fetchJob) hit(n model.Node, i int, line Location, agent string, f untru
 			"ref_source":           str(f.source),
 			"allowed_values":       str(notAssessed), // the parser does not record allowed-values
 			"api_caller":           str(notAssessed),
-			"checkout_dir":         dir,
+			"checkout_dir":         model.NewNull(model.Loc{}), // null = the agent's directory, which every hit fetched into
 			"agent":                str(agent),
 			"repository_variables": str(notAssessed),
 		},
@@ -498,11 +614,11 @@ func shellCommands(text string) []shellCommand {
 			depth++
 		case c == ')' && depth > 0:
 			depth--
-		case quote == '"':
-			if c == '"' {
+		case quote == '"' || quote == '`':
+			if c == quote {
 				quote = 0
 			}
-		case c == '"' || c == '\'':
+		case c == '"' || c == '\'' || c == '`':
 			quote = c
 		case depth == 0 && (c == ';' || c == '&' || c == '|' || c == '\n'):
 			next = c == '|' && (k+1 >= len(text) || text[k+1] != '|') && (k == 0 || text[k-1] != '|')

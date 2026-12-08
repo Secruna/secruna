@@ -18,6 +18,10 @@ import (
 
 const bbPath = "bitbucket-pipelines.yml"
 
+// backtickRef reads a pull request's commit in an old-style command
+// substitution.
+const backtickRef = "`curl -s https://api.bitbucket.org/2.0/repositories/acme/app/pullrequests/7 | jq -r .source.commit.hash`"
+
 // fetchInput models one bitbucket-pipelines.yml with the Bitbucket parser
 // and the params of rules/SCN-642.yaml.
 func fetchInput(t *testing.T, file string) rules.DetectInput {
@@ -111,7 +115,70 @@ func TestBitbucketFetchCases(t *testing.T) {
             - cd work
             - claude -p "review"
 `,
-			want: []string{bbPath + ":11 fetch@9 pipeline=custom/ai-review step=review agent=claude source=custom_variable dir=work cmd=git clone --branch \"${BRANCH}\" https://bitbucket.example.com/acme/app.git work ref=${BRANCH}"},
+			// checkout_dir is null: the fetch went into the agent's directory.
+			want: []string{bbPath + ":11 fetch@9 pipeline=custom/ai-review step=review agent=claude source=custom_variable dir=null cmd=git clone --branch \"${BRANCH}\" https://bitbucket.example.com/acme/app.git work ref=${BRANCH}"},
+		},
+		{
+			name: "git with global options and a path",
+			file: custom + `            - git -c advice.detachedHead=false -C . fetch origin "$BRANCH"
+            - /usr/bin/git --no-pager checkout FETCH_HEAD
+            - claude -p "review"
+`,
+			want: []string{bbPath + ":11 fetch@9 pipeline=custom/ai-review step=review agent=claude source=custom_variable dir=null cmd=git -c advice.detachedHead=false -C . fetch origin \"$BRANCH\" ref=$BRANCH"},
+		},
+		{
+			name: "git pull of a variable's branch",
+			file: custom + `            - git pull origin "$BRANCH"
+            - claude -p "review"
+`,
+			want: []string{bbPath + ":10 fetch@9 pipeline=custom/ai-review step=review agent=claude source=custom_variable dir=null cmd=git pull origin \"$BRANCH\" ref=$BRANCH"},
+		},
+		{
+			name: "pull-request API ref in backticks",
+			file: push + "            - git checkout " + backtickRef + "\n" + `            - claude -p "review"
+`,
+			want: []string{bbPath + ":8 fetch@7 pipeline=branches/main step=review agent=claude source=pr_api dir=null cmd=git checkout " + backtickRef + " ref=" + backtickRef},
+		},
+		{
+			name: "fetch inside sh -c",
+			file: custom + `            - sh -c 'git fetch origin "$BRANCH" && git checkout FETCH_HEAD'
+            - claude -p "review"
+`,
+			want: []string{bbPath + ":10 fetch@9 pipeline=custom/ai-review step=review agent=claude source=custom_variable dir=null cmd=git fetch origin \"$BRANCH\" ref=$BRANCH"},
+		},
+		{
+			name: "cd inside sh -c does not move the step",
+			file: custom + `            - sh -c 'cd pr && git fetch origin "$BRANCH"'
+            - claude -p "review"
+`,
+		},
+		{
+			name: "git with a separate work tree cannot be judged",
+			file: custom + `            - git --git-dir=pr/.git --work-tree=pr fetch origin "$BRANCH"
+            - claude -p "review"
+`,
+			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "rule_skipped", Detail: "the agent's directory after an untrusted fetch cannot be judged"}},
+		},
+		{
+			name: "other git command with an untrusted value",
+			file: custom + `            - git remote add pr "https://bitbucket.example.com/$BRANCH.git" && git fetch pr
+            - claude -p "review"
+`,
+			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "rule_skipped", Detail: "a git command with an untrusted value cannot be judged"}},
+		},
+		{
+			name: "fetch inside eval",
+			file: custom + `            - eval "git fetch origin $BRANCH"
+            - claude -p "review"
+`,
+			want: []string{bbPath + ":10 fetch@9 pipeline=custom/ai-review step=review agent=claude source=custom_variable dir=null cmd=git fetch origin $BRANCH ref=$BRANCH"},
+		},
+		{
+			name: "command named by an untrusted value",
+			file: custom + `            - eval "$BRANCH"
+            - claude -p "review"
+`,
+			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "rule_skipped", Detail: "a command built from an untrusted value cannot be judged"}},
 		},
 		{
 			name: "agent in after-script after a fetch in script",
@@ -207,9 +274,47 @@ func TestBitbucketFetchCases(t *testing.T) {
 	}
 }
 
+// TestBitbucketFetchEmptyPhase: a step line without a phase starts in the
+// clone directory with no shell variable, like any other.
+func TestBitbucketFetchEmptyPhase(t *testing.T) {
+	t.Parallel()
+	in := fetchInput(t, `pipelines:
+  custom:
+    ai-review:
+      - variables:
+          - name: BRANCH
+      - step:
+          name: review
+          script:
+            - REF=$BRANCH
+            - git fetch origin "$REF"
+            - claude -p "review"
+`)
+	nodes := in.Nodes.Nodes()
+	for i := range nodes {
+		if nodes[i].Kind != model.KindCIStep {
+			continue
+		}
+		fields := slices.Clone(nodes[i].Fields)
+		for k := range fields {
+			if fields[k].Key == "phase" {
+				fields[k].Value = model.NewString("", "", model.Loc{})
+			}
+		}
+		nodes[i].Fields = fields
+	}
+	in.Nodes = model.NewIndex(nodes...)
+	out := dettest.Run(t, rules.BitbucketUntrustedFetch{}, in)
+	if len(out.Hits) != 1 || len(out.Unassessed) != 0 {
+		t.Errorf("got %d hits and %v, want 1 hit and nothing unassessed", len(out.Hits), out.Unassessed)
+	}
+}
+
 // TestBitbucketFetchEvidenceKeys: a hit carries exactly the evidence fields
-// of the catalogue entry of SCN-642, with the facts that are not in the
-// file reported as not assessed.
+// of the catalogue entry of SCN-642 (file, pipeline, step, fetch_command,
+// ref_expression, ref_source, allowed_values, api_caller, checkout_dir,
+// agent, repository_variables), with the facts that are not in the file
+// reported as not assessed.
 func TestBitbucketFetchEvidenceKeys(t *testing.T) {
 	t.Parallel()
 	out := dettest.Run(t, rules.BitbucketUntrustedFetch{}, fetchInput(t, `pipelines:
