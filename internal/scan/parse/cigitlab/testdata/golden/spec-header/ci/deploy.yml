@@ -1,0 +1,10 @@
+---
+spec:
+  inputs:
+    stage:
+      default: test
+...
+---
+deploy:
+  stage: $[[ inputs.stage ]]
+  script: ./deploy.sh

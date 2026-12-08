@@ -4,6 +4,7 @@
 package cigitlab
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io/fs"
@@ -123,19 +124,10 @@ func (l *loader) spend(n int) bool {
 // mapping merged over the included ones. stack holds the files being
 // loaded, the entry file first.
 func (l *loader) load(file string, data []byte, stack []string) (*parse.YAMLValue, bool) {
-	doc, diags := parse.YAML(l.ctx, parse.Input{Unit: l.in.Unit, Path: file, Data: data, MaxFileBytes: l.in.MaxFileBytes})
-	l.diags = append(l.diags, diags...)
-	if doc == nil {
-		// A file that ran into a limit has used the budget of the pipeline:
-		// no further include is read, so that includes cannot multiply it.
-		if slices.ContainsFunc(diags, func(d parse.Diagnostic) bool {
-			return d.Code == parse.CodeParseLimitExceeded || d.Code == parse.CodeParseTimeout
-		}) {
-			l.nodes = parse.MaxYAMLNodes
-		}
+	root, ok := l.document(file, data)
+	if !ok {
 		return nil, false
 	}
-	root := doc.Root
 	if root == nil || root.Kind == parse.YAMLNull {
 		root = &parse.YAMLValue{Kind: parse.YAMLMap}
 	}
@@ -172,6 +164,81 @@ func (l *loader) load(file string, data []byte, stack []string) (*parse.YAMLValu
 		acc = l.merge(acc, sub)
 	}
 	return l.merge(acc, root), true
+}
+
+// document parses one file and returns its top-level value. A file of two
+// documents whose first holds only spec: is a header and its content; the
+// content is the second document. Any other file of more than one document is
+// refused: its further documents would be dropped while the model is complete.
+func (l *loader) document(file string, data []byte) (*parse.YAMLValue, bool) {
+	in := parse.Input{Unit: l.in.Unit, Path: file, Data: data, MaxFileBytes: l.in.MaxFileBytes}
+	doc, diags := parse.YAML(l.ctx, in)
+	if i := slices.IndexFunc(diags, isMultiDocument); doc != nil && i >= 0 {
+		pos := parse.YAMLPos{Line: diags[i].Line}
+		diags = slices.DeleteFunc(diags, isMultiDocument)
+		h := doc.Root
+		content, found := afterHeader(data, h)
+		if !found {
+			l.diags = append(l.diags, diags...)
+			l.diags = append(l.diags, l.diag(parse.CodeParseError, file, pos, "more than one YAML document and the first is not a spec: header"))
+			return nil, false
+		}
+		in.Data = content
+		doc, diags = parse.YAML(l.ctx, in)
+		if i := slices.IndexFunc(diags, isMultiDocument); doc != nil && i >= 0 {
+			pos = parse.YAMLPos{Line: diags[i].Line}
+			l.diags = append(l.diags, slices.DeleteFunc(diags, isMultiDocument)...)
+			l.diags = append(l.diags, l.diag(parse.CodeParseError, file, pos, "more than one YAML document after the spec: header"))
+			return nil, false
+		}
+	}
+	l.diags = append(l.diags, diags...)
+	if doc == nil {
+		// A file that ran into a limit has used the budget of the pipeline:
+		// no further include is read, so that includes cannot multiply it.
+		if slices.ContainsFunc(diags, func(d parse.Diagnostic) bool {
+			return d.Code == parse.CodeParseLimitExceeded || d.Code == parse.CodeParseTimeout
+		}) {
+			l.nodes = parse.MaxYAMLNodes
+		}
+		return nil, false
+	}
+	return doc.Root, true
+}
+
+func isMultiDocument(d parse.Diagnostic) bool { return d.Code == parse.CodeYAMLMultiDocument }
+
+// afterHeader returns the document that follows the spec: header h of data,
+// with the lines before it blanked so that positions stay those of the file.
+// found is false when h is not a mapping of spec: alone. A document marker
+// at the start of a line cannot occur inside a value, so the first one after
+// the header's line ends the header.
+func afterHeader(data []byte, h *parse.YAMLValue) ([]byte, bool) {
+	if h == nil || h.Kind != parse.YAMLMap || len(h.Members) != 1 || h.Members[0].Name != "spec" {
+		return nil, false
+	}
+	for line, off := 1, 0; off < len(data); line++ {
+		next := len(data)
+		if end := bytes.IndexByte(data[off:], '\n'); end >= 0 {
+			next = off + end + 1
+		}
+		if line > h.Pos.Line {
+			switch s := data[off:next]; {
+			case marker(s, "---"):
+				return append(bytes.Repeat([]byte("\n"), line-1), data[off:]...), true
+			case marker(s, "..."):
+				return append(bytes.Repeat([]byte("\n"), line), data[next:]...), true
+			}
+		}
+		off = next
+	}
+	return nil, false
+}
+
+// marker reports whether line starts with the document marker m.
+func marker(line []byte, m string) bool {
+	rest, ok := bytes.CutPrefix(line, []byte(m))
+	return ok && (len(rest) == 0 || strings.ContainsRune(" \t\r\n", rune(rest[0])))
 }
 
 func count(v *parse.YAMLValue) int {

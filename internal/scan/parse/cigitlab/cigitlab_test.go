@@ -711,6 +711,58 @@ func TestParseFailureFailsClosed(t *testing.T) {
 	diff(t, "failing reader", refLines(pipelineNode(t, renderNodes(out))["includes"]), []string{"local|x.yml|<unknown>|false|unreadable"})
 }
 
+// A spec: header is a document of its own; the jobs are in the document after
+// it, in the entry file and in a local include. Any other file of more than
+// one document is refused rather than modelled from its first document.
+func TestSpecHeader(t *testing.T) {
+	t.Parallel()
+	out, opened := parseFixture(t, "spec-header")
+	nodes := renderNodes(out)
+	diff(t, "opened", opened, []string{"ci/deploy.yml"})
+	diff(t, "diagnostics", out.Diagnostics, []parse.Diagnostic(nil))
+	diff(t, "unparsed", out.Unparsed, []parse.Unparsed(nil))
+	p := pipelineNode(t, nodes)
+	diff(t, "pipeline complete", p["model_complete"], true)
+	diff(t, "includes", refLines(p["includes"]), []string{"local|/ci/deploy.yml|commit|true|"})
+	diff(t, "jobs", jobIDs(nodes), []string{"deploy", "build"})
+	diff(t, "build position", jobNode(t, nodes, "build")["position"], map[string]any{"line": float64(11), "column": float64(1)})
+	diff(t, "deploy position", jobNode(t, nodes, "deploy")["position"], map[string]any{"line": float64(8), "column": float64(1)})
+	diff(t, "deploy steps", stepLines(nodes, "deploy"), []string{"ci/deploy.yml|script|./deploy.sh"})
+
+	header := "spec:\n  inputs:\n    a:\n      default: x\n"
+	for _, tc := range []struct{ name, data string }{
+		{name: "two documents without a header", data: "a:\n  script: [echo]\n---\nb:\n  script: [echo SENSITIVE_MARKER]\n"},
+		{name: "header with jobs beside it", data: "spec:\n  inputs: {}\na:\n  script: [echo]\n---\nb:\n  script: [echo]\n"},
+		{name: "three documents", data: header + "---\na:\n  script: [echo]\n---\nb:\n  script: [echo SENSITIVE_MARKER]\n"},
+		{name: "unparsable content", data: header + "---\nb:\n  script: [echo SENSITIVE_MARKER\n"},
+	} {
+		out := parseText(tc.data)
+		diff(t, tc.name+": nodes", len(out.Nodes), 0)
+		diff(t, tc.name+": unparsed", out.Unparsed, []parse.Unparsed{{
+			Unit: testUnit, Path: entryFile, Kinds: []string{model.KindCIPipeline, model.KindCIJob, model.KindCIStep},
+		}})
+		if !slices.ContainsFunc(out.Diagnostics, func(d parse.Diagnostic) bool { return d.Code == parse.CodeParseError }) {
+			t.Errorf("%s: diagnostics = %+v, want a parse_error", tc.name, out.Diagnostics)
+		}
+		for _, d := range out.Diagnostics {
+			if strings.Contains(d.Message, "SENSITIVE_MARKER") {
+				t.Errorf("%s: diagnostic quotes the input: %+v", tc.name, d)
+			}
+		}
+	}
+
+	// A local include of two documents without a header is not resolved.
+	out = Parse(context.Background(), Input{
+		Unit: testUnit, Path: entryFile, Data: []byte("include: two.yml\nmain:\n  script: [echo]\n"),
+		ReadFile: func(context.Context, string, int64) ([]byte, error) {
+			return []byte("a:\n  script: [echo]\n---\nb:\n  script: [echo]\n"), nil
+		},
+	})
+	p = pipelineNode(t, renderNodes(out))
+	diff(t, "two-document include", refLines(p["includes"]), []string{"local|two.yml|<unknown>|false|parse_failed"})
+	diff(t, "two-document include: complete", p["model_complete"], false)
+}
+
 // A value that looks like a credential is redacted in the model.
 func TestSecretsAreRedacted(t *testing.T) {
 	t.Parallel()

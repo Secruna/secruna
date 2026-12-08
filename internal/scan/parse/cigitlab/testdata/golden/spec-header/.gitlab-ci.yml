@@ -1,0 +1,14 @@
+spec:
+  inputs:
+    environment:
+      default: staging
+---
+include:
+  - local: /ci/deploy.yml
+    inputs:
+      stage: deploy
+
+build:
+  stage: build
+  script:
+    - make build ENV=$[[ inputs.environment ]]
