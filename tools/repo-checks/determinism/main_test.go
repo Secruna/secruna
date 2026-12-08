@@ -6,6 +6,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -135,6 +137,60 @@ func TestPackRoundTrip(t *testing.T) {
 	}
 	if code, log := runTool(t.Context(), "compare", "dir="+a, "packed="+file); code != 0 {
 		t.Fatalf("compare exit %d, want 0:\n%s", code, log)
+	}
+}
+
+// TestPackComparesSARIFByHash: a pack carries no SARIF content, yet a SARIF
+// file that differs from the packed leg's recorded hash still fails.
+func TestPackComparesSARIFByHash(t *testing.T) {
+	bin := fakeBinary(t, "stable")
+	a := scanLeg(t, bin, t.TempDir())
+	code, packed := runTool(t.Context(), "pack", a)
+	if code != 0 {
+		t.Fatalf("pack exit %d: %s", code, packed)
+	}
+	var joined strings.Builder
+	for _, line := range strings.Split(strings.TrimSuffix(packed, "\n"), "\n") {
+		_, value, _ := strings.Cut(line, "=")
+		joined.WriteString(value)
+	}
+	file := filepath.Join(t.TempDir(), "leg.b64")
+	if err := os.WriteFile(file, []byte(joined.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files, err := unpack(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name := range files {
+		if strings.HasSuffix(name, hashOnlyExt) {
+			t.Errorf("the pack carries %s", name)
+		}
+	}
+
+	// b differs from a only in one SARIF file, with SHA256SUMS updated.
+	b := scanLeg(t, bin, t.TempDir())
+	sarif := filepath.Join(b, "corpus", "one.sarif")
+	old, err := os.ReadFile(sarif)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := append(old, ' ')
+	if err := os.WriteFile(sarif, changed, 0o600); err != nil { //nolint:gosec // G703: a file of the test's own temp leg
+		t.Fatal(err)
+	}
+	sums, err := os.ReadFile(filepath.Join(b, sumsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldSum, newSum := sha256.Sum256(old), sha256.Sum256(changed)
+	sums = bytes.Replace(sums, []byte(hex.EncodeToString(oldSum[:])+"  corpus/one.sarif"), []byte(hex.EncodeToString(newSum[:])+"  corpus/one.sarif"), 1)
+	if err := os.WriteFile(filepath.Join(b, sumsFile), sums, 0o600); err != nil { //nolint:gosec // G703: a file of the test's own temp leg
+		t.Fatal(err)
+	}
+	code, log := runTool(t.Context(), "compare", "dir="+b, "packed="+file)
+	if code != 1 || !strings.Contains(log, "first difference: corpus/one.sarif") || !strings.Contains(log, "compared by hash only") {
+		t.Fatalf("compare exit %d, want 1 naming corpus/one.sarif by hash:\n%s", code, log)
 	}
 }
 

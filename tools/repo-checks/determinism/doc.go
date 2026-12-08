@@ -12,7 +12,7 @@
 // differing fixture is printed with a unified diff of its JSON.
 //
 //	determinism scan -bin SECRUNA -work DIR -out DIR [-root DIR]
-//	determinism pack DIR              (base64 of a gzip tar of DIR, to stdout)
+//	determinism pack DIR              (base64 of a gzip tar of DIR, SARIF by hash only, to stdout)
 //	determinism compare NAME=PATH...  (PATH: a scan output directory or a pack file)
 //
 // Design: design notes, private: scan-engine §13.2 and §5.7; ADR 0026;

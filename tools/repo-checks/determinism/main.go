@@ -41,9 +41,14 @@ const (
 	maxPackBytes = 64 << 20
 	// maxDiffLines bounds the printed diff.
 	maxDiffLines = 400
-	// packChunks and chunkBytes size the step outputs of pack.
+	// packChunks and chunkBytes size the step outputs of pack. GitHub counts
+	// the outputs of a job in UTF-16, at most 1,048,576 bytes together, so the
+	// chunks hold at most 480,000 characters (960,000 bytes).
 	packChunks = 8
-	chunkBytes = 120000
+	chunkBytes = 60000
+	// hashOnlyExt names the files a pack carries by hash only: the SARIF of a
+	// fixture renders the same findings as its JSON, which the pack carries.
+	hashOnlyExt = ".sarif"
 )
 
 func main() {
@@ -327,7 +332,8 @@ func truncate(s string, n int) string {
 	return s
 }
 
-// leg is the output of one scan run: the recorded hashes and the files.
+// leg is the output of one scan run: the recorded hashes and the files. A
+// leg read from a pack has no content for its hashOnlyExt files.
 type leg struct {
 	name  string
 	sums  map[string]string
@@ -338,6 +344,7 @@ type leg struct {
 // every file listed in SHA256SUMS is present with its recorded hash.
 func loadLeg(name, p string) (leg, error) {
 	l := leg{name: name, sums: map[string]string{}, files: map[string][]byte{}}
+	packed := false
 	fi, err := os.Stat(p) //nolint:gosec // G703: a leg path given by the operator of this build tool
 	switch {
 	case err != nil:
@@ -361,6 +368,7 @@ func loadLeg(name, p string) (leg, error) {
 		if l.files, err = unpack(p); err != nil {
 			return l, fmt.Errorf("%s: %w", p, err)
 		}
+		packed = true
 	}
 	for _, line := range strings.Split(strings.TrimSpace(string(l.files[sumsFile])), "\n") {
 		sum, file, ok := strings.Cut(line, "  ")
@@ -368,6 +376,11 @@ func loadLeg(name, p string) (leg, error) {
 			return l, fmt.Errorf("%s: %s: malformed line %q", name, sumsFile, truncate(line, 100))
 		}
 		data, present := l.files[file]
+		if !present && packed && strings.HasSuffix(file, hashOnlyExt) {
+			// Compared by its recorded hash only (pack).
+			l.sums[file] = sum
+			continue
+		}
 		got := sha256.Sum256(data)
 		if !present || hex.EncodeToString(got[:]) != sum {
 			return l, fmt.Errorf("%s: %s is missing or does not match its recorded hash", name, file)
@@ -436,13 +449,20 @@ func compare(args []string, stdout io.Writer) (int, error) {
 	}
 	w.Printf("determinism: first difference: %s (fixture %s) between %s and %s\n", first,
 		strings.TrimSuffix(first, path.Ext(first)), legs[0].name, legs[other].name)
+	_, have0 := legs[0].files[first]
+	_, haveOther := legs[other].files[first]
+	if !have0 || !haveOther {
+		w.Printf("determinism: %s is compared by hash only (a pack carries no %s content); scan the fixture on both systems to see the difference\n", first, hashOnlyExt)
+		return kit.ExitViolation, w.Err()
+	}
 	w.Printf("%s", unifiedDiff(legs[0].name+"/"+first, legs[other].name+"/"+first, legs[0].files[first], legs[other].files[first]))
 	return kit.ExitViolation, w.Err()
 }
 
-// pack writes the base64 of a gzip tar of SHA256SUMS and the files it lists
-// as GitHub step outputs pack_1 to pack_<packChunks>, at most chunkBytes each:
-// a job output holds at most 1 MB, and one environment variable of the
+// pack writes the base64 of a gzip tar of SHA256SUMS and the files it lists,
+// except the hashOnlyExt files whose hashes SHA256SUMS records, as GitHub step
+// outputs pack_1 to pack_<packChunks>, at most chunkBytes each: the outputs of
+// a job hold at most 1 MiB in UTF-16, and one environment variable of the
 // comparing job at most 128 KiB on Linux. The comparing job concatenates them.
 func pack(dir string, stdout io.Writer) error {
 	l, err := loadLeg(dir, dir)
@@ -454,6 +474,7 @@ func pack(dir string, stdout io.Writer) error {
 	zw := gzip.NewWriter(enc)
 	tw := tar.NewWriter(zw)
 	names := append([]string{sumsFile}, slices.Sorted(maps.Keys(l.sums))...)
+	names = slices.DeleteFunc(names, func(n string) bool { return strings.HasSuffix(n, hashOnlyExt) })
 	for _, name := range names {
 		data := l.files[name]
 		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: int64(len(data))}); err != nil {
