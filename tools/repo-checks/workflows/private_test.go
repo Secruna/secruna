@@ -61,6 +61,36 @@ func TestPrivateModeRefusesTrustAnchorWritesAndGeneratedReleaseKeys(t *testing.T
 	}
 }
 
+// TestModeSelectedEgress: one harden-runner step may carry both lists, selected by the
+// release mode; public hosts are accepted in its public list only, and any other form of
+// a public host in a step without the public condition is still refused.
+func TestModeSelectedEgress(t *testing.T) {
+	step := func(endpoints string) string {
+		return goodRelease + "  extra:\n    runs-on: ubuntu-24.04\n    steps:\n      - name: egress\n" +
+			"        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4\n" +
+			"        with:\n          egress-policy: block\n          allowed-endpoints: \"" + endpoints + "\"\n"
+	}
+	for endpoints, want := range map[string]bool{
+		"${{ vars.RELEASE_MODE == 'public' && 'github.com:443 ghcr.io:443 fulcio.sigstore.dev:443' || 'github.com:443' }}": false,
+		"${{ vars.RELEASE_MODE == 'public' && 'github.com:443' || 'github.com:443 ghcr.io:443' }}":                         true,
+		"${{ vars.RELEASE_MODE != 'public' && 'github.com:443' || 'github.com:443 ghcr.io:443' }}":                         true,
+		"${{ vars.RELEASE_MODE == 'public' && 'ghcr.io:443' || 'github.com:443' }} rekor.sigstore.dev:443":                 true,
+		"github.com:443 ghcr.io:443": true,
+		"github.com:443":             false,
+	} {
+		refused := false
+		for _, v := range workflows.Check("release.yml", step(endpoints), nil) {
+			refused = refused || strings.HasPrefix(v.Rule, "W13 ")
+		}
+		if refused != want {
+			t.Errorf("allowed-endpoints %q: refused=%v, want %v", endpoints, refused, want)
+		}
+	}
+	if pub, priv, ok := workflows.ModeEgress("${{ vars.RELEASE_MODE == 'public' && 'a:443 b:443' || 'a:443' }}"); !ok || pub != "a:443 b:443" || priv != "a:443" {
+		t.Errorf("ModeEgress = %q, %q, %v", pub, priv, ok)
+	}
+}
+
 type (
 	modeWorkflow struct {
 		Jobs map[string]modeJob `yaml:"jobs"`
@@ -299,6 +329,9 @@ func TestPrivateModeJobAndStepPlan(t *testing.T) {
 				if strings.HasPrefix(step.Uses, "step-security/harden-runner@") {
 					sawPrivateEgress = true
 					endpoints := fmt.Sprint(step.With["allowed-endpoints"])
+					if _, private, ok := workflows.ModeEgress(endpoints); ok {
+						endpoints = private
+					}
 					for _, host := range forbiddenHosts {
 						if strings.Contains(endpoints, host) {
 							t.Errorf("release private egress allows forbidden host %s", host)

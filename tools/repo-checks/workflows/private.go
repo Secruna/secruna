@@ -30,7 +30,21 @@ var (
 	verifierFlag = regexp.MustCompile(`(?:^|\s)--?cosign(?:=|\s+)(\S*)`)
 	// The directory of the trust anchor, entered or named as a destination.
 	anchorDirectory = regexp.MustCompile(`(?:^|[\s;&|(="'])(?:\./release/?|release/)["']?(?:$|[\s;&|)])|\b(?:cd|pushd)\s+["']?(?:\./)?release\b|-C\s+["']?(?:\./)?release\b`)
+	// The egress list of a harden-runner step that serves both release modes: the public list,
+	// then the private one. An action's pre step ignores the step's if, so one step per mode
+	// would install the first step's list in both modes.
+	modeEgress = regexp.MustCompile(`^\$\{\{ vars\.RELEASE_MODE == 'public' && '([^']+)' \|\| '([^']+)' \}\}$`)
 )
+
+// ModeEgress splits a harden-runner allowed-endpoints value of the form
+// ${{ vars.RELEASE_MODE == 'public' && '<public>' || '<private>' }} into its two lists.
+func ModeEgress(value string) (public, private string, ok bool) {
+	m := modeEgress.FindStringSubmatch(strings.TrimSpace(value))
+	if m == nil {
+		return "", "", false
+	}
+	return m[1], m[2], true
+}
 
 const (
 	privateCheck  = "if [ ! -s release/cosign.pub ]; then"
@@ -112,7 +126,19 @@ func checkReleaseMode(content string, report func(int, string, string)) {
 				report(node.Line, RulePrivate, "release mode cannot be checked: invalid step")
 				continue
 			}
-			public := publicChannel.MatchString(nodeText(node))
+			text := nodeText(node)
+			// A mode-selected egress list: only its public list may name public hosts.
+			if strings.HasPrefix(step.Uses, "step-security/harden-runner@") && strings.TrimSpace(step.If) == "" {
+				var with struct {
+					AllowedEndpoints string `yaml:"allowed-endpoints"`
+				}
+				if withNode := mappingValue(node, "with"); withNode != nil && withNode.Decode(&with) == nil {
+					if publicList, _, ok := ModeEgress(with.AllowedEndpoints); ok {
+						text = strings.Replace(text, publicList, "", 1)
+					}
+				}
+			}
+			public := publicChannel.MatchString(text)
 			inPrivate := strings.TrimSpace(step.If) == "" || privateOnly(step.If)
 			if key, ok := step.Env["COSIGN_PRIVATE_KEY"]; ok && key != "${{ secrets.COSIGN_PRIVATE_KEY }}" {
 				report(node.Line, RulePrivate, "COSIGN_PRIVATE_KEY comes only from the secret of the environment release")
@@ -207,6 +233,16 @@ func checkReleaseMode(content string, report func(int, string, string)) {
 			}
 		}
 	}
+}
+
+// mappingValue returns the value of key in a mapping node, or nil.
+func mappingValue(node yaml.Node, key string) *yaml.Node {
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Value == key {
+			return node.Content[i+1]
+		}
+	}
+	return nil
 }
 
 func nodeText(node yaml.Node) string {
