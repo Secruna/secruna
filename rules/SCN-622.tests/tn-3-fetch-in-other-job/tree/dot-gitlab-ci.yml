@@ -1,0 +1,16 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# The fetch and the agent are in different jobs, each with its own checkout.
+prepare:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "web"
+  script:
+    - git fetch origin "refs/merge-requests/$MR_IID/head"
+    - git checkout FETCH_HEAD
+    - npm ci
+
+ai-review:
+  image: node:20
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "web"
+  script:
+    - claude -p "Review the default branch."

@@ -1,0 +1,2 @@
+description: "The branch-only agent job is not assessed, not 'no finding': its pipeline sources are not derived from the file."
+expected_not_assessed: ["SCN-621 .gitlab-ci.yml: rule_skipped"]

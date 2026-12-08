@@ -2,7 +2,7 @@
 
 # Scan rules
 
-49 built-in rules. See also [What Scan cannot see](../limits.md).
+51 built-in rules. See also [What Scan cannot see](../limits.md).
 
 | Rule | Title | Target | Default severity | OWASP ASI |
 |---|---|---|---|---|
@@ -44,6 +44,8 @@
 | [SCN-607](SCN-607.md) | Agent job has no explicit or an excessive token scope | gha | medium | ASI03 |
 | [SCN-608](SCN-608.md) | Additional secrets exposed to the agent | gha | high | ASI03 |
 | [SCN-609](SCN-609.md) | Agent output may publish secrets | gha | medium | ASI03 |
+| [SCN-621](SCN-621.md) | Agent job reachable from a merge request or trigger pipeline | gitlab-ci | high | ASI01, ASI03 |
+| [SCN-622](SCN-622.md) | Merge request code fetched before the agent runs in a pipeline it does not configure | gitlab-ci | high | ASI01, ASI05 |
 | [SCN-642](SCN-642.md) | Unmerged pull-request code fetched before the agent runs | bitbucket-pipelines | high | ASI01, ASI05 |
 | [SCN-644](SCN-644.md) | Untrusted text in the agent prompt or a shell command | bitbucket-pipelines | high | ASI01 |
 | [SCN-701](SCN-701.md) | Agent hook or helper downloads and executes code, or reads credentials | repo | critical | ASI05 |

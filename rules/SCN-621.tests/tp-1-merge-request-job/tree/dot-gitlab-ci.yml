@@ -1,0 +1,23 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# Merge request pipelines reach the agent job; the branch-only agent job has
+# pipeline sources the model does not derive, so it is not assessed.
+ai-review:
+  image: node:20
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  id_tokens:
+    CLOUD_TOKEN:
+      aud: https://sts.example.com
+  variables:
+    DEPLOY_KEY: $DEPLOY_KEY_PROD
+    REVIEW_BRANCH: $CI_DEFAULT_BRANCH
+  script:
+    - npm install -g @anthropic-ai/claude-code@1.0.0
+    - claude -p "Review the merge request and list risky edits."
+
+docs-refresh:
+  image: node:20
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  script:
+    - claude -p "Update the documentation index."

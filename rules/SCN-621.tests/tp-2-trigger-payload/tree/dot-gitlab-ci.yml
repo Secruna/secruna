@@ -1,0 +1,9 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# A webhook relays issue text into a trigger pipeline as TRIGGER_PAYLOAD.
+ai-triage:
+  image: node:20
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "trigger"
+  script:
+    - ISSUE_TEXT=$(jq -r .object_attributes.description "$TRIGGER_PAYLOAD")
+    - codex exec "Triage this issue and propose labels."

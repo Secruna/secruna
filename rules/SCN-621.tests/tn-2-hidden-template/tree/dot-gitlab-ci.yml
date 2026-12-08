@@ -1,0 +1,13 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# The agent call is only in a hidden template that no job extends.
+.ai-review:
+  script:
+    - claude -p "Review the merge request."
+
+test:
+  image: node:20
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - npm ci
+    - npm test

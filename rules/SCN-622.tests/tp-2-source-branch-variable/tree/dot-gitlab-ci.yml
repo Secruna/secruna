@@ -1,0 +1,12 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# before_script and script run in one shell: the checkout carries over.
+ai-fix:
+  image: node:20
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+  before_script:
+    - git fetch origin "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME"
+    - git checkout FETCH_HEAD
+  script:
+    - codex exec "Fix the failing tests."

@@ -140,10 +140,44 @@ type untrustedFetch struct {
 	dir      string // relative to the clone directory; "" when unknown
 }
 
+// fetchSpec is what differs between the platforms whose jobs the fetch
+// walk reads.
+type fetchSpec struct {
+	// named is the source of an untrusted variable, "" for any other.
+	named func(name string) string
+	// subst marks a command substitution whose output is untrusted (source
+	// substSource); literal marks an untrusted word anywhere (source
+	// literalSource). An empty marker matches nothing.
+	subst, substSource     string
+	literal, literalSource string
+	// shell names the shell a phase runs in: phases with the same shell
+	// share their directory and variables.
+	shell func(phase string) string
+	// hit builds the hit of an agent call after the fetch f.
+	hit func(j *fetchJob, n model.Node, i int, line Location, agent string, f untrustedFetch) DetectHit
+}
+
+// bitbucketFetchSpec reads custom-pipeline variables and the pull-request
+// API; script and after-script are separate shells.
+func bitbucketFetchSpec(custom []string) fetchSpec {
+	return fetchSpec{
+		named: func(name string) string {
+			if slices.Contains(custom, name) {
+				return refSourceCustom
+			}
+			return ""
+		},
+		subst: prAPIResource, substSource: refSourcePRAPI,
+		shell: func(phase string) string { return phase },
+		hit:   (*fetchJob).bitbucketHit,
+	}
+}
+
 // fetchJob is the state of one step (ci_job) while its lines are walked.
 type fetchJob struct {
 	job     model.Value
-	custom  []string // custom-pipeline variables
+	spec    fetchSpec
+	base    map[string]string // shell variables every shell of the job starts with
 	vars    map[string]string
 	cwd     string // "" when unknown
 	phase   string
@@ -170,12 +204,13 @@ func (BitbucketUntrustedFetch) Detect(ctx context.Context, in DetectInput) (Dete
 			return DetectOutput{}, err
 		}
 		file, _, _ := strings.Cut(k, "\x00")
-		j := &fetchJob{job: jobs[k], cwd: ".", vars: map[string]string{}}
-		env, _ := j.job.Get("reachable_variables")
-		custom, _ := env.Get("env")
-		for _, m := range custom.Members() {
-			j.custom = append(j.custom, m.Key)
+		env, _ := jobs[k].Get("reachable_variables")
+		vars, _ := env.Get("env")
+		var custom []string
+		for _, m := range vars.Members() {
+			custom = append(custom, m.Key)
 		}
+		j := &fetchJob{job: jobs[k], cwd: ".", vars: map[string]string{}, spec: bitbucketFetchSpec(custom)}
 		out.Hits = append(out.Hits, j.walk(nodes, byJob[k], clis)...)
 		if j.reason != "" {
 			out.Unassessed = append(out.Unassessed, Unassessed{Path: file, Reason: j.reason, Detail: j.detail})
@@ -203,15 +238,16 @@ func (j *fetchJob) unassessed(reason, detail string) {
 	}
 }
 
-// walk reads the lines of one step. script and after-script are separate
-// shells: each starts in the clone directory with no shell variable, while
-// the files a fetch wrote stay.
+// walk reads the lines of one step. Each shell (spec.shell) starts in the
+// clone directory with the base variables, while the files a fetch wrote
+// stay.
 func (j *fetchJob) walk(nodes []model.Node, steps []int, clis []agentCLI) []DetectHit {
 	var hits []DetectHit
 	for _, i := range steps {
 		root := nodes[i].Root()
-		if phase := stringAt(root, "phase"); phase != j.phase {
+		if phase := j.spec.shell(stringAt(root, "phase")); phase != j.phase {
 			j.phase, j.cwd, j.vars = phase, ".", map[string]string{}
+			maps.Copy(j.vars, j.base)
 		}
 		if pipe, _ := root.Get("pipe"); pipe.Kind() != model.KindNull {
 			if len(j.fetches) > 0 {
@@ -329,7 +365,7 @@ func (j *fetchJob) agentCall(n model.Node, i int, line Location, agent string) (
 	}
 	for _, f := range j.fetches {
 		if f.dir != "" && j.cwd != "" && f.dir == j.cwd {
-			return j.hit(n, i, line, agent, f), true
+			return j.spec.hit(j, n, i, line, agent, f), true
 		}
 	}
 	if len(j.fetches) > 0 && (j.cwd == "" || slices.ContainsFunc(j.fetches, func(f untrustedFetch) bool { return f.dir == "" })) {
@@ -386,9 +422,10 @@ func (j *fetchJob) git(line Location, seg string, args []string) {
 	j.fetches = append(j.fetches, untrustedFetch{loc: line, cmd: strings.TrimSpace(seg), ref: ref, source: src, dir: dir})
 }
 
-// taint returns the first expression of text whose value comes from a
-// custom-pipeline variable, a shell variable that holds such a value, or a
-// command substitution that reads the pull-request API, with its source.
+// taint returns the first expression of text whose value is untrusted (an
+// untrusted variable of the spec, a shell variable that holds such a value,
+// a command substitution or a word with the spec's marker), with its
+// source.
 func (j *fetchJob) taint(text string) (expr, source string) {
 	at := -1
 	for _, m := range shell().varRef.FindAllStringSubmatchIndex(text, -1) {
@@ -399,22 +436,43 @@ func (j *fetchJob) taint(text string) (expr, source string) {
 			name = text[m[4]:m[5]] // $NAME
 		}
 		src := j.vars[name]
-		if slices.Contains(j.custom, name) {
-			src = refSourceCustom
+		if s := j.spec.named(name); s != "" {
+			src = s
 		}
 		if src != "" {
 			at, expr, source = m[0], text[m[0]:m[1]], src
 			break
 		}
 	}
-	s, e := substitution(text, prAPIResource)
-	if bs, be := backticks(text, prAPIResource); bs >= 0 && (s < 0 || bs < s) {
-		s, e = bs, be
+	if j.spec.subst != "" {
+		s, e := substitution(text, j.spec.subst)
+		if bs, be := backticks(text, j.spec.subst); bs >= 0 && (s < 0 || bs < s) {
+			s, e = bs, be
+		}
+		if s >= 0 && (at < 0 || s < at) {
+			at, expr, source = s, text[s:e], j.spec.substSource
+		}
 	}
-	if s >= 0 && (at < 0 || s < at) {
-		expr, source = text[s:e], refSourcePRAPI
+	if s, e := markedWord(text, j.spec.literal); s >= 0 && (at < 0 || s < at) {
+		expr, source = text[s:e], j.spec.literalSource
 	}
 	return expr, source
+}
+
+// markedWord returns the bounds of the first word of text that contains
+// marker, or -1; words end at blanks and quotes.
+func markedWord(text, marker string) (int, int) {
+	k := strings.Index(text, marker)
+	if marker == "" || k < 0 {
+		return -1, -1
+	}
+	const stops = " \t\n\"'`;"
+	s := strings.LastIndexAny(text[:k], stops) + 1
+	e := len(text)
+	if n := strings.IndexAny(text[k:], stops); n >= 0 {
+		e = k + n
+	}
+	return s, e
 }
 
 // backticks returns the bounds of the first `…` of text that contains
@@ -467,8 +525,9 @@ func substitution(text, marker string) (int, int) {
 	}
 }
 
-// hit is the hit of the agent call of the step node n (position i) after f.
-func (j *fetchJob) hit(n model.Node, i int, line Location, agent string, f untrustedFetch) DetectHit {
+// bitbucketHit is the hit of the agent call of the step node n (position
+// i) after f.
+func (j *fetchJob) bitbucketHit(n model.Node, i int, line Location, agent string, f untrustedFetch) DetectHit {
 	str := func(s string) model.Value { return model.NewString(s, "", model.Loc{}) }
 	root := n.Root()
 	step := cmp.Or(stringAt(j.job, "name"), stringAt(root, "job"))

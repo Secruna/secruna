@@ -21,6 +21,7 @@ import (
 	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/parse"
 	"github.com/secruna/secruna/internal/scan/parse/cibitbucket"
+	"github.com/secruna/secruna/internal/scan/parse/cigitlab"
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/pkg/mcpid"
 )
@@ -71,9 +72,10 @@ func scanUnits(ctx context.Context, work string, cfg caseConfig) ([]caseUnit, er
 		}
 		idx := gitindex.Load(ctx, u.Root)
 		var rows []discover.Row
-		// The engine does not read Bitbucket Pipelines files yet; the
-		// harness does, so that the draft rules over them can be tested.
-		for _, r := range append(discover.Table(), discover.BitbucketCIRows()...) {
+		// The engine does not read Bitbucket Pipelines or GitLab CI files
+		// yet; the harness does, so that the draft rules over them can be
+		// tested.
+		for _, r := range slices.Concat(discover.Table(), discover.BitbucketCIRows(), discover.GitLabCIRows()) {
 			if r.Base == discover.BaseRepo {
 				rows = append(rows, r)
 			}
@@ -324,6 +326,13 @@ func modelUnit(ctx context.Context, ui parse.UnitInput, files []candidate, works
 		}
 		if fi.Parsed && fi.Client == cibitbucket.Client {
 			add(cibitbucket.Parse(ctx, cibitbucket.Input{Unit: ui.ID, Path: fi.Path, Data: fi.Data}))
+		}
+		if fi.Parsed && fi.Client == cigitlab.Client {
+			in := cigitlab.Input{Unit: ui.ID, Path: fi.Path, Data: fi.Data}
+			if read != nil {
+				in.ReadFile = func(_ context.Context, name string, limit int64) ([]byte, error) { return read(name, limit) }
+			}
+			add(cigitlab.Parse(ctx, in))
 		}
 	}
 	cmds := parse.ModelCommands(ctx, ui, parse.CommandInput{Nodes: slices.Clone(ru.Nodes), ReadFile: read})

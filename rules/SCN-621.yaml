@@ -1,0 +1,86 @@
+schema: secruna.rule/v1
+id: SCN-621
+version: 1
+title: Agent job reachable from a merge request or trigger pipeline
+target: gitlab-ci
+priority: should
+release: scan-0.2
+# Draft: platform facts not yet verified against the vendor documentation; runs only with --experimental.
+status: experimental
+asi: [ASI01, ASI03]
+tags: [gitlab-ci]
+confidence: low
+severity:
+  default: high
+  cases:
+    - id: relayed
+      when: { evidence: /relayed, equals: true }
+      severity: critical
+      note: "The job reads text that a webhook or bot relayed (TRIGGER_PAYLOAD or AI_FLOW_*): whoever writes that text reaches the agent, and the file shows no gate on who that is."
+    - id: fork-gate
+      when: { evidence: /fork_gate, equals: true }
+      severity: medium
+      note: "A condition on the merge request's source project keeps fork merge requests out; only members reach the job."
+requires:
+  inputs: [local_filesystem]
+description:
+  checks: >-
+    A job of .gitlab-ci.yml whose script, before_script or after_script calls an agent CLI and that merge
+    request pipelines reach (its rules, only, except or workflow rules name merge requests), or that reads
+    text a webhook or bot relayed (TRIGGER_PAYLOAD, AI_FLOW_INPUT, AI_FLOW_CONTEXT or AI_FLOW_EVENT). An
+    agent job whose pipeline sources Scan cannot derive from the file is reported as not assessed.
+  rationale: >-
+    A merge request pipeline of a fork can run in the parent project with the parent's unprotected
+    variables, runners and the starting member's job token, and a relayed pipeline runs for whoever wrote
+    the relayed text. The agent then reads contributor text while it holds those credentials.
+  false_positives: >-
+    A project that has switched off fork pipelines in the parent project, a setting the file does not show.
+    A relay that starts the pipeline only for authors with the Developer role is outside the file. A
+    condition that names merge requests only to exclude them still counts as reaching them.
+remediation: >-
+  Do not run an agent with credentials in a job that merge request or trigger pipelines reach. Add a rule that
+  excludes merge requests from forks, keep secrets in protected variables, switch off fork pipelines in the
+  parent project if you do not review every fork change first, and let the agent job produce output that a
+  separate job acts on. If a webhook or bot relays issues, comments or mentions into a pipeline, let it start
+  the agent only for authors with the Developer role, and give that job no secrets beyond the model
+  credential.
+references:
+  - title: "GitLab Docs: merge request pipelines and pipelines for forks"
+    url: https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/
+    kind: vendor
+  - title: "GitLab Docs: trigger pipelines with the API"
+    url: https://docs.gitlab.com/ci/triggers/
+    kind: vendor
+  - title: "Claude Code in GitLab CI/CD"
+    url: https://code.claude.com/docs/en/gitlab-ci-cd
+    kind: vendor
+match:
+  detector: gitlab_agent_exposure
+  params:
+    agent_clis: gha_agent_clis
+report:
+  message: "Agent {{agent}} in job \"{{job}}\" of {{file}} is reachable from pipelines {{sources}} (relayed: {{relayed}}, fork gate: {{fork_gate}})."
+  location: detector
+  evidence:
+    file: { from: "detector", description: "pipeline file path", upload: true }
+    job: { from: "detector", upload: true }
+    sources: { from: "detector", upload: true }
+    agent: { from: "detector", upload: true }
+    relayed: { from: "detector", fn: bool, upload: true }
+    relay_variables: { from: "detector" }
+    fork_gate: { from: "detector", fn: bool }
+    id_tokens: { from: "detector" }
+    secrets: { from: "detector" }
+    variables_referenced: { from: "detector" }
+    settings_variables: { from: "detector" }
+    fork_pipelines_in_parent: { from: "detector" }
+    relay_gate: { from: "detector" }
+  fingerprint:
+    discriminator: "{{job}}|{{agent}}"
+tests:
+  - { case: tp-1-merge-request-job, kind: true_positive, description: "merge request job runs claude -p with an ID token; a branch-only agent job is not assessed" }
+  - { case: tp-2-trigger-payload, kind: true_positive, description: "job reads TRIGGER_PAYLOAD and runs codex exec: relayed, critical" }
+  - { case: tp-3-fork-gate, kind: true_positive, description: "merge request job with a source-project condition is medium" }
+  - { case: tn-1-no-agent-call, kind: true_negative, description: "merge request job installs the agent CLI and prints its version, but never runs it" }
+  - { case: tn-2-hidden-template, kind: true_negative, description: "agent call only in a hidden template that no job extends" }
+  - { case: tn-3-relay-without-agent, kind: true_negative, description: "a job reads TRIGGER_PAYLOAD but runs no agent; the merge request job runs only tests" }

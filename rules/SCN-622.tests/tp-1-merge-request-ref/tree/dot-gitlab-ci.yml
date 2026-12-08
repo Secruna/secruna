@@ -1,0 +1,10 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# A web pipeline fetches a merge request's head and runs the agent in it.
+ai-review:
+  image: node:20
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "web"
+  script:
+    - git fetch origin "refs/merge-requests/$MR_IID/head"
+    - git checkout FETCH_HEAD
+    - claude -p "Review the merge request."

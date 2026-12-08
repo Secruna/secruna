@@ -1,0 +1,12 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# A relayed mention names a branch; it is cloned into work/ and the agent is
+# started there.
+ai-mention:
+  image: node:20
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "trigger"
+  script:
+    - BRANCH=$(jq -r .merge_request.source_branch "$TRIGGER_PAYLOAD")
+    - git clone --depth 1 --branch "$BRANCH" "$CI_REPOSITORY_URL" work
+    - cd work
+    - claude -p "Answer the mention."

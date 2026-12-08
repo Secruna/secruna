@@ -1,0 +1,10 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# The agent runs before the merge request ref is fetched.
+ai-review:
+  image: node:20
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+  script:
+    - claude -p "Summarise the open work."
+    - git fetch origin "refs/merge-requests/$MR_IID/head"
+    - git diff --stat FETCH_HEAD

@@ -208,7 +208,22 @@ func TestLoadTimeCheckTargetBlocks(t *testing.T) {
 	if err := load("SCN-640", "gha", "scan-0.1"); err != nil {
 		t.Errorf("SCN-640 with target gha: %v", err)
 	}
-	for _, tc := range [][2]string{{"SCN-642", "gha"}, {"SCN-602", "bitbucket-pipelines"}, {"SCN-640", "bitbucket-pipelines"}} {
+	// SCN-621 to SCN-629 are the GitLab CI family of block 6.
+	if err := load("SCN-622", "gitlab-ci", "scan-0.2"); err != nil {
+		t.Errorf("SCN-622 with target gitlab-ci: %v", err)
+	}
+	if err := load("SCN-620", "gha", "scan-0.1"); err != nil {
+		t.Errorf("SCN-620 with target gha: %v", err)
+	}
+	for _, tc := range [][2]string{
+		{"SCN-642", "gha"},
+		{"SCN-602", "bitbucket-pipelines"},
+		{"SCN-640", "bitbucket-pipelines"},
+		{"SCN-621", "gha"},
+		{"SCN-601", "gitlab-ci"},
+		{"SCN-620", "gitlab-ci"},
+		{"SCN-642", "gitlab-ci"},
+	} {
 		if err := load(tc[0], tc[1], "scan-0.1"); !errors.As(err, &ve) || ve.Check != CheckTarget {
 			t.Errorf("%s with target %s: error %v, want check %s", tc[0], tc[1], err, CheckTarget)
 		}

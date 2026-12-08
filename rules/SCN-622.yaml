@@ -1,0 +1,75 @@
+schema: secruna.rule/v1
+id: SCN-622
+version: 1
+title: Merge request code fetched before the agent runs in a pipeline it does not configure
+target: gitlab-ci
+priority: should
+release: scan-0.2
+# Draft: platform facts not yet verified against the vendor documentation; runs only with --experimental.
+status: experimental
+asi: [ASI01, ASI05]
+tags: [gitlab-ci, taint]
+confidence: low
+severity:
+  default: high
+  cases:
+    - id: relayed
+      when: { evidence: /relayed, equals: true }
+      severity: critical
+      note: "The job reads text that a webhook or bot relayed (TRIGGER_PAYLOAD or AI_FLOW_*): whoever writes that text chooses the code the agent runs in."
+requires:
+  inputs: [local_filesystem]
+description:
+  checks: >-
+    A job of .gitlab-ci.yml runs git fetch, git checkout, git switch, git reset, git pull or git clone with
+    refs/merge-requests/<iid>/head, $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME, $CI_MERGE_REQUEST_SOURCE_BRANCH_SHA,
+    $CI_EXTERNAL_PULL_REQUEST_SOURCE_BRANCH_NAME, or a value read from TRIGGER_PAYLOAD or an AI_FLOW_*
+    variable, into the directory in which an agent CLI of the same job is started later.
+  rationale: >-
+    In a push, schedule, web, api or trigger pipeline the configuration is that of the ref a member or a
+    relay chose. Fetching a merge request's files into the agent's directory loads the contributor's agent
+    settings, AGENTS.md and scripts into a job that holds the project's variables and job token.
+  false_positives: >-
+    A fetch into a separate directory that the agent is not started in is not matched. Scan cannot tell from
+    the model whether a job runs only in merge request pipelines, where the contributor already controls
+    every file; such a job is matched too.
+remediation: >-
+  Start the agent in a checkout of the protected branch. If it must read the merge request's files, fetch them
+  into a separate directory and pass that directory as data, and give that job no protected variables or ID
+  tokens.
+references:
+  - title: "Microsoft: Securing CI/CD in an agentic world (Claude Code GitHub Action)"
+    url: https://www.microsoft.com/en-us/security/blog/2026/06/05/securing-ci-cd-in-agentic-world-claude-code-github-action-case/
+    kind: incident
+  - title: "GitLab Docs: predefined CI/CD variables"
+    url: https://docs.gitlab.com/ci/variables/predefined_variables/
+    kind: vendor
+  - title: "GitLab Docs: trigger pipelines with the API"
+    url: https://docs.gitlab.com/ci/triggers/
+    kind: vendor
+match:
+  detector: gitlab_untrusted_fetch
+  params:
+    agent_clis: gha_agent_clis
+report:
+  message: "Job \"{{job}}\" of {{file}} fetches merge request code ({{ref_expression}}) into the directory of the agent {{agent}} before it runs."
+  location: detector
+  evidence:
+    file: { from: "detector", description: "pipeline file path", upload: true }
+    job: { from: "detector", upload: true }
+    sources: { from: "detector", upload: true }
+    relayed: { from: "detector", fn: bool, upload: true }
+    fetch_command: { from: "detector", fn: redact, max_length: 200 }
+    ref_expression: { from: "detector", fn: redact, max_length: 200 }
+    checkout_dir: { from: "detector" }
+    agent: { from: "detector", upload: true }
+    relay_gate: { from: "detector" }
+  fingerprint:
+    discriminator: "{{job}}|{{agent}}"
+tests:
+  - { case: tp-1-merge-request-ref, kind: true_positive, description: "web pipeline: git fetch of refs/merge-requests/<iid>/head, checkout, then claude -p" }
+  - { case: tp-2-source-branch-variable, kind: true_positive, description: "the source branch variable is fetched and checked out before codex exec" }
+  - { case: tp-3-trigger-payload, kind: true_positive, description: "a branch read from TRIGGER_PAYLOAD is cloned into work/ and the agent started there: relayed, critical" }
+  - { case: tn-1-separate-directory, kind: true_negative, description: "the source branch is cloned into mr-src/ and the agent runs in the project directory" }
+  - { case: tn-2-agent-before-fetch, kind: true_negative, description: "the agent runs before the merge request ref is fetched" }
+  - { case: tn-3-fetch-in-other-job, kind: true_negative, description: "the fetch and the agent are in different jobs" }

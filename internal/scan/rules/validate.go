@@ -255,6 +255,10 @@ func checkRule(r *Rule, reg Registry) []Check {
 		if len(rest) == 3 && rest[:2] == "64" && rest[2] != '0' {
 			target = bitbucketPlatform
 		}
+		// SCN-621 to SCN-629 mirror it for GitLab CI.
+		if len(rest) == 3 && rest[:2] == "62" && rest[2] != '0' {
+			target = gitlabPlatform
+		}
 		fail(CheckTarget, !ok || target != r.Target)
 	}
 	slices.SortStableFunc(failed, func(a, b Check) int {

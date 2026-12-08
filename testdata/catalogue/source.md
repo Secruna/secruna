@@ -67,6 +67,8 @@ The report prints this table with counts (FR-1.13). Scan v0.1 inspects configura
 | SCN-607 | Agent job has no explicit or an excessive token scope | gha | MUST | medium | 03 | S1 |
 | SCN-608 | Additional secrets exposed to the agent | gha | MUST | high | 03 | S1 |
 | SCN-609 | Agent output may publish secrets | gha | SHOULD | medium | 03 | S1 |
+| SCN-621 | Agent job reachable from a merge request or trigger pipeline | gitlab-ci | SHOULD | high | 01, 03 | S2 |
+| SCN-622 | Merge request code fetched before the agent runs in a pipeline it does not configure | gitlab-ci | SHOULD | high | 01, 05 | S2 |
 | SCN-642 | Unmerged pull-request code fetched before the agent runs | bitbucket-pipelines | SHOULD | high | 01, 05 | S2 |
 | SCN-644 | Untrusted text in the agent prompt or a shell command | bitbucket-pipelines | SHOULD | high | 01 | S2 |
 | SCN-701 | Agent hook or helper downloads and executes code, or reads credentials | repo | MUST | critical | 05 | S1 |
@@ -81,7 +83,7 @@ The report prints this table with counts (FR-1.13). Scan v0.1 inspects configura
 
 Release: S1 = Scan v0.1, S2 = Scan v0.2, G1 = the Guard v0.1 release of the `secruna` binary.
 
-Counts: 53 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9, bitbucket-pipelines 2, repo 9. By release: Scan v0.1 46 (MUST 32, SHOULD 14), Scan v0.2 6 (SHOULD 5, COULD 1), Guard v0.1 1 (MUST). The completeness test requires, in a build of a release, exactly the rules of that release and of earlier ones.
+Counts: 55 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9, gitlab-ci 2, bitbucket-pipelines 2, repo 9. By release: Scan v0.1 46 (MUST 32, SHOULD 14), Scan v0.2 8 (SHOULD 7, COULD 1), Guard v0.1 1 (MUST). The completeness test requires, in a build of a release, exactly the rules of that release and of earlier ones.
 
 ---
 
@@ -238,6 +240,14 @@ Counts: 53 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9,
 #### SCN-609 — Agent output may publish secrets
 
 | Remediation | "Keep full agent output off in workflows that handle secrets, and never enable it on workflows that outside users can trigger." |
+
+#### SCN-621 — Agent job reachable from a merge request or trigger pipeline
+
+| Remediation | "Do not run an agent with credentials in a job that merge request or trigger pipelines reach. Add a rule that excludes merge requests from forks, keep secrets in protected variables, switch off fork pipelines in the parent project if you do not review every fork change first, and let the agent job produce output that a separate job acts on. If a webhook or bot relays issues, comments or mentions into a pipeline, let it start the agent only for authors with the Developer role, and give that job no secrets beyond the model credential." |
+
+#### SCN-622 — Merge request code fetched before the agent runs in a pipeline it does not configure
+
+| Remediation | "Start the agent in a checkout of the protected branch. If it must read the merge request's files, fetch them into a separate directory and pass that directory as data, and give that job no protected variables or ID tokens." |
 
 #### SCN-642 — Unmerged pull-request code fetched before the agent runs
 
