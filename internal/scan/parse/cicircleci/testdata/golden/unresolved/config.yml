@@ -1,0 +1,52 @@
+version: 2.1
+setup: true
+
+orbs:
+  continuation: circleci/continuation@1.0.0
+  path-filtering: circleci/path-filtering@1
+
+commands:
+  ping:
+    steps:
+      - run: echo ping
+      - pong
+  pong:
+    steps:
+      - run: echo pong
+      - ping
+  self:
+    steps:
+      - self
+
+jobs:
+  generate:
+    executor: missing-executor
+    steps:
+      - checkout
+      - ping
+      - self
+      - no-such-command
+      - run: ./generate.sh > /tmp/generated.yml
+      - continuation/continue:
+          configuration_path: /tmp/generated.yml
+  loose:
+    docker: [{image: cimg/base:2024.06}]
+    steps:
+      - continuation/continue:
+          configuration_path: ../outside/continue.yml
+      - continuation/continue:
+          configuration_path: .circleci/continue_config.yml
+
+workflows:
+  setup:
+    jobs:
+      - generate
+      - loose
+      - ghost-job
+      - path-filtering/filter:
+          base-revision: main
+          config-path: .circleci/../../escape.yml
+          mapping: |
+            src/.* run-build true
+      - continuation/continue:
+          configuration_path: .circleci/<< pipeline.parameters.next >>.yml

@@ -1,0 +1,82 @@
+version: 2.1
+
+parameters:
+  run-deploy:
+    type: boolean
+    default: false
+
+jobs:
+  build: &job
+    docker: [{image: cimg/base:2024.06}]
+    steps: [checkout]
+  deploy: *job
+  release: *job
+  audit: *job
+  preview: *job
+  unused: *job
+
+workflows:
+  commit:
+    jobs:
+      - build
+      - hold:
+          type: approval
+          requires: [build]
+      - deploy:
+          filters:
+            branches:
+              only: main
+          requires: [hold]
+      - preview:
+          filters:
+            branches:
+              only: /pull\/[0-9]+/
+      - release:
+          filters:
+            branches:
+              ignore: /.*/
+            tags:
+              only: /^v[0-9]+(\.[0-9]+)*$/
+      - audit:
+          name: audit-no-forks
+          filters:
+            branches:
+              ignore: /pull\/.*/
+      - audit:
+          name: audit-any-regex
+          filters:
+            branches:
+              only: [main, /.*/]
+      - audit:
+          name: audit-template
+          filters:
+            branches:
+              only: << pipeline.parameters.branch >>
+      - audit:
+          name: audit-tags-too
+          filters:
+            tags:
+              only: /.*/
+  nightly:
+    triggers:
+      - schedule:
+          cron: "0 3 * * *"
+          filters:
+            branches:
+              only: [main]
+    jobs:
+      - audit:
+          name: audit-nightly
+  on-demand:
+    when: << pipeline.parameters.run-deploy >>
+    jobs:
+      - deploy:
+          name: deploy-on-demand
+  fork-prs:
+    when:
+      matches:
+        pattern: "^pull/[0-9]+$"
+        value: << pipeline.git.branch >>
+    jobs:
+      - audit:
+          name: audit-forks

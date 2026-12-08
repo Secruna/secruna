@@ -1,0 +1,17 @@
+version: 2
+
+jobs:
+  build:
+    docker:
+      - image: cimg/base:latest
+        auth:
+          username: acme
+          password: $REGISTRY_PASSWORD
+    steps:
+      - checkout
+      - run:
+          command: ./ci/build.sh
+  helper:
+    machine: true
+    steps:
+      - run: echo never

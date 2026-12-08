@@ -1,0 +1,76 @@
+version: 2.1
+
+defaults: &defaults
+  working_directory: ~/app
+  environment:
+    SHARED: "1"
+
+executors:
+  go:
+    docker:
+      - image: cimg/go:1.22.4
+    resource_class: large
+    environment:
+      CGO_ENABLED: "0"
+      SHARED: executor
+
+commands:
+  setup:
+    parameters:
+      cache-key:
+        type: string
+        default: v1
+    steps:
+      - checkout
+      - restore_cache:
+          keys: [<< parameters.cache-key >>]
+      - prepare
+  prepare:
+    steps:
+      - run: &install
+          name: Install
+          command: go mod download
+  report:
+    steps:
+      - when:
+          condition: << pipeline.parameters.verbose >>
+          steps:
+            - run: go env
+      - run: echo done
+
+jobs:
+  unit:
+    <<: *defaults
+    executor: go
+    steps:
+      - setup:
+          cache-key: v2
+      - run: go test ./...
+      - unless:
+          condition:
+            equal: [main, << pipeline.git.branch >>]
+          steps:
+            - report
+  integration:
+    <<: *defaults
+    executor:
+      name: go
+    environment:
+      SHARED: job
+      EXTRA: "yes"
+    steps:
+      - setup
+      - run: *install
+      - run: go test -tags integration ./...
+
+workflows:
+  commit:
+    jobs:
+      - unit
+      - integration:
+          requires: [unit]
+  nightly:
+    jobs:
+      - integration:
+          name: integration-nightly
+          context: acme-nightly

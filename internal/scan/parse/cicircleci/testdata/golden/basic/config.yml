@@ -1,0 +1,53 @@
+version: 2.1
+
+jobs:
+  build:
+    docker:
+      - image: registry.example.com/acme/build@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      - image: cimg/postgres:16.2
+        environment:
+          POSTGRES_DB: app
+      - image: redis
+    resource_class: medium
+    environment:
+      MODE: release
+      LOG_LEVEL: debug
+    steps:
+      - checkout
+      - run: make build
+      - run:
+          name: Test
+          command: |
+            make test
+            make lint
+          environment:
+            GOFLAGS: -race
+      - store_artifacts:
+          path: dist
+  machine-job:
+    machine:
+      image: ubuntu-2204:2024.01.1
+    steps:
+      - run: echo << pipeline.git.branch >>
+  mac-job:
+    macos:
+      xcode: "15.4.0"
+    steps:
+      - run: xcodebuild
+  moving:
+    machine:
+      image: ubuntu-2204:current
+    steps: [checkout]
+
+workflows:
+  main:
+    jobs:
+      - build:
+          context:
+            - acme-deploy
+            - acme-registry
+      - machine-job:
+          context: acme-deploy
+          requires: [build]
+      - mac-job
+      - moving

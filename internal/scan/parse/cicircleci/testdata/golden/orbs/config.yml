@@ -1,0 +1,50 @@
+version: 2.1
+
+orbs:
+  node: circleci/node@5.2.0
+  slack: circleci/slack@4
+  aws: circleci/aws-cli@4.1
+  tools: acme/tools@volatile
+  nover: acme/unpinned
+  preview: acme/preview@dev:first
+  remote: https://orbs.example.com/acme/shared.yml
+  param: acme/param@<< pipeline.parameters.orb_version >>
+  local:
+    commands:
+      greet:
+        steps:
+          - run: echo hello
+    jobs:
+      inline-job:
+        docker: [{image: cimg/base:2024.06}]
+        steps: [greet]
+
+jobs:
+  test:
+    executor: node/default
+    steps:
+      - checkout
+      - node/install-packages:
+          pkg-manager: npm
+      - run: npm test
+      - slack/notify:
+          event: fail
+      - local/greet
+  lint:
+    executor:
+      name: node/default
+      tag: "20.11"
+    steps:
+      - tools/lint
+
+workflows:
+  ci:
+    jobs:
+      - test
+      - lint
+      - node/test:
+          version: "20.11"
+          context: acme-npm
+      - local/inline-job
+      - nover/deploy:
+          name: deploy-prod

@@ -1,0 +1,990 @@
+{
+  "diagnostics": [],
+  "nodes": [
+    {
+      "also_read_by": [],
+      "client": "circleci",
+      "external_references": [
+        {
+          "alias": "continuation",
+          "kind": "orb",
+          "pin": "exact_version",
+          "reason": "external",
+          "resolved": false,
+          "target": "circleci/continuation@1.0.0",
+          "version": "1.0.0",
+          "version_kind": "exact"
+        },
+        {
+          "alias": "path-filtering",
+          "kind": "orb",
+          "pin": "range",
+          "reason": "external",
+          "resolved": false,
+          "target": "circleci/path-filtering@1",
+          "version": "1",
+          "version_kind": "range"
+        },
+        {
+          "kind": "continuation",
+          "pin": {
+            "$unknown": "ci_pin_unknown"
+          },
+          "reason": "outside_unit",
+          "resolved": false,
+          "target": "/tmp/generated.yml"
+        },
+        {
+          "kind": "continuation",
+          "pin": {
+            "$unknown": "ci_pin_unknown"
+          },
+          "reason": "outside_unit",
+          "resolved": false,
+          "target": "../outside/continue.yml"
+        },
+        {
+          "kind": "continuation",
+          "pin": {
+            "$unknown": "ci_pin_unknown"
+          },
+          "reason": "not_read",
+          "resolved": false,
+          "target": ".circleci/continue_config.yml"
+        },
+        {
+          "kind": "continuation",
+          "pin": {
+            "$unknown": "ci_pin_unknown"
+          },
+          "reason": "outside_unit",
+          "resolved": false,
+          "target": ".circleci/../../escape.yml"
+        },
+        {
+          "kind": "continuation",
+          "pin": {
+            "$unknown": "ci_pin_unknown"
+          },
+          "reason": "template",
+          "resolved": false,
+          "target": ".circleci/\u003c\u003c pipeline.parameters.next \u003e\u003e.yml"
+        }
+      ],
+      "file": ".circleci/config.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "kind": "ci_pipeline",
+      "model_complete": false,
+      "orbs": [
+        {
+          "alias": "continuation",
+          "kind": "orb",
+          "pin": "exact_version",
+          "reason": "external",
+          "resolved": false,
+          "target": "circleci/continuation@1.0.0",
+          "version": "1.0.0",
+          "version_kind": "exact"
+        },
+        {
+          "alias": "path-filtering",
+          "kind": "orb",
+          "pin": "range",
+          "reason": "external",
+          "resolved": false,
+          "target": "circleci/path-filtering@1",
+          "version": "1",
+          "version_kind": "range"
+        }
+      ],
+      "platform": "circleci",
+      "position": {
+        "column": 1,
+        "line": 1
+      },
+      "privacy_restricted": false,
+      "scope": "project",
+      "setup": true,
+      "triggers": [
+        {
+          "name": "push",
+          "trust": {
+            "$unknown": "ci_trigger_trust_unknown"
+          }
+        }
+      ],
+      "unit": "local/test",
+      "version": "2.1",
+      "workflows": [
+        "setup"
+      ]
+    },
+    {
+      "agent_steps": {
+        "$unknown": "ci_agent_steps_not_modelled"
+      },
+      "also_read_by": [],
+      "client": "circleci",
+      "conditional": false,
+      "contexts": [],
+      "executor": "missing-executor",
+      "executor_type": "unknown",
+      "external_references": [
+        {
+          "kind": "executor",
+          "pin": {
+            "$unknown": "ci_pin_unknown"
+          },
+          "reason": "not_found",
+          "resolved": false,
+          "target": "missing-executor"
+        },
+        {
+          "kind": "command",
+          "pin": {
+            "$unknown": "ci_pin_unknown"
+          },
+          "reason": "cycle",
+          "resolved": false,
+          "target": "ping"
+        },
+        {
+          "kind": "command",
+          "pin": {
+            "$unknown": "ci_pin_unknown"
+          },
+          "reason": "cycle",
+          "resolved": false,
+          "target": "self"
+        },
+        {
+          "kind": "command",
+          "pin": {
+            "$unknown": "ci_pin_unknown"
+          },
+          "reason": "not_found",
+          "resolved": false,
+          "target": "no-such-command"
+        },
+        {
+          "kind": "orb_command",
+          "orb": "circleci/continuation@1.0.0",
+          "pin": "exact_version",
+          "reason": "external",
+          "resolved": false,
+          "target": "continuation/continue"
+        },
+        {
+          "kind": "continuation",
+          "pin": {
+            "$unknown": "ci_pin_unknown"
+          },
+          "reason": "outside_unit",
+          "resolved": false,
+          "target": "/tmp/generated.yml"
+        }
+      ],
+      "file": ".circleci/config.yml",
+      "filters": null,
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "id": "generate",
+      "image": {
+        "$unknown": "ci_external_unresolved"
+      },
+      "job": "generate",
+      "job_type": "job",
+      "kind": "ci_job",
+      "model_complete": false,
+      "platform": "circleci",
+      "position": {
+        "column": 9,
+        "line": 43
+      },
+      "privacy_restricted": false,
+      "reachable_secrets": [
+        "*"
+      ],
+      "reachable_variables": {
+        "env": {},
+        "vars": {
+          "$unknown": "ci_settings_not_in_file"
+        }
+      },
+      "requires": [],
+      "resource_class": null,
+      "scope": "project",
+      "token_scope": {
+        "$unknown": "ci_settings_not_in_file"
+      },
+      "triggers": [
+        {
+          "name": "push",
+          "trust": {
+            "$unknown": "ci_trigger_trust_unknown"
+          }
+        }
+      ],
+      "unit": "local/test",
+      "workflow": "setup"
+    },
+    {
+      "also_read_by": [],
+      "client": "circleci",
+      "conditional": false,
+      "env": {},
+      "external_references": [],
+      "file": ".circleci/config.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 0,
+      "job": "generate",
+      "kind": "ci_step",
+      "name": null,
+      "platform": "circleci",
+      "position": {
+        "column": 9,
+        "line": 25
+      },
+      "privacy_restricted": false,
+      "run": null,
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "push",
+          "trust": {
+            "$unknown": "ci_trigger_trust_unknown"
+          }
+        }
+      ],
+      "type": "builtin",
+      "unit": "local/test",
+      "uses": "checkout",
+      "via": null,
+      "workflow": "setup"
+    },
+    {
+      "also_read_by": [],
+      "client": "circleci",
+      "conditional": false,
+      "env": {},
+      "external_references": [],
+      "file": ".circleci/config.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 1,
+      "job": "generate",
+      "kind": "ci_step",
+      "name": null,
+      "platform": "circleci",
+      "position": {
+        "column": 9,
+        "line": 11
+      },
+      "privacy_restricted": false,
+      "run": "echo ping",
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "push",
+          "trust": {
+            "$unknown": "ci_trigger_trust_unknown"
+          }
+        }
+      ],
+      "type": "run",
+      "unit": "local/test",
+      "uses": null,
+      "via": "ping",
+      "workflow": "setup"
+    },
+    {
+      "also_read_by": [],
+      "client": "circleci",
+      "conditional": false,
+      "env": {},
+      "external_references": [],
+      "file": ".circleci/config.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 2,
+      "job": "generate",
+      "kind": "ci_step",
+      "name": null,
+      "platform": "circleci",
+      "position": {
+        "column": 9,
+        "line": 15
+      },
+      "privacy_restricted": false,
+      "run": "echo pong",
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "push",
+          "trust": {
+            "$unknown": "ci_trigger_trust_unknown"
+          }
+        }
+      ],
+      "type": "run",
+      "unit": "local/test",
+      "uses": null,
+      "via": "ping\u003epong",
+      "workflow": "setup"
+    },
+    {
+      "also_read_by": [],
+      "client": "circleci",
+      "conditional": false,
+      "env": {},
+      "external_references": [
+        {
+          "kind": "command",
+          "pin": {
+            "$unknown": "ci_pin_unknown"
+          },
+          "reason": "cycle",
+          "resolved": false,
+          "target": "ping"
+        }
+      ],
+      "file": ".circleci/config.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 3,
+      "job": "generate",
+      "kind": "ci_step",
+      "name": null,
+      "platform": "circleci",
+      "position": {
+        "column": 9,
+        "line": 16
+      },
+      "privacy_restricted": false,
+      "run": null,
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "push",
+          "trust": {
+            "$unknown": "ci_trigger_trust_unknown"
+          }
+        }
+      ],
+      "type": "command",
+      "unit": "local/test",
+      "uses": "ping",
+      "via": "ping\u003epong",
+      "workflow": "setup"
+    },
+    {
+      "also_read_by": [],
+      "client": "circleci",
+      "conditional": false,
+      "env": {},
+      "external_references": [
+        {
+          "kind": "command",
+          "pin": {
+            "$unknown": "ci_pin_unknown"
+          },
+          "reason": "cycle",
+          "resolved": false,
+          "target": "self"
+        }
+      ],
+      "file": ".circleci/config.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 4,
+      "job": "generate",
+      "kind": "ci_step",
+      "name": null,
+      "platform": "circleci",
+      "position": {
+        "column": 9,
+        "line": 19
+      },
+      "privacy_restricted": false,
+      "run": null,
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "push",
+          "trust": {
+            "$unknown": "ci_trigger_trust_unknown"
+          }
+        }
+      ],
+      "type": "command",
+      "unit": "local/test",
+      "uses": "self",
+      "via": "self",
+      "workflow": "setup"
+    },
+    {
+      "also_read_by": [],
+      "client": "circleci",
+      "conditional": false,
+      "env": {},
+      "external_references": [
+        {
+          "kind": "command",
+          "pin": {
+            "$unknown": "ci_pin_unknown"
+          },
+          "reason": "not_found",
+          "resolved": false,
+          "target": "no-such-command"
+        }
+      ],
+      "file": ".circleci/config.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 5,
+      "job": "generate",
+      "kind": "ci_step",
+      "name": null,
+      "platform": "circleci",
+      "position": {
+        "column": 9,
+        "line": 28
+      },
+      "privacy_restricted": false,
+      "run": null,
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "push",
+          "trust": {
+            "$unknown": "ci_trigger_trust_unknown"
+          }
+        }
+      ],
+      "type": "command",
+      "unit": "local/test",
+      "uses": "no-such-command",
+      "via": null,
+      "workflow": "setup"
+    },
+    {
+      "also_read_by": [],
+      "client": "circleci",
+      "conditional": false,
+      "env": {},
+      "external_references": [],
+      "file": ".circleci/config.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 6,
+      "job": "generate",
+      "kind": "ci_step",
+      "name": null,
+      "platform": "circleci",
+      "position": {
+        "column": 9,
+        "line": 29
+      },
+      "privacy_restricted": false,
+      "run": "./generate.sh \u003e /tmp/generated.yml",
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "push",
+          "trust": {
+            "$unknown": "ci_trigger_trust_unknown"
+          }
+        }
+      ],
+      "type": "run",
+      "unit": "local/test",
+      "uses": null,
+      "via": null,
+      "workflow": "setup"
+    },
+    {
+      "also_read_by": [],
+      "client": "circleci",
+      "conditional": false,
+      "env": {},
+      "external_references": [
+        {
+          "kind": "orb_command",
+          "orb": "circleci/continuation@1.0.0",
+          "pin": "exact_version",
+          "reason": "external",
+          "resolved": false,
+          "target": "continuation/continue"
+        },
+        {
+          "kind": "continuation",
+          "pin": {
+            "$unknown": "ci_pin_unknown"
+          },
+          "reason": "outside_unit",
+          "resolved": false,
+          "target": "/tmp/generated.yml"
+        }
+      ],
+      "file": ".circleci/config.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 7,
+      "job": "generate",
+      "kind": "ci_step",
+      "name": null,
+      "platform": "circleci",
+      "position": {
+        "column": 9,
+        "line": 30
+      },
+      "privacy_restricted": false,
+      "run": null,
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "push",
+          "trust": {
+            "$unknown": "ci_trigger_trust_unknown"
+          }
+        }
+      ],
+      "type": "orb_command",
+      "unit": "local/test",
+      "uses": "continuation/continue",
+      "via": null,
+      "workflow": "setup"
+    },
+    {
+      "agent_steps": {
+        "$unknown": "ci_agent_steps_not_modelled"
+      },
+      "also_read_by": [],
+      "client": "circleci",
+      "conditional": false,
+      "contexts": [],
+      "executor": null,
+      "executor_type": "docker",
+      "external_references": [
+        {
+          "kind": "image",
+          "pin": "exact_version",
+          "reason": "external",
+          "resolved": false,
+          "target": "cimg/base:2024.06"
+        },
+        {
+          "kind": "orb_command",
+          "orb": "circleci/continuation@1.0.0",
+          "pin": "exact_version",
+          "reason": "external",
+          "resolved": false,
+          "target": "continuation/continue"
+        },
+        {
+          "kind": "continuation",
+          "pin": {
+            "$unknown": "ci_pin_unknown"
+          },
+          "reason": "outside_unit",
+          "resolved": false,
+          "target": "../outside/continue.yml"
+        },
+        {
+          "kind": "orb_command",
+          "orb": "circleci/continuation@1.0.0",
+          "pin": "exact_version",
+          "reason": "external",
+          "resolved": false,
+          "target": "continuation/continue"
+        },
+        {
+          "kind": "continuation",
+          "pin": {
+            "$unknown": "ci_pin_unknown"
+          },
+          "reason": "not_read",
+          "resolved": false,
+          "target": ".circleci/continue_config.yml"
+        }
+      ],
+      "file": ".circleci/config.yml",
+      "filters": null,
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "id": "loose",
+      "image": "cimg/base:2024.06",
+      "job": "loose",
+      "job_type": "job",
+      "kind": "ci_job",
+      "model_complete": false,
+      "platform": "circleci",
+      "position": {
+        "column": 9,
+        "line": 44
+      },
+      "privacy_restricted": false,
+      "reachable_secrets": [
+        "*"
+      ],
+      "reachable_variables": {
+        "env": {},
+        "vars": {
+          "$unknown": "ci_settings_not_in_file"
+        }
+      },
+      "requires": [],
+      "resource_class": null,
+      "scope": "project",
+      "token_scope": {
+        "$unknown": "ci_settings_not_in_file"
+      },
+      "triggers": [
+        {
+          "name": "push",
+          "trust": {
+            "$unknown": "ci_trigger_trust_unknown"
+          }
+        }
+      ],
+      "unit": "local/test",
+      "workflow": "setup"
+    },
+    {
+      "also_read_by": [],
+      "client": "circleci",
+      "conditional": false,
+      "env": {},
+      "external_references": [
+        {
+          "kind": "orb_command",
+          "orb": "circleci/continuation@1.0.0",
+          "pin": "exact_version",
+          "reason": "external",
+          "resolved": false,
+          "target": "continuation/continue"
+        },
+        {
+          "kind": "continuation",
+          "pin": {
+            "$unknown": "ci_pin_unknown"
+          },
+          "reason": "outside_unit",
+          "resolved": false,
+          "target": "../outside/continue.yml"
+        }
+      ],
+      "file": ".circleci/config.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 0,
+      "job": "loose",
+      "kind": "ci_step",
+      "name": null,
+      "platform": "circleci",
+      "position": {
+        "column": 9,
+        "line": 35
+      },
+      "privacy_restricted": false,
+      "run": null,
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "push",
+          "trust": {
+            "$unknown": "ci_trigger_trust_unknown"
+          }
+        }
+      ],
+      "type": "orb_command",
+      "unit": "local/test",
+      "uses": "continuation/continue",
+      "via": null,
+      "workflow": "setup"
+    },
+    {
+      "also_read_by": [],
+      "client": "circleci",
+      "conditional": false,
+      "env": {},
+      "external_references": [
+        {
+          "kind": "orb_command",
+          "orb": "circleci/continuation@1.0.0",
+          "pin": "exact_version",
+          "reason": "external",
+          "resolved": false,
+          "target": "continuation/continue"
+        },
+        {
+          "kind": "continuation",
+          "pin": {
+            "$unknown": "ci_pin_unknown"
+          },
+          "reason": "not_read",
+          "resolved": false,
+          "target": ".circleci/continue_config.yml"
+        }
+      ],
+      "file": ".circleci/config.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 1,
+      "job": "loose",
+      "kind": "ci_step",
+      "name": null,
+      "platform": "circleci",
+      "position": {
+        "column": 9,
+        "line": 37
+      },
+      "privacy_restricted": false,
+      "run": null,
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "push",
+          "trust": {
+            "$unknown": "ci_trigger_trust_unknown"
+          }
+        }
+      ],
+      "type": "orb_command",
+      "unit": "local/test",
+      "uses": "continuation/continue",
+      "via": null,
+      "workflow": "setup"
+    },
+    {
+      "agent_steps": {
+        "$unknown": "ci_agent_steps_not_modelled"
+      },
+      "also_read_by": [],
+      "client": "circleci",
+      "conditional": false,
+      "contexts": [],
+      "executor": null,
+      "executor_type": "unknown",
+      "external_references": [
+        {
+          "kind": "job",
+          "pin": {
+            "$unknown": "ci_pin_unknown"
+          },
+          "reason": "not_found",
+          "resolved": false,
+          "target": "ghost-job"
+        }
+      ],
+      "file": ".circleci/config.yml",
+      "filters": null,
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "id": "ghost-job",
+      "image": {
+        "$unknown": "ci_external_unresolved"
+      },
+      "job": "ghost-job",
+      "job_type": "missing",
+      "kind": "ci_job",
+      "model_complete": false,
+      "platform": "circleci",
+      "position": {
+        "column": 9,
+        "line": 45
+      },
+      "privacy_restricted": false,
+      "reachable_secrets": [
+        "*"
+      ],
+      "reachable_variables": {
+        "env": {},
+        "vars": {
+          "$unknown": "ci_settings_not_in_file"
+        }
+      },
+      "requires": [],
+      "resource_class": null,
+      "scope": "project",
+      "token_scope": {
+        "$unknown": "ci_settings_not_in_file"
+      },
+      "triggers": [
+        {
+          "name": "push",
+          "trust": {
+            "$unknown": "ci_trigger_trust_unknown"
+          }
+        }
+      ],
+      "unit": "local/test",
+      "workflow": "setup"
+    },
+    {
+      "agent_steps": {
+        "$unknown": "ci_agent_steps_not_modelled"
+      },
+      "also_read_by": [],
+      "client": "circleci",
+      "conditional": false,
+      "contexts": [],
+      "executor": null,
+      "executor_type": "unknown",
+      "external_references": [
+        {
+          "kind": "orb_job",
+          "orb": "circleci/path-filtering@1",
+          "pin": "range",
+          "reason": "external",
+          "resolved": false,
+          "target": "path-filtering/filter"
+        },
+        {
+          "kind": "continuation",
+          "pin": {
+            "$unknown": "ci_pin_unknown"
+          },
+          "reason": "outside_unit",
+          "resolved": false,
+          "target": ".circleci/../../escape.yml"
+        }
+      ],
+      "file": ".circleci/config.yml",
+      "filters": null,
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "id": "path-filtering/filter",
+      "image": {
+        "$unknown": "ci_external_unresolved"
+      },
+      "job": "path-filtering/filter",
+      "job_type": "orb",
+      "kind": "ci_job",
+      "model_complete": false,
+      "platform": "circleci",
+      "position": {
+        "column": 9,
+        "line": 46
+      },
+      "privacy_restricted": false,
+      "reachable_secrets": [
+        "*"
+      ],
+      "reachable_variables": {
+        "env": {},
+        "vars": {
+          "$unknown": "ci_settings_not_in_file"
+        }
+      },
+      "requires": [],
+      "resource_class": null,
+      "scope": "project",
+      "token_scope": {
+        "$unknown": "ci_settings_not_in_file"
+      },
+      "triggers": [
+        {
+          "name": "push",
+          "trust": {
+            "$unknown": "ci_trigger_trust_unknown"
+          }
+        }
+      ],
+      "unit": "local/test",
+      "workflow": "setup"
+    },
+    {
+      "agent_steps": {
+        "$unknown": "ci_agent_steps_not_modelled"
+      },
+      "also_read_by": [],
+      "client": "circleci",
+      "conditional": false,
+      "contexts": [],
+      "executor": null,
+      "executor_type": "unknown",
+      "external_references": [
+        {
+          "kind": "orb_job",
+          "orb": "circleci/continuation@1.0.0",
+          "pin": "exact_version",
+          "reason": "external",
+          "resolved": false,
+          "target": "continuation/continue"
+        },
+        {
+          "kind": "continuation",
+          "pin": {
+            "$unknown": "ci_pin_unknown"
+          },
+          "reason": "template",
+          "resolved": false,
+          "target": ".circleci/\u003c\u003c pipeline.parameters.next \u003e\u003e.yml"
+        }
+      ],
+      "file": ".circleci/config.yml",
+      "filters": null,
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "id": "continuation/continue",
+      "image": {
+        "$unknown": "ci_external_unresolved"
+      },
+      "job": "continuation/continue",
+      "job_type": "orb",
+      "kind": "ci_job",
+      "model_complete": false,
+      "platform": "circleci",
+      "position": {
+        "column": 9,
+        "line": 51
+      },
+      "privacy_restricted": false,
+      "reachable_secrets": [
+        "*"
+      ],
+      "reachable_variables": {
+        "env": {},
+        "vars": {
+          "$unknown": "ci_settings_not_in_file"
+        }
+      },
+      "requires": [],
+      "resource_class": null,
+      "scope": "project",
+      "token_scope": {
+        "$unknown": "ci_settings_not_in_file"
+      },
+      "triggers": [
+        {
+          "name": "push",
+          "trust": {
+            "$unknown": "ci_trigger_trust_unknown"
+          }
+        }
+      ],
+      "unit": "local/test",
+      "workflow": "setup"
+    }
+  ],
+  "unparsed": []
+}
