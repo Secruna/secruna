@@ -485,6 +485,8 @@ func TestBranchFilterNeedsProof(t *testing.T) {
 	for filter, want := range map[string]string{
 		`{ignore: '/pull\/1.*/'}`:                              "push:<unknown>", // pull/2 still runs
 		`{ignore: pull/123}`:                                   "push:<unknown>",
+		`{ignore: '/pull\/[0-9]{1,3}/'}`:                       "push:<unknown>", // pull/1000 still runs
+		`{only: '/pul+\/\d/'}`:                                 "push:<unknown>", // matches pull/7
 		`{ignore: '/pull\/[0-9]+/'}`:                           "push:trusted",
 		`{ignore: '/pull\/.*/'}`:                               "push:trusted",
 		`{ignore: ['/pull\/[1-4][0-9]*/', '/pull\/[5-9].*/']}`: "push:trusted",
