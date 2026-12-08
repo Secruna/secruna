@@ -71,10 +71,12 @@ printf 'secruna install: downloading %s\n' "$url"
 curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --max-time 300 --max-filesize 268435456 \
 	${ca[@]+"${ca[@]}"} -o "$archive" "$url" || die "download failed: ${url}"
 
+# The digest is read from stdin: GNU sha256sum escapes a file name with a backslash (RUNNER_TEMP
+# on Windows is D:\a\_temp) and then prefixes its output line with "\".
 if command -v sha256sum >/dev/null 2>&1; then
-	got=$(sha256sum "$archive" | awk '{ print $1 }')
+	got=$(sha256sum <"$archive" | awk '{ print $1 }')
 else
-	got=$(shasum -a 256 "$archive" | awk '{ print $1 }')
+	got=$(shasum -a 256 <"$archive" | awk '{ print $1 }')
 fi
 [[ $got == "$want" ]] || die "checksum mismatch for ${file}: refusing to install"
 
