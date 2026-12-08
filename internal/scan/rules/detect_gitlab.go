@@ -112,7 +112,7 @@ func (g gitlabJob) env() [][2]string {
 func refs(texts []string, keep func(string) bool) []string {
 	var out []string
 	for _, t := range texts {
-		for _, m := range shellVarRef.FindAllStringSubmatch(t, -1) {
+		for _, m := range shell().varRef.FindAllStringSubmatch(t, -1) {
 			if name := cmp.Or(m[1], m[2]); keep(name) {
 				out = append(out, name)
 			}
@@ -172,7 +172,7 @@ func (g gitlabJob) agentCall(nodes []model.Node, clis []agentCLI) (int, string, 
 		}
 		for _, seg := range shellSegments(text) {
 			words := shellWords(seg)
-			for len(words) > 0 && shellAssign.MatchString(words[0]) {
+			for len(words) > 0 && shell().assign.MatchString(words[0]) {
 				words = words[1:]
 			}
 			if len(words) > 0 {
