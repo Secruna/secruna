@@ -527,3 +527,91 @@ tests:
   - package: github.com/secruna/secruna/internal/scan/introspect
     test: TestPropertyProjectScopeNeverSendsCredentialToUnnamedHost
     requirements: [FR-2.2, NFR-2.3]
+# SEC-20 (S2): marker token over every output with a forced API error; the token goes to the one API host only.
+  - package: github.com/secruna/secruna/internal/scan/github
+    test: TestMarkerTokenInNoOutput
+    requirements: [SEC-20]
+  - package: github.com/secruna/secruna/internal/scan/github
+    test: TestTransportSendsTheTokenToTheAPIHostOnly
+    requirements: [SEC-20]
+  - package: github.com/secruna/secruna/internal/scan/github
+    test: TestTokenComesOnlyFromTheNamedVariable
+    requirements: [SEC-20]
+# Guard v0.1 (release G1): only tests that cover the whole verification column of their requirement.
+# SEC-3, 22, 23, 28, 30, 31, 33, 38, 39 and 40 have no entry until their missing evidence exists;
+# SEC-141 is a manual release-checklist item (dated note).
+  - package: github.com/secruna/secruna/internal/guard/hook
+    test: TestEnvCannotRedirect
+    requirements: [SEC-21]
+  - package: github.com/secruna/secruna/internal/guard/hook
+    test: TestTamperDetectsDroppedHome
+    requirements: [SEC-21]
+  - package: github.com/secruna/secruna/internal/guard/compile
+    test: TestGoldenRegistrationsCarryHome
+    requirements: [SEC-21]
+  - package: github.com/secruna/secruna/internal/scan/report
+    test: TestRedirectEnvValueNeverRendered
+    requirements: [SEC-21]
+  - package: github.com/secruna/secruna/internal/scan/rules
+    test: TestRules
+    requirements: [SEC-21]
+  - package: github.com/secruna/secruna/internal/guard/selfprotect
+    test: TestNoLowerLayerRelaxesABuiltinDecision
+    requirements: [SEC-24]
+  - package: github.com/secruna/secruna/internal/guard/selfprotect
+    test: TestFinalAndExceptionCannotRelax
+    requirements: [SEC-24]
+  - package: github.com/secruna/secruna/internal/guard/selfprotect
+    test: TestBuiltinRulesBlockOnEveryClient
+    requirements: [SEC-24]
+  - package: github.com/secruna/secruna/internal/guard/selfprotect
+    test: TestOperandVectors
+    requirements: [SEC-25, SEC-37]
+  - package: github.com/secruna/secruna/internal/guard/selfprotect
+    test: TestNoOperandInScopeBelowBlocked
+    requirements: [SEC-25]
+  - package: github.com/secruna/secruna/internal/guard/selfprotect
+    test: TestNoOperandInScopeBelowBlockedWindows
+    requirements: [SEC-25]
+  - package: github.com/secruna/secruna/internal/guard/selfprotect
+    test: TestArgvVectors
+    requirements: [SEC-26]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestGuardApproveNeedsCode
+    requirements: [SEC-26]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestStateChangingCommandsWithoutTerminal
+    requirements: [SEC-26]
+  - package: github.com/secruna/secruna/internal/guard/adapters/claudecode
+    test: TestMCPArgsConformance
+    requirements: [SEC-27]
+  - package: github.com/secruna/secruna/internal/guard/grants
+    test: TestConcurrentConsume
+    requirements: [SEC-29]
+  - package: github.com/secruna/secruna/internal/guard/grants
+    test: TestExpiry
+    requirements: [SEC-29]
+  - package: github.com/secruna/secruna/internal/guard/grants
+    test: TestKeyBinding
+    requirements: [SEC-29]
+  - package: github.com/secruna/secruna/internal/guard/grants
+    test: TestConsumeOnce
+    requirements: [SEC-29]
+  - package: github.com/secruna/secruna/pkg/policy
+    test: TestTeamOrRepoTopCannotRelax
+    requirements: [SEC-34]
+  - package: github.com/secruna/secruna/internal/guard/state
+    test: TestRepositoryPolicyIgnoredUntilTrusted
+    requirements: [SEC-34]
+  - package: github.com/secruna/secruna/internal/guard/state
+    test: TestTrustHashBinding
+    requirements: [SEC-34]
+  - package: github.com/secruna/secruna/tools/repo-checks/structure
+    test: TestSEC36HookReachesNoOsExec
+    requirements: [SEC-36]
+  - package: github.com/secruna/secruna/internal/guard/hook
+    test: TestSpawnRefusesBinaryPath
+    requirements: [SEC-36]
+  - package: github.com/secruna/secruna/internal/guard/selfprotect
+    test: TestAgentReadsPolicy
+    requirements: [SEC-37]
