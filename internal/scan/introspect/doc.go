@@ -12,5 +12,11 @@
 // lengths and names; description and instruction text stays in memory for the
 // tool-description rules, and header values are never recorded.
 //
+// RunStdio introspects stdio servers, each inside a container started by docker or podman
+// without network, without a host directory and without a variable of the host or of the
+// configuration. It returns ErrNoRuntime when neither runtime is found, and records a server
+// that would need the host as not introspected. The package starts no program by itself: the
+// caller supplies the Host that does. The scan command does not call Run or RunStdio yet.
+//
 // Design notes (private): scan-engine §8; mcp notes.
 package introspect

@@ -1,0 +1,21 @@
+# Data list (scan-engine §4.11, §8.6): the container image in which a stdio MCP server of a package launcher is
+# introspected, as "<launcher> <image reference>". Words are separated by one space; the launcher is the canonical
+# launcher name of the launch identity (npx, pnpm-dlx, yarn-dlx, bunx, uvx, pipx-run, dnx).
+#
+# An entry is used only when its reference ends with "@sha256:" and 64 hexadecimal digits. An entry without a
+# digest is a candidate, not a pin: the launcher is then reported introspection_unavailable ("no pinned image for
+# the launcher") and nothing is started. No entry below carries a digest yet: the digests are added, per release,
+# from a machine that can reach the registries, together with a check that the image holds the launcher's program.
+# Servers started with "docker run" or "podman run" use their own image and need no entry here.
+list: introspect_images
+version: 1
+kind: literals
+source: scan-engine.md §8.6
+entries:
+  - {value: "npx docker.io/library/node:22-alpine", note: "candidate, no digest yet"}
+  - {value: "pnpm-dlx docker.io/library/node:22-alpine", note: "candidate, no digest yet; the image must provide pnpm"}
+  - {value: "yarn-dlx docker.io/library/node:22-alpine", note: "candidate, no digest yet; the image must provide a yarn with dlx"}
+  - {value: "bunx docker.io/oven/bun:1-alpine", note: "candidate, no digest yet"}
+  - {value: "uvx ghcr.io/astral-sh/uv:python3.13-alpine", note: "candidate, no digest yet"}
+  - {value: "pipx-run ghcr.io/astral-sh/uv:python3.13-alpine", note: "candidate, no digest yet; run with uvx"}
+  - {value: "dnx mcr.microsoft.com/dotnet/sdk:10.0", note: "candidate, no digest yet"}

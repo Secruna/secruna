@@ -1,0 +1,209 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package introspect
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"slices"
+	"strings"
+)
+
+// Refusal is the explanation of ErrNoRuntime, for the user.
+const Refusal = "--allow-exec needs a container runtime to start stdio MCP servers in, and neither docker nor podman was found on PATH; " +
+	"no server was started. Install docker or podman, or run without --allow-exec"
+
+// RefusalExitCode is the exit code of a command that ends with ErrNoRuntime.
+const RefusalExitCode = 2
+
+// The errors of RunStdio. With either, nothing was started.
+var (
+	// ErrNoRuntime: --allow-exec was given and there is no container runtime. Its text is Refusal.
+	ErrNoRuntime = errors.New(Refusal)
+	// ErrSandboxNetwork: --sandbox-network has a value other than none or bridge.
+	ErrSandboxNetwork = errors.New("introspect: --sandbox-network takes none or bridge")
+)
+
+// Host is how RunStdio reaches the machine. This package starts no program by itself: every
+// program goes through the Host that the caller supplies, and RunStdio asks it only for the
+// container runtime.
+type Host interface {
+	// LookPath returns the absolute path of the program name found on PATH.
+	LookPath(name string) (string, error)
+	// Start runs the program at path with args, without a shell. The result writes to the
+	// program's standard input and reads its standard output; Close ends the program and
+	// makes a pending Read return.
+	Start(ctx context.Context, path string, args []string) (io.ReadWriteCloser, error)
+	// Run runs the program at path with args, without a shell, and waits for its end.
+	Run(ctx context.Context, path string, args []string) error
+}
+
+// findRuntime returns the path of docker, else of podman.
+func findRuntime(h Host) (path string, podman bool, err error) {
+	if h == nil {
+		return "", false, ErrNoRuntime
+	}
+	for _, name := range []string{"docker", "podman"} {
+		if p, err := h.LookPath(name); err == nil && p != "" {
+			return p, name == "podman", nil
+		}
+	}
+
+	return "", false, ErrNoRuntime
+}
+
+// sandboxArgs returns the arguments of the container runtime (scan-engine §8.6): the
+// documented hardening, the name that the kill needs, the image and the command. Nothing of a
+// configuration is among the options.
+func sandboxArgs(podman bool, name, network, image string, command []string) []string {
+	args := []string{"run"}
+	if podman {
+		// podman copies the proxy variables of its own environment into a container.
+		args = append(args, "--http-proxy=false")
+	}
+	args = append(args,
+		"--rm", "-i", "--network", network, "--read-only", "--tmpfs", "/tmp:rw,size=256m", "--cap-drop", "ALL",
+		"--security-opt", "no-new-privileges", "--pids-limit", "256", "--memory", "512m", "--cpus", "1", "--user", "65532:65532",
+		"--env", "HOME=/tmp", "--name", name, image)
+
+	return append(args, command...)
+}
+
+// runner returns the command line of a package launcher inside its image, nil for a command
+// that is not a package launcher.
+func runner(launcher string) []string {
+	switch launcher {
+	case "npx":
+		return []string{"npx", "--yes"}
+	case "pnpm-dlx":
+		return []string{"pnpm", "dlx"}
+	case "yarn-dlx":
+		return []string{"yarn", "dlx"}
+	case "bunx":
+		return []string{"bunx"}
+	case "uvx", "pipx-run": // both run in the uv image
+		return []string{"uvx"}
+	case "dnx":
+		return []string{"dnx", "--yes"}
+	}
+
+	return nil
+}
+
+// pinnedImages reads the entries of the data list introspect_images, "<launcher> <image>",
+// and returns the image of each package launcher. An entry is used only when its image
+// reference ends with a sha256 digest; any other entry gives no image, so that the launcher
+// is reported unavailable.
+func pinnedImages(entries []string) map[string]string {
+	images := map[string]string{}
+	for _, e := range entries {
+		launcher, image, _ := strings.Cut(e, " ")
+		digest := image[strings.LastIndex(image, "@")+1:]
+		hex := strings.TrimPrefix(digest, "sha256:")
+		if runner(launcher) == nil || !imageRef(image) || len(hex) != 64 || hex == digest || strings.Trim(hex, "0123456789abcdef") != "" {
+			continue
+		}
+		images[launcher] = image
+	}
+
+	return images
+}
+
+// imageRef reports whether s can stand where the runtime expects an image: it starts with a
+// letter or a digit and holds only characters of an image reference, so that the runtime
+// never reads it as an option.
+func imageRef(s string) bool {
+	alnum := func(c rune) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' }
+	if s == "" || !alnum(rune(s[0])) {
+		return false
+	}
+
+	return !strings.ContainsFunc(s, func(c rune) bool { return !alnum(c) && !strings.ContainsRune("._/:@-", c) })
+}
+
+// launchObject is the canonical stdio object of pkg/mcpid, as far as the sandbox reads it.
+// Its strings are normalised and redacted: a path below the home directory or the repository
+// starts with <home> or <workspace>, and a credential is the word <redacted>.
+type launchObject struct {
+	T            string   `json:"t"`
+	Cmd          string   `json:"cmd"`
+	LauncherArgs []string `json:"launcher_args"`
+	Pkg          string   `json:"pkg"`
+	Bin          string   `json:"bin"`
+	Args         []string `json:"args"`
+}
+
+// plan decides how a server is started in a container: the image and the command inside it.
+// A server that cannot run there without something of the host has a detail instead, and
+// then nothing is started for it. For docker-run and podman-run the image is the server's
+// own and every configured option is dropped; a package launcher runs in its pinned image.
+func plan(canonical []byte, images map[string]string, bridge bool) (image string, command []string, detail string) {
+	var o launchObject
+	if json.Unmarshal(canonical, &o) != nil || o.T != "stdio" {
+		return "", nil, DetailUnsupported
+	}
+	container := o.Cmd == "docker-run" || o.Cmd == "podman-run"
+	run := runner(o.Cmd)
+	redacted := func(s string) bool { return strings.Contains(s, "<redacted>") }
+	switch {
+	case !container && run == nil:
+		return "", nil, DetailHostProgram
+	case slices.ContainsFunc(o.Args, redacted) || redacted(o.Bin) || redacted(o.Pkg):
+		return "", nil, DetailRedacted
+	case slices.ContainsFunc(o.Args, func(a string) bool { return hostPath(a, container) }):
+		return "", nil, DetailHostPath
+	}
+	eco, spec, _ := strings.Cut(o.Pkg, ":")
+	if container {
+		if eco != "oci" || !imageRef(spec) {
+			return "", nil, DetailUnsupported
+		}
+
+		return spec, o.Args, ""
+	}
+	registry := eco == "npm" || eco == "pypi" || eco == "nuget"
+	switch {
+	case eco == "npm-file":
+		return "", nil, DetailLocal
+	case !registry || spec == "" || strings.HasPrefix(spec, "-") || o.Bin != "" || len(o.LauncherArgs) > 0:
+		return "", nil, DetailUnsupported
+	case images[o.Cmd] == "":
+		return "", nil, DetailNoImage
+	case !bridge:
+		return "", nil, DetailNeedsNetwork
+	}
+	if name, version, ok := strings.Cut(spec, "@"); eco == "pypi" && ok {
+		switch { // the coordinate name@version, written as a requirement again
+		case version == "latest":
+			spec = name
+		case version != "" && version[0] >= '0' && version[0] <= '9':
+			spec = name + "==" + version
+		default:
+			spec = name + version
+		}
+	}
+
+	return images[o.Cmd], append(append(run, spec), o.Args...), ""
+}
+
+// hostPath reports whether an argument, or its value after "=", names a path of the host. In
+// a container of the server's own image an absolute or relative path is a path of the image,
+// so only the home directory and the repository count there.
+func hostPath(arg string, container bool) bool {
+	if strings.Contains(arg, "<home>") || strings.Contains(arg, "<workspace>") {
+		return true
+	}
+	_, value, _ := strings.Cut(arg, "=")
+	for _, s := range []string{arg, value} {
+		drive := len(s) > 2 && s[1] == ':' && (s[2] == '/' || s[2] == '\\')
+		prefixed := slices.ContainsFunc([]string{"/", "./", "../", "file:"}, func(p string) bool { return strings.HasPrefix(s, p) })
+		if strings.HasPrefix(s, "~") || !container && (prefixed || drive || s == "." || s == "..") {
+			return true
+		}
+	}
+
+	return false
+}

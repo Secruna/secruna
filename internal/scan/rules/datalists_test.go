@@ -26,7 +26,9 @@ func builtinListNames() []string {
 		"agent_credential_env", "bypass_flags", "claude_endpoint_env", "claude_helper_keys", "claude_telemetry_env", "credential_dirs",
 		"downloader_programs", "gha_agent_actions", "gha_agent_clis",
 		"gha_agent_credential_inputs", "gha_branch_like_refs", "gha_head_ref_contexts", "gha_trigger_classes",
-		"gha_untrusted_contexts", "github_mcp_packages", "interpreter_programs", "official_marketplaces", "package_runners", "pre_execution_events",
+		"gha_untrusted_contexts", "github_mcp_packages", "interpreter_programs",
+		"introspect_images", // pinned images of stdio introspection (scan-engine §8.6)
+		"official_marketplaces", "package_runners", "pre_execution_events",
 		"publish_command_prefixes",
 		"redirect_env", // SCN-711
 	}

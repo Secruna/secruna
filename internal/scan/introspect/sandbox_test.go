@@ -1,0 +1,157 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package introspect
+
+import (
+	"errors"
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+	"go.yaml.in/yaml/v3"
+)
+
+// TestRefusesWithoutRuntime: with neither docker nor podman on PATH, introspection of stdio
+// servers refuses with the explanation and starts no program, whatever the inventory holds.
+// The fake host is the process-start probe: the package has no other way to start one.
+func TestRefusesWithoutRuntime(t *testing.T) {
+	t.Parallel()
+
+	servers := []StdioTarget{stdioTarget(t, "docker", "run", "acme/files:1.0"), stdioTarget(t, "node", "./server.js")}
+	for _, c := range []struct {
+		name    string
+		host    *fakeHost
+		servers []StdioTarget
+	}{
+		{"empty PATH", &fakeHost{onPath: map[string]string{}}, servers},
+		{"other programs on PATH", &fakeHost{onPath: map[string]string{"node": "/usr/bin/node", "npx": "/usr/bin/npx"}}, servers},
+		{"no stdio server", &fakeHost{onPath: map[string]string{}}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			o := stdioOptions(c.host, c.servers...)
+			res, err := RunStdio(t.Context(), o)
+			if !errors.Is(err, ErrNoRuntime) {
+				t.Fatalf("error = %v, want ErrNoRuntime", err)
+			}
+			if err.Error() != Refusal || !strings.Contains(Refusal, "docker") || !strings.Contains(Refusal, "podman") ||
+				!strings.Contains(Refusal, "--allow-exec") {
+				t.Errorf("refusal text = %q", err.Error())
+			}
+			if RefusalExitCode != 2 {
+				t.Errorf("exit code of the refusal = %d, want 2", RefusalExitCode)
+			}
+			if len(c.host.recorded()) != 0 || len(res.Executed) != 0 || len(res.Servers) != 0 {
+				t.Errorf("programs started = %v, executed = %v, servers = %+v; want none", c.host.recorded(), res.Executed, res.Servers)
+			}
+			if diff := cmp.Diff([]string{"docker", "podman"}, c.host.looked); diff != "" {
+				t.Errorf("programs looked up (-want +got):\n%s", diff)
+			}
+		})
+	}
+
+	t.Run("no host", func(t *testing.T) {
+		t.Parallel()
+
+		o := stdioOptions(&fakeHost{}, servers...)
+		o.Host = nil
+		if _, err := RunStdio(t.Context(), o); !errors.Is(err, ErrNoRuntime) {
+			t.Errorf("error = %v, want ErrNoRuntime", err)
+		}
+	})
+}
+
+// TestRuntimeLookup: docker is preferred, podman is used when it is the only one.
+func TestRuntimeLookup(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		onPath map[string]string
+		want   string
+	}{
+		{map[string]string{"docker": "/usr/bin/docker", "podman": "/usr/bin/podman"}, "/usr/bin/docker"},
+		{map[string]string{"podman": "/opt/bin/podman"}, "/opt/bin/podman"},
+	} {
+		h := &fakeHost{onPath: c.onPath}
+		if _, err := RunStdio(t.Context(), stdioOptions(h, stdioTarget(t, "docker", "run", "acme/files:1.0"))); err != nil {
+			t.Fatalf("RunStdio: %v", err)
+		}
+		calls := h.recorded()
+		if len(calls) != 2 || calls[0][0] != c.want || calls[1][0] != c.want {
+			t.Errorf("PATH %v: programs started = %v, want %s twice", c.onPath, calls, c.want)
+		}
+		// podman passes the proxy variables of the host into a container unless told not to.
+		if podman := strings.HasSuffix(c.want, "podman"); podman != (len(calls) > 0 && calls[0][2] == "--http-proxy=false") {
+			t.Errorf("PATH %v: arguments = %v", c.onPath, calls)
+		}
+	}
+}
+
+// TestStdioNeedsBothFlags: without --mcp-introspect or without --allow-exec nothing is looked
+// up, started or listed.
+func TestStdioNeedsBothFlags(t *testing.T) {
+	t.Parallel()
+
+	for _, flags := range [][2]bool{{false, false}, {true, false}, {false, true}} {
+		h := &fakeHost{onPath: map[string]string{}}
+		o := stdioOptions(h, stdioTarget(t, "docker", "run", "acme/files:1.0"))
+		o.Enabled, o.AllowExec = flags[0], flags[1]
+		res, err := RunStdio(t.Context(), o)
+		if err != nil || len(res.Servers)+len(res.Executed)+len(res.Diagnostics)+len(h.looked)+len(h.recorded()) != 0 {
+			t.Errorf("flags %v: error = %v, result = %+v, looked up = %v, started = %v", flags, err, res, h.looked, h.recorded())
+		}
+	}
+}
+
+// TestImageList: every entry of the shipped list names a launcher this package knows, and an
+// entry gives an image only when the reference carries a sha256 digest. An entry without one
+// is read as "no image": the launcher is then unavailable.
+func TestImageList(t *testing.T) {
+	t.Parallel()
+
+	raw, err := os.ReadFile("../../../rules/data/introspect_images.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list struct {
+		Entries []struct {
+			Value string `yaml:"value"`
+		} `yaml:"entries"`
+	}
+	if err := yaml.Unmarshal(raw, &list); err != nil {
+		t.Fatal(err)
+	}
+	launchers := []string{"npx", "pnpm-dlx", "yarn-dlx", "bunx", "uvx", "pipx-run", "dnx"}
+	pinned := regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
+	seen := map[string]bool{}
+	var values []string
+	for _, e := range list.Entries {
+		launcher, image, ok := strings.Cut(e.Value, " ")
+		if !ok || seen[launcher] || image == "" || strings.Contains(image, " ") {
+			t.Errorf("entry %q is not one launcher and one image", e.Value)
+		}
+		seen[launcher] = true
+		values = append(values, e.Value)
+		if got := pinnedImages(values)[launcher]; (got != "") != pinned.MatchString(image) || got != "" && got != image {
+			t.Errorf("entry %q: image = %q", e.Value, got)
+		}
+	}
+	for _, l := range launchers {
+		if !seen[l] {
+			t.Errorf("no entry for launcher %s", l)
+		}
+		delete(seen, l)
+	}
+	if len(seen) != 0 {
+		t.Errorf("entries for unknown launchers: %v", seen)
+	}
+
+	got := pinnedImages([]string{"npx " + pinnedNode, "uvx docker.io/acme/uv:1", "uvx", "dnx -x@sha256:" + strings.Repeat("0", 64), "bunx a b"})
+	if diff := cmp.Diff(map[string]string{"npx": pinnedNode}, got); diff != "" {
+		t.Errorf("pinned images (-want +got):\n%s", diff)
+	}
+}
