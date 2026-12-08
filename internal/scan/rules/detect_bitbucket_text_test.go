@@ -196,6 +196,44 @@ func TestBitbucketTextCases(t *testing.T) {
 			want: []string{bbPath + ":9 pipeline=custom/ai-triage step=triage source=custom_variable sink=heredoc line=python3 <<EOF"},
 		},
 		{
+			name: "here-document fed to a shell",
+			file: custom + `            - |
+              bash <<EOF
+              echo "$PR_TITLE"
+              EOF
+            - claude -p "x"
+`,
+			want: []string{bbPath + ":9 pipeline=custom/ai-triage step=triage source=custom_variable sink=heredoc line=bash <<EOF"},
+		},
+		{
+			name: "here-document fed to a shell reading commands from stdin",
+			file: custom + `            - |
+              sh -s -- x <<-EOF
+              echo "$PR_TITLE"
+              EOF
+            - claude -p "x"
+`,
+			want: []string{bbPath + ":9 pipeline=custom/ai-triage step=triage source=custom_variable sink=heredoc line=sh -s -- x <<-EOF"},
+		},
+		{
+			name: "here-document is input of the -c command, not code",
+			file: custom + `            - |
+              sh -c "cat > title.txt" <<EOF
+              $PR_TITLE
+              EOF
+            - claude -p "x"
+`,
+		},
+		{
+			name: "quoted here-document delimiter fed to a shell",
+			file: custom + `            - |
+              bash <<'EOF'
+              echo "$PR_TITLE"
+              EOF
+            - claude -p "x"
+`,
+		},
+		{
 			name: "here-document fed to the agent",
 			file: custom + `            - |
               claude -p <<EOF

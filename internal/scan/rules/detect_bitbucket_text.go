@@ -252,8 +252,10 @@ func (s *textStep) command(n model.Node, i int, seg, stdin string, heredoc bool,
 		}
 	case prog == "eval":
 		sink, src = sinkEval, s.taintOf(strings.Join(words[1:], " "))
-	case isShell(prog):
-		if k := slices.Index(words, "-c"); k > 0 && k+1 < len(words) {
+	case isShell(prog) && slices.Contains(words[1:], "-c"):
+		// With -c the shell runs the string; a here-document is then
+		// the input of that string's command, not code.
+		if k := slices.Index(words, "-c"); k+1 < len(words) {
 			sink, src = sinkShell, s.taintOf(words[k+1])
 		}
 	case heredoc && (isShell(prog) || readsCode(prog)):
