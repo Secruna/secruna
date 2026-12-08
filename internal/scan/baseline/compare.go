@@ -1,0 +1,221 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package baseline
+
+import (
+	"bytes"
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/secruna/secruna/pkg/schema"
+)
+
+// MaxPreviousBytes is the largest previous result read by --compare.
+const MaxPreviousBytes = 64 << 20
+
+// codeCompareInvalid is the diagnostic code of a refused previous result.
+const codeCompareInvalid = "compare_invalid"
+
+// PreviousError is a previous result that cannot be read or is invalid:
+// exit code 2. Its text is fixed and never quotes the file.
+type PreviousError struct {
+	Reason string
+	Err    error // the read error, if any
+}
+
+// Error returns the fixed reason.
+func (e *PreviousError) Error() string { return codeCompareInvalid + ": " + e.Reason }
+
+// Unwrap returns the read error, if any.
+func (e *PreviousError) Unwrap() error { return e.Err }
+
+// Code returns the diagnostic code, compare_invalid.
+func (e *PreviousError) Code() string { return codeCompareInvalid }
+
+// ExitCode returns the exit code of a refused previous result, 2.
+func (e *PreviousError) ExitCode() int { return 2 }
+
+// Fixed is a previous reported finding that is absent now; keys in lexical
+// order.
+type Fixed struct {
+	Fingerprint string `json:"fingerprint"`
+	Path        string `json:"path"`
+	RuleID      string `json:"rule_id"`
+	Unit        string `json:"unit"`
+}
+
+// Change is a finding whose severity differs from the previous result.
+type Change struct {
+	Fingerprint string `json:"fingerprint"`
+	From        string `json:"from"`
+	To          string `json:"to"`
+	Unit        string `json:"unit"`
+}
+
+// Comparison is the member comparison of the result (scan-engine §7.3).
+// Every list is sorted by (unit, fingerprint).
+type Comparison struct {
+	Changed   []Change `json:"changed"`
+	Fixed     []Fixed  `json:"fixed"`
+	New       []string `json:"new"`
+	Previous  string   `json:"previous"`
+	Unchanged int      `json:"unchanged"`
+	// NewFindings are the current findings behind New, in the same order,
+	// for --fail-on-new and the Markdown section; not written.
+	NewFindings []schema.Finding `json:"-"`
+}
+
+// Current is what the current run found: the reported findings, and every
+// other finding it produced but does not report (suppressed, baselined,
+// hidden by --min-severity). A finding in Present is never fixed.
+type Current struct {
+	Reported []schema.Finding
+	Present  []schema.Finding
+}
+
+// ReadPrevious reads a previous result: at most MaxPreviousBytes, a single
+// JSON value valid against secruna.scan/v1. Unknown keys are allowed (the
+// result is a record schema). Every failure is a *PreviousError.
+func ReadPrevious(r io.Reader) (schema.Result, error) {
+	data, err := io.ReadAll(io.LimitReader(r, MaxPreviousBytes+1))
+	if err != nil {
+		return schema.Result{}, &PreviousError{Reason: "the previous result cannot be read", Err: err}
+	}
+
+	if len(data) > MaxPreviousBytes {
+		return schema.Result{}, &PreviousError{Reason: "the previous result is too large"}
+	}
+
+	invalid := &PreviousError{Reason: "the previous result does not match secruna.scan/v1"}
+
+	dec := json.NewDecoder(bytes.NewReader(data))
+
+	var res schema.Result
+	if err := dec.Decode(&res); err != nil {
+		return schema.Result{}, invalid
+	}
+
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return schema.Result{}, &PreviousError{Reason: "the previous result has data after its JSON value"}
+	}
+
+	if err := schema.Validate(schema.ScanV1, data); err != nil {
+		return schema.Result{}, invalid
+	}
+
+	return res, nil
+}
+
+// Compare compares the current findings with a previous result, keyed by
+// (unit, fingerprint): new are current reported findings that the previous
+// result neither reported nor suppressed; fixed are previous reported
+// findings the current run did not find at all; changed are findings with
+// another severity than before; the rest is unchanged. previousName is the
+// path of the previous file; its base name labels the comparison when the
+// previous run has no start time. Compare does not change its input.
+func Compare(prev schema.Result, previousName string, cur Current) Comparison {
+	before := make(map[string]schema.Finding, len(prev.Findings)+len(prev.Suppressed))
+	for _, s := range prev.Suppressed {
+		before[key(s.Finding.Unit, s.Finding.Fingerprint)] = s.Finding
+	}
+
+	for _, f := range prev.Findings {
+		before[key(f.Unit, f.Fingerprint)] = f
+	}
+
+	now := make(map[string]bool, len(cur.Reported)+len(cur.Present))
+	for _, f := range slices.Concat(cur.Reported, cur.Present) {
+		now[key(f.Unit, f.Fingerprint)] = true
+	}
+
+	out := Comparison{Previous: previousLabel(prev, previousName), New: []string{}, Fixed: []Fixed{}, Changed: []Change{}}
+
+	reported := sortedByKey(cur.Reported)
+	for _, f := range reported {
+		p, ok := before[key(f.Unit, f.Fingerprint)]
+
+		switch {
+		case !ok:
+			out.New = append(out.New, f.Fingerprint)
+			out.NewFindings = append(out.NewFindings, f)
+		case p.Severity != f.Severity:
+			out.Changed = append(out.Changed, Change{Unit: f.Unit, Fingerprint: f.Fingerprint, From: p.Severity, To: f.Severity})
+		default:
+			out.Unchanged++
+		}
+	}
+
+	for _, p := range sortedByKey(prev.Findings) {
+		if !now[key(p.Unit, p.Fingerprint)] {
+			out.Fixed = append(out.Fixed, Fixed{Unit: p.Unit, Fingerprint: p.Fingerprint, RuleID: p.RuleID, Path: p.Location.Path})
+		}
+	}
+
+	return out
+}
+
+// sortedByKey is a copy of fs sorted by (unit, fingerprint), one finding
+// per key.
+func sortedByKey(fs []schema.Finding) []schema.Finding {
+	out := slices.Clone(fs)
+	slices.SortStableFunc(out, func(a, b schema.Finding) int {
+		return cmp.Or(strings.Compare(a.Unit, b.Unit), strings.Compare(a.Fingerprint, b.Fingerprint))
+	})
+
+	return slices.CompactFunc(out, func(a, b schema.Finding) bool { return a.Unit == b.Unit && a.Fingerprint == b.Fingerprint })
+}
+
+// previousLabel is the UTC date the previous run started, or the base name
+// of its file.
+func previousLabel(prev schema.Result, name string) string {
+	var run struct {
+		StartedAt string `json:"started_at"`
+	}
+
+	if json.Unmarshal(prev.Run, &run) == nil {
+		if t, err := time.Parse("2006-01-02T15:04:05.000Z", run.StartedAt); err == nil {
+			return t.Format("2006-01-02")
+		}
+	}
+
+	return filepath.Base(filepath.ToSlash(name))
+}
+
+// JSON is the comparison member, keys in lexical order.
+func (c Comparison) JSON() (json.RawMessage, error) {
+	data, err := json.Marshal(c)
+	if err != nil {
+		return nil, fmt.Errorf("baseline: encode comparison: %w", err)
+	}
+
+	return data, nil
+}
+
+// FailsOnNew reports whether a new finding counts for --fail-on-new: at or
+// above failOn and not of low confidence, as for --fail-on. With none
+// nothing counts; an unknown severity or level counts (fail closed).
+func FailsOnNew(c Comparison, failOn string) bool {
+	if failOn == "none" {
+		return false
+	}
+
+	order := []string{"critical", "high", "medium", "low", "info"}
+	limit := slices.Index(order, failOn)
+
+	for _, f := range c.NewFindings {
+		i := slices.Index(order, f.Severity)
+		if f.Confidence != "low" && (i < 0 || limit < 0 || i <= limit) {
+			return true
+		}
+	}
+
+	return false
+}

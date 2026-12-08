@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,6 +29,7 @@ import (
 	"github.com/secruna/secruna/internal/controlclient"
 	"github.com/secruna/secruna/internal/scan/discover/gitindex"
 	"github.com/secruna/secruna/internal/scan/rules/ruletest"
+	"github.com/secruna/secruna/pkg/schema"
 )
 
 // fixtureDir is the skeleton repository. Its files use a dot- prefix
@@ -872,5 +874,254 @@ func TestScanUploadFlags(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// compareRun is a scan of three repositories, each with the skeleton's high
+// SCN-501 finding (unit github.com/acme/<name>), and a previous result made
+// from today's: app unchanged, kept at medium before (changed), fresh absent
+// before (new), and one more finding of app that is gone now (fixed).
+type compareRun struct {
+	scan          []string // scan arguments without outputs
+	last, today   string   // the previous result and today's own result
+	fresh, gone   string   // fingerprints of the new and the fixed finding
+	invalid, work string
+}
+
+func makeCompareRun(t *testing.T) compareRun {
+	t.Helper()
+
+	work := t.TempDir()
+	cr := compareRun{
+		work: work, last: filepath.Join(work, "last.json"), today: filepath.Join(work, "today.json"),
+		invalid: filepath.Join(work, "invalid.json"), gone: "sha256:" + strings.Repeat("f", 64),
+		// Only SCN-501 is compared; the other rules only make each scan slower.
+		scan: []string{"scan", "--deterministic", "--today", "2026-12-07", "--rule", "SCN-501"},
+	}
+
+	for _, name := range []string{"app", "kept", "fresh"} {
+		dir := filepath.Join(work, name)
+		materialise(t, dir)
+		gitRepo(t, dir, name)
+		cr.scan = append(cr.scan, dir)
+	}
+
+	out, stderr, code := runCLI(t, append(slices.Clone(cr.scan), "--output", "json")...)
+	if code != 1 {
+		t.Fatalf("today's scan: exit code = %d, want 1; stderr:\n%s", code, stderr)
+	}
+
+	writeFile(t, cr.today, out)
+	checkFailOnCounts(t, "without --compare", out, 1, 3)
+
+	var res map[string]any
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatalf("today's result: %v", err)
+	}
+
+	var prev []any
+
+	for _, v := range res["findings"].([]any) {
+		f := v.(map[string]any)
+		if f["rule_id"] != "SCN-501" {
+			continue
+		}
+
+		switch f["unit"] {
+		case "github.com/acme/app":
+			gone := maps.Clone(f)
+			gone["fingerprint"], gone["location"] = cr.gone, map[string]any{"path": ".cursor/mcp.json"}
+			prev = append(prev, f, gone)
+		case "github.com/acme/kept":
+			f["severity"] = "medium"
+			prev = append(prev, f)
+		case "github.com/acme/fresh":
+			cr.fresh = f["fingerprint"].(string)
+		}
+	}
+
+	if len(prev) != 3 || cr.fresh == "" {
+		t.Fatalf("today's result has not one SCN-501 finding per unit: %s", out)
+	}
+
+	res["findings"] = prev
+
+	last, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, cr.last, string(last))
+	writeFile(t, cr.invalid, `{"schema": "secruna.baseline/v1", "entries": []}`)
+
+	return cr
+}
+
+// TestScanCompare runs secruna scan --compare with last month's and today's
+// results (FR-2.10, US-2.8): Markdown prints the section with the new,
+// fixed, changed and unchanged counts right after Summary; JSON carries a
+// comparison member valid against secruna.scan/v1, with changed from and to;
+// --compare alone keeps the exit code. One scan writes both formats, because
+// each scan is slow under -race.
+func TestScanCompare(t *testing.T) {
+	t.Parallel()
+
+	cr := makeCompareRun(t)
+	md := filepath.Join(cr.work, "result.md")
+
+	out, stderr, code := runCLI(t, append(slices.Clone(cr.scan), "--output", "json", "--output", "md="+md, "--compare", cr.last)...)
+	checkFailOnCounts(t, "--compare alone keeps 1", out, code, 3)
+
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1; stderr:\n%s", code, stderr)
+	}
+
+	t.Run("markdown section after Summary", func(t *testing.T) {
+		data, err := os.ReadFile(md)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		checkCompareMarkdown(t, string(data))
+	})
+
+	t.Run("json comparison validates", func(t *testing.T) { checkCompareJSON(t, cr, out) })
+
+	t.Run("exit codes", func(t *testing.T) { checkScanCompareExit(t, cr) })
+}
+
+func checkCompareMarkdown(t *testing.T, out string) {
+	t.Helper()
+
+	for _, want := range []string{
+		"## Changes since last.json\n\n| Change | Findings |\n", "| New | 1 |", "| Fixed | 1 |", "| Severity changed | 1 |",
+		"| Unchanged | 1 |", "### New findings", "### Fixed findings", "| SCN-501 | github.com/acme/app | .cursor/mcp.json |",
+		"### Severity changed",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("Markdown lacks %q:\n%s", want, out)
+		}
+	}
+
+	summary := strings.Index(out, "\n## Summary\n")
+	if summary < 0 {
+		t.Fatalf("Markdown has no Summary:\n%s", out)
+	}
+
+	if next := strings.Index(out[summary+1:], "\n## "); next < 0 || !strings.HasPrefix(out[summary+1+next:], "\n## Changes since") {
+		t.Errorf("the section after Summary is not Changes since:\n%s", out)
+	}
+}
+
+func checkCompareJSON(t *testing.T, cr compareRun, out string) {
+	t.Helper()
+
+	if err := schema.Validate(schema.ScanV1, []byte(out)); err != nil {
+		t.Fatalf("the result does not validate against secruna.scan/v1: %v", err)
+	}
+
+	var got struct {
+		Comparison map[string]any `json:"comparison"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string]any{
+		"previous":  "last.json",
+		"new":       []any{cr.fresh},
+		"fixed":     []any{map[string]any{"unit": "github.com/acme/app", "fingerprint": cr.gone, "rule_id": "SCN-501", "path": ".cursor/mcp.json"}},
+		"unchanged": float64(1),
+	}
+	for k, v := range want {
+		if diff := cmp.Diff(v, got.Comparison[k]); diff != "" {
+			t.Errorf("comparison.%s (-want +got):\n%s", k, diff)
+		}
+	}
+
+	changed, _ := got.Comparison["changed"].([]any)
+	if len(changed) != 1 {
+		t.Fatalf("comparison.changed = %v, want one entry", got.Comparison["changed"])
+	}
+
+	if c, _ := changed[0].(map[string]any); c["unit"] != "github.com/acme/kept" || c["from"] != "medium" || c["to"] != "high" {
+		t.Errorf("comparison.changed[0] = %v, want kept from medium to high", c)
+	}
+}
+
+// checkScanCompareExit checks that --compare alone leaves the exit code as
+// it is, that --fail-on-new counts only new findings at or above --fail-on
+// (exit code and counts_for_fail_on), and that a missing or invalid previous
+// result is a usage error with no output (FR-2.10, scan-engine §7.3). The
+// cases without --compare and with --compare alone at exit 1 are checked on
+// the scans of makeCompareRun and TestScanCompare.
+func checkScanCompareExit(t *testing.T, cr compareRun) {
+	t.Helper()
+
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		code  int
+		count int // findings with counts_for_fail_on; -1: no result
+	}{
+		{"--compare alone keeps 0", []string{"--compare", cr.last, "--fail-on", "none"}, 0, 0},
+		{"--fail-on-new: a new high finding", []string{"--compare", cr.last, "--fail-on-new"}, 1, 1},
+		{"--fail-on-new: new finding below --fail-on", []string{"--compare", cr.last, "--fail-on-new", "--fail-on", "critical"}, 0, 0},
+		{"--fail-on-new: nothing new", []string{"--compare", cr.today, "--fail-on-new"}, 0, 0},
+		{"--fail-on-new without --compare", []string{"--fail-on-new"}, 2, -1},
+		{"empty --compare", []string{"--compare", ""}, 2, -1},
+		{"absent previous result", []string{"--compare", filepath.Join(cr.work, "absent.json")}, 2, -1},
+		{"invalid previous result", []string{"--compare", cr.invalid}, 2, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			args := append(append(slices.Clone(cr.scan), "--output", "json"), tc.args...)
+
+			out, stderr, code := runCLI(t, args...)
+			if code != tc.code {
+				t.Fatalf("exit code = %d, want %d; stderr:\n%s", code, tc.code, stderr)
+			}
+
+			if tc.count < 0 {
+				if out != "" {
+					t.Errorf("stdout = %q, want nothing", out)
+				}
+
+				return
+			}
+
+			checkFailOnCounts(t, tc.name, out, code, tc.count)
+		})
+	}
+}
+
+// checkFailOnCounts checks run.exit_code against the exit code and the
+// number of findings with counts_for_fail_on of a JSON result.
+func checkFailOnCounts(t *testing.T, name, out string, code, count int) {
+	t.Helper()
+
+	var r struct {
+		Run struct {
+			ExitCode int `json:"exit_code"`
+		} `json:"run"`
+		Findings []struct {
+			CountsForFailOn bool `json:"counts_for_fail_on"`
+		} `json:"findings"`
+	}
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+
+	n := 0
+
+	for _, f := range r.Findings {
+		if f.CountsForFailOn {
+			n++
+		}
+	}
+
+	if r.Run.ExitCode != code || n != count {
+		t.Errorf("%s: run.exit_code = %d, counting findings = %d; want %d, %d", name, r.Run.ExitCode, n, code, count)
 	}
 }

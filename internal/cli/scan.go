@@ -97,6 +97,8 @@ type scanFlags struct {
 	failOn, minSeverity          string
 	rules, skipRules             []string
 	baseline, writeBaseline      string
+	compare                      string // --compare FILE: the previous result (scan-engine §7.3)
+	compareSet, failOnNew        bool
 	report                       string
 	strict, deterministic        bool
 	staged                       bool
@@ -135,6 +137,7 @@ func newScan(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) 
 			sf.sarif.categorySet = fl.Changed("sarif-category")
 			sf.sarif.set = sf.sarif.splitSet || sf.sarif.categorySet || fl.Changed("sarif-include-user")
 			sf.paths = args
+			sf.compareSet = fl.Changed("compare")
 			if fl.Changed("pr-base-dir") {
 				if sf.prBaseDir == "" {
 					return usage("--pr-base-dir requires a directory")
@@ -176,6 +179,8 @@ func newScan(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) 
 	f.StringVar(&sf.prBaseDir, "pr-base-dir", "", "directory containing .secruna-pr-base and base copies of scan configuration")
 	f.StringVar(&sf.baseline, "baseline", "", "report only findings that are not in this baseline FILE")
 	f.StringVar(&sf.writeBaseline, "write-baseline", "", "record the current findings as a baseline in FILE")
+	f.StringVar(&sf.compare, "compare", "", "compare with the previous secruna.scan/v1 result in FILE: new, fixed, changed and unchanged findings")
+	f.BoolVar(&sf.failOnNew, "fail-on-new", false, "with --compare: only new findings count for --fail-on")
 	f.StringVar(&sf.report, "report", "", "assessment: add the organisation and per-unit roll-up")
 	f.BoolVar(&sf.strict, "strict", false, "exit 2 on any error-class diagnostic or an incomplete run")
 	f.BoolVar(&sf.staged, "staged", false, "scan indexed repository content; omit user scope")
@@ -236,6 +241,10 @@ func checkScanFlags(sf *scanFlags) error {
 		return usage("--config-changed takes at most 202 paths")
 	case slices.ContainsFunc(sf.configChanged, func(p string) bool { return !repoRelative(p) }):
 		return usage("--config-changed takes a clean repository-relative path without .. segments")
+	case sf.compareSet && sf.compare == "":
+		return usage("--compare takes a FILE")
+	case sf.failOnNew && !sf.compareSet:
+		return usage("--fail-on-new needs --compare")
 	}
 
 	if sf.today != "" {
@@ -280,10 +289,11 @@ type scanned struct {
 	junitRules    map[string][]report.RuleInfo
 	junitFindings []schema.Finding
 	res           engine.Result
-	minSev        map[string]string   // effective --min-severity by unit id
-	baseline      *baseline.Summary   // nil without --baseline
-	suppressed    []schema.Suppressed // findings hidden by a suppression (scan-engine §7.1)
-	current       []schema.Finding    // findings before baseline and --min-severity, for --write-baseline
+	minSev        map[string]string    // effective --min-severity by unit id
+	baseline      *baseline.Summary    // nil without --baseline
+	comparison    *baseline.Comparison // nil without --compare
+	suppressed    []schema.Suppressed  // findings hidden by a suppression (scan-engine §7.1)
+	current       []schema.Finding     // findings before baseline and --min-severity, for --write-baseline
 	hidden        int
 	feed          feed.Snapshot // the known-bad feed in use (scan-engine §8.8)
 }
@@ -298,6 +308,11 @@ func runScan(ctx context.Context, sf *scanFlags, stdout, stderr io.Writer, b Bui
 		sf.prBase = base
 		sf.ignoreRepoConf = true
 	}
+	prev, code := readPrevious(sf, stderr)
+	if code != ExitOK {
+		return code
+	}
+
 	start, err := engine.StartRun(engine.SystemClock, sf.today)
 	if err != nil {
 		return internalError(stderr, "the run date cannot be read")
@@ -334,8 +349,17 @@ func runScan(ctx context.Context, sf *scanFlags, stdout, stderr io.Writer, b Bui
 	// --min-severity only filters output: hidden findings still count for
 	// --fail-on. Baseline exclusions have already been applied above.
 	exit := scanExit(sc.res.Findings, sc.res.Diagnostics, sc.res.Complete, sf.strict, sf.failOn)
+	if prev != nil && sf.failOnNew {
+		exit = failOnNew(sc.res.Findings, compareWith(sf, &sc, *prev), sc.res.Diagnostics, sc.res.Complete, sf.strict, sf.failOn)
+	}
+
 	sc.junitFindings = slices.Clone(sc.res.Findings)
 	sc.res.Findings = hideBelowMin(sc.res.Findings, sc.minSev, &sc.hidden)
+
+	if prev != nil {
+		c := compareWith(sf, &sc, *prev)
+		sc.comparison = &c
+	}
 
 	if !sc.res.Complete {
 		warn(sf, stderr, "the run is incomplete: "+sc.res.IncompleteReason)
@@ -731,6 +755,73 @@ func applyBaseline(sf *scanFlags, sc *scanned, stderr io.Writer) int {
 	return ExitOK
 }
 
+// readPrevious reads the previous result of --compare FILE (scan-engine
+// §7.3); nil without --compare. A file that cannot be read or is not a
+// valid secruna.scan/v1 result exits 2 before the scan; the text never
+// quotes the file.
+func readPrevious(sf *scanFlags, stderr io.Writer) (*schema.Result, int) {
+	if sf.compare == "" {
+		return nil, ExitOK
+	}
+
+	f, err := os.Open(sf.compare)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "secruna scan: compare_invalid: the previous result cannot be read")
+		return nil, ExitUsage
+	}
+
+	defer func() { _ = f.Close() }()
+
+	prev, err := baseline.ReadPrevious(f)
+	if err != nil {
+		var pe *baseline.PreviousError
+		if errors.As(err, &pe) {
+			_, _ = fmt.Fprintf(stderr, "secruna scan: %s\n", pe.Error())
+			return nil, ExitUsage
+		}
+
+		return nil, internalError(stderr, "the previous result cannot be read")
+	}
+
+	return &prev, ExitOK
+}
+
+// compareWith compares the reported findings of sc with the previous
+// result. Every other finding of the run (suppressed, baselined, hidden by
+// --min-severity) is present, so it is never fixed.
+func compareWith(sf *scanFlags, sc *scanned, prev schema.Result) baseline.Comparison {
+	present := slices.Clone(sc.current)
+	for _, s := range sc.suppressed {
+		present = append(present, s.Finding)
+	}
+
+	return baseline.Compare(prev, sf.compare, baseline.Current{Reported: sc.res.Findings, Present: present})
+}
+
+// failOnNew is the exit code under --fail-on-new (scan-engine §7.3): only
+// new findings at or above --fail-on count, and only they keep
+// counts_for_fail_on; --strict applies as without it.
+func failOnNew(findings []schema.Finding, c baseline.Comparison, diags []schema.Diagnostic, complete, strict bool, failOn string) int {
+	isNew := make(map[[2]string]bool, len(c.NewFindings))
+	for _, f := range c.NewFindings {
+		isNew[[2]string{f.Unit, f.Fingerprint}] = true
+	}
+
+	for i := range findings {
+		if !isNew[[2]string{findings[i].Unit, findings[i].Fingerprint}] {
+			counts := false
+			findings[i].CountsForFailOn = &counts
+		}
+	}
+
+	code := scanExit(nil, diags, complete, strict, failOn)
+	if baseline.FailsOnNew(c, failOn) {
+		code = max(code, ExitFindings)
+	}
+
+	return code
+}
+
 // hideBelowMin drops the findings below their unit's --min-severity and
 // counts them in hidden (summary.hidden, scan-engine §5.6).
 func hideBelowMin(findings []schema.Finding, minSev map[string]string, hidden *int) []schema.Finding {
@@ -767,6 +858,8 @@ func runFlags(sf *scanFlags) []string {
 		{sf.ignoreRepoConf, "--ignore-repo-config"},
 		{sf.report != "", "--report=" + sf.report},
 		{sf.baseline != "", "--baseline"},
+		{sf.compare != "", "--compare"},
+		{sf.failOnNew, "--fail-on-new"},
 		{sf.prBaseDir != "", "--pr-base-dir"},
 		{sf.config != "", "--config"},
 		{len(sf.configChanged) > 0, "--config-changed"},

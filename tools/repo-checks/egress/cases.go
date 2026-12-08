@@ -177,6 +177,9 @@ func cases(command string) ([]invocation, error) {
 			{"--output", "sarif", "--scope", "all", "--sarif-include-user"},
 			{"--output", "sarif", "--sarif-category", "acme"},
 			{"--output", "json=result.json", "--output", "sarif=result.sarif", "--output", "md=result.md", "--output", "table=result.txt"},
+			// result.json is the previous result the line above wrote.
+			{"--compare", "result.json"},
+			{"--compare", "result.json", "--fail-on-new"},
 		} {
 			args := []string{"scan", "repo", "--fail-on", "none", "--today", "2026-11-26"}
 			inv := invocation{args: append(args, flags...)}

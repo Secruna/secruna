@@ -264,6 +264,12 @@ func assemble(sf *scanFlags, sc *scanned, start engine.Start, exit, rulesCount i
 		}
 	}
 
+	if sc.comparison != nil {
+		if res.Comparison, err = sc.comparison.JSON(); err != nil {
+			return schema.Result{}, err
+		}
+	}
+
 	if sf.report == "assessment" {
 		units := make([]string, 0, len(sc.res.Units))
 		for _, u := range sc.res.Units {
@@ -443,6 +449,9 @@ func render(sf *scanFlags, res *schema.Result, sc *scanned, start engine.Start, 
 			data, err = report.RenderJSON(*res)
 		case "md":
 			data, err = report.RenderMarkdown(*res, report.MarkdownOptions{GeneratedAt: start.At})
+			if err == nil {
+				data, err = report.AddComparison(data, *res)
+			}
 		case "table":
 			opts := topts
 			if o.file != "" {

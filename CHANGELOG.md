@@ -22,6 +22,8 @@ the precision table, the performance measurements and the known gaps.
   is byte-identical on Linux, macOS and Windows. User- and all-scope results are byte-identical only on the same
   operating system, because their not-assessed rows follow that system's discovery table. Without the flag the
   result names the operating system in `run.os`.
+- `secruna scan --compare PREVIOUS.json` lists new, fixed, changed and unchanged findings against a previous
+  result; `--fail-on-new` counts only new findings for `--fail-on`.
 - Repository skeleton: the layout of tech-stack §3 (design notes, private), the pinned toolchain, the `make` gates,
   the repository checks under `tools/repo-checks`, and workflow definitions.
 - `secruna guard status --limits` prints Guard's stated limits; `docs/public/guard-limits.md` carries the same text.
