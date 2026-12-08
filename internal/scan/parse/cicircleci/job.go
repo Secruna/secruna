@@ -127,6 +127,7 @@ func (l *loader) define(j *job, def *parse.YAMLValue) {
 	case docker != nil:
 		// Without a first image that is a plain name the image is Unknown.
 		j.execType, j.image = "docker", model.NewUnknown(reasonUnparsed, loc(docker))
+		j.complete = j.complete && docker.Kind == parse.YAMLSeq && len(docker.Elems) > 0
 		for i, c := range docker.Elems {
 			image, kind := member(c, "image"), "service"
 			if !isScalar(image) {
@@ -138,6 +139,9 @@ func (l *loader) define(j *job, def *parse.YAMLValue) {
 			}
 			j.refs = append(j.refs, reference(kind, l.scalar(image, ""), imagePin(image.Text), "external"))
 		}
+	case machine != nil && machine.Kind != parse.YAMLMap && machine.Kind != parse.YAMLBool:
+		// A machine given by a template names an image the file does not show.
+		j.execType, j.image, j.complete = "machine", model.NewUnknown(reasonUnparsed, loc(machine)), false
 	case machine != nil:
 		j.execType, j.image = "machine", l.scalar(member(machine, "image"), "")
 		if image := member(machine, "image"); isScalar(image) {
@@ -252,6 +256,8 @@ func (l *loader) step(e *parse.YAMLValue, j *job, stack []string, conditional bo
 		if s.run = l.scalar(text, ""); !isScalar(text) {
 			s.run, j.complete = model.NewUnknown(reasonUnparsed, s.at), false
 		}
+	case (name == "when" || name == "unless") && (arg == nil || arg.Kind != parse.YAMLMap):
+		s.kind, s.run, s.conditional, j.complete = "unknown", model.NewUnknown(reasonUnparsed, s.at), true, false
 	case name == "when" || name == "unless":
 		// The condition is not evaluated: the steps below it may run.
 		l.steps(member(arg, "steps"), j, stack, true)

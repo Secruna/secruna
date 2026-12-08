@@ -95,6 +95,10 @@ func parseText(text string) parse.Produced {
 	return Parse(context.Background(), Input{Unit: testUnit, Path: entryFile, Data: []byte(text)})
 }
 
+// noBudget leaves the context of the caller as it is, so that a test sees
+// the limit it is about and not the wall-time budget of a slow machine.
+func noBudget(ctx context.Context) (context.Context, context.CancelFunc) { return ctx, func() {} }
+
 func parseFixture(t *testing.T, name string) parse.Produced {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(goldenDir, name, "config.yml"))
@@ -606,7 +610,7 @@ func TestNothingOutsideTheUnitIsOpened(t *testing.T) {
 	// the YAML builder and the result types may be used here.
 	allowedParse := []string{
 		"Code", "CodeModelLimitExceeded", "CodeParseError", "CodeParseTimeout", "CodeValueTruncated", "Diagnostic",
-		"Input", "Location", "MaxFileBytes", "MaxStringBytes", "NewDiagnostic", "Produced", "Unparsed", "YAML",
+		"Input", "Location", "MaxFileBytes", "MaxStringBytes", "NewDiagnostic", "Produced", "Unparsed", "WithParseBudget", "YAML",
 		"YAMLBool", "YAMLMap", "YAMLMember", "YAMLNull", "YAMLPos", "YAMLSeq", "YAMLString", "YAMLValue",
 	}
 	sources, err := filepath.Glob("*.go")
@@ -721,8 +725,13 @@ func (c countdown) Err() error {
 }
 
 // Criterion 3: a YAML bomb and a 6 MB file are refused with one diagnostic
-// and without nodes, inside the memory bound of the scan (300 MB resident;
-// the test bounds everything allocated during one parse).
+// and without nodes, inside the memory bound of the scan (NFR-0.16: 300 MB
+// resident; the test bounds everything allocated during one parse, which
+// bounds what the parse can add to the resident set). Each bomb is refused
+// by its own limit, checked without the wall-time budget so that the result
+// does not depend on the speed of the machine; with the budget that Parse
+// applies itself, each is refused by its limit or by parse_timeout, so that
+// no bomb holds the scan longer than the 1 s budget of one file.
 func TestBombs(t *testing.T) { //nolint:paralleltest // measures the allocation of the process
 	const maxAlloc = 256 << 20
 	for _, tc := range []struct {
@@ -739,9 +748,14 @@ func TestBombs(t *testing.T) { //nolint:paralleltest // measures the allocation 
 		{name: "long command name", data: nameBomb(1000, 6000), code: parse.CodeModelLimitExceeded},
 	} {
 		t.Run(tc.name, func(t *testing.T) { //nolint:paralleltest // measures the allocation of the process
+			in := Input{Unit: testUnit, Path: entryFile, Data: []byte(tc.data)}
+			if out := Parse(context.Background(), in); len(out.Nodes) != 0 || len(out.Diagnostics) != 1 ||
+				(out.Diagnostics[0].Code != tc.code && out.Diagnostics[0].Code != parse.CodeParseTimeout) {
+				t.Errorf("within the budget: %d nodes, diagnostics %+v; want one %s or parse_timeout and no node", len(out.Nodes), out.Diagnostics, tc.code)
+			}
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)
-			out := parseText(tc.data)
+			out := parseWithin(context.Background(), in, noBudget)
 			runtime.ReadMemStats(&after)
 			got := after.TotalAlloc - before.TotalAlloc
 			t.Logf("allocated %d KiB during the parse", got>>10)
@@ -814,7 +828,7 @@ func TestParseFailureFailsClosed(t *testing.T) {
 	// A deadline that passes while the steps are expanded ends the parse:
 	// the same file parses with a budget of calls that is never used up.
 	for left, code := range map[int]parse.Code{20: parse.CodeParseTimeout, 1 << 30: ""} {
-		out = Parse(countdown{Context: context.Background(), left: &left}, Input{Unit: testUnit, Path: entryFile, Data: []byte(workflowBomb(50, 2))})
+		out = parseWithin(countdown{Context: context.Background(), left: &left}, Input{Unit: testUnit, Path: entryFile, Data: []byte(workflowBomb(50, 2))}, noBudget)
 		if code == "" {
 			diff(t, "no deadline: nodes, diagnostics", []int{len(out.Nodes), len(out.Diagnostics)}, []int{103, 0})
 		} else if len(out.Nodes) != 0 || len(out.Diagnostics) != 1 || out.Diagnostics[0].Code != code || len(out.Unparsed) != 1 {
@@ -842,6 +856,53 @@ func TestParseFailureFailsClosed(t *testing.T) {
 	diff(t, "odd job complete", jobNode(t, nodes, "odd")["model_complete"], false)
 	diff(t, "templated steps", stepLines(nodes, "templated"), []string{"unknown|<null>|<unknown>|<null>"})
 	diff(t, "templated job complete", jobNode(t, nodes, "templated")["model_complete"], false)
+}
+
+// Parse applies the wall-time budget of one file itself (scan-engine §3.2,
+// parse.WithParseBudget), whatever context the caller passes. The budget is
+// observed through its constructor, without reading the clock.
+func TestParseAppliesItsOwnTimeBudget(t *testing.T) {
+	t.Parallel()
+	const job = "jobs:\n  build:\n    machine: true\n    steps: [checkout]\n"
+	calls := 0
+	expired := func(ctx context.Context) (context.Context, context.CancelFunc) {
+		calls++
+		ctx, cancel := context.WithCancel(ctx)
+		cancel()
+		return ctx, cancel
+	}
+	out := parseWithin(context.Background(), Input{Unit: testUnit, Path: entryFile, Data: []byte(job)}, expired)
+	diff(t, "budgets applied", calls, 1)
+	diff(t, "nodes", len(out.Nodes), 0)
+	diff(t, "unparsed", out.Unparsed, unparsedWant())
+	if len(out.Diagnostics) != 1 || out.Diagnostics[0].Code != parse.CodeParseTimeout {
+		t.Errorf("diagnostics = %+v, want one parse_timeout", out.Diagnostics)
+	}
+}
+
+// A job whose images, machine or conditional steps come from a template or
+// another shape the parser does not read is not complete, and neither is
+// its pipeline: a rule never takes such a job for a fully modelled one.
+func TestTemplatedShapesAreIncomplete(t *testing.T) {
+	t.Parallel()
+	nodes := renderNodes(parseText("version: 2.1\nexecutors:\n  templated:\n    docker: << parameters.containers >>\njobs:\n" +
+		"  executor-template:\n    executor: templated\n    steps: [checkout]\n" +
+		"  no-images:\n    docker: []\n    steps: [checkout]\n" +
+		"  machine-template:\n    machine: << parameters.machine >>\n    steps: [checkout]\n" +
+		"  condition-template:\n    machine: true\n    steps:\n      - when: << parameters.steps >>\n      - unless: [x]\n" +
+		"  plain:\n    machine: true\n    steps: [checkout]\n"))
+	for _, id := range []string{"executor-template", "no-images", "machine-template", "condition-template"} {
+		diff(t, id+": complete", jobNode(t, nodes, id)["model_complete"], false)
+	}
+	for _, id := range []string{"executor-template", "no-images", "machine-template"} {
+		diff(t, id+": image", text(jobNode(t, nodes, id)["image"]), "<unknown>")
+	}
+	diff(t, "condition steps", stepLines(nodes, "condition-template"), slices.Repeat([]string{"unknown|<null>|<unknown>|<null>"}, 2))
+	for _, s := range jobSteps(nodes, "condition-template") {
+		diff(t, "condition step conditional", s["conditional"], true)
+	}
+	diff(t, "plain: complete, image", []any{jobNode(t, nodes, "plain")["model_complete"], text(jobNode(t, nodes, "plain")["image"])}, []any{true, "<null>"})
+	diff(t, "pipeline complete", pipelineNode(t, nodes)["model_complete"], false)
 }
 
 // A value that looks like a credential is redacted in the model.

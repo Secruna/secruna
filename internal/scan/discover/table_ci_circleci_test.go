@@ -10,6 +10,8 @@ import (
 
 // The CircleCI rows name .circleci/config.yml and every YAML file below
 // .circleci on every operating system, and the node kinds of their parser.
+// The catalogue gives the second row no depth of its own: it spans every
+// level the repository walk enters.
 func TestCircleCIRows(t *testing.T) {
 	t.Parallel()
 	row := func(p string, depth int) Row {
@@ -18,7 +20,7 @@ func TestCircleCIRows(t *testing.T) {
 			Format: "yaml", Parser: "cicircleci", Nodes: []string{"file", "ci_pipeline", "ci_job", "ci_step"},
 		}
 	}
-	eq(t, "rows", CircleCIRows(), []Row{row(".circleci/config.yml", 0), row(".circleci/**/*.y*ml", 4)})
+	eq(t, "rows", CircleCIRows(), []Row{row(".circleci/config.yml", 0), row(".circleci/**/*.y*ml", MaxWalkDepth)})
 }
 
 // The walk opens the YAML files below the .circleci directory of the unit
@@ -30,13 +32,13 @@ func TestCircleCIWalkOpensCircleCIFilesOnly(t *testing.T) {
 	const job = "version: 2.1\njobs:\n  build:\n    docker: [{image: cimg/base:2024.06}]\n    steps: [checkout]\n"
 	for _, p := range []string{
 		".circleci/config.yml", ".circleci/continue_config.yaml", ".circleci/workflows/deploy.yml",
-		".circleci/README.md", ".circleci/build.sh", "sub/.circleci/config.yml", "ci/other.yml",
+		".circleci/a/b/c/d/e/f/deep.yml", ".circleci/README.md", ".circleci/build.sh", "sub/.circleci/config.yml", "ci/other.yml",
 	} {
 		writeFile(t, filepath.Join(dir, filepath.FromSlash(p)), job)
 	}
 
 	res, c := walkCounted(t, WalkConfig{Patterns: RepoPatterns(CircleCIRows())}, dir)
-	want := []string{".circleci/config.yml", ".circleci/continue_config.yaml", ".circleci/workflows/deploy.yml"}
+	want := []string{".circleci/a/b/c/d/e/f/deep.yml", ".circleci/config.yml", ".circleci/continue_config.yaml", ".circleci/workflows/deploy.yml"}
 	eq(t, "candidates", filePaths(res), want)
 	eq(t, "opened files", c.ops("open"), want)
 	for _, p := range want {

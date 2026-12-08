@@ -86,6 +86,13 @@ type loader struct {
 // Parse builds the CI nodes of one configuration file: a ci_pipeline node, then each job a workflow runs followed by
 // its steps. A file that does not parse, or that exceeds a limit, yields a diagnostic, no node and an Unparsed record.
 func Parse(ctx context.Context, in Input) parse.Produced {
+	return parseWithin(ctx, in, parse.WithParseBudget)
+}
+
+// parseWithin is Parse with the constructor of the wall-time budget as a parameter.
+func parseWithin(ctx context.Context, in Input, budget func(context.Context) (context.Context, context.CancelFunc)) parse.Produced {
+	ctx, cancel := budget(ctx)
+	defer cancel()
 	doc, diags := parse.YAML(ctx, parse.Input{Unit: in.Unit, Path: in.Path, Data: in.Data, MaxFileBytes: in.MaxFileBytes})
 	l := &loader{ctx: ctx, in: in, orbs: map[string]orb{}, seen: map[string]bool{}, usedDefs: map[string]bool{}, branchTrusts: map[string]string{}, values: map[*parse.YAMLValue]model.Value{}}
 	var nodes []model.Node
