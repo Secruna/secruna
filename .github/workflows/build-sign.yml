@@ -524,8 +524,8 @@ jobs:
             fi
           done
           exit "$missing"
-      - name: Refuse a release without the action repository or its token (only whether the token is set is read here)
-        if: ${{ vars.RELEASE_MODE == 'public' }}
+      - name: Refuse a release without the action repository or its token (only whether the token is set is read here; a rehearsal mirrors nothing)
+        if: ${{ vars.RELEASE_MODE == 'public' && !inputs.dry-run }}
         env:
           MIRROR_TOKEN_SET: ${{ secrets.ACTION_MIRROR_TOKEN != '' }}
           MIRROR_REPOSITORY: ${{ vars.ACTION_MIRROR_REPOSITORY }}
