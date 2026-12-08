@@ -39,6 +39,14 @@ the precision table, the performance measurements and the known gaps.
 
 ### Security
 
+- Release signing moves out of this repository's `release.yml` into a reusable workflow,
+  `secruna/release-workflows/.github/workflows/build-sign.yml` (source: `tools/release-workflows`), which
+  `release.yml` calls at a commit: the tag check, both builds, the signatures, a new build-provenance attestation
+  step and the draft release run there. The identity in the verification commands of the README changes from
+  `release.yml@refs/tags/<tag>` of this repository to `build-sign.yml@<commit>` of that repository, called by
+  `secruna/secruna`; the generators, the install matrix and both workflows no longer accept the old identity. Not
+  run yet: that repository does not exist and both new pins are placeholders, so no release can be made until the
+  owner creates it.
 - Device sync keeps the previous verified bundle. The device client can record evaluation failures: after three
   consecutive `evaluator_panic` or `deadline_exceeded` failures under a bundle received less than 24 hours ago it
   switches back to that bundle, reports `runtime_failure` and does not accept the failing version again. The Guard

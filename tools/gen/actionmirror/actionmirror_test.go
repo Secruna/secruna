@@ -46,9 +46,14 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	case "ok":
 		args := os.Args[1:]
-		want := []string{"verify-blob", "--bundle", "", "--certificate-identity-regexp", releaseIdentity("0.1.0"), "--certificate-oidc-issuer", signerIssuer, ""}
+		// The reusable signing workflow, the calling repository and the tag; never release.yml, which signed before.
+		want := []string{
+			"verify-blob", "--bundle", "", "--certificate-identity-regexp", `^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$`,
+			"--certificate-github-workflow-repository", "secruna/secruna", "--certificate-github-workflow-ref", "refs/tags/v0.1.0",
+			"--certificate-oidc-issuer", signerIssuer, "",
+		}
 
-		if len(args) != len(want) || !strings.HasSuffix(args[2], bundleName) || !strings.HasSuffix(args[7], sumsName) {
+		if len(args) != len(want) || !strings.HasSuffix(args[2], bundleName) || !strings.HasSuffix(args[11], sumsName) || strings.Contains(strings.Join(args, " "), "release.yml") {
 			os.Exit(3)
 		}
 
@@ -307,7 +312,7 @@ func TestVerifiedBytesAreTheBytesUsed(t *testing.T) {
 			t.Errorf("cosign got the release's own files, not a private copy: %s %s", sums, bundle)
 		}
 
-		if identity != releaseIdentity("0.1.0") || !strings.HasSuffix(identity, `@refs/tags/v0\.1\.0$`) {
+		if identity != releaseIdentity("0.1.0") || identity != "refs/tags/v0.1.0" {
 			t.Errorf("identity %q is not bound to the tag v0.1.0", identity)
 		}
 
@@ -1340,16 +1345,26 @@ func TestMirroredActionIntegration(t *testing.T) {
 }
 
 // TestTokenOnlyInReleaseEnvironment: the token of the action repository is
-// named only in release.yml (the tag workflow), only in jobs of the environment
+// named only in release.yml (the tag workflow) and in the reusable signing
+// workflow that it calls, only in jobs of the environment
 // release; its value is read once, by the job action-mirror, and the job
-// release only tests that it is set. No workflow reads the secrets by index or
+// release of the signing workflow only tests that it is set. The job that
+// calls the signing workflow names the secret once, to pass it: that job has
+// no environment, so the value it passes is empty, and the signing workflow
+// declares the name. No workflow reads the secrets by index or
 // as a whole, which would hand any job every secret of its environment.
 func TestTokenOnlyInReleaseEnvironment(t *testing.T) {
 	dir := filepath.Join(repo, ".github", "workflows")
+	signing := filepath.Join(repo, "tools", "release-workflows", ".github", "workflows", "build-sign.yml")
 
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatalf("read the workflows: %v", err)
+	}
+
+	files := []string{signing}
+	for _, entry := range entries {
+		files = append(files, filepath.Join(dir, entry.Name()))
 	}
 
 	jobLine := regexp.MustCompile(`^  ([A-Za-z0-9_-]+):\s*$`)
@@ -1357,10 +1372,11 @@ func TestTokenOnlyInReleaseEnvironment(t *testing.T) {
 	wholeSecrets := regexp.MustCompile(`(?i)\bsecrets\b\s*(?:$|[^.\s])`) // secrets[...], toJSON(secrets), ${{ secrets }}
 	presence := "${{ secrets." + tokenEnv + " != '' }}"
 	token := strings.ToLower(tokenEnv)
-	reads, presenceChecks := 0, 0
+	passed, declared := "      "+tokenEnv+": ${{ secrets."+tokenEnv+" }}", "      "+tokenEnv+":"
+	reads, presenceChecks, passes := 0, 0, 0
 
-	for _, entry := range entries {
-		job, environments := "", map[string]bool{}
+	for _, file := range files {
+		job, environments, name := "", map[string]bool{}, filepath.Base(file)
 
 		type mention struct {
 			job, line string
@@ -1368,7 +1384,7 @@ func TestTokenOnlyInReleaseEnvironment(t *testing.T) {
 
 		var mentions []mention
 
-		for _, line := range strings.Split(readFile(t, filepath.Join(dir, entry.Name())), "\n") {
+		for _, line := range strings.Split(readFile(t, file), "\n") {
 			if match := jobLine.FindStringSubmatch(line); match != nil {
 				job = match[1]
 			}
@@ -1377,8 +1393,8 @@ func TestTokenOnlyInReleaseEnvironment(t *testing.T) {
 				environments[job] = true
 			}
 
-			if slices.ContainsFunc(expression.FindAllStringSubmatch(line, -1), func(m []string) bool { return wholeSecrets.MatchString(m[1]) }) {
-				t.Errorf("%s: job %q reads the secrets by index or as a whole: %s", entry.Name(), job, strings.TrimSpace(line))
+			if slices.ContainsFunc(expression.FindAllStringSubmatch(line, -1), func(m []string) bool { return wholeSecrets.MatchString(m[1]) }) || strings.TrimSpace(line) == "secrets: inherit" {
+				t.Errorf("%s: job %q reads the secrets by index or as a whole: %s", name, job, strings.TrimSpace(line))
 			}
 
 			if strings.Contains(strings.ToLower(line), token) {
@@ -1387,17 +1403,26 @@ func TestTokenOnlyInReleaseEnvironment(t *testing.T) {
 		}
 
 		for _, m := range mentions {
-			if entry.Name() != "release.yml" || !environments[m.job] {
-				t.Errorf("%s: job %q names %s outside the environment release", entry.Name(), m.job, tokenEnv)
+			switch {
+			case file == signing && m.job == "workflow_call" && m.line == declared:
+				continue // the declaration of the secret's name
+			case name == "release.yml" && m.job == "build-sign" && !environments[m.job] && m.line == passed:
+				passes++
+
+				continue
+			}
+
+			if (name != "release.yml" && file != signing) || !environments[m.job] {
+				t.Errorf("%s: job %q names %s outside the environment release", name, m.job, tokenEnv)
 
 				continue
 			}
 
 			switch {
-			case m.job == "release" && strings.Contains(m.line, presence):
+			case file == signing && m.job == "release" && strings.Contains(m.line, presence):
 				presenceChecks++
-			case m.job == "release":
-				t.Errorf("release.yml: job release may only test that %s is set: %s", tokenEnv, strings.TrimSpace(m.line))
+			case file == signing:
+				t.Errorf("build-sign.yml: job %q may only test that %s is set: %s", m.job, tokenEnv, strings.TrimSpace(m.line))
 			case m.job != "action-mirror":
 				t.Errorf("release.yml: job %q names %s (want only action-mirror)", m.job, tokenEnv)
 			case strings.Contains(strings.ToLower(m.line), "secrets."+token):
@@ -1408,6 +1433,10 @@ func TestTokenOnlyInReleaseEnvironment(t *testing.T) {
 
 	if reads != 1 {
 		t.Errorf("secrets.%s is read %d times in the workflows, want once", tokenEnv, reads)
+	}
+
+	if passes != 1 {
+		t.Errorf("the job build-sign of release.yml passes %s by name %d times, want once", tokenEnv, passes)
 	}
 
 	if presenceChecks != 1 {

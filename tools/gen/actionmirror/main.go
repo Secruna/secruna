@@ -26,15 +26,17 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// File names, the default pins file, the token variable and the signing
-// issuer and workflow of release.yml.
+// File names, the default pins file, the token variable and the signer of a
+// release: the issuer, the reusable signing workflow at a commit and the
+// repository that calls it.
 const (
-	sumsName     = "checksums.txt"
-	bundleName   = "checksums.txt.sigstore.json"
-	defaultPins  = "tools/gen/actionmirror/pins.txt"
-	tokenEnv     = "ACTION_MIRROR_TOKEN"
-	signerIssuer = "https://token.actions.githubusercontent.com"
-	signerPrefix = `^https://github\.com/secruna/secruna/\.github/workflows/release\.yml@refs/tags/v`
+	sumsName         = "checksums.txt"
+	bundleName       = "checksums.txt.sigstore.json"
+	defaultPins      = "tools/gen/actionmirror/pins.txt"
+	tokenEnv         = "ACTION_MIRROR_TOKEN"
+	signerIssuer     = "https://token.actions.githubusercontent.com"
+	signerIdentity   = `^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$`
+	signerRepository = "secruna/secruna"
 )
 
 // Limits of the inputs and of the child processes.
@@ -413,10 +415,11 @@ func verifyCopy(ctx context.Context, data []byte, bundle, identity string, verif
 	return verify(ctx, sumsCopy, bundleCopy, identity)
 }
 
-// releaseIdentity is the signing identity of release.yml at the tag of version
-// only, so that a signature made for another release does not verify.
+// releaseIdentity is the tag of version, at which the calling repository must
+// have run the signing workflow, so that a signature made for another release
+// does not verify.
 func releaseIdentity(version string) string {
-	return signerPrefix + regexp.QuoteMeta(version) + "$"
+	return "refs/tags/v" + version
 }
 
 // archiveNames follows name_template and format_overrides of .goreleaser.yaml:
@@ -673,7 +676,8 @@ func actionTag(version string) (string, error) {
 }
 
 // cosignVerifier verifies the bundle with the cosign at path against the
-// given signing identity of release.yml. Any failure to run it is a refusal.
+// reusable signing workflow, called by this repository at the given tag
+// (identity). Any failure to run it is a refusal.
 func cosignVerifier(path string) func(context.Context, string, string, string) error {
 	return func(ctx context.Context, sums, bundle, identity string) error {
 		ctx, cancel := context.WithTimeout(ctx, childTimeout)
@@ -681,7 +685,8 @@ func cosignVerifier(path string) func(context.Context, string, string, string) e
 
 		//nolint:gosec // G204: the release workflow names the pinned cosign and the files by flag; no shell.
 		cmd := exec.CommandContext(ctx, path, "verify-blob", "--bundle", bundle,
-			"--certificate-identity-regexp", identity, "--certificate-oidc-issuer", signerIssuer, sums)
+			"--certificate-identity-regexp", signerIdentity, "--certificate-github-workflow-repository", signerRepository,
+			"--certificate-github-workflow-ref", identity, "--certificate-oidc-issuer", signerIssuer, sums)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("cosign verify-blob: %w: %s", err, tail(out))
 		}

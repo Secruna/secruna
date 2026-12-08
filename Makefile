@@ -617,16 +617,23 @@ commit-messages: repo-checks ## Conventional Commits, 72 characters, no attribut
 	@echo "== commit-messages"
 	@"$(CHECKS)" commit-messages
 
+# The tree of the reusable signing workflow, copied to the repository secruna/release-workflows.
+SIGNING_TREE := tools/release-workflows
+
 workflows: repo-checks reproduce-tool ## G13: workflow hardening rules, actionlint, zizmor
 	@$(PINS) verify actionlint zizmor
 	@echo "== workflows: hardening rules"
 	@"$(CHECKS)" workflows
-	@echo "== workflows: rebuild gate of release.yml (sdl.md §5.3)"
+	@echo "== workflows: hardening rules of the reusable signing workflow ($(SIGNING_TREE))"
+	@$(GO) run ./tools/repo-checks/workflows/cmd/reusable -root $(SIGNING_TREE)
+	@echo "== workflows: rebuild gate of release.yml and of the signing workflow (sdl.md §5.3)"
 	@"$(REPRODUCE)" workflow -file .github/workflows/release.yml
+	@"$(REPRODUCE)" workflow -file $(SIGNING_TREE)/.github/workflows/build-sign.yml
 	@echo "== workflows: actionlint"
 	@"$(BIN)/actionlint"
+	@"$(BIN)/actionlint" $(SIGNING_TREE)/.github/workflows/build-sign.yml
 	@echo "== workflows: zizmor (offline audits)"
-	@"$(BIN)/zizmor" --offline --no-progress .github/workflows
+	@"$(BIN)/zizmor" --offline --no-progress .github/workflows $(SIGNING_TREE)/.github/workflows
 
 vuln: repo-checks ## G8: govulncheck, osv-scanner and pnpm audit; needs the network
 	@$(PINS) verify govulncheck osv-scanner

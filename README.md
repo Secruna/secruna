@@ -43,7 +43,8 @@ BASE=https://github.com/secruna/secruna/releases/download/v${VERSION}
 mkdir -p bin
 for f in checksums.txt checksums.txt.sigstore.json "$ARCHIVE"; do curl -fsSL -o "$f" "$BASE/$f"; done
 cosign verify-blob --bundle checksums.txt.sigstore.json \
-  --certificate-identity-regexp '^https://github\.com/secruna/secruna/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+  --certificate-identity-regexp '^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$' \
+  --certificate-github-workflow-repository secruna/secruna \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
 awk -v f="$ARCHIVE" '$2 == f' checksums.txt > one.txt
 [ "$(grep -c . one.txt)" -eq 1 ]
@@ -74,22 +75,28 @@ None of these channels has published a release yet. A container image of `secrun
 ## Verifying a release
 
 <!-- claim: CLM-release-signature-verification -->
-Each release carries `checksums.txt` (the SHA-256 of every archive) and `checksums.txt.sigstore.json` (its cosign
-keyless signature, made by the release workflow of this repository at the release tag). In the directory of the
-downloaded files:
+Each public release carries `checksums.txt` (the SHA-256 of every archive), `checksums.txt.sigstore.json` (its cosign
+keyless signature) and a build-provenance attestation of every archive, all made by the reusable workflow
+`secruna/release-workflows/.github/workflows/build-sign.yml`, which the release workflow of this repository calls at
+a commit. In the directory of the downloaded files, with [cosign](https://github.com/sigstore/cosign) and the
+[GitHub CLI](https://cli.github.com):
 
 ```sh
 cosign verify-blob --bundle checksums.txt.sigstore.json \
-  --certificate-identity-regexp '^https://github\.com/secruna/secruna/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+  --certificate-identity-regexp '^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$' \
+  --certificate-github-workflow-repository secruna/secruna \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
 sha256sum --check --strict --ignore-missing checksums.txt
+gh attestation verify secruna_<version>_<os>_<arch>.tar.gz -R secruna/secruna \
+  --signer-workflow secruna/release-workflows/.github/workflows/build-sign.yml
 ```
 
-The first command must print `Verified OK`; the second must print `OK` for each downloaded archive. Note: later
-releases will be signed by the reusable workflow `secruna/release-workflows/.github/workflows/build-sign.yml`,
-and the identity in the first command will change to that workflow (design notes, private: tech-stack §8). The release
-notes of the first such release will give the new command. A build-provenance attestation, and the command to
-verify it, are not produced yet.
+The first command must print `Verified OK`; the second must print `OK` for each downloaded archive; the third must
+exit with code 0 for the archive it names. The identity in the first and the third command is the workflow file of
+the separate repository `secruna/release-workflows`, at the commit that `.github/workflows/release.yml` pins, and
+not a workflow of this repository: the identity `release.yml@refs/tags/<tag>` of earlier drafts of this page is no
+longer the signer. Status: the repository `secruna/release-workflows` does not exist yet, no release has been built
+this way, and these commands have not been run against a release.
 
 ## The products
 

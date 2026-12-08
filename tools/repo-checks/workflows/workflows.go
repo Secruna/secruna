@@ -32,6 +32,14 @@ const (
 	RuleAnchor      = "W10 YAML anchor or alias"
 	RuleRelease     = "W11 release gates"
 	RuleEnvironment = "W12 release environment"
+	RuleSigning     = "W15 signing in the product workflow"
+)
+
+// signingRepository holds the reusable workflow that signs a release;
+// SigningWorkflow is that workflow as release.yml calls it, before "@<commit>".
+const (
+	signingRepository = "secruna/release-workflows/"
+	SigningWorkflow   = signingRepository + ".github/workflows/build-sign.yml"
 )
 
 // privilegedWorkflows are the only workflow files that may use
@@ -90,6 +98,11 @@ var (
 	jobIsolated    = regexp.MustCompile(`^    (services|container):`)
 	releaseFile    = regexp.MustCompile(`^(release|deploy|platforms)`)
 	releaseJob     = regexp.MustCompile(`(?i)release|deploy|sign|publish`)
+	jobCall        = regexp.MustCompile(`^    uses:\s*(\S+)\s*$`)
+	signingTarget  = regexp.MustCompile(`^` + regexp.QuoteMeta(SigningWorkflow) + `@[0-9a-f]{40}$`)
+	// What only the signing workflow does: signatures, attestations, the release itself.
+	signingStep  = regexp.MustCompile(`\bsign-blob\b|\bcosign["'}]*\s+(sign|attest)\b|\bgh\s+release\s+(create|upload|edit)\b|\bgh\s+attestation\s+sign\b|actions/attest|slsa-framework/`)
+	releaseBuild = regexp.MustCompile(`\bgoreleaser(\$\w+|\.exe)?\s+(release|build)\b`)
 )
 
 // PolicyFile is the file, relative to the repository root, that holds the action
@@ -123,7 +136,9 @@ func AllowedActions(policy string) []string {
 
 // Check returns the violations of one workflow file. The file name decides
 // whether pull_request_target is permitted (privilegedWorkflows) and whether
-// the workflow is a release or deployment workflow (rule W7).
+// the workflow is a release or deployment workflow (rule W7). The release
+// rules W11, W13 and W14 apply to release.yml and to the workflow that signs
+// (signingWorkflow), whatever its file name.
 func Check(file, content string, allowed []string) []Violation {
 	var (
 		violations     []Violation
@@ -164,6 +179,10 @@ func Check(file, content string, allowed []string) []Violation {
 
 		if strings.Contains(line, "uses:") {
 			checkUses(raw, allowed, func(rule, text string) { report(number, rule, text) })
+
+			if strings.Contains(line, signingRepository) && base != "release.yml" {
+				report(number, RuleEnvironment, "only release.yml calls a workflow of "+signingRepository+": its jobs read the environment release")
+			}
 		}
 
 		if onLines[number] {
@@ -198,15 +217,17 @@ func Check(file, content string, allowed []string) []Violation {
 
 	checkRunners(lines, base, report)
 
-	if base == "release.yml" {
-		checkRelease(lines, runs, report)
+	signer := signingWorkflow(lines, runs, onLines, inBlock)
+
+	if base == "release.yml" || signer {
+		checkRelease(lines, runs, signer, report)
 		checkReleaseMode(content, report)
 		checkReleaseImages(content, report)
 	} else {
 		checkTrustAnchor(runs, report)
 	}
 
-	checkEnvironment(lines, inBlock, onLines, base, report)
+	checkEnvironment(lines, inBlock, onLines, base, signer, report)
 
 	if !hasPermissions {
 		report(1, RulePermissions, "the workflow must declare 'permissions: {}' at top level")
@@ -239,6 +260,58 @@ func triggerLines(lines []string) map[int]bool {
 	}
 
 	return block
+}
+
+// calledOnly reports whether the workflow starts only when another workflow
+// calls it: its triggers are a block mapping whose one key is workflow_call.
+func calledOnly(lines []string, onLines map[int]bool) bool {
+	called := false
+
+	for index, raw := range lines {
+		if !onLines[index+1] {
+			continue
+		}
+
+		line := strings.TrimRight(stripComment(raw), " \t")
+
+		switch indent := len(line) - len(strings.TrimLeft(line, " ")); {
+		case line == "":
+		case indent == 0 && !onBlockForm.MatchString(line):
+			return false
+		case indent == 0:
+		case line == "  workflow_call:":
+			called = true
+		case indent <= 2:
+			return false
+		}
+	}
+
+	return called
+}
+
+// signingWorkflow reports whether the workflow is the one that signs a
+// release: it starts only when it is called, and it names the environment
+// release or runs a signing or publishing command. Such a workflow lives in
+// the tree of secruna/release-workflows, outside the tagged commit (sdl.md §5.2).
+func signingWorkflow(lines []string, runs []script, onLines, inBlock map[int]bool) bool {
+	if !calledOnly(lines, onLines) {
+		return false
+	}
+
+	for index, raw := range lines {
+		match := environmentKey.FindStringSubmatch(strings.TrimRight(stripComment(raw), " \t"))
+		if match == nil || inBlock[index+1] {
+			continue
+		}
+
+		if name := environmentName.FindStringSubmatch(match[2]); name != nil && strings.EqualFold(name[1], "release") {
+			return true
+		}
+	}
+
+	return slices.ContainsFunc(runs, func(run script) bool {
+		return publishCommand.MatchString(run.text) || signingStep.MatchString(run.text)
+	})
 }
 
 func checkTrigger(line, base string, report func(text string)) {
@@ -722,6 +795,7 @@ type workflowJob struct {
 	needs              []string
 	hasNeeds, needsOK  bool
 	calls, statusCheck bool
+	signs              bool // the job calls the signing workflow at a commit
 	stepStatus         bool // a step runs on always(), failure() or cancelled()
 	shellNoErrexit     bool // a step shell template without -e
 	runs               []script
@@ -737,31 +811,36 @@ type workflowJob struct {
 // same job; in that job a failed verification stops the job (no fallback,
 // pipe, and-list, condition or negation around it, no set +e, no shell
 // without -e, no step on always(), failure() or cancelled()); gh release
-// edit is refused, because the owner publishes the draft.
-func checkRelease(lines []string, runs []script, report func(line int, rule, text string)) {
+// edit is refused, because the owner publishes the draft. In release.yml a
+// job that calls the signing workflow at a commit stands for the tag check
+// and the draft release, which run there. The signing workflow itself
+// (signer) calls no platforms.yml: its caller does.
+func checkRelease(lines []string, runs []script, signer bool, report func(line int, rule, text string)) {
 	jobs := releaseJobs(lines, runs)
 
 	var calls, tagChecks []string
+
+	created := false
 
 	for _, current := range jobs {
 		if current.calls {
 			calls = append(calls, current.id)
 		}
 
-		if slices.ContainsFunc(current.runs, func(run script) bool { return tagCheck.MatchString(run.text) }) {
+		if current.signs || slices.ContainsFunc(current.runs, func(run script) bool { return tagCheck.MatchString(run.text) }) {
 			tagChecks = append(tagChecks, current.id)
 		}
+
+		created = created || current.signs
 	}
 
-	if len(calls) == 0 {
+	if len(calls) == 0 && !signer {
 		report(1, RuleRelease, "release.yml must call ./.github/workflows/platforms.yml in a job that every publishing job needs (ADR 0026)")
 	}
 
 	if len(tagChecks) == 0 {
-		report(1, RuleRelease, "release.yml must run the tag check (tag-verify) in a job that every publishing job needs")
+		report(1, RuleRelease, "the release workflow must run the tag check (tag-verify), or call the signing workflow, in a job that every publishing job needs")
 	}
-
-	created := false
 
 	for _, current := range jobs {
 		publishes, verified, checked := releaseJob.MatchString(current.id) || releaseJob.MatchString(current.name), false, false
@@ -792,13 +871,14 @@ func checkRelease(lines []string, runs []script, report func(line int, rule, tex
 		}
 
 		switch {
-		case current.calls || !publishes || len(calls) == 0:
+		case current.calls || !publishes:
+		case current.statusCheck:
+			report(current.line, RuleRelease, "a publishing job does not run on always(), failure() or cancelled()")
+		case len(calls) == 0:
 		case !current.hasNeeds || !current.needsOK:
 			report(current.line, RuleRelease, "a publishing job needs the platforms.yml call on a one-line needs:")
 		case !slices.ContainsFunc(current.needs, func(need string) bool { return contains(calls, need) }):
 			report(current.line, RuleRelease, "a publishing job needs the platforms.yml call ("+strings.Join(calls, ", ")+")")
-		case current.statusCheck:
-			report(current.line, RuleRelease, "a publishing job does not run on always(), failure() or cancelled()")
 		}
 
 		if publishes && !current.calls && len(tagChecks) > 0 && !slices.Contains(tagChecks, current.id) && !needsAny(jobs, current, tagChecks) {
@@ -807,7 +887,7 @@ func checkRelease(lines []string, runs []script, report func(line int, rule, tex
 	}
 
 	if !created {
-		report(1, RuleRelease, "release.yml must create the release with gh release create --draft after the verification")
+		report(1, RuleRelease, "the release workflow must create the release with gh release create --draft after the verification, or call the signing workflow at a commit")
 	}
 }
 
@@ -935,6 +1015,8 @@ func releaseJobs(lines []string, runs []script) []*workflowJob {
 			current.name = jobName.FindStringSubmatch(line)[1]
 		case platformsCall.MatchString(line):
 			current.calls = true
+		case jobCall.MatchString(line) && signingTarget.MatchString(jobCall.FindStringSubmatch(line)[1]):
+			current.signs = true
 		case statusIf.MatchString(line):
 			current.statusCheck = true
 		case stepStatusIf.MatchString(line):
@@ -991,10 +1073,11 @@ var (
 // §5.4): no job that a pull request starts can read a secret of the
 // environment release. In every workflow an environment: key carries one
 // literal name on its line, so that the check can read it; the name release
-// (in any letter case) appears only in release.yml; and release.yml starts
+// (in any letter case) appears only in release.yml and in the workflow that
+// signs, which starts only when it is called; and release.yml starts
 // only on a push limited to tags and on workflow_dispatch, written as a block
 // mapping indented by two spaces. Anything else is a violation.
-func checkEnvironment(lines []string, inBlock, onLines map[int]bool, base string, report func(line int, rule, text string)) {
+func checkEnvironment(lines []string, inBlock, onLines map[int]bool, base string, signer bool, report func(line int, rule, text string)) {
 	section, pushLine, tags := "", 0, false
 
 	for index, raw := range lines {
@@ -1007,8 +1090,8 @@ func checkEnvironment(lines []string, inBlock, onLines map[int]bool, base string
 			switch {
 			case name == nil:
 				report(number, RuleEnvironment, "environment: takes one literal name on its line; a mapping or an expression cannot be checked")
-			case strings.EqualFold(name[1], "release") && base != "release.yml":
-				report(number, RuleEnvironment, "the environment release is named only in release.yml: no job that a pull request starts may read its secrets")
+			case strings.EqualFold(name[1], "release") && base != "release.yml" && !signer:
+				report(number, RuleEnvironment, "the environment release is named only in release.yml and in the signing workflow, which starts only when it is called: no job that a pull request starts may read its secrets")
 			}
 		}
 
@@ -1042,6 +1125,77 @@ func checkEnvironment(lines []string, inBlock, onLines map[int]bool, base string
 	if pushLine != 0 && !tags {
 		report(pushLine, RuleEnvironment, "the push trigger of release.yml must be limited to tags")
 	}
+}
+
+// CheckCaller applies rule W15 to release.yml of the product repository
+// (sdl.md §5.2): it calls the signing workflow at a commit in exactly one job
+// and holds no step that signs, attests or creates the release and no
+// release build. Two limits are stated, not checked: job
+// npm-publish builds once for comparison and publishes to npm under its own
+// identity, and a script that a step runs is not read.
+func CheckCaller(file, content string) []Violation {
+	var violations []Violation
+
+	calls, job, inJobs := 0, "", false
+
+	for index, raw := range strings.Split(content, "\n") {
+		line := stripComment(raw)
+
+		if raw != "" && !strings.HasPrefix(raw, " ") && !strings.HasPrefix(raw, "#") {
+			inJobs = strings.HasPrefix(raw, "jobs:")
+		}
+
+		if match := jobKey.FindStringSubmatch(line); inJobs && match != nil {
+			job = match[1]
+		}
+
+		if match := jobCall.FindStringSubmatch(line); match != nil && signingTarget.MatchString(match[1]) {
+			calls++
+		}
+
+		if signingStep.MatchString(line) || releaseBuild.MatchString(line) && job != "npm-publish" {
+			violations = append(violations, Violation{File: file, Line: index + 1, Rule: RuleSigning, Text: "release.yml does not build, sign, attest or create the release: the signing workflow does, outside the tagged commit"})
+		}
+	}
+
+	if calls != 1 {
+		violations = append(violations, Violation{File: file, Line: 1, Rule: RuleSigning, Text: "release.yml calls " + SigningWorkflow + " at a commit in exactly one job"})
+	}
+
+	return violations
+}
+
+// ReusableTree reports whether the tree that the arguments of the check name
+// holds workflows that start only when they are called, and at least one. No
+// event starts a job of such a tree, so the checks of ci.yml, platforms.yml
+// and the pull_request_target workflows have nothing to read there. A tree
+// that cannot be read is not one.
+func ReusableTree(args []string) bool {
+	flags := flag.NewFlagSet("workflows", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+
+	root := flags.String("root", ".", "repository root")
+	if err := flags.Parse(args); err != nil {
+		return false
+	}
+
+	names, err := workflowFiles(*root)
+	if err != nil {
+		return false
+	}
+
+	for _, name := range names {
+		content, err := os.ReadFile(name)
+		if err != nil {
+			return false
+		}
+
+		if lines := strings.Split(string(content), "\n"); !calledOnly(lines, triggerLines(lines)) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // Main runs the check and returns its exit code.
@@ -1092,22 +1246,10 @@ func run(root string) (violations []Violation, files, actions int, err error) {
 		return nil, 0, 0, fmt.Errorf("%w: allowed_actions in %s is empty", errNothingToCheck, PolicyFile)
 	}
 
-	var names []string
-
-	for _, pattern := range []string{"*.yml", "*.yaml"} {
-		found, err := filepath.Glob(filepath.Join(root, ".github", "workflows", pattern))
-		if err != nil {
-			return nil, 0, 0, fmt.Errorf("%w: %w", errNothingToCheck, err)
-		}
-
-		names = append(names, found...)
+	names, err := workflowFiles(root)
+	if err != nil {
+		return nil, 0, 0, err
 	}
-
-	if len(names) == 0 {
-		return nil, 0, 0, fmt.Errorf("%w: no workflow file under .github/workflows", errNothingToCheck)
-	}
-
-	sort.Strings(names)
 
 	for _, name := range names {
 		content, err := os.ReadFile(name)
@@ -1115,8 +1257,35 @@ func run(root string) (violations []Violation, files, actions int, err error) {
 			return nil, 0, 0, fmt.Errorf("%w: %w", errNothingToCheck, err)
 		}
 
-		violations = append(violations, Check(".github/workflows/"+filepath.Base(name), string(content), allowed)...)
+		file := ".github/workflows/" + filepath.Base(name)
+		violations = append(violations, Check(file, string(content), allowed)...)
+
+		if filepath.Base(name) == "release.yml" {
+			violations = append(violations, CheckCaller(file, string(content))...)
+		}
 	}
 
 	return violations, len(names), len(allowed), nil
+}
+
+// workflowFiles returns the workflow files of the tree, sorted; none is an error.
+func workflowFiles(root string) ([]string, error) {
+	var names []string
+
+	for _, pattern := range []string{"*.yml", "*.yaml"} {
+		found, err := filepath.Glob(filepath.Join(root, ".github", "workflows", pattern))
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", errNothingToCheck, err)
+		}
+
+		names = append(names, found...)
+	}
+
+	if len(names) == 0 {
+		return nil, fmt.Errorf("%w: no workflow file under .github/workflows", errNothingToCheck)
+	}
+
+	sort.Strings(names)
+
+	return names, nil
 }

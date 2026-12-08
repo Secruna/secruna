@@ -128,7 +128,13 @@ func TestVerifierArguments(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := "verify-blob\n--bundle\nbundle\n--certificate-identity\nhttps://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/v0.1.0\n--certificate-oidc-issuer\nhttps://token.actions.githubusercontent.com\nchecksums.txt\n"
+			// The reusable signing workflow, the calling repository and the tag; never release.yml, which signed before.
+			want := "verify-blob\n--bundle\nbundle\n--certificate-identity-regexp\n^https://github\\.com/secruna/release-workflows/\\.github/workflows/build-sign\\.yml@[0-9a-f]{40}$\n" +
+				"--certificate-github-workflow-repository\nsecruna/secruna\n--certificate-github-workflow-ref\nrefs/tags/v0.1.0\n" +
+				"--certificate-oidc-issuer\nhttps://token.actions.githubusercontent.com\nchecksums.txt\n"
+			if strings.Contains(string(got), "release.yml") {
+				t.Fatal("the identity of release.yml is still accepted")
+			}
 			if key != "" {
 				want = "verify-blob\n--key\nrelease/cosign.pub\n--signature\nbundle\n--insecure-ignore-tlog=true\nchecksums.txt\n"
 			}

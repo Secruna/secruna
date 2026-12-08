@@ -23,7 +23,7 @@ func refusedByW13(file, content string) bool {
 
 func releaseText(t *testing.T) string {
 	t.Helper()
-	data, err := os.ReadFile("../../../.github/workflows/release.yml")
+	data, err := os.ReadFile(signingPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestTrustAnchorDirectoryAndKeyInjectionRefused(t *testing.T) {
 func TestKeySigningOfflineFlagsEnforced(t *testing.T) {
 	t.Parallel()
 	text := releaseText(t)
-	if refusedByW13("release.yml", text) {
+	if refusedByW13(signingFile, text) {
 		t.Fatal("release.yml itself is refused")
 	}
 	for _, flag := range []string{" --tlog-upload=false", " --use-signing-config=false", " --insecure-ignore-tlog=true"} {
@@ -111,7 +111,7 @@ func TestKeySigningOfflineFlagsEnforced(t *testing.T) {
 				continue
 			}
 			broken := text[:start] + strings.Replace(line, flag, "", 1) + text[end:]
-			if !refusedByW13("release.yml", broken) {
+			if !refusedByW13(signingFile, broken) {
 				t.Errorf("removing %q after %q was accepted", flag, key)
 			}
 		}
@@ -133,7 +133,7 @@ func TestPrivateDraftNeedsPrivateVerification(t *testing.T) {
 		if !strings.Contains(text, cut[0]) {
 			t.Fatalf("%s: release.yml lacks the expected text", name)
 		}
-		if !refusedByW13("release.yml", strings.Replace(text, cut[0], cut[1], 1)) {
+		if !refusedByW13(signingFile, strings.Replace(text, cut[0], cut[1], 1)) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
@@ -144,15 +144,20 @@ func TestPrivateDraftNeedsPrivateVerification(t *testing.T) {
 func TestReleaseModeScopesAgree(t *testing.T) {
 	t.Parallel()
 	w := releaseModeWorkflow(t)
-	data := releaseText(t)
-	if !strings.Contains(data, "    outputs:\n      mode: ${{ vars.RELEASE_MODE }}\n") || w.Jobs["self-scan"].Environment != "" {
-		t.Fatal("self-scan must publish the repository-level mode and use no environment")
+	// The calling job has no environment, so the mode it passes is the repository-level one; the
+	// signing workflow reads it for the job-level condition of the private dry run.
+	caller := readRepositoryFile(t, ".github/workflows/release.yml")
+	if !strings.Contains(caller, "    with:\n      mode: ${{ vars.RELEASE_MODE }}\n") || w.Jobs["build-sign"].Environment != "" {
+		t.Fatal("the job that calls the signing workflow must pass the repository-level mode and use no environment")
+	}
+	if !strings.Contains(releaseText(t), "    inputs:\n      mode:\n") || w.Jobs["private-self-test"].If != "${{ inputs.mode == '' || inputs.mode == 'private' }}" {
+		t.Fatal("the signing workflow must take the mode as an input and read it for the private dry run")
 	}
 	script := ""
 	for i, step := range w.Jobs["release"].Steps {
 		if step.ID == "mode-scope" {
 			script = step.Run
-			if step.If != "" || i > 0 || step.Env["REPOSITORY_MODE"] != "${{ needs.self-scan.outputs.mode }}" || step.Env["ENVIRONMENT_MODE"] != "${{ vars.RELEASE_MODE }}" {
+			if step.If != "" || i > 0 || step.Env["REPOSITORY_MODE"] != "${{ inputs.mode }}" || step.Env["ENVIRONMENT_MODE"] != "${{ vars.RELEASE_MODE }}" {
 				t.Errorf("mode-scope must be the unconditional first step comparing both scopes: %+v", step)
 			}
 		}

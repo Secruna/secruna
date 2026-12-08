@@ -23,6 +23,7 @@ func TestWrapperReleaseBoundary(t *testing.T) {
 			If          string
 			Needs       []string
 			Environment string
+			Uses        string
 			Permissions map[string]string
 			Env         map[string]string
 			Strategy    struct{ Matrix struct{ System []string } }
@@ -69,7 +70,9 @@ func TestWrapperReleaseBoundary(t *testing.T) {
 		t.Fatal("production uses snapshot trust")
 	}
 	for _, job := range w.Jobs {
-		if job.Permissions["id-token"] == "write" && job.Environment != "release" {
+		// A job that calls the signing workflow cannot name an environment; the jobs of that
+		// workflow name the environment release themselves (TestSigningJobsNeedReleaseApproval).
+		if job.Permissions["id-token"] == "write" && job.Environment != "release" && !strings.HasPrefix(job.Uses, workflows.SigningWorkflow+"@") {
 			t.Fatal("production signing identity requires release approval")
 		}
 		for _, step := range job.Steps {
@@ -92,7 +95,7 @@ func TestWrapperReleaseBoundary(t *testing.T) {
 // The private dry run reaches no package registry: no Node, no npm, no wrapper
 // packaging. Snapshot wrapper rehearsals run on a prepared host, not here.
 func TestPrivateSelfTestHasNoPackageEgress(t *testing.T) {
-	data, err := os.ReadFile("../../../.github/workflows/release.yml")
+	data, err := os.ReadFile(signingPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,19 +127,55 @@ func TestPrivateSelfTestHasNoPackageEgress(t *testing.T) {
 	}
 }
 
-// The release verifies its own signatures with the exact identity of the requested
-// tag, as the wrapper generator and the published commands do: no pattern.
+// The signing workflow verifies its own signatures as the published commands do: with
+// the identity of the reusable workflow at a commit, the calling repository and the
+// requested tag. The identity of release.yml, which signed before, is refused everywhere
+// in both workflows.
 func TestReleaseVerifiesExactTagIdentity(t *testing.T) {
-	data, err := os.ReadFile("../../../.github/workflows/release.yml")
+	data, err := os.ReadFile(signingPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := string(data)
-	if strings.Contains(text, `--certificate-identity-regexp '^https://github\.com/secruna/secruna/`) {
-		t.Fatal("release.yml verifies its own signatures with an identity pattern")
+	published := `--certificate-identity-regexp '^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$' \` + "\n" +
+		`            --certificate-github-workflow-repository secruna/secruna --certificate-github-workflow-ref "refs/tags/$GITHUB_REF_NAME" \`
+	if got := strings.Count(text, published); got != 2 {
+		t.Fatalf("published identity, calling repository and tag in %d checksum and installer verifications, want 2", got)
 	}
-	exact := `--certificate-identity "https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"`
-	if got := strings.Count(text, exact); got != 2 {
-		t.Fatalf("exact identity in %d checksum and installer verifications, want 2", got)
+	caller := readRepositoryFile(t, ".github/workflows/release.yml")
+	if got := strings.Count(caller, published); got != 1 {
+		t.Fatalf("published identity, calling repository and tag in %d verifications of job npm-publish, want 1", got)
+	}
+	for name, workflow := range map[string]string{"build-sign.yml": text, "release.yml": caller} {
+		if strings.Contains(workflow, "/workflows/release.yml@") || strings.Contains(workflow, `/workflows/release\.yml@`) || strings.Contains(workflow, "@refs/tags/") {
+			t.Errorf("%s names the identity of release.yml or of a tag of the signing workflow", name)
+		}
+	}
+}
+
+// Every job of the signing workflow that may request the signing identity waits for the
+// approval of the environment release.
+func TestSigningJobsNeedReleaseApproval(t *testing.T) {
+	jobs := releaseModeWorkflow(t).Jobs
+	var w struct {
+		Jobs map[string]struct {
+			Environment string
+			Permissions map[string]string
+		}
+	}
+	data, err := os.ReadFile(signingPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal(data, &w); err != nil {
+		t.Fatal(err)
+	}
+	if w.Jobs["release"].Permissions["id-token"] != "write" || w.Jobs["release"].Permissions["attestations"] != "write" || jobs["release"].Environment != "release" {
+		t.Fatal("job release of the signing workflow must hold the signing permissions in the environment release")
+	}
+	for id, job := range w.Jobs {
+		if id != "release" && (job.Permissions["id-token"] != "" || job.Permissions["attestations"] != "" || job.Permissions["packages"] != "") {
+			t.Errorf("job %s of the signing workflow holds a signing or publishing permission", id)
+		}
 	}
 }

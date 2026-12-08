@@ -42,7 +42,7 @@ func jobBlocks(data string) map[string][]string {
 // condition, no shell override, no MAKEFLAGS), and the publishing job
 // "release" must need it directly and carry no job condition that would let it
 // run after a failed or skipped need.
-func releaseGateProblems(data string) []string {
+func releaseGateProblems(data, publisher string) []string {
 	jobs := jobBlocks(data)
 
 	var problems []string
@@ -65,7 +65,7 @@ func releaseGateProblems(data string) []string {
 		problems = append(problems, "job claims: no step runs make claims")
 	}
 
-	release, ok := jobs["release"]
+	release, ok := jobs[publisher]
 	if !ok {
 		return append(problems, "release.yml has no job release")
 	}
@@ -107,12 +107,12 @@ func TestReleaseNeedsTheClaimsJob(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, problem := range releaseGateProblems(string(data)) {
+	for _, problem := range releaseGateProblems(string(data), "build-sign") {
 		t.Error(problem)
 	}
 
 	const good = "jobs:\n  claims:\n    steps:\n      - run: make claims\n  release:\n    needs: [tag, claims]\n"
-	if problems := releaseGateProblems(good); len(problems) != 0 {
+	if problems := releaseGateProblems(good, "release"); len(problems) != 0 {
 		t.Errorf("good workflow: %v", problems)
 	}
 
@@ -138,7 +138,7 @@ func TestReleaseNeedsTheClaimsJob(t *testing.T) {
 		"make ignores":   "jobs:\n  claims:\n    steps:\n      - run: make -i claims\n  release:\n    needs: claims\n",
 		"swallowed":      "jobs:\n  claims:\n    steps:\n      - run: make claims || true\n  release:\n    needs: claims\n",
 	} {
-		if problems := releaseGateProblems(sabotage); len(problems) == 0 {
+		if problems := releaseGateProblems(sabotage, "release"); len(problems) == 0 {
 			t.Errorf("%s: no problem found", name)
 		}
 	}

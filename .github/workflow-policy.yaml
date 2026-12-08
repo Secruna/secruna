@@ -11,15 +11,23 @@
 #   actions/setup-go             v7.0.0   b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  2026-07-16
 #   actions/setup-node           v7.1.0   949feb2413d6458794dcd2491c4babbbce0c15c1  2026-10-08
 #   step-security/harden-runner  v2.22.4  1d88384fd173af6ecb012dfd0264a306b711241a  2026-11-06
+# Not pinned yet; both references are the all-zero commit, which cannot resolve, so no release runs:
+#   actions/attest               used by tools/release-workflows (build-provenance attestation, public
+#                                mode); to be pinned at the newest release that is at least 7 days old.
+#   secruna/release-workflows    the reusable signing workflow that release.yml calls, the only
+#                                workflow of another repository; to be pinned when that repository
+#                                exists. Rule W12 refuses a call of it from any other workflow.
 # github/codeql-action/upload-sarif is the one sub-action granted (project decision),
 # used by integrations/scan-action/action.yml. That file refers to it as @v4 until the
 # action's release path pins a verified commit; no workflow uses it yet. The checker reads
 # only owner/repository entries and stops reading the list at this one, so it stays last and a
 # workflow that uses github/codeql-action is refused until the checker learns sub-action paths.
 allowed_actions:
+  - actions/attest
   - actions/checkout
   - actions/setup-go
   - actions/setup-node
+  - secruna/release-workflows
   - step-security/harden-runner
   - github/codeql-action/upload-sarif
 

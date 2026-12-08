@@ -35,6 +35,9 @@ var (
 	compareCommand = regexp.MustCompile(`^make\s+rebuild-compare(\s+WANT=("[^"]*"|[^\s;&|]+))?$`)
 	negctlCommand  = regexp.MustCompile(`^make\s+rebuild-negctl(\s+WANT=("[^"]*"|[^\s;&|]+))?$`)
 	errexitOff     = regexp.MustCompile(`\bset\s+\+[a-zA-Z]*e`)
+	// The call of the reusable signing workflow at a commit: build, rebuild
+	// and the signatures run there, so the calling job stands for rebuild.
+	signingCall = regexp.MustCompile(`^secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$`)
 )
 
 type workflowStep struct {
@@ -56,6 +59,7 @@ type workflowJob struct {
 	RunsOn          any            `yaml:"runs-on"`
 	Needs           any            `yaml:"needs"`
 	If              string         `yaml:"if"`
+	Uses            string         `yaml:"uses"`
 	ContinueOnError any            `yaml:"continue-on-error"`
 	Steps           []workflowStep `yaml:"steps"`
 }
@@ -130,6 +134,11 @@ func continues(value any) bool {
 // through other jobs), does not run on always(), failure() or cancelled() or
 // with continue-on-error, and runs `make rebuild-compare` on its own build
 // before its first signature. A workflow that does not parse is an error.
+//
+// In a workflow that calls the reusable signing workflow at a commit, the
+// calling job stands for rebuild: the rebuild itself is checked in that
+// workflow's own file, and every job that signs or publishes here needs the
+// calling job.
 func CheckWorkflow(content []byte) ([]string, error) {
 	var workflow struct {
 		Jobs map[string]workflowJob `yaml:"jobs"`
@@ -162,10 +171,15 @@ func CheckWorkflow(content []byte) ([]string, error) {
 	slices.Sort(ids)
 	slices.Sort(violations)
 
-	violations = append(violations, checkRebuild(workflow.Jobs, needs)...)
+	gate := rebuildJob
+	if index := slices.IndexFunc(ids, func(id string) bool { return signingCall.MatchString(workflow.Jobs[id].Uses) }); index >= 0 {
+		gate = ids[index]
+	} else {
+		violations = append(violations, checkRebuild(workflow.Jobs, needs)...)
+	}
 
 	for _, id := range ids {
-		violations = append(violations, checkSigner(id, workflow.Jobs[id], needs)...)
+		violations = append(violations, checkSigner(id, gate, workflow.Jobs[id], needs)...)
 	}
 
 	return violations, nil
@@ -209,7 +223,7 @@ func checkRebuild(jobs map[string]workflowJob, needs map[string][]string) []stri
 	return violations
 }
 
-func checkSigner(id string, job workflowJob, needs map[string][]string) []string {
+func checkSigner(id, gate string, job workflowJob, needs map[string][]string) []string {
 	signs, publishes, compared, early := false, false, false, false
 	npmCompared := false
 
@@ -242,8 +256,8 @@ func checkSigner(id string, job workflowJob, needs map[string][]string) []string
 
 	var violations []string
 
-	if !reaches(id, rebuildJob, needs, map[string]bool{}) {
-		violations = append(violations, "job "+id+": signs or publishes without needing the job rebuild")
+	if !reaches(id, gate, needs, map[string]bool{}) {
+		violations = append(violations, "job "+id+": signs or publishes without needing the job "+gate)
 	}
 
 	if statusFunction.MatchString(job.If) {

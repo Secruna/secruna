@@ -169,8 +169,13 @@ func cosignVerifier(path, key string) verifier {
 	return func(ctx context.Context, sums, bundle, version string) error {
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
-		identity := "https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/v" + version
-		args := []string{"verify-blob", "--bundle", bundle, "--certificate-identity", identity, "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com", sums}
+		// The signer is the reusable signing workflow at a commit, called by this repository at the tag of the version.
+		args := []string{
+			"verify-blob", "--bundle", bundle,
+			"--certificate-identity-regexp", `^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$`,
+			"--certificate-github-workflow-repository", "secruna/secruna", "--certificate-github-workflow-ref", "refs/tags/v" + version,
+			"--certificate-oidc-issuer", "https://token.actions.githubusercontent.com", sums,
+		}
 		if key != "" {
 			args = []string{"verify-blob", "--key", key, "--signature", bundle, "--insecure-ignore-tlog=true", sums}
 		}

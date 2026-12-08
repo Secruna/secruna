@@ -5,6 +5,7 @@ package claims
 
 import (
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -32,16 +33,38 @@ func hasLine(lines []string, sub string) bool {
 	return slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, sub) })
 }
 
-// signatureStepProblems returns why the job release of release.yml would not
-// back CLM-release-signature-verification: the verification step must exist,
-// verify the keyless signature, the checksums and the SBOMs, and come before
-// the step that creates the draft.
+// signingCall is the line with which release.yml calls the reusable signing
+// workflow at a commit.
+var signingCall = regexp.MustCompile(`^    uses: secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}( #.*)?$`)
+
+// signingWorkflowFile is the source of the reusable signing workflow.
+const signingWorkflowFile = "../../../tools/release-workflows/.github/workflows/build-sign.yml"
+
+// callProblems returns why the job build-sign of release.yml, the backing of
+// CLM-release-signature-verification, would not run the signing workflow.
+func callProblems(release string) []string {
+	if !slices.ContainsFunc(jobBlocks(release)["build-sign"], signingCall.MatchString) {
+		return []string{"job build-sign of release.yml does not call the signing workflow at a commit"}
+	}
+
+	return nil
+}
+
+// signatureStepProblems returns why the job release of the signing workflow,
+// which the job build-sign of release.yml calls, would not
+// back CLM-release-signature-verification: the provenance step and the
+// verification step must exist, the latter must
+// verify the keyless signature with the identity of the signing workflow and
+// the calling repository, the checksums, the SBOMs and the provenance, and
+// come before the step that creates the draft. The identity of release.yml,
+// which signed before, is refused.
 func signatureStepProblems(data string) []string {
 	job, ok := jobBlocks(data)["release"]
 	if !ok {
-		return []string{"release.yml has no job release"}
+		return []string{"the signing workflow has no job release"}
 	}
 
+	attest := stepIndex(job, "Build-provenance attestation of the archives")
 	verify := stepIndex(job, "Verify the signature, the checksums and the SBOMs against the built files")
 	draft := stepIndex(job, "Create the release as a draft")
 
@@ -51,12 +74,23 @@ func signatureStepProblems(data string) []string {
 
 	var problems []string
 
+	if attest < 0 || attest > verify || !hasLine(stepLines(job, attest), "uses: actions/attest@") {
+		problems = append(problems, "job release does not attest the build provenance before the verification step")
+	}
+
+	if hasLine(job, "/workflows/release.yml@") {
+		problems = append(problems, "job release names the identity of release.yml, which does not sign")
+	}
+
 	step := stepLines(job, verify)
 	for _, want := range []string{
 		"cosign verify-blob --bundle checksums.txt.sigstore.json",
-		"--certificate-identity \"https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME\"",
+		`--certificate-identity-regexp '^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'`,
+		"--certificate-github-workflow-repository secruna/secruna",
 		"sha256sum --check --strict checksums.txt",
 		"test -s \"$archive.spdx.json\"",
+		`gh attestation verify "$archive" -R secruna/secruna`,
+		"--signer-workflow secruna/release-workflows/.github/workflows/build-sign.yml",
 	} {
 		if !hasLine(step, want) {
 			problems = append(problems, "verification step does not run "+want)
@@ -116,7 +150,12 @@ func timeLimitProblems(data string) []string {
 func TestJobBackingsHoldTheirSteps(t *testing.T) {
 	t.Parallel()
 
-	release, err := os.ReadFile("../../../.github/workflows/release.yml")
+	caller, err := os.ReadFile("../../../.github/workflows/release.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	release, err := os.ReadFile(signingWorkflowFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,23 +165,39 @@ func TestJobBackingsHoldTheirSteps(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, problem := range append(signatureStepProblems(string(release)), timeLimitProblems(string(matrix))...) {
+	for _, problem := range slices.Concat(callProblems(string(caller)), signatureStepProblems(string(release)), timeLimitProblems(string(matrix))) {
 		t.Error(problem)
 	}
 
+	for name, sabotage := range map[string]string{
+		"call at a tag":   strings.Replace(string(caller), "build-sign.yml@0", "build-sign.yml@v1 # 0", 1),
+		"call of release": strings.Replace(string(caller), "/build-sign.yml@", "/release.yml@", 1),
+		"no calling job":  strings.Replace(string(caller), "\n  build-sign:\n", "\n  build:\n", 1),
+	} {
+		if sabotage == string(caller) || len(callProblems(sabotage)) == 0 {
+			t.Errorf("release workflows, %s: no problem found", name)
+		}
+	}
+
 	verifyName := "- name: Verify the signature, the checksums and the SBOMs against the built files"
+	newIdentity := `--certificate-identity-regexp '^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'`
 
 	for name, sabotage := range map[string]string{
-		"step removed":    strings.Replace(string(release), verifyName, "- name: Inspect the files", 1),
-		"no verify-blob":  strings.Replace(string(release), "cosign verify-blob --bundle checksums.txt.sigstore.json", "cosign version", 1),
-		"no checksums":    strings.Replace(string(release), "checksums.txt\n          sha256sum --check --strict checksums.txt\n", "checksums.txt\n          true\n", 1),
-		"no draft":        strings.Replace(string(release), "- name: Create the release as a draft", "- name: Publish", 1),
-		"tolerated":       strings.Replace(string(release), verifyName, verifyName+"\n        continue-on-error: true", 1),
-		"no release job":  strings.Replace(string(release), "\n  release:\n", "\n  publish:\n", 1),
-		"draft too early": "jobs:\n  release:\n    steps:\n      - name: Create the release as a draft\n      - " + strings.TrimPrefix(verifyName, "- ") + "\n",
+		"old identity":      strings.Replace(string(release), "            "+newIdentity, `            --certificate-identity "https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"`, 1),
+		"old identity too":  strings.Replace(string(release), "sha256sum --check --strict checksums.txt\n", "sha256sum --check --strict checksums.txt\n          echo https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/v1\n", 1),
+		"any repository":    strings.Replace(string(release), "--certificate-github-workflow-repository secruna/secruna --certificate-github-workflow-ref \"refs/tags/$GITHUB_REF_NAME\" \\\n            --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt", "--certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt", 1),
+		"no provenance":     strings.Replace(string(release), "- name: Build-provenance attestation of the archives", "- name: Nothing", 1),
+		"provenance unread": strings.Replace(string(release), `gh attestation verify "$archive" -R secruna/secruna`, `echo "$archive"`, 1),
+		"step removed":      strings.Replace(string(release), verifyName, "- name: Inspect the files", 1),
+		"no verify-blob":    strings.Replace(string(release), "cosign verify-blob --bundle checksums.txt.sigstore.json", "cosign version", 1),
+		"no checksums":      strings.Replace(string(release), "checksums.txt\n          sha256sum --check --strict checksums.txt\n", "checksums.txt\n          true\n", 1),
+		"no draft":          strings.Replace(string(release), "- name: Create the release as a draft", "- name: Publish", 1),
+		"tolerated":         strings.Replace(string(release), verifyName, verifyName+"\n        continue-on-error: true", 1),
+		"no release job":    strings.Replace(string(release), "\n  release:\n", "\n  publish:\n", 1),
+		"draft too early":   "jobs:\n  release:\n    steps:\n      - name: Create the release as a draft\n      - " + strings.TrimPrefix(verifyName, "- ") + "\n",
 	} {
 		if len(signatureStepProblems(sabotage)) == 0 {
-			t.Errorf("release.yml, %s: no problem found", name)
+			t.Errorf("release workflows, %s: no problem found", name)
 		}
 	}
 

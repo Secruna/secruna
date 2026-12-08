@@ -76,15 +76,26 @@ type (
 	}
 )
 
+// releaseModeWorkflow returns the jobs of a release: those of release.yml and
+// those of the reusable signing workflow that it calls. Their ids are distinct.
 func releaseModeWorkflow(t *testing.T) modeWorkflow {
 	t.Helper()
-	data, err := os.ReadFile("../../../.github/workflows/release.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var w modeWorkflow
-	if err := yaml.Unmarshal(data, &w); err != nil {
-		t.Fatal(err)
+	w := modeWorkflow{Jobs: map[string]modeJob{}}
+	for _, path := range []string{"../../../.github/workflows/release.yml", signingPath} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var part modeWorkflow
+		if err := yaml.Unmarshal(data, &part); err != nil {
+			t.Fatal(err)
+		}
+		for id, job := range part.Jobs {
+			if _, twice := w.Jobs[id]; twice {
+				t.Fatalf("job %s is in release.yml and in the signing workflow", id)
+			}
+			w.Jobs[id] = job
+		}
 	}
 	return w
 }
@@ -171,7 +182,7 @@ func TestPrivatePrerequisitesFailClosed(t *testing.T) {
 }
 
 func TestRemovingEveryPublicGuardIsRefused(t *testing.T) {
-	data, err := os.ReadFile("../../../.github/workflows/release.yml")
+	data, err := os.ReadFile(signingPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +196,7 @@ func TestRemovingEveryPublicGuardIsRefused(t *testing.T) {
 		start := offset + next
 		broken := text[:start] + "if: success()" + text[start+len(guard):]
 		refused := false
-		for _, v := range workflows.Check("release.yml", broken, nil) {
+		for _, v := range workflows.Check(signingFile, broken, nil) {
 			refused = refused || strings.HasPrefix(v.Rule, "W13 ")
 		}
 		// The public preflight and draft are guarded for mode selection, not public egress.
@@ -261,7 +272,9 @@ func evalReleaseModeIf(expr, mode string) (bool, error) {
 		return true, nil
 	case "${{ vars.RELEASE_MODE == 'public' }}", "vars.RELEASE_MODE == 'public'":
 		return mode == "public", nil
-	case "${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}", "vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private'":
+	// inputs.mode is the repository-level mode that release.yml passes to the signing workflow.
+	case "${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}", "vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private'",
+		"${{ inputs.mode == '' || inputs.mode == 'private' }}":
 		return mode == "" || mode == "private", nil
 	case "matrix.system == 'azure'":
 		return false, nil

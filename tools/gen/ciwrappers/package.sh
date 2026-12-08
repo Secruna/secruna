@@ -31,12 +31,17 @@ version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["versi
 image=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image"])' "$tree/ciwrappers.json")
 mkdir -p "$tree/packages"
 if [ "$mode" = snapshot ]; then cp "$tree/SNAPSHOT-ONLY.txt" "$tree/packages/"; fi
+# The image is signed by the reusable signing workflow, called at the tag of this version. The
+# packages below are signed by the job that runs this script: their identity is release.yml at the tag.
+signer='^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'
 identity="https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/v$version"
 issuer=https://token.actions.githubusercontent.com
 if [ "$system" != azure ]; then
   if [ "$mode" = public ]; then
-    bin/cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$image" >/dev/null
-    bin/cosign verify-attestation --type spdxjson --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$image" >/dev/null
+    bin/cosign verify --certificate-identity-regexp "$signer" --certificate-github-workflow-repository secruna/secruna \
+      --certificate-github-workflow-ref "refs/tags/v$version" --certificate-oidc-issuer "$issuer" "$image" >/dev/null
+    bin/cosign verify-attestation --type spdxjson --certificate-identity-regexp "$signer" --certificate-github-workflow-repository secruna/secruna \
+      --certificate-github-workflow-ref "refs/tags/v$version" --certificate-oidc-issuer "$issuer" "$image" >/dev/null
     docker pull "$image"
   else
     # Rehearsals require an already loaded image; no registry or log publication.

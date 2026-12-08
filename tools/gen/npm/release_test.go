@@ -18,7 +18,7 @@ func TestReleaseNpmUsesPublishedSignedArchives(t *testing.T) {
 	t.Parallel()
 
 	job := npmWorkflowJob(t, "npm-publish")
-	for _, need := range []string{"tag", "rebuild", "release"} {
+	for _, need := range []string{"build-sign"} {
 		if !slices.Contains(job.Needs, need) {
 			t.Errorf("npm-publish must need %s", need)
 		}
@@ -31,7 +31,8 @@ func TestReleaseNpmUsesPublishedSignedArchives(t *testing.T) {
 		`test "$draft" = false`,
 		`gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/npm-release"`,
 		`bin/cosign verify-blob --bundle "$RUNNER_TEMP/npm-release/checksums.txt.sigstore.json"`,
-		`--certificate-identity-regexp '^https://github.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@refs/tags/v[0-9]+$'`,
+		`--certificate-identity-regexp '^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'`,
+		`--certificate-github-workflow-repository secruna/secruna --certificate-github-workflow-ref "refs/tags/$GITHUB_REF_NAME"`,
 		`--certificate-oidc-issuer https://token.actions.githubusercontent.com`,
 		`integrations/npm/test/install_test.sh "$RUNNER_TEMP/npm-release" "${GITHUB_REF_NAME#v}"`,
 		`tools/go run ./tools/gen/npm -dist "$RUNNER_TEMP/npm-release"`,
@@ -204,19 +205,22 @@ type npmJob struct {
 func npmWorkflowJob(t *testing.T, name string) npmJob {
 	t.Helper()
 
-	data, err := os.ReadFile(repo + "/.github/workflows/release.yml")
-	if err != nil {
-		t.Fatal(err)
+	// A job of a release is in release.yml or in the reusable signing workflow that it calls.
+	for _, file := range []string{"/.github/workflows/release.yml", "/tools/release-workflows/.github/workflows/build-sign.yml"} {
+		data, err := os.ReadFile(repo + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var workflow struct{ Jobs map[string]npmJob }
+		if err := yaml.Unmarshal(data, &workflow); err != nil {
+			t.Fatal(err)
+		}
+		if job, ok := workflow.Jobs[name]; ok {
+			return job
+		}
 	}
-	var workflow struct{ Jobs map[string]npmJob }
-	if err := yaml.Unmarshal(data, &workflow); err != nil {
-		t.Fatal(err)
-	}
-	job, ok := workflow.Jobs[name]
-	if !ok {
-		t.Fatalf("missing job %s", name)
-	}
-	return job
+	t.Fatalf("missing job %s", name)
+	return npmJob{}
 }
 
 func assertNpmSteps(t *testing.T, job npmJob, commands []string) {

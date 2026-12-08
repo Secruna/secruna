@@ -185,12 +185,18 @@ func TestRefusesUnverifiedInputs(t *testing.T) {
 func TestVerificationPolicy(t *testing.T) {
 	args := verificationArgs("sums", "bundle", "v0.2.0", "")
 	joined := strings.Join(args, " ")
-	for _, want := range []string{"--certificate-identity https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/v0.2.0", "--certificate-oidc-issuer https://token.actions.githubusercontent.com"} {
+	// The reusable signing workflow at a commit, called by this repository at exactly the requested tag.
+	for _, want := range []string{
+		`--certificate-identity-regexp ^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$ `,
+		"--certificate-github-workflow-repository secruna/secruna ", "--certificate-github-workflow-ref refs/tags/v0.2.0 ",
+		"--certificate-oidc-issuer https://token.actions.githubusercontent.com",
+	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing %s", want)
 		}
 	}
-	if strings.Contains(joined, "--key") || strings.Contains(joined, "regexp") {
+	// release.yml signed before; its identity is refused, and so is a key.
+	if strings.Contains(joined, "--key") || strings.Contains(joined, "release.yml") || strings.Contains(joined, "--certificate-identity ") {
 		t.Fatal("production policy broadened")
 	}
 	snapshot := strings.Join(verificationArgs("sums", "signature", "v0.2.0", "throw-away.pub"), " ")

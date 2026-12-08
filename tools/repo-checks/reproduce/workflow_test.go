@@ -200,7 +200,7 @@ func TestReleaseWorkflowOfThisRepository(t *testing.T) {
 // Both runners exercise GoReleaser's snapshot layout before the release build.
 func TestSnapshotRebuildPath(t *testing.T) {
 	t.Parallel()
-	content, err := os.ReadFile("../../../.github/workflows/release.yml")
+	content, err := os.ReadFile("../../../tools/release-workflows/.github/workflows/build-sign.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestSnapshotRebuildPath(t *testing.T) {
 func TestBuildAndRebuildAssertGoToolchain(t *testing.T) {
 	t.Parallel()
 
-	content, err := os.ReadFile("../../../.github/workflows/release.yml")
+	content, err := os.ReadFile("../../../tools/release-workflows/.github/workflows/build-sign.yml")
 	if err != nil {
 		t.Fatal(err)
 	}

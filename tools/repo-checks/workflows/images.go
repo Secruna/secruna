@@ -51,7 +51,9 @@ func checkReleaseImages(content string, report func(int, string, string)) {
 			// prescribed order, inside the loops covering both repositories and platforms.
 			required := []string{
 				"set -euo pipefail",
-				`identity="https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"`,
+				// The published identity: the reusable workflow at a commit, called by this repository at the tag.
+				`identity='^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'`,
+				`caller="refs/tags/$GITHUB_REF_NAME"`,
 				"for image in secruna secruna-ci; do",
 				"repo=ghcr.io/secruna/$image",
 				"for arch in amd64 arm64; do",
@@ -67,8 +69,8 @@ func checkReleaseImages(content string, report func(int, string, string)) {
 				`test -s "$sbom"`,
 				`bin/cosign sign --yes "$ref"`,
 				`bin/cosign attest --yes --type spdxjson --predicate "$sbom" "$ref"`,
-				`bin/cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$ref"`,
-				`bin/cosign verify-attestation --type spdxjson --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$ref"`,
+				`bin/cosign verify --certificate-identity-regexp "$identity" --certificate-github-workflow-repository secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$ref"`,
+				`bin/cosign verify-attestation --type spdxjson --certificate-identity-regexp "$identity" --certificate-github-workflow-repository secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$ref"`,
 				"done",
 				`docker buildx imagetools create --tag "$repo:$version" "$(cat "dist/release/$image-amd64.ref")" "$(cat "dist/release/$image-arm64.ref")"`,
 				`digest=$(docker buildx imagetools inspect "$repo:$version" --format '{{.Manifest.Digest}}')`,
@@ -83,8 +85,8 @@ func checkReleaseImages(content string, report func(int, string, string)) {
 				"sbom=dist/release/$image-$arch.spdx.json",
 				`bin/cosign attest --yes --type spdxjson --predicate "$sbom" "$index"`,
 				"done",
-				`bin/cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$index"`,
-				`bin/cosign verify-attestation --type spdxjson --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$index"`,
+				`bin/cosign verify --certificate-identity-regexp "$identity" --certificate-github-workflow-repository secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$index"`,
+				`bin/cosign verify-attestation --type spdxjson --certificate-identity-regexp "$identity" --certificate-github-workflow-repository secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$index"`,
 				"done",
 			}
 			next := 0

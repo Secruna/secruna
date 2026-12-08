@@ -150,11 +150,11 @@ func TestReleaseRuleAppliesToReleaseYmlOnly(t *testing.T) {
 func TestReleaseTagJobFetchesTheAnnotatedTagObject(t *testing.T) {
 	t.Parallel()
 
-	release := readRepositoryFile(t, ".github/workflows/release.yml")
-	start, end := strings.Index(release, "\n  tag:\n"), strings.Index(release, "\n  self-scan:\n")
+	release := readRepositoryFile(t, signingTree+"/"+signingFile)
+	start, end := strings.Index(release, "\n  tag:\n"), strings.Index(release, "\n  build:\n")
 
 	if start < 0 || end < start {
-		t.Fatal("release.yml has no job tag before job self-scan")
+		t.Fatal("release.yml has no job tag before job build")
 	}
 
 	job := release[start:end]

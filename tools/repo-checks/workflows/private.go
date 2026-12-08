@@ -91,7 +91,8 @@ func checkReleaseMode(content string, report func(int, string, string)) {
 			continue
 		}
 		guarded := publicOnly(job.If)
-		if (publicChannel.MatchString(id) || (job.Uses != "" && job.Uses != "./.github/workflows/platforms.yml")) && !guarded {
+		// The signing workflow decides the mode itself, from the mode its caller passes and the environment.
+		if (publicChannel.MatchString(id) || (job.Uses != "" && job.Uses != "./.github/workflows/platforms.yml" && !signingTarget.MatchString(job.Uses))) && !guarded {
 			report(node.Line, RulePrivate, "public channel and reusable workflow jobs require vars.RELEASE_MODE == 'public'")
 		}
 		if key, ok := job.Env["COSIGN_PRIVATE_KEY"]; ok && key != "${{ secrets.COSIGN_PRIVATE_KEY }}" {

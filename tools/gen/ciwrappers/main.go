@@ -72,7 +72,13 @@ func verificationArgs(payload, signature, tag, key string) []string {
 	if key != "" {
 		return []string{"verify-blob", "--key", key, "--signature", signature, "--insecure-ignore-tlog=true", payload}
 	}
-	return []string{"verify-blob", "--bundle", signature, "--certificate-identity", "https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/" + tag, "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com", payload}
+	// The signer is the reusable signing workflow at a commit, called by this repository at the requested tag.
+	return []string{
+		"verify-blob", "--bundle", signature,
+		"--certificate-identity-regexp", `^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$`,
+		"--certificate-github-workflow-repository", "secruna/secruna", "--certificate-github-workflow-ref", "refs/tags/" + tag,
+		"--certificate-oidc-issuer", "https://token.actions.githubusercontent.com", payload,
+	}
 }
 
 // Verify private copies of both payloads before parsing or rendering them. The

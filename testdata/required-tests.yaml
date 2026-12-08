@@ -64,6 +64,24 @@ tests:
   - package: github.com/secruna/secruna/tools/repo-checks/workflows
     test: TestReleaseRuleReportsEachDefect
     requirements: [SEC-129, NFR-0.6]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestProductWorkflowHoldsNoSigningStep
+    requirements: [SEC-129, NFR-0.6]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestSigningWorkflowRulesReportEachDefect
+    requirements: [SEC-129, NFR-0.6]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestSigningTreePassesTheCheck
+    requirements: [SEC-129, NFR-0.6]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestReleaseVerifiesExactTagIdentity
+    requirements: [SEC-129]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows/cmd/reusable
+    test: TestCheckOfTheSigningTree
+    requirements: [SEC-129]
+  - package: github.com/secruna/secruna/tools/repo-checks/reproduce
+    test: TestRebuildGateOfTheCallingWorkflow
+    requirements: [SEC-129]
   - package: github.com/secruna/secruna/tools/repo-checks/requiredtests
     test: TestCheckDetectsDeletedSkippedRenamedAndFailedTests
     requirements: [NFR-0.7, SEC-125]

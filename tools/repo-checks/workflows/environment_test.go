@@ -156,7 +156,7 @@ func uncheckedSecrets(workflow string) []string {
 func TestReleaseJobRefusesToStartWithoutItsSecrets(t *testing.T) {
 	t.Parallel()
 
-	release := readRepositoryFile(t, ".github/workflows/release.yml")
+	release := readRepositoryFile(t, signingTree+"/"+signingFile)
 	if got := uncheckedSecrets(release); len(got) != 0 {
 		t.Fatalf("the job release of release.yml starts without checking %q", got)
 	}
