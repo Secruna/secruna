@@ -1,7 +1,7 @@
 # `tools/release-workflows` — Release workflow source
 
 Responsibility (tech-stack §3.2): source of the reusable build, sign and attest workflow. This tree is copied to the
-root of the separate repository `secruna/release-workflows`; `release.yml` of the product repository calls
+root of the separate repository `Secruna/release-workflows`; `release.yml` of the product repository calls
 `.github/workflows/build-sign.yml` of that repository at a commit.
 
 | | |
@@ -10,7 +10,7 @@ root of the separate repository `secruna/release-workflows`; `release.yml` of th
 | First release | Scan v0.1 (S1) |
 | May import | — (tech-stack §3.2) |
 | Design | Design notes (private): tech-stack §8 |
-| Status | **Written, never run.** The repository `secruna/release-workflows` does not exist yet, and the `actions/attest` step pins a placeholder commit |
+| Status | **Written, never run.** The repository `Secruna/release-workflows` does not exist yet, and the `actions/attest` step pins a placeholder commit |
 
 ## Content
 
@@ -37,5 +37,5 @@ workflow starts on anything other than `workflow_call`.
   `.goreleaser.yaml`) still come from the tagged commit of the calling repository.
 - The workflow reads the variables and the secrets of the environment `release` of the calling repository. How
   they reach a called workflow is taken from GitHub's documentation and has not been observed in a run.
-- A change here reaches a release only after it is copied to `secruna/release-workflows` and `release.yml` pins the
+- A change here reaches a release only after it is copied to `Secruna/release-workflows` and `release.yml` pins the
   new commit.

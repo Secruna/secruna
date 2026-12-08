@@ -171,8 +171,8 @@ jobs:
                 --bundle "$1/checksums.txt.sigstore.json" "$1/checksums.txt"
             else
               "$QS_COSIGN" verify-blob --bundle "$1/checksums.txt.sigstore.json" \
-                --certificate-identity-regexp '^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$' \
-                --certificate-github-workflow-repository secruna/secruna \
+                --certificate-identity-regexp '^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$' \
+                --certificate-github-workflow-repository Secruna/secruna \
                 --certificate-oidc-issuer https://token.actions.githubusercontent.com "$1/checksums.txt"
             fi
           }
@@ -363,10 +363,10 @@ jobs:
             printf '%s\n' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'
             image=$repo@$digest
             # The reusable signing workflow at a commit, called by this repository at the requested tag.
-            identity='^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'
-            "$QS_COSIGN" verify --certificate-identity-regexp "$identity" --certificate-github-workflow-repository secruna/secruna \
+            identity='^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'
+            "$QS_COSIGN" verify --certificate-identity-regexp "$identity" --certificate-github-workflow-repository Secruna/secruna \
               --certificate-github-workflow-ref "refs/tags/$INPUT_VERSION" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$image"
-            "$QS_COSIGN" verify-attestation --type spdxjson --certificate-identity-regexp "$identity" --certificate-github-workflow-repository secruna/secruna \
+            "$QS_COSIGN" verify-attestation --type spdxjson --certificate-identity-regexp "$identity" --certificate-github-workflow-repository Secruna/secruna \
               --certificate-github-workflow-ref "refs/tags/$INPUT_VERSION" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$image"
           fi
           check_version docker run --rm --network none "$image" secruna

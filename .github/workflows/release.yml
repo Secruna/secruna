@@ -2,7 +2,7 @@
 # Governance path. On a v* tag this file runs the checks of the release commit, then calls the
 # reusable signing workflow, then the channels that follow a published release. It holds no step
 # that signs, attests, creates the release or builds the release binaries: those run in
-# secruna/release-workflows/.github/workflows/build-sign.yml (source: tools/release-workflows),
+# Secruna/release-workflows/.github/workflows/build-sign.yml (source: tools/release-workflows),
 # called at a commit, so that the identity in every signature is that workflow and not a file of
 # the tagged commit (`tools/repo-checks workflows` rule W15). In this order:
 #   self-scan    `secruna scan .` on the release commit (sdl.md §6 item 16).
@@ -258,7 +258,7 @@ jobs:
   build-sign:
     name: build-sign
     needs: [self-scan, required-tests, claims, platforms, sarif-fresh]
-    uses: secruna/release-workflows/.github/workflows/build-sign.yml@0000000000000000000000000000000000000000 # set when secruna/release-workflows is created
+    uses: Secruna/release-workflows/.github/workflows/build-sign.yml@0000000000000000000000000000000000000000 # set when Secruna/release-workflows is created
     permissions:
       contents: write # the draft release and its assets
       packages: write # public mode: the images in GHCR
@@ -348,8 +348,8 @@ jobs:
       - name: Verify the checksum signature from the reusable signing workflow
         run: |
           bin/cosign verify-blob --bundle "$RUNNER_TEMP/npm-release/checksums.txt.sigstore.json" \
-            --certificate-identity-regexp '^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$' \
-            --certificate-github-workflow-repository secruna/secruna --certificate-github-workflow-ref "refs/tags/$GITHUB_REF_NAME" \
+            --certificate-identity-regexp '^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$' \
+            --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "refs/tags/$GITHUB_REF_NAME" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             "$RUNNER_TEMP/npm-release/checksums.txt"
       - name: Independent unsigned build for comparison only (not the npm input)

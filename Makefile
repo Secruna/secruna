@@ -617,7 +617,7 @@ commit-messages: repo-checks ## Conventional Commits, 72 characters, no attribut
 	@echo "== commit-messages"
 	@"$(CHECKS)" commit-messages
 
-# The tree of the reusable signing workflow, copied to the repository secruna/release-workflows.
+# The tree of the reusable signing workflow, copied to the repository Secruna/release-workflows.
 SIGNING_TREE := tools/release-workflows
 
 workflows: repo-checks reproduce-tool ## G13: workflow hardening rules, actionlint, zizmor

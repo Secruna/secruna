@@ -137,8 +137,8 @@ func TestReleaseVerifiesExactTagIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(data)
-	published := `--certificate-identity-regexp '^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$' \` + "\n" +
-		`            --certificate-github-workflow-repository secruna/secruna --certificate-github-workflow-ref "refs/tags/$GITHUB_REF_NAME" \`
+	published := `--certificate-identity-regexp '^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$' \` + "\n" +
+		`            --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "refs/tags/$GITHUB_REF_NAME" \`
 	if got := strings.Count(text, published); got != 2 {
 		t.Fatalf("published identity, calling repository and tag in %d checksum and installer verifications, want 2", got)
 	}

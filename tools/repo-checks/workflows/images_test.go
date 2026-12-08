@@ -39,7 +39,7 @@ func TestReleaseImagesHaveSignaturesAndSBOMs(t *testing.T) {
 
 const (
 	localDigestCheck = `docker image inspect "$tag" --format '{{join .RepoDigests "\n"}}' | grep -Fxq "$repo@$digest"`
-	fixedIdentity    = `identity='^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'`
+	fixedIdentity    = `identity='^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'`
 )
 
 // After the push, no step reads an image digest back from a tag except publish-images, which
@@ -82,9 +82,9 @@ func TestReleaseImagesRejectMissingProtection(t *testing.T) {
 		{"index not compared with the architecture digests", `test "$listed" = "$signed"`, `# compared`},
 		{"index contents not read by digest", `listed=$(docker buildx imagetools inspect "$index" --raw | jq -r '.manifests[].digest' | sort)`, `listed=$(docker buildx imagetools inspect "$repo:$version" --raw | jq -r '.manifests[].digest' | sort)`},
 		{"identity of the running job", fixedIdentity, `identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF"`},
-		{"identity of the product workflow", fixedIdentity, `identity="https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"`},
+		{"identity of the product workflow", fixedIdentity, `identity="https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"`},
 		{"signature of any calling tag", `caller="refs/tags/$GITHUB_REF_NAME"`, `caller="refs/tags/v.*"`},
-		{"signature of any calling repository", `--certificate-github-workflow-repository secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$index"`, `--certificate-oidc-issuer "$issuer" "$index"`},
+		{"signature of any calling repository", `--certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$index"`, `--certificate-oidc-issuer "$issuer" "$index"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !strings.Contains(text, tc.old) {

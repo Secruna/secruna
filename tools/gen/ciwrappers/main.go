@@ -75,8 +75,8 @@ func verificationArgs(payload, signature, tag, key string) []string {
 	// The signer is the reusable signing workflow at a commit, called by this repository at the requested tag.
 	return []string{
 		"verify-blob", "--bundle", signature,
-		"--certificate-identity-regexp", `^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$`,
-		"--certificate-github-workflow-repository", "secruna/secruna", "--certificate-github-workflow-ref", "refs/tags/" + tag,
+		"--certificate-identity-regexp", `^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$`,
+		"--certificate-github-workflow-repository", "Secruna/secruna", "--certificate-github-workflow-ref", "refs/tags/" + tag,
 		"--certificate-oidc-issuer", "https://token.actions.githubusercontent.com", payload,
 	}
 }

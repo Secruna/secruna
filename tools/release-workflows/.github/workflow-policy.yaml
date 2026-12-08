@@ -1,4 +1,4 @@
-# Workflow policy of the repository secruna/release-workflows as data, read by
+# Workflow policy of the repository Secruna/release-workflows as data, read by
 # `tools/repo-checks workflows -root <this tree>`. Governance path.
 #
 # Actions that the reusable workflow may use; the check fails on any other action. Each entry is

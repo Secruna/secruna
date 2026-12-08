@@ -137,7 +137,7 @@ func TestReleaseEgressFollowsTheModeAndAllowsTheSigningHosts(t *testing.T) {
 // Rule W12 in the product repository: a workflow that starts only when it is
 // called and names the environment release is refused, whatever it signs. The
 // exemption holds only for a tree of reusable workflows only (the tree of
-// secruna/release-workflows), never next to ci.yml.
+// Secruna/release-workflows), never next to ci.yml.
 func TestReleaseEnvironmentOutsideTheSigningTreeIsRefused(t *testing.T) {
 	t.Parallel()
 

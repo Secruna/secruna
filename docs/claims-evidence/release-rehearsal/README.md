@@ -1,18 +1,18 @@
 # Release rehearsal: the signer is the reusable workflow
 
 Status: **not run.** This file holds the commands of the rehearsal and no evidence yet. The rehearsal needs the
-repository `secruna/release-workflows`, which does not exist yet, and a person who may push a signed tag and approve
+repository `Secruna/release-workflows`, which does not exist yet, and a person who may push a signed tag and approve
 the environment `release`.
 
 The rehearsal shows, on the files of a pre-release, that the certificate identity of the release signature is the
-reusable workflow `secruna/release-workflows/.github/workflows/build-sign.yml` and not `release.yml` of this
+reusable workflow `Secruna/release-workflows/.github/workflows/build-sign.yml` and not `release.yml` of this
 repository, and that the build-provenance attestation names the same workflow. Its output is the evidence behind
 the row `CLM-release-signature-verification` of `docs/claims.md`; until it is saved here, that row is backed by the
 structure of the two workflow files only.
 
 ## Before the tag
 
-1. The tree `tools/release-workflows/` is copied to the root of `secruna/release-workflows`, with `actions/attest`
+1. The tree `tools/release-workflows/` is copied to the root of `Secruna/release-workflows`, with `actions/attest`
    pinned at a reviewed commit, and `secruna/secruna` may call its workflows.
 2. The job `build-sign` of `.github/workflows/release.yml` pins the commit of that copy.
 3. `RELEASE_MODE` is `public` in the repository and in the environment `release`: a private release carries a key
@@ -29,23 +29,23 @@ and wait for the draft. Do not publish the draft and reject the approvals of the
 ```sh
 TAG=vX.Y.Z-rc.N            # the tag that was pushed, typed by hand
 ARCHIVE=secruna_${TAG#v}_linux_amd64.tar.gz
-NEW='^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'
-OLD='^https://github\.com/secruna/secruna/\.github/workflows/release\.yml@refs/tags/'
+NEW='^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'
+OLD='^https://github\.com/Secruna/secruna/\.github/workflows/release\.yml@refs/tags/'
 ISSUER=https://token.actions.githubusercontent.com
 
-gh release download "$TAG" -R secruna/secruna \
+gh release download "$TAG" -R Secruna/secruna \
   --pattern checksums.txt --pattern checksums.txt.sigstore.json --pattern "$ARCHIVE"
 
 # 1. The published command: must print "Verified OK".
 cosign verify-blob --bundle checksums.txt.sigstore.json \
   --certificate-identity-regexp "$NEW" \
-  --certificate-github-workflow-repository secruna/secruna \
+  --certificate-github-workflow-repository Secruna/secruna \
   --certificate-oidc-issuer "$ISSUER" checksums.txt
 
 # 2. The same, bound to the tag as the generators bind it: must print "Verified OK".
 cosign verify-blob --bundle checksums.txt.sigstore.json \
   --certificate-identity-regexp "$NEW" \
-  --certificate-github-workflow-repository secruna/secruna \
+  --certificate-github-workflow-repository Secruna/secruna \
   --certificate-github-workflow-ref "refs/tags/$TAG" \
   --certificate-oidc-issuer "$ISSUER" checksums.txt
 
@@ -74,11 +74,11 @@ jq -r '.verificationMaterial.certificate.rawBytes' checksums.txt.sigstore.json |
 sha256sum --check --strict --ignore-missing checksums.txt
 
 # 7. The build-provenance attestation: must exit 0.
-gh attestation verify "$ARCHIVE" -R secruna/secruna \
-  --signer-workflow secruna/release-workflows/.github/workflows/build-sign.yml
+gh attestation verify "$ARCHIVE" -R Secruna/secruna \
+  --signer-workflow Secruna/release-workflows/.github/workflows/build-sign.yml
 
 # 8. The attestation is not one of release.yml: must FAIL.
-if gh attestation verify "$ARCHIVE" -R secruna/secruna \
+if gh attestation verify "$ARCHIVE" -R Secruna/secruna \
   --signer-workflow secruna/secruna/.github/workflows/release.yml; then
   echo "FAIL: an attestation signed by release.yml was accepted"; exit 1
 else

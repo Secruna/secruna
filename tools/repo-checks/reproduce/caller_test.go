@@ -23,7 +23,7 @@ on:
 permissions: {}
 jobs:
   build-sign:
-    uses: secruna/release-workflows/.github/workflows/build-sign.yml@0123456789abcdef0123456789abcdef01234567 # v1
+    uses: Secruna/release-workflows/.github/workflows/build-sign.yml@0123456789abcdef0123456789abcdef01234567 # v1
   npm-publish:
     needs: [build-sign]
     runs-on: ubuntu-24.04
@@ -43,7 +43,7 @@ func TestRebuildGateOfTheCallingWorkflow(t *testing.T) {
 		"publishing job without the call": {"    needs: [build-sign]\n", "", "job npm-publish: signs or publishes without needing the job build-sign"},
 		"publication before a comparison": {"      - run: make rebuild-compare WANT=\"$RUNNER_TEMP/npm.sums\"\n", "", "job npm-publish: signs or publishes npm packages before"},
 		"call that is not pinned":         {"@0123456789abcdef0123456789abcdef01234567 # v1", "@main", "has no job rebuild"},
-		"call of another workflow":        {"secruna/release-workflows/", "acme/release-workflows/", "has no job rebuild"},
+		"call of another workflow":        {"Secruna/release-workflows/", "acme/release-workflows/", "has no job rebuild"},
 	} {
 		broken := strings.Replace(callerWorkflow, tc.old, tc.replacement, 1)
 

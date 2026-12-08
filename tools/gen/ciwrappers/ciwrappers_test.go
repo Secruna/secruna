@@ -187,8 +187,8 @@ func TestVerificationPolicy(t *testing.T) {
 	joined := strings.Join(args, " ")
 	// The reusable signing workflow at a commit, called by this repository at exactly the requested tag.
 	for _, want := range []string{
-		`--certificate-identity-regexp ^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$ `,
-		"--certificate-github-workflow-repository secruna/secruna ", "--certificate-github-workflow-ref refs/tags/v0.2.0 ",
+		`--certificate-identity-regexp ^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$ `,
+		"--certificate-github-workflow-repository Secruna/secruna ", "--certificate-github-workflow-ref refs/tags/v0.2.0 ",
 		"--certificate-oidc-issuer https://token.actions.githubusercontent.com",
 	} {
 		if !strings.Contains(joined, want) {

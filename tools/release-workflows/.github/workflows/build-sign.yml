@@ -1,6 +1,6 @@
-# Reusable build, sign and attest workflow of the repository secruna/release-workflows (ADR 0015).
+# Reusable build, sign and attest workflow of the repository Secruna/release-workflows (ADR 0015).
 # Source: tools/release-workflows of the product repository; the owner copies this tree to
-# secruna/release-workflows, which has its own rulesets and no agent write access. release.yml of
+# Secruna/release-workflows, which has its own rulesets and no agent write access. release.yml of
 # the product repository calls this file at a commit and holds no signing step of its own, so the
 # identity in every signature is this file, not a workflow of the tagged commit. The published
 # commands accept this file at any commit, and release.yml of the tagged commit chooses the commit:
@@ -42,10 +42,10 @@
 # the job when they fail; and that no job runs gh release edit. The `reproduce workflow` step of
 # `make workflows` asserts that signing and publishing need rebuild.
 # The signatures verify with (the commit is the one release.yml pins):
-#   --certificate-identity-regexp '^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'
-#   --certificate-github-workflow-repository secruna/secruna
+#   --certificate-identity-regexp '^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'
+#   --certificate-github-workflow-repository Secruna/secruna
 #   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-# STATUS: never run; the repository secruna/release-workflows does not exist yet.
+# STATUS: never run; the repository Secruna/release-workflows does not exist yet.
 name: build-sign
 
 on:
@@ -626,15 +626,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ../../bin/cosign verify-blob --bundle checksums.txt.sigstore.json \
-            --certificate-identity-regexp '^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$' \
-            --certificate-github-workflow-repository secruna/secruna --certificate-github-workflow-ref "refs/tags/$GITHUB_REF_NAME" \
+            --certificate-identity-regexp '^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$' \
+            --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "refs/tags/$GITHUB_REF_NAME" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
           sha256sum --check --strict checksums.txt
           for archive in secruna_*.tar.gz secruna_*.zip; do
             grep -q "  $archive\$" checksums.txt
             test -s "$archive.spdx.json"
-            gh attestation verify "$archive" -R secruna/secruna \
-              --signer-workflow secruna/release-workflows/.github/workflows/build-sign.yml
+            gh attestation verify "$archive" -R Secruna/secruna \
+              --signer-workflow Secruna/release-workflows/.github/workflows/build-sign.yml
           done
       - name: Private archive checksums and SBOMs
         id: private-verify
@@ -674,8 +674,8 @@ jobs:
         run: |
           bin/cosign sign-blob --yes --bundle dist/release/install-ci.sh.sigstore.json dist/release/install-ci.sh
           bin/cosign verify-blob --bundle dist/release/install-ci.sh.sigstore.json \
-            --certificate-identity-regexp '^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$' \
-            --certificate-github-workflow-repository secruna/secruna --certificate-github-workflow-ref "refs/tags/$GITHUB_REF_NAME" \
+            --certificate-identity-regexp '^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$' \
+            --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "refs/tags/$GITHUB_REF_NAME" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com dist/release/install-ci.sh
       - name: Private draft with archives, checksums, signature and SBOMs
         id: private-draft
@@ -700,7 +700,7 @@ jobs:
           trap 'docker logout ghcr.io' EXIT
           version=${GITHUB_REF_NAME#v}
           # The identity the published verification commands name, not one built from this run.
-          identity='^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'
+          identity='^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'
           caller="refs/tags/$GITHUB_REF_NAME"
           issuer=https://token.actions.githubusercontent.com
           notes=dist/release/image-digests.md
@@ -721,8 +721,8 @@ jobs:
               test -s "$sbom"
               bin/cosign sign --yes "$ref"
               bin/cosign attest --yes --type spdxjson --predicate "$sbom" "$ref"
-              bin/cosign verify --certificate-identity-regexp "$identity" --certificate-github-workflow-repository secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$ref"
-              bin/cosign verify-attestation --type spdxjson --certificate-identity-regexp "$identity" --certificate-github-workflow-repository secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$ref"
+              bin/cosign verify --certificate-identity-regexp "$identity" --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$ref"
+              bin/cosign verify-attestation --type spdxjson --certificate-identity-regexp "$identity" --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$ref"
               printf '* %s: `%s`\n' "$arch" "$ref" >> "$notes"
             done
             docker buildx imagetools create --tag "$repo:$version" "$(cat "dist/release/$image-amd64.ref")" "$(cat "dist/release/$image-arm64.ref")"
@@ -739,8 +739,8 @@ jobs:
               sbom=dist/release/$image-$arch.spdx.json
               bin/cosign attest --yes --type spdxjson --predicate "$sbom" "$index"
             done
-            bin/cosign verify --certificate-identity-regexp "$identity" --certificate-github-workflow-repository secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$index"
-            bin/cosign verify-attestation --type spdxjson --certificate-identity-regexp "$identity" --certificate-github-workflow-repository secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$index"
+            bin/cosign verify --certificate-identity-regexp "$identity" --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$index"
+            bin/cosign verify-attestation --type spdxjson --certificate-identity-regexp "$identity" --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$index"
             printf '* multi-architecture: `%s`\n' "$index" >> "$notes"
           done
           cat "$notes"
@@ -749,11 +749,11 @@ jobs:
         run: |
           set -euo pipefail
           image=$(cat dist/release/secruna-ci.ref)
-          identity='^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'
+          identity='^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'
           caller="refs/tags/$GITHUB_REF_NAME"
           issuer=https://token.actions.githubusercontent.com
-          bin/cosign verify --certificate-identity-regexp "$identity" --certificate-github-workflow-repository secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$image"
-          bin/cosign verify-attestation --type spdxjson --certificate-identity-regexp "$identity" --certificate-github-workflow-repository secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$image"
+          bin/cosign verify --certificate-identity-regexp "$identity" --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$image"
+          bin/cosign verify-attestation --type spdxjson --certificate-identity-regexp "$identity" --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$image"
           jq -n --arg version "${GITHUB_REF_NAME#v}" --arg image "$image" '{version: $version, image: $image}' > dist/release/ciwrappers.json
           bin/cosign sign-blob --yes --bundle dist/release/ciwrappers.json.sigstore.json dist/release/ciwrappers.json
       - name: Create the release as a draft; the owner publishes it

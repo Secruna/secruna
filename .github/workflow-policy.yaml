@@ -14,7 +14,7 @@
 # Not pinned yet; both references are the all-zero commit, which cannot resolve, so no release runs:
 #   actions/attest               used by tools/release-workflows (build-provenance attestation, public
 #                                mode); to be pinned at the newest release that is at least 7 days old.
-#   secruna/release-workflows    the reusable signing workflow that release.yml calls, the only
+#   Secruna/release-workflows    the reusable signing workflow that release.yml calls, the only
 #                                workflow of another repository; to be pinned when that repository
 #                                exists. Rule W12 refuses a call of it from any other workflow.
 # github/codeql-action/upload-sarif is the one sub-action granted (project decision),
@@ -27,7 +27,7 @@ allowed_actions:
   - actions/checkout
   - actions/setup-go
   - actions/setup-node
-  - secruna/release-workflows
+  - Secruna/release-workflows
   - step-security/harden-runner
   - github/codeql-action/upload-sarif
 

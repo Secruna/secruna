@@ -38,7 +38,7 @@ const (
 // signingRepository holds the reusable workflow that signs a release;
 // SigningWorkflow is that workflow as release.yml calls it, before "@<commit>".
 const (
-	signingRepository = "secruna/release-workflows/"
+	signingRepository = "Secruna/release-workflows/"
 	SigningWorkflow   = signingRepository + ".github/workflows/build-sign.yml"
 )
 
@@ -147,7 +147,7 @@ func Check(file, content string, allowed []string) []Violation {
 	return check(file, content, allowed, false)
 }
 
-// CheckSigning is Check for a file of the tree of secruna/release-workflows,
+// CheckSigning is Check for a file of the tree of Secruna/release-workflows,
 // whose every workflow starts only when it is called (ReusableTree): there the
 // workflow that signs may name the environment release itself (rule W12).
 func CheckSigning(file, content string, allowed []string) []Violation {
@@ -242,7 +242,7 @@ func check(file, content string, allowed []string, signingTree bool) []Violation
 		checkTrustAnchor(runs, report)
 	}
 
-	// Only in the tree of secruna/release-workflows may the workflow that signs name the
+	// Only in the tree of Secruna/release-workflows may the workflow that signs name the
 	// environment release; in the product repository a called workflow that names it is refused.
 	checkEnvironment(lines, inBlock, onLines, base, signingTree && signer, report)
 
@@ -309,7 +309,7 @@ func calledOnly(lines []string, onLines map[int]bool) bool {
 // signingWorkflow reports whether the workflow is the one that signs a
 // release: it starts only when it is called, and it names the environment
 // release or runs a signing or publishing command. Such a workflow lives in
-// the tree of secruna/release-workflows, outside the tagged commit (sdl.md §5.2).
+// the tree of Secruna/release-workflows, outside the tagged commit (sdl.md §5.2).
 func signingWorkflow(lines []string, runs []script, onLines, inBlock map[int]bool) bool {
 	if !calledOnly(lines, onLines) {
 		return false
@@ -1091,7 +1091,7 @@ var (
 // environment release. In every workflow an environment: key carries one
 // literal name on its line, so that the check can read it; the name release
 // (in any letter case) appears only in release.yml and, in the tree of
-// secruna/release-workflows only (signer), in the workflow that signs, which
+// Secruna/release-workflows only (signer), in the workflow that signs, which
 // starts only when it is called; and release.yml starts
 // only on a push limited to tags and on workflow_dispatch, written as a block
 // mapping indented by two spaces. Anything else is a violation.

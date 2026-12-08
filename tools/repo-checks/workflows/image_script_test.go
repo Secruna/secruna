@@ -116,7 +116,7 @@ if [ "$FAIL_SIGN" = yes ] && [ "$1" = sign ]; then exit 1; fi
 			if strings.Count(trace, "cosign sign --yes ") != 6 || strings.Count(trace, "cosign attest --yes ") != 8 {
 				t.Fatalf("unexpected signing coverage:\n%s", trace)
 			}
-			if !strings.Contains(trace, `--certificate-identity-regexp ^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$ --certificate-github-workflow-repository secruna/secruna --certificate-github-workflow-ref refs/tags/v1.2.3 `) ||
+			if !strings.Contains(trace, `--certificate-identity-regexp ^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$ --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref refs/tags/v1.2.3 `) ||
 				strings.Contains(trace, "/workflows/release.yml@") {
 				t.Fatalf("verification does not use the published identity:\n%s", trace)
 			}

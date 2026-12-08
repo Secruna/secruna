@@ -35,7 +35,7 @@ func hasLine(lines []string, sub string) bool {
 
 // signingCall is the line with which release.yml calls the reusable signing
 // workflow at a commit.
-var signingCall = regexp.MustCompile(`^    uses: secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}( #.*)?$`)
+var signingCall = regexp.MustCompile(`^    uses: Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}( #.*)?$`)
 
 // signingWorkflowFile is the source of the reusable signing workflow.
 const signingWorkflowFile = "../../../tools/release-workflows/.github/workflows/build-sign.yml"
@@ -85,12 +85,12 @@ func signatureStepProblems(data string) []string {
 	step := stepLines(job, verify)
 	for _, want := range []string{
 		"cosign verify-blob --bundle checksums.txt.sigstore.json",
-		`--certificate-identity-regexp '^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'`,
-		"--certificate-github-workflow-repository secruna/secruna",
+		`--certificate-identity-regexp '^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'`,
+		"--certificate-github-workflow-repository Secruna/secruna",
 		"sha256sum --check --strict checksums.txt",
 		"test -s \"$archive.spdx.json\"",
-		`gh attestation verify "$archive" -R secruna/secruna`,
-		"--signer-workflow secruna/release-workflows/.github/workflows/build-sign.yml",
+		`gh attestation verify "$archive" -R Secruna/secruna`,
+		"--signer-workflow Secruna/release-workflows/.github/workflows/build-sign.yml",
 	} {
 		if !hasLine(step, want) {
 			problems = append(problems, "verification step does not run "+want)
@@ -180,14 +180,14 @@ func TestJobBackingsHoldTheirSteps(t *testing.T) {
 	}
 
 	verifyName := "- name: Verify the signature, the checksums and the SBOMs against the built files"
-	newIdentity := `--certificate-identity-regexp '^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'`
+	newIdentity := `--certificate-identity-regexp '^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'`
 
 	for name, sabotage := range map[string]string{
-		"old identity":      strings.Replace(string(release), "            "+newIdentity, `            --certificate-identity "https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"`, 1),
-		"old identity too":  strings.Replace(string(release), "sha256sum --check --strict checksums.txt\n", "sha256sum --check --strict checksums.txt\n          echo https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/v1\n", 1),
-		"any repository":    strings.Replace(string(release), "--certificate-github-workflow-repository secruna/secruna --certificate-github-workflow-ref \"refs/tags/$GITHUB_REF_NAME\" \\\n            --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt", "--certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt", 1),
+		"old identity":      strings.Replace(string(release), "            "+newIdentity, `            --certificate-identity "https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"`, 1),
+		"old identity too":  strings.Replace(string(release), "sha256sum --check --strict checksums.txt\n", "sha256sum --check --strict checksums.txt\n          echo https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/v1\n", 1),
+		"any repository":    strings.Replace(string(release), "--certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref \"refs/tags/$GITHUB_REF_NAME\" \\\n            --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt", "--certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt", 1),
 		"no provenance":     strings.Replace(string(release), "- name: Build-provenance attestation of the archives", "- name: Nothing", 1),
-		"provenance unread": strings.Replace(string(release), `gh attestation verify "$archive" -R secruna/secruna`, `echo "$archive"`, 1),
+		"provenance unread": strings.Replace(string(release), `gh attestation verify "$archive" -R Secruna/secruna`, `echo "$archive"`, 1),
 		"step removed":      strings.Replace(string(release), verifyName, "- name: Inspect the files", 1),
 		"no verify-blob":    strings.Replace(string(release), "cosign verify-blob --bundle checksums.txt.sigstore.json", "cosign version", 1),
 		"no checksums":      strings.Replace(string(release), "checksums.txt\n          sha256sum --check --strict checksums.txt\n", "checksums.txt\n          true\n", 1),

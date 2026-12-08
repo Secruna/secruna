@@ -37,7 +37,7 @@ var (
 	errexitOff     = regexp.MustCompile(`\bset\s+\+[a-zA-Z]*e`)
 	// The call of the reusable signing workflow at a commit: build, rebuild
 	// and the signatures run there, so the calling job stands for rebuild.
-	signingCall = regexp.MustCompile(`^secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$`)
+	signingCall = regexp.MustCompile(`^Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$`)
 )
 
 type workflowStep struct {

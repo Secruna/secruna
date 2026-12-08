@@ -18,7 +18,7 @@ import (
 )
 
 // signingFile is the reusable workflow that signs a release; signingTree is the
-// tree that is copied to the repository secruna/release-workflows.
+// tree that is copied to the repository Secruna/release-workflows.
 const (
 	signingFile = ".github/workflows/build-sign.yml"
 	signingTree = "tools/release-workflows"
@@ -85,7 +85,7 @@ jobs:
   build-sign:
     name: build-sign
     needs: [platforms]
-    uses: secruna/release-workflows/.github/workflows/build-sign.yml@` + sha + ` # v1
+    uses: Secruna/release-workflows/.github/workflows/build-sign.yml@` + sha + ` # v1
     permissions:
       contents: write
     with:
@@ -103,7 +103,7 @@ jobs:
       - run: npm publish --provenance dist/npm/cli
 `
 
-func callerAllowed() []string { return []string{"secruna/release-workflows"} }
+func callerAllowed() []string { return []string{"Secruna/release-workflows"} }
 
 func TestSigningWorkflowAndItsCallerAreAccepted(t *testing.T) {
 	t.Parallel()
@@ -121,7 +121,7 @@ func TestSigningWorkflowAndItsCallerAreAccepted(t *testing.T) {
 func TestSigningWorkflowRulesReportEachDefect(t *testing.T) {
 	t.Parallel()
 
-	call := "    needs: [platforms]\n    uses: secruna/release-workflows/"
+	call := "    needs: [platforms]\n    uses: Secruna/release-workflows/"
 
 	for name, tc := range map[string]struct{ file, content, old, replacement, rule string }{
 		"signer that also starts on a tag":     {signingFile, goodSigner, "on:\n", "on:\n  push:\n    tags: [\"v*\"]\n", workflows.RuleEnvironment},
@@ -133,11 +133,11 @@ func TestSigningWorkflowRulesReportEachDefect(t *testing.T) {
 		"signer public step in private mode":   {signingFile, goodSigner, "      - if: ${{ vars.RELEASE_MODE == 'public' }}\n        run: bin/cosign sign-blob", "      - run: bin/cosign sign-blob", workflows.RulePrivate},
 		"signer named release.yml":             {".github/workflows/release.yml", goodSigner, "", "", workflows.RuleEnvironment},
 		"call at a tag":                        {"release.yml", goodCaller, "@" + sha + " # v1", "@v1", workflows.RulePinned},
-		"call that is not on the allow-list":   {"release.yml", goodCaller, "secruna/release-workflows/", "acme/release-workflows/", workflows.RuleAllowed},
+		"call that is not on the allow-list":   {"release.yml", goodCaller, "Secruna/release-workflows/", "acme/release-workflows/", workflows.RuleAllowed},
 		"call from another workflow":           {"ci.yml", goodCaller, "", "", workflows.RuleEnvironment},
-		"call without the platforms call":      {"release.yml", goodCaller, call, "    uses: secruna/release-workflows/", workflows.RuleRelease},
+		"call without the platforms call":      {"release.yml", goodCaller, call, "    uses: Secruna/release-workflows/", workflows.RuleRelease},
 		"publishing job without the call":      {"release.yml", goodCaller, "needs: [build-sign, platforms]", "needs: [platforms]", workflows.RuleRelease},
-		"neither a call nor a draft release":   {"release.yml", goodCaller, "    uses: secruna/release-workflows/.github/workflows/build-sign.yml@" + sha + " # v1\n", "    runs-on: ubuntu-24.04\n", workflows.RuleRelease},
+		"neither a call nor a draft release":   {"release.yml", goodCaller, "    uses: Secruna/release-workflows/.github/workflows/build-sign.yml@" + sha + " # v1\n", "    runs-on: ubuntu-24.04\n", workflows.RuleRelease},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -183,7 +183,7 @@ func checkTree(t *testing.T, files map[string]string) (int, string) {
 	return code, stdout.String() + stderr.String()
 }
 
-var signingCallLine = regexp.MustCompile(`(?m)^    uses: secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40} # \S.*$`)
+var signingCallLine = regexp.MustCompile(`(?m)^    uses: Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40} # \S.*$`)
 
 // The product workflow holds no signing step: release.yml of this repository
 // calls the reusable signing workflow at a commit and neither signs, attests,
@@ -261,13 +261,13 @@ func TestProductWorkflowHoldsNoSigningStep(t *testing.T) {
 // install matrix names the reusable signing workflow and the calling
 // repository, and none names release.yml, which signed before.
 func installMatrixIdentity(text string) bool {
-	const published = `'^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'`
+	const published = `'^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'`
 
 	args := regexp.MustCompile(`--certificate-identity-regexp (\S+)`).FindAllStringSubmatch(text, -1)
 	assignments := regexp.MustCompile(`(?m)^\s*identity=(\S+)`).FindAllStringSubmatch(text, -1)
 
 	if len(args) == 0 || strings.Contains(text, "--certificate-identity ") || regexp.MustCompile(`release(\\)?\.yml@`).MatchString(text) ||
-		strings.Count(text, "--certificate-github-workflow-repository secruna/secruna ") != len(args) {
+		strings.Count(text, "--certificate-github-workflow-repository Secruna/secruna ") != len(args) {
 		return false
 	}
 
@@ -296,11 +296,11 @@ func TestInstallMatrixVerifiesTheSigningWorkflowIdentity(t *testing.T) {
 		t.Fatal("install-matrix.yml: a keyless verification does not name the reusable signing workflow and secruna/secruna")
 	}
 
-	old := `'^https://github\.com/secruna/secruna/\.github/workflows/release\.yml@refs/tags/v[0-9.]+$'`
+	old := `'^https://github\.com/Secruna/secruna/\.github/workflows/release\.yml@refs/tags/v[0-9.]+$'`
 	for name, broken := range map[string]string{
 		"archive identity of release.yml": strings.Replace(matrix, "--certificate-identity-regexp '^https", "--certificate-identity-regexp "+old+" #", 1),
 		"image identity of release.yml":   strings.Replace(matrix, "identity='^https", "identity="+old+" #", 1),
-		"no calling repository":           strings.Replace(matrix, "--certificate-github-workflow-repository secruna/secruna ", "", 1),
+		"no calling repository":           strings.Replace(matrix, "--certificate-github-workflow-repository Secruna/secruna ", "", 1),
 		"exact identity":                  strings.Replace(matrix, "--certificate-identity-regexp ", "--certificate-identity ", 1),
 	} {
 		if broken == matrix {
@@ -338,14 +338,14 @@ func TestSigningTreePassesTheCheck(t *testing.T) {
 		}
 	}
 
-	published := `identity='^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'`
+	published := `identity='^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'`
 	if !strings.Contains(signer, published) || strings.Contains(signer, "/workflows/release.yml@") {
 		t.Fatal("the signing workflow must verify with the identity of the reusable workflow and never with that of release.yml")
 	}
 
 	for name, broken := range map[string]string{
 		"starts on a tag as well":   strings.Replace(signer, "on:\n", "on:\n  push:\n    tags: [\"v*\"]\n", 1),
-		"identity of release.yml":   strings.Replace(signer, published, `identity="https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"`, 1),
+		"identity of release.yml":   strings.Replace(signer, published, `identity="https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"`, 1),
 		"tag check removed":         strings.ReplaceAll(signer, " tag-verify ", " workflows "),
 		"unpinned provenance step":  regexp.MustCompile(`actions/attest@[0-9a-f]{40}`).ReplaceAllString(signer, "actions/attest@v4"),
 		"provenance in every mode":  strings.Replace(signer, "        if: ${{ vars.RELEASE_MODE == 'public' }}\n        uses: actions/attest@", "        uses: actions/attest@", 1),

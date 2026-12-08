@@ -48,8 +48,8 @@ func TestMain(m *testing.M) {
 		args := os.Args[1:]
 		// The reusable signing workflow, the calling repository and the tag; never release.yml, which signed before.
 		want := []string{
-			"verify-blob", "--bundle", "", "--certificate-identity-regexp", `^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$`,
-			"--certificate-github-workflow-repository", "secruna/secruna", "--certificate-github-workflow-ref", "refs/tags/v0.1.0",
+			"verify-blob", "--bundle", "", "--certificate-identity-regexp", `^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$`,
+			"--certificate-github-workflow-repository", "Secruna/secruna", "--certificate-github-workflow-ref", "refs/tags/v0.1.0",
 			"--certificate-oidc-issuer", signerIssuer, "",
 		}
 
