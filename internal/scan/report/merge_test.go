@@ -1,0 +1,472 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package report
+
+import (
+	"bytes"
+	stdcmp "cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/pkg/schema"
+)
+
+// sharedFingerprint is the fingerprint of the SCN-501 literal-secret
+// finding that every user fixture carries: the same file and key on every
+// device give the same fingerprint (scan-engine §5.5).
+const sharedFingerprint = "sha256:074586ab62478a7d2ddf4cb706036b2cf80932ab46175c87d4eb30ddaa9d349a"
+
+// userFixture describes one --scope user result of the merge tests.
+type userFixture struct {
+	host         string // run.host; "" for a deterministic result without one
+	unit         string // the unit id; "" is "user"
+	rulesVersion string // "" is 2026.11
+	mode         string // "" is local
+}
+
+func testFindingID(unit, fingerprint string) string {
+	sum := sha256.Sum256([]byte(unit + "\n" + fingerprint))
+	return "f_" + hex.EncodeToString(sum[:6])
+}
+
+// userResult assembles a --scope user result: one secret finding, one
+// suppressed finding, one hidden finding, one baselined finding, one
+// client and one not-assessed entry, serialised and checked against the
+// schema by RenderJSON.
+func userResult(t testing.TB, fx userFixture) []byte {
+	t.Helper()
+
+	unit := stdcmp.Or(fx.unit, "user")
+	yes := true
+	finding := schema.Finding{
+		ID: testFindingID(unit, sharedFingerprint), RuleID: "SCN-501", RuleVersion: 1,
+		Severity: "high", Confidence: "high", Title: "Literal secret in MCP server configuration",
+		Message: "fixture finding", Target: "mcp", ASI: []string{"ASI03"}, Unit: unit,
+		Location: schema.Location{Path: "/home/alice/.claude.json", Key: "/mcpServers/acme-tracker/env/ACME_TOKEN", KeyFormat: "json_pointer"},
+		Scope:    "user", Evidence: json.RawMessage(`{}`), References: []string{},
+		Fingerprint: sharedFingerprint, CountsForFailOn: &yes,
+	}
+	suppressed := finding
+	suppressed.ID = testFindingID(unit, "sha256:"+strings.Repeat("1", 64))
+	suppressed.Fingerprint = "sha256:" + strings.Repeat("1", 64)
+	suppressed.RuleID, suppressed.Severity, suppressed.CountsForFailOn = "SCN-702", "medium", nil
+	suppressed.Location = schema.Location{Path: "/home/alice/.zshrc", StartLine: 3}
+
+	in := Input{
+		Tool: Tool{
+			Version: "0.1.0", RulesVersion: stdcmp.Or(fx.rulesVersion, "2026.11"), RulesCount: 45,
+			Feed: Feed{Version: 1, PublishedAt: "2026-11-01T00:00:00.000Z", Source: "embedded"},
+		},
+		Run: Run{
+			Scope: "user", Mode: stdcmp.Or(fx.mode, "local"), Deterministic: fx.host == "", Complete: true,
+			FilesExamined: 3, FailOn: "high", ExitCode: 1, OS: "linux", Flags: []string{"--scope=user"}, Host: fx.host,
+		},
+		Units:       []Unit{{ID: unit, Kind: "user", FilesExamined: 3, GitIndex: "not_applicable"}},
+		Findings:    []schema.Finding{finding},
+		Suppressed:  []schema.Suppressed{{Finding: suppressed, Suppression: schema.Suppression{Rule: "SCN-702", Unit: unit, Reason: "alias reviewed", Source: "secruna.yaml"}}},
+		NotAssessed: []schema.NotAssessed{{RuleID: "SCN-801", Unit: unit, Reason: "input_unparsed"}},
+		Diagnostics: []schema.Diagnostic{{Code: "parse_error", Class: "warning", Unit: unit, Path: "/home/alice/.codex/config.toml", Message: "does not parse"}},
+		Rules:       []RuleInfo{{ID: "SCN-501", ASI: []string{"ASI03"}}, {ID: "SCN-702", ASI: []string{"ASI02"}}, {ID: "SCN-801", ASI: []string{"ASI04"}}},
+		ConfigFiles: []ConfigFile{{Unit: unit, Client: "claude-code", Scope: "user", Path: "/home/alice/.claude.json"}},
+		ConfigRoots: []ConfigRoot{{Client: "claude-code", Root: "/home/alice/.claude", Active: true}},
+		Paths:       PathMap{Home: "/home/alice"},
+		Hidden:      1,
+	}
+
+	res, err := Assemble(in)
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+
+	res.Baselined = json.RawMessage(`{"count":1,"by_severity":{"critical":0,"high":0,"medium":0,"low":1,"info":0}}`)
+
+	var sum map[string]any
+	if err := json.Unmarshal(res.Summary, &sum); err != nil {
+		t.Fatalf("decode summary: %v", err)
+	}
+
+	sum["baselined"] = 1
+	if res.Summary, err = json.Marshal(sum); err != nil {
+		t.Fatalf("encode summary: %v", err)
+	}
+
+	out, err := RenderJSON(res)
+	if err != nil {
+		t.Fatalf("RenderJSON: %v", err)
+	}
+
+	return out
+}
+
+func mustMerge(t *testing.T, inputs ...[]byte) schema.Result {
+	t.Helper()
+
+	res, err := Merge(inputs)
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+
+	if _, err := RenderJSON(res); err != nil {
+		t.Fatalf("merged result does not validate against secruna.scan/v1: %v", err)
+	}
+
+	return res
+}
+
+func decodeMember[T any](t *testing.T, raw json.RawMessage) T {
+	t.Helper()
+
+	var v T
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatalf("decode member: %v", err)
+	}
+
+	return v
+}
+
+// TestMergeFortyUserResults: forty --scope user results, half with
+// run.host and half without, merge into one valid report with forty
+// distinct user: units, one row per device in the per-unit table of the
+// assessment and of the Markdown report, and the inventory, findings and
+// coverage of every device (acceptance criterion 1).
+func TestMergeFortyUserResults(t *testing.T) {
+	t.Parallel()
+
+	var inputs [][]byte
+
+	var want []string
+
+	for n := 1; n <= 40; n++ {
+		fx := userFixture{}
+		if n%2 == 0 {
+			fx.host = fmt.Sprintf("dev-%02d.example.com", n)
+		}
+
+		inputs = append(inputs, userResult(t, fx))
+
+		if fx.host != "" {
+			want = append(want, "user:"+fx.host)
+		} else {
+			want = append(want, fmt.Sprintf("user:%d", n))
+		}
+	}
+
+	slices.Sort(want)
+
+	res := mustMerge(t, inputs...)
+
+	units := decodeMember[[]unitJSON](t, res.Units)
+
+	got := make([]string, 0, len(units))
+	for _, u := range units {
+		got = append(got, u.ID)
+		if u.Kind != "user" {
+			t.Errorf("unit %s: kind %q, want user", u.ID, u.Kind)
+		}
+	}
+
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("units (-want +got):\n%s", diff)
+	}
+
+	run := decodeMember[runJSON](t, res.Run)
+	if run.Units != 40 || run.Scope != "user" || run.Mode != "local" || run.FilesExamined != 120 || run.Host != "" {
+		t.Errorf("run: units %d scope %s mode %s files %d host %q", run.Units, run.Scope, run.Mode, run.FilesExamined, run.Host)
+	}
+
+	if len(res.Findings) != 40 || len(res.Suppressed) != 40 || len(res.NotAssessed) != 40 || len(res.Diagnostics) != 40 {
+		t.Errorf("findings %d, suppressed %d, not assessed %d, diagnostics %d; want 40 each",
+			len(res.Findings), len(res.Suppressed), len(res.NotAssessed), len(res.Diagnostics))
+	}
+
+	inv := decodeMember[inventoryJSON](t, res.Inventory)
+	if len(inv.Clients) != 40 || len(inv.ConfigRoots) != 1 {
+		t.Errorf("inventory: %d clients, %d config roots; want 40 and 1", len(inv.Clients), len(inv.ConfigRoots))
+	}
+
+	cov := decodeMember[map[string]CoverageEntry](t, res.Coverage)
+	if cov["ASI03"].Findings != 40 || cov["ASI03"].Status != "assessed" || cov["ASI04"].Status != "not_assessed" {
+		t.Errorf("coverage ASI03 %+v, ASI04 %+v", cov["ASI03"], cov["ASI04"])
+	}
+
+	if len(res.Assessment) == 0 {
+		t.Fatal("merged result has no assessment")
+	}
+
+	a := decodeMember[assessmentJSON](t, res.Assessment)
+	if a.Organisation.Units != 40 || len(a.PerUnit) != 40 || a.Organisation.BySeverity.High != 40 {
+		t.Errorf("assessment: %d units, %d per-unit rows, %d high", a.Organisation.Units, len(a.PerUnit), a.Organisation.BySeverity.High)
+	}
+
+	md, err := RenderMarkdownWithAssessment(res, MarkdownOptions{})
+	if err != nil {
+		t.Fatalf("RenderMarkdownWithAssessment: %v", err)
+	}
+
+	_, table, ok := bytes.Cut(md, []byte("## Per-repository table"))
+	if !ok {
+		t.Fatal("Markdown has no per-unit table")
+	}
+
+	table, _, _ = bytes.Cut(table, []byte("\n## "))
+	for _, id := range want {
+		if !bytes.Contains(table, []byte("| "+id+" |")) {
+			t.Errorf("per-unit table has no row for %s", id)
+		}
+	}
+}
+
+// TestMergeKeepsSecretsPerDevice: two devices whose secret findings share a
+// fingerprint stay two findings in two units, each with the finding id of
+// its own unit (acceptance criterion 2, US-2.9).
+func TestMergeKeepsSecretsPerDevice(t *testing.T) {
+	t.Parallel()
+
+	res := mustMerge(t,
+		userResult(t, userFixture{host: "alice-laptop"}),
+		userResult(t, userFixture{host: "bob-laptop"}))
+
+	type row struct{ Unit, ID, Fingerprint string }
+
+	var got []row
+	for _, f := range res.Findings {
+		got = append(got, row{f.Unit, f.ID, f.Fingerprint})
+	}
+
+	want := []row{
+		{"user:alice-laptop", testFindingID("user:alice-laptop", sharedFingerprint), sharedFingerprint},
+		{"user:bob-laptop", testFindingID("user:bob-laptop", sharedFingerprint), sharedFingerprint},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("findings (-want +got):\n%s", diff)
+	}
+
+	for _, s := range res.Suppressed {
+		if s.Finding.Unit != s.Suppression.Unit || !strings.HasPrefix(s.Finding.Unit, "user:") {
+			t.Errorf("suppressed finding in unit %q with suppression unit %q", s.Finding.Unit, s.Suppression.Unit)
+		}
+	}
+}
+
+// TestMergeRefusesOtherMajorVersion: a v1 and a fabricated v2 result, or
+// two v2 results, are refused (acceptance criterion 3); so is anything
+// whose schema member is absent or not a scan result.
+func TestMergeRefusesOtherMajorVersion(t *testing.T) {
+	t.Parallel()
+
+	v1 := userResult(t, userFixture{host: "alice-laptop"})
+	v2 := bytes.Replace(userResult(t, userFixture{host: "bob-laptop"}),
+		[]byte(`"schema": "secruna.scan/v1"`), []byte(`"schema": "secruna.scan/v2"`), 1)
+
+	if bytes.Equal(v2, userResult(t, userFixture{host: "bob-laptop"})) {
+		t.Fatal("fixture: the schema member was not replaced")
+	}
+
+	cases := map[string][][]byte{
+		"v1 and v2":      {v1, v2},
+		"v2 and v1":      {v2, v1},
+		"v2 only":        {v2, v2},
+		"no schema":      {v1, []byte(`{"findings":[]}`)},
+		"other document": {v1, []byte(`{"schema":"secruna.policy/v1"}`)},
+	}
+	for name, inputs := range cases {
+		if _, err := Merge(inputs); !errors.Is(err, ErrMergeRefused) {
+			t.Errorf("%s: err = %v, want ErrMergeRefused", name, err)
+		}
+	}
+}
+
+// TestMergeSummaryIsSumOfInputs: the merged summary of user results and the
+// four-repository result equals the sum of the inputs' summaries, and the
+// result validates against secruna.scan/v1 (acceptance criterion 4).
+func TestMergeSummaryIsSumOfInputs(t *testing.T) {
+	t.Parallel()
+
+	repos, err := os.ReadFile(fourReposResult)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	inputs := [][]byte{userResult(t, userFixture{host: "alice-laptop"}), repos, userResult(t, userFixture{})}
+
+	var want summaryJSON
+
+	want.BySeverity, want.ByConfidence = map[string]int{}, map[string]int{}
+	for _, in := range inputs {
+		var doc struct{ Summary summaryJSON }
+		if err := json.Unmarshal(in, &doc); err != nil {
+			t.Fatal(err)
+		}
+
+		s := doc.Summary
+		want.Total += s.Total
+		want.Suppressed += s.Suppressed
+		want.Baselined += s.Baselined
+		want.FailOnCount += s.FailOnCount
+		want.Hidden += s.Hidden
+
+		for k, v := range s.BySeverity {
+			want.BySeverity[k] += v
+		}
+
+		for k, v := range s.ByConfidence {
+			want.ByConfidence[k] += v
+		}
+	}
+
+	res := mustMerge(t, inputs...)
+
+	ignoreTopRules := cmp.FilterPath(func(p cmp.Path) bool { return p.Last().String() == ".TopRules" }, cmp.Ignore())
+
+	got := decodeMember[summaryJSON](t, res.Summary)
+	if diff := cmp.Diff(want, got, ignoreTopRules); diff != "" {
+		t.Errorf("summary (-sum of inputs +merged):\n%s", diff)
+	}
+
+	if want.Total == 0 || want.Suppressed == 0 || want.Baselined == 0 || want.Hidden == 0 {
+		t.Errorf("fixture: a summary count is zero: %+v", want)
+	}
+
+	baselined := decodeMember[struct{ Count int }](t, res.Baselined)
+	if baselined.Count != want.Baselined {
+		t.Errorf("baselined.count = %d, want %d", baselined.Count, want.Baselined)
+	}
+
+	run := decodeMember[runJSON](t, res.Run)
+	if run.Scope != "all" || run.Units != 6 || run.ExitCode != 1 {
+		t.Errorf("run: scope %s units %d exit code %d; want all, 6, 1", run.Scope, run.Units, run.ExitCode)
+	}
+}
+
+// TestMergeRulesVersions: different rule versions are recorded in run.flags
+// as merged_rules_versions, in sorted order; equal versions add no flag.
+func TestMergeRulesVersions(t *testing.T) {
+	t.Parallel()
+
+	flags := func(inputs ...[]byte) []string {
+		return decodeMember[runJSON](t, mustMerge(t, inputs...).Run).Flags
+	}
+
+	got := flags(userResult(t, userFixture{host: "a", rulesVersion: "2026.12"}), userResult(t, userFixture{host: "b"}))
+	if !slices.Contains(got, "merged_rules_versions=2026.11,2026.12") {
+		t.Errorf("flags %q lack merged_rules_versions=2026.11,2026.12", got)
+	}
+
+	got = flags(userResult(t, userFixture{host: "a"}), userResult(t, userFixture{host: "b"}))
+	if slices.ContainsFunc(got, func(f string) bool { return strings.HasPrefix(f, "merged_rules_versions") }) {
+		t.Errorf("flags %q record rule versions that do not differ", got)
+	}
+}
+
+// TestMergeUnitNames: a unit labelled at collection time keeps its label,
+// a host that is no valid label falls back to the argument position, and
+// a repository unit keeps its id.
+func TestMergeUnitNames(t *testing.T) {
+	t.Parallel()
+
+	repos, err := os.ReadFile(fourReposResult)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res := mustMerge(t,
+		userResult(t, userFixture{host: "ignored", unit: "user:alice"}),
+		repos,
+		userResult(t, userFixture{host: "bad host/name"}))
+
+	var got []string
+	for _, u := range decodeMember[[]unitJSON](t, res.Units) {
+		got = append(got, u.ID)
+	}
+
+	want := []string{
+		"github.com/acme/api", "github.com/acme/app", "github.com/acme/docs", "github.com/acme/web",
+		"user:3", "user:alice",
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("units (-want +got):\n%s", diff)
+	}
+}
+
+// TestMergeRefusals: results that cannot be merged are refused, never
+// merged into a partial report.
+func TestMergeRefusals(t *testing.T) {
+	t.Parallel()
+
+	repos, err := os.ReadFile(fourReposResult)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a := userResult(t, userFixture{host: "alice-laptop"})
+	cases := map[string][][]byte{
+		"no input":          nil,
+		"same unit twice":   {repos, repos},
+		"same host twice":   {a, a},
+		"different modes":   {a, userResult(t, userFixture{host: "b", mode: "staged"})},
+		"not JSON":          {a, []byte("{")},
+		"schema violation":  {a, []byte(`{"schema":"secruna.scan/v1"}`)},
+		"upload projection": {a, withRunMember(t, userResult(t, userFixture{host: "b"}), "projection", "upload")},
+	}
+	for name, inputs := range cases {
+		if _, err := Merge(inputs); !errors.Is(err, ErrMergeRefused) {
+			t.Errorf("%s: err = %v, want ErrMergeRefused", name, err)
+		}
+	}
+}
+
+// withRunMember returns the result data with run.<key> set to value.
+func withRunMember(t *testing.T, data []byte, key string, value any) []byte {
+	t.Helper()
+
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	run := decodeMember[map[string]any](t, doc["run"])
+	run[key] = value
+
+	b, err := json.Marshal(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	doc["run"] = b
+
+	out, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return out
+}
+
+// FuzzMerge: no pair of inputs makes Merge panic, and whatever it accepts
+// validates against secruna.scan/v1.
+func FuzzMerge(f *testing.F) {
+	a := userResult(f, userFixture{host: "alice-laptop"})
+	f.Add(a, userResult(f, userFixture{}))
+	f.Add(a, []byte(`{"schema":"secruna.scan/v2"}`))
+
+	f.Fuzz(func(t *testing.T, x, y []byte) {
+		res, err := Merge([][]byte{x, y})
+		if err != nil {
+			return
+		}
+
+		if _, err := RenderJSON(res); err != nil {
+			t.Fatalf("accepted inputs give an invalid result: %v", err)
+		}
+	})
+}

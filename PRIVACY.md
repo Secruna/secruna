@@ -33,6 +33,8 @@ This pre-alpha CLI has no usage telemetry; `secruna feed update`, `secruna login
 | `secruna` | `secruna mcp serve` | none | — | — |
 | `secruna` | `secruna audit` | none | — | — |
 | `secruna` | `secruna audit verify` | none | — | — |
+| `secruna` | `secruna report` | none | — | — |
+| `secruna` | `secruna report merge` | none | — | — |
 | `secruna` | `secruna guard` | none | — | — |
 | `secruna` | `secruna guard apply` | none | — | — |
 | `secruna` | `secruna guard status` | none | — | — |

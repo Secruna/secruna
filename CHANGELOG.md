@@ -25,6 +25,9 @@ the precision table, the performance measurements and the known gaps.
 - `secruna scan --compare PREVIOUS.json` lists new, fixed, changed and unchanged findings against a previous
   result, in JSON, Markdown and the terminal table; `--fail-on-new` counts only new findings for `--fail-on`. A
   finding counts as fixed only if this run assessed it (complete run, its rule ran, its file parsed).
+- `secruna report merge A.json B.json … -o merged.json` merges scan results, such as `--scope user` results of
+  many devices, into one result with a per-unit table; `secruna report --format md SCAN.json` renders a saved result
+  as Markdown.
 - Repository skeleton: the layout of tech-stack §3 (design notes, private), the pinned toolchain, the `make` gates,
   the repository checks under `tools/repo-checks`, and workflow definitions.
 - `secruna guard status --limits` prints Guard's stated limits; `docs/public/guard-limits.md` carries the same text.

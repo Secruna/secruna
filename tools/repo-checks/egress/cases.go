@@ -87,6 +87,11 @@ func cases(command string) ([]invocation, error) {
 	case "audit verify":
 		// Offline: the fixture directory is not an audit export (no manifest).
 		return []invocation{{args: []string{"audit", "verify", "repo", "--format", "json"}, code: 2}}, nil
+	case "report":
+		// Offline: the fixture directory is not a scan result.
+		return []invocation{{args: []string{"report"}, code: 2}, {args: []string{"report", "--format", "md", "repo"}, code: 2}}, nil
+	case "report merge":
+		return []invocation{{args: []string{"report", "merge", "repo"}, code: 2}}, nil
 	case "guard":
 		return []invocation{{args: []string{"guard"}, code: 2}}, nil
 	case "guard apply":
