@@ -76,7 +76,10 @@ jobs:
           - { target: FuzzYAMLWorkflow, package: ./internal/scan/parse, runner: ubuntu-24.04 }
           - { target: FuzzBitbucketCI, package: ./internal/scan/parse/cibitbucket, runner: ubuntu-24.04 }
           - { target: FuzzCircleciCI, package: ./internal/scan/parse/cicircleci, runner: ubuntu-24.04 }
+          - { target: FuzzGitlabCI, package: ./internal/scan/parse/cigitlab, runner: ubuntu-24.04 }
+          - { target: FuzzMerge, package: ./internal/scan/report, runner: ubuntu-24.04 }
           - { target: FuzzSafeWriter, package: ./internal/scan/report, runner: ubuntu-24.04 }
+          - { target: FuzzBitbucketText, package: ./internal/scan/rules, runner: ubuntu-24.04 }
           - { target: FuzzCompareSemver, package: ./internal/scan/rules, runner: ubuntu-24.04 }
           - { target: FuzzRuleFile, package: ./internal/scan/rules, runner: ubuntu-24.04 }
           - { target: FuzzVersionCompare, package: ./internal/scan/rules, runner: ubuntu-24.04 }
