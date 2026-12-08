@@ -303,7 +303,7 @@ func evalReleaseModeIf(expr, mode string) (bool, error) {
 func TestPrivateModeJobAndStepPlan(t *testing.T) {
 	t.Parallel()
 	w := releaseModeWorkflow(t)
-	forbiddenHosts := []string{"registry.npmjs.org", "ghcr.io", "pkg-containers.githubusercontent.com", "gcr.io", "docker.io", "fulcio.sigstore.dev", "rekor.sigstore.dev", "tuf-repo-cdn.sigstore.dev"}
+	forbiddenHosts := []string{"registry.npmjs.org", "ghcr.io", "pkg-containers.githubusercontent.com", "gcr.io", "docker.io", "fulcio.sigstore.dev", "rekor.sigstore.dev", "timestamp.sigstore.dev", "tuf-repo-cdn.sigstore.dev"}
 	for _, mode := range []string{"", "private"} {
 		t.Run("mode="+mode, func(t *testing.T) {
 			t.Parallel()

@@ -629,6 +629,7 @@ jobs:
             production.cloudfront.docker.com:443
             docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
             fulcio.sigstore.dev:443
+            timestamp.sigstore.dev:443
             rekor.sigstore.dev:443
             tuf-repo-cdn.sigstore.dev:443
             *.actions.githubusercontent.com:443
@@ -958,6 +959,7 @@ jobs:
             nodejs.org:443
             registry.npmjs.org:443
             fulcio.sigstore.dev:443
+            timestamp.sigstore.dev:443
             rekor.sigstore.dev:443
             tuf-repo-cdn.sigstore.dev:443
             *.actions.githubusercontent.com:443
@@ -1217,6 +1219,7 @@ jobs:
             pkg-containers.githubusercontent.com:443
             tuf-repo-cdn.sigstore.dev:443
             fulcio.sigstore.dev:443
+            timestamp.sigstore.dev:443
             rekor.sigstore.dev:443
             *.actions.githubusercontent.com:443
             registry.npmjs.org:443
