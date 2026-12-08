@@ -1,0 +1,87 @@
+# Release rehearsal (owner decision 2026-12-08). Governance path.
+# Runs the build and signing path of a release on a branch in about twenty minutes, without the
+# platform test gates of release.yml and without a tag: the reusable signing workflow
+# tools/release-workflows/.github/workflows/build-sign.yml with dry-run: true. It builds and rebuilds
+# the five targets and compares them, notarises the darwin binaries (environment `release`, which
+# the owner or the build session approves), builds both images for both architectures and compares
+# their binaries, signs checksums.txt keyless with the RFC 3161 timestamp, and verifies the
+# signature, the checksums and the SBOMs, behind the same harden-runner egress lists as a release.
+# It publishes nothing: no tag, no release or draft, no image push, no provenance attestation, no
+# npm, Homebrew, Action or CI wrapper step (rule W16 of `tools/repo-checks workflows`). The keyless
+# signature is the one public trace: Sigstore's transparency log records it.
+#
+# GitHub reads a called workflow only under .github/workflows of a repository, so the job calls
+# build-sign.yml on the branch release-workflows of this repository, whose root is the tree
+# tools/release-workflows (the stand-in for the repository Secruna/release-workflows). Job pin
+# refuses a pin whose tree differs from tools/release-workflows of the commit under test; renew it
+# with tools/release-workflows/rehearsal-pin.sh. Start it by pushing a branch rehearsal/<topic>, or
+# with `gh workflow run release-rehearsal.yml --ref <branch>` once this file is on the default branch.
+name: release-rehearsal
+
+on:
+  push:
+    branches: ["rehearsal/**"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-rehearsal-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pin:
+    name: pin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (block egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The pinned signing workflow is tools/release-workflows of this commit
+        run: |
+          pin=$(grep -oE 'build-sign\.yml@[0-9a-f]{40}' .github/workflows/release-rehearsal.yml | cut -d@ -f2 | sort -u)
+          test "$(printf '%s\n' "$pin" | grep -c .)" -eq 1
+          git fetch --no-tags --depth=1 origin "$pin"
+          if [ "$(git rev-parse "$pin^{tree}")" != "$(git rev-parse HEAD:tools/release-workflows)" ]; then
+            echo "::error::the pinned signer $pin is not tools/release-workflows of this commit: run tools/release-workflows/rehearsal-pin.sh"
+            exit 1
+          fi
+
+  build-sign:
+    name: build-sign
+    needs: [pin]
+    uses: Secruna/secruna/.github/workflows/build-sign.yml@d5bb1006461a4bc6163cb084d3983046a094b0cd # rehearsal signer: branch release-workflows
+    # GitHub refuses to start a called job that asks for more than the caller grants, so the caller
+    # grants what the release job declares; W16 holds every step that could use it to dry-run: false.
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    with:
+      mode: ${{ vars.RELEASE_MODE }}
+      dry-run: true
+    # As in release.yml, without the action mirror token (only release.yml may name it): the names
+    # the called jobs read. A calling job cannot name an environment,
+    # so the values are empty here; job release names the environment `release` and reads its
+    # secrets of these names (observed: without the names, the called job sees none of them).
+    secrets:
+      COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+      COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+      MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
+      MACOS_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
+      MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+      MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+      MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}

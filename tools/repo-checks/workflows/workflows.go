@@ -238,9 +238,12 @@ func check(file, content string, allowed []string, signingTree bool) []Violation
 		checkRelease(lines, runs, signer, report)
 		checkReleaseMode(content, report)
 		checkReleaseImages(content, report)
+		checkDryRun(content, report)
 	} else {
 		checkTrustAnchor(runs, report)
 	}
+
+	checkRehearsal(base, content, report)
 
 	// Only in the tree of Secruna/release-workflows may the workflow that signs name the
 	// environment release; in the product repository a called workflow that names it is refused.

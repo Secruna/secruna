@@ -79,7 +79,7 @@ gh attestation verify "$ARCHIVE" -R Secruna/secruna \
 
 # 8. The attestation is not one of release.yml: must FAIL.
 if gh attestation verify "$ARCHIVE" -R Secruna/secruna \
-  --signer-workflow secruna/secruna/.github/workflows/release.yml; then
+  --signer-workflow Secruna/secruna/.github/workflows/release.yml; then
   echo "FAIL: an attestation signed by release.yml was accepted"; exit 1
 else
   echo "refused, as required: release.yml as the signer of the attestation"

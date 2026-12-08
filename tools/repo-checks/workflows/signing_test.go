@@ -344,12 +344,15 @@ func TestSigningTreePassesTheCheck(t *testing.T) {
 	}
 
 	for name, broken := range map[string]string{
-		"starts on a tag as well":   strings.Replace(signer, "on:\n", "on:\n  push:\n    tags: [\"v*\"]\n", 1),
-		"identity of release.yml":   strings.Replace(signer, published, `identity="https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"`, 1),
-		"tag check removed":         strings.ReplaceAll(signer, " tag-verify ", " workflows "),
-		"unpinned provenance step":  regexp.MustCompile(`actions/attest@[0-9a-f]{40}`).ReplaceAllString(signer, "actions/attest@v4"),
-		"provenance in every mode":  strings.Replace(signer, "        if: ${{ vars.RELEASE_MODE == 'public' }}\n        uses: actions/attest@", "        uses: actions/attest@", 1),
-		"draft published by itself": strings.Replace(signer, " --draft --verify-tag", " --verify-tag", 1),
+		"starts on a tag as well":      strings.Replace(signer, "on:\n", "on:\n  push:\n    tags: [\"v*\"]\n", 1),
+		"identity of release.yml":      strings.Replace(signer, published, `identity="https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"`, 1),
+		"tag check removed":            strings.ReplaceAll(signer, " tag-verify ", " workflows "),
+		"unpinned provenance step":     regexp.MustCompile(`actions/attest@[0-9a-f]{40}`).ReplaceAllString(signer, "actions/attest@v4"),
+		"provenance in every mode":     strings.Replace(signer, "        if: ${{ vars.RELEASE_MODE == 'public' && !inputs.dry-run }}\n        uses: actions/attest@", "        uses: actions/attest@", 1),
+		"provenance in a rehearsal":    strings.Replace(signer, "        if: ${{ vars.RELEASE_MODE == 'public' && !inputs.dry-run }}\n        uses: actions/attest@", "        if: ${{ vars.RELEASE_MODE == 'public' }}\n        uses: actions/attest@", 1),
+		"draft in a rehearsal":         strings.Replace(signer, "if: ${{ vars.RELEASE_MODE == 'public' && !inputs.dry-run }}\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: >-\n          gh release create", "if: ${{ vars.RELEASE_MODE == 'public' }}\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: >-\n          gh release create", 1),
+		"images pushed in a rehearsal": strings.Replace(signer, "id: publish-images\n        if: ${{ vars.RELEASE_MODE == 'public' && !inputs.dry-run }}", "id: publish-images\n        if: ${{ vars.RELEASE_MODE == 'public' }}", 1),
+		"draft published by itself":    strings.Replace(signer, " --draft --verify-tag", " --verify-tag", 1),
 	} {
 		if broken == signer {
 			t.Errorf("%s: the signing workflow lacks the text this case changes", name)

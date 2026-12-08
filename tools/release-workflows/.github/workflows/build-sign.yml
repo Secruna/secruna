@@ -34,6 +34,13 @@
 #                cannot depend on RELEASE_MODE and no private step uses it).
 #   private-self-test (private mode, no environment, no secret) dry run in RUNNER_TEMP: archives,
 #                SBOMs and a checksum signature with a throw-away key pair, verified with --key.
+# Input dry-run (rule W16, only .github/workflows/release-rehearsal.yml passes it): the same jobs on a
+# branch, in public mode, with a local tag v0.0.0-rehearsal.<run id> instead of a pushed one. Job tag
+# refuses a tag ref and private mode and skips the tag signature check; job release builds, notarises,
+# builds the images, signs keyless (with the RFC 3161 timestamp) and verifies as a release does, and
+# skips every step that writes outside the runner: the provenance attestation, the image push and its
+# signatures, the installer and wrapper bindings and the draft. The verification steps expect the
+# rehearsal signer (this file called at a commit of Secruna/secruna) and the branch instead of the tag.
 # This file starts only when it is called, and only release.yml of the product repository, which
 # starts on a tag only, may call it: no job that a pull request starts can read the secrets of the
 # environment `release` (`tools/repo-checks workflows` rule W12). Rule W11 asserts that every
@@ -45,7 +52,9 @@
 #   --certificate-identity-regexp '^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'
 #   --certificate-github-workflow-repository Secruna/secruna
 #   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-# STATUS: never run; the repository Secruna/release-workflows does not exist yet.
+# Fulcio writes the organisation's real name (Secruna) and cosign compares it case-sensitively.
+# STATUS: no release has used it; the repository Secruna/release-workflows does not exist yet. A
+# rehearsal calls it from the branch release-workflows of Secruna/secruna (release-rehearsal.yml).
 name: build-sign
 
 on:
@@ -55,6 +64,10 @@ on:
         description: RELEASE_MODE of the calling repository (empty or private, or public)
         type: string
         default: ""
+      dry-run:
+        description: release rehearsal on a branch; builds, signs and verifies, publishes nothing (rule W16)
+        type: boolean
+        default: false
     # The secrets of the environment `release` of the calling repository. A calling job cannot name
     # an environment, so what it passes under these names is empty; jobs tag and release name the
     # environment themselves and read its secrets of the same names. Job release refuses to start
@@ -111,26 +124,35 @@ jobs:
             storage.googleapis.com:443
             proxy.golang.org:443
             sum.golang.org:443
-      - name: Validate release mode (unset means private)
+      - name: Validate release mode (unset means private); a rehearsal runs in public mode on a branch only
         id: mode
         env:
           RELEASE_MODE: ${{ vars.RELEASE_MODE }}
+          DRY_RUN: ${{ inputs.dry-run }}
         run: |
           case "$RELEASE_MODE" in
             ''|private|public) ;;
             *) echo "::error::unknown RELEASE_MODE: no release"; exit 1 ;;
           esac
+          case "$DRY_RUN/$GITHUB_REF" in
+            false/refs/tags/*) ;;
+            true/refs/heads/*) test "$RELEASE_MODE" = public || { echo "::error::a rehearsal needs RELEASE_MODE public"; exit 1; } ;;
+            *) echo "::error::a release runs on a tag and a rehearsal on a branch: $GITHUB_REF"; exit 1 ;;
+          esac
       - name: Check out (full history, branches and annotated tags)
+        if: ${{ !inputs.dry-run }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
       - name: Go (the toolchain of go.mod)
+        if: ${{ !inputs.dry-run }}
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
           cache: false
       - name: Build the tag check from main, not from the tagged commit
+        if: ${{ !inputs.dry-run }}
         run: |
           git worktree add --detach "$RUNNER_TEMP/main" refs/remotes/origin/main
           go -C "$RUNNER_TEMP/main" build -trimpath -o "$RUNNER_TEMP/repo-checks" ./tools/repo-checks
@@ -138,6 +160,7 @@ jobs:
       # commit, which turns an annotated tag into a lightweight one; the check refuses that. Fetch
       # the tag object itself. The token goes through the environment, not the command line.
       - name: Fetch the annotated tag object of the pushed tag
+        if: ${{ !inputs.dry-run }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -146,7 +169,8 @@ jobs:
           GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
             GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
             git fetch --no-tags --force origin "+refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
-      - name: Refuse an unsigned tag, an unknown signer and a commit that is not on main
+      - name: Refuse an unsigned tag, an unknown signer and a commit that is not on main (a rehearsal has no tag)
+        if: ${{ !inputs.dry-run }}
         env:
           ALLOWED_SIGNERS: ${{ vars.RELEASE_ALLOWED_SIGNERS }}
         run: |
@@ -196,6 +220,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: A local tag for a rehearsal (v0.0.0-rehearsal.<run id>; never pushed, the checkout holds no credentials)
+        if: ${{ inputs.dry-run }}
+        run: git tag "v0.0.0-rehearsal.$GITHUB_RUN_ID"
       - name: The toolchain line of go.mod (setup-go reads the go line, which is older)
         id: toolchain
         run: echo "version=$(sed -n 's/^toolchain go//p' go.mod)" >> "$GITHUB_OUTPUT"
@@ -275,6 +302,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: A local tag for a rehearsal (v0.0.0-rehearsal.<run id>; never pushed, the checkout holds no credentials)
+        if: ${{ inputs.dry-run }}
+        run: git tag "v0.0.0-rehearsal.$GITHUB_RUN_ID"
       - name: The toolchain line of go.mod (setup-go reads the go line, which is older)
         id: toolchain
         run: echo "version=$(sed -n 's/^toolchain go//p' go.mod)" >> "$GITHUB_OUTPUT"
@@ -494,8 +524,8 @@ jobs:
             fi
           done
           exit "$missing"
-      - name: Refuse a release without the action repository or its token (only whether the token is set is read here)
-        if: ${{ vars.RELEASE_MODE == 'public' }}
+      - name: Refuse a release without the action repository or its token (only whether the token is set is read here; a rehearsal mirrors nothing)
+        if: ${{ vars.RELEASE_MODE == 'public' && !inputs.dry-run }}
         env:
           MIRROR_TOKEN_SET: ${{ secrets.ACTION_MIRROR_TOKEN != '' }}
           MIRROR_REPOSITORY: ${{ vars.ACTION_MIRROR_REPOSITORY }}
@@ -509,6 +539,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: A local tag for a rehearsal (v0.0.0-rehearsal.<run id>; never pushed, the checkout holds no credentials)
+        if: ${{ inputs.dry-run }}
+        run: git tag "v0.0.0-rehearsal.$GITHUB_RUN_ID"
       - name: Private prerequisites (release environment and committed public key)
         id: private-preflight
         if: ${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}
@@ -609,18 +642,18 @@ jobs:
           for archive in dist/release/secruna_*.tar.gz dist/release/secruna_*.zip; do
             bin/syft scan "file:$archive" --output "spdx-json=$archive.spdx.json"
           done
-      # Every file that checksums.txt lists is a subject. Not run yet: the commit below is a placeholder
-      # that cannot resolve, so a public release stops here until a reviewed commit is pinned.
-      - name: Build-provenance attestation of the archives (public mode only)
+      # Every file that checksums.txt lists is a subject. GitHub fetches every action of a job before
+      # its first step, whatever the step's if says, so this pin must resolve in a rehearsal too.
+      - name: Build-provenance attestation of the archives (public mode only; not in a rehearsal, it is stored by GitHub)
         id: provenance
-        if: ${{ vars.RELEASE_MODE == 'public' }}
-        uses: actions/attest@0000000000000000000000000000000000000000 # placeholder: pin the newest release that is at least 7 days old
+        if: ${{ vars.RELEASE_MODE == 'public' && !inputs.dry-run }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: dist/release/checksums.txt
       # The identity is the one the published commands name: this workflow at a commit, called by the
       # product repository at the requested tag.
       - name: Verify the signature, the checksums and the SBOMs against the built files, and the provenance (tech-stack.md §8)
-        if: ${{ vars.RELEASE_MODE == 'public' }}
+        if: ${{ vars.RELEASE_MODE == 'public' && !inputs.dry-run }}
         working-directory: dist/release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -636,6 +669,25 @@ jobs:
             gh attestation verify "$archive" -R Secruna/secruna \
               --signer-workflow Secruna/release-workflows/.github/workflows/build-sign.yml
           done
+      # The same commands against the signer of a rehearsal: this file at a commit of the branch
+      # release-workflows of Secruna/secruna (the certificate's SAN, printed first), called on the
+      # branch under test. There is no provenance to verify: a rehearsal stores no attestation.
+      - name: Rehearsal - verify the signature, the checksums and the SBOMs with the signer of this run (no provenance)
+        if: ${{ vars.RELEASE_MODE == 'public' && inputs.dry-run }}
+        working-directory: dist/release
+        run: |
+          jq -r '(.verificationMaterial.certificate // .verificationMaterial.x509CertificateChain.certificates[0]).rawBytes' checksums.txt.sigstore.json |
+            base64 -d | openssl x509 -inform der -noout -ext subjectAltName
+          jq -e '.verificationMaterial.timestampVerificationData.rfc3161Timestamps | length > 0' checksums.txt.sigstore.json
+          ../../bin/cosign verify-blob --bundle checksums.txt.sigstore.json \
+            --certificate-identity-regexp '^https://github\.com/Secruna/secruna/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$' \
+            --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "$GITHUB_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
+          sha256sum --check --strict checksums.txt
+          for archive in secruna_*.tar.gz secruna_*.zip; do
+            grep -q "  $archive\$" checksums.txt
+            test -s "$archive.spdx.json"
+          done
       - name: Private archive checksums and SBOMs
         id: private-verify
         if: ${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}
@@ -650,11 +702,12 @@ jobs:
         id: private-installer
         if: ${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}
         run: tools/go run ./tools/gen/installci --release dist/release --cosign bin/cosign --key release/cosign.pub
-      - name: Render the public CI installer from verified release checksums
+      - name: Render the public CI installer from verified release checksums (not in a rehearsal; it verifies the tag)
         id: public-installer
-        if: ${{ vars.RELEASE_MODE == 'public' }}
+        if: ${{ vars.RELEASE_MODE == 'public' && !inputs.dry-run }}
         run: tools/go run ./tools/gen/installci --release dist/release --cosign bin/cosign
       - name: Record the CI installer digest
+        if: ${{ !inputs.dry-run }}
         run: |
           (cd dist/release && sha256sum install-ci.sh > install-ci.sh.sha256)
       # The installer is not covered by checksums.txt (it embeds it): sign the script itself, so the
@@ -668,9 +721,9 @@ jobs:
         run: |
           bin/cosign sign-blob --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false --use-signing-config=false --output-signature dist/release/install-ci.sh.sig dist/release/install-ci.sh
           bin/cosign verify-blob --key release/cosign.pub --signature dist/release/install-ci.sh.sig --insecure-ignore-tlog=true dist/release/install-ci.sh
-      - name: Sign the CI installer (cosign keyless, Sigstore bundle) and verify it
+      - name: Sign the CI installer (cosign keyless, Sigstore bundle) and verify it (not in a rehearsal)
         id: public-installer-sign
-        if: ${{ vars.RELEASE_MODE == 'public' }}
+        if: ${{ vars.RELEASE_MODE == 'public' && !inputs.dry-run }}
         run: |
           bin/cosign sign-blob --yes --bundle dist/release/install-ci.sh.sigstore.json dist/release/install-ci.sh
           bin/cosign verify-blob --bundle dist/release/install-ci.sh.sigstore.json \
@@ -688,9 +741,9 @@ jobs:
           dist/release/secruna_*.tar.gz dist/release/secruna_*.zip dist/release/secruna_*.spdx.json
           dist/release/checksums.txt dist/release/checksums.txt.sig dist/release/checksums-unsigned.txt
           dist/release/install-ci.sh dist/release/install-ci.sh.sha256 dist/release/install-ci.sh.sig
-      - name: Publish images, sign their digests and attach SPDX attestations
+      - name: Publish images, sign their digests and attach SPDX attestations (not in a rehearsal; it verifies pushed images only)
         id: publish-images
-        if: ${{ vars.RELEASE_MODE == 'public' }}
+        if: ${{ vars.RELEASE_MODE == 'public' && !inputs.dry-run }}
         env:
           GH_TOKEN: ${{ github.token }}
           REGISTRY_USER: ${{ github.actor }}
@@ -744,8 +797,8 @@ jobs:
             printf '* multi-architecture: `%s`\n' "$index" >> "$notes"
           done
           cat "$notes"
-      - name: Bind wrapper image digest to this release and sign the mapping
-        if: ${{ vars.RELEASE_MODE == 'public' }}
+      - name: Bind wrapper image digest to this release and sign the mapping (not in a rehearsal; it needs the pushed image)
+        if: ${{ vars.RELEASE_MODE == 'public' && !inputs.dry-run }}
         run: |
           set -euo pipefail
           image=$(cat dist/release/secruna-ci.ref)
@@ -756,8 +809,8 @@ jobs:
           bin/cosign verify-attestation --type spdxjson --certificate-identity-regexp "$identity" --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$image"
           jq -n --arg version "${GITHUB_REF_NAME#v}" --arg image "$image" '{version: $version, image: $image}' > dist/release/ciwrappers.json
           bin/cosign sign-blob --yes --bundle dist/release/ciwrappers.json.sigstore.json dist/release/ciwrappers.json
-      - name: Create the release as a draft; the owner publishes it
-        if: ${{ vars.RELEASE_MODE == 'public' }}
+      - name: Create the release as a draft; the owner publishes it (never in a rehearsal)
+        if: ${{ vars.RELEASE_MODE == 'public' && !inputs.dry-run }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-

@@ -11,7 +11,10 @@ import (
 )
 
 const (
-	privateCondition    = "${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}"
+	privateCondition = "${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}"
+	// releaseCondition is public mode in a release that is not a rehearsal (rule W16): the installer
+	// verifies the tag's identity, which a rehearsal does not have.
+	releaseCondition    = "${{ vars.RELEASE_MODE == 'public' && !inputs.dry-run }}"
 	installerPrivate    = "tools/go run ./tools/gen/installci --release dist/release --cosign bin/cosign --key release/cosign.pub"
 	installerSignKey    = "bin/cosign sign-blob --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false --use-signing-config=false --output-signature dist/release/install-ci.sh.sig dist/release/install-ci.sh"
 	installerVerifyKey  = "bin/cosign verify-blob --key release/cosign.pub --signature dist/release/install-ci.sh.sig --insecure-ignore-tlog=true dist/release/install-ci.sh"
@@ -98,9 +101,9 @@ func TestReleaseInstallerVerificationModes(t *testing.T) {
 	public := strings.TrimSuffix(installerPrivate, " --key release/cosign.pub")
 	want := map[string]struct{ condition, run string }{
 		"private-installer":      {privateCondition, installerPrivate},
-		"public-installer":       {publicCondition, public},
+		"public-installer":       {releaseCondition, public},
 		"private-installer-sign": {privateCondition, installerSignKey + "\n" + installerVerifyKey},
-		"public-installer-sign":  {publicCondition, installerSignPublic},
+		"public-installer-sign":  {releaseCondition, installerSignPublic},
 	}
 	found := map[string]bool{}
 	for _, step := range w.Jobs["release"].Steps {
@@ -140,7 +143,7 @@ func TestReleaseInstallerSignatureAssets(t *testing.T) {
 	if !strings.Contains(verify, "verify-blob --bundle dist/release/install-ci.sh.sigstore.json") || !strings.Contains(verify, "--certificate-oidc-issuer https://token.actions.githubusercontent.com dist/release/install-ci.sh") {
 		t.Error("public installer signature is not verified after signing")
 	}
-	for condition, file := range map[string]string{privateCondition: "dist/release/install-ci.sh.sig", publicCondition: "dist/release/install-ci.sh.sigstore.json"} {
+	for condition, file := range map[string]string{privateCondition: "dist/release/install-ci.sh.sig", releaseCondition: "dist/release/install-ci.sh.sigstore.json"} {
 		if !strings.Contains(assets[condition], file+" ") && !strings.HasSuffix(strings.TrimSpace(assets[condition]), file) {
 			t.Errorf("draft for %s does not attach %s", condition, file)
 		}

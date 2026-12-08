@@ -17,6 +17,9 @@
 #   Secruna/release-workflows    the reusable signing workflow that release.yml calls, the only
 #                                workflow of another repository; to be pinned when that repository
 #                                exists. Rule W12 refuses a call of it from any other workflow.
+#   Secruna/secruna              this repository by owner and name: only for the release rehearsal
+#                                (release-rehearsal.yml), which calls build-sign.yml on a commit of the
+#                                branch release-workflows; rule W16 refuses every other use.
 # github/codeql-action/upload-sarif is the one sub-action granted (project decision),
 # used by integrations/scan-action/action.yml. That file refers to it as @v4 until the
 # action's release path pins a verified commit; no workflow uses it yet. The checker reads
@@ -28,6 +31,7 @@ allowed_actions:
   - actions/setup-go
   - actions/setup-node
   - Secruna/release-workflows
+  - Secruna/secruna
   - step-security/harden-runner
   - github/codeql-action/upload-sarif
 

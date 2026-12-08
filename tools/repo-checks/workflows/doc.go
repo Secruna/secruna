@@ -13,5 +13,6 @@
 // starts on a tag or on workflow_dispatch (sdl.md §5.4). W13 confines public
 // channels to public mode and generated keys to the private dry run (ADR 0029).
 // W14 checks the image publication, signature and SPDX attestation protocol
-// (tech-stack.md §8, sdl.md §5.3).
+// (tech-stack.md §8, sdl.md §5.3). W16 keeps the release rehearsal (release-rehearsal.yml, input
+// dry-run of the signing workflow) from writing anything outside the runner.
 package workflows

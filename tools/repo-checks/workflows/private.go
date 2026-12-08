@@ -81,9 +81,13 @@ func checkTrustAnchor(runs []script, report func(int, string, string)) {
 	}
 }
 
+// publicOnly accepts the public-mode condition, alone or narrowed to a release or to a rehearsal
+// (W16): the extra conjunct can only skip a step.
 func publicOnly(value string) bool {
 	value = strings.TrimSpace(value)
-	return value == "vars.RELEASE_MODE == 'public'" || value == "${{ vars.RELEASE_MODE == 'public' }}"
+	return value == "vars.RELEASE_MODE == 'public'" || value == "${{ vars.RELEASE_MODE == 'public' }}" ||
+		value == "${{ vars.RELEASE_MODE == 'public' && !inputs.dry-run }}" ||
+		value == "${{ vars.RELEASE_MODE == 'public' && inputs.dry-run }}"
 }
 
 func checkReleaseMode(content string, report func(int, string, string)) {

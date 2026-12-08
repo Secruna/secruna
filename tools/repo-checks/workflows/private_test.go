@@ -170,10 +170,30 @@ func TestReleaseModeRejectsUnknownValues(t *testing.T) {
 	}
 	for _, mode := range []string{"", "private", "public", "unknown", "PUBLIC"} {
 		cmd := exec.CommandContext(t.Context(), "bash", "-euc", script)
-		cmd.Env = []string{"RELEASE_MODE=" + mode}
+		cmd.Env = []string{"RELEASE_MODE=" + mode, "DRY_RUN=false", "GITHUB_REF=refs/tags/v1.0.0"}
 		err := cmd.Run()
 		if (err == nil) != (mode == "" || mode == "private" || mode == "public") {
 			t.Errorf("mode %q: %v", mode, err)
+		}
+	}
+	// Rule W16: a release runs on a tag only, a rehearsal on a branch and in public mode only.
+	for _, tc := range []struct {
+		dry, ref, mode string
+		ok             bool
+	}{
+		{"false", "refs/tags/v1.0.0", "public", true},
+		{"false", "refs/heads/rehearsal/x", "public", false},
+		{"false", "refs/pull/1/merge", "public", false},
+		{"true", "refs/heads/rehearsal/x", "public", true},
+		{"true", "refs/heads/rehearsal/x", "private", false},
+		{"true", "refs/heads/rehearsal/x", "", false},
+		{"true", "refs/tags/v1.0.0", "public", false},
+		{"", "refs/tags/v1.0.0", "public", false},
+	} {
+		cmd := exec.CommandContext(t.Context(), "bash", "-euc", script)
+		cmd.Env = []string{"RELEASE_MODE=" + tc.mode, "DRY_RUN=" + tc.dry, "GITHUB_REF=" + tc.ref}
+		if err := cmd.Run(); (err == nil) != tc.ok {
+			t.Errorf("dry-run %q on %s in mode %q: %v, want accepted=%v", tc.dry, tc.ref, tc.mode, err, tc.ok)
 		}
 	}
 }
@@ -302,6 +322,13 @@ func evalReleaseModeIf(expr, mode string) (bool, error) {
 		return true, nil
 	case "${{ vars.RELEASE_MODE == 'public' }}", "vars.RELEASE_MODE == 'public'":
 		return mode == "public", nil
+	// A release, not a rehearsal (dry-run false): job tag refuses a rehearsal in private mode.
+	case "${{ vars.RELEASE_MODE == 'public' && !inputs.dry-run }}":
+		return mode == "public", nil
+	case "${{ vars.RELEASE_MODE == 'public' && inputs.dry-run }}", "${{ inputs.dry-run }}":
+		return false, nil
+	case "${{ !inputs.dry-run }}":
+		return true, nil
 	// inputs.mode is the repository-level mode that release.yml passes to the signing workflow.
 	case "${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}", "vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private'",
 		"${{ inputs.mode == '' || inputs.mode == 'private' }}":
