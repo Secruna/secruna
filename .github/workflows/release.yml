@@ -578,7 +578,7 @@ jobs:
     name: release
     needs: [tag, self-scan, required-tests, claims, platforms, sarif-fresh, rebuild]
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     environment: release
     permissions:
       contents: write # create the draft release and upload its assets with the job token
@@ -881,8 +881,8 @@ jobs:
               test -s "$sbom"
               bin/cosign sign --yes "$ref"
               bin/cosign attest --yes --type spdxjson --predicate "$sbom" "$ref"
-              bin/cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$ref"
-              bin/cosign verify-attestation --type spdxjson --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$ref"
+              bin/cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$ref" >/dev/null
+              bin/cosign verify-attestation --type spdxjson --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$ref" >/dev/null
               printf '* %s: `%s`\n' "$arch" "$ref" >> "$notes"
             done
             docker buildx imagetools create --tag "$repo:$version" "$(cat "dist/release/$image-amd64.ref")" "$(cat "dist/release/$image-arm64.ref")"
@@ -899,8 +899,8 @@ jobs:
               sbom=dist/release/$image-$arch.spdx.json
               bin/cosign attest --yes --type spdxjson --predicate "$sbom" "$index"
             done
-            bin/cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$index"
-            bin/cosign verify-attestation --type spdxjson --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$index"
+            bin/cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$index" >/dev/null
+            bin/cosign verify-attestation --type spdxjson --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$index" >/dev/null
             printf '* multi-architecture: `%s`\n' "$index" >> "$notes"
           done
           cat "$notes"
@@ -911,8 +911,8 @@ jobs:
           image=$(cat dist/release/secruna-ci.ref)
           identity="https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"
           issuer=https://token.actions.githubusercontent.com
-          bin/cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$image"
-          bin/cosign verify-attestation --type spdxjson --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$image"
+          bin/cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$image" >/dev/null
+          bin/cosign verify-attestation --type spdxjson --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$image" >/dev/null
           jq -n --arg version "${GITHUB_REF_NAME#v}" --arg image "$image" '{version: $version, image: $image}' > dist/release/ciwrappers.json
           bin/cosign sign-blob --yes --bundle dist/release/ciwrappers.json.sigstore.json dist/release/ciwrappers.json
       - name: Create the release as a draft; the owner publishes it
