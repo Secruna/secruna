@@ -922,7 +922,8 @@ jobs:
         run: >-
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME"
           --notes-file dist/release/image-digests.md
-          dist/release/secruna_* dist/release/checksums.txt dist/release/checksums.txt.sigstore.json
+          dist/release/secruna_*.tar.gz dist/release/secruna_*.zip dist/release/secruna_*.spdx.json
+          dist/release/checksums.txt dist/release/checksums.txt.sigstore.json
           dist/release/checksums-unsigned.txt dist/release/homebrew/Casks/secruna.rb
           dist/release/install-ci.sh dist/release/install-ci.sh.sha256 dist/release/install-ci.sh.sigstore.json
           dist/release/secruna-*.spdx.json dist/release/image-digests.md
