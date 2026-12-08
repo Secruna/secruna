@@ -1,0 +1,12 @@
+# Workflow policy of the repository Secruna/release-workflows as data, read by
+# `tools/repo-checks workflows -root <this tree>`. Governance path.
+#
+# Actions that the reusable workflow may use; the check fails on any other action. Each entry is
+# also on the allow-list of the product repository (.github/workflow-policy.yaml), which a test
+# asserts; the pins and their commit dates are recorded there.
+allowed_actions:
+  - actions/attest
+  - actions/checkout
+  - actions/setup-go
+  - actions/setup-node
+  - step-security/harden-runner
