@@ -163,50 +163,71 @@ func TestSurfaceRejects(t *testing.T) {
 	}
 }
 
-// FuzzSurface feeds one random tool to SurfaceHash. Properties: no panic; an error is
-// ErrInvalidSurface with no hash; a success is an ss1 hash and agrees with ToolHash: a tool
-// with a string name has exactly that tool_hashes entry, equal to ToolHash, and a tool without
-// one (absent or null) has none.
-func FuzzSurface(f *testing.F) {
-	for _, v := range loadVectors(f).Surface {
+// TestSurfaceProperties feeds single tools to SurfaceHash: every tool of the surface vectors,
+// a few edge cases, and every truncation and single-byte substitution of them. Properties: no
+// panic; an error is ErrInvalidSurface with no hash; a success is an ss1 hash and agrees with
+// ToolHash: a tool with a string name has exactly that tool_hashes entry, equal to ToolHash,
+// and a tool without one (absent or null) has none. It is a deterministic property test, not
+// a fuzz target, because every fuzz target must be on the nightly fuzz schedule.
+func TestSurfaceProperties(t *testing.T) {
+	t.Parallel()
+	var seeds [][]byte
+	for _, v := range loadVectors(t).Surface {
 		for _, tool := range v.Tools {
-			f.Add([]byte(tool))
+			seeds = append(seeds, []byte(tool))
 		}
 	}
-	f.Add([]byte(`{"name":null,"description":"d"}`))
-	f.Add([]byte(`{"Name":"x"}`))
-	f.Fuzz(func(t *testing.T, tool []byte) {
-		got, err := SurfaceHash(SurfaceInput{Tools: []json.RawMessage{tool}})
-		h, herr := ToolHash(tool)
-		if err != nil {
-			if !errors.Is(err, ErrInvalidSurface) || got.Hash != "" || herr == nil {
-				t.Fatalf("error %v with hash %q, tool error %v", err, got.Hash, herr)
-			}
-			return
-		}
-		if !strings.HasPrefix(got.Hash, "ss1:") || herr != nil || !strings.HasPrefix(h, "st1:") {
-			t.Fatalf("hash %q, tool hash %q, %v", got.Hash, h, herr)
-		}
-		// A successful hash implies a JSON object without duplicate members, so the exact
-		// (case-sensitive) member "name" is read from a map.
-		var members map[string]json.RawMessage
-		if err := json.Unmarshal(tool, &members); err != nil {
-			t.Fatalf("hashed tool is not an object: %v", err)
-		}
-		var name *string
-		if raw, ok := members["name"]; ok {
-			if err := json.Unmarshal(raw, &name); err != nil {
-				t.Fatalf("hashed tool has a name that is not a string: %v", err)
+	if len(seeds) == 0 {
+		t.Fatal("the surface vectors hold no tool")
+	}
+	seeds = append(seeds, []byte(`{"name":null,"description":"d"}`), []byte(`{"Name":"x"}`),
+		[]byte(`{"name":"a","name":"b"}`), []byte("{\"name\":\"\u200b\",\"annotations\":{\"n\":1e400}}"))
+	subst := []byte{'"', '\\', '{', '}', ',', ':', '0', 'N', 0x00, 0xff}
+	for _, seed := range seeds {
+		for i := range seed {
+			checkSurface(t, seed[:i])
+			for _, b := range subst {
+				m := slices.Clone(seed)
+				m[i] = b
+				checkSurface(t, m)
 			}
 		}
-		if name == nil {
-			if len(got.ToolHashes) != 0 {
-				t.Fatalf("tool without a name has tool_hashes %v", got.ToolHashes)
-			}
-			return
+		checkSurface(t, seed)
+	}
+}
+
+func checkSurface(t *testing.T, tool []byte) {
+	t.Helper()
+	got, err := SurfaceHash(SurfaceInput{Tools: []json.RawMessage{tool}})
+	h, herr := ToolHash(tool)
+	if err != nil {
+		if !errors.Is(err, ErrInvalidSurface) || got.Hash != "" || herr == nil {
+			t.Fatalf("error %v with hash %q, tool error %v", err, got.Hash, herr)
 		}
-		if len(got.ToolHashes) != 1 || got.ToolHashes[*name] != h {
-			t.Fatalf("tool_hashes %v, want only %q: %s", got.ToolHashes, *name, h)
+		return
+	}
+	if !strings.HasPrefix(got.Hash, "ss1:") || herr != nil || !strings.HasPrefix(h, "st1:") {
+		t.Fatalf("hash %q, tool hash %q, %v", got.Hash, h, herr)
+	}
+	// A successful hash implies a JSON object without duplicate members, so the exact
+	// (case-sensitive) member "name" is read from a map.
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(tool, &members); err != nil {
+		t.Fatalf("hashed tool is not an object: %v", err)
+	}
+	var name *string
+	if raw, ok := members["name"]; ok {
+		if err := json.Unmarshal(raw, &name); err != nil {
+			t.Fatalf("hashed tool has a name that is not a string: %v", err)
 		}
-	})
+	}
+	if name == nil {
+		if len(got.ToolHashes) != 0 {
+			t.Fatalf("tool without a name has tool_hashes %v", got.ToolHashes)
+		}
+		return
+	}
+	if len(got.ToolHashes) != 1 || got.ToolHashes[*name] != h {
+		t.Fatalf("tool_hashes %v, want only %q: %s", got.ToolHashes, *name, h)
+	}
 }
