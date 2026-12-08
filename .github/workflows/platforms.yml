@@ -156,6 +156,14 @@ jobs:
           set -eu
           go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
           go run ./tools/repo-checks/determinism pack "$RUNNER_TEMP/determinism/results" >> "$GITHUB_OUTPUT"
+      # User- and all-scope results follow the discovery table of the OS: compared on this OS only,
+      # against a second scan in another work directory.
+      - name: "Determinism: user and all scope again in another directory"
+        shell: bash
+        run: |
+          set -eu
+          go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
+          go run ./tools/repo-checks/determinism compare -scopes user,all "first=$RUNNER_TEMP/determinism/results" "second=$RUNNER_TEMP/determinism-b/results"
 
   windows:
     # Windows is tier 2 (tech-stack.md §4): the Go tests run without the race detector and without
@@ -360,11 +368,21 @@ jobs:
           set -eu
           go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
           go run ./tools/repo-checks/determinism pack "$RUNNER_TEMP/determinism/results" >> "$GITHUB_OUTPUT"
+      # User- and all-scope results follow the discovery table of the OS: compared on this OS only,
+      # against a second scan in another work directory.
+      - name: "Determinism: user and all scope again in another directory"
+        shell: bash
+        run: |
+          set -eu
+          go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
+          go run ./tools/repo-checks/determinism compare -scopes user,all "first=$RUNNER_TEMP/determinism/results" "second=$RUNNER_TEMP/determinism-b/results"
 
-  # Byte-identical JSON and SARIF of the corpus on Linux, macOS and Windows (FR-1.21, NFR-0.10,
-  # NFR-0.3; scan-engine.md §13.2). The macOS and Windows jobs pass their results as job
-  # outputs (no artefact action is on the allow-list yet); this job scans on Linux, prints the hash
-  # table and fails at the first differing fixture with a unified diff of its JSON.
+  # Byte-identical repository-scope JSON and SARIF of the corpus on Linux, macOS and Windows
+  # (FR-1.21, NFR-0.10, NFR-0.3; scan-engine.md §5.7, §13.2); user- and all-scope results must be
+  # present on every OS and are compared on each OS against a second scan. The macOS and Windows
+  # jobs pass their results as job outputs (no artefact action is on the allow-list yet); this job
+  # scans on Linux, prints the hash table and fails at the first differing fixture with a unified
+  # diff of its JSON.
   determinism:
     name: determinism (linux, macos, windows)
     needs: [plan, macos, windows]
@@ -411,6 +429,12 @@ jobs:
           set -eu
           go build -trimpath -o "$RUNNER_TEMP/build/secruna" ./cmd/secruna
           go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna" -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
+      - name: "Linux: user and all scope again in another directory"
+        if: needs.plan.outputs.run == 'true'
+        run: |
+          set -eu
+          go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna" -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
+          go run ./tools/repo-checks/determinism compare -scopes user,all "first=$RUNNER_TEMP/determinism/results" "second=$RUNNER_TEMP/determinism-b/results"
       - name: Compare the hashes of Linux, macOS and Windows
         if: needs.plan.outputs.run == 'true'
         env:
@@ -434,7 +458,7 @@ jobs:
           set -eu
           printf '%s' "$MACOS_1" "$MACOS_2" "$MACOS_3" "$MACOS_4" "$MACOS_5" "$MACOS_6" "$MACOS_7" "$MACOS_8" > "$RUNNER_TEMP/macos.pack"
           printf '%s' "$WINDOWS_1" "$WINDOWS_2" "$WINDOWS_3" "$WINDOWS_4" "$WINDOWS_5" "$WINDOWS_6" "$WINDOWS_7" "$WINDOWS_8" > "$RUNNER_TEMP/windows.pack"
-          go run ./tools/repo-checks/determinism compare "linux=$RUNNER_TEMP/determinism/results" "macos=$RUNNER_TEMP/macos.pack" "windows=$RUNNER_TEMP/windows.pack"
+          go run ./tools/repo-checks/determinism compare -across-os "linux=$RUNNER_TEMP/determinism/results" "macos=$RUNNER_TEMP/macos.pack" "windows=$RUNNER_TEMP/windows.pack"
 
   gate:
     name: gate

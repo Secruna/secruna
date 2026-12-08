@@ -64,9 +64,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case len(args) == 2 && args[0] == "pack":
 		err = pack(args[1], stdout)
 	case len(args) > 0 && args[0] == "compare":
-		code, err = compare(args[1:], stdout)
+		code, err = compareCommand(args[1:], stdout)
 	default:
-		err = errors.New("usage: determinism scan -bin SECRUNA -work DIR -out DIR [-root DIR] | pack DIR | compare NAME=PATH NAME=PATH [NAME=PATH]")
+		err = errors.New("usage: determinism scan -bin SECRUNA -work DIR -out DIR [-root DIR] [-scopes LIST] | pack DIR | compare [-across-os | -scopes LIST] NAME=PATH NAME=PATH [NAME=PATH]")
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "determinism: %v\n", err)
@@ -77,6 +77,33 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 type fixture struct {
 	dir, name, scope string
+}
+
+// allScopes are the scopes of the outputs, in the order of -scopes.
+func allScopes() []string { return []string{"repo", "user", "all"} }
+
+// parseScopes reads a comma-separated subset of allScopes.
+func parseScopes(list string) (map[string]bool, error) {
+	set := map[string]bool{}
+	for _, s := range strings.Split(list, ",") {
+		if !slices.Contains(allScopes(), s) || set[s] {
+			return nil, fmt.Errorf("-scopes %q: want a comma-separated subset of repo,user,all", list)
+		}
+		set[s] = true
+	}
+	return set, nil
+}
+
+// scopeOf is the scope of an output file, read from its name: the .user and
+// .all suffixes (fixtures cannot end in them, see fixtures), else repo.
+func scopeOf(file string) string {
+	name := strings.TrimSuffix(file, path.Ext(file))
+	for _, s := range allScopes()[1:] {
+		if strings.HasSuffix(name, "."+s) {
+			return s
+		}
+	}
+	return "repo"
 }
 
 // fixtures lists repo, user and combined scans for the tree/ and home/ inputs
@@ -106,6 +133,10 @@ func fixtures(root string) (map[string]fixture, []string, error) {
 	scans := map[string]fixture{}
 	expected := 0
 	for name, dir := range dirs {
+		// The scope of an output is read back from its name (perOS).
+		if strings.HasSuffix(name, ".user") || strings.HasSuffix(name, ".all") {
+			return nil, nil, fmt.Errorf("fixture %s: a name ending in .user or .all collides with the scope outputs", name)
+		}
 		tree, err := fixtureInput(dir, "tree")
 		if err != nil {
 			return nil, nil, err
@@ -154,12 +185,21 @@ func scanCommand(ctx context.Context, args []string, stdout io.Writer) error {
 	f := flag.NewFlagSet("scan", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	bin, root, work, out := f.String("bin", "", ""), f.String("root", ".", ""), f.String("work", "", ""), f.String("out", "", "")
+	scopeList := f.String("scopes", strings.Join(allScopes(), ","), "")
 	if err := f.Parse(args); err != nil || *bin == "" || *work == "" || *out == "" || f.NArg() != 0 {
 		return errors.New("scan needs -bin, -work and -out")
+	}
+	scopes, err := parseScopes(*scopeList)
+	if err != nil {
+		return err
 	}
 	dirs, names, err := fixtures(*root)
 	if err != nil {
 		return err
+	}
+	names = slices.DeleteFunc(names, func(n string) bool { return !scopes[dirs[n].scope] })
+	if len(names) == 0 {
+		return fmt.Errorf("no fixture scope of -scopes %s under %s", *scopeList, *root)
 	}
 	absWork, err1 := filepath.Abs(*work)
 	absOut, err2 := filepath.Abs(*out)
@@ -390,9 +430,38 @@ func loadLeg(name, p string) (leg, error) {
 	return l, nil
 }
 
-// compare loads every NAME=PATH leg, prints the hash table and returns 1 at
-// the first file that is missing in a leg or differs between legs.
-func compare(args []string, stdout io.Writer) (int, error) {
+// compareCommand parses the flags of compare. -across-os and -scopes exclude
+// each other: the first compares legs of different operating systems, the
+// second the outputs of the listed scopes of legs of one OS.
+func compareCommand(args []string, stdout io.Writer) (int, error) {
+	f := flag.NewFlagSet("compare", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	acrossOS := f.Bool("across-os", false, "")
+	scopeList := f.String("scopes", "", "")
+	if err := f.Parse(args); err != nil {
+		return 0, err
+	}
+	scopes := map[string]bool{"repo": true, "user": true, "all": true}
+	if *scopeList != "" {
+		if *acrossOS {
+			return 0, errors.New("compare: -across-os and -scopes exclude each other")
+		}
+		var err error
+		if scopes, err = parseScopes(*scopeList); err != nil {
+			return 0, err
+		}
+	}
+	return compare(f.Args(), *acrossOS, scopes, stdout)
+}
+
+// compare loads every NAME=PATH leg, prints the hash table of the outputs of
+// the given scopes and returns 1 at the first file that is missing in a leg or
+// differs between legs. With acrossOS the legs come from different operating
+// systems: every file must still be present in every leg, but only
+// repository-scope results are compared; user- and all-scope results, whose
+// not_assessed rows follow the discovery table of the scanning OS, are marked
+// "per OS" and compared between runs on one OS (scan-engine §5.7, §13.2).
+func compare(args []string, acrossOS bool, scopes map[string]bool, stdout io.Writer) (int, error) {
 	if len(args) < 2 {
 		return 0, errors.New("compare needs at least two legs NAME=PATH")
 	}
@@ -408,7 +477,9 @@ func compare(args []string, stdout io.Writer) (int, error) {
 			return 0, err
 		}
 		for file := range l.sums {
-			all[file] = true
+			if scopes[scopeOf(file)] {
+				all[file] = true
+			}
 		}
 		legs = append(legs, l)
 	}
@@ -417,9 +488,12 @@ func compare(args []string, stdout io.Writer) (int, error) {
 		files = append(files, file)
 	}
 	slices.Sort(files)
+	if len(files) == 0 {
+		return 0, errors.New("compare: no output of the requested scopes in any leg")
+	}
 
 	w := kit.NewPrinter(stdout)
-	first, other := "", 0
+	first, other, skipped := "", 0, 0
 	w.Printf("%-60s", "file")
 	for _, l := range legs {
 		w.Printf(" %-64s", l.name)
@@ -428,19 +502,30 @@ func compare(args []string, stdout io.Writer) (int, error) {
 	for _, file := range files {
 		w.Printf("%-60s", file)
 		result := "identical"
+		onePerOS := acrossOS && scopeOf(file) != "repo"
+		if onePerOS {
+			result = "per OS"
+		}
 		for i, l := range legs {
 			sum := cmp.Or(l.sums[file], "absent")
 			w.Printf(" %-64s", sum)
-			if sum != legs[0].sums[file] || sum == "absent" {
+			if sum == "absent" || !onePerOS && sum != legs[0].sums[file] {
 				result = "DIFFERENT"
 				if first == "" {
 					first, other = file, i
 				}
 			}
 		}
+		if result == "per OS" {
+			skipped++
+		}
 		w.Printf(" %s\n", result)
 	}
 	if first == "" {
+		if skipped > 0 {
+			w.Printf("determinism: %d files identical in %d legs; %d user- and all-scope files present in every leg, compared on each OS only\n", len(files)-skipped, len(legs), skipped)
+			return 0, w.Err()
+		}
 		w.Printf("determinism: %d files identical in %d legs\n", len(files), len(legs))
 		return 0, w.Err()
 	}
