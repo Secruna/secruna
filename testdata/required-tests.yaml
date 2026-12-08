@@ -476,6 +476,9 @@ tests:
   - package: github.com/secruna/secruna/internal/scan/feed
     test: TestKeySetUpdateRefusals
     requirements: [SEC-18, FR-2.5]
+# The introspection entries below verify header scope and token non-disclosure only. They are
+# partial evidence for NFR-2.3: its sandbox sentence (stdio servers never run on the host, refuse
+# without a sandbox) has no registered test yet, so they must never be tagged SEC-17.
   - package: github.com/secruna/secruna/internal/scan/introspect
     test: TestProjectScopeReceivesNoResolvedHeader
     requirements: [FR-2.2, NFR-2.3]
