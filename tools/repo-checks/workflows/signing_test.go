@@ -187,25 +187,57 @@ var signingCallLine = regexp.MustCompile(`(?m)^    uses: secruna/release-workflo
 
 // The product workflow holds no signing step: release.yml of this repository
 // calls the reusable signing workflow at a commit and neither signs, attests,
-// creates a release nor builds the release binaries itself. Two stated limits:
-// job npm-publish builds once for comparison only and publishes to npm under
-// its own identity, and job ciwrappers signs its packages in a script.
+// creates a release nor builds the release binaries itself, and neither does a
+// workflow of the tree that it calls. Two stated limits: job npm-publish
+// builds once for comparison only (a release that skips publication) and
+// publishes to npm under its own identity, and job ciwrappers signs its
+// packages in a script.
 func TestProductWorkflowHoldsNoSigningStep(t *testing.T) {
 	t.Parallel()
 
 	const file = ".github/workflows/release.yml"
+
+	const platforms = ".github/workflows/platforms.yml"
 
 	release := readRepositoryFile(t, file)
 	if got := len(signingCallLine.FindAllString(release, -1)); got != 1 {
 		t.Fatalf("release.yml calls the signing workflow at a commit %d times, want once", got)
 	}
 
-	if code, out := checkTree(t, map[string]string{file: release}); code != kit.ExitClean {
+	tree := func(release string, extra ...string) map[string]string {
+		files := map[string]string{file: release, platforms: readRepositoryFile(t, platforms)}
+		for i := 0; i+1 < len(extra); i += 2 {
+			files[extra[i]] = extra[i+1]
+		}
+
+		return files
+	}
+
+	if code, out := checkTree(t, tree(release)); code != kit.ExitClean {
 		t.Fatalf("release.yml: exit code %d, want %d\n%s", code, kit.ExitClean, out)
 	}
 
 	job := "\n  again:\n    if: ${{ vars.RELEASE_MODE == 'public' }}\n    needs: [platforms, build-sign]\n    runs-on: ubuntu-24.04\n    steps:\n"
 	call := signingCallLine.FindString(release)
+
+	// A workflow of the tagged commit that release.yml calls next to the signing
+	// workflow is read as part of release.yml.
+	const localSigner = ".github/workflows/x.yml"
+
+	localCall := "\n  x:\n    if: ${{ vars.RELEASE_MODE == 'public' }}\n    needs: [platforms, build-sign]\n    uses: ./" + localSigner + "\n    permissions:\n      contents: read\n      id-token: write\n"
+	signs := "name: x\non:\n  workflow_call:\n\npermissions: {}\n\njobs:\n  x:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n      id-token: write\n    steps:\n      - run: bin/cosign sign-blob --yes --bundle x.sigstore.json x\n"
+
+	for name, files := range map[string]map[string]string{
+		"local workflow that signs":     tree(release+localCall, localSigner, signs),
+		"local workflow that is absent": tree(release + localCall),
+		"npm-publish that publishes":    tree(strings.Replace(release, "bin/goreleaser release --clean --skip=publish,docker,announce", "bin/goreleaser release --clean", 1)),
+		"npm-publish that builds":       tree(strings.Replace(release, "bin/goreleaser release --clean --skip=publish,docker,announce", "bin/goreleaser build --clean", 1)),
+	} {
+		code, out := checkTree(t, files)
+		if code != kit.ExitViolation || !strings.Contains(out, "W15 ") {
+			t.Errorf("%s: exit code %d, want %d and rule W15\n%s", name, code, kit.ExitViolation, out)
+		}
+	}
 
 	for name, broken := range map[string]string{
 		"keyless signature":        release + job + "      - run: bin/cosign sign-blob --yes --bundle x.sigstore.json x\n",
@@ -218,9 +250,65 @@ func TestProductWorkflowHoldsNoSigningStep(t *testing.T) {
 		"call of a local workflow": strings.Replace(release, call, "    uses: ./.github/workflows/build-sign.yml", 1),
 		"call of another file":     strings.Replace(release, "build-sign.yml@", "build.yml@", 1),
 	} {
-		code, out := checkTree(t, map[string]string{file: broken})
+		code, out := checkTree(t, tree(broken))
 		if code != kit.ExitViolation || !strings.Contains(out, "W15 ") {
 			t.Errorf("%s: exit code %d, want %d and rule W15\n%s", name, code, kit.ExitViolation, out)
+		}
+	}
+}
+
+// installMatrixIdentity reports whether every keyless verification in the
+// install matrix names the reusable signing workflow and the calling
+// repository, and none names release.yml, which signed before.
+func installMatrixIdentity(text string) bool {
+	const published = `'^https://github\.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'`
+
+	args := regexp.MustCompile(`--certificate-identity-regexp (\S+)`).FindAllStringSubmatch(text, -1)
+	assignments := regexp.MustCompile(`(?m)^\s*identity=(\S+)`).FindAllStringSubmatch(text, -1)
+
+	if len(args) == 0 || strings.Contains(text, "--certificate-identity ") || regexp.MustCompile(`release(\\)?\.yml@`).MatchString(text) ||
+		strings.Count(text, "--certificate-github-workflow-repository secruna/secruna ") != len(args) {
+		return false
+	}
+
+	for _, assignment := range assignments {
+		if assignment[1] != published {
+			return false
+		}
+	}
+
+	for _, arg := range args {
+		if arg[1] != published && (arg[1] != `"$identity"` || len(assignments) == 0) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// The release-candidate cells of the install matrix verify the signature and
+// the images with the identity of the reusable signing workflow only.
+func TestInstallMatrixVerifiesTheSigningWorkflowIdentity(t *testing.T) {
+	t.Parallel()
+
+	matrix := readRepositoryFile(t, ".github/workflows/install-matrix.yml")
+	if !installMatrixIdentity(matrix) {
+		t.Fatal("install-matrix.yml: a keyless verification does not name the reusable signing workflow and secruna/secruna")
+	}
+
+	old := `'^https://github\.com/secruna/secruna/\.github/workflows/release\.yml@refs/tags/v[0-9.]+$'`
+	for name, broken := range map[string]string{
+		"archive identity of release.yml": strings.Replace(matrix, "--certificate-identity-regexp '^https", "--certificate-identity-regexp "+old+" #", 1),
+		"image identity of release.yml":   strings.Replace(matrix, "identity='^https", "identity="+old+" #", 1),
+		"no calling repository":           strings.Replace(matrix, "--certificate-github-workflow-repository secruna/secruna ", "", 1),
+		"exact identity":                  strings.Replace(matrix, "--certificate-identity-regexp ", "--certificate-identity ", 1),
+	} {
+		if broken == matrix {
+			t.Fatalf("%s: the install matrix does not contain the line to change", name)
+		}
+
+		if installMatrixIdentity(broken) {
+			t.Errorf("%s: accepted", name)
 		}
 	}
 }

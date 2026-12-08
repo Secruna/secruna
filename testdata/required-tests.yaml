@@ -82,6 +82,18 @@ tests:
   - package: github.com/secruna/secruna/tools/repo-checks/reproduce
     test: TestRebuildGateOfTheCallingWorkflow
     requirements: [SEC-129]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestInstallMatrixVerifiesTheSigningWorkflowIdentity
+    requirements: [SEC-129]
+  - package: github.com/secruna/secruna/tools/gen/installci
+    test: TestVerifierArguments
+    requirements: [SEC-129]
+  - package: github.com/secruna/secruna/tools/gen/ciwrappers
+    test: TestVerificationPolicy
+    requirements: [SEC-129]
+  - package: github.com/secruna/secruna/tools/gen/actionmirror
+    test: TestCosignVerifier
+    requirements: [SEC-129]
   - package: github.com/secruna/secruna/tools/repo-checks/requiredtests
     test: TestCheckDetectsDeletedSkippedRenamedAndFailedTests
     requirements: [NFR-0.7, SEC-125]

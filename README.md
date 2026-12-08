@@ -93,9 +93,9 @@ gh attestation verify secruna_<version>_<os>_<arch>.tar.gz -R secruna/secruna \
 
 The first command must print `Verified OK`; the second must print `OK` for each downloaded archive; the third must
 exit with code 0 for the archive it names. The identity in the first and the third command is the workflow file of
-the separate repository `secruna/release-workflows`, at the commit that `.github/workflows/release.yml` pins, and
-not a workflow of this repository: the identity `release.yml@refs/tags/<tag>` of earlier drafts of this page is no
-longer the signer. Status: the repository `secruna/release-workflows` does not exist yet, no release has been built
+the separate repository `secruna/release-workflows`, run for this repository, and not a workflow of this
+repository: the identity `release.yml@refs/tags/<tag>` of earlier drafts of this page is no longer the signer. The
+commands accept that file at any commit; they do not check that the commit which signed is a reviewed one. Status: the repository `secruna/release-workflows` does not exist yet, no release has been built
 this way, and these commands have not been run against a release.
 
 ## The products

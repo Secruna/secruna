@@ -9,7 +9,7 @@
 #
 # Input `version`: `snapshot` (default) builds a GoReleaser snapshot on the runner and signs its
 # checksums.txt with a throwaway cosign key; `vX.Y.Z` downloads that release (draft or published)
-# and verifies the keyless signature of release.yml. Either way the files are served from
+# and verifies the keyless signature of the reusable signing workflow. Either way the files are served from
 # http://127.0.0.1:8480 on the runner and the quick start downloads them from there.
 # Negative controls in every cell: a tampered archive (refused by the SHA-256 check) and a
 # checksums.txt changed after signing (refused by cosign), (Linux, macOS) the local server must be

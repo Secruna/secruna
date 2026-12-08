@@ -103,6 +103,8 @@ var (
 	// What only the signing workflow does: signatures, attestations, the release itself.
 	signingStep  = regexp.MustCompile(`\bsign-blob\b|\bcosign["'}]*\s+(sign|attest)\b|\bgh\s+release\s+(create|upload|edit)\b|\bgh\s+attestation\s+sign\b|actions/attest|slsa-framework/`)
 	releaseBuild = regexp.MustCompile(`\bgoreleaser(\$\w+|\.exe)?\s+(release|build)\b`)
+	// The comparison build of npm-publish: a GoReleaser release that skips publication.
+	comparisonBuild = regexp.MustCompile(`\bgoreleaser(\$\w+|\.exe)?\s+release\b.*\s--skip[= ]["']?([a-z-]+,)*publish([,"'\s]|$)`)
 )
 
 // PolicyFile is the file, relative to the repository root, that holds the action
@@ -1146,10 +1148,13 @@ func checkEnvironment(lines []string, inBlock, onLines map[int]bool, base string
 // CheckCaller applies rule W15 to release.yml of the product repository
 // (sdl.md §5.2): it calls the signing workflow at a commit in exactly one job
 // and holds no step that signs, attests or creates the release and no
-// release build. Two limits are stated, not checked: job
-// npm-publish builds once for comparison and publishes to npm under its own
-// identity, and a script that a step runs is not read.
-func CheckCaller(file, content string) []Violation {
+// release build. A workflow of the tree that it calls (uses: ./…) is read
+// the same way; one that is not in the tree is refused. Job npm-publish may
+// run one GoReleaser release that skips publication, for comparison. Two
+// limits are stated, not checked: npm-publish publishes to npm under its own
+// identity, and a script or a local action that a step runs is not read.
+// The tree maps ".github/workflows/<file>" to its content.
+func CheckCaller(file, content string, tree map[string]string) []Violation {
 	var violations []Violation
 
 	calls, job, inJobs := 0, "", false
@@ -1165,11 +1170,19 @@ func CheckCaller(file, content string) []Violation {
 			job = match[1]
 		}
 
-		if match := jobCall.FindStringSubmatch(line); match != nil && signingTarget.MatchString(match[1]) {
-			calls++
+		if match := jobCall.FindStringSubmatch(line); match != nil {
+			switch target := match[1]; {
+			case signingTarget.MatchString(target):
+				calls++
+			case strings.HasPrefix(target, "./"):
+				if problem := localSigning(strings.TrimPrefix(target, "./"), tree, map[string]bool{}); problem != "" {
+					violations = append(violations, Violation{File: file, Line: index + 1, Rule: RuleSigning, Text: "release.yml calls " + target + ", " + problem})
+				}
+			}
 		}
 
-		if signingStep.MatchString(line) || releaseBuild.MatchString(line) && job != "npm-publish" {
+		comparison := job == "npm-publish" && comparisonBuild.MatchString(line)
+		if signingStep.MatchString(line) || releaseBuild.MatchString(line) && !comparison {
 			violations = append(violations, Violation{File: file, Line: index + 1, Rule: RuleSigning, Text: "release.yml does not build, sign, attest or create the release: the signing workflow does, outside the tagged commit"})
 		}
 	}
@@ -1179,6 +1192,39 @@ func CheckCaller(file, content string) []Violation {
 	}
 
 	return violations
+}
+
+// localSigning reads a workflow of the tree that release.yml calls, and the
+// workflows of the tree that it calls in turn, and says why the call is
+// refused: the file is not in the tree, or it builds, signs, attests or
+// creates the release. It returns "" when the call is accepted.
+func localSigning(path string, tree map[string]string, seen map[string]bool) string {
+	if seen[path] {
+		return ""
+	}
+
+	seen[path] = true
+
+	content, ok := tree[path]
+	if !ok {
+		return "which is not a workflow of this tree and cannot be read"
+	}
+
+	for _, raw := range strings.Split(content, "\n") {
+		line := stripComment(raw)
+
+		if signingStep.MatchString(line) || releaseBuild.MatchString(line) {
+			return "which builds, signs, attests or creates the release: the signing workflow does, outside the tagged commit"
+		}
+
+		if match := jobCall.FindStringSubmatch(line); match != nil && strings.HasPrefix(match[1], "./") {
+			if problem := localSigning(strings.TrimPrefix(match[1], "./"), tree, seen); problem != "" {
+				return problem
+			}
+		}
+	}
+
+	return ""
 }
 
 // ReusableTree reports whether the tree that the arguments of the check name
@@ -1268,6 +1314,7 @@ func run(root string) (violations []Violation, files, actions int, err error) {
 	}
 
 	contents := make([]string, len(names))
+	tree := make(map[string]string, len(names))
 	reusable := true
 
 	for index, name := range names {
@@ -1277,6 +1324,7 @@ func run(root string) (violations []Violation, files, actions int, err error) {
 		}
 
 		contents[index] = string(content)
+		tree[".github/workflows/"+filepath.Base(name)] = contents[index]
 		lines := strings.Split(contents[index], "\n")
 		reusable = reusable && calledOnly(lines, triggerLines(lines))
 	}
@@ -1287,7 +1335,7 @@ func run(root string) (violations []Violation, files, actions int, err error) {
 		violations = append(violations, check(file, content, allowed, reusable)...)
 
 		if filepath.Base(name) == "release.yml" {
-			violations = append(violations, CheckCaller(file, content)...)
+			violations = append(violations, CheckCaller(file, content, tree)...)
 		}
 	}
 

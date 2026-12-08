@@ -2,8 +2,10 @@
 # Source: tools/release-workflows of the product repository; the owner copies this tree to
 # secruna/release-workflows, which has its own rulesets and no agent write access. release.yml of
 # the product repository calls this file at a commit and holds no signing step of its own, so the
-# identity in every signature is this file, not a workflow of the tagged commit: a tag cannot
-# change the steps below and still obtain a signature that the published commands accept.
+# identity in every signature is this file, not a workflow of the tagged commit. The published
+# commands accept this file at any commit, and release.yml of the tagged commit chooses the commit:
+# a tag can still call an older or unreviewed commit of this file until the commands pin reviewed
+# commits.
 # Every context (github, vars, the environment `release`) is that of the calling repository; the
 # checkout is the calling repository at the tag. In this order:
 #   tag          refuses a tag that is not signed by a key of RELEASE_ALLOWED_SIGNERS (a variable of the
