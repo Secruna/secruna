@@ -1,0 +1,46 @@
+stages: [build, test]
+
+default:
+  image: registry.example.com/acme/build@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  before_script:
+    - echo prepare
+
+variables:
+  GLOBAL_FLAG: "1"
+  DESCRIBED:
+    value: described
+    description: a variable with a description
+
+build:
+  stage: build
+  script:
+    - make build
+  after_script:
+    - echo done
+
+test:
+  stage: test
+  image:
+    name: golang:1.24
+    entrypoint: [""]
+  services:
+    - postgres:16
+    - name: redis
+      alias: cache
+  variables:
+    MODE: unit
+  secrets:
+    DATABASE_PASSWORD:
+      vault: production/db/password@ops
+  id_tokens:
+    VAULT_ID_TOKEN:
+      aud: https://vault.example.com
+  before_script: []
+  script: go test ./...
+
+dynamic-image:
+  image: $CI_REGISTRY_IMAGE:$CI_COMMIT_REF_SLUG
+  script:
+    - |
+      echo first line
+      echo second line

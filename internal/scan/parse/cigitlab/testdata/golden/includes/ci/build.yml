@@ -1,0 +1,11 @@
+include:
+  - local: ci/nested.yml
+
+build:
+  stage: build
+  image: alpine:3.20
+  variables:
+    TARGET: debug
+    ARCH: amd64
+  script:
+    - make $TARGET

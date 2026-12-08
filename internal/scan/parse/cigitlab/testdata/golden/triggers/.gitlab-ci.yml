@@ -1,0 +1,39 @@
+workflow:
+  rules:
+    - if: $CI_COMMIT_BRANCH
+
+mr-rules:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script: [echo mr]
+
+mr-only:
+  only:
+    - merge_requests
+  script: [echo only]
+
+mr-only-refs:
+  only:
+    refs: [merge_requests]
+    variables: [$RUN == "1"]
+  script: [echo refs]
+
+mr-except:
+  except:
+    - merge_requests
+  script: [echo except]
+
+fork-rule:
+  rules:
+    - if: $CI_MERGE_REQUEST_SOURCE_PROJECT_ID != $CI_MERGE_REQUEST_PROJECT_ID
+      when: never
+    - when: on_success
+  script: [echo fork]
+
+branch-only:
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+  script: [echo main]
+
+plain:
+  script: [echo plain]

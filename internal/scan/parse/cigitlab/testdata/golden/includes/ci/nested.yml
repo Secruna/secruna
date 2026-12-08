@@ -1,0 +1,8 @@
+.nested-base:
+  before_script:
+    - echo nested
+
+lint:
+  extends: .nested-base
+  script:
+    - make lint

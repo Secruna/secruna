@@ -1,0 +1,284 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package cigitlab
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/secruna/secruna/internal/scan/model"
+	"github.com/secruna/secruna/internal/scan/parse"
+)
+
+// The reasons of Unknown values. What a file does not hold (which settings
+// variables exist, the scope of the job token) is Unknown, never empty.
+const (
+	reasonUnparsed     = "input_unparsed"
+	reasonGitIndex     = "git_index_unavailable"
+	reasonSettings     = "ci_settings_not_in_file"
+	reasonTrigger      = "ci_trigger_not_derived"
+	reasonAgents       = "ci_agent_steps_not_modelled"
+	reasonUnresolved   = "ci_external_unresolved"
+	reasonReference    = "ci_reference_tag_unresolved"
+	triggerMR          = "merge_request_event"
+	forkVariablePrefix = "CI_MERGE_REQUEST_SOURCE_PROJECT_"
+)
+
+// reserved are the top-level keywords that are not jobs.
+func reserved() []string {
+	return []string{
+		"default", "include", "stages", "variables", "workflow", "image", "services",
+		"before_script", "after_script", "cache", "spec", "types",
+	}
+}
+
+// reference is a CI reference with its resolution state: resolved is true
+// only for a local include that was read; reason says why it was not.
+func reference(kind string, target model.Value, pin string, resolved bool, reason string, extra ...model.Member) model.Value {
+	members := model.CIReference(kind, target, pin).Members()
+	members = append(members, model.Member{Key: "resolved", Value: model.NewBool(resolved, target.Loc())})
+	if reason != "" {
+		members = append(members, model.Member{Key: "reason", Value: str(reason)})
+	}
+	return model.NewMap(append(members, extra...), target.Loc())
+}
+
+// imageReference classifies an image name: a digest, a tag other than
+// latest, or no pin; a name with a variable has an Unknown pin.
+func (l *loader) imageReference(kind string, v *parse.YAMLValue) model.Value {
+	if v != nil && v.Kind == parse.YAMLMap {
+		v = member(v, "name")
+	}
+	name := ""
+	if v != nil {
+		name = v.Text
+	}
+	pin := model.CIPinNone
+	digest, hasDigest := afterLast(name, "@sha256:")
+	switch tag := name[strings.LastIndex(name, "/")+1:]; {
+	case strings.Contains(name, "$"):
+		pin = ""
+	case hasDigest && isHex(digest, 64):
+		pin = model.CIPinDigest
+	case strings.Contains(tag, ":") && !strings.HasSuffix(tag, ":latest") && !hasDigest:
+		pin = model.CIPinExactVersion
+	}
+	return reference(kind, l.scalar(v, ""), pin, false, "external")
+}
+
+// mentions reports whether the conditions name a merge request pipeline
+// (mr) and whether they name a variable that tells a fork apart (fork).
+// Conditions are not evaluated: a negated or excluding condition counts.
+func (l *loader) mentions(vs ...*parse.YAMLValue) (mr, fork bool) {
+	for _, v := range vs {
+		if v == nil || !l.spend(1) {
+			continue
+		}
+		if strings.Contains(v.Text, triggerMR) || v.Text == "merge_requests" {
+			mr = true
+		}
+		if strings.Contains(v.Text, forkVariablePrefix) {
+			mr, fork = true, true
+		}
+		for _, m := range v.Members {
+			a, b := l.mentions(m.Value)
+			mr, fork = mr || a, fork || b
+		}
+		a, b := l.mentions(v.Elems...)
+		mr, fork = mr || a, fork || b
+	}
+	return mr, fork
+}
+
+// triggers is the trigger class of a job or pipeline. A merge request
+// pipeline can run the configuration of a fork, so it has the class fork;
+// every other trigger set is not derived from the file and is Unknown.
+func triggers(mr bool, at model.Loc) model.Value {
+	if !mr {
+		return model.NewUnknown(reasonTrigger, at)
+	}
+	return model.NewList([]model.Value{model.CITrigger(triggerMR, model.CIFork, at)}, at)
+}
+
+// first returns the first value that is set: the job's, then that of
+// default:, then the top-level one.
+func first(name string, maps ...*parse.YAMLValue) *parse.YAMLValue {
+	for _, m := range maps {
+		if v := member(m, name); v != nil {
+			return v
+		}
+	}
+	return nil
+}
+
+type step struct {
+	phase string
+	file  string
+	run   model.Value
+	at    model.Loc
+}
+
+// lines flattens a script into one step per line. Nested lists come from
+// anchors; a !reference tag is not expanded and gives an Unknown line.
+func (l *loader) lines(v *parse.YAMLValue, phase, file string, out []step) []step {
+	switch {
+	case v == nil || v.Kind == parse.YAMLNull:
+	case strings.HasPrefix(v.Tag, "!") && !strings.HasPrefix(v.Tag, "!!"):
+		out = append(out, step{phase, file, model.NewUnknown(reasonReference, loc(v)), loc(v)})
+	case v.Kind == parse.YAMLSeq:
+		for _, e := range v.Elems {
+			out = l.lines(e, phase, file, out)
+		}
+	default:
+		out = append(out, step{phase, file, l.scalar(v, ""), loc(v)})
+	}
+	return out
+}
+
+// build returns the nodes of the merged pipeline: the pipeline, then each
+// job followed by its steps, in document order.
+func (l *loader) build(root *parse.YAMLValue) []model.Node {
+	common := model.Node{
+		Unit: l.in.Unit, File: l.in.Path, Scope: model.ScopeProject, Client: Client,
+		GitTracked: model.NewUnknown(reasonGitIndex, model.Loc{}), // the parser has no git index
+	}
+	platform := model.Member{Key: "platform", Value: str(Client)}
+	def := member(root, "default")
+	wfMR, wfFork := l.mentions(member(member(root, "workflow"), "rules"))
+	r := newResolver(l, root)
+	anyMR := wfMR
+	nodes := []model.Node{{}}
+	for _, m := range root.Members {
+		if strings.HasPrefix(m.Name, ".") || slices.Contains(reserved(), m.Name) {
+			continue
+		}
+		if l.ctx.Err() != nil {
+			l.fail(l.diag(parse.CodeParseTimeout, l.in.Path, m.KeyPos, "parse wall-time budget exceeded"))
+		}
+		if m.Value.Kind != parse.YAMLMap {
+			l.fail(l.diag(parse.CodeParseError, l.fileOf[m.Value], m.KeyPos, "job is not a mapping"))
+		}
+		e := r.resolve(m.Name, 0)
+		if l.failed != nil {
+			return nil
+		}
+		job, at := e.job, model.Loc{Line: m.KeyPos.Line, Col: m.KeyPos.Column}
+		id := model.NewString(m.Name, "", at)
+		file := l.fileOf[job]
+		complete := l.complete && len(e.missing) == 0
+		mr, fork := l.mentions(member(job, "rules"), member(job, "only"), member(job, "except"))
+		mr, fork = mr || wfMR, fork || wfFork
+		anyMR = anyMR || mr
+		trig := model.Member{Key: "triggers", Value: triggers(mr, at)}
+
+		image := first("image", job, def, root)
+		imageValue := l.scalar(image, "image")
+		if image != nil && image.Kind == parse.YAMLMap {
+			imageValue = l.scalar(member(image, "name"), "image")
+		}
+		var refs []model.Value
+		switch {
+		case image != nil:
+			refs = append(refs, l.imageReference("image", image))
+		case !complete:
+			imageValue = model.NewUnknown(reasonUnresolved, at)
+		}
+		if services := first("services", job, def, root); services != nil {
+			l.spend(len(services.Elems))
+			for _, s := range services.Elems {
+				refs = append(refs, l.imageReference("service", s))
+			}
+		}
+		var env []model.Member
+		for _, vars := range []*parse.YAMLValue{member(root, "variables"), member(job, "variables")} {
+			if vars == nil || !l.spend(len(vars.Members)) {
+				continue
+			}
+			for _, v := range vars.Members {
+				value := v.Value
+				if value.Kind == parse.YAMLMap {
+					value = member(value, "value")
+				}
+				env = append(env, model.Member{Key: v.Name, Value: l.scalar(value, v.Name)})
+			}
+		}
+		secrets := []string{"*"} // the settings variables every job receives
+		for _, s := range []*parse.YAMLValue{member(job, "secrets"), first("id_tokens", job, def)} {
+			if s != nil && l.spend(len(s.Members)) {
+				for _, mb := range s.Members {
+					secrets = append(secrets, mb.Name)
+				}
+			}
+		}
+		slices.Sort(secrets)
+		list := func(ss []string) model.Value {
+			vs := make([]model.Value, len(ss))
+			for i, s := range ss {
+				vs[i] = l.name(s)
+			}
+			return model.NewList(vs, at)
+		}
+		source := common
+		source.File = file
+		source.Fields = []model.Member{
+			{Key: "id", Value: id},
+			{Key: "stage", Value: l.scalar(member(job, "stage"), "")},
+			{Key: "extends", Value: list(names(member(job, "extends")))},
+			{Key: "extends_unresolved", Value: list(e.missing)},
+			{Key: "model_complete", Value: model.NewBool(complete, at)},
+			{Key: "fork_condition", Value: model.NewBool(fork, at)},
+		}
+		nodes = append(nodes, model.CINode(source, model.KindCIJob, at, platform, trig,
+			model.Member{Key: "reachable_secrets", Value: list(slices.Compact(secrets))},
+			model.Member{Key: "reachable_variables", Value: model.NewMap([]model.Member{
+				{Key: "env", Value: model.NewMap(env, at)}, {Key: "vars", Value: model.NewUnknown(reasonSettings, at)},
+			}, at)},
+			model.Member{Key: "token_scope", Value: model.NewUnknown(reasonSettings, at)},
+			model.Member{Key: "image", Value: imageValue},
+			model.Member{Key: "external_references", Value: model.NewList(refs, at)},
+			model.Member{Key: "agent_steps", Value: model.NewUnknown(reasonAgents, at)}))
+
+		var steps []step
+		for _, phase := range []string{"before_script", "script", "after_script"} {
+			v := member(job, phase)
+			if v == nil && phase != "script" {
+				v = first(phase, def, root)
+			}
+			stepFile := file
+			if f, ok := l.fileOf[v]; ok {
+				stepFile = f
+			}
+			steps = l.lines(v, phase, stepFile, steps)
+		}
+		for i, s := range steps {
+			source := common
+			source.File = s.file
+			source.Fields = []model.Member{
+				{Key: "job", Value: id},
+				{Key: "phase", Value: l.name(s.phase)},
+				{Key: "index", Value: model.NewInt(int64(i), s.at)},
+				{Key: "run", Value: s.run},
+			}
+			nodes = append(nodes, model.CINode(source, model.KindCIStep, s.at, platform, trig))
+		}
+		if len(nodes) > parse.MaxModelNodes {
+			l.fail(l.diag(parse.CodeModelLimitExceeded, l.in.Path, m.KeyPos, "the pipeline has too many jobs and steps"))
+			return nil
+		}
+	}
+	at := loc(root)
+	external := slices.DeleteFunc(slices.Clone(l.includes), func(v model.Value) bool {
+		kind, _ := v.Get("kind")
+		s, _ := kind.Str()
+		return s == "local"
+	})
+	common.Fields = []model.Member{
+		{Key: "includes", Value: model.NewList(l.includes, at)},
+		{Key: "model_complete", Value: model.NewBool(l.complete, at)},
+	}
+	nodes[0] = model.CINode(common, model.KindCIPipeline, at, platform,
+		model.Member{Key: "triggers", Value: triggers(anyMR, at)},
+		model.Member{Key: "external_references", Value: model.NewList(external, at)})
+	return nodes
+}

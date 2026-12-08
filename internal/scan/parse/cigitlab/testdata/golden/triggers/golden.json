@@ -1,0 +1,531 @@
+{
+  "diagnostics": [],
+  "nodes": [
+    {
+      "also_read_by": [],
+      "client": "gitlab-ci",
+      "external_references": [],
+      "file": ".gitlab-ci.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "includes": [],
+      "kind": "ci_pipeline",
+      "model_complete": true,
+      "platform": "gitlab-ci",
+      "position": {
+        "column": 1,
+        "line": 1
+      },
+      "privacy_restricted": false,
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "merge_request_event",
+          "trust": "fork"
+        }
+      ],
+      "unit": "local/test"
+    },
+    {
+      "agent_steps": {
+        "$unknown": "ci_agent_steps_not_modelled"
+      },
+      "also_read_by": [],
+      "client": "gitlab-ci",
+      "extends": [],
+      "extends_unresolved": [],
+      "external_references": [],
+      "file": ".gitlab-ci.yml",
+      "fork_condition": false,
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "id": "mr-rules",
+      "image": null,
+      "kind": "ci_job",
+      "model_complete": true,
+      "platform": "gitlab-ci",
+      "position": {
+        "column": 1,
+        "line": 5
+      },
+      "privacy_restricted": false,
+      "reachable_secrets": [
+        "*"
+      ],
+      "reachable_variables": {
+        "env": {},
+        "vars": {
+          "$unknown": "ci_settings_not_in_file"
+        }
+      },
+      "scope": "project",
+      "stage": null,
+      "token_scope": {
+        "$unknown": "ci_settings_not_in_file"
+      },
+      "triggers": [
+        {
+          "name": "merge_request_event",
+          "trust": "fork"
+        }
+      ],
+      "unit": "local/test"
+    },
+    {
+      "also_read_by": [],
+      "client": "gitlab-ci",
+      "file": ".gitlab-ci.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 0,
+      "job": "mr-rules",
+      "kind": "ci_step",
+      "phase": "script",
+      "platform": "gitlab-ci",
+      "position": {
+        "column": 12,
+        "line": 8
+      },
+      "privacy_restricted": false,
+      "run": "echo mr",
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "merge_request_event",
+          "trust": "fork"
+        }
+      ],
+      "unit": "local/test"
+    },
+    {
+      "agent_steps": {
+        "$unknown": "ci_agent_steps_not_modelled"
+      },
+      "also_read_by": [],
+      "client": "gitlab-ci",
+      "extends": [],
+      "extends_unresolved": [],
+      "external_references": [],
+      "file": ".gitlab-ci.yml",
+      "fork_condition": false,
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "id": "mr-only",
+      "image": null,
+      "kind": "ci_job",
+      "model_complete": true,
+      "platform": "gitlab-ci",
+      "position": {
+        "column": 1,
+        "line": 10
+      },
+      "privacy_restricted": false,
+      "reachable_secrets": [
+        "*"
+      ],
+      "reachable_variables": {
+        "env": {},
+        "vars": {
+          "$unknown": "ci_settings_not_in_file"
+        }
+      },
+      "scope": "project",
+      "stage": null,
+      "token_scope": {
+        "$unknown": "ci_settings_not_in_file"
+      },
+      "triggers": [
+        {
+          "name": "merge_request_event",
+          "trust": "fork"
+        }
+      ],
+      "unit": "local/test"
+    },
+    {
+      "also_read_by": [],
+      "client": "gitlab-ci",
+      "file": ".gitlab-ci.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 0,
+      "job": "mr-only",
+      "kind": "ci_step",
+      "phase": "script",
+      "platform": "gitlab-ci",
+      "position": {
+        "column": 12,
+        "line": 13
+      },
+      "privacy_restricted": false,
+      "run": "echo only",
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "merge_request_event",
+          "trust": "fork"
+        }
+      ],
+      "unit": "local/test"
+    },
+    {
+      "agent_steps": {
+        "$unknown": "ci_agent_steps_not_modelled"
+      },
+      "also_read_by": [],
+      "client": "gitlab-ci",
+      "extends": [],
+      "extends_unresolved": [],
+      "external_references": [],
+      "file": ".gitlab-ci.yml",
+      "fork_condition": false,
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "id": "mr-only-refs",
+      "image": null,
+      "kind": "ci_job",
+      "model_complete": true,
+      "platform": "gitlab-ci",
+      "position": {
+        "column": 1,
+        "line": 15
+      },
+      "privacy_restricted": false,
+      "reachable_secrets": [
+        "*"
+      ],
+      "reachable_variables": {
+        "env": {},
+        "vars": {
+          "$unknown": "ci_settings_not_in_file"
+        }
+      },
+      "scope": "project",
+      "stage": null,
+      "token_scope": {
+        "$unknown": "ci_settings_not_in_file"
+      },
+      "triggers": [
+        {
+          "name": "merge_request_event",
+          "trust": "fork"
+        }
+      ],
+      "unit": "local/test"
+    },
+    {
+      "also_read_by": [],
+      "client": "gitlab-ci",
+      "file": ".gitlab-ci.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 0,
+      "job": "mr-only-refs",
+      "kind": "ci_step",
+      "phase": "script",
+      "platform": "gitlab-ci",
+      "position": {
+        "column": 12,
+        "line": 19
+      },
+      "privacy_restricted": false,
+      "run": "echo refs",
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "merge_request_event",
+          "trust": "fork"
+        }
+      ],
+      "unit": "local/test"
+    },
+    {
+      "agent_steps": {
+        "$unknown": "ci_agent_steps_not_modelled"
+      },
+      "also_read_by": [],
+      "client": "gitlab-ci",
+      "extends": [],
+      "extends_unresolved": [],
+      "external_references": [],
+      "file": ".gitlab-ci.yml",
+      "fork_condition": false,
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "id": "mr-except",
+      "image": null,
+      "kind": "ci_job",
+      "model_complete": true,
+      "platform": "gitlab-ci",
+      "position": {
+        "column": 1,
+        "line": 21
+      },
+      "privacy_restricted": false,
+      "reachable_secrets": [
+        "*"
+      ],
+      "reachable_variables": {
+        "env": {},
+        "vars": {
+          "$unknown": "ci_settings_not_in_file"
+        }
+      },
+      "scope": "project",
+      "stage": null,
+      "token_scope": {
+        "$unknown": "ci_settings_not_in_file"
+      },
+      "triggers": [
+        {
+          "name": "merge_request_event",
+          "trust": "fork"
+        }
+      ],
+      "unit": "local/test"
+    },
+    {
+      "also_read_by": [],
+      "client": "gitlab-ci",
+      "file": ".gitlab-ci.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 0,
+      "job": "mr-except",
+      "kind": "ci_step",
+      "phase": "script",
+      "platform": "gitlab-ci",
+      "position": {
+        "column": 12,
+        "line": 24
+      },
+      "privacy_restricted": false,
+      "run": "echo except",
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "merge_request_event",
+          "trust": "fork"
+        }
+      ],
+      "unit": "local/test"
+    },
+    {
+      "agent_steps": {
+        "$unknown": "ci_agent_steps_not_modelled"
+      },
+      "also_read_by": [],
+      "client": "gitlab-ci",
+      "extends": [],
+      "extends_unresolved": [],
+      "external_references": [],
+      "file": ".gitlab-ci.yml",
+      "fork_condition": true,
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "id": "fork-rule",
+      "image": null,
+      "kind": "ci_job",
+      "model_complete": true,
+      "platform": "gitlab-ci",
+      "position": {
+        "column": 1,
+        "line": 26
+      },
+      "privacy_restricted": false,
+      "reachable_secrets": [
+        "*"
+      ],
+      "reachable_variables": {
+        "env": {},
+        "vars": {
+          "$unknown": "ci_settings_not_in_file"
+        }
+      },
+      "scope": "project",
+      "stage": null,
+      "token_scope": {
+        "$unknown": "ci_settings_not_in_file"
+      },
+      "triggers": [
+        {
+          "name": "merge_request_event",
+          "trust": "fork"
+        }
+      ],
+      "unit": "local/test"
+    },
+    {
+      "also_read_by": [],
+      "client": "gitlab-ci",
+      "file": ".gitlab-ci.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 0,
+      "job": "fork-rule",
+      "kind": "ci_step",
+      "phase": "script",
+      "platform": "gitlab-ci",
+      "position": {
+        "column": 12,
+        "line": 31
+      },
+      "privacy_restricted": false,
+      "run": "echo fork",
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "merge_request_event",
+          "trust": "fork"
+        }
+      ],
+      "unit": "local/test"
+    },
+    {
+      "agent_steps": {
+        "$unknown": "ci_agent_steps_not_modelled"
+      },
+      "also_read_by": [],
+      "client": "gitlab-ci",
+      "extends": [],
+      "extends_unresolved": [],
+      "external_references": [],
+      "file": ".gitlab-ci.yml",
+      "fork_condition": false,
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "id": "branch-only",
+      "image": null,
+      "kind": "ci_job",
+      "model_complete": true,
+      "platform": "gitlab-ci",
+      "position": {
+        "column": 1,
+        "line": 33
+      },
+      "privacy_restricted": false,
+      "reachable_secrets": [
+        "*"
+      ],
+      "reachable_variables": {
+        "env": {},
+        "vars": {
+          "$unknown": "ci_settings_not_in_file"
+        }
+      },
+      "scope": "project",
+      "stage": null,
+      "token_scope": {
+        "$unknown": "ci_settings_not_in_file"
+      },
+      "triggers": {
+        "$unknown": "ci_trigger_not_derived"
+      },
+      "unit": "local/test"
+    },
+    {
+      "also_read_by": [],
+      "client": "gitlab-ci",
+      "file": ".gitlab-ci.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 0,
+      "job": "branch-only",
+      "kind": "ci_step",
+      "phase": "script",
+      "platform": "gitlab-ci",
+      "position": {
+        "column": 12,
+        "line": 36
+      },
+      "privacy_restricted": false,
+      "run": "echo main",
+      "scope": "project",
+      "triggers": {
+        "$unknown": "ci_trigger_not_derived"
+      },
+      "unit": "local/test"
+    },
+    {
+      "agent_steps": {
+        "$unknown": "ci_agent_steps_not_modelled"
+      },
+      "also_read_by": [],
+      "client": "gitlab-ci",
+      "extends": [],
+      "extends_unresolved": [],
+      "external_references": [],
+      "file": ".gitlab-ci.yml",
+      "fork_condition": false,
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "id": "plain",
+      "image": null,
+      "kind": "ci_job",
+      "model_complete": true,
+      "platform": "gitlab-ci",
+      "position": {
+        "column": 1,
+        "line": 38
+      },
+      "privacy_restricted": false,
+      "reachable_secrets": [
+        "*"
+      ],
+      "reachable_variables": {
+        "env": {},
+        "vars": {
+          "$unknown": "ci_settings_not_in_file"
+        }
+      },
+      "scope": "project",
+      "stage": null,
+      "token_scope": {
+        "$unknown": "ci_settings_not_in_file"
+      },
+      "triggers": {
+        "$unknown": "ci_trigger_not_derived"
+      },
+      "unit": "local/test"
+    },
+    {
+      "also_read_by": [],
+      "client": "gitlab-ci",
+      "file": ".gitlab-ci.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 0,
+      "job": "plain",
+      "kind": "ci_step",
+      "phase": "script",
+      "platform": "gitlab-ci",
+      "position": {
+        "column": 12,
+        "line": 39
+      },
+      "privacy_restricted": false,
+      "run": "echo plain",
+      "scope": "project",
+      "triggers": {
+        "$unknown": "ci_trigger_not_derived"
+      },
+      "unit": "local/test"
+    }
+  ],
+  "unparsed": []
+}

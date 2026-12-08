@@ -1,0 +1,5 @@
+include:
+  - local: ci/d5.yml
+
+d4-job:
+  script: [echo d4]

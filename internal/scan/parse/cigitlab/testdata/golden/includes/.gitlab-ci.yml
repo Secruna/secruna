@@ -1,0 +1,30 @@
+include:
+  - local: /ci/build.yml
+  - project: acme/pipelines
+    ref: 0123456789abcdef0123456789abcdef01234567
+    file:
+      - /templates/lint.yml
+      - /templates/deploy.yml
+  - project: acme/shared
+    file: /jobs.yml
+  - project: acme/tagged
+    ref: v1.4.2
+    file: /release.yml
+  - project: acme/branch
+    ref: main
+    file: /branch.yml
+  - remote: https://ci.example.com/templates/scan.yml
+    integrity: sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+  - remote: https://ci.example.com/templates/unpinned.yml
+  - template: Jobs/SAST.gitlab-ci.yml
+  - component: $CI_SERVER_FQDN/acme/components/scan@1.2.3
+  - component: gitlab.example.com/acme/components/lint@~latest
+  - component: gitlab.example.com/acme/components/build@0123456789abcdef0123456789abcdef01234567
+  - component: gitlab.example.com/acme/components/test@1.2
+  - component: gitlab.example.com/acme/components/dynamic@$COMPONENT_VERSION
+  - ci/plain.yml
+  - https://ci.example.com/templates/string-form.yml
+
+build:
+  variables:
+    TARGET: release

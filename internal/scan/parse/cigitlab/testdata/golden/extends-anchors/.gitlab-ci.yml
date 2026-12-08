@@ -1,0 +1,61 @@
+.defaults: &defaults
+  image: ruby:3.3
+  tags: [docker]
+
+.script-setup: &setup
+  - bundle install
+  - bundle exec rake db:setup
+
+.base:
+  variables:
+    A: base
+    B: base
+  script:
+    - echo base
+
+.middle:
+  extends: .base
+  variables:
+    B: middle
+  before_script:
+    - echo middle
+
+.other:
+  image: node:22
+  variables:
+    A: other
+
+single:
+  extends: .middle
+  variables:
+    C: single
+
+multi:
+  extends:
+    - .base
+    - .other
+  script:
+    - echo multi
+
+anchored:
+  <<: *defaults
+  script:
+    - *setup
+    - bundle exec rspec
+
+referenced:
+  script:
+    - !reference [.base, script]
+    - echo after
+
+missing-base:
+  extends: .does-not-exist
+  script:
+    - echo own
+
+loop-a:
+  extends: loop-b
+  script: [echo a]
+
+loop-b:
+  extends: loop-a

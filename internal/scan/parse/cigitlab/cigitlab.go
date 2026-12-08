@@ -1,0 +1,331 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package cigitlab
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/secruna/secruna/internal/scan/model"
+	"github.com/secruna/secruna/internal/scan/parse"
+)
+
+// Client is the client and platform name of GitLab CI nodes.
+const Client = "gitlab-ci"
+
+// The limits of include resolution and of expansion.
+const (
+	// MaxIncludeDepth is the deepest chain of nested local includes.
+	MaxIncludeDepth = 5
+	// MaxIncludeFiles is the number of local files read for one pipeline.
+	MaxIncludeFiles = 150
+	// maxExtendsDepth is the deepest chain of extends.
+	maxExtendsDepth = 11
+	// maxWork bounds the map members and values visited while includes,
+	// extends and job fields are expanded, so that a small file cannot ask
+	// for a quadratic expansion.
+	maxWork = 1_000_000
+	// maxIncludeBytes bounds the bytes read from local includes of one
+	// pipeline; no further include is read beyond it.
+	maxIncludeBytes = 2 * parse.MaxFileBytes
+)
+
+// Input is one .gitlab-ci.yml and the reader of its unit.
+type Input struct {
+	// Unit is the unit id; Path the unit-relative path of the file.
+	Unit, Path string
+	// Data is the content of the file.
+	Data []byte
+	// MaxFileBytes is the configured size limit; zero means the default.
+	MaxFileBytes int64
+	// ReadFile returns at most limit bytes of a unit-relative file (forward
+	// slashes, no leading slash). It must refuse a path that leaves the
+	// unit. Nil leaves every local include unresolved.
+	ReadFile func(ctx context.Context, path string, limit int64) ([]byte, error)
+}
+
+// loader reads one pipeline: the entry file and its local includes.
+type loader struct {
+	ctx   context.Context //nolint:containedctx // one parse, as the YAML builder of the parent package
+	in    Input
+	diags []parse.Diagnostic
+	// includes are the include references in resolution order; complete is
+	// false once one of them is unresolved.
+	includes []model.Value
+	complete bool
+	// fileOf names the file of the top-level values and of their members.
+	fileOf map[*parse.YAMLValue]string
+	// values and names hold the model value of every scalar and name already
+	// converted, so that a value inherited by many jobs is checked for a
+	// credential once.
+	values map[*parse.YAMLValue]model.Value
+	names  map[string]model.Value
+	// files, bytes, nodes and work count against the limits.
+	files, bytes, nodes, work int
+	// failed is the limit or error that ends the parse without nodes.
+	failed *parse.Diagnostic
+}
+
+// Parse builds the CI nodes of one pipeline file: a ci_pipeline node, then
+// each job followed by its steps. A file that does not parse, or that
+// exceeds a limit, yields diagnostics, no node and an Unparsed record.
+func Parse(ctx context.Context, in Input) parse.Produced {
+	l := &loader{
+		ctx: ctx, in: in, complete: true, fileOf: map[*parse.YAMLValue]string{},
+		values: map[*parse.YAMLValue]model.Value{}, names: map[string]model.Value{},
+	}
+	var nodes []model.Node
+	root, ok := l.load(in.Path, in.Data, []string{in.Path})
+	if ok && l.failed == nil {
+		nodes = l.build(root)
+	}
+	if l.failed != nil {
+		l.diags = append(l.diags, *l.failed)
+	}
+	if !ok || l.failed != nil {
+		kinds := []string{model.KindCIPipeline, model.KindCIJob, model.KindCIStep}
+		return parse.Produced{Diagnostics: l.diags, Unparsed: []parse.Unparsed{{Unit: in.Unit, Path: in.Path, Kinds: kinds}}}
+	}
+	return parse.Produced{Nodes: nodes, Diagnostics: l.diags}
+}
+
+func (l *loader) diag(code parse.Code, file string, pos parse.YAMLPos, msg string) parse.Diagnostic {
+	return parse.NewDiagnostic(code, parse.Location{Unit: l.in.Unit, Path: file, Line: pos.Line, Column: pos.Column}, msg)
+}
+
+// fail ends the parse of the pipeline; the first failure is kept.
+func (l *loader) fail(d parse.Diagnostic) {
+	if l.failed == nil {
+		l.failed = &d
+	}
+}
+
+// spend counts n units of expansion work and reports whether the budget
+// holds; beyond it the pipeline is not modelled.
+func (l *loader) spend(n int) bool {
+	if l.failed != nil {
+		return false
+	}
+	if l.work += n; l.work > maxWork {
+		d := l.diag(parse.CodeParseLimitExceeded, l.in.Path, parse.YAMLPos{}, "limit: "+string(parse.LimitYAMLNodes))
+		d.Limit = parse.LimitYAMLNodes
+		l.fail(d)
+	}
+	return l.failed == nil
+}
+
+// load parses one file, resolves its includes and returns its top-level
+// mapping merged over the included ones. stack holds the files being
+// loaded, the entry file first.
+func (l *loader) load(file string, data []byte, stack []string) (*parse.YAMLValue, bool) {
+	doc, diags := parse.YAML(l.ctx, parse.Input{Unit: l.in.Unit, Path: file, Data: data, MaxFileBytes: l.in.MaxFileBytes})
+	l.diags = append(l.diags, diags...)
+	if doc == nil {
+		// A file that ran into a limit has used the budget of the pipeline:
+		// no further include is read, so that includes cannot multiply it.
+		if slices.ContainsFunc(diags, func(d parse.Diagnostic) bool {
+			return d.Code == parse.CodeParseLimitExceeded || d.Code == parse.CodeParseTimeout
+		}) {
+			l.nodes = parse.MaxYAMLNodes
+		}
+		return nil, false
+	}
+	root := doc.Root
+	if root == nil || root.Kind == parse.YAMLNull {
+		root = &parse.YAMLValue{Kind: parse.YAMLMap}
+	}
+	if root.Kind != parse.YAMLMap {
+		l.diags = append(l.diags, l.diag(parse.CodeParseError, file, root.Pos, "top level is not a mapping"))
+		return nil, false
+	}
+	if l.nodes += count(root); l.nodes > parse.MaxYAMLNodes {
+		d := l.diag(parse.CodeParseLimitExceeded, file, parse.YAMLPos{}, "limit: "+string(parse.LimitYAMLNodes))
+		d.Limit = parse.LimitYAMLNodes
+		l.diags = append(l.diags, d)
+		return nil, false
+	}
+	l.fileOf[root] = file
+	for _, m := range root.Members {
+		l.fileOf[m.Value] = file
+		for _, mm := range m.Value.Members {
+			l.fileOf[mm.Value] = file
+		}
+	}
+	var acc *parse.YAMLValue
+	entries := []*parse.YAMLValue{}
+	if inc := member(root, "include"); inc != nil && inc.Kind == parse.YAMLSeq {
+		entries = inc.Elems
+	} else if inc != nil {
+		entries = append(entries, inc)
+	}
+	for _, e := range entries {
+		sub, ok := l.include(e, file, stack)
+		if !ok {
+			l.diags = append(l.diags, l.diag(parse.CodeParseError, file, e.Pos, "include entry is not a path or a known include kind"))
+			return nil, false
+		}
+		acc = l.merge(acc, sub)
+	}
+	return l.merge(acc, root), true
+}
+
+func count(v *parse.YAMLValue) int {
+	n := 1
+	for _, m := range v.Members {
+		n += count(m.Value)
+	}
+	for _, e := range v.Elems {
+		n += count(e)
+	}
+	return n
+}
+
+// include records one include entry of file and, for a local file inside
+// the unit, returns its loaded mapping. ok is false for an entry of no
+// known form.
+func (l *loader) include(e *parse.YAMLValue, file string, stack []string) (*parse.YAMLValue, bool) {
+	if e.Kind == parse.YAMLString {
+		if strings.HasPrefix(e.Text, "http://") || strings.HasPrefix(e.Text, "https://") {
+			l.external("remote", e, file, model.CIPinNone)
+			return nil, true
+		}
+		return l.local(e, file, stack), true
+	}
+	if e.Kind != parse.YAMLMap {
+		return nil, false
+	}
+	if v := member(e, "local"); v != nil {
+		return l.local(v, file, stack), true
+	}
+	if v := member(e, "project"); v != nil {
+		ref := member(e, "ref")
+		pin := model.CIPinNone
+		switch {
+		case ref == nil:
+		case strings.Contains(ref.Text, "$"):
+			pin = ""
+		case isHex(ref.Text, 40) || isHex(ref.Text, 64):
+			pin = model.CIPinCommit
+		case versionParts(ref.Text) == 3:
+			pin = model.CIPinExactVersion
+		}
+		files := []*parse.YAMLValue{member(e, "file")}
+		if files[0] != nil && files[0].Kind == parse.YAMLSeq {
+			files = files[0].Elems
+		}
+		for _, f := range files {
+			l.external("project", f, file, pin, model.Member{Key: "project", Value: l.scalar(v, "")}, model.Member{Key: "ref", Value: l.scalar(ref, "")})
+		}
+		return nil, true
+	}
+	if v := member(e, "remote"); v != nil {
+		pin := model.CIPinNone
+		if in := member(e, "integrity"); in != nil && strings.HasPrefix(in.Text, "sha256-") {
+			pin = model.CIPinDigest
+		}
+		l.external("remote", v, file, pin)
+		return nil, true
+	}
+	if v := member(e, "template"); v != nil {
+		l.external("template", v, file, model.CIPinNone)
+		return nil, true
+	}
+	if v := member(e, "component"); v != nil {
+		version, found := afterLast(v.Text, "@")
+		pin := model.CIPinNone
+		switch parts := versionParts(version); {
+		case !found:
+		case strings.Contains(version, "$"):
+			pin = ""
+		case isHex(version, 40) || isHex(version, 64):
+			pin = model.CIPinCommit
+		case parts == 3:
+			pin = model.CIPinExactVersion
+		case parts > 0 || version == "~latest":
+			pin = model.CIPinRange
+		}
+		l.external("component", v, file, pin, model.Member{Key: "ref", Value: model.NewString(version, "", loc(v))})
+		return nil, true
+	}
+	return nil, false
+}
+
+func (l *loader) external(kind string, target *parse.YAMLValue, file, pin string, extra ...model.Member) {
+	extra = append([]model.Member{{Key: "file", Value: str(file)}}, extra...)
+	l.includes = append(l.includes, reference(kind, l.scalar(target, ""), pin, false, "external", extra...))
+	l.complete = false
+}
+
+// localPath returns the unit-relative path of a local include, or the
+// reason it is not resolved. A path is relative to the unit root with or
+// without a leading slash; one that leaves the root is never opened.
+func localPath(target string) (string, string) {
+	switch {
+	case strings.Contains(target, "$"):
+		return "", "variable"
+	case strings.Contains(target, "*"):
+		return "", "wildcard"
+	}
+	p := path.Clean(strings.TrimPrefix(target, "/"))
+	if p == "." || !fs.ValidPath(p) || strings.ContainsAny(p, "\\:\x00") {
+		return "", "outside_unit"
+	}
+	return p, ""
+}
+
+// local resolves one include of kind local. Whatever is not read (a cycle,
+// a chain deeper than MaxIncludeDepth, a path outside the unit, an absent
+// or unparsable file) is recorded as unresolved and leaves the pipeline
+// incomplete.
+func (l *loader) local(target *parse.YAMLValue, file string, stack []string) *parse.YAMLValue {
+	from := model.Member{Key: "file", Value: str(file)}
+	unresolved := func(reason string) *parse.YAMLValue {
+		l.includes = append(l.includes, reference("local", l.scalar(target, ""), "", false, reason, from))
+		l.complete = false
+		return nil
+	}
+	p, reason := localPath(target.Text)
+	switch {
+	case target.Kind != parse.YAMLString:
+		reason = "invalid"
+	case reason != "":
+	case slices.Contains(stack, p):
+		reason = "cycle"
+	case len(stack) > MaxIncludeDepth:
+		reason = "depth"
+	case l.in.ReadFile == nil:
+		reason = "no_reader"
+	case l.files >= MaxIncludeFiles || l.bytes >= maxIncludeBytes || l.nodes >= parse.MaxYAMLNodes:
+		reason = "limit"
+	}
+	if reason != "" {
+		return unresolved(reason)
+	}
+	l.files++
+	limit := int64(parse.MaxFileBytes)
+	if l.in.MaxFileBytes > 0 && l.in.MaxFileBytes < limit {
+		limit = l.in.MaxFileBytes
+	}
+	// One byte more than the limit, so that a larger file is refused as too large.
+	data, err := l.in.ReadFile(l.ctx, p, limit+1)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return unresolved("not_found")
+	case err != nil:
+		return unresolved("unreadable")
+	}
+	l.bytes += len(data)
+	at := len(l.includes)
+	l.includes = append(l.includes, reference("local", l.scalar(target, ""), model.CIPinCommit, true, "", from))
+	sub, ok := l.load(p, data, append(slices.Clip(stack), p))
+	if !ok {
+		l.includes[at] = reference("local", l.scalar(target, ""), "", false, "parse_failed", from)
+		l.complete = false
+	}
+	return sub
+}

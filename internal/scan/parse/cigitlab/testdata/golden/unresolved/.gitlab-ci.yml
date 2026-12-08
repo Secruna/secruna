@@ -1,0 +1,16 @@
+include:
+  - local: ci/a.yml
+  - local: ci/d1.yml
+  - local: ../outside.yml
+  - local: /../../outside.yml
+  - local: //etc/outside.yml
+  - local: ci/../../outside.yml
+  - local: ci/missing.yml
+  - local: ci/*.yml
+  - local: ci/$TARGET.yml
+  - local: ci/broken.yml
+  - template: Security/Secret-Detection.gitlab-ci.yml
+
+job:
+  extends: .from-template
+  script: [echo job]
