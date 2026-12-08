@@ -791,7 +791,7 @@ jobs:
         working-directory: dist/release
         run: |
           ../../bin/cosign verify-blob --bundle checksums.txt.sigstore.json \
-            --certificate-identity "https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME" \
+            --certificate-identity "https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
           sha256sum --check --strict checksums.txt
           for archive in secruna_*.tar.gz secruna_*.zip; do
@@ -836,7 +836,7 @@ jobs:
         run: |
           bin/cosign sign-blob --yes --bundle dist/release/install-ci.sh.sigstore.json dist/release/install-ci.sh
           bin/cosign verify-blob --bundle dist/release/install-ci.sh.sigstore.json \
-            --certificate-identity "https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME" \
+            --certificate-identity "https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com dist/release/install-ci.sh
       - name: Private draft with archives, checksums, signature and SBOMs
         id: private-draft
@@ -861,7 +861,7 @@ jobs:
           trap 'docker logout ghcr.io' EXIT
           version=${GITHUB_REF_NAME#v}
           # The identity the published verification commands name, not one built from this run.
-          identity="https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"
+          identity="https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"
           issuer=https://token.actions.githubusercontent.com
           notes=dist/release/image-digests.md
           printf 'Container image digests (linux amd64 and arm64)\n\n' > "$notes"
@@ -909,7 +909,7 @@ jobs:
         run: |
           set -euo pipefail
           image=$(cat dist/release/secruna-ci.ref)
-          identity="https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"
+          identity="https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"
           issuer=https://token.actions.githubusercontent.com
           bin/cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$image"
           bin/cosign verify-attestation --type spdxjson --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$image"
@@ -999,7 +999,7 @@ jobs:
       - name: Verify the checksum signature from the reusable signing workflow
         run: |
           bin/cosign verify-blob --bundle "$RUNNER_TEMP/npm-release/checksums.txt.sigstore.json" \
-            --certificate-identity-regexp '^https://github.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@refs/tags/v[0-9]+$' \
+            --certificate-identity "https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             "$RUNNER_TEMP/npm-release/checksums.txt"
       - name: Independent unsigned build for comparison only (not the npm input)

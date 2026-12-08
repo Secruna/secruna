@@ -54,7 +54,7 @@ func signatureStepProblems(data string) []string {
 	step := stepLines(job, verify)
 	for _, want := range []string{
 		"cosign verify-blob --bundle checksums.txt.sigstore.json",
-		"--certificate-identity \"https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME\"",
+		"--certificate-identity \"https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME\"",
 		"sha256sum --check --strict checksums.txt",
 		"test -s \"$archive.spdx.json\"",
 	} {

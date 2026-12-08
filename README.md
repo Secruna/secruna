@@ -43,7 +43,7 @@ BASE=https://github.com/secruna/secruna/releases/download/v${VERSION}
 mkdir -p bin
 for f in checksums.txt checksums.txt.sigstore.json "$ARCHIVE"; do curl -fsSL -o "$f" "$BASE/$f"; done
 cosign verify-blob --bundle checksums.txt.sigstore.json \
-  --certificate-identity-regexp '^https://github\.com/secruna/secruna/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+  --certificate-identity-regexp '^https://github\.com/Secruna/secruna/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
 awk -v f="$ARCHIVE" '$2 == f' checksums.txt > one.txt
 [ "$(grep -c . one.txt)" -eq 1 ]
@@ -80,7 +80,7 @@ downloaded files:
 
 ```sh
 cosign verify-blob --bundle checksums.txt.sigstore.json \
-  --certificate-identity-regexp '^https://github\.com/secruna/secruna/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+  --certificate-identity-regexp '^https://github\.com/Secruna/secruna/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
 sha256sum --check --strict --ignore-missing checksums.txt
 ```

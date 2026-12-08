@@ -169,7 +169,7 @@ func cosignVerifier(path, key string) verifier {
 	return func(ctx context.Context, sums, bundle, version string) error {
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
-		identity := "https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/v" + version
+		identity := "https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/v" + version
 		args := []string{"verify-blob", "--bundle", bundle, "--certificate-identity", identity, "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com", sums}
 		if key != "" {
 			args = []string{"verify-blob", "--key", key, "--signature", bundle, "--insecure-ignore-tlog=true", sums}

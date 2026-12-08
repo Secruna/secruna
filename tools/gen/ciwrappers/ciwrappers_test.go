@@ -185,7 +185,7 @@ func TestRefusesUnverifiedInputs(t *testing.T) {
 func TestVerificationPolicy(t *testing.T) {
 	args := verificationArgs("sums", "bundle", "v0.2.0", "")
 	joined := strings.Join(args, " ")
-	for _, want := range []string{"--certificate-identity https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/v0.2.0", "--certificate-oidc-issuer https://token.actions.githubusercontent.com"} {
+	for _, want := range []string{"--certificate-identity https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/v0.2.0", "--certificate-oidc-issuer https://token.actions.githubusercontent.com"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing %s", want)
 		}

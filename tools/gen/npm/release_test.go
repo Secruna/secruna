@@ -31,7 +31,7 @@ func TestReleaseNpmUsesPublishedSignedArchives(t *testing.T) {
 		`test "$draft" = false`,
 		`gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/npm-release"`,
 		`bin/cosign verify-blob --bundle "$RUNNER_TEMP/npm-release/checksums.txt.sigstore.json"`,
-		`--certificate-identity-regexp '^https://github.com/secruna/release-workflows/\.github/workflows/build-sign\.yml@refs/tags/v[0-9]+$'`,
+		`--certificate-identity "https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"`,
 		`--certificate-oidc-issuer https://token.actions.githubusercontent.com`,
 		`integrations/npm/test/install_test.sh "$RUNNER_TEMP/npm-release" "${GITHUB_REF_NAME#v}"`,
 		`tools/go run ./tools/gen/npm -dist "$RUNNER_TEMP/npm-release"`,

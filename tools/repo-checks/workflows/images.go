@@ -51,7 +51,7 @@ func checkReleaseImages(content string, report func(int, string, string)) {
 			// prescribed order, inside the loops covering both repositories and platforms.
 			required := []string{
 				"set -euo pipefail",
-				`identity="https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"`,
+				`identity="https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"`,
 				"for image in secruna secruna-ci; do",
 				"repo=ghcr.io/secruna/$image",
 				"for arch in amd64 arm64; do",

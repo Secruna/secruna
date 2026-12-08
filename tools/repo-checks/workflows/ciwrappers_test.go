@@ -135,8 +135,9 @@ func TestReleaseVerifiesExactTagIdentity(t *testing.T) {
 	if strings.Contains(text, `--certificate-identity-regexp '^https://github\.com/secruna/secruna/`) {
 		t.Fatal("release.yml verifies its own signatures with an identity pattern")
 	}
-	exact := `--certificate-identity "https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"`
-	if got := strings.Count(text, exact); got != 2 {
-		t.Fatalf("exact identity in %d checksum and installer verifications, want 2", got)
+	exact := `--certificate-identity "https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"`
+	// checksums in the release job, the installer, and the npm job's check of the published checksums
+	if got := strings.Count(text, exact); got != 3 {
+		t.Fatalf("exact identity in %d checksum, installer and npm verifications, want 3", got)
 	}
 }

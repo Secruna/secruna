@@ -39,7 +39,7 @@ func TestReleaseImagesHaveSignaturesAndSBOMs(t *testing.T) {
 
 const (
 	localDigestCheck = `docker image inspect "$tag" --format '{{join .RepoDigests "\n"}}' | grep -Fxq "$repo@$digest"`
-	fixedIdentity    = `identity="https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"`
+	fixedIdentity    = `identity="https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"`
 )
 
 // After the push, no step reads an image digest back from a tag except publish-images, which

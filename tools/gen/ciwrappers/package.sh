@@ -31,7 +31,7 @@ version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["versi
 image=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image"])' "$tree/ciwrappers.json")
 mkdir -p "$tree/packages"
 if [ "$mode" = snapshot ]; then cp "$tree/SNAPSHOT-ONLY.txt" "$tree/packages/"; fi
-identity="https://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/v$version"
+identity="https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/v$version"
 issuer=https://token.actions.githubusercontent.com
 if [ "$system" != azure ]; then
   if [ "$mode" = public ]; then

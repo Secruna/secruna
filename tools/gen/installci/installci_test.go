@@ -128,7 +128,7 @@ func TestVerifierArguments(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := "verify-blob\n--bundle\nbundle\n--certificate-identity\nhttps://github.com/secruna/secruna/.github/workflows/release.yml@refs/tags/v0.1.0\n--certificate-oidc-issuer\nhttps://token.actions.githubusercontent.com\nchecksums.txt\n"
+			want := "verify-blob\n--bundle\nbundle\n--certificate-identity\nhttps://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/v0.1.0\n--certificate-oidc-issuer\nhttps://token.actions.githubusercontent.com\nchecksums.txt\n"
 			if key != "" {
 				want = "verify-blob\n--key\nrelease/cosign.pub\n--signature\nbundle\n--insecure-ignore-tlog=true\nchecksums.txt\n"
 			}

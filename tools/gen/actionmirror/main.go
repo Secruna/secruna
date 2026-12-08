@@ -34,7 +34,7 @@ const (
 	defaultPins  = "tools/gen/actionmirror/pins.txt"
 	tokenEnv     = "ACTION_MIRROR_TOKEN"
 	signerIssuer = "https://token.actions.githubusercontent.com"
-	signerPrefix = `^https://github\.com/secruna/secruna/\.github/workflows/release\.yml@refs/tags/v`
+	signerPrefix = `^https://github\.com/Secruna/secruna/\.github/workflows/release\.yml@refs/tags/v`
 )
 
 // Limits of the inputs and of the child processes.
