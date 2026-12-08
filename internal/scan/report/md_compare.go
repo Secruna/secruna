@@ -31,13 +31,23 @@ type mdComparison struct {
 	} `json:"changed"`
 }
 
+// CompareDetail is what the comparison member does not carry: the findings
+// behind its new list, in the same order (the member holds fingerprints
+// only, and one fingerprint can stand in several units), and the number of
+// previous findings absent now that the run could not assess.
+type CompareDetail struct {
+	New         []schema.Finding
+	NotAssessed int
+}
+
 // AddComparison adds the section "Changes since <previous>" of a --compare
 // run (scan-engine §7.3) to the Markdown report doc, right after Summary.
-// Without a comparison member doc is returned as it is. A member that does
-// not decode, a new or changed fingerprint that is not among the result's
-// findings, or a report without Summary is ErrInvalid and no output. Every
-// value is escaped with md.
-func AddComparison(doc []byte, res schema.Result) ([]byte, error) {
+// Without a comparison member doc is returned as it is. Findings are keyed
+// by (unit, fingerprint). A member that does not decode, detail.New that
+// does not match the member's new list, a new or changed finding that is
+// not among the result's findings, or a report without Summary is
+// ErrInvalid and no output. Every value is escaped with md.
+func AddComparison(doc []byte, res schema.Result, detail CompareDetail) ([]byte, error) {
 	if len(res.Comparison) == 0 {
 		return doc, nil
 	}
@@ -47,28 +57,38 @@ func AddComparison(doc []byte, res schema.Result) ([]byte, error) {
 		return nil, fmt.Errorf("%w: markdown: member comparison does not decode", ErrInvalid)
 	}
 
-	byFingerprint := make(map[string]schema.Finding, len(res.Findings))
+	if len(detail.New) != len(c.New) {
+		return nil, fmt.Errorf("%w: markdown: the new findings do not match the comparison", ErrInvalid)
+	}
+
+	byKey := make(map[[2]string]schema.Finding, len(res.Findings))
 	for _, f := range res.Findings {
-		if _, dup := byFingerprint[f.Fingerprint]; !dup {
-			byFingerprint[f.Fingerprint] = f
+		if _, dup := byKey[[2]string{f.Unit, f.Fingerprint}]; !dup {
+			byKey[[2]string{f.Unit, f.Fingerprint}] = f
 		}
 	}
 
 	var b strings.Builder
 
 	b.WriteString("## Changes since " + md(*c.Previous) + "\n\n")
-	writeTable(&b, []string{"Change", "Findings"}, [][]string{
+
+	counts := [][]string{
 		{"New", strconv.Itoa(len(c.New))},
 		{"Fixed", strconv.Itoa(len(c.Fixed))},
 		{"Severity changed", strconv.Itoa(len(c.Changed))},
 		{"Unchanged", strconv.Itoa(*c.Unchanged)},
-	})
+	}
+	if detail.NotAssessed > 0 {
+		counts = append(counts, []string{"Not assessed now", strconv.Itoa(detail.NotAssessed)})
+	}
+
+	writeTable(&b, []string{"Change", "Findings"}, counts)
 
 	if len(c.New) > 0 {
 		rows := make([][]string, 0, len(c.New))
-		for _, fp := range c.New {
-			f, ok := byFingerprint[fp]
-			if !ok {
+		for i, fp := range c.New {
+			f, ok := byKey[[2]string{detail.New[i].Unit, fp}]
+			if !ok || detail.New[i].Fingerprint != fp {
 				return nil, fmt.Errorf("%w: markdown: a new finding is not in the result", ErrInvalid)
 			}
 
@@ -92,7 +112,7 @@ func AddComparison(doc []byte, res schema.Result) ([]byte, error) {
 	if len(c.Changed) > 0 {
 		rows := make([][]string, 0, len(c.Changed))
 		for _, ch := range c.Changed {
-			f, ok := byFingerprint[ch.Fingerprint]
+			f, ok := byKey[[2]string{ch.Unit, ch.Fingerprint}]
 			if !ok {
 				return nil, fmt.Errorf("%w: markdown: a changed finding is not in the result", ErrInvalid)
 			}

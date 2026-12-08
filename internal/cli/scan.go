@@ -788,14 +788,26 @@ func readPrevious(sf *scanFlags, stderr io.Writer) (*schema.Result, int) {
 
 // compareWith compares the reported findings of sc with the previous
 // result. Every other finding of the run (suppressed, baselined, hidden by
-// --min-severity) is present, so it is never fixed.
+// --min-severity) is present, so it is never fixed. A previous finding is
+// fixed only if this run assessed it: complete, its rule ran on its unit, no
+// not_assessed entry or error diagnostic concerns it.
 func compareWith(sf *scanFlags, sc *scanned, prev schema.Result) baseline.Comparison {
 	present := slices.Clone(sc.current)
 	for _, s := range sc.suppressed {
 		present = append(present, s.Finding)
 	}
 
-	return baseline.Compare(prev, sf.compare, baseline.Current{Reported: sc.res.Findings, Present: present})
+	ran := make(map[string][]string, len(sc.junitRules))
+	for unit, rs := range sc.junitRules {
+		for _, r := range rs {
+			ran[unit] = append(ran[unit], r.ID)
+		}
+	}
+
+	return baseline.Compare(prev, sf.compare, baseline.Current{
+		Reported: sc.res.Findings, Present: present, Complete: sc.res.Complete, Rules: ran,
+		NotAssessed: sc.res.NotAssessed, Diagnostics: sc.res.Diagnostics,
+	})
 }
 
 // failOnNew is the exit code under --fail-on-new (scan-engine §7.3): only

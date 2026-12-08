@@ -71,14 +71,24 @@ type Comparison struct {
 	// NewFindings are the current findings behind New, in the same order,
 	// for --fail-on-new and the Markdown section; not written.
 	NewFindings []schema.Finding `json:"-"`
+	// NotAssessed are previous reported findings absent now that this run
+	// could not assess, so they are not fixed; not written.
+	NotAssessed []Fixed `json:"-"`
 }
 
 // Current is what the current run found: the reported findings, and every
 // other finding it produced but does not report (suppressed, baselined,
-// hidden by --min-severity). A finding in Present is never fixed.
+// hidden by --min-severity). A finding in Present is never fixed. The rest
+// says what the run assessed: a previous finding absent now is fixed only
+// if the run is complete, its rule ran on its unit, no NotAssessed entry
+// concerns it and no error diagnostic concerns its file.
 type Current struct {
-	Reported []schema.Finding
-	Present  []schema.Finding
+	Reported    []schema.Finding
+	Present     []schema.Finding
+	Complete    bool
+	Rules       map[string][]string // the rule ids that ran, by unit id
+	NotAssessed []schema.NotAssessed
+	Diagnostics []schema.Diagnostic
 }
 
 // ReadPrevious reads a previous result: at most MaxPreviousBytes, a single
@@ -117,7 +127,8 @@ func ReadPrevious(r io.Reader) (schema.Result, error) {
 // Compare compares the current findings with a previous result, keyed by
 // (unit, fingerprint): new are current reported findings that the previous
 // result neither reported nor suppressed; fixed are previous reported
-// findings the current run did not find at all; changed are findings with
+// findings the current run assessed and did not find at all (the others are
+// NotAssessed, never fixed); changed are findings with
 // another severity than before; the rest is unchanged. previousName is the
 // path of the previous file; its base name labels the comparison when the
 // previous run has no start time. Compare does not change its input.
@@ -154,13 +165,49 @@ func Compare(prev schema.Result, previousName string, cur Current) Comparison {
 	}
 
 	for _, p := range sortedByKey(prev.Findings) {
-		if !now[key(p.Unit, p.Fingerprint)] {
-			out.Fixed = append(out.Fixed, Fixed{Unit: p.Unit, Fingerprint: p.Fingerprint, RuleID: p.RuleID, Path: p.Location.Path})
+		if now[key(p.Unit, p.Fingerprint)] {
+			continue
+		}
+
+		gone := Fixed{Unit: p.Unit, Fingerprint: p.Fingerprint, RuleID: p.RuleID, Path: p.Location.Path}
+		if assessed(cur, p) {
+			out.Fixed = append(out.Fixed, gone)
+		} else {
+			out.NotAssessed = append(out.NotAssessed, gone)
 		}
 	}
 
 	return out
 }
+
+// assessed reports whether the current run could have found p again: the
+// run is complete, p's rule ran on p's unit, no not_assessed entry concerns
+// p and no error diagnostic concerns p's unit and file. An empty field of an
+// entry or a diagnostic covers every value, so any doubt keeps p unfixed.
+func assessed(cur Current, p schema.Finding) bool {
+	if !cur.Complete || !slices.Contains(cur.Rules[p.Unit], p.RuleID) {
+		return false
+	}
+
+	for _, na := range cur.NotAssessed {
+		if covers(na.Unit, p.Unit) && covers(na.RuleID, p.RuleID) && covers(na.Path, p.Location.Path) &&
+			(na.ASI == "" || slices.Contains(p.ASI, na.ASI)) {
+			return false
+		}
+	}
+
+	for _, d := range cur.Diagnostics {
+		if d.Class == "error" && covers(d.Unit, p.Unit) && covers(d.RuleID, p.RuleID) && covers(d.Path, p.Location.Path) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// covers reports whether the field of an entry covers v; an empty field
+// covers every value.
+func covers(field, v string) bool { return field == "" || field == v }
 
 // sortedByKey is a copy of fs sorted by (unit, fingerprint), one finding
 // per key.

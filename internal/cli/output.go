@@ -450,7 +450,7 @@ func render(sf *scanFlags, res *schema.Result, sc *scanned, start engine.Start, 
 		case "md":
 			data, err = report.RenderMarkdown(*res, report.MarkdownOptions{GeneratedAt: start.At})
 			if err == nil {
-				data, err = report.AddComparison(data, *res)
+				data, err = report.AddComparison(data, *res, compareDetail(sc.comparison))
 			}
 		case "table":
 			opts := topts
@@ -491,6 +491,16 @@ func render(sf *scanFlags, res *schema.Result, sc *scanned, start engine.Start, 
 
 // renderSARIF renders res as SARIF files (scan-engine §6.1): one file,
 // or one per unit with --sarif-split.
+// compareDetail is what the Markdown comparison section needs beyond the
+// comparison member; empty without --compare.
+func compareDetail(c *baseline.Comparison) report.CompareDetail {
+	if c == nil {
+		return report.CompareDetail{}
+	}
+
+	return report.CompareDetail{New: c.NewFindings, NotAssessed: len(c.NotAssessed)}
+}
+
 func renderSARIF(sf *scanFlags, res *schema.Result, stderr io.Writer) ([]sarif.File, []schema.Diagnostic, int) {
 	files, diags, err := sarif.Files(res, sarif.Options{
 		Category: sf.sarif.category, IncludeUser: sf.sarif.includeUser, Split: sf.sarif.split != "",

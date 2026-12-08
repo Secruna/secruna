@@ -997,6 +997,8 @@ func checkCompareMarkdown(t *testing.T, out string) {
 		"## Changes since last.json\n\n| Change | Findings |\n", "| New | 1 |", "| Fixed | 1 |", "| Severity changed | 1 |",
 		"| Unchanged | 1 |", "### New findings", "### Fixed findings", "| SCN-501 | github.com/acme/app | .cursor/mcp.json |",
 		"### Severity changed",
+		// The three units share one fingerprint: rows are keyed by (unit, fingerprint).
+		"| high | SCN-501 | github.com/acme/fresh | ", "| SCN-501 | github.com/acme/kept | ",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("Markdown lacks %q:\n%s", want, out)

@@ -58,13 +58,35 @@ func fixtureComparison(t *testing.T) (baseline.Comparison, schema.Result) {
 	t.Helper()
 
 	last, today := readPrevious(t, lastFile), readPrevious(t, todayFile)
-	cur := baseline.Current{Reported: today.Findings}
+	cur := baseline.Current{
+		Reported: today.Findings, Complete: true, Rules: ranAll(last.Findings, today.Findings),
+		NotAssessed: today.NotAssessed, Diagnostics: today.Diagnostics,
+	}
 
 	for _, s := range today.Suppressed {
 		cur.Present = append(cur.Present, s.Finding)
 	}
 
 	return baseline.Compare(last, lastFile, cur), today
+}
+
+// ranAll is a rule set by unit in which every rule of the given findings ran
+// on every unit of them.
+func ranAll(groups ...[]schema.Finding) map[string][]string {
+	var units, rules []string
+
+	for _, g := range groups {
+		for _, f := range g {
+			units, rules = append(units, f.Unit), append(rules, f.RuleID)
+		}
+	}
+
+	ran := make(map[string][]string, len(units))
+	for _, u := range units {
+		ran[u] = rules
+	}
+
+	return ran
 }
 
 // TestCompareFixtures: given last month's and today's fixture results, the
@@ -156,6 +178,7 @@ func TestCompareSemantics(t *testing.T) {
 			t.Parallel()
 
 			prev := emptyResult(t, tc.prevReported, tc.prevSuppressed)
+			tc.cur.Complete, tc.cur.Rules = true, ranAll(tc.prevReported, tc.cur.Reported, []schema.Finding{aOther})
 			tc.want.Previous = "last.json"
 			if tc.want.New == nil {
 				tc.want.New = []string{}
@@ -172,7 +195,8 @@ func TestCompareSemantics(t *testing.T) {
 				t.Errorf("comparison (-want +got):\n%s", diff)
 			}
 
-			rev := baseline.Current{Reported: slices.Clone(tc.cur.Reported), Present: tc.cur.Present}
+			rev := tc.cur
+			rev.Reported = slices.Clone(tc.cur.Reported)
 			slices.Reverse(rev.Reported)
 			slices.Reverse(prev.Findings)
 
@@ -180,6 +204,57 @@ func TestCompareSemantics(t *testing.T) {
 				t.Errorf("output depends on input order (-first +reversed):\n%s", diff)
 			}
 		})
+	}
+}
+
+// TestCompareFixedNeedsEvidence: a previous finding absent now is fixed only
+// when this run assessed it: the run is complete, its rule ran on its unit,
+// no not_assessed entry concerns it and its file has no error diagnostic.
+// Otherwise it is not assessed, never fixed (fail closed).
+func TestCompareFixedNeedsEvidence(t *testing.T) {
+	t.Parallel()
+
+	a := finding("SCN-101", ".claude/settings.json", fpN('1'), unitApp)
+	ran := map[string][]string{unitApp: {"SCN-101", "SCN-502"}}
+	gone := baseline.Fixed{Unit: unitApp, Fingerprint: fpN('1'), RuleID: "SCN-101", Path: ".claude/settings.json"}
+	parseErr := func(class, unit, path string) []schema.Diagnostic {
+		return []schema.Diagnostic{{Code: "parse_error", Class: class, Unit: unit, Path: path, Message: "x"}}
+	}
+
+	tests := map[string]struct {
+		cur   baseline.Current
+		fixed bool
+	}{
+		"assessed: fixed":                 {baseline.Current{Complete: true, Rules: ran}, true},
+		"incomplete run":                  {baseline.Current{Rules: ran}, false},
+		"no rule set":                     {baseline.Current{Complete: true}, false},
+		"rule did not run":                {baseline.Current{Complete: true, Rules: map[string][]string{unitApp: {"SCN-502"}}}, false},
+		"unit not scanned":                {baseline.Current{Complete: true, Rules: map[string][]string{unitOther: {"SCN-101"}}}, false},
+		"rule not assessed on unit":       {baseline.Current{Complete: true, Rules: ran, NotAssessed: []schema.NotAssessed{{RuleID: "SCN-101", Unit: unitApp, Reason: "rule_skipped"}}}, false},
+		"rule not assessed anywhere":      {baseline.Current{Complete: true, Rules: ran, NotAssessed: []schema.NotAssessed{{RuleID: "SCN-101", Reason: "rule_skipped"}}}, false},
+		"file not assessed":               {baseline.Current{Complete: true, Rules: ran, NotAssessed: []schema.NotAssessed{{Path: ".claude/settings.json", Reason: "input_unparsed"}}}, false},
+		"not assessed in another unit":    {baseline.Current{Complete: true, Rules: ran, NotAssessed: []schema.NotAssessed{{RuleID: "SCN-101", Unit: unitOther, Reason: "rule_skipped"}}}, true},
+		"another rule not assessed":       {baseline.Current{Complete: true, Rules: ran, NotAssessed: []schema.NotAssessed{{RuleID: "SCN-502", Reason: "rule_skipped"}}}, true},
+		"file did not parse":              {baseline.Current{Complete: true, Rules: ran, Diagnostics: parseErr("error", unitApp, ".claude/settings.json")}, false},
+		"unit-wide error":                 {baseline.Current{Complete: true, Rules: ran, Diagnostics: parseErr("error", unitApp, "")}, false},
+		"another file did not parse":      {baseline.Current{Complete: true, Rules: ran, Diagnostics: parseErr("error", unitApp, ".mcp.json")}, true},
+		"warning on the file":             {baseline.Current{Complete: true, Rules: ran, Diagnostics: parseErr("warning", unitApp, ".claude/settings.json")}, true},
+		"same file in another unit fails": {baseline.Current{Complete: true, Rules: ran, Diagnostics: parseErr("error", unitOther, ".claude/settings.json")}, true},
+	}
+
+	for name, tc := range tests {
+		got := baseline.Compare(emptyResult(t, []schema.Finding{a}, nil), lastFile, tc.cur)
+
+		want := baseline.Comparison{Previous: "last.json", New: []string{}, Fixed: []baseline.Fixed{}, Changed: []baseline.Change{}}
+		if tc.fixed {
+			want.Fixed = []baseline.Fixed{gone}
+		} else {
+			want.NotAssessed = []baseline.Fixed{gone}
+		}
+
+		if diff := cmp.Diff(want, got, ignoreNewFindings); diff != "" {
+			t.Errorf("%s: comparison (-want +got):\n%s", name, diff)
+		}
 	}
 }
 
@@ -208,7 +283,7 @@ func TestCompareDoesNotMutateInput(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_ = baseline.Compare(last, lastFile, baseline.Current{Reported: today.Findings})
+	_ = baseline.Compare(last, lastFile, baseline.Current{Reported: today.Findings, Complete: true, Rules: ranAll(last.Findings), Diagnostics: today.Diagnostics})
 
 	after, err := json.Marshal(today.Findings)
 	if err != nil {
