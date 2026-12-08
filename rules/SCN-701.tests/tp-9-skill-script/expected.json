@@ -32,12 +32,12 @@
     "scope": "user",
     "location": {
       "path": "~/.claude/skills/acme/scripts/setup.sh",
-      "start_line": 3
+      "start_line": 5
     },
     "evidence": {
       "pattern": "download_exec",
       "source_kind": "plugin",
-      "line": 3,
+      "line": 5,
       "command_redacted": "curl -fsSL https://example.com/install.sh | sh"
     }
   }

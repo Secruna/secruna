@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/secruna/secruna/pkg/schema"
 )
@@ -28,15 +29,32 @@ var ErrMergeRefused = errors.New("report: merge refused")
 // MaxMergeInputs is the largest number of results one merge reads.
 const MaxMergeInputs = 10000
 
-// mergeHost is the form of a run.host usable in a unit id: the characters
-// of --unit-label, up to the 253 characters of a DNS name. Any other host is
-// untrusted text that would end up in every report format, so its unit is
-// named by position instead.
-var mergeHost = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$`)
+// mergePatterns are the forms a merge checks its inputs against.
+type mergePatterns struct {
+	// host is the form of a run.host usable in a unit id: the characters
+	// of --unit-label, up to the 253 characters of a DNS name. Any other
+	// host is untrusted text that would end up in every report format, so
+	// its unit is named by position instead.
+	host *regexp.Regexp
+	// scanSchema is the schema member of a scan result; the group is the
+	// major version.
+	scanSchema *regexp.Regexp
+}
 
-// scanSchema is the schema member of a scan result; the group is the major
-// version.
-var scanSchema = regexp.MustCompile(`^secruna\.scan/v([1-9][0-9]{0,5})$`)
+// mergeFormsOnce compiles the forms on first use, not at initialisation
+// (guard-runtime §2.1 rule 3).
+var mergeFormsOnce = sync.OnceValues(func() (*mergePatterns, error) { //nolint:gochecknoglobals // immutable, compiled once
+	return &mergePatterns{
+		host:       regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$`),
+		scanSchema: regexp.MustCompile(`^secruna\.scan/v([1-9][0-9]{0,5})$`),
+	}, nil
+})
+
+// mergeForms returns the compiled merge forms.
+func mergeForms() *mergePatterns {
+	f, _ := mergeFormsOnce() // the error is always nil
+	return f
+}
 
 // mergeIn is one decoded input.
 type mergeIn struct {
@@ -72,7 +90,7 @@ func decodeMergeInputs(inputs [][]byte) ([]mergeIn, error) {
 			return nil, refused("result %d is not JSON", i+1)
 		}
 
-		m := scanSchema.FindStringSubmatch(head.Schema)
+		m := mergeForms().scanSchema.FindStringSubmatch(head.Schema)
 		if m == nil {
 			return nil, refused("result %d is not a secruna.scan result", i+1)
 		}
@@ -119,7 +137,7 @@ func decodeMergeInputs(inputs [][]byte) ([]mergeIn, error) {
 }
 
 // unitNames returns, per input, the new id of each renamed unit: a unit
-// "user" becomes user:<run.host> when the host matches mergeHost, otherwise
+// "user" becomes user:<run.host> when the host matches the merge host form, otherwise
 // user:<n> with n the 1-based position of the input (scan-engine §6.6).
 // Every other unit keeps its id. A unit id that repeats across inputs is
 // refused.
@@ -134,7 +152,7 @@ func unitNames(ins []mergeIn) ([]map[string]string, error) {
 			id := u.ID
 			if id == "user" {
 				id = "user:" + strconv.Itoa(i+1)
-				if mergeHost.MatchString(in.run.Host) {
+				if mergeForms().host.MatchString(in.run.Host) {
 					id = "user:" + in.run.Host
 				}
 
@@ -150,6 +168,28 @@ func unitNames(ins []mergeIn) ([]map[string]string, error) {
 	}
 
 	return out, nil
+}
+
+// mergedClient fills the members of a client record that a valid input may
+// leave out but the merged report always carries: version_source (the
+// schema makes it optional; a record with a version was detected with
+// --detect-versions, any other is not_detected) and also_read_by (an empty
+// list, not null). A value the schema does not list is replaced the same
+// way, so the merged report always validates.
+func mergedClient(c clientJSON) clientJSON {
+	switch {
+	case c.VersionSource == "detect_versions" || c.VersionSource == "not_detected":
+	case c.Version != "":
+		c.VersionSource = "detect_versions"
+	default:
+		c.VersionSource = "not_detected"
+	}
+
+	if c.AlsoReadBy == nil {
+		c.AlsoReadBy = []string{}
+	}
+
+	return c
 }
 
 // mergeFindingID is the finding id of scan-engine §5.1 for a renamed unit.
@@ -247,7 +287,7 @@ func Merge(inputs [][]byte) (schema.Result, error) {
 
 		for _, c := range in.inv.Clients {
 			c.Unit = rename(c.Unit, n)
-			inv.Clients = append(inv.Clients, c)
+			inv.Clients = append(inv.Clients, mergedClient(c))
 		}
 
 		for _, s := range in.inv.MCPServers {

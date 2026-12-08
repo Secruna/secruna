@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/secruna/secruna/internal/scan/model"
 )
@@ -45,10 +46,30 @@ const maxShellDepth = 4
 // sub-resources.
 const prAPIResource = "/pullrequests"
 
-var (
-	shellAssign = regexp.MustCompile(`^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$`)
-	shellVarRef = regexp.MustCompile(`\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))`)
-)
+// shellPatterns are the shell forms the Bitbucket detectors read: a
+// variable assignment, a variable reference and a here-document operator
+// with its delimiter (a quoted delimiter turns expansion in the body off).
+type shellPatterns struct {
+	assign  *regexp.Regexp
+	varRef  *regexp.Regexp
+	heredoc *regexp.Regexp
+}
+
+// shellForms compiles the forms on first use, not at initialisation
+// (guard-runtime §2.1 rule 3).
+var shellForms = sync.OnceValues(func() (*shellPatterns, error) { //nolint:gochecknoglobals // immutable, compiled once
+	return &shellPatterns{
+		assign:  regexp.MustCompile(`^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$`),
+		varRef:  regexp.MustCompile(`\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))`),
+		heredoc: regexp.MustCompile(`<<-?[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)['"]?`),
+	}, nil
+})
+
+// shell returns the compiled shell forms.
+func shell() *shellPatterns {
+	f, _ := shellForms() // the error is always nil
+	return f
+}
 
 var errFetchParams = errors.New("rules: bitbucket_untrusted_fetch: invalid params")
 
@@ -221,7 +242,7 @@ func (j *fetchJob) walk(nodes []model.Node, steps []int, clis []agentCLI) []Dete
 func (j *fetchJob) segment(n model.Node, i int, line Location, seg string, clis []agentCLI) (DetectHit, bool) {
 	words := shellWords(seg)
 	if len(words) == 1 {
-		if m := shellAssign.FindStringSubmatch(seg); m != nil {
+		if m := shell().assign.FindStringSubmatch(seg); m != nil {
 			if _, src := j.taint(m[2]); src != "" {
 				j.vars[m[1]] = src
 			} else {
@@ -230,7 +251,7 @@ func (j *fetchJob) segment(n model.Node, i int, line Location, seg string, clis 
 			return DetectHit{}, false
 		}
 	}
-	for len(words) > 0 && shellAssign.MatchString(words[0]) {
+	for len(words) > 0 && shell().assign.MatchString(words[0]) {
 		words, seg = words[1:], strings.TrimSpace(strings.TrimPrefix(seg, words[0]))
 	}
 	if len(words) == 0 {
@@ -370,7 +391,7 @@ func (j *fetchJob) git(line Location, seg string, args []string) {
 // command substitution that reads the pull-request API, with its source.
 func (j *fetchJob) taint(text string) (expr, source string) {
 	at := -1
-	for _, m := range shellVarRef.FindAllStringSubmatchIndex(text, -1) {
+	for _, m := range shell().varRef.FindAllStringSubmatchIndex(text, -1) {
 		var name string
 		if m[2] >= 0 {
 			name = text[m[2]:m[3]] // ${NAME}

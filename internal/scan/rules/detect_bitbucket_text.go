@@ -7,7 +7,6 @@ import (
 	"cmp"
 	"context"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -36,10 +35,6 @@ const (
 	detailTextPipe = "a pipe in a step that reads contributor text may run an agent"
 	detailTextVars = "the custom-pipeline variables of the agent step cannot be read"
 )
-
-// heredocOp is a here-document operator with its delimiter; a quoted
-// delimiter turns expansion in the body off.
-var heredocOp = regexp.MustCompile(`<<-?[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)['"]?`)
 
 // BitbucketUntrustedText is the detector bitbucket_untrusted_text of
 // SCN-644: in a Bitbucket Pipelines step that calls an agent CLI,
@@ -182,7 +177,7 @@ func (s *textStep) walk(nodes []model.Node, steps []int, clis []agentCLI) {
 				if c.piped {
 					stdin = prev
 				}
-				isDoc := heredoc && heredocOp.MatchString(c.text)
+				isDoc := heredoc && shell().heredoc.MatchString(c.text)
 				if isDoc {
 					stdin = cmp.Or(s.taintOf(body), stdin)
 				}
@@ -199,7 +194,7 @@ func (s *textStep) walk(nodes []model.Node, steps []int, clis []agentCLI) {
 func (s *textStep) command(n model.Node, i int, seg, stdin string, heredoc bool, clis []agentCLI) string {
 	words := shellWords(blankSingle(seg))
 	if len(words) == 1 || (len(words) == 2 && words[0] == "export") {
-		if m := shellAssign.FindStringSubmatch(seg); m != nil {
+		if m := shell().assign.FindStringSubmatch(seg); m != nil {
 			if src := s.source(m[2]); src != "" {
 				s.vars[m[1]], s.saw = src, true
 			} else {
@@ -208,7 +203,7 @@ func (s *textStep) command(n model.Node, i int, seg, stdin string, heredoc bool,
 			return ""
 		}
 	}
-	for len(words) > 0 && shellAssign.MatchString(words[0]) {
+	for len(words) > 0 && shell().assign.MatchString(words[0]) {
 		words = words[1:]
 	}
 	if len(words) == 0 {
@@ -274,7 +269,7 @@ func (s *textStep) source(text string) string { return s.taintOf(blankSingle(tex
 // taintOf is the source of the first variable reference of text that holds
 // contributor text, else of the first command substitution that reads it.
 func (s *textStep) taintOf(text string) string {
-	for _, m := range shellVarRef.FindAllStringSubmatch(text, -1) {
+	for _, m := range shell().varRef.FindAllStringSubmatch(text, -1) {
 		name := cmp.Or(m[1], m[2])
 		if slices.Contains(s.custom, name) {
 			return refSourceCustom
@@ -301,7 +296,7 @@ func (s *textStep) taintOf(text string) string {
 // written from such text; "" when none.
 func (s *textStep) cmdSource(seg string) string {
 	words := shellWords(seg)
-	for len(words) > 0 && shellAssign.MatchString(words[0]) {
+	for len(words) > 0 && shell().assign.MatchString(words[0]) {
 		words = words[1:]
 	}
 	if len(words) == 0 {
@@ -358,9 +353,9 @@ func (s *textStep) hit(n model.Node, i int, sink, src, seg string) DetectHit {
 // delimiter is quoted, so that the body is not expanded, or when there is
 // none), rest follows the closing line.
 func cutHeredoc(text string) (head, body, rest string, heredoc bool) {
-	m := heredocOp.FindStringSubmatchIndex(text)
+	m := shell().heredoc.FindStringSubmatchIndex(text)
 	for m != nil && m[0] > 0 && text[m[0]-1] == '<' { // <<< is a here-string
-		next := heredocOp.FindStringSubmatchIndex(text[m[1]:])
+		next := shell().heredoc.FindStringSubmatchIndex(text[m[1]:])
 		if next == nil {
 			m = nil
 			break

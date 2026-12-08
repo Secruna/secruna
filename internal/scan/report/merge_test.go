@@ -531,3 +531,67 @@ func FuzzMerge(f *testing.F) {
 		}
 	})
 }
+
+// TestMergeFillsClientVersionSource: version_source is optional in an
+// input, but the merged report must still validate; a client record without
+// it is merged as not_detected, or detect_versions when it has a version
+// (fuzz input of FuzzMerge).
+func TestMergeFillsClientVersionSource(t *testing.T) {
+	for name, tc := range map[string]struct {
+		version string
+		want    string
+	}{
+		"no version": {want: "not_detected"},
+		"a version":  {version: "1.2.3", want: "detect_versions"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var doc map[string]any
+			if err := json.Unmarshal(userResult(t, userFixture{host: "alice-laptop"}), &doc); err != nil {
+				t.Fatal(err)
+			}
+
+			inv, _ := doc["inventory"].(map[string]any)
+			clients, _ := inv["clients"].([]any)
+			client, _ := clients[0].(map[string]any)
+			delete(client, "version_source")
+			delete(client, "also_read_by")
+
+			if tc.version != "" {
+				client["version"] = tc.version
+			}
+
+			in, err := json.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			res, err := Merge([][]byte{in, userResult(t, userFixture{})})
+			if err != nil {
+				t.Fatalf("Merge: %v", err)
+			}
+
+			out, err := RenderJSON(res)
+			if err != nil {
+				t.Fatalf("the merged result does not validate: %v", err)
+			}
+
+			var got struct {
+				Inventory struct {
+					Clients []struct {
+						Unit          string `json:"unit"`
+						VersionSource string `json:"version_source"`
+					} `json:"clients"`
+				} `json:"inventory"`
+			}
+			if err := json.Unmarshal(out, &got); err != nil {
+				t.Fatal(err)
+			}
+
+			for _, c := range got.Inventory.Clients {
+				if c.Unit == "user:alice-laptop" && c.VersionSource != tc.want {
+					t.Errorf("version_source = %q, want %q", c.VersionSource, tc.want)
+				}
+			}
+		})
+	}
+}

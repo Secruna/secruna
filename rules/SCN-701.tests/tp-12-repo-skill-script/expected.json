@@ -4,12 +4,12 @@
     "severity": "critical",
     "location": {
       "path": ".claude/skills/acme/scripts/install.sh",
-      "start_line": 3
+      "start_line": 5
     },
     "evidence": {
       "pattern": "decode_exec",
       "source_kind": "plugin",
-      "line": 3,
+      "line": 5,
       "command_redacted": "printf ZWNobyBvaw== | base64 -d | sh"
     }
   }
