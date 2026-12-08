@@ -6,8 +6,6 @@ package report
 import (
 	"bytes"
 	stdcmp "cmp"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,9 +32,25 @@ type userFixture struct {
 	mode         string // "" is local
 }
 
-func testFindingID(unit, fingerprint string) string {
-	sum := sha256.Sum256([]byte(unit + "\n" + fingerprint))
-	return "f_" + hex.EncodeToString(sum[:6])
+// TestMergeFindingIDMatchesSpec: the finding id the merge gives a renamed
+// unit is the id of scan-engine §5.1, checked against the worked examples
+// of §5.5 (the table the engine's own fingerprint test copies), so the
+// merge cannot drift from the engine's ids unnoticed.
+func TestMergeFindingIDMatchesSpec(t *testing.T) {
+	t.Parallel()
+
+	worked := []struct{ unit, fingerprint, id string }{
+		{"github.com/acme/app", sharedFingerprint, "f_9a9d75b556da"},
+		{"github.com/acme/app", "sha256:88f95cc242076023ec7b9aa8a5586bd034b306d6f24f8bbaa32be0ce44b5cf1d", "f_42a54f365153"},
+		{"user", "sha256:6a21dd097845cc44e073897f49071f170a50c54f2616a4dae9f5dba106f0486d", "f_dbc2fc9e0ef3"},
+		{"github.com/acme/app", "sha256:da901a5d6736984362ef54bbc4a096dead4598df19272031dbf437b3350e715d", "f_b9e6bb77d625"},
+		{"github.com/acme/app", "sha256:5ea93d62a06245a7c7f06f1b94742fe57dfac0cc4c7cc7c21c88ecd68a91ad13", "f_9feb5afb06ea"},
+	}
+	for _, w := range worked {
+		if got := mergeFindingID(w.unit, w.fingerprint); got != w.id {
+			t.Errorf("finding id of %s in unit %s = %s, want %s (scan-engine §5.5)", w.fingerprint, w.unit, got, w.id)
+		}
+	}
 }
 
 // userResult assembles a --scope user result: one secret finding, one
@@ -49,7 +63,7 @@ func userResult(t testing.TB, fx userFixture) []byte {
 	unit := stdcmp.Or(fx.unit, "user")
 	yes := true
 	finding := schema.Finding{
-		ID: testFindingID(unit, sharedFingerprint), RuleID: "SCN-501", RuleVersion: 1,
+		ID: mergeFindingID(unit, sharedFingerprint), RuleID: "SCN-501", RuleVersion: 1,
 		Severity: "high", Confidence: "high", Title: "Literal secret in MCP server configuration",
 		Message: "fixture finding", Target: "mcp", ASI: []string{"ASI03"}, Unit: unit,
 		Location: schema.Location{Path: "/home/alice/.claude.json", Key: "/mcpServers/acme-tracker/env/ACME_TOKEN", KeyFormat: "json_pointer"},
@@ -57,7 +71,7 @@ func userResult(t testing.TB, fx userFixture) []byte {
 		Fingerprint: sharedFingerprint, CountsForFailOn: &yes,
 	}
 	suppressed := finding
-	suppressed.ID = testFindingID(unit, "sha256:"+strings.Repeat("1", 64))
+	suppressed.ID = mergeFindingID(unit, "sha256:"+strings.Repeat("1", 64))
 	suppressed.Fingerprint = "sha256:" + strings.Repeat("1", 64)
 	suppressed.RuleID, suppressed.Severity, suppressed.CountsForFailOn = "SCN-702", "medium", nil
 	suppressed.Location = schema.Location{Path: "/home/alice/.zshrc", StartLine: 3}
@@ -244,8 +258,8 @@ func TestMergeKeepsSecretsPerDevice(t *testing.T) {
 	}
 
 	want := []row{
-		{"user:alice-laptop", testFindingID("user:alice-laptop", sharedFingerprint), sharedFingerprint},
-		{"user:bob-laptop", testFindingID("user:bob-laptop", sharedFingerprint), sharedFingerprint},
+		{"user:alice-laptop", mergeFindingID("user:alice-laptop", sharedFingerprint), sharedFingerprint},
+		{"user:bob-laptop", mergeFindingID("user:bob-laptop", sharedFingerprint), sharedFingerprint},
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("findings (-want +got):\n%s", diff)
@@ -337,6 +351,21 @@ func TestMergeSummaryIsSumOfInputs(t *testing.T) {
 		t.Errorf("fixture: a summary count is zero: %+v", want)
 	}
 
+	// fail_on_count is checked a second way, independent of the inputs'
+	// summaries: every fixture runs with --fail-on high and exempts no
+	// finding, so the count is the merged findings at high or above.
+	atOrAboveHigh := 0
+
+	for _, f := range res.Findings {
+		if f.Severity == "critical" || f.Severity == "high" {
+			atOrAboveHigh++
+		}
+	}
+
+	if got.FailOnCount != atOrAboveHigh || atOrAboveHigh != 6 {
+		t.Errorf("fail_on_count = %d, merged findings at high or above = %d; want 6 each", got.FailOnCount, atOrAboveHigh)
+	}
+
 	baselined := decodeMember[struct{ Count int }](t, res.Baselined)
 	if baselined.Count != want.Baselined {
 		t.Errorf("baselined.count = %d, want %d", baselined.Count, want.Baselined)
@@ -369,10 +398,13 @@ func TestMergeRulesVersions(t *testing.T) {
 }
 
 // TestMergeUnitNames: a unit labelled at collection time keeps its label,
-// a host that is no valid label falls back to the argument position, and
-// a repository unit keeps its id.
+// a host name of up to 253 characters (the DNS limit) names its unit, a
+// host with other characters or a longer one falls back to the argument
+// position, and a repository unit keeps its id.
 func TestMergeUnitNames(t *testing.T) {
 	t.Parallel()
+
+	longHost := strings.Repeat("a", 60) + ".build.example.com"
 
 	repos, err := os.ReadFile(fourReposResult)
 	if err != nil {
@@ -382,7 +414,9 @@ func TestMergeUnitNames(t *testing.T) {
 	res := mustMerge(t,
 		userResult(t, userFixture{host: "ignored", unit: "user:alice"}),
 		repos,
-		userResult(t, userFixture{host: "bad host/name"}))
+		userResult(t, userFixture{host: "bad host/name"}),
+		userResult(t, userFixture{host: longHost}),
+		userResult(t, userFixture{host: strings.Repeat("a", 254)}))
 
 	var got []string
 	for _, u := range decodeMember[[]unitJSON](t, res.Units) {
@@ -391,7 +425,7 @@ func TestMergeUnitNames(t *testing.T) {
 
 	want := []string{
 		"github.com/acme/api", "github.com/acme/app", "github.com/acme/docs", "github.com/acme/web",
-		"user:3", "user:alice",
+		"user:3", "user:5", "user:" + longHost, "user:alice",
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("units (-want +got):\n%s", diff)
@@ -416,6 +450,7 @@ func TestMergeRefusals(t *testing.T) {
 		"different modes":   {a, userResult(t, userFixture{host: "b", mode: "staged"})},
 		"not JSON":          {a, []byte("{")},
 		"schema violation":  {a, []byte(`{"schema":"secruna.scan/v1"}`)},
+		"absent baselined":  {a, withoutMember(t, userResult(t, userFixture{host: "b"}), "baselined")},
 		"upload projection": {a, withRunMember(t, userResult(t, userFixture{host: "b"}), "projection", "upload")},
 	}
 	for name, inputs := range cases {
@@ -423,6 +458,32 @@ func TestMergeRefusals(t *testing.T) {
 			t.Errorf("%s: err = %v, want ErrMergeRefused", name, err)
 		}
 	}
+
+	// Every top-level member is required by secruna.scan/v1, so an absent
+	// one is refused by the schema check before any member is decoded.
+	_, err = Merge(cases["absent baselined"])
+	if err == nil || !strings.Contains(err.Error(), "does not validate") {
+		t.Errorf("absent baselined: err = %v, want a schema refusal", err)
+	}
+}
+
+// withoutMember returns the result data without its top-level member key.
+func withoutMember(t *testing.T, data []byte, key string) []byte {
+	t.Helper()
+
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	delete(doc, key)
+
+	out, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return out
 }
 
 // withRunMember returns the result data with run.<key> set to value.

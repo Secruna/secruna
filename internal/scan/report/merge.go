@@ -28,9 +28,11 @@ var ErrMergeRefused = errors.New("report: merge refused")
 // MaxMergeInputs is the largest number of results one merge reads.
 const MaxMergeInputs = 10000
 
-// mergeLabel is the form of a host usable as a unit label; it is the form
-// of --unit-label.
-var mergeLabel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
+// mergeHost is the form of a run.host usable in a unit id: the characters
+// of --unit-label, up to the 253 characters of a DNS name. Any other host is
+// untrusted text that would end up in every report format, so its unit is
+// named by position instead.
+var mergeHost = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$`)
 
 // scanSchema is the schema member of a scan result; the group is the major
 // version.
@@ -117,7 +119,7 @@ func decodeMergeInputs(inputs [][]byte) ([]mergeIn, error) {
 }
 
 // unitNames returns, per input, the new id of each renamed unit: a unit
-// "user" becomes user:<run.host> when the host is a valid label, otherwise
+// "user" becomes user:<run.host> when the host matches mergeHost, otherwise
 // user:<n> with n the 1-based position of the input (scan-engine §6.6).
 // Every other unit keeps its id. A unit id that repeats across inputs is
 // refused.
@@ -132,7 +134,7 @@ func unitNames(ins []mergeIn) ([]map[string]string, error) {
 			id := u.ID
 			if id == "user" {
 				id = "user:" + strconv.Itoa(i+1)
-				if mergeLabel.MatchString(in.run.Host) {
+				if mergeHost.MatchString(in.run.Host) {
 					id = "user:" + in.run.Host
 				}
 
