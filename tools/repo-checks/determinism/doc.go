@@ -9,11 +9,17 @@
 // Home inputs run in user scope; fixtures with both inputs also run in all
 // scope. Their .user and .all outputs include user findings in SARIF.
 // A difference, a missing file or a leg without results fails; the first
-// differing fixture is printed with a unified diff of its JSON.
+// differing fixture is printed with a unified diff of its JSON. With
+// -across-os the legs come from different operating systems: --deterministic
+// omits run.os, so repository-scope results must be identical, while user-
+// and all-scope results, whose not_assessed rows follow the discovery table
+// of the OS, must be present in every leg but are compared on one OS only
+// (two runs in different work directories, limited with -scopes user,all).
 //
-//	determinism scan -bin SECRUNA -work DIR -out DIR [-root DIR]
-//	determinism pack DIR              (base64 of a gzip tar of DIR, to stdout)
-//	determinism compare NAME=PATH...  (PATH: a scan output directory or a pack file)
+//	determinism scan -bin SECRUNA -work DIR -out DIR [-root DIR] [-scopes repo,user,all]
+//	determinism pack DIR    (base64 of a gzip tar of DIR, SARIF by hash only, to stdout)
+//	determinism compare [-across-os | -scopes repo,user,all] NAME=PATH...
+//	                        (PATH: a scan output directory or a pack file)
 //
 // Design: design notes, private: scan-engine §13.2 and §5.7; ADR 0026;
 // requirements FR-1.21, NFR-0.10, NFR-0.3.

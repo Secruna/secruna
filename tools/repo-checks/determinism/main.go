@@ -41,9 +41,14 @@ const (
 	maxPackBytes = 64 << 20
 	// maxDiffLines bounds the printed diff.
 	maxDiffLines = 400
-	// packChunks and chunkBytes size the step outputs of pack.
+	// packChunks and chunkBytes size the step outputs of pack. GitHub counts
+	// the outputs of a job in UTF-16, at most 1,048,576 bytes together, so the
+	// chunks hold at most 480,000 characters (960,000 bytes).
 	packChunks = 8
-	chunkBytes = 120000
+	chunkBytes = 60000
+	// hashOnlyExt names the files a pack carries by hash only: the SARIF of a
+	// fixture renders the same findings as its JSON, which the pack carries.
+	hashOnlyExt = ".sarif"
 )
 
 func main() {
@@ -59,9 +64,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case len(args) == 2 && args[0] == "pack":
 		err = pack(args[1], stdout)
 	case len(args) > 0 && args[0] == "compare":
-		code, err = compare(args[1:], stdout)
+		code, err = compareCommand(args[1:], stdout)
 	default:
-		err = errors.New("usage: determinism scan -bin SECRUNA -work DIR -out DIR [-root DIR] | pack DIR | compare NAME=PATH NAME=PATH [NAME=PATH]")
+		err = errors.New("usage: determinism scan -bin SECRUNA -work DIR -out DIR [-root DIR] [-scopes LIST] | pack DIR | compare [-across-os | -scopes LIST] NAME=PATH NAME=PATH [NAME=PATH]")
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "determinism: %v\n", err)
@@ -72,6 +77,33 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 type fixture struct {
 	dir, name, scope string
+}
+
+// allScopes are the scopes of the outputs, in the order of -scopes.
+func allScopes() []string { return []string{"repo", "user", "all"} }
+
+// parseScopes reads a comma-separated subset of allScopes.
+func parseScopes(list string) (map[string]bool, error) {
+	set := map[string]bool{}
+	for _, s := range strings.Split(list, ",") {
+		if !slices.Contains(allScopes(), s) || set[s] {
+			return nil, fmt.Errorf("-scopes %q: want a comma-separated subset of repo,user,all", list)
+		}
+		set[s] = true
+	}
+	return set, nil
+}
+
+// scopeOf is the scope of an output file, read from its name: the .user and
+// .all suffixes (fixtures cannot end in them, see fixtures), else repo.
+func scopeOf(file string) string {
+	name := strings.TrimSuffix(file, path.Ext(file))
+	for _, s := range allScopes()[1:] {
+		if strings.HasSuffix(name, "."+s) {
+			return s
+		}
+	}
+	return "repo"
 }
 
 // fixtures lists repo, user and combined scans for the tree/ and home/ inputs
@@ -101,6 +133,10 @@ func fixtures(root string) (map[string]fixture, []string, error) {
 	scans := map[string]fixture{}
 	expected := 0
 	for name, dir := range dirs {
+		// The scope of an output is read back from its name (perOS).
+		if strings.HasSuffix(name, ".user") || strings.HasSuffix(name, ".all") {
+			return nil, nil, fmt.Errorf("fixture %s: a name ending in .user or .all collides with the scope outputs", name)
+		}
 		tree, err := fixtureInput(dir, "tree")
 		if err != nil {
 			return nil, nil, err
@@ -149,12 +185,21 @@ func scanCommand(ctx context.Context, args []string, stdout io.Writer) error {
 	f := flag.NewFlagSet("scan", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	bin, root, work, out := f.String("bin", "", ""), f.String("root", ".", ""), f.String("work", "", ""), f.String("out", "", "")
+	scopeList := f.String("scopes", strings.Join(allScopes(), ","), "")
 	if err := f.Parse(args); err != nil || *bin == "" || *work == "" || *out == "" || f.NArg() != 0 {
 		return errors.New("scan needs -bin, -work and -out")
+	}
+	scopes, err := parseScopes(*scopeList)
+	if err != nil {
+		return err
 	}
 	dirs, names, err := fixtures(*root)
 	if err != nil {
 		return err
+	}
+	names = slices.DeleteFunc(names, func(n string) bool { return !scopes[dirs[n].scope] })
+	if len(names) == 0 {
+		return fmt.Errorf("no fixture scope of -scopes %s under %s", *scopeList, *root)
 	}
 	absWork, err1 := filepath.Abs(*work)
 	absOut, err2 := filepath.Abs(*out)
@@ -327,7 +372,8 @@ func truncate(s string, n int) string {
 	return s
 }
 
-// leg is the output of one scan run: the recorded hashes and the files.
+// leg is the output of one scan run: the recorded hashes and the files. A
+// leg read from a pack has no content for its hashOnlyExt files.
 type leg struct {
 	name  string
 	sums  map[string]string
@@ -338,6 +384,7 @@ type leg struct {
 // every file listed in SHA256SUMS is present with its recorded hash.
 func loadLeg(name, p string) (leg, error) {
 	l := leg{name: name, sums: map[string]string{}, files: map[string][]byte{}}
+	packed := false
 	fi, err := os.Stat(p) //nolint:gosec // G703: a leg path given by the operator of this build tool
 	switch {
 	case err != nil:
@@ -361,6 +408,7 @@ func loadLeg(name, p string) (leg, error) {
 		if l.files, err = unpack(p); err != nil {
 			return l, fmt.Errorf("%s: %w", p, err)
 		}
+		packed = true
 	}
 	for _, line := range strings.Split(strings.TrimSpace(string(l.files[sumsFile])), "\n") {
 		sum, file, ok := strings.Cut(line, "  ")
@@ -368,6 +416,11 @@ func loadLeg(name, p string) (leg, error) {
 			return l, fmt.Errorf("%s: %s: malformed line %q", name, sumsFile, truncate(line, 100))
 		}
 		data, present := l.files[file]
+		if !present && packed && strings.HasSuffix(file, hashOnlyExt) {
+			// Compared by its recorded hash only (pack).
+			l.sums[file] = sum
+			continue
+		}
 		got := sha256.Sum256(data)
 		if !present || hex.EncodeToString(got[:]) != sum {
 			return l, fmt.Errorf("%s: %s is missing or does not match its recorded hash", name, file)
@@ -377,9 +430,38 @@ func loadLeg(name, p string) (leg, error) {
 	return l, nil
 }
 
-// compare loads every NAME=PATH leg, prints the hash table and returns 1 at
-// the first file that is missing in a leg or differs between legs.
-func compare(args []string, stdout io.Writer) (int, error) {
+// compareCommand parses the flags of compare. -across-os and -scopes exclude
+// each other: the first compares legs of different operating systems, the
+// second the outputs of the listed scopes of legs of one OS.
+func compareCommand(args []string, stdout io.Writer) (int, error) {
+	f := flag.NewFlagSet("compare", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	acrossOS := f.Bool("across-os", false, "")
+	scopeList := f.String("scopes", "", "")
+	if err := f.Parse(args); err != nil {
+		return 0, err
+	}
+	scopes := map[string]bool{"repo": true, "user": true, "all": true}
+	if *scopeList != "" {
+		if *acrossOS {
+			return 0, errors.New("compare: -across-os and -scopes exclude each other")
+		}
+		var err error
+		if scopes, err = parseScopes(*scopeList); err != nil {
+			return 0, err
+		}
+	}
+	return compare(f.Args(), *acrossOS, scopes, stdout)
+}
+
+// compare loads every NAME=PATH leg, prints the hash table of the outputs of
+// the given scopes and returns 1 at the first file that is missing in a leg or
+// differs between legs. With acrossOS the legs come from different operating
+// systems: every file must still be present in every leg, but only
+// repository-scope results are compared; user- and all-scope results, whose
+// not_assessed rows follow the discovery table of the scanning OS, are marked
+// "per OS" and compared between runs on one OS (scan-engine §5.7, §13.2).
+func compare(args []string, acrossOS bool, scopes map[string]bool, stdout io.Writer) (int, error) {
 	if len(args) < 2 {
 		return 0, errors.New("compare needs at least two legs NAME=PATH")
 	}
@@ -395,7 +477,9 @@ func compare(args []string, stdout io.Writer) (int, error) {
 			return 0, err
 		}
 		for file := range l.sums {
-			all[file] = true
+			if scopes[scopeOf(file)] {
+				all[file] = true
+			}
 		}
 		legs = append(legs, l)
 	}
@@ -404,9 +488,12 @@ func compare(args []string, stdout io.Writer) (int, error) {
 		files = append(files, file)
 	}
 	slices.Sort(files)
+	if len(files) == 0 {
+		return 0, errors.New("compare: no output of the requested scopes in any leg")
+	}
 
 	w := kit.NewPrinter(stdout)
-	first, other := "", 0
+	first, other, skipped := "", 0, 0
 	w.Printf("%-60s", "file")
 	for _, l := range legs {
 		w.Printf(" %-64s", l.name)
@@ -415,19 +502,30 @@ func compare(args []string, stdout io.Writer) (int, error) {
 	for _, file := range files {
 		w.Printf("%-60s", file)
 		result := "identical"
+		onePerOS := acrossOS && scopeOf(file) != "repo"
+		if onePerOS {
+			result = "per OS"
+		}
 		for i, l := range legs {
 			sum := cmp.Or(l.sums[file], "absent")
 			w.Printf(" %-64s", sum)
-			if sum != legs[0].sums[file] || sum == "absent" {
+			if sum == "absent" || !onePerOS && sum != legs[0].sums[file] {
 				result = "DIFFERENT"
 				if first == "" {
 					first, other = file, i
 				}
 			}
 		}
+		if result == "per OS" {
+			skipped++
+		}
 		w.Printf(" %s\n", result)
 	}
 	if first == "" {
+		if skipped > 0 {
+			w.Printf("determinism: %d files identical in %d legs; %d user- and all-scope files present in every leg, compared on each OS only\n", len(files)-skipped, len(legs), skipped)
+			return 0, w.Err()
+		}
 		w.Printf("determinism: %d files identical in %d legs\n", len(files), len(legs))
 		return 0, w.Err()
 	}
@@ -436,13 +534,20 @@ func compare(args []string, stdout io.Writer) (int, error) {
 	}
 	w.Printf("determinism: first difference: %s (fixture %s) between %s and %s\n", first,
 		strings.TrimSuffix(first, path.Ext(first)), legs[0].name, legs[other].name)
+	_, have0 := legs[0].files[first]
+	_, haveOther := legs[other].files[first]
+	if !have0 || !haveOther {
+		w.Printf("determinism: %s is compared by hash only (a pack carries no %s content); scan the fixture on both systems to see the difference\n", first, hashOnlyExt)
+		return kit.ExitViolation, w.Err()
+	}
 	w.Printf("%s", unifiedDiff(legs[0].name+"/"+first, legs[other].name+"/"+first, legs[0].files[first], legs[other].files[first]))
 	return kit.ExitViolation, w.Err()
 }
 
-// pack writes the base64 of a gzip tar of SHA256SUMS and the files it lists
-// as GitHub step outputs pack_1 to pack_<packChunks>, at most chunkBytes each:
-// a job output holds at most 1 MB, and one environment variable of the
+// pack writes the base64 of a gzip tar of SHA256SUMS and the files it lists,
+// except the hashOnlyExt files whose hashes SHA256SUMS records, as GitHub step
+// outputs pack_1 to pack_<packChunks>, at most chunkBytes each: the outputs of
+// a job hold at most 1 MiB in UTF-16, and one environment variable of the
 // comparing job at most 128 KiB on Linux. The comparing job concatenates them.
 func pack(dir string, stdout io.Writer) error {
 	l, err := loadLeg(dir, dir)
@@ -454,6 +559,7 @@ func pack(dir string, stdout io.Writer) error {
 	zw := gzip.NewWriter(enc)
 	tw := tar.NewWriter(zw)
 	names := append([]string{sumsFile}, slices.Sorted(maps.Keys(l.sums))...)
+	names = slices.DeleteFunc(names, func(n string) bool { return strings.HasSuffix(n, hashOnlyExt) })
 	for _, name := range names {
 		data := l.files[name]
 		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: int64(len(data))}); err != nil {

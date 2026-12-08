@@ -10,6 +10,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -23,7 +25,8 @@ import (
 // are compared by SHA-256. It lives in package cli because rule R5 forbids
 // internal/scan/* (tests included) from importing internal/cli. The real clock
 // is confined to the CLI entry point; --today fixes the semantic date and
-// --deterministic removes timing and host facts from the output.
+// --deterministic removes timing and host facts, run.os included, from the
+// output; without it run.os names the operating system.
 func TestDeterministicCLITwoRoots(t *testing.T) {
 	t.Parallel()
 
@@ -62,7 +65,7 @@ func TestDeterministicCLITwoRoots(t *testing.T) {
 			t.Fatal("expected a deterministic result with findings")
 		}
 
-		for _, field := range []string{"started_at", "finished_at", "duration_ms", "host", "roots"} {
+		for _, field := range []string{"started_at", "finished_at", "duration_ms", "host", "roots", "os"} {
 			if _, ok := v.Run[field]; ok {
 				t.Errorf("CLI emitted run.%s", field)
 			}
@@ -81,4 +84,22 @@ func TestDeterministicCLITwoRoots(t *testing.T) {
 	}
 
 	t.Logf("CLI SHA-256 (both checkouts): %s", sums[0])
+
+	var stdout, stderr bytes.Buffer
+
+	args := []string{"scan", dirs[0], "--format", "json", "--fail-on", "none", "--today", "2027-01-15"}
+	if code := cli.Run(context.Background(), args, &stdout, &stderr, cli.Build{Version: "0.1.0"}); code != cli.ExitOK {
+		t.Fatalf("CLI exit %d: %s", code, stderr.String())
+	}
+
+	var v struct {
+		Run map[string]any `json:"run"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &v); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+
+	if want := runtime.GOOS; slices.Contains([]string{"darwin", "linux", "windows"}, want) && v.Run["os"] != want {
+		t.Errorf("run.os without --deterministic = %v, want %s", v.Run["os"], want)
+	}
 }

@@ -232,9 +232,10 @@ set +e
 self=$?
 set -e
 check "self-scan: exit 0 with --fail-on low" [ "$self" -eq 0 ]
-check "self-scan: no SCN-604 or SCN-606" sh -c '! grep -qE "SCN-60[46]" "$1"' sh "$work/self.json"
-# The scanner does not read composite action.yml files yet and SCN-604 does not exist, so the two
-# checks above cannot fail today; section 8 and the injection cases of section 10 carry the rule.
+check "self-scan: no SCN-604 or SCN-606" sh -c '! grep -qE "\"rule_id\": *\"SCN-60[46]\"" "$1"' sh "$work/self.json"
+# Only rule_id fields count: coverage lists every rule id of its ASI category, findings or not.
+# The scanner does not read composite action.yml files yet, so section 8 and the injection cases
+# of section 10 carry SCN-604 for this action.
 
 # 10. The composite action: every step of action.yml through test/run_action.sh, with the install
 # stub of copy_action. A high finding at the default fail-on fails the last step with exit code 1.

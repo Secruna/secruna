@@ -6,11 +6,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -138,6 +141,167 @@ func TestPackRoundTrip(t *testing.T) {
 	}
 }
 
+// TestPackComparesSARIFByHash: a pack carries no SARIF content, yet a SARIF
+// file that differs from the packed leg's recorded hash still fails.
+func TestPackComparesSARIFByHash(t *testing.T) {
+	bin := fakeBinary(t, "stable")
+	a := scanLeg(t, bin, t.TempDir())
+	code, packed := runTool(t.Context(), "pack", a)
+	if code != 0 {
+		t.Fatalf("pack exit %d: %s", code, packed)
+	}
+	var joined strings.Builder
+	for _, line := range strings.Split(strings.TrimSuffix(packed, "\n"), "\n") {
+		_, value, _ := strings.Cut(line, "=")
+		joined.WriteString(value)
+	}
+	file := filepath.Join(t.TempDir(), "leg.b64")
+	if err := os.WriteFile(file, []byte(joined.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files, err := unpack(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name := range files {
+		if strings.HasSuffix(name, hashOnlyExt) {
+			t.Errorf("the pack carries %s", name)
+		}
+	}
+
+	// b differs from a only in one SARIF file, with SHA256SUMS updated.
+	b := scanLeg(t, bin, t.TempDir())
+	sarif := filepath.Join(b, "corpus", "one.sarif")
+	old, err := os.ReadFile(sarif)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := append(old, ' ')
+	if err := os.WriteFile(sarif, changed, 0o600); err != nil { //nolint:gosec // G703: a file of the test's own temp leg
+		t.Fatal(err)
+	}
+	sums, err := os.ReadFile(filepath.Join(b, sumsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldSum, newSum := sha256.Sum256(old), sha256.Sum256(changed)
+	sums = bytes.Replace(sums, []byte(hex.EncodeToString(oldSum[:])+"  corpus/one.sarif"), []byte(hex.EncodeToString(newSum[:])+"  corpus/one.sarif"), 1)
+	if err := os.WriteFile(filepath.Join(b, sumsFile), sums, 0o600); err != nil { //nolint:gosec // G703: a file of the test's own temp leg
+		t.Fatal(err)
+	}
+	code, log := runTool(t.Context(), "compare", "dir="+b, "packed="+file)
+	if code != 1 || !strings.Contains(log, "first difference: corpus/one.sarif") || !strings.Contains(log, "compared by hash only") {
+		t.Fatalf("compare exit %d, want 1 naming corpus/one.sarif by hash:\n%s", code, log)
+	}
+}
+
+// rewrite changes one output of a leg and records its new hash in SHA256SUMS,
+// as a scan on another OS would.
+func rewrite(t *testing.T, leg, file string) {
+	t.Helper()
+	name := filepath.Join(leg, filepath.FromSlash(file))
+	old, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := append(slices.Clone(old), ' ')
+	if err := os.WriteFile(name, changed, 0o600); err != nil { //nolint:gosec // G703: a file of the test's own temp leg
+		t.Fatal(err)
+	}
+	sums, err := os.ReadFile(filepath.Join(leg, sumsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldSum, newSum := sha256.Sum256(old), sha256.Sum256(changed)
+	sums = bytes.Replace(sums, []byte(hex.EncodeToString(oldSum[:])+"  "+file+"\n"), []byte(hex.EncodeToString(newSum[:])+"  "+file+"\n"), 1)
+	if err := os.WriteFile(filepath.Join(leg, sumsFile), sums, 0o600); err != nil { //nolint:gosec // G703: a file of the test's own temp leg
+		t.Fatal(err)
+	}
+}
+
+// TestCompareAcrossOS: across operating systems, user- and all-scope results
+// may differ but must be present in every leg; repository-scope results must
+// still be identical, and without -across-os every difference fails.
+func TestCompareAcrossOS(t *testing.T) {
+	bin := fakeBinary(t, "stable")
+	a := scanLeg(t, bin, t.TempDir())
+
+	userOnly := scanLeg(t, bin, t.TempDir())
+	for _, file := range []string{"corpus/one.user.json", "corpus/one.all.json", "corpus/one.all.sarif", "rules/SCN-900.tests/useronly.user.sarif"} {
+		rewrite(t, userOnly, file)
+	}
+	code, log := runTool(t.Context(), "compare", "-across-os", "linux="+a, "windows="+userOnly)
+	if code != 0 || !strings.Contains(log, "per OS") || !strings.Contains(log, "compared on each OS only") {
+		t.Fatalf("user- and all-scope differences across OSes: exit %d, want 0 with per-OS rows:\n%s", code, log)
+	}
+	if code, log := runTool(t.Context(), "compare", "first="+a, "second="+userOnly); code != 1 || !strings.Contains(log, "first difference: corpus/one.all.json") {
+		t.Fatalf("the same differences on one OS: exit %d, want 1 naming corpus/one.all.json:\n%s", code, log)
+	}
+
+	repo := scanLeg(t, bin, t.TempDir())
+	rewrite(t, repo, "corpus/one.json")
+	if code, log := runTool(t.Context(), "compare", "-across-os", "linux="+a, "macos="+repo); code != 1 || !strings.Contains(log, "first difference: corpus/one.json") {
+		t.Fatalf("a repository-scope difference across OSes: exit %d, want 1 naming corpus/one.json:\n%s", code, log)
+	}
+
+	missing := scanLeg(t, bin, t.TempDir())
+	if err := os.Remove(filepath.Join(missing, "corpus", "one.user.json")); err != nil {
+		t.Fatal(err)
+	}
+	sums, err := os.ReadFile(filepath.Join(missing, sumsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	for _, line := range strings.SplitAfter(string(sums), "\n") {
+		if !strings.HasSuffix(line, "  corpus/one.user.json\n") {
+			kept = append(kept, line)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(missing, sumsFile), []byte(strings.Join(kept, "")), 0o600); err != nil { //nolint:gosec // G703: a file of the test's own temp leg
+		t.Fatal(err)
+	}
+	if code, log := runTool(t.Context(), "compare", "-across-os", "linux="+a, "macos="+missing); code != 1 || !strings.Contains(log, "first difference: corpus/one.user.json") {
+		t.Fatalf("a user-scope result absent on one OS: exit %d, want 1 naming corpus/one.user.json:\n%s", code, log)
+	}
+}
+
+// TestScopes: -scopes user,all scans only those outputs, and compare -scopes
+// user,all compares such a leg with a full leg on those outputs alone.
+func TestScopes(t *testing.T) {
+	bin := fakeBinary(t, "stable")
+	full := scanLeg(t, bin, t.TempDir())
+	part := filepath.Join(t.TempDir(), "out")
+	if code, log := runTool(t.Context(), "scan", "-scopes", "user,all", "-bin", bin, "-root", "testdata/root", "-work", filepath.Join(t.TempDir(), "w"), "-out", part); code != 0 {
+		t.Fatalf("scan -scopes user,all exit %d:\n%s", code, log)
+	}
+	sums, err := os.ReadFile(filepath.Join(part, sumsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(sums)), "\n") {
+		if _, file, _ := strings.Cut(line, "  "); scopeOf(file) == "repo" {
+			t.Errorf("scan -scopes user,all wrote %s", file)
+		}
+	}
+	code, log := runTool(t.Context(), "compare", "-scopes", "user,all", "first="+full, "second="+part)
+	if code != 0 || strings.Contains(log, "corpus/one.json ") {
+		t.Fatalf("compare -scopes user,all exit %d, want 0 without repository rows:\n%s", code, log)
+	}
+	if code, log := runTool(t.Context(), "compare", "first="+full, "second="+part); code != 1 {
+		t.Fatalf("compare of all scopes with a partial leg: exit %d, want 1:\n%s", code, log)
+	}
+	for name, args := range map[string][]string{
+		"unknown scope":         {"scan", "-scopes", "org", "-bin", bin, "-root", "testdata/root", "-work", t.TempDir(), "-out", t.TempDir()},
+		"repeated scope":        {"compare", "-scopes", "user,user", "first=" + full, "second=" + part},
+		"across-os with scopes": {"compare", "-across-os", "-scopes", "repo", "first=" + full, "second=" + part},
+	} {
+		if code, log := runTool(t.Context(), args...); code == 0 {
+			t.Errorf("%s: exit 0, want non-zero:\n%s", name, log)
+		}
+	}
+}
+
 // TestFailsClosed: a failing scanner, too few legs, an empty or missing leg,
 // a file missing in one leg, a file that does not match its recorded hash and
 // an unreadable pack never pass.
@@ -179,6 +343,7 @@ func TestFailsClosed(t *testing.T) {
 		"fewer files":        {"compare", "a=" + a, "b=" + unrecorded},
 		"garbage pack":       {"compare", "a=" + a, "b=" + garbage},
 		"unknown command":    {"frobnicate"},
+		"across-os, one leg": {"compare", "-across-os", "a=" + a},
 		"pack without a dir": {"pack"},
 	} {
 		if code, log := runTool(ctx, args...); code == 0 {
@@ -369,5 +534,17 @@ func TestFixtureScopeNameCollision(t *testing.T) {
 	}
 	if _, _, err := fixtures(root); err == nil {
 		t.Fatal("ambiguous scope names silently omit a fixture")
+	}
+
+	// A repository-only fixture named like a scope output would be compared
+	// as a user- or all-scope result across OSes.
+	for _, name := range []string{"two.user", "two.all"} {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, "testdata", "fixtures", "corpus", name, "tree"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := fixtures(root); err == nil {
+			t.Errorf("fixture %s accepted", name)
+		}
 	}
 }

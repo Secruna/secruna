@@ -63,8 +63,11 @@ func TestWindowsSmoke(t *testing.T) {
 				copyFixtureTree(t, roamingFixture, filepath.Join(profile, "AppData", "Roaming"))
 			}
 
-			// SCN-401 is high at the default --fail-on high: exit 1.
-			res := decodeSmoke(t, "--scope user", runSmoke(t, bin, work, env, "scan", "--scope", "user", "--output", "json"), 1)
+			// SCN-401 ships with confidence low, which never counts for
+			// --fail-on (scan-rules-catalogue); SCN-502 is medium with
+			// confidence high, so --fail-on medium exits 1 on the profile.
+			args := []string{"scan", "--scope", "user", "--fail-on", "medium", "--output", "json"}
+			res := decodeSmoke(t, "--scope user", runSmoke(t, bin, work, env, args...), 1)
 
 			// Only the profile's findings are compared: machine-scope files of
 			// the runner (C:\Program Files, C:\ProgramData) are not the fixture.

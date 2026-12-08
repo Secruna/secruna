@@ -18,6 +18,10 @@ the precision table, the performance measurements and the known gaps.
 - `secruna scan`: reads agent, MCP and workflow configuration and reports risky settings with the 46 rules of the
   Scan v0.1 catalogue, in table, Markdown, JSON and SARIF output.
 - `secruna rules list` and `secruna rules show` print the rule catalogue offline.
+- `secruna scan --deterministic` omits timestamps, host paths and `run.os`: a repository-scope JSON or SARIF result
+  is byte-identical on Linux, macOS and Windows. User- and all-scope results are byte-identical only on the same
+  operating system, because their not-assessed rows follow that system's discovery table. Without the flag the
+  result names the operating system in `run.os`.
 - Repository skeleton: the layout of tech-stack §3 (design notes, private), the pinned toolchain, the `make` gates,
   the repository checks under `tools/repo-checks`, and workflow definitions.
 - `secruna guard status --limits` prints Guard's stated limits; `docs/public/guard-limits.md` carries the same text.
