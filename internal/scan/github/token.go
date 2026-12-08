@@ -4,6 +4,7 @@
 package github
 
 import (
+	"bytes"
 	"errors"
 	"net/http"
 	"strings"
@@ -18,8 +19,8 @@ const maxRedirects = 5
 
 // writeWarning is the text of the read-only warning. It repeats nothing of
 // the answer that caused it.
-const writeWarning = "the GitHub token has scopes that allow writing; " +
-	"read-only access to repository metadata and contents is sufficient for the scan"
+const writeWarning = "the GitHub token has scopes beyond reading repository metadata and contents; " +
+	"a read-only token with Metadata and Contents read is sufficient for the scan"
 
 // Errors of the token and of the host restriction.
 var (
@@ -34,10 +35,11 @@ var (
 )
 
 // credential keeps the token inside a function value, where formatting
-// verbs, encoders and reflection cannot read it. Its only use is to set the
-// Authorization header of a request.
+// verbs, encoders and reflection cannot read it. Its uses are to set the
+// Authorization header of a request and to tell whether data holds it.
 type credential struct {
 	set func(http.Header)
+	in  func([]byte) bool
 }
 
 // readToken reads the token from the variable name (DefaultEnv when
@@ -56,16 +58,20 @@ func readToken(lookup func(string) (string, bool), name string) (credential, err
 		return credential{}, ErrToken
 	}
 
-	return credential{set: func(h http.Header) { h.Set("Authorization", "Bearer "+v) }}, nil
+	return credential{
+		set: func(h http.Header) { h.Set("Authorization", "Bearer "+v) },
+		in:  func(b []byte) bool { return bytes.Contains(b, []byte(v)) },
+	}, nil
 }
 
-// writeScopes reports whether the X-OAuth-Scopes header of an answer lists
-// a scope that grants more than reading: any scope outside "read:...".
-// GitHub sends the header for classic tokens only; without it nothing is
-// known and nothing is reported.
-func writeScopes(h http.Header) bool {
+// broadScopes reports whether the X-OAuth-Scopes header of an answer lists
+// any scope. No classic scope is limited to reading repository metadata and
+// contents: "repo" and "public_repo" allow writing, "read:org" and the
+// other "read:..." scopes read more. GitHub sends the header for classic
+// tokens only; without it nothing is known and nothing is reported.
+func broadScopes(h http.Header) bool {
 	for s := range strings.SplitSeq(h.Get("X-OAuth-Scopes"), ",") {
-		if s = strings.TrimSpace(s); s != "" && !strings.HasPrefix(s, "read:") {
+		if strings.TrimSpace(s) != "" {
 			return true
 		}
 	}

@@ -5,6 +5,7 @@ package github_test
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -110,14 +111,21 @@ func TestTokenComesOnlyFromTheNamedVariable(t *testing.T) {
 }
 
 // hostile makes the answers a token could leak through: the write scopes of
-// a classic token on every answer, and for the two named repositories an
-// error answer and a successful, cacheable tree that both repeat the
-// Authorization header.
+// a classic token on every answer; for example-002 a 500 and for
+// example-004 a 403 that repeat the Authorization header; and for
+// example-003 a successful, cacheable tree (200 with an ETag) whose body
+// repeats it.
 func hostile(next http.Handler) http.Handler {
+	echo := rewriting(next, func(r *http.Request, body []byte) []byte {
+		return bytes.Replace(body, []byte("{"), []byte(`{"echo":"`+r.Header.Get("Authorization")+`",`), 1)
+	})
+
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-OAuth-Scopes", "repo, read:org")
 
 		switch {
+		case strings.Contains(r.URL.Path, "/example-003/git/trees/"):
+			echo.ServeHTTP(w, r)
 		case strings.Contains(r.URL.Path, "/example-002/git/trees/"):
 			w.Header().Set("X-Echo", r.Header.Get("Authorization"))
 			http.Error(w, "bad credentials: "+r.Header.Get("Authorization"), http.StatusInternalServerError)
@@ -127,6 +135,25 @@ func hostile(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		}
 	})
+}
+
+// holdsMarker reports whether data holds the marker as it is or in base64,
+// the form of a byte slice in JSON, at any of the three alignments.
+func holdsMarker(data []byte) bool {
+	if bytes.Contains(data, []byte(marker)) {
+		return true
+	}
+
+	for i := range 3 {
+		n := i + len(marker)
+		enc := base64.StdEncoding.EncodeToString(append(make([]byte, i), marker...))
+
+		if bytes.Contains(data, []byte(enc[(i*4+2)/3:n/3*4])) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // TestMarkerTokenInNoOutput is the marker test of SEC-20 for everything
@@ -178,7 +205,7 @@ func TestMarkerTokenInNoOutput(t *testing.T) {
 			return err
 		}
 
-		if bytes.Contains(data, []byte(marker)) || strings.Contains(p, marker) {
+		if holdsMarker(data) || strings.Contains(p, marker) {
 			t.Errorf("file %s holds the token", p)
 		}
 
@@ -221,8 +248,9 @@ func scopes(header string) func(http.Handler) http.Handler {
 }
 
 // TestWriteScopesWarnOncePerRun checks the read-only warning: a token whose
-// answers report a scope that grants more than reading produces the
-// read-only warning once per run, however many answers repeat it.
+// answers report any scope, so more than reading repository metadata and
+// contents, produces the read-only warning once per run, however many
+// answers repeat it.
 func TestWriteScopesWarnOncePerRun(t *testing.T) {
 	t.Parallel()
 
@@ -234,7 +262,8 @@ func TestWriteScopesWarnOncePerRun(t *testing.T) {
 		{"read:org, repo, workflow", true},
 		{"read:org,write:packages", true},
 		{"public_repo", true},
-		{"read:org, read:user", false},
+		{"read:org, read:user", true},
+		{"read:org", true},
 		{"", false},
 		{"-", false},
 	} {

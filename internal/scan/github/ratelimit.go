@@ -108,10 +108,13 @@ func (l *limiter) acquire(ctx context.Context, resource string) error {
 	}
 }
 
-// release ends a request and records the rate-limit headers of its answer;
-// h is nil when there was none. Within a window the count only falls, so an
-// answer that arrives late cannot raise it.
-func (l *limiter) release(resource string, h http.Header) {
+// release ends a request, records the rate-limit headers of its answer (h
+// is nil when there was none) and stops every request for pause from now,
+// all before a waiting request wakes. Within a window the count only falls,
+// so an answer that arrives late cannot raise it. An answer with another
+// reset replaces what is known, so that one far-future reset cannot hide
+// the real budget.
+func (l *limiter) release(resource string, h http.Header, pause time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -122,22 +125,16 @@ func (l *limiter) release(resource string, h http.Header) {
 	sec, err2 := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64)
 
 	if reset := time.Unix(sec, 0); err1 == nil && err2 == nil && remaining >= 0 &&
-		(!b.known || reset.After(b.reset) || (reset.Equal(b.reset) && remaining < b.remaining)) {
+		(!b.known || !reset.Equal(b.reset) || remaining < b.remaining) {
 		b.known, b.remaining, b.reset = true, remaining, reset
+	}
+
+	if until := l.now().Add(pause); pause > 0 && until.After(l.paused) {
+		l.paused = until
 	}
 
 	close(l.changed)
 	l.changed = make(chan struct{})
-}
-
-// pause stops every request for d from now.
-func (l *limiter) pause(d time.Duration) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	if until := l.now().Add(d); until.After(l.paused) {
-		l.paused = until
-	}
 }
 
 // send performs one request under the rate-limit rules and returns the
@@ -152,9 +149,9 @@ func (c *Client) send(ctx context.Context, ep endpoint, limit int64, build func(
 		}
 
 		status, header, body, err := c.once(ep, limit, build)
-		c.lim.release(ep.resource(), header)
-
 		if err != nil || (status != http.StatusForbidden && status != http.StatusTooManyRequests) {
+			c.lim.release(ep.resource(), header, 0)
+
 			return status, header, body, err
 		}
 
@@ -164,10 +161,12 @@ func (c *Client) send(ctx context.Context, ep endpoint, limit int64, build func(
 		}
 
 		if attempt == maxRetries || wait > maxWait {
+			c.lim.release(ep.resource(), header, 0)
+
 			return 0, nil, nil, ErrRateLimited
 		}
 
-		c.lim.pause(wait)
+		c.lim.release(ep.resource(), header, wait)
 	}
 }
 
@@ -196,7 +195,7 @@ func (c *Client) once(ep endpoint, limit int64, build func() (*http.Request, err
 
 	defer func() { _ = res.Body.Close() }()
 
-	if writeScopes(res.Header) && c.warned.CompareAndSwap(false, true) && c.warn != nil {
+	if broadScopes(res.Header) && c.warned.CompareAndSwap(false, true) && c.warn != nil {
 		c.warn(writeWarning) // once per client, so once per run
 	}
 

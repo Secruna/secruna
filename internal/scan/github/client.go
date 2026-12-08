@@ -97,6 +97,7 @@ type Client struct {
 	rest, graphql string // base address of REST, address of GraphQL
 	host          string
 	cacheDir      string
+	cred          credential
 	http          *http.Client
 	lim           *limiter
 	warn          func(string)
@@ -144,7 +145,7 @@ func New(cfg Config) (*Client, error) {
 	g := guarded{host: u.Host, cred: cred, next: cfg.Transport}
 	c := &Client{
 		rest: "https://" + u.Host + p, graphql: "https://" + u.Host + "/graphql", host: u.Host,
-		cacheDir: cfg.CacheDir, warn: cfg.Warn, slots: make(chan struct{}, maxInFlight),
+		cacheDir: cfg.CacheDir, cred: cred, warn: cfg.Warn, slots: make(chan struct{}, maxInFlight),
 		http: &http.Client{Transport: g, CheckRedirect: g.checkRedirect, Timeout: requestTimeout},
 		lim:  newLimiter(cfg.Now, cfg.Sleep),
 	}
@@ -256,7 +257,8 @@ func (c *Client) get(ctx context.Context, ep endpoint, u, accept string, limit i
 
 	link := header.Get("Link")
 
-	if etag := header.Get("ETag"); caching && etag != "" {
+	// An answer that repeats the token is used but never stored.
+	if etag := header.Get("ETag"); caching && etag != "" && !c.cred.in(body) && !c.cred.in([]byte(etag+"\n"+link)) {
 		if data, err := json.Marshal(cached{ETag: etag, Link: link, Body: body}); err == nil {
 			_ = root.WriteFile(name, data, 0o600)
 		}
