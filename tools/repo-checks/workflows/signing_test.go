@@ -108,7 +108,7 @@ func callerAllowed() []string { return []string{"secruna/release-workflows"} }
 func TestSigningWorkflowAndItsCallerAreAccepted(t *testing.T) {
 	t.Parallel()
 
-	if got := workflows.Check(signingFile, goodSigner, nil); len(got) != 0 {
+	if got := workflows.CheckSigning(signingFile, goodSigner, nil); len(got) != 0 {
 		t.Errorf("the signing workflow: violations = %v, want none", got)
 	}
 
@@ -146,8 +146,13 @@ func TestSigningWorkflowRulesReportEachDefect(t *testing.T) {
 				t.Fatalf("the designed workflow does not contain %q", tc.old)
 			}
 
+			check := workflows.Check
+			if tc.file == signingFile {
+				check = workflows.CheckSigning
+			}
+
 			broken := strings.Replace(tc.content, tc.old, tc.replacement, 1)
-			if got := rulesOf(workflows.Check(tc.file, broken, callerAllowed())); !slices.Contains(got, tc.rule) {
+			if got := rulesOf(check(tc.file, broken, callerAllowed())); !slices.Contains(got, tc.rule) {
 				t.Fatalf("rules = %q, want %q among them", got, tc.rule)
 			}
 		})

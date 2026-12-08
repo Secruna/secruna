@@ -138,8 +138,21 @@ func AllowedActions(policy string) []string {
 // whether pull_request_target is permitted (privilegedWorkflows) and whether
 // the workflow is a release or deployment workflow (rule W7). The release
 // rules W11, W13 and W14 apply to release.yml and to the workflow that signs
-// (signingWorkflow), whatever its file name.
+// (signingWorkflow), whatever its file name. Check is the check of a product
+// repository: no workflow other than release.yml names the environment
+// release there (rule W12); CheckSigning is the check of the signing tree.
 func Check(file, content string, allowed []string) []Violation {
+	return check(file, content, allowed, false)
+}
+
+// CheckSigning is Check for a file of the tree of secruna/release-workflows,
+// whose every workflow starts only when it is called (ReusableTree): there the
+// workflow that signs may name the environment release itself (rule W12).
+func CheckSigning(file, content string, allowed []string) []Violation {
+	return check(file, content, allowed, true)
+}
+
+func check(file, content string, allowed []string, signingTree bool) []Violation {
 	var (
 		violations     []Violation
 		hasPermissions bool
@@ -227,7 +240,9 @@ func Check(file, content string, allowed []string) []Violation {
 		checkTrustAnchor(runs, report)
 	}
 
-	checkEnvironment(lines, inBlock, onLines, base, signer, report)
+	// Only in the tree of secruna/release-workflows may the workflow that signs name the
+	// environment release; in the product repository a called workflow that names it is refused.
+	checkEnvironment(lines, inBlock, onLines, base, signingTree && signer, report)
 
 	if !hasPermissions {
 		report(1, RulePermissions, "the workflow must declare 'permissions: {}' at top level")
@@ -1073,8 +1088,9 @@ var (
 // §5.4): no job that a pull request starts can read a secret of the
 // environment release. In every workflow an environment: key carries one
 // literal name on its line, so that the check can read it; the name release
-// (in any letter case) appears only in release.yml and in the workflow that
-// signs, which starts only when it is called; and release.yml starts
+// (in any letter case) appears only in release.yml and, in the tree of
+// secruna/release-workflows only (signer), in the workflow that signs, which
+// starts only when it is called; and release.yml starts
 // only on a push limited to tags and on workflow_dispatch, written as a block
 // mapping indented by two spaces. Anything else is a violation.
 func checkEnvironment(lines []string, inBlock, onLines map[int]bool, base string, signer bool, report func(line int, rule, text string)) {
@@ -1251,17 +1267,27 @@ func run(root string) (violations []Violation, files, actions int, err error) {
 		return nil, 0, 0, err
 	}
 
-	for _, name := range names {
+	contents := make([]string, len(names))
+	reusable := true
+
+	for index, name := range names {
 		content, err := os.ReadFile(name)
 		if err != nil {
 			return nil, 0, 0, fmt.Errorf("%w: %w", errNothingToCheck, err)
 		}
 
+		contents[index] = string(content)
+		lines := strings.Split(contents[index], "\n")
+		reusable = reusable && calledOnly(lines, triggerLines(lines))
+	}
+
+	for index, name := range names {
+		content := contents[index]
 		file := ".github/workflows/" + filepath.Base(name)
-		violations = append(violations, Check(file, string(content), allowed)...)
+		violations = append(violations, check(file, content, allowed, reusable)...)
 
 		if filepath.Base(name) == "release.yml" {
-			violations = append(violations, CheckCaller(file, string(content))...)
+			violations = append(violations, CheckCaller(file, content)...)
 		}
 	}
 

@@ -226,7 +226,7 @@ func TestRemovingEveryPublicGuardIsRefused(t *testing.T) {
 		start := offset + next
 		broken := text[:start] + "if: success()" + text[start+len(guard):]
 		refused := false
-		for _, v := range workflows.Check(signingFile, broken, nil) {
+		for _, v := range workflows.CheckSigning(signingFile, broken, nil) {
 			refused = refused || strings.HasPrefix(v.Rule, "W13 ")
 		}
 		// The public preflight and draft are guarded for mode selection, not public egress.
