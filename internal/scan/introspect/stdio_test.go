@@ -41,10 +41,13 @@ type fakeHost struct {
 	onPath map[string]string          // program name → absolute path
 	serve  func(method string) answer // nil: the legacy server of legacyServer
 	fail   error                      // what Start returns instead of a container
-	mu     sync.Mutex
-	looked []string
-	calls  [][]string // path and arguments of every Start and Run, in order
-	procs  []*fakeProc
+	// killErr is what the kill returns; with hangKill the kill returns only when its context ends.
+	killErr  error
+	hangKill bool
+	mu       sync.Mutex
+	looked   []string
+	calls    [][]string // path and arguments of every Start and Run, in order
+	procs    []*fakeProc
 }
 
 func (h *fakeHost) LookPath(name string) (string, error) {
@@ -71,12 +74,21 @@ func (h *fakeHost) Start(_ context.Context, path string, args []string) (io.Read
 	return p, nil
 }
 
-// Run records the call; "kill" ends every started container, as the runtime would.
-func (h *fakeHost) Run(_ context.Context, path string, args []string) error {
+// Run records the call; "kill" ends every started container, as the runtime would, unless
+// the test makes it fail or hang.
+func (h *fakeHost) Run(ctx context.Context, path string, args []string) error {
 	h.mu.Lock()
 	h.calls = append(h.calls, append([]string{path}, args...))
 	procs := h.procs
 	h.mu.Unlock()
+	if h.hangKill {
+		<-ctx.Done()
+
+		return ctx.Err()
+	}
+	if h.killErr != nil {
+		return h.killErr
+	}
 	for _, p := range procs {
 		_ = p.Close()
 	}
@@ -343,6 +355,7 @@ func TestStdioUnavailable(t *testing.T) {
 		{"absolute host path", stdioTarget(t, "npx", "-y", "@acme/server", "/home/alice/notes"), "bridge", DetailHostPath},
 		{"home path", stdioTarget(t, "uvx", "acme-server", "--dir=~/notes"), "bridge", DetailHostPath},
 		{"relative host path", stdioTarget(t, "npx", "-y", "@acme/server", "./data"), "bridge", DetailHostPath},
+		{"host path after a colon", stdioTarget(t, "npx", "-y", "@acme/server", "--dir:/srv/data"), "bridge", DetailHostPath},
 		{"home path for a container", stdioTarget(t, "docker", "run", "acme/files:1.0", "~/notes"), "", DetailHostPath},
 		{"launcher without a pinned image", stdioTarget(t, "pipx", "run", "acme-server"), "bridge", DetailNoImage},
 		{"launcher that is not in the image list", stdioTarget(t, "bunx", "@acme/server"), "bridge", DetailNoImage},
@@ -479,7 +492,7 @@ func TestStdioTimeouts(t *testing.T) {
 	}{
 		{"no answer within the start limit", "server/discover", []time.Duration{60 * time.Second}, false, DetailStartLimit},
 		{"hangs after the handshake", "tools/list", []time.Duration{60 * time.Second, 90 * time.Second}, false, DetailTimeLimit},
-		{"caller cancels", "tools/list", nil, true, DetailTimeLimit},
+		{"caller cancels", "tools/list", nil, true, DetailCanceled},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -571,15 +584,18 @@ func TestSandboxNetwork(t *testing.T) {
 
 	for _, c := range []struct {
 		network string
+		command []string
 		flags   []string
-		arg     string
+		arg     string // "" when nothing is started
 	}{
-		{"", []string{}, "none"},
-		{"none", []string{}, "none"},
-		{"bridge", []string{"--sandbox-network=bridge"}, "bridge"},
+		{"", []string{"npx", "-y", "@acme/server"}, []string{}, ""},
+		{"none", []string{"docker", "run", "acme/files:1.0"}, []string{}, "none"},
+		{"bridge", []string{"npx", "-y", "@acme/server"}, []string{"--sandbox-network=bridge"}, "bridge"},
+		// the bridge is for package launchers that download; a server's own image gets none
+		{"bridge", []string{"docker", "run", "acme/files:1.0"}, []string{"--sandbox-network=bridge"}, "none"},
 	} {
 		h := &fakeHost{}
-		o := stdioOptions(h, stdioTarget(t, "docker", "run", "acme/files:1.0"))
+		o := stdioOptions(h, stdioTarget(t, c.command[0], c.command[1:]...))
 		o.Network = c.network
 		res, err := RunStdio(t.Context(), o)
 		if err != nil {
@@ -588,8 +604,9 @@ func TestSandboxNetwork(t *testing.T) {
 		if diff := cmp.Diff(c.flags, res.Flags); diff != "" {
 			t.Errorf("network %q: flags (-want +got):\n%s", c.network, diff)
 		}
-		if calls := h.recorded(); len(calls) == 0 || calls[0][5] != c.arg {
-			t.Errorf("network %q: programs started = %v", c.network, calls)
+		calls := h.recorded()
+		if c.arg == "" && len(calls) != 0 || c.arg != "" && (len(calls) == 0 || calls[0][5] != c.arg) {
+			t.Errorf("network %q, %v: programs started = %v", c.network, c.command, calls)
 		}
 	}
 
@@ -598,5 +615,53 @@ func TestSandboxNetwork(t *testing.T) {
 	o.Network = "host"
 	if _, err := RunStdio(t.Context(), o); !errors.Is(err, ErrSandboxNetwork) || len(h.recorded()) != 0 {
 		t.Errorf("network host: error = %v, programs started = %v; want ErrSandboxNetwork and none", err, h.recorded())
+	}
+}
+
+// TestStdioKill: the kill of a container has its own time limit, so that a runtime client that
+// hangs cannot hold RunStdio, and a kill that fails or does not end in time is reported, since
+// nothing then confirms that the container stopped. The listing itself is kept.
+func TestStdioKill(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		name string
+		host *fakeHost
+	}{
+		{"kill fails", &fakeHost{killErr: errors.New("no such container")}},
+		{"kill hangs", &fakeHost{hangKill: true}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			clock := newFakeClock()
+			o := stdioOptions(c.host, stdioTarget(t, "docker", "run", "acme/files:1.0"))
+			o.Timeout = clock.Timeout
+			var res StdioResult
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				res, _ = RunStdio(t.Context(), o)
+			}()
+			if c.host.hangKill {
+				asked := []time.Duration{<-clock.asked, <-clock.asked, <-clock.asked}
+				if diff := cmp.Diff([]time.Duration{60 * time.Second, 90 * time.Second, 10 * time.Second}, asked); diff != "" {
+					t.Fatalf("limits (-want +got):\n%s", diff)
+				}
+				clock.fire(10 * time.Second)
+			}
+			<-done
+
+			if len(res.Servers) != 1 || res.Servers[0].Status != StatusIntrospected {
+				t.Errorf("servers = %+v, want introspected", res.Servers)
+			}
+			want := []Diagnostic{{Code: CodeFailed, Class: "warning", Server: "local", Detail: DetailKillFailed}}
+			if diff := cmp.Diff(want, res.Diagnostics); diff != "" {
+				t.Errorf("diagnostics (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff([]string{"/usr/bin/docker run docker.io/acme/files:1.0", "/usr/bin/docker kill"}, res.Executed); diff != "" {
+				t.Errorf("executed (-want +got):\n%s", diff)
+			}
+		})
 	}
 }

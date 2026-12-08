@@ -36,6 +36,8 @@ const (
 	DetailUnsupported  = "launch definition not supported"
 	DetailStartLimit   = "container start time limit exceeded"
 	DetailRuntime      = "container runtime failed"
+	DetailCanceled     = "introspection canceled by the caller"
+	DetailKillFailed   = "container kill failed or timed out"
 )
 
 // StdioTarget is one stdio MCP server of the inventory.
@@ -76,12 +78,14 @@ type StdioResult struct {
 }
 
 // RunStdio introspects the stdio servers of the inventory, one after the other, each inside a
-// container without network, without a host directory and without a variable of the host or
-// of the configuration (scan-engine §8.6). It does nothing unless both flags are set. A
+// container without a host directory and without a variable of the configuration
+// (scan-engine §8.6). The network is none, or bridge for a package launcher when Network is
+// bridge. It does nothing unless both flags are set. A
 // server is never started on the host: without docker or podman RunStdio returns ErrNoRuntime
 // before it looks at a server, and a server that cannot run in a container is recorded as
 // not introspected with an introspection_unavailable diagnostic. A container gets the
-// handshake and tools/list and no other call, and is killed when its time limit passes.
+// handshake and tools/list and no other call, and is killed when its time limit passes; a kill
+// that fails or does not end within 10 s gives a diagnostic of its own (DetailKillFailed).
 func RunStdio(ctx context.Context, o StdioOptions) (StdioResult, error) {
 	res := StdioResult{Servers: []ServerRecord{}, Diagnostics: []Diagnostic{}, Executed: []string{}, Flags: []string{}}
 	if !o.Enabled || !o.AllowExec {
@@ -123,13 +127,14 @@ func RunStdio(ctx context.Context, o StdioOptions) (StdioResult, error) {
 	for _, t := range o.Servers {
 		s := ServerRecord{Name: clip(t.Name), LaunchID: t.LaunchID, Status: StatusNotIntrospected}
 		code := CodeUnavailable
-		image, command, detail := plan(t.Canonical, images, network == "bridge")
+		image, command, net, detail := plan(t.Canonical, images, network == "bridge")
+		killFailed := false
 		if detail == "" {
 			code = CodeFailed
 			name := "secruna-introspect-" + o.NewID()
 			res.Executed = append(res.Executed, runtime+" run "+image)
 			var killed bool
-			s, detail, killed = inContainer(ctx, o, runtime, name, sandboxArgs(podman, name, network, image, command), s)
+			s, detail, killed, killFailed = inContainer(ctx, o, runtime, name, sandboxArgs(podman, name, net, image, command), s)
 			if killed {
 				res.Executed = append(res.Executed, runtime+" kill")
 			}
@@ -140,21 +145,28 @@ func RunStdio(ctx context.Context, o StdioOptions) (StdioResult, error) {
 			s.Reason = detail
 			res.Diagnostics = append(res.Diagnostics, Diagnostic{Code: code, Class: "warning", Server: s.Name, Detail: detail})
 		}
+		if killFailed { // nothing confirms that the container stopped
+			res.Diagnostics = append(res.Diagnostics, Diagnostic{Code: CodeFailed, Class: "warning", Server: s.Name, Detail: DetailKillFailed})
+		}
 		res.Servers = append(res.Servers, s)
 	}
 
 	return res, nil
 }
 
+// killLimit is the time the runtime has to kill a container. It bounds RunStdio when the
+// runtime's client or daemon does not answer.
+const killLimit = 10 * time.Second
+
 // inContainer starts one container, lists the server's tools and kills the container. It
-// returns the record, the detail of a failure or of a doubtful listing ("" for none), and
-// whether the kill was run.
-func inContainer(ctx context.Context, o StdioOptions, runtime, name string, args []string, s ServerRecord) (ServerRecord, string, bool) {
+// returns the record, the detail of a failure or of a doubtful listing ("" for none), whether
+// the kill was run, and whether it failed or did not end within killLimit.
+func inContainer(ctx context.Context, o StdioOptions, runtime, name string, args []string, s ServerRecord) (rec ServerRecord, detail string, killed, killFailed bool) {
 	proc, err := o.Host.Start(ctx, runtime, args)
 	if err != nil {
 		s.Status = StatusFailed
 
-		return s, DetailRuntime, false
+		return s, DetailRuntime, false, false
 	}
 	out := &limitedStream{r: proc}
 	out.left.Store(o.Limits.Bytes)
@@ -194,13 +206,16 @@ func inContainer(ctx context.Context, o StdioOptions, runtime, name string, args
 		case <-total:
 			limit, wait = DetailTimeLimit, false
 		case <-ctx.Done():
-			limit, wait = DetailTimeLimit, false
+			limit, wait = DetailCanceled, false
 		}
 	}
 	// The container is killed in every case: closing its input does not end a server that
-	// hangs, and ending the runtime's client does not end the container.
+	// hangs, and ending the runtime's client does not end the container. The kill has a limit
+	// of its own, so that a runtime that does not answer cannot hold the run.
 	cancel()
-	_ = o.Host.Run(context.WithoutCancel(ctx), runtime, []string{"kill", name})
+	killCtx, stopKill := o.Timeout(context.WithoutCancel(ctx), killLimit)
+	killFailed = o.Host.Run(killCtx, runtime, []string{"kill", name}) != nil
+	stopKill()
 	_ = proc.Close()
 	_ = conn.Close()
 
@@ -209,27 +224,27 @@ func inContainer(ctx context.Context, o StdioOptions, runtime, name string, args
 	case limit != "":
 		<-done
 
-		return s, limit, true
+		return s, limit, true, killFailed
 	case out.over.Load():
-		return s, DetailByteLimit, true
+		return s, DetailByteLimit, true, killFailed
 	case got.err != nil:
-		return s, DetailProtocol, true
+		return s, DetailProtocol, true, killFailed
 	}
 	rec, duplicates, err := record(s.Name, got.l)
 	if err != nil {
-		return s, DetailInvalidTool, true
+		return s, DetailInvalidTool, true, killFailed
 	}
 	rec.Name, rec.LaunchID, rec.Status = s.Name, s.LaunchID, StatusIntrospected
 	switch {
 	case got.l.cut != "":
 		rec.Status, rec.SurfaceHash = StatusTruncated, ""
 
-		return rec, got.l.cut, true
+		return rec, got.l.cut, true, killFailed
 	case duplicates:
-		return rec, mcpid.DuplicateToolName, true
+		return rec, mcpid.DuplicateToolName, true, killFailed
 	}
 
-	return rec, "", true
+	return rec, "", true, killFailed
 }
 
 // limitedStream counts what a container writes against the byte limit.

@@ -172,13 +172,13 @@ func TestContainerSeesNoHost(t *testing.T) {
 	for _, line := range strings.Split(strings.TrimSpace(probe.Mounts), "\n") {
 		// mountinfo: id parent major:minor root mount-point options … - type source options
 		f := strings.Fields(line)
-		if len(f) < 5 {
+		if len(f) < 6 {
 			t.Errorf("mount table line %q cannot be read", line)
 
 			continue
 		}
-		if point := f[4]; point == "/data" || strings.HasPrefix(point, "/data/") || strings.Contains(line, home) {
-			t.Errorf("host directory mounted: %s", line)
+		if point := f[4]; !runtimeMount(point) || strings.Contains(line, home) {
+			t.Errorf("mount that the runtime does not make by itself (a host directory?): %s", line)
 		}
 		if point, opts := f[4], f[5]; point == "/" && !slices.Contains(strings.Split(opts, ","), "ro") {
 			t.Errorf("the root file system is writable: %s", line)
@@ -189,7 +189,25 @@ func TestContainerSeesNoHost(t *testing.T) {
 	}
 }
 
-// TestContainerHangIsKilled: a container whose server never answers is killed when the limit
+// runtimeMount reports whether a mount point is one that docker or podman makes in every
+// container: the image's root, the --tmpfs, the kernel file systems below /proc, /dev and /sys,
+// and the files the runtime writes for name resolution. Any other mount point fails the test,
+// whatever its source, so that a bind mount of any host directory or socket is caught.
+func runtimeMount(point string) bool {
+	switch point {
+	case "/", "/tmp", "/etc/hosts", "/etc/hostname", "/etc/resolv.conf", "/run/.containerenv":
+		return true
+	}
+	for _, kernel := range []string{"/proc", "/dev", "/sys"} {
+		if point == kernel || strings.HasPrefix(point, kernel+"/") {
+			return true
+		}
+	}
+
+	return false
+}
+
+// TestContainerHangIsKilled:a container whose server never answers is killed when the limit
 // passes. The limit is two real seconds here: this test runs a real container.
 func TestContainerHangIsKilled(t *testing.T) {
 	runtimePath := containerRuntime(t)

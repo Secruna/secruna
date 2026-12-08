@@ -147,44 +147,45 @@ type launchObject struct {
 	Args         []string `json:"args"`
 }
 
-// plan decides how a server is started in a container: the image and the command inside it.
-// A server that cannot run there without something of the host has a detail instead, and
-// then nothing is started for it. For docker-run and podman-run the image is the server's
-// own and every configured option is dropped; a package launcher runs in its pinned image.
-func plan(canonical []byte, images map[string]string, bridge bool) (image string, command []string, detail string) {
+// plan decides how a server is started in a container: the image, the command inside it and
+// the network. A server that cannot run there without something of the host has a detail
+// instead, and then nothing is started for it. For docker-run and podman-run the image is the
+// server's own, every configured option is dropped and the network is none: there is nothing
+// to download. A package launcher runs in its pinned image, and only with the bridge network.
+func plan(canonical []byte, images map[string]string, bridge bool) (image string, command []string, network, detail string) {
 	var o launchObject
 	if json.Unmarshal(canonical, &o) != nil || o.T != "stdio" {
-		return "", nil, DetailUnsupported
+		return "", nil, "", DetailUnsupported
 	}
 	container := o.Cmd == "docker-run" || o.Cmd == "podman-run"
 	run := runner(o.Cmd)
 	redacted := func(s string) bool { return strings.Contains(s, "<redacted>") }
 	switch {
 	case !container && run == nil:
-		return "", nil, DetailHostProgram
+		return "", nil, "", DetailHostProgram
 	case slices.ContainsFunc(o.Args, redacted) || redacted(o.Bin) || redacted(o.Pkg):
-		return "", nil, DetailRedacted
+		return "", nil, "", DetailRedacted
 	case slices.ContainsFunc(o.Args, func(a string) bool { return hostPath(a, container) }):
-		return "", nil, DetailHostPath
+		return "", nil, "", DetailHostPath
 	}
 	eco, spec, _ := strings.Cut(o.Pkg, ":")
 	if container {
 		if eco != "oci" || !imageRef(spec) {
-			return "", nil, DetailUnsupported
+			return "", nil, "", DetailUnsupported
 		}
 
-		return spec, o.Args, ""
+		return spec, o.Args, "none", ""
 	}
 	registry := eco == "npm" || eco == "pypi" || eco == "nuget"
 	switch {
 	case eco == "npm-file":
-		return "", nil, DetailLocal
+		return "", nil, "", DetailLocal
 	case !registry || spec == "" || strings.HasPrefix(spec, "-") || o.Bin != "" || len(o.LauncherArgs) > 0:
-		return "", nil, DetailUnsupported
+		return "", nil, "", DetailUnsupported
 	case images[o.Cmd] == "":
-		return "", nil, DetailNoImage
+		return "", nil, "", DetailNoImage
 	case !bridge:
-		return "", nil, DetailNeedsNetwork
+		return "", nil, "", DetailNeedsNetwork
 	}
 	if name, version, ok := strings.Cut(spec, "@"); eco == "pypi" && ok {
 		switch { // the coordinate name@version, written as a requirement again
@@ -197,18 +198,25 @@ func plan(canonical []byte, images map[string]string, bridge bool) (image string
 		}
 	}
 
-	return images[o.Cmd], append(append(run, spec), o.Args...), ""
+	return images[o.Cmd], append(append(run, spec), o.Args...), "bridge", ""
 }
 
-// hostPath reports whether an argument, or its value after "=", names a path of the host. In
-// a container of the server's own image an absolute or relative path is a path of the image,
-// so only the home directory and the repository count there.
+// hostPath reports whether an argument, its value after "=", or the value after ":" of an
+// option ("--dir:/x") names a path of the host. In a container of the server's own image an
+// absolute or relative path is a path of the image, so only the home directory and the
+// repository count there.
 func hostPath(arg string, container bool) bool {
 	if strings.Contains(arg, "<home>") || strings.Contains(arg, "<workspace>") {
 		return true
 	}
-	_, value, _ := strings.Cut(arg, "=")
-	for _, s := range []string{arg, value} {
+	values := []string{arg}
+	if _, v, ok := strings.Cut(arg, "="); ok {
+		values = append(values, v)
+	}
+	if _, v, ok := strings.Cut(arg, ":"); ok && strings.HasPrefix(arg, "-") {
+		values = append(values, v)
+	}
+	for _, s := range values {
 		drive := len(s) > 2 && s[1] == ':' && (s[2] == '/' || s[2] == '\\')
 		prefixed := slices.ContainsFunc([]string{"/", "./", "../", "file:"}, func(p string) bool { return strings.HasPrefix(s, p) })
 		if strings.HasPrefix(s, "~") || !container && (prefixed || drive || s == "." || s == "..") {

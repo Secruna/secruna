@@ -13,8 +13,12 @@
 // tool-description rules, and header values are never recorded.
 //
 // RunStdio introspects stdio servers, each inside a container started by docker or podman
-// without network, without a host directory and without a variable of the host or of the
-// configuration. It returns ErrNoRuntime when neither runtime is found, and records a server
+// without a host directory and without a variable of the configuration. The network is none,
+// or bridge for a package launcher when --sandbox-network bridge is given. The command line
+// sets only HOME; the image's variables and those the runtime sets in every container remain,
+// and the proxy variables that docker and podman would copy from their own configuration are
+// cleared, but other variables a runtime's configuration adds to every container are not.
+// It returns ErrNoRuntime when neither runtime is found, and records a server
 // that would need the host as not introspected. The package starts no program by itself: the
 // caller supplies the Host that does. The scan command does not call Run or RunStdio yet.
 //
