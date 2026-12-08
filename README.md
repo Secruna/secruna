@@ -50,7 +50,8 @@ rehearsal fails.
 
 - The workflow fixes who signs and what is checked before signing. The build steps (`Makefile`,
   `.goreleaser.yaml`) still come from the tagged commit of the calling repository.
-- The workflow reads the variables and the secrets of the environment `release` of the calling repository. How
-  they reach a called workflow is taken from GitHub's documentation and has not been observed in a run.
+- The workflow reads the variables and the secrets of the environment `release` of the calling repository. A job
+  that names the environment sees its secrets only under the names the caller passes (`secrets:` of the calling
+  job, empty there): observed in the first rehearsal, which passed none and saw none.
 - A change here reaches a release only after it is copied to `Secruna/release-workflows` and `release.yml` pins the
   new commit.
