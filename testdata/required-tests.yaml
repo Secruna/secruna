@@ -464,3 +464,33 @@ tests:
   - package: github.com/secruna/secruna/pkg/sign
     test: TestReleaseDigestsPayloadType
     requirements: [SEC-32]
+  - package: github.com/secruna/secruna/internal/scan/feed
+    test: TestKeySetVectors
+    requirements: [SEC-18, FR-2.5]
+  - package: github.com/secruna/secruna/internal/scan/feed
+    test: TestRotationWithoutANewBinary
+    requirements: [SEC-18, FR-2.5]
+  - package: github.com/secruna/secruna/internal/scan/feed
+    test: TestRevocationSurvivesReload
+    requirements: [SEC-18, FR-2.5]
+  - package: github.com/secruna/secruna/internal/scan/feed
+    test: TestKeySetUpdateRefusals
+    requirements: [SEC-18, FR-2.5]
+  - package: github.com/secruna/secruna/internal/scan/introspect
+    test: TestProjectScopeReceivesNoResolvedHeader
+    requirements: [FR-2.2, NFR-2.3]
+  - package: github.com/secruna/secruna/internal/scan/introspect
+    test: TestUserScopeReceivesResolvedHeader
+    requirements: [FR-2.2, NFR-2.3]
+  - package: github.com/secruna/secruna/internal/scan/introspect
+    test: TestAllowHeaderHostNamesTheOnlyProjectHostThatReceives
+    requirements: [FR-2.2, NFR-2.3]
+  - package: github.com/secruna/secruna/internal/scan/introspect
+    test: TestTokenAppearsInNoOutput
+    requirements: [FR-2.2, NFR-2.3]
+  - package: github.com/secruna/secruna/internal/scan/introspect
+    test: TestHeaderDecisions
+    requirements: [FR-2.2, NFR-2.3]
+  - package: github.com/secruna/secruna/internal/scan/introspect
+    test: TestPropertyProjectScopeNeverSendsCredentialToUnnamedHost
+    requirements: [FR-2.2, NFR-2.3]
