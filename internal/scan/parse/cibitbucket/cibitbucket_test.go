@@ -435,15 +435,30 @@ func aliasBomb() string {
 	return b.String()
 }
 
+// longAliases names one string of about 1 MiB and repeats it through 999
+// aliases: within every limit of the YAML parser, but a thousand times the
+// text of the file once each use becomes its own step.
+func longAliases() string {
+	var b strings.Builder
+	b.WriteString("x: &a \"" + strings.Repeat("echo value ", (1<<20-64)/11) + "\"\npipelines:\n  default:\n    - step:\n        script:\n")
+	for range 999 {
+		b.WriteString("          - *a\n")
+	}
+	return b.String()
+}
+
 func unparsedKinds() []parse.Unparsed {
 	return []parse.Unparsed{{Unit: testUnit, Path: entryFile, Kinds: []string{model.KindCIPipeline, model.KindCIJob, model.KindCIStep}}}
 }
 
 // Criterion 3: a YAML bomb and a 6 MB file are refused with a diagnostic
-// and without nodes, inside the memory bound of the scan (300 MB resident;
-// the test bounds everything allocated during one parse).
+// and without nodes, inside the memory bound of NFR-0.16 (300 MB resident).
+// The test bounds everything allocated during one parse, which is an upper
+// bound of the heap the parse adds at any moment. NFR-0.16 sets no time
+// limit; the work of a parse is bounded without a clock by the text budget
+// (the aliased long string), and the wall time by the caller's budget.
 func TestBombs(t *testing.T) { //nolint:paralleltest // measures the allocation of the process
-	const maxAlloc = 256 << 20
+	const maxAlloc = 64 << 20
 	step := "    - step:\n        script: [echo value]\n"
 	for _, tc := range []struct {
 		name, data string
@@ -453,6 +468,7 @@ func TestBombs(t *testing.T) { //nolint:paralleltest // measures the allocation 
 		{name: "six megabytes", data: "pipelines:\n  default:\n" + strings.Repeat(step, (6<<20)/len(step)+1), code: parse.CodeFileTooLarge, limits: []parse.Limit{""}},
 		{name: "alias bomb", data: aliasBomb(), code: parse.CodeParseLimitExceeded, limits: []parse.Limit{parse.LimitYAMLAliases, parse.LimitYAMLNodes}},
 		{name: "nesting", data: "pipelines: " + strings.Repeat("[", 200) + strings.Repeat("]", 200) + "\n", code: parse.CodeParseLimitExceeded, limits: []parse.Limit{parse.LimitDepth}},
+		{name: "aliased long string", data: longAliases(), code: parse.CodeParseLimitExceeded, limits: []parse.Limit{LimitText}},
 	} {
 		t.Run(tc.name, func(t *testing.T) { //nolint:paralleltest // measures the allocation of the process
 			var before, after runtime.MemStats
@@ -552,6 +568,53 @@ func TestSecretsAreRedacted(t *testing.T) {
 		t.Errorf("the model holds the credential:\n%s", got)
 	}
 	diff(t, "nodes", len(out.Nodes), 4)
+}
+
+// A credential used as the name of a variable is redacted as well: the name
+// of a custom-pipeline variable and the key of a pipe variable. Two such
+// names stay two members.
+func TestSecretNamesAreRedacted(t *testing.T) {
+	t.Parallel()
+	token := "glpat-" + strings.Repeat("aB3dE6gH", 3)[:20]
+	other := "glpat-" + strings.Repeat("Zy9Xw8Vu", 3)[:20]
+	out, _ := parseData([]byte("pipelines:\n  custom:\n    release:\n      - variables:\n          - name: " + token +
+		"\n          - name: " + other + "\n          - name: CHANNEL\n      - step:\n          script:\n            - pipe: acme/deploy-pipe:1.4.2\n              variables:\n                " +
+		token + ": x\n                " + other + ": y\n"))
+	got := string(goldenJSON(t, out))
+	if strings.Contains(got, token) || strings.Contains(got, other) {
+		t.Errorf("the model holds the credential:\n%s", got)
+	}
+	nodes := renderNodes(out)
+	vars, _ := jobNode(t, nodes, "custom/release/0")["reachable_variables"].(map[string]any)
+	env, _ := vars["env"].(map[string]any)
+	diff(t, "variables", len(env), 3)
+	diff(t, "CHANNEL", env["CHANNEL"], map[string]any{"$unknown": "ci_value_set_at_start"})
+	for _, n := range nodesOfKind(nodes, model.KindCIStep) {
+		pv, _ := n["pipe_variables"].(map[string]any)
+		diff(t, "pipe variables", len(pv), 2)
+	}
+}
+
+// Variables the parser does not understand leave the variables of the
+// pipeline Unknown, never an empty map that reads as "no variables".
+func TestMalformedVariablesAreUnknown(t *testing.T) {
+	t.Parallel()
+	for name, vars := range map[string]string{
+		"mapping":        "{name: VERSION}",
+		"scalar":         "VERSION",
+		"item no map":    "[VERSION]",
+		"item no name":   "[{default: x}]",
+		"name no scalar": "[{name: [VERSION]}]",
+		"one of two bad": "[{name: VERSION}, 3]",
+	} {
+		out, _ := parseData([]byte("pipelines:\n  custom:\n    release:\n      - variables: " + vars + "\n      - step:\n          script: [echo]\n"))
+		if len(out.Nodes) == 0 {
+			t.Errorf("%s: no nodes, diagnostics %v", name, out.Diagnostics)
+			continue
+		}
+		v, _ := jobNode(t, renderNodes(out), "custom/release/0")["reachable_variables"].(map[string]any)
+		diff(t, name, v["env"], map[string]any{"$unknown": "input_unparsed"})
+	}
 }
 
 // Criterion 4: no input crashes the parser, a failed parse has no nodes, a

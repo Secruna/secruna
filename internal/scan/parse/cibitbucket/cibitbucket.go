@@ -26,6 +26,9 @@ const (
 	reasonAtStart    = "ci_value_set_at_start"
 )
 
+// LimitText names the text budget in a parse_limit_exceeded diagnostic.
+const LimitText parse.Limit = "ci_text_bytes"
+
 // oidcVariable names the variable a step with oidc: true holds.
 const oidcVariable = "BITBUCKET_STEP_OIDC_TOKEN"
 
@@ -58,6 +61,8 @@ type builder struct {
 	sections               []string
 	// failed is the first error; it ends the parse without nodes.
 	failed *parse.Diagnostic
+	// spent is the text passed to the secret detector so far.
+	spent int
 }
 
 // pipeline is one pipeline of the file while its items are read.
@@ -65,9 +70,11 @@ type pipeline struct {
 	id       string
 	pattern  model.Value
 	triggers model.Value
-	// env are the variables of a custom pipeline; jobs counts its steps.
-	env  []model.Member
-	jobs int
+	// env are the variables of a custom pipeline, envUnknown is set when one
+	// of them is not understood; jobs counts its steps.
+	env        []model.Member
+	envUnknown bool
+	jobs       int
 }
 
 // Parse builds the CI nodes of one pipeline file: the ci_pipeline node, then
@@ -138,7 +145,7 @@ func (b *builder) build() {
 				b.fail(parse.CodeParseError, sec.KeyPos, "pipeline section is not a mapping of patterns")
 			default:
 				for _, p := range sec.Value.Members {
-					b.pipeline(sec.Name, sec.Name+"/"+p.Name, model.NewString(p.Name, "", pos(p.KeyPos)), p)
+					b.pipeline(sec.Name, sec.Name+"/"+p.Name, b.newString(p.Name, "", pos(p.KeyPos)), p)
 				}
 			}
 		}
@@ -180,17 +187,20 @@ func (b *builder) pipeline(section, id string, pattern model.Value, m parse.YAML
 		return
 	}
 	at := pos(m.KeyPos)
+	if !b.charge(len(section)+2*len(id), at) { // the trigger and the id
+		return
+	}
 	trigger := model.CITrigger(section, trust(section), at)
 	if !slices.Contains(b.sections, section) {
 		b.sections = append(b.sections, section)
 		b.triggers = append(b.triggers, trigger)
 	}
-	b.ids = append(b.ids, model.NewString(id, "", at))
+	b.ids = append(b.ids, model.NewString(id, "", at)) // charged above
 	p := &pipeline{id: id, pattern: pattern, triggers: model.NewList([]model.Value{trigger}, at)}
 	switch imp := member(m.Value, "import"); {
 	case imp != nil:
-		b.imports = append(b.imports, reference("import", scalar(imp, ""), importPin(imp),
-			model.Member{Key: "pipeline", Value: model.NewString(id, "", at)}))
+		b.imports = append(b.imports, reference("import", b.scalar(imp, ""), importPin(imp),
+			model.Member{Key: "pipeline", Value: b.newString(id, "", at)}))
 	case m.Value.Kind == parse.YAMLSeq:
 		b.items(m.Value, p, nil)
 	default:
@@ -238,11 +248,19 @@ func (b *builder) items(list *parse.YAMLValue, p *pipeline, stage *parse.YAMLVal
 
 // variables records the variables of a custom pipeline. Whoever starts the
 // run sets their values, so each is Unknown whatever default the file names.
+// Variables that are no list, or an item without a name, leave the
+// variables of the pipeline Unknown.
 func (b *builder) variables(list *parse.YAMLValue, p *pipeline) {
+	if list.Kind != parse.YAMLSeq {
+		p.envUnknown = true
+	}
 	for _, v := range list.Elems {
-		if name := member(v, "name"); isScalar(name) {
-			p.env = append(p.env, model.Member{Key: name.Text, Value: model.NewUnknown(reasonAtStart, loc(name))})
+		name := member(v, "name")
+		if !isScalar(name) {
+			p.envUnknown = true
+			continue
 		}
+		p.env = append(p.env, model.Member{Key: b.key(name.Text, loc(name)), Value: model.NewUnknown(reasonAtStart, loc(name))})
 	}
 }
 
@@ -257,7 +275,7 @@ func (b *builder) job(m parse.YAMLMember, p *pipeline, stage *parse.YAMLValue) {
 		b.fail(parse.CodeParseError, m.KeyPos, "step is not a mapping")
 		return
 	}
-	id := model.NewString(p.id+"/"+strconv.Itoa(p.jobs), "", at)
+	id := b.newString(p.id+"/"+strconv.Itoa(p.jobs), "", at)
 	p.jobs++
 	platform := model.Member{Key: "platform", Value: str(Client)}
 	triggers := model.Member{Key: "triggers", Value: p.triggers}
@@ -274,9 +292,9 @@ func (b *builder) job(m parse.YAMLMember, p *pipeline, stage *parse.YAMLValue) {
 		}
 		imageValue = model.NewUnknown(reasonUnparsed, at)
 		if isScalar(image) {
-			imageValue = scalar(image, "image")
+			imageValue = b.scalar(image, "image")
 		}
-		pin, _ := pinOf(image)
+		pin, _ := b.pinOf(image)
 		refs = append(refs, reference("image", imageValue, pin))
 	}
 
@@ -284,7 +302,7 @@ func (b *builder) job(m parse.YAMLMember, p *pipeline, stage *parse.YAMLValue) {
 	if v := member(s, "oidc"); v != nil {
 		oidc = model.NewUnknown(reasonUnparsed, loc(v))
 		if v.Kind == parse.YAMLBool {
-			oidc = value(v, "")
+			oidc = b.value(v, "")
 		}
 		// A step whose oidc value is not understood may hold the token.
 		if on, known := oidc.Bool(); on || !known {
@@ -316,12 +334,12 @@ func (b *builder) job(m parse.YAMLMember, p *pipeline, stage *parse.YAMLValue) {
 			var lineRefs []model.Value
 			switch pipe := member(line, "pipe"); {
 			case pipe != nil:
-				target = scalar(pipe, "")
-				vars = value(member(line, "variables"), "")
-				pin, version := pinOf(pipe)
+				target = b.scalar(pipe, "")
+				vars = b.value(member(line, "variables"), "")
+				pin, version := b.pinOf(pipe)
 				lineRefs = append(lineRefs, reference("pipe", target, pin, model.Member{Key: "version", Value: version}))
 			case isScalar(line):
-				run = scalar(line, "")
+				run = b.scalar(line, "")
 			default:
 				run = model.NewUnknown(reasonUnparsed, loc(line))
 			}
@@ -341,22 +359,26 @@ func (b *builder) job(m parse.YAMLMember, p *pipeline, stage *parse.YAMLValue) {
 		}
 	}
 
+	env := newMap(slices.Clone(p.env), at)
+	if p.envUnknown {
+		env = model.NewUnknown(reasonUnparsed, at)
+	}
 	source := b.common()
 	source.Fields = []model.Member{
 		{Key: "id", Value: id},
-		{Key: "pipeline", Value: model.NewString(p.id, "", at)},
+		{Key: "pipeline", Value: b.newString(p.id, "", at)},
 		{Key: "pattern", Value: p.pattern},
-		{Key: "name", Value: scalar(member(s, "name"), "")},
-		{Key: "stage", Value: scalar(member(stage, "name"), "")},
-		{Key: "deployment", Value: scalar(deployment, "")},
+		{Key: "name", Value: b.scalar(member(s, "name"), "")},
+		{Key: "stage", Value: b.scalar(member(stage, "name"), "")},
+		{Key: "deployment", Value: b.scalar(deployment, "")},
 		{Key: "oidc", Value: oidc},
-		{Key: "step_trigger", Value: scalar(member(s, "trigger"), "")},
-		{Key: "runs_on", Value: value(member(s, "runs-on"), "")},
+		{Key: "step_trigger", Value: b.scalar(member(s, "trigger"), "")},
+		{Key: "runs_on", Value: b.value(member(s, "runs-on"), "")},
 	}
 	b.nodes[jobAt] = model.CINode(source, model.KindCIJob, at, platform, triggers,
 		model.Member{Key: "reachable_secrets", Value: model.NewList(secrets, at)},
 		model.Member{Key: "reachable_variables", Value: model.NewMap([]model.Member{
-			{Key: "env", Value: model.NewMap(p.env, at)}, {Key: "vars", Value: model.NewUnknown(reasonSettings, at)},
+			{Key: "env", Value: env}, {Key: "vars", Value: model.NewUnknown(reasonSettings, at)},
 		}, at)},
 		model.Member{Key: "token_scope", Value: model.NewUnknown(reasonSettings, at)},
 		model.Member{Key: "image", Value: imageValue},
