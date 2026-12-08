@@ -13,10 +13,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -394,25 +396,42 @@ func TestPageLimit(t *testing.T) {
 	}
 }
 
-// TestToolLimit: a listing is cut at 1,000 tools.
+// TestToolLimit: a listing is cut at 1,000 tools, and a complete listing of exactly 1,000
+// tools (or 50 pages) is not.
 func TestToolLimit(t *testing.T) {
 	t.Parallel()
 
-	f := &fixture{modern: true}
-	for p := range 4 {
-		var page []string
-		for i := range 300 {
-			page = append(page, tool(fmt.Sprintf("tool-%d-%d", p, i), "x"))
-		}
-		f.pages = append(f.pages, page)
+	cases := []struct {
+		name         string
+		pages, tools int // per page
+		want         Status
+		diags        []string
+	}{
+		{"1,200 tools", 4, 300, StatusTruncated, []string{CodeFailed + ": " + DetailToolLimit}},
+		{"exactly 1,000 tools", 4, 250, StatusIntrospected, nil},
+		{"exactly 50 pages", 50, 20, StatusIntrospected, nil},
 	}
-	res, got := run(t, f, Options{})
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 
-	if got.Status != StatusTruncated || len(got.Tools) != 1000 || got.SurfaceHash != "" {
-		t.Errorf("status %q, %d tools, surface %q", got.Status, len(got.Tools), got.SurfaceHash)
-	}
-	if diff := cmp.Diff([]string{CodeFailed + ": " + DetailToolLimit}, details(res)); diff != "" {
-		t.Errorf("diagnostics (-want +got):\n%s", diff)
+			f := &fixture{modern: true}
+			for p := range c.pages {
+				var page []string
+				for i := range c.tools {
+					page = append(page, tool(fmt.Sprintf("tool-%d-%d", p, i), "x"))
+				}
+				f.pages = append(f.pages, page)
+			}
+			res, got := run(t, f, Options{})
+
+			if got.Status != c.want || len(got.Tools) != 1000 || (got.SurfaceHash != "") != (c.want == StatusIntrospected) {
+				t.Errorf("status %q, %d tools, surface %q", got.Status, len(got.Tools), got.SurfaceHash)
+			}
+			if diff := cmp.Diff(c.diags, details(res)); diff != "" {
+				t.Errorf("diagnostics (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 
@@ -649,18 +668,22 @@ func TestAuthPosture(t *testing.T) {
 	t.Parallel()
 
 	const wellKnown = "/.well-known/oauth-protected-resource"
+	apiKey := map[string]string{"X-Api-Key": "k"}
 	cases := []struct {
-		name      string
-		challenge string // WWW-Authenticate of the 401; "-" answers without a 401
-		document  bool   // a protected-resource document exists
-		headers   map[string]string
-		want      string
+		name        string
+		challenge   string // WWW-Authenticate of the 401; "-" answers without a 401
+		document    bool   // a protected-resource document exists
+		headers     map[string]string
+		withHeaders bool // --introspect-with-config-headers
+		want        string
 	}{
-		{"challenge with resource metadata", `Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"`, false, nil, "oauth"},
-		{"protected-resource document", "Bearer", true, nil, "oauth"},
-		{"configured header", "", false, map[string]string{"X-Api-Key": "k"}, "static_header"},
-		{"nothing known", "", false, nil, "unknown"},
-		{"open server", "-", false, nil, "none"},
+		{"challenge with resource metadata", `Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"`, false, nil, false, "oauth"},
+		{"protected-resource document", "Bearer", true, nil, false, "oauth"},
+		{"protected-resource document, headers sent", "Bearer", true, apiKey, true, "oauth"},
+		{"configured header", "", false, apiKey, false, "static_header"},
+		{"configured header sent", "", false, apiKey, true, "static_header"},
+		{"nothing known", "", false, nil, false, "unknown"},
+		{"open server", "-", false, nil, false, "none"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -688,8 +711,25 @@ func TestAuthPosture(t *testing.T) {
 
 				return true
 			}
-			res, got := run(t, f, Options{Servers: []Target{remote(c.headers)}})
+			res, got := run(t, f, Options{Servers: []Target{remote(c.headers)}, WithConfigHeaders: c.withHeaders})
 
+			probed := false
+			for _, r := range f.requests() {
+				// The protected-resource probe never carries a configured header; the
+				// MCP requests carry it only with --introspect-with-config-headers.
+				wantKey := ""
+				if r.Verb == http.MethodGet {
+					probed = true
+				} else if c.withHeaders {
+					wantKey = "k"
+				}
+				if k := r.Header.Get("X-Api-Key"); k != wantKey {
+					t.Errorf("%s %s: X-Api-Key %q, want %q", r.Verb, r.Path, k, wantKey)
+				}
+			}
+			if wantProbe := c.challenge != "-" && !strings.Contains(c.challenge, "resource_metadata"); wantProbe != probed {
+				t.Errorf("protected-resource probe sent = %t, want %t", probed, wantProbe)
+			}
 			if got.AuthPosture != c.want {
 				t.Errorf("auth posture = %q, want %q", got.AuthPosture, c.want)
 			}
@@ -828,19 +868,141 @@ func TestFailsClosed(t *testing.T) {
 }
 
 // TestDefaultTransport: without an injected transport the client requires TLS 1.2, uses the
-// system roots, honours the proxy environment and bounds the connection time.
+// system roots and honours the proxy environment. The connection time is bounded by the guard
+// (TestConnectLimit).
 func TestDefaultTransport(t *testing.T) {
 	t.Parallel()
 
-	tr, ok := defaultTransport(DefaultLimits()).(*http.Transport)
+	tr, ok := defaultTransport().(*http.Transport)
 	if !ok {
 		t.Fatal("the default transport is not an *http.Transport")
 	}
 	if tr.TLSClientConfig == nil || tr.TLSClientConfig.MinVersion != tls.VersionTLS12 || tr.TLSClientConfig.RootCAs != nil || tr.TLSClientConfig.InsecureSkipVerify {
 		t.Errorf("TLS configuration = %+v", tr.TLSClientConfig)
 	}
-	if tr.Proxy == nil || tr.TLSHandshakeTimeout != 10*time.Second || tr.DialContext == nil {
-		t.Errorf("proxy set %t, handshake timeout %s, dialer set %t", tr.Proxy != nil, tr.TLSHandshakeTimeout, tr.DialContext != nil)
+	if tr.Proxy == nil {
+		t.Error("the proxy of the environment is not used")
+	}
+}
+
+// TestConnectLimit: a connection that is not established within the connect limit ends the
+// introspection with "connection failed", long before the total time is over, whatever
+// transport is used. The handshake is not retried with initialize after a failed connection.
+func TestConnectLimit(t *testing.T) {
+	t.Parallel()
+
+	for _, stage := range []string{"dial", "tls"} {
+		t.Run(stage, func(t *testing.T) {
+			t.Parallel()
+
+			var dials atomic.Int32
+			transport := &http.Transport{
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					dials.Add(1)
+					if stage == "dial" {
+						<-ctx.Done()
+
+						return nil, ctx.Err()
+					}
+					// The peer accepts the connection and never answers the TLS handshake.
+					client, srv := net.Pipe()
+					t.Cleanup(func() { _ = srv.Close() })
+
+					return client, nil
+				},
+				TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+			}
+			t.Cleanup(transport.CloseIdleConnections)
+
+			start := time.Now()
+			res := Run(t.Context(), Options{
+				Enabled: true, Servers: []Target{remote(nil)}, Transport: transport,
+				Limits: Limits{Connect: 100 * time.Millisecond, Total: 20 * time.Second},
+			})
+			if elapsed := time.Since(start); elapsed > 10*time.Second {
+				t.Errorf("abandoned after %s, want about the connect limit", elapsed)
+			}
+			if len(res.Servers) != 1 || res.Servers[0].Status != StatusFailed || res.Servers[0].Reason != DetailConnect {
+				t.Errorf("servers = %+v", res.Servers)
+			}
+			if diff := cmp.Diff([]string{CodeFailed + ": " + DetailConnect}, details(res)); diff != "" {
+				t.Errorf("diagnostics (-want +got):\n%s", diff)
+			}
+			if n := dials.Load(); n != 1 {
+				t.Errorf("dials = %d, want 1", n)
+			}
+		})
+	}
+}
+
+// TestGuardEndsRequestWithServerContext: a request whose own context never ends is ended by
+// the guard when the server's time is over, so no request outlives the server's budget.
+func TestGuardEndsRequestWithServerContext(t *testing.T) {
+	t.Parallel()
+
+	release := make(chan struct{})
+	transport := serve(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body) // so that the server notices when the client ends the connection
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(func() { close(release) }) // runs before the server is closed
+	u, err := url.Parse(fixtureURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	g := newGuard(ctx, transport, u, nil, DefaultLimits())
+	req, err := http.NewRequestWithContext(context.WithoutCancel(t.Context()), http.MethodPost, fixtureURL, strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		resp, err := g.RoundTrip(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("the request was answered")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the request outlived the server's time limit")
+	}
+}
+
+// TestCredentialsInURLNotSent: user information in a server URL is never sent, with or
+// without configured headers, and never reaches an output.
+func TestCredentialsInURLNotSent(t *testing.T) {
+	t.Parallel()
+
+	for _, withHeaders := range []bool{false, true} {
+		t.Run(fmt.Sprintf("headers=%t", withHeaders), func(t *testing.T) {
+			t.Parallel()
+
+			f := &fixture{modern: true, pages: [][]string{{tool("a", "x")}}}
+			target := remote(nil)
+			target.URL = "https://user:MARKER-0460-password@mcp.example.com/mcp"
+			res, got := run(t, f, Options{Servers: []Target{target}, WithConfigHeaders: withHeaders})
+
+			if got.Status != StatusIntrospected {
+				t.Fatalf("server = %+v, diagnostics %v", got, details(res))
+			}
+			for _, r := range f.requests() {
+				if a := r.Header.Get("Authorization"); a != "" {
+					t.Errorf("%s %q sent Authorization %q", r.Verb, r.Method, a)
+				}
+			}
+			assertNoMarker(t, res)
+		})
 	}
 }
 

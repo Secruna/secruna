@@ -99,7 +99,7 @@ type Options struct {
 	// Env resolves ${VAR} in configured header values; nil resolves nothing.
 	Env func(name string) (value string, ok bool)
 	// Transport is the HTTP transport; nil is the default one: TLS 1.2 or later, system
-	// roots, the proxy of the environment, connection time bounded by Limits.Connect.
+	// roots, the proxy of the environment. Limits.Connect applies to any transport.
 	Transport     http.RoundTripper
 	Limits        Limits // fields that are not positive take DefaultLimits
 	ClientVersion string // sent as clientInfo.version
@@ -166,14 +166,24 @@ func (s ServerRecord) Listing() string {
 }
 
 // Texts returns what the server said, for the tool-description rules: one model.MCPTool per
-// tool, in the order of Tools. The texts are kept in memory only and are never encoded with
-// the record.
+// tool, in the order of Tools. The texts are kept in memory only and are never encoded or
+// printed with the record.
 func (s ServerRecord) Texts() []model.MCPTool { return s.texts }
+
+// Format implements fmt.Formatter: every verb prints the record without the texts.
+func (s ServerRecord) Format(f fmt.State, verb rune) {
+	type printed ServerRecord // no methods, so no recursion
+	p := printed(s)
+	p.texts = nil
+	_, _ = fmt.Fprintf(f, fmt.FormatString(f, verb), p)
+}
 
 // Run introspects the selected servers of the inventory, one after the other, and returns one
 // record per selected server in inventory order. It does nothing unless o.Enabled. A remote
-// server gets the handshake and tools/list and no other call; a server that is not contacted
-// is recorded with the reason. Run returns no text that a server sent, except the bounded
+// server gets the handshake and tools/list and no other method; besides, the SDK transport
+// ends a session the server opened with an HTTP DELETE, and after a 401 without a challenge
+// up to two GETs ask the same host for its protected-resource document. A server that is not
+// contacted is recorded with the reason. Run returns no text that a server sent, except the bounded
 // server name, server version and tool names.
 func Run(ctx context.Context, o Options) Result {
 	res := Result{Servers: []ServerRecord{}, NetworkHosts: []string{}, Diagnostics: []Diagnostic{}}
@@ -182,7 +192,7 @@ func Run(ctx context.Context, o Options) Result {
 	}
 	lim := o.Limits.withDefaults()
 	if o.Transport == nil {
-		o.Transport = defaultTransport(lim)
+		o.Transport = defaultTransport()
 	}
 	if tr, ok := o.Transport.(interface{ CloseIdleConnections() }); ok {
 		defer tr.CloseIdleConnections()
@@ -219,11 +229,13 @@ func Run(ctx context.Context, o Options) Result {
 // introspectOne returns the record of t, the host that was contacted ("" for none) and the
 // diagnostics.
 func introspectOne(ctx context.Context, t Target, o Options, lim Limits) (s ServerRecord, host string, diags []Diagnostic) {
-	s = ServerRecord{Name: t.Name, LaunchID: t.LaunchID, Status: StatusNotIntrospected}
+	// The name comes from a configuration file, maybe a repository's: it is recorded clipped.
+	label := clip(t.Name)
+	s = ServerRecord{Name: label, LaunchID: t.LaunchID, Status: StatusNotIntrospected}
 	end := func(status Status, code, detail string) (ServerRecord, string, []Diagnostic) {
 		s.Status, s.Reason = status, detail
 
-		return s, host, append(diags, Diagnostic{Code: code, Class: "warning", Server: t.Name, Detail: detail})
+		return s, host, append(diags, Diagnostic{Code: code, Class: "warning", Server: label, Detail: detail})
 	}
 
 	u, err := url.Parse(t.URL)
@@ -257,19 +269,23 @@ func introspectOne(ctx context.Context, t Target, o Options, lim Limits) (s Serv
 			}
 		}
 		if !ok {
-			diags = append(diags, Diagnostic{Code: CodeHeaderNotSent, Class: "info", Server: t.Name, Header: clip(name), Detail: DetailHeaderWithheld})
+			diags = append(diags, Diagnostic{Code: CodeHeaderNotSent, Class: "info", Server: s.Name, Header: clip(name), Detail: DetailHeaderWithheld})
 
 			continue
 		}
 		send[name] = value
 	}
 
+	// Credentials in the URL are never sent: the HTTP client would send them as Basic
+	// authorization, and requests are unauthenticated unless configured headers are sent.
+	u.User = nil
+
 	ctx, cancel := context.WithTimeout(ctx, lim.Total)
 	defer cancel()
 	g := newGuard(ctx, o.Transport, u, send, lim)
 	client := &http.Client{Transport: g}
 
-	l, err := list(ctx, g, client, t.URL, lim, o.ClientVersion)
+	l, err := list(ctx, g, client, u.String(), lim, o.ClientVersion)
 	if g.contacted.Load() {
 		host = u.Hostname()
 		if p := u.Port(); p != "" && p != "443" {
@@ -290,14 +306,14 @@ func introspectOne(ctx context.Context, t Target, o Options, lim Limits) (s Serv
 		return end(StatusFailed, CodeFailed, g.failure())
 	}
 
-	rec, duplicates, err := record(t.Name, l)
+	rec, duplicates, err := record(label, l)
 	if err != nil {
 		return end(StatusFailed, CodeFailed, DetailInvalidTool)
 	}
 	rec.Name, rec.LaunchID, rec.AuthPosture = s.Name, s.LaunchID, s.AuthPosture
 	s = rec
 	if duplicates {
-		diags = append(diags, Diagnostic{Code: CodeFailed, Class: "warning", Server: t.Name, Detail: mcpid.DuplicateToolName})
+		diags = append(diags, Diagnostic{Code: CodeFailed, Class: "warning", Server: label, Detail: mcpid.DuplicateToolName})
 	}
 	if l.cut != "" {
 		s.SurfaceHash = ""
@@ -456,7 +472,7 @@ func list(ctx context.Context, g *guard, client *http.Client, endpoint string, l
 		}
 		l.version, l.instructions = modernVersion, discovered.Instructions
 	} else {
-		if ctx.Err() != nil || g.over.Load() || g.foreign.Load() || g.unauthorized.Load() {
+		if ctx.Err() != nil || !g.answered.Load() || g.over.Load() || g.foreign.Load() || g.unauthorized.Load() {
 			return l, errors.New("introspect: server/discover failed")
 		}
 		_ = s.conn.Close()
@@ -625,7 +641,7 @@ func clip(s string) string {
 	var b strings.Builder
 	for _, r := range s {
 		piece := string(r)
-		if !unicode.IsPrint(r) {
+		if !unicode.IsPrint(r) || invisible(r) {
 			piece = fmt.Sprintf(`\u{%X}`, r)
 		}
 		if b.Len()+len(piece) > maxRecordedText {
@@ -635,6 +651,18 @@ func clip(s string) string {
 	}
 
 	return b.String()
+}
+
+// invisible reports the characters that unicode.IsPrint accepts although they show nothing:
+// variation selectors, the combining grapheme joiner, the Hangul fillers, the Khmer inherent
+// vowels and the braille blank.
+func invisible(r rune) bool {
+	switch r {
+	case 0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0:
+		return true
+	}
+
+	return unicode.Is(unicode.Variation_Selector, r)
 }
 
 func sortedKeys(m map[string]string) []string {

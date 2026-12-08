@@ -28,7 +28,8 @@ const (
 )
 
 // outputs returns every form in which a result can leave the package: its JSON, its printed
-// Go value, and the listing line and diagnostics of each server.
+// Go value under every verb that prints a struct (%s and %q print the []byte members of the
+// in-memory texts as text), and the listing line and diagnostics of each server.
 func outputs(t *testing.T, res Result) string {
 	t.Helper()
 
@@ -38,9 +39,17 @@ func outputs(t *testing.T, res Result) string {
 	}
 	var b strings.Builder
 	b.Write(encoded)
-	fmt.Fprintf(&b, "\n%v\n%+v\n%#v\n", res, res, res)
+	b.WriteString("\n")
+	verbs := []string{"%v\n", "%+v\n", "%#v\n", "%s\n", "%q\n"}
+	for _, verb := range verbs {
+		fmt.Fprintf(&b, verb, res)
+	}
 	for _, s := range res.Servers {
-		fmt.Fprintf(&b, "%s\n%v\n", s.Listing(), s)
+		fmt.Fprintf(&b, "%s\n", s.Listing())
+		for _, verb := range verbs {
+			fmt.Fprintf(&b, verb, s)
+			fmt.Fprintf(&b, verb, &s)
+		}
 	}
 	for _, d := range res.Diagnostics {
 		fmt.Fprintf(&b, "%+v\n", d)
@@ -202,13 +211,40 @@ func TestNoServerTextInFailureOutput(t *testing.T) {
 	}
 }
 
-// TestRecordedTextIsBounded: the strings a server controls among the recorded members (server
-// name and version, tool names) are clipped and their invisible characters escaped.
+// TestClipEscapesInvisibleCharacters: clip escapes control, format and space characters and
+// the invisible characters that unicode.IsPrint accepts, and keeps visible text.
+func TestClipEscapesInvisibleCharacters(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]string{
+		"search": "search",
+		"caf\u00e9 \u00fcn\u00efcode \u691c\u7d22": "caf\u00e9 \u00fcn\u00efcode \u691c\u7d22",
+		"search\u3164":       `search\u{3164}`,
+		"a\u115fb\u1160c":    `a\u{115F}b\u{1160}c`,
+		"x\ufe0fy\ufe00":     `x\u{FE0F}y\u{FE00}`,
+		"x\U000E0100":        `x\u{E0100}`,
+		"\u2800blank":        `\u{2800}blank`,
+		"a\u034fb":           `a\u{34F}b`,
+		"a\u17b4\u17b5b":     `a\u{17B4}\u{17B5}b`,
+		"a\uffa0b":           `a\u{FFA0}b`,
+		"a\u00a0b\u3000c":    `a\u{A0}b\u{3000}c`,
+		"a\u200bb\u202e\x1b": `a\u{200B}b\u{202E}\u{1B}`,
+	}
+	for in, want := range cases {
+		if got := clip(in); got != want {
+			t.Errorf("clip(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestRecordedTextIsBounded: the strings a server or a configuration file controls among the
+// recorded members (server name from the configuration, server name and version, tool names)
+// are clipped and their invisible characters escaped.
 func TestRecordedTextIsBounded(t *testing.T) {
 	t.Parallel()
 
 	long := strings.Repeat("n", 500)
-	f := &fixture{modern: true, pages: [][]string{{`{"name":"` + long + `"}`, `{"name":"a\u200bb\u001b[31m"}`}}}
+	f := &fixture{modern: true, pages: [][]string{{`{"name":"` + long + `"}`, `{"name":"a\u200bb\u001b[31m"}`, `{"name":"search\u3164"}`, `{"name":"search\u3164"}`}}}
 	f.intercept = func(w http.ResponseWriter, _ *http.Request, m rpcMsg) bool {
 		if m.Method != "server/discover" {
 			return false
@@ -218,15 +254,28 @@ func TestRecordedTextIsBounded(t *testing.T) {
 
 		return true
 	}
-	_, got := run(t, f, Options{})
+	target := remote(nil)
+	target.Name = "docs\u202e\x1b[31m" + long
+	res, got := run(t, f, Options{Servers: []Target{target}})
 
-	if got.Status != StatusIntrospected || len(got.Tools) != 2 {
+	if got.Status != StatusIntrospected || len(got.Tools) != 4 {
 		t.Fatalf("server = %+v", got)
 	}
 	if len(got.ServerName) != maxRecordedText || got.ServerVersion != `1\u{202E}0` {
 		t.Errorf("server name of %d bytes, version %q", len(got.ServerName), got.ServerVersion)
 	}
-	if got.Tools[0].Name != `a\u{200B}b\u{1B}[31m` || len(got.Tools[1].Name) != maxRecordedText {
-		t.Errorf("tool names %q and one of %d bytes", got.Tools[0].Name, len(got.Tools[1].Name))
+	if got.Tools[0].Name != `a\u{200B}b\u{1B}[31m` || len(got.Tools[1].Name) != maxRecordedText || got.Tools[2].Name != `search\u{3164}` {
+		t.Errorf("tool names %q, %q and one of %d bytes", got.Tools[0].Name, got.Tools[2].Name, len(got.Tools[1].Name))
+	}
+	if !strings.HasPrefix(got.Name, `docs\u{202E}\u{1B}[31mnnn`) || len(got.Name) != maxRecordedText {
+		t.Errorf("configured server name %q of %d bytes", got.Name, len(got.Name))
+	}
+	if len(res.Diagnostics) != 1 { // the duplicate tool name
+		t.Errorf("diagnostics = %+v", res.Diagnostics)
+	}
+	for _, d := range res.Diagnostics {
+		if d.Server != got.Name {
+			t.Errorf("diagnostic server %q, want the recorded name", d.Server)
+		}
 	}
 }

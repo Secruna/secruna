@@ -8,8 +8,8 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
-	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -55,24 +55,25 @@ func (l Limits) withDefaults() Limits {
 }
 
 // defaultTransport returns the HTTPS transport of scan-engine §8.6: TLS 1.2 or later, the
-// system roots, the proxy of the environment, and the connection time bounded by lim.Connect.
-func defaultTransport(lim Limits) http.RoundTripper {
+// system roots and the proxy of the environment. The guard bounds the connection time, once
+// for the dial, the proxy and the TLS handshake together.
+func defaultTransport() http.RoundTripper {
 	return &http.Transport{
-		Proxy:               http.ProxyFromEnvironment,
-		DialContext:         (&net.Dialer{Timeout: lim.Connect}).DialContext,
-		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
-		TLSHandshakeTimeout: lim.Connect,
-		ForceAttemptHTTP2:   true,
+		Proxy:             http.ProxyFromEnvironment,
+		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12},
+		ForceAttemptHTTP2: true,
 	}
 }
 
 // guard is the transport of one server. It lets a request through only to the server's own
 // host over https (so a redirect to another host is not followed), ends every request with
-// the server's context, counts response bodies against the byte limit, adds the configured
-// headers that may be sent, and notes what the answers say about authentication.
+// the server's context, ends a request that has no connection after the connect limit,
+// counts response bodies against the byte limit, adds the configured headers that may be
+// sent, and notes what the answers say about authentication.
 type guard struct {
 	base    http.RoundTripper
 	ctx     context.Context // carries the time limit of the server; every request ends with it
+	connect time.Duration   // the connect limit of every request
 	host    string
 	headers map[string]string // sent with every request except the unauthenticated GET probe
 	version atomic.Value      // string: Mcp-Protocol-Version after an initialize handshake
@@ -83,7 +84,7 @@ type guard struct {
 }
 
 func newGuard(ctx context.Context, base http.RoundTripper, u *url.URL, headers map[string]string, lim Limits) *guard {
-	g := &guard{base: base, ctx: ctx, host: u.Host, headers: headers}
+	g := &guard{base: base, ctx: ctx, connect: lim.Connect, host: u.Host, headers: headers}
 	g.left.Store(lim.Bytes)
 
 	return g
@@ -99,16 +100,25 @@ func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := g.ctx.Err(); err != nil {
 		return nil, err
 	}
-	// The request ends with its own context and with the server's, whichever ends first. The
-	// goroutine returns when cancel is called: on an error here, or when the body is closed.
-	ctx, cancel := context.WithCancel(req.Context())
+	// The request ends with its own context or with the server's, whichever ends first, and
+	// when it has no connection (dial, proxy and TLS handshake) after the connect limit. For a
+	// transport that reports no connection to httptrace the connect limit lasts until the
+	// response headers, which is stricter. release runs on an error here, or when the body is
+	// closed; the goroutine returns with it.
+	reqCtx, cancel := context.WithCancel(req.Context())
 	go func() {
 		select {
 		case <-g.ctx.Done():
 			cancel()
-		case <-ctx.Done():
+		case <-reqCtx.Done():
 		}
 	}()
+	connect := time.AfterFunc(g.connect, cancel)
+	release := func() {
+		connect.Stop()
+		cancel()
+	}
+	ctx := httptrace.WithClientTrace(reqCtx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connect.Stop() }})
 
 	req = req.Clone(ctx)
 	if req.Method != http.MethodGet {
@@ -122,8 +132,9 @@ func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	g.contacted.Store(true)
 	resp, err := g.base.RoundTrip(req)
+	connect.Stop()
 	if err != nil {
-		cancel()
+		release()
 
 		return nil, err
 	}
@@ -137,7 +148,7 @@ func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 		}
 	}
-	resp.Body = &limitedBody{ReadCloser: resp.Body, g: g, done: cancel}
+	resp.Body = &limitedBody{ReadCloser: resp.Body, g: g, done: release}
 
 	return resp, nil
 }
