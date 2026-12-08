@@ -1,0 +1,496 @@
+{
+  "diagnostics": [],
+  "nodes": [
+    {
+      "also_read_by": [],
+      "client": "bitbucket-pipelines",
+      "external_references": [],
+      "file": "bitbucket-pipelines.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "kind": "ci_pipeline",
+      "model_complete": true,
+      "pipelines": [
+        "default",
+        "branches/release/*"
+      ],
+      "platform": "bitbucket-pipelines",
+      "position": {
+        "column": 1,
+        "line": 4
+      },
+      "privacy_restricted": false,
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "default",
+          "trust": "trusted"
+        },
+        {
+          "name": "branches",
+          "trust": "trusted"
+        }
+      ],
+      "unit": "local/test"
+    },
+    {
+      "agent_steps": {
+        "$unknown": "ci_agent_steps_not_modelled"
+      },
+      "also_read_by": [],
+      "client": "bitbucket-pipelines",
+      "deployment": null,
+      "external_references": [
+        {
+          "kind": "image",
+          "pin": "exact_version",
+          "resolved": false,
+          "target": "golang:1.24.1"
+        }
+      ],
+      "file": "bitbucket-pipelines.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "id": "default/0",
+      "image": "golang:1.24.1",
+      "kind": "ci_job",
+      "name": "Test",
+      "oidc": false,
+      "pattern": null,
+      "pipeline": "default",
+      "platform": "bitbucket-pipelines",
+      "position": {
+        "column": 7,
+        "line": 21
+      },
+      "privacy_restricted": false,
+      "reachable_secrets": [
+        "*"
+      ],
+      "reachable_variables": {
+        "env": {},
+        "vars": {
+          "$unknown": "ci_settings_not_in_file"
+        }
+      },
+      "runs_on": null,
+      "scope": "project",
+      "stage": null,
+      "step_trigger": null,
+      "token_scope": {
+        "$unknown": "ci_settings_not_in_file"
+      },
+      "triggers": [
+        {
+          "name": "default",
+          "trust": "trusted"
+        }
+      ],
+      "unit": "local/test"
+    },
+    {
+      "also_read_by": [],
+      "client": "bitbucket-pipelines",
+      "external_references": [],
+      "file": "bitbucket-pipelines.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 0,
+      "job": "default/0",
+      "kind": "ci_step",
+      "phase": "script",
+      "pipe": null,
+      "pipe_variables": null,
+      "platform": "bitbucket-pipelines",
+      "position": {
+        "column": 14,
+        "line": 6
+      },
+      "privacy_restricted": false,
+      "run": "apt-get install -y make",
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "default",
+          "trust": "trusted"
+        }
+      ],
+      "unit": "local/test"
+    },
+    {
+      "also_read_by": [],
+      "client": "bitbucket-pipelines",
+      "external_references": [],
+      "file": "bitbucket-pipelines.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 1,
+      "job": "default/0",
+      "kind": "ci_step",
+      "phase": "script",
+      "pipe": null,
+      "pipe_variables": null,
+      "platform": "bitbucket-pipelines",
+      "position": {
+        "column": 13,
+        "line": 17
+      },
+      "privacy_restricted": false,
+      "run": "make test",
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "default",
+          "trust": "trusted"
+        }
+      ],
+      "unit": "local/test"
+    },
+    {
+      "agent_steps": {
+        "$unknown": "ci_agent_steps_not_modelled"
+      },
+      "also_read_by": [],
+      "client": "bitbucket-pipelines",
+      "deployment": null,
+      "external_references": [
+        {
+          "kind": "image",
+          "pin": "range",
+          "resolved": false,
+          "target": "golang:1.23"
+        }
+      ],
+      "file": "bitbucket-pipelines.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "id": "default/1",
+      "image": "golang:1.23",
+      "kind": "ci_job",
+      "name": "Checks",
+      "oidc": false,
+      "pattern": null,
+      "pipeline": "default",
+      "platform": "bitbucket-pipelines",
+      "position": {
+        "column": 7,
+        "line": 24
+      },
+      "privacy_restricted": false,
+      "reachable_secrets": [
+        "*"
+      ],
+      "reachable_variables": {
+        "env": {},
+        "vars": {
+          "$unknown": "ci_settings_not_in_file"
+        }
+      },
+      "runs_on": null,
+      "scope": "project",
+      "stage": null,
+      "step_trigger": null,
+      "token_scope": {
+        "$unknown": "ci_settings_not_in_file"
+      },
+      "triggers": [
+        {
+          "name": "default",
+          "trust": "trusted"
+        }
+      ],
+      "unit": "local/test"
+    },
+    {
+      "also_read_by": [],
+      "client": "bitbucket-pipelines",
+      "external_references": [],
+      "file": "bitbucket-pipelines.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 0,
+      "job": "default/1",
+      "kind": "ci_step",
+      "phase": "script",
+      "pipe": null,
+      "pipe_variables": null,
+      "platform": "bitbucket-pipelines",
+      "position": {
+        "column": 9,
+        "line": 9
+      },
+      "privacy_restricted": false,
+      "run": "make vet",
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "default",
+          "trust": "trusted"
+        }
+      ],
+      "unit": "local/test"
+    },
+    {
+      "also_read_by": [],
+      "client": "bitbucket-pipelines",
+      "external_references": [],
+      "file": "bitbucket-pipelines.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 1,
+      "job": "default/1",
+      "kind": "ci_step",
+      "phase": "script",
+      "pipe": null,
+      "pipe_variables": null,
+      "platform": "bitbucket-pipelines",
+      "position": {
+        "column": 9,
+        "line": 10
+      },
+      "privacy_restricted": false,
+      "run": "make test",
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "default",
+          "trust": "trusted"
+        }
+      ],
+      "unit": "local/test"
+    },
+    {
+      "agent_steps": {
+        "$unknown": "ci_agent_steps_not_modelled"
+      },
+      "also_read_by": [],
+      "client": "bitbucket-pipelines",
+      "deployment": null,
+      "external_references": [
+        {
+          "kind": "image",
+          "pin": "range",
+          "resolved": false,
+          "target": "golang:1.23"
+        }
+      ],
+      "file": "bitbucket-pipelines.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "id": "branches/release/*/0",
+      "image": "golang:1.23",
+      "kind": "ci_job",
+      "name": "Test",
+      "oidc": false,
+      "pattern": "release/*",
+      "pipeline": "branches/release/*",
+      "platform": "bitbucket-pipelines",
+      "position": {
+        "column": 15,
+        "line": 33
+      },
+      "privacy_restricted": false,
+      "reachable_secrets": [
+        "*"
+      ],
+      "reachable_variables": {
+        "env": {},
+        "vars": {
+          "$unknown": "ci_settings_not_in_file"
+        }
+      },
+      "runs_on": null,
+      "scope": "project",
+      "stage": null,
+      "step_trigger": null,
+      "token_scope": {
+        "$unknown": "ci_settings_not_in_file"
+      },
+      "triggers": [
+        {
+          "name": "branches",
+          "trust": "trusted"
+        }
+      ],
+      "unit": "local/test"
+    },
+    {
+      "also_read_by": [],
+      "client": "bitbucket-pipelines",
+      "external_references": [],
+      "file": "bitbucket-pipelines.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 0,
+      "job": "branches/release/*/0",
+      "kind": "ci_step",
+      "phase": "script",
+      "pipe": null,
+      "pipe_variables": null,
+      "platform": "bitbucket-pipelines",
+      "position": {
+        "column": 14,
+        "line": 6
+      },
+      "privacy_restricted": false,
+      "run": "apt-get install -y make",
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "branches",
+          "trust": "trusted"
+        }
+      ],
+      "unit": "local/test"
+    },
+    {
+      "also_read_by": [],
+      "client": "bitbucket-pipelines",
+      "external_references": [],
+      "file": "bitbucket-pipelines.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 1,
+      "job": "branches/release/*/0",
+      "kind": "ci_step",
+      "phase": "script",
+      "pipe": null,
+      "pipe_variables": null,
+      "platform": "bitbucket-pipelines",
+      "position": {
+        "column": 13,
+        "line": 17
+      },
+      "privacy_restricted": false,
+      "run": "make test",
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "branches",
+          "trust": "trusted"
+        }
+      ],
+      "unit": "local/test"
+    },
+    {
+      "agent_steps": {
+        "$unknown": "ci_agent_steps_not_modelled"
+      },
+      "also_read_by": [],
+      "client": "bitbucket-pipelines",
+      "deployment": null,
+      "external_references": [],
+      "file": "bitbucket-pipelines.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "id": "branches/release/*/1",
+      "image": null,
+      "kind": "ci_job",
+      "name": "Agent review",
+      "oidc": false,
+      "pattern": "release/*",
+      "pipeline": "branches/release/*",
+      "platform": "bitbucket-pipelines",
+      "position": {
+        "column": 15,
+        "line": 34
+      },
+      "privacy_restricted": false,
+      "reachable_secrets": [
+        "*"
+      ],
+      "reachable_variables": {
+        "env": {},
+        "vars": {
+          "$unknown": "ci_settings_not_in_file"
+        }
+      },
+      "runs_on": null,
+      "scope": "project",
+      "stage": null,
+      "step_trigger": null,
+      "token_scope": {
+        "$unknown": "ci_settings_not_in_file"
+      },
+      "triggers": [
+        {
+          "name": "branches",
+          "trust": "trusted"
+        }
+      ],
+      "unit": "local/test"
+    },
+    {
+      "also_read_by": [],
+      "client": "bitbucket-pipelines",
+      "external_references": [],
+      "file": "bitbucket-pipelines.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 0,
+      "job": "branches/release/*/1",
+      "kind": "ci_step",
+      "phase": "script",
+      "pipe": null,
+      "pipe_variables": null,
+      "platform": "bitbucket-pipelines",
+      "position": {
+        "column": 14,
+        "line": 6
+      },
+      "privacy_restricted": false,
+      "run": "apt-get install -y make",
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "branches",
+          "trust": "trusted"
+        }
+      ],
+      "unit": "local/test"
+    },
+    {
+      "also_read_by": [],
+      "client": "bitbucket-pipelines",
+      "external_references": [],
+      "file": "bitbucket-pipelines.yml",
+      "git_tracked": {
+        "$unknown": "git_index_unavailable"
+      },
+      "index": 1,
+      "job": "branches/release/*/1",
+      "kind": "ci_step",
+      "phase": "script",
+      "pipe": null,
+      "pipe_variables": null,
+      "platform": "bitbucket-pipelines",
+      "position": {
+        "column": 21,
+        "line": 38
+      },
+      "privacy_restricted": false,
+      "run": "claude -p \"review $BITBUCKET_BRANCH\"",
+      "scope": "project",
+      "triggers": [
+        {
+          "name": "branches",
+          "trust": "trusted"
+        }
+      ],
+      "unit": "local/test"
+    }
+  ],
+  "unparsed": []
+}

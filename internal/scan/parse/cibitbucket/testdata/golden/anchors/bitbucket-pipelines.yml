@@ -1,0 +1,38 @@
+# Anchors, aliases and merge keys: a command and a whole script defined
+# once, a step reused with one key replaced, and a parallel group written as
+# a mapping.
+definitions:
+  commands:
+    install: &install apt-get install -y make
+  scripts:
+    checks: &checks
+      - make vet
+      - make test
+  steps:
+    - step: &test
+        name: Test
+        image: golang:1.23
+        script:
+          - *install
+          - make test
+
+pipelines:
+  default:
+    - step:
+        <<: *test
+        image: golang:1.24.1
+    - step:
+        <<: *test
+        name: Checks
+        script: *checks
+  branches:
+    'release/*':
+      - parallel:
+          fail-fast: true
+          steps:
+            - step: *test
+            - step:
+                name: Agent review
+                script:
+                  - *install
+                  - claude -p "review $BITBUCKET_BRANCH"

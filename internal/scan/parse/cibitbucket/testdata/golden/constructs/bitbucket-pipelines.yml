@@ -1,0 +1,68 @@
+# Every construct the parser models: a global image, steps defined once
+# under definitions and reused, the five pipeline sections, pipes with a
+# version, step images, oidc, a parallel group, a stage and the variables of
+# a custom pipeline.
+image: node:20.11.1
+
+definitions:
+  steps:
+    - step: &build
+        name: Build
+        script:
+          - npm ci
+          - npm run build
+    - step: &deploy
+        name: Deploy
+        image: registry.example.com/acme/deploy@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        oidc: true
+        deployment: production
+        script:
+          - pipe: acme/deploy-pipe:1.4.2
+            variables:
+              ROLE: $DEPLOY_ROLE
+              TARGET: production
+        after-script:
+          - echo done
+
+pipelines:
+  default:
+    - step: *build
+  branches:
+    main:
+      - step: *build
+      - step:
+          <<: *deploy
+          name: Deploy main
+          trigger: manual
+  tags:
+    'v*':
+      - step: *deploy
+  pull-requests:
+    '**':
+      - parallel:
+          - step:
+              name: Lint
+              image:
+                name: registry.example.com/acme/lint:latest
+                username: $REGISTRY_USER
+                password: $REGISTRY_PASSWORD
+              script:
+                - npm run lint
+          - step: *build
+  custom:
+    release:
+      - variables:
+          - name: VERSION
+          - name: CHANNEL
+            default: stable
+      - stage:
+          name: Release
+          deployment: staging
+          steps:
+            - step:
+                name: Publish
+                runs-on: [self.hosted, linux]
+                script:
+                  - ./release.sh "$VERSION"
+                  - pipe: docker://acme/notify:2
+                  - pipe: docker://acme/report@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb

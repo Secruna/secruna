@@ -1,0 +1,23 @@
+# What lives outside the repository: pipelines imported from another
+# repository and pipes. Each is recorded as unresolved; none is opened.
+pipelines:
+  default:
+    - step:
+        name: Pipes
+        script:
+          - pipe: acme/unpinned-pipe
+          - pipe: acme/moving-pipe:latest
+          - pipe: acme/branch-pipe:main
+          - pipe: ../../outside-the-unit:1.0.0
+          - pipe: docker://registry.example.com/acme/tool:$TOOL_TAG
+  custom:
+    shared:
+      import: shared-pipelines:main:build
+    commit-like:
+      import: shared-pipelines:0123456789abcdef0123456789abcdef01234567:build
+    points-at-itself:
+      import: ../unresolved:main:points-at-itself
+    absolute:
+      import: /etc/shared-pipelines:main:build
+    variable:
+      import: $SHARED_REPOSITORY:main:build
