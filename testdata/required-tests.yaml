@@ -491,6 +491,15 @@ tests:
   - package: github.com/secruna/secruna/tools/repo-checks/structure
     test: TestControlclientEgressTestBoundary
     requirements: [NFR-3.2]
+  - package: github.com/secruna/secruna/pkg/classify
+    test: TestCorpus
+    requirements: [NFR-3.3]
+  - package: github.com/secruna/secruna/pkg/classify
+    test: TestCorpusCatchesBrokenInput
+    requirements: [NFR-3.3]
+  - package: github.com/secruna/secruna/pkg/classify
+    test: TestPropertyNoDowngrade
+    requirements: [NFR-3.3]
   - package: github.com/secruna/secruna/pkg/sign
     test: TestReleaseDigestsPayloadType
     requirements: [SEC-32]
