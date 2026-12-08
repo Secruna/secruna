@@ -36,6 +36,7 @@ func NewDetectors(ds ...Detector) (Detectors, error) {
 func BuiltinDetectors() Detectors {
 	return Detectors{byName: map[string]Detector{
 		"bitbucket_untrusted_fetch":   BitbucketUntrustedFetch{},
+		"bitbucket_untrusted_text":    BitbucketUntrustedText{},
 		"client_version_advisory":     ClientVersionAdvisory{},
 		"config_changed":              ConfigChanged{},
 		"feed_match":                  KnownBadFeed{},

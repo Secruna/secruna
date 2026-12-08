@@ -1,0 +1,13 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation (the pull-request API and the
+# values a contributor controls).
+image: node:20
+pipelines:
+  pull-requests:
+    '**':
+      - step:
+          name: Answer review comments
+          script:
+            - npm install -g @openai/codex@0.1.0
+            - curl -s -u "$API_USER:$API_TOKEN" "https://api.bitbucket.org/2.0/repositories/acme/app/pullrequests/$BITBUCKET_PR_ID/comments" > comments.json
+            - codex exec "Answer these review comments, $(cat comments.json)"

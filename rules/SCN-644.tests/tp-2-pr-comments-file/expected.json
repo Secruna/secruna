@@ -1,0 +1,21 @@
+[
+  {
+    "rule_id": "SCN-644",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "bitbucket-pipelines.yml",
+      "start_line": 13
+    },
+    "evidence": {
+      "file": "bitbucket-pipelines.yml",
+      "pipeline": "pull-requests/**",
+      "step": "Answer review comments",
+      "source": "pr_api",
+      "api_caller": "not_assessed",
+      "sink": "prompt",
+      "line": "codex exec \"Answer these review comments, $(cat comments.json)\""
+    }
+  }
+]

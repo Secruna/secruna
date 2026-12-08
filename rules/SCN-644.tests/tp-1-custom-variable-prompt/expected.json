@@ -1,0 +1,21 @@
+[
+  {
+    "rule_id": "SCN-644",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "bitbucket-pipelines.yml",
+      "start_line": 14
+    },
+    "evidence": {
+      "file": "bitbucket-pipelines.yml",
+      "pipeline": "custom/ai-triage",
+      "step": "AI triage",
+      "source": "custom_variable",
+      "api_caller": "not_assessed",
+      "sink": "prompt",
+      "line": "claude -p \"Triage this report and suggest labels, $ISSUE_TEXT\""
+    }
+  }
+]

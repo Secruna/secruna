@@ -242,7 +242,7 @@ func TestDetectorRegistry(t *testing.T) {
 			t.Errorf("NewDetectors(%d detectors) accepted a bad table", len(ds))
 		}
 	}
-	if d := diff([]string{"bitbucket_untrusted_fetch", "client_version_advisory", "config_changed", "feed_match", "gha_agent_exposure", "gha_secret_exposure", "gha_untrusted_checkout", "gha_untrusted_interpolation", "mcp_shadowing"}, BuiltinDetectors().Names()); d != "" {
+	if d := diff([]string{"bitbucket_untrusted_fetch", "bitbucket_untrusted_text", "client_version_advisory", "config_changed", "feed_match", "gha_agent_exposure", "gha_secret_exposure", "gha_untrusted_checkout", "gha_untrusted_interpolation", "mcp_shadowing"}, BuiltinDetectors().Names()); d != "" {
 		t.Errorf("BuiltinDetectors (want, got):\n%s", d)
 	}
 	if d := diff(BuiltinListNames(), BuiltinRegistry().Lists); d != "" {

@@ -1,0 +1,361 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package rules_test
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/internal/scan/parse/cibitbucket"
+	"github.com/secruna/secruna/internal/scan/rules"
+	"github.com/secruna/secruna/internal/scan/rules/dettest"
+)
+
+// FuzzBitbucketText: any script text of a custom-pipeline step, read as a
+// block scalar, is walked without a panic and with the same output twice.
+func FuzzBitbucketText(f *testing.F) {
+	for _, s := range []string{
+		`claude -p "$X"`, "python3 <<EOF\n$X\nEOF\n", "cat <<< x <<'A'\nA\n", `eval "$(git log -1)"`,
+		`a | claude -p 'x' < f > g`, `$($($(`, `X=$(curl /pullrequests) && bash -c "$X"`, "\\'\"$(')",
+	} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, script string) {
+		if len(script) > 4096 || strings.ContainsAny(script, "\r\t") {
+			return
+		}
+		var b strings.Builder
+		b.WriteString("pipelines:\n  custom:\n    p:\n      - variables:\n          - name: X\n      - step:\n          script:\n            - |\n")
+		for _, l := range strings.Split(script, "\n") {
+			b.WriteString("              " + l + "\n")
+		}
+		in := textInputOrSkip(t, b.String())
+		if in == nil {
+			return
+		}
+		a, errA := rules.BitbucketUntrustedText{}.Detect(t.Context(), *in)
+		c, errC := rules.BitbucketUntrustedText{}.Detect(t.Context(), *in)
+		if (errA == nil) != (errC == nil) || len(a.Hits) != len(c.Hits) || !slices.Equal(a.Unassessed, c.Unassessed) {
+			t.Fatalf("two runs differ: %v %v", errA, errC)
+		}
+	})
+}
+
+// textInputOrSkip is textInput for fuzzing: nil when the file does not
+// parse, which is the parser's concern.
+func textInputOrSkip(t *testing.T, file string) *rules.DetectInput {
+	t.Helper()
+	p := cibitbucket.Parse(t.Context(), cibitbucket.Input{Unit: "local/acme-app", Path: bbPath, Data: []byte(file)})
+	if len(p.Nodes) == 0 {
+		return nil
+	}
+	in := textInput(t, file)
+	return &in
+}
+
+// textInput models one bitbucket-pipelines.yml with the Bitbucket parser
+// and the params of rules/SCN-644.yaml.
+func textInput(t *testing.T, file string) rules.DetectInput {
+	t.Helper()
+	in := fetchInput(t, file)
+	in.Rule = rules.RuleRef{ID: "SCN-644", Version: 1}
+	return in
+}
+
+// textView is the part of a hit the tests compare.
+func textView(h rules.DetectHit) string {
+	ev := func(k string) string {
+		v, ok := h.Evidence[k]
+		if !ok {
+			return "<none>"
+		}
+		if s, isStr := v.Str(); isStr {
+			return s
+		}
+		return v.String()
+	}
+	return fmt.Sprintf("%s:%d pipeline=%s step=%s source=%s sink=%s line=%s",
+		h.Location.Path, h.Location.Line, ev("pipeline"), ev("step"), ev("source"), ev("sink"), ev("line"))
+}
+
+// TestBitbucketTextCases: contributor-controlled text (custom-pipeline
+// variables, the pull-request API, git log, the merge commit message) that
+// reaches the prompt or an argument of an agent CLI, or eval, sh -c or a
+// here-document, in an agent step of Bitbucket Pipelines
+// (scan-rules-catalogue SCN-644; FR-2.20).
+func TestBitbucketTextCases(t *testing.T) {
+	t.Parallel()
+	const custom = `pipelines:
+  custom:
+    ai-triage:
+      - variables:
+          - name: PR_TITLE
+      - step:
+          name: triage
+          script:
+`
+	const push = `pipelines:
+  branches:
+    main:
+      - step:
+          name: triage
+          script:
+`
+	const pr = `pipelines:
+  pull-requests:
+    '**':
+      - step:
+          name: triage
+          script:
+`
+	const api = `https://api.bitbucket.org/2.0/repositories/acme/app/pullrequests/$BITBUCKET_PR_ID`
+	cases := []struct {
+		name, file string
+		want       []string
+		unassessed []rules.Unassessed
+	}{
+		{
+			name: "custom variable in the prompt",
+			file: custom + `            - claude -p "Triage this request, $PR_TITLE"
+`,
+			want: []string{bbPath + ":9 pipeline=custom/ai-triage step=triage source=custom_variable sink=prompt line=claude -p \"Triage this request, $PR_TITLE\""},
+		},
+		{
+			name: "pull-request API through a shell variable",
+			file: pr + `            - TITLE=$(curl -s "` + api + `" | jq -r .title)
+            - codex exec "Review the change titled $TITLE"
+`,
+			want: []string{bbPath + ":8 pipeline=pull-requests/** step=triage source=pr_api sink=prompt line=codex exec \"Review the change titled $TITLE\""},
+		},
+		{
+			name: "git log in a command substitution",
+			file: push + `            - claude -p "Write release notes for $(git log -20 --format=%s)"
+`,
+			want: []string{bbPath + ":7 pipeline=branches/main step=triage source=git_log sink=prompt line=claude -p \"Write release notes for $(git log -20 --format=%s)\""},
+		},
+		{
+			name: "merge commit message in a pull-requests run",
+			file: pr + `            - MSG=$(git log -1 --format=%B)
+            - claude -p "Check the merge, ${MSG}"
+`,
+			want: []string{bbPath + ":8 pipeline=pull-requests/** step=triage source=merge_message sink=prompt line=claude -p \"Check the merge, ${MSG}\""},
+		},
+		{
+			name: "file written from the pull-request API, read into the prompt",
+			file: pr + `            - curl -s "` + api + `/comments" > comments.json
+            - claude -p "$(cat comments.json)"
+`,
+			want: []string{bbPath + ":8 pipeline=pull-requests/** step=triage source=pr_api sink=prompt line=claude -p \"$(cat comments.json)\""},
+		},
+		{
+			name: "file fed to the agent on standard input",
+			file: push + `            - git log -10 > log.txt
+            - claude -p "Summarise these commits" < log.txt
+`,
+			want: []string{bbPath + ":8 pipeline=branches/main step=triage source=git_log sink=prompt line=claude -p \"Summarise these commits\" < log.txt"},
+		},
+		{
+			name: "git log piped into the agent",
+			file: push + `            - git log -10 --format=%B | claude -p "Summarise these commits"
+`,
+			want: []string{bbPath + ":7 pipeline=branches/main step=triage source=git_log sink=prompt line=claude -p \"Summarise these commits\""},
+		},
+		{
+			name: "custom variable in an option of the agent",
+			file: custom + `            - claude -p "Triage" --append-system-prompt="$PR_TITLE"
+`,
+			want: []string{bbPath + ":9 pipeline=custom/ai-triage step=triage source=custom_variable sink=args line=claude -p \"Triage\" --append-system-prompt=\"$PR_TITLE\""},
+		},
+		{
+			name: "eval in an agent step",
+			file: custom + `            - eval "echo $PR_TITLE"
+            - claude -p "Triage"
+`,
+			want: []string{bbPath + ":9 pipeline=custom/ai-triage step=triage source=custom_variable sink=eval line=eval \"echo $PR_TITLE\""},
+		},
+		{
+			name: "bash -c string in an agent step",
+			file: custom + `            - bash -c "echo $PR_TITLE > title.txt"
+            - claude -p "Triage"
+`,
+			want: []string{bbPath + ":9 pipeline=custom/ai-triage step=triage source=custom_variable sink=shell_string line=bash -c \"echo $PR_TITLE > title.txt\""},
+		},
+		{
+			name: "here-document fed to an interpreter",
+			file: custom + `            - |
+              python3 <<EOF
+              print("$PR_TITLE")
+              EOF
+            - claude -p "Triage"
+`,
+			want: []string{bbPath + ":9 pipeline=custom/ai-triage step=triage source=custom_variable sink=heredoc line=python3 <<EOF"},
+		},
+		{
+			name: "here-document fed to the agent",
+			file: custom + `            - |
+              claude -p <<EOF
+              Triage this request, $PR_TITLE
+              EOF
+`,
+			want: []string{bbPath + ":9 pipeline=custom/ai-triage step=triage source=custom_variable sink=prompt line=claude -p <<EOF"},
+		},
+		{
+			name: "agent in after-script, variable set in script is gone",
+			file: pr + `            - TITLE=$(curl -s "` + api + `" | jq -r .title)
+          after-script:
+            - claude -p "Summarise $TITLE"
+`,
+		},
+		{
+			name: "built-in branch variable is not contributor text",
+			file: push + `            - claude -p "Review the branch $BITBUCKET_BRANCH"
+`,
+		},
+		{
+			name: "single-quoted text is not expanded",
+			file: custom + `            - claude -p 'Triage the request named in $PR_TITLE'
+            - bash -c 'echo "$PR_TITLE"'
+`,
+		},
+		{
+			name: "quoted here-document delimiter",
+			file: custom + `            - |
+              python3 <<'EOF'
+              print("$PR_TITLE")
+              EOF
+            - claude -p "Triage"
+`,
+		},
+		{
+			name: "eval of contributor text in a step without an agent",
+			file: custom + `            - eval "echo $PR_TITLE"
+`,
+		},
+		{
+			name: "unquoted expansion outside a sink",
+			file: custom + `            - echo $PR_TITLE
+            - claude -p "Triage"
+`,
+		},
+		{
+			name: "variable overwritten with a literal before the agent",
+			file: pr + `            - TITLE=$(curl -s "` + api + `" | jq -r .title)
+            - TITLE=fixed
+            - claude -p "Review $TITLE"
+`,
+		},
+		{
+			name: "git log of a pull-request run without -1 is the log",
+			file: pr + `            - claude -p "Summarise $(git log --format=%B -5)"
+`,
+			want: []string{bbPath + ":7 pipeline=pull-requests/** step=triage source=git_log sink=prompt line=claude -p \"Summarise $(git log --format=%B -5)\""},
+		},
+		{
+			name: "unparsed script line in an agent step",
+			file: custom + `            - {weird: value}
+            - claude -p "Triage"
+`,
+			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "input_unparsed", Detail: "a script line of the step cannot be judged"}},
+		},
+		{
+			name: "agent call that YAML reads as a mapping",
+			file: custom + `            - claude -p "Triage: $PR_TITLE"
+`,
+			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "input_unparsed", Detail: "a script line of the step cannot be judged"}},
+		},
+		{
+			name: "pipe in a step that reads contributor text",
+			file: pr + `            - curl -s "` + api + `" > pr.json
+            - pipe: acme/review-pipe:1.0.0
+`,
+			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "rule_skipped", Detail: "a pipe in a step that reads contributor text may run an agent"}},
+		},
+		{
+			name: "custom-pipeline variables that cannot be read",
+			file: `pipelines:
+  custom:
+    ai-triage:
+      - variables: weird
+      - step:
+          script:
+            - claude -p "Triage $PR_TITLE"
+`,
+			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "input_unparsed", Detail: "the custom-pipeline variables of the agent step cannot be read"}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			out := dettest.Run(t, rules.BitbucketUntrustedText{}, textInput(t, tc.file))
+			var got []string
+			for _, h := range out.Hits {
+				got = append(got, textView(h))
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("hits (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tc.unassessed, out.Unassessed); diff != "" {
+				t.Errorf("unassessed (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestBitbucketTextEvidenceKeys: a hit carries exactly the evidence fields
+// of the catalogue entry of SCN-644 and the file and line of the script
+// line, with the caller of the API reported as not assessed.
+func TestBitbucketTextEvidenceKeys(t *testing.T) {
+	t.Parallel()
+	out := dettest.Run(t, rules.BitbucketUntrustedText{}, textInput(t, `pipelines:
+  custom:
+    ai-triage:
+      - variables:
+          - name: PR_TITLE
+      - step:
+          script:
+            - echo start
+            - claude -p "Triage $PR_TITLE"
+`))
+	if len(out.Hits) != 1 {
+		t.Fatalf("got %d hits, want 1", len(out.Hits))
+	}
+	h := out.Hits[0]
+	var keys []string
+	for k := range h.Evidence {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	if diff := cmp.Diff([]string{"api_caller", "file", "line", "pipeline", "sink", "source", "step"}, keys); diff != "" {
+		t.Errorf("evidence keys (-want +got):\n%s", diff)
+	}
+	if s, _ := h.Evidence["api_caller"].Str(); s != "not_assessed" {
+		t.Errorf("api_caller = %v, want not_assessed", h.Evidence["api_caller"])
+	}
+	if s, _ := h.Evidence["step"].Str(); s != "custom/ai-triage/0" {
+		t.Errorf("step of an unnamed step = %q, want its id", s)
+	}
+	if h.Location.Path != bbPath || h.Location.Line != 9 {
+		t.Errorf("location = %+v, want the agent line %s:9", h.Location, bbPath)
+	}
+}
+
+// TestBitbucketTextParams: the params name a data list that exists; any
+// other key is refused.
+func TestBitbucketTextParams(t *testing.T) {
+	t.Parallel()
+	lists := rules.NewDataLists(map[string][]string{"gha_agent_clis": rules.BuiltinListValues("gha_agent_clis")})
+	d := rules.BitbucketUntrustedText{}
+	if err := d.CheckParams(map[string]any{"agent_clis": "gha_agent_clis"}, lists); err != nil {
+		t.Errorf("valid params refused: %v", err)
+	}
+	for _, p := range []map[string]any{{}, {"agent_clis": "no_such_list"}, {"agent_clis": "gha_agent_clis", "extra": true}} {
+		if err := d.CheckParams(p, lists); err == nil {
+			t.Errorf("params %v accepted", p)
+		}
+	}
+}

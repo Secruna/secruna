@@ -1,0 +1,14 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation (custom-pipeline variables and
+# the values a contributor controls).
+image: node:20
+pipelines:
+  custom:
+    ai-triage:
+      - variables:
+          - name: ISSUE_TEXT
+      - step:
+          name: AI triage
+          script:
+            - npm install -g @anthropic-ai/claude-code@1.0.0
+            - claude -p "Triage this report and suggest labels, $ISSUE_TEXT"

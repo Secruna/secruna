@@ -1,0 +1,486 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package rules
+
+import (
+	"cmp"
+	"context"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/secruna/secruna/internal/scan/model"
+)
+
+// The text sources of bitbucket_untrusted_text besides refSourcePRAPI and
+// refSourceCustom (evidence source).
+const (
+	textSourceGitLog = "git_log"
+	textSourceMerge  = "merge_message"
+)
+
+// The sinks of bitbucket_untrusted_text (evidence sink).
+const (
+	sinkPrompt  = "prompt"
+	sinkArgs    = "args"
+	sinkEval    = "eval"
+	sinkShell   = "shell_string"
+	sinkHeredoc = "heredoc"
+)
+
+// The details of the detector's unassessed records (fixed text, SEC-4).
+const (
+	detailTextLine = "a script line of the step cannot be judged"
+	detailTextPipe = "a pipe in a step that reads contributor text may run an agent"
+	detailTextVars = "the custom-pipeline variables of the agent step cannot be read"
+)
+
+// heredocOp is a here-document operator with its delimiter; a quoted
+// delimiter turns expansion in the body off.
+var heredocOp = regexp.MustCompile(`<<-?[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)['"]?`)
+
+// BitbucketUntrustedText is the detector bitbucket_untrusted_text of
+// SCN-644: in a Bitbucket Pipelines step that calls an agent CLI,
+// contributor-controlled text (a custom-pipeline variable, the pull-request
+// API, git log output, the merge commit message) that reaches the prompt or
+// an argument of the agent, directly, through a shell variable, a file
+// written from it, a pipe or a here-document, or that eval, sh -c, bash -c
+// or a here-document fed to an interpreter evaluates as code. It reads the
+// ci_job and ci_step nodes of the Bitbucket parser.
+type BitbucketUntrustedText struct{}
+
+// Name is the detector name used in rule files.
+func (BitbucketUntrustedText) Name() string { return "bitbucket_untrusted_text" }
+
+// Version is the detector version.
+func (BitbucketUntrustedText) Version() int { return 1 }
+
+// Kinds lists the node kinds the detector reads.
+func (BitbucketUntrustedText) Kinds() []string {
+	return []string{model.KindCIJob, model.KindCIStep}
+}
+
+// CheckParams validates the params: agent_clis, the name of a data list of
+// "<program> <marker>" entries. Unknown keys are errors.
+func (BitbucketUntrustedText) CheckParams(params map[string]any, lists DataLists) error {
+	_, err := fetchParamsOf(params, lists)
+	return err
+}
+
+// textStep is the state of one step (ci_job) while its lines are walked.
+type textStep struct {
+	job      model.Value
+	custom   []string          // custom-pipeline variables
+	vars     map[string]string // shell variable -> source
+	files    map[string]string // file written from contributor text -> source
+	phase    string
+	agent    bool   // the step calls an agent CLI
+	pipe     bool   // the step runs a pipe
+	saw      bool   // a command of the step reads contributor text
+	unparsed string // reason of a line that cannot be judged
+	hits     []DetectHit
+}
+
+// Detect runs on one unit: the steps of Bitbucket Pipelines, each walked in
+// line order. A step that calls no agent yields no hit.
+func (BitbucketUntrustedText) Detect(ctx context.Context, in DetectInput) (DetectOutput, error) {
+	clis, err := fetchParamsOf(in.Params, in.Lists)
+	if err != nil {
+		return DetectOutput{}, err
+	}
+	nodes := in.Nodes.Nodes()
+	jobs, order, byJob := bitbucketSteps(nodes)
+	var out DetectOutput
+	for _, k := range order {
+		if err := ctx.Err(); err != nil {
+			return DetectOutput{}, err
+		}
+		file, _, _ := strings.Cut(k, "\x00")
+		s := &textStep{job: jobs[k], files: map[string]string{}}
+		env, _ := s.job.Get("reachable_variables")
+		custom, _ := env.Get("env")
+		for _, m := range custom.Members() {
+			s.custom = append(s.custom, m.Key)
+		}
+		s.walk(nodes, byJob[k], clis)
+		// A line that cannot be read may be the agent call itself, so it
+		// leaves the step not assessed whether or not an agent was seen.
+		if s.unparsed != "" {
+			out.Unassessed = append(out.Unassessed, Unassessed{Path: file, Reason: s.unparsed, Detail: detailTextLine})
+		}
+		switch {
+		case s.agent:
+			out.Hits = append(out.Hits, s.hits...)
+			if custom.IsUnknown() {
+				out.Unassessed = append(out.Unassessed, Unassessed{Path: file, Reason: unjudged(custom), Detail: detailTextVars})
+			}
+		case s.pipe && s.saw:
+			out.Unassessed = append(out.Unassessed, Unassessed{Path: file, Reason: reasonUnsupported, Detail: detailTextPipe})
+		}
+	}
+	slices.SortStableFunc(out.Hits, CompareHits)
+	slices.SortFunc(out.Unassessed, func(a, b Unassessed) int {
+		return strings.Compare(a.Path+"\x00"+a.Reason+"\x00"+a.Detail, b.Path+"\x00"+b.Reason+"\x00"+b.Detail)
+	})
+	out.Unassessed = slices.Compact(out.Unassessed)
+	return out, nil
+}
+
+// bitbucketSteps groups the Bitbucket Pipelines nodes: the ci_job node of
+// each step by "file\x00id", the step keys in model order, and the
+// positions of the ci_step nodes of each step.
+func bitbucketSteps(nodes []model.Node) (map[string]model.Value, []string, map[string][]int) {
+	jobs := map[string]model.Value{}
+	var order []string
+	byJob := map[string][]int{}
+	for i, n := range nodes {
+		root := n.Root()
+		if stringAt(root, "platform") != bitbucketPlatform {
+			continue
+		}
+		switch n.Kind {
+		case model.KindCIJob:
+			jobs[n.File+"\x00"+stringAt(root, "id")] = root
+		case model.KindCIStep:
+			k := n.File + "\x00" + stringAt(root, "job")
+			if _, seen := byJob[k]; !seen {
+				order = append(order, k)
+			}
+			byJob[k] = append(byJob[k], i)
+		}
+	}
+	return jobs, order, byJob
+}
+
+// walk reads the lines of one step. script and after-script are separate
+// shells: shell variables do not carry over, files do.
+func (s *textStep) walk(nodes []model.Node, steps []int, clis []agentCLI) {
+	for _, i := range steps {
+		root := nodes[i].Root()
+		if phase := stringAt(root, "phase"); phase != s.phase || s.vars == nil {
+			s.phase, s.vars = phase, map[string]string{}
+		}
+		if pipe, _ := root.Get("pipe"); pipe.Kind() != model.KindNull {
+			s.pipe = true
+			continue
+		}
+		run, _ := root.Get("run")
+		text, ok := run.Str()
+		if !ok {
+			if run.Kind() != model.KindNull {
+				s.unparsed = cmp.Or(s.unparsed, unjudged(run))
+			}
+			continue
+		}
+		for text != "" {
+			head, body, rest, heredoc := cutHeredoc(text)
+			prev := ""
+			for _, c := range shellCommands(head) {
+				stdin := ""
+				if c.piped {
+					stdin = prev
+				}
+				isDoc := heredoc && heredocOp.MatchString(c.text)
+				if isDoc {
+					stdin = cmp.Or(s.taintOf(body), stdin)
+				}
+				prev = s.command(nodes[i], i, c.text, stdin, isDoc, clis)
+			}
+			text = rest
+		}
+	}
+}
+
+// command reads one simple command with the source of its standard input
+// ("" when trusted); it records a hit when contributor text reaches a sink,
+// and returns the source of the command's output.
+func (s *textStep) command(n model.Node, i int, seg, stdin string, heredoc bool, clis []agentCLI) string {
+	words := shellWords(blankSingle(seg))
+	if len(words) == 1 || (len(words) == 2 && words[0] == "export") {
+		if m := shellAssign.FindStringSubmatch(seg); m != nil {
+			if src := s.source(m[2]); src != "" {
+				s.vars[m[1]], s.saw = src, true
+			} else {
+				delete(s.vars, m[1])
+			}
+			return ""
+		}
+	}
+	for len(words) > 0 && shellAssign.MatchString(words[0]) {
+		words = words[1:]
+	}
+	if len(words) == 0 {
+		return ""
+	}
+	for k, w := range words {
+		f := ""
+		switch {
+		case w == "<" && k+1 < len(words):
+			f = words[k+1]
+		case strings.HasPrefix(w, "<") && !strings.HasPrefix(w, "<<"):
+			f = w[1:]
+		}
+		stdin = cmp.Or(stdin, s.files[f])
+	}
+	out := cmp.Or(s.cmdSource(seg), s.source(seg), stdin)
+	if out != "" {
+		s.saw = true
+		if f := outputFile(words); f != "" {
+			s.files[f] = out
+		}
+	}
+
+	sink, src := "", ""
+	prog := path.Base(words[0])
+	switch {
+	case agentOf(words, clis) != "":
+		s.agent = true
+		if stdin != "" {
+			sink, src = sinkPrompt, stdin
+			break
+		}
+		for _, w := range words[1:] {
+			if src = s.taintOf(w); src != "" {
+				sink = sinkPrompt
+				if strings.HasPrefix(w, "-") {
+					sink = sinkArgs
+				}
+				break
+			}
+		}
+	case prog == "eval":
+		sink, src = sinkEval, s.taintOf(strings.Join(words[1:], " "))
+	case isShell(prog):
+		if k := slices.Index(words, "-c"); k > 0 && k+1 < len(words) {
+			sink, src = sinkShell, s.taintOf(words[k+1])
+		}
+	case heredoc && (isShell(prog) || readsCode(prog)):
+		sink, src = sinkHeredoc, stdin
+	}
+	if sink != "" && src != "" {
+		s.hits = append(s.hits, s.hit(n, i, sink, src, seg))
+	}
+	return out
+}
+
+// source is the source of the contributor text that text expands, outside
+// single quotes; "" when none.
+func (s *textStep) source(text string) string { return s.taintOf(blankSingle(text)) }
+
+// taintOf is the source of the first variable reference of text that holds
+// contributor text, else of the first command substitution that reads it.
+func (s *textStep) taintOf(text string) string {
+	for _, m := range shellVarRef.FindAllStringSubmatch(text, -1) {
+		name := cmp.Or(m[1], m[2])
+		if slices.Contains(s.custom, name) {
+			return refSourceCustom
+		}
+		if src := s.vars[name]; src != "" {
+			return src
+		}
+	}
+	for _, inner := range substitutions(text) {
+		for _, c := range shellSegments(inner) {
+			if src := s.cmdSource(c); src != "" {
+				return src
+			}
+		}
+		if src := s.taintOf(inner); src != "" {
+			return src
+		}
+	}
+	return ""
+}
+
+// cmdSource is the source of the contributor text that a simple command
+// prints: a read of the pull-request API, git log or git show, or a file
+// written from such text; "" when none.
+func (s *textStep) cmdSource(seg string) string {
+	words := shellWords(seg)
+	for len(words) > 0 && shellAssign.MatchString(words[0]) {
+		words = words[1:]
+	}
+	if len(words) == 0 {
+		return ""
+	}
+	if strings.Contains(seg, prAPIResource) {
+		return refSourcePRAPI
+	}
+	if words[0] == "git" {
+		args := words[1:]
+		for len(args) > 1 && (args[0] == "-C" || args[0] == "-c") {
+			args = args[2:]
+		}
+		if len(args) > 0 && (args[0] == "log" || args[0] == "show") {
+			// In a pull-requests run Bitbucket checks out the merge commit
+			// it made, so the tip's message is the merge commit message.
+			tip := args[0] == "show" || slices.ContainsFunc(args, func(a string) bool {
+				return a == "-1" || a == "-n1" || a == "--max-count=1"
+			})
+			if tip && strings.HasPrefix(stringAt(s.job, "pipeline"), "pull-requests/") {
+				return textSourceMerge
+			}
+			return textSourceGitLog
+		}
+	}
+	for _, w := range words[1:] {
+		if src := s.files[strings.TrimPrefix(w, "<")]; src != "" {
+			return src
+		}
+	}
+	return ""
+}
+
+// hit is the hit of the command seg of the step node n (position i).
+func (s *textStep) hit(n model.Node, i int, sink, src, seg string) DetectHit {
+	str := func(v string) model.Value { return model.NewString(v, "", model.Loc{}) }
+	return DetectHit{
+		Subject:  i,
+		Location: lineLocation(n),
+		Evidence: map[string]model.Value{
+			"file":       str(n.File),
+			"pipeline":   str(stringAt(s.job, "pipeline")),
+			"step":       str(cmp.Or(stringAt(s.job, "name"), stringAt(n.Root(), "job"))),
+			"source":     str(src),
+			"api_caller": str(notAssessed),
+			"sink":       str(sink),
+			"line":       str(seg),
+		},
+	}
+}
+
+// cutHeredoc cuts text at its first here-document: head ends with the line
+// of the operator, body is the document (heredoc is false when the
+// delimiter is quoted, so that the body is not expanded, or when there is
+// none), rest follows the closing line.
+func cutHeredoc(text string) (head, body, rest string, heredoc bool) {
+	m := heredocOp.FindStringSubmatchIndex(text)
+	for m != nil && m[0] > 0 && text[m[0]-1] == '<' { // <<< is a here-string
+		next := heredocOp.FindStringSubmatchIndex(text[m[1]:])
+		if next == nil {
+			m = nil
+			break
+		}
+		for k := range next {
+			if next[k] >= 0 {
+				next[k] += m[1]
+			}
+		}
+		m = next
+	}
+	if m == nil {
+		return text, "", "", false
+	}
+	eol := strings.IndexByte(text[m[1]:], '\n')
+	if eol < 0 {
+		return text, "", "", false
+	}
+	head, after := text[:m[1]+eol], text[m[1]+eol+1:]
+	delim := text[m[4]:m[5]]
+	lines := strings.SplitAfter(after, "\n")
+	end := slices.IndexFunc(lines, func(l string) bool { return strings.TrimSpace(l) == delim })
+	if end < 0 {
+		end = len(lines)
+	}
+	body = strings.Join(lines[:end], "")
+	if end < len(lines) {
+		rest = strings.Join(lines[end+1:], "")
+	}
+	return head, body, rest, m[3] == m[2]
+}
+
+// blankSingle replaces the text inside single quotes (outside double quotes
+// and command substitutions) with underscores: the shell does not expand it.
+func blankSingle(text string) string {
+	b := []byte(text)
+	double, depth := false, 0
+	for k := 0; k < len(b); k++ {
+		switch c := b[k]; {
+		case c == '\\':
+			k++
+		case c == '$' && k+1 < len(b) && b[k+1] == '(':
+			depth++
+			k++
+		case c == ')' && depth > 0:
+			depth--
+		case depth > 0:
+		case c == '"':
+			double = !double
+		case c == '\'' && !double:
+			for k++; k < len(b) && b[k] != '\''; k++ {
+				b[k] = '_'
+			}
+		}
+	}
+	return string(b)
+}
+
+// substitutions returns the contents of the outermost $( … ) of text.
+func substitutions(text string) []string {
+	var out []string
+	for k := 0; k+1 < len(text); k++ {
+		if text[k] != '$' || text[k+1] != '(' {
+			continue
+		}
+		depth, end := 0, len(text)
+		for m := k + 1; m < len(text); m++ {
+			switch text[m] {
+			case '(':
+				depth++
+			case ')':
+				depth--
+			}
+			if depth == 0 {
+				end = m
+				break
+			}
+		}
+		out = append(out, text[k+2:end])
+		k = end
+	}
+	return out
+}
+
+// outputFile is the file a command writes its output to: a > or >>
+// redirection, curl -o, wget -O or tee; "" when none.
+func outputFile(words []string) string {
+	prog := path.Base(words[0])
+	for k, w := range words {
+		next := ""
+		if k+1 < len(words) {
+			next = words[k+1]
+		}
+		switch {
+		case w == ">" || w == ">>":
+			return next
+		case strings.HasPrefix(w, ">") && !strings.HasPrefix(w, ">&"):
+			return strings.TrimLeft(w, ">")
+		case prog == "curl" && (w == "-o" || w == "--output"), prog == "wget" && w == "-O":
+			return next
+		case prog == "tee" && k == 1:
+			return w
+		}
+	}
+	return ""
+}
+
+// isShell reports whether program is a POSIX-style shell.
+func isShell(program string) bool {
+	switch program {
+	case "sh", "bash", "dash", "zsh", "ksh":
+		return true
+	}
+	return false
+}
+
+// readsCode reports whether program runs code it reads from its
+// standard input.
+func readsCode(program string) bool {
+	switch program {
+	case "python", "python3", "node", "ruby", "perl", "php":
+		return true
+	}
+	return false
+}

@@ -2,7 +2,7 @@
 
 # Scan rules
 
-48 built-in rules. See also [What Scan cannot see](../limits.md).
+49 built-in rules. See also [What Scan cannot see](../limits.md).
 
 | Rule | Title | Target | Default severity | OWASP ASI |
 |---|---|---|---|---|
@@ -45,6 +45,7 @@
 | [SCN-608](SCN-608.md) | Additional secrets exposed to the agent | gha | high | ASI03 |
 | [SCN-609](SCN-609.md) | Agent output may publish secrets | gha | medium | ASI03 |
 | [SCN-642](SCN-642.md) | Unmerged pull-request code fetched before the agent runs | bitbucket-pipelines | high | ASI01, ASI05 |
+| [SCN-644](SCN-644.md) | Untrusted text in the agent prompt or a shell command | bitbucket-pipelines | high | ASI01 |
 | [SCN-701](SCN-701.md) | Agent hook or helper downloads and executes code, or reads credentials | repo | critical | ASI05 |
 | [SCN-702](SCN-702.md) | Agent started with permission checks disabled in scripts or shell profiles | repo | high | ASI02 |
 | [SCN-703](SCN-703.md) | Hidden or deceptive characters in agent instruction files | repo | high | ASI01, ASI06 |

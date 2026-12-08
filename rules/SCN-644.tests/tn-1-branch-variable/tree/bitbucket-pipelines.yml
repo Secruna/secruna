@@ -1,0 +1,11 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation. Only a member pushes a branch,
+# so BITBUCKET_BRANCH is not contributor text.
+image: node:20
+pipelines:
+  branches:
+    '**':
+      - step:
+          name: AI review
+          script:
+            - claude -p "Review the changes on branch $BITBUCKET_BRANCH against main."

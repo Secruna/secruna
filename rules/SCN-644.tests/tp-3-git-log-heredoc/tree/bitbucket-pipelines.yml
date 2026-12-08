@@ -1,0 +1,17 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation (the values a contributor
+# controls: commit messages that reach the branch with a merge).
+image: node:20
+pipelines:
+  branches:
+    main:
+      - step:
+          name: Release notes
+          script:
+            - SUBJECTS=$(git log -20 --format=%s)
+            - |
+              python3 <<PY
+              subjects = """$SUBJECTS"""
+              open("notes.txt", "w").write(subjects)
+              PY
+            - claude -p "Turn notes.txt into release notes."

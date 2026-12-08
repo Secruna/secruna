@@ -1,0 +1,21 @@
+[
+  {
+    "rule_id": "SCN-644",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "bitbucket-pipelines.yml",
+      "start_line": 12
+    },
+    "evidence": {
+      "file": "bitbucket-pipelines.yml",
+      "pipeline": "branches/main",
+      "step": "Release notes",
+      "source": "git_log",
+      "api_caller": "not_assessed",
+      "sink": "heredoc",
+      "line": "python3 <<PY"
+    }
+  }
+]

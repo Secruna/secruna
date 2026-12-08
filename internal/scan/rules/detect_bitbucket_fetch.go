@@ -135,25 +135,7 @@ func (BitbucketUntrustedFetch) Detect(ctx context.Context, in DetectInput) (Dete
 		return DetectOutput{}, err
 	}
 	nodes := in.Nodes.Nodes()
-	jobs := map[string]model.Value{}
-	var order []string
-	byJob := map[string][]int{}
-	for i, n := range nodes {
-		root := n.Root()
-		if stringAt(root, "platform") != bitbucketPlatform {
-			continue
-		}
-		switch n.Kind {
-		case model.KindCIJob:
-			jobs[n.File+"\x00"+stringAt(root, "id")] = root
-		case model.KindCIStep:
-			k := n.File + "\x00" + stringAt(root, "job")
-			if _, seen := byJob[k]; !seen {
-				order = append(order, k)
-			}
-			byJob[k] = append(byJob[k], i)
-		}
-	}
+	jobs, order, byJob := bitbucketSteps(nodes)
 	var out DetectOutput
 	for _, k := range order {
 		if err := ctx.Err(); err != nil {
@@ -467,18 +449,37 @@ func cloneDir(args []string) string {
 // shellSegments splits a script line into simple commands at ;, &, |, &&,
 // || and newlines outside quotes and command substitutions.
 func shellSegments(text string) []string {
+	var out []string
+	for _, c := range shellCommands(text) {
+		out = append(out, c.text)
+	}
+	return out
+}
+
+// shellCommand is a simple command of a script line; piped is true when a
+// single | feeds it the output of the command before it.
+type shellCommand struct {
+	text  string
+	piped bool
+}
+
+// shellCommands is shellSegments with the pipes between the commands.
+func shellCommands(text string) []shellCommand {
 	var (
-		out          []string
+		out          []shellCommand
 		cur          strings.Builder
 		quote        byte
 		depth        int
 		prevDollarAt = -2
+		piped, next  bool
 	)
 	flush := func() {
 		if s := strings.TrimSpace(cur.String()); s != "" {
-			out = append(out, s)
+			out, piped = append(out, shellCommand{text: s, piped: piped}), false
 		}
 		cur.Reset()
+		piped = piped || next
+		next = false
 	}
 	for k := 0; k < len(text); k++ {
 		c := text[k]
@@ -504,6 +505,7 @@ func shellSegments(text string) []string {
 		case c == '"' || c == '\'':
 			quote = c
 		case depth == 0 && (c == ';' || c == '&' || c == '|' || c == '\n'):
+			next = c == '|' && (k+1 >= len(text) || text[k+1] != '|') && (k == 0 || text[k-1] != '|')
 			flush()
 			continue
 		}
