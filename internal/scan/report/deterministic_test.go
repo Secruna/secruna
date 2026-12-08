@@ -110,6 +110,7 @@ type runOpts struct {
 	deterministic bool
 	today         string
 	host          string
+	os            string // run.os: darwin, linux or windows
 	clock         engine.Clock
 }
 
@@ -146,7 +147,7 @@ func scanCorpus(t *testing.T, dir string, o runOpts) []byte {
 		},
 		Run: report.Run{
 			Scope: "repo", Mode: "local", Complete: true, FailOn: "none", Deterministic: o.deterministic,
-			Roots: []string{root}, Host: o.host,
+			Roots: []string{root}, Host: o.host, OS: o.os,
 		},
 		Findings: res.Findings, Diagnostics: res.Diagnostics, NotAssessed: res.NotAssessed,
 	}
@@ -216,19 +217,19 @@ func decodeAny(t *testing.T, data []byte) map[string]any {
 }
 
 // TestDeterministicTwoRootsIdenticalBytes (FR-1.21, NFR-0.10): two runs with --deterministic on copies of the corpus
-// under different directories, on different hosts, at different times,
-// produce byte-identical JSON.
+// under different directories, on different hosts and operating systems, at
+// different times, produce byte-identical JSON.
 func TestDeterministicTwoRootsIdenticalBytes(t *testing.T) {
 	t.Parallel()
 
 	dirA, dirB := twoCheckouts(t)
 
 	a := scanCorpus(t, dirA, runOpts{
-		deterministic: true, host: "host-a.example.test",
+		deterministic: true, host: "host-a.example.test", os: "linux",
 		clock: stepClock(time.Date(2027, 1, 10, 8, 0, 0, 0, time.UTC), 1500*time.Millisecond),
 	})
 	b := scanCorpus(t, dirB, runOpts{
-		deterministic: true, host: "host-b.example.test",
+		deterministic: true, host: "host-b.example.test", os: "windows",
 		clock: stepClock(time.Date(2027, 1, 10, 17, 45, 12, 345e6, time.UTC), 9*time.Second),
 	})
 
@@ -236,7 +237,7 @@ func TestDeterministicTwoRootsIdenticalBytes(t *testing.T) {
 		t.Fatalf("SHA-256 differs: %s and %s\n%s", sha(a), sha(b), cmp.Diff(string(a), string(b)))
 	}
 
-	for _, leak := range []string{filepath.ToSlash(dirA), filepath.ToSlash(dirB), "host-a", "host-b", "started_at", "finished_at", "duration_ms", `"roots"`, `"root"`, `"host"`} {
+	for _, leak := range []string{filepath.ToSlash(dirA), filepath.ToSlash(dirB), "host-a", "host-b", "started_at", "finished_at", "duration_ms", `"roots"`, `"root"`, `"host"`, `"os"`} {
 		if bytes.Contains(a, []byte(leak)) {
 			t.Errorf("deterministic result contains %q", leak)
 		}
@@ -265,10 +266,10 @@ func TestWithoutDeterministicOnlyListedFieldsDiffer(t *testing.T) {
 	dirA, dirB := twoCheckouts(t)
 
 	a := scanCorpus(t, dirA, runOpts{
-		host: "host-a.example.test", clock: stepClock(time.Date(2027, 1, 10, 8, 0, 0, 0, time.UTC), 1500*time.Millisecond),
+		host: "host-a.example.test", os: "linux", clock: stepClock(time.Date(2027, 1, 10, 8, 0, 0, 0, time.UTC), 1500*time.Millisecond),
 	})
 	b := scanCorpus(t, dirB, runOpts{
-		host: "host-b.example.test", clock: stepClock(time.Date(2027, 1, 10, 17, 45, 12, 345e6, time.UTC), 9*time.Second),
+		host: "host-b.example.test", os: "linux", clock: stepClock(time.Date(2027, 1, 10, 17, 45, 12, 345e6, time.UTC), 9*time.Second),
 	})
 
 	if bytes.Equal(a, b) {
@@ -293,6 +294,11 @@ func TestWithoutDeterministicOnlyListedFieldsDiffer(t *testing.T) {
 
 	if runA["deterministic"] != false {
 		t.Errorf("run.deterministic = %v, want false", runA["deterministic"])
+	}
+
+	// run.os stays in a result without --deterministic.
+	if runA["os"] != "linux" {
+		t.Errorf("run.os = %v, want linux", runA["os"])
 	}
 
 	for _, v := range []map[string]any{va, vb} {

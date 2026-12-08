@@ -84,9 +84,9 @@ func deterministicMessage(message, key string) string {
 // Finish applies scan-engine §5.7 to an assembled result and appends the
 // flags it records to run.flags (--deterministic, --today=YYYY-MM-DD; each
 // once). The caller's flags keep their order. With Deterministic it omits
-// run.started_at, run.finished_at, run.duration_ms, run.host, run.roots and
-// units[].root, replaces absolute paths in diagnostic messages and in flag
-// values and sets run.deterministic; without it, it
+// run.started_at, run.finished_at, run.duration_ms, run.host, run.roots,
+// run.os and units[].root, replaces absolute paths in diagnostic messages and
+// in flag values and sets run.deterministic; without it, it
 // writes the start, end and duration. It fails closed: an unreadable result,
 // a malformed Today, or, without Deterministic, a zero start or an end before
 // the start is an error wrapping ErrInvalid and no result.
@@ -129,7 +129,9 @@ func Finish(res schema.Result, f RunFacts) (schema.Result, error) {
 	set := map[string]any{"flags": append([]string{}, flags...), "deterministic": f.Deterministic}
 
 	if f.Deterministic {
-		for _, k := range []string{"started_at", "finished_at", "duration_ms", "host", "roots"} {
+		// run.os is optional: without it a repository-scope result is the
+		// same on Linux, macOS and Windows (scan-engine §5.7).
+		for _, k := range []string{"started_at", "finished_at", "duration_ms", "host", "roots", "os"} {
 			delete(run, k)
 		}
 
