@@ -45,8 +45,8 @@ func crossRows() []Row {
 	}
 	return []Row{
 		repo("gemini", "GEMINI.md", "markdown", "frontmatter", 0, []string{"file", "instruction_file"}),
-		// MCP entries are read in v0.2 (FR-2.14).
-		repo("gemini", ".gemini/settings.json", json, jsonc, 0, nodesFile),
+		// MCP entries (FR-2.14); the source is in clients_extra.go.
+		repo("gemini", pathGeminiSettings, json, jsonc, 0, nodesExtraMCP()),
 		// package.json: the scripts member only (parser concern).
 		script("package.json", json, jsonc),
 		script("Makefile", line, shell),
@@ -92,8 +92,8 @@ func crossRows() []Row {
 		// Linux: none documented.
 		{
 			Client: "claude-desktop", Scope: FindingUser, Base: BaseAppConfig,
-			Path:   PerOS{Darwin: "Claude/claude_desktop_config.json", Windows: "Claude/claude_desktop_config.json"},
-			Format: json, Parser: jsonc, Nodes: []string{"file", "mcp_server", "command"},
+			Path:   claudeDesktopPath(),
+			Format: json, Parser: jsonc, Nodes: nodesExtraMCP(),
 		},
 	}
 }

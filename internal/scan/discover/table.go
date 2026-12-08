@@ -129,7 +129,7 @@ type NotAssessedRecord struct {
 // Table returns the discovery table as data, in table order.
 func Table() []Row {
 	return withCursorAlsoReadBy(slices.Concat(
-		claudeRows(), cursorRows(), codexRows(), copilotRows(), ghaRows(), crossRows(),
+		claudeRows(), cursorRows(), codexRows(), copilotRows(), ghaRows(), crossRows(), extraRows(),
 	))
 }
 

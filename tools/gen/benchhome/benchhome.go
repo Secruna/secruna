@@ -132,7 +132,8 @@ func homeLocations() []string {
 .copilot/copilot-instructions.md .zshrc .zprofile .bashrc .bash_profile .profile .config/fish/config.fish
 .config/powershell/Microsoft.PowerShell_profile.ps1 .config/powershell/profile.ps1
 Documents/PowerShell/Microsoft.PowerShell_profile.ps1 Documents/PowerShell/Profile.ps1
-Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1`)
+Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1
+.gemini/settings.json .codeium/windsurf/mcp_config.json .aws/amazonq/mcp.json`)
 	for _, base := range []string{".config", "Library/Application Support", "AppData/Roaming"} {
 		for _, variant := range []string{"Code", "Code - Insiders"} {
 			for _, name := range []string{"settings.json", "mcp.json", "profiles/acme/settings.json", "profiles/acme/mcp.json"} {

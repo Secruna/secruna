@@ -91,6 +91,7 @@ func ModelClaudeMCP(ctx context.Context, in Input, ids mcpid.Context) Produced {
 // the Claude Code format (scan-engine §8.1).
 type mcpDialect struct {
 	headers, helper        string // keys of the static headers and of the header-helper command
+	url                    string // the client's own URL key, read before url (Gemini CLI, Windsurf)
 	extended               bool   // emit the fields after package (env_var_names … enabled)
 	outcomes               bool   // env and headers values are outcome forms of the privacy reader
 	cursor, codex, copilot bool
@@ -126,8 +127,21 @@ func dialectOf(client string) mcpDialect {
 		d.headers, d.helper, d.codex = "http_headers", "http_headers_helper", true
 	case "copilot":
 		d.copilot = true
+	case "gemini":
+		d.url = "httpUrl"
+	case "windsurf":
+		d.url = "serverUrl"
 	}
 	return d
+}
+
+// urlKey is the key of an entry's server URL: the client's own key when the
+// entry has it, else url.
+func (d mcpDialect) urlKey(e *Node) string {
+	if d.url != "" && e.Get(d.url) != nil {
+		return d.url
+	}
+	return "url"
 }
 
 // mcpGroup is one object of server entries, with the scope and the machine
@@ -428,7 +442,7 @@ func serverFields(m Member, d mcpDialect, ids mcpid.Context, evidence bool) []mo
 	e := m.Value
 	none := model.Loc{}
 	cmd, args, envMap, hdrMap := e.Get("command"), e.Get("args"), e.Get("env"), e.Get(d.headers)
-	rawURL := e.Get("url")
+	rawURL := e.Get(d.urlKey(e))
 	envKeys, hdrKeys := objectKeys(envMap), objectKeys(hdrMap)
 	launchEnv, varNames, namesOK := envKeys, []string(nil), true
 	if d.codex {
@@ -486,7 +500,7 @@ func serverFields(m Member, d mcpDialect, ids mcpid.Context, evidence bool) []mo
 		// says nothing about its presence or authentication in the file.
 		helperCommands = model.NewUnknown(reasonUnparsed, loc(e))
 	}
-	launchID, pinned, pkg, autoYes := launchFields(e, launchEnv, hdrKeys, namesOK, ids)
+	launchID, pinned, pkg, autoYes := launchFields(e, d.urlKey(e), launchEnv, hdrKeys, namesOK, ids)
 	line := model.NewNull(none)
 	if cmd != nil {
 		line = commandLine(str("command"), scalar(cmd, "command"), list(args))
@@ -549,14 +563,14 @@ func serverFields(m Member, d mcpDialect, ids mcpid.Context, evidence bool) []mo
 // among the launcher's own options, SCN-502) from pkg/mcpid. An entry that
 // pkg/mcpid rejects, whose strings are not all plain, or whose names are not
 // (ok false), has Unknown values: never an absent identity.
-func launchFields(e *Node, envKeys, hdrKeys []string, ok bool, ids mcpid.Context) (id, pinned, pkg, autoYes model.Value) {
+func launchFields(e *Node, urlKey string, envKeys, hdrKeys []string, ok bool, ids mcpid.Context) (id, pinned, pkg, autoYes model.Value) {
 	none := model.Loc{}
 	unknown := model.NewUnknown(reasonUnparsed, loc(e))
 	entry := mcpid.Entry{EnvKeys: envKeys, HeaderKeys: hdrKeys}
 	for _, f := range []struct {
 		key string
 		dst *string
-	}{{"type", &entry.Transport}, {"command", &entry.Command}, {"url", &entry.URL}, {"cwd", &entry.Cwd}} {
+	}{{"type", &entry.Transport}, {"command", &entry.Command}, {urlKey, &entry.URL}, {"cwd", &entry.Cwd}} {
 		if n := e.Get(f.key); n != nil {
 			*f.dst, ok = plainStringAnd(n, ok)
 		}

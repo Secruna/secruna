@@ -82,7 +82,7 @@ func entryLaunch(e *Node, d mcpDialect, ids mcpid.Context) *mcpid.Launch {
 	for _, f := range []struct {
 		key string
 		dst *string
-	}{{"type", &entry.Transport}, {"command", &entry.Command}, {"url", &entry.URL}, {"cwd", &entry.Cwd}} {
+	}{{"type", &entry.Transport}, {"command", &entry.Command}, {d.urlKey(e), &entry.URL}, {"cwd", &entry.Cwd}} {
 		if n := e.Get(f.key); n != nil {
 			*f.dst, ok = plainStringAnd(n, ok)
 		}

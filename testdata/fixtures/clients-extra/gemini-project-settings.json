@@ -1,0 +1,10 @@
+{
+  "theme": "Default",
+  "mcpServers": {
+    "issues": {
+      "command": "npx",
+      "args": ["-y", "@acme/issues-mcp@2.1.0"],
+      "env": { "GITHUB_TOKEN": "{{secret:github_token:1}}" }
+    }
+  }
+}

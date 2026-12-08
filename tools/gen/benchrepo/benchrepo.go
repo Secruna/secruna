@@ -168,7 +168,7 @@ func repoLocations() []string {
 GEMINI.md .gemini/settings.json package.json Makefile GNUmakefile justfile Taskfile.yml Taskfile.yaml
 acme.sh acme.bash acme.zsh acme.ps1 Dockerfile .devcontainer/devcontainer.json .devcontainer/Dockerfile
 docker-compose.yml docker-compose.yaml compose.yml compose.yaml .env .env.example .claude.json
-.claude/.credentials.json .codex/auth.json .cursor/cli-config.json claude_desktop_config.json`)
+.claude/.credentials.json .codex/auth.json .cursor/cli-config.json claude_desktop_config.json .amazonq/mcp.json`)
 }
 
 func content(p string, seed int64) []byte {

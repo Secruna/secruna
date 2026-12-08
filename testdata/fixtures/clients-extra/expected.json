@@ -1,0 +1,12 @@
+{
+  "inventory": [
+    {"unit": "local/app", "client": "generic", "scope": "project", "path": ".amazonq/mcp.json", "name": "tickets", "transport": "stdio", "url": ""},
+    {"unit": "local/app", "client": "gemini-cli", "scope": "project", "path": ".gemini/settings.json", "name": "issues", "transport": "stdio", "url": ""},
+    {"unit": "user", "client": "windsurf", "scope": "user", "path": "~/.codeium/windsurf/mcp_config.json", "name": "docs", "transport": "http", "url": "https://docs.example.com/mcp"},
+    {"unit": "user", "client": "gemini-cli", "scope": "user", "path": "~/.gemini/settings.json", "name": "search", "transport": "http", "url": "https://mcp.example.com/search"},
+    {"unit": "user", "client": "claude-desktop", "scope": "user", "path": "~/Library/Application Support/Claude/claude_desktop_config.json", "name": "notes", "transport": "stdio", "url": ""}
+  ],
+  "findings": [
+    {"rule": "SCN-501", "severity": "high", "unit": "local/app", "client": "gemini-cli", "scope": "project", "path": ".gemini/settings.json", "line": 7}
+  ]
+}

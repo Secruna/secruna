@@ -42,6 +42,10 @@ the precision table, the performance measurements and the known gaps.
 - `secruna scan` reads installed Claude Code plugins under `$CLAUDE/plugins/` (manifest, `hooks/hooks.json`,
   `.mcp.json`, plugin skills, agents and commands) and shell scripts bundled with skills; SCN-108 reports plugin
   command hooks and inline manifest definitions, and SCN-701 reads the bundled scripts.
+- `secruna scan` inventories the MCP servers of Gemini CLI (`.gemini/settings.json` in the repository and the home
+  directory), Windsurf (`~/.codeium/windsurf/mcp_config.json`) and Amazon Q Developer (`~/.aws/amazonq/mcp.json`,
+  `.amazonq/mcp.json`, reported with client `generic`) and applies the MCP rules to them; OpenClaw configuration is
+  reported as not assessed.
 
 ### Security
 

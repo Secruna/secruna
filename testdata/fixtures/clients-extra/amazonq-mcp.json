@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "tickets": {
+      "command": "uvx",
+      "args": ["acme-tickets-mcp==1.2.0"],
+      "env": {},
+      "timeout": 60000
+    }
+  }
+}

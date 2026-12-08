@@ -1224,6 +1224,7 @@ func cleanAssessmentViolations(r e2eResult) []string {
 		"MDM and registry policy sources",
 		"Cursor MDM and Group Policy sources",
 		"Cursor IDE run mode and auto-run allow-lists",
+		"OpenClaw MCP configuration",
 	}
 	// SCN-106 and SCN-706 require the git_index input, which the engine
 	// provides only to a repository unit whose index was read. The clean
