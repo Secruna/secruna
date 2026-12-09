@@ -62,7 +62,7 @@ func newRules(ctx context.Context, stdout, stderr io.Writer, code *int) *cobra.C
 			return fmt.Errorf("%w: unknown rule ID. Nearest IDs: %s", errUsage, strings.Join(nearestRuleIDs(set, args[0]), ", "))
 		},
 	}
-	cmd.AddCommand(list, show)
+	cmd.AddCommand(list, show, newRulesTest(ctx, stdout, stderr, code))
 	return cmd
 }
 

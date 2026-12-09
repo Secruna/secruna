@@ -1,0 +1,117 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"slices"
+	"strconv"
+
+	"github.com/spf13/cobra"
+
+	"github.com/secruna/secruna/internal/scan/rules"
+	"github.com/secruna/secruna/internal/scan/rules/ruletest"
+)
+
+// newRulesTest implements secruna rules test [DIR] (scan-engine §4.13
+// item 5): it loads the custom rules of DIR (default .secruna/rules) and runs
+// the co-located cases <DIR>/<id>.tests/<case>/ that their tests list. Exit
+// 0 when every case passes, 1 when a case fails or no case is listed (no
+// case is not a pass), 2 when a rule is invalid (rule_invalid) or DIR cannot
+// be read.
+func newRulesTest(ctx context.Context, stdout, stderr io.Writer, code *int) *cobra.Command {
+	return &cobra.Command{
+		Use:   "test [DIR]",
+		Short: "Run the co-located tests of the custom rules in DIR (default .secruna/rules)",
+		RunE: func(_ *cobra.Command, args []string) error {
+			if len(args) > 1 {
+				return errUsage
+			}
+			dir := rules.CustomDir
+			if len(args) == 1 {
+				dir = args[0]
+			}
+			*code = runRulesTest(ctx, dir, stdout, stderr)
+			return nil
+		},
+	}
+}
+
+func runRulesTest(ctx context.Context, dir string, stdout, stderr io.Writer) int {
+	var cat rules.Catalogue
+	builtin, err := cat.Rules()
+	if err != nil {
+		return internalError(stderr, "the rule catalogue cannot be loaded")
+	}
+	set, err := customRules(dir, ".", builtin)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "secruna rules test: rule_invalid: %s\n", err)
+		return ExitUsage
+	}
+	all := slices.Concat(builtin, set)
+	cases, failed := 0, 0
+	for _, r := range set {
+		for _, tc := range r.Tests {
+			cases++
+			if err := runRulesCase(ctx, all, ruletest.NewCase(dir, r, tc)); err != nil {
+				failed++
+				_, _ = fmt.Fprintf(stdout, "FAIL %s/%s: %s\n", r.ID, escapeText(tc.Case), escapeText(err.Error()))
+				continue
+			}
+			_, _ = fmt.Fprintf(stdout, "ok   %s/%s\n", r.ID, escapeText(tc.Case))
+		}
+	}
+	switch {
+	case cases == 0:
+		_, _ = fmt.Fprintln(stderr, "secruna rules test: no custom rule lists a test case")
+		return ExitFindings
+	case failed > 0:
+		_, _ = fmt.Fprintf(stdout, "%d of %d cases failed\n", failed, cases)
+		return ExitFindings
+	}
+	_, _ = fmt.Fprintf(stdout, "%d cases passed\n", cases)
+	return ExitOK
+}
+
+// customRules loads the custom rules at dir (slash-separated) under the
+// directory base, which they cannot leave (scan-engine §4.13). An absent base
+// or dir is no rule; an unreadable directory or an invalid rule is an error
+// naming the file (rule_invalid).
+func customRules(base, dir string, builtin []*rules.Rule) ([]*rules.Rule, error) {
+	root, err := os.OpenRoot(base)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, errors.New("the custom rule directory cannot be read")
+	}
+	defer func() { _ = root.Close() }()
+	set, err := rules.LoadCustom(root.FS(), dir, builtin, rules.BuiltinRegistry())
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", escapeText(base), err)
+	}
+	return set, nil
+}
+
+// runRulesCase runs one case in a temporary work directory, removed after.
+func runRulesCase(ctx context.Context, set []*rules.Rule, c ruletest.Case) error {
+	work, err := os.MkdirTemp("", "secruna-rules-test-")
+	if err != nil {
+		return fmt.Errorf("create work directory: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(work) }()
+	return ruletest.VerifyCustom(ctx, set, c, work) //nolint:wrapcheck // the harness error names the rule and the case
+}
+
+// escapeText escapes every non-graphic character of s, which comes from
+// the scanned repository, so that it cannot reach a terminal raw.
+func escapeText(s string) string {
+	q := strconv.QuoteToGraphic(s)
+	return q[1 : len(q)-1]
+}

@@ -598,3 +598,27 @@ tests:
   - package: github.com/secruna/secruna/internal/guard/selfprotect
     test: TestAgentReadsPolicy
     requirements: [SEC-37]
+  - package: github.com/secruna/secruna/internal/scan/rules
+    test: TestLoadCustomValid
+    requirements: [FR-2.13]
+  - package: github.com/secruna/secruna/internal/scan/rules
+    test: TestLoadCustomRejects
+    requirements: [FR-2.13, SEC-4]
+  - package: github.com/secruna/secruna/internal/scan/rules
+    test: TestLoadCustomDuplicatesBuiltin
+    requirements: [FR-2.13]
+  - package: github.com/secruna/secruna/internal/scan/rules
+    test: TestLoadCustomFileLimit
+    requirements: [FR-2.13, SEC-4]
+  - package: github.com/secruna/secruna/internal/scan/rules
+    test: TestScopeCustom
+    requirements: [FR-2.13]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestScanCustomRules
+    requirements: [FR-2.13]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestScanCustomRulesInvalid
+    requirements: [FR-2.13]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestRulesTestCommand
+    requirements: [FR-2.13]

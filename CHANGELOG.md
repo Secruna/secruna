@@ -28,6 +28,9 @@ the precision table, the performance measurements and the known gaps.
 - `secruna report merge A.json B.json … -o merged.json` merges scan results, such as `--scope user` results of
   many devices, into one result with a per-unit table; `secruna report --format md SCAN.json` renders a saved result
   as Markdown.
+- `secruna scan` reads declarative custom rules from `<repo>/.secruna/rules/*.yaml` (or `rules.custom_dir`; at most 200
+  files of 64 KiB, off with `rules.custom: false` or `--ignore-repo-config`); their findings carry `custom: true`.
+  `secruna rules test [DIR]` runs their co-located test cases.
 - Repository skeleton: the layout of tech-stack §3 (design notes, private), the pinned toolchain, the `make` gates,
   the repository checks under `tools/repo-checks`, and workflow definitions.
 - `secruna guard status --limits` prints Guard's stated limits; `docs/public/guard-limits.md` carries the same text.

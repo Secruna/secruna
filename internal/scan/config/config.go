@@ -44,6 +44,11 @@ type Rules struct {
 	Include     []string `json:"include"`
 	Exclude     []string `json:"exclude"`
 	MinSeverity string   `json:"min_severity"`
+	// CustomDir and Custom are rules.custom_dir ("" when absent: the
+	// default .secruna/rules) and rules.custom (nil when absent: true) of
+	// scan-engine §4.13.
+	CustomDir string `json:"custom_dir"`
+	Custom    *bool  `json:"custom"`
 }
 
 // Walk holds the repository walk settings; MaxFileBytes 0 is the parser

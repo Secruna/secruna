@@ -143,6 +143,14 @@ func cases(command string) ([]invocation, error) {
 		return []invocation{{args: []string{"feed", "update"}, code: 2}}, nil
 	case "rules show":
 		return []invocation{{args: []string{"rules", "show", "SCN-101"}, code: 0}}, nil
+	case "rules test":
+		// The fixture's custom rule flags MCP servers named internal-*: its one
+		// case passes in rules/pass and fails in rules/fail, where a
+		// true-negative tree holds an internal server.
+		return []invocation{
+			{args: []string{"rules", "test", "rules/pass"}, code: 0, await: "1 cases passed"},
+			{args: []string{"rules", "test", "rules/fail"}, code: 1, await: "FAIL ACME-001/tn-1-public"},
+		}, nil
 	case "rules list":
 		return []invocation{{args: []string{"rules", "list", "--format", "table"}, code: 0}, {args: []string{"rules", "list", "--format", "md"}, code: 0}, {args: []string{"rules", "list", "--format", "json"}, code: 0}}, nil
 	case "scan":
@@ -232,11 +240,42 @@ rules:
     reason: "Installing software needs a release approver."
 `
 
+// customRule is a declarative custom rule (secruna.rule/v1, release custom)
+// for `rules test`; the fixture appends its tests list.
+const customRule = `schema: secruna.rule/v1
+id: ACME-001
+version: 1
+title: Internal MCP server configured
+target: mcp
+priority: should
+release: custom
+asi: [ASI04]
+confidence: high
+severity: { default: medium }
+description:
+  checks: "MCP servers whose name marks them as internal."
+  rationale: "Internal servers belong in the managed configuration."
+  false_positives: "A public server whose name starts with internal-."
+remediation: "Remove the internal server from the repository configuration."
+references:
+  - { title: "MCP server configuration", url: "https://example.com/mcp", kind: vendor }
+match:
+  subject: { kind: mcp_server }
+  where: { path: /name, matches: "^internal-" }
+report:
+  message: "MCP server {{server}} is internal."
+  location: subject
+  evidence:
+    server: { from: "path:/name", upload: true }
+`
+
+const internalMCP = `{"mcpServers": {"internal-billing": {"command": "node", "args": ["server.js"]}}}`
+
 func fixture(ctx context.Context, dir string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	for _, name := range []string{"home", "home/.secruna", "config", "repo/.git", "base", "sarif", "tmp"} {
+	for _, name := range []string{"home", "home/.secruna", "config", "repo/.git", "base", "sarif", "tmp", "rules/pass/ACME-001.tests/tp-1-internal/tree", "rules/fail/ACME-001.tests/tn-1-public/tree"} {
 		if err := os.MkdirAll(filepath.Join(dir, name), 0o700); err != nil {
 			return fmt.Errorf("fixture directory: %w", err)
 		}
@@ -246,6 +285,12 @@ func fixture(ctx context.Context, dir string) error {
 		{"repo/.mcp.json", `{"mcpServers":{}}`},
 		{"scan.yaml", "schema: secruna.scan-config/v1\n"},
 		{"home/.secruna/policy.yaml", approverPolicy},
+		{"rules/pass/ACME-001.yaml", customRule + "tests:\n  - { case: tp-1-internal, kind: true_positive, description: internal server }\n"},
+		{"rules/pass/ACME-001.tests/tp-1-internal/tree/dot-mcp.json", internalMCP},
+		{"rules/pass/ACME-001.tests/tp-1-internal/expected.json", `[{"rule_id": "ACME-001", "evidence": {"server": "internal-billing"}}]`},
+		{"rules/fail/ACME-001.yaml", customRule + "tests:\n  - { case: tn-1-public, kind: true_negative, description: no internal server }\n"},
+		{"rules/fail/ACME-001.tests/tn-1-public/tree/dot-mcp.json", internalMCP},
+		{"rules/fail/ACME-001.tests/tn-1-public/expected.json", `[]`},
 	} {
 		if err := os.WriteFile(filepath.Join(dir, file.name), []byte(file.data), 0o600); err != nil {
 			return fmt.Errorf("fixture file: %w", err)

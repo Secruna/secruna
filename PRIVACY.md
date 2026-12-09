@@ -27,6 +27,7 @@ This pre-alpha CLI has no usage telemetry; `secruna feed update`, `secruna login
 | `secruna` | `secruna rules` | none | — | — |
 | `secruna` | `secruna rules list` | none | — | — |
 | `secruna` | `secruna rules show` | none | — | — |
+| `secruna` | `secruna rules test` | none | — | — |
 | `secruna` | `secruna feed` | none | — | — |
 | `secruna` | `secruna feed status` | none | — | — |
 | `secruna` | `secruna mcp` | none | — | — |

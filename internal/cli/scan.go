@@ -5,6 +5,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -524,6 +525,9 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 			return sc, internalError(stderr, "the scan did not complete")
 		}
 
+		custom := slices.DeleteFunc(slices.Clone(sel.Run), func(r *rules.Rule) bool { return r.Release != rules.CustomRelease })
+		r.Findings, r.NotAssessed = rules.ScopeCustom(u.ID, custom, r.Findings, r.NotAssessed)
+
 		for _, s := range sel.Skipped {
 			r.NotAssessed = append(r.NotAssessed, schema.NotAssessed{RuleID: s.Rule, Unit: u.ID, Reason: s.Reason})
 		}
@@ -584,6 +588,17 @@ func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, mi
 		}
 
 		cfg = c
+	}
+
+	// Custom rules of the unit (scan-engine §4.13); the head copies are not
+	// read on a pull request (--pr-base-dir).
+	if root != "" && !sf.ignoreRepoConf && sf.prBase == nil && (cfg.Rules.Custom == nil || *cfg.Rules.Custom) {
+		custom, err := customRules(root, cmp.Or(cfg.Rules.CustomDir, rules.CustomDir), all)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "secruna scan: rule_invalid: %s\n", err)
+			return rules.Selected{}, nil, ExitUsage
+		}
+		all = slices.Concat(all, custom)
 	}
 
 	sel, err := rules.Select(all, rules.Selection{

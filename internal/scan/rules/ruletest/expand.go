@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Template is one name of {{secret:<name>:<n>}}: the pkg/secrets pattern its
@@ -80,8 +81,11 @@ const maxN = 1000
 var (
 	errTemplate = errors.New("ruletest: malformed {{secret:<pattern>:<n>}} template")
 	// templateExpr matches a well-formed template; anything else that starts
-	// with the marker is malformed.
-	templateExpr = regexp.MustCompile(`\{\{secret:([a-z0-9_]+):([0-9]{1,4})\}\}`)
+	// with the marker is malformed. It compiles on first use, not at
+	// initialisation (guard-runtime §2.1 rule 3).
+	templateExpr = sync.OnceValues(func() (*regexp.Regexp, error) { //nolint:gochecknoglobals // immutable, compiled once
+		return regexp.Compile(`\{\{secret:([a-z0-9_]+):([0-9]{1,4})\}\}`)
+	})
 )
 
 const templateMarker = "{{secret:"
@@ -127,8 +131,12 @@ func Expand(data []byte, seed string) ([]byte, []string, error) {
 		values []string
 		err    error
 	)
-	out := templateExpr.ReplaceAllFunc(data, func(m []byte) []byte {
-		sub := templateExpr.FindSubmatch(m)
+	re, err := templateExpr()
+	if err != nil {
+		return nil, nil, err
+	}
+	out := re.ReplaceAllFunc(data, func(m []byte) []byte {
+		sub := re.FindSubmatch(m)
 		n, convErr := strconv.Atoi(string(sub[2]))
 		v, synErr := Synthetic(string(sub[1]), seed, n)
 		if e := errors.Join(convErr, synErr); e != nil {

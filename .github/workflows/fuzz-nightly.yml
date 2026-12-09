@@ -81,6 +81,7 @@ jobs:
           - { target: FuzzSafeWriter, package: ./internal/scan/report, runner: ubuntu-24.04 }
           - { target: FuzzBitbucketText, package: ./internal/scan/rules, runner: ubuntu-24.04 }
           - { target: FuzzCompareSemver, package: ./internal/scan/rules, runner: ubuntu-24.04 }
+          - { target: FuzzCustomRule, package: ./internal/scan/rules, runner: ubuntu-24.04 }
           - { target: FuzzRuleFile, package: ./internal/scan/rules, runner: ubuntu-24.04 }
           - { target: FuzzVersionCompare, package: ./internal/scan/rules, runner: ubuntu-24.04 }
           - { target: FuzzParse, package: ./internal/scan/versions, runner: ubuntu-24.04 }
