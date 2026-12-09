@@ -884,6 +884,8 @@ func TestRun(t *testing.T) {
 	repoPins := filepath.Join(repo, filepath.FromSlash(defaultPins))
 	goodPins := filepath.Join(t.TempDir(), "pins.txt")
 	writeFile(t, goodPins, pin+"  # v4.0.0, 2026-01-01\n")
+	noPins := filepath.Join(t.TempDir(), "no-pin.txt")
+	writeFile(t, noPins, "# no pin\n")
 
 	tests := []struct {
 		name  string
@@ -893,7 +895,8 @@ func TestRun(t *testing.T) {
 	}{
 		{name: "dry run on a snapshot with --pin", args: []string{"--dry-run", "--release", release, "--pins", repoPins, "--pin", pin}, want: 0},
 		{name: "dry run on a snapshot with --pins file", args: []string{"--dry-run", "--release", release, "--pins", goodPins}, want: 0},
-		{name: "refused: no pin in file or flag", args: []string{"--dry-run", "--release", release, "--pins", repoPins}, want: 1},
+		{name: "refused: no pin in file or flag", args: []string{"--dry-run", "--release", release, "--pins", noPins}, want: 1},
+		{name: "dry run with the repository pins", args: []string{"--dry-run", "--release", release, "--pins", repoPins}, want: 0},
 		{name: "refused: absent pins file", args: []string{"--dry-run", "--release", release, "--pins", filepath.Join(release, "no-pins.txt")}, want: 1},
 		{name: "refused: the pin is not a commit", args: []string{"--dry-run", "--release", release, "--pins", repoPins, "--pin", "github/codeql-action@v4=v4.0.0"}, want: 2},
 		{name: "usage: duplicate --pin flag", args: []string{"--dry-run", "--release", release, "--pins", repoPins, "--pin", pin, "--pin", pin}, want: 2},
