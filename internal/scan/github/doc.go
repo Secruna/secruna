@@ -16,13 +16,17 @@
 // agent is an mcpServers document with a tools list per server that a
 // repository administrator enters on the repository settings page
 // (https://docs.github.com/en/copilot/how-tos/use-copilot-agents/coding-agent/extend-coding-agent-with-mcp).
-// That page describes the settings page only, and no documented read-only
-// endpoint that returns the document was found, neither with Metadata and
-// Contents read nor with Administration read. So there is no endpoint, no
-// permission and no response shape to record: the client requests nothing
-// for it, and every scanned repository lists SCN-404 as not assessed with
-// reason unsupported_in_mode (copilot.go). When the vendor documents such an
-// endpoint, it is recorded here before the client calls it.
+// That page describes the settings page only. The project's own references
+// name no documented read-only endpoint that returns the document: that
+// page as fetched on 2026-11-22 (Copilot integration notes §4.4, private)
+// and the REST endpoints the GitHub Actions notes verified. This was not
+// re-checked against the live vendor documentation: the REST reference
+// (https://docs.github.com/en/rest/copilot) and the GraphQL Repository
+// object are still to be read. So no endpoint, permission or response shape
+// is recorded: the client requests nothing for it, and every scanned
+// repository lists SCN-404 as not assessed with reason unsupported_in_mode
+// (copilot.go). When the vendor documents such an endpoint, it is recorded
+// here before the client calls it.
 //
 // Design notes (private): scan-engine §2.10;
 // github-actions notes §5, §6.

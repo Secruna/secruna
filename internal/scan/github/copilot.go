@@ -12,8 +12,9 @@ const copilotAgentDetail = "MCP configuration of the Copilot cloud agent in the 
 // copilotAgentConfig is the record of one repository for the MCP
 // configuration of the Copilot cloud agent: an mcpServers document with a
 // tools list per server, kept in the repository settings and not in a file
-// of the tree. No documented read-only endpoint for it was found (doc.go), so
-// the client requests nothing and a tools wildcard in it cannot be seen.
+// of the tree. The project's references name no documented read-only
+// endpoint for it (doc.go, not re-checked live), so the client requests
+// nothing and a tools wildcard in it cannot be seen.
 // That is not "no finding": the repository lists SCN-404 as not assessed,
 // reason unsupported_in_mode. The agent documents of the tree are still
 // assessed by the rule, and their findings are kept.
