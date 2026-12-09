@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-624","severity":"high","confidence":"low","scope":"project","location":{"path":".gitlab-ci.yml","start_line":6},"evidence":{"file":".gitlab-ci.yml","job":"ai-notes","variable":"CI_COMMIT_TITLE","sink":"unquoted","line":"mkdir -p notes/$CI_COMMIT_TITLE"}}]

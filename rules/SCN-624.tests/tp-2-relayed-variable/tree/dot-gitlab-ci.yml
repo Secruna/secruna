@@ -1,0 +1,10 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# A relayed mention arrives in AI_FLOW_INPUT; a job variable carries it into the prompt.
+ai-mention:
+  image: node:20
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "api"
+  variables:
+    TASK: $AI_FLOW_INPUT
+  script:
+    - codex exec "$TASK"

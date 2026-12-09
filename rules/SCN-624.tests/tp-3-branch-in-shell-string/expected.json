@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-624","severity":"high","confidence":"low","scope":"project","location":{"path":".gitlab-ci.yml","start_line":8},"evidence":{"file":".gitlab-ci.yml","job":"ai-fix","variable":"CI_MERGE_REQUEST_SOURCE_BRANCH_NAME","sink":"shell_string","line":"bash -c \"git log --oneline -5 origin/$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME\""}}]

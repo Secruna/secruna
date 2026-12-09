@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-624","severity":"high","confidence":"low","scope":"project","location":{"path":".gitlab-ci.yml","start_line":10},"evidence":{"file":".gitlab-ci.yml","job":"ai-mention","variable":"AI_FLOW_INPUT","sink":"prompt","line":"codex exec \"$TASK\""}}]

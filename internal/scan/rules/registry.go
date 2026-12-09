@@ -46,6 +46,7 @@ func BuiltinDetectors() Detectors {
 		"gha_untrusted_interpolation": GHAInterpolation{},
 		"gitlab_agent_exposure":       GitLabAgentExposure{},
 		"gitlab_untrusted_fetch":      GitLabUntrustedFetch{},
+		"gitlab_untrusted_text":       GitLabUntrustedText{},
 		"mcp_shadowing":               MCPShadowing{},
 	}}
 }

@@ -1,0 +1,9 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# The title is used quoted in a line that does not call the agent: data for the shell.
+ai-review:
+  image: node:20
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - echo "Reviewing $CI_MERGE_REQUEST_TITLE"
+    - claude -p "Review the diff against the target branch."

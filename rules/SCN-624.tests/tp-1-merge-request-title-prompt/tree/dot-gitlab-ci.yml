@@ -1,0 +1,9 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# A merge request job pastes the title and the description into the prompt.
+ai-review:
+  image: node:20
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - npm install -g @anthropic-ai/claude-code@1.0.0
+    - claude -p "Review this merge request. Title $CI_MERGE_REQUEST_TITLE. Description $CI_MERGE_REQUEST_DESCRIPTION" --permission-mode acceptEdits

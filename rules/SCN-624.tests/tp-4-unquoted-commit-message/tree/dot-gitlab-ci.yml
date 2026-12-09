@@ -1,0 +1,7 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# The commit title is expanded unquoted in a script line of the agent job.
+ai-notes:
+  image: node:20
+  script:
+    - mkdir -p notes/$CI_COMMIT_TITLE
+    - claude -p "Write release notes for the last commit into the notes directory."

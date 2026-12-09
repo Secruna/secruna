@@ -1,0 +1,67 @@
+schema: secruna.rule/v1
+id: SCN-624
+version: 1
+title: Untrusted text in the agent prompt or a shell command
+target: gitlab-ci
+priority: should
+release: scan-0.2
+# Draft: platform facts not yet verified against the vendor documentation; runs only with --experimental.
+status: experimental
+asi: [ASI01]
+tags: [gitlab-ci, injection]
+confidence: low
+severity:
+  default: high
+requires:
+  inputs: [local_filesystem]
+description:
+  checks: >-
+    In a job of .gitlab-ci.yml that calls an agent CLI, a contributor-controlled variable (merge request title,
+    description or source branch, commit ref, tag, message or author, source project path or URL,
+    TRIGGER_PAYLOAD, an external pull request branch, or an AI_FLOW_* variable), or a variables: entry whose
+    value references one, is used in the prompt or an argument of the agent, directly or through a shell
+    variable or a file written from it, or as code in a script line: eval, inside a sh -c or bash -c string,
+    an unquoted expansion, or a here-document fed to a shell or an interpreter.
+  rationale: >-
+    GitLab passes variables to the job as environment variables, so a quoted use is data for the shell, but
+    the same value in an agent prompt is instructions. Branch names may contain $, ;, |, backquotes, quotes
+    and parentheses, and the default merge commit message carries the source branch name and the title into
+    the commit message of a pipeline on the protected target branch.
+  false_positives: >-
+    A quoted use in a script line that does not call the agent is not matched. CI_COMMIT_REF_SLUG is not
+    matched. Labels, milestones, assignees, reviewers and GITLAB_USER_* are not matched: who can set them in
+    a fork merge request is not established.
+remediation: >-
+  Do not put merge request, commit or trigger text into an agent prompt or a script. Let the agent read that
+  text through its own tools as data, quote every variable in scripts, never pass one to eval or sh -c, and
+  restrict the tools and credentials of the agent while it reads the text.
+references:
+  - title: "Microsoft: Securing CI/CD in an agentic world (Claude Code GitHub Action)"
+    url: https://www.microsoft.com/en-us/security/blog/2026/06/05/securing-ci-cd-in-agentic-world-claude-code-github-action-case/
+    kind: incident
+  - title: "GitLab Docs: predefined CI/CD variables"
+    url: https://docs.gitlab.com/ci/variables/predefined_variables/
+    kind: vendor
+match:
+  detector: gitlab_untrusted_text
+  params:
+    agent_clis: gha_agent_clis
+report:
+  message: "Job \"{{job}}\" of {{file}} passes contributor text ({{variable}}) to {{sink}}."
+  location: detector
+  evidence:
+    file: { from: "detector", description: "pipeline file path", upload: true }
+    job: { from: "detector", upload: true }
+    variable: { from: "detector", upload: true }
+    sink: { from: "detector", upload: true }
+    line: { from: "detector", fn: redact, max_length: 200 }
+  fingerprint:
+    discriminator: "{{job}}|{{variable}}|{{sink}}"
+tests:
+  - { case: tp-1-merge-request-title-prompt, kind: true_positive, description: "merge request job: the title and description inside the prompt of claude -p" }
+  - { case: tp-2-relayed-variable, kind: true_positive, description: "a variables: entry holds AI_FLOW_INPUT and becomes the prompt of codex exec" }
+  - { case: tp-3-branch-in-shell-string, kind: true_positive, description: "the source branch name inside a bash -c string of an agent job" }
+  - { case: tp-4-unquoted-commit-message, kind: true_positive, description: "the commit title expanded unquoted in a script line of an agent job" }
+  - { case: tn-1-ref-slug, kind: true_negative, description: "CI_COMMIT_REF_SLUG in the prompt is safe as a shell word" }
+  - { case: tn-2-quoted-outside-agent, kind: true_negative, description: "a quoted use in a line that does not call the agent" }
+  - { case: tn-3-no-agent-job, kind: true_negative, description: "eval of the commit message in a job that runs no agent" }

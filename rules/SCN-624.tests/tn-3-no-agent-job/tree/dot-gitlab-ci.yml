@@ -1,0 +1,10 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# eval of the commit message in a job that runs no agent; the agent job reads no contributor text.
+changelog:
+  image: alpine:3
+  script:
+    - eval "echo $CI_COMMIT_MESSAGE"
+ai-review:
+  image: node:20
+  script:
+    - claude -p "Review the diff against the default branch."

@@ -1,0 +1,8 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# CI_COMMIT_REF_SLUG is derived from the ref name and safe as a shell word.
+ai-review:
+  image: node:20
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - claude -p "Review the changes of the branch with the slug $CI_COMMIT_REF_SLUG."

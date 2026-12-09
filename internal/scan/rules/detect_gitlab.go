@@ -72,11 +72,14 @@ type gitlabJob struct {
 
 // gitlabJobs returns the GitLab jobs in model order and the files of
 // pipelines whose model is not complete (an include not resolved). The
-// parser emits each job directly before its steps.
+// parser emits each job before its steps; only the order within each node
+// kind is relied on, so the steps of a job are those that follow the steps
+// of the jobs before it, whatever the interleaving of kinds.
 func gitlabJobs(nodes []model.Node) ([]gitlabJob, []string) {
 	var (
 		jobs       []gitlabJob
 		incomplete []string
+		steps      []int
 	)
 	for i, n := range nodes {
 		root := n.Root()
@@ -91,8 +94,17 @@ func gitlabJobs(nodes []model.Node) ([]gitlabJob, []string) {
 		case model.KindCIJob:
 			jobs = append(jobs, gitlabJob{file: n.File, root: root})
 		case model.KindCIStep:
-			if k := len(jobs) - 1; k >= 0 && stringAt(root, "job") == stringAt(jobs[k].root, "id") {
-				jobs[k].steps = append(jobs[k].steps, i)
+			steps = append(steps, i)
+		}
+	}
+	k := 0
+	for _, i := range steps {
+		id := stringAt(nodes[i].Root(), "job")
+		for j := k; j < len(jobs); j++ {
+			if stringAt(jobs[j].root, "id") == id {
+				k = j
+				jobs[j].steps = append(jobs[j].steps, i)
+				break
 			}
 		}
 	}

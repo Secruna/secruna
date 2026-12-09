@@ -27,6 +27,9 @@ const (
 	sinkEval    = "eval"
 	sinkShell   = "shell_string"
 	sinkHeredoc = "heredoc"
+	// sinkUnquoted is an expansion outside quotes, which the shell splits
+	// into words and globs (GitLab CI only).
+	sinkUnquoted = "unquoted"
 )
 
 // The details of the detector's unassessed records (fixed text, SEC-4).
@@ -64,10 +67,27 @@ func (BitbucketUntrustedText) CheckParams(params map[string]any, lists DataLists
 	return err
 }
 
+// textPlatform is what a CI platform sets for the walk of textStep.
+type textPlatform struct {
+	// named is the source of the contributor text that a variable of the
+	// platform holds; "" when none.
+	named func(name string) string
+	// printed: git log, git show and the pull-request API print
+	// contributor text.
+	printed bool
+	// shellOf names the shell a phase runs in; phases with one name share
+	// shell variables.
+	shellOf func(phase string) string
+	// unquoted: an unquoted expansion is a sink.
+	unquoted bool
+	// hit is the hit of the command seg of the step node n (position i).
+	hit func(s *textStep, n model.Node, i int, sink, src, seg string) DetectHit
+}
+
 // textStep is the state of one step (ci_job) while its lines are walked.
 type textStep struct {
+	p        textPlatform
 	job      model.Value
-	custom   []string          // custom-pipeline variables
 	vars     map[string]string // shell variable -> source
 	files    map[string]string // file written from contributor text -> source
 	phase    string
@@ -93,12 +113,13 @@ func (BitbucketUntrustedText) Detect(ctx context.Context, in DetectInput) (Detec
 			return DetectOutput{}, err
 		}
 		file, _, _ := strings.Cut(k, "\x00")
-		s := &textStep{job: jobs[k], files: map[string]string{}}
-		env, _ := s.job.Get("reachable_variables")
+		env, _ := jobs[k].Get("reachable_variables")
 		custom, _ := env.Get("env")
+		var names []string
 		for _, m := range custom.Members() {
-			s.custom = append(s.custom, m.Key)
+			names = append(names, m.Key)
 		}
+		s := &textStep{job: jobs[k], files: map[string]string{}, p: bitbucketText(names)}
 		s.walk(nodes, byJob[k], clis)
 		// A line that cannot be read may be the agent call itself, so it
 		// leaves the step not assessed whether or not an agent was seen.
@@ -149,12 +170,29 @@ func bitbucketSteps(nodes []model.Node) (map[string]model.Value, []string, map[s
 	return jobs, order, byJob
 }
 
-// walk reads the lines of one step. script and after-script are separate
-// shells: shell variables do not carry over, files do.
+// bitbucketText is the platform of bitbucket_untrusted_text: the
+// custom-pipeline variables, git log and the pull-request API are
+// contributor text; script and after-script are separate shells.
+func bitbucketText(custom []string) textPlatform {
+	return textPlatform{
+		named: func(name string) string {
+			if slices.Contains(custom, name) {
+				return refSourceCustom
+			}
+			return ""
+		},
+		printed: true,
+		shellOf: func(phase string) string { return phase },
+		hit:     bitbucketTextHit,
+	}
+}
+
+// walk reads the lines of one step. Phases that run in separate shells do
+// not share shell variables; files carry over.
 func (s *textStep) walk(nodes []model.Node, steps []int, clis []agentCLI) {
 	for _, i := range steps {
 		root := nodes[i].Root()
-		if phase := stringAt(root, "phase"); phase != s.phase || s.vars == nil {
+		if phase := s.p.shellOf(stringAt(root, "phase")); phase != s.phase || s.vars == nil {
 			s.phase, s.vars = phase, map[string]string{}
 		}
 		if pipe, _ := root.Get("pipe"); pipe.Kind() != model.KindNull {
@@ -256,8 +294,18 @@ func (s *textStep) command(n model.Node, i int, seg, stdin string, heredoc bool,
 	case heredoc && (isShell(prog) || readsCode(prog)):
 		sink, src = sinkHeredoc, stdin
 	}
+	if src == "" && s.p.unquoted {
+		// Prefix assignments are not split; what follows them is.
+		w := shellWords(blankQuoted(seg))
+		for len(w) > 0 && shell().assign.MatchString(w[0]) {
+			w = w[1:]
+		}
+		if src = s.taintOf(strings.Join(w, " ")); src != "" {
+			sink = sinkUnquoted
+		}
+	}
 	if sink != "" && src != "" {
-		s.hits = append(s.hits, s.hit(n, i, sink, src, seg))
+		s.hits = append(s.hits, s.p.hit(s, n, i, sink, src, seg))
 	}
 	return out
 }
@@ -271,8 +319,8 @@ func (s *textStep) source(text string) string { return s.taintOf(blankSingle(tex
 func (s *textStep) taintOf(text string) string {
 	for _, m := range shell().varRef.FindAllStringSubmatch(text, -1) {
 		name := cmp.Or(m[1], m[2])
-		if slices.Contains(s.custom, name) {
-			return refSourceCustom
+		if src := s.p.named(name); src != "" {
+			return src
 		}
 		if src := s.vars[name]; src != "" {
 			return src
@@ -292,8 +340,9 @@ func (s *textStep) taintOf(text string) string {
 }
 
 // cmdSource is the source of the contributor text that a simple command
-// prints: a read of the pull-request API, git log or git show, or a file
-// written from such text; "" when none.
+// prints: a read of the pull-request API, git log or git show (when the
+// platform prints such text), or a file written from such text; "" when
+// none.
 func (s *textStep) cmdSource(seg string) string {
 	words := shellWords(seg)
 	for len(words) > 0 && shell().assign.MatchString(words[0]) {
@@ -302,10 +351,10 @@ func (s *textStep) cmdSource(seg string) string {
 	if len(words) == 0 {
 		return ""
 	}
-	if strings.Contains(seg, prAPIResource) {
+	if s.p.printed && strings.Contains(seg, prAPIResource) {
 		return refSourcePRAPI
 	}
-	if words[0] == "git" {
+	if s.p.printed && words[0] == "git" {
 		args := words[1:]
 		for len(args) > 1 && (args[0] == "-C" || args[0] == "-c") {
 			args = args[2:]
@@ -330,8 +379,9 @@ func (s *textStep) cmdSource(seg string) string {
 	return ""
 }
 
-// hit is the hit of the command seg of the step node n (position i).
-func (s *textStep) hit(n model.Node, i int, sink, src, seg string) DetectHit {
+// bitbucketTextHit is the hit of the command seg of the step node n
+// (position i).
+func bitbucketTextHit(s *textStep, n model.Node, i int, sink, src, seg string) DetectHit {
 	str := func(v string) model.Value { return model.NewString(v, "", model.Loc{}) }
 	return DetectHit{
 		Subject:  i,
@@ -407,6 +457,28 @@ func blankSingle(text string) string {
 			double = !double
 		case c == '\'' && !double:
 			for k++; k < len(b) && b[k] != '\''; k++ {
+				b[k] = '_'
+			}
+		}
+	}
+	return string(b)
+}
+
+// blankQuoted replaces the text inside single and double quotes with
+// underscores: what is left is expanded unquoted. A quote nested in a
+// command substitution inside double quotes ends the blanking early.
+func blankQuoted(text string) string {
+	b := []byte(text)
+	for k := 0; k < len(b); k++ {
+		switch c := b[k]; c {
+		case '\\':
+			k++
+		case '\'', '"':
+			for k++; k < len(b) && b[k] != c; k++ {
+				if c == '"' && b[k] == '\\' && k+1 < len(b) {
+					b[k] = '_'
+					k++
+				}
 				b[k] = '_'
 			}
 		}

@@ -69,6 +69,7 @@ The report prints this table with counts (FR-1.13). Scan v0.1 inspects configura
 | SCN-609 | Agent output may publish secrets | gha | SHOULD | medium | 03 | S1 |
 | SCN-621 | Agent job reachable from a merge request or trigger pipeline | gitlab-ci | SHOULD | high | 01, 03 | S2 |
 | SCN-622 | Merge request code fetched before the agent runs in a pipeline it does not configure | gitlab-ci | SHOULD | high | 01, 05 | S2 |
+| SCN-624 | Untrusted text in the agent prompt or a shell command | gitlab-ci | SHOULD | high | 01 | S2 |
 | SCN-642 | Unmerged pull-request code fetched before the agent runs | bitbucket-pipelines | SHOULD | high | 01, 05 | S2 |
 | SCN-644 | Untrusted text in the agent prompt or a shell command | bitbucket-pipelines | SHOULD | high | 01 | S2 |
 | SCN-701 | Agent hook or helper downloads and executes code, or reads credentials | repo | MUST | critical | 05 | S1 |
@@ -83,7 +84,7 @@ The report prints this table with counts (FR-1.13). Scan v0.1 inspects configura
 
 Release: S1 = Scan v0.1, S2 = Scan v0.2, G1 = the Guard v0.1 release of the `secruna` binary.
 
-Counts: 55 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9, gitlab-ci 2, bitbucket-pipelines 2, repo 9. By release: Scan v0.1 46 (MUST 32, SHOULD 14), Scan v0.2 8 (SHOULD 7, COULD 1), Guard v0.1 1 (MUST). The completeness test requires, in a build of a release, exactly the rules of that release and of earlier ones.
+Counts: 56 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9, gitlab-ci 3, bitbucket-pipelines 2, repo 9. By release: Scan v0.1 46 (MUST 32, SHOULD 14), Scan v0.2 9 (SHOULD 8, COULD 1), Guard v0.1 1 (MUST). The completeness test requires, in a build of a release, exactly the rules of that release and of earlier ones.
 
 ---
 
@@ -248,6 +249,10 @@ Counts: 55 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9,
 #### SCN-622 — Merge request code fetched before the agent runs in a pipeline it does not configure
 
 | Remediation | "Start the agent in a checkout of the protected branch. If it must read the merge request's files, fetch them into a separate directory and pass that directory as data, and give that job no protected variables or ID tokens." |
+
+#### SCN-624 — Untrusted text in the agent prompt or a shell command
+
+| Remediation | "Do not put merge request, commit or trigger text into an agent prompt or a script. Let the agent read that text through its own tools as data, quote every variable in scripts, never pass one to eval or sh -c, and restrict the tools and credentials of the agent while it reads the text." |
 
 #### SCN-642 — Unmerged pull-request code fetched before the agent runs
 
