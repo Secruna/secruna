@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -249,8 +250,9 @@ func scanWithFeed(t *testing.T, run func(*testing.T, ...string) (string, string,
 		t.Fatalf("scan --today %s: exit %d\n%s", today, code, stderr)
 	}
 
+	outFS := os.DirFS(out)
 	read := func(name string) string {
-		data, err := os.ReadFile(filepath.Join(out, name))
+		data, err := fs.ReadFile(outFS, name)
 		if err != nil {
 			t.Fatal(err)
 		}

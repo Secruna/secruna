@@ -10,7 +10,4 @@ PDF rendering of a scan report through the Typst subprocess.
 | Imported by | `internal/scan/report` |
 | Design | Design notes (private): scan-engine §6, ADR 0016 |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../../../docs/dependency-rules.md)) |
-| Status | **Placeholder.** The repository bootstrap created this package with no behaviour |
-
-The first task that implements this package deletes `placeholder.go` and `placeholder_test.go`, keeps `doc.go`,
-and replaces the status row.
+| Status | **Prototype.** Template of the report outline and the Typst runner (`typst.go`); tested with a stand-in Typst, and with the real one under the build tag `integration` |

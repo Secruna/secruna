@@ -16,6 +16,8 @@ import (
 	"github.com/secruna/secruna/pkg/schema"
 )
 
+const reportFixture = "../scan/report/testdata/multi-client-result.json"
+
 // writeUserResult writes a minimal --scope user result for host to dir and
 // returns its path.
 func writeUserResult(t *testing.T, dir, host string) string {
@@ -23,6 +25,23 @@ func writeUserResult(t *testing.T, dir, host string) string {
 
 	path := filepath.Join(dir, host+".json")
 	if err := os.WriteFile(path, userResultJSON(t, host), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return path
+}
+
+// writeReportInput copies the fixture into a temporary directory, with edit applied to its text.
+func writeReportInput(t *testing.T, edit func(string) string) string {
+	t.Helper()
+
+	raw, err := os.ReadFile(reportFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(t.TempDir(), "scan.json")
+	if err := os.WriteFile(path, []byte(edit(string(raw))), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -116,12 +135,53 @@ func TestReportMerge(t *testing.T) {
 
 	for _, args := range [][]string{
 		{"report", "merge"},
-		{"report", "--format", "pdf", merged},
+		{"report", "--format", "docx", merged},
 		{"report", "--format", "md"},
 		{"report", "--format", "md", filepath.Join(dir, "absent.json")},
 	} {
 		if code := cli.Run(t.Context(), args, &out, &errs, cli.Build{}); code != 2 {
 			t.Errorf("%q: exit %d, want 2", args[1:], code)
 		}
+	}
+}
+
+// TestReportPDFRefusals: without typst on PATH the command exits 2 with installation
+// instructions; an upload projection, an unknown format and a missing input exit 2 as well, and
+// no PDF is written.
+func TestReportPDFRefusals(t *testing.T) {
+	t.Setenv("PATH", t.TempDir()) // no typst
+
+	same := func(s string) string { return s }
+	upload := func(s string) string {
+		return strings.Replace(s, `"complete": true,`, `"complete": true, "projection": "upload",`, 1)
+	}
+
+	cases := []struct {
+		name, want string
+		edit       func(string) string
+		args       []string
+	}{
+		{"no typst", "Install Typst", same, nil},
+		{"upload projection", "upload projection", upload, nil},
+		{"unknown format", "", same, []string{"--format", "docx"}},
+		{"no format", "", same, []string{"--format", ""}},
+	}
+	for _, tc := range cases {
+		in := writeReportInput(t, tc.edit)
+		out := filepath.Join(filepath.Dir(in), "r.pdf")
+		args := append([]string{"report", "--format", "pdf", in, "-o", out}, tc.args...)
+
+		stdout, stderr, code := runCLI(t, args...)
+		if code != 2 || stdout != "" || !strings.Contains(stderr, tc.want) {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q; want 2 and %q", tc.name, code, stdout, stderr, tc.want)
+		}
+
+		if _, err := os.Stat(out); err == nil {
+			t.Errorf("%s: a PDF was written", tc.name)
+		}
+	}
+
+	if _, _, code := runCLI(t, "report", "--format", "pdf", filepath.Join(t.TempDir(), "absent.json")); code != 2 {
+		t.Errorf("absent input: exit %d, want 2", code)
 	}
 }

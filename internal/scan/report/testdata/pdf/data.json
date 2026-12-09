@@ -1,0 +1,541 @@
+{
+  "findings": [
+    {
+      "evidence": "{\"secret\":{\"length\":40,\"pattern\":\"generic_api_key\",\"prefix4\":\"tk_a\",\"sha256_8\":\"0a1b2c3d\"}}",
+      "heading": "HIGH · SCN-501 · Literal secret in MCP server environment",
+      "owasp": "ASI03",
+      "references": "https://docs.example.com/rules/SCN-501",
+      "remediation": "Move the value into an environment reference.",
+      "where": "github.com/acme/app · .mcp.json:7",
+      "why": "TRACKER_API_KEY looks like an API key (<redacted:generic_api_key>)."
+    },
+    {
+      "evidence": "{\"alias\":\"cc\",\"severity_modifiers\":[{\"from\":\"medium\",\"modifier\":\"user_scope\",\"to\":\"high\"}]}",
+      "heading": "HIGH · SCN-702 · Shell alias skips permission prompts",
+      "owasp": "ASI02, ASI03",
+      "references": "https://docs.example.com/rules/SCN-702",
+      "remediation": "Remove the alias.",
+      "where": "user · ~/.zshrc:14",
+      "why": "Alias cc runs the client without permission prompts."
+    },
+    {
+      "evidence": "{\"command_redacted\":\"node .claude/hooks/check.js\",\"event\":\"PreToolUse\"}",
+      "heading": "MEDIUM · SCN-101 · Hook runs a repository script",
+      "owasp": "ASI05",
+      "references": "https://docs.example.com/rules/SCN-101",
+      "remediation": "Review the hook.",
+      "where": "github.com/acme/app · .claude/settings.json:6",
+      "why": "PreToolUse hook runs node .claude/hooks/check.js."
+    },
+    {
+      "evidence": "none recorded",
+      "heading": "LOW · SCN-704 · Agent instructions file is missing",
+      "owasp": "ASI06",
+      "references": "https://docs.example.com/rules/SCN-704",
+      "remediation": "Add an instructions file.",
+      "where": "github.com/acme/app · .:1",
+      "why": "No agent instructions file in the repository."
+    }
+  ],
+  "inventory": {
+    "bypass": "Configurations that turn off approvals or permission checks are reported as findings in section 4.",
+    "clients": [
+      [
+        "Claude Code",
+        "project",
+        "github.com/acme/app",
+        ".claude/settings.json, .mcp.json"
+      ],
+      [
+        "Codex",
+        "project",
+        "github.com/acme/app",
+        ".codex/config.toml"
+      ],
+      [
+        "GitHub Copilot",
+        "project",
+        "github.com/acme/app",
+        ".github/mcp.json"
+      ],
+      [
+        "Cursor",
+        "project",
+        "github.com/acme/app",
+        ".cursor/mcp.json"
+      ],
+      [
+        "GitHub Actions",
+        "project",
+        "github.com/acme/app",
+        ".github/workflows/review.yml"
+      ],
+      [
+        "VS Code",
+        "project",
+        "github.com/acme/app",
+        ".vscode/mcp.json"
+      ],
+      [
+        "Claude Code",
+        "local",
+        "user",
+        "~/.claude.json"
+      ],
+      [
+        "Claude Code",
+        "managed",
+        "user",
+        "/etc/claude-code/managed-mcp.json"
+      ],
+      [
+        "Claude Code",
+        "user",
+        "user",
+        "~/.claude.json, ~/.claude/settings.json"
+      ],
+      [
+        "claude-desktop",
+        "user",
+        "user",
+        "~/Library/Application Support/Claude/claude_desktop_config.json"
+      ],
+      [
+        "Codex",
+        "managed",
+        "user",
+        "/etc/codex/config.toml"
+      ],
+      [
+        "Codex",
+        "user",
+        "user",
+        "~/.codex/config.toml"
+      ],
+      [
+        "GitHub Copilot",
+        "user",
+        "user",
+        "~/.copilot/mcp-config.json"
+      ],
+      [
+        "Cursor",
+        "user",
+        "user",
+        "~/.cursor/mcp.json"
+      ],
+      [
+        "VS Code",
+        "user",
+        "user",
+        "~/.config/Code/User/mcp.json"
+      ]
+    ],
+    "mcp_servers": [
+      [
+        "docs",
+        "Claude Code",
+        "project",
+        "http",
+        "https://mcp.example.com",
+        "unknown"
+      ],
+      [
+        "files",
+        "Claude Code",
+        "project",
+        "stdio",
+        "npx",
+        "yes"
+      ],
+      [
+        "local-db",
+        "Codex",
+        "project",
+        "stdio",
+        "db-mcp",
+        "unknown"
+      ],
+      [
+        "lint",
+        "GitHub Copilot",
+        "project",
+        "stdio",
+        "node",
+        "unknown"
+      ],
+      [
+        "local",
+        "Cursor",
+        "project",
+        "stdio",
+        "npx",
+        "no"
+      ],
+      [
+        "remote",
+        "Cursor",
+        "project",
+        "http",
+        "https://api.example.com",
+        "unknown"
+      ],
+      [
+        "events",
+        "VS Code",
+        "project",
+        "sse",
+        "https://events.example.com",
+        "unknown"
+      ],
+      [
+        "tickets",
+        "VS Code",
+        "project",
+        "stdio",
+        "npx",
+        "yes"
+      ],
+      [
+        "tracker",
+        "Claude Code",
+        "local",
+        "stdio",
+        "tracker-mcp",
+        "unknown"
+      ],
+      [
+        "approved",
+        "Claude Code",
+        "managed",
+        "http",
+        "https://tools.example.com",
+        "unknown"
+      ],
+      [
+        "files",
+        "Claude Code",
+        "user",
+        "stdio",
+        "npx",
+        "yes"
+      ],
+      [
+        "filesystem",
+        "claude-desktop",
+        "user",
+        "stdio",
+        "npx",
+        "yes"
+      ],
+      [
+        "audited",
+        "Codex",
+        "managed",
+        "http",
+        "https://audit.example.com",
+        "unknown"
+      ],
+      [
+        "billing",
+        "Codex",
+        "user",
+        "http",
+        "https://billing.example.com",
+        "unknown"
+      ],
+      [
+        "context",
+        "Codex",
+        "user",
+        "stdio",
+        "npx",
+        "no"
+      ],
+      [
+        "search",
+        "Codex",
+        "user",
+        "stdio",
+        "acme-search-mcp",
+        "unknown"
+      ],
+      [
+        "tracker",
+        "Codex",
+        "user",
+        "http",
+        "https://mcp.example.com",
+        "unknown"
+      ],
+      [
+        "docs",
+        "GitHub Copilot",
+        "user",
+        "http",
+        "https://mcp.example.com",
+        "unknown"
+      ],
+      [
+        "issues",
+        "GitHub Copilot",
+        "user",
+        "stdio",
+        "npx",
+        "yes"
+      ],
+      [
+        "notes",
+        "Cursor",
+        "user",
+        "stdio",
+        "notes-mcp",
+        "unknown"
+      ],
+      [
+        "notes",
+        "VS Code",
+        "user",
+        "http",
+        "https://notes.example.com",
+        "unknown"
+      ]
+    ],
+    "workflows": [
+      [
+        "review",
+        "pull_request, issue_comment",
+        "review: anthropics/claude-code-action"
+      ]
+    ]
+  },
+  "limits": [
+    "This assessment describes the configuration at one point in time; later changes are not covered.",
+    "The findings depend on the files provided to the scan; a repository or machine that was not scanned is not covered.",
+    "This scan reads configuration at rest only; it does not observe what an agent does when it runs.",
+    "No MCP server was contacted unless introspection ran.",
+    "No secret was validated; a value that looks like a credential is reported without being tried.",
+    "Remote composite actions and reusable workflows were not fetched.",
+    "Variables from a different shell environment may relocate configuration that this scan did not read.",
+    "Cursor IDE application state, MDM and registry policy sources were not read.",
+    "A clean report is not a guarantee of absence of issues."
+  ],
+  "meta": {
+    "assessor": "Alice",
+    "client": "Acme",
+    "generator": "0.1.0",
+    "period": "not recorded (the result has no scan dates)",
+    "rules_version": "2026.11 (4 rules)",
+    "secruna_version": "0.1.0",
+    "status": "Draft",
+    "title": "Agent configuration assessment"
+  },
+  "not_assessed": {
+    "asi": "ASI categories without rules in Scan 0.1.0: ASI01, ASI04, ASI07, ASI08, ASI09, ASI10. ASI categories whose rules were not assessed: none.",
+    "fixed": [
+      "Runtime behaviour: what agents do when they run, which tools they call and with which arguments.",
+      "Model provider settings: accounts, data retention and model configuration at the provider.",
+      "Network exposure: which hosts agents and MCP servers can reach.",
+      "Tool descriptions of MCP servers, unless introspection ran."
+    ],
+    "rows": [
+      [
+        "",
+        "ASI07",
+        "",
+        "",
+        "no_rule_in_version"
+      ],
+      [
+        "SCN-702",
+        "",
+        "user",
+        "~/.bashrc",
+        "input_unparsed"
+      ]
+    ],
+    "scopes": "Scopes not scanned: none.",
+    "unread": []
+  },
+  "owasp": [
+    [
+      "ASI01 Agent Goal Hijack",
+      "not assessed by Scan 0.1.0"
+    ],
+    [
+      "ASI02 Tool Misuse",
+      "1 (partially assessed; not assessed: SCN-702)"
+    ],
+    [
+      "ASI03 Identity & Privilege Abuse",
+      "2 (partially assessed; not assessed: SCN-702)"
+    ],
+    [
+      "ASI04 Agentic Supply Chain Vulnerabilities",
+      "not assessed by Scan 0.1.0"
+    ],
+    [
+      "ASI05 Unexpected Code Execution",
+      "1"
+    ],
+    [
+      "ASI06 Memory & Context Poisoning",
+      "1"
+    ],
+    [
+      "ASI07 Insecure Inter-Agent Communication",
+      "not assessed by Scan 0.1.0"
+    ],
+    [
+      "ASI08 Cascading Failures",
+      "not assessed by Scan 0.1.0"
+    ],
+    [
+      "ASI09 Human-Agent Trust Exploitation",
+      "not assessed by Scan 0.1.0"
+    ],
+    [
+      "ASI10 Rogue Agents",
+      "not assessed by Scan 0.1.0"
+    ]
+  ],
+  "plan": {
+    "note": "Priority follows severity: critical and high first, medium in the short term, low and info as structural work. The effort of each change is not assessed. The owner column is left blank for the client.",
+    "rows": [
+      [
+        "1 first",
+        "SCN-501 Literal secret in MCP server environment",
+        "Move the value into an environment reference.",
+        ""
+      ],
+      [
+        "1 first",
+        "SCN-702 Shell alias skips permission prompts",
+        "Remove the alias.",
+        ""
+      ],
+      [
+        "2 short term",
+        "SCN-101 Hook runs a repository script",
+        "Review the hook.",
+        ""
+      ],
+      [
+        "3 structural",
+        "SCN-704 Agent instructions file is missing",
+        "Add an instructions file.",
+        ""
+      ]
+    ]
+  },
+  "policy": "# Starter Guard policy generated from a Secruna scan inventory.\n# It starts in observe mode: review it, then set mode: enforce.\nversion: 1\nname: \"starter-workstation\"\ndescription: \"Starter policy from secruna scan --emit-policy: Secruna 0.1.0, scan date 1970-01-01. Review it before switching to enforce.\"\nmode: observe\n\ndefaults:\n  # The product defaults, with outbound shell commands at ask instead of blocked.\n  shell: { read: auto, local: auto, publish: ask, outbound: ask, unknown: ask }\n  file_read: { in_workspace: auto, elsewhere: ask }\n  file_write: { in_workspace: auto, elsewhere: ask }\n  net_fetch: ask\n  subagent: auto\n  other: ask\n\nmcp:\n  unlisted: ask\n  servers:\n    \"approved\":\n      identity: \"sl1:q7w0ba79nwgwjkhdezfasdqhzs\"\n      default: ask\n    \"audited\":\n      identity: \"sl1:b8r3thc16d1d7prhrng8vqqcne\"\n      default: ask\n    \"billing\":\n      identity: \"sl1:2d1ambq8e82p56wm40xrqt4m48\"\n      default: ask\n    \"context\":\n      # unpinned: identity does not pin the code; see SCN-502\n      identity: \"sl1:71h3r40k4wrjc5f0qhqpmt250h\"\n      default: ask\n    \"docs\":\n      # also defined with identity sl1:hbtr1k83z5rn6wdsrsr3wta41y (copilot, user)\n      identity: \"sl1:6hehcsrpnfn45je6sj9p588cex\"\n      default: ask\n    \"events\":\n      identity: \"sl1:ng14b9j7gamy9r3csre1h9v18a\"\n      default: ask\n    \"files\":\n      identity: \"sl1:8fjgv8f4dwey3y0nahmjvhdtsk\"\n      default: ask\n    \"filesystem\":\n      identity: \"sl1:faafgt298tdb2w1vsrjm6y3ea2\"\n      default: ask\n    \"issues\":\n      identity: \"sl1:qha1mfsphfafevvrp890dc0bk1\"\n      default: ask\n    \"lint\":\n      identity: \"sl1:7y5qq5aawxvrtg50mzmf97abf8\"\n      default: ask\n    \"local\":\n      # unpinned: identity does not pin the code; see SCN-502\n      identity: \"sl1:vac3qv6zn96hjjy9b3atpr3kda\"\n      default: ask\n    \"local-db\":\n      identity: \"sl1:0x5asp0k9y1hztbvhnzqt3tg68\"\n      default: ask\n    \"notes\":\n      # also defined with identity sl1:ngvv19pjpeg1p28ebtw6r2vt9n (vscode, user)\n      identity: \"sl1:c0j8327fw59br46nd90agdpxe6\"\n      default: ask\n    \"remote\":\n      identity: \"sl1:637db8r6zf2xkt5v768cyjvrge\"\n      default: ask\n    \"search\":\n      identity: \"sl1:g36fm6cv8gd2z67djp5phe0y6d\"\n      default: ask\n    \"tickets\":\n      identity: \"sl1:ygtcnt9mqp8b5gdn1bxq56x780\"\n      default: ask\n    \"tracker\":\n      # also defined with identity sl1:zgev4qstgnz66shey8gwmhz9zg (codex, user)\n      identity: \"sl1:1fyp15tv9qq0awwn09wv9cs1cc\"\n      default: ask\n\ntests:\n  - name: \"mcp-default-approved\"\n    action: { mcp: \"approved.starter-default-check\", identity: \"sl1:q7w0ba79nwgwjkhdezfasdqhzs\" }\n    expect: ask\n  - name: \"mcp-default-audited\"\n    action: { mcp: \"audited.starter-default-check\", identity: \"sl1:b8r3thc16d1d7prhrng8vqqcne\" }\n    expect: ask\n  - name: \"mcp-default-billing\"\n    action: { mcp: \"billing.starter-default-check\", identity: \"sl1:2d1ambq8e82p56wm40xrqt4m48\" }\n    expect: ask\n  - name: \"mcp-default-context\"\n    action: { mcp: \"context.starter-default-check\", identity: \"sl1:71h3r40k4wrjc5f0qhqpmt250h\" }\n    expect: ask\n  - name: \"mcp-default-docs\"\n    action: { mcp: \"docs.starter-default-check\", identity: \"sl1:6hehcsrpnfn45je6sj9p588cex\" }\n    expect: ask\n  - name: \"mcp-default-events\"\n    action: { mcp: \"events.starter-default-check\", identity: \"sl1:ng14b9j7gamy9r3csre1h9v18a\" }\n    expect: ask\n  - name: \"mcp-default-files\"\n    action: { mcp: \"files.starter-default-check\", identity: \"sl1:8fjgv8f4dwey3y0nahmjvhdtsk\" }\n    expect: ask\n  - name: \"mcp-default-filesystem\"\n    action: { mcp: \"filesystem.starter-default-check\", identity: \"sl1:faafgt298tdb2w1vsrjm6y3ea2\" }\n    expect: ask\n  - name: \"mcp-default-issues\"\n    action: { mcp: \"issues.starter-default-check\", identity: \"sl1:qha1mfsphfafevvrp890dc0bk1\" }\n    expect: ask\n  - name: \"mcp-default-lint\"\n    action: { mcp: \"lint.starter-default-check\", identity: \"sl1:7y5qq5aawxvrtg50mzmf97abf8\" }\n    expect: ask\n  - name: \"mcp-default-local\"\n    action: { mcp: \"local.starter-default-check\", identity: \"sl1:vac3qv6zn96hjjy9b3atpr3kda\" }\n    expect: ask\n  - name: \"mcp-default-local-db\"\n    action: { mcp: \"local-db.starter-default-check\", identity: \"sl1:0x5asp0k9y1hztbvhnzqt3tg68\" }\n    expect: ask\n  - name: \"mcp-default-notes\"\n    action: { mcp: \"notes.starter-default-check\", identity: \"sl1:c0j8327fw59br46nd90agdpxe6\" }\n    expect: ask\n  - name: \"mcp-default-remote\"\n    action: { mcp: \"remote.starter-default-check\", identity: \"sl1:637db8r6zf2xkt5v768cyjvrge\" }\n    expect: ask\n  - name: \"mcp-default-search\"\n    action: { mcp: \"search.starter-default-check\", identity: \"sl1:g36fm6cv8gd2z67djp5phe0y6d\" }\n    expect: ask\n  - name: \"mcp-default-tickets\"\n    action: { mcp: \"tickets.starter-default-check\", identity: \"sl1:ygtcnt9mqp8b5gdn1bxq56x780\" }\n    expect: ask\n  - name: \"mcp-default-tracker\"\n    action: { mcp: \"tracker.starter-default-check\", identity: \"sl1:1fyp15tv9qq0awwn09wv9cs1cc\" }\n    expect: ask\n",
+  "policy_notes": [
+    "The starter policy is generated from the inventory of this scan. It starts in observe mode: review it, then set mode: enforce.",
+    "defaults: the product defaults, with outbound shell commands at ask instead of blocked.",
+    "mcp.servers: one entry per MCP server name found, identified by its launch identity, with the default ask.",
+    "rules: one ask rule per publishing command found in repository scripts.",
+    "tests: one expected decision per rule and per server default, checked when the policy is validated."
+  ],
+  "rules": {
+    "note": "Rules version 2026.11 with 4 rules. The table lists the rules that the coverage of the result names or that reported a finding; a rule version is recorded only with a finding.",
+    "rows": [
+      [
+        "SCN-101",
+        "2"
+      ],
+      [
+        "SCN-501",
+        "1"
+      ],
+      [
+        "SCN-702",
+        "1"
+      ],
+      [
+        "SCN-704",
+        "1"
+      ]
+    ]
+  },
+  "scope": {
+    "method": [
+      "Access used: read-only; the scan read configuration files at rest.",
+      "Programs executed by the scan: none.",
+      "Scope of the run: all; mode: local; network used: no.",
+      "Run complete: yes.",
+      "Scan started: not recorded; finished: not recorded."
+    ],
+    "not_examined": [
+      "Scopes not scanned: none."
+    ],
+    "tools": [
+      [
+        "Secruna",
+        "0.1.0"
+      ],
+      [
+        "Rules",
+        "2026.11 (4 rules)"
+      ],
+      [
+        "Known-bad feed",
+        "version 1, published 2026-11-01T00:00:00.000Z, 0 entries"
+      ]
+    ],
+    "units": [
+      [
+        "github.com/acme/app",
+        "repository",
+        "9"
+      ],
+      [
+        "user",
+        "user",
+        "3"
+      ]
+    ]
+  },
+  "summary": {
+    "actions": [
+      "Move the value into an environment reference.",
+      "Remove the alias.",
+      "Review the hook."
+    ],
+    "counts": [
+      [
+        "critical",
+        "0"
+      ],
+      [
+        "high",
+        "2"
+      ],
+      [
+        "medium",
+        "1"
+      ],
+      [
+        "low",
+        "1"
+      ],
+      [
+        "info",
+        "0"
+      ],
+      [
+        "total",
+        "4"
+      ]
+    ],
+    "examined": "Secruna examined the agent, MCP and workflow configuration of 2 units and read 12 files; section 2 lists them.",
+    "top": [
+      "HIGH: Literal secret in MCP server environment (github.com/acme/app · .mcp.json:7)",
+      "HIGH: Shell alias skips permission prompts (user · ~/.zshrc:14)",
+      "MEDIUM: Hook runs a repository script (github.com/acme/app · .claude/settings.json:6)"
+    ]
+  },
+  "suppressed": {
+    "baselined": "0 findings are baselined.",
+    "rows": []
+  }
+}
