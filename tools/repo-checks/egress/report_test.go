@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +30,11 @@ import (
 
 // reportInput is a saved secruna.scan/v1 result with several units, the input of the PDF tests.
 const reportInput = "../../../internal/scan/report/testdata/multi-client-result.json"
+
+// reportTraceSyscalls is the strace filter of the report trace: every system call that opens a connection
+// or sends a datagram to an address (a DNS query of the musl or glibc resolver goes through connect,
+// sendto, sendmsg or sendmmsg), and the program executions that show typst compile ran under the trace.
+const reportTraceSyscalls = "trace=connect,sendto,sendmsg,sendmmsg,execve,execveat"
 
 // typstCompile matches the trace line of an execution of typst compile.
 var typstCompile = regexp.MustCompile(`execve\("[^"]*/typst", \["[^"]*", "compile", `)
@@ -99,7 +105,7 @@ func traceReportPDF(t *testing.T, bin, typstDir string) error {
 	defer cancel()
 
 	argv := []string{
-		"-f", "-q", "-s", "256", "-o", trace, "-e", "trace=connect,sendto,sendmsg,execve,execveat", "--",
+		"-f", "-q", "-s", "256", "-o", trace, "-e", reportTraceSyscalls, "--",
 		bin, "report", "--format", "pdf", "-o", pdf, scan,
 	}
 	cmd := exec.CommandContext(ctx, "strace", argv...)
@@ -188,9 +194,24 @@ func TestReportPDFOfflineNegativeControl(t *testing.T) {
 	t.Logf("negative control detected: %v", err)
 }
 
+// TestReportPDFOfflineTraceFilter: the trace records every system call by which a process can reach a
+// peer or a resolver, so that a DNS query sent without connect (musl sends with sendto, glibc may batch
+// with sendmmsg) is in the trace.
+func TestReportPDFOfflineTraceFilter(t *testing.T) {
+	t.Parallel()
+
+	traced := strings.Split(strings.TrimPrefix(reportTraceSyscalls, "trace="), ",")
+	for _, call := range []string{"connect", "sendto", "sendmsg", "sendmmsg", "execve", "execveat"} {
+		if !slices.Contains(traced, call) {
+			t.Errorf("the report trace does not record %s: %s", call, reportTraceSyscalls)
+		}
+	}
+}
+
 // TestReportPDFOfflineTraceAnalysis: on recorded trace lines, a trace of the report with Typst version
-// and compile runs and no connection passes; a connection of a Typst process, a resolver socket and a
-// trace without typst compile fail.
+// and compile runs and no connection passes; a connection of a Typst process, a resolver socket, a DNS
+// query sent on an unconnected socket (sendto, sendmsg, sendmmsg; the musl resolver of the pinned Typst
+// never calls connect), an unknown trace line and a trace without typst compile fail.
 func TestReportPDFOfflineTraceAnalysis(t *testing.T) {
 	t.Parallel()
 
@@ -201,19 +222,34 @@ func TestReportPDFOfflineTraceAnalysis(t *testing.T) {
 		end     = "1002 +++ exited with 0 +++\n1000 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=1002} ---\n1000 +++ exited with 0 +++"
 	)
 
+	traced := func(lines ...string) string {
+		return strings.Join(append(append([]string{launch, version, compile}, lines...), end), "\n")
+	}
+
 	cases := []struct {
 		name, trace, wantErr string
 		compiled             bool
 	}{
 		{"clean", strings.Join([]string{launch, version, compile, end}, "\n"), "", true},
-		{"connection of typst", strings.Join([]string{
-			launch, version, compile,
-			`1002 connect(3, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.0.2.53")}, 16) = -1 ENETUNREACH (Network is unreachable)`, end,
-		}, "\n"), "192.0.2.53", true},
-		{"resolver socket", strings.Join([]string{
-			launch, compile,
-			`1002 connect(4, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1 ENOENT (No such file or directory)`, end,
-		}, "\n"), "AF_UNIX", true},
+		{"connection of typst", traced(
+			`1002 connect(3, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.0.2.53")}, 16) = -1 ENETUNREACH (Network is unreachable)`,
+		), "192.0.2.53", true},
+		{"resolver socket", traced(
+			`1002 connect(4, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1 ENOENT (No such file or directory)`,
+		), "AF_UNIX", true},
+		{"musl DNS query by sendto", traced(
+			`1002 sendto(3, "\x4d\x2a\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01", 29, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.0.2.1")}, 16) = -1 ENETUNREACH (Network is unreachable)`,
+		), "192.0.2.1", true},
+		{"DNS query by sendto over IPv6", traced(
+			`1002 sendto(3, "\x4d\x2b\x01\x00", 4, MSG_NOSIGNAL, {sa_family=AF_INET6, sin6_port=htons(53), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2001:db8::53", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)`,
+		), "2001:db8::53", true},
+		{"DNS query by sendmsg", traced(
+			`1002 sendmsg(3, {msg_name={sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.0.2.2")}, msg_namelen=16, msg_iov=[{iov_base="\x4d\x2c", iov_len=2}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, MSG_NOSIGNAL) = -1 ENETUNREACH (Network is unreachable)`,
+		), "192.0.2.2", true},
+		{"DNS queries by sendmmsg", traced(
+			`1002 sendmmsg(3, [{msg_hdr={msg_name={sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.0.2.3")}, msg_namelen=16, msg_iov=[{iov_base="\x4d\x2d", iov_len=2}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, msg_len=0}], 1, MSG_NOSIGNAL) = -1 ENETUNREACH (Network is unreachable)`,
+		), "unparsed trace", true},
+		{"unknown trace line", traced(`1002 sendfile(3, 4, NULL, 4096) = 4096`), "unparsed trace", true},
 		{"no compile", strings.Join([]string{launch, version, "1000 +++ exited with 0 +++"}, "\n"), "", false},
 	}
 	for _, tc := range cases {
