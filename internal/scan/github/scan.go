@@ -314,6 +314,7 @@ func (c *Client) scanTree(ctx context.Context, w *discover.Walker, r Repo, tree 
 	res.NotAssessed = slices.DeleteFunc(res.NotAssessed, func(n schema.NotAssessed) bool { return local(n.RuleID) })
 	res.NotAssessed = append(res.NotAssessed,
 		schema.NotAssessed{RuleID: "SCN-304", Unit: unit, Reason: reasonUnsupported},
+		copilotAgentConfig(unit),
 		schema.NotAssessed{RuleID: "SCN-702", Unit: unit, Reason: reasonUnsupported, Detail: "user-scope part"},
 		schema.NotAssessed{RuleID: "SCN-707", Unit: unit, Reason: reasonUnsupported},
 	)

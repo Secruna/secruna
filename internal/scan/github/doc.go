@@ -12,6 +12,18 @@
 // cache directory. The scan of an organisation on top of the client is not
 // implemented yet.
 //
+// Copilot cloud agent. The MCP configuration of the Copilot cloud (coding)
+// agent is an mcpServers document with a tools list per server that a
+// repository administrator enters on the repository settings page
+// (https://docs.github.com/en/copilot/how-tos/use-copilot-agents/coding-agent/extend-coding-agent-with-mcp).
+// That page describes the settings page only, and no documented read-only
+// endpoint that returns the document was found, neither with Metadata and
+// Contents read nor with Administration read. So there is no endpoint, no
+// permission and no response shape to record: the client requests nothing
+// for it, and every scanned repository lists SCN-404 as not assessed with
+// reason unsupported_in_mode (copilot.go). When the vendor documents such an
+// endpoint, it is recorded here before the client calls it.
+//
 // Design notes (private): scan-engine §2.10;
 // github-actions notes §5, §6.
 package github
