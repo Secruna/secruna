@@ -1,0 +1,13 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation.
+image: node:20
+pipelines:
+  default:
+    - step:
+        name: AI summary
+        script:
+          - export OUT="$HOME/summary-$BITBUCKET_BUILD_NUMBER.md"
+          - read -r TOPIC < topic.txt
+          - for f in $(git diff --name-only HEAD~1); do echo "$f" >> files.txt; done
+          - claude -p "Summarise $TOPIC for the files in files.txt" > "$OUT"
+          - test -n "$ANTHROPIC_API_KEY" && echo "$PATH"

@@ -198,8 +198,15 @@ func (d GitLabSecretExposure) Detect(ctx context.Context, in DetectInput) (Detec
 // token: PRIVATE_TOKEN, GITLAB_TOKEN, GL_TOKEN, PERSONAL or BOT_TOKEN in the
 // name, or PAT as one of its underscore-separated words (not PATH).
 func gitlabPATSuspected(name string) bool {
+	return ciPATSuspected(name, "PRIVATE_TOKEN", "GITLAB_TOKEN", "GL_TOKEN", "PERSONAL", "BOT_TOKEN")
+}
+
+// ciPATSuspected is the access-token name heuristic that the CI platforms
+// share: one of the platform's markers in the name, or PAT as one of its
+// underscore-separated words (not PATH).
+func ciPATSuspected(name string, markers ...string) bool {
 	upper := strings.ToUpper(name)
-	return slices.ContainsFunc([]string{"PRIVATE_TOKEN", "GITLAB_TOKEN", "GL_TOKEN", "PERSONAL", "BOT_TOKEN"}, func(marker string) bool {
+	return slices.ContainsFunc(markers, func(marker string) bool {
 		return strings.Contains(upper, marker)
 	}) || slices.Contains(strings.Split(upper, "_"), "PAT")
 }

@@ -1,0 +1,20 @@
+[
+  {
+    "rule_id": "SCN-647",
+    "severity": "medium",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "bitbucket-pipelines.yml",
+      "start_line": 7
+    },
+    "evidence": {
+      "file": "bitbucket-pipelines.yml",
+      "pipeline": "pull-requests/**",
+      "step": "AI review",
+      "deployment": null,
+      "oidc_uses": [],
+      "relying_party_condition": "not_assessed"
+    }
+  }
+]

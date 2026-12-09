@@ -1,0 +1,20 @@
+[
+  {
+    "rule_id": "SCN-647",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "bitbucket-pipelines.yml",
+      "start_line": 7
+    },
+    "evidence": {
+      "file": "bitbucket-pipelines.yml",
+      "pipeline": "branches/main",
+      "step": "Release notes and upload",
+      "deployment": "production",
+      "oidc_uses": ["acme/aws-s3-deploy:1.2.0"],
+      "relying_party_condition": "not_assessed"
+    }
+  }
+]

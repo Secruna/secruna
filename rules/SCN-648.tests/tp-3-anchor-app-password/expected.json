@@ -1,0 +1,23 @@
+[
+  {
+    "rule_id": "SCN-648",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "bitbucket-pipelines.yml",
+      "start_line": 14
+    },
+    "evidence": {
+      "file": "bitbucket-pipelines.yml",
+      "pipeline": "default",
+      "step": "Agent fix",
+      "deployment": null,
+      "secret_names": ["BB_APP_PASSWORD"],
+      "pat_suspected": true,
+      "origin": "not_assessed",
+      "repository_variables": "not_assessed",
+      "secured": "not_assessed"
+    }
+  }
+]

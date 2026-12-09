@@ -1,0 +1,18 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation.
+image: node:20
+pipelines:
+  branches:
+    main:
+      - step:
+          name: Release notes and upload
+          deployment: production
+          oidc: true
+          script:
+            - codex exec "Write the release notes for this commit into notes.md"
+            - pipe: acme/aws-s3-deploy:1.2.0
+              variables:
+                AWS_DEFAULT_REGION: eu-west-1
+                AWS_OIDC_ROLE_ARN: arn:aws:iam::123456789012:role/notes-upload
+                S3_BUCKET: notes.example.com
+                LOCAL_PATH: notes.md

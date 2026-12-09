@@ -1,0 +1,74 @@
+schema: secruna.rule/v1
+id: SCN-647
+version: 1
+title: Agent step requests an OIDC token
+target: bitbucket-pipelines
+priority: should
+release: scan-0.2
+# Draft: the platform facts it rests on are not yet verified against the
+# vendor documentation, so the rule stays out of every release build and runs
+# only with --experimental.
+status: experimental
+asi: [ASI03]
+tags: [bitbucket-pipelines]
+confidence: low
+severity:
+  default: medium
+  cases:
+    - id: oidc-used
+      when: { evidence: /oidc_uses, length_gt: 0 }
+      severity: high
+      note: "The step passes the token to a pipe that takes a role, or runs a cloud or vault login command: the token is exchanged for credentials that the agent can use."
+requires:
+  inputs: [local_filesystem]
+description:
+  checks: >-
+    A step of bitbucket-pipelines.yml that calls an agent CLI, after anchors are resolved, and sets oidc:
+    true. Every command of the step, the agent included, holds BITBUCKET_STEP_OIDC_TOKEN. Pipes of the step
+    that receive a role (a pipe variable whose name contains OIDC or ROLE) and cloud or vault login commands
+    of the step (aws sts assume-role-with-web-identity, vault login, vault write …/login, gcloud auth login,
+    gcloud iam workload-identity-pools create-cred-config, az login) are recorded. Bitbucket Pipelines has
+    no job token whose scope the file sets, so the one credential the file grants a step is this token. The
+    trust condition of the relying party is not in the file and is not assessed. A role that the step's
+    image names (aws: oidc-role) is not yet read. A step whose oidc value cannot be read is reported as not
+    assessed.
+  rationale: >-
+    A relying party exchanges the token for its own credentials. The token's subject fixes only the
+    repository and the deployment environment, so a member can obtain it from a branch of their choice
+    unless the relying party checks the branch or the environment, and the agent can use or send it while
+    the step runs.
+  false_positives: >-
+    Agents that reach a model provider through a cloud role need the token. A step with a deployment
+    environment that the relying party's condition names is narrower; that condition is not in the file.
+remediation: >-
+  Set oidc: true only on steps that need it and never on a step that runs an agent. Bind the trust condition
+  at the relying party to this repository, a deployment environment and a protected branch, and move cloud
+  deployment to a step the agent cannot influence.
+references:
+  - title: "Bitbucket Cloud: integrate Pipelines with resource servers using OIDC"
+    url: https://support.atlassian.com/bitbucket-cloud/docs/integrate-pipelines-with-resource-servers-using-oidc/
+    kind: vendor
+match:
+  detector: bitbucket_oidc
+  params:
+    agent_clis: gha_agent_clis
+report:
+  message: "Agent step \"{{step}}\" of {{file}} requests an OIDC token."
+  location: detector
+  evidence:
+    file: { from: "detector", description: "pipeline file path", upload: true }
+    pipeline: { from: "detector", upload: true }
+    step: { from: "detector", upload: true }
+    deployment: { from: "detector" }
+    oidc_uses: { from: "detector" }
+    relying_party_condition: { from: "detector" }
+  fingerprint:
+    discriminator: "{{pipeline}}|{{step}}"
+tests:
+  - { case: tp-1-oidc-agent-step, kind: true_positive, description: "pull-requests pipeline: claude -p in a step with oidc: true" }
+  - { case: tp-2-pipe-role-deployment, kind: true_positive, description: "agent step with a deployment passes the token to a pipe that takes an OIDC role: high" }
+  - { case: tp-3-anchor-login, kind: true_positive, description: "a step under definitions reused through an alias exchanges the token with a login command: high" }
+  - { case: tn-1-no-oidc, kind: true_negative, description: "agent step without oidc:" }
+  - { case: tn-2-oidc-in-deploy-step, kind: true_negative, description: "only the deploy step, which runs no agent, sets oidc: true" }
+  - { case: tn-3-oidc-false, kind: true_negative, description: "agent step with oidc: false" }
+  - { case: tn-4-oidc-unreadable, kind: true_negative, description: "agent step whose oidc value is no boolean: not assessed, not clean" }

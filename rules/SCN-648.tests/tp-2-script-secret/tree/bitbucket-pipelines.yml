@@ -1,0 +1,12 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation.
+image: node:20
+pipelines:
+  pull-requests:
+    '**':
+      - step:
+          name: AI review
+          script:
+            - test -n "$ANTHROPIC_API_KEY"
+            - claude -p "Review the change of commit $BITBUCKET_COMMIT" > review.md
+            - curl -sf -u "ci:$DEPLOY_TOKEN" --data-binary @review.md https://reports.example.com/upload

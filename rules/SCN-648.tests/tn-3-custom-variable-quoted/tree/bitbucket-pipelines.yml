@@ -1,0 +1,13 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation.
+image: node:20
+pipelines:
+  custom:
+    ai-triage:
+      - variables:
+          - name: TOPIC
+      - step:
+          name: AI triage
+          script:
+            - echo 'Never print $SECRET_VALUES in the reply' > rules.txt
+            - claude -p "Triage the reports about $TOPIC with the rules in rules.txt"

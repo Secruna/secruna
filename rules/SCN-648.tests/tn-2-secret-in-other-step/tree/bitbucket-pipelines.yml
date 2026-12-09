@@ -1,0 +1,17 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation.
+image: node:20
+pipelines:
+  branches:
+    main:
+      - step:
+          name: AI release notes
+          script:
+            - codex exec "Write the release notes for this commit into notes.md"
+          artifacts:
+            - notes.md
+      - step:
+          name: Publish
+          deployment: production
+          script:
+            - curl -sf -u "ci:$DEPLOY_TOKEN" --data-binary @notes.md https://reports.example.com/upload

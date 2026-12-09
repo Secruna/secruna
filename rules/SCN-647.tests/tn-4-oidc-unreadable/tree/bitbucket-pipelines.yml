@@ -1,0 +1,10 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation.
+image: node:20
+pipelines:
+  default:
+    - step:
+        name: AI summary
+        oidc: $USE_OIDC
+        script:
+          - claude -p "Summarise the change of this commit"

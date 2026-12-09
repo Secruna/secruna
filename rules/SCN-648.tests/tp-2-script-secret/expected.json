@@ -1,0 +1,23 @@
+[
+  {
+    "rule_id": "SCN-648",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "bitbucket-pipelines.yml",
+      "start_line": 7
+    },
+    "evidence": {
+      "file": "bitbucket-pipelines.yml",
+      "pipeline": "pull-requests/**",
+      "step": "AI review",
+      "deployment": null,
+      "secret_names": ["DEPLOY_TOKEN"],
+      "pat_suspected": false,
+      "origin": "not_assessed",
+      "repository_variables": "not_assessed",
+      "secured": "not_assessed"
+    }
+  }
+]

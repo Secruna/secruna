@@ -1,0 +1,11 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation.
+image: node:20
+pipelines:
+  branches:
+    main:
+      - step:
+          name: AI changelog
+          deployment: production
+          script:
+            - claude -p "Update CHANGELOG.md for this commit"

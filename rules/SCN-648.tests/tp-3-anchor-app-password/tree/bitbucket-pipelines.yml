@@ -1,0 +1,14 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation.
+image: node:20
+definitions:
+  steps:
+    - step: &agent
+        name: Agent fix
+        script:
+          - claude -p "Fix the failing tests"
+        after-script:
+          - git push "https://bot:${BB_APP_PASSWORD}@git.example.com/acme/app.git" HEAD:agent-fix
+pipelines:
+  default:
+    - step: *agent

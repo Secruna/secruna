@@ -1,0 +1,2 @@
+description: "The oidc value of the agent step is no boolean: the step is not assessed, not clean."
+expected_not_assessed: ["SCN-647 bitbucket-pipelines.yml: input_unparsed"]

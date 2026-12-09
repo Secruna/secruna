@@ -2,7 +2,7 @@
 
 # Scan rules
 
-58 built-in rules. See also [What Scan cannot see](../limits.md).
+60 built-in rules. See also [What Scan cannot see](../limits.md).
 
 | Rule | Title | Target | Default severity | OWASP ASI |
 |---|---|---|---|---|
@@ -55,6 +55,8 @@
 | [SCN-644](SCN-644.md) | Untrusted text in the agent prompt or a shell command | bitbucket-pipelines | high | ASI01 |
 | [SCN-645](SCN-645.md) | Agent runs with permission checks disabled in Bitbucket Pipelines | bitbucket-pipelines | high | ASI02 |
 | [SCN-646](SCN-646.md) | Agent image, pipe or install not pinned | bitbucket-pipelines | medium | ASI04 |
+| [SCN-647](SCN-647.md) | Agent step requests an OIDC token | bitbucket-pipelines | medium | ASI03 |
+| [SCN-648](SCN-648.md) | Additional secrets exposed to the agent step | bitbucket-pipelines | high | ASI03 |
 | [SCN-701](SCN-701.md) | Agent hook or helper downloads and executes code, or reads credentials | repo | critical | ASI05 |
 | [SCN-702](SCN-702.md) | Agent started with permission checks disabled in scripts or shell profiles | repo | high | ASI02 |
 | [SCN-703](SCN-703.md) | Hidden or deceptive characters in agent instruction files | repo | high | ASI01, ASI06 |

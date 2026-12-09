@@ -1,0 +1,15 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation.
+image: node:20
+definitions:
+  steps:
+    - step: &agent
+        name: Agent fix
+        oidc: true
+        script:
+          - echo "$BITBUCKET_STEP_OIDC_TOKEN" > web-identity-token
+          - aws sts assume-role-with-web-identity --role-arn "$ROLE_ARN" --role-session-name agent --web-identity-token file://web-identity-token
+          - claude -p "Fix the failing tests"
+pipelines:
+  default:
+    - step: *agent

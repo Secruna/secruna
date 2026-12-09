@@ -78,6 +78,8 @@ The report prints this table with counts (FR-1.13). Scan v0.1 inspects configura
 | SCN-644 | Untrusted text in the agent prompt or a shell command | bitbucket-pipelines | SHOULD | high | 01 | S2 |
 | SCN-645 | Agent runs with permission checks disabled in Bitbucket Pipelines | bitbucket-pipelines | SHOULD | high | 02 | S2 |
 | SCN-646 | Agent image, pipe or install not pinned | bitbucket-pipelines | SHOULD | medium | 04 | S2 |
+| SCN-647 | Agent step requests an OIDC token | bitbucket-pipelines | SHOULD | medium | 03 | S2 |
+| SCN-648 | Additional secrets exposed to the agent step | bitbucket-pipelines | SHOULD | high | 03 | S2 |
 | SCN-701 | Agent hook or helper downloads and executes code, or reads credentials | repo | MUST | critical | 05 | S1 |
 | SCN-702 | Agent started with permission checks disabled in scripts or shell profiles | repo | MUST | high | 02 | S1 |
 | SCN-703 | Hidden or deceptive characters in agent instruction files | repo | MUST | high | 01, 06 | S1 |
@@ -90,7 +92,7 @@ The report prints this table with counts (FR-1.13). Scan v0.1 inspects configura
 
 Release: S1 = Scan v0.1, S2 = Scan v0.2, G1 = the Guard v0.1 release of the `secruna` binary.
 
-Counts: 62 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9, gitlab-ci 7, bitbucket-pipelines 4, repo 9. By release: Scan v0.1 46 (MUST 32, SHOULD 14), Scan v0.2 15 (SHOULD 14, COULD 1), Guard v0.1 1 (MUST). The completeness test requires, in a build of a release, exactly the rules of that release and of earlier ones.
+Counts: 64 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9, gitlab-ci 7, bitbucket-pipelines 6, repo 9. By release: Scan v0.1 46 (MUST 32, SHOULD 14), Scan v0.2 17 (SHOULD 16, COULD 1), Guard v0.1 1 (MUST). The completeness test requires, in a build of a release, exactly the rules of that release and of earlier ones.
 
 ---
 
@@ -291,6 +293,14 @@ Counts: 62 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9,
 #### SCN-646 — Agent image, pipe or install not pinned
 
 | Remediation | "Pin agent images by digest, pipes by the most specific version their publisher offers, and agent installs by exact version. Let a dependency bot propose updates." |
+
+#### SCN-647 — Agent step requests an OIDC token
+
+| Remediation | "Set `oidc: true` only on steps that need it and never on a step that runs an agent. Bind the trust condition at the relying party to this repository, a deployment environment and a protected branch, and move cloud deployment to a step the agent cannot influence." |
+
+#### SCN-648 — Additional secrets exposed to the agent step
+
+| Remediation | "Keep secrets out of steps that run an agent. Run the commands that need them in a separate step, give deployment variables only to steps without the agent, and restrict deployment environments to administrators and named branches." |
 
 #### SCN-701 — Agent hook or helper downloads and executes code, or reads credentials
 

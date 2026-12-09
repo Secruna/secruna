@@ -1,0 +1,20 @@
+[
+  {
+    "rule_id": "SCN-647",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "bitbucket-pipelines.yml",
+      "start_line": 15
+    },
+    "evidence": {
+      "file": "bitbucket-pipelines.yml",
+      "pipeline": "default",
+      "step": "Agent fix",
+      "deployment": null,
+      "oidc_uses": ["aws sts assume-role-with-web-identity"],
+      "relying_party_condition": "not_assessed"
+    }
+  }
+]

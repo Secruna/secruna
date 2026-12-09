@@ -1,0 +1,73 @@
+schema: secruna.rule/v1
+id: SCN-648
+version: 1
+title: Additional secrets exposed to the agent step
+target: bitbucket-pipelines
+priority: should
+release: scan-0.2
+# Draft: the platform facts it rests on are not yet verified against the
+# vendor documentation, so the rule stays out of every release build and runs
+# only with --experimental.
+status: experimental
+asi: [ASI03]
+tags: [bitbucket-pipelines]
+confidence: low
+severity:
+  default: high
+requires:
+  inputs: [local_filesystem]
+description:
+  checks: >-
+    A step of bitbucket-pipelines.yml that calls an agent CLI, after anchors are resolved, and names
+    deployment: (its own or the stage's), or references in a script or after-script line a variable $NAME
+    that is neither a default BITBUCKET_* variable nor the model credential (ANTHROPIC_API_KEY,
+    OPENAI_API_KEY), nor a name the step assigns before the reference (NAME=, export NAME=, read NAME, for
+    NAME in), nor a custom-pipeline variable of the pipeline, nor a shell or process name (HOME, PATH, PWD,
+    OLDPWD, SHELL, USER, HOSTNAME, IFS, TERM, LANG, TMPDIR). One finding per step. A referenced name that
+    suggests a personal access token or an app password (APP_PASSWORD, ACCESS_TOKEN, PERSONAL, BOT_TOKEN, or
+    PAT as a word) sets pat_suspected. Workspace and repository variables that the step holds without
+    naming them, where a name comes from, and whether a variable is secured are not in the file and are
+    reported as not assessed. A step with no other finding whose script holds a line that Scan redacts as a
+    secret, or whose deployment cannot be read, is reported as not assessed.
+  rationale: >-
+    Every workspace and repository variable, and the variables of the step's deployment environment, are
+    environment variables of the step and reach every process the agent starts. Masking replaces a secured
+    value in the log, but not an encoded or split form, and does not keep the step from sending it.
+  false_positives: >-
+    A variable needed by another command of the same step. An environment variable that the step's image
+    sets looks the same as a workspace or repository variable. A name that the script assigns only on a
+    later line, or inside a function or subshell, is matched as written.
+remediation: >-
+  Keep secrets out of steps that run an agent. Run the commands that need them in a separate step, give
+  deployment variables only to steps without the agent, and restrict deployment environments to
+  administrators and named branches.
+references:
+  - title: "Bitbucket Cloud: variables and secrets"
+    url: https://support.atlassian.com/bitbucket-cloud/docs/variables-and-secrets/
+    kind: vendor
+match:
+  detector: bitbucket_secret_exposure
+  params:
+    agent_clis: gha_agent_clis
+report:
+  message: "Agent step \"{{step}}\" of {{file}} holds additional secrets."
+  location: detector
+  evidence:
+    file: { from: "detector", description: "pipeline file path", upload: true }
+    pipeline: { from: "detector", upload: true }
+    step: { from: "detector", upload: true }
+    deployment: { from: "detector" }
+    secret_names: { from: "detector" }
+    pat_suspected: { from: "detector", fn: bool }
+    origin: { from: "detector" }
+    repository_variables: { from: "detector" }
+    secured: { from: "detector" }
+  fingerprint:
+    discriminator: "{{pipeline}}|{{step}}"
+tests:
+  - { case: tp-1-deployment, kind: true_positive, description: "agent step with deployment: production holds that environment's variables" }
+  - { case: tp-2-script-secret, kind: true_positive, description: "agent step sends a deploy token from its script; default and model variables are not listed" }
+  - { case: tp-3-anchor-app-password, kind: true_positive, description: "a step reused through an alias reads an app password in after-script: pat_suspected" }
+  - { case: tn-1-defaults-and-assigned, kind: true_negative, description: "agent step references only default, model, shell and assigned names" }
+  - { case: tn-2-secret-in-other-step, kind: true_negative, description: "the publish step holds the secret; the agent step holds none" }
+  - { case: tn-3-custom-variable-quoted, kind: true_negative, description: "a custom-pipeline variable (SCN-644 covers it) and a single-quoted name that the shell does not expand" }
