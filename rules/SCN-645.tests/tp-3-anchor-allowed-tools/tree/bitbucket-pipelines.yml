@@ -1,0 +1,12 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation.
+image: node:20
+definitions:
+  steps:
+    - step: &agent
+        name: Agent fix
+        script:
+          - claude -p "Fix the failing tests" --allowedTools Bash
+pipelines:
+  default:
+    - step: *agent

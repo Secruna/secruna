@@ -1,0 +1,22 @@
+[
+  {
+    "rule_id": "SCN-645",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "bitbucket-pipelines.yml",
+      "start_line": 9
+    },
+    "evidence": {
+      "file": "bitbucket-pipelines.yml",
+      "pipeline": "default",
+      "step": "Agent fix",
+      "flag": "--allowedTools Bash",
+      "oidc": false,
+      "deployment": null,
+      "runs_on": [],
+      "repository_variables": "not_assessed"
+    }
+  }
+]

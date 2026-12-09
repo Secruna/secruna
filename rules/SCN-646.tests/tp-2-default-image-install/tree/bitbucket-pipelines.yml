@@ -1,0 +1,10 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation.
+pipelines:
+  branches:
+    main:
+      - step:
+          name: Agent fix
+          script:
+            - npm install -g @anthropic-ai/claude-code
+            - claude -p "Fix the failing tests"

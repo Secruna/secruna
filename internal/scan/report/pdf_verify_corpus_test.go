@@ -321,7 +321,7 @@ func TestPDFVerifyJob(t *testing.T) {
 
 	for _, want := range []string{
 		"sha256sum --check --strict",
-		"go test -tags integration -count=1 -v -run '^(TestPDFVerify|TestRenderPDFTypst)' ./internal/scan/report",
+		`go test -tags integration -count=1 -v -run "^(TestPDFVerify|TestRenderPDFTypst)" ./internal/scan/report`,
 		"sudo unshare --net -- sh -eu -c '",
 		"ip link set lo up",
 		`go test -tags integration -count=1 -v -run "^TestReportPDFOffline" ./tools/repo-checks/egress`,

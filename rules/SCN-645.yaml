@@ -1,0 +1,64 @@
+schema: secruna.rule/v1
+id: SCN-645
+version: 1
+title: Agent runs with permission checks disabled in Bitbucket Pipelines
+target: bitbucket-pipelines
+priority: should
+release: scan-0.2
+# Draft: the platform facts it rests on are not yet verified against the
+# vendor documentation, so the rule stays out of every release build and runs
+# only with --experimental.
+status: experimental
+asi: [ASI02]
+tags: [bitbucket-pipelines, permissions]
+confidence: low
+severity:
+  default: high
+requires:
+  inputs: [local_filesystem]
+description:
+  checks: >-
+    A script or after-script line of a step of bitbucket-pipelines.yml that calls an agent CLI, after anchors
+    are resolved, calls an agent CLI with a flag that disables its permission checks:
+    --dangerously-skip-permissions, --permission-mode bypassPermissions, --allowedTools or --allowed-tools
+    with bare Bash or Bash(*), --yolo, --dangerously-bypass-approvals-and-sandbox, --sandbox
+    danger-full-access, or cursor-agent --force.
+  rationale: >-
+    The file cannot give an agent step less than every workspace and repository variable, so an agent without
+    permission checks can use all of them, and any tool of the build container.
+  false_positives: >-
+    A step that needs a bypass mode for an unattended task. On a self-hosted runner the agent runs on a host
+    that keeps its state between runs; the finding records the runner labels.
+remediation: >-
+  Give the agent an explicit tool allow-list for the task. Reserve bypass modes for steps that read no
+  pull-request, comment, commit or custom-pipeline variable text and fetch no pull-request code, and keep
+  secrets the task does not need out of the workspace and repository variables.
+references:
+  - title: "Bitbucket Cloud: variables and secrets"
+    url: https://support.atlassian.com/bitbucket-cloud/docs/variables-and-secrets/
+    kind: vendor
+match:
+  detector: bitbucket_bypass
+  params:
+    agent_clis: gha_agent_clis
+report:
+  message: "Step \"{{step}}\" of {{file}} runs an agent with permission checks disabled ({{flag}})."
+  location: detector
+  evidence:
+    file: { from: "detector", description: "pipeline file path", upload: true }
+    pipeline: { from: "detector", upload: true }
+    step: { from: "detector", upload: true }
+    flag: { from: "detector", fn: redact, max_length: 200 }
+    oidc: { from: "detector" }
+    deployment: { from: "detector" }
+    runs_on: { from: "detector" }
+    repository_variables: { from: "detector" }
+  fingerprint:
+    discriminator: "{{pipeline}}|{{step}}|{{flag}}"
+tests:
+  - { case: tp-1-skip-permissions, kind: true_positive, description: "pull-requests pipeline: claude -p with --dangerously-skip-permissions" }
+  - { case: tp-2-codex-yolo-deployment, kind: true_positive, description: "codex exec --yolo in a step with oidc, a deployment and a self-hosted runner" }
+  - { case: tp-3-anchor-allowed-tools, kind: true_positive, description: "a step under definitions reused through an alias: claude with --allowedTools Bash" }
+  - { case: tn-1-allow-list, kind: true_negative, description: "claude with an explicit tool allow-list and acceptEdits" }
+  - { case: tn-2-flag-in-prompt, kind: true_negative, description: "the flag is text inside the quoted prompt, not an argument" }
+  - { case: tn-3-force-on-git, kind: true_negative, description: "--force of git push in an agent step is no agent flag; a bypass flag in a step without an agent call" }

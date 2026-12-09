@@ -1,0 +1,20 @@
+[
+  {
+    "rule_id": "SCN-646",
+    "severity": "medium",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "bitbucket-pipelines.yml",
+      "start_line": 6
+    },
+    "evidence": {
+      "file": "bitbucket-pipelines.yml",
+      "pipeline": "default",
+      "step": "AI review",
+      "kind": "image",
+      "reference": "node:20",
+      "ref_kind": "tag"
+    }
+  }
+]

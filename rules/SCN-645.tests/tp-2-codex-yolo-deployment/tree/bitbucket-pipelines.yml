@@ -1,0 +1,16 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation.
+pipelines:
+  branches:
+    main:
+      - step:
+          name: Release notes
+          image: node:20
+          deployment: production
+          oidc: true
+          runs-on:
+            - self.hosted
+            - linux
+          script:
+            - npm install -g @openai/codex@0.1.0
+            - codex exec --yolo "Write the release notes for this commit"

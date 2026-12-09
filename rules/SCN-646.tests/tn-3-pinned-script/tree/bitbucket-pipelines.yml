@@ -1,0 +1,11 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation.
+pipelines:
+  default:
+    - step:
+        name: AI review
+        image: node@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        script:
+          - curl -fsSL https://example.com/agent/install.sh | bash -s 1.0.58
+          - claude -p "Review the change"
+          - pipe: docker://acme/notify@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef

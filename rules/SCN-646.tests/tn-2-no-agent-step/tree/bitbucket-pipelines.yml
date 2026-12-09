@@ -1,0 +1,10 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation.
+image: node:20
+pipelines:
+  default:
+    - step:
+        name: Upload
+        script:
+          - npm test
+          - pipe: acme/upload-file:0.7.1

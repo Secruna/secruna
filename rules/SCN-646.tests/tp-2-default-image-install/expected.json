@@ -1,0 +1,38 @@
+[
+  {
+    "rule_id": "SCN-646",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "bitbucket-pipelines.yml",
+      "start_line": 6
+    },
+    "evidence": {
+      "file": "bitbucket-pipelines.yml",
+      "pipeline": "branches/main",
+      "step": "Agent fix",
+      "kind": "image",
+      "reference": null,
+      "ref_kind": "default_image"
+    }
+  },
+  {
+    "rule_id": "SCN-646",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "bitbucket-pipelines.yml",
+      "start_line": 9
+    },
+    "evidence": {
+      "file": "bitbucket-pipelines.yml",
+      "pipeline": "branches/main",
+      "step": "Agent fix",
+      "kind": "install",
+      "reference": "@anthropic-ai/claude-code",
+      "ref_kind": "none"
+    }
+  }
+]

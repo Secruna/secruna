@@ -1,0 +1,11 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation.
+image: node:20
+pipelines:
+  pull-requests:
+    '**':
+      - step:
+          name: AI review
+          script:
+            - npm install -g @anthropic-ai/claude-code@1.0.58
+            - claude --dangerously-skip-permissions -p "Review the change and fix the lint errors"

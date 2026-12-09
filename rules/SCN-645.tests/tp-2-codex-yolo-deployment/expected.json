@@ -1,0 +1,22 @@
+[
+  {
+    "rule_id": "SCN-645",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "bitbucket-pipelines.yml",
+      "start_line": 16
+    },
+    "evidence": {
+      "file": "bitbucket-pipelines.yml",
+      "pipeline": "branches/main",
+      "step": "Release notes",
+      "flag": "--yolo",
+      "oidc": true,
+      "deployment": "production",
+      "runs_on": ["self.hosted", "linux"],
+      "repository_variables": "not_assessed"
+    }
+  }
+]

@@ -1,0 +1,10 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation.
+image: node:20
+pipelines:
+  default:
+    - step:
+        name: AI review
+        script:
+          - npm install -g @anthropic-ai/claude-code@1.0.58
+          - claude -p "Review the change"

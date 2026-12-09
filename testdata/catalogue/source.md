@@ -76,6 +76,8 @@ The report prints this table with counts (FR-1.13). Scan v0.1 inspects configura
 | SCN-628 | Additional secrets exposed to the agent job | gitlab-ci | SHOULD | high | 03 | S2 |
 | SCN-642 | Unmerged pull-request code fetched before the agent runs | bitbucket-pipelines | SHOULD | high | 01, 05 | S2 |
 | SCN-644 | Untrusted text in the agent prompt or a shell command | bitbucket-pipelines | SHOULD | high | 01 | S2 |
+| SCN-645 | Agent runs with permission checks disabled in Bitbucket Pipelines | bitbucket-pipelines | SHOULD | high | 02 | S2 |
+| SCN-646 | Agent image, pipe or install not pinned | bitbucket-pipelines | SHOULD | medium | 04 | S2 |
 | SCN-701 | Agent hook or helper downloads and executes code, or reads credentials | repo | MUST | critical | 05 | S1 |
 | SCN-702 | Agent started with permission checks disabled in scripts or shell profiles | repo | MUST | high | 02 | S1 |
 | SCN-703 | Hidden or deceptive characters in agent instruction files | repo | MUST | high | 01, 06 | S1 |
@@ -88,7 +90,7 @@ The report prints this table with counts (FR-1.13). Scan v0.1 inspects configura
 
 Release: S1 = Scan v0.1, S2 = Scan v0.2, G1 = the Guard v0.1 release of the `secruna` binary.
 
-Counts: 60 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9, gitlab-ci 7, bitbucket-pipelines 2, repo 9. By release: Scan v0.1 46 (MUST 32, SHOULD 14), Scan v0.2 13 (SHOULD 12, COULD 1), Guard v0.1 1 (MUST). The completeness test requires, in a build of a release, exactly the rules of that release and of earlier ones.
+Counts: 62 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9, gitlab-ci 7, bitbucket-pipelines 4, repo 9. By release: Scan v0.1 46 (MUST 32, SHOULD 14), Scan v0.2 15 (SHOULD 14, COULD 1), Guard v0.1 1 (MUST). The completeness test requires, in a build of a release, exactly the rules of that release and of earlier ones.
 
 ---
 
@@ -281,6 +283,14 @@ Counts: 60 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9,
 #### SCN-644 — Untrusted text in the agent prompt or a shell command
 
 | Remediation | "Do not put pull-request, comment, commit or custom-pipeline variable text into an agent prompt or a script. Never pass such text to eval or sh -c, let the agent read it through its own tools as data, and restrict the tools of the agent while it reads the text; the step holds every repository and workspace variable." |
+
+#### SCN-645 — Agent runs with permission checks disabled in Bitbucket Pipelines
+
+| Remediation | "Give the agent an explicit tool allow-list for the task. Reserve bypass modes for steps that read no pull-request, comment, commit or custom-pipeline variable text and fetch no pull-request code, and keep secrets the task does not need out of the workspace and repository variables." |
+
+#### SCN-646 — Agent image, pipe or install not pinned
+
+| Remediation | "Pin agent images by digest, pipes by the most specific version their publisher offers, and agent installs by exact version. Let a dependency bot propose updates." |
 
 #### SCN-701 — Agent hook or helper downloads and executes code, or reads credentials
 

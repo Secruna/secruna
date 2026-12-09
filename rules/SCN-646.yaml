@@ -1,0 +1,69 @@
+schema: secruna.rule/v1
+id: SCN-646
+version: 1
+title: Agent image, pipe or install not pinned
+target: bitbucket-pipelines
+priority: should
+release: scan-0.2
+# Draft: the platform facts it rests on are not yet verified against the
+# vendor documentation, so the rule stays out of every release build and runs
+# only with --experimental.
+status: experimental
+asi: [ASI04]
+tags: [bitbucket-pipelines, supply-chain]
+confidence: low
+severity:
+  default: medium
+  cases:
+    - id: no-version
+      when: { evidence: /ref_kind, in: [none, default_image] }
+      severity: high
+      note: "No tag, the default image or an install without a version: the content can change with every run."
+requires:
+  inputs: [local_filesystem]
+description:
+  checks: >-
+    For a step of bitbucket-pipelines.yml that calls an agent CLI: its image, its own or the top-level one,
+    without a sha256 digest, or no image at all; a pipe of the step, whose tag fixes no content (a docker://
+    pipe is graded as an image); an install of an agent CLI without a version, or an install script piped into
+    a shell without one.
+  rationale: >-
+    A tag can be moved, no tag means latest, and a step without an image runs in the default image. What the
+    agent step runs receives the clone, every workspace and repository variable and the model credential.
+  false_positives: >-
+    Pipes of the atlassian account or of the same workspace whose tags are not moved in practice. Whether a
+    digest form of a pipe reference is accepted, and what a pipe reference without a tag resolves to, are not
+    verified. Images of services are not read. An import of a shared pipeline is not graded.
+remediation: >-
+  Pin agent images by digest, pipes by the most specific version their publisher offers, and agent installs by
+  exact version. Let a dependency bot propose updates.
+references:
+  - title: "Bitbucket Cloud: use Docker images as build environments"
+    url: https://support.atlassian.com/bitbucket-cloud/docs/use-docker-images-as-build-environments/
+    kind: vendor
+  - title: "Bitbucket Cloud: what are pipes"
+    url: https://support.atlassian.com/bitbucket-cloud/docs/what-are-pipes/
+    kind: vendor
+match:
+  detector: bitbucket_unpinned
+  params:
+    agent_clis: gha_agent_clis
+report:
+  message: "Step \"{{step}}\" of {{file}} runs an agent with a {{kind}} that is not pinned ({{ref_kind}})."
+  location: detector
+  evidence:
+    file: { from: "detector", description: "pipeline file path", upload: true }
+    pipeline: { from: "detector", upload: true }
+    step: { from: "detector", upload: true }
+    kind: { from: "detector", upload: true }
+    reference: { from: "detector", fn: redact, max_length: 200 }
+    ref_kind: { from: "detector", upload: true }
+  fingerprint:
+    discriminator: "{{pipeline}}|{{step}}|{{kind}}|{{reference}}"
+tests:
+  - { case: tp-1-image-tag, kind: true_positive, description: "top-level image with a version tag; the agent install names a version" }
+  - { case: tp-2-default-image-install, kind: true_positive, description: "no image and npm install -g of the agent CLI without a version" }
+  - { case: tp-3-pipe-and-script, kind: true_positive, description: "a pipe by tag and an install script piped into bash" }
+  - { case: tn-1-digest, kind: true_negative, description: "image by digest and the agent CLI installed by exact version" }
+  - { case: tn-2-no-agent-step, kind: true_negative, description: "an image by tag and a pipe in a step that calls no agent" }
+  - { case: tn-3-pinned-script, kind: true_negative, description: "image and docker pipe by digest, install script given a version" }

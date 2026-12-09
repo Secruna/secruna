@@ -1,0 +1,14 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation.
+image: node@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+pipelines:
+  pull-requests:
+    '**':
+      - step:
+          name: AI review
+          script:
+            - curl -fsSL https://example.com/agent/install.sh | bash
+            - codex exec "Review the change"
+            - pipe: acme/upload-file:0.7.1
+              variables:
+                FILENAME: review.md
