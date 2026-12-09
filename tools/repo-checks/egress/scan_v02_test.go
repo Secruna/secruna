@@ -8,9 +8,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -34,7 +36,7 @@ import (
 //   - the binary offers none of the switches: once the help lists one, the test fails until the binary is traced;
 //   - every Scan v0.2 command that needs no network runs in process with tripwires on the default HTTP transport
 //     and the default resolver and trips neither, and the list says which of them the Linux egress job traces;
-//   - a network import added to internal/scan/report fails rule R5 of the structure check on a copy of the tree.
+//   - a network import added to internal/scan/report fails rule R5 of the structure check on its base fixture.
 
 // v02Switch is one row that Scan v0.2 adds to the table of network and execution switches of the design.
 type v02Switch struct {
@@ -72,7 +74,7 @@ func v02Switches() []v02Switch {
 		name:     "--mcp-introspect --allow-exec",
 		command:  "`secruna scan --mcp-introspect --allow-exec`",
 		hosts:    []string{"none from `secruna`", "image registries", "(#introspection-with---allow-exec)"},
-		when:     []string{"`--allow-exec`", "`--network none`", "`--sandbox-network bridge`"},
+		when:     []string{"`--allow-exec`", "`--network none`", "without `--sandbox-network bridge` it is not started", "keeps `--network none`"},
 		fields:   []string{"standard input", "container runtime"},
 		flags:    []string{"--allow-exec", "--sandbox-network"},
 		recorded: introspect + " TestAllowExecOpensNoConnectionFromScan",
@@ -139,6 +141,50 @@ func v02Rows(doc string, offered bool) []string {
 func registries(t *testing.T) []string {
 	t.Helper()
 
+	var hosts []string
+
+	for _, value := range imageEntries(t) {
+		_, image, ok := strings.Cut(value, " ")
+		host, _, slash := strings.Cut(image, "/")
+
+		if !ok || !slash || !strings.Contains(host, ".") {
+			t.Fatalf("image list entry %q: no registry host", value)
+		}
+
+		hosts = append(hosts, host)
+	}
+
+	slices.Sort(hosts)
+
+	if hosts = slices.Compact(hosts); len(hosts) < 2 {
+		t.Fatalf("image list: registries %v", hosts)
+	}
+
+	return hosts
+}
+
+// unpinnedClaim returns what doc states against the image list: while the section on --allow-exec says that
+// the shipped list pins no image, no entry may carry a digest (an entry with one is used, and its server started).
+func unpinnedClaim(doc string, entries []string) []string {
+	if !strings.Contains(doc, "The shipped list pins no image yet") {
+		return nil
+	}
+
+	var bad []string
+
+	for _, e := range entries {
+		if strings.Contains(e, "@sha256:") {
+			bad = append(bad, fmt.Sprintf("the section on --allow-exec says the shipped list pins no image, but the entry %q carries a digest", e))
+		}
+	}
+
+	return bad
+}
+
+// imageEntries returns the values of the image list of the package launchers, "<launcher> <image>".
+func imageEntries(t *testing.T) []string {
+	t.Helper()
+
 	raw, err := os.ReadFile("../../../rules/data/introspect_images.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -153,26 +199,16 @@ func registries(t *testing.T) []string {
 		t.Fatal(err)
 	}
 
-	var hosts []string
-
+	values := make([]string, 0, len(list.Entries))
 	for _, e := range list.Entries {
-		_, image, ok := strings.Cut(e.Value, " ")
-		host, _, slash := strings.Cut(image, "/")
-
-		if !ok || !slash || !strings.Contains(host, ".") {
-			t.Fatalf("image list entry %q: no registry host", e.Value)
-		}
-
-		hosts = append(hosts, host)
+		values = append(values, e.Value)
 	}
 
-	slices.Sort(hosts)
-
-	if hosts = slices.Compact(hosts); len(hosts) < 2 {
-		t.Fatalf("image list: registries %v", hosts)
+	if len(values) == 0 {
+		t.Fatal("image list: no entry")
 	}
 
-	return hosts
+	return values
 }
 
 // registrySection returns what the section "Introspection with --allow-exec" of doc lacks: the section itself,
@@ -226,7 +262,8 @@ func TestScanV02PrivacyRows(t *testing.T) {
 	}
 
 	doc := string(raw)
-	for _, p := range append(v02Rows(doc, false), registrySection(doc, registries(t))...) {
+	problems := append(v02Rows(doc, false), registrySection(doc, registries(t))...)
+	for _, p := range append(problems, unpinnedClaim(doc, imageEntries(t))...) {
 		t.Errorf("PRIVACY.md: %s", p)
 	}
 
@@ -303,7 +340,8 @@ func TestScanV02PrivacyRowsCanFail(t *testing.T) {
 		"the row twice":     {doc + row(introspect), "--mcp-introspect: 2 rows"},
 		"another host":      {strings.Replace(doc, "the host of each selected remote MCP server", "the host of each selected remote MCP server, `telemetry.example.com`", 1), "names telemetry.example.com"},
 		"another API host":  {strings.Replace(doc, "`api.github.com`", "`api.github.com`, `uploads.example.com`", 1), "names uploads.example.com"},
-		"no trigger":        {strings.Replace(doc, "`--network none`", "", 1), "\"When\" lacks `--network none`"},
+		"no trigger":        {strings.ReplaceAll(doc, "`--network none`", ""), "\"When\" lacks `--network none`"},
+		"launcher started":  {strings.Replace(doc, "without `--sandbox-network bridge` it is not started", "", 1), "lacks without `--sandbox-network bridge` it is not started"},
 		"no field":          {strings.Replace(doc, "`tools/list`", "", 1), "\"Fields sent\" lacks `tools/list`"},
 		"no upload host":    {strings.Replace(doc, "configured Control origin", "none", 1), "--upload: the cell \"Hosts contacted\" lacks"},
 		"the traced binary": {strings.Replace(doc, "| `secruna` (Scan v0.2) | `secruna scan --mcp-introspect` |", "| `secruna` | `secruna scan --mcp-introspect` |", 1), "traced suite has no case"},
@@ -329,6 +367,23 @@ func TestScanV02PrivacyRowsCanFail(t *testing.T) {
 		if bad := strings.Join(registrySection(tc.doc, hosts), "\n"); !strings.Contains(bad, tc.want) {
 			t.Errorf("%s: the check reported %q, want %q", name, bad, tc.want)
 		}
+	}
+
+	const claim = "The shipped list pins no image yet, so no such server is started."
+
+	unpinned := []string{"npx docker.io/library/node:22-alpine", "uvx ghcr.io/astral-sh/uv:python3.13-alpine"}
+	pinned := append(slices.Clone(unpinned), "bunx docker.io/oven/bun@sha256:"+strings.Repeat("0", 64))
+
+	if bad := unpinnedClaim(claim, unpinned); len(bad) != 0 {
+		t.Errorf("an unpinned list with the claim: %q, want nothing", bad)
+	}
+
+	if bad := unpinnedClaim("The list pins images.", pinned); len(bad) != 0 {
+		t.Errorf("a pinned list without the claim: %q, want nothing", bad)
+	}
+
+	if bad := strings.Join(unpinnedClaim(claim, pinned), "\n"); !strings.Contains(bad, `"bunx docker.io/oven/bun@sha256:`) {
+		t.Errorf("a pinned entry with the claim: the check reported %q", bad)
 	}
 }
 
@@ -572,49 +627,98 @@ func TestScanV02OfflineCommandsCanFail(t *testing.T) {
 	}
 }
 
-// TestR5NetworkImportInScanReportFailsTheStructureCheck is the static half of the offline commands (NFR-1.4,
-// NFR-2.4): rule R5 of the structure check that make lint runs, on a copy of the real tree. It holds on the
-// unchanged copy, so below internal/scan only github, introspect and feed reach a network package. With
-// import _ "net/http" added to internal/scan/report, which renders every report and the PDF, the check fails
-// with an R5 line naming the import. The same import added to internal/scan/introspect, one of the three
-// packages the rule exempts, does not fail it.
-func TestR5NetworkImportInScanReportFailsTheStructureCheck(t *testing.T) {
-	t.Parallel()
+// r5Fixture unpacks the clean base fixture of the structure check (structure/testdata/base.txtar: one small
+// module that takes each route to the network that R4 and R5 allow) into a new git work tree, adds the files of
+// extra, and returns the tree. It is a few files, so the structure check runs on it in seconds, not on a copy of
+// the whole repository.
+func r5Fixture(t *testing.T, extra map[string]string) string {
+	t.Helper()
 
-	tree := trackedCopy(t)
-
-	probe := func(pkg string) string {
-		path := filepath.Join(tree, "internal", "scan", pkg, "zz_r5_probe.go")
-		if err := os.WriteFile(path, []byte("package "+pkg+"\n\nimport _ \"net/http\"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-
-		return path
-	}
-
-	exempt := probe("introspect")
-
-	code, out := structureCheck(t, tree)
-	if !hasPrefixLine(out, "R5: ok, ") {
-		t.Fatalf("control: R5 does not hold on the copy with a network import in an exempt package (exit %d):\n%s", code, out)
-	}
-
-	if err := os.Remove(exempt); err != nil {
+	data, err := os.ReadFile("../structure/testdata/base.txtar")
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	probe("report")
+	dir := t.TempDir()
+
+	tree, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = tree.Close() }()
+
+	files := map[string]string{}
+
+	_, body, _ := strings.Cut("\n"+strings.ReplaceAll(string(data), "\r\n", "\n"), "\n-- ")
+	for entry := range strings.SplitSeq(body, "\n-- ") {
+		file, content, _ := strings.Cut(entry, " --")
+		files[file] = strings.Trim(content, "\n") + "\n"
+	}
+
+	maps.Copy(files, extra)
+
+	for _, file := range slices.Sorted(maps.Keys(files)) {
+		path := filepath.FromSlash(file)
+		if err := errors.Join(tree.MkdirAll(filepath.Dir(path), 0o750), tree.WriteFile(path, []byte(files[file]), 0o600)); err != nil {
+			t.Fatalf("base.txtar: %v", err)
+		}
+	}
+
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}} {
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, out)
+		}
+	}
+
+	return dir
+}
+
+// TestR5NetworkImportInScanReportFailsTheStructureCheck is the static half of the offline commands (NFR-1.4,
+// NFR-2.4): rule R5 of the structure check that make lint runs (the real tree is checked there). On the base
+// fixture of the structure check with internal/scan/report added, which renders every report and the PDF, R5
+// holds; the same import _ "net/http" in internal/scan/introspect, one of the three packages the rule exempts,
+// does not fail it; in internal/scan/report it fails the check with an R5 line naming the import.
+func TestR5NetworkImportInScanReportFailsTheStructureCheck(t *testing.T) {
+	t.Parallel()
 
 	const report = rootModule + "/internal/scan/report"
 
-	code, out = structureCheck(t, tree)
-	if code != kit.ExitViolation || !hasPrefixLine(out, "R5: "+report+" -> net/http on ") || !hasPrefixLine(out, "R5: FAIL, ") {
-		t.Errorf("import _ \"net/http\" in %s: exit %d, want 1 and an R5 line naming the import:\n%s", report, code, out)
+	probe := func(pkg string) string { return "package " + pkg + "\n\nimport _ \"net/http\"\n" }
+	clean := map[string]string{
+		"internal/scan/report/report.go":     "package report\n",
+		"internal/scan/report/safewriter.go": "package report\n",
 	}
 
-	for line := range strings.Lines(out) {
-		if strings.HasPrefix(line, "R5: ") {
-			t.Logf("make lint structure, exit %d: %s", code, strings.TrimSpace(line))
+	for _, tc := range []struct {
+		name  string
+		extra map[string]string
+		fails bool
+	}{
+		{"clean", clean, false},
+		{"exempt", map[string]string{"internal/scan/introspect/zz_r5_probe.go": probe("introspect")}, false},
+		{"report", map[string]string{"internal/scan/report/zz_r5_probe.go": probe("report")}, true},
+	} {
+		extra := maps.Clone(clean)
+		maps.Copy(extra, tc.extra)
+
+		code, out := structureCheck(t, r5Fixture(t, extra))
+
+		switch {
+		case !tc.fails && !hasPrefixLine(out, "R5: ok, "):
+			t.Errorf("%s: R5 does not hold (exit %d):\n%s", tc.name, code, out)
+		case tc.fails && (code != kit.ExitViolation || !hasPrefixLine(out, "R5: "+report+" -> net/http on ") || !hasPrefixLine(out, "R5: FAIL, ")):
+			t.Errorf("import _ \"net/http\" in %s: exit %d, want 1 and an R5 line naming the import:\n%s", report, code, out)
+		}
+
+		for line := range strings.Lines(out) {
+			if strings.HasPrefix(line, "R5: ") {
+				t.Logf("structure check on the base fixture, %s, exit %d: %s", tc.name, code, strings.TrimSpace(line))
+			}
 		}
 	}
 }

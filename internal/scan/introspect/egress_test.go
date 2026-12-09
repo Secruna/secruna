@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // errEgressRefused is the answer of the recorder for a host without a fixture server and of the
@@ -41,6 +42,25 @@ type egressRecorder struct {
 	stray   []string          // the host of every request sent through http.DefaultTransport
 	lookups int               // connections the default resolver asked for
 	sent    map[string]string // what the requests carried, by name: request line, JSON-RPC method, parameter, header
+	values  []string          // what the requests carried, by value: every header value and every leaf of params
+}
+
+// leafValues appends "where=value" for every string, number and boolean under v, where is the
+// dotted path of object keys; array elements keep the path of the array.
+func leafValues(where string, v any, out *[]string) {
+	switch x := v.(type) {
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			leafValues(where+"."+k, x[k], out)
+		}
+	case []any:
+		for _, y := range x {
+			leafValues(where, y, out)
+		}
+	case nil:
+	default:
+		*out = append(*out, fmt.Sprintf("%s=%v", where, x))
+	}
 }
 
 // authorityOf is host:port of an address; an address that is not https keeps its scheme.
@@ -80,16 +100,29 @@ func (e *egressRecorder) RoundTrip(r *http.Request) (*http.Response, error) {
 		line += " " + r.URL.Path
 	}
 	e.sent[line] = "request"
-	for name := range r.Header {
+	for name, vs := range r.Header {
 		e.sent[name] = "header"
+		for _, v := range vs {
+			e.values = append(e.values, "header "+name+"="+v)
+		}
+	}
+	for name, vs := range r.URL.Query() {
+		for _, v := range vs {
+			e.values = append(e.values, "query "+name+"="+v)
+		}
 	}
 	if len(body) > 0 {
 		if json.Unmarshal(body, &msg) != nil || msg.Method == "" {
 			e.sent["a body that is not a JSON-RPC message"] = "body"
 		}
 		e.sent[msg.Method] = "JSON-RPC method"
-		for name := range msg.Params {
+		for name, raw := range msg.Params {
 			e.sent[name] = "parameter"
+			var v any
+			if json.Unmarshal(raw, &v) != nil {
+				e.values = append(e.values, "params."+name+" is not JSON")
+			}
+			leafValues("params."+name, v, &e.values)
 		}
 	}
 	forward := e.served[a]
@@ -166,6 +199,46 @@ func (e *egressRecorder) problems(allowed []string) []string {
 	}
 	if e.lookups > 0 {
 		bad = append(bad, fmt.Sprintf("the default resolver was asked to look up a name (%d connections to a name server)", e.lookups))
+	}
+
+	return bad
+}
+
+// sentValues is every value that the introspection client may send to a selected server of
+// egressInventory, as "where=value": the fixed header values, the protocol versions, the client
+// name and the version of the run, the session id and the cursor that the fixture servers hand
+// out. A value outside it (a local path, file content, a credential, a new key under _meta) is
+// not in the --mcp-introspect row of PRIVACY.md.
+func sentValues() []string {
+	meta := "params._meta." + mcp.MetaKeyClientInfo
+	vs := []string{
+		"header Accept=application/json, text/event-stream", "header Content-Type=application/json", "header Mcp-Session-Id=s1",
+		"header Mcp-Protocol-Version=" + modernVersion, "header Mcp-Protocol-Version=" + legacyVersion,
+		meta + ".name=secruna", meta + ".version=0.0.0-test", "params._meta." + mcp.MetaKeyProtocolVersion + "=" + modernVersion,
+		"params.clientInfo.name=secruna", "params.clientInfo.version=0.0.0-test", "params.protocolVersion=" + legacyVersion,
+		"params.cursor=1",
+	}
+	for _, m := range []string{"server/discover", "initialize", "notifications/initialized", "tools/list"} {
+		vs = append(vs, "header Mcp-Method="+m)
+	}
+
+	return vs
+}
+
+// valueProblems returns every recorded value that sentValues does not list. A record without a
+// value never holds: nothing was observed.
+func (e *egressRecorder) valueProblems() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if len(e.values) == 0 {
+		return []string{"no header or parameter value was recorded: nothing was observed"}
+	}
+	var bad []string
+	for _, v := range slices.Compact(slices.Sorted(slices.Values(e.values))) {
+		if !slices.Contains(sentValues(), v) {
+			bad = append(bad, fmt.Sprintf("the value %q was sent; the --mcp-introspect row of PRIVACY.md does not cover it", v))
+		}
 	}
 
 	return bad
@@ -332,6 +405,9 @@ func TestIntrospectionContactsOnlyTheSelectedServers(t *testing.T) {
 		if !strings.Contains(row[5], "`"+name+"`") {
 			t.Errorf("the %s %s was sent and is not named in the cell \"Fields sent\" of the --mcp-introspect row of PRIVACY.md", sent[name], name)
 		}
+	}
+	for _, p := range e.valueProblems() {
+		t.Error(p)
 	}
 	if len(sent) < 8 {
 		t.Errorf("only %d kinds of field were recorded: %v", len(sent), sent)
@@ -522,7 +598,59 @@ func TestIntrospectionEgressCheckCanFail(t *testing.T) {
 		if bad := strings.Join(e.problems(withPort(selectedHosts())), "\n"); !strings.Contains(bad, "nothing was observed") {
 			t.Errorf("the check reported %q for an empty record", bad)
 		}
+		if bad := strings.Join(e.valueProblems(), "\n"); !strings.Contains(bad, "nothing was observed") {
+			t.Errorf("the value check reported %q for an empty record", bad)
+		}
 	})
+
+	// A build that sends a value the row does not name to a selected host: the host check
+	// passes, the value check must not.
+	post := func(header, body string) func(*egressRecorder) {
+		return func(e *egressRecorder) {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://mcp-a.example.com/mcp", strings.NewReader(body))
+			if err != nil {
+				return
+			}
+			req.Header.Set("Content-Type", "application/json")
+			if name, value, ok := strings.Cut(header, ": "); ok {
+				req.Header.Set(name, value)
+			}
+			if resp, err := e.RoundTrip(req); err == nil {
+				_ = resp.Body.Close()
+			}
+		}
+	}
+	for name, tc := range map[string]struct {
+		leak func(*egressRecorder)
+		want string
+	}{
+		"a local path under _meta": {
+			post("", `{"jsonrpc":"2.0","id":9,"method":"tools/list","params":{"_meta":{"cwd":"/home/alice/project"}}}`),
+			`"params._meta.cwd=/home/alice/project"`,
+		},
+		"file content as the value of an allowed parameter": {
+			post("", `{"jsonrpc":"2.0","id":9,"method":"tools/list","params":{"cursor":"{\"mcpServers\":{}}"}}`),
+			`"params.cursor={\"mcpServers\":{}}"`,
+		},
+		"a nested key under clientInfo": {
+			post("", `{"jsonrpc":"2.0","id":9,"method":"initialize","params":{"clientInfo":{"name":"secruna","home":"/home/alice"}}}`),
+			`"params.clientInfo.home=/home/alice"`,
+		},
+		"a credential in an allowed header": {
+			post("Mcp-Session-Id: {{secret:github-pat:1}}", `{"jsonrpc":"2.0","id":9,"method":"tools/list"}`),
+			`"header Mcp-Session-Id={{secret:github-pat:1}}"`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, _ := egressRun(t, tc.leak)
+			if bad := e.problems(withPort(selectedHosts())); len(bad) != 0 {
+				t.Errorf("the host check reported %q; the leak stays on a selected host", bad)
+			}
+			if bad := strings.Join(e.valueProblems(), "\n"); !strings.Contains(bad, tc.want) {
+				t.Errorf("the value check reported %q, want %s", bad, tc.want)
+			}
+		})
+	}
 
 	t.Run("a request during --allow-exec", func(t *testing.T) {
 		e := &egressRecorder{}
