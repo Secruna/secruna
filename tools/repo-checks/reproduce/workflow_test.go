@@ -13,6 +13,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/secruna/secruna/tools/repo-checks/reproduce"
+	"github.com/secruna/secruna/tools/repo-checks/workflows"
 )
 
 // goodWorkflow is the shape the rebuild gate requires of release.yml:
@@ -155,6 +156,41 @@ func TestNPMPublicationRequiresCurrentBuildComparison(t *testing.T) {
 			t.Parallel()
 			broken := strings.Replace(goodWorkflow, compare+publish, replacement, 1)
 			got, err := reproduce.CheckWorkflow([]byte(broken))
+			if err != nil || !strings.Contains(strings.Join(got, "\n"), "job npm-publish:") {
+				t.Fatalf("CheckWorkflow() = %v, %v; want npm-publish violation", got, err)
+			}
+		})
+	}
+}
+
+// A channels-only dispatch skips the rebuild: npm-publish may run under the
+// channel guard and publish after the signed checksums.txt only; any other
+// status condition, or a dispatch path without that check, is refused.
+func TestNPMChannelsOnlyDispatch(t *testing.T) {
+	t.Parallel()
+
+	compare := "      - run: make rebuild-compare WANT=\"$RUNNER_TEMP/npm.sums\"\n"
+	pushCompare := "      - if: github.event_name == 'push'\n        run: make rebuild-compare WANT=\"$RUNNER_TEMP/npm.sums\"\n"
+	sums := "      - if: github.event_name == 'workflow_dispatch'\n        run: sha256sum --check --strict --ignore-missing checksums.txt\n"
+	guard := "    if: " + workflows.ChannelGuard("npm-publish", []string{"release"}) + "\n"
+	good := strings.Replace(strings.Replace(goodWorkflow, compare, pushCompare+sums, 1), "    needs: [release]\n", "    needs: [release]\n"+guard, 1)
+
+	if got, err := reproduce.CheckWorkflow([]byte(good)); err != nil || len(got) != 0 {
+		t.Fatalf("CheckWorkflow() = %q, %v; want no violation", got, err)
+	}
+
+	for name, tc := range map[string]struct{ old, replacement string }{
+		"no signed checksums on dispatch": {sums, ""},
+		"checksums that may fail":         {"--ignore-missing checksums.txt\n", "--ignore-missing checksums.txt || true\n"},
+		"checksums on push only":          {"github.event_name == 'workflow_dispatch'", "github.event_name == 'push'"},
+		"no comparison on push":           {pushCompare, ""},
+		"another status condition":        {guard, "    if: ${{ !cancelled() }}\n"},
+		"guard of another channel":        {guard, "    if: " + workflows.ChannelGuard("ciwrappers", []string{"release"}) + "\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := reproduce.CheckWorkflow([]byte(strings.Replace(good, tc.old, tc.replacement, 1)))
 			if err != nil || !strings.Contains(strings.Join(got, "\n"), "job npm-publish:") {
 				t.Fatalf("CheckWorkflow() = %v, %v; want npm-publish violation", got, err)
 			}

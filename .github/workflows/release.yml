@@ -50,8 +50,13 @@
 #                checksums.txt and ciwrappers.json against the exact identity of the requested tag,
 #                renders the pinned trees, packages and signs them, and stops before publication
 #                (contents: read; id-token: write for the package signatures). No catalogue credential.
-# The environment `release` is named in this file only, and this file starts on a tag only: no job
-# that a pull request starts can read its secrets (`tools/repo-checks workflows` rule W12).
+# Channels only (workflow_dispatch on main, inputs tag and channels): every job up to release is
+# skipped; the selected channel jobs run with the code of main against the already published release
+# of the tag, whose signed checksums.txt they verify against the identity of that tag. npm-publish
+# then has no rebuild to compare with and checks the archives against checksums.txt only.
+# The environment `release` is named in this file only, and this file starts on a tag or on a
+# dispatch only: no job that a pull request starts can read its secrets (`tools/repo-checks
+# workflows` rule W12, which also confines a dispatch to the channel jobs).
 # Rule W11 of the same check asserts that every publishing job needs the platforms call and,
 # directly or through other jobs, the tag check, and never runs on always(), failure() or
 # cancelled(); that the release is created only as a draft, after cosign verify-blob and
@@ -66,6 +71,18 @@ name: release
 on:
   push:
     tags: ["v*"]
+  # Channels only: re-runs the channel jobs of an already published release with the code of main.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag (vX.Y.Z) whose channels run again
+        required: true
+        type: string
+      channels:
+        description: Comma list without blanks of action-mirror, cask-publish, npm-publish, ciwrappers
+        required: true
+        type: string
+        default: action-mirror,ciwrappers
 
 permissions: {}
 
@@ -75,6 +92,7 @@ concurrency:
 
 jobs:
   tag:
+    if: github.event_name == 'push'
     name: tag
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -144,6 +162,7 @@ jobs:
             -main refs/remotes/origin/main -signers "$RUNNER_TEMP/allowed_signers"
 
   self-scan:
+    if: github.event_name == 'push'
     name: self-scan
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -195,6 +214,7 @@ jobs:
 
   # Gate G15 on the release commit.
   required-tests:
+    if: github.event_name == 'push'
     name: required-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -238,6 +258,7 @@ jobs:
   # not exist or is not a required test, or a forbidden phrase. A claim sentence without a marker
   # is not detected by this job.
   claims:
+    if: github.event_name == 'push'
     name: claims
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -275,6 +296,7 @@ jobs:
 
   # Item 27 of the release checklist (sdl.md §6).
   sarif-fresh:
+    if: github.event_name == 'push'
     name: sarif-fresh
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -325,6 +347,7 @@ jobs:
         run: go run ./tools/repo-checks/sarifupload/cmd/sarifupload fresh -jobs "$RUNNER_TEMP/jobs.json" -now "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
   platforms:
+    if: github.event_name == 'push'
     name: platforms
     uses: ./.github/workflows/platforms.yml # zizmor: ignore[self-repository] the release commit itself (ADR 0026)
     # The called jobs may not ask for more than the caller grants: gate reads the pull request and
@@ -337,6 +360,7 @@ jobs:
   # The first of the two builds of sdl.md §5.3: unsigned binaries on ubuntu-24.04 (x86-64), their
   # SHA-256 handed to rebuild as checksums-unsigned.txt. Nothing is signed or uploaded here.
   build:
+    if: github.event_name == 'push'
     name: build
     needs: [tag]
     runs-on: ubuntu-24.04
@@ -424,6 +448,7 @@ jobs:
   # same five targets. A difference fails this job, naming the target, and no job that signs or
   # publishes starts (`tools/repo-checks/reproduce workflow`, run by `make workflows`, asserts it).
   rebuild:
+    if: github.event_name == 'push'
     name: rebuild
     needs: [build]
     runs-on: ubuntu-24.04-arm
@@ -934,7 +959,7 @@ jobs:
           dist/release/ciwrappers.json dist/release/ciwrappers.json.sigstore.json
 
   npm-publish:
-    if: ${{ vars.RELEASE_MODE == 'public' }}
+    if: ${{ !cancelled() && vars.RELEASE_MODE == 'public' && (github.event_name == 'push' && needs.tag.result == 'success' && needs.self-scan.result == 'success' && needs.required-tests.result == 'success' && needs.platforms.result == 'success' && needs.sarif-fresh.result == 'success' && needs.rebuild.result == 'success' && needs.release.result == 'success' || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(format(',{0},', inputs.channels), ',npm-publish,') && needs.tag.result == 'skipped' && needs.self-scan.result == 'skipped' && needs.required-tests.result == 'skipped' && needs.platforms.result == 'skipped' && needs.sarif-fresh.result == 'skipped' && needs.rebuild.result == 'skipped' && needs.release.result == 'skipped') }}
     name: npm-publish
     needs: [tag, self-scan, required-tests, platforms, sarif-fresh, rebuild, release]
     runs-on: ubuntu-24.04
@@ -945,6 +970,8 @@ jobs:
       # npm trusted publishing exchanges this token for a short-lived publish credential and signs
       # the provenance statement with it.
       id-token: write
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     steps:
       - name: Harden the runner (block egress)
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
@@ -973,6 +1000,17 @@ jobs:
             production.cloudflare.docker.com:443
             production.cloudfront.docker.com:443
             docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
+      - name: Refuse anything but a published vX.Y.Z release; a dispatch runs only on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::not a release tag: $TAG"; exit 1; fi
+          if [ "$EVENT" = workflow_dispatch ]; then test "$REF" = refs/heads/main; else test "$REF" = "refs/tags/$TAG"; fi
+          test "$(gh release view "$TAG" --json tagName --jq .tagName)" = "$TAG"
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false
       - name: Check out (full history, for the commit time and the version)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -994,9 +1032,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)
+          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft)
           test "$draft" = false
-          gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/npm-release" \
+          gh release download "$TAG" --dir "$RUNNER_TEMP/npm-release" \
             --pattern 'secruna_*.tar.gz' --pattern 'secruna_*.zip' \
             --pattern checksums.txt --pattern checksums.txt.sigstore.json
       - name: Install the pinned build and verification tools
@@ -1004,25 +1042,31 @@ jobs:
       - name: Verify the checksum signature from the reusable signing workflow
         run: |
           bin/cosign verify-blob --bundle "$RUNNER_TEMP/npm-release/checksums.txt.sigstore.json" \
-            --certificate-identity "https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME" \
+            --certificate-identity "https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/$TAG" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             "$RUNNER_TEMP/npm-release/checksums.txt"
-      - name: Independent unsigned build for comparison only (not the npm input)
+      - name: Independent unsigned build for comparison only (not the npm input; tag push only)
+        if: github.event_name == 'push'
         env:
           GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
         run: bin/goreleaser release --clean --skip=publish,docker,announce
-      - name: Compare the unsigned build with the independent rebuild before packaging
+      - name: Compare the unsigned build with the independent rebuild before packaging (tag push only)
+        if: github.event_name == 'push'
         env:
           REBUILD_SUMS: ${{ needs.rebuild.outputs.sums }}
         run: |
           printf '%s\n' "$REBUILD_SUMS" > "$RUNNER_TEMP/npm-rebuild-sums.txt"
           make rebuild-compare WANT="$RUNNER_TEMP/npm-rebuild-sums.txt"
+      - name: Dispatch only, no rebuild to compare with; the archives against the signed checksums.txt only
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: ${{ runner.temp }}/npm-release
+        run: sha256sum --check --strict --ignore-missing checksums.txt
       - name: Pack and install the npm packages with scripts disabled; version and exit codes
         run: |
           docker pull node:24.22.3-bookworm-slim
-          integrations/npm/test/install_test.sh "$RUNNER_TEMP/npm-release" "${GITHUB_REF_NAME#v}"
+          integrations/npm/test/install_test.sh "$RUNNER_TEMP/npm-release" "${TAG#v}"
       - name: Stamp the six packages (refuses any scripts key)
-        run: tools/go run ./tools/gen/npm -dist "$RUNNER_TEMP/npm-release" -version "${GITHUB_REF_NAME#v}" -out dist/npm
+        run: tools/go run ./tools/gen/npm -dist "$RUNNER_TEMP/npm-release" -version "${TAG#v}" -out dist/npm
       - name: npm supports trusted publishing (11.5.1 or later); an unreadable version refuses
         run: |
           v=$(npm --version)
@@ -1037,14 +1081,18 @@ jobs:
             echo "::error::npm $v is older than 11.5.1, which trusted publishing needs: no publication"
             exit 1
           fi
-      - name: Publish the platform packages, then the launcher (trusted publishing, provenance)
+      - name: Publish the platform packages, then the launcher (trusted publishing, provenance; a published version is kept)
         run: |
           for pkg in cli-darwin-arm64 cli-darwin-x64 cli-linux-arm64 cli-linux-x64 cli-win32-x64 cli; do
+            if [ "$(npm view "@secruna/$pkg@${TAG#v}" version 2>/dev/null)" = "${TAG#v}" ]; then
+              echo "@secruna/$pkg ${TAG#v} is already published"
+              continue
+            fi
             npm publish --provenance --access public --ignore-scripts "dist/npm/$pkg"
           done
 
   cask-publish:
-    if: ${{ vars.RELEASE_MODE == 'public' }}
+    if: ${{ !cancelled() && vars.RELEASE_MODE == 'public' && (github.event_name == 'push' && needs.tag.result == 'success' && needs.self-scan.result == 'success' && needs.required-tests.result == 'success' && needs.platforms.result == 'success' && needs.sarif-fresh.result == 'success' && needs.release.result == 'success' || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(format(',{0},', inputs.channels), ',cask-publish,') && needs.tag.result == 'skipped' && needs.self-scan.result == 'skipped' && needs.required-tests.result == 'skipped' && needs.platforms.result == 'skipped' && needs.sarif-fresh.result == 'skipped' && needs.release.result == 'skipped') }}
     name: cask-publish
     needs: [tag, self-scan, required-tests, platforms, sarif-fresh, release]
     runs-on: ubuntu-24.04
@@ -1052,6 +1100,8 @@ jobs:
     environment: release
     permissions:
       contents: read # read the published release; the tap is written with the tap token
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     steps:
       - name: Harden the runner (block egress)
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
@@ -1062,14 +1112,25 @@ jobs:
             api.github.com:443
             objects.githubusercontent.com:443
             release-assets.githubusercontent.com:443
+      - name: Refuse anything but a published vX.Y.Z release; a dispatch runs only on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::not a release tag: $TAG"; exit 1; fi
+          if [ "$EVENT" = workflow_dispatch ]; then test "$REF" = refs/heads/main; else test "$REF" = "refs/tags/$TAG"; fi
+          test "$(gh release view "$TAG" --json tagName --jq .tagName)" = "$TAG"
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false
       - name: The cask of the published release; every archive it names is in checksums.txt
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         working-directory: ${{ runner.temp }}
         run: |
-          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = false
-          gh release download "$GITHUB_REF_NAME" --pattern secruna.rb --pattern checksums.txt
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false
+          gh release download "$TAG" --pattern secruna.rb --pattern checksums.txt
           sums=$(sed -n 's/^ *sha256 "\([0-9a-f]\{64\}\)"$/\1/p' secruna.rb)
           test "$(printf '%s\n' "$sums" | grep -c .)" -eq 4
           for sum in $sums; do
@@ -1084,15 +1145,15 @@ jobs:
           file=repos/secruna/homebrew-tap/contents/Casks/secruna.rb
           content=$(base64 -w0 secruna.rb)
           if sha=$(gh api "$file" --jq .sha); then
-            gh api --silent --method PUT "$file" -f message="secruna $GITHUB_REF_NAME" -f content="$content" -f sha="$sha"
+            gh api --silent --method PUT "$file" -f message="secruna $TAG" -f content="$content" -f sha="$sha"
           else
-            gh api --silent --method PUT "$file" -f message="secruna $GITHUB_REF_NAME" -f content="$content"
+            gh api --silent --method PUT "$file" -f message="secruna $TAG" -f content="$content"
           fi
 
   # The GitHub Action channel (tech-stack.md §8, sdl.md §5.5). The token is read by the
   # last step only. Nothing here has run: the first run is against a scratch repository.
   action-mirror:
-    if: ${{ vars.RELEASE_MODE == 'public' }}
+    if: ${{ !cancelled() && vars.RELEASE_MODE == 'public' && (github.event_name == 'push' && needs.tag.result == 'success' && needs.self-scan.result == 'success' && needs.required-tests.result == 'success' && needs.platforms.result == 'success' && needs.release.result == 'success' || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(format(',{0},', inputs.channels), ',action-mirror,') && needs.tag.result == 'skipped' && needs.self-scan.result == 'skipped' && needs.required-tests.result == 'skipped' && needs.platforms.result == 'skipped' && needs.release.result == 'skipped') }}
     name: action-mirror
     needs: [tag, self-scan, required-tests, platforms, release]
     runs-on: ubuntu-24.04
@@ -1101,6 +1162,7 @@ jobs:
     permissions:
       contents: read # read the published release; the action repository is written with its own token
     env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
       GOTOOLCHAIN: local
     steps:
       - name: Harden the runner (block egress)
@@ -1119,6 +1181,17 @@ jobs:
             proxy.golang.org:443
             sum.golang.org:443
             tuf-repo-cdn.sigstore.dev:443
+      - name: Refuse anything but a published vX.Y.Z release; a dispatch runs only on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::not a release tag: $TAG"; exit 1; fi
+          if [ "$EVENT" = workflow_dispatch ]; then test "$REF" = refs/heads/main; else test "$REF" = "refs/tags/$TAG"; fi
+          test "$(gh release view "$TAG" --json tagName --jq .tagName)" = "$TAG"
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1135,12 +1208,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = false
-          gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/release" \
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false
+          gh release download "$TAG" --dir "$RUNNER_TEMP/release" \
             --pattern checksums.txt --pattern checksums.txt.sigstore.json
       - name: Build the mirrored tree (dry run); cosign verifies checksums.txt, every action reference becomes a reviewed commit
         run: |
-          version=${GITHUB_REF_NAME#v}
+          version=${TAG#v}
           go run ./tools/gen/actionmirror --dry-run --release "$RUNNER_TEMP/release" --version "$version" \
             --cosign bin/cosign --pins tools/gen/actionmirror/pins.txt --out dist/action-mirror
           test "$(grep -c "^[0-9a-f]\{64\}  secruna_${version}_" dist/action-mirror/checksums.txt)" -eq 5
@@ -1184,14 +1257,14 @@ jobs:
           test -n "$ACTION_MIRROR_TOKEN"
           test -n "$ACTION_MIRROR_REPOSITORY"
           go run ./tools/gen/actionmirror --publish-tree dist/action-mirror --release "$RUNNER_TEMP/release" \
-            --version "${GITHUB_REF_NAME#v}" --cosign bin/cosign --pins tools/gen/actionmirror/pins.txt \
+            --version "${TAG#v}" --cosign bin/cosign --pins tools/gen/actionmirror/pins.txt \
             --repository "$ACTION_MIRROR_REPOSITORY"
 
   # One preparation job per wrapper. No target-catalogue credentials or publishing.
   # The owner publishes the draft before rerunning these jobs. The jobs
   # publish-gitlab, publish-azure, publish-bitbucket and publish-circleci are not here yet.
   ciwrappers:
-    if: ${{ vars.RELEASE_MODE == 'public' }}
+    if: ${{ !cancelled() && vars.RELEASE_MODE == 'public' && (github.event_name == 'push' && needs.tag.result == 'success' && needs.self-scan.result == 'success' && needs.required-tests.result == 'success' && needs.platforms.result == 'success' && needs.rebuild.result == 'success' && needs.release.result == 'success' || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(format(',{0},', inputs.channels), ',ciwrappers,') && needs.tag.result == 'skipped' && needs.self-scan.result == 'skipped' && needs.required-tests.result == 'skipped' && needs.platforms.result == 'skipped' && needs.rebuild.result == 'skipped' && needs.release.result == 'skipped') }}
     needs: [tag, self-scan, required-tests, platforms, rebuild, release]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -1204,6 +1277,7 @@ jobs:
       contents: read
       id-token: write # keyless signatures of prepared package indexes and pipe archives
     env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
       GOTOOLCHAIN: local
       RELEASE_MODE: ${{ vars.RELEASE_MODE }}
     steps:
@@ -1231,6 +1305,17 @@ jobs:
             *.actions.githubusercontent.com:443
             registry.npmjs.org:443
             nodejs.org:443
+      - name: Refuse anything but a published vX.Y.Z release; a dispatch runs only on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::not a release tag: $TAG"; exit 1; fi
+          if [ "$EVENT" = workflow_dispatch ]; then test "$REF" = refs/heads/main; else test "$REF" = "refs/tags/$TAG"; fi
+          test "$(gh release view "$TAG" --json tagName --jq .tagName)" = "$TAG"
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false
       - name: Check out release source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1248,20 +1333,34 @@ jobs:
           package-manager-cache: false
       - name: Pinned signing and SBOM tools
         run: make tools TOOLS="cosign syft"
+      - name: Pinned CircleCI CLI (integrations/circleci-orb/tool.sh), checked against its SHA-256
+        if: matrix.system == 'circleci'
+        env:
+          CLI_VERSION: 0.1.31151
+          CLI_SHA256: 682d6e63cab8109d09dd456942ff10a3ef2c57a02d0f14ad37a509e7e5825070
+        run: |
+          name="circleci-cli_${CLI_VERSION}_linux_amd64"
+          curl -fsSL --proto '=https' -o "$RUNNER_TEMP/$name.tar.gz" \
+            "https://github.com/CircleCI-Public/circleci-cli/releases/download/v$CLI_VERSION/$name.tar.gz"
+          printf '%s  %s\n' "$CLI_SHA256" "$RUNNER_TEMP/$name.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/circleci"
+          install -m 0755 "$RUNNER_TEMP/$name/circleci" bin/circleci
+          echo "$PWD/bin" >> "$GITHUB_PATH"
       - name: Fetch published release inputs (refuse drafts)
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = false
-          gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/wrapper-release" \
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false
+          gh release download "$TAG" --dir "$RUNNER_TEMP/wrapper-release" \
             --pattern checksums.txt --pattern checksums.txt.sigstore.json \
             --pattern ciwrappers.json --pattern ciwrappers.json.sigstore.json
       - name: Verify and render four pinned trees
         run: |
           tools/go run ./tools/gen/ciwrappers --dry-run --release "$RUNNER_TEMP/wrapper-release" \
-            --tag "$GITHUB_REF_NAME" --out "$RUNNER_TEMP/wrappers" --cosign bin/cosign
+            --tag "$TAG" --out "$RUNNER_TEMP/wrappers" --cosign bin/cosign
       - name: Package and exercise this wrapper; stop before publication
         env:
           WRAPPER_SYSTEM: ${{ matrix.system }}
+          WRAPPER_SIGNER_REF: ${{ github.ref }} # the tag on a push, refs/heads/main on a dispatch
         run: bash tools/gen/ciwrappers/package.sh "$WRAPPER_SYSTEM" "$RUNNER_TEMP/wrappers" public

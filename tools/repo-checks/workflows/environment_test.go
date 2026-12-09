@@ -28,7 +28,7 @@ func TestEnvironmentRuleAcceptsTheTagWorkflow(t *testing.T) {
 	for name, tc := range map[string]struct{ file, content string }{
 		"release environment in release.yml": {"release.yml", withEnvironment},
 		"quoted name in release.yml":         {"release.yml", strings.Replace(withEnvironment, "environment: release", `environment: "release"`, 1)},
-		"tag push and workflow_dispatch":     {"release.yml", strings.Replace(withEnvironment, releaseTrigger, releaseTrigger+"  workflow_dispatch:\n", 1)},
+		"tag push and workflow_dispatch":     {"release.yml", strings.Replace(dispatchRelease(t), hostedRunner, hostedRunner+"    environment: release\n", 1)},
 		"tags as a block list":               {"release.yml", strings.Replace(withEnvironment, releaseTrigger, "  push:\n    tags:\n      - \"v*\" # releases\n", 1)},
 		"another environment in ci.yml":      {"ci.yml", strings.Replace(goodWorkflow, hostedRunner, hostedRunner+"    environment: names\n", 1)},
 	} {

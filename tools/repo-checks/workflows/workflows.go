@@ -202,6 +202,7 @@ func Check(file, content string, allowed []string) []Violation {
 		checkRelease(lines, runs, report)
 		checkReleaseMode(content, report)
 		checkReleaseImages(content, report)
+		checkDispatch(content, report)
 	} else {
 		checkTrustAnchor(runs, report)
 	}
@@ -722,8 +723,9 @@ type workflowJob struct {
 	needs              []string
 	hasNeeds, needsOK  bool
 	calls, statusCheck bool
-	stepStatus         bool // a step runs on always(), failure() or cancelled()
-	shellNoErrexit     bool // a step shell template without -e
+	ifValue            string // the job condition, when it names a status function
+	stepStatus         bool   // a step runs on always(), failure() or cancelled()
+	shellNoErrexit     bool   // a step shell template without -e
 	runs               []script
 }
 
@@ -797,8 +799,8 @@ func checkRelease(lines []string, runs []script, report func(line int, rule, tex
 			report(current.line, RuleRelease, "a publishing job needs the platforms.yml call on a one-line needs:")
 		case !slices.ContainsFunc(current.needs, func(need string) bool { return contains(calls, need) }):
 			report(current.line, RuleRelease, "a publishing job needs the platforms.yml call ("+strings.Join(calls, ", ")+")")
-		case current.statusCheck:
-			report(current.line, RuleRelease, "a publishing job does not run on always(), failure() or cancelled()")
+		case current.statusCheck && !channelGuarded(current.id, current.ifValue, current.needs):
+			report(current.line, RuleRelease, "a publishing job does not run on always(), failure() or cancelled(), except a channel job under its guard")
 		}
 
 		if publishes && !current.calls && len(tagChecks) > 0 && !slices.Contains(tagChecks, current.id) && !needsAny(jobs, current, tagChecks) {
@@ -937,6 +939,7 @@ func releaseJobs(lines []string, runs []script) []*workflowJob {
 			current.calls = true
 		case statusIf.MatchString(line):
 			current.statusCheck = true
+			current.ifValue = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "if:"))
 		case stepStatusIf.MatchString(line):
 			current.stepStatus = true
 		case stepShell.MatchString(line):
@@ -993,7 +996,8 @@ var (
 // literal name on its line, so that the check can read it; the name release
 // (in any letter case) appears only in release.yml; and release.yml starts
 // only on a push limited to tags and on workflow_dispatch, written as a block
-// mapping indented by two spaces. Anything else is a violation.
+// mapping indented by two spaces. Anything else is a violation. checkDispatch
+// confines a dispatch to the channel jobs.
 func checkEnvironment(lines []string, inBlock, onLines map[int]bool, base string, report func(line int, rule, text string)) {
 	section, pushLine, tags := "", 0, false
 

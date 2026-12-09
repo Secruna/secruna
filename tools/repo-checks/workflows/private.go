@@ -97,6 +97,7 @@ func checkReleaseMode(content string, report func(int, string, string)) {
 	for id, node := range workflow.Jobs {
 		var job struct {
 			If, Environment, Uses string
+			Needs                 yaml.Node
 			Env                   map[string]string
 			Steps                 []yaml.Node
 		}
@@ -104,7 +105,7 @@ func checkReleaseMode(content string, report func(int, string, string)) {
 			report(node.Line, RulePrivate, "release mode cannot be checked: invalid job")
 			continue
 		}
-		guarded := publicOnly(job.If)
+		guarded := publicOnly(job.If) || channelGuarded(id, job.If, needList(job.Needs))
 		if (publicChannel.MatchString(id) || (job.Uses != "" && job.Uses != "./.github/workflows/platforms.yml")) && !guarded {
 			report(node.Line, RulePrivate, "public channel and reusable workflow jobs require vars.RELEASE_MODE == 'public'")
 		}

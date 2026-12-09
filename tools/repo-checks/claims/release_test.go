@@ -39,10 +39,13 @@ func jobBlocks(data string) map[string][]string {
 // releaseGateProblems returns why a release workflow could draft a release
 // while the claims check fails (claims-register.md §7): a job "claims" must run
 // `make claims` without tolerating its failure (no continue-on-error, no
-// condition, no shell override, no MAKEFLAGS), and the publishing job
+// condition other than the tag-push-only one, which skips it and so the
+// publishing job on a channels-only dispatch; no shell override, no MAKEFLAGS), and the publishing job
 // "release" must need it directly and carry no job condition that would let it
 // run after a failed or skipped need.
 func releaseGateProblems(data string) []string {
+	const pushOnly = "github.event_name == 'push'"
+
 	jobs := jobBlocks(data)
 
 	var problems []string
@@ -54,6 +57,10 @@ func releaseGateProblems(data string) []string {
 		problems = append(problems, "release.yml has no job claims")
 	case slices.ContainsFunc(claims, func(l string) bool {
 		trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "- "))
+
+		if l == "    if: "+pushOnly {
+			return false
+		}
 
 		return strings.HasPrefix(trimmed, "continue-on-error:") || strings.HasPrefix(trimmed, "if:") ||
 			strings.HasPrefix(trimmed, "shell:") || strings.Contains(trimmed, "MAKEFLAGS")
@@ -111,9 +118,13 @@ func TestReleaseNeedsTheClaimsJob(t *testing.T) {
 		t.Error(problem)
 	}
 
-	const good = "jobs:\n  claims:\n    steps:\n      - run: make claims\n  release:\n    needs: [tag, claims]\n"
-	if problems := releaseGateProblems(good); len(problems) != 0 {
-		t.Errorf("good workflow: %v", problems)
+	for _, good := range []string{
+		"jobs:\n  claims:\n    steps:\n      - run: make claims\n  release:\n    needs: [tag, claims]\n",
+		"jobs:\n  claims:\n    if: github.event_name == 'push'\n    steps:\n      - run: make claims\n  release:\n    needs: [tag, claims]\n",
+	} {
+		if problems := releaseGateProblems(good); len(problems) != 0 {
+			t.Errorf("good workflow: %v", problems)
+		}
 	}
 
 	for name, sabotage := range map[string]string{
@@ -123,6 +134,9 @@ func TestReleaseNeedsTheClaimsJob(t *testing.T) {
 		"tolerated":       "jobs:\n  claims:\n    continue-on-error: true\n    steps:\n      - run: make claims\n  release:\n    needs: claims\n",
 		"step tolerated":  "jobs:\n  claims:\n    steps:\n      - run: make claims\n        continue-on-error: true\n  release:\n    needs: claims\n",
 		"no check":        "jobs:\n  claims:\n    steps:\n      - run: echo make claims\n  release:\n    needs: claims\n",
+		"push only step":  "jobs:\n  claims:\n    steps:\n      - if: github.event_name == 'push'\n        run: make claims\n  release:\n    needs: claims\n",
+		"push only, also": "jobs:\n  claims:\n    if: github.event_name == 'push' || true\n    steps:\n      - run: make claims\n  release:\n    needs: claims\n",
+		"release push":    "jobs:\n  claims:\n    steps:\n      - run: make claims\n  release:\n    if: github.event_name == 'push'\n    needs: claims\n",
 		"conditional":     "jobs:\n  claims:\n    if: false\n    steps:\n      - run: make claims\n  release:\n    needs: claims\n",
 		"step skipped":    "jobs:\n  claims:\n    steps:\n      - if: false\n        run: make claims\n  release:\n    needs: claims\n",
 		"needs elsewhere": "jobs:\n  claims:\n    steps:\n      - run: make claims\n  release:\n    env:\n      needs: claims\n",

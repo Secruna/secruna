@@ -39,7 +39,7 @@ func TestWrapperReleaseBoundary(t *testing.T) {
 	if !ok {
 		t.Fatal("missing wrapper preparation jobs")
 	}
-	if job.If != "${{ vars.RELEASE_MODE == 'public' }}" || job.Environment != "release" {
+	if job.If != workflows.ChannelGuard("ciwrappers", job.Needs) || job.Environment != "release" {
 		t.Fatal("signing-capable preparation requires public mode and release approval")
 	}
 	if job.Env["RELEASE_MODE"] != "${{ vars.RELEASE_MODE }}" {
@@ -60,7 +60,7 @@ func TestWrapperReleaseBoundary(t *testing.T) {
 			}
 		}
 	}
-	for _, required := range []string{"--json isDraft", "--pattern ciwrappers.json", "--tag \"$GITHUB_REF_NAME\"", "tools/gen/ciwrappers/package.sh", "--dry-run", "--cosign bin/cosign"} {
+	for _, required := range []string{"--json isDraft", "--pattern ciwrappers.json", "--tag \"$TAG\"", "tools/gen/ciwrappers/package.sh", "--dry-run", "--cosign bin/cosign"} {
 		if !strings.Contains(commands, required) {
 			t.Fatalf("missing preparation boundary: %s", required)
 		}
@@ -136,8 +136,13 @@ func TestReleaseVerifiesExactTagIdentity(t *testing.T) {
 		t.Fatal("release.yml verifies its own signatures with an identity pattern")
 	}
 	exact := `--certificate-identity "https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"`
-	// checksums in the release job, the installer, and the npm job's check of the published checksums
-	if got := strings.Count(text, exact); got != 3 {
-		t.Fatalf("exact identity in %d checksum, installer and npm verifications, want 3", got)
+	// checksums in the release job and the installer
+	if got := strings.Count(text, exact); got != 2 {
+		t.Fatalf("exact identity in %d checksum and installer verifications, want 2", got)
+	}
+	// the npm job's check of the published checksums, on a tag push or a channels-only dispatch
+	channel := `--certificate-identity "https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/$TAG"`
+	if got := strings.Count(text, channel); got != 1 {
+		t.Fatalf("exact identity in %d npm verifications, want 1", got)
 	}
 }
