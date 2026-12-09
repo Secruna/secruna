@@ -549,3 +549,75 @@ func TestScanEveryFlag(t *testing.T) {
 		scan(t, 2, "--quiet", "--verbose")
 	})
 }
+
+// TestScanFindsWorkTrees runs the built binary on a directory that is not in a
+// git work tree: the work trees below it within --max-depth are scanned as
+// units and named on stderr; with none found the run exits 2 with a message
+// that points at --max-depth and --scope user (FR-1.2, scan-engine §2.6).
+func TestScanFindsWorkTrees(t *testing.T) {
+	bin := buildBinary(t)
+	work := t.TempDir()
+	parent := filepath.Join(work, "projects")
+	materialise(t, filepath.Join(parent, "a", "repo"))
+	gitRepo(t, filepath.Join(parent, "deep", "x", "y", "clean"), "clean")
+	writeFile(t, filepath.Join(parent, "notes", "todo.txt"), "plain\n")
+
+	unitIDs := func(t *testing.T, got run) []string {
+		t.Helper()
+
+		var u struct {
+			Units []struct {
+				ID string `json:"id"`
+			} `json:"units"`
+		}
+		if err := json.Unmarshal([]byte(got.stdout), &u); err != nil {
+			t.Fatalf("output is not a JSON result: %v\n%s", err, got.stdout)
+		}
+
+		var ids []string
+		for _, x := range u.Units {
+			ids = append(ids, x.ID)
+		}
+		slices.Sort(ids)
+
+		return ids
+	}
+
+	t.Run("default depth finds the work tree within 3", func(t *testing.T) {
+		got := runBinary(t, bin, work, "scan", parent, "--output", "json")
+		wantCode(t, got, 1)
+		if ids := unitIDs(t, got); len(ids) != 1 {
+			t.Errorf("units = %v, want the one work tree within depth 3", ids)
+		}
+		if !strings.Contains(got.stderr, "a/repo") || strings.Contains(got.stderr, "y/clean") {
+			t.Errorf("stderr = %q, want the found work tree a/repo named and no deeper one", got.stderr)
+		}
+	})
+
+	t.Run("larger depth finds both", func(t *testing.T) {
+		got := runBinary(t, bin, work, "scan", parent, "--max-depth", "4", "--output", "json")
+		wantCode(t, got, 1)
+		if ids := unitIDs(t, got); len(ids) != 2 || !slices.Contains(ids, "github.com/acme/clean") {
+			t.Errorf("units = %v, want both work trees", ids)
+		}
+	})
+
+	t.Run("none found exits 2 with hints", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"scan", parent, "--max-depth", "1"},
+			{"scan", filepath.Join(parent, "notes")},
+			{"scan", parent, "--max-depth", "0"},
+		} {
+			got := runBinary(t, bin, work, args...)
+			wantCode(t, got, 2)
+			if got.stdout != "" || !strings.Contains(got.stderr, "--max-depth") || !strings.Contains(got.stderr, "--scope user") {
+				t.Errorf("%v: stdout %q, stderr %q; want nothing on stdout and hints for --max-depth and --scope user", args, got.stdout, got.stderr)
+			}
+		}
+	})
+
+	t.Run("a work tree named twice still exits 2", func(t *testing.T) {
+		got := runBinary(t, bin, work, "scan", filepath.Join(parent, "a", "repo"), filepath.Join(parent, "a", "repo"))
+		wantCode(t, got, 2)
+	})
+}

@@ -171,7 +171,7 @@ func newScan(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) 
 
 	f := cmd.Flags()
 	f.StringVar(&sf.scope, "scope", "repo", "repo (repository content), user (this user's and machine's agent configuration) or all")
-	f.IntVar(&sf.maxDepth, "max-depth", 3, "how deep to look for git work trees under a PATH (0 to 10)")
+	f.IntVar(&sf.maxDepth, "max-depth", 3, "how deep to look for git work trees under a PATH that is not in one (0 to 10; 0: no search)")
 	f.StringArrayVar(&sf.outputArgs, "output", nil,
 		"repeatable FMT[=FILE]: table, md, json, sarif, codequality or junit; without =FILE to stdout (at most one); default table on a terminal, md otherwise")
 	f.StringVar(&sf.failOn, "fail-on", "high", "exit 1 when a finding is at or above this level: critical, high, medium, low or none")
@@ -459,29 +459,27 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 		paths = []string{"."}
 	}
 
-	var units []discover.Unit
-
 	// Every unit is resolved first, so that the version detection knows
 	// every scanned root of the run (SEC-13).
+	units, scanPaths, reason, code := resolveUnits(ctx, sf, paths, stderr)
+	if code != ExitOK {
+		return sc, code
+	}
+	if indexPath != "" && len(units) > 1 {
+		_, _ = fmt.Fprintln(stderr, "secruna scan: GIT_INDEX_FILE requires one repository")
+		return sc, ExitUsage
+	}
+	if reason != "" {
+		sc.res.Complete, sc.res.IncompleteReason = false, reason
+	}
+
 	roots := slices.Clone(paths)
-
-	for _, p := range paths {
-		u, err := engine.ResolveUnit(ctx, p)
-		if err != nil && !errors.Is(err, engine.ErrUsage) {
-			return sc, internalError(stderr, "a PATH could not be resolved")
-		}
-
-		if err != nil || slices.ContainsFunc(units, func(o discover.Unit) bool { return o.ID == u.ID || o.Root == u.Root }) {
-			_, _ = fmt.Fprintln(stderr, "secruna scan: each PATH must be a directory inside a git work tree, one PATH per work tree")
-			return sc, ExitUsage
-		}
-
-		units = append(units, u)
+	for _, u := range units {
 		roots = append(roots, u.Root)
 	}
 
 	det := versions.NewDetector(versions.Options{Roots: roots})
-	for i, p := range paths {
+	for i, p := range scanPaths {
 		u := units[i]
 		changed := slices.Clone(sf.configChanged)
 		if sf.prBase != nil {
@@ -542,6 +540,143 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 	}
 
 	return sc, ExitOK
+}
+
+// resolveUnits resolves each PATH to its unit. A directory outside any git
+// work tree is searched to --max-depth for work trees (scan-engine §2.6,
+// FR-1.2); each one found is a unit of its own and is named on stderr. It
+// returns the units, the PATH to scan for each, the incomplete reason of a
+// search that could not read everything ("" when complete), and the exit
+// code. A PATH that names no work tree, or one already named, exits 2.
+func resolveUnits(ctx context.Context, sf *scanFlags, paths []string, stderr io.Writer) ([]discover.Unit, []string, string, int) {
+	var (
+		units     []discover.Unit
+		scanPaths []string
+		reason    string
+	)
+
+	dup := func(u discover.Unit) bool {
+		return slices.ContainsFunc(units, func(o discover.Unit) bool { return o.ID == u.ID || o.Root == u.Root })
+	}
+
+	for _, p := range paths {
+		u, err := engine.ResolveUnit(ctx, p)
+		if err != nil && !errors.Is(err, engine.ErrUsage) {
+			return nil, nil, "", internalError(stderr, "a PATH could not be resolved")
+		}
+
+		if err == nil {
+			if dup(u) {
+				_, _ = fmt.Fprintln(stderr, "secruna scan: two PATH arguments name one git work tree; name each work tree once")
+				return nil, nil, "", ExitUsage
+			}
+			units, scanPaths = append(units, u), append(scanPaths, p)
+			continue
+		}
+
+		if fi, serr := os.Stat(p); serr != nil || !fi.IsDir() {
+			_, _ = fmt.Fprintln(stderr, "secruna scan: each PATH must be an existing directory")
+			return nil, nil, "", ExitUsage
+		}
+
+		found, why, code := searchWorkTrees(ctx, sf, p, stderr)
+		if code != ExitOK {
+			return nil, nil, "", code
+		}
+		if why != "" && reason == "" {
+			reason = why
+		}
+
+		var names []string
+		for _, f := range found {
+			fu, err := engine.ResolveUnit(ctx, f.Root)
+			if err != nil {
+				return nil, nil, "", internalError(stderr, "a git work tree below a PATH could not be resolved")
+			}
+			rel := relName(p, f.Root)
+			if dup(fu) {
+				warn(sf, stderr, "skipped "+rel+": the same git work tree as another unit of this run")
+				continue
+			}
+			units, scanPaths = append(units, fu), append(scanPaths, fu.Root)
+			names = append(names, rel)
+		}
+
+		if !sf.quiet {
+			_, _ = fmt.Fprintf(stderr, "secruna scan: a PATH is not in a git work tree; scanning %d found within --max-depth %d: %s\n",
+				len(names), sf.maxDepth, strings.Join(names, ", "))
+		}
+	}
+
+	return units, scanPaths, reason, ExitOK
+}
+
+// noWorkTree is the message for a directory with no git work tree in or
+// below it within --max-depth.
+const noWorkTree = "secruna scan: no git work tree in or below a PATH within --max-depth %d; " +
+	"name a directory inside a work tree, raise --max-depth (up to 10), or use --scope user for this machine's agent configuration\n"
+
+// searchWorkTrees searches the directory p, which lies in no work tree, for
+// the work trees within --max-depth. A discovered directory without git state
+// is not scannable as a repository unit and is left out. It returns the
+// units found, the incomplete reason when a directory could not be read or a
+// walk limit stopped the search, and the exit code (2 when none is found).
+func searchWorkTrees(ctx context.Context, sf *scanFlags, p string, stderr io.Writer) ([]discover.Unit, string, int) {
+	if sf.maxDepth < 1 {
+		_, _ = fmt.Fprintf(stderr, noWorkTree, sf.maxDepth)
+		return nil, "", ExitUsage
+	}
+
+	d, err := discover.Discover(ctx, []string{p}, discover.MultiConfig{MaxDepth: sf.maxDepth})
+	if errors.Is(err, discover.ErrUsage) {
+		_, _ = fmt.Fprintf(stderr, noWorkTree, sf.maxDepth)
+		return nil, "", ExitUsage
+	}
+	if err != nil {
+		return nil, "", internalError(stderr, "the search for git work trees below a PATH failed")
+	}
+
+	var found []discover.Unit
+	for _, u := range d.Units {
+		if u.GitDir != "" {
+			found = append(found, u)
+		}
+	}
+	if len(found) == 0 {
+		_, _ = fmt.Fprintf(stderr, noWorkTree, sf.maxDepth)
+		return nil, "", ExitUsage
+	}
+
+	reason := ""
+	if !d.Complete {
+		reason = discover.IncompleteWalkLimit
+	}
+	for _, x := range d.Diagnostics {
+		if x.Code == discover.DiagPermissionDenied {
+			warn(sf, stderr, "a directory below a PATH could not be read in the search for git work trees: "+oneLine(x.Path))
+			if reason == "" {
+				reason = discover.DiagPermissionDenied
+			}
+		}
+	}
+
+	return found, reason, ExitOK
+}
+
+// relName is root relative to the PATH p with / separators and no
+// unprintable characters, for a message on stderr.
+func relName(p, root string) string {
+	base, err := filepath.Abs(p)
+	if err == nil {
+		if resolved, rerr := filepath.EvalSymlinks(base); rerr == nil {
+			base = resolved
+		}
+	}
+	rel, err := filepath.Rel(base, root)
+	if err != nil {
+		rel = filepath.Base(root)
+	}
+	return oneLine(filepath.ToSlash(rel))
 }
 
 // recordJUnitRules preserves selection evidence separately from findings and coverage.
