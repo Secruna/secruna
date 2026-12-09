@@ -698,8 +698,9 @@ jobs:
           set -eu
           [ "$(printf '%s' "$TYPST_VERSION" | grep -Ec '^[0-9]+\.[0-9]+\.[0-9]+$')" -eq 1 ]
           [ "$(printf '%s' "$TYPST_SHA256" | grep -Ec '^[0-9a-f]{64}$')" -eq 1 ]
+          command -v unshare strace ip # on the runner image, as in the job egress
           sudo apt-get update -q
-          sudo apt-get install -q -y --no-install-recommends poppler-utils strace
+          sudo apt-get install -q -y --no-install-recommends poppler-utils
           curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error --location \
             --max-time 120 --max-filesize 67108864 --output "$RUNNER_TEMP/typst.tar.xz" \
             "https://github.com/typst/typst/releases/download/v$TYPST_VERSION/typst-x86_64-unknown-linux-musl.tar.xz"
@@ -752,3 +753,6 @@ jobs:
           cat "$out/untagged.xml"
           echo "veraPDF exit status on the copy without structure tree: $status"
           grep -Fq 'isCompliant="false"' "$out/untagged.xml"
+          # the copy must fail for its missing structure tree, not only for another rule
+          grep -A4 'status="failed"' "$out/untagged.xml" | grep -Fq 'StructTreeRoot'
+          if grep -A4 'status="failed"' "$out/report.xml" | grep -Fq 'StructTreeRoot'; then echo 'veraPDF: no structure tree'; exit 1; fi

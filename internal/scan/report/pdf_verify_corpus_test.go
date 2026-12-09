@@ -5,7 +5,11 @@ package report_test
 
 import (
 	"bytes"
+	"compress/zlib"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,6 +18,7 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+	"unicode/utf16"
 
 	"github.com/secruna/secruna/internal/scan/report"
 	"github.com/secruna/secruna/internal/scan/rules"
@@ -159,6 +164,143 @@ func pdfLeaks(text []byte, secrets []string, spans [][2]string) []int {
 	return out
 }
 
+// pdfObjectText returns the text of the objects of a PDF, which pdftotext does not show: the file
+// outside its streams and every stream that inflates (object streams, XMP metadata), each followed by
+// its literal and hex strings decoded (escapes, UTF-16BE). It covers the outline, the Info and XMP
+// metadata, /Alt and /ActualText of the tags, annotations and Flate-encoded attachments.
+func pdfObjectText(pdf []byte) []byte {
+	var skeleton []byte
+
+	bufs := [][]byte{nil}
+
+	for rest := pdf; ; {
+		i := bytes.Index(rest, []byte("stream"))
+		if i < 0 {
+			skeleton = append(skeleton, rest...)
+
+			break
+		}
+
+		skeleton, rest = append(skeleton, rest[:i]...), rest[i+len("stream"):]
+		body := bytes.TrimPrefix(bytes.TrimPrefix(rest, []byte("\r")), []byte("\n"))
+
+		end := bytes.Index(body, []byte("endstream"))
+		if end < 0 {
+			break
+		}
+
+		if zr, err := zlib.NewReader(bytes.NewReader(body[:end])); err == nil {
+			b, _ := io.ReadAll(io.LimitReader(zr, 64<<20)) // a truncated stream still gives its start
+			bufs = append(bufs, b)
+		}
+
+		rest = body[end+len("endstream"):]
+	}
+
+	bufs[0] = skeleton
+
+	var out []byte
+	for _, b := range bufs {
+		out = append(append(out, b...), '\n')
+		for _, s := range pdfStrings(b) {
+			out = append(append(out, s...), '\n')
+		}
+	}
+
+	return out
+}
+
+// pdfStrings returns the literal and hex strings of PDF object text, decoded.
+func pdfStrings(b []byte) [][]byte {
+	var out [][]byte
+
+	for i := 0; i < len(b); i++ {
+		switch {
+		case b[i] == '(':
+			s, n := pdfLiteral(b[i+1:])
+			out, i = append(out, pdfTextString(s)), i+n
+		case b[i] == '<' && i+1 < len(b) && b[i+1] != '<':
+			end := bytes.IndexByte(b[i+1:], '>')
+			if end < 0 {
+				continue
+			}
+
+			h := bytes.Join(bytes.Fields(b[i+1:i+1+end]), nil)
+			if len(h)%2 == 1 {
+				h = append(h, '0')
+			}
+
+			if s, err := hex.DecodeString(string(h)); err == nil {
+				out, i = append(out, pdfTextString(s)), i+1+end
+			}
+		}
+	}
+
+	return out
+}
+
+// pdfLiteral decodes the literal string at the start of b (after its opening parenthesis) and
+// returns it with the number of bytes it takes, closing parenthesis included.
+func pdfLiteral(b []byte) ([]byte, int) {
+	var s []byte
+
+	depth := 0
+
+	for i := 0; i < len(b); i++ {
+		switch c := b[i]; {
+		case c == '\\' && i+1 < len(b):
+			i++
+			switch e := b[i]; e {
+			case 'n', 'r', 't', 'b', 'f':
+				s = append(s, map[byte]byte{'n': '\n', 'r': '\r', 't': '\t', 'b': '\b', 'f': '\f'}[e])
+			case '\r', '\n': // a line continuation
+			default:
+				if e < '0' || e > '7' {
+					s = append(s, e)
+
+					continue
+				}
+
+				v := 0
+				for k := 0; k < 3 && i < len(b) && b[i] >= '0' && b[i] <= '7'; k++ {
+					v, i = v*8+int(b[i]-'0'), i+1
+				}
+
+				s, i = append(s, byte(v)), i-1
+			}
+		case c == '(':
+			depth++
+			s = append(s, c)
+		case c == ')' && depth == 0:
+			return s, i + 1
+		case c == ')':
+			depth--
+			s = append(s, c)
+		default:
+			s = append(s, c)
+		}
+	}
+
+	return s, len(b)
+}
+
+// pdfTextString decodes a PDF text string: UTF-16BE or UTF-8 after their byte order mark, else as is.
+func pdfTextString(s []byte) []byte {
+	switch {
+	case bytes.HasPrefix(s, []byte{0xfe, 0xff}):
+		u := make([]uint16, 0, len(s)/2)
+		for i := 2; i+1 < len(s); i += 2 {
+			u = append(u, uint16(s[i])<<8|uint16(s[i+1]))
+		}
+
+		return []byte(string(utf16.Decode(u)))
+	case bytes.HasPrefix(s, []byte{0xef, 0xbb, 0xbf}):
+		return s[3:]
+	}
+
+	return s
+}
+
 // lateOnly is the corpus fixture whose secret is the name of an MCP server, an object key that the
 // engine does not detect as a value: only the secret scan of the writer of data.json (the last line of
 // defence, scan-engine §5.4 step 5) removes it, so it is absent from the PDF but present in PDFData.
@@ -215,6 +357,63 @@ func TestPDFLeakSearch(t *testing.T) {
 	for _, tc := range cases {
 		if got := pdfLeaks([]byte(tc.text), []string{secret}, spans); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: leaks %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestPDFObjectText: a secret in a UTF-16BE hex title, in an escaped literal string, or in a
+// compressed object stream or XMP packet of a PDF is found by the search of the PDF objects; the
+// raw file bytes alone would miss each of them, and the public prefix alone is not a leak.
+func TestPDFObjectText(t *testing.T) {
+	t.Parallel()
+
+	secret, err := ruletest.Synthetic("github_token", "pdf-object-text", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	utf16hex := "FEFF"
+	for _, r := range secret {
+		utf16hex += fmt.Sprintf("%04X", r)
+	}
+
+	escaped := ""
+	for _, r := range secret {
+		escaped += fmt.Sprintf(`\%03o`, r)
+	}
+
+	var z bytes.Buffer
+
+	zw := zlib.NewWriter(&z)
+	// enough repetition that deflate codes the stream instead of storing it as it is
+	if _, err := zw.Write([]byte(strings.Repeat("q Q ", 512) + "3 0 obj << /Alt (" + secret + ") >> endobj")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	head := "%PDF-1.7\n1 0 obj << /Producer (Typst) /Note (a \\(nested (pair)\\) b) >> endobj\n"
+	cases := []struct {
+		name string
+		pdf  string
+		want []int
+	}{
+		{"UTF-16BE hex title", head + "2 0 obj << /Title <" + utf16hex + "> >> endobj\n", []int{0}},
+		{"octal-escaped literal", head + "2 0 obj << /ActualText (" + escaped + ") >> endobj\n", []int{0}},
+		{"compressed object stream", head + "2 0 obj << /Filter /FlateDecode >>\nstream\n" + z.String() + "\nendstream\nendobj\n", []int{0}},
+		{"prefix only", head + "2 0 obj << /Title (" + secret[:4] + "...) >> endobj\n", nil},
+		{"no string", head, nil},
+	}
+
+	for _, tc := range cases {
+		if got := pdfLeaks(pdfObjectText([]byte(tc.pdf)), []string{secret}, nil); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: leaks %v, want %v", tc.name, got, tc.want)
+		}
+
+		if tc.want != nil && pdfLeaks([]byte(tc.pdf), []string{secret}, nil) != nil {
+			t.Errorf("%s: the raw bytes already show the secret, so the case does not test the decoding", tc.name)
 		}
 	}
 }
@@ -320,19 +519,38 @@ func TestPDFVerifyJob(t *testing.T) {
 	}
 
 	for _, want := range []string{
+		`[ "$(printf '%s' "$TYPST_SHA256" | grep -Ec '^[0-9a-f]{64}$')" -eq 1 ]`,
+		`[ "$VERAPDF_IMAGE" = docker.io/verapdf/cli ]`,
+		`[ "$(printf '%s' "$VERAPDF_DIGEST" | grep -Ec '^sha256:[0-9a-f]{64}$')" -eq 1 ]`,
+		`image="$VERAPDF_IMAGE@$VERAPDF_DIGEST"`,
 		"sha256sum --check --strict",
 		`go test -tags integration -count=1 -v -run "^(TestPDFVerify|TestRenderPDFTypst)" ./internal/scan/report`,
+		`test -z "$(ip -o link show up)"`,
 		"sudo unshare --net -- sh -eu -c '",
 		"ip link set lo up",
 		`go test -tags integration -count=1 -v -run "^TestReportPDFOffline" ./tools/repo-checks/egress`,
-		"--flavour ua1 --format mrr /data/report.pdf",
+		`docker run --rm --network none -v "$out:/data:ro" "$image" --flavour ua1 --format mrr /data/report.pdf`,
+		`grep -Fq 'PDF/UA-1' "$out/report.xml"`,
 		`grep -Fq 'isCompliant="true"' "$out/report.xml"`,
+		`if grep -Fq 'isCompliant="false"' "$out/report.xml"; then echo 'veraPDF: the report is not PDF/UA-1'; exit 1; fi`,
 		"pdfseparate -f 1 -l 1",
+		`docker run --rm --network none -v "$out:/data:ro" "$image" --flavour ua1 --format mrr /data/untagged.pdf`,
 		`grep -Fq 'isCompliant="false"' "$out/untagged.xml"`,
+		`grep -A4 'status="failed"' "$out/untagged.xml" | grep -Fq 'StructTreeRoot'`,
+		`if grep -A4 'status="failed"' "$out/report.xml" | grep -Fq 'StructTreeRoot'; then`,
 	} {
 		if !strings.Contains(job, want) {
 			t.Errorf("job pdf does not run %q", want)
 		}
+	}
+
+	// The install and veraPDF steps stop at the first failed command and refuse an unset variable.
+	if n := strings.Count(job, "set -eu"); n < 2 {
+		t.Errorf("job pdf has %d steps with set -eu, want the install and the veraPDF step", n)
+	}
+
+	if strings.Contains(job, "set +e") || strings.Contains(job, "shell:") {
+		t.Error("job pdf turns off stopping at the first failed command or changes the shell")
 	}
 
 	if strings.Contains(job, "continue-on-error") || strings.Contains(job, "if:") {

@@ -12,12 +12,14 @@ package report_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/secruna/secruna/internal/scan/report"
 	"github.com/secruna/secruna/internal/scan/report/typst"
@@ -42,20 +44,42 @@ func renderSHA(t *testing.T, res schema.Result, out string, opts report.PDFOptio
 	return hex.EncodeToString(sum[:])
 }
 
-// pdfText extracts the text of a PDF with pdftotext and requires it to be nonempty.
+// pdfText extracts the text of a PDF with pdftotext, in reading order and in content-stream order
+// (-raw, which keeps the lines of one table cell together), and requires it to be nonempty.
 func pdfText(t *testing.T, path string) []byte {
 	t.Helper()
 
-	text, err := exec.CommandContext(t.Context(), "pdftotext", "-enc", "UTF-8", path, "-").Output()
+	var all []byte
+
+	for _, mode := range [][]string{nil, {"-raw"}} {
+		args := append(append([]string{"-enc", "UTF-8"}, mode...), path, "-")
+
+		text, err := exec.CommandContext(t.Context(), "pdftotext", args...).Output()
+		if err != nil {
+			t.Fatalf("pdftotext %v: %v", mode, err)
+		}
+
+		if len(strings.TrimSpace(string(text))) == 0 {
+			t.Fatal("pdftotext extracted no text: the property would hold vacuously")
+		}
+
+		all = append(append(all, text...), "\n\f\n"...)
+	}
+
+	return all
+}
+
+// pdfAllText is the text of the PDF (pdfText) and the strings of its objects (pdfObjectText): the
+// outline, the metadata, the tags' /Alt and /ActualText, annotations and attachments.
+func pdfAllText(t *testing.T, path string) []byte {
+	t.Helper()
+
+	b, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("pdftotext: %v", err)
+		t.Fatal(err)
 	}
 
-	if len(strings.TrimSpace(string(text))) == 0 {
-		t.Fatal("pdftotext extracted no text: the property would hold vacuously")
-	}
-
-	return text
+	return append(append(pdfText(t, path), "\n\f\n"...), pdfObjectText(b)...)
 }
 
 // TestPDFVerifyDeterminism is NFR-2.4: the multi-repository result of the corpus rendered twice,
@@ -71,13 +95,30 @@ func TestPDFVerifyDeterminism(t *testing.T) {
 	dir := t.TempDir()
 	sums := make([]string, 2)
 
+	// The two renders differ in every input of the process that could carry the time or the locale: a
+	// PDF that took its date from the clock, the time zone or SOURCE_DATE_EPOCH of the caller differs.
+	envs := []map[string]string{
+		{"TZ": "UTC", "LC_ALL": "C", "LANG": "C", "SOURCE_DATE_EPOCH": "1"},
+		{"TZ": "Pacific/Kiritimati", "LC_ALL": "de_DE.UTF-8", "LANG": "tr_TR.UTF-8", "SOURCE_DATE_EPOCH": "2000000000"},
+	}
+
 	for i, tmp := range []string{"t", "a-longer-temporary-directory"} {
 		if err := os.Mkdir(filepath.Join(dir, tmp), 0o700); err != nil {
 			t.Fatal(err)
 		}
 
+		for k, v := range envs[i] {
+			t.Setenv(k, v)
+		}
+
 		t.Setenv("TMPDIR", filepath.Join(dir, tmp)) // the private directory of the render is created below it
-		sums[i] = renderSHA(t, merged, filepath.Join(dir, tmp+".pdf"), pdfOptions())
+		out := filepath.Join(dir, tmp+".pdf")
+		sums[i] = renderSHA(t, merged, out, pdfOptions())
+
+		// The date of the PDF is the end of the scan (0 for a deterministic result), never the clock.
+		if got, want := pdfCreationDate(t, out), wantCreationDate(t, merged); got != want {
+			t.Errorf("render %d: the PDF is dated %d, want %d (the end of the scan): the date is not pinned", i+1, got, want)
+		}
 	}
 
 	t.Logf("SHA-256 of the two renders: %s %s", sums[0], sums[1])
@@ -92,6 +133,91 @@ func TestPDFVerifyDeterminism(t *testing.T) {
 	if renderSHA(t, merged, filepath.Join(dir, "other.pdf"), other) == sums[0] {
 		t.Error("negative control: a render with another title has the same SHA-256")
 	}
+
+	// Negative control of the date check: a result that ended at another time gives a PDF of that date,
+	// so the check reads the date of the PDF and is not met by a constant.
+	later := withFinishedAt(t, merged, "2031-05-06T07:08:09.000Z")
+	out := filepath.Join(dir, "later.pdf")
+
+	if renderSHA(t, later, out, pdfOptions()) == sums[0] {
+		t.Error("negative control: a render of a result with another end date has the same SHA-256")
+	}
+
+	if got := pdfCreationDate(t, out); got != 1935817689 {
+		t.Errorf("negative control: the PDF of a scan that ended at 2031-05-06T07:08:09Z is dated %d", got)
+	}
+}
+
+// withFinishedAt returns res as a non-deterministic run that ended at ts.
+func withFinishedAt(t *testing.T, res schema.Result, ts string) schema.Result {
+	t.Helper()
+
+	var run map[string]any
+	if err := json.Unmarshal(res.Run, &run); err != nil {
+		t.Fatal(err)
+	}
+
+	run["finished_at"], run["deterministic"] = ts, false
+
+	b, err := json.Marshal(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res.Run = b
+
+	return res
+}
+
+// wantCreationDate is the date that RenderPDF must give the PDF of res: the end of the scan in Unix
+// seconds, or 0 for a deterministic result.
+func wantCreationDate(t *testing.T, res schema.Result) int64 {
+	t.Helper()
+
+	var run struct {
+		FinishedAt    string `json:"finished_at"`
+		Deterministic bool   `json:"deterministic"`
+	}
+	if err := json.Unmarshal(res.Run, &run); err != nil {
+		t.Fatal(err)
+	}
+
+	end, err := time.Parse(time.RFC3339Nano, run.FinishedAt)
+	if run.Deterministic || err != nil {
+		return 0
+	}
+
+	return end.Unix()
+}
+
+// pdfCreationDate reads the creation date of a PDF with pdfinfo, in Unix seconds. A PDF without a
+// readable creation date fails the test.
+func pdfCreationDate(t *testing.T, path string) int64 {
+	t.Helper()
+
+	out, err := exec.CommandContext(t.Context(), "pdfinfo", "-isodates", path).Output()
+	if err != nil {
+		t.Fatalf("pdfinfo: %v", err)
+	}
+
+	for line := range strings.SplitSeq(string(out), "\n") {
+		v, ok := strings.CutPrefix(line, "CreationDate:")
+		if !ok {
+			continue
+		}
+
+		for _, layout := range []string{"2006-01-02T15:04:05Z07:00", "2006-01-02T15:04:05Z07"} {
+			if d, err := time.Parse(layout, strings.TrimSpace(v)); err == nil {
+				return d.Unix()
+			}
+		}
+
+		t.Fatalf("pdfinfo: unreadable creation date %q", strings.TrimSpace(v))
+	}
+
+	t.Fatal("pdfinfo: the PDF has no creation date")
+
+	return 0
 }
 
 // TestPDFVerifyRedactionCorpus is FR-1.8 for the PDF (scan-engine §13.5 and §6.5 item 6): for every
@@ -109,7 +235,7 @@ func TestPDFVerifyRedactionCorpus(t *testing.T) {
 			t.Fatalf("%s: RenderPDF: %v", c.name, err)
 		}
 
-		text := pdfText(t, out)
+		text := pdfAllText(t, out)
 		joined := string(pdfTextForms(text)[2]) // a rule id broken across lines is still found
 		for _, f := range c.res.Findings {
 			if !strings.Contains(joined, f.RuleID) {
@@ -155,6 +281,26 @@ func TestPDFVerifyRedactionNegativeControl(t *testing.T) {
 
 		if got := pdfLeaks(pdfText(t, out), c.fx.secrets, spans); len(got) != len(c.fx.secrets) {
 			t.Errorf("%s: the search finds %d of %d secrets in the PDF of the unredacted result", c.name, len(got), len(c.fx.secrets))
+		}
+
+		// The search of the PDF objects alone finds a secret that is only in the document title (Info,
+		// XMP) and the outline: the visible text is glyph ids, so a hit there is not the pdftotext text.
+		opts := pdfOptions()
+		opts.Title = "Report " + c.fx.secrets[0]
+
+		if data, err = report.PDFData(raw, opts); err != nil {
+			t.Fatalf("%s: PDFData: %v", c.name, err)
+		}
+
+		compileScratch(t, data, out)
+
+		b, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got := pdfLeaks(pdfObjectText(b), c.fx.secrets[:1], spans); len(got) != 1 {
+			t.Errorf("%s: the search of the PDF objects misses a secret in the document title", c.name)
 		}
 
 		controls++
