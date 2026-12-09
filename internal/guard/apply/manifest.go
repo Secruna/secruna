@@ -164,10 +164,18 @@ func buildManifest(opt Options, plans []InstallPlan, ops []*op, ids []string, pr
 	return &m
 }
 
-// fileRecord is the files[] record of one op after the write.
+// fileRecord is the files[] record of one op after the write. A file left as it was keeps its prior record with
+// what it now holds as written and owned (§11.1: "the manifest entry is refreshed only").
 func (o *op) fileRecord() File {
 	if !o.renamed && o.prior != nil {
-		return *o.prior
+		f := *o.prior
+		f.Path, f.WrittenSHA256, f.WrittenSize, f.WrittenMtimeNS = o.target, "sha256:"+sha256Hex(o.orig), int64(len(o.orig)), o.mtime.UnixNano()
+		f.Owned = []Owned{}
+		for _, ow := range o.merged.Owned {
+			ow.ValueSHA256 = "sha256:" + ow.ValueSHA256
+			f.Owned = append(f.Owned, ow)
+		}
+		return f
 	}
 	size := int64(len(o.orig))
 	f := File{

@@ -19,6 +19,7 @@ import (
 
 	"github.com/secruna/secruna/internal/guard/compile"
 	"github.com/secruna/secruna/internal/platform/fslock"
+	"github.com/secruna/secruna/internal/scan/parse"
 	"github.com/secruna/secruna/pkg/event"
 	"github.com/secruna/secruna/pkg/policy"
 )
@@ -36,6 +37,8 @@ const (
 	retries               = 3       // re-plans when the original changed during the write (§11.1 step 7.5)
 	// The write steps of §11.1 step 7 that the fault seam names.
 	stepBackup, stepRecheck, stepTemp, stepRename, stepValidate = "backup", "recheck", "temp", "rename", "validate"
+	// stepManifest follows the manifest's rename; stepRestore reports where rollback took a file's bytes from.
+	stepManifest, stepRestore = "manifest", "restore"
 )
 
 // FilePlan is one merge_json file of a client plan (§11.1 step 3); a symbolic link at Path must resolve inside Root (SEC-33).
@@ -91,6 +94,7 @@ type op struct {
 	mode            fs.FileMode
 	mtime           time.Time
 	merged          Merged
+	install         *Install // the prior install of the plan; nil when none
 	prior           *File
 	backup          string
 	dirs            []string // directories created, deepest last
@@ -141,10 +145,7 @@ func Apply(ctx context.Context, opt Options, plans []InstallPlan) (Result, error
 	for i, p := range plans {
 		pi := prior.find(p)
 		for _, fp := range p.Files {
-			o := &op{inst: i, plan: fp, scope: p.Scope, owner: opt.owner}
-			if pi != nil {
-				o.prior = pi.file(fp.Path)
-			}
+			o := &op{inst: i, plan: fp, scope: p.Scope, owner: opt.owner, install: pi}
 			if err := o.prepare(ctx); err != nil {
 				return Result{}, err
 			}
@@ -175,17 +176,17 @@ func commit(ctx context.Context, opt Options, state string, plans []InstallPlan,
 			continue
 		}
 		if err := o.write(ctx, opt, filepath.Join(state, "backups", ids[o.inst])); err != nil {
-			return Result{}, rollback(ops, fmt.Errorf("%s: %w", o.plan.Path, err))
+			return Result{}, rollback(ops, fmt.Errorf("%s: %w", o.plan.Path, err), opt.fault)
 		}
 		changed++
 	}
 	m := buildManifest(opt, plans, ops, ids, prior)
 	data, err := m.encode()
 	if err == nil {
-		err = atomicWrite(filepath.Join(state, "applied.json"), data, 0o600)
+		err = writeManifest(filepath.Join(state, "applied.json"), data, opt.fault)
 	}
 	if err != nil {
-		return Result{}, rollback(ops, fmt.Errorf("manifest: %w", err))
+		return Result{}, rollback(ops, fmt.Errorf("manifest: %w", err), opt.fault)
 	}
 	out := summary(plans, ops) + compileReport(plans) + fmt.Sprintf("Applied: %d file(s) written; manifest revision %d.\nwarning: %s\n", changed, m.Revision, verificationNote)
 	if opt.Log != nil {
@@ -235,13 +236,17 @@ func (o *op) prepare(ctx context.Context) error {
 		o.target = resolved
 		fallthrough
 	default:
-		if info, err = os.Stat(o.target); err != nil || !info.Mode().IsRegular() || info.Size() > maxFileSize {
-			return fmt.Errorf("%w: %s is not a regular file within the size limit", ErrRefused, o.plan.Path)
-		}
-		if o.orig, err = os.ReadFile(o.target); err != nil {
+		if o.orig, info, err = readNoFollow(o.target); err != nil {
 			return fmt.Errorf("%w: %s: %w", ErrRefused, o.plan.Path, err)
 		}
 		o.exists, o.mode, o.mtime = true, info.Mode().Perm(), info.ModTime()
+	}
+	// The manifest records the link target (§11.1 step 7.1), so the prior record is found by either path.
+	o.prior = nil
+	if o.install != nil {
+		if o.prior = o.install.file(o.plan.Path); o.prior == nil {
+			o.prior = o.install.file(o.target)
+		}
 	}
 	if o.plan.Strategy != "merge_json" {
 		return fmt.Errorf("%w: %s: unsupported strategy", ErrRefused, o.plan.Path)
@@ -261,7 +266,7 @@ func (o *op) prepare(ctx context.Context) error {
 		return fmt.Errorf("%w: %w", ErrRefused, err)
 	}
 	o.next = o.merged.Data
-	if err := validate(ctx, o.next); err != nil {
+	if err := checkOwned(ctx, o.next, o.merged.Owned); err != nil {
 		return fmt.Errorf("%w: %s: the merged file does not validate: %w", ErrRefused, o.plan.Path, err)
 	}
 	return nil
@@ -271,6 +276,36 @@ func (o *op) prepare(ctx context.Context) error {
 func validate(ctx context.Context, data []byte) error {
 	_, err := parseDocument(ctx, bytes.TrimPrefix(data, []byte(bom)))
 	return err
+}
+
+// checkOwned validates data with the client's parser (§11.1 step 7.4) and checks every Guard-owned member and
+// array element against the value Guard wrote; it stands in for the Guard-owned subset of the client's schema.
+func checkOwned(ctx context.Context, data []byte, owned []Owned) error {
+	root, err := parseDocument(ctx, bytes.TrimPrefix(data, []byte(bom)))
+	if err != nil {
+		return err
+	}
+	m := &merger{root: root}
+	for _, ow := range owned {
+		n, nodes := m.lookup(ow.Pointer), []*parse.Node(nil)
+		switch {
+		case n == nil:
+			return fmt.Errorf("the Guard-owned %s is absent", ow.Pointer)
+		case ow.Kind == "array_element" && n.Kind != parse.KindArray:
+			return fmt.Errorf("the Guard-owned %s is not an array", ow.Pointer)
+		case ow.Kind == "array_element":
+			nodes = n.Elements
+		default:
+			nodes = []*parse.Node{n}
+		}
+		if !slices.ContainsFunc(nodes, func(e *parse.Node) bool {
+			_, jcs, err := m.canonical(e)
+			return err == nil && sha256Hex(jcs) == ow.ValueSHA256
+		}) {
+			return fmt.Errorf("the Guard-owned %s does not hold the value Guard wrote", ow.Pointer)
+		}
+	}
+	return nil
 }
 
 // summary lists every file of the run and whether it changes (§11.1 step 6).

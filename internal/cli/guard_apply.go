@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +27,7 @@ import (
 	"github.com/secruna/secruna/internal/guard/compile"
 	"github.com/secruna/secruna/internal/platform/paths"
 	"github.com/secruna/secruna/internal/scan/versions"
+	"github.com/secruna/secruna/pkg/event"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/secrets"
 )
@@ -115,21 +117,32 @@ func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (st
 		return "", errors.New("the running binary cannot be hashed")
 	}
 	bin := apply.Binary{Path: exe, ResolvedPath: resolved, SHA256: fmt.Sprintf("sha256:%x", sha256.Sum256(data)), InstallChannel: "unknown"}
-	o := compile.ClaudeOptions{
-		OS: runtime.GOOS, Scope: f.scope, UserHome: resolver.Home(), BinaryPath: exe, StateHome: home, BuiltinScopes: builtinScopes(home, exe),
-	}
+	o := compile.ClaudeOptions{OS: runtime.GOOS, Scope: f.scope, UserHome: resolver.Home(), BinaryPath: exe, StateHome: home}
 	for _, r := range resolver.Roots() {
 		if r.Name == paths.RootClaude && r.Active {
 			o.ConfigDir = r.Dir // CLAUDE_CONFIG_DIR or ~/.claude
 		}
 	}
+	o.BuiltinScopes = builtinScopes(home, exe)
+	if o.ConfigDir != "" { // CLAUDE_CONFIG_DIR may lie outside every **/.claude/ glob of the guard scope
+		c := filepath.ToSlash(o.ConfigDir)
+		o.BuiltinScopes["guard"] = append(o.BuiltinScopes["guard"], c+"/settings.json", c+"/settings.local.json")
+	}
 	plan, err := compile.ClaudeCode(compiled, o)
 	if err != nil {
 		return "", fmt.Errorf("compile for claude-code: %w", err)
 	}
+	version := cmp.Or(b.Version, "0.0.0-dev")
 	opt := apply.Options{
-		Home: home, DryRun: f.dryRun, AllowFailOpen: f.failOpen, Binary: bin, StateHome: home, Version: cmp.Or(b.Version, "0.0.0-dev"),
+		Home: home, DryRun: f.dryRun, AllowFailOpen: f.failOpen, Binary: bin, StateHome: home, Version: version,
 		Now: time.Now, NewID: newInstallID, Redact: secrets.Redact,
+		Log: func(ctx context.Context, a event.Applied) error { // §11.1 step 11; guard.applied carries the chain id
+			return appendGuardEvent(ctx, home, version, time.Now, func(env event.Envelope) (event.Record, error) {
+				chain := sha256.Sum256([]byte(home))
+				env.ChainID, env.OS = hex.EncodeToString(chain[:])[:32], runtime.GOOS
+				return event.NewApplied(env, a)
+			})
+		},
 	}
 	if term != nil {
 		opt.Confirm = func(summary string) bool {
@@ -137,13 +150,13 @@ func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (st
 			return confirmCode(ctx, term, nil)
 		}
 	}
-	version := "" // claude --version under the scan's trusted-location rules; "" when unknown
+	client := "" // claude --version under the scan's trusted-location rules; "" when unknown
 	for _, v := range versions.Detect(ctx, versions.Options{}).Versions {
 		if v.Client == "claude-code" {
-			version = v.Version
+			client = v.Version
 		}
 	}
-	res, err := apply.Apply(ctx, opt, []apply.InstallPlan{apply.FromClaude(plan, compiled, f.scope, "", version, filepath.Dir(plan.Path))})
+	res, err := apply.Apply(ctx, opt, []apply.InstallPlan{apply.FromClaude(plan, compiled, f.scope, "", client, filepath.Dir(plan.Path))})
 	return res.Output, err
 }
 
@@ -170,15 +183,25 @@ func compilePolicy(path string) (*policy.Compiled, error) {
 	return c, nil
 }
 
-// builtinScopes are the built-in scope globs of the native deny list; secrets mirrors pkg/action's unexported list.
+// builtinScopes are the built-in scope globs of the native deny list. secrets mirrors pkg/action's unexported list
+// for this operating system (§4.4, row secrets; Windows keeps the ~ form).
 func builtinScopes(home, exe string) map[string][]string {
 	h := filepath.ToSlash(home)
+	secrets := strings.Fields(`~/.ssh/** ~/.aws/** ~/.azure/** ~/.config/gcloud/** ~/.kube/config ~/.kube/*.yaml
+		~/.gnupg/** ~/.netrc ~/.npmrc ~/.yarnrc.yml ~/.pypirc ~/.docker/config.json ~/.git-credentials
+		~/.config/gh/hosts.yml ~/.config/git/credentials ~/.terraform.d/credentials.tfrc.json ~/.vault-token
+		~/.claude.json ~/.claude/.credentials.json ~/.codex/auth.json ~/.cursor/cli-config.json
+		~/.copilot/mcp-oauth-config/** ~/.copilot/mcp-secrets/**`)
+	switch runtime.GOOS {
+	case "darwin":
+		secrets = append(secrets, "~/Library/Keychains/**", "/Library/Keychains/**")
+	case "linux":
+		secrets = append(secrets, "~/.local/share/keyrings/**")
+	}
+	secrets = append(secrets, strings.Fields(`**/.env **/.env.* **/.envrc **/*.pem **/*.key **/*.p12 **/*.pfx **/id_rsa
+		**/id_rsa.* **/id_ed25519 **/id_ed25519.* **/id_ecdsa **/id_ecdsa.* **/.secrets/**`)...)
 	return map[string][]string{
-		"secrets": strings.Fields(`~/.ssh/** ~/.aws/** ~/.azure/** ~/.config/gcloud/** ~/.kube/config ~/.kube/*.yaml
-			~/.gnupg/** ~/.netrc ~/.npmrc ~/.yarnrc.yml ~/.pypirc ~/.docker/config.json ~/.git-credentials
-			~/.config/gh/hosts.yml ~/.config/git/credentials ~/.terraform.d/credentials.tfrc.json ~/.vault-token
-			~/.claude.json ~/.claude/.credentials.json ~/.codex/auth.json ~/.cursor/cli-config.json **/.env **/.env.*
-			**/.envrc **/*.pem **/*.key **/*.p12 **/*.pfx **/id_rsa **/id_ed25519 **/id_ecdsa **/.secrets/**`),
+		"secrets":     secrets,
 		"guard":       {h + "/**", filepath.ToSlash(exe), "**/.claude/settings.json", "**/.claude/settings.local.json"},
 		"guard-state": {h + "/control/**", h + "/state/grants/**"},
 	}

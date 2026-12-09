@@ -155,3 +155,130 @@ func TestSymlinkOutsideRootRefused(t *testing.T) {
 		t.Fatalf("link target written (-before +after):\n%s", diff)
 	}
 }
+
+// skipState drops the lock, the backups and new directories from a fileState map.
+func skipState(m map[string]string, before map[string]string) {
+	for p := range m {
+		if strings.Contains(p, string(filepath.Separator)+"backups") || strings.HasSuffix(p, "apply.lock") || before != nil && m[p] == "dir" && before[p] == "" {
+			delete(m, p)
+		}
+	}
+}
+
+// TestFaultAtManifestWrite: a failure after the manifest's rename (its directory fsync) restores every client file
+// and the earlier manifest, or removes the new one, so that no manifest describes restored files (§11.1 step 8).
+func TestFaultAtManifestWrite(t *testing.T) {
+	for _, earlier := range []bool{false, true} {
+		t.Run(map[bool]string{false: "first apply", true: "re-apply"}[earlier], func(t *testing.T) {
+			f := newFixture(t)
+			if earlier {
+				if _, err := Apply(context.Background(), f.options(), []InstallPlan{f.claudePlan(t, policy.ModeObserve, "")}); err != nil {
+					t.Fatalf("first Apply: %v", err)
+				}
+			}
+			before := fileState(t, filepath.Dir(f.cfg))
+			opt := f.options()
+			var hits int
+			opt.fault = func(s, path string) error {
+				if s == stepManifest && path == f.manifestPath() {
+					hits++
+					return errInjected
+				}
+				return nil
+			}
+			if _, err := Apply(context.Background(), opt, []InstallPlan{f.claudePlan(t, policy.ModeEnforce, "2.1.327")}); !errors.Is(err, ErrRolledBack) {
+				t.Fatalf("Apply error = %v, want ErrRolledBack", err)
+			}
+			if hits != 1 {
+				t.Fatalf("fault hit %d times, want 1", hits)
+			}
+			after := fileState(t, filepath.Dir(f.cfg))
+			skipState(after, before)
+			skipState(before, nil)
+			if diff := cmp.Diff(before, after); diff != "" {
+				t.Fatalf("files or manifest not restored (-before +after):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestValidateChecksOwnedMembers: the validation of §11.1 step 7.4 checks every Guard-owned member and array
+// element against the value Guard wrote, not only the syntax.
+func TestValidateChecksOwnedMembers(t *testing.T) {
+	ctx := context.Background()
+	m, err := MergeJSON(ctx, "settings.json", []byte(`{"a": 1}`), []Element{
+		{Path: []string{"b"}, Value: []byte(`true`)},
+		{Path: []string{"c"}, Value: []byte(`["x"]`), Append: true},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkOwned(ctx, m.Data, m.Owned); err != nil {
+		t.Fatalf("the merge does not validate: %v", err)
+	}
+	for _, tc := range []struct{ name, data string }{
+		{"member absent", `{"a": 1, "c": ["x"]}`},
+		{"member changed", `{"a": 1, "b": false, "c": ["x"]}`},
+		{"element absent", `{"a": 1, "b": true, "c": []}`},
+		{"array is no array", `{"a": 1, "b": true, "c": "x"}`},
+		{"not a JSON document", `{"a": 1, "b": true, "c": ["x"]`},
+	} {
+		if err := checkOwned(ctx, []byte(tc.data), m.Owned); err == nil {
+			t.Errorf("%s: validated", tc.name)
+		}
+	}
+}
+
+// TestReadNoFollow: the original is read without following a link at the final component (§11.1 step 7.1).
+func TestReadNoFollow(t *testing.T) {
+	dir := t.TempDir()
+	file, link := filepath.Join(dir, "settings.json"), filepath.Join(dir, "link.json")
+	if err := os.WriteFile(file, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(file, link); err != nil {
+		t.Fatal(err)
+	}
+	if data, _, err := readNoFollow(file); err != nil || string(data) != "{}\n" {
+		t.Fatalf("regular file: %q, %v", data, err)
+	}
+	if _, _, err := readNoFollow(link); err == nil {
+		t.Fatal("a link at the final component was followed")
+	}
+}
+
+// TestRollbackFromBackup: rollback restores from the backup file, and from the original read at step 7.1 when the
+// backup no longer holds it (§11.1 step 8).
+func TestRollbackFromBackup(t *testing.T) {
+	for _, damaged := range []bool{false, true} {
+		f := newFixture(t)
+		original := readFile(t, f.settings)
+		opt := f.options()
+		var restoredFrom []string
+		opt.fault = func(s, path string) error {
+			switch {
+			case s == stepRestore:
+				restoredFrom = append(restoredFrom, path)
+			case s != stepValidate:
+			case damaged:
+				backups, _ := filepath.Glob(filepath.Join(f.home, "state", "backups", "*", "*.orig"))
+				for _, b := range backups {
+					_ = os.WriteFile(b, []byte("{}"), 0o600)
+				}
+				return errInjected
+			default:
+				return errInjected
+			}
+			return nil
+		}
+		if _, err := Apply(context.Background(), opt, []InstallPlan{f.claudePlan(t, policy.ModeEnforce, "2.1.327")}); !errors.Is(err, ErrRolledBack) {
+			t.Fatalf("damaged %t: Apply error = %v, want ErrRolledBack", damaged, err)
+		}
+		if got := readFile(t, f.settings); string(got) != string(original) {
+			t.Fatalf("damaged %t: settings not restored", damaged)
+		}
+		if want := map[bool]string{false: "backup", true: "memory"}[damaged]; len(restoredFrom) != 1 || restoredFrom[0] != want {
+			t.Fatalf("damaged %t: restored from %v, want %s", damaged, restoredFrom, want)
+		}
+	}
+}

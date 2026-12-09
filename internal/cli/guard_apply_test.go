@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -153,6 +154,32 @@ func TestGuardApplyNeedsYesWithoutTTY(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(settings); !bytes.Equal(got, original) {
 		t.Fatal("unconfirmed apply wrote the settings")
+	}
+}
+
+// TestGuardApplyLogsAndProtectsConfigDir: §11.1 step 11. The command logs guard.applied once, and the native deny
+// list protects the settings file of a CLAUDE_CONFIG_DIR not named .claude and, on macOS, the keychains.
+func TestGuardApplyLogsAndProtectsConfigDir(t *testing.T) {
+	dir, settings := guardHome(t, "enforce", "2.1.327")
+	code, out, errs := guardApply(t, "--client", "claude-code", "--yes")
+	if code != cli.ExitOK {
+		t.Fatalf("exit %d; stderr:\n%s", code, errs)
+	}
+	if log := events(t, filepath.Join(dir, "home", ".secruna")); strings.Count(log, `"type":"guard.applied"`) != 1 {
+		t.Fatalf("guard.applied not logged once:\n%s\noutput:\n%s", log, out)
+	}
+	written, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wants := []string{"claude-config/settings.json)", "claude-config/settings.local.json)"}
+	if runtime.GOOS == "darwin" {
+		wants = append(wants, "Library/Keychains/**)")
+	}
+	for _, want := range wants {
+		if !strings.Contains(string(written), want) {
+			t.Errorf("native deny list lacks %q", want)
+		}
 	}
 }
 

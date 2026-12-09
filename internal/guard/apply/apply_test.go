@@ -212,6 +212,10 @@ func TestRefusals(t *testing.T) {
 		{name: "enforce unparsable version", mode: policy.ModeEnforce, version: "2.1.x", wantError: true},
 		{name: "enforce below floor allowed", mode: policy.ModeEnforce, version: "2.1.290", failOpen: true},
 		{name: "enforce at floor", mode: policy.ModeEnforce, version: "2.1.295"},
+		// The parts compare as numbers: 2.1.30 and 2.1.3 are below 2.1.295, 2.1.1000 is above it.
+		{name: "enforce 2.1.30 below floor", mode: policy.ModeEnforce, version: "2.1.30", wantError: true},
+		{name: "enforce 2.1.3 below floor", mode: policy.ModeEnforce, version: "2.1.3", wantError: true},
+		{name: "enforce 2.1.1000 above floor", mode: policy.ModeEnforce, version: "2.1.1000"},
 		{name: "observe below floor", mode: policy.ModeObserve, version: "2.1.290"},
 		{name: "unparsable target", mode: policy.ModeObserve, version: "2.1.327", content: "{\"hooks\": ", wantError: true},
 		{name: "duplicate member", mode: policy.ModeObserve, version: "2.1.327", content: "{\"a\": 1, \"a\": 2}", wantError: true},
@@ -601,4 +605,80 @@ func normalizeManifest(t *testing.T, data []byte, dir string) []byte {
 		t.Fatal(err)
 	}
 	return append(bytes.ReplaceAll(out, []byte(dir), []byte("/test")), '\n')
+}
+
+// manifestFile is files[0] of installs[0] of the manifest at path.
+func manifestFile(t *testing.T, path string) File {
+	t.Helper()
+	var m Manifest
+	if err := json.Unmarshal(readFile(t, path), &m); err != nil || len(m.Installs) != 1 || len(m.Installs[0].Files) != 1 {
+		t.Fatalf("manifest: %v", err)
+	}
+	return m.Installs[0].Files[0]
+}
+
+// TestReapplyRefreshesRecord: §11.1 "nothing is written and the manifest entry is refreshed only". After the user
+// edits an unrelated key, a re-apply writes nothing, records the current bytes as written and keeps the pre-Guard
+// original and backup.
+func TestReapplyRefreshesRecord(t *testing.T) {
+	f := newFixture(t)
+	plan := f.claudePlan(t, policy.ModeEnforce, "2.1.327")
+	if _, err := Apply(context.Background(), f.options(), []InstallPlan{plan}); err != nil {
+		t.Fatalf("first Apply: %v", err)
+	}
+	first := manifestFile(t, f.manifestPath())
+	edited := bytes.Replace(readFile(t, f.settings), []byte(`"model": "opus"`), []byte(`"model": "sonnet"`), 1)
+	if err := os.WriteFile(f.settings, edited, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Apply(context.Background(), f.options(), []InstallPlan{plan})
+	if err != nil || res.Changed != 0 {
+		t.Fatalf("second Apply: changed %d, %v", res.Changed, err)
+	}
+	if !bytes.Equal(readFile(t, f.settings), edited) {
+		t.Fatal("re-apply rewrote the edited file")
+	}
+	info, err := os.Stat(f.settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := first
+	want.WrittenSHA256 = fmt.Sprintf("sha256:%x", sha256.Sum256(edited))
+	want.WrittenSize, want.WrittenMtimeNS = int64(len(edited)), info.ModTime().UnixNano()
+	if diff := cmp.Diff(want, manifestFile(t, f.manifestPath())); diff != "" {
+		t.Fatalf("record not refreshed (-want +got):\n%s", diff)
+	}
+}
+
+// TestReapplyThroughLinkInsideRoot: a settings.json that is a link to a file inside the configuration root is
+// written at its target, which the manifest records (§11.1 step 7.1); a second apply finds that record, writes
+// nothing and keeps the pre-Guard original and backup.
+func TestReapplyThroughLinkInsideRoot(t *testing.T) {
+	f := newFixture(t)
+	store := filepath.Join(f.cfg, "store", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(store), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(f.settings, store); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(store, f.settings); err != nil {
+		t.Fatal(err)
+	}
+	original := readFile(t, store)
+	plan := f.claudePlan(t, policy.ModeEnforce, "2.1.327")
+	if _, err := Apply(context.Background(), f.options(), []InstallPlan{plan}); err != nil {
+		t.Fatalf("first Apply: %v", err)
+	}
+	first := manifestFile(t, f.manifestPath())
+	if first.OriginalSHA256 != fmt.Sprintf("sha256:%x", sha256.Sum256(original)) || first.BackupPath == "" {
+		t.Fatalf("first record lacks the original or the backup: %+v", first)
+	}
+	res, err := Apply(context.Background(), f.options(), []InstallPlan{plan})
+	if err != nil || res.Changed != 0 {
+		t.Fatalf("second Apply: changed %d, %v", res.Changed, err)
+	}
+	if diff := cmp.Diff(first, manifestFile(t, f.manifestPath())); diff != "" {
+		t.Fatalf("record changed on an idempotent re-apply (-first +second):\n%s", diff)
+	}
 }

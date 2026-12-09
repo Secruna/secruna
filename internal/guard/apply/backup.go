@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -67,11 +68,11 @@ func (o *op) write(ctx context.Context, opt Options, backups string) error {
 	}
 	o.renamed = true
 	err = firstErr(syncDir(filepath.Dir(o.target)), opt.fault(stepValidate, o.plan.Path))
-	got, rerr := os.ReadFile(o.target)
+	got, _, rerr := readNoFollow(o.target)
 	if err == nil && rerr == nil && !bytes.Equal(got, o.next) {
 		err = errors.New("the file differs from the written bytes")
 	}
-	if err = firstErr(err, rerr, validate(ctx, got)); err != nil {
+	if err = firstErr(err, rerr, checkOwned(ctx, got, o.merged.Owned)); err != nil {
 		return fmt.Errorf("directory fsync or validation after write: %w", err)
 	}
 	return nil
@@ -99,24 +100,51 @@ func firstErr(errs ...error) error {
 
 // unchanged reports whether the original is still what prepare read (§11.1 step 7.5).
 func (o *op) unchanged() bool {
-	info, err := os.Lstat(o.target)
 	if !o.exists {
+		_, err := os.Lstat(o.target)
 		return errors.Is(err, fs.ErrNotExist)
 	}
-	now, rerr := os.ReadFile(o.target)
-	return err == nil && rerr == nil && info.ModTime().Equal(o.mtime) && bytes.Equal(now, o.orig)
+	now, info, err := readNoFollow(o.target)
+	return err == nil && info.ModTime().Equal(o.mtime) && bytes.Equal(now, o.orig)
 }
 
-// rollback restores every renamed file in reverse order from its original bytes (backed up before), deletes
-// created files and empty created directories, and wraps cause in ErrRolledBack (§11.1 step 8).
-func rollback(ops []*op, cause error) error {
+// readNoFollow reads a regular file of at most maxFileSize without following a link at its final component: the
+// opened file must be the one lstat names (the portable form of O_NOFOLLOW, §11.1 step 7.1).
+func readNoFollow(path string) ([]byte, fs.FileInfo, error) {
+	before, err := os.Lstat(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !before.Mode().IsRegular() || before.Size() > maxFileSize {
+		return nil, nil, errors.New("not a regular file within the size limit")
+	}
+	f, err := os.Open(path) //nolint:gosec // G304: a checked client configuration path.
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || !os.SameFile(before, info) {
+		return nil, nil, errors.New("the file changed or became a link while it was opened")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxFileSize+1))
+	if err == nil && len(data) > maxFileSize {
+		err = errors.New("not a regular file within the size limit")
+	}
+	return data, info, err
+}
+
+// rollback restores every renamed file in reverse order from its backup file, or from the original read at step
+// 7.1 when the backup no longer holds those bytes, deletes created files and empty created directories, and wraps
+// cause in ErrRolledBack (§11.1 step 8). fault learns the source of each restore.
+func rollback(ops []*op, cause error, fault func(step, path string) error) error {
 	var failed []error
 	for _, o := range slices.Backward(ops) {
 		if o.renamed {
 			var err error
 			if !o.exists {
 				err = os.Remove(o.target)
-			} else if err = atomicWrite(o.target, o.orig, o.mode); err == nil {
+			} else if err = atomicWrite(o.target, o.restoreBytes(fault), o.mode); err == nil {
 				_ = os.Chtimes(o.target, o.mtime, o.mtime)
 			}
 			if err != nil {
@@ -133,6 +161,47 @@ func rollback(ops []*op, cause error) error {
 		return fmt.Errorf("apply failed and a file could not be restored: %w; restore failed: %w", cause, errors.Join(failed...))
 	}
 	return fmt.Errorf("%w: %w", ErrRolledBack, cause)
+}
+
+// restoreBytes is the backup file's content when its SHA-256 is the original's, else the original read at step 7.1.
+func (o *op) restoreBytes(fault func(step, path string) error) []byte {
+	data, err := os.ReadFile(o.backup)
+	if err != nil || sha256Hex(data) != sha256Hex(o.orig) {
+		_ = fault(stepRestore, "memory")
+		return o.orig
+	}
+	_ = fault(stepRestore, "backup")
+	return data
+}
+
+// writeManifest replaces applied.json atomically (§11.1 step 9). When an error follows the rename (the directory
+// fsync), the earlier manifest is put back with its mtime, or the new one removed, so that no manifest describes
+// the files rollback restores (§11.1 step 8).
+func writeManifest(path string, data []byte, fault func(step, path string) error) error {
+	old, oerr := os.ReadFile(path) //nolint:gosec // G304: the designed manifest path.
+	info, ierr := os.Stat(path)
+	if oerr != nil && !errors.Is(oerr, fs.ErrNotExist) || oerr == nil && ierr != nil {
+		return firstErr(oerr, ierr)
+	}
+	err := atomicWrite(path, data, 0o600)
+	if err == nil {
+		err = fault(stepManifest, path)
+	}
+	if err == nil {
+		return nil
+	}
+	if now, nerr := os.ReadFile(path); nerr == nil && bytes.Equal(now, data) { //nolint:gosec // G304: as above.
+		undo := os.Remove(path)
+		if oerr == nil {
+			if undo = atomicWrite(path, old, 0o600); undo == nil {
+				undo = os.Chtimes(path, info.ModTime(), info.ModTime())
+			}
+		}
+		if undo != nil {
+			return fmt.Errorf("%w; the earlier manifest could not be put back: %w", err, undo)
+		}
+	}
+	return err
 }
 
 // mkdirs creates the missing directories of dir and returns them, deepest last.
