@@ -1,0 +1,16 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# The publish job holds the secrets; the agent job holds none.
+ai-review:
+  script:
+    - claude -p "Review this merge request."
+publish:
+  variables:
+    NPM_TOKEN: $NPM_DEPLOY_TOKEN
+  id_tokens:
+    VAULT_ID_TOKEN:
+      aud: https://vault.example.com
+  secrets:
+    DATABASE_PASSWORD:
+      vault: production/db/password@ops
+  script:
+    - npm publish

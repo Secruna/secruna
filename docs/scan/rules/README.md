@@ -2,7 +2,7 @@
 
 # Scan rules
 
-54 built-in rules. See also [What Scan cannot see](../limits.md).
+56 built-in rules. See also [What Scan cannot see](../limits.md).
 
 | Rule | Title | Target | Default severity | OWASP ASI |
 |---|---|---|---|---|
@@ -49,6 +49,8 @@
 | [SCN-624](SCN-624.md) | Untrusted text in the agent prompt or a shell command | gitlab-ci | high | ASI01 |
 | [SCN-625](SCN-625.md) | Agent runs with permission checks disabled in CI | gitlab-ci | high | ASI02 |
 | [SCN-626](SCN-626.md) | Agent image or include not pinned | gitlab-ci | medium | ASI04 |
+| [SCN-627](SCN-627.md) | Agent job requests an ID token | gitlab-ci | medium | ASI03 |
+| [SCN-628](SCN-628.md) | Additional secrets exposed to the agent job | gitlab-ci | high | ASI03 |
 | [SCN-642](SCN-642.md) | Unmerged pull-request code fetched before the agent runs | bitbucket-pipelines | high | ASI01, ASI05 |
 | [SCN-644](SCN-644.md) | Untrusted text in the agent prompt or a shell command | bitbucket-pipelines | high | ASI01 |
 | [SCN-701](SCN-701.md) | Agent hook or helper downloads and executes code, or reads credentials | repo | critical | ASI05 |

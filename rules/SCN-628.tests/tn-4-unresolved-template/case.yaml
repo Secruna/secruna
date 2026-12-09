@@ -1,0 +1,2 @@
+description: "The template the agent job extends is not resolved: the job is not assessed, not clean."
+expected_not_assessed: ["SCN-628 .gitlab-ci.yml: rule_skipped"]

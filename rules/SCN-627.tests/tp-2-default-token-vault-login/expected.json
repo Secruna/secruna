@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-627","severity":"high","confidence":"low","scope":"project","location":{"path":".gitlab-ci.yml","start_line":7},"evidence":{"file":".gitlab-ci.yml","job":"ai-fix","id_tokens":["VAULT_ID_TOKEN"],"used_by_secrets":false,"login_commands":["vault write -field=token auth/jwt/login"],"job_token_scope":"not_assessed"}}]

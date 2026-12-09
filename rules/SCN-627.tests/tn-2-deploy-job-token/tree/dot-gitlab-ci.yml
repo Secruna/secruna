@@ -1,0 +1,11 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# Only the deploy job requests an ID token; it runs no agent.
+ai-review:
+  script:
+    - claude -p "Review this merge request."
+deploy:
+  id_tokens:
+    AWS_ID_TOKEN:
+      aud: https://sts.example.com
+  script:
+    - aws sts assume-role-with-web-identity --role-arn arn:aws:iam::123456789012:role/deploy --role-session-name ci --web-identity-token $AWS_ID_TOKEN

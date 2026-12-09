@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-628","severity":"high","confidence":"low","scope":"project","location":{"path":".gitlab-ci.yml","start_line":5},"evidence":{"file":".gitlab-ci.yml","job":"ai-review","level":"top","secret_names":["NPM_DEPLOY_TOKEN"],"pat_suspected":false,"settings_variables":"not_assessed"}}]

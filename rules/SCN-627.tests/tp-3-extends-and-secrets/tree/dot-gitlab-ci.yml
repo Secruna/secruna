@@ -1,0 +1,13 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# The agent job extends a template with an ID token and a vault secret.
+.vault:
+  id_tokens:
+    VAULT_ID_TOKEN:
+      aud: https://vault.example.com
+  secrets:
+    DATABASE_PASSWORD:
+      vault: production/db/password@ops
+ai-triage:
+  extends: .vault
+  script:
+    - claude -p "Triage the failing pipeline."

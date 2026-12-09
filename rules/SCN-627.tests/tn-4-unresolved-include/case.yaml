@@ -1,0 +1,2 @@
+description: "The remote include is not read: the pipeline is not assessed, not clean."
+expected_not_assessed: ["SCN-627 .gitlab-ci.yml: rule_skipped"]

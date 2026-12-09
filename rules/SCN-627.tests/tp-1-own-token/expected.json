@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-627","severity":"medium","confidence":"low","scope":"project","location":{"path":".gitlab-ci.yml","start_line":3},"evidence":{"file":".gitlab-ci.yml","job":"ai-review","id_tokens":["AWS_ID_TOKEN"],"used_by_secrets":false,"login_commands":[],"job_token_scope":"not_assessed"}}]

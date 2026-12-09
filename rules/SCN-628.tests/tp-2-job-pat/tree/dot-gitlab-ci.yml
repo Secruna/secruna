@@ -1,0 +1,8 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# The agent job copies a bot access token into its environment.
+ai-fix:
+  variables:
+    GITLAB_TOKEN: $BOT_GITLAB_TOKEN
+    ANTHROPIC_API_KEY: $ANTHROPIC_API_KEY
+  script:
+    - claude -p "Open a merge request with the fix."

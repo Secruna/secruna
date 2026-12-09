@@ -1,0 +1,11 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# default: gives every job an ID token; the agent job exchanges it at vault before codex runs.
+default:
+  id_tokens:
+    VAULT_ID_TOKEN:
+      aud: https://vault.example.com
+ai-fix:
+  image: node:20
+  script:
+    - export VAULT_TOKEN="$(vault write -field=token auth/jwt/login role=ci jwt=$VAULT_ID_TOKEN)"
+    - codex exec "Fix the failing test."

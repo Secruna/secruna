@@ -1,0 +1,10 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# The agent job references only the model credential and predefined variables.
+variables:
+  API_URL: $CI_API_V4_URL
+ai-review:
+  variables:
+    ANTHROPIC_API_KEY: $ANTHROPIC_API_KEY
+    REF: $CI_COMMIT_SHA
+  script:
+    - claude -p "Review this merge request."

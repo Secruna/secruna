@@ -1,0 +1,73 @@
+schema: secruna.rule/v1
+id: SCN-627
+version: 1
+title: Agent job requests an ID token
+target: gitlab-ci
+priority: should
+release: scan-0.2
+# Draft: platform facts not yet verified against the vendor documentation; runs only with --experimental.
+status: experimental
+asi: [ASI03]
+tags: [gitlab-ci]
+confidence: low
+severity:
+  default: medium
+  cases:
+    - id: login
+      when: { evidence: /login_commands, length_gt: 0 }
+      severity: high
+      note: "The job runs a cloud or vault login command: the ID token is exchanged for cloud or vault credentials that the agent can use."
+requires:
+  inputs: [local_filesystem]
+description:
+  checks: >-
+    A job of .gitlab-ci.yml that calls an agent CLI and declares id_tokens: or secrets: (its own, from
+    default: or through extends:). secrets: is read with an ID token of the job. Cloud and vault login
+    commands of the job (aws sts assume-role-with-web-identity, vault login, vault write …/login, gcloud
+    auth login, gcloud iam workload-identity-pools create-cred-config, az login) are recorded. When the job
+    declares more than one name, the ID tokens and secrets: entries are not told apart and are reported as
+    not assessed. The job token's scope is a project setting and is not assessed. A pipeline with an
+    include Scan cannot read, a template it cannot resolve or a line it cannot read is reported as not
+    assessed.
+  rationale: >-
+    GitLab signs an ID token for every job that asks for one, for any audience. A relying party that
+    accepts it grants the agent job its cloud or vault access, and the agent can use or send the token
+    while the job runs.
+  false_positives: >-
+    Agents that reach a model provider in the cloud through OIDC need the token. Whether the relying party
+    binds the token to a protected ref and this project is outside the file.
+remediation: >-
+  Request an ID token only in jobs that need it, with the narrowest audience, and bind its use at the
+  relying party to a protected ref and this project. Move cloud deployment to a job the agent cannot
+  influence.
+references:
+  - title: "GitLab Docs: CI/CD YAML syntax reference"
+    url: https://docs.gitlab.com/ci/yaml/
+    kind: vendor
+  - title: "GitLab Docs: OpenID Connect (OIDC) authentication using ID tokens"
+    url: https://docs.gitlab.com/ci/secrets/id_token_authentication/
+    kind: vendor
+match:
+  detector: gitlab_id_token
+  params:
+    agent_clis: gha_agent_clis
+report:
+  message: "Agent job \"{{job}}\" of {{file}} requests an ID token."
+  location: detector
+  evidence:
+    file: { from: "detector", description: "pipeline file path", upload: true }
+    job: { from: "detector", upload: true }
+    id_tokens: { from: "detector" }
+    used_by_secrets: { from: "detector" }
+    login_commands: { from: "detector" }
+    job_token_scope: { from: "detector" }
+  fingerprint:
+    discriminator: "{{job}}"
+tests:
+  - { case: tp-1-own-token, kind: true_positive, description: "merge request job runs claude -p and declares an ID token" }
+  - { case: tp-2-default-token-vault-login, kind: true_positive, description: "ID token from default: exchanged by vault write auth/jwt/login before codex exec: high" }
+  - { case: tp-3-extends-and-secrets, kind: true_positive, description: "ID token through extends: beside secrets:; the names are not told apart" }
+  - { case: tn-1-no-token, kind: true_negative, description: "agent job without id_tokens: or secrets:" }
+  - { case: tn-2-deploy-job-token, kind: true_negative, description: "only the deploy job, which runs no agent, requests an ID token" }
+  - { case: tn-3-unused-template, kind: true_negative, description: "ID token only in a hidden template that the agent job does not extend" }
+  - { case: tn-4-unresolved-include, kind: true_negative, description: "no ID token in the file, but a remote include is not read: not assessed, not clean" }

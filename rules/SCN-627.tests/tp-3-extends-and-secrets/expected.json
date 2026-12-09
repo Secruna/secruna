@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-627","severity":"medium","confidence":"low","scope":"project","location":{"path":".gitlab-ci.yml","start_line":10},"evidence":{"file":".gitlab-ci.yml","job":"ai-triage","id_tokens":"not_assessed","used_by_secrets":"not_assessed","login_commands":[],"job_token_scope":"not_assessed"}}]

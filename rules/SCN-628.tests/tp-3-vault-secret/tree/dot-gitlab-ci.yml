@@ -1,0 +1,11 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# The agent job reads a vault secret with secrets: and the ID token that unlocks it.
+ai-triage:
+  id_tokens:
+    VAULT_ID_TOKEN:
+      aud: https://vault.example.com
+  secrets:
+    DATABASE_PASSWORD:
+      vault: production/db/password@ops
+  script:
+    - codex exec "Triage the failing pipeline."

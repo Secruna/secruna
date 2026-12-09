@@ -1,0 +1,6 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# The agent job extends a template that is not in the file.
+ai-review:
+  extends: .secrets-from-elsewhere
+  script:
+    - claude -p "Review this merge request."

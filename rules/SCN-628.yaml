@@ -1,0 +1,66 @@
+schema: secruna.rule/v1
+id: SCN-628
+version: 1
+title: Additional secrets exposed to the agent job
+target: gitlab-ci
+priority: should
+release: scan-0.2
+# Draft: platform facts not yet verified against the vendor documentation; runs only with --experimental.
+status: experimental
+asi: [ASI03]
+tags: [gitlab-ci]
+confidence: low
+severity:
+  default: high
+requires:
+  inputs: [local_filesystem]
+description:
+  checks: >-
+    In a job of .gitlab-ci.yml that calls an agent CLI: secrets: entries, and variables: entries of the top
+    level or of the job (extends: included) whose value references a variable that is neither predefined
+    (CI_*, GITLAB_*, RUNNER_*) nor the model credential (ANTHROPIC_API_KEY, OPENAI_API_KEY and the other
+    agents' keys). One finding per level. A referenced name that suggests a personal or project access
+    token (PRIVATE_TOKEN, GITLAB_TOKEN, GL_TOKEN, PERSONAL, BOT_TOKEN, or PAT as a word) sets pat_suspected.
+    Variables of the project settings that the job receives without naming them are not in the file and
+    are reported as not assessed. A pipeline with an include Scan cannot read, a template it cannot resolve
+    or a line it cannot read is reported as not assessed.
+  rationale: >-
+    Variables are environment variables of the job and reach every process the agent starts. Masking hides
+    a value in the log, but does not keep the job from reading, encoding or sending it.
+  false_positives: >-
+    Variables needed by another command of the same job. When a job declares secrets: and id_tokens:, the
+    names of both are listed, because Scan does not yet tell them apart.
+remediation: >-
+  Keep secrets out of jobs that run an agent. Run the steps that need them in a separate job, prefer the job
+  token to a personal or project access token, and keep remaining secrets in protected variables.
+references:
+  - title: "GitLab Docs: CI/CD YAML syntax reference"
+    url: https://docs.gitlab.com/ci/yaml/
+    kind: vendor
+  - title: "GitLab Docs: CI/CD variables"
+    url: https://docs.gitlab.com/ci/variables/
+    kind: vendor
+match:
+  detector: gitlab_secret_exposure
+  params:
+    agent_clis: gha_agent_clis
+report:
+  message: "Additional secret references at {{level}} level reach the agent in job \"{{job}}\" of {{file}}."
+  location: detector
+  evidence:
+    file: { from: "detector", description: "pipeline file path", upload: true }
+    job: { from: "detector", upload: true }
+    level: { from: "detector", upload: true }
+    secret_names: { from: "detector" }
+    pat_suspected: { from: "detector", fn: bool }
+    settings_variables: { from: "detector" }
+  fingerprint:
+    discriminator: "{{job}}|{{level}}"
+tests:
+  - { case: tp-1-top-variable, kind: true_positive, description: "top-level variable copies a deploy token into every job, the agent job included" }
+  - { case: tp-2-job-pat, kind: true_positive, description: "agent job's variable copies a bot access token: pat_suspected" }
+  - { case: tp-3-vault-secret, kind: true_positive, description: "agent job reads a vault secret with secrets:" }
+  - { case: tn-1-model-key, kind: true_negative, description: "agent job references only the model credential and predefined variables" }
+  - { case: tn-2-secrets-in-other-job, kind: true_negative, description: "the publish job holds the secrets; the agent job holds none" }
+  - { case: tn-3-lone-id-token, kind: true_negative, description: "agent job with one ID token and no secrets: (SCN-627 covers it)" }
+  - { case: tn-4-unresolved-template, kind: true_negative, description: "agent job extends a template Scan cannot resolve: not assessed, not clean" }

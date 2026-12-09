@@ -1,0 +1,9 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# The ID token is in a hidden template that the agent job does not extend.
+.oidc:
+  id_tokens:
+    AWS_ID_TOKEN:
+      aud: https://sts.example.com
+ai-review:
+  script:
+    - claude -p "Review this merge request."

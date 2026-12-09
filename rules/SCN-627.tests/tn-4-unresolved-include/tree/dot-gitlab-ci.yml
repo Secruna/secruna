@@ -1,0 +1,7 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# No ID token in the file, but a remote include could add one.
+include:
+  - remote: https://example.com/ci/common.yml
+ai-review:
+  script:
+    - claude -p "Review this merge request."

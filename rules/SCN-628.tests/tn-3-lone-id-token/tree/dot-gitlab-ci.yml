@@ -1,0 +1,8 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# The agent job requests one ID token and reads no secret.
+ai-review:
+  id_tokens:
+    AWS_ID_TOKEN:
+      aud: https://sts.example.com
+  script:
+    - claude -p "Review this merge request."

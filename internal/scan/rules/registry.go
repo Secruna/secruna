@@ -47,6 +47,8 @@ func BuiltinDetectors() Detectors {
 		"gitlab_agent_bypass":         GitLabAgentBypass{},
 		"gitlab_agent_exposure":       GitLabAgentExposure{},
 		"gitlab_agent_unpinned":       GitLabAgentUnpinned{},
+		"gitlab_id_token":             GitLabIDToken{},
+		"gitlab_secret_exposure":      GitLabSecretExposure{},
 		"gitlab_untrusted_fetch":      GitLabUntrustedFetch{},
 		"gitlab_untrusted_text":       GitLabUntrustedText{},
 		"mcp_shadowing":               MCPShadowing{},

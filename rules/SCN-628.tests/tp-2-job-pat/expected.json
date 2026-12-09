@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-628","severity":"high","confidence":"low","scope":"project","location":{"path":".gitlab-ci.yml","start_line":3},"evidence":{"file":".gitlab-ci.yml","job":"ai-fix","level":"job","secret_names":["BOT_GITLAB_TOKEN"],"pat_suspected":true,"settings_variables":"not_assessed"}}]

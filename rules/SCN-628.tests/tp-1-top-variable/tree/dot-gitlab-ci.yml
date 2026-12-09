@@ -1,0 +1,8 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# A top-level variable copies a deploy token into every job, the agent job included.
+variables:
+  NPM_TOKEN: $NPM_DEPLOY_TOKEN
+ai-review:
+  image: node:20
+  script:
+    - claude -p "Review this merge request."
