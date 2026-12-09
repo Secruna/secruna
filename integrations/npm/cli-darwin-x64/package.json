@@ -6,7 +6,7 @@
   "homepage": "https://github.com/secruna/secruna",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/secruna/secruna.git",
+    "url": "git+https://github.com/Secruna/secruna.git",
     "directory": "integrations/npm/cli-darwin-x64"
   },
   "files": [
