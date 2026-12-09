@@ -419,8 +419,15 @@ func TestUpdatePrivacyHosts(t *testing.T) {
 		switch command {
 		case "`secruna feed update`":
 			want = "`github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`"
-		case "`secruna login`", "`secruna logout`", "`secruna sync`":
+		case "`secruna login`", "`secruna logout`", "`secruna sync`", "`secruna scan --upload`":
 			want = "configured Control origin"
+		// The network switches of Scan v0.2: each hosts cell is pinned word for word, so a host added to one fails here.
+		case "`secruna scan --github-org ORG`, `secruna scan --github-repo OWNER/REPO`":
+			want = "`api.github.com`, or instead the one host of `--github-api-url https://HOST/api/v3` (GitHub Enterprise Server)"
+		case "`secruna scan --mcp-introspect`":
+			want = "the host of each selected remote MCP server: the host of the `https` URL of every server of the inventory, or only of those named with `--mcp-server`"
+		case "`secruna scan --mcp-introspect --allow-exec`":
+			want = "none from `secruna` for a stdio server (remote servers as in the row above). The container runtime that it starts contacts image registries: see [Introspection with `--allow-exec`](#introspection-with---allow-exec)"
 		}
 		if diff := cmp.Diff(want, strings.TrimSpace(cols[3])); diff != "" {
 			t.Errorf("%s hosts (-want +got):\n%s", command, diff)
