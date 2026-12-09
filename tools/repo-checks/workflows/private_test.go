@@ -96,8 +96,9 @@ type (
 		Jobs map[string]modeJob `yaml:"jobs"`
 	}
 	modeJob struct {
-		If          string `yaml:"if"`
-		Environment string `yaml:"environment"`
+		If          string   `yaml:"if"`
+		Needs       []string `yaml:"needs"`
+		Environment string   `yaml:"environment"`
 		Steps       []struct {
 			Name, ID, Run, If, Uses string
 			Env                     map[string]string
@@ -133,8 +134,8 @@ func releaseModeWorkflow(t *testing.T) modeWorkflow {
 func TestPrivateReleasePaths(t *testing.T) {
 	w := releaseModeWorkflow(t)
 	for _, id := range []string{"npm-publish", "cask-publish", "action-mirror"} {
-		if w.Jobs[id].If != publicCondition {
-			t.Errorf("%s is not public-only", id)
+		if w.Jobs[id].If != workflows.ChannelGuard(id, w.Jobs[id].Needs) {
+			t.Errorf("%s is not public-only under its channel guard", id)
 		}
 	}
 	dry, ok := w.Jobs["private-self-test"]
@@ -333,8 +334,11 @@ func evalReleaseModeIf(expr, mode string) (bool, error) {
 	case "${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}", "vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private'",
 		"${{ inputs.mode == '' || inputs.mode == 'private' }}":
 		return mode == "" || mode == "private", nil
-	case "matrix.system == 'azure'":
+	case "matrix.system == 'azure'", "matrix.system == 'circleci'":
 		return false, nil
+	case "github.event_name == 'push'", "github.event_name == 'workflow_dispatch'":
+		// Either event: the release mode alone decides here.
+		return true, nil
 	default:
 		return false, fmt.Errorf("unrecognised if expression: %q", expr)
 	}
@@ -348,7 +352,13 @@ func TestPrivateModeJobAndStepPlan(t *testing.T) {
 		t.Run("mode="+mode, func(t *testing.T) {
 			t.Parallel()
 			for _, id := range []string{"npm-publish", "cask-publish", "action-mirror", "ciwrappers"} {
-				if runs, err := evalReleaseModeIf(w.Jobs[id].If, mode); err != nil || runs {
+				job := w.Jobs[id]
+				expr := job.If
+				if expr == workflows.ChannelGuard(id, job.Needs) {
+					// The guard requires vars.RELEASE_MODE == 'public' in a conjunction.
+					expr = publicCondition
+				}
+				if runs, err := evalReleaseModeIf(expr, mode); err != nil || runs {
 					t.Errorf("public job %s in mode %q: runs=%v err=%v", id, mode, runs, err)
 				}
 			}

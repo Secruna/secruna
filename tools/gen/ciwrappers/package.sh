@@ -35,6 +35,10 @@ if [ "$mode" = snapshot ]; then cp "$tree/SNAPSHOT-ONLY.txt" "$tree/packages/"; 
 # packages below are signed by the job that runs this script: their identity is release.yml at the tag.
 signer='^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'
 identity="https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/v$version"
+# This job signs the packages with its own identity: the tag on a push, main on a channels-only dispatch.
+signer_ref=${WRAPPER_SIGNER_REF:-refs/tags/v$version}
+case "$signer_ref" in "refs/tags/v$version"|refs/heads/main) ;; *) echo 'ciwrappers: unexpected signer ref' >&2; exit 2 ;; esac
+signer="https://github.com/Secruna/secruna/.github/workflows/release.yml@$signer_ref"
 issuer=https://token.actions.githubusercontent.com
 if [ "$system" != azure ]; then
   if [ "$mode" = public ]; then
@@ -73,7 +77,12 @@ case "$system" in
       CGO_ENABLED=0 GOOS=linux GOARCH=$arch tools/go build -trimpath -o "$context/secruna-bitbucket" ./integrations/bitbucket-pipe
       tag="secruna-wrapper-rehearsal:$version-$arch"
       # The Dockerfile has no RUN step: no emulation, but the base must be of this architecture.
-      if [ "$mode" = public ]; then docker pull --platform "linux/$arch" "$image"; fi
+      # The classic image store keeps one image per digest reference and refuses to overwrite it
+      # with another architecture: untag it first (built images keep their layers); the pull checks.
+      if [ "$mode" = public ]; then
+        docker image rm "$image" >/dev/null 2>&1 || :
+        docker pull --platform "linux/$arch" "$image"
+      fi
       docker build --network=none --pull=false --platform "linux/$arch" -f "$tree/bitbucket-pipe/Dockerfile" -t "$tag" "$context"
       if [ "$arch" = amd64 ]; then sh integrations/ci/test/bitbucket_pipe_test.sh container "$tag"; fi
       archive="$tree/packages/pipe-$arch.tar"
@@ -81,7 +90,7 @@ case "$system" in
       bin/syft scan "docker-archive:$archive" --output "spdx-json=$archive.spdx.json"
       if [ "$mode" = public ]; then
         bin/cosign sign-blob --yes --bundle "$archive.sigstore.json" "$archive"
-        bin/cosign verify-blob --bundle "$archive.sigstore.json" --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$archive"
+        bin/cosign verify-blob --bundle "$archive.sigstore.json" --certificate-identity "$signer" --certificate-oidc-issuer "$issuer" "$archive"
       else
         bin/cosign sign-blob --yes --key "$SNAPSHOT_SIGNING_KEY" --tlog-upload=false --use-signing-config=false --output-signature "$archive.sig" "$archive"
         bin/cosign verify-blob --key "$SNAPSHOT_VERIFICATION_KEY" --signature "$archive.sig" --insecure-ignore-tlog=true "$archive"
@@ -94,7 +103,7 @@ esac
 (cd "$tree/packages" && find . -maxdepth 1 -type f ! -name 'packages.*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > packages.sha256)
 if [ "$mode" = public ]; then
   bin/cosign sign-blob --yes --bundle "$tree/packages/packages.sigstore.json" "$tree/packages/packages.sha256"
-  bin/cosign verify-blob --bundle "$tree/packages/packages.sigstore.json" --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$tree/packages/packages.sha256"
+  bin/cosign verify-blob --bundle "$tree/packages/packages.sigstore.json" --certificate-identity "$signer" --certificate-oidc-issuer "$issuer" "$tree/packages/packages.sha256"
 else
   bin/cosign sign-blob --yes --key "$SNAPSHOT_SIGNING_KEY" --tlog-upload=false --use-signing-config=false --output-signature "$tree/packages/packages.sig" "$tree/packages/packages.sha256"
   bin/cosign verify-blob --key "$SNAPSHOT_VERIFICATION_KEY" --signature "$tree/packages/packages.sig" --insecure-ignore-tlog=true "$tree/packages/packages.sha256"
