@@ -1,0 +1,10 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# Only the job that runs no agent uses a mutable image.
+ai-review:
+  image: registry.example.com/acme/agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  script:
+    - claude -p "Review this merge request."
+test:
+  image: node:latest
+  script:
+    - npm test

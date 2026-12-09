@@ -1,0 +1,10 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# A component at ~latest and a project file at the head of its default branch can change the agent job.
+include:
+  - component: $CI_SERVER_FQDN/acme/components/ai-review@~latest
+  - project: acme/pipelines
+    file: /templates/agent.yml
+ai-review:
+  image: node:20@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  script:
+    - claude -p "Review this merge request."

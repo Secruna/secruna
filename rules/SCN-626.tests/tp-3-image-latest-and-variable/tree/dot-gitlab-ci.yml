@@ -1,0 +1,11 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# The default image has no tag (latest); the second job's image is built from variables.
+default:
+  image: node
+agent-a:
+  script:
+    - claude -p "Summarise the changes."
+agent-b:
+  image: $CI_REGISTRY_IMAGE/agent:$AGENT_VERSION
+  script:
+    - codex exec "Summarise the changes."

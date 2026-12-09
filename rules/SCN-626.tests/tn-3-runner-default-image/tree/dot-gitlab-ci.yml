@@ -1,0 +1,5 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# The agent job names no image: the runner's default image is not in the file.
+ai-review:
+  script:
+    - claude -p "Review this merge request."

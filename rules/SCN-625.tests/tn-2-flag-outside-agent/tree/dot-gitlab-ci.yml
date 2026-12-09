@@ -1,0 +1,9 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# The bypass flag appears only in an echo line and in a hidden template that no job extends.
+.ai-template:
+  script:
+    - claude -p "Fix it." --dangerously-skip-permissions
+docs:
+  image: node:20
+  script:
+    - echo "Never use --dangerously-skip-permissions or --yolo in CI."

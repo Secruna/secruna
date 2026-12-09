@@ -1,0 +1,2 @@
+description: "The runner's default image is not in the file: not assessed, not clean."
+expected_not_assessed: ["SCN-626 .gitlab-ci.yml: rule_skipped"]

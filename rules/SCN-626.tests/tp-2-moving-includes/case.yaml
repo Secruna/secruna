@@ -1,0 +1,2 @@
+description: "The includes are not read, so the pipeline is also not assessed."
+expected_not_assessed: ["SCN-626 .gitlab-ci.yml: rule_skipped"]

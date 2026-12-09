@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-625","severity":"high","confidence":"low","scope":"project","location":{"path":".gitlab-ci.yml","start_line":6},"evidence":{"file":".gitlab-ci.yml","job":"fix","agent":"codex","flag_or_input":"codex exec [REDACTED:high_entropy_unkeyed len=42 sha256:9ee57cd8] \"Fix the failing tests.\"","sources":"not_assessed"}}]

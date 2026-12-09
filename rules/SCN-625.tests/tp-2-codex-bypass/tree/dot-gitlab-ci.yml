@@ -1,0 +1,9 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# codex exec runs without approvals and without a sandbox in before_script of default.
+default:
+  image: node:20
+  before_script:
+    - codex exec --dangerously-bypass-approvals-and-sandbox "Fix the failing tests."
+fix:
+  script:
+    - npm test

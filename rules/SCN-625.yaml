@@ -1,0 +1,65 @@
+schema: secruna.rule/v1
+id: SCN-625
+version: 1
+title: Agent runs with permission checks disabled in CI
+target: gitlab-ci
+priority: should
+release: scan-0.2
+# Draft: platform facts not yet verified against the vendor documentation; runs only with --experimental.
+status: experimental
+asi: [ASI02]
+tags: [gitlab-ci]
+confidence: low
+severity:
+  default: high
+requires:
+  inputs: [local_filesystem]
+description:
+  checks: >-
+    A script, before_script or after_script line of a .gitlab-ci.yml job (default: and extends: included)
+    that starts an agent CLI with a flag that disables its permission checks: --dangerously-skip-permissions,
+    --permission-mode bypassPermissions, --yolo, --dangerously-bypass-approvals-and-sandbox, --sandbox
+    danger-full-access, cursor-agent --force, or claude with --allowedTools or --allowed-tools that allows
+    bare Bash or Bash(*). A pipeline with an include Scan cannot read, or a line it cannot parse, is reported
+    as not assessed.
+  rationale: >-
+    A GitLab job holds every unprotected variable of the project, the job token and any ID token it asks
+    for, and on merge request and relayed pipelines the agent reads contributor text. With its permission
+    checks disabled, the agent can run any command with those credentials.
+  false_positives: >-
+    A job that runs only on protected branches, with no secrets beyond the model credential, on an
+    ephemeral runner. Whether a branch or a variable is protected is a project setting the file does not
+    show. A flag passed through a variable or a called script is not seen.
+remediation: >-
+  Give the agent an explicit tool allow-list for the task. Reserve bypass modes for jobs with no secrets, no
+  ID tokens and a protected branch as the only source.
+references:
+  - title: "GitLab Docs: CI/CD YAML syntax reference"
+    url: https://docs.gitlab.com/ci/yaml/
+    kind: vendor
+  - title: "Claude Code in GitLab CI/CD"
+    url: https://code.claude.com/docs/en/gitlab-ci-cd
+    kind: vendor
+match:
+  detector: gitlab_agent_bypass
+  params:
+    agent_clis: gha_agent_clis
+report:
+  message: "Agent {{agent}} in job \"{{job}}\" of {{file}} runs with its permission checks disabled."
+  location: detector
+  evidence:
+    file: { from: "detector", description: "pipeline file path", upload: true }
+    job: { from: "detector", upload: true }
+    agent: { from: "detector", upload: true }
+    flag_or_input: { from: "detector", fn: redact, max_length: 200 }
+    sources: { from: "detector", upload: true }
+  fingerprint:
+    discriminator: "{{job}}|{{agent}}"
+tests:
+  - { case: tp-1-skip-permissions, kind: true_positive, description: "merge request job runs claude -p with --dangerously-skip-permissions" }
+  - { case: tp-2-codex-bypass, kind: true_positive, description: "codex exec with --dangerously-bypass-approvals-and-sandbox in before_script of default" }
+  - { case: tp-3-allowed-bash, kind: true_positive, description: "claude -p with --allowedTools Bash, and cursor-agent --force in another job" }
+  - { case: tn-1-accept-edits, kind: true_negative, description: "claude -p with --permission-mode acceptEdits and a narrow tool list" }
+  - { case: tn-2-flag-outside-agent, kind: true_negative, description: "the flag text in an echo line and in a hidden template no job extends" }
+  - { case: tn-3-constrained-sandbox, kind: true_negative, description: "codex exec with --sandbox workspace-write" }
+  - { case: tn-4-unresolved-include, kind: true_negative, description: "no bypass in the file, but a remote include is not read: not assessed, not clean" }

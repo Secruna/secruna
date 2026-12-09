@@ -65,9 +65,11 @@ func gitlabPredefined(name string) bool {
 
 // gitlabJob is a ci_job node of the GitLab parser with its step nodes.
 type gitlabJob struct {
-	file  string
-	root  model.Value
-	steps []int // positions in the node list, in model order
+	file     string
+	root     model.Value
+	pipeline model.Value // root of the ci_pipeline node before the job
+	at       int         // position of the job in the node list
+	steps    []int       // positions in the node list, in model order
 }
 
 // gitlabJobs returns the GitLab jobs in model order and the files of
@@ -80,6 +82,7 @@ func gitlabJobs(nodes []model.Node) ([]gitlabJob, []string) {
 		jobs       []gitlabJob
 		incomplete []string
 		steps      []int
+		pipeline   model.Value
 	)
 	for i, n := range nodes {
 		root := n.Root()
@@ -88,11 +91,12 @@ func gitlabJobs(nodes []model.Node) ([]gitlabJob, []string) {
 		}
 		switch n.Kind {
 		case model.KindCIPipeline:
+			pipeline = root
 			if done, ok := ghaField(root, "model_complete").Bool(); !ok || !done {
 				incomplete = append(incomplete, n.File)
 			}
 		case model.KindCIJob:
-			jobs = append(jobs, gitlabJob{file: n.File, root: root})
+			jobs = append(jobs, gitlabJob{file: n.File, root: root, pipeline: pipeline, at: i})
 		case model.KindCIStep:
 			steps = append(steps, i)
 		}

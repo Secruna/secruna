@@ -1,0 +1,8 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# A template shipped with the GitLab instance cannot be pinned; the agent image is pinned.
+include:
+  - template: Jobs/SAST.gitlab-ci.yml
+ai-review:
+  image: registry.example.com/acme/agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  script:
+    - claude -p "Review this merge request."

@@ -1,0 +1,6 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# Codex runs in its workspace-write sandbox.
+ai-fix:
+  image: node:20
+  script:
+    - codex exec --sandbox workspace-write "Fix the failing tests."

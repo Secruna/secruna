@@ -1,0 +1,8 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# The agent may edit files and run only the test command.
+ai-review:
+  image: node:20
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - claude -p "Review this merge request." --permission-mode acceptEdits --allowedTools "Read,Edit,Bash(npm test)"

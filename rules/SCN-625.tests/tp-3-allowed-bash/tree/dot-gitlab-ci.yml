@@ -1,0 +1,12 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# claude may run every Bash command; cursor-agent runs with --force in another job.
+ai-fix:
+  image: node:20
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "web"
+  script:
+    - claude -p "Fix the issue." --allowedTools "Bash,Read,Edit"
+cursor-fix:
+  image: node:20
+  script:
+    - cursor-agent -p "Fix the issue." --force

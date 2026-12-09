@@ -1,0 +1,8 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# No bypass in this file, but the remote include can add or change any job.
+include:
+  - remote: https://ci.example.com/templates/ai.yml
+ai-review:
+  image: node:20
+  script:
+    - claude -p "Review this merge request." --permission-mode acceptEdits

@@ -44,6 +44,8 @@ SCN-609	Agent output may publish secrets	gha	SHOULD	medium	03	S1
 SCN-621	Agent job reachable from a merge request or trigger pipeline	gitlab-ci	SHOULD	high	01, 03	S2
 SCN-622	Merge request code fetched before the agent runs in a pipeline it does not configure	gitlab-ci	SHOULD	high	01, 05	S2
 SCN-624	Untrusted text in the agent prompt or a shell command	gitlab-ci	SHOULD	high	01	S2
+SCN-625	Agent runs with permission checks disabled in CI	gitlab-ci	SHOULD	high	02	S2
+SCN-626	Agent image or include not pinned	gitlab-ci	SHOULD	medium	04	S2
 SCN-642	Unmerged pull-request code fetched before the agent runs	bitbucket-pipelines	SHOULD	high	01, 05	S2
 SCN-644	Untrusted text in the agent prompt or a shell command	bitbucket-pipelines	SHOULD	high	01	S2
 SCN-701	Agent hook or helper downloads and executes code, or reads credentials	repo	MUST	critical	05	S1

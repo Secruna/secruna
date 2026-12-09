@@ -1,0 +1,6 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# The agent job's image is pinned by its digest.
+ai-review:
+  image: registry.example.com/acme/agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  script:
+    - claude -p "Review this merge request."

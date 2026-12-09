@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-625","severity":"high","confidence":"low","scope":"project","location":{"path":".gitlab-ci.yml","start_line":9},"evidence":{"file":".gitlab-ci.yml","job":"ai-review","agent":"claude","flag_or_input":"claude -p \"Review this merge request.\" --dangerously-skip-permissions","sources":["merge_request_event"]}}]

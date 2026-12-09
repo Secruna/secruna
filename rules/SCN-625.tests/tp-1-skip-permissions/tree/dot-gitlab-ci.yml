@@ -1,0 +1,9 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# A merge request job runs Claude Code with its permission checks disabled.
+ai-review:
+  image: node:20
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - npm install -g @anthropic-ai/claude-code@1.0.0
+    - claude -p "Review this merge request." --dangerously-skip-permissions

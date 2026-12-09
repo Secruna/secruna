@@ -1,0 +1,71 @@
+schema: secruna.rule/v1
+id: SCN-626
+version: 1
+title: Agent image or include not pinned
+target: gitlab-ci
+priority: should
+release: scan-0.2
+# Draft: platform facts not yet verified against the vendor documentation; runs only with --experimental.
+status: experimental
+asi: [ASI04]
+tags: [supply-chain, gitlab-ci]
+confidence: low
+severity:
+  default: medium
+  cases:
+    - id: moving
+      when: { evidence: /pin, in: [none, range] }
+      severity: high
+      note: "The reference moves by design: no tag or latest, a branch, a default branch, a partial version or ~latest."
+requires:
+  inputs: [local_filesystem]
+description:
+  checks: >-
+    For each job of .gitlab-ci.yml that calls an agent CLI: its image: (default: included) when it is not
+    pinned by an @sha256 digest, and every include: of the pipeline of kind project, remote or component when
+    it is not pinned by a full commit SHA (project, component) or an integrity: digest (remote). A tag or an
+    exact version is medium; no tag, latest, a branch, no ref, a partial version or ~latest is high; a
+    reference built from a variable is medium. An agent job without image: runs the runner's default image,
+    which is not in the file, and is reported as not assessed.
+  rationale: >-
+    The agent job's image runs the agent with the job's variables, token and ID tokens, and an included file
+    can add or change any job, default: and variables:. A mutable reference can change the code that runs
+    with those credentials without a change to the repository.
+  false_positives: >-
+    include:template is not reported: GitLab ships it with the instance and it cannot be pinned. A tag that
+    the registry or the other project protects does not move, a setting the file does not show. services:
+    images are not checked.
+remediation: >-
+  Pin the agent job's image by its @sha256 digest, pin include:project and include:component to a full
+  commit SHA and include:remote with integrity:, and let a dependency bot propose updates.
+references:
+  - title: "GitLab Docs: include"
+    url: https://docs.gitlab.com/ci/yaml/includes/
+    kind: vendor
+  - title: "GitLab Docs: CI/CD components"
+    url: https://docs.gitlab.com/ci/components/
+    kind: vendor
+match:
+  detector: gitlab_agent_unpinned
+  params:
+    agent_clis: gha_agent_clis
+report:
+  message: "Agent job \"{{job}}\" of {{file}} uses the {{kind}} {{reference}} with a mutable reference ({{pin}})."
+  location: detector
+  evidence:
+    file: { from: "detector", description: "pipeline file path", upload: true }
+    job: { from: "detector", upload: true }
+    kind: { from: "detector", upload: true }
+    reference: { from: "detector", upload: true }
+    ref: { from: "detector", upload: true }
+    pin: { from: "detector", upload: true }
+  fingerprint:
+    discriminator: "{{job}}|{{kind}}|{{reference}}"
+tests:
+  - { case: tp-1-image-tag, kind: true_positive, description: "agent job image node:20 is a tag: medium" }
+  - { case: tp-2-moving-includes, kind: true_positive, description: "component @~latest and a project include without ref: high; the pipeline is not assessed" }
+  - { case: tp-3-image-latest-and-variable, kind: true_positive, description: "default image without tag is high; an image built from a variable is medium" }
+  - { case: tn-1-digest, kind: true_negative, description: "agent job image pinned by digest" }
+  - { case: tn-2-non-agent-job, kind: true_negative, description: "an unpinned image on a job that runs no agent" }
+  - { case: tn-3-runner-default-image, kind: true_negative, description: "agent job without image: not assessed, not clean" }
+  - { case: tn-4-template-include, kind: true_negative, description: "include:template is not a pin finding; the pipeline is not assessed" }
