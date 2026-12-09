@@ -1,0 +1,440 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package github_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/secruna/secruna/internal/scan/engine"
+	"github.com/secruna/secruna/internal/scan/github"
+	"github.com/secruna/secruna/internal/scan/github/ghsim"
+	"github.com/secruna/secruna/internal/scan/rules"
+)
+
+// errEgressRefused is the answer of the recording proxy for another host and
+// of the tripwires: nothing is forwarded and nothing is dialled.
+var errEgressRefused = errors.New("egress test: refused, not forwarded")
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// egress stands where the recording proxy of the egress gate stands for a
+// traced binary: between the client of organisation mode and the network.
+// It notes the authority of every request as a CONNECT line names it, hands
+// a request for the one allowed authority to the simulator in process, and
+// refuses every other one without forwarding it. Its tripwires record what
+// goes around the configured transport.
+type egress struct {
+	allowed string            // the one authority forwarded: host:443, https
+	next    http.RoundTripper // the simulator
+
+	mu      sync.Mutex
+	hosts   []string          // the authority of every request that reached the proxy
+	stray   []string          // the host of every request sent through http.DefaultTransport
+	lookups int               // connections the default resolver asked for, one or more per name looked up
+	fields  map[string]string // what the forwarded requests carried, by name: endpoint, query parameter, header, body key
+}
+
+// authority is host:port of an address; an address that is not https keeps
+// its scheme, so that it never equals the allowed authority.
+func authority(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"https": "443", "http": "80"}[u.Scheme]
+	}
+
+	if a := net.JoinHostPort(u.Hostname(), port); u.Scheme == "https" {
+		return a
+	}
+
+	return u.Scheme + "://" + net.JoinHostPort(u.Hostname(), port)
+}
+
+// endpoint names the kind of a request by method and path; the /api/v3
+// prefix and the GraphQL path of an Enterprise Server are those of the
+// public host. A request of no known kind keeps its path.
+func endpointOf(method, p string) string {
+	p = strings.TrimPrefix(p, "/api/v3")
+	seg := strings.Split(strings.Trim(p, "/"), "/")
+	repo := len(seg) >= 4 && seg[0] == "repos"
+
+	switch {
+	case method == http.MethodPost && (p == "/graphql" || p == "/api/graphql"):
+		return "POST /graphql"
+	case method != http.MethodGet:
+	case len(seg) == 3 && seg[0] == "orgs" && seg[2] == "repos":
+		return "GET /orgs/{org}/repos"
+	case repo && len(seg) == 6 && seg[3] == "git" && seg[4] == "trees":
+		return "GET /repos/{owner}/{repo}/git/trees/{ref}"
+	case repo && len(seg) > 4 && seg[3] == "contents":
+		return "GET /repos/{owner}/{repo}/contents/{path}"
+	case repo && strings.Join(seg[3:], "/") == "actions/permissions/workflow":
+		return "GET /repos/{owner}/{repo}/actions/permissions/workflow"
+	}
+
+	return method + " " + p
+}
+
+// RoundTrip implements http.RoundTripper.
+func (e *egress) RoundTrip(r *http.Request) (*http.Response, error) {
+	var body []byte
+	if r.Body != nil {
+		body, _ = io.ReadAll(r.Body)
+		_ = r.Body.Close()
+	}
+
+	a := authority(r.URL)
+
+	e.mu.Lock()
+	e.hosts = append(e.hosts, a)
+
+	if a == e.allowed {
+		if e.fields == nil {
+			e.fields = map[string]string{}
+		}
+
+		e.fields[endpointOf(r.Method, r.URL.Path)] = "endpoint"
+
+		for k := range r.URL.Query() {
+			e.fields[k] = "query parameter"
+		}
+
+		for k := range r.Header {
+			e.fields[k] = "header"
+		}
+
+		var keys map[string]json.RawMessage
+		if len(body) > 0 && json.Unmarshal(body, &keys) != nil {
+			e.fields["a body that is not a JSON object"] = "body"
+		}
+
+		for k := range keys {
+			e.fields[k] = "body key"
+		}
+	}
+	e.mu.Unlock()
+
+	if a != e.allowed {
+		return nil, errEgressRefused
+	}
+
+	out := r.Clone(r.Context())
+	out.Body = io.NopCloser(bytes.NewReader(body))
+
+	return e.next.RoundTrip(out)
+}
+
+// arm replaces, until the test ends, the two ways around the configured
+// transport that the standard library offers: http.DefaultTransport, which
+// http.Get and a client without a transport use, and net.DefaultResolver,
+// which every dial of a host name asks. Both record and refuse. A test
+// that arms them does not run in parallel with others.
+func (e *egress) arm(t *testing.T) {
+	t.Helper()
+
+	transport, resolver := http.DefaultTransport, net.DefaultResolver
+
+	t.Cleanup(func() { http.DefaultTransport, net.DefaultResolver = transport, resolver })
+
+	http.DefaultTransport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		e.mu.Lock()
+		e.stray = append(e.stray, r.URL.Host)
+		e.mu.Unlock()
+
+		return nil, errEgressRefused
+	})
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+		e.mu.Lock()
+		e.lookups++
+		e.mu.Unlock()
+
+		return nil, errEgressRefused
+	}}
+}
+
+// problems returns what the record holds against the rule that only the
+// configured host is contacted; nothing when the set of recorded
+// authorities is exactly the allowed one, no request went around the proxy
+// and no name was looked up. A record without a request never holds.
+func (e *egress) problems() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	var bad []string
+
+	set := slices.Compact(slices.Sorted(slices.Values(e.hosts)))
+	if len(set) == 0 {
+		bad = append(bad, "the proxy recorded no request: nothing was observed")
+	}
+
+	for _, h := range set {
+		if h != e.allowed {
+			bad = append(bad, fmt.Sprintf("a request for %s reached the proxy; only %s is allowed", h, e.allowed))
+		}
+	}
+
+	for _, h := range slices.Compact(slices.Sorted(slices.Values(e.stray))) {
+		bad = append(bad, fmt.Sprintf("a request for %s went around the configured transport", h))
+	}
+
+	if e.lookups > 0 {
+		bad = append(bad, fmt.Sprintf("the default resolver was asked to look up a name (%d connections to a name server)", e.lookups))
+	}
+
+	return bad
+}
+
+// egressRepos is the size of the organisation of the egress runs.
+const egressRepos = 6
+
+// egressRun scans the simulated organisation acme twice with the scan
+// stages, the settings request and a cache directory (the second run sends
+// conditional requests), through a recording proxy that allows one
+// authority. apiURL is the value of --github-api-url, "" for the public
+// host. leak runs before the scan stages of each repository.
+func egressRun(t *testing.T, apiURL, allowed string, stages github.Pipeline, leak func(context.Context)) (*egress, *ghsim.Server, github.Result, error) {
+	t.Helper()
+
+	clock := ghsim.NewClock(start())
+	// A text over the simulator's GraphQL limit is refetched as a raw file.
+	files := append(catalogue(), ghsim.File{Path: ".cursor/rules/large.mdc", Content: bytes.Repeat([]byte("Answer briefly.\n"), 40<<10)})
+
+	sim, err := ghsim.New(ghsim.Config{
+		Org: "acme", Seed: 3, Repos: egressRepos, MinEntries: 14, MaxEntries: 90, TruncatedPercent: 25,
+		Latency: 150 * time.Millisecond, PrimaryLimit: 5000, Files: files, Clock: clock,
+	})
+	if err != nil {
+		t.Fatalf("ghsim.New: %v", err)
+	}
+
+	e := &egress{allowed: allowed, next: &wire{h: sim}}
+	e.arm(t)
+
+	env := &env{clock: clock}
+	cfg := env.config()
+	cfg.APIURL, cfg.Transport, cfg.CacheDir = apiURL, e, t.TempDir()
+
+	c, err := github.New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// The second scan is there for its conditional requests; a stand-in
+	// that walks each tree takes the place of the scan stages in it.
+	var res github.Result
+
+	for _, run := range []github.Pipeline{stages, newPipe(t).run} {
+		res, err = c.Scan(t.Context(), github.Options{
+			Org: "acme", Filter: github.Filter{IncludeArchived: true, IncludeForks: true}, Settings: true,
+			Pipeline: func(ctx context.Context, u github.Unit) (github.RepoResult, error) {
+				if leak != nil {
+					leak(ctx)
+				}
+
+				return run(ctx, u)
+			},
+		})
+		if err != nil {
+			break
+		}
+	}
+
+	return e, sim, res, err
+}
+
+// scanned counts the repositories of a result that were assessed.
+func scanned(res github.Result) (n int) {
+	for _, o := range res.Repos {
+		if o.Status == github.StatusDone {
+			n++
+		}
+	}
+
+	return n
+}
+
+// organisationRow returns the row of the host table of PRIVACY.md whose
+// command cell names --github-org.
+func organisationRow(t *testing.T) string {
+	t.Helper()
+
+	doc, err := os.ReadFile("../../../PRIVACY.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for line := range strings.SplitSeq(string(doc), "\n") {
+		if cols := strings.Split(line, "|"); len(cols) == 7 && strings.Contains(cols[2], "`secruna scan --github-org ORG`") {
+			return line
+		}
+	}
+
+	t.Fatal("PRIVACY.md has no host row for organisation mode (`secruna scan --github-org ORG`)")
+
+	return ""
+}
+
+// TestOrganisationModeContactsOnlyTheConfiguredHost is the egress run of
+// organisation mode (NFR-2.2, NFR-0.1, SEC-20). A whole scan of the
+// simulated organisation behind the recording proxy records exactly one
+// host, api.github.com or the Enterprise Server host of --github-api-url;
+// no request goes around the proxy and no name is looked up. Everything the
+// run sends (endpoints, query parameters, headers, body keys) is named in
+// the organisation-mode row of PRIVACY.md with the host and the flags. The
+// binary has no --github-org flag yet: the run starts the client that the
+// flag will start, in process, and no binary is traced. Not parallel: the
+// tripwires replace http.DefaultTransport and net.DefaultResolver.
+func TestOrganisationModeContactsOnlyTheConfiguredHost(t *testing.T) {
+	row := strings.Split(organisationRow(t), "|")
+
+	all, err := new(rules.Catalogue).Rules()
+	if err != nil {
+		t.Fatalf("rules: %v", err)
+	}
+
+	// The scan stages of the engine, with every built-in rule.
+	stages := engine.GitHubPipeline(engine.Options{Rules: all})
+
+	for _, tc := range []struct{ flags, apiURL, host string }{
+		{"--github-org acme", "", "api.github.com"},
+		{"--github-org acme --github-api-url https://ghes.example.test/api/v3", "https://ghes.example.test/api/v3", "ghes.example.test"},
+	} {
+		t.Run(tc.flags, func(t *testing.T) {
+			e, sim, res, err := egressRun(t, tc.apiURL, tc.host+":443", stages, nil)
+			if err != nil || !res.Complete || scanned(res) != egressRepos {
+				t.Fatalf("scan: %d of %d repositories, complete %v, error %v", scanned(res), egressRepos, res.Complete, err)
+			}
+
+			for _, p := range e.problems() {
+				t.Error(p)
+			}
+
+			// Not vacuous: every request the simulator answered came through
+			// the proxy, and the run used every kind of request.
+			if n := len(sim.Log()); n < 4*egressRepos || n != len(e.hosts) {
+				t.Errorf("the simulator answered %d requests, the proxy recorded %d; want the same number, at least %d", n, len(e.hosts), 4*egressRepos)
+			}
+
+			for _, want := range []string{
+				"GET /orgs/{org}/repos", "GET /repos/{owner}/{repo}/git/trees/{ref}", "GET /repos/{owner}/{repo}/contents/{path}",
+				"GET /repos/{owner}/{repo}/actions/permissions/workflow", "POST /graphql", "Authorization", "If-None-Match", "query",
+			} {
+				if e.fields[want] == "" {
+					t.Errorf("the run sent no %s: the record does not cover it", want)
+				}
+			}
+
+			for _, name := range slices.Sorted(maps.Keys(e.fields)) {
+				if !strings.Contains(row[5], "`"+name+"`") {
+					t.Errorf("the run sent the %s %s, which the organisation-mode row of PRIVACY.md does not list", e.fields[name], name)
+				}
+			}
+
+			t.Logf("secruna scan %s: recorded hosts %s; %d requests; 0 requests around the proxy; 0 name lookups",
+				tc.flags, strings.Join(slices.Compact(slices.Sorted(slices.Values(e.hosts))), ", "), len(e.hosts))
+		})
+	}
+
+	for _, want := range []string{"`api.github.com`", "`--github-api-url"} {
+		if !strings.Contains(row[3], want) {
+			t.Errorf("the hosts cell of the organisation-mode row lacks %s: %s", want, row[3])
+		}
+	}
+
+	for _, want := range []string{"`--github-org`", "`--github-repo`"} {
+		if !strings.Contains(row[4], want) {
+			t.Errorf("the cell \"When\" of the organisation-mode row lacks the trigger flag %s: %s", want, row[4])
+		}
+	}
+}
+
+// TestEgressRecordCatchesEveryOtherHost is the negative control of the
+// egress run: each deliberately broken run is one that the record must
+// hold against. The scan stages are a stand-in that walks each tree; the
+// leaks are the test's own. Not parallel, as the run above.
+func TestEgressRecordCatchesEveryOtherHost(t *testing.T) {
+	const public = "api.github.com:443"
+
+	request := func(ctx context.Context, send func(*http.Request) (*http.Response, error), address string) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if res, err := send(req); err == nil {
+			_ = res.Body.Close()
+
+			t.Errorf("%s: the request was answered, want it refused", address)
+		}
+	}
+
+	for _, tc := range []struct {
+		name   string
+		apiURL string
+		leak   func(context.Context)
+		after  func(*egress)
+		want   string
+		fails  bool // the scan itself fails closed
+	}{
+		{
+			name: "a client pointed at another host than the proxy allows", apiURL: "https://ghes.example.test/api/v3",
+			want: "a request for ghes.example.test:443 reached the proxy", fails: true,
+		},
+		{name: "a scan stage that sends a request of its own", leak: func(ctx context.Context) {
+			request(ctx, http.DefaultClient.Do, "https://uploads.example.test/v1/report")
+		}, want: "a request for uploads.example.test went around the configured transport"},
+		{name: "a scan stage that looks up a name", leak: func(ctx context.Context) {
+			if _, err := net.DefaultResolver.LookupHost(ctx, "egress-control.example.com"); err == nil {
+				t.Error("the lookup was answered, want it refused")
+			}
+		}, want: "the default resolver was asked to look up a name"},
+		{name: "a second host through the proxy", after: func(e *egress) {
+			request(t.Context(), e.RoundTrip, "https://uploads.github.com/repos/acme/app")
+		}, want: "a request for uploads.github.com:443 reached the proxy"},
+		{name: "the configured host without TLS", after: func(e *egress) {
+			request(t.Context(), e.RoundTrip, "http://api.github.com/orgs/acme/repos")
+		}, want: "a request for http://api.github.com:80 reached the proxy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, sim, res, err := egressRun(t, tc.apiURL, public, newPipe(t).run, tc.leak)
+			if tc.fails != (err != nil) || tc.fails != (scanned(res) == 0) || tc.fails != (len(sim.Log()) == 0) {
+				t.Fatalf("scan: %d repositories, %d requests answered, error %v; fails closed: want %v", scanned(res), len(sim.Log()), err, tc.fails)
+			}
+
+			answered := len(sim.Log())
+
+			if tc.after != nil {
+				tc.after(e)
+			}
+
+			if bad := strings.Join(e.problems(), "\n"); !strings.Contains(bad, tc.want) {
+				t.Errorf("the record holds %q, want %q", bad, tc.want)
+			}
+
+			if len(sim.Log()) != answered {
+				t.Error("the proxy forwarded a request that it had to refuse")
+			}
+		})
+	}
+
+	if bad := (&egress{allowed: public}).problems(); len(bad) != 1 || !strings.Contains(bad[0], "recorded no request") {
+		t.Errorf("an empty record: %q, want it refused as nothing observed", bad)
+	}
+}

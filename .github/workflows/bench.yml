@@ -37,7 +37,17 @@
 # the event payload, and a re-run of a run reuses its payload: adding or removing a label starts a new
 # run (pull_request types labeled and unlabeled), a re-run of the old one does not see the label.
 # The workflow runs on every pull request (a superset of those touching internal/scan, pkg or rules);
-# a release tag runs bench-scan only (the other jobs skip push events).
+# a release tag runs bench-scan and bench-org-300 only (the other jobs skip push events).
+#
+# The job bench-org-300 (scan-engine.md §11.3, NFR-2.1) runs BenchmarkOrg300 once: organisation mode scans
+# the 300 repositories of the GitHub API simulator (internal/scan/github/ghsim: 150 ms latency per request, a
+# primary limit of 5,000 requests per hour, two injected secondary-limit answers; no real GitHub and no real
+# waiting, the clock is the simulator's). It fails when the simulated total time is above 15 minutes, when a
+# request was sent while x-ratelimit-remaining was 0, when a repository was not scanned, or when the
+# benchmark printed no result line (a name that matches nothing passes otherwise). The time of the scan
+# stages is not in the simulated total: the benchmark runs a stand-in for them. Its negative controls
+# (TestOrg300...) run the same gate on 30 repositories: a 15 s latency must fail the budget, a primary limit
+# of 25 must be waited out, and answers that hide the remaining count must be reported as requests at 0.
 #
 # STATUS: GitHub Actions are disabled for this repository; this workflow has never run on a hosted runner.
 name: bench
@@ -142,6 +152,42 @@ jobs:
       - name: Negative control on this runner (2 s sleep in the walk fails stage walk; a 25 % regression fails)
         if: ${{ !cancelled() }}
         run: tools/repo-checks/bench/run.sh negctl "$RUNNER_TEMP/bench"
+
+  bench-org-300:
+    name: bench-org-300
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Organisation mode over 300 simulated repositories (above 15 simulated minutes or a request at 0 remaining fails)
+        run: |
+          set -euo pipefail
+          tools/go test ./internal/scan/github -run '^$' -bench '^BenchmarkOrg300$' -benchtime 1x 2>&1 | tee "$RUNNER_TEMP/org300.txt"
+          # A benchmark name that matches nothing prints no result line and exits 0.
+          grep -Eq '^BenchmarkOrg300(-[0-9]+)?[[:space:]].* simulated-s/op' "$RUNNER_TEMP/org300.txt"
+      - name: Negative controls of the gate (a slow API fails the budget; a request at 0 remaining is reported)
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          tools/go test -count=1 ./internal/scan/github -run '^TestOrg300' -v 2>&1 | tee "$RUNNER_TEMP/org300-negctl.txt"
+          grep -q -- '--- PASS: TestOrg300GateFailsAboveTheBudget ' "$RUNNER_TEMP/org300-negctl.txt"
+          grep -q -- '--- PASS: TestOrg300WaitsAtZeroRemaining ' "$RUNNER_TEMP/org300-negctl.txt"
+          grep -q -- '--- PASS: TestOrg300GateCatchesARequestAtZeroRemaining ' "$RUNNER_TEMP/org300-negctl.txt"
+          grep -q -- '--- PASS: TestOrg300GateFailsClosed ' "$RUNNER_TEMP/org300-negctl.txt"
 
   concurrency-linux:
     name: concurrency and kill (linux)
