@@ -96,12 +96,14 @@ match:
           - { value: "", type: object }
           - { value: "", length_gt: 0 }
 report:
-  message: "Agent document declares {{key}} ({{kind}})."
+  # One message for every branch: hook nodes of a plugin carry no doc_kind.
+  message: "Claude Code agent or plugin configuration grants elevated access ({{branch}})."
   location: value
   evidence:
     file: { from: "path:/file" }
     kind: { from: "path:/doc_kind", upload: true }
     key: { from: each_key, upload: true }
+    branch: { from: branch, upload: true }
     value: { from: value, fn: redact, max_length: 512 }
     inline_shell_count: { from: "path:/inline_shell_count", upload: true }
     git_tracked: { from: "path:/git_tracked", upload: true }

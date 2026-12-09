@@ -27,6 +27,7 @@ No rule that a scan runs by default maps to these categories; a report lists the
 |---|---|---|
 | claude-code | Windows `C:/ProgramData/ClaudeCode/managed-settings.json` | legacy path ignored by the client (difference D-5) |
 | claude-code | macOS MDM preferences com.anthropic.claudecode; Windows registry HKLM\\SOFTWARE\\Policies\\ClaudeCode | no file format |
+| claude-code | $CLAUDE/plugins/ bin/, monitors/, .lsp.json, plugin skill scripts, component files at custom manifest paths | Scan v0.2 (FR-2.6): not modelled; a flat .mcp.json yields no MCP server |
 | cursor | Linux JSON MDM policy file (path UNVERIFIED); Windows Group Policy | path not established |
 | cursor | IDE run mode and auto-run allow-lists (application state) | no documented file (PRD Q5) |
 | codex | `$CODEX/auth.json` | never read (credentials) |

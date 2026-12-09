@@ -50,5 +50,11 @@ func pluginRows() []Row {
 		script(FindingUser, BaseClaude, "", "bash"),
 		script(FindingProject, BaseRepo, ".claude/", "sh"),
 		script(FindingProject, BaseRepo, ".claude/", "bash"),
+		{
+			// Listed so the limits page names the plugin content no row reads.
+			Client: cc, Scope: FindingUser, Base: BaseClaude,
+			Path:    same("$CLAUDE/plugins/ bin/, monitors/, .lsp.json, plugin skill scripts, component files at custom manifest paths"),
+			NotRead: "Scan v0.2 (FR-2.6): not modelled; a flat .mcp.json yields no MCP server",
+		},
 	}
 }

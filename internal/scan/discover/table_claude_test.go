@@ -378,9 +378,10 @@ func TestClaudeNotReadRows(t *testing.T) {
 			got[r.Path.Darwin+"|"+r.Path.Windows] = r
 		}
 	}
-	// The plugin directory is read since Scan v0.2 (plugins.go).
-	if len(got) != 2 {
-		t.Fatalf("want 2 not-read rows (legacy Windows path, MDM and registry), got %d: %+v", len(got), got)
+	// The plugin directory is read since Scan v0.2 (plugins.go); only the
+	// plugin parts that no row reads are listed (TestPluginRowsUnreadPartsListed).
+	if len(got) != 3 {
+		t.Fatalf("want 3 not-read rows (legacy Windows path, MDM and registry, unread plugin parts), got %d: %+v", len(got), got)
 	}
 	var mdm int
 	for _, r := range got {

@@ -146,6 +146,30 @@ func TestPluginRowsMissingLayoutTolerated(t *testing.T) {
 	}
 }
 
+// The plugin content that no row reads (bin/, monitors/, .lsp.json, scripts
+// of plugin skills, component files at custom manifest paths, a flat
+// .mcp.json) is listed as not read, so the limits page names it.
+func TestPluginRowsUnreadPartsListed(t *testing.T) {
+	t.Parallel()
+	var gaps []Row
+	for _, row := range rowsOf("claude-code") {
+		if row.NotRead != "" && strings.HasPrefix(row.Path.Linux, "$CLAUDE/plugins/") {
+			gaps = append(gaps, row)
+		}
+	}
+	if len(gaps) != 1 {
+		t.Fatalf("not-read plugin rows = %+v, want one", gaps)
+	}
+	for _, part := range []string{"bin/", "monitors/", ".lsp.json", "skill scripts", "custom manifest paths", "flat .mcp.json"} {
+		if !strings.Contains(gaps[0].Path.Linux+" "+gaps[0].NotRead, part) {
+			t.Errorf("not-read plugin row %q (%s) does not name %q", gaps[0].Path.Linux, gaps[0].NotRead, part)
+		}
+	}
+	if gaps[0].Path.Darwin != gaps[0].Path.Linux || gaps[0].Path.Windows != gaps[0].Path.Linux {
+		t.Errorf("not-read plugin row differs per OS: %+v", gaps[0].Path)
+	}
+}
+
 // In a repository, a shell script bundled with a project skill is a Claude
 // Code file (the skill-script row precedes the cross-tool script rows); any
 // other shell script stays cross-tool.

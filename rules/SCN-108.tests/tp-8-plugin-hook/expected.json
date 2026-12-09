@@ -12,6 +12,7 @@
       "key": "handler_type",
       "value": "command",
       "source_kind": "plugin"
-    }
+    },
+    "message": "Claude Code agent or plugin configuration grants elevated access (plugin-hooks)."
   }
 ]
