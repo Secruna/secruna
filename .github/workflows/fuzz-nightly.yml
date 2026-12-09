@@ -57,10 +57,12 @@ jobs:
           - { target: FuzzParse, package: ./internal/scan/config, runner: ubuntu-24.04 }
           - { target: FuzzCompileGlob, package: ./internal/scan/discover, runner: ubuntu-24.04 }
           - { target: FuzzLooseObject, package: ./internal/scan/discover, runner: ubuntu-24.04 }
+          - { target: FuzzNewMemSource, package: ./internal/scan/discover, runner: ubuntu-24.04 }
           - { target: FuzzNormaliseRemote, package: ./internal/scan/discover, runner: ubuntu-24.04 }
           - { target: FuzzOriginURL, package: ./internal/scan/discover, runner: ubuntu-24.04 }
           - { target: FuzzGitConfig, package: ./internal/scan/discover/gitindex, runner: ubuntu-24.04 }
           - { target: FuzzGitIndex, package: ./internal/scan/discover/gitindex, runner: ubuntu-24.04 }
+          - { target: FuzzLoadState, package: ./internal/scan/github, runner: ubuntu-24.04 }
           - { target: FuzzClaudeJSON, package: ./internal/scan/parse, runner: ubuntu-24.04 }
           - { target: FuzzCodeowners, package: ./internal/scan/parse, runner: ubuntu-24.04 }
           - { target: FuzzCommandFollow, package: ./internal/scan/parse, runner: ubuntu-24.04 }

@@ -143,7 +143,7 @@ func candidateModels(ctx context.Context, p *workPool, ui parse.UnitInput, files
 		// TestPoolMatchesSerialProducers checks their whole-unit equivalence.
 		add(parse.ModelTrust(pctx, one, trust))
 		if fi.Parsed && slices.Contains(files[i].row.Nodes, parse.KindWorkflow) {
-			add(parse.ModelWorkflowSteps(pctx, one, fi, parse.StepInput{ReadFile: read}))
+			add(parse.ModelWorkflowSteps(pctx, one, fi, parse.StepInput{GHA: files[i].gha, ReadFile: read}))
 		}
 		out[i] = r
 		return nil

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strconv"
 	"strings"
@@ -224,6 +225,20 @@ func (s *Server) Log() []Entry {
 	defer s.mu.Unlock()
 
 	return append([]Entry(nil), s.log...)
+}
+
+// RoundTrip answers a request in process, so that a client whose transport
+// is the server reaches it without a socket.
+func (s *Server) RoundTrip(r *http.Request) (*http.Response, error) {
+	in := r.Clone(r.Context())
+	if in.Host = r.URL.Host; r.Body != nil {
+		body, _ := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		in.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, in)
+	return rec.Result(), nil
 }
 
 // reply is an answer before it is written.

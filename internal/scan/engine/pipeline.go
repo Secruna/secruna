@@ -285,6 +285,8 @@ type walked struct {
 	discover.File
 
 	row discover.Row
+	// gha is the repository's Actions configuration; zero leaves the default permission Unknown.
+	gha parse.GHAConfig
 }
 
 // withDiscoveryRows binds each candidate to its model producers before modelling.

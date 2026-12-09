@@ -1,0 +1,111 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"runtime"
+	"slices"
+	"strings"
+
+	"github.com/secruna/secruna/internal/scan/discover"
+	"github.com/secruna/secruna/internal/scan/discover/gitindex"
+	"github.com/secruna/secruna/internal/scan/github"
+	"github.com/secruna/secruna/internal/scan/parse"
+	"github.com/secruna/secruna/internal/scan/rules"
+	"github.com/secruna/secruna/pkg/mcpid"
+)
+
+// GitHubPipeline returns the scan stages after discovery for one repository
+// of organisation mode (scan-engine §2.10 step 6): the in-memory tree is
+// walked with the repository rows of the discovery table, modelled and
+// evaluated as a repository unit of a local scan is, in mode github. A file
+// is tracked when the tree lists it, followed files are read through the
+// unit, and the disk is not touched. Of opts it uses Rules, Feed and
+// ExcludePaths. The unit's default workflow permission decides has_write of
+// a job without a permissions block; unknown stays Unknown. A failed walk or
+// model is an error: the repository has no result, which is not a clean one.
+func GitHubPipeline(opts Options) github.Pipeline {
+	rs := slices.Clone(opts.Rules)
+	slices.SortFunc(rs, func(a, b *rules.Rule) int { return strings.Compare(a.ID, b.ID) })
+
+	return func(ctx context.Context, u github.Unit) (github.RepoResult, error) {
+		if u.Source == nil {
+			return github.RepoResult{}, fmt.Errorf("%w: a unit without a tree", ErrUsage)
+		}
+		parse.SetMemoryLimit()
+		parsers := newPool()
+		defer parsers.close()
+
+		patterns, rowOf := repoPatterns()
+		w, err := discover.NewWalker(discover.WalkConfig{Patterns: patterns, ExcludePaths: opts.ExcludePaths, Tracked: discover.AllTracked})
+		if err != nil {
+			return github.RepoResult{}, fmt.Errorf("engine: compile the discovery table: %w", err)
+		}
+		wr, err := w.WalkSource(ctx, u.Source)
+		if err != nil {
+			return github.RepoResult{}, fmt.Errorf("engine: walk unit: %w", err)
+		}
+		res := Result{Complete: true}
+		if addWalk(&res, u.ID, wr); !res.Complete {
+			return github.RepoResult{}, fmt.Errorf("engine: the walk of the unit stopped at a limit (%s)", res.IncompleteReason)
+		}
+		files, err := withDiscoveryRows(wr.Files, rowOf)
+		if err != nil {
+			return github.RepoResult{}, err
+		}
+		for i := range files {
+			files[i].gha = parse.GHAConfig{DefaultWorkflowPermissions: u.WorkflowPermissions}
+		}
+
+		// A path that a truncated tree does not list is not known to be untracked.
+		tracked := func(name string) gitindex.Tracked {
+			switch fi, err := u.Source.Lstat(name); {
+			case err == nil && !fi.IsDir():
+				return gitindex.TrackedTrue
+			case u.Truncated:
+				return gitindex.TrackedUnknown
+			}
+			return gitindex.TrackedFalse
+		}
+		read := u.ReadFile
+		if read == nil {
+			read = u.Source.ReadFile
+		}
+		ui := parse.UnitInput{ID: u.ID, Kind: "repository", OS: runtime.GOOS, Mode: "github", Environment: environment(), Tracked: tracked}
+		ui.CodeownersFile, ui.Codeowners = codeowners(files)
+		ru, err := modelUnit(ctx, ui, files, mcpid.Context{}, parse.TrustEnv{}, read, &res, parsers)
+		if err != nil {
+			return github.RepoResult{}, err
+		}
+
+		// The API lists the tree of a commit, so the git state is known.
+		ru.Facts, ru.Feed = runFacts(Options{Feed: opts.Feed}), opts.Feed
+		ru.Facts.Inputs = append(ru.Facts.Inputs, "git_index")
+		if ui.Codeowners != nil {
+			ru.Facts.Inputs = append(ru.Facts.Inputs, "codeowners")
+		}
+		if u.WorkflowPermissions != "" {
+			ru.Facts.Flags = append(ru.Facts.Flags, "github_settings")
+		}
+		if err := runRules(ctx, rs, ru, "repo", &res, map[string]bool{}, parsers); err != nil {
+			return github.RepoResult{}, err
+		}
+		sortResult(&res)
+
+		// The inventory names each configuration file and its client, never content.
+		inv := make([]map[string]any, 0, len(res.ConfigFiles))
+		for _, f := range res.ConfigFiles {
+			inv = append(inv, map[string]any{"client": f.Client, "scope": f.Scope, "path": f.Path, "also_read_by": f.AlsoReadBy})
+		}
+		inventory, err := json.Marshal(map[string]any{"config_files": inv})
+		if err != nil {
+			return github.RepoResult{}, fmt.Errorf("engine: encode the inventory: %w", err)
+		}
+
+		return github.RepoResult{Findings: res.Findings, Inventory: inventory, NotAssessed: res.NotAssessed, Diagnostics: res.Diagnostics}, nil
+	}
+}

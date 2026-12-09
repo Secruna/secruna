@@ -1,0 +1,808 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package github_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/internal/scan/discover"
+	"github.com/secruna/secruna/internal/scan/github"
+	"github.com/secruna/secruna/internal/scan/github/ghsim"
+	"github.com/secruna/secruna/pkg/schema"
+)
+
+// contentMarker is a string of a planted file; the tests search for it in
+// what the scan writes to disk.
+const contentMarker = "content-marker-5c1e-of-a-scanned-file"
+
+// catalogue are small files at catalogue paths, for the runs over many
+// repositories; one holds the content marker.
+func catalogue() []ghsim.File {
+	return []ghsim.File{
+		{Path: ".mcp.json", Content: []byte(`{"mcpServers":{"docs":{"command":"` + contentMarker + `"}}}` + "\n")},
+		{Path: ".claude/settings.json", Content: []byte(`{"permissions":{}}` + "\n")},
+		{Path: ".github/workflows/ci.yml", Content: []byte("on: push\njobs: {}\n")},
+		{Path: ".cursor/rules/base.mdc", Content: []byte("Always answer briefly.\n")},
+		{Path: "AGENTS.md", Content: []byte("# Agents\n")},
+		{Path: "docs/guide/AGENTS.md", Content: []byte("# Nested agents\n")},
+	}
+}
+
+// seen is one repository as the pipeline received it, and its walk.
+type seen struct {
+	unit github.Unit
+	walk discover.WalkResult
+}
+
+// pipe stands for the scan stages behind the organisation mode. It walks the
+// unit's in-memory tree with the repository rows of the discovery table, as
+// a scan does, and reports one finding per candidate that was read; extra
+// are findings it adds to every repository.
+type pipe struct {
+	w     *discover.Walker
+	fail  map[string]error // by unit id
+	extra []schema.Finding
+
+	mu   sync.Mutex
+	seen []seen
+}
+
+func newPipe(t *testing.T) *pipe {
+	t.Helper()
+
+	w, err := discover.NewWalker(discover.WalkConfig{Patterns: discover.RepoPatterns(discover.Table()), Tracked: discover.AllTracked})
+	if err != nil {
+		t.Fatalf("NewWalker: %v", err)
+	}
+
+	return &pipe{w: w}
+}
+
+func (p *pipe) run(ctx context.Context, u github.Unit) (github.RepoResult, error) {
+	if err := p.fail[u.ID]; err != nil {
+		return github.RepoResult{}, err
+	}
+
+	wr, err := p.w.WalkSource(ctx, u.Source)
+	if err != nil {
+		return github.RepoResult{}, err
+	}
+
+	p.mu.Lock()
+	p.seen = append(p.seen, seen{u, wr})
+	p.mu.Unlock()
+
+	res := github.RepoResult{Findings: slices.Clone(p.extra)}
+
+	for _, f := range wr.Files {
+		if f.Content != nil {
+			res.Findings = append(res.Findings, schema.Finding{RuleID: "TEST-001", Unit: u.ID, Location: schema.Location{Path: f.Path}, Evidence: json.RawMessage("{}")})
+		}
+	}
+
+	return res, nil
+}
+
+func (p *pipe) units() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	out := make([]string, len(p.seen))
+	for i, s := range p.seen {
+		out[i] = s.unit.ID
+	}
+
+	return out
+}
+
+// lines is a progress writer: it keeps every line and calls after with the
+// number of lines written so far.
+type lines struct {
+	mu    sync.Mutex
+	got   []string
+	after func(n int)
+}
+
+func (l *lines) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	l.got = append(l.got, string(b))
+	n := len(l.got)
+	l.mu.Unlock()
+
+	if l.after != nil {
+		l.after(n)
+	}
+
+	return len(b), nil
+}
+
+// fetched attributes the requests of a log to repositories. Requests are
+// sent one after the other, so a blob batch belongs to the repository whose
+// tree was asked for last. It returns, per repository name, the kinds of
+// request: "tree", "blobs" (a GraphQL batch or a raw file) and "settings".
+func fetched(log []ghsim.Entry) map[string][]string {
+	out := map[string][]string{}
+	current := ""
+
+	for _, e := range log {
+		parts := strings.Split(strings.Trim(e.Path, "/"), "/")
+
+		switch {
+		case e.Path == "/graphql" || e.Path == "/api/graphql":
+			out[current] = append(out[current], "blobs")
+		case len(parts) >= 4 && parts[0] == "repos":
+			current = parts[2]
+			kind := map[string]string{"git": "tree", "contents": "blobs", "actions": "settings"}[parts[3]]
+			out[current] = append(out[current], kind)
+		}
+	}
+
+	return out
+}
+
+// TestScanResumesAfterInterruption: a run over 300 repositories is
+// interrupted after repository 120. The rerun with the same flags fetches
+// content for repositories 121 to 300 only: for the first 120 the request
+// log holds one tree request each, which tells the SHA to compare, and no
+// blob request; their results come from the state file. A third run
+// fetches no content at all (FR-2.1, NFR-2.1).
+func TestScanResumesAfterInterruption(t *testing.T) {
+	t.Parallel()
+
+	e := setup(t, func(c *ghsim.Config) {
+		c.Repos, c.ArchivedPercent, c.ForkPercent, c.TruncatedPercent, c.MaxEntries = 300, 0, 0, 0, 20
+		c.Files = catalogue()
+	}, nil)
+	state := filepath.Join(t.TempDir(), "state", "acme.json")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	first := newPipe(t)
+	progress := &lines{after: func(n int) {
+		if n == 120 {
+			cancel() // the interruption: the same as a signal to the process
+		}
+	}}
+
+	opts := github.Options{Org: "acme", ResumeFile: state, Pipeline: first.run, Progress: progress}
+
+	part, err := e.client(t, nil).Scan(ctx, opts)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted run: got error %v, want context.Canceled", err)
+	}
+
+	if len(first.units()) != 120 || len(part.Repos) != 120 || part.Complete {
+		t.Fatalf("interrupted run: %d repositories scanned, %d returned, complete %v; want 120, 120, false",
+			len(first.units()), len(part.Repos), part.Complete)
+	}
+
+	mark := len(e.sim.Log())
+	second := newPipe(t)
+	opts.Pipeline, opts.Progress = second.run, nil
+
+	res, err := e.client(t, nil).Scan(t.Context(), opts)
+	if err != nil {
+		t.Fatalf("rerun: %v", err)
+	}
+
+	if len(res.Repos) != 300 || !res.Complete {
+		t.Fatalf("rerun: %d repositories, complete %v; want 300, true", len(res.Repos), res.Complete)
+	}
+
+	reqs := fetched(e.sim.Log()[mark:])
+
+	var wantUnits []string
+
+	for i, r := range res.Repos {
+		got := reqs[r.Repo.Name]
+
+		switch {
+		case r.Status != github.StatusDone:
+			t.Errorf("repository %d %s has status %q, want done", i+1, r.Repo.Name, r.Status)
+		case i < 120:
+			if !r.Resumed || !slices.Equal(got, []string{"tree"}) {
+				t.Errorf("repository %d %s: resumed %v, requests %v; want resumed with one tree request", i+1, r.Repo.Name, r.Resumed, got)
+			}
+
+			if diff := cmp.Diff(part.Repos[i].Result, r.Result); diff != "" {
+				t.Errorf("repository %d %s: the resumed result differs from the first run (-first +rerun):\n%s", i+1, r.Repo.Name, diff)
+			}
+		default:
+			wantUnits = append(wantUnits, r.Unit)
+
+			want := []string{"tree"}
+			if len(r.Result.Findings) > 0 {
+				want = append(want, "blobs")
+			}
+
+			if r.Resumed || !slices.Equal(got, want) {
+				t.Errorf("repository %d %s: resumed %v, requests %v; want fetched with %v", i+1, r.Repo.Name, r.Resumed, got, want)
+			}
+		}
+	}
+
+	if diff := cmp.Diff(wantUnits, second.units()); diff != "" {
+		t.Errorf("repositories scanned by the rerun (-repositories 121 to 300 +scanned):\n%s", diff)
+	}
+
+	blobs := 0
+
+	for _, kinds := range reqs {
+		blobs += len(kinds) - 1
+	}
+
+	if blobs == 0 {
+		t.Error("the rerun fetched no blob at all; the test proves nothing")
+	}
+
+	t.Logf("rerun: %d requests; blob requests for %d repositories, all among repositories 121 to 300",
+		len(e.sim.Log())-mark, blobs)
+
+	mark = len(e.sim.Log())
+	third := newPipe(t)
+	opts.Pipeline = third.run
+
+	again, err := e.client(t, nil).Scan(t.Context(), opts)
+	if err != nil {
+		t.Fatalf("third run: %v", err)
+	}
+
+	for name, kinds := range fetched(e.sim.Log()[mark:]) {
+		if !slices.Equal(kinds, []string{"tree"}) {
+			t.Errorf("third run: repository %s got requests %v, want one tree request", name, kinds)
+		}
+	}
+
+	if len(third.units()) != 0 {
+		t.Errorf("third run scanned %d repositories, want none", len(third.units()))
+	}
+
+	if diff := cmp.Diff(results(res), results(again)); diff != "" {
+		t.Errorf("third run: results differ from the rerun (-rerun +third):\n%s", diff)
+	}
+}
+
+// results are the per-repository results of a run by unit id.
+func results(r github.Result) map[string]github.RepoResult {
+	out := map[string]github.RepoResult{}
+	for _, o := range r.Repos {
+		out[o.Unit] = o.Result
+	}
+
+	return out
+}
+
+// listing returns every entry below root, root-relative with / separators.
+func listing(t *testing.T, root string) []string {
+	t.Helper()
+
+	var out []string
+
+	err := filepath.WalkDir(root, func(p string, _ fs.DirEntry, err error) error {
+		if err != nil || p == root {
+			return err
+		}
+
+		rel, err := filepath.Rel(root, p)
+		out = append(out, filepath.ToSlash(rel))
+
+		return err
+	})
+	if err != nil {
+		t.Fatalf("list %s: %v", root, err)
+	}
+
+	return out
+}
+
+// TestScanWritesNothingButTheStateFile: without a cache directory a run
+// leaves one new file in a directory that holds its home and its temporary
+// directory: the state file, mode 0600, below state/github. The state file
+// holds findings and no file content, although the content reached the
+// pipeline (NFR-2.2).
+func TestScanWritesNothingButTheStateFile(t *testing.T) {
+	root := t.TempDir()
+	home, tmp := filepath.Join(root, "home"), filepath.Join(root, "tmp")
+
+	for _, d := range []string{home, tmp} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp)
+
+	e := setup(t, func(c *ghsim.Config) { c.Repos, c.Files = 12, append(catalogue(), planted()...) }, nil)
+	p := newPipe(t)
+	opts := github.Options{Org: "acme", Pipeline: p.run}
+
+	file, err := github.ResumePath(home, "acme", opts.FlagSet())
+	if err != nil {
+		t.Fatalf("ResumePath: %v", err)
+	}
+
+	opts.ResumeFile = file
+	before := listing(t, root)
+
+	res, err := e.client(t, nil).Scan(t.Context(), opts)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+
+	rel, err := filepath.Rel(root, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := slices.Concat(before, []string{"home/state", "home/state/github", filepath.ToSlash(rel)})
+	slices.Sort(want)
+
+	if diff := cmp.Diff(want, listing(t, root)); diff != "" {
+		t.Errorf("entries of the directory after the run (-want +got):\n%s", diff)
+	}
+
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("read the state file: %v", err)
+	}
+
+	fi, err := os.Stat(file)
+	if err != nil {
+		t.Fatalf("state file: %v", err)
+	}
+
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		t.Errorf("state file has mode %o, want 0600", fi.Mode().Perm())
+	}
+
+	delivered, findings := 0, 0
+
+	for _, s := range p.seen {
+		for _, f := range s.walk.Files {
+			if len(f.Content) < 8 {
+				continue
+			}
+
+			delivered++
+
+			if bytes.Contains(data, f.Content) || bytes.Contains(data, bytes.TrimSpace(f.Content)) ||
+				bytes.Contains(data, []byte(base64.StdEncoding.EncodeToString(f.Content))) {
+				t.Errorf("the state file holds the content of %s of %s", f.Path, s.unit.ID)
+			}
+		}
+	}
+
+	for _, o := range res.Repos {
+		findings += len(o.Result.Findings)
+	}
+
+	sawMarker := slices.ContainsFunc(p.seen, func(s seen) bool {
+		return slices.ContainsFunc(s.walk.Files, func(f discover.File) bool { return bytes.Contains(f.Content, []byte(contentMarker)) })
+	})
+
+	switch {
+	case delivered == 0 || findings == 0 || !sawMarker:
+		t.Errorf("%d files delivered, %d findings, marker delivered %v: the test proves nothing", delivered, findings, sawMarker)
+	case bytes.Contains(data, []byte(contentMarker)) || bytes.Contains(data, []byte(marker)):
+		t.Error("the state file holds the content marker or the token")
+	case !bytes.Contains(data, []byte(`"rule_id":"TEST-001"`)) || !bytes.Contains(data, []byte(`"github-org=acme"`)):
+		t.Errorf("the state file holds no finding or no flag set: %.200s", data)
+	}
+
+	t.Logf("new entries: home/state, home/state/github, %s (%d bytes, %d findings, %d files delivered in memory)",
+		filepath.ToSlash(rel), len(data), findings, delivered)
+}
+
+// checkout writes every file of a repository's default branch, fetched
+// through the client, into a new directory, as a clone would.
+func checkout(t *testing.T, c *github.Client, r github.Repo) string {
+	t.Helper()
+
+	tree, err := c.Tree(t.Context(), r)
+	if err != nil {
+		t.Fatalf("tree of %s: %v", r.Name, err)
+	}
+
+	var paths []string
+
+	for _, en := range tree.Entries {
+		if en.Type == "blob" && (runtime.GOOS != "windows" || !strings.ContainsAny(en.Path, `"<>|?*:`)) {
+			paths = append(paths, en.Path)
+		}
+	}
+
+	blobs, err := c.Blobs(t.Context(), r, r.DefaultBranch, paths)
+	if err != nil {
+		t.Fatalf("blobs of %s: %v", r.Name, err)
+	}
+
+	dir := t.TempDir()
+
+	for p, content := range blobs {
+		name := filepath.Join(dir, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(name), 0o750); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(name, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.Chmod(name, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return dir
+}
+
+// TestScanDeliversWhatALocalWalkReads: for every repository of a simulated
+// organisation, the unit the pipeline receives walks to the same result as
+// a checkout of the same files: the same candidates with the same rows,
+// sizes, modes and content, the same diagnostics, nothing left unfetched.
+// The unit id is github.com/<owner>/<repo>, every file is tracked, and the
+// rules that organisation mode cannot assess are listed for the unit, and
+// findings of those rules are not reported (FR-2.1).
+func TestScanDeliversWhatALocalWalkReads(t *testing.T) {
+	t.Parallel()
+
+	e := setup(t, func(c *ghsim.Config) { c.TruncatedPercent, c.Files = 0, append(catalogue(), planted()...) }, nil)
+	p := newPipe(t)
+	p.extra = []schema.Finding{{RuleID: "SCN-304"}, {RuleID: "SCN-707"}, {RuleID: "SCN-702"}}
+	c := e.client(t, nil)
+
+	res, err := c.Scan(t.Context(), github.Options{Org: "acme", Pipeline: p.run})
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+
+	if len(res.Repos) < 20 || len(res.Repos) != len(p.seen) || !res.Complete {
+		t.Fatalf("%d repositories, %d scanned, complete %v", len(res.Repos), len(p.seen), res.Complete)
+	}
+
+	userScope := []schema.NotAssessed{{Unit: "user", Reason: "unsupported_in_mode", Detail: "user-scope locations are not read in organisation mode"}}
+	if diff := cmp.Diff(userScope, res.NotAssessed); diff != "" {
+		t.Errorf("not_assessed of the run (-want +got):\n%s", diff)
+	}
+
+	candidates := 0
+
+	for i, o := range res.Repos {
+		s := p.seen[i]
+		if want := "github.com/acme/" + o.Repo.Name; o.Unit != want || s.unit.ID != want {
+			t.Fatalf("repository %s: unit id %q, pipeline got %q, want %q", o.Repo.Name, o.Unit, s.unit.ID, want)
+		}
+
+		local, err := p.w.WalkWithLinks(t.Context(), discover.Unit{Root: checkout(t, c, o.Repo)})
+		if err != nil {
+			t.Fatalf("walk of the checkout of %s: %v", o.Repo.Name, err)
+		}
+
+		if diff := cmp.Diff(local, s.walk); diff != "" {
+			t.Errorf("repository %s: walk results differ (-checkout +organisation mode):\n%s", o.Repo.Name, diff)
+		}
+
+		candidates += len(local.Files)
+
+		want := []schema.NotAssessed{
+			{RuleID: "SCN-304", Unit: o.Unit, Reason: "unsupported_in_mode"},
+			{RuleID: "SCN-702", Unit: o.Unit, Reason: "unsupported_in_mode", Detail: "user-scope part"},
+			{RuleID: "SCN-707", Unit: o.Unit, Reason: "unsupported_in_mode"},
+		}
+		if diff := cmp.Diff(want, o.Result.NotAssessed); diff != "" {
+			t.Errorf("repository %s: not_assessed (-want +got):\n%s", o.Repo.Name, diff)
+		}
+
+		rules := map[string]int{}
+		for _, f := range o.Result.Findings {
+			rules[f.RuleID]++
+		}
+
+		if rules["SCN-304"] != 0 || rules["SCN-707"] != 0 || rules["SCN-702"] != 1 {
+			t.Errorf("repository %s: findings per rule %v; want none of SCN-304 and SCN-707 and the one of SCN-702", o.Repo.Name, rules)
+		}
+	}
+
+	if candidates < 40 {
+		t.Errorf("%d candidates over all repositories: the comparison proves too little", candidates)
+	}
+
+	t.Logf("%d repositories, %d candidates: every walk equals the walk of the checkout", len(res.Repos), candidates)
+}
+
+// TestTruncatedTreeIsNotAssessed: when the API truncates a tree, the files
+// below the configuration directories are still scanned, and each
+// depth-bounded pattern that lies outside them, such as a nested AGENTS.md,
+// is recorded as not assessed with reason tree_truncated: its absence is
+// never read as "no such file". A complete tree has no such record.
+func TestTruncatedTreeIsNotAssessed(t *testing.T) {
+	t.Parallel()
+
+	for _, percent := range []int{100, 0} {
+		e := setup(t, func(c *ghsim.Config) {
+			c.Repos, c.ArchivedPercent, c.ForkPercent, c.TruncatedPercent, c.Files = 8, 0, 0, percent, catalogue()
+		}, nil)
+		p := newPipe(t)
+
+		res, err := e.client(t, nil).Scan(t.Context(), github.Options{Org: "acme", Pipeline: p.run})
+		if err != nil {
+			t.Fatalf("Scan: %v", err)
+		}
+
+		read := map[string]bool{}
+
+		for _, s := range p.seen {
+			for _, f := range s.walk.Files {
+				read[f.Path] = true
+			}
+		}
+
+		for _, o := range res.Repos {
+			nested := schema.NotAssessed{Unit: o.Unit, Path: "**/AGENTS.md", Reason: "tree_truncated"}
+			warned := slices.ContainsFunc(o.Result.Diagnostics, func(d schema.Diagnostic) bool {
+				return d.Code == "github_tree_truncated" && d.Class == "warning" && d.Unit == o.Unit
+			})
+
+			if got := slices.Contains(o.Result.NotAssessed, nested); got != (percent == 100) || warned != got || o.Status != github.StatusDone {
+				t.Errorf("truncated %d%%, %s: tree_truncated for nested AGENTS.md %v, diagnostic %v, status %s",
+					percent, o.Repo.Name, got, warned, o.Status)
+			}
+
+			for _, na := range o.Result.NotAssessed {
+				if na.Reason == "tree_truncated" && (strings.HasPrefix(na.Path, ".claude/") || strings.HasPrefix(na.Path, ".github/") || strings.HasPrefix(na.Path, ".cursor/")) {
+					t.Errorf("%s: %s lies below a directory that was fetched whole; it was assessed", o.Repo.Name, na.Path)
+				}
+			}
+		}
+
+		if !read[".claude/settings.json"] || !read[".github/workflows/ci.yml"] || !read["AGENTS.md"] || read["docs/guide/AGENTS.md"] != (percent == 0) {
+			t.Errorf("truncated %d%%: files read %v", percent, read)
+		}
+	}
+}
+
+// TestScanSettings: with the settings option the default workflow
+// permission of each repository reaches the pipeline. When the token lacks
+// the permission, the 403 is not waited out as a rate limit: the value
+// stays unknown and the repository carries github_permission_missing.
+// Without the option the endpoint is not called.
+func TestScanSettings(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name           string
+		settings, deny bool
+	}{{"allowed", true, false}, {"denied", true, true}, {"off", false, false}} {
+		e := setup(t, func(c *ghsim.Config) { c.Repos, c.DenyAdministration, c.Files = 10, tc.deny, catalogue() }, nil)
+		p := newPipe(t)
+
+		res, err := e.client(t, nil).Scan(t.Context(), github.Options{Org: "acme", Settings: tc.settings, Pipeline: p.run})
+		if err != nil {
+			t.Fatalf("%s: Scan: %v", tc.name, err)
+		}
+
+		reqs := fetched(e.sim.Log())
+		values := map[string]int{}
+
+		for i, o := range res.Repos {
+			perm := p.seen[i].unit.WorkflowPermissions
+			values[perm]++
+
+			missing := slices.ContainsFunc(o.Result.Diagnostics, func(d schema.Diagnostic) bool {
+				return d.Code == "github_permission_missing" && d.Class == "warning" && d.Unit == o.Unit
+			})
+
+			if asked := slices.Contains(reqs[o.Repo.Name], "settings"); asked != tc.settings || missing != tc.deny ||
+				(perm == "") != (tc.deny || !tc.settings) || o.Status != github.StatusDone {
+				t.Errorf("%s, %s: settings asked %v, permission %q, github_permission_missing %v, status %s",
+					tc.name, o.Repo.Name, asked, perm, missing, o.Status)
+			}
+		}
+
+		if tc.name == "allowed" && (values["read"] == 0 || values["write"] == 0 || values["read"]+values["write"] != len(res.Repos)) {
+			t.Errorf("allowed: permissions %v, want read and write only, both present", values)
+		}
+
+		e.mu.Lock()
+		slept := slices.Clone(e.sleeps)
+		e.mu.Unlock()
+
+		if i := slices.IndexFunc(slept, func(d time.Duration) bool { return d >= time.Minute }); i >= 0 {
+			t.Errorf("%s: the run waited %v; a missing permission is no rate limit", tc.name, slept[i])
+		}
+	}
+}
+
+// TestScanProgressAndFailure: progress goes to the given writer, one line
+// per repository in the form "[3/10] acme/app ... 4 findings", and nothing
+// is printed when quiet. A repository whose scan fails is recorded as
+// failed, makes the run incomplete, has no findings, and is fetched again
+// by the next run; its error text is not printed.
+func TestScanProgressAndFailure(t *testing.T) {
+	t.Parallel()
+
+	e := setup(t, func(c *ghsim.Config) { c.Repos, c.ArchivedPercent, c.ForkPercent, c.Files = 10, 0, 0, catalogue() }, nil)
+	state := filepath.Join(t.TempDir(), "state.json")
+	names := e.sim.Repos()
+	slices.SortFunc(names, func(a, b ghsim.Repo) int { return strings.Compare(a.Name, b.Name) })
+	broken := "github.com/acme/" + names[3].Name
+
+	p := newPipe(t)
+	p.fail = map[string]error{broken: errors.New("pipeline detail that must not be printed")}
+	out := &lines{}
+
+	res, err := e.client(t, nil).Scan(t.Context(), github.Options{Org: "acme", ResumeFile: state, Pipeline: p.run, Progress: out})
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+
+	if res.Complete || len(res.Repos) != 10 {
+		t.Fatalf("complete %v with %d repositories; want an incomplete run of 10", res.Complete, len(res.Repos))
+	}
+
+	var want []string
+
+	for i, o := range res.Repos {
+		line := fmt.Sprintf("[%d/10] acme/%s ... %d findings\n", i+1, o.Repo.Name, len(o.Result.Findings))
+
+		if o.Unit == broken {
+			line = fmt.Sprintf("[%d/10] acme/%s ... failed\n", i+1, o.Repo.Name)
+
+			if o.Status != github.StatusFailed || len(o.Result.Findings) != 0 {
+				t.Errorf("the broken repository has status %q and %d findings", o.Status, len(o.Result.Findings))
+			}
+		} else if o.Status != github.StatusDone {
+			t.Errorf("%s has status %q, want done", o.Repo.Name, o.Status)
+		}
+
+		want = append(want, line)
+	}
+
+	if diff := cmp.Diff(want, out.got); diff != "" {
+		t.Errorf("progress lines (-want +got):\n%s", diff)
+	}
+
+	if !regexp.MustCompile(`^\[1/10\] acme/\S+ \.\.\. \d+ findings\n$`).MatchString(out.got[0]) {
+		t.Errorf("first progress line %q", out.got[0])
+	}
+
+	// The rerun scans the failed repository again and nothing else; quiet
+	// prints nothing.
+	again, quiet := newPipe(t), &lines{}
+
+	res, err = e.client(t, nil).Scan(t.Context(), github.Options{
+		Org: "acme", ResumeFile: state, Pipeline: again.run, Progress: quiet, Quiet: true,
+	})
+	if err != nil {
+		t.Fatalf("rerun: %v", err)
+	}
+
+	if diff := cmp.Diff([]string{broken}, again.units()); diff != "" || !res.Complete || len(quiet.got) != 0 {
+		t.Errorf("rerun: scanned (-want +got) %s, complete %v, %d progress lines with quiet", diff, res.Complete, len(quiet.got))
+	}
+
+	// Another flag set does not use the state of this one.
+	other := newPipe(t)
+
+	if _, err = e.client(t, nil).Scan(t.Context(), github.Options{
+		Org: "acme", ResumeFile: state, Pipeline: other.run, Filter: github.Filter{MaxRepos: 4},
+	}); err != nil || len(other.units()) != 4 {
+		t.Errorf("another flag set: %d repositories scanned (%v), want all 4", len(other.units()), err)
+	}
+
+	if _, err := e.client(t, nil).Scan(t.Context(), github.Options{Org: "acme"}); err == nil {
+		t.Error("a run without a pipeline returned no error")
+	}
+}
+
+// TestScanUnitIDOfAnEnterpriseHost: on a GitHub Enterprise Server the unit
+// id starts with its host, lower-cased and without a port.
+func TestScanUnitIDOfAnEnterpriseHost(t *testing.T) {
+	t.Parallel()
+
+	e := setup(t, func(c *ghsim.Config) { c.Repos, c.ArchivedPercent, c.ForkPercent, c.Files = 3, 0, 0, catalogue() }, nil)
+	p := newPipe(t)
+
+	res, err := e.client(t, func(c *github.Config) { c.APIURL = "https://GHE.example.com:8443/api/v3" }).
+		Scan(t.Context(), github.Options{Org: "acme", Pipeline: p.run})
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+
+	for _, o := range res.Repos {
+		if want := "ghe.example.com/acme/" + o.Repo.Name; o.Unit != want {
+			t.Errorf("unit id %q, want %q", o.Unit, want)
+		}
+	}
+
+	if len(res.Repos) != 3 {
+		t.Errorf("%d repositories, want 3", len(res.Repos))
+	}
+}
+
+// TestScanReadsAFollowedFileOnDemand: a file that the tree lists and that
+// is no candidate (a script that a configuration file names) is fetched
+// into memory when the pipeline reads it by name, once; a name that the
+// tree does not list is absent and causes no request; and the state file
+// does not hold the content.
+func TestScanReadsAFollowedFileOnDemand(t *testing.T) {
+	t.Parallel()
+
+	e := setup(t, func(c *ghsim.Config) {
+		c.Repos, c.ArchivedPercent, c.ForkPercent, c.TruncatedPercent, c.Files = 3, 0, 0, 0, catalogue()
+	}, nil)
+	state := filepath.Join(t.TempDir(), "state.json")
+	got := map[string][]byte{}
+
+	read := func(_ context.Context, u github.Unit) (github.RepoResult, error) {
+		if _, err := u.Source.ReadFile("README.md", 1<<20); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: README.md is a candidate or was fetched ahead: %v", u.ID, err)
+		}
+
+		for range 2 {
+			data, err := u.ReadFile("README.md", 1<<20)
+			if err != nil {
+				t.Errorf("%s: read of a listed file: %v", u.ID, err)
+			}
+
+			got[u.ID] = data
+		}
+
+		if cut, err := u.ReadFile("README.md", 3); err != nil || len(cut) != 4 {
+			t.Errorf("%s: read with limit 3: %d bytes, error %v; want 4 bytes", u.ID, len(cut), err)
+		}
+
+		if _, err := u.ReadFile("scripts/absent.sh", 1<<20); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: read of a file the tree does not list: %v, want fs.ErrNotExist", u.ID, err)
+		}
+
+		return github.RepoResult{}, nil
+	}
+
+	res, err := e.client(t, nil).Scan(t.Context(), github.Options{Org: "acme", ResumeFile: state, Pipeline: read})
+	if err != nil || !res.Complete || len(res.Repos) != 3 {
+		t.Fatalf("Scan: %d repositories, complete %v, error %v", len(res.Repos), res.Complete, err)
+	}
+
+	reqs := fetched(e.sim.Log())
+
+	kept, err := os.ReadFile(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if bytes.Contains(kept, []byte("Synthetic repository")) {
+		t.Error("the state file holds the content of a followed file")
+	}
+
+	for _, o := range res.Repos {
+		if want := e.want(o.Repo.Name, "README.md"); len(want) == 0 || !bytes.Equal(got[o.Unit], want) {
+			t.Errorf("%s: read %q, want %q", o.Repo.Name, got[o.Unit], want)
+		}
+
+		// One tree request, one batch of candidates, one followed file.
+		if diff := cmp.Diff([]string{"tree", "blobs", "blobs"}, reqs[o.Repo.Name]); diff != "" {
+			t.Errorf("%s: requests (-want +got):\n%s", o.Repo.Name, diff)
+		}
+	}
+}
