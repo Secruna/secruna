@@ -50,6 +50,26 @@ type egress struct {
 	stray   []string          // the host of every request sent through http.DefaultTransport
 	lookups int               // connections the default resolver asked for, one or more per name looked up
 	fields  map[string]string // what the forwarded requests carried, by name: endpoint, query parameter, header, body key
+	values  bytes.Buffer      // the path, the decoded query values, the header values but Authorization and the body of every forwarded request
+	local   string            // the cache directory of the run: a local path that no request may carry
+}
+
+// carried returns what the forwarded requests sent that the
+// organisation-mode row of PRIVACY.md says is not sent: the content of a
+// scanned file (the two content fixtures of the run) or a local path.
+func (e *egress) carried() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	var bad []string
+
+	for _, v := range []string{contentMarker, "Answer briefly.", e.local} {
+		if v != "" && bytes.Contains(e.values.Bytes(), []byte(v)) {
+			bad = append(bad, fmt.Sprintf("a forwarded request carried %q: file content or a local path", v))
+		}
+	}
+
+	return bad
 }
 
 // authority is host:port of an address; an address that is not https keeps
@@ -111,14 +131,22 @@ func (e *egress) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 
 		e.fields[endpointOf(r.Method, r.URL.Path)] = "endpoint"
+		e.values.WriteString(r.URL.Path + "\n")
 
-		for k := range r.URL.Query() {
+		for k, vs := range r.URL.Query() {
 			e.fields[k] = "query parameter"
+			e.values.WriteString(strings.Join(vs, "\n") + "\n")
 		}
 
-		for k := range r.Header {
+		for k, vs := range r.Header {
 			e.fields[k] = "header"
+
+			if k != "Authorization" {
+				e.values.WriteString(strings.Join(vs, "\n") + "\n")
+			}
 		}
+
+		e.values.Write(append(body, '\n'))
 
 		var keys map[string]json.RawMessage
 		if len(body) > 0 && json.Unmarshal(body, &keys) != nil {
@@ -229,7 +257,8 @@ func egressRun(t *testing.T, apiURL, allowed string, stages github.Pipeline, lea
 
 	env := &env{clock: clock}
 	cfg := env.config()
-	cfg.APIURL, cfg.Transport, cfg.CacheDir = apiURL, e, t.TempDir()
+	e.local = t.TempDir()
+	cfg.APIURL, cfg.Transport, cfg.CacheDir = apiURL, e, e.local
 
 	c, err := github.New(cfg)
 	if err != nil {
@@ -322,7 +351,7 @@ func TestOrganisationModeContactsOnlyTheConfiguredHost(t *testing.T) {
 				t.Fatalf("scan: %d of %d repositories, complete %v, error %v", scanned(res), egressRepos, res.Complete, err)
 			}
 
-			for _, p := range e.problems() {
+			for _, p := range append(e.problems(), e.carried()...) {
 				t.Error(p)
 			}
 
@@ -361,6 +390,44 @@ func TestOrganisationModeContactsOnlyTheConfiguredHost(t *testing.T) {
 	for _, want := range []string{"`--github-org`", "`--github-repo`"} {
 		if !strings.Contains(row[4], want) {
 			t.Errorf("the cell \"When\" of the organisation-mode row lacks the trigger flag %s: %s", want, row[4])
+		}
+	}
+}
+
+// TestPlainHTTPAPIURLIsRefusedBeforeAnyRequest backs "HTTPS only" of the
+// organisation-mode row: a --github-api-url without TLS, on the public or
+// an Enterprise Server host, is refused when the client is built, and the
+// recording proxy and its tripwires see no request and no lookup. A client
+// that took such an address would send its token in clear. Not parallel:
+// the tripwires replace process-wide defaults.
+func TestPlainHTTPAPIURLIsRefusedBeforeAnyRequest(t *testing.T) {
+	if !strings.Contains(organisationRow(t), "HTTPS only") {
+		t.Error("the organisation-mode row of PRIVACY.md no longer says HTTPS only")
+	}
+
+	for _, apiURL := range []string{"http://api.github.com", "http://ghes.example.test/api/v3", "HTTP://ghes.example.test/api/v3"} {
+		e := &egress{allowed: "ghes.example.test:443", next: roundTrip(func(*http.Request) (*http.Response, error) {
+			t.Errorf("%s: a request was forwarded", apiURL)
+
+			return nil, errEgressRefused
+		})}
+		e.arm(t)
+
+		cfg := (&env{clock: ghsim.NewClock(start())}).config()
+		cfg.APIURL, cfg.Transport = apiURL, e
+
+		c, err := github.New(cfg)
+		if !errors.Is(err, github.ErrHost) {
+			t.Errorf("--github-api-url %s: New error = %v, want ErrHost", apiURL, err)
+		}
+
+		// Were the address taken, a listing would show where it goes.
+		if c != nil {
+			_, _, _ = c.ListRepos(t.Context(), "acme", github.Filter{})
+		}
+
+		if bad := e.problems(); len(bad) != 1 || !strings.Contains(bad[0], "recorded no request") {
+			t.Errorf("--github-api-url %s: the record holds %q, want no request at all", apiURL, bad)
 		}
 	}
 }
@@ -436,5 +503,42 @@ func TestEgressRecordCatchesEveryOtherHost(t *testing.T) {
 
 	if bad := (&egress{allowed: public}).problems(); len(bad) != 1 || !strings.Contains(bad[0], "recorded no request") {
 		t.Errorf("an empty record: %q, want it refused as nothing observed", bad)
+	}
+
+	// The value check: a request to the allowed host that carries file
+	// content, in the body or the query, or the local cache path is caught.
+	ok := roundTrip(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	})
+
+	const local = "/private/var/folders/cache-of-the-run"
+
+	for name, tc := range map[string]struct{ method, address, body, header string }{
+		"file content in the body":  {http.MethodPost, "https://api.github.com/graphql", `{"query":"` + contentMarker + `"}`, ""},
+		"file content in the query": {http.MethodGet, "https://api.github.com/orgs/acme/repos?q=Answer+briefly.", "", ""},
+		"a local path in a header":  {http.MethodGet, "https://api.github.com/orgs/acme/repos", "", local},
+	} {
+		e := &egress{allowed: public, next: ok, local: local}
+
+		req, err := http.NewRequestWithContext(t.Context(), tc.method, tc.address, strings.NewReader(tc.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if tc.header != "" {
+			req.Header.Set("X-Trace", tc.header)
+		}
+
+		if res, err := e.RoundTrip(req); err == nil {
+			_ = res.Body.Close()
+		}
+
+		if len(e.carried()) == 0 {
+			t.Errorf("%s: the value check reported nothing", name)
+		}
+	}
+
+	if bad := (&egress{allowed: public, local: local}).carried(); len(bad) != 0 {
+		t.Errorf("an empty record: %q, want nothing carried", bad)
 	}
 }

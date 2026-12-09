@@ -295,6 +295,75 @@ func TestOrg300GateFailsClosed(t *testing.T) {
 	}
 }
 
+// workflowJob returns the text of the job name of a workflow, from its key
+// to the next job key or the end; "" when the workflow has no such job.
+func workflowJob(doc, name string) string {
+	i := strings.Index(doc, "\n  "+name+":\n")
+	if i < 0 {
+		return ""
+	}
+
+	job, lines := doc[i+1:], strings.SplitAfter(doc[i+1:], "\n")
+	end := len(lines[0])
+
+	for _, line := range lines[1:] {
+		// A job key: two spaces, a name, a colon, nothing after it.
+		if key := strings.TrimSuffix(line, "\n"); strings.HasPrefix(key, "  ") && !strings.HasPrefix(key, "   ") &&
+			!strings.HasPrefix(key, "  #") && strings.HasSuffix(key, ":") && !strings.Contains(key, " :") {
+			return job[:end]
+		}
+
+		end += len(line)
+	}
+
+	return job
+}
+
+// pipefailProblem returns what is wrong with the pipefail of bench-org-300:
+// without it, a failed go test behind tee would pass the step. Only the
+// job's own text counts; "" when both piping steps set it.
+func pipefailProblem(doc string) string {
+	if strings.Count(workflowJob(doc, "bench-org-300"), "set -euo pipefail") < 2 {
+		return "the two steps of bench-org-300 that pipe go test into tee need set -euo pipefail"
+	}
+
+	return ""
+}
+
+// TestPipefailCheckStaysInTheJob is the negative control of the pipefail
+// check: pipefail moved out of bench-org-300 into the job after it, or no
+// job bench-org-300 at all, does not pass.
+func TestPipefailCheckStaysInTheJob(t *testing.T) {
+	t.Parallel()
+
+	raw, err := os.ReadFile("../../../.github/workflows/bench.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	doc := string(raw)
+	if p := pipefailProblem(doc); p != "" {
+		t.Fatalf("the workflow as it is: %s", p)
+	}
+
+	next := strings.Index(doc, "\n  concurrency-linux:\n")
+	if next < 0 {
+		t.Fatal("bench.yml has no job concurrency-linux after bench-org-300")
+	}
+
+	moved := strings.ReplaceAll(doc[:next], "set -euo pipefail\n", "") + strings.Replace(doc[next:], "    steps:\n",
+		"    steps:\n      - run: |\n          set -euo pipefail\n          set -euo pipefail\n", 1)
+
+	for name, d := range map[string]string{
+		"pipefail moved to a later job": moved,
+		"no job bench-org-300":          strings.ReplaceAll(doc, "bench-org-300:", "org:"),
+	} {
+		if pipefailProblem(d) == "" {
+			t.Errorf("%s: the check passed", name)
+		}
+	}
+}
+
 // TestBenchWorkflowRunsOrg300 keeps the CI job: the bench workflow runs the
 // benchmark by its exact name, once, and the negative controls of its gate.
 // A benchmark that matches no name reports nothing and passes.
@@ -317,9 +386,8 @@ func TestBenchWorkflowRunsOrg300(t *testing.T) {
 		}
 	}
 
-	// Without pipefail a failed go test behind tee would pass the step.
-	if job := string(raw)[max(strings.Index(string(raw), "\n  bench-org-300:\n"), 0):]; strings.Count(job, "set -euo pipefail") < 2 {
-		t.Error("bench.yml: the two steps of bench-org-300 that pipe go test into tee need set -euo pipefail")
+	if p := pipefailProblem(string(raw)); p != "" {
+		t.Error("bench.yml: " + p)
 	}
 
 	for _, name := range []string{"TestOrg300GateFailsAboveTheBudget", "TestOrg300WaitsAtZeroRemaining", "TestOrg300GateCatchesARequestAtZeroRemaining", "TestOrg300GateFailsClosed"} {
