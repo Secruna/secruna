@@ -26,5 +26,14 @@
 // plugins or skills directory is an empty result, not an error. Nothing that
 // is read is executed.
 //
+// More clients (clients_extra.go). Each path is opened by exact path only and
+// was taken from the vendor page on its line (SourceOf returns the same URL):
+//
+//   - <repo>/.gemini/settings.json, $HOME/.gemini/settings.json: https://github.com/google-gemini/gemini-cli/blob/main/docs/get-started/configuration.md
+//   - <appconfig>/Claude/claude_desktop_config.json (macOS, Windows): https://modelcontextprotocol.io/quickstart/user
+//   - $HOME/.codeium/windsurf/mcp_config.json: https://docs.windsurf.com/windsurf/cascade/mcp
+//   - $HOME/.aws/amazonq/mcp.json, <repo>/.amazonq/mcp.json: https://docs.aws.amazon.com/amazonq/latest/qdeveloper-ug/command-line-mcp-configuration.html
+//   - $HOME/.openclaw/openclaw.json (listed, not read): https://docs.openclaw.ai/gateway/configuration
+//
 // Design notes (private): scan-engine §2 (§2.1 units and scopes, §2.2.1, §2.5 step 9).
 package discover

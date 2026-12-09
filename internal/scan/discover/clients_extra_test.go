@@ -235,3 +235,29 @@ func TestExtraClientSources(t *testing.T) {
 		}
 	}
 }
+
+// TestExtraClientSourcesInDocGo: the package documentation (doc.go) records
+// every more-clients path on the same line as the URL it was taken from, so
+// the discovery table's documentation and SourceOf cannot drift apart.
+func TestExtraClientSourcesInDocGo(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile("doc.go")
+	if err != nil {
+		t.Fatalf("read doc.go: %v", err)
+	}
+	lines := strings.Split(string(b), "\n")
+	for _, s := range extraSources() {
+		paths := slices.Compact(slices.Sorted(slices.Values([]string{s.path.Linux, s.path.Darwin, s.path.Windows})))
+		for _, p := range paths {
+			if p == "" {
+				continue
+			}
+			found := slices.ContainsFunc(lines, func(l string) bool {
+				return strings.Contains(l, p) && strings.Contains(l, s.url)
+			})
+			if !found {
+				t.Errorf("doc.go has no line recording %s with its source %s", p, s.url)
+			}
+		}
+	}
+}
