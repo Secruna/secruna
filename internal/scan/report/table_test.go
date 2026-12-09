@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -505,5 +506,133 @@ func TestTableFailsClosed(t *testing.T) {
 				t.Errorf("%s = %q: RenderTable = %d bytes, %v; want nil, ErrInvalid", member, value, len(out), err)
 			}
 		}
+	}
+}
+
+// TestTableOWASPPerCategory: each ASI category with rules shows its
+// findings and whether it was fully, partly or not assessed; only a
+// category without any rule says "not assessed by Scan". An unknown or
+// absent status never reads as assessed, and the reasons of the rules
+// not assessed are counted.
+func TestTableOWASPPerCategory(t *testing.T) {
+	t.Parallel()
+
+	res := loadResult(t, sampleTableResult)
+	cov := map[string]CoverageEntry{
+		"ASI01": {Status: "assessed", Findings: 1, Rules: []string{"SCN-101"}},
+		"ASI02": {Status: "not_assessed", Findings: 2, Rules: []string{"SCN-102", "SCN-103"}, RulesNotAssessed: []string{"SCN-102", "SCN-103"}},
+		"ASI03": {Status: "partially_assessed", Findings: 1, Rules: []string{"SCN-104"}, RulesNotAssessed: []string{"SCN-104"}},
+		"ASI04": {Status: "bogus", Findings: 0, Rules: []string{"SCN-105"}},
+		"ASI05": {Status: "not_assessed", Findings: 1, RulesNotAssessed: []string{"SCN-106"}},
+		"ASI07": {Status: "not_assessed"},
+		"ASI08": {Status: "not_assessed"},
+		"ASI09": {Status: "assessed", Findings: 0, Rules: []string{"SCN-107"}},
+		"ASI10": {Status: "not_assessed"},
+	}
+
+	raw, err := json.Marshal(cov)
+	if err != nil {
+		t.Fatalf("marshal coverage: %v", err)
+	}
+
+	res.Coverage = raw
+	res.NotAssessed = []schema.NotAssessed{
+		{RuleID: "SCN-102", Unit: "github.com/acme/app", Path: ".vscode/mcp.json", Reason: "input_unparsed"},
+		{RuleID: "SCN-103", Unit: "github.com/acme/app", Path: ".vscode/mcp.json", Reason: "input_unparsed"},
+		{RuleID: "SCN-104", Unit: "github.com/acme/app", Reason: "scope_excluded"},
+	}
+
+	got := renderTable(t, res, TableOptions{Width: 200})
+	want := "OWASP     ASI01 1 · ASI02 2 (not assessed) · ASI03 1 (partial) · ASI04 0 (not assessed) · " +
+		"ASI05 1 (not assessed) · ASI09 0\n" +
+		"          ASI06, ASI07, ASI08, ASI10: not assessed by Scan 0.1\n" +
+		"          Rule checks not assessed: input_unparsed 2 · scope_excluded 1; details: --output md=report.md\n"
+
+	if !strings.Contains(got, want) {
+		t.Errorf("OWASP lines differ; want\n%s\ngot\n%s", want, got)
+	}
+}
+
+// TestTableOWASPAllRulesNotAssessed: when every category with rules was not
+// assessed, the table still says which categories have rules and their
+// findings instead of reading as if Scan had no rule for them.
+func TestTableOWASPAllRulesNotAssessed(t *testing.T) {
+	t.Parallel()
+
+	res := loadResult(t, sampleTableResult)
+	cov := map[string]CoverageEntry{}
+
+	for i := 1; i <= asiCount; i++ {
+		cov[fmt.Sprintf("ASI%02d", i)] = CoverageEntry{Status: "not_assessed", Rules: []string{"SCN-101"}}
+	}
+
+	raw, err := json.Marshal(cov)
+	if err != nil {
+		t.Fatalf("marshal coverage: %v", err)
+	}
+
+	res.Coverage = raw
+	res.NotAssessed = nil
+
+	got := renderTable(t, res, TableOptions{Width: 300})
+	if strings.Contains(got, "not assessed by Scan") {
+		t.Errorf("categories with rules read as without rules:\n%s", got)
+	}
+
+	for _, want := range []string{"ASI01 0 (not assessed)", "ASI10 0 (not assessed)", "Rule checks not assessed: reason not recorded"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output lacks %q:\n%s", want, got)
+		}
+	}
+}
+
+// TestTableUnreadNamesFiles: the files that could not be read are named
+// with the parser's message and a hint, at most ten of them, and their
+// names pass SanitiseTerminal.
+func TestTableUnreadNamesFiles(t *testing.T) {
+	t.Parallel()
+
+	res := loadResult(t, sampleTableResult)
+	res.Diagnostics = []schema.Diagnostic{
+		{Code: "parse_error", Class: "error", Unit: "user", Path: ".codex/config.toml", Line: 3, Message: "hook event is not a list"},
+		{Code: "parse_error", Class: "error", Unit: "user", Path: ".vscode/mcp.json", Message: "value is not valid JSON"},
+		{Code: "parse_error", Class: "error", Unit: "user", Path: ".vscode/mcp.json", Line: 9, Message: "value is not valid JSON"},
+		{Code: "duplicate_key", Class: "warning", Unit: "user", Path: ".mcp.json", Message: "duplicate key"},
+		{Code: "parse_error", Class: "error", Unit: "user", Path: "evil\x1b[2J\u202e.md", Message: "front matter\x07 is not YAML"},
+	}
+
+	got := renderTable(t, res, TableOptions{Width: 100})
+	want := "Unread   3 files could not be read; rules on them are not assessed. Fix them and run again:\n" +
+		"         .codex/config.toml:3   hook event is not a list\n" +
+		"         .vscode/mcp.json   value is not valid JSON\n" +
+		"         evil" + SanitiseTerminal("\x1b[2J\u202e") + ".md   front matter is not YAML\n"
+
+	if !strings.Contains(got, want) {
+		t.Errorf("Unread lines differ; want\n%s\ngot\n%s", want, got)
+	}
+
+	if strings.ContainsAny(got, "\x1b\x07\u202e") {
+		t.Errorf("a control or bidirectional character reached the table:\n%q", got)
+	}
+
+	for i := range 12 {
+		res.Diagnostics = append(res.Diagnostics, schema.Diagnostic{
+			Code: "parse_error", Class: "error", Unit: "user", Path: fmt.Sprintf("skills/s%02d/SKILL.md", i), Message: "front matter is not YAML",
+		})
+	}
+
+	got = renderTable(t, res, TableOptions{Width: 100})
+	for _, want := range []string{
+		"Unread   15 files could not be read",
+		"         skills/s06/SKILL.md   front matter is not YAML\n",
+		"         … 5 more; details: --output md=report.md\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output lacks %q:\n%s", want, got)
+		}
+	}
+
+	if strings.Contains(got, "skills/s07/SKILL.md") {
+		t.Errorf("more than ten unread files are listed:\n%s", got)
 	}
 }

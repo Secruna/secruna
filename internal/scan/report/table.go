@@ -5,6 +5,7 @@ package report
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -206,7 +207,7 @@ func RenderTable(res schema.Result, opts TableOptions) ([]byte, error) {
 
 	hidden := d.summary.Hidden + len(res.Findings) - len(shown)
 	t.add("Summary   "+summaryLine(d.summary, opts.ShowInfo, hidden), findingIndent)
-	t.owasp(d.coverage, d.tool.Version)
+	t.owasp(d.coverage, d.tool.Version, res.NotAssessed, d.run.Complete)
 	t.add("", "")
 
 	details := "Details   "
@@ -277,16 +278,57 @@ func (t *table) scanned(d tableData, diags []schema.Diagnostic) {
 		t.add("Incomplete "+reason, labelIndent)
 	}
 
-	unread := 0
+	t.unread(diags)
+}
+
+// maxUnreadListed is how many unreadable files the table names.
+const maxUnreadListed = 10
+
+// unread names the files with an error diagnostic, once each, with the
+// first message about it; an error without a path counts as one entry.
+func (t *table) unread(diags []schema.Diagnostic) {
+	var entries []string
+
+	seen := map[string]bool{}
 
 	for _, dg := range diags {
-		if dg.Class == "error" {
-			unread++
+		if dg.Class != "error" {
+			continue
 		}
+
+		key := dg.Unit + "\x00" + dg.Path
+		if dg.Path != "" && seen[key] {
+			continue
+		}
+
+		seen[key] = true
+
+		loc := cmp.Or(SanitiseTerminal(dg.Path), "(no path)")
+		if dg.Line > 0 {
+			loc += ":" + strconv.Itoa(dg.Line)
+		}
+
+		if msg := SanitiseTerminal(dg.Message); msg != "" {
+			loc += "   " + msg
+		}
+
+		entries = append(entries, loc)
 	}
 
-	if unread > 0 {
-		t.add("Unread   "+plural(unread, "file", "files")+" could not be read; details: --output md=report.md", labelIndent)
+	if len(entries) == 0 {
+		return
+	}
+
+	t.add("Unread   "+plural(len(entries), "file", "files")+" could not be read; rules on them are not assessed. Fix them and run again:", labelIndent)
+
+	for i, e := range entries {
+		if i == maxUnreadListed {
+			t.add(labelIndent+"… "+strconv.Itoa(len(entries)-maxUnreadListed)+" more; details: --output md=report.md", labelIndent)
+
+			break
+		}
+
+		t.add(labelIndent+e, labelIndent)
 	}
 }
 
@@ -324,35 +366,85 @@ func (t *table) finding(f schema.Finding) {
 	}
 }
 
-func (t *table) owasp(cov map[string]CoverageEntry, version string) {
-	var assessed, notAssessed []string
+// owasp writes the ASI categories: those with rules with their findings and
+// "(partial)" or "(not assessed)", then the categories without any rule,
+// then the reasons of the rule checks not assessed. A category is without
+// rules only when it has no rule, no rule proven by a finding and no
+// finding; an absent or unknown status is never shown as assessed.
+func (t *table) owasp(cov map[string]CoverageEntry, version string, nas []schema.NotAssessed, complete bool) {
+	var withRules, noRules []string
+
+	gap := false
 
 	for i := 1; i <= asiCount; i++ {
 		id := fmt.Sprintf("ASI%02d", i)
 		e := cov[id]
 
+		if len(e.Rules) == 0 && len(e.RulesNotAssessed) == 0 && e.Findings == 0 && e.Status != "assessed" && e.Status != "partially_assessed" {
+			noRules = append(noRules, id)
+
+			continue
+		}
+
 		switch e.Status {
 		case "assessed":
-			assessed = append(assessed, fmt.Sprintf("%s %d", id, e.Findings))
+			withRules = append(withRules, fmt.Sprintf("%s %d", id, e.Findings))
 		case "partially_assessed":
-			assessed = append(assessed, fmt.Sprintf("%s %d (partial)", id, e.Findings))
-		default: // not_assessed, absent or unknown: never shown as assessed
-			notAssessed = append(notAssessed, id)
+			gap = true
+
+			withRules = append(withRules, fmt.Sprintf("%s %d (partial)", id, e.Findings))
+		default: // not_assessed or unknown
+			gap = true
+
+			withRules = append(withRules, fmt.Sprintf("%s %d (not assessed)", id, e.Findings))
 		}
 	}
 
-	line := "OWASP     " + strings.Join(assessed, " · ")
-	if len(notAssessed) > 0 {
-		na := strings.Join(notAssessed, ", ") + ": not assessed by Scan " + majorMinor(SanitiseTerminal(version))
-		if len(assessed) > 0 {
-			t.add(line, findingIndent)
-			line = findingIndent
-		}
-
-		line += na
+	line := "OWASP     "
+	if len(withRules) > 0 {
+		t.add(line+strings.Join(withRules, " · "), findingIndent)
+		line = findingIndent
 	}
 
-	t.add(line, findingIndent)
+	if len(noRules) > 0 {
+		t.add(line+strings.Join(noRules, ", ")+": not assessed by Scan "+majorMinor(SanitiseTerminal(version)), findingIndent)
+	}
+
+	if gap {
+		t.add(findingIndent+"Rule checks not assessed: "+notAssessedReasons(nas, complete)+"; details: --output md=report.md", findingIndent)
+	}
+}
+
+// notAssessedReasons counts the not-assessed entries by reason, in the
+// order of first appearance.
+func notAssessedReasons(nas []schema.NotAssessed, complete bool) string {
+	var order []string
+
+	counts := map[string]int{}
+
+	for _, na := range nas {
+		r := cmp.Or(SanitiseTerminal(na.Reason), "reason not recorded")
+		if counts[r] == 0 {
+			order = append(order, r)
+		}
+
+		counts[r]++
+	}
+
+	parts := make([]string, 0, len(order)+1)
+	for _, r := range order {
+		parts = append(parts, r+" "+strconv.Itoa(counts[r]))
+	}
+
+	if !complete {
+		parts = append(parts, "run incomplete")
+	}
+
+	if len(parts) == 0 {
+		return "reason not recorded"
+	}
+
+	return strings.Join(parts, " · ")
 }
 
 func header(d tableData) string {
