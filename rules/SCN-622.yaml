@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-622
-version: 1
+version: 2
 title: Merge request code fetched before the agent runs in a pipeline it does not configure
 target: gitlab-ci
 priority: should

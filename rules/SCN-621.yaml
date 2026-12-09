@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-621
-version: 1
+version: 2
 title: Agent job reachable from a merge request or trigger pipeline
 target: gitlab-ci
 priority: should
