@@ -10,7 +10,9 @@ below with its network traffic traced and fails on a host that this table does n
 traffic. The organisation-mode row is checked by `TestOrganisationModeContactsOnlyTheConfiguredHost`, which runs
 the organisation-mode client in process against an API simulator; no traced run of the binary covers it. Login/logout caller
 refusals are traced; their Control requests are additionally recorded through an injected transport in
-`TestControlRequestRecording`. That test does not exercise an interactive browser or the OS keychain.
+`TestControlRequestRecording`. That test does not exercise an interactive browser or the OS keychain. The rows of
+the component "`secruna` (Guard, not yet in help)" describe Guard commands that this build runs but does not yet list
+in its help; `ci / egress` discovers commands through the help, so no traced run covers these rows yet.
 
 This pre-alpha CLI has no usage telemetry; `secruna feed update`, `secruna login` (including `--refresh-keys`) and `secruna logout` use the network as documented in PRIVACY.md. <!-- claim: CLM-no-telemetry -->
 
@@ -44,6 +46,13 @@ This pre-alpha CLI has no usage telemetry; `secruna feed update`, `secruna login
 | `secruna` | `secruna guard` | none | — | — |
 | `secruna` | `secruna guard apply` | none | — | — |
 | `secruna` | `secruna guard status` | none | — | — |
+| `secruna` (Guard, not yet in help) | `secruna guard init` | none | — | — |
+| `secruna` (Guard, not yet in help) | `secruna guard validate` | none | — | — |
+| `secruna` (Guard, not yet in help) | `secruna guard test` | none | — | — |
+| `secruna` (Guard, not yet in help) | `secruna guard log` | none | — | — |
+| `secruna` (Guard, not yet in help) | `secruna guard report` | none | — | — |
+| `secruna` (Guard, not yet in help) | `secruna guard explain` | none | — | — |
+| `secruna` (Guard, not yet in help) | `secruna guard doctor` | none on a device that is not enrolled; on an enrolled device the configured Control origin | The Control check, only on an enrolled device (`$SECRUNA_HOME/control/device.json` present): see [Control destinations of an enrolled device](#control-destinations-of-an-enrolled-device). The other checks run the registered hook and each client's `--version` locally | On an enrolled device: `GET /healthz` and a signed `GET /v1/device/membership` |
 | `secruna` | `secruna guard hook` | none | Every hook call of Claude Code, Cursor and Codex on a device that is not enrolled: the local decision path (allow, ask, block, fail closed) contacts nothing. On an enrolled device it contacts the configured Control origin: see [Control destinations of an enrolled device](#control-destinations-of-an-enrolled-device) | — |
 | `secruna` | `secruna version` | none | — | — |
 | `secruna` | `secruna --version` | none | — | — |
@@ -84,7 +93,7 @@ approval action content. The private key remains on the device; requests carry t
 
 Besides `login`, `logout` and `sync`, the commands below contact the configured Control origin on an enrolled
 device (`$SECRUNA_HOME/control/device.json` present). The host table above lists `none` for `guard hook` and
-`scan` because its rows describe a device that is not enrolled; `guard doctor` is not yet in that table.
+`scan` because its rows describe a device that is not enrolled.
 
 | Command | When | Requests |
 |---|---|---|

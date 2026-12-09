@@ -116,6 +116,28 @@ passes to its hook and does not see what a program does after it starts. [What G
 lists its stated limits, and the [capability matrix](docs/guard/capabilities.md), generated from the code, shows
 what each client version supports.
 
+### Guard quick start
+
+This build runs `guard init`, `guard validate` and `guard log` but does not yet list them in `secruna guard --help`.
+The [Guard quick start](docs/guard/quickstart.md) explains each step. Write a starter policy in observe mode,
+validate it, review the changes, install the hooks, check the installation and read the decisions that Guard
+records:
+
+<!-- guard-quick-start:begin -->
+```console
+$ secruna guard init
+$ secruna guard validate
+$ secruna guard apply --dry-run
+$ secruna guard apply
+$ secruna guard status
+$ secruna guard log
+```
+<!-- guard-quick-start:end -->
+
+`guard apply` must be run by a person at an interactive terminal and asks for a typed code. Start a new Claude Code
+session after it so that the client loads the hooks. [Privacy](PRIVACY.md) lists the hosts each of these commands
+contacts.
+
 ## Windows support
 
 Windows 10 22H2 and later and Windows 11 (x86_64) are tier 2 for Scan v0.1 (NFR-0.3, NFR-1.5). The Windows job of
