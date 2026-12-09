@@ -33,11 +33,14 @@ const (
 	refSourceRelayVar = "relay_variable"
 )
 
-// gitlabMRVariables name the source branch or commit of a merge request or
-// an external pull request.
+// gitlabMRVariables name the source branch, commit, ref or project of a
+// merge request or an external pull request. CI_MERGE_REQUEST_REF_PATH
+// holds refs/merge-requests/<iid>/head; CI_MERGE_REQUEST_SOURCE_PROJECT_URL
+// is the fork itself.
 var gitlabMRVariables = []string{ //nolint:gochecknoglobals // immutable table
 	"CI_MERGE_REQUEST_SOURCE_BRANCH_NAME", "CI_MERGE_REQUEST_SOURCE_BRANCH_SHA",
-	"CI_EXTERNAL_PULL_REQUEST_SOURCE_BRANCH_NAME",
+	"CI_MERGE_REQUEST_REF_PATH", "CI_MERGE_REQUEST_SOURCE_PROJECT_URL",
+	"CI_EXTERNAL_PULL_REQUEST_SOURCE_BRANCH_NAME", "CI_EXTERNAL_PULL_REQUEST_SOURCE_BRANCH_SHA",
 }
 
 // gitlabModelKeys are variables that hold the model credential; a job

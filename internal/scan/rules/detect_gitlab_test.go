@@ -5,6 +5,8 @@ package rules_test
 
 import (
 	"fmt"
+	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -214,6 +216,34 @@ func TestGitLabFetchCases(t *testing.T) {
 			want: []string{glPath + `:4 job=mention agent=claude sources=not_assessed relayed=true fetch_command=git clone --branch "$AI_FLOW_CONTEXT" https://gitlab.example.com/acme/app.git work ref_expression=$AI_FLOW_CONTEXT checkout_dir=null`},
 		},
 		{
+			name: "merge request ref path fetched and checked out",
+			file: `review:
+  script:
+    - git fetch origin "$CI_MERGE_REQUEST_REF_PATH"
+    - git checkout FETCH_HEAD
+    - claude -p "review"
+`,
+			want: []string{glPath + `:5 job=review agent=claude sources=not_assessed relayed=false fetch_command=git fetch origin "$CI_MERGE_REQUEST_REF_PATH" ref_expression=$CI_MERGE_REQUEST_REF_PATH checkout_dir=null`},
+		},
+		{
+			name: "source project of a fork cloned into the agent's directory",
+			file: `review:
+  script:
+    - git clone "$CI_MERGE_REQUEST_SOURCE_PROJECT_URL" fork && cd fork
+    - claude -p "review"
+`,
+			want: []string{glPath + `:4 job=review agent=claude sources=not_assessed relayed=false fetch_command=git clone "$CI_MERGE_REQUEST_SOURCE_PROJECT_URL" fork ref_expression=$CI_MERGE_REQUEST_SOURCE_PROJECT_URL checkout_dir=null`},
+		},
+		{
+			name: "external pull request commit checked out",
+			file: `review:
+  script:
+    - git checkout "$CI_EXTERNAL_PULL_REQUEST_SOURCE_BRANCH_SHA"
+    - codex exec "review"
+`,
+			want: []string{glPath + `:4 job=review agent=codex sources=not_assessed relayed=false fetch_command=git checkout "$CI_EXTERNAL_PULL_REQUEST_SOURCE_BRANCH_SHA" ref_expression=$CI_EXTERNAL_PULL_REQUEST_SOURCE_BRANCH_SHA checkout_dir=null`},
+		},
+		{
 			name: "after_script is a new shell in the project directory",
 			file: `review:
   script:
@@ -292,5 +322,57 @@ func TestGitLabDetectorsIgnoreOtherPlatforms(t *testing.T) {
 	}
 	if !slices.Contains(rules.BuiltinDetectors().Names(), rules.GitLabUntrustedFetch{}.Name()) {
 		t.Error("gitlab_untrusted_fetch is not registered")
+	}
+}
+
+// TestGitLabEvidenceIsTheCatalogueEntry: every hit of SCN-621 and SCN-622
+// carries exactly the evidence fields of its catalogue entry, and the rule
+// file declares exactly those fields (scan-rules-catalogue SCN-621, SCN-622,
+// field "Evidence"; FR-2.20).
+func TestGitLabEvidenceIsTheCatalogueEntry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		id   string
+		d    rules.Detector
+		file string
+		keys []string // the catalogue entry's Evidence field, in its order
+	}{
+		{"SCN-621", rules.GitLabAgentExposure{}, `review:
+  only: [merge_requests]
+  script:
+    - claude -p "review"
+`, []string{
+			"file", "job", "sources", "agent", "relayed", "relay_variables", "fork_gate", "id_tokens", "secrets",
+			"variables_referenced", "settings_variables", "fork_pipelines_in_parent", "relay_gate",
+		}},
+		{"SCN-622", rules.GitLabUntrustedFetch{}, `review:
+  script:
+    - git fetch origin refs/merge-requests/7/head
+    - git checkout FETCH_HEAD
+    - claude -p "review"
+`, []string{"file", "job", "sources", "relayed", "fetch_command", "ref_expression", "checkout_dir", "agent", "relay_gate"}},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			t.Parallel()
+			want := slices.Sorted(slices.Values(tc.keys))
+			out, err := tc.d.Detect(t.Context(), gitlabInput(t, tc.id, tc.file))
+			if err != nil || len(out.Hits) != 1 {
+				t.Fatalf("Detect = %+v, %v; want one hit", out, err)
+			}
+			if got := slices.Sorted(maps.Keys(out.Hits[0].Evidence)); !slices.Equal(got, want) {
+				t.Errorf("hit evidence = %v, want %v", got, want)
+			}
+			data, err := os.ReadFile("../../../rules/" + tc.id + ".yaml")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := rules.Parse(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := slices.Sorted(maps.Keys(r.Report.Evidence)); !slices.Equal(got, want) {
+				t.Errorf("rule evidence = %v, want %v", got, want)
+			}
+		})
 	}
 }

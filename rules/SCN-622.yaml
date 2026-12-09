@@ -22,9 +22,11 @@ requires:
 description:
   checks: >-
     A job of .gitlab-ci.yml runs git fetch, git checkout, git switch, git reset, git pull or git clone with
-    refs/merge-requests/<iid>/head, $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME, $CI_MERGE_REQUEST_SOURCE_BRANCH_SHA,
-    $CI_EXTERNAL_PULL_REQUEST_SOURCE_BRANCH_NAME, or a value read from TRIGGER_PAYLOAD or an AI_FLOW_*
-    variable, into the directory in which an agent CLI of the same job is started later.
+    refs/merge-requests/<iid>/head, $CI_MERGE_REQUEST_REF_PATH, $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME,
+    $CI_MERGE_REQUEST_SOURCE_BRANCH_SHA, $CI_MERGE_REQUEST_SOURCE_PROJECT_URL,
+    $CI_EXTERNAL_PULL_REQUEST_SOURCE_BRANCH_NAME, $CI_EXTERNAL_PULL_REQUEST_SOURCE_BRANCH_SHA, or a value read
+    from TRIGGER_PAYLOAD or an AI_FLOW_* variable, into the directory in which an agent CLI of the same job is
+    started later.
   rationale: >-
     In a push, schedule, web, api or trigger pipeline the configuration is that of the ref a member or a
     relay chose. Fetching a merge request's files into the agent's directory loads the contributor's agent

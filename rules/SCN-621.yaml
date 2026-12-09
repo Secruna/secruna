@@ -20,14 +20,14 @@ severity:
     - id: fork-gate
       when: { evidence: /fork_gate, equals: true }
       severity: medium
-      note: "A condition on the merge request's source project keeps fork merge requests out; only members reach the job."
+      note: "A rule of the job or the pipeline names the merge request's source project (CI_MERGE_REQUEST_SOURCE_PROJECT_*). Scan does not evaluate that condition: only if it keeps fork merge requests out do only members reach the job, so check that it does."
 requires:
   inputs: [local_filesystem]
 description:
   checks: >-
     A job of .gitlab-ci.yml whose script, before_script or after_script calls an agent CLI and that merge
     request pipelines reach (its rules, only, except or workflow rules name merge requests), or that reads
-    text a webhook or bot relayed (TRIGGER_PAYLOAD, AI_FLOW_INPUT, AI_FLOW_CONTEXT or AI_FLOW_EVENT). An
+    text a webhook or bot relayed (TRIGGER_PAYLOAD or any variable whose name starts with AI_FLOW_). An
     agent job whose pipeline sources Scan cannot derive from the file is reported as not assessed.
   rationale: >-
     A merge request pipeline of a fork can run in the parent project with the parent's unprotected
