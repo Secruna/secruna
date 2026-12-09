@@ -1,20 +1,27 @@
 # Fresh-machine install matrix (NFR-0.4, NFR-0.3; sdl.md §6 item 15). Governance path.
-# On five GitHub-hosted runners, the quick start of each channel that applies: the release archive
-# with its cosign and SHA-256 verification (all five), npm (all five), the Homebrew cask (macOS); then
+# On five GitHub-hosted runners, the quick start of each channel that applies: the release installer
+# install-ci.sh, which checks the SHA-256 of the archive itself (all five; Windows in Git Bash), npm
+# (all five), the Homebrew cask (macOS); then
 # `secruna version` and `secruna scan` of testdata/fixtures/sample-repo with the network cut
 # (Linux: unshare --net; macOS: sandbox-exec; Windows: not cut); the archive and cask binaries run
 # with an empty environment and an empty PATH. Each channel's quick start is timed, and all channels
 # of a platform together must finish in under 300 s. The job `table` writes the table of the release
 # notes. A caller that tests a draft release passes the secret `draft_token`.
 #
-# Input `version`: `snapshot` (default) builds a GoReleaser snapshot on the runner and signs its
-# checksums.txt with a throwaway cosign key; `vX.Y.Z` downloads that release (draft or published)
-# and verifies the keyless signature of the reusable signing workflow. Either way the files are served from
-# http://127.0.0.1:8480 on the runner and the quick start downloads them from there.
-# Negative controls in every cell: a tampered archive (refused by the SHA-256 check) and a
-# checksums.txt changed after signing (refused by cosign), (Linux, macOS) the local server must be
-# unreachable under the network cut, the empty environment must hide the caller's variables, and the
-# cell time must refuse 300 s, a missing channel and an unreadable time.
+# Input `version`: `snapshot` (default) builds a GoReleaser snapshot on the runner, signs its
+# checksums.txt with a throwaway cosign key, renders install-ci.sh with tools/gen/installci (which
+# verifies that signature first) and signs install-ci.sh with the same key; `vX.Y.Z` downloads that
+# release (draft or published), renders install-ci.sh from its checksums.txt (keyless signature of the
+# reusable signing workflow) to prove the generator accepts it, and verifies the keyless signature of
+# the published install-ci.sh. Either way the files are served from http://127.0.0.1:8480 on the
+# runner, the quick start downloads install-ci.sh from there, and install-ci.sh downloads the archive
+# from https://127.0.0.1:8443 (its test hook SECRUNA_CI_INSTALL_TEST; a self-signed certificate).
+# Negative controls in every cell: a tampered archive (refused by install-ci.sh's SHA-256 check), a
+# checksums.txt changed after signing (refused by the generator: no install-ci.sh is rendered), an
+# install-ci.sh changed after signing (refused by cosign, the command of "Verifying a release"),
+# (Linux, macOS) the local server must be unreachable under the network cut, the empty environment
+# must hide the caller's variables, and the cell time must refuse 300 s, a missing channel and an
+# unreadable time.
 # Owner procedure and known gaps: the owner's release procedure (private), section "The install matrix".
 # STATUS: local only; nothing has run on a hosted runner.
 name: install-matrix
@@ -54,8 +61,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Linux x86_64 on ubuntu-24.04, like arm64: the Docker of ubuntu-26.04 (ubuntu-latest since
+        # 2026-12) refuses the image build's rewrite-timestamp=true ("conflicts with unpack").
         include:
-          - { key: linux_x64, platform: linux x86_64, runner: ubuntu-latest, goos: linux, goarch: amd64, ext: tar.gz, npm: linux-x64, offline: unshare --net }
+          - { key: linux_x64, platform: linux x86_64, runner: ubuntu-24.04, goos: linux, goarch: amd64, ext: tar.gz, npm: linux-x64, offline: unshare --net }
           - { key: linux_arm64, platform: linux arm64, runner: ubuntu-24.04-arm, goos: linux, goarch: arm64, ext: tar.gz, npm: linux-arm64, offline: unshare --net }
           - { key: macos_arm64, platform: macOS arm64, runner: macos-latest, goos: darwin, goarch: arm64, ext: tar.gz, npm: darwin-arm64, offline: sandbox-exec }
           - { key: macos_x64, platform: macOS x86_64, runner: macos-15-intel, goos: darwin, goarch: amd64, ext: tar.gz, npm: darwin-x64, offline: sandbox-exec }
@@ -109,8 +118,8 @@ jobs:
             echo "::error::version must be snapshot or vX.Y.Z"; exit 2
           fi
           { echo "QS_MODE=$mode"; echo "QS_EXE=$exe"; echo "QS_COSIGN=$GITHUB_WORKSPACE/bin/cosign$exe"
-            echo "QS_SERVE=$RUNNER_TEMP/serve"; echo "QS_SAMPLE=$RUNNER_TEMP/sample"; } >> "$GITHUB_ENV"
-      - name: "Harness: build the snapshot and sign checksums.txt with a throwaway key"
+            echo "QS_SERVE=$RUNNER_TEMP/serve"; echo "QS_SAMPLE=$RUNNER_TEMP/sample"; echo "QS_TLS=$RUNNER_TEMP/tls"; } >> "$GITHUB_ENV"
+      - name: "Harness: build the snapshot, sign checksums.txt with a throwaway key, render and sign install-ci.sh"
         if: env.QS_MODE == 'snapshot'
         run: |
           set -euo pipefail
@@ -121,8 +130,13 @@ jobs:
           cp dist/release/homebrew/Casks/secruna.rb "$RUNNER_TEMP/secruna.rb"
           (cd "$RUNNER_TEMP" && COSIGN_PASSWORD='' "$QS_COSIGN" generate-key-pair)
           COSIGN_PASSWORD='' "$QS_COSIGN" sign-blob --yes --key "$RUNNER_TEMP/cosign.key" \
+            --tlog-upload=false --use-signing-config=false --new-bundle-format=false \
+            --output-signature "$QS_SERVE/checksums.txt.sig" "$QS_SERVE/checksums.txt"
+          # As the release does: the generator verifies the signature of checksums.txt, then embeds it.
+          go run ./tools/gen/installci --release "$QS_SERVE" --cosign "$QS_COSIGN" --key "$RUNNER_TEMP/cosign.pub"
+          COSIGN_PASSWORD='' "$QS_COSIGN" sign-blob --yes --key "$RUNNER_TEMP/cosign.key" \
             --tlog-upload=false --use-signing-config=false \
-            --bundle "$QS_SERVE/checksums.txt.sigstore.json" "$QS_SERVE/checksums.txt"
+            --bundle "$QS_SERVE/install-ci.sh.sigstore.json" "$QS_SERVE/install-ci.sh"
       - name: "Harness: download the release (draft or published)"
         if: env.QS_MODE == 'release'
         env:
@@ -133,15 +147,23 @@ jobs:
           set -euo pipefail
           gh release download "$INPUT_VERSION" --repo "$GITHUB_REPOSITORY" --dir "$QS_SERVE" \
             --pattern 'secruna_*.tar.gz' --pattern 'secruna_*.zip' --pattern checksums.txt \
-            --pattern checksums.txt.sigstore.json --pattern secruna.rb
+            --pattern checksums.txt.sigstore.json --pattern install-ci.sh --pattern install-ci.sh.sigstore.json \
+            --pattern secruna.rb
           mv "$QS_SERVE/secruna.rb" "$RUNNER_TEMP/secruna.rb"
-      - name: "Harness: npm tarballs, the cask pointed at the local server, the sample repository, the server"
+          # The generator accepts this release's checksums.txt (keyless signature at the tag); the
+          # published install-ci.sh is checked by its own signature below.
+          mkdir -p "$RUNNER_TEMP/rendered"
+          go run ./tools/gen/installci --release "$QS_SERVE" --cosign "$QS_COSIGN" --out "$RUNNER_TEMP/rendered/install-ci.sh"
+      - name: "Harness: npm tarballs, the cask pointed at the local server, the sample repository, the servers"
         run: |
           set -euo pipefail
           version=$(ls "$QS_SERVE" | sed -n 's/^secruna_\(.*\)_linux_amd64\.tar\.gz$/\1/p')
           test -n "$version"
           [ "$QS_MODE" = snapshot ] || test "v$version" = "$INPUT_VERSION"
           { echo "QS_VERSION=$version"; echo "QS_ARCHIVE=secruna_${version}_${QS_GOOS}_${QS_GOARCH}.$QS_EXT"; } >> "$GITHUB_ENV"
+          # The release download layout (BASE/vVERSION/FILE) for install-ci.sh and the archives.
+          mkdir -p "$QS_SERVE/v$version"
+          cp "$QS_SERVE"/secruna_*.tar.gz "$QS_SERVE"/secruna_*.zip "$QS_SERVE/install-ci.sh" "$QS_SERVE/v$version/"
           go run ./tools/gen/npm -dist "$QS_SERVE" -version "$version" -out "$RUNNER_TEMP/npm"
           npm_config_cache="$RUNNER_TEMP/.npm-pack" npm pack --ignore-scripts --silent --pack-destination "$QS_SERVE" \
             "$RUNNER_TEMP/npm/cli" "$RUNNER_TEMP/npm/cli-$QS_NPM"
@@ -155,46 +177,52 @@ jobs:
           git init -q "$QS_SAMPLE"
           py=python3; command -v python3 > /dev/null 2>&1 || py=python
           nohup "$py" -I -m http.server 8480 --bind 127.0.0.1 --directory "$QS_SERVE" > "$RUNNER_TEMP/server.log" 2>&1 &
-          for _ in $(seq 1 50); do curl -fsS -o /dev/null "$QS_BASE/checksums.txt" && exit 0; sleep 0.2; done
-          cat "$RUNNER_TEMP/server.log"; exit 1
+          # install-ci.sh downloads only over HTTPS: the same directory on 8443, self-signed.
+          mkdir -p "$QS_TLS"
+          printf '[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=127.0.0.1\n[ext]\nsubjectAltName=IP:127.0.0.1\nbasicConstraints=critical,CA:true\n' > "$QS_TLS/cert.cnf"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -config "$QS_TLS/cert.cnf" \
+            -keyout "$QS_TLS/key.pem" -out "$QS_TLS/cert.pem" 2> /dev/null
+          printf '%s\n' 'import functools, http.server, ssl, sys' \
+            'root, cert, key = sys.argv[1:4]' \
+            'srv = http.server.ThreadingHTTPServer(("127.0.0.1", 8443), functools.partial(http.server.SimpleHTTPRequestHandler, directory=root))' \
+            'ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(cert, key)' \
+            'srv.socket = ctx.wrap_socket(srv.socket, server_side=True); srv.serve_forever()' > "$QS_TLS/server.py"
+          nohup "$py" -I "$QS_TLS/server.py" "$QS_SERVE" "$QS_TLS/cert.pem" "$QS_TLS/key.pem" > "$RUNNER_TEMP/tls-server.log" 2>&1 &
+          for _ in $(seq 1 50); do
+            if curl -fsS -o /dev/null "$QS_BASE/v$version/install-ci.sh" \
+              && curl -fsS --cacert "$QS_TLS/cert.pem" -o /dev/null "https://127.0.0.1:8443/v$version/install-ci.sh"; then exit 0; fi
+            sleep 0.2
+          done
+          cat "$RUNNER_TEMP/server.log" "$RUNNER_TEMP/tls-server.log"; exit 1
       - name: The quick start, as functions for the steps below
         run: |
           # QS-BEGIN
           cat > "$RUNNER_TEMP/qs.sh" << 'QS'
           set -euo pipefail
           say() { printf 'install-matrix: %s\n' "$*"; }
-          sha256_check() { if command -v sha256sum > /dev/null 2>&1; then sha256sum -c "$1"; else shasum -a 256 -c "$1"; fi; }
-          # verify_sig DIR: cosign checks the signature of DIR/checksums.txt.
-          verify_sig() {
+          # verify_installer DIR: cosign checks the signature of DIR/install-ci.sh (the release command
+          # is the one of "Verifying a release" in README.md).
+          verify_installer() {
             if [ "$QS_MODE" = snapshot ]; then
               "$QS_COSIGN" verify-blob --key "$RUNNER_TEMP/cosign.pub" --insecure-ignore-tlog=true \
-                --bundle "$1/checksums.txt.sigstore.json" "$1/checksums.txt"
+                --bundle "$1/install-ci.sh.sigstore.json" "$1/install-ci.sh"
             else
-              "$QS_COSIGN" verify-blob --bundle "$1/checksums.txt.sigstore.json" \
+              "$QS_COSIGN" verify-blob --bundle "$1/install-ci.sh.sigstore.json" \
                 --certificate-identity-regexp '^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$' \
                 --certificate-github-workflow-repository Secruna/secruna \
-                --certificate-oidc-issuer https://token.actions.githubusercontent.com "$1/checksums.txt"
+                --certificate-oidc-issuer https://token.actions.githubusercontent.com "$1/install-ci.sh"
             fi
           }
-          # install_archive BASE DIR: download, verify, extract; sets QS_BIN.
-          # Returns 2 download, 3 signature, 4 checksum, 5 extraction.
+          # install_archive BASE DIR: download install-ci.sh from BASE and run it in DIR; it downloads
+          # the archive from SECRUNA_DOWNLOAD_BASE, checks its SHA-256 and extracts secruna. Sets QS_BIN.
+          # Returns 2 download, 4 refused by install-ci.sh.
           install_archive() {
-            local base=$1 dir=$2 f
-            rm -rf "$dir"; mkdir -p "$dir/bin" || return 2
-            for f in checksums.txt checksums.txt.sigstore.json "$QS_ARCHIVE"; do
-              curl -fsSL -o "$dir/$f" "$base/$f" || return 2
-            done
-            verify_sig "$dir" || { say "the signature of checksums.txt does not verify"; return 3; }
-            awk -v f="$QS_ARCHIVE" '$2 == f' "$dir/checksums.txt" > "$dir/one.txt" || return 4
-            [ "$(grep -c . "$dir/one.txt")" -eq 1 ] || { say "checksums.txt has no single line for $QS_ARCHIVE"; return 4; }
-            (cd "$dir" && sha256_check one.txt) || { say "the SHA-256 of $QS_ARCHIVE does not match"; return 4; }
-            if [ "$QS_EXT" = zip ]; then
-              QS_ZIP="$dir/$QS_ARCHIVE" QS_TO="$dir/bin" pwsh -NoProfile -Command 'Expand-Archive -LiteralPath $env:QS_ZIP -DestinationPath $env:QS_TO' || return 5
-            else
-              tar -xzf "$dir/$QS_ARCHIVE" -C "$dir/bin" || return 5
-            fi
-            QS_BIN="$dir/bin/secruna$QS_EXE"
-            [ -f "$QS_BIN" ] || return 5
+            local base=$1 dir=$2
+            rm -rf "$dir"; mkdir -p "$dir" || return 2
+            (cd "$dir" && curl -fsSLO "$base/v$QS_VERSION/install-ci.sh") || return 2
+            (cd "$dir" && sh install-ci.sh) || { say "install-ci.sh refused to install"; return 4; }
+            QS_BIN="$dir/.secruna/bin/secruna$QS_EXE"
+            [ -f "$QS_BIN" ] || return 4
           }
           # offline CMD...: run CMD with the network cut (Linux, macOS) or as is (Windows).
           offline() {
@@ -220,15 +248,16 @@ jobs:
             say "secruna version: $out"
             case $out in "secruna $QS_VERSION "*) ;; *) say "want 'secruna $QS_VERSION ...'"; return 1 ;; esac
           }
-          # scan_sample CHANNEL CMD...: offline scan of the sample repository; exit 1 and SCN-601 in both reports.
+          # scan_sample CHANNEL CMD...: offline scan of the sample repository; exit 1 and SCN-601 in the
+          # report (standard output is not a terminal: Markdown).
           scan_sample() {
             local out=$RUNNER_TEMP/report-$1 code=0; shift
             rm -rf "$out"; mkdir -p "$out"
-            offline "$@" scan --quiet --deterministic --output "md=$out/report.md" --output "json=$out/report.json" "$QS_SAMPLE" || code=$?
+            offline "$@" scan "$QS_SAMPLE" > "$out/report.md" || code=$?
             QS_SCAN_EXIT=$code
             say "secruna scan (sample repository, network: $QS_OFFLINE): exit $code"
             [ "$code" -eq 1 ] || { say "want exit 1 (findings at high or above)"; return 1; }
-            grep -q SCN-601 "$out/report.json" && grep -q SCN-601 "$out/report.md" || { say "a report does not name SCN-601"; return 1; }
+            grep -q SCN-601 "$out/report.md" || { say "the report does not name SCN-601"; return 1; }
           }
           # finish CHANNEL T0 T1 T2 (start, installed, scanned; epoch seconds): print the times, add
           # the row and record the channel's seconds for cell_time. Reads no clock.
@@ -254,22 +283,51 @@ jobs:
           }
           QS
           # QS-END
-      - name: Negative controls (tampered archive, unsigned checksums, network cut)
+      - name: "Verifying a release: the signature of install-ci.sh"
+        run: |
+          . "$RUNNER_TEMP/qs.sh"
+          verify_installer "$QS_SERVE"
+      - name: Negative controls (tampered archive, changed checksums, changed installer, network cut)
+        env:
+          SECRUNA_CI_INSTALL_TEST: "1"
+          CURL_CA_BUNDLE: ${{ runner.temp }}/tls/cert.pem
         run: |
           . "$RUNNER_TEMP/qs.sh"
           neg=$QS_SERVE/negative
-          mkdir -p "$neg/archive" "$neg/signature"
-          cp "$QS_SERVE/checksums.txt" "$QS_SERVE/checksums.txt.sigstore.json" "$QS_SERVE/$QS_ARCHIVE" "$neg/archive/"
-          printf 'x' >> "$neg/archive/$QS_ARCHIVE"
-          code=0; install_archive "$QS_BASE/negative/archive" "$RUNNER_TEMP/neg-archive" || code=$?
-          [ "$code" -eq 4 ] || { say "NEGATIVE CONTROL: a tampered archive gave $code, want 4 (checksum)"; exit 1; }
-          say "negative control: the tampered archive was refused by the checksum"
-          cp "$QS_SERVE/checksums.txt.sigstore.json" "$neg/archive/$QS_ARCHIVE" "$neg/signature/"
-          sum=$(cd "$neg/signature" && { sha256sum "$QS_ARCHIVE" 2> /dev/null || shasum -a 256 "$QS_ARCHIVE"; } | cut -d' ' -f1)
+          mkdir -p "$neg/archive/v$QS_VERSION" "$neg/signature" "$neg/installer"
+          cp "$QS_SERVE/install-ci.sh" "$QS_SERVE/$QS_ARCHIVE" "$neg/archive/v$QS_VERSION/"
+          printf 'x' >> "$neg/archive/v$QS_VERSION/$QS_ARCHIVE"
+          code=0
+          (export SECRUNA_DOWNLOAD_BASE=https://127.0.0.1:8443/negative/archive
+            install_archive "$QS_BASE/negative/archive" "$RUNNER_TEMP/neg-archive") 2> "$RUNNER_TEMP/neg-archive.log" || code=$?
+          cat "$RUNNER_TEMP/neg-archive.log"
+          [ "$code" -eq 4 ] && grep -q 'checksum mismatch' "$RUNNER_TEMP/neg-archive.log" \
+            || { say "NEGATIVE CONTROL: a tampered archive gave $code, want 4 (install-ci.sh: checksum mismatch)"; exit 1; }
+          if [ -e "$RUNNER_TEMP/neg-archive/.secruna/bin/secruna$QS_EXE" ]; then say "NEGATIVE CONTROL: the tampered archive was installed"; exit 1; fi
+          say "negative control: install-ci.sh refused the tampered archive by its SHA-256"
+          # checksums.txt changed after signing (the line of this archive names the tampered one):
+          # the generator must refuse it and render nothing.
+          sum=$(cd "$neg/archive/v$QS_VERSION" && { sha256sum "$QS_ARCHIVE" 2> /dev/null || shasum -a 256 "$QS_ARCHIVE"; } | cut -d' ' -f1)
           awk -v f="$QS_ARCHIVE" -v s="$sum" '$2 == f { $1 = s; print $1 "  " $2; next } { print }' "$QS_SERVE/checksums.txt" > "$neg/signature/checksums.txt"
-          code=0; install_archive "$QS_BASE/negative/signature" "$RUNNER_TEMP/neg-signature" || code=$?
-          [ "$code" -eq 3 ] || { say "NEGATIVE CONTROL: a changed checksums.txt gave $code, want 3 (signature)"; exit 1; }
-          say "negative control: the changed checksums.txt was refused by cosign"
+          if cmp -s "$QS_SERVE/checksums.txt" "$neg/signature/checksums.txt"; then say "NEGATIVE CONTROL: checksums.txt did not change"; exit 1; fi
+          key=()
+          if [ "$QS_MODE" = snapshot ]; then
+            cp "$QS_SERVE/checksums.txt.sig" "$neg/signature/"; key=(--key "$RUNNER_TEMP/cosign.pub")
+          else
+            cp "$QS_SERVE/checksums.txt.sigstore.json" "$neg/signature/"
+          fi
+          code=0
+          go run ./tools/gen/installci --release "$neg/signature" --cosign "$QS_COSIGN" "${key[@]}" \
+            --out "$neg/signature/install-ci.sh" 2> "$RUNNER_TEMP/neg-signature.log" || code=$?
+          cat "$RUNNER_TEMP/neg-signature.log"
+          [ "$code" -ne 0 ] && grep -q 'signature does not verify' "$RUNNER_TEMP/neg-signature.log" && [ ! -e "$neg/signature/install-ci.sh" ] \
+            || { say "NEGATIVE CONTROL: a changed checksums.txt gave $code, want a refusal of the signature and no install-ci.sh"; exit 1; }
+          say "negative control: the generator refused the changed checksums.txt"
+          # install-ci.sh changed after signing: the verification of "Verifying a release" must refuse it.
+          cp "$QS_SERVE/install-ci.sh" "$QS_SERVE/install-ci.sh.sigstore.json" "$neg/installer/"
+          printf 'echo changed\n' >> "$neg/installer/install-ci.sh"
+          if verify_installer "$neg/installer"; then say "NEGATIVE CONTROL: a changed install-ci.sh verified"; exit 1; fi
+          say "negative control: cosign refused the changed install-ci.sh"
           if [ "$QS_OFFLINE" != "not cut" ]; then
             # The wrapper must run a command at all; otherwise the curl below fails for the wrong reason.
             offline sh -c 'exit 0' || { say "NEGATIVE CONTROL: $QS_OFFLINE does not run a command"; exit 1; }
@@ -279,10 +337,13 @@ jobs:
             say "negative control: no network under $QS_OFFLINE"
           fi
           # The empty environment: the probe must see a variable of the caller without it, and not with it.
-          QS_LEAK=1 /usr/bin/env | grep -q '^QS_LEAK=' || { say "NEGATIVE CONTROL: the probe does not see the caller's environment"; exit 1; }
+          # Captured first: `env | grep -q` fails under pipefail when grep exits before env has written.
+          seen=$(QS_LEAK=1 /usr/bin/env)
+          case $'\n'$seen in *$'\n'QS_LEAK=*) ;; *) say "NEGATIVE CONTROL: the probe does not see the caller's environment"; exit 1 ;; esac
           probe=$(QS_LEAK=1 "${QS_BARE[@]}" /usr/bin/env) || { say "NEGATIVE CONTROL: the empty environment does not run a program"; exit 1; }
-          if printf '%s\n' "$probe" | grep -q '^QS_LEAK='; then say "NEGATIVE CONTROL: a variable of the caller reaches the program"; exit 1; fi
-          if [ "$RUNNER_OS" != Windows ] && ! printf '%s\n' "$probe" | grep -qx "PATH=$RUNNER_TEMP/empty-path"; then
+          case $'\n'$probe in *$'\n'QS_LEAK=*) say "NEGATIVE CONTROL: a variable of the caller reaches the program"; exit 1 ;; esac
+          case $'\n'$probe$'\n' in *$'\n'"PATH=$RUNNER_TEMP/empty-path"$'\n'*) path_ok=1 ;; *) path_ok=0 ;; esac
+          if [ "$RUNNER_OS" != Windows ] && [ "$path_ok" = 0 ]; then
             say "NEGATIVE CONTROL: the program sees another PATH than the empty directory"; exit 1
           fi
           say "negative control: the empty environment hides the caller's variables and PATH"
@@ -298,7 +359,11 @@ jobs:
             if cell "$bad"; then say "NEGATIVE CONTROL: the cell time accepted: $bad"; exit 1; fi
           done
           say "negative control: the cell time refuses 300 s, a missing channel and an unreadable time"
-      - name: "Quick start: release archive (cosign, SHA-256, extract)"
+      - name: "Quick start: release installer (install-ci.sh: SHA-256, extract)"
+        env:
+          SECRUNA_CI_INSTALL_TEST: "1"
+          SECRUNA_DOWNLOAD_BASE: https://127.0.0.1:8443
+          CURL_CA_BUNDLE: ${{ runner.temp }}/tls/cert.pem
         run: |
           . "$RUNNER_TEMP/qs.sh"
           t0=$(date +%s)
@@ -331,6 +396,9 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           . "$RUNNER_TEMP/qs.sh"
+          # A person's `brew install` updates Homebrew first; the runner image's Homebrew can be older
+          # than the cask GoReleaser writes (macos-15-intel: `zap :not_required`). Not timed.
+          brew update --quiet
           brew tap-new --no-git secruna/matrix
           tap=$(brew --repository secruna/matrix)
           mkdir -p "$tap/Casks"

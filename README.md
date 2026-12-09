@@ -27,10 +27,9 @@ the sources listed in What Scan cannot see.
 
 ## Quick start
 
-On Linux x86_64 with `curl`, [cosign](https://github.com/sigstore/cosign) and `sha256sum`, in an empty directory,
-for the release `VERSION`:
+On Linux or macOS (x86_64 or arm64) with `curl`, in the directory to scan, for the release `VERSION`:
 
-These commands are the sequence that the install matrix runs for the release archive. <!-- claim: CLM-quick-start-is-install-matrix -->
+These commands are the sequence that the install matrix runs for the release installer. <!-- claim: CLM-quick-start-is-install-matrix -->
 <!-- claim: CLM-install-matrix-time-limit -->
 The install matrix (`.github/workflows/install-matrix.yml`) runs them on five platforms and fails a platform whose
 installation and scan take 300 seconds or more; it has not yet run on a hosted runner.
@@ -38,33 +37,27 @@ installation and scan take 300 seconds or more; it has not yet run on a hosted r
 <!-- quick-start:begin -->
 ```sh
 VERSION=0.1.1
-ARCHIVE=secruna_${VERSION}_linux_amd64.tar.gz
-BASE=https://github.com/secruna/secruna/releases/download/v${VERSION}
-mkdir -p bin
-for f in checksums.txt checksums.txt.sigstore.json "$ARCHIVE"; do curl -fsSL -o "$f" "$BASE/$f"; done
-cosign verify-blob --bundle checksums.txt.sigstore.json \
-  --certificate-identity-regexp '^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$' \
-  --certificate-github-workflow-repository Secruna/secruna \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
-awk -v f="$ARCHIVE" '$2 == f' checksums.txt > one.txt
-[ "$(grep -c . one.txt)" -eq 1 ]
-sha256sum -c one.txt
-tar -xzf "$ARCHIVE" -C bin
-./bin/secruna version
-./bin/secruna scan --quiet --deterministic --output md=report.md --output json=report.json .
+curl -fsSLO https://github.com/secruna/secruna/releases/download/v${VERSION}/install-ci.sh
+sh install-ci.sh
+./.secruna/bin/secruna version
+./.secruna/bin/secruna scan .
 ```
 <!-- quick-start:end -->
 
-The last command scans the current directory and writes `report.md` and `report.json`. It exits 1 when a finding is
-at `high` or above, 0 otherwise. Other platforms: the archive is `secruna_<version>_<os>_<arch>` with `<os>` one of
-`linux`, `darwin`, `windows` and `<arch>` one of `amd64`, `arm64` (Windows: `amd64` only, `.zip`). On macOS use
-`shasum -a 256 -c one.txt`; on Windows extract with `Expand-Archive` and run `secruna.exe`.
+`install-ci.sh` is a release asset. It carries the release's `checksums.txt`, whose signature the release workflow
+verifies before it writes the script; it picks the archive of this OS and architecture, downloads it over HTTPS,
+refuses it unless its SHA-256 matches, and puts `secruna` into `./.secruna/bin` (another directory:
+`SECRUNA_INSTALL_DIR`). It takes no arguments. To check the script itself before running it, verify
+`install-ci.sh.sigstore.json` as shown in [Verifying a release](#verifying-a-release). The last command scans the
+current directory and prints a Markdown report; it exits 1 when a finding is at `high` or above, 0 otherwise.
+Windows (x86_64): run the same commands in Git Bash, then `./.secruna/bin/secruna.exe`; or download
+`secruna_<version>_windows_amd64.zip` and verify it as shown in [Verifying a release](#verifying-a-release).
 
 ## Installation
 
 | Channel | Command | Notes |
 |---|---|---|
-| Release archive | See the quick start | Linux, macOS, Windows; amd64 and arm64 (Windows amd64 only) |
+| Release installer | See the quick start | `install-ci.sh` installs the release archive: Linux, macOS, Windows (Git Bash); amd64 and arm64 (Windows amd64 only) |
 | Homebrew (macOS) | `brew install --cask secruna/tap/secruna` | The cask checks the SHA-256 of the archive it downloads |
 | npm | `npm install --save-dev --ignore-scripts @secruna/cli`, then `npx secruna version` | `@secruna/cli` depends on one package per platform that carries the binary |
 | GitHub Action | `uses: secruna/scan-action@<commit>` | [integrations/scan-action](integrations/scan-action/README.md) |
@@ -91,8 +84,11 @@ gh attestation verify secruna_<version>_<os>_<arch>.tar.gz -R Secruna/secruna \
   --signer-workflow Secruna/release-workflows/.github/workflows/build-sign.yml
 ```
 
-The first command must print `Verified OK`; the second must print `OK` for each downloaded archive; the third must
-exit with code 0 for the archive it names. The identity in the first and the third command is the workflow file of
+The first command must print `Verified OK`; the second must print `OK` for each downloaded archive (on macOS:
+`shasum -a 256 -c`); the third must exit with code 0 for the archive it names. The installer of the quick start,
+`install-ci.sh`, has its own keyless signature, `install-ci.sh.sigstore.json`, made by the same workflow; check it
+before `sh install-ci.sh` with the first command, naming `install-ci.sh.sigstore.json` and `install-ci.sh` instead
+of the two `checksums.txt` files. The identity in the first and the third command is the workflow file of
 the separate repository `Secruna/release-workflows`, run for this repository, and not a workflow of this
 repository: the identity `release.yml@refs/tags/<tag>` of earlier drafts of this page is no longer the signer. The
 commands accept that file at any commit; they do not check that the commit which signed is a reviewed one. Status: the repository `Secruna/release-workflows` does not exist yet, no release has been built

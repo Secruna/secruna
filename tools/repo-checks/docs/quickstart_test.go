@@ -14,27 +14,29 @@ import (
 )
 
 // channel is the functions of the install matrix's quick start that its
-// release archive step calls, in order, before it records the time.
+// release installer step calls, in order, before it records the time.
 func channel() []string { return []string{"install_archive", "check_version", "scan_sample", "finish"} }
 
 // harness matches the matrix commands that only check, record or prepare a
 // result for the harness; a person following the README does not run them.
-var harness = regexp.MustCompile(`^(local |say |shift$|rm -rf |case |\[ -f |\[ \$code |grep -q SCN-601 |mkdir -p \$out$|cd \.$|QS_\w+=)`)
+var harness = regexp.MustCompile(`^(local |say |shift$|rm -rf |case |\[ -f |\[ \$code |grep -q SCN-601 |mkdir -p (\$out|\.)$|cd \.$|QS_\w+=)`)
 
 var (
 	handler  = regexp.MustCompile(`\s*\|\|\s*(return \d+|\{[^}]*\}|\w+=\$\?)`)
 	captured = regexp.MustCompile(`^\w+=\$\((.*)\)$`)
 	funcHead = regexp.MustCompile(`^(\w+)\(\) \{$`)
-	assign   = regexp.MustCompile(`^(VERSION|ARCHIVE|BASE)=(\S+)$`)
+	assign   = regexp.MustCompile(`^(VERSION)=(\S+)$`)
+	// installerBase is the release download address that install-ci.sh uses.
+	installerBase = regexp.MustCompile(`(?m)^base=(https://\S+)$`)
 )
 
-// renames maps the matrix's names to the README's: its pinned cosign, its
-// network cut, its binary path, its checksum helper (sha256sum on Linux), its
-// variables and its scratch directories, which the README does not have.
-func renames() *strings.Replacer {
-	return strings.NewReplacer(`"$QS_COSIGN"`, "cosign", "offline ", "", `"$@"`, "./bin/secruna",
-		"sha256_check ", "sha256sum -c ", "$QS_ARCHIVE", "$ARCHIVE", "$QS_SAMPLE", ".", "$base", "$BASE",
-		"$dir/", "", "$1/", "", "$out/", "", "$dir", ".")
+// renames maps the matrix's names to the README's: its local server (the
+// release download address of install-ci.sh), its network cut, the binary
+// path, its capture of the report, its variables and its scratch directories,
+// which the README does not have.
+func renames(base string) *strings.Replacer {
+	return strings.NewReplacer("offline ", "", `"$@"`, "./.secruna/bin/secruna", "$QS_SAMPLE", ".",
+		`"$base/v$QS_VERSION/`, base+"/v${VERSION}/", ` > "$out/report.md"`, "", "$dir/", "", "$out/", "", "$dir", ".")
 }
 
 // logical joins continued lines and drops blank lines and comments.
@@ -77,9 +79,9 @@ func functions(block string) map[string][]string {
 // commands normalises shell lines to the commands they run: error handlers
 // dropped, names renamed, double quotes removed, a for loop kept whole, other
 // lines split at "; " and " && ". Of "if … else … fi" it keeps the else
-// branch: the release signature rather than the snapshot key, tar rather than
-// zip. A call of a function in funcs is replaced by the function's commands.
-func commands(lines []string, funcs map[string][]string, fromMatrix bool) []string {
+// branch. A call of a function in funcs is replaced by the function's
+// commands.
+func commands(lines []string, funcs map[string][]string, fromMatrix bool, base string) []string {
 	var out []string
 
 	skip := false
@@ -106,7 +108,7 @@ func commands(lines []string, funcs map[string][]string, fromMatrix bool) []stri
 			line += " done"
 		}
 
-		line = strings.ReplaceAll(renames().Replace(line), `"`, "")
+		line = strings.ReplaceAll(renames(base).Replace(line), `"`, "")
 		parts := []string{line}
 
 		if !strings.HasPrefix(line, "for ") && !strings.HasPrefix(line, "case ") {
@@ -124,7 +126,7 @@ func commands(lines []string, funcs map[string][]string, fromMatrix bool) []stri
 			}
 
 			if body, ok := funcs[strings.SplitN(part, " ", 2)[0]]; ok {
-				out = append(out, commands(body, funcs, fromMatrix)...)
+				out = append(out, commands(body, funcs, fromMatrix, base)...)
 			} else if part != "" && (!fromMatrix || !harness.MatchString(part)) {
 				out = append(out, part)
 			}
@@ -134,10 +136,12 @@ func commands(lines []string, funcs map[string][]string, fromMatrix bool) []stri
 	return out
 }
 
-// quickStartProblems compares the README quick start with the release archive
-// channel of the install matrix on Linux amd64, command by command and in
-// order, and checks the README's three assignments against the matrix.
-func quickStartProblems(readme, workflow string) []string {
+// quickStartProblems compares the README quick start with the release
+// installer channel of the install matrix, command by command and in order,
+// checks that the README downloads install-ci.sh from the address install-ci.sh
+// itself downloads from (template), and checks the README's VERSION against the
+// matrix.
+func quickStartProblems(readme, workflow, template string) []string {
 	var problems []string
 
 	fail := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
@@ -152,9 +156,14 @@ func quickStartProblems(readme, workflow string) []string {
 		return []string{"the install matrix has no QS block"}
 	}
 
-	step, err := Between(workflow, `- name: "Quick start: release archive`, "- name:")
+	step, err := Between(workflow, `- name: "Quick start: release installer`, "- name:")
 	if err != nil {
-		return []string{"the install matrix has no release archive step"}
+		return []string{"the install matrix has no release installer step"}
+	}
+
+	base := installerBase.FindStringSubmatch(template)
+	if base == nil {
+		return []string{"install-ci.sh.tmpl has no release download address (base=https://...)"}
 	}
 
 	funcs := functions(qs)
@@ -168,12 +177,12 @@ func quickStartProblems(readme, workflow string) []string {
 	}
 
 	if !slices.Equal(calls, channel()) {
-		fail("the release archive step calls %v, want %v", calls, channel())
+		fail("the release installer step calls %v, want %v", calls, channel())
 	}
 
 	var want []string
 	for _, name := range channel()[:3] {
-		want = append(want, commands(funcs[name], funcs, true)...)
+		want = append(want, commands(funcs[name], funcs, true, base[1])...)
 	}
 
 	lines := logical(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(block), "```sh"), "```"))
@@ -184,7 +193,7 @@ func quickStartProblems(readme, workflow string) []string {
 		vars[m[1]], lines = m[2], lines[1:]
 	}
 
-	if diff := cmp.Diff(want, commands(lines, nil, false)); diff != "" {
+	if diff := cmp.Diff(want, commands(lines, nil, false, base[1])); diff != "" {
 		fail("README quick start differs from the install matrix (-matrix +README):\n%s", diff)
 	}
 
@@ -193,52 +202,46 @@ func quickStartProblems(readme, workflow string) []string {
 		fail("VERSION=%q is not a release version of the install matrix", vars["VERSION"])
 	}
 
-	archive := regexp.MustCompile(`QS_ARCHIVE=(secruna_[^"]+)"`).FindStringSubmatch(workflow)
-	linux := strings.NewReplacer("${version}", "${VERSION}", "${QS_GOOS}", "linux", "${QS_GOARCH}", "amd64", "$QS_EXT", "tar.gz")
-	if archive == nil || linux.Replace(archive[1]) != vars["ARCHIVE"] {
-		fail("ARCHIVE=%q is not the matrix's Linux amd64 archive %v", vars["ARCHIVE"], archive)
-	}
-
-	base := regexp.MustCompile(`s#(https://[^#\[]+)\[`).FindStringSubmatch(workflow)
-	if base == nil || strings.ReplaceAll(base[1], `\.`, ".")+"v${VERSION}" != vars["BASE"] {
-		fail("BASE=%q is not the release download URL of the install matrix %v", vars["BASE"], base)
-	}
-
 	return problems
 }
 
 // TestQuickStartMatchesInstallMatrix checks that the README quick start is the
-// exact command sequence of the install matrix's release archive channel on
-// Linux amd64 (NFR-1.6).
+// exact command sequence of the install matrix's release installer channel
+// (NFR-1.6).
 func TestQuickStartMatchesInstallMatrix(t *testing.T) {
-	for _, problem := range quickStartProblems(read(t, "README.md"), read(t, ".github/workflows/install-matrix.yml")) {
+	for _, problem := range quickStartProblems(read(t, "README.md"), read(t, ".github/workflows/install-matrix.yml"), read(t, installerTemplate)) {
 		t.Error(problem)
 	}
 }
 
-// TestQuickStartComparisonFails proves that a changed order, argument, path,
-// download base or a missing step in either file is found.
-func TestQuickStartComparisonFails(t *testing.T) {
-	readme, workflow := read(t, "README.md"), read(t, ".github/workflows/install-matrix.yml")
-	sha := "sha256sum -c one.txt\n"
+// installerTemplate is the source of the release asset install-ci.sh.
+const installerTemplate = "integrations/ci/install-ci.sh.tmpl"
 
-	if problems := quickStartProblems(readme, workflow); len(problems) > 0 {
+// TestQuickStartComparisonFails proves that a changed order, argument, path,
+// download address, version or a missing step in either file is found.
+func TestQuickStartComparisonFails(t *testing.T) {
+	readme, workflow, template := read(t, "README.md"), read(t, ".github/workflows/install-matrix.yml"), read(t, installerTemplate)
+	version, scan := "./.secruna/bin/secruna version\n", "./.secruna/bin/secruna scan .\n"
+
+	if problems := quickStartProblems(readme, workflow, template); len(problems) > 0 {
 		t.Fatalf("the unchanged files must match before a mutation can count: %v", problems)
 	}
 
-	for name, files := range map[string][2]string{
-		"README order":         {strings.Replace(strings.Replace(readme, sha, "", 1), "./bin/secruna version\n", "./bin/secruna version\n"+sha, 1), workflow},
-		"README extract dir":   {strings.Replace(readme, "-C bin", "-C out", 1), workflow},
-		"README scanned path":  {strings.Replace(readme, "report.json .", "report.json src", 1), workflow},
-		"README download base": {strings.Replace(readme, "BASE=https://github.com/", "BASE=https://example.com/", 1), workflow},
-		"README archive":       {strings.Replace(readme, "_linux_amd64.tar.gz", "_linux_arm64.tar.gz", 1), workflow},
-		"README missing step":  {strings.Replace(readme, `[ "$(grep -c . one.txt)" -eq 1 ]`+"\n", "", 1), workflow},
-		"matrix new step":      {readme, strings.Replace(workflow, "      verify_sig \"$dir\" ||", "      chmod 600 \"$dir/one.txt\"\n            verify_sig \"$dir\" ||", 1)},
-		"matrix flag":          {readme, strings.Replace(workflow, "scan --quiet --deterministic", "scan --quiet", 1)},
+	for name, files := range map[string][3]string{
+		"README order":            {strings.Replace(strings.Replace(readme, version, "", 1), scan, scan+version, 1), workflow, template},
+		"README install dir":      {strings.Replace(readme, "./.secruna/bin/secruna scan", "./bin/secruna scan", 1), workflow, template},
+		"README scanned path":     {strings.Replace(readme, scan, "./.secruna/bin/secruna scan src\n", 1), workflow, template},
+		"README download address": {strings.Replace(readme, "curl -fsSLO https://github.com/", "curl -fsSLO https://example.com/", 1), workflow, template},
+		"README missing step":     {strings.Replace(readme, "sh install-ci.sh\n", "", 1), workflow, template},
+		"README version":          {strings.Replace(readme, "VERSION=0.", "VERSION=latest-0.", 1), workflow, template},
+		"matrix new step":         {readme, strings.Replace(workflow, "      (cd \"$dir\" && sh install-ci.sh) ||", "      chmod 700 \"$dir/install-ci.sh\"\n            (cd \"$dir\" && sh install-ci.sh) ||", 1), template},
+		"matrix flag":             {readme, strings.Replace(workflow, `scan "$QS_SAMPLE"`, `scan --quiet "$QS_SAMPLE"`, 1), template},
+		"matrix channel":          {readme, strings.Replace(workflow, "          check_version offline \"${QS_BARE[@]}\" \"$QS_BIN\"\n          t1=", "          t1=", 1), template},
+		"installer address":       {readme, workflow, strings.Replace(template, "base=https://github.com/", "base=https://example.com/", 1)},
 	} {
-		if files[0] == readme && files[1] == workflow {
+		if files[0] == readme && files[1] == workflow && files[2] == template {
 			t.Errorf("%s: the mutation did not apply", name)
-		} else if len(quickStartProblems(files[0], files[1])) == 0 {
+		} else if len(quickStartProblems(files[0], files[1], files[2])) == 0 {
 			t.Errorf("%s: no problem found, want one", name)
 		}
 	}
