@@ -658,3 +658,83 @@ jobs:
               test -z "$(ip -o link show up)"
               tools/go test -race -count=1 ./internal/guard/... ./pkg/...
             '
+
+  # The PDF assessment report (FR-2.11; scan-engine.md §6.5, §13.5, §13.6): two renders of one multi-repository
+  # result are byte-identical (NFR-2.4); the text of the PDF of every corpus fixture with a templated secret holds
+  # none of it (FR-1.8), and the PDF of a scratch unredacted result holds every one (negative control);
+  # secruna report --format pdf and its Typst processes make no connection and no DNS lookup in a network
+  # namespace, and a Typst that connects is caught (negative control); veraPDF passes the report for PDF/UA-1 and
+  # fails a copy without its structure tree (negative control). Typst and the veraPDF image are pinned by the
+  # repository variables TYPST_SHA256 and VERAPDF_IMAGE (image@sha256:digest); an absent or malformed pin fails.
+  pdf:
+    name: pdf
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install pdftotext and pdfseparate, and the pinned Typst 0.15.1
+        env:
+          TYPST_SHA256: ${{ vars.TYPST_SHA256 }}
+        run: |
+          set -eu
+          [ "$(printf '%s' "$TYPST_SHA256" | grep -Ec '^[0-9a-f]{64}$')" -eq 1 ]
+          sudo apt-get update -q
+          sudo apt-get install -q -y --no-install-recommends poppler-utils strace
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error --location \
+            --max-time 120 --max-filesize 67108864 --output "$RUNNER_TEMP/typst.tar.xz" \
+            https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-unknown-linux-musl.tar.xz
+          printf '%s  %s\n' "$TYPST_SHA256" "$RUNNER_TEMP/typst.tar.xz" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/typst"
+          tar -xJf "$RUNNER_TEMP/typst.tar.xz" -C "$RUNNER_TEMP/typst" --strip-components=1 typst-x86_64-unknown-linux-musl/typst
+          echo "$RUNNER_TEMP/typst" >> "$GITHUB_PATH"
+      - name: PDF determinism and secret absence over the redaction corpus
+        run: |
+          typst --version
+          tools/go test -tags integration -count=1 -v -run '^(TestPDFVerify|TestRenderPDFTypst)' ./internal/scan/report
+      - name: Fetch the modules and build the egress test while the network is up
+        run: |
+          tools/go build -o /dev/null ./cmd/secruna
+          tools/go test -tags integration -count=1 -run '^$' ./tools/repo-checks/egress
+      - name: secruna report --format pdf and Typst make no connection and no DNS lookup
+        run: |
+          sudo unshare --net -- sh -eu -c '
+            ip link set lo up
+            exec setpriv --reuid="$1" --regid="$2" --init-groups -- env "PATH=$3" "HOME=$4" \
+              tools/go test -tags integration -count=1 -v -run "^TestReportPDFOffline" ./tools/repo-checks/egress
+          ' pdf-offline "$(id -u)" "$(id -g)" "$PATH" "$HOME"
+      - name: veraPDF passes the report for PDF/UA-1 and fails a copy without its structure tree
+        env:
+          VERAPDF_IMAGE: ${{ vars.VERAPDF_IMAGE }}
+        run: |
+          set -eu
+          [ "$(printf '%s' "$VERAPDF_IMAGE" | grep -Ec '^[a-z0-9./-]+@sha256:[0-9a-f]{64}$')" -eq 1 ]
+          out="$RUNNER_TEMP/ua1"
+          mkdir -p "$out"
+          tools/go build -o "$out/secruna" ./cmd/secruna
+          "$out/secruna" report --format pdf -o "$out/report.pdf" internal/scan/report/testdata/multi-client-result.json
+          pdfseparate -f 1 -l 1 "$out/report.pdf" "$out/untagged.pdf"
+          docker pull --quiet "$VERAPDF_IMAGE"
+          docker run --rm --network none -v "$out:/data:ro" "$VERAPDF_IMAGE" --flavour ua1 --format mrr /data/report.pdf > "$out/report.xml"
+          cat "$out/report.xml"
+          grep -Fq 'PDF/UA-1' "$out/report.xml"
+          grep -Fq 'isCompliant="true"' "$out/report.xml"
+          if grep -Fq 'isCompliant="false"' "$out/report.xml"; then echo 'veraPDF: the report is not PDF/UA-1'; exit 1; fi
+          status=0
+          docker run --rm --network none -v "$out:/data:ro" "$VERAPDF_IMAGE" --flavour ua1 --format mrr /data/untagged.pdf > "$out/untagged.xml" || status=$?
+          cat "$out/untagged.xml"
+          echo "veraPDF exit status on the copy without structure tree: $status"
+          grep -Fq 'isCompliant="false"' "$out/untagged.xml"
