@@ -150,6 +150,8 @@ func options(release, out string) Options {
 
 // sourceWithDefault copies the action source with the default of its version
 // input set to version, as the release procedure does before a release.
+var sourceDefault = regexp.MustCompile(`    default: "[0-9]+\.[0-9]+\.[0-9]+"`)
+
 func sourceWithDefault(t *testing.T, version string) string {
 	t.Helper()
 
@@ -161,11 +163,13 @@ func sourceWithDefault(t *testing.T, version string) string {
 	path := filepath.Join(dir, "action.yml")
 	action := readFile(t, path)
 
-	if strings.Count(action, `    default: "0.1.0"`) != 1 {
+	defaults := sourceDefault.FindAllStringIndex(action, -1)
+	if len(defaults) != 1 {
 		t.Fatalf("the source action.yml does not hold the version default once")
 	}
 
-	writeFile(t, path, strings.Replace(action, `    default: "0.1.0"`, `    default: "`+version+`"`, 1))
+	at := defaults[0]
+	writeFile(t, path, action[:at[0]]+`    default: "`+version+`"`+action[at[1]:])
 
 	return dir
 }
@@ -261,6 +265,7 @@ func TestChecksumsFromVerifiedInputOnly(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			release, lines := fakeRelease(t, test.version, test.signed)
 			opts := options(release, filepath.Join(t.TempDir(), "mirror"))
+			opts.Source = sourceWithDefault(t, "0.1.0")
 
 			if test.change != nil {
 				lines = test.change(&opts, lines)
@@ -300,6 +305,7 @@ func TestVerifiedBytesAreTheBytesUsed(t *testing.T) {
 	_, other := fakeRelease(t, "0.1.0", true)
 	other[0] = strings.Repeat("f", 64) + other[0][64:]
 	opts := options(release, filepath.Join(t.TempDir(), "mirror"))
+	opts.Source = sourceWithDefault(t, "0.1.0")
 
 	deps := offline(t, nil)
 	deps.Verify = func(_ context.Context, sums, bundle, identity string) error {
@@ -467,8 +473,8 @@ func TestVersionDefaultMustMatchRelease(t *testing.T) {
 		signed        bool
 		wantErr       bool
 	}{
-		{name: "release equals the default", version: "0.1.0", signed: true},
-		{name: "a later release with the old default", version: "0.1.1", signed: true, wantErr: true},
+		{name: "release equals the default", version: "0.1.0", source: "0.1.0", signed: true},
+		{name: "a later release with the old default", version: "0.1.1", source: "0.1.0", signed: true, wantErr: true},
 		{name: "a later release with its own default", version: "0.1.1", source: "0.1.1", signed: true},
 		{name: "a snapshot is only reported", version: snapshotVer},
 	}
@@ -740,6 +746,7 @@ func TestPublishTreeByteComparesAndPublishesTestedDir(t *testing.T) {
 	release1, _ := fakeRelease(t, "0.1.0", true)
 	tested1 := filepath.Join(t.TempDir(), "tested-0.1.0")
 	buildOpts1 := options(release1, tested1)
+	buildOpts1.Source = sourceWithDefault(t, "0.1.0")
 	if err := Mirror(context.Background(), buildOpts1, deps, &bytes.Buffer{}); err != nil {
 		t.Fatalf("dry run 0.1.0: %v", err)
 	}
@@ -956,7 +963,7 @@ func TestRunVerifiesThroughCosign(t *testing.T) {
 
 			out := filepath.Join(t.TempDir(), "mirror")
 			args := []string{
-				"--dry-run", "--source", filepath.Join(repo, "integrations", "scan-action"), "--out", out,
+				"--dry-run", "--source", sourceWithDefault(t, "0.1.0"), "--out", out,
 				"--release", release, "--version", "0.1.0", "--cosign", test.cosign, "--pins", "", "--pin", pin,
 			}
 
@@ -1167,7 +1174,7 @@ func TestMirroredActionIntegration(t *testing.T) {
 		tag     string
 		source  string
 	}{
-		{version: "0.1.0", tag: "v1.1.0", source: filepath.Join(repo, "integrations", "scan-action")},
+		{version: "0.1.0", tag: "v1.1.0", source: sourceWithDefault(t, "0.1.0")},
 		{version: "0.1.1", tag: "v1.1.1", source: sourceWithDefault(t, "0.1.1")},
 	} {
 		t.Run("release "+tc.version, func(t *testing.T) {

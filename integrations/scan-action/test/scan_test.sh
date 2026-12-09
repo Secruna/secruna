@@ -241,7 +241,7 @@ check "self-scan: no SCN-604 or SCN-606" sh -c '! grep -qE "\"rule_id\": *\"SCN-
 # stub of copy_action. A high finding at the default fail-on fails the last step with exit code 1.
 run_action act-high "$work/real" -- path="$work/fixtures/high"
 check "action high: run_action read action.yml" [ "$rstatus" -eq 0 ]
-check "action high: install got the default version" grep -qx 0.1.0 "$installed"
+check "action high: install got the default version" grep -qx 0.1.1 "$installed"
 check "action high: the Scan step exits 0" [ "$(step Scan)" = 0 ]
 check "action high: the last step exits 1" [ "$(step 'Fail on findings')" = 1 ]
 check "action high: output exit-code is 1" [ "$(aout exit-code)" = 1 ]
