@@ -37,7 +37,7 @@ installation and scan take 300 seconds or more; it has not yet run on a hosted r
 
 <!-- quick-start:begin -->
 ```sh
-VERSION=0.1.0
+VERSION=0.1.1
 ARCHIVE=secruna_${VERSION}_linux_amd64.tar.gz
 BASE=https://github.com/secruna/secruna/releases/download/v${VERSION}
 mkdir -p bin
