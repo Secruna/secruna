@@ -326,7 +326,16 @@ func (d GitLabUntrustedFetch) Detect(ctx context.Context, in DetectInput) (Detec
 			}
 		}
 		maps.Copy(j.vars, j.base)
-		out.Hits = append(out.Hits, j.walk(nodes, g.steps, clis)...)
+		hits := j.walk(nodes, g.steps, clis)
+		out.Hits = append(out.Hits, hits...)
+		// A line the walk could not judge may hold the fetch, the agent call
+		// or both: without a hit the job is not assessed, never clean.
+		if len(hits) == 0 && j.pending != "" {
+			if _, _, unread := g.agentCall(nodes, nil); unread {
+				j.unassessed(reasonUnsupported, detailGitLabLine)
+			}
+			j.unassessed(j.pending, j.pendingDetail)
+		}
 		if j.reason != "" {
 			out.Unassessed = append(out.Unassessed, Unassessed{Path: g.file, Reason: j.reason, Detail: j.detail})
 		}

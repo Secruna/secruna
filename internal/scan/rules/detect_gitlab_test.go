@@ -241,6 +241,27 @@ func TestGitLabFetchCases(t *testing.T) {
 `,
 			unassessed: []rules.Unassessed{{Path: glPath, Reason: "rule_skipped", Detail: "the agent's directory after an untrusted fetch cannot be judged"}},
 		},
+		{
+			name: "an unreadable line after an untrusted fetch is not assessed",
+			file: `.agent:
+  script: [claude -p "review"]
+review:
+  script:
+    - git fetch origin refs/merge-requests/7/head
+    - !reference [.agent, script]
+`,
+			unassessed: []rules.Unassessed{{Path: glPath, Reason: "rule_skipped", Detail: "a script line of the job cannot be read"}},
+		},
+		{
+			name: "an unreadable line that may hold fetch and agent is not assessed",
+			file: `.agent:
+  script: [git fetch origin refs/merge-requests/7/head, claude -p "review"]
+review:
+  script:
+    - !reference [.agent, script]
+`,
+			unassessed: []rules.Unassessed{{Path: glPath, Reason: "rule_skipped", Detail: "a script line of the job cannot be read"}},
+		},
 	})
 }
 
