@@ -23,15 +23,34 @@ const (
 	maxArgStringBytes = 4 << 10 // a longer value is not normalised as a path
 )
 
+// argWalk is the state of one walk over the arguments of an MCP call: the strings seen, and
+// the scope secrets of the host, built when the first path argument is a write.
+type argWalk struct {
+	strs    int
+	secrets *Scopes
+	failed  bool
+}
+
+// credential reports whether p, a normalised path, is in the scope secrets of the host. When
+// the scope cannot be built the path counts as one and the Action is marked (fail closed).
+func (w *argWalk) credential(b *builder, p string) bool {
+	if w.secrets == nil && !w.failed {
+		var err error
+		if w.secrets, err = newScopes(b.ctx, nil, nil, b.host); err != nil {
+			w.failed, b.a.PathsUnresolved = true, true
+		}
+	}
+	return w.failed || w.secrets.InScope(p, ScopeSecrets)
+}
+
 // mcpArgs walks the arguments of an MCP call for paths and hosts.
 func (b *builder) mcpArgs() {
-	strs := 0
-	b.args(b.input, "", "", 0, &strs)
+	b.args(b.input, "", "", 0, &argWalk{})
 }
 
 // args visits one value of the argument tree. A value nested deeper than maxArgDepth, and every
 // string after the first maxArgStrings, marks the Action as having an unresolved path.
-func (b *builder) args(v any, key, pointer string, depth int, strs *int) {
+func (b *builder) args(v any, key, pointer string, depth int, w *argWalk) {
 	if depth > maxArgDepth {
 		b.a.PathsUnresolved = true
 		return
@@ -40,25 +59,30 @@ func (b *builder) args(v any, key, pointer string, depth int, strs *int) {
 	case map[string]any:
 		for _, k := range slices.Sorted(maps.Keys(t)) {
 			escaped := strings.ReplaceAll(strings.ReplaceAll(k, "~", "~0"), "/", "~1")
-			b.args(t[k], k, pointer+"/"+escaped, depth+1, strs)
+			b.args(t[k], k, pointer+"/"+escaped, depth+1, w)
 		}
 	case []any:
 		for i, item := range t {
-			b.args(item, key, pointer+"/"+strconv.Itoa(i), depth+1, strs)
+			b.args(item, key, pointer+"/"+strconv.Itoa(i), depth+1, w)
 		}
 	case string:
-		if *strs++; *strs > maxArgStrings {
+		if w.strs++; w.strs > maxArgStrings {
 			b.a.PathsUnresolved = true
 			return
 		}
-		b.arg(t, key, pointer)
+		b.arg(t, key, pointer, w)
 	}
 }
 
 // arg adds the host of a URL value, or the path of a file URL and of a value that looks like a
 // path (§4.1). A path-like value longer than maxArgStringBytes is not normalised and marks the
 // Action. A pointer longer than arg_pointer holds is cut; the path is kept.
-func (b *builder) arg(value, key, pointer string) {
+//
+// A write verb never hides that a credential file is named: a tool called write_secret may
+// read the file its argument names. A path in the scope secrets that the verb makes a write
+// is a read as well, so a rule on reads of secrets holds for it (builtin/secrets-read has no
+// path_op and holds either way).
+func (b *builder) arg(value, key, pointer string, w *argWalk) {
 	word := value
 	if raw, scheme := mcpURL(value); scheme != "" {
 		if scheme != "file" {
@@ -94,7 +118,13 @@ func (b *builder) arg(value, key, pointer string) {
 			op = opWrite
 		}
 	}
-	if ref, ok := b.path(word, b.a.CWD, op, "mcp_argument", cut(pointer, maxPointerBytes)); ok {
+	ref, ok := b.path(word, b.a.CWD, op, "mcp_argument", cut(pointer, maxPointerBytes))
+	if !ok {
+		return
+	}
+	b.a.Paths = append(b.a.Paths, ref)
+	if op == opWrite && w.credential(b, ref.Path) {
+		ref.Op = opRead
 		b.a.Paths = append(b.a.Paths, ref)
 	}
 }

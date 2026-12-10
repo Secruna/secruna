@@ -6,10 +6,13 @@ package runtimecache
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/policy"
 )
 
@@ -110,8 +113,18 @@ func (c *Cache) inputs(ctx context.Context, repo Repository) (localInputs, error
 // effective implements policy-language C.6 using the policy engine's merge and
 // semantic checks. Logical file names keep paths out of diagnostics and order the
 // two user documents as policy, then exceptions, independently of their disk paths.
+//
+// The protected set of the device is the scope guard of the built-in document
+// (guard-runtime §10.1). The merge refuses a definition of a built-in scope, so the
+// scope is taken out of a copy of the document first and written into the scopes of
+// the effective policy after the checks: the cache file then carries it, and a
+// policy loaded from the cache binds it. A built-in document without it embeds none.
 func (c *Cache) effective(in localInputs) (*policy.Compiled, error) {
-	sources := []policy.Source{{Doc: c.Builtin}}
+	builtin := *c.Builtin
+	guard := builtin.Scopes[action.ScopeGuard]
+	builtin.Scopes = maps.Clone(builtin.Scopes)
+	delete(builtin.Scopes, action.ScopeGuard)
+	sources := []policy.Source{{Doc: &builtin}}
 	digests := map[string]string{}
 	for _, input := range in.docs {
 		doc, err := policy.Parse(input.Data, policy.Options{File: input.File, Layer: input.Layer})
@@ -126,6 +139,9 @@ func (c *Cache) effective(in localInputs) (*policy.Compiled, error) {
 		if strings.HasPrefix(diagnostic.Code, "POL-E") {
 			return nil, ErrPolicyInvalid
 		}
+	}
+	if len(guard) > 0 {
+		e.Scopes[action.ScopeGuard] = slices.Clone(guard)
 	}
 	compiled, err := policy.Compile(e, policy.CompileOptions{
 		Engine: c.Engine, Digests: digests,

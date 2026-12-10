@@ -30,12 +30,11 @@ type EffectiveInputs struct {
 	Options policy.CompileOptions
 }
 
-// EffectivePolicy is a compiled policy with the protected set of its device: the globs of the
-// scope guard (guard-runtime §10.1), which Bind gives to the matchers. pkg/policy keeps the
-// built-in scopes out of the compiled policy's own scopes member (NewMatcher refuses a
-// redefined built-in scope), so the set travels beside it and is not part of the serialised
-// compiled policy. The hook does not read it from a cache either: it computes the set again
-// from the device on every call (selfprotect.DeviceHost and selfprotect.Protected).
+// EffectivePolicy is a compiled policy with the protected set of its device (guard-runtime
+// §10.1). Effective embeds the set in the compiled policy as the scope guard, so it is part
+// of the serialised policy and the matchers of a decoded policy hold it whatever built-in
+// scopes the policy is bound to (policy.Compiled.Bind). Guard holds the same globs for the
+// built-in scopes that Bind builds, which the classifier and the operand pass read.
 type EffectivePolicy struct {
 	Compiled *policy.Compiled
 	Guard    []string
@@ -83,6 +82,9 @@ func Effective(in EffectiveInputs) (*EffectivePolicy, error) {
 			return nil, fmt.Errorf("%w: the policy is not valid", ErrEffective)
 		}
 	}
+	// After the checks, which refuse a document that defines a built-in scope: the scope guard
+	// of the compiled policy comes from this binary only.
+	e.Scopes[action.ScopeGuard] = guard
 	opt := in.Options
 	opt.Digests = digests
 	compiled, err := policy.Compile(e, opt)

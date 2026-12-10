@@ -36,6 +36,12 @@ var ErrPattern = errors.New("policy: a matcher pattern cannot be compiled")
 // would be matched against. Such a value is unknown: it neither matches nor fails to match.
 var ErrSubject = errors.New("policy: a matched value is longer than 64 KiB")
 
+// ErrArgs identifies argument words that an args_match or args_match_none matcher would read
+// and the subject does not hold: they do not line up with the segments, or the command was
+// cut off by the client or refused by the POSIX parser. Such words are unknown: they neither
+// match nor fail to match, and Evaluate lets a rule that does not allow decide (SEC-3).
+var ErrArgs = errors.New("policy: the argument words of a shell command are not known")
+
 // ErrUndefined identifies a scope, host set, freeze or window name of a when block that the
 // sets do not define. Validation refuses it first (POL-E011).
 var ErrUndefined = errors.New("policy: a when block names an undefined set")
@@ -51,6 +57,10 @@ type Sets struct {
 	Scopes         map[string][]string // custom scopes: name to globs
 	Hosts          map[string][]string // host sets: name to host patterns (A.4.2)
 	Time           *Time               // zone, freezes and windows; nil is UTC with none
+
+	// guard holds the compiled globs of Scopes[guard]; NewPolicy compiles them once for the
+	// matchers of all its layers.
+	guard []*action.Glob
 }
 
 // Subject is what a when block is matched against: a classified action, the argument words of
@@ -92,6 +102,12 @@ type Matcher struct {
 // the zone reads the time zone database and resolving the home directory reads the file
 // system once; Match performs no I/O and compiles each path_glob once. Without the built-in
 // scopes the matcher is refused: they would be empty, and path_not_in: secrets would hold.
+//
+// The scope guard is the one built-in scope that Scopes may hold: the compiler embeds the
+// protected set of the device in the compiled policy under that name (guard-runtime §10.1).
+// Its globs are those of action.NewScopes and are added to the guard scope of Builtin, never
+// taken in its place, so an embedded set can only protect more. Any other built-in scope
+// name in Scopes is a redefinition and is refused.
 func NewMatcher(s Sets) (*Matcher, error) {
 	if s.Builtin == nil {
 		return nil, fmt.Errorf("%w: no built-in scopes", ErrSets)
@@ -107,6 +123,20 @@ func NewMatcher(s Sets) (*Matcher, error) {
 	}
 
 	for name, globs := range s.Scopes {
+		if name == action.ScopeGuard {
+			guard := s.guard
+			if guard == nil {
+				var err error
+				if guard, err = guardGlobs(globs, s.Paths); err != nil {
+					return nil, err
+				}
+			}
+
+			m.scopes[name] = guard
+
+			continue
+		}
+
 		if builtinScope(name) {
 			return nil, fmt.Errorf("%w: a built-in scope is redefined", ErrSets)
 		}
@@ -138,6 +168,24 @@ func NewMatcher(s Sets) (*Matcher, error) {
 	return m, nil
 }
 
+// guardGlobs compiles the globs of an embedded scope guard as action.NewScopes compiles the
+// protected set: without a working directory, in the dialect of guard-classification §4.5.
+func guardGlobs(globs []string, ctx action.PathContext) ([]*action.Glob, error) {
+	ctx.Cwd = ""
+	out := make([]*action.Glob, 0, len(globs))
+
+	for _, glob := range globs {
+		compiled, err := action.CompileGlob(glob, ctx)
+		if err != nil {
+			return nil, fmt.Errorf("%w: scope guard: %w", ErrSets, err)
+		}
+
+		out = append(out, compiled)
+	}
+
+	return out, nil
+}
+
 // Match reports whether every matcher of w holds for s (general rule 1: AND across keys, OR
 // inside a list). This boolean convenience method requires validated patterns: it returns
 // false on compilation errors. Decision-making callers must use MatchChecked and refuse
@@ -150,7 +198,8 @@ func (m *Matcher) Match(w When, s Subject) bool {
 
 // MatchChecked reports whether every matcher holds, or an error: ErrPattern if a pattern
 // cannot be compiled, ErrUndefined if a set name is not defined, ErrSubject if a value that a
-// pattern reads is over the cap of SEC-5. All alternatives are checked before action fields,
+// pattern reads is over the cap of SEC-5, ErrArgs if an argument matcher has no argument
+// words to read. All alternatives are checked before action fields,
 // so OR, negation and absent fields cannot hide them. Callers must refuse policy evaluation
 // on error, regardless of whether the rule allows or blocks an action.
 func (m *Matcher) MatchChecked(w When, s Subject) (bool, error) {
@@ -164,6 +213,10 @@ func (m *Matcher) MatchChecked(w When, s Subject) (bool, error) {
 
 	if overCap(w, s) {
 		return false, ErrSubject
+	}
+
+	if argsUnknown(w, s) {
+		return false, ErrArgs
 	}
 
 	var globs []*action.Glob
@@ -302,6 +355,19 @@ func overCap(w When, s Subject) bool {
 	}
 
 	return false
+}
+
+// argsUnknown reports whether w has an argument matcher and the argument words of the shell
+// command of s are not known: Args is not parallel to the segments, the client cut the
+// command off, or the POSIX parser refused it.
+func argsUnknown(w When, s Subject) bool {
+	if len(w.ArgsMatch)+len(w.ArgsMatchNone) == 0 || s.Action == nil || s.Action.Shell == nil {
+		return false
+	}
+
+	sh := s.Action.Shell
+
+	return len(s.Args) != len(sh.Segments) || sh.Truncated != nil && *sh.Truncated || sh.Dialect == "posix" && sh.ParseError != ""
 }
 
 func matcherRegexCompiles(pattern string) bool {

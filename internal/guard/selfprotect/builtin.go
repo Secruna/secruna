@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/classify"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/schema"
@@ -89,7 +90,7 @@ rules:
   - id: guard-commands
     when:
       kind: shell
-      args_match: ["guard {pause,trust,except,apply,remove,approve}"]
+      args_match: ["guard {pause,trust,except,apply,remove,approve,login,logout}"]
     then: blocked
     final: true
     reason: "Commands that change Guard's state are run by a person, not by an agent."
@@ -214,6 +215,24 @@ func Builtin(h Host) (*policy.Document, error) {
 	return doc, nil
 }
 
+// Embedded returns the built-in layer of h with the protected set of h as its scope guard
+// (guard-runtime §10.1), for a compiler that embeds the set in the compiled policy: the
+// compiler takes the scope out of the document before the merge, which refuses a definition
+// of a built-in scope, and writes it into the scopes of the effective policy after the
+// checks. A host without a protected set has no document (fail closed).
+func Embedded(h Host) (*policy.Document, error) {
+	guard, err := Protected(h)
+	if err != nil {
+		return nil, err
+	}
+	doc, err := Builtin(h)
+	if err != nil {
+		return nil, err
+	}
+	doc.Scopes = map[string][]string{action.ScopeGuard: guard}
+	return doc, nil
+}
+
 // maxProgramPatternBytes is the cap of SEC-5 on a program glob of pkg/policy.
 const maxProgramPatternBytes = 1024
 
@@ -318,7 +337,7 @@ func isLoginWord(w string) bool {
 // builtin/guard-commands.
 func isGuardVerb(w string) bool {
 	switch w {
-	case "explain", "status", "doctor", "log", "report", "replay", "pause", "trust", "except", "apply", "remove", "approve":
+	case "explain", "status", "doctor", "log", "report", "replay", "pause", "trust", "except", "apply", "remove", "approve", "login", "logout":
 		return true
 	}
 	return false

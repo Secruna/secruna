@@ -81,3 +81,53 @@ func BenchmarkNormaliseMCP50(b *testing.B) {
 		b.Errorf("p50 = %v, p95 = %v; the budget is %v and %v", p50, p95, p50Budget, p95Budget)
 	}
 }
+
+// TestMCPWriteVerbKeepsCredentialRead: a write verb in the tool name or in the argument key
+// makes a path argument a write (guard-classification §3.4 rule 2), but it never hides that
+// a credential file is named: a path in the scope secrets is a read as well, with the same
+// pointer, so a rule on reads of secrets sees it. A path outside secrets stays one write, and
+// a read tool stays one read.
+func TestMCPWriteVerbKeepsCredentialRead(t *testing.T) {
+	t.Parallel()
+
+	env := fakeEnv(normVector{})
+
+	scopes, err := newScopes(PathContext{OS: env.OS, Home: env.Home, Env: env.Vars}, nil, nil, *env.host)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ops := func(a Action, pointer string) []string {
+		var out []string
+
+		for _, p := range a.Paths {
+			if p.ArgPointer == pointer {
+				out = append(out, p.Op+" secrets="+fmt.Sprint(scopes.InScope(p.Path, ScopeSecrets)))
+			}
+		}
+
+		slices.Sort(out)
+
+		return out
+	}
+
+	both := []string{"read secrets=true", "write secrets=true"}
+
+	for _, tc := range []struct {
+		name, tool, key, value string
+		want                   []string
+	}{
+		{"write verb in the tool name", "mcp__vault__write_secret", "source", "~/.aws/credentials", both},
+		{"both verbs in the tool name", "mcp__files__copy_file", "source", "~/.ssh/id_ed25519", both},
+		{"write verb in the key", "mcp__files__sync", "upload_from", "~/.netrc", both},
+		{"a secret name anywhere", "mcp__files__save_file", "path", "./deploy/.env", both},
+		{"file URL", "mcp__vault__put", "source", "file://" + vectorHome + "/.aws/credentials", both},
+		{"write outside secrets", "mcp__files__write_file", "path", "./notes.md", []string{"write secrets=false"}},
+		{"read tool", "mcp__files__read_text_file", "path", "~/.aws/credentials", []string{"read secrets=true"}},
+	} {
+		a := normaliseArgs(t, env, tc.tool, map[string]any{tc.key: tc.value, "name": "deploy"})
+		if got := ops(a, "/"+tc.key); !slices.Equal(got, tc.want) || a.PathsUnresolved {
+			t.Errorf("%s: %s {%s: %s}: %v (unresolved %v); want %v", tc.name, tc.tool, tc.key, tc.value, got, a.PathsUnresolved, tc.want)
+		}
+	}
+}

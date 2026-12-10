@@ -6,6 +6,7 @@ package policy
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"time"
@@ -41,7 +42,24 @@ func NewPolicy(e *Effective, device Sets) (*Policy, error) {
 	}
 
 	p := &Policy{Effective: e, builtin: device.Builtin, clocks: map[string]*Matcher{}}
+
+	// The scopes are those of the effective policy, except the scope guard: the protected set
+	// that the caller gives is kept beside the one that the compiler embedded (guard-runtime
+	// §10.1), and compiled once for every layer.
+	guard, given := device.Scopes[action.ScopeGuard]
+	embedded, held := e.Scopes[action.ScopeGuard]
 	device.Scopes, device.Hosts = e.Scopes, e.Hosts
+
+	if given || held {
+		device.Scopes = make(map[string][]string, len(e.Scopes)+1) // a decoded policy may hold no map
+		maps.Copy(device.Scopes, e.Scopes)
+		device.Scopes[action.ScopeGuard] = slices.Concat(embedded, guard)
+
+		var err error
+		if device.guard, err = guardGlobs(device.Scopes[action.ScopeGuard], device.Paths); err != nil {
+			return nil, err
+		}
+	}
 
 	// The layers are ordered highest first, and a name belongs to the highest document that
 	// defines it (POL-E024).
@@ -167,7 +185,7 @@ func (p *Policy) matches(s Subject, fallback DefaultDecision, unattended bool) [
 		}
 
 		for _, r := range list {
-			if !p.match(i, r.When, s) {
+			if !p.holds(i, r, s) {
 				continue
 			}
 
@@ -222,13 +240,40 @@ func effMode(m Mode) Mode {
 // mode is the policy mode: that of defaults, of the registry and of builtin rules.
 func (p *Policy) mode() Mode { return effMode(p.Effective.Mode) }
 
-// match is Match of the matcher of layer i, except that each freeze and each window of a
-// time condition is read by the matcher of the document that defines it, in that zone.
-// A name that no document defines is read by the matcher of layer i, which does not know it.
+// holds reports whether a rule of layer i takes part in the decision. It is match, except
+// for a rule with an argument matcher that cannot be evaluated: a pattern that does not
+// compile, an argument over the cap of SEC-5, or argument words that are not known. Such a
+// rule fails closed (SEC-3): one that decides auto does not hold, and one that asks or blocks
+// holds when its other matchers hold or cannot be evaluated either, so the record carries its
+// reason. A rule that relaxes another and an exception only relax: they keep the plain match.
+func (p *Policy) holds(i int, r Rule, s Subject) bool {
+	matched, err := p.matchChecked(i, r.When, s)
+	if err == nil || len(r.When.ArgsMatch)+len(r.When.ArgsMatchNone) == 0 || word(r.Then) == DecisionAuto || r.Relaxes != "" {
+		return matched && err == nil
+	}
+
+	rest := r.When
+	rest.ArgsMatch, rest.ArgsMatchNone = nil, nil
+	matched, err = p.matchChecked(i, rest, s)
+
+	return matched || err != nil
+}
+
+// match is matchChecked without the error: a when block that cannot be evaluated does not match.
 func (p *Policy) match(i int, w When, s Subject) bool {
+	matched, err := p.matchChecked(i, w, s)
+
+	return matched && err == nil
+}
+
+// matchChecked is MatchChecked of the matcher of layer i, except that each freeze and each
+// window of a time condition is read by the matcher of the document that defines it, in that
+// zone. A name that no document defines is read by the matcher of layer i, which does not
+// know it.
+func (p *Policy) matchChecked(i int, w When, s Subject) (bool, error) {
 	t := w.Time
 	if t == nil || len(t.InFreeze)+len(t.Within)+len(t.Outside) == 0 {
-		return p.matchers[i].Match(w, s)
+		return p.matchers[i].MatchChecked(w, s)
 	}
 
 	w.Time = nil
@@ -240,10 +285,12 @@ func (p *Policy) match(i int, w When, s Subject) bool {
 		return clock("window\x00"+name).matchTime(&TimeMatcher{Within: OneOrMore{name}}, s.Now)
 	}
 
-	return p.matchers[i].Match(w, s) && !s.Now.IsZero() &&
+	matched, err := p.matchers[i].MatchChecked(w, s)
+
+	return matched && !s.Now.IsZero() &&
 		(len(t.InFreeze) == 0 || slices.ContainsFunc(t.InFreeze, frozen)) &&
 		(len(t.Within) == 0 || slices.ContainsFunc(t.Within, within)) &&
-		!slices.ContainsFunc(t.Outside, within)
+		!slices.ContainsFunc(t.Outside, within), err
 }
 
 // isDate reports whether s is a date as YYYY-MM-DD. An exception without both of its dates

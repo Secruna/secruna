@@ -464,3 +464,81 @@ func BenchmarkCacheHit(b *testing.B) {
 		b.Fatalf("step 6 p95 %s exceeds 7 ms", p95)
 	}
 }
+
+// guardFixture is a cache whose built-in layer blocks writes into the scope guard and carries
+// the protected set of a device as that scope, with a user policy that allows every file write.
+func guardFixture(tb testing.TB, guard []string) (*Cache, Repository) {
+	tb.Helper()
+	c, repo, _ := fixture(tb)
+	builtin, err := policy.Parse([]byte("version: 1\nname: builtin\nrules:\n"+
+		"  - {id: guard-files-write, when: {kind: file_write, path_any_in: guard, path_op: write}, then: blocked, final: true, reason: Protected.}\n"),
+		policy.Options{File: "builtin", Layer: policy.LayerBuiltin})
+	if err != nil {
+		tb.Fatal(err)
+	}
+	if guard != nil {
+		builtin.Scopes = map[string][]string{action.ScopeGuard: guard}
+	}
+	c.Builtin = builtin
+	writePolicy(tb, filepath.Join(c.Home, "policy.yaml"),
+		"version: 1\nname: acme\nmode: enforce\ndefaults:\n  file_write: {in_workspace: auto, elsewhere: auto}\n")
+	return c, repo
+}
+
+// writeDecision binds c to built-in scopes that hold no protected set and evaluates a write.
+func writeDecision(tb testing.TB, c *policy.Compiled, path string) schema.Decision {
+	tb.Helper()
+	ctx := action.PathContext{OS: "linux", Home: "/home/alice"}
+	scopes, err := action.NewScopes(ctx, nil, nil)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	if err := c.Bind(policy.Sets{Builtin: scopes, Paths: ctx}); err != nil {
+		tb.Fatalf("Bind: %v", err)
+	}
+	exists := true
+	return c.Evaluate(policy.Subject{
+		Action: &action.Action{
+			Kind: "file_write", Session: schema.Session{Mode: "interactive"},
+			Paths: []schema.PathRef{{Path: path, Op: "write", Source: "tool", Exists: &exists}},
+		},
+		Now: time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC),
+	})
+}
+
+// TestCacheRoundTripGuardScope: the protected set that the built-in layer carries is embedded
+// in the compiled policy as its scope guard and persisted, so the policy that a later lookup
+// or the last-good path loads from the cache file blocks a write to the Guard home through
+// it, bound to built-in scopes without any protected set (guard-runtime §10.1). The document
+// of the caller is not changed, and a built-in layer without the set embeds none.
+func TestCacheRoundTripGuardScope(t *testing.T) {
+	guard := []string{"**/.secruna/**", "/home/alice/.secruna/**"}
+	c, repo := guardFixture(t, guard)
+	compiled, loaded := lookup(t, c, repo), lookup(t, c, repo)
+	if compiled.Hit || !loaded.Hit {
+		t.Fatalf("hits: %v then %v; want a compilation and then a load from the cache", compiled.Hit, loaded.Hit)
+	}
+	last, err := (&Cache{Home: c.Home, Version: c.Version}).LastGood(t.Context(), repo)
+	if err != nil {
+		t.Fatalf("LastGood: %v", err)
+	}
+	for name, p := range map[string]*policy.Compiled{"compiled": compiled.Policy, "loaded from the cache": loaded.Policy, "last good": last} {
+		if got := p.Scopes[action.ScopeGuard]; !slices.Equal(got, guard) {
+			t.Errorf("%s: scope guard = %v; want %v", name, got, guard)
+		}
+		if d := writeDecision(t, p, "/home/alice/.secruna/policy.yaml"); d.Decision != "blocked" || d.RuleID != "builtin/guard-files-write" {
+			t.Errorf("%s: write to the Guard home: %s by %s; want blocked by builtin/guard-files-write", name, d.Decision, d.RuleID)
+		}
+		if d := writeDecision(t, p, "/home/alice/notes.txt"); d.Decision != "auto" {
+			t.Errorf("%s: write elsewhere: %s by %s; want auto", name, d.Decision, d.RuleID)
+		}
+	}
+	if got := c.Builtin.Scopes[action.ScopeGuard]; !slices.Equal(got, guard) {
+		t.Errorf("the built-in document of the caller was changed: scope guard = %v", got)
+	}
+
+	bare, bareRepo := guardFixture(t, nil)
+	if p := lookup(t, bare, bareRepo).Policy; len(p.Scopes[action.ScopeGuard]) != 0 {
+		t.Errorf("a built-in layer without a protected set embedded %v", p.Scopes[action.ScopeGuard])
+	}
+}
