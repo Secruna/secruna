@@ -1,0 +1,322 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package cirecipes
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"testing"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/secruna/secruna/internal/scan/discover/gitindex"
+	"github.com/secruna/secruna/internal/scan/engine"
+	"github.com/secruna/secruna/internal/scan/report"
+	"github.com/secruna/secruna/internal/scan/rules"
+	"github.com/secruna/secruna/internal/scan/sarif"
+)
+
+func appSecRead(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// appSecFields checks the collector subset, not the complete SARIF schema.
+func appSecFields(data []byte) error {
+	var log sarif.Log
+	if err := json.Unmarshal(data, &log); err != nil {
+		return fmt.Errorf("decode SARIF: %w", err)
+	}
+	if log.Version != "2.1.0" || len(log.Runs) == 0 {
+		return fmt.Errorf("missing SARIF version or runs")
+	}
+	count := 0
+	var problems []error
+	for _, run := range log.Runs {
+		if strings.TrimSpace(run.Tool.Driver.Name) == "" {
+			problems = append(problems, fmt.Errorf("missing driver name"))
+		}
+		ids := make(map[string]bool)
+		for _, rule := range run.Tool.Driver.Rules {
+			if rule.ID == "" {
+				problems = append(problems, fmt.Errorf("missing rule id"))
+			}
+			ids[rule.ID] = true
+		}
+		for _, result := range run.Results {
+			count++
+			if result.RuleID == "" || !ids[result.RuleID] {
+				problems = append(problems, fmt.Errorf("missing rule reference"))
+			}
+			if strings.TrimSpace(result.Message.Text) == "" || len(result.Locations) == 0 {
+				problems = append(problems, fmt.Errorf("missing message or location"))
+			}
+			for _, loc := range result.Locations {
+				p := loc.PhysicalLocation
+				u, err := url.Parse(p.ArtifactLocation.URI)
+				if err != nil || u.IsAbs() || u.Host != "" || u.Path == "" || strings.HasPrefix(u.Path, "/") || strings.Contains(u.Path, "\\") {
+					problems = append(problems, fmt.Errorf("artifact URI is not relative"))
+				}
+				if p.Region == nil || p.Region.StartLine < 1 {
+					problems = append(problems, fmt.Errorf("missing startLine for %s at %s", result.RuleID, p.ArtifactLocation.URI))
+				}
+			}
+		}
+	}
+	if count == 0 {
+		return fmt.Errorf("fixture has no results to assess")
+	}
+	return errors.Join(problems...)
+}
+
+func TestAppSecSARIF(t *testing.T) {
+	example := appSecRead(t, "../../../docs/examples/scan/scan-result.sarif")
+	t.Run("example", func(t *testing.T) {
+		if err := appSecFields(example); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("fresh corpus incompatibility", func(t *testing.T) {
+		// Decode the corpus's dot- names and synthesise its index without Git or a clock.
+		const source = "../../../testdata/fixtures/corpus/cve-2025-59536"
+		repo := t.TempDir()
+		err := filepath.WalkDir(source+"/tree", func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			rel, err := filepath.Rel(source+"/tree", path)
+			if err != nil {
+				return err
+			}
+			parts := strings.Split(filepath.ToSlash(rel), "/")
+			for i, part := range parts {
+				parts[i] = strings.Replace(part, "dot-", ".", 1)
+			}
+			dest := filepath.Join(repo, filepath.FromSlash(strings.Join(parts, "/")))
+			if d.IsDir() {
+				return os.MkdirAll(dest, 0o750)
+			}
+			return os.WriteFile(dest, appSecRead(t, path), 0o600)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec, err := gitindex.ParseSpec(appSecRead(t, source+"/tree.git-index.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, err := gitindex.Synthesize(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		appSecWrite(t, filepath.Join(repo, ".git/index"), string(files.Index), 0o600)
+		appSecWrite(t, filepath.Join(repo, ".git/config"), "[remote \"origin\"]\nurl = https://example.com/acme/repo.git\n", 0o600)
+		var catalogue rules.Catalogue
+		set, err := catalogue.Rules()
+		if err != nil {
+			t.Fatal(err)
+		}
+		scan, err := engine.Scan(t.Context(), engine.Options{Paths: []string{repo}, Scope: "repo", Rules: set})
+		if err != nil || !scan.Complete {
+			t.Fatalf("scan incomplete: %v", err)
+		}
+		input := report.Input{Tool: report.Tool{Version: "0.1.0"}, Run: report.Run{Scope: "repo", Mode: "local", Complete: true, Deterministic: true}, Findings: scan.Findings}
+		for _, unit := range scan.Units {
+			input.Units = append(input.Units, report.Unit{ID: unit.ID, Kind: "repository", FilesExamined: unit.FilesExamined})
+		}
+		result, err := report.Assemble(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := sarif.Render(&result, sarif.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		const want = "missing startLine for SCN-101 at .claude/settings.json"
+		if err := appSecFields(data); err == nil || err.Error() != want {
+			t.Fatalf("expected only the known position gap %q; got %v", want, err)
+		}
+		t.Logf("fresh corpus: %d findings checked; rejected only for %s", len(scan.Findings), want)
+	})
+	for _, field := range []string{"startLine", "ruleId", "uri", "name", "message", "locations", "runs"} {
+		t.Run("reject "+field, func(t *testing.T) {
+			var log sarif.Log
+			if err := json.Unmarshal(example, &log); err != nil {
+				t.Fatal(err)
+			}
+			r := &log.Runs[0].Results[0]
+			switch field {
+			case "startLine":
+				r.Locations[0].PhysicalLocation.Region.StartLine = 0 // omitempty removes the field.
+			case "ruleId":
+				r.RuleID = "SCN-999"
+			case "uri":
+				r.Locations[0].PhysicalLocation.ArtifactLocation.URI = "file:///repo/config.json"
+			case "name":
+				log.Runs[0].Tool.Driver.Name = ""
+			case "message":
+				r.Message.Text = ""
+			case "locations":
+				r.Locations = nil
+			case "runs":
+				log.Runs = nil
+			}
+			broken, err := json.Marshal(log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if appSecFields(broken) == nil {
+				t.Fatal("planted defect accepted")
+			}
+		})
+	}
+}
+
+func TestAppSecSARIFAllViolations(t *testing.T) {
+	var log sarif.Log
+	if err := json.Unmarshal(appSecRead(t, "../../../docs/examples/scan/scan-result.sarif"), &log); err != nil {
+		t.Fatal(err)
+	}
+	log.Runs[0].Results[0].Locations[0].PhysicalLocation.Region = nil
+	log.Runs[0].Results[1].RuleID = "SCN-999"
+	log.Runs = append(log.Runs, sarif.Run{})
+	data, err := json.Marshal(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = appSecFields(data)
+	if err == nil || len(strings.Split(err.Error(), "\n")) != 3 || !strings.Contains(err.Error(), "missing startLine") || !strings.Contains(err.Error(), "missing rule reference") || !strings.Contains(err.Error(), "missing driver name") {
+		t.Fatalf("expected all three violations, including later results and runs; got %v", err)
+	}
+}
+
+func appSecWrite(t *testing.T, name, data string, mode fs.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(name), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, []byte(data), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAppSecSARIFRecipes(t *testing.T) {
+	index := string(appSecRead(t, "../../../docs/ci/README.md"))
+	register := string(appSecRead(t, "../../../docs/claims.md"))
+	claim := regexp.MustCompile(`(?m)^(.*?) <!-- claim: CLM-appsec-index -->$`).FindStringSubmatch(index)
+	if len(claim) != 2 || !strings.Contains(register, "| CLM-appsec-index | "+claim[1]+" |") {
+		t.Fatal("CI index differs from its registered sentence")
+	}
+	for _, product := range []string{"cortex-cloud", "prisma-cloud"} {
+		t.Run(product, func(t *testing.T) {
+			doc := string(appSecRead(t, "../../../docs/ci/"+product+".md"))
+			for _, required := range []string{"This recipe follows the vendor's documentation and has not been run against a tenant.", "10 MB", "--sarif-split", "User-scope findings", "SAST", "onboarded", "licence", "secruna scan --output sarif=secruna-reports/scan.sarif", "masked", "protected", "SCN-101", ".claude/settings.json", "prevent collector acceptance", "does not establish general compatibility"} {
+				if !strings.Contains(doc, required) {
+					t.Errorf("missing prerequisite or qualification: %s", required)
+				}
+			}
+			inCode := false
+			for _, line := range strings.Split(doc, "\n") {
+				if strings.HasPrefix(line, "```") {
+					inCode = !inCode
+					continue
+				}
+				if inCode || line == "" || strings.HasPrefix(line, "#") {
+					continue
+				}
+				claim := regexp.MustCompile(`^(.*?) <!-- claim: (CLM-[a-z0-9-]+) -->$`).FindStringSubmatch(line)
+				if len(claim) != 3 || !strings.Contains(register, "| "+claim[2]+" | "+claim[1]+" |") {
+					t.Errorf("prose lacks an exact claims-register row: %s", line)
+				}
+			}
+			blocks := regexp.MustCompile("(?ms)^```(yaml|groovy)\n(.*?)^```$").FindAllStringSubmatch(doc, -1)
+			if len(blocks) != 3 {
+				t.Fatal("expected GitHub, GitLab and Jenkins snippets")
+			}
+			credentials := []string{"PRISMA_TOKEN"}
+			if product == "cortex-cloud" {
+				credentials = []string{"CORTEX_TOKEN_ID", "CORTEX_TOKEN"}
+			}
+			for i, block := range blocks {
+				var script string
+				if i < 2 {
+					var node map[string]any
+					if block[1] != "yaml" || yaml.Unmarshal([]byte(block[2]), &node) != nil {
+						t.Fatal("invalid YAML snippet")
+					}
+					if i == 0 {
+						steps, _ := node["steps"].([]any)
+						if len(steps) != 1 {
+							t.Fatal("expected one upload step")
+						}
+						script, _ = at(steps[0], "run").(string)
+						for _, key := range credentials {
+							if at(steps[0], "env", key) != "${{ secrets."+key+" }}" {
+								t.Fatal("credential must come from GitHub secrets")
+							}
+						}
+					} else {
+						steps, _ := at(node, "script").([]any)
+						if len(steps) != 1 || len(node) != 1 {
+							t.Fatal("expected one script using externally configured protected variables")
+						}
+						script, _ = steps[0].(string)
+					}
+				} else {
+					// Recognise only this closed Groovy stage grammar; no interpolation or extra statements.
+					bindings := make([]string, len(credentials))
+					for j, key := range credentials {
+						bindings[j] = "string(credentialsId: '" + strings.ToLower(strings.ReplaceAll(key, "_", "-")) + "', variable: '" + key + "')"
+					}
+					prefix := "stage('Upload SARIF') {\n  steps {\n    withCredentials([" + strings.Join(bindings, ", ") + "]) {\n      sh '''\n"
+					suffix := "'''\n    }\n  }\n}\n"
+					if block[1] != "groovy" || !strings.HasPrefix(block[2], prefix) || !strings.HasSuffix(block[2], suffix) {
+						t.Fatal("invalid supported Groovy stage or credential binding")
+					}
+					script = strings.TrimSuffix(strings.TrimPrefix(block[2], prefix), suffix)
+				}
+				appSecUpload(t, product, script)
+			}
+			t.Log("three CI snippets: secret bindings, one request and exits for 200, 204, 302, 400, 500 and connection failure checked offline")
+		})
+	}
+}
+
+func appSecUpload(t *testing.T, product, script string) {
+	t.Helper()
+	want := []string{"--fail", "--silent", "--show-error", "--proto", "=https", "--tlsv1.2", "--max-time", "120", "--request", "POST", "--output", "/dev/null", "--write-out", "%{http_code}"}
+	env := []string{"API_URL=https://example.com/collector", "REPOSITORY_ID=acme/repo", "BRANCH=feature/a b", "CORTEX_TOKEN_ID={{secret:id:1}}", "CORTEX_TOKEN={{secret:token:1}}", "PRISMA_TOKEN={{secret:token:2}}"}
+	if product == "cortex-cloud" {
+		want = append(want, "--header", "x-crtx-auth-id: {{secret:id:1}}", "--header", "Authorization: {{secret:token:1}}", "--header", "Content-Type: application/json", "--data-binary", "@secruna-reports/scan.sarif", "--url-query", "repository_id=acme/repo", "--url-query", "branch=feature/a b", "--url", "https://example.com/collector")
+	} else {
+		want = append(want, "--header", "x-redlock-auth: {{secret:token:2}}", "--form", "file=@secruna-reports/scan.sarif", "--form-string", "repositoryId=acme/repo", "--form-string", "fileName=scan.sarif", "--url", "https://example.com/collector/code/api/v2/uploads/uploadSarifFile")
+	}
+	for _, status := range []string{"200", "204", "302", "400", "500", "000"} {
+		dir := t.TempDir()
+		appSecWrite(t, filepath.Join(dir, "curl"), "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$CAPTURE\"\nprintf '%s' \"$STATUS\"\ncase $STATUS in 400|500) exit 22;; 000) exit 7;; esac\n", 0o700)
+		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-eu", "-c", script)
+		cmd.Env = append(append([]string{}, env...), "PATH="+dir, "CAPTURE="+dir+"/args", "STATUS="+status)
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != strings.HasPrefix(status, "2") || len(out) != 0 {
+			t.Fatalf("upload status %s: unexpected exit or output", status)
+		}
+		got := strings.Split(strings.TrimSuffix(string(appSecRead(t, dir+"/args")), "\n"), "\n")
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("upload arguments differ: got %q; want %q", got, want)
+		}
+	}
+}

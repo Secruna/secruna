@@ -19,6 +19,18 @@ tests:
   - package: github.com/secruna/secruna/integrations/ci/test
     test: TestRecipes
     requirements: [FR-1.24, SEC-1, SEC-16]
+  - package: github.com/secruna/secruna/integrations/ci/test
+    test: TestAppSecSARIF
+    requirements: [FR-1.6, FR-1.9, SEC-1]
+  - package: github.com/secruna/secruna/integrations/ci/test
+    test: TestAppSecSARIFRecipes
+    requirements: [FR-1.9, SEC-1]
+  - package: github.com/secruna/secruna/integrations/ci/test
+    test: TestAppSecSARIFAllViolations
+    requirements: [FR-1.6, FR-1.9]
+  - package: github.com/secruna/secruna/internal/scan/sarif
+    test: TestUserScopeRun
+    requirements: [FR-1.9, SEC-1]
   - package: github.com/secruna/secruna/integrations/bitbucket-pipe
     test: TestPipe
     requirements: [FR-2.18, FR-1.24, NFR-1.4, SEC-1]

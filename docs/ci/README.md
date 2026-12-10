@@ -85,3 +85,10 @@ Use an already built local image for container mode, with image pulls and networ
 The container command has not yet been executed for this prototype. The local mode is the CI check.
 This version of Scan does not read GitLab CI, Azure Pipelines, Bitbucket Pipelines or CircleCI configuration files,
 so a scan of the rendered recipes is not assessed: its empty result is not evidence about the recipes.
+
+## AppSec SARIF uploads
+
+Cortex Cloud and Prisma Cloud upload recipes document the current source-position incompatibility and have not been run against a tenant. <!-- claim: CLM-appsec-index -->
+
+- [Cortex Cloud](cortex-cloud.md)
+- [Prisma Cloud](prisma-cloud.md)
