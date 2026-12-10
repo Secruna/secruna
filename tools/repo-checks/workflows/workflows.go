@@ -871,6 +871,12 @@ func checkRelease(lines []string, runs []script, signer bool, report func(line i
 	for _, current := range jobs {
 		publishes, verified, checked := releaseJob.MatchString(current.id) || releaseJob.MatchString(current.name), false, false
 		creates := slices.ContainsFunc(current.runs, func(run script) bool { return releaseCreate.MatchString(run.text) })
+		builds := signer && slices.ContainsFunc(current.runs, func(run script) bool { return releaseBuild.MatchString(run.text) })
+		// A dependency alone does not require success when a status function overrides it.
+		// The unsigned builds must wait for successful tag verification too.
+		if builds && (current.statusCheck || !needsAny(jobs, current, tagChecks)) {
+			report(current.line, RuleRelease, "a release build requires successful tag verification through its needs, without a status override")
+		}
 
 		if creates {
 			checkFailClosed(current, report)

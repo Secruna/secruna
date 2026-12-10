@@ -101,6 +101,7 @@ type (
 		Environment string   `yaml:"environment"`
 		Steps       []struct {
 			Name, ID, Run, If, Uses string
+			WorkingDirectory        string `yaml:"working-directory"`
 			Env                     map[string]string
 			With                    map[string]any
 		} `yaml:"steps"`

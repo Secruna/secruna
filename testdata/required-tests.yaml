@@ -80,6 +80,15 @@ tests:
     test: TestVerifyTagRefusesAnAllowedKeyWithAForeignSignature
     requirements: [SEC-129]
   - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestPrivateReleaseIntegration
+    requirements: [NFR-0.6, NFR-0.7]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestNPMSignedTagDependency
+    requirements: [NFR-0.6, NFR-0.7, SEC-129]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestReleaseGovernanceRegistered
+    requirements: [NFR-0.7]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
     test: TestReleaseRuleReportsEachDefect
     requirements: [SEC-129, NFR-0.6]
   - package: github.com/secruna/secruna/tools/repo-checks/workflows
