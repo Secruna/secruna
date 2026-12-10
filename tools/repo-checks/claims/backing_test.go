@@ -39,6 +39,7 @@ func secrunaNetworkImporters() map[string]string {
 	return map[string]string{
 		"github.com/secruna/secruna/internal/controlclient": `"secruna login" (including --refresh-keys) and "secruna logout": Control HTTPS requests (overview.md §7; PRIVACY.md login/logout rows)`,
 		feedImporter: `"secruna feed update" (scan-engine.md §8.8; PRIVACY.md row "secruna feed update")`,
+		"github.com/secruna/secruna/internal/scan/github":      `organisation-mode GitHub API client (scan-engine.md §13; PRIVACY.md row "secruna (organisation mode, Scan v0.2)"); no flag of this binary starts the client yet`,
 		"github.com/modelcontextprotocol/go-sdk/mcp":           mcpReason,
 		"github.com/modelcontextprotocol/go-sdk/auth":          mcpReason,
 		"github.com/modelcontextprotocol/go-sdk/oauthex":       mcpReason,
