@@ -443,11 +443,12 @@ func TestPrivateCloneDetachedTag(t *testing.T) {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), "git", args...)
 		cmd.Dir, cmd.Env = dir, gitEnv
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("git %v: %v\nstdout:\n%s\nstderr:\n%s", args, err, &stdout, &stderr)
 		}
-		return strings.TrimSpace(string(out))
+		return strings.TrimSpace(stdout.String())
 	}
 	runGit(repo, "init", "-b", "main")
 	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("fixture\n"), 0o600); err != nil {
