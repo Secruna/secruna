@@ -4,6 +4,9 @@
 package rules_test
 
 import (
+	"maps"
+	"os"
+	"slices"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -11,6 +14,76 @@ import (
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/internal/scan/rules/dettest"
 )
+
+// TestBitbucketEvidenceIsTheCatalogueEntry checks the Evidence rows of
+// SCN-647 and SCN-648 against both detector output and rule declarations.
+// The key lists below are transcribed from the catalogue, independently
+// of the rule YAML and golden findings. Fields unavailable in the file
+// must remain not_assessed.
+func TestBitbucketEvidenceIsTheCatalogueEntry(t *testing.T) {
+	t.Parallel()
+	const file = `pipelines:
+  default:
+    - step:
+        name: review
+        oidc: true
+        deployment: staging
+        script:
+          - claude -p "review"
+          - echo "$DEPLOY_TOKEN"
+`
+	for _, tc := range []struct {
+		id         string
+		d          rules.Detector
+		keys       []string
+		unassessed []string
+	}{
+		{
+			id: "SCN-647", d: rules.BitbucketOIDC{},
+			keys:       []string{"file", "pipeline", "step", "deployment", "oidc_uses", "relying_party_condition"},
+			unassessed: []string{"relying_party_condition"},
+		},
+		{
+			id: "SCN-648", d: rules.BitbucketSecretExposure{},
+			keys:       []string{"file", "pipeline", "step", "deployment", "secret_names", "pat_suspected", "origin", "repository_variables", "secured"},
+			unassessed: []string{"origin", "repository_variables", "secured"},
+		},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			t.Parallel()
+			in := fetchInput(t, file)
+			in.Rule.ID = tc.id
+			out := dettest.Run(t, tc.d, in)
+			if len(out.Hits) != 1 || len(out.Unassessed) != 0 {
+				t.Fatalf("Detect = %+v; want one hit and no unassessed records", out)
+			}
+			hit := out.Hits[0]
+			if diff := cmp.Diff(rules.Location{Path: bbPath, Line: 3}, hit.Location); diff != "" {
+				t.Errorf("location (-want +got):\n%s", diff)
+			}
+			want := slices.Sorted(slices.Values(tc.keys))
+			if diff := cmp.Diff(want, slices.Sorted(maps.Keys(hit.Evidence))); diff != "" {
+				t.Errorf("hit evidence keys (-want +got):\n%s", diff)
+			}
+			for _, key := range tc.unassessed {
+				if got, ok := hit.Evidence[key].Str(); !ok || got != "not_assessed" {
+					t.Errorf("evidence %s = %v; want not_assessed", key, hit.Evidence[key])
+				}
+			}
+			data, err := os.ReadFile("../../../rules/" + tc.id + ".yaml")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := rules.Parse(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(want, slices.Sorted(maps.Keys(r.Report.Evidence))); diff != "" {
+				t.Errorf("rule evidence keys (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
 
 // TestBitbucketTokenDetectorCases: the agent-step detectors of SCN-647 (the
 // step holds an OIDC token, with the login commands that SCN-627 shares and
