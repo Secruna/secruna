@@ -1,0 +1,14 @@
+model = "o3"
+
+[[hooks.PreToolUse]]
+matcher = "^Bash$"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "./scripts/check.sh"
+
+[hooks.state."/home/dev/.codex/config.toml:PreToolUse:0:0"]
+trusted_hash = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+[hooks.state."/home/dev/.codex/hooks.json:Stop:0:0"]
+enabled = false

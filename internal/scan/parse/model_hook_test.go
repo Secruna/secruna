@@ -228,6 +228,43 @@ func TestHookBooleanEventFailsClosed(t *testing.T) {
 	}
 }
 
+// TestHookCodexTrustState: the [hooks.state."<key>"] trust tables Codex
+// writes into config.toml beside the hook definitions are not events; the
+// file still yields its hooks. A state that is not a table, or a state table
+// in requirements.toml or hooks.json, stays malformed.
+func TestHookCodexTrustState(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(filepath.Join(hookGoldenDir, "codex-state", "config.toml"))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	const file = "~/.codex/config.toml"
+	p := ModelHooks(context.Background(), UnitInput{ID: "user", Kind: "user", Files: []FileInput{{
+		Path: file, Client: "codex", Scope: model.ScopeUser, Format: "toml", Settings: true, Data: data,
+	}}})
+	if len(p.Nodes) != 1 || len(p.Unparsed) != 0 || len(p.Diagnostics) != 0 {
+		t.Fatalf("nodes %d, unparsed %v, diagnostics %v; want one hook without errors", len(p.Nodes), p.Unparsed, p.Diagnostics)
+	}
+	n := hookOf(t, p, file, "PreToolUse", "command")
+	if got, _ := field(t, n, "command").Str(); got != "./scripts/check.sh" {
+		t.Errorf("command %q, want ./scripts/check.sh", got)
+	}
+	for _, f := range []FileInput{
+		{Path: file, Client: "codex", Format: "toml", Settings: true, Data: []byte("[hooks]\nstate = 1\n")},
+		{Path: file, Client: "codex", Format: "toml", Settings: true, Data: []byte("[hooks]\nstate = [1]\n")},
+		{Path: file, Client: "codex", Format: "toml", Settings: true, Data: []byte("[hooks]\nstate = []\n")},
+		{Path: file, Client: "codex", Format: "toml", Settings: true, Data: []byte("[[hooks.state]]\ncommand = './scripts/check.sh'\n")},
+		{Path: "/etc/codex/requirements.toml", Client: "codex", Format: "toml", Settings: true, Data: []byte("[hooks.state.x]\nenabled = true\n")},
+		{Path: "~/.codex/hooks.json", Client: "codex", Format: "json", Data: []byte(`{"hooks":{"state":{"x":{}}}}`)},
+	} {
+		p := ModelHooks(context.Background(), UnitInput{ID: "user", Kind: "user", Files: []FileInput{f}})
+		want := []Unparsed{{Unit: "user", Path: f.Path, Kinds: []string{KindHook}}}
+		if diff := cmp.Diff(want, p.Unparsed); diff != "" || len(p.Nodes) != 0 || len(p.Diagnostics) == 0 {
+			t.Errorf("%s %q: nodes %d, diagnostics %d, unparsed (-want +got):\n%s", f.Path, f.Data, len(p.Nodes), len(p.Diagnostics), diff)
+		}
+	}
+}
+
 // TestHookURLHostWithSecret: the host of a URL that holds a secret in its
 // query or user information is recorded, while the URL stays redacted, in
 // JSON, TOML and front matter.

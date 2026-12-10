@@ -211,7 +211,8 @@ func (ix urlHosts) yaml(v *YAMLValue, key string) {
 // directory strings under [hooks] are settings, not events (codex notes §1.4,
 // §3.6). allow_managed_hooks_only is a top-level key there (§1.4); as a
 // boolean under [hooks], which §3.6 leaves open, it is also a setting. Any
-// other member that is not a list makes the file malformed.
+// other member that is not a list makes the file malformed, except the
+// trust-state table in inline Codex configuration.
 func hookNodes(u UnitInput, f FileInput, source string, doc model.Value, hosts urlHosts, copilotRepo bool) ([]model.Node, *Diagnostic) {
 	shape := func(v model.Value, msg string) *Diagnostic {
 		d := NewDiagnostic(CodeParseError, Location{Unit: u.ID, Path: f.Path, Line: v.Loc().Line, Column: v.Loc().Col}, msg)
@@ -235,6 +236,15 @@ func hookNodes(u UnitInput, f FileInput, source string, doc model.Value, hosts u
 		if source == sourceRequirements && (ev.Value.Kind() == model.KindString &&
 			(ev.Key == "managed_dir" || ev.Key == "windows_managed_dir") ||
 			ev.Value.Kind() == model.KindBool && ev.Key == "allow_managed_hooks_only") {
+			continue
+		}
+		// Codex writes per-hook trust records as [hooks.state."<key>"] tables
+		// into config.toml beside the hooks; state is not an event, and its
+		// inner format is unverified, so it is not read.
+		if source == sourceInlineTOML && ev.Key == "state" {
+			if ev.Value.Kind() != model.KindMap {
+				return nil, shape(ev.Value, "hook state is not a table")
+			}
 			continue
 		}
 		if ev.Value.Kind() != model.KindList {
