@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/secruna/secruna/tools/repo-checks/workflows"
 )
 
 // The runners of sdl.md §5.3: the build on ubuntu-24.04, the rebuild on the
@@ -38,7 +40,18 @@ var (
 	// The call of the reusable signing workflow at a commit: build, rebuild
 	// and the signatures run there, so the calling job stands for rebuild.
 	signingCall = regexp.MustCompile(`^Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$`)
+	// On a channels-only dispatch there is no rebuild to compare with: npm
+	// publishes only after the archives pass the signed checksums.txt.
+	signedSums = regexp.MustCompile(`^sha256sum\s+--check\s+--strict(\s+--ignore-missing)?\s+checksums\.txt$`)
 )
+
+// The events of release.yml, and the step condition that limits a step to one of them.
+const (
+	eventPush     = "push"
+	eventDispatch = "workflow_dispatch"
+)
+
+func eventOnly(event string) string { return "github.event_name == '" + event + "'" }
 
 type workflowStep struct {
 	If              string `yaml:"if"`
@@ -47,12 +60,21 @@ type workflowStep struct {
 	Run             string `yaml:"run"`
 }
 
-// binding reports whether a failing command of the step fails the job: no
-// if:, no continue-on-error other than false, the default shell (bash -e)
-// and no set +e.
-func (s workflowStep) binding() bool {
-	return !continues(s.ContinueOnError) && strings.TrimSpace(s.If) == "" && s.Shell == "" &&
+// binding reports whether a failing command of the step fails the job on
+// event: no if: other than the one limiting the step to event, no
+// continue-on-error other than false, the default shell (bash -e) and no set +e.
+func (s workflowStep) binding(event string) bool {
+	condition := strings.TrimSpace(s.If)
+
+	return !continues(s.ContinueOnError) && (condition == "" || condition == eventOnly(event)) && s.Shell == "" &&
 		!errexitOff.MatchString(s.Run)
+}
+
+// skipped reports whether the step is limited to another event than event.
+func (s workflowStep) skipped(event string) bool {
+	condition := strings.TrimSpace(s.If)
+
+	return condition != eventOnly(event) && (condition == eventOnly(eventPush) || condition == eventOnly(eventDispatch))
 }
 
 type workflowJob struct {
@@ -72,12 +94,19 @@ type shellLine struct {
 }
 
 // lines returns the shell lines of the job's run: steps in order, without
-// comment lines, with backslash continuations joined.
-func (j workflowJob) lines() []shellLine {
+// comment lines, with backslash continuations joined; on a tag push.
+func (j workflowJob) lines() []shellLine { return j.linesOn(eventPush) }
+
+// linesOn returns the shell lines that run on event.
+func (j workflowJob) linesOn(event string) []shellLine {
 	var lines []shellLine
 
 	for _, step := range j.Steps {
-		binding, pending := step.binding(), ""
+		if step.skipped(event) {
+			continue
+		}
+
+		binding, pending := step.binding(event), ""
 
 		for _, line := range strings.Split(step.Run, "\n") {
 			line = strings.TrimSpace(line)
@@ -224,11 +253,27 @@ func checkRebuild(jobs map[string]workflowJob, needs map[string][]string) []stri
 }
 
 func checkSigner(id, gate string, job workflowJob, needs map[string][]string) []string {
+	violations := checkSignerOn(id, gate, job, needs, eventPush)
+
+	// A channels-only dispatch: every step that runs then, npm only after the signed checksums.
+	for _, violation := range checkSignerOn(id, gate, job, needs, eventDispatch) {
+		if !slices.Contains(violations, violation) {
+			violations = append(violations, violation+" (on workflow_dispatch)")
+		}
+	}
+
+	return violations
+}
+
+func checkSignerOn(id, gate string, job workflowJob, needs map[string][]string, event string) []string {
 	signs, publishes, compared, early := false, false, false, false
 	npmCompared := false
 
-	for _, line := range job.lines() {
+	for _, line := range job.linesOn(event) {
 		binds := line.binding && compareCommand.MatchString(line.text)
+		if event == eventDispatch {
+			binds = binds || line.binding && signedSums.MatchString(line.text)
+		}
 
 		// npm ships the unsigned build; a later build invalidates its comparison.
 		// The macOS signing run has a separate signed-archive check in release.yml.
@@ -260,7 +305,9 @@ func checkSigner(id, gate string, job workflowJob, needs map[string][]string) []
 		violations = append(violations, "job "+id+": signs or publishes without needing the job "+gate)
 	}
 
-	if statusFunction.MatchString(job.If) {
+	// The channel guard (workflows.ChannelGuard) keeps the job after skipped needs on a
+	// dispatch only; on a tag push it still requires every need to have succeeded.
+	if statusFunction.MatchString(job.If) && strings.TrimSpace(job.If) != workflows.ChannelGuard(id, needs[id]) {
 		violations = append(violations, "job "+id+": signs or publishes and runs on always(), failure() or cancelled()")
 	}
 

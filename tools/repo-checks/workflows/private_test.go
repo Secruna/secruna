@@ -133,9 +133,12 @@ func releaseModeWorkflow(t *testing.T) modeWorkflow {
 
 func TestPrivateReleasePaths(t *testing.T) {
 	w := releaseModeWorkflow(t)
+	// A channel job is public-only: by the plain mode condition on a tag-only workflow, or by its
+	// channel guard once the workflow also offers the channels-only dispatch.
 	for _, id := range []string{"npm-publish", "cask-publish", "action-mirror"} {
-		if w.Jobs[id].If != workflows.ChannelGuard(id, w.Jobs[id].Needs) {
-			t.Errorf("%s is not public-only under its channel guard", id)
+		cond := w.Jobs[id].If
+		if cond != "${{ vars.RELEASE_MODE == 'public' }}" && cond != workflows.ChannelGuard(id, w.Jobs[id].Needs) {
+			t.Errorf("%s is not public-only (mode condition or channel guard)", id)
 		}
 	}
 	dry, ok := w.Jobs["private-self-test"]

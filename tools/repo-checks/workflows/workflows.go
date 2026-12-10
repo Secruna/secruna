@@ -236,6 +236,7 @@ func check(file, content string, allowed []string, signingTree bool) []Violation
 
 	if base == "release.yml" || signer {
 		checkRelease(lines, runs, signer, report)
+		checkDispatch(content, report)
 		checkReleaseMode(content, report)
 		checkReleaseImages(content, report)
 		checkDryRun(content, report)
@@ -810,15 +811,15 @@ var (
 )
 
 type workflowJob struct {
-	id, name           string
-	line               int
-	needs              []string
-	hasNeeds, needsOK  bool
-	calls, statusCheck bool
-	signs              bool // the job calls the signing workflow at a commit
-	stepStatus         bool // a step runs on always(), failure() or cancelled()
-	shellNoErrexit     bool // a step shell template without -e
-	runs               []script
+	id, name, condition string
+	line                int
+	needs               []string
+	hasNeeds, needsOK   bool
+	calls, statusCheck  bool
+	signs               bool // the job calls the signing workflow at a commit
+	stepStatus          bool // a step runs on always(), failure() or cancelled()
+	shellNoErrexit      bool // a step shell template without -e
+	runs                []script
 }
 
 // checkRelease applies rule W11 to release.yml (ADR 0026, sdl.md
@@ -895,7 +896,7 @@ func checkRelease(lines []string, runs []script, signer bool, report func(line i
 
 		switch {
 		case current.calls || !publishes:
-		case current.statusCheck:
+		case current.statusCheck && !channelGuarded(current.id, current.condition, current.needs):
 			report(current.line, RuleRelease, "a publishing job does not run on always(), failure() or cancelled()")
 		case len(calls) == 0:
 		case !current.hasNeeds || !current.needsOK:
@@ -1054,6 +1055,7 @@ func releaseJobs(lines []string, runs []script) []*workflowJob {
 			current.signs = true
 		case statusIf.MatchString(line):
 			current.statusCheck = true
+			current.condition = ifValue.FindStringSubmatch(line)[2]
 		case stepStatusIf.MatchString(line):
 			current.stepStatus = true
 		case stepShell.MatchString(line):
