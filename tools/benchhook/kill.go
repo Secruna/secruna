@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,6 +25,7 @@ const (
 	attemptsPerKill  = 50 // a run that kills too rarely stops instead of spinning
 	defaultTearPause = 50 * time.Millisecond
 	maxTearPause     = time.Second
+	tearWait         = 30 * time.Second // the deterministic tear gives up on a hook that runs longer
 )
 
 // killConfig is everything runKill needs; the processes and the verifier are injected.
@@ -34,6 +36,9 @@ type killConfig struct {
 	Home           string
 	// Spawn starts hook n and sends it SIGKILL after the delay; killed reports that the signal ended it.
 	Spawn func(ctx context.Context, n int, after time.Duration) (killed bool, err error)
+	// Tear, if set, runs one hook alone before the workers and kills it inside its split write, so
+	// that the run recovers at least one torn tail whatever the timing of the other kills.
+	Tear func(ctx context.Context) (killed bool, err error)
 	// Final runs one hook to its end: its append runs the recovery of §8.6 after the last kill.
 	Final  func(ctx context.Context) error
 	Verify func(ctx context.Context) (line string, code int, err error)
@@ -72,6 +77,19 @@ func runKill(ctx context.Context, cfg killConfig) (killReport, error) {
 	)
 
 	limit := int64(cfg.Kills * attemptsPerKill)
+
+	if cfg.Tear != nil { // alone: the only hook that can be inside a write is the one it kills
+		attempts.Add(1)
+
+		killed, err := cfg.Tear(ctx)
+		if err != nil {
+			return rep, fmt.Errorf("the tear: %w", err)
+		}
+
+		if killed {
+			kills.Add(1)
+		}
+	}
 
 	for range cfg.Workers {
 		wg.Go(func() {
@@ -181,6 +199,100 @@ func killHook(bin, home string, env ...string) func(context.Context, int, time.D
 	}
 }
 
+// tornTailSeen reports whether the newest daily file of home ends inside a line: a hook is in the
+// pause of its split write. No file, an empty file or a read error is not a torn tail.
+func tornTailSeen(home string) bool {
+	dir := filepath.Join(home, "events")
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+
+	newest := ""
+	for _, e := range entries { // ReadDir sorts by name: date order
+		if e.Type().IsRegular() && dayFileName.MatchString(e.Name()) {
+			newest = e.Name()
+		}
+	}
+
+	if newest == "" {
+		return false
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = root.Close() }()
+
+	f, err := root.Open(newest)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return false
+	}
+
+	last := make([]byte, 1)
+	if _, err := f.ReadAt(last, info.Size()-1); err != nil {
+		return false
+	}
+
+	return last[0] != '\n'
+}
+
+// tearHook runs one hook of bin against home, polls the log every millisecond and kills the hook
+// as soon as its split write has left half a line. A hook that ends first, or that is still running
+// after tearWait, is not a tear: killed is false and the run's torn-tail check fails.
+func tearHook(bin, home string, env ...string) func(context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		cmd := hookCmd(ctx, bin, home, "PreToolUse", hookPayload("PreToolUse", -3), env...)
+		cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+
+		if err := cmd.Start(); err != nil {
+			return false, errors.New("the hook did not start")
+		}
+
+		var waitErr error
+		done := make(chan struct{})
+		go func() { waitErr = cmd.Wait(); close(done) }()
+
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+
+		deadline := time.NewTimer(tearWait)
+		defer deadline.Stop()
+
+		for {
+			select {
+			case <-done:
+				var exitErr *exec.ExitError
+				if waitErr != nil && !errors.As(waitErr, &exitErr) {
+					return false, errors.New("the hook could not be waited for")
+				}
+
+				return false, nil // it ended before a torn tail was seen
+			case <-deadline.C:
+				_ = cmd.Process.Kill()
+				<-done
+
+				return false, nil
+			case <-tick.C:
+				if tornTailSeen(home) {
+					_ = cmd.Process.Kill() // SIGKILL on Unix
+					<-done
+
+					return cmd.ProcessState != nil && !cmd.ProcessState.Exited(), nil
+				}
+			}
+		}
+	}
+}
+
 func eventOf(n int) string {
 	if n%4 == 3 {
 		return "PostToolUse"
@@ -240,6 +352,10 @@ func killCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			_, err := timeProcess(ctx, hookCmd(ctx, bin, home, "PreToolUse", hookPayload("PreToolUse", -1)))
 			return err
 		},
+	}
+
+	if *tearPause > 0 { // a pause leaves half a line to see: one kill inside a write, not left to timing
+		cfg.Tear = tearHook(bin, home, env...)
 	}
 
 	rep, err := runKill(ctx, cfg)

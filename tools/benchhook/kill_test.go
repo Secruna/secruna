@@ -148,6 +148,95 @@ func TestKillNegativeControls(t *testing.T) {
 	})
 }
 
+// TestKillTearRunsAloneFirst: the deterministic tear runs once, before any worker hook, its kill
+// counts, and a later append recovers its torn tail even when no timed kill lands in a write.
+func TestKillTearRunsAloneFirst(t *testing.T) {
+	t.Parallel()
+
+	cfg := testKill(t, 5)
+	home := cfg.Home
+	var ids atomic.Int64
+	ids.Store(1000)
+
+	var tears, spawnsBeforeTear atomic.Int64
+	cfg.Spawn = func(ctx context.Context, _ int, _ time.Duration) (bool, error) {
+		if tears.Load() == 0 {
+			spawnsBeforeTear.Add(1)
+		}
+		return true, fakeAppend(ctx, home, killDay(), ids.Add(1), "bench.kill", "") // killed after its write: no tear
+	}
+	cfg.Tear = func(ctx context.Context) (bool, error) {
+		tears.Add(1)
+		if err := fakeAppend(ctx, home, killDay(), ids.Add(1), "bench.tear", ""); err != nil {
+			return false, err
+		}
+		tearTail(t, home)
+		return true, nil
+	}
+
+	rep, err := runKill(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("runKill: %v", err)
+	}
+
+	if tears.Load() != 1 || spawnsBeforeTear.Load() != 0 {
+		t.Fatalf("tear ran %d times, %d hooks before it; want once, first", tears.Load(), spawnsBeforeTear.Load())
+	}
+
+	if v := killViolations(rep, 5); len(v) != 0 || rep.TornTails < 1 {
+		t.Fatalf("violations %q, report %+v: want the tear recovered", v, rep)
+	}
+}
+
+func TestKillTearErrorFailsTheRun(t *testing.T) {
+	t.Parallel()
+
+	cfg := testKill(t, 5)
+	cfg.Tear = func(context.Context) (bool, error) { return false, os.ErrDeadlineExceeded }
+	if _, err := runKill(t.Context(), cfg); err == nil {
+		t.Fatal("runKill succeeded after the tear failed")
+	}
+}
+
+// TestTornTailSeen: only a newest daily file that ends inside a line is a write in progress.
+func TestTornTailSeen(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	if tornTailSeen(home) {
+		t.Fatal("no events directory: torn tail seen")
+	}
+
+	dir := filepath.Join(home, "events")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	write := func(name, s string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name, older, newest string
+		want                bool
+	}{
+		{"empty newest file", "{}\n{\"seq", "", false},
+		{"complete lines", "{}\n", "{}\n{}\n", false},
+		{"half a line", "{}\n", "{}\n{\"seq\":", true},
+		{"torn only in an older file", "{\"seq\":", "{}\n", false},
+	} {
+		write("2026-11-29.jsonl", tc.older)
+		write("2026-11-30.jsonl", tc.newest)
+		write("notes.txt", "x") // not a daily file
+		if got := tornTailSeen(home); got != tc.want {
+			t.Errorf("%s: tornTailSeen = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestKillDelaysAreDeterministicAndBounded(t *testing.T) {
 	t.Parallel()
 
