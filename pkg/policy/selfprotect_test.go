@@ -163,6 +163,42 @@ func TestArgsMatchParseErrorsAcrossDialects(t *testing.T) {
 	}
 }
 
+func TestArgsMatchAbsentShellDataFailsClosed(t *testing.T) {
+	t.Parallel()
+	p, err := NewPolicy(selfEffective(t, nil), selfSets(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dialect := range []string{"posix", "powershell", "cmd"} {
+		for _, absent := range []bool{false, true} {
+			s := selfShell("secruna", "guard", "pause")
+			s.Action.Shell.Dialect = dialect
+			s.Action.Shell.Segments, s.Args, s.Written = nil, nil, nil
+			if absent {
+				s.Action.Shell = nil
+			}
+			for _, when := range []When{
+				{ArgsMatch: OneOrMore{"guard pause"}},
+				{ArgsMatchNone: OneOrMore{"guard status"}},
+			} {
+				if _, err := p.matchers[0].MatchChecked(when, s); !errors.Is(err, ErrArgs) {
+					t.Errorf("%s/absent=%v: error %v; want ErrArgs", dialect, absent, err)
+				}
+			}
+			d := Evaluate(s, p)
+			if d.Decision != "blocked" || d.RuleID != "builtin/guard-commands" || d.Reason != selfCommandsReason || !d.Enforced {
+				t.Errorf("%s/absent=%v: %s by %s (%q)", dialect, absent, d.Decision, d.RuleID, d.Reason)
+			}
+		}
+	}
+	// A parsed program with no arguments is known; unrelated file actions stay unaffected.
+	for _, s := range []Subject{selfShell("true"), selfWrite("/home/alice/notes.txt")} {
+		if d := Evaluate(s, p); d.Decision != "auto" {
+			t.Errorf("known input: %s by %s; want auto", d.Decision, d.RuleID)
+		}
+	}
+}
+
 // TestBuiltinScopeFromCompiler: the compiler embeds the protected set as the scope guard of
 // the effective policy. The matcher accepts it instead of refusing a redefinition, so a
 // policy bound to built-in scopes without a protected set still protects the Guard home; a

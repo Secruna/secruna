@@ -358,19 +358,22 @@ func overCap(w When, s Subject) bool {
 }
 
 // argsUnknown reports whether w has an argument matcher and the argument words of the shell
-// command of s are not known: Args is not parallel to the segments, the client cut the
-// command off, or the POSIX parser refused it.
+// command of s are not known: shell data or segments are absent, Args is not parallel to the
+// segments, the client cut the command off, or a parser refused it.
 func argsUnknown(w When, s Subject) bool {
-	if len(w.ArgsMatch)+len(w.ArgsMatchNone) == 0 || s.Action == nil || s.Action.Shell == nil {
+	if len(w.ArgsMatch)+len(w.ArgsMatchNone) == 0 || s.Action == nil {
 		return false
 	}
 
 	sh := s.Action.Shell
+	if sh == nil {
+		return s.Action.Kind == "shell"
+	}
 	// Non-POSIX adapters use "dialect" before the operand pass recovers segments.
 	// That marker remains unknown without segments; actual parse errors always refuse.
 	parseErr := sh.ParseError != "" && (sh.ParseError != "dialect" || sh.Dialect == "posix" || len(sh.Segments) == 0)
 
-	return len(s.Args) != len(sh.Segments) || sh.Truncated != nil && *sh.Truncated || parseErr
+	return len(sh.Segments) == 0 || len(s.Args) != len(sh.Segments) || sh.Truncated != nil && *sh.Truncated || parseErr
 }
 
 func matcherRegexCompiles(pattern string) bool {
