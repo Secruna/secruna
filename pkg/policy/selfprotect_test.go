@@ -87,6 +87,82 @@ func selfWrite(path string) Subject {
 	return Subject{Action: a, Now: selfNow()}
 }
 
+func TestGuardScopeUnion(t *testing.T) {
+	t.Parallel()
+	sets := selfSets(t)
+	var err error
+	sets.Builtin, err = action.NewScopes(sets.Paths, sets.WorkspaceRoots, []string{"/current/**"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sets.Scopes = map[string][]string{action.ScopeGuard: {"/caller/**"}}
+	e := selfEffective(t, nil)
+	e.Scopes[action.ScopeGuard] = []string{"/cached/**"}
+	p, err := NewPolicy(e, sets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path string
+		in   bool
+	}{
+		{"/current/hooks.json", true},
+		{"/cached/policy.yaml", true},
+		{"/caller/config.yaml", true},
+		{"/other/main.go", false},
+	} {
+		s := selfWrite(tc.path)
+		for _, matcher := range p.matchers {
+			for _, test := range []struct {
+				when When
+				want bool
+			}{
+				{When{PathIn: OneOrMore{action.ScopeGuard}}, tc.in},
+				{When{PathAnyIn: OneOrMore{action.ScopeGuard}}, tc.in},
+				{When{PathNotIn: OneOrMore{action.ScopeGuard}}, !tc.in},
+			} {
+				if got, err := matcher.MatchChecked(test.when, s); err != nil || got != test.want {
+					t.Errorf("%s, %+v: %v, %v; want %v", tc.path, test.when, got, err, test.want)
+				}
+			}
+		}
+		d := Evaluate(s, p)
+		if tc.in && (d.Decision != "blocked" || d.RuleID != "builtin/guard-files-write") || !tc.in && d.Decision != "auto" {
+			t.Errorf("%s: %s by %s", tc.path, d.Decision, d.RuleID)
+		}
+	}
+}
+
+func TestArgsMatchParseErrorsAcrossDialects(t *testing.T) {
+	t.Parallel()
+	p, err := NewPolicy(selfEffective(t, nil), selfSets(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dialect := range []string{"posix", "powershell", "cmd"} {
+		for _, parseError := range []string{"syntax", "limit", "dialect"} {
+			for _, segments := range []bool{false, true} {
+				s := selfShell("echo", "hello")
+				s.Action.Shell.Dialect, s.Action.Shell.ParseError = dialect, parseError
+				if !segments {
+					s.Action.Shell.Segments, s.Args, s.Written = nil, nil, nil
+				}
+				// The adapter's dialect marker is not a syntax error; the operand pass
+				// can supply parsed segments for it. No segments means still unknown.
+				known := dialect != "posix" && parseError == "dialect" && segments
+				_, err := p.matchers[0].MatchChecked(When{ArgsMatch: OneOrMore{"guard pause"}}, s)
+				if known && err != nil || !known && !errors.Is(err, ErrArgs) {
+					t.Errorf("%s/%s/segments=%v: error %v", dialect, parseError, segments, err)
+				}
+				d := Evaluate(s, p)
+				if known && d.Decision != "auto" || !known && (d.Decision != "blocked" || d.RuleID != "builtin/guard-commands" || d.Reason != selfCommandsReason || !d.Enforced) {
+					t.Errorf("%s/%s/segments=%v: %s by %s (%q)", dialect, parseError, segments, d.Decision, d.RuleID, d.Reason)
+				}
+			}
+		}
+	}
+}
+
 // TestBuiltinScopeFromCompiler: the compiler embeds the protected set as the scope guard of
 // the effective policy. The matcher accepts it instead of refusing a redefinition, so a
 // policy bound to built-in scopes without a protected set still protects the Guard home; a
@@ -324,6 +400,37 @@ func TestArgsMatchEvaluationErrorFailsClosed(t *testing.T) {
 		if m.RuleID == "user/allow-shell" {
 			t.Errorf("an allowing rule whose pattern cannot be evaluated matched")
 		}
+	}
+}
+
+func TestArgsMatchErrorWithoutAction(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []Mode{ModeObserve, ModeEnforce} {
+		t.Run(string(mode), func(t *testing.T) {
+			e := selfEffective(t, nil)
+			e.Mode = mode
+			for i, l := range e.Layers {
+				if l.Layer == LayerUser {
+					e.Layers[i].Doc.Rules = []Rule{{
+						ID: "invalid-args", Mode: ModeEnforce,
+						When: When{Program: OneOrMore{"{unclosed"}, ArgsMatch: OneOrMore{"{unclosed"}},
+						Then: Then{Decision: DecisionBlocked}, Reason: selfCommandsReason,
+					}}
+				}
+			}
+			p, err := NewPolicy(e, selfSets(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := Evaluate(Subject{Now: selfNow()}, p)
+			if d.Decision != "blocked" || d.Enforced != (mode == ModeEnforce) || d.RuleID != "default/other" || len(d.MatchedRules) != 0 {
+				t.Errorf("absent action: %s by %s, enforced %t, %d matches", d.Decision, d.RuleID, d.Enforced, len(d.MatchedRules))
+			}
+			d = Evaluate(selfShell("git", "status"), p)
+			if d.Decision != "blocked" || !d.Enforced || d.RuleID != "user/invalid-args" || d.Reason != selfCommandsReason {
+				t.Errorf("present action: %s by %s, enforced %t, reason %q", d.Decision, d.RuleID, d.Enforced, d.Reason)
+			}
+		})
 	}
 }
 

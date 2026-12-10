@@ -17,9 +17,49 @@ import (
 	"github.com/secruna/secruna/internal/guard/compile"
 	"github.com/secruna/secruna/internal/guard/selfprotect"
 	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/classify"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/schema"
 )
+
+func TestUnparsedShellsFailClosed(t *testing.T) {
+	t.Parallel()
+	p := compiled(t, user(permissive))
+	paths := action.PathContext{OS: osName, Home: home, Cwd: repo}
+	scopes, err := p.Bind(paths, []string{repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	table, err := classify.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := table.ClassifyDialect("powershell", "<#")
+	if broken.ParseError == "" || len(broken.Segments) != 0 {
+		t.Fatalf("unclosed block comment: error %q, %d segments", broken.ParseError, len(broken.Segments))
+	}
+	for _, tc := range []struct{ dialect, command, parseError string }{
+		{"powershell", "<#", broken.ParseError},
+		{"powershell", "", "dialect"},
+		{"cmd", "", "syntax"},
+		{"cmd", "", "dialect"},
+	} {
+		s := policy.Subject{Action: &action.Action{
+			Kind: "shell", CWD: repo, Session: schema.Session{Mode: "interactive"},
+			Shell: &schema.ActionShell{Dialect: tc.dialect, Command: tc.command, ParseError: tc.parseError, Class: "unknown"},
+		}}
+		if d := p.Compiled.Evaluate(s); d.Decision != "blocked" || d.RuleID != "builtin/guard-commands" || d.Reason == "" || !d.Enforced {
+			t.Errorf("%s/%s before operands: %s by %s", tc.dialect, tc.parseError, d.Decision, d.RuleID)
+		}
+		selfprotect.MarkOperands(&s, paths, scopes)
+		if !s.Action.PathsUnresolved || !slices.Contains(s.Action.Shell.Tags, classify.TagSelfModify) || !slices.Contains(s.Action.Shell.Tags, classify.TagIndirection) {
+			t.Errorf("%s/%s: unresolved=%v, tags=%v", tc.dialect, tc.parseError, s.Action.PathsUnresolved, s.Action.Shell.Tags)
+		}
+		if d := p.Compiled.Evaluate(s); d.Decision != "blocked" || !d.Enforced {
+			t.Errorf("%s/%s after operands: %s by %s", tc.dialect, tc.parseError, d.Decision, d.RuleID)
+		}
+	}
+}
 
 // TestEmbeddedCarriesProtectedSet: Embedded is the built-in layer with the protected set of
 // the host as its scope guard, for a compiler that embeds the set (guard-runtime §10.1).

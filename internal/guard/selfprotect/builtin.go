@@ -432,17 +432,17 @@ func inChannelPackage(g segment) bool {
 }
 
 // maxMatchedBytes is the cap of SEC-5 on a value that a pattern of pkg/policy reads. A longer
-// value makes the evaluator report policy.ErrSubject, which it treats as no match.
+// value makes the evaluator report policy.ErrSubject.
 const maxMatchedBytes = 64 << 10
 
 // markUnmatchable keeps the final command rules (guard-commands, guard-commands-login,
 // guard-commands-binary, guard-uninstall, unguarded-agent) from failing open. Their program,
 // subcommand and args_match matchers do not match a segment whose words the evaluator does not
 // know (the argument words do not line up with the segments) or cannot read (a word over
-// maxMatchedBytes), nor a command the client adapter cut off (Shell.Truncated) or the POSIX
+// maxMatchedBytes), nor a command the client adapter cut off (Shell.Truncated) or a
 // parser refused (Shell.ParseError). Simple argument words the pass's own split recovers for
 // the same programs are filled in; otherwise, and for any oversized word, truncated command or
-// POSIX parse error, the action is tagged self_modify and indirection with unresolved paths,
+// parse error, the action is tagged self_modify and indirection with unresolved paths,
 // which the final builtin/guard-unresolved-operand blocks.
 func markUnmatchable(s *policy.Subject, segs []segment) {
 	sh := s.Action.Shell
@@ -461,7 +461,9 @@ func markUnmatchable(s *policy.Subject, segs []segment) {
 	}
 	long := func(w string) bool { return len(w) > maxMatchedBytes }
 	truncated := sh.Truncated != nil && *sh.Truncated
-	parseErr := sh.Dialect == "posix" && sh.ParseError != ""
+	// "dialect" is the adapter's unsupported-dialect marker, not a syntax error.
+	// It is usable only after the operand pass supplies segments; other errors refuse.
+	parseErr := sh.ParseError != "" && (sh.ParseError != "dialect" || sh.Dialect == "posix" || len(sh.Segments) == 0)
 	refuse := truncated || parseErr || len(sh.Segments) > 0 && !known() || slices.ContainsFunc(s.Written, long) ||
 		slices.ContainsFunc(s.Args, func(ws []string) bool { return slices.ContainsFunc(ws, long) }) ||
 		slices.ContainsFunc(sh.Segments, func(g schema.Segment) bool { return long(g.Program) || long(g.Subcommand) })

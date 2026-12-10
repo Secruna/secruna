@@ -38,7 +38,7 @@ var ErrSubject = errors.New("policy: a matched value is longer than 64 KiB")
 
 // ErrArgs identifies argument words that an args_match or args_match_none matcher would read
 // and the subject does not hold: they do not line up with the segments, or the command was
-// cut off by the client or refused by the POSIX parser. Such words are unknown: they neither
+// cut off by the client or refused by a parser. Such words are unknown: they neither
 // match nor fail to match, and Evaluate lets a rule that does not allow decide (SEC-3).
 var ErrArgs = errors.New("policy: the argument words of a shell command are not known")
 
@@ -366,8 +366,11 @@ func argsUnknown(w When, s Subject) bool {
 	}
 
 	sh := s.Action.Shell
+	// Non-POSIX adapters use "dialect" before the operand pass recovers segments.
+	// That marker remains unknown without segments; actual parse errors always refuse.
+	parseErr := sh.ParseError != "" && (sh.ParseError != "dialect" || sh.Dialect == "posix" || len(sh.Segments) == 0)
 
-	return len(s.Args) != len(sh.Segments) || sh.Truncated != nil && *sh.Truncated || sh.Dialect == "posix" && sh.ParseError != ""
+	return len(s.Args) != len(sh.Segments) || sh.Truncated != nil && *sh.Truncated || parseErr
 }
 
 func matcherRegexCompiles(pattern string) bool {

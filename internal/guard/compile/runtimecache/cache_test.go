@@ -485,11 +485,11 @@ func guardFixture(tb testing.TB, guard []string) (*Cache, Repository) {
 	return c, repo
 }
 
-// writeDecision binds c to built-in scopes that hold no protected set and evaluates a write.
-func writeDecision(tb testing.TB, c *policy.Compiled, path string) schema.Decision {
+// writeDecision binds c to the device's current protected set and evaluates a write.
+func writeDecision(tb testing.TB, c *policy.Compiled, path string, guard ...string) schema.Decision {
 	tb.Helper()
 	ctx := action.PathContext{OS: "linux", Home: "/home/alice"}
-	scopes, err := action.NewScopes(ctx, nil, nil)
+	scopes, err := action.NewScopes(ctx, nil, guard)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -504,6 +504,23 @@ func writeDecision(tb testing.TB, c *policy.Compiled, path string) schema.Decisi
 		},
 		Now: time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC),
 	})
+}
+
+func TestCacheGuardScopeUnion(t *testing.T) {
+	c, repo := guardFixture(t, []string{"/cached/**"})
+	lookup(t, c, repo)
+	loaded := lookup(t, c, repo)
+	if !loaded.Hit {
+		t.Fatal("expected the policy to be loaded from cache")
+	}
+	for _, path := range []string{"/cached/policy.yaml", "/current/hooks.json"} {
+		if d := writeDecision(t, loaded.Policy, path, "/current/**"); d.Decision != "blocked" || d.RuleID != "builtin/guard-files-write" {
+			t.Errorf("%s: %s by %s; want blocked by builtin/guard-files-write", path, d.Decision, d.RuleID)
+		}
+	}
+	if d := writeDecision(t, loaded.Policy, "/other/main.go", "/current/**"); d.Decision != "auto" {
+		t.Errorf("write outside both sets: %s by %s; want auto", d.Decision, d.RuleID)
+	}
 }
 
 // TestCacheRoundTripGuardScope: the protected set that the built-in layer carries is embedded

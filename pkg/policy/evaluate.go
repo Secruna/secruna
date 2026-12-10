@@ -247,6 +247,11 @@ func (p *Policy) mode() Mode { return effMode(p.Effective.Mode) }
 // holds when its other matchers hold or cannot be evaluated either, so the record carries its
 // reason. A rule that relaxes another and an exception only relax: they keep the plain match.
 func (p *Policy) holds(i int, r Rule, s Subject) bool {
+	// Without an action no rule applies; the blocked default retains the policy mode.
+	if s.Action == nil {
+		return false
+	}
+
 	matched, err := p.matchChecked(i, r.When, s)
 	if err == nil || len(r.When.ArgsMatch)+len(r.When.ArgsMatchNone) == 0 || word(r.Then) == DecisionAuto || r.Relaxes != "" {
 		return matched && err == nil
