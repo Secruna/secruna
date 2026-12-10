@@ -635,6 +635,12 @@ workflows: repo-checks reproduce-tool ## G13: workflow hardening rules, actionli
 	@echo "== workflows: zizmor (offline audits)"
 	@"$(BIN)/zizmor" --offline --no-progress .github/workflows $(SIGNING_TREE)/.github/workflows
 
+# Exits 2 unless the osv-scanner report (argument 1) lists every package named after it.
+OSV_LISTS = const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); \
+	const names = new Set(r.results.flatMap((s) => s.packages.map((p) => p.package.name))); \
+	for (const n of process.argv.slice(2)) if (!names.has(n)) { \
+	console.log("vuln: osv-scanner did not scan " + n + " from $(AZURE)/pnpm-lock.yaml"); process.exit(2); }
+
 vuln: repo-checks ## G8: govulncheck, osv-scanner and pnpm audit; needs the network
 	@$(PINS) verify govulncheck osv-scanner
 	@echo "== vuln: govulncheck: a reachable vulnerability of any severity fails"
@@ -647,11 +653,9 @@ vuln: repo-checks ## G8: govulncheck, osv-scanner and pnpm audit; needs the netw
 			cat .cache/osv-azure.log; echo "vuln: osv-scanner could not run (exit code $$code)"; exit 2; \
 		fi
 	@# The lock holds two YAML documents (pnpm itself, then the extension's graph); an empty or partial
-	@# report passes the evaluator, so the report must list packages of the second document.
-	@for name in azure-pipelines-task-lib tfx-cli; do \
-		jq -e --arg n "$$name" '[.results[].packages[].package.name] | index($$n)' .cache/osv-azure.json >/dev/null \
-			|| { echo "vuln: osv-scanner did not scan $$name from $(AZURE)/pnpm-lock.yaml"; exit 2; }; \
-	done
+	@# report passes the evaluator, so the report must list packages of the second document. Node, not
+	@# jq: pnpm audit below needs it, and the vuln job installs no jq. An unreadable report throws.
+	@node -e '$(OSV_LISTS)' .cache/osv-azure.json azure-pipelines-task-lib tfx-cli
 	@"$(CHECKS)" vulns -report .cache/osv-azure.json
 	@echo "== vuln: pnpm audit --prod (Azure extension: any severity fails)"
 	@$(PNPM) --dir $(AZURE) audit --prod

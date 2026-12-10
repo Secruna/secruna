@@ -8,7 +8,8 @@
 # commits.
 # Every context (github, vars, the environment `release`) is that of the calling repository; the
 # checkout is the calling repository at the tag. In this order:
-#   tag          refuses a tag that is not signed by a key of RELEASE_ALLOWED_SIGNERS (a variable of the
+#   tag          refuses an event other than a tag push (the caller's channels-only dispatch skips
+#                the call; this repeats it), a tag that is not signed by a key of RELEASE_ALLOWED_SIGNERS (a variable of the
 #                environment `release`, never a file of the tagged commit) or whose commit is not an
 #                ancestor of main; the check is built from main, not from the tagged commit.
 #   build        the five targets on ubuntu-24.04; SHA-256 of the unsigned binaries.
@@ -139,6 +140,9 @@ jobs:
             true/refs/heads/*) test "$RELEASE_MODE" = public || { echo "::error::a rehearsal needs RELEASE_MODE public"; exit 1; } ;;
             *) echo "::error::a release runs on a tag and a rehearsal on a branch: $GITHUB_REF"; exit 1 ;;
           esac
+          if [ "$DRY_RUN" = false ] && [ "$GITHUB_EVENT_NAME" != push ]; then
+            echo "::error::a release starts on a tag push, never on a channels-only dispatch"; exit 1
+          fi
       - name: Check out (full history, branches and annotated tags)
         if: ${{ !inputs.dry-run }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

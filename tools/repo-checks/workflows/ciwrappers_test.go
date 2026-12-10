@@ -40,7 +40,7 @@ func TestWrapperReleaseBoundary(t *testing.T) {
 	if !ok {
 		t.Fatal("missing wrapper preparation jobs")
 	}
-	if job.If != "${{ vars.RELEASE_MODE == 'public' }}" || job.Environment != "release" {
+	if job.If != workflows.ChannelGuard("ciwrappers", job.Needs) || job.Environment != "release" {
 		t.Fatal("signing-capable preparation requires public mode and release approval")
 	}
 	if job.Env["RELEASE_MODE"] != "${{ vars.RELEASE_MODE }}" {
@@ -61,10 +61,29 @@ func TestWrapperReleaseBoundary(t *testing.T) {
 			}
 		}
 	}
-	for _, required := range []string{"--json isDraft", "--pattern ciwrappers.json", "--tag \"$GITHUB_REF_NAME\"", "tools/gen/ciwrappers/package.sh", "--dry-run", "--cosign bin/cosign"} {
+	for _, required := range []string{"--json isDraft", "--pattern ciwrappers.json", "--tag \"$TAG\"", "tools/gen/ciwrappers/package.sh", "--dry-run", "--cosign bin/cosign"} {
 		if !strings.Contains(commands, required) {
 			t.Fatalf("missing preparation boundary: %s", required)
 		}
+	}
+	// The pinned CircleCI CLI is checked against its SHA-256 before it is installed, and the
+	// packages are signed under the ref of the run: the tag on a push, main on a dispatch.
+	cli := map[string]string{}
+	signerRef := ""
+	for _, step := range job.Steps {
+		if step.Env["CLI_VERSION"] != "" {
+			cli = step.Env
+		}
+		if ref, ok := step.Env["WRAPPER_SIGNER_REF"]; ok {
+			signerRef = ref
+		}
+	}
+	if cli["CLI_VERSION"] != "0.1.31151" || cli["CLI_SHA256"] != "682d6e63cab8109d09dd456942ff10a3ef2c57a02d0f14ad37a509e7e5825070" ||
+		!strings.Contains(commands, `sha256sum --check --strict`) {
+		t.Fatalf("the CircleCI CLI is not the pinned, checked one: %v", cli)
+	}
+	if signerRef != "${{ github.ref }}" {
+		t.Fatalf("WRAPPER_SIGNER_REF = %q, want the ref of the run", signerRef)
 	}
 	if strings.Contains(commands, "--snapshot-key") {
 		t.Fatal("production uses snapshot trust")
@@ -143,7 +162,9 @@ func TestReleaseVerifiesExactTagIdentity(t *testing.T) {
 		t.Fatalf("published identity, calling repository and tag in %d checksum and installer verifications, want 2", got)
 	}
 	caller := readRepositoryFile(t, ".github/workflows/release.yml")
-	if got := strings.Count(caller, published); got != 1 {
+	// The channel jobs of release.yml read the tag from TAG: on a tag push or a channels-only dispatch.
+	channel := strings.Replace(published, "$GITHUB_REF_NAME", "$TAG", 1)
+	if got := strings.Count(caller, channel); got != 1 {
 		t.Fatalf("published identity, calling repository and tag in %d verifications of job npm-publish, want 1", got)
 	}
 	for name, workflow := range map[string]string{"build-sign.yml": text, "release.yml": caller} {

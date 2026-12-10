@@ -240,6 +240,10 @@ func check(file, content string, allowed []string, signingTree bool) []Violation
 		checkReleaseMode(content, report)
 		checkReleaseImages(content, report)
 		checkDryRun(content, report)
+
+		if base == "release.yml" {
+			checkDispatch(content, report)
+		}
 	} else {
 		checkTrustAnchor(runs, report)
 	}
@@ -897,7 +901,7 @@ func checkRelease(lines []string, runs []script, signer bool, report func(line i
 		switch {
 		case current.calls || !publishes:
 		case current.statusCheck && !channelGuarded(current.id, current.condition, current.needs):
-			report(current.line, RuleRelease, "a publishing job does not run on always(), failure() or cancelled()")
+			report(current.line, RuleRelease, "a publishing job does not run on always(), failure() or cancelled(), except a channel job under its guard")
 		case len(calls) == 0:
 		case !current.hasNeeds || !current.needsOK:
 			report(current.line, RuleRelease, "a publishing job needs the platforms.yml call on a one-line needs:")
@@ -1114,7 +1118,8 @@ var (
 // Secruna/release-workflows only (signer), in the workflow that signs, which
 // starts only when it is called; and release.yml starts
 // only on a push limited to tags and on workflow_dispatch, written as a block
-// mapping indented by two spaces. Anything else is a violation.
+// mapping indented by two spaces. Anything else is a violation. checkDispatch
+// confines a dispatch to the channel jobs.
 func checkEnvironment(lines []string, inBlock, onLines map[int]bool, base string, signer bool, report func(line int, rule, text string)) {
 	section, pushLine, tags := "", 0, false
 

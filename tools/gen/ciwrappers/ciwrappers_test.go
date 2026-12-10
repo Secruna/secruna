@@ -461,6 +461,29 @@ func TestPipePullsEachArchitecture(t *testing.T) {
 		if pull < 0 || build < 0 || pull > build || pull < last {
 			t.Fatalf("linux/%s base not pulled before its build:\n%s", arch, calls)
 		}
+		// The classic image store refuses to overwrite the other architecture: untag it first.
+		if untag := strings.LastIndex(string(calls)[:pull], "docker image rm "+image+"\n"); untag < 0 || untag < last {
+			t.Fatalf("linux/%s base pulled without untagging the image first:\n%s", arch, calls)
+		}
 		last = build
+	}
+	// The image is signed by the reusable signing workflow; the packages by this job (release.yml
+	// at the tag, WRAPPER_SIGNER_REF unset). Neither identity may stand for the other.
+	imageSigner := `--certificate-identity-regexp ^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$ --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref refs/tags/v0.2.0 `
+	jobSigner := "--certificate-identity https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/v0.2.0 "
+	for _, line := range strings.Split(strings.TrimSpace(string(calls)), "\n") {
+		switch {
+		case strings.HasPrefix(line, "cosign verify ") || strings.HasPrefix(line, "cosign verify-attestation "):
+			if !strings.Contains(line, imageSigner) {
+				t.Errorf("image verified without the signing workflow identity: %s", line)
+			}
+		case strings.HasPrefix(line, "cosign verify-blob "):
+			if !strings.Contains(line, jobSigner) {
+				t.Errorf("package verified without the identity of the job: %s", line)
+			}
+		}
+	}
+	if !strings.Contains(string(calls), "cosign verify ") || !strings.Contains(string(calls), "cosign verify-blob ") {
+		t.Fatalf("package.sh verified neither the image nor the packages:\n%s", calls)
 	}
 }

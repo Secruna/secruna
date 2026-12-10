@@ -27,16 +27,17 @@ func TestReleaseNpmUsesPublishedSignedArchives(t *testing.T) {
 	// unsigned build remains a separate reproducibility check, never the input
 	// of the npm generator.
 	assertNpmSteps(t, job, []string{
-		`draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)`,
+		`draft=$(gh release view "$TAG" --json isDraft --jq .isDraft)`,
 		`test "$draft" = false`,
-		`gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/npm-release"`,
+		`gh release download "$TAG" --dir "$RUNNER_TEMP/npm-release"`,
 		`bin/cosign verify-blob --bundle "$RUNNER_TEMP/npm-release/checksums.txt.sigstore.json"`,
 		`--certificate-identity-regexp '^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'`,
-		`--certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "refs/tags/$GITHUB_REF_NAME"`,
+		`--certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "refs/tags/$TAG"`,
 		`--certificate-oidc-issuer https://token.actions.githubusercontent.com`,
-		`integrations/npm/test/install_test.sh "$RUNNER_TEMP/npm-release" "${GITHUB_REF_NAME#v}"`,
+		`integrations/npm/test/install_test.sh "$RUNNER_TEMP/npm-release" "${TAG#v}"`,
 		`tools/go run ./tools/gen/npm -dist "$RUNNER_TEMP/npm-release"`,
 		`npm --version`,
+		`if [ "$(npm view "@secruna/$pkg@${TAG#v}" version 2>/dev/null)" = "${TAG#v}" ]; then`,
 		`npm publish --provenance --access public --ignore-scripts`,
 	})
 	for _, step := range job.Steps {
@@ -85,7 +86,7 @@ esac
 			cmd := exec.CommandContext(t.Context(), "bash", "-euc", stub+command)
 			cmd.Dir = dir
 			cmd.Env = append(os.Environ(),
-				"RUNNER_TEMP="+filepath.ToSlash(dir), "GITHUB_REF_NAME=v1.2.3",
+				"RUNNER_TEMP="+filepath.ToSlash(dir), "TAG=v1.2.3",
 				"TEST_DRAFT="+tc.draft, "TEST_STATUS="+tc.status,
 			)
 			out, err := cmd.CombinedOutput()

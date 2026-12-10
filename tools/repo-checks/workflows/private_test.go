@@ -174,30 +174,34 @@ func TestReleaseModeRejectsUnknownValues(t *testing.T) {
 	}
 	for _, mode := range []string{"", "private", "public", "unknown", "PUBLIC"} {
 		cmd := exec.CommandContext(t.Context(), "bash", "-euc", script)
-		cmd.Env = []string{"RELEASE_MODE=" + mode, "DRY_RUN=false", "GITHUB_REF=refs/tags/v1.0.0"}
+		cmd.Env = []string{"RELEASE_MODE=" + mode, "DRY_RUN=false", "GITHUB_REF=refs/tags/v1.0.0", "GITHUB_EVENT_NAME=push"}
 		err := cmd.Run()
 		if (err == nil) != (mode == "" || mode == "private" || mode == "public") {
 			t.Errorf("mode %q: %v", mode, err)
 		}
 	}
-	// Rule W16: a release runs on a tag only, a rehearsal on a branch and in public mode only.
+	// Rule W16: a release runs on a tag push only, a rehearsal on a branch and in public mode only.
+	// A channels-only dispatch of release.yml never builds or signs, even on a tag ref.
 	for _, tc := range []struct {
-		dry, ref, mode string
-		ok             bool
+		dry, ref, mode, event string
+		ok                    bool
 	}{
-		{"false", "refs/tags/v1.0.0", "public", true},
-		{"false", "refs/heads/rehearsal/x", "public", false},
-		{"false", "refs/pull/1/merge", "public", false},
-		{"true", "refs/heads/rehearsal/x", "public", true},
-		{"true", "refs/heads/rehearsal/x", "private", false},
-		{"true", "refs/heads/rehearsal/x", "", false},
-		{"true", "refs/tags/v1.0.0", "public", false},
-		{"", "refs/tags/v1.0.0", "public", false},
+		{"false", "refs/tags/v1.0.0", "public", "push", true},
+		{"false", "refs/tags/v1.0.0", "public", "workflow_dispatch", false},
+		{"false", "refs/tags/v1.0.0", "public", "", false},
+		{"false", "refs/heads/main", "public", "workflow_dispatch", false},
+		{"false", "refs/heads/rehearsal/x", "public", "push", false},
+		{"false", "refs/pull/1/merge", "public", "push", false},
+		{"true", "refs/heads/rehearsal/x", "public", "workflow_dispatch", true},
+		{"true", "refs/heads/rehearsal/x", "private", "push", false},
+		{"true", "refs/heads/rehearsal/x", "", "push", false},
+		{"true", "refs/tags/v1.0.0", "public", "push", false},
+		{"", "refs/tags/v1.0.0", "public", "push", false},
 	} {
 		cmd := exec.CommandContext(t.Context(), "bash", "-euc", script)
-		cmd.Env = []string{"RELEASE_MODE=" + tc.mode, "DRY_RUN=" + tc.dry, "GITHUB_REF=" + tc.ref}
+		cmd.Env = []string{"RELEASE_MODE=" + tc.mode, "DRY_RUN=" + tc.dry, "GITHUB_REF=" + tc.ref, "GITHUB_EVENT_NAME=" + tc.event}
 		if err := cmd.Run(); (err == nil) != tc.ok {
-			t.Errorf("dry-run %q on %s in mode %q: %v, want accepted=%v", tc.dry, tc.ref, tc.mode, err, tc.ok)
+			t.Errorf("dry-run %q on %s in mode %q on %q: %v, want accepted=%v", tc.dry, tc.ref, tc.mode, tc.event, err, tc.ok)
 		}
 	}
 }
@@ -443,6 +447,7 @@ func TestPrivateCloneDetachedTag(t *testing.T) {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), "git", args...)
 		cmd.Dir, cmd.Env = dir, gitEnv
+		// Only stdout is the command result; stderr may contain successful-command warnings.
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		if err := cmd.Run(); err != nil {

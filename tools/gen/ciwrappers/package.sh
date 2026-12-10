@@ -32,9 +32,8 @@ image=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image"]
 mkdir -p "$tree/packages"
 if [ "$mode" = snapshot ]; then cp "$tree/SNAPSHOT-ONLY.txt" "$tree/packages/"; fi
 # The image is signed by the reusable signing workflow, called at the tag of this version. The
-# packages below are signed by the job that runs this script: their identity is release.yml at the tag.
-signer='^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'
-identity="https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/v$version"
+# packages below are signed by the job that runs this script: their identity is release.yml.
+image_signer='^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'
 # This job signs the packages with its own identity: the tag on a push, main on a channels-only dispatch.
 signer_ref=${WRAPPER_SIGNER_REF:-refs/tags/v$version}
 case "$signer_ref" in "refs/tags/v$version"|refs/heads/main) ;; *) echo 'ciwrappers: unexpected signer ref' >&2; exit 2 ;; esac
@@ -42,9 +41,9 @@ signer="https://github.com/Secruna/secruna/.github/workflows/release.yml@$signer
 issuer=https://token.actions.githubusercontent.com
 if [ "$system" != azure ]; then
   if [ "$mode" = public ]; then
-    bin/cosign verify --certificate-identity-regexp "$signer" --certificate-github-workflow-repository Secruna/secruna \
+    bin/cosign verify --certificate-identity-regexp "$image_signer" --certificate-github-workflow-repository Secruna/secruna \
       --certificate-github-workflow-ref "refs/tags/v$version" --certificate-oidc-issuer "$issuer" "$image" >/dev/null
-    bin/cosign verify-attestation --type spdxjson --certificate-identity-regexp "$signer" --certificate-github-workflow-repository Secruna/secruna \
+    bin/cosign verify-attestation --type spdxjson --certificate-identity-regexp "$image_signer" --certificate-github-workflow-repository Secruna/secruna \
       --certificate-github-workflow-ref "refs/tags/v$version" --certificate-oidc-issuer "$issuer" "$image" >/dev/null
     docker pull "$image"
   else
