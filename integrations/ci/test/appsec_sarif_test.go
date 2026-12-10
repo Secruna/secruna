@@ -4,6 +4,7 @@
 package cirecipes
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,11 +20,13 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/secruna/secruna/internal/cli"
 	"github.com/secruna/secruna/internal/scan/discover/gitindex"
 	"github.com/secruna/secruna/internal/scan/engine"
 	"github.com/secruna/secruna/internal/scan/report"
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/internal/scan/sarif"
+	"github.com/secruna/secruna/pkg/schema"
 )
 
 func appSecRead(t *testing.T, name string) []byte {
@@ -243,6 +246,22 @@ func TestAppSecSARIFRecipes(t *testing.T) {
 					t.Errorf("prose lacks an exact claims-register row: %s", line)
 				}
 			}
+			// Run the placement command before the upload fragments, preserving its findings exit.
+			command := regexp.MustCompile("`(secruna scan --output sarif=[^`]+)`").FindStringSubmatch(doc)
+			if len(command) != 2 {
+				t.Fatal("missing scan placement command")
+			}
+			t.Setenv("HOME", t.TempDir())
+			t.Chdir(t.TempDir())
+			if err := os.MkdirAll("secruna-reports", 0o750); err != nil {
+				t.Fatal(err)
+			}
+			appSecScan(t, append(strings.Fields(command[1])[2:], appSecRepo(t, "app"))...)
+			data := appSecRead(t, "secruna-reports/scan.sarif")
+			var scanLog sarif.Log
+			if err := json.Unmarshal(data, &scanLog); err != nil || len(scanLog.Runs) != 1 || len(scanLog.Runs[0].Results) == 0 {
+				t.Fatalf("placement command did not produce findings: %v", err)
+			}
 			blocks := regexp.MustCompile("(?ms)^```(yaml|groovy)\n(.*?)^```$").FindAllStringSubmatch(doc, -1)
 			if len(blocks) != 3 {
 				t.Fatal("expected GitHub, GitLab and Jenkins snippets")
@@ -290,6 +309,9 @@ func TestAppSecSARIFRecipes(t *testing.T) {
 					script = strings.TrimSuffix(strings.TrimPrefix(block[2], prefix), suffix)
 				}
 				appSecUpload(t, product, script)
+				if !bytes.Equal(data, appSecRead(t, "secruna-reports/scan.sarif")) {
+					t.Fatal("upload changed the scan report")
+				}
 			}
 			t.Log("three CI snippets: secret bindings, one request and exits for 200, 204, 302, 400, 500 and connection failure checked offline")
 		})
@@ -307,7 +329,7 @@ func appSecUpload(t *testing.T, product, script string) {
 	}
 	for _, status := range []string{"200", "204", "302", "400", "500", "000"} {
 		dir := t.TempDir()
-		appSecWrite(t, filepath.Join(dir, "curl"), "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$CAPTURE\"\nprintf '%s' \"$STATUS\"\ncase $STATUS in 400|500) exit 22;; 000) exit 7;; esac\n", 0o700)
+		appSecWrite(t, filepath.Join(dir, "curl"), "#!/bin/sh\n[ -s secruna-reports/scan.sarif ] || exit 26\nprintf '%s\\n' \"$@\" >> \"$CAPTURE\"\nprintf '%s' \"$STATUS\"\ncase $STATUS in 400|500) exit 22;; 000) exit 7;; esac\n", 0o700)
 		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-eu", "-c", script)
 		cmd.Env = append(append([]string{}, env...), "PATH="+dir, "CAPTURE="+dir+"/args", "STATUS="+status)
 		out, err := cmd.CombinedOutput()
@@ -319,4 +341,103 @@ func appSecUpload(t *testing.T, product, script string) {
 			t.Fatalf("upload arguments differ: got %q; want %q", got, want)
 		}
 	}
+}
+
+// TestAppSecSARIFClaimBackings distinguishes source references from executable evidence.
+func TestAppSecSARIFClaimBackings(t *testing.T) {
+	register := string(appSecRead(t, "../../../docs/claims.md"))
+	for _, row := range strings.Split(register, "\n") {
+		cells := strings.Split(row, " | ")
+		if len(cells) != 7 || !strings.HasPrefix(cells[0], "| CLM-appsec-") {
+			continue
+		}
+		id := strings.TrimPrefix(cells[0], "| CLM-appsec-")
+		want := ""
+		switch {
+		case strings.HasSuffix(id, "-prerequisites"), strings.HasSuffix(id, "-mapping"), id == "upload-limit":
+			want = "doc:docs/ci/README.md#appsec-vendor-references"
+		case id == "limits":
+			want = "test:integrations/ci/test#TestAppSecSARIFSplit"
+		}
+		if want != "" && cells[3] != want {
+			t.Errorf("%s: backing = %s; want %s", id, cells[3], want)
+		}
+	}
+}
+
+// appSecScan executes documented output arguments with a fixed date and isolated home.
+func appSecScan(t *testing.T, args ...string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	args = append([]string{"scan", "--deterministic", "--today", "2026-12-01"}, args...)
+	if code := cli.Run(t.Context(), args, &stdout, &stderr, cli.Build{Version: "0.1.0"}); code != cli.ExitFindings || stdout.Len() != 0 {
+		t.Fatalf("scan: exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+	}
+}
+
+func appSecRepo(t *testing.T, name string) string {
+	t.Helper()
+	repo := filepath.Join(t.TempDir(), name)
+	appSecWrite(t, filepath.Join(repo, ".git/config"), "[remote \"origin\"]\nurl = https://example.com/acme/"+name+".git\n", 0o600)
+	appSecWrite(t, filepath.Join(repo, ".claude/settings.json"), `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo test"}]}]}}`, 0o600)
+	return repo
+}
+
+// TestAppSecSARIFSplit checks the documented flag form and the repository splitting unit.
+func TestAppSecSARIFSplit(t *testing.T) {
+	docs := []string{string(appSecRead(t, "../../../docs/ci/cortex-cloud.md")), string(appSecRead(t, "../../../docs/ci/prisma-cloud.md"))}
+	example := appSecRead(t, "../../../docs/examples/scan/scan-result.json")
+	t.Setenv("HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	repos := []string{appSecRepo(t, "app"), appSecRepo(t, "tool")}
+	for i, doc := range docs {
+		match := regexp.MustCompile("`(--output [^`]+ --sarif-split DIR)`").FindStringSubmatch(doc)
+		if len(match) != 2 {
+			t.Fatal("missing documented split command")
+		}
+		dir := filepath.Join(t.TempDir(), "split")
+		args := strings.Fields(strings.ReplaceAll(match[1], "DIR", dir))
+		appSecScan(t, append(args, repos...)...)
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 2 {
+			t.Fatalf("page %d: split files = %d, err = %v", i, len(entries), err)
+		}
+		for j, entry := range entries {
+			var log sarif.Log
+			if err := json.Unmarshal(appSecRead(t, filepath.Join(dir, entry.Name())), &log); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"app", "tool"}[j]
+			if len(log.Runs) != 1 || log.Runs[0].AutomationDetails.ID != "secruna-scan/example.com/acme/"+want+"/" || len(log.Runs[0].Results) == 0 {
+				t.Fatal("split must retain findings in one file per repository")
+			}
+		}
+	}
+	// An uncompressed upload can exceed 10 MB even when Scan's gzip check passes.
+	var result schema.Result
+	if err := json.Unmarshal(example, &result); err != nil {
+		t.Fatal(err)
+	}
+	finding := result.Findings[0]
+	result.Units = json.RawMessage(`[{"id":"` + finding.Unit + `"}]`)
+	result.Suppressed = nil
+	result.Findings = nil
+	finding.Message = strings.Repeat("界", 600)
+	for i := range 5000 {
+		finding.ID = fmt.Sprintf("f_%012x", i)
+		finding.Fingerprint = fmt.Sprintf("sha256:%064x", i)
+		result.Findings = append(result.Findings, finding)
+	}
+	whole, _, err := sarif.Files(&result, sarif.Options{})
+	if err != nil || len(whole) != 1 {
+		t.Fatalf("whole report: %v", err)
+	}
+	split, _, err := sarif.Files(&result, sarif.Options{Split: true})
+	if err != nil || len(split) != 1 {
+		t.Fatalf("single-repository split: %v", err)
+	}
+	if len(whole[0].Data) <= 10*1024*1024 || !bytes.Equal(whole[0].Data, split[0].Data) {
+		t.Fatal("expected an unchanged single-repository report exceeding 10 MB")
+	}
+	t.Logf("single-repository report: %d bytes before and after splitting", len(split[0].Data))
 }

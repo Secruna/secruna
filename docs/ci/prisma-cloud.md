@@ -10,9 +10,11 @@ Prerequisites from the [vendor documentation](https://docs.prismacloud.io/conten
 
 The vendor documentation places accepted findings among SAST code weaknesses under 3rd Party Weaknesses. <!-- claim: CLM-appsec-prisma-cloud-mapping -->
 
-The upload request is `POST <API URL>/code/api/v2/uploads/uploadSarifFile` with `x-redlock-auth` authentication and multipart fields `file`, `repositoryId` and `fileName`. <!-- claim: CLM-appsec-prisma-cloud-endpoint -->
+The snippets specify `POST <API URL>/code/api/v2/uploads/uploadSarifFile` with `x-redlock-auth` authentication and multipart fields `file`, `repositoryId` and `fileName`. <!-- claim: CLM-appsec-prisma-cloud-endpoint -->
 
-Limit each upload to 10 MB; above this limit use `--output sarif --sarif-split DIR`, upload each resulting file separately and check its size, because splitting by repository cannot reduce an oversized single-repository report. <!-- claim: CLM-appsec-limits -->
+Limit each upload to 10 MB and confirm the tenant's current upload limit before use. <!-- claim: CLM-appsec-upload-limit -->
+
+Use `--output sarif --sarif-split DIR` to write one file per repository, then upload each resulting file separately and check its size; splitting does not reduce a single-repository report, even when it exceeds 10 MB. <!-- claim: CLM-appsec-limits -->
 
 User-scope findings are excluded from SARIF by default. <!-- claim: CLM-appsec-user -->
 

@@ -26,6 +26,12 @@ tests:
     test: TestAppSecSARIFRecipes
     requirements: [FR-1.9, SEC-1]
   - package: github.com/secruna/secruna/integrations/ci/test
+    test: TestAppSecSARIFSplit
+    requirements: [FR-1.9, SEC-1]
+  - package: github.com/secruna/secruna/integrations/ci/test
+    test: TestAppSecSARIFClaimBackings
+    requirements: [SEC-1]
+  - package: github.com/secruna/secruna/integrations/ci/test
     test: TestAppSecSARIFAllViolations
     requirements: [FR-1.6, FR-1.9]
   - package: github.com/secruna/secruna/internal/scan/sarif

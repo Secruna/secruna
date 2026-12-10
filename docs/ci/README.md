@@ -92,3 +92,13 @@ Cortex Cloud and Prisma Cloud upload recipes document the current source-positio
 
 - [Cortex Cloud](cortex-cloud.md)
 - [Prisma Cloud](prisma-cloud.md)
+
+### AppSec vendor references
+
+Documentary backing for vendor prerequisites, finding placement and upload limits; tenant behaviour remains unverified. <!-- claim: CLM-appsec-vendor-scope -->
+
+- Cortex Cloud: [collector setup, Application Security add-on and repository prerequisites](https://cortex-docs.paloaltonetworks.com/application-security/application-security/onboard-data-sources/ingest-third-party-data-sources/generic-3rd-party-appsec-collector).
+- Cortex Cloud: [CI upload request and 10 MB limit](https://cortex-docs.paloaltonetworks.com/application-security/application-security/onboard-data-sources/ingest-third-party-data-sources/generic-3rd-party-appsec-collector/upload-findings-from-ci-cd-pipelines).
+- Cortex Cloud: [SARIF fields and Code Weaknesses mapping](https://cortex-docs.paloaltonetworks.com/application-security/application-security/onboard-data-sources/ingest-third-party-data-sources/generic-3rd-party-appsec-collector/references/reference-b-sarif-format-and-mapping).
+- Prisma Cloud: [SARIF ingestion, repository onboarding and Providers permission](https://docs.prismacloud.io/content-collections/application-security/get-started/connect-code-and-build-providers/third-party-ingestion/sarif-ingestion).
+- Prisma Cloud: [3rd Party Weaknesses](https://docs.prismacloud.io/content-collections/application-security/risk-management/monitor-and-manage-code-build/third-party-ingest-manage).
