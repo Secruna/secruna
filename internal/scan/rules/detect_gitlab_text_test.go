@@ -139,6 +139,17 @@ review:
 			want: []string{glPath + `:3 job=review variable=CI_COMMIT_TITLE sink=heredoc line=python3 <<EOF`},
 		},
 		{
+			name: "agent prompt inside a quoted shell here-document",
+			file: `review:
+  script:
+    - |
+      bash <<'EOF'
+      claude -p "$CI_MERGE_REQUEST_TITLE"
+      EOF
+`,
+			want: []string{glPath + `:3 job=review variable=CI_MERGE_REQUEST_TITLE sink=prompt line=claude -p "$CI_MERGE_REQUEST_TITLE"`},
+		},
+		{
 			name: "quoted uses, prefix assignments, single quotes and unlisted variables are not matched",
 			file: `review:
   script:

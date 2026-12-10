@@ -382,6 +382,73 @@ func TestBitbucketTextEvidenceKeys(t *testing.T) {
 	}
 }
 
+// TestBitbucketTextShellDocuments checks shell bodies, data-only documents,
+// source propagation and isolation of child-shell assignments.
+func TestBitbucketTextShellDocuments(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, script string
+		want         []string
+	}{
+		{"quoted prompt", "bash <<'EOF'\nclaude -p \"$PR_TITLE\"\nEOF", []string{"prompt"}},
+		{"double quoted delimiter", "bash <<\"EOF\"\nclaude -p \"$PR_TITLE\"\nEOF", []string{"prompt"}},
+		{"expanded prompt", "bash <<EOF\nclaude -p \"$PR_TITLE\"\nEOF", []string{"heredoc", "prompt"}},
+		{"eval and agent inside", "sh -s -- x <<'EOF'\neval \"$PR_TITLE\"\nclaude -p fixed\nEOF", []string{"eval"}},
+		{"local source", "bash <<'EOF'\nTITLE=$(git log -5 --format=%s)\nclaude -p \"$TITLE\"\nEOF", []string{"prompt"}},
+		{"nested shells", "bash <<'OUTER'\nsh <<'INNER'\nclaude -p \"$PR_TITLE\"\nINNER\nOUTER", []string{"prompt"}},
+		{"literal prompt", "bash <<'EOF'\nclaude -p '$PR_TITLE'\nEOF", nil},
+		{"quoted echo", "bash <<'EOF'\necho \"$PR_TITLE\"\nEOF\nclaude -p fixed", nil},
+		{"no agent", "bash <<'EOF'\neval \"$PR_TITLE\"\nEOF", nil},
+		{"data for cat", "cat <<'EOF'\nclaude -p \"$PR_TITLE\"\nEOF", nil},
+		{"data for python", "python3 <<'EOF'\nclaude -p \"$PR_TITLE\"\nEOF", nil},
+		{"data for command string", "sh -c cat <<'EOF'\nclaude -p \"$PR_TITLE\"\nEOF", nil},
+		{"data for script file", "bash script.sh <<'EOF'\nclaude -p \"$PR_TITLE\"\nEOF", nil},
+		{"child assignment stays local", "bash <<'EOF'\nTITLE=$PR_TITLE\nEOF\nclaude -p \"$TITLE\"", nil},
+		{"child overwrite stays local", "TITLE=$PR_TITLE\nbash <<'EOF'\nTITLE=fixed\nEOF\nclaude -p \"$TITLE\"", []string{"prompt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := dettest.Run(t, rules.BitbucketUntrustedText{}, textInput(t, shellDocumentFile(tc.script)))
+			var got []string
+			for _, h := range out.Hits {
+				sink, _ := h.Evidence["sink"].Str()
+				got = append(got, sink)
+				if h.Location.Path != bbPath || h.Location.Line != 8 {
+					t.Errorf("location = %+v, want the script item %s:8", h.Location, bbPath)
+				}
+			}
+			slices.Sort(got)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("sinks (-want +got):\n%s", diff)
+			}
+			if len(out.Unassessed) != 0 {
+				t.Errorf("unexpected unassessed: %+v", out.Unassessed)
+			}
+		})
+	}
+}
+
+// TestBitbucketTextShellDocumentDepth checks that excessive nesting is
+// reported as unassessed even when the agent call is beyond the limit.
+func TestBitbucketTextShellDocumentDepth(t *testing.T) {
+	var script strings.Builder
+	for i := range 32 {
+		fmt.Fprintf(&script, "bash <<'EOF%d'\n", i)
+	}
+	script.WriteString("claude -p \"$PR_TITLE\"\n")
+	for i := 31; i >= 0; i-- {
+		fmt.Fprintf(&script, "EOF%d\n", i)
+	}
+	out := dettest.Run(t, rules.BitbucketUntrustedText{}, textInput(t, shellDocumentFile(script.String())))
+	want := []rules.Unassessed{{Path: bbPath, Reason: "rule_skipped", Detail: "a script line of the step cannot be judged"}}
+	if diff := cmp.Diff(want, out.Unassessed); diff != "" {
+		t.Errorf("unassessed (-want +got):\n%s", diff)
+	}
+}
+
+func shellDocumentFile(script string) string {
+	return "pipelines:\n  custom:\n    review:\n      - variables:\n          - name: PR_TITLE\n      - step:\n          script:\n            - |\n              " + strings.ReplaceAll(script, "\n", "\n              ") + "\n"
+}
+
 // TestBitbucketTextParams: the params name a data list that exists; any
 // other key is refused.
 func TestBitbucketTextParams(t *testing.T) {

@@ -6,6 +6,7 @@ package rules
 import (
 	"cmp"
 	"context"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -207,23 +208,69 @@ func (s *textStep) walk(nodes []model.Node, steps []int, clis []agentCLI) {
 			}
 			continue
 		}
-		for text != "" {
-			head, body, rest, heredoc := cutHeredoc(text)
-			prev := ""
-			for _, c := range shellCommands(head) {
-				stdin := ""
-				if c.piped {
-					stdin = prev
-				}
-				isDoc := heredoc && shell().heredoc.MatchString(c.text)
-				if isDoc {
-					stdin = cmp.Or(s.taintOf(body), stdin)
-				}
-				prev = s.command(nodes[i], i, c.text, stdin, isDoc, clis)
-			}
-			text = rest
-		}
+		s.walkText(nodes[i], i, text, clis, 0)
 	}
+}
+
+// walkText also reads here-documents used as shell programs. A quoted
+// delimiter prevents expansion by the parent, but the child still runs the
+// body. Findings retain the location of the containing script item.
+func (s *textStep) walkText(n model.Node, i int, text string, clis []agentCLI, depth int) {
+	if depth >= 16 {
+		s.unparsed = cmp.Or(s.unparsed, reasonUnsupported)
+		return
+	}
+	for text != "" {
+		head, body, rest, expands := cutHeredoc(text)
+		prev := ""
+		for _, c := range shellCommands(head) {
+			stdin := ""
+			if c.piped {
+				stdin = prev
+			}
+			isDoc := expands && shell().heredoc.MatchString(c.text)
+			if isDoc {
+				stdin = cmp.Or(s.taintOf(body), stdin)
+			}
+			prev = s.command(n, i, c.text, stdin, isDoc, clis)
+			if body != "" && shellDocumentCode(c.text) {
+				// Child assignments cannot overwrite the parent's variables;
+				// file writes and detection state remain shared.
+				parent := s.vars
+				s.vars = maps.Clone(parent)
+				s.walkText(n, i, body, clis, depth+1)
+				s.vars = parent
+			}
+		}
+		text = rest
+	}
+}
+
+// shellDocumentCode recognises a shell reading its program from a
+// here-document, excluding input supplied to a -c command or a script file.
+func shellDocumentCode(seg string) bool {
+	loc := shell().heredoc.FindStringIndex(seg)
+	if loc == nil {
+		return false
+	}
+	words := shellWords(seg[:loc[0]])
+	for len(words) > 0 && shell().assign.MatchString(words[0]) {
+		words = words[1:]
+	}
+	if len(words) == 0 || !isShell(path.Base(words[0])) {
+		return false
+	}
+	stdin := false
+	for _, w := range words[1:] {
+		if w == "--" || !strings.HasPrefix(w, "-") {
+			return stdin
+		}
+		if strings.Contains(w, "c") {
+			return false
+		}
+		stdin = stdin || strings.Contains(w, "s")
+	}
+	return true
 }
 
 // command reads one simple command with the source of its standard input
