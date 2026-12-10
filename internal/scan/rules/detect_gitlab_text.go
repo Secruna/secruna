@@ -50,6 +50,11 @@ func (d GitLabUntrustedText) Detect(ctx context.Context, in DetectInput) (Detect
 		}
 		if s.agent {
 			out.Hits = append(out.Hits, s.hits...)
+			// A variable the model does not hold may reference contributor
+			// text: the agent job is not assessed, never clean.
+			if v, ok := g.unreadVar(); ok {
+				out.Unassessed = append(out.Unassessed, Unassessed{Path: g.file, Reason: unjudged(v), Detail: detailGitLabVars})
+			}
 		}
 	})
 }

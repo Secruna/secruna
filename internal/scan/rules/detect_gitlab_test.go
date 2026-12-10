@@ -4,6 +4,7 @@
 package rules_test
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/parse/cigitlab"
 	"github.com/secruna/secruna/internal/scan/rules"
+	"github.com/secruna/secruna/internal/scan/rules/dettest"
 )
 
 const glPath = ".gitlab-ci.yml"
@@ -374,5 +376,126 @@ func TestGitLabEvidenceIsTheCatalogueEntry(t *testing.T) {
 				t.Errorf("rule evidence = %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+// TestGitLabJobsKeepStepsInTheirFile: two pipeline files of one unit that
+// each define a job of the same name keep their own lines. Each agent job
+// is reported in its own file, and a shell variable set in one file's job
+// does not reach the other file's agent call (shared GitLab job walk).
+func TestGitLabJobsKeepStepsInTheirFile(t *testing.T) {
+	t.Parallel()
+	const other = "ci/review.gitlab-ci.yml"
+	in := gitlabInput(t, "SCN-621", `review:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - export T="$CI_MERGE_REQUEST_TITLE"
+    - claude -p "Review"
+`)
+	p := cigitlab.Parse(t.Context(), cigitlab.Input{Unit: "local/acme-app", Path: other, Data: []byte(`review:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - codex exec "Review $T"
+`)})
+	if len(p.Nodes) == 0 {
+		t.Fatalf("the fixture does not parse: %v", p.Diagnostics)
+	}
+	in.Nodes = model.NewIndex(append(in.Nodes.Nodes(), p.Nodes...)...)
+	for _, tc := range []struct {
+		d    rules.Detector
+		want []string
+	}{
+		{rules.GitLabAgentExposure{}, []string{glPath + ":6 file=" + glPath + " job=review agent=claude", other + ":5 file=" + other + " job=review agent=codex"}},
+		{rules.GitLabUntrustedText{}, nil},
+	} {
+		out, err := tc.d.Detect(t.Context(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, h := range out.Hits {
+			got = append(got, gitlabView(h, "file", "job", "agent"))
+		}
+		if diff := cmp.Diff(tc.want, got); diff != "" {
+			t.Errorf("%s hits (-want +got):\n%s", tc.d.Name(), diff)
+		}
+		if len(out.Unassessed) != 0 {
+			t.Errorf("%s unassessed: %v", tc.d.Name(), out.Unassessed)
+		}
+	}
+}
+
+// TestGitLabJobsSkipEmptyJobInAnotherFile checks hit and unassessed ownership
+// when an earlier pipeline has a same-named job without script steps.
+func TestGitLabJobsSkipEmptyJobInAnotherFile(t *testing.T) {
+	t.Parallel()
+	const other = "ci/review.gitlab-ci.yml"
+	in := gitlabInput(t, "SCN-624", "review:\n  trigger: acme/downstream\n")
+	p := cigitlab.Parse(t.Context(), cigitlab.Input{Unit: in.Unit, Path: other, Data: []byte(`review:
+  only: [merge_requests]
+  variables:
+    ABOUT: [a, b]
+  script:
+    - claude -p "$CI_MERGE_REQUEST_TITLE"
+`)})
+	if len(p.Nodes) == 0 {
+		t.Fatalf("the fixture does not parse: %v", p.Diagnostics)
+	}
+	in.Nodes = model.NewIndex(append(in.Nodes.Nodes(), p.Nodes...)...)
+	for _, d := range []rules.Detector{rules.GitLabAgentExposure{}, rules.GitLabUntrustedText{}} {
+		t.Run(d.Name(), func(t *testing.T) {
+			out := dettest.Run(t, d, in)
+			var got []string
+			for _, h := range out.Hits {
+				got = append(got, gitlabView(h, "file", "job"))
+			}
+			want := []string{other + ":6 file=" + other + " job=review"}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("hits (-want +got):\n%s", diff)
+			}
+			var wantUnassessed []rules.Unassessed
+			if d.Name() == "gitlab_untrusted_text" {
+				wantUnassessed = []rules.Unassessed{{Path: other, Reason: "input_unparsed", Detail: "a variable of the agent job cannot be read"}}
+			}
+			if diff := cmp.Diff(wantUnassessed, out.Unassessed); diff != "" {
+				t.Errorf("unassessed (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestGitLabJobsKeepInheritedSteps checks that a template's before_script
+// shares the consuming job's shell even though the source files differ.
+func TestGitLabJobsKeepInheritedSteps(t *testing.T) {
+	t.Parallel()
+	const template = "ci/defaults.yml"
+	in := gitlabInput(t, "SCN-624", "review: {}\n")
+	p := cigitlab.Parse(t.Context(), cigitlab.Input{
+		Unit: in.Unit, Path: glPath,
+		Data: []byte("include: [ci/defaults.yml]\nreview:\n  script: [claude -p \"$ABOUT\"]\n"),
+		ReadFile: func(_ context.Context, path string, _ int64) ([]byte, error) {
+			if path != template {
+				t.Fatalf("unexpected include: %s", path)
+			}
+			return []byte("default:\n  before_script: [export ABOUT=\"$CI_MERGE_REQUEST_TITLE\"]\n"), nil
+		},
+	})
+	if len(p.Diagnostics) != 0 || len(p.Nodes) == 0 {
+		t.Fatalf("the fixture does not parse: %v", p.Diagnostics)
+	}
+	in.Nodes = model.NewIndex(p.Nodes...)
+	out := dettest.Run(t, rules.GitLabUntrustedText{}, in)
+	var got []string
+	for _, h := range out.Hits {
+		got = append(got, gitlabView(h, "file", "job", "variable"))
+	}
+	want := []string{glPath + ":3 file=" + glPath + " job=review variable=CI_MERGE_REQUEST_TITLE"}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("hits (-want +got):\n%s", diff)
+	}
+	if len(out.Unassessed) != 0 {
+		t.Errorf("unexpected unassessed records: %v", out.Unassessed)
 	}
 }

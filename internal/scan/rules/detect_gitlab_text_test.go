@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/internal/scan/rules/dettest"
 )
@@ -185,6 +186,35 @@ review:
 `,
 			unassessed: []rules.Unassessed{{Path: glPath, Reason: "rule_skipped", Detail: "an include of the pipeline is not resolved"}},
 		},
+		{
+			name: "a long-form job variable that references the title",
+			file: `review:
+  variables:
+    ABOUT: {value: "$CI_MERGE_REQUEST_TITLE", description: the title}
+  script:
+    - claude -p "$ABOUT"
+`,
+			want: []string{glPath + `:5 job=review variable=CI_MERGE_REQUEST_TITLE sink=prompt line=claude -p "$ABOUT"`},
+		},
+		{
+			name: "a job variable the model does not hold is not assessed",
+			file: `review:
+  variables:
+    ABOUT: {value: [a, b]}
+  script:
+    - claude -p "$ABOUT"
+`,
+			unassessed: []rules.Unassessed{{Path: glPath, Reason: "input_unparsed", Detail: "a variable of the agent job cannot be read"}},
+		},
+		{
+			name: "an unreadable variable in a job without an agent",
+			file: `notes:
+  variables:
+    ABOUT: [a, b]
+  script:
+    - echo "$ABOUT"
+`,
+		},
 	})
 }
 
@@ -203,5 +233,42 @@ func TestGitLabTextIgnoresOtherPlatforms(t *testing.T) {
 	}
 	if len(out.Hits) != 0 || len(out.Unassessed) != 0 {
 		t.Errorf("bitbucket_untrusted_text on GitLab nodes: %d hits, %v", len(out.Hits), out.Unassessed)
+	}
+}
+
+// TestGitLabTextUnknownVariableMap distinguishes an unreadable environment
+// from a known empty environment in a job that calls an agent.
+func TestGitLabTextUnknownVariableMap(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		env  model.Value
+		want []rules.Unassessed
+	}{
+		{"empty", model.NewMap(nil, model.Loc{}), nil},
+		{"unknown", model.NewUnknown("input_unparsed", model.Loc{}), []rules.Unassessed{{Path: glPath, Reason: "input_unparsed", Detail: "a variable of the agent job cannot be read"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := gitlabInput(t, "SCN-624", "review:\n  script: [claude -p \"$ABOUT\"]\n")
+			nodes := in.Nodes.Nodes()
+			for i := range nodes {
+				if nodes[i].Kind != model.KindCIJob {
+					continue
+				}
+				for j := range nodes[i].Fields {
+					if nodes[i].Fields[j].Key == "reachable_variables" {
+						nodes[i].Fields[j].Value = model.NewMap([]model.Member{{Key: "env", Value: tc.env}}, model.Loc{})
+					}
+				}
+			}
+			in.Nodes = model.NewIndex(nodes...)
+			out := dettest.Run(t, rules.GitLabUntrustedText{}, in)
+			if len(out.Hits) != 0 {
+				t.Errorf("got %d hits without a known contributor variable", len(out.Hits))
+			}
+			if diff := cmp.Diff(tc.want, out.Unassessed); diff != "" {
+				t.Errorf("unassessed (-want +got):\n%s", diff)
+			}
+		})
 	}
 }

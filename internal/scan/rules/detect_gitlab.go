@@ -22,6 +22,7 @@ const (
 	detailGitLabSources = "the pipeline sources of an agent job are not derived from the file"
 	detailGitLabLine    = "a script line of the job cannot be read"
 	detailGitLabInclude = "an include of the pipeline is not resolved"
+	detailGitLabVars    = "a variable of the agent job cannot be read"
 )
 
 // The sources of untrusted values in GitLab jobs: a merge request ref named
@@ -76,7 +77,10 @@ type gitlabJob struct {
 // pipelines whose model is not complete (an include not resolved). The
 // parser emits each job before its steps; only the order within each node
 // kind is relied on, so the steps of a job are those that follow the steps
-// of the jobs before it, whatever the interleaving of kinds.
+// of the jobs before it, whatever the interleaving of kinds. The index of a
+// step restarts at 0 in each job. A new group prefers the job in its own
+// file, skipping same-named jobs without steps in earlier files. Inherited
+// steps may name a template file instead; those retain job order.
 func gitlabJobs(nodes []model.Node) ([]gitlabJob, []string) {
 	var (
 		jobs       []gitlabJob
@@ -101,18 +105,50 @@ func gitlabJobs(nodes []model.Node) ([]gitlabJob, []string) {
 			steps = append(steps, i)
 		}
 	}
-	k := 0
+	k := -1 // the job of the current step group
 	for _, i := range steps {
-		id := stringAt(nodes[i].Root(), "job")
-		for j := k; j < len(jobs); j++ {
-			if stringAt(jobs[j].root, "id") == id {
-				k = j
-				jobs[j].steps = append(jobs[j].steps, i)
-				break
+		root := nodes[i].Root()
+		id := stringAt(root, "job")
+		if k >= 0 && stringAt(jobs[k].root, "id") == id {
+			if index, ok := ghaField(root, "index").Int(); !ok || index != 0 {
+				jobs[k].steps = append(jobs[k].steps, i)
+				continue
 			}
+		}
+		// Prefer the same file; an inherited script can name another file.
+		next := -1
+		for j := k + 1; j < len(jobs); j++ {
+			if stringAt(jobs[j].root, "id") == id {
+				if next < 0 {
+					next = j
+				}
+				if jobs[j].file == nodes[i].File {
+					next = j
+					break
+				}
+			}
+		}
+		if next >= 0 {
+			k = next
+			jobs[k].steps = append(jobs[k].steps, i)
 		}
 	}
 	return jobs, incomplete
+}
+
+// unreadVar returns the first of the job's variables that the model does
+// not hold (the whole map when it is not one), and whether there is one.
+func (g gitlabJob) unreadVar() (model.Value, bool) {
+	vars, _ := ghaField(g.root, "reachable_variables").Get("env")
+	if vars.Kind() != model.KindMap {
+		return vars, true
+	}
+	for _, m := range vars.Members() {
+		if k := m.Value.Kind(); k != model.KindString && k != model.KindNull {
+			return m.Value, true
+		}
+	}
+	return model.Value{}, false
 }
 
 // env returns the job's variables: name and value text, in model order.
