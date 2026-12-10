@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Copyright 2026 ARNET IT Solutions
 # SPDX-License-Identifier: Apache-2.0
-# Private-mode signing dry run on the checksums of a real snapshot (default dist/release): the exact cosign flags
-# of the private release step, with a throw-away key pair in a temporary directory, the pinned bin/cosign and
+# Private-mode signing dry run on the checksums of a real snapshot (default dist/release): detached-signature
+# cosign flags, with a throw-away key pair in a temporary directory, the pinned bin/cosign and
 # every HTTP(S) request sent to a closed local port, so a step that needed the network would fail.
 # Passes when the signature verifies, every archive matches checksums.txt, and changed checksums and an unrelated
 # key are refused. Exit 0 pass, 1 a check failed, 2 cannot run (not assessed).
@@ -68,7 +68,7 @@ export COSIGN_PASSWORD=''
 cd "$work/rel"
 COSIGN_PRIVATE_KEY=$(cat "$work/keys/cosign.key") \
     "$cosign" sign-blob --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false --use-signing-config=false \
-    --output-signature checksums.txt.sig checksums.txt || fail 'sign-blob with the offline flags'
+    --new-bundle-format=false --output-signature checksums.txt.sig checksums.txt || fail 'sign-blob with the offline flags'
 "$cosign" verify-blob --key "$work/keys/cosign.pub" --signature checksums.txt.sig --insecure-ignore-tlog=true \
     checksums.txt || fail 'signature over checksums.txt did not verify'
 # Every archive matches its line (an altered or missing archive fails).
