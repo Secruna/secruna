@@ -3,16 +3,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # Private-mode signing dry run on the checksums of a real snapshot (default dist/release): detached-signature
 # cosign flags, with a throw-away key pair in a temporary directory, the pinned bin/cosign and
-# every HTTP(S) request sent to a closed local port, so a step that needed the network would fail.
+# proxy-aware HTTP(S) requests sent to a closed local port. This does not trace DNS or direct connections.
+# These detached-signature flags are maintained here independently of the release workflow.
 # Passes when the signature verifies, every archive matches checksums.txt, and changed checksums and an unrelated
-# key are refused. Exit 0 pass, 1 a check failed, 2 cannot run (not assessed).
+# key are refused. Exit 0 pass, 1 a check failed or cannot run (not assessed); callers must fail on nonzero.
 # --negctl: require a pass on a copy of the snapshot, then alter one archive in it and require exit 1.
 set -euo pipefail
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd)
 cosign="$root/bin/cosign"
 want_cosign=v3.1.4
 
-na() { echo "NOT ASSESSED: $*" >&2; exit 2; }
+na() { echo "NOT ASSESSED: $*" >&2; exit 1; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 negctl=0
@@ -56,7 +57,7 @@ while read -r _ name; do
     cp "$dist/$name" "$work/rel/" || fail "archive $name of checksums.txt is absent"
 done < "$dist/checksums.txt"
 
-# No network: a fresh home (no cached trust root) and a proxy that refuses every connection.
+# A fresh home (no cached trust root) and a closed proxy for clients that honor proxy variables.
 export HOME="$work/home" TUF_ROOT="$work/home/tuf" SIGSTORE_NO_CACHE=true
 export HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9
 export NO_PROXY='' no_proxy=''
@@ -88,11 +89,11 @@ if "$cosign" verify-blob --key "$work/other/cosign.pub" --signature checksums.tx
     checksums.txt > /dev/null 2>&1; then
     fail 'the signature verified with an unrelated key'
 fi
-# The network really is closed: a verification that needs the Sigstore trust root and the transparency log
-# must fail here, otherwise the offline passes above prove nothing.
+# Check that a verification needing the Sigstore trust root and transparency log fails on the proxy.
+# This control checks proxy use by this request, not the absence of all network traffic.
 if "$cosign" verify-blob --key "$work/keys/cosign.pub" --signature checksums.txt.sig checksums.txt \
     > "$work/online.log" 2>&1; then
-    fail 'a verification that needs the transparency log succeeded: the network is not closed'
+    fail 'a verification that needs the transparency log succeeded despite the closed proxy'
 fi
 grep -q '127.0.0.1:9' "$work/online.log" || fail 'the online verification did not fail on the closed proxy'
 echo "private_sign_test: $lines archives match; signature verified offline; changed checksums and an unrelated key refused; online lookup refused"
