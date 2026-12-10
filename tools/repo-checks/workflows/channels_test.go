@@ -62,6 +62,36 @@ func TestDispatchReleaseIsAccepted(t *testing.T) {
 	}
 }
 
+// The dispatch part of W12 belongs to the channels-only re-run beside a tag
+// release. A release workflow that starts by hand only, with no tag push, is
+// another design and is not checked for it; adding a tag push to the same
+// workflow brings the check back.
+func TestDispatchOnlyReleaseIsNotAChannelRerun(t *testing.T) {
+	t.Parallel()
+
+	const manual = "name: release\non:\n  workflow_dispatch:\n    inputs:\n      first:\n        type: string\npermissions: {}\njobs:\n" +
+		"  release:\n    if: github.ref == 'refs/heads/main'\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo release\n"
+
+	dispatchFindings := func(content string) []string {
+		var out []string
+		for _, v := range workflows.Check("release.yml", content, workflows.AllowedActions(governance)) {
+			if v.Rule == workflows.RuleEnvironment && strings.Contains(v.Text, "with workflow_dispatch") {
+				out = append(out, v.String())
+			}
+		}
+		return out
+	}
+
+	if got := dispatchFindings(manual); len(got) != 0 {
+		t.Fatalf("dispatch-only workflow: findings = %v, want none", got)
+	}
+
+	withTag := strings.Replace(manual, "on:\n", "on:\n"+releaseTrigger, 1)
+	if got := dispatchFindings(withTag); len(got) == 0 {
+		t.Fatal("tag push and dispatch: no finding for a job that also runs on the dispatch")
+	}
+}
+
 // The guard runs a channel on a tag push only after every need succeeded, and
 // on a dispatch only on main, when selected, with every need skipped.
 func TestChannelGuardShape(t *testing.T) {

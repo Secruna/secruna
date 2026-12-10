@@ -54,6 +54,8 @@ func channelGuarded(id, value string, needs []string) bool {
 // anything but a published vX.Y.Z release (a dispatch only on main), or
 // needs such jobs without a status function in its condition (it is skipped
 // with them). A dispatch never reaches the tag check, the build or the draft.
+// A release.yml that starts on workflow_dispatch only is not a channels-only
+// re-run and is not checked here.
 func checkDispatch(content string, report func(int, string, string)) {
 	var workflow struct {
 		On   yaml.Node            `yaml:"on"`
@@ -61,6 +63,12 @@ func checkDispatch(content string, report func(int, string, string)) {
 	}
 
 	if err := yaml.Unmarshal([]byte(content), &workflow); err != nil || mappingValue(workflow.On, "workflow_dispatch") == nil {
+		return
+	}
+
+	// The dispatch part belongs to the channels-only re-run beside a tag release. A release that starts by hand
+	// only (no tag push) is another design: its jobs have no push to be limited to.
+	if mappingValue(workflow.On, "push") == nil {
 		return
 	}
 
