@@ -10,5 +10,6 @@ shellcheck --version
 cd "$root"
 shellcheck -s sh integrations/ci/secruna-pr-base integrations/scan-action/secruna-pr-base
 shellcheck -s bash integrations/scan-action/scan.sh integrations/scan-action/test/pr_weakening_test.sh \
-    integrations/ci/test/prbase_helper_test.sh integrations/ci/test/shellcheck_test.sh
+    integrations/ci/test/prbase_helper_test.sh integrations/ci/test/shellcheck_test.sh \
+    integrations/ci/test/private_sign_test.sh
 echo 'shellcheck_test: helper, scan.sh and tests clean'
