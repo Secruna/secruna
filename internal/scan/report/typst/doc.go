@@ -4,7 +4,8 @@
 // Package typst is responsible for the following (tech-stack, repository
 // layout).
 //
-// PDF rendering of a scan report through the Typst subprocess.
+// The Typst template of the PDF assessment report. It starts no process:
+// internal/cli runs the Typst compiler.
 //
 // Design notes (private): scan-engine §6; ADR 0016
 // (ADR 0016).

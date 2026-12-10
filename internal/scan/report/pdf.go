@@ -26,15 +26,12 @@ import (
 var (
 	// ErrUploadProjection refuses an upload projection: it lacks what the report shows.
 	ErrUploadProjection = errors.New("report: the input is an upload projection; render the report from the full scan result")
-	// ErrTypstUnavailable refuses the render when no supported Typst is on PATH.
-	ErrTypstUnavailable = errors.New("report: Typst is not available")
-	// ErrTypstFailed is a render that did not produce the PDF.
+	// ErrTypstFailed is a working directory that could not be written.
 	ErrTypstFailed = errors.New("report: the PDF was not rendered")
 )
 
 // Limits of the PDF report.
 const (
-	pdfTimeout     = 60 * time.Second
 	maxPolicyBytes = 1 << 20
 	maxSummaryList = 3
 )
@@ -43,11 +40,8 @@ const (
 // as not stated.
 type PDFOptions struct {
 	Title, ClientName, Assessor string
-	Generator                   string              // Secruna version in the footer; "" is that of the result
-	Policy                      []byte              // text of --policy; nil generates the starter policy
-	Getenv                      func(string) string // reads PATH and HOME for Typst; nil reads the process's
-	Timeout                     time.Duration       // limit of each Typst run; 0 is 60 seconds
-	Exec                        typst.Exec          // starts Typst; nil refuses the render
+	Generator                   string // Secruna version in the footer; "" is that of the result
+	Policy                      []byte // text of --policy; nil generates the starter policy
 }
 
 // ReadResult decodes one secruna.scan/v1 result for the report. A document that does not
@@ -67,34 +61,28 @@ func ReadResult(raw []byte) (schema.Result, error) {
 	return res, nil
 }
 
-// RenderPDF renders the report of res into out (scan-engine §6.5): it locates a supported Typst, writes
-// data file and template into a private temporary directory, runs typst compile there and removes it.
-func RenderPDF(ctx context.Context, res schema.Result, out string, opts PDFOptions) error {
+// PDFInput is the content of the working directory of one PDF render: the data file of the report
+// and the creation timestamp of the PDF.
+type PDFInput struct {
+	data     []byte
+	findings []schema.Finding
+	Epoch    int64 // the end of the scan, or 0 for a deterministic result or one without a readable end
+}
+
+// PreparePDF builds the data file of the report of res (scan-engine §6.5 steps 1 to 3). It starts
+// no process: internal/cli runs Typst on the directory that WriteDir fills.
+func PreparePDF(res schema.Result, opts PDFOptions) (PDFInput, error) {
 	data, epoch, err := pdfData(res, opts)
 	if err != nil {
-		return err
-	}
-	if out, err = filepath.Abs(out); err != nil {
-		return fmt.Errorf("%w: output path: %w", ErrTypstFailed, cause(err))
-	}
-	runner := typst.Runner{Getenv: opts.Getenv, Timeout: cmp.Or(opts.Timeout, pdfTimeout), Exec: opts.Exec}
-	bin, err := runner.Locate(ctx)
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrTypstUnavailable, err)
-	}
-	dir, err := os.MkdirTemp("", "secruna-pdf-") // mode 0700
-	if err != nil {
-		return fmt.Errorf("%w: temporary directory: %w", ErrTypstFailed, cause(err))
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	if err := writeTemplate(ctx, dir, data, res.Findings); err != nil {
-		return err
-	}
-	if err := runner.Compile(ctx, bin, dir, out, epoch); err != nil {
-		return fmt.Errorf("%w: %w", ErrTypstFailed, err)
+		return PDFInput{}, err
 	}
 
-	return nil
+	return PDFInput{data: data, findings: res.Findings, Epoch: epoch}, nil
+}
+
+// WriteDir writes data.json and the template into dir through the SafeWriter (secret scan).
+func (in PDFInput) WriteDir(ctx context.Context, dir string) error {
+	return writeTemplate(ctx, dir, in.data, in.findings)
 }
 
 // writeTemplate writes data.json and the template into dir through the SafeWriter (secret scan).

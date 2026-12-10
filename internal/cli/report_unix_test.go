@@ -21,7 +21,7 @@ esac
 `
 
 // TestReportPDFStartsTypst: the report command starts the typst found on PATH and exits 0 when it
-// wrote the PDF, so the command supplies the program start that the report package does not make.
+// wrote the PDF; internal/cli starts it, the report package only fills its working directory.
 func TestReportPDFStartsTypst(t *testing.T) {
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "typst"), []byte(fakeTypst), 0o700); err != nil {

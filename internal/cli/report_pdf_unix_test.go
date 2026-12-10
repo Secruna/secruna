@@ -3,7 +3,7 @@
 
 //go:build unix
 
-package report_test
+package cli_test
 
 import (
 	"errors"
@@ -17,13 +17,14 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/cli"
 	"github.com/secruna/secruna/internal/scan/report"
 )
 
-// fakeTypst is a stand-in for the Typst CLI. It answers --version and fonts with the given
+// recordingTypst is a stand-in for the Typst CLI. It answers --version and fonts with the given
 // texts; compile records its arguments, its environment, the mode of the root directory and the
 // files in it into $HOME, copies data.json there and writes a stub PDF to its last argument.
-const fakeTypst = `#!/bin/sh
+const recordingTypst = `#!/bin/sh
 case "$1" in
 --version) printf '%s\n' "@VERSION@" ;;
 fonts) printf '@FONTS@' ;;
@@ -45,9 +46,9 @@ type fakeSetup struct {
 	version, fonts, compile string
 }
 
-// installFake writes the fake typst into a bin directory and returns options whose PATH holds
+// installFake writes the fake typst into a bin directory and returns a runner whose PATH holds
 // only that directory and whose HOME is a fresh directory for the records.
-func installFake(t *testing.T, s fakeSetup) (report.PDFOptions, string) {
+func installFake(t *testing.T, s fakeSetup) (cli.TypstRunner, string) {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -59,13 +60,12 @@ func installFake(t *testing.T, s fakeSetup) (report.PDFOptions, string) {
 		}
 	}
 
-	script := strings.NewReplacer("@VERSION@", s.version, "@FONTS@", s.fonts, "@COMPILE@", s.compile).Replace(fakeTypst)
+	script := strings.NewReplacer("@VERSION@", s.version, "@FONTS@", s.fonts, "@COMPILE@", s.compile).Replace(recordingTypst)
 	if err := os.WriteFile(filepath.Join(bin, "typst"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	opts := pdfOptions()
-	opts.Getenv = func(name string) string {
+	r := cli.TypstRunner{Getenv: func(name string) string {
 		switch name {
 		case "PATH":
 			return bin + ":/bin:/usr/bin"
@@ -74,9 +74,9 @@ func installFake(t *testing.T, s fakeSetup) (report.PDFOptions, string) {
 		}
 
 		return "leaked"
-	}
+	}}
 
-	return opts, home
+	return r, home
 }
 
 func readRecord(t *testing.T, home, name string) string {
@@ -96,12 +96,13 @@ func readRecord(t *testing.T, home, name string) string {
 func TestRenderPDFCommand(t *testing.T) {
 	t.Setenv("SECRUNA_PDF_TEST_LEAK", "leaked") // not passed on: the environment is built, not inherited
 
-	opts, home := installFake(t, fakeSetup{version: "typst 0.15.1 (0123abcd)", fonts: "DejaVu Sans Mono\nLibertinus Serif\n"})
+	r, home := installFake(t, fakeSetup{version: "typst 0.15.1 (0123abcd)", fonts: "DejaVu Sans Mono\nLibertinus Serif\n"})
+	opts := pdfOptions()
 	out := filepath.Join(t.TempDir(), "r.pdf")
 	res := readPDFResult(t)
 
-	if err := report.RenderPDF(t.Context(), res, out, opts); err != nil {
-		t.Fatalf("RenderPDF: %v", err)
+	if err := renderPDF(t.Context(), res, out, opts, r); err != nil {
+		t.Fatalf("render: %v", err)
 	}
 
 	args := strings.Split(strings.TrimSuffix(readRecord(t, home, "args.txt"), "\n"), "\n")
@@ -175,18 +176,18 @@ func TestRenderPDFRefusals(t *testing.T) {
 		s    fakeSetup
 		want error
 	}{
-		{"too old", fakeSetup{version: "typst 0.13.1 (0123abcd)", fonts: fonts}, report.ErrTypstUnavailable},
-		{"too new", fakeSetup{version: "typst 0.16.0 (0123abcd)", fonts: fonts}, report.ErrTypstUnavailable},
-		{"unparsable version", fakeSetup{version: "typst version unknown", fonts: fonts}, report.ErrTypstUnavailable},
-		{"no fonts", fakeSetup{version: "typst 0.14.2 (0123abcd)", fonts: ""}, report.ErrTypstUnavailable},
-		{"compile fails", fakeSetup{version: "typst 0.14.2", fonts: fonts, compile: "exit 1"}, report.ErrTypstFailed},
+		{"too old", fakeSetup{version: "typst 0.13.1 (0123abcd)", fonts: fonts}, cli.ErrTypstUnavailable},
+		{"too new", fakeSetup{version: "typst 0.16.0 (0123abcd)", fonts: fonts}, cli.ErrTypstUnavailable},
+		{"unparsable version", fakeSetup{version: "typst version unknown", fonts: fonts}, cli.ErrTypstUnavailable},
+		{"no fonts", fakeSetup{version: "typst 0.14.2 (0123abcd)", fonts: ""}, cli.ErrTypstUnavailable},
+		{"compile fails", fakeSetup{version: "typst 0.14.2", fonts: fonts, compile: "exit 1"}, cli.ErrTypstRun},
 	}
 
 	res := readPDFResult(t)
 	for _, tc := range cases {
-		opts, _ := installFake(t, tc.s)
+		r, _ := installFake(t, tc.s)
 
-		err := report.RenderPDF(t.Context(), res, filepath.Join(t.TempDir(), "r.pdf"), opts)
+		err := renderPDF(t.Context(), res, filepath.Join(t.TempDir(), "r.pdf"), pdfOptions(), r)
 		if !errors.Is(err, tc.want) {
 			t.Errorf("%s: error %v, want %v", tc.name, err, tc.want)
 		}
@@ -201,14 +202,14 @@ func TestRenderPDFTimeout(t *testing.T) {
 	// The fake compile sleeps far longer than the bound below, so returning within the bound proves
 	// the stop. The bound is loose on purpose: the gate runs many -race packages in parallel and a
 	// tight wall-clock bound failed there although the stop worked.
-	opts, _ := installFake(t, fakeSetup{version: "typst 0.15.1", fonts: "DejaVu Sans Mono\n", compile: "exec sleep 300"})
-	opts.Timeout = 5 * time.Second // each run; --version and fonts must finish within it under a loaded test run
+	r, _ := installFake(t, fakeSetup{version: "typst 0.15.1", fonts: "DejaVu Sans Mono\n", compile: "exec sleep 300"})
+	r.Timeout = 5 * time.Second // each run; --version and fonts must finish within it under a loaded test run
 
 	start := time.Now()
-	err := report.RenderPDF(t.Context(), readPDFResult(t), filepath.Join(t.TempDir(), "r.pdf"), opts)
+	err := renderPDF(t.Context(), readPDFResult(t), filepath.Join(t.TempDir(), "r.pdf"), pdfOptions(), r)
 
-	if !errors.Is(err, report.ErrTypstFailed) {
-		t.Errorf("error %v, want ErrTypstFailed", err)
+	if !errors.Is(err, cli.ErrTypstRun) {
+		t.Errorf("error %v, want ErrRun", err)
 	}
 
 	if d := time.Since(start); d > 120*time.Second {

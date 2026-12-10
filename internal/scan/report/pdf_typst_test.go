@@ -15,8 +15,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/secruna/secruna/internal/scan/report"
 )
 
 // TestRenderPDFTypst renders the fixture with the real Typst: the text of the PDF holds every
@@ -25,14 +23,15 @@ import (
 func TestRenderPDFTypst(t *testing.T) {
 	t.Parallel()
 
+	render := pdfCommand(t)
 	dir := t.TempDir()
 	res := readPDFResult(t)
 
 	var pdfs [2][]byte
 	for i := range pdfs {
 		out := filepath.Join(dir, "r"+string(rune('0'+i))+".pdf")
-		if err := report.RenderPDF(t.Context(), res, out, pdfOptions()); err != nil {
-			t.Fatalf("RenderPDF: %v", err)
+		if err := render(res, out, pdfOptions()); err != nil {
+			t.Fatalf("render: %v", err)
 		}
 
 		b, err := os.ReadFile(out)

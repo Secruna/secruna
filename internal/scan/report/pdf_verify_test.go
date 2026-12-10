@@ -10,6 +10,7 @@
 package report_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -27,11 +28,11 @@ import (
 )
 
 // renderSHA renders res to out and returns the SHA-256 of the PDF.
-func renderSHA(t *testing.T, res schema.Result, out string, opts report.PDFOptions) string {
+func renderSHA(t *testing.T, render pdfRender, res schema.Result, out string, opts report.PDFOptions) string {
 	t.Helper()
 
-	if err := report.RenderPDF(t.Context(), res, out, opts); err != nil {
-		t.Fatalf("RenderPDF: %v", err)
+	if err := render(res, out, opts); err != nil {
+		t.Fatalf("render: %v", err)
 	}
 
 	b, err := os.ReadFile(out)
@@ -87,6 +88,7 @@ func pdfAllText(t *testing.T, path string) []byte {
 // with the same SHA-256. Negative control: a render with another title differs, so equal hashes are
 // not those of two empty or constant files.
 func TestPDFVerifyDeterminism(t *testing.T) {
+	render := pdfCommand(t)
 	merged, _ := mergedCorpus(t, pdfCorpus(t))
 	if n := repositoryUnits(t, merged); n < 2 {
 		t.Fatalf("the merged result has %d repository units, want 2 or more", n)
@@ -113,7 +115,7 @@ func TestPDFVerifyDeterminism(t *testing.T) {
 
 		t.Setenv("TMPDIR", filepath.Join(dir, tmp)) // the private directory of the render is created below it
 		out := filepath.Join(dir, tmp+".pdf")
-		sums[i] = renderSHA(t, merged, out, pdfOptions())
+		sums[i] = renderSHA(t, render, merged, out, pdfOptions())
 
 		// The date of the PDF is the end of the scan (0 for a deterministic result), never the clock.
 		if got, want := pdfCreationDate(t, out), wantCreationDate(t, merged); got != want {
@@ -130,7 +132,7 @@ func TestPDFVerifyDeterminism(t *testing.T) {
 	other := pdfOptions()
 	other.Title = "Another title"
 
-	if renderSHA(t, merged, filepath.Join(dir, "other.pdf"), other) == sums[0] {
+	if renderSHA(t, render, merged, filepath.Join(dir, "other.pdf"), other) == sums[0] {
 		t.Error("negative control: a render with another title has the same SHA-256")
 	}
 
@@ -139,7 +141,7 @@ func TestPDFVerifyDeterminism(t *testing.T) {
 	later := withFinishedAt(t, merged, "2031-05-06T07:08:09.000Z")
 	out := filepath.Join(dir, "later.pdf")
 
-	if renderSHA(t, later, out, pdfOptions()) == sums[0] {
+	if renderSHA(t, render, later, out, pdfOptions()) == sums[0] {
 		t.Error("negative control: a render of a result with another end date has the same SHA-256")
 	}
 
@@ -225,14 +227,15 @@ func pdfCreationDate(t *testing.T, path string) int64 {
 // text of the PDF holds no planted secret and no run of 8 or more of its characters outside the
 // public prefix of its template. The PDF shows the findings, so the text is not vacuous.
 func TestPDFVerifyRedactionCorpus(t *testing.T) {
+	render := pdfCommand(t)
 	cases, spans := pdfCorpus(t), publicSpans(t)
 	merged, all := mergedCorpus(t, cases)
 	dir, planted := t.TempDir(), 0
 
 	for i, c := range append(cases, pdfCase{name: "merged", fx: uploadFixture{secrets: all}, res: merged}) {
 		out := filepath.Join(dir, "r"+string(rune('a'+i))+".pdf")
-		if err := report.RenderPDF(t.Context(), c.res, out, pdfOptions()); err != nil {
-			t.Fatalf("%s: RenderPDF: %v", c.name, err)
+		if err := render(c.res, out, pdfOptions()); err != nil {
+			t.Fatalf("%s: render: %v", c.name, err)
 		}
 
 		text := pdfAllText(t, out)
@@ -343,14 +346,17 @@ func compileScratch(t *testing.T, data []byte, out string) {
 		t.Fatal(err)
 	}
 
-	runner := typst.Runner{Exec: execTypst}
-
-	bin, err := runner.Locate(t.Context())
-	if err != nil {
-		t.Fatalf("typst: %v", err)
-	}
-
-	if err := runner.Compile(t.Context(), bin, dir, out, 0); err != nil {
+	// Compile the deliberately unredacted input directly, bypassing the report command.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "typst", "compile", "--root", dir,
+		"--input", "data=data.json", "--ignore-system-fonts",
+		"--package-path", filepath.Join(dir, "no-packages"),
+		"--package-cache-path", filepath.Join(dir, "no-packages"),
+		"--creation-timestamp", "0", "--pdf-standard", "ua-1", filepath.Join(dir, "main.typ"), out)
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + filepath.Dir(cmd.Path), "HOME=" + dir, "SOURCE_DATE_EPOCH=0"}
+	if err := cmd.Run(); err != nil {
 		t.Fatalf("typst compile: %v", err)
 	}
 }

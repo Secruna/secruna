@@ -11,6 +11,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -123,19 +128,23 @@ func renderPDF(ctx context.Context, stderr io.Writer, b Build, in, out string, p
 		return fail(err, ExitUsage)
 	}
 
-	opts := report.PDFOptions{Title: pf.title, ClientName: pf.client, Assessor: pf.assessor, Generator: b.Version, Exec: execTypst}
+	opts := report.PDFOptions{Title: pf.title, ClientName: pf.client, Assessor: pf.assessor, Generator: b.Version}
 	if pf.policy != "" {
 		if opts.Policy, err = readLimited(pf.policy, 1<<20, errPolicyInput); err != nil {
 			return fail(err, ExitUsage)
 		}
 	}
 
-	err = report.RenderPDF(ctx, res, out, opts)
+	input, err := report.PreparePDF(res, opts)
+	if err == nil {
+		// The CLI starts Typst; the report package only fills its working directory.
+		err = TypstRunner{}.Render(ctx, out, func(dir string) (int64, error) { return input.Epoch, input.WriteDir(ctx, dir) })
+	}
 
 	switch {
 	case err == nil:
 		return ExitOK
-	case errors.Is(err, report.ErrTypstUnavailable), errors.Is(err, report.ErrInvalid):
+	case errors.Is(err, ErrTypstUnavailable), errors.Is(err, report.ErrInvalid):
 		return fail(err, ExitUsage)
 	default:
 		return fail(err, ExitInternal)
@@ -259,10 +268,181 @@ func writeOutput(ctx context.Context, out report.Output, path string, stdout, st
 	return nil
 }
 
-// execTypst is the typst.Exec of report --format pdf: nothing below internal/scan starts a process.
-func execTypst(ctx context.Context, bin, dir string, env, args []string, stdout io.Writer) error {
+const typstInstall = "Install Typst 0.14 or 0.15 from https://github.com/typst/typst/releases " +
+	"(or with a package manager, for example brew install typst) and put typst on PATH. " +
+	"Only secruna report --format pdf needs Typst; Markdown, JSON and SARIF do not"
+
+// Errors of the Typst subprocess. Their texts are fixed; none carries output of Typst.
+var (
+	// ErrTypstUnavailable is wrapped by every refusal of the program on PATH.
+	ErrTypstUnavailable = errors.New("typst is not available")
+	// The refusals are composite literals, not fmt.Errorf calls: a package-level initialiser does no
+	// work on the binary graph (guard-runtime rule 3, TestInitOrder).
+	// ErrTypstNotFound means no executable Typst was found on PATH.
+	ErrTypstNotFound error = &typstRefusal{"typst was not found on PATH."}
+	// ErrTypstVersion means the version probe failed or returned an unsupported version.
+	ErrTypstVersion error = &typstRefusal{"the typst on PATH is not a supported version."}
+	// ErrTypstNoFonts means the embedded font probe failed or listed no fonts.
+	ErrTypstNoFonts error = &typstRefusal{"typst lists no embedded font with --ignore-system-fonts, " +
+		"so it cannot render the report without system fonts."}
+	// ErrTypstRun means a Typst invocation or its working directory setup failed.
+	ErrTypstRun = errors.New("typst did not finish successfully")
+)
+
+// typstRefusal is a fixed refusal text that wraps ErrTypstUnavailable and ends with the installation instructions.
+type typstRefusal struct{ reason string }
+
+func (e *typstRefusal) Error() string {
+	return "Typst is not available: " + e.reason + " " + typstInstall
+}
+func (e *typstRefusal) Unwrap() error { return ErrTypstUnavailable }
+
+const (
+	typstMaxOutput      = 64 << 10 // bytes of standard output kept from one run
+	typstDefaultTimeout = 60 * time.Second
+)
+
+// TypstExec runs bin with args in dir and exactly env, without a shell, stdout to stdout, until ctx ends.
+type TypstExec func(ctx context.Context, bin, dir string, env, args []string, stdout io.Writer) error
+
+// TypstRunner runs the Typst CLI with PATH, HOME and SOURCE_DATE_EPOCH only.
+type TypstRunner struct {
+	Getenv  func(string) string // nil reads PATH and HOME of the process
+	Timeout time.Duration       // limit of each run; 0 is 60 seconds
+	Exec    TypstExec           // nil starts the program with os/exec; tests replace it
+}
+
+// Render locates a supported Typst, creates a private temporary directory (0700), lets write put the
+// data file and the template into it and return the creation timestamp, compiles dir/main.typ into
+// out and removes the directory. Nothing is written when Typst is refused.
+func (r TypstRunner) Render(ctx context.Context, out string, write func(dir string) (int64, error)) error {
+	out, err := filepath.Abs(out)
+	if err != nil {
+		return fmt.Errorf("%w: output path", ErrTypstRun)
+	}
+	bin, err := r.Locate(ctx)
+	if err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "secruna-pdf-") // mode 0700
+	if err != nil {
+		return fmt.Errorf("%w: temporary directory", ErrTypstRun)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	epoch, err := write(dir)
+	if err != nil {
+		return err
+	}
+
+	return r.Compile(ctx, bin, dir, out, epoch)
+}
+
+// Locate finds typst in the first absolute PATH entry and requires a supported version and a bundled font.
+func (r TypstRunner) Locate(ctx context.Context) (string, error) {
+	bin := lookTypstPath(r.getenv("PATH"))
+	if bin == "" {
+		return "", ErrTypstNotFound
+	}
+
+	// From 0.14.0 (PDF/UA-1) to below 0.16.0; compiled here, not at initialisation (guard-runtime §2.1).
+	versionLine := regexp.MustCompile(`^typst 0\.1[45]\.[0-9]+(?:[-+ ]|$)`)
+	if out, err := r.run(ctx, bin, filepath.Dir(bin), "0", "--version"); err != nil || !versionLine.MatchString(strings.TrimSpace(out)) {
+		return "", ErrTypstVersion
+	}
+
+	fonts, err := r.run(ctx, bin, filepath.Dir(bin), "0", "fonts", "--ignore-system-fonts")
+	if err != nil || strings.TrimSpace(fonts) == "" {
+		return "", ErrTypstNoFonts
+	}
+
+	return bin, nil
+}
+
+// Compile renders dir/main.typ with dir/data.json into out, an absolute path, with the command of
+// scan-engine §6.5 step 4: bundled fonts only, no package path, the timestamp epoch, PDF/UA-1.
+func (r TypstRunner) Compile(ctx context.Context, bin, dir, out string, epoch int64) error {
+	t := strconv.FormatInt(epoch, 10)
+	noPackages := filepath.Join(dir, "no-packages")
+
+	_, err := r.run(ctx, bin, dir, t, "compile", "--root", dir, "--input", "data=data.json",
+		"--ignore-system-fonts", "--package-path", noPackages, "--package-cache-path", noPackages,
+		"--creation-timestamp", t, "--pdf-standard", "ua-1", filepath.Join(dir, "main.typ"), out)
+
+	return err
+}
+
+func (r TypstRunner) run(ctx context.Context, bin, dir, epoch string, args ...string) (string, error) {
+	timeout := r.Timeout
+	if timeout <= 0 {
+		timeout = typstDefaultTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	run := r.Exec
+	if run == nil {
+		run = startTypst
+	}
+	env := []string{"PATH=" + r.getenv("PATH"), "HOME=" + r.getenv("HOME"), "SOURCE_DATE_EPOCH=" + epoch}
+	out := &typstCapped{} // the program never blocks on a full pipe
+
+	if err := run(ctx, bin, dir, env, args, out); err != nil {
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("%w: stopped after %v", ErrTypstRun, timeout)
+		}
+
+		return "", ErrTypstRun // the error names the program path; Typst's own output may quote the input
+	}
+
+	return string(out.buf), nil
+}
+
+// startTypst is the Exec of the report command: the program found on PATH, no shell, standard error discarded.
+func startTypst(ctx context.Context, bin, dir string, env, args []string, stdout io.Writer) error {
 	cmd := exec.CommandContext(ctx, bin, args...) //nolint:gosec // G204: bin is an absolute PATH entry; fixed arguments; no shell
 	cmd.Env, cmd.Dir, cmd.Stdout, cmd.Stderr, cmd.WaitDelay = env, dir, stdout, io.Discard, 500*time.Millisecond
 
 	return cmd.Run()
+}
+
+func (r TypstRunner) getenv(name string) string {
+	if r.Getenv != nil {
+		return r.Getenv(name)
+	}
+
+	return os.Getenv(name) //nolint:forbidigo // called for PATH and HOME only, the variables the Typst child gets
+}
+
+// lookTypstPath returns the first absolute PATH entry that holds an executable typst, or "".
+// Relative entries are skipped, so that the current directory never supplies the program.
+func lookTypstPath(path string) string {
+	name := "typst"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+
+	for _, dir := range filepath.SplitList(path) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+
+		cand := filepath.Join(dir, name)
+		if fi, err := os.Stat(cand); err == nil && fi.Mode().IsRegular() &&
+			(runtime.GOOS == "windows" || fi.Mode().Perm()&0o111 != 0) {
+			return cand
+		}
+	}
+
+	return ""
+}
+
+// typstCapped keeps the first typstMaxOutput bytes and discards the rest; the program never blocks on a pipe.
+type typstCapped struct{ buf []byte }
+
+func (c *typstCapped) Write(p []byte) (int, error) {
+	if room := typstMaxOutput - len(c.buf); room > 0 {
+		c.buf = append(c.buf, p[:min(room, len(p))]...)
+	}
+
+	return len(p), nil
 }

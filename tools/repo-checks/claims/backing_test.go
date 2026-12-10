@@ -56,7 +56,7 @@ func secrunaNetworkImporters() map[string]string {
 func secrunaExecImporters() map[string]string {
 	return map[string]string{
 		"github.com/secruna/secruna/internal/platform/keychain": `"secruna login", "secruna logout" and "secruna guard doctor": macOS keychain access through /usr/bin/security (PRIVACY.md login/logout rows)`,
-		"github.com/secruna/secruna/internal/cli":               `"secruna login": browser launcher, foreground sync and timer installation; "secruna logout": timer removal (PRIVACY.md login/logout rows)`,
+		"github.com/secruna/secruna/internal/cli":               `"secruna login": browser launcher, foreground sync and timer installation; "secruna logout": timer removal (PRIVACY.md login/logout rows); "secruna report --format pdf": the Typst compiler found on PATH (ADR 0016)`,
 		"github.com/secruna/secruna/internal/scan/versions":     `"secruna scan --detect-versions" (FR-1.7, SEC-13)`,
 		"github.com/secruna/secruna/internal/guard/compile":     `"secruna guard apply" and "secruna guard validate": codex execpolicy check of the compiled rules`,
 		"github.com/secruna/secruna/internal/guard/apply":       `"secruna guard apply": the managed Claude Code settings tool`,

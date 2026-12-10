@@ -1,6 +1,6 @@
 # `internal/scan/report/typst`
 
-PDF rendering of a scan report through the Typst subprocess.
+The Typst template of the PDF assessment report. It starts no process; `internal/cli` runs the compiler.
 
 | | |
 |---|---|
@@ -10,4 +10,4 @@ PDF rendering of a scan report through the Typst subprocess.
 | Imported by | `internal/scan/report` |
 | Design | Design notes (private): scan-engine §6, ADR 0016 |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../../../docs/dependency-rules.md)) |
-| Status | **Prototype.** Template of the report outline and the Typst runner (`typst.go`); tested with a stand-in Typst, and with the real one under the build tag `integration` |
+| Status | **Prototype.** Template of the report outline (`main.typ`, `sections/`), embedded by `typst.go`; rendered through `internal/cli` and tested with a stand-in Typst, and with the real one under the build tag `integration` |

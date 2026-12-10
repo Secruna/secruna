@@ -161,7 +161,7 @@ func TestReportPDFRefusals(t *testing.T) {
 		edit       func(string) string
 		args       []string
 	}{
-		{"no typst", "Install Typst", same, nil},
+		{"no typst", "Typst is not available: typst was not found on PATH. Install Typst", same, nil},
 		{"upload projection", "upload projection", upload, nil},
 		{"unknown format", "", same, []string{"--format", "docx"}},
 		{"no format", "", same, []string{"--format", ""}},
