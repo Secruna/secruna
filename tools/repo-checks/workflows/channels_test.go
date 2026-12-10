@@ -4,6 +4,7 @@
 package workflows_test
 
 import (
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -70,12 +71,59 @@ func TestChannelGuardShape(t *testing.T) {
 	for _, want := range []string{
 		"vars.RELEASE_MODE == 'public'",
 		"github.event_name == 'push' && needs.tag.result == 'success' && needs.release.result == 'success'",
-		"github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(format(',{0},', inputs.channels), ',ciwrappers,')",
+		"github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(format(',{0},', fromJSON(toJSON(inputs)).channels), ',ciwrappers,')",
 		"needs.tag.result == 'skipped' && needs.release.result == 'skipped'",
 	} {
 		if !strings.Contains(guard, want) {
 			t.Errorf("guard %q lacks %q", guard, want)
 		}
+	}
+}
+
+// The same guard must lint with or without a dispatch trigger. Reading an
+// undeclared top-level input is the negative control for the tag-only workflow.
+func TestChannelGuardActionlint(t *testing.T) {
+	t.Parallel()
+
+	guard := workflows.ChannelGuard("npm-publish", []string{"build"})
+	for _, tc := range []struct {
+		name, trigger, guard, diagnostic string
+	}{
+		{name: "tag push", trigger: "  push:\n    tags: ['v*']\n", guard: guard},
+		{name: "dispatch", trigger: "  workflow_dispatch:\n    inputs:\n      channels:\n        type: string\n        required: true\n", guard: guard},
+		{
+			name: "undeclared input", trigger: "  push:\n    tags: ['v*']\n",
+			guard:      strings.ReplaceAll(guard, "fromJSON(toJSON(inputs)).channels", "inputs.channels"),
+			diagnostic: `property "channels" is not defined in object type {}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			workflow := "name: channels\non:\n" + tc.trigger + `permissions: {}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build
+  npm-publish:
+    needs: [build]
+    runs-on: ubuntu-latest
+    if: ` + tc.guard + `
+    steps:
+      - run: echo channel
+`
+			cmd := exec.CommandContext(t.Context(), "../../../bin/actionlint", "-shellcheck=", "-pyflakes=", "-")
+			cmd.Stdin = strings.NewReader(workflow)
+			out, err := cmd.CombinedOutput()
+			if tc.diagnostic == "" {
+				if err != nil {
+					t.Fatalf("actionlint: %v\n%s", err, out)
+				}
+			} else if err == nil || !strings.Contains(string(out), tc.diagnostic) {
+				t.Fatalf("actionlint: %v\n%s\nwant rejection containing %q", err, out, tc.diagnostic)
+			}
+		})
 	}
 }
 

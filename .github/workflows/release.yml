@@ -278,7 +278,7 @@ jobs:
       ACTION_MIRROR_TOKEN: ${{ secrets.ACTION_MIRROR_TOKEN }}
 
   npm-publish:
-    if: ${{ vars.RELEASE_MODE == 'public' }}
+    if: ${{ !cancelled() && vars.RELEASE_MODE == 'public' && (github.event_name == 'push' && needs.self-scan.result == 'success' && needs.required-tests.result == 'success' && needs.platforms.result == 'success' && needs.sarif-fresh.result == 'success' && needs.build-sign.result == 'success' || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(format(',{0},', fromJSON(toJSON(inputs)).channels), ',npm-publish,') && needs.self-scan.result == 'skipped' && needs.required-tests.result == 'skipped' && needs.platforms.result == 'skipped' && needs.sarif-fresh.result == 'skipped' && needs.build-sign.result == 'skipped') }}
     name: npm-publish
     needs: [self-scan, required-tests, platforms, sarif-fresh, build-sign]
     runs-on: ubuntu-24.04
@@ -387,7 +387,7 @@ jobs:
           done
 
   cask-publish:
-    if: ${{ vars.RELEASE_MODE == 'public' }}
+    if: ${{ !cancelled() && vars.RELEASE_MODE == 'public' && (github.event_name == 'push' && needs.self-scan.result == 'success' && needs.required-tests.result == 'success' && needs.platforms.result == 'success' && needs.sarif-fresh.result == 'success' && needs.build-sign.result == 'success' || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(format(',{0},', fromJSON(toJSON(inputs)).channels), ',cask-publish,') && needs.self-scan.result == 'skipped' && needs.required-tests.result == 'skipped' && needs.platforms.result == 'skipped' && needs.sarif-fresh.result == 'skipped' && needs.build-sign.result == 'skipped') }}
     name: cask-publish
     needs: [self-scan, required-tests, platforms, sarif-fresh, build-sign]
     runs-on: ubuntu-24.04
@@ -435,7 +435,7 @@ jobs:
   # The GitHub Action channel (tech-stack.md §8, sdl.md §5.5). The token is read by the
   # last step only. Nothing here has run: the first run is against a scratch repository.
   action-mirror:
-    if: ${{ vars.RELEASE_MODE == 'public' }}
+    if: ${{ !cancelled() && vars.RELEASE_MODE == 'public' && (github.event_name == 'push' && needs.self-scan.result == 'success' && needs.required-tests.result == 'success' && needs.platforms.result == 'success' && needs.build-sign.result == 'success' || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(format(',{0},', fromJSON(toJSON(inputs)).channels), ',action-mirror,') && needs.self-scan.result == 'skipped' && needs.required-tests.result == 'skipped' && needs.platforms.result == 'skipped' && needs.build-sign.result == 'skipped') }}
     name: action-mirror
     needs: [self-scan, required-tests, platforms, build-sign]
     runs-on: ubuntu-24.04

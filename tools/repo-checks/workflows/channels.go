@@ -26,6 +26,8 @@ const (
 // either a tag push on which every job it needs succeeded, or a dispatch on
 // main that selected the channel and on which every job it needs was skipped
 // (they run on a tag push only).
+// Decode the optional inputs object before reading channels: tag-only
+// workflows declare no inputs, while dispatch workflows supply this field.
 func ChannelGuard(id string, needs []string) string {
 	push := make([]string, 0, len(needs))
 	skip := make([]string, 0, len(needs))
@@ -37,7 +39,7 @@ func ChannelGuard(id string, needs []string) string {
 
 	return "${{ !cancelled() && vars.RELEASE_MODE == 'public' && (github.event_name == 'push' && " +
 		strings.Join(push, " && ") +
-		" || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(format(',{0},', inputs.channels), '," +
+		" || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(format(',{0},', fromJSON(toJSON(inputs)).channels), '," +
 		id + ",') && " + strings.Join(skip, " && ") + ") }}"
 }
 
