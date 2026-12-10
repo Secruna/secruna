@@ -185,6 +185,60 @@ func TestPDFDataFixedTexts(t *testing.T) {
 	}
 }
 
+func TestPDFBypassInventory(t *testing.T) {
+	t.Parallel()
+
+	for _, id := range []string{
+		"SCN-103", "SCN-104", "SCN-105", "SCN-108", "SCN-202", "SCN-301", "SCN-302", "SCN-304",
+		"SCN-401", "SCN-402", "SCN-404", "SCN-506", "SCN-603", "SCN-605", "SCN-625", "SCN-645", "SCN-702", "SCN-705",
+		"SCN-501", "CUSTOM-bypass",
+	} {
+		t.Run(id, func(t *testing.T) {
+			res := readPDFResult(t)
+			f := res.Findings[0]
+			f.RuleID, f.Title, f.Message = id, "Configuration", "Recorded setting\x1b"
+			f.Unit, f.Location = "repo:acme", schema.Location{Path: "settings.json", StartLine: 3}
+			res.Findings = []schema.Finding{f}
+			res.Suppressed = []schema.Suppressed{{Finding: f}}
+			want := [][]string{}
+			if id != "SCN-501" && id != "SCN-108" && id != "SCN-404" && id != "CUSTOM-bypass" {
+				want = append(want,
+					[]string{id + " Configuration", "repo:acme · settings.json:3", "Recorded setting", "reported"},
+					[]string{id + " Configuration", "repo:acme · settings.json:3", "Recorded setting", "suppressed (Appendix B)"})
+			}
+			for _, custom := range []bool{false, true} {
+				res.Findings[0].Custom, res.Suppressed[0].Finding.Custom = custom, custom
+				if custom {
+					want = [][]string{}
+				}
+				data, err := report.PDFData(res, pdfOptions())
+				if err != nil {
+					t.Fatal(err)
+				}
+				var d struct {
+					Inventory struct {
+						Bypass [][]string `json:"bypass"`
+					} `json:"inventory"`
+				}
+				if err := json.Unmarshal(data, &d); err != nil {
+					t.Fatal(err)
+				}
+				if diff := cmp.Diff(want, d.Inventory.Bypass); diff != "" {
+					t.Errorf("custom=%t bypass inventory (-want +got):\n%s", custom, diff)
+				}
+			}
+		})
+	}
+
+	src, err := fs.ReadFile(typst.Files(), "sections/findings.typ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), `tbl(("Finding", "Location", "Configuration", "Status"), d.inventory.bypass,`) {
+		t.Error("template does not render the bypass rows")
+	}
+}
+
 // TestReadResultRefusals: an upload projection, a document of another schema and a document
 // that does not parse are refused; nothing of the input is echoed.
 func TestReadResultRefusals(t *testing.T) {

@@ -10,4 +10,4 @@ The Typst template of the PDF assessment report. It starts no process; `internal
 | Imported by | `internal/scan/report` |
 | Design | Design notes (private): scan-engine §6, ADR 0016 |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../../../docs/dependency-rules.md)) |
-| Status | **Prototype.** Template of the report outline (`main.typ`, `sections/`), embedded by `typst.go`; rendered through `internal/cli` and tested with a stand-in Typst, and with the real one under the build tag `integration` |
+| Status | **Prototype.** Template of the report outline (`main.typ`, `sections/`), embedded by `typst.go`; `internal/cli` invokes the compiler. Tests use a stand-in Typst. Real-compiler tests exist under the build tag `integration`, but have not yet been run; template compilation and PDF output remain unverified. |

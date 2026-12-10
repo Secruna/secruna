@@ -38,7 +38,14 @@
     }
   ],
   "inventory": {
-    "bypass": "Configurations that turn off approvals or permission checks are reported as findings in section 4.",
+    "bypass": [
+      [
+        "SCN-702 Shell alias skips permission prompts",
+        "user · ~/.zshrc:14",
+        "Alias cc runs the client without permission prompts.",
+        "reported"
+      ]
+    ],
     "clients": [
       [
         "Claude Code",

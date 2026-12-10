@@ -168,7 +168,7 @@ func pdfData(res schema.Result, opts PDFOptions) ([]byte, int64, error) {
 		},
 		"summary":   pdfSummary(d, findings),
 		"scope":     pdfScope(d, run.StartedAt, run.FinishedAt, rules),
-		"inventory": pdfInventory(d.inventory, inv.Workflows),
+		"inventory": pdfInventory(d.inventory, inv.Workflows, res),
 		"findings":  pdfFindings(findings),
 		"owasp":     owasp,
 		"plan":      pdfPlan(findings),
@@ -274,7 +274,7 @@ func pdfScope(d tableData, started, finished, rules string) obj {
 	}}
 }
 
-func pdfInventory(inv inventoryJSON, workflows []mdWorkflow) obj {
+func pdfInventory(inv inventoryJSON, workflows []mdWorkflow, res schema.Result) obj {
 	clients, servers, flows := [][]string{}, [][]string{}, [][]string{}
 	for _, c := range inv.Clients {
 		clients = append(clients, []string{clientName(c.Client), text(c.Scope), text(c.Unit), texts(c.ConfigFiles)})
@@ -302,8 +302,34 @@ func pdfInventory(inv inventoryJSON, workflows []mdWorkflow) obj {
 
 	return obj{
 		"clients": clients, "mcp_servers": servers, "workflows": flows,
-		"bypass": "Configurations that turn off approvals or permission checks are reported as findings in section 4.",
+		"bypass": pdfBypasses(res),
 	}
+}
+
+// pdfBypasses selects built-in findings about approval or access-check bypasses.
+// Custom rules carry no classification that lets the report identify such findings.
+func pdfBypasses(res schema.Result) [][]string {
+	rows := [][]string{}
+	add := func(f schema.Finding, status string) {
+		if f.Custom {
+			return
+		}
+		switch f.RuleID {
+		case "SCN-103", "SCN-104", "SCN-105", "SCN-202", "SCN-301", "SCN-302", "SCN-304",
+			"SCN-401", "SCN-402", "SCN-506", "SCN-603", "SCN-605", "SCN-625", "SCN-645", "SCN-702", "SCN-705":
+			rows = append(rows, []string{
+				text(f.RuleID) + " " + text(f.Title), pdfWhere(f.Unit, f.Location), text(f.Message), status,
+			})
+		}
+	}
+	for _, f := range res.Findings {
+		add(f, "reported")
+	}
+	for _, s := range res.Suppressed {
+		add(s.Finding, "suppressed (Appendix B)")
+	}
+
+	return rows
 }
 
 func pdfFindings(findings []schema.Finding) []obj {

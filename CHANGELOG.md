@@ -28,8 +28,9 @@ the precision table, the performance measurements and the known gaps.
 - `secruna report merge A.json B.json … -o merged.json` merges scan results, such as `--scope user` results of
   many devices, into one result with a per-unit table; `secruna report --format md SCAN.json` renders a saved result
   as Markdown.
-- `secruna report --format pdf SCAN.json` renders a saved scan result as the PDF assessment report, with the
-  starter policy generated from the same result; it needs Typst 0.14 or 0.15 on `PATH` (Scan v0.2, prototype).
+- Prototype `secruna report --format pdf SCAN.json` prepares assessment data and invokes Typst 0.14 or 0.15 on
+  `PATH`. Real-compiler integration tests exist but have not yet run; template compilation and PDF output remain
+  unverified. Inventory data now includes recorded built-in bypass findings instead of a fixed cross-reference.
 - `secruna scan` reads declarative custom rules from `<repo>/.secruna/rules/*.yaml` (or `rules.custom_dir`; at most 200
   files of 64 KiB, off with `rules.custom: false` or `--ignore-repo-config`); their findings carry `custom: true`.
   `secruna rules test [DIR]` runs their co-located test cases.

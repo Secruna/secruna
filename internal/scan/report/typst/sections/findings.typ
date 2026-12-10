@@ -12,7 +12,8 @@
   h2("Workflows with agents")
   tbl(("Workflow", "Triggers", "Agent jobs"), d.inventory.workflows, "No workflow with an agent was found.")
   h2("Bypass configurations")
-  par(d.inventory.bypass)
+  tbl(("Finding", "Location", "Configuration", "Status"), d.inventory.bypass,
+    "No built-in bypass finding was recorded; see Not assessed for coverage gaps.")
 }
 
 #let findings(d) = {
