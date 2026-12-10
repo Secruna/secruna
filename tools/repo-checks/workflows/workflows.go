@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/secruna/secruna/tools/repo-checks/kit"
+	"go.yaml.in/yaml/v3"
 )
 
 // Rule identifiers, printed with every violation.
@@ -794,9 +795,11 @@ func contains(list []string, want string) bool {
 }
 
 var (
-	platformsCall  = regexp.MustCompile(`^    uses:\s*\./\.github/workflows/platforms\.yml\s*$`)
-	jobNeeds       = regexp.MustCompile(`^    needs:\s*(.*)$`)
-	statusIf       = regexp.MustCompile(`^    if:.*\b(always|failure|cancelled)\s*\(`)
+	platformsCall = regexp.MustCompile(`^    uses:\s*\./\.github/workflows/platforms\.yml\s*$`)
+	jobNeeds      = regexp.MustCompile(`^    needs:\s*(.*)$`)
+	// Any status function suppresses the implicit success() guard. Even
+	// success() can allow failure when combined with an alternative condition.
+	statusFunction = regexp.MustCompile(`(?i)\b(always|success|failure|cancelled)\s*\(`)
 	publishCommand = regexp.MustCompile(`\bgh\s+release\s+(create|upload|edit)\b|\bnpm\s+publish\b|\bcosign\s+sign`)
 	releaseCreate  = regexp.MustCompile(`\bgh\s+release\s+create\b`)
 	releaseEdit    = regexp.MustCompile(`\bgh\s+release\s+edit\b`)
@@ -831,7 +834,7 @@ type workflowJob struct {
 // (tag-verify) and calls platforms.yml; every publishing job (by its id or
 // name, or because it creates, uploads, signs or publishes) needs the call on
 // a one-line needs:, needs the tag check directly or through other jobs, and
-// does not run on always(), failure() or cancelled(); the release is created
+// has no status function except under the channel guard; the release is created
 // only with --draft, after cosign verify-blob and sha256sum --check in the
 // same job, every asset named with a fixed suffix (no argument that ends in
 // *); in that job a failed verification stops the job (no fallback,
@@ -842,7 +845,12 @@ type workflowJob struct {
 // and the draft release, which run there. The signing workflow itself
 // (signer) calls no platforms.yml: its caller does.
 func checkRelease(lines []string, runs []script, signer bool, report func(line int, rule, text string)) {
-	jobs := releaseJobs(lines, runs)
+	jobs, err := releaseJobs(lines, runs)
+	if err != nil {
+		report(1, RuleRelease, "release job conditions cannot be checked: invalid workflow")
+
+		return
+	}
 
 	var calls, tagChecks []string
 
@@ -907,7 +915,7 @@ func checkRelease(lines []string, runs []script, signer bool, report func(line i
 		switch {
 		case current.calls || !publishes:
 		case current.statusCheck && !channelGuarded(current.id, current.condition, current.needs):
-			report(current.line, RuleRelease, "a publishing job does not run on always(), failure() or cancelled(), except a channel job under its guard")
+			report(current.line, RuleRelease, "a publishing job has no status override, except a channel job under its guard")
 		case len(calls) == 0:
 		case !current.hasNeeds || !current.needsOK:
 			report(current.line, RuleRelease, "a publishing job needs the platforms.yml call on a one-line needs:")
@@ -996,7 +1004,8 @@ func logicalLines(text string) []string {
 }
 
 // needsAny reports whether job needs one of targets, directly or through
-// the jobs it needs.
+// the jobs it needs. Intermediate jobs with status overrides cannot prove
+// successful verification: they may succeed after a failed dependency.
 func needsAny(jobs []*workflowJob, job *workflowJob, targets []string) bool {
 	byID := make(map[string]*workflowJob, len(jobs))
 	for _, current := range jobs {
@@ -1020,7 +1029,7 @@ func needsAny(jobs []*workflowJob, job *workflowJob, targets []string) bool {
 			return true
 		}
 
-		if next, ok := byID[id]; ok {
+		if next, ok := byID[id]; ok && !next.statusCheck {
 			queue = append(queue, next.needs...)
 		}
 	}
@@ -1028,7 +1037,16 @@ func needsAny(jobs []*workflowJob, job *workflowJob, targets []string) bool {
 	return false
 }
 
-func releaseJobs(lines []string, runs []script) []*workflowJob {
+func releaseJobs(lines []string, runs []script) ([]*workflowJob, error) {
+	// Decode conditions as YAML so folded, literal and quoted scalars have
+	// the same semantics as inline conditions. Invalid input fails closed.
+	var workflow struct {
+		Jobs map[string]struct{ If string }
+	}
+	if err := yaml.Unmarshal([]byte(strings.Join(lines, "\n")), &workflow); err != nil {
+		return nil, fmt.Errorf("decode release conditions: %w", err)
+	}
+
 	var (
 		jobs   []*workflowJob
 		inJobs bool
@@ -1042,7 +1060,11 @@ func releaseJobs(lines []string, runs []script) []*workflowJob {
 		}
 
 		if match := jobKey.FindStringSubmatch(line); inJobs && match != nil {
-			jobs = append(jobs, &workflowJob{id: match[1], line: index + 1})
+			condition := workflow.Jobs[match[1]].If
+			jobs = append(jobs, &workflowJob{
+				id: match[1], line: index + 1, condition: condition,
+				statusCheck: statusFunction.MatchString(condition),
+			})
 
 			continue
 		}
@@ -1063,9 +1085,6 @@ func releaseJobs(lines []string, runs []script) []*workflowJob {
 			current.calls = true
 		case jobCall.MatchString(line) && signingTarget.MatchString(jobCall.FindStringSubmatch(line)[1]):
 			current.signs = true
-		case statusIf.MatchString(line):
-			current.statusCheck = true
-			current.condition = ifValue.FindStringSubmatch(line)[2]
 		case stepStatusIf.MatchString(line):
 			current.stepStatus = true
 		case stepShell.MatchString(line):
@@ -1084,7 +1103,7 @@ func releaseJobs(lines []string, runs []script) []*workflowJob {
 		}
 	}
 
-	return jobs
+	return jobs, nil
 }
 
 // parseNeeds reads "needs: a" or "needs: [a, b]"; a block list is not read.

@@ -45,6 +45,12 @@ func TestNPMSignedTagDependency(t *testing.T) {
 	for _, tc := range []struct{ name, job, old, replacement string }{
 		{"build without tag", "build", "    needs: [tag]\n", ""},
 		{"build after failed tag", "build", "    needs: [tag]\n", "    needs: [tag]\n    if: always()\n"},
+		{"build with success fallback", "build", "    needs: [tag]\n", "    needs: [tag]\n    if: ${{ success() || needs.tag.result == 'failure' }}\n"},
+		{"build with folded status", "build", "    needs: [tag]\n", "    needs: [tag]\n    if: >-\n      always()\n"},
+		{"build with literal status", "build", "    needs: [tag]\n", "    needs: [tag]\n    if: |\n      success() ||\n      needs.tag.result == 'failure'\n"},
+		{"build with mixed case status", "build", "    needs: [tag]\n", "    needs: [tag]\n    if: ${{ SUCCESS() || needs.tag.result == 'failure' }}\n"},
+		{"release with success fallback", "release", "    needs: [tag, rebuild]\n", "    needs: [tag, rebuild]\n    if: ${{ success() || needs.tag.result == 'failure' }}\n"},
+		{"release with folded status", "release", "    needs: [tag, rebuild]\n", "    needs: [tag, rebuild]\n    if: >-\n      always()\n"},
 		{"release without tag chain", "release", "    needs: [tag, rebuild]\n", ""},
 		{"tag verification removed", "tag", "tag-verify -repo", "workflows -repo"},
 	} {
@@ -57,6 +63,17 @@ func TestNPMSignedTagDependency(t *testing.T) {
 	}
 	if slices.Contains(rulesOf(workflows.CheckSigning(signingFile, signer, nil)), workflows.RuleRelease) {
 		t.Fatal("committed signed-tag chain refused")
+	}
+	for _, condition := range []string{"", "    if: github.event_name == 'push'\n", "    if: >-\n      github.event_name == 'push'\n", "    if: ${{ success() || needs.tag.result == 'failure' }}\n", "    if: >-\n      always()\n"} {
+		t.Run("intermediate dependency/"+condition, func(t *testing.T) {
+			broken := replaceJobText(t, signer, "build", "    needs: [tag]\n", "    needs: [bridge]\n")
+			broken += "\n  bridge:\n    needs: [tag]\n" + condition + "    runs-on: ubuntu-24.04\n    steps:\n      - run: echo bridge\n"
+			refused := slices.Contains(rulesOf(workflows.CheckSigning(signingFile, broken, nil)), workflows.RuleRelease)
+			wantRefused := strings.Contains(condition, "success()") || strings.Contains(condition, "always()")
+			if refused != wantRefused {
+				t.Fatalf("intermediate dependency refused=%v, want %v", refused, wantRefused)
+			}
+		})
 	}
 }
 

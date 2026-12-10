@@ -98,7 +98,7 @@ func checkDispatch(content string, report func(int, string, string)) {
 			if !channelRefusal(job.Steps) {
 				report(node.Line, RuleEnvironment, "a channel job refuses anything but a published vX.Y.Z release, and a dispatch other than on main, in one step")
 			}
-		case len(needs) > 0 && !statusIf.MatchString("    if: "+job.If):
+		case len(needs) > 0 && !statusFunction.MatchString(job.If):
 		default:
 			report(node.Line, RuleEnvironment, "with workflow_dispatch, a release.yml job runs on a tag push only ("+pushOnlyIf+") or is a channel job under its guard")
 		}
