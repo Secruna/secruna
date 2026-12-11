@@ -42,6 +42,7 @@ func BuiltinDetectors() Detectors {
 		"bitbucket_untrusted_fetch":   BitbucketUntrustedFetch{},
 		"bitbucket_untrusted_text":    BitbucketUntrustedText{},
 		"circleci_untrusted_fetch":    CircleCIUntrustedFetch{},
+		"circleci_untrusted_text":     CircleCIUntrustedText{},
 		"client_version_advisory":     ClientVersionAdvisory{},
 		"config_changed":              ConfigChanged{},
 		"feed_match":                  KnownBadFeed{},

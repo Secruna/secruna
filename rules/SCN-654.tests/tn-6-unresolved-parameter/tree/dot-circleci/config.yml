@@ -1,0 +1,16 @@
+version: 2.1
+commands:
+  review-text:
+    parameters:
+      text: {type: string}
+    steps:
+      - run: claude -p '<< parameters.text >>'
+workflows:
+  ai:
+    jobs: [review]
+jobs:
+  review:
+    docker: [{image: "acme/base:1"}]
+    steps:
+      - review-text:
+          text: << pipeline.trigger_parameters.webhook.body >>

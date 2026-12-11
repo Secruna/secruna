@@ -1,0 +1,9 @@
+version: 2.1
+workflows:
+  ai:
+    jobs: [review]
+jobs:
+  review:
+    docker: [{image: "acme/base:1"}]
+    steps:
+      - run: claude -p "$CIRCLE_BRANCH $CIRCLE_TAG $CIRCLE_PR_USERNAME $CIRCLE_PR_REPONAME << pipeline.git.branch >> << pipeline.git.tag >> << pipeline.parameters.message >>"

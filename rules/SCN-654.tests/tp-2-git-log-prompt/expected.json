@@ -1,0 +1,22 @@
+[
+  {
+    "rule_id": "SCN-654",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": ".circleci/config.yml",
+      "start_line": 9
+    },
+    "evidence": {
+      "file": ".circleci/config.yml",
+      "workflow": "ai",
+      "job": "review",
+      "step": "0",
+      "source": "git_log",
+      "sink": "prompt",
+      "line": "claude -p \"$TEXT\"",
+      "generated_config": "not_assessed"
+    }
+  }
+]

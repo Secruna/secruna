@@ -1,0 +1,13 @@
+version: 2.1
+workflows:
+  ai:
+    jobs: [review]
+jobs:
+  review:
+    docker: [{image: "acme/base:1"}]
+    steps:
+      - run: |
+          TEXT=$(git log -1 --format=%B)
+          echo "$TEXT"
+          echo $TEXT
+          claude -p review

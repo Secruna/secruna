@@ -1,0 +1,10 @@
+version: 2.1
+workflows:
+  ai:
+    jobs: [review]
+jobs:
+  review:
+    docker: [{image: "acme/base:1"}]
+    steps:
+      - run: curl -s https://github.example.com/api/v3/repos/acme/app/pulls/7 > text.txt
+      - run: codex exec "$(cat text.txt)"

@@ -70,6 +70,10 @@ func (BitbucketUntrustedText) CheckParams(params map[string]any, lists DataLists
 
 // textPlatform is what a CI platform sets for the walk of textStep.
 type textPlatform struct {
+	// literal and commandSource let platforms classify compile-time text
+	// and command output without changing other platforms' source lists.
+	literal       func(string) string
+	commandSource func(string) string
 	// named is the source of the contributor text that a variable of the
 	// platform holds; "" when none.
 	named func(name string) string
@@ -359,11 +363,23 @@ func (s *textStep) command(n model.Node, i int, seg, stdin string, heredoc bool,
 
 // source is the source of the contributor text that text expands, outside
 // single quotes; "" when none.
-func (s *textStep) source(text string) string { return s.taintOf(blankSingle(text)) }
+func (s *textStep) source(text string) string {
+	if s.p.literal != nil {
+		if src := s.p.literal(text); src != "" {
+			return src
+		}
+	}
+	return s.taintOf(blankSingle(text))
+}
 
 // taintOf is the source of the first variable reference of text that holds
 // contributor text, else of the first command substitution that reads it.
 func (s *textStep) taintOf(text string) string {
+	if s.p.literal != nil {
+		if src := s.p.literal(text); src != "" {
+			return src
+		}
+	}
 	for _, m := range shell().varRef.FindAllStringSubmatch(text, -1) {
 		name := cmp.Or(m[1], m[2])
 		if src := s.p.named(name); src != "" {
@@ -391,6 +407,11 @@ func (s *textStep) taintOf(text string) string {
 // platform prints such text), or a file written from such text; "" when
 // none.
 func (s *textStep) cmdSource(seg string) string {
+	if s.p.commandSource != nil {
+		if src := s.p.commandSource(seg); src != "" {
+			return src
+		}
+	}
 	words := shellWords(seg)
 	for len(words) > 0 && shell().assign.MatchString(words[0]) {
 		words = words[1:]

@@ -1,0 +1,10 @@
+version: 2.1
+setup: true
+workflows:
+  ai:
+    jobs: [review]
+jobs:
+  review:
+    docker: [{image: "acme/base:1"}]
+    steps:
+      - run: claude -p review

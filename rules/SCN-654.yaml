@@ -1,0 +1,65 @@
+schema: secruna.rule/v1
+id: SCN-654
+version: 1
+title: Untrusted text in the agent prompt or a shell command
+target: circleci
+priority: should
+release: scan-0.2
+# UNVERIFIED platform reference; local experimental evaluation only.
+status: experimental
+asi: [ASI01]
+tags: [circleci, injection]
+confidence: low
+severity:
+  default: high
+requires:
+  inputs: [local_filesystem]
+description:
+  checks: >-
+    Experimental checks for contributor text from git log, the pull-request API or the webhook body
+    reaching an agent prompt, argument or shell-code sink in a CircleCI job.
+  rationale: >-
+    UNVERIFIED: CircleCI templates are replaced before the shell reads command text.
+    Commit and pull-request text can contain instructions for an agent or shell.
+  false_positives: >-
+    Ordinary environment-variable expansions outside agent or code sinks, branch and tag values,
+    pipeline parameters, fork user/repository names and untraced checkout files are excluded.
+    Reusable-command parameters, inline or registry orbs, unknown trigger-parameter names and generated
+    configuration remain not assessed. The CircleCI reference requires verification before release.
+remediation: >-
+  Do not put pull-request, comment, commit or webhook text into an agent prompt, a << … >> template in
+  command:, or a script. Never pass such text to eval or sh -c, let the agent read it through its own tools
+  as data, and restrict the tools of the agent while it reads the text; the job holds every project environment variable.
+references:
+  - title: "CircleCI: pipeline values and parameters (UNVERIFIED)"
+    url: https://circleci.com/docs/pipeline-variables/
+    kind: vendor
+match:
+  detector: circleci_untrusted_text
+  params:
+    agent_clis: gha_agent_clis
+report:
+  message: 'Job "{{job}}" of {{file}} passes contributor text ({{source}}) to {{sink}}.'
+  location: detector
+  evidence:
+    file: { from: detector, upload: true }
+    workflow: { from: detector, upload: true }
+    job: { from: detector, upload: true }
+    step: { from: detector, upload: true }
+    source: { from: detector, upload: true }
+    sink: { from: detector, upload: true }
+    line: { from: detector, fn: redact, max_length: 200 }
+    generated_config: { from: detector }
+  fingerprint:
+    discriminator: "{{workflow}}|{{job}}|{{step}}|{{source}}|{{sink}}"
+tests:
+  - { case: tn-1-excluded-values, kind: true_negative, description: "UNVERIFIED reference rows annotated in case.yaml" }
+  - { case: tn-2-shell-data, kind: true_negative, description: "UNVERIFIED reference rows annotated in case.yaml" }
+  - { case: tn-3-checkout-data, kind: true_negative, description: "UNVERIFIED reference rows annotated in case.yaml" }
+  - { case: tn-4-no-agent, kind: true_negative, description: "UNVERIFIED reference rows annotated in case.yaml" }
+  - { case: tp-1-webhook-template, kind: true_positive, description: "UNVERIFIED reference rows annotated in case.yaml" }
+  - { case: tp-2-git-log-prompt, kind: true_positive, description: "UNVERIFIED reference rows annotated in case.yaml" }
+  - { case: tp-3-api-file, kind: true_positive, description: "UNVERIFIED reference rows annotated in case.yaml" }
+  - { case: tp-4-bash-env, kind: true_positive, description: "UNVERIFIED reference rows annotated in case.yaml" }
+  - { case: tn-5-generated, kind: true_negative, description: "UNVERIFIED reference row C14; not assessed" }
+  - { case: tn-6-unresolved-parameter, kind: true_negative, description: "UNVERIFIED reference row C22; not assessed" }

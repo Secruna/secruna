@@ -1,0 +1,10 @@
+version: 2.1
+workflows:
+  ai:
+    jobs: [review]
+jobs:
+  review:
+    docker: [{image: "acme/base:1"}]
+    steps:
+      - run: echo 'export TEXT="$(git log -1 --format=%B)"' >> "$BASH_ENV"
+      - run: claude -p "$TEXT"
