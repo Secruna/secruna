@@ -69,17 +69,25 @@ func newReport(ctx context.Context, stdout, stderr io.Writer, b Build, code *int
 	)
 
 	cmd := &cobra.Command{
-		Use:   "report --format md|pdf SCAN.json [-o FILE]",
+		Use:   "report --format md|pdf|html SCAN.json [-o FILE]",
 		Short: "Render a saved scan result, or merge several into one report",
-		Long: "Render a saved secruna.scan/v1 result as Markdown, or as the PDF assessment report. PDF output " +
-			"needs Typst 0.14 or 0.15 on PATH and writes report.pdf unless -o names another file.",
+		Long: "Render a saved secruna.scan/v1 result as Markdown, as the PDF assessment report, or as one " +
+			"self-contained HTML page that loads nothing from the network and prints to A4. PDF output " +
+			"needs Typst 0.14 or 0.15 on PATH and writes report.pdf unless -o names another file. HTML " +
+			"output exits with the exit code recorded in the result.",
 		RunE: func(_ *cobra.Command, args []string) error {
-			if format != "md" && format != "pdf" {
-				return usage("--format takes md or pdf")
+			if format != "md" && format != "pdf" && format != "html" {
+				return usage("--format takes md, pdf or html")
 			}
 
 			if len(args) != 1 {
 				return usage("report takes one result file")
+			}
+
+			if format == "html" {
+				*code = renderHTMLReport(ctx, args[0], out, stdout, stderr)
+
+				return nil
 			}
 
 			if format == "pdf" {
@@ -99,7 +107,7 @@ func newReport(ctx context.Context, stdout, stderr io.Writer, b Build, code *int
 	}
 
 	fl := cmd.Flags()
-	fl.StringVar(&format, "format", "", "output format: md or pdf")
+	fl.StringVar(&format, "format", "", "output format: md, pdf or html")
 	fl.StringVarP(&out, "output", "o", "", "write to FILE instead of standard output (pdf: report.pdf)")
 	fl.StringVar(&pf.title, "title", "", "pdf: title on the cover")
 	fl.StringVar(&pf.client, "client-name", "", "pdf: client name on the cover and in the page header")
@@ -211,6 +219,44 @@ func writeResult(ctx context.Context, res schema.Result, err error, path string,
 	}
 
 	return ExitOK
+}
+
+// renderHTMLReport renders the HTML report of a saved result and returns the exit code recorded in
+// the result; 2 for an input that is refused (unreadable, invalid, an upload projection), 3 when
+// the report cannot be rendered or written.
+func renderHTMLReport(ctx context.Context, in, path string, stdout, stderr io.Writer) int {
+	fail := func(err error, exit int) int {
+		_, _ = fmt.Fprintf(stderr, "secruna report: %v\n", err)
+		return exit
+	}
+
+	raw, err := readResultFile(in)
+	if err != nil {
+		return fail(err, ExitUsage)
+	}
+
+	res, err := report.ReadResult(raw)
+	if err != nil {
+		return fail(err, ExitUsage)
+	}
+
+	var run struct {
+		ExitCode int `json:"exit_code"`
+	}
+	if json.Unmarshal(res.Run, &run) != nil {
+		return fail(errors.New("the result does not decode"), ExitUsage)
+	}
+
+	data, err := report.RenderHTML(res)
+	if err == nil {
+		err = writeOutput(ctx, report.Output{Format: "html", Data: data, Findings: res.Findings}, path, stdout, stderr)
+	}
+
+	if err != nil {
+		return fail(err, ExitInternal)
+	}
+
+	return run.ExitCode
 }
 
 // renderSaved renders the Markdown report of a saved result.

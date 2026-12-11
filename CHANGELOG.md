@@ -31,6 +31,9 @@ the precision table, the performance measurements and the known gaps.
 - Prototype `secruna report --format pdf SCAN.json` prepares assessment data and invokes Typst 0.14 or 0.15 on
   `PATH`. Real-compiler integration tests exist but have not yet run; template compilation and PDF output remain
   unverified. Inventory data now includes recorded built-in bypass findings instead of a fixed cross-reference.
+- `secruna scan --output html=FILE` and `secruna report --format html SCAN.json [-o FILE]` write the result as one
+  self-contained HTML page (inline CSS and SVG, no script, nothing fetched from the network) with an A4 print view;
+  `report --format html` exits with the scan's own exit code.
 - `secruna scan` reads declarative custom rules from `<repo>/.secruna/rules/*.yaml` (or `rules.custom_dir`; at most 200
   files of 64 KiB, off with `rules.custom: false` or `--ignore-repo-config`); their findings carry `custom: true`.
   `secruna rules test [DIR]` runs their co-located test cases.

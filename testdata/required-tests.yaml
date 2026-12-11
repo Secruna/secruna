@@ -649,3 +649,15 @@ tests:
   - package: github.com/secruna/secruna/internal/cli
     test: TestRulesTestCommand
     requirements: [FR-2.13]
+  - package: github.com/secruna/secruna/internal/scan/report
+    test: TestHTMLSelfContained
+    requirements: [FR-2.11, SEC-1]
+  - package: github.com/secruna/secruna/internal/scan/report
+    test: TestHTMLGolden
+    requirements: [FR-2.11, SEC-14]
+  - package: github.com/secruna/secruna/internal/scan/report
+    test: TestHTMLCorpus
+    requirements: [FR-1.8, SEC-1]
+  - package: github.com/secruna/secruna/internal/scan/report
+    test: TestHTMLDeterministic
+    requirements: [NFR-2.4, SEC-1]

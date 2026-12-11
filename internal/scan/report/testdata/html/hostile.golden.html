@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Secruna Scan report</title>
+<style>
+body { font-family: system-ui, sans-serif; color: #1b1b1f; margin: 2rem auto; max-width: 60rem; padding: 0 1rem; line-height: 1.45; }
+h1 { font-size: 1.6rem; margin-bottom: 0.2rem; }
+h2 { font-size: 1.25rem; border-bottom: 1px solid #c8c8d0; padding-bottom: 0.2rem; margin-top: 2rem; }
+h3 { font-size: 1.05rem; margin: 1.2rem 0 0.3rem; }
+table { border-collapse: collapse; width: 100%; margin: 0.5rem 0; font-size: 0.92rem; }
+th, td { border: 1px solid #c8c8d0; padding: 0.3rem 0.5rem; text-align: left; vertical-align: top; }
+th { background: #f0f0f4; }
+code, .mono { font-family: ui-monospace, monospace; font-size: 0.88rem; overflow-wrap: anywhere; }
+.meta { color: #55555f; font-size: 0.9rem; }
+.finding { border: 1px solid #c8c8d0; border-radius: 4px; padding: 0.5rem 0.8rem; margin: 0.6rem 0; break-inside: avoid; }
+.finding dl { display: grid; grid-template-columns: 8rem 1fr; gap: 0.15rem 0.6rem; margin: 0.4rem 0 0; }
+.finding dt { color: #55555f; }
+.finding dd { margin: 0; overflow-wrap: anywhere; }
+.sev { display: inline-block; font-weight: 600; font-size: 0.8rem; padding: 0 0.4rem; border-radius: 3px; color: #fff; text-transform: uppercase; }
+.sev-critical, .bar-critical { background: #8e1b1b; fill: #8e1b1b; }
+.sev-high, .bar-high { background: #c2410c; fill: #c2410c; }
+.sev-medium, .bar-medium { background: #a16207; fill: #a16207; }
+.sev-low, .bar-low { background: #1d4ed8; fill: #1d4ed8; }
+.sev-info, .bar-info { background: #4b5563; fill: #4b5563; }
+.chart text { font-size: 12px; fill: #1b1b1f; }
+.st-assessed { color: #166534; }
+.st-partial { color: #a16207; }
+.st-none, .st-norule { color: #8e1b1b; }
+@media print {
+  @page { size: A4; margin: 16mm 14mm; }
+  body { margin: 0; max-width: none; padding: 0; font-size: 10pt; }
+  h2 { break-after: avoid; }
+  tr, .finding { break-inside: avoid; }
+  .sev, th { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
+</style>
+</head>
+<body>
+<h1>Secruna Scan report</h1>
+<p class="meta">Secruna 0.1.0 · rules 2026.11 (45 rules) · scope repo</p>
+
+<h2 id="summary">Summary</h2>
+<p>Secruna examined the agent, MCP and workflow configuration of 1 unit and read 2,314 files.</p>
+<svg class="chart" role="img" aria-label="Findings by severity" width="420" height="120" viewBox="0 0 420 120">
+<text x="0" y="16">critical</text><rect class="bar-critical" x="70" y="4" width="300" height="16"></rect><text x="376" y="16">2</text>
+<text x="0" y="40">high</text><rect class="bar-high" x="70" y="28" width="300" height="16"></rect><text x="376" y="40">2</text>
+<text x="0" y="64">medium</text><rect class="bar-medium" x="70" y="52" width="150" height="16"></rect><text x="226" y="64">1</text>
+<text x="0" y="88">low</text><rect class="bar-low" x="70" y="76" width="150" height="16"></rect><text x="226" y="88">1</text>
+<text x="0" y="112">info</text><rect class="bar-info" x="70" y="100" width="150" height="16"></rect><text x="226" y="112">1</text>
+</svg>
+<p>7 findings reported · Exit 1 (findings at or above: high)</p>
+
+<h2>Unit github.com/acme/app</h2>
+<p class="meta">repository · 2,314 files examined</p>
+<h3>MCP servers</h3>
+<table>
+<tr><th>Name</th><th>Client</th><th>Transport</th><th>Pinned</th></tr>
+<tr><td>&lt;script&gt;alert(1)&lt;/script&gt;&#34; onmouseover=&#34;alert(1)</td><td>Claude Code</td><td>stdio</td><td>no</td></tr>
+<tr><td>linear</td><td>Claude Code</td><td>stdio</td><td>yes</td></tr>
+<tr><td>search</td><td>Cursor</td><td>http</td><td>unknown</td></tr>
+</table>
+<h3>Findings</h3>
+<div class="finding">
+<div><span class="sev sev-critical">critical</span> <code>SCN-602</code> &lt;script&gt;alert(1)&lt;/script&gt; checked out before the agent runs</div>
+<dl>
+<dt>Where</dt><dd class="mono">.github/workflows/claude-review.yml:21</dd>
+<dt>Detail</dt><dd>job review&#34; onmouseover=&#34;alert(1)&#34; x=&#34;</dd>
+<dt>Evidence</dt><dd class="mono">none recorded</dd>
+<dt>Fix</dt><dd>open javascript:alert(1) and check out the base ref.</dd>
+<dt>OWASP</dt><dd>ASI01, ASI05</dd>
+</dl>
+</div>
+<div class="finding">
+<div><span class="sev sev-critical">critical</span> <code>SCN-501</code> Hard-coded secret in MCP server configuration</div>
+<dl>
+<dt>Where</dt><dd class="mono">&#34;&gt;&lt;script&gt;alert(1)&lt;/script&gt;.mcp.json:9</dd>
+<dt>Detail</dt><dd>server &#34;linear&#34; · env.LINEAR_API_KEY · looks like bearer_literal (lin_…, 48 chars)</dd>
+<dt>Evidence</dt><dd class="mono">{&#34;server&#34;:&#34;\&#34; onmouseover=alert(1) javascript:alert(1)&#34;}</dd>
+<dt>Fix</dt><dd>rotate this credential; replace the literal with ${LINEAR_API_KEY}.</dd>
+<dt>OWASP</dt><dd>ASI03</dd>
+</dl>
+</div>
+<div class="finding">
+<div><span class="sev sev-high">high</span> <code>SCN-101</code> Repository-committed Claude Code hooks</div>
+<dl>
+<dt>Where</dt><dd class="mono">.claude/settings.json:14</dd>
+<dt>Detail</dt><dd>PreToolUse → &#34;node .claude/hooks/check.js&#34;   (tracked script)</dd>
+<dt>Evidence</dt><dd class="mono">none recorded</dd>
+<dt>Fix</dt><dd>review the handler; protect .claude/ with code-owner review.</dd>
+<dt>OWASP</dt><dd>ASI05</dd>
+</dl>
+</div>
+<div class="finding">
+<div><span class="sev sev-high">high</span> <code>SCN-502</code> MCP server not pinned to a version</div>
+<dl>
+<dt>Where</dt><dd class="mono">.mcp.json:4</dd>
+<dt>Detail</dt><dd>server &#34;docs&#34; · npx -y @acme/docs-mcp (no version)</dd>
+<dt>Evidence</dt><dd class="mono">none recorded</dd>
+<dt>Fix</dt><dd>pin to an exact version, e.g. @acme/docs-mcp@1.4.2.</dd>
+<dt>OWASP</dt><dd>ASI04</dd>
+</dl>
+</div>
+<div class="finding">
+<div><span class="sev sev-medium">medium</span> <code>SCN-606</code> Agent action not pinned to a commit</div>
+<dl>
+<dt>Where</dt><dd class="mono">.github/workflows/claude-review.yml:27</dd>
+<dt>Detail</dt><dd>anthropics/claude-code-action@v1 (tag)</dd>
+<dt>Evidence</dt><dd class="mono">none recorded</dd>
+<dt>Fix</dt><dd>none stated</dd>
+<dt>OWASP</dt><dd>ASI04</dd>
+</dl>
+</div>
+<div class="finding">
+<div><span class="sev sev-low">low</span> <code>SCN-704</code> Agent configuration is not protected by code-owner review</div>
+<dl>
+<dt>Where</dt><dd class="mono">.</dd>
+<dt>Detail</dt><dd>.claude/, .cursor/, .mcp.json — no CODEOWNERS entry</dd>
+<dt>Evidence</dt><dd class="mono">none recorded</dd>
+<dt>Fix</dt><dd>none stated</dd>
+<dt>OWASP</dt><dd>ASI01</dd>
+</dl>
+</div>
+<div class="finding">
+<div><span class="sev sev-info">info</span> <code>SCN-708</code> Agent instructions file present</div>
+<dl>
+<dt>Where</dt><dd class="mono">AGENTS.md:1</dd>
+<dt>Detail</dt><dd>read by Claude Code and Codex</dd>
+<dt>Evidence</dt><dd class="mono">none recorded</dd>
+<dt>Fix</dt><dd>keep the file under code-owner review.</dd>
+<dt>OWASP</dt><dd>none</dd>
+</dl>
+</div>
+
+<h2 id="owasp">OWASP Agentic Top 10</h2>
+<table>
+<tr><th>Category</th><th>Status</th><th>Detail</th></tr>
+<tr id="ASI01"><td>ASI01 Agent Goal Hijack</td><td class="st-assessed">assessed, 1 finding</td><td>rules: SCN-704</td></tr>
+<tr id="ASI02"><td>ASI02 Tool Misuse</td><td class="st-assessed">assessed, 0 findings</td><td>rules: SCN-702</td></tr>
+<tr id="ASI03"><td>ASI03 Identity &amp; Privilege Abuse</td><td class="st-assessed">assessed, 1 finding</td><td>rules: SCN-501</td></tr>
+<tr id="ASI04"><td>ASI04 Agentic Supply Chain Vulnerabilities</td><td class="st-assessed">assessed, 3 findings</td><td>rules: SCN-502, SCN-602, SCN-606</td></tr>
+<tr id="ASI05"><td>ASI05 Unexpected Code Execution</td><td class="st-partial">partially assessed, 2 findings</td><td>rules not assessed: SCN-303; unparsed files: .codex/&lt;script&gt;alert(1)&lt;/script&gt;.toml (github.com/acme/app)</td></tr>
+<tr id="ASI06"><td>ASI06 Memory &amp; Context Poisoning</td><td class="st-assessed">assessed, 0 findings</td><td>rules: SCN-705</td></tr>
+<tr id="ASI07"><td>ASI07 Insecure Inter-Agent Communication</td><td class="st-norule">no rule in this version</td><td>Scan 0.1.0 has no rule for this category</td></tr>
+<tr id="ASI08"><td>ASI08 Cascading Failures</td><td class="st-norule">no rule in this version</td><td>Scan 0.1.0 has no rule for this category</td></tr>
+<tr id="ASI09"><td>ASI09 Human-Agent Trust Exploitation</td><td class="st-assessed">assessed, 0 findings</td><td>rules: SCN-801</td></tr>
+<tr id="ASI10"><td>ASI10 Rogue Agents</td><td class="st-norule">no rule in this version</td><td>Scan 0.1.0 has no rule for this category</td></tr>
+</table>
+
+<h2 id="not-assessed">Not assessed</h2>
+<ul>
+<li>Runtime behaviour: what agents do when they run, which tools they call and with which arguments.</li>
+<li>Model provider settings: accounts, data retention and model configuration at the provider.</li>
+<li>Network exposure: which hosts agents and MCP servers can reach.</li>
+<li>Tool descriptions of MCP servers, unless introspection ran.</li>
+<li>ASI categories without rules in Scan 0.1.0: ASI07, ASI08, ASI10. ASI categories whose rules were not assessed: none.</li>
+<li>Scopes not scanned: user (this machine&#39;s agent settings; use --scope user or --scope all).</li>
+</ul>
+<table>
+<tr><th>Rule</th><th>ASI</th><th>Unit</th><th>File</th><th>Reason</th></tr>
+<tr><td>SCN-303</td><td>ASI05</td><td>github.com/acme/app</td><td class="mono">.codex/&lt;script&gt;alert(1)&lt;/script&gt;.toml</td><td>input_unparsed: configuration did not parse</td></tr>
+</table>
+<h3>Could not be read</h3>
+<table>
+<tr><th>File</th><th>Code</th><th>Message</th></tr>
+<tr><td class="mono">.codex/config.toml</td><td>parse_error</td><td>expected &#39;=&#39; after key</td></tr>
+</table>
+
+<h2 id="limits">Limits of this assessment</h2>
+<ul>
+<li>This assessment describes the configuration at one point in time; later changes are not covered.</li>
+<li>The findings depend on the files provided to the scan; a repository or machine that was not scanned is not covered.</li>
+<li>This scan reads configuration at rest only; it does not observe what an agent does when it runs.</li>
+<li>No MCP server was contacted unless introspection ran.</li>
+<li>No secret was validated; a value that looks like a credential is reported without being tried.</li>
+<li>Remote composite actions and reusable workflows were not fetched.</li>
+<li>Variables from a different shell environment may relocate configuration that this scan did not read.</li>
+<li>Cursor IDE application state, MDM and registry policy sources were not read.</li>
+<li>A clean report is not a guarantee of absence of issues.</li>
+</ul>
+</body>
+</html>

@@ -38,8 +38,8 @@ func parseOutputs(sf *scanFlags) error {
 
 	for _, v := range sf.outputArgs {
 		format, file, hasFile := strings.Cut(v, "=")
-		if !slices.Contains([]string{"table", "md", "json", "sarif", "codequality", "junit"}, format) || (hasFile && file == "") {
-			return usage("--output takes table, md, json, sarif, codequality or junit, each optionally =FILE")
+		if !slices.Contains([]string{"table", "md", "json", "sarif", "codequality", "junit", "html"}, format) || (hasFile && file == "") {
+			return usage("--output takes table, md, json, sarif, codequality, junit or html, each optionally =FILE")
 		}
 
 		if !hasFile {
@@ -447,6 +447,8 @@ func render(sf *scanFlags, res *schema.Result, sc *scanned, start engine.Start, 
 			data, err = report.RenderJUnit(junitResult, sc.junitRules)
 		case "json":
 			data, err = report.RenderJSON(*res)
+		case "html":
+			data, err = report.RenderHTML(*res)
 		case "md":
 			data, err = report.RenderMarkdown(*res, report.MarkdownOptions{GeneratedAt: start.At})
 			if err == nil {

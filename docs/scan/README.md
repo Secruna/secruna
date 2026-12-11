@@ -40,7 +40,7 @@ the report; the user scope is one more unit.
 | `--scope repo\|user\|all` | What to scan: repository content (default), the user's and machine's agent configuration, or both |
 | `--max-depth N` | How deep to look for git work trees under a path, 0 to 10 (default 3) |
 | `--staged` | Scan the staged bytes of the git index; repository scope only ([pre-commit](pre-commit.md)) |
-| `--output FMT[=FILE]` | Repeatable. `table`, `md`, `json` or `sarif`; without `=FILE` to standard output (at most one). Default: `table` on a terminal, `md` otherwise |
+| `--output FMT[=FILE]` | Repeatable. `table`, `md`, `json`, `sarif` or `html`; without `=FILE` to standard output (at most one). Default: `table` on a terminal, `md` otherwise |
 | `--format FMT` | The format of standard output: `table`, `md` or `json` |
 | `--fail-on LEVEL` | Exit 1 when a finding is at or above `critical`, `high` (default), `medium` or `low`; `none` never exits 1 for findings |
 | `--min-severity LEVEL` | Hide findings below this level (default `low`) |
@@ -76,6 +76,7 @@ Run `secruna scan --help` for the installed binary's help.
 | `md` | A pull request, a job summary, a file | Summary, coverage by OWASP Agentic Top 10 category, inventory of clients and MCP servers, findings, suppressed findings, not-assessed rules, limits |
 | `json` | Programs | The result `secruna.scan/v1`; the schema is in `schemas/` |
 | `sarif` | GitHub code scanning and other SARIF readers | SARIF 2.1.0 |
+| `html` | A browser, and its print view | One self-contained page: summary, findings per unit, OWASP grid, not assessed, limits ([HTML report](html-report.md)). Also `secruna report --format html` |
 
 Several outputs can be written in one run:
 

@@ -173,7 +173,7 @@ func newScan(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) 
 	f.StringVar(&sf.scope, "scope", "repo", "repo (repository content), user (this user's and machine's agent configuration) or all")
 	f.IntVar(&sf.maxDepth, "max-depth", 3, "how deep to look for git work trees under a PATH that is not in one (0 to 10; 0: no search)")
 	f.StringArrayVar(&sf.outputArgs, "output", nil,
-		"repeatable FMT[=FILE]: table, md, json, sarif, codequality or junit; without =FILE to stdout (at most one); default table on a terminal, md otherwise")
+		"repeatable FMT[=FILE]: table, md, json, sarif, codequality, junit or html; without =FILE to stdout (at most one); default table on a terminal, md otherwise")
 	f.StringVar(&sf.failOn, "fail-on", "high", "exit 1 when a finding is at or above this level: critical, high, medium, low or none")
 	f.StringVar(&sf.minSeverity, "min-severity", "", "hide findings below this level: critical, high, medium, low or info (default low)")
 	f.StringArrayVar(&sf.rules, "rule", nil, "repeatable; run only rules matching this id or glob (SCN-6*)")

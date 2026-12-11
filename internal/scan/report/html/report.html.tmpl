@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Secruna Scan report</title>
+<style>
+body { font-family: system-ui, sans-serif; color: #1b1b1f; margin: 2rem auto; max-width: 60rem; padding: 0 1rem; line-height: 1.45; }
+h1 { font-size: 1.6rem; margin-bottom: 0.2rem; }
+h2 { font-size: 1.25rem; border-bottom: 1px solid #c8c8d0; padding-bottom: 0.2rem; margin-top: 2rem; }
+h3 { font-size: 1.05rem; margin: 1.2rem 0 0.3rem; }
+table { border-collapse: collapse; width: 100%; margin: 0.5rem 0; font-size: 0.92rem; }
+th, td { border: 1px solid #c8c8d0; padding: 0.3rem 0.5rem; text-align: left; vertical-align: top; }
+th { background: #f0f0f4; }
+code, .mono { font-family: ui-monospace, monospace; font-size: 0.88rem; overflow-wrap: anywhere; }
+.meta { color: #55555f; font-size: 0.9rem; }
+.finding { border: 1px solid #c8c8d0; border-radius: 4px; padding: 0.5rem 0.8rem; margin: 0.6rem 0; break-inside: avoid; }
+.finding dl { display: grid; grid-template-columns: 8rem 1fr; gap: 0.15rem 0.6rem; margin: 0.4rem 0 0; }
+.finding dt { color: #55555f; }
+.finding dd { margin: 0; overflow-wrap: anywhere; }
+.sev { display: inline-block; font-weight: 600; font-size: 0.8rem; padding: 0 0.4rem; border-radius: 3px; color: #fff; text-transform: uppercase; }
+.sev-critical, .bar-critical { background: #8e1b1b; fill: #8e1b1b; }
+.sev-high, .bar-high { background: #c2410c; fill: #c2410c; }
+.sev-medium, .bar-medium { background: #a16207; fill: #a16207; }
+.sev-low, .bar-low { background: #1d4ed8; fill: #1d4ed8; }
+.sev-info, .bar-info { background: #4b5563; fill: #4b5563; }
+.chart text { font-size: 12px; fill: #1b1b1f; }
+.st-assessed { color: #166534; }
+.st-partial { color: #a16207; }
+.st-none, .st-norule { color: #8e1b1b; }
+@media print {
+  @page { size: A4; margin: 16mm 14mm; }
+  body { margin: 0; max-width: none; padding: 0; font-size: 10pt; }
+  h2 { break-after: avoid; }
+  tr, .finding { break-inside: avoid; }
+  .sev, th { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
+</style>
+</head>
+<body>
+<h1>Secruna Scan report</h1>
+<p class="meta">Secruna {{.Version}} · rules {{.Rules}} · scope {{.Scope}}{{range .Times}} · {{.}}{{end}}</p>
+
+<h2 id="summary">Summary</h2>
+<p>{{.Examined}}</p>
+<svg class="chart" role="img" aria-label="Findings by severity" width="420" height="{{.Chart.Height}}" viewBox="0 0 420 {{.Chart.Height}}">
+{{- range .Chart.Bars}}
+<text x="0" y="{{.TextY}}">{{.Severity}}</text><rect class="bar-{{.Severity}}" x="70" y="{{.Y}}" width="{{.Width}}" height="16"></rect><text x="{{.CountX}}" y="{{.TextY}}">{{.Count}}</text>
+{{- end}}
+</svg>
+<p>{{.Total}} · {{.Exit}}</p>
+
+{{range .Units -}}
+<h2>Unit {{.ID}}</h2>
+<p class="meta">{{.Kind}} · {{.Files}}</p>
+{{- if .Servers}}
+<h3>MCP servers</h3>
+<table>
+<tr><th>Name</th><th>Client</th><th>Transport</th><th>Pinned</th></tr>
+{{- range .Servers}}
+<tr><td>{{index . 0}}</td><td>{{index . 1}}</td><td>{{index . 2}}</td><td>{{index . 3}}</td></tr>
+{{- end}}
+</table>
+{{- end}}
+<h3>Findings</h3>
+{{- range .Findings}}
+<div class="finding">
+<div><span class="sev sev-{{.Severity}}">{{.Severity}}</span> <code>{{.RuleID}}</code> {{.Title}}</div>
+<dl>
+<dt>Where</dt><dd class="mono">{{.Where}}</dd>
+<dt>Detail</dt><dd>{{.Message}}</dd>
+<dt>Evidence</dt><dd class="mono">{{.Evidence}}</dd>
+<dt>Fix</dt><dd>{{.Fix}}</dd>
+<dt>OWASP</dt><dd>{{.ASI}}</dd>
+</dl>
+</div>
+{{- else}}
+<p>No finding was reported for this unit.</p>
+{{- end}}
+
+{{end -}}
+<h2 id="owasp">OWASP Agentic Top 10</h2>
+<table>
+<tr><th>Category</th><th>Status</th><th>Detail</th></tr>
+{{- range .Grid}}
+<tr id="{{.ID}}"><td>{{.Name}}</td><td class="st-{{.Class}}">{{.Status}}</td><td>{{.Detail}}</td></tr>
+{{- end}}
+</table>
+
+<h2 id="not-assessed">Not assessed</h2>
+<ul>
+{{- range .NotAssessed.Fixed}}
+<li>{{.}}</li>
+{{- end}}
+<li>{{.NotAssessed.ASI}}</li>
+<li>{{.NotAssessed.Scopes}}</li>
+</ul>
+{{- if .NotAssessed.Rows}}
+<table>
+<tr><th>Rule</th><th>ASI</th><th>Unit</th><th>File</th><th>Reason</th></tr>
+{{- range .NotAssessed.Rows}}
+<tr><td>{{index . 0}}</td><td>{{index . 1}}</td><td>{{index . 2}}</td><td class="mono">{{index . 3}}</td><td>{{index . 4}}</td></tr>
+{{- end}}
+</table>
+{{- end}}
+{{- if .NotAssessed.Unread}}
+<h3>Could not be read</h3>
+<table>
+<tr><th>File</th><th>Code</th><th>Message</th></tr>
+{{- range .NotAssessed.Unread}}
+<tr><td class="mono">{{index . 0}}</td><td>{{index . 1}}</td><td>{{index . 2}}</td></tr>
+{{- end}}
+</table>
+{{- end}}
+
+<h2 id="limits">Limits of this assessment</h2>
+<ul>
+{{- range .Limits}}
+<li>{{.}}</li>
+{{- end}}
+</ul>
+</body>
+</html>
