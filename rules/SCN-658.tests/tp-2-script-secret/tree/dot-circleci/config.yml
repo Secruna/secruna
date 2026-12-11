@@ -1,0 +1,17 @@
+# UNVERIFIED CircleCI reference rows C2, C5.
+version: 2.1
+workflows:
+  ai:
+    jobs: [review]
+jobs:
+  review:
+    docker: [{image: "acme/agent@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+    environment:
+      REGISTRY_AUTH: ${NPM_AUTH}
+    steps:
+      - checkout
+      - run: claude -p "review $CIRCLE_BRANCH with $ANTHROPIC_API_KEY set"
+      - run:
+          name: notify
+          command: |
+            curl -H "Authorization: Bearer $DEPLOY_TOKEN" https://ci.example.com/hooks/done

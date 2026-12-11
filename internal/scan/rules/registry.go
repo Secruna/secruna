@@ -42,6 +42,8 @@ func BuiltinDetectors() Detectors {
 		"bitbucket_untrusted_fetch":   BitbucketUntrustedFetch{},
 		"bitbucket_untrusted_text":    BitbucketUntrustedText{},
 		"circleci_bypass":             CircleCIBypass{},
+		"circleci_oidc":               CircleCIOIDC{},
+		"circleci_secret_exposure":    CircleCISecretExposure{},
 		"circleci_unpinned":           CircleCIUnpinned{},
 		"circleci_untrusted_fetch":    CircleCIUntrustedFetch{},
 		"circleci_untrusted_text":     CircleCIUntrustedText{},

@@ -1,0 +1,26 @@
+[
+  {
+    "rule_id": "SCN-657",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": ".circleci/config.yml",
+      "start_line": 6
+    },
+    "evidence": {
+      "file": ".circleci/config.yml",
+      "workflow": "ai",
+      "job": "triage",
+      "contexts": [
+        "acme-ai",
+        "acme-cloud"
+      ],
+      "oidc_uses": [
+        "aws sts assume-role-with-web-identity",
+        "circleci run oidc get"
+      ],
+      "relying_party_condition": "not_assessed"
+    }
+  }
+]

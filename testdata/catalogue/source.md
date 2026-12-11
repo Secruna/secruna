@@ -84,6 +84,8 @@ The report prints this table with counts (FR-1.13). Scan v0.1 inspects configura
 | SCN-654 | Untrusted text in the agent prompt or a shell command | circleci | SHOULD | high | 01 | S2 |
 | SCN-655 | Agent runs with permission checks disabled in CircleCI | circleci | SHOULD | high | 02 | S2 |
 | SCN-656 | Agent image, orb or install not pinned | circleci | SHOULD | medium | 04 | S2 |
+| SCN-657 | Agent job receives an OIDC token through a context | circleci | SHOULD | medium | 03 | S2 |
+| SCN-658 | Additional secrets exposed to the agent job | circleci | SHOULD | high | 03 | S2 |
 | SCN-701 | Agent hook or helper downloads and executes code, or reads credentials | repo | MUST | critical | 05 | S1 |
 | SCN-702 | Agent started with permission checks disabled in scripts or shell profiles | repo | MUST | high | 02 | S1 |
 | SCN-703 | Hidden or deceptive characters in agent instruction files | repo | MUST | high | 01, 06 | S1 |
@@ -96,7 +98,7 @@ The report prints this table with counts (FR-1.13). Scan v0.1 inspects configura
 
 Release: S1 = Scan v0.1, S2 = Scan v0.2, G1 = the Guard v0.1 release of the `secruna` binary.
 
-Counts: 68 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9, gitlab-ci 7, bitbucket-pipelines 6, circleci 4, repo 9. By release: Scan v0.1 46 (MUST 32, SHOULD 14), Scan v0.2 21 (SHOULD 20, COULD 1), Guard v0.1 1 (MUST). The completeness test requires, in a build of a release, exactly the rules of that release and of earlier ones.
+Counts: 70 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9, gitlab-ci 7, bitbucket-pipelines 6, circleci 6, repo 9. By release: Scan v0.1 46 (MUST 32, SHOULD 14), Scan v0.2 23 (SHOULD 22, COULD 1), Guard v0.1 1 (MUST). The completeness test requires, in a build of a release, exactly the rules of that release and of earlier ones.
 
 ---
 
@@ -377,3 +379,15 @@ UNVERIFIED: experimental local evaluation only; vendor verification required bef
 UNVERIFIED: experimental local evaluation only; vendor verification required before external release.
 
 | Remediation | "Pin agent images by digest, orbs by full version, and agent installs by exact version. Avoid @volatile, ranges and development versions of orbs. Let a dependency bot propose updates." |
+
+#### SCN-657 — Agent job receives an OIDC token through a context
+
+UNVERIFIED: experimental local evaluation only; vendor verification required before external release.
+
+| Remediation | "Do not name a context on a job that runs an agent unless the agent needs it. Bind the trust condition at the relying party to this project, a protected branch and the context, and refuse re-runs with SSH. Move cloud deployment to a job the agent cannot influence." |
+
+#### SCN-658 — Additional secrets exposed to the agent job
+
+UNVERIFIED: experimental local evaluation only; vendor verification required before external release.
+
+| Remediation | "Keep secrets out of jobs that run an agent. Run the steps that need them in a separate job, name contexts only on jobs without the agent, restrict contexts by security group and branch, and keep secrets that the agent job does not need out of the project environment variables." |

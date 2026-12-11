@@ -1,0 +1,14 @@
+# UNVERIFIED CircleCI reference rows C4, C7, C22.
+version: 2.1
+workflows:
+  ai:
+    jobs:
+      - review:
+          context: acme-ai
+jobs:
+  review:
+    parameters:
+      tool: {type: string, default: claude}
+    docker: [{image: "acme/agent@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+    steps:
+      - run: << parameters.tool >> -p "review the change"

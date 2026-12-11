@@ -1,0 +1,75 @@
+schema: secruna.rule/v1
+id: SCN-657
+version: 1
+title: Agent job receives an OIDC token through a context
+target: circleci
+priority: should
+release: scan-0.2
+# Draft: the platform facts it rests on are UNVERIFIED against the vendor
+# documentation, so the rule stays out of every release build and runs only
+# with --experimental.
+status: experimental
+asi: [ASI03]
+tags: [circleci]
+confidence: low
+severity:
+  default: medium
+  cases:
+    - id: oidc-used
+      when: { evidence: /oidc_uses, length_gt: 0 }
+      severity: high
+      note: "The job asks for the token or runs a cloud or vault login command: the token is exchanged for credentials that the agent can use."
+requires:
+  inputs: [local_filesystem]
+description:
+  checks: >-
+    A CircleCI job that calls an agent CLI in a run step, after reusable commands and anchors are resolved,
+    and whose workflow job entry names at least one context. UNVERIFIED: every command of such a job, the
+    agent included, holds CIRCLE_OIDC_TOKEN and CIRCLE_OIDC_TOKEN_V2; no key of the file asks for or
+    withholds them. CircleCI has no job token whose scope the file sets, so the one credential the file
+    grants a job by its own keys is this token. Commands of the job that use the token are recorded:
+    circleci run oidc get and cloud or vault login commands (aws sts assume-role-with-web-identity, vault
+    login, vault write …/login, gcloud auth login, gcloud iam workload-identity-pools create-cred-config, az
+    login). A role that an image names (aws_auth) or that an orb parameter takes is not yet read. The trust
+    condition of the relying party is not in the file and is not assessed. A job whose steps cannot be
+    read, and generated configuration, are reported as not assessed.
+  rationale: >-
+    A relying party exchanges the token for its own credentials. UNVERIFIED: a relying party that fixes
+    only the organisation and the project accepts a token from any branch a member pushes, and the agent can
+    use or send the token while the job runs.
+  false_positives: >-
+    Agents that reach a model provider through a cloud role need the token. A relying party whose condition
+    fixes the ref or the context is narrower; that condition is not in the file. Vendor verification is
+    required before external release.
+remediation: >-
+  Do not name a context on a job that runs an agent unless the agent needs it. Bind the trust condition at
+  the relying party to this project, a protected branch and the context, and refuse re-runs with SSH. Move
+  cloud deployment to a job the agent cannot influence.
+references:
+  - title: "CircleCI: OpenID Connect tokens in jobs (UNVERIFIED)"
+    url: https://circleci.com/docs/openid-connect-tokens/
+    kind: vendor
+match:
+  detector: circleci_oidc
+  params:
+    agent_clis: gha_agent_clis
+report:
+  message: 'Agent job "{{job}}" of {{file}} receives an OIDC token through a context.'
+  location: detector
+  evidence:
+    file: { from: detector }
+    workflow: { from: detector }
+    job: { from: detector }
+    contexts: { from: detector }
+    oidc_uses: { from: detector }
+    relying_party_condition: { from: detector }
+  fingerprint:
+    discriminator: "{{workflow}}|{{job}}"
+tests:
+  - { case: tp-1-context, kind: true_positive, description: "UNVERIFIED C4, C7: claude -p in a job whose workflow entry names a context" }
+  - { case: tp-2-oidc-get, kind: true_positive, description: "UNVERIFIED C7: the agent job asks for a token and exchanges it for a cloud role: high" }
+  - { case: tp-3-reusable-login, kind: true_positive, description: "UNVERIFIED C7, C8: agent called through a reusable command in a job that logs in to a vault: high" }
+  - { case: tn-1-no-context, kind: true_negative, description: "UNVERIFIED C4: agent job without a context" }
+  - { case: tn-2-context-on-deploy-job, kind: true_negative, description: "UNVERIFIED C4: only the deploy job, which runs no agent, names a context" }
+  - { case: tn-3-no-agent, kind: true_negative, description: "UNVERIFIED C4: a job with a context that only prints the name of an agent CLI" }
+  - { case: tn-4-unresolved-command, kind: true_negative, description: "UNVERIFIED C22: the command comes from a parameter: not assessed, not clean" }

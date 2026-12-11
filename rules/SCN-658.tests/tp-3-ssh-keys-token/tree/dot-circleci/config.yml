@@ -1,0 +1,15 @@
+# UNVERIFIED CircleCI reference rows C5, C19.
+version: 2.1
+workflows:
+  ai:
+    jobs: [fix]
+jobs:
+  fix:
+    docker: [{image: "acme/agent@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+    steps:
+      - add_ssh_keys
+      - checkout
+      - run: aider --yes --message "fix the lint errors"
+      - run: |
+          echo "$GH_TOKEN" | gh auth login --with-token
+          gh pr create --fill

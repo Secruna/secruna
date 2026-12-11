@@ -1,0 +1,14 @@
+# UNVERIFIED CircleCI reference rows C2, C5.
+version: 2.1
+workflows:
+  ai:
+    jobs: [review]
+jobs:
+  review:
+    docker: [{image: "acme/agent@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+    steps:
+      - checkout
+      - run: |
+          export PROMPT="review ${CIRCLE_SHA1} on ${CIRCLE_BRANCH}"
+          claude -p "$PROMPT" > "$HOME/review.md"
+      - run: test -n "$ANTHROPIC_API_KEY"

@@ -1,0 +1,20 @@
+# UNVERIFIED CircleCI reference rows C4, C5, C19.
+version: 2.1
+workflows:
+  ai:
+    jobs:
+      - review
+      - publish:
+          context: acme-registry
+          requires: [review]
+jobs:
+  review:
+    docker: [{image: "acme/agent@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+    steps:
+      - checkout
+      - run: claude -p "review the change"
+  publish:
+    docker: [{image: "acme/agent@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+    steps:
+      - add_ssh_keys
+      - run: npm publish --token "$NPM_TOKEN"

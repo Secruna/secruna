@@ -2,7 +2,7 @@
 
 # Scan rules
 
-64 built-in rules. See also [What Scan cannot see](../limits.md).
+66 built-in rules. See also [What Scan cannot see](../limits.md).
 
 | Rule | Title | Target | Default severity | OWASP ASI |
 |---|---|---|---|---|
@@ -61,6 +61,8 @@
 | [SCN-654](SCN-654.md) | Untrusted text in the agent prompt or a shell command | circleci | high | ASI01 |
 | [SCN-655](SCN-655.md) | Agent runs with permission checks disabled in CircleCI | circleci | high | ASI02 |
 | [SCN-656](SCN-656.md) | Agent image, orb or install not pinned | circleci | medium | ASI04 |
+| [SCN-657](SCN-657.md) | Agent job receives an OIDC token through a context | circleci | medium | ASI03 |
+| [SCN-658](SCN-658.md) | Additional secrets exposed to the agent job | circleci | high | ASI03 |
 | [SCN-701](SCN-701.md) | Agent hook or helper downloads and executes code, or reads credentials | repo | critical | ASI05 |
 | [SCN-702](SCN-702.md) | Agent started with permission checks disabled in scripts or shell profiles | repo | high | ASI02 |
 | [SCN-703](SCN-703.md) | Hidden or deceptive characters in agent instruction files | repo | high | ASI01, ASI06 |

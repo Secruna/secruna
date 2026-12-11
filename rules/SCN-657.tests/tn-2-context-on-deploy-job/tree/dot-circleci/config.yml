@@ -1,0 +1,20 @@
+# UNVERIFIED CircleCI reference rows C4, C7.
+version: 2.1
+workflows:
+  ai:
+    jobs:
+      - review
+      - deploy:
+          context: acme-cloud
+          requires: [review]
+jobs:
+  review:
+    docker: [{image: "acme/agent@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+    steps:
+      - checkout
+      - run: claude -p "review the change"
+  deploy:
+    docker: [{image: "acme/agent@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+    steps:
+      - run: vault login -method=jwt role=acme jwt="$CIRCLE_OIDC_TOKEN"
+      - run: ./deploy.sh

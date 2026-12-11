@@ -1,0 +1,17 @@
+# UNVERIFIED CircleCI reference rows C4, C7.
+version: 2.1
+workflows:
+  ai:
+    jobs:
+      - triage:
+          context: [acme-ai, acme-cloud]
+jobs:
+  triage:
+    docker: [{image: "acme/agent@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+    steps:
+      - run:
+          name: cloud role
+          command: |
+            circleci run oidc get --claims '{"aud": "sts.example.com"}' > token.jwt
+            aws sts assume-role-with-web-identity --role-arn "$ROLE_ARN" --web-identity-token file://token.jwt
+      - run: codex exec "triage the failing test"

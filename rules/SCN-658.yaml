@@ -1,0 +1,79 @@
+schema: secruna.rule/v1
+id: SCN-658
+version: 1
+title: Additional secrets exposed to the agent job
+target: circleci
+priority: should
+release: scan-0.2
+# Draft: the platform facts it rests on are UNVERIFIED against the vendor
+# documentation, so the rule stays out of every release build and runs only
+# with --experimental.
+status: experimental
+asi: [ASI03]
+tags: [circleci]
+confidence: low
+severity:
+  default: high
+requires:
+  inputs: [local_filesystem]
+description:
+  checks: >-
+    A CircleCI job that calls an agent CLI in a run step, after reusable commands and anchors are resolved,
+    and that names a context on its workflow job entry; or references, in a run step or in a value of an
+    environment mapping of the job, its executor or a step, a variable $NAME or ${NAME} that is neither a
+    built-in variable (CIRCLE_* except CIRCLE_TOKEN, CI, BASH_ENV) nor the model credential
+    (ANTHROPIC_API_KEY, OPENAI_API_KEY), nor a name the same step assigns before the reference (NAME=,
+    export NAME=, read NAME, for NAME in), nor a key of those environment mappings, nor a shell or process
+    name (HOME, PATH, PWD, OLDPWD, SHELL, USER, HOSTNAME, IFS, TERM, LANG, TMPDIR); or has an add_ssh_keys
+    step. One finding per job. A referenced name that suggests a personal token (CIRCLE_TOKEN,
+    GITHUB_TOKEN, GH_TOKEN, PERSONAL, BOT_TOKEN, or PAT as a word) sets pat_suspected. UNVERIFIED: every
+    project environment variable is in every step without a mapping, so the rule checks what the file
+    shows: the contexts a job names, the names a job uses and the keys it adds. Project environment
+    variables that the job does not name, and the variables and restrictions of a context, are not in the
+    file and are reported as not assessed. A job whose steps cannot be read, and generated configuration,
+    are reported as not assessed.
+  rationale: >-
+    UNVERIFIED: every process the agent starts reads the variables of the job's contexts and of the
+    project. Masking does not cover a value shorter than four characters or a transformed value, and does
+    not keep a step from sending a value over the network.
+  false_positives: >-
+    A context or variable needed by another step of the same job. An environment variable that the job's
+    image sets looks the same as a project variable. A name that the script assigns only on a later line, in
+    another step through BASH_ENV, or inside a function or subshell, is matched as written. An approval job
+    before the agent job does not lower the finding. Vendor verification is required before external
+    release.
+remediation: >-
+  Keep secrets out of jobs that run an agent. Run the steps that need them in a separate job, name contexts
+  only on jobs without the agent, restrict contexts by security group and branch, and keep secrets that the
+  agent job does not need out of the project environment variables.
+references:
+  - title: "CircleCI: using contexts (UNVERIFIED)"
+    url: https://circleci.com/docs/contexts/
+    kind: vendor
+match:
+  detector: circleci_secret_exposure
+  params:
+    agent_clis: gha_agent_clis
+report:
+  message: 'Agent job "{{job}}" of {{file}} holds additional secrets.'
+  location: detector
+  evidence:
+    file: { from: detector }
+    workflow: { from: detector }
+    job: { from: detector }
+    contexts: { from: detector }
+    secret_names: { from: detector }
+    ssh_keys: { from: detector, fn: bool }
+    pat_suspected: { from: detector, fn: bool }
+    project_variables: { from: detector }
+    context_contents: { from: detector }
+  fingerprint:
+    discriminator: "{{workflow}}|{{job}}"
+tests:
+  - { case: tp-1-context, kind: true_positive, description: "UNVERIFIED C4: agent job whose workflow entry names two contexts" }
+  - { case: tp-2-script-secret, kind: true_positive, description: "UNVERIFIED C2, C5: agent job sends a deploy token and maps a registry secret; built-in and model variables are not listed" }
+  - { case: tp-3-ssh-keys-token, kind: true_positive, description: "UNVERIFIED C5, C19: agent job adds SSH keys and reads GH_TOKEN: pat_suspected" }
+  - { case: tn-1-builtins-and-assigned, kind: true_negative, description: "UNVERIFIED C2: agent job references only built-in, model, shell and assigned names" }
+  - { case: tn-2-secret-in-other-job, kind: true_negative, description: "UNVERIFIED C4, C19: the publish job holds the context, the keys and the secret; the agent job holds none" }
+  - { case: tn-3-quoted-and-own, kind: true_negative, description: "UNVERIFIED C2: a single-quoted name that the shell does not expand and a key of the job's own environment" }
+  - { case: tn-4-unresolved-command, kind: true_negative, description: "UNVERIFIED C8: a step names a command the file does not define: not assessed, not clean" }

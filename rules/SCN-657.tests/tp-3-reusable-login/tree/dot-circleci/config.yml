@@ -1,0 +1,18 @@
+# UNVERIFIED CircleCI reference rows C4, C7, C8.
+version: 2.1
+commands:
+  ask-agent:
+    steps:
+      - run: gemini -p "summarise the deployment"
+workflows:
+  release:
+    jobs:
+      - summarise:
+          context:
+            - acme-deploy
+jobs:
+  summarise:
+    machine: {image: "ubuntu-2204:2024.01.1"}
+    steps:
+      - run: vault login -method=jwt role=acme jwt="$CIRCLE_OIDC_TOKEN_V2"
+      - ask-agent

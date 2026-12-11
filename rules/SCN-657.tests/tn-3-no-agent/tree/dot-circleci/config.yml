@@ -1,0 +1,14 @@
+# UNVERIFIED CircleCI reference rows C4, C7.
+version: 2.1
+workflows:
+  build:
+    jobs:
+      - test:
+          context: acme-ai
+jobs:
+  test:
+    docker: [{image: "acme/agent@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+    steps:
+      - checkout
+      - run: npm test
+      - run: echo "claude -p is not started in this job"

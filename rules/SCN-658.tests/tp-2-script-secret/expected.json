@@ -1,0 +1,26 @@
+[
+  {
+    "rule_id": "SCN-658",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": ".circleci/config.yml",
+      "start_line": 5
+    },
+    "evidence": {
+      "file": ".circleci/config.yml",
+      "workflow": "ai",
+      "job": "review",
+      "contexts": [],
+      "secret_names": [
+        "DEPLOY_TOKEN",
+        "NPM_AUTH"
+      ],
+      "ssh_keys": false,
+      "pat_suspected": false,
+      "project_variables": "not_assessed",
+      "context_contents": "not_assessed"
+    }
+  }
+]

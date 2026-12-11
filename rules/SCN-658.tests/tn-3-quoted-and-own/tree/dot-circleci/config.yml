@@ -1,0 +1,13 @@
+# UNVERIFIED CircleCI reference rows C2, C5.
+version: 2.1
+workflows:
+  ai:
+    jobs: [review]
+jobs:
+  review:
+    docker: [{image: "acme/agent@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+    environment:
+      REVIEW_MODE: strict
+    steps:
+      - run: claude -p 'explain what $DEPLOY_TOKEN is used for'
+      - run: echo "mode $REVIEW_MODE"

@@ -1,0 +1,24 @@
+[
+  {
+    "rule_id": "SCN-657",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": ".circleci/config.yml",
+      "start_line": 10
+    },
+    "evidence": {
+      "file": ".circleci/config.yml",
+      "workflow": "release",
+      "job": "summarise",
+      "contexts": [
+        "acme-deploy"
+      ],
+      "oidc_uses": [
+        "vault login"
+      ],
+      "relying_party_condition": "not_assessed"
+    }
+  }
+]
