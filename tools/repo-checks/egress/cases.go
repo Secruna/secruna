@@ -115,6 +115,48 @@ func cases(command string) ([]invocation, error) {
 		// Local state only, in the fixture home where Guard is not installed;
 		// the JSON status must name the fixture's approver-routed policy.
 		return []invocation{{args: []string{"guard", "status", "--json"}, code: 1, await: `"name": "approver-routes"`}, {args: []string{"guard", "status", "--limits"}, code: 0}}, nil
+	// The Guard commands that help does not list yet, in the fixture home with
+	// the approver-routed policy and no Guard install. init refuses to replace
+	// the fixture policy, so the later cases still read it.
+	case "guard init":
+		return []invocation{{args: []string{"guard", "init"}, code: 2, await: "exists and was left as it is"}}, nil
+	case "guard validate":
+		return []invocation{{args: []string{"guard", "validate"}, code: 0, await: "approver-routes"}}, nil
+	case "guard test":
+		return []invocation{{args: []string{"guard", "test"}, code: 1, await: "no tests"}}, nil
+	case "guard log":
+		return []invocation{{args: []string{"guard", "log"}, code: 0, await: "DECISION"}}, nil
+	case "guard report":
+		return []invocation{{args: []string{"guard", "report"}, code: 0, await: "Guard report"}}, nil
+	case "guard explain":
+		// --repo /: explain refuses to print a trace whose working directory
+		// its display redaction changes, and a temporary fixture directory
+		// (a long run of digits in its name) is such a path.
+		return []invocation{{args: []string{"guard", "explain", "--shell", "terraform apply", "--repo", "/"}, code: 0, await: "decision"}}, nil
+	case "guard doctor":
+		// Not enrolled: no Control check. The registration and client checks
+		// may run only the documented clients, each with --version alone.
+		var probes []string
+		for _, p := range versions.Programs() {
+			probes = append(probes, p.Name)
+		}
+		return []invocation{{args: []string{"guard", "doctor"}, code: 1, await: "registration", programs: probes}}, nil
+	// trust, pause and except are not part of this build. Each case ends
+	// today in the usage refusal of `guard` and, once the command exists, in
+	// its refusal of a caller without a terminal: exit 2 either way. Only
+	// `except list` needs no person; it may then exit 0.
+	case "guard trust":
+		return []invocation{{args: []string{"guard", "trust"}, code: 2}}, nil
+	case "guard pause":
+		return []invocation{{args: []string{"guard", "pause", "--for", "5m", "--reason", "egress"}, code: 2}}, nil
+	case "guard except":
+		return []invocation{{args: []string{"guard", "except"}, code: 2}}, nil
+	case "guard except add":
+		return []invocation{{args: []string{"guard", "except", "add"}, code: 2}}, nil
+	case "guard except list":
+		return []invocation{{args: []string{"guard", "except", "list"}, code: 2, codes: []int{0}}}, nil
+	case "guard except remove":
+		return []invocation{{args: []string{"guard", "except", "remove", "x_1"}, code: 2}}, nil
 	case "feed status":
 		return []invocation{{args: []string{"feed", "status", "--today", "2026-11-26"}, code: 0}}, nil
 	case otherInvocations:

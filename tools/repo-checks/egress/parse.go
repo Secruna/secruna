@@ -16,6 +16,10 @@ const inputLimit = 4 << 20
 // otherInvocations is the command cell of the catch-all privacy row.
 const otherInvocations = "every other invocation (usage errors, hidden commands, `guard hook`)"
 
+// enrolledOnlyControl is the hosts cell of a command that contacts Control
+// only on an enrolled device.
+const enrolledOnlyControl = "none on a device that is not enrolled; on an enrolled device the configured Control origin"
+
 func parsePrivacy(doc string) (map[string][]string, error) {
 	if len(doc) > inputLimit {
 		return nil, fmt.Errorf("privacy limit")
@@ -49,6 +53,12 @@ func parsePrivacy(doc string) (map[string][]string, error) {
 				return nil, fmt.Errorf("unexpected configured Control origin")
 			}
 			hosts = []string{"configured Control origin"}
+		} else if strings.TrimSpace(cols[3]) == enrolledOnlyControl {
+			// The traced run uses a device that is not enrolled, so the row
+			// declares no host; its Control requests are in the Control table.
+			if c[1] != "guard doctor" {
+				return nil, fmt.Errorf("unexpected enrolled-only Control origin")
+			}
 		} else if strings.TrimSpace(cols[3]) != "none" {
 			for _, h := range strings.Split(cols[3], ",") {
 				m := host.FindStringSubmatch(strings.TrimSpace(h))
@@ -64,6 +74,100 @@ func parsePrivacy(doc string) (map[string][]string, error) {
 		return nil, fmt.Errorf("no privacy commands")
 	}
 	return rows, nil
+}
+
+// controlHeading opens the section of PRIVACY.md that lists the Control
+// requests of an enrolled device.
+const controlHeading = "### Control destinations of an enrolled device"
+
+// parseControlDestinations returns, for each command of the Control
+// destinations section, the requests ("METHOD /path") it lists. Each request
+// goes to the configured Control origin only: a host or URL anywhere in the
+// table is refused, as are a missing or empty section and malformed rows.
+func parseControlDestinations(doc string) (map[string][]string, error) {
+	if len(doc) > inputLimit {
+		return nil, fmt.Errorf("privacy limit")
+	}
+	_, section, found := strings.Cut(doc, "\n"+controlHeading+"\n")
+	if !found {
+		return nil, fmt.Errorf("no Control destinations section")
+	}
+	command := regexp.MustCompile("^`secruna ([a-z][a-z -]*)`$")
+	code := regexp.MustCompile("`([^`]*)`")
+	request := regexp.MustCompile(`^(?:GET|POST|PUT|PATCH|DELETE) /[A-Za-z0-9/{}_.-]*$`)
+	host := regexp.MustCompile(`://|^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::[0-9]+)?(?:/|$)|^(?:GET|POST|PUT|PATCH|DELETE) [^/]`)
+	dests := map[string][]string{}
+	for _, line := range strings.Split(section, "\n") {
+		if strings.HasPrefix(line, "#") {
+			break
+		}
+		if !strings.HasPrefix(line, "|") || strings.HasPrefix(line, "| Command |") || strings.Trim(line, "|- ") == "" {
+			continue
+		}
+		cols := strings.Split(line, "|")
+		if len(cols) != 5 {
+			return nil, fmt.Errorf("invalid Control destination row")
+		}
+		c := command.FindStringSubmatch(strings.TrimSpace(cols[1]))
+		if c == nil {
+			return nil, fmt.Errorf("invalid Control destination command")
+		}
+		if _, exists := dests[c[1]]; exists {
+			return nil, fmt.Errorf("duplicate Control destination command")
+		}
+		var requests []string
+		for _, m := range code.FindAllStringSubmatch(cols[2]+"|"+cols[3], -1) {
+			switch {
+			case host.MatchString(m[1]):
+				return nil, fmt.Errorf("undeclared Control host")
+			case request.MatchString(m[1]):
+				requests = append(requests, m[1])
+			}
+		}
+		if len(requests) == 0 {
+			return nil, fmt.Errorf("no request in a Control destination row")
+		}
+		dests[c[1]] = requests
+	}
+	if len(dests) == 0 {
+		return nil, fmt.Errorf("no Control destinations")
+	}
+	return dests, nil
+}
+
+// coverControl requires that the traced run covers every Control destination:
+// the command's host-table row lists no host (the run uses a device that is
+// not enrolled) and, except for the hook and its corpus run, a scripted case
+// passes the destination's flags.
+func coverControl(rows, dests map[string][]string) error {
+	if len(dests) == 0 {
+		return fmt.Errorf("no Control destinations")
+	}
+	for name := range dests {
+		fields := strings.Fields(name)
+		at := slices.IndexFunc(fields, func(f string) bool { return strings.HasPrefix(f, "-") })
+		if at < 0 {
+			at = len(fields)
+		}
+		key, flags := strings.Join(fields[:at], " "), fields[at:]
+		hosts, ok := rows[key]
+		if !ok || len(hosts) != 0 {
+			return fmt.Errorf("untraced Control destination: %s", name)
+		}
+		if key == hookRow {
+			continue
+		}
+		commands, err := cases(key)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(commands, func(c invocation) bool {
+			return !slices.ContainsFunc(flags, func(f string) bool { return !slices.Contains(c.args, f) })
+		}) {
+			return fmt.Errorf("untraced Control destination: %s", name)
+		}
+	}
+	return nil
 }
 
 func documented(rows map[string][]string, command string) error {

@@ -342,6 +342,13 @@ func suite(ctx context.Context, binary, privacy string, out io.Writer) error {
 	if err := documented(rows, hookRow); err != nil {
 		return err
 	}
+	dests, err := parseControlDestinations(text)
+	if err != nil {
+		return err
+	}
+	if err := coverControl(rows, dests); err != nil {
+		return err
+	}
 	dir, err := os.MkdirTemp("", "secruna-egress-")
 	if err != nil {
 		return fmt.Errorf("create fixture: %w", err)

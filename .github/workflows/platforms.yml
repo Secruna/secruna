@@ -9,6 +9,12 @@
 #     PLATFORMS_ON_EVERY_PR is `true` (set at the visibility switch, ADR 0026 item 10).
 # The job `plan` makes that decision with `tools/repo-checks platform-gate -plan`.
 #
+# The Guard jobs follow the same plan. `guard (linux)` and `guard (macos)` run the suites of the
+# Guard, platform and public packages with the race detector and the Guard acceptance suite against
+# the binary it builds; Windows runs the package suites in `test (windows)`. `keychain (macos)` and
+# `keychain (windows)` run the round trip through the real key store of the runner's user, a test
+# that only the tag `keychain_os` compiles. The job `gate` fails when one of the four did not pass.
+#
 # The job `gate` (status check `platforms / gate`, Linux) always runs. It reads the changed files of
 # the pull request through the API and fails when one matches `platform_paths` of
 # .github/workflow-policy.yaml and the label is absent; with the label or the variable it passes only if
@@ -377,6 +383,146 @@ jobs:
           go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
           go run ./tools/repo-checks/determinism compare -scopes user,all "first=$RUNNER_TEMP/determinism/results" "second=$RUNNER_TEMP/determinism-b/results"
 
+  # Guard on Linux and macOS. The package suites: the public packages (the classifier and its
+  # conformance vectors), internal/guard and internal/platform, on this operating system. The
+  # acceptance suite builds secruna and runs the payload corpus of each client through it; its PASS
+  # lines are required as well as a successful command: an empty selection is not evidence.
+  guard_linux:
+    name: guard (linux)
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: "Guard: package suites with the race detector"
+        run: tools/go test -race -count=1 -timeout 30m ./pkg/... ./internal/guard/... ./internal/platform/...
+      - name: "Guard: acceptance suite against the built binary"
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/guard-acceptance.log"
+          tools/go test -count=1 -timeout 20m -v -run '^(TestAcceptance|TestNegativeControl)$' ./test/acceptance/guard 2>&1 | tee "$log"
+          for name in TestAcceptance TestNegativeControl; do
+            if ! grep -qE "^--- PASS: $name \\(" "$log"; then
+              echo "Required $name pass evidence is missing."
+              exit 1
+            fi
+          done
+
+  guard_macos:
+    name: guard (macos)
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: "Guard: package suites with the race detector"
+        run: tools/go test -race -count=1 -timeout 30m ./pkg/... ./internal/guard/... ./internal/platform/...
+      - name: "Guard: acceptance suite against the built binary"
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/guard-acceptance.log"
+          tools/go test -count=1 -timeout 20m -v -run '^(TestAcceptance|TestNegativeControl)$' ./test/acceptance/guard 2>&1 | tee "$log"
+          for name in TestAcceptance TestNegativeControl; do
+            if ! grep -qE "^--- PASS: $name \\(" "$log"; then
+              echo "Required $name pass evidence is missing."
+              exit 1
+            fi
+          done
+
+  # The device key round trip (store, load, delete) through the macOS login keychain and the
+  # Windows Credential Manager of the runner's user. The test writes into that store, so only the
+  # tag keychain_os compiles it and no developer machine runs it. Its PASS line is required: without
+  # the tag the selection is empty and the command still succeeds.
+  keychain_macos:
+    name: keychain (macos)
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: "Keychain: round trip through the login keychain"
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/keychain.log"
+          tools/go test -tags keychain_os -count=1 -v -run '^TestOSRoundTrip$' ./internal/platform/keychain 2>&1 | tee "$log"
+          if ! grep -qE '^--- PASS: TestOSRoundTrip \(' "$log"; then
+            echo "Required TestOSRoundTrip pass evidence is missing."
+            exit 1
+          fi
+
+  keychain_windows:
+    name: keychain (windows)
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      GOFLAGS: -mod=readonly
+      GOPROXY: https://proxy.golang.org
+      GOSUMDB: sum.golang.org
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: "Keychain: round trip through the Credential Manager"
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/keychain.log"
+          go test -tags keychain_os -count=1 -v -run '^TestOSRoundTrip$' ./internal/platform/keychain 2>&1 | tee "$log"
+          if ! grep -qE '^--- PASS: TestOSRoundTrip \(' "$log"; then
+            echo "Required TestOSRoundTrip pass evidence is missing."
+            exit 1
+          fi
+
   # Byte-identical repository-scope JSON and SARIF of the corpus on Linux, macOS and Windows
   # (FR-1.21, NFR-0.10, NFR-0.3; scan-engine.md §5.7, §13.2); user- and all-scope results must be
   # present on every OS and are compared on each OS against a second scan. The macOS and Windows
@@ -462,7 +608,7 @@ jobs:
 
   gate:
     name: gate
-    needs: [plan, macos, windows, determinism]
+    needs: [plan, macos, windows, determinism, guard_linux, guard_macos, keychain_macos, keychain_windows]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -495,6 +641,19 @@ jobs:
         env:
           DETERMINISM: ${{ needs.determinism.result }}
         run: test "$DETERMINISM" = success
+      - name: The Guard and keychain jobs passed whenever the macOS and Windows jobs ran
+        if: needs.plan.outputs.run == 'true'
+        env:
+          GUARD_LINUX: ${{ needs.guard_linux.result }}
+          GUARD_MACOS: ${{ needs.guard_macos.result }}
+          KEYCHAIN_MACOS: ${{ needs.keychain_macos.result }}
+          KEYCHAIN_WINDOWS: ${{ needs.keychain_windows.result }}
+        run: |
+          set -eu
+          test "$GUARD_LINUX" = success
+          test "$GUARD_MACOS" = success
+          test "$KEYCHAIN_MACOS" = success
+          test "$KEYCHAIN_WINDOWS" = success
       - name: Platform gate (G28)
         env:
           EVENT_NAME: ${{ github.event_name }}
