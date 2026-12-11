@@ -55,6 +55,18 @@ func circleNodes(in DetectInput) []model.Node {
 	return in.Nodes.Nodes()
 }
 
+// boundedRun applies the same input limit to token-use and secret-reference
+// matching. A skipped step leaves the file not assessed even when another
+// step provides enough evidence for a finding.
+func (c circleJob) boundedRun(root model.Value, out *DetectOutput) string {
+	text := stringAt(root, "run")
+	if len(text) > MaxMatchInput {
+		circleAgentUnknown(out, c.file)
+		return ""
+	}
+	return text
+}
+
 // CircleCIOIDC is the detector circleci_oidc of SCN-657, the CircleCI
 // mirror of SCN-607: a job that calls an agent CLI and whose workflow entry
 // names a context, which brings an OIDC token into every step, with the
@@ -81,11 +93,7 @@ func (CircleCIOIDC) Detect(ctx context.Context, in DetectInput) (DetectOutput, e
 		}
 		uses := []string{}
 		for _, i := range c.steps {
-			// A step that is too long is already not assessed.
-			text, _ := ghaField(nodes[i].Root(), "run").Str()
-			if len(text) > MaxMatchInput {
-				continue
-			}
+			text := c.boundedRun(nodes[i].Root(), out)
 			for _, m := range login.FindAllStringSubmatch(text, -1) {
 				uses = append(uses, strings.Join(strings.Fields(m[1]), " "))
 			}
@@ -116,7 +124,7 @@ func (CircleCISecretExposure) Detect(ctx context.Context, in DetectInput) (Detec
 	nodes := circleNodes(in)
 	return runCircleAgents(ctx, in, func(c circleJob, at int, _ []agentLine, out *DetectOutput) {
 		contexts, n := circleContexts(c, out)
-		names, ssh := c.secretNames(nodes)
+		names, ssh := c.secretNames(nodes, out)
 		if n == 0 && len(names) == 0 && !ssh {
 			return
 		}
@@ -136,7 +144,7 @@ func (CircleCISecretExposure) Detect(ctx context.Context, in DetectInput) (Detec
 // environment mapping of the job or of one of its steps, and a name a run
 // step assigned before the reference (each step is its own shell), are the
 // job's own.
-func (c circleJob) secretNames(nodes []model.Node) (names []string, ssh bool) {
+func (c circleJob) secretNames(nodes []model.Node, out *DetectOutput) (names []string, ssh bool) {
 	jobEnv, _ := ghaField(c.root, "reachable_variables").Get("env")
 	envs := []model.Value{jobEnv}
 	for _, i := range c.steps {
@@ -158,7 +166,7 @@ func (c circleJob) secretNames(nodes []model.Node) (names []string, ssh bool) {
 		root := nodes[i].Root()
 		ssh = ssh || stringAt(root, "uses") == "add_ssh_keys"
 		assigned = map[string]bool{}
-		for _, cmd := range shellCommands(stringAt(root, "run")) {
+		for _, cmd := range shellCommands(c.boundedRun(root, out)) {
 			names = append(names, refs([]string{blankSingle(cmd.text)}, keep)...)
 			for _, name := range assignedNames(shellWords(cmd.text)) {
 				assigned[name] = true

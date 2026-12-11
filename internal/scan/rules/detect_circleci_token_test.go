@@ -175,6 +175,10 @@ func TestCircleCISecretExposure(t *testing.T) {
 		{name: "not a token name", contexts: "[]", env: "{}", steps: agent + "      - run: echo \"$PATTERN\"\n", hit: true, names: "PATTERN"},
 		{name: "built-in, model and shell names", contexts: "[]", env: "{}", steps: agent + "      - run: echo \"$CIRCLE_SHA1 $CIRCLE_OIDC_TOKEN $CI $HOME $OPENAI_API_KEY\" >> \"$BASH_ENV\"\n"},
 		{name: "assigned before use", contexts: "[]", env: "{}", steps: agent + "      - run: |\n          OUT=review.md\n          export MODE=strict\n          cat \"$OUT\" \"$MODE\"\n"},
+		{name: "read before use", contexts: "[]", env: "{}", steps: agent + "      - run: |\n          read OUT\n          cat \"$OUT\"\n"},
+		{name: "for before use", contexts: "[]", env: "{}", steps: agent + "      - run: |\n          for OUT in review.md; do\n            cat \"$OUT\"\n          done\n"},
+		{name: "read in another step", contexts: "[]", env: "{}", steps: "      - run: read OUT\n" + agent + "      - run: cat \"$OUT\"\n", hit: true, names: "OUT"},
+		{name: "for source reference", contexts: "[]", env: "{}", steps: agent + "      - run: |\n          for OUT in \"$INPUT\"; do\n            cat \"$OUT\"\n          done\n", hit: true, names: "INPUT"},
 		{name: "assigned in another step", contexts: "[]", env: "{}", steps: "      - run: OUT=review.md\n" + agent + "      - run: cat \"$OUT\"\n", hit: true, names: "OUT"},
 		{name: "single quotes", contexts: "[]", env: "{}", steps: "      - run: claude -p 'what is $DEPLOY_TOKEN'\n"},
 		{name: "no agent", contexts: "acme-ai", env: "{}", steps: "      - add_ssh_keys\n      - run: echo \"$DEPLOY_TOKEN\"\n"},
@@ -211,6 +215,66 @@ func TestCircleCISecretExposure(t *testing.T) {
 				t.Errorf("location: %+v, want the job entry on line 5", h.Location)
 			}
 		})
+	}
+}
+
+func TestCircleCISecretExecutorEnvironment(t *testing.T) {
+	for _, tc := range []struct{ name, env, want string }{
+		{"reference", "{UPSTREAM: '$DEPLOY_TOKEN'}", "DEPLOY_TOKEN"},
+		{"own name", "{UPSTREAM: review.md}", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := circleTokenFile("[]", "{}", "      - run: claude -p review\n      - run: echo \"$UPSTREAM\"\n")
+			file = strings.Replace(file, "    docker: [{image: \"acme/agent:1\"}]", "    executor: runner", 1)
+			file += "executors:\n  runner:\n    docker: [{image: 'acme/agent:1'}]\n    environment: " + tc.env + "\n"
+			out := dettest.Run(t, circleAgentDetector(t, "circleci_secret_exposure"), circleInput(t, file))
+			if len(out.Unassessed) != 0 {
+				t.Fatalf("executor not assessed: %+v", out.Unassessed)
+			}
+			if tc.want == "" {
+				if len(out.Hits) != 0 {
+					t.Fatalf("executor's own name reported: %+v", out.Hits)
+				}
+				return
+			}
+			if len(out.Hits) != 1 {
+				t.Fatalf("want one hit, got %d", len(out.Hits))
+			}
+			if got := circleList(t, &out.Hits[0], "secret_names"); got != tc.want {
+				t.Errorf("secret_names = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCircleCITokenRunLimit(t *testing.T) {
+	for _, tc := range []struct{ detector, key, want string }{
+		{"circleci_oidc", "oidc_uses", "vault login"},
+		{"circleci_secret_exposure", "secret_names", "DEPLOY_TOKEN"},
+	} {
+		for _, oversized := range []bool{false, true} {
+			name := "at limit"
+			size := rules.MaxMatchInput
+			if oversized {
+				name, size = "over limit", size+1
+			}
+			t.Run(tc.detector+"/"+name, func(t *testing.T) {
+				const tail = "vault login\necho \"$DEPLOY_TOKEN\"\n"
+				run := "#" + strings.Repeat("x", size-len(tail)-2) + "\n" + tail
+				steps := "      - run: claude -p review\n      - run: |\n          " + strings.ReplaceAll(strings.TrimSuffix(run, "\n"), "\n", "\n          ") + "\n"
+				out := dettest.Run(t, circleAgentDetector(t, tc.detector), circleInput(t, circleTokenFile("acme-ai", "{}", steps)))
+				if len(out.Hits) != 1 || (len(out.Unassessed) > 0) != oversized {
+					t.Fatalf("hits = %d, unassessed = %+v; oversized = %v", len(out.Hits), out.Unassessed, oversized)
+				}
+				want := tc.want
+				if oversized {
+					want = ""
+				}
+				if got := circleList(t, &out.Hits[0], tc.key); got != want {
+					t.Errorf("%s = %q, want %q", tc.key, got, want)
+				}
+			})
+		}
 	}
 }
 
