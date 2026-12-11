@@ -4,10 +4,13 @@
 package cli_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/secruna/secruna/internal/scan/report"
 )
 
 // onlyHTMLFile fails unless dir holds exactly the one HTML report name.
@@ -53,6 +56,68 @@ func TestReportHTML(t *testing.T) {
 
 	if _, err := os.Stat(refused); err == nil {
 		t.Error("an HTML report of an upload projection was written")
+	}
+}
+
+// TestReportHTMLInvalidInput covers schema rejection and invalid render-time input without output.
+func TestReportHTMLInvalidInput(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, after string
+		renderInvalid       bool
+	}{
+		{"missing exit code", `"exit_code": 1,`, "", false},
+		{"null exit code", `"exit_code": 1`, `"exit_code": null`, false},
+		{"unknown exit code", `"exit_code": 1`, `"exit_code": 4`, false},
+		{"integer overflow", `"files_examined": 12`, `"files_examined": 9223372036854775808`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := writeReportInput(t, func(s string) string {
+				if !strings.Contains(s, tc.before) {
+					t.Fatal("fixture does not contain the member to replace")
+				}
+				return strings.Replace(s, tc.before, tc.after, 1)
+			})
+			if tc.renderInvalid {
+				raw, err := os.ReadFile(in)
+				if err != nil {
+					t.Fatal(err)
+				}
+				res, err := report.ReadResult(raw)
+				if err != nil {
+					t.Fatalf("input must pass schema validation: %v", err)
+				}
+				if _, err := report.RenderHTML(res); !errors.Is(err, report.ErrInvalid) {
+					t.Fatalf("RenderHTML error = %v, want ErrInvalid", err)
+				}
+			}
+			for _, file := range []bool{false, true} {
+				out := filepath.Join(t.TempDir(), "r.html")
+				args := []string{"report", "--format", "html", in}
+				if file {
+					args = append(args, "-o", out)
+				}
+				stdout, stderr, code := runCLI(t, args...)
+				if code != 2 || stdout != "" || stderr == "" {
+					t.Errorf("file=%v: exit %d, stdout %q, stderr %q; want 2, no stdout and a diagnostic", file, code, stdout, stderr)
+				}
+				if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("file=%v: refused report exists or cannot be checked: %v", file, err)
+				}
+			}
+		})
+	}
+}
+
+// TestReportHTMLWriteFailure keeps an output failure distinct from a refused input.
+func TestReportHTMLWriteFailure(t *testing.T) {
+	in := writeReportInput(t, func(s string) string { return s })
+	out := filepath.Join(t.TempDir(), "missing", "r.html")
+	stdout, stderr, code := runCLI(t, "report", "--format", "html", in, "-o", out)
+	if code != 3 || stdout != "" || stderr == "" {
+		t.Fatalf("exit %d, stdout %q, stderr %q; want 3, no stdout and a diagnostic", code, stdout, stderr)
+	}
+	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("failed report exists or cannot be checked: %v", err)
 	}
 }
 

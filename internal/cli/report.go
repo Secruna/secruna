@@ -248,6 +248,9 @@ func renderHTMLReport(ctx context.Context, in, path string, stdout, stderr io.Wr
 	}
 
 	data, err := report.RenderHTML(res)
+	if errors.Is(err, report.ErrInvalid) {
+		return fail(err, ExitUsage)
+	}
 	if err == nil {
 		err = writeOutput(ctx, report.Output{Format: "html", Data: data, Findings: res.Findings}, path, stdout, stderr)
 	}
