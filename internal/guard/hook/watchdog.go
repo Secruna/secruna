@@ -22,6 +22,7 @@ type output struct {
 	exit                func(code int)
 	exited              atomic.Bool      // set by the one call of exit
 	maintenanceDeadline <-chan time.Time // injected by tests; production uses a six millisecond timer
+	recordDeadline      <-chan time.Time // injected by tests; production uses failureRecordBudget
 	failures            *failures        // what the failure rule may trust; nil fails closed
 }
 
@@ -44,7 +45,14 @@ func (o *output) deliverLocked(a answer) bool {
 	}
 
 	o.answered = true
+	var (
+		record     func(context.Context)
+		recordGate *writeGate
+	)
 	if a.kind != "" {
+		if a.kind == FailureDeadlineExceeded {
+			record, recordGate = o.failures.deadlineRecord(a.kind)
+		}
 		a = o.failures.render(a.kind)
 	}
 	code := a.code
@@ -70,6 +78,15 @@ func (o *output) deliverLocked(a answer) bool {
 	}
 	if a.timings != nil {
 		a.timings.mark(11)
+	}
+	if code != exitFailClosed && record != nil {
+		deadline := o.recordDeadline
+		if deadline == nil {
+			timer := time.NewTimer(failureRecordBudget)
+			defer timer.Stop()
+			deadline = timer.C
+		}
+		recordWithin(record, recordGate, deadline)
 	}
 	if code != exitFailClosed && a.after != nil {
 		done := make(chan struct{})
@@ -101,6 +118,24 @@ func (o *output) deliverLocked(a answer) bool {
 	o.exitOnce(code)
 
 	return true
+}
+
+// recordWithin runs record through gate after the answer was written (the client never waits
+// on it) and waits for it until deadline. At the deadline it closes the gate: a lock wait ends
+// (the stalled pipeline may hold the log), no append starts, and an append in progress
+// completes, so exit never cuts the record in half.
+func recordWithin(record func(context.Context), gate *writeGate, deadline <-chan time.Time) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer func() { _ = recover() }()
+		_ = gate.write(func(ctx context.Context) error { record(ctx); return nil })
+	}()
+	select {
+	case <-done:
+	case <-deadline:
+		gate.close()
+	}
 }
 
 // writeGate lets background work write only until the process decides to exit.

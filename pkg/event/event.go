@@ -133,8 +133,9 @@ func NewDecision(env Envelope, c Call, d schema.Decision, res Resolved) (Record,
 	return rec, nil
 }
 
-// NewOutcome returns a guard.outcome record (FR-3.24): which call, its outcome and its duration.
-// It carries no description of the tool input and no tool output.
+// NewOutcome returns a guard.outcome record (FR-3.24): which call, its outcome, its duration and
+// the rule the policy applies to the call. It carries no description of the tool input and no
+// tool output.
 func NewOutcome(env Envelope, c Call, o Outcome) (Record, error) {
 	rec, local, err := env.begin(TypeOutcome, "client", c.Client, "native_event", c.NativeEvent, "kind", c.Kind,
 		"outcome", o.Outcome, "action_fingerprint", o.ActionFingerprint)
@@ -144,7 +145,7 @@ func NewOutcome(env Envelope, c Call, o Outcome) (Record, error) {
 
 	env.describe(&rec, local, c, false)
 	rec.Outcome, rec.ToolDurationMS, rec.ActionFingerprint = o.Outcome, o.ToolDurationMS, o.ActionFingerprint
-	rec.DecisionEventID = o.DecisionEventID
+	rec.DecisionEventID, rec.RuleID = o.DecisionEventID, o.RuleID
 
 	return rec, nil
 }

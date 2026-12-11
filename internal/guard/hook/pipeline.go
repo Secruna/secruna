@@ -213,12 +213,21 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 			return renderResult(inv.Client, inv.Event, rec.Result)
 		}
 	}
-	var pause struct {
-		StartedAt time.Time `json:"started_at"`
-		Until     time.Time `json:"until"`
+	// The first process that sees an expired pause removes it and logs guard.resumed with
+	// ended_by: expiry (§12.4 item 5); a self-test logs nothing, so it leaves the file alone.
+	pauses := state.PauseStore{Home: inv.Home, Now: now}
+	if st == nil {
+		pauses.Log = func(ctx context.Context, _ string, _ state.Pause, endedBy string) error {
+			rec, err := event.NewResumed(envelope(), endedBy)
+			if err != nil {
+				return err
+			}
+			return appendRecord(ctx, rec)
+		}
 	}
-	if _, err := readState(ctx, filepath.Join(inv.Home, "state", "pause.json"), &pause); err != nil {
-		pause.StartedAt, pause.Until = time.Time{}, time.Time{}
+	pause, pauseActive, err := pauses.Active(ctx)
+	if err != nil {
+		pause, pauseActive = state.Pause{}, false
 		unreadable()
 	}
 	steps.mark(5)
@@ -253,13 +262,6 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	}
 	if a.CWD != "" || a.Repo.Root != "" {
 		call.PathsAbs = &schema.PathsAbs{CWD: a.CWD, RepoRoot: a.Repo.Root}
-	}
-	if p.handling == handleLog {
-		out := postOutcome(ctx, appendRecord, envelope(), call, a.Fingerprint, p.result, p.durationMS)
-		if out.kind != "" {
-			countLogFailure(ctx, inv.Home, stamp)
-		}
-		return out
 	}
 	// The built-in layer and the protected set of guard-runtime §10.1-§10.2 (FR-3.18), from
 	// the resolved Guard home and applied.json: a host without them fails closed.
@@ -309,7 +311,9 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		return failure(FailurePolicyMissing)
 	}
 	known.set(func(f *failures) { f.policy = loaded.Policy })
-	recordFailure = func(kind FailureKind) {
+	// The record of a failure that observe answered in an unattended session (§9.1, observe
+	// wins). The watchdog runs it after its answer with its own context (deadline_exceeded).
+	recordObserved := failureRecorder(func(ctx context.Context, kind FailureKind) {
 		snapshot := known.snapshot.Load()
 		if snapshot == nil || !snapshot.rule.observe || snapshot.rule.interactive {
 			return
@@ -326,6 +330,10 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		if err != nil {
 			countLogFailure(ctx, inv.Home, stamp)
 		}
+	})
+	if p.handling == handleEvaluate {
+		recordFailure = func(kind FailureKind) { recordObserved(ctx, kind) }
+		known.recorder.Store(&deadlineRecorder{record: recordObserved, gate: gate})
 	}
 
 	paths := action.PathContext{OS: env.OS, Home: env.Home, Cwd: a.CWD}
@@ -346,6 +354,16 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	selfprotect.MarkOperands(&subject, paths, scopes) // builtin/guard-state, guard-commands-login (SEC-25, SEC-26)
 	subject.Now = stamp
 	steps.mark(7)
+	if p.handling == handleLog {
+		// The outcome names the rule the policy applies to the call (NFR-0.11): the same
+		// evaluation as the permission event's, without its resolution or answer.
+		d := loaded.Policy.Evaluate(subject)
+		out := postOutcome(ctx, appendRecord, envelope(), call, a.Fingerprint, d.RuleID, p.result, p.durationMS)
+		if out.kind != "" {
+			countLogFailure(ctx, inv.Home, stamp)
+		}
+		return out
+	}
 	evaluate := func() schema.Decision {
 		switch fault { // test builds only
 		case string(FailureEvaluatorPanic):
@@ -354,13 +372,14 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 			select {} // the watchdog answers
 		}
 		d := loaded.Policy.Evaluate(subject)
+		d.AgentHint = decidingHint(loaded.Policy, d.RuleID) // secruna.decision/v1 carries the hint (guard-runtime §3.2)
 		steps.mark(8)
 		return d
 	}
-	paused := session.Mode == ModeInteractive && loaded.Policy.Settings.AllowPause && stamp.Before(pause.Until) && !stamp.Before(pause.StartedAt) && pause.Until.Sub(pause.StartedAt) <= time.Hour
+	paused := session.Mode == ModeInteractive && loaded.Policy.Settings.AllowPause && pauseActive && stamp.Before(pause.Until)
 	resolve := func(d schema.Decision) Result {
 		r := Resolver{Grants: localGrants{home: inv.Home, now: now}, NativePrompt: askingRows(DefaultNativePrompt(), p.resolveClient, p.resolveEvent)}
-		req := Request{Decision: d.Decision, Mode: d.Mode, Route: d.Route, RuleID: d.RuleID, Reason: d.Reason, AgentHint: decidingHint(loaded.Policy, d.RuleID), ActionFingerprint: d.ActionFingerprint, SessionMode: d.SessionMode, SkipNativePrompt: d.SkipNativePrompt, UnattendedTransform: d.UnattendedTransform, Client: p.resolveClient, Surface: "cli", ClientVersion: a.ClientVersion, Event: p.resolveEvent, PermissionMode: p.permissionMode, EventID: newID(), Paused: paused}
+		req := Request{Decision: d.Decision, Mode: d.Mode, Route: d.Route, RuleID: d.RuleID, Reason: d.Reason, AgentHint: d.AgentHint, ActionFingerprint: d.ActionFingerprint, SessionMode: d.SessionMode, SkipNativePrompt: d.SkipNativePrompt, UnattendedTransform: d.UnattendedTransform, Client: p.resolveClient, Surface: "cli", ClientVersion: a.ClientVersion, Event: p.resolveEvent, PermissionMode: p.permissionMode, EventID: newID(), Paused: paused}
 		approverRoute(ctx, &r, &req, d, inv.Home, in, stamp)
 		if req.Enrolled {
 			req.Bind = Binder(a, in.env)

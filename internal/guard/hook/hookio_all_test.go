@@ -57,8 +57,8 @@ func hookIOPolicy(mode string, rules ...string) string {
 const ownerApprover = "approver-routed outcome: compared byte for byte in process by approver_golden_test.go"
 
 // divergence is a known difference between the binary and one golden file whose source lies
-// outside the hook pipeline (the policy layers, the message texts, the built-in rules, the
-// native-prompt table). It does NOT meet criterion 1: the file is logged and counted as not
+// outside the hook pipeline: the organisation layer and the native-prompt and co-firing
+// rows of the capability table. No message text, built-in rule or default is pinned. It does NOT meet criterion 1: the file is logged and counted as not
 // compared byte for byte, and each reason is a follow-up. The pin is exact both ways: any other
 // difference fails, golden text that no longer occurs fails, and an answer that matches the
 // golden file fails until the entry is removed.
@@ -70,12 +70,9 @@ type divergence struct {
 
 // The known divergences, one reason each.
 const (
-	divOrgLayer   = "policy layers: the hook loads no organisation layer (system, repository and user only), so a golden org/ rule is a user/ rule here"
-	divUnattended = "message text: the unattended-refusal sentence of the hook differs from guard-runtime §21"
-	divBuiltin    = "built-in rules: the reason (and the missing agent hint) of the built-in rule differs from guard-runtime §21"
-	divUnlisted   = "policy defaults: default/mcp.unlisted has one reason, the golden files use two different ones"
-	divNative     = "capability table: no native-prompt row matches this payload (guard-runtime §4.4 needs observed evidence), so Ask is refused with a decision id instead of a native prompt"
-	divCofiring   = "capability table: no Cursor co-firing was observed, so the Ask is not deferred to beforeShellExecution"
+	divOrgLayer = "policy layers: the hook loads no organisation layer (system, repository and user only), so a golden org/ rule is a user/ rule here"
+	divNative   = "capability table: no native-prompt row matches this payload (guard-runtime §4.4 needs observed evidence), so Ask is refused with a decision id instead of a native prompt"
+	divCofiring = "capability table: no Cursor co-firing was observed, so the Ask is not deferred to beforeShellExecution"
 )
 
 // pin builds the divergence of reasons and (golden, binary) pairs.
@@ -104,16 +101,9 @@ func hookIOCases() map[string]hookIOCase {
 	enforce, observe := hookIOPolicy("enforce"), hookIOPolicy("observe", ruleProtectSecrets)
 	// The redacted path of the CI-definition writes is a workflow file of the repository.
 	ciFile := []string{`"file_path":"{repo}"`, `"file_path":"{repo}/.github/workflows/ci.yml"`}
-	var (
-		orgLayer   = []string{"(rule org/", "(rule user/"}
-		unattended = []string{"This is an unattended run and nobody can approve it;", "This is an unattended run with no person to approve it;"}
-		guardFiles = []string{"Guard's own policy, state and hook registrations cannot be changed by an agent", "Guard's own files are protected by Guard"}
-		secretsRd  = []string{
-			"Credential files are off limits to agents (rule builtin/secrets-read). Do not retry. If the task needs a credential, ask the user to provide it through an environment variable.",
-			"Credential files are protected by Guard (rule builtin/secrets-read). Do not retry.",
-		}
-		unlisted = []string{"This MCP tool is not on the approved list", "This MCP server is not in the policy"}
-	)
+	// The only text pin: the org layer. The four native-prompt and co-firing files pin
+	// their whole answer until real-client evidence exists.
+	orgLayer := []string{"(rule org/", "(rule user/"}
 
 	return map[string]hookIOCase{
 		"claude-code-PostToolUse-log_only.json":        {policy: enforce},
@@ -127,7 +117,7 @@ func hookIOCases() map[string]hookIOCase {
 		},
 		"claude-code-PreToolUse-deny_approver_denied.json": {policy: enforce, owner: ownerApprover},
 		"claude-code-PreToolUse-deny_unattended.json": {
-			policy: hookIOPolicy("enforce", rulePublishDefault), diverge: pin([]string{divOrgLayer, divUnattended}, orgLayer, unattended),
+			policy: hookIOPolicy("enforce", rulePublishDefault), diverge: pin([]string{divOrgLayer}, orgLayer),
 		},
 		"claude-code-PreToolUse-deny_unreachable.json":       {policy: enforce, owner: ownerApprover},
 		"claude-code-PreToolUse-deny_waiting.json":           {policy: enforce, owner: ownerApprover},
@@ -141,9 +131,8 @@ func hookIOCases() map[string]hookIOCase {
 		"codex-PostToolUse-log_only.json":                    {policy: enforce},
 		"codex-PreToolUse-allow_by_grant.json":               {policy: enforce, grant: true},
 		"codex-PreToolUse-deny.json": {
-			policy:  enforce,
-			stdin:   []string{"Update File: ~ enforce", "Update File: {home}/policy.yaml"},
-			diverge: pin([]string{divBuiltin}, guardFiles),
+			policy: enforce,
+			stdin:  []string{"Update File: ~ enforce", "Update File: {home}/policy.yaml"},
 		},
 		"codex-PreToolUse-deny_grant_needed.json": {policy: enforce},
 		"codex-PreToolUse-deny_waiting.json":      {policy: enforce, owner: ownerApprover},
@@ -151,15 +140,14 @@ func hookIOCases() map[string]hookIOCase {
 		"codex-PreToolUse-no_objection.json":      {policy: enforce},
 		"codex-PreToolUse-unattended.json": {
 			policy: hookIOPolicy("enforce", rulePublishDefault), env: []string{"CI=true"},
-			diverge: pin([]string{divOrgLayer, divUnattended}, orgLayer, unattended),
+			diverge: pin([]string{divOrgLayer}, orgLayer),
 		},
 		"cursor-beforeMCPExecution-ask_native.json": {
 			policy: enforce, diverge: &divergence{reasons: []string{divNative}, stdout: askRefusedCursorMCP},
 		},
 		"cursor-beforeReadFile-deny.json": {
-			policy:  enforce,
-			stdin:   []string{`"file_path":"{repo}"`, `"file_path":"{repo}/.env"`},
-			diverge: pin([]string{divBuiltin}, secretsRd),
+			policy: enforce,
+			stdin:  []string{`"file_path":"{repo}"`, `"file_path":"{repo}/.env"`},
 		},
 		"cursor-beforeReadFile-no_objection.json": {policy: enforce},
 		"cursor-beforeShellExecution-ask_native.json": {
@@ -177,7 +165,7 @@ func hookIOCases() map[string]hookIOCase {
 		"cursor-preToolUse-deferred.json": {
 			policy: enforce, diverge: &divergence{reasons: []string{divCofiring}, stdout: askRefusedCursorPre},
 		},
-		"cursor-preToolUse-deny_grant_needed-mcp.json":   {policy: enforce, diverge: pin([]string{divUnlisted}, unlisted)},
+		"cursor-preToolUse-deny_grant_needed-mcp.json":   {policy: enforce},
 		"cursor-preToolUse-deny_grant_needed-shell.json": {policy: enforce},
 		"cursor-preToolUse-deny_grant_needed.json":       {policy: enforce, repo: hookIOPolicy("enforce", ruleCIWrites), stdin: ciFile},
 		"cursor-sessionStart-log_only.json":              {policy: enforce},
@@ -413,14 +401,15 @@ func (h *hookIOHome) records() [][]byte {
 }
 
 // nonDecisionTypes returns the record types the hook writes that guard-runtime §8.3 and §8.4
-// define without a deciding rule: rule_id is a decision member. Any other type must be a decision.
+// define without a deciding rule. Any other type must be a decision or an outcome, which both
+// name the rule that decided the call.
 func nonDecisionTypes() []string {
-	return []string{"guard.outcome", "guard.error", "guard.tamper.detected", "guard.untrusted"}
+	return []string{"guard.error", "guard.tamper.detected", "guard.untrusted", "guard.resumed"}
 }
 
 // recordProblems validates the bytes actually written, unchanged, and requires a non-empty
-// string rule_id on every guard.decision (NFR-0.11). A record of a type the hook is not known
-// to write fails, so a new record type cannot escape the rule-id check.
+// string rule_id on every guard.decision and guard.outcome (NFR-0.11). A record of a type the
+// hook is not known to write fails, so a new record type cannot escape the rule-id check.
 func recordProblems(records [][]byte) []string {
 	var problems []string
 	for i, rec := range records {
@@ -438,7 +427,7 @@ func recordProblems(records [][]byte) []string {
 		if slices.Contains(nonDecisionTypes(), r.Type) {
 			continue
 		}
-		if r.Type != "guard.decision" {
+		if r.Type != "guard.decision" && r.Type != "guard.outcome" {
 			problems = append(problems, fmt.Sprintf("record %d: unexpected type %q", i, r.Type))
 			continue
 		}
@@ -841,6 +830,31 @@ func TestHookIOAllNegativeControl(t *testing.T) {
 		if len(recordProblems([][]byte{[]byte(`{"type":"guard.decision"}`)})) == 0 {
 			t.Error("a record that does not validate was not caught")
 		}
+		// An outcome without its rule is caught although it validates (rule_id is optional there).
+		post := readHookIO(t, "codex-PostToolUse-log_only.json")
+		ph := newHookIOHome(t, bin, cases["codex-PostToolUse-log_only.json"])
+		ph.run(post.Client, post.Event, ph.payload(post.Stdin, nil), "", nil)
+		outcomes := ph.records()
+		if countType(outcomes, "guard.outcome") != 1 || len(recordProblems(outcomes)) != 0 {
+			t.Fatalf("the written outcome fails unchanged: %v", recordProblems(outcomes))
+		}
+		for _, rec := range outcomes {
+			var m map[string]any
+			if err := json.Unmarshal(rec, &m); err != nil {
+				t.Fatal(err)
+			}
+			delete(m, "rule_id")
+			stripped, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if schema.Validate("event-v1", stripped) != nil {
+				t.Fatalf("the outcome without rule_id no longer validates; the control proves nothing: %s", stripped)
+			}
+			if len(recordProblems([][]byte{stripped})) == 0 {
+				t.Errorf("an outcome without rule_id passed: %s", stripped)
+			}
+		}
 		// The records the binary really writes pass unchanged; the same record with its
 		// decision_ref in the lower case the grant store uses must fail the schema.
 		name := "codex-PreToolUse-deny_grant_needed.json"
@@ -880,7 +894,6 @@ func TestHookIOAllNegativeControl(t *testing.T) {
 		if len(recordCountProblems(name, f, append(records, records...))) == 0 {
 			t.Error("a run that appended two decision records passed")
 		}
-		post := readHookIO(t, "codex-PostToolUse-log_only.json")
 		if len(recordCountProblems("codex-PostToolUse-log_only.json", post, nil)) == 0 {
 			t.Error("a post-execution run that appended no outcome record passed")
 		}

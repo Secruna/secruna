@@ -433,6 +433,8 @@ decision_schema = {
         "skip_native_prompt": {"type": "boolean"},
         "rule_id": qid,
         "reason": {"type": "string", "minLength": 1, "maxLength": 200},
+        "agent_hint": {"type": "string", "minLength": 1, "maxLength": 200,
+                       "description": "The deciding rule's agent_hint, appended to the BLOCKED message."},
         "would": outcome,
         "matched_rules": {
             "type": "array", "maxItems": 256,

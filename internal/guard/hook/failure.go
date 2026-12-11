@@ -72,6 +72,21 @@ func observesOnly(c *policy.Compiled) bool {
 // unattended session (§9.1, decision on FR-3.21).
 func (r failureRule) open() bool { return r.observe || r.interactive && r.onErrorAllow }
 
+// failureRecordBudget bounds the record of a deadline failure after the watchdog's answer was
+// written: once it passes, the write gate closes, so a lock wait ends and no append starts,
+// while an append already in progress completes (never a cut line).
+const failureRecordBudget = 250 * time.Millisecond
+
+// failureRecorder records a failure that the failure rule answered, when the rule says to
+// (observe in an unattended session, §9.1); it decides from the published snapshot only.
+type failureRecorder func(context.Context, FailureKind)
+
+// deadlineRecorder is the record of a deadline failure and the write gate it writes through.
+type deadlineRecorder struct {
+	record failureRecorder
+	gate   *writeGate
+}
+
 // failureSnapshot is immutable metadata for deadline delivery.
 type failureSnapshot struct {
 	rule          failureRule
@@ -90,6 +105,22 @@ type failures struct {
 	// policy is the policy Lookup returned, which it had just recorded as last good. Only the
 	// deadline snapshot uses it, because the watchdog reads no file; rule reads the disk.
 	policy *policy.Compiled
+	// recorder is set once the call and the policy are known; the watchdog records a deadline
+	// failure through it after answering.
+	recorder atomic.Pointer[deadlineRecorder]
+}
+
+// deadlineRecord returns the record of a failure that the watchdog answered and the gate it
+// writes through, or nil when the pipeline had not reached a call it can record.
+func (f *failures) deadlineRecord(kind FailureKind) (func(context.Context), *writeGate) {
+	if f == nil {
+		return nil, nil
+	}
+	r := f.recorder.Load()
+	if r == nil || r.record == nil || r.gate == nil {
+		return nil, nil
+	}
+	return func(ctx context.Context) { r.record(ctx, kind) }, r.gate
 }
 
 func (f *failures) set(update func(*failures)) {
