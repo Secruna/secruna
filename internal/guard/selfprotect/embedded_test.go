@@ -233,20 +233,29 @@ func TestArgsMatchRulesFailClosedInTheEvaluator(t *testing.T) {
 	}
 	p := unchecked(t, user(relaxing))
 	pad := strings.Repeat("x", 65<<10)
-	for name, d := range map[string]schema.Decision{
-		"oversized argument":      evaluateRaw(t, p, "secruna guard pause --reason "+pad, nil),
-		"oversized harmless word": evaluateRaw(t, p, "echo "+pad, nil),
-		"unparsable command":      evaluateRaw(t, p, "secruna guard pause (", nil),
-		"unknown argument words":  evaluateRaw(t, p, "secruna guard pause", func(s *policy.Subject) { s.Args, s.Written = nil, nil }),
-		"truncated command":       evaluateRaw(t, p, "secruna guard pause", func(s *policy.Subject) { cut := true; s.Action.Shell.Truncated = &cut }),
-		"oversized pushed word":   evaluateRaw(t, p, "git push "+pad, nil),
+	for _, tc := range []struct {
+		name, command string
+		change        func(*policy.Subject)
+	}{
+		{"oversized argument", "secruna guard pause --reason " + pad, nil},
+		{"oversized harmless word", "echo " + pad, nil},
+		{"unparsable command", "echo harmless (", nil},
+		{"parse error with recovered words", "echo harmless", func(s *policy.Subject) { s.Action.Shell.ParseError = "syntax" }},
+		{"unknown argument words", "echo harmless", func(s *policy.Subject) { s.Args, s.Written = nil, nil }},
+		{"truncated command", "echo harmless", func(s *policy.Subject) { cut := true; s.Action.Shell.Truncated = &cut }},
+		{"oversized pushed word", "git push " + pad, nil},
 	} {
-		if !selfProtection(d) {
-			t.Errorf("%s: %s by %s (%q); want blocked by a final built-in args_match rule with its reason", name, d.Decision, d.RuleID, d.Reason)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			d := evaluateRaw(t, p, tc.command, tc.change)
+			if !selfProtection(d) {
+				t.Errorf("%s by %s (%q); want blocked by a final built-in args_match rule with its reason", d.Decision, d.RuleID, d.Reason)
+			}
+		})
 	}
-	if d := evaluateRaw(t, p, "git status", nil); d.Decision != "auto" {
-		t.Errorf("a readable harmless command: %s by %s; want auto", d.Decision, d.RuleID)
+	for _, command := range []string{"git status", "echo harmless"} {
+		if d := evaluateRaw(t, p, command, nil); d.Decision != "auto" {
+			t.Errorf("%s: %s by %s; want auto", command, d.Decision, d.RuleID)
+		}
 	}
 
 	// An evaluation error: the pattern of builtin/guard-commands does not compile.

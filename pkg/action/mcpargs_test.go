@@ -125,9 +125,11 @@ func TestMCPWriteVerbKeepsCredentialRead(t *testing.T) {
 		{"write outside secrets", "mcp__files__write_file", "path", "./notes.md", []string{"write secrets=false"}},
 		{"read tool", "mcp__files__read_text_file", "path", "~/.aws/credentials", []string{"read secrets=true"}},
 	} {
-		a := normaliseArgs(t, env, tc.tool, map[string]any{tc.key: tc.value, "name": "deploy"})
-		if got := ops(a, "/"+tc.key); !slices.Equal(got, tc.want) || a.PathsUnresolved {
-			t.Errorf("%s: %s {%s: %s}: %v (unresolved %v); want %v", tc.name, tc.tool, tc.key, tc.value, got, a.PathsUnresolved, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			a := normaliseArgs(t, env, tc.tool, map[string]any{tc.key: tc.value, "name": "deploy"})
+			if got := ops(a, "/"+tc.key); !slices.Equal(got, tc.want) || a.PathsUnresolved {
+				t.Errorf("%s {%s: %s}: %v (unresolved %v); want %v", tc.tool, tc.key, tc.value, got, a.PathsUnresolved, tc.want)
+			}
+		})
 	}
 }
