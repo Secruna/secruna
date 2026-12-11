@@ -6,8 +6,7 @@ target: circleci
 priority: should
 release: scan-0.2
 # Draft: the platform facts it rests on are not yet verified against the
-# vendor documentation, so the rule stays out of every release build and runs
-# only with --experimental.
+# vendor documentation.
 status: experimental
 asi: [ASI01, ASI05]
 tags: [circleci, taint]
@@ -23,14 +22,13 @@ requires:
   inputs: [local_filesystem]
 description:
   checks: >-
-    A job of a CircleCI configuration runs git fetch, git checkout, git switch, git reset or git clone with a
+    A job of a CircleCI configuration runs git fetch, git checkout, git switch, git reset, git pull or git clone with a
     ref, a commit or a repository taken from the code host's pull-request API, from the body of a custom
     webhook (pipeline.trigger_parameters.webhook.body) or from a pipeline parameter, into the directory in which
     an agent CLI of the same job is started later.
   rationale: >-
-    The run's configuration is the one of the commit a member pushed or chose. Such a fetch loads unmerged files
-    of a pull request (agent settings, AGENTS.md, scripts) into a run that holds every project environment
-    variable and the job's contexts. The checkout step itself is not matched.
+    Such a fetch loads unmerged files of a pull request (agent settings, AGENTS.md, scripts) into the directory
+    the agent reads. The checkout step itself is not matched.
   false_positives: >-
     A fetch into a separate directory that the agent is not started in is not matched. A pipeline parameter that
     names a branch of the same repository matches, because the file cannot tell a branch from a pull request's

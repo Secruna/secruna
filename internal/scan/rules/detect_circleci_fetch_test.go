@@ -95,6 +95,13 @@ func TestCircleCIFetchCases(t *testing.T) {
 			want: []string{ccPath + ":18 fetch@17 workflow=ai job=review agent=claude source=pipeline_parameter dir=null cmd=git fetch origin " + prParam + " ref=" + prParam},
 		},
 		{
+			name: "pipeline parameter pulled before the agent",
+			file: ccHead + `      - run: git pull origin << pipeline.parameters.pr-ref >>
+      - run: claude -p "review"
+`,
+			want: []string{ccPath + ":18 fetch@17 workflow=ai job=review agent=claude source=pipeline_parameter dir=null cmd=git pull origin " + prParam + " ref=" + prParam},
+		},
+		{
 			name: "webhook body read into a variable in one multi-line step",
 			file: ccHead + `      - run:
           name: Fetch and review
@@ -350,5 +357,55 @@ func TestCircleCIFetchParams(t *testing.T) {
 		if err := d.CheckParams(p, lists); err == nil {
 			t.Errorf("params %v accepted", p)
 		}
+	}
+}
+
+// TestCircleCIFetchPersistentState keeps unmodelled shell and workspace state
+// from being treated as an assessed agent invocation.
+func TestCircleCIFetchPersistentState(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, steps, detail string
+	}{
+		{
+			name: "bash environment",
+			steps: `      - run: echo 'export REF=<< pipeline.parameters.pr-ref >>' >> "$BASH_ENV"
+      - run: git fetch origin "$REF" && git checkout FETCH_HEAD
+`,
+			detail: "shell state loaded through BASH_ENV cannot be judged",
+		},
+		{
+			name: "braced bash environment",
+			steps: `      - run: echo 'export REF=<< pipeline.parameters.pr-ref >>' >> "${BASH_ENV}"
+      - run: git fetch origin "$REF" && git checkout FETCH_HEAD
+`,
+			detail: "shell state loaded through BASH_ENV cannot be judged",
+		},
+		{
+			name: "attached workspace",
+			steps: `      - attach_workspace:
+          at: .
+`,
+			detail: "files from an attached workspace cannot be judged",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, agent := range []bool{false, true} {
+				file := ccHead + tc.steps
+				var want []rules.Unassessed
+				if agent {
+					file += "      - run: claude -p review\n"
+					want = []rules.Unassessed{{Path: ccPath, Reason: "rule_skipped", Detail: tc.detail}}
+				}
+				out := dettest.Run(t, rules.CircleCIUntrustedFetch{}, circleInput(t, file))
+				if len(out.Hits) != 0 {
+					t.Errorf("agent=%v: unexpected hits: %v", agent, out.Hits)
+				}
+				if diff := cmp.Diff(want, out.Unassessed); diff != "" {
+					t.Errorf("agent=%v: unassessed (-want +got):\n%s", agent, diff)
+				}
+			}
+		})
 	}
 }

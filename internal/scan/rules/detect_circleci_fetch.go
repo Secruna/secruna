@@ -30,6 +30,8 @@ const (
 const (
 	detailCircleStep  = "an orb or unresolved step after an untrusted fetch may run an agent"
 	detailCircleParam = "a git command with a job or command parameter cannot be judged"
+	detailCircleEnv   = "shell state loaded through BASH_ENV cannot be judged"
+	detailCircleWork  = "files from an attached workspace cannot be judged"
 )
 
 // circlePRMarkers mark a command substitution that reads a pull request:
@@ -197,6 +199,16 @@ func (c circleJob) fetch(nodes []model.Node, clis []agentCLI, tmpl *regexp.Regex
 	var hits []DetectHit
 	for _, i := range c.steps {
 		root := nodes[i].Root()
+		if stringAt(root, "uses") == "attach_workspace" {
+			j.later(reasonUnsupported, detailCircleWork)
+		}
+		// The model does not resolve scripts persisted through BASH_ENV.
+		// Keep the uncertainty across run steps, just like fetched files.
+		for _, m := range shell().varRef.FindAllStringSubmatch(stringAt(root, "run"), -1) {
+			if m[1] == "BASH_ENV" || m[2] == "BASH_ENV" {
+				j.later(reasonUnsupported, detailCircleEnv)
+			}
+		}
 		if t := stringAt(root, "type"); t != "run" && t != "builtin" && len(j.fetches) > 0 {
 			j.unassessed(reasonUnsupported, detailCircleStep)
 		}
