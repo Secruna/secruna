@@ -1,0 +1,17 @@
+# Draft fixture. It rests on CircleCI facts that are not yet verified against
+# the vendor documentation: pipeline parameters and the custom webhook body
+# as sources of a ref, and contexts named per workflow job.
+version: 2.1
+workflows:
+  ai-review:
+    jobs:
+      - review:
+          context: acme-ai
+jobs:
+  review:
+    docker:
+      - image: cimg/node:20.11.1
+    steps:
+      - checkout
+      - run: npm install -g @anthropic-ai/claude-code@1.0.0
+      - run: claude -p "Review the changes on << pipeline.git.branch >>."

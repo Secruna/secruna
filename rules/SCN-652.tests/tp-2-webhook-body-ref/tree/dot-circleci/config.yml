@@ -1,0 +1,22 @@
+# Draft fixture. It rests on CircleCI facts that are not yet verified against
+# the vendor documentation: pipeline parameters and the custom webhook body
+# as sources of a ref, and contexts named per workflow job.
+version: 2.1
+workflows:
+  ai-review:
+    jobs:
+      - review
+jobs:
+  review:
+    docker:
+      - image: cimg/node:20.11.1
+    steps:
+      - checkout
+      - run:
+          name: Fetch the requested ref and review it
+          command: |
+            npm install -g @openai/codex@0.1.0
+            REF=$(echo '<< pipeline.trigger_parameters.webhook.body >>' | jq -r .ref)
+            git fetch origin "$REF"
+            git checkout FETCH_HEAD
+            codex exec "Review the changes on this branch."

@@ -259,6 +259,10 @@ func checkRule(r *Rule, reg Registry) []Check {
 		if len(rest) == 3 && rest[:2] == "62" && rest[2] != '0' {
 			target = gitlabPlatform
 		}
+		// SCN-651 to SCN-659 mirror it for CircleCI.
+		if len(rest) == 3 && rest[:2] == "65" && rest[2] != '0' {
+			target = circleciPlatform
+		}
 		fail(CheckTarget, !ok || target != r.Target)
 	}
 	slices.SortStableFunc(failed, func(a, b Check) int {

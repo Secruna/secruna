@@ -1,0 +1,25 @@
+[
+  {
+    "rule_id": "SCN-652",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": ".circleci/config.yml",
+      "start_line": 22
+    },
+    "evidence": {
+      "file": ".circleci/config.yml",
+      "workflow": "ai-review",
+      "job": "review",
+      "fetch_command": "git fetch origin << pipeline.parameters.pr-ref >>",
+      "ref_expression": "<< pipeline.parameters.pr-ref >>",
+      "ref_source": "pipeline_parameter",
+      "checkout_dir": null,
+      "agent": "claude",
+      "contexts": ["acme-ai"],
+      "project_variables": "not_assessed",
+      "webhook_sender": "not_assessed"
+    }
+  }
+]

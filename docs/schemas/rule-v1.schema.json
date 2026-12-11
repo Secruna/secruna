@@ -90,6 +90,7 @@
         "gha",
         "gitlab-ci",
         "bitbucket-pipelines",
+        "circleci",
         "repo"
       ]
     },

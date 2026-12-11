@@ -215,7 +215,18 @@ func TestLoadTimeCheckTargetBlocks(t *testing.T) {
 	if err := load("SCN-620", "gha", "scan-0.1"); err != nil {
 		t.Errorf("SCN-620 with target gha: %v", err)
 	}
+	// SCN-651 to SCN-659 are the CircleCI family of block 6.
+	if err := load("SCN-652", "circleci", "scan-0.2"); err != nil {
+		t.Errorf("SCN-652 with target circleci: %v", err)
+	}
+	if err := load("SCN-650", "gha", "scan-0.1"); err != nil {
+		t.Errorf("SCN-650 with target gha: %v", err)
+	}
 	for _, tc := range [][2]string{
+		{"SCN-652", "gha"},
+		{"SCN-602", "circleci"},
+		{"SCN-650", "circleci"},
+		{"SCN-642", "circleci"},
 		{"SCN-642", "gha"},
 		{"SCN-602", "bitbucket-pipelines"},
 		{"SCN-640", "bitbucket-pipelines"},

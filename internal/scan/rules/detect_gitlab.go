@@ -410,7 +410,7 @@ func gitlabFetchSpec(g gitlabJob, relayed bool) fetchSpec {
 			}
 			return ""
 		},
-		literal: gitlabMRRef, literalSource: refSourceMRRef,
+		literal: literalWord(gitlabMRRef, refSourceMRRef),
 		shell: func(phase string) string {
 			if phase == "before_script" {
 				return "script"

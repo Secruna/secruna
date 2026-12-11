@@ -146,10 +146,15 @@ type fetchSpec struct {
 	// named is the source of an untrusted variable, "" for any other.
 	named func(name string) string
 	// subst marks a command substitution whose output is untrusted (source
-	// substSource); literal marks an untrusted word anywhere (source
-	// literalSource). An empty marker matches nothing.
-	subst, substSource     string
-	literal, literalSource string
+	// substSource): one that contains any of the markers.
+	subst       []string
+	substSource string
+	// literal returns the bounds of the first untrusted expression of a
+	// text with its source, or -1; nil matches nothing.
+	literal func(text string) (start, end int, source string)
+	// words joins the words of a simple command that the platform reads as
+	// one (a template); nil keeps them.
+	words func([]string) []string
 	// shell names the shell a phase runs in: phases with the same shell
 	// share their directory and variables.
 	shell func(phase string) string
@@ -167,7 +172,7 @@ func bitbucketFetchSpec(custom []string) fetchSpec {
 			}
 			return ""
 		},
-		subst: prAPIResource, substSource: refSourcePRAPI,
+		subst: []string{prAPIResource}, substSource: refSourcePRAPI,
 		shell: func(phase string) string { return phase },
 		hit:   (*fetchJob).bitbucketHit,
 	}
@@ -277,6 +282,9 @@ func (j *fetchJob) walk(nodes []model.Node, steps []int, clis []agentCLI) []Dete
 // command is an agent call after an untrusted fetch into its directory.
 func (j *fetchJob) segment(n model.Node, i int, line Location, seg string, clis []agentCLI) (DetectHit, bool) {
 	words := shellWords(seg)
+	if j.spec.words != nil {
+		words = j.spec.words(words)
+	}
 	if len(words) == 1 {
 		if m := shell().assign.FindStringSubmatch(seg); m != nil {
 			if _, src := j.taint(m[2]); src != "" {
@@ -444,19 +452,30 @@ func (j *fetchJob) taint(text string) (expr, source string) {
 			break
 		}
 	}
-	if j.spec.subst != "" {
-		s, e := substitution(text, j.spec.subst)
-		if bs, be := backticks(text, j.spec.subst); bs >= 0 && (s < 0 || bs < s) {
+	for _, marker := range j.spec.subst {
+		s, e := substitution(text, marker)
+		if bs, be := backticks(text, marker); bs >= 0 && (s < 0 || bs < s) {
 			s, e = bs, be
 		}
 		if s >= 0 && (at < 0 || s < at) {
 			at, expr, source = s, text[s:e], j.spec.substSource
 		}
 	}
-	if s, e := markedWord(text, j.spec.literal); s >= 0 && (at < 0 || s < at) {
-		expr, source = text[s:e], j.spec.literalSource
+	if j.spec.literal != nil {
+		if s, e, src := j.spec.literal(text); s >= 0 && (at < 0 || s < at) {
+			expr, source = text[s:e], src
+		}
 	}
 	return expr, source
+}
+
+// literalWord is a fetchSpec literal: the first word of a text that
+// contains marker, with source.
+func literalWord(marker, source string) func(string) (int, int, string) {
+	return func(text string) (int, int, string) {
+		s, e := markedWord(text, marker)
+		return s, e, source
+	}
 }
 
 // markedWord returns the bounds of the first word of text that contains
@@ -584,18 +603,19 @@ func agentOf(words []string, clis []agentCLI) string {
 }
 
 // changeDir is the directory after cd with args from cwd, or "" when it
-// cannot be judged (a variable, an absolute path, no argument, "-").
+// cannot be judged (a variable, a template, an absolute path, no argument,
+// "-").
 func changeDir(cwd string, args []string) string {
-	if cwd == "" || len(args) != 1 || strings.ContainsAny(args[0], "$`~") || strings.HasPrefix(args[0], "/") || args[0] == "-" {
+	if cwd == "" || len(args) != 1 || strings.ContainsAny(args[0], "$`~<") || strings.HasPrefix(args[0], "/") || args[0] == "-" {
 		return ""
 	}
 	return joinDir(cwd, args[0])
 }
 
-// joinDir joins a relative directory to dir; "" when either is unknown or
-// rel leaves the clone directory.
+// joinDir joins a relative directory to dir; "" when either is unknown, rel
+// holds a variable or a template, or rel leaves the clone directory.
 func joinDir(dir, rel string) string {
-	if dir == "" || rel == "" || strings.ContainsAny(rel, "$`~") || strings.HasPrefix(rel, "/") {
+	if dir == "" || rel == "" || strings.ContainsAny(rel, "$`~<") || strings.HasPrefix(rel, "/") {
 		return ""
 	}
 	out := path.Clean(path.Join(dir, rel))
@@ -634,7 +654,7 @@ func cloneDir(args []string) string {
 		return pos[1]
 	case len(pos) == 1:
 		base := strings.TrimSuffix(path.Base(strings.TrimRight(pos[0], "/")), ".git")
-		if base == "" || base == "." || strings.ContainsAny(base, "$`:") {
+		if base == "" || base == "." || strings.ContainsAny(base, "$`:<") {
 			return ""
 		}
 		return base

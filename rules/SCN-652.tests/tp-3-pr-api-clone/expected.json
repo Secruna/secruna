@@ -1,0 +1,25 @@
+[
+  {
+    "rule_id": "SCN-652",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": ".circleci/config.yml",
+      "start_line": 18
+    },
+    "evidence": {
+      "file": ".circleci/config.yml",
+      "workflow": "ai-review",
+      "job": "review",
+      "fetch_command": "git clone --branch \"$(curl -s https://github.example.com/api/v3/repos/acme/app/pulls/7 | jq -r .head.ref)\" https://github.example.com/acme/app.git work",
+      "ref_expression": "$(curl -s https://github.example.com/api/v3/repos/acme/app/pulls/7 | jq -r .head.ref)",
+      "ref_source": "pr_api",
+      "checkout_dir": null,
+      "agent": "claude",
+      "contexts": ["acme-ai", "acme-review"],
+      "project_variables": "not_assessed",
+      "webhook_sender": "not_assessed"
+    }
+  }
+]

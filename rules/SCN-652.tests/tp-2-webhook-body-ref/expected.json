@@ -1,0 +1,25 @@
+[
+  {
+    "rule_id": "SCN-652",
+    "severity": "critical",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": ".circleci/config.yml",
+      "start_line": 15
+    },
+    "evidence": {
+      "file": ".circleci/config.yml",
+      "workflow": "ai-review",
+      "job": "review",
+      "fetch_command": "git fetch origin \"$REF\"",
+      "ref_expression": "$REF",
+      "ref_source": "webhook_body",
+      "checkout_dir": null,
+      "agent": "codex",
+      "contexts": [],
+      "project_variables": "not_assessed",
+      "webhook_sender": "not_assessed"
+    }
+  }
+]

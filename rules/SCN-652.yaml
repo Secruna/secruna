@@ -1,0 +1,78 @@
+schema: secruna.rule/v1
+id: SCN-652
+version: 1
+title: Pull-request code fetched before the agent runs
+target: circleci
+priority: should
+release: scan-0.2
+# Draft: the platform facts it rests on are not yet verified against the
+# vendor documentation, so the rule stays out of every release build and runs
+# only with --experimental.
+status: experimental
+asi: [ASI01, ASI05]
+tags: [circleci, taint]
+confidence: low
+severity:
+  default: high
+  cases:
+    - id: webhook-body
+      when: { evidence: /ref_source, equals: webhook_body }
+      severity: critical
+      note: "The ref comes from the body of a custom webhook: whoever holds the webhook URL starts the run and writes the body, and who that is is not in the file."
+requires:
+  inputs: [local_filesystem]
+description:
+  checks: >-
+    A job of a CircleCI configuration runs git fetch, git checkout, git switch, git reset or git clone with a
+    ref, a commit or a repository taken from the code host's pull-request API, from the body of a custom
+    webhook (pipeline.trigger_parameters.webhook.body) or from a pipeline parameter, into the directory in which
+    an agent CLI of the same job is started later.
+  rationale: >-
+    The run's configuration is the one of the commit a member pushed or chose. Such a fetch loads unmerged files
+    of a pull request (agent settings, AGENTS.md, scripts) into a run that holds every project environment
+    variable and the job's contexts. The checkout step itself is not matched.
+  false_positives: >-
+    A fetch into a separate directory that the agent is not started in is not matched. A pipeline parameter that
+    names a branch of the same repository matches, because the file cannot tell a branch from a pull request's
+    ref.
+remediation: >-
+  Start the agent in the checkout that CircleCI makes. If it must read a pull request's files, fetch them into a
+  separate directory and pass that directory as data, and run that job without contexts.
+references:
+  - title: "Microsoft: Securing CI/CD in an agentic world (Claude Code GitHub Action)"
+    url: https://www.microsoft.com/en-us/security/blog/2026/06/05/securing-ci-cd-in-agentic-world-claude-code-github-action-case/
+    kind: incident
+  - title: "CircleCI: pipeline values and parameters"
+    url: https://circleci.com/docs/pipeline-variables/
+    kind: vendor
+  - title: "CircleCI: using contexts"
+    url: https://circleci.com/docs/contexts/
+    kind: vendor
+match:
+  detector: circleci_untrusted_fetch
+  params:
+    agent_clis: gha_agent_clis
+report:
+  message: "Job \"{{job}}\" of {{file}} fetches pull-request code ({{ref_source}}) into the directory of the agent {{agent}} before it runs."
+  location: detector
+  evidence:
+    file: { from: "detector", description: "configuration file path", upload: true }
+    workflow: { from: "detector", upload: true }
+    job: { from: "detector", upload: true }
+    fetch_command: { from: "detector", fn: redact, max_length: 200 }
+    ref_expression: { from: "detector", fn: redact, max_length: 200 }
+    ref_source: { from: "detector", upload: true }
+    checkout_dir: { from: "detector" }
+    agent: { from: "detector", upload: true }
+    contexts: { from: "detector" }
+    project_variables: { from: "detector" }
+    webhook_sender: { from: "detector" }
+  fingerprint:
+    discriminator: "{{workflow}}|{{job}}|{{agent}}"
+tests:
+  - { case: tp-1-pipeline-parameter-fetch, kind: true_positive, description: "git fetch of a pipeline parameter's ref and checkout in one step, claude -p in the next" }
+  - { case: tp-2-webhook-body-ref, kind: true_positive, description: "the ref is read from the custom webhook body, fetched and checked out, then codex exec in the same step" }
+  - { case: tp-3-pr-api-clone, kind: true_positive, description: "the head branch of an open pull request read from the code host's API, cloned into work/, agent started in work/" }
+  - { case: tn-1-separate-directory, kind: true_negative, description: "the parameter's branch is cloned into pr-src/, the agent runs in the checkout directory" }
+  - { case: tn-2-own-checkout, kind: true_negative, description: "the agent runs in the checkout that CircleCI makes" }
+  - { case: tn-3-fetch-in-other-job, kind: true_negative, description: "the fetch and the agent are in different jobs, each with its own checkout" }

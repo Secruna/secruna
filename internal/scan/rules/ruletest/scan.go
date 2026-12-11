@@ -21,6 +21,7 @@ import (
 	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/parse"
 	"github.com/secruna/secruna/internal/scan/parse/cibitbucket"
+	"github.com/secruna/secruna/internal/scan/parse/cicircleci"
 	"github.com/secruna/secruna/internal/scan/parse/cigitlab"
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/pkg/mcpid"
@@ -72,10 +73,10 @@ func scanUnits(ctx context.Context, work string, cfg caseConfig) ([]caseUnit, er
 		}
 		idx := gitindex.Load(ctx, u.Root)
 		var rows []discover.Row
-		// The engine does not read Bitbucket Pipelines or GitLab CI files
-		// yet; the harness does, so that the draft rules over them can be
-		// tested.
-		for _, r := range slices.Concat(discover.Table(), discover.BitbucketCIRows(), discover.GitLabCIRows()) {
+		// The engine does not read Bitbucket Pipelines, GitLab CI or
+		// CircleCI files yet; the harness does, so that the draft rules over
+		// them can be tested.
+		for _, r := range slices.Concat(discover.Table(), discover.BitbucketCIRows(), discover.GitLabCIRows(), discover.CircleCIRows()) {
 			if r.Base == discover.BaseRepo {
 				rows = append(rows, r)
 			}
@@ -326,6 +327,9 @@ func modelUnit(ctx context.Context, ui parse.UnitInput, files []candidate, works
 		}
 		if fi.Parsed && fi.Client == cibitbucket.Client {
 			add(cibitbucket.Parse(ctx, cibitbucket.Input{Unit: ui.ID, Path: fi.Path, Data: fi.Data}))
+		}
+		if fi.Parsed && fi.Client == cicircleci.Client {
+			add(cicircleci.Parse(ctx, cicircleci.Input{Unit: ui.ID, Path: fi.Path, Data: fi.Data}))
 		}
 		if fi.Parsed && fi.Client == cigitlab.Client {
 			in := cigitlab.Input{Unit: ui.ID, Path: fi.Path, Data: fi.Data}
