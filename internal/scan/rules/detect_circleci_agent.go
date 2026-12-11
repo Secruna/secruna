@@ -135,7 +135,7 @@ func (CircleCIUnpinned) Detect(ctx context.Context, in DetectInput) (DetectOutpu
 	return runCircleAgents(ctx, in, func(c circleJob, at int, lines []agentLine, out *DetectOutput) {
 		hit := func(subject int, loc Location, kind, ref, refKind string, moving bool) {
 			accepted := false
-			if refKind != "template" && (kind == "image" || kind == "service" || kind == "orb") {
+			if kind == "image" || kind == "service" || kind == "orb" {
 				owner := circleRefOwner(ref)
 				for _, v := range ghaField(in.Config, "accept_tag_pinning_for").Items() {
 					name, known := v.Str()
@@ -217,7 +217,7 @@ func circleImageKind(ref, kind string) string {
 		return ""
 	}
 	if strings.Contains(ref, "<<") || strings.Contains(ref, "$") {
-		return "template"
+		return "" // unresolved parameters or variables may supply a fixed pin
 	}
 	if pinnedByDigest(ref) {
 		return "digest"

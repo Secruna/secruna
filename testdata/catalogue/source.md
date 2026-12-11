@@ -372,11 +372,15 @@ Counts: 70 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9,
 
 UNVERIFIED: experimental local evaluation only; vendor verification required before external release.
 
+| Evidence | `file`, `workflow`, `job`, `flag`, `contexts[]` (names), `resource_class`, `project_variables: not_assessed` |
+
 | Remediation | "Give the agent an explicit tool allow-list for the task. Reserve bypass modes for jobs that read no pull-request, comment, commit or webhook text and fetch no pull-request code, give those jobs no context, and keep secrets the task does not need out of the project environment variables." |
 
 #### SCN-656 — Agent image, orb or install not pinned
 
 UNVERIFIED: experimental local evaluation only; vendor verification required before external release.
+
+| Evidence | `file`, `job`, `kind: image|service|machine|orb|install`, `reference`, `ref_kind: digest|full_version|tag|range|volatile|dev|url|moving|none|template`, `config_policy: not_assessed` |
 
 | Remediation | "Pin agent images by digest, orbs by full version, and agent installs by exact version. Avoid @volatile, ranges and development versions of orbs. Let a dependency bot propose updates." |
 

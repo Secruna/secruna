@@ -45,10 +45,7 @@ func TestCircleCIAgentFixtures(t *testing.T) {
 				t.Fatalf("missing rule %s", id)
 			}
 			r := set[i]
-			keys := []string{"contexts", "file", "flag", "job", "project_variables", "resource_class", "workflow"}
-			if id == "SCN-656" {
-				keys = []string{"config_policy", "file", "job", "kind", "ref_kind", "reference"}
-			}
+			keys := circleCatalogueEvidence(t, id)
 			if diff := cmp.Diff(keys, slices.Sorted(maps.Keys(r.Report.Evidence))); diff != "" {
 				t.Errorf("catalogue evidence: %s", diff)
 			}
@@ -100,7 +97,8 @@ func TestCircleCIReferenceSeverity(t *testing.T) {
 		{"image", "acme/agent", "", "high"},
 		{"image", "acme/agent:1.2", "acme", "low"},
 		{"image", "registry.example.com/acme/agent:1.2", "registry.example.com/acme", "low"},
-		{"image", "acme/agent:<< parameters.tag >>", "acme", "medium"},
+		{"image", "acme/agent:latest", "", "medium"},
+		{"image", "acme/agent", "acme", "low"},
 		{"machine", "ubuntu-2204:current", "", "high"},
 		{"orb", "acme/tools@1", "", "high"},
 		{"orb", "acme/tools@1.2", "", "medium"},
@@ -108,6 +106,7 @@ func TestCircleCIReferenceSeverity(t *testing.T) {
 		{"orb", "acme/tools@dev:test", "", "high"},
 		{"orb", "https://example.com/orb.yml", "", "high"},
 		{"orb", "acme/tools@1.2", "acme", "low"},
+		{"orb", "acme/tools@volatile", "acme", "low"},
 	} {
 		t.Run(tc.kind+tc.ref+tc.owner, func(t *testing.T) {
 			extra, executor, step := "", "docker: [{image: '"+tc.ref+"'}]", ""
@@ -196,7 +195,7 @@ func TestCircleCIBypass(t *testing.T) {
 			if got, _ := h.Evidence["flag"].Str(); got != tc.flag {
 				t.Errorf("flag: %q, want %q", got, tc.flag)
 			}
-			keys := []string{"contexts", "file", "flag", "job", "project_variables", "resource_class", "workflow"}
+			keys := circleCatalogueEvidence(t, "SCN-655")
 			if diff := cmp.Diff(keys, slices.Sorted(maps.Keys(h.Evidence))); diff != "" {
 				t.Error(diff)
 			}
@@ -217,7 +216,6 @@ func TestCircleCIPins(t *testing.T) {
 		{`docker: [{image: acme/agent}]`, "", "", "image", "none"},
 		{`docker: [{image: acme/agent:latest}]`, "", "", "image", "tag"},
 		{`docker: [{image: acme/agent:1.2}]`, "", "", "image", "tag"},
-		{`docker: [{image: "acme/agent:<< parameters.tag >>"}]`, "", "", "image", "template"},
 		{`machine: {image: "ubuntu-2204:edge"}`, "", "", "machine", "moving"},
 		{`machine: {image: "ubuntu-2204:default"}`, "", "", "machine", "moving"},
 		{`machine: {image: "ubuntu-2204:2024.01.1"}`, "", "", "", ""},
@@ -285,6 +283,73 @@ func TestCircleCIAgentUnknown(t *testing.T) {
 		in.Nodes = model.NewIndex(model.Node{Kind: model.KindCIJob, Fields: []model.Member{{Key: "platform", Value: model.NewString("gitlab-ci", "", model.Loc{})}}})
 		if out := dettest.Run(t, d, in); len(out.Hits) != 0 {
 			t.Fatalf("other platform: %+v", out)
+		}
+	}
+}
+
+// circleCatalogueEvidence reads the evidence rows copied into the test oracle.
+func circleCatalogueEvidence(t *testing.T, id string) []string {
+	t.Helper()
+	data, err := os.ReadFile(catalogueDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, found := strings.Cut(string(data), "#### "+id+" — ")
+	section, _, _ = strings.Cut(section, "\n#### ")
+	_, row, ok := strings.Cut(section, "\n| Evidence | ")
+	if !found || !ok {
+		t.Fatalf("missing catalogue evidence row for %s", id)
+	}
+	row, _, _ = strings.Cut(row, "\n")
+	var keys []string
+	for i, part := range strings.Split(row, "`") {
+		if i%2 == 1 {
+			key, _, _ := strings.Cut(part, ":")
+			keys = append(keys, strings.TrimSuffix(key, "[]"))
+		}
+	}
+	if len(keys) == 0 {
+		t.Fatalf("empty catalogue evidence row for %s", id)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// UNVERIFIED C3, C12, C13: unresolved image references may resolve to fixed pins.
+func TestCircleCIUnresolvedImages(t *testing.T) {
+	p := circleAgentPlan(t, "SCN-656")
+	for _, ref := range []string{
+		"acme/agent:<< pipeline.parameters.version >>",
+		"<< parameters.image >>",
+		"acme/agent:$VERSION",
+		"${IMAGE}",
+	} {
+		for _, kind := range []string{"image", "service", "machine"} {
+			for _, owner := range []string{"", "acme"} {
+				t.Run(kind+"/"+ref+"/"+owner, func(t *testing.T) {
+					executor := "docker: [{image: '" + ref + "'}]"
+					switch kind {
+					case "machine":
+						executor = "machine: {image: '" + ref + "'}"
+					case "service":
+						executor = "docker: [{image: 'acme/agent@sha256:" + strings.Repeat("a", 64) + "'}, {image: '" + ref + "'}]"
+					}
+					in := circleInput(t, "version: 2.1\njobs:\n  review:\n    "+executor+"\n    steps:\n      - run: claude -p review\n")
+					u := rules.Unit{ID: in.Unit, Nodes: in.Nodes.Nodes()}
+					env := rules.Env{Config: model.NewMap([]model.Member{{Key: "accept_tag_pinning_for", Value: model.NewList([]model.Value{model.NewString(owner, "", model.Loc{})}, model.Loc{})}}, model.Loc{})}
+					res := p.EvaluateContext(t.Context(), u, env)
+					if len(res.Hits) != 0 || len(res.NotAssessed) == 0 {
+						t.Fatalf("unresolved image: %d hits, %d not_assessed; want no hits and not_assessed", len(res.Hits), len(res.NotAssessed))
+					}
+					want := []rules.NotAssessed{{Path: ccPath, Reason: "rule_skipped"}}
+					if diff := cmp.Diff(want, res.NotAssessed); diff != "" {
+						t.Errorf("not_assessed: %s", diff)
+					}
+					if res.Outcome != rules.OutcomeNotAssessed {
+						t.Errorf("outcome = %v, want not_assessed", res.Outcome)
+					}
+				})
+			}
 		}
 	}
 }
