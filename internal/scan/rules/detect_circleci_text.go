@@ -179,7 +179,7 @@ func circleTextTemplates(text string) (string, func(string) string, func(string)
 		marker := fmt.Sprintf("%s%d_", prefix, len(pairs))
 		if name == "pipeline.trigger_parameters.webhook.body" {
 			sources = append(sources, marker)
-		} else if strings.HasPrefix(name, "parameters.") || strings.HasPrefix(name, "pipeline.trigger_parameters.") || strings.HasPrefix(name, "pipeline.event.") {
+		} else if !circleTextExcludedTemplate(name) {
 			unresolved = true
 		}
 		pairs = append(pairs, marker, raw)
@@ -196,6 +196,18 @@ func circleTextTemplates(text string) (string, func(string) string, func(string)
 		return ""
 	}
 	return text, restore, literal, unresolved
+}
+
+// circleTextExcludedTemplate lists the known exclusions for this text rule.
+// Other pipeline values remain unresolved, including unverified source names.
+func circleTextExcludedTemplate(name string) bool {
+	switch name {
+	case "pipeline.git.branch", "pipeline.git.tag", "pipeline.git.revision", "pipeline.git.base_revision", "pipeline.id":
+		return true
+	default:
+		parameter, ok := strings.CutPrefix(name, "pipeline.parameters.")
+		return ok && parameter != ""
+	}
 }
 
 // circleTextSource recognises command output, not merely a URL in an argument.

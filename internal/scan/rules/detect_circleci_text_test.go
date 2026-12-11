@@ -145,6 +145,54 @@ func TestCircleCITextUnknown(t *testing.T) {
 	}
 }
 
+// UNVERIFIED reference rows C3 and C22: only recognized template exclusions
+// can be assessed; unknown names are not evidence of trusted text.
+func TestCircleCITextPipelineTemplates(t *testing.T) {
+	d := circleTextDetector(t)
+	for _, tc := range []struct {
+		name       string
+		unresolved bool
+	}{
+		{"pipeline.git.branch", false},
+		{"pipeline.git.tag", false},
+		{"pipeline.git.revision", false},
+		{"pipeline.git.base_revision", false},
+		{"pipeline.id", false},
+		{"pipeline.parameters.pr-ref", false},
+		{"pipeline.git.commit.subject", true},
+		{"pipeline.git.commit.body", true},
+		{"pipeline.unknown", true},
+		{"pipeline.git.branch.extra", true},
+		{"pipeline.id.extra", true},
+		{"pipeline.parameters", true},
+		{"pipeline.parameters.", true},
+		{"pipeline.", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value := "<< " + tc.name + " >>"
+			for _, input := range []struct{ name, file string }{
+				{"command", ccHead + "      - run: claude -p '" + value + "'\n"},
+				{"job environment", strings.Replace(ccHead, "    steps:", "    environment:\n      TEXT: '"+value+"'\n    steps:", 1) + "      - run: claude -p \"$TEXT\"\n"},
+				{"step environment", ccHead + "      - run:\n          environment:\n            TEXT: '" + value + "'\n          command: claude -p \"$TEXT\"\n"},
+			} {
+				t.Run(input.name, func(t *testing.T) {
+					out := dettest.Run(t, d, circleInput(t, input.file))
+					var want []rules.Unassessed
+					if tc.unresolved {
+						want = []rules.Unassessed{{Path: ccPath, Reason: "rule_skipped", Detail: "CircleCI text flow or generated configuration cannot be judged"}}
+					}
+					if len(out.Hits) != 0 {
+						t.Fatalf("unexpected hits: %v", out.Hits)
+					}
+					if diff := cmp.Diff(want, out.Unassessed); diff != "" {
+						t.Errorf("unassessed (-want +got):\n%s", diff)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestCircleCITextIsolation(t *testing.T) {
 	d := circleTextDetector(t)
 	for _, file := range []string{
