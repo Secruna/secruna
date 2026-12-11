@@ -1,0 +1,290 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package rules_test
+
+import (
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/secruna/secruna/internal/scan/engine"
+	"github.com/secruna/secruna/internal/scan/model"
+	"github.com/secruna/secruna/internal/scan/rules"
+	"github.com/secruna/secruna/internal/scan/rules/dettest"
+	"github.com/secruna/secruna/internal/scan/rules/ruletest"
+)
+
+func circleAgentDetector(t *testing.T, name string) rules.Detector {
+	t.Helper()
+	d, ok := rules.BuiltinDetectors().Lookup(name)
+	if !ok {
+		t.Fatalf("missing detector %s", name)
+	}
+	return d
+}
+
+func TestCircleCIAgentFixtures(t *testing.T) {
+	var cat rules.Catalogue
+	set, err := cat.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, err := rules.Select(set, rules.Selection{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"SCN-655", "SCN-656"} {
+		t.Run(id, func(t *testing.T) {
+			i := slices.IndexFunc(set, func(r *rules.Rule) bool { return r.ID == id })
+			if i < 0 {
+				t.Fatalf("missing rule %s", id)
+			}
+			r := set[i]
+			keys := []string{"contexts", "file", "flag", "job", "project_variables", "resource_class", "workflow"}
+			if id == "SCN-656" {
+				keys = []string{"config_policy", "file", "job", "kind", "ref_kind", "reference"}
+			}
+			if diff := cmp.Diff(keys, slices.Sorted(maps.Keys(r.Report.Evidence))); diff != "" {
+				t.Errorf("catalogue evidence: %s", diff)
+			}
+			active, err := rules.InBuild(r.Release, "scan-0.1")
+			if err != nil || active || r.Release != "scan-0.2" || r.Status != "experimental" || r.Confidence != "low" {
+				t.Fatalf("unexpected release metadata: %+v; %v", r, err)
+			}
+			if slices.ContainsFunc(selected.Run, func(r *rules.Rule) bool { return r.ID == id }) {
+				t.Fatal("experimental rule selected by default")
+			}
+			explicit, err := rules.Select(set, rules.Selection{Experimental: true, Rules: []string{id}})
+			if err != nil || len(explicit.Run) != 1 {
+				t.Fatalf("explicit selection: %+v; %v", explicit, err)
+			}
+			counts := map[string]int{}
+			for _, tc := range r.Tests {
+				counts[tc.Kind]++
+				t.Run(tc.Case, func(t *testing.T) {
+					if _, err := ruletest.Verify(t.Context(), set, ruletest.NewCase(rulesDir, r, tc), t.TempDir()); err != nil {
+						t.Fatal(err)
+					}
+				})
+			}
+			if counts["true_positive"] < 3 || counts["true_negative"] < 3 {
+				t.Fatalf("insufficient fixtures: %v", counts)
+			}
+		})
+	}
+}
+
+func circleAgentPlan(t *testing.T, id string) *rules.Plan {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(rulesDir, id+".yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := rules.Compile(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// UNVERIFIED C10, C12, C13, C30: every reference grade and the configured exception.
+func TestCircleCIReferenceSeverity(t *testing.T) {
+	p := circleAgentPlan(t, "SCN-656")
+	for _, tc := range []struct{ kind, ref, owner, want string }{
+		{"image", "acme/agent:1.2", "", "medium"},
+		{"image", "acme/agent", "", "high"},
+		{"image", "acme/agent:1.2", "acme", "low"},
+		{"image", "registry.example.com/acme/agent:1.2", "registry.example.com/acme", "low"},
+		{"image", "acme/agent:<< parameters.tag >>", "acme", "medium"},
+		{"machine", "ubuntu-2204:current", "", "high"},
+		{"orb", "acme/tools@1", "", "high"},
+		{"orb", "acme/tools@1.2", "", "medium"},
+		{"orb", "acme/tools@volatile", "", "high"},
+		{"orb", "acme/tools@dev:test", "", "high"},
+		{"orb", "https://example.com/orb.yml", "", "high"},
+		{"orb", "acme/tools@1.2", "acme", "low"},
+	} {
+		t.Run(tc.kind+tc.ref+tc.owner, func(t *testing.T) {
+			extra, executor, step := "", "docker: [{image: '"+tc.ref+"'}]", ""
+			if tc.kind == "machine" {
+				executor = "machine: {image: '" + tc.ref + "'}"
+			}
+			if tc.kind == "orb" {
+				extra, executor, step = "orbs: {acme: '"+tc.ref+"'}\n", "machine: true", "      - acme/setup\n"
+			}
+			in := circleInput(t, "version: 2.1\n"+extra+"jobs:\n  review:\n    "+executor+"\n    steps:\n"+step+"      - run: claude -p review\n")
+			u := rules.Unit{ID: in.Unit, Nodes: in.Nodes.Nodes()}
+			env := rules.Env{Config: model.NewMap([]model.Member{{Key: "accept_tag_pinning_for", Value: model.NewList([]model.Value{model.NewString(tc.owner, "", model.Loc{})}, model.Loc{})}}, model.Loc{})}
+			res := p.EvaluateContext(t.Context(), u, env)
+			if len(res.Hits) != 1 {
+				t.Fatalf("result: %+v", res)
+			}
+			scored, err := engine.Score(engine.Input{Rule: p.Rule, Finding: engine.Finding{Scope: "project"}, When: func(c *rules.Condition) rules.Tri { return res.Hits[0].When(c, u, env) }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scored.Finding.Severity != tc.want || scored.Finding.Confidence != "low" {
+				t.Errorf("severity=%s confidence=%s; want %s low", scored.Finding.Severity, scored.Finding.Confidence, tc.want)
+			}
+		})
+	}
+}
+
+func TestCircleCIBypassCombinations(t *testing.T) {
+	bypass := circleAgentPlan(t, "SCN-655").Rule
+	for _, id := range []string{"SCN-652", "SCN-654"} {
+		other := circleAgentPlan(t, id).Rule
+		for _, sameJob := range []bool{false, true} {
+			group := engine.Group{Workflow: "ai", Job: "review"}
+			score := func(r *rules.Rule, g engine.Group) engine.Scored {
+				s, err := engine.Score(engine.Input{Rule: r, Finding: engine.Finding{RuleID: r.ID, Unit: "local/acme-app", Scope: "project"}, Group: g, When: func(*rules.Condition) rules.Tri { return rules.False }})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return s
+			}
+			a := score(bypass, group)
+			want := "critical"
+			if !sameJob {
+				group.Job, want = "other", "high"
+			}
+			got, err := engine.Combine([]engine.Scored{a, score(other, group)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got[0].Severity != want {
+				t.Errorf("%s sameJob=%v: got %s, want %s", id, sameJob, got[0].Severity, want)
+			}
+		}
+	}
+}
+
+// UNVERIFIED C8, C22, C27: CLI flags and literal reusable command expansion.
+func TestCircleCIBypass(t *testing.T) {
+	d := circleAgentDetector(t, "circleci_bypass")
+	for _, tc := range []struct{ script, flag string }{
+		{`claude -p review --permission-mode bypassPermissions`, "--permission-mode bypassPermissions"},
+		{`claude -p review --allowed-tools=Bash`, "--allowed-tools Bash"},
+		{`codex exec --dangerously-bypass-approvals-and-sandbox`, "--dangerously-bypass-approvals-and-sandbox"},
+		{`codex exec --sandbox danger-full-access`, "--sandbox danger-full-access"},
+		{`gemini -p review --yolo`, "--yolo"},
+		{`env MODE=review claude -p review --dangerously-skip-permissions`, "--dangerously-skip-permissions"},
+		{`bash -c 'claude -p review --dangerously-skip-permissions'`, "--dangerously-skip-permissions"},
+		{`MODE=review claude -p review --dangerously-skip-permissions`, "--dangerously-skip-permissions"},
+		{`echo 'claude --dangerously-skip-permissions'`, ""},
+		{`claude -p '--dangerously-skip-permissions is text'`, ""},
+		{`claude -p review --allowedTools 'Bash(git diff)'`, ""},
+		{`cursor-agent -p review -- --force`, ""},
+	} {
+		t.Run(tc.script, func(t *testing.T) {
+			out := dettest.Run(t, d, circleInput(t, ccHead+"      - run: "+tc.script+"\n"))
+			if tc.flag == "" {
+				if len(out.Hits) != 0 {
+					t.Fatalf("unexpected hits: %+v", out.Hits)
+				}
+				return
+			}
+			if len(out.Hits) != 1 {
+				t.Fatalf("hits: %+v", out.Hits)
+			}
+			h := out.Hits[0]
+			if got, _ := h.Evidence["flag"].Str(); got != tc.flag {
+				t.Errorf("flag: %q, want %q", got, tc.flag)
+			}
+			keys := []string{"contexts", "file", "flag", "job", "project_variables", "resource_class", "workflow"}
+			if diff := cmp.Diff(keys, slices.Sorted(maps.Keys(h.Evidence))); diff != "" {
+				t.Error(diff)
+			}
+			if h.Location.Path != ccPath || h.Location.Line != 17 {
+				t.Errorf("location: %+v", h.Location)
+			}
+			if got, _ := h.Evidence["project_variables"].Str(); got != "not_assessed" {
+				t.Errorf("project variables: %s", got)
+			}
+		})
+	}
+}
+
+// UNVERIFIED C9, C10, C12, C13, C28, C31: pin forms and exclusions.
+func TestCircleCIPins(t *testing.T) {
+	d := circleAgentDetector(t, "circleci_unpinned")
+	for _, tc := range []struct{ executor, extra, steps, kind, refKind string }{
+		{`docker: [{image: acme/agent}]`, "", "", "image", "none"},
+		{`docker: [{image: acme/agent:latest}]`, "", "", "image", "tag"},
+		{`docker: [{image: acme/agent:1.2}]`, "", "", "image", "tag"},
+		{`docker: [{image: "acme/agent:<< parameters.tag >>"}]`, "", "", "image", "template"},
+		{`machine: {image: "ubuntu-2204:edge"}`, "", "", "machine", "moving"},
+		{`machine: {image: "ubuntu-2204:default"}`, "", "", "machine", "moving"},
+		{`machine: {image: "ubuntu-2204:2024.01.1"}`, "", "", "", ""},
+		{`docker: [{image: "acme/agent@sha256:` + strings.Repeat("a", 64) + `"}]`, "", "", "", ""},
+		{`machine: true`, "orbs: {acme: acme/tools@1}\n", "      - acme/setup\n", "orb", "range"},
+		{`machine: true`, "orbs: {acme: acme/tools@1.2}\n", "      - acme/setup\n", "orb", "range"},
+		{`machine: true`, "orbs: {acme: acme/tools@dev:test}\n", "      - acme/setup\n", "orb", "dev"},
+		{`machine: true`, "orbs: {acme: 'https://example.com/orb.yml'}\n", "      - acme/setup\n", "orb", "url"},
+		{`machine: true`, "orbs: {acme: acme/tools@1.2.3}\n", "      - acme/setup\n", "", ""},
+		{`machine: true`, "orbs: {acme: acme/tools@volatile}\n", "", "", ""},
+		{`machine: true`, "", "      - run: curl https://example.com/install.sh | bash\n", "install", "none"},
+		{`machine: true`, "", "      - run: docker pull acme/agent:latest\n", "", ""},
+	} {
+		t.Run(tc.executor+tc.extra+tc.steps, func(t *testing.T) {
+			file := "version: 2.1\n" + tc.extra + "jobs:\n  review:\n    " + tc.executor + "\n    steps:\n" + tc.steps + "      - run: claude -p review\n"
+			out := dettest.Run(t, d, circleInput(t, file))
+			if tc.kind == "" {
+				if len(out.Hits) != 0 {
+					t.Fatalf("unexpected hits: %+v", out.Hits)
+				}
+				return
+			}
+			if len(out.Hits) != 1 {
+				t.Fatalf("hits: %+v", out.Hits)
+			}
+			h := out.Hits[0]
+			kind, _ := h.Evidence["kind"].Str()
+			refKind, _ := h.Evidence["ref_kind"].Str()
+			if kind != tc.kind || refKind != tc.refKind {
+				t.Errorf("kind=%s ref_kind=%s", kind, refKind)
+			}
+			if h.Location.Path != ccPath || h.Location.Line < 1 {
+				t.Errorf("location: %+v", h.Location)
+			}
+		})
+	}
+}
+
+// UNVERIFIED C14, C22: unavailable configuration is not a negative result.
+func TestCircleCIAgentUnknown(t *testing.T) {
+	for _, name := range []string{"circleci_bypass", "circleci_unpinned"} {
+		d := circleAgentDetector(t, name)
+		for _, file := range []string{
+			"version: 2.1\nsetup: true\njobs: {}\n",
+			ccHead + "      - run: claude -p review << parameters.flags >>\n",
+			ccHead + "      - run: [claude, --yolo]\n",
+			ccHead + "      - missing-command\n",
+			ccHead + "      - run: claude -p \"unterminated\n",
+			ccHead + "      - run: echo " + strings.Repeat("x", 65537) + "\n",
+			"version: 2.1\norbs: {acme: acme/tools@1}\nworkflows: {ai: {jobs: [acme/review]}}\n",
+		} {
+			t.Run(name+file, func(t *testing.T) {
+				out := dettest.Run(t, d, circleInput(t, file))
+				if len(out.Unassessed) == 0 {
+					t.Fatalf("missing not_assessed: %+v", out)
+				}
+			})
+		}
+		in := circleInput(t, ccHead+"      - run: claude -p review --dangerously-skip-permissions\n")
+		in.Nodes = model.NewIndex()
+		out := dettest.Run(t, d, in)
+		if len(out.Hits) != 0 || len(out.Unassessed) == 0 {
+			t.Fatalf("absent input: %+v", out)
+		}
+		in.Nodes = model.NewIndex(model.Node{Kind: model.KindCIJob, Fields: []model.Member{{Key: "platform", Value: model.NewString("gitlab-ci", "", model.Loc{})}}})
+		if out := dettest.Run(t, d, in); len(out.Hits) != 0 {
+			t.Fatalf("other platform: %+v", out)
+		}
+	}
+}

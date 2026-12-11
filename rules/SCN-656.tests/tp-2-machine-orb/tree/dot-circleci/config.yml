@@ -1,0 +1,14 @@
+# UNVERIFIED CircleCI reference rows C9, C10, C13, C30.
+version: 2.1
+orbs: {acme: acme/tools@volatile}
+workflows:
+  ai:
+    jobs:
+      - review:
+          context: acme-ai
+jobs:
+  review:
+    machine: {image: "ubuntu-2204:current"}
+    steps:
+      - acme/setup
+      - run: claude -p review

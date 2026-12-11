@@ -1,0 +1,56 @@
+[
+  {
+    "rule_id": "SCN-656",
+    "severity": "medium",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": ".circleci/config.yml",
+      "start_line": 6
+    },
+    "evidence": {
+      "file": ".circleci/config.yml",
+      "job": "review",
+      "kind": "image",
+      "reference": "acme/agent:1.2",
+      "ref_kind": "tag",
+      "config_policy": "not_assessed"
+    }
+  },
+  {
+    "rule_id": "SCN-656",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": ".circleci/config.yml",
+      "start_line": 6
+    },
+    "evidence": {
+      "file": ".circleci/config.yml",
+      "job": "review",
+      "kind": "service",
+      "reference": "acme/service",
+      "ref_kind": "none",
+      "config_policy": "not_assessed"
+    }
+  },
+  {
+    "rule_id": "SCN-656",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": ".circleci/config.yml",
+      "start_line": 12
+    },
+    "evidence": {
+      "file": ".circleci/config.yml",
+      "job": "review",
+      "kind": "install",
+      "reference": "@anthropic-ai/claude-code",
+      "ref_kind": "none",
+      "config_policy": "not_assessed"
+    }
+  }
+]

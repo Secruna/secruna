@@ -1,0 +1,23 @@
+[
+  {
+    "rule_id": "SCN-655",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": ".circleci/config.yml",
+      "start_line": 6
+    },
+    "evidence": {
+      "file": ".circleci/config.yml",
+      "workflow": "ai",
+      "job": "review",
+      "flag": "--allowedTools Bash(*)",
+      "contexts": [
+        "acme-ai"
+      ],
+      "resource_class": "acme/runner",
+      "project_variables": "not_assessed"
+    }
+  }
+]

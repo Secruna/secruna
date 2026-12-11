@@ -1,0 +1,14 @@
+# UNVERIFIED CircleCI reference rows C3, C9, C10, C12, C30.
+version: 2.1
+orbs: {acme: acme/tools@1.2}
+workflows:
+  ai:
+    jobs:
+      - review:
+          context: acme-ai
+jobs:
+  review:
+    docker: [{image: "acme/agent:<< pipeline.parameters.version >>"}]
+    steps:
+      - acme/setup
+      - run: claude -p review

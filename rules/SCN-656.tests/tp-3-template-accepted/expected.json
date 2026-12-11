@@ -1,0 +1,38 @@
+[
+  {
+    "rule_id": "SCN-656",
+    "severity": "medium",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": ".circleci/config.yml",
+      "start_line": 7
+    },
+    "evidence": {
+      "file": ".circleci/config.yml",
+      "job": "review",
+      "kind": "image",
+      "reference": "acme/agent:<< pipeline.parameters.version >>",
+      "ref_kind": "template",
+      "config_policy": "not_assessed"
+    }
+  },
+  {
+    "rule_id": "SCN-656",
+    "severity": "low",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": ".circleci/config.yml",
+      "start_line": 7
+    },
+    "evidence": {
+      "file": ".circleci/config.yml",
+      "job": "review",
+      "kind": "orb",
+      "reference": "acme/tools@1.2",
+      "ref_kind": "range",
+      "config_policy": "not_assessed"
+    }
+  }
+]

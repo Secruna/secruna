@@ -1,0 +1,43 @@
+[
+  {
+    "rule_id": "SCN-654",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": ".circleci/config.yml",
+      "start_line": 12
+    },
+    "evidence": {
+      "file": ".circleci/config.yml",
+      "workflow": "ai",
+      "job": "review",
+      "step": "0",
+      "source": "git_log",
+      "sink": "prompt",
+      "line": "claude -p \"$(git log -1 --format=%B)\" --dangerously-skip-permissions",
+      "generated_config": "not_assessed"
+    }
+  },
+  {
+    "rule_id": "SCN-655",
+    "severity": "critical",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": ".circleci/config.yml",
+      "start_line": 12
+    },
+    "evidence": {
+      "file": ".circleci/config.yml",
+      "workflow": "ai",
+      "job": "review",
+      "flag": "--dangerously-skip-permissions",
+      "contexts": [
+        "acme-ai"
+      ],
+      "resource_class": null,
+      "project_variables": "not_assessed"
+    }
+  }
+]

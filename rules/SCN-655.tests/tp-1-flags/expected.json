@@ -1,0 +1,65 @@
+[
+  {
+    "rule_id": "SCN-655",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": ".circleci/config.yml",
+      "start_line": 12
+    },
+    "evidence": {
+      "file": ".circleci/config.yml",
+      "workflow": "ai",
+      "job": "review",
+      "flag": "--dangerously-skip-permissions",
+      "contexts": [
+        "acme-ai"
+      ],
+      "resource_class": null,
+      "project_variables": "not_assessed"
+    }
+  },
+  {
+    "rule_id": "SCN-655",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": ".circleci/config.yml",
+      "start_line": 13
+    },
+    "evidence": {
+      "file": ".circleci/config.yml",
+      "workflow": "ai",
+      "job": "review",
+      "flag": "--yolo",
+      "contexts": [
+        "acme-ai"
+      ],
+      "resource_class": null,
+      "project_variables": "not_assessed"
+    }
+  },
+  {
+    "rule_id": "SCN-655",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": ".circleci/config.yml",
+      "start_line": 14
+    },
+    "evidence": {
+      "file": ".circleci/config.yml",
+      "workflow": "ai",
+      "job": "review",
+      "flag": "--force",
+      "contexts": [
+        "acme-ai"
+      ],
+      "resource_class": null,
+      "project_variables": "not_assessed"
+    }
+  }
+]

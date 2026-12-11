@@ -1,0 +1,13 @@
+# UNVERIFIED CircleCI reference rows C12, C28, C31.
+version: 2.1
+workflows:
+  ai:
+    jobs:
+      - review:
+          context: acme-ai
+jobs:
+  review:
+    docker: [{image: "acme/agent@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+    steps:
+      - run: npm install -g @anthropic-ai/claude-code@1.2.3
+      - run: claude -p review

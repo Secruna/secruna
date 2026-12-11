@@ -1,0 +1,12 @@
+# UNVERIFIED CircleCI reference rows C8, C12, C27.
+version: 2.1
+workflows:
+  ai:
+    jobs:
+      - review:
+          context: acme-ai
+jobs:
+  review:
+    docker: [{image: acme/build}]
+    steps:
+      - run: echo claude -p review

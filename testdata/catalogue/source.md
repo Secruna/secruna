@@ -82,6 +82,8 @@ The report prints this table with counts (FR-1.13). Scan v0.1 inspects configura
 | SCN-648 | Additional secrets exposed to the agent step | bitbucket-pipelines | SHOULD | high | 03 | S2 |
 | SCN-652 | Pull-request code fetched before the agent runs | circleci | SHOULD | high | 01, 05 | S2 |
 | SCN-654 | Untrusted text in the agent prompt or a shell command | circleci | SHOULD | high | 01 | S2 |
+| SCN-655 | Agent runs with permission checks disabled in CircleCI | circleci | SHOULD | high | 02 | S2 |
+| SCN-656 | Agent image, orb or install not pinned | circleci | SHOULD | medium | 04 | S2 |
 | SCN-701 | Agent hook or helper downloads and executes code, or reads credentials | repo | MUST | critical | 05 | S1 |
 | SCN-702 | Agent started with permission checks disabled in scripts or shell profiles | repo | MUST | high | 02 | S1 |
 | SCN-703 | Hidden or deceptive characters in agent instruction files | repo | MUST | high | 01, 06 | S1 |
@@ -94,7 +96,7 @@ The report prints this table with counts (FR-1.13). Scan v0.1 inspects configura
 
 Release: S1 = Scan v0.1, S2 = Scan v0.2, G1 = the Guard v0.1 release of the `secruna` binary.
 
-Counts: 66 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9, gitlab-ci 7, bitbucket-pipelines 6, circleci 2, repo 9. By release: Scan v0.1 46 (MUST 32, SHOULD 14), Scan v0.2 19 (SHOULD 18, COULD 1), Guard v0.1 1 (MUST). The completeness test requires, in a build of a release, exactly the rules of that release and of earlier ones.
+Counts: 68 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9, gitlab-ci 7, bitbucket-pipelines 6, circleci 4, repo 9. By release: Scan v0.1 46 (MUST 32, SHOULD 14), Scan v0.2 21 (SHOULD 20, COULD 1), Guard v0.1 1 (MUST). The completeness test requires, in a build of a release, exactly the rules of that release and of earlier ones.
 
 ---
 
@@ -363,3 +365,15 @@ Counts: 66 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9,
 #### SCN-711 — Client settings redirect the home or state directory
 
 | Remediation | "Remove the variable from the settings file. A repository should not choose where your tools keep their state." |
+
+#### SCN-655 — Agent runs with permission checks disabled in CircleCI
+
+UNVERIFIED: experimental local evaluation only; vendor verification required before external release.
+
+| Remediation | "Give the agent an explicit tool allow-list for the task. Reserve bypass modes for jobs that read no pull-request, comment, commit or webhook text and fetch no pull-request code, give those jobs no context, and keep secrets the task does not need out of the project environment variables." |
+
+#### SCN-656 — Agent image, orb or install not pinned
+
+UNVERIFIED: experimental local evaluation only; vendor verification required before external release.
+
+| Remediation | "Pin agent images by digest, orbs by full version, and agent installs by exact version. Avoid @volatile, ranges and development versions of orbs. Let a dependency bot propose updates." |

@@ -1,0 +1,59 @@
+schema: secruna.rule/v1
+id: SCN-655
+version: 1
+title: Agent runs with permission checks disabled in CircleCI
+target: circleci
+priority: should
+release: scan-0.2
+# UNVERIFIED platform reference; local experimental evaluation only.
+status: experimental
+asi: [ASI02]
+tags: [circleci, permissions]
+confidence: low
+severity:
+  default: high
+  combined_with:
+    - { rule: SCN-652, within: job, severity: critical }
+    - { rule: SCN-654, within: job, severity: critical }
+requires:
+  inputs: [local_filesystem]
+description:
+  checks: >-
+    Literal permission-bypass flags of an agent CLI in a CircleCI run step, including expanded local commands.
+  rationale: >-
+    UNVERIFIED: CircleCI jobs hold project environment variables and their contexts.
+    Disabling permission checks exposes the tools and credentials available to the job.
+  false_positives: >-
+    An unattended task may intentionally use a bypass mode; resource_class records the selected runner.
+    Unresolved parameters, inline or registry orb content and generated configuration remain not assessed.
+    Vendor verification is required before external release.
+remediation: >-
+  Give the agent an explicit tool allow-list for the task. Reserve bypass modes for jobs that read no pull-request, comment, commit or webhook text and fetch no pull-request code, give those jobs no context, and keep secrets the task does not need out of the project environment variables.
+references:
+  - title: "CircleCI configuration reference (UNVERIFIED)"
+    url: https://circleci.com/docs/configuration-reference/
+    kind: vendor
+match:
+  detector: circleci_bypass
+  params:
+    agent_clis: gha_agent_clis
+report:
+  message: 'Job "{{job}}" of {{file}} disables agent permission checks ({{flag}}).'
+  location: detector
+  evidence:
+    file: { from: detector }
+    workflow: { from: detector }
+    job: { from: detector }
+    flag: { from: detector, fn: redact, max_length: 200 }
+    contexts: { from: detector }
+    resource_class: { from: detector }
+    project_variables: { from: detector }
+  fingerprint:
+    discriminator: "{{workflow}}|{{job}}|{{flag}}"
+tests:
+  - { case: tn-1-default, kind: true_negative, description: "UNVERIFIED reference rows annotated in config.yml" }
+  - { case: tn-2-constrained, kind: true_negative, description: "UNVERIFIED reference rows annotated in config.yml" }
+  - { case: tn-3-data, kind: true_negative, description: "UNVERIFIED reference rows annotated in config.yml" }
+  - { case: tp-1-flags, kind: true_positive, description: "UNVERIFIED reference rows annotated in config.yml" }
+  - { case: tp-2-reusable, kind: true_positive, description: "UNVERIFIED reference rows annotated in config.yml" }
+  - { case: tp-3-combined-text, kind: true_positive, description: "UNVERIFIED reference rows annotated in config.yml" }

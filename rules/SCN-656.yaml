@@ -1,0 +1,62 @@
+schema: secruna.rule/v1
+id: SCN-656
+version: 1
+title: Agent image, orb or install not pinned
+target: circleci
+priority: should
+release: scan-0.2
+# UNVERIFIED platform reference; local experimental evaluation only.
+status: experimental
+asi: [ASI04]
+tags: [circleci, supply-chain]
+confidence: low
+severity:
+  default: medium
+  cases:
+    - id: accepted-owner
+      when: { evidence: /accepted_owner, equals: true }
+      severity: low
+    - id: moving
+      when: { evidence: /moving, equals: true }
+      severity: high
+requires:
+  inputs: [local_filesystem]
+description:
+  checks: >-
+    Docker and service images without a digest, moving machine images, mutable used orb references, and unversioned agent installs in a job with a visible agent call.
+  rationale: >-
+    UNVERIFIED: CircleCI jobs hold project environment variables and their contexts.
+    Mutable references can change the code run with those credentials.
+  false_positives: >-
+    Full production orb versions and dated machine images are excluded (UNVERIFIED). Named image owners and orb namespaces in accept_tag_pinning_for lower literal references to low. Images pulled by scripts are excluded.
+    Unresolved parameters, inline or registry orb content and generated configuration remain not assessed.
+    Vendor verification is required before external release.
+remediation: >-
+  Pin agent images by digest, orbs by full version, and agent installs by exact version. Avoid @volatile, ranges and development versions of orbs. Let a dependency bot propose updates.
+references:
+  - title: "CircleCI configuration reference (UNVERIFIED)"
+    url: https://circleci.com/docs/configuration-reference/
+    kind: vendor
+match:
+  detector: circleci_unpinned
+  params:
+    agent_clis: gha_agent_clis
+report:
+  message: 'Job "{{job}}" of {{file}} uses an unpinned {{kind}} ({{ref_kind}}).'
+  location: detector
+  evidence:
+    file: { from: detector }
+    job: { from: detector }
+    kind: { from: detector }
+    reference: { from: detector, fn: redact, max_length: 200 }
+    ref_kind: { from: detector }
+    config_policy: { from: detector }
+  fingerprint:
+    discriminator: "{{job}}|{{kind}}|{{reference}}"
+tests:
+  - { case: tn-1-pinned, kind: true_negative, description: "UNVERIFIED reference rows annotated in config.yml" }
+  - { case: tn-2-nonagent, kind: true_negative, description: "UNVERIFIED reference rows annotated in config.yml" }
+  - { case: tn-3-dated-machine, kind: true_negative, description: "UNVERIFIED reference rows annotated in config.yml" }
+  - { case: tp-1-images-install, kind: true_positive, description: "UNVERIFIED reference rows annotated in config.yml" }
+  - { case: tp-2-machine-orb, kind: true_positive, description: "UNVERIFIED reference rows annotated in config.yml" }
+  - { case: tp-3-template-accepted, kind: true_positive, description: "UNVERIFIED reference rows annotated in config.yml" }

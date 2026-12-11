@@ -56,6 +56,8 @@ SCN-647	Agent step requests an OIDC token	bitbucket-pipelines	SHOULD	medium	03	S
 SCN-648	Additional secrets exposed to the agent step	bitbucket-pipelines	SHOULD	high	03	S2
 SCN-652	Pull-request code fetched before the agent runs	circleci	SHOULD	high	01, 05	S2
 SCN-654	Untrusted text in the agent prompt or a shell command	circleci	SHOULD	high	01	S2
+SCN-655	Agent runs with permission checks disabled in CircleCI	circleci	SHOULD	high	02	S2
+SCN-656	Agent image, orb or install not pinned	circleci	SHOULD	medium	04	S2
 SCN-701	Agent hook or helper downloads and executes code, or reads credentials	repo	MUST	critical	05	S1
 SCN-702	Agent started with permission checks disabled in scripts or shell profiles	repo	MUST	high	02	S1
 SCN-703	Hidden or deceptive characters in agent instruction files	repo	MUST	high	01, 06	S1

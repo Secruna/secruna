@@ -1,0 +1,17 @@
+# UNVERIFIED CircleCI reference rows C4, C5, C22, C24, C27.
+version: 2.1
+commands:
+  review-command:
+    steps:
+      - run: &bypass claude -p review --allowedTools "Bash(*)"
+workflows:
+  ai:
+    jobs:
+      - review:
+          context: acme-ai
+jobs:
+  review:
+    machine: true
+    resource_class: acme/runner
+    steps:
+      - review-command

@@ -1,0 +1,14 @@
+# UNVERIFIED CircleCI reference rows C4, C5, C8, C27.
+version: 2.1
+workflows:
+  ai:
+    jobs:
+      - review:
+          context: acme-ai
+jobs:
+  review:
+    docker: [{image: "acme/agent@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+    steps:
+      - run: claude -p review --dangerously-skip-permissions
+      - run: codex exec --yolo review
+      - run: cursor-agent -p review --force

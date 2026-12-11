@@ -1,0 +1,38 @@
+[
+  {
+    "rule_id": "SCN-656",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": ".circleci/config.yml",
+      "start_line": 7
+    },
+    "evidence": {
+      "file": ".circleci/config.yml",
+      "job": "review",
+      "kind": "machine",
+      "reference": "ubuntu-2204:current",
+      "ref_kind": "moving",
+      "config_policy": "not_assessed"
+    }
+  },
+  {
+    "rule_id": "SCN-656",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": ".circleci/config.yml",
+      "start_line": 7
+    },
+    "evidence": {
+      "file": ".circleci/config.yml",
+      "job": "review",
+      "kind": "orb",
+      "reference": "acme/tools@volatile",
+      "ref_kind": "volatile",
+      "config_policy": "not_assessed"
+    }
+  }
+]

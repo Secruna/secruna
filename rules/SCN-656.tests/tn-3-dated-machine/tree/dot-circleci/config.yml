@@ -1,0 +1,14 @@
+# UNVERIFIED CircleCI reference rows C8, C12, C13.
+version: 2.1
+workflows:
+  ai:
+    jobs:
+      - review:
+          context: acme-ai
+jobs:
+  review:
+    machine: {image: "ubuntu-2204:2024.01.1"}
+    steps:
+      - setup_remote_docker
+      - run: docker pull acme/agent:latest
+      - run: claude -p review
