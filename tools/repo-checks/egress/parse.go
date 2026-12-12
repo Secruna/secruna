@@ -88,20 +88,34 @@ func parseControlDestinations(doc string) (map[string][]string, error) {
 	if len(doc) > inputLimit {
 		return nil, fmt.Errorf("privacy limit")
 	}
-	_, section, found := strings.Cut(doc, "\n"+controlHeading+"\n")
-	if !found {
+	lines := strings.Split(doc, "\n")
+	start := -1
+	for i, line := range lines {
+		if strings.TrimSpace(line) == controlHeading {
+			if start >= 0 {
+				return nil, fmt.Errorf("duplicate Control destinations section")
+			}
+			start = i + 1
+		}
+	}
+	if start < 0 {
 		return nil, fmt.Errorf("no Control destinations section")
 	}
 	command := regexp.MustCompile("^`secruna ([a-z][a-z -]*)`$")
 	code := regexp.MustCompile("`([^`]*)`")
-	request := regexp.MustCompile(`^(?:GET|POST|PUT|PATCH|DELETE) /[A-Za-z0-9/{}_.-]*$`)
-	host := regexp.MustCompile(`://|^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::[0-9]+)?(?:/|$)|^(?:GET|POST|PUT|PATCH|DELETE) [^/]`)
+	// An origin-relative path starts with exactly one slash. A second leading
+	// slash would instead supply an authority when resolved against an origin.
+	request := regexp.MustCompile(`^(?:GET|POST|PUT|PATCH|DELETE) /(?:[A-Za-z0-9{}_.-][A-Za-z0-9/{}_.-]*)?$`)
+	// Inspect prose too: Markdown quoting cannot decide whether a destination
+	// is accepted. Dotted names, URI schemes, ports and IP literals are refused.
+	host := regexp.MustCompile(`(?i)[a-z0-9-]+\.[a-z0-9-]+|[a-z][a-z0-9+.-]*:[^\s]|//|:[0-9]|\[[0-9a-f:]+\]|\blocalhost\b`)
 	dests := map[string][]string{}
-	for _, line := range strings.Split(section, "\n") {
+	for _, line := range lines[start:] {
+		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "#") {
 			break
 		}
-		if !strings.HasPrefix(line, "|") || strings.HasPrefix(line, "| Command |") || strings.Trim(line, "|- ") == "" {
+		if !strings.HasPrefix(line, "|") || line == "| Command | When | Requests |" || strings.Trim(line, "|- ") == "" {
 			continue
 		}
 		cols := strings.Split(line, "|")
@@ -116,13 +130,20 @@ func parseControlDestinations(doc string) (map[string][]string, error) {
 			return nil, fmt.Errorf("duplicate Control destination command")
 		}
 		var requests []string
-		for _, m := range code.FindAllStringSubmatch(cols[2]+"|"+cols[3], -1) {
+		cells := cols[2] + "|" + cols[3]
+		for _, m := range code.FindAllStringSubmatch(cells, -1) {
 			switch {
-			case host.MatchString(m[1]):
-				return nil, fmt.Errorf("undeclared Control host")
 			case request.MatchString(m[1]):
 				requests = append(requests, m[1])
+			case m[1] == "--upload", m[1] == "secruna sync --background":
+				// These are local invocation annotations, not destinations.
+			default:
+				return nil, fmt.Errorf("invalid Control destination code")
 			}
+		}
+		prose := code.ReplaceAllString(cells, " ")
+		if strings.Contains(prose, "`") || host.MatchString(prose) {
+			return nil, fmt.Errorf("invalid Control destination prose")
 		}
 		if len(requests) == 0 {
 			return nil, fmt.Errorf("no request in a Control destination row")

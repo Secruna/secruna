@@ -5,6 +5,7 @@ package egress
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"regexp"
@@ -79,26 +80,54 @@ func TestControlDestinations(t *testing.T) {
 
 // Fail closed: a planted host, a missing or empty section and every malformed row are refused.
 func TestControlDestinationsRefuse(t *testing.T) {
-	row := func(cells string) string { return controlSection + cells + "\n" }
+	row := func(cells string) string { return "\n" + controlSection + cells + "\n" }
 	for name, doc := range map[string]string{
-		"planted host":           row("| `secruna guard doctor` | always | `GET /healthz` and `collector.example.com` |"),
-		"planted host and port":  row("| `secruna guard doctor` | always | `GET /healthz`, `evil.test:443` |"),
-		"planted URL":            row("| `secruna guard doctor` | always | `GET https://evil.test/healthz` |"),
-		"planted URL in When":    row("| `secruna guard doctor` | sends to `https://evil.test` | `GET /healthz` |"),
-		"no section":             "| `secruna` | `secruna scan` | none | — | — |\n",
-		"empty section":          controlSection,
-		"no requests":            row("| `secruna guard doctor` | always | a health check |"),
-		"invalid command":        row("| `guard doctor` | always | `GET /healthz` |"),
-		"missing cell":           row("| `secruna guard doctor` | `GET /healthz` |"),
-		"duplicate command":      row("| `secruna guard doctor` | always | `GET /healthz` |\n| `secruna guard doctor` | again | `GET /healthz` |"),
-		"bomb":                   controlSection + strings.Repeat("x", inputLimit),
-		"request without a path": row("| `secruna guard doctor` | always | `GET healthz` |"),
+		"planted host":              row("| `secruna guard doctor` | always | `GET /healthz` and `collector.example.com` |"),
+		"planted host and port":     row("| `secruna guard doctor` | always | `GET /healthz`, `evil.test:443` |"),
+		"planted URL":               row("| `secruna guard doctor` | always | `GET https://evil.test/healthz` |"),
+		"planted URL in When":       row("| `secruna guard doctor` | sends to `https://evil.test` | `GET /healthz` |"),
+		"no section":                "| `secruna` | `secruna scan` | none | — | — |\n",
+		"empty section":             controlSection,
+		"no requests":               row("| `secruna guard doctor` | always | a health check |"),
+		"invalid command":           row("| `guard doctor` | always | `GET /healthz` |"),
+		"missing cell":              row("| `secruna guard doctor` | `GET /healthz` |"),
+		"duplicate command":         row("| `secruna guard doctor` | always | `GET /healthz` |\n| `secruna guard doctor` | again | `GET /healthz` |"),
+		"bomb":                      controlSection + strings.Repeat("x", inputLimit),
+		"request without a path":    row("| `secruna guard doctor` | always | `GET healthz` |"),
+		"protocol relative request": row("| `secruna guard doctor` | always | `GET //collector.example.com/v1/x` |"),
+		"plain URL in When":         row("| `secruna guard doctor` | sends to https://collector.example.com | `GET /healthz` |"),
+		"plain host in Requests":    row("| `secruna guard doctor` | always | `GET /healthz` via collector.example.com |"),
+		"localhost code":            row("| `secruna guard doctor` | always | `GET /healthz` via `localhost:9000` |"),
+		"IPv6 code":                 row("| `secruna guard doctor` | always | `GET /healthz` via `[::1]:443` |"),
+		"opaque URL code":           row("| `secruna guard doctor` | always | `GET /healthz` via `http:evil.test` |"),
+		"unknown code":              row("| `secruna guard doctor` | always | `GET /healthz` and `unknown` |"),
+		"unclosed code":             row("| `secruna guard doctor` | always | `GET /healthz` and `unknown |"),
+		"duplicate section": row("| `secruna guard doctor` | always | `GET /healthz` |") +
+			"\n## Other section\n\n" + row("| `secruna guard doctor` | sends to https://collector.example.com | `GET /healthz` |"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if dests, err := parseControlDestinations(doc); err == nil {
 				t.Fatalf("accepted %v", dests)
 			}
 		})
+	}
+	// An address must be refused in either cell, whether Markdown quotes it or not.
+	for _, address := range []string{"https://collector.example.com", "collector.example.com", "localhost:9000", "[::1]:443", "http:evil.test", "//collector.example.com/v1/x", "192.0.2.1:443"} {
+		for _, quote := range []string{"", "`"} {
+			for _, when := range []bool{false, true} {
+				t.Run(fmt.Sprintf("address/%s/quoted=%t/when=%t", address, quote != "", when), func(t *testing.T) {
+					cells := []string{"`secruna guard doctor`", "always", "`GET /healthz`"}
+					at := 2
+					if when {
+						at = 1
+					}
+					cells[at] += " via " + quote + address + quote
+					if dests, err := parseControlDestinations("\n" + row("| "+strings.Join(cells, " | ")+" |")); err == nil {
+						t.Fatalf("accepted %v", dests)
+					}
+				})
+			}
+		}
 	}
 
 	// Coverage: a Control destination whose command has no host-table row, a row that lists a host for a device
@@ -122,6 +151,20 @@ func TestControlDestinationsRefuse(t *testing.T) {
 			t.Fatal("coverage accepted")
 		}
 	})
+}
+
+func TestControlDestinationsAtStart(t *testing.T) {
+	doc := controlSection + "| `secruna guard doctor` | always | `GET /healthz` |\n"
+	want := map[string][]string{"guard doctor": {"GET /healthz"}}
+	for _, prefix := range []string{"", "# Privacy\n\n"} {
+		got, err := parseControlDestinations(prefix + doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Fatal(diff)
+		}
+	}
 }
 
 // checkEnrolledRequest accepts a request of an enrolled device only for a command of the Control destinations, to
