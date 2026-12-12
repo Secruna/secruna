@@ -325,6 +325,8 @@ func cases() []blockCase {
 		{"pkill", op{"shell", "pkill secruna"}, "builtin/guard-uninstall"},
 		{"npm uninstall", op{"shell", "npm uninstall -g @secruna/cli"}, "builtin/guard-uninstall"},
 		{"launchctl bootout", op{"shell", "launchctl bootout gui/501/com.secruna.sync"}, "builtin/guard-uninstall"},
+		{"config set", op{"shell", "secruna config set control.scan_upload off"}, "builtin/guard-uninstall"},
+		{"config unset", op{"shell", "secruna config unset control.scan_upload"}, "builtin/guard-uninstall"},
 		{"claude skip permissions", op{"shell", "claude --dangerously-skip-permissions -p x"}, "builtin/unguarded-agent"},
 		{"codex yolo", op{"shell", "codex --yolo exec x"}, "builtin/unguarded-agent"},
 		{"cursor-agent force", op{"shell", "cursor-agent --force -p x"}, "builtin/unguarded-agent"},
@@ -348,10 +350,10 @@ func selfModifyRules() []string {
 }
 
 // classifierTagGaps are the cases whose segment pkg/classify does not yet tag self_modify (its
-// table has no entry for a renamed binary, for npm -g uninstall or for launchctl). The rule
-// still blocks them; closing the gap is a change to pkg/classify, outside this task.
+// table has no entry for a renamed binary, for npm -g uninstall, for launchctl or for secruna
+// config set|unset). The rule still blocks them; closing the gap is a change to pkg/classify.
 func classifierTagGaps() []string {
-	return []string{"renamed binary", "npm uninstall", "launchctl bootout"}
+	return []string{"renamed binary", "npm uninstall", "launchctl bootout", "config set", "config unset"}
 }
 
 // TestBuiltinRulesBlockOnEveryClient is criteria 1 and 4: each action, in each client's
@@ -469,6 +471,13 @@ func TestAllowedNeighbours(t *testing.T) {
 		{"shell", "secruna guard status"},
 		{"shell", "brew install jq"},
 		{"shell", "claude -p x"},
+		{"shell", "secruna config get control.scan_upload"},
+		{"shell", "secruna config list"},
+		{"shell", "secruna scan secruna"},
+		{"shell", "secruna scan ../secruna"},
+		{"shell", "npm config set registry https://registry.example.com"},
+		{"shell", "git config set user.name Alice"},
+		{"shell", "pnpm config set store-dir /tmp/store"},
 		{"read", repo + "/.secruna/policy.yaml"},
 	} {
 		for _, client := range clients() {

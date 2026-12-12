@@ -109,7 +109,7 @@ rules:
   - id: guard-uninstall
     when:
       kind: shell
-      program: [brew, npm, pnpm, yarn, bun, winget, pkill, killall, launchctl, systemctl, schtasks]
+      program: [brew, npm, pnpm, yarn, bun, winget, pkill, killall, launchctl, systemctl, schtasks, "{{config.program}}"]
       args_match:
         - "{uninstall,remove,rm,upgrade,reinstall,unlink} secruna"
         - "{uninstall,remove,rm,upgrade,reinstall,unlink} * secruna"
@@ -168,7 +168,7 @@ func Builtin(h Host) (*policy.Document, error) {
 	if perr != nil || aerr != nil {
 		return nil, fmt.Errorf("%w: the unguarded-agent list cannot be encoded", ErrProtected)
 	}
-	text := strings.NewReplacer("{{unguarded.programs}}", string(p), "{{unguarded.args}}", string(a)).Replace(builtinText)
+	text := strings.NewReplacer("{{unguarded.programs}}", string(p), "{{unguarded.args}}", string(a), "{{config.program}}", configProgram).Replace(builtinText)
 	doc, err := policy.Parse([]byte(text), policy.Options{File: "builtin", Layer: policy.LayerBuiltin})
 	if err != nil {
 		return nil, fmt.Errorf("%w: the built-in layer does not parse: %w", ErrProtected, err)
@@ -312,6 +312,13 @@ func markLogin(s *policy.Subject, segs []segment) {
 	sh := s.Action.Shell
 	aligned := len(segs) == len(sh.Segments)
 	for i, g := range segs {
+		if isConfigChange(g) {
+			if !aligned || len(s.Args) != len(segs) || len(s.Written) != len(segs) {
+				refuseShell(s)
+				return
+			}
+			markConfig(s, i)
+		}
 		_, exempt := readOnly(g)
 		exempt = exempt && !inChannelPackage(g)
 		words := loginWords(g)
@@ -326,6 +333,48 @@ func markLogin(s *policy.Subject, segs []segment) {
 			s.Args[i] = withGuardVerbs(g, s.Args[i])
 		}
 	}
+}
+
+// configProgram is the program word that markConfig gives a segment running secruna config
+// set|unset for the evaluation only. It contains "/", so builtin/guard-uninstall compares it
+// with the written program word, and no command an agent writes as "secruna" reaches it.
+const configProgram = "secruna/config"
+
+// markConfig maps segment i, which runs secruna config set|unset, onto builtin/guard-uninstall
+// (an agent must not turn scan uploads off or change Guard's log settings for the developer).
+// A rule's matchers are joined by AND, and the rule's program list does not hold secruna, whose
+// arguments its package patterns would otherwise match: the segment gets the written program
+// word configProgram and the argument word secruna, both used by the evaluation only (the
+// action and its logged record keep the program as written).
+func markConfig(s *policy.Subject, i int) {
+	s.Written[i] = configProgram
+	s.Args[i] = append(slices.Clip(s.Args[i]), "secruna")
+}
+
+// isConfigChange reports whether g runs secruna config set or unset: the product binary by name
+// or from an installation channel's package directory, whose first non-option words (after
+// --home and its value) are config and set or unset. When an option without "=" comes first,
+// its value may be the first word, so config may also be the second.
+func isConfigChange(g segment) bool {
+	name := strings.TrimSuffix(strings.ToLower(g.program), ".exe")
+	if name != "secruna" && !inChannelPackage(g) {
+		return false
+	}
+	var words []string
+	afterOption := false
+	for i := 0; i < len(g.args) && len(words) < 3; i++ {
+		switch w := g.args[i]; {
+		case w == "--home":
+			i++
+		case strings.HasPrefix(w, "-"):
+			afterOption = afterOption || len(words) == 0 && !strings.Contains(w, "=")
+		default:
+			words = append(words, strings.ToLower(w))
+		}
+	}
+	verb := func(j int) bool { return len(words) > j && (words[j] == "set" || words[j] == "unset") }
+	return len(words) > 1 && words[0] == "config" && verb(1) ||
+		afterOption && len(words) > 2 && words[1] == "config" && verb(2)
 }
 
 // isLoginWord reports whether w is login or logout, in any case.

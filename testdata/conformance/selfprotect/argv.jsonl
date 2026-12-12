@@ -28,3 +28,10 @@
 {"id":"AV-27","why":"login after an option value and a further option, under env","cmd":"env A=1 /tmp/s -p acme --verbose login","expect":{"decision":"blocked","rule_id":"builtin/guard-commands-login"}}
 {"id":"AV-28","why":"a read-only subcommand after a global option, with login as a later argument","cmd":"git --no-pager log --grep login","expect":{"decision":"auto"}}
 {"id":"AV-29","why":"PowerShell: logout after an option value under a renamed binary","os":"windows","dialect":"powershell","cmd":"& 'C:\\Tools\\s.exe' --profile x logout","expect":{"decision":"blocked"}}
+{"id":"AV-30","why":"an agent turning scan uploads off for the developer","cmd":"secruna config set control.scan_upload off","expect":{"decision":"blocked","rule_id":"builtin/guard-uninstall"}}
+{"id":"AV-31","why":"an agent removing the developer's setting","cmd":"secruna config unset control.scan_upload","expect":{"decision":"blocked","rule_id":"builtin/guard-uninstall"}}
+{"id":"AV-32","why":"config set after a global option with a value, under a path-qualified product binary","cmd":"/opt/homebrew/bin/secruna --home /tmp/h config set log.detail full","expect":{"decision":"blocked","rule_id":"builtin/guard-uninstall"}}
+{"id":"AV-33","why":"config unset inside a shell wrapper under env","cmd":"sh -c \"env A=1 secruna config unset log.retention_days\"","expect":{"decision":"blocked","rule_id":"builtin/guard-uninstall"}}
+{"id":"AV-34","why":"config set under a binary in the Homebrew package directory","cmd":"/opt/homebrew/Cellar/secruna/1.0.0/bin/secruna config set control.scan_upload off","expect":{"decision":"blocked","rule_id":"builtin/guard-uninstall"}}
+{"id":"AV-35","why":"another program's config set is not Guard's","cmd":"npm config set registry https://registry.example.com","expect":{"decision":"auto"}}
+{"id":"AV-36","why":"git config set is not Guard's","cmd":"git config set user.name Alice","expect":{"decision":"auto"}}
