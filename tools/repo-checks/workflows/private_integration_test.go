@@ -4,6 +4,7 @@
 package workflows_test
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -24,23 +25,41 @@ func TestPrivateReleaseIntegration(t *testing.T) {
 		if got := privateReleaseProblems(file, content); len(got) != 0 {
 			t.Fatalf("%s: %v", file, got)
 		}
-		for _, operation := range []string{
-			"npm publish dist/npm", "gh api repos/acme/homebrew-tap/contents/cask.rb",
-			"docker push ghcr.io/acme/app", "rekor-cli upload --artifact checksums.txt",
-			"gh attestation verify archive",
-		} {
-			for _, condition := range []string{"", "${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}", "${{ vars.RELEASE_MODE != 'public' }}", "${{ vars.RELEASE_MODE == 'public' || true }}"} {
-				t.Run(file+"/"+operation+"/"+condition, func(t *testing.T) {
-					planted := content + "\n  planted:\n    runs-on: ubuntu-24.04\n    steps:\n      - if: " + condition + "\n        run: " + operation + "\n"
-					if got := privateReleaseProblems(file, planted); !slices.Contains(got, workflows.RulePrivate) {
-						t.Fatal("private-mode public operation accepted")
-					}
-				})
-			}
+		job := "self-scan"
+		if file == signingFile {
+			job = "release"
 		}
-		planted := content + "\n  planted:\n    steps:\n      - uses: actions/attest@0123456789abcdef0123456789abcdef01234567\n"
-		if got := privateReleaseProblems(file, planted); !slices.Contains(got, workflows.RulePrivate) {
-			t.Fatal("private-mode attestation action accepted")
+		for _, operation := range []string{
+			"run: npm publish dist/npm", "run: gh api repos/acme/homebrew-tap/contents/cask.rb",
+			"run: docker push ghcr.io/acme/app", "run: rekor-cli upload --artifact checksums.txt",
+			"run: gh attestation verify archive", "uses: actions/attest@0123456789abcdef0123456789abcdef01234567",
+		} {
+			for _, target := range []string{"new job", job} {
+				for _, condition := range []string{"", "${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}", "${{ vars.RELEASE_MODE != 'public' }}", "${{ vars.RELEASE_MODE == 'public' || true }}", "${{ vars.RELEASE_MODE == 'public' }}"} {
+					t.Run(file+"/"+target+"/"+operation+"/"+condition, func(t *testing.T) {
+						const marker = "      - name: Planted operation\n"
+						step := marker + "        if: " + condition + "\n        " + operation + "\n"
+						planted := content + "\n  planted:\n    runs-on: ubuntu-24.04\n    steps:\n" + step
+						if target != "new job" {
+							planted = replaceJobText(t, content, target, "    steps:\n", "    steps:\n"+step)
+						}
+						line := strings.Count(planted[:strings.Index(planted, marker)], "\n") + 1
+						var want []workflows.Violation
+						if condition != "${{ vars.RELEASE_MODE == 'public' }}" {
+							want = []workflows.Violation{{File: file, Line: line, Rule: workflows.RulePrivate, Text: "public channel steps require vars.RELEASE_MODE == 'public'"}}
+						}
+						var got []workflows.Violation
+						for _, v := range workflows.Check(file, planted, nil) {
+							if v.Rule == workflows.RulePrivate {
+								got = append(got, v)
+							}
+						}
+						if !reflect.DeepEqual(got, want) {
+							t.Fatalf("private-mode violations = %v, want %v", got, want)
+						}
+					})
+				}
+			}
 		}
 	}
 	signer := readRepositoryFile(t, signingTree+"/"+signingFile)

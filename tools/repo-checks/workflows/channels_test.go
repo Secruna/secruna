@@ -42,7 +42,7 @@ func dispatchRelease(t *testing.T) string {
 		{"  platforms:\n    name: platforms\n", "  platforms:\n" + pushOnly + "    name: platforms\n"},
 		{"  release:\n    name: release\n", "  release:\n" + pushOnly + "    name: release\n"},
 		{publicJobIf + "    name: npm-publish\n" + npmNeeds, "    if: " + workflows.ChannelGuard("npm-publish", []string{"release", "platforms"}) + "\n    name: npm-publish\n" + npmNeeds + channelTagEnv},
-		{"      - run: npm publish", refusalStep + "      - run: npm publish"},
+		{"      - run: npm publish", refusalStep + npmVerificationSteps + "      - run: npm publish"},
 	} {
 		if !strings.Contains(out, edit.old) {
 			t.Fatalf("the designed release workflow does not contain %q", edit.old)
@@ -53,6 +53,17 @@ func dispatchRelease(t *testing.T) string {
 
 	return out
 }
+
+const npmVerificationSteps = `      - run: >-
+          bin/cosign verify-blob --bundle "$RUNNER_TEMP/npm-release/checksums.txt.sigstore.json"
+          --certificate-identity-regexp '^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$'
+          --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "refs/tags/$TAG"
+          --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          "$RUNNER_TEMP/npm-release/checksums.txt"
+      - if: github.event_name == 'workflow_dispatch'
+        working-directory: ${{ runner.temp }}/npm-release
+        run: sha256sum --check --strict --ignore-missing checksums.txt
+`
 
 func TestDispatchReleaseIsAccepted(t *testing.T) {
 	t.Parallel()
