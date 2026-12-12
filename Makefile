@@ -141,9 +141,13 @@ test-azure:
 	@mkdir -p .cache && $(GO) build -trimpath -o .cache/azure-task-secruna ./cmd/secruna
 	@bash integrations/ci/test/azure_task_test.sh .cache/azure-task-secruna
 
+# Per-package limit of go test -race; the macOS job of platforms.yml raises it (its 3-core runner needs
+# more than 30 minutes for internal/scan/rules under the race detector).
+TEST_TIMEOUT ?= 30m
+
 test-go:
 	@echo "== test: go test -race"
-	@PATH="$(BIN)/.venv/bin:$$PATH" $(GO) test -race -timeout 30m ./...
+	@PATH="$(BIN)/.venv/bin:$$PATH" $(GO) test -race -timeout $(TEST_TIMEOUT) ./...
 
 # Scan core checkpoint: the corpus test, the rule test runner and
 # the bomb set by name, then every fuzz target of the scan core for FUZZTIME each. Fewer targets than
