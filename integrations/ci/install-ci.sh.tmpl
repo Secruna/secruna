@@ -48,7 +48,19 @@ else
  got=$(shasum -a 256 <"$archive" | awk '{print $1}')
 fi
 [ "$got" = "$want" ] || die 'checksum mismatch'
-if [ "$ext" = zip ]; then
+# Git Bash on current windows-2025 runner images has no unzip; Windows ships bsdtar (System32\tar.exe),
+# which reads zip archives, lists the names as stored and ends its lines with CR LF.
+wintar=
+if [ "$ext" = zip ] && ! command -v unzip >/dev/null 2>&1; then
+ if [ -n "${SYSTEMROOT:-}" ] && command -v cygpath >/dev/null 2>&1; then
+  wintar="$(cygpath -u "$SYSTEMROOT")/System32/tar.exe"
+ fi
+ { [ -n "$wintar" ] && [ -x "$wintar" ]; } || die 'cannot read archive: no unzip and no tar.exe of Windows'
+fi
+if [ -n "$wintar" ]; then
+ "$wintar" -tf "$archive" >"$work/names.raw" || die 'cannot list archive'
+ tr -d '\r' <"$work/names.raw" >"$work/names"
+elif [ "$ext" = zip ]; then
  unzip -Z1 "$archive" >"$work/names" || die 'cannot list archive'
 else
  tar -tzPf "$archive" >"$work/names" || die 'cannot list archive'
@@ -61,7 +73,10 @@ while IFS= read -r name; do
  esac
 done <"$work/names"
 [ "$found" -eq 1 ] || die 'expected one binary'
-if [ "$ext" = zip ]; then
+if [ -n "$wintar" ]; then
+ { mkdir "$work/zip" && "$wintar" -xf "$archive" -C "$work/zip" "$exe" && mv -f "$work/zip/$exe" "$work/$exe"; } ||
+  die 'cannot extract binary'
+elif [ "$ext" = zip ]; then
  unzip -p "$archive" "$exe" >"$work/$exe" || die 'cannot extract binary'
 else
  tar -xzOf "$archive" "$exe" >"$work/$exe" || die 'cannot extract binary'

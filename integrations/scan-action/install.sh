@@ -82,7 +82,19 @@ fi
 
 # Refuse an archive with an absolute or parent path, then extract the binary's content only.
 # -P lists member names as stored: without it GNU tar strips a leading '/' before the check sees it.
-if [[ $ext == zip ]]; then
+# Git Bash on current windows-2025 runner images has no unzip; Windows ships bsdtar (System32\tar.exe),
+# which reads zip archives, lists the names as stored and ends its lines with CR LF.
+wintar=
+if [[ $ext == zip ]] && ! command -v unzip >/dev/null 2>&1; then
+	if [[ -n ${SYSTEMROOT:-} ]] && command -v cygpath >/dev/null 2>&1; then
+		wintar="$(cygpath -u "$SYSTEMROOT")/System32/tar.exe"
+	fi
+	[[ -n $wintar && -x $wintar ]] || die "cannot read ${file}: neither unzip nor the tar.exe of Windows is available"
+fi
+if [[ -n $wintar ]]; then
+	names=$("$wintar" -tf "$archive") || die "cannot list ${file}"
+	names=${names//$'\r'/}
+elif [[ $ext == zip ]]; then
 	names=$(unzip -Z1 "$archive") || die "cannot list ${file}"
 else
 	names=$(tar -tzPf "$archive") || die "cannot list ${file}"
@@ -96,7 +108,10 @@ while IFS= read -r name; do
 done <<<"$names"
 [[ $found == 1 ]] || die "${file} does not contain ${exe}"
 
-if [[ $ext == zip ]]; then
+if [[ -n $wintar ]]; then
+	mkdir "$work/zip" && "$wintar" -xf "$archive" -C "$work/zip" "$exe" && mv -f "$work/zip/$exe" "$work/$exe" ||
+		die "cannot extract ${exe}"
+elif [[ $ext == zip ]]; then
 	unzip -p "$archive" "$exe" >"$work/$exe" || die "cannot extract ${exe}"
 else
 	tar -xzOf "$archive" "$exe" >"$work/$exe" || die "cannot extract ${exe}"
