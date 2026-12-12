@@ -422,7 +422,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		return known.logNotWritable(ctx, stamp, renderResult(inv.Client, inv.Event, res))
 	}
 	if key != "" {
-		_ = saveDedup(ctx, inv.Home, key, dedupRecord{CreatedAt: stamp, Result: res, RuleID: d.RuleID, EventID: rec.ID}) // absent on failure
+		_ = saveDedup(ctx, inv.Home, key, dedupRecord{CreatedAt: stamp, Result: res, RuleID: d.RuleID, EventID: rec.ID}, fslock.Options{}) // absent on failure
 	}
 	steps.mark(10)
 	out = renderResult(inv.Client, inv.Event, res)

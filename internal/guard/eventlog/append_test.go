@@ -313,6 +313,51 @@ func TestAppendDayChangeFlushesOutsideLock(t *testing.T) {
 	}
 }
 
+// A recovered tail can reuse the old sequence and byte count with different content.
+func TestAppendDayChangeReflushesRewrittenTail(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	clk := &testClock{now: day(24)}
+	l := openLog(t, home, clk, nil)
+	other := openLog(t, home, clk, nil)
+	mustAppend(t, l, clk, day(24), "test.a")
+	first := readHead(t, home)
+	mustAppend(t, l, clk, day(24), "test.b")
+	before := readHead(t, home)
+	var locked []bool
+	l.sync = func(*os.File) error {
+		lk, err := fslock.Acquire(t.Context(), filepath.Join(home, "events", ".lock"),
+			fslock.Options{Budget: time.Nanosecond, Sleep: func(time.Duration) {}})
+		if err == nil {
+			if len(locked) == 0 {
+				// Simulate a lost head and tail, then let another writer recover and replace it.
+				err = errors.Join(os.Truncate(filepath.Join(home, "events", before.File), first.OffsetEnd),
+					os.Remove(filepath.Join(home, "state", "chain-head.json")))
+			}
+			err = errors.Join(err, lk.Release())
+			if err != nil {
+				t.Fatal(err)
+			}
+		} else if !errors.Is(err, fslock.ErrTimeout) {
+			t.Fatal(err)
+		}
+		locked = append(locked, err != nil)
+		if len(locked) == 1 {
+			mustAppend(t, other, clk, day(24), "test.c")
+			after := readHead(t, home)
+			if after.File != before.File || after.OffsetEnd != before.OffsetEnd || after.Seq != before.Seq || after.Hash == before.Hash {
+				t.Fatal("replacement must change the hash but preserve file, size and sequence")
+			}
+		}
+		return nil
+	}
+	mustAppend(t, l, clk, day(25), "test.d")
+	if want := []bool{false, true}; !slices.Equal(locked, want) {
+		t.Errorf("fsyncs under the lock = %v, want %v after tail replacement", locked, want)
+	}
+	verifyIntact(t, home, 3)
+}
+
 // TestAppendDurabilityStrict: with log.durability strict every append fsyncs the log file, after
 // the lock is released; without it no append fsyncs.
 func TestAppendDurabilityStrict(t *testing.T) {

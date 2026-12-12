@@ -198,7 +198,7 @@ func (l *Log) Append(ctx context.Context, rec event.Record) error {
 }
 
 // preflush syncs the previous daily file outside the lock. A failure leaves the locked
-// path responsible for syncing; a concurrent append invalidates the saved size.
+// path responsible for syncing; a concurrent append or recovery invalidates the saved head.
 func (l *Log) preflush(recFile string) head {
 	b, err := os.ReadFile(l.path(stateDir, headFile))
 	var h head
@@ -209,10 +209,9 @@ func (l *Log) preflush(recFile string) head {
 		return head{}
 	}
 	info, err := os.Stat(l.path(eventsDir, h.File)) // size before fsync
-	if err != nil || l.syncFile(h.File) != nil {
+	if err != nil || info.Size() != h.OffsetEnd || l.syncFile(h.File) != nil {
 		return head{}
 	}
-	h.OffsetEnd = info.Size()
 	return h
 }
 
@@ -288,7 +287,7 @@ func (l *Log) currentHead(recFile string) (head, []event.Record, error) {
 }
 
 // write seals rec after h, appends it to its daily file with one write and replaces the head.
-// At a day change it fsyncs unless fl covers the previous file at its current size.
+// At a day change it fsyncs unless fl covers the same head, including its chain hash.
 func (l *Log) write(h head, p prepared, fl head) (head, *os.File, error) {
 	file := p.file
 
@@ -297,7 +296,7 @@ func (l *Log) write(h head, p prepared, fl head) (head, *os.File, error) {
 	}
 
 	if file != h.File {
-		if h.File != "" && (fl.File != h.File || fl.OffsetEnd != h.OffsetEnd) {
+		if h.File != "" && fl != h {
 			if err := l.syncFile(h.File); err != nil {
 				return h, nil, err
 			}

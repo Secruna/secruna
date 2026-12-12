@@ -53,11 +53,11 @@ func loadDedup(ctx context.Context, home, key string, now time.Time) (dedupRecor
 // and append; publication is separately protected by the shared event-log lock (§4 rule 6).
 // The record is written and fsynced before that lock is taken; only the rename runs under it,
 // so the shared lock is never held for an fsync (NFR-3.5).
-func saveDedup(ctx context.Context, home, key string, rec dedupRecord) error {
+func saveDedup(ctx context.Context, home, key string, rec dedupRecord, lockOptions fslock.Options) error {
 	if key == "" {
 		return nil
 	}
-	return writeStateLocked(ctx, filepath.Join(home, "state", "dedup", key), rec, filepath.Join(home, "events", ".lock"))
+	return writeStateLocked(ctx, filepath.Join(home, "state", "dedup", key), rec, filepath.Join(home, "events", ".lock"), lockOptions)
 }
 
 // dedupPruneBatch bounds the names one maintenance run examines.
@@ -115,11 +115,11 @@ func readState(ctx context.Context, path string, v any) (bool, error) {
 }
 
 func writeState(ctx context.Context, path string, v any) error {
-	return writeStateLocked(ctx, path, v, "")
+	return writeStateLocked(ctx, path, v, "", fslock.Options{})
 }
 
 // writeStateLocked stages and fsyncs before taking the optional publication lock.
-func writeStateLocked(ctx context.Context, path string, v any, lockPath string) (err error) {
+func writeStateLocked(ctx context.Context, path string, v any, lockPath string, lockOptions fslock.Options) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -138,7 +138,7 @@ func writeStateLocked(ctx context.Context, path string, v any, lockPath string) 
 	_, werr := f.Write(raw)
 	err = errors.Join(werr, f.Sync(), f.Close())
 	if err == nil && lockPath != "" {
-		lock, lockErr := fslock.Acquire(ctx, lockPath, fslock.Options{})
+		lock, lockErr := fslock.Acquire(ctx, lockPath, lockOptions)
 		if lockErr != nil {
 			return lockErr
 		}
