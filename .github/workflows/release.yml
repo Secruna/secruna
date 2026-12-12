@@ -281,7 +281,7 @@ jobs:
   build-sign:
     name: build-sign
     needs: [self-scan, required-tests, claims, platforms, sarif-fresh]
-    uses: Secruna/release-workflows/.github/workflows/build-sign.yml@bb2145bee7f8450b79f6eea25d8a0e72086ccefa # v1.0.0
+    uses: Secruna/release-workflows/.github/workflows/build-sign.yml@568618db4799c3a41bd37827baf38d784466b2f1 # v1.0.1
     permissions:
       contents: write # the draft release and its assets
       packages: write # public mode: the images in GHCR
