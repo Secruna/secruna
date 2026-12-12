@@ -117,6 +117,30 @@ func (f fixture) options() Options {
 
 func (f fixture) manifestPath() string { return filepath.Join(f.home, "state", "applied.json") }
 
+// A system install cannot suppress the user's ACL by sharing its transaction.
+func TestApplyRefusesMixedSystemScope(t *testing.T) {
+	f := newFixture(t)
+	userPlan := InstallPlan{
+		Client: "claude-code", Scope: "user", Mode: "enforce", ClientVersion: ClaudeFailClosedFloor,
+		Files: []FilePlan{{
+			Path: f.settings, Root: f.cfg, Format: "json", Strategy: "merge_json",
+			Elements: []Element{{Path: []string{"requiredMinimumVersion"}, Value: json.RawMessage(`"2.1.295"`)}},
+		}},
+	}
+	systemPlan := userPlan
+	systemPlan.Scope = "system"
+	before := fileState(t, f.dir)
+	for _, plans := range [][]InstallPlan{{userPlan, systemPlan}, {systemPlan, userPlan}} {
+		_, err := Apply(t.Context(), f.options(), plans)
+		if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "mixed system and user scopes") {
+			t.Errorf("mixed scopes: %v; want refusal before writing", err)
+		}
+		if diff := cmp.Diff(before, fileState(t, f.dir)); diff != "" {
+			t.Errorf("mixed scopes wrote files (-before +after):\n%s", diff)
+		}
+	}
+}
+
 // fileState is the content hash and mtime of every regular file under a directory.
 func fileState(t *testing.T, root string) map[string]string {
 	t.Helper()

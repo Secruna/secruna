@@ -86,26 +86,15 @@ type guardApplyFlags struct {
 	dryRun, yes, failOpen, emitFragment bool
 }
 
-// systemKey is the context key of the identity and root prefix that the package's tests inject (withSystem).
+// systemKey is the context key of the identity and root prefix that the package's tests inject.
 type systemKey struct{}
 
 type systemSeam struct {
-	id   apply.Identity
-	root string // prefix of every system path; "" on a real machine
-}
-
-// withSystem returns ctx carrying id and root in place of this process's identity and the real system paths. Only
-// the package's tests call it, through an export_test file; the key is unexported.
-func withSystem(ctx context.Context, id apply.Identity, root string) context.Context {
-	return context.WithValue(ctx, systemKey{}, systemSeam{id, root})
-}
-
-// systemOf returns the injected identity of ctx, or this process's with the caller's environment.
-func systemOf(ctx context.Context, who caller) systemSeam {
-	if s, ok := ctx.Value(systemKey{}).(systemSeam); ok {
-		return s
-	}
-	return systemSeam{id: apply.ProcessIdentity(who.in.Getenv)}
+	id    apply.Identity
+	root  string // prefix of every system path; "" on a real machine
+	chown func(string, int, int) error
+	now   func() time.Time
+	newID func() string
 }
 
 // guardApply runs guard-runtime §11.1 steps 1-4 and calls apply.Apply, or apply.System for --scope system. Every
@@ -120,9 +109,13 @@ func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (st
 		return "", errors.New("--emit-fragment needs --scope system")
 	}
 	home, goos, stateHome := secrunaHome(), runtime.GOOS, ""
+	now, installID := time.Now, newInstallID
 	var sys *apply.SystemOptions
 	if f.scope == "system" {
-		s := systemOf(ctx, who)
+		s, ok := ctx.Value(systemKey{}).(systemSeam)
+		if !ok {
+			s.id = apply.ProcessIdentity(who.in.Getenv)
+		}
 		if err := apply.RequireAdmin(s.id); err != nil {
 			return "", err
 		}
@@ -133,7 +126,13 @@ func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (st
 		home, goos, stateHome = h.Dir, s.id.GOOS, apply.SystemStateRoot(s.id.GOOS)
 		managed := apply.DefaultManagedEnv(goos, "", "", "", "")
 		managed.Root = s.root
-		sys = &apply.SystemOptions{Identity: s.id, Root: s.root, EmitFragment: f.emitFragment, Managed: managed}
+		sys = &apply.SystemOptions{Identity: s.id, Root: s.root, EmitFragment: f.emitFragment, Managed: managed, Chown: s.chown}
+		if s.now != nil {
+			now = s.now
+		}
+		if s.newID != nil {
+			installID = s.newID
+		}
 	}
 	stateHome = cmp.Or(stateHome, home)
 	var term io.ReadWriteCloser
@@ -183,7 +182,7 @@ func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (st
 	version := cmp.Or(b.Version, "0.0.0-dev")
 	opt := apply.Options{
 		Home: home, DryRun: f.dryRun, AllowFailOpen: f.failOpen, Binary: bin, StateHome: stateHome, Version: version,
-		Now: time.Now, NewID: newInstallID, Redact: secrets.Redact,
+		Now: now, NewID: installID, Redact: secrets.Redact,
 	}
 	if sys == nil { // A system apply does not log yet: root would create the invoking user's event files.
 		opt.Log = func(ctx context.Context, a event.Applied) error { // §11.1 step 11; guard.applied carries the chain id

@@ -107,6 +107,10 @@ func Apply(ctx context.Context, opt Options, plans []InstallPlan) (Result, error
 	if !filepath.IsAbs(opt.Home) || opt.Now == nil || opt.NewID == nil || len(plans) == 0 || opt.DryRun && opt.Redact == nil {
 		return Result{}, fmt.Errorf("%w: incomplete apply input", ErrRefused)
 	}
+	systemScope := plans[0].Scope == "system"
+	if slices.ContainsFunc(plans, func(p InstallPlan) bool { return (p.Scope == "system") != systemScope }) {
+		return Result{}, fmt.Errorf("%w: mixed system and user scopes need separate transactions", ErrRefused)
+	}
 	for _, p := range plans {
 		if err := checkFloor(p, opt.AllowFailOpen, opt.DryRun); err != nil {
 			return Result{}, err
@@ -127,7 +131,7 @@ func Apply(ctx context.Context, opt Options, plans []InstallPlan) (Result, error
 		}
 		// SECRUNA_HOME of a user: on Windows an ACL for the user alone (§16). The system state
 		// directory of System keeps its own, world-readable rights (B.11).
-		if !slices.ContainsFunc(plans, func(p InstallPlan) bool { return p.Scope == "system" }) {
+		if !systemScope {
 			restrict := opt.restrict
 			if restrict == nil {
 				restrict = restrictToUser

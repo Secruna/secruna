@@ -6,6 +6,7 @@ package cli_test
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -59,6 +60,81 @@ func TestGuardApplySystemScopeNeedsAdmin(t *testing.T) {
 	}
 	if got := tree(t, sysroot); len(got) != 0 {
 		t.Errorf("a refused system apply wrote system files: %v", got)
+	}
+}
+
+// TestGuardApplySystemScopeInstall exercises the command through the system
+// transaction, including managed precedence (B.10) and the system manifest (B.11).
+func TestGuardApplySystemScopeInstall(t *testing.T) {
+	for _, discarded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("discarded=%t", discarded), func(t *testing.T) {
+			dir, _ := guardHome(t, "enforce", "2.1.327")
+			sysroot := t.TempDir()
+			managed := filepath.Join(sysroot, "etc", "claude-code")
+			if discarded {
+				remote := filepath.Join(sysroot, dir, "home", ".claude", "remote-settings.json")
+				if err := os.MkdirAll(filepath.Dir(remote), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(remote, []byte(`{"permissions":{"deny":["Bash(*)"]}}`), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, systemBefore := tree(t, dir), tree(t, sysroot)
+			code, out, errs := guardApplySystem(t, dir, sysroot, 0, "--scope", "system", "--yes")
+			if diff := cmp.Diff(before, tree(t, dir)); diff != "" {
+				t.Errorf("system apply changed user configuration or state (-before +after):\n%s", diff)
+			}
+			if discarded {
+				if code != cli.ExitUsage || out != "" || !strings.Contains(errs, apply.GapDiscarded) {
+					t.Fatalf("exit %d, stdout %q, stderr %q; want managed precedence refusal", code, out, errs)
+				}
+				if diff := cmp.Diff(systemBefore, tree(t, sysroot)); diff != "" {
+					t.Errorf("refused install wrote system files (-before +after):\n%s", diff)
+				}
+				return
+			}
+			if code != cli.ExitOK || errs != "" {
+				t.Fatalf("exit %d; stderr:\n%s", code, errs)
+			}
+			drop := filepath.Join(managed, "managed-settings.d", "50-secruna.json")
+			data, err := os.ReadFile(drop)
+			if err != nil || !json.Valid(data) || !bytes.Contains(data, []byte(`"/var/lib/secruna"`)) {
+				t.Fatalf("managed drop-in missing or invalid: %s, %v", data, err)
+			}
+			manifest := filepath.Join(sysroot, "etc", "secruna", "applied.json")
+			data, err = os.ReadFile(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var m apply.Manifest
+			if err := json.Unmarshal(data, &m); err != nil {
+				t.Fatal(err)
+			}
+			if m.Schema != apply.ManifestSchema || m.StateHome != "/var/lib/secruna" || len(m.Installs) != 1 {
+				t.Fatalf("unexpected system manifest: %+v", m)
+			}
+			i := m.Installs[0]
+			if i.Scope != "system" || len(i.Files) != 1 || i.Files[0].Path != drop {
+				t.Errorf("unexpected system install: %+v", i)
+			}
+			if m.UpdatedAt != "2026-11-22T14:30:58.000Z" || i.InstallID != "ins_01m81tnknme00r000000000001" {
+				t.Error("system install did not use the injected clock and identifier")
+			}
+			for _, p := range []string{drop, manifest} {
+				info, err := os.Stat(p)
+				if err != nil || info.Mode().Perm() != 0o644 {
+					t.Errorf("system file mode: %v, %v; want 0644", info, err)
+				}
+			}
+			users, err := os.Stat(filepath.Join(sysroot, "var", "lib", "secruna", "users"))
+			if err != nil || !users.IsDir() || users.Mode().Perm() != 0o733 || users.Mode()&os.ModeSticky == 0 {
+				t.Errorf("users directory: %v, %v; want mode 1733", users, err)
+			}
+			if !strings.Contains(out, "System manifest: /etc/secruna/applied.json") {
+				t.Errorf("system apply output lacks the manifest: %s", out)
+			}
+		})
 	}
 }
 
