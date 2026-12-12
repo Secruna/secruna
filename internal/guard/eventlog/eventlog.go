@@ -160,13 +160,15 @@ func (l *Log) Append(ctx context.Context, rec event.Record) error {
 		return err
 	}
 
+	fl := l.preflush(p.file)
+
 	lk, err := fslock.Acquire(ctx, l.path(eventsDir, lockFile), l.cfg.Lock)
 	if err != nil {
 		return notWritable("lock", err)
 	}
 
 	start := time.Now()
-	f, err := l.appendLocked(p)
+	f, err := l.appendLocked(p, fl)
 
 	if rerr := lk.Release(); rerr != nil && err == nil {
 		err = notWritable("unlock", rerr)
@@ -195,8 +197,47 @@ func (l *Log) Append(ctx context.Context, rec event.Record) error {
 	return err
 }
 
+// flushed is a daily file fsynced before the lock was taken, with its size before that fsync.
+type flushed struct {
+	file string
+	size int64
+}
+
+// preflush fsyncs the head's daily file without the lock when recFile starts a later day, so
+// that the fsync of §8.5 step 3 under the lock finds nothing left to flush and is skipped. The
+// head is read without the lock: it is only ever replaced by rename. Any failure returns the zero
+// value, and the fsync then runs under the lock as before.
+func (l *Log) preflush(recFile string) flushed {
+	b, err := os.ReadFile(l.path(stateDir, headFile))
+
+	var h head
+	if err != nil || json.Unmarshal(b, &h) != nil || recFile <= h.File {
+		return flushed{}
+	}
+
+	if name, err := dayFile(h.File); err != nil || name != h.File {
+		return flushed{}
+	}
+
+	f, err := os.OpenFile(l.path(eventsDir, h.File), os.O_RDWR, 0)
+	if err != nil {
+		return flushed{}
+	}
+
+	info, err := f.Stat() // before the fsync: every byte of this size is flushed by it
+	if err == nil {
+		err = l.sync(f)
+	}
+
+	if err = errors.Join(err, f.Close()); err != nil {
+		return flushed{}
+	}
+
+	return flushed{file: h.File, size: info.Size()}
+}
+
 // appendLocked finds the head under the lock, writes recovery records, then rec; it returns rec's file.
-func (l *Log) appendLocked(rec prepared) (*os.File, error) {
+func (l *Log) appendLocked(rec prepared, fl flushed) (*os.File, error) {
 	h, pending, err := l.currentHead(rec.file)
 	if err != nil {
 		return nil, err
@@ -209,7 +250,7 @@ func (l *Log) appendLocked(rec prepared) (*os.File, error) {
 		if perr != nil {
 			return nil, perr
 		}
-		if h, f, err = l.write(h, prepared); err != nil {
+		if h, f, err = l.write(h, prepared, fl); err != nil {
 			return nil, err
 		}
 
@@ -218,7 +259,7 @@ func (l *Log) appendLocked(rec prepared) (*os.File, error) {
 		}
 	}
 
-	_, f, err := l.write(h, rec)
+	_, f, err := l.write(h, rec, fl)
 
 	return f, err
 }
@@ -267,7 +308,9 @@ func (l *Log) currentHead(recFile string) (head, []event.Record, error) {
 }
 
 // write seals rec after h, appends it to its daily file with one write and replaces the head.
-func (l *Log) write(h head, p prepared) (head, *os.File, error) {
+// At a day change it fsyncs the previous file, unless fl shows that file already flushed at the
+// head's size, i.e. no writer appended to it since.
+func (l *Log) write(h head, p prepared, fl flushed) (head, *os.File, error) {
 	file := p.file
 
 	if h.File != "" && file <= h.File {
@@ -275,7 +318,7 @@ func (l *Log) write(h head, p prepared) (head, *os.File, error) {
 	}
 
 	if file != h.File {
-		if h.File != "" {
+		if h.File != "" && (fl.file != h.File || fl.size != h.OffsetEnd) {
 			if err := l.syncFile(h.File); err != nil {
 				return h, nil, err
 			}
@@ -343,7 +386,7 @@ func (l *Log) writeLine(f *os.File, full []byte) error {
 	return err
 }
 
-// syncFile fsyncs a daily file: the only fsync under the lock, once per day change.
+// syncFile fsyncs a daily file: the only fsync under the lock, at a day change when preflush did not cover it.
 func (l *Log) syncFile(name string) error {
 	f, err := os.OpenFile(l.path(eventsDir, name), os.O_RDWR, 0)
 	if err == nil {

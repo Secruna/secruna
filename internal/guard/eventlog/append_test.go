@@ -257,6 +257,62 @@ func TestAppendDayChange(t *testing.T) {
 	verifyIntact(t, home, 3)
 }
 
+// TestAppendDayChangeFlushesOutsideLock: at a day change the previous daily file is fsynced
+// before the lock is taken, so the lock is not held for flushing a day of records (NFR-3.5).
+// Only when another writer appended to that file after the flush does the fsync under the lock
+// (§8.5 step 3) run again, so no record of the old day is left unflushed.
+func TestAppendDayChangeFlushesOutsideLock(t *testing.T) {
+	t.Parallel()
+
+	for _, interleaved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("interleaved=%t", interleaved), func(t *testing.T) {
+			t.Parallel()
+
+			home := t.TempDir()
+			clk := &testClock{now: day(24)}
+			l := openLog(t, home, clk, nil)
+			other := openLog(t, home, clk, nil)
+
+			mustAppend(t, l, clk, day(24), "test.a")
+
+			var locked []bool
+
+			l.sync = func(*os.File) error {
+				lk, err := fslock.Acquire(t.Context(), filepath.Join(home, "events", ".lock"),
+					fslock.Options{Budget: time.Nanosecond, Sleep: func(time.Duration) {}})
+				if err == nil {
+					_ = lk.Release()
+				}
+
+				locked = append(locked, err != nil)
+				if interleaved && len(locked) == 1 {
+					mustAppend(t, other, clk, day(24), "test.b") // lands after the flush
+				}
+
+				return nil
+			}
+
+			mustAppend(t, l, clk, day(25), "test.c")
+
+			want := []bool{false}
+			if interleaved {
+				want = []bool{false, true}
+			}
+
+			if !slices.Equal(locked, want) {
+				t.Errorf("fsyncs under the lock = %v, want %v", locked, want)
+			}
+
+			records := 2
+			if interleaved {
+				records = 3
+			}
+
+			verifyIntact(t, home, records)
+		})
+	}
+}
+
 // TestAppendDurabilityStrict: with log.durability strict every append fsyncs the log file, after
 // the lock is released; without it no append fsyncs.
 func TestAppendDurabilityStrict(t *testing.T) {

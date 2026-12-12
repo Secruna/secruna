@@ -4,12 +4,17 @@
 package hook
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/internal/platform/fslock"
 )
 
 func TestDedupWindowAndAnswer(t *testing.T) {
@@ -41,6 +46,57 @@ func TestDedupWindowAndAnswer(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestDedupSaveWritesOutsideLogLock: the duplicate record is written and fsynced before the
+// event-log lock is taken, and only renamed under it, so the shared lock is never held for an
+// fsync (NFR-3.5). While another writer holds the lock, the complete temporary file must exist.
+func TestDedupSaveWritesOutsideLogLock(t *testing.T) {
+	now := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "events"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := fslock.Acquire(t.Context(), filepath.Join(home, "events", ".lock"), fslock.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := dedupKey("claude-code", "call-1", "PreToolUse", "", "")
+	rec := dedupRecord{CreatedAt: now, Result: Result{Outcome: Deny, Resolution: ResolutionNone, Message: "blocked"}, RuleID: "default/other", EventID: "evt_00000000000000000000000001"}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- saveDedup(t.Context(), home, key, rec) }()
+	staged := false
+	for !staged {
+		select {
+		case err := <-done:
+			_ = lock.Release()
+			t.Fatalf("saveDedup returned %v before writing its temporary file outside the held log lock", err)
+		default:
+		}
+		entries, _ := os.ReadDir(filepath.Join(home, "state", "dedup"))
+		for _, e := range entries {
+			if info, err := e.Info(); err == nil && strings.HasPrefix(e.Name(), ".tmp-") && info.Size() == int64(len(raw)) {
+				staged = true
+			}
+		}
+		runtime.Gosched()
+	}
+	if _, err := os.Stat(filepath.Join(home, "state", "dedup", key)); !os.IsNotExist(err) {
+		t.Errorf("the record was published while the log lock was held: %v", err)
+	}
+	if err := lock.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, hit, err := loadDedup(t.Context(), home, key, now); err != nil || !hit {
+		t.Fatalf("hit=%v err=%v after the lock was released", hit, err)
 	}
 }
 

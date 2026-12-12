@@ -217,7 +217,13 @@ func TestMaintenanceLockUnavailable(t *testing.T) {
 			}
 			maintenance(newWriteGate(t.Context()), home, log, envelope, func() time.Time { return *stamp }, true)
 			errs := recordsOfType(pipelineRecords(t, home), "guard.error")
-			if len(errs) != 2 || errs[1]["error"].(map[string]any)["code"] != "maintenance.lock_unavailable" {
+			// A lock held by another hook is skipped silently: that holder does the work, and parallel
+			// hooks that fall due together must not add one record each. A lock that cannot be taken
+			// for another reason stays visible.
+			if held && len(errs) != 1 {
+				t.Errorf("a contended maintenance lock added records: %v", errs)
+			}
+			if !held && (len(errs) != 2 || errs[1]["error"].(map[string]any)["code"] != "maintenance.lock_unavailable") {
 				t.Errorf("lock refusal went unreported: %v", errs)
 			}
 			if _, err := os.Stat(filepath.Join(home, "state", "tamper.json")); !os.IsNotExist(err) {

@@ -55,8 +55,11 @@ type LookupResult struct {
 	FailureKind   string
 }
 
-// Lookup reads, hashes and resolves the sources under an exclusive, bounded lock.
-// A failed read, write, event append or fallback returns an error and no policy.
+// Lookup reads and hashes the sources and resolves them. A hit on the most recent index entry
+// that is already the context's last good policy reads only atomically replaced files and takes
+// no lock (guard-runtime §2.3 steps 1-3); a miss, a corrupt entry or an index reorder runs under
+// an exclusive, bounded lock. A failed read, write, event append or fallback returns an error
+// and no policy.
 func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResult, err error) {
 	if c.Now == nil || c.Emit == nil || c.Builtin == nil || c.Builtin.Layer != policy.LayerBuiltin ||
 		!filepath.IsAbs(c.Home) || !filepath.IsAbs(repo.Root) || c.Version == "" || len(c.Version) > 256 || len(repo.Remote) > 4096 {
@@ -64,6 +67,15 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 	}
 	if err := ctx.Err(); err != nil {
 		return result, fmt.Errorf("%w: %w", ErrInput, err)
+	}
+	in, err := c.inputs(ctx, repo)
+	if err != nil {
+		return result, err
+	}
+	result.InputsDigest = in.digest
+	if compiled := c.warmHit(ctx, in.digest, contextKey(repo)); compiled != nil {
+		result.Policy, result.Hit = compiled, true
+		return result, nil
 	}
 	dir := filepath.Join(c.Home, "state", "compiled")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -79,11 +91,30 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 			err = ErrCache
 		}
 	}()
-	in, err := c.inputs(ctx, repo)
-	if err != nil {
-		return result, err
+	return c.lookupLocked(ctx, repo, in, result)
+}
+
+// warmHit returns the cached policy of digest without the lock when the index needs no change:
+// the entry is the most recent one and the context's last good. Any doubt returns nil, and the
+// caller retries under the lock, which detects and repairs corruption.
+func (c *Cache) warmHit(ctx context.Context, digest, key string) *policy.Compiled {
+	idx, corrupt, err := c.loadIndex(ctx)
+	if err != nil || corrupt || len(idx.Entries) == 0 {
+		return nil
 	}
-	result.InputsDigest = in.digest
+	entry := idx.Entries[len(idx.Entries)-1]
+	if entry.InputsDigest != digest || idx.LastGood[key] != entry.PolicyHash {
+		return nil
+	}
+	compiled, err := c.loadPolicy(ctx, entry)
+	if err != nil {
+		return nil
+	}
+	compiled.InputsDigest = digest
+	return compiled
+}
+
+func (c *Cache) lookupLocked(ctx context.Context, repo Repository, in localInputs, result LookupResult) (LookupResult, error) {
 	idx, corrupt, err := c.loadIndex(ctx)
 	if err != nil {
 		return result, err

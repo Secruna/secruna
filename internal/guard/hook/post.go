@@ -88,6 +88,11 @@ func maintenance(gate *writeGate, home string, log *eventlog.Log, envelope func(
 		return gate.write(func(ctx context.Context) error { return log.Append(ctx, rec) })
 	}
 	lock, err := fslock.Acquire(ctx, filepath.Join(home, "state", "maintenance.lock"), fslock.Options{Budget: time.Nanosecond, Sleep: func(time.Duration) {}})
+	if errors.Is(err, fslock.ErrTimeout) {
+		// Another hook holds the lock and does the work. Parallel hooks that fall due together
+		// must not each add a record.
+		return
+	}
 	if err != nil {
 		if rec, err := event.NewError(envelope(), schema.EventError{Code: "maintenance.lock_unavailable"}); err == nil {
 			_ = appendRecord(rec)

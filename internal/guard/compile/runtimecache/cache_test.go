@@ -408,6 +408,42 @@ func TestCacheFailurePaths(t *testing.T) {
 	}
 }
 
+// TestCacheWarmHitWithoutLock: a hit on a warm cache reads only atomically replaced files and so
+// takes no lock (guard-runtime §2.3 steps 1-3). Parallel hooks must not fail closed because another
+// process holds state/compiled/.lock; a miss and an index reorder still need it.
+func TestCacheWarmHitWithoutLock(t *testing.T) {
+	c, repo, _ := fixture(t)
+	path := filepath.Join(c.Home, "policy.yaml")
+	writePolicy(t, path, document("ask"))
+	lookup(t, c, repo)
+	writePolicy(t, path, document("blocked"))
+	first := lookup(t, c, repo)
+	lock, err := fslock.Acquire(t.Context(), filepath.Join(c.Home, "state", "compiled", ".lock"), fslock.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := lock.Release(); err != nil {
+			t.Error(err)
+		}
+	})
+	c.LockOptions = fslock.Options{Budget: time.Nanosecond, Sleep: func(time.Duration) {}}
+	for range 3 {
+		r, err := c.Lookup(t.Context(), repo)
+		if err != nil || !r.Hit || r.InputsDigest != first.InputsDigest || decision(t, r.Policy) != policy.DecisionBlocked {
+			t.Fatalf("warm hit while the cache lock was held: %+v, %v", r, err)
+		}
+	}
+	writePolicy(t, path, document("ask")) // cached, but not the most recent entry
+	if r, err := c.Lookup(t.Context(), repo); !errors.Is(err, ErrCache) || r.Policy != nil {
+		t.Fatalf("a hit that reorders the index ran without the lock: %+v, %v", r, err)
+	}
+	writePolicy(t, path, document("auto"))
+	if r, err := c.Lookup(t.Context(), repo); !errors.Is(err, ErrCache) || r.Policy != nil {
+		t.Fatalf("a miss ran without the lock: %+v, %v", r, err)
+	}
+}
+
 func TestCacheSharedFileAndLocalContexts(t *testing.T) {
 	c, repo, _ := fixture(t)
 	repo.Remote = ""

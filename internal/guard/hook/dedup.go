@@ -51,15 +51,26 @@ func loadDedup(ctx context.Context, home, key string, now time.Time) (dedupRecor
 
 // The per-key lock held by the pipeline serialises duplicate processes through evaluation
 // and append; publication is separately protected by the shared event-log lock (§4 rule 6).
+// The record is written and fsynced before that lock is taken; only the rename runs under it,
+// so the shared lock is never held for an fsync (NFR-3.5).
 func saveDedup(ctx context.Context, home, key string, rec dedupRecord) error {
 	if key == "" {
 		return nil
 	}
+	path := filepath.Join(home, "state", "dedup", key)
+	tmp, err := stageState(ctx, path, rec)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp) }()
 	lock, err := fslock.Acquire(ctx, filepath.Join(home, "events", ".lock"), fslock.Options{})
 	if err != nil {
 		return err
 	}
-	err = writeState(ctx, filepath.Join(home, "state", "dedup", key), rec)
+	err = os.Rename(tmp, path)
+	if err != nil {
+		err = errors.New("state not writable")
+	}
 	return errors.Join(err, lock.Release())
 }
 
@@ -118,28 +129,38 @@ func readState(ctx context.Context, path string, v any) (bool, error) {
 }
 
 func writeState(ctx context.Context, path string, v any) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	raw, err := json.Marshal(v)
+	tmp, err := stageState(ctx, path, v)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return errors.New("state not writable")
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-")
-	if err != nil {
-		return errors.New("state not writable")
-	}
-	defer func() { _ = os.Remove(f.Name()) }()
-	_, werr := f.Write(raw)
-	err = errors.Join(werr, f.Sync(), f.Close())
-	if err == nil {
-		err = os.Rename(f.Name(), path)
-	}
-	if err != nil {
+	defer func() { _ = os.Remove(tmp) }()
+	if err := os.Rename(tmp, path); err != nil {
 		return errors.New("state not writable")
 	}
 	return nil
+}
+
+// stageState writes v as JSON to a fsynced temporary file beside path and returns its name; the
+// caller renames it over path and removes it when the rename did not happen.
+func stageState(ctx context.Context, path string, v any) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", errors.New("state not writable")
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-")
+	if err != nil {
+		return "", errors.New("state not writable")
+	}
+	_, werr := f.Write(raw)
+	if err := errors.Join(werr, f.Sync(), f.Close()); err != nil {
+		_ = os.Remove(f.Name())
+		return "", errors.New("state not writable")
+	}
+	return f.Name(), nil
 }
