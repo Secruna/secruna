@@ -61,7 +61,7 @@ jobs:
   build-sign:
     name: build-sign
     needs: [pin]
-    uses: Secruna/secruna/.github/workflows/build-sign.yml@03e227d593eb4589bea6914c56d90ceef0a036b7 # rehearsal signer: branch release-workflows
+    uses: Secruna/secruna/.github/workflows/build-sign.yml@bb8550f12838cc70e8705d9c304ff70f31bbfb9b # rehearsal signer: branch release-workflows
     # GitHub refuses to start a called job that asks for more than the caller grants, so the caller
     # grants what the release job declares; W16 holds every step that could use it to dry-run: false.
     permissions:

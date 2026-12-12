@@ -1,7 +1,7 @@
 # Release rehearsal: the signer is the reusable workflow
 
 Status: **not run.** This file holds the commands of the rehearsal and no evidence yet. The rehearsal needs the
-repository `Secruna/release-workflows`, which does not exist yet, and a person who may push a signed tag and approve
+repository `Secruna/release-workflows` (created for v0.1.2, tag `v1.0.0`) and a person who may push a signed tag and approve
 the environment `release`.
 
 The rehearsal shows, on the files of a pre-release, that the certificate identity of the release signature is the

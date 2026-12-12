@@ -5,7 +5,8 @@ of their MCP servers and of GitHub Actions workflows, and reports settings that 
 needs. It reads configuration at rest and does not observe what an agent does when it runs. What it cannot see is listed in [What Scan cannot see](limits.md); every rule has a page under
 [rules](rules/README.md).
 
-Status: pre-alpha. No release exists yet; build the binary from this repository (`make build`) to try it.
+Status: pre-alpha. Released from v0.1.1 on; the [README](../../README.md#quick-start) shows how to install a release,
+or build the binary from this repository (`make build`).
 
 ## Execution, redaction and repeatability
 

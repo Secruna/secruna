@@ -54,8 +54,9 @@
 #   --certificate-github-workflow-repository Secruna/secruna
 #   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 # Fulcio writes the organisation's real name (Secruna) and cosign compares it case-sensitively.
-# STATUS: no release has used it; the repository Secruna/release-workflows does not exist yet. A
-# rehearsal calls it from the branch release-workflows of Secruna/secruna (release-rehearsal.yml).
+# STATUS: copied to the repository Secruna/release-workflows (tag v1.0.0, which release.yml pins by
+# commit); no release has used it yet. A rehearsal calls it from the branch release-workflows of
+# Secruna/secruna (release-rehearsal.yml).
 name: build-sign
 
 on:
@@ -194,6 +195,8 @@ jobs:
       contents: read
     env:
       GOTOOLCHAIN: local
+      # The pushed tag, not the newest tag on the commit (an rc and its final share one); a rehearsal's local tag.
+      GORELEASER_CURRENT_TAG: ${{ inputs.dry-run && format('v0.0.0-rehearsal.{0}', github.run_id) || github.ref_name }}
     outputs:
       sums: ${{ steps.sums.outputs.sums }}
       snapshot-sums: ${{ steps.snapshot-sums.outputs.sums }}
@@ -283,6 +286,8 @@ jobs:
       contents: read
     env:
       GOTOOLCHAIN: local
+      # The pushed tag, not the newest tag on the commit (an rc and its final share one); a rehearsal's local tag.
+      GORELEASER_CURRENT_TAG: ${{ inputs.dry-run && format('v0.0.0-rehearsal.{0}', github.run_id) || github.ref_name }}
     outputs:
       sums: ${{ steps.sums.outputs.sums }}
     steps:
@@ -361,6 +366,8 @@ jobs:
       contents: read
     env:
       GOTOOLCHAIN: local
+      # The pushed tag, not the newest tag on the commit (an rc and its final share one); a rehearsal's local tag.
+      GORELEASER_CURRENT_TAG: ${{ inputs.dry-run && format('v0.0.0-rehearsal.{0}', github.run_id) || github.ref_name }}
       COSIGN_PASSWORD: ""
       SYFT_CHECK_FOR_APP_UPDATE: "false"
     steps:
@@ -445,6 +452,8 @@ jobs:
       attestations: write # public mode: the build-provenance attestation (actions/attest); this job only
     env:
       GOTOOLCHAIN: local
+      # The pushed tag, not the newest tag on the commit (an rc and its final share one); a rehearsal's local tag.
+      GORELEASER_CURRENT_TAG: ${{ inputs.dry-run && format('v0.0.0-rehearsal.{0}', github.run_id) || github.ref_name }}
       SYFT_CHECK_FOR_APP_UPDATE: "false"
     steps:
       - name: The environment release and the repository resolve RELEASE_MODE alike

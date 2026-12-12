@@ -2,9 +2,9 @@
 
 Control plane for AI coding agents: see what they can do, decide what they may do, prove what they did.
 
-> **Status: pre-alpha.** Nothing has been released. Scan v0.1 is being prepared: `secruna scan` works when built
-> from this repository, but its rules and output may still change. Guard, Control and Evidence are not ready for
-> use. The installation commands below apply from the first release; until then, build from source.
+> **Status: pre-alpha.** Scan v0.1 is released: the [releases](https://github.com/Secruna/secruna/releases) carry the
+> signed archives, and the channels below install them. Its rules and output may still change between versions.
+> Guard, Control and Evidence are not ready for use.
 
 ## Scan: what it is and what it is not
 
@@ -36,7 +36,7 @@ installation and scan take 300 seconds or more; it has not yet run on a hosted r
 
 <!-- quick-start:begin -->
 ```sh
-VERSION=0.1.1
+VERSION=0.1.2
 curl -fsSLO https://github.com/secruna/secruna/releases/download/v${VERSION}/install-ci.sh
 sh install-ci.sh
 ./.secruna/bin/secruna version
@@ -63,7 +63,8 @@ Windows (x86_64): run the same commands in Git Bash, then `./.secruna/bin/secrun
 | GitHub Action | `uses: secruna/scan-action@<commit>` | [integrations/scan-action](integrations/scan-action/README.md) |
 | From source | `make build`, then `dist/secruna` | Needs the tools of "Working on the code" below |
 
-None of these channels has published a release yet. A container image of `secruna` is planned and not built yet.
+Every channel above carries the releases from v0.1.1 on. Each release also publishes the container image
+`ghcr.io/secruna/secruna:<version>`, which the MCP registry entry runs.
 
 ## Verifying a release
 
@@ -91,8 +92,9 @@ before `sh install-ci.sh` with the first command, naming `install-ci.sh.sigstore
 of the two `checksums.txt` files. The identity in the first and the third command is the workflow file of
 the separate repository `Secruna/release-workflows`, run for this repository, and not a workflow of this
 repository: the identity `release.yml@refs/tags/<tag>` of earlier drafts of this page is no longer the signer. The
-commands accept that file at any commit; they do not check that the commit which signed is a reviewed one. Status: the repository `Secruna/release-workflows` does not exist yet, no release has been built
-this way, and these commands have not been run against a release.
+commands accept that file at any commit; they do not check that the commit which signed is a reviewed one. The first
+release signed this way is v0.1.2; v0.1.1 was signed by `.github/workflows/release.yml` of this repository at its
+tag, and the README of the tag `v0.1.1` holds the commands for it.
 
 ## The products
 
