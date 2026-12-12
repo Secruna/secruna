@@ -134,6 +134,48 @@ func TestReleaseEgressFollowsTheModeAndAllowsTheSigningHosts(t *testing.T) {
 	}
 }
 
+// Every job that verifies a provenance attestation allows all of its hosts in
+// the list of the mode it runs in; a missing one fails after the archives are
+// signed (v0.1.2-rc.1: the bundle storage was blocked).
+func TestProvenanceVerifyReachesItsHosts(t *testing.T) {
+	t.Parallel()
+
+	// The Sigstore and GitHub TUF trust roots, the attestation list and GitHub's bundle storage.
+	attestationHosts := []string{"api.github.com:443", "tuf-repo-cdn.sigstore.dev:443", "tuf-repo.github.com:443", "tmaproduction.blob.core.windows.net:443"}
+	w := releaseModeWorkflow(t)
+	jobs := 0
+
+	for id, job := range w.Jobs {
+		verifies := false
+
+		for _, step := range job.Steps {
+			if strings.Contains(step.Run, "gh attestation verify") {
+				verifies = true
+			}
+		}
+
+		if !verifies {
+			continue
+		}
+
+		jobs++
+		public, _, _ := egressLists(t, job)
+
+		for _, list := range public {
+			hosts := strings.Fields(list)
+			for _, host := range attestationHosts {
+				if !slices.Contains(hosts, host) {
+					t.Errorf("job %s verifies a provenance attestation without %s", id, host)
+				}
+			}
+		}
+	}
+
+	if jobs == 0 {
+		t.Fatal("no job runs gh attestation verify: the test would prove nothing")
+	}
+}
+
 // Rule W12 in the product repository: a workflow that starts only when it is
 // called and names the environment release is refused, whatever it signs. The
 // exemption holds only for a tree of reusable workflows only (the tree of
