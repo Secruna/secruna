@@ -41,10 +41,12 @@ const (
 	stepManifest, stepRestore = "manifest", "restore"
 )
 
-// FilePlan is one merge_json file of a client plan (§11.1 step 3); a symbolic link at Path must resolve inside Root (SEC-33).
+// FilePlan is one file of a client plan (§11.1 step 3); a symbolic link at Path must resolve inside Root (SEC-33).
 type FilePlan struct {
 	Path, Root, Format, Strategy string
 	Elements                     []Element
+	Data                         []byte
+	TOML                         []compile.TOMLTable
 }
 
 // InstallPlan is the compiled plan of one client at one scope; Notes are its compile report lines.
@@ -249,7 +251,7 @@ func (o *op) prepare(ctx context.Context) error {
 		}
 	}
 	if o.plan.Strategy != "merge_json" {
-		return fmt.Errorf("%w: %s: unsupported strategy", ErrRefused, o.plan.Path)
+		return o.prepareNative(ctx)
 	}
 	var priorOwned []Owned
 	if o.prior != nil {
@@ -270,6 +272,67 @@ func (o *op) prepare(ctx context.Context) error {
 		return fmt.Errorf("%w: %s: the merged file does not validate: %w", ErrRefused, o.plan.Path, err)
 	}
 	return nil
+}
+
+// prepareNative keeps TOML block ownership and refuses to replace an unowned or edited rules file.
+func (o *op) prepareNative(ctx context.Context) error {
+	o.merged = Merged{}
+	switch {
+	case o.plan.Strategy == "merge_toml" && o.plan.Format == "toml":
+		if err := validateFormat(ctx, "toml", o.orig); err != nil {
+			return fmt.Errorf("%w: invalid original TOML", ErrRefused)
+		}
+		merged, err := MergeTOML(ctx, o.plan.Path, o.orig, o.plan.TOML)
+		if err != nil {
+			return err
+		}
+		if len(merged.Conflicts) != 0 {
+			return fmt.Errorf("%w: conflicting TOML setting %s", ErrRefused, merged.Conflicts[0].Key)
+		}
+		o.next = merged.Data
+		var block strings.Builder
+		for line := range strings.Lines(string(o.next)) {
+			if strings.TrimRight(line, "\r\n") == tomlBegin || block.Len() > 0 {
+				block.WriteString(line)
+			}
+			if strings.TrimRight(line, "\r\n") == tomlEnd {
+				o.merged.Owned = append(o.merged.Owned, Owned{Kind: "block", Prior: "absent", ValueSHA256: sha256Hex([]byte(block.String()))})
+				block.Reset()
+			}
+		}
+	case o.plan.Strategy == "owned_file" && o.plan.Format == "starlark":
+		if o.exists && (o.prior == nil || o.prior.Strategy != "owned_file" || o.prior.WrittenSHA256 != "sha256:"+sha256Hex(o.orig)) {
+			return fmt.Errorf("%w: rules file is unowned or has been edited", ErrRefused)
+		}
+		if len(o.plan.Data) == 0 || len(o.plan.Data) > maxFileSize {
+			return fmt.Errorf("%w: invalid rules size", ErrRefused)
+		}
+		o.next = bytes.Clone(o.plan.Data)
+		o.merged.Owned = []Owned{{Kind: "file", Prior: "absent", ValueSHA256: sha256Hex(o.next)}}
+	default:
+		return fmt.Errorf("%w: unsupported file strategy or format", ErrRefused)
+	}
+	return nil
+}
+
+func (o *op) validateData(ctx context.Context, data []byte) error {
+	switch o.plan.Strategy {
+	case "merge_json":
+		return checkOwned(ctx, data, o.merged.Owned)
+	case "merge_toml":
+		return validateFormat(ctx, "toml", data)
+	case "owned_file":
+		if !bytes.Equal(data, o.plan.Data) {
+			return errors.New("rules differ from the compiled plan")
+		}
+		err := compile.ValidateRules(ctx, data)
+		if errors.Is(err, compile.ErrCodexAbsent) {
+			return nil
+		}
+		return err
+	default:
+		return ErrRefused
+	}
 }
 
 // validate parses bytes with the parser of the client's format (§11.1 step 7.4).
@@ -367,18 +430,76 @@ func FromClaude(p compile.ClaudePlan, c *policy.Compiled, scope, projectRoot, ve
 	return ip
 }
 
+// FromCursor adapts the shared hooks and optional CLI settings to one transaction.
+func FromCursor(p compile.CursorPlan, c *policy.Compiled, scope, projectRoot, version, root string) InstallPlan {
+	ip := clientInstall("cursor", c, scope, projectRoot, version, p.Notes)
+	ip.FailClosed = c.PolicyMode == policy.ModeEnforce
+	ip.addJSON(p.Hooks.Path, root, p.Hooks.Strategy, p.Hooks.Elements)
+	if p.CLI != nil {
+		ip.addJSON(p.CLI.Path, filepath.Dir(p.CLI.Path), p.CLI.Strategy, p.CLI.Elements)
+	}
+	ip.Native = nativeReport(compile.ReportInput{Policy: c, GeneratedAt: "-", Scope: scope, Cursor: &p, Versions: compile.ClientVersions{CursorIDE: version, CursorCLI: version}})
+	return ip
+}
+
+// FromCodex adapts hooks, owned rules and managed TOML to one transaction.
+func FromCodex(p compile.CodexPlan, c *policy.Compiled, scope, projectRoot, version, root string) InstallPlan {
+	ip := clientInstall("codex", c, scope, projectRoot, version, p.Notes)
+	ip.Notes = append(ip.Notes, "Codex has no hook fail-closed switch; a failed hook lets the call run")
+	for _, f := range p.Files {
+		if f.Strategy == "merge_json" {
+			ip.addJSON(f.Path, root, f.Strategy, f.JSON)
+			continue
+		}
+		format := "toml"
+		if f.Strategy == "owned_file" {
+			format = "starlark"
+			ip.Notes = append(ip.Notes, "rules parser validation runs during apply only when Codex is installed")
+		}
+		ip.Files = append(ip.Files, FilePlan{Path: f.Path, Root: root, Format: format, Strategy: f.Strategy, Data: f.Data, TOML: f.TOML})
+	}
+	ip.Native = nativeReport(compile.ReportInput{Policy: c, GeneratedAt: "-", Scope: scope, Codex: &p, Versions: compile.ClientVersions{Codex: version}})
+	return ip
+}
+
+func clientInstall(client string, c *policy.Compiled, scope, projectRoot, version string, notes []policy.CompileNote) InstallPlan {
+	ip := InstallPlan{Client: client, Surface: "any", Scope: scope, ProjectRoot: projectRoot, ClientVersion: version, PolicyHash: c.PolicyHash, Mode: string(c.PolicyMode), TimeoutS: 120}
+	for _, n := range notes {
+		ip.Notes = append(ip.Notes, n.RuleID+": "+n.Note)
+	}
+	return ip
+}
+
+func (ip *InstallPlan) addJSON(path, root, strategy string, elements []compile.ClaudeElement) {
+	f := FilePlan{Path: path, Root: root, Format: "json", Strategy: strategy}
+	for _, e := range elements {
+		f.Elements = append(f.Elements, Element{Path: e.Path, Value: e.Value, Append: e.Append})
+		if len(e.Path) == 2 && e.Path[0] == "hooks" {
+			ip.Events = append(ip.Events, e.Path[1])
+		}
+	}
+	ip.Files = append(ip.Files, f)
+}
+
 // reportNative lists the native settings of the compile report: one record per mapping (§11.2), named by the first
 // rule in report order that uses it; nil when the report cannot be built.
 func reportNative(p compile.ClaudePlan, c *policy.Compiled, version string) []Native {
-	r, err := compile.BuildReport(compile.ReportInput{
+	return nativeReport(compile.ReportInput{
 		Policy: c, GeneratedAt: "-", Claude: &p, Versions: compile.ClientVersions{ClaudeCode: version},
 	})
+}
+
+func nativeReport(input compile.ReportInput) []Native {
+	r, err := compile.BuildReport(input)
 	if err != nil {
 		return nil
 	}
 	var out []Native
 	for _, row := range r.Rules {
-		if e := row.PerClient.ClaudeCode; e != nil {
+		for _, e := range []*compile.Enforcement{row.PerClient.ClaudeCode, row.PerClient.CursorCLI, row.PerClient.Codex} {
+			if e == nil {
+				continue
+			}
 			for _, ns := range e.Native {
 				if !slices.ContainsFunc(out, func(n Native) bool { return n.Mapping == ns.Mapping }) {
 					out = append(out, Native{Mapping: ns.Mapping, RuleID: row.RuleID, File: ns.File, Pointer: ns.Pointer})

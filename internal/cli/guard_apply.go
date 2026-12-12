@@ -59,7 +59,7 @@ func newGuard(ctx context.Context, stdout, stderr io.Writer, b Build, code *int)
 			return nil
 		},
 	}
-	c.Flags().StringSliceVar(&f.clients, "client", []string{"claude-code"}, "Clients to install into (claude-code)")
+	c.Flags().StringSliceVar(&f.clients, "client", []string{"claude-code"}, "Clients to install into (claude-code, cursor, codex)")
 	c.Flags().StringVar(&f.scope, "scope", "user", "Scope: user, project or system (only user in this build)")
 	c.Flags().BoolVar(&f.dryRun, "dry-run", false, "Print the diff and the compile report; write nothing")
 	c.Flags().BoolVar(&f.yes, "yes", false, "Skip the typed code; only as root with standard input not a terminal")
@@ -69,6 +69,7 @@ func newGuard(ctx context.Context, stdout, stderr io.Writer, b Build, code *int)
 		newGuardValidate(ctx, stdout, stderr, b, code, false), newGuardValidate(ctx, stdout, stderr, b, code, true),
 		newGuardLog(ctx, stdout, stderr, code), newGuardReport(ctx, stdout, stderr, b, code),
 		newGuardExplain(ctx, stdout, stderr, b, code), newGuardDoctor(ctx, stdout, stderr, b, code),
+		newGuardApprove(ctx, os.Stdin, stdout, stderr, b, code),
 	}
 	for _, a := range authoring {
 		a.Hidden = true // runnable, not yet in help: PRIVACY.md lists every command help shows
@@ -87,8 +88,8 @@ type guardApplyFlags struct {
 // Except for a dry run and the unattended case of personAt, the caller check of §12.5 comes first and the typed code
 // of §10.2 confirms the summary on the controlling terminal.
 func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (string, error) {
-	if f.scope != "user" || slices.ContainsFunc(f.clients, func(c string) bool { return c != "claude-code" }) {
-		return "", errors.New("guard apply supports only --client claude-code and --scope user in this build")
+	if f.scope != "user" || len(f.clients) == 0 || slices.ContainsFunc(f.clients, func(c string) bool { return c != "claude-code" && c != "cursor" && c != "codex" }) {
+		return "", errors.New("guard apply supports --client claude-code,cursor,codex and --scope user in this build")
 	}
 	var term io.ReadWriteCloser
 	if !f.dryRun {
@@ -117,21 +118,6 @@ func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (st
 		return "", errors.New("the running binary cannot be hashed")
 	}
 	bin := apply.Binary{Path: exe, ResolvedPath: resolved, SHA256: fmt.Sprintf("sha256:%x", sha256.Sum256(data)), InstallChannel: "unknown"}
-	o := compile.ClaudeOptions{OS: runtime.GOOS, Scope: f.scope, UserHome: resolver.Home(), BinaryPath: exe, StateHome: home}
-	for _, r := range resolver.Roots() {
-		if r.Name == paths.RootClaude && r.Active {
-			o.ConfigDir = r.Dir // CLAUDE_CONFIG_DIR or ~/.claude
-		}
-	}
-	o.BuiltinScopes = builtinScopes(home, exe)
-	if o.ConfigDir != "" { // CLAUDE_CONFIG_DIR may lie outside every **/.claude/ glob of the guard scope
-		c := filepath.ToSlash(o.ConfigDir)
-		o.BuiltinScopes["guard"] = append(o.BuiltinScopes["guard"], c+"/settings.json", c+"/settings.local.json")
-	}
-	plan, err := compile.ClaudeCode(compiled, o)
-	if err != nil {
-		return "", fmt.Errorf("compile for claude-code: %w", err)
-	}
 	version := cmp.Or(b.Version, "0.0.0-dev")
 	opt := apply.Options{
 		Home: home, DryRun: f.dryRun, AllowFailOpen: f.failOpen, Binary: bin, StateHome: home, Version: version,
@@ -150,14 +136,71 @@ func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (st
 			return confirmCode(ctx, term, nil)
 		}
 	}
-	client := "" // claude --version under the scan's trusted-location rules; "" when unknown
+	clientVersions := map[string]string{}
 	for _, v := range versions.Detect(ctx, versions.Options{}).Versions {
-		if v.Client == "claude-code" {
-			client = v.Version
+		clientVersions[v.Client] = v.Version
+	}
+	plans, err := compileApplyPlans(f, compiled, resolver, home, exe, clientVersions)
+	if err != nil {
+		return "", err
+	}
+	res, err := apply.Apply(ctx, opt, plans)
+	return res.Output, err
+}
+
+// compileApplyPlans compiles each selected client once, using the discovered configuration roots.
+func compileApplyPlans(f guardApplyFlags, c *policy.Compiled, resolver *paths.Resolver, home, exe string, versions map[string]string) ([]apply.InstallPlan, error) {
+	roots := map[paths.RootName]paths.Root{}
+	var cursorDir, xdgHome string
+	for _, r := range resolver.Roots() {
+		if r.Active {
+			roots[r.Name] = r
+		}
+		if r.Name == paths.RootCursorCLI && r.Var == "CURSOR_CONFIG_DIR" {
+			cursorDir = r.Dir
+		}
+		if r.Name == paths.RootFish && r.Var == "XDG_CONFIG_HOME" {
+			xdgHome = filepath.Dir(r.Dir)
 		}
 	}
-	res, err := apply.Apply(ctx, opt, []apply.InstallPlan{apply.FromClaude(plan, compiled, f.scope, "", client, filepath.Dir(plan.Path))})
-	return res.Output, err
+	for _, d := range resolver.Diagnostics() {
+		if slices.Contains(f.clients, "codex") && d.Key == "CODEX_HOME" || slices.Contains(f.clients, "cursor") && (d.Key == "CURSOR_CONFIG_DIR" || d.Key == "XDG_CONFIG_HOME") {
+			return nil, fmt.Errorf("%s could not be resolved", d.Key)
+		}
+	}
+	clients := slices.Clone(f.clients)
+	slices.Sort(clients)
+	var plans []apply.InstallPlan
+	for _, client := range slices.Compact(clients) {
+		var plan apply.InstallPlan
+		var err error
+		switch client {
+		case "claude-code":
+			o := compile.ClaudeOptions{OS: runtime.GOOS, Scope: f.scope, UserHome: resolver.Home(), BinaryPath: exe, StateHome: home, ConfigDir: roots[paths.RootClaude].Dir, BuiltinScopes: builtinScopes(home, exe)}
+			if o.ConfigDir != "" {
+				root := filepath.ToSlash(o.ConfigDir)
+				o.BuiltinScopes["guard"] = append(o.BuiltinScopes["guard"], root+"/settings.json", root+"/settings.local.json")
+			}
+			var p compile.ClaudePlan
+			p, err = compile.ClaudeCode(c, o)
+			plan = apply.FromClaude(p, c, f.scope, "", versions[client], filepath.Dir(p.Path))
+		case "cursor":
+			o := compile.CursorOptions{OS: runtime.GOOS, Scope: f.scope, UserHome: resolver.Home(), BinaryPath: exe, StateHome: home, BuiltinScopes: builtinScopes(home, exe), ConfigDir: cursorDir, XDGConfigHome: xdgHome}
+			var p compile.CursorPlan
+			p, err = compile.Cursor(c, o)
+			plan = apply.FromCursor(p, c, f.scope, "", versions[client], filepath.Dir(p.Hooks.Path))
+		case "codex":
+			root := roots[paths.RootCodex].Dir
+			var p compile.CodexPlan
+			p, err = compile.Codex(c, compile.CodexOptions{OS: runtime.GOOS, Scope: f.scope, UserHome: resolver.Home(), BinaryPath: exe, StateHome: home, CodexHome: root})
+			plan = apply.FromCodex(p, c, f.scope, "", versions[client], root)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("compile for %s: %w", client, err)
+		}
+		plans = append(plans, plan)
+	}
+	return plans, nil
 }
 
 // compilePolicy validates the user policy with its embedded tests and compiles it (§11.1 step 3), or refuses.
