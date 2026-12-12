@@ -91,6 +91,9 @@ func checkDispatch(content string, report func(int, string, string)) {
 		switch {
 		case strings.TrimSpace(job.If) == pushOnlyIf:
 		case channelGuarded(id, job.If, needs):
+			if id == "npm-publish" {
+				checkNPMDispatch(node, report)
+			}
 			if job.Env["TAG"] != channelTag {
 				report(node.Line, RuleEnvironment, "a channel job reads its tag from TAG: "+channelTag)
 			}

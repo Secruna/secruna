@@ -35,10 +35,35 @@ func TestNPMSignedTagDependency(t *testing.T) {
 		{"signature failure ignored", "npm-publish", `"$RUNNER_TEMP/npm-release/checksums.txt"`, `"$RUNNER_TEMP/npm-release/checksums.txt" || true`},
 		{"no archive verification", "npm-publish", "sha256sum --check --strict --ignore-missing checksums.txt", "true"},
 		{"verification on push only", "npm-publish", "if: github.event_name == 'workflow_dispatch'", "if: github.event_name == 'push'"},
+		{"signature step may fail", "npm-publish", "      - name: Verify the checksum signature from the reusable signing workflow\n", "      - name: Verify the checksum signature from the reusable signing workflow\n        continue-on-error: ${{ true }}\n"},
+		{"checksum step may fail", "npm-publish", "        run: sha256sum --check --strict --ignore-missing checksums.txt\n", "        continue-on-error: ${{ true }}\n        run: sha256sum --check --strict --ignore-missing checksums.txt\n"},
+		{"no supported publication", "npm-publish", "npm publish --provenance", "./publish-packages --provenance"},
+		{"early npm publication", "npm-publish", "    steps:\n", "    steps:\n      - run: npm publish\n"},
+		{"early pnpm publication", "npm-publish", "    steps:\n", "    steps:\n      - run: pnpm publish dist/npm\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if len(npmReleaseProblems(replaceJobText(t, caller, tc.job, tc.old, tc.replacement), tree)) == 0 {
+			broken := replaceJobText(t, caller, tc.job, tc.old, tc.replacement)
+			if len(npmReleaseProblems(broken, tree)) == 0 {
 				t.Fatal("unsafe npm publication accepted")
+			}
+			// These protections must also run in the workflow gate, without
+			// relying on the committed-file assertions in the helper below.
+			got := workflows.Check("release.yml", broken, callerAllowed())
+			got = append(got, workflows.CheckCaller("release.yml", broken, tree)...)
+			if !slices.ContainsFunc(got, func(v workflows.Violation) bool {
+				return v.Rule == workflows.RuleRelease || v.Rule == workflows.RuleEnvironment || v.Rule == workflows.RulePrivate
+			}) {
+				t.Fatal("workflow gate accepted unsafe npm publication")
+			}
+		})
+	}
+	for _, command := range []string{"npm publish", "pnpm publish"} {
+		t.Run("verified publication/"+command, func(t *testing.T) {
+			// A bare command has no trailing space; both package managers
+			// still count as publication after the required verification.
+			valid := replaceJobText(t, caller, "npm-publish", `npm publish --provenance --access public --ignore-scripts "dist/npm/$pkg"`, command)
+			if got := npmReleaseProblems(valid, tree); len(got) != 0 {
+				t.Fatalf("verified publication refused: %v", got)
 			}
 		})
 	}
