@@ -37,7 +37,8 @@ import (
 )
 
 type pipelineInputs struct {
-	failures  *failures // nil: a fresh one
+	failed    func(FailureKind) // benchmark diagnostics only; never changes the answer
+	failures  *failures         // nil: a fresh one
 	env       func(string) string
 	version   string
 	now       func() time.Time
@@ -97,6 +98,9 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 			startSync(ctx, inv.Home, spawn == "session_start", in)
 		}
 		if out.kind != "" {
+			if in.failed != nil {
+				in.failed(out.kind)
+			}
 			known.prepare(ctx)
 			if recordFailure != nil {
 				recordFailure(out.kind)
@@ -165,7 +169,12 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		in.opened(log)
 	}
 	envelope := func() event.Envelope { return event.Envelope{ID: newID(), TS: now(), Version: in.version} }
-	appendRecord := func(ctx context.Context, rec event.Record) error {
+	appendRecord := func(ctx context.Context, rec event.Record) (err error) {
+		defer func() {
+			if err != nil && in.failed != nil {
+				in.failed(FailureLogNotWritable)
+			}
+		}()
 		if st != nil {
 			return nil // a self-test writes nothing to the log
 		}

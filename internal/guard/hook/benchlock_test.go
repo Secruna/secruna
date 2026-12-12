@@ -406,3 +406,28 @@ func TestTearPauseInvalidRefuses(t *testing.T) {
 		}
 	}
 }
+
+func TestBenchlockReportsSilentFailure(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		var stderr bytes.Buffer
+		out := withBenchlock(on, &stderr, pipelineInputs{env: testNowEnv(""), now: realNow, version: "0.0.0-test", newID: func() string { return "evt_00000000000000000000000001" }}, func(in pipelineInputs) answer {
+			return runPipeline(t.Context(), Invocation{Home: t.TempDir(), Client: "claude-code", Event: "PostToolUse"}, strings.NewReader("{"), in)
+		})
+		if out.kind != "" || out.code != 0 || out.stdout != "" || out.stderr != "" {
+			t.Fatal("post hook changed its answer")
+		}
+		want := `{"hook_failure":"input_invalid"}`
+		if got := strings.Contains(stderr.String(), want); got != on {
+			t.Fatalf("benchlock=%t: stderr %q", on, stderr.String())
+		}
+	}
+}
+
+func TestBenchlockReportsAppendFailure(t *testing.T) {
+	bin := pipelineBinary(t, "benchlock,testkeys")
+	home := permissiveHome(t)
+	_, stderr, _ := runHookEnv(t, bin, home, 1, map[string]string{"SECRUNA_TEST_FAULT": "log_not_writable"})
+	if !strings.Contains(stderr, `{"hook_failure":"log_not_writable"}`) {
+		t.Fatalf("missing append failure diagnostic: %q", stderr)
+	}
+}
