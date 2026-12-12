@@ -232,3 +232,57 @@ func TestRegistrationHomeWindows(t *testing.T) {
 		}
 	}
 }
+
+// TestRunChecksManifestFilesForDroppedHome: Run reads every JSON file the manifest names, skips
+// a native settings file without hooks, and reports the Claude Code registration whose --home was
+// removed by its finding; with the argument in place the same files pass.
+func TestRunChecksManifestFilesForDroppedHome(t *testing.T) {
+	home := t.TempDir()
+	settings := filepath.Join(home, "settings.json")
+	native := filepath.Join(home, "managed.json")
+	manifest, err := json.Marshal(map[string]any{
+		"state_home": home,
+		"installs": []any{map[string]any{"client": "claude-code", "scope": "user", "mode": "enforce", "files": []any{
+			map[string]any{"path": native, "format": "json"}, map[string]any{"path": settings, "format": "json"},
+		}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile := func(path string, data []byte) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(filepath.Join(home, "state", "applied.json"), manifest)
+	writeFile(native, []byte(`{"permissions":{"deny":["Read(~/.ssh/**)"]}}`))
+	homeLine := func(command string) doctor.Line {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{"hooks": map[string]any{"PreToolUse": []any{
+			map[string]any{"matcher": "*", "hooks": []any{map[string]any{"type": "command", "command": command}}},
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(settings, raw)
+		for _, l := range doctor.Run(t.Context(), doctor.Options{Home: home, Clients: []string{"claude-code"}}) {
+			if l.Client == "claude-code" && l.Check == doctor.CheckHome {
+				return l
+			}
+		}
+		t.Fatal("no registration home line")
+		return doctor.Line{}
+	}
+	bin := filepath.Join(home, "bin", "secruna")
+	if l := homeLine("'" + bin + "' guard hook --client claude-code --event PreToolUse --home '" + home + "'"); l.Status != doctor.StatusOK {
+		t.Fatalf("intact registration: %+v", l)
+	}
+	l := homeLine("'" + bin + "' guard hook --client claude-code --event PreToolUse")
+	if l.Status != doctor.StatusFail || l.Detail != "registration tampered: "+doctor.FindingHookWithoutHome || l.Remedy == "" {
+		t.Fatalf("dropped --home: %+v", l)
+	}
+}

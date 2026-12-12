@@ -9,9 +9,12 @@ import (
 	"crypto/rand"
 	"encoding/base32"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -58,6 +61,16 @@ func guardStatusCommand(ctx context.Context, stdout, stderr io.Writer, b Build, 
 			}
 			s := doctor.BuildStatus(ctx, statusOptionsAt(home, cmp.Or(b.Version, "0.0.0-dev"), now))
 			out := doctor.RenderStatus(s)
+			// The clients whose Guard registrations changed or disappeared (§10.4, the tamper findings).
+			var tampered []string
+			for _, f := range s.Tamper.Findings {
+				if f.Client != "" && !slices.Contains(tampered, f.Client) {
+					tampered = append(tampered, f.Client)
+				}
+			}
+			if len(tampered) > 0 {
+				out += fmt.Sprintf("%-14s%s tampered or removed; run secruna guard apply to restore\n", "tampered", strings.Join(tampered, ", "))
+			}
 			timer := deviceTimer(ctx, home)
 			if timer != "not_enrolled" {
 				out += "sync_timer: " + timer + "\n"
@@ -157,6 +170,24 @@ func statusOptionsAt(home, version string, now func() time.Time) doctor.StatusOp
 				return nil, err
 			}
 			return &doctor.PauseStatus{Until: p.Until.UTC().Format(time.RFC3339), Reason: p.Reason}, nil
+		},
+		// §12.1 item 4: status prunes the entries whose repository no longer exists, then lists the rest.
+		Trust: func(ctx context.Context) (doctor.TrustStatus, error) {
+			store := state.TrustStore{Home: home, Now: now}
+			pruned, err := store.Prune(ctx)
+			if err != nil {
+				return doctor.TrustStatus{}, err
+			}
+			f, err := store.Load(ctx)
+			userHome, _ := os.UserHomeDir()
+			if resolved, rerr := filepath.EvalSymlinks(userHome); rerr == nil {
+				userHome = resolved // the roots are stored resolved (state.NormaliseRoot)
+			}
+			t := doctor.TrustStatus{Pruned: len(pruned)}
+			for _, e := range f.Entries {
+				t.Entries = append(t.Entries, doctor.TrustedRepo{Root: state.DisplayRoot(userHome, e.RepoRoot), PolicySHA256: e.PolicySHA256})
+			}
+			return t, err
 		},
 	}
 }
