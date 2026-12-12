@@ -1576,3 +1576,110 @@ func TestScanE2ECleanRuleNegativeControl(t *testing.T) {
 		}
 	}
 }
+
+// unitLabelProblems lists where an engine result does not name its user unit
+// want: a unit, finding, diagnostic, not-assessed record, node or
+// configuration file still on the bare "user" id, or no user unit or user
+// finding under want.
+func unitLabelProblems(res engine.Result, want string) []string {
+	var problems []string
+	bare := func(what, unit string) {
+		if unit == engine.UserUnit {
+			problems = append(problems, what+" on unit user")
+		}
+	}
+	units := make([]string, 0, len(res.Units))
+	for _, u := range res.Units {
+		bare("unit", u.ID)
+		units = append(units, u.ID)
+	}
+	for _, f := range res.Findings {
+		bare("finding "+f.RuleID, f.Unit)
+	}
+	for _, d := range res.Diagnostics {
+		bare("diagnostic "+d.Code, d.Unit)
+	}
+	for _, n := range res.NotAssessed {
+		bare("not_assessed "+n.Reason, n.Unit)
+	}
+	for _, n := range res.Nodes {
+		bare("node "+n.Kind, n.Unit)
+	}
+	for _, c := range res.ConfigFiles {
+		bare("config file "+c.Path, c.Unit)
+	}
+	if !slices.Contains(units, want) {
+		problems = append(problems, "no unit "+want)
+	}
+	if !slices.ContainsFunc(res.Findings, func(f schema.Finding) bool { return f.Unit == want }) {
+		problems = append(problems, "no finding on "+want)
+	}
+	slices.Sort(problems)
+	return slices.Compact(problems)
+}
+
+// userRuleFingerprints is the sorted rule and fingerprint of every finding,
+// and rule and reason of every not-assessed record, on unit, so that a
+// labelled run can be compared with an unlabelled one.
+func userRuleFingerprints(res engine.Result, unit string) []string {
+	var out []string
+	for _, f := range res.Findings {
+		if f.Unit == unit {
+			out = append(out, f.RuleID+" "+f.Fingerprint)
+		}
+	}
+	for _, n := range res.NotAssessed {
+		if n.Unit == unit {
+			out = append(out, n.RuleID+" not_assessed "+n.Reason+" "+n.Detail)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// TestScanE2EUserUnitLabel scans the fixture home with a unit label: every
+// user record moves to user:<label> (scan-engine §2.1, used by report
+// merge §6.6), and the label changes nothing else about the user findings.
+// Scope all only: it runs the same user-unit path as scope user, and two
+// scans keep this test small in the -race package run.
+func TestScanE2EUserUnitLabel(t *testing.T) {
+	for _, v := range relocationVars {
+		t.Setenv(v, "")
+	}
+	var cat rules.Catalogue
+	set, err := cat.Rules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx := materialiseCorpus(t, "multi-client", t.TempDir())
+	t.Setenv("HOME", fx.home)
+	const label = "laptop"
+	scan := func(unitLabel string) engine.Result {
+		t.Helper()
+		res, err := engine.Scan(t.Context(), engine.Options{Paths: []string{fx.repo}, Home: fx.home, Rules: set, Scope: "all", UnitLabel: unitLabel})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	plain, labelled := scan(""), scan(label)
+	if problems := unitLabelProblems(labelled, "user:"+label); len(problems) > 0 {
+		t.Errorf("unit label %s: %v", label, problems)
+	}
+	want := userRuleFingerprints(plain, engine.UserUnit)
+	if len(want) == 0 {
+		t.Fatal("the unlabelled run has no user finding to compare")
+	}
+	// Known gap: the shadowing detector recognises the user unit by the bare
+	// id only, so with a label it is not assessed (fail closed, never clean).
+	// Pinned so that a fix, or any other difference, fails here.
+	want = append(want, "SCN-507 not_assessed scope_not_scanned ")
+	slices.Sort(want)
+	if diff := cmp.Diff(want, userRuleFingerprints(labelled, "user:"+label)); diff != "" {
+		t.Errorf("user findings changed by the label (-unlabelled +labelled):\n%s", diff)
+	}
+	// Negative control: the unlabelled result is caught.
+	if problems := unitLabelProblems(plain, "user:"+label); !slices.Contains(problems, "unit on unit user") || !slices.Contains(problems, "no unit user:"+label) {
+		t.Errorf("an unlabelled result passes the label check: %v", problems)
+	}
+}

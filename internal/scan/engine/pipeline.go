@@ -124,7 +124,10 @@ type Options struct {
 	// ConfigChanged are the --config-changed paths (scan-engine §4.12),
 	// given to the config_changed detector (SCN-710) of each repository unit.
 	ConfigChanged []string
-	detected      []versions.Version
+	// UnitLabel is --unit-label: the user unit id becomes user:<label>
+	// (scan-engine §2.1); "" keeps user. The caller validates the form.
+	UnitLabel string
+	detected  []versions.Version
 }
 
 // UserEnv is the injected operating system and environment of the user
@@ -150,6 +153,14 @@ func userRoots(opts Options) (*paths.Resolver, string, error) {
 
 // UserUnit is the id of the user unit (scan-engine §2.1).
 const UserUnit = "user"
+
+// userUnitID is the user unit id: user, or user:<label> with --unit-label.
+func userUnitID(opts Options) string {
+	if opts.UnitLabel == "" {
+		return UserUnit
+	}
+	return UserUnit + ":" + opts.UnitLabel
+}
 
 // UnitResult is one scanned unit (units[] of the result).
 type UnitResult struct {
@@ -411,13 +422,14 @@ func scanUnit(ctx context.Context, u discover.Unit, opts Options, user *model.In
 // roots of internal/platform/paths (scan-engine §2.1, §2.4). User-scope
 // links are followed and recorded as symlink_followed (§2.5).
 func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]bool, parsers *workPool) (rules.Unit, error) {
+	unit := userUnitID(opts)
 	r, goos, err := userRoots(opts)
 	if err != nil {
 		return rules.Unit{}, fmt.Errorf("engine: resolve the user roots: %w", err)
 	}
 
 	for _, d := range r.Diagnostics() {
-		res.Diagnostics = append(res.Diagnostics, schema.Diagnostic{Code: d.Code, Class: d.Class, Unit: UserUnit, Key: d.Key, Message: d.Message})
+		res.Diagnostics = append(res.Diagnostics, schema.Diagnostic{Code: d.Code, Class: d.Class, Unit: unit, Key: d.Key, Message: d.Message})
 	}
 
 	rows := discover.Table()
@@ -432,10 +444,10 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 		return rules.Unit{}, fmt.Errorf("engine: discover the user unit: %w", err)
 	}
 
-	addWalk(res, UserUnit, wr.WalkResult)
+	addWalk(res, unit, wr.WalkResult)
 
 	for _, na := range wr.NotAssessedRecords {
-		res.NotAssessed = append(res.NotAssessed, schema.NotAssessed{Unit: UserUnit, Reason: na.Reason, Detail: na.Detail})
+		res.NotAssessed = append(res.NotAssessed, schema.NotAssessed{Unit: unit, Reason: na.Reason, Detail: na.Detail})
 	}
 
 	rowOf := map[string]discover.Row{}
@@ -457,7 +469,7 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 	// injected one records no link and leaves every trust path unknown.
 	for _, f := range wr.Files {
 		if opts.User == nil && linkFollowed(r, f.Path) {
-			d := parse.NewDiagnostic(parse.CodeSymlinkFollowed, parse.Location{Unit: UserUnit, Path: f.Path}, "")
+			d := parse.NewDiagnostic(parse.CodeSymlinkFollowed, parse.Location{Unit: unit, Path: f.Path}, "")
 			res.Diagnostics = append(res.Diagnostics, schemaDiagnostic(d))
 		}
 	}
@@ -477,7 +489,7 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 		})
 	}
 
-	ui := parse.UnitInput{ID: UserUnit, Kind: "user", OS: goos, Mode: "local", Environment: env}
+	ui := parse.UnitInput{ID: unit, Kind: "user", OS: goos, Mode: "local", Environment: env}
 	ru, err := modelUnit(ctx, ui, files, mcpid.Context{Home: r.Home()}, parse.TrustEnv{Home: r.Home(), Probe: probe}, nil, res, parsers)
 	if err != nil {
 		return rules.Unit{}, err
