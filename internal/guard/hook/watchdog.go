@@ -120,10 +120,10 @@ func (o *output) deliverLocked(a answer) bool {
 	return true
 }
 
-// recordWithin runs record through gate after the answer was written (the client never waits
-// on it) and waits for it until deadline. At the deadline it closes the gate: a lock wait ends
-// (the stalled pipeline may hold the log), no append starts, and an append in progress
-// completes, so exit never cuts the record in half.
+// recordWithin starts record after flushing the answer, then waits until completion or
+// deadline. Clients that wait for exit or stdout EOF still wait for this work. At the
+// deadline, closing the gate cancels lock waits and refuses later writes, but waits for
+// an append already in progress. That wait has no hard bound if the filesystem stalls.
 func recordWithin(record func(context.Context), gate *writeGate, deadline <-chan time.Time) {
 	done := make(chan struct{})
 	go func() {

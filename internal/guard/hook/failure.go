@@ -72,9 +72,9 @@ func observesOnly(c *policy.Compiled) bool {
 // unattended session (§9.1, decision on FR-3.21).
 func (r failureRule) open() bool { return r.observe || r.interactive && r.onErrorAllow }
 
-// failureRecordBudget bounds the record of a deadline failure after the watchdog's answer was
-// written: once it passes, the write gate closes, so a lock wait ends and no append starts,
-// while an append already in progress completes (never a cut line).
+// failureRecordBudget limits how long the watchdog permits a record to start after writing
+// its answer. Closing the gate then cancels lock waits and refuses later writes, but still
+// waits for an append in progress; this is not a hard limit on process exit.
 const failureRecordBudget = 250 * time.Millisecond
 
 // failureRecorder records a failure that the failure rule answered, when the rule says to
@@ -168,8 +168,8 @@ func (f *failures) prepare(ctx context.Context) {
 	f.snapshot.Store(&failureSnapshot{rule: r, client: f.client, event: f.event})
 }
 
-// render never reads files, locks pipeline state, or evaluates policy. In particular,
-// the deadline path cannot wait on the component whose failure triggered it.
+// render selects an answer without reading files, locking pipeline state, or evaluating
+// policy. Delivery may subsequently wait for recording through recordWithin.
 func (f *failures) render(_ FailureKind) answer {
 	if f != nil {
 		if s := f.snapshot.Load(); s != nil && s.rule.open() {

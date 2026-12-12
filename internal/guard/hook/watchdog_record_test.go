@@ -27,8 +27,8 @@ func fired() <-chan time.Time {
 	return c
 }
 
-// The watchdog writes its answer before the deadline record starts: the client never waits on
-// the disk for the observe-wins record (guard-runtime §9.1).
+// The watchdog writes its answer before the deadline record starts. This proves write
+// ordering only: a client waiting for process exit still waits for the record.
 func TestWatchdogRecordsAfterAnswer(t *testing.T) {
 	stdout := &bytes.Buffer{}
 	var seen string
