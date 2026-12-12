@@ -73,7 +73,8 @@ func TestLoginTimerAndForegroundSync(t *testing.T) {
 					return ExitOK
 				},
 			}
-			code := loginWith(t.Context(), loginFlags{origin: device.ControlURL, label: device.Label, noTimer: tc.decline}, home, &bytes.Buffer{}, io.Discard, io.Discard, Build{Version: "0.1.0"}, ops)
+			// --yes answers the sync question of the wizard; --no-timer still declines it.
+			code := loginWith(t.Context(), loginFlags{origin: device.ControlURL, label: device.Label, noTimer: tc.decline, yes: true}, home, &bytes.Buffer{}, io.Discard, io.Discard, Build{Version: "0.1.0"}, ops)
 			if code != ExitOK || !synced || installed == tc.decline {
 				t.Fatalf("login result: %d install=%t sync=%t", code, installed, synced)
 			}

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -29,17 +30,27 @@ import (
 )
 
 type loginFlags struct {
-	origin, label    string
-	refresh, noTimer bool
+	origin, label, guard string
+	guardClients         []string
+	refresh, noTimer     bool
+	noScanUpload, yes    bool
 }
 
 func newLogin(ctx context.Context, out, errOut io.Writer, b Build, code *int) *cobra.Command {
 	var flags loginFlags
 	c := &cobra.Command{Use: "login", Short: "Enrol this device with Control", Args: cobra.NoArgs, RunE: func(*cobra.Command, []string) error { *code = runLogin(ctx, flags, out, errOut, b); return nil }}
-	c.Flags().StringVar(&flags.origin, "control-url", "https://app.secruna.com", "Control HTTPS origin")
+	c.Long = "On an interactive terminal, login asks for the Control, the device label, the browser confirmation, whether to\n" +
+		"install Guard for the detected agent clients, keep the five-minute sync and send scan results, then shows what is\n" +
+		"sent where and how to turn it off. Each question has a flag; --yes accepts the defaults of the last three. Neither\n" +
+		"skips the typed code or the browser confirmation."
+	c.Flags().StringVar(&flags.origin, "control-url", "", "Control HTTPS origin (asked on the terminal; default "+hostedControl+")")
 	c.Flags().StringVar(&flags.label, "label", "", "Device label (defaults to the host name)")
 	c.Flags().BoolVar(&flags.refresh, "refresh-keys", false, "Confirm this device in the browser and replace its pinned key set")
 	c.Flags().BoolVar(&flags.noTimer, "no-timer", false, "Decline the optional five-minute sync job")
+	c.Flags().StringVar(&flags.guard, "guard", "", "apply or skip: install Guard for the detected agent clients (default: ask)")
+	c.Flags().StringSliceVar(&flags.guardClients, "guard-clients", nil, "Clients to install Guard for in place of the detected ones (claude-code, cursor, codex)")
+	c.Flags().BoolVar(&flags.noScanUpload, "no-scan-upload", false, "Do not send scan results from this device (writes control.scan_upload: off)")
+	c.Flags().BoolVar(&flags.yes, "yes", false, "Accept the defaults of the Guard, sync and scan-result questions; the typed code and the browser confirmation stay")
 	return c
 }
 
@@ -66,15 +77,14 @@ type loginOperations struct {
 	browse func(context.Context, string) error
 	// policy names the Control policy in force after the foreground sync, or "".
 	policy func(context.Context) string
+	// guard installs Guard for the clients (wizard step 4).
+	guard func(context.Context, string, []string) error
+	// detect returns the agent clients found on this machine for step 4; nil finds none.
+	detect func(context.Context) []controlclient.LoginClient
 }
 
 func runLogin(ctx context.Context, f loginFlags, out, errOut io.Writer, b Build) int {
-	term, err := loginTerminal(ctx, out, errOut)
-	if err != nil {
-		return ExitUsage
-	}
-	defer func() { _ = term.Close() }()
-	return loginWith(ctx, f, secrunaHome(), term, out, errOut, b, loginOperations{
+	return runLoginWith(ctx, f, secrunaHome(), out, errOut, b, loginOperations{
 		newKey:  func() (ed25519.PrivateKey, error) { _, key, err := ed25519.GenerateKey(rand.Reader); return key, err },
 		login:   controlclient.Login,
 		install: func(ctx context.Context, home string) error { return schedule.Install(ctx, scheduleConfig(home)) },
@@ -89,7 +99,25 @@ func runLogin(ctx context.Context, f loginFlags, out, errOut io.Writer, b Build)
 			}
 			return ""
 		},
+		detect: detectAgentClients,
+		guard: func(ctx context.Context, home string, clients []string) error {
+			return wizardGuardApply(ctx, home, clients, b)
+		},
 	})
+}
+
+// runLoginWith refuses a flag value, then runs the caller check and the typed code, then login.
+func runLoginWith(ctx context.Context, f loginFlags, home string, out, errOut io.Writer, b Build, ops loginOperations) int {
+	if err := checkLoginFlags(f); err != nil {
+		_, _ = fmt.Fprintf(errOut, "secruna login: %v\n", err)
+		return ExitUsage
+	}
+	term, err := loginTerminal(ctx, out, errOut)
+	if err != nil {
+		return ExitUsage
+	}
+	defer func() { _ = term.Close() }()
+	return loginWith(ctx, f, home, term, out, errOut, b, ops)
 }
 
 func openBrowser(ctx context.Context, target string) error {
@@ -123,7 +151,7 @@ func loginWith(ctx context.Context, f loginFlags, home string, term io.ReadWrite
 		if e != nil {
 			return loginFailure(errOut)
 		}
-		if f.origin != "https://app.secruna.com" && cfg.Origin != existing.ControlURL {
+		if f.origin != "" && cfg.Origin != existing.ControlURL {
 			return loginFailure(errOut)
 		}
 		cfg.Existing = &existing
@@ -132,6 +160,14 @@ func loginWith(ctx context.Context, f loginFlags, home string, term io.ReadWrite
 		options.Account = existing.DeviceID
 		cfg.Key, storage, err = keychain.Load(ctx, keychain.PurposeSync, options)
 	} else {
+		if cfg.Origin == "" {
+			if cfg.Origin, err = askControl(term); errors.Is(err, errLoginFlags) {
+				_, _ = fmt.Fprintf(errOut, "secruna login: %v\n", err)
+				return ExitUsage
+			} else if err != nil {
+				return loginFailure(errOut)
+			}
+		}
 		if cfg.Label == "" {
 			host, e := os.Hostname()
 			if e != nil {
@@ -187,9 +223,14 @@ func loginWith(ctx context.Context, f loginFlags, home string, term io.ReadWrite
 		}
 		device.KeyStorage = string(storage)
 	}
+	var choices loginChoices
 	if !f.refresh {
+		var timer bool
+		if choices, timer, err = loginWizard(ctx, f, home, term, errOut, device.OrgName, ops); err != nil {
+			return loginFailure(errOut)
+		}
 		device.SyncTimer = "declined"
-		if !f.noTimer {
+		if timer {
 			device.SyncTimer = "installed"
 			if ops.install(ctx, home) != nil {
 				device.SyncTimer = "unavailable"
@@ -197,8 +238,15 @@ func loginWith(ctx context.Context, f loginFlags, home string, term io.ReadWrite
 			}
 		}
 	}
-	if controlclient.SaveDevice(ctx, home, device) != nil {
+	if controlclient.SaveDevice(ctx, home, device) != nil || !f.refresh && saveDeviceChoices(device, home, choices) != nil {
 		return loginFailure(errOut)
+	}
+	if !f.refresh {
+		host := device.ControlURL
+		if u, e := url.Parse(host); e == nil {
+			host = u.Host
+		}
+		_, _ = io.WriteString(term, "\n"+loginSummary(device.OrgName, host, choices)+"\n")
 	}
 	synced := ops.sync(ctx, []string{"sync"}, out, errOut, b) == ExitOK
 	line := fmt.Sprintf("✓ Enrolled as %s on %s (organisation %s).", device.User, device.Label, device.OrgName)

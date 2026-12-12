@@ -1,0 +1,19 @@
+What this device sends to acme at app.secruna.com
+  enrolment     device label, OS, Secruna and agent-client versions, public key
+  events        one record per Guard decision (action metadata, no file contents)
+  device state  policy version, hook status, tamper checks
+  approvals     only for actions a rule routes to approvers
+  scan results  after every secruna scan: inventory and finding metadata, relative paths
+Stays on this machine: code, file contents, prompts, model answers, command output, secrets, the private key.
+Turn off: secruna config set control.scan_upload off · secruna scan --no-upload · secruna logout
+Check any time: secruna status
+---
+What this device sends to acme at app.secruna.com
+  enrolment     device label, OS, Secruna and agent-client versions, public key
+  events        one record per Guard decision (action metadata, no file contents)
+  device state  policy version, hook status, tamper checks
+  approvals     only for actions a rule routes to approvers
+  scan results  not sent: control.scan_upload is off (turn on: secruna config set control.scan_upload on)
+Stays on this machine: code, file contents, prompts, model answers, command output, secrets, the private key.
+Turn off: secruna config set control.scan_upload off · secruna scan --no-upload · secruna logout
+Check any time: secruna status

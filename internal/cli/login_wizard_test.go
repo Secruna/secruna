@@ -1,0 +1,506 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package cli
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/santhosh-tekuri/jsonschema/v6"
+
+	"github.com/secruna/secruna/internal/config"
+	"github.com/secruna/secruna/internal/controlclient"
+	"github.com/secruna/secruna/internal/platform/keychain"
+	"github.com/secruna/secruna/internal/platform/tty"
+)
+
+// wizardCode finds the typed confirmation code that tty.Confirm shows on the terminal.
+var wizardCode = regexp.MustCompile(`type this code: ([` + tty.CodeAlphabet + `]{6})`)
+
+// scriptTerm is the controlling terminal of a person who follows a script: each read delivers one
+// line, as a terminal in canonical mode does. "{code}" types back the confirmation code shown
+// last. prompts holds what was written to the terminal before each read, including the reads
+// beyond the end of the script, which return end of file.
+type scriptTerm struct {
+	mu      sync.Mutex
+	out     bytes.Buffer
+	answers []string
+	prompts []string
+	mark    int
+}
+
+func (s *scriptTerm) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.out.Write(p)
+}
+
+func (s *scriptTerm) Read(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.prompts = append(s.prompts, s.out.String()[s.mark:])
+	s.mark = s.out.Len()
+	if len(s.answers) == 0 {
+		return 0, io.EOF
+	}
+	answer := s.answers[0]
+	s.answers = s.answers[1:]
+	if answer == "{code}" {
+		answer = "NOCODE"
+		if m := wizardCode.FindAllStringSubmatch(s.out.String(), -1); len(m) > 0 {
+			answer = m[len(m)-1][1]
+		}
+	}
+	return copy(p, answer+"\n"), nil
+}
+
+func (s *scriptTerm) Close() error { return nil }
+
+// written returns everything written to the terminal.
+func (s *scriptTerm) written() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.out.String()
+}
+
+// wizardTree is the process tree of a person's shell, pid 100, below the root.
+type wizardTree struct{}
+
+func (wizardTree) Process(_ context.Context, pid int) ([]string, int, error) {
+	if pid != 100 {
+		return nil, 0, errors.New("no such process")
+	}
+	return []string{"-zsh"}, 0, nil
+}
+
+// scriptedPerson is a person at an interactive terminal who answers from term; stdin false makes
+// standard input not a terminal.
+func scriptedPerson(term *scriptTerm, stdin bool) tty.Inputs {
+	return tty.Inputs{
+		StdinTerminal: stdin, StdoutTerminal: true,
+		Open:      func() (io.ReadWriteCloser, error) { return term, nil },
+		Getenv:    func(string) string { return "" },
+		Processes: wizardTree{}, Parent: 100,
+	}
+}
+
+// wizardFixture is a test home with a fake Claude Code (a script on PATH that prints its version
+// and an empty settings file), the file key storage, and a fake Control behind the transport.
+type wizardFixture struct {
+	home, settings string
+	requests       []string
+	installed      bool
+	browsedAt      int // the length of the terminal output when the browser confirmation was shown
+	term           *scriptTerm
+}
+
+func newWizardFixture(t *testing.T, answers ...string) *wizardFixture {
+	t.Helper()
+	dir := statusHome(t)
+	fx := &wizardFixture{home: filepath.Join(dir, ".secruna"), settings: filepath.Join(dir, ".claude", "settings.json"), browsedAt: -1, term: &scriptTerm{answers: answers}}
+	statusWrite(t, fx.settings, []byte("{\n  \"model\": \"opus\"\n}\n"))
+	bin := filepath.Join(dir, "bin")
+	statusWrite(t, filepath.Join(bin, "claude"), []byte("#!/bin/sh\necho '2.1.327 (Claude Code)'\n"))
+	if err := os.Chmod(filepath.Join(bin, "claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv(keychain.EnvStorage, "file")
+	if err := os.MkdirAll(fx.home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return fx
+}
+
+// control is the fake Control: device-code start and a poll that returns the enrolment result
+// for the origin that was asked.
+func (fx *wizardFixture) control(t *testing.T, key ed25519.PrivateKey) http.Handler {
+	pub, _ := key.Public().(ed25519.PublicKey)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fx.requests = append(fx.requests, r.Host+r.URL.Path)
+		// The origin that was asked, from a fixed list: nothing of the request is echoed.
+		origin := map[string]string{"app.secruna.com": "https://app.secruna.com", "control.example.com": "https://control.example.com"}[r.Host]
+		switch r.URL.Path {
+		case "/v1/device-auth/start":
+			_, _ = io.WriteString(w, `{"device_code":"abcdefghijklmnopqrstuvwxyz0123456789","user_code":"BCDF-GHJK",`+
+				`"verification_uri":"`+origin+`/device","verification_uri_complete":"`+origin+`/device?user_code=BCDF-GHJK","interval":5,"expires_in":600}`)
+		case "/v1/device-auth/poll":
+			_, _ = io.WriteString(w, `{"device_id":"dev_01jd3m9x7k2q4w8e6r5t1y0v9z","org_id":"org_01jcz8p4m2n6q8r0s2t4v6w8x0","org_name":"acme",`+
+				`"user":{"id":"usr_01jcz8p4m2n6q8r0s2t4v6w8x1","display":"Alice"},"control_url":"`+origin+`",`+
+				`"server_time":"2026-11-22T15:00:00Z","keyset":{"schema":"secruna.keyset/v1","keys":[{"kid":"acme-bundle-1","alg":"ed25519",`+
+				`"purpose":"bundle","public_key":"`+base64.StdEncoding.EncodeToString(pub)+`","not_before":"2026-01-01T00:00:00.000Z","not_after":"2027-01-01T00:00:00.000Z"}]}}`)
+		default:
+			t.Errorf("unexpected Control request %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+}
+
+// ops are the product's operations with the fakes of the fixture: the enrolment client with a
+// fake Control transport and fixed clocks, the client detection and Guard installation of the
+// product, a recorded timer installation and a foreground sync that succeeds.
+func (fx *wizardFixture) ops(t *testing.T) loginOperations {
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))
+	b := Build{Version: "0.1.0"}
+	return loginOperations{
+		newKey: func() (ed25519.PrivateKey, error) { return key, nil },
+		facts:  func(ctx context.Context) (string, []controlclient.LoginClient) { return hostFacts(ctx, fx.home, b) },
+		detect: detectAgentClients,
+		browse: func(context.Context, string) error { fx.browsedAt = len(fx.term.written()); return nil },
+		login: func(ctx context.Context, cfg controlclient.LoginConfig) (controlclient.Device, error) {
+			cfg.Transport = sendTo(fx.control(t, key))
+			cfg.Now = func() time.Time { return time.Date(2026, 11, 22, 15, 0, 0, 0, time.UTC) }
+			cfg.Wait = func(context.Context, time.Duration) error { return nil }
+			return controlclient.Login(ctx, cfg)
+		},
+		install: func(context.Context, string) error { fx.installed = true; return nil },
+		sync:    func(context.Context, []string, io.Writer, io.Writer, Build) int { return ExitOK },
+		policy:  func(context.Context) string { return "" },
+		guard: func(ctx context.Context, home string, clients []string) error {
+			return wizardGuardApply(ctx, home, clients, b)
+		},
+	}
+}
+
+// run runs secruna login with flags as the scripted person.
+func (fx *wizardFixture) run(t *testing.T, f loginFlags) (int, string, string) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	ctx := withCaller(t.Context(), scriptedPerson(fx.term, true), false)
+	code := runLoginWith(ctx, f, fx.home, &out, &errOut, Build{Version: "0.1.0"}, fx.ops(t))
+	return code, out.String(), errOut.String()
+}
+
+func (fx *wizardFixture) scanUpload(t *testing.T) string {
+	t.Helper()
+	v, err := config.Store{Path: filepath.Join(fx.home, "config.yaml")}.Get(t.Context(), "control.scan_upload")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v.String()
+}
+
+// guardApplied reports whether Guard's hooks are in the fake Claude Code settings and the
+// installation manifest exists.
+func (fx *wizardFixture) guardApplied(t *testing.T) bool {
+	t.Helper()
+	settings, err := os.ReadFile(fx.settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, manifest := os.Stat(filepath.Join(fx.home, "state", "applied.json"))
+	return bytes.Contains(settings, []byte(`"hooks"`)) && manifest == nil
+}
+
+// device reads device.json, checks it against its published schema and returns its choices.
+func (fx *wizardFixture) device(t *testing.T) (controlclient.Device, loginChoices) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(fx.home, "control", "device.json"))
+	if err != nil {
+		t.Fatalf("not enrolled: %v", err)
+	}
+	if err := validateDeviceRecord(raw); err != nil {
+		t.Fatalf("device.json against its schema: %v\n%s", err, raw)
+	}
+	var record struct {
+		Choices *loginChoices `json:"choices"`
+	}
+	if err := json.Unmarshal(raw, &record); err != nil || record.Choices == nil {
+		t.Fatalf("device.json has no choices: %v\n%s", err, raw)
+	}
+	d, err := controlclient.ReadDevice(t.Context(), fx.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d, *record.Choices
+}
+
+func validateDeviceRecord(doc []byte) error {
+	src, err := os.ReadFile("../../docs/schemas/device-v1.schema.json")
+	if err != nil {
+		return err
+	}
+	sdoc, err := jsonschema.UnmarshalJSON(bytes.NewReader(src))
+	if err != nil {
+		return err
+	}
+	c := jsonschema.NewCompiler()
+	c.DefaultDraft(jsonschema.Draft2020)
+	if err := c.AddResource("file:///device-v1.schema.json", sdoc); err != nil {
+		return err
+	}
+	sch, err := c.Compile("file:///device-v1.schema.json")
+	if err != nil {
+		return err
+	}
+	v, err := jsonschema.UnmarshalJSON(bytes.NewReader(doc))
+	if err != nil {
+		return err
+	}
+	return sch.Validate(v)
+}
+
+// TestLoginWizardAnswerPaths runs the wizard as a person who types the confirmation code and
+// then the scripted answers (Control, Guard, sync, scan results; the label comes from --label):
+// four times Enter accepts every default (criterion 1), "n" at the scan question writes
+// control.scan_upload off (criterion 2), a self-hosted URL is used as typed and declined steps
+// install nothing.
+func TestLoginWizardAnswerPaths(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		answers            []string
+		host, scan, guard  string
+		applied, installed bool
+	}{
+		{"enter four times", []string{"{code}", "", "", "", ""}, "app.secruna.com", "on (default)", "applied", true, true},
+		{"no at scan results", []string{"{code}", "", "", "", "n"}, "app.secruna.com", "off (user)", "applied", true, true},
+		{"self-hosted, decline all", []string{"{code}", "https://control.example.com/", "n", "no", "N"}, "control.example.com", "off (user)", "declined", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newWizardFixture(t, tc.answers...)
+			code, out, errOut := fx.run(t, loginFlags{label: "laptop-a"})
+			if code != ExitOK {
+				t.Fatalf("exit %d\nstdout:\n%s\nstderr:\n%s\nterminal:\n%s", code, out, errOut, fx.term.written())
+			}
+			if len(fx.term.prompts) != len(tc.answers) {
+				t.Fatalf("%d reads of the terminal, want %d; prompts: %q", len(fx.term.prompts), len(tc.answers), fx.term.prompts)
+			}
+			for i, want := range []string{"type this code", "Control [https://app.secruna.com]", "Install Guard for claude-code (observe mode)? [Y/n]", "Keep policy and events in sync every 5 minutes? [Y/n]", "Send each scan result from this device to acme? [Y/n]"} {
+				if !strings.Contains(fx.term.prompts[i], want) {
+					t.Errorf("prompt %d is %q, want it to contain %q", i, fx.term.prompts[i], want)
+				}
+			}
+			if !slices.Contains(fx.requests, tc.host+"/v1/device-auth/poll") {
+				t.Fatalf("enrolment requests %q, want them at %s", fx.requests, tc.host)
+			}
+			device, choices := fx.device(t)
+			if device.ControlURL != "https://"+tc.host || device.OrgName != "acme" {
+				t.Errorf("enrolled at %s in %s", device.ControlURL, device.OrgName)
+			}
+			if got := fx.scanUpload(t); got != tc.scan {
+				t.Errorf("control.scan_upload is %q, want %q", got, tc.scan)
+			}
+			if fx.guardApplied(t) != tc.applied || fx.installed != tc.installed {
+				t.Errorf("guard applied %t, timer installed %t; want %t, %t\nstderr:\n%s", fx.guardApplied(t), fx.installed, tc.applied, tc.installed, errOut)
+			}
+			_, policyErr := os.Stat(filepath.Join(fx.home, "policy.yaml"))
+			if (policyErr == nil) != tc.applied {
+				t.Errorf("user policy written %t, want %t", policyErr == nil, tc.applied)
+			}
+			want := loginChoices{Guard: tc.guard, GuardClients: []string{"claude-code"}, ScanUpload: strings.Fields(tc.scan)[0]}
+			if diff := cmp.Diff(want, choices); diff != "" {
+				t.Errorf("choices (-want +got):\n%s", diff)
+			}
+			if !strings.Contains(fx.term.written(), "What this device sends to acme at "+tc.host+"\n") {
+				t.Errorf("no summary naming the organisation and the host:\n%s", fx.term.written())
+			}
+			if !strings.Contains(out, "✓ Enrolled as Alice on laptop-a (organisation acme).") {
+				t.Errorf("stdout:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestLoginWizardFlagsAskNothing is criterion 3: with a flag for every step the person types
+// the confirmation code and is asked nothing after the browser confirmation. The Control URL
+// of the criterion, http://localhost:8080, is not an HTTPS origin and is refused with exit 2
+// before anything is asked or written.
+func TestLoginWizardFlagsAskNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		flags   loginFlags
+		applied bool
+		scan    string
+	}{
+		{"every flag", loginFlags{origin: "https://control.example.com", label: "ci-test", guard: "skip", noTimer: true, noScanUpload: true, yes: true}, false, "off (user)"},
+		{"yes accepts the defaults", loginFlags{origin: "https://control.example.com", label: "ci-test", yes: true}, true, "on (default)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newWizardFixture(t, "{code}")
+			code, _, errOut := fx.run(t, tc.flags)
+			if code != ExitOK {
+				t.Fatalf("exit %d\nstderr:\n%s\nterminal:\n%s", code, errOut, fx.term.written())
+			}
+			if len(fx.term.prompts) != 1 || fx.browsedAt < 0 {
+				t.Fatalf("terminal read %d times (browser shown: %t), want once for the code; prompts: %q", len(fx.term.prompts), fx.browsedAt >= 0, fx.term.prompts)
+			}
+			if after := fx.term.written()[fx.browsedAt:]; strings.Contains(after, "?") || strings.Contains(after, "]:") {
+				t.Errorf("a question after the browser confirmation:\n%s", after)
+			}
+			if fx.guardApplied(t) != tc.applied || fx.installed != !tc.flags.noTimer || fx.scanUpload(t) != tc.scan {
+				t.Errorf("applied %t, timer %t, scan upload %q", fx.guardApplied(t), fx.installed, fx.scanUpload(t))
+			}
+			fx.device(t)
+		})
+	}
+
+	t.Run("criterion command", func(t *testing.T) {
+		fx := newWizardFixture(t, "{code}")
+		t.Setenv("SECRUNA_HOME", fx.home)
+		var out, errOut bytes.Buffer
+		ctx := withCaller(t.Context(), scriptedPerson(fx.term, true), false)
+		code := Run(ctx, []string{"login", "--control-url", "http://localhost:8080", "--label", "ci-test", "--guard", "skip", "--no-timer", "--no-scan-upload", "--yes"}, &out, &errOut, Build{Version: "0.1.0"})
+		if code != ExitUsage || !strings.Contains(errOut.String(), "HTTPS origin") {
+			t.Fatalf("exit %d, stderr %q; want 2 and the HTTPS refusal", code, errOut.String())
+		}
+		if len(fx.term.prompts) != 0 || fx.term.written() != "" {
+			t.Errorf("the terminal was used: %q", fx.term.written())
+		}
+		if entries, err := os.ReadDir(fx.home); err != nil || len(entries) != 0 {
+			t.Errorf("home changed: %v %v", entries, err)
+		}
+	})
+}
+
+// TestLoginWizardFlagValues: an unknown --guard value, an unknown client and a Control URL that
+// is not an HTTPS origin, given or typed, exit 2 and enrol nothing.
+func TestLoginWizardFlagValues(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		flags   loginFlags
+		answers []string
+	}{
+		{"guard value", loginFlags{origin: "https://control.example.com", label: "a", guard: "maybe"}, nil},
+		{"guard client", loginFlags{origin: "https://control.example.com", label: "a", guardClients: []string{"vim"}}, nil},
+		{"control path", loginFlags{origin: "https://control.example.com/x", label: "a"}, nil},
+		{"typed http", loginFlags{label: "a"}, []string{"{code}", "http://control.example.com"}},
+		{"typed garbage", loginFlags{label: "a"}, []string{"{code}", "control example"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newWizardFixture(t, tc.answers...)
+			if code, _, errOut := fx.run(t, tc.flags); code != ExitUsage {
+				t.Fatalf("exit %d, stderr %q; want 2", code, errOut)
+			}
+			if len(fx.requests) != 0 {
+				t.Errorf("Control was contacted: %q", fx.requests)
+			}
+			if _, err := os.Stat(filepath.Join(fx.home, "control", "device.json")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("device.json: %v", err)
+			}
+		})
+	}
+}
+
+// TestLoginWizardWithoutTerminal is criterion 4: with standard input not a terminal, login exits
+// 2 with the refusal and writes nothing, whatever the flags.
+func TestLoginWizardWithoutTerminal(t *testing.T) {
+	fx := newWizardFixture(t, "{code}")
+	t.Setenv("SECRUNA_HOME", fx.home)
+	for _, args := range [][]string{
+		{"login", "--control-url", "https://control.example.com", "--label", "ci-test", "--guard", "skip", "--no-timer", "--no-scan-upload", "--yes"},
+		{"login", "--yes", "--guard", "apply", "--guard-clients", "claude-code"},
+	} {
+		var out, errOut bytes.Buffer
+		code := Run(withCaller(t.Context(), scriptedPerson(fx.term, false), false), args, &out, &errOut, Build{Version: "0.1.0"})
+		if code != ExitUsage || !strings.Contains(errOut.String(), "must be run by a person in an interactive terminal") {
+			t.Fatalf("%v: exit %d, stderr %q", args, code, errOut.String())
+		}
+	}
+	if entries, err := os.ReadDir(fx.home); err != nil || len(entries) != 0 {
+		t.Errorf("home changed: %v %v", entries, err)
+	}
+}
+
+// TestLoginWizardYesNeedsTypedCode is criterion 5: --yes accepts steps 4 to 6 only; a person who
+// does not type the code back is refused before any key is made or Control is contacted.
+func TestLoginWizardYesNeedsTypedCode(t *testing.T) {
+	for _, typed := range []string{"y", "", "BCDFGH"} {
+		t.Run(strconv.Quote(typed), func(t *testing.T) {
+			fx := newWizardFixture(t, typed)
+			code, _, _ := fx.run(t, loginFlags{origin: "https://control.example.com", label: "ci-test", guard: "apply", yes: true})
+			if code != ExitUsage {
+				t.Fatalf("exit %d, want 2", code)
+			}
+			if len(fx.requests) != 0 || fx.installed || fx.guardApplied(t) {
+				t.Errorf("requests %q, timer %t, guard %t", fx.requests, fx.installed, fx.guardApplied(t))
+			}
+			if entries, err := os.ReadDir(fx.home); err != nil || len(entries) != 0 {
+				t.Errorf("home changed: %v %v", entries, err)
+			}
+		})
+	}
+}
+
+// TestLoginSummaryGolden: the summary of ux.md §2.9 for scan upload on and off; a character of
+// the organisation name that the terminal would interpret is replaced.
+func TestLoginSummaryGolden(t *testing.T) {
+	got := loginSummary("acme", "app.secruna.com", loginChoices{Guard: "applied", GuardClients: []string{"claude-code"}, ScanUpload: "on"}) +
+		"---\n" + loginSummary("acme", "app.secruna.com", loginChoices{Guard: "declined", GuardClients: []string{}, ScanUpload: "off"})
+	want, err := os.ReadFile(filepath.Join("testdata", "login_summary.golden"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(string(want), got); diff != "" {
+		t.Errorf("summary (-golden +got):\n%s", diff)
+	}
+	if s := loginSummary("ac\u202eme\x1b[2J", "app.secruna.com", loginChoices{ScanUpload: "on"}); strings.ContainsAny(s, "\u202e\x1b") {
+		t.Errorf("organisation name not neutralised: %q", s)
+	}
+}
+
+// TestLoginWizardAppliesThroughPackage: the wizard installs Guard through the apply package and
+// never starts a process: neither login file imports os/exec or calls a shell.
+func TestLoginWizardAppliesThroughPackage(t *testing.T) {
+	imports := map[string][]string{}
+	for _, name := range []string{"login.go", "login_wizard.go"} {
+		file, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, spec := range file.Imports {
+			path, _ := strconv.Unquote(spec.Path.Value)
+			imports[name] = append(imports[name], path)
+		}
+		src, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(src, []byte(`"/bin/sh"`)) || bytes.Contains(src, []byte(`"sh"`)) || bytes.Contains(src, []byte("exec.Command")) {
+			t.Errorf("%s starts a shell", name)
+		}
+	}
+	for name, paths := range imports {
+		if slices.Contains(paths, "os/exec") {
+			t.Errorf("%s imports os/exec", name)
+		}
+	}
+	if !slices.Contains(imports["login_wizard.go"], "github.com/secruna/secruna/internal/guard/apply") {
+		t.Error("login_wizard.go does not use the apply package")
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), "login_wizard.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applies := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "apply" && sel.Sel.Name == "Apply" {
+				applies = true
+			}
+		}
+		return true
+	})
+	if !applies {
+		t.Error("login_wizard.go does not call apply.Apply")
+	}
+}
