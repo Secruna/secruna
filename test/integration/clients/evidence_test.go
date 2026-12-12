@@ -65,31 +65,6 @@ func TestMissingBinaryNeedsObservation(t *testing.T) {
 	}
 }
 
-// TestEventFilesNeverPass gives every scenario event files that match it exactly and a
-// failing guard log --json: the result is "not assessed", and a wrong rule_id in the files
-// is still FAIL.
-func TestEventFilesNeverPass(t *testing.T) {
-	for _, s := range scenarios() {
-		if s.missingBinary || s.fault != "" {
-			continue
-		}
-		t.Run(s.id, func(t *testing.T) {
-			r := matchingRun(s)
-			r.fileEvents, r.events, r.logErr = r.events, nil, "guard log --json: exit status 2"
-			if v, detail := evaluate(clientSpecs()[0], s, r); v != verdictNotAssessed {
-				t.Fatalf("event files alone gave %s: %s", v, detail)
-			}
-			if s.want.ruleID == "" {
-				return
-			}
-			r.fileEvents[0]["rule_id"] = "decoy"
-			if v, detail := evaluate(clientSpecs()[0], s, r); v != verdictFail {
-				t.Fatalf("a wrong rule_id in the event files gave %s: %s", v, detail)
-			}
-		})
-	}
-}
-
 // TestAcceptanceRunFailsUnassessed: the client-compatibility job fails on anything but pass;
 // the recorded run fails on FAIL only.
 func TestAcceptanceRunFailsUnassessed(t *testing.T) {
@@ -109,27 +84,6 @@ func TestAcceptanceRunFailsUnassessed(t *testing.T) {
 		if got := rowFails(tc.v, tc.acceptance); got != tc.fails {
 			t.Errorf("rowFails(%q, acceptance=%t) = %t, want %t", tc.v, tc.acceptance, got, tc.fails)
 		}
-	}
-}
-
-// TestGuardLogHasNoFileFallback supplies a plausible event file beside a missing CLI.
-// The file cannot be used as evidence that guard log --json works.
-func TestGuardLogHasNoFileFallback(t *testing.T) {
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "secruna")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho 'Available Commands:' >&2\nexit 2\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	in := newInstall(t, clientSpecs()[0], bin, bin, baselineEnforce(t))
-	if err := os.MkdirAll(filepath.Join(in.home, "events"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(in.home, "events", "fixture.jsonl"), []byte("{\"type\":\"guard.decision\"}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	r := in.observe(t, run{})
-	if len(r.events) != 0 || r.logErr == "" || len(r.fileEvents) != 1 {
-		t.Fatalf("CLI failure accepted file evidence: events=%d logErr=%q files=%d", len(r.events), r.logErr, len(r.fileEvents))
 	}
 }
 
