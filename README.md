@@ -10,7 +10,7 @@ root of the separate repository `Secruna/release-workflows`; `release.yml` of th
 | First release | Scan v0.1 (S1) |
 | May import | — (tech-stack §3.2) |
 | Design | Design notes (private): tech-stack §8 |
-| Status | **Never used by a release.** The repository `Secruna/release-workflows` does not exist yet; the release rehearsal runs it from this repository |
+| Status | Copied to `Secruna/release-workflows` and tagged `v1.0.0`, which `release.yml` pins by commit; v0.1.2 is the first release it signs. The release rehearsal runs it from this repository |
 
 ## Content
 
