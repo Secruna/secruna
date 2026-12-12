@@ -30,6 +30,7 @@ import (
 
 	"github.com/secruna/secruna/internal/config"
 	"github.com/secruna/secruna/internal/controlclient"
+	"github.com/secruna/secruna/internal/guard/apply"
 	"github.com/secruna/secruna/internal/platform/keychain"
 	"github.com/secruna/secruna/internal/platform/tty"
 )
@@ -459,7 +460,7 @@ func TestLoginSummaryGolden(t *testing.T) {
 }
 
 // TestLoginWizardAppliesThroughPackage: the wizard installs Guard through the apply package and
-// never starts a process: neither login file imports os/exec or calls a shell.
+// passes apply.Apply directly to the installation helper; neither login file calls a shell.
 func TestLoginWizardAppliesThroughPackage(t *testing.T) {
 	imports := map[string][]string{}
 	for _, name := range []string{"login.go", "login_wizard.go"} {
@@ -491,8 +492,20 @@ func TestLoginWizardAppliesThroughPackage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	applies := false
+	applies, wired := false, false
 	ast.Inspect(file, func(n ast.Node) bool {
+		if fn, ok := n.(*ast.FuncDecl); ok && fn.Name.Name == "wizardGuardApply" && len(fn.Body.List) == 1 {
+			if ret, ok := fn.Body.List[0].(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
+				if call, ok := ret.Results[0].(*ast.CallExpr); ok && len(call.Args) == 5 {
+					name, named := call.Fun.(*ast.Ident)
+					sel, selected := call.Args[4].(*ast.SelectorExpr)
+					if named && selected {
+						pkg, imported := sel.X.(*ast.Ident)
+						wired = name.Name == "wizardGuardApplyWith" && imported && pkg.Name == "apply" && sel.Sel.Name == "Apply"
+					}
+				}
+			}
+		}
 		if sel, ok := n.(*ast.SelectorExpr); ok {
 			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "apply" && sel.Sel.Name == "Apply" {
 				applies = true
@@ -500,7 +513,150 @@ func TestLoginWizardAppliesThroughPackage(t *testing.T) {
 		}
 		return true
 	})
+	if !wired {
+		t.Error("wizardGuardApply must delegate directly with apply.Apply")
+	}
 	if !applies {
 		t.Error("login_wizard.go does not call apply.Apply")
+	}
+}
+
+func TestLoginWizardUserPolicy(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		t.Run(strconv.FormatBool(existing), func(t *testing.T) {
+			fx := newWizardFixture(t, "{code}")
+			path := filepath.Join(fx.home, "policy.yaml")
+			original := []byte("version: 1\nname: acme\nmode: enforce\n")
+			if existing {
+				statusWrite(t, path, original)
+			}
+			code, _, errOut := fx.run(t, loginFlags{origin: hostedControl, label: "laptop-a", yes: true})
+			if code != ExitOK || !fx.guardApplied(t) {
+				t.Fatalf("exit %d, Guard applied %t: %s", code, fx.guardApplied(t), errOut)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if existing {
+				if diff := cmp.Diff(string(original), string(got)); diff != "" {
+					t.Errorf("existing policy changed (-want +got):\n%s", diff)
+				}
+			} else if !bytes.Contains(got, []byte("\nmode: observe\n")) || !bytes.Contains(got, []byte("\nname: baseline\n")) {
+				t.Error("new policy must use the baseline template in observe mode")
+			}
+		})
+	}
+}
+
+func TestLoginWizardAcceptUploadAfterOptOut(t *testing.T) {
+	for _, yes := range []bool{false, true} {
+		t.Run(strconv.FormatBool(yes), func(t *testing.T) {
+			fx := newWizardFixture(t, "{code}", "")
+			store := config.Store{Path: filepath.Join(fx.home, "config.yaml")}
+			if err := store.Set(t.Context(), "control.scan_upload", "off"); err != nil {
+				t.Fatal(err)
+			}
+			code, _, errOut := fx.run(t, loginFlags{origin: hostedControl, label: "laptop-a", guard: "skip", noTimer: true, yes: yes})
+			if code != ExitOK {
+				t.Fatalf("exit %d: %s", code, errOut)
+			}
+			_, choices := fx.device(t)
+			if got := fx.scanUpload(t); got != "on (user)" || choices.ScanUpload != "on" {
+				t.Errorf("accepted upload: config %q, choice %q", got, choices.ScanUpload)
+			}
+			if !strings.Contains(fx.term.written(), "scan results  after every secruna scan") {
+				t.Error("missing enabled upload summary")
+			}
+		})
+	}
+}
+
+func TestLoginWizardFailurePreservesEnrolment(t *testing.T) {
+	for _, decline := range []bool{false, true} {
+		t.Run(strconv.FormatBool(decline), func(t *testing.T) {
+			fx := newWizardFixture(t, "{code}")
+			ops := fx.ops(t)
+			ops.guard = func(ctx context.Context, home string, _ []string) error {
+				if _, err := controlclient.ReadDevice(ctx, home); err != nil {
+					t.Errorf("enrolment must be persisted before Guard: %v", err)
+				}
+				// A directory at the config path makes the later upload choice write fail.
+				return os.Mkdir(filepath.Join(home, "config.yaml"), 0o700)
+			}
+			var out, errOut bytes.Buffer
+			ctx := withCaller(t.Context(), scriptedPerson(fx.term, true), false)
+			flags := loginFlags{origin: hostedControl, label: "laptop-a", yes: true, noScanUpload: decline}
+			code := runLoginWith(ctx, flags, fx.home, &out, &errOut, Build{Version: "0.1.0"}, ops)
+			if code != ExitInternal {
+				t.Fatalf("exit %d: %s", code, errOut.String())
+			}
+			device, err := controlclient.ReadDevice(ctx, fx.home)
+			if err != nil || device.OrgName != "acme" {
+				t.Errorf("enrolment lost after wizard failure: %v", err)
+			}
+			if fx.installed {
+				t.Error("timer installed after wizard failure")
+			}
+			requests := len(fx.requests)
+			if code := loginWith(ctx, flags, fx.home, fx.term, &out, &errOut, Build{}, ops); code != ExitUsage || len(fx.requests) != requests {
+				t.Errorf("retry must refuse duplicate enrolment: exit %d, requests %d -> %d", code, requests, len(fx.requests))
+			}
+		})
+	}
+}
+
+func TestLoginWizardPersistFailureStopsSetup(t *testing.T) {
+	fx := newWizardFixture(t, "{code}")
+	ops := fx.ops(t)
+	enrol := ops.login
+	ops.login = func(ctx context.Context, cfg controlclient.LoginConfig) (controlclient.Device, error) {
+		d, err := enrol(ctx, cfg)
+		if err == nil {
+			err = os.MkdirAll(filepath.Join(fx.home, "control", "device.json.tmp"), 0o700)
+		}
+		return d, err
+	}
+	guard := false
+	ops.guard = func(context.Context, string, []string) error { guard = true; return nil }
+	var out, errOut bytes.Buffer
+	ctx := withCaller(t.Context(), scriptedPerson(fx.term, true), false)
+	code := runLoginWith(ctx, loginFlags{origin: hostedControl, label: "laptop-a", yes: true, noScanUpload: true}, fx.home, &out, &errOut, Build{Version: "0.1.0"}, ops)
+	if code != ExitInternal || guard || fx.installed {
+		t.Errorf("persist failure: exit %d, Guard %t, timer %t", code, guard, fx.installed)
+	}
+	if _, err := os.Stat(filepath.Join(fx.home, "config.yaml")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("upload config changed after persist failure: %v", err)
+	}
+}
+
+func TestLoginWizardApplyBoundary(t *testing.T) {
+	fx := newWizardFixture(t, "{code}")
+	ops := fx.ops(t)
+	called := 0
+	refused := errors.New("apply refused")
+	ops.guard = func(ctx context.Context, home string, clients []string) error {
+		err := wizardGuardApplyWith(ctx, home, clients, Build{Version: "0.1.0"}, func(_ context.Context, opt apply.Options, plans []apply.InstallPlan) (apply.Result, error) {
+			called++
+			if opt.Home != home || len(plans) != 1 || plans[0].Client != "claude-code" || plans[0].Mode != "observe" || len(plans[0].Files) == 0 {
+				t.Errorf("unexpected apply input: home %q, plans %+v", opt.Home, plans)
+			}
+			return apply.Result{}, refused
+		})
+		if !errors.Is(err, refused) {
+			t.Errorf("apply error not propagated: %v", err)
+		}
+		return err
+	}
+	var out, errOut bytes.Buffer
+	ctx := withCaller(t.Context(), scriptedPerson(fx.term, true), false)
+	code := runLoginWith(ctx, loginFlags{origin: hostedControl, label: "laptop-a", yes: true}, fx.home, &out, &errOut, Build{Version: "0.1.0"}, ops)
+	_, choices := fx.device(t)
+	if code != ExitOK || called != 1 || choices.Guard != "failed" || fx.guardApplied(t) {
+		t.Errorf("apply boundary: exit %d, calls %d, choice %q, installed %t", code, called, choices.Guard, fx.guardApplied(t))
+	}
+	settings, err := os.ReadFile(fx.settings)
+	if err != nil || string(settings) != "{\n  \"model\": \"opus\"\n}\n" {
+		t.Errorf("client settings changed without apply: %s (%v)", settings, err)
 	}
 }

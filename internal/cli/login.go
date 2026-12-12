@@ -223,6 +223,13 @@ func loginWith(ctx context.Context, f loginFlags, home string, term io.ReadWrite
 		}
 		device.KeyStorage = string(storage)
 	}
+	// Keep the enrolment recoverable even if a later setup step fails.
+	if !f.refresh {
+		device.SyncTimer = "declined"
+	}
+	if controlclient.SaveDevice(ctx, home, device) != nil {
+		return loginFailure(errOut)
+	}
 	var choices loginChoices
 	if !f.refresh {
 		var timer bool
@@ -238,7 +245,7 @@ func loginWith(ctx context.Context, f loginFlags, home string, term io.ReadWrite
 			}
 		}
 	}
-	if controlclient.SaveDevice(ctx, home, device) != nil || !f.refresh && saveDeviceChoices(device, home, choices) != nil {
+	if !f.refresh && saveDeviceChoices(device, home, choices) != nil {
 		return loginFailure(errOut)
 	}
 	if !f.refresh {
@@ -248,7 +255,7 @@ func loginWith(ctx context.Context, f loginFlags, home string, term io.ReadWrite
 		}
 		_, _ = io.WriteString(term, "\n"+loginSummary(device.OrgName, host, choices)+"\n")
 	}
-	synced := ops.sync(ctx, []string{"sync"}, out, errOut, b) == ExitOK
+	synced := ops.sync(ctx, []string{"sync", "--reason", "login"}, out, errOut, b) == ExitOK
 	line := fmt.Sprintf("✓ Enrolled as %s on %s (organisation %s).", device.User, device.Label, device.OrgName)
 	if name := ops.policy(ctx); synced && name != "" {
 		line += " Policy " + name + " fetched."
@@ -258,6 +265,7 @@ func loginWith(ctx context.Context, f loginFlags, home string, term io.ReadWrite
 		_, _ = fmt.Fprintln(errOut, "secruna: enrolled; initial sync did not complete")
 		return ExitFindings
 	}
+	_, _ = fmt.Fprintln(term, "To send your first Guard event, run a tool call in a client with Guard applied.")
 	return ExitOK
 }
 

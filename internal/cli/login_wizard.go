@@ -102,8 +102,8 @@ func askYes(term io.ReadWriter, question string) bool {
 // loginWizard runs the wizard steps after the browser confirmation (guided enrolment, steps 4 to
 // 6): Guard for the detected clients, the sync timer and the upload of scan results. A flag
 // answers its step and --yes accepts the default of every step without a flag. It returns the
-// choices and whether the timer is wanted; it fails only when declining the scan upload cannot be
-// written, so that no upload is made that the person declined.
+// choices and whether the timer is wanted; it fails if the scan upload choice cannot be read
+// or written, so the summary never reports a choice that did not take effect.
 func loginWizard(ctx context.Context, f loginFlags, home string, term io.ReadWriter, errOut io.Writer, org string, ops loginOperations) (loginChoices, bool, error) {
 	ask := func(question string) bool { return f.yes || askYes(term, question) }
 	c := loginChoices{Guard: "no_clients", GuardClients: slices.Compact(slices.Sorted(slices.Values(f.guardClients))), ScanUpload: "on"}
@@ -136,10 +136,22 @@ func loginWizard(ctx context.Context, f loginFlags, home string, term io.ReadWri
 		}
 	}
 	timer := !f.noTimer && ask("Keep policy and events in sync every 5 minutes?")
+	store := config.Store{Path: filepath.Join(home, "config.yaml")}
 	if f.noScanUpload || !ask("Send each scan result from this device to "+oneLine(org)+"?") {
 		c.ScanUpload = "off"
-		if err := (config.Store{Path: filepath.Join(home, "config.yaml")}).Set(ctx, "control.scan_upload", "off"); err != nil {
+		if err := store.Set(ctx, "control.scan_upload", "off"); err != nil {
 			return c, timer, err
+		}
+	} else {
+		current, err := store.Get(ctx, "control.scan_upload")
+		if err != nil {
+			return c, timer, err
+		}
+		// Keep on (default) on a fresh home; replace an earlier opt-out on re-enrolment.
+		if current.Value != "on" {
+			if err := store.Set(ctx, "control.scan_upload", "on"); err != nil {
+				return c, timer, err
+			}
 		}
 	}
 	return c, timer, nil
@@ -191,6 +203,11 @@ func loginSummary(org, host string, c loginChoices) string {
 // no user policy exists, then apply.Apply for the clients. The person has passed the caller
 // check, typed the confirmation code of login and accepted the step, so apply asks no second code.
 func wizardGuardApply(ctx context.Context, home string, clients []string, b Build) error {
+	return wizardGuardApplyWith(ctx, home, clients, b, apply.Apply)
+}
+
+// wizardGuardApplyWith keeps the package installation boundary injectable for tests.
+func wizardGuardApplyWith(ctx context.Context, home string, clients []string, b Build, install func(context.Context, apply.Options, []apply.InstallPlan) (apply.Result, error)) error {
 	switch _, err := os.Lstat(filepath.Join(home, "policy.yaml")); {
 	case errors.Is(err, fs.ErrNotExist):
 		if guardInit(ctx, guardInitOptions{Template: "baseline", Scope: "user", Home: home, Dir: home, Now: time.Now}, io.Discard, io.Discard) >= ExitUsage {
@@ -233,6 +250,6 @@ func wizardGuardApply(ctx context.Context, home string, clients []string, b Buil
 	if err != nil {
 		return err
 	}
-	_, err = apply.Apply(ctx, opt, plans)
+	_, err = install(ctx, opt, plans)
 	return err
 }

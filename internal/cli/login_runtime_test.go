@@ -63,7 +63,7 @@ func TestLoginTimerAndForegroundSync(t *testing.T) {
 				},
 				sync: func(ctx context.Context, args []string, _, _ io.Writer, _ Build) int {
 					synced = true
-					if !reflect.DeepEqual(args, []string{"sync"}) {
+					if !reflect.DeepEqual(args, []string{"sync", "--reason", "login"}) {
 						t.Fatalf("sync arguments: %v", args)
 					}
 					got, err := controlclient.ReadDevice(ctx, home)
@@ -74,9 +74,13 @@ func TestLoginTimerAndForegroundSync(t *testing.T) {
 				},
 			}
 			// --yes answers the sync question of the wizard; --no-timer still declines it.
-			code := loginWith(t.Context(), loginFlags{origin: device.ControlURL, label: device.Label, noTimer: tc.decline, yes: true}, home, &bytes.Buffer{}, io.Discard, io.Discard, Build{Version: "0.1.0"}, ops)
+			var terminal bytes.Buffer
+			code := loginWith(t.Context(), loginFlags{origin: device.ControlURL, label: device.Label, noTimer: tc.decline, yes: true}, home, &terminal, io.Discard, io.Discard, Build{Version: "0.1.0"}, ops)
 			if code != ExitOK || !synced || installed == tc.decline {
 				t.Fatalf("login result: %d install=%t sync=%t", code, installed, synced)
+			}
+			if !bytes.Contains(terminal.Bytes(), []byte("To send your first Guard event")) {
+				t.Errorf("missing first-event hint: %s", terminal.String())
 			}
 			raw, err := deviceStatusJSON([]byte(`{"policy":{"source":"local"}}`), tc.timer)
 			if err != nil {
