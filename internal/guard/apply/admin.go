@@ -168,8 +168,10 @@ func systemDir(goos string) string {
 	return "/etc/secruna"
 }
 
-// systemStateRoot is the state root that system-scope registrations carry as --home (guard-runtime §2.1 rule 6): one
+// SystemStateRoot is the state root that system-scope registrations carry as --home (guard-runtime §2.1 rule 6): one
 // managed file serves every user, and the hook keeps each user's state below <root>/users/<uid>.
+func SystemStateRoot(goos string) string { return systemStateRoot(goos) }
+
 func systemStateRoot(goos string) string {
 	switch goos {
 	case "darwin":
@@ -208,8 +210,8 @@ func (sys SystemOptions) usersDir(stateRoot string) error {
 
 // System is apply --scope system (policy-language B.10, B.11): it requires administrator rights, resolves
 // $SECRUNA_HOME for SUDO_USER, refuses a Claude Code drop-in that managed precedence would discard (V2) unless
-// EmitFragment, in which case it writes the drop-in content to state/managed-fragment/claude-code.json of that home
-// and nothing else. Otherwise it creates the users directory of the system state root, runs Apply with the
+// EmitFragment. With EmitFragment it prints the fragment of every client and writes it to
+// state/managed-fragment/<client> of that home (nothing with DryRun) and nothing else. Otherwise it creates the users directory of the system state root, runs Apply with the
 // transaction state below the system directory, writes the system manifest applied.json there, root-owned with mode
 // 0644, and runs the post-write checks. Registrations must carry the system state root, never a personal home.
 func System(ctx context.Context, sys SystemOptions, opt Options, plans []InstallPlan) (Result, error) {
@@ -256,22 +258,28 @@ func System(ctx context.Context, sys SystemOptions, opt Options, plans []Install
 		return Result{}, fmt.Errorf("%w: %s; re-run with --emit-fragment and add the fragment to the active managed source (Claude Code: or set managedSourcesBehavior \"merge\" there)",
 			ErrRefused, strings.Join(lines, "; "))
 	}
-	if len(discarded) > 0 {
+	// --emit-fragment emits the fragment of every client of the apply, discarded or not, prints it and installs
+	// nothing: the only file is the copy in the invoking user's home (B.10 V2), none with --dry-run.
+	if sys.EmitFragment {
 		var out strings.Builder
 		for _, c := range discarded {
-			name, data, err := fragment(ctx, c.Client, plans, sys.CodexTables)
+			fmt.Fprintf(&out, "%s: %s (%s)\n", c.Client, c.Note, c.Gap)
+		}
+		clients := slices.Compact(slices.Sorted(slices.Values(in.Clients)))
+		for _, client := range clients {
+			name, data, err := fragment(ctx, client, plans, sys.CodexTables)
 			if err != nil {
 				return Result{}, err
 			}
 			path := filepath.Join(home.Dir, "state", "managed-fragment", name)
 			if opt.DryRun {
-				fmt.Fprintf(&out, "%s: %s (%s)\nDry run: the fragment would be written to %s.\n", c.Client, c.Note, c.Gap, path)
+				fmt.Fprintf(&out, "Dry run: the %s fragment would be written to %s:\n%s", client, path, data)
 				continue
 			}
 			if err := writeFragment(sys, home, name, data, opt.owner); err != nil {
 				return Result{}, err
 			}
-			fmt.Fprintf(&out, "%s: %s (%s)\nThe fragment was written to %s; add it to the active managed source.\n", c.Client, c.Note, c.Gap, path)
+			fmt.Fprintf(&out, "The %s fragment was written to %s; add it to the active managed source:\n%s", client, path, data)
 		}
 		if opt.DryRun {
 			return Result{Output: out.String() + "Nothing was written.\n"}, nil

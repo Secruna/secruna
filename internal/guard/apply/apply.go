@@ -72,6 +72,7 @@ type Options struct {
 	Log                   func(context.Context, event.Applied) error
 	fault                 func(step, path string) error
 	owner                 func(fs.FileInfo) (int, bool)
+	restrict              func(dir string) error // test seam for restrictToUser (nil: the real one)
 }
 
 // Result is the dry-run output or apply summary, the number of files written and applied.json (nil in a dry run).
@@ -107,7 +108,7 @@ func Apply(ctx context.Context, opt Options, plans []InstallPlan) (Result, error
 		return Result{}, fmt.Errorf("%w: incomplete apply input", ErrRefused)
 	}
 	for _, p := range plans {
-		if err := checkFloor(p, opt.AllowFailOpen); err != nil {
+		if err := checkFloor(p, opt.AllowFailOpen, opt.DryRun); err != nil {
 			return Result{}, err
 		}
 		for _, fp := range p.Files { // before the lock, so that a refused path leaves no file at all (SEC-33)
@@ -127,7 +128,11 @@ func Apply(ctx context.Context, opt Options, plans []InstallPlan) (Result, error
 		// SECRUNA_HOME of a user: on Windows an ACL for the user alone (§16). The system state
 		// directory of System keeps its own, world-readable rights (B.11).
 		if !slices.ContainsFunc(plans, func(p InstallPlan) bool { return p.Scope == "system" }) {
-			if err := restrictToUser(opt.Home); err != nil {
+			restrict := opt.restrict
+			if restrict == nil {
+				restrict = restrictToUser
+			}
+			if err := restrict(opt.Home); err != nil {
 				return Result{}, fmt.Errorf("%w: home directory rights: %w", ErrRefused, err)
 			}
 		}
@@ -153,7 +158,7 @@ func Apply(ctx context.Context, opt Options, plans []InstallPlan) (Result, error
 		}
 	}
 	if opt.DryRun {
-		return Result{Output: dryRun(plans, ops, opt.Redact)}, nil
+		return Result{Output: unknownNote(plans) + dryRun(plans, ops, opt.Redact)}, nil
 	}
 	if opt.Confirm != nil && !opt.Confirm(summary(plans, ops)) {
 		return Result{}, ErrNotConfirmed
@@ -204,18 +209,58 @@ func commit(ctx context.Context, opt Options, state string, plans []InstallPlan,
 	return Result{Output: out, Changed: changed, Manifest: data}, nil
 }
 
-// checkFloor refuses enforce on a Claude Code below the fail-closed floor or of unknown version (§11.1 step 4, SEC-23).
-func checkFloor(p InstallPlan, allow bool) error {
-	have := []byte(strconv.Quote(p.ClientVersion)) // atLeastAsStrict compares quoted JSON versions
-	if p.Client != "claude-code" || p.Mode != string(policy.ModeEnforce) || allow || atLeastAsStrict(have, []byte(strconv.Quote(ClaudeFailClosedFloor))) {
+// CheckFloor is checkFloor for the command line, which runs it before it confirms or writes anything.
+func CheckFloor(p InstallPlan, allow, dryRun bool) error { return checkFloor(p, allow, dryRun) }
+
+// checkFloor is the refusal of policy-language B.9 (§11.1 step 4, SEC-23) through compile.CheckApply: below the
+// minimum to install in every mode, below the fail-closed floor in enforce unless allow; an unknown client, surface,
+// mode or version refuses. Only a dry run, which writes nothing, previews a client of unknown version (not
+// installed, or its --version unreadable); it still refuses enforce without allow below a fail-closed floor.
+func checkFloor(p InstallPlan, allow, dryRun bool) error {
+	target := targetOf(p)
+	if m, ok := unknownVersion(p, target); ok && dryRun {
+		if p.Mode == string(policy.ModeEnforce) && m.Enforce != "" && !allow {
+			return fmt.Errorf("%w: %s of unknown version cannot fail closed (enforce needs %s or later); upgrade it, or re-run with --allow-fail-open to accept that a failed hook lets the call run",
+				ErrRefused, p.Client, m.Enforce)
+		}
 		return nil
 	}
-	shown := "of unknown version"
-	if isVersion(have) {
-		shown = p.ClientVersion
+	if err := compile.CheckApply(target, p.ClientVersion, policy.Mode(p.Mode), allow); err != nil {
+		return fmt.Errorf("%w: %w", ErrRefused, err)
 	}
-	return fmt.Errorf("%w: Claude Code %s cannot fail closed (enforce needs %s or later); upgrade it, or re-run with --allow-fail-open to accept that a failed hook lets the call run",
-		ErrRefused, shown, ClaudeFailClosedFloor)
+	return nil
+}
+
+// targetOf is the B.9 target of a plan; for Cursor the surface picks it.
+func targetOf(p InstallPlan) string {
+	if p.Client == "cursor" {
+		return map[string]string{"ide": compile.TargetCursorIDE, "cli": compile.TargetCursorCLI}[p.Surface]
+	}
+	return p.Client
+}
+
+// unknownVersion returns the B.9 row of target when the plan's client version is unknown and its target and mode
+// are known; ok is false otherwise.
+func unknownVersion(p InstallPlan, target string) (compile.Minimum, bool) {
+	if isVersion([]byte(strconv.Quote(p.ClientVersion))) || p.Mode != string(policy.ModeEnforce) && p.Mode != string(policy.ModeObserve) {
+		return compile.Minimum{}, false
+	}
+	i := slices.IndexFunc(compile.Minimums(), func(m compile.Minimum) bool { return m.Target == target })
+	if i < 0 {
+		return compile.Minimum{}, false
+	}
+	return compile.Minimums()[i], true
+}
+
+// unknownNote is the dry-run line for each plan whose client version is unknown: the apply itself refuses it.
+func unknownNote(plans []InstallPlan) string {
+	var out strings.Builder
+	for _, p := range plans {
+		if m, ok := unknownVersion(p, targetOf(p)); ok && m.Install != "" {
+			fmt.Fprintf(&out, "note: %s version unknown; secruna guard apply refuses it until %s %s or later is installed\n", p.Client, p.Client, m.Install)
+		}
+	}
+	return out.String()
 }
 
 // prepare reads the original, merges and validates the new bytes (§11.1 steps 7.1, 7.3, 7.4) or refuses.

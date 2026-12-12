@@ -350,8 +350,38 @@ func TestSystemScopeEmitFragment(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(s.root, "etc", "secruna", "applied.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("--emit-fragment wrote a manifest: %v", err)
 	}
-	if !strings.Contains(res.Output, "state/managed-fragment/claude-code.json") {
-		t.Errorf("output does not name the fragment:\n%s", res.Output)
+	if !strings.Contains(res.Output, "state/managed-fragment/claude-code.json") || !strings.Contains(res.Output, string(got)) {
+		t.Errorf("output does not name and print the fragment:\n%s", res.Output)
+	}
+	// The run as root under sudo wrote below dev's home (the fragment), so an empty home of root is not vacuous.
+	if got := entries(t, s.rootHome); len(got) != 0 {
+		t.Errorf("root's home was written: %v", got)
+	}
+}
+
+// TestSystemScopeEmitFragmentWithoutDiscard: --emit-fragment emits the fragment also when no managed source discards
+// the drop-in, and then too it writes no drop-in, no manifest and no system state; Guard's state stays in the home
+// of the account that ran sudo, never root's.
+func TestSystemScopeEmitFragmentWithoutDiscard(t *testing.T) {
+	s := newSysFixture(t)
+	sys, opt := s.options(t, 0, nil)
+	sys.EmitFragment = true
+	plan := s.systemPlan(t)
+	res, err := System(context.Background(), sys, opt, []InstallPlan{plan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(s.devHome, ".secruna", "state", "managed-fragment", "claude-code.json"))
+	if err != nil {
+		t.Fatalf("no fragment in the invoking user's home: %v", err)
+	}
+	if !strings.Contains(res.Output, string(got)) {
+		t.Errorf("output does not print the fragment:\n%s", res.Output)
+	}
+	for _, d := range []string{filepath.Join(s.root, "etc"), filepath.Join(s.root, "var"), s.rootHome} {
+		if got := entries(t, d); len(got) != 0 {
+			t.Errorf("--emit-fragment wrote below %s: %v", d, got)
+		}
 	}
 }
 

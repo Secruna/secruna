@@ -188,7 +188,7 @@ func TestDryRunRedactsContext(t *testing.T) {
 	opt := f.options()
 	opt.DryRun = true
 	opt.Redact = func(s string) string { return strings.ReplaceAll(s, "secret-value-1", "[redacted]") }
-	res, err := Apply(context.Background(), opt, []InstallPlan{f.claudePlan(t, policy.ModeObserve, "")})
+	res, err := Apply(context.Background(), opt, []InstallPlan{f.claudePlan(t, policy.ModeObserve, "2.1.327")})
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
@@ -206,6 +206,7 @@ func TestRefusals(t *testing.T) {
 		failOpen  bool
 		content   string
 		wantError bool
+		upgrade   bool
 	}{
 		{name: "enforce below floor", mode: policy.ModeEnforce, version: "2.1.290", wantError: true},
 		{name: "enforce unknown version", mode: policy.ModeEnforce, version: "", wantError: true},
@@ -217,6 +218,11 @@ func TestRefusals(t *testing.T) {
 		{name: "enforce 2.1.3 below floor", mode: policy.ModeEnforce, version: "2.1.3", wantError: true},
 		{name: "enforce 2.1.1000 above floor", mode: policy.ModeEnforce, version: "2.1.1000"},
 		{name: "observe below floor", mode: policy.ModeObserve, version: "2.1.290"},
+		// Below the minimum to install of policy-language B.9 (2.1.274) every mode refuses, --allow-fail-open or not.
+		{name: "observe below install minimum", mode: policy.ModeObserve, version: "2.1.270", wantError: true, upgrade: true},
+		{name: "observe below install minimum fail open", mode: policy.ModeObserve, version: "2.1.270", failOpen: true, wantError: true, upgrade: true},
+		{name: "enforce below install minimum fail open", mode: policy.ModeEnforce, version: "2.1.270", failOpen: true, wantError: true, upgrade: true},
+		{name: "observe unknown version", mode: policy.ModeObserve, version: "", wantError: true},
 		{name: "unparsable target", mode: policy.ModeObserve, version: "2.1.327", content: "{\"hooks\": ", wantError: true},
 		{name: "duplicate member", mode: policy.ModeObserve, version: "2.1.327", content: "{\"a\": 1, \"a\": 2}", wantError: true},
 	} {
@@ -240,6 +246,9 @@ func TestRefusals(t *testing.T) {
 			if !errors.Is(err, ErrRefused) {
 				t.Fatalf("Apply error = %v, want ErrRefused", err)
 			}
+			if tc.upgrade && !strings.Contains(err.Error(), "upgrade Claude Code to 2.1.274 or later") {
+				t.Errorf("Apply error = %v, want the upgrade instruction", err)
+			}
 			after := fileState(t, f.dir)
 			delete(after, filepath.Join(f.home, "state", "apply.lock"))
 			for p := range after {
@@ -254,6 +263,42 @@ func TestRefusals(t *testing.T) {
 	}
 }
 
+// TestDryRunUnknownVersion: a dry run writes nothing, so a Claude Code of unknown version (not installed) does not
+// stop the preview, which says that the apply itself refuses; enforce without --allow-fail-open still refuses
+// (SEC-23). The apply itself refuses an unknown version in every mode (TestRefusals).
+func TestDryRunUnknownVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		mode     policy.Mode
+		failOpen bool
+		refused  bool
+	}{
+		{name: "observe", mode: policy.ModeObserve},
+		{name: "enforce fail open", mode: policy.ModeEnforce, failOpen: true},
+		{name: "enforce", mode: policy.ModeEnforce, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			before := fileState(t, f.dir)
+			opt := f.options()
+			opt.DryRun, opt.AllowFailOpen = true, tc.failOpen
+			res, err := Apply(context.Background(), opt, []InstallPlan{f.claudePlan(t, tc.mode, "")})
+			if tc.refused {
+				if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "cannot fail closed") {
+					t.Fatalf("Apply error = %v, want the fail-closed refusal", err)
+				}
+			} else if err != nil {
+				t.Fatalf("Apply: %v", err)
+			} else if !strings.Contains(res.Output, "version unknown") || !strings.Contains(res.Output, "2.1.274") {
+				t.Errorf("dry run lacks the unknown-version note:\n%s", res.Output)
+			}
+			if diff := cmp.Diff(before, fileState(t, f.dir)); diff != "" {
+				t.Fatalf("dry run wrote (-before +after):\n%s", diff)
+			}
+		})
+	}
+}
+
 // TestNotConfirmedWritesNothing: §11.1 step 6.
 func TestNotConfirmedWritesNothing(t *testing.T) {
 	f := newFixture(t)
@@ -261,7 +306,7 @@ func TestNotConfirmedWritesNothing(t *testing.T) {
 	opt := f.options()
 	var summary string
 	opt.Confirm = func(s string) bool { summary = s; return false }
-	if _, err := Apply(context.Background(), opt, []InstallPlan{f.claudePlan(t, policy.ModeObserve, "")}); !errors.Is(err, ErrNotConfirmed) {
+	if _, err := Apply(context.Background(), opt, []InstallPlan{f.claudePlan(t, policy.ModeObserve, "2.1.327")}); !errors.Is(err, ErrNotConfirmed) {
 		t.Fatalf("Apply error = %v, want ErrNotConfirmed", err)
 	}
 	if !strings.Contains(summary, f.settings) {
