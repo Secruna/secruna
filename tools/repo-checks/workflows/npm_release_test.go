@@ -46,14 +46,14 @@ func TestNPMSignedTagDependency(t *testing.T) {
 			if len(npmReleaseProblems(broken, tree)) == 0 {
 				t.Fatal("unsafe npm publication accepted")
 			}
-			// These protections must also run in the workflow gate, without
+			// These protections must also hold in the checks of the workflows, without
 			// relying on the committed-file assertions in the helper below.
 			got := workflows.Check("release.yml", broken, callerAllowed())
 			got = append(got, workflows.CheckCaller("release.yml", broken, tree)...)
 			if !slices.ContainsFunc(got, func(v workflows.Violation) bool {
 				return v.Rule == workflows.RuleRelease || v.Rule == workflows.RuleEnvironment || v.Rule == workflows.RulePrivate
 			}) {
-				t.Fatal("workflow gate accepted unsafe npm publication")
+				t.Fatal("the checks of the workflows accepted unsafe npm publication")
 			}
 		})
 	}
