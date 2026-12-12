@@ -290,6 +290,66 @@ func TestExplainA55Golden(t *testing.T) {
 	}
 }
 
+// TestExplainShellPathSources covers schema labels for operands, redirections, cd and options.
+func TestExplainShellPathSources(t *testing.T) {
+	f := newExplainFixture(t, baselineTemplate(t))
+	before := tree(t, f.dev.Home)
+	for _, tc := range []struct {
+		command, source string
+	}{
+		{"git push origin feature/login", "argument"},
+		{"cat a/b", "argument"},
+		{"echo x > out/y", "redirection"},
+		{"ls /tmp", "argument"},
+		{"cd /tmp", "cd"},
+		{"curl --output out/y https://example.com", "option"},
+	} {
+		for _, client := range []string{"claude-code", "cursor", "codex"} {
+			for _, output := range []string{"text", "json"} {
+				t.Run(tc.command+"/"+client+"/"+output, func(t *testing.T) {
+					code, stdout, stderr := explain(t, f, "--shell", tc.command, "--client", client, "--format", output)
+					if code != ExitOK || stderr != "" {
+						t.Fatalf("exit %d, stderr %q", code, stderr)
+					}
+					if output == "text" {
+						for _, want := range []string{"action     shell", "decision   ", "decided by ", "per client " + client + ":"} {
+							if !strings.Contains(stdout, want) {
+								t.Errorf("trace missing %q:\n%s", want, stdout)
+							}
+						}
+						return
+					}
+					var doc struct{ Action, Decision json.RawMessage }
+					if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+						t.Fatal(err)
+					}
+					for name, data := range map[string]json.RawMessage{"action-v1": doc.Action, "decision-v1": doc.Decision} {
+						if err := schema.Validate(name, data); err != nil {
+							t.Errorf("%s: %v", name, err)
+						}
+					}
+					var a schema.Action
+					if err := json.Unmarshal(doc.Action, &a); err != nil {
+						t.Fatal(err)
+					}
+					if len(a.Paths) != 1 || a.Paths[0].Source != tc.source {
+						t.Errorf("action paths: got %+v, want one %s path", a.Paths, tc.source)
+					}
+					if a.Shell == nil || len(a.Shell.Segments) != 1 {
+						t.Fatalf("want one shell segment, got %+v", a.Shell)
+					}
+					if diff := cmp.Diff(a.Paths, a.Shell.Segments[0].Paths); diff != "" {
+						t.Errorf("action and segment paths differ (-action +segment):\n%s", diff)
+					}
+				})
+			}
+		}
+	}
+	if diff := cmp.Diff(before, tree(t, f.dev.Home)); diff != "" {
+		t.Errorf("SECRUNA_HOME changed (-before +after):\n%s", diff)
+	}
+}
+
 // TestExplainJSONSchema is acceptance criterion 3: --format json is {action, decision,
 // per_client}, valid against secruna.action/v1 and secruna.decision/v1, for every action flag.
 func TestExplainJSONSchema(t *testing.T) {
