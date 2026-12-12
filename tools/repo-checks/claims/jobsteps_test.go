@@ -170,7 +170,7 @@ func TestJobBackingsHoldTheirSteps(t *testing.T) {
 	}
 
 	for name, sabotage := range map[string]string{
-		"call at a tag":   strings.Replace(string(caller), "build-sign.yml@0", "build-sign.yml@v1 # 0", 1),
+		"call at a tag":   regexp.MustCompile(`build-sign\.yml@[0-9a-f]{40}`).ReplaceAllString(string(caller), "build-sign.yml@v1"),
 		"call of release": strings.Replace(string(caller), "/build-sign.yml@", "/release.yml@", 1),
 		"no calling job":  strings.Replace(string(caller), "\n  build-sign:\n", "\n  build:\n", 1),
 	} {

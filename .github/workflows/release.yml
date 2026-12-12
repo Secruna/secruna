@@ -281,7 +281,7 @@ jobs:
   build-sign:
     name: build-sign
     needs: [self-scan, required-tests, claims, platforms, sarif-fresh]
-    uses: Secruna/release-workflows/.github/workflows/build-sign.yml@0000000000000000000000000000000000000000 # set when Secruna/release-workflows is created
+    uses: Secruna/release-workflows/.github/workflows/build-sign.yml@bb2145bee7f8450b79f6eea25d8a0e72086ccefa # v1.0.0
     permissions:
       contents: write # the draft release and its assets
       packages: write # public mode: the images in GHCR
@@ -390,6 +390,8 @@ jobs:
             "$RUNNER_TEMP/npm-release/checksums.txt"
       - name: Independent unsigned build for comparison only (not the npm input; tag push only)
         if: github.event_name == 'push'
+        env:
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }} # the pushed tag, not the newest tag on the commit (rc and final share it)
         run: bin/goreleaser release --clean --skip=publish,docker,announce
       - name: Compare the unsigned build with the independent rebuild before packaging (tag push only)
         if: github.event_name == 'push'
