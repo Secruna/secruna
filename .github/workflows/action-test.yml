@@ -56,7 +56,7 @@ jobs:
       - name: Tests of the four CI recipes (offline prototype)
         run: bash integrations/ci/test/recipes_test.sh local "$RUNNER_TEMP/build/secruna"
       - name: Serve the build as the release of the action's default version
-        run: bash integrations/scan-action/test/fixture_release.sh "$RUNNER_TEMP/build/secruna" 0.1.1 8443 "$RUNNER_TEMP/release"
+        run: bash integrations/scan-action/test/fixture_release.sh "$RUNNER_TEMP/build/secruna" 0.1.2 8443 "$RUNNER_TEMP/release"
       - name: Copy the fixture with a high finding into a new git work tree
         env:
           # A directory name that runs `touch pwned` if a shell ever evaluates the path input.

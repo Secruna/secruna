@@ -33,7 +33,7 @@ inputs:
     default: "secruna-scan"
   version:
     description: Secruna release to install; it must be listed in the action's checksums.txt
-    default: "0.1.1"
+    default: "0.1.2"
   args:
     description: Extra arguments for secruna scan, split into words at blanks (no shell evaluation)
     default: ""
