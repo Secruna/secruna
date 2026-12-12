@@ -189,6 +189,7 @@ func guardExplain(ctx context.Context, o guardExplainOptions, dev explainDevice)
 		selfprotect.MarkOperands(&s, paths, scopes)
 		s.Now = at
 		d := compiled.Evaluate(s) // on the action exactly as the hook holds it
+		explainPathSources(&a)
 		// Only for display: the wire form writes an always-present list as [] where the
 		// struct holds nil.
 		doc, err := action.Encode(a)
@@ -469,6 +470,27 @@ func explainClassify(a *action.Action, paths action.PathContext, scopes *action.
 		s.Written = append(s.Written, e.Word)
 	}
 	return s
+}
+
+// explainPathSources translates classifier labels to the action schema's wire labels
+// after evaluation, preserving the hook's classification and policy inputs.
+func explainPathSources(a *action.Action) {
+	convert := func(refs []schema.PathRef) {
+		for i := range refs {
+			switch refs[i].Source {
+			case classify.SourceArg:
+				refs[i].Source = "argument"
+			case classify.SourceRedirect:
+				refs[i].Source = "redirection"
+			}
+		}
+	}
+	convert(a.Paths)
+	if a.Shell != nil {
+		for i := range a.Shell.Segments {
+			convert(a.Shell.Segments[i].Paths)
+		}
+	}
 }
 
 // explainNote is the per-client compile note: how the client enforces the deciding rule, from
