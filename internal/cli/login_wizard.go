@@ -8,7 +8,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +24,7 @@ import (
 	"github.com/secruna/secruna/internal/config"
 	"github.com/secruna/secruna/internal/controlclient"
 	"github.com/secruna/secruna/internal/guard/apply"
+	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/internal/platform/paths"
 	"github.com/secruna/secruna/internal/scan/versions"
 	"github.com/secruna/secruna/pkg/event"
@@ -236,8 +236,7 @@ func wizardGuardApplyWith(ctx context.Context, home string, clients []string, b 
 		StateHome: home, Version: version, Now: time.Now, NewID: newInstallID, Redact: secrets.Redact,
 		Log: func(ctx context.Context, a event.Applied) error {
 			return appendGuardEvent(ctx, home, version, time.Now, func(env event.Envelope) (event.Record, error) {
-				chain := sha256.Sum256([]byte(home))
-				env.ChainID, env.OS = hex.EncodeToString(chain[:])[:32], runtime.GOOS
+				env.ChainID, env.OS = eventlog.HomeChainID(home), runtime.GOOS
 				return event.NewApplied(env, a)
 			})
 		},
