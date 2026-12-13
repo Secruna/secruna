@@ -7,7 +7,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base32"
 	"errors"
 	"fmt"
@@ -358,10 +357,7 @@ func trustEvents(home, version string, now func() time.Time) state.TrustEventFun
 
 func trustEventsWithID(home, version string, now func() time.Time, newID func() string) state.TrustEventFunc {
 	return func(ctx context.Context, typ, root, sum string) error {
-		chain := sha256.Sum256([]byte(home))
-		chain[6], chain[8] = (chain[6]&0x0f)|0x70, (chain[8]&0x3f)|0x80
-		chainID := fmt.Sprintf("%x-%x-%x-%x-%x", chain[:4], chain[4:6], chain[6:8], chain[8:10], chain[10:16])
-		log, err := eventlog.Open(eventlog.Config{Home: home, ChainID: chainID, OS: runtime.GOOS, Version: version, Now: now, NewID: newID})
+		log, err := eventlog.Open(eventlog.Config{Home: home, ChainID: eventlog.HomeChainID(home), OS: runtime.GOOS, Version: version, Now: now, NewID: newID})
 		if err != nil {
 			return err
 		}

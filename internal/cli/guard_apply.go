@@ -10,7 +10,6 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +24,7 @@ import (
 
 	"github.com/secruna/secruna/internal/guard/apply"
 	"github.com/secruna/secruna/internal/guard/compile"
+	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/internal/platform/paths"
 	"github.com/secruna/secruna/internal/scan/versions"
 	"github.com/secruna/secruna/pkg/event"
@@ -124,8 +124,7 @@ func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (st
 		Now: time.Now, NewID: newInstallID, Redact: secrets.Redact,
 		Log: func(ctx context.Context, a event.Applied) error { // §11.1 step 11; guard.applied carries the chain id
 			return appendGuardEvent(ctx, home, version, time.Now, func(env event.Envelope) (event.Record, error) {
-				chain := sha256.Sum256([]byte(home))
-				env.ChainID, env.OS = hex.EncodeToString(chain[:])[:32], runtime.GOOS
+				env.ChainID, env.OS = eventlog.HomeChainID(home), runtime.GOOS
 				return event.NewApplied(env, a)
 			})
 		},

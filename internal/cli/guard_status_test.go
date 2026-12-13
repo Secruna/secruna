@@ -154,9 +154,8 @@ func statusInstalledHome(t *testing.T) (string, string) {
 	}
 	statusWrite(t, filepath.Join(state, "state", "applied.json"), raw)
 	n := 0
-	chain := sha256.Sum256([]byte(state))
 	log, err := eventlog.Open(eventlog.Config{
-		Home: state, ChainID: fmt.Sprintf("%x", chain[:16]), OS: runtime.GOOS, Version: "0.0.0-test", Now: logNow,
+		Home: state, ChainID: eventlog.HomeChainID(state), OS: runtime.GOOS, Version: "0.0.0-test", Now: logNow,
 		NewID: func() string { n++; return fmt.Sprintf("evt_%026d", 1000+n) },
 	})
 	if err != nil {
