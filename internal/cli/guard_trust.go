@@ -6,8 +6,6 @@ package cli
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
-	"encoding/base32"
 	"errors"
 	"fmt"
 	"io"
@@ -347,12 +345,7 @@ func readPolicyFile(path string) ([]byte, bool, error) {
 // chain is the hook's (a UUID version 7 layout derived from sha256(home)); the root is in the path
 // form of guard-runtime §8.4.
 func trustEvents(home, version string, now func() time.Time) state.TrustEventFunc {
-	newID := func() string {
-		raw := make([]byte, 16)
-		_, _ = rand.Read(raw) // crypto/rand.Read does not fail (Go 1.24)
-		return "evt_" + base32.NewEncoding("0123456789abcdefghjkmnpqrstvwxyz").WithPadding(base32.NoPadding).EncodeToString(raw)
-	}
-	return trustEventsWithID(home, version, now, newID)
+	return trustEventsWithID(home, version, now, eventlog.NewEventID)
 }
 
 func trustEventsWithID(home, version string, now func() time.Time, newID func() string) state.TrustEventFunc {

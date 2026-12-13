@@ -562,7 +562,15 @@ func TestInvalidInputBuildsNoRecord(t *testing.T) {
 	noRule.RuleID = ""
 
 	tests := map[string]func() (Record, error){
-		"bad id":     func() (Record, error) { return NewResumed(edit(func(e *Envelope) { e.ID = "evt_1" }), "expiry") },
+		"bad id": func() (Record, error) { return NewResumed(edit(func(e *Envelope) { e.ID = "evt_1" }), "expiry") },
+		// conventions §3: 128 bits in 26 characters, so the first is 0-7; Control refuses any other
+		// (INC-20261213-enrol: secruna 0.1.0 to 0.1.3 wrote random 26 characters, e.g. this id).
+		"id Control refuses": func() (Record, error) {
+			return NewResumed(edit(func(e *Envelope) { e.ID = "evt_th6xw0z1y465b0ssm33nkspkgr" }), "expiry")
+		},
+		"zero id": func() (Record, error) {
+			return NewResumed(edit(func(e *Envelope) { e.ID = "evt_" + strings.Repeat("0", 26) }), "expiry")
+		},
 		"zero time":  func() (Record, error) { return NewResumed(edit(func(e *Envelope) { e.TS = time.Time{} }), "expiry") },
 		"no version": func() (Record, error) { return NewResumed(edit(func(e *Envelope) { e.Version = "" }), "expiry") },
 		"unknown level": func() (Record, error) {

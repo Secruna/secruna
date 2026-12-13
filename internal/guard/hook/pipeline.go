@@ -55,7 +55,7 @@ func pipeline(inv Invocation, env func(string) string, version string, timings *
 	defer cancel()
 	deadline := time.AfterFunc(LocalDeadline, cancel)
 	defer deadline.Stop()
-	in := pipelineInputs{failures: known, timings: timings, env: env, version: version, now: time.Now, newID: func() string { return "evt_" + randomID(16) }}
+	in := pipelineInputs{failures: known, timings: timings, env: env, version: version, now: time.Now, newID: eventlog.NewEventID}
 	in.approvals = approvals
 	in.extend = func(d time.Duration) { // the approver deadline moves the context and the watchdog together
 		deadline.Reset(d)

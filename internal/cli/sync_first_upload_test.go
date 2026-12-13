@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -21,13 +22,14 @@ import (
 
 	"github.com/secruna/secruna/internal/cli"
 	"github.com/secruna/secruna/internal/controlclient"
+	"github.com/secruna/secruna/pkg/event"
 	"github.com/secruna/secruna/pkg/schema"
 )
 
 // strictControl answers like Control for a device that just enrolled into an organisation that never
-// published a policy: membership and bundle unchanged (304), and every event batch checked as the ingest
-// validator does (the envelope's chain_id against the chain_id pattern of event-v1, every record against
-// event-v1), refused whole with 400 events.invalid otherwise.
+// published a policy: membership and bundle unchanged (304), and every event batch checked as ingest does
+// (the envelope's chain_id against the chain_id pattern of event-v1, every record against event-v1 and its
+// id decoded as 128 bits), refused whole with 400 events.invalid otherwise.
 type strictControl struct {
 	mu      sync.Mutex
 	chain   *regexp.Regexp
@@ -60,7 +62,12 @@ func (c *strictControl) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	ok := json.Unmarshal(body, &b) == nil && c.chain.MatchString(b.ChainID)
 	for _, rec := range b.Records {
-		ok = ok && schema.Validate("event-v1", rec) == nil
+		var id struct {
+			ID string `json:"id"`
+		}
+		// ingest persists each record under its id decoded as 128 bits (conventions §3) and refuses the
+		// batch when it does not decode.
+		ok = ok && schema.Validate("event-v1", rec) == nil && json.Unmarshal(rec, &id) == nil && event.ValidID(id.ID)
 	}
 	if !ok {
 		c.refused++
@@ -137,5 +144,79 @@ func TestApplyThenFirstSyncControlAccepts(t *testing.T) {
 	}
 	if len(control.batches) == 0 || !strings.Contains(string(control.batches[0]), `"type":"guard.applied"`) {
 		t.Fatalf("guard.applied was not uploaded; batches: %d", len(control.batches))
+	}
+}
+
+// TestHookEventsThenFirstSyncControlAccepts (INC-20261213-enrol): guard apply, then the hook (the built secruna
+// binary, as the client runs it) for twelve tool calls, then enrolment and the first secruna sync. Control
+// accepts every batch and every record the hook wrote is uploaded, none withheld: each event id is a UUIDv7
+// rendered as 128 bits. secruna 0.1.3 wrote random ids, three in four of which Control refused (400).
+func TestHookEventsThenFirstSyncControlAccepts(t *testing.T) {
+	bin := buildBinary(t) // before guardHome narrows PATH
+	dir, _ := guardHome(t, "observe", "2.1.327")
+	if code, _, errs := guardApply(t, "--client", "claude-code", "--yes"); code != cli.ExitOK {
+		t.Fatalf("guard apply exit %d:\n%s", code, errs)
+	}
+	home := filepath.Join(dir, "home", ".secruna")
+	work := filepath.Join(dir, "work")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 12 {
+		for _, ev := range []string{"PreToolUse", "PostToolUse"} {
+			payload, _ := json.Marshal(map[string]any{
+				"session_id": "s-e2e", "transcript_path": filepath.Join(dir, "t.jsonl"), "cwd": work, "hook_event_name": ev,
+				"tool_name": "Bash", "tool_input": map[string]any{"command": "git status"}, "tool_use_id": "toolu_" + string(rune('a'+i)),
+			})
+			cmd := exec.CommandContext(t.Context(), bin, "guard", "hook", "--client", "claude-code", "--event", ev, "--home", home)
+			cmd.Env = []string{"HOME=" + filepath.Join(dir, "home"), "SECRUNA_HOME=" + home}
+			cmd.Stdin = bytes.NewReader(payload)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				rf, _ := os.ReadFile(filepath.Join(home, "state", "runtime-failures.json"))
+				logs, _ := filepath.Glob(filepath.Join(home, "events", "*.jsonl"))
+				var tail []byte
+				if len(logs) > 0 {
+					tail, _ = os.ReadFile(logs[len(logs)-1])
+				}
+				lines := bytes.Split(bytes.TrimSpace(tail), []byte("\n"))
+				t.Fatalf("hook %s %d: %v\n%s\nruntime failures: %s\nlast record: %s", ev, i, err, out, rf, lines[len(lines)-1])
+			}
+		}
+	}
+	key := ed25519.NewKeyFromSeed(make([]byte, 32))
+	pub, _ := key.Public().(ed25519.PublicKey)
+	if err := controlclient.SaveDevice(t.Context(), home, controlclient.Device{
+		Schema: "secruna.device/v1", DeviceID: "dev_01jd3m9x7k2q4w8e6r5t1y0v9z", OrgID: "org_01jcz8p4m2n6q8r0s2t4v6w8x0", OrgName: "acme",
+		User: "Alice", ControlURL: "https://control.example.com", KeyStorage: "file", PublicKey: base64.StdEncoding.EncodeToString(pub),
+		Keyset: conformanceKeySet(t), Label: "acme", SyncTimer: "declined", EnrolledAt: "2026-12-13T09:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	control := &strictControl{chain: eventChainPattern(t)}
+	ctx := cli.WithSyncTransport(t.Context(), func() time.Time { return time.Now().UTC() }, key, control)
+	var stdout, stderr bytes.Buffer
+	if code := cli.Run(ctx, []string{"sync", "--home", home, "--reason", "login"}, &stdout, &stderr, cli.Build{Version: "0.1.4"}); code != cli.ExitOK || control.refused != 0 {
+		t.Fatalf("first sync exit %d, %d batches refused; stderr:\n%s", code, control.refused, stderr.String())
+	}
+	var hooked, sent int
+	for _, b := range control.batches {
+		var batch struct {
+			Records []struct {
+				Type string `json:"type"`
+			} `json:"records"`
+			Skipped []json.RawMessage `json:"skipped"`
+		}
+		if err := json.Unmarshal(b, &batch); err != nil || len(batch.Skipped) != 0 {
+			t.Fatalf("batch: %v, skipped %d", err, len(batch.Skipped))
+		}
+		for _, r := range batch.Records {
+			sent++
+			if r.Type == "guard.decision" || r.Type == "guard.outcome" {
+				hooked++
+			}
+		}
+	}
+	if hooked < 24 {
+		t.Fatalf("%d hook records uploaded (%d records in all), want at least 24", hooked, sent)
 	}
 }

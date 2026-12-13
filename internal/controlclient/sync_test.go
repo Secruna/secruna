@@ -158,9 +158,10 @@ func (c *eventsControl) store(b EventUpload) (accepted, duplicates int) {
 	return accepted, duplicates
 }
 
-// controlAccepts applies Control's schema checks to an event batch: the envelope's chain_id against the
-// chain_id pattern of event-v1 and every record against event-v1, as the ingest validator does. A batch
-// that fails either is refused whole with 400 events.invalid.
+// controlAccepts applies Control's checks to an event batch: the envelope's chain_id against the chain_id
+// pattern of event-v1 and every record against event-v1, as the ingest validator does, and every record id
+// decoded as ingest persists it (conventions §3: 128 bits, first digit 0-7). A batch that fails any is
+// refused whole with 400 events.invalid.
 func controlAccepts(body []byte) bool {
 	var b struct {
 		ChainID string            `json:"chain_id"`
@@ -170,7 +171,10 @@ func controlAccepts(body []byte) bool {
 		return false
 	}
 	for _, r := range b.Records {
-		if schema.Validate("event-v1", r) != nil {
+		var rec struct {
+			ID string `json:"id"`
+		}
+		if schema.Validate("event-v1", r) != nil || json.Unmarshal(r, &rec) != nil || !event.ValidID(rec.ID) {
 			return false
 		}
 	}
@@ -875,5 +879,38 @@ func TestUploadLegacyChainID(t *testing.T) {
 	}
 	if c.breaks != 0 || h.uploaded() != 4 || b[0].skip != 1 {
 		t.Errorf("chain breaks %d, uploaded_through_seq %d, skipped %d; want 0, 4, 1", c.breaks, h.uploaded(), b[0].skip)
+	}
+}
+
+// TestUploadLegacyEventID (INC-20261213-enrol): a home whose log holds records written by secruna 0.1.0 to
+// 0.1.3, whose ids are 26 random characters, completes its upload. A record whose id Control refuses (first
+// digit above 7, so more than 128 bits) is withheld as a skipped entry, which keeps the chain verifiable; a
+// legacy id Control decodes is sent like any other; before the fix Control answered 400 events.invalid to every
+// batch, on every device.
+func TestUploadLegacyEventID(t *testing.T) {
+	h := newUploadHome(t, "")
+	ids := []string{"evt_th6xw0z1y465b0ssm33nkspkgr", "", "evt_zzzzzzzzzzzzzzzzzzzzzzzzzz", "evt_7e3k0yq5d8wzg1m4c2n6p9r0sb", ""}
+	for i, id := range ids {
+		rec, err := event.NewError(h.env(epoch().Add(time.Duration(i)*time.Second), ""), schema.EventError{Code: "test.legacy"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id != "" {
+			rec.ID = id // as 0.1.3 wrote it; the constructors refuse such an id now
+		}
+		h.appendRecord(rec)
+	}
+	if err := h.run("manual", epoch().Add(time.Hour)); err != nil {
+		for i, s := range h.control.seen() {
+			t.Logf("batch %d: status %d, seq %d..%d, %d records, %d skipped", i, s.status, s.first, s.last, s.records, s.skip)
+		}
+		t.Fatalf("Sync: %v", err)
+	}
+	c := h.control
+	if diff := cmp.Diff([]int64{2, 4, 5}, c.seqs); diff != "" {
+		t.Errorf("records Control stored (-want +got):\n%s", diff)
+	}
+	if b := c.seen(); c.breaks != 0 || h.uploaded() != 5 || len(b) == 0 || b[0].skip != 2 {
+		t.Errorf("chain breaks %d, uploaded_through_seq %d, batches %d; want 0, 5 and 2 skipped", c.breaks, h.uploaded(), len(b))
 	}
 }

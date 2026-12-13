@@ -5,8 +5,6 @@ package cli
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base32"
 	"errors"
 	"fmt"
 	"io"
@@ -161,11 +159,7 @@ func policyLayers(systemPath, home string) ([]policy.Input, error) {
 // appendGuardEvent appends the record build returns to the local event log of home, whose chain
 // is the hook's (the first 32 hex characters of sha256(home)).
 func appendGuardEvent(ctx context.Context, home, version string, now func() time.Time, build func(event.Envelope) (event.Record, error)) error {
-	newID := func() string {
-		raw := make([]byte, 16)
-		_, _ = rand.Read(raw) // crypto/rand.Read does not fail (Go 1.24)
-		return "evt_" + base32.NewEncoding("0123456789abcdefghjkmnpqrstvwxyz").WithPadding(base32.NoPadding).EncodeToString(raw)
-	}
+	newID := eventlog.NewEventID
 	log, err := eventlog.Open(eventlog.Config{Home: home, ChainID: eventlog.HomeChainID(home), OS: runtime.GOOS, Version: version, Now: now, NewID: newID})
 	if err != nil {
 		return err

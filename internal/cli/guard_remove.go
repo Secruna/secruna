@@ -6,8 +6,6 @@ package cli
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
-	"encoding/base32"
 	"errors"
 	"fmt"
 	"io"
@@ -125,11 +123,7 @@ func configRoots(r *paths.Resolver, in apply.Install) []string {
 // removedEvents appends guard.removed to the local event log of home, whose chain is the hook's (the first 32 hex
 // characters of sha256(home)).
 func removedEvents(home, version string, now func() time.Time) func(context.Context, event.Removed) error {
-	newID := func() string {
-		raw := make([]byte, 16)
-		_, _ = rand.Read(raw) // crypto/rand.Read does not fail (Go 1.24)
-		return "evt_" + base32.NewEncoding("0123456789abcdefghjkmnpqrstvwxyz").WithPadding(base32.NoPadding).EncodeToString(raw)
-	}
+	newID := eventlog.NewEventID
 	return func(ctx context.Context, p event.Removed) error {
 		log, err := eventlog.Open(eventlog.Config{Home: home, ChainID: eventlog.HomeChainID(home), OS: runtime.GOOS, Version: version, Now: now, NewID: newID})
 		if err != nil {
