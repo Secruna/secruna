@@ -56,6 +56,14 @@ the precision table, the performance measurements and the known gaps.
   `.amazonq/mcp.json`, reported with client `generic`) and applies the MCP rules to them; OpenClaw configuration is
   reported as not assessed.
 
+### Fixed
+
+- `secruna sync` no longer fails with `sync.http_400` after enrolment. `guard apply`, `guard approve`,
+  `guard pause`, `guard remove`, `guard doctor` and `sync` itself wrote the event log's `chain_id` as 32 hex digits,
+  which the event schema and Control refuse (`400 events.invalid` for every event batch). Every writer now uses the
+  UUIDv7 form the hook already used, the upload names a chain left by 0.1.0 to 0.1.2 by that form, and the one record
+  whose hashed part still carries the old form (usually `guard.applied`) is withheld as a skipped entry.
+
 ### Security
 
 - Release signing moves out of this repository's `release.yml` into a reusable workflow,

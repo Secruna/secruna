@@ -7,9 +7,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base32"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -175,8 +173,7 @@ func grantEvents(home, version string, now func() time.Time) grants.EventFunc {
 		return "evt_" + base32.NewEncoding("0123456789abcdefghjkmnpqrstvwxyz").WithPadding(base32.NoPadding).EncodeToString(raw)
 	}
 	return func(ctx context.Context, typ string, rec grants.Record) error {
-		sum := sha256.Sum256([]byte(home))
-		log, err := eventlog.Open(eventlog.Config{Home: home, ChainID: hex.EncodeToString(sum[:])[:32], OS: runtime.GOOS, Version: version, Now: now, NewID: newID})
+		log, err := eventlog.Open(eventlog.Config{Home: home, ChainID: eventlog.HomeChainID(home), OS: runtime.GOOS, Version: version, Now: now, NewID: newID})
 		if err != nil {
 			return err
 		}

@@ -237,6 +237,11 @@ func admit(line []byte, maxDetail string) (UploadEvent, bool) {
 	if err != nil || (ev.Detail != "minimal" && ev.Detail != "standard") || (maxDetail == "minimal" && ev.Detail != "minimal") {
 		return UploadEvent{}, false
 	}
+	// A chain_id Control refuses (the 32-hex form secruna 0.1.0 to 0.1.2 wrote from the CLI commands) would
+	// fail the whole batch with 400 events.invalid on every run; it is in the hashed part, so it is withheld.
+	if ev.ChainID != nil && !eventlog.ValidChainID(*ev.ChainID) {
+		return UploadEvent{}, false
+	}
 	raw, err := json.Marshal(ev)
 	var tree any
 	if err != nil || json.Unmarshal(raw, &tree) != nil || holdsSecret(tree, "") {

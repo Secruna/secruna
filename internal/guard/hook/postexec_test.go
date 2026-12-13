@@ -73,7 +73,7 @@ func TestPostExecutionInputMismatchReplay(t *testing.T) {
 	pre, post := postFixture(t)
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	home := t.TempDir()
-	log, err := eventlog.Open(eventlog.Config{Home: home, ChainID: "chain-1", OS: "linux", Version: "0.0.0", Now: func() time.Time { return now }, NewID: func() string { return "evt_01jd7q3v2x9k8m4n6p0r5s7t1y" }})
+	log, err := eventlog.Open(eventlog.Config{Home: home, ChainID: "019a8f3e-5c2b-7d41-9a6e-3f0b7c2d1e45", OS: "linux", Version: "0.0.0", Now: func() time.Time { return now }, NewID: func() string { return "evt_01jd7q3v2x9k8m4n6p0r5s7t1y" }})
 	if err != nil {
 		t.Fatal(err)
 	}

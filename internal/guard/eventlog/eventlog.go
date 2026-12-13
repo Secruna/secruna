@@ -132,6 +132,10 @@ func Open(cfg Config) (*Log, error) {
 		return nil, errors.New("eventlog: the config needs a home, a chain id, a version, a clock and an id source")
 	}
 
+	if !ValidChainID(cfg.ChainID) {
+		return nil, errors.New("eventlog: the chain id is not a UUIDv7 (event-v1 chain_id)")
+	}
+
 	for _, dir := range []string{eventsDir, stateDir} {
 		path := filepath.Join(cfg.Home, dir)
 		if err := os.MkdirAll(path, 0o700); err != nil {
