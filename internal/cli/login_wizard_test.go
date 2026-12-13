@@ -31,8 +31,10 @@ import (
 	"github.com/secruna/secruna/internal/config"
 	"github.com/secruna/secruna/internal/controlclient"
 	"github.com/secruna/secruna/internal/guard/apply"
+	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/internal/platform/keychain"
 	"github.com/secruna/secruna/internal/platform/tty"
+	"github.com/secruna/secruna/pkg/event"
 )
 
 // wizardCode finds the typed confirmation code that tty.Confirm shows on the terminal.
@@ -658,5 +660,40 @@ func TestLoginWizardApplyBoundary(t *testing.T) {
 	settings, err := os.ReadFile(fx.settings)
 	if err != nil || string(settings) != "{\n  \"model\": \"opus\"\n}\n" {
 		t.Errorf("client settings changed without apply: %s (%v)", settings, err)
+	}
+}
+
+// TestLoginWizardGuardAppliedChainID (INC-20261213-enrol): the guard.applied record the wizard's Guard step
+// logs names the chain by the UUIDv7 every other writer uses. A 32-hex chain_id is refused by event-v1 and
+// Control, so sync would withhold the record.
+func TestLoginWizardGuardAppliedChainID(t *testing.T) {
+	fx := newWizardFixture(t)
+	err := wizardGuardApplyWith(t.Context(), fx.home, []string{"claude-code"}, Build{Version: "0.1.3"}, func(ctx context.Context, opt apply.Options, plans []apply.InstallPlan) (apply.Result, error) {
+		if len(plans) != 1 {
+			t.Fatalf("plans: %d", len(plans))
+		}
+		return apply.Result{}, opt.Log(ctx, event.Applied{
+			Clients: []string{"claude-code"}, Scope: "user", ManifestSHA256: "sha256:" + strings.Repeat("0", 64), FilesChanged: 1, PolicyHash: plans[0].PolicyHash,
+		})
+	})
+	if err != nil {
+		t.Fatalf("wizard Guard step: %v", err)
+	}
+	recs, err := eventlog.Read(t.Context(), fx.home, 0, time.Time{})
+	if err != nil || len(recs) == 0 {
+		t.Fatalf("event log: %d records, %v", len(recs), err)
+	}
+	want := eventlog.HomeChainID(fx.home)
+	for _, r := range recs {
+		var rec struct {
+			Type    string `json:"type"`
+			ChainID string `json:"chain_id"`
+		}
+		if err := json.Unmarshal(r.Line, &rec); err != nil {
+			t.Fatal(err)
+		}
+		if rec.ChainID != want || !eventlog.ValidChainID(rec.ChainID) {
+			t.Errorf("%s: chain_id %q, want %q", rec.Type, rec.ChainID, want)
+		}
 	}
 }
