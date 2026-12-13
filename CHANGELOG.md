@@ -10,6 +10,15 @@ A user-visible change gets one line under "Unreleased"; a security-relevant chan
 
 ## [Unreleased]
 
+### Fixed
+
+- `secruna sync` no longer fails with `sync.http_400` on every device. The Guard hook and the guard commands wrote
+  event ids as 26 random characters; Control reads an event id as a UUIDv7 in 26 base-32 characters (first character
+  `0`-`7`) and refused the whole batch when one id did not fit, which was three ids in four. Every writer now takes
+  its ids from one UUIDv7 generator, and the event constructors refuse any other id. Records already in the queue
+  whose id Control refuses are not sent: each is withheld as a skipped entry, so the chain stays verifiable, and
+  recorded in the log as a sync gap. The same ids reach approval requests, which Control refused the same way.
+
 ## [0.1.3] - 2026-12-13
 
 ### Added

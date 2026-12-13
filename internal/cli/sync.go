@@ -24,6 +24,7 @@ import (
 
 	"github.com/secruna/secruna/internal/controlclient"
 	"github.com/secruna/secruna/internal/guard/apply"
+	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/internal/guard/selfprotect"
 	"github.com/secruna/secruna/internal/platform/keychain"
 	"github.com/secruna/secruna/pkg/event"
@@ -175,7 +176,7 @@ func syncConfig(ctx context.Context, home, reason string, stderr io.Writer, b Bu
 func syncTamperCheck(ctx context.Context, home, version string, now func() time.Time) {
 	userHome, _ := os.UserHomeDir()
 	_, _ = selfprotect.Check(ctx, selfprotect.Options{
-		Home: home, UserHome: userHome, Trigger: selfprotect.TriggerSync, Version: version, Now: now, NewID: newEventID,
+		Home: home, UserHome: userHome, Trigger: selfprotect.TriggerSync, Version: version, Now: now, NewID: eventlog.NewEventID,
 		Settings: apply.TamperSettings(),
 		Append: func(ctx context.Context, rec schema.Event) error {
 			return appendGuardEvent(ctx, home, version, now, func(event.Envelope) (event.Record, error) { return rec, nil })

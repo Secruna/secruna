@@ -30,7 +30,7 @@ type Record = schema.Event
 // Envelope carries what every record needs. The package reads no clock and generates nothing:
 // the id and the time are the caller's.
 type Envelope struct {
-	// ID is the event id: "evt_" and 26 lower-case Crockford base-32 characters.
+	// ID is the event id: "evt_" and 26 lower-case Crockford base-32 characters of a UUIDv7 (see ValidID).
 	ID string
 	// TS is the time of the event; it is written in UTC with milliseconds.
 	TS time.Time
@@ -63,8 +63,7 @@ func (e Envelope) begin(typ Type, required ...string) (Record, Level, error) {
 		return Record{}, "", err
 	}
 
-	id, ok := strings.CutPrefix(e.ID, "evt_")
-	if !ok || len(id) != 26 || strings.Trim(id, "0123456789abcdefghjkmnpqrstvwxyz") != "" || e.TS.IsZero() || e.Version == "" {
+	if !ValidID(e.ID) || e.TS.IsZero() || e.Version == "" {
 		return Record{}, "", fmt.Errorf("%w: the envelope needs an event id, a time and a version", ErrInvalid)
 	}
 
