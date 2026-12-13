@@ -21,6 +21,13 @@ import (
 // key or value, and a key fixed by a source above the user's file, exit 2; a file that cannot
 // be read, parsed or written exits 3. Neither changes the file.
 func newConfig(ctx context.Context, stdout, stderr io.Writer, code *int) *cobra.Command {
+	return newConfigWithStore(ctx, stdout, stderr, code, func() (config.Store, error) {
+		home, err := guardHome(tty.System(nil, nil).Getenv)
+		return config.Store{Path: filepath.Join(home, "config.yaml")}, err
+	})
+}
+
+func newConfigWithStore(ctx context.Context, stdout, stderr io.Writer, code *int, store func() (config.Store, error)) *cobra.Command {
 	var keys []string
 	for _, k := range config.Keys() {
 		keys = append(keys, "  "+k.Name+" ("+keyValues(k)+", default "+k.Default+"): "+k.Help)
@@ -42,12 +49,12 @@ func newConfig(ctx context.Context, stdout, stderr io.Writer, code *int) *cobra.
 	}
 	// run runs op on the store of this device and sets the exit code from its error.
 	run := func(op func(config.Store) (string, error)) {
-		home, err := guardHome(tty.System(nil, nil).Getenv)
+		s, err := store()
 		if err != nil {
 			*code = say(stderr, ExitInternal, "secruna config: the Secruna home directory cannot be found.")
 			return
 		}
-		out, err := op(config.Store{Path: filepath.Join(home, "config.yaml")})
+		out, err := op(s)
 		var locked *config.LockedError
 		switch {
 		case errors.Is(err, config.ErrUnknownKey), errors.Is(err, config.ErrInvalidValue), errors.As(err, &locked):

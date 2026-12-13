@@ -956,3 +956,42 @@ func TestGuardCommandsBinaryPath(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigRunnerForms(t *testing.T) {
+	t.Parallel()
+	commands := []string{
+		"npx secruna config set control.scan_upload off",
+		"npx --yes @secruna/cli@1.0.0 config unset log.detail",
+		"pnpm exec secruna config set log.detail minimal",
+		"pnpm dlx @secruna/cli config unset log.detail",
+		"bunx @secruna/cli config set log.durability strict",
+		"npm exec -- secruna config unset log.detail",
+		"secruna --profile acme config set log.detail minimal",
+		"secruna --profile acme --target local config unset log.detail",
+	}
+	for _, mode := range []string{"enforce", "observe"} {
+		p := compiled(t, user(strings.Replace(permissive, "mode: enforce", "mode: "+mode, 1)))
+		for _, command := range commands {
+			for _, client := range clients() {
+				d, _ := decide(t, p, client, op{"shell", command})
+				if d.Decision != "blocked" || d.RuleID != "builtin/guard-uninstall" || d.Enforced != (mode == "enforce") {
+					t.Errorf("%s/%s/%s: %s by %s (enforced %v)", command, client, mode, d.Decision, d.RuleID, d.Enforced)
+				}
+				if !strings.Contains(strings.ToLower(d.Reason), "configuration") {
+					t.Errorf("config change reason does not name configuration: %q", d.Reason)
+				}
+			}
+		}
+	}
+	p := compiled(t, user(permissive))
+	for _, command := range []string{
+		"secruna/config secruna", "npx acme config set key value",
+		"npx secruna config get control.scan_upload", "bunx @secruna/cli config list",
+		"secruna scan --label config set", "secruna --profile acme scan config set",
+	} {
+		d, _ := decide(t, p, "claude-code", op{"shell", command})
+		if d.RuleID == "builtin/guard-uninstall" {
+			t.Errorf("unrelated command matched uninstall: %s", command)
+		}
+	}
+}

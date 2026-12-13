@@ -125,7 +125,7 @@ rules:
         - "{stop,disable,mask,kill} * *secruna-sync*"
     then: blocked
     final: true
-    reason: "Uninstalling, replacing or stopping Guard is done by a person, not by an agent."
+    reason: "Changing Secruna configuration or uninstalling, replacing or stopping Guard is done by a person, not by an agent."
   - id: unguarded-agent
     when:
       kind: shell
@@ -168,7 +168,7 @@ func Builtin(h Host) (*policy.Document, error) {
 	if perr != nil || aerr != nil {
 		return nil, fmt.Errorf("%w: the unguarded-agent list cannot be encoded", ErrProtected)
 	}
-	text := strings.NewReplacer("{{unguarded.programs}}", string(p), "{{unguarded.args}}", string(a), "{{config.program}}", configProgram).Replace(builtinText)
+	text := strings.NewReplacer("{{unguarded.programs}}", string(p), "{{unguarded.args}}", string(a), "{{config.program}}", strings.ReplaceAll(configProgram, "\x00", `\u0000`)).Replace(builtinText)
 	doc, err := policy.Parse([]byte(text), policy.Options{File: "builtin", Layer: policy.LayerBuiltin})
 	if err != nil {
 		return nil, fmt.Errorf("%w: the built-in layer does not parse: %w", ErrProtected, err)
@@ -337,8 +337,9 @@ func markLogin(s *policy.Subject, segs []segment) {
 
 // configProgram is the program word that markConfig gives a segment running secruna config
 // set|unset for the evaluation only. It contains "/", so builtin/guard-uninstall compares it
-// with the written program word, and no command an agent writes as "secruna" reaches it.
-const configProgram = "secruna/config"
+// with the written program word. NUL cannot occur in an executable path, so a repository
+// script cannot collide with this evaluation-only marker. It is escaped in the YAML above.
+const configProgram = "secruna/\x00config"
 
 // markConfig maps segment i, which runs secruna config set|unset, onto builtin/guard-uninstall
 // (an agent must not turn scan uploads off or change Guard's log settings for the developer).
@@ -351,30 +352,59 @@ func markConfig(s *policy.Subject, i int) {
 	s.Args[i] = append(slices.Clip(s.Args[i]), "secruna")
 }
 
-// isConfigChange reports whether g runs secruna config set or unset: the product binary by name
-// or from an installation channel's package directory, whose first non-option words (after
-// --home and its value) are config and set or unset. When an option without "=" comes first,
-// its value may be the first word, so config may also be the second.
+// isConfigChange recognises the product binary and explicit package-runner targets.
+// A different subcommand ends the scan, so arguments of scan or config get do not match.
 func isConfigChange(g segment) bool {
 	name := strings.TrimSuffix(strings.ToLower(g.program), ".exe")
-	if name != "secruna" && !inChannelPackage(g) {
-		return false
+	if name == "secruna" || inChannelPackage(g) {
+		return configChangeArgs(g.args)
 	}
-	var words []string
-	afterOption := false
-	for i := 0; i < len(g.args) && len(words) < 3; i++ {
-		switch w := g.args[i]; {
-		case w == "--home":
-			i++
-		case strings.HasPrefix(w, "-"):
-			afterOption = afterOption || len(words) == 0 && !strings.Contains(w, "=")
-		default:
-			words = append(words, strings.ToLower(w))
+	switch name {
+	case "npx", "bunx", "npm", "pnpm", "yarn", "bun":
+		runner := name == "npx" || name == "bunx"
+		for i, word := range g.args {
+			if strings.HasPrefix(word, "-") {
+				continue
+			}
+			if !runner {
+				if word != "exec" && word != "dlx" && word != "x" {
+					return false
+				}
+				runner = true
+				continue
+			}
+			if word == "secruna" || strings.HasPrefix(word, "secruna@") || word == "@secruna/cli" || strings.HasPrefix(word, "@secruna/cli@") {
+				return configChangeArgs(g.args[i+1:])
+			}
+			return false
 		}
 	}
-	verb := func(j int) bool { return len(words) > j && (words[j] == "set" || words[j] == "unset") }
-	return len(words) > 1 && words[0] == "config" && verb(1) ||
-		afterOption && len(words) > 2 && words[1] == "config" && verb(2)
+	return false
+}
+
+// configChangeArgs allows an unknown option to consume one value before the subcommand.
+// Each option gets its own value slot; there is no fixed cap on prefix words.
+func configChangeArgs(args []string) bool {
+	optionValue, configWord := false, false
+	for i := 0; i < len(args); i++ {
+		w := strings.ToLower(args[i])
+		switch {
+		case w == "--home":
+			i++
+			optionValue = false
+		case strings.HasPrefix(w, "-"):
+			optionValue = w != "--" && !strings.Contains(w, "=")
+		case configWord:
+			return w == "set" || w == "unset"
+		case w == "config":
+			configWord = true
+		case optionValue:
+			optionValue = false
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // isLoginWord reports whether w is login or logout, in any case.

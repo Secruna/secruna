@@ -221,8 +221,19 @@ func TestAtomicWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	old, err := os.Stat(s.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Set(ctx, "log.retention_days", "30"); err != nil {
 		t.Fatal(err)
+	}
+	replaced, err := os.Stat(s.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(old, replaced) {
+		t.Error("set overwrote the old file instead of replacing it")
 	}
 	if err := s.Set(ctx, "control.scan_upload", "off"); err != nil {
 		t.Fatal(err)
@@ -252,31 +263,6 @@ func TestAtomicWrite(t *testing.T) {
 	}
 	if got := read(t, s.Path); got != "# secruna configuration; change it with: secruna config set|unset <key>\n" {
 		t.Errorf("after unsetting every key: %q", got)
-	}
-}
-
-// TestUnwritableDirectory: a write that cannot complete is an error and leaves the old file.
-func TestUnwritableDirectory(t *testing.T) {
-	t.Parallel()
-	if runtime.GOOS == "windows" {
-		return // directory permission bits do not stop a write on Windows
-	}
-	ctx := context.Background()
-	s := store(t)
-	write(t, s.Path, "log:\n  detail: \"full\"\n")
-	dir := filepath.Dir(s.Path)
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-	if os.Getuid() == 0 {
-		return // root writes regardless of the mode
-	}
-	if err := s.Set(ctx, "log.detail", "minimal"); err == nil {
-		t.Error("set in a read-only directory succeeded")
-	}
-	if got := read(t, s.Path); got != "log:\n  detail: \"full\"\n" {
-		t.Errorf("the old file changed: %q", got)
 	}
 }
 

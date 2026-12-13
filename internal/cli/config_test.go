@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/secruna/secruna/internal/config"
 )
 
 // runConfig runs secruna with args under the home of the test and returns the exit code and
@@ -106,5 +107,51 @@ func TestConfigInvalidFile(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(path); string(data) != text {
 		t.Error("the invalid file was changed")
+	}
+}
+
+func TestConfigHelpDescribesStoredPreferences(t *testing.T) {
+	code, out, errOut := runConfig(t, "config", "--help")
+	if code != ExitOK || errOut != "" || !strings.Contains(out, "Stored preference; not yet applied") {
+		t.Fatalf("help must qualify unapplied preferences: %d %q %q", code, out, errOut)
+	}
+	for _, claim := range []string{"strict syncs", "Send each scan result", "Days the local event log is kept"} {
+		if strings.Contains(out, claim) {
+			t.Errorf("help promises runtime behavior: %s", claim)
+		}
+	}
+}
+
+func TestConfigLockedCommands(t *testing.T) {
+	for _, source := range []config.Source{config.SourceManaged, config.SourceOrganisation} {
+		for _, verb := range []string{"set", "unset"} {
+			t.Run(string(source)+"/"+verb, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "config.yaml")
+				before := []byte("control:\n  scan_upload: on\n")
+				if err := os.WriteFile(path, before, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				var out, errOut bytes.Buffer
+				code := ExitOK
+				c := newConfigWithStore(context.Background(), &out, &errOut, &code, func() (config.Store, error) {
+					return config.Store{Path: path, Locks: []config.Value{{Key: "control.scan_upload", Value: "on", Source: source}}}, nil
+				})
+				args := []string{verb, "control.scan_upload"}
+				if verb == "set" {
+					args = append(args, "off")
+				}
+				c.SetArgs(args)
+				if err := c.Execute(); err != nil {
+					t.Fatal(err)
+				}
+				if code != ExitUsage || out.Len() != 0 || !strings.Contains(errOut.String(), string(source)+" configuration") {
+					t.Errorf("locked command: %d %q %q", code, out.String(), errOut.String())
+				}
+				after, err := os.ReadFile(path)
+				if err != nil || !bytes.Equal(before, after) {
+					t.Fatalf("locked file changed: %q %v", after, err)
+				}
+			})
+		}
 	}
 }

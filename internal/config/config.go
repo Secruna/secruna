@@ -74,10 +74,10 @@ func (k Key) Valid(v string) bool {
 // Keys returns the registry, sorted by name.
 func Keys() []Key {
 	return []Key{
-		{Name: "control.scan_upload", Default: "on", Values: []string{"on", "off"}, Help: "Send each scan result of an enrolled device to its organisation"},
-		{Name: "log.detail", Default: "standard", Values: []string{"minimal", "standard", "full"}, Help: "Detail of the local event log"},
-		{Name: "log.durability", Default: "normal", Values: []string{"normal", "strict"}, Help: "strict syncs the event log to disk after every record"},
-		{Name: "log.retention_days", Default: "30", Min: 1, Max: 365, Help: "Days the local event log is kept"},
+		{Name: "control.scan_upload", Default: "on", Values: []string{"on", "off"}, Help: "Stored preference; not yet applied to automatic scan uploads"},
+		{Name: "log.detail", Default: "standard", Values: []string{"minimal", "standard", "full"}, Help: "Stored preference; not yet applied to event log detail"},
+		{Name: "log.durability", Default: "normal", Values: []string{"normal", "strict"}, Help: "Stored preference; not yet applied to event log durability"},
+		{Name: "log.retention_days", Default: "30", Min: 1, Max: 365, Help: "Stored preference; not yet applied to event log retention"},
 	}
 }
 
@@ -169,7 +169,7 @@ func (s Store) change(ctx context.Context, key string, edit func(map[string]stri
 	if _, statErr := os.Stat(s.Path); errors.Is(statErr, os.ErrNotExist) && before == 0 && len(user) == 0 {
 		return nil
 	}
-	return s.write(ctx, user)
+	return s.write(ctx, user, os.Rename)
 }
 
 // effective is the value of k: a lock, else the user's file, else the default.
@@ -274,7 +274,7 @@ func render(user map[string]string) []byte {
 
 // write replaces the user's file atomically: a temporary file in the same directory with mode
 // 0600, synced, then renamed over the file. On any error the old file is left as it was.
-func (s Store) write(ctx context.Context, user map[string]string) (err error) {
+func (s Store) write(ctx context.Context, user map[string]string, rename func(string, string) error) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -304,7 +304,7 @@ func (s Store) write(ctx context.Context, user map[string]string) (err error) {
 	if err = tmp.Close(); err != nil {
 		return fmt.Errorf("config: config.yaml cannot be written: %w", err)
 	}
-	if err = os.Rename(tmp.Name(), s.Path); err != nil {
+	if err = rename(tmp.Name(), s.Path); err != nil {
 		return fmt.Errorf("config: config.yaml cannot be written: %w", err)
 	}
 	return nil
