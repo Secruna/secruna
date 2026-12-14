@@ -51,16 +51,13 @@ func loadDedup(ctx context.Context, home, key string, now time.Time) (dedupRecor
 
 // The per-key lock held by the pipeline serialises duplicate processes through evaluation
 // and append; publication is separately protected by the shared event-log lock (§4 rule 6).
-func saveDedup(ctx context.Context, home, key string, rec dedupRecord) error {
+// The record is written and fsynced before that lock is taken; only the rename runs under it,
+// so the shared lock is never held for an fsync (NFR-3.5).
+func saveDedup(ctx context.Context, home, key string, rec dedupRecord, lockOptions fslock.Options) error {
 	if key == "" {
 		return nil
 	}
-	lock, err := fslock.Acquire(ctx, filepath.Join(home, "events", ".lock"), fslock.Options{})
-	if err != nil {
-		return err
-	}
-	err = writeState(ctx, filepath.Join(home, "state", "dedup", key), rec)
-	return errors.Join(err, lock.Release())
+	return writeStateLocked(ctx, filepath.Join(home, "state", "dedup", key), rec, filepath.Join(home, "events", ".lock"), lockOptions)
 }
 
 // dedupPruneBatch bounds the names one maintenance run examines.
@@ -118,6 +115,11 @@ func readState(ctx context.Context, path string, v any) (bool, error) {
 }
 
 func writeState(ctx context.Context, path string, v any) error {
+	return writeStateLocked(ctx, path, v, "", fslock.Options{})
+}
+
+// writeStateLocked stages and fsyncs before taking the optional publication lock.
+func writeStateLocked(ctx context.Context, path string, v any, lockPath string, lockOptions fslock.Options) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -135,6 +137,13 @@ func writeState(ctx context.Context, path string, v any) error {
 	defer func() { _ = os.Remove(f.Name()) }()
 	_, werr := f.Write(raw)
 	err = errors.Join(werr, f.Sync(), f.Close())
+	if err == nil && lockPath != "" {
+		lock, lockErr := fslock.Acquire(ctx, lockPath, lockOptions)
+		if lockErr != nil {
+			return lockErr
+		}
+		defer func() { err = errors.Join(err, lock.Release()) }()
+	}
 	if err == nil {
 		err = os.Rename(f.Name(), path)
 	}

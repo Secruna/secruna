@@ -342,13 +342,21 @@ func (s TrustStore) Revoke(ctx context.Context, root string) (bool, error) {
 }
 
 // Prune removes the entries whose root no longer exists (§12.1 item 4) and returns their roots.
+// When no entry is gone it writes nothing, so that guard status does not create the store.
 func (s TrustStore) Prune(ctx context.Context) ([]string, error) {
+	gone := func(x TrustEntry) bool {
+		_, err := os.Stat(x.RepoRoot)
+		return errors.Is(err, os.ErrNotExist)
+	}
+	f, err := s.Load(ctx)
+	if err != nil || !slices.ContainsFunc(f.Entries, gone) {
+		return nil, err
+	}
 	var roots []string
-	err := s.update(ctx, func(f *TrustFile) ([]string, error) {
+	err = s.update(ctx, func(f *TrustFile) ([]string, error) {
 		var sums []string
 		f.Entries = slices.DeleteFunc(f.Entries, func(x TrustEntry) bool {
-			_, err := os.Stat(x.RepoRoot)
-			if errors.Is(err, os.ErrNotExist) {
+			if gone(x) {
 				roots, sums = append(roots, x.RepoRoot), append(sums, x.PolicySHA256)
 				return true
 			}

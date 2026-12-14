@@ -6,6 +6,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -115,8 +117,9 @@ type concurrencyReport struct {
 	logScan
 	Verify     string
 	VerifyExit int
-	Hold       stats // lock hold times in milliseconds, from the benchlock instrumentation
-	Unmeasured int   // hooks that wrote no hold line
+	Hold       stats          // lock hold times in milliseconds, from the benchlock instrumentation
+	Unmeasured int            // hooks that wrote no hold line
+	Failures   map[int]string // failure kind per call; never payload or error text
 }
 
 // errNoHoldLine: a hook's stderr has no hold line; the run counts it and goes on.
@@ -126,7 +129,7 @@ var errNoHoldLine = errors.New("no lock hold line: build the hook with -tags " +
 // numbered in start order so that the simulated clock crosses Midnight; then it reads the log and
 // verifies it. A hook without a hold line is counted; any other spawn error stops the run.
 func runConcurrency(ctx context.Context, cfg concurrencyConfig) (concurrencyReport, error) {
-	rep := concurrencyReport{Workers: cfg.Workers, Calls: cfg.Calls}
+	rep := concurrencyReport{Workers: cfg.Workers, Calls: cfg.Calls, Failures: map[int]string{}}
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -150,6 +153,11 @@ func runConcurrency(ctx context.Context, cfg concurrencyConfig) (concurrencyRepo
 				h, err := cfg.Spawn(ctx, cfg.call(n))
 
 				mu.Lock()
+				var failure *hookFailure
+				if errors.As(err, &failure) {
+					rep.Failures[n] = failure.reason
+					err = failure.cause
+				}
 				switch {
 				case errors.Is(err, errNoHoldLine): // the hook ended before its line (watchdog, crash)
 					rep.Unmeasured++
@@ -192,6 +200,9 @@ func concurrencyViolations(rep concurrencyReport) []string {
 	want := rep.Workers * rep.Calls
 
 	var v []string
+	if len(rep.Failures) > 0 {
+		v = append(v, fmt.Sprintf("%d hooks reported a failure", len(rep.Failures)))
+	}
 	if rep.Records != want {
 		v = append(v, fmt.Sprintf("%d records, want %d", rep.Records, want))
 	}
@@ -520,7 +531,7 @@ func concurrencyCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 				return nil, err
 			}
 
-			return parseHolds(s.Stderr)
+			return concurrencySample(s)
 		},
 	}
 
@@ -544,6 +555,9 @@ func concurrencyCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 		return exitInternal
 	}
 
+	if _, err := fmt.Fprintln(stdout, failureSummary(rep)); err != nil {
+		return exitInternal
+	}
 	return verdict(stdout, stderr, concurrencyViolations(rep))
 }
 
@@ -564,4 +578,73 @@ func verdict(stdout, stderr io.Writer, violations []string) int {
 	}
 
 	return exitOK
+}
+
+// hookFailure preserves missing timing telemetry while allowing the remaining calls to run.
+type hookFailure struct {
+	reason string
+	cause  error
+}
+
+func (f *hookFailure) Error() string { return "hook failure: " + f.reason }
+func (f *hookFailure) Unwrap() error { return f.cause }
+
+// concurrencySample accepts only fixed failure kinds; raw process stderr is never reported.
+func concurrencySample(s sample) ([]time.Duration, error) {
+	reason := ""
+	for line := range bytes.Lines(s.Stderr) {
+		if !bytes.HasPrefix(line, []byte(`{"hook_failure":`)) {
+			continue
+		}
+		var v struct {
+			Kind string `json:"hook_failure"`
+		}
+		if reason != "" || len(line) > 128 || json.Unmarshal(line, &v) != nil {
+			return nil, errors.New("malformed hook failure telemetry")
+		}
+		switch v.Kind {
+		case "input_invalid", "input_too_large", "policy_missing", "policy_invalid", "compiled_cache_corrupt", "log_not_writable", "state_unreadable", "evaluator_panic", "deadline_exceeded":
+			reason = v.Kind
+		default:
+			return nil, errors.New("unknown hook failure kind")
+		}
+	}
+	h, err := parseHolds(s.Stderr)
+	if err != nil && !errors.Is(err, errNoHoldLine) {
+		return h, err
+	}
+	if reason == "" && s.Exit != 0 {
+		reason = "unknown"
+	}
+	if reason != "" {
+		return h, &hookFailure{reason: reason, cause: err}
+	}
+	return h, err
+}
+
+// failureSummary correlates failures with missing records, including silent or uninstrumented exits.
+func failureSummary(rep concurrencyReport) string {
+	all, missing := map[string]int{}, map[string]int{}
+	for _, reason := range rep.Failures {
+		all[reason]++
+	}
+	for n := range rep.Workers * rep.Calls {
+		if rep.logScan.Calls[toolUseID(n)] != 0 {
+			continue
+		}
+		missing[cmp.Or(rep.Failures[n], "unknown")]++
+	}
+	return "hook failures " + reasonCounts(all) + "; missing records " + reasonCounts(missing)
+}
+
+func reasonCounts(counts map[string]int) string {
+	parts := make([]string, 0, len(counts))
+	for reason, n := range counts {
+		parts = append(parts, fmt.Sprintf("%s=%d", reason, n))
+	}
+	slices.Sort(parts)
+	if len(parts) == 0 {
+		return "none"
+	}
+	return strings.Join(parts, ", ")
 }

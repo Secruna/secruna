@@ -86,7 +86,7 @@ func TestFaultAtEachWriteStepRestoresEverything(t *testing.T) {
 // earlier apply untouched.
 func TestFaultKeepsEarlierManifest(t *testing.T) {
 	f := newFixture(t)
-	if _, err := Apply(context.Background(), f.options(), []InstallPlan{f.claudePlan(t, policy.ModeObserve, "")}); err != nil {
+	if _, err := Apply(context.Background(), f.options(), []InstallPlan{f.claudePlan(t, policy.ModeObserve, "2.1.327")}); err != nil {
 		t.Fatalf("first Apply: %v", err)
 	}
 	manifest := readFile(t, f.manifestPath())
@@ -123,7 +123,7 @@ func TestOriginalChangedDuringApply(t *testing.T) {
 		}
 		return nil
 	}
-	_, err := Apply(context.Background(), opt, []InstallPlan{f.claudePlan(t, policy.ModeObserve, "")})
+	_, err := Apply(context.Background(), opt, []InstallPlan{f.claudePlan(t, policy.ModeObserve, "2.1.327")})
 	if !errors.Is(err, ErrRolledBack) {
 		t.Fatalf("Apply error = %v, want ErrRolledBack", err)
 	}
@@ -147,7 +147,7 @@ func TestSymlinkOutsideRootRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	original := readFile(t, outside)
-	_, err := Apply(context.Background(), f.options(), []InstallPlan{f.claudePlan(t, policy.ModeObserve, "")})
+	_, err := Apply(context.Background(), f.options(), []InstallPlan{f.claudePlan(t, policy.ModeObserve, "2.1.327")})
 	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "symbolic link") {
 		t.Fatalf("Apply error = %v, want a symbolic-link refusal", err)
 	}
@@ -172,7 +172,7 @@ func TestFaultAtManifestWrite(t *testing.T) {
 		t.Run(map[bool]string{false: "first apply", true: "re-apply"}[earlier], func(t *testing.T) {
 			f := newFixture(t)
 			if earlier {
-				if _, err := Apply(context.Background(), f.options(), []InstallPlan{f.claudePlan(t, policy.ModeObserve, "")}); err != nil {
+				if _, err := Apply(context.Background(), f.options(), []InstallPlan{f.claudePlan(t, policy.ModeObserve, "2.1.327")}); err != nil {
 					t.Fatalf("first Apply: %v", err)
 				}
 			}

@@ -408,6 +408,84 @@ func TestCacheFailurePaths(t *testing.T) {
 	}
 }
 
+// TestCacheWarmHitWithoutLock: a hit on a warm cache reads only atomically replaced files and so
+// takes no lock (guard-runtime §2.3 steps 1-3). Parallel hooks must not fail closed because another
+// process holds state/compiled/.lock; a miss and an index reorder still need it.
+func TestCacheWarmHitWithoutLock(t *testing.T) {
+	c, repo, _ := fixture(t)
+	path := filepath.Join(c.Home, "policy.yaml")
+	writePolicy(t, path, document("ask"))
+	lookup(t, c, repo)
+	writePolicy(t, path, document("blocked"))
+	first := lookup(t, c, repo)
+	lock, err := fslock.Acquire(t.Context(), filepath.Join(c.Home, "state", "compiled", ".lock"), fslock.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := lock.Release(); err != nil {
+			t.Error(err)
+		}
+	})
+	c.LockOptions = fslock.Options{Budget: time.Nanosecond, Sleep: func(time.Duration) {}}
+	for range 3 {
+		r, err := c.Lookup(t.Context(), repo)
+		if err != nil || !r.Hit || r.InputsDigest != first.InputsDigest || decision(t, r.Policy) != policy.DecisionBlocked {
+			t.Fatalf("warm hit while the cache lock was held: %+v, %v", r, err)
+		}
+	}
+	writePolicy(t, path, document("ask")) // cached, but not the most recent entry
+	if r, err := c.Lookup(t.Context(), repo); !errors.Is(err, ErrCache) || r.Policy != nil {
+		t.Fatalf("a hit that reorders the index ran without the lock: %+v, %v", r, err)
+	}
+	writePolicy(t, path, document("auto"))
+	if r, err := c.Lookup(t.Context(), repo); !errors.Is(err, ErrCache) || r.Policy != nil {
+		t.Fatalf("a miss ran without the lock: %+v, %v", r, err)
+	}
+}
+
+// A shared inputs digest must still publish last_good for each local context.
+func TestCacheWarmHitRecordsLastGood(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stale=%t", stale), func(t *testing.T) {
+			c, repo, _ := fixture(t)
+			repo.Remote = ""
+			other := repo
+			other.Root = t.TempDir()
+			path := filepath.Join(c.Home, "policy.yaml")
+			if stale {
+				writePolicy(t, path, document("ask"))
+				lookup(t, c, other)
+			}
+			writePolicy(t, path, document("blocked"))
+			first := lookup(t, c, repo)
+			lock, err := fslock.Acquire(t.Context(), filepath.Join(c.Home, "state", "compiled", ".lock"), fslock.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.LockOptions = fslock.Options{Budget: time.Nanosecond, Sleep: func(time.Duration) {}}
+			r, lookupErr := c.Lookup(t.Context(), other)
+			if err := lock.Release(); err != nil {
+				t.Fatal(err)
+			}
+			if !errors.Is(lookupErr, ErrCache) || r.Policy != nil || r.InputsDigest != first.InputsDigest {
+				t.Fatalf("shared inputs bypassed last_good publication lock: hit=%v err=%v", r.Hit, lookupErr)
+			}
+			if r := lookup(t, c, other); !r.Hit || r.InputsDigest != first.InputsDigest {
+				t.Fatal("identical local inputs did not share the warm entry")
+			}
+			last, err := c.LastGood(t.Context(), other)
+			if err != nil || last.PolicyHash != first.Policy.PolicyHash {
+				t.Fatalf("last_good was not published for the second context: %v", err)
+			}
+			writePolicy(t, path, "invalid")
+			if r := lookup(t, c, other); !r.LastGood || decision(t, r.Policy) != policy.DecisionBlocked {
+				t.Fatal("the second context lost its latest fallback policy")
+			}
+		})
+	}
+}
+
 func TestCacheSharedFileAndLocalContexts(t *testing.T) {
 	c, repo, _ := fixture(t)
 	repo.Remote = ""

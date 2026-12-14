@@ -47,6 +47,14 @@ func (r *heldRef) valid() bool {
 	return validDigest(r.FileSHA256) && validDigest(r.Bundle) && (r.Membership == "" || validDigest(r.Membership))
 }
 
+// sameHeld reports whether two index reads name the same held stage (both nil: no bundle held).
+func sameHeld(a, b *heldRef) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
 func (h *Held) valid() bool {
 	ok := h.Version > 0 && (h.Mode == policy.ModeEnforce || h.Mode == policy.ModeObserve) && validDigest(h.Bundle) && (h.Membership == "" || validDigest(h.Membership)) && len(h.Docs) > 0 && h.Docs[0].Layer == policy.LayerOrg
 	for _, d := range h.Docs[min(1, len(h.Docs)):] {

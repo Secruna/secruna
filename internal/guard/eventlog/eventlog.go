@@ -164,13 +164,15 @@ func (l *Log) Append(ctx context.Context, rec event.Record) error {
 		return err
 	}
 
+	fl := l.preflush(p.file)
+
 	lk, err := fslock.Acquire(ctx, l.path(eventsDir, lockFile), l.cfg.Lock)
 	if err != nil {
 		return notWritable("lock", err)
 	}
 
 	start := time.Now()
-	f, err := l.appendLocked(p)
+	f, err := l.appendLocked(p, fl)
 
 	if rerr := lk.Release(); rerr != nil && err == nil {
 		err = notWritable("unlock", rerr)
@@ -199,8 +201,26 @@ func (l *Log) Append(ctx context.Context, rec event.Record) error {
 	return err
 }
 
+// preflush syncs the previous daily file outside the lock. A failure leaves the locked
+// path responsible for syncing; a concurrent append or recovery invalidates the saved head.
+func (l *Log) preflush(recFile string) head {
+	b, err := os.ReadFile(l.path(stateDir, headFile))
+	var h head
+	if err != nil || json.Unmarshal(b, &h) != nil || recFile <= h.File {
+		return head{}
+	}
+	if name, err := dayFile(h.File); err != nil || name != h.File {
+		return head{}
+	}
+	info, err := os.Stat(l.path(eventsDir, h.File)) // size before fsync
+	if err != nil || info.Size() != h.OffsetEnd || l.syncFile(h.File) != nil {
+		return head{}
+	}
+	return h
+}
+
 // appendLocked finds the head under the lock, writes recovery records, then rec; it returns rec's file.
-func (l *Log) appendLocked(rec prepared) (*os.File, error) {
+func (l *Log) appendLocked(rec prepared, fl head) (*os.File, error) {
 	h, pending, err := l.currentHead(rec.file)
 	if err != nil {
 		return nil, err
@@ -213,7 +233,7 @@ func (l *Log) appendLocked(rec prepared) (*os.File, error) {
 		if perr != nil {
 			return nil, perr
 		}
-		if h, f, err = l.write(h, prepared); err != nil {
+		if h, f, err = l.write(h, prepared, fl); err != nil {
 			return nil, err
 		}
 
@@ -222,7 +242,7 @@ func (l *Log) appendLocked(rec prepared) (*os.File, error) {
 		}
 	}
 
-	_, f, err := l.write(h, rec)
+	_, f, err := l.write(h, rec, fl)
 
 	return f, err
 }
@@ -271,7 +291,8 @@ func (l *Log) currentHead(recFile string) (head, []event.Record, error) {
 }
 
 // write seals rec after h, appends it to its daily file with one write and replaces the head.
-func (l *Log) write(h head, p prepared) (head, *os.File, error) {
+// At a day change it fsyncs unless fl covers the same head, including its chain hash.
+func (l *Log) write(h head, p prepared, fl head) (head, *os.File, error) {
 	file := p.file
 
 	if h.File != "" && file <= h.File {
@@ -279,7 +300,7 @@ func (l *Log) write(h head, p prepared) (head, *os.File, error) {
 	}
 
 	if file != h.File {
-		if h.File != "" {
+		if h.File != "" && fl != h {
 			if err := l.syncFile(h.File); err != nil {
 				return h, nil, err
 			}
@@ -347,7 +368,7 @@ func (l *Log) writeLine(f *os.File, full []byte) error {
 	return err
 }
 
-// syncFile fsyncs a daily file: the only fsync under the lock, once per day change.
+// syncFile fsyncs a daily file: the only fsync under the lock, at a day change when preflush did not cover it.
 func (l *Log) syncFile(name string) error {
 	f, err := os.OpenFile(l.path(eventsDir, name), os.O_RDWR, 0)
 	if err == nil {

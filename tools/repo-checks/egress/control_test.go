@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -273,6 +274,16 @@ func TestControlDestinationBoundary(t *testing.T) {
 	}
 	if _, err := parsePrivacy("| `secruna` | `secruna scan` | configured Control origin | explicit | fields |\n"); err == nil {
 		t.Fatal("unrelated command gained dynamic host permission")
+	}
+	// The enrolled-only cell declares no host for the traced (not enrolled)
+	// run, and only `guard doctor` may carry it.
+	enrolled := "| `secruna` | `secruna %s` | " + enrolledOnlyControl + " | explicit | fields |\n"
+	doctor, err := parsePrivacy(fmt.Sprintf(enrolled, "guard doctor"))
+	if err != nil || doctor["guard doctor"] != nil {
+		t.Fatalf("guard doctor enrolled-only row: %v %v", doctor, err)
+	}
+	if _, err := parsePrivacy(fmt.Sprintf(enrolled, "scan")); err == nil {
+		t.Fatal("unrelated command gained the enrolled-only Control origin")
 	}
 }
 

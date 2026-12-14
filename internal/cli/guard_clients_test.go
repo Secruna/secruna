@@ -39,7 +39,8 @@ func TestGuardClientDryRuns(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := os.WriteFile(filepath.Join(state, "policy.yaml"), []byte("version: 1\nname: acme\nmode: enforce\n"), 0o600); err != nil {
+			// observe: in enforce a client of unknown version is refused before the diff (policy-language B.9)
+			if err := os.WriteFile(filepath.Join(state, "policy.yaml"), []byte("version: 1\nname: acme\nmode: observe\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			before := tree(t, dir)

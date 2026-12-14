@@ -30,7 +30,7 @@ import (
 const builtinLayer = `version: 1
 name: builtin
 rules:
-  - {id: secrets-read, when: {kind: [file_read, file_write, shell, mcp_call], path_any_in: secrets}, then: blocked, reason: "Credential files are protected by Guard.", final: true}
+  - {id: secrets-read, when: {kind: [file_read, file_write, shell, mcp_call], path_any_in: secrets}, then: blocked, reason: "Credential files are off limits to agents.", agent_hint: "If the task needs a credential, ask the user to provide it through an environment variable.", final: true}
   - {id: guard-files-write, when: {kind: [file_write, shell, mcp_call], path_any_in: guard, path_op: write}, then: blocked, reason: "Guard's own files are protected by Guard.", final: true}
   - {id: secrets-in-args, when: {secrets_in_args: any}, then: ask, reason: "A credential-shaped value is passed to a tool."}
 `

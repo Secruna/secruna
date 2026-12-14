@@ -166,6 +166,12 @@ tests:
   - package: github.com/secruna/secruna/tools/repo-checks/egress
     test: TestTraceIsFresh
     requirements: [NFR-0.1, NFR-1.4, SEC-10, SEC-150]
+  - package: github.com/secruna/secruna/tools/repo-checks/egress
+    test: TestControlDestinations
+    requirements: [NFR-0.1, SEC-10]
+  - package: github.com/secruna/secruna/tools/repo-checks/egress
+    test: TestControlDestinationsRefuse
+    requirements: [NFR-0.1, SEC-10]
   - package: github.com/secruna/secruna/tools/repo-checks/npmscripts
     test: TestCheckRefusesInstallHooks
     requirements: [NFR-0.6]
@@ -625,6 +631,12 @@ tests:
   - package: github.com/secruna/secruna/internal/guard/selfprotect
     test: TestAgentReadsPolicy
     requirements: [SEC-37]
+  - package: github.com/secruna/secruna/test/acceptance/guard
+    test: TestAcceptance
+    requirements: [FR-3.9, FR-3.12, FR-3.17, SEC-37]
+  - package: github.com/secruna/secruna/test/acceptance/guard
+    test: TestNegativeControl
+    requirements: [FR-3.9, FR-3.12, FR-3.17, SEC-37]
   - package: github.com/secruna/secruna/internal/scan/rules
     test: TestLoadCustomValid
     requirements: [FR-2.13]

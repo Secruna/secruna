@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/secruna/secruna/internal/platform/fslock"
 	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/policy/bundle"
@@ -160,6 +161,56 @@ func TestHeldBundleDecides(t *testing.T) {
 	}
 	if again := lookup(t, c, repo); !again.Hit || again.InputsDigest != held.InputsDigest {
 		t.Fatalf("unchanged held bundle missed: %+v", again)
+	}
+}
+
+// TestHeldWarmHitWithoutLock: the lock-free warm hit (guard-runtime §2.3) reads the held reference of the index
+// first, so with a held bundle it serves the policy compiled from that stage while another process holds the
+// cache lock. An index that does not yet record the context's root still needs the lock to record it.
+func TestHeldWarmHitWithoutLock(t *testing.T) {
+	c, repo, _ := fixture(t)
+	writePolicy(t, filepath.Join(c.Home, "policy.yaml"), document("ask"))
+	local := lookup(t, c, repo)
+	if err := c.Precompile(t.Context(), writeHeld(t, c.Home, heldCase{})); err != nil {
+		t.Fatal(err)
+	}
+	held := lookup(t, c, repo)
+	if held.InputsDigest == local.InputsDigest {
+		t.Fatalf("the held bundle is not an input of the cache key: %+v", held)
+	}
+	lock, err := fslock.Acquire(t.Context(), filepath.Join(c.Home, "state", "compiled", ".lock"), fslock.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := lock.Release(); err != nil {
+			t.Error(err)
+		}
+	})
+	c.LockOptions = fslock.Options{Budget: time.Nanosecond, Sleep: func(time.Duration) {}}
+	r, err := c.Lookup(t.Context(), repo)
+	if err != nil || !r.Hit || r.InputsDigest != held.InputsDigest {
+		t.Fatalf("warm hit on the held stage while the cache lock was held: %+v, %v", r, err)
+	}
+	if d, rule := evaluate(t, r.Policy); d != policy.DecisionBlocked || rule != "org/no-fetch" {
+		t.Fatalf("warm hit served %s by %s, want the held stage's blocked by org/no-fetch", d, rule)
+	}
+	path := filepath.Join(c.Home, "state", "compiled", "index.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var idx map[string]json.RawMessage
+	if err := json.Unmarshal(data, &idx); err != nil {
+		t.Fatal(err)
+	}
+	delete(idx, "contexts") // an index written before roots were recorded
+	if data, err = json.Marshal(idx); err != nil {
+		t.Fatal(err)
+	}
+	writePolicy(t, path, string(data))
+	if r, err := c.Lookup(t.Context(), repo); !errors.Is(err, ErrCache) || r.Policy != nil {
+		t.Fatalf("a hit that records the context root ran without the lock: %+v, %v", r, err)
 	}
 }
 

@@ -34,7 +34,7 @@
     "cwd": "~"
   },
   "expected": {
-    "stdout": "{\"permission\":\"deny\",\"user_message\":\"Secruna Guard: APPROVAL NEEDED — This MCP tool is not on the approved list (rule default/mcp.unlisted). Decision d_9Q4T6Z. Stop and tell the user to run \\\"secruna guard approve d_9Q4T6Z\\\" in a terminal, then retry the same command once.\",\"agent_message\":\"Secruna Guard: APPROVAL NEEDED — This MCP tool is not on the approved list (rule default/mcp.unlisted). Decision d_9Q4T6Z. Stop and tell the user to run \\\"secruna guard approve d_9Q4T6Z\\\" in a terminal, then retry the same command once.\"}\n",
+    "stdout": "{\"permission\":\"deny\",\"user_message\":\"Secruna Guard: APPROVAL NEEDED — This MCP server is not in the policy (rule default/mcp.unlisted). Decision d_9Q4T6Z. Stop and tell the user to run \\\"secruna guard approve d_9Q4T6Z\\\" in a terminal, then retry the same command once.\",\"agent_message\":\"Secruna Guard: APPROVAL NEEDED — This MCP server is not in the policy (rule default/mcp.unlisted). Decision d_9Q4T6Z. Stop and tell the user to run \\\"secruna guard approve d_9Q4T6Z\\\" in a terminal, then retry the same command once.\"}\n",
     "stderr": "",
     "exit_code": 0
   },

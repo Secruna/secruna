@@ -10,6 +10,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/secruna/secruna/pkg/sign/keysets"
@@ -115,7 +116,16 @@ func withBenchlock(on bool, stderr io.Writer, in pipelineInputs, run func(pipeli
 	in.tearPause = pause
 	var log holdSource
 	in.opened = func(l holdSource) { log = l }
+	var first atomic.Pointer[FailureKind]
+	in.failed = func(k FailureKind) { first.CompareAndSwap(nil, &k) }
 	out := run(in)
+	reported := out.kind
+	if kind := first.Load(); kind != nil {
+		reported = *kind
+	}
+	if reported != "" {
+		_ = json.NewEncoder(stderr).Encode(map[string]FailureKind{"hook_failure": reported})
+	}
 	var holds []time.Duration
 	if log != nil {
 		holds = log.Holds()

@@ -45,9 +45,6 @@ const (
 	SourceDefault              ModeSource = "default"
 )
 
-// SourceTestOverride distinguishes a forced test mode from a detected signal.
-const SourceTestOverride ModeSource = "test_override"
-
 // SourceProcessUnavailable reports that signal 5 could not be assessed.
 // It preserves the existing fallback mode without reporting a completed walk.
 const SourceProcessUnavailable ModeSource = "process_unavailable"
@@ -163,7 +160,7 @@ func readUnattended(path string) (Session, bool) {
 	switch source {
 	case SourceDefault, SourceProcessUnavailable:
 		return closed, true // An interactive marker is never valid.
-	case SourceEnvExplicit, SourceEnvCI, SourceClientPermissionMode, SourceClientSessionStart, SourceClientProcess, SourceTestOverride:
+	case SourceEnvExplicit, SourceEnvCI, SourceClientPermissionMode, SourceClientSessionStart, SourceClientProcess:
 		return Session{ModeUnattended, source}, true
 	default:
 		return closed, true
@@ -208,10 +205,16 @@ func detectSessionSignals(ctx context.Context, in SessionInputs) Session {
 
 // sessionTestOverride has no environment access. Its behavior is tested in
 // ordinary builds; only the compile-time testkeys branch above can enable it.
+// The forced session records a source of the guard-runtime §5 table, because
+// the event and action schemas accept no other: interactive is "default" (no
+// unattended signal counted) and unattended is "env_explicit" (an explicit
+// environment variable decided), the pair that guard explain uses as well.
 func sessionTestOverride(value string) (Session, bool) {
 	switch Mode(value) {
-	case ModeInteractive, ModeUnattended:
-		return Session{Mode(value), SourceTestOverride}, true
+	case ModeInteractive:
+		return Session{ModeInteractive, SourceDefault}, true
+	case ModeUnattended:
+		return Session{ModeUnattended, SourceEnvExplicit}, true
 	default:
 		return Session{}, false
 	}

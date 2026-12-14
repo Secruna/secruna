@@ -4,12 +4,16 @@
 package hook
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/internal/platform/fslock"
 )
 
 func TestDedupWindowAndAnswer(t *testing.T) {
@@ -20,7 +24,7 @@ func TestDedupWindowAndAnswer(t *testing.T) {
 	}
 	key := dedupKey("claude-code", "call-1", "PreToolUse", "", "")
 	want := dedupRecord{CreatedAt: now, Result: Result{Outcome: Deny, Resolution: ResolutionNone, Message: "blocked"}, RuleID: "default/other", EventID: "evt_00000000000000000000000001"}
-	if err := saveDedup(t.Context(), home, key, want); err != nil {
+	if err := saveDedup(t.Context(), home, key, want, fslock.Options{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -41,6 +45,67 @@ func TestDedupWindowAndAnswer(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestDedupSaveWritesOutsideLogLock: the duplicate record is written and fsynced before the
+// event-log lock is taken, and only renamed under it, so the shared lock is never held for an
+// fsync (NFR-3.5). While another writer holds the lock, the complete temporary file must exist.
+func TestDedupSaveWritesOutsideLogLock(t *testing.T) {
+	now := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "events"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := fslock.Acquire(t.Context(), filepath.Join(home, "events", ".lock"), fslock.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := dedupKey("claude-code", "call-1", "PreToolUse", "", "")
+	rec := dedupRecord{CreatedAt: now, Result: Result{Outcome: Deny, Resolution: ResolutionNone, Message: "blocked"}, RuleID: "default/other", EventID: "evt_00000000000000000000000001"}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := false
+	t.Cleanup(func() {
+		if !released {
+			if err := lock.Release(); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	// Inspect staging synchronously on the first contended acquisition. No polling,
+	// scheduler deadline or real sleep is needed, even on a loaded test host.
+	opt := fslock.Options{Budget: time.Nanosecond, Sleep: func(time.Duration) {
+		if released {
+			t.Fatal("publication still contended after releasing the log lock")
+		}
+		dir := filepath.Join(home, "state", "dedup")
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), ".tmp-") {
+			t.Fatalf("expected one staged file before acquiring the log lock: %v", err)
+		}
+		staged, err := os.ReadFile(filepath.Join(dir, entries[0].Name()))
+		if err != nil || string(staged) != string(raw) {
+			t.Fatalf("complete record was not staged before acquiring the log lock: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, key)); !os.IsNotExist(err) {
+			t.Errorf("the record was published while the log lock was held: %v", err)
+		}
+		released = true
+		if err := lock.Release(); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	if err := saveDedup(t.Context(), home, key, rec, opt); err != nil {
+		t.Fatal(err)
+	}
+	if !released {
+		t.Fatal("publication bypassed the log lock")
+	}
+	if _, hit, err := loadDedup(t.Context(), home, key, now); err != nil || !hit {
+		t.Fatalf("hit=%v err=%v after the lock was released", hit, err)
 	}
 }
 

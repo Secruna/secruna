@@ -95,6 +95,9 @@ type Outcome struct {
 	ToolDurationMS    *int64 // when the client reports it
 	ActionFingerprint string
 	DecisionEventID   string
+	// RuleID names the rule the policy applies to the call (NFR-0.11); empty only for a caller
+	// that has no policy, and then omitted.
+	RuleID string
 }
 
 // Applied is the payload of guard.applied.

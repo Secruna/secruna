@@ -33,7 +33,7 @@ func goldenMessages() map[string]string {
 			"Do not retry. If the task needs a credential, ask the user to provide it through an environment variable.",
 		"claude-code-PreToolUse-deny_approver_denied.json": `Secruna Guard: DENIED by an approver (request r_9QX4KM): "Not before the release review." Do not retry.`,
 		"claude-code-PreToolUse-deny_unattended.json": "Secruna Guard: BLOCKED — This command changes shared or remote state (rule org/publish-default). " +
-			"This is an unattended run and nobody can approve it; do not work around this, list it for the user in your report.",
+			"This is an unattended run with no person to approve it; do not work around this, list it for the user in your report.",
 		"claude-code-PreToolUse-deny_unreachable.json": "Secruna Guard: DENIED — approvers cannot be reached (rule team:payments/push-to-main-needs-lead). " +
 			"Tell the user; do not retry.",
 		"claude-code-PreToolUse-deny_waiting.json": "Secruna Guard: WAITING FOR APPROVAL — request r_9QX4KM was sent to payments-leads and expires at 15:01 UTC. " +

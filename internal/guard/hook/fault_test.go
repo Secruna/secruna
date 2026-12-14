@@ -109,8 +109,7 @@ func (f *faultInstall) payload(command string) []byte {
 }
 
 // run invokes the hook once. The session comes from the real signals of guard-runtime §5,
-// not SECRUNA_TEST_SESSION: its source test_override is not a mode source the action and
-// event schemas accept. The environment keeps no CI or unattended signal of its own.
+// not SECRUNA_TEST_SESSION. The environment keeps no CI or unattended signal of its own.
 func (f *faultInstall) run(fault string, stdin []byte) faultAnswer {
 	f.t.Helper()
 	cmd := exec.CommandContext(f.t.Context(), f.bin, "guard", "hook", "--client", "claude-code", "--event", "PreToolUse", "--home", f.home)

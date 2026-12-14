@@ -57,7 +57,7 @@ type LookupResult struct {
 	FailureKind   string
 }
 
-// Lookup reads, hashes and resolves the sources under an exclusive, bounded lock.
+// Lookup resolves sources with a lock-free warm hit, locking misses and index changes (§2.3).
 // A failed read, write, event append or fallback returns an error and no policy.
 func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResult, err error) {
 	if c.Now == nil || c.Emit == nil || c.Builtin == nil || c.Builtin.Layer != policy.LayerBuiltin ||
@@ -66,6 +66,34 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 	}
 	if err := ctx.Err(); err != nil {
 		return result, fmt.Errorf("%w: %w", ErrInput, err)
+	}
+	// The held reference of the index is an input of the cache key (held.go), so the lock-free read of the index
+	// comes first; a failed or corrupt read only means no warm hit, and the locked path decides.
+	warm, corrupt, idxErr := c.loadIndex(ctx)
+	var warmRef *heldRef
+	warmOK := idxErr == nil && !corrupt
+	if warmOK {
+		var heldErr error
+		warmRef, heldErr = c.heldRecorded(warm)
+		warmOK = heldErr == nil
+	}
+	in, err := c.inputs(ctx, repo, warmRef)
+	if err != nil {
+		return result, err
+	}
+	result.InputsDigest = in.digest
+	if key := contextKey(repo); warmOK && len(warm.Entries) > 0 {
+		// A warm hit changes nothing in the index: the entry is the most recent, it was compiled from the same
+		// held stage, it is last_good of this context and the context's root is already recorded.
+		entry := warm.Entries[len(warm.Entries)-1]
+		if entry.InputsDigest == in.digest && entry.matchesHeld(warmRef) && warm.LastGood[key] == entry.PolicyHash &&
+			warm.Contexts[key] == repo {
+			if compiled, err := c.loadPolicy(ctx, entry); err == nil {
+				compiled.InputsDigest = in.digest
+				result.Policy, result.Hit = compiled, true
+				return result, nil
+			}
+		}
 	}
 	dir := filepath.Join(c.Home, "state", "compiled")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -89,11 +117,12 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 	if err != nil {
 		return result, err
 	}
-	in, err := c.inputs(ctx, repo, ref)
-	if err != nil {
-		return result, err
+	if !warmOK || !sameHeld(ref, warmRef) { // sync recorded another held stage since the lock-free read
+		if in, err = c.inputs(ctx, repo, ref); err != nil {
+			return result, err
+		}
+		result.InputsDigest = in.digest
 	}
-	result.InputsDigest = in.digest
 	if corrupt {
 		result.FailureKind = "compiled_cache_corrupt"
 	}

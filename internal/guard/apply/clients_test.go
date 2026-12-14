@@ -31,7 +31,7 @@ func clientPlan(t *testing.T, f fixture, client string) InstallPlan {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return FromCursor(p, c, "user", "", "2.5", filepath.Dir(p.Hooks.Path))
+		return FromCursor(p, c, "user", "", "3.0.0", filepath.Dir(p.Hooks.Path)) // the B.9 floor of Cursor IDE
 	}
 	scope, state := "user", stateHome
 	if client == "codex-toml" {
@@ -45,7 +45,7 @@ func clientPlan(t *testing.T, f fixture, client string) InstallPlan {
 	for i := range p.Files {
 		p.Files[i].Path = filepath.Join(root, filepath.Base(p.Files[i].Path))
 	}
-	return FromCodex(p, c, "user", "", "0.130.0", root)
+	return FromCodex(p, c, "user", "", "0.166.0", root) // the B.9 install floor of Codex
 }
 
 func TestClientPlansApply(t *testing.T) {

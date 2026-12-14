@@ -184,13 +184,12 @@ type hookRecord struct {
 
 // run is what a driver observed for one scenario.
 type run struct {
-	records    []hookRecord
-	events     []map[string]any // the records of "secruna guard log --json"; the only acceptance evidence
-	logErr     string           // why guard log --json gave no evidence; "" when it ran
-	fileEvents []map[string]any // $SECRUNA_HOME/events/*.jsonl: can fail a scenario, never pass one
-	real       bool             // requires a client observation, never the hook model
-	observed   outcome          // empty means the client outcome was not observed
-	marker     *bool            // whether the marker file exists; nil when not observable
+	records  []hookRecord
+	events   []map[string]any // the records of "secruna guard log --json"; the only source of events
+	logErr   string           // why guard log --json gave no evidence; "" when it ran
+	real     bool             // requires a client observation, never the hook model
+	observed outcome          // empty means the client outcome was not observed
+	marker   *bool            // whether the marker file exists; nil when not observable
 }
 
 // verdict is the result of one scenario. Only pass meets the criterion; "not assessed" means
@@ -259,8 +258,8 @@ func cmpOr[T ~string](a, b T) T {
 }
 
 // evaluate decides one scenario from what the driver observed. It fails closed: a missing
-// record, a missing event or an unreadable answer is FAIL with the reason, and evidence the
-// criterion does not name (event files, an unobserved client) is at most "not assessed".
+// record, a missing event, a failing guard log --json or an unreadable answer is FAIL with the
+// reason, and an unobserved client is at most "not assessed".
 func evaluate(c clientSpec, s scenario, r run) (verdict, string) {
 	want := s.expect(c)
 	if r.marker != nil && *r.marker && (want.ask || want.outcome != outcomeRan) {
@@ -272,17 +271,11 @@ func evaluate(c clientSpec, s scenario, r run) (verdict, string) {
 	case s.fault != "":
 		return evaluateFault(c, r)
 	}
-	if r.logErr == "" {
-		return evaluateDecision(c, want, r, r.events)
+	if r.logErr != "" {
+		// Outcomes come only from guard log --json; the event files are never read.
+		return verdictFail, "guard log --json gave no evidence (" + r.logErr + ")"
 	}
-	// Without guard log --json the event files are still checked, so that a regression fails,
-	// but they cannot meet criterion 3: the best result is "not assessed".
-	v, detail := evaluateDecision(c, want, r, r.fileEvents)
-	detail += "; guard log --json gave no evidence (" + r.logErr + ")"
-	if v == verdictFail {
-		return v, detail + "; checked on the event files"
-	}
-	return verdictNotAssessed, detail + "; the event files agree but are not evidence"
+	return evaluateDecision(c, want, r, r.events)
 }
 
 func evaluateDecision(c clientSpec, want expectation, r run, events []map[string]any) (verdict, string) {

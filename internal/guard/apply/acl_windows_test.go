@@ -6,7 +6,10 @@
 package apply
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -115,12 +118,9 @@ func TestRestrictHomeACLRefusesMissing(t *testing.T) {
 	}
 }
 
-// TestApplyProtectsHomeACL checks the production call to restrictToUser, including
-// the lock and manifest created by Apply. Calling the helper directly cannot
-// detect removal of that call from the transaction.
-func TestApplyProtectsHomeACL(t *testing.T) {
-	f := newFixture(t)
-	plan := InstallPlan{
+// homeACLPlan exercises the transaction without the POSIX compiler paths in claudePlan.
+func homeACLPlan(f fixture) InstallPlan {
+	return InstallPlan{
 		Client: "claude-code", Scope: "user", Mode: "enforce",
 		ClientVersion: ClaudeFailClosedFloor, FailClosed: true,
 		Files: []FilePlan{{
@@ -128,7 +128,20 @@ func TestApplyProtectsHomeACL(t *testing.T) {
 			Elements: []Element{{Path: []string{"requiredMinimumVersion"}, Value: json.RawMessage(`"2.1.295"`)}},
 		}},
 	}
-	result, err := Apply(t.Context(), f.options(), []InstallPlan{plan})
+}
+
+// TestApplyProtectsHomeACL checks the production call to restrictToUser, including
+// the lock and manifest created by Apply. Calling the helper directly cannot
+// detect removal of that call from the transaction.
+func TestApplyProtectsHomeACL(t *testing.T) {
+	f := newFixture(t)
+	// The home is %USERPROFILE%\.secruna as ResolveHome resolves it on Windows.
+	env := map[string]string{"USERPROFILE": filepath.Join(f.dir, "user"), "USERNAME": "alice"}
+	home, err := ResolveHome(Identity{GOOS: "windows", Euid: -1, Getenv: func(k string) string { return env[k] }})
+	if err != nil || home.Dir != f.home {
+		t.Fatalf("home = %+v, %v; want %s", home, err, f.home)
+	}
+	result, err := Apply(t.Context(), f.options(), []InstallPlan{homeACLPlan(f)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,5 +154,30 @@ func TestApplyProtectsHomeACL(t *testing.T) {
 	}
 	for _, path := range []string{f.home, filepath.Join(f.home, "state"), filepath.Join(f.home, "state", "apply.lock"), f.manifestPath()} {
 		onlyUser(t, "apply state", sddlDACL(t, path), sid)
+	}
+}
+
+// TestApplyRefusesWhenACLFails: when the protected DACL cannot be set on the home, Apply refuses before it takes the
+// lock or writes a client file or the manifest (fail closed, guard-runtime §16).
+func TestApplyRefusesWhenACLFails(t *testing.T) {
+	f := newFixture(t)
+	original := readFile(t, f.settings)
+	opt := f.options()
+	var restricted string
+	opt.restrict = func(dir string) error { restricted = dir; return errors.New("injected SetNamedSecurityInfoW failure") }
+	_, err := Apply(t.Context(), opt, []InstallPlan{homeACLPlan(f)})
+	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "home directory rights") {
+		t.Fatalf("err = %v, want a refusal naming the home directory rights", err)
+	}
+	if restricted != f.home {
+		t.Errorf("restricted %q, want the home %q", restricted, f.home)
+	}
+	if !bytes.Equal(original, readFile(t, f.settings)) {
+		t.Error("a refused apply changed the client file")
+	}
+	for _, p := range []string{f.home, filepath.Join(f.home, "state"), f.manifestPath(), filepath.Join(f.home, "state", "apply.lock")} {
+		if _, err := os.Stat(p); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("a refused apply wrote %s: %v", p, err)
+		}
 	}
 }

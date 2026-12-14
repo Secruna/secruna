@@ -6,18 +6,278 @@ package cli_test
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/secruna/secruna/internal/cli"
+	"github.com/secruna/secruna/internal/guard/apply"
+	"github.com/secruna/secruna/internal/guard/compile"
 	"github.com/secruna/secruna/internal/platform/tty"
+	"github.com/secruna/secruna/pkg/policy"
 )
+
+// guardApplySystem runs guard apply with an injected identity of effective user euid (Linux, no sudo; HOME and
+// SECRUNA_HOME are the test home of dir) and every system path below sysroot. Root runs unattended (--yes, standard
+// input not a terminal); anyone else is a person at a terminal.
+func guardApplySystem(t *testing.T, dir, sysroot string, euid int, args ...string) (int, string, string) {
+	t.Helper()
+	env := map[string]string{"HOME": filepath.Join(dir, "home"), "USER": "alice", "SECRUNA_HOME": filepath.Join(dir, "home", ".secruna")}
+	id := apply.Identity{GOOS: "linux", Euid: euid, Getenv: func(k string) string { return env[k] }}
+	in := typist(&codeTerm{})
+	if euid == 0 {
+		in = notTerminal()
+	}
+	var stdout, stderr bytes.Buffer
+	ctx := cli.WithSystem(cli.WithCaller(t.Context(), in, euid == 0), id, sysroot)
+	code := cli.Run(ctx, append([]string{"guard", "apply"}, args...), &stdout, &stderr, cli.Build{Version: "0.1.0"})
+	return code, stdout.String(), stderr.String()
+}
+
+// TestGuardApplySystemScopeNeedsAdmin: --scope system as a non-root user exits 2 with exactly the message of
+// guard-runtime §11.1 step 1, before any other check, and writes nothing, with or without --emit-fragment.
+func TestGuardApplySystemScopeNeedsAdmin(t *testing.T) {
+	dir, _ := guardHome(t, "observe", "2.1.327")
+	sysroot := t.TempDir()
+	before := tree(t, dir)
+	const want = "secruna guard apply: system scope needs administrator rights; re-run with sudo, or use --scope user\n"
+	for _, extra := range [][]string{{"--yes"}, {"--emit-fragment"}, {"--dry-run"}, {"--emit-fragment", "--dry-run"}} {
+		code, out, errs := guardApplySystem(t, dir, sysroot, 1000, append([]string{"--scope", "system"}, extra...)...)
+		if code != cli.ExitUsage || out != "" || errs != want {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q; want exit 2 and %q", extra, code, out, errs, want)
+		}
+	}
+	if diff := cmp.Diff(before, tree(t, dir)); diff != "" {
+		t.Errorf("a refused system apply wrote (-before +after):\n%s", diff)
+	}
+	if got := tree(t, sysroot); len(got) != 0 {
+		t.Errorf("a refused system apply wrote system files: %v", got)
+	}
+}
+
+// TestGuardApplySystemScopeInstall exercises the command through the system
+// transaction, including managed precedence (B.10) and the system manifest (B.11).
+func TestGuardApplySystemScopeInstall(t *testing.T) {
+	t.Logf("real effective uid=%d; real chown=%t", os.Geteuid(), os.Geteuid() == 0)
+	for _, discarded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("discarded=%t", discarded), func(t *testing.T) {
+			dir, _ := guardHome(t, "enforce", "2.1.327")
+			sysroot := t.TempDir()
+			managed := filepath.Join(sysroot, "etc", "claude-code")
+			if discarded {
+				remote := filepath.Join(sysroot, dir, "home", ".claude", "remote-settings.json")
+				if err := os.MkdirAll(filepath.Dir(remote), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(remote, []byte(`{"permissions":{"deny":["Bash(*)"]}}`), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, systemBefore := tree(t, dir), tree(t, sysroot)
+			code, out, errs := guardApplySystem(t, dir, sysroot, 0, "--scope", "system", "--yes")
+			if diff := cmp.Diff(before, tree(t, dir)); diff != "" {
+				t.Errorf("system apply changed user configuration or state (-before +after):\n%s", diff)
+			}
+			if discarded {
+				if code != cli.ExitUsage || out != "" || !strings.Contains(errs, apply.GapDiscarded) {
+					t.Fatalf("exit %d, stdout %q, stderr %q; want managed precedence refusal", code, out, errs)
+				}
+				if diff := cmp.Diff(systemBefore, tree(t, sysroot)); diff != "" {
+					t.Errorf("refused install wrote system files (-before +after):\n%s", diff)
+				}
+				return
+			}
+			if code != cli.ExitOK || errs != "" {
+				t.Fatalf("exit %d; stderr:\n%s", code, errs)
+			}
+			drop := filepath.Join(managed, "managed-settings.d", "50-secruna.json")
+			data, err := os.ReadFile(drop)
+			if err != nil || !json.Valid(data) || !bytes.Contains(data, []byte(`"/var/lib/secruna"`)) {
+				t.Fatalf("managed drop-in missing or invalid: %s, %v", data, err)
+			}
+			manifest := filepath.Join(sysroot, "etc", "secruna", "applied.json")
+			data, err = os.ReadFile(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var m apply.Manifest
+			if err := json.Unmarshal(data, &m); err != nil {
+				t.Fatal(err)
+			}
+			if m.Schema != apply.ManifestSchema || m.StateHome != "/var/lib/secruna" || len(m.Installs) != 1 {
+				t.Fatalf("unexpected system manifest: %+v", m)
+			}
+			i := m.Installs[0]
+			if i.Scope != "system" || len(i.Files) != 1 || i.Files[0].Path != drop {
+				t.Errorf("unexpected system install: %+v", i)
+			}
+			if m.UpdatedAt != "2026-11-22T14:30:58.000Z" || i.InstallID != "ins_01m81tnknme00r000000000001" {
+				t.Error("system install did not use the injected clock and identifier")
+			}
+			for _, p := range []string{drop, manifest} {
+				info, err := os.Stat(p)
+				if err != nil || info.Mode().Perm() != 0o644 {
+					t.Errorf("system file mode: %v, %v; want 0644", info, err)
+				}
+			}
+			users, err := os.Stat(filepath.Join(sysroot, "var", "lib", "secruna", "users"))
+			if err != nil || !users.IsDir() || users.Mode().Perm() != 0o733 || users.Mode()&os.ModeSticky == 0 {
+				t.Errorf("users directory: %v, %v; want mode 1733", users, err)
+			}
+			if !strings.Contains(out, "System manifest: /etc/secruna/applied.json") {
+				t.Errorf("system apply output lacks the manifest: %s", out)
+			}
+		})
+	}
+}
+
+// TestGuardApplyEmitFragment: as root, --scope system --emit-fragment prints the drop-in content and writes no
+// managed file, no manifest and no system state. With --dry-run it writes nothing at all; without, the only file is
+// the copy for the administrator in the invoking user's $SECRUNA_HOME/state/managed-fragment (policy-language B.10 V2).
+func TestGuardApplyEmitFragment(t *testing.T) {
+	dir, _ := guardHome(t, "enforce", "2.1.327")
+	sysroot := t.TempDir()
+	before := tree(t, dir)
+	code, out, errs := guardApplySystem(t, dir, sysroot, 0, "--scope", "system", "--emit-fragment", "--dry-run")
+	if code != cli.ExitOK {
+		t.Fatalf("dry run: exit %d; stderr:\n%s", code, errs)
+	}
+	for _, want := range []string{`"hooks"`, `/var/lib/secruna`, "managed-fragment/claude-code.json"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("dry-run output lacks %q:\n%s", want, out)
+		}
+	}
+	if diff := cmp.Diff(before, tree(t, dir)); diff != "" {
+		t.Errorf("--emit-fragment --dry-run wrote (-before +after):\n%s", diff)
+	}
+
+	code, out, errs = guardApplySystem(t, dir, sysroot, 0, "--scope", "system", "--emit-fragment", "--yes")
+	if code != cli.ExitOK {
+		t.Fatalf("exit %d; stderr:\n%s", code, errs)
+	}
+	if got := tree(t, sysroot); len(got) != 0 {
+		t.Errorf("--emit-fragment wrote system files: %v", got)
+	}
+	frag := filepath.Join(dir, "home", ".secruna", "state", "managed-fragment", "claude-code.json")
+	after := tree(t, dir)
+	for p, v := range after {
+		if p != frag && before[p] != v {
+			t.Errorf("--emit-fragment wrote %s", p)
+		}
+	}
+	data, err := os.ReadFile(frag)
+	if err != nil {
+		t.Fatalf("no fragment copy in the invoking user's home: %v", err)
+	}
+	if !strings.Contains(out, string(data)) || !strings.Contains(string(data), `"hooks"`) {
+		t.Errorf("output does not print the fragment %s:\n%s", data, out)
+	}
+}
+
+// TestGuardApplyFragmentTypedCode exercises the terminal code through the command,
+// including a mismatch that must leave the invoking user's home unchanged (§10.2).
+func TestGuardApplyFragmentTypedCode(t *testing.T) {
+	for _, typo := range []bool{false, true} {
+		t.Run(fmt.Sprintf("typo=%t", typo), func(t *testing.T) {
+			dir, _ := guardHome(t, "enforce", "2.1.327")
+			sysroot := t.TempDir()
+			env := map[string]string{"HOME": filepath.Join(dir, "home"), "USER": "alice"}
+			id := apply.Identity{GOOS: "linux", Euid: 0, Getenv: func(k string) string { return env[k] }}
+			term := &codeTerm{typo: typo}
+			ctx := cli.WithSystem(cli.WithCaller(t.Context(), typist(term), true), id, sysroot)
+			before := tree(t, dir)
+			var out, errs bytes.Buffer
+			code := cli.Run(ctx, []string{"guard", "apply", "--scope", "system", "--emit-fragment"}, &out, &errs, cli.Build{Version: "0.1.0"})
+			if term.in == nil || !strings.Contains(term.out.String(), "managed-fragment") {
+				t.Error("fragment path and typed code were not confirmed on the terminal")
+			}
+			if typo {
+				if code != cli.ExitUsage || !strings.Contains(errs.String(), apply.ErrNotConfirmed.Error()) || out.Len() != 0 {
+					t.Errorf("mismatch: exit %d, out %q, err %q", code, out.String(), errs.String())
+				}
+				if diff := cmp.Diff(before, tree(t, dir)); diff != "" {
+					t.Errorf("mismatch wrote files (-before +after):\n%s", diff)
+				}
+			} else if code != cli.ExitOK || !strings.Contains(out.String(), `"hooks"`) {
+				t.Errorf("confirmed fragment: exit %d, err %q", code, errs.String())
+			}
+			if got := tree(t, sysroot); len(got) != 0 {
+				t.Errorf("fragment wrote system files: %v", got)
+			}
+		})
+	}
+}
+
+// TestGuardApplyClientFloors: Claude Code 2.1.270 is below the minimum to install of policy-language B.9, so apply
+// refuses it with the upgrade instruction in observe and enforce, with and without --allow-fail-open, at user scope
+// and at system scope, and writes nothing.
+func TestGuardApplyClientFloors(t *testing.T) {
+	const want = "Claude Code 2.1.270 is below the minimum supported version 2.1.274; upgrade Claude Code to 2.1.274 or later"
+	for _, mode := range []string{"observe", "enforce"} {
+		for _, failOpen := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s fail-open %t", mode, failOpen), func(t *testing.T) {
+				dir, _ := guardHome(t, mode, "2.1.270")
+				sysroot := t.TempDir()
+				before := tree(t, dir)
+				var extra []string
+				if failOpen {
+					extra = []string{"--allow-fail-open"}
+				}
+				for _, flag := range []string{"--yes", "--dry-run"} {
+					code, out, errs := guardApply(t, append([]string{"--client", "claude-code", flag}, extra...)...)
+					if code != cli.ExitUsage || out != "" || !strings.Contains(errs, want) {
+						t.Errorf("user scope %s: exit %d, stdout %q, stderr %q; want exit 2 and %q", flag, code, out, errs, want)
+					}
+				}
+				for _, flags := range [][]string{{"--yes"}, {"--dry-run"}, {"--emit-fragment", "--yes"}, {"--emit-fragment", "--dry-run"}} {
+					args := append([]string{"--scope", "system"}, flags...)
+					code, out, errs := guardApplySystem(t, dir, sysroot, 0, append(args, extra...)...)
+					if code != cli.ExitUsage || out != "" || !strings.Contains(errs, want) {
+						t.Errorf("system scope %v: exit %d, stdout %q, stderr %q; want exit 2 and %q", flags, code, out, errs, want)
+					}
+				}
+				if diff := cmp.Diff(before, tree(t, dir)); diff != "" {
+					t.Errorf("a refused apply wrote (-before +after):\n%s", diff)
+				}
+				if got := tree(t, sysroot); len(got) != 0 {
+					t.Errorf("a refused apply wrote system files: %v", got)
+				}
+			})
+		}
+	}
+}
+
+// TestGuardApplyCodexEnforceB9 follows the Codex row of policy-language B.9, line 3999 (minimum to install 0.166.0; minimum
+// for enforce without --allow-fail-open: "not applicable (no fail-closed switch); enforce is allowed with the gap
+// reported"): apply's check lets enforce through without --allow-fail-open, the capability column reports the gap,
+// and below 0.166.0 it refuses in every mode with the upgrade instruction.
+func TestGuardApplyCodexEnforceB9(t *testing.T) {
+	plan := apply.InstallPlan{Client: "codex", ClientVersion: "0.171.0", Mode: "enforce"}
+	if err := apply.CheckFloor(plan, false, false); err != nil {
+		t.Errorf("Codex 0.171.0 enforce without --allow-fail-open refused: %v", err)
+	}
+	c, err := compile.Capabilities(compile.TargetCodex, "0.171.0")
+	if err != nil || c.FailClosed != "no" || !slices.Contains(c.Gaps, "hook_failure_does_not_block") {
+		t.Errorf("Codex column = %+v, %v; want fail closed \"no\" with the gap hook_failure_does_not_block", c, err)
+	}
+	for _, mode := range []policy.Mode{policy.ModeObserve, policy.ModeEnforce} {
+		for _, failOpen := range []bool{false, true} {
+			plan.ClientVersion, plan.Mode = "0.160.0", string(mode)
+			err := apply.CheckFloor(plan, failOpen, false)
+			if !errors.Is(err, apply.ErrRefused) || !errors.Is(err, compile.ErrClientRefused) || !strings.Contains(err.Error(), "upgrade Codex to 0.166.0 or later") {
+				t.Errorf("Codex 0.160.0 %s fail-open %t: err = %v, want the upgrade instruction", mode, failOpen, err)
+			}
+		}
+	}
+}
 
 // guardHome sets up a test home with a user policy, ~/.claude/settings.json
 // and a fake claude that prints version, and points HOME, SECRUNA_HOME,

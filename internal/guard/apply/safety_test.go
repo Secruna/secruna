@@ -123,6 +123,7 @@ func TestApplyLinkTargetOwner(t *testing.T) {
 // nothing. The world-writable row uses the real owner and mode: run as root in a container it is the acceptance
 // test as written; run as a user, the directory is the caller's own and the mode alone refuses.
 func TestSystemScopeUnsafeDirectory(t *testing.T) {
+	t.Logf("real effective uid=%d; root-owned directory fixtures=%t", os.Geteuid(), os.Geteuid() == 0)
 	cases := []struct {
 		name  string
 		mode  fs.FileMode

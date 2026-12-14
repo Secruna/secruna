@@ -5,21 +5,27 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"go/build"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/secruna/secruna/internal/guard/doctor"
 	"github.com/secruna/secruna/internal/guard/eventlog"
+	"github.com/secruna/secruna/internal/guard/state"
+	"github.com/secruna/secruna/pkg/policy"
 )
 
 // guardStatusSchema is the design copy of secruna.guard-status/v1; the published and embedded
@@ -88,10 +94,17 @@ func statusHome(t *testing.T) string {
 
 func statusWrite(t *testing.T, path string, data []byte) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	// Write through an os.Root so the file cannot leave the fixture directory.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.WriteFile(filepath.Base(path), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -257,14 +270,93 @@ func TestGuardStatusNetworkNamespaceTag(t *testing.T) {
 		tags []string
 		want bool
 	}{{nil, false}, {[]string{"netns"}, true}} {
-		ctx := build.Default
-		ctx.GOOS, ctx.BuildTags = "linux", tc.tags
-		matched, err := ctx.MatchFile(".", "guard_status_netns_linux_test.go")
-		if err != nil {
+		for _, file := range []string{"guard_status_netns_linux_test.go", "guard_explain_netns_linux_test.go"} {
+			ctx := build.Default
+			ctx.GOOS, ctx.BuildTags = "linux", tc.tags
+			matched, err := ctx.MatchFile(".", file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if matched != tc.want {
+				t.Fatalf("tags %v: network namespace test %s built = %v, want %v", tc.tags, file, matched, tc.want)
+			}
+		}
+	}
+}
+
+// TestGuardStatusTrustFromTheTree: guard status, run through the command tree in a repository
+// whose policy is trusted, shows the repository layer as active and the trust entry, and prunes
+// the entry of a repository that no longer exists.
+func TestGuardStatusTrustFromTheTree(t *testing.T) {
+	home, _ := statusInstalledHome(t)
+	store := state.TrustStore{
+		Home: filepath.Join(home, ".secruna"), Now: logNow,
+		Log: func(context.Context, string, string, string) error { return nil },
+	}
+	doc := []byte("version: 1\nname: acme-repo\n")
+	repo, gone := filepath.Join(home, "src", "billing"), filepath.Join(home, "src", "retired")
+	for _, root := range []string{repo, gone} {
+		statusWrite(t, filepath.Join(root, ".secruna", "policy.yaml"), doc)
+		if _, err := store.Trust(t.Context(), root, "", doc, state.TrustLint{}); err != nil {
 			t.Fatal(err)
 		}
-		if matched != tc.want {
-			t.Fatalf("tags %v: network namespace test built = %v, want %v", tc.tags, matched, tc.want)
+	}
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(repo)
+	code, out, errOut := runTree(t, "guard", "status")
+	if code != ExitOK || !regexp.MustCompile(`(?m)^layers\b.*\brepository ✓`).MatchString(out) {
+		t.Fatalf("exit %d, stderr %q; want exit 0 and an active repository layer:\n%s", code, errOut, out)
+	}
+	if !regexp.MustCompile(`(?m)^trust\s+~/src/billing \(sha256:[0-9a-f]{8}…\)$`).MatchString(out) || strings.Contains(out, "retired") ||
+		!regexp.MustCompile(`(?m)^\s+1 pruned: the repository no longer exists$`).MatchString(out) {
+		t.Fatalf("status does not show the trusted entry and the pruned one:\n%s", out)
+	}
+	if _, found, err := store.Lookup(t.Context(), gone); err != nil || found {
+		t.Fatalf("the entry of a removed repository is kept: found %v, %v", found, err)
+	}
+	if _, found, err := store.Lookup(t.Context(), repo); err != nil || !found {
+		t.Fatalf("the entry of an existing repository is pruned: found %v, %v", found, err)
+	}
+}
+
+// TestGuardStatusExpiredExceptionFromTheTree: one expired exception is reported as
+// "1 expired exception" by guard status run through the command tree (fake clock of synctest).
+func TestGuardStatusExpiredExceptionFromTheTree(t *testing.T) {
+	home := statusHome(t)
+	t.Chdir(t.TempDir())
+	synctest.Test(t, func(t *testing.T) {
+		system := "version: 1\nname: acme\nrules:\n  - {id: no-fetch, when: {kind: net_fetch}, then: blocked, reason: No fetches., relaxable_by: [user]}\n"
+		store := state.ExceptionStore{
+			Home: filepath.Join(home, ".secruna"),
+			Now:  func() time.Time { return time.Date(1999, 12, 1, 9, 0, 0, 0, time.UTC) },
+			Log:  func(context.Context, string, string, string, string) error { return nil },
 		}
+		req := state.ExceptionRequest{Rule: "system/no-fetch", When: "{kind: net_fetch}", Then: "auto", Reason: "Release rehearsal.", Expires: "1999-12-10", GrantedBy: "alice"}
+		if _, diags, err := store.Add(t.Context(), req, []policy.Input{{Data: []byte(system), File: "system", Layer: policy.LayerSystem}}); err != nil {
+			t.Fatalf("add: %v %v", err, diags)
+		}
+		_, out, _ := runTree(t, "guard", "status")
+		if !regexp.MustCompile(`(?m)^exceptions\s+0 active · 1 expired\n\s+1 expired exception, ignored\b`).MatchString(out) {
+			t.Fatalf("status does not print 1 expired exception:\n%s", out)
+		}
+	})
+}
+
+// TestGuardStatusDeletedRegistrationFromTheTree: after a client's registration file is deleted,
+// guard status run through the command tree exits 1 and reports the client as tampered or removed.
+func TestGuardStatusDeletedRegistrationFromTheTree(t *testing.T) {
+	_, registration := statusInstalledHome(t)
+	t.Chdir(t.TempDir())
+	if code, out, _ := runTree(t, "guard", "status"); code != ExitOK || strings.Contains(out, "tampered or removed") {
+		t.Fatalf("intact install: exit %d:\n%s", code, out)
+	}
+	if err := os.Remove(registration); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ := runTree(t, "guard", "status")
+	if code != ExitFindings || !regexp.MustCompile(`(?m)^tampered\s+cursor tampered or removed\b`).MatchString(out) {
+		t.Fatalf("exit %d; want 1 and cursor tampered or removed:\n%s", code, out)
 	}
 }

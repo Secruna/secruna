@@ -152,10 +152,10 @@ func TestHookIORecordContract(t *testing.T) {
 				if rule == nil {
 					delete(record, "rule_id")
 				}
-				// rule_id is a decision member (guard-runtime §8.3, §8.4); only decisions need it, and
+				// Decisions and outcomes name their rule (NFR-0.11); the other types need none, and
 				// the schema rejects a rule_id that is not a string on every type.
 				_, isString := rule.(string)
-				wantRejected := typ == "guard.decision" || rule != nil && !isString
+				wantRejected := typ == "guard.decision" || typ == "guard.outcome" || rule != nil && !isString
 				if problems := recordProblems([][]byte{encode()}); (len(problems) > 0) != wantRejected {
 					t.Errorf("record with rule_id %v: problems %v", rule, problems)
 				}

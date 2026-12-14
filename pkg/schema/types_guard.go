@@ -25,7 +25,8 @@ type Decision struct {
 	Ask                 *AskOptions   `json:"ask,omitempty"`   // required for an approver route
 	SkipNativePrompt    *bool         `json:"skip_native_prompt,omitempty"`
 	RuleID              string        `json:"rule_id"`
-	Reason              string        `json:"reason"` // one sentence, at most 200 characters
+	Reason              string        `json:"reason"`               // one sentence, at most 200 characters
+	AgentHint           string        `json:"agent_hint,omitempty"` // the deciding rule's agent_hint (guard-runtime §3.2)
 	Would               *Would        `json:"would,omitempty"`
 	MatchedRules        []MatchedRule `json:"matched_rules"`
 	ExceptionID         string        `json:"exception_id,omitempty"`

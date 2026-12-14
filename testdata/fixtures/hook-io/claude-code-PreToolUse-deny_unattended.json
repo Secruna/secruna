@@ -27,7 +27,7 @@
     "tool_use_id": "toolu_01A1"
   },
   "expected": {
-    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Secruna Guard: BLOCKED — This command changes shared or remote state (rule org/publish-default). This is an unattended run and nobody can approve it; do not work around this, list it for the user in your report.\"}}\n",
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Secruna Guard: BLOCKED — This command changes shared or remote state (rule org/publish-default). This is an unattended run with no person to approve it; do not work around this, list it for the user in your report.\"}}\n",
     "stderr": "",
     "exit_code": 0
   },

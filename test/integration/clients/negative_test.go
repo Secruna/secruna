@@ -32,7 +32,7 @@ type controlResult struct {
 // policies, with recorded payloads, and must report exactly the scenarios the break affects as
 // FAIL. A suite that passes a broken build or calls it "not assessed", or changes the verdict
 // of a scenario the break does not touch, fails here. The clean run's verdict may be pass or
-// "not assessed" (this build has no guard log command, so the event files decide the FAIL).
+// "not assessed"; events come only from guard log --json of the real build.
 func TestNegativeControl(t *testing.T) {
 	bin := secrunaBinary(t)
 	baseline := baselineEnforce(t)

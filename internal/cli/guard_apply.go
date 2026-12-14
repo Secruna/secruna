@@ -43,7 +43,9 @@ func newGuard(ctx context.Context, stdout, stderr io.Writer, b Build, code *int)
 		Use:   "apply",
 		Short: "Install Guard's hook registrations and native settings into the clients' configuration",
 		Long: "Merges Guard's hook registrations and native settings into each client's configuration, with a byte-exact backup\n" +
-			"and a manifest in ~/.secruna/state/applied.json. A failed write restores every file and exits 2. --dry-run writes nothing.",
+			"and a manifest in ~/.secruna/state/applied.json. A failed write restores every file and exits 2. --dry-run writes nothing.\n" +
+			"--scope system (root or an elevated administrator) installs the managed drop-in for every user and the manifest in\n" +
+			"/etc/secruna/applied.json; --emit-fragment prints the drop-in for the active managed source instead and installs nothing.",
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			if f.scope != "user" && f.scope != "project" && f.scope != "system" {
@@ -60,37 +62,84 @@ func newGuard(ctx context.Context, stdout, stderr io.Writer, b Build, code *int)
 		},
 	}
 	c.Flags().StringSliceVar(&f.clients, "client", []string{"claude-code"}, "Clients to install into (claude-code, cursor, codex)")
-	c.Flags().StringVar(&f.scope, "scope", "user", "Scope: user, project or system (only user in this build)")
+	c.Flags().StringVar(&f.scope, "scope", "user", "Scope: user or system (project is not in this build; system only for claude-code)")
+	c.Flags().BoolVar(&f.emitFragment, "emit-fragment", false, "With --scope system: print the managed drop-in and keep a copy in ~/.secruna/state/managed-fragment; install nothing")
 	c.Flags().BoolVar(&f.dryRun, "dry-run", false, "Print the diff and the compile report; write nothing")
 	c.Flags().BoolVar(&f.yes, "yes", false, "Skip the typed code; only as root with standard input not a terminal")
 	c.Flags().BoolVar(&f.failOpen, "allow-fail-open", false, "Allow enforce on a client version that cannot fail closed")
-	authoring := []*cobra.Command{
+	// Help lists every command added here; PRIVACY.md has a row for each of them.
+	g.AddCommand(c, newGuardStatus(ctx, stdout, stderr, b, code),
 		newGuardInit(ctx, stdout, stderr, code),
 		newGuardValidate(ctx, stdout, stderr, b, code, false), newGuardValidate(ctx, stdout, stderr, b, code, true),
 		newGuardLog(ctx, stdout, stderr, code), newGuardReport(ctx, stdout, stderr, b, code),
 		newGuardExplain(ctx, stdout, stderr, b, code), newGuardDoctor(ctx, stdout, stderr, b, code),
-		newGuardApprove(ctx, os.Stdin, stdout, stderr, b, code),
-	}
-	for _, a := range authoring {
-		a.Hidden = true // runnable, not yet in help: PRIVACY.md lists every command help shows
-	}
-	g.AddCommand(append([]*cobra.Command{c, newGuardStatus(ctx, stdout, stderr, b, code)}, authoring...)...)
+		// A person runs these at a terminal: the caller check of guard-runtime §12.5 reads the process's
+		// own standard input and output, and the typed confirmation comes from the controlling terminal.
+		newGuardTrust(ctx, os.Stdin, stdout, stderr, b, code), newGuardPause(ctx, os.Stdin, stdout, stderr, b, code),
+		newGuardExcept(ctx, os.Stdin, stdout, stderr, b, code))
+	approve := newGuardApprove(ctx, os.Stdin, stdout, stderr, b, code)
+	approve.Hidden = true // runnable, not yet in help: PRIVACY.md lists every command help shows
+	g.AddCommand(approve)
 	return g
 }
 
 type guardApplyFlags struct {
-	clients               []string
-	scope                 string
-	dryRun, yes, failOpen bool
+	clients                             []string
+	scope                               string
+	dryRun, yes, failOpen, emitFragment bool
 }
 
-// guardApply runs guard-runtime §11.1 steps 1-3 and calls apply.Apply. Every refusal is an error; the caller exits 2.
-// Except for a dry run and the unattended case of personAt, the caller check of §12.5 comes first and the typed code
-// of §10.2 confirms the summary on the controlling terminal.
+// systemKey is the context key of the identity and root prefix that the package's tests inject.
+type systemKey struct{}
+
+type systemSeam struct {
+	id    apply.Identity
+	root  string // prefix of every system path; "" on a real machine
+	chown func(string, int, int) error
+	now   func() time.Time
+	newID func() string
+}
+
+// guardApply runs guard-runtime §11.1 steps 1-4 and calls apply.Apply, or apply.System for --scope system. Every
+// refusal is an error; the caller exits 2. System scope first requires administrator rights (step 1) and resolves
+// $SECRUNA_HOME of the invoking user (SUDO_USER). Except for a dry run and the unattended case of personAt, the
+// caller check of §12.5 comes next and the typed code of §10.2 confirms the summary on the controlling terminal.
 func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (string, error) {
-	if f.scope != "user" || len(f.clients) == 0 || slices.ContainsFunc(f.clients, func(c string) bool { return c != "claude-code" && c != "cursor" && c != "codex" }) {
-		return "", errors.New("guard apply supports --client claude-code,cursor,codex and --scope user in this build")
+	if f.scope == "project" || len(f.clients) == 0 ||
+		slices.ContainsFunc(f.clients, func(c string) bool { return c != "claude-code" && c != "cursor" && c != "codex" }) ||
+		f.scope == "system" && slices.ContainsFunc(f.clients, func(c string) bool { return c != "claude-code" }) {
+		return "", errors.New("guard apply supports --client claude-code,cursor,codex with --scope user, and --client claude-code with --scope system, in this build")
 	}
+	if f.emitFragment && f.scope != "system" {
+		return "", errors.New("--emit-fragment needs --scope system")
+	}
+	home, goos, stateHome := secrunaHome(), runtime.GOOS, ""
+	now, installID := time.Now, newInstallID
+	var sys *apply.SystemOptions
+	if f.scope == "system" {
+		s, ok := ctx.Value(systemKey{}).(systemSeam)
+		if !ok {
+			s.id = apply.ProcessIdentity(who.in.Getenv)
+		}
+		if err := apply.RequireAdmin(s.id); err != nil {
+			return "", err
+		}
+		h, err := apply.ResolveHome(s.id)
+		if err != nil {
+			return "", err
+		}
+		home, goos, stateHome = h.Dir, s.id.GOOS, apply.SystemStateRoot(s.id.GOOS)
+		managed := apply.DefaultManagedEnv(goos, "", "", "", "")
+		managed.Root = s.root
+		sys = &apply.SystemOptions{Identity: s.id, Root: s.root, EmitFragment: f.emitFragment, Managed: managed, Chown: s.chown}
+		if s.now != nil {
+			now = s.now
+		}
+		if s.newID != nil {
+			installID = s.newID
+		}
+	}
+	stateHome = cmp.Or(stateHome, home)
 	var term io.ReadWriteCloser
 	if !f.dryRun {
 		t, unattended, err := personAt(ctx, f.yes, who)
@@ -103,7 +152,6 @@ func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (st
 		}
 	}
 	resolver, err := paths.FromProcess()
-	home := secrunaHome()
 	if err != nil || home == "" {
 		return "", errors.New("no home directory")
 	}
@@ -120,14 +168,16 @@ func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (st
 	bin := apply.Binary{Path: exe, ResolvedPath: resolved, SHA256: fmt.Sprintf("sha256:%x", sha256.Sum256(data)), InstallChannel: "unknown"}
 	version := cmp.Or(b.Version, "0.0.0-dev")
 	opt := apply.Options{
-		Home: home, DryRun: f.dryRun, AllowFailOpen: f.failOpen, Binary: bin, StateHome: home, Version: version,
-		Now: time.Now, NewID: newInstallID, Redact: secrets.Redact,
-		Log: func(ctx context.Context, a event.Applied) error { // §11.1 step 11; guard.applied carries the chain id
+		Home: home, DryRun: f.dryRun, AllowFailOpen: f.failOpen, Binary: bin, StateHome: stateHome, Version: version,
+		Now: now, NewID: installID, Redact: secrets.Redact,
+	}
+	if sys == nil { // A system apply does not log yet: root would create the invoking user's event files.
+		opt.Log = func(ctx context.Context, a event.Applied) error { // §11.1 step 11; guard.applied carries the chain id
 			return appendGuardEvent(ctx, home, version, time.Now, func(env event.Envelope) (event.Record, error) {
 				env.ChainID, env.OS = eventlog.HomeChainID(home), runtime.GOOS
 				return event.NewApplied(env, a)
 			})
-		},
+		}
 	}
 	if term != nil {
 		opt.Confirm = func(summary string) bool {
@@ -139,16 +189,39 @@ func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (st
 	for _, v := range versions.Detect(ctx, versions.Options{}).Versions {
 		clientVersions[v.Client] = v.Version
 	}
-	plans, err := compileApplyPlans(f, compiled, resolver, home, exe, clientVersions)
+	t := applyTarget{goos: goos, stateHome: stateHome, exe: exe, system: sys != nil}
+	if sys != nil {
+		t.root = sys.Root
+	}
+	plans, err := compileApplyPlans(f, compiled, resolver, t, clientVersions)
 	if err != nil {
 		return "", err
 	}
-	res, err := apply.Apply(ctx, opt, plans)
+	// policy-language B.9 in every mode and scope, before anything is confirmed or written.
+	for _, p := range plans {
+		if err := apply.CheckFloor(p, f.failOpen, f.dryRun); err != nil {
+			return "", err
+		}
+	}
+	var res apply.Result
+	if sys != nil {
+		res, err = apply.System(ctx, *sys, opt, plans)
+	} else {
+		res, err = apply.Apply(ctx, opt, plans)
+	}
 	return res.Output, err
 }
 
+// applyTarget is where the plans install: the target OS, the state directory, the binary the hooks run and, for
+// --scope system, the path prefix of the test seam.
+type applyTarget struct {
+	goos, stateHome, exe, root string
+	system                     bool
+}
+
 // compileApplyPlans compiles each selected client once, using the discovered configuration roots.
-func compileApplyPlans(f guardApplyFlags, c *policy.Compiled, resolver *paths.Resolver, home, exe string, versions map[string]string) ([]apply.InstallPlan, error) {
+func compileApplyPlans(f guardApplyFlags, c *policy.Compiled, resolver *paths.Resolver, t applyTarget, versions map[string]string) ([]apply.InstallPlan, error) {
+	home, exe := t.stateHome, t.exe
 	roots := map[paths.RootName]paths.Root{}
 	var cursorDir, xdgHome string
 	for _, r := range resolver.Roots() {
@@ -175,13 +248,19 @@ func compileApplyPlans(f guardApplyFlags, c *policy.Compiled, resolver *paths.Re
 		var err error
 		switch client {
 		case "claude-code":
-			o := compile.ClaudeOptions{OS: runtime.GOOS, Scope: f.scope, UserHome: resolver.Home(), BinaryPath: exe, StateHome: home, ConfigDir: roots[paths.RootClaude].Dir, BuiltinScopes: builtinScopes(home, exe)}
-			if o.ConfigDir != "" {
+			o := compile.ClaudeOptions{OS: t.goos, Scope: f.scope, UserHome: resolver.Home(), BinaryPath: exe, StateHome: home, BuiltinScopes: builtinScopes(home, exe)}
+			if !t.system {
+				o.ConfigDir = roots[paths.RootClaude].Dir // CLAUDE_CONFIG_DIR or ~/.claude
+			}
+			if o.ConfigDir != "" { // CLAUDE_CONFIG_DIR may lie outside every **/.claude/ glob of the guard scope
 				root := filepath.ToSlash(o.ConfigDir)
 				o.BuiltinScopes["guard"] = append(o.BuiltinScopes["guard"], root+"/settings.json", root+"/settings.local.json")
 			}
 			var p compile.ClaudePlan
 			p, err = compile.ClaudeCode(c, o)
+			if err == nil && t.root != "" {
+				p.Path = filepath.Join(t.root, p.Path)
+			}
 			plan = apply.FromClaude(p, c, f.scope, "", versions[client], filepath.Dir(p.Path))
 		case "cursor":
 			o := compile.CursorOptions{OS: runtime.GOOS, Scope: f.scope, UserHome: resolver.Home(), BinaryPath: exe, StateHome: home, BuiltinScopes: builtinScopes(home, exe), ConfigDir: cursorDir, XDGConfigHome: xdgHome}

@@ -245,7 +245,7 @@ func wizardGuardApplyWith(ctx context.Context, home string, clients []string, b 
 	for _, v := range versions.Detect(ctx, versions.Options{}).Versions {
 		detected[v.Client] = v.Version
 	}
-	plans, err := compileApplyPlans(guardApplyFlags{clients: clients, scope: "user"}, compiled, resolver, home, exe, detected)
+	plans, err := compileApplyPlans(guardApplyFlags{clients: clients, scope: "user"}, compiled, resolver, applyTarget{goos: runtime.GOOS, stateHome: home, exe: exe}, detected)
 	if err != nil {
 		return err
 	}

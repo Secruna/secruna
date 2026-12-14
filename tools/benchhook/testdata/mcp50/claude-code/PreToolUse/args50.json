@@ -1,0 +1,120 @@
+{
+  "session_id": "s-1",
+  "cwd": "/workspace",
+  "permission_mode": "default",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "mcp__files__read_multiple_files",
+  "tool_use_id": "toolu_1",
+  "tool_input": {
+    "path00": "./src/dir0/file0.txt",
+    "path01": {
+      "target": [
+        "./notes/1.md",
+        "./src/dir1/file1.txt"
+      ]
+    },
+    "path02": "./src/dir2/file2.txt",
+    "path03": {
+      "target": [
+        "./notes/3.md",
+        "./src/dir3/file3.txt"
+      ]
+    },
+    "path04": "./src/dir4/file4.txt",
+    "path05": {
+      "target": [
+        "./notes/5.md",
+        "./src/dir0/file5.txt"
+      ]
+    },
+    "path06": "./src/dir1/file6.txt",
+    "path07": {
+      "target": [
+        "./notes/7.md",
+        "./src/dir2/file7.txt"
+      ]
+    },
+    "path08": "./src/dir3/file8.txt",
+    "path09": {
+      "target": [
+        "./notes/9.md",
+        "./src/dir4/file9.txt"
+      ]
+    },
+    "path10": "./src/dir0/file10.txt",
+    "path11": {
+      "target": [
+        "./notes/11.md",
+        "./src/dir1/file11.txt"
+      ]
+    },
+    "path12": "./src/dir2/file12.txt",
+    "path13": {
+      "target": [
+        "./notes/13.md",
+        "./src/dir3/file13.txt"
+      ]
+    },
+    "path14": "./src/dir4/file14.txt",
+    "path15": {
+      "target": [
+        "./notes/15.md",
+        "./src/dir0/file15.txt"
+      ]
+    },
+    "path16": "./src/dir1/file16.txt",
+    "path17": {
+      "target": [
+        "./notes/17.md",
+        "./src/dir2/file17.txt"
+      ]
+    },
+    "path18": "./src/dir3/file18.txt",
+    "path19": {
+      "target": [
+        "./notes/19.md",
+        "./src/dir4/file19.txt"
+      ]
+    },
+    "path20": "./src/dir0/file20.txt",
+    "path21": {
+      "target": [
+        "./notes/21.md",
+        "./src/dir1/file21.txt"
+      ]
+    },
+    "path22": "./src/dir2/file22.txt",
+    "path23": {
+      "target": [
+        "./notes/23.md",
+        "./src/dir3/file23.txt"
+      ]
+    },
+    "path24": "./src/dir4/file24.txt",
+    "url00": "https://host0.example.com/api/v1/items?page=0",
+    "url01": "https://host1.example.com/api/v1/items?page=1",
+    "url02": "https://host2.example.com/api/v1/items?page=2",
+    "url03": "https://host3.example.com/api/v1/items?page=3",
+    "url04": "https://host4.example.com/api/v1/items?page=4",
+    "url05": "https://host5.example.com/api/v1/items?page=5",
+    "url06": "https://host6.example.com/api/v1/items?page=6",
+    "url07": "https://host7.example.com/api/v1/items?page=7",
+    "url08": "https://host8.example.com/api/v1/items?page=8",
+    "url09": "https://host9.example.com/api/v1/items?page=9",
+    "text00": "plain value number 0",
+    "text01": "plain value number 1",
+    "text02": "plain value number 2",
+    "text03": "plain value number 3",
+    "text04": "plain value number 4",
+    "text05": "plain value number 5",
+    "text06": "plain value number 6",
+    "text07": "plain value number 7",
+    "text08": "plain value number 8",
+    "text09": "plain value number 9",
+    "text10": "plain value number 10",
+    "text11": "plain value number 11",
+    "text12": "plain value number 12",
+    "text13": "plain value number 13",
+    "text14": "plain value number 14"
+  }
+}

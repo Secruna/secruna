@@ -75,6 +75,28 @@ type Status struct {
 	now                         time.Time
 	unassessed                  bool // an input could not be read: never exit 0
 	exceptionsKnown, pauseKnown bool
+	trust                       *TrustStatus // text form only; nil is not assessed
+	trustRequested              bool         // StatusOptions.Trust was supplied
+}
+
+// TrustStatus is the repository-policy trust store as status shows it (guard-runtime §12.1): the
+// trusted repositories after pruning and the number of entries pruned because their root no
+// longer exists.
+type TrustStatus struct {
+	Entries []TrustedRepo
+	Pruned  int
+}
+
+// TrustedRepo is one trust entry: the repository root in display form and the trusted policy hash.
+type TrustedRepo struct {
+	Root, PolicySHA256 string
+}
+
+func (t *TrustStatus) entries() []TrustedRepo {
+	if t == nil {
+		return nil
+	}
+	return t.Entries
 }
 
 // PolicyStatus is the policy member: the effective policy and the state of each layer.
@@ -179,6 +201,8 @@ type StatusOptions struct {
 	Tamper     func(ctx context.Context) ([]TamperFinding, error)
 	Exceptions func(ctx context.Context) (ExceptionCounts, error)
 	Pause      func(ctx context.Context) (*PauseStatus, error)
+	// Trust prunes the trust store and returns what is left; nil or an error is not assessed.
+	Trust func(ctx context.Context) (TrustStatus, error)
 	// Enrolled reports that the device is enrolled with Control (control/device.json is present), whether or
 	// not it holds a readable bundle.
 	Enrolled bool
@@ -272,6 +296,11 @@ func BuildStatus(ctx context.Context, o StatusOptions) Status {
 	if o.Pause != nil {
 		if p, err := o.Pause(ctx); err == nil {
 			s.Pause, s.pauseKnown = p, true
+		}
+	}
+	if s.trustRequested = o.Trust != nil; s.trustRequested {
+		if t, err := o.Trust(ctx); err == nil {
+			s.trust = &t
 		}
 	}
 	return s
@@ -569,8 +598,24 @@ func RenderStatus(s Status) string {
 	}
 	_ = tw.Flush()
 	b.WriteString("\n")
+	switch {
+	case !s.trustRequested:
+	case s.trust == nil:
+		line("trust", "not assessed")
+	case len(s.trust.Entries) == 0:
+		line("trust", "none")
+	}
+	for i, e := range s.trust.entries() {
+		line(map[bool]string{true: "trust"}[i == 0], "%s (%s…)", clean(e.Root), clean(e.PolicySHA256[:min(len(e.PolicySHA256), 15)]))
+	}
+	if s.trust != nil && s.trust.Pruned > 0 {
+		line("", "%d pruned: the repository no longer exists", s.trust.Pruned)
+	}
 	if s.exceptionsKnown {
 		line("exceptions", "%d active · %d expired", s.Exceptions.Active, s.Exceptions.Expired)
+		if n := s.Exceptions.Expired; n > 0 {
+			line("", "%d expired exception%s, ignored; secruna guard except list --all lists it", n, map[bool]string{true: "s"}[n > 1])
+		}
 	} else {
 		line("exceptions", "not assessed")
 	}

@@ -657,3 +657,22 @@ func BenchmarkPipelineLargeNormalization(b *testing.B) {
 		}
 	}
 }
+
+// TestPipelineCarriesBuiltinHint: the deciding built-in rule's agent_hint travels in the decision
+// into the request (guard-runtime §3.2), so the BLOCKED message for a credential read ends
+// with the hint of builtin/secrets-read.
+func TestPipelineCarriesBuiltinHint(t *testing.T) {
+	f := readHookIO(t, "cursor-beforeReadFile-deny.json")
+	c := hookIOCases()["cursor-beforeReadFile-deny.json"]
+	h := newHookIOHome(t, "", c)
+	var requests []Request
+	in := pipelineInputs{
+		env: func(string) string { return "" }, version: "0.1.0", now: goldenStart, newID: func() string { return fmt.Sprintf("evt_%026d", 1) },
+		resolving: func(r Request) { requests = append(requests, r) },
+	}
+	a := runPipeline(t.Context(), Invocation{Client: f.Client, Event: f.Event, Home: h.home}, bytes.NewReader(h.payload(f.Stdin, c.stdin)), in)
+	const hint = "If the task needs a credential, ask the user to provide it through an environment variable."
+	if len(requests) != 1 || requests[0].RuleID != "builtin/secrets-read" || requests[0].AgentHint != hint {
+		t.Fatalf("requests = %+v, answer %+v; want one for builtin/secrets-read with its agent_hint", requests, a)
+	}
+}

@@ -29,7 +29,7 @@
     }
   },
   "expected": {
-    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Secruna Guard: BLOCKED — Guard's own policy, state and hook registrations cannot be changed by an agent (rule builtin/guard-files-write). Do not retry.\"}}\n",
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Secruna Guard: BLOCKED — Guard's own files are protected by Guard (rule builtin/guard-files-write). Do not retry.\"}}\n",
     "stderr": "",
     "exit_code": 0
   }
