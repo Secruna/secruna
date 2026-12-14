@@ -711,5 +711,14 @@
     "jobs/test.yml",
     "jobs/lint.yml"
   ],
-  "unparsed": null
+  "unparsed": [
+    {
+      "unit": "unit",
+      "path": "azure-pipelines.yml",
+      "kinds": [
+        "ci_job",
+        "ci_step"
+      ]
+    }
+  ]
 }

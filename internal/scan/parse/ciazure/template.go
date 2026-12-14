@@ -25,7 +25,7 @@ type loaded struct {
 // reference is recorded on the pipeline as unresolved, with a reason: remote
 // (another repository's template, with the type, name and ref of its
 // repository resource), outside_unit, cycle, depth, unreadable, unparsed or
-// dynamic (an expression). Only a remote one leaves the pipeline complete.
+// dynamic (an expression). Unresolved templates leave job and step kinds unparsed.
 func (b *builder) template(item *parse.YAMLValue, s src) (*parse.YAMLValue, src, bool) {
 	tv := get(item, "template")
 	// Parameters are not substituted: stages, jobs or steps passed in as a
@@ -36,7 +36,7 @@ func (b *builder) template(item *parse.YAMLValue, s src) (*parse.YAMLValue, src,
 		})
 	}
 	unresolved := func(reason, pin string, extra ...model.Member) (*parse.YAMLValue, src, bool) {
-		b.incomplete = b.incomplete || reason != "remote"
+		b.incomplete = true
 		if b.spend() {
 			extra = append([]model.Member{
 				{Key: "reason", Value: model.NewString(reason, "", loc(tv))},
@@ -89,6 +89,10 @@ func (b *builder) template(item *parse.YAMLValue, s src) (*parse.YAMLValue, src,
 // read opens and parses one template file. It reads one byte past the size
 // limit at most, so that a larger file is refused unheld. No error text is kept.
 func (b *builder) read(name string) loaded {
+	if b.sourceBytes >= maxSourceBytes || b.stopped {
+		b.take(&b.sourceBytes, 1, maxSourceBytes)
+		return loaded{reason: "unparsed"}
+	}
 	if b.files == nil {
 		return loaded{reason: "unreadable"}
 	}
@@ -96,7 +100,8 @@ func (b *builder) read(name string) loaded {
 	if err != nil {
 		return loaded{reason: "unreadable"}
 	}
-	data, err := io.ReadAll(io.LimitReader(rc, parse.MaxFileBytes+1))
+	limit := min(parse.MaxFileBytes+1, maxSourceBytes-b.sourceBytes+1)
+	data, err := io.ReadAll(io.LimitReader(rc, int64(limit)))
 	if cerr := rc.Close(); err != nil || cerr != nil {
 		return loaded{reason: "unreadable"}
 	}

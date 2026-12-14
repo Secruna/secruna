@@ -27,6 +27,10 @@ const (
 	MaxNodes = 20_000
 	// maxValues bounds the variable names and env entries copied onto nodes.
 	maxValues = 250_000
+	// Bound retained source text and parsed trees across the root and templates,
+	// including content that produces no CI node. Cached files count once.
+	maxSourceBytes = 20 << 20
+	maxYAMLValues  = 200_000
 )
 
 // Unknown reasons. Secret variables, the scope of the job token and the code
@@ -75,6 +79,7 @@ type builder struct {
 	refs                     []model.Value // references of the pipeline node
 	nodes                    []model.Node  // job and step nodes
 	spent, templates, values int
+	sourceBytes, yamlValues  int
 	stopped                  bool // a limit was reached
 	incomplete               bool // jobs or steps of the pipeline are not modelled
 }
@@ -107,9 +112,7 @@ func Model(ctx context.Context, u parse.UnitInput, f parse.FileInput, files File
 	b.containers = b.resources(get(res, "containers"), "container")
 	origin := src{file: f.Path, chain: []string{f.Path}}
 	triggers := scope{base: pipelineTriggers(root)}
-	var vars variables
-	b.variables(get(root, "variables"), origin, &vars)
-	b.body(root, origin, triggers, vars)
+	b.body(root, origin, triggers, variables{})
 	pipeline := model.CINode(b.base, model.KindCIPipeline, loc(root),
 		mb("name", str(get(root, "name"), "")), mb("platform", model.NewString(Platform, "", model.Loc{})),
 		mb("triggers", triggers.value(loc(root))), mb("external_references", model.NewList(b.refs, loc(root))))
@@ -123,6 +126,9 @@ func Model(ctx context.Context, u parse.UnitInput, f parse.FileInput, files File
 // parse parses one file of the unit under the limits of the YAML parser.
 // ok is false, with a diagnostic, unless the root is a mapping.
 func (b *builder) parse(name string, data []byte) (*parse.YAMLValue, bool) {
+	if b.ctx.Err() == nil && !b.take(&b.sourceBytes, len(data), maxSourceBytes) {
+		return nil, false
+	}
 	doc, diags := parse.YAML(b.ctx, parse.Input{Unit: b.u.ID, Path: name, Data: data})
 	b.out.Diagnostics = append(b.out.Diagnostics, diags...)
 	if doc == nil {
@@ -133,7 +139,29 @@ func (b *builder) parse(name string, data []byte) (*parse.YAMLValue, bool) {
 		b.out.Diagnostics = append(b.out.Diagnostics, parse.NewDiagnostic(parse.CodeParseError, at, "root is not a mapping"))
 		return nil, false
 	}
-	return doc.Root, true
+	return doc.Root, b.chargeTree(doc.Root)
+}
+
+// chargeTree bounds retained YAML values and mapping keys, including unused
+// data. A single parse is already bounded by the YAML parser's file limits.
+func (b *builder) chargeTree(v *parse.YAMLValue) bool {
+	if v == nil {
+		return true
+	}
+	if !b.take(&b.yamlValues, 1+len(v.Members), maxYAMLValues) {
+		return false
+	}
+	for _, m := range v.Members {
+		if !b.chargeTree(m.Value) {
+			return false
+		}
+	}
+	for _, e := range v.Elems {
+		if !b.chargeTree(e) {
+			return false
+		}
+	}
+	return true
 }
 
 // take charges n to a budget. Past its limit, or past the wall-time budget
@@ -161,6 +189,9 @@ func (b *builder) spend() bool { return b.take(&b.spent, 1, MaxNodes) }
 // body models the stages, jobs or steps of a pipeline file or of the
 // template it extends.
 func (b *builder) body(root *parse.YAMLValue, s src, tr scope, vars variables) {
+	b.mappingInsertions(root)
+	vars = vars.scoped()
+	b.variables(get(root, "variables"), s, &vars)
 	if ext := get(root, "extends"); get(ext, "template") != nil {
 		if t, ts, ok := b.template(ext, s); ok {
 			b.body(t, ts, tr, vars)
@@ -169,6 +200,7 @@ func (b *builder) body(root *parse.YAMLValue, s src, tr scope, vars variables) {
 	switch {
 	case get(root, "stages") != nil:
 		b.each(get(root, "stages"), "stages", s, func(st *parse.YAMLValue, s src) {
+			b.mappingInsertions(st)
 			own := vars.scoped()
 			b.variables(get(st, "variables"), s, &own)
 			b.each(get(st, "jobs"), "jobs", s, func(j *parse.YAMLValue, s src) {
@@ -179,6 +211,16 @@ func (b *builder) body(root *parse.YAMLValue, s src, tr scope, vars variables) {
 		b.each(get(root, "jobs"), "jobs", s, func(j *parse.YAMLValue, s src) { b.job(j, s, nil, tr, vars) })
 	case get(root, "steps") != nil:
 		b.job(root, s, nil, tr, vars)
+	}
+}
+
+// mappingInsertions marks ignored compile-time mapping members as incomplete.
+// List insertions handled by each are separate and do not reach this check.
+func (b *builder) mappingInsertions(v *parse.YAMLValue) {
+	if v != nil {
+		b.incomplete = b.incomplete || slices.ContainsFunc(v.Members, func(m parse.YAMLMember) bool {
+			return strings.HasPrefix(m.Name, "${{")
+		})
 	}
 }
 
@@ -203,6 +245,7 @@ func (b *builder) each(list *parse.YAMLValue, key string, s src, fn func(*parse.
 			b.incomplete = true
 		case get(it, "template") != nil:
 			if root, ts, ok := b.template(it, s); ok {
+				b.mappingInsertions(root)
 				b.each(get(root, key), key, ts, fn)
 			}
 		case len(it.Members) == 1 && strings.HasPrefix(it.Members[0].Name, "${{"):
@@ -249,6 +292,7 @@ func (b *builder) variables(v *parse.YAMLValue, s src, out *variables) {
 // job models one job, deployment job or the implicit job of a pipeline
 // with steps at its root, and its steps.
 func (b *builder) job(j *parse.YAMLValue, s src, stage *parse.YAMLValue, tr scope, vars variables) {
+	b.mappingInsertions(j)
 	vars = vars.scoped()
 	b.variables(get(j, "variables"), s, &vars)
 	if !b.spend() || !b.take(&b.values, len(vars.names)+len(vars.groups), maxValues) {
@@ -313,6 +357,7 @@ func deploymentSteps(v *parse.YAMLValue, out *[]*parse.YAMLValue) {
 // step models one step: a task with its name, version and major version,
 // the script of a shell step or of a task's inline script input as text.
 func (b *builder) step(st *parse.YAMLValue, s src, job model.Value, index int, tr scope) {
+	b.mappingInsertions(st)
 	env := get(st, "env")
 	if !b.spend() || (env != nil && !b.take(&b.values, len(env.Members), maxValues)) {
 		return

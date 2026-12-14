@@ -482,7 +482,7 @@ func TestUnresolvedTemplatesAndFileAccess(t *testing.T) {
 			[]string{`"steps.yml@shared" "remote" resolved=false`, `"steps.yml@undeclared" "remote" resolved=false`},
 			nil,
 			[]string{},
-			false,
+			true,
 		},
 		{
 			"missing, unparsable and dynamic", "- template: missing.yml\n- template: broken.yml\n- template: scalar.yml\n- template: ${{ parameters.file }}\n- template: [a]\n- script: after\n",
