@@ -1,0 +1,3 @@
+functions:
+  - name: auth.device_lookup
+    note: Maps one device key hash to its organisation; reviewed for the fixture.

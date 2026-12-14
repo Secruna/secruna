@@ -1,0 +1,4 @@
+# Reviewed SECURITY DEFINER functions of the fixture.
+functions:
+  - name: auth.device_lookup
+    note: Maps one device key hash to its organisation; objects resolve through the pinned search_path.
