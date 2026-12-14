@@ -84,7 +84,7 @@ concurrency:
 jobs:
   # The first check of a release: CHANGELOG.md of the tagged commit has the dated section of the
   # tag's version with at least one entry (a release candidate: the version it precedes). The
-  # signing workflow puts that section at the top of the release body.
+  # release-body renderer awaits publication and pinning of the updated signing workflow (currently v1.0.1).
   changelog:
     if: github.event_name == 'push'
     name: changelog

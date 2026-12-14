@@ -47,6 +47,53 @@ Intro.
 [1.1.0]: https://github.com/acme/tool/releases/tag/v1.1.0
 `
 
+func entryExamples() []struct {
+	name, body string
+	valid      bool
+} {
+	return []struct {
+		name, body string
+		valid      bool
+	}{
+		{"empty bullet", "- ", false},
+		{"whitespace bullet", "- \t  ", false},
+		{"backtick fence", "```text\n- Example.\n```", false},
+		{"tilde fence", "~~~text\n- Example.\n~~~", false},
+		{"indented fence", "   ```\n- Example.\n   ```", false},
+		{"one space fence", " ```\n- Example.\n ```", false},
+		{"two space fence", "  ~~~\n- Example.\n  ~~~", false},
+		{"short closing fence", "````\n```\n- Example.\n````", false},
+		{"different closing fence", "```\n~~~\n- Example.\n```", false},
+		{"closing fence with text", "```\n```text\n- Example.\n```", false},
+		{"unterminated fence", "```\n- Example.", false},
+		{"ordinary entry", "- A change.", true},
+		{"entry after fence", "```\n- Example.\n```\n- A change.", true},
+		{"longer closing fence", "~~~\n- Example.\n~~~~\n- A change.", true},
+		{"headings and links in fence", "```\n## Example\n[x]: example\n```\n- A change.", true},
+	}
+}
+
+func TestEntriesOutsideFences(t *testing.T) {
+	t.Parallel()
+	for _, tc := range entryExamples() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			content := replace(t, "- Fix B.", tc.body)
+			for _, prefix := range []string{"v", "ee/v"} {
+				problems := changelog.Check([]byte(content), prefix, prefix+"1.2.0")
+				if (len(problems) == 0) != tc.valid {
+					t.Errorf("Check(%s): %v; want valid=%v", prefix, problems, tc.valid)
+				}
+			}
+			content = replace(t, "- Feature C.\n\n### Security\n\n- Fix D.", tc.body)
+			_, err := changelog.Cut([]byte(content), "v", "1.3.0", "2026-12-13")
+			if (err == nil) != tc.valid {
+				t.Errorf("Cut: %v; want valid=%v", err, tc.valid)
+			}
+		})
+	}
+}
+
 // replace returns good with one change; it fails the test when old is absent.
 func replace(t *testing.T, old, replacement string) string {
 	t.Helper()

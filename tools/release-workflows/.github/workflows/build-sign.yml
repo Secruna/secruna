@@ -830,13 +830,35 @@ jobs:
           version=${GITHUB_REF_NAME#v}
           version=${version%%-*}
           notes=dist/release/release-notes.md
-          awk -v head="## [$version] - " '
+          if ! awk -v head="## [$version] - " '
+            function fenced(text,    marker, count, rest, indent) {
+              for (indent = 0; indent < 3 && substr(text, 1, 1) == " "; indent++) text = substr(text, 2)
+              if (fence != "") {
+                marker = substr(fence, 1, 1)
+                rest = text
+                count = 0
+                while (substr(rest, 1, 1) == marker) { count++; rest = substr(rest, 2) }
+                if (count >= length(fence) && rest ~ /^[[:space:]]*$/) fence = ""
+                return 1
+              }
+              if (text !~ /^```/ && text !~ /^~~~/) return 0
+              marker = substr(text, 1, 1)
+              rest = text
+              count = 0
+              while (substr(rest, 1, 1) == marker) { count++; rest = substr(rest, 2) }
+              if (marker == "`" && index(rest, "`")) return 0
+              fence = substr(text, 1, count)
+              return 1
+            }
+            fenced($0) { if (on) { line[++n] = $0; if ($0 != "") last = n }; next }
             on && (/^## / || /^\[[^]]*\]: /) { exit }
             !on && substr($0, 1, length(head)) == head && substr($0, length(head) + 1) ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ { on = 1 }
-            on { line[++n] = $0; if ($0 != "") last = n }
-            END { for (i = 1; i <= last; i++) print line[i] }
-          ' CHANGELOG.md > "$notes"
-          if ! grep -q '^- ' "$notes"; then
+            on { line[++n] = $0; if ($0 != "") last = n; if ($0 ~ /^- [[:space:]]*[^[:space:]]/) entry = 1 }
+            END {
+              if (!entry || fence != "") exit 1
+              for (i = 1; i <= last; i++) print line[i]
+            }
+          ' CHANGELOG.md > "$notes"; then
             echo "::error file=CHANGELOG.md::no dated section [$version] with an entry for $GITHUB_REF_NAME"
             exit 1
           fi

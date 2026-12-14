@@ -8,8 +8,9 @@ module are `vX.Y.Z`. `secruna-control` has its own changelog in the private plat
 
 A user-visible change gets one line under "Unreleased"; a security-relevant change goes under "Security". Before
 the first release candidate of a version, `make changelog-cut VERSION=X.Y.Z` moves "Unreleased" into the dated
-section of that version; a release tag (`vX.Y.Z` or `vX.Y.Z-rc.N`) is refused unless that section has an entry, and
-the section opens the body of the GitHub release.
+section of that version; a release tag (`vX.Y.Z` or `vX.Y.Z-rc.N`) is refused unless that section has an entry.
+Including the section in the GitHub release body awaits publication and pinning of the updated signing workflow;
+the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
