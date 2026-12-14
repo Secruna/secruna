@@ -248,50 +248,75 @@ func FuzzVersionCompare(f *testing.F) {
 	})
 }
 
-// TestFeedUnparsableVersion: acceptance criterion 3. A pinned PyPI or NuGet
-// version that does not parse under its ecosystem's rules, against an entry
-// with ranges, yields Unassessed "version not comparable" for that server's
-// file and no finding.
+// TestFeedUnparsableVersion: a pinned PyPI or NuGet version that does not
+// parse under its ecosystem's rules, against an entry with ranges, yields
+// Unassessed "version not comparable" for that server's file and no finding.
+// The parsable controls in the same table are ordered by their ecosystem's
+// comparator and match, so the test fails when an ecosystem is not routed to
+// its comparator (a blanket "not comparable" passes only the first half).
 func TestFeedUnparsableVersion(t *testing.T) {
-	var none model.Loc
-	str := func(v string) model.Value { return model.NewString(v, "", none) }
-	for _, tc := range []struct{ eco, name, version string }{
-		{"pypi", "acme-mcp", "not a version"},
-		{"pypi", "acme-mcp", "1.0+"},
-		{"nuget", "Acme.Mcp", "1.0.0.0.0"},
-		{"nuget", "Acme.Mcp", "1.0-be_ta"},
+	notComparable := []Unassessed{{Path: ".mcp.json", Reason: reasonUnparsed, Detail: "version not comparable"}}
+	for _, tc := range []struct {
+		eco, name, version string
+		hits               int
+		unassessed         []Unassessed
+	}{
+		{"pypi", "acme-mcp", "not a version", 0, notComparable},
+		{"pypi", "acme-mcp", "1.0+", 0, notComparable},
+		{"nuget", "Acme.Mcp", "1.0.0.0.0", 0, notComparable},
+		{"nuget", "Acme.Mcp", "1.0-be_ta", 0, notComparable},
+		// Controls: valid under the ecosystem's rules, invalid SemVer, inside
+		// [0, 2.0) and not listed in versions[].
+		{"pypi", "acme-mcp", "1.5.post1", 1, nil},
+		{"pypi", "acme-mcp", "2.0rc1", 1, nil},
+		{"nuget", "Acme.Mcp", "1.5.0.1", 1, nil},
+		{"nuget", "Acme.Mcp", "1.5", 1, nil},
 	} {
-		ix := model.NewIndex()
-		ix.Add(model.Node{
-			Kind: "mcp_server", Unit: "u1", File: ".mcp.json", Scope: model.ScopeProject, Client: "claude-code",
-			Fields: []model.Member{
-				{Key: "name", Value: str("s")},
-				{Key: "key", Value: str("/mcpServers/s")},
-				{Key: "package", Value: model.NewMap([]model.Member{
-					{Key: "manager", Value: str(tc.eco)},
-					{Key: "name", Value: str(tc.name)},
-					{Key: "version", Value: str(tc.version)},
-					{Key: "pinned", Value: model.NewBool(true, none)},
-				}, none)},
-			},
+		out := detectPinned(t, tc.version, FeedCondition{
+			Type: "package", Ecosystem: tc.eco, Name: tc.name,
+			Affected: []FeedRange{{Introduced: "0", Fixed: "2.0"}}, Versions: []string{"1.0.0"},
 		})
-		feed := &Feed{Version: 1, PublishedAt: "2026-11-01T00:00:00Z", Entries: []FeedEntry{{
-			ID: "SKB-2026-0001", Kind: "malicious", Status: "active",
-			Match: []FeedCondition{{
-				Type: "package", Ecosystem: tc.eco, Name: tc.name,
-				Affected: []FeedRange{{Introduced: "0", Fixed: "2.0"}}, Versions: []string{"1.0.0"},
-			}},
-		}}}
-		out, err := KnownBadFeed{}.Detect(context.Background(), DetectInput{Unit: "u1", Nodes: ix, Feed: feed})
-		if err != nil {
-			t.Fatalf("%s %q: %v", tc.eco, tc.version, err)
+		if len(out.Hits) != tc.hits {
+			t.Errorf("%s %q: %d findings, want %d", tc.eco, tc.version, len(out.Hits), tc.hits)
 		}
-		want := []Unassessed{{Path: ".mcp.json", Reason: reasonUnparsed, Detail: "version not comparable"}}
-		if len(out.Hits) != 0 {
-			t.Errorf("%s %q: %d findings, want none", tc.eco, tc.version, len(out.Hits))
-		}
-		if d := cmp.Diff(want, out.Unassessed); d != "" {
+		if d := cmp.Diff(tc.unassessed, out.Unassessed); d != "" {
 			t.Errorf("%s %q: unassessed (-want +got):\n%s", tc.eco, tc.version, d)
+		}
+	}
+}
+
+// TestFeedComparatorRouting: each ecosystem with an ordering is judged by its
+// own comparator; an ecosystem without one (OCI, anything unknown) is not
+// assessed against a range.
+func TestFeedComparatorRouting(t *testing.T) {
+	notComparable := []Unassessed{{Path: ".mcp.json", Reason: reasonUnparsed, Detail: "version not comparable"}}
+	// Each installed version is below fixed only under its own ecosystem's
+	// rules; another ecosystem's comparator rejects it.
+	for _, tc := range []struct {
+		eco, installed, fixed string
+		hits                  int
+		unassessed            []Unassessed
+	}{
+		{"npm", "1.0.0-alpha.x", "1.0.0", 1, nil},
+		{"pypi", "1.0.post1", "1.0.1", 1, nil},
+		{"nuget", "1.0.0.1", "1.0.1", 1, nil},
+		{"npm", "1.0.post1", "1.0.1", 0, notComparable},
+		{"npm", "1.0.0.1", "1.0.1", 0, notComparable},
+		{"pypi", "1.0.0-alpha.x", "1.0.0", 0, notComparable},
+		{"nuget", "1.0.post1", "1.0.1", 0, notComparable},
+		{"oci", "1.0.0", "2.0.0", 0, notComparable},
+		{"cargo", "1.0.0", "2.0.0", 0, notComparable},
+		{"PyPI", "1.0.0", "2.0.0", 0, notComparable},
+	} {
+		out := detectPinned(t, tc.installed, FeedCondition{
+			Type: "package", Ecosystem: tc.eco, Name: "acme-mcp",
+			Affected: []FeedRange{{Introduced: "0", Fixed: tc.fixed}},
+		})
+		if len(out.Hits) != tc.hits {
+			t.Errorf("%s %q < %q: %d findings, want %d", tc.eco, tc.installed, tc.fixed, len(out.Hits), tc.hits)
+		}
+		if d := cmp.Diff(tc.unassessed, out.Unassessed); d != "" {
+			t.Errorf("%s %q < %q: unassessed (-want +got):\n%s", tc.eco, tc.installed, tc.fixed, d)
 		}
 	}
 }
@@ -327,10 +352,9 @@ func detectPinned(t *testing.T, version string, cond FeedCondition) DetectOutput
 }
 
 // TestFeedExactVersions: a PyPI or NuGet version listed in an entry's
-// versions[] is a finding; a version that equals a listed one only under its
-// ecosystem's rules (PEP 440 "1.0" == "1.0.0", NuGet case-insensitive labels
-// and missing parts) against an entry with ranges is a finding or not
-// assessed, never a silent "no finding".
+// versions[] is a finding; so is a version that equals a listed one only
+// under its ecosystem's rules (PEP 440 "1.0" == "1.0.0", NuGet
+// case-insensitive labels and missing parts).
 func TestFeedExactVersions(t *testing.T) {
 	ranges := []FeedRange{{Introduced: "0", Fixed: "2.0"}}
 	for _, tc := range []struct{ eco, name, installed, listed string }{
@@ -354,9 +378,9 @@ func TestFeedExactVersions(t *testing.T) {
 		out := detectPinned(t, tc.installed, FeedCondition{
 			Type: "package", Ecosystem: tc.eco, Name: tc.name, Versions: []string{tc.listed}, Affected: ranges,
 		})
-		if len(out.Hits) == 0 && len(out.Unassessed) == 0 {
-			t.Errorf("%s %q against versions[%q]: no finding and not unassessed (reads as clean)",
-				tc.eco, tc.installed, tc.listed)
+		if len(out.Hits) != 1 || len(out.Unassessed) != 0 {
+			t.Errorf("%s %q against versions[%q]: %d findings, %d unassessed; want 1, 0",
+				tc.eco, tc.installed, tc.listed, len(out.Hits), len(out.Unassessed))
 		}
 	}
 }
