@@ -110,6 +110,22 @@ func TestViolations(t *testing.T) {
 		"unqualified name": {strings.Replace(pinned, "auth.f", "f", 1), "functions:\n  - name: auth.f\n    note: Maps one credential hash to its organisation.\n", "f: SECURITY DEFINER function is not in the allow-list"},
 		"stale entry":      {"CREATE TABLE public.t (id int);\n", listed, "allow-list entry auth.f names no SECURITY DEFINER function"},
 		"string literal":   {pinned + "CREATE FUNCTION app.g() RETURNS void LANGUAGE plpgsql AS 'BEGIN EXECUTE ''CREATE FUNCTION app.h() RETURNS int SECURITY DEFINER AS $x$ SELECT 1 $x$''; END';\n", listed, "SECURITY DEFINER outside a CREATE FUNCTION header"},
+		// A quoted list is one schema named "public, pg_temp": pg_temp is then not listed and is searched first.
+		"single-quoted list": {strings.Replace(pinned, "public, pg_temp", "'public, pg_temp'", 1), listed, "does not pin search_path"},
+		"double-quoted list": {strings.Replace(pinned, "public, pg_temp", `"public, pg_temp"`, 1), listed, "does not pin search_path"},
+		// The last SET of a parameter wins; a quoted parameter name is the same parameter.
+		"second path":         {strings.Replace(pinned, "pg_temp AS", `pg_temp SET search_path = "$user", public AS`, 1), listed, "does not pin search_path"},
+		"second quoted path":  {strings.Replace(pinned, "pg_temp AS", `pg_temp SET "search_path" = public AS`, 1), listed, "does not pin search_path"},
+		"quoted path name":    {strings.Replace(pinned, "SET search_path", `SET "SEARCH_PATH"`, 1), listed, "does not pin search_path"},
+		"path from caller 2":  {strings.Replace(pinned, "pg_temp AS", "pg_temp SET search_path FROM CURRENT AS", 1), listed, "does not pin search_path"},
+		"pg_temp only":        {strings.Replace(pinned, "public, pg_temp", "pg_temp", 1), listed, "does not pin search_path"},
+		"other temp schema":   {strings.Replace(pinned, "public, pg_temp", "pg_temp_3, pg_temp", 1), listed, "does not pin search_path"},
+		"alter quoted name":   {pinned + "ALTER FUNCTION auth.f() SET \"search_path\" = public;\n", listed, "ALTER changes SECURITY DEFINER or search_path"},
+		"alter in do":         {pinned + "DO $$ BEGIN ALTER FUNCTION auth.f() SET search_path = public; END $$;\n", listed, "search_path in a quoted body or dynamic SQL cannot be checked"},
+		"reset in dynamic":    {pinned + "DO $$ BEGIN EXECUTE 'ALTER FUNCTION auth.f() RESET search_path'; END $$;\n", listed, "search_path in a quoted body or dynamic SQL cannot be checked"},
+		"set_config in body":  {strings.Replace(pinned, "SELECT 1", "SELECT set_config('search_path', 'public', true)", 1), listed, "search_path in a quoted body or dynamic SQL cannot be checked"},
+		"definer in pieces":   {pinned + "DO $$ BEGIN EXECUTE format('CREATE FUNCTION auth.h() RETURNS int LANGUAGE sql SECURITY %s AS $b$ SELECT 1 $b$', 'DEFINER'); END $$;\n", listed, "SECURITY DEFINER outside a CREATE FUNCTION header"},
+		"security concatened": {pinned + "DO $$ BEGIN EXECUTE 'CREATE FUNCTION auth.h() RETURNS int LANGUAGE sql SECURITY ' || 'DEF' || 'INER AS ''SELECT 1'''; END $$;\n", listed, "SECURITY DEFINER outside a CREATE FUNCTION header"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -117,6 +133,27 @@ func TestViolations(t *testing.T) {
 			code, out := lint(t, tc.sql, tc.allowlist)
 			if code != kit.ExitViolation || !strings.Contains(out, tc.want) {
 				t.Fatalf("exit code = %d, want %d and %q:\n%s", code, kit.ExitViolation, tc.want, out)
+			}
+		})
+	}
+}
+
+// Forms the stricter rules must still accept: several schemas before pg_temp, another parameter after the path,
+// row-level security and SECURITY INVOKER in dynamic SQL.
+func TestAccepted(t *testing.T) {
+	t.Parallel()
+
+	for name, sql := range map[string]string{
+		"catalog first":   strings.Replace(pinned, "public, pg_temp AS", "pg_catalog, public, pg_temp SET timezone = 'UTC' AS", 1),
+		"no spaces":       strings.Replace(pinned, "search_path = public, pg_temp", "search_path=public,pg_temp", 1),
+		"row security":    pinned + "DO $$ BEGIN EXECUTE format('ALTER TABLE %s FORCE ROW LEVEL SECURITY', 'public.t'); END $$;\n",
+		"invoker dynamic": pinned + "DO $$ BEGIN EXECUTE 'CREATE FUNCTION app.h() RETURNS int LANGUAGE sql SECURITY INVOKER AS ''SELECT 1'''; END $$;\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			if code, out := lint(t, sql, listed); code != kit.ExitClean {
+				t.Fatalf("exit code = %d, want %d:\n%s", code, kit.ExitClean, out)
 			}
 		})
 	}

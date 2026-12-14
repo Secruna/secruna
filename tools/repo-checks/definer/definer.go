@@ -33,15 +33,24 @@ const ident = `(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)`
 
 // patterns are compiled once per run; the package keeps no global state.
 type patterns struct {
-	create, alter, definer, alterRisk, path, relation, comment, entry, schema *regexp.Regexp
+	create, alter, definer, alterRisk, path, anyPath, relation, comment, entry, schema *regexp.Regexp
+	security, invoker, quotedDefiner, quotedPath                                       *regexp.Regexp
 }
 
 func compile() patterns {
 	return patterns{
-		create:    regexp.MustCompile(`(?is)^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)\s+(` + ident + `(?:\s*\.\s*` + ident + `)?)`),
-		alter:     regexp.MustCompile(`(?is)^\s*ALTER\s+(?:FUNCTION|PROCEDURE|ROUTINE)\b`),
-		definer:   regexp.MustCompile(`(?i)\bSECURITY\s+DEFINER\b`),
-		alterRisk: regexp.MustCompile(`(?i)\bSECURITY\s+DEFINER\b|\bRESET\b|\bSET\s+search_path\b`),
+		create:  regexp.MustCompile(`(?is)^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)\s+(` + ident + `(?:\s*\.\s*` + ident + `)?)`),
+		alter:   regexp.MustCompile(`(?is)^\s*ALTER\s+(?:FUNCTION|PROCEDURE|ROUTINE)\b`),
+		definer: regexp.MustCompile(`(?i)\bSECURITY\s+DEFINER\b`),
+		// A parameter name is case-insensitive, quoted or not.
+		anyPath:   regexp.MustCompile(`(?i)\bSET\s+(?:search_path\b|"search_path")`),
+		alterRisk: regexp.MustCompile(`(?i)\bSECURITY\s+DEFINER\b|\bRESET\b|\bSET\s+(?:search_path\b|"search_path")`),
+		// In a body or a literal: the definer keyword, or SECURITY other than SECURITY INVOKER and ROW LEVEL
+		// SECURITY, which is how dynamic SQL assembles the attribute from pieces; and any mention of search_path.
+		security:      regexp.MustCompile(`(?i)\bSECURITY\b`),
+		invoker:       regexp.MustCompile(`(?i)\bSECURITY\s+INVOKER\b|\bLEVEL\s+SECURITY\b`),
+		quotedDefiner: regexp.MustCompile(`(?i)\bDEFINER\b`),
+		quotedPath:    regexp.MustCompile(`(?i)search_path`),
 		path: regexp.MustCompile(`(?is)\bSET\s+search_path\s*(?:=|\bTO\b)\s*(.*?)\s*(?:\$\$|\bSET\b|\bAS\b|\bLANGUAGE\b|` +
 			`\bRETURNS\b|\bSECURITY\b|\bIMMUTABLE\b|\bSTABLE\b|\bVOLATILE\b|\bSTRICT\b|\bCALLED\b|\bPARALLEL\b|\bCOST\b|\bROWS\b|` +
 			`\bLEAKPROOF\b|\bNOT\b|\bEXTERNAL\b|\bWINDOW\b|\bSUPPORT\b|\bTRANSFORM\b|$)`),
@@ -190,12 +199,20 @@ func check(dir, list string, allowed map[string]bool, stdout, stderr io.Writer) 
 func (p patterns) inspect(s statement, allowed, used map[string]bool) (int, []string) {
 	var texts []string
 
-	for _, text := range append(append([]string{}, s.bodies...), s.quoted...) {
-		if p.definer.MatchString(text) {
-			texts = append(texts, "SECURITY DEFINER outside a CREATE FUNCTION header (a quoted body or dynamic SQL) cannot be checked")
+	var definerText, pathText bool
 
-			break
-		}
+	for _, text := range append(append([]string{}, s.bodies...), s.quoted...) {
+		definerText = definerText || p.quotedDefiner.MatchString(text) ||
+			len(p.security.FindAllStringIndex(text, -1)) > len(p.invoker.FindAllStringIndex(text, -1))
+		pathText = pathText || p.quotedPath.MatchString(text)
+	}
+
+	if definerText {
+		texts = append(texts, "SECURITY DEFINER outside a CREATE FUNCTION header (a quoted body or dynamic SQL) cannot be checked")
+	}
+
+	if pathText {
+		texts = append(texts, "search_path in a quoted body or dynamic SQL cannot be checked; pin it in the CREATE FUNCTION header")
 	}
 
 	m := p.create.FindStringSubmatch(s.bare)
@@ -220,7 +237,9 @@ func (p patterns) inspect(s statement, allowed, used map[string]bool) (int, []st
 	name := normalise(m[1])
 	used[name] = true
 
-	if path := p.path.FindStringSubmatch(s.code); path == nil || !p.pinned(path[1]) {
+	// The last SET of a parameter wins, so exactly one SET search_path clause is accepted, in the plain form.
+	paths := p.path.FindAllStringSubmatch(s.code, -1)
+	if len(paths) != 1 || len(p.anyPath.FindAllStringIndex(s.bare, -1)) != 1 || !p.pinned(paths[0][1]) {
 		texts = append(texts, name+": SECURITY DEFINER function does not pin search_path (SET search_path = <schemas>, pg_temp)")
 	}
 
@@ -236,18 +255,26 @@ func (p patterns) inspect(s statement, allowed, used map[string]bool) (int, []st
 	return 1, texts
 }
 
-// pinned reports whether a search_path value lists schemas only, without "$user", and ends with pg_temp, so
-// that no schema the caller controls is searched before the function's own.
+// pinned reports whether a search_path value lists at least one schema and then pg_temp, as unquoted names,
+// without "$user" or another temporary schema, so that no schema the caller controls is searched before the
+// function's own. A quoted value is refused: 'public, pg_temp' is one schema of that name.
 func (p patterns) pinned(value string) bool {
+	if strings.ContainsAny(value, `'"$\`) {
+		return false
+	}
+
 	parts := strings.Split(value, ",")
 	for i, part := range parts {
-		part = strings.ToLower(strings.Trim(strings.TrimSpace(part), `'"`))
-		if !p.schema.MatchString(part) || (i == len(parts)-1) != (part == "pg_temp") {
+		part = strings.ToLower(strings.TrimSpace(part))
+		last := i == len(parts)-1
+
+		if !p.schema.MatchString(part) || last != (part == "pg_temp") ||
+			(!last && (strings.HasPrefix(part, "pg_temp") || strings.HasPrefix(part, "pg_toast_temp"))) {
 			return false
 		}
 	}
 
-	return true
+	return len(parts) >= 2
 }
 
 // unqualified lists, sorted, the relations a body names without a schema (a heuristic for the reviewer).
