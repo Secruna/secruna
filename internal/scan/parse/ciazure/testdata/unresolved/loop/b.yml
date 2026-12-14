@@ -1,0 +1,3 @@
+steps:
+  - template: a.yml
+  - script: echo b

@@ -1,0 +1,715 @@
+{
+  "diagnostics": null,
+  "nodes": [
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "external_references": [
+          {
+            "alias": "shared",
+            "kind": "repository",
+            "pin": "exact_version",
+            "ref": "refs/tags/v2",
+            "resolved": false,
+            "target": "acme/pipeline-templates",
+            "type": "git"
+          },
+          {
+            "alias": "pinned",
+            "kind": "repository",
+            "pin": "commit",
+            "ref": "0123456789abcdef0123456789abcdef01234567",
+            "resolved": false,
+            "target": "acme/ci",
+            "type": "github"
+          },
+          {
+            "alias": "floating",
+            "kind": "repository",
+            "pin": "none",
+            "ref": null,
+            "resolved": false,
+            "target": "acme/floating",
+            "type": "git"
+          },
+          {
+            "kind": "template",
+            "pin": "exact_version",
+            "reason": "remote",
+            "ref": "refs/tags/v2",
+            "repository": "acme/pipeline-templates",
+            "resolved": false,
+            "source_file": "azure-pipelines.yml",
+            "target": "jobs/scan.yml@shared",
+            "type": "git"
+          },
+          {
+            "kind": "template",
+            "pin": "commit",
+            "reason": "remote",
+            "ref": "0123456789abcdef0123456789abcdef01234567",
+            "repository": "acme/ci",
+            "resolved": false,
+            "source_file": "azure-pipelines.yml",
+            "target": "steps/sign.yml@pinned",
+            "type": "github"
+          },
+          {
+            "kind": "template",
+            "pin": "none",
+            "reason": "remote",
+            "ref": null,
+            "repository": "acme/floating",
+            "resolved": false,
+            "source_file": "azure-pipelines.yml",
+            "target": "steps/any.yml@floating",
+            "type": "git"
+          },
+          {
+            "kind": "template",
+            "pin": "<unknown:ci_pin_unknown>",
+            "reason": "remote",
+            "ref": null,
+            "repository": null,
+            "resolved": false,
+            "source_file": "azure-pipelines.yml",
+            "target": "steps/unknown.yml@undeclared",
+            "type": null
+          }
+        ],
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 1,
+          "line": 1
+        },
+        "triggers": [
+          {
+            "name": "IndividualCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_pipeline",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "agent_steps": "<unknown:ci_agent_steps_not_assessed>",
+        "condition": null,
+        "external_references": [],
+        "id": "compile",
+        "image": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 9,
+          "line": 8
+        },
+        "reachable_secrets": "<unknown:ci_secrets_not_in_file>",
+        "reachable_variables": {
+          "groups": [
+            "acme-deploy"
+          ],
+          "vars": [
+            "region"
+          ]
+        },
+        "source_file": "stages/build.yml",
+        "stage": "build",
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "IndividualCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_job",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [
+          {
+            "kind": "task",
+            "pin": "range",
+            "resolved": false,
+            "target": "NodeTool@0"
+          }
+        ],
+        "index": 0,
+        "job": "compile",
+        "kind": "task",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 5,
+          "line": 2
+        },
+        "script": null,
+        "source_file": "steps/setup.yml",
+        "task": "NodeTool",
+        "task_major": "0",
+        "task_version": "0",
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "IndividualCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [],
+        "index": 1,
+        "job": "compile",
+        "kind": "script",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 5,
+          "line": 2
+        },
+        "script": "./install-tools.sh",
+        "source_file": "steps/tools.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "IndividualCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [],
+        "index": 2,
+        "job": "compile",
+        "kind": "script",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 13,
+          "line": 11
+        },
+        "script": "make ${{ parameters.configuration }}",
+        "source_file": "stages/build.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "IndividualCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "agent_steps": "<unknown:ci_agent_steps_not_assessed>",
+        "condition": null,
+        "external_references": [],
+        "id": "unit",
+        "image": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 5,
+          "line": 2
+        },
+        "reachable_secrets": "<unknown:ci_secrets_not_in_file>",
+        "reachable_variables": {
+          "groups": [
+            "acme-deploy"
+          ],
+          "vars": [
+            "region"
+          ]
+        },
+        "source_file": "jobs/test.yml",
+        "stage": "test",
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "IndividualCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_job",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [
+          {
+            "kind": "task",
+            "pin": "range",
+            "resolved": false,
+            "target": "NodeTool@0"
+          }
+        ],
+        "index": 0,
+        "job": "unit",
+        "kind": "task",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 5,
+          "line": 2
+        },
+        "script": null,
+        "source_file": "steps/setup.yml",
+        "task": "NodeTool",
+        "task_major": "0",
+        "task_version": "0",
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "IndividualCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [],
+        "index": 1,
+        "job": "unit",
+        "kind": "script",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 5,
+          "line": 2
+        },
+        "script": "./install-tools.sh",
+        "source_file": "steps/tools.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "IndividualCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [],
+        "index": 2,
+        "job": "unit",
+        "kind": "bash",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 9,
+          "line": 5
+        },
+        "script": "make test",
+        "source_file": "jobs/test.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "IndividualCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "agent_steps": "<unknown:ci_agent_steps_not_assessed>",
+        "condition": null,
+        "external_references": [],
+        "id": "lint",
+        "image": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 5,
+          "line": 2
+        },
+        "reachable_secrets": "<unknown:ci_secrets_not_in_file>",
+        "reachable_variables": {
+          "groups": [
+            "acme-deploy"
+          ],
+          "vars": [
+            "region"
+          ]
+        },
+        "source_file": "jobs/lint.yml",
+        "stage": "test",
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "IndividualCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_job",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [],
+        "index": 0,
+        "job": "lint",
+        "kind": "script",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 9,
+          "line": 4
+        },
+        "script": "make lint",
+        "source_file": "jobs/lint.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "IndividualCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "agent_steps": "<unknown:ci_agent_steps_not_assessed>",
+        "condition": null,
+        "external_references": [],
+        "id": "inline",
+        "image": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 9,
+          "line": 27
+        },
+        "reachable_secrets": "<unknown:ci_secrets_not_in_file>",
+        "reachable_variables": {
+          "groups": [
+            "acme-deploy"
+          ],
+          "vars": [
+            "region"
+          ]
+        },
+        "source_file": "azure-pipelines.yml",
+        "stage": "test",
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "IndividualCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_job",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [
+          {
+            "kind": "task",
+            "pin": "range",
+            "resolved": false,
+            "target": "NodeTool@0"
+          }
+        ],
+        "index": 0,
+        "job": "inline",
+        "kind": "task",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 5,
+          "line": 2
+        },
+        "script": null,
+        "source_file": "steps/setup.yml",
+        "task": "NodeTool",
+        "task_major": "0",
+        "task_version": "0",
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "IndividualCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [],
+        "index": 1,
+        "job": "inline",
+        "kind": "script",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 5,
+          "line": 2
+        },
+        "script": "./install-tools.sh",
+        "source_file": "steps/tools.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "IndividualCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [],
+        "index": 2,
+        "job": "inline",
+        "kind": "script",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 17,
+          "line": 34
+        },
+        "script": "echo extra",
+        "source_file": "azure-pipelines.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "IndividualCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [],
+        "index": 3,
+        "job": "inline",
+        "kind": "script",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 13,
+          "line": 35
+        },
+        "script": "echo last",
+        "source_file": "azure-pipelines.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "IndividualCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    }
+  ],
+  "opened": [
+    "vars/common.yml",
+    "stages/build.yml",
+    "steps/setup.yml",
+    "steps/tools.yml",
+    "jobs/test.yml",
+    "jobs/lint.yml"
+  ],
+  "unparsed": null
+}

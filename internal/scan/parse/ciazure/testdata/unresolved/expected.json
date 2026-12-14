@@ -1,0 +1,419 @@
+{
+  "diagnostics": [
+    {
+      "code": "parse_error",
+      "class": "error",
+      "unit": "unit",
+      "path": "broken.yml",
+      "line": 1,
+      "message": "did not find expected node content"
+    }
+  ],
+  "nodes": [
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "external_references": [
+          {
+            "kind": "template",
+            "pin": "<unknown:ci_pin_unknown>",
+            "reason": "outside_unit",
+            "resolved": false,
+            "source_file": "azure-pipelines.yml",
+            "target": "../outside.yml"
+          },
+          {
+            "kind": "template",
+            "pin": "<unknown:ci_pin_unknown>",
+            "reason": "outside_unit",
+            "resolved": false,
+            "source_file": "azure-pipelines.yml",
+            "target": "/../outside.yml"
+          },
+          {
+            "kind": "template",
+            "pin": "<unknown:ci_pin_unknown>",
+            "reason": "cycle",
+            "resolved": false,
+            "source_file": "loop/b.yml",
+            "target": "a.yml"
+          },
+          {
+            "kind": "template",
+            "pin": "<unknown:ci_pin_unknown>",
+            "reason": "depth",
+            "resolved": false,
+            "source_file": "deep/t5.yml",
+            "target": "t6.yml"
+          },
+          {
+            "kind": "template",
+            "pin": "<unknown:ci_pin_unknown>",
+            "reason": "unreadable",
+            "resolved": false,
+            "source_file": "azure-pipelines.yml",
+            "target": "missing.yml"
+          },
+          {
+            "kind": "template",
+            "pin": "<unknown:ci_pin_unknown>",
+            "reason": "unparsed",
+            "resolved": false,
+            "source_file": "azure-pipelines.yml",
+            "target": "broken.yml"
+          },
+          {
+            "kind": "template",
+            "pin": "<unknown:ci_pin_unknown>",
+            "reason": "dynamic",
+            "resolved": false,
+            "source_file": "azure-pipelines.yml",
+            "target": "${{ parameters.file }}"
+          }
+        ],
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 1,
+          "line": 1
+        },
+        "triggers": [
+          {
+            "name": "PullRequest",
+            "trust": "<unknown:ci_trigger_trust_unknown>"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_pipeline",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "agent_steps": "<unknown:ci_agent_steps_not_assessed>",
+        "condition": null,
+        "external_references": [],
+        "id": null,
+        "image": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 1,
+          "line": 1
+        },
+        "reachable_secrets": "<unknown:ci_secrets_not_in_file>",
+        "reachable_variables": {
+          "groups": [],
+          "vars": []
+        },
+        "source_file": "azure-pipelines.yml",
+        "stage": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "PullRequest",
+            "trust": "<unknown:ci_trigger_trust_unknown>"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_job",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [],
+        "index": 0,
+        "job": null,
+        "kind": "script",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 5,
+          "line": 2
+        },
+        "script": "echo a",
+        "source_file": "loop/a.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "PullRequest",
+            "trust": "<unknown:ci_trigger_trust_unknown>"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [],
+        "index": 1,
+        "job": null,
+        "kind": "script",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 5,
+          "line": 3
+        },
+        "script": "echo b",
+        "source_file": "loop/b.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "PullRequest",
+            "trust": "<unknown:ci_trigger_trust_unknown>"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [],
+        "index": 2,
+        "job": null,
+        "kind": "script",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 5,
+          "line": 2
+        },
+        "script": "echo 1",
+        "source_file": "deep/t1.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "PullRequest",
+            "trust": "<unknown:ci_trigger_trust_unknown>"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [],
+        "index": 3,
+        "job": null,
+        "kind": "script",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 5,
+          "line": 2
+        },
+        "script": "echo 2",
+        "source_file": "deep/t2.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "PullRequest",
+            "trust": "<unknown:ci_trigger_trust_unknown>"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [],
+        "index": 4,
+        "job": null,
+        "kind": "script",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 5,
+          "line": 2
+        },
+        "script": "echo 3",
+        "source_file": "deep/t3.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "PullRequest",
+            "trust": "<unknown:ci_trigger_trust_unknown>"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [],
+        "index": 5,
+        "job": null,
+        "kind": "script",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 5,
+          "line": 2
+        },
+        "script": "echo 4",
+        "source_file": "deep/t4.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "PullRequest",
+            "trust": "<unknown:ci_trigger_trust_unknown>"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [],
+        "index": 6,
+        "job": null,
+        "kind": "script",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 5,
+          "line": 2
+        },
+        "script": "echo 5",
+        "source_file": "deep/t5.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "PullRequest",
+            "trust": "<unknown:ci_trigger_trust_unknown>"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [],
+        "index": 7,
+        "job": null,
+        "kind": "script",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 5,
+          "line": 11
+        },
+        "script": "echo after",
+        "source_file": "azure-pipelines.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "PullRequest",
+            "trust": "<unknown:ci_trigger_trust_unknown>"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    }
+  ],
+  "opened": [
+    "loop/a.yml",
+    "loop/b.yml",
+    "deep/t1.yml",
+    "deep/t2.yml",
+    "deep/t3.yml",
+    "deep/t4.yml",
+    "deep/t5.yml",
+    "missing.yml",
+    "broken.yml"
+  ],
+  "unparsed": [
+    {
+      "unit": "unit",
+      "path": "azure-pipelines.yml",
+      "kinds": [
+        "ci_job",
+        "ci_step"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,76 @@
+name: $(Date:yyyyMMdd)$(Rev:.r)
+trigger:
+  batch: true
+  branches:
+    include: [main]
+pr:
+  branches:
+    include: [main, releases/*]
+schedules:
+  - cron: "0 3 * * *"
+    branches:
+      include: [main]
+resources:
+  containers:
+    - container: build
+      image: registry.example.com/acme/build@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    - container: tools
+      image: registry.example.com/acme/tools:1.4
+variables:
+  - group: acme-shared
+  - name: configuration
+    value: Release
+stages:
+  - stage: build
+    jobs:
+      - job: compile
+        container: build
+        variables:
+          verbose: "true"
+        steps:
+          - checkout: self
+            persistCredentials: true
+          - script: make build
+            displayName: Build
+          - bash: ./tools/review.sh "$(System.PullRequest.SourceBranch)"
+            name: review
+            condition: eq(variables['Build.Reason'], 'PullRequest')
+            env:
+              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+              MODEL_KEY: $(modelKey)
+          - task: Bash@3
+            inputs:
+              targetType: inline
+              script: echo done
+          - task: acme.tools.Publish@0.3.1
+            inputs:
+              path: out
+          - task: Unversioned
+      - job: image_by_name
+        container:
+          image: ubuntu:latest
+          options: --user 0
+        services:
+          cache: tools
+        steps:
+          - pwsh: Write-Host hi
+  - stage: release
+    condition: and(succeeded(), ne(variables['Build.Reason'], 'PullRequest'))
+    jobs:
+      - deployment: publish
+        environment: production
+        container: $[ variables['image'] ]
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - powershell: ./deploy.ps1
+            on:
+              failure:
+                steps:
+                  - script: ./rollback.sh
+      - job: manual_only
+        condition: in(variables['Build.Reason'], 'Manual', 'Schedule')
+        steps:
+          - publish: out
+            artifact: drop

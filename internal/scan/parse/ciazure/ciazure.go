@@ -1,0 +1,415 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package ciazure
+
+import (
+	"context"
+	"io"
+	"slices"
+	"strings"
+
+	"github.com/secruna/secruna/internal/scan/discover/gitindex"
+	"github.com/secruna/secruna/internal/scan/model"
+	"github.com/secruna/secruna/internal/scan/parse"
+)
+
+// Platform is the platform name of the nodes this package produces.
+const Platform = "azure-pipelines"
+
+// The limits of one pipeline file; past one, modelling stops with a diagnostic.
+const (
+	// MaxTemplateDepth is the deepest chain of local templates followed.
+	MaxTemplateDepth = 5
+	// MaxTemplates is the number of template references followed.
+	MaxTemplates = 1_000
+	// MaxNodes is the number of nodes and references of one pipeline file.
+	MaxNodes = 20_000
+	// maxValues bounds the variable names and env entries copied onto nodes.
+	maxValues = 250_000
+)
+
+// Unknown reasons. Secret variables, the scope of the job token and the code
+// of tasks are settings of the organisation: Unknown, never empty.
+const (
+	reasonUnparsed    = "input_unparsed"
+	reasonTriggers    = "triggers_unparsed"
+	reasonSecrets     = "ci_secrets_not_in_file"
+	reasonScope       = "ci_token_scope_not_in_file"
+	reasonAgents      = "ci_agent_steps_not_assessed"
+	reasonImage       = "ci_image_unparsed"
+	reasonTaskVersion = "ci_task_version_unparsed"
+	reasonGitIndex    = "git_index_unavailable"
+)
+
+// Files opens files of the unit by unit-relative path with forward slashes.
+// Model asks it for local templates only, never for a path that leaves the unit.
+type Files interface {
+	Open(name string) (io.ReadCloser, error)
+}
+
+// src is the file of an item and the chain of files that include it.
+type src struct {
+	file  string
+	chain []string
+}
+
+// variables are the variable names and groups of the YAML, down to one scope.
+type variables struct{ names, groups []string }
+
+// scoped returns v for an inner scope: appending to it leaves v as it is.
+func (v variables) scoped() variables {
+	return variables{names: slices.Clip(v.names), groups: slices.Clip(v.groups)}
+}
+
+type builder struct {
+	ctx   context.Context
+	u     parse.UnitInput
+	f     parse.FileInput
+	files Files
+	out   parse.Produced
+	base  model.Node
+
+	cache                    map[string]loaded
+	repos, containers        map[string]*parse.YAMLValue
+	refs                     []model.Value // references of the pipeline node
+	nodes                    []model.Node  // job and step nodes
+	spent, templates, values int
+	stopped                  bool // a limit was reached
+	incomplete               bool // jobs or steps of the pipeline are not modelled
+}
+
+// Model builds the ci_pipeline node of one Azure Pipelines file, then each
+// ci_job node followed by its ci_step nodes, with local templates in place;
+// source_file names the file an item was read from. A file that does not
+// parse to a mapping yields no node, a diagnostic and an Unparsed record of
+// the three kinds; a pipeline whose jobs or steps are not all modelled yields
+// one of ci_job and ci_step. With nil files every local template is unresolved.
+func Model(ctx context.Context, u parse.UnitInput, f parse.FileInput, files Files) parse.Produced {
+	b := &builder{ctx: ctx, u: u, f: f, files: files, cache: map[string]loaded{}, spent: 1}
+	b.base = model.Node{
+		Unit: u.ID, File: f.Path, Scope: f.Scope, Client: f.Client, AlsoReadBy: slices.Clone(f.AlsoReadBy),
+		GitTracked: model.NewUnknown(reasonGitIndex, model.Loc{}),
+	}
+	if u.Tracked != nil {
+		if t := u.Tracked(f.Path); t != gitindex.TrackedUnknown {
+			b.base.GitTracked = model.NewBool(t == gitindex.TrackedTrue, model.Loc{})
+		}
+	}
+	kinds := []string{model.KindCIPipeline, model.KindCIJob, model.KindCIStep}
+	root, ok := b.parse(f.Path, f.Data)
+	if !ok {
+		b.out.Unparsed = []parse.Unparsed{{Unit: u.ID, Path: f.Path, Kinds: kinds}}
+		return b.out
+	}
+	res := get(root, "resources")
+	b.repos = b.resources(get(res, "repositories"), "repository")
+	b.containers = b.resources(get(res, "containers"), "container")
+	origin := src{file: f.Path, chain: []string{f.Path}}
+	triggers := scope{base: pipelineTriggers(root)}
+	var vars variables
+	b.variables(get(root, "variables"), origin, &vars)
+	b.body(root, origin, triggers, vars)
+	pipeline := model.CINode(b.base, model.KindCIPipeline, loc(root),
+		mb("name", str(get(root, "name"), "")), mb("platform", model.NewString(Platform, "", model.Loc{})),
+		mb("triggers", triggers.value(loc(root))), mb("external_references", model.NewList(b.refs, loc(root))))
+	b.out.Nodes = append([]model.Node{pipeline}, b.nodes...)
+	if b.incomplete {
+		b.out.Unparsed = append(b.out.Unparsed, parse.Unparsed{Unit: u.ID, Path: f.Path, Kinds: kinds[1:]})
+	}
+	return b.out
+}
+
+// parse parses one file of the unit under the limits of the YAML parser.
+// ok is false, with a diagnostic, unless the root is a mapping.
+func (b *builder) parse(name string, data []byte) (*parse.YAMLValue, bool) {
+	doc, diags := parse.YAML(b.ctx, parse.Input{Unit: b.u.ID, Path: name, Data: data})
+	b.out.Diagnostics = append(b.out.Diagnostics, diags...)
+	if doc == nil {
+		return nil, false
+	}
+	if doc.Root == nil || doc.Root.Kind != parse.YAMLMap {
+		at := parse.Location{Unit: b.u.ID, Path: name, Line: 1, Column: 1}
+		b.out.Diagnostics = append(b.out.Diagnostics, parse.NewDiagnostic(parse.CodeParseError, at, "root is not a mapping"))
+		return nil, false
+	}
+	return doc.Root, true
+}
+
+// take charges n to a budget. Past its limit, or past the wall-time budget
+// of the context, the modelling of the file stops once, with a diagnostic.
+func (b *builder) take(counter *int, n, limit int) bool {
+	if b.stopped {
+		return false
+	}
+	code, msg := parse.CodeModelLimitExceeded, "the pipeline and its templates exceed the model limit of one file"
+	switch {
+	case b.ctx.Err() != nil:
+		code, msg = parse.CodeParseTimeout, "parse wall-time budget exceeded"
+	case *counter+n <= limit:
+		*counter += n
+		return true
+	}
+	b.stopped, b.incomplete = true, true
+	b.out.Diagnostics = append(b.out.Diagnostics, parse.NewDiagnostic(code, parse.Location{Unit: b.u.ID, Path: b.f.Path}, msg))
+	return false
+}
+
+// spend charges one node or reference.
+func (b *builder) spend() bool { return b.take(&b.spent, 1, MaxNodes) }
+
+// body models the stages, jobs or steps of a pipeline file or of the
+// template it extends.
+func (b *builder) body(root *parse.YAMLValue, s src, tr scope, vars variables) {
+	if ext := get(root, "extends"); get(ext, "template") != nil {
+		if t, ts, ok := b.template(ext, s); ok {
+			b.body(t, ts, tr, vars)
+		}
+	}
+	switch {
+	case get(root, "stages") != nil:
+		b.each(get(root, "stages"), "stages", s, func(st *parse.YAMLValue, s src) {
+			own := vars.scoped()
+			b.variables(get(st, "variables"), s, &own)
+			b.each(get(st, "jobs"), "jobs", s, func(j *parse.YAMLValue, s src) {
+				b.job(j, s, get(st, "stage"), tr.narrow(get(st, "condition")), own)
+			})
+		})
+	case get(root, "jobs") != nil:
+		b.each(get(root, "jobs"), "jobs", s, func(j *parse.YAMLValue, s src) { b.job(j, s, nil, tr, vars) })
+	case get(root, "steps") != nil:
+		b.job(root, s, nil, tr, vars)
+	}
+}
+
+// each calls fn for every item of a stages, jobs or steps list, with the
+// items of local templates in place. Items under a compile-time insertion (a
+// single "${{ … }}" key) are modelled as inserted: the expression is not
+// evaluated. A list or item of another shape marks the pipeline incomplete.
+func (b *builder) each(list *parse.YAMLValue, key string, s src, fn func(*parse.YAMLValue, src)) {
+	if list == nil {
+		return
+	}
+	if list.Kind != parse.YAMLSeq {
+		b.incomplete = true
+		return
+	}
+	for _, it := range list.Elems {
+		switch {
+		case b.stopped || b.ctx.Err() != nil:
+			b.take(&b.spent, 0, MaxNodes) // records the time-out, if that is the cause
+			return
+		case it == nil || it.Kind != parse.YAMLMap:
+			b.incomplete = true
+		case get(it, "template") != nil:
+			if root, ts, ok := b.template(it, s); ok {
+				b.each(get(root, key), key, ts, fn)
+			}
+		case len(it.Members) == 1 && strings.HasPrefix(it.Members[0].Name, "${{"):
+			b.each(it.Members[0].Value, key, s, fn)
+		default:
+			fn(it, s)
+		}
+	}
+}
+
+// variables adds the names and groups of a variables value, which is a
+// mapping of names or a list of name, group and template entries.
+func (b *builder) variables(v *parse.YAMLValue, s src, out *variables) {
+	if v == nil {
+		return
+	}
+	add := func(list *[]string, name string) {
+		if name != "" && b.take(&b.values, 1, maxValues) {
+			*list = append(*list, name)
+		}
+	}
+	if v.Kind == parse.YAMLMap {
+		for _, m := range v.Members {
+			add(&out.names, m.Name)
+		}
+		return
+	}
+	if v.Kind != parse.YAMLSeq {
+		b.incomplete = true
+		return
+	}
+	for _, e := range v.Elems {
+		if get(e, "template") != nil {
+			if root, ts, ok := b.template(e, s); ok {
+				b.variables(get(root, "variables"), ts, out)
+			}
+			continue
+		}
+		add(&out.names, text(get(e, "name")))
+		add(&out.groups, text(get(e, "group")))
+	}
+}
+
+// job models one job, deployment job or the implicit job of a pipeline
+// with steps at its root, and its steps.
+func (b *builder) job(j *parse.YAMLValue, s src, stage *parse.YAMLValue, tr scope, vars variables) {
+	vars = vars.scoped()
+	b.variables(get(j, "variables"), s, &vars)
+	if !b.spend() || !b.take(&b.values, len(vars.names)+len(vars.groups), maxValues) {
+		return
+	}
+	tr = tr.narrow(get(j, "condition"))
+	id := get(j, "job")
+	if id == nil {
+		id = get(j, "deployment")
+	}
+	image, refs := b.image(get(j, "container"))
+	if services := get(j, "services"); services != nil {
+		for _, m := range services.Members {
+			_, r := b.image(m.Value)
+			refs = append(refs, r...)
+		}
+	}
+	slot := len(b.nodes)
+	b.nodes = append(b.nodes, model.Node{})
+	lists := []*parse.YAMLValue{get(j, "steps")}
+	deploymentSteps(get(j, "strategy"), &lists)
+	index := 0
+	for _, l := range lists {
+		b.each(l, "steps", s, func(st *parse.YAMLValue, s src) {
+			b.step(st, s, str(id, ""), index, tr)
+			index++
+		})
+	}
+	sorted := func(names []string) model.Value {
+		names = slices.Clone(names)
+		slices.Sort(names)
+		items := []model.Value{}
+		for _, n := range slices.Compact(names) {
+			items = append(items, model.NewString(n, "", model.Loc{}))
+		}
+		return model.NewList(items, loc(j))
+	}
+	b.nodes[slot] = model.CINode(b.base, model.KindCIJob, loc(j),
+		mb("id", str(id, "")), mb("stage", str(stage, "")), mb("source_file", model.NewString(s.file, "", model.Loc{})),
+		mb("condition", str(get(j, "condition"), "")), mb("platform", model.NewString(Platform, "", model.Loc{})),
+		mb("triggers", tr.value(loc(j))), mb("reachable_secrets", model.NewUnknown(reasonSecrets, loc(j))),
+		mb("reachable_variables", model.NewMap([]model.Member{mb("vars", sorted(vars.names)), mb("groups", sorted(vars.groups))}, loc(j))),
+		mb("token_scope", model.NewUnknown(reasonScope, loc(j))), mb("image", image),
+		mb("external_references", model.NewList(refs, loc(j))), mb("agent_steps", model.NewUnknown(reasonAgents, loc(j))))
+}
+
+// deploymentSteps collects the steps lists of the lifecycle hooks of a
+// deployment strategy, in document order.
+func deploymentSteps(v *parse.YAMLValue, out *[]*parse.YAMLValue) {
+	if v == nil || v.Kind != parse.YAMLMap {
+		return
+	}
+	for _, m := range v.Members {
+		if m.Name == "steps" {
+			*out = append(*out, m.Value)
+		} else {
+			deploymentSteps(m.Value, out)
+		}
+	}
+}
+
+// step models one step: a task with its name, version and major version,
+// the script of a shell step or of a task's inline script input as text.
+func (b *builder) step(st *parse.YAMLValue, s src, job model.Value, index int, tr scope) {
+	env := get(st, "env")
+	if !b.spend() || (env != nil && !b.take(&b.values, len(env.Members), maxValues)) {
+		return
+	}
+	null := model.NewNull(model.Loc{})
+	kind, script, task, version, major := model.NewUnknown(reasonUnparsed, loc(st)), null, null, null, null
+	refs := []model.Value{}
+	for _, m := range st.Members {
+		switch m.Name {
+		case "script", "bash", "pwsh", "powershell":
+			script = str(m.Value, "")
+		case "task":
+			var pin string
+			task, version, major, pin = taskReference(m.Value)
+			in := get(st, "inputs")
+			if script = str(get(in, "script"), ""); script.Kind() == model.KindNull {
+				script = str(get(in, "inlineScript"), "")
+			}
+			if b.spend() {
+				refs = append(refs, reference("task", str(m.Value, ""), pin))
+			}
+		case "checkout", "download", "downloadBuild", "getPackage", "publish", "reviewApp":
+		default:
+			continue
+		}
+		kind = model.NewString(m.Name, "", loc(m.Value))
+		break
+	}
+	envValue := null
+	if env != nil {
+		envValue = model.NewUnknown(reasonUnparsed, loc(env))
+		if env.Kind == parse.YAMLMap {
+			members := make([]model.Member, len(env.Members))
+			for i, m := range env.Members {
+				// One macro or expression is a reference, not a secret literal.
+				key := m.Name
+				if macroOnly(text(m.Value)) {
+					key = ""
+				}
+				members[i] = model.Member{Key: m.Name, Value: str(m.Value, key)}
+			}
+			envValue = model.NewMap(members, loc(env))
+		}
+	}
+	b.nodes = append(b.nodes, model.CINode(b.base, model.KindCIStep, loc(st),
+		mb("index", model.NewInt(int64(index), loc(st))), mb("job", job), mb("source_file", model.NewString(s.file, "", model.Loc{})),
+		mb("kind", kind), mb("name", str(get(st, "name"), "")), mb("display_name", str(get(st, "displayName"), "")),
+		mb("condition", str(get(st, "condition"), "")), mb("task", task), mb("task_version", version), mb("task_major", major),
+		mb("script", script), mb("env", envValue), mb("platform", model.NewString(Platform, "", model.Loc{})),
+		mb("triggers", tr.narrow(get(st, "condition")).value(loc(st))),
+		mb("external_references", model.NewList(refs, loc(st))), mb("token_scope", model.NewUnknown(reasonScope, loc(st)))))
+}
+
+// mb is one field of a node.
+func mb(key string, v model.Value) model.Member { return model.Member{Key: key, Value: v} }
+
+// get returns the value of key in mapping m, the last one when the key
+// repeats, or nil.
+func get(m *parse.YAMLValue, key string) *parse.YAMLValue {
+	if m == nil || m.Kind != parse.YAMLMap {
+		return nil
+	}
+	for i := len(m.Members) - 1; i >= 0; i-- {
+		if m.Members[i].Name == key {
+			return m.Members[i].Value
+		}
+	}
+	return nil
+}
+
+func scalar(v *parse.YAMLValue) bool {
+	return v != nil && v.Kind != parse.YAMLMap && v.Kind != parse.YAMLSeq && v.Kind != parse.YAMLNull
+}
+
+// text returns the text of a scalar, "" for anything else.
+func text(v *parse.YAMLValue) string {
+	if !scalar(v) {
+		return ""
+	}
+	return v.Text
+}
+
+func loc(v *parse.YAMLValue) model.Loc {
+	if v == nil {
+		return model.Loc{}
+	}
+	return model.Loc{Line: v.Pos.Line, Col: v.Pos.Column}
+}
+
+// str converts a scalar into a model string, which redacts a secret; an
+// absent or null value is null and a mapping or list is Unknown.
+func str(v *parse.YAMLValue, key string) model.Value {
+	switch {
+	case v == nil || v.Kind == parse.YAMLNull:
+		return model.NewNull(loc(v))
+	case !scalar(v):
+		return model.NewUnknown(reasonUnparsed, loc(v))
+	}
+	return model.NewString(v.Text, key, loc(v))
+}

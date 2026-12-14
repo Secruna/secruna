@@ -1,0 +1,35 @@
+trigger: [main]
+resources:
+  repositories:
+    - repository: shared
+      type: git
+      name: acme/pipeline-templates
+      ref: refs/tags/v2
+    - repository: pinned
+      type: github
+      name: acme/ci
+      ref: 0123456789abcdef0123456789abcdef01234567
+      endpoint: acme-github
+    - repository: floating
+      type: git
+      name: acme/floating
+variables:
+  - template: vars/common.yml
+stages:
+  - template: stages/build.yml
+    parameters:
+      configuration: Release
+  - stage: test
+    jobs:
+      - template: /jobs/test.yml
+      - template: jobs/lint.yml@self
+      - template: jobs/scan.yml@shared
+      - job: inline
+        steps:
+          - template: steps/setup.yml
+          - template: steps/sign.yml@pinned
+          - template: steps/any.yml@floating
+          - template: steps/unknown.yml@undeclared
+          - ${{ if eq(parameters.extra, true) }}:
+              - script: echo extra
+          - script: echo last

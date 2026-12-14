@@ -1,0 +1,122 @@
+{
+  "diagnostics": null,
+  "nodes": [
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "external_references": [],
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 1,
+          "line": 1
+        },
+        "triggers": [
+          {
+            "name": "IndividualCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "<unknown:ci_trigger_trust_unknown>"
+          },
+          {
+            "name": "ResourceTrigger",
+            "trust": "<unknown:ci_trigger_trust_unknown>"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_pipeline",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "agent_steps": "<unknown:ci_agent_steps_not_assessed>",
+        "condition": null,
+        "external_references": [],
+        "id": "governed",
+        "image": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 5,
+          "line": 6
+        },
+        "reachable_secrets": "<unknown:ci_secrets_not_in_file>",
+        "reachable_variables": {
+          "groups": [],
+          "vars": []
+        },
+        "source_file": "pipeline/base.yml",
+        "stage": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "IndividualCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "<unknown:ci_trigger_trust_unknown>"
+          },
+          {
+            "name": "ResourceTrigger",
+            "trust": "<unknown:ci_trigger_trust_unknown>"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_job",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [],
+        "index": 0,
+        "job": "governed",
+        "kind": "script",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 9,
+          "line": 8
+        },
+        "script": "make all",
+        "source_file": "pipeline/base.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "IndividualCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "<unknown:ci_trigger_trust_unknown>"
+          },
+          {
+            "name": "ResourceTrigger",
+            "trust": "<unknown:ci_trigger_trust_unknown>"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    }
+  ],
+  "opened": [
+    "pipeline/base.yml"
+  ],
+  "unparsed": null
+}
