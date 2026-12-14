@@ -117,6 +117,47 @@ func (f fixture) options() Options {
 
 func (f fixture) manifestPath() string { return filepath.Join(f.home, "state", "applied.json") }
 
+// TestApplyACLFailureLeavesNoState checks the ACL failure ordering on every OS.
+func TestApplyACLFailureLeavesNoState(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("existing-home=%t", existing), func(t *testing.T) {
+			f := newFixture(t)
+			if existing {
+				if err := os.Mkdir(f.home, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := entries(t, f.dir)
+			original := readFile(t, f.settings)
+			opt := f.options()
+			fault := errors.New("injected ACL failure")
+			opt.restrict = func(dir string) error {
+				if dir != f.home {
+					t.Errorf("restrict(%q), want %q", dir, f.home)
+				}
+				if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+					t.Fatalf("home must exist before restriction: %v", err)
+				}
+				if _, err := os.Stat(filepath.Join(dir, "state")); !errors.Is(err, fs.ErrNotExist) {
+					t.Error("state created before the home was restricted")
+				}
+				return fault
+			}
+			plan := InstallPlan{Client: "claude-code", Scope: "user", Mode: "enforce", ClientVersion: ClaudeFailClosedFloor}
+			_, err := Apply(t.Context(), opt, []InstallPlan{plan})
+			if !errors.Is(err, ErrRefused) || !errors.Is(err, fault) {
+				t.Fatalf("err = %v; want ACL refusal", err)
+			}
+			if diff := cmp.Diff(before, entries(t, f.dir)); diff != "" {
+				t.Errorf("ACL refusal changed entries (-before +after):\n%s", diff)
+			}
+			if !bytes.Equal(original, readFile(t, f.settings)) {
+				t.Error("ACL refusal changed the client file")
+			}
+		})
+	}
+}
+
 // A system install cannot suppress the user's ACL by sharing its transaction.
 func TestApplyRefusesMixedSystemScope(t *testing.T) {
 	f := newFixture(t)

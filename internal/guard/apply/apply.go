@@ -126,19 +126,28 @@ func Apply(ctx context.Context, opt Options, plans []InstallPlan) (Result, error
 	}
 	state := filepath.Join(opt.Home, "state")
 	if !opt.DryRun {
-		if err := os.MkdirAll(state, 0o700); err != nil {
-			return Result{}, fmt.Errorf("%w: state directory: %w", ErrRefused, err)
+		_, homeErr := os.Lstat(opt.Home)
+		if err := os.MkdirAll(opt.Home, 0o700); err != nil {
+			return Result{}, fmt.Errorf("%w: home directory: %w", ErrRefused, err)
 		}
 		// SECRUNA_HOME of a user: on Windows an ACL for the user alone (§16). The system state
-		// directory of System keeps its own, world-readable rights (B.11).
+		// directory of System keeps its own, world-readable rights (B.11). Restrict the home
+		// before creating state, so new children inherit only the restricted rights.
 		if !systemScope {
 			restrict := opt.restrict
 			if restrict == nil {
 				restrict = restrictToUser
 			}
 			if err := restrict(opt.Home); err != nil {
+				if errors.Is(homeErr, fs.ErrNotExist) {
+					// Remove only the new, empty home; never delete existing user state.
+					err = errors.Join(err, os.Remove(opt.Home))
+				}
 				return Result{}, fmt.Errorf("%w: home directory rights: %w", ErrRefused, err)
 			}
+		}
+		if err := os.MkdirAll(state, 0o700); err != nil {
+			return Result{}, fmt.Errorf("%w: state directory: %w", ErrRefused, err)
 		}
 		lock, err := fslock.Acquire(ctx, filepath.Join(state, "apply.lock"), fslock.Options{Budget: 10 * time.Second})
 		if err != nil {

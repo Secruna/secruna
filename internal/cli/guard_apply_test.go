@@ -182,6 +182,40 @@ func TestGuardApplyEmitFragment(t *testing.T) {
 	}
 }
 
+// TestGuardApplyFragmentTypedCode exercises the terminal code through the command,
+// including a mismatch that must leave the invoking user's home unchanged (§10.2).
+func TestGuardApplyFragmentTypedCode(t *testing.T) {
+	for _, typo := range []bool{false, true} {
+		t.Run(fmt.Sprintf("typo=%t", typo), func(t *testing.T) {
+			dir, _ := guardHome(t, "enforce", "2.1.327")
+			sysroot := t.TempDir()
+			env := map[string]string{"HOME": filepath.Join(dir, "home"), "USER": "alice"}
+			id := apply.Identity{GOOS: "linux", Euid: 0, Getenv: func(k string) string { return env[k] }}
+			term := &codeTerm{typo: typo}
+			ctx := cli.WithSystem(cli.WithCaller(t.Context(), typist(term), true), id, sysroot)
+			before := tree(t, dir)
+			var out, errs bytes.Buffer
+			code := cli.Run(ctx, []string{"guard", "apply", "--scope", "system", "--emit-fragment"}, &out, &errs, cli.Build{Version: "0.1.0"})
+			if term.in == nil || !strings.Contains(term.out.String(), "managed-fragment") {
+				t.Error("fragment path and typed code were not confirmed on the terminal")
+			}
+			if typo {
+				if code != cli.ExitUsage || !strings.Contains(errs.String(), apply.ErrNotConfirmed.Error()) || out.Len() != 0 {
+					t.Errorf("mismatch: exit %d, out %q, err %q", code, out.String(), errs.String())
+				}
+				if diff := cmp.Diff(before, tree(t, dir)); diff != "" {
+					t.Errorf("mismatch wrote files (-before +after):\n%s", diff)
+				}
+			} else if code != cli.ExitOK || !strings.Contains(out.String(), `"hooks"`) {
+				t.Errorf("confirmed fragment: exit %d, err %q", code, errs.String())
+			}
+			if got := tree(t, sysroot); len(got) != 0 {
+				t.Errorf("fragment wrote system files: %v", got)
+			}
+		})
+	}
+}
+
 // TestGuardApplyClientFloors: Claude Code 2.1.270 is below the minimum to install of policy-language B.9, so apply
 // refuses it with the upgrade instruction in observe and enforce, with and without --allow-fail-open, at user scope
 // and at system scope, and writes nothing.
@@ -197,13 +231,15 @@ func TestGuardApplyClientFloors(t *testing.T) {
 				if failOpen {
 					extra = []string{"--allow-fail-open"}
 				}
-				code, out, errs := guardApply(t, append([]string{"--client", "claude-code", "--yes"}, extra...)...)
-				if code != cli.ExitUsage || out != "" || !strings.Contains(errs, want) {
-					t.Errorf("user scope: exit %d, stdout %q, stderr %q; want exit 2 and %q", code, out, errs, want)
+				for _, flag := range []string{"--yes", "--dry-run"} {
+					code, out, errs := guardApply(t, append([]string{"--client", "claude-code", flag}, extra...)...)
+					if code != cli.ExitUsage || out != "" || !strings.Contains(errs, want) {
+						t.Errorf("user scope %s: exit %d, stdout %q, stderr %q; want exit 2 and %q", flag, code, out, errs, want)
+					}
 				}
 				for _, flags := range [][]string{{"--yes"}, {"--dry-run"}, {"--emit-fragment", "--yes"}, {"--emit-fragment", "--dry-run"}} {
 					args := append([]string{"--scope", "system"}, flags...)
-					code, out, errs = guardApplySystem(t, dir, sysroot, 0, append(args, extra...)...)
+					code, out, errs := guardApplySystem(t, dir, sysroot, 0, append(args, extra...)...)
 					if code != cli.ExitUsage || out != "" || !strings.Contains(errs, want) {
 						t.Errorf("system scope %v: exit %d, stdout %q, stderr %q; want exit 2 and %q", flags, code, out, errs, want)
 					}
@@ -219,12 +255,13 @@ func TestGuardApplyClientFloors(t *testing.T) {
 	}
 }
 
-// TestGuardApplyCodexEnforceB9 follows the Codex row of policy-language B.9 (minimum to install 0.166.0; minimum
+// TestGuardApplyCodexEnforceB9 follows the Codex row of policy-language B.9, line 3999 (minimum to install 0.166.0; minimum
 // for enforce without --allow-fail-open: "not applicable (no fail-closed switch); enforce is allowed with the gap
 // reported"): apply's check lets enforce through without --allow-fail-open, the capability column reports the gap,
 // and below 0.166.0 it refuses in every mode with the upgrade instruction.
 func TestGuardApplyCodexEnforceB9(t *testing.T) {
-	if err := compile.CheckApply(compile.TargetCodex, "0.171.0", policy.ModeEnforce, false); err != nil {
+	plan := apply.InstallPlan{Client: "codex", ClientVersion: "0.171.0", Mode: "enforce"}
+	if err := apply.CheckFloor(plan, false, false); err != nil {
 		t.Errorf("Codex 0.171.0 enforce without --allow-fail-open refused: %v", err)
 	}
 	c, err := compile.Capabilities(compile.TargetCodex, "0.171.0")
@@ -233,8 +270,9 @@ func TestGuardApplyCodexEnforceB9(t *testing.T) {
 	}
 	for _, mode := range []policy.Mode{policy.ModeObserve, policy.ModeEnforce} {
 		for _, failOpen := range []bool{false, true} {
-			err := compile.CheckApply(compile.TargetCodex, "0.160.0", mode, failOpen)
-			if !errors.Is(err, compile.ErrClientRefused) || !strings.Contains(err.Error(), "upgrade Codex to 0.166.0 or later") {
+			plan.ClientVersion, plan.Mode = "0.160.0", string(mode)
+			err := apply.CheckFloor(plan, failOpen, false)
+			if !errors.Is(err, apply.ErrRefused) || !errors.Is(err, compile.ErrClientRefused) || !strings.Contains(err.Error(), "upgrade Codex to 0.166.0 or later") {
 				t.Errorf("Codex 0.160.0 %s fail-open %t: err = %v, want the upgrade instruction", mode, failOpen, err)
 			}
 		}

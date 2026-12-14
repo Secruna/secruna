@@ -269,20 +269,33 @@ func System(ctx context.Context, sys SystemOptions, opt Options, plans []Install
 			fmt.Fprintf(&out, "%s: %s (%s)\n", c.Client, c.Note, c.Gap)
 		}
 		clients := slices.Compact(slices.Sorted(slices.Values(in.Clients)))
+		type pendingFragment struct {
+			client, name string
+			data         []byte
+		}
+		var pending []pendingFragment
+		var summary strings.Builder
 		for _, client := range clients {
 			name, data, err := fragment(ctx, client, plans, sys.CodexTables)
 			if err != nil {
 				return Result{}, err
 			}
-			path := filepath.Join(home.Dir, "state", "managed-fragment", name)
+			pending = append(pending, pendingFragment{client, name, data})
+			fmt.Fprintf(&summary, "Write %s fragment to %s\n", client, filepath.Join(home.Dir, "state", "managed-fragment", name))
+		}
+		if !opt.DryRun && opt.Confirm != nil && !opt.Confirm(summary.String()) {
+			return Result{}, ErrNotConfirmed
+		}
+		for _, f := range pending {
+			path := filepath.Join(home.Dir, "state", "managed-fragment", f.name)
 			if opt.DryRun {
-				fmt.Fprintf(&out, "Dry run: the %s fragment would be written to %s:\n%s", client, path, data)
+				fmt.Fprintf(&out, "Dry run: the %s fragment would be written to %s:\n%s", f.client, path, f.data)
 				continue
 			}
-			if err := writeFragment(sys, home, name, data, opt.owner); err != nil {
+			if err := writeFragment(sys, home, f.name, f.data, opt.owner); err != nil {
 				return Result{}, err
 			}
-			fmt.Fprintf(&out, "The %s fragment was written to %s; add it to the active managed source:\n%s", client, path, data)
+			fmt.Fprintf(&out, "The %s fragment was written to %s; add it to the active managed source:\n%s", f.client, path, f.data)
 		}
 		if opt.DryRun {
 			return Result{Output: out.String() + "Nothing was written.\n"}, nil

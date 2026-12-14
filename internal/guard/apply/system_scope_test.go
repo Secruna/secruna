@@ -340,6 +340,47 @@ func TestResolveHomeForSudoUser(t *testing.T) {
 	}
 }
 
+// TestSystemScopeFragmentConfirmation checks that all fragment writes follow a
+// single confirmation, and that dry runs never confirm (guard-runtime §10.2).
+func TestSystemScopeFragmentConfirmation(t *testing.T) {
+	for _, tc := range []struct{ accept, dry bool }{{false, false}, {true, false}, {false, true}} {
+		t.Run(fmt.Sprintf("accept=%t/dry=%t", tc.accept, tc.dry), func(t *testing.T) {
+			s := newSysFixture(t)
+			sys, opt := s.options(t, 0, nil)
+			sys.EmitFragment, opt.DryRun = true, tc.dry
+			plan := s.systemPlan(t)
+			before := entries(t, s.root)
+			calls := 0
+			opt.Confirm = func(summary string) bool {
+				calls++
+				if !strings.Contains(summary, "managed-fragment") || !strings.Contains(summary, "claude-code.json") {
+					t.Errorf("confirmation does not name the fragment: %s", summary)
+				}
+				if diff := cmp.Diff(before, entries(t, s.root)); diff != "" {
+					t.Errorf("wrote before confirmation (-before +after):\n%s", diff)
+				}
+				return tc.accept
+			}
+			_, err := System(t.Context(), sys, opt, []InstallPlan{plan})
+			if !tc.accept && !tc.dry {
+				if !errors.Is(err, ErrNotConfirmed) {
+					t.Errorf("err = %v; want confirmation refusal", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if tc.dry && calls != 0 || !tc.dry && calls != 1 {
+				t.Errorf("confirm called %d times, dry=%t", calls, tc.dry)
+			}
+			if tc.dry || !tc.accept {
+				if diff := cmp.Diff(before, entries(t, s.root)); diff != "" {
+					t.Errorf("refused or dry apply created entries (-before +after):\n%s", diff)
+				}
+			}
+		})
+	}
+}
+
 // TestSystemScopeEmitFragment: with an active MDM source without merge, the Claude Code system apply refuses; with
 // --emit-fragment it writes the drop-in content to state/managed-fragment/claude-code.json and no drop-in.
 func TestSystemScopeEmitFragment(t *testing.T) {

@@ -175,7 +175,7 @@ func TestApplyRefusesWhenACLFails(t *testing.T) {
 	if !bytes.Equal(original, readFile(t, f.settings)) {
 		t.Error("a refused apply changed the client file")
 	}
-	for _, p := range []string{f.manifestPath(), filepath.Join(f.home, "state", "apply.lock")} {
+	for _, p := range []string{f.home, filepath.Join(f.home, "state"), f.manifestPath(), filepath.Join(f.home, "state", "apply.lock")} {
 		if _, err := os.Stat(p); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("a refused apply wrote %s: %v", p, err)
 		}
