@@ -6,8 +6,6 @@ package cli
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
-	"encoding/base32"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +22,7 @@ import (
 	"github.com/secruna/secruna/internal/guard/apply"
 	"github.com/secruna/secruna/internal/guard/compile"
 	"github.com/secruna/secruna/internal/guard/doctor"
+	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/internal/guard/selfprotect"
 	"github.com/secruna/secruna/internal/guard/state"
 	"github.com/secruna/secruna/pkg/event"
@@ -135,7 +134,7 @@ func statusOptionsAt(home, version string, now func() time.Time) doctor.StatusOp
 		Tamper: func(ctx context.Context) ([]doctor.TamperFinding, error) {
 			userHome, _ := os.UserHomeDir()
 			res, err := selfprotect.Check(ctx, selfprotect.Options{
-				Home: home, UserHome: userHome, Trigger: selfprotect.TriggerStatus, Version: version, Now: now, NewID: newEventID,
+				Home: home, UserHome: userHome, Trigger: selfprotect.TriggerStatus, Version: version, Now: now, NewID: eventlog.NewEventID,
 				Settings: apply.TamperSettings(),
 				Append: func(ctx context.Context, rec schema.Event) error {
 					return appendGuardEvent(ctx, home, version, now, func(event.Envelope) (event.Record, error) { return rec, nil })
@@ -258,10 +257,4 @@ func controlPolicy(ctx context.Context, home string) doctor.PolicyStatus {
 	}
 	p.Layers = append(p.Layers, statusRepoLayer(ctx, home), doctor.LayerStatus{Layer: "user", State: user})
 	return p
-}
-
-func newEventID() string {
-	raw := make([]byte, 16)
-	_, _ = rand.Read(raw) // crypto/rand.Read does not fail (Go 1.24)
-	return "evt_" + base32.NewEncoding("0123456789abcdefghjkmnpqrstvwxyz").WithPadding(base32.NoPadding).EncodeToString(raw)
 }

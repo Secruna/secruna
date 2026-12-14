@@ -6,10 +6,6 @@ package cli
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base32"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -169,14 +165,9 @@ func printable(s string) string {
 // grantEvents records the guard.grant.* events of store operations in the local event log of
 // home, whose chain is the hook's (the first 32 hex characters of sha256(home)).
 func grantEvents(home, version string, now func() time.Time) grants.EventFunc {
-	newID := func() string {
-		raw := make([]byte, 16)
-		_, _ = rand.Read(raw) // crypto/rand.Read does not fail (Go 1.24)
-		return "evt_" + base32.NewEncoding("0123456789abcdefghjkmnpqrstvwxyz").WithPadding(base32.NoPadding).EncodeToString(raw)
-	}
+	newID := eventlog.NewEventID
 	return func(ctx context.Context, typ string, rec grants.Record) error {
-		sum := sha256.Sum256([]byte(home))
-		log, err := eventlog.Open(eventlog.Config{Home: home, ChainID: hex.EncodeToString(sum[:])[:32], OS: runtime.GOOS, Version: version, Now: now, NewID: newID})
+		log, err := eventlog.Open(eventlog.Config{Home: home, ChainID: eventlog.HomeChainID(home), OS: runtime.GOOS, Version: version, Now: now, NewID: newID})
 		if err != nil {
 			return err
 		}

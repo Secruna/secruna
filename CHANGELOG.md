@@ -10,18 +10,52 @@ A user-visible change gets one line under "Unreleased"; a security-relevant chan
 
 ## [Unreleased]
 
-The entries below are planned for v0.1.0 (Scan v0.1). The [v0.1.0 release notes](docs/release-notes/v0.1.0.md) hold
-the precision table, the performance measurements and the known gaps.
+### Security
+
+- No security-relevant change since 0.1.4.
+
+## [0.1.4] - 2026-12-14
+
+### Fixed
+
+- `secruna sync` no longer fails with `sync.http_400` on every device. The Guard hook and the guard commands wrote
+  event ids as 26 random characters; Control reads an event id as a UUIDv7 in 26 base-32 characters (first character
+  `0`-`7`) and refused the whole batch when one id did not fit, which was three ids in four. Every writer now takes
+  its ids from one UUIDv7 generator, and the event constructors refuse any other id. Records already in the queue
+  whose id Control refuses are not sent: each is withheld as a skipped entry, so the chain stays verifiable, and
+  recorded in the log as a sync gap. The same ids reach approval requests, which Control refused the same way.
+
+## [0.1.3] - 2026-12-13
 
 ### Added
 
-- `secruna scan`: reads agent, MCP and workflow configuration and reports risky settings with the 46 rules of the
-  Scan v0.1 catalogue, in table, Markdown, JSON and SARIF output.
-- `secruna rules list` and `secruna rules show` print the rule catalogue offline.
-- `secruna scan --deterministic` omits timestamps, host paths and `run.os`: a repository-scope JSON or SARIF result
-  is byte-identical on Linux, macOS and Windows. User- and all-scope results are byte-identical only on the same
-  operating system, because their not-assessed rows follow that system's discovery table. Without the flag the
-  result names the operating system in `run.os`.
+- `secruna login` is a guided wizard, with a non-interactive flag for every step; the enrolment is saved before the
+  wizard's setup steps run.
+- `secruna guard apply --client` accepts `cursor` and `codex` beside `claude-code` and installs each client in one
+  transaction.
+- `secruna config get|set|unset|list` reads and changes the stored settings through a closed registry of keys (not
+  listed in help yet).
+
+### Fixed
+
+- `secruna sync` no longer fails with `sync.http_400` after enrolment. `guard apply`, `guard approve`,
+  `guard pause`, `guard remove`, `guard doctor`, the Guard step of `login` and `sync` itself wrote the event log's
+  `chain_id` as 32 hex digits, which the event schema and Control refuse (`400 events.invalid` for every event
+  batch). Every writer now uses the UUIDv7 form the hook already used, the upload names a chain left by 0.1.0 to
+  0.1.2 by that form, and the one record whose hashed part still carries the old form (usually `guard.applied`) is
+  withheld as a skipped entry.
+- `secruna guard explain` prints path sources with the action schema's labels (`argument`, `redirection`).
+
+### Security
+
+- Guard's self-protection blocks an agent from running `secruna config set|unset` also through a package runner
+  (`npx`, `bunx`, `npm|pnpm|yarn|bun exec`, `pnpm dlx`, with `secruna` or `@secruna/cli`) and after options it does
+  not know, so an agent cannot turn scan uploads off or change Guard's log settings that way.
+
+## [0.1.2] - 2026-12-13
+
+### Added
+
 - `secruna scan --compare PREVIOUS.json` lists new, fixed, changed and unchanged findings against a previous
   result, in JSON, Markdown and the terminal table; `--fail-on-new` counts only new findings for `--fail-on`. A
   finding counts as fixed only if this run assessed it (complete run, its rule ran, its file parsed).
@@ -37,17 +71,6 @@ the precision table, the performance measurements and the known gaps.
 - `secruna scan` reads declarative custom rules from `<repo>/.secruna/rules/*.yaml` (or `rules.custom_dir`; at most 200
   files of 64 KiB, off with `rules.custom: false` or `--ignore-repo-config`); their findings carry `custom: true`.
   `secruna rules test [DIR]` runs their co-located test cases.
-- Repository skeleton: the layout of tech-stack §3 (design notes, private), the pinned toolchain, the `make` gates,
-  the repository checks under `tools/repo-checks`, and workflow definitions.
-- `secruna guard status --limits` prints Guard's stated limits; `docs/public/guard-limits.md` carries the same text.
-- `secruna mcp serve`: the read-only tools `list_findings` (filters by severity, rule and path; paging) and
-  `explain_rule` (rule text from the embedded catalogue).
-- `make reproduce`: rebuilds a given version in a clean container and compares the result with its checksums file.
-- `secruna sync --dry-run --show` prints, as JSON, the requests the next sync would send, without sending them,
-  assuming Control returns the membership and policy bundle already held; a sync that receives a new one can send
-  more (a higher upload detail, or the records written on applying it).
-- `secruna guard hook` sends an approver-routed Ask of an enrolled device to Control's approvers and holds the call
-  for the rule's hold; before, every such Ask was answered as if the approvers were unreachable.
 - `secruna scan` reads installed Claude Code plugins under `$CLAUDE/plugins/` (manifest, `hooks/hooks.json`,
   `.mcp.json`, plugin skills, agents and commands) and shell scripts bundled with skills; SCN-108 reports plugin
   command hooks and inline manifest definitions, and SCN-701 reads the bundled scripts.
@@ -63,9 +86,46 @@ the precision table, the performance measurements and the known gaps.
   `release.yml` calls at a commit: the tag check, both builds, the signatures, a new build-provenance attestation
   step and the draft release run there. The identity in the verification commands of the README changes from
   `release.yml@refs/tags/<tag>` of this repository to `build-sign.yml@<commit>` of that repository, called by
-  `secruna/secruna`; the generators, the install matrix and both workflows no longer accept the old identity. Not
-  run yet: that repository does not exist and both new pins are placeholders, so no release can be made until the
-  owner creates it.
+  `secruna/secruna`; the generators, the install matrix and both workflows no longer accept the old identity. v0.1.2 is
+  the first release it signs.
+
+## [0.1.1] - 2026-12-09
+
+### Fixed
+
+- The archives and the CI installer carry the version of the pushed tag. The v0.1.0 run built its last release
+  candidate's version (`0.1.0-rc.13`), because a final tag sits on the same commit as that candidate, and its CI
+  installer looked for the signature at the candidate's tag.
+
+## [0.1.0] - 2026-12-08
+
+Scan v0.1. Tagged but not published: the release run failed after the tag, so these entries first shipped in
+0.1.1. The [v0.1.0 release notes](docs/release-notes/v0.1.0.md) hold the precision table, the performance
+measurements and the known gaps.
+
+### Added
+
+- `secruna scan`: reads agent, MCP and workflow configuration and reports risky settings with the 46 rules of the
+  Scan v0.1 catalogue, in table, Markdown, JSON and SARIF output.
+- `secruna rules list` and `secruna rules show` print the rule catalogue offline.
+- `secruna scan --deterministic` omits timestamps, host paths and `run.os`: a repository-scope JSON or SARIF result
+  is byte-identical on Linux, macOS and Windows. User- and all-scope results are byte-identical only on the same
+  operating system, because their not-assessed rows follow that system's discovery table. Without the flag the
+  result names the operating system in `run.os`.
+- Repository skeleton: the layout of tech-stack §3 (design notes, private), the pinned toolchain, the `make` gates,
+  the repository checks under `tools/repo-checks`, and workflow definitions.
+- `secruna guard status --limits` prints Guard's stated limits; `docs/public/guard-limits.md` carries the same text.
+- `secruna mcp serve`: the read-only tools `list_findings` (filters by severity, rule and path; paging) and
+  `explain_rule` (rule text from the embedded catalogue).
+- `make reproduce`: rebuilds a given version in a clean container and compares the result with its checksums file.
+- `secruna sync --dry-run --show` prints, as JSON, the requests the next sync would send, without sending them,
+  assuming Control returns the membership and policy bundle already held; a sync that receives a new one can send
+  more (a higher upload detail, or the records written on applying it).
+- `secruna guard hook` sends an approver-routed Ask of an enrolled device to Control's approvers and holds the call
+  for the rule's hold; before, every such Ask was answered as if the approvers were unreachable.
+
+### Security
+
 - Device sync keeps the previous verified bundle. The device client can record evaluation failures: after three
   consecutive `evaluator_panic` or `deadline_exceeded` failures under a bundle received less than 24 hours ago it
   switches back to that bundle, reports `runtime_failure` and does not accept the failing version again. The Guard
@@ -82,3 +142,10 @@ the precision table, the performance measurements and the known gaps.
   directory, or absolute elsewhere; the absolute forms stay in the local-only member. `secruna sync` withholds a
   record that still contains the home directory, the user name as a path segment, or the user name as a whole word
   in `cwd`, `repo.root` or `paths`; the user name inside a longer word or in an encoded form is not detected.
+
+[Unreleased]: https://github.com/Secruna/secruna/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/Secruna/secruna/compare/v0.1.3...v0.1.4
+[0.1.3]: https://github.com/Secruna/secruna/compare/v0.1.2...v0.1.3
+[0.1.2]: https://github.com/Secruna/secruna/compare/v0.1.1...v0.1.2
+[0.1.1]: https://github.com/Secruna/secruna/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/Secruna/secruna/releases/tag/v0.1.0

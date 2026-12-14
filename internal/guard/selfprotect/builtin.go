@@ -109,7 +109,7 @@ rules:
   - id: guard-uninstall
     when:
       kind: shell
-      program: [brew, npm, pnpm, yarn, bun, winget, pkill, killall, launchctl, systemctl, schtasks]
+      program: [brew, npm, pnpm, yarn, bun, winget, pkill, killall, launchctl, systemctl, schtasks, "{{config.program}}"]
       args_match:
         - "{uninstall,remove,rm,upgrade,reinstall,unlink} secruna"
         - "{uninstall,remove,rm,upgrade,reinstall,unlink} * secruna"
@@ -125,7 +125,7 @@ rules:
         - "{stop,disable,mask,kill} * *secruna-sync*"
     then: blocked
     final: true
-    reason: "Uninstalling, replacing or stopping Guard is done by a person, not by an agent."
+    reason: "Changing Secruna configuration or uninstalling, replacing or stopping Guard is done by a person, not by an agent."
   - id: unguarded-agent
     when:
       kind: shell
@@ -169,7 +169,7 @@ func Builtin(h Host) (*policy.Document, error) {
 	if perr != nil || aerr != nil {
 		return nil, fmt.Errorf("%w: the unguarded-agent list cannot be encoded", ErrProtected)
 	}
-	text := strings.NewReplacer("{{unguarded.programs}}", string(p), "{{unguarded.args}}", string(a)).Replace(builtinText)
+	text := strings.NewReplacer("{{unguarded.programs}}", string(p), "{{unguarded.args}}", string(a), "{{config.program}}", strings.ReplaceAll(configProgram, "\x00", `\u0000`)).Replace(builtinText)
 	doc, err := policy.Parse([]byte(text), policy.Options{File: "builtin", Layer: policy.LayerBuiltin})
 	if err != nil {
 		return nil, fmt.Errorf("%w: the built-in layer does not parse: %w", ErrProtected, err)
@@ -313,6 +313,13 @@ func markLogin(s *policy.Subject, segs []segment) {
 	sh := s.Action.Shell
 	aligned := len(segs) == len(sh.Segments)
 	for i, g := range segs {
+		if isConfigChange(g) {
+			if !aligned || len(s.Args) != len(segs) || len(s.Written) != len(segs) {
+				refuseShell(s)
+				return
+			}
+			markConfig(s, i)
+		}
 		_, exempt := readOnly(g)
 		exempt = exempt && !inChannelPackage(g)
 		words := loginWords(g)
@@ -327,6 +334,78 @@ func markLogin(s *policy.Subject, segs []segment) {
 			s.Args[i] = withGuardVerbs(g, s.Args[i])
 		}
 	}
+}
+
+// configProgram is the program word that markConfig gives a segment running secruna config
+// set|unset for the evaluation only. It contains "/", so builtin/guard-uninstall compares it
+// with the written program word. NUL cannot occur in an executable path, so a repository
+// script cannot collide with this evaluation-only marker. It is escaped in the YAML above.
+const configProgram = "secruna/\x00config"
+
+// markConfig maps segment i, which runs secruna config set|unset, onto builtin/guard-uninstall
+// (an agent must not turn scan uploads off or change Guard's log settings for the developer).
+// A rule's matchers are joined by AND, and the rule's program list does not hold secruna, whose
+// arguments its package patterns would otherwise match: the segment gets the written program
+// word configProgram and the argument word secruna, both used by the evaluation only (the
+// action and its logged record keep the program as written).
+func markConfig(s *policy.Subject, i int) {
+	s.Written[i] = configProgram
+	s.Args[i] = append(slices.Clip(s.Args[i]), "secruna")
+}
+
+// isConfigChange recognises the product binary and explicit package-runner targets.
+// A different subcommand ends the scan, so arguments of scan or config get do not match.
+func isConfigChange(g segment) bool {
+	name := strings.TrimSuffix(strings.ToLower(g.program), ".exe")
+	if name == "secruna" || inChannelPackage(g) {
+		return configChangeArgs(g.args)
+	}
+	switch name {
+	case "npx", "bunx", "npm", "pnpm", "yarn", "bun":
+		runner := name == "npx" || name == "bunx"
+		for i, word := range g.args {
+			if strings.HasPrefix(word, "-") {
+				continue
+			}
+			if !runner {
+				if word != "exec" && word != "dlx" && word != "x" {
+					return false
+				}
+				runner = true
+				continue
+			}
+			if word == "secruna" || strings.HasPrefix(word, "secruna@") || word == "@secruna/cli" || strings.HasPrefix(word, "@secruna/cli@") {
+				return configChangeArgs(g.args[i+1:])
+			}
+			return false
+		}
+	}
+	return false
+}
+
+// configChangeArgs allows an unknown option to consume one value before the subcommand.
+// Each option gets its own value slot; there is no fixed cap on prefix words.
+func configChangeArgs(args []string) bool {
+	optionValue, configWord := false, false
+	for i := 0; i < len(args); i++ {
+		w := strings.ToLower(args[i])
+		switch {
+		case w == "--home":
+			i++
+			optionValue = false
+		case strings.HasPrefix(w, "-"):
+			optionValue = w != "--" && !strings.Contains(w, "=")
+		case configWord:
+			return w == "set" || w == "unset"
+		case w == "config":
+			configWord = true
+		case optionValue:
+			optionValue = false
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // isLoginWord reports whether w is login or logout, in any case.

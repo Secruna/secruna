@@ -83,6 +83,47 @@
       "type": "string",
       "format": "date-time",
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+    },
+    "choices": {
+      "type": "object",
+      "description": "The answers to the secruna login steps after the browser confirmation, given on the terminal or by flag. The sync timer answer is sync_timer. Absent in a record written before the guided login.",
+      "required": [
+        "guard",
+        "guard_clients",
+        "scan_upload"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "guard": {
+          "enum": [
+            "applied",
+            "declined",
+            "failed",
+            "no_clients"
+          ],
+          "description": "Whether Guard was installed for guard_clients (--guard apply|skip)."
+        },
+        "guard_clients": {
+          "type": "array",
+          "maxItems": 3,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "claude-code",
+              "cursor",
+              "codex"
+            ]
+          },
+          "description": "The detected agent clients, or those of --guard-clients."
+        },
+        "scan_upload": {
+          "enum": [
+            "on",
+            "off"
+          ],
+          "description": "off when the person declined sending scan results (--no-scan-upload); login then wrote control.scan_upload: off."
+        }
+      }
     }
   }
 }

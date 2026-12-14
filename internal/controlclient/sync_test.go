@@ -6,6 +6,8 @@ package controlclient
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -90,6 +92,12 @@ func (c *eventsControl) RoundTrip(r *http.Request) (*http.Response, error) {
 	if c.answer != nil {
 		status, fault, store = c.answer(len(c.batches), b)
 	}
+	if status == 200 && fault == nil && !controlAccepts(body) {
+		// Control refuses the whole batch (control-plane.md §8 step 2, ee ingest.Validator).
+		seen.status = 400
+		c.batches = append(c.batches, seen)
+		return respond(400, map[string]string{"code": "events.invalid"})
+	}
 	seen.status = status
 	if store && status == 200 {
 		seen.accepted, seen.dup = c.store(b)
@@ -148,6 +156,29 @@ func (c *eventsControl) store(b EventUpload) (accepted, duplicates int) {
 		c.lastSeq, c.lastHash = e.seq, e.hash
 	}
 	return accepted, duplicates
+}
+
+// controlAccepts applies Control's checks to an event batch: the envelope's chain_id against the chain_id
+// pattern of event-v1 and every record against event-v1, as the ingest validator does, and every record id
+// decoded as ingest persists it (conventions §3: 128 bits, first digit 0-7). A batch that fails any is
+// refused whole with 400 events.invalid.
+func controlAccepts(body []byte) bool {
+	var b struct {
+		ChainID string            `json:"chain_id"`
+		Records []json.RawMessage `json:"records"`
+	}
+	if json.Unmarshal(body, &b) != nil || !eventlog.ValidChainID(b.ChainID) {
+		return false
+	}
+	for _, r := range b.Records {
+		var rec struct {
+			ID string `json:"id"`
+		}
+		if schema.Validate("event-v1", r) != nil || json.Unmarshal(r, &rec) != nil || !event.ValidID(rec.ID) {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *eventsControl) seen() []seenBatch {
@@ -775,5 +806,111 @@ func TestDeviceStateReport(t *testing.T) {
 	h.decision(now.Add(17*time.Minute), "", "interactive", "bypassPermissions", "")
 	if err := h.run("timer", now.Add(18*time.Minute)); err != nil || len(h.control.states) != 3 {
 		t.Errorf("after a change: %d reports, %v; want a new report", len(h.control.states), err)
+	}
+}
+
+// legacyLog writes the log secruna 0.1.0 to 0.1.2 left in a home: the CLI commands named the chain by the
+// 32 hex digits of SHA-256(home) (seq 1, a guard.applied in the field, carries it in its hashed part), the
+// hook by the UUIDv7 form of the same digest; the head names the chain the last writer used.
+func (h *uploadHome) legacyLog(ts time.Time, n int) string {
+	h.t.Helper()
+	sum := sha256.Sum256([]byte(h.home))
+	legacy := hex.EncodeToString(sum[:])[:32]
+	a, err := chain.NewAppender(chain.EventLog(), chain.GenesisLink())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	var last time.Time
+	for i := range n {
+		last = ts.Add(time.Duration(i) * time.Second)
+		env := h.env(last, "")
+		if i == 0 {
+			env.FirstOfFile, env.ChainID, env.OS = true, legacy, "darwin"
+		}
+		rec, err := event.NewError(env, schema.EventError{Code: "test.legacy"})
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		line, err := event.Seal(a, rec)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		buf.Write(append(line, '\n'))
+	}
+	file := ts.Format("2006-01-02") + ".jsonl"
+	head := mustJSON(h.t, map[string]any{"chain_id": legacy, "seq": a.Head().Seq, "hash": a.Head().Hash, "file": file, "offset_end": buf.Len(), "ts": last.Format(syncStamp)})
+	if os.WriteFile(filepath.Join(h.home, "events", file), buf.Bytes(), 0o600) != nil || os.WriteFile(filepath.Join(h.home, "state", "chain-head.json"), head, 0o600) != nil {
+		h.t.Fatal("write the legacy log")
+	}
+	return legacy
+}
+
+// TestUploadLegacyChainID (INC-20261213-enrol): a home whose log was written by secruna 0.1.2 completes its
+// first upload. The batch names the chain by the UUIDv7 form Control accepts, the one record whose hashed part
+// carries the old 32-hex chain_id is withheld as a skipped entry so the chain stays verifiable, and every
+// other record is accepted; before the fix Control answered 400 events.invalid to every batch.
+func TestUploadLegacyChainID(t *testing.T) {
+	h := newUploadHome(t, "")
+	lg, err := eventlog.Open(eventlog.Config{Home: h.home, ChainID: eventlog.HomeChainID(h.home), OS: "darwin", Version: "0.1.3", Now: func() time.Time { return h.now }, NewID: h.newID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.log = lg
+	h.legacyLog(epoch(), 3)
+	h.decision(epoch().Add(time.Minute), "", "interactive", "default", "")
+	h.configure = func(cfg *SyncConfig) { cfg.ChainID = "" } // the chain the head names, as secruna sync does
+	if err := h.run("manual", epoch().Add(time.Hour)); err != nil {
+		for i, s := range h.control.seen() {
+			t.Logf("batch %d: status %d, seq %d..%d, %d records, %d skipped", i, s.status, s.first, s.last, s.records, s.skip)
+		}
+		t.Fatalf("Sync: %v", err)
+	}
+	b := h.control.seen()
+	var sent struct {
+		ChainID string `json:"chain_id"`
+	}
+	if len(b) == 0 || json.Unmarshal(b[0].body, &sent) != nil || sent.ChainID != eventlog.HomeChainID(h.home) {
+		t.Fatalf("batch chain_id = %q, want %q", sent.ChainID, eventlog.HomeChainID(h.home))
+	}
+	c := h.control
+	if diff := cmp.Diff([]int64{2, 3, 4}, c.seqs); diff != "" {
+		t.Errorf("records Control stored (-want +got):\n%s", diff)
+	}
+	if c.breaks != 0 || h.uploaded() != 4 || b[0].skip != 1 {
+		t.Errorf("chain breaks %d, uploaded_through_seq %d, skipped %d; want 0, 4, 1", c.breaks, h.uploaded(), b[0].skip)
+	}
+}
+
+// TestUploadLegacyEventID (INC-20261213-enrol): a home whose log holds records written by secruna 0.1.0 to
+// 0.1.3, whose ids are 26 random characters, completes its upload. A record whose id Control refuses (first
+// digit above 7, so more than 128 bits) is withheld as a skipped entry, which keeps the chain verifiable; a
+// legacy id Control decodes is sent like any other; before the fix Control answered 400 events.invalid to every
+// batch, on every device.
+func TestUploadLegacyEventID(t *testing.T) {
+	h := newUploadHome(t, "")
+	ids := []string{"evt_th6xw0z1y465b0ssm33nkspkgr", "", "evt_zzzzzzzzzzzzzzzzzzzzzzzzzz", "evt_7e3k0yq5d8wzg1m4c2n6p9r0sb", ""}
+	for i, id := range ids {
+		rec, err := event.NewError(h.env(epoch().Add(time.Duration(i)*time.Second), ""), schema.EventError{Code: "test.legacy"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id != "" {
+			rec.ID = id // as 0.1.3 wrote it; the constructors refuse such an id now
+		}
+		h.appendRecord(rec)
+	}
+	if err := h.run("manual", epoch().Add(time.Hour)); err != nil {
+		for i, s := range h.control.seen() {
+			t.Logf("batch %d: status %d, seq %d..%d, %d records, %d skipped", i, s.status, s.first, s.last, s.records, s.skip)
+		}
+		t.Fatalf("Sync: %v", err)
+	}
+	c := h.control
+	if diff := cmp.Diff([]int64{2, 4, 5}, c.seqs); diff != "" {
+		t.Errorf("records Control stored (-want +got):\n%s", diff)
+	}
+	if b := c.seen(); c.breaks != 0 || h.uploaded() != 5 || len(b) == 0 || b[0].skip != 2 {
+		t.Errorf("chain breaks %d, uploaded_through_seq %d, batches %d; want 0, 5 and 2 skipped", c.breaks, h.uploaded(), len(b))
 	}
 }

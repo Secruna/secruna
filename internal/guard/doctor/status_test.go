@@ -95,7 +95,7 @@ func statusInstalls(t *testing.T, codexVerification string) statusFixture {
 
 	n := 0
 	newID := func() string { n++; return fmt.Sprintf("evt_%026d", n) }
-	log, err := eventlog.Open(eventlog.Config{Home: home, ChainID: strings.Repeat("c", 32), OS: "linux", Version: "0.1.0", Now: statusNow, NewID: newID})
+	log, err := eventlog.Open(eventlog.Config{Home: home, ChainID: eventlog.HomeChainID(home), OS: "linux", Version: "0.1.0", Now: statusNow, NewID: newID})
 	if err != nil {
 		t.Fatal(err)
 	}

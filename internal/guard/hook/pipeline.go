@@ -56,7 +56,7 @@ func pipeline(inv Invocation, env func(string) string, version string, timings *
 	defer cancel()
 	deadline := time.AfterFunc(LocalDeadline, cancel)
 	defer deadline.Stop()
-	in := pipelineInputs{failures: known, timings: timings, env: env, version: version, now: time.Now, newID: func() string { return "evt_" + randomID(16) }}
+	in := pipelineInputs{failures: known, timings: timings, env: env, version: version, now: time.Now, newID: eventlog.NewEventID}
 	in.approvals = approvals
 	in.extend = func(d time.Duration) { // the approver deadline moves the context and the watchdog together
 		deadline.Reset(d)
@@ -538,13 +538,8 @@ func decidingHint(compiled *policy.Compiled, ruleID string) string {
 	return ""
 }
 
-// chainID is the chain identifier of a home in the form event-v1 requires (UUID version 7
-// layout), derived from the digest of the home so that every hook process of it agrees.
-func chainID(home string) string {
-	d := []byte(conversationDigest(home))
-	d[12], d[16] = '7', "89ab"[strings.IndexByte("0123456789abcdef", d[16])&3]
-	return string(d[0:8]) + "-" + string(d[8:12]) + "-" + string(d[12:16]) + "-" + string(d[16:20]) + "-" + string(d[20:32])
-}
+// chainID is the chain identifier of a home, the one every writer of its log uses (eventlog.HomeChainID).
+func chainID(home string) string { return eventlog.HomeChainID(home) }
 
 func classifyAction(a *action.Action, paths action.PathContext, scopes *action.Scopes) policy.Subject {
 	s := policy.Subject{Action: a}

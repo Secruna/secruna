@@ -18,6 +18,9 @@ import (
 // write runs §11.1 step 7 for one file: byte-exact backup into backups, re-check of the original (re-planned at
 // most three times), temporary file, fsync, rename, directory fsync, re-read and validation.
 func (o *op) write(ctx context.Context, opt Options, backups string) error {
+	if err := o.validateData(ctx, o.next); err != nil {
+		return err
+	}
 	for attempt := 0; ; attempt++ {
 		if o.exists {
 			o.backup = filepath.Join(backups, sha256Hex(o.orig)[:12]+".orig")
@@ -72,7 +75,7 @@ func (o *op) write(ctx context.Context, opt Options, backups string) error {
 	if err == nil && rerr == nil && !bytes.Equal(got, o.next) {
 		err = errors.New("the file differs from the written bytes")
 	}
-	if err = firstErr(err, rerr, checkOwned(ctx, got, o.merged.Owned)); err != nil {
+	if err = firstErr(err, rerr, o.validateData(ctx, got)); err != nil {
 		return fmt.Errorf("directory fsync or validation after write: %w", err)
 	}
 	return nil

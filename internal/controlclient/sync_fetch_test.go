@@ -599,7 +599,9 @@ func TestSyncDeadline(t *testing.T) {
 	h := newSyncHome(t, v.KeySet, []byte(vs["BV-04"].Envelope), v.Envelope, "")
 	h.now = at(t, v.Now)
 	cfg := h.config("manual")
-	cfg.Deadline = 50 * time.Millisecond
+	// One second, not less: under a loaded -race run the local steps before the first request took longer than
+	// 50 ms, the context ended before the transport ran, and no deadline was seen.
+	cfg.Deadline = time.Second
 	var deadline time.Time
 	cfg.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
 		deadline, _ = r.Context().Deadline()
@@ -610,7 +612,7 @@ func TestSyncDeadline(t *testing.T) {
 	if err := Sync(t.Context(), cfg); err == nil {
 		t.Fatal("a run past its deadline reported success")
 	}
-	if deadline.IsZero() || deadline.Sub(start) > time.Second || time.Since(start) > 10*time.Second {
+	if deadline.IsZero() || deadline.Sub(start) > 2*time.Second || time.Since(start) > 10*time.Second {
 		t.Fatalf("deadline %v not applied", deadline.Sub(start))
 	}
 	if s := h.state(); s.Backoff.Failures != 1 || s.LastError == nil {

@@ -139,7 +139,7 @@ func TestExceptionFollowedAndLogged(t *testing.T) {
 	if d.Decision != "auto" || d.ExceptionID != x.ID {
 		t.Fatalf("decision %s, exception_id %q; want auto, %s", d.Decision, d.ExceptionID, x.ID)
 	}
-	env := event.Envelope{ID: "evt_" + strings.Repeat("0", 26), TS: f.clock.Now(), Version: "0.1.0"}
+	env := event.Envelope{ID: "evt_" + strings.Repeat("0", 25) + "1", TS: f.clock.Now(), Version: "0.1.0"}
 	call := event.Call{Client: "claude-code", NativeEvent: "PreToolUse", Kind: "net_fetch", SessionModeSource: "default"}
 	rec, err := event.NewDecision(env, call, d, event.Resolved{Resolution: "none"})
 	if err != nil || rec.ExceptionID != x.ID {
