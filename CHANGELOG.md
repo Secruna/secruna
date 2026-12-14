@@ -10,6 +10,10 @@ A user-visible change gets one line under "Unreleased"; a security-relevant chan
 
 ## [Unreleased]
 
+### Security
+
+- No security-relevant change since 0.1.4.
+
 ## [0.1.4] - 2026-12-14
 
 ### Fixed
