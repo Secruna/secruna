@@ -6,6 +6,8 @@ package definer_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,8 +52,15 @@ func fixture(t *testing.T, sql, allowlist string) (string, string) {
 	return migrations, list
 }
 
+// allow returns an allow-list that reviews auth.f with the hash of one definition: the statement text without its
+// semicolon and surrounding space.
+func allow(def string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(def), ";"))))
+
+	return "functions:\n  - name: auth.f\n    note: Maps one credential hash to its organisation.\n    sha256: [" + hex.EncodeToString(sum[:]) + "]\n"
+}
+
 const (
-	listed  = "functions:\n  - name: auth.f\n    note: Maps one credential hash to its organisation.\n"
 	pinned  = "CREATE FUNCTION auth.f() RETURNS int LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$ SELECT 1 $$;\n"
 	nothing = "functions: []\n"
 )
@@ -97,6 +106,8 @@ func TestFixtures(t *testing.T) {
 func TestViolations(t *testing.T) {
 	t.Parallel()
 
+	listed := allow(pinned)
+
 	for name, tc := range map[string]struct{ sql, allowlist, want string }{
 		"user path":        {strings.Replace(pinned, "public, pg_temp", `"$user", public, pg_temp`, 1), listed, "does not pin search_path"},
 		"pg_temp not last": {strings.Replace(pinned, "public, pg_temp", "pg_temp, public", 1), listed, "does not pin search_path"},
@@ -126,6 +137,12 @@ func TestViolations(t *testing.T) {
 		"set_config in body":  {strings.Replace(pinned, "SELECT 1", "SELECT set_config('search_path', 'public', true)", 1), listed, "search_path in a quoted body or dynamic SQL cannot be checked"},
 		"definer in pieces":   {pinned + "DO $$ BEGIN EXECUTE format('CREATE FUNCTION auth.h() RETURNS int LANGUAGE sql SECURITY %s AS $b$ SELECT 1 $b$', 'DEFINER'); END $$;\n", listed, "SECURITY DEFINER outside a CREATE FUNCTION header"},
 		"security concatened": {pinned + "DO $$ BEGIN EXECUTE 'CREATE FUNCTION auth.h() RETURNS int LANGUAGE sql SECURITY ' || 'DEF' || 'INER AS ''SELECT 1'''; END $$;\n", listed, "SECURITY DEFINER outside a CREATE FUNCTION header"},
+		// A SET clause inside a string-literal body is not the function's setting.
+		"path in literal body": {"CREATE FUNCTION auth.f() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SET search_path TO public, pg_temp';\n", listed, "does not pin search_path"},
+		// A listed name is reviewed per definition: a new body, a later replacement or no hash is not reviewed.
+		"changed body":   {strings.Replace(pinned, "SELECT 1", "SELECT 2", 1), listed, "auth.f: definition sha256 "},
+		"replaced later": {pinned + strings.Replace(pinned, "CREATE", "CREATE OR REPLACE", 1), listed, "is not reviewed in the allow-list"},
+		"no hash":        {pinned, "functions:\n  - name: auth.f\n    note: Maps one credential hash to its organisation.\n", "is not reviewed in the allow-list"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -152,7 +169,7 @@ func TestAccepted(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			if code, out := lint(t, sql, listed); code != kit.ExitClean {
+			if code, out := lint(t, sql, allow(strings.SplitN(sql, ";", 2)[0])); code != kit.ExitClean {
 				t.Fatalf("exit code = %d, want %d:\n%s", code, kit.ExitClean, out)
 			}
 		})
@@ -173,12 +190,15 @@ func lint(t *testing.T, sql, allowlist string) (int, string) {
 func TestCannotRun(t *testing.T) {
 	t.Parallel()
 
+	listed := allow(pinned)
+
 	for name, tc := range map[string]struct{ sql, allowlist string }{
 		"no note":            {pinned, "functions:\n  - name: auth.f\n"},
 		"short note":         {pinned, "functions:\n  - name: auth.f\n    note: ok\n"},
 		"unknown field":      {pinned, listed + "    reviewer: Alice\n"},
 		"duplicate entry":    {pinned, listed + "  - name: auth.f\n    note: Maps one credential hash to its organisation.\n"},
 		"unqualified entry":  {pinned, "functions:\n  - name: f\n    note: Maps one credential hash to its organisation.\n"},
+		"malformed hash":     {pinned, "functions:\n  - name: auth.f\n    note: Maps one credential hash to its organisation.\n    sha256: [ABC]\n"},
 		"not yaml":           {pinned, "functions: [\n"},
 		"empty allow-list":   {pinned, ""},
 		"unterminated body":  {"CREATE FUNCTION auth.f() RETURNS int LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1;\n", listed},
@@ -246,5 +266,52 @@ func TestDeterministicReport(t *testing.T) {
 	z, b, a := strings.Index(out, "auth.z"), strings.Index(out, "auth.b"), strings.Index(out, "auth.a")
 	if z < 0 || b < 0 || a < 0 || z > b || b > a {
 		t.Fatalf("report not in file and line order:\n%s", out)
+	}
+}
+
+// Every file under the migrations directory is read or reported: *.sql files in subdirectories are checked, and a
+// symbolic link, an upper-case .SQL file or a Go migration fails because the lint cannot check it. Other files
+// (a README) are not migrations.
+func TestMigrationLayout(t *testing.T) {
+	t.Parallel()
+
+	const cannot = ": not a regular *.sql migration; the lint cannot check it"
+
+	for name, tc := range map[string]struct {
+		file, content, want string
+		code                int
+	}{
+		"subdirectory": {"sub/00002_more.sql", strings.ReplaceAll(pinned, "auth.f", "auth.g"), "sub/00002_more.sql:1: auth.g: SECURITY DEFINER function is not in the allow-list", kit.ExitViolation},
+		"upper case":   {"00002_more.SQL", pinned, "00002_more.SQL" + cannot, kit.ExitViolation},
+		"go migration": {"00002_more.go", "package migrations\n", "00002_more.go" + cannot, kit.ExitViolation},
+		"symlink":      {"00002_more.sql", "", "00002_more.sql" + cannot, kit.ExitViolation},
+		"readme":       {"README.md", "Migrations.\n", "definer: 1 migrations, 1 SECURITY DEFINER functions, 0 problems", kit.ExitClean},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			migrations, list := fixture(t, pinned, allow(pinned))
+			path := filepath.Join(migrations, filepath.FromSlash(tc.file))
+
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			var err error
+			if name == "symlink" {
+				err = os.Symlink(filepath.Join(migrations, "00001_fixture.sql"), path)
+			} else {
+				err = os.WriteFile(path, []byte(tc.content), 0o600)
+			}
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			code, out := run(t, migrations, list)
+			if code != tc.code || !strings.Contains(out, tc.want) {
+				t.Fatalf("exit code = %d, want %d and %q:\n%s", code, tc.code, tc.want, out)
+			}
+		})
 	}
 }

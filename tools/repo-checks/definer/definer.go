@@ -6,10 +6,13 @@ package definer
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -34,7 +37,7 @@ const ident = `(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)`
 // patterns are compiled once per run; the package keeps no global state.
 type patterns struct {
 	create, alter, definer, alterRisk, path, anyPath, relation, comment, entry, schema *regexp.Regexp
-	security, invoker, quotedDefiner, quotedPath                                       *regexp.Regexp
+	security, invoker, quotedDefiner, quotedPath, digest                               *regexp.Regexp
 }
 
 func compile() patterns {
@@ -58,15 +61,17 @@ func compile() patterns {
 		comment:  regexp.MustCompile(`--[^\n]*`),
 		entry:    regexp.MustCompile(`^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$`),
 		schema:   regexp.MustCompile(`^[a-z_][a-z0-9_]*$`),
+		digest:   regexp.MustCompile(`^[0-9a-f]{64}$`),
 	}
 }
 
-// statement is one top-level SQL statement: code without comments, with each dollar-quoted body replaced by
-// $$ and each string literal by ”; the bodies and literals; the line of its first token.
+// statement is one top-level SQL statement: text without top-level comments (the reviewed definition); code, with
+// each dollar-quoted body replaced by $$; bare, also with each string literal replaced by ”; the bodies and
+// literals; the line of its first token.
 type statement struct {
-	line           int
-	code, bare     string
-	bodies, quoted []string
+	line             int
+	text, code, bare string
+	bodies, quoted   []string
 }
 
 type problem struct {
@@ -103,30 +108,52 @@ func Main(_ context.Context, args []string, stdout, stderr io.Writer) int {
 	return check(*dir, *list, allowed, stdout, stderr)
 }
 
-func check(dir, list string, allowed map[string]bool, stdout, stderr io.Writer) int {
+func check(dir, list string, allowed map[string]map[string]bool, stdout, stderr io.Writer) int {
 	out, errOut := kit.NewPrinter(stdout), kit.NewPrinter(stderr)
 	p := compile()
 
-	entries, err := os.ReadDir(dir)
+	var (
+		problems []problem
+		paths    []string
+	)
+
+	// Every *.sql file below dir is read; a file the lint cannot read as SQL but that may be a migration (a link,
+	// another file type, an upper-case .SQL, a Go migration) is a problem, not skipped.
+	info, err := os.Lstat(dir)
+	if err == nil && !info.IsDir() {
+		err = errors.New("not a directory")
+	}
+
+	if err == nil {
+		err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			ext := filepath.Ext(path)
+
+			switch {
+			case err != nil || d.IsDir():
+				return err
+			case d.Type().IsRegular() && ext == ".sql":
+				paths = append(paths, path)
+			case !d.Type().IsRegular() || strings.EqualFold(ext, ".sql") || ext == ".go":
+				problems = append(problems, problem{filepath.ToSlash(path), 0, "not a regular *.sql migration; the lint cannot check it"})
+			}
+
+			return nil
+		})
+	}
+
 	if err != nil {
 		errOut.Printf("definer: migrations %s cannot be read: the check did not run\n", filepath.ToSlash(dir))
 
 		return kit.ExitCannotRun
 	}
 
-	var problems []problem
-
 	used := map[string]bool{}
 	files, functions := 0, 0
 
-	for _, e := range entries {
-		if !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".sql") {
-			continue
-		}
+	for _, path := range paths {
+		name := filepath.ToSlash(path)
 
-		name := filepath.ToSlash(filepath.Join(dir, e.Name()))
-
-		data, err := readLimited(filepath.Join(dir, e.Name()), maxMigration)
+		data, err := readLimited(path, maxMigration)
 
 		var statements []statement
 		if err == nil {
@@ -176,7 +203,11 @@ func check(dir, list string, allowed map[string]bool, stdout, stderr io.Writer) 
 	sort.Strings(stale)
 
 	for _, pr := range problems {
-		out.Printf("%s:%d: %s (SEC-52)\n", pr.file, pr.line, pr.text)
+		if pr.line == 0 {
+			out.Printf("%s: %s (SEC-52)\n", pr.file, pr.text)
+		} else {
+			out.Printf("%s:%d: %s (SEC-52)\n", pr.file, pr.line, pr.text)
+		}
 	}
 
 	for _, fn := range stale {
@@ -196,7 +227,7 @@ func check(dir, list string, allowed map[string]bool, stdout, stderr io.Writer) 
 }
 
 // inspect returns whether s creates a SECURITY DEFINER function and the problems of s.
-func (p patterns) inspect(s statement, allowed, used map[string]bool) (int, []string) {
+func (p patterns) inspect(s statement, allowed map[string]map[string]bool, used map[string]bool) (int, []string) {
 	var texts []string
 
 	var definerText, pathText bool
@@ -238,18 +269,27 @@ func (p patterns) inspect(s statement, allowed, used map[string]bool) (int, []st
 	used[name] = true
 
 	// The last SET of a parameter wins, so exactly one SET search_path clause is accepted, in the plain form.
-	paths := p.path.FindAllStringSubmatch(s.code, -1)
+	// Matched on the text without literals, so that a SET clause inside a string-literal body does not count.
+	paths := p.path.FindAllStringSubmatch(s.bare, -1)
 	if len(paths) != 1 || len(p.anyPath.FindAllStringIndex(s.bare, -1)) != 1 || !p.pinned(paths[0][1]) {
 		texts = append(texts, name+": SECURITY DEFINER function does not pin search_path (SET search_path = <schemas>, pg_temp)")
 	}
 
-	if !allowed[name] {
-		text := name + ": SECURITY DEFINER function is not in the allow-list; add it with a reviewer note"
+	// A listed name is reviewed per definition: a new body, signature or result needs its own hash in the entry.
+	sum := sha256.Sum256([]byte(strings.TrimSpace(s.text)))
+	digest := hex.EncodeToString(sum[:])
+	hashes, listed := allowed[name]
+
+	switch {
+	case !listed:
+		text := name + ": SECURITY DEFINER function is not in the allow-list; add it with a reviewer note and sha256 " + digest
 		if objects := p.unqualified(s.bodies); len(objects) > 0 {
 			text += "; unqualified: " + strings.Join(objects, ", ")
 		}
 
 		texts = append(texts, text)
+	case !hashes[digest]:
+		texts = append(texts, name+": definition sha256 "+digest+" is not reviewed in the allow-list; review it and add the hash to the entry")
 	}
 
 	return 1, texts
@@ -329,7 +369,7 @@ func normalise(name string) string {
 	return strings.Join(parts, ".")
 }
 
-func readAllowlist(file string, p patterns) (map[string]bool, error) {
+func readAllowlist(file string, p patterns) (map[string]map[string]bool, error) {
 	data, err := readLimited(file, maxAllowlist)
 	if err != nil {
 		return nil, err
@@ -337,8 +377,9 @@ func readAllowlist(file string, p patterns) (map[string]bool, error) {
 
 	var doc struct {
 		Functions []struct {
-			Name string `yaml:"name"`
-			Note string `yaml:"note"`
+			Name   string   `yaml:"name"`
+			Note   string   `yaml:"note"`
+			SHA256 []string `yaml:"sha256"`
 		} `yaml:"functions"`
 	}
 
@@ -353,20 +394,28 @@ func readAllowlist(file string, p patterns) (map[string]bool, error) {
 		return nil, fmt.Errorf("more than %d entries", maxEntries)
 	}
 
-	out := make(map[string]bool, len(doc.Functions))
+	out := make(map[string]map[string]bool, len(doc.Functions))
 
 	for i, f := range doc.Functions {
 		note := strings.TrimSpace(f.Note)
 		switch {
 		case !p.entry.MatchString(f.Name):
 			return nil, fmt.Errorf("entry %d: name is not a lower-case schema-qualified function name", i+1)
-		case out[f.Name]:
+		case out[f.Name] != nil:
 			return nil, fmt.Errorf("entry %d: duplicate name", i+1)
 		case len(note) < minNote || len(note) > maxNote || strings.ContainsFunc(note, isControl):
 			return nil, fmt.Errorf("entry %d: reviewer note missing, shorter than %d or longer than %d characters", i+1, minNote, maxNote)
 		}
 
-		out[f.Name] = true
+		out[f.Name] = map[string]bool{}
+
+		for _, h := range f.SHA256 {
+			if !p.digest.MatchString(h) {
+				return nil, fmt.Errorf("entry %d: sha256 is not 64 lower-case hexadecimal digits", i+1)
+			}
+
+			out[f.Name][h] = true
+		}
 	}
 
 	return out, nil
@@ -400,25 +449,26 @@ func readLimited(file string, limit int64) ([]byte, error) {
 // identifiers and dollar quotes. An unterminated one is an error naming its line, never its text.
 func split(src string) ([]statement, error) {
 	var (
-		out        []statement
-		cur        statement
-		code, bare strings.Builder
+		out              []statement
+		cur              statement
+		text, code, bare strings.Builder
 	)
 
 	line := 1
 	flush := func() {
 		if strings.TrimSpace(bare.String()) != "" {
-			cur.code, cur.bare = code.String(), bare.String()
+			cur.text, cur.code, cur.bare = text.String(), code.String(), bare.String()
 			out = append(out, cur)
 		}
 
-		cur, code, bare = statement{}, strings.Builder{}, strings.Builder{}
+		cur, text, code, bare = statement{}, strings.Builder{}, strings.Builder{}, strings.Builder{}
 	}
-	emit := func(s, b string) {
+	emit := func(t, s, b string) {
 		if cur.line == 0 && strings.TrimSpace(b) != "" {
 			cur.line = line
 		}
 
+		text.WriteString(t)
 		code.WriteString(s)
 		bare.WriteString(b)
 	}
@@ -457,7 +507,7 @@ func split(src string) ([]statement, error) {
 			}
 
 			line += strings.Count(src[i:end], "\n")
-			emit(" ", " ")
+			emit(" ", " ", " ")
 			i = end
 		case c == '\'' || c == '"':
 			escapes := c == '\'' && i > 0 && (src[i-1] == 'e' || src[i-1] == 'E')
@@ -485,21 +535,21 @@ func split(src string) ([]statement, error) {
 				return nil, fmt.Errorf("line %d: unterminated quote", start)
 			}
 
-			text := src[i : end+1]
-			line += strings.Count(text, "\n")
+			lit := src[i : end+1]
+			line += strings.Count(lit, "\n")
 
 			if c == '"' {
-				emit(text, text)
+				emit(lit, lit, lit)
 			} else {
-				cur.quoted = append(cur.quoted, text)
-				emit(text, "''")
+				cur.quoted = append(cur.quoted, lit)
+				emit(lit, lit, "''")
 			}
 
 			i = end + 1
 		case c == '$' && (i == 0 || !isWord(src[i-1])):
 			tag := dollarTag(src[i:])
 			if tag == "" {
-				emit("$", "$")
+				emit("$", "$", "$")
 				i++
 
 				continue
@@ -513,7 +563,7 @@ func split(src string) ([]statement, error) {
 			body := src[i+len(tag) : i+len(tag)+end]
 			line += strings.Count(body, "\n")
 			cur.bodies = append(cur.bodies, body)
-			emit("$$", "$$")
+			emit(src[i:i+2*len(tag)+end], "$$", "$$")
 			i += 2*len(tag) + end
 		case c == ';':
 			flush()
@@ -523,7 +573,7 @@ func split(src string) ([]statement, error) {
 				line++
 			}
 
-			emit(string(c), string(c))
+			emit(string(c), string(c), string(c))
 			i++
 		}
 	}
