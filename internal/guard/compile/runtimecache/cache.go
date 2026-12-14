@@ -29,7 +29,9 @@ type ErrorEvent struct {
 	Type, Code, InputsDigest string
 }
 
-// Cache resolves local policy inputs and maintains guard-runtime §2.3's cache.
+// Cache resolves the policy inputs of the device and maintains guard-runtime §2.3's cache. The inputs are the
+// local files and the bundle and membership digests staged by sync after verification (held.go).
+// Cache hits read only those digests; misses read the staged documents with their recorded checksum.
 // Configuration is immutable during Lookup. Home and SystemPath are resolved by
 // the caller; an empty SystemPath means no system file on this device.
 // Builtin and Engine come from the binary, and Version must change when they do.
@@ -79,19 +81,25 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 			err = ErrCache
 		}
 	}()
-	in, err := c.inputs(ctx, repo)
-	if err != nil {
-		return result, err
-	}
-	result.InputsDigest = in.digest
 	idx, corrupt, err := c.loadIndex(ctx)
 	if err != nil {
 		return result, err
 	}
+	ref, err := c.heldRecorded(idx)
+	if err != nil {
+		return result, err
+	}
+	in, err := c.inputs(ctx, repo, ref)
+	if err != nil {
+		return result, err
+	}
+	result.InputsDigest = in.digest
 	if corrupt {
 		result.FailureKind = "compiled_cache_corrupt"
 	}
 	key := contextKey(repo)
+	contextChanged := idx.Contexts[key] != repo
+	idx.Contexts[key] = repo
 	for i, entry := range idx.Entries {
 		if entry.InputsDigest != in.digest {
 			continue
@@ -101,7 +109,7 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 			result.FailureKind = "compiled_cache_corrupt"
 			break
 		}
-		if i != len(idx.Entries)-1 || idx.LastGood[key] != entry.PolicyHash {
+		if contextChanged || i != len(idx.Entries)-1 || idx.LastGood[key] != entry.PolicyHash {
 			idx.Entries = append(append(idx.Entries[:i:i], idx.Entries[i+1:]...), entry)
 			idx.LastGood[key] = entry.PolicyHash
 			if err := c.saveIndex(ctx, idx); err != nil {
@@ -111,6 +119,10 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 		compiled.InputsDigest = in.digest
 		result.Policy, result.Hit = compiled, true
 		return result, nil
+	}
+	in.held, err = c.readHeld(ctx, ref)
+	if err != nil {
+		return result, err
 	}
 	compiled, compileErr := c.effective(in)
 	if err := ctx.Err(); err != nil {
@@ -139,29 +151,38 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 		}
 		return result, ErrPolicyInvalid
 	}
-	data, err := compiled.Encode()
-	if err != nil {
-		return result, ErrCache
-	}
-	// Refuse oversized or undecodable output before publishing it as last good.
-	if _, err := policy.Decode(data); err != nil {
-		return result, ErrCache
-	}
-	entry := cacheEntry{InputsDigest: in.digest, PolicyHash: compiled.PolicyHash, FileSHA256: policy.Digest(data), CompiledAt: compiled.CompiledAt}
-	if err := atomicWrite(ctx, c.policyPath(entry.PolicyHash), data); err != nil {
+	if err := c.store(ctx, &idx, compiled, in.digest, key); err != nil {
 		return result, err
-	}
-	removed := idx.insert(entry, key)
-	if err := c.saveIndex(ctx, idx); err != nil {
-		return result, err
-	}
-	for _, hash := range removed {
-		if err := os.Remove(c.policyPath(hash)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return result, fileError(err)
-		}
 	}
 	result.Policy = compiled
 	return result, nil
+}
+
+// store writes a compiled policy and its index entry as the last good policy of the context key, and removes
+// the policy files the index evicted.
+func (c *Cache) store(ctx context.Context, idx *cacheIndex, compiled *policy.Compiled, digest, key string) error {
+	data, err := compiled.Encode()
+	if err != nil {
+		return ErrCache
+	}
+	// Refuse oversized or undecodable output before publishing it as last good.
+	if _, err := policy.Decode(data); err != nil {
+		return ErrCache
+	}
+	entry := cacheEntry{InputsDigest: digest, PolicyHash: compiled.PolicyHash, FileSHA256: policy.Digest(data), CompiledAt: compiled.CompiledAt}
+	if err := atomicWrite(ctx, c.policyPath(entry.PolicyHash), data); err != nil {
+		return err
+	}
+	removed := idx.insert(entry, key)
+	if err := c.saveIndex(ctx, *idx); err != nil {
+		return err
+	}
+	for _, hash := range removed {
+		if err := os.Remove(c.policyPath(hash)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fileError(err)
+		}
+	}
+	return nil
 }
 
 // contextKey is the repository context key of last_good (guard-runtime §2.3 step 5).

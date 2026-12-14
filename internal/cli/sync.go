@@ -24,12 +24,17 @@ import (
 
 	"github.com/secruna/secruna/internal/controlclient"
 	"github.com/secruna/secruna/internal/guard/apply"
+	"github.com/secruna/secruna/internal/guard/compile/runtimecache"
 	"github.com/secruna/secruna/internal/guard/eventlog"
+	"github.com/secruna/secruna/internal/guard/hook"
 	"github.com/secruna/secruna/internal/guard/selfprotect"
 	"github.com/secruna/secruna/internal/platform/keychain"
+	"github.com/secruna/secruna/internal/platform/tty"
 	"github.com/secruna/secruna/pkg/event"
 	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/policy/bundle"
 	"github.com/secruna/secruna/pkg/schema"
+	"github.com/secruna/secruna/pkg/sign"
 )
 
 // syncDeps replaces the clock, the jitter, the device key and the transport of secruna sync in tests.
@@ -116,6 +121,20 @@ func runSync(ctx context.Context, home, reason string, _, stderr io.Writer, b Bu
 		return ExitUsage
 	}
 	err := controlclient.Sync(ctx, cfg)
+	// Publish the verified stage even after a transport failure: retained policy remains usable offline.
+	// A busy sync owns the writer; leave staging to it.
+	if !errors.Is(err, controlclient.ErrSyncBusy) {
+		held, perr := runtimeHeld(ctx, home, cfg.GuardVersion)
+		if perr == nil {
+			perr = hook.Precompile(ctx, home, cmp.Or(b.Version, "0.0.0-dev"), tty.System(nil, nil).Getenv, cfg.Now, held)
+		}
+		if perr != nil {
+			_, _ = io.WriteString(stderr, "secruna sync: the verified policy could not be staged for the hook\n")
+			if err == nil {
+				return ExitFindings
+			}
+		}
+	}
 	switch {
 	case err == nil || errors.Is(err, controlclient.ErrSyncBusy):
 		return ExitOK
@@ -246,4 +265,71 @@ func compileHeld(held controlclient.Held, home string) (*policy.Compiled, error)
 		return nil, fmt.Errorf("the effective policy cannot be compiled: %w", err)
 	}
 	return c, nil
+}
+
+// runtimeHeld verifies the retained envelopes before publishing the digest-only hook handoff (§2.3).
+// Expired retained membership still supplies teams (§14.5); fresh membership expiry is checked by Sync.
+func runtimeHeld(ctx context.Context, home, version string) (*runtimecache.Held, error) {
+	device, err := controlclient.ReadDevice(ctx, home)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := sign.LoadKeySet(device.Keyset)
+	if err != nil {
+		return nil, errors.New("sync: invalid pinned keys")
+	}
+	identity := bundle.Identity{OrgID: device.OrgID, DeviceID: device.DeviceID, GuardVersion: version, Builtin: mustBuiltin()}
+	h := &runtimecache.Held{}
+	for _, doc := range []struct{ name, typ string }{
+		{"membership.dsse.json", bundle.MembershipPayloadType}, {"bundle.dsse.json", bundle.BundlePayloadType},
+	} {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		path := filepath.Join(home, "control", doc.name)
+		info, err := os.Stat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() || info.Size() > 2<<20 {
+			return nil, errors.New("sync: held envelope unreadable or oversized")
+		}
+		f, err := os.Open(path) //nolint:gosec // G304: fixed retained envelope paths below the resolved home.
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, errors.New("sync: held envelope unreadable")
+		}
+		info, statErr := f.Stat()
+		if statErr != nil || !info.Mode().IsRegular() {
+			_ = f.Close()
+			return nil, errors.New("sync: held envelope is not a regular file")
+		}
+		raw, readErr := io.ReadAll(io.LimitReader(f, (2<<20)+1))
+		closeErr := f.Close()
+		if readErr != nil || closeErr != nil || len(raw) > 2<<20 {
+			return nil, errors.New("sync: held envelope unreadable or oversized")
+		}
+		res, rejection := bundle.Verify(raw, doc.typ, keys, nil, identity, time.Time{})
+		if rejection != "" {
+			return nil, errors.New("sync: held envelope not verified")
+		}
+		if res.Membership != nil {
+			h.Membership = policy.Digest(res.Payload)
+			for _, team := range res.Membership.Teams {
+				identity.TeamIDs = append(identity.TeamIDs, team.ID)
+			}
+		} else {
+			h.Bundle, h.Version, h.Mode = policy.Digest(res.Payload), int(res.Bundle.BundleVersion), policy.Mode(res.Stage.Mode)
+			h.Docs = []policy.Input{{Data: []byte(res.Stage.OrgPolicy.Content), File: res.Stage.OrgPolicy.ID, Layer: policy.LayerOrg}}
+			for _, d := range res.Stage.Overlays {
+				h.Docs = append(h.Docs, policy.Input{Data: []byte(d.Content), File: d.ID, Layer: policy.LayerTeam, Team: d.TeamName})
+			}
+		}
+	}
+	if h.Bundle == "" {
+		return nil, nil
+	}
+	return h, nil
 }

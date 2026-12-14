@@ -1,0 +1,262 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package runtimecache
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/policy/bundle"
+	"github.com/secruna/secruna/pkg/schema"
+	"github.com/secruna/secruna/pkg/sign"
+)
+
+const (
+	heldOrg    = "org_00000000000000000000000001"
+	heldDevice = "dev_00000000000000000000000001"
+	orgPolicy  = "version: 1\nname: acme\nmode: observe\nrules:\n  - {id: no-fetch, when: {kind: net_fetch}, then: blocked, reason: Org rule.}\n"
+)
+
+// heldCase is what one held-bundle fixture varies: the signing key, the organisation of the bundle, a byte
+// flipped after signing, and whether the device record is written.
+type heldCase struct {
+	seed     byte
+	org      string
+	tamper   bool
+	noDevice bool
+}
+
+// writeHeld enrols home (control/device.json pins the key of seed 1) and writes a signed bundle whose only stage
+// puts the organisation document in enforce, and a signed membership without teams.
+func writeHeld(tb testing.TB, home string, c heldCase) *Held {
+	tb.Helper()
+	pinned := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{1}, ed25519.SeedSize))
+	pub, _ := pinned.Public().(ed25519.PublicKey)
+	keyset := `{"schema":"secruna.keyset/v1","keys":[{"kid":"acme-bundle-1","alg":"ed25519","purpose":"bundle","public_key":"` +
+		base64.StdEncoding.EncodeToString(pub) + `","not_before":"2026-01-01T00:00:00.000Z","not_after":"2027-01-01T00:00:00.000Z"}]}`
+	signer, err := sign.NewEd25519Signer("acme-bundle-1", ed25519.NewKeyFromSeed(bytes.Repeat([]byte{cmpOr(c.seed, 1)}, ed25519.SeedSize)))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	seal := func(payloadType string, v any) []byte {
+		payload, err := json.Marshal(v)
+		if err != nil {
+			tb.Fatal(err)
+		}
+		env, err := sign.Seal(tb.Context(), signer, payloadType, payload)
+		if err != nil {
+			tb.Fatal(err)
+		}
+		return env
+	}
+	org := c.org
+	if org == "" {
+		org = heldOrg
+	}
+	b := seal(bundle.BundlePayloadType, &bundle.Bundle{
+		Schema: bundle.BundleSchema, OrgID: org, BundleVersion: 7, CreatedAt: "2026-11-25T10:00:00.000Z", PolicyLanguage: 1,
+		PublishedBy: "usr_00000000000000000000000001", ChangeComment: "Org deny rule.", MinGuardVersion: "0.1.0", ApproverGroups: []string{},
+		Documents: []bundle.Document{{ID: "pv_00000000000000000000000001", PolicyID: "pol_00000000000000000000000001", Kind: "org", Version: 1, SHA256: policy.Digest([]byte(orgPolicy)), Content: orgPolicy}},
+		Rollout:   []bundle.Stage{{Teams: bundle.Teams{All: true}, OrgPolicy: "pv_00000000000000000000000001", Overlays: map[string]string{}, Mode: "enforce"}},
+	})
+	if c.tamper {
+		// The payload is base64 inside the envelope: swap one character of it for another valid one.
+		i := bytes.Index(b, []byte(`"payload":"`)) + len(`"payload":"`) + 40
+		b[i] = map[bool]byte{true: 'B', false: 'A'}[b[i] == 'A']
+	}
+	m := seal(bundle.MembershipPayloadType, &bundle.Membership{
+		Schema: bundle.MembershipSchema, OrgID: heldOrg, DeviceID: heldDevice, UserID: "usr_00000000000000000000000001",
+		Settings: bundle.Settings{PolicyFetchIntervalS: 300, MaxUploadDetail: "minimal", MinGuardVersion: "0.1.0"},
+		Teams:    []bundle.Team{}, IssuedAt: "2026-11-25T10:00:00.000Z", ValidUntil: "2026-12-25T10:00:00.000Z", BundleVersion: 7,
+	})
+	files := map[string][]byte{"bundle.dsse.json": b, "membership.dsse.json": m}
+	if !c.noDevice {
+		files["device.json"] = []byte(`{"schema":"secruna.device/v1","device_id":"` + heldDevice + `","org_id":"` + heldOrg + `","keyset":` + keyset + `}`)
+	}
+	for name, data := range files {
+		writePolicy(tb, filepath.Join(home, "control", name), string(data))
+	}
+	keys, err := sign.LoadKeySet([]byte(keyset))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	identity := bundle.Identity{OrgID: heldOrg, DeviceID: heldDevice, GuardVersion: "0.1.0"}
+	br, rejection := bundle.Verify(b, bundle.BundlePayloadType, keys, nil, identity, time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC))
+	if rejection != "" || c.noDevice {
+		if !c.tamper && c.seed == 0 && c.org == "" && !c.noDevice {
+			tb.Fatalf("valid fixture rejected: %s", rejection)
+		}
+		return nil
+	}
+	mr, rejection := bundle.Verify(m, bundle.MembershipPayloadType, keys, nil, identity, time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC))
+	if rejection != "" {
+		tb.Fatal(rejection)
+	}
+	return &Held{
+		Bundle: policy.Digest(br.Payload), Membership: policy.Digest(mr.Payload), Version: 7, Mode: policy.ModeEnforce,
+		Docs: []policy.Input{{Data: []byte(orgPolicy), File: "pv_00000000000000000000000001", Layer: policy.LayerOrg}},
+	}
+}
+
+func cmpOr(a, b byte) byte {
+	if a != 0 {
+		return a
+	}
+	return b
+}
+
+// evaluate returns the decision and the rule of a net_fetch call under c.
+func evaluate(tb testing.TB, c *policy.Compiled) (policy.Decision, string) {
+	tb.Helper()
+	ctx := action.PathContext{OS: "linux", Home: "/home/alice"}
+	scopes, err := action.NewScopes(ctx, nil, nil)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	if err := c.Bind(policy.Sets{Builtin: scopes, Paths: ctx}); err != nil {
+		tb.Fatal(err)
+	}
+	r := c.Evaluate(policy.Subject{
+		Action: &action.Action{Kind: "net_fetch", Session: schema.Session{Mode: "interactive"}},
+		Now:    time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC),
+	})
+	return policy.Decision(r.Decision), r.RuleID
+}
+
+// TestHeldBundleDecides: the organisation document of the verified held bundle is a layer of the effective
+// policy and its digest is an input of the cache key (guard-runtime §2.3). The user layer alone asks; with the
+// held bundle the organisation rule blocks, in the stage mode, and the entry is cached under another digest.
+func TestHeldBundleDecides(t *testing.T) {
+	c, repo, _ := fixture(t)
+	writePolicy(t, filepath.Join(c.Home, "policy.yaml"), document("ask"))
+	local := lookup(t, c, repo)
+	if d, rule := evaluate(t, local.Policy); d != policy.DecisionAsk || rule != "user/fetch" {
+		t.Fatalf("without a bundle: %s by %s", d, rule)
+	}
+	verified := writeHeld(t, c.Home, heldCase{})
+	if err := c.Precompile(t.Context(), verified); err != nil {
+		t.Fatal(err)
+	}
+	held := lookup(t, c, repo)
+	if !held.Hit || held.InputsDigest == local.InputsDigest {
+		t.Fatalf("the held bundle is not an input of the cache key: %+v", held)
+	}
+	if d, rule := evaluate(t, held.Policy); d != policy.DecisionBlocked || rule != "org/no-fetch" {
+		t.Fatalf("with the held bundle: %s by %s, want blocked by org/no-fetch", d, rule)
+	}
+	if held.Policy.TopLayer != policy.LayerOrg || held.Policy.PolicyMode != policy.ModeEnforce {
+		t.Fatalf("top layer %q in mode %q, want org in the stage mode enforce", held.Policy.TopLayer, held.Policy.PolicyMode)
+	}
+	if again := lookup(t, c, repo); !again.Hit || again.InputsDigest != held.InputsDigest {
+		t.Fatalf("unchanged held bundle missed: %+v", again)
+	}
+}
+
+// TestHeldBundleUnverifiedFailsClosed: a held bundle that the pinned key set does not verify, that belongs to
+// another organisation, or that has no device record to verify it against, yields no policy at all; it never
+// falls back to the local layers alone.
+func TestHeldBundleUnverifiedFailsClosed(t *testing.T) {
+	for name, tc := range map[string]heldCase{
+		"payload changed after signing": {tamper: true},
+		"signed by an unpinned key":     {seed: 2},
+		"another organisation":          {org: "org_00000000000000000000000002"},
+		"no device record":              {noDevice: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, repo, _ := fixture(t)
+			writePolicy(t, filepath.Join(c.Home, "policy.yaml"), document("auto"))
+			verified := writeHeld(t, c.Home, tc)
+			if r, err := c.Lookup(t.Context(), repo); !errors.Is(err, ErrPolicyInvalid) || r.Policy != nil {
+				t.Fatalf("Lookup = %+v, %v; want no policy and ErrPolicyInvalid", r, err)
+			}
+			if err := c.Precompile(t.Context(), verified); !errors.Is(err, ErrPolicyInvalid) {
+				t.Fatalf("Precompile = %v, want ErrPolicyInvalid", err)
+			}
+		})
+	}
+}
+
+// TestPrecompile: after a sync wrote a new bundle, Precompile compiles the effective policy of every repository
+// context of last_good, so the next hook call is a cache hit that already carries the organisation layer.
+// Negative controls: unstaged documents yield no policy (TestHeldBundleUnverifiedFailsClosed).
+func TestPrecompile(t *testing.T) {
+	c, repo, _ := fixture(t)
+	local := Repository{Root: t.TempDir()}
+	writePolicy(t, filepath.Join(c.Home, "policy.yaml"), document("ask"))
+	lookup(t, c, repo)
+	lookup(t, c, local)
+	verified := writeHeld(t, c.Home, heldCase{})
+	if err := c.Precompile(t.Context(), verified); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []Repository{repo, local} {
+		got := lookup(t, c, r)
+		if d, rule := evaluate(t, got.Policy); !got.Hit || d != policy.DecisionBlocked || rule != "org/no-fetch" {
+			t.Fatalf("after Precompile: hit %t, %s by %s; want a hit blocked by org/no-fetch", got.Hit, d, rule)
+		}
+	}
+	// A home that never ran the hook has no context: nothing to compile, no error, no index written.
+	empty, _, _ := fixture(t)
+	if err := empty.Precompile(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(empty.Home, "state", "compiled", "index.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Precompile of an empty home wrote an index: %v", err)
+	}
+}
+
+// Corrupt staging must never be treated as an absent organisation policy.
+func TestHeldStageCorruption(t *testing.T) {
+	for _, damage := range []string{"missing", "changed", "oversized", "index"} {
+		t.Run(damage, func(t *testing.T) {
+			c, repo, _ := fixture(t)
+			h := writeHeld(t, c.Home, heldCase{})
+			if err := c.Precompile(t.Context(), h); err != nil {
+				t.Fatal(err)
+			}
+			// Change local input to force a miss and a read of the staged documents.
+			writePolicy(t, filepath.Join(c.Home, "policy.yaml"), document("auto"))
+			path := c.heldPath()
+			switch damage {
+			case "missing":
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			case "changed":
+				writePolicy(t, path, "{}")
+			case "oversized":
+				writePolicy(t, path, string(bytes.Repeat([]byte("x"), maxHeld+1)))
+			case "index":
+				writePolicy(t, filepath.Join(c.Home, "state", "compiled", "index.json"), "{}")
+			}
+			if r, err := c.Lookup(t.Context(), repo); err == nil || r.Policy != nil {
+				t.Fatalf("corrupt held stage yielded a policy: %v", err)
+			}
+		})
+	}
+}
+
+func TestPrecompileTrustedRepository(t *testing.T) {
+	c, repo, _ := fixture(t)
+	writePolicy(t, filepath.Join(repo.Root, ".secruna", "policy.yaml"), document("ask"))
+	c.Trusted = func(context.Context, Repository, string) (bool, error) { return true, nil }
+	lookup(t, c, repo)
+	h := writeHeld(t, c.Home, heldCase{})
+	if err := c.Precompile(t.Context(), h); err != nil {
+		t.Fatal(err)
+	}
+	if r := lookup(t, c, repo); !r.Hit {
+		t.Fatal("sync omitted the trusted repository input of a recorded remote context")
+	}
+}

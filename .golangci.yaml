@@ -189,6 +189,10 @@ linters:
             - github.com/yaronf/httpsign/
             - github.com/zalando/go-keyring$
             - github.com/zalando/go-keyring/
+            # go-keyring v0.2.8's D-Bus transport (v5.2.2, BSD-2-Clause), imported
+            # directly only by internal/platform/keychain.
+            - github.com/godbus/dbus/v5$
+            - github.com/godbus/dbus/v5/
             - github.com/modelcontextprotocol/go-sdk$
             - github.com/modelcontextprotocol/go-sdk/
             - github.com/google/uuid$

@@ -20,8 +20,8 @@ import (
 // This structure test belongs at tools/repo-checks/keychain_callers_test.go, a governance path; it sits here
 // until it is moved there.
 //
-// The device private key is loaded only by secruna sync, the approver path of the hook, doctor check 9 and logout
-// (guard-runtime §14.2, SEC-35). Load takes a purpose; each purpose is allowed only in the package that
+// The device private key is loaded only by secruna sync, the approver path of the hook, doctor check 9, logout and
+// an explicit secruna scan --upload (guard-runtime §14.2, §14.8, SEC-35). Load takes a purpose; each purpose is allowed only in the package that
 // implements that caller, and no other package may name keychain.Load at all.
 
 const (
@@ -38,6 +38,8 @@ func keychainCallers() map[string][]string {
 	return map[string][]string{
 		"internal/cli/sync.go":  {"PurposeSync"},
 		"internal/cli/login.go": {"PurposeSync", "PurposeLogout"},
+		// secruna scan --upload signs POST /v1/device/scans (guard-runtime §14.8); no other file may pass this purpose
+		"internal/cli/scan_upload.go": {"PurposeScanUpload"},
 		// check 9 of guard doctor (guard-runtime §13.2) signs the membership probe with the device key
 		"internal/cli/guard_doctor.go": {"PurposeDoctor"},
 		"internal/guard/doctor":        {"PurposeDoctor"},
@@ -242,6 +244,7 @@ func TestLoadCallersNegativeControl(t *testing.T) {
 		"internal/cli/sync.go":              file("cli", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}) }"),
 		"internal/cli/login.go":             file("cli", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}); kc.Load(nil, kc.PurposeLogout, kc.Options{}) }"),
 		"internal/cli/login_test.go":        file("cli", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}) }"),
+		"internal/cli/scan_upload.go":       file("cli", "func f() { kc.Load(nil, kc.PurposeScanUpload, kc.Options{}) }"),
 		"internal/guard/doctor/check.go":    file("doctor", "func f() { kc.Load(nil, kc.PurposeDoctor, kc.Options{}) }"),
 		"internal/guard/doctor/check9.go":   file("doctor", "func f() { kc.Load(nil, kc.PurposeDoctor, kc.Options{}) }"),
 		"internal/controlclient/ask.go":     file("controlclient", "func f() { kc.Load(nil, kc.PurposeApprover, kc.Options{}) }"),
@@ -257,20 +260,25 @@ func TestLoadCallersNegativeControl(t *testing.T) {
 		t.Fatalf("allowed callers reported: %v %v", got, err)
 	}
 	for name, fsys := range map[string]fstest.MapFS{
-		"hook package":    {"internal/guard/hook/ask.go": file("hook", "func f() { kc.Load(nil, kc.PurposeApprover, kc.Options{}) }")},
-		"hook import":     {"internal/guard/hook/ask.go": file("hook", "func f() { kc.Store(nil, kc.Options{}, nil) }")},
-		"hook test":       {"internal/guard/hook/x_test.go": file("hook", "func f() { kc.Delete(nil, kc.Options{}) }")},
-		"hook blank":      {"internal/guard/hook/x.go": {Data: []byte("package hook\n\nimport _ \"" + keychainImport + "\"\n")}},
-		"other cli file":  {"internal/cli/guard_explain.go": file("cli", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}) }")},
-		"other test file": {"internal/scan/x_test.go": file("scan", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}) }")},
-		"client sync":     {"internal/controlclient/ask.go": file("controlclient", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}) }")},
-		"sync logout":     {"internal/cli/sync.go": file("cli", "func f() { kc.Load(nil, kc.PurposeLogout, kc.Options{}) }")},
-		"other package":   {"internal/scan/x.go": file("scan", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}) }")},
-		"wrong purpose":   {"internal/guard/doctor/check.go": file("doctor", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}) }")},
-		"variable":        {"internal/cli/sync.go": file("cli", "func f(p kc.Purpose) { kc.Load(nil, p, kc.Options{}) }")},
-		"function value":  {"internal/scan/x.go": file("scan", "var g = kc.Load")},
-		"nested value":    {"internal/cli/sync.go": file("cli", "func f() { kc.Load(nil, kc.PurposeSync, h(kc.Load)) }")},
-		"missing purpose": {"internal/cli/sync.go": file("cli", "func f() { kc.Load() }")},
+		"hook package":     {"internal/guard/hook/ask.go": file("hook", "func f() { kc.Load(nil, kc.PurposeApprover, kc.Options{}) }")},
+		"hook import":      {"internal/guard/hook/ask.go": file("hook", "func f() { kc.Store(nil, kc.Options{}, nil) }")},
+		"hook test":        {"internal/guard/hook/x_test.go": file("hook", "func f() { kc.Delete(nil, kc.Options{}) }")},
+		"hook blank":       {"internal/guard/hook/x.go": {Data: []byte("package hook\n\nimport _ \"" + keychainImport + "\"\n")}},
+		"hook scan upload": {"internal/guard/hook/pipeline.go": file("hook", "func f() { kc.Load(nil, kc.PurposeScanUpload, kc.Options{}) }")},
+		"scan file upload": {"internal/cli/scan.go": file("cli", "func f() { kc.Load(nil, kc.PurposeScanUpload, kc.Options{}) }")},
+		"sync upload":      {"internal/cli/sync.go": file("cli", "func f() { kc.Load(nil, kc.PurposeScanUpload, kc.Options{}) }")},
+		"client upload":    {"internal/controlclient/scan.go": file("controlclient", "func f() { kc.Load(nil, kc.PurposeScanUpload, kc.Options{}) }")},
+		"upload as sync":   {"internal/cli/scan_upload.go": file("cli", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}) }")},
+		"other cli file":   {"internal/cli/guard_explain.go": file("cli", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}) }")},
+		"other test file":  {"internal/scan/x_test.go": file("scan", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}) }")},
+		"client sync":      {"internal/controlclient/ask.go": file("controlclient", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}) }")},
+		"sync logout":      {"internal/cli/sync.go": file("cli", "func f() { kc.Load(nil, kc.PurposeLogout, kc.Options{}) }")},
+		"other package":    {"internal/scan/x.go": file("scan", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}) }")},
+		"wrong purpose":    {"internal/guard/doctor/check.go": file("doctor", "func f() { kc.Load(nil, kc.PurposeSync, kc.Options{}) }")},
+		"variable":         {"internal/cli/sync.go": file("cli", "func f(p kc.Purpose) { kc.Load(nil, p, kc.Options{}) }")},
+		"function value":   {"internal/scan/x.go": file("scan", "var g = kc.Load")},
+		"nested value":     {"internal/cli/sync.go": file("cli", "func f() { kc.Load(nil, kc.PurposeSync, h(kc.Load)) }")},
+		"missing purpose":  {"internal/cli/sync.go": file("cli", "func f() { kc.Load() }")},
 		"default alias": {"internal/scan/y.go": {Data: []byte("package scan\n\nimport \"" + keychainImport +
 			"\"\n\nfunc f() { keychain.Load(nil, keychain.PurposeSync, keychain.Options{}) }\n")}},
 		"dot import": {"internal/cli/z.go": {Data: []byte("package cli\n\nimport . \"" + keychainImport +

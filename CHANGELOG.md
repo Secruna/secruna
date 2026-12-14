@@ -14,9 +14,14 @@ the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
+### Added
+
+- `secruna scan --upload` on an enrolled device signs the upload with the device key and sends it to Control; before, every upload failed with a warning. The key is read from the key store only when `--upload` is given. <!-- claim: CLM-device-scan-signing -->
+- On an enrolled device `secruna guard hook` decides with the organisation and team documents of the held policy bundle, in the mode of the device's rollout stage; before, it used the local layers only. The hook denies a call that matches an organisation deny rule of the held bundle while Control is unreachable. `secruna sync` verifies the retained envelopes before it records their payload digests for the hook, then compiles the effective policy for recorded repository contexts. An unstaged bundle yields no policy, and a cache miss refuses missing or corrupt staged documents. <!-- claim: CLM-hook-held-org --> <!-- claim: CLM-held-sync-stage --> <!-- claim: CLM-held-cache-refusal -->
+
 ### Security
 
-- No security-relevant change since 0.1.4.
+- Linux device keys use Secret Service over D-Bus. An unavailable service selects the file fallback. A reachable key service that refuses access returns an error and the file is neither written nor read. `SECRUNA_KEY_STORAGE=file` continues to force file storage. <!-- claim: CLM-linux-secret-service -->
 
 ## [0.1.4] - 2026-12-14
 

@@ -21,9 +21,11 @@ type cacheEntry struct {
 }
 
 type cacheIndex struct {
-	Entries  []cacheEntry      `json:"entries"` // oldest access first; no wall-clock ties
-	LastGood map[string]string `json:"last_good"`
-	Reported map[string]bool   `json:"reported"` // invalid inputs already logged, across processes
+	Contexts map[string]Repository `json:"contexts,omitempty"`
+	Held     *heldRef              `json:"held,omitempty"`
+	Entries  []cacheEntry          `json:"entries"` // oldest access first; no wall-clock ties
+	LastGood map[string]string     `json:"last_good"`
+	Reported map[string]bool       `json:"reported"` // invalid inputs already logged, across processes
 }
 
 func validDigest(s string) bool {
@@ -32,7 +34,7 @@ func validDigest(s string) bool {
 }
 
 func (c *Cache) loadIndex(ctx context.Context) (cacheIndex, bool, error) {
-	empty := cacheIndex{Entries: []cacheEntry{}, LastGood: map[string]string{}, Reported: map[string]bool{}}
+	empty := cacheIndex{Entries: []cacheEntry{}, LastGood: map[string]string{}, Reported: map[string]bool{}, Contexts: map[string]Repository{}}
 	data, present, err := readBounded(ctx, filepath.Join(c.Home, "state", "compiled", "index.json"), maxIndexBytes)
 	if err != nil {
 		return empty, false, err
@@ -41,8 +43,16 @@ func (c *Cache) loadIndex(ctx context.Context) (cacheIndex, bool, error) {
 		return empty, false, nil
 	}
 	var idx cacheIndex
-	if json.Unmarshal(data, &idx) != nil || idx.LastGood == nil || idx.Reported == nil || len(idx.Entries) > 64 {
+	if json.Unmarshal(data, &idx) != nil || idx.LastGood == nil || idx.Reported == nil || len(idx.Entries) > 64 || idx.Held != nil && !idx.Held.valid() {
 		return empty, true, nil
+	}
+	if idx.Contexts == nil {
+		idx.Contexts = map[string]Repository{}
+	}
+	for key, repo := range idx.Contexts {
+		if !filepath.IsAbs(repo.Root) || contextKey(repo) != key {
+			return empty, true, nil
+		}
 	}
 	seen := map[string]bool{}
 	for _, e := range idx.Entries {
@@ -93,6 +103,7 @@ func (idx *cacheIndex) insert(entry cacheEntry, key string) []string {
 			for context, hash := range idx.LastGood {
 				if hash == old.PolicyHash {
 					delete(idx.LastGood, context)
+					delete(idx.Contexts, context)
 				}
 			}
 		}

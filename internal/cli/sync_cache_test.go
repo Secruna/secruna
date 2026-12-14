@@ -1,0 +1,70 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/secruna/secruna/internal/controlclient"
+	"github.com/secruna/secruna/pkg/policy"
+)
+
+func TestSyncRuntimeHeldVerification(t *testing.T) {
+	keys, envelopes := syncVectorEnvelopes(t)
+	for _, id := range []string{"BV-01", "BV-12", "BV-13", "BV-14", "BV-18"} {
+		t.Run(id, func(t *testing.T) {
+			home := t.TempDir()
+			dev := loginDeviceFixture(t)
+			dev.Keyset, dev.OrgID, dev.DeviceID = keys, "org_01jcz8p4m2n6q8r0s2t4v6w8x0", "dev_01jd3m9x7k2q4w8e6r5t1y0v9z"
+			if err := controlclient.SaveDevice(t.Context(), home, dev); err != nil {
+				t.Fatal(err)
+			}
+			for name, data := range map[string][]byte{"bundle.dsse.json": envelopes[id], "membership.dsse.json": envelopes["BV-04"]} {
+				if len(data) == 0 {
+					t.Fatal("missing vector")
+				}
+				if err := os.WriteFile(filepath.Join(home, "control", name), data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			held, err := runtimeHeld(t.Context(), home, "0.1.0")
+			if id != "BV-01" {
+				if err == nil || held != nil {
+					t.Fatal("unverified bundle produced a runtime stage")
+				}
+				return
+			}
+			var b, m struct{ Payload []byte }
+			if json.Unmarshal(envelopes[id], &b) != nil || json.Unmarshal(envelopes["BV-04"], &m) != nil {
+				t.Fatal("bad vectors")
+			}
+			if err != nil || held == nil {
+				t.Fatalf("valid held bundle: %v", err)
+			}
+			if held.Bundle != policy.Digest(b.Payload) || held.Membership != policy.Digest(m.Payload) || held.Docs[0].Layer != policy.LayerOrg {
+				t.Fatal("verified payload digests or org layer were lost")
+			}
+		})
+	}
+}
+
+func TestSyncRuntimeHeldOversized(t *testing.T) {
+	keys, _ := syncVectorEnvelopes(t)
+	home := t.TempDir()
+	dev := loginDeviceFixture(t)
+	dev.Keyset = keys
+	if err := controlclient.SaveDevice(t.Context(), home, dev); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "control", "bundle.dsse.json"), bytes.Repeat([]byte("x"), (2<<20)+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := runtimeHeld(t.Context(), home, "0.1.0"); err == nil || held != nil {
+		t.Fatal("oversized envelope produced a runtime stage")
+	}
+}

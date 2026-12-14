@@ -185,6 +185,14 @@ func TestSyncCommandBundleStatus(t *testing.T) {
 	if code := runSync(t0, "login"); code != ExitOK {
 		t.Fatalf("first sync exit %d", code)
 	}
+	// The command, not just its verification helper, publishes the stage consumed by the hook.
+	var index struct {
+		Held struct{ Bundle, Membership string }
+	}
+	rawIndex, err := os.ReadFile(filepath.Join(home, "state", "compiled", "index.json"))
+	if err != nil || json.Unmarshal(rawIndex, &index) != nil || index.Held.Bundle == "" || index.Held.Membership == "" {
+		t.Fatalf("sync did not stage verified policy for the hook: %v", err)
+	}
 	first := policyOf(t0.Add(time.Minute)).Policy
 	if first.Source != "control" || first.BundleVersion == nil || *first.BundleVersion != 12 || first.BundleFetchedAt == nil || *first.BundleFetchedAt != "2026-11-22T15:00:00.000Z" {
 		t.Fatalf("status after the first bundle = %+v", first)

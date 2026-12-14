@@ -10,7 +10,9 @@ below with its network traffic traced and fails on a host that this table does n
 traffic. The organisation-mode row is checked by `TestOrganisationModeContactsOnlyTheConfiguredHost`, which runs
 the organisation-mode client in process against an API simulator; no traced run of the binary covers it. Login/logout caller
 refusals are traced; their Control requests are additionally recorded through an injected transport in
-`TestControlRequestRecording`. That test does not exercise an interactive browser or the OS keychain. The rows of
+`TestControlRequestRecording`. That test does not exercise an interactive browser or the OS keychain. On Linux the
+device key is stored in the Secret Service over the local D-Bus session bus; only when no Secret Service answers does
+it fall back to the file `$SECRUNA_HOME/control/device.key`. The rows of
 the component "`secruna` (Guard, not yet in help)" describe Guard commands that this build runs but does not yet list
 in its help; `ci / egress` discovers commands through the help, so no traced run covers these rows yet.
 

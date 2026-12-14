@@ -31,8 +31,8 @@ const (
 	StorageFile Storage = "file"
 )
 
-// Purpose names the caller that loads the private key. Only these four may (guard-runtime §14.2); the structure
-// test callers_test.go ties each to its package. The local decision path has no purpose.
+// Purpose names the caller that loads the private key. Only these five may (guard-runtime §14.2, §14.8); the
+// structure test callers_test.go ties each to its package. The local decision path has no purpose.
 type Purpose string
 
 // The callers allowed to load the private key.
@@ -41,6 +41,8 @@ const (
 	PurposeApprover Purpose = "approver"
 	PurposeDoctor   Purpose = "doctor"
 	PurposeLogout   Purpose = "logout"
+	// PurposeScanUpload is an explicit secruna scan --upload (guard-runtime §14.8); never the scan itself.
+	PurposeScanUpload Purpose = "scan_upload"
 )
 
 // ErrNotFound is returned by a Backend for an item that does not exist.
@@ -125,7 +127,8 @@ func (s *session) fallback() {
 		"the device key is kept in $SECRUNA_HOME/control/device.key (mode 0600)")
 }
 
-// Store saves the key in the operating-system store, or in the file when the store fails or the file is forced.
+// Store saves the key in the operating-system store, or in the file when fallback is permitted or forced.
+// Linux permits fallback only when the session bus or Secret Service is unavailable.
 func Store(ctx context.Context, o Options, key ed25519.PrivateKey) (Storage, error) {
 	s, err := open(o)
 	if err != nil {
@@ -138,6 +141,8 @@ func Store(ctx context.Context, o Options, key ed25519.PrivateKey) (Storage, err
 		value := base64.StdEncoding.EncodeToString(key.Seed())
 		if err := s.Backend.Set(ctx, Service, s.Account, value); err == nil {
 			return StorageOS, nil
+		} else if !s.mayFallback(err) {
+			return "", errors.New("keychain: operating-system store refused the write")
 		}
 		s.fallback()
 	}
@@ -147,11 +152,11 @@ func Store(ctx context.Context, o Options, key ed25519.PrivateKey) (Storage, err
 	return StorageFile, nil
 }
 
-// Load returns the key for one of the four allowed callers. An unknown purpose is refused before any store is read.
+// Load returns the key for one of the five allowed callers. An unknown purpose is refused before any store is read.
 // A value that is present but unusable is an error, never a reason to look elsewhere.
 func Load(ctx context.Context, purpose Purpose, o Options) (ed25519.PrivateKey, Storage, error) {
 	switch purpose {
-	case PurposeSync, PurposeApprover, PurposeDoctor, PurposeLogout:
+	case PurposeSync, PurposeApprover, PurposeDoctor, PurposeLogout, PurposeScanUpload:
 	default:
 		return nil, "", errors.New("keychain: the device key is not loaded for this caller")
 	}
@@ -167,6 +172,12 @@ func Load(ctx context.Context, purpose Purpose, o Options) (ed25519.PrivateKey, 
 				return nil, "", err
 			}
 			return key, StorageOS, nil
+		}
+		if !s.mayFallback(err) {
+			if errors.Is(err, ErrNotFound) {
+				return nil, "", ErrNoKey
+			}
+			return nil, "", errors.New("keychain: operating-system store refused the read")
 		}
 	}
 	key, err := readFile(s.Home)
@@ -208,4 +219,12 @@ func decodeSeed(value string) (ed25519.PrivateKey, error) {
 		return nil, errors.New("keychain: the keychain item is not an Ed25519 seed")
 	}
 	return ed25519.NewKeyFromSeed(seed), nil
+}
+
+// Backends may restrict fallback to confirmed unavailability. Other platforms retain their existing policy.
+func (s *session) mayFallback(err error) bool {
+	if b, ok := s.Backend.(interface{ fallbackAllowed(error) bool }); ok {
+		return b.fallbackAllowed(err)
+	}
+	return true
 }

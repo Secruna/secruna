@@ -11,8 +11,8 @@
 // with a one-line warning; SECRUNA_KEY_STORAGE=file forces the file. Store returns the key_storage value. Linux
 // Secret Service is not implemented in this build: Linux always uses the file.
 //
-// Load takes a Purpose: only secruna sync, the approver path of the hook, doctor check 9 and logout load the key,
-// never the local decision path. callers_test.go fails when another file calls Load or when internal/guard/hook
+// Load takes a Purpose: only secruna sync, the approver path of the hook, doctor check 9, logout and an explicit
+// secruna scan --upload load the key, never the local decision path and never a scan without --upload. callers_test.go fails when another file calls Load or when internal/guard/hook
 // imports this package.
 //
 // Stated limit: any process of the same operating-system user can read a keychain item that the security tool

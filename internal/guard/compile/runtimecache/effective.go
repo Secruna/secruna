@@ -19,20 +19,24 @@ import (
 // Repository carries the root and normalised remote already resolved by the caller.
 // An empty Remote uses <local>:<absolute root> as the last-good context key.
 type Repository struct {
-	Root   string
-	Remote string
+	Root   string `json:"root"`
+	Remote string `json:"remote"`
 }
 
 type localInputs struct {
 	docs   []policy.Input
+	held   *Held // nil without a held bundle
 	digest string
 }
 
-func (c *Cache) inputs(ctx context.Context, repo Repository) (localInputs, error) {
+func (c *Cache) inputs(ctx context.Context, repo Repository, ref *heldRef) (localInputs, error) {
 	var in localInputs
 	fields := map[string]string{
 		"bundle": "", "membership": "", "repo": "", "repo_remote": repo.Remote, "secruna": c.Version,
 		"system": "", "user": "", "user_exceptions": "",
+	}
+	if ref != nil {
+		fields["bundle"], fields["membership"] = ref.Bundle, ref.Membership
 	}
 	for _, file := range []struct {
 		key, path, name string
@@ -43,7 +47,7 @@ func (c *Cache) inputs(ctx context.Context, repo Repository) (localInputs, error
 		{"user", filepath.Join(c.Home, "policy.yaml"), "user-0-policy", policy.LayerUser},
 		{"user_exceptions", filepath.Join(c.Home, "exceptions.yaml"), "user-1-exceptions", policy.LayerUser},
 	} {
-		if file.path == "" || file.layer == policy.LayerRepo && c.Trusted == nil {
+		if file.path == "" || file.layer == policy.LayerRepo && (c.Trusted == nil || repo.Root == "") {
 			continue
 		}
 		data, present, err := readBounded(ctx, file.path, policy.MaxFileSize)
@@ -111,7 +115,7 @@ func (c *Cache) inputs(ctx context.Context, repo Repository) (localInputs, error
 }
 
 // effective implements policy-language C.6 using the policy engine's merge and
-// semantic checks. Logical file names keep paths out of diagnostics and order the
+// semantic checks. The documents of the held bundle take part in the stage mode. Logical file names keep paths out of diagnostics and order the
 // two user documents as policy, then exceptions, independently of their disk paths.
 //
 // The protected set of the device is the scope guard of the built-in document
@@ -126,15 +130,23 @@ func (c *Cache) effective(in localInputs) (*policy.Compiled, error) {
 	delete(builtin.Scopes, action.ScopeGuard)
 	sources := []policy.Source{{Doc: &builtin}}
 	digests := map[string]string{}
-	for _, input := range in.docs {
+	docs := in.docs
+	if in.held != nil {
+		docs = append(append([]policy.Input{}, in.held.Docs...), docs...)
+	}
+	for _, input := range docs {
 		doc, err := policy.Parse(input.Data, policy.Options{File: input.File, Layer: input.Layer})
 		if err != nil {
 			return nil, ErrPolicyInvalid
 		}
-		sources = append(sources, policy.Source{Doc: doc})
+		sources = append(sources, policy.Source{Doc: doc, Team: input.Team})
 		digests[input.File] = policy.Digest(input.Data)
 	}
-	e := policy.Merge(sources, policy.MergeOptions{RepoTrusted: true})
+	opt, version := policy.MergeOptions{RepoTrusted: true}, 0
+	if in.held != nil {
+		opt.StageMode, version = in.held.Mode, in.held.Version
+	}
+	e := policy.Merge(sources, opt)
 	for _, diagnostic := range policy.Check(e, policy.ValidateOptions{Today: c.Now().UTC().Format("2006-01-02")}) {
 		if strings.HasPrefix(diagnostic.Code, "POL-E") {
 			return nil, ErrPolicyInvalid
@@ -144,7 +156,7 @@ func (c *Cache) effective(in localInputs) (*policy.Compiled, error) {
 		e.Scopes[action.ScopeGuard] = slices.Clone(guard)
 	}
 	compiled, err := policy.Compile(e, policy.CompileOptions{
-		Engine: c.Engine, Digests: digests,
+		Engine: c.Engine, Digests: digests, BundleVersion: version,
 		InputsDigest: in.digest, CompiledAt: c.Now().UTC().Format("2006-01-02T15:04:05Z"), SecrunaVersion: c.Version, Downgrades: c.Downgrades,
 	})
 	if err != nil {

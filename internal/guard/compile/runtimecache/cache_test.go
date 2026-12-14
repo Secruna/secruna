@@ -312,7 +312,7 @@ func TestInputsDigest(t *testing.T) {
 	repo.Remote = "example.com/acme/<>&\u2028\x01\"\\\n"
 	data := document("blocked")
 	writePolicy(t, filepath.Join(c.Home, "policy.yaml"), data)
-	in, err := c.inputs(t.Context(), repo)
+	in, err := c.inputs(t.Context(), repo, nil)
 	want := `{"bundle":"","membership":"","repo":"","repo_remote":"example.com/acme/<>&` + "\u2028" + `\u0001\"\\\n","secruna":"0.1.0","system":"","user":"` + policy.Digest([]byte(data)) + `","user_exceptions":"","v":1}`
 	if err != nil || in.digest != policy.Digest([]byte(want)) {
 		t.Fatalf("JCS digest: %s, %v", in.digest, err)

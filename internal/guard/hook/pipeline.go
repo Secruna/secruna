@@ -276,7 +276,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		return failure(FailurePolicyInvalid)
 	}
 	cache := runtimecache.Cache{
-		Home: inv.Home, Version: in.version, Builtin: builtin, Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Now: now,
+		Home: inv.Home, Version: in.version, Builtin: builtin, Engine: engine(), Now: now,
 		Emit: func(ctx context.Context, e runtimecache.ErrorEvent) error {
 			rec, err := event.NewError(envelope(), schema.EventError{Code: e.Code})
 			if err != nil {

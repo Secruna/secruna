@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/secruna/secruna/internal/controlclient"
+	"github.com/secruna/secruna/internal/platform/keychain"
 	"github.com/secruna/secruna/internal/scan/report"
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/pkg/schema"
@@ -36,7 +37,7 @@ type uploadFlags struct {
 // addUploadFlags registers --upload and --upload-required on the scan command.
 func addUploadFlags(c *cobra.Command, uf *uploadFlags) {
 	f := c.Flags()
-	f.BoolVar(&uf.upload, "upload", false, "after every output is written, try to send the upload projection of the result to Control as the enrolled device; scan uploads cannot use the device key yet, so the upload fails with a warning")
+	f.BoolVar(&uf.upload, "upload", false, "after every output is written, send the upload projection of the result to Control, signed with the enrolled device's key; a failed upload is a warning")
 	f.BoolVar(&uf.required, "upload-required", false, "with --upload, exit 3 when the upload fails instead of warning")
 }
 
@@ -150,8 +151,8 @@ func (d deviceSender) SendScan(ctx context.Context, key string, body []byte) err
 	return err
 }
 
-// errNoScanKey: the device key is loaded only by secruna sync, the approver path, doctor and logout
-// (guard-runtime §14.2), and scan uploads are not yet one of them. The upload fails closed until they are.
+// errNoScanKey: the device key is loaded for a scan upload only when --upload was given (guard-runtime §14.2,
+// §14.8); a scan without it has no key and sends nothing.
 var errNoScanKey = errors.New("cli: the device key is not available to scan uploads")
 
 // uploadDeps are the clock, the randomness of the client scan id, the device key and the transport of a scan
@@ -164,13 +165,30 @@ type uploadDeps struct {
 }
 
 // newUploadRun builds the upload step of a run from the enrolment in home and the upload marks of the built-in
-// rules. The device key source is errNoScanKey, so a real upload fails closed until scan uploads may load the key.
+// rules. The device key is read from the key store when the request is signed, and only with --upload.
 func newUploadRun(ctx context.Context, uf uploadFlags, home string, b Build, all []*rules.Rule) uploadRun {
-	return deviceUploadRun(ctx, uf, home, b, all, uploadDeps{now: time.Now, rand: rand.Reader, key: noScanKey})
+	return deviceUploadRun(ctx, uf, home, b, all, uploadDeps{now: time.Now, rand: rand.Reader, key: scanUploadKey(uf, home)})
 }
 
-// noScanKey is the device key source of scan uploads: none yet (errNoScanKey).
-func noScanKey(context.Context) (ed25519.PrivateKey, error) { return nil, errNoScanKey }
+// scanUploadKey is the device key source of scan uploads. It loads the key of the enrolled device from the key
+// store each time a request is signed, and refuses with errNoScanKey unless --upload was given: neither the scan
+// nor any other command reaches the key through it. A missing or unreadable key fails the upload (fail closed).
+func scanUploadKey(uf uploadFlags, home string) func(context.Context) (ed25519.PrivateKey, error) {
+	return func(ctx context.Context) (ed25519.PrivateKey, error) {
+		if !uf.upload {
+			return nil, errNoScanKey
+		}
+
+		dev, err := controlclient.ReadDevice(ctx, home)
+		if err != nil {
+			return nil, err
+		}
+
+		key, _, err := keychain.Load(ctx, keychain.PurposeScanUpload, keychain.Options{Home: home, Account: dev.DeviceID, Warn: io.Discard})
+
+		return key, err
+	}
+}
 
 // deviceUploadRun is newUploadRun with its sources given. An enrolment the device client refuses leaves no
 // sender: the upload then fails closed.
