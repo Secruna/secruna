@@ -66,6 +66,7 @@ func TestGuardApplySystemScopeNeedsAdmin(t *testing.T) {
 // TestGuardApplySystemScopeInstall exercises the command through the system
 // transaction, including managed precedence (B.10) and the system manifest (B.11).
 func TestGuardApplySystemScopeInstall(t *testing.T) {
+	t.Logf("real effective uid=%d; real chown=%t", os.Geteuid(), os.Geteuid() == 0)
 	for _, discarded := range []bool{false, true} {
 		t.Run(fmt.Sprintf("discarded=%t", discarded), func(t *testing.T) {
 			dir, _ := guardHome(t, "enforce", "2.1.327")
@@ -200,9 +201,12 @@ func TestGuardApplyClientFloors(t *testing.T) {
 				if code != cli.ExitUsage || out != "" || !strings.Contains(errs, want) {
 					t.Errorf("user scope: exit %d, stdout %q, stderr %q; want exit 2 and %q", code, out, errs, want)
 				}
-				code, out, errs = guardApplySystem(t, dir, sysroot, 0, append([]string{"--scope", "system", "--emit-fragment", "--yes"}, extra...)...)
-				if code != cli.ExitUsage || out != "" || !strings.Contains(errs, want) {
-					t.Errorf("system scope: exit %d, stdout %q, stderr %q; want exit 2 and %q", code, out, errs, want)
+				for _, flags := range [][]string{{"--yes"}, {"--dry-run"}, {"--emit-fragment", "--yes"}, {"--emit-fragment", "--dry-run"}} {
+					args := append([]string{"--scope", "system"}, flags...)
+					code, out, errs = guardApplySystem(t, dir, sysroot, 0, append(args, extra...)...)
+					if code != cli.ExitUsage || out != "" || !strings.Contains(errs, want) {
+						t.Errorf("system scope %v: exit %d, stdout %q, stderr %q; want exit 2 and %q", flags, code, out, errs, want)
+					}
 				}
 				if diff := cmp.Diff(before, tree(t, dir)); diff != "" {
 					t.Errorf("a refused apply wrote (-before +after):\n%s", diff)

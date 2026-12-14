@@ -233,6 +233,9 @@ func System(ctx context.Context, sys SystemOptions, opt Options, plans []Install
 		if p.Scope != "system" {
 			return Result{}, fmt.Errorf("%w: %s: an install of scope %q in a system apply", ErrRefused, p.Client, p.Scope)
 		}
+		if err := checkFloor(p, opt.AllowFailOpen, opt.DryRun); err != nil {
+			return Result{}, err
+		}
 	}
 	// The registrations carry the system state root, never the home of root or of the account that ran sudo.
 	stateRoot := systemStateRoot(sys.Identity.GOOS)

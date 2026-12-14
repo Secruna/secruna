@@ -118,6 +118,18 @@ func TestRestrictHomeACLRefusesMissing(t *testing.T) {
 	}
 }
 
+// homeACLPlan exercises the transaction without the POSIX compiler paths in claudePlan.
+func homeACLPlan(f fixture) InstallPlan {
+	return InstallPlan{
+		Client: "claude-code", Scope: "user", Mode: "enforce",
+		ClientVersion: ClaudeFailClosedFloor, FailClosed: true,
+		Files: []FilePlan{{
+			Path: f.settings, Root: f.cfg, Format: "json", Strategy: "merge_json",
+			Elements: []Element{{Path: []string{"requiredMinimumVersion"}, Value: json.RawMessage(`"2.1.295"`)}},
+		}},
+	}
+}
+
 // TestApplyProtectsHomeACL checks the production call to restrictToUser, including
 // the lock and manifest created by Apply. Calling the helper directly cannot
 // detect removal of that call from the transaction.
@@ -129,15 +141,7 @@ func TestApplyProtectsHomeACL(t *testing.T) {
 	if err != nil || home.Dir != f.home {
 		t.Fatalf("home = %+v, %v; want %s", home, err, f.home)
 	}
-	plan := InstallPlan{
-		Client: "claude-code", Scope: "user", Mode: "enforce",
-		ClientVersion: ClaudeFailClosedFloor, FailClosed: true,
-		Files: []FilePlan{{
-			Path: f.settings, Root: f.cfg, Format: "json", Strategy: "merge_json",
-			Elements: []Element{{Path: []string{"requiredMinimumVersion"}, Value: json.RawMessage(`"2.1.295"`)}},
-		}},
-	}
-	result, err := Apply(t.Context(), f.options(), []InstallPlan{plan})
+	result, err := Apply(t.Context(), f.options(), []InstallPlan{homeACLPlan(f)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +165,7 @@ func TestApplyRefusesWhenACLFails(t *testing.T) {
 	opt := f.options()
 	var restricted string
 	opt.restrict = func(dir string) error { restricted = dir; return errors.New("injected SetNamedSecurityInfoW failure") }
-	_, err := Apply(t.Context(), opt, []InstallPlan{f.claudePlan(t, "enforce", "2.1.327")})
+	_, err := Apply(t.Context(), opt, []InstallPlan{homeACLPlan(f)})
 	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "home directory rights") {
 		t.Fatalf("err = %v, want a refusal naming the home directory rights", err)
 	}

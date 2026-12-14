@@ -165,9 +165,43 @@ func TestSystemScopeRefusedWithoutAdmin(t *testing.T) {
 	}
 }
 
+// TestSystemScopeClientFloor checks B.9 before either fragment emission or any
+// system directory creation, including when a later plan is below the floor.
+func TestSystemScopeClientFloor(t *testing.T) {
+	for _, mode := range []string{"observe", "enforce"} {
+		for _, allow := range []bool{false, true} {
+			for _, emit := range []bool{false, true} {
+				for _, dry := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s/allow=%t/emit=%t/dry=%t", mode, allow, emit, dry), func(t *testing.T) {
+						s := newSysFixture(t)
+						sys, opt := s.options(t, 0, nil)
+						sys.EmitFragment, opt.DryRun, opt.AllowFailOpen = emit, dry, allow
+						plan := s.systemPlan(t)
+						plan.Mode = mode
+						old := plan
+						old.ClientVersion = "2.1.270"
+						before := entries(t, s.root)
+						res, err := System(t.Context(), sys, opt, []InstallPlan{plan, old})
+						if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "upgrade Claude Code to 2.1.274 or later") {
+							t.Errorf("err = %v; want the upgrade refusal", err)
+						}
+						if res.Output != "" || len(res.Manifest) != 0 || res.Changed != 0 {
+							t.Error("refused apply returned output, a manifest or changed files")
+						}
+						if diff := cmp.Diff(before, entries(t, s.root)); diff != "" {
+							t.Errorf("refused apply created entries (-before +after):\n%s", diff)
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
 // TestSystemScopeRootInstall: run as root with SUDO_USER=dev, the system install writes /etc/secruna/applied.json
 // with mode 0644 (owned by root when the test runs as root) and the Guard home resolves to dev's home, not root's.
 func TestSystemScopeRootInstall(t *testing.T) {
+	t.Logf("real effective uid=%d; root ownership assertions active=%t", os.Geteuid(), os.Geteuid() == 0)
 	s := newSysFixture(t)
 	sys, opt := s.options(t, 0, nil)
 	plan := s.systemPlan(t)
@@ -531,7 +565,7 @@ func TestSystemScopeCodexPrecedence(t *testing.T) {
 	sys, opt := s.options(t, 0, map[string]string{"/etc/codex/managed_config.toml": "codex-managed_config.toml"})
 	sys.CodexTables = codexGuardTables()
 	plan := s.systemPlan(t)
-	plans := []InstallPlan{plan, {Client: "codex", Scope: "system"}}
+	plans := []InstallPlan{plan, {Client: "codex", Scope: "system", Mode: "enforce", ClientVersion: "0.171.0"}}
 	_, err := System(ctx, sys, opt, plans)
 	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "codex") || !strings.Contains(err.Error(), GapDiscarded) {
 		t.Fatalf("err = %v, want a codex %s refusal", err, GapDiscarded)
