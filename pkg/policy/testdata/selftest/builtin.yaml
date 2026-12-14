@@ -7,7 +7,8 @@ rules:
   - id: secrets-read
     when: { kind: [file_read, file_write, shell, mcp_call], path_any_in: secrets }
     then: blocked
-    reason: "Credential files are protected by Guard."
+    reason: "Credential files are off limits to agents."
+    agent_hint: "If the task needs a credential, ask the user to provide it through an environment variable."
     final: true
 
   - id: guard-files-write

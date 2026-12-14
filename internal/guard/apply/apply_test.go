@@ -117,6 +117,71 @@ func (f fixture) options() Options {
 
 func (f fixture) manifestPath() string { return filepath.Join(f.home, "state", "applied.json") }
 
+// TestApplyACLFailureLeavesNoState checks the ACL failure ordering on every OS.
+func TestApplyACLFailureLeavesNoState(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("existing-home=%t", existing), func(t *testing.T) {
+			f := newFixture(t)
+			if existing {
+				if err := os.Mkdir(f.home, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := entries(t, f.dir)
+			original := readFile(t, f.settings)
+			opt := f.options()
+			fault := errors.New("injected ACL failure")
+			opt.restrict = func(dir string) error {
+				if dir != f.home {
+					t.Errorf("restrict(%q), want %q", dir, f.home)
+				}
+				if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+					t.Fatalf("home must exist before restriction: %v", err)
+				}
+				if _, err := os.Stat(filepath.Join(dir, "state")); !errors.Is(err, fs.ErrNotExist) {
+					t.Error("state created before the home was restricted")
+				}
+				return fault
+			}
+			plan := InstallPlan{Client: "claude-code", Scope: "user", Mode: "enforce", ClientVersion: ClaudeFailClosedFloor}
+			_, err := Apply(t.Context(), opt, []InstallPlan{plan})
+			if !errors.Is(err, ErrRefused) || !errors.Is(err, fault) {
+				t.Fatalf("err = %v; want ACL refusal", err)
+			}
+			if diff := cmp.Diff(before, entries(t, f.dir)); diff != "" {
+				t.Errorf("ACL refusal changed entries (-before +after):\n%s", diff)
+			}
+			if !bytes.Equal(original, readFile(t, f.settings)) {
+				t.Error("ACL refusal changed the client file")
+			}
+		})
+	}
+}
+
+// A system install cannot suppress the user's ACL by sharing its transaction.
+func TestApplyRefusesMixedSystemScope(t *testing.T) {
+	f := newFixture(t)
+	userPlan := InstallPlan{
+		Client: "claude-code", Scope: "user", Mode: "enforce", ClientVersion: ClaudeFailClosedFloor,
+		Files: []FilePlan{{
+			Path: f.settings, Root: f.cfg, Format: "json", Strategy: "merge_json",
+			Elements: []Element{{Path: []string{"requiredMinimumVersion"}, Value: json.RawMessage(`"2.1.295"`)}},
+		}},
+	}
+	systemPlan := userPlan
+	systemPlan.Scope = "system"
+	before := fileState(t, f.dir)
+	for _, plans := range [][]InstallPlan{{userPlan, systemPlan}, {systemPlan, userPlan}} {
+		_, err := Apply(t.Context(), f.options(), plans)
+		if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "mixed system and user scopes") {
+			t.Errorf("mixed scopes: %v; want refusal before writing", err)
+		}
+		if diff := cmp.Diff(before, fileState(t, f.dir)); diff != "" {
+			t.Errorf("mixed scopes wrote files (-before +after):\n%s", diff)
+		}
+	}
+}
+
 // fileState is the content hash and mtime of every regular file under a directory.
 func fileState(t *testing.T, root string) map[string]string {
 	t.Helper()
@@ -188,7 +253,7 @@ func TestDryRunRedactsContext(t *testing.T) {
 	opt := f.options()
 	opt.DryRun = true
 	opt.Redact = func(s string) string { return strings.ReplaceAll(s, "secret-value-1", "[redacted]") }
-	res, err := Apply(context.Background(), opt, []InstallPlan{f.claudePlan(t, policy.ModeObserve, "")})
+	res, err := Apply(context.Background(), opt, []InstallPlan{f.claudePlan(t, policy.ModeObserve, "2.1.327")})
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
@@ -206,6 +271,7 @@ func TestRefusals(t *testing.T) {
 		failOpen  bool
 		content   string
 		wantError bool
+		upgrade   bool
 	}{
 		{name: "enforce below floor", mode: policy.ModeEnforce, version: "2.1.290", wantError: true},
 		{name: "enforce unknown version", mode: policy.ModeEnforce, version: "", wantError: true},
@@ -217,6 +283,11 @@ func TestRefusals(t *testing.T) {
 		{name: "enforce 2.1.3 below floor", mode: policy.ModeEnforce, version: "2.1.3", wantError: true},
 		{name: "enforce 2.1.1000 above floor", mode: policy.ModeEnforce, version: "2.1.1000"},
 		{name: "observe below floor", mode: policy.ModeObserve, version: "2.1.290"},
+		// Below the minimum to install of policy-language B.9 (2.1.274) every mode refuses, --allow-fail-open or not.
+		{name: "observe below install minimum", mode: policy.ModeObserve, version: "2.1.270", wantError: true, upgrade: true},
+		{name: "observe below install minimum fail open", mode: policy.ModeObserve, version: "2.1.270", failOpen: true, wantError: true, upgrade: true},
+		{name: "enforce below install minimum fail open", mode: policy.ModeEnforce, version: "2.1.270", failOpen: true, wantError: true, upgrade: true},
+		{name: "observe unknown version", mode: policy.ModeObserve, version: "", wantError: true},
 		{name: "unparsable target", mode: policy.ModeObserve, version: "2.1.327", content: "{\"hooks\": ", wantError: true},
 		{name: "duplicate member", mode: policy.ModeObserve, version: "2.1.327", content: "{\"a\": 1, \"a\": 2}", wantError: true},
 	} {
@@ -240,6 +311,9 @@ func TestRefusals(t *testing.T) {
 			if !errors.Is(err, ErrRefused) {
 				t.Fatalf("Apply error = %v, want ErrRefused", err)
 			}
+			if tc.upgrade && !strings.Contains(err.Error(), "upgrade Claude Code to 2.1.274 or later") {
+				t.Errorf("Apply error = %v, want the upgrade instruction", err)
+			}
 			after := fileState(t, f.dir)
 			delete(after, filepath.Join(f.home, "state", "apply.lock"))
 			for p := range after {
@@ -254,6 +328,42 @@ func TestRefusals(t *testing.T) {
 	}
 }
 
+// TestDryRunUnknownVersion: a dry run writes nothing, so a Claude Code of unknown version (not installed) does not
+// stop the preview, which says that the apply itself refuses; enforce without --allow-fail-open still refuses
+// (SEC-23). The apply itself refuses an unknown version in every mode (TestRefusals).
+func TestDryRunUnknownVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		mode     policy.Mode
+		failOpen bool
+		refused  bool
+	}{
+		{name: "observe", mode: policy.ModeObserve},
+		{name: "enforce fail open", mode: policy.ModeEnforce, failOpen: true},
+		{name: "enforce", mode: policy.ModeEnforce, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			before := fileState(t, f.dir)
+			opt := f.options()
+			opt.DryRun, opt.AllowFailOpen = true, tc.failOpen
+			res, err := Apply(context.Background(), opt, []InstallPlan{f.claudePlan(t, tc.mode, "")})
+			if tc.refused {
+				if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "cannot fail closed") {
+					t.Fatalf("Apply error = %v, want the fail-closed refusal", err)
+				}
+			} else if err != nil {
+				t.Fatalf("Apply: %v", err)
+			} else if !strings.Contains(res.Output, "version unknown") || !strings.Contains(res.Output, "2.1.274") {
+				t.Errorf("dry run lacks the unknown-version note:\n%s", res.Output)
+			}
+			if diff := cmp.Diff(before, fileState(t, f.dir)); diff != "" {
+				t.Fatalf("dry run wrote (-before +after):\n%s", diff)
+			}
+		})
+	}
+}
+
 // TestNotConfirmedWritesNothing: §11.1 step 6.
 func TestNotConfirmedWritesNothing(t *testing.T) {
 	f := newFixture(t)
@@ -261,7 +371,7 @@ func TestNotConfirmedWritesNothing(t *testing.T) {
 	opt := f.options()
 	var summary string
 	opt.Confirm = func(s string) bool { summary = s; return false }
-	if _, err := Apply(context.Background(), opt, []InstallPlan{f.claudePlan(t, policy.ModeObserve, "")}); !errors.Is(err, ErrNotConfirmed) {
+	if _, err := Apply(context.Background(), opt, []InstallPlan{f.claudePlan(t, policy.ModeObserve, "2.1.327")}); !errors.Is(err, ErrNotConfirmed) {
 		t.Fatalf("Apply error = %v, want ErrNotConfirmed", err)
 	}
 	if !strings.Contains(summary, f.settings) {

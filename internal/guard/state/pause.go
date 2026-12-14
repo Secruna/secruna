@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/secruna/secruna/internal/platform/fslock"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/secrets"
 )
@@ -143,10 +144,22 @@ func (s PauseStore) Active(ctx context.Context) (Pause, bool, error) {
 	return Pause{}, false, s.finish(ctx, p, p.Until, EndedByExpiry)
 }
 
-// finish removes the pause file and, when this process removed it, records the end and logs
-// guard.resumed; a process that lost the race to remove it logs nothing.
+// finish serialises completion across processes and rechecks the pause under the lock.
+// A reader of an already-ended pause logs nothing; an observed replacement is refused.
 func (s PauseStore) finish(ctx context.Context, p Pause, at time.Time, endedBy string) error {
 	if s.Log == nil {
+		return ErrPauseStore
+	}
+	lock, err := fslock.Acquire(ctx, s.path("pause.lock"), fslock.Options{})
+	if err != nil {
+		return ErrPauseStore
+	}
+	defer func() { _ = lock.Release() }()
+	current, present, err := s.read(ctx)
+	if err != nil || !present {
+		return err
+	}
+	if !current.StartedAt.Equal(p.StartedAt) || !current.Until.Equal(p.Until) || current.Reason != p.Reason {
 		return ErrPauseStore
 	}
 	if err := os.Remove(s.path("pause.json")); err != nil {

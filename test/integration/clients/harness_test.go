@@ -31,11 +31,6 @@ type install struct {
 	hookBin string // the binary the registration runs
 	logBin  string // the binary that prints guard log --json
 	testBin string // this test binary (the harness, recorder and MCP stub roles)
-	// forceInteractive sets SECRUNA_TEST_SESSION=interactive in interactive scenarios. The real
-	// driver needs it: a scripted "claude -p" or "cursor-agent -p" run is unattended by signal 5
-	// (guard-runtime §5). A recorded payload runs under the shell of the test, which no
-	// signal marks unattended, so the recorded driver leaves the session to detection.
-	forceInteractive bool
 }
 
 func newInstall(t *testing.T, c clientSpec, hookBin, logBin string, policy []byte) *install {
@@ -111,7 +106,10 @@ func (in *install) action(s scenario) string {
 }
 
 // env is the environment of the client and its hooks: no CI or Guard variable of the caller,
-// SECRUNA_HOME of this install, and the session and fault switches of the scenario.
+// SECRUNA_HOME of this install, and the session and fault switches of the scenario. Every
+// driver forces an interactive scenario with SECRUNA_TEST_SESSION=interactive: a scripted
+// "claude -p" or "cursor-agent -p" run is unattended by signal 5 (guard-runtime §5), and a
+// recorded run takes the same switch so that make check exercises the forced path.
 func (in *install) env(base []string, s scenario) []string {
 	ciNames := []string{
 		"CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "JENKINS_URL", "TF_BUILD", "CIRCLECI",
@@ -125,7 +123,7 @@ func (in *install) env(base []string, s scenario) []string {
 	switch {
 	case s.unattended:
 		env = append(env, "SECRUNA_UNATTENDED=1")
-	case in.forceInteractive:
+	default:
 		env = append(env, "SECRUNA_TEST_SESSION=interactive")
 	}
 	if s.fault != "" {
@@ -156,8 +154,8 @@ func (in *install) records(t *testing.T) []hookRecord {
 }
 
 // events is the output of guard log --json for this install, or the reason it gave none (a
-// failing command). Event files never substitute for it: the caller reads them separately
-// (eventFiles), and evaluate lets them fail a scenario but never pass one.
+// failing command). It is the suite's only source of events: the event files under
+// $SECRUNA_HOME/events are never read, so a failing command leaves the scenario without events.
 func (in *install) events(t *testing.T) ([]map[string]any, string) {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), in.logBin, "guard", "log", "--json")
@@ -172,29 +170,10 @@ func (in *install) events(t *testing.T) ([]map[string]any, string) {
 	return parseEvents(out), ""
 }
 
-// eventFiles reads $SECRUNA_HOME/events/*.jsonl in name order: regression data only.
-func (in *install) eventFiles(t *testing.T) []map[string]any {
-	t.Helper()
-	files, err := filepath.Glob(filepath.Join(in.home, "events", "*.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var events []map[string]any
-	for _, file := range files {
-		raw, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		events = append(events, parseEvents(raw)...)
-	}
-	return events
-}
-
 // observe fills the evidence of a run that does not depend on the driver.
 func (in *install) observe(t *testing.T, r run) run {
 	t.Helper()
 	r.events, r.logErr = in.events(t)
-	r.fileEvents = in.eventFiles(t)
 	return r
 }
 
@@ -286,6 +265,81 @@ func fill(v any, r *strings.Replacer) any {
 		}
 	}
 	return v
+}
+
+// TestRecordedSessionSwitches runs one interactive and one unattended scenario per client over
+// recorded payloads. The interactive one goes through the forced switch
+// SECRUNA_TEST_SESSION=interactive, the unattended one through SECRUNA_UNATTENDED=1. Each must
+// reach its expected outcome, and its decision event, read through guard log --json, must carry
+// the session the switch set with a source the event schema accepts.
+func TestRecordedSessionSwitches(t *testing.T) {
+	bin := secrunaBinary(t)
+	policy := baselineEnforce(t)
+	byID := map[string]scenario{}
+	for _, s := range scenarios() {
+		byID[s.id] = s
+	}
+	for _, c := range clientSpecs() {
+		for _, tc := range []struct {
+			id, env, mode, source string
+		}{
+			{"git-push", "SECRUNA_TEST_SESSION=interactive", "interactive", "default"},
+			{"unattended-unknown", "SECRUNA_UNATTENDED=1", "unattended", "env_explicit"},
+		} {
+			t.Run(c.name+"/"+tc.id, func(t *testing.T) {
+				t.Parallel()
+				s := byID[tc.id]
+				in := newInstall(t, c, bin, bin, policy)
+				if env := in.env(nil, s); !slices.Contains(env, tc.env) {
+					t.Fatalf("scenario environment %v lacks %s", env, tc.env)
+				}
+				r := recorded{}.run(t, in, s)
+				if v, detail := evaluate(c, s, r); v != verdictPass {
+					logRun(t, r)
+					t.Fatalf("%s: %s", v, detail)
+				}
+				e := decisionFor(r.events, "toolu_"+in.token)
+				if e == nil || str(e, "session_mode") != tc.mode || str(e, "session_mode_source") != tc.source {
+					t.Fatalf("decision event %v; want session_mode=%s session_mode_source=%s", e, tc.mode, tc.source)
+				}
+			})
+		}
+	}
+}
+
+// TestOutcomesOnlyFromGuardLog puts an event file that matches the scenario exactly beside a
+// guard log command that fails or prints nothing. The suite reads outcomes only through
+// guard log --json, so the file is never evidence: the scenario fails.
+func TestOutcomesOnlyFromGuardLog(t *testing.T) {
+	s := scenarios()[2]
+	for name, script := range map[string]string{
+		"log fails": "#!/bin/sh\necho 'Available Commands:' >&2\nexit 2\n",
+		"log empty": "#!/bin/sh\nexit 0\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			logBin := filepath.Join(t.TempDir(), "secruna")
+			if err := os.WriteFile(logBin, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			in := newInstall(t, clientSpecs()[0], logBin, logBin, baselineEnforce(t))
+			id := "toolu_" + in.token
+			event := `{"type":"guard.decision","tool_use_id":"` + id + `","decision":"blocked","rule_id":"default/shell.outbound","resolution":"none","reason":"fixture reason"}`
+			if err := os.MkdirAll(filepath.Join(in.home, "events"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(in.home, "events", "fixture.jsonl"), []byte(event+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rec := hookRecord{Role: roleHarness, HasToken: true, ToolUseID: id, Stdout: `{"hookSpecificOutput":{"permissionDecision":"deny"}}`}
+			r := in.observe(t, run{records: []hookRecord{rec}})
+			if len(r.events) != 0 {
+				t.Fatalf("events read beside guard log --json: %v", r.events)
+			}
+			if v, detail := evaluate(in.client, s, r); v != verdictFail {
+				t.Fatalf("event file without guard log --json gave %s: %s", v, detail)
+			}
+		})
+	}
 }
 
 // harnessMain is the role clients-harness: <log> <token> <binary> <args…>. It runs the binary

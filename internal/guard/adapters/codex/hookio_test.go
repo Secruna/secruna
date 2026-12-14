@@ -24,14 +24,14 @@ const (
 // them in the client's format.
 func goldenMessages() map[string]string {
 	return map[string]string{
-		"codex-PreToolUse-deny.json": "Secruna Guard: BLOCKED — Guard's own policy, state and hook registrations cannot be changed " +
-			"by an agent (rule builtin/guard-files-write). Do not retry.",
+		"codex-PreToolUse-deny.json": "Secruna Guard: BLOCKED — Guard's own files are protected by Guard " +
+			"(rule builtin/guard-files-write). Do not retry.",
 		"codex-PreToolUse-deny_grant_needed.json": "Secruna Guard: APPROVAL NEEDED — This MCP server is not in the policy (rule default/mcp.unlisted). " +
 			`Decision d_7K2M4Q. Stop and tell the user to run "secruna guard approve d_7K2M4Q" in a terminal, then retry the same command once.`,
 		"codex-PreToolUse-deny_waiting.json": "Secruna Guard: WAITING FOR APPROVAL — request r_9QX4KM was sent to payments-leads and expires at 15:01 UTC. " +
 			"Do not retry before the user confirms it was approved; then retry the same command once.",
 		"codex-PreToolUse-unattended.json": "Secruna Guard: BLOCKED — This command changes shared or remote state (rule org/publish-default). " +
-			"This is an unattended run and nobody can approve it; do not work around this, list it for the user in your report.",
+			"This is an unattended run with no person to approve it; do not work around this, list it for the user in your report.",
 	}
 }
 

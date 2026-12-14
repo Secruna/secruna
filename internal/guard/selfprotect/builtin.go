@@ -138,7 +138,8 @@ rules:
     when: {kind: [file_read, file_write, shell, mcp_call], path_any_in: secrets}
     then: blocked
     final: true
-    reason: "Credential files are protected by Guard."
+    reason: "Credential files are off limits to agents."
+    agent_hint: "If the task needs a credential, ask the user to provide it through an environment variable."
   - id: secrets-in-args
     when: {secrets_in_args: any}
     then: ask

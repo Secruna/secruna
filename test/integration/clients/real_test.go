@@ -69,7 +69,6 @@ func (d realClient) run(t *testing.T, in *install, s scenario) run {
 	if err != nil {
 		t.Fatalf("%s is not on PATH, so the real client cannot run: %v", d.program, err)
 	}
-	in.forceInteractive = true
 	d.prepare(t, in, s)
 	ctx, cancel := context.WithTimeout(t.Context(), realRunTimeout)
 	defer cancel()

@@ -5,8 +5,10 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -40,6 +42,46 @@ func TestGuardDoctorWithoutInstallExitsOne(t *testing.T) {
 		if !bytes.Contains(raw, []byte(want)) {
 			t.Errorf("no guard.error %s in the log", want)
 		}
+	}
+}
+
+// TestGuardDoctorReportsDroppedHome: guard doctor, run through the command tree, checks the
+// registrations of every file of the manifest against its state home and reports a Claude Code
+// registration whose --home argument was removed, with exit 1.
+func TestGuardDoctorReportsDroppedHome(t *testing.T) {
+	home, _ := statusInstalledHome(t)
+	t.Chdir(t.TempDir())
+	secrunaHome := filepath.Join(home, ".secruna")
+	manifest := filepath.Join(secrunaHome, "state", "applied.json")
+	var m map[string]any
+	raw, err := os.ReadFile(manifest)
+	if err != nil || json.Unmarshal(raw, &m) != nil {
+		t.Fatalf("manifest: %v", err)
+	}
+	m["state_home"] = secrunaHome
+	if raw, err = json.Marshal(m); err != nil {
+		t.Fatal(err)
+	}
+	statusWrite(t, manifest, raw)
+	homeLine := regexp.MustCompile(`(?m)^(ok|fail)\s+claude-code\s+registration_home\s+(.*)$`)
+	_, out, _ := runTree(t, "guard", "doctor")
+	if got := homeLine.FindStringSubmatch(out); got == nil || got[1] != "ok" {
+		t.Fatalf("intact registrations: home line %q:\n%s", got, out)
+	}
+	settings := filepath.Join(home, ".claude", "settings.json")
+	raw, err = os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropped := strings.ReplaceAll(string(raw), " --home '"+secrunaHome+"'", "")
+	if dropped == string(raw) {
+		t.Fatal("the fixture registration carries no --home")
+	}
+	statusWrite(t, settings, []byte(dropped))
+	code, out, _ := runTree(t, "guard", "doctor")
+	got := homeLine.FindStringSubmatch(out)
+	if code != ExitFindings || got == nil || got[1] != "fail" || got[2] != "registration tampered: "+doctor.FindingHookWithoutHome {
+		t.Fatalf("exit %d, home line %q; want exit 1 and %s:\n%s", code, got, doctor.FindingHookWithoutHome, out)
 	}
 }
 

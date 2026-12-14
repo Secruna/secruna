@@ -641,3 +641,25 @@ func TestGuardUnknownMember(t *testing.T) {
 		})
 	}
 }
+
+// TestDecisionAgentHint: secruna.decision/v1 carries the deciding rule's agent_hint
+// (guard-runtime §3.2): one string of 1 to 200 characters; anything else is rejected.
+func TestDecisionAgentHint(t *testing.T) {
+	t.Parallel()
+
+	doc := readFile(t, policyExamplesDir+"/decision-auto-default.json")
+	for _, tc := range []struct {
+		hint any
+		ok   bool
+	}{
+		{"If the task needs a credential, ask the user to provide it through an environment variable.", true},
+		{strings.Repeat("x", 200), true},
+		{strings.Repeat("x", 201), false},
+		{"", false},
+		{7, false},
+	} {
+		if err := Validate(DecisionV1, withMember(t, doc, "agent_hint", tc.hint)); (err == nil) != tc.ok {
+			t.Errorf("agent_hint %v: Validate = %v, want valid = %v", tc.hint, err, tc.ok)
+		}
+	}
+}

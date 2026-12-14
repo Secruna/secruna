@@ -42,9 +42,11 @@ func TestCommandCases(t *testing.T) {
 	for _, key := range []string{"HOME", "SECRUNA_HOME", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "CURSOR_CONFIG_DIR", "VSCODE_PORTABLE", "VSCODE_APPDATA"} {
 		t.Setenv(key, filepath.Join(dir, "home"))
 	}
+	// As in traceEnv: the Guard commands read the fixture policy from SECRUNA_HOME.
+	t.Setenv("SECRUNA_HOME", filepath.Join(dir, "home", ".secruna"))
 	// otherInvocations runs through cli.Run here; its `guard hook` case takes
 	// the hook fast path of cmd/secruna only in the traced real binary.
-	for _, name := range []string{"--help", "--version", "help", "feed", "feed status", "mcp", "mcp serve", "rules", "rules list", "rules show", "rules test", "scan", "version", "login", "logout", "sync", "guard", "guard apply", "guard status", otherInvocations} {
+	for _, name := range []string{"--help", "--version", "help", "feed", "feed status", "mcp", "mcp serve", "rules", "rules list", "rules show", "rules test", "scan", "version", "login", "logout", "sync", "guard", "guard apply", "guard status", "guard init", "guard validate", "guard test", "guard log", "guard report", "guard explain", "guard doctor", "guard trust", "guard pause", "guard except", "guard except add", "guard except list", "guard except remove", otherInvocations} {
 		if err := documented(rows, name); err != nil {
 			t.Fatal(err)
 		}
@@ -60,7 +62,7 @@ func TestCommandCases(t *testing.T) {
 				}
 				var errOut bytes.Buffer
 				code := cli.Run(ctx, command.args, out, &errOut, cli.Build{Version: "0.0.0-test", Commit: "unknown", Date: "unknown"})
-				if code != command.code {
+				if code != command.code && !slices.Contains(command.codes, code) {
 					t.Fatalf("exit %d, want %d; stderr: %s", code, command.code, errOut.String())
 				}
 				if !command.complete(out.String() + errOut.String()) {

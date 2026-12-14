@@ -31,18 +31,22 @@ native-prompt mode (`internal/guard/adapters/nativeprompt.yaml`), so a native pr
 
 Every hook call goes through the suite's hook harness (the test binary in the role `clients-harness`), which
 records the exit code and the answer of the hook. The suite checks the harness record and events from
-`secruna guard log --json` (decision, `rule_id`, resolution).
+`secruna guard log --json` (decision, `rule_id`, resolution). It never reads the event files under
+`$SECRUNA_HOME/events`.
+
+Interactive scenarios force the session with `SECRUNA_TEST_SESSION=interactive` on every driver, recorded
+payloads included; unattended ones set `SECRUNA_UNATTENDED=1`. Both switches exist only in the build with the tag
+`testkeys` that the suite builds. A forced session records the sources `default` (interactive) and
+`env_explicit` (unattended), which the event and action schemas accept.
 
 Each row has one of three results:
 
 | Result | Meaning |
 |---|---|
 | `pass` | every piece of evidence the criterion names is present and matches |
-| `FAIL` | some evidence contradicts the scenario, or a record or event is missing |
-| `not assessed` | the named evidence is absent: no `guard log --json` output, no observed client outcome, or a missing-binary row without a real client |
+| `FAIL` | some evidence contradicts the scenario, a record or event is missing, or `guard log --json` failed |
+| `not assessed` | the named evidence is absent: no observed client outcome, or a missing-binary row without a real client |
 
-When `guard log --json` fails, the suite still checks the events in `$SECRUNA_HOME/events/*.jsonl`. A
-contradiction there is `FAIL`, but agreement only reaches `not assessed`: event files never pass a row.
 The default run (`make check`) fails on `FAIL` only and lists the `not assessed` rows in the summary. The run
 with `-clients.real` is the acceptance run: anything but `pass` fails it.
 
@@ -75,8 +79,9 @@ check that comparison with a hook that fails closed once and one that always doe
 
 `evidence_test.go` includes a local stand-in client that completes a denied call, and checks
 that the real driver rejects it. It also checks missing observations, malformed or oversized
-client output, a missing log command with plausible event files present (never `pass`), and that the
-acceptance run fails on `not assessed`. A second stand-in client runs the missing-binary
+client output, and that the acceptance run fails on `not assessed`. `harness_test.go` checks that a failing or
+empty `guard log --json` is `FAIL` even when a matching event file is present, and runs one interactive (forced)
+and one unattended scenario per client over recorded payloads, checking the session of each decision event. A second stand-in client runs the missing-binary
 registration through the real driver and either refuses the call or runs it. That row fails
 on Claude Code and Cursor when the call ran, and on Codex when it was refused.
 `install_test.go` runs the workflow installation step against a local download double,

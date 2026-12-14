@@ -5,6 +5,7 @@ package hook
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/secruna/secruna/pkg/schema"
 	"github.com/secruna/secruna/pkg/sign/keysets"
 )
 
@@ -350,8 +352,8 @@ func TestSessionTestSwitch(t *testing.T) {
 
 	wantDown, wantUp := unattended(SourceEnvCI), interactive()
 	if keysets.TestKeys {
-		wantDown = Session{ModeInteractive, ModeSource("test_override")}
-		wantUp = unattended(ModeSource("test_override"))
+		wantDown = Session{ModeInteractive, SourceDefault}
+		wantUp = unattended(SourceEnvExplicit)
 	}
 
 	if forcedDown != wantDown {
@@ -399,8 +401,8 @@ func TestSessionOverrideBehavior(t *testing.T) {
 		want  Session
 		ok    bool
 	}{
-		{"interactive", Session{ModeInteractive, ModeSource("test_override")}, true},
-		{"unattended", unattended(ModeSource("test_override")), true},
+		{"interactive", Session{ModeInteractive, SourceDefault}, true},
+		{"unattended", unattended(SourceEnvExplicit), true},
 		{"", Session{}, false},
 		{"sometimes", Session{}, false},
 	} {
@@ -411,6 +413,87 @@ func TestSessionOverrideBehavior(t *testing.T) {
 				t.Errorf("override = %+v, %v; want %+v, %v", got, ok, tc.want, tc.ok)
 			}
 		})
+	}
+}
+
+// TestSessionOverrideSourceInSchemas: a forced session records a mode and a source that the
+// event schema (session_mode, session_mode_source) and the action schema (session.mode,
+// session.mode_source) accept. A source outside them makes every forced call an internal error
+// that logs nothing.
+func TestSessionOverrideSourceInSchemas(t *testing.T) {
+	t.Parallel()
+	enums := map[string][]string{}
+	for _, tc := range []struct{ schemaName, mode, source string }{
+		{"event-v1", "/properties/session_mode", "/properties/session_mode_source"},
+		{"action-v1", "/properties/session/properties/mode", "/properties/session/properties/mode_source"},
+	} {
+		raw, ok := schema.Source(tc.schemaName)
+		if !ok {
+			t.Fatalf("schema %s is not embedded", tc.schemaName)
+		}
+		var doc any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		enums[tc.schemaName+" mode"] = schemaEnum(t, doc, tc.mode)
+		enums[tc.schemaName+" source"] = schemaEnum(t, doc, tc.source)
+	}
+	for _, value := range []string{"interactive", "unattended"} {
+		got, ok := sessionTestOverride(value)
+		if !ok {
+			t.Fatalf("override %q not accepted", value)
+		}
+		for name, enum := range enums {
+			want := string(got.Source)
+			if strings.HasSuffix(name, " mode") {
+				want = string(got.Mode)
+			}
+			if !slices.Contains(enum, want) {
+				t.Errorf("override %q: %s %q is not in %v", value, name, want, enum)
+			}
+		}
+	}
+}
+
+// schemaEnum is the enum of the JSON Schema node at the JSON pointer ptr.
+func schemaEnum(t *testing.T, doc any, ptr string) []string {
+	t.Helper()
+	node := doc
+	for _, key := range strings.Split(strings.TrimPrefix(ptr, "/"), "/") {
+		m, ok := node.(map[string]any)
+		if !ok {
+			t.Fatalf("%s: no object at %q", ptr, key)
+		}
+		node = m[key]
+	}
+	m, _ := node.(map[string]any)
+	values, _ := m["enum"].([]any)
+	if len(values) == 0 {
+		t.Fatalf("%s: no enum", ptr)
+	}
+	out := make([]string, 0, len(values))
+	for _, v := range values {
+		s, _ := v.(string)
+		out = append(out, s)
+	}
+	return out
+}
+
+// TestSessionMarkerOfRetiredSource: a marker that holds a source the schemas do not know (such
+// as the retired test_override) stays unattended and reads back with a schema-valid source.
+func TestSessionMarkerOfRetiredSource(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	path := filepath.Join(home, "state", "sessions", "unattended-"+conversationDigest("claude-code\x00session-1"))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("test_override"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in := SessionInputs{Client: "claude-code", SessionID: "session-1", Env: env(nil), Home: home}
+	if got, want := DetectSession(t.Context(), in), unattended(SourceClientSessionStart); got != want {
+		t.Errorf("marker test_override: %+v; want %+v", got, want)
 	}
 }
 

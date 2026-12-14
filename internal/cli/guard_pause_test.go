@@ -85,9 +85,13 @@ func (f *pauseFixture) run(t *testing.T, in tty.Inputs) (int, string, string) {
 	return code, out.String(), errOut.String()
 }
 
+// paused reads the pause as a reader without a log (guard status does): ending an expired pause
+// and logging guard.resumed is the hook's job (TestHookEndsExpiredPause), not this test's.
 func (f *pauseFixture) paused(t *testing.T) bool {
 	t.Helper()
-	_, ok, err := f.store.Active(t.Context())
+	reader := f.store
+	reader.Log = nil
+	_, ok, err := reader.Active(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +101,7 @@ func (f *pauseFixture) paused(t *testing.T) bool {
 // TestGuardPauseInteractive: acceptance criterion 2 (US-3.17 row 1). In a fake terminal,
 // guard pause --for 15m --reason "bootstrap script" asks for the typed code, writes the pause
 // and logs guard.paused. The store and resolver are also checked in isolation: the resolver
-// honours the supplied pause flag, and reading the store after expiry logs guard.resumed.
+// honours the supplied pause flag; ending the pause after expiry is left to the hook.
 // TestPipelineFollowsPauseStore exercises the hook's own pause-file handling.
 func TestGuardPauseInteractive(t *testing.T) {
 	t.Parallel()
@@ -140,8 +144,10 @@ func TestGuardPauseInteractive(t *testing.T) {
 	if got := resolve("org/no-fetch", "blocked", "interactive"); got != hook.Deny {
 		t.Fatalf("after expiry: %s", got)
 	}
-	if log := events(t, f.store.Home); strings.Count(log, `"type":"guard.resumed"`) != 1 || !strings.Contains(log, `"ended_by":"expiry"`) {
-		t.Fatalf("guard.resumed (expiry) not logged once:\n%s", log)
+	// The expired pause is ended by the first hook call (TestHookEndsExpiredPause); the command
+	// and this test's reads leave it to the hook.
+	if log := events(t, f.store.Home); strings.Contains(log, `"type":"guard.resumed"`) {
+		t.Fatalf("a reader without a log ended the pause:\n%s", log)
 	}
 }
 

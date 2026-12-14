@@ -10,9 +10,11 @@ below with its network traffic traced and fails on a host that this table does n
 traffic. The organisation-mode row is checked by `TestOrganisationModeContactsOnlyTheConfiguredHost`, which runs
 the organisation-mode client in process against an API simulator; no traced run of the binary covers it. Login/logout caller
 refusals are traced; their Control requests are additionally recorded through an injected transport in
-`TestControlRequestRecording`. That test does not exercise an interactive browser or the OS keychain. The rows of
-the component "`secruna` (Guard, not yet in help)" describe Guard commands that this build runs but does not yet list
-in its help; `ci / egress` discovers commands through the help, so no traced run covers these rows yet.
+`TestControlRequestRecording`. That test does not exercise an interactive browser or the OS keychain. The Guard
+commands `init`, `validate`, `test`, `log`, `report`, `explain` and `doctor` run in this build but are not yet listed
+in its help; `ci / egress` runs each of them from a scripted case. This build does not offer `guard trust`,
+`guard pause` and `guard except` yet: the traced run of their rows ends in a usage refusal, and it covers the
+commands themselves only from the build that adds them, up to their refusal of a caller without a terminal.
 
 This pre-alpha CLI has no usage telemetry; `secruna feed update`, `secruna login` (including `--refresh-keys`) and `secruna logout` use the network as documented in PRIVACY.md. <!-- claim: CLM-no-telemetry -->
 
@@ -46,13 +48,19 @@ This pre-alpha CLI has no usage telemetry; `secruna feed update`, `secruna login
 | `secruna` | `secruna guard` | none | — | — |
 | `secruna` | `secruna guard apply` | none | — | — |
 | `secruna` | `secruna guard status` | none | — | — |
-| `secruna` (Guard, not yet in help) | `secruna guard init` | none | — | — |
-| `secruna` (Guard, not yet in help) | `secruna guard validate` | none | — | — |
-| `secruna` (Guard, not yet in help) | `secruna guard test` | none | — | — |
-| `secruna` (Guard, not yet in help) | `secruna guard log` | none | — | — |
-| `secruna` (Guard, not yet in help) | `secruna guard report` | none | — | — |
-| `secruna` (Guard, not yet in help) | `secruna guard explain` | none | — | — |
-| `secruna` (Guard, not yet in help) | `secruna guard doctor` | none on a device that is not enrolled; on an enrolled device the configured Control origin | The Control check, only on an enrolled device (`$SECRUNA_HOME/control/device.json` present): see [Control destinations of an enrolled device](#control-destinations-of-an-enrolled-device). The other checks run the registered hook and each client's `--version` locally | On an enrolled device: `GET /healthz` and a signed `GET /v1/device/membership` |
+| `secruna` | `secruna guard init` | none | — | — |
+| `secruna` | `secruna guard validate` | none | — | — |
+| `secruna` | `secruna guard test` | none | — | — |
+| `secruna` | `secruna guard log` | none | — | — |
+| `secruna` | `secruna guard report` | none | — | — |
+| `secruna` | `secruna guard explain` | none | — | — |
+| `secruna` | `secruna guard doctor` | none on a device that is not enrolled; on an enrolled device the configured Control origin | The Control check, only on an enrolled device (`$SECRUNA_HOME/control/device.json` present): see [Control destinations of an enrolled device](#control-destinations-of-an-enrolled-device). The other checks run the registered hook and each client's `--version` locally | On an enrolled device: `GET /healthz` and a signed `GET /v1/device/membership` |
+| `secruna` | `secruna guard trust` | none | Not offered by this build yet; the row is in place for the build that adds the command | — |
+| `secruna` | `secruna guard pause` | none | Not offered by this build yet; the row is in place for the build that adds the command | — |
+| `secruna` | `secruna guard except` | none | Not offered by this build yet; the row is in place for the build that adds the command | — |
+| `secruna` | `secruna guard except add` | none | Not offered by this build yet; the row is in place for the build that adds the command | — |
+| `secruna` | `secruna guard except list` | none | Not offered by this build yet; the row is in place for the build that adds the command | — |
+| `secruna` | `secruna guard except remove` | none | Not offered by this build yet; the row is in place for the build that adds the command | — |
 | `secruna` | `secruna guard hook` | none | Every hook call of Claude Code, Cursor and Codex on a device that is not enrolled: the local decision path (allow, ask, block, fail closed) contacts nothing. On an enrolled device it contacts the configured Control origin: see [Control destinations of an enrolled device](#control-destinations-of-an-enrolled-device) | — |
 | `secruna` | `secruna version` | none | — | — |
 | `secruna` | `secruna --version` | none | — | — |
@@ -101,8 +109,9 @@ device (`$SECRUNA_HOME/control/device.json` present). The host table above lists
 | `secruna guard doctor` | The Control check, run by a person | `GET /healthz` and a signed `GET /v1/device/membership` |
 | `secruna scan --upload` | Only with `--upload` | Signed `POST /v1/device/scans`: the upload projection of the scan report (inventory, finding rule ids, severities, relative locations and titles, diagnostic codes) |
 
-No test records the requests of these three commands yet: the traced CI run uses a device that is not enrolled,
-and `TestControlRequestRecording` covers `login`, key refresh, `logout` and `sync` only.
+`ci / egress` reads this table, refuses a host or URL in it, and traces each of these commands on a device that
+is not enrolled. No test records the requests of these three commands on an enrolled device yet:
+`TestControlRequestRecording` covers `login`, key refresh, `logout` and `sync` only.
 
 ### Introspection with `--allow-exec`
 

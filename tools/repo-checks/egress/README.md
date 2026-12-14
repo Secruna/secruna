@@ -24,7 +24,12 @@ unknown flag, cobra's hidden `__complete` command and `guard hook`, which
 
 Guard: the `secruna guard` commands other than the hook run with `HTTPS_PROXY` set to
 the recording proxy and an approver-routed policy in the fixture home; a recorded
-host fails, since their rows list none. The row `secruna guard hook` is required:
+host fails, since their rows list none. Every row of the component `secruna` is
+traced, whether help lists its command or not: `init`, `validate`, `test`, `log`,
+`report`, `explain` and `doctor` run from scripted cases while help hides them.
+The cases of `trust`, `pause` and `except` end in the usage refusal of `guard`
+until a build adds those commands, and then in their refusal of a caller without
+a terminal. The row `secruna guard hook` is required:
 the driver traces `guard hook --client C --event E --home H` once per payload of
 `testdata/fixtures/hook-payloads/<client>/<event>/*.json` (at least 180) and per
 template under `policies/` (refused if it names approvers). Exit 0 or 2 is
@@ -37,6 +42,15 @@ only from a hook called with `--client`; CI requires the failure to name
 `net/http` added to the package the hook reaches deepest fails rule R4 of the
 structure check on a copy of the tree. The separate `ci / offline` job runs
 `go test ./internal/guard/... ./pkg/...` in a namespace with no interface up.
+
+Control destinations: the driver also reads the table under "Control destinations
+of an enrolled device" (`parseControlDestinations`). A missing or empty table, a
+malformed row, a row without a `METHOD /path` request and a host or URL anywhere in
+the table are refused, so a destination other than the configured Control origin
+cannot be declared there. Each command of the table needs a host-table row that
+lists no host and, except for the hook, a scripted case with its flags
+(`coverControl`). The traced run uses a device that is not enrolled: the requests
+of an enrolled device to Control are not traced by this gate.
 
 The local proxy records CONNECT authorities and returns 502 without forwarding.
 This exercises feed update's initial destination and refusal path offline; it

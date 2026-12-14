@@ -103,6 +103,7 @@ func roundTripPlan(t *testing.T, root, client, scope string) InstallPlan {
 		if err != nil {
 			t.Fatal(err)
 		}
+		ip.ClientVersion = "0.171.0" // apply refuses a Codex below the minimum to install (B.9)
 		for _, f := range p.Files {
 			if f.Strategy == "merge_json" {
 				add(f.Path, f.Strategy, f.JSON)

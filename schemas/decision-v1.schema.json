@@ -106,6 +106,12 @@
       "minLength": 1,
       "maxLength": 200
     },
+    "agent_hint": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "description": "The deciding rule's agent_hint, appended to the BLOCKED message."
+    },
     "would": {
       "type": "object",
       "required": [

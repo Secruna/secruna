@@ -55,7 +55,7 @@ type LookupResult struct {
 	FailureKind   string
 }
 
-// Lookup reads, hashes and resolves the sources under an exclusive, bounded lock.
+// Lookup resolves sources with a lock-free warm hit, locking misses and index changes (§2.3).
 // A failed read, write, event append or fallback returns an error and no policy.
 func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResult, err error) {
 	if c.Now == nil || c.Emit == nil || c.Builtin == nil || c.Builtin.Layer != policy.LayerBuiltin ||
@@ -64,6 +64,21 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 	}
 	if err := ctx.Err(); err != nil {
 		return result, fmt.Errorf("%w: %w", ErrInput, err)
+	}
+	in, err := c.inputs(ctx, repo)
+	if err != nil {
+		return result, err
+	}
+	result.InputsDigest = in.digest
+	if idx, corrupt, err := c.loadIndex(ctx); err == nil && !corrupt && len(idx.Entries) > 0 {
+		entry := idx.Entries[len(idx.Entries)-1]
+		if entry.InputsDigest == in.digest && idx.LastGood[contextKey(repo)] == entry.PolicyHash {
+			if compiled, err := c.loadPolicy(ctx, entry); err == nil {
+				compiled.InputsDigest = in.digest
+				result.Policy, result.Hit = compiled, true
+				return result, nil
+			}
+		}
 	}
 	dir := filepath.Join(c.Home, "state", "compiled")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -79,11 +94,6 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 			err = ErrCache
 		}
 	}()
-	in, err := c.inputs(ctx, repo)
-	if err != nil {
-		return result, err
-	}
-	result.InputsDigest = in.digest
 	idx, corrupt, err := c.loadIndex(ctx)
 	if err != nil {
 		return result, err
