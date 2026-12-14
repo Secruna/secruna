@@ -39,7 +39,9 @@ func CIAzureRows() []Row {
 // false for a path that is empty or leaves the unit: such a file is never
 // opened.
 func AzureTemplatePath(includer, ref string) (string, bool) {
-	if ref == "" || strings.ContainsRune(ref, 0) {
+	// Reject Windows separators, volume names and streams before cleaning:
+	// path treats them as ordinary characters even on Windows.
+	if ref == "" || strings.ContainsAny(ref, "\\:\x00") || strings.ContainsAny(includer, "\\:\x00") {
 		return "", false
 	}
 	p := path.Join(path.Dir(includer), ref)

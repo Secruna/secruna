@@ -51,15 +51,26 @@ func (m *memFiles) Open(name string) (io.ReadCloser, error) {
 	return io.NopCloser(strings.NewReader(s)), nil
 }
 
-// outside reports the recorded paths that are not unit-relative.
+// outside reports paths that are not unit-relative on every supported OS.
 func outside(opened []string) []string {
 	var out []string
 	for _, p := range opened {
-		if !fs.ValidPath(p) || p == "." {
+		if !fs.ValidPath(p) || p == "." || strings.ContainsAny(p, "\\:\x00") {
 			out = append(out, p)
 		}
 	}
 	return out
+}
+
+func TestOutsidePortablePaths(t *testing.T) {
+	t.Parallel()
+	unsafe := []string{
+		"", ".", "..", "../escape.yml", "/escape.yml", "a/../../escape.yml",
+		`..\escape.yml`, `a/..\..\escape.yml`, `C:\escape.yml`, "C:/escape.yml",
+		"C:escape.yml", `\\example.test\share\escape.yml`, `\escape.yml`, "a.yml:stream",
+	}
+	opened := append([]string{rootPath, "templates/steps.yml", ".azure-pipelines/ci.yml"}, unsafe...)
+	diff(t, "unsafe recorded paths", outside(opened), unsafe)
 }
 
 func run(root string, files ciazure.Files) parse.Produced {
@@ -426,6 +437,30 @@ func TestUnresolvedTemplatesAndFileAccess(t *testing.T) {
 			true,
 		},
 		{
+			"Windows paths", `- template: ..\escape.yml
+- template: templates/..\..\escape.yml
+- template: C:/escape.yml
+- template: C:escape.yml
+- template: \\example.test\share\escape.yml
+- template: steps.yml:stream
+- template: ..\escape.yml@self
+- script: after
+`,
+			[]string{`"after"`},
+			[]string{
+				`"..\\escape.yml" "outside_unit" resolved=false`,
+				`"templates/..\\..\\escape.yml" "outside_unit" resolved=false`,
+				`"C:/escape.yml" "outside_unit" resolved=false`,
+				`"C:escape.yml" "outside_unit" resolved=false`,
+				`"\\\\example.test\\share\\escape.yml" "outside_unit" resolved=false`,
+				`"steps.yml:stream" "outside_unit" resolved=false`,
+				`"..\\escape.yml@self" "outside_unit" resolved=false`,
+			},
+			nil,
+			[]string{},
+			true,
+		},
+		{
 			"cycle", "- template: loop/a.yml\n- template: self.yml\n- script: after\n",
 			[]string{`"a"`, `"b"`, `"after"`},
 			[]string{`"/loop/a.yml" "cycle" resolved=false`, `"self.yml" "cycle" resolved=false`},
@@ -647,7 +682,7 @@ type dirFiles struct {
 
 func (d *dirFiles) Open(name string) (io.ReadCloser, error) {
 	d.opened = append(d.opened, name)
-	if !fs.ValidPath(name) {
+	if len(outside([]string{name})) != 0 {
 		return nil, fs.ErrInvalid
 	}
 	return os.Open(filepath.Join(d.dir, filepath.FromSlash(name)))
@@ -756,6 +791,7 @@ func FuzzAzureCI(f *testing.F) {
 	f.Add([]byte("steps:\n- template: t.yml\n- template: ../t.yml\n- template: t.yml@other\n"), []byte("steps:\n- template: /azure-pipelines.yml\n"))
 	f.Add([]byte("extends: {template: t.yml}\njobs:\n- job: a\n  condition: and(eq(variables['Build.Reason'], 'x'), ne(1, 2))\n"), []byte("jobs: [{job: b, container: {image: a:b}}]\n"))
 	f.Add([]byte(aliasBomb()), []byte("steps: [\n"))
+	f.Add([]byte("steps:\n- template: ..\\escape.yml\n- template: C:/escape.yml\n- template: steps.yml:stream\n"), []byte("steps: []\n"))
 	f.Fuzz(func(t *testing.T, root, tpl []byte) {
 		m := &memFiles{files: map[string]string{"t.yml": string(tpl), "a/t.yml": string(root)}}
 		p := run(string(root), m)

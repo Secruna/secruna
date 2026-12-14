@@ -54,6 +54,19 @@ func TestAzureTemplatePath(t *testing.T) {
 		{"azure-pipelines.yml", "/", "", false},
 		{"azure-pipelines.yml", "..", "", false},
 		{"azure-pipelines.yml", "a\x00b.yml", "", false},
+		{"azure-pipelines.yml", `..\outside.yml`, "", false},
+		{".azure-pipelines/ci.yml", `..\..\outside.yml`, "", false},
+		{"azure-pipelines.yml", `templates/..\..\outside.yml`, "", false},
+		{"azure-pipelines.yml", `C:\outside.yml`, "", false},
+		{"azure-pipelines.yml", "C:/outside.yml", "", false},
+		{"azure-pipelines.yml", "C:outside.yml", "", false},
+		{"azure-pipelines.yml", `\\example.test\share\outside.yml`, "", false},
+		{"azure-pipelines.yml", `\outside.yml`, "", false},
+		{"azure-pipelines.yml", "steps.yml:stream", "", false},
+		{"azure-pipelines.yml", `bad\dir/../steps.yml`, "", false},
+		{"azure-pipelines.yml", "bad:dir/../steps.yml", "", false},
+		{`..\outside/ci.yml`, "steps.yml", "", false},
+		{"C:/outside/ci.yml", "steps.yml", "", false},
 	} {
 		got, ok := AzureTemplatePath(tc.includer, tc.ref)
 		if got != tc.want || ok != tc.ok {
