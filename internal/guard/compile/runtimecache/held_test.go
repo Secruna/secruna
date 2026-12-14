@@ -163,6 +163,44 @@ func TestHeldBundleDecides(t *testing.T) {
 	}
 }
 
+func TestLastGoodRequiresCurrentHeldStage(t *testing.T) {
+	for _, change := range []string{"first bundle", "replacement bundle", "membership", "same stage"} {
+		t.Run(change, func(t *testing.T) {
+			c, repo, _ := fixture(t)
+			writePolicy(t, filepath.Join(c.Home, "policy.yaml"), document("ask"))
+			lookup(t, c, repo)
+			held := writeHeld(t, c.Home, heldCase{})
+			if change != "first bundle" {
+				if err := c.Precompile(t.Context(), held); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch change {
+			case "replacement bundle":
+				held.Bundle = policy.Digest([]byte("replacement"))
+			case "membership":
+				held.Membership = policy.Digest([]byte("new membership"))
+			}
+			writePolicy(t, filepath.Join(c.Home, "policy.yaml"), "version: [invalid]\n")
+			if err := c.Precompile(t.Context(), held); err != nil {
+				t.Fatal(err)
+			}
+			got, err := c.Lookup(t.Context(), repo)
+			last, lastErr := c.LastGood(t.Context(), repo)
+			if change == "same stage" {
+				if err != nil || !got.LastGood || lastErr != nil || last == nil {
+					t.Fatalf("same-stage fallback lost: %v, %v", err, lastErr)
+				}
+				if d, rule := evaluate(t, got.Policy); d != policy.DecisionBlocked || rule != "org/no-fetch" {
+					t.Fatalf("fallback lost org denial: %s by %s", d, rule)
+				}
+			} else if !errors.Is(err, ErrPolicyInvalid) || got.Policy != nil || lastErr == nil || last != nil {
+				t.Fatalf("stale stage reused: Lookup error %v, LastGood error %v", err, lastErr)
+			}
+		})
+	}
+}
+
 // TestHeldBundleUnverifiedFailsClosed: a held bundle that the pinned key set does not verify, that belongs to
 // another organisation, or that has no device record to verify it against, yields no policy at all; it never
 // falls back to the local layers alone.

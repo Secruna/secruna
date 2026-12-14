@@ -164,6 +164,7 @@ func Load(ctx context.Context, purpose Purpose, o Options) (ed25519.PrivateKey, 
 	if err != nil {
 		return nil, "", err
 	}
+	missing := false
 	if !s.forced {
 		value, err := s.Backend.Get(ctx, Service, s.Account)
 		if err == nil {
@@ -173,10 +174,10 @@ func Load(ctx context.Context, purpose Purpose, o Options) (ed25519.PrivateKey, 
 			}
 			return key, StorageOS, nil
 		}
-		if !s.mayFallback(err) {
-			if errors.Is(err, ErrNotFound) {
-				return nil, "", ErrNoKey
-			}
+		// A file key can predate Secret Service availability. Missing is distinct from
+		// refusal or corruption: only absence permits reading that existing key.
+		missing = errors.Is(err, ErrNotFound)
+		if !missing && !s.mayFallback(err) {
 			return nil, "", errors.New("keychain: operating-system store refused the read")
 		}
 	}
@@ -184,7 +185,7 @@ func Load(ctx context.Context, purpose Purpose, o Options) (ed25519.PrivateKey, 
 	if err != nil {
 		return nil, "", err
 	}
-	if !s.forced {
+	if !s.forced && !missing {
 		s.fallback() // the key is read from the file although the store was not forced
 	}
 	return key, StorageFile, nil

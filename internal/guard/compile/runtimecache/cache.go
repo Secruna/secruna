@@ -101,7 +101,7 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 	contextChanged := idx.Contexts[key] != repo
 	idx.Contexts[key] = repo
 	for i, entry := range idx.Entries {
-		if entry.InputsDigest != in.digest {
+		if entry.InputsDigest != in.digest || !entry.matchesHeld(ref) {
 			continue
 		}
 		compiled, err := c.loadPolicy(ctx, entry)
@@ -140,7 +140,7 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 			}
 		}
 		for _, entry := range idx.Entries {
-			if entry.PolicyHash == idx.LastGood[key] {
+			if entry.PolicyHash == idx.LastGood[key] && entry.matchesHeld(ref) {
 				previous, err := c.loadPolicy(ctx, entry)
 				if err != nil {
 					return result, ErrPolicyInvalid
@@ -170,6 +170,9 @@ func (c *Cache) store(ctx context.Context, idx *cacheIndex, compiled *policy.Com
 		return ErrCache
 	}
 	entry := cacheEntry{InputsDigest: digest, PolicyHash: compiled.PolicyHash, FileSHA256: policy.Digest(data), CompiledAt: compiled.CompiledAt}
+	if idx.Held != nil {
+		entry.HeldSHA256 = idx.Held.FileSHA256
+	}
 	if err := atomicWrite(ctx, c.policyPath(entry.PolicyHash), data); err != nil {
 		return err
 	}
@@ -205,9 +208,13 @@ func (c *Cache) LastGood(ctx context.Context, repo Repository) (*policy.Compiled
 	if err != nil || corrupt {
 		return nil, ErrCache
 	}
+	ref, err := c.heldRecorded(idx)
+	if err != nil {
+		return nil, err
+	}
 	hash := idx.LastGood[contextKey(repo)]
 	for _, entry := range idx.Entries {
-		if hash != "" && entry.PolicyHash == hash {
+		if hash != "" && entry.PolicyHash == hash && entry.matchesHeld(ref) {
 			return c.loadPolicy(ctx, entry)
 		}
 	}

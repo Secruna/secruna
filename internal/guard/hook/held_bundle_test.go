@@ -141,6 +141,22 @@ func TestHeldBundleOrgRuleDecidesWithControlDown(t *testing.T) {
 	t.Logf("bundle changed after signing: exit %d, stdout %q, stderr %s", got.Code, got.Stdout, got.Stderr)
 }
 
+func TestHeldBundleCompileFailureRefusesLocalFallback(t *testing.T) {
+	h, run := heldBundleHome(t)
+	if got, _ := run(); got.Code != 0 {
+		t.Fatalf("local policy fixture failed: %+v", got)
+	}
+	held := writeHeldBundle(t, h, false)
+	h.write(h.home, "policy.yaml", "version: [invalid]\n")
+	if err := Precompile(t.Context(), h.home, "0.1.0", func(string) string { return "" }, goldenStart, held); err != nil {
+		t.Fatal(err)
+	}
+	got, control := run()
+	if got.Code != exitFailClosed || strings.Contains(got.Stdout, `"permissionDecision":"allow"`) || control.calls != 0 {
+		t.Fatalf("failed org compilation reused local policy: %+v, Control calls %d", got, control.calls)
+	}
+}
+
 // TestPrecompileMatchesTheHook: Precompile builds the cache entry that the hook then looks up. After one hook
 // call without a bundle, a bundle is written and Precompile adds exactly one entry for that repository context;
 // the next hook call is decided by the organisation rule and compiles nothing more. Negative control: without

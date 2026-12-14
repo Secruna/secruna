@@ -322,7 +322,18 @@ func fakeSecretService(t *testing.T, conn *dbus.Conn) func(bool) {
 func TestLinuxSecretService(t *testing.T) {
 	conn := privateBus(t)
 	t.Run("unavailable", func(t *testing.T) { checkFallback(t, nil, true) })
+	var fallbackWarning bytes.Buffer
+	fallback := options(t, nil, "", &fallbackWarning)
+	if storage, err := Store(t.Context(), fallback, testKey()); err != nil || storage != StorageFile {
+		t.Fatalf("Store before service starts: %s, %v", storage, err)
+	}
 	locked := fakeSecretService(t, conn)
+	t.Run("file survives service startup", func(t *testing.T) {
+		key, storage, err := Load(t.Context(), PurposeSync, fallback)
+		if err != nil || storage != StorageFile || !key.Equal(testKey()) {
+			t.Fatalf("Load after service starts: %s, %v", storage, err)
+		}
+	})
 	t.Run("stored in Secret Service", func(t *testing.T) {
 		var warning bytes.Buffer
 		o := options(t, nil, "", &warning)

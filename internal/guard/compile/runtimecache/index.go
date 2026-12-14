@@ -14,10 +14,19 @@ import (
 const maxIndexBytes = 1 << 20
 
 type cacheEntry struct {
+	HeldSHA256   string `json:"held_sha256,omitempty"`
 	InputsDigest string `json:"inputs_digest"`
 	PolicyHash   string `json:"policy_hash"`
 	FileSHA256   string `json:"file_sha256"`
 	CompiledAt   string `json:"compiled_at"`
+}
+
+// matchesHeld refuses legacy or local-only entries when an organisation stage is held.
+func (e cacheEntry) matchesHeld(ref *heldRef) bool {
+	if ref == nil {
+		return e.HeldSHA256 == ""
+	}
+	return e.HeldSHA256 == ref.FileSHA256
 }
 
 type cacheIndex struct {
@@ -56,6 +65,9 @@ func (c *Cache) loadIndex(ctx context.Context) (cacheIndex, bool, error) {
 	}
 	seen := map[string]bool{}
 	for _, e := range idx.Entries {
+		if e.HeldSHA256 != "" && !validDigest(e.HeldSHA256) {
+			return empty, true, nil
+		}
 		if !validDigest(e.InputsDigest) || !validDigest(e.PolicyHash) || !validDigest(e.FileSHA256) || seen[e.InputsDigest] {
 			return empty, true, nil
 		}

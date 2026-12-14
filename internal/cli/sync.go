@@ -8,7 +8,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +28,7 @@ import (
 	"github.com/secruna/secruna/internal/controlclient"
 	"github.com/secruna/secruna/internal/guard/apply"
 	"github.com/secruna/secruna/internal/guard/compile/runtimecache"
+	"github.com/secruna/secruna/internal/guard/doctor"
 	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/internal/guard/hook"
 	"github.com/secruna/secruna/internal/guard/selfprotect"
@@ -187,7 +191,84 @@ func syncConfig(ctx context.Context, home, reason string, stderr io.Writer, b Bu
 		},
 		FlushLog:     func(context.Context) error { return flushNewestLog(home) },
 		Housekeeping: func(ctx context.Context) error { syncTamperCheck(ctx, home, version, d.now); return nil },
+		State: func(ctx context.Context) (controlclient.DeviceState, error) {
+			return syncDeviceState(ctx, home, version, d.now)
+		},
 	}, true
+}
+
+// syncDeviceState collects the local report for both sync and its read-only preview (§14.7).
+// Tamper checking remains in housekeeping; this snapshot never claims a new tamper check ran.
+func syncDeviceState(ctx context.Context, home, version string, now func() time.Time) (controlclient.DeviceState, error) {
+	var report controlclient.DeviceState
+	device, err := controlclient.ReadDevice(ctx, home)
+	if err != nil {
+		return report, err
+	}
+	opts := statusOptionsAt(home, version, now)
+	opts.Tamper = nil // the status callback writes events; a preview must remain read-only
+	status := doctor.BuildStatus(ctx, opts)
+	binary, err := os.Executable()
+	if err != nil {
+		return report, err
+	}
+	root, err := os.OpenRoot(filepath.Dir(binary))
+	if err != nil {
+		return report, errors.New("sync: executable directory unavailable")
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.Open(filepath.Base(binary))
+	if err != nil {
+		return report, errors.New("sync: executable unavailable")
+	}
+	hash := sha256.New()
+	n, readErr := io.Copy(hash, io.LimitReader(f, (128<<20)+1))
+	closeErr := f.Close()
+	if readErr != nil || closeErr != nil || n > 128<<20 {
+		return report, errors.New("sync: executable unreadable or oversized")
+	}
+	report.Schema, report.ReportedAt = "secruna.device-state/v1", now().UTC().Format(time.RFC3339Nano)
+	report.SecrunaVersion, report.DeviceLabel = version, device.Label
+	report.OS, report.Arch, report.SyncTimer = runtime.GOOS, runtime.GOARCH, deviceTimer(ctx, home)
+	report.Binary.SHA256, report.Binary.InstallChannel = "sha256:"+hex.EncodeToString(hash.Sum(nil)), "unknown"
+	report.Policy.PolicyHash = cmp.Or(status.Policy.PolicyHash, selfprotect.EmptyDigest)
+	report.Policy.BundleVersion, report.Policy.BundleFetchedAt = status.Policy.BundleVersion, status.Policy.BundleFetchedAt
+	report.Policy.MembershipValidUntil = status.Policy.MembershipValidUntil
+	if status.Policy.LastError != nil {
+		message := "local policy not assessed"
+		report.Policy.LastError, report.Policy.Stale = &message, true
+	}
+	held, err := controlclient.ReadHeld(ctx, home)
+	if err != nil {
+		return report, err
+	}
+	if held.Bundle != nil {
+		fetched, parseErr := time.Parse(time.RFC3339Nano, held.BundleFetchedAt)
+		report.Policy.Stale = report.Policy.Stale || parseErr != nil || now().Before(fetched)
+		if held.Membership != nil && held.Membership.Policy != nil && held.Membership.Policy.MaxAgeHours != nil {
+			report.Policy.Stale = report.Policy.Stale || now().Sub(fetched) > time.Duration(*held.Membership.Policy.MaxAgeHours)*time.Hour
+		}
+	}
+	// Uninstalled clients and scan-only clients are not Guard installations. Sending
+	// them as removed would make Control misreport a healthy installed client.
+	installed := slices.DeleteFunc(status.Clients, func(c doctor.ClientStatus) bool { return !c.Installed })
+	clients, err := json.Marshal(installed)
+	if err != nil {
+		return report, err
+	}
+	if err := json.Unmarshal(clients, &report.Clients); err != nil {
+		return report, err
+	}
+	report.Tamper.Status = status.Tamper.Status
+	if status.Pause != nil {
+		report.Pause.Active, report.Pause.Until = true, &status.Pause.Until
+	}
+	log, err := eventlog.Verify(ctx, home)
+	if err != nil {
+		return report, err
+	}
+	report.Log.HeadSeq, report.Log.HeadHash = log.Head.Seq, cmp.Or(log.Head.Hash, selfprotect.EmptyDigest)
+	return report, nil
 }
 
 // syncTamperCheck is the tamper check of housekeeping (guard-runtime §14.4 step 8, §10.4); its findings are logged

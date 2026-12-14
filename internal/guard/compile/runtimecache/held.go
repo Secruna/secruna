@@ -92,7 +92,7 @@ func (c *Cache) readHeld(ctx context.Context, ref *heldRef) (*Held, error) {
 // organisation layers of every later Lookup, and compiles the effective policy of every repository context of
 // last_good, as secruna sync does after it verified the held documents (guard-runtime §14.4 step 5), so that the
 // next hook call in such a context is a cache hit. A context whose policy does not compile is left to the hook,
-// which reports it and keeps the last good policy. Lookup records repository roots for trusted-layer reads.
+// which reports it and keeps a last good policy only from the same held stage. Lookup records repository roots for trusted-layer reads.
 // Legacy contexts known only by remote are refreshed when the hook next sees their root. Emit is not used.
 func (c *Cache) Precompile(ctx context.Context, held *Held) error {
 	if c.Now == nil || c.Builtin == nil || c.Builtin.Layer != policy.LayerBuiltin || !filepath.IsAbs(c.Home) || c.Version == "" ||
@@ -147,7 +147,7 @@ func (c *Cache) Precompile(ctx context.Context, held *Held) error {
 		if err != nil {
 			return err
 		}
-		if slices.ContainsFunc(idx.Entries, func(e cacheEntry) bool { return e.InputsDigest == in.digest }) {
+		if slices.ContainsFunc(idx.Entries, func(e cacheEntry) bool { return e.InputsDigest == in.digest && e.matchesHeld(idx.Held) }) {
 			continue
 		}
 		in.held = held

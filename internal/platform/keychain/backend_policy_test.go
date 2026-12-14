@@ -42,3 +42,30 @@ func TestReachableServiceDoesNotFallBack(t *testing.T) {
 		})
 	}
 }
+
+func TestFileKeySurvivesServiceBecomingAvailable(t *testing.T) {
+	var warning bytes.Buffer
+	b := &memBackend{fail: errUnavailable}
+	o := options(t, b, "", &warning)
+	if storage, err := Store(t.Context(), o, testKey()); err != nil || storage != StorageFile {
+		t.Fatalf("Store: %s, %v", storage, err)
+	}
+	// The service now answers, but this account was enrolled into the file store.
+	o.Backend = &strictBackend{}
+	warning.Reset()
+	for _, purpose := range []Purpose{PurposeSync, PurposeApprover, PurposeDoctor, PurposeLogout, PurposeScanUpload} {
+		key, storage, err := Load(t.Context(), purpose, o)
+		if err != nil || storage != StorageFile || !key.Equal(testKey()) {
+			t.Fatalf("Load(%s): %s, %v", purpose, storage, err)
+		}
+	}
+	if warning.Len() != 0 {
+		t.Fatal("an absent item was reported as an unavailable service")
+	}
+	if err := os.Remove(keyFile(o)); err != nil {
+		t.Fatal(err)
+	}
+	if key, _, err := Load(t.Context(), PurposeSync, o); !errors.Is(err, ErrNoKey) || key != nil {
+		t.Fatal("absent key did not return ErrNoKey")
+	}
+}
