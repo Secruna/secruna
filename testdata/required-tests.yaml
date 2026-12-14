@@ -689,6 +689,9 @@ tests:
   - package: github.com/secruna/secruna/internal/cli
     test: TestSyncRuntimeHeldVerification
     requirements: [FR-4.4, SEC-6]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestSyncRuntimeHeldIdentityAndMembership
+    requirements: [FR-4.4, SEC-6]
   - package: github.com/secruna/secruna/internal/guard/compile/runtimecache
     test: TestPrecompile
     requirements: [FR-4.4]
@@ -705,4 +708,4 @@ tests:
     test: TestSyncRuntimeHeldOversized
     requirements: [FR-4.4, SEC-4]
 # Linux runner additionally executes internal/platform/keychain#TestLinuxSecretService (FR-4.3, NFR-3.7).
-# It requires dbus-daemon and cannot appear in the host-independent test report.
+# It uses an in-process fake bus (no dbus-daemon); its Linux-only source is absent from other hosts' test reports.

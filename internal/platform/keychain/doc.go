@@ -4,12 +4,14 @@
 // Package keychain stores the device's Ed25519 private key (guard-runtime §14.2 Key storage per operating
 // system; ADR 0008; SEC-35).
 //
-// Stores: the macOS login keychain through /usr/bin/security and the Windows Credential Manager through the Win32
-// credential API hold the base64 of the 32-byte seed under service "com.secruna.device" (Windows target
-// "com.secruna.device:<device_id>"), account <device_id> or "pending" before enrolment. Any error of the
-// operating-system store falls back to $SECRUNA_HOME/control/device.key (PKCS #8 PEM, mode 0600, directory 0700)
-// with a one-line warning; SECRUNA_KEY_STORAGE=file forces the file. Store returns the key_storage value. Linux
-// Secret Service is not implemented in this build: Linux always uses the file.
+// Stores: the macOS login keychain through /usr/bin/security, Linux Secret Service over D-Bus through
+// go-keyring, and the Windows Credential Manager through the Win32 credential API hold the base64 of the
+// 32-byte seed under service "com.secruna.device" (Windows target "com.secruna.device:<device_id>"), account
+// <device_id> or "pending" before enrolment. Linux permits the file fallback only when the session bus or
+// Secret Service is unavailable; a reachable service refusing access returns an error. Other platforms
+// retain fallback on operating-system store errors. The file is $SECRUNA_HOME/control/device.key
+// (PKCS #8 PEM, mode 0600, directory 0700), with a one-line warning when fallback is selected;
+// SECRUNA_KEY_STORAGE=file forces it. Store returns the key_storage value.
 //
 // Load takes a Purpose: only secruna sync, the approver path of the hook, doctor check 9, logout and an explicit
 // secruna scan --upload load the key, never the local decision path and never a scan without --upload. callers_test.go fails when another file calls Load or when internal/guard/hook

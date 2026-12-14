@@ -16,8 +16,15 @@ import (
 
 func TestSyncRuntimeHeldVerification(t *testing.T) {
 	keys, envelopes := syncVectorEnvelopes(t)
-	for _, id := range []string{"BV-01", "BV-12", "BV-13", "BV-14", "BV-18"} {
-		t.Run(id, func(t *testing.T) {
+	for _, tc := range []struct{ id, name string }{
+		{"BV-01", "valid"},
+		{"BV-12", "unpinned key"},
+		{"BV-13", "payload changed after signing"},
+		{"BV-14", "foreign organisation"},
+		{"BV-18", "document hash mismatch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := tc.id
 			home := t.TempDir()
 			dev := loginDeviceFixture(t)
 			dev.Keyset, dev.OrgID, dev.DeviceID = keys, "org_01jcz8p4m2n6q8r0s2t4v6w8x0", "dev_01jd3m9x7k2q4w8e6r5t1y0v9z"
@@ -66,5 +73,59 @@ func TestSyncRuntimeHeldOversized(t *testing.T) {
 	}
 	if held, err := runtimeHeld(t.Context(), home, "0.1.0"); err == nil || held != nil {
 		t.Fatal("oversized envelope produced a runtime stage")
+	}
+}
+
+// Exercise the runtime handoff itself: helpers only write the input and never verify it.
+func TestSyncRuntimeHeldIdentityAndMembership(t *testing.T) {
+	keys, envelopes := syncVectorEnvelopes(t)
+	for _, fault := range []string{"none", "missing device", "foreign device", "tampered membership"} {
+		t.Run(fault, func(t *testing.T) {
+			home := t.TempDir()
+			dev := loginDeviceFixture(t)
+			dev.Keyset, dev.OrgID, dev.DeviceID = keys, "org_01jcz8p4m2n6q8r0s2t4v6w8x0", "dev_01jd3m9x7k2q4w8e6r5t1y0v9z"
+			if fault == "foreign device" {
+				dev.DeviceID = "dev_00000000000000000000000001"
+			}
+			if err := controlclient.SaveDevice(t.Context(), home, dev); err != nil {
+				t.Fatal(err)
+			}
+			membership := envelopes["BV-04"]
+			if fault == "tampered membership" {
+				var env struct {
+					PayloadType string          `json:"payloadType"`
+					Payload     []byte          `json:"payload"`
+					Signatures  json.RawMessage `json:"signatures"`
+				}
+				if err := json.Unmarshal(membership, &env); err != nil {
+					t.Fatal(err)
+				}
+				// Whitespace preserves valid JSON while changing the signed bytes.
+				env.Payload = append(env.Payload, ' ')
+				var err error
+				membership, err = json.Marshal(env)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			for name, data := range map[string][]byte{"bundle.dsse.json": envelopes["BV-01"], "membership.dsse.json": membership} {
+				if err := os.WriteFile(filepath.Join(home, "control", name), data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if fault == "missing device" {
+				if err := os.Remove(filepath.Join(home, "control", "device.json")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			held, err := runtimeHeld(t.Context(), home, "0.1.0")
+			if fault == "none" {
+				if err != nil || held == nil {
+					t.Fatalf("valid runtime stage: %v", err)
+				}
+			} else if err == nil || held != nil {
+				t.Fatal("invalid identity or membership produced a runtime stage")
+			}
+		})
 	}
 }

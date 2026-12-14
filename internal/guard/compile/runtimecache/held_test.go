@@ -252,11 +252,12 @@ func TestLastGoodRequiresCurrentHeldStage(t *testing.T) {
 	}
 }
 
-// TestHeldBundleUnverifiedFailsClosed: a held bundle that the pinned key set does not verify, that belongs to
-// another organisation, or that has no device record to verify it against, yields no policy at all; it never
-// falls back to the local layers alone.
-func TestHeldBundleUnverifiedFailsClosed(t *testing.T) {
+// TestHeldBundleUnstagedFailsClosed: envelope files without a recorded stage yield no policy,
+// including a valid signed bundle. Signature and identity verification belong to the sync caller;
+// TestSyncRuntimeHeldVerification in internal/cli exercises that boundary.
+func TestHeldBundleUnstagedFailsClosed(t *testing.T) {
 	for name, tc := range map[string]heldCase{
+		"valid signed bundle":           {},
 		"payload changed after signing": {tamper: true},
 		"signed by an unpinned key":     {seed: 2},
 		"another organisation":          {org: "org_00000000000000000000000002"},
@@ -265,11 +266,12 @@ func TestHeldBundleUnverifiedFailsClosed(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c, repo, _ := fixture(t)
 			writePolicy(t, filepath.Join(c.Home, "policy.yaml"), document("auto"))
-			verified := writeHeld(t, c.Home, tc)
+			// Write the envelopes but deliberately do not hand a verified stage to the cache.
+			writeHeld(t, c.Home, tc)
 			if r, err := c.Lookup(t.Context(), repo); !errors.Is(err, ErrPolicyInvalid) || r.Policy != nil {
 				t.Fatalf("Lookup = %+v, %v; want no policy and ErrPolicyInvalid", r, err)
 			}
-			if err := c.Precompile(t.Context(), verified); !errors.Is(err, ErrPolicyInvalid) {
+			if err := c.Precompile(t.Context(), nil); !errors.Is(err, ErrPolicyInvalid) {
 				t.Fatalf("Precompile = %v, want ErrPolicyInvalid", err)
 			}
 		})
@@ -278,7 +280,7 @@ func TestHeldBundleUnverifiedFailsClosed(t *testing.T) {
 
 // TestPrecompile: after a sync wrote a new bundle, Precompile compiles the effective policy of every repository
 // context of last_good, so the next hook call is a cache hit that already carries the organisation layer.
-// Negative controls: unstaged documents yield no policy (TestHeldBundleUnverifiedFailsClosed).
+// Negative controls: unstaged documents yield no policy (TestHeldBundleUnstagedFailsClosed).
 func TestPrecompile(t *testing.T) {
 	c, repo, _ := fixture(t)
 	local := Repository{Root: t.TempDir()}

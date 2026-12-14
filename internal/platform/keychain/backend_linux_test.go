@@ -397,3 +397,27 @@ func TestLinuxSecretService(t *testing.T) {
 		checkFallback(t, nil, true)
 	})
 }
+
+func TestLinuxHeadlessFallback(t *testing.T) {
+	for _, runtimeDir := range []string{"unset", "no bus"} {
+		t.Run(runtimeDir, func(t *testing.T) {
+			t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+			dir := ""
+			if runtimeDir == "no bus" {
+				dir = t.TempDir()
+			}
+			t.Setenv("XDG_RUNTIME_DIR", dir)
+			var warning bytes.Buffer
+			o := options(t, nil, "", &warning)
+			if storage, err := Store(t.Context(), o, testKey()); err != nil || storage != StorageFile {
+				t.Fatalf("headless Store: %s, %v", storage, err)
+			}
+			if key, storage, err := Load(t.Context(), PurposeSync, o); err != nil || storage != StorageFile || !key.Equal(testKey()) {
+				t.Fatalf("headless Load: %s, %v", storage, err)
+			}
+			if warning.Len() == 0 {
+				t.Fatal("headless file fallback omitted its warning")
+			}
+		})
+	}
+}

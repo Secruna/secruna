@@ -341,7 +341,8 @@ func TestStoreRejectsAnInvalidKey(t *testing.T) {
 
 func TestDeleteStoreFailure(t *testing.T) {
 	t.Parallel()
-	for _, backendErr := range []error{errors.New("{{secret:backend-error:1}}"), context.Canceled, context.DeadlineExceeded} {
+	// An unavailable service may still hold a key saved before it stopped answering.
+	for _, backendErr := range []error{errors.New("{{secret:backend-error:1}}"), errUnavailable, context.Canceled, context.DeadlineExceeded} {
 		for _, fileState := range []string{"absent", "key", "unremovable"} {
 			t.Run(backendErr.Error()+"/"+fileState, func(t *testing.T) {
 				t.Parallel()

@@ -102,10 +102,10 @@ func writeHeldBundle(t *testing.T, h *hookIOHome, tamper bool) *runtimecache.Hel
 }
 
 // TestHeldBundleOrgRuleDecidesWithControlDown: with Control unreachable, a hook call that matches a deny rule
-// of the organisation document in the held, verified bundle is denied, and the answer names the rule of the org
-// layer. Control is not asked. Negative controls: the same call on the same enrolled home without a bundle is
-// not decided by that rule, and a bundle changed after signing is not used: the hook fails closed instead of
-// deciding from the local layers alone.
+// of the organisation document in the staged bundle is denied, and the answer names the rule of the org
+// layer. The fixture supplies the stage normally handed off by sync after verification; the hook does
+// not verify signatures. Control is not asked. Without a recorded stage, valid and tampered envelope
+// files both fail closed instead of selecting the local layers alone.
 func TestHeldBundleOrgRuleDecidesWithControlDown(t *testing.T) {
 	h, run := heldBundleHome(t)
 	if got, _ := run(); strings.Contains(got.Stdout, "org/no-shred") || strings.Contains(got.Stdout, "BLOCKED") {
@@ -126,19 +126,22 @@ func TestHeldBundleOrgRuleDecidesWithControlDown(t *testing.T) {
 	t.Logf("held org rule, Control down: exit %d, stdout %s", got.Code, got.Stdout)
 
 	writeHeldBundle(t, h, true)
-	// The rejected replacement does not change the already verified stage.
+	// An unstaged replacement does not change the recorded stage.
 	if previous, _ := run(); !strings.Contains(previous.Stdout, "(rule org/no-shred)") {
-		t.Fatalf("lost verified policy after rejected replacement: %+v", previous)
+		t.Fatalf("lost staged policy after unstaged replacement: %+v", previous)
 	}
-	// An unstaged signed file on a fresh home is never used by the hook.
-	h, run = heldBundleHome(t)
-	writeHeldBundle(t, h, true)
-	got, _ = run()
-	allowed := strings.Contains(got.Stdout, `"permissionDecision":"allow"`) || strings.Contains(got.Stdout, `"permissionDecision":"ask"`)
-	if allowed || got.Code != exitFailClosed {
-		t.Errorf("bundle changed after signing: %+v, want the hook to fail closed with exit %d", got, exitFailClosed)
+	for _, tamper := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unstaged tampered=%t", tamper), func(t *testing.T) {
+			h, run := heldBundleHome(t)
+			writeHeldBundle(t, h, tamper)
+			got, _ := run()
+			allowed := strings.Contains(got.Stdout, `"permissionDecision":"allow"`) || strings.Contains(got.Stdout, `"permissionDecision":"ask"`)
+			if allowed || got.Code != exitFailClosed {
+				t.Errorf("unstaged bundle: %+v, want the hook to fail closed with exit %d", got, exitFailClosed)
+			}
+			t.Logf("unstaged bundle: exit %d, stdout %q, stderr %s", got.Code, got.Stdout, got.Stderr)
+		})
 	}
-	t.Logf("bundle changed after signing: exit %d, stdout %q, stderr %s", got.Code, got.Stdout, got.Stderr)
 }
 
 func TestHeldBundleCompileFailureRefusesLocalFallback(t *testing.T) {
