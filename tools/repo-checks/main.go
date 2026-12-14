@@ -14,6 +14,7 @@ import (
 
 	"github.com/secruna/secruna/tools/repo-checks/boundary"
 	"github.com/secruna/secruna/tools/repo-checks/changeguard"
+	"github.com/secruna/secruna/tools/repo-checks/changelog"
 	"github.com/secruna/secruna/tools/repo-checks/claims"
 	"github.com/secruna/secruna/tools/repo-checks/commitmsg"
 	"github.com/secruna/secruna/tools/repo-checks/deps"
@@ -74,6 +75,7 @@ func checks() map[string]check {
 		"claims":            claims.Main,
 		"fuzzlist":          fuzzlist.Main,
 		"boundary":          boundary.Main,
+		"changelog":         changelog.Main,
 	}
 }
 

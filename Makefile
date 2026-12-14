@@ -59,7 +59,7 @@ LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.dat
 # Release platforms (tech-stack.md §4).
 PLATFORMS := darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64
 
-.PHONY: help setup tools hooks fmt repo-checks \
+.PHONY: help setup tools hooks fmt repo-checks changelog-cut \
 	lint lint-go lint-repo type test test-go scan-core build build-cross snapshot snapshot-repro \
 	release-sums rebuild-compare rebuild-negctl rebuild-local reproduce reproduce-tool \
 	gen gen-docs gen-notices gen-feed generated generated-feed deps negative-controls required-tests claims names names-self-test ownerids \
@@ -81,6 +81,15 @@ tools: ## install the pinned tools (TOOLS="name ..." installs only those)
 
 repo-checks:
 	@$(GO) build -o "$(CHECKS)" ./tools/repo-checks
+
+# Release procedure, before the first release candidate of VERSION: "Unreleased" becomes "## [VERSION] - <UTC today>".
+# VERSION must be given on the command line (the default above is git describe); CHANGELOG names another file.
+CHANGELOG ?= CHANGELOG.md
+changelog-cut: export CUT_VERSION = $(if $(filter command line,$(origin VERSION)),$(VERSION))
+changelog-cut: export CUT_FILE = $(CHANGELOG)
+changelog-cut: repo-checks ## move "Unreleased" of CHANGELOG.md into a dated section (VERSION=X.Y.Z)
+	@test -n "$$CUT_VERSION" || { echo 'changelog-cut: VERSION=X.Y.Z' >&2; exit 2; }
+	@"$(CHECKS)" changelog -file "$$CUT_FILE" -cut "$$CUT_VERSION" -date "$$(date -u +%Y-%m-%d)"
 
 hooks: ## use the hooks in .githooks (commit-msg, pre-commit, and a pre-push that refuses)
 	@git config core.hooksPath .githooks
@@ -114,6 +123,8 @@ lint-repo: repo-checks
 	@echo "== lint: import-graph rules (structure; it loads with GOPROXY=off, so the modules are fetched first)"
 	@$(GO) mod download
 	@"$(CHECKS)" structure
+	@echo "== lint: changelog (Keep a Changelog form; every release a dated section with an entry)"
+	@"$(CHECKS)" changelog
 
 # SEC-7 (structure) compiles a probe with GOSUMDB=off, under which go cannot switch to the pinned
 # toolchain, so lint-repo puts the pinned toolchain first on PATH. Make 3.81 passes no exported

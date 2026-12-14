@@ -28,7 +28,7 @@ func TestUnknownChecksFailClosed(t *testing.T) {
 			t.Errorf("run(%q) = %d, want %d", args, code, kit.ExitCannotRun)
 		}
 
-		if !strings.Contains(stderr.String(), "known checks: boundary, change-guard, claims, commit-messages, cooling-off, deps, egress, fuzzlist, headers, layout, licences, names, negative-controls, npmscripts, ownerids, platform-gate, required-tests, structure, tag-verify, vulns, workflows") {
+		if !strings.Contains(stderr.String(), "known checks: boundary, change-guard, changelog, claims, commit-messages, cooling-off, deps, egress, fuzzlist, headers, layout, licences, names, negative-controls, npmscripts, ownerids, platform-gate, required-tests, structure, tag-verify, vulns, workflows") {
 			t.Errorf("run(%q) stderr = %q, want the sorted list of checks", args, stderr.String())
 		}
 	}

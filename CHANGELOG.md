@@ -6,9 +6,16 @@ The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (design notes, private: tech-stack §9). Tags of this
 module are `vX.Y.Z`. `secruna-control` has its own changelog in the private platform repository.
 
-A user-visible change gets one line under "Unreleased"; a security-relevant change goes under "Security".
+A user-visible change gets one line under "Unreleased"; a security-relevant change goes under "Security". Before
+the first release candidate of a version, `make changelog-cut VERSION=X.Y.Z` moves "Unreleased" into the dated
+section of that version; a release tag (`vX.Y.Z` or `vX.Y.Z-rc.N`) is refused unless that section has an entry, and
+the section opens the body of the GitHub release.
 
 ## [Unreleased]
+
+### Security
+
+- No security-relevant change since 0.1.4.
 
 ## [0.1.4] - 2026-12-14
 
