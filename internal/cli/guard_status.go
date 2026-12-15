@@ -6,6 +6,7 @@ package cli
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +28,7 @@ import (
 	"github.com/secruna/secruna/internal/guard/state"
 	"github.com/secruna/secruna/pkg/event"
 	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/policy/bundle"
 	"github.com/secruna/secruna/pkg/schema"
 )
 
@@ -60,6 +62,13 @@ func guardStatusCommand(ctx context.Context, stdout, stderr io.Writer, b Build, 
 			}
 			s := doctor.BuildStatus(ctx, statusOptionsAt(home, cmp.Or(b.Version, "0.0.0-dev"), now))
 			out := doctor.RenderStatus(s)
+			minimum := ""
+			if held, err := controlclient.ReadHeld(ctx, home); err == nil {
+				minimum = guardMinimumStatus(b.Version, held.Membership)
+			}
+			if minimum != "" {
+				out += "guard_version: " + minimum + "\n"
+			}
 			// The clients whose Guard registrations changed or disappeared (§10.4, the tamper findings).
 			var tampered []string
 			for _, f := range s.Tamper.Findings {
@@ -81,6 +90,13 @@ func guardStatusCommand(ctx context.Context, stdout, stderr io.Writer, b Build, 
 				raw, err := s.JSON()
 				if err == nil {
 					raw, err = deviceStatusJSON(raw, timer)
+					if err == nil && minimum != "" {
+						var doc map[string]any
+						if err = json.Unmarshal(raw, &doc); err == nil {
+							doc["guard_version_status"] = minimum
+							raw, err = json.Marshal(doc)
+						}
+					}
 				}
 				if err != nil {
 					_, _ = io.WriteString(stderr, "secruna guard status: the status cannot be encoded\n")
@@ -257,4 +273,18 @@ func controlPolicy(ctx context.Context, home string) doctor.PolicyStatus {
 	}
 	p.Layers = append(p.Layers, statusRepoLayer(ctx, home), doctor.LayerStatus{Layer: "user", State: user})
 	return p
+}
+
+func guardMinimumStatus(version string, membership *bundle.Membership) string {
+	if membership == nil {
+		return ""
+	}
+	below, err := controlclient.BelowGuardMinimum(version, membership.Settings.MinGuardVersion)
+	if err != nil {
+		return "minimum Guard version not assessed"
+	}
+	if below {
+		return "below the organisation's minimum"
+	}
+	return ""
 }

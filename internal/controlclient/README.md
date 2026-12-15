@@ -40,3 +40,9 @@ The generator uses the event, batch and device-state schemas in `docs/schemas`.
 Callers supply the clock, key loader, enrolment home, redacted records, and persistent
 idempotency keys. Login, redaction/path rechecks, sync scheduling and approval decision logic are
 outside this transport.
+
+The approvals client checks the verified membership's minimum Guard version before contacting Control when
+approval refusal below minimum is enabled. Unknown binary versions take the below-minimum path. The server's
+`403 device.outdated` response uses the same refusal message. The hook invokes this client only for the
+approver route; Auto and Blocked continue locally. `outdated_test.go` checks the version comparison and the
+server-refusal message through the hook resolver, including unchanged local outcomes.

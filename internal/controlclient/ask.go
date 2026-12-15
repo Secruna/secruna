@@ -4,6 +4,7 @@
 package controlclient
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -38,7 +39,7 @@ func OpenApprovals(ctx context.Context, home, version string) (Approvals, error)
 	if err != nil {
 		return Approvals{}, err
 	}
-	return Approvals{Client: client, Home: home, Now: time.Now, NewUUID: newUUID}, nil
+	return Approvals{GuardVersion: cmp.Or(version, "0.0.0-dev"), Client: client, Home: home, Now: time.Now, NewUUID: newUUID}, nil
 }
 
 // newUUID is a random version-4 UUID for the Idempotency-Key of a new request; "" when the

@@ -65,11 +65,12 @@ type ApprovalAnswer struct {
 
 // Approvals is the approvals client of guard-runtime §14.6 and step 3 of the Ask resolution of §4.4.
 type Approvals struct {
-	Client  *Client
-	Home    string
-	Now     func() time.Time
-	Sleep   func(context.Context, time.Duration) // the pause after a failed wait; nil uses a timer
-	NewUUID func() string                        // the Idempotency-Key of a new request
+	GuardVersion string // supplied by OpenApprovals; membership is verified before use
+	Client       *Client
+	Home         string
+	Now          func() time.Time
+	Sleep        func(context.Context, time.Duration) // the pause after a failed wait; nil uses a timer
+	NewUUID      func() string                        // the Idempotency-Key of a new request
 }
 
 // approvalRecord is state/approvals/K.json: the request of one action and one deciding rule.
@@ -125,6 +126,22 @@ func unbound(requestID string) ApprovalAnswer {
 // rule, else create one; hold until it is decided or hold_s elapsed; consume an approval. Every
 // failure ends in a refusing answer; nothing here answers "allowed" without a 200 from consume.
 func (a Approvals) Resolve(ctx context.Context, q ApprovalQuery) ApprovalAnswer {
+	if a.GuardVersion != "" {
+		held, err := ReadHeld(ctx, a.Home)
+		if err != nil {
+			return ApprovalAnswer{State: ApprovalRefused}
+		}
+		if held.Membership != nil && held.Membership.Settings.RefuseApprovalsBelowMin {
+			below, err := BelowGuardMinimum(a.GuardVersion, held.Membership.Settings.MinGuardVersion)
+			if err != nil {
+				return ApprovalAnswer{State: ApprovalRefused}
+			}
+			if below {
+				return ApprovalAnswer{State: ApprovalOutdated}
+			}
+		}
+	}
+
 	if a.Client == nil || a.Now == nil || a.NewUUID == nil || !matches(approvalKey, q.Key) || q.Fingerprint == "" || q.RuleID == "" || q.Group == "" {
 		return unreachable()
 	}
