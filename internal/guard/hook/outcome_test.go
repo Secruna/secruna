@@ -516,12 +516,12 @@ func TestMessageTexts(t *testing.T) {
 	}
 }
 
-// allSituations lists every situation of §3.2.
+// allSituations lists every message situation, including documented divergences from §3.2.
 func allSituations() []Situation {
 	return []Situation{
 		SituationBlocked, SituationAskNative, SituationGrantNeeded, SituationWaiting, SituationApproverDenied,
 		SituationExpired, SituationLapsed, SituationUnreachable, SituationRevoked, SituationOutdated,
-		SituationEmergency, SituationUnattended, SituationStaleUnattended, SituationFailClosed, SituationPreApprove,
+		SituationOutsideHours, SituationEmergency, SituationUnattended, SituationStaleUnattended, SituationFailClosed, SituationPreApprove,
 	}
 }
 
@@ -588,10 +588,12 @@ func TestMessageCap(t *testing.T) {
 func TestMessagesNeverSuggestSwitchingOff(t *testing.T) {
 	words := []string{"pause", "remove", "except", "trust", "logout", "--dangerously", "--yolo", "disableAllHooks"}
 	for _, s := range allSituations() {
-		got := strings.ToLower(Message(nil, MessageInput{Situation: s, Reason: testReason, RuleID: testRule, DecisionID: testDID, RequestID: "r_1", Group: "security"}))
-		for _, w := range words {
-			if strings.Contains(got, strings.ToLower(w)) {
-				t.Errorf("%s: message names %q: %q", s, w, got)
+		for _, at := range []time.Time{{}, time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC)} {
+			got := strings.ToLower(Message(nil, MessageInput{Situation: s, Reason: testReason, RuleID: testRule, DecisionID: testDID, RequestID: "r_1", Group: "security", At: at}))
+			for _, w := range words {
+				if strings.Contains(got, strings.ToLower(w)) {
+					t.Errorf("%s: message names %q: %q", s, w, got)
+				}
 			}
 		}
 	}

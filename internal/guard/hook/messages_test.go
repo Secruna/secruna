@@ -48,7 +48,7 @@ func fill(template string) string {
 
 // TestMessageTextsMatchSpec compares every message with the exact text of guard-runtime §3.2
 // as extracted from the document (acceptance criterion 1), and fails when a row of the table
-// or a situation of messages.go is not compared.
+// or a situation of messages.go is not compared, including explicit divergences below.
 func TestMessageTextsMatchSpec(t *testing.T) {
 	spec := specTexts(t)
 	row := func(label string, i int) string {
@@ -123,6 +123,12 @@ func TestMessageTextsMatchSpec(t *testing.T) {
 			t.Errorf("§3.2 row %q is not compared", label)
 		}
 	}
+	for _, c := range messageDivergences() {
+		situations[c.in.Situation] = true
+		if got := Message(nil, c.in); got != c.want {
+			t.Errorf("%s divergence:\n got  %q\n want %q", c.in.Situation, got, c.want)
+		}
+	}
 	for _, s := range allSituations() {
 		if !situations[s] {
 			t.Errorf("situation %s is not compared with §3.2", s)
@@ -130,12 +136,24 @@ func TestMessageTextsMatchSpec(t *testing.T) {
 	}
 }
 
-// TestMessageDivergencesFromSpec pins the two texts that differ from the §3.2 templates until the
+// TestMessageDivergencesFromSpec pins the texts that differ from the §3.2 templates until the
 // document is aligned: a comment that ends its own sentence gets no second full stop (as the
 // hook-io example deny_approver_denied shows), and an emergency suspension whose end Control did
-// not send names no time instead of a made-up one.
+// not send names no time instead of a made-up one. Outside-hours refusals have no §3.2 row yet;
+// their return time includes the UTC date so a multi-day closure is unambiguous.
 func TestMessageDivergencesFromSpec(t *testing.T) {
-	cases := []struct {
+	for _, c := range messageDivergences() {
+		if got := Message(nil, c.in); got != c.want {
+			t.Errorf("%s:\n got  %q\n want %q", c.in.Situation, got, c.want)
+		}
+	}
+}
+
+func messageDivergences() []struct {
+	in   MessageInput
+	want string
+} {
+	return []struct {
 		in   MessageInput
 		want string
 	}{
@@ -144,11 +162,11 @@ func TestMessageDivergencesFromSpec(t *testing.T) {
 		{MessageInput{Situation: SituationApproverDenied, RequestID: "r_1", Comment: "No!"}, `Secruna Guard: DENIED by an approver (request r_1): "No!" Do not retry.`},
 		{MessageInput{Situation: SituationApproverDenied, RequestID: "r_1", Comment: "Use staging"}, `Secruna Guard: DENIED by an approver (request r_1): "Use staging". Do not retry.`},
 		{MessageInput{Situation: SituationEmergency, RuleID: testRule}, "Secruna Guard: BLOCKED — approvals are suspended by your organisation (rule " + testRule + "). Do not retry."},
-	}
-	for _, c := range cases {
-		if got := Message(nil, c.in); got != c.want {
-			t.Errorf("%s:\n got  %q\n want %q", c.in.Situation, got, c.want)
-		}
+		{MessageInput{Situation: SituationOutsideHours, RuleID: testRule}, "Secruna Guard: DENIED — outside working hours (rule " + testRule + "). Tell the user; do not retry."},
+		{
+			MessageInput{Situation: SituationOutsideHours, RuleID: testRule, At: time.Date(2026, 12, 21, 8, 0, 0, 0, time.FixedZone("CET", 3600))},
+			"Secruna Guard: DENIED — outside working hours; approvers return at 2026-12-21 07:00 UTC (rule " + testRule + "). Tell the user; do not retry.",
+		},
 	}
 }
 
