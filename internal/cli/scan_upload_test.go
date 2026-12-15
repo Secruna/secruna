@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -237,16 +238,29 @@ func queued(t *testing.T, home string) []string {
 }
 
 // TestScanAutomaticUpload runs secruna scan against a fake Control for each row of ADR 0033 item 2 (FR-4.19,
-// NFR-1.4): an enrolled device uploads without a flag and prints the header line; --no-upload, the setting off
-// and a device that is not enrolled send nothing; --upload overrides the setting; --upload --no-upload exits 2;
+// NFR-1.4): an enrolled device uploads without a flag and prints the header line; --no-upload, the setting off,
+// --staged and a device that is not enrolled send nothing; --upload overrides the setting and --staged;
+// --upload --no-upload exits 2;
 // a failed upload keeps the scan's exit code (exit 3 with --upload-required) and is queued.
 func TestScanAutomaticUpload(t *testing.T) {
 	repo := uploadRepo(t)
+	// Give --staged a real index and loose blob, isolated from the user's Git settings.
+	for _, args := range [][]string{{"init", "--template=", "--initial-branch=main", "--object-format=sha1"}, {"add", ".mcp.json"}} {
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + repo, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("prepare indexed repository: %v: %s", err, out)
+		}
+	}
+	t.Setenv("GIT_INDEX_FILE", "")
 
 	// The scan's own exit code, from a device that is not enrolled.
 	want, _ := scanWith(t, t.TempDir(), &fakeControl{}, time.Second, repo)
 	if want != ExitOK && want != ExitFindings {
 		t.Fatalf("baseline scan exit %d", want)
+	}
+	if staged, stderr := scanWith(t, t.TempDir(), &fakeControl{}, time.Second, "--staged", repo); staged != want {
+		t.Fatalf("staged baseline exit %d, want %d; stderr %q", staged, want, stderr)
 	}
 
 	refused := func(*http.Request) (*http.Response, error) { return nil, errors.New("dial tcp: connection refused") }
@@ -267,6 +281,8 @@ func TestScanAutomaticUpload(t *testing.T) {
 		{"enrolled", true, "", nil, false, -1, 1, 0, "uploaded to acme (example.com) as scn_01jd3m9x7k2q4w8e6r5t1y0v9z\n"},
 		{"enrolled, setting on", true, "on", nil, false, -1, 1, 0, "uploaded to acme (example.com) as scn_"},
 		{"enrolled, no-upload", true, "", []string{"--no-upload"}, false, -1, 0, 0, ""},
+		{"enrolled, staged", true, "", []string{"--staged"}, false, -1, 0, 0, ""},
+		{"enrolled, staged, upload", true, "", []string{"--staged", "--upload"}, false, -1, 1, 0, "uploaded to acme (example.com) as scn_"},
 		{"upload and no-upload", true, "", []string{"--upload", "--no-upload"}, false, ExitUsage, 0, 0, "exclude each other"},
 		{"setting off", true, "off", nil, false, -1, 0, 0, "not uploaded: turned off (secruna config)"},
 		{"setting off, upload", true, "off", []string{"--upload"}, false, -1, 1, 0, "uploaded to acme (example.com) as scn_"},
