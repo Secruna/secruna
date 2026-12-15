@@ -62,6 +62,8 @@ const (
 // Detail never repeats content of a client file other than event names.
 type Result struct {
 	Status, Detail, Remedy string
+	// Block is printed indented under the line: the device status of the Control check (FR-4.20).
+	Block []string
 }
 
 // Line is one line of the doctor output: one check of one client ("all" for checks 5 and 8).
@@ -174,11 +176,16 @@ func Render(lines []Line) string {
 		if l.Status != StatusOK && l.Remedy != "" {
 			fmt.Fprintf(&b, "      remedy: %s\n", l.Remedy)
 		}
+		for _, text := range l.Block {
+			fmt.Fprintf(&b, "      %s\n", clean(text))
+		}
 	}
 	return b.String()
 }
 
-func fail(detail, remedy string) Result { return Result{StatusFail, detail, remedy} }
+func fail(detail, remedy string) Result {
+	return Result{Status: StatusFail, Detail: detail, Remedy: remedy}
+}
 
 func call(missing bool, f func() Result) Result {
 	if missing {
@@ -320,7 +327,7 @@ func registrations(in Install) (map[string]registration, Result) {
 			return regs, fail(w.event+": the fail-closed key is missing in enforce", "re-run secruna guard apply")
 		}
 	}
-	return regs, Result{StatusOK, fmt.Sprintf("%d registrations", len(want)), ""}
+	return regs, Result{Status: StatusOK, Detail: fmt.Sprintf("%d registrations", len(want))}
 }
 
 func mustJSON(h map[string]json.RawMessage) []byte {
@@ -341,7 +348,7 @@ func checkBinary(ctx context.Context, regs map[string]registration) Result {
 	if len(bins) == 0 {
 		return fail("no registered binary; not assessed", "re-run secruna guard apply")
 	}
-	res := Result{StatusOK, "answers --version", ""}
+	res := Result{Status: StatusOK, Detail: "answers --version"}
 	for _, bin := range bins {
 		info, err := os.Stat(bin)
 		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
@@ -354,7 +361,7 @@ func checkBinary(ctx context.Context, regs map[string]registration) Result {
 			return fail("the registered binary does not answer --version within 1 s", "reinstall secruna, then re-run secruna guard apply")
 		}
 		if shim(bin) {
-			res = Result{StatusWarn, "the registration points at a script or npm shim, not the native binary", "re-run secruna guard apply from the native binary"}
+			res = Result{Status: StatusWarn, Detail: "the registration points at a script or npm shim, not the native binary", Remedy: "re-run secruna guard apply from the native binary"}
 		}
 	}
 	return res
@@ -414,7 +421,7 @@ func roundTrips(ctx context.Context, o Options, in Install, regs map[string]regi
 	}
 	defer func() { _ = os.RemoveAll(cwd) }()
 	enforce := in.Mode == "enforce"
-	trip, path := Result{StatusOK, fmt.Sprintf("%d events", len(events)), ""}, Result{StatusOK, fmt.Sprintf("%d events", len(events)), ""}
+	trip, path := Result{Status: StatusOK, Detail: fmt.Sprintf("%d events", len(events))}, Result{Status: StatusOK, Detail: fmt.Sprintf("%d events", len(events))}
 	remedy := "re-run secruna guard apply; if it persists, report it with the output of secruna guard doctor"
 	for _, e := range events {
 		out, errOut, code, took, err := runHook(ctx, o.Now, regs[e].argv, payload(in.Client, e, nonce, cwd, false))
@@ -535,7 +542,7 @@ func checkLog(ctx context.Context, home string) Result {
 		return fail("the log lock was not taken within 50 ms", "end any stuck secruna process, then run secruna guard doctor again")
 	}
 	_ = lock.Release()
-	return Result{StatusOK, rep.String(), ""}
+	return Result{Status: StatusOK, Detail: rep.String()}
 }
 
 func newNonce() string {

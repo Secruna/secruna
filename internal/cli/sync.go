@@ -273,7 +273,7 @@ func syncDeviceState(ctx context.Context, home, version string, now func() time.
 		return report, err
 	}
 	report.Log.HeadSeq, report.Log.HeadHash = log.Head.Seq, cmp.Or(log.Head.Hash, selfprotect.EmptyDigest)
-	return report, nil
+	return report, statusStateMembers(ctx, home, &report)
 }
 
 // syncTamperCheck is the tamper check of housekeeping (guard-runtime §14.4 step 8, §10.4); its findings are logged

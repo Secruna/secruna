@@ -382,6 +382,85 @@
     },
     "logout": {
       "type": "boolean"
+    },
+    "scan_upload": {
+      "description": "The scan upload mode of the device and its source, the last upload and the queued ones (ADR 0033 item 4). Optional: older devices omit it.",
+      "type": "object",
+      "required": [
+        "mode",
+        "source"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": [
+            "on",
+            "off"
+          ]
+        },
+        "source": {
+          "enum": [
+            "default",
+            "user",
+            "organisation",
+            "managed",
+            "unreadable"
+          ]
+        },
+        "queued": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "last": {
+          "type": "object",
+          "required": [
+            "at",
+            "status"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^scn_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            },
+            "status": {
+              "enum": [
+                "sent",
+                "queued",
+                "failed"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "enrolment": {
+      "description": "How the device was enrolled and whether the user identity was confirmed by a person (ADR 0033 item 4). Optional: older devices omit it.",
+      "type": "object",
+      "required": [
+        "method",
+        "identity"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "method": {
+          "enum": [
+            "interactive",
+            "managed",
+            "ci"
+          ]
+        },
+        "identity": {
+          "enum": [
+            "verified",
+            "asserted"
+          ]
+        }
+      }
     }
   }
 }

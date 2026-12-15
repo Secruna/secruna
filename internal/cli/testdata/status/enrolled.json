@@ -1,0 +1,32 @@
+{
+  "schema": "secruna.status/v1",
+  "enrolled": true,
+  "enrolment": {
+    "organisation": "acme",
+    "user": "Alice",
+    "device_id": "dev_00000000000000000000000001",
+    "device_label": "custom-label",
+    "control_host": "example.com",
+    "method": "interactive",
+    "identity": "verified"
+  },
+  "sync": {
+    "timer": "declined",
+    "last_sync_at": "2026-12-14T09:55:00Z",
+    "bundle_version": null
+  },
+  "scan_upload": {
+    "mode": "on",
+    "source": "default",
+    "summary": "on (default)",
+    "last": {
+      "at": "2026-12-14T10:00:00Z",
+      "id": "scn_01jd3m9x7k2q4w8e6r5t1y0v9z",
+      "status": "sent"
+    },
+    "queued": 1
+  },
+  "events": {
+    "uploaded_through_seq": 42
+  }
+}

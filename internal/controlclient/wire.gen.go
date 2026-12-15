@@ -221,7 +221,21 @@ type DeviceState struct {
 		UnmatchedOutcomes24H *int64 `json:"unmatched_outcomes_24h,omitempty"`
 		HeadHash             string `json:"head_hash"`
 	} `json:"log"`
-	Logout bool `json:"logout"`
+	Logout     bool `json:"logout"`
+	ScanUpload *struct {
+		Mode   string `json:"mode"`
+		Source string `json:"source"`
+		Queued *int64 `json:"queued,omitempty"`
+		Last   *struct {
+			At     string  `json:"at"`
+			ID     *string `json:"id,omitempty"`
+			Status string  `json:"status"`
+		} `json:"last,omitempty"`
+	} `json:"scan_upload,omitempty"`
+	Enrolment *struct {
+		Method   string `json:"method"`
+		Identity string `json:"identity"`
+	} `json:"enrolment,omitempty"`
 }
 
 // EventUpload is the closed wire shape of Guard Runtime §14.

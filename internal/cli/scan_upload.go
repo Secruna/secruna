@@ -142,6 +142,17 @@ type uploadRun struct {
 	Rand      io.Reader
 	Org, Host string
 	Timeout   time.Duration
+	// Home receives the outcome of the attempt for secruna status (state/scan-upload.json); "" records nothing.
+	Home string
+}
+
+// recordUpload keeps the outcome of an upload attempt for secruna status; a failure to record is not reported:
+// the upload itself is unaffected.
+func recordUpload(ctx context.Context, u uploadRun, id, status string) {
+	if u.Home == "" || u.Now == nil {
+		return
+	}
+	_ = controlclient.RecordScanUpload(ctx, u.Home, controlclient.LastScanUpload{At: u.Now().UTC().Format(time.RFC3339), ID: id, Status: status})
 }
 
 // finishUpload runs after every output is written and returns the exit
@@ -162,19 +173,20 @@ func finishUpload(ctx context.Context, u uploadRun, res schema.Result, code int,
 		var scn string
 		if scn, err = sendWithin(ctx, u, id, body); err == nil {
 			_, _ = fmt.Fprintf(stderr, "uploaded to %s (%s) as %s\n", printable(u.Org), printable(u.Host), printable(scn))
+			recordUpload(ctx, u, scn, "sent")
 			return code
 		}
 	}
 
 	// The warning never carries the error text: it may come from the server.
-	text := "warning: the scan was not uploaded to Control"
+	text, outcome := "warning: the scan was not uploaded to Control", "failed"
 
 	switch {
 	case errors.Is(err, report.ErrUploadTooLarge):
 		text += ": the upload is larger than 5 MiB uncompressed; scan fewer units per upload"
 	case body != nil && u.Queue != nil && !refusedForGood(err):
 		if dropped, qerr := u.Queue.Put(ctx, controlclient.ScanUpload{ClientScanID: id, Gzip: body}); qerr == nil {
-			text += "; queued for the next secruna sync"
+			text, outcome = text+"; queued for the next secruna sync", "queued"
 			if len(dropped) > 0 {
 				text += fmt.Sprintf(" (the queue is full: %d older queued scans dropped)", len(dropped))
 			}
@@ -182,6 +194,7 @@ func finishUpload(ctx context.Context, u uploadRun, res schema.Result, code int,
 	}
 
 	_, _ = fmt.Fprintln(stderr, text)
+	recordUpload(ctx, u, "", outcome)
 
 	if u.Required {
 		return ExitInternal
@@ -332,6 +345,7 @@ func deviceUploadRun(ctx context.Context, p uploadPlan, required bool, home stri
 	}
 
 	u.Queue = controlclient.ScanQueue{Home: home, Now: d.now}
+	u.Home = home
 	u.Org = cmp.Or(dev.OrgName, dev.OrgID)
 
 	if o, err := url.Parse(dev.ControlURL); err == nil {
@@ -384,7 +398,15 @@ func sendScanQueue(ctx context.Context, home string, cfg controlclient.SyncConfi
 		return errScanQueue
 	}
 
-	if _, err := q.Drain(ctx, c.SendScan); err != nil {
+	send := func(ctx context.Context, s controlclient.ScanUpload) (controlclient.ScanReceipt, error) {
+		r, err := c.SendScan(ctx, s)
+		if err == nil {
+			recordUpload(ctx, uploadRun{Home: home, Now: cfg.Now}, r.ID, "sent")
+		}
+		return r, err
+	}
+
+	if _, err := q.Drain(ctx, send); err != nil {
 		return errScanQueue
 	}
 

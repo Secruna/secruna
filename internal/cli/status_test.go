@@ -1,0 +1,298 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package cli
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/santhosh-tekuri/jsonschema/v6"
+
+	"github.com/secruna/secruna/internal/config"
+	"github.com/secruna/secruna/internal/controlclient"
+	"github.com/secruna/secruna/internal/guard/doctor"
+)
+
+func validateStatus(raw []byte) error {
+	src, err := os.ReadFile("../../docs/schemas/status-v1.schema.json")
+	if err != nil {
+		return err
+	}
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(src))
+	if err != nil {
+		return err
+	}
+	c := jsonschema.NewCompiler()
+	if err := c.AddResource("file:///status.json", doc); err != nil {
+		return err
+	}
+	s, err := c.Compile("file:///status.json")
+	if err != nil {
+		return err
+	}
+	v, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	return s.Validate(v)
+}
+
+// statusDevice enrols dir/.secruna as Alice of organisation acme at https://example.com and returns it.
+func statusDevice(t *testing.T, dir string) string {
+	t.Helper()
+	home := filepath.Join(dir, ".secruna")
+	dev := loginDeviceFixture(t)
+	dev.OrgName, dev.User = "acme", "Alice"
+	if err := controlclient.SaveDevice(t.Context(), home, dev); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+func runCLI(ctx context.Context, t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := Run(ctx, args, &stdout, &stderr, Build{Version: "v0.1.0"})
+	return code, stdout.String(), stderr.String()
+}
+
+// TestStatusEnrolledGolden: on an enrolled device with one queued and one sent scan upload, secruna status shows
+// the enrolment, the sync, the upload mode with its source, the last upload and the queued one, in the golden
+// table and JSON; the JSON validates against secruna.status/v1 (FR-4.20, ADR 0033 item 4).
+func TestStatusEnrolledGolden(t *testing.T) {
+	dir := statusHome(t)
+	home := statusDevice(t, dir)
+	repo := uploadRepo(t)
+	refused := &fakeControl{fail: func(*http.Request) (*http.Response, error) { return nil, errors.New("dial tcp: connection refused") }}
+	if _, stderr := scanWith(t, dir, refused, time.Second, repo); !strings.Contains(stderr, "queued") {
+		t.Fatalf("first scan was not queued: %s", stderr)
+	}
+	if _, stderr := scanWith(t, dir, &fakeControl{}, time.Second, repo); !strings.Contains(stderr, "uploaded to acme") {
+		t.Fatalf("second scan was not sent: %s", stderr)
+	}
+	statusWrite(t, filepath.Join(home, "state", "sync.json"), []byte(`{"last_sync_at":"2026-12-14T09:55:00Z","uploaded_through_seq":42}`))
+
+	for _, tc := range []struct{ format, golden string }{{"json", "enrolled.json"}, {"table", "enrolled.txt"}} {
+		code, stdout, stderr := runCLI(t.Context(), t, "status", "--format", tc.format)
+		if code != ExitOK {
+			t.Fatalf("%s: exit %d: %s", tc.format, code, stderr)
+		}
+		want, err := os.ReadFile(filepath.Join("testdata", "status", tc.golden))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(string(want), stdout); diff != "" {
+			t.Errorf("%s output (-want +got):\n%s", tc.format, diff)
+		}
+		if tc.format == "json" {
+			if err := validateStatus([]byte(stdout)); err != nil {
+				t.Errorf("secruna.status/v1: %v", err)
+			}
+		}
+	}
+}
+
+// TestStatusAfterConfigOff: after secruna config set control.scan_upload off the mode reads "off (your setting)".
+func TestStatusAfterConfigOff(t *testing.T) {
+	statusDevice(t, statusHome(t))
+	if code, _, stderr := runCLI(t.Context(), t, "config", "set", "control.scan_upload", "off"); code != ExitOK {
+		t.Fatalf("config set: exit %d: %s", code, stderr)
+	}
+	code, stdout, stderr := runCLI(t.Context(), t, "status", "--format", "json")
+	if code != ExitOK || validateStatus([]byte(stdout)) != nil {
+		t.Fatalf("exit %d, invalid or missing status: %s %s", code, stdout, stderr)
+	}
+	var got struct {
+		ScanUpload struct{ Mode, Source, Summary string } `json:"scan_upload"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ScanUpload.Mode != "off" || got.ScanUpload.Source != "user" || got.ScanUpload.Summary != "off (your setting)" {
+		t.Fatalf("scan upload %+v, want off (your setting)", got.ScanUpload)
+	}
+	_, table, _ := runCLI(t.Context(), t, "status")
+	if !strings.Contains(table, "scan upload   off (your setting)") {
+		t.Fatalf("table:\n%s", table)
+	}
+}
+
+// TestStatusUploadModes: every mode and source of ADR 0033 item 4; a config.yaml that cannot be read is off, as
+// for the scan that would not upload (fail closed).
+func TestStatusUploadModes(t *testing.T) {
+	for _, tc := range []struct {
+		name, file            string
+		locks                 []config.Value
+		mode, source, summary string
+	}{
+		{"default", "", nil, "on", "default", "on (default)"},
+		{"user off", "control:\n  scan_upload: off\n", nil, "off", "user", "off (your setting)"},
+		{"user on", "control:\n  scan_upload: on\n", nil, "on", "user", "on (your setting)"},
+		{"organisation", "control:\n  scan_upload: off\n", []config.Value{{Key: "control.scan_upload", Value: "on", Source: config.SourceOrganisation}}, "on", "organisation", "enforced by your organisation"},
+		{"managed", "", []config.Value{{Key: "control.scan_upload", Value: "on", Source: config.SourceManaged}}, "on", "managed", "on (managed by your IT department)"},
+		{"unreadable", "control: [\n", nil, "off", "unreadable", "off (config.yaml cannot be read)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if tc.file != "" {
+				if err := os.WriteFile(path, []byte(tc.file), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := uploadSetting(t.Context(), config.Store{Path: path, Locks: tc.locks})
+			want := statusUploadSetting{Mode: tc.mode, Source: tc.source, Summary: tc.summary}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Fatalf("(-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestStatusNotEnrolled: on a device that is not enrolled secruna status prints "not enrolled", writes nothing
+// and contacts no host (NFR-1.4).
+func TestStatusNotEnrolled(t *testing.T) {
+	dir := statusHome(t)
+	attempts := watchEgress(t, "control.example.com")
+	code, stdout, stderr := runCLI(t.Context(), t, "status")
+	if code != ExitOK || !strings.HasPrefix(stdout, "not enrolled") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	code, stdout, _ = runCLI(t.Context(), t, "status", "--format", "json")
+	if code != ExitOK || stdout != "{\n  \"schema\": \"secruna.status/v1\",\n  \"enrolled\": false\n}\n" || validateStatus([]byte(stdout)) != nil {
+		t.Fatalf("exit %d, json %q", code, stdout)
+	}
+	if n := attempts(); n != 0 {
+		t.Fatalf("status on a device that is not enrolled made %d connection attempts", n)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".secruna")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("status created the Secruna home: %v", err)
+	}
+	if code, _, _ := runCLI(t.Context(), t, "status", "--format", "yaml"); code != ExitUsage {
+		t.Fatalf("unknown format: exit %d, want %d", code, ExitUsage)
+	}
+}
+
+// stateCapture is a fake Control that keeps every device-state report.
+type stateCapture struct {
+	fakeControl
+	reports [][]byte
+}
+
+func (s *stateCapture) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Path == "/v1/device/state" {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		s.reports = append(s.reports, body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	return s.fakeControl.RoundTrip(r)
+}
+
+// TestStatusDeviceStateReport: after secruna config set control.scan_upload off, the next device-state report
+// sent to a fake Control carries scan_upload.mode off with its source and the enrolment method, and validates
+// against the device-state schema (guard-runtime §14.7, ADR 0033 item 4).
+func TestStatusDeviceStateReport(t *testing.T) {
+	home := statusDevice(t, statusHome(t))
+	if code, _, stderr := runCLI(t.Context(), t, "config", "set", "control.scan_upload", "off"); code != ExitOK {
+		t.Fatalf("config set: exit %d: %s", code, stderr)
+	}
+	if err := controlclient.RecordScanUpload(t.Context(), home, controlclient.LastScanUpload{At: "2026-12-14T09:00:00Z", ID: "scn_01jd3m9x7k2q4w8e6r5t1y0v9z", Status: "sent"}); err != nil {
+		t.Fatal(err)
+	}
+	control := &stateCapture{}
+	ctx := withSyncDeps(t.Context(), syncDeps{
+		now: func() time.Time { return uploadNow }, jitter: func() float64 { return 0 },
+		key: func(context.Context) (ed25519.PrivateKey, error) {
+			return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32)), nil
+		},
+		transport: control,
+	})
+	if code, _, stderr := runCLI(ctx, t, "sync", "--home", home, "--reason", "manual"); code != ExitOK {
+		t.Fatalf("sync exit %d: %s", code, stderr)
+	}
+	if len(control.reports) != 1 {
+		t.Fatalf("device-state reports: %d, want 1", len(control.reports))
+	}
+	if err := validateDeviceState(control.reports[0]); err != nil {
+		t.Fatalf("device-state schema: %v", err)
+	}
+	var got struct {
+		ScanUpload *struct {
+			Mode, Source string
+			Queued       *int64
+			Last         *struct{ At, ID, Status string }
+		} `json:"scan_upload"`
+		Enrolment *struct{ Method, Identity string } `json:"enrolment"`
+	}
+	if err := json.Unmarshal(control.reports[0], &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ScanUpload == nil || got.ScanUpload.Mode != "off" || got.ScanUpload.Source != "user" || got.ScanUpload.Queued == nil || *got.ScanUpload.Queued != 0 ||
+		got.ScanUpload.Last == nil || got.ScanUpload.Last.ID != "scn_01jd3m9x7k2q4w8e6r5t1y0v9z" || got.ScanUpload.Last.Status != "sent" {
+		t.Fatalf("scan_upload = %s", control.reports[0])
+	}
+	if got.Enrolment == nil || got.Enrolment.Method != "interactive" || got.Enrolment.Identity != "verified" {
+		t.Fatalf("enrolment = %+v", got.Enrolment)
+	}
+}
+
+// TestDoctorControlCarriesStatus: the Control check of secruna guard doctor carries the status block, which doctor
+// prints under the check line.
+func TestDoctorControlCarriesStatus(t *testing.T) {
+	dir := statusHome(t)
+	home := statusDevice(t, dir)
+	res := withStatusBlock(t.Context(), home, doctor.Result{Status: doctor.StatusOK, Detail: "Control answers"})
+	_, table, _ := runCLI(t.Context(), t, "status")
+	if diff := cmp.Diff(strings.Split(strings.TrimSuffix(table, "\n"), "\n"), res.Block); diff != "" {
+		t.Fatalf("doctor block (-status +doctor):\n%s", diff)
+	}
+	out := doctor.Render([]doctor.Line{{Client: "all", Check: doctor.CheckControl, Result: res}})
+	if !strings.Contains(out, "\n      scan upload   on (default) · last — · queued 0\n") {
+		t.Fatalf("doctor output:\n%s", out)
+	}
+}
+
+// TestScanUploadRecordsLast: each scan upload outcome, sent, queued or failed, becomes the last upload of status.
+func TestScanUploadRecordsLast(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		sender *fakeSender
+		queue  bool
+		want   controlclient.LastScanUpload
+	}{
+		{"sent", &fakeSender{}, true, controlclient.LastScanUpload{At: "2026-12-01T10:00:00Z", ID: "scn_01jd3m9x7k2q4w8e6r5t1y0v9z", Status: "sent"}},
+		{"queued", &fakeSender{err: errors.New("down")}, true, controlclient.LastScanUpload{At: "2026-12-01T10:00:00Z", Status: "queued"}},
+		{"failed", &fakeSender{err: errors.New("down")}, false, controlclient.LastScanUpload{At: "2026-12-01T10:00:00Z", Status: "failed"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			u := testRun(tc.sender, false)
+			u.Home = home
+			if tc.queue {
+				u.Queue = &fakeQueue{}
+			}
+			finishUpload(t.Context(), u, uploadTestResult(t), ExitOK, io.Discard)
+			got, err := controlclient.ReadLastScanUpload(t.Context(), home)
+			if err != nil || got == nil {
+				t.Fatalf("last upload %v, %v", got, err)
+			}
+			if diff := cmp.Diff(tc.want, *got); diff != "" {
+				t.Fatalf("(-want +got):\n%s", diff)
+			}
+		})
+	}
+}
