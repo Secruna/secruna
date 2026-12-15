@@ -98,6 +98,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Validate managed macOS profiles and login item
+        run: plutil -lint integrations/mdm/macos/jamf.mobileconfig integrations/mdm/macos/intune.mobileconfig integrations/mdm/macos/com.secruna.managed-login.plist
       - name: Install the pinned tools the unit tests run (golangci-lint, gitleaks, actionlint, bin/.venv)
         run: make tools TOOLS="golangci-lint gitleaks zizmor actionlint"
       - name: Unit tests with the race detector (G4)
@@ -204,6 +206,12 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Validate managed Windows task
+        shell: pwsh
+        run: ./integrations/mdm/windows/validate-task.ps1
+      - name: Validate managed configuration templates
+        shell: bash
+        run: tools/go test -count=1 ./pkg/schema -run 'TestManaged(ConfigSchema|Templates)$'
       # Guard on Windows tier 2 (guard-runtime.md §16, NFR-3.7, NFR-0.3): the unit and
       # conformance suites (paths.jsonl WIN-* vectors) and the hook-io golden files, which run the
       # built secruna.exe. The summary step lists every failure as a tier-2 known

@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/managed-config/v1.json",
+  "title": "Secruna managed configuration",
+  "description": "Administrator-provided configuration. Validate after substitution. File ownership, UTF-8 byte limits (64 KiB document, 2048 URL, 256 label, 254 user) and URL parsing are also checked by the loader. Defaults are annotations, not inserted values.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["control_url", "enrolment_token"],
+  "properties": {
+    "control_url": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^https://(?:[A-Za-z0-9._~-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]+)?/?$",
+      "description": "Required HTTPS origin, optionally followed by one slash. No user information, path, query or fragment."
+    },
+    "enrolment_token": {
+      "type": "string",
+      "pattern": "^sce_[0-9A-HJKMNP-TV-Z]{40}$",
+      "description": "Required organisation enrolment token; placeholders are not valid deployed values."
+    },
+    "device_label": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^[^\u0000-\u001f\u007f]*$",
+      "default": "{hostname}",
+      "description": "Template supporting {hostname} and {user}; empty also uses {hostname}."
+    },
+    "asserted_user": {
+      "type": "string",
+      "maxLength": 254,
+      "pattern": "^[^\u0000-\u001f\u007f]*$",
+      "default": "",
+      "description": "Identity asserted by IT, not a verified sign-in. Omit when no user is assigned."
+    },
+    "guard_clients": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {"enum": ["claude-code", "cursor", "codex"]},
+      "default": [],
+      "description": "Clients to configure at managed login; omitted or empty skips installation."
+    },
+    "lock_settings": {"type": "boolean", "default": false},
+    "allow_logout": {"type": "boolean", "default": true}
+  }
+}
