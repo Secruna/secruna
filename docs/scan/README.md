@@ -111,6 +111,28 @@ secruna scan --no-upload
 secruna scan --upload
 ```
 
+### When your organisation enforces uploads or requires Guard
+
+An organisation can enforce scan uploads and require Guard for its enrolled devices. The device reads both
+settings only from the signed membership document it holds, after checking the signature again; a membership
+that fails verification at `secruna sync` is not stored, so the last verified settings stay in force.
+
+- Uploads enforced: `secruna scan --no-upload` and any change of `control.scan_upload` with `secruna config`
+  exit 2 with `uploads are enforced by your organisation <org>`. The flag does not take effect: a scan run with
+  `--no-upload` writes its outputs, sends its result as a plain `secruna scan` does, and then exits 2. A stored
+  `off` stays in `config.yaml` but is ignored with a warning, and applies again when the organisation returns to
+  `user_choice`. `secruna scan --staged` sends nothing, as before. `secruna status` shows
+  `enforced by your organisation`.
+- Guard required: `secruna guard remove` (user and project scope) and `secruna guard pause` exit 2 with
+  `Guard is required by your organisation <org>` and change no file; `secruna guard pause --end` still works.
+- If the held membership cannot be verified, nothing is enforced on its word: a stored `off` still applies and
+  nothing is sent because of that document. `secruna scan --no-upload` (which then sends nothing),
+  `secruna guard remove` and `secruna guard pause` exit 2, and `secruna config` and `secruna status` exit 3,
+  until `secruna sync` has fetched a membership that verifies.
+
+Limit: this is a setting the device honours, not a lock on the machine. A person with administrator rights on
+the machine can still remove Secruna or its files; Control then sees the device go silent.
+
 ### Queue and upload status
 
 The inline upload uses a 3 s connection timeout and a 15 s total timeout. A retryable failed request is stored

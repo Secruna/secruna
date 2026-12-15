@@ -68,6 +68,12 @@ func guardPause(ctx context.Context, opts guardPauseOptions, caller tty.Inputs, 
 		_, _ = fmt.Fprintf(w, format+"\n", args...)
 		return code
 	}
+	// On an enrolled device whose organisation requires Guard a pause is refused (FR-4.21); ending one is not.
+	if !opts.End {
+		if text := readEnforcement(ctx, store.Home).guardRefusal(); text != "" {
+			return say(stderr, ExitUsage, "secruna guard pause: %s", text)
+		}
+	}
 	term, err := tty.Check(ctx, caller)
 	if err != nil {
 		return say(stderr, ExitUsage, pauseRefusal)

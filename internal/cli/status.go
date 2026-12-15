@@ -162,6 +162,12 @@ func buildStatus(ctx context.Context, home string, store devconfig.Store) (statu
 		v := held.Bundle.BundleVersion
 		r.Sync.BundleVersion = &v
 	}
+	// The organisation's lock, from the verified membership, comes before any other source (FR-4.21).
+	e := readEnforcement(ctx, home)
+	if e.Unverified {
+		return r, errors.New("organisation settings not assessed")
+	}
+	store.Locks = append(e.locks(), store.Locks...)
 	r.ScanUpload = &statusUpload{statusUploadSetting: uploadSetting(ctx, store)}
 	if r.ScanUpload.Source == "unreadable" {
 		return r, errors.New("scan upload setting not assessed")

@@ -42,10 +42,12 @@ var (
 	ErrInvalidFile  = errors.New("config: config.yaml is invalid")
 )
 
-// LockedError refuses a change of a key that a source above the user's file fixes.
+// LockedError refuses a change of a key that a source above the user's file fixes. By names who fixed it, when
+// the lock says so.
 type LockedError struct {
 	Key    string
 	Source Source
+	By     string
 }
 
 func (e *LockedError) Error() string {
@@ -91,11 +93,23 @@ func Lookup(name string) (Key, bool) {
 	return keys[i], true
 }
 
-// Value is an effective value and its source.
+// Value is an effective value and its source. By names who fixed a locked value (the organisation); it is not
+// part of the printed value.
 type Value struct {
 	Key    string
 	Value  string
 	Source Source
+	By     string
+}
+
+// OrganisationLocks are the values that the organisation of an enrolled device fixes: control.scan_upload is on
+// when the organisation enforces scan uploads. The caller reads that setting from the verified membership and
+// names the organisation in org. The user's stored value stays in the file and applies again when the lock goes.
+func OrganisationLocks(scanUploadEnforced bool, org string) []Value {
+	if !scanUploadEnforced {
+		return nil
+	}
+	return []Value{{Key: "control.scan_upload", Value: "on", Source: SourceOrganisation, By: org}}
 }
 
 // String is the value and its source, as in "off (user)".
@@ -158,7 +172,7 @@ func (s Store) Unset(ctx context.Context, key string) error {
 // absent file is not created.
 func (s Store) change(ctx context.Context, key string, edit func(map[string]string)) error {
 	if i := slices.IndexFunc(s.Locks, func(v Value) bool { return v.Key == key }); i >= 0 {
-		return &LockedError{Key: key, Source: s.Locks[i].Source}
+		return &LockedError{Key: key, Source: s.Locks[i].Source, By: s.Locks[i].By}
 	}
 	user, err := s.read(ctx)
 	if err != nil {
@@ -175,7 +189,7 @@ func (s Store) change(ctx context.Context, key string, edit func(map[string]stri
 // effective is the value of k: a lock, else the user's file, else the default.
 func (s Store) effective(k Key, user map[string]string) Value {
 	if i := slices.IndexFunc(s.Locks, func(v Value) bool { return v.Key == k.Name }); i >= 0 {
-		return Value{Key: k.Name, Value: s.Locks[i].Value, Source: s.Locks[i].Source}
+		return s.Locks[i]
 	}
 	if v, ok := user[k.Name]; ok {
 		return Value{Key: k.Name, Value: v, Source: SourceUser}

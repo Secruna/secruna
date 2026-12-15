@@ -60,6 +60,13 @@ func guardRemove(ctx context.Context, clients []string, scope, version string, y
 		slices.ContainsFunc(clients, func(c string) bool { return !slices.Contains([]string{"claude-code", "cursor", "codex"}, c) }) {
 		return "", errors.New("unknown --client or --scope")
 	}
+	// On an enrolled device whose organisation requires Guard, the user's installs stay (FR-4.21): refused before
+	// anything is asked, read or written. A system-scope install is the machine administrator's.
+	if scope != "system" {
+		if text := readEnforcement(ctx, secrunaHome()).guardRefusal(); text != "" {
+			return "", errors.New(text)
+		}
+	}
 	term, unattended, err := personAt(ctx, yes, who)
 	if err != nil {
 		return "", err

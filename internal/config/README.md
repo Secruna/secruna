@@ -11,4 +11,4 @@ atomic writes. Used by `secruna config get|set|unset|list`.
 | Imported by | `internal/cli` |
 | Design | Design notes (private): guard-runtime §8.4, §8.5, §8.7, §14.1 |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../docs/dependency-rules.md)) |
-| Status | Keys `control.scan_upload`, `log.detail`, `log.durability`, `log.retention_days`; sources `default` and `user`. The `managed` and `organisation` sources are declared and enforced when a caller supplies them; nothing supplies them yet |
+| Status | Keys `control.scan_upload`, `log.detail`, `log.durability`, `log.retention_days`; sources `default` and `user`. The `organisation` source locks `control.scan_upload` to `on` when the organisation enforces scan uploads (`OrganisationLocks`; `internal/cli` reads the setting from the verified membership). The `managed` source is declared and enforced when a caller supplies it; nothing supplies it yet |

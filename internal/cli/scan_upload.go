@@ -51,6 +51,53 @@ func addUploadFlags(c *cobra.Command, uf *uploadFlags) {
 	_ = f.MarkHidden("no-upload")
 }
 
+// orgEnforcement is what the organisation of the enrolment in home enforces on this device (FR-4.21), read from
+// the held membership whose signature is checked at this read. Unverified means the settings could not be read
+// from a verified membership: then nothing is enforced, and secruna config, guard remove and guard pause refuse.
+type orgEnforcement struct {
+	Org            string
+	Uploads, Guard bool
+	Unverified     bool
+}
+
+// The texts of the enforcement refusals. enforcementLimit states what enforcement on the device cannot do.
+const (
+	settingsUnverified = "the organisation's settings cannot be verified; run secruna sync, then try again"
+	enforcementLimit   = "A person with administrator rights on this machine can still remove Secruna; Control then sees the device go silent."
+)
+
+// readEnforcement reads the organisation's enforcement for home; a device that is not enrolled has none.
+func readEnforcement(ctx context.Context, home string) orgEnforcement {
+	if !enrolled(home) {
+		return orgEnforcement{}
+	}
+	s, err := controlclient.ReadOrgSettings(ctx, home)
+	if err != nil {
+		return orgEnforcement{Unverified: true}
+	}
+	e := orgEnforcement{Uploads: s.ScanUploadEnforced, Guard: s.GuardRequired}
+	if dev, err := controlclient.ReadDevice(ctx, home); err == nil {
+		e.Org = printable(cmp.Or(dev.OrgName, dev.OrgID))
+	}
+	return e
+}
+
+// locks are the configuration values the organisation fixes.
+func (e orgEnforcement) locks() []devconfig.Value {
+	return devconfig.OrganisationLocks(e.Uploads, e.Org)
+}
+
+// guardRefusal is the refusal of guard remove and guard pause; "" when the organisation does not require Guard.
+func (e orgEnforcement) guardRefusal() string {
+	switch {
+	case e.Unverified:
+		return settingsUnverified
+	case e.Guard:
+		return "Guard is required by your organisation " + e.Org + ". " + enforcementLimit
+	}
+	return ""
+}
+
 // enrolled reports whether home holds an enrolment ($SECRUNA_HOME/control/device.json).
 func enrolled(home string) bool {
 	if home == "" {
@@ -81,40 +128,71 @@ const (
 	uploadAutomatic = "automatic"
 	uploadExplicit  = "explicit"
 	uploadOff       = "off"
+	uploadEnforced  = "enforced"
 )
 
 // uploadPlan is the upload decision of a run: Mode is "" on a device that is not enrolled (nothing is sent or
-// said), automatic or explicit when an upload is due, off otherwise; Header is the line printed when nothing is
-// sent.
+// said), automatic, explicit or enforced when an upload is due, off otherwise; Header is the line printed before
+// the outcome: why nothing is sent, the warning that a stored off is ignored, or the refusal of --no-upload.
+// Refused makes the run exit 2.
 type uploadPlan struct {
 	Mode, Header string
+	Refused      bool
 }
 
-func (p uploadPlan) due() bool { return p.Mode == uploadAutomatic || p.Mode == uploadExplicit }
+func (p uploadPlan) due() bool {
+	return p.Mode == uploadAutomatic || p.Mode == uploadExplicit || p.Mode == uploadEnforced
+}
 
 // planUpload decides the upload of a run (ADR 0033 item 2): not enrolled, nothing; --upload or
-// --upload-required, explicit; --no-upload or --staged, off; control.scan_upload off, off with the header line;
-// otherwise automatic. A config.yaml that cannot be read sends nothing: the user's opt-out cannot be read.
+// --upload-required, explicit; --no-upload or --staged, off; uploads enforced by the organisation, enforced, with
+// a warning when control.scan_upload stores off; control.scan_upload off, off with the header line; otherwise
+// automatic. Under enforcement --no-upload is refused: the upload is decided as without the flag and the run
+// exits 2 (FR-4.21). A config.yaml that cannot be read sends nothing: the user's opt-out cannot be read.
+// Organisation settings that cannot be verified enforce nothing: the stored choice applies and nothing is sent on
+// their word, but --no-upload is refused (exit 2) until a verified membership is held.
 func planUpload(ctx context.Context, uf uploadFlags, staged bool, home string) uploadPlan {
 	switch {
 	case !enrolled(home):
 		return uploadPlan{}
 	case uf.explicit():
 		return uploadPlan{Mode: uploadExplicit}
-	case uf.noUpload || staged:
-		return uploadPlan{Mode: uploadOff}
 	}
 
+	e := readEnforcement(ctx, home)
+	enforced := "uploads are enforced by your organisation " + e.Org
+
+	p := uploadPlan{Mode: uploadOff}
+
+	switch {
+	case uf.noUpload && e.Uploads:
+		p.Refused, p.Header = true, "secruna scan: --no-upload is refused: "+enforced+". "+enforcementLimit
+	case uf.noUpload && e.Unverified:
+		p.Refused, p.Header = true, "secruna scan: --no-upload is refused: "+settingsUnverified+"."
+	}
+
+	if staged || uf.noUpload && !e.Uploads {
+		return p
+	}
+
+	// The developer's own choice, without the organisation's lock.
 	v, err := devconfig.Store{Path: filepath.Join(home, "config.yaml")}.Get(ctx, "control.scan_upload")
 
 	switch {
+	case e.Uploads:
+		p.Mode = uploadEnforced
+		if !p.Refused && err == nil && v.Value == "off" {
+			p.Header = "warning: control.scan_upload is off, but " + enforced + "; the stored setting is ignored"
+		}
 	case err != nil:
-		return uploadPlan{Mode: uploadOff, Header: "not uploaded: config.yaml cannot be read (secruna config)"}
+		p.Header = "not uploaded: config.yaml cannot be read (secruna config)"
 	case v.Value == "off":
-		return uploadPlan{Mode: uploadOff, Header: "not uploaded: turned off (secruna config)"}
+		p.Header = "not uploaded: turned off (secruna config)"
+	default:
+		p.Mode = uploadAutomatic
 	}
 
-	return uploadPlan{Mode: uploadAutomatic}
+	return p
 }
 
 // scanSender sends one gzip-compressed upload request, signed as the
@@ -158,13 +236,21 @@ func recordUpload(ctx context.Context, u uploadRun, id, status string) {
 // finishUpload runs after every output is written and returns the exit
 // code: the scan's own code, also when the upload fails (with a warning on
 // stderr, and the request queued for the next sync), unless --upload-required,
-// which makes a failure exit 3.
+// which makes a failure exit 3. A refused --no-upload exits 2.
 func finishUpload(ctx context.Context, u uploadRun, res schema.Result, code int, stderr io.Writer) int {
-	if !u.Plan.due() {
-		if u.Plan.Header != "" {
-			_, _ = fmt.Fprintln(stderr, u.Plan.Header)
-		}
+	if u.Plan.Refused {
+		// The refused opt-out: the upload step runs as planned and the run exits 2.
+		u.Plan.Refused = false
+		_ = finishUpload(ctx, u, res, code, stderr)
 
+		return ExitUsage
+	}
+
+	if u.Plan.Header != "" {
+		_, _ = fmt.Fprintln(stderr, u.Plan.Header)
+	}
+
+	if !u.Plan.due() {
 		return code
 	}
 
