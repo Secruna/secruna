@@ -131,7 +131,18 @@ type SyncSummary struct {
 // ReadSyncSummary reads the sync summary of home; an absent state/sync.json is the zero summary.
 func ReadSyncSummary(ctx context.Context, home string) (SyncSummary, error) {
 	st, err := loadSync(ctx, home)
-	return SyncSummary{LastSyncAt: st.LastSyncAt, UploadedThroughSeq: st.UploadedThroughSeq}, err
+	if err != nil {
+		return SyncSummary{}, err
+	}
+	if st.LastSyncAt != "" {
+		if _, err := time.Parse(time.RFC3339Nano, st.LastSyncAt); err != nil {
+			return SyncSummary{}, errors.New("controlclient: invalid sync time")
+		}
+	}
+	if st.UploadedThroughSeq < 0 {
+		return SyncSummary{}, errors.New("controlclient: invalid upload sequence")
+	}
+	return SyncSummary{LastSyncAt: st.LastSyncAt, UploadedThroughSeq: st.UploadedThroughSeq}, nil
 }
 
 func updateState(ctx context.Context, home, name, member string, value any, optional bool) error {

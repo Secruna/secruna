@@ -395,7 +395,8 @@
         "mode": {
           "enum": [
             "on",
-            "off"
+            "off",
+            "enforced"
           ]
         },
         "source": {
@@ -403,38 +404,20 @@
             "default",
             "user",
             "organisation",
-            "managed",
-            "unreadable"
+            "managed"
           ]
         },
         "queued": {
           "type": "integer",
           "minimum": 0
         },
-        "last": {
-          "type": "object",
-          "required": [
-            "at",
-            "status"
-          ],
-          "additionalProperties": false,
-          "properties": {
-            "at": {
-              "type": "string",
-              "format": "date-time"
-            },
-            "id": {
-              "type": "string",
-              "pattern": "^scn_[0-7][0-9a-hjkmnp-tv-z]{25}$"
-            },
-            "status": {
-              "enum": [
-                "sent",
-                "queued",
-                "failed"
-              ]
-            }
-          }
+        "last_upload_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "last_upload_id": {
+          "type": "string",
+          "pattern": "^scn_[0-7][0-9a-hjkmnp-tv-z]{25}$"
         }
       }
     },
@@ -450,8 +433,8 @@
         "method": {
           "enum": [
             "interactive",
-            "managed",
-            "ci"
+            "token",
+            "workload"
           ]
         },
         "identity": {

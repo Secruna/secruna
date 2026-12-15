@@ -223,14 +223,11 @@ type DeviceState struct {
 	} `json:"log"`
 	Logout     bool `json:"logout"`
 	ScanUpload *struct {
-		Mode   string `json:"mode"`
-		Source string `json:"source"`
-		Queued *int64 `json:"queued,omitempty"`
-		Last   *struct {
-			At     string  `json:"at"`
-			ID     *string `json:"id,omitempty"`
-			Status string  `json:"status"`
-		} `json:"last,omitempty"`
+		Mode         string  `json:"mode"`
+		Source       string  `json:"source"`
+		Queued       *int64  `json:"queued,omitempty"`
+		LastUploadAt *string `json:"last_upload_at,omitempty"`
+		LastUploadID *string `json:"last_upload_id,omitempty"`
 	} `json:"scan_upload,omitempty"`
 	Enrolment *struct {
 		Method   string `json:"method"`

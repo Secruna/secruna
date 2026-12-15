@@ -140,7 +140,7 @@ func TestStatusUploadModes(t *testing.T) {
 		{"default", "", nil, "on", "default", "on (default)"},
 		{"user off", "control:\n  scan_upload: off\n", nil, "off", "user", "off (your setting)"},
 		{"user on", "control:\n  scan_upload: on\n", nil, "on", "user", "on (your setting)"},
-		{"organisation", "control:\n  scan_upload: off\n", []config.Value{{Key: "control.scan_upload", Value: "on", Source: config.SourceOrganisation}}, "on", "organisation", "enforced by your organisation"},
+		{"organisation", "control:\n  scan_upload: off\n", []config.Value{{Key: "control.scan_upload", Value: "on", Source: config.SourceOrganisation}}, "enforced", "organisation", "enforced by your organisation"},
 		{"managed", "", []config.Value{{Key: "control.scan_upload", Value: "on", Source: config.SourceManaged}}, "on", "managed", "on (managed by your IT department)"},
 		{"unreadable", "control: [\n", nil, "off", "unreadable", "off (config.yaml cannot be read)"},
 	} {
@@ -234,7 +234,8 @@ func TestStatusDeviceStateReport(t *testing.T) {
 		ScanUpload *struct {
 			Mode, Source string
 			Queued       *int64
-			Last         *struct{ At, ID, Status string }
+			LastUploadAt string `json:"last_upload_at"`
+			LastUploadID string `json:"last_upload_id"`
 		} `json:"scan_upload"`
 		Enrolment *struct{ Method, Identity string } `json:"enrolment"`
 	}
@@ -242,7 +243,7 @@ func TestStatusDeviceStateReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.ScanUpload == nil || got.ScanUpload.Mode != "off" || got.ScanUpload.Source != "user" || got.ScanUpload.Queued == nil || *got.ScanUpload.Queued != 0 ||
-		got.ScanUpload.Last == nil || got.ScanUpload.Last.ID != "scn_01jd3m9x7k2q4w8e6r5t1y0v9z" || got.ScanUpload.Last.Status != "sent" {
+		got.ScanUpload.LastUploadID != "scn_01jd3m9x7k2q4w8e6r5t1y0v9z" || got.ScanUpload.LastUploadAt != "2026-12-14T09:00:00Z" {
 		t.Fatalf("scan_upload = %s", control.reports[0])
 	}
 	if got.Enrolment == nil || got.Enrolment.Method != "interactive" || got.Enrolment.Identity != "verified" {
@@ -292,6 +293,101 @@ func TestScanUploadRecordsLast(t *testing.T) {
 			}
 			if diff := cmp.Diff(tc.want, *got); diff != "" {
 				t.Fatalf("(-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// Unreadable state must not look like a device that has never synced or uploaded.
+func TestStatusUnreadableState(t *testing.T) {
+	for _, tc := range []struct{ file, body string }{
+		{"state/scan-upload.json", "{"},
+		{"state/scan-upload.json", `{"last":null}`},
+		{"state/sync.json", "{"},
+		{"state/sync.json", `{"last_sync_at":"invalid"}`},
+		{"state/sync.json", `{"uploaded_through_seq":-1}`},
+		{"control/bundle.dsse.json", "{"},
+		{"control/membership.dsse.json", "{"},
+		{"config.yaml", "control: ["},
+		{"state/scan-upload.json", "directory"},
+	} {
+		t.Run(tc.file+tc.body, func(t *testing.T) {
+			home := statusDevice(t, statusHome(t))
+			path := filepath.Join(home, tc.file)
+			if tc.body == "directory" {
+				if err := os.MkdirAll(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				statusWrite(t, path, []byte(tc.body))
+			}
+			for _, format := range []string{"table", "json"} {
+				code, stdout, stderr := runCLI(t.Context(), t, "status", "--format", format)
+				if code != ExitInternal || stdout != "" || !strings.Contains(stderr, "not assessed") {
+					t.Errorf("%s: exit %d, stdout %q, stderr %q", format, code, stdout, stderr)
+				}
+			}
+			res := withStatusBlock(t.Context(), home, doctor.Result{Status: doctor.StatusOK})
+			if res.Status == doctor.StatusOK || !strings.Contains(strings.Join(res.Block, " "), "not assessed") {
+				t.Errorf("doctor reported unreadable state as assessed: %+v", res)
+			}
+			var state controlclient.DeviceState
+			if err := statusStateMembers(t.Context(), home, &state); err == nil || state.ScanUpload != nil {
+				t.Errorf("unreadable state became an upload report: %+v, %v", state.ScanUpload, err)
+			}
+		})
+	}
+}
+
+// Check the public wire vocabulary independently of the generated Go structs.
+func TestStatusWireVocabulary(t *testing.T) {
+	state, err := os.ReadFile("../../docs/examples/guard/device-api/state.request.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := statusDevice(t, statusHome(t))
+	status, err := buildStatus(t.Context(), home, statusStore(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{"interactive", "token", "workload", "managed", "ci"} {
+		status.Enrolment.Method = method
+		raw, err := json.Marshal(status)
+		if err != nil {
+			t.Fatal(err)
+		}
+		valid := method != "managed" && method != "ci"
+		if err := validateStatus(raw); (err == nil) != valid {
+			t.Errorf("status method %s: valid=%t, error=%v", method, valid, err)
+		}
+	}
+	for _, tc := range []struct {
+		name, upload, method string
+		valid                bool
+	}{
+		{"default", `{"mode":"on","source":"default","queued":0}`, "interactive", true},
+		{"user", `{"mode":"off","source":"user"}`, "interactive", true},
+		{"enforced", `{"mode":"enforced","source":"organisation"}`, "token", true},
+		{"managed", `{"mode":"on","source":"managed"}`, "workload", true},
+		{"last upload", `{"mode":"on","source":"default","last_upload_at":"2026-12-14T09:00:00Z","last_upload_id":"scn_01jd3m9x7k2q4w8e6r5t1y0v9z"}`, "interactive", true},
+		{"unreadable source", `{"mode":"off","source":"unreadable"}`, "interactive", false},
+		{"nested last", `{"mode":"on","source":"default","last":{"at":"2026-12-14T09:00:00Z","status":"sent"}}`, "interactive", false},
+		{"managed method", `{"mode":"on","source":"managed"}`, "managed", false},
+		{"ci method", `{"mode":"on","source":"managed"}`, "ci", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var report map[string]json.RawMessage
+			if err := json.Unmarshal(state, &report); err != nil {
+				t.Fatal(err)
+			}
+			report["scan_upload"] = json.RawMessage(tc.upload)
+			report["enrolment"] = json.RawMessage(`{"method":"` + tc.method + `","identity":"verified"}`)
+			raw, err := json.Marshal(report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := validateDeviceState(raw); (err == nil) != tc.valid {
+				t.Errorf("valid=%t, error=%v", tc.valid, err)
 			}
 		})
 	}

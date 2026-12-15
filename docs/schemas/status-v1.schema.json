@@ -19,7 +19,7 @@
         "device_id": { "type": "string", "pattern": "^dev_[0-9a-hjkmnp-tv-z]{26}$" },
         "device_label": { "type": "string", "maxLength": 256 },
         "control_host": { "type": "string", "maxLength": 256 },
-        "method": { "enum": ["interactive", "managed", "ci"] },
+        "method": { "enum": ["interactive", "token", "workload"] },
         "identity": { "enum": ["verified", "asserted"] }
       }
     },
@@ -38,8 +38,8 @@
       "required": ["mode", "source", "summary", "last", "queued"],
       "additionalProperties": false,
       "properties": {
-        "mode": { "enum": ["on", "off"] },
-        "source": { "enum": ["default", "user", "organisation", "managed", "unreadable"] },
+        "mode": { "enum": ["on", "off", "enforced"] },
+        "source": { "enum": ["default", "user", "organisation", "managed"] },
         "summary": { "type": "string" },
         "last": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/last_upload" }] },
         "queued": { "type": ["integer", "null"], "minimum": 0 }

@@ -139,18 +139,30 @@ func buildStatus(ctx context.Context, home string, store devconfig.Store) (statu
 		ControlHost: host, Method: "interactive", Identity: "verified",
 	}
 	r.Sync, r.Events = &statusSync{Timer: deviceTimer(ctx, home)}, &statusEvents{}
-	if s, err := controlclient.ReadSyncSummary(ctx, home); err == nil {
-		if s.LastSyncAt != "" {
-			r.Sync.LastSyncAt = &s.LastSyncAt
-		}
-		r.Events.UploadedThroughSeq = &s.UploadedThroughSeq
+	s, err := controlclient.ReadSyncSummary(ctx, home)
+	if err != nil {
+		return r, fmt.Errorf("sync not assessed: %w", err)
 	}
-	if held, err := controlclient.ReadHeld(ctx, home); err == nil && held.Bundle != nil {
+	if s.LastSyncAt != "" {
+		r.Sync.LastSyncAt = &s.LastSyncAt
+	}
+	r.Events.UploadedThroughSeq = &s.UploadedThroughSeq
+	held, err := controlclient.ReadHeld(ctx, home)
+	if err != nil {
+		return r, fmt.Errorf("bundle not assessed: %w", err)
+	}
+	if held.Bundle != nil {
 		v := held.Bundle.BundleVersion
 		r.Sync.BundleVersion = &v
 	}
 	r.ScanUpload = &statusUpload{statusUploadSetting: uploadSetting(ctx, store)}
-	r.ScanUpload.Last, _ = controlclient.ReadLastScanUpload(ctx, home)
+	if r.ScanUpload.Source == "unreadable" {
+		return r, errors.New("scan upload setting not assessed")
+	}
+	r.ScanUpload.Last, err = controlclient.ReadLastScanUpload(ctx, home)
+	if err != nil {
+		return r, fmt.Errorf("last scan upload not assessed: %w", err)
+	}
 	if ids, err := (controlclient.ScanQueue{Home: home}).Items(ctx); err == nil {
 		n := len(ids)
 		r.ScanUpload.Queued = &n
@@ -173,6 +185,9 @@ func uploadSetting(ctx context.Context, s devconfig.Store) statusUploadSetting {
 	case devconfig.SourceUser:
 		out.Summary = v.Value + " (your setting)"
 	case devconfig.SourceOrganisation:
+		if v.Value == "on" {
+			out.Mode = "enforced"
+		}
 		out.Summary = map[bool]string{true: "enforced by your organisation", false: "off (set by your organisation)"}[v.Value == "on"]
 	case devconfig.SourceManaged:
 		out.Summary = v.Value + " (managed by your IT department)"
@@ -228,6 +243,9 @@ func withStatusBlock(ctx context.Context, home string, res doctor.Result) doctor
 	r, err := buildStatus(ctx, home, statusStore(home))
 	if err != nil {
 		res.Block = []string{"status not assessed: " + err.Error()}
+		if res.Status == doctor.StatusOK {
+			res.Status = doctor.StatusWarn
+		}
 		return res
 	}
 	res.Block = statusLines(r)
@@ -242,13 +260,18 @@ func statusStateMembers(ctx context.Context, home string, report *controlclient.
 		return cmp.Or(err, errStatusEnrolment)
 	}
 	type scanUpload struct {
-		Mode   string                        `json:"mode"`
-		Source string                        `json:"source"`
-		Queued *int                          `json:"queued,omitempty"`
-		Last   *controlclient.LastScanUpload `json:"last,omitempty"`
+		Mode         string `json:"mode"`
+		Source       string `json:"source"`
+		Queued       *int   `json:"queued,omitempty"`
+		LastUploadAt string `json:"last_upload_at,omitempty"`
+		LastUploadID string `json:"last_upload_id,omitempty"`
+	}
+	upload := scanUpload{Mode: r.ScanUpload.Mode, Source: r.ScanUpload.Source, Queued: r.ScanUpload.Queued}
+	if last := r.ScanUpload.Last; last != nil {
+		upload.LastUploadAt, upload.LastUploadID = last.At, last.ID
 	}
 	raw, err := json.Marshal(map[string]any{
-		"scan_upload": scanUpload{r.ScanUpload.Mode, r.ScanUpload.Source, r.ScanUpload.Queued, r.ScanUpload.Last},
+		"scan_upload": upload,
 		"enrolment":   map[string]string{"method": r.Enrolment.Method, "identity": r.Enrolment.Identity},
 	})
 	if err != nil {
