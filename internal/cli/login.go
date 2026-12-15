@@ -34,11 +34,19 @@ type loginFlags struct {
 	guardClients         []string
 	refresh, noTimer     bool
 	noScanUpload, yes    bool
+	managed, ifNeeded    bool
 }
 
 func newLogin(ctx context.Context, out, errOut io.Writer, b Build, code *int) *cobra.Command {
 	var flags loginFlags
-	c := &cobra.Command{Use: "login", Short: "Enrol this device with Control", Args: cobra.NoArgs, RunE: func(*cobra.Command, []string) error { *code = runLogin(ctx, flags, out, errOut, b); return nil }}
+	c := &cobra.Command{Use: "login", Short: "Enrol this device with Control", Args: cobra.NoArgs, RunE: func(*cobra.Command, []string) error {
+		if flags.managed {
+			*code = runManagedLogin(ctx, flags, out, errOut, b, loginProductOperations(b))
+			return nil
+		}
+		*code = runLogin(ctx, flags, out, errOut, b)
+		return nil
+	}}
 	c.Long = "On an interactive terminal, login asks for the Control, the device label, the browser confirmation, whether to\n" +
 		"install Guard for the detected agent clients, keep the five-minute sync and send scan results, then shows what is\n" +
 		"sent where and how to turn it off. Each question has a flag; --yes accepts the defaults of the last three. Neither\n" +
@@ -51,6 +59,8 @@ func newLogin(ctx context.Context, out, errOut io.Writer, b Build, code *int) *c
 	c.Flags().StringSliceVar(&flags.guardClients, "guard-clients", nil, "Clients to install Guard for in place of the detected ones (claude-code, cursor, codex)")
 	c.Flags().BoolVar(&flags.noScanUpload, "no-scan-upload", false, "Do not send scan results from this device (writes control.scan_upload: off)")
 	c.Flags().BoolVar(&flags.yes, "yes", false, "Accept the defaults of the Guard, sync and scan-result questions; the typed code and the browser confirmation stay")
+	c.Flags().BoolVar(&flags.managed, "managed", false, "Enrol without a prompt from the managed configuration your IT department deployed (owned by root or Administrators)")
+	c.Flags().BoolVar(&flags.ifNeeded, "if-needed", false, "With --managed: exit 0 without contacting Control when this device is already enrolled")
 	return c
 }
 
@@ -84,7 +94,12 @@ type loginOperations struct {
 }
 
 func runLogin(ctx context.Context, f loginFlags, out, errOut io.Writer, b Build) int {
-	return runLoginWith(ctx, f, secrunaHome(), out, errOut, b, loginOperations{
+	return runLoginWith(ctx, f, secrunaHome(), out, errOut, b, loginProductOperations(b))
+}
+
+// loginProductOperations are the operations of login with the product's clients, keychain and scheduler.
+func loginProductOperations(b Build) loginOperations {
+	return loginOperations{
 		newKey:  func() (ed25519.PrivateKey, error) { _, key, err := ed25519.GenerateKey(rand.Reader); return key, err },
 		login:   controlclient.Login,
 		install: func(ctx context.Context, home string) error { return schedule.Install(ctx, scheduleConfig(home)) },
@@ -103,11 +118,15 @@ func runLogin(ctx context.Context, f loginFlags, out, errOut io.Writer, b Build)
 		guard: func(ctx context.Context, home string, clients []string) error {
 			return wizardGuardApply(ctx, home, clients, b)
 		},
-	})
+	}
 }
 
 // runLoginWith refuses a flag value, then runs the caller check and the typed code, then login.
 func runLoginWith(ctx context.Context, f loginFlags, home string, out, errOut io.Writer, b Build, ops loginOperations) int {
+	if f.ifNeeded {
+		_, _ = fmt.Fprintln(errOut, "secruna login: --if-needed requires --managed")
+		return ExitUsage
+	}
 	if err := checkLoginFlags(f); err != nil {
 		_, _ = fmt.Fprintf(errOut, "secruna login: %v\n", err)
 		return ExitUsage
@@ -361,17 +380,10 @@ func scheduleConfig(home string) schedule.Config {
 
 func newLogout(ctx context.Context, out, errOut io.Writer, b Build, code *int) *cobra.Command {
 	return &cobra.Command{Use: "logout", Short: "Disconnect this device from Control", Args: cobra.NoArgs, RunE: func(*cobra.Command, []string) error {
-		term, err := loginTerminal(ctx, out, errOut)
-		if err != nil {
-			*code = ExitUsage
-			return nil
-		}
-		defer func() { _ = term.Close() }()
-		if err = logout(ctx, secrunaHome(), b); err != nil {
-			*code = loginFailure(errOut)
-		} else {
-			_, _ = fmt.Fprintln(out, "Logged out.")
-		}
+		*code = runLogoutWith(ctx, secrunaHome(), out, errOut, logoutDeps{
+			managed: loadManaged, terminal: loginTerminal,
+			logout: func(ctx context.Context, home string) error { return logout(ctx, home, b) },
+		})
 		return nil
 	}}
 }

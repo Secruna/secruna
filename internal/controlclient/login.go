@@ -224,6 +224,14 @@ func Login(ctx context.Context, c LoginConfig) (Device, error) {
 	return empty, errors.New("controlclient: polling limit exceeded")
 }
 
+// PostEnrolment posts body as JSON to target the way the login does (no redirect, 30 s, a bounded JSON answer) and
+// returns the answer and its status. It serves the token enrolment of a managed device; callers outside this package
+// thereby reach no network package themselves.
+func PostEnrolment(ctx context.Context, transport RoundTripper, target string, body any) ([]byte, int, error) {
+	client := &http.Client{Transport: transport, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return loginPost(ctx, client, target, body)
+}
+
 func loginPost(ctx context.Context, c *http.Client, target string, body any) ([]byte, int, error) {
 	raw, err := json.Marshal(body)
 	if err != nil {

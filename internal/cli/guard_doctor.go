@@ -114,6 +114,7 @@ func doctorOptions(home string, clients []string, version string) doctor.Options
 		Control: func(ctx context.Context) doctor.Result {
 			return withStatusBlock(ctx, home, controlCheck(ctx, home, version, syncDeps{}))
 		},
+		ManagedConfig: func(ctx context.Context) (doctor.Result, bool) { return managedDoctor(loadManaged(ctx)) },
 		Emit: func(ctx context.Context, code string) error {
 			return appendGuardEvent(ctx, home, version, time.Now, func(env event.Envelope) (event.Record, error) {
 				return event.NewError(env, schema.EventError{Code: code})
