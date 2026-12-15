@@ -232,6 +232,9 @@ func (r Resolver) approver(ctx context.Context, req Request, session string, msg
 		return deny(SituationRevoked, ResolutionUnreachableDenied)
 	case ApprovalOutdated:
 		return deny(SituationOutdated, ResolutionUnreachableDenied)
+	case ApprovalOutsideHours:
+		msg.At = ans.Until
+		return deny(SituationOutsideHours, ResolutionUnreachableDenied)
 	case ApprovalEmergency:
 		msg.At = ans.Until
 		return deny(SituationEmergency, ResolutionUnreachableDenied)

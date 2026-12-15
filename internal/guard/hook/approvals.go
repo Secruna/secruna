@@ -13,16 +13,17 @@ import (
 // The answers of the approver route (guard-runtime §4.4 step 3), as internal/controlclient
 // returns them.
 const (
-	ApprovalAllowed     = "allowed"
-	ApprovalDenied      = "denied"
-	ApprovalExpired     = "expired"
-	ApprovalLapsed      = "lapsed"
-	ApprovalWaiting     = "waiting"
-	ApprovalUnreachable = "unreachable"
-	ApprovalRevoked     = "revoked"
-	ApprovalOutdated    = "outdated"
-	ApprovalEmergency   = "emergency"
-	ApprovalRefused     = "refused" // Control refused the request: deny, never on_unreachable
+	ApprovalAllowed      = "allowed"
+	ApprovalDenied       = "denied"
+	ApprovalExpired      = "expired"
+	ApprovalLapsed       = "lapsed"
+	ApprovalWaiting      = "waiting"
+	ApprovalUnreachable  = "unreachable"
+	ApprovalRevoked      = "revoked"
+	ApprovalOutdated     = "outdated"
+	ApprovalOutsideHours = "outside_hours"
+	ApprovalEmergency    = "emergency"
+	ApprovalRefused      = "refused" // Control refused the request: deny, never on_unreachable
 )
 
 // ApprovalQuery is one approver-routed Ask. It has the fields of controlclient.ApprovalQuery

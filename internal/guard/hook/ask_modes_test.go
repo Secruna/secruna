@@ -220,3 +220,11 @@ func TestSessionPersistenceIdentityAndFaults(t *testing.T) {
 		})
 	}
 }
+
+func TestOutsideHoursNeverAsksSelf(t *testing.T) {
+	r := Resolver{Approvals: func(context.Context, ApprovalQuery) ApprovalAnswer { return ApprovalAnswer{State: "outside_hours"} }}
+	got := r.Resolve(t.Context(), Request{Decision: "ask", Mode: "enforce", Route: "approvers:acme", Enrolled: true, SessionMode: "interactive", OnUnreachable: "ask_self", RuleID: testRule, ActionFingerprint: testFP})
+	if got.Outcome != Deny || !strings.Contains(got.Message, "outside working hours") {
+		t.Fatalf("%+v", got)
+	}
+}

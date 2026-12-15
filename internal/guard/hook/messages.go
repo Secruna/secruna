@@ -27,6 +27,7 @@ const (
 	SituationUnreachable     Situation = "unreachable"      // deny, approvers unreachable
 	SituationRevoked         Situation = "revoked"          // deny, device revoked
 	SituationOutdated        Situation = "outdated"         // deny, below the organisation minimum
+	SituationOutsideHours    Situation = "outside_hours"    // deny outside approver hours
 	SituationEmergency       Situation = "emergency"        // deny, emergency switch (FR-4.17)
 	SituationUnattended      Situation = "unattended"       // deny, unattended Ask
 	SituationStaleUnattended Situation = "stale_unattended" // deny, unattended under a stale policy
@@ -113,6 +114,12 @@ func Message(set *secrets.Set, in MessageInput) string {
 	case SituationOutdated:
 		text = prefix + "DENIED — this secruna version is below the organisation's minimum, so approvals are unavailable (rule " +
 			id + "). Tell the user to update secruna."
+	case SituationOutsideHours:
+		back := ""
+		if !in.At.IsZero() {
+			back = "; approvers return at " + in.At.UTC().Format("2006-01-02 15:04") + " UTC"
+		}
+		text = prefix + "DENIED — outside working hours" + back + " (rule " + id + "). Tell the user; do not retry."
 	case SituationEmergency:
 		until := " until " + hhmm + " UTC"
 		if in.At.IsZero() {

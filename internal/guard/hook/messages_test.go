@@ -179,3 +179,10 @@ func TestMessageCapsInCharacters(t *testing.T) {
 		}
 	}
 }
+
+func TestOutsideHoursMessage(t *testing.T) {
+	got := Message(nil, MessageInput{Situation: "outside_hours", RuleID: testRule})
+	if !strings.Contains(got, "outside working hours") || strings.Contains(got, "00:00") {
+		t.Fatal(got)
+	}
+}
