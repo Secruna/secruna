@@ -13,13 +13,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"go/parser"
+	"go/token"
 	"io"
 	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/secruna/secruna/internal/config"
 	"github.com/secruna/secruna/internal/controlclient"
@@ -330,5 +334,143 @@ func TestManagedLogout(t *testing.T) {
 				t.Error("notice without a trusted managed configuration")
 			}
 		})
+	}
+}
+
+// managedCommandContext injects the filesystem at the production managed reader,
+// leaving command constructors and their settings wiring intact.
+func managedCommandContext(t *testing.T, src managed.FS) context.Context {
+	t.Helper()
+	return context.WithValue(t.Context(), managedSourceKey{}, managed.Options{GOOS: "linux", FS: src})
+}
+
+func TestManagedConfigCommandWiring(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		locked, organisation bool
+		want                 string
+	}{
+		{"managed lock", true, false, "IT department"},
+		{"unlocked", false, false, ""},
+		{"organisation precedence", true, true, "organisation acme"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			if tc.organisation {
+				home = enforcedHome(t, home, "enforced", false)
+			}
+			t.Setenv("SECRUNA_HOME", home)
+			path := filepath.Join(home, "config.yaml")
+			before := []byte("control:\n  scan_upload: on\n")
+			statusWrite(t, path, before)
+			ctx := managedCommandContext(t, rootOwned(managedDoc(",\"lock_settings\":"+strconv.FormatBool(tc.locked))))
+			var out, errOut bytes.Buffer
+			var code int
+			cmd := newConfig(ctx, &out, &errOut, &code)
+			cmd.SetArgs([]string{"set", "control.scan_upload", "off"})
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.locked {
+				if code != ExitUsage || !strings.Contains(errOut.String(), tc.want) || !bytes.Equal(before, after) {
+					t.Fatalf("exit %d, stderr %q, config %q", code, errOut.String(), after)
+				}
+			} else if code != ExitOK || !strings.Contains(string(after), "off") {
+				t.Fatalf("unlocked: exit %d, stderr %q, config %q", code, errOut.String(), after)
+			}
+		})
+	}
+}
+
+func TestManagedDoctorCommandWiring(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		src    managedFS
+		status string
+	}{
+		{"user writable", managedFS{content: managedDoc(""), mode: 0o666}, "fail"},
+		{"user owned parent", managedFS{content: managedDoc(""), dir: 501, mode: 0o644}, "fail"},
+		{"trusted", rootOwned(managedDoc("")), "ok"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			statusHome(t)
+			ctx := managedCommandContext(t, tc.src)
+			var out, errOut bytes.Buffer
+			var code int
+			options := func(home string, clients []string, version string) doctor.Options {
+				o := doctorOptions(home, clients, version)
+				o.Now = func() time.Time { return time.Unix(0, 0) }
+				o.Emit = nil
+				return o
+			}
+			cmd := newGuardDoctorUsing(ctx, &out, &errOut, Build{}, &code, options)
+			cmd.SetArgs(nil)
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, line := range strings.Split(out.String(), "\n") {
+				fields := strings.Fields(line)
+				if len(fields) >= 4 && fields[2] == doctor.CheckManagedConfig {
+					found = true
+					if fields[0] != tc.status || (tc.status == "fail" && !strings.Contains(line, "managed_config_untrusted")) {
+						t.Errorf("managed diagnostic: %s", line)
+					}
+				}
+			}
+			if !found || (tc.status == "fail" && code != ExitFindings) {
+				t.Fatalf("exit %d, managed diagnostic present %t:\n%s", code, found, out.String())
+			}
+		})
+	}
+}
+
+func TestManagedLogoutCommandWiring(t *testing.T) {
+	home := filepath.Join(statusHome(t), ".secruna")
+	device := filepath.Join(home, "control", "device.json")
+	before := []byte("{}")
+	statusWrite(t, device, before)
+	ctx := managedCommandContext(t, rootOwned(managedDoc(`,"allow_logout":false`)))
+	ctx = withCaller(ctx, scriptedPerson(&scriptTerm{}, false), false)
+	var out, errOut bytes.Buffer
+	var code int
+	cmd := newLogout(ctx, &out, &errOut, Build{}, &code)
+	cmd.SetArgs(nil)
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(device)
+	if code != ExitUsage || !strings.Contains(errOut.String(), "IT department") || strings.Contains(errOut.String(), "interactive terminal") || err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("exit %d, stderr %q, device %q, error %v", code, errOut.String(), after, err)
+	}
+}
+
+// TestManagedCLITransportBoundary checks every platform's production imports.
+func TestManagedCLITransportBoundary(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("CLI source files: %v", err)
+	}
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, spec := range file.Imports {
+			name, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "net/http" || name == "crypto/tls" || name == "net" {
+				t.Errorf("%s imports %s; network transport belongs in internal/controlclient", path, name)
+			}
+		}
 	}
 }

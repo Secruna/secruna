@@ -39,9 +39,17 @@ type managedDeps struct {
 	user      func() string
 }
 
+// managedSourceKey lets package tests supply the managed filesystem or registry
+// through the command context, without replacing the command's policy wiring.
+type managedSourceKey struct{}
+
 // loadManaged reads the managed configuration of this platform.
 func loadManaged(ctx context.Context) managed.Result {
-	return managed.Load(ctx, managed.Options{GOOS: runtime.GOOS})
+	opts, ok := ctx.Value(managedSourceKey{}).(managed.Options)
+	if !ok {
+		opts = managed.Options{GOOS: runtime.GOOS}
+	}
+	return managed.Load(ctx, opts)
 }
 
 func runManagedLogin(ctx context.Context, f loginFlags, out, errOut io.Writer, b Build, ops loginOperations) int {
