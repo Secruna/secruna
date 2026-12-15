@@ -12,7 +12,7 @@ registered sentence, and a forbidden word in a scanned text.
 
 | Id | Claim (exact sentence as published) | Where it appears | Backing | Kind | Since | Status |
 |---|---|---|---|---|---|---|
-| CLM-device-scan-signing | The key is read from the key store only when `--upload` is given. | CHANGELOG.md | test:internal/cli#TestUploadThroughDeviceClient | test | CB | active |
+| CLM-device-scan-signing | The key is read from the key store only when a scan upload is due. | CHANGELOG.md | test:internal/cli#TestUploadThroughDeviceClient | test | CB | active |
 | CLM-hook-held-org | The hook denies a call that matches an organisation deny rule of the held bundle while Control is unreachable. | CHANGELOG.md | test:internal/guard/hook#TestHeldBundleOrgRuleDecidesWithControlDown | test | CB | active |
 | CLM-held-sync-stage | `secruna sync` verifies the retained envelopes before it records their payload digests for the hook | CHANGELOG.md | test:internal/cli#TestSyncRuntimeHeldVerification | test | CB | active |
 | CLM-held-cache-refusal | a cache miss refuses missing or corrupt staged documents. | CHANGELOG.md | test:internal/guard/compile/runtimecache#TestHeldStageCorruption | test | CB | active |
@@ -28,7 +28,8 @@ registered sentence, and a forbidden word in a scanned text.
 | CLM-pipe-redaction | The Bitbucket pipe sends secrets in Code Insights annotation text only in redacted form. | PRIVACY.md | test:integrations/bitbucket-pipe#TestRedactionCorpus | test | S2 | active |
 | CLM-secruna-version-no-host | `secruna version` contacts no host. | PRIVACY.md | test:tools/repo-checks/claims#TestSecrunaVersionContactsNoHost | test | S1 | active |
 | CLM-secruna-feed-update-hosts | `secruna feed update` contacts only github.com, objects.githubusercontent.com and release-assets.githubusercontent.com. | PRIVACY.md | test:internal/scan/feed#TestUpdateRefusesAnUnlistedRedirect | test | S1 | active |
-| CLM-scan-no-host | `secruna scan` contacts no host. | README.md; PRIVACY.md | job:ci / egress | job | S1 | active |
+| CLM-scan-no-host | On a device that is not enrolled in Control, `secruna scan` contacts no host. | README.md; PRIVACY.md | job:ci / egress | job | S1 | active |
+| CLM-scan-enrolled-upload | On an enrolled device `secruna scan` sends its upload projection to Control after every run, without a flag | CHANGELOG.md | job:ci / egress-enrolled | job | CB | active |
 | CLM-control-device-egress | The Control request recording tests cover enrolment, key refresh, approval cancellation and logout state without transmitting a private key, and reject destinations outside the configured HTTPS origin. | PRIVACY.md | test:tools/repo-checks/egress#TestCommandCases | test | CB | active |
 | CLM-no-telemetry | This pre-alpha CLI has no usage telemetry; `secruna feed update`, `secruna login` (including `--refresh-keys`) and `secruna logout` use the network as documented in PRIVACY.md. | README.md; PRIVACY.md | job:ci / egress | job | S1 | active |
 | CLM-mcp-serve-no-host | `secruna mcp serve` contacts no host. | PRIVACY.md; docs/scan/README.md | job:ci / egress | job | S1 | active |

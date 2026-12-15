@@ -1,0 +1,240 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package controlclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Limits of the automatic scan upload of an enrolled device (ADR 0033 item 2, FR-4.19).
+const (
+	// ScanConnectTimeout bounds the connection of the inline upload of secruna scan.
+	ScanConnectTimeout = 3 * time.Second
+	// ScanTotalTimeout bounds the whole inline upload, so a scan never waits longer for Control.
+	ScanTotalTimeout = 15 * time.Second
+
+	scanQueueItems = 20
+	scanQueueBytes = 25 << 20
+	scanQueueAge   = 7 * 24 * time.Hour
+	scanItemBytes  = 2 << 20 // the device body limit of POST /v1/device/scans
+	scanNotesBytes = 64 << 10
+)
+
+// ScanTransport is the transport of the inline scan upload: like the device client's, without a proxy, but the
+// connection and the TLS handshake each end after ScanConnectTimeout.
+func ScanTransport() http.RoundTripper {
+	return &http.Transport{
+		DialContext:         (&net.Dialer{Timeout: ScanConnectTimeout}).DialContext,
+		TLSHandshakeTimeout: ScanConnectTimeout, ResponseHeaderTimeout: ScanTotalTimeout,
+	}
+}
+
+// ScanQueue is $SECRUNA_HOME/state/scan-queue/: scan upload requests that could not be sent, one gzip file
+// <client_scan_id>.json.gz each, sent by the next secruna sync (guard-runtime §14.8). It holds at most 20 items
+// and 25 MiB, none older than 7 days; the oldest leave first, each with a note in dropped.jsonl.
+type ScanQueue struct {
+	Home string
+	Now  func() time.Time
+}
+
+type queuedScan struct {
+	id   string
+	size int64
+	at   time.Time
+}
+
+func (q ScanQueue) dir() string { return filepath.Join(q.Home, "state", "scan-queue") }
+
+// scanIDTime returns the creation time of a UUIDv7 client scan id; false for any other name.
+func scanIDTime(id string) (time.Time, bool) {
+	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(id) {
+		return time.Time{}, false
+	}
+	ms, err := strconv.ParseInt(id[:8]+id[9:13], 16, 64)
+	return time.UnixMilli(ms).UTC(), err == nil
+}
+
+// Put queues one request, then applies the limits. It returns the client scan ids it dropped, oldest first.
+func (q ScanQueue) Put(ctx context.Context, s ScanUpload) ([]string, error) {
+	if _, ok := scanIDTime(s.ClientScanID); !ok || len(s.Gzip) < 2 || !bytes.HasPrefix(s.Gzip, []byte{0x1f, 0x8b}) || len(s.Gzip) > scanItemBytes {
+		return nil, errors.New("controlclient: invalid queued scan upload")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(q.dir(), 0o700); err != nil {
+		return nil, errors.New("controlclient: scan queue unavailable")
+	}
+	name := filepath.Join(q.dir(), s.ClientScanID+".json.gz")
+	if err := os.WriteFile(name+".tmp", s.Gzip, 0o600); err != nil {
+		return nil, errors.New("controlclient: scan queue write failed")
+	}
+	if err := os.Rename(name+".tmp", name); err != nil {
+		_ = os.Remove(name + ".tmp")
+		return nil, errors.New("controlclient: scan queue write failed")
+	}
+	return q.trim(ctx)
+}
+
+// Items returns the client scan ids in the queue, oldest first.
+func (q ScanQueue) Items(ctx context.Context) ([]string, error) {
+	items, err := q.list(ctx)
+	ids := make([]string, 0, len(items))
+	for _, it := range items {
+		ids = append(ids, it.id)
+	}
+	return ids, err
+}
+
+// list reads the queue directory; os.ReadDir sorts by name, and a UUIDv7 name sorts by creation time.
+func (q ScanQueue) list(ctx context.Context) ([]queuedScan, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(q.dir())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, errors.New("controlclient: scan queue unreadable")
+	}
+	var out []queuedScan
+	for _, e := range entries {
+		id, ok := strings.CutSuffix(e.Name(), ".json.gz")
+		at, valid := scanIDTime(id)
+		info, err := e.Info()
+		if !ok || !valid || err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		out = append(out, queuedScan{id: id, size: info.Size(), at: at})
+	}
+	return out, nil
+}
+
+// trim drops the oldest items until none is older than 7 days, at most 20 remain and they hold at most 25 MiB.
+func (q ScanQueue) trim(ctx context.Context) ([]string, error) {
+	items, err := q.list(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var total int64
+	for _, it := range items {
+		total += it.size
+	}
+	cutoff := q.Now().Add(-scanQueueAge)
+	var dropped []string
+	for k, it := range items {
+		reason := ""
+		switch {
+		case it.at.Before(cutoff):
+			reason = "queue_age"
+		case len(items)-k > scanQueueItems:
+			reason = "queue_count"
+		case total > scanQueueBytes:
+			reason = "queue_size"
+		default:
+			return dropped, nil
+		}
+		if err := q.drop(it.id, reason); err != nil {
+			return dropped, err
+		}
+		total -= it.size
+		dropped = append(dropped, it.id)
+	}
+	return dropped, nil
+}
+
+// drop removes one item and records the note {at, client_scan_id, reason}. The notes file is started anew when
+// it would exceed 64 KiB.
+func (q ScanQueue) drop(id, reason string) error {
+	if err := os.Remove(filepath.Join(q.dir(), id+".json.gz")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return errors.New("controlclient: scan queue item cannot be removed")
+	}
+	line, _ := json.Marshal(struct {
+		At           string `json:"at"`
+		ClientScanID string `json:"client_scan_id"`
+		Reason       string `json:"reason"`
+	}{q.Now().UTC().Format(time.RFC3339), id, reason})
+	notes := filepath.Join(q.dir(), "dropped.jsonl")
+	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
+	if info, err := os.Stat(notes); err == nil && info.Size()+int64(len(line)) >= scanNotesBytes {
+		flags |= os.O_TRUNC
+	}
+	f, err := os.OpenFile(notes, flags, 0o600) //nolint:gosec // G304: the fixed notes file of the queue.
+	if err != nil {
+		return errors.New("controlclient: scan queue note cannot be written")
+	}
+	_, werr := f.Write(append(line, '\n'))
+	if cerr := f.Close(); werr != nil || cerr != nil {
+		return errors.New("controlclient: scan queue note cannot be written")
+	}
+	return nil
+}
+
+// Drain sends the queued requests oldest first with send (the device client's SendScan). A request Control
+// stored (201, 200) or refused for good (400, 409, 413) leaves the queue; any other failure stops the drain,
+// keeps the rest and is returned. It returns the number of requests stored.
+func (q ScanQueue) Drain(ctx context.Context, send func(context.Context, ScanUpload) (ScanReceipt, error)) (int, error) {
+	if _, err := q.trim(ctx); err != nil {
+		return 0, err
+	}
+	items, err := q.list(ctx)
+	if err != nil {
+		return 0, err
+	}
+	sent := 0
+	for _, it := range items {
+		body, err := readQueued(filepath.Join(q.dir(), it.id+".json.gz"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue // dropped by a concurrent Put
+		}
+		if err != nil {
+			if derr := q.drop(it.id, "unreadable"); derr != nil {
+				return sent, derr
+			}
+			continue
+		}
+		_, err = send(ctx, ScanUpload{ClientScanID: it.id, Gzip: body})
+		switch {
+		case err == nil:
+			if err := os.Remove(filepath.Join(q.dir(), it.id+".json.gz")); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return sent, errors.New("controlclient: scan queue item cannot be removed")
+			}
+			sent++
+		case errors.Is(err, ErrScanRejected), errors.Is(err, ErrScanConflict), errors.Is(err, ErrScanTooLarge):
+			if err := q.drop(it.id, "rejected"); err != nil {
+				return sent, err
+			}
+		default:
+			return sent, err
+		}
+	}
+	return sent, nil
+}
+
+// readQueued reads one queued file of at most the device body limit.
+func readQueued(path string) ([]byte, error) {
+	f, err := os.Open(path) //nolint:gosec // G304: a validated item name inside the queue directory.
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, scanItemBytes+1))
+	if err != nil || len(data) > scanItemBytes || !bytes.HasPrefix(data, []byte{0x1f, 0x8b}) {
+		return nil, errors.New("controlclient: queued scan upload unreadable")
+	}
+	return data, nil
+}

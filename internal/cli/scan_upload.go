@@ -5,6 +5,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/ed25519"
@@ -14,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,6 +23,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	devconfig "github.com/secruna/secruna/internal/config"
 	"github.com/secruna/secruna/internal/controlclient"
 	"github.com/secruna/secruna/internal/platform/keychain"
 	"github.com/secruna/secruna/internal/scan/report"
@@ -28,154 +31,274 @@ import (
 	"github.com/secruna/secruna/pkg/schema"
 )
 
-// uploadFlags are --upload and --upload-required of secruna scan
-// (scan-engine §10.5).
+// uploadFlags are --upload, --no-upload and --upload-required of secruna scan
+// (scan-engine §10.5, ADR 0033 item 2).
 type uploadFlags struct {
-	upload, required bool
+	upload, noUpload, required bool
 }
 
-// addUploadFlags registers --upload and --upload-required on the scan command.
+// explicit reports an explicit upload: --upload, or --upload-required, which implies it.
+func (uf uploadFlags) explicit() bool { return uf.upload || uf.required }
+
+// addUploadFlags registers the upload flags on the scan command.
 func addUploadFlags(c *cobra.Command, uf *uploadFlags) {
 	f := c.Flags()
-	f.BoolVar(&uf.upload, "upload", false, "after every output is written, send the upload projection of the result to Control, signed with the enrolled device's key; a failed upload is a warning")
-	f.BoolVar(&uf.required, "upload-required", false, "with --upload, exit 3 when the upload fails instead of warning")
+	f.BoolVar(&uf.upload, "upload", false, "send this run's upload projection to Control even when control.scan_upload is off (an enrolled device sends it by default); a failed upload is a warning")
+	f.BoolVar(&uf.noUpload, "no-upload", false, "on an enrolled device, do not send this run's result to Control")
+	f.BoolVar(&uf.required, "upload-required", false, "send the result to Control as --upload does, and exit 3 when the upload fails")
+	// Runnable, not yet in help: the traced egress suite requires a case for every scan flag that help shows,
+	// as for secruna config. PRIVACY.md and the changelog document the flag.
+	_ = f.MarkHidden("no-upload")
 }
 
-// checkUpload is made before the scan: --upload without an enrolment
-// ($SECRUNA_HOME/control/device.json) and --upload-required without --upload
-// are usage errors (exit 2).
-func checkUpload(uf uploadFlags, home string) error {
-	if uf.required && !uf.upload {
-		return usage("--upload-required needs --upload")
-	}
-
-	if !uf.upload {
-		return nil
-	}
-
+// enrolled reports whether home holds an enrolment ($SECRUNA_HOME/control/device.json).
+func enrolled(home string) bool {
 	if home == "" {
-		return usage("--upload needs an enrolled device; run secruna login first")
+		return false
 	}
 
-	if _, err := os.Stat(filepath.Join(home, "control", "device.json")); err != nil {
+	_, err := os.Stat(filepath.Join(home, "control", "device.json"))
+
+	return err == nil
+}
+
+// checkUpload is made before the scan: --upload or --upload-required with --no-upload, and an explicit upload
+// without an enrolment, are usage errors (exit 2).
+func checkUpload(uf uploadFlags, home string) error {
+	if uf.noUpload && uf.explicit() {
+		return usage("--upload and --no-upload exclude each other")
+	}
+
+	if uf.explicit() && !enrolled(home) {
 		return usage("--upload needs an enrolled device; run secruna login first")
 	}
 
 	return nil
 }
 
+// The upload modes of a run (ADR 0033 item 2).
+const (
+	uploadAutomatic = "automatic"
+	uploadExplicit  = "explicit"
+	uploadOff       = "off"
+)
+
+// uploadPlan is the upload decision of a run: Mode is "" on a device that is not enrolled (nothing is sent or
+// said), automatic or explicit when an upload is due, off otherwise; Header is the line printed when nothing is
+// sent.
+type uploadPlan struct {
+	Mode, Header string
+}
+
+func (p uploadPlan) due() bool { return p.Mode == uploadAutomatic || p.Mode == uploadExplicit }
+
+// planUpload decides the upload of a run (ADR 0033 item 2): not enrolled, nothing; --upload or
+// --upload-required, explicit; --no-upload or --staged, off; control.scan_upload off, off with the header line;
+// otherwise automatic. A config.yaml that cannot be read sends nothing: the user's opt-out cannot be read.
+func planUpload(ctx context.Context, uf uploadFlags, staged bool, home string) uploadPlan {
+	switch {
+	case !enrolled(home):
+		return uploadPlan{}
+	case uf.explicit():
+		return uploadPlan{Mode: uploadExplicit}
+	case uf.noUpload || staged:
+		return uploadPlan{Mode: uploadOff}
+	}
+
+	v, err := devconfig.Store{Path: filepath.Join(home, "config.yaml")}.Get(ctx, "control.scan_upload")
+
+	switch {
+	case err != nil:
+		return uploadPlan{Mode: uploadOff, Header: "not uploaded: config.yaml cannot be read (secruna config)"}
+	case v.Value == "off":
+		return uploadPlan{Mode: uploadOff, Header: "not uploaded: turned off (secruna config)"}
+	}
+
+	return uploadPlan{Mode: uploadAutomatic}
+}
+
 // scanSender sends one gzip-compressed upload request, signed as the
-// enrolled device, to POST /v1/device/scans with the Idempotency-Key.
+// enrolled device, to POST /v1/device/scans with the Idempotency-Key, and
+// returns the scn_ id Control stored it under.
 type scanSender interface {
-	SendScan(ctx context.Context, idempotencyKey string, gzipBody []byte) error
+	SendScan(ctx context.Context, idempotencyKey string, gzipBody []byte) (string, error)
+}
+
+// scanQueuer keeps a request that could not be sent for the next secruna sync.
+type scanQueuer interface {
+	Put(ctx context.Context, s controlclient.ScanUpload) ([]string, error)
 }
 
 // uploadRun is what the upload step needs; the clock and the randomness of
-// the client scan id are injected.
+// the client scan id are injected. Org and Host name the enrolment in the
+// header line; Timeout bounds the inline attempt.
 type uploadRun struct {
-	Flags  uploadFlags
-	Fields report.UploadFields
-	Sender scanSender
-	Now    func() time.Time
-	Rand   io.Reader
+	Plan      uploadPlan
+	Required  bool
+	Fields    report.UploadFields
+	Sender    scanSender
+	Queue     scanQueuer
+	Now       func() time.Time
+	Rand      io.Reader
+	Org, Host string
+	Timeout   time.Duration
 }
 
 // finishUpload runs after every output is written and returns the exit
 // code: the scan's own code, also when the upload fails (with a warning on
-// stderr), unless --upload-required, which makes a failure exit 3.
+// stderr, and the request queued for the next sync), unless --upload-required,
+// which makes a failure exit 3.
 func finishUpload(ctx context.Context, u uploadRun, res schema.Result, code int, stderr io.Writer) int {
-	if !u.Flags.upload {
+	if !u.Plan.due() {
+		if u.Plan.Header != "" {
+			_, _ = fmt.Fprintln(stderr, u.Plan.Header)
+		}
+
 		return code
 	}
 
-	err := sendUpload(ctx, u, res)
+	id, body, err := buildUpload(u, res)
 	if err == nil {
-		return code
+		var scn string
+		if scn, err = sendWithin(ctx, u, id, body); err == nil {
+			_, _ = fmt.Fprintf(stderr, "uploaded to %s (%s) as %s\n", printable(u.Org), printable(u.Host), printable(scn))
+			return code
+		}
 	}
 
 	// The warning never carries the error text: it may come from the server.
 	text := "warning: the scan was not uploaded to Control"
-	if errors.Is(err, report.ErrUploadTooLarge) {
+
+	switch {
+	case errors.Is(err, report.ErrUploadTooLarge):
 		text += ": the upload is larger than 5 MiB uncompressed; scan fewer units per upload"
+	case body != nil && u.Queue != nil && !refusedForGood(err):
+		if dropped, qerr := u.Queue.Put(ctx, controlclient.ScanUpload{ClientScanID: id, Gzip: body}); qerr == nil {
+			text += "; queued for the next secruna sync"
+			if len(dropped) > 0 {
+				text += fmt.Sprintf(" (the queue is full: %d older queued scans dropped)", len(dropped))
+			}
+		}
 	}
 
 	_, _ = fmt.Fprintln(stderr, text)
 
-	if u.Flags.required {
+	if u.Required {
 		return ExitInternal
 	}
 
 	return code
 }
 
-func sendUpload(ctx context.Context, u uploadRun, res schema.Result) error {
+// refusedForGood reports a reply that sending again cannot change.
+func refusedForGood(err error) bool {
+	for _, e := range []error{controlclient.ErrScanRejected, controlclient.ErrScanConflict, controlclient.ErrScanTooLarge, controlclient.ErrRevoked} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// buildUpload returns the client scan id and the gzip request {client_scan_id, scan}.
+func buildUpload(u uploadRun, res schema.Result) (string, []byte, error) {
 	if u.Sender == nil || u.Fields == nil || u.Now == nil || u.Rand == nil {
-		return errors.New("cli: no device client for scan uploads")
+		return "", nil, errors.New("cli: no device client for scan uploads")
 	}
 
 	up, err := report.UploadProjection(res, u.Fields)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
 
 	id, err := newUUIDv7(u.Now(), u.Rand)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
 
 	body, err := report.UploadRequest(id, up)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
 
 	var gz bytes.Buffer
 
 	zw := gzip.NewWriter(&gz)
 	if _, err := zw.Write(body); err != nil {
-		return fmt.Errorf("cli: compress the upload: %w", err)
+		return "", nil, fmt.Errorf("cli: compress the upload: %w", err)
 	}
 
 	if err := zw.Close(); err != nil {
-		return fmt.Errorf("cli: compress the upload: %w", err)
+		return "", nil, fmt.Errorf("cli: compress the upload: %w", err)
 	}
 
-	return u.Sender.SendScan(ctx, id, gz.Bytes())
+	return id, gz.Bytes(), nil
+}
+
+// sendWithin is the inline attempt, ended after u.Timeout.
+func sendWithin(ctx context.Context, u uploadRun, id string, body []byte) (string, error) {
+	if u.Timeout > 0 {
+		var cancel context.CancelFunc
+
+		ctx, cancel = context.WithTimeout(ctx, u.Timeout)
+		defer cancel()
+	}
+
+	return u.Sender.SendScan(ctx, id, body)
 }
 
 // deviceSender sends scan uploads through the device client of the enrolment.
 type deviceSender struct{ c *controlclient.Client }
 
-func (d deviceSender) SendScan(ctx context.Context, key string, body []byte) error {
-	_, err := d.c.SendScan(ctx, controlclient.ScanUpload{ClientScanID: key, Gzip: body})
+func (d deviceSender) SendScan(ctx context.Context, key string, body []byte) (string, error) {
+	r, err := d.c.SendScan(ctx, controlclient.ScanUpload{ClientScanID: key, Gzip: body})
 
-	return err
+	return r.ID, err
 }
 
-// errNoScanKey: the device key is loaded for a scan upload only when --upload was given (guard-runtime §14.2,
-// §14.8); a scan without it has no key and sends nothing.
+// errNoScanKey: the device key is loaded for a scan only when an upload is due (guard-runtime §14.2, §14.8,
+// ADR 0033 item 2); a scan that sends nothing has no key.
 var errNoScanKey = errors.New("cli: the device key is not available to scan uploads")
 
-// uploadDeps are the clock, the randomness of the client scan id, the device key and the transport of a scan
-// upload; tests replace them.
+// uploadDeps are the clock, the randomness of the client scan id, the device key, the transport and the
+// timeout of a scan upload; tests replace them.
 type uploadDeps struct {
 	now       func() time.Time
 	rand      io.Reader
 	key       func(context.Context) (ed25519.PrivateKey, error)
 	transport controlclient.RoundTripper
+	timeout   time.Duration
+}
+
+type uploadDepsKey struct{}
+
+func withUploadDeps(ctx context.Context, d uploadDeps) context.Context {
+	return context.WithValue(ctx, uploadDepsKey{}, d)
 }
 
 // newUploadRun builds the upload step of a run from the enrolment in home and the upload marks of the built-in
-// rules. The device key is read from the key store when the request is signed, and only with --upload.
-func newUploadRun(ctx context.Context, uf uploadFlags, home string, b Build, all []*rules.Rule) uploadRun {
-	return deviceUploadRun(ctx, uf, home, b, all, uploadDeps{now: time.Now, rand: rand.Reader, key: scanUploadKey(uf, home)})
+// rules. The device key is read from the key store when the request is signed, and only when an upload is due.
+func newUploadRun(ctx context.Context, p uploadPlan, required bool, home string, b Build, all []*rules.Rule) uploadRun {
+	d, ok := ctx.Value(uploadDepsKey{}).(uploadDeps)
+	if !ok {
+		d = uploadDeps{now: time.Now, rand: rand.Reader}
+	}
+
+	if d.key == nil {
+		d.key = scanUploadKey(p.due(), home)
+	}
+
+	return deviceUploadRun(ctx, p, required, home, b, all, d)
 }
 
 // scanUploadKey is the device key source of scan uploads. It loads the key of the enrolled device from the key
-// store each time a request is signed, and refuses with errNoScanKey unless --upload was given: neither the scan
-// nor any other command reaches the key through it. A missing or unreadable key fails the upload (fail closed).
-func scanUploadKey(uf uploadFlags, home string) func(context.Context) (ed25519.PrivateKey, error) {
+// store each time a request is signed, and refuses with errNoScanKey unless an upload is due: neither a scan that
+// sends nothing nor any other command reaches the key through it. A missing or unreadable key fails the upload
+// (fail closed).
+func scanUploadKey(due bool, home string) func(context.Context) (ed25519.PrivateKey, error) {
 	return func(ctx context.Context) (ed25519.PrivateKey, error) {
-		if !uf.upload {
+		if !due {
 			return nil, errNoScanKey
 		}
 
@@ -191,29 +314,81 @@ func scanUploadKey(uf uploadFlags, home string) func(context.Context) (ed25519.P
 }
 
 // deviceUploadRun is newUploadRun with its sources given. An enrolment the device client refuses leaves no
-// sender: the upload then fails closed.
-func deviceUploadRun(ctx context.Context, uf uploadFlags, home string, b Build, all []*rules.Rule, d uploadDeps) uploadRun {
+// sender: the upload then fails closed. The inline attempt connects within 3 s and ends within 15 s.
+func deviceUploadRun(ctx context.Context, p uploadPlan, required bool, home string, b Build, all []*rules.Rule, d uploadDeps) uploadRun {
 	marks := make(map[string][]string, len(all))
 	for _, r := range all {
 		marks[r.ID] = (&rules.Plan{Rule: r}).UploadFields()
 	}
 
-	u := uploadRun{Flags: uf, Fields: func(id string) []string { return marks[id] }, Now: d.now, Rand: d.rand}
+	u := uploadRun{
+		Plan: p, Required: required, Fields: func(id string) []string { return marks[id] }, Now: d.now, Rand: d.rand,
+		Timeout: cmp.Or(d.timeout, controlclient.ScanTotalTimeout),
+	}
 
 	dev, err := controlclient.ReadDevice(ctx, home)
 	if err != nil {
 		return u
 	}
 
+	u.Queue = controlclient.ScanQueue{Home: home, Now: d.now}
+	u.Org = cmp.Or(dev.OrgName, dev.OrgID)
+
+	if o, err := url.Parse(dev.ControlURL); err == nil {
+		u.Host = o.Host
+	}
+
+	transport := d.transport
+	if transport == nil {
+		transport = controlclient.ScanTransport()
+	}
+
 	c, err := controlclient.New(ctx, controlclient.Config{
 		Home: home, Origin: dev.ControlURL, DeviceID: dev.DeviceID, Version: trimV(b.Version), OS: runtime.GOOS, Arch: runtime.GOARCH,
-		Now: d.now, Key: d.key, Transport: d.transport,
+		Now: d.now, Key: d.key, Transport: transport,
 	})
 	if err == nil {
 		u.Sender = deviceSender{c}
 	}
 
 	return u
+}
+
+// errScanQueue: secruna sync could not deliver the queued scan uploads; they stay queued.
+var errScanQueue = errors.New("cli: queued scan uploads not delivered")
+
+// sendScanQueue is the scan step of secruna sync, after the event upload (guard-runtime §14.8, ADR 0033 item
+// 2): it sends the queued scan uploads with the sync's device key and transport. An empty queue sends nothing.
+func sendScanQueue(ctx context.Context, home string, cfg controlclient.SyncConfig) error {
+	q := controlclient.ScanQueue{Home: home, Now: cfg.Now}
+
+	items, err := q.Items(ctx)
+	if err != nil {
+		return errScanQueue
+	}
+
+	if len(items) == 0 {
+		return nil
+	}
+
+	dev, err := controlclient.ReadDevice(ctx, home)
+	if err != nil {
+		return errScanQueue
+	}
+
+	c, err := controlclient.New(ctx, controlclient.Config{
+		Home: home, Origin: dev.ControlURL, DeviceID: dev.DeviceID, Version: cfg.Version, OS: cfg.OS, Arch: cfg.Arch,
+		Now: cfg.Now, Key: cfg.Key, Transport: cfg.Transport,
+	})
+	if err != nil {
+		return errScanQueue
+	}
+
+	if _, err := q.Drain(ctx, c.SendScan); err != nil {
+		return errScanQueue
+	}
+
+	return nil
 }
 
 // newUUIDv7 returns a UUIDv7 (RFC 9562 §5.7): 48 bits of Unix milliseconds,

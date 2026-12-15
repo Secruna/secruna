@@ -16,7 +16,8 @@ the currently pinned v1.0.1 does not include it.
 
 ### Added
 
-- `secruna scan --upload` on an enrolled device signs the upload with the device key and sends it to Control; before, every upload failed with a warning. The key is read from the key store only when `--upload` is given. <!-- claim: CLM-device-scan-signing -->
+- `secruna scan --upload` on an enrolled device signs the upload with the device key and sends it to Control; before, every upload failed with a warning. The key is read from the key store only when a scan upload is due. <!-- claim: CLM-device-scan-signing -->
+- On an enrolled device `secruna scan` sends its upload projection to Control after every run, without a flag, and prints `uploaded to <org> (<host>) as scn_…`. `--no-upload`, `--staged` and `secruna config set control.scan_upload off` turn it off; `--upload` sends the run in any case, and `--upload --no-upload` exits 2. An upload that fails keeps the scan's exit code (exit 3 with `--upload-required`) and is queued for the next `secruna sync`. A device that is not enrolled still contacts no host. <!-- claim: CLM-scan-enrolled-upload -->
 - On an enrolled device `secruna guard hook` decides with the organisation and team documents of the held policy bundle, in the mode of the device's rollout stage; before, it used the local layers only. The hook denies a call that matches an organisation deny rule of the held bundle while Control is unreachable. `secruna sync` verifies the retained envelopes before it records their payload digests for the hook, then compiles the effective policy for recorded repository contexts. An unstaged bundle yields no policy, and a cache miss refuses missing or corrupt staged documents. <!-- claim: CLM-hook-held-org --> <!-- claim: CLM-held-sync-stage --> <!-- claim: CLM-held-cache-refusal -->
 
 ### Security

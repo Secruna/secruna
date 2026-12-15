@@ -13,8 +13,9 @@
 // (PKCS #8 PEM, mode 0600, directory 0700), with a one-line warning when fallback is selected;
 // SECRUNA_KEY_STORAGE=file forces it. Store returns the key_storage value.
 //
-// Load takes a Purpose: only secruna sync, the approver path of the hook, doctor check 9, logout and an explicit
-// secruna scan --upload load the key, never the local decision path and never a scan without --upload. callers_test.go fails when another file calls Load or when internal/guard/hook
+// Load takes a Purpose: only secruna sync, the approver path of the hook, doctor check 9, logout and a secruna scan
+// whose upload is due (an enrolled device, unless turned off) load the key, never the local decision path and never a
+// scan that sends nothing. callers_test.go fails when another file calls Load or when internal/guard/hook
 // imports this package.
 //
 // Stated limit: any process of the same operating-system user can read a keychain item that the security tool

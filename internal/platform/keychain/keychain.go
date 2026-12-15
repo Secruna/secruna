@@ -41,7 +41,8 @@ const (
 	PurposeApprover Purpose = "approver"
 	PurposeDoctor   Purpose = "doctor"
 	PurposeLogout   Purpose = "logout"
-	// PurposeScanUpload is an explicit secruna scan --upload (guard-runtime §14.8); never the scan itself.
+	// PurposeScanUpload is a secruna scan whose upload is due: explicit (--upload) or automatic on an enrolled device
+	// (guard-runtime §14.8, ADR 0033 item 2); never a scan that sends nothing.
 	PurposeScanUpload Purpose = "scan_upload"
 )
 

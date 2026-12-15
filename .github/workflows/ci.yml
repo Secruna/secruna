@@ -625,6 +625,86 @@ jobs:
           cat .cache/host.log
           grep -F 'namespace must contain only active loopback' .cache/host.log
 
+  # FR-4.19, NFR-1.4: the egress check of an enrolled device, beside the job egress (whose traced suite covers the
+  # device that is not enrolled). The Control origin is https://127.0.0.1:8443 in a namespace where only loopback is
+  # up. A scan with no flag connects to that origin only (refused, so the upload is queued); --no-upload, --staged
+  # and control.scan_upload off connect nowhere.
+  egress-enrolled:
+    name: egress-enrolled
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build the CLI
+        run: |
+          command -v unshare strace ip openssl git
+          mkdir -p .cache/bin
+          tools/go build -o .cache/bin/secruna ./cmd/secruna
+      - name: An enrolled device scans with only the Control origin, and with none when the upload is off
+        run: |
+          sudo bash -eu <<'SCRIPT'
+          bin=$PWD/.cache/bin/secruna
+          h=$(mktemp -d)
+          mkdir -p "$h/.secruna/control"
+          openssl genpkey -algorithm ed25519 -out "$h/.secruna/control/device.key"
+          chmod 700 "$h/.secruna" "$h/.secruna/control"
+          chmod 600 "$h/.secruna/control/device.key"
+          pub=$(openssl pkey -in "$h/.secruna/control/device.key" -pubout -outform DER | tail -c 32 | base64 -w0)
+          keyset='{"schema":"secruna.keyset/v1","keys":[{"kid":"acme-bundle-1","alg":"ed25519","purpose":"bundle","public_key":"'"$pub"'","not_before":"2026-01-01T00:00:00.000Z","not_after":"2030-01-01T00:00:00.000Z"}]}'
+          printf '%s\n' '{"schema":"secruna.device/v1","device_id":"dev_01jd3m9x7k2q4w8e6r5t1y0v9z","org_id":"org_01jcz8p4m2n6q8r0s2t4v6w8x0","org_name":"acme","user":"Alice","control_url":"https://127.0.0.1:8443","key_storage":"file","public_key":"'"$pub"'","keyset":'"$keyset"',"device_label":"acme","sync_timer":"declined","enrolled_at":"2026-12-14T09:00:00Z"}' > "$h/.secruna/control/device.json"
+          chmod 600 "$h/.secruna/control/device.json"
+          git init -q "$h/repo"
+          printf '%s\n' '{"mcpServers":{"files":{"command":"npx","args":["-y","example-files-server"]}}}' > "$h/repo/.mcp.json"
+          git -C "$h/repo" add .mcp.json
+          # Each run must finish with the scan's own exit code 0 (--fail-on none) and leave its trace.
+          trace() {
+            name=$1
+            shift
+            set +e
+            unshare --net sh -c 'ip link set lo up && exec "$@"' sh \
+              strace -f -qq -e trace=connect -o "$h/$name.trace" \
+              env -i HOME="$h" SECRUNA_KEY_STORAGE=file PATH=/usr/bin:/bin "$bin" scan --fail-on none --today 2026-12-14 "$@" "$h/repo" > "$h/$name.out" 2>&1
+            status=$?
+            set -e
+            echo "== $name: exit $status, $(awk '/AF_INET/ { n++ } END { print n + 0 }' "$h/$name.trace") inet connections"
+            awk '/AF_INET/' "$h/$name.trace"
+            tail -n 3 "$h/$name.out"
+            test "$status" -eq 0
+          }
+          trace automatic
+          trace no-upload --no-upload
+          trace staged --staged
+          printf 'control:\n  scan_upload: off\n' > "$h/.secruna/config.yaml"
+          trace setting-off
+          grep -qE 'AF_INET6?' "$h/automatic.trace"
+          if grep -E 'AF_INET6?' "$h/automatic.trace" | grep -vF 'sin_port=htons(8443), sin_addr=inet_addr("127.0.0.1")'; then
+            echo 'the enrolled scan connected to a host other than the Control origin'
+            exit 1
+          fi
+          grep -F 'queued for the next secruna sync' "$h/automatic.out"
+          for name in no-upload staged setting-off; do
+            if grep -E 'AF_INET6?' "$h/$name.trace"; then
+              echo "$name: a connection was made"
+              exit 1
+            fi
+          done
+          grep -F 'not uploaded: turned off (secruna config)' "$h/setting-off.out"
+          SCRIPT
+
   # NFR-0.2: Guard decides without a network. The Guard and pkg suites run in a new network namespace whose only
   # interface, loopback, stays down, as the runner's user. Modules and test binaries are prepared first, online.
   offline:

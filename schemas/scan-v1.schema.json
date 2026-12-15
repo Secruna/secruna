@@ -242,7 +242,39 @@
             "upload"
           ],
           "default": "full",
-          "description": "upload = the projection sent by --upload (scan-engine.md section 10.5)."
+          "description": "upload = the projection an enrolled device sends to Control, automatically or with --upload (scan-engine.md section 10.5)."
+        },
+        "upload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "status"
+          ],
+          "description": "Optional. The upload of this run from an enrolled device; omitted on a device that is not enrolled and under --deterministic. The command also prints one line on stderr: 'uploaded to <org> (<host>) as scn_...' or 'not uploaded: turned off (secruna config)'.",
+          "properties": {
+            "mode": {
+              "enum": [
+                "automatic",
+                "explicit",
+                "off",
+                "enforced"
+              ]
+            },
+            "status": {
+              "enum": [
+                "sent",
+                "queued",
+                "failed",
+                "skipped"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^scn_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+              "description": "The id Control stored the upload under; only with status sent."
+            }
+          }
         }
       }
     },

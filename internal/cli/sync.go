@@ -125,6 +125,9 @@ func runSync(ctx context.Context, home, reason string, _, stderr io.Writer, b Bu
 		return ExitUsage
 	}
 	err := controlclient.Sync(ctx, cfg)
+	if err == nil {
+		err = sendScanQueue(ctx, home, cfg) // the queued scan uploads, after the event upload (§14.8)
+	}
 	// Publish the verified stage even after a transport failure: retained policy remains usable offline.
 	// A busy sync owns the writer; leave staging to it.
 	if !errors.Is(err, controlclient.ErrSyncBusy) {
@@ -144,6 +147,8 @@ func runSync(ctx context.Context, home, reason string, _, stderr io.Writer, b Bu
 		return ExitOK
 	case errors.Is(err, controlclient.ErrRejected):
 		_, _ = io.WriteString(stderr, "secruna sync: a fetched document failed verification; the held policy stays in force\n")
+	case errors.Is(err, errScanQueue):
+		_, _ = io.WriteString(stderr, "secruna sync: queued scan results were not delivered; they stay queued for the next sync\n")
 	default:
 		_, _ = fmt.Fprintf(stderr, "secruna sync: %v\n", err)
 	}
