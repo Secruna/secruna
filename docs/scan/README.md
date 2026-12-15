@@ -69,6 +69,72 @@ the report; the user scope is one more unit.
 
 Run `secruna scan --help` for the installed binary's help.
 
+## Automatic upload and opt-out
+
+On an enrolled device, `secruna scan` sends its upload projection to the organisation's saved Control origin
+after local outputs have been written, without an upload flag. The projection contains inventory and finding
+metadata, relative locations and diagnostic codes. See the [automatic-upload release note](../../CHANGELOG.md#unreleased).
+
+For the unchanged local scanning behaviour on a device that is not enrolled, see the
+[hosts per command](../../PRIVACY.md#hosts-per-command) in `PRIVACY.md`.
+
+- `--upload`: default false; explicitly request upload even when the stored preference is off.
+- `--no-upload`: default false; suppress upload for this run. Combining it with `--upload` or
+  `--upload-required` is a usage error (exit 2).
+- `--upload-required`: default false; implies explicit upload and makes upload failure exit 3.
+  An ordinary automatic upload or `--upload` failure leaves the scan's exit code unchanged and prints a warning.
+
+Both explicit-upload flags require enrolment; otherwise they exit 2 before scanning. `--staged` (default false)
+suppresses automatic upload, but an explicit-upload flag overrides it. Scans through `secruna mcp serve` do not
+upload. A failed local output write prevents the subsequent upload step.
+
+The persistent setting is `control.scan_upload`, with values `on|off` and default `on`, in
+`$SECRUNA_HOME/config.yaml` (normally `~/.secruna/config.yaml`). To turn it off, inspect it, and restore the default:
+
+```text
+secruna config set control.scan_upload off
+secruna config get control.scan_upload
+secruna config list
+secruna config unset control.scan_upload
+```
+
+`secruna config set control.scan_upload on` explicitly enables it again. With the stored preference off, the
+scan prints `not uploaded: turned off (secruna config)`. If the configuration cannot be read, automatic upload
+is also off and the message identifies the unreadable configuration.
+
+On an enrolled device, these examples respectively suppress one upload and explicitly request one:
+
+```text
+secruna scan --no-upload
+secruna scan --upload
+```
+
+### Queue and upload status
+
+The inline upload uses a 3 s connection timeout and a 15 s total timeout. A retryable failed request is stored
+as gzip in `$SECRUNA_HOME/state/scan-queue/` if queueing succeeds. The limits are 20 uploads, 25 MiB in total
+and 7 days; trimming drops older entries. An oversized upload or a permanent server refusal is not queued.
+The warning distinguishes a queued request from an upload failure without queueing.
+
+The next `secruna sync` attempts queued uploads. Turning off automatic upload or using `--no-upload` does not
+remove previously queued requests or stop sync from sending them.
+
+```text
+secruna status
+secruna status --format json
+```
+
+`status` defaults to table output; JSON has schema `secruna.status/v1`. On an enrolled device it reports the
+upload mode and source, last recorded attempt (`sent`, `queued` or `failed`) and queued count. Sources currently
+read by the CLI are `default`, `user` and `unreadable`; the format also defines `organisation` and `managed`,
+whose configuration sources are not yet connected in this build. Unavailable queue state is `not assessed`.
+
+The scan schema defines optional `run.upload` with `mode` (`automatic`, `explicit`, `off`, `enforced`), `status`
+(`sent`, `queued`, `failed`, `skipped`) and an optional receipt `id`. This build does not populate that member;
+use the message on standard error and `secruna status` for the upload outcome. The upload projection has
+`run.projection: upload`. See [PRIVACY.md](../../PRIVACY.md#control-destinations-of-an-enrolled-device) for payloads
+and destinations.
+
 ## Output formats
 
 | Format | For | Notes |
@@ -92,7 +158,7 @@ secruna scan --deterministic --output table --output md=report.md --output json=
 | 0 | No finding at or above `--fail-on` |
 | 1 | At least one finding at or above `--fail-on`; with `--fail-on-new`, at least one new such finding |
 | 2 | Usage error, invalid configuration, suppression, baseline or `--compare` result, or (with `--strict`) a parse error or an incomplete run |
-| 3 | Internal error or output write failure |
+| 3 | Internal error, output write failure, or upload failure with `--upload-required` |
 
 When several apply, the highest code wins.
 
