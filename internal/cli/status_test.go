@@ -129,6 +129,87 @@ func TestStatusAfterConfigOff(t *testing.T) {
 	}
 }
 
+func TestStatusEnrolmentBounds(t *testing.T) {
+	for _, field := range []string{"organisation", "organisation fallback", "user", "device_label", "control_host"} {
+		for _, n := range []int{256, 257} {
+			t.Run(field+strings.Repeat("+", n-256), func(t *testing.T) {
+				home := statusDevice(t, statusHome(t))
+				d, err := controlclient.ReadDevice(t.Context(), home)
+				if err != nil {
+					t.Fatal(err)
+				}
+				value := strings.Repeat("é", n)
+				switch field {
+				case "organisation":
+					d.OrgName = value
+				case "organisation fallback":
+					d.OrgName, d.OrgID = "", value
+				case "user":
+					d.User = value
+				case "device_label":
+					d.Label = strings.Repeat("a", n)
+				case "control_host":
+					d.ControlURL = "https://" + strings.Repeat("a", n-len(".example.com")) + ".example.com"
+				}
+				if err := controlclient.SaveDevice(t.Context(), home, d); err != nil {
+					t.Fatal(err)
+				}
+				code, stdout, stderr := runCLI(t.Context(), t, "status", "--format", "json")
+				// Device labels already have a stricter 64-character limit.
+				if n > 256 || field == "device_label" {
+					if code != ExitInternal || stdout != "" || strings.Contains(stderr, value) {
+						t.Fatalf("oversized %s: exit %d, stdout %q, stderr %q", field, code, stdout, stderr)
+					}
+					return
+				}
+				if code != ExitOK || validateStatus([]byte(stdout)) != nil {
+					t.Fatalf("boundary %s: exit %d, stdout %q, stderr %q", field, code, stdout, stderr)
+				}
+			})
+		}
+	}
+}
+
+func TestStatusTableSanitisesDeviceID(t *testing.T) {
+	home := statusDevice(t, statusHome(t))
+	r, err := buildStatus(t.Context(), home, statusStore(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Enrolment.DeviceID = "dev_\x1b[2J\n\u202eexample"
+	out := strings.Join(statusLines(r), "\n")
+	if !strings.Contains(out, "(dev_[2Jexample)") {
+		t.Fatalf("device id was not sanitised: %q", out)
+	}
+}
+
+func TestDoctorCommandCarriesStatus(t *testing.T) {
+	statusDevice(t, statusHome(t))
+	var stdout, stderr bytes.Buffer
+	code := ExitOK
+	options := func(home string, clients []string, _ string) doctor.Options {
+		// Invalid version stops the real Control callback before any clock, key or network use.
+		o := doctorOptions(home, clients, "invalid\n")
+		o.Now = func() time.Time { return time.Unix(0, 0) }
+		o.Emit = nil
+		return o
+	}
+	cmd := newGuardDoctorUsing(t.Context(), &stdout, &stderr, Build{}, &code, options)
+	cmd.SetArgs(nil)
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if code != ExitFindings || !strings.Contains(stdout.String(), "the device client cannot start") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+	}
+	_, table, _ := runCLI(t.Context(), t, "status")
+	for _, line := range strings.Split(strings.TrimSuffix(table, "\n"), "\n") {
+		if !strings.Contains(stdout.String(), "\n      "+line+"\n") {
+			t.Errorf("doctor missing status line %q: %s", line, stdout.String())
+		}
+	}
+}
+
 // TestStatusUploadModes: every mode and source of ADR 0033 item 4; a config.yaml that cannot be read is off, as
 // for the scan that would not upload (fail closed).
 func TestStatusUploadModes(t *testing.T) {
@@ -141,6 +222,7 @@ func TestStatusUploadModes(t *testing.T) {
 		{"user off", "control:\n  scan_upload: off\n", nil, "off", "user", "off (your setting)"},
 		{"user on", "control:\n  scan_upload: on\n", nil, "on", "user", "on (your setting)"},
 		{"organisation", "control:\n  scan_upload: off\n", []config.Value{{Key: "control.scan_upload", Value: "on", Source: config.SourceOrganisation}}, "enforced", "organisation", "enforced by your organisation"},
+		{"organisation off", "control:\n  scan_upload: on\n", []config.Value{{Key: "control.scan_upload", Value: "off", Source: config.SourceOrganisation}}, "off", "organisation", "off (set by your organisation)"},
 		{"managed", "", []config.Value{{Key: "control.scan_upload", Value: "on", Source: config.SourceManaged}}, "on", "managed", "on (managed by your IT department)"},
 		{"unreadable", "control: [\n", nil, "off", "unreadable", "off (config.yaml cannot be read)"},
 	} {
@@ -168,6 +250,9 @@ func TestStatusNotEnrolled(t *testing.T) {
 	code, stdout, stderr := runCLI(t.Context(), t, "status")
 	if code != ExitOK || !strings.HasPrefix(stdout, "not enrolled") {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if want := "not enrolled · secruna login enrols it\n"; stdout != want {
+		t.Errorf("table: got %q, want %q", stdout, want)
 	}
 	code, stdout, _ = runCLI(t.Context(), t, "status", "--format", "json")
 	if code != ExitOK || stdout != "{\n  \"schema\": \"secruna.status/v1\",\n  \"enrolled\": false\n}\n" || validateStatus([]byte(stdout)) != nil {

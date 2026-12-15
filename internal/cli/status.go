@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -138,6 +139,12 @@ func buildStatus(ctx context.Context, home string, store devconfig.Store) (statu
 		Organisation: cmp.Or(d.OrgName, d.OrgID), User: d.User, DeviceID: d.DeviceID, DeviceLabel: d.Label,
 		ControlHost: host, Method: "interactive", Identity: "verified",
 	}
+	// Reject oversized enrolment fields instead of emitting a document outside status/v1.
+	for _, value := range []string{r.Enrolment.Organisation, d.User, d.Label, host} {
+		if utf8.RuneCountInString(value) > 256 {
+			return r, errors.New("enrolment not assessed: field exceeds status limit")
+		}
+	}
 	r.Sync, r.Events = &statusSync{Timer: deviceTimer(ctx, home)}, &statusEvents{}
 	s, err := controlclient.ReadSyncSummary(ctx, home)
 	if err != nil {
@@ -200,7 +207,7 @@ func uploadSetting(ctx context.Context, s devconfig.Store) statusUploadSetting {
 // statusLines is the table of secruna status, one line per part; the doctor Control check prints the same lines.
 func statusLines(r statusReport) []string {
 	if !r.Enrolled {
-		return []string{"not enrolled · nothing is sent from this device; secruna login enrols it"}
+		return []string{"not enrolled · secruna login enrols it"}
 	}
 	e, s, u := r.Enrolment, r.Sync, r.ScanUpload
 	bundle, queued, events := "—", "not assessed", "not assessed"
@@ -218,7 +225,7 @@ func statusLines(r statusReport) []string {
 		last = strings.Join(strings.Fields(statusTime(&u.Last.At)+" "+u.Last.ID+" "+u.Last.Status), " ")
 	}
 	return []string{
-		fmt.Sprintf("%-14s%s (%s) · enrolled in %s (%s) as %s · method %s, identity %s", "device", printable(e.DeviceLabel), e.DeviceID,
+		fmt.Sprintf("%-14s%s (%s) · enrolled in %s (%s) as %s · method %s, identity %s", "device", printable(e.DeviceLabel), printable(e.DeviceID),
 			printable(e.Organisation), printable(e.ControlHost), printable(cmp.Or(e.User, "—")), e.Method, e.Identity),
 		fmt.Sprintf("%-14stimer %s · last %s · bundle %s", "sync", s.Timer, statusTime(s.LastSyncAt), bundle),
 		fmt.Sprintf("%-14s%s · last %s · queued %s", "scan upload", u.Summary, last, queued),
