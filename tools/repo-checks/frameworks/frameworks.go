@@ -9,7 +9,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"go/scanner"
+	"go/ast"
+	"go/parser"
 	"go/token"
 	"io"
 	"io/fs"
@@ -20,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
 
@@ -58,12 +60,14 @@ type mapping struct {
 	LicenceNote   string `yaml:"licence_note"`
 	MappingAuthor string `yaml:"mapping_author"`
 	Reviewer      *struct {
-		Name string `yaml:"name"`
+		Name       string  `yaml:"name"`
+		Role       *string `yaml:"role"`
+		ReviewedOn string  `yaml:"reviewed_on"`
 	} `yaml:"reviewer"`
 }
 
 // Check runs the gate over the mapping directory, the base revision of it, and the Go code under code.
-func Check(mappings, base string, code []string) ([]Finding, error) {
+func Check(mappings, base string, code []string, keyDirs ...string) ([]Finding, error) {
 	head, err := readTree(mappings)
 	if err != nil {
 		return nil, err
@@ -78,6 +82,20 @@ func Check(mappings, base string, code []string) ([]Finding, error) {
 		findings []Finding
 		keys     []string
 	)
+
+	for _, dir := range keyDirs {
+		examples, err := readTree(dir)
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range slices.Sorted(maps.Keys(examples)) {
+			var m mapping
+			if err := yaml.Unmarshal(examples[name], &m); err != nil || m.Key == "" {
+				return nil, errors.New("frameworks: invalid example key source")
+			}
+			keys = append(keys, m.Key)
+		}
+	}
 
 	for _, rel := range slices.Sorted(maps.Keys(head)) {
 		data := head[rel]
@@ -110,14 +128,14 @@ func Check(mappings, base string, code []string) ([]Finding, error) {
 
 		if m.Status == "released" {
 			switch {
-			case m.Reviewer == nil || strings.TrimSpace(m.Reviewer.Name) == "":
+			case m.Reviewer == nil || strings.TrimSpace(m.Reviewer.Name) == "" || m.Reviewer.Role == nil || !regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`).MatchString(m.Reviewer.ReviewedOn):
 				add(RuleNoReviewer)
 			case strings.EqualFold(strings.Join(strings.Fields(m.Reviewer.Name), " "), author):
 				add(RuleReviewerIsAuthor)
 			}
 		}
 
-		if strings.TrimSpace(m.LicenceNote) == "" {
+		if n := utf8.RuneCountInString(m.LicenceNote); strings.TrimSpace(m.LicenceNote) == "" || n < 20 || n > 1000 {
 			add(RuleNoLicenceNote)
 		}
 	}
@@ -135,6 +153,10 @@ func Check(mappings, base string, code []string) ([]Finding, error) {
 	}
 
 	slices.SortStableFunc(findings, func(a, b Finding) int { return strings.Compare(a.File, b.File) })
+
+	if len(code) > 0 && len(keys) == 0 {
+		return nil, errors.New("frameworks: no framework keys to check")
+	}
 
 	for _, dir := range code {
 		hits, err := keyLiterals(dir, mappings, keys)
@@ -224,7 +246,11 @@ func keyLiterals(dir, mappings string, keys []string) ([]Finding, error) {
 			return err
 		}
 
-		if hasKeyLiteral(src, keys) {
+		hit, err := hasKeyLiteral(src, keys)
+		if err != nil {
+			return err
+		}
+		if hit {
 			findings = append(findings, Finding{File: path, Rule: RuleKeyLiteral})
 		}
 
@@ -237,31 +263,43 @@ func keyLiterals(dir, mappings string, keys []string) ([]Finding, error) {
 	return findings, nil
 }
 
-func hasKeyLiteral(src []byte, keys []string) bool {
-	var s scanner.Scanner
-
-	s.Init(token.NewFileSet().AddFile("", -1, len(src)), src, nil, 0)
-
-	for {
-		_, tok, lit := s.Scan()
-		if tok == token.EOF {
-			return false
-		}
-
-		if tok != token.STRING {
-			continue
-		}
-
-		if v, err := strconv.Unquote(lit); err == nil {
-			lit = v
-		}
-
-		for _, k := range keys {
-			if regexp.MustCompile(`(^|[^a-z0-9])` + regexp.QuoteMeta(k) + `($|[^a-z0-9])`).MatchString(lit) {
-				return true
+func hasKeyLiteral(src []byte, keys []string) (bool, error) {
+	file, err := parser.ParseFile(token.NewFileSet(), "", src, 0)
+	if err != nil {
+		return false, err
+	}
+	found := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		value, ok := literalString(n)
+		if ok {
+			for _, k := range keys {
+				if regexp.MustCompile(`(?i)(^|[^a-z0-9])` + regexp.QuoteMeta(k) + `($|[^a-z0-9])`).MatchString(value) {
+					found = true
+				}
 			}
 		}
+		return !found
+	})
+	return found, nil
+}
+
+func literalString(n ast.Node) (string, bool) {
+	switch n := n.(type) {
+	case *ast.BasicLit:
+		if n.Kind == token.STRING {
+			v, err := strconv.Unquote(n.Value)
+			return v, err == nil
+		}
+	case *ast.ParenExpr:
+		return literalString(n.X)
+	case *ast.BinaryExpr:
+		if n.Op == token.ADD {
+			a, okA := literalString(n.X)
+			b, okB := literalString(n.Y)
+			return a + b, okA && okB
+		}
 	}
+	return "", false
 }
 
 type dirs []string
@@ -276,13 +314,14 @@ func Main(_ context.Context, args []string, stdout, stderr io.Writer) int {
 
 	var (
 		mappings, base string
-		code           dirs
+		code, keyDirs  dirs
 	)
 
 	flags := flag.NewFlagSet("frameworks", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.StringVar(&mappings, "mappings", "", "directory of the framework mappings (<key>/<version>.yaml)")
 	flags.StringVar(&base, "base", "", "the mapping directory as of the base revision")
+	flags.Var(&keyDirs, "keys-from", "directory of example mappings supplying additional keys (repeatable)")
 	flags.Var(&code, "code", "directory of Go code that may not name a framework key (repeatable)")
 
 	if err := flags.Parse(args); err != nil || mappings == "" || base == "" {
@@ -297,7 +336,7 @@ func Main(_ context.Context, args []string, stdout, stderr io.Writer) int {
 
 	var findings []Finding
 	if err == nil {
-		findings, err = Check(mappings, base, code)
+		findings, err = Check(mappings, base, code, keyDirs...)
 	}
 
 	if err != nil {

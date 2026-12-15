@@ -40,8 +40,8 @@ func TestReviewNames(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			doc := "key: acme-frame\nversion: '2026.1'\nstatus: released\nlicence_note: Own words only.\nmapping_author: " +
-				strconv.Quote(tc.author) + "\nreviewer:\n  name: " + strconv.Quote(tc.reviewer) + "\n"
+			doc := "key: acme-frame\nversion: '2026.1'\nstatus: released\nlicence_note: Only identifiers and own words.\nmapping_author: " +
+				strconv.Quote(tc.author) + "\nreviewer:\n  name: " + strconv.Quote(tc.reviewer) + "\n  role: Domain reviewer\n  reviewed_on: '2026-01-03'\n"
 			if err := os.WriteFile(filepath.Join(dir, "acme-frame", "2026.1.yaml"), []byte(doc), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -178,5 +178,83 @@ func TestUnparsableMappingIsAFinding(t *testing.T) {
 	want := []Finding{{File: "acme-frame/2026.1.yaml", Rule: RuleUnparsable}}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("findings (-want +got):\n%s", diff)
+	}
+}
+
+func TestReviewerAndLicenceSchema(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(filepath.Join(td, "valid/head/acme-frame/2026.1.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ old, replacement, rule string }{
+		{"  role: Domain reviewer\n", "", RuleNoReviewer},
+		{"  reviewed_on: \"2026-01-03\"\n", "", RuleNoReviewer},
+		{"2026-01-03", "yesterday", RuleNoReviewer},
+		{"The example publisher allows identifiers and own-words titles.", "short", RuleNoLicenceNote},
+		{"The example publisher allows identifiers and own-words titles.", strings.Repeat("é", 19), RuleNoLicenceNote},
+		{"The example publisher allows identifiers and own-words titles.", strings.Repeat("é", 1001), RuleNoLicenceNote},
+	} {
+		t.Run(tc.rule+tc.old, func(t *testing.T) {
+			dir := t.TempDir()
+			writeGateFile(t, dir, "acme-frame/2026.1.yaml", strings.Replace(string(data), tc.old, tc.replacement, 1))
+			got, err := Check(dir, dir, nil)
+			if err != nil || len(got) != 1 || got[0].Rule != tc.rule {
+				t.Fatalf("got %v, %v; want %s", got, err, tc.rule)
+			}
+		})
+	}
+}
+
+func writeGateFile(t *testing.T, dir, name, data string) {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.MkdirAll(filepath.Dir(name), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile(name, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEveryForbiddenWord(t *testing.T) {
+	t.Parallel()
+	for _, word := range []string{"compliant", "compliance achieved", "conforms", "conformant", "meets", "passes", "passed", "certified", "guaranteed"} {
+		t.Run(word, func(t *testing.T) {
+			dir := t.TempDir()
+			writeGateFile(t, dir, "_claims.yaml", "title: ("+strings.ToUpper(word)+")")
+			got, err := Check(dir, dir, nil)
+			if err != nil || len(got) != 1 || got[0].Rule != RuleForbiddenWord {
+				t.Fatalf("got %v, %v", got, err)
+			}
+			writeGateFile(t, dir, "_claims.yaml", "title: x"+word+"x")
+			got, err = Check(dir, dir, nil)
+			if err != nil || len(got) != 0 {
+				t.Fatalf("substring matched: %v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestExampleKeysWithoutVendorMappings(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{`"ACME-FRAME"`, `"acme-" + ("frame")`} {
+		dir, base, code, examples := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+		writeGateFile(t, dir, "_claims.yaml", "claims: {}")
+		writeGateFile(t, examples, "example.yaml", "key: acme-frame")
+		writeGateFile(t, code, "literal.go", "package p\nvar key = "+source+"\n")
+		var out bytes.Buffer
+		args := []string{"-mappings", dir, "-base", base, "-code", code, "-keys-from", examples}
+		if got := Main(t.Context(), args, &out, &out); got != 1 || !strings.Contains(out.String(), RuleKeyLiteral) {
+			t.Fatalf("exit %d: %s", got, &out)
+		}
+		out.Reset()
+		if got := Main(t.Context(), args[:len(args)-2], &out, &out); got != 2 {
+			t.Fatalf("no keys: exit %d: %s", got, &out)
+		}
 	}
 }
