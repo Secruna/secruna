@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/siem-event/v1.json",
+  "title": "Secruna SIEM delivery line (secruna.siem-event/v1)",
+  "description": "One line of a SIEM delivery: a stored audit record and the context a receiver needs to correlate its identifiers. record is the secruna.audit/v1 record with the values it was stored with, so record.hash can be recomputed from it (see audit-v1.schema.json). Readers ignore unknown members.",
+  "type": "object",
+  "required": [
+    "schema",
+    "record",
+    "context"
+  ],
+  "properties": {
+    "schema": {
+      "const": "secruna.siem-event/v1"
+    },
+    "record": {
+      "type": "object",
+      "description": "The audit record. Its members are specified by audit-v1.schema.json; the ones named here are those a receiver needs to verify, order and de-duplicate lines.",
+      "required": [
+        "schema",
+        "org_id",
+        "seq",
+        "ts",
+        "id",
+        "type",
+        "source",
+        "actor",
+        "payload_sha256",
+        "prev_hash",
+        "hash"
+      ],
+      "properties": {
+        "schema": {
+          "const": "secruna.audit/v1"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "source": {
+          "enum": [
+            "server",
+            "device"
+          ]
+        },
+        "actor": {
+          "type": "object"
+        },
+        "payload": {
+          "type": "object",
+          "description": "Absent after the erasure of the record's user."
+        },
+        "payload_sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "prev_hash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "hash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "context": {
+      "type": "object",
+      "description": "Not covered by record.hash. A member is null when the record names no such entity, or when the user was erased or the device is a tombstone: no earlier value is sent.",
+      "required": [
+        "org_slug",
+        "user_id",
+        "user_display_name"
+      ],
+      "properties": {
+        "org_slug": {
+          "type": "string",
+          "minLength": 1
+        },
+        "device_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^dev_[0-9a-hjkmnp-tv-z]{26}$",
+          "description": "Present on device-sourced records only."
+        },
+        "device_label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Present on device-sourced records only. The label chosen at enrolment; the host name by default."
+        },
+        "user_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^usr_[0-9a-hjkmnp-tv-z]{26}$"
+        },
+        "user_display_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user_email": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Present only when the sink sets include_email."
+        }
+      }
+    }
+  },
+  "if": {
+    "required": [
+      "record"
+    ],
+    "properties": {
+      "record": {
+        "required": [
+          "source"
+        ],
+        "properties": {
+          "source": {
+            "const": "device"
+          }
+        }
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "context": {
+        "required": [
+          "device_id",
+          "device_label"
+        ]
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "context": {
+        "properties": {
+          "device_id": false,
+          "device_label": false
+        }
+      }
+    }
+  }
+}

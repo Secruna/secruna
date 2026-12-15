@@ -32,6 +32,7 @@ func files() []string {
 		"rule-v1.schema.json",
 		"scan-config-v1.schema.json",
 		"scan-v1.schema.json",
+		"siem-event-v1.schema.json",
 		"trust-v1.schema.json",
 	}
 }
