@@ -28,9 +28,19 @@ func TestUnknownChecksFailClosed(t *testing.T) {
 			t.Errorf("run(%q) = %d, want %d", args, code, kit.ExitCannotRun)
 		}
 
-		if !strings.Contains(stderr.String(), "known checks: boundary, change-guard, changelog, claims, commit-messages, cooling-off, deps, egress, fuzzlist, headers, layout, licences, names, negative-controls, npmscripts, ownerids, platform-gate, required-tests, structure, tag-verify, vulns, workflows") {
+		if !strings.Contains(stderr.String(), "known checks: boundary, change-guard, changelog, claims, commit-messages, cooling-off, deps, egress, frameworks, fuzzlist, headers, layout, licences, names, negative-controls, npmscripts, ownerids, platform-gate, required-tests, structure, tag-verify, vulns, workflows") {
 			t.Errorf("run(%q) stderr = %q, want the sorted list of checks", args, stderr.String())
 		}
+	}
+}
+
+func TestDispatcherRunsFrameworkLifecycleGate(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{"frameworks", "-mappings", "frameworks/testdata/edited/head", "-base", "frameworks/testdata/edited/base"}, &stdout, &stderr)
+	if code != kit.ExitViolation || !strings.Contains(stdout.String(), "released-file-edited-not-versioned") {
+		t.Fatalf("frameworks = %d, stdout %q, stderr %q; want a released-file violation", code, stdout.String(), stderr.String())
 	}
 }
 

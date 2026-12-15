@@ -24,6 +24,7 @@ func files() []string {
 		"decision-v1.schema.json",
 		"event-v1.schema.json",
 		"feed-v1.schema.json",
+		"framework-v1.schema.json",
 		"keyset-v1.schema.json",
 		"membership-v1.schema.json",
 		"policy-v1.schema.json",

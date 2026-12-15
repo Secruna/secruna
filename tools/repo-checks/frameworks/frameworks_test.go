@@ -1,0 +1,136 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package frameworks
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+)
+
+const td = "testdata"
+
+// TestLifecycleGate runs the gate over the valid tree and the negative-control
+// trees; each negative control must fail with the rule that names its defect.
+func TestLifecycleGate(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, mappings, base string
+		want                 []Finding
+	}{
+		{name: "valid", mappings: "valid/head", base: "valid/base"},
+		{name: "released without reviewer", mappings: "no-reviewer", base: "valid/base", want: []Finding{
+			{File: "acme-frame/2026.1.yaml", Rule: RuleNoReviewer},
+			{File: "acme-frame/2026.1.yaml", Rule: RuleReleasedEdited},
+		}},
+		{name: "reviewer equals author", mappings: "reviewer-author", base: "reviewer-author", want: []Finding{
+			{File: "acme-frame/2026.1.yaml", Rule: RuleReviewerIsAuthor},
+		}},
+		{name: "no licence note", mappings: "no-licence", base: "no-licence", want: []Finding{
+			{File: "acme-frame/2026.1.yaml", Rule: RuleNoLicenceNote},
+		}},
+		{name: "released file edited", mappings: "edited/head", base: "edited/base", want: []Finding{
+			{File: "acme-frame/2026.1.yaml", Rule: RuleReleasedEdited},
+		}},
+		{name: "released file removed", mappings: "forbidden", base: "valid/base", want: []Finding{
+			{File: "acme-frame/2026.1.yaml", Rule: RuleReleasedEdited},
+			{File: "acme-frame/2026.2.yaml", Rule: RuleForbiddenWord},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := Check(filepath.Join(td, tc.mappings), filepath.Join(td, tc.base), nil)
+			if err != nil {
+				t.Fatalf("Check: %v", err)
+			}
+
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("findings (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestNoFrameworkKeyLiteralInCode is the structure rule of the single
+// generator: a key of a mapping may not appear as a string literal in Go code.
+func TestNoFrameworkKeyLiteralInCode(t *testing.T) {
+	t.Parallel()
+
+	head, base := filepath.Join(td, "valid/head"), filepath.Join(td, "valid/base")
+
+	got, err := Check(head, base, []string{filepath.Join(td, "code/clean")})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("clean code: %v %v, want no finding", got, err)
+	}
+
+	got, err = Check(head, base, []string{filepath.Join(td, "code")})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []Finding{{File: filepath.Join(td, "code/literal/literal.go"), Rule: RuleKeyLiteral}}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("findings (-want +got):\n%s", diff)
+	}
+}
+
+// TestMainExitCodes checks that a violation exits 1 and names the rule, and
+// that a gate without its inputs cannot pass.
+func TestMainExitCodes(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		want     int
+		wantText string
+	}{
+		{"clean", []string{"-mappings", td + "/valid/head", "-base", td + "/valid/base", "-code", td + "/code/clean"}, 0, "frameworks: 3 files checked"},
+		{"violation", []string{"-mappings", td + "/reviewer-author", "-base", td + "/reviewer-author"}, 1, RuleReviewerIsAuthor},
+		{"no base", []string{"-mappings", td + "/valid/head"}, 2, "-base"},
+		{"missing directory", []string{"-mappings", td + "/absent", "-base", td + "/valid/base"}, 2, "could not run"},
+		{"empty mappings", []string{"-mappings", td + "/code/clean", "-base", td + "/valid/base"}, 2, "no mapping"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var out bytes.Buffer
+			if got := Main(context.Background(), tc.args, &out, &out); got != tc.want || !strings.Contains(out.String(), tc.wantText) {
+				t.Errorf("exit %d, output %q; want %d containing %q", got, out.String(), tc.want, tc.wantText)
+			}
+		})
+	}
+}
+
+// TestUnparsableMappingIsAFinding checks that a file the gate cannot read as a
+// mapping fails the gate instead of being skipped.
+func TestUnparsableMappingIsAFinding(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "acme-frame"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "acme-frame", "2026.1.yaml"), []byte("key: [unclosed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := Check(dir, dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []Finding{{File: "acme-frame/2026.1.yaml", Rule: RuleUnparsable}}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("findings (-want +got):\n%s", diff)
+	}
+}
