@@ -12,17 +12,20 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/secruna/secruna/internal/guard/compile/runtimecache"
+	"github.com/secruna/secruna/pkg/policy"
 )
 
 const staleNoteText = "Note: this device has not received its organisation's policy for more than 24 hours."
 
 // writeMembership writes a held membership envelope with the given policy member (nil: none) and
 // state/sync.json with the time of the last successful membership fetch ("" leaves the member out).
-func writeMembership(t *testing.T, home string, policy any, lastFetch string) {
+func writeMembership(t *testing.T, home string, membershipPolicy any, lastFetch string) {
 	t.Helper()
 	doc := map[string]any{"schema": "secruna.membership/v1", "org_id": "org_01000000000000000000000001"}
-	if policy != nil {
-		doc["policy"] = policy
+	if membershipPolicy != nil {
+		doc["policy"] = membershipPolicy
 	}
 	payload, err := json.Marshal(doc)
 	if err != nil {
@@ -52,6 +55,23 @@ func writeMembership(t *testing.T, home string, policy any, lastFetch string) {
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// Stage the payload digest through the same cache entry point used after sync verification.
+	mode := policy.ModeEnforce
+	local, err := os.ReadFile(filepath.Join(home, "policy.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(local), "mode: observe") {
+		mode = policy.ModeObserve
+	}
+	held := &runtimecache.Held{
+		Bundle: policy.Digest([]byte("acme")), Membership: policy.Digest(payload), Version: 1, Mode: mode,
+		Docs: []policy.Input{{Data: []byte("version: 1\nname: acme\nrules: []\n"), File: "acme", Layer: policy.LayerOrg}},
+	}
+	if err := Precompile(t.Context(), home, "0.0.0-test", func(string) string { return "" },
+		func() time.Time { return time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC) }, held); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -123,6 +143,9 @@ func TestPolicyStale(t *testing.T) {
 	r := run(staleAuto, true)
 	if r.record["decision"] != "blocked" || r.record["rule_id"] != "builtin/policy-stale" || r.record["enforced"] != true {
 		t.Fatalf("25 h, unattended: %v", r.record)
+	}
+	if r.record["reason"] != "policy_stale" {
+		t.Fatalf("stale decision reason = %v, want policy_stale", r.record["reason"])
 	}
 	want := "this device has not received its organisation's policy for more than 24 hours, so unattended runs are stopped (rule builtin/policy-stale)"
 	if !strings.Contains(r.out.stdout+r.out.stderr, want) {

@@ -11,7 +11,7 @@ import (
 // The final built-in rule of the maximum policy age (guard-runtime §14.5, SEC-159).
 const (
 	staleRuleID = "builtin/policy-stale"
-	staleReason = "This device has not received its organisation's policy within the organisation's maximum policy age."
+	staleReason = "policy_stale"
 )
 
 // staleDecision applies an exceeded maximum policy age to d. In an unattended session of an enforce-mode policy

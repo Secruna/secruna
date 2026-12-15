@@ -373,7 +373,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		}
 		return out
 	}
-	// The maximum policy age (§14.5, SEC-159): one membership read; the fetch time only when a limit is set.
+	// The maximum policy age (§14.5, SEC-159): bind the membership to its staged digest, then read the fetch time.
 	age := state.ReadPolicyAge(ctx, inv.Home, stamp)
 	staleHours := 0
 	if age.Stale() {

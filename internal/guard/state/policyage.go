@@ -5,7 +5,9 @@ package state
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -21,6 +23,7 @@ const MinPolicyMaxAgeHours = 24
 const (
 	membershipPayloadType = "application/vnd.secruna.membership.v1+json"
 	maxMembershipBytes    = 1 << 20
+	maxPolicyIndexBytes   = 1 << 20
 	maxSyncBytes          = 8 << 20
 	maxClockOffset        = 365 * 24 * time.Hour
 )
@@ -41,17 +44,29 @@ func (p PolicyAge) Stale() bool {
 	return p.LimitHours > 0 && (!p.Known || p.Age > time.Duration(p.LimitHours)*time.Hour)
 }
 
-// ReadPolicyAge reads policy.max_age_hours from the held membership envelope control/membership.dsse.json (sync
-// writes it only after verifying it, so the hook does not verify it again) and, only when a limit is set,
-// last_membership_success_at and server_time_offset_ms from state/sync.json. No held membership, or one
-// without the member, is no limit. A membership that cannot be read, or a limit below the minimum, is the
-// minimum limit with an unknown age, so it can only make the device stricter.
+// ReadPolicyAge reads policy.max_age_hours only when the membership payload matches the verified digest
+// staged by sync in state/compiled/index.json. It reads the fetch time from state/sync.json only under a limit.
+// Missing or inconsistent verification state fails closed with the minimum limit and an unknown age.
+// No recorded or stored membership, or a verified membership without the setting, is no limit.
 func ReadPolicyAge(ctx context.Context, home string, now time.Time) PolicyAge {
+	closed := PolicyAge{LimitHours: MinPolicyMaxAgeHours}
+	index, _, err := readLimited(ctx, filepath.Join(home, "state", "compiled", "index.json"), maxPolicyIndexBytes)
+	var recorded struct {
+		Held *struct {
+			Membership string `json:"membership"`
+		} `json:"held"`
+	}
+	if err != nil || len(index) > 0 && json.Unmarshal(index, &recorded) != nil {
+		return closed
+	}
+	digest := ""
+	if recorded.Held != nil {
+		digest = recorded.Held.Membership
+	}
 	raw, present, err := readLimited(ctx, filepath.Join(home, "control", "membership.dsse.json"), maxMembershipBytes)
-	if !present && err == nil {
+	if !present && err == nil && digest == "" {
 		return PolicyAge{}
 	}
-	closed := PolicyAge{LimitHours: MinPolicyMaxAgeHours}
 	var env struct {
 		PayloadType string `json:"payloadType"`
 		Payload     string `json:"payload"`
@@ -60,12 +75,16 @@ func ReadPolicyAge(ctx context.Context, home string, now time.Time) PolicyAge {
 		return closed
 	}
 	payload, err := base64.StdEncoding.DecodeString(env.Payload)
+	sum := sha256.Sum256(payload)
+	if err != nil || digest != "sha256:"+hex.EncodeToString(sum[:]) {
+		return closed
+	}
 	var doc struct {
 		Policy *struct {
 			MaxAgeHours *int `json:"max_age_hours"`
 		} `json:"policy"`
 	}
-	if err != nil || json.Unmarshal(payload, &doc) != nil {
+	if json.Unmarshal(payload, &doc) != nil {
 		return closed
 	}
 	if doc.Policy == nil || doc.Policy.MaxAgeHours == nil {
