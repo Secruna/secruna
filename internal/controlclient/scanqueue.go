@@ -44,7 +44,9 @@ func ScanTransport() http.RoundTripper {
 
 // ScanQueue is $SECRUNA_HOME/state/scan-queue/: scan upload requests that could not be sent, one gzip file
 // <client_scan_id>.json.gz each, sent by the next secruna sync (guard-runtime §14.8). It holds at most 20 items
-// and 25 MiB, none older than 7 days; the oldest leave first, each with a note in dropped.jsonl.
+// and 25 MiB after Put or Drain trims it. Those operations also remove items older than 7 days;
+// an idle queue can retain them longer. Oldest items leave first, with notes in dropped.jsonl
+// that are reset at 64 KiB.
 type ScanQueue struct {
 	Home string
 	Now  func() time.Time

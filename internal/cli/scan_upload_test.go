@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -19,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -286,6 +288,8 @@ func TestScanAutomaticUpload(t *testing.T) {
 		{"upload and no-upload", true, "", []string{"--upload", "--no-upload"}, false, ExitUsage, 0, 0, "exclude each other"},
 		{"setting off", true, "off", nil, false, -1, 0, 0, "not uploaded: turned off (secruna config)"},
 		{"setting off, upload", true, "off", []string{"--upload"}, false, -1, 1, 0, "uploaded to acme (example.com) as scn_"},
+		{"setting off, upload-required", true, "off", []string{"--upload-required"}, false, -1, 1, 0, "uploaded to acme (example.com) as scn_"},
+		{"staged, upload-required", true, "", []string{"--staged", "--upload-required"}, false, -1, 1, 0, "uploaded to acme (example.com) as scn_"},
 		{"upload fails", true, "", nil, true, -1, 1, 1, "queued for the next secruna sync"},
 		{"upload-required fails", true, "", []string{"--upload-required"}, true, ExitInternal, 1, 1, "not uploaded"},
 	} {
@@ -330,6 +334,37 @@ func TestScanAutomaticUpload(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestScanDefaultTransportTimeout leaves the upload transport unset, so changing
+// the production wiring to the general device client's longer timeout fails.
+func TestScanDefaultTransportTimeout(t *testing.T) {
+	home := enrolledHome(t, t.TempDir())
+	resolver := net.DefaultResolver
+	t.Cleanup(func() { net.DefaultResolver = resolver })
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+	synctest.Test(t, func(t *testing.T) {
+		u := deviceUploadRun(t.Context(), uploadPlan{Mode: uploadAutomatic}, false, home, Build{Version: "v0.1.0"}, nil, uploadDeps{
+			now: func() time.Time { return uploadNow },
+			key: func(context.Context) (ed25519.PrivateKey, error) {
+				return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32)), nil
+			},
+		})
+		if u.Sender == nil {
+			t.Fatal("missing production sender")
+		}
+		start := time.Now()
+		_, err := sendWithin(t.Context(), u, "019ac338-3d00-7000-8000-000000000001", []byte{0x1f, 0x8b})
+		if err == nil {
+			t.Fatal("stalled lookup did not fail the upload")
+		}
+		if elapsed := time.Since(start); elapsed != 3*time.Second {
+			t.Fatalf("default upload connect elapsed %v, want 3s", elapsed)
+		}
+	})
 }
 
 // TestMCPScanNeverUploads: the scans of secruna mcp serve (the flags its scan_path tool uses, without the scan

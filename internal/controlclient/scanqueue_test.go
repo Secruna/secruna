@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
@@ -157,6 +159,34 @@ func TestScanQueueRefusesBadItems(t *testing.T) {
 	}
 }
 
+// TestScanQueueExpiryOnDrain documents lazy expiry: an idle queue retains the
+// projection, but the next drain removes it without sending it.
+func TestScanQueueExpiryOnDrain(t *testing.T) {
+	now := queueNow
+	q := ScanQueue{Home: t.TempDir(), Now: func() time.Time { return now }}
+	id := scanIDAt(now, 1)
+	if _, err := q.Put(t.Context(), queuedUpload(t, id)); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(8 * 24 * time.Hour)
+	if got, err := q.Items(t.Context()); err != nil || !cmp.Equal(got, []string{id}) {
+		t.Fatalf("idle queue = %v, %v; want retained item", got, err)
+	}
+	sent, err := q.Drain(t.Context(), func(context.Context, ScanUpload) (ScanReceipt, error) {
+		t.Error("expired projection was sent")
+		return ScanReceipt{}, errors.New("unexpected send")
+	})
+	if err != nil || sent != 0 {
+		t.Fatalf("drain = %d, %v; want 0, nil", sent, err)
+	}
+	if got, err := q.Items(t.Context()); err != nil || len(got) != 0 {
+		t.Fatalf("drained queue = %v, %v; want empty", got, err)
+	}
+	if diff := cmp.Diff([][2]string{{id, "queue_age"}}, droppedNotes(t, q.Home)); diff != "" {
+		t.Fatalf("expiry notes (-want +got):\n%s", diff)
+	}
+}
+
 // TestScanQueueHostileEntries: entries planted in the queue directory are never sent as they are. A name that is
 // not <UUIDv7>.json.gz, a directory and a symbolic link are not items; an item that is not gzip or is above the
 // 2 MiB device body limit is dropped with a note before anything is sent.
@@ -263,4 +293,37 @@ func TestScanTimeouts(t *testing.T) {
 	if !ok || tr.TLSHandshakeTimeout != ScanConnectTimeout || tr.DialContext == nil || tr.Proxy != nil {
 		t.Fatalf("scan transport %#v", tr)
 	}
+}
+
+// TestScanConnectTimeout exercises the production dialer with DNS stalled in memory.
+// synctest advances a virtual clock; neither DNS packets nor TCP connections are sent.
+func TestScanConnectTimeout(t *testing.T) {
+	resolver := net.DefaultResolver
+	t.Cleanup(func() { net.DefaultResolver = resolver })
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+	synctest.Test(t, func(t *testing.T) {
+		tr, ok := ScanTransport().(*http.Transport)
+		if !ok {
+			t.Fatal("scan transport is not an HTTP transport")
+		}
+		// A separate upper bound makes a missing connect timeout fail promptly.
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		start := time.Now()
+		conn, err := tr.DialContext(ctx, "tcp", "control.test:443")
+		if conn != nil {
+			_ = conn.Close()
+			t.Fatal("unexpected connection")
+		}
+		var timeout net.Error
+		if !errors.As(err, &timeout) || !timeout.Timeout() {
+			t.Fatalf("dial error = %v, want timeout", err)
+		}
+		if elapsed := time.Since(start); elapsed != 3*time.Second {
+			t.Fatalf("connect elapsed %v, want 3s", elapsed)
+		}
+	})
 }
