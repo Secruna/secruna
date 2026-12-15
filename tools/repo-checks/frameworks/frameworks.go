@@ -29,6 +29,7 @@ import (
 // Rules a finding names.
 const (
 	RuleNoReviewer       = "released-without-reviewer"
+	RuleNoAuthor         = "missing-mapping-author"
 	RuleReviewerIsAuthor = "reviewer-is-mapping-author"
 	RuleNoLicenceNote    = "missing-licence-note"
 	RuleReleasedEdited   = "released-file-edited-not-versioned"
@@ -102,11 +103,16 @@ func Check(mappings, base string, code []string) ([]Finding, error) {
 			add(RulePathMismatch)
 		}
 
+		author := strings.Join(strings.Fields(m.MappingAuthor), " ")
+		if author == "" {
+			add(RuleNoAuthor)
+		}
+
 		if m.Status == "released" {
 			switch {
 			case m.Reviewer == nil || strings.TrimSpace(m.Reviewer.Name) == "":
 				add(RuleNoReviewer)
-			case strings.EqualFold(strings.TrimSpace(m.Reviewer.Name), strings.TrimSpace(m.MappingAuthor)):
+			case strings.EqualFold(strings.Join(strings.Fields(m.Reviewer.Name), " "), author):
 				add(RuleReviewerIsAuthor)
 			}
 		}

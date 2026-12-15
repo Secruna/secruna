@@ -8,6 +8,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,6 +16,51 @@ import (
 )
 
 const td = "testdata"
+
+func TestReviewNames(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ name, author, reviewer, rule string }{
+		{"empty reviewer", "Alice", "", RuleNoReviewer},
+		{"blank reviewer", "Alice", " \t\u00a0", RuleNoReviewer},
+		{"empty author", "", "Bob", "missing-mapping-author"},
+		{"blank author", " \t\u00a0", "Bob", "missing-mapping-author"},
+		{"same name", "Alice", "Alice", RuleReviewerIsAuthor},
+		{"same name with case and padding", " Alice ", "ALICE", RuleReviewerIsAuthor},
+		{"same name with inner spaces", "Alice  Bob", "Alice Bob", RuleReviewerIsAuthor},
+		{"same name with unicode whitespace", "Alice\u00a0\tBob", "alice bob", RuleReviewerIsAuthor},
+		{"distinct names", "Alice", "Bob", ""},
+		{"distinct names with padding", " Alice ", " Bob ", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "acme-frame"), 0o750); err != nil {
+				t.Fatal(err)
+			}
+
+			doc := "key: acme-frame\nversion: '2026.1'\nstatus: released\nlicence_note: Own words only.\nmapping_author: " +
+				strconv.Quote(tc.author) + "\nreviewer:\n  name: " + strconv.Quote(tc.reviewer) + "\n"
+			if err := os.WriteFile(filepath.Join(dir, "acme-frame", "2026.1.yaml"), []byte(doc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := Check(dir, dir, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var want []Finding
+			if tc.rule != "" {
+				want = []Finding{{File: "acme-frame/2026.1.yaml", Rule: tc.rule}}
+			}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("findings (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
 
 // TestLifecycleGate runs the gate over the valid tree and the negative-control
 // trees; each negative control must fail with the rule that names its defect.
