@@ -26,6 +26,7 @@ func files() []string {
 		"feed-v1.schema.json",
 		"framework-v1.schema.json",
 		"keyset-v1.schema.json",
+		"licence-v1.schema.json",
 		"membership-v1.schema.json",
 		"policy-v1.schema.json",
 		"pr-base-v1.schema.json",
