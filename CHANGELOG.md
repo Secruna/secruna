@@ -21,6 +21,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
+- When the organisation sets `policy.max_age_hours` in the membership document and the last successful membership fetch is older than that, `secruna guard hook` blocks unattended sessions with rule `builtin/policy-stale` and adds a stale-policy note to every local Ask of an interactive session. A held membership that cannot be read, or a missing or future fetch time, counts as older than the limit; without the setting nothing changes.
 - Linux device keys use Secret Service over D-Bus. An unavailable service selects the file fallback. A reachable key service that refuses access returns an error and the file is neither written nor read. `SECRUNA_KEY_STORAGE=file` continues to force file storage. <!-- claim: CLM-linux-secret-service -->
 
 ## [0.1.4] - 2026-12-14

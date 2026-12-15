@@ -373,6 +373,12 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		}
 		return out
 	}
+	// The maximum policy age (§14.5, SEC-159): one membership read; the fetch time only when a limit is set.
+	age := state.ReadPolicyAge(ctx, inv.Home, stamp)
+	staleHours := 0
+	if age.Stale() {
+		staleHours = age.LimitHours
+	}
 	evaluate := func() schema.Decision {
 		switch fault { // test builds only
 		case string(FailureEvaluatorPanic):
@@ -381,6 +387,9 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 			select {} // the watchdog answers
 		}
 		d := loaded.Policy.Evaluate(subject)
+		if staleHours > 0 {
+			d = staleDecision(d, session.Mode != ModeInteractive, loaded.Policy.PolicyMode == policy.ModeObserve)
+		}
 		d.AgentHint = decidingHint(loaded.Policy, d.RuleID) // secruna.decision/v1 carries the hint (guard-runtime §3.2)
 		steps.mark(8)
 		return d
@@ -389,6 +398,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	resolve := func(d schema.Decision) Result {
 		r := Resolver{Grants: localGrants{home: inv.Home, now: now}, NativePrompt: askingRows(DefaultNativePrompt(), p.resolveClient, p.resolveEvent)}
 		req := Request{Decision: d.Decision, Mode: d.Mode, Route: d.Route, RuleID: d.RuleID, Reason: d.Reason, AgentHint: d.AgentHint, ActionFingerprint: d.ActionFingerprint, SessionMode: d.SessionMode, SkipNativePrompt: d.SkipNativePrompt, UnattendedTransform: d.UnattendedTransform, Client: p.resolveClient, Surface: "cli", ClientVersion: a.ClientVersion, Event: p.resolveEvent, PermissionMode: p.permissionMode, EventID: newID(), Paused: paused}
+		req.StaleHours = staleHours
 		approverRoute(ctx, &r, &req, d, inv.Home, in, stamp)
 		if req.Enrolled {
 			req.Bind = Binder(a, in.env)
@@ -396,7 +406,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		if in.resolving != nil {
 			in.resolving(req)
 		}
-		res := r.Resolve(ctx, req)
+		res := staleResult(r.Secrets, d, r.Resolve(ctx, req), staleHours)
 		steps.mark(9)
 		return res
 	}
