@@ -57,11 +57,37 @@ func TestMinimumGuardVersion(t *testing.T) {
 		{"0.4.0-rc..1", "0.3.0", true, false},
 		{"0.4.0-rc_1", "0.3.0", true, false},
 		{"0.4.0", "0.3.0-rc.1", false, true},
+		{"0.4.0", "", false, true},
+		{"0.4.0", "01.3.0", false, true},
+		{"0.4.0", "0.03.0", false, true},
+		{"0.4.0", "0.3.00", false, true},
+		{"0.4.0", "4294967296.3.0", false, true},
+		{"0.4.0", "0.4294967296.0", false, true},
+		{"0.4.0", "0.3.4294967296", false, true},
+		{"0.4.0", "0.3.0+build", false, true},
+		{"4294967295.4294967295.4294967295", "4294967295.4294967295.4294967295", false, false},
 	} {
 		got, err := BelowGuardMinimum(tc.version, tc.minimum)
 		if got != tc.want || (err != nil) != tc.bad {
 			t.Fatalf("minimum comparison: %q %q: %v %v", tc.version, tc.minimum, got, err)
 		}
+	}
+}
+
+func TestInvalidMinimumRefusesBeforeNetwork(t *testing.T) {
+	vector := syncVectors(t)["BV-04"]
+	membership := payloadOf[bundle.Membership](t, vector.Envelope)
+	membership.Settings.RefuseApprovalsBelowMin = true
+	for _, minimum := range []string{"", "broken", "0.3.0-rc.1", "01.3.0", "0.3.4294967296"} {
+		t.Run(minimum, func(t *testing.T) {
+			membership.Settings.MinGuardVersion = minimum
+			sealed := sealWith(t, kidPinned, bundle.MembershipPayloadType, membership)
+			home := newSyncHome(t, vector.KeySet, sealed, nil, "")
+			a := Approvals{Home: home.home, GuardVersion: "1.0.0"}
+			if got := a.Resolve(t.Context(), apQuery("/work/app", apRule, apStart())); got.State != ApprovalRefused {
+				t.Fatalf("invalid minimum: %+v", got)
+			}
+		})
 	}
 }
 
