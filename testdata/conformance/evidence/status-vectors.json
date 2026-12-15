@@ -1,0 +1,2017 @@
+[
+ {
+  "control": {
+   "id": "C-929",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "contradicts",
+     "min_items": 5,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "contradicts",
+     "min_items": 1,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q2/v1",
+     "role": "contradicts",
+     "min_items": 1,
+     "coverage_pct": 50
+    },
+    {
+     "query": "q.t.q3/v1",
+     "role": "supports",
+     "min_items": 5,
+     "coverage_pct": 90
+    }
+   ]
+  },
+  "results": {
+   "q.t.q0/v1": {
+    "supporting": 3,
+    "contradicting": 4,
+    "covered": 1,
+    "population": 1
+   },
+   "q.t.q1/v1": {
+    "supporting": 3,
+    "contradicting": 0,
+    "covered": 298,
+    "population": 300
+   },
+   "q.t.q3/v1": {
+    "supporting": 3,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   }
+  },
+  "expect": {
+   "status": "gap",
+   "item_count": 13,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-779",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "supports",
+     "min_items": 2,
+     "coverage_pct": 50
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "supports",
+     "min_items": 5,
+     "coverage_pct": 50
+    }
+   ]
+  },
+  "results": {},
+  "expect": {
+   "status": "not_assessed",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-732",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "contradicts",
+     "min_items": 5,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 90
+    },
+    {
+     "query": "q.t.q2/v1",
+     "role": "contradicts",
+     "min_items": 5,
+     "coverage_pct": 100
+    }
+   ]
+  },
+  "results": {
+   "q.t.q0/v1": {
+    "supporting": 50,
+    "contradicting": 0,
+    "covered": 2,
+    "population": 10
+   },
+   "q.t.q3/v1": {
+    "supporting": 1,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   }
+  },
+  "expect": {
+   "status": "gap",
+   "item_count": 50,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-577",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q1/v1",
+     "role": "contradicts",
+     "min_items": 1,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q2/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    }
+   ]
+  },
+  "results": {},
+  "expect": {
+   "status": "not_assessed",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-662",
+   "attested": true,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "supports",
+     "min_items": 2,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q2/v1",
+     "role": "contradicts",
+     "min_items": 1,
+     "coverage_pct": 50
+    },
+    {
+     "query": "q.t.q3/v1",
+     "role": "supports",
+     "min_items": 5,
+     "coverage_pct": 90
+    }
+   ]
+  },
+  "results": {
+   "q.t.q0/v1": {
+    "supporting": 3,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   },
+   "q.t.q1/v1": {
+    "supporting": 1,
+    "contradicting": 0,
+    "covered": 240,
+    "population": 300
+   },
+   "q.t.q3/v1": {
+    "supporting": 0,
+    "contradicting": 0,
+    "covered": 8,
+    "population": 10
+   },
+   "q.t.q4/v1": {
+    "supporting": 1,
+    "contradicting": 1,
+    "covered": 0,
+    "population": 0
+   }
+  },
+  "expect": {
+   "status": "partially_evidenced",
+   "item_count": 4,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-904",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "contradicts",
+     "min_items": 5,
+     "coverage_pct": 100
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 50
+    },
+    {
+     "query": "q.t.q2/v1",
+     "role": "supports",
+     "min_items": 2,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q3/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 50
+    }
+   ]
+  },
+  "results": {},
+  "expect": {
+   "status": "not_assessed",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-4",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q1/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 90
+    },
+    {
+     "query": "q.t.q2/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 90
+    },
+    {
+     "query": "q.t.q3/v1",
+     "role": "contradicts",
+     "min_items": 1,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q4/v1",
+     "role": "supports",
+     "min_items": 2,
+     "coverage_pct": 100
+    },
+    {
+     "query": "q.t.q5/v1",
+     "role": "supports",
+     "min_items": 2,
+     "coverage_pct": 100
+    }
+   ]
+  },
+  "results": {},
+  "expect": {
+   "status": "not_assessed",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-766",
+   "attested": false,
+   "excluded": false,
+   "requirements": []
+  },
+  "results": {},
+  "expect": {
+   "status": "not_assessed",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-329",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "supports",
+     "min_items": 2,
+     "coverage_pct": 50
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "supports",
+     "min_items": 5,
+     "coverage_pct": 90
+    }
+   ]
+  },
+  "results": {
+   "q.t.q0/v1": {
+    "supporting": 1,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   },
+   "q.t.q1/v1": {
+    "supporting": 0,
+    "contradicting": 1,
+    "covered": 38,
+    "population": 300
+   }
+  },
+  "expect": {
+   "status": "gap",
+   "item_count": 2,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-114",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "supports",
+     "min_items": 5,
+     "coverage_pct": 90
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "supports",
+     "min_items": 2,
+     "coverage_pct": 100
+    },
+    {
+     "query": "q.t.q2/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 90
+    },
+    {
+     "query": "q.t.q3/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    }
+   ]
+  },
+  "results": {},
+  "expect": {
+   "status": "not_assessed",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-518",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "contradicts",
+     "min_items": 5,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 90
+    },
+    {
+     "query": "q.t.q2/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 90
+    }
+   ]
+  },
+  "results": {},
+  "expect": {
+   "status": "not_assessed",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-357",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "contradicts",
+     "min_items": 5,
+     "coverage_pct": 50
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "supports",
+     "min_items": 2,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q2/v1",
+     "role": "supports",
+     "min_items": 2,
+     "coverage_pct": 90
+    },
+    {
+     "query": "q.t.q3/v1",
+     "role": "supports",
+     "min_items": 5,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q4/v1",
+     "role": "contradicts",
+     "min_items": 2,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q5/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 50
+    }
+   ]
+  },
+  "results": {},
+  "expect": {
+   "status": "not_assessed",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-476",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 90
+    }
+   ]
+  },
+  "results": {
+   "q.t.q0/v1": {
+    "supporting": 1,
+    "contradicting": 0,
+    "covered": 30,
+    "population": 30
+   }
+  },
+  "expect": {
+   "status": "evidenced",
+   "item_count": 1,
+   "coverage_pct": 100
+  }
+ },
+ {
+  "control": {
+   "id": "C-702",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "supports",
+     "min_items": 2,
+     "coverage_pct": 100
+    }
+   ]
+  },
+  "results": {},
+  "expect": {
+   "status": "not_assessed",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-480",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "supports",
+     "min_items": 2,
+     "coverage_pct": 90
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "contradicts",
+     "min_items": 1,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q2/v1",
+     "role": "supports",
+     "min_items": 5,
+     "coverage_pct": 90
+    }
+   ]
+  },
+  "results": {
+   "q.t.q0/v1": {
+    "supporting": 0,
+    "contradicting": 4,
+    "covered": 1,
+    "population": 1
+   },
+   "q.t.q2/v1": {
+    "supporting": 1,
+    "contradicting": 0,
+    "covered": 2,
+    "population": 30
+   },
+   "q.t.q3/v1": {
+    "supporting": 1,
+    "contradicting": 0,
+    "covered": 23,
+    "population": 30
+   }
+  },
+  "expect": {
+   "status": "gap",
+   "item_count": 5,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-537",
+   "attested": false,
+   "excluded": true,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q2/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 90
+    },
+    {
+     "query": "q.t.q3/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q4/v1",
+     "role": "supports",
+     "min_items": 5,
+     "coverage_pct": 0
+    }
+   ]
+  },
+  "results": {
+   "q.t.q0/v1": {
+    "supporting": 1,
+    "contradicting": 0,
+    "covered": 21,
+    "population": 30
+   },
+   "q.t.q1/v1": {
+    "supporting": 0,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   },
+   "q.t.q2/v1": {
+    "supporting": 0,
+    "contradicting": 1,
+    "covered": 21,
+    "population": 30
+   }
+  },
+  "expect": {
+   "status": "not_applicable",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-972",
+   "attested": true,
+   "excluded": true,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "supports",
+     "min_items": 2,
+     "coverage_pct": 50
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 90
+    }
+   ]
+  },
+  "results": {},
+  "expect": {
+   "status": "not_applicable",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-784",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 100
+    }
+   ]
+  },
+  "results": {},
+  "expect": {
+   "status": "not_assessed",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-323",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 50
+    },
+    {
+     "query": "q.t.q2/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q3/v1",
+     "role": "supports",
+     "min_items": 5,
+     "coverage_pct": 0
+    }
+   ]
+  },
+  "results": {
+   "q.t.q1/v1": {
+    "supporting": 50,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   },
+   "q.t.q2/v1": {
+    "supporting": 3,
+    "contradicting": 1,
+    "covered": 287,
+    "population": 300
+   }
+  },
+  "expect": {
+   "status": "gap",
+   "item_count": 54,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-828",
+   "attested": false,
+   "excluded": false,
+   "requirements": []
+  },
+  "results": {},
+  "expect": {
+   "status": "not_assessed",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-111",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 50
+    }
+   ]
+  },
+  "results": {
+   "q.t.q0/v1": {
+    "supporting": 1,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   },
+   "q.t.q1/v1": {
+    "supporting": 0,
+    "contradicting": 0,
+    "covered": 156,
+    "population": 300
+   }
+  },
+  "expect": {
+   "status": "partially_evidenced",
+   "item_count": 1,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-838",
+   "attested": true,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "supports",
+     "min_items": 5,
+     "coverage_pct": 100
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 50
+    },
+    {
+     "query": "q.t.q3/v1",
+     "role": "supports",
+     "min_items": 2,
+     "coverage_pct": 0
+    }
+   ]
+  },
+  "results": {
+   "q.t.q0/v1": {
+    "supporting": 0,
+    "contradicting": 1,
+    "covered": 125,
+    "population": 300
+   },
+   "q.t.q3/v1": {
+    "supporting": 1,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   },
+   "q.t.q4/v1": {
+    "supporting": 0,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   }
+  },
+  "expect": {
+   "status": "gap",
+   "item_count": 2,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-686",
+   "attested": true,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "supports",
+     "min_items": 2,
+     "coverage_pct": 50
+    }
+   ]
+  },
+  "results": {
+   "q.t.q0/v1": {
+    "supporting": 1,
+    "contradicting": 0,
+    "covered": 14,
+    "population": 300
+   }
+  },
+  "expect": {
+   "status": "not_assessed",
+   "item_count": 1,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-141",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 50
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "contradicts",
+     "min_items": 1,
+     "coverage_pct": 100
+    },
+    {
+     "query": "q.t.q2/v1",
+     "role": "supports",
+     "min_items": 2,
+     "coverage_pct": 50
+    },
+    {
+     "query": "q.t.q3/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q4/v1",
+     "role": "contradicts",
+     "min_items": 1,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q5/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 100
+    }
+   ]
+  },
+  "results": {
+   "q.t.q1/v1": {
+    "supporting": 3,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 1
+   },
+   "q.t.q2/v1": {
+    "supporting": 1,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   },
+   "q.t.q4/v1": {
+    "supporting": 3,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 1
+   }
+  },
+  "expect": {
+   "status": "gap",
+   "item_count": 7,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-212",
+   "attested": false,
+   "excluded": true,
+   "requirements": [
+    {
+     "query": "q.t.q1/v1",
+     "role": "supports",
+     "min_items": 5,
+     "coverage_pct": 100
+    }
+   ]
+  },
+  "results": {
+   "q.t.q0/v1": {
+    "supporting": 0,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   },
+   "q.t.q1/v1": {
+    "supporting": 50,
+    "contradicting": 0,
+    "covered": 22,
+    "population": 30
+   },
+   "q.t.q2/v1": {
+    "supporting": 3,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 10
+   }
+  },
+  "expect": {
+   "status": "not_applicable",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-720",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "contradicts",
+     "min_items": 1,
+     "coverage_pct": 50
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "supports",
+     "min_items": 5,
+     "coverage_pct": 0
+    }
+   ]
+  },
+  "results": {
+   "q.t.q0/v1": {
+    "supporting": 3,
+    "contradicting": 0,
+    "covered": 128,
+    "population": 300
+   }
+  },
+  "expect": {
+   "status": "gap",
+   "item_count": 3,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-100",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "contradicts",
+     "min_items": 1,
+     "coverage_pct": 100
+    }
+   ]
+  },
+  "results": {
+   "q.t.q0/v1": {
+    "supporting": 0,
+    "contradicting": 4,
+    "covered": 0,
+    "population": 0
+   }
+  },
+  "expect": {
+   "status": "gap",
+   "item_count": 4,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-595",
+   "attested": true,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "supports",
+     "min_items": 5,
+     "coverage_pct": 100
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q2/v1",
+     "role": "supports",
+     "min_items": 5,
+     "coverage_pct": 50
+    },
+    {
+     "query": "q.t.q3/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 50
+    },
+    {
+     "query": "q.t.q5/v1",
+     "role": "contradicts",
+     "min_items": 1,
+     "coverage_pct": 90
+    }
+   ]
+  },
+  "results": {
+   "q.t.q0/v1": {
+    "supporting": 1,
+    "contradicting": 1,
+    "covered": 0,
+    "population": 0
+   },
+   "q.t.q1/v1": {
+    "supporting": 1,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   },
+   "q.t.q2/v1": {
+    "supporting": 3,
+    "contradicting": 1,
+    "covered": 0,
+    "population": 1
+   },
+   "q.t.q3/v1": {
+    "supporting": 50,
+    "contradicting": 0,
+    "covered": 7,
+    "population": 10
+   },
+   "q.t.q5/v1": {
+    "supporting": 0,
+    "contradicting": 1,
+    "covered": 1,
+    "population": 1
+   }
+  },
+  "expect": {
+   "status": "gap",
+   "item_count": 58,
+   "coverage_pct": 70
+  }
+ },
+ {
+  "control": {
+   "id": "C-135",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "supports",
+     "min_items": 2,
+     "coverage_pct": 0
+    }
+   ]
+  },
+  "results": {
+   "q.t.q0/v1": {
+    "supporting": 50,
+    "contradicting": 4,
+    "covered": 0,
+    "population": 0
+   }
+  },
+  "expect": {
+   "status": "gap",
+   "item_count": 54,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-310",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "contradicts",
+     "min_items": 1,
+     "coverage_pct": 100
+    },
+    {
+     "query": "q.t.q2/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q3/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 100
+    },
+    {
+     "query": "q.t.q4/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 100
+    }
+   ]
+  },
+  "results": {
+   "q.t.q0/v1": {
+    "supporting": 50,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   },
+   "q.t.q1/v1": {
+    "supporting": 3,
+    "contradicting": 0,
+    "covered": 7,
+    "population": 10
+   },
+   "q.t.q2/v1": {
+    "supporting": 1,
+    "contradicting": 0,
+    "covered": 265,
+    "population": 300
+   },
+   "q.t.q3/v1": {
+    "supporting": 0,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   },
+   "q.t.q4/v1": {
+    "supporting": 50,
+    "contradicting": 1,
+    "covered": 0,
+    "population": 0
+   }
+  },
+  "expect": {
+   "status": "gap",
+   "item_count": 102,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-510",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 50
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "contradicts",
+     "min_items": 1,
+     "coverage_pct": 90
+    }
+   ]
+  },
+  "results": {
+   "q.t.q1/v1": {
+    "supporting": 50,
+    "contradicting": 1,
+    "covered": 0,
+    "population": 0
+   },
+   "q.t.q2/v1": {
+    "supporting": 1,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 1
+   }
+  },
+  "expect": {
+   "status": "gap",
+   "item_count": 51,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-186",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    }
+   ]
+  },
+  "results": {},
+  "expect": {
+   "status": "not_assessed",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-50",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "supports",
+     "min_items": 2,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 90
+    },
+    {
+     "query": "q.t.q2/v1",
+     "role": "contradicts",
+     "min_items": 5,
+     "coverage_pct": 90
+    },
+    {
+     "query": "q.t.q3/v1",
+     "role": "supports",
+     "min_items": 2,
+     "coverage_pct": 50
+    },
+    {
+     "query": "q.t.q4/v1",
+     "role": "contradicts",
+     "min_items": 1,
+     "coverage_pct": 0
+    }
+   ]
+  },
+  "results": {
+   "q.t.q0/v1": {
+    "supporting": 1,
+    "contradicting": 0,
+    "covered": 19,
+    "population": 30
+   },
+   "q.t.q1/v1": {
+    "supporting": 50,
+    "contradicting": 0,
+    "covered": 6,
+    "population": 10
+   },
+   "q.t.q2/v1": {
+    "supporting": 0,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   },
+   "q.t.q3/v1": {
+    "supporting": 3,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   },
+   "q.t.q4/v1": {
+    "supporting": 3,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   }
+  },
+  "expect": {
+   "status": "gap",
+   "item_count": 57,
+   "coverage_pct": 60
+  }
+ },
+ {
+  "control": {
+   "id": "C-516",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "supports",
+     "min_items": 5,
+     "coverage_pct": 90
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 100
+    },
+    {
+     "query": "q.t.q2/v1",
+     "role": "supports",
+     "min_items": 2,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q3/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 100
+    }
+   ]
+  },
+  "results": {
+   "q.t.q0/v1": {
+    "supporting": 0,
+    "contradicting": 4,
+    "covered": 21,
+    "population": 30
+   },
+   "q.t.q2/v1": {
+    "supporting": 1,
+    "contradicting": 4,
+    "covered": 3,
+    "population": 10
+   },
+   "q.t.q3/v1": {
+    "supporting": 0,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   }
+  },
+  "expect": {
+   "status": "gap",
+   "item_count": 9,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-626",
+   "attested": false,
+   "excluded": false,
+   "requirements": []
+  },
+  "results": {},
+  "expect": {
+   "status": "not_assessed",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-216",
+   "attested": false,
+   "excluded": false,
+   "requirements": []
+  },
+  "results": {},
+  "expect": {
+   "status": "not_assessed",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-13",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 90
+    },
+    {
+     "query": "q.t.q2/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 50
+    },
+    {
+     "query": "q.t.q3/v1",
+     "role": "contradicts",
+     "min_items": 1,
+     "coverage_pct": 90
+    }
+   ]
+  },
+  "results": {
+   "q.t.q1/v1": {
+    "supporting": 1,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   },
+   "q.t.q2/v1": {
+    "supporting": 1,
+    "contradicting": 0,
+    "covered": 6,
+    "population": 30
+   }
+  },
+  "expect": {
+   "status": "partially_evidenced",
+   "item_count": 1,
+   "coverage_pct": 20
+  }
+ },
+ {
+  "control": {
+   "id": "C-522",
+   "attested": false,
+   "excluded": false,
+   "requirements": []
+  },
+  "results": {},
+  "expect": {
+   "status": "not_assessed",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-389",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "contradicts",
+     "min_items": 2,
+     "coverage_pct": 100
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "supports",
+     "min_items": 5,
+     "coverage_pct": 0
+    },
+    {
+     "query": "q.t.q2/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 100
+    },
+    {
+     "query": "q.t.q3/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 90
+    }
+   ]
+  },
+  "results": {},
+  "expect": {
+   "status": "not_assessed",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "control": {
+   "id": "C-651",
+   "attested": false,
+   "excluded": true,
+   "requirements": [
+    {
+     "query": "q.t.q0/v1",
+     "role": "supports",
+     "min_items": 5,
+     "coverage_pct": 100
+    },
+    {
+     "query": "q.t.q1/v1",
+     "role": "supports",
+     "min_items": 2,
+     "coverage_pct": 100
+    },
+    {
+     "query": "q.t.q2/v1",
+     "role": "contradicts",
+     "min_items": 1,
+     "coverage_pct": 90
+    },
+    {
+     "query": "q.t.q3/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 100
+    },
+    {
+     "query": "q.t.q4/v1",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 50
+    }
+   ]
+  },
+  "results": {},
+  "expect": {
+   "status": "not_applicable",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "name": "no requirement, no items",
+  "control": {
+   "id": "T1",
+   "attested": false,
+   "excluded": false,
+   "requirements": []
+  },
+  "results": {},
+  "expect": {
+   "status": "not_assessed",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "name": "no items, attested",
+  "control": {
+   "id": "T2",
+   "attested": true,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "a",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    }
+   ]
+  },
+  "results": {},
+  "expect": {
+   "status": "attested",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "name": "excluded, although evidenced",
+  "control": {
+   "id": "T3",
+   "attested": false,
+   "excluded": true,
+   "requirements": [
+    {
+     "query": "a",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    }
+   ]
+  },
+  "results": {
+   "a": {
+    "supporting": 5,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   }
+  },
+  "expect": {
+   "status": "not_applicable",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "name": "all met, no threshold",
+  "control": {
+   "id": "T4",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "a",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    },
+    {
+     "query": "b",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    }
+   ]
+  },
+  "results": {
+   "a": {
+    "supporting": 3,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   },
+   "b": {
+    "supporting": 1,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   }
+  },
+  "expect": {
+   "status": "evidenced",
+   "item_count": 4,
+   "coverage_pct": null
+  }
+ },
+ {
+  "name": "all met, coverage 100 of 100",
+  "control": {
+   "id": "T5",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "a",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 90
+    }
+   ]
+  },
+  "results": {
+   "a": {
+    "supporting": 30,
+    "contradicting": 0,
+    "covered": 30,
+    "population": 30
+   }
+  },
+  "expect": {
+   "status": "evidenced",
+   "item_count": 30,
+   "coverage_pct": 100
+  }
+ },
+ {
+  "name": "all met, coverage 26 of 30 below 90",
+  "control": {
+   "id": "T6",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "a",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 90
+    }
+   ]
+  },
+  "results": {
+   "a": {
+    "supporting": 26,
+    "contradicting": 0,
+    "covered": 26,
+    "population": 30
+   }
+  },
+  "expect": {
+   "status": "partially_evidenced",
+   "item_count": 26,
+   "coverage_pct": 86
+  }
+ },
+ {
+  "name": "one of two met",
+  "control": {
+   "id": "T7",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "a",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    },
+    {
+     "query": "b",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    }
+   ]
+  },
+  "results": {
+   "a": {
+    "supporting": 3,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   }
+  },
+  "expect": {
+   "status": "partially_evidenced",
+   "item_count": 3,
+   "coverage_pct": null
+  }
+ },
+ {
+  "name": "met, but a contradicting item",
+  "control": {
+   "id": "T8",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "a",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    }
+   ]
+  },
+  "results": {
+   "a": {
+    "supporting": 26,
+    "contradicting": 4,
+    "covered": 26,
+    "population": 30
+   }
+  },
+  "expect": {
+   "status": "gap",
+   "item_count": 30,
+   "coverage_pct": null
+  }
+ },
+ {
+  "name": "contradicts-requirement returns items",
+  "control": {
+   "id": "T9",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "a",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    },
+    {
+     "query": "x",
+     "role": "contradicts",
+     "min_items": 1,
+     "coverage_pct": 0
+    }
+   ]
+  },
+  "results": {
+   "a": {
+    "supporting": 9,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   },
+   "x": {
+    "supporting": 2,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   }
+  },
+  "expect": {
+   "status": "gap",
+   "item_count": 11,
+   "coverage_pct": null
+  }
+ },
+ {
+  "name": "contradicts-requirement empty",
+  "control": {
+   "id": "T10",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "a",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    },
+    {
+     "query": "x",
+     "role": "contradicts",
+     "min_items": 1,
+     "coverage_pct": 0
+    }
+   ]
+  },
+  "results": {
+   "a": {
+    "supporting": 9,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   }
+  },
+  "expect": {
+   "status": "evidenced",
+   "item_count": 9,
+   "coverage_pct": null
+  }
+ },
+ {
+  "name": "only a contradicts-requirement, empty",
+  "control": {
+   "id": "T11",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "x",
+     "role": "contradicts",
+     "min_items": 1,
+     "coverage_pct": 0
+    }
+   ]
+  },
+  "results": {},
+  "expect": {
+   "status": "not_assessed",
+   "item_count": 0,
+   "coverage_pct": null
+  }
+ },
+ {
+  "name": "items below min_items",
+  "control": {
+   "id": "T12",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "a",
+     "role": "supports",
+     "min_items": 5,
+     "coverage_pct": 0
+    }
+   ]
+  },
+  "results": {
+   "a": {
+    "supporting": 2,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   }
+  },
+  "expect": {
+   "status": "not_assessed",
+   "item_count": 2,
+   "coverage_pct": null
+  }
+ },
+ {
+  "name": "evidenced and attested",
+  "control": {
+   "id": "T13",
+   "attested": true,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "a",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 0
+    }
+   ]
+  },
+  "results": {
+   "a": {
+    "supporting": 2,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   }
+  },
+  "expect": {
+   "status": "evidenced",
+   "item_count": 2,
+   "coverage_pct": null
+  }
+ },
+ {
+  "name": "threshold with unknown population",
+  "control": {
+   "id": "T14",
+   "attested": false,
+   "excluded": false,
+   "requirements": [
+    {
+     "query": "a",
+     "role": "supports",
+     "min_items": 1,
+     "coverage_pct": 90
+    }
+   ]
+  },
+  "results": {
+   "a": {
+    "supporting": 4,
+    "contradicting": 0,
+    "covered": 0,
+    "population": 0
+   }
+  },
+  "expect": {
+   "status": "partially_evidenced",
+   "item_count": 4,
+   "coverage_pct": null
+  }
+ }
+]
