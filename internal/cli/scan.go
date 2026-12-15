@@ -167,6 +167,11 @@ func newScan(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) 
 				return err
 			}
 
+			if sf.upload.workload.identity != "" {
+				if err := workloadConfig(ctx, sf.upload.workload, b).Validate(); err != nil {
+					return usage(err.Error())
+				}
+			}
 			*code = runScan(ctx, &sf, stdout, stderr, b)
 
 			return nil
@@ -389,6 +394,9 @@ func runScan(ctx context.Context, sf *scanFlags, stdout, stderr io.Writer, b Bui
 		return internalError(stderr, "the result is invalid")
 	}
 
+	if sf.upload.workload.identity != "" {
+		return finishWorkloadUpload(ctx, sf.upload.workload, sf.upload.required, b, all, res, code, stderr)
+	}
 	return finishUpload(ctx, newUploadRun(ctx, plan, sf.upload.required, home, b, all), res, code, stderr)
 }
 

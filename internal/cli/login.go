@@ -35,11 +35,17 @@ type loginFlags struct {
 	refresh, noTimer     bool
 	noScanUpload, yes    bool
 	managed, ifNeeded    bool
+	workload             workloadFlags
 }
 
 func newLogin(ctx context.Context, out, errOut io.Writer, b Build, code *int) *cobra.Command {
 	var flags loginFlags
 	c := &cobra.Command{Use: "login", Short: "Enrol this device with Control", Args: cobra.NoArgs, RunE: func(*cobra.Command, []string) error {
+		if flags.workload.identity != "" {
+			flags.workload.origin = flags.origin
+			*code = runWorkloadLogin(ctx, flags, out, errOut, b)
+			return nil
+		}
 		if flags.managed {
 			*code = runManagedLogin(ctx, flags, out, errOut, b, loginProductOperations(b))
 			return nil
@@ -47,6 +53,7 @@ func newLogin(ctx context.Context, out, errOut io.Writer, b Build, code *int) *c
 		*code = runLogin(ctx, flags, out, errOut, b)
 		return nil
 	}}
+	addWorkloadFlags(c, &flags.workload)
 	c.Long = "On an interactive terminal, login asks for the Control, the device label, the browser confirmation, whether to\n" +
 		"install Guard for the detected agent clients, keep the five-minute sync and send scan results, then shows what is\n" +
 		"sent where and how to turn it off. Each question has a flag; --yes accepts the defaults of the last three. Neither\n" +
@@ -495,4 +502,23 @@ func logoutWith(ctx context.Context, home string, d controlclient.Device, ops lo
 		return errors.New("local policy unavailable after logout")
 	}
 	return ops.record(ctx, event.PolicyUpdate{PolicyHash: policy.PolicyHash, PreviousPolicyHash: state.Policy.PolicyHash, Source: "local"})
+}
+
+func runWorkloadLogin(ctx context.Context, f loginFlags, out, errOut io.Writer, b Build) int {
+	if f.managed || f.ifNeeded || f.refresh || f.label != "" || f.guard != "" || len(f.guardClients) > 0 || f.noTimer || f.noScanUpload || f.yes {
+		_, _ = fmt.Fprintln(errOut, "secruna login: workload identity excludes interactive and managed login flags")
+		return ExitUsage
+	}
+	cfg := workloadConfig(ctx, f.workload, b)
+	if err := cfg.Validate(); err != nil {
+		_, _ = fmt.Fprintln(errOut, err)
+		return ExitUsage
+	}
+	session, err := controlclient.EnrolWorkload(ctx, cfg)
+	if err != nil {
+		return loginFailure(errOut)
+	}
+	defer session.Close()
+	_, _ = fmt.Fprintln(out, "CI enrolment check succeeded. Credentials disappear when this process exits; each scan must supply --upload --workload-identity and enrol afresh.")
+	return ExitOK
 }

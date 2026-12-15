@@ -252,6 +252,19 @@ func cases(command string) ([]invocation, error) {
 			args := append([]string{"scan", "repo", "--fail-on", "none", "--today", "2026-11-26"}, flags...)
 			result = append(result, invocation{args: args, code: 2, await: "--upload needs an enrolled device"})
 		}
+		// No CI identity variable is set in the fixture environment: each
+		// workload identity, the GitLab one with its named variable empty, is
+		// refused as a usage error before the scan runs, so no token request,
+		// enrolment or upload can be made and no token can be printed.
+		for _, w := range []struct{ identity, await string }{
+			{"github", "permissions: id-token: write"},
+			{"gitlab", "identity source missing"},
+			{"auto", "identity source missing"},
+			{"token", "identity source missing"},
+		} {
+			args := []string{"scan", "repo", "--fail-on", "none", "--today", "2026-11-26", "--upload", "--workload-identity", w.identity, "--workload-token-env", "SECRUNA_ID_TOKEN", "--control-url", "https://control.example.com"}
+			result = append(result, invocation{args: args, code: 2, await: w.await})
+		}
 		return result, nil
 	default:
 		return nil, fmt.Errorf("command has no scripted case: %s", command)
