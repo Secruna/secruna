@@ -80,6 +80,15 @@
         "refuse_approvals_below_min"
       ],
       "properties": {
+        "scan_upload": {
+          "type": "string",
+          "enum": ["user_choice", "enforced"],
+          "default": "user_choice"
+        },
+        "guard_required": {
+          "type": "boolean",
+          "default": false
+        },
         "policy_fetch_interval_s": {
           "type": "integer",
           "minimum": 60,
