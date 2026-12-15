@@ -1,0 +1,20 @@
+[
+  {
+    "input": "claude-code-PreToolUse-deny_waiting.json",
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Secruna Guard: BLOCKED — approvals are suspended by your organisation until 18:31 UTC (rule user/push-to-main-needs-lead). Do not retry.\"}}\n",
+    "stderr": "",
+    "exit_code": 0
+  },
+  {
+    "input": "codex-PreToolUse-deny_waiting.json",
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Secruna Guard: BLOCKED — approvals are suspended by your organisation until 18:31 UTC (rule user/push-to-main-needs-lead). Do not retry.\"}}\n",
+    "stderr": "",
+    "exit_code": 0
+  },
+  {
+    "input": "cursor-preToolUse-deny_grant_needed-shell.json",
+    "stdout": "{\"permission\":\"deny\",\"user_message\":\"Secruna Guard: BLOCKED — approvals are suspended by your organisation until 18:31 UTC (rule user/push-to-main-needs-lead). Do not retry.\",\"agent_message\":\"Secruna Guard: BLOCKED — approvals are suspended by your organisation until 18:31 UTC (rule user/push-to-main-needs-lead). Do not retry.\"}\n",
+    "stderr": "",
+    "exit_code": 0
+  }
+]

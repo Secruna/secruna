@@ -140,6 +140,17 @@ func (a Approvals) Resolve(ctx context.Context, q ApprovalQuery) ApprovalAnswer 
 				return ApprovalAnswer{State: ApprovalOutdated}
 			}
 		}
+		// The emergency switch (FR-4.17) blocks the approver route locally until the stated time, without a
+		// request; a time that cannot be read refuses.
+		if held.Membership != nil && held.Membership.Settings.EmergencyBlockedUntil != "" {
+			until, err := time.Parse(time.RFC3339Nano, held.Membership.Settings.EmergencyBlockedUntil)
+			if err != nil || a.Now == nil {
+				return ApprovalAnswer{State: ApprovalRefused}
+			}
+			if a.Now().Before(until) {
+				return ApprovalAnswer{State: ApprovalEmergency, Until: until}
+			}
+		}
 	}
 
 	if a.Client == nil || a.Now == nil || a.NewUUID == nil || !matches(approvalKey, q.Key) || q.Fingerprint == "" || q.RuleID == "" || q.Group == "" {
