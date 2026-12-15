@@ -353,6 +353,13 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	if err := loaded.Policy.Bind(policy.Sets{Builtin: scopes, Paths: paths, WorkspaceRoots: a.WorkspaceRoots}); err != nil {
 		return failure("policy_invalid")
 	}
+	// Membership and fetch-state reads belong to policy loading, outside the evaluation budget.
+	staleHours := 0
+	if p.handling != handleLog {
+		if age := state.ReadPolicyAge(ctx, inv.Home, stamp); age.Stale() {
+			staleHours = age.LimitHours
+		}
+	}
 	steps.mark(6)
 	if first != nil {
 		s := classifyAction(first, paths, scopes)
@@ -372,12 +379,6 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 			countLogFailure(ctx, inv.Home, stamp)
 		}
 		return out
-	}
-	// The maximum policy age (§14.5, SEC-159): bind the membership to its staged digest, then read the fetch time.
-	age := state.ReadPolicyAge(ctx, inv.Home, stamp)
-	staleHours := 0
-	if age.Stale() {
-		staleHours = age.LimitHours
 	}
 	evaluate := func() schema.Decision {
 		switch fault { // test builds only

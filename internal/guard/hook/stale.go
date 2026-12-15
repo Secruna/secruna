@@ -22,7 +22,10 @@ func staleDecision(d schema.Decision, unattended, observe bool) schema.Decision 
 	case !unattended:
 		return d
 	case observe:
-		d.Would = &schema.Would{Decision: "blocked", RuleID: staleRuleID, Reason: staleReason}
+		// Keep the policy's own blocking rule for observe-before-enforce reporting.
+		if d.Would == nil || d.Would.Decision != "blocked" {
+			d.Would = &schema.Would{Decision: "blocked", RuleID: staleRuleID, Reason: staleReason}
+		}
 		return d
 	}
 	return schema.Decision{

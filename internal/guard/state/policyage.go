@@ -22,7 +22,7 @@ const MinPolicyMaxAgeHours = 24
 
 const (
 	membershipPayloadType = "application/vnd.secruna.membership.v1+json"
-	maxMembershipBytes    = 1 << 20
+	maxMembershipBytes    = 2 << 20 // sync's envelope cap includes base64 expansion of the 1 MiB payload
 	maxPolicyIndexBytes   = 1 << 20
 	maxSyncBytes          = 8 << 20
 	maxClockOffset        = 365 * 24 * time.Hour

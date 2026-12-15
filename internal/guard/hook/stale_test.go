@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/secruna/secruna/internal/guard/compile/runtimecache"
 	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/schema"
 )
 
 const staleNoteText = "Note: this device has not received its organisation's policy for more than 24 hours."
@@ -212,6 +214,12 @@ func TestPolicyStaleFailsClosed(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, fetched},
+		"deleted membership": {func(t *testing.T, home string) {
+			writeMembership(t, home, map[string]any{"max_age_hours": 24}, fetched.Format(time.RFC3339Nano))
+			if err := os.Remove(filepath.Join(home, "control", "membership.dsse.json")); err != nil {
+				t.Fatal(err)
+			}
+		}, fetched},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -224,6 +232,30 @@ func TestPolicyStaleFailsClosed(t *testing.T) {
 			}
 			if r.out.code == 0 && r.out.stdout == "" {
 				t.Fatalf("no objection: %+v", r.out)
+			}
+			if r.record["decision"] != "blocked" || r.record["rule_id"] != staleRuleID || r.record["reason"] != staleReason || r.record["enforced"] != true {
+				t.Fatalf("missing stale-policy denial: %v %+v", r.record, r.out)
+			}
+		})
+	}
+}
+
+func TestPolicyStalePreservesObservedBlock(t *testing.T) {
+	for _, decision := range []string{"auto", "ask", "blocked"} {
+		t.Run(decision, func(t *testing.T) {
+			d := schema.Decision{Decision: "auto", Mode: "observe", Would: &schema.Would{
+				Decision: decision, RuleID: "acme/rule", Reason: "Policy rule.",
+			}}
+			got := staleDecision(d, true, true)
+			if decision == "blocked" {
+				if !reflect.DeepEqual(got, d) {
+					t.Fatalf("observed policy block lost: got %+v, want %+v", got.Would, d.Would)
+				}
+			} else if got.Would == nil || got.Would.Decision != "blocked" || got.Would.RuleID != staleRuleID || got.Would.Reason != staleReason {
+				t.Fatalf("missing observed stale block: %+v", got)
+			}
+			if got.Decision != "auto" || got.Enforced {
+				t.Fatalf("observe enforced a decision: %+v", got)
 			}
 		})
 	}
