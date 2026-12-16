@@ -124,7 +124,9 @@ func install(ctx context.Context, c Config, files []File, written *[]string) err
 	return errors.New("schedule: unsupported operating system")
 }
 
-// Status preserves the user's choice and detects removed or disabled jobs.
+// Status preserves the user's choice and queries the operating-system scheduler.
+// Job definitions may name another installation or be reserialized; their bytes
+// do not indicate whether the scheduler has the job loaded.
 func Status(ctx context.Context, c Config, persisted string) string {
 	if persisted == "declined" || persisted == "unavailable" {
 		return persisted
@@ -132,16 +134,7 @@ func Status(ctx context.Context, c Config, persisted string) string {
 	if persisted != "installed" {
 		return "missing"
 	}
-	files, err := Files(c)
-	if err != nil {
-		return "missing"
-	}
-	for _, file := range files {
-		raw, err := os.ReadFile(file.Path)
-		if err != nil || string(raw) != file.Content {
-			return "missing"
-		}
-	}
+	var err error
 	switch c.OS {
 	case "darwin":
 		err = run(ctx, c, "launchctl", "print", "gui/"+c.UID+"/com.secruna.sync")
@@ -152,6 +145,8 @@ func Status(ctx context.Context, c Config, persisted string) string {
 		}
 	case "windows":
 		err = run(ctx, c, "schtasks", "/query", "/tn", `\Secruna\Sync`)
+	default:
+		return "missing"
 	}
 	if err != nil {
 		return "missing"
