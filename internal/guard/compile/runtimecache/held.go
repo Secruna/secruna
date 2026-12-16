@@ -100,8 +100,10 @@ func (c *Cache) readHeld(ctx context.Context, ref *heldRef) (*Held, error) {
 // organisation layers of every later Lookup, and compiles the effective policy of every repository context of
 // last_good, as secruna sync does after it verified the held documents (guard-runtime §14.4 step 5), so that the
 // next hook call in such a context is a cache hit. A context whose policy does not compile is left to the hook,
-// which reports it and keeps a last good policy only from the same held stage. Lookup records repository roots for trusted-layer reads.
-// Legacy contexts known only by remote are refreshed when the hook next sees their root. Emit is not used.
+// which reports it and keeps a last good policy only from the same held stage. Lookup records a digest of each
+// context's root; the root of a context whose digest is that of a trusted root (TrustedRoots) is read for the
+// repository layer. Other contexts compile without it, as the hook does for an untrusted repository, and legacy
+// contexts known only by remote are refreshed when the hook next sees their root. Emit is not used.
 func (c *Cache) Precompile(ctx context.Context, held *Held) error {
 	if c.Now == nil || c.Builtin == nil || c.Builtin.Layer != policy.LayerBuiltin || !filepath.IsAbs(c.Home) || c.Version == "" ||
 		held != nil && !held.valid() {
@@ -143,13 +145,20 @@ func (c *Cache) Precompile(ctx context.Context, held *Held) error {
 	if err := c.saveIndex(ctx, idx); err != nil {
 		return err
 	}
-	for _, key := range slices.Sorted(maps.Keys(idx.LastGood)) {
-		repo, recorded := idx.Contexts[key]
-		if !recorded {
-			repo = Repository{Remote: key}
-			if root, local := strings.CutPrefix(key, "<local>:"); local {
-				repo = Repository{Root: root}
+	trusted := map[contextRef]string{}
+	if c.TrustedRoots != nil {
+		for _, root := range c.TrustedRoots(ctx) {
+			if filepath.IsAbs(root) {
+				trusted[refOf(Repository{Root: root})] = root
 			}
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(idx.LastGood)) {
+		repo := Repository{Remote: key}
+		if root, local := strings.CutPrefix(key, "<local>:"); local {
+			repo = Repository{Root: root}
+		} else if ref, recorded := idx.Contexts[key]; recorded {
+			repo.Root = trusted[ref]
 		}
 		in, err := c.inputs(ctx, repo, idx.Held)
 		if err != nil {

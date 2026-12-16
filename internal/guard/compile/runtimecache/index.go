@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/secruna/secruna/pkg/policy"
 )
 
 const maxIndexBytes = 1 << 20
@@ -29,8 +31,20 @@ func (e cacheEntry) matchesHeld(ref *heldRef) bool {
 	return e.HeldSHA256 == ref.FileSHA256
 }
 
+// contextRef is a member of "contexts" in index.json: the SHA-256 of the repository root the hook last decided
+// in under the context key. The root itself is never stored: a working directory may hold a secret-shaped part,
+// and no file under SECRUNA_HOME may hold one (guard-runtime §22 row "Redaction", NFR-3.8). Precompile takes the
+// root from the trusted roots (Cache.TrustedRoots), the only roots that change the inputs of a context.
+type contextRef struct {
+	RootSHA256 string `json:"root_sha256"`
+}
+
+func refOf(repo Repository) contextRef {
+	return contextRef{RootSHA256: policy.Digest([]byte(filepath.Clean(repo.Root)))}
+}
+
 type cacheIndex struct {
-	Contexts map[string]Repository `json:"contexts,omitempty"`
+	Contexts map[string]contextRef `json:"contexts,omitempty"`
 	Held     *heldRef              `json:"held,omitempty"`
 	Entries  []cacheEntry          `json:"entries"` // oldest access first; no wall-clock ties
 	LastGood map[string]string     `json:"last_good"`
@@ -43,7 +57,7 @@ func validDigest(s string) bool {
 }
 
 func (c *Cache) loadIndex(ctx context.Context) (cacheIndex, bool, error) {
-	empty := cacheIndex{Entries: []cacheEntry{}, LastGood: map[string]string{}, Reported: map[string]bool{}, Contexts: map[string]Repository{}}
+	empty := cacheIndex{Entries: []cacheEntry{}, LastGood: map[string]string{}, Reported: map[string]bool{}, Contexts: map[string]contextRef{}}
 	data, present, err := readBounded(ctx, filepath.Join(c.Home, "state", "compiled", "index.json"), maxIndexBytes)
 	if err != nil {
 		return empty, false, err
@@ -56,10 +70,11 @@ func (c *Cache) loadIndex(ctx context.Context) (cacheIndex, bool, error) {
 		return empty, true, nil
 	}
 	if idx.Contexts == nil {
-		idx.Contexts = map[string]Repository{}
+		idx.Contexts = map[string]contextRef{}
 	}
-	for key, repo := range idx.Contexts {
-		if !filepath.IsAbs(repo.Root) || contextKey(repo) != key {
+	for key, ref := range idx.Contexts {
+		root, local := strings.CutPrefix(key, "<local>:")
+		if !validDigest(ref.RootSHA256) || local && refOf(Repository{Root: root}) != ref {
 			return empty, true, nil
 		}
 	}

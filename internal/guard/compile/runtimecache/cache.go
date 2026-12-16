@@ -45,7 +45,11 @@ type Cache struct {
 	Trusted                   func(context.Context, Repository, string) (bool, error)
 	Emit                      func(context.Context, ErrorEvent) error
 	Downgrades                func(policy.LayerClassify) ([]string, error)
-	LockOptions               fslock.Options
+	// TrustedRoots lists the roots of the trusted repositories, for Precompile (nil: none): index.json keeps
+	// only a digest of each context's root, and Precompile reads the repository layer of the trusted root with
+	// that digest.
+	TrustedRoots func(context.Context) []string
+	LockOptions  fslock.Options
 }
 
 // LookupResult distinguishes a hit, compilation, corruption recovery and fallback.
@@ -84,10 +88,10 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 	result.InputsDigest = in.digest
 	if key := contextKey(repo); warmOK && len(warm.Entries) > 0 {
 		// A warm hit changes nothing in the index: the entry is the most recent, it was compiled from the same
-		// held stage, it is last_good of this context and the context's root is already recorded.
+		// held stage, it is last_good of this context and the digest of the context's root is already recorded.
 		entry := warm.Entries[len(warm.Entries)-1]
 		if entry.InputsDigest == in.digest && entry.matchesHeld(warmRef) && warm.LastGood[key] == entry.PolicyHash &&
-			warm.Contexts[key] == repo {
+			warm.Contexts[key] == refOf(repo) {
 			if compiled, err := c.loadPolicy(ctx, entry); err == nil {
 				compiled.InputsDigest = in.digest
 				result.Policy, result.Hit = compiled, true
@@ -127,8 +131,8 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 		result.FailureKind = "compiled_cache_corrupt"
 	}
 	key := contextKey(repo)
-	contextChanged := idx.Contexts[key] != repo
-	idx.Contexts[key] = repo
+	contextChanged := idx.Contexts[key] != refOf(repo)
+	idx.Contexts[key] = refOf(repo)
 	for i, entry := range idx.Entries {
 		if entry.InputsDigest != in.digest || !entry.matchesHeld(ref) {
 			continue
