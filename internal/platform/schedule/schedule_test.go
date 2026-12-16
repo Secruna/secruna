@@ -46,6 +46,8 @@ func TestTimerLifecycle(t *testing.T) {
 					t.Fatal("unit survived")
 				}
 			}
+			// Removal also unregisters the job from the operating system.
+			cfg.Run = func(context.Context, string, ...string) error { return errors.New("job not registered") }
 			if Status(t.Context(), cfg, "installed") != "missing" {
 				t.Fatal("missing not reported")
 			}
@@ -55,6 +57,105 @@ func TestTimerLifecycle(t *testing.T) {
 			joined := strings.Join(commands, "\n")
 			if !strings.Contains(joined, map[string]string{"darwin": "bootstrap", "linux": "enable --now", "windows": "/create"}[platform]) {
 				t.Fatal("job not installed")
+			}
+		})
+	}
+}
+
+func TestStatusUsesScheduler(t *testing.T) {
+	for _, platform := range []string{"darwin", "linux", "windows"} {
+		for _, variation := range []string{"other executable", "reformatted definition", "removed definition"} {
+			t.Run(platform+"/"+variation, func(t *testing.T) {
+				cfg := Config{OS: platform, UserHome: t.TempDir(), Home: t.TempDir(), Binary: "/opt/acme/secruna", UID: "501", Run: func(context.Context, string, ...string) error { return nil }}
+				if err := Install(t.Context(), cfg); err != nil {
+					t.Fatal(err)
+				}
+				files, err := Files(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				switch variation {
+				case "other executable":
+					cfg.Binary = "/opt/acme/new-version/secruna"
+				case "reformatted definition":
+					for _, file := range files {
+						content := strings.ReplaceAll(file.Content, "><", ">\n<") + "\n"
+						if err := os.WriteFile(file.Path, []byte(content), 0o600); err != nil {
+							t.Fatal(err)
+						}
+					}
+				case "removed definition":
+					// A loaded job can outlive its on-disk definition.
+					for _, file := range files {
+						if err := os.Remove(file.Path); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				var commands []string
+				cfg.Run = func(ctx context.Context, name string, args ...string) error {
+					if _, ok := ctx.Deadline(); !ok {
+						t.Fatal("scheduler query has no deadline")
+					}
+					commands = append(commands, name+" "+strings.Join(args, " "))
+					return nil
+				}
+				if got := Status(t.Context(), cfg, "installed"); got != "installed" {
+					t.Fatalf("Status = %q, want installed for a registered job", got)
+				}
+				want := map[string][]string{
+					"darwin":  {"launchctl print gui/501/com.secruna.sync"},
+					"linux":   {"systemctl --user is-active --quiet secruna-sync.timer", "systemctl --user is-enabled --quiet secruna-sync.timer"},
+					"windows": {`schtasks /query /tn \Secruna\Sync`},
+				}[platform]
+				if !slices.Equal(commands, want) {
+					t.Fatalf("scheduler commands = %q, want %q", commands, want)
+				}
+				// A stale definition or a persisted installed value is insufficient.
+				cfg.Run = func(context.Context, string, ...string) error { return errors.New("scheduler unavailable") }
+				if got := Status(t.Context(), cfg, "installed"); got != "missing" {
+					t.Fatalf("Status = %q after scheduler failure, want missing", got)
+				}
+			})
+		}
+	}
+}
+
+func TestStatusPreservesChoicesAndFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name, platform, persisted, want string
+		failAt                          int
+		noRunner                        bool
+		calls                           int
+	}{
+		{name: "declined", platform: "darwin", persisted: "declined", want: "declined"},
+		{name: "unavailable", platform: "linux", persisted: "unavailable", want: "unavailable"},
+		{name: "absent", platform: "darwin", want: "missing"},
+		{name: "unknown", platform: "windows", persisted: "unknown", want: "missing"},
+		{name: "unsupported", platform: "unsupported", persisted: "installed", want: "missing"},
+		{name: "no runner", platform: "darwin", persisted: "installed", want: "missing", noRunner: true},
+		{name: "unloaded", platform: "darwin", persisted: "installed", want: "missing", failAt: 1, calls: 1},
+		{name: "inactive", platform: "linux", persisted: "installed", want: "missing", failAt: 1, calls: 1},
+		{name: "disabled", platform: "linux", persisted: "installed", want: "missing", failAt: 2, calls: 2},
+		{name: "absent task", platform: "windows", persisted: "installed", want: "missing", failAt: 1, calls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			cfg := Config{OS: tc.platform, UID: "501"}
+			if !tc.noRunner {
+				cfg.Run = func(context.Context, string, ...string) error {
+					calls++
+					if calls == tc.failAt {
+						return errors.New("scheduler query failed")
+					}
+					return nil
+				}
+			}
+			if got := Status(t.Context(), cfg, tc.persisted); got != tc.want {
+				t.Fatalf("Status = %q, want %q", got, tc.want)
+			}
+			if calls != tc.calls {
+				t.Fatalf("scheduler calls = %d, want %d", calls, tc.calls)
 			}
 		})
 	}
