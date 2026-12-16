@@ -14,6 +14,12 @@ the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
+### Security
+
+- No security-relevant change since 0.1.5.
+
+## [0.1.5] - 2026-12-16
+
 ### Added
 
 - `secruna scan --upload` on an enrolled device signs the upload with the device key and sends it to Control; before, every upload failed with a warning. The key is read from the key store only when a scan upload is due. <!-- claim: CLM-device-scan-signing -->
@@ -158,7 +164,8 @@ measurements and the known gaps.
   record that still contains the home directory, the user name as a path segment, or the user name as a whole word
   in `cwd`, `repo.root` or `paths`; the user name inside a longer word or in an encoded form is not detected.
 
-[Unreleased]: https://github.com/Secruna/secruna/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/Secruna/secruna/compare/v0.1.5...HEAD
+[0.1.5]: https://github.com/Secruna/secruna/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/Secruna/secruna/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/Secruna/secruna/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/Secruna/secruna/compare/v0.1.1...v0.1.2
