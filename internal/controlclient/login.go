@@ -264,6 +264,17 @@ type TokenEnrolmentRequest struct {
 // PostEnrolment posts a token enrolment to an HTTPS Control origin. The endpoint
 // is fixed; host facts use the same validation as interactive login.
 func PostEnrolment(ctx context.Context, transport RoundTripper, origin string, body TokenEnrolmentRequest) ([]byte, int, error) {
+	return postEnrolment(ctx, transport, origin, body, "")
+}
+
+func postEnrolment(ctx context.Context, transport RoundTripper, origin string, body TokenEnrolmentRequest, systemFile string) ([]byte, int, error) {
+	pinnedURL, pinnedOrg, err := systemPin(ctx, systemFile)
+	if err != nil {
+		return nil, 0, err
+	}
+	if pinnedURL != "" && origin != pinnedURL {
+		return nil, 0, errors.New("controlclient: login target differs from system Control pin")
+	}
 	facts := LoginConfig{
 		Origin: origin, KeyStorage: body.KeyStorage, Label: body.Label, OS: body.OS,
 		OSVersion: body.OSVersion, Arch: body.Arch, Version: body.Version, Clients: body.Clients,
@@ -272,7 +283,17 @@ func PostEnrolment(ctx context.Context, transport RoundTripper, origin string, b
 		return nil, 0, errors.New("controlclient: invalid enrolment configuration")
 	}
 	client := &http.Client{Transport: transport, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return loginPost(ctx, client, origin+"/v1/device-auth/token", body)
+	raw, status, err := loginPost(ctx, client, origin+"/v1/device-auth/token", body)
+	if err != nil {
+		return nil, 0, err
+	}
+	if pinnedURL != "" && status == http.StatusOK {
+		var result loginResultBody
+		if loginDecode(raw, &result) != nil || result.OrgID != pinnedOrg || result.ControlURL != pinnedURL {
+			return nil, 0, errors.New("controlclient: enrolment result differs from system Control pin")
+		}
+	}
+	return raw, status, nil
 }
 
 func loginPost(ctx context.Context, c *http.Client, target string, body any) ([]byte, int, error) {
