@@ -19,10 +19,6 @@ import (
 	"testing"
 )
 
-// placeholder returns the fixture value {{secret:<name>:1}}. It is assembled at run time so that the
-// credential lint (gosec G101) does not read a test placeholder next to a TOKEN name as a hard-coded secret.
-func placeholder(name string) string { return "{{secret:" + name + ":1}}" }
-
 // workloadEnv builds a fake process environment from name/value pairs.
 func workloadEnv(pairs ...string) map[string]string {
 	env := make(map[string]string, len(pairs)/2)
@@ -53,15 +49,30 @@ func workloadResult() string {
 func TestWorkloadSourcesAndMemory(t *testing.T) {
 	for _, mode := range []string{"github", "gitlab", "auto", "token"} {
 		t.Run(mode, func(t *testing.T) {
-			token := placeholder("job")
+			token := "{{secret:job:1}}" //nolint:gosec // G101: synthetic placeholder, not a credential.
 			env := workloadEnv("SECRUNA_ID_TOKEN", token, "SECRUNA_ENROLMENT_TOKEN", token)
 			if mode == "github" {
-				env = workloadEnv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://oidc.test/token?audience=old&job=1", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", placeholder("bearer"))
+				env = workloadEnv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://oidc.test/token?audience=old&job=1", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "{{secret:bearer:1}}")
 			}
 			cfg := workloadFixture(t, mode, env)
 			enrolled, uploads, requests := 0, 0, 0
 			cfg.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests++
+				if r.URL.Host == "example.com" {
+					var wire bytes.Buffer
+					if err := r.Header.Write(&wire); err != nil {
+						t.Fatal(err)
+					}
+					raw, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Fatal(err)
+					}
+					wire.Write(raw)
+					r.Body = io.NopCloser(bytes.NewReader(raw))
+					if bytes.Contains(wire.Bytes(), []byte("{{secret:bearer:1}}")) {
+						t.Error("runner request bearer reached Control")
+					}
+				}
 				switch r.URL.Path {
 				case "/token":
 					if r.URL.Query().Get("audience") != cfg.Origin || r.URL.Query().Get("job") != "1" || r.Header.Get("Authorization") != "Bearer {{secret:bearer:1}}" {
@@ -144,9 +155,9 @@ func TestWorkloadRejectSourcesBeforeNetwork(t *testing.T) {
 		{"absent", "auto", nil},
 		{"unknown", "other", nil},
 		{"partial", "auto", workloadEnv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://oidc.test")},
-		{"partial with gitlab", "auto", workloadEnv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", placeholder("bearer"), "SECRUNA_ID_TOKEN", placeholder("job"))},
-		{"ambiguous", "auto", workloadEnv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://oidc.test", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", placeholder("bearer"), "SECRUNA_ID_TOKEN", placeholder("job"))},
-		{"no token fallback", "auto", workloadEnv("SECRUNA_ENROLMENT_TOKEN", placeholder("enrolment"))},
+		{"partial with gitlab", "auto", workloadEnv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "{{secret:bearer:1}}", "SECRUNA_ID_TOKEN", "{{secret:job:1}}")},
+		{"ambiguous", "auto", workloadEnv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://oidc.test", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "{{secret:bearer:1}}", "SECRUNA_ID_TOKEN", "{{secret:job:1}}")},
+		{"no token fallback", "auto", workloadEnv("SECRUNA_ENROLMENT_TOKEN", "{{secret:enrolment:1}}")},
 		{"missing github permission", "github", nil},
 		{"missing gitlab", "gitlab", nil},
 		{"missing token", "token", nil},
@@ -166,7 +177,7 @@ func TestWorkloadRejectSourcesBeforeNetwork(t *testing.T) {
 }
 
 func TestWorkloadErrorsRedactTokens(t *testing.T) {
-	token := placeholder("job")
+	token := "{{secret:job:1}}" //nolint:gosec // G101: synthetic placeholder, not a credential.
 	for _, body := range []string{token, `{"value":""}`, `{"value":"` + strings.Repeat("x", 16385) + `"}`, strings.Repeat("[", 17) + strings.Repeat("]", 17), strings.Repeat("x", 65537), workloadResult()} {
 		for _, status := range []int{200, 302, 401, 500} {
 			cfg := workloadFixture(t, "github", workloadEnv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://oidc.test/token", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", token))
@@ -234,9 +245,9 @@ func TestWorkloadCustomEnvironmentAndAutoGitHub(t *testing.T) {
 		env        map[string]string
 		want       string
 	}{
-		{"gitlab", "JOB_ID", workloadEnv("JOB_ID", placeholder("job")), "gitlab"},
-		{"auto", "JOB_ID", workloadEnv("JOB_ID", placeholder("job")), "gitlab"},
-		{"auto", "", workloadEnv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://oidc.test", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", placeholder("bearer")), "github"},
+		{"gitlab", "JOB_ID", workloadEnv("JOB_ID", "{{secret:job:1}}"), "gitlab"},
+		{"auto", "JOB_ID", workloadEnv("JOB_ID", "{{secret:job:1}}"), "gitlab"},
+		{"auto", "", workloadEnv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://oidc.test", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "{{secret:bearer:1}}"), "github"},
 	} {
 		cfg := workloadFixture(t, tc.mode, tc.env)
 		cfg.TokenEnv = tc.name
@@ -266,7 +277,7 @@ func TestWorkloadEnrolmentFailures(t *testing.T) {
 		},
 		func(_ *WorkloadConfig, r *string) { *r = strings.ReplaceAll(*r, "secruna.keyset/v1", "unknown") },
 	} {
-		cfg := workloadFixture(t, "gitlab", workloadEnv("SECRUNA_ID_TOKEN", placeholder("job")))
+		cfg := workloadFixture(t, "gitlab", workloadEnv("SECRUNA_ID_TOKEN", "{{secret:job:1}}"))
 		body := workloadResult()
 		change(&cfg, &body)
 		cfg.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) })}
@@ -297,10 +308,10 @@ func TestWorkloadSourceRefusalFirst(t *testing.T) {
 
 func TestWorkloadGitHubCountEnvelope(t *testing.T) {
 	client := &http.Client{Transport: handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"count":1,"value":"`+placeholder("job")+`"}`)
+		_, _ = io.WriteString(w, `{"count":1,"value":"{{secret:job:1}}"}`)
 	})}}
-	token, err := githubJobToken(t.Context(), client, "https://oidc.test/token", placeholder("bearer"))
-	if err != nil || token != placeholder("job") {
+	token, err := githubJobToken(t.Context(), client, "https://oidc.test/token", "{{secret:bearer:1}}")
+	if err != nil || token != "{{secret:job:1}}" { //nolint:gosec // G101: compares a synthetic placeholder, not a credential.
 		t.Fatalf("count envelope refused: %v", err)
 	}
 }

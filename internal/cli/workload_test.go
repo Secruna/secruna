@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -23,7 +25,7 @@ func TestWorkloadCLI(t *testing.T) {
 				home := t.TempDir()
 				t.Setenv("SECRUNA_HOME", home)
 				t.Setenv("CI", "true")
-				token := "{{secret:" + "job:1}}" // assembled so that the credential lint (gosec G101) does not read the placeholder as a secret
+				token := "{{secret:job:1}}" //nolint:gosec // G101: synthetic placeholder, not a credential.
 				t.Setenv("SECRUNA_ID_TOKEN", token)
 				t.Setenv("SECRUNA_ENROLMENT_TOKEN", token)
 				t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://oidc.test/token")
@@ -85,18 +87,30 @@ func TestWorkloadCLI(t *testing.T) {
 }
 
 func TestWorkloadOfflineCI(t *testing.T) {
-	t.Setenv("CI", "true")
-	t.Setenv("SECRUNA_HOME", t.TempDir())
-	t.Setenv("SECRUNA_ID_TOKEN", "{{secret:job:1}}")
-	calls := 0
-	transport := syncRoundTrip(func(*http.Request) (*http.Response, error) {
-		calls++
-		t.Error("offline scan connected")
-		return nil, nil
-	})
-	code, _ := scanWith(t, t.TempDir(), transport, time.Second, uploadRepo(t))
-	if code > 1 || calls != 0 {
-		t.Fatalf("exit %d, connections %d", code, calls)
+	for _, provider := range []string{"github", "gitlab"} {
+		t.Run(provider, func(t *testing.T) {
+			t.Setenv("CI", "true")
+			t.Setenv("SECRUNA_HOME", t.TempDir())
+			t.Setenv("SECRUNA_ID_TOKEN", "")
+			t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "")
+			t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
+			if provider == "github" {
+				t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://oidc.test/token")
+				t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "{{secret:bearer:1}}")
+			} else {
+				t.Setenv("SECRUNA_ID_TOKEN", "{{secret:job:1}}")
+			}
+			calls := 0
+			transport := syncRoundTrip(func(*http.Request) (*http.Response, error) {
+				calls++
+				t.Error("offline scan connected")
+				return nil, errors.New("unexpected request")
+			})
+			code, _ := scanWith(t, t.TempDir(), transport, time.Second, uploadRepo(t))
+			if code > 1 || calls != 0 {
+				t.Fatalf("exit %d, connections %d", code, calls)
+			}
+		})
 	}
 }
 
@@ -119,7 +133,7 @@ func TestWorkloadCLIRefusalRedaction(t *testing.T) {
 	for _, mode := range []string{"gitlab", "token"} {
 		for _, required := range []bool{false, true} {
 			t.Setenv("SECRUNA_HOME", t.TempDir())
-			token := "{{secret:" + "enrolment:1}}" // assembled; see TestWorkloadCLI
+			token := "{{secret:enrolment:1}}" //nolint:gosec // G101: synthetic placeholder, not a credential.
 			t.Setenv("SECRUNA_ID_TOKEN", token)
 			t.Setenv("SECRUNA_ENROLMENT_TOKEN", token)
 			calls := 0
@@ -141,6 +155,35 @@ func TestWorkloadCLIRefusalRedaction(t *testing.T) {
 			}
 			if code != want || calls != 1 || !strings.Contains(errs.String(), "not uploaded") || out.Len() == 0 || strings.Contains(out.String()+errs.String(), token) {
 				t.Fatalf("refusal exit %d, calls %d; expected %d and one request", code, calls, want)
+			}
+		}
+	}
+}
+
+func TestWorkloadFlagsRequireIdentity(t *testing.T) {
+	for _, enrolled := range []bool{false, true} {
+		for _, upload := range []bool{false, true} {
+			for _, flag := range []string{"--control-url=https://other.test", "--control-url=https://app.secruna.com", "--control-url=", "--workload-token-env=CUSTOM_ID_TOKEN", "--workload-token-env=SECRUNA_ID_TOKEN", "--workload-token-env="} {
+				t.Run(fmt.Sprintf("enrolled=%t/upload=%t/%s", enrolled, upload, flag), func(t *testing.T) {
+					home := t.TempDir()
+					if enrolled {
+						enrolledHome(t, home)
+					}
+					t.Setenv("SECRUNA_HOME", home)
+					calls := 0
+					transport := syncRoundTrip(func(*http.Request) (*http.Response, error) {
+						calls++
+						return nil, errors.New("unexpected request")
+					})
+					args := []string{flag, uploadRepo(t)}
+					if upload {
+						args = append(args, "--upload")
+					}
+					code, diagnostic := scanWith(t, home, transport, time.Second, args...)
+					if code != ExitUsage || calls != 0 || !strings.Contains(diagnostic, "requires --workload-identity") {
+						t.Fatalf("exit %d, requests %d, identity diagnostic present=%t", code, calls, strings.Contains(diagnostic, "requires --workload-identity"))
+					}
+				})
 			}
 		}
 	}

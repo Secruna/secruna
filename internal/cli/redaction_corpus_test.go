@@ -62,6 +62,7 @@ var redactionPositions = []redactionPosition{ //nolint:gochecknoglobals // immut
 	{"jsonc", "tree/dot-vscode/mcp.json", 1},
 	{"toml", "tree/dot-codex/config.toml", 1},
 	{"yaml", "tree/dot-github/workflows/vault.yml", 1},
+	{"yaml", "tree/dot-github/workflows/ci.yml", 1},
 	{"front matter", "tree/dot-claude/agents/vault.md", 1},
 	{".env", "tree/dot-env.vault", 1},
 	{"shell lines", "tree/scripts/vault.sh", 1},
@@ -489,6 +490,15 @@ func strictProblems(outs []redactionOutput, idx leakIndex, planted []plantedSecr
 // table, Markdown, JSON, SARIF, diagnostics, --verbose, mcp serve — holds 8
 // or more characters of any planted secret or reports secret_redacted_late.
 func TestRedactionCorpus(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(corpusDir, redactionCorpus, "tree/dot-github/workflows/ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"ACTIONS_ID_TOKEN_REQUEST_TOKEN", "SECRUNA_ID_TOKEN", "SECRUNA_ENROLMENT_TOKEN"} {
+		if !regexp.MustCompile(`(?m)^  ` + name + `: "\{\{secret:[a-z0-9_]+:1\}\}"$`).Match(raw) {
+			t.Fatalf("workload token position missing from redaction corpus: %s", name)
+		}
+	}
 	planted := plantedSecrets(t, redactionCorpus, redactionPositions)
 	if p := coverageProblems(planted, redactionPositions); len(p) > 0 {
 		t.Fatalf("the corpus does not cover every pattern in every position: %v", p)

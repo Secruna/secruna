@@ -47,6 +47,16 @@ func (uf uploadFlags) explicit() bool { return uf.upload || uf.required }
 func addUploadFlags(c *cobra.Command, uf *uploadFlags) {
 	addWorkloadFlags(c, &uf.workload)
 	c.Flags().StringVar(&uf.workload.origin, "control-url", hostedControl, "Control HTTPS origin for workload enrolment")
+	c.PreRunE = func(cmd *cobra.Command, _ []string) error {
+		if uf.workload.identity == "" {
+			for _, flag := range []string{"control-url", "workload-token-env"} {
+				if cmd.Flags().Changed(flag) {
+					return usage("--" + flag + " requires --workload-identity")
+				}
+			}
+		}
+		return nil
+	}
 	f := c.Flags()
 	f.BoolVar(&uf.upload, "upload", false, "send this run's upload projection to Control even when control.scan_upload is off (an enrolled device sends it by default); a failed upload is a warning")
 	f.BoolVar(&uf.noUpload, "no-upload", false, "on an enrolled device, do not send this run's result to Control")
