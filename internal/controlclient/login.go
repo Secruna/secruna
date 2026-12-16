@@ -52,6 +52,9 @@ type Device struct {
 // LoginConfig injects the clock, wait, stored device key and interactive display.
 // Existing selects browser-confirmed refresh using the same private key.
 type LoginConfig struct {
+	// SystemFile overrides the system Control pin path for an embedding client.
+	// Empty uses the platform's system path. OrgID selects an organisation when known.
+	SystemFile, OrgID                                             string
 	Origin, Home, KeyStorage, Label, OS, OSVersion, Arch, Version string
 	Key                                                           ed25519.PrivateKey
 	Existing                                                      *Device
@@ -149,6 +152,16 @@ func loginMetadataOK(c LoginConfig) bool {
 // stores the key before calling and promotes it before atomically saving Device.
 func Login(ctx context.Context, c LoginConfig) (Device, error) {
 	var empty Device
+	pinnedURL, pinnedOrg, pinErr := systemPin(ctx, c.SystemFile)
+	if pinErr != nil {
+		return empty, pinErr
+	}
+	if pinnedURL != "" {
+		if c.Origin != pinnedURL || (c.OrgID != "" && c.OrgID != pinnedOrg) || (c.Existing != nil && c.Existing.OrgID != pinnedOrg) {
+			return empty, errors.New("controlclient: login target differs from system Control pin")
+		}
+		c.OrgID = pinnedOrg
+	}
 	if !loginMetadataOK(c) || c.Now == nil || c.Wait == nil || c.Show == nil || len(c.Key) != ed25519.PrivateKeySize {
 		return empty, errors.New("controlclient: invalid login configuration")
 	}
@@ -286,7 +299,7 @@ func loginPost(ctx context.Context, c *http.Client, target string, body any) ([]
 
 func enrolled(c LoginConfig, pub string, r loginResultBody) (Device, error) {
 	var d Device
-	if !wireID(r.DeviceID, "dev") || !wireID(r.OrgID, "org") || !wireID(r.User.ID, "usr") || !textOK(r.User.Display, 320) || !textOK(r.OrgName, 200) || r.ControlURL != c.Origin || !validPins(r.Keyset) {
+	if (c.OrgID != "" && r.OrgID != c.OrgID) || !wireID(r.DeviceID, "dev") || !wireID(r.OrgID, "org") || !wireID(r.User.ID, "usr") || !textOK(r.User.Display, 320) || !textOK(r.OrgName, 200) || r.ControlURL != c.Origin || !validPins(r.Keyset) {
 		return d, errors.New("controlclient: invalid enrolment identity or pins")
 	}
 	if _, err := time.Parse(time.RFC3339Nano, r.ServerTime); err != nil {
