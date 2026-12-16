@@ -55,7 +55,7 @@ func loginFixture(t *testing.T) (LoginConfig, *[]time.Duration) {
 	t.Helper()
 	now := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
 	waits := []time.Duration{}
-	cfg := LoginConfig{Origin: "https://example.com", Home: t.TempDir(), Key: testKey(), KeyStorage: "file", Label: "custom-label", OS: "linux", OSVersion: "1", Arch: "amd64", Version: "0.1.0", Now: func() time.Time { return now }, Wait: func(_ context.Context, d time.Duration) error { waits = append(waits, d); now = now.Add(d); return nil }}
+	cfg := LoginConfig{SystemFile: filepath.Join(t.TempDir(), "control.yaml"), Origin: "https://example.com", Home: t.TempDir(), Key: testKey(), KeyStorage: "file", Label: "custom-label", OS: "linux", OSVersion: "1", Arch: "amd64", Version: "0.1.0", Now: func() time.Time { return now }, Wait: func(_ context.Context, d time.Duration) error { waits = append(waits, d); now = now.Add(d); return nil }}
 	cfg.Show = func(_ context.Context, c Challenge, fingerprint string) error {
 		h := sha256.Sum256(testKey().Public().(ed25519.PublicKey))
 		if c.UserCode != "BCDF-GHJK" || fingerprint != hex.EncodeToString(h[:])[:12] {

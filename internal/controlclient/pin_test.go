@@ -120,3 +120,33 @@ func TestPostEnrolmentSystemPin(t *testing.T) {
 		})
 	}
 }
+
+func TestLoginFixtureIsolatesSystemPin(t *testing.T) {
+	c, _ := loginFixture(t)
+	if c.SystemFile == "" {
+		t.Fatal("login fixture reads the host system pin")
+	}
+	if _, err := os.Lstat(c.SystemFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("login fixture must start with an absent pin")
+	}
+}
+
+func TestLoginRejectsSymlinkPin(t *testing.T) {
+	c, _ := loginFixture(t)
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target.yaml")
+	if err := os.WriteFile(target, []byte("url: https://example.com\norg_id: org_00000000000000000000000001"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.SystemFile = filepath.Join(dir, "control.yaml")
+	if err := os.Symlink(target, c.SystemFile); err != nil {
+		t.Fatal(err)
+	}
+	c.Transport = loginTransportFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("symlink pin reached transport")
+		return nil, errors.New("unexpected")
+	})
+	if _, err := Login(t.Context(), c); err == nil {
+		t.Fatal("symlink pin accepted")
+	}
+}

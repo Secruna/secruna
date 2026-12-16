@@ -24,6 +24,8 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
+- Reworked system Control pin reads to use a rooted file handle and compare the opened file with the inspected file.
+
 - CI scan upload and enrolment checks accept `--workload-identity github|gitlab|auto|token`, with a process-memory signing key. The Scan Action adds `upload` and a diagnostic for missing `permissions: id-token: write`. See [CI upload](docs/scan/ci-upload.md).
 
 - `secruna guard doctor` gains a `managed_config` line. It reports `managed_config_untrusted` when the managed configuration is ignored because of its owner or permissions, and `secruna login --managed` then exits 2.
