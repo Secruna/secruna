@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/secruna/secruna/internal/platform/fslock"
+	"github.com/secruna/secruna/internal/scan/rules/ruletest"
 	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/policy/gen"
@@ -441,6 +442,49 @@ func TestCacheWarmHitWithoutLock(t *testing.T) {
 	writePolicy(t, path, document("auto"))
 	if r, err := c.Lookup(t.Context(), repo); !errors.Is(err, ErrCache) || r.Policy != nil {
 		t.Fatalf("a miss ran without the lock: %+v, %v", r, err)
+	}
+}
+
+// index.json never holds a repository root, only its digest (guard-runtime §22 row "Redaction"): a root with a
+// secret-shaped part reaches no file under SECRUNA_HOME. The context still gets the lock-free warm hit, and sync
+// still compiles the trusted repository layer of that root, which it takes from the trusted roots.
+func TestCacheIndexHoldsNoRoot(t *testing.T) {
+	m, err := ruletest.Synthetic("github_token", "internal/guard/compile/runtimecache", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, repo, _ := fixture(t)
+	repo.Root = filepath.Join(repo.Root, "repo "+m)
+	writePolicy(t, filepath.Join(repo.Root, ".secruna", "policy.yaml"), document("ask"))
+	c.Trusted = func(context.Context, Repository, string) (bool, error) { return true, nil }
+	first := lookup(t, c, repo)
+	path := filepath.Join(c.Home, "state", "compiled", "index.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte(m)) || bytes.Contains(data, []byte(filepath.Dir(repo.Root))) {
+		t.Fatalf("index.json holds the repository root: %s", strings.ReplaceAll(string(data), m, "<marker>"))
+	}
+	lock, err := fslock.Acquire(t.Context(), filepath.Join(c.Home, "state", "compiled", ".lock"), fslock.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.LockOptions = fslock.Options{Budget: time.Nanosecond, Sleep: func(time.Duration) {}}
+	r, lookupErr := c.Lookup(t.Context(), repo)
+	if err := lock.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if lookupErr != nil || !r.Hit || r.InputsDigest != first.InputsDigest {
+		t.Fatalf("no warm hit while the cache lock was held: %+v, %v", r, lookupErr)
+	}
+	c.LockOptions = fslock.Options{}
+	c.TrustedRoots = func(context.Context) []string { return []string{t.TempDir(), repo.Root} }
+	if err := c.Precompile(t.Context(), writeHeld(t, c.Home, heldCase{})); err != nil {
+		t.Fatal(err)
+	}
+	if r := lookup(t, c, repo); !r.Hit {
+		t.Fatal("sync omitted the trusted repository layer of a root recorded only by its digest")
 	}
 }
 

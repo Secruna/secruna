@@ -31,3 +31,12 @@ regexes = [
   '''Idempotency-Key: [0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b''',
   '''Key fingerprint: [0-9a-f]{12}\\n''',
 ]
+
+# The synthetic enrolment token of the managed-configuration tests: "sce_" followed by the Crockford base32
+# alphabet in order and its first digits, never a token that Control issued.
+[[allowlists]]
+description = "synthetic enrolment token in tests"
+regexTarget = "line"
+regexes = [
+  '''\bsce_0123456789ABCDEFGHJKMNPQRSTVWXYZ01234567?\b''',
+]

@@ -342,6 +342,7 @@ func TestPrecompileTrustedRepository(t *testing.T) {
 	c, repo, _ := fixture(t)
 	writePolicy(t, filepath.Join(repo.Root, ".secruna", "policy.yaml"), document("ask"))
 	c.Trusted = func(context.Context, Repository, string) (bool, error) { return true, nil }
+	c.TrustedRoots = func(context.Context) []string { return []string{repo.Root} }
 	lookup(t, c, repo)
 	h := writeHeld(t, c.Home, heldCase{})
 	if err := c.Precompile(t.Context(), h); err != nil {

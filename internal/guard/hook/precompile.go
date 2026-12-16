@@ -45,6 +45,19 @@ func Precompile(ctx context.Context, home, version string, env func(string) stri
 			e, ok, err := trust.Lookup(ctx, r.Root)
 			return err == nil && ok && e.PolicySHA256 == sum, nil
 		},
+		// The cache index keeps only a digest of each context's root; the trust store names the roots whose
+		// repository layer counts.
+		TrustedRoots: func(ctx context.Context) []string {
+			f, err := trust.Load(ctx)
+			if err != nil {
+				return nil
+			}
+			roots := make([]string, 0, len(f.Entries))
+			for _, e := range f.Entries {
+				roots = append(roots, e.RepoRoot)
+			}
+			return roots
+		},
 	}
 	return cache.Precompile(ctx, held)
 }
