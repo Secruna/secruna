@@ -82,6 +82,7 @@ type managedFixture struct {
 	bodies   []map[string]any
 	guard    []string
 	timer    bool
+	response http.Handler
 }
 
 func newManagedFixture(t *testing.T) *managedFixture {
@@ -95,6 +96,9 @@ func newManagedFixture(t *testing.T) *managedFixture {
 }
 
 func (fx *managedFixture) control() http.Handler {
+	if fx.response != nil {
+		return fx.response
+	}
 	pins := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize)).Public().(ed25519.PublicKey)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fx.requests = append(fx.requests, r.Method+" "+r.Host+r.URL.Path)
@@ -118,6 +122,39 @@ func (fx *managedFixture) control() http.Handler {
 			`"control_url":"https://control.example.com","server_time":"2026-11-22T15:00:00Z","keyset":{"schema":"secruna.keyset/v1","keys":[{"kid":"acme-bundle-1","alg":"ed25519",`+
 			`"purpose":"bundle","public_key":"`+base64.StdEncoding.EncodeToString(pins)+`","not_before":"2026-01-01T00:00:00.000Z","not_after":"2027-01-01T00:00:00.000Z"}]}}`)
 	})
+}
+
+func TestManagedLoginRefusesControlFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"unauthorized", 401, `{"code":"device_auth.token_invalid"}`},
+		{"seat limit", 402, `{"code":"billing.seat_limit"}`},
+		{"rate limited", 429, `{"code":"rate.limited"}`},
+		{"malformed JSON", 200, `{`},
+		{"missing identity", 200, `{}`},
+		{"trailing data", 200, `{} {}`},
+		{"oversized response", 200, `{"x":"` + strings.Repeat("a", 64<<10) + `"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newManagedFixture(t)
+			calls := 0
+			fx.response = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			})
+			code, out, errOut := fx.run(t, loginFlags{managed: true}, rootOwned(managedDoc("")))
+			if code == ExitOK || calls != 1 || fx.enrolled() || fx.timer || len(fx.guard) != 0 {
+				t.Fatalf("exit=%d, requests=%d, enrolled=%v, timer=%v, guard=%v", code, calls, fx.enrolled(), fx.timer, fx.guard)
+			}
+			if strings.Contains(out+errOut, managedToken) || strings.Contains(out+errOut, tc.body) {
+				t.Fatal("output echoed the token or Control response")
+			}
+		})
+	}
 }
 
 func (fx *managedFixture) run(t *testing.T, f loginFlags, src managed.FS) (int, string, string) {

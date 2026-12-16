@@ -119,24 +119,6 @@ func runManagedLoginWith(ctx context.Context, f loginFlags, home string, out, er
 	return loginWith(ctx, f, home, quietTerm{out}, out, errOut, b, ops)
 }
 
-// tokenRequest is the body of POST /v1/device-auth/token: the host facts of a device-code start, the token, the
-// asserted user and the proof of possession of the new key.
-type tokenRequest struct {
-	ClientID     string                      `json:"client_id"`
-	PublicKey    string                      `json:"device_public_key"`
-	KeyAlg       string                      `json:"key_alg"`
-	KeyStorage   string                      `json:"key_storage"`
-	Label        string                      `json:"device_label"`
-	OS           string                      `json:"os"`
-	OSVersion    string                      `json:"os_version"`
-	Arch         string                      `json:"arch"`
-	Version      string                      `json:"secruna_version"`
-	Clients      []controlclient.LoginClient `json:"clients"`
-	Token        string                      `json:"enrolment_token"`
-	AssertedUser string                      `json:"asserted_user,omitempty"`
-	Proof        string                      `json:"proof"`
-}
-
 // tokenResult is the success body of the token enrolment: the poll result without a user.
 type tokenResult struct {
 	DeviceID   string          `json:"device_id"`
@@ -163,7 +145,7 @@ func tokenLogin(ctx context.Context, cfg controlclient.LoginConfig, c managed.Co
 	proof := ed25519.Sign(cfg.Key, []byte("secruna-device-auth/v1\n"+hex.EncodeToString(digest[:])))
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	raw, status, err := controlclient.PostEnrolment(ctx, cfg.Transport, cfg.Origin+"/v1/device-auth/token", tokenRequest{
+	raw, status, err := controlclient.PostEnrolment(ctx, cfg.Transport, cfg.Origin, controlclient.TokenEnrolmentRequest{
 		ClientID: "secruna-cli", PublicKey: pub, KeyAlg: "ed25519", KeyStorage: cfg.KeyStorage, Label: cfg.Label, OS: cfg.OS, OSVersion: cfg.OSVersion,
 		Arch: cfg.Arch, Version: cfg.Version, Clients: append([]controlclient.LoginClient{}, cfg.Clients...), Token: c.EnrolmentToken,
 		AssertedUser: c.AssertedUser, Proof: base64.StdEncoding.EncodeToString(proof),

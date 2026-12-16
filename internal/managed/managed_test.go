@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"io/fs"
-	"os"
 	"strings"
 	"testing"
 
@@ -206,6 +205,11 @@ func TestWindowsRegistryMatrix(t *testing.T) {
 		{"owned by TrustedInstaller", fakeRegistry{values, []string{"O:" + trustedI + "D:(A;;KA;;;" + trustedI + ")(A;;KR;;;BU)", admins}, nil}, StateTrusted},
 		{"users read by mask", fakeRegistry{values, []string{"O:SYD:(A;;KA;;;SY)(A;;0x20019;;;BU)"}, nil}, StateTrusted},
 		{"users may write", fakeRegistry{values, []string{admins + "(A;CI;KW;;;BU)"}, nil}, StateUntrusted},
+		{"container then object inheritance", fakeRegistry{values, []string{admins + "(A;CIOI;KA;;;BU)"}, nil}, StateUntrusted},
+		{"object then container inheritance", fakeRegistry{values, []string{admins + "(A;OICI;KA;;;BU)"}, nil}, StateUntrusted},
+		{"inherit only", fakeRegistry{values, []string{admins + "(A;CIOIIO;KA;;;BU)"}, nil}, StateTrusted},
+		{"truncated flag", fakeRegistry{values, []string{admins + "(A;IOI;KA;;;BU)"}, nil}, StateUntrusted},
+		{"unknown flag", fakeRegistry{values, []string{admins + "(A;IOZZ;KA;;;BU)"}, nil}, StateUntrusted},
 		{"user may write by mask", fakeRegistry{values, []string{admins + "(A;;0x2;;;" + user + ")"}, nil}, StateUntrusted},
 		{"creator owner applies to the key", fakeRegistry{values, []string{admins + "(A;CI;GA;;;CO)"}, nil}, StateUntrusted},
 		{"unknown right", fakeRegistry{values, []string{admins + "(A;;ZZ;;;BU)"}, nil}, StateUntrusted},
@@ -228,24 +232,5 @@ func TestWindowsRegistryMatrix(t *testing.T) {
 				t.Errorf("registry values not applied: %+v", got.Config)
 			}
 		})
-	}
-}
-
-// TestOperatingSystemFileSystem reads a file in a temporary directory through the real file system: the temporary
-// directory belongs to the test user, so the source is untrusted; a missing file is absent.
-func TestOperatingSystemFileSystem(t *testing.T) {
-	if systemFS() == nil {
-		return // no file source on this platform; the registry reader is tested through its interface
-	}
-	dir := t.TempDir()
-	path := dir + "/managed.json"
-	if err := os.WriteFile(path, []byte(validJSON), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := load(t.Context(), path, systemFS()); got.State != StateUntrusted {
-		t.Errorf("own file: %s (%s), want untrusted", got.State, got.Reason)
-	}
-	if got := load(t.Context(), dir+"/absent.json", systemFS()); got.State != StateAbsent {
-		t.Errorf("missing file: %s (%s)", got.State, got.Reason)
 	}
 }

@@ -116,7 +116,7 @@ type loginPoll struct {
 
 func originOK(s string) bool {
 	u, e := url.Parse(s)
-	return e == nil && len(s) <= 2048 && u.Scheme == "https" && u.Host != "" && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == "" && strings.IndexFunc(u.Host, func(r rune) bool { return r > 127 }) < 0
+	return e == nil && len(s) <= 2048 && u.Scheme == "https" && u.Host != "" && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == "" && !u.ForceQuery && u.String() == s && strings.IndexFunc(u.Host, func(r rune) bool { return r > 127 }) < 0
 }
 func labelOK(s string) bool { return regexp.MustCompile(`^[A-Za-z0-9 ._-]{1,64}$`).MatchString(s) }
 func wireID(s, prefix string) bool {
@@ -139,11 +139,17 @@ func loginDecode(raw []byte, v any) error {
 	return nil
 }
 
+func loginMetadataOK(c LoginConfig) bool {
+	return originOK(c.Origin) && labelOK(c.Label) && (c.KeyStorage == "file" || c.KeyStorage == "os_keychain") &&
+		(c.OS == "linux" || c.OS == "darwin" || c.OS == "windows") && textOK(c.OSVersion, 128) &&
+		textOK(c.Arch, 32) && clientsOK(c.Clients) && regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`).MatchString(c.Version)
+}
+
 // Login performs proof-of-possession enrolment without writing state. The caller
 // stores the key before calling and promotes it before atomically saving Device.
 func Login(ctx context.Context, c LoginConfig) (Device, error) {
 	var empty Device
-	if !originOK(c.Origin) || c.Now == nil || c.Wait == nil || c.Show == nil || len(c.Key) != ed25519.PrivateKeySize || !labelOK(c.Label) || (c.KeyStorage != "file" && c.KeyStorage != "os_keychain") || (c.OS != "linux" && c.OS != "darwin" && c.OS != "windows") || !textOK(c.OSVersion, 128) || !textOK(c.Arch, 32) || !clientsOK(c.Clients) || !regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`).MatchString(c.Version) {
+	if !loginMetadataOK(c) || c.Now == nil || c.Wait == nil || c.Show == nil || len(c.Key) != ed25519.PrivateKeySize {
 		return empty, errors.New("controlclient: invalid login configuration")
 	}
 	der, err := x509.MarshalPKIXPublicKey(c.Key.Public())
@@ -224,12 +230,36 @@ func Login(ctx context.Context, c LoginConfig) (Device, error) {
 	return empty, errors.New("controlclient: polling limit exceeded")
 }
 
-// PostEnrolment posts body as JSON to target the way the login does (no redirect, 30 s, a bounded JSON answer) and
-// returns the answer and its status. It serves the token enrolment of a managed device; callers outside this package
-// thereby reach no network package themselves.
-func PostEnrolment(ctx context.Context, transport RoundTripper, target string, body any) ([]byte, int, error) {
+// TokenEnrolmentRequest is the body of POST /v1/device-auth/token: the host facts of a device-code start, the token, the
+// asserted user and the proof of possession of the new key.
+type TokenEnrolmentRequest struct {
+	ClientID     string        `json:"client_id"`
+	PublicKey    string        `json:"device_public_key"`
+	KeyAlg       string        `json:"key_alg"`
+	KeyStorage   string        `json:"key_storage"`
+	Label        string        `json:"device_label"`
+	OS           string        `json:"os"`
+	OSVersion    string        `json:"os_version"`
+	Arch         string        `json:"arch"`
+	Version      string        `json:"secruna_version"`
+	Clients      []LoginClient `json:"clients"`
+	Token        string        `json:"enrolment_token"`
+	AssertedUser string        `json:"asserted_user,omitempty"`
+	Proof        string        `json:"proof"`
+}
+
+// PostEnrolment posts a token enrolment to an HTTPS Control origin. The endpoint
+// is fixed; host facts use the same validation as interactive login.
+func PostEnrolment(ctx context.Context, transport RoundTripper, origin string, body TokenEnrolmentRequest) ([]byte, int, error) {
+	facts := LoginConfig{
+		Origin: origin, KeyStorage: body.KeyStorage, Label: body.Label, OS: body.OS,
+		OSVersion: body.OSVersion, Arch: body.Arch, Version: body.Version, Clients: body.Clients,
+	}
+	if !loginMetadataOK(facts) || body.ClientID != "secruna-cli" || body.KeyAlg != "ed25519" {
+		return nil, 0, errors.New("controlclient: invalid enrolment configuration")
+	}
 	client := &http.Client{Transport: transport, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return loginPost(ctx, client, target, body)
+	return loginPost(ctx, client, origin+"/v1/device-auth/token", body)
 }
 
 func loginPost(ctx context.Context, c *http.Client, target string, body any) ([]byte, int, error) {

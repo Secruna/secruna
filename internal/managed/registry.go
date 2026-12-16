@@ -92,7 +92,20 @@ func adminOnly(sddl string) bool {
 		if len(f) != 6 {
 			return false
 		}
-		if f[0] == "D" || f[0] == "OD" || strings.Contains(f[1], "IO") {
+		inheritOnly := false
+		if len(f[1])%2 != 0 {
+			return false
+		}
+		for i := 0; i < len(f[1]); i += 2 {
+			switch f[1][i : i+2] {
+			case "IO":
+				inheritOnly = true
+			case "OI", "CI", "NP", "ID", "SA", "FA":
+			default:
+				return false
+			}
+		}
+		if f[0] == "D" || f[0] == "OD" || inheritOnly {
 			continue
 		}
 		if !slices.Contains(adminAccounts(), f[5]) && writes(f[2]) {
