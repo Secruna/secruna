@@ -119,6 +119,10 @@ type Team struct {
 
 // Settings are the organisation settings carried by a membership document.
 type Settings struct {
+	// ScanUpload is user_choice when absent from an older membership.
+	ScanUpload string `json:"scan_upload,omitempty"`
+	// GuardRequired preserves explicit false; nil means false for an older membership.
+	GuardRequired           *bool  `json:"guard_required,omitempty"`
 	PolicyFetchIntervalS    int    `json:"policy_fetch_interval_s"`
 	MaxUploadDetail         string `json:"max_upload_detail"`
 	MinGuardVersion         string `json:"min_guard_version"`

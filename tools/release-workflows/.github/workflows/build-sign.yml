@@ -28,7 +28,8 @@
 #                archive. Public: cosign keyless signature of checksums.txt and a build-provenance
 #                attestation of the archives (actions/attest); private: a key signature
 #                without transparency log, verified at once with release/cosign.pub. Then verification
-#                against the built files and a DRAFT release that the owner publishes. Environment
+#                against the built files and a DRAFT release that the owner publishes, whose body
+#                starts with the dated CHANGELOG.md section of the version. Environment
 #                `release`: the signing and notarisation secrets. In public mode only, before the draft: both images for both
 #                architectures, built once and compared with rebuild, pushed to GHCR, signed by digest
 #                with SPDX attestations, digests in the release notes (packages: write; that grant
@@ -748,17 +749,6 @@ jobs:
             --certificate-identity-regexp '^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$' \
             --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "refs/tags/$GITHUB_REF_NAME" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com dist/release/install-ci.sh
-      - name: Private draft with archives, checksums, signature and SBOMs
-        id: private-draft
-        if: ${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: >-
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME"
-          --notes "Private release. Public channels, keyless signatures and provenance attestations are deferred until the public switch."
-          dist/release/secruna_*.tar.gz dist/release/secruna_*.zip dist/release/secruna_*.spdx.json
-          dist/release/checksums.txt dist/release/checksums.txt.sig dist/release/checksums-unsigned.txt
-          dist/release/install-ci.sh dist/release/install-ci.sh.sha256 dist/release/install-ci.sh.sig
       - name: Publish images, sign their digests and attach SPDX attestations (not in a rehearsal; it verifies pushed images only)
         id: publish-images
         if: ${{ vars.RELEASE_MODE == 'public' && !inputs.dry-run }}
@@ -827,13 +817,76 @@ jobs:
           bin/cosign verify-attestation --type spdxjson --certificate-identity-regexp "$identity" --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "$caller" --certificate-oidc-issuer "$issuer" "$image" >/dev/null
           jq -n --arg version "${GITHUB_REF_NAME#v}" --arg image "$image" '{version: $version, image: $image}' > dist/release/ciwrappers.json
           bin/cosign sign-blob --yes --bundle dist/release/ciwrappers.json.sigstore.json dist/release/ciwrappers.json
+      # The body of both drafts: the changelog section of the version (a release candidate takes the
+      # section of the version it precedes), then the image digests (public) or the private notice.
+      # A version without a dated section that has an entry stops the release before the draft.
+      - name: Release notes - the changelog section of the version above the image digests (not in a rehearsal)
+        id: release-notes
+        if: ${{ !inputs.dry-run }}
+        env:
+          RELEASE_MODE: ${{ vars.RELEASE_MODE }}
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#v}
+          version=${version%%-*}
+          notes=dist/release/release-notes.md
+          if ! awk -v head="## [$version] - " '
+            function fenced(text,    marker, count, rest, indent) {
+              for (indent = 0; indent < 3 && substr(text, 1, 1) == " "; indent++) text = substr(text, 2)
+              if (fence != "") {
+                marker = substr(fence, 1, 1)
+                rest = text
+                count = 0
+                while (substr(rest, 1, 1) == marker) { count++; rest = substr(rest, 2) }
+                if (count >= length(fence) && rest ~ /^[[:space:]]*$/) fence = ""
+                return 1
+              }
+              if (text !~ /^```/ && text !~ /^~~~/) return 0
+              marker = substr(text, 1, 1)
+              rest = text
+              count = 0
+              while (substr(rest, 1, 1) == marker) { count++; rest = substr(rest, 2) }
+              if (marker == "`" && index(rest, "`")) return 0
+              fence = substr(text, 1, count)
+              return 1
+            }
+            fenced($0) { if (on) { line[++n] = $0; if ($0 != "") last = n }; next }
+            on && (/^## / || /^\[[^]]*\]: /) { exit }
+            !on && substr($0, 1, length(head)) == head && substr($0, length(head) + 1) ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ { on = 1 }
+            on { line[++n] = $0; if ($0 != "") last = n; if ($0 ~ /^- [[:space:]]*[^[:space:]]/) entry = 1 }
+            END {
+              if (!entry || fence != "") exit 1
+              for (i = 1; i <= last; i++) print line[i]
+            }
+          ' CHANGELOG.md > "$notes"; then
+            echo "::error file=CHANGELOG.md::no dated section [$version] with an entry for $GITHUB_REF_NAME"
+            exit 1
+          fi
+          printf '\n' >> "$notes"
+          if [ "$RELEASE_MODE" = public ]; then
+            cat dist/release/image-digests.md >> "$notes"
+          else
+            printf 'Private release. Public channels, keyless signatures and provenance attestations are deferred until the public switch.\n' >> "$notes"
+          fi
+          cat "$notes"
+      - name: Private draft with archives, checksums, signature and SBOMs
+        id: private-draft
+        if: ${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME"
+          --notes-file dist/release/release-notes.md
+          dist/release/secruna_*.tar.gz dist/release/secruna_*.zip dist/release/secruna_*.spdx.json
+          dist/release/checksums.txt dist/release/checksums.txt.sig dist/release/checksums-unsigned.txt
+          dist/release/install-ci.sh dist/release/install-ci.sh.sha256 dist/release/install-ci.sh.sig
       - name: Create the release as a draft; the owner publishes it (never in a rehearsal)
         if: ${{ vars.RELEASE_MODE == 'public' && !inputs.dry-run }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME"
-          --notes-file dist/release/image-digests.md
+          --notes-file dist/release/release-notes.md
           dist/release/secruna_*.tar.gz dist/release/secruna_*.zip dist/release/secruna_*.spdx.json
           dist/release/checksums.txt dist/release/checksums.txt.sigstore.json
           dist/release/checksums-unsigned.txt dist/release/homebrew/Casks/secruna.rb

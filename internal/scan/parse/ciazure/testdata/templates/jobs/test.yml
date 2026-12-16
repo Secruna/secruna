@@ -1,0 +1,5 @@
+jobs:
+  - job: unit
+    steps:
+      - template: ../steps/setup.yml
+      - bash: make test

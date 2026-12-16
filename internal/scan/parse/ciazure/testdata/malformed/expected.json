@@ -1,0 +1,25 @@
+{
+  "diagnostics": [
+    {
+      "code": "parse_error",
+      "class": "error",
+      "unit": "unit",
+      "path": "azure-pipelines.yml",
+      "line": 2,
+      "message": "did not find expected node content"
+    }
+  ],
+  "nodes": [],
+  "opened": null,
+  "unparsed": [
+    {
+      "unit": "unit",
+      "path": "azure-pipelines.yml",
+      "kinds": [
+        "ci_pipeline",
+        "ci_job",
+        "ci_step"
+      ]
+    }
+  ]
+}

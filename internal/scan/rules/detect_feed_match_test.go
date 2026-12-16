@@ -269,7 +269,7 @@ func TestFeedMatchUnknown(t *testing.T) {
 	hits, na := feedRun(t, feedInput(feed,
 		server{name: "a", manager: "?", launch: "?", host: "?"},
 		pinned("1.0.16.1"),
-		server{name: "c", manager: "pypi", pkg: "acme-mcp", version: "1.2", pinned: true},
+		server{name: "c", manager: "pypi", pkg: "acme-mcp", version: "1.2-latest", pinned: true},
 		server{name: "d", manager: "npm", pkg: "bad-bound", version: "1.0.0", pinned: true},
 	))
 	if hits != nil {
@@ -359,6 +359,110 @@ func TestFeedMatchExactVersionsSemver(t *testing.T) {
 			var want []feedHit
 			if tc.want {
 				want = []feedHit{{0, "SKB-2026-0012", ""}}
+			}
+			if diff := cmp.Diff(want, hits); diff != "" {
+				t.Errorf("hits (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tc.wantNA, na); diff != "" {
+				t.Errorf("unassessed (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// fixedAt is the OSV form of the range "<v": introduced 0, fixed v.
+func fixedAt(v string) []rules.FeedRange { return []rules.FeedRange{{Introduced: "0", Fixed: v}} }
+
+// TestFeedMatchEcosystemRouting: each entry's range is ordered by the
+// comparator of its ecosystem: npm by SemVer 2.0.0, PyPI by PEP 440, NuGet
+// by NuGet version ordering. pypi:requests <2.32.0 matches 2.31.0 and not
+// 2.32.0, and likewise for NuGet; versions that only one ecosystem can order
+// are matched there and not assessed in the others.
+func TestFeedMatchEcosystemRouting(t *testing.T) {
+	cases := []struct {
+		name, eco, pkg, installed string
+		affected                  []rules.FeedRange
+		versions                  []string
+		want                      bool
+		wantNA                    []string
+	}{
+		{"pypi-below", "pypi", "requests", "2.31.0", fixedAt("2.32.0"), nil, true, nil},
+		{"pypi-at-fixed", "pypi", "requests", "2.32.0", fixedAt("2.32.0"), nil, false, nil},
+		{"pypi-at-fixed-short", "pypi", "requests", "2.32", fixedAt("2.32.0"), nil, false, nil},
+		{"pypi-above", "pypi", "requests", "2.32.3", fixedAt("2.32.0"), nil, false, nil},
+		{"pypi-prerelease-below", "pypi", "requests", "2.32.0rc1", fixedAt("2.32.0"), nil, true, nil},
+		{"pypi-post-below", "pypi", "requests", "2.31.0.post1", fixedAt("2.32.0"), nil, true, nil},
+		{"pypi-epoch-above", "pypi", "requests", "1!0.1", fixedAt("2.32.0"), nil, false, nil},
+		{"pypi-introduced", "pypi", "requests", "2.30", []rules.FeedRange{{Introduced: "2.30.0", LastAffected: "2.31"}}, nil, true, nil},
+		{"pypi-before-introduced", "pypi", "requests", "2.29.9", []rules.FeedRange{{Introduced: "2.30.0", LastAffected: "2.31"}}, nil, false, nil},
+		{"pypi-after-last-affected", "pypi", "requests", "2.31.0.post1", []rules.FeedRange{{Introduced: "2.30.0", LastAffected: "2.31"}}, nil, false, nil},
+		{"pypi-versions-normalised", "pypi", "requests", "v2.31", nil, []string{"2.31.0"}, true, nil},
+		{"pypi-versions-other", "pypi", "requests", "2.31.1", nil, []string{"2.31.0"}, false, nil},
+		{"nuget-below", "nuget", "Acme.Http", "13.0.0", fixedAt("13.0.1"), nil, true, nil},
+		{"nuget-at-fixed", "nuget", "Acme.Http", "13.0.1", fixedAt("13.0.1"), nil, false, nil},
+		{"nuget-at-fixed-four-parts", "nuget", "acme.http", "13.0.1.0", fixedAt("13.0.1"), nil, false, nil},
+		{"nuget-revision-below", "nuget", "Acme.Http", "13.0.0.9", fixedAt("13.0.1"), nil, true, nil},
+		{"nuget-prerelease-below", "nuget", "Acme.Http", "13.0.1-Beta", fixedAt("13.0.1"), nil, true, nil},
+		{"nuget-versions-normalised", "nuget", "Acme.Http", "13.0", nil, []string{"13.0.0.0"}, true, nil},
+		// Routing: a version that PEP 440 or NuGet orders is not SemVer, so the
+		// npm comparator does not judge it; a SemVer pre-release with a dot in
+		// its label is not PEP 440.
+		{"npm-not-pep440", "npm", "requests", "2.31.post1", fixedAt("2.32.0"), nil, false, []string{"input_unparsed version not comparable"}},
+		{"npm-not-nuget", "npm", "acme-http", "13.0.0.9", fixedAt("13.0.1"), nil, false, []string{"input_unparsed version not comparable"}},
+		{"pypi-not-semver", "pypi", "requests", "2.32.0-rc.1.x", fixedAt("2.32.0"), nil, false, []string{"input_unparsed version not comparable"}},
+		// OCI has digests only: a range is never ordered.
+		{"oci-range", "oci", "ghcr.io/acme/mcp", "1.0.0", fixedAt("2.0.0"), nil, false, []string{"input_unparsed version not comparable"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cond := rules.FeedCondition{Type: "package", Ecosystem: tc.eco, Name: tc.pkg, Affected: tc.affected, Versions: tc.versions}
+			feed := feedOf(entry("SKB-2026-0020", cond))
+			hits, na := feedRun(t, feedInput(feed, server{name: "s", manager: tc.eco, pkg: tc.pkg, version: tc.installed, pinned: true}))
+			var want []feedHit
+			if tc.want {
+				want = []feedHit{{0, "SKB-2026-0020", ""}}
+			}
+			if diff := cmp.Diff(want, hits); diff != "" {
+				t.Errorf("hits (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tc.wantNA, na); diff != "" {
+				t.Errorf("unassessed (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestFeedMatchUnparsableRange: a PyPI or NuGet range bound or exact version
+// that its ecosystem cannot parse is reported as not assessed, never as a
+// match and never as a silent "no finding"; a valid bound next to it still
+// matches.
+func TestFeedMatchUnparsableRange(t *testing.T) {
+	notComparable := []string{"input_unparsed version not comparable"}
+	cases := []struct {
+		name, eco, pkg, installed string
+		affected                  []rules.FeedRange
+		versions                  []string
+		want                      bool
+		wantNA                    []string
+	}{
+		{"pypi-fixed-specifier", "pypi", "requests", "2.31.0", fixedAt("<2.32.0"), nil, false, notComparable},
+		{"pypi-fixed-word", "pypi", "requests", "2.31.0", fixedAt("latest"), nil, false, notComparable},
+		{"pypi-introduced-wildcard", "pypi", "requests", "2.31.0", []rules.FeedRange{{Introduced: "2.*"}}, nil, false, notComparable},
+		{"pypi-last-affected-bad", "pypi", "requests", "2.31.0", []rules.FeedRange{{Introduced: "2.0", LastAffected: "2.31.0+"}}, nil, false, notComparable},
+		{"pypi-versions-bad", "pypi", "requests", "2.31.0", nil, []string{"2.31.0 extra"}, false, notComparable},
+		{"pypi-bad-then-valid", "pypi", "requests", "2.31.0", []rules.FeedRange{{Introduced: "0", Fixed: "~=2.32"}, {Introduced: "2.31"}}, nil, true, nil},
+		{"pypi-bad-and-not-matching", "pypi", "requests", "2.31.0", []rules.FeedRange{{Introduced: "0", Fixed: "~=2.32"}, {Introduced: "3.0"}}, nil, false, notComparable},
+		{"nuget-fixed-bad", "nuget", "Acme.Http", "13.0.0", fixedAt("[13.0.1,)"), nil, false, notComparable},
+		{"nuget-versions-bad", "nuget", "Acme.Http", "13.0.0", nil, []string{"v13.0.0"}, false, notComparable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cond := rules.FeedCondition{Type: "package", Ecosystem: tc.eco, Name: tc.pkg, Affected: tc.affected, Versions: tc.versions}
+			feed := feedOf(entry("SKB-2026-0021", cond))
+			hits, na := feedRun(t, feedInput(feed, server{name: "s", manager: tc.eco, pkg: tc.pkg, version: tc.installed, pinned: true}))
+			var want []feedHit
+			if tc.want {
+				want = []feedHit{{0, "SKB-2026-0021", ""}}
 			}
 			if diff := cmp.Diff(want, hits); diff != "" {
 				t.Errorf("hits (-want +got):\n%s", diff)

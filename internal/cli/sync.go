@@ -8,7 +8,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,12 +27,18 @@ import (
 
 	"github.com/secruna/secruna/internal/controlclient"
 	"github.com/secruna/secruna/internal/guard/apply"
+	"github.com/secruna/secruna/internal/guard/compile/runtimecache"
+	"github.com/secruna/secruna/internal/guard/doctor"
 	"github.com/secruna/secruna/internal/guard/eventlog"
+	"github.com/secruna/secruna/internal/guard/hook"
 	"github.com/secruna/secruna/internal/guard/selfprotect"
 	"github.com/secruna/secruna/internal/platform/keychain"
+	"github.com/secruna/secruna/internal/platform/tty"
 	"github.com/secruna/secruna/pkg/event"
 	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/policy/bundle"
 	"github.com/secruna/secruna/pkg/schema"
+	"github.com/secruna/secruna/pkg/sign"
 )
 
 // syncDeps replaces the clock, the jitter, the device key and the transport of secruna sync in tests.
@@ -116,11 +125,30 @@ func runSync(ctx context.Context, home, reason string, _, stderr io.Writer, b Bu
 		return ExitUsage
 	}
 	err := controlclient.Sync(ctx, cfg)
+	if err == nil {
+		err = sendScanQueue(ctx, home, cfg) // the queued scan uploads, after the event upload (§14.8)
+	}
+	// Publish the verified stage even after a transport failure: retained policy remains usable offline.
+	// A busy sync owns the writer; leave staging to it.
+	if !errors.Is(err, controlclient.ErrSyncBusy) {
+		held, perr := runtimeHeld(ctx, home, cfg.GuardVersion)
+		if perr == nil {
+			perr = hook.Precompile(ctx, home, cmp.Or(b.Version, "0.0.0-dev"), tty.System(nil, nil).Getenv, cfg.Now, held)
+		}
+		if perr != nil {
+			_, _ = io.WriteString(stderr, "secruna sync: the verified policy could not be staged for the hook\n")
+			if err == nil {
+				return ExitFindings
+			}
+		}
+	}
 	switch {
 	case err == nil || errors.Is(err, controlclient.ErrSyncBusy):
 		return ExitOK
 	case errors.Is(err, controlclient.ErrRejected):
 		_, _ = io.WriteString(stderr, "secruna sync: a fetched document failed verification; the held policy stays in force\n")
+	case errors.Is(err, errScanQueue):
+		_, _ = io.WriteString(stderr, "secruna sync: queued scan results were not delivered; they stay queued for the next sync\n")
 	default:
 		_, _ = fmt.Fprintf(stderr, "secruna sync: %v\n", err)
 	}
@@ -168,7 +196,84 @@ func syncConfig(ctx context.Context, home, reason string, stderr io.Writer, b Bu
 		},
 		FlushLog:     func(context.Context) error { return flushNewestLog(home) },
 		Housekeeping: func(ctx context.Context) error { syncTamperCheck(ctx, home, version, d.now); return nil },
+		State: func(ctx context.Context) (controlclient.DeviceState, error) {
+			return syncDeviceState(ctx, home, version, d.now)
+		},
 	}, true
+}
+
+// syncDeviceState collects the local report for both sync and its read-only preview (§14.7).
+// Tamper checking remains in housekeeping; this snapshot never claims a new tamper check ran.
+func syncDeviceState(ctx context.Context, home, version string, now func() time.Time) (controlclient.DeviceState, error) {
+	var report controlclient.DeviceState
+	device, err := controlclient.ReadDevice(ctx, home)
+	if err != nil {
+		return report, err
+	}
+	opts := statusOptionsAt(home, version, now)
+	opts.Tamper = nil // the status callback writes events; a preview must remain read-only
+	status := doctor.BuildStatus(ctx, opts)
+	binary, err := os.Executable()
+	if err != nil {
+		return report, err
+	}
+	root, err := os.OpenRoot(filepath.Dir(binary))
+	if err != nil {
+		return report, errors.New("sync: executable directory unavailable")
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.Open(filepath.Base(binary))
+	if err != nil {
+		return report, errors.New("sync: executable unavailable")
+	}
+	hash := sha256.New()
+	n, readErr := io.Copy(hash, io.LimitReader(f, (128<<20)+1))
+	closeErr := f.Close()
+	if readErr != nil || closeErr != nil || n > 128<<20 {
+		return report, errors.New("sync: executable unreadable or oversized")
+	}
+	report.Schema, report.ReportedAt = "secruna.device-state/v1", now().UTC().Format(time.RFC3339Nano)
+	report.SecrunaVersion, report.DeviceLabel = version, device.Label
+	report.OS, report.Arch, report.SyncTimer = runtime.GOOS, runtime.GOARCH, deviceTimer(ctx, home)
+	report.Binary.SHA256, report.Binary.InstallChannel = "sha256:"+hex.EncodeToString(hash.Sum(nil)), "unknown"
+	report.Policy.PolicyHash = cmp.Or(status.Policy.PolicyHash, selfprotect.EmptyDigest)
+	report.Policy.BundleVersion, report.Policy.BundleFetchedAt = status.Policy.BundleVersion, status.Policy.BundleFetchedAt
+	report.Policy.MembershipValidUntil = status.Policy.MembershipValidUntil
+	if status.Policy.LastError != nil {
+		message := "local policy not assessed"
+		report.Policy.LastError, report.Policy.Stale = &message, true
+	}
+	held, err := controlclient.ReadHeld(ctx, home)
+	if err != nil {
+		return report, err
+	}
+	if held.Bundle != nil {
+		fetched, parseErr := time.Parse(time.RFC3339Nano, held.BundleFetchedAt)
+		report.Policy.Stale = report.Policy.Stale || parseErr != nil || now().Before(fetched)
+		if held.Membership != nil && held.Membership.Policy != nil && held.Membership.Policy.MaxAgeHours != nil {
+			report.Policy.Stale = report.Policy.Stale || now().Sub(fetched) > time.Duration(*held.Membership.Policy.MaxAgeHours)*time.Hour
+		}
+	}
+	// Uninstalled clients and scan-only clients are not Guard installations. Sending
+	// them as removed would make Control misreport a healthy installed client.
+	installed := slices.DeleteFunc(status.Clients, func(c doctor.ClientStatus) bool { return !c.Installed })
+	clients, err := json.Marshal(installed)
+	if err != nil {
+		return report, err
+	}
+	if err := json.Unmarshal(clients, &report.Clients); err != nil {
+		return report, err
+	}
+	report.Tamper.Status = status.Tamper.Status
+	if status.Pause != nil {
+		report.Pause.Active, report.Pause.Until = true, &status.Pause.Until
+	}
+	log, err := eventlog.Verify(ctx, home)
+	if err != nil {
+		return report, err
+	}
+	report.Log.HeadSeq, report.Log.HeadHash = log.Head.Seq, cmp.Or(log.Head.Hash, selfprotect.EmptyDigest)
+	return report, statusStateMembers(ctx, home, &report)
 }
 
 // syncTamperCheck is the tamper check of housekeeping (guard-runtime §14.4 step 8, §10.4); its findings are logged
@@ -246,4 +351,71 @@ func compileHeld(held controlclient.Held, home string) (*policy.Compiled, error)
 		return nil, fmt.Errorf("the effective policy cannot be compiled: %w", err)
 	}
 	return c, nil
+}
+
+// runtimeHeld verifies the retained envelopes before publishing the digest-only hook handoff (§2.3).
+// Expired retained membership still supplies teams (§14.5); fresh membership expiry is checked by Sync.
+func runtimeHeld(ctx context.Context, home, version string) (*runtimecache.Held, error) {
+	device, err := controlclient.ReadDevice(ctx, home)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := sign.LoadKeySet(device.Keyset)
+	if err != nil {
+		return nil, errors.New("sync: invalid pinned keys")
+	}
+	identity := bundle.Identity{OrgID: device.OrgID, DeviceID: device.DeviceID, GuardVersion: version, Builtin: mustBuiltin()}
+	h := &runtimecache.Held{}
+	for _, doc := range []struct{ name, typ string }{
+		{"membership.dsse.json", bundle.MembershipPayloadType}, {"bundle.dsse.json", bundle.BundlePayloadType},
+	} {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		path := filepath.Join(home, "control", doc.name)
+		info, err := os.Stat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() || info.Size() > 2<<20 {
+			return nil, errors.New("sync: held envelope unreadable or oversized")
+		}
+		f, err := os.Open(path) //nolint:gosec // G304: fixed retained envelope paths below the resolved home.
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, errors.New("sync: held envelope unreadable")
+		}
+		info, statErr := f.Stat()
+		if statErr != nil || !info.Mode().IsRegular() {
+			_ = f.Close()
+			return nil, errors.New("sync: held envelope is not a regular file")
+		}
+		raw, readErr := io.ReadAll(io.LimitReader(f, (2<<20)+1))
+		closeErr := f.Close()
+		if readErr != nil || closeErr != nil || len(raw) > 2<<20 {
+			return nil, errors.New("sync: held envelope unreadable or oversized")
+		}
+		res, rejection := bundle.Verify(raw, doc.typ, keys, nil, identity, time.Time{})
+		if rejection != "" {
+			return nil, errors.New("sync: held envelope not verified")
+		}
+		if res.Membership != nil {
+			h.Membership = policy.Digest(res.Payload)
+			for _, team := range res.Membership.Teams {
+				identity.TeamIDs = append(identity.TeamIDs, team.ID)
+			}
+		} else {
+			h.Bundle, h.Version, h.Mode = policy.Digest(res.Payload), int(res.Bundle.BundleVersion), policy.Mode(res.Stage.Mode)
+			h.Docs = []policy.Input{{Data: []byte(res.Stage.OrgPolicy.Content), File: res.Stage.OrgPolicy.ID, Layer: policy.LayerOrg}}
+			for _, d := range res.Stage.Overlays {
+				h.Docs = append(h.Docs, policy.Input{Data: []byte(d.Content), File: d.ID, Layer: policy.LayerTeam, Team: d.TeamName})
+			}
+		}
+	}
+	if h.Bundle == "" {
+		return nil, nil
+	}
+	return h, nil
 }

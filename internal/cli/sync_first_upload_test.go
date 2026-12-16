@@ -34,6 +34,7 @@ type strictControl struct {
 	mu      sync.Mutex
 	chain   *regexp.Regexp
 	batches []json.RawMessage
+	reports []controlclient.DeviceState
 	refused int
 }
 
@@ -44,6 +45,15 @@ func (c *strictControl) RoundTrip(r *http.Request) (*http.Response, error) {
 	switch r.URL.Path {
 	case "/v1/device/membership", "/v1/device/bundle":
 		return respond(304, nil)
+	case "/v1/device/state":
+		var report controlclient.DeviceState
+		if err := json.NewDecoder(r.Body).Decode(&report); err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		c.reports = append(c.reports, report)
+		c.mu.Unlock()
+		return respond(200, []byte(`{}`))
 	case "/v1/device/events":
 	default:
 		return respond(404, []byte(`{"code":"not_found"}`))
@@ -144,6 +154,10 @@ func TestApplyThenFirstSyncControlAccepts(t *testing.T) {
 	}
 	if len(control.batches) == 0 || !strings.Contains(string(control.batches[0]), `"type":"guard.applied"`) {
 		t.Fatalf("guard.applied was not uploaded; batches: %d", len(control.batches))
+	}
+	if len(control.reports) != 1 || control.reports[0].Logout || control.reports[0].SecrunaVersion != "0.1.3" ||
+		len(control.reports[0].Clients) == 0 || !control.reports[0].Clients[0].Installed {
+		t.Fatal("sync did not report the running version and installed client")
 	}
 }
 

@@ -14,7 +14,7 @@ agent more reach than it needs: shell commands allowed without a prompt, MCP ser
 approval, unpinned servers, credentials in configuration, an agent that runs on untrusted text with a write token.
 Every finding names its file, line and fix. The [Scan user guide](docs/scan/README.md) covers every flag and format.
 
-`secruna scan` contacts no host. <!-- claim: CLM-scan-no-host -->
+On a device that is not enrolled in Control, `secruna scan` contacts no host. <!-- claim: CLM-scan-no-host -->
 
 This pre-alpha CLI has no usage telemetry; `secruna feed update`, `secruna login` (including `--refresh-keys`) and `secruna logout` use the network as documented in PRIVACY.md. <!-- claim: CLM-no-telemetry -->
 [PRIVACY.md](PRIVACY.md) lists, per command, the hosts contacted, what is read and where output goes.

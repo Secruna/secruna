@@ -55,13 +55,17 @@ func secrunaNetworkImporters() map[string]string {
 // is reached from the path of "secruna version" (secrunaVersionPath).
 func secrunaExecImporters() map[string]string {
 	return map[string]string{
-		"github.com/secruna/secruna/internal/platform/keychain": `"secruna login", "secruna logout" and "secruna guard doctor": macOS keychain access through /usr/bin/security (PRIVACY.md login/logout rows)`,
+		"github.com/secruna/secruna/internal/platform/keychain": `"secruna login", "secruna logout" and "secruna guard doctor": macOS keychain access through /usr/bin/security, and on Linux the Secret Service over the session bus (PRIVACY.md login/logout rows)`,
 		"github.com/secruna/secruna/internal/cli":               `"secruna login": browser launcher, foreground sync and timer installation; "secruna logout": timer removal (PRIVACY.md login/logout rows); "secruna report --format pdf": the Typst compiler found on PATH (ADR 0016)`,
 		"github.com/secruna/secruna/internal/scan/versions":     `"secruna scan --detect-versions" (FR-1.7, SEC-13)`,
 		"github.com/secruna/secruna/internal/guard/compile":     `"secruna guard apply" and "secruna guard validate": codex execpolicy check of the compiled rules`,
 		"github.com/secruna/secruna/internal/guard/apply":       `"secruna guard apply": the managed Claude Code settings tool`,
 		"github.com/secruna/secruna/internal/guard/doctor":      `"secruna guard doctor": the registered hook and the client's --version`,
 		"github.com/modelcontextprotocol/go-sdk/mcp":            mcpReason + "; its CommandTransport is not used",
+		// go-keyring v0.2.8's D-Bus transport (v5.2.2, BSD-2-Clause), pinned and
+		// approved with the Linux keychain backend. Its dbus-launch autolaunch is
+		// never reached: the backend probes with SessionBusPrivateNoAutoStartup first.
+		"github.com/godbus/dbus/v5": `"secruna login", "secruna logout" and the explicit "secruna scan --upload" key load on Linux: dbus-launch autolaunch, never reached (internal/platform/keychain probes without autostart)`,
 	}
 }
 
@@ -96,6 +100,13 @@ func linkViolations(binary, listing string, networkImporters map[string]string) 
 	// built (tech-stack.md §4).
 	netImporterAllowList := map[string]bool{
 		"github.com/spf13/pflag": true,
+		// go-keyring v0.2.8's D-Bus transport (v5.2.2, BSD-2-Clause), pinned and
+		// approved with the Linux keychain backend. It reaches only the session
+		// bus named by the user's session, from internal/platform/keychain's
+		// Linux backend ("secruna login", "secruna logout" and the explicit
+		// "scan --upload" key load); it never autolaunches dbus-launch, because
+		// the backend probes with SessionBusPrivateNoAutoStartup first.
+		"github.com/godbus/dbus/v5": true,
 	}
 
 	networkPkgs := map[string]bool{"net": true}

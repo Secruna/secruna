@@ -1,0 +1,676 @@
+{
+  "diagnostics": null,
+  "nodes": [
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "external_references": [
+          {
+            "alias": "build",
+            "kind": "image",
+            "pin": "digest",
+            "resolved": false,
+            "target": "registry.example.com/acme/build@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "alias": "tools",
+            "kind": "image",
+            "pin": "exact_version",
+            "resolved": false,
+            "target": "registry.example.com/acme/tools:1.4"
+          }
+        ],
+        "name": "$(Date:yyyyMMdd)$(Rev:.r)",
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 1,
+          "line": 1
+        },
+        "triggers": [
+          {
+            "name": "BatchedCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          },
+          {
+            "name": "Schedule",
+            "trust": "trusted"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_pipeline",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "agent_steps": "<unknown:ci_agent_steps_not_assessed>",
+        "condition": null,
+        "external_references": [
+          {
+            "kind": "image",
+            "pin": "digest",
+            "resolved": false,
+            "target": "registry.example.com/acme/build@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "id": "compile",
+        "image": "registry.example.com/acme/build@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 9,
+          "line": 26
+        },
+        "reachable_secrets": "<unknown:ci_secrets_not_in_file>",
+        "reachable_variables": {
+          "groups": [
+            "acme-shared"
+          ],
+          "vars": [
+            "configuration",
+            "verbose"
+          ]
+        },
+        "source_file": "azure-pipelines.yml",
+        "stage": "build",
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "BatchedCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          },
+          {
+            "name": "Schedule",
+            "trust": "trusted"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_job",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [],
+        "index": 0,
+        "job": "compile",
+        "kind": "checkout",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 13,
+          "line": 31
+        },
+        "script": null,
+        "source_file": "azure-pipelines.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "BatchedCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          },
+          {
+            "name": "Schedule",
+            "trust": "trusted"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": "Build",
+        "env": null,
+        "external_references": [],
+        "index": 1,
+        "job": "compile",
+        "kind": "script",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 13,
+          "line": 33
+        },
+        "script": "make build",
+        "source_file": "azure-pipelines.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "BatchedCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          },
+          {
+            "name": "Schedule",
+            "trust": "trusted"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": "eq(variables['Build.Reason'], 'PullRequest')",
+        "display_name": null,
+        "env": {
+          "MODEL_KEY": "$(modelKey)",
+          "SYSTEM_ACCESSTOKEN": "$(System.AccessToken)"
+        },
+        "external_references": [],
+        "index": 2,
+        "job": "compile",
+        "kind": "bash",
+        "name": "review",
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 13,
+          "line": 35
+        },
+        "script": "./tools/review.sh \"$(System.PullRequest.SourceBranch)\"",
+        "source_file": "azure-pipelines.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [
+          {
+            "kind": "task",
+            "pin": "range",
+            "resolved": false,
+            "target": "Bash@3"
+          }
+        ],
+        "index": 3,
+        "job": "compile",
+        "kind": "task",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 13,
+          "line": 41
+        },
+        "script": "echo done",
+        "source_file": "azure-pipelines.yml",
+        "task": "Bash",
+        "task_major": "3",
+        "task_version": "3",
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "BatchedCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          },
+          {
+            "name": "Schedule",
+            "trust": "trusted"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [
+          {
+            "kind": "task",
+            "pin": "exact_version",
+            "resolved": false,
+            "target": "acme.tools.Publish@0.3.1"
+          }
+        ],
+        "index": 4,
+        "job": "compile",
+        "kind": "task",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 13,
+          "line": 45
+        },
+        "script": null,
+        "source_file": "azure-pipelines.yml",
+        "task": "acme.tools.Publish",
+        "task_major": "0",
+        "task_version": "0.3.1",
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "BatchedCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          },
+          {
+            "name": "Schedule",
+            "trust": "trusted"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [
+          {
+            "kind": "task",
+            "pin": "none",
+            "resolved": false,
+            "target": "Unversioned"
+          }
+        ],
+        "index": 5,
+        "job": "compile",
+        "kind": "task",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 13,
+          "line": 48
+        },
+        "script": null,
+        "source_file": "azure-pipelines.yml",
+        "task": "Unversioned",
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "BatchedCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          },
+          {
+            "name": "Schedule",
+            "trust": "trusted"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "agent_steps": "<unknown:ci_agent_steps_not_assessed>",
+        "condition": null,
+        "external_references": [
+          {
+            "kind": "image",
+            "pin": "none",
+            "resolved": false,
+            "target": "ubuntu:latest"
+          },
+          {
+            "kind": "image",
+            "pin": "exact_version",
+            "resolved": false,
+            "target": "registry.example.com/acme/tools:1.4"
+          }
+        ],
+        "id": "image_by_name",
+        "image": "ubuntu:latest",
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 9,
+          "line": 49
+        },
+        "reachable_secrets": "<unknown:ci_secrets_not_in_file>",
+        "reachable_variables": {
+          "groups": [
+            "acme-shared"
+          ],
+          "vars": [
+            "configuration"
+          ]
+        },
+        "source_file": "azure-pipelines.yml",
+        "stage": "build",
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "BatchedCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          },
+          {
+            "name": "Schedule",
+            "trust": "trusted"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_job",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [],
+        "index": 0,
+        "job": "image_by_name",
+        "kind": "pwsh",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 13,
+          "line": 56
+        },
+        "script": "Write-Host hi",
+        "source_file": "azure-pipelines.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "BatchedCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "PullRequest",
+            "trust": "fork"
+          },
+          {
+            "name": "Schedule",
+            "trust": "trusted"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "agent_steps": "<unknown:ci_agent_steps_not_assessed>",
+        "condition": null,
+        "external_references": [
+          {
+            "kind": "image",
+            "pin": "<unknown:ci_pin_unknown>",
+            "resolved": false,
+            "target": "$[ variables['image'] ]"
+          }
+        ],
+        "id": "publish",
+        "image": "<unknown:ci_image_unparsed>",
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 9,
+          "line": 60
+        },
+        "reachable_secrets": "<unknown:ci_secrets_not_in_file>",
+        "reachable_variables": {
+          "groups": [
+            "acme-shared"
+          ],
+          "vars": [
+            "configuration"
+          ]
+        },
+        "source_file": "azure-pipelines.yml",
+        "stage": "release",
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "BatchedCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "Schedule",
+            "trust": "trusted"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_job",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [],
+        "index": 0,
+        "job": "publish",
+        "kind": "powershell",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 19,
+          "line": 67
+        },
+        "script": "./deploy.ps1",
+        "source_file": "azure-pipelines.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "BatchedCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "Schedule",
+            "trust": "trusted"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [],
+        "index": 1,
+        "job": "publish",
+        "kind": "script",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 21,
+          "line": 71
+        },
+        "script": "./rollback.sh",
+        "source_file": "azure-pipelines.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "BatchedCI",
+            "trust": "trusted"
+          },
+          {
+            "name": "Schedule",
+            "trust": "trusted"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "agent_steps": "<unknown:ci_agent_steps_not_assessed>",
+        "condition": "in(variables['Build.Reason'], 'Manual', 'Schedule')",
+        "external_references": [],
+        "id": "manual_only",
+        "image": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 9,
+          "line": 72
+        },
+        "reachable_secrets": "<unknown:ci_secrets_not_in_file>",
+        "reachable_variables": {
+          "groups": [
+            "acme-shared"
+          ],
+          "vars": [
+            "configuration"
+          ]
+        },
+        "source_file": "azure-pipelines.yml",
+        "stage": "release",
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "Manual",
+            "trust": "trusted"
+          },
+          {
+            "name": "Schedule",
+            "trust": "trusted"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_job",
+      "scope": "project",
+      "unit": "unit"
+    },
+    {
+      "client": "azure-pipelines",
+      "fields": {
+        "condition": null,
+        "display_name": null,
+        "env": null,
+        "external_references": [],
+        "index": 0,
+        "job": "manual_only",
+        "kind": "publish",
+        "name": null,
+        "platform": "azure-pipelines",
+        "position": {
+          "column": 13,
+          "line": 75
+        },
+        "script": null,
+        "source_file": "azure-pipelines.yml",
+        "task": null,
+        "task_major": null,
+        "task_version": null,
+        "token_scope": "<unknown:ci_token_scope_not_in_file>",
+        "triggers": [
+          {
+            "name": "Manual",
+            "trust": "trusted"
+          },
+          {
+            "name": "Schedule",
+            "trust": "trusted"
+          }
+        ]
+      },
+      "file": "azure-pipelines.yml",
+      "kind": "ci_step",
+      "scope": "project",
+      "unit": "unit"
+    }
+  ],
+  "opened": null,
+  "unparsed": null
+}

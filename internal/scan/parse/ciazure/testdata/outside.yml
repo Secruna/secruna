@@ -1,0 +1,4 @@
+# Beside the fixture units, not inside one: a parser that left its unit
+# through "../outside.yml" would model this step.
+steps:
+  - script: echo must-not-appear

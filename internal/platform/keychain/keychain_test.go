@@ -103,7 +103,7 @@ func TestRoundTripOSStore(t *testing.T) {
 	if _, err := os.Stat(keyFile(o)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the file fallback was written: %v", err)
 	}
-	for _, p := range []Purpose{PurposeSync, PurposeApprover, PurposeDoctor, PurposeLogout} {
+	for _, p := range []Purpose{PurposeSync, PurposeApprover, PurposeDoctor, PurposeLogout, PurposeScanUpload} {
 		key, storage, err := Load(ctx, p, o)
 		if err != nil || storage != StorageOS || !key.Equal(testKey()) {
 			t.Fatalf("Load(%s) = %q, %v; want the stored key from %q", p, storage, err, StorageOS)
@@ -168,7 +168,7 @@ func TestFallbackOnStoreError(t *testing.T) {
 }
 
 // TestFallbackWithoutOSStore runs acceptance criterion 1 through the store that platformBackend returns on a
-// platform without one (Linux in this build), so a store that claims success without keeping the key fails here.
+// platform without one, so a store that claims success without keeping the key fails here.
 func TestFallbackWithoutOSStore(t *testing.T) {
 	t.Parallel()
 	checkFallback(t, unavailable{}, false)
@@ -341,7 +341,8 @@ func TestStoreRejectsAnInvalidKey(t *testing.T) {
 
 func TestDeleteStoreFailure(t *testing.T) {
 	t.Parallel()
-	for _, backendErr := range []error{errors.New("{{secret:backend-error:1}}"), context.Canceled, context.DeadlineExceeded} {
+	// An unavailable service may still hold a key saved before it stopped answering.
+	for _, backendErr := range []error{errors.New("{{secret:backend-error:1}}"), errUnavailable, context.Canceled, context.DeadlineExceeded} {
 		for _, fileState := range []string{"absent", "key", "unremovable"} {
 			t.Run(backendErr.Error()+"/"+fileState, func(t *testing.T) {
 				t.Parallel()

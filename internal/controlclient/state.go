@@ -9,6 +9,9 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
+	"regexp"
+	"time"
 )
 
 func boundedJSON(data []byte, maxDepth int) bool {
@@ -70,6 +73,76 @@ func readState(ctx context.Context, home, name string, optional bool) (map[strin
 		return nil, errors.New("controlclient: invalid state")
 	}
 	return state, nil
+}
+
+// LastScanUpload is the outcome of the latest scan upload attempt, kept in state/scan-upload.json for
+// secruna status and the device-state report (ADR 0033 item 4): its time (RFC 3339, UTC), the scn_ id Control
+// stored it under (sent only) and its status: sent, queued or failed.
+type LastScanUpload struct {
+	At     string `json:"at"`
+	ID     string `json:"id,omitempty"`
+	Status string `json:"status"`
+}
+
+const scanUploadFile = "state/scan-upload.json"
+
+func (u LastScanUpload) valid() bool {
+	_, err := time.Parse(time.RFC3339, u.At)
+	return err == nil && (u.Status == "sent" || u.Status == "queued" || u.Status == "failed") &&
+		(u.ID == "" || regexp.MustCompile(`^scn_[0-7][0-9a-hjkmnp-tv-z]{25}$`).MatchString(u.ID))
+}
+
+// RecordScanUpload replaces the last scan upload of home.
+func RecordScanUpload(ctx context.Context, home string, u LastScanUpload) error {
+	if !u.valid() {
+		return errors.New("controlclient: invalid scan upload record")
+	}
+	if err := os.MkdirAll(filepath.Join(home, "state"), 0o700); err != nil {
+		return errors.New("controlclient: state directory unavailable")
+	}
+	return updateState(ctx, home, scanUploadFile, "last", u, true)
+}
+
+// ReadLastScanUpload returns the last scan upload of home; nil when none was recorded. A record that cannot be
+// read or is invalid is an error, never "no upload".
+func ReadLastScanUpload(ctx context.Context, home string) (*LastScanUpload, error) {
+	state, err := readState(ctx, home, scanUploadFile, true)
+	if err != nil {
+		return nil, err
+	}
+	raw, ok := state["last"]
+	if !ok {
+		return nil, nil // no upload was recorded: not an error, and no record
+	}
+	var u LastScanUpload
+	if json.Unmarshal(raw, &u) != nil || !u.valid() {
+		return nil, errors.New("controlclient: invalid scan upload record")
+	}
+	return &u, nil
+}
+
+// SyncSummary is what secruna status shows of state/sync.json: the time of the last sync run and the upload
+// cursor of the event log.
+type SyncSummary struct {
+	LastSyncAt         string
+	UploadedThroughSeq int64
+}
+
+// ReadSyncSummary reads the sync summary of home; an absent state/sync.json is the zero summary.
+func ReadSyncSummary(ctx context.Context, home string) (SyncSummary, error) {
+	st, err := loadSync(ctx, home)
+	if err != nil {
+		return SyncSummary{}, err
+	}
+	if st.LastSyncAt != "" {
+		if _, err := time.Parse(time.RFC3339Nano, st.LastSyncAt); err != nil {
+			return SyncSummary{}, errors.New("controlclient: invalid sync time")
+		}
+	}
+	if st.UploadedThroughSeq < 0 {
+		return SyncSummary{}, errors.New("controlclient: invalid upload sequence")
+	}
+	return SyncSummary{LastSyncAt: st.LastSyncAt, UploadedThroughSeq: st.UploadedThroughSeq}, nil
 }
 
 func updateState(ctx context.Context, home, name, member string, value any, optional bool) error {

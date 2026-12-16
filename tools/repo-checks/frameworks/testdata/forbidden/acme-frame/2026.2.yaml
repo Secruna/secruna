@@ -1,0 +1,23 @@
+schema: secruna.framework/v1
+key: acme-frame
+version: "2026.2"
+status: draft
+title: Acme example framework
+publisher: Acme
+references:
+  - title: Acme public guidance
+    url: https://example.com/guidance
+licence_note: The example publisher allows identifiers and own-words titles.
+mapping_author: Alice
+changelog:
+  - version: "2026.2"
+    date: "2026-02-02"
+    change: Second version of the example mapping, not yet reviewed.
+controls:
+  - id: ACME-01
+    title: Keep an inventory of agents
+    summary: The organisation meets the need to record which agents run on which devices.
+    requirements:
+      - query: q.inventory.devices_reporting/v1
+        role: supports
+    limits: Only enrolled devices are observed.

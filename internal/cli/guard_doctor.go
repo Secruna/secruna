@@ -111,7 +111,9 @@ func doctorOptions(home string, clients []string, version string) doctor.Options
 			}
 			return doctor.Result{Status: doctor.StatusOK, Detail: "compiles; embedded tests pass; cache entry present"}
 		},
-		Control: func(ctx context.Context) doctor.Result { return controlCheck(ctx, home, version, syncDeps{}) },
+		Control: func(ctx context.Context) doctor.Result {
+			return withStatusBlock(ctx, home, controlCheck(ctx, home, version, syncDeps{}))
+		},
 		Emit: func(ctx context.Context, code string) error {
 			return appendGuardEvent(ctx, home, version, time.Now, func(env event.Envelope) (event.Record, error) {
 				return event.NewError(env, schema.EventError{Code: code})

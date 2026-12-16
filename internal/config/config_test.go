@@ -120,6 +120,25 @@ func TestSources(t *testing.T) {
 	if read(t, s.Path) != before {
 		t.Error("a refused change modified the file")
 	}
+
+	// The organisation's lock names the organisation in the refusal, hides the stored value while it holds, and
+	// leaves it in the file for the time after.
+	if err := s.Set(ctx, "control.scan_upload", "off"); err != nil {
+		t.Fatal(err)
+	}
+	enforced := s
+	enforced.Locks = config.OrganisationLocks(true, "acme")
+	var le *config.LockedError
+	if err := enforced.Set(ctx, "control.scan_upload", "off"); !errors.As(err, &le) || le.By != "acme" || le.Source != config.SourceOrganisation {
+		t.Errorf("enforced: %v, want a LockedError by acme", err)
+	}
+	if got, _ := enforced.Get(ctx, "control.scan_upload"); got.String() != "on (organisation)" {
+		t.Errorf("enforced: %s, want on (organisation)", got)
+	}
+	enforced.Locks = config.OrganisationLocks(false, "acme")
+	if got, _ := enforced.Get(ctx, "control.scan_upload"); got.String() != "off (user)" {
+		t.Errorf("after the lock: %s, want off (user)", got)
+	}
 }
 
 // TestRefusals: an unknown key or value is refused, and the file is left byte for byte.

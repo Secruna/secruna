@@ -1,0 +1,4 @@
+device        custom-label (dev_00000000000000000000000001) · enrolled in acme (example.com) as Alice · method interactive, identity verified
+sync          timer declined · last 2026-12-14 09:55 UTC · bundle —
+scan upload   on (default) · last 2026-12-14 10:00 UTC scn_01jd3m9x7k2q4w8e6r5t1y0v9z sent · queued 1
+events        uploaded through seq 42

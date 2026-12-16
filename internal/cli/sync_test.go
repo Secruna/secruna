@@ -125,6 +125,7 @@ func TestSyncCommandBundleStatus(t *testing.T) {
 	var now time.Time
 	bundleBody := envs["BV-01"]
 	unreachable := false
+	var reports []controlclient.DeviceState
 	ctx := withSyncDeps(t.Context(), syncDeps{
 		now:    func() time.Time { return now },
 		jitter: func() float64 { return 0 },
@@ -137,6 +138,20 @@ func TestSyncCommandBundleStatus(t *testing.T) {
 			}
 			body := envs["BV-04"]
 			switch r.URL.Path {
+			case "/v1/device/state":
+				data, err := io.ReadAll(r.Body)
+				if err != nil {
+					return nil, err
+				}
+				if err := validateDeviceState(data); err != nil {
+					t.Fatalf("device-state schema: %v", err)
+				}
+				var state controlclient.DeviceState
+				if err := json.Unmarshal(data, &state); err != nil {
+					t.Fatal(err)
+				}
+				reports = append(reports, state)
+				body = []byte(`{}`)
 			case "/v1/device/bundle":
 				body = bundleBody
 			case "/v1/device/events": // acknowledge each batch through its last record
@@ -185,6 +200,18 @@ func TestSyncCommandBundleStatus(t *testing.T) {
 	if code := runSync(t0, "login"); code != ExitOK {
 		t.Fatalf("first sync exit %d", code)
 	}
+	if len(reports) != 1 || reports[0].Logout || reports[0].SecrunaVersion != "0.1.0" || reports[0].Clients == nil ||
+		reports[0].Policy.BundleVersion == nil || *reports[0].Policy.BundleVersion != 12 {
+		t.Fatalf("sync did not report current version, clients and held bundle: %d reports", len(reports))
+	}
+	// The command, not just its verification helper, publishes the stage consumed by the hook.
+	var index struct {
+		Held struct{ Bundle, Membership string }
+	}
+	rawIndex, err := os.ReadFile(filepath.Join(home, "state", "compiled", "index.json"))
+	if err != nil || json.Unmarshal(rawIndex, &index) != nil || index.Held.Bundle == "" || index.Held.Membership == "" {
+		t.Fatalf("sync did not stage verified policy for the hook: %v", err)
+	}
 	first := policyOf(t0.Add(time.Minute)).Policy
 	if first.Source != "control" || first.BundleVersion == nil || *first.BundleVersion != 12 || first.BundleFetchedAt == nil || *first.BundleFetchedAt != "2026-11-22T15:00:00.000Z" {
 		t.Fatalf("status after the first bundle = %+v", first)
@@ -194,6 +221,9 @@ func TestSyncCommandBundleStatus(t *testing.T) {
 	t1 := t0.Add(10 * time.Minute)
 	if code := runSync(t1, "manual"); code != ExitOK {
 		t.Fatalf("second sync exit %d", code)
+	}
+	if len(reports) != 2 || reports[1].Policy.BundleVersion == nil || *reports[1].Policy.BundleVersion != 13 {
+		t.Fatal("state report retained the old bundle version")
 	}
 	second := policyOf(t1).Policy
 	if second.PolicyHash == first.PolicyHash || second.BundleVersion == nil || *second.BundleVersion != 13 {
@@ -340,6 +370,18 @@ func TestSyncDryRunShow(t *testing.T) {
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &shown); err != nil || len(shown.Requests) == 0 || shown.Requests[0].Path != "/v1/device/membership" {
 		t.Fatalf("printed %q (%v), want the requests of the next sync", stdout.String(), err)
+	}
+	reports := 0
+	for _, request := range shown.Requests {
+		if request.Path == "/v1/device/state" {
+			reports++
+			if request.Method != "POST" || validateDeviceState(request.Body) != nil {
+				t.Fatal("preview contains an invalid state report")
+			}
+		}
+	}
+	if reports != 1 {
+		t.Fatalf("preview reports: %d, want 1", reports)
 	}
 	if n := attempts(); n != 0 {
 		t.Errorf("the dry run tried to reach the network %d times, want none", n)

@@ -1,0 +1,11 @@
+trigger: none
+pr: none
+steps:
+  - template: ../outside.yml
+  - template: /../outside.yml
+  - template: loop/a.yml
+  - template: deep/t1.yml
+  - template: missing.yml
+  - template: broken.yml
+  - template: ${{ parameters.file }}
+  - script: echo after

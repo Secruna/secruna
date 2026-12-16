@@ -1,0 +1,11 @@
+parameters:
+  - name: configuration
+    type: string
+    default: Debug
+stages:
+  - stage: build
+    jobs:
+      - job: compile
+        steps:
+          - template: ../steps/setup.yml
+          - script: make ${{ parameters.configuration }}

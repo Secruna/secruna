@@ -415,12 +415,19 @@ func binarySlowPathInitAllowList() []string {
 		"crypto/x509",
 		"encoding/gob",
 		"flag",
+		// Third party, Linux Secret Service backend of the device key (go.mod pins v5.2.2); reviewed:
+		// init() detects the byte order and registers transport constructors without calling them; no
+		// connection, secret load or process launch. It runs before hook dispatch on every call.
+		"github.com/godbus/dbus/v5",
 		// Third party: MCP SDK and its JSON Schema and JSON packages; TOML parser of Scan.
 		"github.com/google/jsonschema-go/jsonschema",
 		"github.com/modelcontextprotocol/go-sdk/internal/mcpgodebug",
 		"github.com/modelcontextprotocol/go-sdk/mcp",
 		"github.com/pelletier/go-toml/v2/unstable",
 		"github.com/segmentio/encoding/json",
+		// Third party, Linux Secret Service client (go.mod pins v0.2.8); reviewed: init() assigns the
+		// provider value only; no connection, secret load or process launch. It runs before hook dispatch.
+		"github.com/zalando/go-keyring",
 		"golang.org/x/sys/cpu",
 		// Standard library: networking, logging, templates.
 		"internal/routebsd",

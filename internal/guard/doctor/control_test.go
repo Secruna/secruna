@@ -15,6 +15,22 @@ import (
 	"github.com/google/go-cmp/cmp"
 )
 
+// The Control check carries the device status block (enrolment, sync, scan upload, FR-4.20); Render prints it
+// indented under the check line, also when the check fails, and replaces control characters in it.
+func TestRenderControlBlock(t *testing.T) {
+	lines := []Line{{Client: "all", Check: CheckControl, Result: Result{
+		Status: StatusFail, Detail: "Control did not answer", Remedy: "check the network",
+		Block: []string{"device        laptop-a", "scan upload   off (your setting)\x1b[2J"},
+	}}}
+	want := "fail  all          control         Control did not answer\n" +
+		"      remedy: check the network\n" +
+		"      device        laptop-a\n" +
+		"      scan upload   off (your setting)?[2J\n"
+	if diff := cmp.Diff(want, Render(lines)); diff != "" {
+		t.Fatalf("(-want +got):\n%s", diff)
+	}
+}
+
 // Check 9 (guard-runtime §13.2): on an enrolled device doctor reports the caller's Control probe as one line "all
 // control"; a failing probe fails doctor with its remedy and emits doctor.control; a probe the caller did not supply
 // fails as not assessed; a device that is not enrolled has no check 9 line.

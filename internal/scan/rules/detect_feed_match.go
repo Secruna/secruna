@@ -263,19 +263,22 @@ func (c FeedCondition) judgePackage(s feedServer) feedVerdict {
 		return feedVerdict{match: true, confidence: feedUnpinned}
 	case slices.Contains(c.Versions, s.version):
 		return feedVerdict{match: true}
-	case c.Ecosystem != "npm":
+	}
+	compare := versionComparator(c.Ecosystem)
+	if compare == nil {
 		if len(c.Affected) == 0 {
 			return feedVerdict{}
 		}
-		// PyPI and NuGet ordering are a later task; OCI has digests only.
+		// OCI has digests only; no other ecosystem has an ordering.
 		return feedVerdict{unassessed: "version not comparable"}
 	}
-	// npm: exact versions by SemVer equality (build metadata ignored), then
-	// ranges. A match wins; otherwise a version that cannot be compared is
-	// not assessed, never "no finding".
+	// Exact versions by the ecosystem's equality (SemVer build metadata
+	// ignored, PEP 440 and NuGet normalised), then ranges. A match wins;
+	// otherwise a version or bound that cannot be compared is not assessed,
+	// never "no finding".
 	ordered := true
 	for _, fv := range c.Versions {
-		d, err := compareSemver(s.version, fv)
+		d, err := compare(s.version, fv)
 		if err != nil {
 			ordered = false
 			continue
@@ -285,7 +288,7 @@ func (c FeedCondition) judgePackage(s feedServer) feedVerdict {
 		}
 	}
 	for _, r := range c.Affected {
-		in, err := r.contains(s.version)
+		in, err := r.contains(s.version, compare)
 		if err != nil {
 			ordered = false
 			continue
@@ -309,25 +312,42 @@ func samePackage(ecosystem, a, b string) bool {
 	return a == b
 }
 
+// versionComparator is the ordering of an ecosystem's versions
+// (scan-engine §8.8): npm by SemVer 2.0.0 precedence, PyPI by PEP 440, NuGet
+// by NuGet version ordering. Any other ecosystem has none (nil).
+func versionComparator(ecosystem string) func(a, b string) (int, error) {
+	switch ecosystem {
+	case "npm":
+		return compareSemver
+	case "pypi":
+		return comparePEP440
+	case "nuget":
+		return compareNuGet
+	}
+	return nil
+}
+
 // contains reports introduced <= v and v < fixed or v <= last_affected, by
-// SemVer 2.0.0 precedence; introduced "0" is the first version.
-func (r FeedRange) contains(v string) (bool, error) {
+// the ecosystem's ordering compare; introduced "0" is the first version, so
+// a pre-release of 0 is inside too. A version or bound that compare cannot
+// parse is an error.
+func (r FeedRange) contains(v string, compare func(a, b string) (int, error)) (bool, error) {
 	if r.Introduced != "0" {
-		c, err := compareSemver(v, r.Introduced)
+		c, err := compare(v, r.Introduced)
 		if err != nil || c < 0 {
 			return false, err
 		}
-	} else if _, err := parseSemver(v); err != nil {
+	} else if _, err := compare(v, v); err != nil {
 		return false, err
 	}
 	if r.Fixed != "" {
-		c, err := compareSemver(v, r.Fixed)
+		c, err := compare(v, r.Fixed)
 		if err != nil || c >= 0 {
 			return false, err
 		}
 	}
 	if r.LastAffected != "" {
-		c, err := compareSemver(v, r.LastAffected)
+		c, err := compare(v, r.LastAffected)
 		if err != nil || c > 0 {
 			return false, err
 		}

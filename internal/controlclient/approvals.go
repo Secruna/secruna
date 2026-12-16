@@ -20,16 +20,17 @@ import (
 // The answers of the approver route (guard-runtime §4.4 step 3). The hook maps each to its
 // outcome and message (§3.1, §3.2); an unknown answer fails closed there.
 const (
-	ApprovalAllowed     = "allowed"     // approved and consumed by this call: allow_by_grant
-	ApprovalDenied      = "denied"      // an approver denied: deny (approver_denied)
-	ApprovalExpired     = "expired"     // no decision before the timeout: deny (expired)
-	ApprovalLapsed      = "lapsed"      // approval.lapsed or approval.consumed: deny (lapsed)
-	ApprovalWaiting     = "waiting"     // still pending when the hold elapsed: deny_waiting
-	ApprovalUnreachable = "unreachable" // no usable answer from Control: the rule's on_unreachable
-	ApprovalRevoked     = "revoked"     // 403 device.revoked
-	ApprovalOutdated    = "outdated"    // 403 device.outdated
-	ApprovalEmergency   = "emergency"   // 409 approval.emergency_blocked
-	ApprovalRefused     = "refused"     // Control answered with a refusal: deny, never on_unreachable
+	ApprovalAllowed      = "allowed"       // approved and consumed by this call: allow_by_grant
+	ApprovalDenied       = "denied"        // an approver denied: deny (approver_denied)
+	ApprovalExpired      = "expired"       // no decision before the timeout: deny (expired)
+	ApprovalLapsed       = "lapsed"        // approval.lapsed or approval.consumed: deny (lapsed)
+	ApprovalWaiting      = "waiting"       // still pending when the hold elapsed: deny_waiting
+	ApprovalUnreachable  = "unreachable"   // no usable answer from Control: the rule's on_unreachable
+	ApprovalRevoked      = "revoked"       // 403 device.revoked
+	ApprovalOutdated     = "outdated"      // 403 device.outdated
+	ApprovalOutsideHours = "outside_hours" // 409 approval.outside_hours
+	ApprovalEmergency    = "emergency"     // 409 approval.emergency_blocked
+	ApprovalRefused      = "refused"       // Control answered with a refusal: deny, never on_unreachable
 )
 
 // ApprovalQuery is one approver-routed Ask. The hook declares a type with the same fields, so
@@ -65,11 +66,12 @@ type ApprovalAnswer struct {
 
 // Approvals is the approvals client of guard-runtime §14.6 and step 3 of the Ask resolution of §4.4.
 type Approvals struct {
-	Client  *Client
-	Home    string
-	Now     func() time.Time
-	Sleep   func(context.Context, time.Duration) // the pause after a failed wait; nil uses a timer
-	NewUUID func() string                        // the Idempotency-Key of a new request
+	GuardVersion string // supplied by OpenApprovals; membership is verified before use
+	Client       *Client
+	Home         string
+	Now          func() time.Time
+	Sleep        func(context.Context, time.Duration) // the pause after a failed wait; nil uses a timer
+	NewUUID      func() string                        // the Idempotency-Key of a new request
 }
 
 // approvalRecord is state/approvals/K.json: the request of one action and one deciding rule.
@@ -125,6 +127,33 @@ func unbound(requestID string) ApprovalAnswer {
 // rule, else create one; hold until it is decided or hold_s elapsed; consume an approval. Every
 // failure ends in a refusing answer; nothing here answers "allowed" without a 200 from consume.
 func (a Approvals) Resolve(ctx context.Context, q ApprovalQuery) ApprovalAnswer {
+	if a.GuardVersion != "" {
+		held, err := ReadHeld(ctx, a.Home)
+		if err != nil {
+			return ApprovalAnswer{State: ApprovalRefused}
+		}
+		if held.Membership != nil && held.Membership.Settings.RefuseApprovalsBelowMin {
+			below, err := BelowGuardMinimum(a.GuardVersion, held.Membership.Settings.MinGuardVersion)
+			if err != nil {
+				return ApprovalAnswer{State: ApprovalRefused}
+			}
+			if below {
+				return ApprovalAnswer{State: ApprovalOutdated}
+			}
+		}
+		// The emergency switch (FR-4.17) blocks the approver route locally until the stated time, without a
+		// request; a time that cannot be read refuses.
+		if held.Membership != nil && held.Membership.Settings.EmergencyBlockedUntil != "" {
+			until, err := time.Parse(time.RFC3339Nano, held.Membership.Settings.EmergencyBlockedUntil)
+			if err != nil || a.Now == nil {
+				return ApprovalAnswer{State: ApprovalRefused}
+			}
+			if a.Now().Before(until) {
+				return ApprovalAnswer{State: ApprovalEmergency, Until: until}
+			}
+		}
+	}
+
 	if a.Client == nil || a.Now == nil || a.NewUUID == nil || !matches(approvalKey, q.Key) || q.Fingerprint == "" || q.RuleID == "" || q.Group == "" {
 		return unreachable()
 	}
@@ -387,8 +416,9 @@ func failed(err error) ApprovalAnswer {
 }
 
 type problemBody struct {
-	Code  string `json:"code"`
-	Until string `json:"until"`
+	NextAvailable string `json:"next_available_at"`
+	Code          string `json:"code"`
+	Until         string `json:"until"`
 }
 
 func problem(data []byte) problemBody {
@@ -411,6 +441,12 @@ func refused(status int, data []byte) ApprovalAnswer {
 			until = time.Time{} // unknown end: the message names no time
 		}
 		return ApprovalAnswer{State: ApprovalEmergency, Until: until}
+	case status == 409 && p.Code == "approval.outside_hours":
+		until, err := time.Parse(time.RFC3339Nano, p.NextAvailable)
+		if err != nil {
+			until = time.Time{}
+		}
+		return ApprovalAnswer{State: ApprovalOutsideHours, Until: until}
 	case status == 408 || status == 429:
 		return unreachable()
 	case status >= 400 && status < 500:

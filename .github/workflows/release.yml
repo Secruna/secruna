@@ -5,7 +5,9 @@
 # Secruna/release-workflows/.github/workflows/build-sign.yml (source: tools/release-workflows),
 # called at a commit, so that the identity in every signature is that workflow and not a file of
 # the tagged commit (`tools/repo-checks workflows` rule W15). In this order:
-#   self-scan    `secruna scan .` on the release commit (sdl.md §6 item 16).
+#   changelog    `tools/repo-checks changelog -tag`: CHANGELOG.md of the tagged commit has the dated
+#                section of the version with an entry; build-sign needs it.
+#   self-scan   `secruna scan .` on the release commit (sdl.md §6 item 16).
 #   platforms    platforms.yml on the release commit; its macOS and Windows jobs must pass (ADR 0026).
 #   required-tests runs the tests of testdata/required-tests.yaml (G15) and refuses the release when
 #                one of them did not run or failed. No job that publishes starts without it. The
@@ -80,6 +82,46 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The first check of a release: CHANGELOG.md of the tagged commit has the dated section of the
+  # tag's version with at least one entry (a release candidate: the version it precedes). The
+  # release-body renderer awaits publication and pinning of the updated signing workflow (currently v1.0.1).
+  changelog:
+    if: github.event_name == 'push'
+    name: changelog
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - name: Harden the runner (block egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443
+            go.dev:443
+            dl.google.com:443
+            storage.googleapis.com:443
+            proxy.golang.org:443
+            sum.golang.org:443
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: CHANGELOG.md has a dated section with an entry for the tag
+        run: go run ./tools/repo-checks changelog -tag "$GITHUB_REF_NAME"
+
   self-scan:
     if: github.event_name == 'push'
     name: self-scan
@@ -280,7 +322,7 @@ jobs:
   # themselves, read from it. Not `secrets: inherit`: nothing else of this repository is handed over.
   build-sign:
     name: build-sign
-    needs: [self-scan, required-tests, claims, platforms, sarif-fresh]
+    needs: [changelog, self-scan, required-tests, claims, platforms, sarif-fresh]
     uses: Secruna/release-workflows/.github/workflows/build-sign.yml@568618db4799c3a41bd37827baf38d784466b2f1 # v1.0.1
     permissions:
       contents: write # the draft release and its assets

@@ -1,0 +1,8 @@
+parameters:
+  - name: run
+    type: boolean
+    default: false
+jobs:
+  - job: governed
+    steps:
+      - script: make all

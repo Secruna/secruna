@@ -107,7 +107,10 @@ func askYes(term io.ReadWriter, question string) bool {
 func loginWizard(ctx context.Context, f loginFlags, home string, term io.ReadWriter, errOut io.Writer, org string, ops loginOperations) (loginChoices, bool, error) {
 	ask := func(question string) bool { return f.yes || askYes(term, question) }
 	c := loginChoices{Guard: "no_clients", GuardClients: slices.Compact(slices.Sorted(slices.Values(f.guardClients))), ScanUpload: "on"}
-	if len(c.GuardClients) == 0 && ops.detect != nil {
+	// What the organisation enforces, from a verified membership held in home (FR-4.21); none is held before the
+	// first sync of a new enrolment, and then the steps ask as usual.
+	e := readEnforcement(ctx, home)
+	if (len(c.GuardClients) == 0 || e.Guard) && ops.detect != nil {
 		var found []string
 		for _, d := range ops.detect(ctx) {
 			if slices.Contains([]string{"claude-code", "cursor", "codex"}, d.Client) && !slices.Contains(c.GuardClients, d.Client) {
@@ -125,7 +128,10 @@ func loginWizard(ctx context.Context, f loginFlags, home string, term io.ReadWri
 	if len(c.GuardClients) > 0 {
 		names := strings.Join(c.GuardClients, ", ")
 		c.Guard = "declined"
-		if f.guard == "apply" || f.guard == "" && ask("Install Guard for "+names+" (observe mode)?") {
+		if e.Guard {
+			_, _ = fmt.Fprintf(term, "Guard is required by your organisation %s: installing it for %s (observe mode).\n", e.Org, names)
+		}
+		if e.Guard || f.guard == "apply" || f.guard == "" && ask("Install Guard for "+names+" (observe mode)?") {
 			c.Guard = "applied"
 			if err := ops.guard(ctx, home, c.GuardClients); err != nil {
 				c.Guard = "failed"
@@ -136,6 +142,11 @@ func loginWizard(ctx context.Context, f loginFlags, home string, term io.ReadWri
 		}
 	}
 	timer := !f.noTimer && ask("Keep policy and events in sync every 5 minutes?")
+	if e.Uploads {
+		// Under enforcement the step informs; no choice is asked or written.
+		_, _ = fmt.Fprintf(term, "Each scan result from this device is sent to %s: uploads are enforced by your organisation %s.\n", oneLine(org), e.Org)
+		return c, timer, nil
+	}
 	store := config.Store{Path: filepath.Join(home, "config.yaml")}
 	if f.noScanUpload || !ask("Send each scan result from this device to "+oneLine(org)+"?") {
 		c.ScanUpload = "off"

@@ -44,6 +44,7 @@ type goldenScript struct {
 	down    bool
 	state   string // the state every wait answers
 	comment string
+	until   time.Time // the end of the suspension when state is "emergency"
 }
 
 func newGolden(s goldenScript) *goldenControl {
@@ -65,6 +66,8 @@ func (g *goldenControl) resolve(_ context.Context, q ApprovalQuery) ApprovalAnsw
 		return ApprovalAnswer{State: ApprovalUnreachable}
 	case g.state == "approved":
 		return ApprovalAnswer{State: ApprovalAllowed, RequestID: display}
+	case g.state == "emergency":
+		return ApprovalAnswer{State: ApprovalEmergency, Until: g.until}
 	case g.state == "denied":
 		return ApprovalAnswer{State: ApprovalDenied, RequestID: display, Comment: g.comment}
 	default: // pending until hold_s has elapsed

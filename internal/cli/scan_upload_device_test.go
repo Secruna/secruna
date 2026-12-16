@@ -18,11 +18,13 @@ import (
 	"time"
 
 	"github.com/secruna/secruna/internal/controlclient"
+	"github.com/secruna/secruna/internal/platform/keychain"
 )
 
-// TestUploadThroughDeviceClient runs the upload step of an enrolled home through the real device client with an
-// injected key and an in-memory Control (scan-engine §10.5): the first upload is 201 with an scn_ id, the same
-// client scan id again is 200, and both keep the scan's exit code without a warning. The production key source
+// TestUploadThroughDeviceClient runs the upload step of an enrolled home through the real device client with the
+// production key source and an in-memory Control (scan-engine §10.5): the first upload is 201 with an scn_ id,
+// the same client scan id again is 200, and both keep the scan's exit code with the header line. The key source
+// loads the stored device key only when an upload is due (explicit or automatic); without a stored key the upload
 // fails closed: a warning, exit 3 with --upload-required, and no request.
 func TestUploadThroughDeviceClient(t *testing.T) {
 	home := filepath.Join(t.TempDir(), ".secruna")
@@ -62,9 +64,10 @@ func TestUploadThroughDeviceClient(t *testing.T) {
 	})
 
 	run := func(key func(context.Context) (ed25519.PrivateKey, error), required bool) (int, string) {
-		u := deviceUploadRun(t.Context(), uploadFlags{upload: true, required: required}, home, Build{Version: "v0.1.0"}, nil, uploadDeps{
-			now: func() time.Time { return now }, rand: bytes.NewReader(bytes.Repeat([]byte{0xa5}, 64)), key: key, transport: control,
+		u := deviceUploadRun(t.Context(), uploadPlan{Mode: uploadExplicit}, required, home, Build{Version: "v0.1.0"}, nil, uploadDeps{
+			now: func() time.Time { return now }, rand: bytes.NewReader(bytes.Repeat([]byte{0xa5}, 64)), key: key, transport: control, timeout: time.Second,
 		})
+		u.Queue = &fakeQueue{}
 
 		var stderr bytes.Buffer
 		code := finishUpload(t.Context(), u, uploadTestResult(t), ExitFindings, &stderr)
@@ -72,11 +75,27 @@ func TestUploadThroughDeviceClient(t *testing.T) {
 		return code, stderr.String()
 	}
 
-	seed7 := func(context.Context) (ed25519.PrivateKey, error) {
-		return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize)), nil
+	// The production key source before a key is stored: no key, so a warning, exit 3 with --upload-required and
+	// no request (fail closed).
+	t.Setenv(keychain.EnvStorage, "file")
+
+	production := scanUploadKey(true, home)
+	if code, stderr := run(production, true); code != ExitInternal || !strings.Contains(stderr, "not uploaded") || len(statuses) != 0 {
+		t.Fatalf("no device key: exit %d, stderr %q, requests %d", code, stderr, len(statuses))
 	}
+
+	// The enrolled device's key, where secruna login stores it: the production key source signs with it.
+	stored := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))
+	if _, err := keychain.Store(t.Context(), keychain.Options{Home: home, Account: loginDeviceFixture(t).DeviceID}, stored); err != nil {
+		t.Fatal(err)
+	}
+
+	if key, err := production(t.Context()); err != nil || !key.Equal(stored) {
+		t.Fatalf("production key source: %v, want the stored device key", err)
+	}
+
 	for i := range 2 {
-		if code, stderr := run(seed7, true); code != ExitFindings || stderr != "" {
+		if code, stderr := run(production, true); code != ExitFindings || !strings.HasPrefix(stderr, "uploaded to ") {
 			t.Fatalf("upload %d: exit %d, stderr %q", i+1, code, stderr)
 		}
 	}
@@ -85,19 +104,13 @@ func TestUploadThroughDeviceClient(t *testing.T) {
 		t.Fatalf("Control answered %v, want [201 200]", statuses)
 	}
 
-	production := newUploadRun(t.Context(), uploadFlags{upload: true, required: true}, home, Build{Version: "v0.1.0"}, nil)
-	if _, ok := production.Sender.(deviceSender); !ok {
-		t.Fatalf("production sender = %T, want the device client", production.Sender)
+	// When no upload is due the key is never loaded, although it is stored: the scan path has no device key.
+	if _, err := scanUploadKey(false, home)(t.Context()); !errors.Is(err, errNoScanKey) {
+		t.Fatalf("key source without a due upload: %v, want errNoScanKey", err)
 	}
 
-	if _, err := noScanKey(t.Context()); !errors.Is(err, errNoScanKey) {
-		t.Fatalf("production key source: %v, want errNoScanKey", err)
-	}
-
-	production.Now, production.Rand = func() time.Time { return now }, bytes.NewReader(bytes.Repeat([]byte{0xa5}, 64))
-
-	var stderr bytes.Buffer
-	if code := finishUpload(t.Context(), production, uploadTestResult(t), ExitFindings, &stderr); code != ExitInternal || !strings.Contains(stderr.String(), "not uploaded") || len(statuses) != 2 {
-		t.Fatalf("production key source: exit %d, stderr %q, requests %d", code, stderr.String(), len(statuses))
+	wired := newUploadRun(t.Context(), uploadPlan{Mode: uploadAutomatic}, true, home, Build{Version: "v0.1.0"}, nil)
+	if _, ok := wired.Sender.(deviceSender); !ok {
+		t.Fatalf("production sender = %T, want the device client", wired.Sender)
 	}
 }

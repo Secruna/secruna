@@ -673,3 +673,39 @@ tests:
   - package: github.com/secruna/secruna/internal/scan/report
     test: TestHTMLDeterministic
     requirements: [NFR-2.4, SEC-1]
+
+  - package: github.com/secruna/secruna/internal/platform/keychain
+    test: TestLoadCallers
+    requirements: [FR-4.3, SEC-6]
+  - package: github.com/secruna/secruna/internal/platform/keychain
+    test: TestLoadCallersNegativeControl
+    requirements: [FR-4.3, SEC-6]
+  - package: github.com/secruna/secruna/internal/platform/keychain
+    test: TestReachableServiceDoesNotFallBack
+    requirements: [FR-4.3, NFR-3.7]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestUploadThroughDeviceClient
+    requirements: [FR-2.16, FR-4.3]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestSyncRuntimeHeldVerification
+    requirements: [FR-4.4, SEC-6]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestSyncRuntimeHeldIdentityAndMembership
+    requirements: [FR-4.4, SEC-6]
+  - package: github.com/secruna/secruna/internal/guard/compile/runtimecache
+    test: TestPrecompile
+    requirements: [FR-4.4]
+  - package: github.com/secruna/secruna/internal/guard/compile/runtimecache
+    test: TestHeldStageCorruption
+    requirements: [FR-4.4]
+  - package: github.com/secruna/secruna/internal/guard/hook
+    test: TestHeldBundleOrgRuleDecidesWithControlDown
+    requirements: [FR-4.4, NFR-4.1]
+  - package: github.com/secruna/secruna/internal/guard/compile/runtimecache
+    test: TestPrecompileTrustedRepository
+    requirements: [FR-4.4]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestSyncRuntimeHeldOversized
+    requirements: [FR-4.4, SEC-4]
+# Linux runner additionally executes internal/platform/keychain#TestLinuxSecretService (FR-4.3, NFR-3.7).
+# It uses an in-process fake bus (no dbus-daemon); its Linux-only source is absent from other hosts' test reports.

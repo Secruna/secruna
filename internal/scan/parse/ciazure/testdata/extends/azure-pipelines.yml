@@ -1,0 +1,13 @@
+trigger:
+  branches:
+    include: [main]
+pr: none
+resources:
+  pipelines:
+    - pipeline: upstream
+      source: acme-build
+      trigger: true
+extends:
+  template: pipeline/base.yml
+  parameters:
+    run: true

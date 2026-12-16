@@ -114,6 +114,9 @@ type scanFlags struct {
 	prBase                       *config.PRBase
 	sarif                        sarifFlags
 	upload                       uploadFlags
+	// command: the run is the secruna scan command. Only that command uploads; the scans of secruna mcp serve
+	// never do (ADR 0033 item 2).
+	command bool
 }
 
 // sarifFlags are the --sarif-* flags (scan-engine §6.1).
@@ -139,6 +142,7 @@ func newScan(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) 
 			sf.sarif.categorySet = fl.Changed("sarif-category")
 			sf.sarif.set = sf.sarif.splitSet || sf.sarif.categorySet || fl.Changed("sarif-include-user")
 			sf.paths = args
+			sf.command = true
 			sf.compareSet = fl.Changed("compare")
 			if fl.Changed("pr-base-dir") {
 				if sf.prBaseDir == "" {
@@ -368,8 +372,16 @@ func runScan(ctx context.Context, sf *scanFlags, stdout, stderr io.Writer, b Bui
 	}
 
 	code = writeOutputs(ctx, sf, &sc, start, exit, len(all), stdout, stderr, b)
-	if !sf.upload.upload || code != exit {
-		return code // no upload, or an output failed: the upload comes only after every output is written
+	if code != exit || !sf.command {
+		return code // an output failed (the upload comes only after every output is written), or secruna mcp serve
+	}
+
+	// On an enrolled device every scan uploads unless turned off (ADR 0033 item 2); otherwise nothing is sent.
+	home := secrunaHome()
+
+	plan := planUpload(ctx, sf.upload, sf.staged, home)
+	if !plan.due() {
+		return finishUpload(ctx, uploadRun{Plan: plan}, schema.Result{}, code, stderr)
 	}
 
 	res, err := assemble(sf, &sc, start, exit, len(all), b)
@@ -377,7 +389,7 @@ func runScan(ctx context.Context, sf *scanFlags, stdout, stderr io.Writer, b Bui
 		return internalError(stderr, "the result is invalid")
 	}
 
-	return finishUpload(ctx, newUploadRun(ctx, sf.upload, secrunaHome(), b, all), res, code, stderr)
+	return finishUpload(ctx, newUploadRun(ctx, plan, sf.upload.required, home, b, all), res, code, stderr)
 }
 
 // rulesFeed is the selected feed as the feed_match detector reads it.

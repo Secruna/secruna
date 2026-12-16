@@ -11,8 +11,9 @@ import (
 // errUnavailable is the error of the backend of a platform without an operating-system store.
 var errUnavailable = errors.New("keychain: no operating-system store on this platform")
 
-// unavailable is the store of a platform without one in this build (backend_other.go). It is built on every
-// platform so that the tests run it everywhere.
+// unavailable is the store that the file fallback is tested through (TestFallbackWithoutOSStore). It is built on
+// every platform so that the tests run it everywhere. The supported platforms (darwin, linux, windows) each have
+// an operating-system backend; another platform does not build this package.
 type unavailable struct{}
 
 func (unavailable) Set(context.Context, string, string, string) error { return errUnavailable }

@@ -1,18 +1,44 @@
 # Guard quick start
 
 This page takes you from no policy to an enforcing Guard installation for Claude Code at user scope. In this
-build `secruna guard apply` installs only into Claude Code (`--client claude-code`) at user scope
-(`--scope user`). Read [What Guard cannot do](limits.md) before you rely on any decision Guard makes.
+build `secruna guard apply` installs into Claude Code, Cursor and Codex (`--client claude-code,cursor,codex`) at
+user scope (`--scope user`), and only into Claude Code at system scope (`--scope system`); project scope is
+refused. The commands below use the defaults `--client claude-code` and `--scope user`.
+Read [What Guard cannot do](limits.md) before you rely on any decision Guard makes.
 
 You need Claude Code on your `PATH`: at least version 2.1.274 to install, and 2.1.295 to enforce without
 `--allow-fail-open` ([capability matrix](capabilities.md); tested versions in
 [Client compatibility](../compatibility.md)).
 
-The test `internal/cli/guard_quickstart_doc_test.go` runs every command on this page, in this order, on a fixture
+The test `internal/cli/guard_quickstart_doc_test.go` runs the numbered local setup commands below, in order, on a fixture
 home with a stand-in `claude` program, and fails unless each exits 0. In that test the code that `guard apply`
 asks for is typed through a test interface, not on a terminal. The docs test `docs/guard/quickstart_test.go` runs
 the same commands with `guard apply` on a pseudo-terminal. It needs a machine that allows one, and a parent
 process that is not an agent client.
+
+## Guard during enrolment
+
+If you are enrolling this device in Control, `secruna login` offers Guard installation after the browser
+confirmation. It detects Claude Code, Cursor and Codex and asks whether to apply Guard (default yes). With no
+user policy, it first creates the `baseline` policy in observe mode; an existing policy is used unchanged.
+The installation uses user scope and the supported client versions. If it fails, the wizard reports the
+failure and retains the enrolment so that you can complete setup afterwards.
+
+```text
+secruna login --guard apply --guard-clients claude-code
+```
+
+`--guard apply|skip` supplies the Guard answer (default ask, yes to apply); `--guard-clients` replaces detection
+with a comma-separated selection from `claude-code,cursor,codex`. With neither flag, the wizard uses detected
+clients. `--yes` defaults to false and accepts the Guard, sync and scan-upload defaults; terminal and browser
+confirmation still apply. Login also offers five-minute sync and automatic scan upload, both on by default;
+`--no-timer` and `--no-scan-upload` each default to false and decline those respective choices.
+The [Scan guide](../scan/README.md#automatic-upload-and-opt-out) describes upload opt-out and the queue.
+
+This browser enrolment example is separate from the local setup commands exercised by the quick-start tests.
+After enrolment, `secruna status` shows the organisation, host, upload preference and queued scans;
+`secruna guard doctor` includes the same information in its Control check. Continue below for manual local
+setup, or inspect an installation already applied by the wizard with `secruna guard status`.
 
 ## 1. Write a starter policy
 

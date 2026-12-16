@@ -24,6 +24,7 @@ func files() []string {
 		"decision-v1.schema.json",
 		"event-v1.schema.json",
 		"feed-v1.schema.json",
+		"framework-v1.schema.json",
 		"keyset-v1.schema.json",
 		"membership-v1.schema.json",
 		"policy-v1.schema.json",
@@ -31,6 +32,7 @@ func files() []string {
 		"rule-v1.schema.json",
 		"scan-config-v1.schema.json",
 		"scan-v1.schema.json",
+		"siem-event-v1.schema.json",
 		"trust-v1.schema.json",
 	}
 }

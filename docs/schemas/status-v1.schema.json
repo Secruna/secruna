@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/status/v1.json",
+  "title": "Device status",
+  "description": "Output of secruna status --format json: the enrolment of this device, its sync, the scan upload mode and its source, the last scan upload and the queued ones. A device that is not enrolled has only schema and enrolled.",
+  "type": "object",
+  "required": ["schema", "enrolled"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "secruna.status/v1" },
+    "enrolled": { "type": "boolean" },
+    "enrolment": {
+      "type": "object",
+      "required": ["organisation", "user", "device_id", "device_label", "control_host", "method", "identity"],
+      "additionalProperties": false,
+      "properties": {
+        "organisation": { "type": "string", "maxLength": 256 },
+        "user": { "type": "string", "maxLength": 256 },
+        "device_id": { "type": "string", "pattern": "^dev_[0-9a-hjkmnp-tv-z]{26}$" },
+        "device_label": { "type": "string", "maxLength": 256 },
+        "control_host": { "type": "string", "maxLength": 256 },
+        "method": { "enum": ["interactive", "token", "workload"] },
+        "identity": { "enum": ["verified", "asserted"] }
+      }
+    },
+    "sync": {
+      "type": "object",
+      "required": ["timer", "last_sync_at", "bundle_version"],
+      "additionalProperties": false,
+      "properties": {
+        "timer": { "enum": ["installed", "declined", "unavailable", "missing"] },
+        "last_sync_at": { "type": ["string", "null"] },
+        "bundle_version": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "scan_upload": {
+      "type": "object",
+      "required": ["mode", "source", "summary", "last", "queued"],
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "enum": ["on", "off", "enforced"] },
+        "source": { "enum": ["default", "user", "organisation", "managed"] },
+        "summary": { "type": "string" },
+        "last": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/last_upload" }] },
+        "queued": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "events": {
+      "type": "object",
+      "required": ["uploaded_through_seq"],
+      "additionalProperties": false,
+      "properties": {
+        "uploaded_through_seq": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    }
+  },
+  "if": { "properties": { "enrolled": { "const": true } } },
+  "then": { "required": ["enrolment", "sync", "scan_upload", "events"] },
+  "else": { "maxProperties": 2 },
+  "$defs": {
+    "last_upload": {
+      "type": "object",
+      "required": ["at", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "at": { "type": "string", "format": "date-time" },
+        "id": { "type": "string", "pattern": "^scn_[0-7][0-9a-hjkmnp-tv-z]{25}$" },
+        "status": { "enum": ["sent", "queued", "failed"] }
+      }
+    }
+  }
+}

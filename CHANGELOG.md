@@ -6,13 +6,28 @@ The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (design notes, private: tech-stack §9). Tags of this
 module are `vX.Y.Z`. `secruna-control` has its own changelog in the private platform repository.
 
-A user-visible change gets one line under "Unreleased"; a security-relevant change goes under "Security".
+A user-visible change gets one line under "Unreleased"; a security-relevant change goes under "Security". Before
+the first release candidate of a version, `make changelog-cut VERSION=X.Y.Z` moves "Unreleased" into the dated
+section of that version; a release tag (`vX.Y.Z` or `vX.Y.Z-rc.N`) is refused unless that section has an entry.
+Including the section in the GitHub release body awaits publication and pinning of the updated signing workflow;
+the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
+### Added
+
+- `secruna scan --upload` on an enrolled device signs the upload with the device key and sends it to Control; before, every upload failed with a warning. The key is read from the key store only when a scan upload is due. <!-- claim: CLM-device-scan-signing -->
+- On an enrolled device `secruna scan` sends its upload projection to Control after every run, without a flag, and prints `uploaded to <org> (<host>) as scn_…`. `--no-upload`, `--staged` and `secruna config set control.scan_upload off` turn it off; `--upload` sends the run in any case, and `--upload --no-upload` exits 2. An upload that fails keeps the scan's exit code (exit 3 with `--upload-required`) and is queued for the next `secruna sync`. A device that is not enrolled still contacts no host. <!-- claim: CLM-scan-enrolled-upload -->
+- On an enrolled device `secruna guard hook` decides with the organisation and team documents of the held policy bundle, in the mode of the device's rollout stage; before, it used the local layers only. The hook denies a call that matches an organisation deny rule of the held bundle while Control is unreachable. `secruna sync` verifies the retained envelopes before it records their payload digests for the hook, then compiles the effective policy for recorded repository contexts. An unstaged bundle yields no policy, and a cache miss refuses missing or corrupt staged documents. <!-- claim: CLM-hook-held-org --> <!-- claim: CLM-held-sync-stage --> <!-- claim: CLM-held-cache-refusal -->
+- `secruna status [--format table|json]` (schema `secruna.status/v1`) shows the enrolment (organisation, user, device, Control host, method), the sync timer, last sync and bundle version, the scan upload mode and its source (`on (default)`, `off (your setting)`, `enforced by your organisation`, `on (managed by your IT department)`), the last scan upload, the queued ones and the event upload position; on a device that is not enrolled it prints `not enrolled`. `secruna guard doctor` prints the same block under its Control check, and the device-state report gains the optional members `scan_upload` and `enrolment`.
+
 ### Security
 
-- No security-relevant change since 0.1.4.
+- An enrolled device honours the organisation settings `settings.scan_upload` and `settings.guard_required` of its signed membership. With `enforced`, `secruna scan --no-upload` and a change of `control.scan_upload` exit 2 with `uploads are enforced by your organisation <org>` (a scan run with the refused flag still sends its result), and a stored `off` is ignored with a warning until the organisation returns to `user_choice`. With `guard_required`, `secruna guard remove` (user and project scope) and `secruna guard pause` exit 2 with `Guard is required by your organisation <org>` and change no file, and the login wizard installs Guard for every detected client without asking when a verified membership is already held. `secruna status` and `secruna guard doctor` show `enforced by your organisation`. The settings are read only from the held membership after its signature is checked again; a held membership that cannot be verified enforces nothing and refuses these opt-outs and `secruna config` until `secruna sync` has fetched one that verifies. Limit: a person with administrator rights on the machine can still remove Secruna or its files; Control then sees the device go silent.
+- Membership schema and bundle types include optional `settings.scan_upload` and `settings.guard_required`, preserving explicit false values when building signed payloads.
+
+- When the organisation sets `policy.max_age_hours` in the membership document and the last successful membership fetch is older than that, `secruna guard hook` blocks unattended sessions in enforce mode with rule `builtin/policy-stale`. Observe mode records a would-block result, preserving an existing policy block. Interactive native-prompt and local-grant refusal messages carry a stale-policy note; approver waiting messages do not yet include it. A recorded membership that cannot be read, or a missing or future fetch time under a limit, counts as stale; a verified membership without the setting has no limit.
+- Linux device keys use Secret Service over D-Bus. An unavailable service selects the file fallback. A reachable key service that refuses access returns an error and the file is neither written nor read. `SECRUNA_KEY_STORAGE=file` continues to force file storage. <!-- claim: CLM-linux-secret-service -->
 
 ## [0.1.4] - 2026-12-14
 

@@ -91,3 +91,22 @@ func TestSchemasRefuseUnknownMembers(t *testing.T) {
 		t.Errorf("BuildBundle with an unknown mode: %v, want ErrInvalid", err)
 	}
 }
+
+func TestEnforcementSettingsRoundTrip(t *testing.T) {
+	roundTrip(t, "membership-v1", readFile(t, "testdata/membership-enforced.json"), BuildMembership)
+	for _, settings := range []string{`"scan_upload":"user_choice","guard_required":false,`, `"scan_upload":"enforced","guard_required":true,`, ``} {
+		raw := bytes.Replace(readFile(t, examplesDir+"membership.json"), []byte(`"settings": {`), []byte(`"settings": {`+settings), 1)
+		var m Membership
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		out, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(generic(t, out), generic(t, raw)) {
+			t.Errorf("settings lost in round trip: %s", settings)
+		}
+		roundTrip(t, "membership-v1", raw, BuildMembership)
+	}
+}

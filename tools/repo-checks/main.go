@@ -14,10 +14,12 @@ import (
 
 	"github.com/secruna/secruna/tools/repo-checks/boundary"
 	"github.com/secruna/secruna/tools/repo-checks/changeguard"
+	"github.com/secruna/secruna/tools/repo-checks/changelog"
 	"github.com/secruna/secruna/tools/repo-checks/claims"
 	"github.com/secruna/secruna/tools/repo-checks/commitmsg"
 	"github.com/secruna/secruna/tools/repo-checks/deps"
 	"github.com/secruna/secruna/tools/repo-checks/egress"
+	"github.com/secruna/secruna/tools/repo-checks/frameworks"
 	"github.com/secruna/secruna/tools/repo-checks/fuzzlist"
 	"github.com/secruna/secruna/tools/repo-checks/headers"
 	"github.com/secruna/secruna/tools/repo-checks/kit"
@@ -73,7 +75,9 @@ func checks() map[string]check {
 		"tag-verify":        tagverify.Main,
 		"claims":            claims.Main,
 		"fuzzlist":          fuzzlist.Main,
+		"frameworks":        frameworks.Main,
 		"boundary":          boundary.Main,
+		"changelog":         changelog.Main,
 	}
 }
 

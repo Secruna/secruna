@@ -23,9 +23,21 @@ import (
 func newConfig(ctx context.Context, stdout, stderr io.Writer, code *int) *cobra.Command {
 	return newConfigWithStore(ctx, stdout, stderr, code, func() (config.Store, error) {
 		home, err := guardHome(tty.System(nil, nil).Getenv)
-		return config.Store{Path: filepath.Join(home, "config.yaml")}, err
+		if err != nil {
+			return config.Store{}, err
+		}
+		// The organisation's lock comes from the verified membership (FR-4.21); settings that cannot be verified
+		// refuse the command.
+		e := readEnforcement(ctx, home)
+		if e.Unverified {
+			return config.Store{}, errSettingsUnverified
+		}
+		return config.Store{Path: filepath.Join(home, "config.yaml"), Locks: e.locks()}, nil
 	})
 }
+
+// errSettingsUnverified: the organisation's settings of this device cannot be read from a verified membership.
+var errSettingsUnverified = errors.New(settingsUnverified)
 
 func newConfigWithStore(ctx context.Context, stdout, stderr io.Writer, code *int, store func() (config.Store, error)) *cobra.Command {
 	var keys []string
@@ -50,6 +62,10 @@ func newConfigWithStore(ctx context.Context, stdout, stderr io.Writer, code *int
 	// run runs op on the store of this device and sets the exit code from its error.
 	run := func(op func(config.Store) (string, error)) {
 		s, err := store()
+		if errors.Is(err, errSettingsUnverified) {
+			*code = say(stderr, ExitInternal, "secruna config: %v.", err)
+			return
+		}
 		if err != nil {
 			*code = say(stderr, ExitInternal, "secruna config: the Secruna home directory cannot be found.")
 			return
@@ -57,6 +73,8 @@ func newConfigWithStore(ctx context.Context, stdout, stderr io.Writer, code *int
 		out, err := op(s)
 		var locked *config.LockedError
 		switch {
+		case errors.As(err, &locked) && locked.Key == "control.scan_upload" && locked.Source == config.SourceOrganisation && locked.By != "":
+			*code = say(stderr, ExitUsage, "secruna config: uploads are enforced by your organisation %s; control.scan_upload cannot be changed here. %s", printable(locked.By), enforcementLimit)
 		case errors.Is(err, config.ErrUnknownKey), errors.Is(err, config.ErrInvalidValue), errors.As(err, &locked):
 			*code = say(stderr, ExitUsage, "secruna %v", err)
 		case err != nil:

@@ -1,0 +1,4 @@
+variables:
+  - name: region
+    value: westeurope
+  - group: acme-deploy

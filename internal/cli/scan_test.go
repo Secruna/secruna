@@ -835,7 +835,8 @@ func TestScanUploadFlags(t *testing.T) {
 		warning  string
 	}{
 		{"upload without enrolment", "", []string{"--upload"}, 2, false, "enrolled device"},
-		{"upload-required without upload", "valid", []string{"--upload-required"}, 2, false, "needs --upload"},
+		{"upload-required implies upload", "valid", []string{"--upload-required"}, 3, true, "not uploaded"},
+		{"upload and no-upload", "valid", []string{"--upload", "--no-upload"}, 2, false, "exclude each other"},
 		{"upload fails, scan code kept", "valid", []string{"--upload"}, 0, true, "not uploaded"},
 		{"upload fails, required", "valid", []string{"--upload", "--upload-required"}, 3, true, "not uploaded"},
 		{"unreadable enrolment, required", "unreadable", []string{"--upload", "--upload-required"}, 3, true, "not uploaded"},

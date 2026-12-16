@@ -1,0 +1,4 @@
+jobs:
+  - job: lint
+    steps:
+      - script: make lint

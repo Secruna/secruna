@@ -287,7 +287,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		return failure(FailurePolicyInvalid)
 	}
 	cache := runtimecache.Cache{
-		Home: inv.Home, Version: in.version, Builtin: builtin, Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Now: now,
+		Home: inv.Home, Version: in.version, Builtin: builtin, Engine: engine(), Now: now,
 		Emit: func(ctx context.Context, e runtimecache.ErrorEvent) error {
 			rec, err := event.NewError(envelope(), schema.EventError{Code: e.Code})
 			if err != nil {
@@ -353,6 +353,13 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	if err := loaded.Policy.Bind(policy.Sets{Builtin: scopes, Paths: paths, WorkspaceRoots: a.WorkspaceRoots}); err != nil {
 		return failure("policy_invalid")
 	}
+	// Membership and fetch-state reads belong to policy loading, outside the evaluation budget.
+	staleHours := 0
+	if p.handling != handleLog {
+		if age := state.ReadPolicyAge(ctx, inv.Home, stamp); age.Stale() {
+			staleHours = age.LimitHours
+		}
+	}
 	steps.mark(6)
 	if first != nil {
 		s := classifyAction(first, paths, scopes)
@@ -381,6 +388,9 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 			select {} // the watchdog answers
 		}
 		d := loaded.Policy.Evaluate(subject)
+		if staleHours > 0 {
+			d = staleDecision(d, session.Mode != ModeInteractive, loaded.Policy.PolicyMode == policy.ModeObserve)
+		}
 		d.AgentHint = decidingHint(loaded.Policy, d.RuleID) // secruna.decision/v1 carries the hint (guard-runtime §3.2)
 		steps.mark(8)
 		return d
@@ -389,6 +399,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	resolve := func(d schema.Decision) Result {
 		r := Resolver{Grants: localGrants{home: inv.Home, now: now}, NativePrompt: askingRows(DefaultNativePrompt(), p.resolveClient, p.resolveEvent)}
 		req := Request{Decision: d.Decision, Mode: d.Mode, Route: d.Route, RuleID: d.RuleID, Reason: d.Reason, AgentHint: d.AgentHint, ActionFingerprint: d.ActionFingerprint, SessionMode: d.SessionMode, SkipNativePrompt: d.SkipNativePrompt, UnattendedTransform: d.UnattendedTransform, Client: p.resolveClient, Surface: "cli", ClientVersion: a.ClientVersion, Event: p.resolveEvent, PermissionMode: p.permissionMode, EventID: newID(), Paused: paused}
+		req.StaleHours = staleHours
 		approverRoute(ctx, &r, &req, d, inv.Home, in, stamp)
 		if req.Enrolled {
 			req.Bind = Binder(a, in.env)
@@ -396,7 +407,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		if in.resolving != nil {
 			in.resolving(req)
 		}
-		res := r.Resolve(ctx, req)
+		res := staleResult(r.Secrets, d, r.Resolve(ctx, req), staleHours)
 		steps.mark(9)
 		return res
 	}
