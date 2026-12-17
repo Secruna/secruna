@@ -1,0 +1,3 @@
+[
+  {"rule_id": "SCN-632", "severity": "high", "confidence": "low", "scope": "project", "location": {"path": "azure-pipelines.yml", "start_line": 10}, "evidence": {"file": "azure-pipelines.yml", "job": "review", "triggers": ["PullRequest", "Manual"], "fetch_command": "git clone --branch ${{ parameters.sourceBranch }} https://dev.example.com/acme/app/_git/app work", "ref_expression": "${{ parameters.sourceBranch }}", "ref_source": "parameter", "checkout_dir": null, "agent": "codex", "webhook_sender": "not_assessed"}}
+]

@@ -1,0 +1,10 @@
+# Draft fixture: rests on Azure Pipelines facts not yet verified against the vendor documentation.
+variables:
+  - group: acme-ai
+jobs:
+  - job: tools
+    steps:
+      - script: npm install -g @anthropic-ai/claude-code@1.0.0
+      - script: claude --version
+        env:
+          ANTHROPIC_API_KEY: $(ANTHROPIC_API_KEY)

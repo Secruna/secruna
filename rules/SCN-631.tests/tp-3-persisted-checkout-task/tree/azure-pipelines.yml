@@ -1,0 +1,12 @@
+# Draft fixture: rests on Azure Pipelines facts not yet verified against the vendor documentation.
+jobs:
+  - job: docs
+    steps:
+      - checkout: self
+        persistCredentials: true
+      - task: Bash@3
+        inputs:
+          targetType: inline
+          script: gemini -p "Update the documentation for the changed files."
+        env:
+          GEMINI_API_KEY: $(acmeGeminiKey)

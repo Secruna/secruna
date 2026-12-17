@@ -1,0 +1,15 @@
+# Draft fixture: rests on Azure Pipelines facts not yet verified against the vendor documentation.
+trigger: none
+parameters:
+  - name: sourceBranch
+    type: string
+    default: main
+jobs:
+  - job: review
+    steps:
+      - bash: |
+          git clone --branch ${{ parameters.sourceBranch }} https://dev.example.com/acme/app/_git/app work
+          cd work
+          codex exec "Review this branch and list risky edits."
+        env:
+          OPENAI_API_KEY: $(OPENAI_API_KEY)

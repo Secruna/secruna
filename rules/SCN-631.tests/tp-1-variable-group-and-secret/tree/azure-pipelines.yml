@@ -1,0 +1,16 @@
+# Draft fixture: rests on Azure Pipelines facts not yet verified against the vendor documentation.
+trigger: [main]
+pr: [main]
+variables:
+  - group: acme-ai
+  - name: reviewDepth
+    value: short
+jobs:
+  - job: review
+    steps:
+      - script: npm install -g @anthropic-ai/claude-code@1.0.0
+      - script: claude -p "Review the changes on this branch and list risky edits."
+        env:
+          ANTHROPIC_API_KEY: $(ANTHROPIC_API_KEY)
+          DEPLOY_KEY: $(acmeDeployKey)
+          DEPTH: $(reviewDepth)

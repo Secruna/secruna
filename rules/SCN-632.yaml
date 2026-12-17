@@ -1,0 +1,71 @@
+schema: secruna.rule/v1
+id: SCN-632
+version: 1
+title: Pull-request code fetched before the agent runs in a run it does not configure
+target: azure-pipelines
+priority: should
+release: scan-0.2
+# Draft: the platform facts it rests on are not yet verified against the
+# vendor documentation; runs only with --experimental.
+status: experimental
+asi: [ASI01, ASI05]
+tags: [azure-pipelines, taint]
+confidence: low
+severity:
+  default: high
+  cases:
+    - id: webhook
+      when: { evidence: /ref_source, equals: webhook }
+      severity: critical
+      note: "The ref comes from the body of a webhook: its sender chooses the code that the agent loads, and who that is is not in the file."
+requires:
+  inputs: [local_filesystem]
+description:
+  checks: >-
+    A job that a push, schedule, manual or resource trigger reaches runs a git fetch, checkout, switch, reset,
+    pull or clone of refs/pull/, a contributor-controlled variable, a runtime or webhook parameter or a
+    queue-time variable, into the directory in which a later agent CLI of the same job starts.
+  rationale: >-
+    These runs use a member's pipeline file, so the fetched files (agent settings, AGENTS.md, scripts) are the
+    contributor's input while the job holds the pipeline's secrets. Pull-request-only jobs are SCN-631's.
+  false_positives: >-
+    A runtime parameter whose values list allows no pull-request ref; a step's workingDirectory is not read.
+remediation: >-
+  Start the agent in a checkout of the protected branch. If it must read the pull request's files, fetch them
+  into a separate directory, pass that directory as data, and map no secret and no job token into that job.
+references:
+  - title: "Microsoft: Securing CI/CD in an agentic world (Claude Code GitHub Action)"
+    url: https://www.microsoft.com/en-us/security/blog/2026/06/05/securing-ci-cd-in-agentic-world-claude-code-github-action-case/
+    kind: incident
+  - title: "Azure Pipelines: predefined variables"
+    url: https://learn.microsoft.com/en-us/azure/devops/pipelines/build/variables
+    kind: vendor
+  - title: "Azure Pipelines: runtime parameters"
+    url: https://learn.microsoft.com/en-us/azure/devops/pipelines/process/runtime-parameters
+    kind: vendor
+match:
+  detector: azure_untrusted_fetch
+  params:
+    agent_clis: gha_agent_clis
+report:
+  message: "Job \"{{job}}\" of {{file}} fetches pull-request code ({{ref_source}}) into the directory of the agent {{agent}} before it runs."
+  location: detector
+  evidence:
+    file: { from: "detector", description: "pipeline file path", upload: true }
+    job: { from: "detector", upload: true }
+    triggers: { from: "detector", upload: true }
+    fetch_command: { from: "detector", fn: redact, max_length: 200 }
+    ref_expression: { from: "detector", fn: redact, max_length: 200 }
+    ref_source: { from: "detector", upload: true }
+    checkout_dir: { from: "detector" }
+    agent: { from: "detector", upload: true }
+    webhook_sender: { from: "detector" }
+  fingerprint:
+    discriminator: "{{job}}|{{agent}}"
+tests:
+  - { case: tp-1-pull-ref-schedule, kind: true_positive, description: "scheduled run fetches a refs/pull/ ref and checks it out in one step, claude -p in the next" }
+  - { case: tp-2-runtime-parameter-clone, kind: true_positive, description: "a runtime parameter's branch is cloned into work/ and codex exec started there in the same step" }
+  - { case: tp-3-webhook-ref, kind: true_positive, description: "the ref is read from a webhook parameter, fetched and checked out before claude -p: critical" }
+  - { case: tn-1-separate-directory, kind: true_negative, description: "the parameter's branch is cloned into pr-src/, the agent runs in the checkout directory" }
+  - { case: tn-2-agent-before-fetch, kind: true_negative, description: "the agent runs before the pull-request ref is fetched" }
+  - { case: tn-3-pull-request-only-job, kind: true_negative, description: "the job runs only in pull-request runs, whose author already controls every file" }

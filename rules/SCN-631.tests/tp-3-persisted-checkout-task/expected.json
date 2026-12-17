@@ -1,0 +1,3 @@
+[
+  {"rule_id": "SCN-631", "severity": "critical", "confidence": "low", "scope": "project", "location": {"path": "azure-pipelines.yml", "start_line": 7}, "evidence": {"file": "azure-pipelines.yml", "job": "docs", "agent": "gemini", "pr_trigger": "absent", "webhooks": [], "variable_groups": [], "env_secrets": ["GEMINI_API_KEY"], "token_to_agent": "not_assessed", "repository_host": "not_assessed", "fork_settings": "not_assessed", "branch_policy": "not_assessed", "webhook_sender": "not_assessed"}}
+]

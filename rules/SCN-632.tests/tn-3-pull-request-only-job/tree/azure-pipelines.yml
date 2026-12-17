@@ -1,0 +1,12 @@
+# Draft fixture: rests on Azure Pipelines facts not yet verified against the vendor documentation.
+trigger:
+  branches:
+    include: [main]
+jobs:
+  - job: pr_review
+    condition: eq(variables['Build.Reason'], 'PullRequest')
+    steps:
+      - script: git fetch origin $(System.PullRequest.SourceBranch) && git checkout FETCH_HEAD
+      - script: claude -p "Review the change and list risky edits."
+        env:
+          ANTHROPIC_API_KEY: $(ANTHROPIC_API_KEY)

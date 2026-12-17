@@ -20,6 +20,7 @@ import (
 	"github.com/secruna/secruna/internal/scan/engine"
 	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/parse"
+	"github.com/secruna/secruna/internal/scan/parse/ciazure"
 	"github.com/secruna/secruna/internal/scan/parse/cibitbucket"
 	"github.com/secruna/secruna/internal/scan/parse/cicircleci"
 	"github.com/secruna/secruna/internal/scan/parse/cigitlab"
@@ -73,10 +74,10 @@ func scanUnits(ctx context.Context, work string, cfg caseConfig) ([]caseUnit, er
 		}
 		idx := gitindex.Load(ctx, u.Root)
 		var rows []discover.Row
-		// The engine does not read Bitbucket Pipelines, GitLab CI or
-		// CircleCI files yet; the harness does, so that the draft rules over
-		// them can be tested.
-		for _, r := range slices.Concat(discover.Table(), discover.BitbucketCIRows(), discover.GitLabCIRows(), discover.CircleCIRows()) {
+		// The engine does not read Azure Pipelines, Bitbucket Pipelines,
+		// GitLab CI or CircleCI files yet; the harness does, so that the
+		// draft rules over them can be tested.
+		for _, r := range slices.Concat(discover.Table(), discover.CIAzureRows(), discover.BitbucketCIRows(), discover.GitLabCIRows(), discover.CircleCIRows()) {
 			if r.Base == discover.BaseRepo {
 				rows = append(rows, r)
 			}
@@ -378,6 +379,9 @@ func modelUnit(ctx context.Context, ui parse.UnitInput, files []candidate, works
 		fi := in.file
 		if fi.Parsed && slices.Contains(in.kinds, parse.KindWorkflow) {
 			add(parse.ModelWorkflowSteps(ctx, ui, fi, parse.StepInput{ReadFile: read}))
+		}
+		if fi.Parsed && fi.Client == discover.ClientAzurePipelines {
+			add(ciazure.Model(ctx, ui, fi, nil)) // local templates are not read: not assessed
 		}
 		if fi.Parsed && fi.Client == cibitbucket.Client {
 			add(cibitbucket.Parse(ctx, cibitbucket.Input{Unit: ui.ID, Path: fi.Path, Data: fi.Data}))
