@@ -144,9 +144,23 @@ func TestSystemScopeUnsafeDirectory(t *testing.T) {
 			if err := os.Chmod(dir, tc.mode); err != nil {
 				t.Fatal(err)
 			}
+			info, err := os.Stat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm() != tc.mode {
+				t.Fatalf("directory mode = %04o; want %04o", info.Mode().Perm(), tc.mode)
+			}
+			if tc.owner == nil {
+				uid, ok := fileOwner(info)
+				if !ok || uid != os.Geteuid() {
+					t.Fatalf("directory owner = %d, known = %t; want effective uid %d", uid, ok, os.Geteuid())
+				}
+				t.Logf("real directory owner=%d mode=%04o", uid, info.Mode().Perm())
+			}
 			sys, opt := s.options(t, 0, nil)
 			opt.owner = tc.owner
-			_, err := System(context.Background(), sys, opt, []InstallPlan{plan})
+			_, err = System(context.Background(), sys, opt, []InstallPlan{plan})
 			if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), dir) {
 				t.Fatalf("System error = %v, want a refusal naming %s", err, dir)
 			}
