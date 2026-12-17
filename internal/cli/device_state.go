@@ -22,6 +22,43 @@ import (
 	"github.com/secruna/secruna/internal/platform/schedule"
 )
 
+// maxExecutableBytes bounds the binary hashed for a device-state report.
+const maxExecutableBytes = 128 << 20
+
+// executableDigest hashes the running binary for a device-state report. Package
+// managers put a relative symlink on PATH whose target lies in another directory
+// (bin/secruna -> ../Caskroom/...), so the link is resolved first and the file is
+// opened beneath the target's own directory. Absent, dangling, non-regular or
+// oversized files are refused; the error never carries the path.
+func executableDigest(binary string) (string, error) {
+	if binary == "" {
+		return "", errors.New("executable unavailable")
+	}
+	target, err := filepath.EvalSymlinks(binary)
+	if err != nil {
+		return "", errors.New("executable unavailable")
+	}
+	root, err := os.OpenRoot(filepath.Dir(target))
+	if err != nil {
+		return "", errors.New("executable directory unavailable")
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.Open(filepath.Base(target))
+	if err != nil {
+		return "", errors.New("executable unavailable")
+	}
+	defer func() { _ = f.Close() }()
+	if info, statErr := f.Stat(); statErr != nil || !info.Mode().IsRegular() {
+		return "", errors.New("executable is not a regular file")
+	}
+	hash := sha256.New()
+	n, err := io.Copy(hash, io.LimitReader(f, maxExecutableBytes+1))
+	if err != nil || n > maxExecutableBytes {
+		return "", errors.New("executable unreadable or oversized")
+	}
+	return "sha256:" + hex.EncodeToString(hash.Sum(nil)), nil
+}
+
 func logoutState(ctx context.Context, home string, b Build, d controlclient.Device) (controlclient.DeviceState, error) {
 	binary, err := os.Executable()
 	if err != nil {
@@ -46,19 +83,7 @@ func logoutStateWith(ctx context.Context, home string, b Build, d controlclient.
 	if status.Policy.LastError != nil {
 		return state, errors.New("local policy unavailable")
 	}
-	binary := cfg.binary
-	root, err := os.OpenRoot(filepath.Dir(binary))
-	if err != nil {
-		return state, err
-	}
-	defer func() { _ = root.Close() }()
-	f, err := root.Open(filepath.Base(binary))
-	if err != nil {
-		return state, err
-	}
-	h := sha256.New()
-	_, err = io.Copy(h, io.LimitReader(f, 128<<20))
-	_ = f.Close()
+	digest, err := executableDigest(cfg.binary)
 	if err != nil {
 		return state, err
 	}
@@ -68,7 +93,7 @@ func logoutStateWith(ctx context.Context, home string, b Build, d controlclient.
 	state.DeviceLabel = d.Label
 	state.OS = runtime.GOOS
 	state.Arch = runtime.GOARCH
-	state.Binary.SHA256 = "sha256:" + hex.EncodeToString(h.Sum(nil))
+	state.Binary.SHA256 = digest
 	state.Binary.InstallChannel = "unknown"
 	state.SyncTimer = schedule.Status(ctx, cfg.schedule, d.SyncTimer)
 	state.Policy.PolicyHash = status.Policy.PolicyHash

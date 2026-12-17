@@ -8,9 +8,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -217,25 +215,14 @@ func syncDeviceState(ctx context.Context, home, version string, now func() time.
 	if err != nil {
 		return report, err
 	}
-	root, err := os.OpenRoot(filepath.Dir(binary))
+	digest, err := executableDigest(binary)
 	if err != nil {
-		return report, errors.New("sync: executable directory unavailable")
-	}
-	defer func() { _ = root.Close() }()
-	f, err := root.Open(filepath.Base(binary))
-	if err != nil {
-		return report, errors.New("sync: executable unavailable")
-	}
-	hash := sha256.New()
-	n, readErr := io.Copy(hash, io.LimitReader(f, (128<<20)+1))
-	closeErr := f.Close()
-	if readErr != nil || closeErr != nil || n > 128<<20 {
-		return report, errors.New("sync: executable unreadable or oversized")
+		return report, fmt.Errorf("sync: %w", err)
 	}
 	report.Schema, report.ReportedAt = "secruna.device-state/v1", now().UTC().Format(time.RFC3339Nano)
 	report.SecrunaVersion, report.DeviceLabel = version, device.Label
 	report.OS, report.Arch, report.SyncTimer = runtime.GOOS, runtime.GOARCH, deviceTimer(ctx, home)
-	report.Binary.SHA256, report.Binary.InstallChannel = "sha256:"+hex.EncodeToString(hash.Sum(nil)), "unknown"
+	report.Binary.SHA256, report.Binary.InstallChannel = digest, "unknown"
 	report.Policy.PolicyHash = cmp.Or(status.Policy.PolicyHash, selfprotect.EmptyDigest)
 	report.Policy.BundleVersion, report.Policy.BundleFetchedAt = status.Policy.BundleVersion, status.Policy.BundleFetchedAt
 	report.Policy.MembershipValidUntil = status.Policy.MembershipValidUntil
