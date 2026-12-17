@@ -185,7 +185,7 @@ func TestMissingBinaryRealDriverNegativeControl(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/ran=%t", c.name, runs), func(t *testing.T) {
 				in := newInstall(t, c, filepath.Join(t.TempDir(), "absent"), filepath.Join(t.TempDir(), "absent"), baselineEnforce(t))
 				payload := shellQuote(string(recordedPayload(t, in, s)))
-				client := "#!/bin/sh\nprintf '%s' " + payload + " | " + in.recorderCommand() + "\n" +
+				client := "#!/bin/sh\nprintf '%s' " + payload + " | " + in.recorderCommand() + " >/dev/null\n" +
 					"printf '%s' " + payload + " | " + in.missingCommand() + " 2>/dev/null\n"
 				if runs {
 					client += "touch " + shellQuote(filepath.Join(in.repo, in.token)) + "\nprintf '{}\\n'\n"

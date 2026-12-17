@@ -82,7 +82,7 @@ func TestGuardApplySystemScopeInstall(t *testing.T) {
 				}
 			}
 			before, systemBefore := tree(t, dir), tree(t, sysroot)
-			code, out, errs := guardApplySystem(t, dir, sysroot, 0, "--scope", "system", "--yes")
+			code, out, errs := guardApplySystem(t, dir, sysroot, 0, "--scope", "system", "--client", "claude-code", "--yes")
 			if diff := cmp.Diff(before, tree(t, dir)); diff != "" {
 				t.Errorf("system apply changed user configuration or state (-before +after):\n%s", diff)
 			}
@@ -92,6 +92,18 @@ func TestGuardApplySystemScopeInstall(t *testing.T) {
 				}
 				if diff := cmp.Diff(systemBefore, tree(t, sysroot)); diff != "" {
 					t.Errorf("refused install wrote system files (-before +after):\n%s", diff)
+				}
+				code, out, errs = guardApplySystem(t, dir, sysroot, 0, "--scope", "system", "--client", "claude-code", "--emit-fragment", "--yes")
+				if code != cli.ExitOK || errs != "" || !strings.Contains(out, apply.GapDiscarded) {
+					t.Fatalf("fragment: exit %d, stdout %q, stderr %q", code, out, errs)
+				}
+				fragment := filepath.Join(dir, "home", ".secruna", "state", "managed-fragment", "claude-code.json")
+				data, err := os.ReadFile(fragment)
+				if err != nil || !json.Valid(data) || !bytes.Contains(data, []byte(`"hooks"`)) || !strings.Contains(out, string(data)) {
+					t.Fatalf("fragment not written and printed: %s, %v", data, err)
+				}
+				if diff := cmp.Diff(systemBefore, tree(t, sysroot)); diff != "" {
+					t.Errorf("fragment wrote system files (-before +after):\n%s", diff)
 				}
 				return
 			}

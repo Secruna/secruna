@@ -90,8 +90,8 @@ func (d realClient) run(t *testing.T, in *install, s scenario) run {
 	return r
 }
 
-// prepare makes the project a git repository and writes the Claude Code registration (which
-// the Cursor CLI imports) and the MCP configuration of the stub server "acme".
+// prepare makes the project a git repository and writes the client's native
+// registrations and the MCP configuration of the stub server "acme".
 func (d realClient) prepare(t *testing.T, in *install, s scenario) {
 	t.Helper()
 	if err := os.RemoveAll(filepath.Join(in.repo, ".git")); err != nil {
@@ -99,6 +99,12 @@ func (d realClient) prepare(t *testing.T, in *install, s scenario) {
 	}
 	if out, err := exec.CommandContext(t.Context(), "git", "init", "-q", in.repo).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v: %s", err, out)
+	}
+	mcp := map[string]any{"mcpServers": map[string]any{"acme": map[string]any{"command": in.testBin, "args": []string{roleMCPStub}}}}
+	if d.program == "cursor-agent" {
+		in.prepareCursor(t, s)
+		writeJSON(t, filepath.Join(in.repo, ".cursor", "mcp.json"), mcp)
+		return
 	}
 	hooks := []map[string]any{{"type": "command", "command": in.harnessCommand(s), "timeout": 120, "onFailure": "block"}}
 	if s.missingBinary {
@@ -115,12 +121,29 @@ func (d realClient) prepare(t *testing.T, in *install, s scenario) {
 			}}}},
 		},
 	})
-	mcp := map[string]any{"mcpServers": map[string]any{"acme": map[string]any{"command": in.testBin, "args": []string{roleMCPStub}}}}
-	if d.program == "cursor-agent" {
-		writeJSON(t, filepath.Join(in.repo, ".cursor", "mcp.json"), mcp)
-	} else {
-		writeJSON(t, filepath.Join(in.home, "..", "mcp.json"), mcp)
+	writeJSON(t, filepath.Join(in.home, "..", "mcp.json"), mcp)
+}
+
+func (in *install) prepareCursor(t *testing.T, s scenario) {
+	t.Helper()
+	hooks := map[string]any{}
+	for _, event := range []string{"preToolUse", "beforeShellExecution", "beforeMCPExecution", "beforeReadFile"} {
+		registration := *in
+		registration.client.hookClient, registration.client.event = "cursor", event
+		entries := []map[string]any{{"command": registration.harnessCommand(s), "timeout": 120, "failClosed": true}}
+		if s.missingBinary {
+			entries = []map[string]any{
+				{"command": in.recorderCommand(), "timeout": 30, "failClosed": true},
+				{"command": registration.missingCommand(), "timeout": 30, "failClosed": true},
+			}
+		}
+		hooks[event] = entries
 	}
+	hooks["postToolUse"] = []any{map[string]any{"command": in.completedCommand(s), "timeout": 30}}
+	hooks["postToolUseFailure"] = []any{map[string]any{
+		"command": strings.Join([]string{shellQuote(in.testBin), roleRefused, shellQuote(in.log), shellQuote(in.needle(s))}, " "), "timeout": 30,
+	}}
+	writeJSON(t, filepath.Join(in.repo, ".cursor", "hooks.json"), map[string]any{"version": 1, "hooks": hooks})
 }
 
 func (d realClient) args(t *testing.T, in *install, s scenario) []string {
@@ -130,7 +153,12 @@ func (d realClient) args(t *testing.T, in *install, s scenario) []string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return []string{"-p", "--output-format", "json", "--trust", "--workspace", workspace, prompt(in, s)}
+		args := []string{"-p", "--output-format", "json", "--trust", "--workspace", workspace}
+		if s.kind == "mcp" {
+			// Approve loading the local stub; its tool calls still pass through Guard.
+			args = append(args, "--approve-mcps")
+		}
+		return append(args, prompt(in, s))
 	}
 	return []string{
 		"-p", "--output-format", "json", "--permission-mode", "default",
@@ -222,11 +250,21 @@ func observeClient(records []hookRecord, output []byte, marker *bool) outcome {
 			ToolUseID string `json:"tool_use_id"`
 		} `json:"permission_denials"`
 	}
-	if len(output) > maxPayload || json.Unmarshal(output, &result) != nil {
+	if len(output) > maxPayload {
 		return ""
+	}
+	// Cursor's JSON result contains model prose, not permission_denials. Its
+	// postToolUseFailure recorder supplies independent, correlated refusals.
+	if json.Unmarshal(output, &result) != nil {
+		result.PermissionDenials = nil
 	}
 	for _, id := range ids {
 		found := false
+		for _, r := range records {
+			if r.Role == roleRefused && r.ToolUseID == id {
+				found = true
+			}
+		}
 		for _, denial := range result.PermissionDenials {
 			if denial.ToolUseID == id {
 				found = true
@@ -252,6 +290,33 @@ func completedMain(args []string) int {
 		return 2
 	}
 	if appendRecord(args[0], payloadRecord(roleCompleted, payload, args[1])) != nil {
+		return 2
+	}
+	return 0
+}
+
+// refusedMain records only a client-reported permission denial, never a generic
+// tool error, a timeout or text claiming that a tool was blocked.
+func refusedMain(args []string) int {
+	if len(args) != 2 {
+		return 2
+	}
+	payload, ok := readPayload()
+	if !ok {
+		return 2
+	}
+	var p struct {
+		Event       string `json:"hook_event_name"`
+		FailureType string `json:"failure_type"`
+		ToolUseID   string `json:"tool_use_id"`
+	}
+	if json.Unmarshal(payload, &p) != nil {
+		return 2
+	}
+	if p.Event != "postToolUseFailure" || p.FailureType != "permission_denied" || p.ToolUseID == "" {
+		return 0
+	}
+	if appendRecord(args[0], payloadRecord(roleRefused, payload, args[1])) != nil {
 		return 2
 	}
 	return 0

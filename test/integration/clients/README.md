@@ -18,7 +18,7 @@ and Codex, with the `baseline` template in enforce.
 | Client | Default run (`make check`) | With `-clients.real` (`.github/workflows/client-compat.yml`) |
 |---|---|---|
 | Claude Code | recorded payloads | real client: `claude -p` |
-| Cursor CLI | recorded payloads | real client: `cursor-agent -p`, imported Claude Code registration |
+| Cursor CLI | recorded payloads | real client: `cursor-agent -p`, native Cursor registration |
 | Codex | recorded payloads | recorded payloads (guard-runtime §22 row 6) |
 
 Codex stays on recorded payloads because every probed `codex exec` run (codex-cli 0.172.0) reported
@@ -50,11 +50,22 @@ Each row has one of three results:
 The default run (`make check`) fails on `FAIL` only and lists the `not assessed` rows in the summary. The run
 with `-clients.real` is the acceptance run: anything but `pass` fails it.
 
-For real runs, the driver records `PostToolUse` completions and reads the client's structured
-`permission_denials`, correlated by tool-use id. A completed call overrides a denial. Missing or
+For real runs, the driver records `PostToolUse` / `postToolUse` completions and reads Claude's structured
+`permission_denials` or Cursor's `postToolUseFailure` with `failure_type: permission_denied`,
+correlated by tool-use id. Generic failures and timeouts are not refusal evidence.
+A completed call overrides a denial. Missing or
 unrecognized client evidence is `not assessed`. A print-mode refusal is not evidence of a
 native prompt. Recorded runs exercise the hook's answers only. They cannot establish how a client
 behaves when the binary is missing, so that row is `not assessed`, including for Codex.
+
+Cursor uses `.cursor/hooks.json` with `failClosed: true`; imported Claude hooks discard
+`onFailure`. The MCP scenario passes `--approve-mcps` to load the local stub in print mode;
+Guard still decides its tool calls. The missing-binary recorder answers `permission: allow`
+so its own output cannot block the call before the missing hook is tested.
+Offline native-hook tests exercise `preToolUse` followed by each specific event, and retain
+the call's id from `preToolUse`. Specific-event-only runs without that id cannot pass the
+event-correlation check. Actual event delivery, MCP loading and missing-binary refusal still
+need a real run; a matching registration alone is not evidence that Cursor enforced it.
 
 Run with recorded payloads: `tools/go test -race -count=1 ./test/integration/clients/`.
 

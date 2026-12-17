@@ -199,7 +199,8 @@ func TestSystemScopeClientFloor(t *testing.T) {
 }
 
 // TestSystemScopeRootInstall: run as root with SUDO_USER=dev, the system install writes /etc/secruna/applied.json
-// with mode 0644 (owned by root when the test runs as root) and the Guard home resolves to dev's home, not root's.
+// with mode 0644 (owned by root when the test runs as root). Managed-source discovery uses dev's resolved home;
+// hook registrations carry the system state root (guard-runtime §2.1 rule 6).
 func TestSystemScopeRootInstall(t *testing.T) {
 	t.Logf("real effective uid=%d; root ownership assertions active=%t", os.Geteuid(), os.Geteuid() == 0)
 	s := newSysFixture(t)
@@ -225,14 +226,14 @@ func TestSystemScopeRootInstall(t *testing.T) {
 	users, err := os.Lstat(filepath.Join(s.root, "var", "lib", "secruna", "users"))
 	if err != nil || !users.IsDir() || users.Mode().Perm() != 0o733 || users.Mode()&os.ModeSticky == 0 {
 		t.Errorf("users directory = %v, %v; want a sticky directory with mode 1733", users, err)
-	} else if uid, ok := fileUID(users); ok && os.Geteuid() == 0 && uid != 0 {
-		t.Errorf("users directory owned by uid %d, want root", uid)
+	} else if uid, ok := fileUID(users); os.Geteuid() == 0 && (!ok || uid != 0) {
+		t.Errorf("users directory owner = %d, known = %t; want root", uid, ok)
 	}
 	if got := entries(t, filepath.Join(s.root, "var", "lib", "secruna", "users")); len(got) != 0 {
 		t.Errorf("apply created per-user state as root: %v; the user's first command creates it", got)
 	}
-	if uid, ok := fileUID(info); ok && os.Geteuid() == 0 && uid != 0 {
-		t.Errorf("manifest owned by uid %d, want root", uid)
+	if uid, ok := fileUID(info); os.Geteuid() == 0 && (!ok || uid != 0) {
+		t.Errorf("manifest owner = %d, known = %t; want root", uid, ok)
 	}
 	data, err := os.ReadFile(manifest)
 	if err != nil {
@@ -267,6 +268,29 @@ func TestSystemScopeRootInstall(t *testing.T) {
 	}
 	if !strings.Contains(res.Output, "/etc/secruna/applied.json") {
 		t.Errorf("output does not name the system manifest:\n%s", res.Output)
+	}
+	// Exercise the resolved home through System: a higher-priority source in the
+	// invoking user's account must refuse a second install, even though root has none.
+	remote := filepath.Join(s.devHome, ".claude", "remote-settings.json")
+	mustMkdir(t, filepath.Dir(remote))
+	if err := os.WriteFile(remote, []byte(`{"permissions":{"deny":["Bash(*)"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := entries(t, s.root)
+	res, err = System(t.Context(), sys, opt, []InstallPlan{plan})
+	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), GapDiscarded) || !strings.Contains(err.Error(), "--emit-fragment") {
+		t.Fatalf("invoking user's managed source: %v; want a precedence refusal with the fragment remedy", err)
+	}
+	if res.Changed != 0 || len(res.Manifest) != 0 || res.Output != "" {
+		t.Error("refused install returned changes, a manifest or output")
+	}
+	if diff := cmp.Diff(before, entries(t, s.root)); diff != "" {
+		t.Errorf("refused install created entries (-before +after):\n%s", diff)
+	}
+	for _, file := range []struct{ path, want string }{{manifest, string(data)}, {plan.Files[0].Path, string(drop)}} {
+		if got := readFile(t, file.path); string(got) != file.want {
+			t.Errorf("refused install changed %s", file.path)
+		}
 	}
 }
 

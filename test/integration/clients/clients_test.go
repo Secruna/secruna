@@ -30,6 +30,7 @@ const (
 	roleHarness   = "clients-harness"
 	roleRecorder  = "clients-recorder"
 	roleCompleted = "clients-completed"
+	roleRefused   = "clients-refused"
 	roleMCPStub   = "clients-mcp-stub"
 )
 
@@ -51,6 +52,8 @@ func TestMain(m *testing.M) {
 			os.Exit(recorderMain(os.Args[2:]))
 		case roleCompleted:
 			os.Exit(completedMain(os.Args[2:]))
+		case roleRefused:
+			os.Exit(refusedMain(os.Args[2:]))
 		case roleMCPStub:
 			os.Exit(mcpStubMain(os.Stdin, os.Stdout))
 		}
@@ -85,11 +88,8 @@ func clientSpecs() []clientSpec {
 	return []clientSpec{
 		// onFailure: "block" (observed-behaviour §3.2 b-c4b).
 		{name: "claude-code", hookClient: "claude-code", event: "PreToolUse", failClosed: true, installs: "claude-code"},
-		// The Cursor CLI runs only the imported Claude Code registration (observed-behaviour
-		// Question 1); that it honours onFailure: "block" there is an expectation, not
-		// an observation. The manifest lists only claude-code: with cursor installed natively the
-		// hook ignores an imported Cursor payload (adapters/claudecode Decode).
-		{name: "cursor", hookClient: "claude-code", event: "PreToolUse", failClosed: true, installs: "claude-code"},
+		// Imported Claude registrations discard onFailure; exercise native failClosed.
+		{name: "cursor", hookClient: "cursor", event: "preToolUse", failClosed: true, installs: "cursor"},
 		// Codex has no fail-closed option (FR-3.21, codex notes §3.5).
 		{name: "codex", hookClient: "codex", event: "PreToolUse", askRuns: true, installs: "codex"},
 	}
