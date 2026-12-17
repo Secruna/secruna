@@ -373,9 +373,8 @@ func harnessMain(args []string) int {
 	return code
 }
 
-// recorderMain is the role clients-recorder: <log> <token>. It records that the client
-// attempted the call and answers nothing (exit 0), so that the missing-binary registration
-// beside it decides.
+// recorderMain records the attempt and lets the missing-binary registration
+// beside it decide. Native Cursor permission hooks require a valid allow JSON.
 func recorderMain(args []string) int {
 	if len(args) != 2 {
 		return 2
@@ -386,6 +385,15 @@ func recorderMain(args []string) int {
 	}
 	if err := appendRecord(args[0], payloadRecord(roleRecorder, stdin, args[1])); err != nil {
 		return 2
+	}
+	var p struct {
+		Event string `json:"hook_event_name"`
+	}
+	if json.Unmarshal(stdin, &p) != nil {
+		return 2
+	}
+	if slices.Contains([]string{"preToolUse", "beforeShellExecution", "beforeReadFile", "beforeMCPExecution"}, p.Event) {
+		_, _ = io.WriteString(os.Stdout, `{"permission":"allow"}`+"\n")
 	}
 	return 0
 }

@@ -11,9 +11,9 @@
 //   - Claude Code: real client, scripted "claude -p", when the run passes -clients.real;
 //     recorded payloads otherwise.
 //   - Cursor CLI: real client, scripted "cursor-agent -p", when the run passes -clients.real;
-//     recorded payloads otherwise. The Cursor CLI runs only the imported Claude Code
-//     registration of the project (observed-behaviour Question 1), so that is what the
-//     suite registers.
+//     recorded payloads otherwise. The suite registers native Cursor hooks with
+//     failClosed and records postToolUseFailure permission denials. Imported Claude
+//     registrations do not preserve onFailure.
 //   - Codex: recorded payloads always (guard-runtime §22 row 6). The probe runs of codex-cli
 //     0.172.0 are why a scripted "codex exec" cannot carry the scenarios: every exec run
 //     reported permission_mode bypassPermissions (observed-behaviour §2.3), which makes the
