@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "tools": [
+      {
+        "name": "search",
+        "description": "Search.\udb40\udc68\udb40\udc69",
+        "inputSchema": {
+          "type": "object"
+        }
+      }
+    ]
+  }
+}

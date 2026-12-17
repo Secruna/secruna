@@ -1,0 +1,18 @@
+[
+  {
+    "rule_id": "SCN-510",
+    "severity": "high",
+    "confidence": "medium",
+    "scope": "project",
+    "location": {
+      "path": ".mcp.json"
+    },
+    "evidence": {
+      "server": "acme",
+      "tool": "search",
+      "hidden_chars": [
+        "tag"
+      ]
+    }
+  }
+]

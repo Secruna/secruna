@@ -20,6 +20,7 @@ import (
 	"github.com/secruna/secruna/internal/scan/engine"
 	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/parse"
+	"github.com/secruna/secruna/internal/scan/parse/ciazure"
 	"github.com/secruna/secruna/internal/scan/parse/cibitbucket"
 	"github.com/secruna/secruna/internal/scan/parse/cicircleci"
 	"github.com/secruna/secruna/internal/scan/parse/cigitlab"
@@ -73,10 +74,10 @@ func scanUnits(ctx context.Context, work string, cfg caseConfig) ([]caseUnit, er
 		}
 		idx := gitindex.Load(ctx, u.Root)
 		var rows []discover.Row
-		// The engine does not read Bitbucket Pipelines, GitLab CI or
-		// CircleCI files yet; the harness does, so that the draft rules over
-		// them can be tested.
-		for _, r := range slices.Concat(discover.Table(), discover.BitbucketCIRows(), discover.GitLabCIRows(), discover.CircleCIRows()) {
+		// The engine does not read Azure Pipelines, Bitbucket Pipelines,
+		// GitLab CI or CircleCI files yet; the harness does, so that the
+		// draft rules over them can be tested.
+		for _, r := range slices.Concat(discover.Table(), discover.CIAzureRows(), discover.BitbucketCIRows(), discover.GitLabCIRows(), discover.CircleCIRows()) {
 			if r.Base == discover.BaseRepo {
 				rows = append(rows, r)
 			}
@@ -125,7 +126,61 @@ func scanUnits(ctx context.Context, work string, cfg caseConfig) ([]caseUnit, er
 			out[i].facts.Inputs = append(out[i].facts.Inputs, "feed")
 		}
 	}
+	if err := addRecordedTools(work, out); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+// addRecordedTools appends the mcp_tool nodes of the recorded tools/list
+// responses work/introspect/<server>.json (rules.RecordedToolsList) to the
+// unit of the first mcp_server node named <server>, in unit order. A file
+// that is not <server>.json, a server the case does not define and a
+// response that is refused fail the case: a recorded listing is never
+// dropped silently.
+func addRecordedTools(work string, units []caseUnit) error {
+	dir := filepath.Join(work, treeIntrospect)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("introspect/: %w", err)
+	}
+	for _, e := range entries {
+		server, ok := strings.CutSuffix(e.Name(), ".json")
+		if !ok || !e.Type().IsRegular() {
+			return fmt.Errorf("introspect/%s: not a <server>.json file", e.Name())
+		}
+		data, err := readFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			return fmt.Errorf("introspect/%s: %w", e.Name(), err)
+		}
+		if err := attachTools(units, server, data); err != nil {
+			return fmt.Errorf("introspect/%s: %w", e.Name(), err)
+		}
+	}
+	return nil
+}
+
+// attachTools adds the tools of response to the unit of the first mcp_server
+// node named server.
+func attachTools(units []caseUnit, server string, response []byte) error {
+	for i := range units {
+		for _, n := range units[i].unit.Nodes {
+			name, _ := n.Root().Get("name")
+			if s, _ := name.Str(); n.Kind != parse.KindMCPServer || s != server {
+				continue
+			}
+			tools, err := rules.RecordedToolsList(n, response)
+			if err != nil {
+				return err
+			}
+			units[i].unit.Nodes = append(units[i].unit.Nodes, tools...)
+			return nil
+		}
+	}
+	return fmt.Errorf("the case defines no MCP server %q", server)
 }
 
 // applyClientVersions sets the version of each client node named in
@@ -324,6 +379,9 @@ func modelUnit(ctx context.Context, ui parse.UnitInput, files []candidate, works
 		fi := in.file
 		if fi.Parsed && slices.Contains(in.kinds, parse.KindWorkflow) {
 			add(parse.ModelWorkflowSteps(ctx, ui, fi, parse.StepInput{ReadFile: read}))
+		}
+		if fi.Parsed && fi.Client == discover.ClientAzurePipelines {
+			add(ciazure.Model(ctx, ui, fi, nil)) // local templates are not read: not assessed
 		}
 		if fi.Parsed && fi.Client == cibitbucket.Client {
 			add(cibitbucket.Parse(ctx, cibitbucket.Input{Unit: ui.ID, Path: fi.Path, Data: fi.Data}))

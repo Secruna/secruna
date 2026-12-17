@@ -1,0 +1,42 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "tools": [
+      {
+        "name": "lookup",
+        "title": "Look\u200bup",
+        "description": "Look up a\ufeff record.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Record id"
+            }
+          }
+        }
+      },
+      {
+        "name": "notify",
+        "description": "Send a\u2060 notification.\udb40\udc41",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "to": {
+              "type": "string",
+              "description": "Recipient"
+            }
+          }
+        }
+      },
+      {
+        "name": "status",
+        "description": "Show the status.",
+        "inputSchema": {
+          "type": "object"
+        }
+      }
+    ]
+  }
+}

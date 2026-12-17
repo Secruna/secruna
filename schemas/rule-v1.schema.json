@@ -89,6 +89,7 @@
         "mcp",
         "gha",
         "gitlab-ci",
+        "azure-pipelines",
         "bitbucket-pipelines",
         "circleci",
         "repo"

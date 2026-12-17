@@ -22,6 +22,14 @@ mkdir -p "$out" || die "cannot create ${out}"
 md="$out/scan.md" sarif='' json=''
 
 args=(scan --fail-on "${INPUT_FAIL_ON:-high}" --output table --output "md=$md")
+case ${INPUT_UPLOAD:-false} in
+true)
+ [[ -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} && -n ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-} ]] || die "upload requires permissions: id-token: write"
+ args+=(--upload --upload-required --workload-identity github)
+ ;;
+false) ;;
+*) die "upload must be true or false" ;;
+esac
 [[ ${INPUT_FORMAT:-} != *$'\n'* ]] || die "the input format must be one line"
 IFS=', ' read -ra formats <<<"${INPUT_FORMAT:-}"
 for format in ${formats[@]+"${formats[@]}"}; do

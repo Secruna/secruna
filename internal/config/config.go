@@ -51,6 +51,9 @@ type LockedError struct {
 }
 
 func (e *LockedError) Error() string {
+	if e.Source == SourceManaged {
+		return fmt.Sprintf("config: %s is set by the managed configuration of your IT department and cannot be changed here", e.Key)
+	}
 	return fmt.Sprintf("config: %s is set by the %s configuration and cannot be changed here", e.Key, e.Source)
 }
 
@@ -110,6 +113,16 @@ func OrganisationLocks(scanUploadEnforced bool, org string) []Value {
 		return nil
 	}
 	return []Value{{Key: "control.scan_upload", Value: "on", Source: SourceOrganisation, By: org}}
+}
+
+// ManagedLocks are the values that a trusted managed configuration with lock_settings fixes: control.scan_upload is
+// on, so the developer cannot opt out. The caller reads lock_settings and puts these locks after the organisation's,
+// which take precedence.
+func ManagedLocks(lockSettings bool) []Value {
+	if !lockSettings {
+		return nil
+	}
+	return []Value{{Key: "control.scan_upload", Value: "on", Source: SourceManaged, By: "your IT department"}}
 }
 
 // String is the value and its source, as in "off (user)".

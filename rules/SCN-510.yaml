@@ -1,0 +1,66 @@
+# Built-in rule, declarative (secruna.rule/v1): scan-rules-catalogue SCN-510, scan-engine §8.10 and §12.2
+# (mcp_tool hidden characters). Co-located tests: rules/SCN-510.tests/<case>/, each with the recorded tools/list
+# response of the server in introspect/<server>.json.
+#
+# The producer (internal/scan/model/mcptool.go) computes /hidden_chars over the title, the description, every
+# description inside inputSchema and the server's instructions: the classes of the instruction-file rule SCN-703
+# (zero_width, bidi, tag, bom_inside), sorted, with zero-width joiners inside emoji sequences left out. A schema it
+# could not read makes /hidden_chars Unknown, so the tool is not assessed rather than clean.
+schema: secruna.rule/v1
+id: SCN-510
+version: 1
+title: Hidden characters in MCP tool descriptions
+target: mcp
+priority: should
+release: scan-0.2
+asi: [ASI01, ASI04]
+tags: [mcp, unicode, introspection]
+confidence: medium
+requires:
+  flags: [mcp_introspect]
+severity:
+  default: high
+  cases:
+    - id: zero-width-only
+      when: { path: "/hidden_chars/*", every: true, in: [zero_width, bom_inside] }
+      severity: medium
+      note: "Only zero-width characters: they can split or hide words, but carry no hidden text of their own."
+description:
+  checks: >-
+    Tools listed by an introspected MCP server: zero-width characters, a byte-order mark, bidirectional controls and
+    Unicode tag characters in the tool's title, its description, every description inside its input schema, and the
+    server's instructions.
+  rationale: >-
+    The model reads a tool's description in full, while a person reviewing the server sees only the visible text.
+    Tag characters spell out text that no editor shows, and bidirectional controls change the order in which text is
+    displayed; both can hide instructions to the model in a tool description.
+  false_positives: >-
+    Zero-width joiners inside emoji sequences are excluded. Non-Latin scripts are not matched (only the listed control
+    ranges). Zero-width characters copied in from a word processor are reported as medium.
+remediation: >-
+  Remove the server or pin it to a version whose tool descriptions contain no invisible characters. Report the
+  description to the server's maintainer.
+references:
+  - title: "Invariant Labs: MCP security notification, tool poisoning"
+    url: https://invariantlabs.ai/blog/mcp-security-notification
+    kind: research
+match:
+  subject: { kind: mcp_tool }
+  where: { path: /hidden_chars, length_gt: 0 }
+report:
+  message: "MCP tool {{tool}} of server {{server}} has invisible characters in its description texts."
+  location: subject
+  evidence:
+    server: { from: "path:/server", upload: true }
+    tool: { from: "path:/name", upload: true }
+    hidden_chars: { from: "path:/hidden_chars", upload: true }
+  fingerprint:
+    discriminator: "{{server}}/{{tool}}"
+tests:
+  - { case: tp-1-tag-description, kind: true_positive, description: "Tag characters in a tool description are high" }
+  - { case: tp-2-bidi-schema-description, kind: true_positive, description: "A bidirectional control in a nested inputSchema description is high" }
+  - { case: tp-3-zero-width-and-mixed, kind: true_positive, description: "Zero-width characters and an inner byte-order mark alone are medium; with a tag character high; a clean tool is no finding" }
+  - { case: tn-1-scripts, kind: true_negative, description: "Latin, Polish, Arabic and Japanese text without control characters is no finding" }
+  - { case: tn-2-emoji-joiner, kind: true_negative, description: "A zero-width joiner inside an emoji sequence is no finding" }
+  - { case: tn-3-no-flag, kind: true_negative, description: "Without --mcp-introspect the rule is not assessed (requires_flag)" }
+  - { case: tn-4-schema-too-deep, kind: true_negative, description: "An inputSchema nested deeper than the model reads is not assessed, never no finding" }

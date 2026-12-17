@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -26,6 +27,7 @@ import (
 	devconfig "github.com/secruna/secruna/internal/config"
 	"github.com/secruna/secruna/internal/controlclient"
 	"github.com/secruna/secruna/internal/platform/keychain"
+	"github.com/secruna/secruna/internal/platform/tty"
 	"github.com/secruna/secruna/internal/scan/report"
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/pkg/schema"
@@ -35,6 +37,7 @@ import (
 // (scan-engine §10.5, ADR 0033 item 2).
 type uploadFlags struct {
 	upload, noUpload, required bool
+	workload                   workloadFlags
 }
 
 // explicit reports an explicit upload: --upload, or --upload-required, which implies it.
@@ -42,6 +45,18 @@ func (uf uploadFlags) explicit() bool { return uf.upload || uf.required }
 
 // addUploadFlags registers the upload flags on the scan command.
 func addUploadFlags(c *cobra.Command, uf *uploadFlags) {
+	addWorkloadFlags(c, &uf.workload)
+	c.Flags().StringVar(&uf.workload.origin, "control-url", hostedControl, "Control HTTPS origin for workload enrolment")
+	c.PreRunE = func(cmd *cobra.Command, _ []string) error {
+		if uf.workload.identity == "" {
+			for _, flag := range []string{"control-url", "workload-token-env"} {
+				if cmd.Flags().Changed(flag) {
+					return usage("--" + flag + " requires --workload-identity")
+				}
+			}
+		}
+		return nil
+	}
 	f := c.Flags()
 	f.BoolVar(&uf.upload, "upload", false, "send this run's upload projection to Control even when control.scan_upload is off (an enrolled device sends it by default); a failed upload is a warning")
 	f.BoolVar(&uf.noUpload, "no-upload", false, "on an enrolled device, do not send this run's result to Control")
@@ -116,6 +131,12 @@ func checkUpload(uf uploadFlags, home string) error {
 		return usage("--upload and --no-upload exclude each other")
 	}
 
+	if uf.workload.identity != "" {
+		if !uf.explicit() || uf.noUpload {
+			return usage("--workload-identity requires --upload or --upload-required")
+		}
+		return nil
+	}
 	if uf.explicit() && !enrolled(home) {
 		return usage("--upload needs an enrolled device; run secruna login first")
 	}
@@ -153,6 +174,8 @@ func (p uploadPlan) due() bool {
 // their word, but --no-upload is refused (exit 2) until a verified membership is held.
 func planUpload(ctx context.Context, uf uploadFlags, staged bool, home string) uploadPlan {
 	switch {
+	case uf.workload.identity != "" && uf.explicit() && !uf.noUpload:
+		return uploadPlan{Mode: uploadExplicit}
 	case !enrolled(home):
 		return uploadPlan{}
 	case uf.explicit():
@@ -514,4 +537,39 @@ func newUUIDv7(at time.Time, r io.Reader) (string, error) {
 	h := hex.EncodeToString(b[:])
 
 	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:], nil
+}
+
+// workloadFlags are shared by the two explicit CI enrolment entry points.
+type workloadFlags struct{ identity, tokenEnv, origin string }
+
+func addWorkloadFlags(c *cobra.Command, w *workloadFlags) {
+	c.Flags().StringVar(&w.identity, "workload-identity", "", "CI identity: github, gitlab, auto or token (memory key; enrol each command)")
+	c.Flags().StringVar(&w.tokenEnv, "workload-token-env", "SECRUNA_ID_TOKEN", "Environment variable holding the GitLab job token")
+}
+
+func workloadConfig(ctx context.Context, w workloadFlags, b Build) controlclient.WorkloadConfig {
+	d, ok := ctx.Value(uploadDepsKey{}).(uploadDeps)
+	if !ok {
+		d = uploadDeps{now: time.Now, rand: rand.Reader}
+	}
+	return controlclient.WorkloadConfig{Identity: w.identity, TokenEnv: w.tokenEnv, Origin: strings.TrimSuffix(cmp.Or(w.origin, hostedControl), "/"), Version: trimV(b.Version), OS: runtime.GOOS, Arch: runtime.GOARCH, Getenv: tty.System(nil, nil).Getenv, Now: d.now, Random: d.rand, Transport: d.transport}
+}
+
+func finishWorkloadUpload(ctx context.Context, w workloadFlags, required bool, b Build, all []*rules.Rule, res schema.Result, code int, stderr io.Writer) int {
+	cfg := workloadConfig(ctx, w, b)
+	session, err := controlclient.EnrolWorkload(ctx, cfg)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "warning: workload enrolment failed; the scan was not uploaded to Control")
+		if required {
+			return ExitInternal
+		}
+		return code
+	}
+	defer session.Close()
+	marks := make(map[string][]string, len(all))
+	for _, r := range all {
+		marks[r.ID] = (&rules.Plan{Rule: r}).UploadFields()
+	}
+	u := uploadRun{Plan: uploadPlan{Mode: uploadExplicit}, Required: required, Fields: func(id string) []string { return marks[id] }, Now: cfg.Now, Rand: cfg.Random, Timeout: controlclient.ScanTotalTimeout, Sender: session, Org: "CI", Host: "Control"}
+	return finishUpload(ctx, u, res, code, stderr)
 }

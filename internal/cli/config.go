@@ -32,7 +32,8 @@ func newConfig(ctx context.Context, stdout, stderr io.Writer, code *int) *cobra.
 		if e.Unverified {
 			return config.Store{}, errSettingsUnverified
 		}
-		return config.Store{Path: filepath.Join(home, "config.yaml"), Locks: e.locks()}, nil
+		// Below it, lock_settings of a trusted managed configuration.
+		return config.Store{Path: filepath.Join(home, "config.yaml"), Locks: append(e.locks(), managedLocks(loadManaged(ctx))...)}, nil
 	})
 }
 

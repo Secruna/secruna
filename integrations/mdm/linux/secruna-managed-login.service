@@ -1,0 +1,13 @@
+# Copyright 2026 ARNET IT Solutions
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=Secruna managed enrolment at user login
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/secruna login --managed --if-needed
+RemainAfterExit=yes
+TimeoutStartSec=120
+
+[Install]
+WantedBy=default.target

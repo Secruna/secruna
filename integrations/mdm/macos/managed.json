@@ -1,0 +1,9 @@
+{
+  "control_url": "https://control.example.com",
+  "enrolment_token": "{{secret:enrolment-token:1}}",
+  "device_label": "{hostname}-{user}",
+  "asserted_user": "{{asserted_user}}",
+  "guard_clients": ["claude-code", "cursor", "codex"],
+  "lock_settings": false,
+  "allow_logout": true
+}

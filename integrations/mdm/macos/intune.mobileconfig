@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright 2026 ARNET IT Solutions; SPDX-License-Identifier: Apache-2.0 -->
+<!-- Reference profile: the current loader requires the administrator-owned JSON fallback. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadType</key><string>Configuration</string>
+  <key>PayloadVersion</key><integer>1</integer>
+  <key>PayloadIdentifier</key><string>com.secruna.cli.intune</string>
+  <key>PayloadUUID</key><string>FF24F784-2C63-4D0A-9476-E4E0E30BE4DE</string>
+  <key>PayloadDisplayName</key><string>Secruna managed configuration (reference only)</string>
+  <key>PayloadScope</key><string>System</string>
+  <key>PayloadContent</key><array><dict>
+    <key>PayloadType</key><string>com.secruna.cli</string>
+    <key>PayloadVersion</key><integer>1</integer>
+    <key>PayloadIdentifier</key><string>com.secruna.cli.intune.preferences</string>
+    <key>PayloadUUID</key><string>486BBFAE-BA90-45BF-812F-62AB9C454507</string>
+    <key>control_url</key><string>https://control.example.com</string>
+    <key>enrolment_token</key><string>{{secret:enrolment-token:1}}</string>
+    <key>device_label</key><string>{hostname}-{user}</string>
+    <key>asserted_user</key><string>{{userprincipalname}}</string>
+    <key>guard_clients</key><array><string>claude-code</string><string>cursor</string><string>codex</string></array>
+    <key>lock_settings</key><false/>
+    <key>allow_logout</key><true/>
+  </dict></array>
+</dict>
+</plist>

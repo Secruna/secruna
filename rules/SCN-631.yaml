@@ -1,0 +1,71 @@
+schema: secruna.rule/v1
+id: SCN-631
+version: 1
+title: Agent job reachable from a pull-request or webhook run
+target: azure-pipelines
+priority: should
+release: scan-0.2
+# Draft: the platform facts it rests on are not yet verified against the
+# vendor documentation; runs only with --experimental.
+status: experimental
+asi: [ASI01, ASI03]
+tags: [azure-pipelines]
+confidence: low
+severity:
+  default: critical
+requires:
+  inputs: [local_filesystem]
+description:
+  checks: >-
+    A step or inline task script of an Azure Pipelines job that calls an agent CLI. The file cannot rule out
+    pull-request runs, so every such job matches; the finding records the variable groups, the secrets in
+    the agent step's env, and whether the job access token reaches the agent.
+  rationale: >-
+    A pull-request run uses its author's pipeline file, and a fork build in Azure Repos receives the
+    pipeline's secrets and job token. The agent then reads contributor text while it holds them.
+  false_positives: >-
+    Default fork settings, a required team member's comment before fork builds, pr none without an override
+    in the pipeline settings, or a trusted webhook sender. None of these is in the file.
+remediation: >-
+  Do not run an agent with credentials in a pipeline that pull requests or webhooks reach. Keep secrets away from
+  fork builds, require a team member's comment before a fork build, protect variable groups and service
+  connections with a branch control check, and let the agent job produce output that a separate job acts on.
+references:
+  - title: "Azure Pipelines: build GitHub repositories, contributions from forks"
+    url: https://learn.microsoft.com/en-us/azure/devops/pipelines/repos/github
+    kind: vendor
+  - title: "Azure Pipelines: job access tokens"
+    url: https://learn.microsoft.com/en-us/azure/devops/pipelines/process/access-tokens
+    kind: vendor
+  - title: "Azure Pipelines: webhooks as resources"
+    url: https://learn.microsoft.com/en-us/azure/devops/pipelines/process/resources
+    kind: vendor
+match:
+  detector: azure_agent_exposure
+  params:
+    agent_clis: gha_agent_clis
+report:
+  message: "Agent {{agent}} in job \"{{job}}\" of {{file}} is reachable from pull-request or webhook runs (variable groups: {{variable_groups}}, token to agent: {{token_to_agent}})."
+  location: detector
+  evidence:
+    file: { from: "detector", description: "pipeline file path", upload: true }
+    job: { from: "detector", upload: true }
+    agent: { from: "detector", upload: true }
+    pr_trigger: { from: "detector", upload: true }
+    webhooks: { from: "detector" }
+    variable_groups: { from: "detector" }
+    env_secrets: { from: "detector" }
+    token_to_agent: { from: "detector", upload: true }
+    repository_host: { from: "detector" }
+    fork_settings: { from: "detector" }
+    branch_policy: { from: "detector" }
+    webhook_sender: { from: "detector" }
+  fingerprint:
+    discriminator: "{{job}}|{{agent}}"
+tests:
+  - { case: tp-1-variable-group-and-secret, kind: true_positive, description: "pull-request reachable job maps a secret into the env of claude -p; the pipeline names a variable group" }
+  - { case: tp-2-webhook-token, kind: true_positive, description: "webhook pipeline hands SYSTEM_ACCESSTOKEN to codex exec in a stage job" }
+  - { case: tp-3-persisted-checkout-task, kind: true_positive, description: "checkout with persisted credentials before a Bash@3 inline script that runs gemini -p; the token's reach is not assessed" }
+  - { case: tn-1-no-agent-call, kind: true_negative, description: "the job installs the agent CLI and prints its version, but never runs it" }
+  - { case: tn-2-commented-call, kind: true_negative, description: "the agent call is only a shell comment in the script" }
+  - { case: tn-3-agent-in-text, kind: true_negative, description: "the agent call appears only in a display name and an echo" }

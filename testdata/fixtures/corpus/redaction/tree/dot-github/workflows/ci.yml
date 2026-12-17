@@ -1,0 +1,15 @@
+name: ci
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+env:
+  ACTIONS_ID_TOKEN_REQUEST_TOKEN: "{{secret:bearer_literal:1}}"
+  SECRUNA_ID_TOKEN: "{{secret:jwt:1}}"
+  SECRUNA_ENROLMENT_TOKEN: "{{secret:secruna_token:1}}"
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make test

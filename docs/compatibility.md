@@ -9,6 +9,11 @@ version below; the job does not run the Cursor IDE, so Cursor always reports it.
 
 Codex uses recorded payloads in clients and selfprotect; native checks only execpolicy. Its installed version is not credited as tested, and the compatibility run remains failed.
 
+## Windows
+
+Signal 5 (parent process command line) is not implemented; session detection uses signals 1–4.
+Windows Control runtime and latency results remain unverified until the platform jobs run.
+
 Last passing run: none
 
 ## Tested versions

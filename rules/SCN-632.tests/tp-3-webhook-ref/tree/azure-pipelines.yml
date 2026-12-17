@@ -1,0 +1,14 @@
+# Draft fixture: rests on Azure Pipelines facts not yet verified against the vendor documentation.
+trigger: none
+pr: none
+resources:
+  webhooks:
+    - webhook: reviewhook
+      connection: acme-review
+jobs:
+  - job: review
+    steps:
+      - script: git fetch origin ${{ parameters.reviewhook.pull_request.head.ref }} && git checkout FETCH_HEAD
+      - script: claude -p "Review the change and comment on risky edits."
+        env:
+          ANTHROPIC_API_KEY: $(ANTHROPIC_API_KEY)

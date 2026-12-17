@@ -1,0 +1,2 @@
+description: "A long title is not a description and is not counted"
+flags: [mcp_introspect]

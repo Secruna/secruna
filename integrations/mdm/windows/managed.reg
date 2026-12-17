@@ -1,0 +1,12 @@
+Windows Registry Editor Version 5.00
+; Copyright 2026 ARNET IT Solutions
+; SPDX-License-Identifier: Apache-2.0
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Secruna\CLI]
+"control_url"="https://control.example.com"
+"enrolment_token"="{{secret:enrolment-token:1}}"
+"device_label"="{hostname}-{user}"
+"asserted_user"="{{asserted_user}}"
+"guard_clients"="claude-code,cursor,codex"
+"lock_settings"=dword:00000000
+"allow_logout"=dword:00000001

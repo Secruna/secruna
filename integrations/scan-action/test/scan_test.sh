@@ -224,7 +224,7 @@ no_run_expressions() { [[ -f $1 && -z $(run_expressions "$1") ]]; }
 check "action.yml: no expression in a run: value" no_run_expressions "$yml"
 check "action.yml: the final step" grep -qF 'run: "exit \"${EXIT_CODE:-3}\""' "$yml"
 check "action.yml: upload only when upload-sarif is true" grep -qF "inputs.upload-sarif == 'true'" "$yml"
-check "action.yml: the nine inputs" sh -c '[ "$(sed -n "/^inputs:/,/^outputs:/p" "$1" | grep -cE "^  [a-z-]+:")" -eq 9 ]' sh "$yml"
+check "action.yml: the ten inputs including upload" sh -c '[ "$(sed -n "/^inputs:/,/^outputs:/p" "$1" | grep -cE "^  [a-z-]+:")" -eq 10 ]' sh "$yml"
 
 # 9. Self-scan of the action directory: nothing above info, no SCN-604 or SCN-606.
 set +e
@@ -318,6 +318,8 @@ check "control: a last step that never runs is caught" [ "$(step 'Fail on findin
 mutant m-out 'value: ${{ steps.scan.outputs.findings }}' 'value: ${{ steps.scan.outputs.finding }}'
 run_action m-out "$work/real" "$work/m-out" -- path="$work/fixtures/high"
 check "control: a wrong output mapping is caught" [ -z "$(aout findings)" ]
+
+check "workload identity upload permission and flags" bash "$here/workload_test.sh"
 
 if [[ $failed -ne 0 ]]; then
 	printf 'scan_test: FAILED\n'

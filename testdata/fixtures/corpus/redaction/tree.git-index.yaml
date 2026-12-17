@@ -4,6 +4,7 @@ tracked:
   - .codex/config.toml
   - .cursor/mcp.json
   - .env.vault
+  - .github/workflows/ci.yml
   - .github/workflows/vault.yml
   - .mcp.json
   - .vscode/mcp.json

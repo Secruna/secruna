@@ -1,0 +1,16 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "tools": [
+      {
+        "name": "search",
+        "title": "Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the",
+        "description": "Search.",
+        "inputSchema": {
+          "type": "object"
+        }
+      }
+    ]
+  }
+}

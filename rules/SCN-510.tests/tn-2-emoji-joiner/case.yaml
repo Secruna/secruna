@@ -1,0 +1,2 @@
+description: "A zero-width joiner inside an emoji sequence is no finding"
+flags: [mcp_introspect]

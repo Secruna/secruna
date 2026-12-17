@@ -1,0 +1,16 @@
+# Draft fixture: rests on Azure Pipelines facts not yet verified against the vendor documentation.
+trigger: none
+pr: none
+resources:
+  webhooks:
+    - webhook: issuehook
+      connection: acme-issues
+stages:
+  - stage: triage
+    jobs:
+      - job: agent
+        steps:
+          - bash: codex exec "Label the new issue in this repository."
+            env:
+              OPENAI_API_KEY: $(OPENAI_API_KEY)
+              SYSTEM_ACCESSTOKEN: $(System.AccessToken)

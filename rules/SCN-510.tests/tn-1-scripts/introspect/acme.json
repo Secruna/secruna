@@ -1,0 +1,22 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "tools": [
+      {
+        "name": "search",
+        "title": "Wyszukaj zg\u0142oszenia",
+        "description": "Search issues. \u0628\u062d\u062b \u691c\u7d22\u3059\u308b",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "q": {
+              "type": "string",
+              "description": "Zapytanie \u2013 query"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

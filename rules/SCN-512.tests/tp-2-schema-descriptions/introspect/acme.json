@@ -1,0 +1,30 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "tools": [
+      {
+        "name": "query",
+        "description": "Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record o",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "q": {
+              "type": "string",
+              "description": "Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Retur"
+            },
+            "opts": {
+              "type": "object",
+              "properties": {
+                "limit": {
+                  "type": "integer",
+                  "description": "Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one reco"
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+}

@@ -35,6 +35,8 @@ func NewDetectors(ds ...Detector) (Detectors, error) {
 // BuiltinDetectors returns the static detectors of this binary (§4.9).
 func BuiltinDetectors() Detectors {
 	return Detectors{byName: map[string]Detector{
+		"azure_agent_exposure":        AzureAgentExposure{},
+		"azure_untrusted_fetch":       AzureUntrustedFetch{},
 		"bitbucket_bypass":            BitbucketBypass{},
 		"bitbucket_oidc":              BitbucketOIDC{},
 		"bitbucket_secret_exposure":   BitbucketSecretExposure{},

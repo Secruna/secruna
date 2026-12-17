@@ -78,6 +78,10 @@ jobs:
           cache: false
       - name: Install the pinned Python tools (tools/signcheck runs the reference in bin/.venv)
         run: make tools TOOLS="zizmor"
+      - name: Validate managed configuration and systemd user unit
+        run: |
+          tools/go test -count=1 ./pkg/schema -run 'TestManaged(ConfigSchema|Templates)$'
+          sh integrations/mdm/verify-systemd.sh
       - name: Unit tests with the race detector (G4)
         run: make test
 

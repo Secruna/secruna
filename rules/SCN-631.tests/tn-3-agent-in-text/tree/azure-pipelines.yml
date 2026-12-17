@@ -1,0 +1,7 @@
+# Draft fixture: rests on Azure Pipelines facts not yet verified against the vendor documentation.
+jobs:
+  - job: notes
+    steps:
+      - script: echo "Run claude -p locally to review your branch."
+        displayName: claude -p reminder
+      - bash: printf '%s\n' 'codex exec is not run in CI'

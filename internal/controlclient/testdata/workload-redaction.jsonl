@@ -1,0 +1,3 @@
+{"mode":"github","token":"{{secret:github-job:1}}"}
+{"mode":"gitlab","token":"{{secret:gitlab-job:1}}"}
+{"mode":"token","token":"{{secret:enrolment:1}}"}

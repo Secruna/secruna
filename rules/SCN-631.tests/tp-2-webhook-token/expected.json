@@ -1,0 +1,3 @@
+[
+  {"rule_id": "SCN-631", "severity": "critical", "confidence": "low", "scope": "project", "location": {"path": "azure-pipelines.yml", "start_line": 13}, "evidence": {"file": "azure-pipelines.yml", "job": "agent", "agent": "codex", "pr_trigger": "none", "webhooks": "not_assessed", "variable_groups": [], "env_secrets": [], "token_to_agent": true, "repository_host": "not_assessed", "fork_settings": "not_assessed", "branch_policy": "not_assessed", "webhook_sender": "not_assessed"}}
+]

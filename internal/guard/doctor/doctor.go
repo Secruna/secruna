@@ -43,6 +43,7 @@ const (
 	CheckFailurePath   = "failure_path"      // 7
 	CheckLog           = "log"               // 8
 	CheckHome          = "registration_home" // 10 (registration path)
+	CheckManagedConfig = "managed_config"    // managed configuration, when one exists
 )
 
 const (
@@ -92,7 +93,10 @@ type Options struct {
 	// Control is check 9 on an enrolled device (GET /healthz, a signed membership request, the clock offset),
 	// supplied by the caller, which may import the device client; nil fails as not assessed.
 	Control func(context.Context) Result
-	Emit    func(ctx context.Context, code string) error
+	// ManagedConfig checks the managed configuration IT deployed; false when there is none (no line). Supplied by
+	// the caller, which may import the managed reader; nil adds no line.
+	ManagedConfig func(context.Context) (Result, bool)
+	Emit          func(ctx context.Context, code string) error
 	// RoundTripBudget is the longest wall time of one round trip; zero is the design's 150 ms.
 	RoundTripBudget time.Duration
 }
@@ -147,6 +151,11 @@ func Run(ctx context.Context, o Options) []Line {
 	// Check 9 runs on an enrolled device; an enrolment that cannot be examined counts as enrolled.
 	if _, err := os.Lstat(filepath.Join(o.Home, "control", "device.json")); !errors.Is(err, os.ErrNotExist) {
 		lines = append(lines, Line{"all", CheckControl, call(o.Control == nil, func() Result { return o.Control(ctx) })})
+	}
+	if o.ManagedConfig != nil {
+		if r, present := o.ManagedConfig(ctx); present {
+			lines = append(lines, Line{"all", CheckManagedConfig, call(false, func() Result { return r })})
+		}
 	}
 	var failed []string
 	for _, l := range lines {

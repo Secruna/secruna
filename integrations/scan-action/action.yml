@@ -25,6 +25,9 @@ inputs:
   allow-privileged-trigger:
     description: "When false, the action fails on pull_request_target and workflow_run events"
     default: "false"
+  upload:
+    description: "Upload scan metadata to Control using CI identity (needs permissions: id-token: write)"
+    default: "false"
   upload-sarif:
     description: "When true, upload the SARIF file to code scanning (needs security-events: write)"
     default: "false"
@@ -68,6 +71,7 @@ runs:
       id: scan
       shell: bash
       env:
+        INPUT_UPLOAD: ${{ inputs.upload }}
         INPUT_PATH: ${{ inputs.path }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_FORMAT: ${{ inputs.format }}

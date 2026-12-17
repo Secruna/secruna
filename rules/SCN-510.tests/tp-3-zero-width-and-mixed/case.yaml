@@ -1,0 +1,2 @@
+description: "Zero-width characters and an inner byte-order mark alone are medium; a tool that also has a tag character is high; a clean tool is no finding"
+flags: [mcp_introspect]

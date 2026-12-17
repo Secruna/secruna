@@ -158,6 +158,9 @@ Known gaps:
 3. WSL counts as Linux: inside WSL, use the Linux build of Scan. Scan has no WSL-specific discovery of the Windows
    profile under `/mnt/c/…`; to scan the Windows side, run `secruna.exe` on Windows.
 4. Windows is planned to become tier 1 with Scan v0.2.
+5. Guard does not read the command line of the client process on Windows (the client-process session signal). A
+   Claude Code or Cursor CLI run with `-p` or `--print`, or a `codex exec` run, counts as unattended on Windows only
+   when another session signal says so; otherwise it is treated as interactive.
 
 Unit tests that fail on Windows. The first complete Windows run (v0.1.0-rc.10,
 [run 48064761839](https://github.com/Secruna/secruna/actions/runs/48064761839), job summary) failed 240 tests in 44

@@ -1,0 +1,2 @@
+description: "Without --mcp-introspect the rule is not assessed (requires_flag), never no finding"
+expected_not_assessed: ["SCN-510: requires_flag"]

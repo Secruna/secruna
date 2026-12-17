@@ -1,0 +1,3 @@
+[
+  {"rule_id": "SCN-632", "severity": "high", "confidence": "low", "scope": "project", "location": {"path": "azure-pipelines.yml", "start_line": 12}, "evidence": {"file": "azure-pipelines.yml", "job": "nightly_review", "triggers": ["PullRequest", "Schedule"], "fetch_command": "git fetch origin +refs/pull/42/head:pr-42", "ref_expression": "+refs/pull/42/head:pr-42", "ref_source": "pull_ref", "checkout_dir": null, "agent": "claude", "webhook_sender": "not_assessed"}}
+]

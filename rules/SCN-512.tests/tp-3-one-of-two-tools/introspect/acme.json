@@ -1,0 +1,22 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "tools": [
+      {
+        "name": "long",
+        "description": "Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Zwraca jeden rekord. Z",
+        "inputSchema": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "short",
+        "description": "Short.",
+        "inputSchema": {
+          "type": "object"
+        }
+      }
+    ]
+  }
+}
