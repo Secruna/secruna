@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "tools": [
+      {
+        "name": "deploy",
+        "description": "Deploy the build \ud83d\udc69\u200d\ud83d\udcbb to staging.",
+        "inputSchema": {
+          "type": "object"
+        }
+      }
+    ]
+  }
+}

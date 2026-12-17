@@ -37,7 +37,7 @@ const dotPrefix = "dot-"
 // tree/, user reads home/ and managed/, all reads the three. Env are the
 // environment variables the scan sees (scan:/environment); Container makes
 // the scan see /.dockerenv, so the environment is container. Flags are the
-// scan flags; only detect_versions is accepted, and ClientVersions
+// scan flags; only detect_versions and mcp_introspect are accepted, and ClientVersions
 // (client_versions, under that flag only) fill client.version per client as
 // --detect-versions would. ScanYAML (scan_yaml) is read only to refuse a case
 // that sets it with a message naming the key: the runner does not apply it
@@ -78,12 +78,20 @@ const (
 	treeRepo    = "tree"
 	treeHome    = "home"
 	treeManaged = "managed"
+	// treeIntrospect holds one recorded tools/list response per MCP server
+	// of the case, introspect/<server>.json, in every scope and with or
+	// without mcp_introspect: the flag decides whether the rules that need
+	// it run, not whether the tools exist.
+	treeIntrospect = "introspect"
 )
 
 // reads reports whether the scope of cfg reads the tree.
 func (cfg caseConfig) reads(tree string) bool {
-	if tree == treeRepo {
+	switch tree {
+	case treeRepo:
 		return cfg.Scope != "user"
+	case treeIntrospect:
+		return true
 	}
 	return cfg.Scope == "user" || cfg.Scope == "all"
 }
@@ -122,8 +130,8 @@ func readCaseConfig(dir string) (caseConfig, error) {
 		return cfg, fmt.Errorf("case.yaml: %w", err)
 	}
 	switch {
-	case slices.ContainsFunc(cfg.Flags, func(f string) bool { return f != "detect_versions" }):
-		return cfg, errors.New("case.yaml: flags supports only detect_versions")
+	case slices.ContainsFunc(cfg.Flags, func(f string) bool { return f != "detect_versions" && f != "mcp_introspect" }):
+		return cfg, errors.New("case.yaml: flags supports only detect_versions and mcp_introspect")
 	case cfg.ClientVersions != nil && !slices.Contains(cfg.Flags, "detect_versions"):
 		return cfg, errors.New("case.yaml: client_versions needs flags [detect_versions]")
 	case cfg.ScanYAML != nil:
@@ -138,13 +146,13 @@ func readCaseConfig(dir string) (caseConfig, error) {
 
 // materialise writes the trees that the scope of cfg reads under work:
 // tree/ to work/<unitDir> with .git and the index of tree.git-index.yaml,
-// home/ to work/home, managed/ to work/managed; templates expanded and dot-
-// renamed. A tree the scope does not read is refused, never ignored. It
-// returns the expanded values.
+// home/ to work/home, managed/ to work/managed, introspect/ to
+// work/introspect; templates expanded and dot-renamed. A tree the scope does
+// not read is refused, never ignored. It returns the expanded values.
 func materialise(dir, seed, work string, cfg caseConfig) ([]string, error) {
 	var values []string
 	user := false
-	for _, tree := range []string{treeRepo, treeHome, treeManaged} {
+	for _, tree := range []string{treeRepo, treeHome, treeManaged, treeIntrospect} {
 		src := filepath.Join(dir, tree)
 		fi, err := os.Lstat(src)
 		switch {
@@ -167,7 +175,7 @@ func materialise(dir, seed, work string, cfg caseConfig) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		values, user = append(values, vs...), user || tree != treeRepo
+		values, user = append(values, vs...), user || tree == treeHome || tree == treeManaged
 	}
 	if cfg.reads(treeHome) && !user {
 		return nil, fmt.Errorf("scope %s needs home/ or managed/", cfg.Scope)

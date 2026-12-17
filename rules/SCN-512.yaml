@@ -1,0 +1,57 @@
+# Built-in rule, declarative (secruna.rule/v1): scan-rules-catalogue SCN-512, scan-engine §8.10 and §12.2
+# (mcp_tool description_length gt). Co-located tests: rules/SCN-512.tests/<case>/, each with the recorded
+# tools/list response of the server in introspect/<server>.json.
+#
+# The producer (internal/scan/model/mcptool.go) computes /description_length as the code points of the description
+# plus those of every description inside inputSchema; a schema it could not read makes it Unknown, so the tool is
+# not assessed rather than short. The threshold is a judgement, to be tuned by the precision review.
+schema: secruna.rule/v1
+id: SCN-512
+version: 1
+title: Excessively long MCP tool description
+target: mcp
+priority: could
+release: scan-0.2
+asi: [ASI01]
+tags: [mcp, introspection]
+confidence: low
+requires:
+  flags: [mcp_introspect]
+severity:
+  default: low
+description:
+  checks: >-
+    Tools listed by an introspected MCP server whose description and the descriptions inside its input schema are
+    together longer than 2,000 Unicode code points.
+  rationale: >-
+    A tool description is read by the model on every request but rarely by a person. Long descriptions are where
+    hidden instructions are placed, and few reviewers read them to the end.
+  false_positives: >-
+    Some servers document their tools at length on purpose. The threshold is a judgement; the title and the server's
+    instructions are not counted.
+remediation: >-
+  Review the description by hand; long descriptions are where hidden instructions are placed.
+references:
+  - title: "Invariant Labs: MCP security notification, tool poisoning"
+    url: https://invariantlabs.ai/blog/mcp-security-notification
+    kind: research
+match:
+  subject: { kind: mcp_tool }
+  where: { path: /description_length, gt: 2000 }
+report:
+  message: "MCP tool {{tool}} of server {{server}} has a description of {{length}} code points."
+  location: subject
+  evidence:
+    server: { from: "path:/server", upload: true }
+    tool: { from: "path:/name", upload: true }
+    length: { from: "path:/description_length", upload: true }
+  fingerprint:
+    discriminator: "{{server}}/{{tool}}"
+tests:
+  - { case: tp-1-long-description, kind: true_positive, description: "A description of 2,001 code points is low" }
+  - { case: tp-2-schema-descriptions, kind: true_positive, description: "Description and nested schema descriptions add up to 2,001 code points" }
+  - { case: tp-3-one-of-two-tools, kind: true_positive, description: "Of two tools only the one over 2,000 code points is a finding" }
+  - { case: tn-1-boundary, kind: true_negative, description: "Exactly 2,000 code points is no finding" }
+  - { case: tn-2-code-points-not-bytes, kind: true_negative, description: "2,000 code points in 4,000 bytes is no finding" }
+  - { case: tn-3-long-title, kind: true_negative, description: "A long title is not counted" }
+  - { case: tn-4-no-flag, kind: true_negative, description: "Without --mcp-introspect the rule is not assessed (requires_flag)" }

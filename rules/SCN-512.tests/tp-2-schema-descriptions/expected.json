@@ -1,0 +1,16 @@
+[
+  {
+    "rule_id": "SCN-512",
+    "severity": "low",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": ".mcp.json"
+    },
+    "evidence": {
+      "server": "acme",
+      "tool": "query",
+      "length": 2001
+    }
+  }
+]

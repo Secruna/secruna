@@ -1,0 +1,3 @@
+description: "An inputSchema nested deeper than the model reads is not assessed, never no finding"
+flags: [mcp_introspect]
+expected_not_assessed: ["SCN-510 .mcp.json: input_unparsed"]

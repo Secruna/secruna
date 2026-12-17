@@ -1,0 +1,2 @@
+description: "Latin, Polish, Arabic and Japanese text without control characters is no finding"
+flags: [mcp_introspect]

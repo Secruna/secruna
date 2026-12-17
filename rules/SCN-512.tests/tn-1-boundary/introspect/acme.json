@@ -1,0 +1,21 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "tools": [
+      {
+        "name": "search",
+        "description": "Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the trac",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "q": {
+              "type": "string",
+              "description": "Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns one record of the tracker. Returns on"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

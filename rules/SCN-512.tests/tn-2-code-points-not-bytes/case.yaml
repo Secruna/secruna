@@ -1,0 +1,2 @@
+description: "2,000 code points in 4,000 bytes is no finding: the length is counted in code points"
+flags: [mcp_introspect]

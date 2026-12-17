@@ -1,0 +1,26 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "tools": [
+      {
+        "name": "read_file",
+        "description": "Read a file of the project.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "options": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "Path such as report\u202etxt.exe\u202c"
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+}
