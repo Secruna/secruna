@@ -35,7 +35,23 @@ func helperMain() {
 	case "sync":
 		fakeSync(os.Args[2:])
 		os.Exit(0)
+	case "group-leader":
+		groupLeader(os.Args[2])
+		os.Exit(0)
 	}
+}
+
+// sessionStartPayload is the Claude Code SessionStart input of the spawn tests.
+const sessionStartPayload = `{"session_id":"4f1c2a90-7b3e-4d1a-9c55-2e8f0a6b1d37","transcript_path":"/tmp/t.jsonl","cwd":"/tmp","hook_event_name":"SessionStart","source":"startup"}`
+
+// groupLeader stands in for a client process that keeps the hook's process group alive: it runs one SessionStart
+// hook as its child (same console, same process group) and then waits until it is ended.
+func groupLeader(home string) {
+	cmd := exec.CommandContext(context.Background(), os.Args[0], "hook-helper", "--client", "claude-code", "--event", "SessionStart", "--home", home) //nolint:gosec // G204: the test binary itself, re-run as a hook process.
+	cmd.Env = append(cmd.Environ(), "SECRUNA_HOME="+home)
+	cmd.Stdin = strings.NewReader(sessionStartPayload)
+	_ = cmd.Run()
+	time.Sleep(30 * time.Second)
 }
 
 // fakeSync records its start in <home>/spawned/<pid>, takes state/sync.lock as secruna sync does (non-blocking;
@@ -231,7 +247,7 @@ func TestSpawnFailureLoggedOncePerHour(t *testing.T) {
 // startHook runs one hook process of the test binary for a Claude Code SessionStart against home.
 func startHook(t *testing.T, home string, setpgid bool) *exec.Cmd {
 	t.Helper()
-	payload := `{"session_id":"4f1c2a90-7b3e-4d1a-9c55-2e8f0a6b1d37","transcript_path":"/tmp/t.jsonl","cwd":"/tmp","hook_event_name":"SessionStart","source":"startup"}`
+	payload := sessionStartPayload
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "hook-helper", "--client", "claude-code", "--event", "SessionStart", "--home", home) //nolint:gosec // G702: the test binary itself, re-run as a hook process.
 	cmd.Env = append(cmd.Environ(), "SECRUNA_HOME="+home)
 	cmd.Stdin = bytes.NewReader([]byte(payload))
