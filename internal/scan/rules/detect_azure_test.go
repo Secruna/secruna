@@ -257,6 +257,31 @@ func TestAzureUntrustedFetchCases(t *testing.T) {
 			unassessed: 1,
 		},
 		{
+			name:       "trigger none: a template parameter fetch a queued run sets is unassessed",
+			file:       "trigger: none\njobs:\n  - job: review\n    steps:\n      - template: ci/fetch.yml\n",
+			templates:  azFiles{"ci/fetch.yml": "parameters:\n  - name: ref\nsteps:\n  - script: git fetch origin ${{ parameters.ref }}\n  - script: claude -p \"review\"\n"},
+			unassessed: 1,
+		},
+		{
+			name:       "trigger none: a task after a queue-time variable fetch is unassessed",
+			file:       "trigger: none\njobs:\n  - job: review\n    steps:\n      - script: git fetch origin $(prRef) && git checkout FETCH_HEAD\n      - task: AcmeReview@1\n",
+			unassessed: 1,
+		},
+		{
+			name:       "trigger none: a task after a runtime parameter fetch is unassessed",
+			file:       "trigger: none\njobs:\n  - job: review\n    steps:\n      - script: git fetch origin ${{ parameters.ref }} && git checkout FETCH_HEAD\n      - task: AcmeReview@1\n",
+			unassessed: 1,
+		},
+		{
+			name:       "trigger none: an unreadable step after a runtime parameter fetch is unassessed",
+			file:       "trigger: none\njobs:\n  - job: review\n    steps:\n      - script: git fetch origin ${{ parameters.ref }} && git checkout FETCH_HEAD\n      - bash: TOKEN=$(System.AccessToken) codex exec \"triage\"\n",
+			unassessed: 1,
+		},
+		{
+			name: "trigger none: a task after a pull ref fetch runs only for pull requests",
+			file: "trigger: none\njobs:\n  - job: review\n    steps:\n      - script: git fetch origin refs/pull/7/head && git checkout FETCH_HEAD\n      - task: AcmeReview@1\n",
+		},
+		{
 			name: "fetch into another directory",
 			file: azHead + "      - script: git clone --branch $(System.PullRequest.SourceBranch) https://dev.example.com/acme/app pr-src\n" + agent,
 		},

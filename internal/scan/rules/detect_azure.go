@@ -372,7 +372,9 @@ func (a azureJob) fetch(nodes, walked []model.Node, clis []agentCLI, out *Detect
 	for _, i := range a.steps {
 		root := nodes[i].Root()
 		kind, _ := azureStepKind(nodes[i]).Str()
-		if _, ok, reason := azureScript(root); reason != "" {
+		if _, ok, reason := azureScript(root); reason != "" && len(j.fetches) > 0 {
+			j.unassessed(reason, detailAzureStep) // it may run an agent after the fetch
+		} else if reason != "" {
 			j.later(reason, detailFetchLine) // a redacted script may hold the fetch
 		} else if !ok && kind == "task" && len(j.fetches) > 0 {
 			j.unassessed(reasonUnsupported, detailAzureTask)
@@ -397,7 +399,11 @@ func (a azureJob) fetch(nodes, walked []model.Node, clis []agentCLI, out *Detect
 	checked := slices.ContainsFunc(names, func(n string) bool { return n != azTriggerPR })
 	// A member queuing the run sets parameters and queue-time variables, unless a Build.Reason condition (not judged) intervenes.
 	narrowed := strings.Contains(strings.ToLower(stringAt(a.root, "condition")), "build.reason")
-	relevant := checked
+	// A parameter or queue-time variable fetch is reachable by a queued run, so
+	// what cannot be judged after it is reported even without a checked trigger.
+	relevant := checked || slices.ContainsFunc(j.fetches, func(f untrustedFetch) bool {
+		return f.source == azSourceParameter || f.source == azSourceQueue
+	})
 	for _, h := range hits {
 		src, _ := h.Evidence["ref_source"].Str()
 		if (src == azSourceParameter || src == azSourceWebhook) && len(h.Related) > 0 && h.Related[0].Path != a.file {
