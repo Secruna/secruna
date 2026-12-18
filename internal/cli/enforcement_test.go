@@ -395,6 +395,48 @@ func TestEnforcementMissingMembership(t *testing.T) {
 	}
 }
 
+// TestEnforcementHeldAfterRetainedDamage: when the retained snapshot no longer verifies (garbage, or a payload
+// under the signature of another document), the held membership that sync verified keeps the last verified settings: the scan uploads despite
+// a stored off and guard remove stays refused.
+func TestEnforcementHeldAfterRetainedDamage(t *testing.T) {
+	for _, name := range []string{"garbage", "forged"} {
+		t.Run(name, func(t *testing.T) {
+			dir := statusHome(t)
+			home := enforcedHome(t, dir, "enforced", true)
+			held := filepath.Join(home, "control", "membership.dsse.json")
+			good, err := os.ReadFile(held)
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot := filepath.Join(home, "control", "settings.dsse.json")
+			if name == "garbage" {
+				statusWrite(t, snapshot, []byte("{"))
+			} else {
+				// A user_choice payload under the signature of another document.
+				forgeMembership(t, home, "user_choice", false)
+				if err := os.Rename(held, snapshot); err != nil {
+					t.Fatal(err)
+				}
+				statusWrite(t, held, good)
+			}
+			statusWrite(t, filepath.Join(home, "config.yaml"), []byte("control:\n  scan_upload: off\n"))
+
+			control := &fakeControl{}
+			if _, text := scanWith(t, dir, control, time.Second, uploadRepo(t)); len(control.scans) != 1 || !strings.Contains(text, enforcedText) {
+				t.Errorf("scan sent %d uploads, stderr %q", len(control.scans), text)
+			}
+			before := treeDigest(t, home)
+			var stdout, stderr bytes.Buffer
+			if code := RunGuardRemove(withCaller(t.Context(), scriptedPerson(&scriptTerm{}, true), false), nil, &stdout, &stderr); code != ExitUsage || !strings.Contains(stderr.String(), requiredText) {
+				t.Errorf("guard remove: exit %d, stderr %q", code, stderr.String())
+			}
+			if diff := cmp.Diff(before, treeDigest(t, home)); diff != "" {
+				t.Errorf("refused remove changed files (-before +after):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestEnforcementRetainedAfterHeldReplacement(t *testing.T) {
 	for _, missing := range []bool{false, true} {
 		t.Run(fmt.Sprint("missing=", missing), func(t *testing.T) {

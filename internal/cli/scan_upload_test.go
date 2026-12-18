@@ -343,6 +343,12 @@ func TestScanDefaultTransportTimeout(t *testing.T) {
 	home := enrolledHome(t, t.TempDir())
 	resolver := net.DefaultResolver
 	t.Cleanup(func() { net.DefaultResolver = resolver })
+	// Load the process-wide resolver configuration outside the bubble first: created inside it, its channel would
+	// crash any later test that resolves a name outside a bubble, so the outcome would depend on test order.
+	offline := &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("no network in unit tests")
+	}}
+	_, _ = offline.LookupHost(t.Context(), "upload.example.invalid")
 	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()

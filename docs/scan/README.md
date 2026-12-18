@@ -125,10 +125,12 @@ that fails verification at `secruna sync` is not stored, so the last verified se
   `enforced by your organisation`.
 - Guard required: `secruna guard remove` (user and project scope) and `secruna guard pause` exit 2 with
   `Guard is required by your organisation <org>` and change no file; `secruna guard pause --end` still works.
-- If the held membership cannot be verified, nothing is enforced on its word: a stored `off` still applies and
-  nothing is sent because of that document. `secruna scan --no-upload` (which then sends nothing),
-  `secruna guard remove` and `secruna guard pause` exit 2, and `secruna config` and `secruna status` exit 3,
-  until `secruna sync` has fetched a membership that verifies.
+- The device keeps two copies of the last membership that verified at `secruna sync`. If one copy is damaged or
+  replaced, the other copy, checked again, keeps the last verified settings in force.
+- If neither copy can be verified, no setting is taken from them, and neither enforcement nor an opt-out is
+  assumed: `secruna scan` (without `--upload`) writes its outputs, sends nothing and exits 2;
+  `secruna guard remove` and `secruna guard pause` exit 2; `secruna config` and `secruna status` exit 3, until
+  `secruna sync` has fetched a membership that verifies.
 
 Limit: this is a setting the device honours, not a lock on the machine. A person with administrator rights on
 the machine can still remove Secruna or its files; Control then sees the device go silent.

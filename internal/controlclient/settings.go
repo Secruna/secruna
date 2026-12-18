@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 
 	"github.com/secruna/secruna/pkg/policy/bundle"
 	"github.com/secruna/secruna/pkg/sign"
@@ -28,10 +27,11 @@ var ErrSettingsUnverified = errors.New("controlclient: the organisation's settin
 const settingsFile = "control/settings.dsse.json"
 
 // ReadOrgSettings returns settings from the signed membership retained by Sync, checking its signature and
-// device identity again. Only Sync replaces that snapshot, after full verification including expiry; damage or
-// replacement of the active membership cannot change the settings. Retained settings survive valid_until.
-// Older installations without a snapshot use the held membership. Missing or unverifiable settings return
-// ErrSettingsUnverified, never permission to opt out. This read changes no files.
+// device identity again. Only Sync replaces that snapshot and the held membership, after full verification
+// including expiry; damage or replacement of the held membership cannot change the settings. When the snapshot is
+// missing or no longer verifies, the held membership, verified again here, keeps the last verified settings.
+// Retained settings survive valid_until. When neither copy verifies the result is ErrSettingsUnverified, never
+// permission to opt out. This read changes no files.
 func ReadOrgSettings(ctx context.Context, home string) (OrgSettings, error) {
 	device, err := ReadDevice(ctx, home)
 	if err != nil {
@@ -41,10 +41,18 @@ func ReadOrgSettings(ctx context.Context, home string) (OrgSettings, error) {
 	if err != nil {
 		return OrgSettings{}, ErrSettingsUnverified
 	}
-	data, err := readFile(ctx, home, settingsFile)
-	if errors.Is(err, os.ErrNotExist) {
-		data, err = readFile(ctx, home, membershipFile)
+	for _, name := range []string{settingsFile, membershipFile} {
+		if s, err := verifiedSettings(ctx, home, name, device, pinned); err == nil {
+			return s, nil
+		}
 	}
+	return OrgSettings{}, ErrSettingsUnverified
+}
+
+// verifiedSettings reads the settings of one signed membership copy in home after checking its signature against
+// pinned and its organisation and device against the enrolment.
+func verifiedSettings(ctx context.Context, home, name string, device Device, pinned *sign.KeySet) (OrgSettings, error) {
+	data, err := readFile(ctx, home, name)
 	if err != nil {
 		return OrgSettings{}, ErrSettingsUnverified
 	}

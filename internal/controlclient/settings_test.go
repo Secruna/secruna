@@ -230,8 +230,17 @@ func TestSettingsRetainedSourceMustVerify(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(h.home, "control/settings.dsse.json"), bad, 0o600); err != nil {
 				t.Fatal(err)
 			}
+			// The held membership, verified by sync, still carries the last verified settings.
+			want := OrgSettings{ScanUploadEnforced: true, GuardRequired: true}
+			if got, err := ReadOrgSettings(t.Context(), h.home); got != want || err != nil {
+				t.Fatalf("unverified snapshot over a verified held copy: %+v, %v; want %+v", got, err, want)
+			}
+			// Neither copy verifies: unknown settings, never permission to opt out.
+			if err := os.WriteFile(filepath.Join(h.home, "control/membership.dsse.json"), bad, 0o600); err != nil {
+				t.Fatal(err)
+			}
 			if got, err := ReadOrgSettings(t.Context(), h.home); got != (OrgSettings{}) || !errors.Is(err, ErrSettingsUnverified) {
-				t.Fatalf("unverified snapshot: %+v, %v; want unknown settings", got, err)
+				t.Fatalf("no copy verifies: %+v, %v; want unknown settings", got, err)
 			}
 		})
 	}
