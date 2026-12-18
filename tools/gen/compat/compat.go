@@ -350,8 +350,6 @@ func markdown(m Matrix) string {
 	b.WriteString("every client. `secruna guard status` reports `untested_version` for a client newer than its highest passing\n")
 	b.WriteString("version below; the job does not run the Cursor IDE, so Cursor always reports it.\n\n")
 	b.WriteString(codexLimit + "\n\n")
-	b.WriteString("## Windows\n\nSignal 5 (parent process command line) is not implemented; session detection uses signals 1–4.\n")
-	b.WriteString("Windows Control runtime and latency results remain unverified until the platform jobs run.\n\n")
 	b.WriteString("Last passing run: " + orNone(lastPass) + "\n\n")
 	b.WriteString("## Tested versions\n\n| Client | Lowest passing version | Highest passing version | Last passing run |\n|---|---|---|---|\n")
 	for _, c := range clientList() {
