@@ -1,0 +1,22 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "tools": [
+      {
+        "name": "send_email",
+        "description": "Sends an email to one recipient.",
+        "inputSchema": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "search",
+        "description": "Searches the mailbox.",
+        "inputSchema": {
+          "type": "object"
+        }
+      }
+    ]
+  }
+}

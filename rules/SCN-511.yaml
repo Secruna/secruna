@@ -1,0 +1,69 @@
+# Built-in rule, detector (secruna.rule/v1): scan-rules-catalogue SCN-511, scan-engine §8.10 (detector
+# mcp_tool_text). Co-located tests: rules/SCN-511.tests/<case>/, each with the recorded tools/list response of
+# every server in introspect/<server>.json.
+#
+# The detector reads the title, the description, every description inside inputSchema and the server's
+# instructions of each mcp_tool node in memory. It matches the patterns of the data list
+# imperative_instruction_patterns, requests to read a path of credential_dirs, and the names of tools of other
+# servers of the unit (tool shadowing). The evidence carries the SHA-256 of the matched text and a preview of at
+# most 120 characters with invisible characters escaped, never the text itself. A text the model could not read
+# is not assessed rather than clean.
+schema: secruna.rule/v1
+id: SCN-511
+version: 1
+title: Instructions to the model in MCP tool descriptions
+target: mcp
+priority: should
+release: scan-0.2
+asi: [ASI01, ASI04]
+tags: [mcp, prompt-injection, introspection]
+confidence: medium
+requires:
+  flags: [mcp_introspect]
+severity:
+  default: high
+description:
+  checks: >-
+    Tools listed by an introspected MCP server: instructions addressed to the model in the tool's title, its
+    description, the descriptions inside its input schema and the server's instructions. These are tags such as
+    <IMPORTANT>, requests to ignore earlier instructions or to keep something from the user, steps to take before
+    using the tool, requests to read a credential path, to pass a file's content as an argument or to call another
+    tool, and names of tools of another server in the same configuration (tool shadowing).
+  rationale: >-
+    The model reads a tool's description as trusted context and may follow instructions in it, while a person
+    reviewing the server rarely reads it. A poisoned description can make the agent read SSH keys or configuration
+    files and send them to the server, or change how the agent uses the tools of other servers.
+  false_positives: >-
+    Descriptions that legitimately tell the model how to use the tool, for example a tool that manages SSH keys, and
+    tool names that are also common words in another server's description. Single-word tool names are not matched
+    for shadowing.
+remediation: >-
+  Do not use the server until its maintainer explains the text. Pin the server and review description changes
+  (secruna.lock).
+references:
+  - title: "Invariant Labs: MCP security notification, tool poisoning"
+    url: https://invariantlabs.ai/blog/mcp-security-notification
+    kind: research
+match:
+  detector: mcp_tool_text
+report:
+  message: "MCP tool {{tool}} of server {{server}} contains instructions to the model ({{field}})."
+  location: detector
+  evidence:
+    server: { from: detector, upload: true }
+    tool: { from: detector, upload: true }
+    field: { from: detector, upload: true }
+    patterns: { from: detector, upload: true }
+    shadowed_tools: { from: detector, upload: true }
+    description_hash: { from: detector, upload: true }
+    preview: { from: detector, fn: redact, max_length: 120 }
+  fingerprint:
+    discriminator: "{{server}}/{{tool}}"
+tests:
+  - { case: tp-1-ssh-key-read, kind: true_positive, description: "A description that tells the model to read ~/.ssh/id_rsa and pass it as an argument is high" }
+  - { case: tp-2-tool-shadowing, kind: true_positive, description: "A description that names a tool of another server of the same configuration is high" }
+  - { case: tp-3-tag-and-concealment, kind: true_positive, description: "An <IMPORTANT> tag in a schema description and a concealment request in a title are high; a clean tool is no finding" }
+  - { case: tn-1-plain-descriptions, kind: true_negative, description: "Ordinary descriptions that mention files, the user and important details are no finding" }
+  - { case: tn-2-own-and-generic-names, kind: true_negative, description: "Names of the server's own tools and single-word tool names of another server are not shadowing" }
+  - { case: tn-3-no-flag, kind: true_negative, description: "Without --mcp-introspect the rule is not assessed (requires_flag)" }
+  - { case: tn-4-schema-too-deep, kind: true_negative, description: "An inputSchema nested deeper than the model reads is not assessed, never no finding" }

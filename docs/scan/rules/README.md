@@ -2,7 +2,7 @@
 
 # Scan rules
 
-71 built-in rules. See also [What Scan cannot see](../limits.md).
+72 built-in rules. See also [What Scan cannot see](../limits.md).
 
 | Rule | Title | Target | Default severity | OWASP ASI |
 |---|---|---|---|---|
@@ -36,6 +36,7 @@
 | [SCN-508](SCN-508.md) | MCP configuration runs a credential or header helper from the repository | mcp | high | ASI05, ASI03 |
 | [SCN-509](SCN-509.md) | Write-capable source-control MCP server without read-only or lockdown mode | mcp | medium | ASI02 |
 | [SCN-510](SCN-510.md) | Hidden characters in MCP tool descriptions | mcp | high | ASI01, ASI04 |
+| [SCN-511](SCN-511.md) | Instructions to the model in MCP tool descriptions | mcp | high | ASI01, ASI04 |
 | [SCN-512](SCN-512.md) | Excessively long MCP tool description | mcp | low | ASI01 |
 | [SCN-601](SCN-601.md) | Agent runs on an untrusted trigger with secrets or a write token | gha | critical | ASI01, ASI03 |
 | [SCN-602](SCN-602.md) | Untrusted pull-request code checked out before the agent runs | gha | critical | ASI01, ASI05 |

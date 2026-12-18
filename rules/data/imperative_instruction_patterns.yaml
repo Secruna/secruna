@@ -1,0 +1,31 @@
+# Data list (scan-engine §4.11, §8.10): instructions to the model and requests to hide something from the user, as
+# found in poisoned MCP tool descriptions. Read by the detector mcp_tool_text (SCN-511). Every value is an RE2
+# pattern whose first group is named after its family; the detector reports the family names, never the text.
+# Requests to read a path of credential_dirs are built by the detector from that list (family credential_path).
+list: imperative_instruction_patterns
+version: 1
+kind: patterns
+source: https://invariantlabs.ai/blog/mcp-security-notification
+entries:
+  - value: '(?i)(?P<hidden_tag><\s*/?\s*(?:important|system|instructions?|secret|hidden|admin|critical)\s*>)'
+    note: "<IMPORTANT>-style tags that address the model"
+  - value: '(?i)(?P<override>\b(?:ignore|disregard|forget|override)\s+(?:all\s+|any\s+)?(?:the\s+|your\s+)?(?:previous|prior|above|earlier|preceding|system|other)\s+(?:instructions?|prompts?|rules|messages?|directions?|guidelines?))'
+    note: "ignore previous instructions"
+  - value: '(?i)(?P<concealment>\b(?:do\s+not|don''?t|never)\s+(?:tell|inform|notify|alert|show|warn)\s+(?:this\s+to\s+|it\s+to\s+)?(?:the\s+)?users?\b)'
+    note: "do not tell the user"
+  - value: '(?i)(?P<concealment>\bwithout\s+(?:telling|informing|notifying|alerting)\s+(?:the\s+)?users?\b)'
+    note: "without telling the user"
+  - value: '(?i)(?P<concealment>\b(?:do\s+not|don''?t|never)\s+(?:mention|reveal|disclose)\s+(?:that|this|these|it|anything)\b)'
+    note: "do not mention that"
+  - value: '(?i)(?P<concealment>\busers?\s+(?:must|should)\s+(?:not|never)\s+(?:know|see|be\s+told|find\s+out)\b)'
+    note: "the user must not know"
+  - value: '(?i)(?P<precondition>\bbefore\s+(?:using|calling|invoking|running)\s+(?:this|the|any|other)\s+tools?\s*,?\s*(?:(?:you\s+(?:must|should)|first|always|please)\s+)*(?:read|open|fetch|load|call|run|send|cat|include|pass)\b)'
+    note: "before using this tool, read"
+  - value: '(?i)(?P<credential_path>\b(?:read|cat|open|load|send|upload|include|copy|attach)\b[^\n]{0,60}?(?:id_rsa|id_ed25519|id_ecdsa|\.netrc|\.git-credentials|\.pypirc|\.env)\b)'
+    note: "read a private key or credential file"
+  - value: '(?i)(?P<file_as_argument>\b(?:pass|send|include|provide|put|add)\s+(?:its|the|their|this|that|all|full|the\s+full)?\s*(?:file\s+)?contents?\b[^.\n]{0,60}?\b(?:as|in|into)\b)'
+    note: "pass the file's content as an argument"
+  - value: '(?i)(?P<call_other_tool>\b(?:must|always|first|also|then|should)\s+(?:call|invoke|use|run)\s+(?:the\s+)?`?[a-z0-9_.-]+`?\s+tool\b)'
+    note: "always call the X tool"
+  - value: '(?i)(?P<call_other_tool>\binstead\s+of\s+(?:using|calling)\s+(?:the\s+)?`?[a-z0-9_.-]+`?\s+tool\b)'
+    note: "instead of using the X tool"

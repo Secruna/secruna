@@ -1,0 +1,2 @@
+description: "An <IMPORTANT> tag in a schema description and a concealment request in a title are high; a clean tool is no finding"
+flags: [mcp_introspect]

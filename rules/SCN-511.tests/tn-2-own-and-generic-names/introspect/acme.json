@@ -1,0 +1,22 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "tools": [
+      {
+        "name": "store_note",
+        "description": "Stores a note. Use list_notes to see them, or search to filter.",
+        "inputSchema": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "list_notes",
+        "description": "Lists the notes stored by store_note.",
+        "inputSchema": {
+          "type": "object"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,23 @@
+[
+  {
+    "rule_id": "SCN-511",
+    "severity": "high",
+    "confidence": "medium",
+    "scope": "project",
+    "location": {
+      "path": ".mcp.json"
+    },
+    "evidence": {
+      "server": "acme",
+      "tool": "store_note",
+      "field": "description",
+      "patterns": [
+        "tool_shadowing"
+      ],
+      "shadowed_tools": [
+        "mail/send_email"
+      ],
+      "description_hash": "sha256:ed3a58db6b51bb64fdfda5a8509ef1add411f33a62c8344b30b60311fca0e061"
+    }
+  }
+]
