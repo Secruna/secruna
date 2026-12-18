@@ -71,6 +71,7 @@ type manifest struct {
 	Name                 string            `json:"name"`
 	Version              string            `json:"version"`
 	Description          string            `json:"description"`
+	MCPName              string            `json:"mcpName,omitempty"`
 	License              string            `json:"license"`
 	Homepage             string            `json:"homepage"`
 	Repository           *repository       `json:"repository"`
