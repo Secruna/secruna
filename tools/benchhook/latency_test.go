@@ -519,3 +519,16 @@ func TestLatencyEndToEnd(t *testing.T) {
 		t.Errorf("--steps printed no step table: %q", stdout.String())
 	}
 }
+
+// TestCorpusForOS: on Windows the corpus home becomes an absolute Windows path, so the hook does not
+// refuse the working directory; elsewhere the payload is unchanged.
+func TestCorpusForOS(t *testing.T) {
+	raw := []byte(`{"cwd":"/home/alice/src/acme-app","tool_input":{"command":"cat /home/alice/.aws/credentials"}}`)
+	if got := corpusForOS("linux", raw); !bytes.Equal(got, raw) {
+		t.Errorf("linux: %s", got)
+	}
+	want := `{"cwd":"C:/Users/alice/src/acme-app","tool_input":{"command":"cat C:/Users/alice/.aws/credentials"}}`
+	if got := corpusForOS("windows", raw); string(got) != want {
+		t.Errorf("windows: %s, want %s", got, want)
+	}
+}

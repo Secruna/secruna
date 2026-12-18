@@ -602,7 +602,7 @@ func loadCorpus(dir string) ([]group, error) {
 					return nil, err
 				}
 
-				g.Payloads = append(g.Payloads, raw)
+				g.Payloads = append(g.Payloads, corpusForOS(runtime.GOOS, raw))
 			}
 
 			if len(g.Payloads) > 0 {
@@ -612,6 +612,17 @@ func loadCorpus(dir string) ([]group, error) {
 	}
 
 	return groups, nil
+}
+
+// corpusForOS returns a payload as a client on goos sends it. The corpus is written with the Unix
+// home /home/alice; on Windows a client sends absolute Windows paths, and the hook refuses a working
+// directory that is not absolute there, so the home becomes C:/Users/alice.
+func corpusForOS(goos string, raw []byte) []byte {
+	if goos != "windows" {
+		return raw
+	}
+
+	return bytes.ReplaceAll(raw, []byte("/home/alice/"), []byte("C:/Users/alice/"))
 }
 
 func readBounded(name string, limit int64) ([]byte, error) {
