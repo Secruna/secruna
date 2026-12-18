@@ -623,7 +623,7 @@ func loadCorpus(dir string) ([]group, error) {
 					return nil, err
 				}
 
-				g.Payloads = append(g.Payloads, raw)
+				g.Payloads = append(g.Payloads, corpusForOS(runtime.GOOS, raw))
 			}
 
 			if len(g.Payloads) > 0 {
@@ -633,6 +633,15 @@ func loadCorpus(dir string) ([]group, error) {
 	}
 
 	return groups, nil
+}
+
+// corpusForOS adapts the fixture home to an absolute Windows path. Keep command
+// operands, working directories and workspace roots under the same home.
+func corpusForOS(goos string, raw []byte) []byte {
+	if goos != "windows" {
+		return raw
+	}
+	return bytes.ReplaceAll(raw, []byte("/home/alice/"), []byte("C:/Users/alice/"))
 }
 
 func readBounded(name string, limit int64) ([]byte, error) {
