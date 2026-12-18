@@ -179,7 +179,7 @@ jobs:
     name: test (windows)
     needs: plan
     if: needs.plan.outputs.run == 'true'
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 75
     permissions:
       contents: read
