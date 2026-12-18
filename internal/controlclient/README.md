@@ -13,8 +13,6 @@ Enrolment, request signing, sync, bundle and membership fetch and verification, 
 | Status | Signing transport, wire projections, and `Sync`: membership and bundle, event upload and the device-state report (`secruna sync` does not yet supply `SyncConfig.State`, so it sends no state report); `Probe`, the network part of `guard doctor` check 9 (§13.2); `Approvals`, the approver route of an Ask (§14.6, §4.4 steps 3.2 to 3.7: stored request, create with its Idempotency-Key, hold, consume). `--dry-run --show` belongs to later work |
 
 Implementation: `client.go`, `sig.go`, `state.go`, `wire.go`, `sync.go`, `upload.go`, `approvals.go` and generated `wire.gen.go`.
-`device.go` restricts `SECRUNA_HOME` to the current user on Windows before it writes the enrolment record
-(`acl_windows.go`: a protected access list with one inherited entry; `device_windows_test.go` checks it with `icacls`).
 Tests: `sig_test.go`, `wire_test.go`, `client_test.go`, `sync_fetch_test.go` (a fake Control serving the shared
 vectors of `testdata/conformance/bundle-verify.jsonl`), `sync_test.go` (event upload and state report against a
 fake Control and a fake clock), `approvals_test.go` (every branch of the approver route against a fake Control with latency and faults, also through the hook's resolver); server-side conformance tests live in the private repository.
