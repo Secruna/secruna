@@ -67,8 +67,8 @@ func addUploadFlags(c *cobra.Command, uf *uploadFlags) {
 }
 
 // orgEnforcement is what the organisation of the enrolment in home enforces on this device (FR-4.21), read from
-// the held membership whose signature is checked at this read. Unverified means the settings could not be read
-// from a verified membership: then nothing is enforced, and secruna config, guard remove and guard pause refuse.
+// the retained membership whose signature is checked at this read. Unverified means settings could not be read
+// from a verified membership: automatic scans, secruna config, guard remove and guard pause refuse.
 type orgEnforcement struct {
 	Org            string
 	Uploads, Guard bool
@@ -170,8 +170,8 @@ func (p uploadPlan) due() bool {
 // a warning when control.scan_upload stores off; control.scan_upload off, off with the header line; otherwise
 // automatic. Under enforcement --no-upload is refused: the upload is decided as without the flag and the run
 // exits 2 (FR-4.21). A config.yaml that cannot be read sends nothing: the user's opt-out cannot be read.
-// Organisation settings that cannot be verified enforce nothing: the stored choice applies and nothing is sent on
-// their word, but --no-upload is refused (exit 2) until a verified membership is held.
+// Organisation settings that cannot be verified refuse the scan (exit 2), with no upload, until settings can be
+// verified again. Neither enforcement nor an opt-out is inferred from an unverified membership.
 func planUpload(ctx context.Context, uf uploadFlags, staged bool, home string) uploadPlan {
 	switch {
 	case uf.workload.identity != "" && uf.explicit() && !uf.noUpload:
@@ -183,15 +183,15 @@ func planUpload(ctx context.Context, uf uploadFlags, staged bool, home string) u
 	}
 
 	e := readEnforcement(ctx, home)
+	if e.Unverified {
+		return uploadPlan{Mode: uploadOff, Refused: true, Header: "secruna scan: refused: " + settingsUnverified + "."}
+	}
 	enforced := "uploads are enforced by your organisation " + e.Org
 
 	p := uploadPlan{Mode: uploadOff}
 
-	switch {
-	case uf.noUpload && e.Uploads:
+	if uf.noUpload && e.Uploads {
 		p.Refused, p.Header = true, "secruna scan: --no-upload is refused: "+enforced+". "+enforcementLimit
-	case uf.noUpload && e.Unverified:
-		p.Refused, p.Header = true, "secruna scan: --no-upload is refused: "+settingsUnverified+"."
 	}
 
 	if staged || uf.noUpload && !e.Uploads {

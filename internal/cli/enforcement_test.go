@@ -6,6 +6,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -25,6 +26,7 @@ import (
 	"github.com/secruna/secruna/internal/guard/state"
 	"github.com/secruna/secruna/pkg/canon"
 	"github.com/secruna/secruna/pkg/policy/bundle"
+	"github.com/secruna/secruna/pkg/sign"
 )
 
 // settingsMembership is the membership of the shared vectors with the two organisation settings.
@@ -49,6 +51,28 @@ func setMembership(t *testing.T, home, upload string, guard bool) {
 	t.Helper()
 	_, _, m := settingsMembership(t, upload, guard)
 	statusWrite(t, filepath.Join(home, "control", "membership.dsse.json"), sealConformance(t, bundle.MembershipPayloadType, m))
+}
+
+// setChoiceMembership supplies verified settings for tests using loginDeviceFixture's identity and key set.
+func setChoiceMembership(ctx context.Context, t *testing.T, home string, dev controlclient.Device) {
+	t.Helper()
+	_, _, m := settingsMembership(t, "user_choice", false)
+	m.OrgID, m.DeviceID = dev.OrgID, dev.DeviceID
+	// Valid at every fixed test clock: an expired membership holds back the scan queue (scanQueueDue).
+	m.ValidUntil = "2099-01-01T00:00:00.000Z"
+	payload, err := canon.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := sign.NewEd25519Signer("acme-bundle-1", ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := sign.Seal(ctx, signer, bundle.MembershipPayloadType, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statusWrite(t, filepath.Join(home, "control", "membership.dsse.json"), env)
 }
 
 // forgeMembership replaces the held membership of home with the settings under the signature of another payload.
@@ -317,7 +341,7 @@ func TestLoginWizardOrganisationSettings(t *testing.T) {
 }
 
 // TestEnforcementNotVerified: a held membership that does not verify and carries enforced and guard_required
-// forces no upload against the stored off, and every opt-out is refused until a verified membership is held.
+// forces no upload against the stored off, and refuses the scan and opt-outs until settings can be verified.
 func TestEnforcementNotVerified(t *testing.T) {
 	repo := uploadRepo(t)
 	dir := statusHome(t)
@@ -326,7 +350,7 @@ func TestEnforcementNotVerified(t *testing.T) {
 	forgeMembership(t, home, "enforced", true)
 
 	control := &fakeControl{}
-	if _, stderr := scanWith(t, dir, control, time.Second, repo); len(control.scans) != 0 || !strings.Contains(stderr, "not uploaded: turned off (secruna config)") {
+	if code, stderr := scanWith(t, dir, control, time.Second, repo); code != ExitUsage || len(control.scans) != 0 || !strings.Contains(stderr, unverified) {
 		t.Errorf("a forged enforced membership sent %d uploads: %q", len(control.scans), stderr)
 	}
 	if code, stderr := scanWith(t, dir, control, time.Second, "--no-upload", repo); code != ExitUsage || len(control.scans) != 0 || !strings.Contains(stderr, unverified) || strings.Contains(stderr, enforcedText) {
@@ -347,5 +371,69 @@ func TestEnforcementNotVerified(t *testing.T) {
 	}
 	if code, out, _ := runCLI(t.Context(), t, "status"); code != ExitInternal || strings.Contains(out, "enforced") {
 		t.Errorf("status: exit %d, stdout %q", code, out)
+	}
+}
+
+func TestEnforcementMissingMembership(t *testing.T) {
+	dir := statusHome(t)
+	home := enforcedHome(t, dir, "enforced", true)
+	if err := os.Remove(filepath.Join(home, "control", "membership.dsse.json")); err != nil {
+		t.Fatal(err)
+	}
+	statusWrite(t, filepath.Join(home, "config.yaml"), []byte("control:\n  scan_upload: off\n"))
+	control := &fakeControl{}
+	if code, stderr := scanWith(t, dir, control, time.Second, uploadRepo(t)); code != ExitUsage || len(control.scans) != 0 || !strings.Contains(stderr, unverified) {
+		t.Errorf("scan without verifiable settings: exit %d, %d uploads, stderr %q", code, len(control.scans), stderr)
+	}
+	before := treeDigest(t, home)
+	var stdout, stderr bytes.Buffer
+	if code := RunGuardRemove(withCaller(t.Context(), scriptedPerson(&scriptTerm{}, true), false), nil, &stdout, &stderr); code != ExitUsage || !strings.Contains(stderr.String(), unverified) {
+		t.Errorf("guard remove: exit %d, stderr %q", code, stderr.String())
+	}
+	if diff := cmp.Diff(before, treeDigest(t, home)); diff != "" {
+		t.Errorf("refused remove changed files (-before +after):\n%s", diff)
+	}
+}
+
+func TestEnforcementRetainedAfterHeldReplacement(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		t.Run(fmt.Sprint("missing=", missing), func(t *testing.T) {
+			dir := statusHome(t)
+			home := enforcedHome(t, dir, "enforced", true)
+			// The signed snapshot that sync saves after accepting a membership.
+			_, _, m := settingsMembership(t, "enforced", true)
+			statusWrite(t, filepath.Join(home, "control", "settings.dsse.json"), sealConformance(t, bundle.MembershipPayloadType, m))
+			statusWrite(t, filepath.Join(home, "config.yaml"), []byte("control:\n  scan_upload: off\n"))
+			if missing {
+				if err := os.Remove(filepath.Join(home, "control", "membership.dsse.json")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				forgeMembership(t, home, "user_choice", false)
+			}
+			before := treeDigest(t, home)
+			var stdout, stderr bytes.Buffer
+			code := RunGuardRemove(withCaller(t.Context(), scriptedPerson(&scriptTerm{}, true), false), nil, &stdout, &stderr)
+			if code != ExitUsage || !strings.Contains(stderr.String(), requiredText) {
+				t.Errorf("guard remove: exit %d, stderr %q", code, stderr.String())
+			}
+			stderr.Reset()
+			store := state.PauseStore{Home: home, Now: func() time.Time { return time.Date(2026, 11, 22, 15, 0, 0, 0, time.UTC) }}
+			opts := guardPauseOptions{For: "15m", Reason: "bootstrap script", SystemPath: filepath.Join(t.TempDir(), "absent.yaml")}
+			if code := guardPause(t.Context(), opts, scriptedPerson(&scriptTerm{}, true), store, &stdout, &stderr); code != ExitUsage || !strings.Contains(stderr.String(), requiredText) {
+				t.Errorf("guard pause: exit %d, stderr %q", code, stderr.String())
+			}
+			if code, _, stderr := runCLI(t.Context(), t, "config", "set", "control.scan_upload", "off"); code != ExitUsage || !strings.Contains(stderr, enforcedText) {
+				t.Errorf("config set: exit %d, stderr %q", code, stderr)
+			}
+			if diff := cmp.Diff(before, treeDigest(t, home)); diff != "" {
+				t.Errorf("refused commands changed files (-before +after):\n%s", diff)
+			}
+			control := &fakeControl{}
+			_, text := scanWith(t, dir, control, time.Second, uploadRepo(t))
+			if len(control.scans) != 1 || !strings.Contains(text, enforcedText) {
+				t.Errorf("scan sent %d uploads, stderr %q", len(control.scans), text)
+			}
+		})
 	}
 }

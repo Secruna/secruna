@@ -38,6 +38,9 @@ func forgedMembership(t *testing.T, vs map[string]syncVector, kind string, m *bu
 	case "expired":
 		m.IssuedAt, m.ValidUntil = "2026-11-20T14:31:06.000Z", "2026-11-21T14:31:06.000Z"
 		return sealWith(t, kidPinned, bundle.MembershipPayloadType, m)
+	case "unknown":
+		m.Settings.ScanUpload = "always"
+		return sealWith(t, kidPinned, bundle.MembershipPayloadType, m)
 	}
 	payload, err := canon.Marshal(m)
 	if err != nil {
@@ -64,13 +67,13 @@ func settingsOf(t *testing.T, home string) OrgSettings {
 	return s
 }
 
-// TestSettingsFromVerifiedMembership: a device without a membership has no enforcement; a membership that
+// TestSettingsFromVerifiedMembership: a device without a membership has unknown settings; a membership that
 // verifies at sync carries settings.scan_upload and settings.guard_required to the device, and a later verified
 // membership with user_choice lifts them again (FR-4.21).
 func TestSettingsFromVerifiedMembership(t *testing.T) {
 	vs := syncVectors(t)
-	if got := settingsOf(t, newSyncHome(t, keySetOf(t, kidPinned), nil, nil, "").home); got != (OrgSettings{}) {
-		t.Fatalf("no membership: %+v, want no enforcement", got)
+	if got, err := ReadOrgSettings(t.Context(), newSyncHome(t, keySetOf(t, kidPinned), nil, nil, "").home); got != (OrgSettings{}) || !errors.Is(err, ErrSettingsUnverified) {
+		t.Fatalf("no membership: %+v, %v; want unknown settings", got, err)
 	}
 	// The vector membership is an older document without the two settings: user_choice and not required.
 	h := newSyncHome(t, keySetOf(t, kidPinned), vs["BV-04"].Envelope, heldBundle(t, vs), "")
@@ -134,6 +137,51 @@ func uploadValue(s OrgSettings) string {
 	return "user_choice"
 }
 
+func TestSettingsRetainedAfterHeldReplacement(t *testing.T) {
+	vs := syncVectors(t)
+	all := []OrgSettings{{}, {ScanUploadEnforced: true}, {GuardRequired: true}, {ScanUploadEnforced: true, GuardRequired: true}}
+	for _, previous := range all {
+		for _, kind := range []string{"stranger", "tampered", "expired", "unknown", "garbage", "missing"} {
+			t.Run(uploadValue(previous)+"/"+kind, func(t *testing.T) {
+				h := newSyncHome(t, keySetOf(t, kidPinned), nil, heldBundle(t, vs), "")
+				good := sealWith(t, kidPinned, bundle.MembershipPayloadType, settingsDoc(t, vs, uploadValue(previous), previous.GuardRequired))
+				if err := h.sync("manual", at(t, settingsNow), serveBoth(ok200(good), notModified())); err != nil {
+					t.Fatal(err)
+				}
+				// Damage the active copy before any command reads its settings.
+				offered := settingsDoc(t, vs, uploadValue(OrgSettings{ScanUploadEnforced: !previous.ScanUploadEnforced}), !previous.GuardRequired)
+				bad := forgedMembership(t, vs, kind, offered)
+				switch kind {
+				case "unknown":
+					offered.Settings.ScanUpload = "always"
+					bad = sealWith(t, kidPinned, bundle.MembershipPayloadType, offered)
+				case "garbage":
+					bad = []byte("{")
+				}
+				path := filepath.Join(h.home, membershipFile)
+				if kind == "missing" {
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.WriteFile(path, bad, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if got := settingsOf(t, h.home); got != previous {
+					t.Fatalf("settings after replacement = %+v, want previous %+v", got, previous)
+				}
+				// A later accepted document must replace the retained settings, too.
+				choice := sealWith(t, kidPinned, bundle.MembershipPayloadType, settingsDoc(t, vs, "user_choice", false))
+				if err := h.sync("manual", at(t, settingsNow), serveBoth(ok200(choice), notModified())); err != nil {
+					t.Fatal(err)
+				}
+				if got := settingsOf(t, h.home); got != (OrgSettings{}) {
+					t.Fatalf("settings after accepted user_choice = %+v", got)
+				}
+			})
+		}
+	}
+}
+
 // TestSettingsPropertyForgedOrExpired: for every pair of held and offered settings and every kind of document
 // that fails verification (unknown key, payload under another signature, expired), the effective settings after
 // the sync are the held ones.
@@ -142,9 +190,12 @@ func TestSettingsPropertyForgedOrExpired(t *testing.T) {
 	all := []OrgSettings{{}, {ScanUploadEnforced: true}, {GuardRequired: true}, {ScanUploadEnforced: true, GuardRequired: true}}
 	for _, held := range all {
 		for _, offered := range all {
-			for _, kind := range []string{"stranger", "tampered", "expired"} {
+			for _, kind := range []string{"stranger", "tampered", "expired", "unknown"} {
 				env := sealWith(t, kidPinned, bundle.MembershipPayloadType, settingsDoc(t, vs, uploadValue(held), held.GuardRequired))
 				h := newSyncHome(t, keySetOf(t, kidPinned), env, heldBundle(t, vs), "")
+				if err := h.sync("manual", at(t, settingsNow), serveBoth(ok200(env), notModified())); err != nil {
+					t.Fatal(err)
+				}
 				bad := forgedMembership(t, vs, kind, settingsDoc(t, vs, uploadValue(offered), offered.GuardRequired))
 				if err := h.sync("manual", at(t, settingsNow), serveBoth(ok200(bad), notModified())); !errors.Is(err, ErrRejected) {
 					t.Fatalf("%s %+v over %+v: Sync = %v, want ErrRejected", kind, offered, held, err)
@@ -154,6 +205,35 @@ func TestSettingsPropertyForgedOrExpired(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestSettingsRetainedSourceMustVerify(t *testing.T) {
+	vs := syncVectors(t)
+	for _, kind := range []string{"stranger", "tampered", "unknown", "garbage", "another device", "oversized"} {
+		t.Run(kind, func(t *testing.T) {
+			m := settingsDoc(t, vs, "enforced", true)
+			h := newSyncHome(t, keySetOf(t, kidPinned), sealWith(t, kidPinned, bundle.MembershipPayloadType, m), nil, "")
+			bad := forgedMembership(t, vs, kind, m)
+			switch kind {
+			case "unknown":
+				m.Settings.ScanUpload = "always"
+				bad = sealWith(t, kidPinned, bundle.MembershipPayloadType, m)
+			case "another device":
+				m.DeviceID = "dev_01jd3m9x7k2q4w8e6r5t1y0v9y"
+				bad = sealWith(t, kidPinned, bundle.MembershipPayloadType, m)
+			case "garbage":
+				bad = []byte("{")
+			case "oversized":
+				bad = make([]byte, maxEnvelope+1)
+			}
+			if err := os.WriteFile(filepath.Join(h.home, "control/settings.dsse.json"), bad, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := ReadOrgSettings(t.Context(), h.home); got != (OrgSettings{}) || !errors.Is(err, ErrSettingsUnverified) {
+				t.Fatalf("unverified snapshot: %+v, %v; want unknown settings", got, err)
+			}
+		})
 	}
 }
 

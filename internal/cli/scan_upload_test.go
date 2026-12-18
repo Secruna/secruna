@@ -70,6 +70,7 @@ func enrolledHome(t *testing.T, dir string) string {
 	if err := controlclient.SaveDevice(t.Context(), home, dev); err != nil {
 		t.Fatal(err)
 	}
+	setChoiceMembership(t.Context(), t, home, dev)
 
 	return home
 }

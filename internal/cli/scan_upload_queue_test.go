@@ -40,6 +40,7 @@ func TestQueuedScanCarriesOnlyTheProjection(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	retainConformanceSettings(t, home)
 
 	t.Setenv("HOME", fx.home)
 

@@ -339,6 +339,7 @@ func TestSyncDryRunShow(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	setMembership(t, home, "user_choice", false)
 	ctx := withSyncDeps(t.Context(), syncDeps{
 		now:    func() time.Time { return time.Date(2026, 11, 22, 15, 0, 0, 0, time.UTC) },
 		jitter: func() float64 { return 0 },

@@ -289,6 +289,11 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 	}
 	if status == 200 {
 		res, r := bundle.Verify(body, bundle.MembershipPayloadType, pinned, nil, identity, now)
+		if r == "" {
+			if _, err := membershipSettings(res.Membership); err != nil {
+				r = bundle.SchemaInvalid
+			}
+		}
 		if r != "" {
 			if err := reject(r, "membership"); err != nil {
 				return err
@@ -302,6 +307,10 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 					return err
 				}
 				pinned = res.KeySet
+			}
+			// Retain the fully verified source before publishing the active copy. Reads never cache settings.
+			if err = writeFile(ctx, cfg.Home, settingsFile, body); err != nil {
+				return err
 			}
 			if err = writeFile(ctx, cfg.Home, membershipFile, body); err != nil {
 				return err

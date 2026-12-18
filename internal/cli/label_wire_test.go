@@ -83,7 +83,14 @@ func TestLoginLabelKeepsHostNameOutOfRequests(t *testing.T) {
 			cfg.Wait = func(context.Context, time.Duration) error { return nil }
 			return controlclient.Login(ctx, cfg)
 		},
-		sync:   func(context.Context, []string, io.Writer, io.Writer, Build) int { return ExitOK },
+		sync: func(ctx context.Context, _ []string, _, _ io.Writer, _ Build) int {
+			device, err := controlclient.ReadDevice(ctx, home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			setChoiceMembership(ctx, t, home, device)
+			return ExitOK
+		},
 		policy: func(context.Context) string { return "" },
 	}
 	var term, out, errOut bytes.Buffer
