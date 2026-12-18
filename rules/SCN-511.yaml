@@ -5,7 +5,8 @@
 # The detector reads the title, the description, every description inside inputSchema and the server's
 # instructions of each mcp_tool node in memory. It matches the patterns of the data list
 # imperative_instruction_patterns, requests to read a path of credential_dirs, and the names of tools of other
-# servers of the unit (tool shadowing). The evidence carries the SHA-256 of the matched text and a preview of at
+# servers of the unit (tool shadowing). The evidence carries the description's SHA-256 (null when unavailable)
+# and a preview of the matched text of at
 # most 120 characters with invisible characters escaped, never the text itself. A text the model could not read
 # is not assessed rather than clean.
 schema: secruna.rule/v1

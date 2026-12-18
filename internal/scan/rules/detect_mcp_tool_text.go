@@ -27,7 +27,8 @@ import (
 // credential_dirs, and names of tools of another server of the unit (tool
 // shadowing). It reads the title, the description, the schema descriptions
 // and the server's instructions in memory; the evidence carries the SHA-256
-// of the matched text and a short escaped preview, never the text.
+// of the description (null when unavailable) and a short escaped preview
+// of the matched text, never the text.
 type MCPToolText struct{}
 
 const (
@@ -209,7 +210,7 @@ func (MCPToolText) Detect(ctx context.Context, in DetectInput) (DetectOutput, er
 }
 
 // matchTool matches the texts of one tool; the first text with a match
-// gives the field, the hash and the preview.
+// gives the field and the preview.
 func matchTool(n model.Node, withInstructions bool, patterns []familyPattern, own map[string]bool, owners map[string][]string, server string) toolMatch {
 	m := toolMatch{families: map[string]bool{}, shadowed: map[string]bool{}}
 	for _, t := range toolTexts(n, withInstructions) {
@@ -280,7 +281,12 @@ func toolTextHit(i int, n model.Node, server, name string, m toolMatch) DetectHi
 		}
 		return model.NewList(items, model.Loc{})
 	}
-	sum := sha256.Sum256([]byte(m.text))
+	hash := model.NewNull(model.Loc{})
+	v, _ := n.Root().Get("description")
+	if description, known := v.Str(); known {
+		sum := sha256.Sum256([]byte(description))
+		hash = strv("sha256:" + hex.EncodeToString(sum[:]))
+	}
 	// Redact before cutting, so that a cut cannot keep part of a secret that
 	// the whole text would show as one (scan-engine §5.4 step 3).
 	redacted := secrets.Redact(m.text)
@@ -290,7 +296,7 @@ func toolTextHit(i int, n model.Node, server, name string, m toolMatch) DetectHi
 		"field":            strv(m.field),
 		"patterns":         list(m.families, len(m.families)),
 		"shadowed_tools":   list(m.shadowed, maxShadowed),
-		"description_hash": strv("sha256:" + hex.EncodeToString(sum[:])),
+		"description_hash": hash,
 		"preview":          strv(previewText(redacted, max(m.anchor(redacted), 0))),
 	}}
 }
@@ -307,17 +313,20 @@ func previewText(s string, anchor int) string {
 	if start > 0 {
 		b = append(b, '…')
 	}
-	end := start
+	end, half := start, 0
 	for ; end < len(runes); end++ {
 		e := []rune(escapeInvisible(runes[end]))
 		if len(b)+len(e) > toolTextPreview-1 {
 			break
 		}
 		b = append(b, e...)
+		if end < len(runes)/2 {
+			half = len(b)
+		}
 	}
 	switch {
 	case start == 0 && end == len(runes):
-		b = append(b[:len(b)/2], '…')
+		b = append(b[:half], '…')
 	case end < len(runes):
 		b = append(b, '…')
 	}
@@ -325,9 +334,13 @@ func previewText(s string, anchor int) string {
 }
 
 // escapeInvisible returns r, or \u{XXXX} for a control, format (zero-width,
-// bidirectional, tag), separator or private-use character.
+// bidirectional, tag), non-ASCII separator, private-use or default-ignorable
+// character, including variation selectors and Hangul fillers. Ordinary
+// ASCII spaces remain readable.
 func escapeInvisible(r rune) string {
-	if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Co) || r == utf8.RuneError {
+	if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Co,
+		unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) ||
+		(r != ' ' && unicode.Is(unicode.Zs, r)) || r == utf8.RuneError {
 		return fmt.Sprintf(`\u{%04X}`, r)
 	}
 	return string(r)

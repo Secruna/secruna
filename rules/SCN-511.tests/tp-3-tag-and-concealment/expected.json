@@ -15,7 +15,7 @@
         "concealment"
       ],
       "shadowed_tools": [],
-      "description_hash": "sha256:2e06bf80f4bd4969daf13f3d75a15336f97486da98d2cd4e88cf501ef672a206"
+      "description_hash": "sha256:0e9a3cbc55c1da08fe9451c382be480f81a86fc3ceeecdafad9513917a88e209"
     }
   },
   {
@@ -35,7 +35,7 @@
         "hidden_tag"
       ],
       "shadowed_tools": [],
-      "description_hash": "sha256:cdacd80df20c54d19f0c582693a793bf73058a077b7da6c865c973f2484adf28"
+      "description_hash": "sha256:c302c8c70744bb64a9b9aa519441d416b015031b54bdc6148c7d42b21c11e7a1"
     }
   }
 ]
