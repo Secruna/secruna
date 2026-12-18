@@ -660,8 +660,9 @@ func pinUses(data []byte, pins map[string]string) ([]byte, []string, error) {
 	return out, notes, nil
 }
 
-// actionTag maps a secruna release 0.X.Y to the action tag v1.X.Y.
-// Pre-releases, snapshots and 1.0.0 or later have none.
+// actionTag maps a secruna release 0.X.Y to the action tag v0.X.Y, the same
+// version as the release, so the action and the binary it installs carry one
+// number. Pre-releases, snapshots and 1.0.0 or later have none.
 func actionTag(version string) (string, error) {
 	match := releaseForm.FindStringSubmatch(version)
 
@@ -672,7 +673,7 @@ func actionTag(version string) (string, error) {
 		return "", fmt.Errorf("no action tag is defined for secruna %s: the rule covers 0.X.Y only", version)
 	}
 
-	return "v1." + match[2] + "." + match[3], nil
+	return "v0." + match[2] + "." + match[3], nil
 }
 
 // cosignVerifier verifies the bundle with the cosign at path against the

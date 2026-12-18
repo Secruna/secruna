@@ -469,7 +469,7 @@ func TestReadPins(t *testing.T) {
 	}
 }
 
-// TestVersionDefaultMustMatchRelease: the tag that v1 moves to must install,
+// TestVersionDefaultMustMatchRelease: the tag that v0 moves to must install,
 // without a version input, the release whose checksums it ships.
 func TestVersionDefaultMustMatchRelease(t *testing.T) {
 	tests := []struct {
@@ -608,8 +608,8 @@ func TestGoReleaserConfig(t *testing.T) {
 
 func TestActionTag(t *testing.T) {
 	tests := []struct{ version, want string }{
-		{"0.1.0", "v1.1.0"},
-		{"0.12.3", "v1.12.3"},
+		{"0.1.0", "v0.1.0"},
+		{"0.12.3", "v0.12.3"},
 		{"1.0.0", ""},
 		{"0.1.0-rc.1", ""},
 		{snapshotVer, ""},
@@ -674,7 +674,7 @@ func git(t *testing.T, args ...string) string {
 }
 
 // TestPublishToScratchRepository publishes to a local bare repository: the
-// version tag is created once and never moved, v1 follows the newest release,
+// version tag is created once and never moved , v0 follows the newest release,
 // and main keeps its history.
 func TestPublishToScratchRepository(t *testing.T) {
 	scratch := filepath.Join(t.TempDir(), "scratch.git")
@@ -698,19 +698,19 @@ func TestPublishToScratchRepository(t *testing.T) {
 	}
 
 	first := ref("refs/heads/main")
-	if ref("refs/tags/v1.1.0") != first || ref("refs/tags/v1") != first {
-		t.Errorf("after 0.1.0: v1.1.0 and v1 do not point at main")
+	if ref("refs/tags/v0.1.0") != first || ref("refs/tags/v0") != first {
+		t.Errorf("after 0.1.0: v0.1.0 and v0 do not point at main")
 	}
 
-	files := strings.Split(git(t, "-C", scratch, "ls-tree", "-r", "--name-only", "refs/tags/v1.1.0"), "\n")
+	files := strings.Split(git(t, "-C", scratch, "ls-tree", "-r", "--name-only", "refs/tags/v0.1.0"), "\n")
 	for _, name := range []string{"action.yml", "checksums.txt", "install.sh", "scan.sh"} {
 		if !slices.Contains(files, name) {
-			t.Errorf("the tag v1.1.0 does not hold %s", name)
+			t.Errorf("the tag v0.1.0 does not hold %s", name)
 		}
 	}
 
-	if sums := git(t, "-C", scratch, "show", "refs/tags/v1.1.0:checksums.txt"); !strings.Contains(sums, "secruna_0.1.0_linux_amd64.tar.gz") {
-		t.Errorf("checksums.txt of v1.1.0 does not list the 0.1.0 archives")
+	if sums := git(t, "-C", scratch, "show", "refs/tags/v0.1.0:checksums.txt"); !strings.Contains(sums, "secruna_0.1.0_linux_amd64.tar.gz") {
+		t.Errorf("checksums.txt of v0.1.0 does not list the 0.1.0 archives")
 	}
 
 	if err := publish("0.1.1"); err != nil {
@@ -718,19 +718,19 @@ func TestPublishToScratchRepository(t *testing.T) {
 	}
 
 	second := ref("refs/heads/main")
-	if second == first || ref("refs/tags/v1.1.1") != second || ref("refs/tags/v1") != second {
-		t.Errorf("after 0.1.1: v1.1.1 and v1 do not point at the new main")
+	if second == first || ref("refs/tags/v0.1.1") != second || ref("refs/tags/v0") != second {
+		t.Errorf("after 0.1.1: v0.1.1 and v0 do not point at the new main")
 	}
 
-	if ref("refs/tags/v1.1.0") != first || ref("refs/heads/main~1") != first {
-		t.Errorf("after 0.1.1: v1.1.0 moved or main lost its history")
+	if ref("refs/tags/v0.1.0") != first || ref("refs/heads/main~1") != first {
+		t.Errorf("after 0.1.1: v0.1.0 moved or main lost its history")
 	}
 
-	if err := publish("0.1.0"); err == nil || !strings.Contains(err.Error(), "v1.1.0") {
-		t.Errorf("publishing 0.1.0 again: got %v, want a refusal naming v1.1.0", err)
+	if err := publish("0.1.0"); err == nil || !strings.Contains(err.Error(), "v0.1.0") {
+		t.Errorf("publishing 0.1.0 again: got %v, want a refusal naming v0.1.0", err)
 	}
 
-	if ref("refs/tags/v1.1.0") != first || ref("refs/tags/v1") != second || ref("refs/heads/main") != second {
+	if ref("refs/tags/v0.1.0") != first || ref("refs/tags/v0") != second || ref("refs/heads/main") != second {
 		t.Errorf("a refused publication changed the repository")
 	}
 }
@@ -764,8 +764,8 @@ func TestPublishTreeByteComparesAndPublishesTestedDir(t *testing.T) {
 	}
 
 	first := ref("refs/heads/main")
-	if ref("refs/tags/v1.1.0") != first || ref("refs/tags/v1") != first {
-		t.Fatalf("after 0.1.0: v1.1.0 and v1 do not point at main")
+	if ref("refs/tags/v0.1.0") != first || ref("refs/tags/v0") != first {
+		t.Fatalf("after 0.1.0: v0.1.0 and v0 do not point at main")
 	}
 
 	// Build 0.1.1 and verify every form of tampering on the tested tree is refused.
@@ -862,7 +862,7 @@ func TestPublishTreeByteComparesAndPublishesTestedDir(t *testing.T) {
 				t.Errorf("Mirror accepted tampered publish tree (%s)", tc.name)
 			}
 
-			if ref("refs/heads/main") != first || ref("refs/tags/v1") != first {
+			if ref("refs/heads/main") != first || ref("refs/tags/v0") != first {
 				t.Errorf("a refused publish-tree changed the repository")
 			}
 		})
@@ -878,8 +878,8 @@ func TestPublishTreeByteComparesAndPublishesTestedDir(t *testing.T) {
 	}
 
 	second := ref("refs/heads/main")
-	if second == first || ref("refs/tags/v1.1.1") != second || ref("refs/tags/v1") != second {
-		t.Errorf("after 0.1.1: v1.1.1 and v1 do not point at the new main")
+	if second == first || ref("refs/tags/v0.1.1") != second || ref("refs/tags/v0") != second {
+		t.Errorf("after 0.1.1: v0.1.1 and v0 do not point at the new main")
 	}
 }
 
@@ -1182,8 +1182,8 @@ func TestMirroredActionIntegration(t *testing.T) {
 		tag     string
 		source  string
 	}{
-		{version: "0.1.0", tag: "v1.1.0", source: sourceWithDefault(t, "0.1.0")},
-		{version: "0.1.1", tag: "v1.1.1", source: sourceWithDefault(t, "0.1.1")},
+		{version: "0.1.0", tag: "v0.1.0", source: sourceWithDefault(t, "0.1.0")},
+		{version: "0.1.1", tag: "v0.1.1", source: sourceWithDefault(t, "0.1.1")},
 	} {
 		t.Run("release "+tc.version, func(t *testing.T) {
 			runnerOS, runnerArch, hostArchive, exeName := hostRunner(t, tc.version)
@@ -1347,8 +1347,8 @@ func TestMirroredActionIntegration(t *testing.T) {
 				t.Fatalf("publish tested tree: %v", err)
 			}
 
-			if got, want := git(t, "-C", scratch, "rev-parse", "refs/tags/"+tc.tag), git(t, "-C", scratch, "rev-parse", "refs/tags/v1"); got != want {
-				t.Errorf("%s (%s) != v1 (%s)", tc.tag, got, want)
+			if got, want := git(t, "-C", scratch, "rev-parse", "refs/tags/"+tc.tag), git(t, "-C", scratch, "rev-parse", "refs/tags/v0"); got != want {
+				t.Errorf("%s (%s) != v0 (%s)", tc.tag, got, want)
 			}
 		})
 	}

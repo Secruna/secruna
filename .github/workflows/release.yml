@@ -33,8 +33,8 @@
 #   action-mirror the GitHub Action: after the owner has published the draft and approved the
 #                environment `release`, builds the tree of integrations/scan-action with the checksums
 #                of the release (cosign-verified) and every action reference at a commit, scans and tests that
-#                tree, then commits it to the action repository, creates the tag v1.X.Y once and
-#                moves v1. The repository is the variable ACTION_MIRROR_REPOSITORY.
+#                tree, then commits it to the action repository, creates the tag v0.X.Y once and
+#                moves v0. The repository is the variable ACTION_MIRROR_REPOSITORY.
 #   ciwrappers   public mode only, after the owner publishes the draft and approves the environment
 #                `release`: one matrix job per CI wrapper (gitlab, azure, bitbucket, circleci) verifies
 #                checksums.txt and ciwrappers.json against the signing workflow and the requested tag,
