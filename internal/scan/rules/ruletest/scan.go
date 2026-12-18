@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/secruna/secruna/internal/scan/discover"
 	"github.com/secruna/secruna/internal/scan/discover/gitindex"
@@ -468,6 +470,19 @@ func runFacts(cfg caseConfig, scope string) model.Value {
 	}, model.Loc{})
 }
 
+// builtinRunnerLoads counts the loads of the built-in runner.
+var builtinRunnerLoads atomic.Int64 //nolint:gochecknoglobals // process-wide load instrumentation
+
+// builtinRunner loads the runner of the built-in rules once per process, as
+// builtinPlans does: loading it for each case compiled every rule again and
+// grew with each rule past the test timeout under -race. A runner only reads
+// its plans and already shares them between units run in parallel, so the
+// cases can share it. A load error is kept and returned to every case.
+var builtinRunner = sync.OnceValues(func() (*rules.Runner, error) { //nolint:gochecknoglobals // embedded rules, loaded once, read-only
+	builtinRunnerLoads.Add(1)
+	return rules.NewRunner(nil, rules.BuiltinRegistry())
+})
+
 // evaluate runs stage 4 through the runner, which checks the requires block
 // of each rule against the unit's facts, and stage 5 of the plans over every
 // unit. Every unit but user sees the MCP servers and unparsed files of the
@@ -478,7 +493,7 @@ func runFacts(cfg caseConfig, scope string) model.Value {
 // the evidence fields that its templates name, because it does not compute
 // every source yet.
 func evaluate(ctx context.Context, plans []*rules.Plan, units []caseUnit) ([]engine.Final, []string, error) {
-	run, err := rules.NewRunner(nil, rules.BuiltinRegistry())
+	run, err := builtinRunner()
 	if err != nil {
 		return nil, nil, fmt.Errorf("built-in runner: %w", err)
 	}
