@@ -733,3 +733,6 @@ tests:
   - package: github.com/secruna/secruna/internal/cli
     test: TestEvidenceVerifyEgress
     requirements: [FR-6.10, SEC-98]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestAuditVerifyForeignKeySetRefusedResigned
+    requirements: [SEC-98]
