@@ -16,6 +16,12 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
+- No security-relevant change since 0.1.6.
+
+## [0.1.6] - 2026-12-18
+
+### Security
+
 - No security-relevant change since 0.1.5.
 
 ## [0.1.5] - 2026-12-16
@@ -171,7 +177,8 @@ measurements and the known gaps.
   record that still contains the home directory, the user name as a path segment, or the user name as a whole word
   in `cwd`, `repo.root` or `paths`; the user name inside a longer word or in an encoded form is not detected.
 
-[Unreleased]: https://github.com/Secruna/secruna/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/Secruna/secruna/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/Secruna/secruna/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/Secruna/secruna/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/Secruna/secruna/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/Secruna/secruna/compare/v0.1.2...v0.1.3
