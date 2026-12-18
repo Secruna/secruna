@@ -324,7 +324,7 @@ func runScan(ctx context.Context, sf *scanFlags, stdout, stderr io.Writer, b Bui
 		return code
 	}
 
-	start, err := engine.StartRun(engine.SystemClock, sf.today)
+	start, err := engine.StartRun(inputsForFeed(ctx).clock, sf.today)
 	if err != nil {
 		return internalError(stderr, "the run date cannot be read")
 	}
