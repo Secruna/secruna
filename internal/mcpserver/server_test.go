@@ -259,13 +259,14 @@ const (
 
 // releasePolicy adds what this release requires beyond the registry
 // schema: an exact semantic version, one package of a type the registry
-// supports for a release (OCI image or MCPB) and the stdio transport.
+// supports for a release (npm package, OCI image or MCPB) and the stdio
+// transport.
 const releasePolicy = `{"type":"object","required":["$schema","name","description","version","packages"],"properties":{
 "$schema":{"const":"` + registrySchemaID + `"},
 "description":{"type":"string","minLength":1,"maxLength":100},
 "version":{"type":"string","maxLength":255,"pattern":"^[0-9]+\\.[0-9]+\\.[0-9]+$"},
 "packages":{"type":"array","minItems":1,"maxItems":1,"items":{"type":"object","required":["registryType","identifier","transport"],"properties":{
-"registryType":{"enum":["oci","mcpb"]},"identifier":{"type":"string","minLength":1},
+"registryType":{"enum":["npm","oci","mcpb"]},"identifier":{"type":"string","minLength":1},
 "transport":{"type":"object","required":["type"],"properties":{"type":{"const":"stdio"}}}}}}}}`
 
 // registrySchemas compiles the registry's published schema, after checking
@@ -311,7 +312,9 @@ func registrySchemas(t *testing.T) (official, policy *jsonschema.Schema) {
 // TestRegistryEntry (FR-1.17): the registry entry validates against the
 // registry schema that it names, names an exact version, the same in the
 // package it points to, and a package type the registry supports for a
-// release (OCI image or MCPB).
+// release (npm package, OCI image or MCPB). An npm package names the entry
+// in its package.json (mcpName), which is how the registry ties the package
+// to the name.
 func TestRegistryEntry(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "integrations", "mcp-registry", "server.json"))
 	if err != nil {
@@ -338,6 +341,26 @@ func TestRegistryEntry(t *testing.T) {
 	if pkg["registryType"] == "mcpb" && (pkg["fileSha256"] == nil || !strings.Contains(identifier, version)) {
 		t.Errorf("the MCPB package %s lacks the version %s or its hash", identifier, version)
 	}
+	if pkg["registryType"] == "npm" {
+		if pkg["version"] != version {
+			t.Errorf("the npm package %s has version %v, want %s", identifier, pkg["version"], version)
+		}
+		manifest, err := os.ReadFile(filepath.Join("..", "..", "integrations", "npm", "cli", "package.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cli struct {
+			Name    string `json:"name"`
+			MCPName string `json:"mcpName"`
+		}
+		if err := json.Unmarshal(manifest, &cli); err != nil {
+			t.Fatal(err)
+		}
+		if cli.Name != identifier || cli.MCPName != entry.(map[string]any)["name"] {
+			t.Errorf("integrations/npm/cli/package.json: name %q, mcpName %q; want %s and %v",
+				cli.Name, cli.MCPName, identifier, entry.(map[string]any)["name"])
+		}
+	}
 }
 
 // TestRegistrySchemaRejects: the registry schema, not only the release
@@ -353,10 +376,10 @@ func TestRegistrySchemaRejects(t *testing.T) {
 		name string
 		edit func(entry map[string]any)
 	}{
-		{"named runtime argument without name", func(e map[string]any) { delete(firstArg(e, "runtimeArguments"), "name") }},
-		{"positional argument without value", func(e map[string]any) { delete(firstArg(e, "packageArguments"), "value") }},
-		{"argument of unknown type", func(e map[string]any) { firstArg(e, "packageArguments")["type"] = "flag" }},
-		{"argument isRequired not boolean", func(e map[string]any) { firstArg(e, "runtimeArguments")["isRequired"] = "yes" }},
+		{"named argument without name", func(e map[string]any) { firstArg(e)["type"] = "named" }},
+		{"positional argument without value", func(e map[string]any) { delete(firstArg(e), "value") }},
+		{"argument of unknown type", func(e map[string]any) { firstArg(e)["type"] = "flag" }},
+		{"argument isRequired not boolean", func(e map[string]any) { firstArg(e)["isRequired"] = "yes" }},
 		{"empty title", func(e map[string]any) { e["title"] = "" }},
 		{"repository without source", func(e map[string]any) { delete(e["repository"].(map[string]any), "source") }},
 		{"repository url not a URI", func(e map[string]any) { e["repository"].(map[string]any)["url"] = "not a uri" }},
@@ -383,8 +406,8 @@ func firstPackage(entry map[string]any) map[string]any {
 	return entry["packages"].([]any)[0].(map[string]any)
 }
 
-func firstArg(entry map[string]any, list string) map[string]any {
-	return firstPackage(entry)[list].([]any)[0].(map[string]any)
+func firstArg(entry map[string]any) map[string]any {
+	return firstPackage(entry)["packageArguments"].([]any)[0].(map[string]any)
 }
 
 // connect serves scan on an in-memory transport and returns a client session.

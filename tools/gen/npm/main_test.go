@@ -201,6 +201,7 @@ func TestGenerateStampsVersionsAndCopiesBinaries(t *testing.T) {
 
 	var main struct {
 		Version  string            `json:"version"`
+		MCPName  string            `json:"mcpName"`
 		Optional map[string]string `json:"optionalDependencies"`
 	}
 
@@ -245,6 +246,12 @@ func TestGenerateStampsVersionsAndCopiesBinaries(t *testing.T) {
 
 	if main.Version != testVersion {
 		t.Errorf("cli version = %q, want %q", main.Version, testVersion)
+	}
+
+	// The MCP Registry accepts an npm package only when its package.json
+	// names the registry entry.
+	if main.MCPName != "io.github.secruna/secruna" {
+		t.Errorf("cli mcpName = %q, want io.github.secruna/secruna", main.MCPName)
 	}
 
 	if diff := cmp.Diff(wantOptional, main.Optional); diff != "" {
