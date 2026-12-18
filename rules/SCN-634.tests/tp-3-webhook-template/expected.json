@@ -1,0 +1,20 @@
+[
+  {
+    "rule_id": "SCN-634",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "azure-pipelines.yml",
+      "start_line": 12
+    },
+    "evidence": {
+      "file": "azure-pipelines.yml",
+      "job": "triage",
+      "value": "parameters.issueHook",
+      "syntax": "template",
+      "sink": "prompt",
+      "line": "codex exec \"Triage this issue ${{ parameters.issueHook.resource.body }}\""
+    }
+  }
+]

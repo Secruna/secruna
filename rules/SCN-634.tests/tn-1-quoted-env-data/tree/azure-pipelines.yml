@@ -1,0 +1,8 @@
+# UNVERIFIED Azure reference §4, A7, A17: the safe form. The commit message is
+# read as a quoted environment variable in a line that does not call the agent.
+jobs:
+- job: review
+  steps:
+  - bash: |
+      echo "Commit: $BUILD_SOURCEVERSIONMESSAGE"
+      claude -p "Review the diff of this commit"

@@ -339,7 +339,7 @@ func TestJobFactsOutsideTheFileAreUnknown(t *testing.T) {
 	got := []string{at(job, "reachable_secrets"), at(job, "token_scope"), at(job, "agent_steps"), at(job, "reachable_variables")}
 	diff(t, "job", got, []string{
 		"<unknown:ci_secrets_not_in_file>", "<unknown:ci_token_scope_not_in_file>", "<unknown:ci_agent_steps_not_assessed>",
-		`{"groups":["acme-shared"],"vars":["local","mode"]}`,
+		`{"env":{"local":"1","mode":"fast"},"groups":["acme-shared"],"vars":["local","mode"]}`,
 	})
 	step := first(t, p, model.KindCIStep)
 	diff(t, "step", []string{at(step, "env", "TOKEN"), at(step, "token_scope"), at(step, "index"), at(step, "job")},

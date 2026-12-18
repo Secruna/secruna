@@ -1,0 +1,20 @@
+[
+  {
+    "rule_id": "SCN-634",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "azure-pipelines.yml",
+      "start_line": 9
+    },
+    "evidence": {
+      "file": "azure-pipelines.yml",
+      "job": "review",
+      "value": "System.PullRequest.SourceBranch",
+      "syntax": "macro",
+      "sink": "script",
+      "line": "echo \"Reviewing $(SOURCE)\""
+    }
+  }
+]

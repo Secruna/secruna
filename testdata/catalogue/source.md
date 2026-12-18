@@ -76,6 +76,7 @@ The report prints this table with counts (FR-1.13). Scan v0.1 inspects configura
 | SCN-628 | Additional secrets exposed to the agent job | gitlab-ci | SHOULD | high | 03 | S2 |
 | SCN-631 | Agent job reachable from a pull-request or webhook run | azure-pipelines | SHOULD | critical | 01, 03 | S2 |
 | SCN-632 | Pull-request code fetched before the agent runs in a run it does not configure | azure-pipelines | SHOULD | high | 01, 05 | S2 |
+| SCN-634 | Untrusted text in the agent prompt or a shell command | azure-pipelines | SHOULD | high | 01 | S2 |
 | SCN-642 | Unmerged pull-request code fetched before the agent runs | bitbucket-pipelines | SHOULD | high | 01, 05 | S2 |
 | SCN-644 | Untrusted text in the agent prompt or a shell command | bitbucket-pipelines | SHOULD | high | 01 | S2 |
 | SCN-645 | Agent runs with permission checks disabled in Bitbucket Pipelines | bitbucket-pipelines | SHOULD | high | 02 | S2 |
@@ -100,7 +101,7 @@ The report prints this table with counts (FR-1.13). Scan v0.1 inspects configura
 
 Release: S1 = Scan v0.1, S2 = Scan v0.2, G1 = the Guard v0.1 release of the `secruna` binary.
 
-Counts: 72 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9, gitlab-ci 7, azure-pipelines 2, bitbucket-pipelines 6, circleci 6, repo 9. By release: Scan v0.1 46 (MUST 32, SHOULD 14), Scan v0.2 25 (SHOULD 24, COULD 1), Guard v0.1 1 (MUST). The completeness test requires, in a build of a release, exactly the rules of that release and of earlier ones.
+Counts: 73 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9, gitlab-ci 7, azure-pipelines 3, bitbucket-pipelines 6, circleci 6, repo 9. By release: Scan v0.1 46 (MUST 32, SHOULD 14), Scan v0.2 26 (SHOULD 25, COULD 1), Guard v0.1 1 (MUST). The completeness test requires, in a build of a release, exactly the rules of that release and of earlier ones.
 
 ---
 
@@ -293,6 +294,10 @@ Counts: 72 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9,
 #### SCN-632 — Pull-request code fetched before the agent runs in a run it does not configure
 
 | Remediation | "Start the agent in a checkout of the protected branch. If it must read the pull request's files, fetch them into a separate directory, pass that directory as data, and map no secret and no job token into that job." |
+
+#### SCN-634 — Untrusted text in the agent prompt or a shell command
+
+| Remediation | "Do not put pull-request, commit or webhook text into an agent prompt or a script. Read such values as environment variables, quote them, never pass them to eval or sh -c, use typed parameters with value lists, and let the agent read the text through its own tools as data with restricted tools and credentials." |
 
 #### SCN-642 — Unmerged pull-request code fetched before the agent runs
 

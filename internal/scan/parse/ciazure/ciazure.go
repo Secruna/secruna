@@ -58,12 +58,17 @@ type src struct {
 	chain []string
 }
 
-// variables are the variable names and groups of the YAML, down to one scope.
-type variables struct{ names, groups []string }
+// variables are the variable names and groups of the YAML, down to one
+// scope, and the values of the named entries in document order: an inner
+// entry overrides an outer one of the same name. Group values are settings.
+type variables struct {
+	names, groups []string
+	env           []model.Member
+}
 
 // scoped returns v for an inner scope: appending to it leaves v as it is.
 func (v variables) scoped() variables {
-	return variables{names: slices.Clip(v.names), groups: slices.Clip(v.groups)}
+	return variables{names: slices.Clip(v.names), groups: slices.Clip(v.groups), env: slices.Clip(v.env)}
 }
 
 type builder struct {
@@ -75,6 +80,7 @@ type builder struct {
 	base  model.Node
 
 	cache                    map[string]loaded
+	hooks                    int // webhook names copied onto each trigger list
 	repos, containers        map[string]*parse.YAMLValue
 	refs                     []model.Value // references of the pipeline node
 	nodes                    []model.Node  // job and step nodes
@@ -112,6 +118,9 @@ func Model(ctx context.Context, u parse.UnitInput, f parse.FileInput, files File
 	b.containers = b.resources(get(res, "containers"), "container")
 	origin := src{file: f.Path, chain: []string{f.Path}}
 	triggers := scope{base: pipelineTriggers(root)}
+	for _, t := range triggers.base {
+		b.hooks += len(t.webhooks)
+	}
 	b.body(root, origin, triggers, variables{})
 	pipeline := model.CINode(b.base, model.KindCIPipeline, loc(root),
 		mb("name", str(get(root, "name"), "")), mb("platform", model.NewString(Platform, "", model.Loc{})),
@@ -267,9 +276,20 @@ func (b *builder) variables(v *parse.YAMLValue, s src, out *variables) {
 			*list = append(*list, name)
 		}
 	}
+	// One macro or expression is a reference, not a secret literal.
+	value := func(name string, v *parse.YAMLValue) {
+		if name != "" && b.take(&b.values, 1, maxValues) {
+			key := name
+			if macroOnly(text(v)) {
+				key = ""
+			}
+			out.env = append(out.env, mb(name, str(v, key)))
+		}
+	}
 	if v.Kind == parse.YAMLMap {
 		for _, m := range v.Members {
 			add(&out.names, m.Name)
+			value(m.Name, m.Value)
 		}
 		return
 	}
@@ -285,6 +305,7 @@ func (b *builder) variables(v *parse.YAMLValue, s src, out *variables) {
 			continue
 		}
 		add(&out.names, text(get(e, "name")))
+		value(text(get(e, "name")), get(e, "value"))
 		add(&out.groups, text(get(e, "group")))
 	}
 }
@@ -295,7 +316,7 @@ func (b *builder) job(j *parse.YAMLValue, s src, stage *parse.YAMLValue, tr scop
 	b.mappingInsertions(j)
 	vars = vars.scoped()
 	b.variables(get(j, "variables"), s, &vars)
-	if !b.spend() || !b.take(&b.values, len(vars.names)+len(vars.groups), maxValues) {
+	if !b.spend() || !b.take(&b.values, len(vars.names)+len(vars.groups)+len(vars.env)+b.hooks, maxValues) {
 		return
 	}
 	tr = tr.narrow(get(j, "condition"))
@@ -334,7 +355,9 @@ func (b *builder) job(j *parse.YAMLValue, s src, stage *parse.YAMLValue, tr scop
 		mb("id", str(id, "")), mb("stage", str(stage, "")), mb("source_file", model.NewString(s.file, "", model.Loc{})),
 		mb("condition", str(get(j, "condition"), "")), mb("platform", model.NewString(Platform, "", model.Loc{})),
 		mb("triggers", tr.value(loc(j))), mb("reachable_secrets", model.NewUnknown(reasonSecrets, loc(j))),
-		mb("reachable_variables", model.NewMap([]model.Member{mb("vars", sorted(vars.names)), mb("groups", sorted(vars.groups))}, loc(j))),
+		mb("reachable_variables", model.NewMap([]model.Member{
+			mb("env", model.NewMap(vars.env, loc(j))), mb("vars", sorted(vars.names)), mb("groups", sorted(vars.groups)),
+		}, loc(j))),
 		mb("token_scope", model.NewUnknown(reasonScope, loc(j))), mb("image", image),
 		mb("external_references", model.NewList(refs, loc(j))), mb("agent_steps", model.NewUnknown(reasonAgents, loc(j))))
 }
@@ -359,7 +382,11 @@ func deploymentSteps(v *parse.YAMLValue, out *[]*parse.YAMLValue) {
 func (b *builder) step(st *parse.YAMLValue, s src, job model.Value, index int, tr scope) {
 	b.mappingInsertions(st)
 	env := get(st, "env")
-	if !b.spend() || (env != nil && !b.take(&b.values, len(env.Members), maxValues)) {
+	entries := 0
+	if env != nil {
+		entries = len(env.Members)
+	}
+	if !b.spend() || !b.take(&b.values, entries+b.hooks, maxValues) {
 		return
 	}
 	null := model.NewNull(model.Loc{})

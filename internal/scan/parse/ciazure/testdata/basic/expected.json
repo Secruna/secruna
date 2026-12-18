@@ -68,6 +68,10 @@
         },
         "reachable_secrets": "<unknown:ci_secrets_not_in_file>",
         "reachable_variables": {
+          "env": {
+            "configuration": "Release",
+            "verbose": "true"
+          },
           "groups": [
             "acme-shared"
           ],
@@ -395,6 +399,9 @@
         },
         "reachable_secrets": "<unknown:ci_secrets_not_in_file>",
         "reachable_variables": {
+          "env": {
+            "configuration": "Release"
+          },
           "groups": [
             "acme-shared"
           ],
@@ -489,6 +496,9 @@
         },
         "reachable_secrets": "<unknown:ci_secrets_not_in_file>",
         "reachable_variables": {
+          "env": {
+            "configuration": "Release"
+          },
           "groups": [
             "acme-shared"
           ],
@@ -606,6 +616,9 @@
         },
         "reachable_secrets": "<unknown:ci_secrets_not_in_file>",
         "reachable_variables": {
+          "env": {
+            "configuration": "Release"
+          },
           "groups": [
             "acme-shared"
           ],

@@ -1,0 +1,10 @@
+# UNVERIFIED Azure reference §4, §5, A7, A17: a macro is pasted into the script
+# text, so the commit message becomes part of the agent prompt.
+trigger: [main]
+jobs:
+- job: review
+  steps:
+  - checkout: self
+  - script: claude -p "Review the change $(Build.SourceVersionMessage)"
+    env:
+      ANTHROPIC_API_KEY: $(ANTHROPIC_API_KEY)

@@ -1,0 +1,20 @@
+[
+  {
+    "rule_id": "SCN-634",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "azure-pipelines.yml",
+      "start_line": 8
+    },
+    "evidence": {
+      "file": "azure-pipelines.yml",
+      "job": "review",
+      "value": "Build.SourceVersionMessage",
+      "syntax": "macro",
+      "sink": "prompt",
+      "line": "claude -p \"Review the change $(Build.SourceVersionMessage)\""
+    }
+  }
+]

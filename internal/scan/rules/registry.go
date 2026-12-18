@@ -37,6 +37,7 @@ func BuiltinDetectors() Detectors {
 	return Detectors{byName: map[string]Detector{
 		"azure_agent_exposure":        AzureAgentExposure{},
 		"azure_untrusted_fetch":       AzureUntrustedFetch{},
+		"azure_untrusted_text":        AzureUntrustedText{},
 		"bitbucket_bypass":            BitbucketBypass{},
 		"bitbucket_oidc":              BitbucketOIDC{},
 		"bitbucket_secret_exposure":   BitbucketSecretExposure{},

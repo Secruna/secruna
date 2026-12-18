@@ -50,6 +50,7 @@ SCN-627	Agent job requests an ID token	gitlab-ci	SHOULD	medium	03	S2
 SCN-628	Additional secrets exposed to the agent job	gitlab-ci	SHOULD	high	03	S2
 SCN-631	Agent job reachable from a pull-request or webhook run	azure-pipelines	SHOULD	critical	01, 03	S2
 SCN-632	Pull-request code fetched before the agent runs in a run it does not configure	azure-pipelines	SHOULD	high	01, 05	S2
+SCN-634	Untrusted text in the agent prompt or a shell command	azure-pipelines	SHOULD	high	01	S2
 SCN-642	Unmerged pull-request code fetched before the agent runs	bitbucket-pipelines	SHOULD	high	01, 05	S2
 SCN-644	Untrusted text in the agent prompt or a shell command	bitbucket-pipelines	SHOULD	high	01	S2
 SCN-645	Agent runs with permission checks disabled in Bitbucket Pipelines	bitbucket-pipelines	SHOULD	high	02	S2

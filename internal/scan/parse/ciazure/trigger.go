@@ -16,6 +16,7 @@ import (
 type trigger struct {
 	name, trust string
 	loc         model.Loc
+	webhooks    []string // names of the webhook resources of a ResourceTrigger
 }
 
 // pipelineTriggers returns the triggers the file declares or implies. An
@@ -32,19 +33,28 @@ func pipelineTriggers(root *parse.YAMLValue) []trigger {
 		if text(get(tr, "batch")) == "true" {
 			name = "BatchedCI"
 		}
-		out = append(out, trigger{name, model.CITrusted, loc(tr)})
+		out = append(out, trigger{name, model.CITrusted, loc(tr), nil})
 	}
 	pr := get(root, "pr")
 	trust := model.CIFork
 	if none(pr) {
 		trust = ""
 	}
-	out = append(out, trigger{"PullRequest", trust, loc(pr)})
+	out = append(out, trigger{"PullRequest", trust, loc(pr), nil})
 	if s := get(root, "schedules"); s != nil && len(s.Elems) > 0 {
-		out = append(out, trigger{"Schedule", model.CITrusted, loc(s)})
+		out = append(out, trigger{"Schedule", model.CITrusted, loc(s), nil})
 	}
 	res := get(root, "resources")
-	fired := get(res, "webhooks") != nil && len(get(res, "webhooks").Elems) > 0
+	var hooks []string
+	fired := false
+	if list := get(res, "webhooks"); list != nil {
+		fired = len(list.Elems) > 0
+		for _, e := range list.Elems {
+			if name := text(get(e, "webhook")); name != "" {
+				hooks = append(hooks, name)
+			}
+		}
+	}
 	for _, kind := range []string{"pipelines", "repositories", "containers", "packages"} {
 		if list := get(res, kind); list != nil {
 			fired = fired || slices.ContainsFunc(list.Elems, func(e *parse.YAMLValue) bool {
@@ -54,7 +64,7 @@ func pipelineTriggers(root *parse.YAMLValue) []trigger {
 		}
 	}
 	if fired {
-		out = append(out, trigger{"ResourceTrigger", "", loc(res)})
+		out = append(out, trigger{"ResourceTrigger", "", loc(res), hooks})
 	}
 	return out
 }
@@ -140,17 +150,26 @@ func (s scope) value(at model.Loc) model.Value {
 			case i >= 0:
 				list = append(list, s.base[i])
 			case strings.EqualFold(name, "Manual"):
-				list = append(list, trigger{"Manual", model.CITrusted, s.at})
+				list = append(list, trigger{"Manual", model.CITrusted, s.at, nil})
 			default:
-				list = append(list, trigger{name, "", s.at})
+				list = append(list, trigger{name, "", s.at, nil})
 			}
 		}
 	}
 	items := []model.Value{}
 	for _, t := range list {
-		if !slices.Contains(s.deny, t.name) {
-			items = append(items, model.CITrigger(t.name, t.trust, t.loc))
+		if slices.Contains(s.deny, t.name) {
+			continue
 		}
+		v := model.CITrigger(t.name, t.trust, t.loc)
+		if len(t.webhooks) > 0 {
+			names := make([]model.Value, len(t.webhooks))
+			for i, h := range t.webhooks {
+				names[i] = model.NewString(h, "", t.loc)
+			}
+			v = model.NewMap(append(v.Members(), mb("webhooks", model.NewList(names, t.loc))), t.loc)
+		}
+		items = append(items, v)
 	}
 	if len(items) == 0 {
 		return model.NewUnknown(reasonTriggers, at)

@@ -46,6 +46,7 @@
         },
         "reachable_secrets": "<unknown:ci_secrets_not_in_file>",
         "reachable_variables": {
+          "env": {},
           "groups": [],
           "vars": []
         },

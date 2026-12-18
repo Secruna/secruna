@@ -1,0 +1,88 @@
+// Copyright 2026 ARNET IT Solutions
+// SPDX-License-Identifier: Apache-2.0
+
+package ciazure_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/secruna/secruna/internal/scan/model"
+)
+
+// The values of variables: entries are kept under reachable_variables.env,
+// scoped pipeline -> stage -> job -> template as the names are: an inner
+// scope overrides an outer one and a sibling job sees none of another job's
+// entries. Group entries carry no value, and vars and groups stay as before.
+func TestReachableVariableValues(t *testing.T) {
+	t.Parallel()
+	m := &memFiles{files: map[string]string{"t/vars.yml": "variables:\n- name: FROM_TEMPLATE\n  value: $(Build.QueuedBy)\n"}}
+	p := run(`variables:
+  TEXT: $(Build.SourceVersionMessage)
+  MODE: fast
+stages:
+- stage: s
+  variables:
+  - group: acme-shared
+  - name: MODE
+    value: slow
+  - template: t/vars.yml
+  jobs:
+  - job: a
+    variables: {TEXT: fixed}
+    steps:
+    - script: x
+  - job: b
+    steps:
+    - script: y
+`, m)
+	jobs := nodesOf(p, model.KindCIJob)
+	if len(jobs) != 2 || len(p.Diagnostics) != 0 || len(p.Unparsed) != 0 {
+		t.Fatalf("jobs %d, diagnostics %v, unparsed %v", len(jobs), p.Diagnostics, p.Unparsed)
+	}
+	diff(t, "job a", at(jobs[0], "reachable_variables", "env"), `{"FROM_TEMPLATE":"$(Build.QueuedBy)","MODE":"slow","TEXT":"fixed"}`)
+	diff(t, "job b", at(jobs[1], "reachable_variables", "env"), `{"FROM_TEMPLATE":"$(Build.QueuedBy)","MODE":"slow","TEXT":"$(Build.SourceVersionMessage)"}`)
+	diff(t, "job b vars", at(jobs[1], "reachable_variables", "vars"), `["FROM_TEMPLATE","MODE","TEXT"]`)
+	diff(t, "job b groups", at(jobs[1], "reachable_variables", "groups"), `["acme-shared"]`)
+	v, _ := model.NewMap(jobs[0].Fields, model.Loc{}).Get("reachable_variables")
+	env, _ := v.Get("env")
+	text, _ := env.Get("TEXT")
+	if text.Loc().Line != 13 {
+		t.Errorf("value location line %d, want 13", text.Loc().Line)
+	}
+}
+
+// A credential-shaped variable value is redacted in the model.
+func TestReachableVariableValuesAreRedacted(t *testing.T) {
+	t.Parallel()
+	// Assembled so that no credential-shaped literal is in the source.
+	token := "ghp_" + strings.Repeat("aB3dE6gH", 5)[:36]
+	p := run("variables:\n  DEPLOY_TOKEN: "+token+"\nsteps:\n- script: x\n", nil)
+	job := first(t, p, model.KindCIJob)
+	got := at(job, "reachable_variables", "env")
+	if strings.Contains(got, token) || !strings.Contains(got, "DEPLOY_TOKEN") {
+		t.Errorf("env %s: want the key with a redacted value", got)
+	}
+}
+
+// A variables: value that is not a scalar leaves the job's values Unknown,
+// never an empty map that a rule would read as "no variable".
+func TestReachableVariableValuesUnknown(t *testing.T) {
+	t.Parallel()
+	p := run("variables:\n  TEXT: {nested: 1}\nsteps:\n- script: x\n", nil)
+	job := first(t, p, model.KindCIJob)
+	diff(t, "env", at(job, "reachable_variables", "env", "TEXT"), "<unknown:input_unparsed>")
+}
+
+// The names of webhook resources are kept with the ResourceTrigger: their
+// parameters are the sender's text, unlike runtime parameters.
+func TestWebhookNames(t *testing.T) {
+	t.Parallel()
+	p := run("resources:\n  webhooks:\n  - webhook: issueHook\n    connection: acme\n  - webhook: other\n    connection: acme\nsteps:\n- script: x\n", nil)
+	pipe := first(t, p, model.KindCIPipeline)
+	diff(t, "triggers", triggers(pipe), []string{"IndividualCI:trusted", "PullRequest:fork", "ResourceTrigger:unknown"})
+	diff(t, "webhooks", at(pipe, "triggers", "2", "webhooks"), `["issueHook","other"]`)
+	diff(t, "job webhooks", at(first(t, p, model.KindCIJob), "triggers", "2", "webhooks"), `["issueHook","other"]`)
+	p = run("resources:\n  pipelines:\n  - pipeline: up\n    source: up\n    trigger: true\nsteps:\n- script: x\n", nil)
+	diff(t, "no webhooks", at(first(t, p, model.KindCIPipeline), "triggers", "2", "webhooks"), "<missing>")
+}
