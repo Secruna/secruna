@@ -242,6 +242,12 @@ func structureProblems(system string, pipeline map[string]any) []string {
 			problems = append(problems, "expected three published reports")
 		}
 	case "bitbucket":
+		// The image runs as a non-root user and the build agent owns the clone, so git refuses the
+		// clone as dubious ownership unless the script trusts it (seen on Bitbucket Cloud).
+		if script, _ := at(pipeline, "definitions", "steps", 0, "step", "script", 0).(string); !strings.Contains(script,
+			"GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=\"${BITBUCKET_CLONE_DIR:-$PWD}\"") {
+			problems = append(problems, "the script does not trust the clone directory for git")
+		}
 		if at(pipeline, "definitions", "steps", 0, "step", "artifacts", "upload", 0, "capture-on") != "always" {
 			problems = append(problems, "artifacts are not captured after a failed scan")
 		}

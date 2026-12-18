@@ -26,6 +26,8 @@ definitions:
         script:
           - |
             set -eu
+            # The image runs as a non-root user and the build agent owns the clone: trust the clone for git.
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="${BITBUCKET_CLONE_DIR:-$PWD}"
             mkdir -p secruna-reports
             work=$(mktemp -d "${TMPDIR:-/tmp}/secruna.XXXXXX")
             trap 'rm -rf "$work"' 0

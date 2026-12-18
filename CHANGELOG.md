@@ -14,6 +14,12 @@ the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
+### Fixed
+
+- The Bitbucket Pipelines recipe in `docs/ci/bitbucket.md` trusts the clone directory for git. On Bitbucket
+  Cloud the image's non-root user does not own the clone, so git refused it and pull-request builds stopped
+  before the scan.
+
 ### Security
 
 - No security-relevant change since 0.1.6.
