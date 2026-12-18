@@ -1,6 +1,6 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.secruna/secruna",
+  "name": "io.github.Secruna/secruna",
   "title": "Secruna Scan",
   "description": "Scans AI coding agent, MCP and workflow configuration and reports risky settings.",
   "version": "0.1.6",
