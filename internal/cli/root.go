@@ -107,6 +107,7 @@ func newRoot(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) 
 	root.AddCommand(newConfig(ctx, stdout, stderr, code))
 	root.AddCommand(newStatus(ctx, stdout, stderr, code))
 	root.AddCommand(newAudit(stdout, stderr, code))
+	root.AddCommand(newEvidence(ctx, stdout, stderr, code))
 	root.AddCommand(newVersion(stdout, stderr, b, code))
 	root.Flags().Bool("version", false, "Print version, commit, build date and rules version")
 

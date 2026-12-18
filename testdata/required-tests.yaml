@@ -715,3 +715,21 @@ tests:
   - package: github.com/secruna/secruna/tools/gen/compat
     test: TestMarkdown
     requirements: [NFR-3.7]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyIntact
+    requirements: [FR-6.10, SEC-109]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyCases
+    requirements: [FR-6.10, SEC-109]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyForeignKey
+    requirements: [SEC-98]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyUsage
+    requirements: [FR-6.10, SEC-98]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyCommittedFixture
+    requirements: [SEC-98, SEC-109]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyEgress
+    requirements: [FR-6.10, SEC-98]

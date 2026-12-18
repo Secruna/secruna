@@ -87,6 +87,20 @@ func cases(command string) ([]invocation, error) {
 	case "audit verify":
 		// Offline: the fixture directory is not an audit export (no manifest).
 		return []invocation{{args: []string{"audit", "verify", "repo", "--format", "json"}, code: 2}}, nil
+	case "evidence":
+		return []invocation{{args: []string{"evidence"}, code: 2}}, nil
+	case "evidence verify":
+		// Usage level, then offline: the fixture directory is not an evidence
+		// pack (no manifest), so each run ends before a key set is chosen. With
+		// --fetch-keyset the pack is read first, so no request is made here; the
+		// one request of that flag is recorded through an injected transport by
+		// TestEvidenceVerifyEgress of internal/cli.
+		return []invocation{
+			{args: []string{"evidence", "verify"}, code: 2},
+			{args: []string{"evidence", "verify", "repo"}, code: 2, await: "the pack has no readable manifest.dsse.json"},
+			{args: []string{"evidence", "verify", "repo", "--trust-embedded-keys"}, code: 2, await: "the pack has no readable manifest.dsse.json"},
+			{args: []string{"evidence", "verify", "repo", "--fetch-keyset"}, code: 2, await: "the pack has no readable manifest.dsse.json"},
+		}, nil
 	case "report":
 		// Offline: the fixture directory is not a scan result.
 		return []invocation{{args: []string{"report"}, code: 2}, {args: []string{"report", "--format", "md", "repo"}, code: 2}}, nil
