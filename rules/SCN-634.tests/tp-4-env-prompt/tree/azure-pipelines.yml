@@ -1,0 +1,9 @@
+# UNVERIFIED Azure reference §4, §5, A7, A17: read as an environment variable
+# and quoted, the commit author is data for the shell, but instructions for
+# the agent (medium, as SCN-604 grades that case).
+jobs:
+- job: review
+  steps:
+  - bash: claude -p "Thank the author $AUTHOR"
+    env:
+      AUTHOR: $(Build.SourceVersionAuthor)

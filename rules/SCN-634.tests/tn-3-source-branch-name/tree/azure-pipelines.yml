@@ -1,0 +1,6 @@
+# UNVERIFIED Azure reference §5, A6, A35: in a pull-request run
+# Build.SourceBranchName holds "merge", not the contributor's branch name.
+jobs:
+- job: review
+  steps:
+  - script: claude -p "Review the build of $(Build.SourceBranchName)"

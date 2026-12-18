@@ -1,0 +1,10 @@
+# UNVERIFIED Azure reference §4, §5, A17: a runtime parameter is set by whoever
+# queues the run, and is not on the list of contributor-controlled values.
+parameters:
+- name: focus
+  type: string
+  default: security
+jobs:
+- job: review
+  steps:
+  - bash: claude -p "Review with a focus on ${{ parameters.focus }}"

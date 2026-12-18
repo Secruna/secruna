@@ -1,0 +1,11 @@
+# UNVERIFIED Azure reference §4, §5, A7, A35: a variables: entry holds the
+# source branch, whose name may contain $, ;, | and quotes, and a macro pastes
+# it into the script of an agent job.
+variables:
+  SOURCE: $(System.PullRequest.SourceBranch)
+jobs:
+- job: review
+  steps:
+  - bash: |
+      echo "Reviewing $(SOURCE)"
+      claude -p "Review the diff of this pull request"

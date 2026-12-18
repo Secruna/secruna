@@ -1,0 +1,12 @@
+# UNVERIFIED Azure reference §4, §5, A7, A17 (webhook payload, A32): a
+# template expression pastes the sender's text into the prompt of codex exec.
+resources:
+  webhooks:
+  - webhook: issueHook
+    connection: acme-hook
+trigger: none
+pr: none
+jobs:
+- job: triage
+  steps:
+  - bash: codex exec "Triage this issue ${{ parameters.issueHook.resource.body }}"

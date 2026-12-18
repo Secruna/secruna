@@ -114,6 +114,9 @@
         },
         "reachable_secrets": "<unknown:ci_secrets_not_in_file>",
         "reachable_variables": {
+          "env": {
+            "region": "westeurope"
+          },
           "groups": [
             "acme-deploy"
           ],
@@ -276,6 +279,9 @@
         },
         "reachable_secrets": "<unknown:ci_secrets_not_in_file>",
         "reachable_variables": {
+          "env": {
+            "region": "westeurope"
+          },
           "groups": [
             "acme-deploy"
           ],
@@ -438,6 +444,9 @@
         },
         "reachable_secrets": "<unknown:ci_secrets_not_in_file>",
         "reachable_variables": {
+          "env": {
+            "region": "westeurope"
+          },
           "groups": [
             "acme-deploy"
           ],
@@ -517,6 +526,9 @@
         },
         "reachable_secrets": "<unknown:ci_secrets_not_in_file>",
         "reachable_variables": {
+          "env": {
+            "region": "westeurope"
+          },
           "groups": [
             "acme-deploy"
           ],

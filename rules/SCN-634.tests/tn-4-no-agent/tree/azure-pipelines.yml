@@ -1,0 +1,6 @@
+# UNVERIFIED Azure reference §4, §5, A7, A17: the macro is pasted into a script,
+# but the job calls no agent CLI, so the rule does not apply.
+jobs:
+- job: notes
+  steps:
+  - script: echo "$(Build.SourceVersionMessage)" >> notes.txt

@@ -1,0 +1,28 @@
+[
+  {
+    "rule_id": "SCN-634",
+    "severity": "medium",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "azure-pipelines.yml",
+      "start_line": 7
+    },
+    "evidence": {
+      "file": "azure-pipelines.yml",
+      "job": "review",
+      "value": "Build.SourceVersionAuthor",
+      "syntax": "env",
+      "sink": "prompt",
+      "line": "claude -p \"Thank the author $AUTHOR\"",
+      "severity_modifiers": [
+        {
+          "modifier": "case:env-prompt",
+          "from": "high",
+          "to": "medium",
+          "note": "prompt injection remains possible"
+        }
+      ]
+    }
+  }
+]
