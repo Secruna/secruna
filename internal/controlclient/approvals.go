@@ -436,7 +436,11 @@ func refused(status int, data []byte) ApprovalAnswer {
 	case status == 403 && p.Code == "device.outdated":
 		return ApprovalAnswer{State: ApprovalOutdated}
 	case status == 409 && p.Code == "approval.emergency_blocked":
-		until, err := time.Parse(time.RFC3339Nano, p.Until)
+		end := p.Until
+		if end == "" {
+			end = p.NextAvailable // the creation refusal names the end of the switch as next_available_at
+		}
+		until, err := time.Parse(time.RFC3339Nano, end)
 		if err != nil {
 			until = time.Time{} // unknown end: the message names no time
 		}
