@@ -73,6 +73,26 @@ func TestEmergencyMembershipBlocksApproverAskLocally(t *testing.T) {
 	t.Logf("switch on: %q, no request; auto and blocked unchanged; after %s: routed to approvers (%s, 1 request)", want, until.Format(time.RFC3339), got.Outcome)
 }
 
+// TestEmergencyServerRefusalThenExpiry: a device that has not yet refreshed its membership is
+// refused by Control with 409 approval.emergency_blocked; the answer carries the end of the switch
+// from next_available_at, so the message can state it. Once the clock passes that time, the next
+// Ask with the stored record creates a request again and is routed to the approvers.
+func TestEmergencyServerRefusalThenExpiry(t *testing.T) {
+	f, a := newApprovalControl(t)
+	until := f.Now().Add(4 * time.Hour).UTC()
+	f.faults["create"] = &apFault{status: 409, body: map[string]any{"code": "approval.emergency_blocked", "next_available_at": until.Format(time.RFC3339Nano)}}
+	got := a.Resolve(t.Context(), apQuery("/work/app", apRule, f.Now()))
+	if got.State != ApprovalEmergency || !got.Until.Equal(until) || f.creates != 0 {
+		t.Fatalf("server refusal: %+v, creates %d; want emergency until %s", got, f.creates, until)
+	}
+	delete(f.faults, "create")
+	f.advance(until.Sub(f.Now()) + time.Second)
+	got = a.Resolve(t.Context(), apQuery("/work/app", apRule, f.Now()))
+	if f.creates != 1 || got.State != ApprovalWaiting {
+		t.Fatalf("after the switch ended: %+v, creates %d; want the request routed to the approvers", got, f.creates)
+	}
+}
+
 // TestEmergencyMalformedSettingRefuses: a held membership whose emergency time cannot be read
 // refuses the approver route before any request is made; it never lets the Ask through.
 func TestEmergencyMalformedSettingRefuses(t *testing.T) {
