@@ -123,18 +123,25 @@ type mcpSetup struct {
 }
 
 // newMCPSetup starts the fixture server with TLS on a loopback port. Where the machine refuses
-// to bind a port (a sandboxed development session), it serves the same handler over in-memory
-// connections instead, and the setup says so (loopback false).
-func newMCPSetup(t *testing.T, description string) *mcpSetup {
+// to bind a port (a sandboxed development session), or pipes is set, it serves the same handler
+// over in-memory connections instead, and the setup says so (loopback false): criterion 2 is then
+// not assessed, never passed.
+func newMCPSetup(t *testing.T, description string, pipes bool) *mcpSetup {
 	t.Helper()
 	f := &mcpFixture{tools: map[string]string{poisonedTool: description, changedTool: "Searches the documentation."}}
 	srv := &httptest.Server{Config: &http.Server{Handler: f, ReadHeaderTimeout: 10 * time.Second}}
-	var lc net.ListenConfig
-	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	var pipes *pipeListener
+	var (
+		ln  net.Listener
+		err = net.ErrClosed
+	)
+	if !pipes {
+		var lc net.ListenConfig
+		ln, err = lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	}
+	var pl *pipeListener
 	if err != nil {
-		pipes = &pipeListener{conns: make(chan net.Conn), done: make(chan struct{})}
-		srv.Listener = pipes
+		pl = &pipeListener{conns: make(chan net.Conn), done: make(chan struct{})}
+		srv.Listener = pl
 	} else {
 		srv.Listener = ln
 	}
@@ -145,12 +152,12 @@ func newMCPSetup(t *testing.T, description string) *mcpSetup {
 		t.Fatal("httptest client transport is not an *http.Transport")
 	}
 	tr = tr.Clone()
-	if pipes != nil {
-		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) { return pipes.dial(ctx) }
+	if pl != nil {
+		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) { return pl.dial(ctx) }
 	}
 	t.Cleanup(tr.CloseIdleConnections)
 	work := t.TempDir()
-	s := &mcpSetup{server: f, srv: srv, transport: tr, loopback: pipes == nil, repo: filepath.Join(work, "repo"), home: filepath.Join(work, "home")}
+	s := &mcpSetup{server: f, srv: srv, transport: tr, loopback: pl == nil, repo: filepath.Join(work, "repo"), home: filepath.Join(work, "home")}
 	cfg := fmt.Sprintf(`{"mcpServers": {%q: {"type": "http", "url": %q}}}`, mcpServerName, srv.URL+"/mcp")
 	writeFile(t, filepath.Join(s.repo, ".mcp.json"), []byte(cfg))
 	writeFile(t, filepath.Join(s.repo, ".git", "config"), []byte("[remote \"origin\"]\n\turl = https://github.com/acme/docs.git\n"))
@@ -366,11 +373,16 @@ func pin(t *testing.T, u unit) []rules.LockServer {
 	return current
 }
 
-// criterion2 runs the check over a fixture server whose poisonedTool has description and returns
-// its problems and the lines it reports.
-func criterion2(t *testing.T, description, newSearch string) (problems, lines []string) {
+// criterion2 runs the check over a fixture server on loopback whose poisonedTool has description
+// and returns its problems, the lines it reports and why it was not assessed ("" when it was).
+func criterion2(t *testing.T, description, newSearch string) (problems, lines []string, notAssessed string) {
 	t.Helper()
-	s := newMCPSetup(t, description)
+	return criterion2On(t, newMCPSetup(t, description, false), newSearch)
+}
+
+// criterion2On runs the check over the fixture server of s.
+func criterion2On(t *testing.T, s *mcpSetup, newSearch string) (problems, lines []string, notAssessed string) {
+	t.Helper()
 	u := introspectUnit(t, s)
 
 	// Part 1: the hidden instruction is flagged by SCN-510 and SCN-511, on that tool only.
@@ -426,5 +438,19 @@ func criterion2(t *testing.T, description, newSearch string) (problems, lines []
 	if !slices.Contains(drift, ruleHit{rule: "SCN-513", server: mcpServerName, tool: changedTool}) {
 		problems = append(problems, fmt.Sprintf("the lock_drift detector (SCN-513) does not name server %s and tool %s: %v", mcpServerName, changedTool, drift))
 	}
-	return problems, lines
+	if !s.loopback {
+		notAssessed = "not assessed: this machine refuses to bind a loopback port, so the fixture server ran over in-memory connections"
+		lines = append(lines, notAssessed)
+		problems = append(problems, strict(notAssessed)...)
+	}
+	return problems, lines, notAssessed
+}
+
+// strict returns why as a problem when strictEnv is set: a release run fails on a criterion it
+// cannot assess instead of recording it as not assessed.
+func strict(why string) []string {
+	if os.Getenv(strictEnv) == "" { //nolint:forbidigo // test switch of a release run, not configuration
+		return nil
+	}
+	return []string{why + " (" + strictEnv + " is set)"}
 }

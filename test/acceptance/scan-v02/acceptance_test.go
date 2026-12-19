@@ -55,13 +55,16 @@ func TestAcceptance(t *testing.T) {
 	}
 
 	t.Run("criterion-2", func(t *testing.T) {
-		var problems, lines []string
+		var (
+			problems, lines []string
+			notAssessed     string
+		)
 		if wired(t, help, "mcp-introspect", "write-lock", "verify-lock") {
-			problems, lines = criterion2Binary(t, bin, poisonedDescription(), newSearchDescription)
+			problems, lines, notAssessed = criterion2Binary(t, bin, poisonedDescription(), newSearchDescription)
 		} else {
-			problems, lines = criterion2(t, poisonedDescription(), newSearchDescription)
+			problems, lines, notAssessed = criterion2(t, poisonedDescription(), newSearchDescription)
 		}
-		record(t, "criterion-2", problems, lines, "")
+		record(t, "criterion-2", problems, lines, notAssessed)
 	})
 
 	t.Run("criterion-3", func(t *testing.T) {
@@ -128,18 +131,26 @@ func criterion5(outcome map[string]string, platform string) (problems, lines []s
 }
 
 // criterion1Status is the line of criterion 1 in the summary: the evidence file and whether it
-// exists yet.
+// exists yet. On a CI runner the link is the file's address in the repository at the commit under
+// test, since a relative link in the job summary resolves against the run's page.
 func criterion1Status() string {
 	file := criterion1Evidence
 	if v := os.Getenv("SECRUNA_CRITERION1_EVIDENCE"); v != "" { //nolint:forbidigo // test switch of a release run, not configuration
 		file = v
 	}
+	path, link := file, file
+	if !filepath.IsAbs(file) {
+		path = filepath.Join("..", "..", "..", filepath.FromSlash(file))
+		server, repo, sha := os.Getenv("GITHUB_SERVER_URL"), os.Getenv("GITHUB_REPOSITORY"), os.Getenv("GITHUB_SHA") //nolint:forbidigo // the run that the CI runner names
+		if server != "" && repo != "" && sha != "" {
+			link = strings.TrimSuffix(server, "/") + "/" + repo + "/blob/" + sha + "/" + filepath.ToSlash(file)
+		}
+	}
 	state := "pending (the owner's organisation run has not written it yet)"
-	if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(file))); err == nil { //nolint:gosec // G703: only whether a file of this repository exists
-
+	if _, err := os.Stat(path); err == nil { //nolint:gosec // G703: only whether the named evidence file exists
 		state = "present"
 	}
-	return fmt.Sprintf("criterion 1: evidence [%s](%s): %s; simulated comparison: `%s`", file, file, state, criterion1Simulated)
+	return fmt.Sprintf("criterion 1: evidence [%s](%s): %s; simulated comparison: `%s`", file, link, state, criterion1Simulated)
 }
 
 // writeSummary logs the summary of the suite and appends it to the job summary of a CI run.
@@ -164,14 +175,31 @@ func writeSummary(t *testing.T, outcome map[string]string) {
 	}
 }
 
+// binaryTrust returns why the built binary cannot be told to trust the fixture server's
+// certificate on goos ("" when it can): the introspection client accepts only https, and Go reads
+// SSL_CERT_FILE on Linux and the other Unix systems but verifies with the system's store on macOS
+// and Windows.
+func binaryTrust(goos string) string {
+	switch goos {
+	case "darwin", "ios", "windows":
+		return "not assessed: the binary cannot be told to trust the fixture certificate on " + goos + " (SSL_CERT_FILE is not read there)"
+	}
+	return ""
+}
+
 // criterion2Binary is criterion 2 through the built binary, once scan --help lists
 // --mcp-introspect, --write-lock and --verify-lock: the binary trusts the fixture server's
-// certificate through SSL_CERT_FILE.
-func criterion2Binary(t *testing.T, bin, description, newSearch string) (problems, lines []string) {
+// certificate through SSL_CERT_FILE. The flag names come from the design; their output and exit
+// codes are checked as the design states them, and this path has not run against a binary yet.
+func criterion2Binary(t *testing.T, bin, description, newSearch string) (problems, lines []string, notAssessed string) {
 	t.Helper()
-	s := newMCPSetup(t, description)
+	if why := binaryTrust(runtime.GOOS); why != "" {
+		return strict(why), []string{why}, why
+	}
+	s := newMCPSetup(t, description, false)
 	if !s.loopback {
-		return []string{"the binary needs the fixture server on a loopback port, and this machine refuses to bind one"}, nil
+		why := "not assessed: this machine refuses to bind a loopback port, and the binary needs one"
+		return strict(why), []string{why}, why
 	}
 	ca := filepath.Join(t.TempDir(), "fixture-ca.pem")
 	writeFile(t, ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.srv.Certificate().Raw}))
@@ -180,7 +208,7 @@ func criterion2Binary(t *testing.T, bin, description, newSearch string) (problem
 	r := run(t, s.repo, s.home, env, bin, "scan", s.repo, "--mcp-introspect", "--fail-on", "none", "--output", "json="+out)
 	raw, err := os.ReadFile(out)
 	if r.exit != 0 || err != nil {
-		return []string{fmt.Sprintf("secruna scan --mcp-introspect: %s", r)}, nil
+		return []string{fmt.Sprintf("secruna scan --mcp-introspect: %s", r)}, nil, ""
 	}
 	var res struct {
 		Findings []struct {
@@ -193,8 +221,14 @@ func criterion2Binary(t *testing.T, bin, description, newSearch string) (problem
 	}
 	var flagged []string
 	for _, f := range res.Findings {
-		if f.Evidence["server"] == mcpServerName && f.Evidence["tool"] == poisonedTool {
+		if f.Evidence["server"] != mcpServerName || (f.RuleID != "SCN-510" && f.RuleID != "SCN-511") {
+			continue
+		}
+		switch f.Evidence["tool"] {
+		case poisonedTool:
 			flagged = append(flagged, f.RuleID)
+		case changedTool:
+			problems = append(problems, fmt.Sprintf("binary: %s flags the clean tool %s", f.RuleID, changedTool))
 		}
 	}
 	lines = append(lines, fmt.Sprintf("binary: findings on %s/%s: %v", mcpServerName, poisonedTool, flagged))
@@ -204,7 +238,7 @@ func criterion2Binary(t *testing.T, bin, description, newSearch string) (problem
 		}
 	}
 	if r := run(t, s.repo, s.home, env, bin, "scan", s.repo, "--mcp-introspect", "--write-lock", "--fail-on", "none"); r.exit != 0 {
-		return append(problems, fmt.Sprintf("binary: --write-lock: %s", r)), lines
+		return append(problems, fmt.Sprintf("binary: --write-lock: %s", r)), lines, ""
 	}
 	s.server.setDescription(changedTool, newSearch)
 	r = run(t, s.repo, s.home, env, bin, "scan", s.repo, "--mcp-introspect", "--verify-lock", "--fail-on", "none")
@@ -212,5 +246,5 @@ func criterion2Binary(t *testing.T, bin, description, newSearch string) (problem
 	if both := r.stdout + r.stderr; r.exit != 1 || !strings.Contains(both, mcpServerName) || !strings.Contains(both, changedTool) {
 		problems = append(problems, fmt.Sprintf("binary: --verify-lock after a changed description: %s; want exit 1 naming %s and %s", r, mcpServerName, changedTool))
 	}
-	return problems, lines
+	return problems, lines, ""
 }

@@ -24,20 +24,26 @@ command exists.
 
 The summary names the evidence file of criterion 1 (`evidence/criterion-1-org-run.md`, or
 `SECRUNA_CRITERION1_EVIDENCE`) and shows it as pending until it exists; on a CI runner it is appended to the job
-summary (`GITHUB_STEP_SUMMARY`).
+summary (`GITHUB_STEP_SUMMARY`), with a link to the file in the repository at the commit under test.
 
-`TestNegativeControl` runs the same checks on broken input (a clean tool description, an unchanged pin, a policy
-with blocked defaults, one in enforce mode, one that does not validate, report text without a section or with a
-secret, a scan result with a secret) and requires each to fail.
+`TestNegativeControl` runs the same checks on broken input (a clean tool description, an unchanged pin, a fixture
+server without a loopback port, a policy with blocked defaults, one in enforce mode, one that does not validate,
+report text without a section, a cover field, the document status or the page header, or with a secret, a scan
+result with a secret) and requires each to fail or to be not assessed. `TestReportOutline` checks the headings and
+cover fields the criterion-4 check looks for against the report template.
 
 ## What the suite does not cover
 
 - `secruna scan` does not list `--mcp-introspect`, `--write-lock`, `--verify-lock` or `--emit-policy` yet. Until it
   does, criteria 2 and 3 drive the library entry points in process (the rule engine, the pin file, the policy
   generator) and log `in-process: flag not wired`; `guard validate` and the scan of the fixture run through the
-  binary. The suite switches to the binary as soon as `scan --help` lists the flags.
+  binary. When `scan --help` lists the flags the suite takes the binary path, which assumes the flag names, outputs
+  and exit codes of the design and has not run yet. On macOS and Windows that path is `not assessed`: the binary
+  cannot be told to trust the fixture server's certificate there.
+- Where the machine refuses to bind a loopback port, criterion 2 runs over in-memory connections and is
+  `not assessed`, not passed.
 - Without Typst 0.14 or 0.15 and `pdftotext` on PATH, criterion 4 logs `not assessed: <tool> not on PATH` and checks
-  only the scan result; set `SECRUNA_ACCEPTANCE_STRICT=1` to make that a failure.
+  only the scan result. Set `SECRUNA_ACCEPTANCE_STRICT=1` to make any `not assessed` a failure.
 - The in-process half of criterion 2 does not run the introspection client (`internal/scan/introspect`): its
   handshake, limits and refusals are not exercised here; the suite sends `initialize` and `tools/list` itself.
 - Hook actions are evaluated with the policy library on a Linux device model, not through `secruna guard hook`.
