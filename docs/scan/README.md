@@ -125,15 +125,21 @@ that fails verification at `secruna sync` is not stored, so the last verified se
   `enforced by your organisation`.
 - Guard required: `secruna guard remove` (user and project scope) and `secruna guard pause` exit 2 with
   `Guard is required by your organisation <org>` and change no file; `secruna guard pause --end` still works.
+  The login wizard installs Guard for every detected client without asking only on a device that already holds
+  a verified membership. On a first enrolment the membership arrives with the first `secruna sync`, after the
+  wizard, so the wizard asks as usual and the requirement applies from that sync on.
 - The device keeps two copies of the last membership that verified at `secruna sync`. If one copy is damaged or
   replaced, the other copy, checked again, keeps the last verified settings in force.
 - If neither copy can be verified, no setting is taken from them, and neither enforcement nor an opt-out is
   assumed: `secruna scan` (without `--upload`) writes its outputs, sends nothing and exits 2;
   `secruna guard remove` and `secruna guard pause` exit 2; `secruna config` and `secruna status` exit 3, until
-  `secruna sync` has fetched a membership that verifies.
+  `secruna sync` has fetched a membership that verifies. Meanwhile the device-state report that `secruna sync`
+  sends to Control leaves the upload setting out (not assessed).
 
-Limit: this is a setting the device honours, not a lock on the machine. A person with administrator rights on
-the machine can still remove Secruna or its files; Control then sees the device go silent.
+Limit: this is a setting the device honours, not a lock on the machine. Administrator rights are not needed to
+lift it: whoever can change the files of this account's Secruna home (for example the key set in
+`control/device.json`), point `SECRUNA_HOME` elsewhere, run `secruna logout` or remove Secruna can do so. Control
+is the check: it then sees the changed device state, rejected documents or a device that stopped reporting.
 
 ### Queue and upload status
 

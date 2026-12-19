@@ -72,6 +72,9 @@ type statusEvents struct {
 // errStatusEnrolment: control/device.json exists but cannot be read; the device is not reported as not enrolled.
 var errStatusEnrolment = errors.New("the enrolment in control/device.json cannot be read; run secruna login again")
 
+// errOrgSettingsNotAssessed: no held membership copy verifies, so the effective control.scan_upload is unknown.
+var errOrgSettingsNotAssessed = errors.New("organisation settings not assessed")
+
 // newStatus is secruna status [--format table|json]. It reads local state only and contacts no host.
 func newStatus(ctx context.Context, stdout, stderr io.Writer, code *int) *cobra.Command {
 	var format string
@@ -165,7 +168,7 @@ func buildStatus(ctx context.Context, home string, store devconfig.Store) (statu
 	// The organisation's lock, from the verified membership, comes before any other source (FR-4.21).
 	e := readEnforcement(ctx, home)
 	if e.Unverified {
-		return r, errors.New("organisation settings not assessed")
+		return r, errOrgSettingsNotAssessed
 	}
 	store.Locks = append(e.locks(), store.Locks...)
 	r.ScanUpload = &statusUpload{statusUploadSetting: uploadSetting(ctx, store)}
@@ -266,9 +269,19 @@ func withStatusBlock(ctx context.Context, home string, res doctor.Result) doctor
 }
 
 // statusStateMembers sets the scan_upload and enrolment members of the device-state report (guard-runtime §14.7,
-// ADR 0033 item 4) from the status of home.
+// ADR 0033 item 4) from the status of home. When the organisation settings cannot be verified, the effective
+// upload setting is unknown: scan_upload is left out (not assessed) and the rest of the report is still sent, so
+// that Control keeps seeing the device.
 func statusStateMembers(ctx context.Context, home string, report *controlclient.DeviceState) error {
 	r, err := buildStatus(ctx, home, statusStore(home))
+	if errors.Is(err, errOrgSettingsNotAssessed) && r.Enrolment != nil {
+		raw, err := json.Marshal(map[string]any{"enrolment": map[string]string{"method": r.Enrolment.Method, "identity": r.Enrolment.Identity}})
+		if err != nil {
+			return err
+		}
+		report.ScanUpload = nil
+		return json.Unmarshal(raw, report)
+	}
 	if err != nil || !r.Enrolled {
 		return cmp.Or(err, errStatusEnrolment)
 	}

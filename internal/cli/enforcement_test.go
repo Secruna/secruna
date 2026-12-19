@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -209,7 +210,7 @@ func TestGuardRemoveRequired(t *testing.T) {
 	statusWrite(t, filepath.Join(home, "applied.json"), []byte(`{"schema":"secruna.applied/v1","installs":[]}`))
 	statusWrite(t, filepath.Join(dir, ".claude", "settings.json"), []byte("{\n  \"hooks\": {}\n}\n"))
 	before := treeDigest(t, dir)
-	for _, args := range [][]string{nil, {"--client", "claude-code", "--scope", "user"}, {"--yes"}} {
+	for _, args := range [][]string{nil, {"--client", "claude-code", "--scope", "user"}, {"--scope", "project"}, {"--client", "cursor", "--scope", "project", "--yes"}, {"--yes"}} {
 		term := &scriptTerm{answers: []string{"{code}"}}
 		var stdout, stderr bytes.Buffer
 		code := RunGuardRemove(withCaller(t.Context(), scriptedPerson(term, true), false), args, &stdout, &stderr)
@@ -477,5 +478,96 @@ func TestEnforcementRetainedAfterHeldReplacement(t *testing.T) {
 				t.Errorf("scan sent %d uploads, stderr %q", len(control.scans), text)
 			}
 		})
+	}
+}
+
+// TestEffectiveSettingsHeldCopyReplaced (property): for every pair of verified settings and every way the copies
+// held on the device are replaced or removed (a lifting payload under another signature, a lifting document
+// signed for another device, garbage, deletion), in the retained copy, the active copy or both, the effective
+// setting the commands use is the last verified one, or not assessed with the scan and the opt-outs refused;
+// never a lifted one.
+func TestEffectiveSettingsHeldCopyReplaced(t *testing.T) {
+	type held struct {
+		upload string
+		guard  bool
+	}
+	replace := map[string]func(t *testing.T, home, path string){
+		"forged": func(t *testing.T, home, path string) {
+			active := filepath.Join(home, "control", "membership.dsse.json")
+			good, err := os.ReadFile(active)
+			if err != nil {
+				t.Fatal(err)
+			}
+			forgeMembership(t, home, "user_choice", false)
+			forged, err := os.ReadFile(active)
+			if err != nil {
+				t.Fatal(err)
+			}
+			statusWrite(t, active, good)
+			statusWrite(t, path, forged)
+		},
+		"another device": func(t *testing.T, _, path string) {
+			_, _, m := settingsMembership(t, "user_choice", false)
+			m.DeviceID = "dev_01jd3m9x7k2q4w8e6r5t1y0v9y"
+			statusWrite(t, path, sealConformance(t, bundle.MembershipPayloadType, m))
+		},
+		"garbage": func(t *testing.T, _, path string) { statusWrite(t, path, []byte("{")) },
+		"removed": func(t *testing.T, _, path string) {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	kinds := slices.Sorted(maps.Keys(replace))
+	for _, h := range []held{{"user_choice", false}, {"enforced", false}, {"user_choice", true}, {"enforced", true}} {
+		for _, kind := range kinds {
+			for _, copies := range [][]string{{"settings.dsse.json"}, {"membership.dsse.json"}, {"settings.dsse.json", "membership.dsse.json"}} {
+				name := fmt.Sprintf("%s guard=%v/%s %v", h.upload, h.guard, kind, copies)
+				home := enforcedHome(t, statusHome(t), h.upload, h.guard)
+				// The retained copy sync writes next to the active one.
+				_, _, m := settingsMembership(t, h.upload, h.guard)
+				statusWrite(t, filepath.Join(home, "control", "settings.dsse.json"), sealConformance(t, bundle.MembershipPayloadType, m))
+				statusWrite(t, filepath.Join(home, "config.yaml"), []byte("control:\n  scan_upload: off\n"))
+				for _, c := range copies {
+					replace[kind](t, home, filepath.Join(home, "control", c))
+				}
+				e := readEnforcement(t.Context(), home)
+				plan := planUpload(t.Context(), uploadFlags{noUpload: true}, false, home)
+				if len(copies) == 2 {
+					// Nothing verifies: not assessed, and the scan, its opt-out and guard remove are refused.
+					if !e.Unverified || !plan.Refused || plan.due() || e.guardRefusal() == "" {
+						t.Errorf("%s: enforcement %+v, plan %+v", name, e, plan)
+					}
+					continue
+				}
+				if e.Unverified || e.Uploads != (h.upload == "enforced") || e.Guard != h.guard {
+					t.Errorf("%s: effective settings %+v", name, e)
+				}
+				if h.upload == "enforced" && (!plan.Refused || plan.Mode != uploadEnforced) {
+					t.Errorf("%s: --no-upload under enforcement planned %+v", name, plan)
+				}
+				if h.guard != (e.guardRefusal() != "") {
+					t.Errorf("%s: guard refusal %q", name, e.guardRefusal())
+				}
+			}
+		}
+	}
+}
+
+// TestStatusStateMembersSettingsNotAssessed: without organisation settings that verify, the device-state report
+// keeps its enrolment member and leaves scan_upload out (not assessed) instead of failing the whole report or
+// reporting the stored choice as the effective one.
+func TestStatusStateMembersSettingsNotAssessed(t *testing.T) {
+	home := enforcedHome(t, statusHome(t), "enforced", true)
+	statusWrite(t, filepath.Join(home, "config.yaml"), []byte("control:\n  scan_upload: off\n"))
+	if err := os.Remove(filepath.Join(home, "control", "membership.dsse.json")); err != nil {
+		t.Fatal(err)
+	}
+	var state controlclient.DeviceState
+	if err := statusStateMembers(t.Context(), home, &state); err != nil || state.ScanUpload != nil || state.Enrolment == nil {
+		t.Errorf("state members without verified settings: scan_upload %+v, enrolment %+v, %v", state.ScanUpload, state.Enrolment, err)
+	}
+	if code, out, _ := runCLI(t.Context(), t, "status"); code != ExitInternal || strings.Contains(out, "scan upload") {
+		t.Errorf("status without verified settings: exit %d\n%s", code, out)
 	}
 }

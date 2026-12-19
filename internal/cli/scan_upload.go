@@ -78,7 +78,7 @@ type orgEnforcement struct {
 // The texts of the enforcement refusals. enforcementLimit states what enforcement on the device cannot do.
 const (
 	settingsUnverified = "the organisation's settings cannot be verified; run secruna sync, then try again"
-	enforcementLimit   = "A person with administrator rights on this machine can still remove Secruna; Control then sees the device go silent."
+	enforcementLimit   = "This is a setting the device honours, not a lock: anyone who can change this account's Secruna files, run secruna logout or remove Secruna can lift it; Control then sees the changed device state or the silence."
 )
 
 // readEnforcement reads the organisation's enforcement for home; a device that is not enrolled has none.
