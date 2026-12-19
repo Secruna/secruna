@@ -5,18 +5,13 @@ package cirecipes
 
 import (
 	"encoding/json"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 
 	"go.yaml.in/yaml/v3"
-
-	"github.com/secruna/secruna/rules"
 )
 
 // python runs the harness interpreter isolated from PYTHON* variables, so
@@ -89,25 +84,6 @@ func TestGitLabComponentSourceTemplate(t *testing.T) {
 	}
 }
 
-// gitlabRulesShipped reports whether the built-in catalogue the binary embeds
-// holds any GitLab CI rule (catalogue range SCN-621 to SCN-659).
-func gitlabRulesShipped(t *testing.T) bool {
-	t.Helper()
-	names, err := fs.Glob(rules.Files, "*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := regexp.MustCompile(`^SCN-([0-9]{3})\.yaml$`)
-	for _, name := range names {
-		if m := id.FindStringSubmatch(name); m != nil {
-			if n, _ := strconv.Atoi(m[1]); n >= 621 && n <= 659 {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func TestGitLabComponent(t *testing.T) {
 	root, err := filepath.Abs("../../..")
 	if err != nil {
@@ -160,9 +136,10 @@ func TestGitLabComponent(t *testing.T) {
 		}
 	})
 
-	// Criterion 4: the source directory and the rendered component report
-	// nothing above info. It runs with today's catalogue so it never rots, and
-	// is reported as skipped until the GitLab CI rules are built in.
+	// The source directory and the rendered component report nothing above
+	// info with the rules the binary runs. The binary does not run the GitLab
+	// CI rules SCN-621 to SCN-628 yet; TestWrapperSelfScan runs them over the
+	// component template through the rule-test harness.
 	t.Run("self-scan", func(t *testing.T) {
 		renderedDir := filepath.Join(dir, "rendered")
 		if err := os.MkdirAll(filepath.Join(renderedDir, "templates"), 0o700); err != nil {
@@ -181,9 +158,6 @@ func TestGitLabComponent(t *testing.T) {
 			if out, err := scan.CombinedOutput(); err != nil {
 				t.Fatalf("self-scan %s: %v\n%s", target, err, out)
 			}
-		}
-		if !gitlabRulesShipped(t) {
-			t.Skip("GitLab CI rules SCN-621 to SCN-659 are not built in yet; criterion 4 is not assessed until they ship") //nolint:forbidigo // named temporary skip the task allows until the GitLab CI rules ship; the final self-scan is a tracked follow-up
 		}
 	})
 }

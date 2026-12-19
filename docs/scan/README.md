@@ -274,6 +274,11 @@ secruna rules show SCN-601    # what a rule checks, false positives, remediation
 The same text is on the [rule pages](rules/README.md). Your own rules in `.secruna/rules/` and
 `secruna rules test` are described in [Custom rules](custom-rules.md).
 
+## Precision review
+
+How the precision of the rules is reviewed, and which repositories the next review covers, is in
+[Precision review](precision.md).
+
 ## More pages
 
 - [Comparing, merging and rendering scan results](reports.md): `--compare`, `--fail-on-new`, `secruna report merge`,
@@ -291,3 +296,6 @@ The following parts of Scan v0.2 exist in the source code, but `secruna scan` do
   [MCP introspection: configuration headers](introspection.md).
 - The lock file `secruna.lock` and its verification.
 - `--emit-policy`: writing a starter Guard policy from a scan.
+- The CI rule families SCN-621 to SCN-659 for GitLab CI, Azure Pipelines, Bitbucket Pipelines and CircleCI: the
+  scan engine does not read these pipeline files yet, and `--experimental` does not run them
+  ([CI recipes](../ci/README.md#rule-families-per-system)).
