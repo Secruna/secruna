@@ -16,7 +16,7 @@ The open-source `secruna` binary verifies a pack:
 secruna evidence verify PACK_DIR --keyset keyset.json
 ```
 
-`secruna evidence verify` checks a pack without a network connection and without an account: the signature of the manifest, the SHA-256 and size of every file it lists, and the embedded checkpoint against the chain head. <!-- claim: CLM-evidence-verify-offline -->
+Without `--fetch-keyset`, `secruna evidence verify` checks a pack without a network connection and without an account: the signature of the manifest, the SHA-256 and size of every file it lists, and the embedded checkpoint against the chain head. <!-- claim: CLM-evidence-verify-without-network -->
 It exits 0 only when the signer is verified with a key set you supplied (`--keyset`) or fetched
 (`--fetch-keyset`), or with `--trust-embedded-keys`, which the output states; `secruna evidence verify --help`
 lists every exit code.
