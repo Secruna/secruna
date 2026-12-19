@@ -1,5 +1,6 @@
 - This scan reads configuration at rest only; it does not observe what an agent does when it runs.
 - No MCP server was contacted unless introspection ran.
+- MCP tool descriptions and annotations were read only from servers that introspection contacted; annotations are declared by the server itself and were not verified.
 - No secret was validated; a value that looks like a credential is reported without being tried.
 - Remote composite actions and reusable workflows were not fetched.
 - Variables from a different shell environment may relocate configuration that this scan did not read.

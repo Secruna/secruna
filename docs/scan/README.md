@@ -271,4 +271,23 @@ secruna rules list            # every rule: id, title, target, severity, confide
 secruna rules show SCN-601    # what a rule checks, false positives, remediation, references
 ```
 
-The same text is on the [rule pages](rules/README.md).
+The same text is on the [rule pages](rules/README.md). Your own rules in `.secruna/rules/` and
+`secruna rules test` are described in [Custom rules](custom-rules.md).
+
+## More pages
+
+- [Comparing, merging and rendering scan results](reports.md): `--compare`, `--fail-on-new`, `secruna report merge`,
+  the PDF report and its Typst requirement.
+- [Custom rules](custom-rules.md) and [Known-bad feed](feed.md): `secruna feed status|update`, the feed format and
+  how to contribute an entry.
+
+## Not yet available in the binary
+
+The following parts of Scan v0.2 exist in the source code, but `secruna scan` does not accept their flags yet. They are not documented with commands until it does:
+
+- Organisation mode: scanning the repositories of a GitHub organisation through the API, with the minimum token
+  permissions and the list of rules that cannot run in this mode (`unsupported_in_mode`).
+- MCP introspection: contacting configured MCP servers for their tool lists; the header rule is in
+  [MCP introspection: configuration headers](introspection.md).
+- The lock file `secruna.lock` and its verification.
+- `--emit-policy`: writing a starter Guard policy from a scan.
