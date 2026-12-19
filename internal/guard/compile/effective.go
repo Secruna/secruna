@@ -31,9 +31,9 @@ type EffectiveInputs struct {
 }
 
 // EffectivePolicy is a compiled policy with the protected set of its device (guard-runtime
-// §10.1). Effective embeds the set in the compiled policy as the scope guard, so it is part
-// of the serialised policy and the matchers of a decoded policy hold it whatever built-in
-// scopes the policy is bound to (policy.Compiled.Bind). Guard holds the same globs for the
+// §10.1). Effective embeds the set in the policy it compiles as the scope guard, so it is part
+// of that policy's serialised form and the matchers of a decoded copy hold it whatever built-in
+// scopes the copy is bound to (policy.Compiled.Bind). Guard holds the same globs for the
 // built-in scopes that Bind builds, which the classifier and the operand pass read.
 type EffectivePolicy struct {
 	Compiled *policy.Compiled
@@ -41,12 +41,13 @@ type EffectivePolicy struct {
 }
 
 // Effective computes the protected set of in.Host and compiles the effective policy of
-// policy-language C.6 with the built-in layer of internal/guard/selfprotect first.
-// This entry point returns the protected set alongside the compiled policy; the hook builds
-// the same two parts itself (internal/guard/hook) and does not call it. A host without a
-// protected set, a document that does not parse or that has a POL-E diagnostic, and a policy
-// without a compiled form give no policy (fail closed). Without Host.Resolve the paths are
-// normalised with action.NormalisePath for the host.
+// policy-language C.6 with the built-in layer of internal/guard/selfprotect first. It is the
+// library entry point for a caller without a policy cache. The hook does not call it: it
+// compiles through runtimecache.Cache, whose built-in layer is selfprotect.Embedded, and that
+// cache embeds the same set as the scope guard of every policy it compiles and stores. A host
+// without a protected set, a document that does not parse or that has a POL-E diagnostic, and a
+// policy without a compiled form give no policy (fail closed). Without Host.Resolve the paths
+// are normalised with action.NormalisePath for the host.
 func Effective(in EffectiveInputs) (*EffectivePolicy, error) {
 	h := in.Host
 	if h.Resolve == nil {

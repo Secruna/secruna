@@ -282,7 +282,9 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	if err != nil {
 		return failure(FailurePolicyInvalid)
 	}
-	builtin, err := selfprotect.Builtin(host)
+	// The built-in layer carries the protected set as its scope guard, which the cache embeds in
+	// every policy it compiles and stores.
+	builtin, err := selfprotect.Embedded(host)
 	if err != nil {
 		return failure(FailurePolicyInvalid)
 	}
@@ -318,6 +320,11 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 			_ = appendRecord(ctx, rec)
 		}
 		return failure(FailurePolicyMissing)
+	}
+	// A policy whose embedded scope guard is not the protected set of this device (a last good
+	// policy compiled for another set) is not evaluated (guard-runtime §10.1).
+	if !slices.Equal(loaded.Policy.Scopes[action.ScopeGuard], guardSet) {
+		return failure(FailurePolicyInvalid)
 	}
 	known.set(func(f *failures) { f.policy = loaded.Policy })
 	// The record of a failure that observe answered in an unattended session (§9.1, observe

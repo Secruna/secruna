@@ -34,7 +34,7 @@ func Precompile(ctx context.Context, home, version string, env func(string) stri
 	if err != nil {
 		return err
 	}
-	builtin, err := selfprotect.Builtin(host)
+	builtin, err := selfprotect.Embedded(host) // the protected set is embedded as the scope guard
 	if err != nil {
 		return err
 	}
