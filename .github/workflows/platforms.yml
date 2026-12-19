@@ -181,7 +181,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.run == 'true'
     runs-on: windows-latest
-    timeout-minutes: 120
+    timeout-minutes: 140 # the tier-1 Scan selection of internal/cli adds ~10 min
     permissions:
       contents: read
     outputs: # the determinism results, packed for the job determinism
@@ -283,8 +283,9 @@ jobs:
           grep -qE '^--- PASS: TestSaveDeviceRestrictsHomeToUser \(' "$log"
           grep -qE '^--- PASS: TestSpawnSurvivesGroupTermination \(' "$log"
       # Scan on Windows tier 1 (FR-2.12, NFR-0.3): every rule-fixture test (./internal/scan/...)
-      # and the scan end-to-end and corpus tests of ./internal/cli. A failure fails this job, so G28
-      # and the release. The sorted list of passed tests (package and name; "\" in a name read as
+      # and every Scan end-to-end, corpus, rule, pre-commit and upload test of ./internal/cli (the
+      # -run pattern; TestWindowsTier1Selection keeps it complete and equal to the Linux one). A
+      # failure fails this job, so G28 and the release. The sorted list of passed tests (package and name; "\" in a name read as
       # "/") goes to the job determinism, which runs the same selection on Linux and fails when the
       # two lists differ. The same selection, list and hash are in the job determinism.
       - name: "Scan: rule-fixture and end-to-end suites (tier 1, required)"
@@ -295,7 +296,7 @@ jobs:
           out="$RUNNER_TEMP/scan-t1"; mkdir -p "$out"
           status=0
           go test -count=1 -json ./internal/scan/... > "$out/scan.json" 2> "$out/stderr.log" || status=$?
-          go test -count=1 -json -run '^(TestScanE2E|TestCorpus|TestSmokeRepository|TestScanAutoApprovalFixtures)' ./internal/cli > "$out/cli.json" 2>> "$out/stderr.log" || status=$?
+          go test -count=1 -json -run '^(TestScan|TestCorpus|TestRedactionCorpus|TestSmokeRepository|TestBackslashPaths|TestDeterministicCLITwoRoots|TestClaudePlugin|TestDetectVersionsEndToEnd|TestRules|TestSARIFExit|TestSelectRulesExcludePaths|TestCIOutput|TestLocalActionStrictExit|TestMCPScanNeverUploads|TestPrecommit|TestUpload|TestQueuedScan|TestFinishUpload|TestWindowsPathsFixture)' ./internal/cli > "$out/cli.json" 2>> "$out/stderr.log" || status=$?
           cat "$out/stderr.log"
           # Diagnostics only (no -e): the failing tests and their test-file lines.
           grep -hE '"Action":"fail"' "$out/scan.json" "$out/cli.json" | sed -E 's/.*"Package":"([^"]*)"(,"Test":"(([^"\\]|\\.)*)")?.*/FAIL \1 \3/'
@@ -588,7 +589,7 @@ jobs:
     # Always report the required check, even when the hosted legs are skipped.
     if: always()
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75 # the Linux run of the tier-1 Scan selection adds ~10 min
     permissions:
       contents: read
     steps:
@@ -646,7 +647,7 @@ jobs:
           set -euo pipefail
           out="$RUNNER_TEMP/scan-t1"; mkdir -p "$out"
           go test -count=1 -json ./internal/scan/... > "$out/scan.json"
-          go test -count=1 -json -run '^(TestScanE2E|TestCorpus|TestSmokeRepository|TestScanAutoApprovalFixtures)' ./internal/cli > "$out/cli.json"
+          go test -count=1 -json -run '^(TestScan|TestCorpus|TestRedactionCorpus|TestSmokeRepository|TestBackslashPaths|TestDeterministicCLITwoRoots|TestClaudePlugin|TestDetectVersionsEndToEnd|TestRules|TestSARIFExit|TestSelectRulesExcludePaths|TestCIOutput|TestLocalActionStrictExit|TestMCPScanNeverUploads|TestPrecommit|TestUpload|TestQueuedScan|TestFinishUpload|TestWindowsPathsFixture)' ./internal/cli > "$out/cli.json"
           grep -hE '"Action":"pass","Package":"[^"]*","Test":' "$out/scan.json" "$out/cli.json" \
             | sed -E 's/.*"Package":"([^"]*)","Test":"(([^"\\]|\\.)*)".*/\1 \2/; s/\\\\/\//g' | LC_ALL=C sort -u > "$out/passed.txt"
           count=$(wc -l < "$out/passed.txt" | tr -d ' ')

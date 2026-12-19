@@ -4,9 +4,11 @@
 package cli_test
 
 import (
+	"bytes"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -167,4 +169,78 @@ func fixtureLocations(t *testing.T, src string) []string {
 	}
 
 	return out
+}
+
+// TestWindowsTier1Selection: the internal/cli selection of the step "Scan: rule-fixture and
+// end-to-end suites" of the Windows job in platforms.yml and that of its Linux comparison in the
+// job determinism are the same pattern, and it selects every Scan test of this package: each test
+// function with a prefix of scanTier1Prefixes, the two-roots determinism and version-detection
+// tests, and each test of this package that testdata/required-tests.yaml registers for a Scan
+// requirement (FR-1.x, FR-2.x). A Scan test left out would run only in the tier-2 step and its
+// Windows failure would not block a release (FR-2.12, NFR-0.3).
+func TestWindowsTier1Selection(t *testing.T) {
+	workflow, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "platforms.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := regexp.MustCompile(`go test -count=1 -json -run '([^']+)' \./internal/cli `).FindAllSubmatch(workflow, -1)
+	if len(found) != 2 {
+		t.Fatalf("want the internal/cli selection in the Windows step and in its Linux comparison, found %d", len(found))
+	}
+	if !bytes.Equal(found[0][1], found[1][1]) {
+		t.Fatalf("the Windows and Linux selections differ:\n%s\n%s", found[0][1], found[1][1])
+	}
+	selection, err := regexp.Compile(string(found[0][1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The name prefixes of this package's Scan end-to-end, corpus, rule and pre-commit tests;
+	// every test function with one of them belongs to the tier-1 selection.
+	scanTier1Prefixes := []string{"TestScan", "TestCorpus", "TestRedactionCorpus", "TestRules", "TestPrecommit"}
+	want := map[string]bool{"TestDeterministicCLITwoRoots": true, "TestDetectVersionsEndToEnd": true}
+	files, err := filepath.Glob("*_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	funcs := map[string]bool{}
+	for _, f := range files {
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range regexp.MustCompile(`(?m)^func (Test\w+)\(t \*testing\.T\)`).FindAllSubmatch(src, -1) {
+			name := string(m[1])
+			funcs[name] = true
+			if slices.ContainsFunc(scanTier1Prefixes, func(p string) bool { return strings.HasPrefix(name, p) }) {
+				want[name] = true
+			}
+		}
+	}
+
+	manifest, err := os.ReadFile(filepath.Join("..", "..", "testdata", "required-tests.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest = bytes.ReplaceAll(manifest, []byte("\r\n"), []byte("\n")) // a Windows checkout may convert line ends
+	entry := regexp.MustCompile(`(?m)^  - package: github\.com/secruna/secruna/internal/cli\n    test: (\w+)\n    requirements: \[([^\]]*)\]`)
+	for _, m := range entry.FindAllSubmatch(manifest, -1) {
+		if regexp.MustCompile(`\bFR-[12]\.`).Match(m[2]) {
+			want[string(m[1])] = true
+		}
+	}
+
+	names := make([]string, 0, len(want))
+	for name := range want {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if !funcs[name] {
+			t.Errorf("%s is no test function of this package", name)
+		}
+		if !selection.MatchString(name) {
+			t.Errorf("the tier-1 selection %q does not select the Scan test %s", selection, name)
+		}
+	}
 }
