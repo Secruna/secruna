@@ -621,3 +621,94 @@ func TestScanFindsWorkTrees(t *testing.T) {
 		wantCode(t, got, 2)
 	})
 }
+
+// labelUnits walks a decoded JSON result and collects the ids of its units
+// and every "unit" field anywhere in it (findings, diagnostics, not-assessed
+// records, nodes, configuration files, assessment rows).
+func labelUnits(v any, units, fields *[]string) {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, child := range x {
+			if s, ok := child.(string); ok && k == "unit" {
+				*fields = append(*fields, s)
+			}
+
+			if list, ok := child.([]any); ok && k == "units" {
+				for _, u := range list {
+					if m, isMap := u.(map[string]any); isMap {
+						if id, isStr := m["id"].(string); isStr {
+							*units = append(*units, id)
+						}
+					}
+				}
+			}
+
+			labelUnits(child, units, fields)
+		}
+	case []any:
+		for _, child := range x {
+			labelUnits(child, units, fields)
+		}
+	}
+}
+
+// TestScanUnitLabel checks that --unit-label renames the user unit to
+// user:LABEL in the written result, for the home-only scan of --scope user
+// and for the per-path scan of --scope all.
+func TestScanUnitLabel(t *testing.T) {
+	for _, v := range relocationVars {
+		t.Setenv(v, "")
+	}
+
+	fx := materialiseCorpus(t, "multi-client", t.TempDir())
+	t.Setenv("HOME", fx.home)
+
+	const want = "user:laptop"
+
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"scope user", []string{"--scope", "user"}},
+		{"scope all", []string{"--scope", "all", fx.repo}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "out.json")
+			args := append([]string{"scan", "--unit-label", "laptop", "--fail-on", "none", "--output", "json=" + out}, tc.args...)
+
+			stdout, stderr, code := runCLI(t, args...)
+			if code != 0 {
+				t.Fatalf("exit code = %d, want 0; stdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+			}
+
+			data, err := os.ReadFile(out)
+			if err != nil {
+				t.Fatalf("read %s: %v", out, err)
+			}
+
+			var doc map[string]any
+			if err := json.Unmarshal(data, &doc); err != nil {
+				t.Fatalf("output is not JSON: %v", err)
+			}
+
+			var units, fields []string
+			labelUnits(doc, &units, &fields)
+
+			if !slices.Contains(units, want) {
+				t.Errorf("units %v hold no %s", units, want)
+			}
+
+			if slices.Contains(units, "user") || slices.Contains(fields, "user") {
+				t.Errorf("the bare user unit remains: units %v, unit fields %v", units, fields)
+			}
+
+			findings, _ := doc["findings"].([]any)
+			if !slices.ContainsFunc(findings, func(f any) bool {
+				m, _ := f.(map[string]any)
+				return m["unit"] == want
+			}) {
+				t.Errorf("no finding on %s", want)
+			}
+		})
+	}
+}

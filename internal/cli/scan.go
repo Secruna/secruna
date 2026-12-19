@@ -449,7 +449,7 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 		}
 
 		r, err := engine.Scan(ctx, engine.Options{
-			Home: home, Rules: sel.Run, Scope: sf.scope, MaxDepth: sf.maxDepth,
+			Home: home, Rules: sel.Run, Scope: sf.scope, MaxDepth: sf.maxDepth, UnitLabel: sf.unitLabel,
 			DetectVersions: sf.detectVersions, Detector: versions.NewDetector(versions.Options{}), Feed: fd,
 		})
 		if err != nil {
@@ -524,7 +524,7 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 			return sc, code
 		}
 
-		r, err := engine.Scan(ctx, engine.Options{Paths: []string{p}, Home: home, Rules: sel.Run, ExcludePaths: exclude, Scope: sf.scope, MaxDepth: sf.maxDepth, Staged: sf.staged, GitIndexFile: indexPath, DetectVersions: sf.detectVersions, Detector: det, Feed: fd, ConfigChanged: changed})
+		r, err := engine.Scan(ctx, engine.Options{Paths: []string{p}, Home: home, Rules: sel.Run, ExcludePaths: exclude, Scope: sf.scope, MaxDepth: sf.maxDepth, UnitLabel: sf.unitLabel, Staged: sf.staged, GitIndexFile: indexPath, DetectVersions: sf.detectVersions, Detector: det, Feed: fd, ConfigChanged: changed})
 		if errors.Is(err, engine.ErrExcludePaths) {
 			_, _ = fmt.Fprintln(stderr, "secruna scan: invalid scan configuration: walk.exclude_paths holds a malformed glob")
 			return sc, ExitUsage
