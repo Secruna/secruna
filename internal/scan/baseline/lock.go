@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -69,7 +70,8 @@ func lockErr(format string, a ...any) error {
 }
 
 // ReadLock decodes a pin file as a configuration-class reader: unknown or
-// missing keys, a wrong schema or version, a value that breaks a pattern of
+// missing keys (matched exactly, case included), a key given twice in one
+// object, a wrong schema or version, a value that breaks a pattern of
 // lock-v1.schema.json, a server given twice and trailing data are ErrLock,
 // never an empty lock. SurfaceChecked of the result is false.
 func ReadLock(data []byte) (rules.Lock, error) {
@@ -111,34 +113,100 @@ func ReadLock(data []byte) (rules.Lock, error) {
 	return rules.Lock{Servers: f.Servers}, nil
 }
 
-// requireKeys checks the required keys of the file, its servers and their
-// surfaces, which the typed decoder cannot tell from zero values.
+// lockShape is the key set of one object level of lock-v1.schema.json:
+// keys nil allows any key (tools by name); nested gives the shape of the
+// object, or of each object of the array, under a key.
+type lockShape struct {
+	keys, required []string
+	nested         map[string]*lockShape
+}
+
+// maxLockDepth bounds the nesting the key walker follows; a valid lock has
+// five levels (file, servers, server, surface, tools).
+const maxLockDepth = 8
+
+// lockShapes returns the shape of the file from the JSON tags of the types
+// the typed decoder fills, so that both readers know the same keys.
+func lockShapes() *lockShape {
+	tags := func(v any) []string {
+		t := reflect.TypeOf(v)
+		keys := make([]string, 0, t.NumField())
+		for i := range t.NumField() {
+			k, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+			keys = append(keys, k)
+		}
+		return keys
+	}
+	surface := &lockShape{keys: tags(rules.LockSurface{}), required: surfaceKeys, nested: map[string]*lockShape{"tools": {}}}
+	server := &lockShape{keys: tags(rules.LockServer{}), required: serverKeys, nested: map[string]*lockShape{"surface": surface}}
+	return &lockShape{keys: tags(lockFile{}), required: []string{"schema", "lock_version", "servers"}, nested: map[string]*lockShape{"servers": server}}
+}
+
+// requireKeys checks the keys of the file, its servers and their surfaces as
+// the schema does, which the typed decoder cannot: encoding/json matches a
+// key to a member ignoring case and keeps the last of two equal keys, and it
+// cannot tell a missing key from a zero value. Every object key must be
+// known exactly, given once, and every required key present.
 func requireKeys(data []byte) error {
-	var raw struct {
-		Schema      json.RawMessage `json:"schema"`
-		LockVersion json.RawMessage `json:"lock_version"`
-		Servers     []map[string]json.RawMessage
+	dec := json.NewDecoder(bytes.NewReader(data))
+	return walkLock(dec, lockShapes(), 0)
+}
+
+// walkLock reads one value from dec. A value under a shape must be an
+// object, or an array of objects, of that shape.
+func walkLock(dec *json.Decoder, sh *lockShape, depth int) error {
+	if depth > maxLockDepth {
+		return lockErr("nested too deeply")
 	}
-	if err := json.Unmarshal(data, &raw); err != nil || raw.Schema == nil || raw.LockVersion == nil || raw.Servers == nil {
-		return lockErr("schema, lock_version or servers missing")
+	tok, err := dec.Token()
+	if err != nil {
+		return lockErr("not a JSON object")
 	}
-	for i, s := range raw.Servers {
-		for _, k := range serverKeys {
-			if _, ok := s[k]; !ok {
-				return lockErr("server %d has no %s", i+1, k)
+	delim, ok := tok.(json.Delim)
+	switch {
+	case !ok && sh != nil:
+		return lockErr("a server or surface is not an object")
+	case !ok:
+		return nil
+	case delim == '[':
+		for dec.More() {
+			if err := walkLock(dec, sh, depth+1); err != nil {
+				return err
 			}
 		}
-		if surf, ok := s["surface"]; ok {
-			var m map[string]json.RawMessage
-			if err := json.Unmarshal(surf, &m); err != nil {
-				return lockErr("server %d: surface is not an object", i+1)
+	default: // '{'
+		seen := map[string]bool{}
+		for dec.More() {
+			t, err := dec.Token()
+			if err != nil {
+				return lockErr("not a JSON object")
 			}
-			for _, k := range surfaceKeys {
-				if _, ok := m[k]; !ok {
-					return lockErr("server %d: surface has no %s", i+1, k)
+			k, _ := t.(string)
+			switch {
+			case seen[k]:
+				return lockErr("a key is given twice")
+			case sh != nil && sh.keys != nil && !slices.Contains(sh.keys, k):
+				return lockErr("unknown key")
+			}
+			seen[k] = true
+			var next *lockShape
+			if sh != nil {
+				next = sh.nested[k]
+			}
+			if err := walkLock(dec, next, depth+1); err != nil {
+				return err
+			}
+		}
+		if sh != nil {
+			for _, r := range sh.required {
+				if !seen[r] {
+					return lockErr("required key %s missing", r)
 				}
 			}
 		}
+	}
+	if _, err := dec.Token(); err != nil { // the closing delimiter
+		return lockErr("not a JSON object")
 	}
 	return nil
 }

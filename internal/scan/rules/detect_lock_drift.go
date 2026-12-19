@@ -223,6 +223,46 @@ func (LockDriftDetector) CheckParams(params map[string]any, _ DataLists) error {
 	return nil
 }
 
+// lockNodes returns the nodes of the unit followed by those of UserNodes
+// (the subject positions of hits), and which of them are the unit's: all of
+// Nodes, and the local-scope servers of UserNodes whose Claude projects key
+// names the workspace. A local server that may name it under another
+// spelling is not assessed; so are local pins when the user scope was not
+// scanned, since the unit's local servers are then unknown.
+func lockNodes(in DetectInput) ([]model.Node, []bool, []Unassessed) {
+	var nodes []model.Node
+	if in.Nodes != nil {
+		nodes = in.Nodes.Nodes()
+	}
+	own := make([]bool, len(nodes), len(nodes)+indexLen(in.UserNodes))
+	for i := range own {
+		own[i] = true
+	}
+	var na []Unassessed
+	if in.UserNodes == nil {
+		if slices.ContainsFunc(in.Lock.Servers, func(s LockServer) bool { return s.Scope == string(model.ScopeLocal) }) {
+			na = append(na, Unassessed{Path: "secruna.lock", Reason: "scope_not_scanned", Detail: "user"})
+		}
+		return nodes, own, na
+	}
+	for _, n := range in.UserNodes.Nodes() {
+		nodes = append(nodes, n)
+		mine := false
+		if n.Kind == "mcp_server" && n.Scope == model.ScopeLocal {
+			same, maybe := false, true
+			if parts := strings.Split(shadowString(n, "key"), "/"); len(parts) > 3 && parts[1] == "projects" {
+				same, maybe = projectMatch(unescape(parts[2]), in.Workspace)
+			}
+			mine = same
+			if !same && maybe {
+				na = append(na, Unassessed{Path: n.File, Reason: "scope_not_scanned", Detail: "local project unmatched"})
+			}
+		}
+		own = append(own, mine)
+	}
+	return nodes, own, slices.Compact(na)
+}
+
 // Detect implements Detector. Without a lock it fails, so the rule is not
 // assessed rather than clean.
 func (LockDriftDetector) Detect(ctx context.Context, in DetectInput) (DetectOutput, error) {
@@ -230,12 +270,15 @@ func (LockDriftDetector) Detect(ctx context.Context, in DetectInput) (DetectOutp
 	if in.Lock == nil {
 		return out, errNoLock
 	}
-	var nodes []model.Node
-	if in.Nodes != nil {
-		nodes = in.Nodes.Nodes()
-	}
+	nodes, own, na := lockNodes(in)
+	out.Unassessed = na
+	var mine []model.Node
 	subject := map[string]int{}
 	for i, n := range nodes {
+		if !own[i] {
+			continue
+		}
+		mine = append(mine, n)
 		name, _ := n.Root().Get("name")
 		s, _ := name.Str()
 		k := n.Client + "\x00" + string(n.Scope) + "\x00" + s
@@ -244,7 +287,7 @@ func (LockDriftDetector) Detect(ctx context.Context, in DetectInput) (DetectOutp
 		}
 	}
 	str := func(s string) model.Value { return model.NewString(s, "", model.Loc{}) }
-	for _, d := range CompareLock(*in.Lock, CurrentLockServers(nodes)) {
+	for _, d := range CompareLock(*in.Lock, CurrentLockServers(mine)) {
 		if err := ctx.Err(); err != nil {
 			return DetectOutput{}, err
 		}

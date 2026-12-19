@@ -222,6 +222,57 @@ func TestReadLockRejects(t *testing.T) {
 	}
 }
 
+// TestReadLockRejectsCaseAndDuplicateKeys checks that keys are matched as
+// lock-v1.schema.json matches them, exactly and once: encoding/json alone
+// folds case and keeps the last of two equal keys, so a lock could show a
+// reviewer one pin and enforce another.
+func TestReadLockRejectsCaseAndDuplicateKeys(t *testing.T) {
+	t.Parallel()
+
+	good, err := os.ReadFile(exampleLock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := string(good)
+	for name, bad := range map[string]string{
+		"top-level keys in upper case":      `{"SCHEMA":"secruna.lock/v1","LOCK_VERSION":1,"SERVERS":[]}`,
+		"top-level key twice by case":       `{"schema":"secruna.lock/v1","lock_version":1,"Lock_Version":1,"servers":[]}`,
+		"top-level key twice":               `{"schema":"secruna.lock/v1","lock_version":1,"lock_version":1,"servers":[]}`,
+		"top-level key in Kelvin-sign fold": `{"schema":"secruna.lock/v1","locK_version":1,"servers":[]}`,
+		"server launch_id twice by case":    strings.Replace(g, `"launch_id": "`+launchA+`",`, `"launch_id": "`+launchA+`", "LAUNCH_ID": "`+launchB+`",`, 1),
+		"server launch_id twice":            strings.Replace(g, `"launch_id": "`+launchA+`",`, `"launch_id": "`+launchA+`", "launch_id": "`+launchB+`",`, 1),
+		"server pinned twice by case":       strings.Replace(g, `"pinned": null,`, `"pinned": null, "Pinned": true,`, 1),
+		"optional server key in upper case": strings.Replace(g, `"note":`, `"NOTE":`, 1),
+		"package key in mixed case":         strings.Replace(g, `"package": "npm:@acme/docs-mcp"`, `"Package": "npm:@acme/docs-mcp"`, 1),
+		"artifact_digest in mixed case":     strings.Replace(g, `"artifact_digest":`, `"Artifact_Digest":`, 1),
+		"surface in upper case, no tools":   strings.Replace(g, `"pinned": null,`, `"pinned": null, "SURFACE": {"surface_hash": "ss1:`+strings.Repeat("a", 64)+`", "observed_at": "2026-11-20", "protocol_version": "2025-06-18"},`, 1),
+		"surface key in upper case":         strings.Replace(g, `"observed_at"`, `"OBSERVED_AT"`, 1),
+		"surface key twice":                 strings.Replace(g, `"observed_at": "2026-11-20",`, `"observed_at": "2026-11-20", "observed_at": "2026-11-21",`, 1),
+		"tool given twice":                  strings.Replace(g, `"fetch": "`+toolHashA+`",`, `"fetch": "`+toolHashA+`", "fetch": "`+toolHashC+`",`, 1),
+		"surface null":                      strings.Replace(g, `"pinned": null,`, `"pinned": null, "surface": null,`, 1),
+		"server null":                       `{"schema":"secruna.lock/v1","lock_version":1,"servers":[null]}`,
+		"deeply nested value":               strings.Replace(g, `"pinned": null,`, `"pinned": null, "x": `+strings.Repeat("[", 64)+strings.Repeat("]", 64)+`,`, 1),
+	} {
+		if bad == g {
+			t.Fatalf("%s: the replacement did not apply", name)
+		}
+		_, err := baseline.ReadLock([]byte(bad))
+		if !errors.Is(err, baseline.ErrLock) {
+			t.Errorf("%s: err = %v, want ErrLock", name, err)
+		}
+		if got := baseline.LockErrorExit(err); got != 2 {
+			t.Errorf("%s: exit %d, want 2", name, got)
+		}
+		if err != nil && (strings.Contains(err.Error(), "LAUNCH") || strings.Contains(err.Error(), launchB)) {
+			t.Errorf("%s: the error echoes the input: %v", name, err)
+		}
+	}
+	// Keys written with escapes are the same keys and stay accepted.
+	if _, err := baseline.ReadLock([]byte(`{"schema":"secruna.lock/v1","lock_version":1,"servers":[]}`)); err != nil {
+		t.Errorf("an escaped exact key is refused: %v", err)
+	}
+}
+
 // addLockSeeds extends the scheduled FuzzRead target with pin-file seeds.
 func addLockSeeds(f *testing.F) {
 	f.Helper()
