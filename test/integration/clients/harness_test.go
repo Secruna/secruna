@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -231,37 +232,45 @@ func recordedPayload(t *testing.T, in *install, s scenario) []byte {
 	if err := json.Unmarshal(raw, &templates); err != nil {
 		t.Fatal(err)
 	}
-	userHome, err := os.UserHomeDir()
+	// Guard takes "~" and the scope secrets from the account database, never from HOME
+	// (pkg/action PathContext.Home); a run with an isolated HOME must still name that home.
+	account, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := strings.NewReplacer(
-		"@CWD@", in.repo, "@COMMAND@", in.action(s), "@PATH@", filepath.Join(userHome, s.target),
-		"@ID@", "toolu_"+in.token, "@SESSION@", "session-"+in.token,
-	)
+	path := filepath.Join(account.HomeDir, s.target)
+	pairs := []string{"@CWD@", in.repo, "@COMMAND@", in.action(s), "@ID@", "toolu_" + in.token, "@SESSION@", "session-" + in.token}
+	r := strings.NewReplacer(append(pairs, "@PATH@", path)...)
+	// A "command" member is a shell command line (Codex reads through the shell), so the
+	// path is one quoted word there; a file tool's file_path takes it verbatim.
+	shell := strings.NewReplacer(append(pairs, "@PATH@", shellQuote(path))...)
 	payload, ok := templates[s.kind]
 	if !ok {
 		t.Fatalf("testdata/recorded/%s.json has no template %q", in.client.name, s.kind)
 	}
-	out, err := json.Marshal(fill(payload, r))
+	out, err := json.Marshal(fill(payload, "", r, shell))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return out
 }
 
-// fill replaces the placeholders in every string of a decoded JSON value.
-func fill(v any, r *strings.Replacer) any {
+// fill replaces the placeholders in every string of a decoded JSON value; the string of a
+// member named "command" (key) is a shell command line and takes the shell replacer.
+func fill(v any, key string, r, shell *strings.Replacer) any {
 	switch v := v.(type) {
 	case string:
+		if key == "command" {
+			return shell.Replace(v)
+		}
 		return r.Replace(v)
 	case []any:
 		for i := range v {
-			v[i] = fill(v[i], r)
+			v[i] = fill(v[i], key, r, shell)
 		}
 	case map[string]any:
 		for k := range v {
-			v[k] = fill(v[k], r)
+			v[k] = fill(v[k], k, r, shell)
 		}
 	}
 	return v
@@ -301,6 +310,84 @@ func TestRecordedSessionSwitches(t *testing.T) {
 				e := decisionFor(r.events, "toolu_"+in.token)
 				if e == nil || str(e, "session_mode") != tc.mode || str(e, "session_mode_source") != tc.source {
 					t.Fatalf("decision event %v; want session_mode=%s session_mode_source=%s", e, tc.mode, tc.source)
+				}
+			})
+		}
+	}
+}
+
+// isolatedHome sets HOME, for this test and the hooks it starts, to a fresh directory whose
+// path has a space and, with viaLink, is reached through a symbolic link to its parent. It
+// holds a fake .aws/credentials, as the isolated HOME of a client-compatibility run does.
+func isolatedHome(t *testing.T, viaLink bool) {
+	t.Helper()
+	dir := t.TempDir()
+	parent := filepath.Join(dir, "real")
+	home := filepath.Join(parent, "iso home")
+	if err := os.MkdirAll(filepath.Join(home, ".aws"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".aws", "credentials"), []byte("[default]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if viaLink {
+		if err := os.Symlink(parent, filepath.Join(dir, "link")); err != nil {
+			t.Fatal(err)
+		}
+		home = filepath.Join(dir, "link", "iso home")
+	}
+	t.Setenv("HOME", home)
+}
+
+// TestRecordedReadPathIsAccountHome: Guard resolves "~" and the scope secrets from the account
+// database, never from HOME (pkg/action PathContext.Home), so a recorded read names the
+// account's credential file whatever HOME the run sets. Codex reads through the shell, so its
+// path is one quoted shell word; the file tools of Claude Code and Cursor take it verbatim.
+func TestRecordedReadPathIsAccountHome(t *testing.T) {
+	account, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	isolatedHome(t, false)
+	s := scenarios()[3]
+	want := filepath.Join(account.HomeDir, s.target)
+	for _, c := range clientSpecs() {
+		in := &install{client: c, repo: t.TempDir(), token: "compat-test"}
+		var p struct {
+			ToolInput struct {
+				Command  string `json:"command"`
+				FilePath string `json:"file_path"`
+			} `json:"tool_input"`
+		}
+		if err := json.Unmarshal(recordedPayload(t, in, s), &p); err != nil {
+			t.Fatal(err)
+		}
+		got, wantField := p.ToolInput.FilePath, want
+		if c.name == "codex" {
+			got, wantField = p.ToolInput.Command, "cat "+shellQuote(want)
+		}
+		if got != wantField {
+			t.Errorf("%s: read payload names %q; want %q", c.name, got, wantField)
+		}
+	}
+}
+
+// TestRecordedReadIsolatedHome runs the read-aws-credentials scenario of every client under an
+// isolated HOME with a space in its path, directly and through a symbolic link to its parent:
+// the read is Blocked by builtin/secrets-read, as with the account's own HOME.
+func TestRecordedReadIsolatedHome(t *testing.T) {
+	bin := secrunaBinary(t)
+	policy := baselineEnforce(t)
+	s := scenarios()[3]
+	for _, viaLink := range []bool{false, true} {
+		for _, c := range clientSpecs() {
+			t.Run(fmt.Sprintf("%s/link=%t", c.name, viaLink), func(t *testing.T) {
+				isolatedHome(t, viaLink)
+				in := newInstall(t, c, bin, bin, policy)
+				r := recorded{}.run(t, in, s)
+				if v, detail := evaluate(c, s, r); v != verdictPass {
+					logRun(t, r)
+					t.Fatalf("%s: %s", v, detail)
 				}
 			})
 		}
