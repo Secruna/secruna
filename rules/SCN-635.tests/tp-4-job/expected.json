@@ -1,0 +1,22 @@
+[
+  {
+    "rule_id": "SCN-635",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "azure-pipelines.yml",
+      "start_line": 9
+    },
+    "evidence": {
+      "file": "azure-pipelines.yml",
+      "job": "audit",
+      "flag": "--dangerously-skip-permissions",
+      "pr_trigger": "none",
+      "webhooks": [],
+      "token_to_agent": true,
+      "env_secrets": [],
+      "agent_kind": "not_assessed"
+    }
+  }
+]

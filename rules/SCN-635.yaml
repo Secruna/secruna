@@ -15,7 +15,7 @@ severity:
   # Critical combinations with SCN-631/SCN-632 (catalogue §4.9.2) return once those rules are in the same tree.
 description:
   checks: Literal permission bypass flags in an agent script or supported inline task.
-  rationale: Mutable code or disabled permission checks can expose the credentials available to an agent job.
+  rationale: An agent with disabled permission checks can use the tools and credentials available to its job.
   false_positives: >-
     UNVERIFIED platform reference. Repository host, branch policies, secret status and agent kind are
     not assessed. Remote templates remain unresolved. Commit ref support and defaults across repository
@@ -49,3 +49,4 @@ tests:
   - {case: tp-1-token, kind: true_positive, description: "bypass flag with persisted checkout credentials and secret environment variables"}
   - {case: tp-2-webhook, kind: true_positive, description: "Bash@3 inline script runs codex with danger-full-access in a webhook-triggered pipeline"}
   - {case: tp-3-bash, kind: true_positive, description: "Unrestricted Bash tool access"}
+  - {case: tp-4-job, kind: true_positive, description: "bypass flag in a named job of a staged pipeline"}

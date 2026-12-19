@@ -207,6 +207,21 @@ func TestAzureJobIdentity(t *testing.T) {
 		if got, ok := h.Evidence["token_to_agent"].Bool(); !ok || got != (i == 0) {
 			t.Fatal(h)
 		}
+		// Both jobs are named audit; the hit is on each job's own agent step.
+		if job, ok := h.Evidence["job"].Str(); !ok || job != "audit" {
+			t.Fatalf("hit %d job evidence %v, want audit", i, h.Evidence["job"])
+		}
+		if want := []int{8, 13}[i]; h.Location.Line != want {
+			t.Fatalf("hit %d line %d, want %d", i, h.Location.Line, want)
+		}
+	}
+	unpinned := "jobs:\n- job: build\n  steps:\n  - script: make\n- job: audit\n  container: acme/agent:1\n  steps:\n  - script: claude -p audit\n"
+	out = dettest.Run(t, circleAgentDetector(t, "azure_unpinned"), azureAgentInput(t, unpinned))
+	if len(out.Hits) != 1 {
+		t.Fatal(out)
+	}
+	if job, ok := out.Hits[0].Evidence["job"].Str(); !ok || job != "audit" || out.Hits[0].Location.Line != 5 {
+		t.Fatalf("unpinned hit job %v line %d, want audit at line 5", out.Hits[0].Evidence["job"], out.Hits[0].Location.Line)
 	}
 }
 

@@ -21,7 +21,7 @@ severity:
       severity: low
 description:
   checks: Mutable container, service, remote template and agent install references in a pipeline with a visible agent job.
-  rationale: Mutable code or disabled permission checks can expose the credentials available to an agent job.
+  rationale: A mutable agent image, service image, remote template or agent install can change the code that runs with the agent job's credentials.
   false_positives: >-
     UNVERIFIED platform reference. Repository host, branch policies, secret status and agent kind are
     not assessed. Remote templates remain unresolved. Commit ref support and defaults across repository
@@ -52,3 +52,4 @@ tests:
   - {case: tp-1-images, kind: true_positive, description: "agent job container and service image referenced by mutable tag or no tag"}
   - {case: tp-2-install, kind: true_positive, description: "Npm@1 custom install of the agent CLI without a version"}
   - {case: tp-3-variable, kind: true_positive, description: "agent job container given as a runtime variable"}
+  - {case: tp-4-job, kind: true_positive, description: "named agent job container referenced by the latest tag"}

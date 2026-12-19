@@ -1,0 +1,9 @@
+pr: none
+stages:
+- stage: review
+  jobs:
+  - job: audit
+    steps:
+    - checkout: self
+      persistCredentials: true
+    - script: claude -p audit --dangerously-skip-permissions
