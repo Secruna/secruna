@@ -1,2 +1,3 @@
 # Commits published before the commit-messages check ran on every merge (see published in commitmsg.go).
 8d7085cfab350bcdd34a5d5b79ed85da7f5d291d subject of 76 characters, published 2026-12-04
+cc621c34d5c421851e53fac77a93da0b4ab553e6 subject type "revert" from the 0.1.6 release prep, published 2026-12-18
