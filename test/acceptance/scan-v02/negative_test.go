@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/secruna/secruna/internal/scan/introspect"
 	"github.com/secruna/secruna/internal/scan/rules/ruletest"
 )
 
@@ -31,6 +32,38 @@ func TestNegativeControl(t *testing.T) {
 			t.Error("criterion 2 passed although no pinned description changed")
 		}
 	})
+
+	// The introspection client is what criterion 2 exercises: a server it refuses (plain http)
+	// or a listing it rejects (an invalid tool object) gives no tool node and no finding.
+	for _, c := range []struct {
+		name   string
+		breaks func(s *mcpSetup)
+		status introspect.Status
+		reason string
+	}{
+		{"criterion-2 with a plain http server", func(s *mcpSetup) {
+			s.configure(t, "http://"+strings.TrimPrefix(s.srv.URL, "https://")+"/mcp")
+		}, introspect.StatusNotIntrospected, introspect.DetailNeedsHTTPS},
+		{
+			"criterion-2 with an invalid tool object", func(s *mcpSetup) { s.server.invalid = true },
+			introspect.StatusFailed, introspect.DetailInvalidTool,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newMCPSetup(t, poisonedDescription(), false)
+			c.breaks(s)
+			u := introspectUnit(t, s)
+			if rec := u.record(mcpServerName); rec.Status != c.status || rec.Reason != c.reason {
+				t.Errorf("introspection record %s (%s), want %s (%s)", rec.Status, rec.Reason, c.status, c.reason)
+			}
+			if hits := evaluate(t.Context(), t, u, nil); len(hits) != 0 {
+				t.Errorf("a server that was not introspected gives SCN-510/511 findings %v", hits)
+			}
+			if problems, _, _ := criterion2On(t, s, newSearchDescription); len(problems) == 0 {
+				t.Error("criterion 2 passed although introspection did not list the server's tools")
+			}
+		})
+	}
 
 	bin := secrunaBinary(t)
 	fx := multiRepoFixture(t)

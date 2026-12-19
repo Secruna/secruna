@@ -582,13 +582,15 @@ type exempt struct {
 // exemptImporters is the column "Imported by" of the package table of the design notes (tech-stack.md §3.1) for
 // the three packages that rule R5 exempts. The design notes are kept outside this repository,
 // so this table is now the source of the rule. A sub-package of an exempt package has the importers of its package.
+// Besides the scan engine, only the test variant of the Scan v0.2 acceptance package may import introspect: it
+// drives introspect.Run end to end against a fixture server on loopback. No non-test code may import it there.
 func exemptImporters() []exempt {
 	scan, cli := rootModule+"/internal/scan/", rootModule+"/internal/cli"
 
 	return []exempt{
 		{scan + "feed", []string{scan + "engine", cli}, nil},
 		{scan + "github", []string{scan + "engine"}, nil},
-		{scan + "introspect", []string{scan + "engine"}, nil},
+		{scan + "introspect", []string{scan + "engine"}, []string{rootModule + "/test/acceptance/scan-v02"}},
 	}
 }
 

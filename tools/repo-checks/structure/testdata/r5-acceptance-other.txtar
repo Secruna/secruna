@@ -1,0 +1,5 @@
+R5 (b): a test of another acceptance package imports internal/scan/introspect; the exception names one package.
+-- test/acceptance/other/doc.go --
+package other
+-- test/acceptance/other/other_test.go --
+package other; import ("testing"; _ "github.com/secruna/secruna/internal/scan/introspect"); func TestOther(*testing.T) {}

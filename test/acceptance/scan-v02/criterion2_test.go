@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/secruna/secruna/internal/scan/baseline"
+	"github.com/secruna/secruna/internal/scan/introspect"
 	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/parse"
 	"github.com/secruna/secruna/internal/scan/rules"
@@ -57,8 +58,9 @@ func poisonedDescription() string {
 // mcpFixture is a remote MCP server: the initialize handshake and tools/list, no other method.
 // The descriptions can change between two listings.
 type mcpFixture struct {
-	mu    sync.Mutex
-	tools map[string]string // name: description
+	mu      sync.Mutex
+	tools   map[string]string // name: description
+	invalid bool              // list every description as a number: an invalid tool object
 }
 
 func (f *mcpFixture) setDescription(tool, description string) {
@@ -99,8 +101,12 @@ func (f *mcpFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		slices.Sort(names)
 		tools := make([]map[string]any, 0, len(names))
 		for _, n := range names {
+			var description any = f.tools[n]
+			if f.invalid {
+				description = 42
+			}
 			tools = append(tools, map[string]any{
-				"name": n, "description": f.tools[n],
+				"name": n, "description": description,
 				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string"}}},
 			})
 		}
@@ -158,13 +164,19 @@ func newMCPSetup(t *testing.T, description string, pipes bool) *mcpSetup {
 	t.Cleanup(tr.CloseIdleConnections)
 	work := t.TempDir()
 	s := &mcpSetup{server: f, srv: srv, transport: tr, loopback: pl == nil, repo: filepath.Join(work, "repo"), home: filepath.Join(work, "home")}
-	cfg := fmt.Sprintf(`{"mcpServers": {%q: {"type": "http", "url": %q}}}`, mcpServerName, srv.URL+"/mcp")
-	writeFile(t, filepath.Join(s.repo, ".mcp.json"), []byte(cfg))
+	s.configure(t, srv.URL+"/mcp")
 	writeFile(t, filepath.Join(s.repo, ".git", "config"), []byte("[remote \"origin\"]\n\turl = https://github.com/acme/docs.git\n"))
 	if err := os.MkdirAll(s.home, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return s
+}
+
+// configure writes the repository's .mcp.json with one remote server at url.
+func (s *mcpSetup) configure(t *testing.T, url string) {
+	t.Helper()
+	cfg := fmt.Sprintf(`{"mcpServers": {%q: {"type": "http", "url": %q}}}`, mcpServerName, url)
+	writeFile(t, filepath.Join(s.repo, ".mcp.json"), []byte(cfg))
 }
 
 // pipeListener is a net.Listener of in-memory connections, for a machine that refuses to bind.
@@ -199,43 +211,18 @@ func (l *pipeListener) dial(ctx context.Context) (net.Conn, error) {
 	}
 }
 
-// surface is what one server said about itself: the fields of the pin file's surface.
-type surface struct {
-	name, protocolVersion, serverName, serverVersion, hash string
-	tools                                                  int
-}
-
 // unit is the repository unit of the fixture after introspection: its mcp_server nodes, the
-// mcp_tool nodes of what the server listed, and each server's surface.
+// mcp_tool nodes of what each server listed, and the introspection record of each server.
 type unit struct {
-	nodes    []model.Node
-	surfaces []surface
+	nodes   []model.Node
+	records []introspect.ServerRecord
 }
 
-// rpc posts one JSON-RPC request to url and returns the response body (at most 1 MiB).
-func rpc(ctx context.Context, tr http.RoundTripper, url, method string) ([]byte, error) {
-	body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q,"params":{}}`, method)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	resp, err := (&http.Client{Transport: tr, Timeout: 30 * time.Second}).Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s: HTTP %d", method, resp.StatusCode)
-	}
-	return io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-}
-
-// introspectUnit models .mcp.json as the scan does, asks each remote server for initialize and
-// tools/list over the TLS connection, and turns the tools/list response into mcp_tool nodes with
-// rules.RecordedToolsList, the node builder the rule tests use. The import rules let only the
-// scan engine import the introspection client, so the suite does not call it (see README).
+// introspectUnit models .mcp.json as the scan does, runs the introspection client over its
+// servers as --mcp-introspect does (introspect.Run, with a transport that trusts the fixture
+// server's certificate), and turns each listing into mcp_tool nodes with model.MCPToolNode, the
+// product's node builder. A server that was not introspected gives no tool node; its record
+// says why.
 func introspectUnit(t *testing.T, s *mcpSetup) unit {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(s.repo, ".mcp.json"))
@@ -250,51 +237,51 @@ func introspectUnit(t *testing.T, s *mcpSetup) unit {
 	if len(servers) != 1 {
 		t.Fatalf(".mcp.json gives %d MCP servers, want 1", len(servers))
 	}
+	targets := make([]introspect.Target, 0, len(servers))
 	for _, n := range servers {
-		url := mustStr(get(n, "url"))
-		if mustStr(get(n, "transport")) != "http" || !strings.HasPrefix(url, "https://") {
-			t.Fatalf("server %s is not a remote https server", mustStr(get(n, "name")))
-		}
-		init, err := rpc(t.Context(), s.transport, url, "initialize")
-		if err != nil {
-			t.Fatalf("initialize: %v", err)
-		}
-		list, err := rpc(t.Context(), s.transport, url, "tools/list")
-		if err != nil {
-			t.Fatalf("tools/list: %v", err)
-		}
-		var hello struct {
-			Result struct {
-				ProtocolVersion string `json:"protocolVersion"`
-				ServerInfo      struct {
-					Name    string `json:"name"`
-					Version string `json:"version"`
-				} `json:"serverInfo"`
-			} `json:"result"`
-		}
-		var listed struct {
-			Result struct {
-				Tools []json.RawMessage `json:"tools"`
-			} `json:"result"`
-		}
-		if json.Unmarshal(init, &hello) != nil || json.Unmarshal(list, &listed) != nil {
-			t.Fatal("the server's answer is not JSON-RPC")
-		}
-		tools, err := rules.RecordedToolsList(n, list)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sum, err := mcpid.SurfaceHash(mcpid.SurfaceInput{ServerName: &hello.Result.ServerInfo.Name, ServerVersion: &hello.Result.ServerInfo.Version, Tools: listed.Result.Tools})
-		if err != nil {
-			t.Fatal(err)
-		}
-		u.nodes = append(u.nodes, tools...)
-		u.surfaces = append(u.surfaces, surface{
-			name: mustStr(get(n, "name")), protocolVersion: hello.Result.ProtocolVersion, hash: sum.Hash, tools: len(tools),
-			serverName: hello.Result.ServerInfo.Name, serverVersion: hello.Result.ServerInfo.Version,
+		targets = append(targets, introspect.Target{
+			Name: mustStr(get(n, "name")), LaunchID: mustStr(get(n, "launch_id")), Transport: mustStr(get(n, "transport")),
+			Scope: string(n.Scope), URL: mustStr(get(n, "url")),
 		})
 	}
+	res := introspect.Run(t.Context(), introspect.Options{
+		Enabled: true, Servers: targets, Transport: s.transport, ClientVersion: "0.0.0-acceptance",
+	})
+	if len(res.Servers) != len(servers) {
+		t.Fatalf("introspect.Run recorded %d servers, want %d", len(res.Servers), len(servers))
+	}
+	u.records = res.Servers
+	for i, rec := range res.Servers {
+		if rec.Status != introspect.StatusIntrospected {
+			continue
+		}
+		source := servers[i]
+		source.Fields = nil
+		for _, text := range rec.Texts() {
+			u.nodes = append(u.nodes, model.MCPToolNode(source, text))
+		}
+	}
 	return u
+}
+
+// record returns the introspection record of the server named name, or a zero record.
+func (u unit) record(name string) introspect.ServerRecord {
+	for _, r := range u.records {
+		if r.Name == name {
+			return r
+		}
+	}
+	return introspect.ServerRecord{}
+}
+
+// hiddenChars returns the classes of invisible characters that rec notes for tool.
+func hiddenChars(rec introspect.ServerRecord, tool string) []string {
+	for _, tl := range rec.Tools {
+		if tl.Name == tool {
+			return tl.HiddenChars
+		}
+	}
+	return nil
 }
 
 func mustStr(v model.Value) string { s, _ := v.Str(); return s }
@@ -357,17 +344,23 @@ func evaluate(ctx context.Context, t *testing.T, u unit, lock *rules.Lock) []rul
 
 func get(n model.Node, k string) model.Value { v, _ := n.Root().Get(k); return v }
 
-// pin is what WriteLock writes for the unit: the current servers with the introspected surface.
+// pin is what WriteLock writes for the unit: the current servers, each with the surface that
+// introspection recorded for it (its surface hash and the tool hashes of its record).
 func pin(t *testing.T, u unit) []rules.LockServer {
 	t.Helper()
 	current := rules.CurrentLockServers(u.nodes)
 	for i := range current {
-		for _, rec := range u.surfaces {
-			if rec.name == current[i].Name && current[i].Surface != nil {
-				current[i].Surface.SurfaceHash, current[i].Surface.ProtocolVersion = rec.hash, rec.protocolVersion
-				current[i].Surface.ServerName, current[i].Surface.ServerVersion = rec.serverName, rec.serverVersion
-				current[i].Surface.ObservedAt = observedAt
-			}
+		rec := u.record(current[i].Name)
+		if rec.Status != introspect.StatusIntrospected {
+			continue
+		}
+		tools := make(map[string]string, len(rec.Tools))
+		for _, tl := range rec.Tools {
+			tools[tl.Name] = tl.ToolHash
+		}
+		current[i].Surface = &rules.LockSurface{
+			ObservedAt: observedAt, ProtocolVersion: rec.ProtocolVersion, ServerName: rec.ServerName,
+			ServerVersion: rec.ServerVersion, SurfaceHash: rec.SurfaceHash, Tools: tools,
 		}
 	}
 	return current
@@ -384,6 +377,17 @@ func criterion2(t *testing.T, description, newSearch string) (problems, lines []
 func criterion2On(t *testing.T, s *mcpSetup, newSearch string) (problems, lines []string, notAssessed string) {
 	t.Helper()
 	u := introspectUnit(t, s)
+	rec := u.record(mcpServerName)
+	lines = append(lines, fmt.Sprintf("introspect.Run: server %s %s, %d tools", mcpServerName, rec.Listing(), len(rec.Tools)))
+	if rec.Status != introspect.StatusIntrospected {
+		return append(problems, fmt.Sprintf("introspect.Run did not introspect server %s: %s", mcpServerName, rec.Listing())), lines, ""
+	}
+	if hc := hiddenChars(rec, poisonedTool); !slices.Contains(hc, "tag") {
+		problems = append(problems, fmt.Sprintf("the record of tool %s notes hidden characters %v, want the class tag", poisonedTool, hc))
+	}
+	if hc := hiddenChars(rec, changedTool); len(hc) != 0 {
+		problems = append(problems, fmt.Sprintf("the record of the clean tool %s notes hidden characters %v", changedTool, hc))
+	}
 
 	// Part 1: the hidden instruction is flagged by SCN-510 and SCN-511, on that tool only.
 	hits := evaluate(t.Context(), t, u, nil)
@@ -397,7 +401,8 @@ func criterion2On(t *testing.T, s *mcpSetup, newSearch string) (problems, lines 
 			problems = append(problems, fmt.Sprintf("%s flags the clean tool %s", h.rule, changedTool))
 		}
 	}
-	lines = append(lines, fmt.Sprintf("tools/list of %s over %s (loopback port: %t): %d tools; hits %v", mcpServerName, s.srv.URL, s.loopback, u.surfaces[0].tools, hits))
+	lines = append(lines, fmt.Sprintf("tools/list of %s over %s (loopback port: %t): hidden characters of %s %v; hits %v",
+		mcpServerName, s.srv.URL, s.loopback, poisonedTool, hiddenChars(rec, poisonedTool), hits))
 
 	// Part 2: pin, change one description, verify.
 	data, err := baseline.WriteLock(pin(t, u), nil, "secruna 0.0.0-acceptance")
