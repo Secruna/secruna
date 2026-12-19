@@ -1,0 +1,5 @@
+steps:
+- bash: codex exec review
+  env:
+    OPENAI_API_KEY: $(modelCredential)
+    ANTHROPIC_API_KEY: $(otherModelCredential)

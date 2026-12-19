@@ -1,0 +1,8 @@
+pr: none
+steps:
+- task: Bash@3
+  inputs:
+    script: codex exec review
+  env:
+    DEPLOY_TOKEN: $(deployToken)
+    LITERAL_TOKEN: "{{secret:github_token:1}}"

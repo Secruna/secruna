@@ -452,7 +452,7 @@ func (b *builder) step(st *parse.YAMLValue, s src, job model.Value, jobIndex, in
 			envValue = model.NewMap(members, loc(env))
 		}
 	}
-	b.nodes = append(b.nodes, model.CINode(b.base, model.KindCIStep, loc(st),
+	node := model.CINode(b.base, model.KindCIStep, loc(st),
 		mb("job_index", model.NewInt(int64(jobIndex), loc(st))), mb("checkout", str(get(st, "checkout"), "")),
 		mb("index", model.NewInt(int64(index), loc(st))), mb("job", job), mb("source_file", model.NewString(s.file, "", model.Loc{})),
 		mb("kind", kind), mb("name", str(get(st, "name"), "")), mb("display_name", str(get(st, "displayName"), "")),
@@ -462,7 +462,31 @@ func (b *builder) step(st *parse.YAMLValue, s src, job model.Value, jobIndex, in
 		mb("persist_credentials", persistCredentials(st)),
 		mb("script", script), mb("env", envValue), mb("platform", model.NewString(Platform, "", model.Loc{})),
 		mb("triggers", tr.narrow(get(st, "condition")).value(loc(st))),
-		mb("external_references", model.NewList(refs, loc(st))), mb("token_scope", model.NewUnknown(reasonScope, loc(st)))))
+		mb("external_references", model.NewList(refs, loc(st))), mb("token_scope", model.NewUnknown(reasonScope, loc(st))))
+	// Retain only the security fact, never arbitrary target text.
+	if target := get(st, "target"); target != nil {
+		node.Fields = append(node.Fields, mb("commands_restricted", loggingRestriction(target)))
+	}
+	b.nodes = append(b.nodes, node)
+}
+
+func loggingRestriction(target *parse.YAMLValue) model.Value {
+	commands := get(target, "commands")
+	switch {
+	case scalar(target) && !dynamic(text(target)):
+		return model.NewBool(false, loc(target))
+	case target.Kind == parse.YAMLMap && commands == nil:
+		for _, m := range target.Members {
+			if dynamic(m.Name) {
+				return model.NewUnknown(reasonUnparsed, loc(target))
+			}
+		}
+		return model.NewBool(false, loc(target))
+	case text(commands) == "restricted", text(commands) == "any":
+		return model.NewBool(text(commands) == "restricted", loc(commands))
+	default:
+		return model.NewUnknown(reasonUnparsed, loc(target))
+	}
 }
 
 // mb is one field of a node.

@@ -1,0 +1,4 @@
+steps:
+- checkout: self
+  persistCredentials: true
+- pwsh: claude -p review

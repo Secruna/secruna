@@ -1,0 +1,59 @@
+schema: secruna.rule/v1
+id: SCN-639
+version: 1
+title: Agent output can issue logging commands
+target: azure-pipelines
+priority: should
+release: scan-0.2
+status: experimental
+asi: [ASI03]
+tags: [azure-pipelines, secrets]
+confidence: low
+severity:
+  default: high
+requires:
+  inputs: [local_filesystem]
+description:
+  checks: >-
+    An agent step without restricted logging commands in a job that hands the agent a token or maps a
+    variable other than its model credential. UNVERIFIED: Azure Pipelines interprets logging commands
+    printed by a step. Log visibility is not assessed. The vendor reference requires revalidation before
+    user enablement or external release.
+  rationale: >-
+    UNVERIFIED: artifact.upload and task.uploadsummary can attach files to the run, and task.setvariable
+    can change variables for later steps. Contributor text may influence what an agent prints.
+  false_positives: >-
+    A step may intentionally publish a checked report. Mapped variables may be non-secret.
+    Log, artifact and summary visibility are project settings outside the file.
+remediation: "Set target: {commands: restricted} on agent steps, limit settableVariables, and publish the agent's output from a separate step after it has been checked."
+references:
+  - title: "Azure Pipelines logging commands (UNVERIFIED)"
+    url: https://learn.microsoft.com/en-us/azure/devops/pipelines/scripts/logging-commands
+    kind: vendor
+  - title: "Azure Pipelines template security (UNVERIFIED)"
+    url: https://learn.microsoft.com/en-us/azure/devops/pipelines/security/templates
+    kind: vendor
+match:
+  detector: azure_logging_commands
+  params:
+    agent_clis: gha_agent_clis
+report:
+  message: 'Agent step {{step}} of {{file}} has unrestricted logging commands and job credentials.'
+  location: detector
+  evidence:
+    file: { from: detector }
+    job: { from: detector }
+    step: { from: detector }
+    commands_restricted: { from: detector }
+    token_to_agent: { from: detector }
+    env_secrets: { from: detector }
+    log_visibility: { from: detector }
+  fingerprint:
+    discriminator: "{{job}}|{{step}}"
+tests:
+  - { case: tp-1-token-env, kind: true_positive, description: "UNVERIFIED A5, A16: agent receives System.AccessToken in env" }
+  - { case: tp-2-mapped-variable, kind: true_positive, description: "UNVERIFIED A8, A14: inline task script with an additional mapped variable, regardless of pr none" }
+  - { case: tp-3-persisted-checkout, kind: true_positive, description: "UNVERIFIED A28: checkout persists credentials before an agent" }
+  - { case: tn-1-restricted, kind: true_negative, description: "UNVERIFIED A18: agent logging commands restricted" }
+  - { case: tn-2-model-credentials, kind: true_negative, description: "UNVERIFIED A8: only model credentials mapped" }
+  - { case: tn-3-no-agent, kind: true_negative, description: "A shell echo of an agent command does not call it" }
