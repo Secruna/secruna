@@ -4,6 +4,9 @@
 package rules_test
 
 import (
+	"fmt"
+	"io"
+	"io/fs"
 	"maps"
 	"reflect"
 	"slices"
@@ -111,6 +114,9 @@ func TestAzureExposureCases(t *testing.T) {
 		{"stage group", "azure_secret_exposure", "stages: [{stage: build, variables: [{group: acme-stage}], jobs: [{job: review, steps: [{script: claude -p review}]}]}]", "level", `"stage"`, 1},
 		{"job group", "azure_secret_exposure", "jobs: [{job: review, variables: [{group: acme-job}], steps: [{script: claude -p review}]}]", "level", `"job"`, 1},
 		{"no agent", "azure_secret_exposure", "variables: [{group: acme-shared}]\nsteps: [{script: echo hi}]", "", "", 0},
+		{"persist True", "azure_job_token", "steps: [{checkout: self, persistCredentials: True}, {script: claude -p review}]", "via", `"persist_credentials"`, 1},
+		{"persist TRUE", "azure_job_token", "steps: [{checkout: self, persistCredentials: TRUE}, {script: claude -p review}]", "via", `"persist_credentials"`, 1},
+		{"persist False", "azure_job_token", "steps: [{checkout: self, persistCredentials: False}, {script: claude -p review}]", "", "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := circleAgentDetector(t, tc.detector)
@@ -120,6 +126,73 @@ func TestAzureExposureCases(t *testing.T) {
 			}
 			if tc.hits > 0 && out.Hits[0].Evidence[tc.key].String() != tc.want {
 				t.Fatalf("%s: %s", tc.key, out.Hits[0].Evidence[tc.key].String())
+			}
+		})
+	}
+}
+
+// TestAzurePATSuspected pins the name heuristic shared with the GitHub rule:
+// PAT-shaped names and GITHUB_TOKEN are suspected, other secret names are not.
+func TestAzurePATSuspected(t *testing.T) {
+	for name, want := range map[string]string{
+		"ACME_PAT": "true", "pat_token": "true", "PERSONAL_ACCESS": "true", "GH_TOKEN": "true", "BOT_TOKEN": "true",
+		"GITHUB_TOKEN": "true", "github_token_rw": "true", "DEPLOY_KEY": "false", "acmeSecret": "false", "NPM_AUTH": "false",
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := dettest.Run(t, circleAgentDetector(t, "azure_secret_exposure"), azureTokenInput(t, "steps: [{script: 'claude -p $("+name+")'}]"))
+			if len(out.Hits) != 1 || len(out.Unassessed) != 0 {
+				t.Fatalf("hits=%d unassessed=%+v", len(out.Hits), out.Unassessed)
+			}
+			if got := out.Hits[0].Evidence["pat_suspected"].String(); got != want {
+				t.Fatalf("pat_suspected = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+type azureMemFiles map[string]string
+
+func (m azureMemFiles) Open(name string) (io.ReadCloser, error) {
+	s, ok := m[name]
+	if !ok {
+		return nil, fs.ErrNotExist
+	}
+	return io.NopCloser(strings.NewReader(s)), nil
+}
+
+// TestAzureTemplateLocation checks that a finding in a step from a local
+// template points at the template file and the step's line in it, and that a
+// group finding points at the job in the root file.
+func TestAzureTemplateLocation(t *testing.T) {
+	files := azureMemFiles{"t/steps.yml": "steps:\n- checkout: self\n  persistCredentials: true\n- script: 'claude -p $(ACME_PAT) $(System.AccessToken)'\n"}
+	root := "variables: [{group: acme-shared}]\njobs:\n- job: review\n  steps:\n  - template: t/steps.yml\n"
+	p := ciazure.Model(t.Context(), parse.UnitInput{ID: "local/acme-app"}, parse.FileInput{Path: "azure-pipelines.yml", Client: ciazure.Platform, Scope: model.ScopeProject, Data: []byte(root)}, files)
+	in := azureTokenInput(t, "")
+	in.Nodes = model.NewIndex(p.Nodes...)
+	for _, tc := range []struct {
+		detector string
+		want     []rules.Location
+	}{
+		{"azure_job_token", []rules.Location{{Path: "t/steps.yml", Line: 4}, {Path: "t/steps.yml", Line: 4}}},
+		{"azure_secret_exposure", []rules.Location{{Path: "azure-pipelines.yml", Line: 3}, {Path: "t/steps.yml", Line: 4}}},
+	} {
+		t.Run(tc.detector, func(t *testing.T) {
+			out := dettest.Run(t, circleAgentDetector(t, tc.detector), in)
+			if len(out.Unassessed) != 0 {
+				t.Fatalf("unassessed=%+v", out.Unassessed)
+			}
+			var got []rules.Location
+			for _, h := range out.Hits {
+				got = append(got, h.Location)
+				if h.Evidence["file"].String() != `"`+h.Location.Path+`"` {
+					t.Errorf("evidence file %s, location %s", h.Evidence["file"].String(), h.Location.Path)
+				}
+			}
+			slices.SortFunc(got, func(a, b rules.Location) int {
+				return strings.Compare(a.Path+fmt.Sprint(a.Line), b.Path+fmt.Sprint(b.Line))
+			})
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Fatal(diff)
 			}
 		})
 	}

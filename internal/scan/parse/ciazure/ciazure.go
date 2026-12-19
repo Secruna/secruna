@@ -601,10 +601,12 @@ func persistCredentials(st *parse.YAMLValue) model.Value {
 	if get(st, "checkout") == nil {
 		return model.NewNull(loc(v))
 	}
+	// The YAML core schema spells booleans true, True and TRUE; every other
+	// spelling (yes, on, 1, tRUE, a macro) is not assessed, never read as false.
 	switch {
-	case v == nil, text(v) == "false":
+	case v == nil, slices.Contains([]string{"false", "False", "FALSE"}, text(v)):
 		return model.NewBool(false, loc(v))
-	case text(v) == "true":
+	case slices.Contains([]string{"true", "True", "TRUE"}, text(v)):
 		return model.NewBool(true, loc(v))
 	default:
 		return model.NewUnknown(reasonUnparsed, loc(v))

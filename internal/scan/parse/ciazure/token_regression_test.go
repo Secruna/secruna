@@ -38,7 +38,21 @@ func TestGroupDeclarationProvenance(t *testing.T) {
 }
 
 func TestCheckoutPersistenceValues(t *testing.T) {
-	for _, tc := range []struct{ value, want string }{{"true", "true"}, {"false", "false"}, {"$(keep)", "<unknown:input_unparsed>"}, {"[]", "<unknown:input_unparsed>"}} {
+	for _, tc := range []struct{ value, want string }{
+		{"true", "true"},
+		{"false", "false"},
+		{"True", "true"},
+		{"TRUE", "true"},
+		{"False", "false"},
+		{"FALSE", "false"},
+		{"'true'", "true"},
+		{"yes", "<unknown:input_unparsed>"},
+		{"on", "<unknown:input_unparsed>"},
+		{"1", "<unknown:input_unparsed>"},
+		{"tRUE", "<unknown:input_unparsed>"},
+		{"$(keep)", "<unknown:input_unparsed>"},
+		{"[]", "<unknown:input_unparsed>"},
+	} {
 		p := run("steps:\n- checkout: self\n  persistCredentials: "+tc.value+"\n- script: claude -p review\n", nil)
 		diff(t, tc.value, at(first(t, p, model.KindCIStep), "persist_credentials"), tc.want)
 	}
