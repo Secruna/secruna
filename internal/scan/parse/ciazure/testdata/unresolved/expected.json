@@ -71,18 +71,21 @@
             "target": "${{ parameters.file }}"
           }
         ],
+        "model_complete": false,
         "name": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 1,
           "line": 1
         },
+        "pr_trigger": "none",
         "triggers": [
           {
             "name": "PullRequest",
             "trust": "<unknown:ci_trigger_trust_unknown>"
           }
-        ]
+        ],
+        "webhooks": []
       },
       "file": "azure-pipelines.yml",
       "kind": "ci_pipeline",
@@ -97,6 +100,7 @@
         "external_references": [],
         "id": null,
         "image": null,
+        "job_index": 0,
         "platform": "azure-pipelines",
         "position": {
           "column": 1,
@@ -132,8 +136,12 @@
         "external_references": [],
         "index": 0,
         "job": null,
+        "job_index": 0,
         "kind": "script",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 5,
@@ -166,8 +174,12 @@
         "external_references": [],
         "index": 1,
         "job": null,
+        "job_index": 0,
         "kind": "script",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 5,
@@ -200,8 +212,12 @@
         "external_references": [],
         "index": 2,
         "job": null,
+        "job_index": 0,
         "kind": "script",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 5,
@@ -234,8 +250,12 @@
         "external_references": [],
         "index": 3,
         "job": null,
+        "job_index": 0,
         "kind": "script",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 5,
@@ -268,8 +288,12 @@
         "external_references": [],
         "index": 4,
         "job": null,
+        "job_index": 0,
         "kind": "script",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 5,
@@ -302,8 +326,12 @@
         "external_references": [],
         "index": 5,
         "job": null,
+        "job_index": 0,
         "kind": "script",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 5,
@@ -336,8 +364,12 @@
         "external_references": [],
         "index": 6,
         "job": null,
+        "job_index": 0,
         "kind": "script",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 5,
@@ -370,8 +402,12 @@
         "external_references": [],
         "index": 7,
         "job": null,
+        "job_index": 0,
         "kind": "script",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 5,

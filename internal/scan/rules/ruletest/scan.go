@@ -406,7 +406,9 @@ func modelUnit(ctx context.Context, ui parse.UnitInput, files []candidate, works
 			add(parse.ModelWorkflowSteps(ctx, ui, fi, parse.StepInput{ReadFile: read}))
 		}
 		if fi.Parsed && fi.Client == discover.ClientAzurePipelines {
-			add(ciazure.Model(ctx, ui, fi, nil)) // local templates are not read: not assessed
+			// Local templates are read from the fixture tree within the parse
+			// budget; without a workspace they are not assessed.
+			add(ciazure.Model(ctx, ui, fi, azureFixtureFiles(read)))
 		}
 		if fi.Parsed && fi.Client == cibitbucket.Client {
 			add(cibitbucket.Parse(ctx, cibitbucket.Input{Unit: ui.ID, Path: fi.Path, Data: fi.Data}))
@@ -674,4 +676,18 @@ func ScanMaterialised(ctx context.Context, c Case, work string) ([]engine.Final,
 		nodes = append(nodes, u.unit.Nodes...)
 	}
 	return finals, nodes, nil
+}
+
+// azureFixtureFiles retains the fixture harness's bounded, unit-relative reads.
+type azureFixtureFiles func(string, int64) ([]byte, error)
+
+func (f azureFixtureFiles) Open(name string) (io.ReadCloser, error) {
+	if f == nil {
+		return nil, fs.ErrNotExist
+	}
+	data, err := f(name, parse.MaxFileBytes+1)
+	if err != nil {
+		return nil, err
+	}
+	return io.NopCloser(strings.NewReader(string(data))), nil
 }

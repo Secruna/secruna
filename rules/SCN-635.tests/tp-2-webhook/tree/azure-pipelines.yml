@@ -1,0 +1,8 @@
+resources:
+  webhooks:
+  - webhook: incoming
+    connection: acme
+steps:
+- task: Bash@3
+  inputs:
+    script: codex exec --sandbox danger-full-access

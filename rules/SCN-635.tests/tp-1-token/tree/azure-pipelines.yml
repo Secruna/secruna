@@ -1,0 +1,8 @@
+pr: none
+steps:
+- checkout: self
+  persistCredentials: true
+- script: claude -p audit --dangerously-skip-permissions
+  env:
+    OPENAI_API_KEY: $(modelKey)
+    EXTRA: $(extra)

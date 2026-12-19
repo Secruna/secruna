@@ -124,6 +124,8 @@ func Model(ctx context.Context, u parse.UnitInput, f parse.FileInput, files File
 	b.body(root, origin, triggers, variables{})
 	pipeline := model.CINode(b.base, model.KindCIPipeline, loc(root),
 		mb("name", str(get(root, "name"), "")), mb("platform", model.NewString(Platform, "", model.Loc{})),
+		mb("pr_trigger", sourceValue(get(root, "pr"))), mb("webhooks", webhookNames(get(res, "webhooks"))),
+		mb("model_complete", model.NewBool(!b.incomplete, loc(root))),
 		mb("triggers", triggers.value(loc(root))), mb("external_references", model.NewList(b.refs, loc(root))))
 	b.out.Nodes = append([]model.Node{pipeline}, b.nodes...)
 	if b.incomplete {
@@ -328,7 +330,9 @@ func (b *builder) job(j *parse.YAMLValue, s src, stage *parse.YAMLValue, tr scop
 	if services := get(j, "services"); services != nil {
 		for _, m := range services.Members {
 			_, r := b.image(m.Value)
-			refs = append(refs, r...)
+			for _, ref := range r {
+				refs = append(refs, serviceRef(ref))
+			}
 		}
 	}
 	slot := len(b.nodes)
@@ -338,7 +342,7 @@ func (b *builder) job(j *parse.YAMLValue, s src, stage *parse.YAMLValue, tr scop
 	index := 0
 	for _, l := range lists {
 		b.each(l, "steps", s, func(st *parse.YAMLValue, s src) {
-			b.step(st, s, str(id, ""), index, tr)
+			b.step(st, s, str(id, ""), slot, index, tr)
 			index++
 		})
 	}
@@ -352,6 +356,7 @@ func (b *builder) job(j *parse.YAMLValue, s src, stage *parse.YAMLValue, tr scop
 		return model.NewList(items, loc(j))
 	}
 	b.nodes[slot] = model.CINode(b.base, model.KindCIJob, loc(j),
+		mb("job_index", model.NewInt(int64(slot), loc(j))),
 		mb("id", str(id, "")), mb("stage", str(stage, "")), mb("source_file", model.NewString(s.file, "", model.Loc{})),
 		mb("condition", str(get(j, "condition"), "")), mb("platform", model.NewString(Platform, "", model.Loc{})),
 		mb("triggers", tr.value(loc(j))), mb("reachable_secrets", model.NewUnknown(reasonSecrets, loc(j))),
@@ -379,7 +384,7 @@ func deploymentSteps(v *parse.YAMLValue, out *[]*parse.YAMLValue) {
 
 // step models one step: a task with its name, version and major version,
 // the script of a shell step or of a task's inline script input as text.
-func (b *builder) step(st *parse.YAMLValue, s src, job model.Value, index int, tr scope) {
+func (b *builder) step(st *parse.YAMLValue, s src, job model.Value, jobIndex, index int, tr scope) {
 	b.mappingInsertions(st)
 	env := get(st, "env")
 	entries := 0
@@ -430,9 +435,13 @@ func (b *builder) step(st *parse.YAMLValue, s src, job model.Value, index int, t
 		}
 	}
 	b.nodes = append(b.nodes, model.CINode(b.base, model.KindCIStep, loc(st),
+		mb("job_index", model.NewInt(int64(jobIndex), loc(st))),
 		mb("index", model.NewInt(int64(index), loc(st))), mb("job", job), mb("source_file", model.NewString(s.file, "", model.Loc{})),
 		mb("kind", kind), mb("name", str(get(st, "name"), "")), mb("display_name", str(get(st, "displayName"), "")),
 		mb("condition", str(get(st, "condition"), "")), mb("task", task), mb("task_version", version), mb("task_major", major),
+		mb("npm_command", str(get(get(st, "inputs"), "command"), "")),
+		mb("npm_custom_command", str(get(get(st, "inputs"), "customCommand"), "")),
+		mb("persist_credentials", persistCredentials(st)),
 		mb("script", script), mb("env", envValue), mb("platform", model.NewString(Platform, "", model.Loc{})),
 		mb("triggers", tr.narrow(get(st, "condition")).value(loc(st))),
 		mb("external_references", model.NewList(refs, loc(st))), mb("token_scope", model.NewUnknown(reasonScope, loc(st)))))
@@ -484,4 +493,78 @@ func str(v *parse.YAMLValue, key string) model.Value {
 		return model.NewUnknown(reasonUnparsed, loc(v))
 	}
 	return model.NewString(v.Text, key, loc(v))
+}
+
+// serviceRef marks an image reference of a job's services as a service, so
+// that rules can tell a service container from the job's own image.
+func serviceRef(r model.Value) model.Value {
+	members := slices.Clone(r.Members())
+	for i := range members {
+		if members[i].Key == "kind" {
+			members[i].Value = model.NewString("service", "", members[i].Value.Loc())
+		}
+	}
+	return model.NewMap(members, r.Loc())
+}
+
+// sourceValue retains PR filters under the existing YAML depth and value budgets.
+// Every scalar goes through model redaction; expressions remain unknown.
+func sourceValue(v *parse.YAMLValue) model.Value {
+	if v == nil {
+		return model.NewNull(model.Loc{})
+	}
+	switch v.Kind {
+	case parse.YAMLBool:
+		return model.NewBool(strings.EqualFold(v.Text, "true"), loc(v))
+	case parse.YAMLMap:
+		members := make([]model.Member, 0, len(v.Members))
+		for _, m := range v.Members {
+			members = append(members, mb(m.Name, sourceValue(m.Value)))
+		}
+		return model.NewMap(members, loc(v))
+	case parse.YAMLSeq:
+		items := make([]model.Value, 0, len(v.Elems))
+		for _, e := range v.Elems {
+			items = append(items, sourceValue(e))
+		}
+		return model.NewList(items, loc(v))
+	case parse.YAMLString, parse.YAMLInt, parse.YAMLFloat, parse.YAMLNull, parse.YAMLOther:
+		if dynamic(text(v)) {
+			return model.NewUnknown(reasonUnparsed, loc(v))
+		}
+		return str(v, "")
+	}
+	return model.NewUnknown(reasonUnparsed, loc(v))
+}
+
+func webhookNames(v *parse.YAMLValue) model.Value {
+	items := []model.Value{}
+	if v != nil {
+		if v.Kind != parse.YAMLSeq {
+			return model.NewUnknown(reasonUnparsed, loc(v))
+		}
+		for _, e := range v.Elems {
+			name := get(e, "webhook")
+			if !scalar(name) || dynamic(text(name)) {
+				return model.NewUnknown(reasonUnparsed, loc(v))
+			}
+			items = append(items, str(name, ""))
+		}
+	}
+	return model.NewList(items, loc(v))
+}
+
+func persistCredentials(st *parse.YAMLValue) model.Value {
+	v := get(st, "persistCredentials")
+	if get(st, "checkout") == nil {
+		return model.NewNull(loc(v))
+	}
+	switch {
+	case v == nil, text(v) == "false":
+		return model.NewBool(false, loc(v))
+	case text(v) == "true":
+		return model.NewBool(true, loc(v))
+	default:
+		return model.NewUnknown(reasonUnparsed, loc(v))
+	}
 }

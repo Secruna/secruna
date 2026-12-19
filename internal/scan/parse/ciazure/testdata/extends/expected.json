@@ -5,12 +5,14 @@
       "client": "azure-pipelines",
       "fields": {
         "external_references": [],
+        "model_complete": true,
         "name": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 1,
           "line": 1
         },
+        "pr_trigger": "none",
         "triggers": [
           {
             "name": "IndividualCI",
@@ -24,7 +26,8 @@
             "name": "ResourceTrigger",
             "trust": "<unknown:ci_trigger_trust_unknown>"
           }
-        ]
+        ],
+        "webhooks": []
       },
       "file": "azure-pipelines.yml",
       "kind": "ci_pipeline",
@@ -39,6 +42,7 @@
         "external_references": [],
         "id": "governed",
         "image": null,
+        "job_index": 0,
         "platform": "azure-pipelines",
         "position": {
           "column": 5,
@@ -82,8 +86,12 @@
         "external_references": [],
         "index": 0,
         "job": "governed",
+        "job_index": 0,
         "kind": "script",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 9,

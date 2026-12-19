@@ -77,6 +77,8 @@ The report prints this table with counts (FR-1.13). Scan v0.1 inspects configura
 | SCN-631 | Agent job reachable from a pull-request or webhook run | azure-pipelines | SHOULD | critical | 01, 03 | S2 |
 | SCN-632 | Pull-request code fetched before the agent runs in a run it does not configure | azure-pipelines | SHOULD | high | 01, 05 | S2 |
 | SCN-634 | Untrusted text in the agent prompt or a shell command | azure-pipelines | SHOULD | high | 01 | S2 |
+| SCN-635 | Agent runs with permission checks disabled in Azure Pipelines | azure-pipelines | SHOULD | high | 02 | S2 |
+| SCN-636 | Agent image, template or install not pinned | azure-pipelines | SHOULD | medium | 04 | S2 |
 | SCN-642 | Unmerged pull-request code fetched before the agent runs | bitbucket-pipelines | SHOULD | high | 01, 05 | S2 |
 | SCN-644 | Untrusted text in the agent prompt or a shell command | bitbucket-pipelines | SHOULD | high | 01 | S2 |
 | SCN-645 | Agent runs with permission checks disabled in Bitbucket Pipelines | bitbucket-pipelines | SHOULD | high | 02 | S2 |
@@ -101,7 +103,7 @@ The report prints this table with counts (FR-1.13). Scan v0.1 inspects configura
 
 Release: S1 = Scan v0.1, S2 = Scan v0.2, G1 = the Guard v0.1 release of the `secruna` binary.
 
-Counts: 73 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9, gitlab-ci 7, azure-pipelines 3, bitbucket-pipelines 6, circleci 6, repo 9. By release: Scan v0.1 46 (MUST 32, SHOULD 14), Scan v0.2 26 (SHOULD 25, COULD 1), Guard v0.1 1 (MUST). The completeness test requires, in a build of a release, exactly the rules of that release and of earlier ones.
+Counts: 75 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9, gitlab-ci 7, azure-pipelines 5, bitbucket-pipelines 6, circleci 6, repo 9. By release: Scan v0.1 46 (MUST 32, SHOULD 14), Scan v0.2 28 (SHOULD 27, COULD 1), Guard v0.1 1 (MUST). The completeness test requires, in a build of a release, exactly the rules of that release and of earlier ones.
 
 ---
 
@@ -410,3 +412,19 @@ UNVERIFIED: experimental local evaluation only; vendor verification required bef
 UNVERIFIED: experimental local evaluation only; vendor verification required before external release.
 
 | Remediation | "Keep secrets out of jobs that run an agent. Run the steps that need them in a separate job, name contexts only on jobs without the agent, restrict contexts by security group and branch, and keep secrets that the agent job does not need out of the project environment variables." |
+
+#### SCN-635 — Agent runs with permission checks disabled in Azure Pipelines
+
+UNVERIFIED: experimental local evaluation only; vendor verification required before external release.
+
+| Remediation | "Give the agent an explicit tool allow-list for the task. Reserve bypass modes for pipelines that no pull request, build validation policy or webhook reaches and for jobs that map no secret and no job token." |
+
+| Evidence | `file`, `job`, `flag`, `pr_trigger`, `webhooks[]`, `token_to_agent: bool`, `env_secrets[]` (names), `agent_kind: not_assessed` |
+
+#### SCN-636 — Agent image, template or install not pinned
+
+UNVERIFIED: experimental local evaluation only; vendor verification required before external release.
+
+| Remediation | "Pin agent images by digest, templates of other repositories by full commit SHA, and agent installs by exact version. Let a dependency bot propose updates." |
+
+| Evidence | `file`, `job`, `kind: image|service|install|template`, `reference`, `ref_kind: sha|digest|tag|branch|none|variable` |

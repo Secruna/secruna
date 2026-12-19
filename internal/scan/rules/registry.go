@@ -57,6 +57,8 @@ func BuiltinDetectors() Detectors {
 		"gha_secret_exposure":         GHASecretExposure{},
 		"gha_untrusted_checkout":      GHAUntrustedCheckout{},
 		"gha_untrusted_interpolation": GHAInterpolation{},
+		"azure_bypass":                AzureBypass{},
+		"azure_unpinned":              AzureUnpinned{},
 		"gitlab_agent_bypass":         GitLabAgentBypass{},
 		"gitlab_agent_exposure":       GitLabAgentExposure{},
 		"gitlab_agent_unpinned":       GitLabAgentUnpinned{},

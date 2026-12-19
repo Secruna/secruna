@@ -1,0 +1,19 @@
+[
+  {
+    "rule_id": "SCN-636",
+    "severity": "medium",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "azure-pipelines.yml",
+      "start_line": 1
+    },
+    "evidence": {
+      "file": "azure-pipelines.yml",
+      "job": null,
+      "kind": "image",
+      "reference": "$(image)",
+      "ref_kind": "variable"
+    }
+  }
+]

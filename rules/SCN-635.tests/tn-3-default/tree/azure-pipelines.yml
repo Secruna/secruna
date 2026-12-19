@@ -1,0 +1,2 @@
+steps:
+- script: codex exec --sandbox workspace-write

@@ -1,0 +1,6 @@
+steps:
+- task: Npm@1
+  inputs:
+    command: custom
+    customCommand: install -g @anthropic-ai/claude-code@1.2.3
+- script: claude -p audit

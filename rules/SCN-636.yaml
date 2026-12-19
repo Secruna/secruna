@@ -1,0 +1,54 @@
+schema: secruna.rule/v1
+id: SCN-636
+version: 1
+title: Agent image, template or install not pinned
+target: azure-pipelines
+priority: should
+release: scan-0.2
+# UNVERIFIED Azure reference; excluded from default selection.
+status: experimental
+asi: [ASI04]
+tags: [azure-pipelines]
+confidence: low
+severity:
+  default: medium
+  cases:
+    - id: moving
+      when: {evidence: /ref_kind, in: [branch, none]}
+      severity: high
+    - id: accepted-tag
+      when: {evidence: /accepted_owner, equals: true}
+      severity: low
+description:
+  checks: Mutable container, service, remote template and agent install references in a pipeline with a visible agent job.
+  rationale: Mutable code or disabled permission checks can expose the credentials available to an agent job.
+  false_positives: >-
+    UNVERIFIED platform reference. Repository host, branch policies, secret status and agent kind are
+    not assessed. Remote templates remain unresolved. Commit ref support and defaults across repository
+    types remain UNVERIFIED. Local templates and task versions are excluded from pin findings.
+remediation: Pin agent images by digest, templates of other repositories by full commit SHA, and agent installs by exact version. Let a dependency bot propose updates.
+references:
+  - title: Azure Pipelines YAML schema (UNVERIFIED)
+    url: https://learn.microsoft.com/en-us/azure/devops/pipelines/yaml-schema/
+    kind: vendor
+match:
+  detector: azure_unpinned
+  params: {agent_clis: gha_agent_clis}
+report:
+  message: "Mutable {{kind}} reference in job {{job}} of {{file}}. Repository commit ref support and defaults are UNVERIFIED."
+  location: detector
+  evidence:
+    file: {from: detector}
+    job: {from: detector}
+    kind: {from: detector}
+    reference: {from: detector}
+    ref_kind: {from: detector}
+  fingerprint:
+    discriminator: "{{job}}|{{kind}}|{{reference}}"
+tests:
+  - {case: tn-1-digest, kind: true_negative, description: "agent job container pinned by sha256 digest"}
+  - {case: tn-2-nonagent, kind: true_negative, description: "tag-pinned container in a job that runs no agent"}
+  - {case: tn-3-version, kind: true_negative, description: "Npm@1 custom install of the agent CLI at an exact version"}
+  - {case: tp-1-images, kind: true_positive, description: "agent job container and service image referenced by mutable tag or no tag"}
+  - {case: tp-2-install, kind: true_positive, description: "Npm@1 custom install of the agent CLI without a version"}
+  - {case: tp-3-variable, kind: true_positive, description: "agent job container given as a runtime variable"}

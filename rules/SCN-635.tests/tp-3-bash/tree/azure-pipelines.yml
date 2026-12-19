@@ -1,0 +1,3 @@
+pr: [main]
+steps:
+- pwsh: claude -p audit --allowedTools Bash
