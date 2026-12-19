@@ -1,0 +1,7 @@
+# One rule id per expected finding in the linux/ fixture home, sorted (internal/cli/windows_paths_test.go).
+# expected-rule-ids.txt without the SCN-502 of Claude Desktop, which has no Linux location.
+SCN-104
+SCN-301
+SCN-401
+SCN-502
+SCN-504

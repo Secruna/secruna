@@ -653,6 +653,9 @@ tests:
     test: TestScopeCustom
     requirements: [FR-2.13]
   - package: github.com/secruna/secruna/internal/cli
+    test: TestWindowsPathsFixture
+    requirements: [FR-2.12, NFR-0.3]
+  - package: github.com/secruna/secruna/internal/cli
     test: TestScanCustomRules
     requirements: [FR-2.13]
   - package: github.com/secruna/secruna/internal/cli

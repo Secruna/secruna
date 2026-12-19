@@ -174,16 +174,19 @@ jobs:
           go run ./tools/repo-checks/determinism compare -scopes user,all "first=$RUNNER_TEMP/determinism/results" "second=$RUNNER_TEMP/determinism-b/results"
 
   windows:
-    # Windows is tier 2 (tech-stack.md §4): the Go tests run without the race detector and without
-    # make.
+    # Scan is tier 1 on Windows (FR-2.12, NFR-0.3): the step "Scan: rule-fixture and end-to-end
+    # suites" fails this job. Guard and the other packages stay tier 2 (reported, not blocking).
+    # The Go tests run without the race detector and without make.
     name: test (windows)
     needs: plan
     if: needs.plan.outputs.run == 'true'
     runs-on: windows-latest
-    timeout-minutes: 75
+    timeout-minutes: 120
     permissions:
       contents: read
     outputs: # the determinism results, packed for the job determinism
+      scan_passed_count: ${{ steps.scan_t1.outputs.count }}
+      scan_passed_sha256: ${{ steps.scan_t1.outputs.sha256 }}
       pack_1: ${{ steps.determinism.outputs.pack_1 }}
       pack_2: ${{ steps.determinism.outputs.pack_2 }}
       pack_3: ${{ steps.determinism.outputs.pack_3 }}
@@ -279,9 +282,37 @@ jobs:
           go test -count=1 -v -run '^(TestSaveDeviceRestrictsHomeToUser|TestSpawnSurvivesGroupTermination)$' ./internal/controlclient ./internal/guard/hook 2>&1 | tee "$log"
           grep -qE '^--- PASS: TestSaveDeviceRestrictsHomeToUser \(' "$log"
           grep -qE '^--- PASS: TestSpawnSurvivesGroupTermination \(' "$log"
-      # Scan on Windows tier 2 (NFR-1.5, NFR-0.3). The rest of the unit suite (the
-      # packages other than the Guard suites above) does not block a release in v0.1: its exit status is recorded and the next step lists the failing tests in the job
-      # summary; each one needs an issue in the README section "Windows support".
+      # Scan on Windows tier 1 (FR-2.12, NFR-0.3): every rule-fixture test (./internal/scan/...)
+      # and the scan end-to-end and corpus tests of ./internal/cli. A failure fails this job, so G28
+      # and the release. The sorted list of passed tests (package and name; "\" in a name read as
+      # "/") goes to the job determinism, which runs the same selection on Linux and fails when the
+      # two lists differ. The same selection, list and hash are in the job determinism.
+      - name: "Scan: rule-fixture and end-to-end suites (tier 1, required)"
+        id: scan_t1
+        shell: bash
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/scan-t1"; mkdir -p "$out"
+          status=0
+          go test -count=1 -json ./internal/scan/... > "$out/scan.json" 2> "$out/stderr.log" || status=$?
+          go test -count=1 -json -run '^(TestScanE2E|TestCorpus|TestSmokeRepository|TestScanAutoApprovalFixtures)' ./internal/cli > "$out/cli.json" 2>> "$out/stderr.log" || status=$?
+          cat "$out/stderr.log"
+          # Diagnostics only (no -e): the failing tests and their test-file lines.
+          grep -hE '"Action":"fail"' "$out/scan.json" "$out/cli.json" | sed -E 's/.*"Package":"([^"]*)"(,"Test":"(([^"\\]|\\.)*)")?.*/FAIL \1 \3/'
+          grep -hE '"Action":"output".*_test\.go:[0-9]+:' "$out/scan.json" "$out/cli.json" | sed -E 's/.*"Output":"(([^"\\]|\\.)*)".*/\1/' | head -n 200
+          grep -hE '"Action":"pass","Package":"[^"]*","Test":' "$out/scan.json" "$out/cli.json" \
+            | sed -E 's/.*"Package":"([^"]*)","Test":"(([^"\\]|\\.)*)".*/\1 \2/; s/\\\\/\//g' | LC_ALL=C sort -u > "$out/passed.txt"
+          count=$(wc -l < "$out/passed.txt" | tr -d ' ')
+          sum=$(sha256sum "$out/passed.txt" | cut -d' ' -f1)
+          echo "Passed tests ($count, sha256 $sum):"; cat "$out/passed.txt"
+          { echo "count=$count"; echo "sha256=$sum"; } >> "$GITHUB_OUTPUT"
+          if [ "$status" != 0 ]; then echo "The Scan suites failed on Windows (tier 1)."; exit 1; fi
+          if ! grep -q ' TestScanE2E$' "$out/passed.txt" || ! grep -q '/internal/scan/rules ' "$out/passed.txt"; then
+            echo "Required Scan pass evidence (TestScanE2E, internal/scan/rules) is missing."; exit 1
+          fi
+      # The rest of the unit suite (the packages other than the Guard and Scan suites above) does not
+      # block a release: its exit status is recorded and the next step lists the failing tests in the
+      # job summary; each one needs an issue in the README section "Windows support".
       - name: "Unit suite, other packages (tier 2: reported, not blocking)"
         id: unit
         shell: bash
@@ -289,7 +320,7 @@ jobs:
           set +e -o pipefail
           log="$RUNNER_TEMP/unit-tests.log"
           {
-            go list ./... | grep -v -e '^github.com/secruna/secruna/pkg/' -e '^github.com/secruna/secruna/internal/guard/' | xargs go test -count=1
+            go list ./... | grep -v -e '^github.com/secruna/secruna/pkg/' -e '^github.com/secruna/secruna/internal/guard/' -e '^github.com/secruna/secruna/internal/scan/' | xargs go test -count=1
           } > "$log" 2>&1
           status=$?
           cat "$log"
@@ -329,11 +360,15 @@ jobs:
         run: |
           set -euo pipefail
           log="$RUNNER_TEMP/scan-smoke.log"
-          go test -count=1 -v -run '^TestWindowsSmoke$' ./internal/cli 2>&1 | tee "$log"
-          if ! grep -qE '^--- PASS: TestWindowsSmoke \(' "$log"; then
-            echo "Required TestWindowsSmoke pass evidence is missing."
-            exit 1
-          fi
+          go test -count=1 -v -run '^(TestWindowsSmoke|TestWindowsPathsFixture)$' ./internal/cli 2>&1 | tee "$log"
+          # TestWindowsPathsFixture (FR-2.12): `scan --scope all` of a fixture home with Claude Code,
+          # Cursor and Codex in their Windows locations gives the rule ids of the macOS fixture.
+          for name in TestWindowsSmoke TestWindowsPathsFixture; do
+            if ! grep -qE "^--- PASS: $name \\(" "$log"; then
+              echo "Required $name pass evidence is missing."
+              exit 1
+            fi
+          done
       # The composite action; the same steps as the job `action (ubuntu-24.04)` of action-test.yml.
       - name: "Action: tests of scan.sh and action.yml"
         shell: bash
@@ -553,7 +588,7 @@ jobs:
     # Always report the required check, even when the hosted legs are skipped.
     if: always()
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -599,6 +634,33 @@ jobs:
           set -eu
           go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna" -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
           go run ./tools/repo-checks/determinism compare -scopes user,all "first=$RUNNER_TEMP/determinism/results" "second=$RUNNER_TEMP/determinism-b/results"
+      # FR-2.12, NFR-0.3: the Scan selection of the step "Scan: rule-fixture and end-to-end suites"
+      # of the job `test (windows)`, run here on Linux. The sorted lists of passed tests must have
+      # the same count and SHA-256; an empty or missing Windows result fails.
+      - name: "Scan: the passed tests of Windows equal those of Linux"
+        if: needs.plan.outputs.run == 'true'
+        env:
+          WINDOWS_COUNT: ${{ needs.windows.outputs.scan_passed_count }}
+          WINDOWS_SHA256: ${{ needs.windows.outputs.scan_passed_sha256 }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/scan-t1"; mkdir -p "$out"
+          go test -count=1 -json ./internal/scan/... > "$out/scan.json"
+          go test -count=1 -json -run '^(TestScanE2E|TestCorpus|TestSmokeRepository|TestScanAutoApprovalFixtures)' ./internal/cli > "$out/cli.json"
+          grep -hE '"Action":"pass","Package":"[^"]*","Test":' "$out/scan.json" "$out/cli.json" \
+            | sed -E 's/.*"Package":"([^"]*)","Test":"(([^"\\]|\\.)*)".*/\1 \2/; s/\\\\/\//g' | LC_ALL=C sort -u > "$out/passed.txt"
+          count=$(wc -l < "$out/passed.txt" | tr -d ' ')
+          sum=$(sha256sum "$out/passed.txt" | cut -d' ' -f1)
+          echo "Passed tests on Linux ($count, sha256 $sum):"; cat "$out/passed.txt"
+          printf '| OS | passed Scan tests | SHA-256 of the sorted list |\n|---|---|---|\n| Linux | %s | %s |\n| Windows | %s | %s |\n' \
+            "$count" "$sum" "${WINDOWS_COUNT:-missing}" "${WINDOWS_SHA256:-missing}" >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "$WINDOWS_COUNT" ] || [ -z "$WINDOWS_SHA256" ] || [ "$count" = 0 ]; then
+            echo "The Windows or Linux Scan result is missing or empty: not assessed."; exit 1
+          fi
+          if [ "$count" != "$WINDOWS_COUNT" ] || [ "$sum" != "$WINDOWS_SHA256" ]; then
+            echo "Windows passed $WINDOWS_COUNT Scan tests (sha256 $WINDOWS_SHA256), Linux $count (sha256 $sum); compare the two lists in the logs."
+            exit 1
+          fi
       - name: Compare the hashes of Linux, macOS and Windows
         if: needs.plan.outputs.run == 'true'
         env:

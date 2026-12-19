@@ -147,8 +147,12 @@ Windows 10 22H2 and later and Windows 11 (x86_64) are tier 2 for Scan v0.1 (NFR-
 (`internal/cli/windows_smoke_test.go`) on a fixture repository and on a fixture user profile found through
 `%USERPROFILE%` and `%APPDATA%`. A failure of the smoke test fails that job. The release workflow
 (`.github/workflows/release.yml`, job `platforms`) calls `platforms.yml` on the release commit, and its publishing jobs
-need that job. A failure of the unit tests outside the Guard suites (`pkg/...`, `internal/guard/...`) is listed in the
-job summary and does not fail the job.
+need that job. The same job also runs the Scan rule-fixture tests (`internal/scan/...`), the Scan end-to-end and
+corpus tests of `internal/cli` and `internal/cli/windows_paths_test.go` (a fixture home with Claude Code, Cursor
+and Codex in their Windows locations). A failure of these fails the job, and the job `determinism` fails when the
+list of passed tests differs from a Linux run of the same tests. This step has not yet run on a hosted runner. A
+failure of the other unit tests (outside the Guard and Scan suites) is listed in the job summary and does not fail
+the job.
 
 Known gaps:
 
@@ -157,10 +161,15 @@ Known gaps:
 2. Windows binaries carry no Authenticode signature in v0.1.
 3. WSL counts as Linux: inside WSL, use the Linux build of Scan. Scan has no WSL-specific discovery of the Windows
    profile under `/mnt/c/…`; to scan the Windows side, run `secruna.exe` on Windows.
-4. Windows is planned to become tier 1 with Scan v0.2.
+4. Windows is planned to become tier 1 with Scan v0.2, once the Scan suites above have passed on a hosted Windows
+   runner.
 5. Guard does not read the command line of the client process on Windows (the client-process session signal). A
    Claude Code or Cursor CLI run with `-p` or `--print`, or a `codex exec` run, counts as unattended on Windows only
    when another session signal says so; otherwise it is treated as interactive.
+6. PowerShell profiles (`Documents\PowerShell\…`) are not read, so the shell-profile rule SCN-702 never fires on a
+   Windows user profile.
+7. The machine-wide Windows locations (`C:\Program Files\…`, `C:\ProgramData\…`) are tested only through a
+   simulated Windows file system, not on a Windows runner.
 
 Unit tests that fail on Windows. The first complete Windows run (v0.1.0-rc.10,
 [run 48064761839](https://github.com/Secruna/secruna/actions/runs/48064761839), job summary) failed 240 tests in 44
