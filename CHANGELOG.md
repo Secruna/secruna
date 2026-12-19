@@ -14,6 +14,10 @@ the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
+### Added
+
+- Release notes of Evidence v1 (`docs/release-notes/evidence-v1.md`): verifying a pack with `secruna evidence verify`, the review state and reviewer of each framework mapping (all three are drafts, not reviewed) and the result of the manual Excel check (not assessed).
+
 ### Security
 
 - No security-relevant change since 0.1.5.
