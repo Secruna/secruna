@@ -20,7 +20,7 @@ command exists.
 | `criterion-2` | A fixture MCP server on loopback (HTTPS, no container runtime) lists a tool whose description hides an instruction (an `<IMPORTANT>` block and the same text in Unicode tag characters). Its `tools/list` answer becomes `mcp_tool` nodes (`rules.RecordedToolsList`), and SCN-510 and SCN-511 flag that tool and not the clean one. The servers are pinned (`secruna.lock`), one description changes, and the verification fails with exit 1 naming the server and the tool; the `lock_drift` detector (SCN-513) names them too |
 | `criterion-3` | The multi-repository fixture (`testdata/fixtures/corpus/multi-client` and `redaction`, each a git work tree) is scanned by the binary. The starter policy of each repository passes `secruna guard validate` of the binary, and the hook payload corpus (`testdata/fixtures/hook-payloads`) evaluated against it prints `Blocked decisions: 0` |
 | `criterion-4` | The binary renders the PDF of the multi-repository scan (`secruna report --format pdf`); `pdftotext` finds every section heading of the report outline and prints `secret occurrences: 0` over every secret planted in the fixture. The scan result is searched for the secrets on every machine |
-| `criterion-5` | Records the platform and fails when criterion 2, 3 or 4 failed on it |
+| `criterion-5` | Records the platform and fails when criterion 2, 3 or 4 failed, did not run or has an unknown outcome on it; when one was not assessed, criterion 5 is `not assessed` too, naming it, in its log and in the summary, never `pass` |
 
 The summary names the evidence file of criterion 1 (`evidence/criterion-1-org-run.md`, or
 `SECRUNA_CRITERION1_EVIDENCE`) and shows it as pending until it exists; on a CI runner it is appended to the job

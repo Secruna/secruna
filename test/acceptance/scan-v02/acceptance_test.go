@@ -96,20 +96,35 @@ func TestAcceptance(t *testing.T) {
 	})
 
 	t.Run("criterion-5", func(t *testing.T) {
-		// The same suite runs on Linux, macOS and Windows runners; this sub-test records the
-		// platform and fails when an earlier criterion failed or did not run on it.
-		var problems, lines []string
-		for _, c := range []string{"criterion-2", "criterion-3", "criterion-4"} {
-			o, ok := outcome[c]
-			lines = append(lines, fmt.Sprintf("%s/%s %s: %s", runtime.GOOS, runtime.GOARCH, c, cmp.Or(o, "did not run")))
-			if !ok || o == "fail" {
-				problems = append(problems, fmt.Sprintf("%s did not pass on %s/%s", c, runtime.GOOS, runtime.GOARCH))
-			}
-		}
-		record(t, "criterion-5", problems, lines, "")
+		problems, lines, notAssessed := criterion5(outcome, runtime.GOOS+"/"+runtime.GOARCH)
+		record(t, "criterion-5", problems, lines, notAssessed)
 	})
 
 	writeSummary(t, outcome)
+}
+
+// criterion5 is the check of criterion 5: the same suite runs on Linux, macOS and Windows runners,
+// and on this platform each earlier criterion passed. It fails when one failed, did not run or has an
+// unknown outcome; when one was not assessed (and none failed), criterion 5 is not assessed either,
+// naming that criterion, and is never "pass".
+func criterion5(outcome map[string]string, platform string) (problems, lines []string, notAssessed string) {
+	var unassessed []string
+	for _, c := range []string{"criterion-2", "criterion-3", "criterion-4"} {
+		o, ok := outcome[c]
+		lines = append(lines, fmt.Sprintf("%s %s: %s", platform, c, cmp.Or(o, "did not run")))
+		switch {
+		case ok && o == "pass":
+		case ok && strings.HasPrefix(o, "not assessed"):
+			unassessed = append(unassessed, c+" "+o)
+		default:
+			problems = append(problems, fmt.Sprintf("%s did not pass on %s", c, platform))
+		}
+	}
+	if len(unassessed) > 0 {
+		notAssessed = fmt.Sprintf("not assessed on %s: %s", platform, strings.Join(unassessed, "; "))
+		lines = append(lines, notAssessed)
+	}
+	return problems, lines, notAssessed
 }
 
 // criterion1Status is the line of criterion 1 in the summary: the evidence file and whether it

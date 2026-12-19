@@ -5,6 +5,7 @@ package scanv02
 
 import (
 	"bytes"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -90,6 +91,36 @@ func TestNegativeControl(t *testing.T) {
 			if problems, _ := criterion4(t, tc.text, tc.scan, tc.secrets, tc.why); len(problems) == 0 {
 				t.Errorf("%s: criterion 4 passed", name)
 			}
+		}
+	})
+
+	t.Run("criterion-5 outcomes", func(t *testing.T) {
+		pass := map[string]string{"criterion-2": "pass", "criterion-3": "pass", "criterion-4": "pass"}
+		if problems, _, na := criterion5(pass, "linux/amd64"); len(problems) != 0 || na != "" {
+			t.Fatalf("three passed criteria: problems %v, not assessed %q", problems, na)
+		}
+		for name, change := range map[string]map[string]string{
+			"criterion 4 not assessed": {"criterion-4": "not assessed: typst not on PATH"},
+			"criterion 4 failed":       {"criterion-4": "fail"},
+			"criterion 3 did not run":  {"criterion-3": ""},
+			"an unknown outcome":       {"criterion-2": "passed?"},
+		} {
+			o := maps.Clone(pass)
+			for k, v := range change {
+				if v == "" {
+					delete(o, k)
+				} else {
+					o[k] = v
+				}
+			}
+			if problems, _, na := criterion5(o, "linux/amd64"); len(problems) == 0 && na == "" {
+				t.Errorf("%s: criterion 5 passed", name)
+			}
+		}
+		o := maps.Clone(pass)
+		o["criterion-4"] = "not assessed: pdftotext not on PATH"
+		if _, _, na := criterion5(o, "windows/amd64"); !strings.HasPrefix(na, "not assessed") || !strings.Contains(na, "criterion-4") || !strings.Contains(na, "pdftotext") {
+			t.Errorf("criterion 5 does not carry the not-assessed criterion into its outcome: %q", na)
 		}
 	})
 
