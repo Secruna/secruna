@@ -1,0 +1,23 @@
+[
+  {
+    "rule_id": "SCN-638",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "azure-pipelines.yml",
+      "start_line": 2
+    },
+    "evidence": {
+      "file": "azure-pipelines.yml",
+      "job": null,
+      "level": "step",
+      "secret_names": [
+        "ACME_PAT"
+      ],
+      "variable_groups": [],
+      "pat_suspected": true,
+      "group_contents": "not_assessed"
+    }
+  }
+]

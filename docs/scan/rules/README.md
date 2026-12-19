@@ -2,7 +2,7 @@
 
 # Scan rules
 
-75 built-in rules. See also [What Scan cannot see](../limits.md).
+77 built-in rules. See also [What Scan cannot see](../limits.md).
 
 | Rule | Title | Target | Default severity | OWASP ASI |
 |---|---|---|---|---|
@@ -60,6 +60,8 @@
 | [SCN-634](SCN-634.md) | Untrusted text in the agent prompt or a shell command | azure-pipelines | high | ASI01 |
 | [SCN-635](SCN-635.md) | Agent runs with permission checks disabled in Azure Pipelines | azure-pipelines | high | ASI02 |
 | [SCN-636](SCN-636.md) | Agent image, template or install not pinned | azure-pipelines | medium | ASI04 |
+| [SCN-637](SCN-637.md) | Job access token handed to the agent | azure-pipelines | medium | ASI03 |
+| [SCN-638](SCN-638.md) | Additional secrets exposed to the agent job | azure-pipelines | high | ASI03 |
 | [SCN-642](SCN-642.md) | Unmerged pull-request code fetched before the agent runs | bitbucket-pipelines | high | ASI01, ASI05 |
 | [SCN-644](SCN-644.md) | Untrusted text in the agent prompt or a shell command | bitbucket-pipelines | high | ASI01 |
 | [SCN-645](SCN-645.md) | Agent runs with permission checks disabled in Bitbucket Pipelines | bitbucket-pipelines | high | ASI02 |

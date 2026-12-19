@@ -107,6 +107,13 @@
             "name": "Schedule",
             "trust": "trusted"
           }
+        ],
+        "variable_groups": [
+          {
+            "level": "pipeline",
+            "name": "acme-shared",
+            "source_file": "azure-pipelines.yml"
+          }
         ]
       },
       "file": "azure-pipelines.yml",
@@ -117,6 +124,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": "self",
         "condition": null,
         "display_name": null,
         "env": null,
@@ -163,6 +171,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": "Build",
         "env": null,
@@ -209,6 +218,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": "eq(variables['Build.Reason'], 'PullRequest')",
         "display_name": null,
         "env": {
@@ -250,6 +260,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
@@ -303,6 +314,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
@@ -356,6 +368,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
@@ -461,6 +474,13 @@
             "name": "Schedule",
             "trust": "trusted"
           }
+        ],
+        "variable_groups": [
+          {
+            "level": "pipeline",
+            "name": "acme-shared",
+            "source_file": "azure-pipelines.yml"
+          }
         ]
       },
       "file": "azure-pipelines.yml",
@@ -471,6 +491,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
@@ -559,6 +580,13 @@
             "name": "Schedule",
             "trust": "trusted"
           }
+        ],
+        "variable_groups": [
+          {
+            "level": "pipeline",
+            "name": "acme-shared",
+            "source_file": "azure-pipelines.yml"
+          }
         ]
       },
       "file": "azure-pipelines.yml",
@@ -569,6 +597,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
@@ -611,6 +640,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
@@ -688,6 +718,13 @@
             "name": "Schedule",
             "trust": "trusted"
           }
+        ],
+        "variable_groups": [
+          {
+            "level": "pipeline",
+            "name": "acme-shared",
+            "source_file": "azure-pipelines.yml"
+          }
         ]
       },
       "file": "azure-pipelines.yml",
@@ -698,6 +735,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,

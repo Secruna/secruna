@@ -1,0 +1,53 @@
+schema: secruna.rule/v1
+id: SCN-637
+version: 1
+title: Job access token handed to the agent
+target: azure-pipelines
+priority: should
+release: scan-0.2
+# UNVERIFIED platform reference; prototype only pending vendor revalidation.
+status: experimental
+asi: [ASI03]
+tags: [azure-pipelines]
+confidence: low
+severity:
+  default: medium
+requires:
+  inputs: [local_filesystem]
+description:
+  checks: >-
+    An agent step maps System.AccessToken into env, names its macro in script text, or follows a checkout with persistCredentials: true in the same job. Token grants and job authorisation scope are not assessed.
+    The platform reference is UNVERIFIED; unresolved inputs are not assessed.
+  rationale: Credentials available to the job may also be used by processes started by the agent.
+  false_positives: A job may intentionally grant the agent access to the named resources.
+remediation: >-
+  Do not map System.AccessToken into an agent step and do not persist checkout credentials before it.
+  Let a separate step or job push or comment on validated output, and limit the job authorisation scope
+  to the current project and to referenced repositories.
+references:
+  - title: "Azure Pipelines: access-tokens"
+    url: https://learn.microsoft.com/en-us/azure/devops/pipelines/process/access-tokens
+    kind: vendor
+match:
+  detector: azure_job_token
+  params:
+    agent_clis: gha_agent_clis
+report:
+  message: "Job access token handed to the agent in {{file}}."
+  location: detector
+  evidence:
+    file: {from: detector}
+    job: {from: detector}
+    step: {from: detector}
+    via: {from: detector}
+    token_grants: {from: detector}
+    job_authorisation_scope: {from: detector}
+  fingerprint:
+    discriminator: "{{job}}|{{step}}|{{via}}"
+tests:
+  - {case: tn-1-no-token, kind: true_negative, description: "agent step without the job token"}
+  - {case: tn-2-no-agent, kind: true_negative, description: "token mapped into a step without an agent"}
+  - {case: tn-3-later-checkout, kind: true_negative, description: "persisted checkout after the agent step"}
+  - {case: tp-1-env, kind: true_positive, description: "token mapped into the agent step env"}
+  - {case: tp-2-macro, kind: true_positive, description: "token macro in the agent script"}
+  - {case: tp-3-checkout, kind: true_positive, description: "persisted checkout before the agent step"}

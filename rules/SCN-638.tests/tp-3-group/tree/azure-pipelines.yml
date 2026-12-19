@@ -1,0 +1,5 @@
+variables: [{group: acme-shared}]
+jobs:
+- job: review
+  steps:
+  - script: claude -p review

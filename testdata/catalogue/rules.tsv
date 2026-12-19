@@ -53,6 +53,8 @@ SCN-632	Pull-request code fetched before the agent runs in a run it does not con
 SCN-634	Untrusted text in the agent prompt or a shell command	azure-pipelines	SHOULD	high	01	S2
 SCN-635	Agent runs with permission checks disabled in Azure Pipelines	azure-pipelines	SHOULD	high	02	S2
 SCN-636	Agent image, template or install not pinned	azure-pipelines	SHOULD	medium	04	S2
+SCN-637	Job access token handed to the agent	azure-pipelines	SHOULD	medium	03	S2
+SCN-638	Additional secrets exposed to the agent job	azure-pipelines	SHOULD	high	03	S2
 SCN-642	Unmerged pull-request code fetched before the agent runs	bitbucket-pipelines	SHOULD	high	01, 05	S2
 SCN-644	Untrusted text in the agent prompt or a shell command	bitbucket-pipelines	SHOULD	high	01	S2
 SCN-645	Agent runs with permission checks disabled in Bitbucket Pipelines	bitbucket-pipelines	SHOULD	high	02	S2

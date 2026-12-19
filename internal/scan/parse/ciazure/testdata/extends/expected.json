@@ -70,7 +70,8 @@
             "name": "ResourceTrigger",
             "trust": "<unknown:ci_trigger_trust_unknown>"
           }
-        ]
+        ],
+        "variable_groups": []
       },
       "file": "azure-pipelines.yml",
       "kind": "ci_job",
@@ -80,6 +81,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,

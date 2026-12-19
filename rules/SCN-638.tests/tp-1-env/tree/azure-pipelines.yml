@@ -1,0 +1,3 @@
+steps:
+- script: claude -p review
+  env: {DEPLOY: "$(DEPLOY_TOKEN)"}

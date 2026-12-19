@@ -36,6 +36,8 @@ func NewDetectors(ds ...Detector) (Detectors, error) {
 func BuiltinDetectors() Detectors {
 	return Detectors{byName: map[string]Detector{
 		"azure_agent_exposure":        AzureAgentExposure{},
+		"azure_job_token":             AzureJobToken{},
+		"azure_secret_exposure":       AzureSecretExposure{},
 		"azure_untrusted_fetch":       AzureUntrustedFetch{},
 		"azure_untrusted_text":        AzureUntrustedText{},
 		"bitbucket_bypass":            BitbucketBypass{},

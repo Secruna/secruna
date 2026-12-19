@@ -140,6 +140,13 @@
             "name": "PullRequest",
             "trust": "fork"
           }
+        ],
+        "variable_groups": [
+          {
+            "level": "pipeline",
+            "name": "acme-deploy",
+            "source_file": "vars/common.yml"
+          }
         ]
       },
       "file": "azure-pipelines.yml",
@@ -150,6 +157,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
@@ -199,6 +207,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
@@ -241,6 +250,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
@@ -318,6 +328,13 @@
             "name": "PullRequest",
             "trust": "fork"
           }
+        ],
+        "variable_groups": [
+          {
+            "level": "pipeline",
+            "name": "acme-deploy",
+            "source_file": "vars/common.yml"
+          }
         ]
       },
       "file": "azure-pipelines.yml",
@@ -328,6 +345,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
@@ -377,6 +395,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
@@ -419,6 +438,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
@@ -496,6 +516,13 @@
             "name": "PullRequest",
             "trust": "fork"
           }
+        ],
+        "variable_groups": [
+          {
+            "level": "pipeline",
+            "name": "acme-deploy",
+            "source_file": "vars/common.yml"
+          }
         ]
       },
       "file": "azure-pipelines.yml",
@@ -506,6 +533,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
@@ -583,6 +611,13 @@
             "name": "PullRequest",
             "trust": "fork"
           }
+        ],
+        "variable_groups": [
+          {
+            "level": "pipeline",
+            "name": "acme-deploy",
+            "source_file": "vars/common.yml"
+          }
         ]
       },
       "file": "azure-pipelines.yml",
@@ -593,6 +628,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
@@ -642,6 +678,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
@@ -684,6 +721,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
@@ -726,6 +764,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,

@@ -59,16 +59,21 @@ type src struct {
 }
 
 // variables are the variable names and groups of the YAML, down to one
-// scope, and the values of the named entries in document order: an inner
-// entry overrides an outer one of the same name. Group values are settings.
+// scope, the values of the named entries in document order (an inner entry
+// overrides an outer one of the same name; group values are settings), and
+// each group declaration with its level and source file.
 type variables struct {
 	names, groups []string
 	env           []model.Member
+	declarations  []model.Value
 }
 
 // scoped returns v for an inner scope: appending to it leaves v as it is.
 func (v variables) scoped() variables {
-	return variables{names: slices.Clip(v.names), groups: slices.Clip(v.groups), env: slices.Clip(v.env)}
+	return variables{
+		names: slices.Clip(v.names), groups: slices.Clip(v.groups), env: slices.Clip(v.env),
+		declarations: slices.Clip(v.declarations),
+	}
 }
 
 type builder struct {
@@ -125,7 +130,7 @@ func Model(ctx context.Context, u parse.UnitInput, f parse.FileInput, files File
 	pipeline := model.CINode(b.base, model.KindCIPipeline, loc(root),
 		mb("name", str(get(root, "name"), "")), mb("platform", model.NewString(Platform, "", model.Loc{})),
 		mb("pr_trigger", sourceValue(get(root, "pr"))), mb("webhooks", webhookNames(get(res, "webhooks"))),
-		mb("model_complete", model.NewBool(!b.incomplete, loc(root))),
+		mb("model_complete", model.NewBool(!b.incomplete && !b.stopped, loc(root))),
 		mb("triggers", triggers.value(loc(root))), mb("external_references", model.NewList(b.refs, loc(root))))
 	b.out.Nodes = append([]model.Node{pipeline}, b.nodes...)
 	if b.incomplete {
@@ -202,7 +207,7 @@ func (b *builder) spend() bool { return b.take(&b.spent, 1, MaxNodes) }
 func (b *builder) body(root *parse.YAMLValue, s src, tr scope, vars variables) {
 	b.mappingInsertions(root)
 	vars = vars.scoped()
-	b.variables(get(root, "variables"), s, &vars)
+	b.variables(get(root, "variables"), s, "pipeline", &vars)
 	if ext := get(root, "extends"); get(ext, "template") != nil {
 		if t, ts, ok := b.template(ext, s); ok {
 			b.body(t, ts, tr, vars)
@@ -213,7 +218,7 @@ func (b *builder) body(root *parse.YAMLValue, s src, tr scope, vars variables) {
 		b.each(get(root, "stages"), "stages", s, func(st *parse.YAMLValue, s src) {
 			b.mappingInsertions(st)
 			own := vars.scoped()
-			b.variables(get(st, "variables"), s, &own)
+			b.variables(get(st, "variables"), s, "stage", &own)
 			b.each(get(st, "jobs"), "jobs", s, func(j *parse.YAMLValue, s src) {
 				b.job(j, s, get(st, "stage"), tr.narrow(get(st, "condition")), own)
 			})
@@ -269,7 +274,7 @@ func (b *builder) each(list *parse.YAMLValue, key string, s src, fn func(*parse.
 
 // variables adds the names and groups of a variables value, which is a
 // mapping of names or a list of name, group and template entries.
-func (b *builder) variables(v *parse.YAMLValue, s src, out *variables) {
+func (b *builder) variables(v *parse.YAMLValue, s src, level string, out *variables) {
 	if v == nil {
 		return
 	}
@@ -302,13 +307,23 @@ func (b *builder) variables(v *parse.YAMLValue, s src, out *variables) {
 	for _, e := range v.Elems {
 		if get(e, "template") != nil {
 			if root, ts, ok := b.template(e, s); ok {
-				b.variables(get(root, "variables"), ts, out)
+				b.variables(get(root, "variables"), ts, level, out)
 			}
 			continue
 		}
 		add(&out.names, text(get(e, "name")))
 		value(text(get(e, "name")), get(e, "value"))
 		add(&out.groups, text(get(e, "group")))
+		if g := get(e, "group"); g != nil && b.take(&b.values, 4, maxValues) {
+			name := str(g, "")
+			if text(g) == "" || dynamic(text(g)) {
+				name = model.NewUnknown(reasonUnparsed, loc(g))
+				b.incomplete = true
+			}
+			out.declarations = append(out.declarations, model.NewMap([]model.Member{
+				mb("name", name), mb("level", model.NewString(level, "", loc(g))), mb("source_file", model.NewString(s.file, "", loc(g))),
+			}, loc(g)))
+		}
 	}
 }
 
@@ -317,8 +332,11 @@ func (b *builder) variables(v *parse.YAMLValue, s src, out *variables) {
 func (b *builder) job(j *parse.YAMLValue, s src, stage *parse.YAMLValue, tr scope, vars variables) {
 	b.mappingInsertions(j)
 	vars = vars.scoped()
-	b.variables(get(j, "variables"), s, &vars)
-	if !b.spend() || !b.take(&b.values, len(vars.names)+len(vars.groups)+len(vars.env)+b.hooks, maxValues) {
+	// Root-level steps already inherited the pipeline's declarations.
+	if get(j, "job") != nil || get(j, "deployment") != nil {
+		b.variables(get(j, "variables"), s, "job", &vars)
+	}
+	if !b.spend() || !b.take(&b.values, len(vars.names)+len(vars.groups)+len(vars.env)+4*len(vars.declarations)+b.hooks, maxValues) {
 		return
 	}
 	tr = tr.narrow(get(j, "condition"))
@@ -356,7 +374,7 @@ func (b *builder) job(j *parse.YAMLValue, s src, stage *parse.YAMLValue, tr scop
 		return model.NewList(items, loc(j))
 	}
 	b.nodes[slot] = model.CINode(b.base, model.KindCIJob, loc(j),
-		mb("job_index", model.NewInt(int64(slot), loc(j))),
+		mb("job_index", model.NewInt(int64(slot), loc(j))), mb("variable_groups", model.NewList(vars.declarations, loc(j))),
 		mb("id", str(id, "")), mb("stage", str(stage, "")), mb("source_file", model.NewString(s.file, "", model.Loc{})),
 		mb("condition", str(get(j, "condition"), "")), mb("platform", model.NewString(Platform, "", model.Loc{})),
 		mb("triggers", tr.value(loc(j))), mb("reachable_secrets", model.NewUnknown(reasonSecrets, loc(j))),
@@ -435,7 +453,7 @@ func (b *builder) step(st *parse.YAMLValue, s src, job model.Value, jobIndex, in
 		}
 	}
 	b.nodes = append(b.nodes, model.CINode(b.base, model.KindCIStep, loc(st),
-		mb("job_index", model.NewInt(int64(jobIndex), loc(st))),
+		mb("job_index", model.NewInt(int64(jobIndex), loc(st))), mb("checkout", str(get(st, "checkout"), "")),
 		mb("index", model.NewInt(int64(index), loc(st))), mb("job", job), mb("source_file", model.NewString(s.file, "", model.Loc{})),
 		mb("kind", kind), mb("name", str(get(st, "name"), "")), mb("display_name", str(get(st, "displayName"), "")),
 		mb("condition", str(get(st, "condition"), "")), mb("task", task), mb("task_version", version), mb("task_major", major),

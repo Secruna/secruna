@@ -1,0 +1,2 @@
+steps:
+- script: claude -p "$(Build.SourceBranch) $(System.AccessToken)"

@@ -1,0 +1,20 @@
+[
+  {
+    "rule_id": "SCN-637",
+    "severity": "medium",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "azure-pipelines.yml",
+      "start_line": 6
+    },
+    "evidence": {
+      "file": "azure-pipelines.yml",
+      "job": "review",
+      "step": 1,
+      "via": "persist_credentials",
+      "token_grants": "not_assessed",
+      "job_authorisation_scope": "not_assessed"
+    }
+  }
+]

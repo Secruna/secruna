@@ -267,6 +267,10 @@ func checkRule(r *Rule, reg Registry) []Check {
 		if len(rest) == 3 && rest[:2] == "65" && rest[2] != '0' {
 			target = circleciPlatform
 		}
+		// SCN-631 to SCN-639 mirror it for Azure Pipelines.
+		if len(rest) == 3 && rest[:2] == "63" && rest[2] != '0' {
+			target = azurePlatform
+		}
 		fail(CheckTarget, !ok || target != r.Target)
 	}
 	slices.SortStableFunc(failed, func(a, b Check) int {
