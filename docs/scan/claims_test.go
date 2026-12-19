@@ -28,8 +28,8 @@ func v02Claims() map[string][]string {
 }
 
 // TestV02ClaimsBacked is the structure test of the Scan v0.2 claims (NFR-0.14): the claims check
-// of the repository passes, and it lists every marker of the v0.2 texts with a backing; a test
-// backing names a test that exists.
+// of the repository passes, and it lists every marker of the v0.2 texts with a backing; that
+// backing is a test that exists or a heading of an existing document, never a CI job alone.
 func TestV02ClaimsBacked(t *testing.T) {
 	cmd := exec.CommandContext(t.Context(), "tools/go", "run", "./tools/repo-checks", "claims")
 	cmd.Dir = "../.."
@@ -44,11 +44,12 @@ func TestV02ClaimsBacked(t *testing.T) {
 			continue
 		}
 		file, _, _ := strings.Cut(where, ":")
+		if _, v02 := v02Claims()[file]; !v02 {
+			continue
+		}
 		listed[file] = append(listed[file], id)
-		if dir, name, ok := strings.Cut(strings.TrimPrefix(backing, "test:"), "#"); ok && strings.HasPrefix(backing, "test:") {
-			if !testDeclared(t, "../../"+dir, name) {
-				t.Errorf("%s: backing test %s does not exist", id, backing)
-			}
+		if err := v02Backing(backing); err != nil {
+			t.Errorf("%s: %v", id, err)
 		}
 	}
 	for file, want := range v02Claims() {
@@ -58,9 +59,72 @@ func TestV02ClaimsBacked(t *testing.T) {
 	}
 }
 
+// v02Backing checks the backing of a v0.2 claim: a test that a _test.go file declares, or a
+// heading of an existing document. A CI job backing is refused, because nothing in this repository
+// records a passing run of it; an unknown kind is refused too.
+func v02Backing(backing string) error {
+	kind, ref, _ := strings.Cut(backing, ":")
+	path, anchor, ok := strings.Cut(ref, "#")
+	switch {
+	case !ok || path == "" || anchor == "":
+		return fmt.Errorf("backing %q names no file and anchor", backing)
+	case kind == "test":
+		if !testDeclared("../../"+path, anchor) {
+			return fmt.Errorf("backing test %s does not exist", backing)
+		}
+	case kind == "doc":
+		data, err := os.ReadFile("../../" + path)
+		if err != nil || !slices.Contains(headingAnchors(string(data)), anchor) {
+			return fmt.Errorf("backing document %s does not exist or has no such heading", backing)
+		}
+	default:
+		return fmt.Errorf("backing %q is not a test or a document", backing)
+	}
+	return nil
+}
+
+// headingAnchors returns the GitHub-style anchors of the Markdown headings of a document.
+func headingAnchors(doc string) []string {
+	var out []string
+	for _, line := range strings.Split(doc, "\n") {
+		if !strings.HasPrefix(line, "#") {
+			continue
+		}
+		var b strings.Builder
+		for _, r := range strings.ToLower(strings.TrimSpace(strings.TrimLeft(line, "#"))) {
+			switch {
+			case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '_':
+				b.WriteRune(r)
+			case r == ' ':
+				b.WriteRune('-')
+			}
+		}
+		out = append(out, b.String())
+	}
+	return out
+}
+
+// TestV02BackingKinds: a v0.2 claim is backed only by an existing test or document heading; a CI
+// job, an unknown kind, a missing test or a missing heading is refused.
+func TestV02BackingKinds(t *testing.T) {
+	for backing, wantOK := range map[string]bool{
+		"test:docs/scan#TestV02ClaimsBacked": true,
+		"doc:docs/release-notes/scan-v0.2-performance.md#scan-v02-performance-simulated-organisation-mode": true,
+		"job:ci / claims":                                     false,
+		"test:docs/scan#TestNoSuchTest":                       false,
+		"doc:docs/release-notes/scan-v0.2.md#no-such-heading": false,
+		"doc:docs/release-notes/missing.md#scan":              false,
+		"claim:docs/scan#TestV02ClaimsBacked":                 false,
+		"test:docs/scan":                                      false,
+	} {
+		if err := v02Backing(backing); (err == nil) != wantOK {
+			t.Errorf("v02Backing(%q) = %v, want ok %v", backing, err, wantOK)
+		}
+	}
+}
+
 // testDeclared reports whether a _test.go file of dir declares func name.
-func testDeclared(t *testing.T, dir, name string) bool {
-	t.Helper()
+func testDeclared(dir, name string) bool {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return false

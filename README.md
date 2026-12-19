@@ -142,9 +142,8 @@ contacts.
 
 ## Windows support
 
-With Scan v0.2, Windows 10 22H2 and later and Windows 11 (x86_64) are tier 1 for Scan (NFR-0.3): the Scan suites
-described below run on Windows before a release, as the [Scan v0.2 release notes](docs/release-notes/scan-v0.2.md)
-state. Scan v0.1 had Windows as tier 2 (NFR-1.5). The Windows job of
+Windows 10 22H2 and later and Windows 11 (x86_64) are tier 2 for Scan (NFR-0.3, NFR-1.5); the
+[Scan v0.2 release notes](docs/release-notes/scan-v0.2.md) describe the Windows release job. The Windows job of
 `.github/workflows/platforms.yml` builds `secruna.exe`, runs the unit suite and runs one end-to-end smoke test
 (`internal/cli/windows_smoke_test.go`) on a fixture repository and on a fixture user profile found through
 `%USERPROFILE%` and `%APPDATA%`. A failure of the smoke test fails that job. The release workflow
@@ -163,8 +162,8 @@ Known gaps:
 2. Windows binaries carry no Authenticode signature in v0.1.
 3. WSL counts as Linux: inside WSL, use the Linux build of Scan. Scan has no WSL-specific discovery of the Windows
    profile under `/mnt/c/…`; to scan the Windows side, run `secruna.exe` on Windows.
-4. The Scan suites have not yet passed on a hosted Windows runner; tier 1 rests on the job definition until the
-   first such run is recorded.
+4. Windows becomes tier 1 for Scan only once the Scan suites above have passed on a hosted Windows runner; no
+   such run is recorded yet.
 5. Guard does not read the command line of the client process on Windows (the client-process session signal). A
    Claude Code or Cursor CLI run with `-p` or `--print`, or a `codex exec` run, counts as unattended on Windows only
    when another session signal says so; otherwise it is treated as interactive.

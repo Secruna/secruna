@@ -1,8 +1,8 @@
 # Comparing, merging and rendering scan results
 
 Status: pre-alpha. This page describes `secruna scan --compare` and `--fail-on-new`, `secruna report merge` and
-`secruna report --format md|pdf`. The docs test `docs/scan/examples_test.go` runs each command shown here on a
-fixture repository, in the order of the page, and checks the exit code and the output lines shown.
+`secruna report --format md|pdf`. The docs test `docs/scan/examples_test.go` runs each command of the console examples
+here on a fixture repository, in the order of the page, and checks the exit code and the output lines shown.
 
 ## Comparing with a previous result
 

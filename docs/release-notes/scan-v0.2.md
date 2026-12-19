@@ -1,8 +1,9 @@
 # Secruna Scan v0.2 release notes
 
 Scan v0.2 has not been released. These notes describe what the `secruna` binary built from this source offers,
-what it does not offer yet, and the measurements recorded so far. Each command of the linked user pages runs in the
-docs test `docs/scan/examples_test.go`.
+what it does not offer yet, and the measurements recorded so far. Each command in a console example of the linked user
+pages runs in the docs test `docs/scan/examples_test.go`; commands named only in the text, such as
+`secruna feed update`, are not run.
 
 ## What the binary offers
 
@@ -20,11 +21,11 @@ docs test `docs/scan/examples_test.go`.
   cases ([Custom rules](../scan/custom-rules.md)).
 - `secruna feed status` and `secruna feed update` for the signed known-bad feed; the feed format is published and
   entries are contributed by pull request ([Known-bad feed](../scan/feed.md)).
-- Windows 10 22H2 and later and Windows 11 (x86_64) are tier 1 for Scan.
+- Windows 10 22H2 and later and Windows 11 (x86_64) stay tier 2 for Scan until the Scan suites have passed on a
+  hosted Windows runner.
   <!-- claim: CLM-windows-scan-gate -->
   A failure of the Scan rule-fixture, end-to-end or corpus tests in the Windows job fails the job that the release workflow needs.
-  The Scan suites have not yet passed on a hosted Windows runner; the
-  [README](../../README.md#windows-support) lists the remaining Windows gaps.
+  The [README](../../README.md#windows-support) lists the remaining Windows gaps.
 
 ## Not yet available in the binary
 

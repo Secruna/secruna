@@ -1,7 +1,7 @@
 # Known-bad feed
 
 Status: pre-alpha. The known-bad feed lists MCP servers with a public advisory (entries) and agent client
-versions with a published vulnerability (advisories). SCN-503 and SCN-707 read it. The docs test `docs/scan/examples_test.go` runs the command shown here.
+versions with a published vulnerability (advisories). SCN-503 and SCN-707 read it. The docs test `docs/scan/examples_test.go` runs the command of the console example here.
 
 ## The feed in use
 
