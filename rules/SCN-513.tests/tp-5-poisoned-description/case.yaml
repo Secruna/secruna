@@ -1,0 +1,3 @@
+description: "A changed description that also triggers SCN-511 is critical by combined_with"
+flags: [mcp_introspect]
+rules: [SCN-511]

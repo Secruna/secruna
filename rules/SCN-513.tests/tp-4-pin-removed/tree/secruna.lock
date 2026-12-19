@@ -1,0 +1,17 @@
+{
+  "generated_by": "secruna 0.2.0",
+  "lock_version": 1,
+  "schema": "secruna.lock/v1",
+  "servers": [
+    {
+      "client": "claude-code",
+      "config_path": ".mcp.json",
+      "launch_id": "sl1:dvacejn0de0bb8f9g6qz5fh66h",
+      "name": "docs",
+      "pinned": true,
+      "scope": "project",
+      "transport": "stdio",
+      "package": "npm:@acme/docs-mcp@1.2.3"
+    }
+  ]
+}

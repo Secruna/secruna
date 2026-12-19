@@ -1,0 +1,18 @@
+[
+  {
+    "rule_id": "SCN-513",
+    "severity": "high",
+    "confidence": "high",
+    "scope": "project",
+    "location": { "path": ".mcp.json" },
+    "evidence": { "server": "docs", "client": "claude-code", "drift": "identity_changed", "tools": [] }
+  },
+  {
+    "rule_id": "SCN-513",
+    "severity": "high",
+    "confidence": "high",
+    "scope": "project",
+    "location": { "path": ".mcp.json" },
+    "evidence": { "server": "docs", "client": "claude-code", "drift": "pin_removed", "tools": [] }
+  }
+]

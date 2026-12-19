@@ -64,6 +64,7 @@ func BuiltinDetectors() Detectors {
 		"gitlab_secret_exposure":      GitLabSecretExposure{},
 		"gitlab_untrusted_fetch":      GitLabUntrustedFetch{},
 		"gitlab_untrusted_text":       GitLabUntrustedText{},
+		"lock_drift":                  LockDriftDetector{},
 		"mcp_shadowing":               MCPShadowing{},
 		"mcp_tool_text":               MCPToolText{},
 	}}

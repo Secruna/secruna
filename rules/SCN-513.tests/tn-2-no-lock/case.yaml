@@ -1,0 +1,2 @@
+description: "Without secruna.lock the rule is not assessed"
+expected_not_assessed: ["SCN-513: rule_skipped"]

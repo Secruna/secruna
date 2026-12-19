@@ -87,6 +87,7 @@ type DetectInput struct {
 	Config    model.Value // effective allow-lists and gha settings (Unknown when not provided)
 	Facts     model.Value // os, environment, mode, scope, client versions; no clock
 	Feed      *Feed       // the selected feed, read-only; nil unless the rule requires inputs: [feed]
+	Lock      *Lock       // the unit's secruna.lock, read-only; nil unless the rule requires inputs: [lock]
 	// ConfigChanged are the --config-changed paths (scan-engine §4.12): scan
 	// configuration files that differ between the base and the head commit.
 	ConfigChanged []string
@@ -154,6 +155,7 @@ type DetectUnit struct {
 	Config    model.Value
 	Facts     model.Value
 	Feed      *Feed
+	Lock      *Lock
 	// ConfigChanged are the --config-changed paths of a repository unit.
 	ConfigChanged []string
 }
@@ -261,6 +263,9 @@ func (x DetectorRunner) RunUnit(ctx context.Context, plans []*Plan, u DetectUnit
 		if p.Rule.Requires != nil && slices.Contains(p.Rule.Requires.Inputs, "feed") {
 			in.Feed = u.Feed
 		}
+		if p.Rule.Requires != nil && slices.Contains(p.Rule.Requires.Inputs, "lock") {
+			in.Lock = u.Lock
+		}
 		res, err := x.detect(ctx, d, p.Rule.Match.Params, in)
 		switch {
 		case err != nil && ctx.Err() != nil:
@@ -356,7 +361,7 @@ func (p *Plan) evaluateDetector(ctx context.Context, u Unit, env Env) PlanResult
 	du := DetectUnit{
 		ID: id, Nodes: model.NewIndex(u.Nodes...), UserNodes: u.UserNodes, Workspace: u.Workspace,
 		Unparsed: slices.Concat(u.Unparsed, u.UserUnparsed), Config: env.Config, Facts: env.Scan, Feed: u.Feed,
-		ConfigChanged: u.ConfigChanged,
+		Lock: u.Lock, ConfigChanged: u.ConfigChanged,
 	}
 	x := DetectorRunner{Detectors: BuiltinDetectors(), Lists: BuiltinLists()}
 	r := x.RunUnit(ctx, []*Plan{p}, du)

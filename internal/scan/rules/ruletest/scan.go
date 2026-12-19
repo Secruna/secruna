@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/secruna/secruna/internal/scan/baseline"
 	"github.com/secruna/secruna/internal/scan/discover"
 	"github.com/secruna/secruna/internal/scan/discover/gitindex"
 	"github.com/secruna/secruna/internal/scan/engine"
@@ -100,6 +101,11 @@ func scanUnits(ctx context.Context, work string, cfg caseConfig) ([]caseUnit, er
 		}
 		ru := modelUnit(ctx, rui, files, u.Root, parse.TrustEnv{Home: fixtureHome})
 		ru.ConfigChanged = cfg.ConfigChanged
+		if ru.Lock, err = caseLock(u.Root, cfg); err != nil {
+			return nil, err
+		} else if ru.Lock != nil {
+			facts.Inputs = append(facts.Inputs, "lock")
+		}
 		out = append(out, caseUnit{unit: ru, env: env, facts: facts})
 	}
 	if cfg.reads(treeHome) {
@@ -130,6 +136,25 @@ func scanUnits(ctx context.Context, work string, cfg caseConfig) ([]caseUnit, er
 		return nil, err
 	}
 	return out, nil
+}
+
+// caseLock reads the pin file secruna.lock of the unit root as the engine
+// does (baseline.ReadLock); nil when the case has none. The descriptions are
+// compared only when the case sets mcp_introspect.
+func caseLock(root string, cfg caseConfig) (*rules.Lock, error) {
+	data, err := readFile(filepath.Join(root, baseline.LockFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil //nolint:nilnil // no lock file is no lock, not an error
+	}
+	if err != nil {
+		return nil, fmt.Errorf("secruna.lock: %w", err)
+	}
+	l, err := baseline.ReadLock(data)
+	if err != nil {
+		return nil, err
+	}
+	l.SurfaceChecked = slices.Contains(cfg.Flags, "mcp_introspect")
+	return &l, nil
 }
 
 // addRecordedTools appends the mcp_tool nodes of the recorded tools/list

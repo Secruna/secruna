@@ -1,0 +1,69 @@
+# Built-in rule, detector (secruna.rule/v1): scan-rules-catalogue SCN-513, scan-engine §8.7 (detector lock_drift).
+# Co-located tests: rules/SCN-513.tests/<case>/, each with the pin file tree/secruna.lock and, for the surface
+# cases, the recorded tools/list response of the server in introspect/<server>.json.
+#
+# The detector compares the project and local MCP servers of the unit with the entries of secruna.lock, keyed by
+# (client, scope, name), by exact launch_id and hash values only. A server that is not pinned (new_server), whose
+# launch_id differs (identity_changed), that was pinned to a version and no longer is (pin_removed) or, when
+# introspection ran, whose tools differ (surface_changed, naming the tools whose tool_hash changed, was added or was
+# removed) is a finding. A lock entry without a current server only warns and is no finding. Without a lock file
+# the rule is not assessed.
+schema: secruna.rule/v1
+id: SCN-513
+version: 1
+title: MCP server changed since it was pinned
+target: mcp
+priority: should
+release: scan-0.2
+asi: [ASI04]
+tags: [mcp, supply-chain, pinning]
+confidence: high
+requires:
+  inputs: [lock]
+severity:
+  default: high
+  combined_with:
+    - rule: SCN-511
+      within: server
+      severity: critical
+      note: "The changed server's tool descriptions also contain instructions to the model."
+description:
+  checks: >-
+    The project and local MCP servers of the repository against the pins in secruna.lock: a server that is not in
+    the lock, a server whose launch identity changed, a server that was pinned to a version and no longer is and,
+    with --mcp-introspect, a server whose tool descriptions changed, with the names of the tools that changed, were
+    added or were removed. Without --mcp-introspect the tool descriptions are not compared.
+  rationale: >-
+    A server that was reviewed and pinned can change its command, its package or its tool descriptions later. A
+    changed tool description is read by the model as trusted context, so a rug pull after review can make the
+    agent read files or call tools it would not have used before.
+  false_positives: >-
+    An intended upgrade or a new server added on purpose. The fix is to review the change and re-pin.
+remediation: >-
+  Review what changed (secruna scan --verify-lock --verbose), then update the pin with secruna lock update.
+references:
+  - title: "Invariant Labs: MCP security notification, tool poisoning"
+    url: https://invariantlabs.ai/blog/mcp-security-notification
+    kind: research
+match:
+  detector: lock_drift
+report:
+  message: "MCP server {{server}} changed since it was pinned in secruna.lock ({{drift}})."
+  location: detector
+  evidence:
+    server: { from: detector, upload: true }
+    client: { from: detector, upload: true }
+    drift: { from: detector, upload: true }
+    tools: { from: detector, upload: true }
+  fingerprint:
+    discriminator: "{{server}}/{{drift}}"
+tests:
+  - { case: tp-1-description-changed, kind: true_positive, description: "One changed tool description of a pinned server is surface_changed naming the server and the tool" }
+  - { case: tp-2-new-server, kind: true_positive, description: "A server that is not in the lock is new_server" }
+  - { case: tp-3-identity-changed, kind: true_positive, description: "A server whose launch_id differs from its pin is identity_changed" }
+  - { case: tp-4-pin-removed, kind: true_positive, description: "A server pinned to a version that is now unpinned is identity_changed and pin_removed" }
+  - { case: tp-5-poisoned-description, kind: true_positive, description: "A changed description that also triggers SCN-511 is critical by combined_with" }
+  - { case: tn-1-unchanged, kind: true_negative, description: "Servers and tools that match their pins are no finding" }
+  - { case: tn-2-no-lock, kind: true_negative, description: "Without secruna.lock the rule is not assessed" }
+  - { case: tn-3-removed-server, kind: true_negative, description: "A pinned server that is no longer configured only warns and is no finding" }
+  - { case: tn-4-no-introspection, kind: true_negative, description: "Without --mcp-introspect the tool descriptions are not compared" }
