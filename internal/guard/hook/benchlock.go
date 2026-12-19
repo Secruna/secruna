@@ -118,13 +118,20 @@ func withBenchlock(on bool, stderr io.Writer, in pipelineInputs, run func(pipeli
 	in.opened = func(l holdSource) { log = l }
 	var first atomic.Pointer[FailureKind]
 	in.failed = func(k FailureKind) { first.CompareAndSwap(nil, &k) }
+	var timedOut atomic.Bool
+	in.lockTimeout = func() { timedOut.Store(true) }
 	out := run(in)
 	reported := out.kind
 	if kind := first.Load(); kind != nil {
 		reported = *kind
 	}
 	if reported != "" {
-		_ = json.NewEncoder(stderr).Encode(map[string]FailureKind{"hook_failure": reported})
+		// cause tells a record lost to lock contention apart from one lost to a write error (NFR-3.5).
+		line := map[string]string{"hook_failure": string(reported)}
+		if reported == FailureLogNotWritable && timedOut.Load() {
+			line["cause"] = "lock_timeout"
+		}
+		_ = json.NewEncoder(stderr).Encode(line)
 	}
 	var holds []time.Duration
 	if log != nil {

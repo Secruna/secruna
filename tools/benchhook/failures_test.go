@@ -46,13 +46,16 @@ func TestConcurrencySample(t *testing.T) {
 		{name: "missing telemetry", exit: 2, reason: "unknown"},
 		{name: "unknown kind", stderr: "{\"hook_failure\":\"unrecognised_kind\"}\n", bad: true},
 		{name: "malformed", stderr: "{\"hook_failure\":\n", bad: true},
+		{name: "lock timeout", stderr: "{\"lock_hold_ns\":[]}\n{\"cause\":\"lock_timeout\",\"hook_failure\":\"log_not_writable\"}\n", exit: 2, reason: "log_not_writable/lock_timeout"},
+		{name: "unknown cause", stderr: "{\"cause\":\"unrecognised_cause\",\"hook_failure\":\"log_not_writable\"}\n", bad: true},
+		{name: "cause of another kind", stderr: "{\"cause\":\"lock_timeout\",\"hook_failure\":\"policy_invalid\"}\n", bad: true},
 		{name: "duplicate", stderr: "{\"hook_failure\":\"policy_invalid\"}\n{\"hook_failure\":\"policy_invalid\"}\n", bad: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, err := concurrencySample(sample{Exit: tc.exit, Stderr: []byte(tc.stderr)})
 			var failure *hookFailure
 			if tc.bad {
-				if err == nil || errors.As(err, &failure) || strings.Contains(err.Error(), "unrecognised_kind") {
+				if err == nil || errors.As(err, &failure) || strings.Contains(err.Error(), "unrecognised_") {
 					t.Fatalf("invalid telemetry: %v", err)
 				}
 			} else if tc.reason != "" {

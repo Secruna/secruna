@@ -37,18 +37,19 @@ import (
 )
 
 type pipelineInputs struct {
-	failed    func(FailureKind) // benchmark diagnostics only; never changes the answer
-	failures  *failures         // nil: a fresh one
-	env       func(string) string
-	version   string
-	now       func() time.Time
-	newID     func() string
-	timings   *stepTimes
-	opened    func(holdSource) // set by the benchlock seam (benchlock.go)
-	tearPause time.Duration    // set by the benchlock seam (benchlock.go)
-	approvals ApprovalsFactory // nil: Control is unreachable from this process
-	extend    func(time.Duration)
-	resolving func(Request) // tests only: sees each request before it is resolved; nil in a release
+	failed      func(FailureKind) // benchmark diagnostics only; never changes the answer
+	lockTimeout func()            // benchmark diagnostics only: an append did not get events/.lock in budget
+	failures    *failures         // nil: a fresh one
+	env         func(string) string
+	version     string
+	now         func() time.Time
+	newID       func() string
+	timings     *stepTimes
+	opened      func(holdSource) // set by the benchlock seam (benchlock.go)
+	tearPause   time.Duration    // set by the benchlock seam (benchlock.go)
+	approvals   ApprovalsFactory // nil: Control is unreachable from this process
+	extend      func(time.Duration)
+	resolving   func(Request) // tests only: sees each request before it is resolved; nil in a release
 }
 
 func pipeline(inv Invocation, env func(string) string, version string, timings *stepTimes, known *failures, approvals ApprovalsFactory, watchdog func(time.Duration)) answer {
@@ -172,6 +173,9 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	appendRecord := func(ctx context.Context, rec event.Record) (err error) {
 		defer func() {
 			if err != nil && in.failed != nil {
+				if errors.Is(err, fslock.ErrTimeout) && in.lockTimeout != nil {
+					in.lockTimeout()
+				}
 				in.failed(FailureLogNotWritable)
 			}
 		}()

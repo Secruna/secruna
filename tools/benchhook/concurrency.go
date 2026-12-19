@@ -593,11 +593,12 @@ func (f *hookFailure) Unwrap() error { return f.cause }
 func concurrencySample(s sample) ([]time.Duration, error) {
 	reason := ""
 	for line := range bytes.Lines(s.Stderr) {
-		if !bytes.HasPrefix(line, []byte(`{"hook_failure":`)) {
+		if !bytes.HasPrefix(line, []byte(`{"hook_failure":`)) && !bytes.HasPrefix(line, []byte(`{"cause":`)) {
 			continue
 		}
 		var v struct {
-			Kind string `json:"hook_failure"`
+			Kind  string `json:"hook_failure"`
+			Cause string `json:"cause"`
 		}
 		if reason != "" || len(line) > 128 || json.Unmarshal(line, &v) != nil {
 			return nil, errors.New("malformed hook failure telemetry")
@@ -607,6 +608,13 @@ func concurrencySample(s sample) ([]time.Duration, error) {
 			reason = v.Kind
 		default:
 			return nil, errors.New("unknown hook failure kind")
+		}
+		switch {
+		case v.Cause == "":
+		case v.Cause == "lock_timeout" && v.Kind == "log_not_writable": // events/.lock not taken within the budget
+			reason += "/" + v.Cause
+		default:
+			return nil, errors.New("unknown hook failure cause")
 		}
 	}
 	h, err := parseHolds(s.Stderr)

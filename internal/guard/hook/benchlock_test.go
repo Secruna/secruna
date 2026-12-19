@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/secruna/secruna/internal/guard/eventlog"
+	"github.com/secruna/secruna/internal/platform/fslock"
 )
 
 // TestPipelineReleaseClock exercises the actual gate, including benchlock without testkeys.
@@ -429,5 +430,55 @@ func TestBenchlockReportsAppendFailure(t *testing.T) {
 	_, stderr, _ := runHookEnv(t, bin, home, 1, map[string]string{"SECRUNA_TEST_FAULT": "log_not_writable"})
 	if !strings.Contains(stderr, `{"hook_failure":"log_not_writable"}`) {
 		t.Fatalf("missing append failure diagnostic: %q", stderr)
+	}
+}
+
+// TestBenchlockReportsLockTimeoutCause: a hook that cannot take events/.lock within the budget
+// names the cause lock_timeout on its failure line, so the benchmark tells a record lost to lock
+// contention apart from one lost to a write error (NFR-3.5). An injected write fault names none.
+func TestBenchlockReportsLockTimeoutCause(t *testing.T) {
+	bin := pipelineBinary(t, "benchlock,testkeys")
+	home := permissiveHome(t)
+	if err := os.MkdirAll(filepath.Join(home, "events"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	held, err := fslock.Acquire(t.Context(), filepath.Join(home, "events", ".lock"), fslock.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, _ := runHookEnv(t, bin, home, 1, nil)
+	if err := held.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"cause":"lock_timeout","hook_failure":"log_not_writable"}`; !strings.Contains(stderr, want) {
+		t.Fatalf("held log lock: stderr %q, want %s", stderr, want)
+	}
+	_, stderr, _ = runHookEnv(t, bin, permissiveHome(t), 1, map[string]string{"SECRUNA_TEST_FAULT": "log_not_writable"})
+	if strings.Contains(stderr, `"cause"`) {
+		t.Fatalf("an injected write fault named a cause: %q", stderr)
+	}
+}
+
+// TestBenchlockCauseOnlyForLogFailure: the seam attaches lock_timeout only when the reported kind
+// is log_not_writable; a lock timeout behind another reported kind names no cause.
+func TestBenchlockCauseOnlyForLogFailure(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		kind FailureKind
+		want string
+	}{
+		{FailureLogNotWritable, `{"cause":"lock_timeout","hook_failure":"log_not_writable"}`},
+		{FailureStateUnreadable, `{"hook_failure":"state_unreadable"}`},
+	} {
+		var stderr bytes.Buffer
+		withBenchlock(true, &stderr, pipelineInputs{env: testNowEnv(""), now: realNow}, func(in pipelineInputs) answer {
+			in.lockTimeout()
+			in.failed(tc.kind)
+			return answer{}
+		})
+		if line, _, _ := strings.Cut(stderr.String(), "\n"); line != tc.want {
+			t.Errorf("%s: first line %q, want %s", tc.kind, line, tc.want)
+		}
 	}
 }
