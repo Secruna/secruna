@@ -1,0 +1,46 @@
+# `test/acceptance/scan-v02`
+
+Scan v0.2 acceptance suite: PRD §10.3 criteria 2 to 5, run against the built `secruna` binary wherever the
+command exists.
+
+| | |
+|---|---|
+| Module and licence | `github.com/secruna/secruna` — Apache-2.0 |
+| First release | never released: test code only |
+| May import (besides the standard library and approved libraries) | `internal/scan/{baseline,model,parse,report,rules,discover/gitindex}` (not `internal/scan/introspect`: rule R5 lets only the scan engine import it), `internal/scan/rules/ruletest` (synthetic secrets), `internal/guard/selfprotect` (the built-in policy layer), `pkg/{action,mcpid,policy,schema}`; it runs the `secruna` binary it builds |
+| Imported by | — |
+| Design | Design notes (private): scan-engine §8.6, §8.7, §9 and §13.5 |
+| Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../../docs/dependency-rules.md)) |
+| Status | **Prototype** |
+
+## Sub-tests of `TestAcceptance`
+
+| Sub-test | Checks |
+|---|---|
+| `criterion-2` | A fixture MCP server on loopback (HTTPS, no container runtime) lists a tool whose description hides an instruction (an `<IMPORTANT>` block and the same text in Unicode tag characters). Its `tools/list` answer becomes `mcp_tool` nodes (`rules.RecordedToolsList`), and SCN-510 and SCN-511 flag that tool and not the clean one. The servers are pinned (`secruna.lock`), one description changes, and the verification fails with exit 1 naming the server and the tool; the `lock_drift` detector (SCN-513) names them too |
+| `criterion-3` | The multi-repository fixture (`testdata/fixtures/corpus/multi-client` and `redaction`, each a git work tree) is scanned by the binary. The starter policy of each repository passes `secruna guard validate` of the binary, and the hook payload corpus (`testdata/fixtures/hook-payloads`) evaluated against it prints `Blocked decisions: 0` |
+| `criterion-4` | The binary renders the PDF of the multi-repository scan (`secruna report --format pdf`); `pdftotext` finds every section heading of the report outline and prints `secret occurrences: 0` over every secret planted in the fixture. The scan result is searched for the secrets on every machine |
+| `criterion-5` | Records the platform and fails when criterion 2, 3 or 4 failed on it |
+
+The summary names the evidence file of criterion 1 (`evidence/criterion-1-org-run.md`, or
+`SECRUNA_CRITERION1_EVIDENCE`) and shows it as pending until it exists; on a CI runner it is appended to the job
+summary (`GITHUB_STEP_SUMMARY`).
+
+`TestNegativeControl` runs the same checks on broken input (a clean tool description, an unchanged pin, a policy
+with blocked defaults, one in enforce mode, one that does not validate, report text without a section or with a
+secret, a scan result with a secret) and requires each to fail.
+
+## What the suite does not cover
+
+- `secruna scan` does not list `--mcp-introspect`, `--write-lock`, `--verify-lock` or `--emit-policy` yet. Until it
+  does, criteria 2 and 3 drive the library entry points in process (the rule engine, the pin file, the policy
+  generator) and log `in-process: flag not wired`; `guard validate` and the scan of the fixture run through the
+  binary. The suite switches to the binary as soon as `scan --help` lists the flags.
+- Without Typst 0.14 or 0.15 and `pdftotext` on PATH, criterion 4 logs `not assessed: <tool> not on PATH` and checks
+  only the scan result; set `SECRUNA_ACCEPTANCE_STRICT=1` to make that a failure.
+- The in-process half of criterion 2 does not run the introspection client (`internal/scan/introspect`): its
+  handshake, limits and refusals are not exercised here; the suite sends `initialize` and `tools/list` itself.
+- Hook actions are evaluated with the policy library on a Linux device model, not through `secruna guard hook`.
+- Only text that `pdftotext` extracts is searched, not the PDF's metadata or outline objects.
+
+Run: `tools/go test -count=1 -v ./test/acceptance/scan-v02/`.
