@@ -1,0 +1,18 @@
+[
+  {
+    "rule_id": "SCN-631",
+    "severity": "critical",
+    "confidence": "low",
+    "scope": "project",
+    "location": {"path": "azure-pipelines.yml", "start_line": 5},
+    "evidence": {"file": "azure-pipelines.yml", "job": "review", "agent": "claude", "pr_trigger": "absent", "webhooks": [], "variable_groups": [], "env_secrets": [], "token_to_agent": true, "repository_host": "not_assessed", "fork_settings": "not_assessed", "branch_policy": "not_assessed", "webhook_sender": "not_assessed"}
+  },
+  {
+    "rule_id": "SCN-637",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {"path": "azure-pipelines.yml", "start_line": 5},
+    "evidence": {"file": "azure-pipelines.yml", "job": "review", "step": 0, "via": "env", "token_grants": "not_assessed", "job_authorisation_scope": "not_assessed"}
+  }
+]

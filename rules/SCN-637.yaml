@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-637
-version: 1
+version: 2
 title: Job access token handed to the agent
 target: azure-pipelines
 priority: should
@@ -12,6 +12,10 @@ tags: [azure-pipelines]
 confidence: low
 severity:
   default: medium
+  # Grouped by file: Azure nodes carry no workflow identity and the implicit
+  # root job has no id, so a job group would have an empty key and never match.
+  combined_with:
+    - {rule: SCN-631, within: file, severity: high}
 requires:
   inputs: [local_filesystem]
 description:
@@ -51,3 +55,4 @@ tests:
   - {case: tp-1-env, kind: true_positive, description: "token mapped into the agent step env"}
   - {case: tp-2-macro, kind: true_positive, description: "token macro in the agent script"}
   - {case: tp-3-checkout, kind: true_positive, description: "persisted checkout before the agent step"}
+  - {case: tp-4-combined-631, kind: true_positive, description: "SCN-631 in the same pipeline file raises the finding to high"}
