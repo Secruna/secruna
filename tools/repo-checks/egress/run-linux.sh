@@ -49,13 +49,13 @@ grep -F 'secruna guard hook --client' .cache/hookleak.log
 grep -F '192.0.2.53' .cache/hookleak.log
 
 echo 'egress: missing command negative control'
-sed '/| `secruna` | `secruna scan` |/d' PRIVACY.md > .cache/privacy-missing.md
+sed '/| `secruna` | `secruna rules show` |/d' PRIVACY.md > .cache/privacy-missing.md
 if sudo .cache/bin/repo-checks egress -binary .cache/bin/secruna -privacy .cache/privacy-missing.md > .cache/missing.log 2>&1; then
   echo 'missing privacy row was not detected'
   exit 1
 fi
 cat .cache/missing.log
-grep -F 'command not documented: scan' .cache/missing.log
+grep -F 'command not documented: rules show' .cache/missing.log
 
 echo 'egress: host network negative control'
 if sudo .cache/bin/repo-checks egress -inside -binary .cache/bin/secruna -privacy PRIVACY.md > .cache/host.log 2>&1; then

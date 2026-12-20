@@ -613,13 +613,13 @@ jobs:
           grep -F '192.0.2.53' .cache/hookleak.log
       - name: A deleted privacy command row must fail
         run: |
-          sed '/| `secruna` | `secruna scan` |/d' PRIVACY.md > .cache/privacy-missing.md
+          sed '/| `secruna` | `secruna rules show` |/d' PRIVACY.md > .cache/privacy-missing.md
           if sudo .cache/bin/repo-checks egress -binary .cache/bin/secruna -privacy .cache/privacy-missing.md > .cache/missing.log 2>&1; then
             echo 'missing privacy row was not detected'
             exit 1
           fi
           cat .cache/missing.log
-          grep -F 'command not documented: scan' .cache/missing.log
+          grep -F 'command not documented: rules show' .cache/missing.log
       - name: The inner worker must refuse the runner's host network
         run: |
           if sudo .cache/bin/repo-checks egress -inside -binary .cache/bin/secruna -privacy PRIVACY.md > .cache/host.log 2>&1; then

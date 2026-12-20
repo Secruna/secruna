@@ -9,7 +9,7 @@
 #
 #   tools/repo-checks/bench/run.sh ci|m1|negctl [DIR [BASELINE]]
 #
-# DIR      fixtures and output (default .cache/bench)
+# DIR      fixtures and output (default $TMPDIR/secruna-bench); never inside the work tree
 # BASELINE the stored baseline (default bench/scan-GOOS-GOARCH.txt)
 #
 # negctl is the gate's negative control on this machine's own measurement,
@@ -26,9 +26,19 @@ ci | m1 | negctl) profile=$1 ;;
 	;;
 esac
 
-dir=${2:-.cache/bench}
-baseline=${3:-bench/scan-$(tools/go env GOOS)-$(tools/go env GOARCH).txt}
+dir=${2:-${TMPDIR:-/tmp}/secruna-bench}
 mkdir -p "$dir"
+# go test runs each package in its own directory, so every path handed to go is absolute. Fixtures
+# inside the work tree would enter the copy of the tree that the structure check makes for its
+# generated-files rule (bench-10k holds its own .git), so a directory inside the tree is refused.
+dir=$(cd "$dir" && pwd -P)
+case "$dir/" in
+"$(pwd -P)/"*)
+	echo "bench-scan: the fixture directory lies inside the work tree; choose one outside it" >&2
+	exit 2
+	;;
+esac
+baseline=${3:-bench/scan-$(tools/go env GOOS)-$(tools/go env GOARCH).txt}
 
 # fixture NAME GENERATOR: generate NAME into a scratch directory and move it into place only when
 # the generator succeeded, so an interrupted run leaves no partial tree that a later run would measure.

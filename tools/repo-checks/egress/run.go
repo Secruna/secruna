@@ -332,21 +332,8 @@ func suite(ctx context.Context, binary, privacy string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	rows, err := parsePrivacy(text)
+	rows, err := checkPrivacy(text)
 	if err != nil {
-		return err
-	}
-	if err := documented(rows, otherInvocations); err != nil {
-		return err
-	}
-	if err := documented(rows, hookRow); err != nil {
-		return err
-	}
-	dests, err := parseControlDestinations(text)
-	if err != nil {
-		return err
-	}
-	if err := coverControl(rows, dests); err != nil {
 		return err
 	}
 	dir, err := os.MkdirTemp("", "secruna-egress-")
@@ -368,8 +355,8 @@ func suite(ctx context.Context, binary, privacy string, out io.Writer) error {
 	}
 	slices.Sort(keys)
 	for _, key := range keys {
-		if len(rows[key]) != 0 && key != "feed update" && key != "login" && key != "logout" {
-			return fmt.Errorf("unexpected network command: %s", key)
+		if err := networkRow(key, rows[key]); err != nil {
+			return err
 		}
 		if key == hookRow {
 			continue // the corpus run below
@@ -393,6 +380,39 @@ func suite(ctx context.Context, binary, privacy string, out io.Writer) error {
 		}
 	}
 	return d.hookCorpus(ctx, hookCorpusDir, hookPolicyDir)
+}
+
+// checkPrivacy reads the host table and the Control destinations of
+// PRIVACY.md in the order the suite needs them, before anything is traced.
+func checkPrivacy(text string) (map[string][]string, error) {
+	rows, err := parsePrivacy(text)
+	if err != nil {
+		return nil, err
+	}
+	if err := documented(rows, otherInvocations); err != nil {
+		return nil, err
+	}
+	if err := documented(rows, hookRow); err != nil {
+		return nil, err
+	}
+	dests, err := parseControlDestinations(text)
+	if err != nil {
+		return nil, err
+	}
+	if err := coverControl(rows, dests); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// networkRow refuses a destination on any host-table row except feed update
+// and the three commands that parsePrivacy admits for the configured Control
+// origin (login, logout, sync).
+func networkRow(key string, hosts []string) error {
+	if len(hosts) != 0 && !slices.Contains([]string{"feed update", "login", "logout", "sync"}, key) {
+		return fmt.Errorf("unexpected network command: %s", key)
+	}
+	return nil
 }
 
 func (d driver) discover(ctx context.Context, rows map[string][]string, path []string, depth int) error {

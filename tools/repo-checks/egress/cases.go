@@ -196,7 +196,9 @@ func cases(command string) ([]invocation, error) {
 		// TestControlRequestRecording records the fetches of an enrolled device.
 		return []invocation{{args: []string{"sync", "--reason", "timer"}, code: 1, await: "secruna sync: controlclient: state unavailable"}}, nil
 	case "feed update":
-		return []invocation{{args: []string{"feed", "update"}, code: 2}}, nil
+		// Behind the refusing proxy the update is refused: exit 1, as the CLI
+		// exits for any refused update (a downgrade or a refused redirect too).
+		return []invocation{{args: []string{"feed", "update"}, code: 1}}, nil
 	case "rules show":
 		return []invocation{{args: []string{"rules", "show", "SCN-101"}, code: 0}}, nil
 	case "rules test":

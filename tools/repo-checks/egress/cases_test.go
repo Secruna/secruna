@@ -238,7 +238,7 @@ func egressSteps() [][]string {
 		{"sudo unshare --net .cache/bin/repo-checks egress -binary .cache/bin/secruna -privacy PRIVACY.md > .cache/egress-offline.log", ".cache/bin/repo-checks egress -privacy PRIVACY.md -verify-log .cache/egress-offline.log"},
 		{"sudo .cache/bin/repo-checks egress -binary .cache/bin/secruna-egressleak", "exit 1", "grep -F 'secruna scan' .cache/leak.log", "grep -F '192.0.2.53' .cache/leak.log"},
 		{"sudo .cache/bin/repo-checks egress -binary .cache/bin/secruna-hookleak", "exit 1", "grep -F 'secruna guard hook --client' .cache/hookleak.log", "grep -F '192.0.2.53' .cache/hookleak.log"},
-		{"sed '/| `secruna` | `secruna scan` |/d' PRIVACY.md", "exit 1", "grep -F 'command not documented: scan' .cache/missing.log"},
+		{"sed '/| `secruna` | `secruna rules show` |/d' PRIVACY.md", "exit 1", "grep -F 'command not documented: rules show' .cache/missing.log"},
 		{"sudo .cache/bin/repo-checks egress -inside -binary .cache/bin/secruna -privacy PRIVACY.md", "exit 1", "grep -F 'namespace must contain only active loopback' .cache/host.log"},
 	}
 }

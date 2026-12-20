@@ -278,7 +278,9 @@ func checkTrace(trace, proxy string) error {
 			ended = true
 			continue
 		}
-		if strings.HasPrefix(line, "--- SIG") {
+		// strace 6.1 and 6.8 write this exact line for a thread that exits while
+		// it enters a system call strace cannot name; it carries no address.
+		if strings.HasPrefix(line, "--- SIG") || line == "???( <unfinished ...>" {
 			continue
 		}
 		if strings.HasPrefix(line, "<... connect resumed>") && pending[pid] && strings.Contains(line, ") = ") {

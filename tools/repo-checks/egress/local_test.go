@@ -73,7 +73,7 @@ func TestEgressLocalRunner(t *testing.T) {
 		"grep -F 'secruna scan'",
 		"grep -F '192.0.2.53'",
 		"grep -F 'secruna guard hook --client'",
-		"grep -F 'command not documented: scan'",
+		"grep -F 'command not documented: rules show'",
 		"grep -F 'namespace must contain only active loopback'",
 	} {
 		broken := strings.Replace(string(script), command, "true # disabled", 1)

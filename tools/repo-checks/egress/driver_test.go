@@ -87,14 +87,14 @@ func TestFeedDriver(t *testing.T) {
 					return recordingProxy{address: "127.0.0.1:1234", hosts: func() []string { return tc.hosts }, close: func() { closed = true }}, nil
 				},
 				traceCommand: func(_ context.Context, args []string, expected int, proxy string) (string, error) {
-					if strings.Join(args, " ") != "feed update" || expected != 2 || proxy != "127.0.0.1:1234" {
+					if strings.Join(args, " ") != "feed update" || expected != 1 || proxy != "127.0.0.1:1234" {
 						t.Fatal("incorrect proxy invocation")
 					}
 					traced = true
 					return tc.output, tc.traceErr
 				},
 			}
-			err := d.feed(context.Background(), invocation{args: []string{"feed", "update"}, code: 2}, []string{"example.com"})
+			err := d.feed(context.Background(), invocation{args: []string{"feed", "update"}, code: 1}, []string{"example.com"})
 			if !traced || !closed {
 				t.Fatal("feed did not execute trace and close proxy")
 			}

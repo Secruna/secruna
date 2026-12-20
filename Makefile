@@ -229,6 +229,10 @@ RELEASE_DOCKERFILES := integrations/docker/secruna.Dockerfile integrations/ci/Do
 RELEASE_FILES := LICENSE NOTICE THIRD_PARTY_NOTICES
 # SNAPSHOT_SKIP=docker explicitly requests archives only; images are otherwise mandatory.
 SNAPSHOT_SKIP ?=
+# The images build on a docker-container buildx builder: BUILDX_BUILDER when set, else this one, created when
+# absent. Docker 29 with the containerd image store refuses rewrite-timestamp on its default (docker driver)
+# builder: "exporter option rewrite-timestamp conflicts with unpack".
+SNAPSHOT_BUILDER ?= secruna-snapshot
 # The git of the snapshot checks (tools/snapshot_feed_test.py replaces it with a stand-in).
 GIT ?= git
 SHA256 := $(shell command -v sha256sum >/dev/null 2>&1 && echo sha256sum || echo shasum -a 256)
@@ -241,6 +245,14 @@ snapshot: ## GoReleaser snapshot: 5 archives, checksums.txt, both images; checks
 	@skip="$(SNAPSHOT_SKIP)"; \
 		case "$$skip" in ''|docker) ;; *) echo "snapshot: SNAPSHOT_SKIP must be empty or docker"; exit 2 ;; esac; \
 		if [ "$$skip" != docker ]; then $(MAKE) -s snapshot-base-pins || exit $$?; fi; \
+		if [ "$$skip" != docker ]; then builder=$${BUILDX_BUILDER:-$(SNAPSHOT_BUILDER)}; \
+			driver=$$($(DOCKER) buildx inspect "$$builder" 2>/dev/null | awk '$$1 == "Driver:" { print $$2; exit }'); \
+			if [ -z "$$driver" ] && [ -z "$${BUILDX_BUILDER:-}" ]; then \
+				$(DOCKER) buildx create --name "$$builder" --driver docker-container >/dev/null && driver=docker-container; fi; \
+			[ "$$driver" = docker-container ] || \
+				{ echo "snapshot: buildx builder $$builder: driver '$$driver', want docker-container"; exit 2; }; \
+			BUILDX_BUILDER=$$builder; export BUILDX_BUILDER; \
+			echo "== snapshot: buildx builder $$builder (docker-container)"; fi; \
 		echo "== snapshot: goreleaser release --snapshot --clean$${skip:+ --skip=$$skip}"; \
 		"$(BIN)/goreleaser" release --snapshot --clean $${skip:+--skip=$$skip}
 	@$(MAKE) snapshot-binaries
@@ -715,7 +727,8 @@ check: lint type test test-azure scan-core scan-conformance build generated deps
 
 # The measurement of the CI job bench-scan (.github/workflows/bench.yml) with the M1 budgets of
 # the scan engine (design notes, private); it fails without bench/scan-GOOS-GOARCH.txt (bench/README.md).
-BENCH_DIR ?= .cache/bench
+# Empty: run.sh uses $TMPDIR/secruna-bench, outside the work tree (it refuses a directory inside it).
+BENCH_DIR ?=
 bench: ## scan benchmark: bench-10k, bench-user, --version, per-stage times (M1 budgets); BENCH_DIR, BENCH_BASELINE
 	@tools/repo-checks/bench/run.sh m1 "$(BENCH_DIR)" $(BENCH_BASELINE)
 

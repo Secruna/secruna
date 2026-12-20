@@ -6,6 +6,7 @@
 
 import hashlib
 import io
+import os
 from pathlib import Path
 import platform
 import subprocess
@@ -284,6 +285,49 @@ class SnapshotFeedTest(unittest.TestCase):
         (self.root / ".goreleaser.yaml").unlink()
         result = self.run_make("snapshot-base-pins")
         self.assertNotEqual(result.returncode, 0, result.stdout)
+
+    def run_images(self, docker, builder=None):
+        """make snapshot with images: a stand-in docker and a goreleaser that prints the builder it inherits."""
+        self.write("docker", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$(dirname \"$0\")/docker.log\"\n" + docker,
+                   executable=True)
+        self.write("bin/goreleaser", '#!/bin/sh\necho "BUILD_STARTED builder=${BUILDX_BUILDER:-}"\nexit 97\n',
+                   executable=True)
+        (self.root / "docker.log").unlink(missing_ok=True)
+        env = {k: v for k, v in os.environ.items() if k != "BUILDX_BUILDER"}
+        if builder is not None:
+            env["BUILDX_BUILDER"] = builder
+        result = subprocess.run(
+            ["make", "snapshot", "PINS=true", f"DOCKER={self.root / 'docker'}",
+             f"GO={self.root / 'go'}", f"GIT={self.root / 'git'}", "VERSION=fixture", "COMMIT=fixture", "DATE=2026-12-01"],
+            cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30,
+            check=False,
+        )
+        log = self.root / "docker.log"
+        return result, log.read_text() if log.exists() else ""
+
+    def test_images_build_on_a_docker_container_builder(self):
+        # Docker 29 with the containerd image store refuses rewrite-timestamp on its default builder
+        # ("exporter option rewrite-timestamp conflicts with unpack"); a docker-container builder accepts it.
+        absent = 'case "$*" in "buildx inspect"*) exit 1 ;; esac\nexit 0\n'
+        result, calls = self.run_images(absent)
+        self.assertIn("BUILD_STARTED builder=secruna-snapshot", result.stdout)
+        self.assertIn("buildx create --name secruna-snapshot --driver docker-container", calls)
+        container = 'case "$*" in "buildx inspect"*) printf "Name: x\\nDriver:   docker-container\\n" ;; esac\n'
+        result, calls = self.run_images(container, builder="ci-builder")
+        self.assertIn("BUILD_STARTED builder=ci-builder", result.stdout)
+        self.assertNotIn("buildx create", calls)
+        # Negative controls: the default docker-driver builder, a builder that cannot be read and one that
+        # cannot be created stop the snapshot before GoReleaser runs.
+        for name, docker, builder in (
+            ("docker driver", 'case "$*" in "buildx inspect"*) printf "Driver: docker\\n" ;; esac\n', "default"),
+            ("unreadable named builder", absent, "ci-builder"),
+            ("create fails", 'case "$*" in "buildx inspect"*|"buildx create"*) exit 1 ;; esac\n', None),
+        ):
+            with self.subTest(name):
+                result, _ = self.run_images(docker, builder=builder)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertNotIn("BUILD_STARTED", result.stdout)
+                self.assertIn("snapshot: buildx builder", result.stdout)
 
     def test_unpinned_text_in_a_comment_does_not_hide_a_pinned_base(self):
         self.write("integrations/docker/secruna.Dockerfile",

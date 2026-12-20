@@ -64,6 +64,13 @@ func TestTraceNegativeControls(t *testing.T) {
 		{"unfinished proxy", "12 connect(3, {sa_family=AF_INET, sin_port=htons(1234), sin_addr=inet_addr(\"127.0.0.1\")}, 16 <unfinished ...>\n12 +++ exited with 2 +++\n", "127.0.0.1:1234", "incomplete trace"},
 		{"truncated", "12 connect(3, <unfinished ...>\n", "", "unparsed address"},
 		{"unknown", "unrecognised\n12 +++ exited with 0 +++\n", "", "unparsed trace"},
+		// strace 6.1 and 6.8 print this line, two spaces after the pid, for a
+		// thread that exits while it enters a system call strace cannot name.
+		{"undecoded unfinished", "12  ???( <unfinished ...>\n12 +++ exited with 0 +++\n", "", ""},
+		{"undecoded unfinished, other thread", "12 connect(3, {sa_family=AF_UNIX, sun_path=\"/x\"}, 110) = 0\n13  ???( <unfinished ...>\n12 +++ exited with 0 +++\n", "", "AF_UNIX"},
+		{"undecoded with arguments", "12  ???(3, 4) = 0\n12 +++ exited with 0 +++\n", "", "unparsed trace"},
+		{"undecoded completed", "12  ???() = 0\n12 +++ exited with 0 +++\n", "", "unparsed trace"},
+		{"undecoded without exit", "12  ???( <unfinished ...>\n", "", "incomplete trace"},
 		{"bomb", strings.Repeat("x", inputLimit+1), "", "trace limit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
