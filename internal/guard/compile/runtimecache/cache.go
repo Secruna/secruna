@@ -10,10 +10,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/secruna/secruna/internal/platform/fslock"
+	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/policy"
 )
 
@@ -92,7 +94,7 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 		entry := warm.Entries[len(warm.Entries)-1]
 		if entry.InputsDigest == in.digest && entry.matchesHeld(warmRef) && warm.LastGood[key] == entry.PolicyHash &&
 			warm.Contexts[key] == refOf(repo) {
-			if compiled, err := c.loadPolicy(ctx, entry); err == nil {
+			if compiled, err := c.loadPolicy(ctx, entry); err == nil && c.guardCurrent(compiled) {
 				compiled.InputsDigest = in.digest
 				result.Policy, result.Hit = compiled, true
 				return result, nil
@@ -141,6 +143,9 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 		if err != nil {
 			result.FailureKind = "compiled_cache_corrupt"
 			break
+		}
+		if !c.guardCurrent(compiled) { // compiled for another protected set: a miss
+			continue
 		}
 		if contextChanged || i != len(idx.Entries)-1 || idx.LastGood[key] != entry.PolicyHash {
 			idx.Entries = append(append(idx.Entries[:i:i], idx.Entries[i+1:]...), entry)
@@ -252,6 +257,13 @@ func (c *Cache) LastGood(ctx context.Context, repo Repository) (*policy.Compiled
 		}
 	}
 	return nil, ErrCache
+}
+
+// guardCurrent reports whether a cached policy embeds the scope guard of the built-in layer.
+// The built-in layer is not an input of the inputs digest, so an entry compiled before the
+// protected set was embedded, or for another set, matches the digest and is compiled again.
+func (c *Cache) guardCurrent(compiled *policy.Compiled) bool {
+	return slices.Equal(compiled.Scopes[action.ScopeGuard], c.Builtin.Scopes[action.ScopeGuard])
 }
 
 func (c *Cache) policyPath(hash string) string {

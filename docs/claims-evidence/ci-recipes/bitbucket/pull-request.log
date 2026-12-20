@@ -1,0 +1,165 @@
++ umask 000
+
++ export GIT_LFS_SKIP_SMUDGE=1
+
++ retry 6 git clone --branch='add-agent-hook' https://x-token-auth:$REPOSITORY_OAUTH_ACCESS_TOKEN@${BITBUCKET_GIT_HTTP_BACKEND_HOST:-bitbucket.org}/$BITBUCKET_REPO_FULL_NAME.git $BUILD_DIR
+Cloning into '/opt/atlassian/pipelines/agent/build'...
+
++ git reset --hard 773fc7b3085ab4fa7501ef2946f54bfb900474a4
+HEAD is now at 773fc7b Print the rule ids of the report after the scan step
+
++ git config user.name bitbucket-pipelines
+
++ git config user.email commits-noreply@bitbucket.org
+
++ git config push.default current
+
++ CONFLICT_EXIT_CODE=3
+
++ git merge ca203f8de00d --no-edit || exit $CONFLICT_EXIT_CODE
+Merge made by the 'ort' strategy.
+
++ git config http.${BITBUCKET_GIT_HTTP_ORIGIN}.proxy http://localhost:29418/
+
++ git remote set-url origin http://bitbucket.org/$BITBUCKET_REPO_FULL_NAME
+
++ git reflog expire --expire=all --all
+
++ echo ".bitbucket/pipelines/generated" >> .git/info/exclude
+
++ chmod 777 $BUILD_DIR
+
+
+Default variables:
+    BITBUCKET_BRANCH
+    BITBUCKET_BUILD_NUMBER
+    BITBUCKET_CLONE_DIR
+    BITBUCKET_COMMIT
+    BITBUCKET_GIT_HTTP_ORIGIN
+    BITBUCKET_GIT_SSH_ORIGIN
+    BITBUCKET_PACKAGES_TOKEN
+    BITBUCKET_PACKAGES_USERNAME
+    BITBUCKET_PIPELINES_VARIABLES_PATH
+    BITBUCKET_PIPELINE_UUID
+    BITBUCKET_PROJECT_KEY
+    BITBUCKET_PROJECT_UUID
+    BITBUCKET_PR_DESTINATION_BRANCH
+    BITBUCKET_PR_DESTINATION_COMMIT
+    BITBUCKET_PR_ID
+    BITBUCKET_REPO_FULL_NAME
+    BITBUCKET_REPO_IS_PRIVATE
+    BITBUCKET_REPO_OWNER
+    BITBUCKET_REPO_OWNER_UUID
+    BITBUCKET_REPO_SLUG
+    BITBUCKET_REPO_UUID
+    BITBUCKET_SSH_KEY_FILE
+    BITBUCKET_STEP_OIDC_TOKEN
+    BITBUCKET_STEP_RUN_NUMBER
+    BITBUCKET_STEP_TRIGGERER_UUID
+    BITBUCKET_STEP_UUID
+    BITBUCKET_TEST_METADATA_FILE_PATH
+    BITBUCKET_WORKSPACE
+    BITBUCKET_WORKSPACE_UUID
+    CI
+    DOCKER_HOST
+
+Images used:
+    build : ghcr.io/secruna/secruna-ci@sha256:3fea27580bf1bb75523a944e6aa4a3924eeda14ec0a36bb54e96ac10d293663d
+
+Runtime:
+    cloud:
+        version: 2
+        platform: linux
+        arch: x86
+
++ set -eu
+# The image runs as a non-root user; the clone belongs to the build agent, so git refuses it
+# as dubious ownership. Trust the clone directory for this script only.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$BITBUCKET_CLONE_DIR"
+mkdir -p secruna-reports
+work=$(mktemp -d "${TMPDIR:-/tmp}/secruna.XXXXXX")
+trap 'rm -rf "$work"' 0
+set --
+if [ "${BITBUCKET_PR_ID+x}" = x ]; then
+  base=${BITBUCKET_PR_DESTINATION_COMMIT:-}
+  branch=${BITBUCKET_PR_DESTINATION_BRANCH:-}
+  case "$base" in *[!0-9a-f]*|'') echo 'Bitbucket: invalid PR destination commit' >&2; exit 2;; esac
+  case "$branch" in -*|'') echo 'Bitbucket: invalid PR destination branch' >&2; exit 2;; esac
+  git check-ref-format "refs/heads/$branch" >/dev/null || exit 2
+  git fetch --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch" || exit 2
+  base=$(git rev-parse --verify -q "$base^{commit}") ||
+    { echo 'Bitbucket: PR destination commit not found' >&2; exit 2; }
+  git merge-base --is-ancestor "$base" "refs/remotes/origin/$branch" ||
+    { echo 'Bitbucket: PR destination commit is not on the destination branch' >&2; exit 2; }
+  secruna-pr-base "$base" "$work/base" .secruna/baseline.json || exit 2
+  set -- --pr-base-dir "$work/base"
+fi
+secruna scan . --scope repo "$@" --output md=secruna-reports/scan.md \
+  --output json=secruna-reports/scan.json --output sarif=secruna-reports/scan.sarif
+
++ echo "scan exit $BITBUCKET_EXIT_CODE"
+scan exit 1
+
++ [ -f secruna-reports/scan.json ] && grep -oE 'SCN-[0-9]+' secruna-reports/scan.json | sort | uniq -c || true
+      5 SCN-101
+      2 SCN-102
+      2 SCN-103
+      2 SCN-104
+      1 SCN-105
+      1 SCN-106
+      1 SCN-107
+      2 SCN-108
+      1 SCN-109
+      1 SCN-201
+      1 SCN-202
+      1 SCN-203
+      1 SCN-301
+      1 SCN-302
+      1 SCN-303
+      3 SCN-304
+      2 SCN-401
+      1 SCN-402
+      2 SCN-403
+      1 SCN-404
+      1 SCN-501
+      1 SCN-502
+      1 SCN-503
+      1 SCN-504
+      1 SCN-505
+      1 SCN-506
+      5 SCN-507
+      2 SCN-508
+      1 SCN-509
+      2 SCN-601
+      2 SCN-602
+      1 SCN-603
+      1 SCN-604
+      1 SCN-605
+      1 SCN-606
+      1 SCN-607
+      1 SCN-608
+      1 SCN-609
+      4 SCN-701
+      1 SCN-702
+      2 SCN-703
+      4 SCN-704
+      3 SCN-705
+      1 SCN-706
+      3 SCN-707
+      3 SCN-710
+
+Searching for test report files using patterns [**failsafe-reports/**.xml, **TestResults/**.xml, **test-reports/**.xml, **test-results/**.xml, **surefire-reports/**.xml] down to a depth of 8
+Ignoring patterns during search [**.git/**]
+Finished scanning for test reports. Found 0 test report files in 0 seconds.
+Merged test suites, total number tests is 0, with 0 failures and 0 errors in 0 seconds.
+
+Searching for files matching shared artifact "secruna-reports" patterns [secruna-reports/scan.sarif, secruna-reports/scan.md, secruna-reports/scan.json]
+Artifact patterns matched 3 files with a total size of 33.1 KiB
+Compressed files matching shared artifact "secruna-reports" patterns to 5.9 KiB in 0 seconds
+Uploading artifact of 5.9 KiB
+Successfully uploaded artifact in 0 seconds
+
+Uploading step metrics of 969 B.
+Successfully uploaded step metrics in 0 seconds.
+
+

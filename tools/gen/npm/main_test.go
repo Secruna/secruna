@@ -250,8 +250,8 @@ func TestGenerateStampsVersionsAndCopiesBinaries(t *testing.T) {
 
 	// The MCP Registry accepts an npm package only when its package.json
 	// names the registry entry.
-	if main.MCPName != "io.github.secruna/secruna" {
-		t.Errorf("cli mcpName = %q, want io.github.secruna/secruna", main.MCPName)
+	if main.MCPName != "io.github.Secruna/secruna" {
+		t.Errorf("cli mcpName = %q, want io.github.Secruna/secruna", main.MCPName)
 	}
 
 	if diff := cmp.Diff(wantOptional, main.Optional); diff != "" {

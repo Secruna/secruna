@@ -9,7 +9,7 @@ the Markdown report to the job summary and, when asked, uploads the SARIF file t
 | Licence | Apache-2.0 |
 | First release | Scan v0.1 (S1) |
 | Design | Design notes (private): scan-engine §10, github-actions notes |
-| Status | Released with `secruna` from v0.1.1 on: secruna 0.X.Y is the action tag v1.X.Y, and `v1` follows the latest |
+| Status | Released with `secruna` from v0.1.1 on. From 0.1.5 the action tag is the release version: secruna 0.X.Y is the action tag v0.X.Y, and `v0` follows the latest. Tags v1.1.1 to v1.1.5 of the earlier scheme stay and are not moved |
 
 ## Permissions
 
@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@<full commit SHA> # vX.Y.Z
         with:
           persist-credentials: false
-      - uses: secruna/scan-action@<full commit SHA> # v1.1.5
+      - uses: secruna/scan-action@<full commit SHA> # v0.1.6
         with:
           fail-on: high
           upload-sarif: true
@@ -53,7 +53,7 @@ jobs:
 | `baseline` | empty | Baseline file (`--baseline`) |
 | `upload-sarif` | `false` | `true` uploads the SARIF file with `github/codeql-action/upload-sarif`; needs `format` to include `sarif` |
 | `sarif-category` | `secruna-scan` | Category of the upload and prefix of `automationDetails.id` |
-| `version` | `0.1.5` | Secruna release; it must be listed in the action's `checksums.txt` |
+| `version` | `0.1.6` | Secruna release; it must be listed in the action's `checksums.txt` |
 | `args` | empty | Extra arguments for `secruna scan`, for example `--skip-rule SCN-704` |
 
 Every input reaches the scripts as an environment variable. `path` and `args` are split into words at blanks,

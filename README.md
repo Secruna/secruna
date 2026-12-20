@@ -36,7 +36,7 @@ installation and scan take 300 seconds or more; it has not yet run on a hosted r
 
 <!-- quick-start:begin -->
 ```sh
-VERSION=0.1.5
+VERSION=0.1.6
 curl -fsSLO https://github.com/secruna/secruna/releases/download/v${VERSION}/install-ci.sh
 sh install-ci.sh
 ./.secruna/bin/secruna version
@@ -164,12 +164,9 @@ Known gaps:
    profile under `/mnt/c/…`; to scan the Windows side, run `secruna.exe` on Windows.
 4. Windows becomes tier 1 for Scan only once the Scan suites above have passed on a hosted Windows runner; no
    such run is recorded yet.
-5. Guard does not read the command line of the client process on Windows (the client-process session signal). A
-   Claude Code or Cursor CLI run with `-p` or `--print`, or a `codex exec` run, counts as unattended on Windows only
-   when another session signal says so; otherwise it is treated as interactive.
-6. PowerShell profiles (`Documents\PowerShell\…`) are not read, so the shell-profile rule SCN-702 never fires on a
+5. PowerShell profiles (`Documents\PowerShell\…`) are not read, so the shell-profile rule SCN-702 never fires on a
    Windows user profile.
-7. The machine-wide Windows locations (`C:\Program Files\…`, `C:\ProgramData\…`) are tested only through a
+6. The machine-wide Windows locations (`C:\Program Files\…`, `C:\ProgramData\…`) are tested only through a
    simulated Windows file system, not on a Windows runner.
 
 Unit tests that fail on Windows. The first complete Windows run (v0.1.0-rc.10,

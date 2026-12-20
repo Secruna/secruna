@@ -20,10 +20,11 @@ const (
 	azSourcePullRef, azSourceWebhook, azSourceParameter = "pull_ref", "webhook", "parameter"
 	azSourceQueue, azSourceContributor                  = "queue_variable", "contributor_variable"
 
-	detailAzureStep     = "a step of the agent job cannot be read"
-	detailAzureTask     = "a task after an untrusted fetch may run an agent"
-	detailAzureTemplate = "a git command with a template parameter cannot be judged"
-	detailAzureTriggers = "the runs that reach the job cannot be judged"
+	detailAzureStep      = "a step of the agent job cannot be read"
+	detailAzureTask      = "a task after an untrusted fetch may run an agent"
+	detailAzureTaskAgent = "a task without an inline script may run an agent"
+	detailAzureTemplate  = "a git command with a template parameter cannot be judged"
+	detailAzureTriggers  = "the runs that reach the job cannot be judged"
 
 	azTriggerPR, azTriggerManual, azTriggerResource = "PullRequest", "Manual", "ResourceTrigger"
 
@@ -249,6 +250,9 @@ func (AzureAgentExposure) Detect(ctx context.Context, in DetectInput) (DetectOut
 			if !ok {
 				s, _ := kind.Str()
 				checkout = checkout || s == "checkout"
+				if s == "task" { // a task without an inline script may still run an agent
+					out.Unassessed = append(out.Unassessed, Unassessed{Path: j.file, Reason: reasonUnsupported, Detail: detailAzureTaskAgent})
+				}
 				continue
 			}
 			agent := azureAgent(text, clis)
@@ -286,9 +290,16 @@ func azurePRTrigger(pipe model.Value) model.Value {
 	return ghaString(notAssessed)
 }
 
-// azureWebhooks is [] without a resource trigger, else not_assessed (names are not recorded).
+// azureWebhooks is [] without a resource trigger, the webhook names of the
+// resource trigger, or not_assessed when it names none (another resource fired it).
 func azureWebhooks(pipe model.Value) model.Value {
-	if slices.Contains(azureTriggerNames(ghaField(pipe, "triggers")), azTriggerResource) {
+	for _, t := range ghaField(pipe, "triggers").Items() {
+		if stringAt(t, "name") != azTriggerResource {
+			continue
+		}
+		if hooks := ghaField(t, "webhooks"); len(hooks.Items()) > 0 {
+			return hooks
+		}
 		return ghaString(notAssessed)
 	}
 	return strList(nil)
@@ -372,7 +383,9 @@ func (a azureJob) fetch(nodes, walked []model.Node, clis []agentCLI, out *Detect
 	for _, i := range a.steps {
 		root := nodes[i].Root()
 		kind, _ := azureStepKind(nodes[i]).Str()
-		if _, ok, reason := azureScript(root); reason != "" {
+		if _, ok, reason := azureScript(root); reason != "" && len(j.fetches) > 0 {
+			j.unassessed(reason, detailAzureStep) // it may run an agent after the fetch
+		} else if reason != "" {
 			j.later(reason, detailFetchLine) // a redacted script may hold the fetch
 		} else if !ok && kind == "task" && len(j.fetches) > 0 {
 			j.unassessed(reasonUnsupported, detailAzureTask)
@@ -397,7 +410,11 @@ func (a azureJob) fetch(nodes, walked []model.Node, clis []agentCLI, out *Detect
 	checked := slices.ContainsFunc(names, func(n string) bool { return n != azTriggerPR })
 	// A member queuing the run sets parameters and queue-time variables, unless a Build.Reason condition (not judged) intervenes.
 	narrowed := strings.Contains(strings.ToLower(stringAt(a.root, "condition")), "build.reason")
-	relevant := checked
+	// A parameter or queue-time variable fetch is reachable by a queued run, so
+	// what cannot be judged after it is reported even without a checked trigger.
+	relevant := checked || slices.ContainsFunc(j.fetches, func(f untrustedFetch) bool {
+		return f.source == azSourceParameter || f.source == azSourceQueue
+	})
 	for _, h := range hits {
 		src, _ := h.Evidence["ref_source"].Str()
 		if (src == azSourceParameter || src == azSourceWebhook) && len(h.Related) > 0 && h.Related[0].Path != a.file {

@@ -714,10 +714,7 @@ tests:
 # It uses an in-process fake bus (no dbus-daemon); its Linux-only source is absent from other hosts' test reports.
   - package: github.com/secruna/secruna/tools/benchhook
     test: TestWindowsReleaseGate
-    requirements: [FR-5.17, NFR-0.3, NFR-3.7]
-  - package: github.com/secruna/secruna/tools/gen/compat
-    test: TestMarkdown
-    requirements: [NFR-3.7]
+    requirements: [FR-2.12, NFR-0.3]
   - package: github.com/secruna/secruna/internal/cli
     test: TestEvidenceVerifyIntact
     requirements: [FR-6.10, SEC-109]

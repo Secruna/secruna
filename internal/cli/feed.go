@@ -14,9 +14,30 @@ import (
 
 	"github.com/secruna/secruna/internal/scan/engine"
 	"github.com/secruna/secruna/internal/scan/feed"
+	"github.com/secruna/secruna/internal/scan/feed/embedded"
 	"github.com/secruna/secruna/internal/scan/report"
 	"github.com/secruna/secruna/pkg/schema"
+	"github.com/secruna/secruna/pkg/sign"
 )
+
+// feedInputs supplies the build's trust anchors and the update's I/O dependencies (update holds the download
+// options, such as the transport, that the command does not set itself). Tests inject these inputs without
+// replacing command or verification logic.
+type feedInputs struct {
+	keys     func() (*sign.FeedKeys, error)
+	embedded []byte
+	update   feed.UpdateOptions
+	clock    engine.Clock
+}
+
+type feedInputsKey struct{}
+
+func inputsForFeed(ctx context.Context) feedInputs {
+	if in, ok := ctx.Value(feedInputsKey{}).(feedInputs); ok {
+		return in
+	}
+	return feedInputs{keys: sign.EmbeddedFeedKeys, embedded: embedded.Feed(), clock: engine.SystemClock}
+}
 
 // secrunaHome is $SECRUNA_HOME at its default, ~/.secruna (conventions §7). The SECRUNA_HOME variable itself
 // is not read: internal/cli reads no environment (only cmd/secruna may), and cmd/secruna does not hand it in
@@ -30,12 +51,12 @@ func secrunaHome() string {
 	return filepath.Join(home, ".secruna")
 }
 
-// feedLoader selects the feed of a run from $SECRUNA_HOME and the scan date; feed.Load is the one of the build.
+// feedLoader selects the feed of a run from $SECRUNA_HOME and the scan date; persisted root-signed keys are loaded for each command.
 type feedLoader func(ctx context.Context, home, today string) (feed.Snapshot, []schema.Diagnostic, error)
 
 type feedLoaderKey struct{}
 
-// withFeedLoader returns ctx carrying a loader in place of feed.Load. Only the package's tests call it
+// withFeedLoader returns ctx carrying a loader in place of feed.LoadInUseWith. Only the package's tests call it
 // (export_test.go), to run the commands with the certified test keys in every build; the key type is unexported,
 // so nothing outside this package can set it.
 func withFeedLoader(ctx context.Context, load feedLoader) context.Context {
@@ -46,7 +67,10 @@ func withFeedLoader(ctx context.Context, load feedLoader) context.Context {
 func loadFeed(ctx context.Context, today string) (feed.Snapshot, []schema.Diagnostic, error) {
 	load, ok := ctx.Value(feedLoaderKey{}).(feedLoader)
 	if !ok {
-		load = feed.Load
+		load = func(ctx context.Context, home, today string) (feed.Snapshot, []schema.Diagnostic, error) {
+			in := inputsForFeed(ctx)
+			return feed.LoadInUseWith(ctx, in.keys, in.embedded, home, today)
+		}
 	}
 
 	s, diags, err := load(ctx, secrunaHome(), today)
@@ -84,7 +108,7 @@ func newFeed(ctx context.Context, stdout, stderr io.Writer, code *int) *cobra.Co
 		Short: "Print source, version, date, entries and staleness of the known-bad feed",
 		Args:  cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
-			start, err := engine.StartRun(engine.SystemClock, today)
+			start, err := engine.StartRun(inputsForFeed(ctx).clock, today)
 			if err != nil {
 				return usage("--today takes a date YYYY-MM-DD")
 			}
@@ -102,7 +126,18 @@ func newFeed(ctx context.Context, stdout, stderr io.Writer, code *int) *cobra.Co
 		Args:  cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			*code = feedUpdate(ctx, func(ctx context.Context) (feed.UpdateResult, error) {
-				return feed.UpdateFromBuild(ctx, secrunaHome(), engine.SystemClock())
+				in := inputsForFeed(ctx)
+				keys, err := in.keys()
+				if err != nil {
+					return feed.UpdateResult{}, fmt.Errorf("%w: %w", feed.ErrKeys, err)
+				}
+				o := in.update
+				o.Keys, o.Embedded, o.Home, o.Now = keys, in.embedded, secrunaHome(), in.clock()
+				if o.Keys, err = feed.RotateKeys(ctx, o); err != nil {
+					return feed.UpdateResult{}, err
+				}
+
+				return feed.Update(ctx, o)
 			}, stdout, stderr)
 
 			return nil

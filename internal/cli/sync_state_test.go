@@ -48,6 +48,7 @@ func TestSyncStateUnassessedPolicy(t *testing.T) {
 	if err := controlclient.SaveDevice(t.Context(), home, device); err != nil {
 		t.Fatal(err)
 	}
+	setChoiceMembership(t.Context(), t, home, device)
 	for _, input := range []string{"absent", "invalid"} {
 		t.Run(input, func(t *testing.T) {
 			if input == "invalid" {

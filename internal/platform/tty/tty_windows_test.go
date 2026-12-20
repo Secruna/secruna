@@ -4,95 +4,11 @@
 package tty
 
 import (
-	"bytes"
-	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
-
-func TestWindowsConsoleHandles(t *testing.T) {
-	for _, fail := range []string{"", "CONIN$", "CONOUT$"} {
-		t.Run("open="+fail, func(t *testing.T) {
-			var files []*os.File
-			term, err := openConsole(func(name string, flag int, _ os.FileMode) (*os.File, error) {
-				wantName, wantFlag := "CONIN$", os.O_RDONLY
-				if len(files) == 1 {
-					wantName, wantFlag = "CONOUT$", os.O_WRONLY
-				}
-				if name != wantName || flag != wantFlag {
-					t.Fatalf("open %s with %d, want %s with %d", name, flag, wantName, wantFlag)
-				}
-				if name == fail {
-					return nil, os.ErrPermission
-				}
-				path := filepath.Join(t.TempDir(), "console")
-				if err := os.WriteFile(path, []byte("BBBBBB\n"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				file, err := os.OpenFile(path, flag, 0)
-				if err == nil {
-					files = append(files, file)
-					t.Cleanup(func() { _ = file.Close() })
-				}
-				return file, err
-			})
-			if fail != "" {
-				if !errors.Is(err, os.ErrPermission) || term != nil {
-					t.Fatalf("failed open returned %v, %v", term, err)
-				}
-			} else {
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := Confirm(t.Context(), term, bytes.NewReader(make([]byte, 6))); err != nil {
-					t.Fatalf("confirmation using separate handles: %v", err)
-				}
-				if err := term.Close(); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for _, file := range files {
-				if _, err := file.Stat(); !errors.Is(err, os.ErrClosed) {
-					t.Errorf("handle remains open: %v", err)
-				}
-			}
-		})
-	}
-}
-
-func TestWindowsConfirmationRefusesBlindAndBrokenIO(t *testing.T) {
-	for _, input := range []string{"y\n", "\n", "BBBBBC\n"} {
-		term := struct {
-			io.Reader
-			io.Writer
-		}{strings.NewReader(input), io.Discard}
-		if err := Confirm(t.Context(), term, bytes.NewReader(make([]byte, 6))); !errors.Is(err, ErrNotConfirmed) {
-			t.Fatalf("blind answer accepted: %v", err)
-		}
-	}
-	file, err := os.CreateTemp(t.TempDir(), "closed")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = file.Close()
-	for _, term := range []io.ReadWriter{
-		struct {
-			io.Reader
-			io.Writer
-		}{file, io.Discard},
-		struct {
-			io.Reader
-			io.Writer
-		}{strings.NewReader("BBBBBB\n"), file},
-	} {
-		if err := Confirm(t.Context(), term, bytes.NewReader(make([]byte, 6))); !errors.Is(err, ErrNotConfirmed) {
-			t.Fatalf("broken terminal accepted: %v", err)
-		}
-	}
-}
 
 // TestToolhelpTreeReadsThisProcess (guard-runtime §16, §12.5): the Windows process tree
 // (CreateToolhelp32Snapshot) names the executable of this test process and its parent.

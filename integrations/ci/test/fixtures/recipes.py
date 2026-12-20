@@ -120,6 +120,8 @@ with tempfile.TemporaryDirectory(prefix="secruna-recipes-") as temporary:
         git("commit", "-qm", "base")
         base = git("rev-parse", "HEAD")
         git("remote", "add", "origin", str(repo))
+        # The fixture remote stands in for the platform's server, so the simulated ownership mismatch is the clone's only.
+        git("config", "remote.origin.uploadpack", "env -u GIT_TEST_ASSUME_DIFFERENT_OWNER git-upload-pack")
         # Branch run, with no findings, before the head adds its hook and suppression.
         run_script(path, repo, {}, 0)
         def reports():
@@ -151,6 +153,14 @@ with tempfile.TemporaryDirectory(prefix="secruna-recipes-") as temporary:
                               BITBUCKET_PR_DESTINATION_BRANCH="main"),
             "circleci": dict(CIRCLE_PULL_REQUEST="https://example.com/acme/pull/1", SECRUNA_BASE_BRANCH="main"),
         }[system]
+        # CI images run as a non-root user while the runner owns the clone; git's own switch reproduces that
+        # ownership mismatch. Without the snippet's trust line git refuses the clone and the scan never runs.
+        variables["GIT_TEST_ASSUME_DIFFERENT_OWNER"] = "1"
+        untrusted = work / f"{system}-untrusted.sh"
+        untrusted.write_text("".join(line for line in code.splitlines(True) if "safe.directory" not in line))
+        assert untrusted.read_text() != code, "trust line absent"
+        run_script(untrusted, repo, variables, 2)
+        assert not (repo / "secruna-reports/scan.json").exists(), "git ran on a clone owned by another user"
         run_script(path, repo, variables, 1)
         result = reports()
         rules = {f["rule_id"] for f in result["findings"]}

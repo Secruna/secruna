@@ -23,6 +23,20 @@ the currently pinned v1.0.1 does not include it.
 
 - The "Limits of this scan" block of every Markdown, HTML and PDF report, and the page "What Scan cannot see", state that MCP tool descriptions and annotations are read only from servers that introspection contacted, and that annotations are declared by the server itself and not verified.
 
+### Fixed
+
+- The Bitbucket Pipelines recipe in `docs/ci/bitbucket.md` trusts the clone directory for git. On Bitbucket
+  Cloud the image's non-root user does not own the clone, so git refused it and pull-request builds stopped
+  before the scan.
+- The GitLab CI, Azure Pipelines and CircleCI recipes in `docs/ci/` trust the clone directory for git in the
+  same way, so a runner that owns the clone does not stop pull-request builds before the scan.
+
+### Security
+
+- No security-relevant change since 0.1.6.
+
+## [0.1.6] - 2026-12-18
+
 ### Security
 
 - No security-relevant change since 0.1.5.
@@ -44,7 +58,7 @@ the currently pinned v1.0.1 does not include it.
 - CI scan upload and enrolment checks accept `--workload-identity github|gitlab|auto|token`, with a process-memory signing key. The Scan Action adds `upload` and a diagnostic for missing `permissions: id-token: write`. See [CI upload](docs/scan/ci-upload.md).
 
 - `secruna guard doctor` gains a `managed_config` line. It reports `managed_config_untrusted` when the managed configuration is ignored because of its owner or permissions, and `secruna login --managed` then exits 2.
-- An enrolled device honours the organisation settings `settings.scan_upload` and `settings.guard_required` of its signed membership. With `enforced`, `secruna scan --no-upload` and a change of `control.scan_upload` exit 2 with `uploads are enforced by your organisation <org>` (a scan run with the refused flag still sends its result), and a stored `off` is ignored with a warning until the organisation returns to `user_choice`. With `guard_required`, `secruna guard remove` (user and project scope) and `secruna guard pause` exit 2 with `Guard is required by your organisation <org>` and change no file, and the login wizard installs Guard for every detected client without asking when a verified membership is already held. `secruna status` and `secruna guard doctor` show `enforced by your organisation`. The settings are read only from the held membership after its signature is checked again; a held membership that cannot be verified enforces nothing and refuses these opt-outs and `secruna config` until `secruna sync` has fetched one that verifies. Limit: a person with administrator rights on the machine can still remove Secruna or its files; Control then sees the device go silent.
+- An enrolled device honours the organisation settings `settings.scan_upload` and `settings.guard_required` of its signed membership. With `enforced`, `secruna scan --no-upload` and a change of `control.scan_upload` exit 2 with `uploads are enforced by your organisation <org>` (a scan run with the refused flag still sends its result), and a stored `off` is ignored with a warning until the organisation returns to `user_choice`. With `guard_required`, `secruna guard remove` (user and project scope) and `secruna guard pause` exit 2 with `Guard is required by your organisation <org>` and change no file, and the login wizard installs Guard for every detected client without asking only when the device already holds a verified membership; on a first enrolment none is held yet, so the wizard asks as usual and the requirement takes effect from the first `secruna sync`. `secruna status` and `secruna guard doctor` show `enforced by your organisation`. The settings are read only from the two copies of the last membership that verified at `secruna sync`, after the signature is checked again; when one copy is damaged or replaced, the other keeps the last verified settings in force. When neither copy verifies, `secruna scan` sends nothing and exits 2, and the opt-outs and `secruna config` are refused, until `secruna sync` has fetched a membership that verifies; meanwhile the device-state report is still sent, without `scan_upload` (not assessed). Limit: this is a setting the device honours, not a lock; anyone who can change this account's Secruna files, run `secruna logout` or remove Secruna can lift it, without administrator rights, and Control then sees the changed device state or the silence.
 - Membership schema and bundle types include optional `settings.scan_upload` and `settings.guard_required`, preserving explicit false values when building signed payloads.
 - Added system Control target pin validation to login, using `url` and `org_id` in `/etc/secruna/control.yaml` (`C:\ProgramData\Secruna\control.yaml` on Windows).
 
@@ -180,7 +194,8 @@ measurements and the known gaps.
   record that still contains the home directory, the user name as a path segment, or the user name as a whole word
   in `cwd`, `repo.root` or `paths`; the user name inside a longer word or in an encoded form is not detected.
 
-[Unreleased]: https://github.com/Secruna/secruna/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/Secruna/secruna/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/Secruna/secruna/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/Secruna/secruna/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/Secruna/secruna/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/Secruna/secruna/compare/v0.1.2...v0.1.3

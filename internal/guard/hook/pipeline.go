@@ -37,18 +37,19 @@ import (
 )
 
 type pipelineInputs struct {
-	failed    func(FailureKind) // benchmark diagnostics only; never changes the answer
-	failures  *failures         // nil: a fresh one
-	env       func(string) string
-	version   string
-	now       func() time.Time
-	newID     func() string
-	timings   *stepTimes
-	opened    func(holdSource) // set by the benchlock seam (benchlock.go)
-	tearPause time.Duration    // set by the benchlock seam (benchlock.go)
-	approvals ApprovalsFactory // nil: Control is unreachable from this process
-	extend    func(time.Duration)
-	resolving func(Request) // tests only: sees each request before it is resolved; nil in a release
+	failed      func(FailureKind) // benchmark diagnostics only; never changes the answer
+	lockTimeout func()            // benchmark diagnostics only: an append did not get events/.lock in budget
+	failures    *failures         // nil: a fresh one
+	env         func(string) string
+	version     string
+	now         func() time.Time
+	newID       func() string
+	timings     *stepTimes
+	opened      func(holdSource) // set by the benchlock seam (benchlock.go)
+	tearPause   time.Duration    // set by the benchlock seam (benchlock.go)
+	approvals   ApprovalsFactory // nil: Control is unreachable from this process
+	extend      func(time.Duration)
+	resolving   func(Request) // tests only: sees each request before it is resolved; nil in a release
 }
 
 func pipeline(inv Invocation, env func(string) string, version string, timings *stepTimes, known *failures, approvals ApprovalsFactory, watchdog func(time.Duration)) answer {
@@ -172,6 +173,9 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	appendRecord := func(ctx context.Context, rec event.Record) (err error) {
 		defer func() {
 			if err != nil && in.failed != nil {
+				if errors.Is(err, fslock.ErrTimeout) && in.lockTimeout != nil {
+					in.lockTimeout()
+				}
 				in.failed(FailureLogNotWritable)
 			}
 		}()
@@ -282,7 +286,9 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	if err != nil {
 		return failure(FailurePolicyInvalid)
 	}
-	builtin, err := selfprotect.Builtin(host)
+	// The built-in layer carries the protected set as its scope guard, which the cache embeds in
+	// every policy it compiles and stores.
+	builtin, err := selfprotect.Embedded(host)
 	if err != nil {
 		return failure(FailurePolicyInvalid)
 	}
@@ -318,6 +324,11 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 			_ = appendRecord(ctx, rec)
 		}
 		return failure(FailurePolicyMissing)
+	}
+	// A policy whose embedded scope guard is not the protected set of this device (a last good
+	// policy compiled for another set) is not evaluated (guard-runtime §10.1).
+	if !slices.Equal(loaded.Policy.Scopes[action.ScopeGuard], guardSet) {
+		return failure(FailurePolicyInvalid)
 	}
 	known.set(func(f *failures) { f.policy = loaded.Policy })
 	// The record of a failure that observe answered in an unattended session (§9.1, observe

@@ -20,6 +20,54 @@ import (
 	"github.com/google/go-cmp/cmp"
 )
 
+// TestCorpusForOS keeps fixture paths absolute on Windows, including nested tool
+// inputs and Cursor workspace roots, without changing the source payload.
+func TestCorpusForOS(t *testing.T) {
+	raw := []byte(`{"cwd":"/home/alice/src/acme-app","workspace_roots":["/home/alice/src/acme-app"],"tool_input":{"command":"cat /home/alice/notes.txt","file_path":"/home/alice/src/acme-app/README.md"},"relative":"./README.md"}`)
+	original := bytes.Clone(raw)
+	for _, goos := range []string{"linux", "darwin", "windows"} {
+		t.Run(goos, func(t *testing.T) {
+			want := string(original)
+			if goos == "windows" {
+				want = `{"cwd":"C:/Users/alice/src/acme-app","workspace_roots":["C:/Users/alice/src/acme-app"],"tool_input":{"command":"cat C:/Users/alice/notes.txt","file_path":"C:/Users/alice/src/acme-app/README.md"},"relative":"./README.md"}`
+			}
+			got := corpusForOS(goos, raw)
+			if string(got) != want || !json.Valid(got) {
+				t.Errorf("payload = %s, want %s", got, want)
+			}
+			if !bytes.Equal(raw, original) {
+				t.Error("source payload changed")
+			}
+		})
+	}
+}
+
+func TestLoadCorpusUsesHostPaths(t *testing.T) {
+	dir := t.TempDir()
+	eventDir := filepath.Join(dir, "claude-code", "PreToolUse")
+	if err := os.MkdirAll(eventDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte(`{"cwd":"/home/alice/src/acme-app"}`)
+	if err := os.WriteFile(filepath.Join(eventDir, "call.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	groups, err := loadCorpus(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groups) != 1 || len(groups[0].Payloads) != 1 {
+		t.Fatalf("groups = %+v, want one payload", groups)
+	}
+	want := string(raw)
+	if runtime.GOOS == "windows" {
+		want = `{"cwd":"C:/Users/alice/src/acme-app"}`
+	}
+	if got := string(groups[0].Payloads[0]); got != want {
+		t.Fatalf("loaded payload = %s, want %s", got, want)
+	}
+}
+
 // fakeHook is an injected spawner with fixed durations: no process and no clock.
 type fakeHook struct {
 	seen     map[string]bool // homes that have had their first call

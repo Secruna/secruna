@@ -58,6 +58,7 @@ func statusDevice(t *testing.T, dir string) string {
 	if err := controlclient.SaveDevice(t.Context(), home, dev); err != nil {
 		t.Fatal(err)
 	}
+	setChoiceMembership(t.Context(), t, home, dev)
 	return home
 }
 
@@ -154,6 +155,7 @@ func TestStatusEnrolmentBounds(t *testing.T) {
 				if err := controlclient.SaveDevice(t.Context(), home, d); err != nil {
 					t.Fatal(err)
 				}
+				setChoiceMembership(t.Context(), t, home, d)
 				code, stdout, stderr := runCLI(t.Context(), t, "status", "--format", "json")
 				// Device labels already have a stricter 64-character limit.
 				if n > 256 || field == "device_label" {

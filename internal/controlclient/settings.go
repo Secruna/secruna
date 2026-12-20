@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 
 	"github.com/secruna/secruna/pkg/policy/bundle"
 	"github.com/secruna/secruna/pkg/sign"
@@ -24,13 +23,15 @@ type OrgSettings struct {
 // ErrSettingsUnverified means the organisation's settings cannot be read from a verified membership.
 var ErrSettingsUnverified = errors.New("controlclient: the organisation's settings cannot be verified")
 
-// ReadOrgSettings returns the organisation's enforcement settings for the device enrolled in home. They are read
-// only from the held membership, after its signature against the pinned key set, its organisation and its device
-// were checked at this call; no other copy is kept. Sync writes a membership only after it verified, so a forged
-// or expired document offered by the network leaves the held one, and with it the last verified settings, in
-// place; the held membership keeps its settings after valid_until. A device without a held membership has no
-// enforcement. An enrolment or a held membership that cannot be read or verified, and a scan_upload value this
-// version does not know, are ErrSettingsUnverified with no settings.
+// settingsFile retains the last membership accepted by Sync separately from its active copy.
+const settingsFile = "control/settings.dsse.json"
+
+// ReadOrgSettings returns settings from the signed membership retained by Sync, checking its signature and
+// device identity again. Only Sync replaces that snapshot and the held membership, after full verification
+// including expiry; damage or replacement of the held membership cannot change the settings. When the snapshot is
+// missing or no longer verifies, the held membership, verified again here, keeps the last verified settings.
+// Retained settings survive valid_until. When neither copy verifies the result is ErrSettingsUnverified, never
+// permission to opt out. This read changes no files.
 func ReadOrgSettings(ctx context.Context, home string) (OrgSettings, error) {
 	device, err := ReadDevice(ctx, home)
 	if err != nil {
@@ -40,10 +41,18 @@ func ReadOrgSettings(ctx context.Context, home string) (OrgSettings, error) {
 	if err != nil {
 		return OrgSettings{}, ErrSettingsUnverified
 	}
-	data, err := readFile(ctx, home, membershipFile)
-	if errors.Is(err, os.ErrNotExist) {
-		return OrgSettings{}, nil
+	for _, name := range []string{settingsFile, membershipFile} {
+		if s, err := verifiedSettings(ctx, home, name, device, pinned); err == nil {
+			return s, nil
+		}
 	}
+	return OrgSettings{}, ErrSettingsUnverified
+}
+
+// verifiedSettings reads the settings of one signed membership copy in home after checking its signature against
+// pinned and its organisation and device against the enrolment.
+func verifiedSettings(ctx context.Context, home, name string, device Device, pinned *sign.KeySet) (OrgSettings, error) {
+	data, err := readFile(ctx, home, name)
 	if err != nil {
 		return OrgSettings{}, ErrSettingsUnverified
 	}
@@ -56,6 +65,10 @@ func ReadOrgSettings(ctx context.Context, home string) (OrgSettings, error) {
 	if err != nil || json.Unmarshal(payload, &m) != nil || m.OrgID != device.OrgID || m.DeviceID != device.DeviceID {
 		return OrgSettings{}, ErrSettingsUnverified
 	}
+	return membershipSettings(&m)
+}
+
+func membershipSettings(m *bundle.Membership) (OrgSettings, error) {
 	out := OrgSettings{GuardRequired: m.Settings.GuardRequired != nil && *m.Settings.GuardRequired}
 	switch m.Settings.ScanUpload {
 	case "", "user_choice":

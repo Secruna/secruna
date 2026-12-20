@@ -122,10 +122,12 @@ func runSync(ctx context.Context, home, reason string, _, stderr io.Writer, b Bu
 	if !ok {
 		return ExitUsage
 	}
-	err := controlclient.Sync(ctx, cfg)
-	if err == nil {
-		err = sendScanQueue(ctx, home, cfg) // the queued scan uploads, after the event upload (§14.8)
+	syncErr := controlclient.Sync(ctx, cfg)
+	var queueErr error
+	if scanQueueDue(ctx, home, cfg.Now(), syncErr) {
+		queueErr = sendScanQueue(ctx, home, cfg) // the queued scan uploads, after the event upload (§14.8)
 	}
+	err := errors.Join(syncErr, queueErr)
 	// Publish the verified stage even after a transport failure: retained policy remains usable offline.
 	// A busy sync owns the writer; leave staging to it.
 	if !errors.Is(err, controlclient.ErrSyncBusy) {
@@ -140,17 +142,39 @@ func runSync(ctx context.Context, home, reason string, _, stderr io.Writer, b Bu
 			}
 		}
 	}
-	switch {
-	case err == nil || errors.Is(err, controlclient.ErrSyncBusy):
-		return ExitOK
-	case errors.Is(err, controlclient.ErrRejected):
-		_, _ = io.WriteString(stderr, "secruna sync: a fetched document failed verification; the held policy stays in force\n")
-	case errors.Is(err, errScanQueue):
+	if queueErr != nil {
 		_, _ = io.WriteString(stderr, "secruna sync: queued scan results were not delivered; they stay queued for the next sync\n")
+	}
+	switch {
+	case syncErr == nil || errors.Is(syncErr, controlclient.ErrSyncBusy):
+		if queueErr == nil {
+			return ExitOK
+		}
+	case errors.Is(syncErr, controlclient.ErrRejected):
+		_, _ = io.WriteString(stderr, "secruna sync: a fetched document failed verification; the held policy stays in force\n")
 	default:
-		_, _ = fmt.Fprintf(stderr, "secruna sync: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "secruna sync: %v\n", syncErr)
 	}
 	return ExitFindings
+}
+
+// scanQueueDue reports whether sync sends the scan queue after controlclient.Sync returned err. The scan
+// uploads are requests of their own, so a failed event upload or device-state report does not hold them back;
+// another running sync (which owns the queue), a revoked device, or a held membership that cannot be verified or
+// is no longer valid does. A device whose membership has not been fetched yet sends, as its event upload does.
+func scanQueueDue(ctx context.Context, home string, now time.Time, err error) bool {
+	if errors.Is(err, controlclient.ErrSyncBusy) || errors.Is(err, controlclient.ErrRevoked) {
+		return false
+	}
+	held, herr := controlclient.ReadHeld(ctx, home)
+	if herr != nil {
+		return false
+	}
+	if held.Membership == nil {
+		return true
+	}
+	until, perr := time.Parse(time.RFC3339Nano, held.Membership.ValidUntil)
+	return perr == nil && now.Before(until)
 }
 
 // syncConfig builds the configuration of a sync run; false after a usage error was written.

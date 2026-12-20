@@ -125,6 +125,32 @@ func conformanceKeySet(t *testing.T) json.RawMessage {
 	return nil
 }
 
+// retainConformanceSettings supplies the signed settings snapshot from an earlier accepted sync.
+// Its expiry does not discard the organisation's last verified settings.
+func retainConformanceSettings(t *testing.T, home string) {
+	t.Helper()
+	raw, err := os.ReadFile("../../testdata/conformance/bundle-verify.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range bytes.SplitSeq(raw, []byte("\n")) {
+		var v struct {
+			ID       string          `json:"id"`
+			Envelope json.RawMessage `json:"envelope"`
+		}
+		if json.Unmarshal(line, &v) == nil && v.ID == "BV-04" {
+			if err := os.WriteFile(filepath.Join(home, "control", "settings.dsse.json"), v.Envelope, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := controlclient.ReadOrgSettings(t.Context(), home); err != nil {
+				t.Fatalf("retained settings: %v", err)
+			}
+			return
+		}
+	}
+	t.Fatal("BV-04 absent")
+}
+
 // TestApplyThenFirstSyncControlAccepts (INC-20261213-enrol): the owner's path through the real commands,
 // guard apply then enrolment then the first secruna sync, with no policy published. Control accepts the
 // first event batch: guard.applied is uploaded (not withheld) and its chain_id, the batch's chain_id and
@@ -144,6 +170,7 @@ func TestApplyThenFirstSyncControlAccepts(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	retainConformanceSettings(t, home)
 	control := &strictControl{chain: eventChainPattern(t)}
 	now := func() time.Time { return time.Now().UTC() }
 	ctx := cli.WithSyncTransport(t.Context(), now, key, control)
@@ -206,6 +233,7 @@ func TestHookEventsThenFirstSyncControlAccepts(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	retainConformanceSettings(t, home)
 	control := &strictControl{chain: eventChainPattern(t)}
 	ctx := cli.WithSyncTransport(t.Context(), func() time.Time { return time.Now().UTC() }, key, control)
 	var stdout, stderr bytes.Buffer

@@ -136,12 +136,12 @@ func UpdateKeySet(ctx context.Context, o UpdateOptions, url string) (*sign.FeedK
 // LoadInUse is Load with the keys in use (KeysInUse) instead of the embedded keys alone; it has the signature of
 // Load. A state.json that does not verify is ErrKeys and no snapshot (fail closed).
 func LoadInUse(ctx context.Context, home, today string) (Snapshot, []schema.Diagnostic, error) {
-	return loadInUse(ctx, sign.EmbeddedFeedKeys, embedded.Feed(), home, today)
+	return LoadInUseWith(ctx, sign.EmbeddedFeedKeys, embedded.Feed(), home, today)
 }
 
-// loadInUse is LoadInUse with the embedded keys and the embedded feed injected. A build without embedded keys
+// LoadInUseWith is LoadInUse with the embedded keys and the embedded feed injected. A build without embedded keys
 // (sign.ErrNoEmbeddedKeys) stays a development build.
-func loadInUse(ctx context.Context, embeddedKeys func() (*sign.FeedKeys, error), feed []byte, home, today string) (Snapshot, []schema.Diagnostic, error) {
+func LoadInUseWith(ctx context.Context, embeddedKeys func() (*sign.FeedKeys, error), feed []byte, home, today string) (Snapshot, []schema.Diagnostic, error) {
 	keys := func() (*sign.FeedKeys, error) {
 		keys, err := embeddedKeys()
 		if err != nil {
@@ -155,30 +155,40 @@ func loadInUse(ctx context.Context, embeddedKeys func() (*sign.FeedKeys, error),
 }
 
 // UpdateInUse is secruna feed update with key rotation; it has the signature of UpdateFromBuild. It runs
-// updateInUse with the embedded keys and the embedded feed of this build.
+// UpdateInUseWith with the embedded keys and the embedded feed of this build.
 func UpdateInUse(ctx context.Context, home string, now time.Time) (UpdateResult, error) {
 	keys, err := sign.EmbeddedFeedKeys()
 	if err != nil {
 		keys = nil // no certified keys: nothing verifies (fail closed)
 	}
 
-	return updateInUse(ctx, UpdateOptions{Keys: keys, Embedded: embedded.Feed(), Home: home, Now: now})
+	return UpdateInUseWith(ctx, UpdateOptions{Keys: keys, Embedded: embedded.Feed(), Home: home, Now: now})
 }
 
-// updateInUse takes the embedded keys in o.Keys: the keys in use (KeysInUse), then UpdateKeySet, then Update under
-// the keys that it returns. A key set that is refused stops the update before the feed is requested.
-func updateInUse(ctx context.Context, o UpdateOptions) (UpdateResult, error) {
-	keys, err := KeysInUse(o.Keys, o.Home)
+// UpdateInUseWith takes the embedded keys in o.Keys: RotateKeys, then Update under the keys that it returns. A key
+// set that is refused stops the update before the feed is requested.
+func UpdateInUseWith(ctx context.Context, o UpdateOptions) (UpdateResult, error) {
+	keys, err := RotateKeys(ctx, o)
 	if err != nil {
 		return UpdateResult{}, err
 	}
 
 	o.Keys = keys
-	if o.Keys, err = UpdateKeySet(ctx, o, ""); err != nil {
-		return UpdateResult{}, err
-	}
 
 	return Update(ctx, o)
+}
+
+// RotateKeys takes the embedded keys in o.Keys and returns the keys under which the next feed is verified: the keys
+// in use (KeysInUse), then UpdateKeySet over the key set beside the feed. On every error no keys are returned.
+func RotateKeys(ctx context.Context, o UpdateOptions) (*sign.FeedKeys, error) {
+	keys, err := KeysInUse(o.Keys, o.Home)
+	if err != nil {
+		return nil, err
+	}
+
+	o.Keys = keys
+
+	return UpdateKeySet(ctx, o, "")
 }
 
 // writeFileAtomic writes data to a temporary file in the directory of name below home and renames it onto name,

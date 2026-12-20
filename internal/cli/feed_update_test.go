@@ -13,6 +13,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -101,7 +102,7 @@ func TestScanOpensNoConnection(t *testing.T) {
 }
 
 // updateCallers names the functions of the non-test files of internal/cli and internal/scan/engine that refer to
-// feed.Update or feed.UpdateFromBuild (the update of the known-bad feed, the one network path of Scan v0.1).
+// feed.Update, feed.UpdateFromBuild, feed.UpdateInUse, feed.UpdateInUseWith, feed.UpdateKeySet or feed.RotateKeys (the update of the known-bad feed, the one network path of Scan v0.1).
 func updateCallers(t *testing.T) []string {
 	t.Helper()
 
@@ -135,8 +136,8 @@ func updateCallers(t *testing.T) []string {
 				}
 
 				ast.Inspect(fn, func(n ast.Node) bool {
-					if sel, ok := n.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Update" || sel.Sel.Name == "UpdateFromBuild") {
-						if id, ok := sel.X.(*ast.Ident); ok && id.Name == "feed" {
+					if sel, ok := n.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Update" || sel.Sel.Name == "UpdateFromBuild" || sel.Sel.Name == "UpdateInUse" || sel.Sel.Name == "UpdateInUseWith" || sel.Sel.Name == "UpdateKeySet" || sel.Sel.Name == "RotateKeys") {
+						if id, ok := sel.X.(*ast.Ident); ok && id.Name == "feed" && !slices.Contains(callers, fn.Name.Name) {
 							callers = append(callers, fn.Name.Name)
 						}
 					}

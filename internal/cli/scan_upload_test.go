@@ -70,6 +70,7 @@ func enrolledHome(t *testing.T, dir string) string {
 	if err := controlclient.SaveDevice(t.Context(), home, dev); err != nil {
 		t.Fatal(err)
 	}
+	setChoiceMembership(t.Context(), t, home, dev)
 
 	return home
 }
@@ -342,6 +343,12 @@ func TestScanDefaultTransportTimeout(t *testing.T) {
 	home := enrolledHome(t, t.TempDir())
 	resolver := net.DefaultResolver
 	t.Cleanup(func() { net.DefaultResolver = resolver })
+	// Load the process-wide resolver configuration outside the bubble first: created inside it, its channel would
+	// crash any later test that resolves a name outside a bubble, so the outcome would depend on test order.
+	offline := &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("no network in unit tests")
+	}}
+	_, _ = offline.LookupHost(t.Context(), "upload.example.invalid")
 	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -466,6 +473,105 @@ func TestScanBlackholedControlThenSync(t *testing.T) {
 
 	if got := queued(t, home); len(got) != 1 {
 		t.Fatalf("the undelivered item left the queue: %v", got)
+	}
+}
+
+// TestSyncSendsScanQueueWhateverTheStateReport: the device-state report and the scan uploads are independent
+// requests, so a state report that Control refuses (400) still lets the queue drain; sync exits 1 and names the
+// state failure. A revoked device sends no queued scan and keeps the queue (FR-4.19, guard-runtime §14.8).
+func TestSyncSendsScanQueueWhateverTheStateReport(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		path      string
+		reply     string
+		status    int
+		delivered bool
+	}{
+		{"state refused", "/v1/device/state", `{"code":"bad_request"}`, 400, true},
+		{"device revoked", "/v1/device/membership", `{"code":"device.revoked"}`, 403, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := enrolledHome(t, t.TempDir())
+			id, err := newUUIDv7(uploadNow, bytes.NewReader(bytes.Repeat([]byte{0xa5}, 16)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := (controlclient.ScanQueue{Home: home, Now: func() time.Time { return uploadNow }}).Put(t.Context(), controlclient.ScanUpload{
+				ClientScanID: id, Gzip: []byte{0x1f, 0x8b, 0},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			control := &fakeControl{}
+			transport := syncRoundTrip(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == tc.path {
+					h := http.Header{"Date": {uploadNow.Format(http.TimeFormat)}, "Content-Type": {"application/problem+json"}}
+					return &http.Response{StatusCode: tc.status, Header: h, Body: io.NopCloser(strings.NewReader(tc.reply)), Request: r}, nil
+				}
+				return control.RoundTrip(r)
+			})
+			ctx := withSyncDeps(t.Context(), syncDeps{
+				now: func() time.Time { return uploadNow }, jitter: func() float64 { return 0 },
+				key: func(context.Context) (ed25519.PrivateKey, error) {
+					return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32)), nil
+				},
+				transport: transport,
+			})
+
+			var stdout, errs bytes.Buffer
+			if code := Run(ctx, []string{"sync", "--home", home, "--reason", "manual"}, &stdout, &errs, Build{Version: "v0.1.0"}); code != ExitFindings {
+				t.Fatalf("sync exit %d, want %d: %s", code, ExitFindings, errs.String())
+			}
+
+			if tc.delivered {
+				if len(control.scans) != 1 || control.scans[0] != id || len(queued(t, home)) != 0 {
+					t.Fatalf("sent %v, left %v; want the queued item delivered", control.scans, queued(t, home))
+				}
+				if !strings.Contains(errs.String(), "400") {
+					t.Fatalf("the state failure is not reported: %q", errs.String())
+				}
+				return
+			}
+			if len(control.scans) != 0 || len(queued(t, home)) != 1 {
+				t.Fatalf("revoked: sent %v, left %v; want nothing sent and the item kept", control.scans, queued(t, home))
+			}
+		})
+	}
+}
+
+// TestScanQueueDue: the queue is sent after any sync outcome except another running sync, a revoked device, an
+// unverifiable held membership, or a held membership that is no longer valid.
+func TestScanQueueDue(t *testing.T) {
+	home := enrolledHome(t, t.TempDir())
+	if !scanQueueDue(t.Context(), home, uploadNow, errors.New("controlclient: HTTP status 400")) {
+		t.Fatal("a failed state report held back the scan queue")
+	}
+	for _, err := range []error{controlclient.ErrSyncBusy, controlclient.ErrRevoked} {
+		if scanQueueDue(t.Context(), home, uploadNow, errors.Join(errors.New("x"), err)) {
+			t.Fatalf("the queue is due after %v", err)
+		}
+	}
+
+	held := enforcedHome(t, t.TempDir(), "user_choice", false)
+	h, err := controlclient.ReadHeld(t.Context(), held)
+	if err != nil || h.Membership == nil {
+		t.Fatalf("held membership: %v", err)
+	}
+	until, err := time.Parse(time.RFC3339Nano, h.Membership.ValidUntil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !scanQueueDue(t.Context(), held, until.Add(-time.Minute), nil) {
+		t.Fatal("a valid membership held back the scan queue")
+	}
+	if scanQueueDue(t.Context(), held, until, nil) {
+		t.Fatal("the queue is due under an expired membership")
+	}
+
+	forged := enforcedHome(t, t.TempDir(), "user_choice", false)
+	forgeMembership(t, forged, "user_choice", false)
+	if scanQueueDue(t.Context(), forged, uploadNow, nil) {
+		t.Fatal("the queue is due under an unverifiable membership")
 	}
 }
 

@@ -186,7 +186,7 @@ jobs:
         run: |
           python3 --version
           python3 tools/gen/mcpid_ref.py --check
-      - name: Go vector test over the same file (surface vectors skipped until Scan v0.2)
+      - name: Go vector test over the same file (launch_id and surface vectors)
         run: go test -count=1 -run '^TestVectors$' -v ./pkg/mcpid
       - name: Negative control, one changed byte of a canonical form fails the Python check
         run: |

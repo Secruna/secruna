@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/secruna/secruna/internal/guard/selfprotect"
 	"github.com/secruna/secruna/internal/platform/fslock"
 	"github.com/secruna/secruna/internal/scan/rules/ruletest"
 	"github.com/secruna/secruna/pkg/action"
@@ -679,5 +680,42 @@ func TestCacheRoundTripGuardScope(t *testing.T) {
 	bare, bareRepo := guardFixture(t, nil)
 	if p := lookup(t, bare, bareRepo).Policy; len(p.Scopes[action.ScopeGuard]) != 0 {
 		t.Errorf("a built-in layer without a protected set embedded %v", p.Scopes[action.ScopeGuard])
+	}
+}
+
+// TestCacheStaleEntryWithoutGuardScope: an entry compiled before the protected set was embedded
+// has no scope guard, and its inputs digest still matches, because the built-in layer is not an
+// input of the digest. A lookup with the built-in layer of selfprotect.Embedded treats that entry
+// as a miss on the warm and on the locked path, compiles again, and the result carries the set;
+// the next lookup is a hit on the new entry.
+func TestCacheStaleEntryWithoutGuardScope(t *testing.T) {
+	c, repo := guardFixture(t, nil)
+	stale := lookup(t, c, repo)
+	if len(stale.Policy.Scopes[action.ScopeGuard]) != 0 {
+		t.Fatalf("seed: the entry already carries a scope guard: %v", stale.Policy.Scopes[action.ScopeGuard])
+	}
+	host, err := selfprotect.DeviceHost("linux", "/home/alice", c.Home, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	embedded, err := selfprotect.Embedded(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := embedded.Scopes[action.ScopeGuard]
+	if len(want) == 0 {
+		t.Fatal("the embedded built-in layer has no scope guard")
+	}
+	c.Builtin = embedded
+	fresh := lookup(t, c, repo)
+	if fresh.Hit || fresh.InputsDigest != stale.InputsDigest {
+		t.Fatalf("stale entry: hit %v, same digest %v; want a recompilation of the same inputs", fresh.Hit, fresh.InputsDigest == stale.InputsDigest)
+	}
+	if got := fresh.Policy.Scopes[action.ScopeGuard]; !slices.Equal(got, want) {
+		t.Errorf("recompiled policy: scope guard = %v; want %v", got, want)
+	}
+	again := lookup(t, c, repo)
+	if !again.Hit || !slices.Equal(again.Policy.Scopes[action.ScopeGuard], want) {
+		t.Errorf("after the recompilation: hit %v, scope guard %v; want a hit carrying the set", again.Hit, again.Policy.Scopes[action.ScopeGuard])
 	}
 }

@@ -21,6 +21,16 @@ import (
 
 const azPath = "azure-pipelines.yml"
 
+// The reason prefix and the details of the unassessed records the cases expect.
+const (
+	azSkipped   = "rule_skipped: "
+	azStep      = "a step of the agent job cannot be read"
+	azTaskAgent = "a task without an inline script may run an agent"
+	azTaskFetch = "a task after an untrusted fetch may run an agent"
+	azTemplate  = "a git command with a template parameter cannot be judged"
+	azTriggers  = "the runs that reach the job cannot be judged"
+)
+
 // azHead is the part of a pipeline before the steps of the job review: a
 // push and pull-request pipeline whose steps start on line 7.
 const azHead = `trigger:
@@ -80,6 +90,19 @@ func azText(h rules.DetectHit, k string) string {
 	return v.String()
 }
 
+// azUnassessed renders each unassessed record as "reason: detail", so a
+// case shows which branch produced it.
+func azUnassessed(out rules.DetectOutput) []string {
+	var got []string
+	for _, u := range out.Unassessed {
+		if u.Path != azPath {
+			got = append(got, "path "+u.Path)
+		}
+		got = append(got, u.Reason+": "+u.Detail)
+	}
+	return got
+}
+
 func azExposureView(h rules.DetectHit) string {
 	return fmt.Sprintf("%s:%d job=%s agent=%s pr=%s hooks=%s groups=%s secrets=%s token=%s",
 		h.Location.Path, h.Location.Line, azText(h, "job"), azText(h, "agent"), azText(h, "pr_trigger"),
@@ -106,7 +129,7 @@ func TestAzureAgentExposureCases(t *testing.T) {
 		name, file string
 		templates  azFiles
 		want       []string
-		unassessed int
+		unassessed []string // "reason: detail" of each record
 	}{
 		{
 			name: "secret mapping and a variable group",
@@ -122,7 +145,18 @@ func TestAzureAgentExposureCases(t *testing.T) {
 		{
 			name:       "a script the model redacts as a secret is unassessed",
 			file:       azHead + "      - bash: TOKEN=$(System.AccessToken) codex exec \"triage\"\n",
-			unassessed: 1,
+			unassessed: []string{azSkipped + azStep},
+		},
+		{
+			name:       "a task without an inline script is unassessed",
+			file:       azHead + "      - checkout: self\n      - task: AcmeReview@1\n        inputs:\n          mode: review\n",
+			unassessed: []string{azSkipped + azTaskAgent},
+		},
+		{
+			name:       "an agent step and a task without a script: the hit and the record",
+			file:       azHead + "      - task: AcmeReview@1\n      - script: claude -p \"review\"\n",
+			want:       []string{azPath + ":8 job=review agent=claude pr=absent hooks=[] groups=[] secrets=[] token=false"},
+			unassessed: []string{azSkipped + azTaskAgent},
 		},
 		{
 			name: "a checkout before the agent may persist the token",
@@ -130,9 +164,14 @@ func TestAzureAgentExposureCases(t *testing.T) {
 			want: []string{azPath + ":11 job=review agent=claude pr=not_assessed hooks=[] groups=[] secrets=[] token=not_assessed"},
 		},
 		{
-			name: "webhook pipeline: webhook names are not in the model",
-			file: "resources:\n  webhooks:\n    - webhook: hook\n      connection: acme\n" + azHead + "      - script: claude -p \"review\"\n",
-			want: []string{azPath + ":11 job=review agent=claude pr=absent hooks=not_assessed groups=[] secrets=[] token=false"},
+			name: "webhook pipeline: the webhook names",
+			file: "resources:\n  webhooks:\n    - webhook: hook\n      connection: acme\n    - webhook: other\n      connection: acme\n" + azHead + "      - script: claude -p \"review\"\n",
+			want: []string{azPath + ":13 job=review agent=claude pr=absent hooks=[hook other] groups=[] secrets=[] token=false"},
+		},
+		{
+			name: "a pipeline resource trigger without a named webhook: webhooks not_assessed",
+			file: "resources:\n  pipelines:\n    - pipeline: up\n      source: acme-build\n      trigger: true\n" + azHead + "      - script: claude -p \"review\"\n",
+			want: []string{azPath + ":12 job=review agent=claude pr=absent hooks=not_assessed groups=[] secrets=[] token=false"},
 		},
 		{
 			name: "AzureCLI inline script",
@@ -158,7 +197,7 @@ func TestAzureAgentExposureCases(t *testing.T) {
 		{
 			name:       "a step script that is not text is unassessed",
 			file:       azHead + "      - script:\n          nested: claude -p review\n",
-			unassessed: 1,
+			unassessed: []string{"input_unparsed: " + azStep},
 		},
 	}
 	for _, tc := range cases {
@@ -172,8 +211,8 @@ func TestAzureAgentExposureCases(t *testing.T) {
 			if d := cmp.Diff(tc.want, got); d != "" {
 				t.Errorf("hits (-want +got):\n%s", d)
 			}
-			if len(out.Unassessed) != tc.unassessed {
-				t.Errorf("unassessed = %v, want %d records", out.Unassessed, tc.unassessed)
+			if d := cmp.Diff(tc.unassessed, azUnassessed(out)); d != "" {
+				t.Errorf("unassessed (-want +got):\n%s", d)
 			}
 		})
 	}
@@ -191,7 +230,7 @@ func TestAzureUntrustedFetchCases(t *testing.T) {
 		name, file string
 		templates  azFiles
 		want       []string
-		unassessed int
+		unassessed []string // "reason: detail" of each record
 	}{
 		{
 			name: "pull ref fetched in one step, agent in the next",
@@ -232,29 +271,54 @@ func TestAzureUntrustedFetchCases(t *testing.T) {
 			name: "a Build.Reason condition is not judged for a parameter: unassessed",
 			file: "trigger: none\njobs:\n  - job: review\n    condition: eq(variables['Build.Reason'], 'PullRequest')\n    steps:\n" +
 				"      - script: git fetch origin ${{ parameters.prRef }}\n" + agent,
-			unassessed: 1,
+			unassessed: []string{azSkipped + azTriggers},
 		},
 		{
 			name: "a Build.Reason condition that lets manual runs through is unassessed",
 			file: "trigger: none\njobs:\n  - job: review\n    condition: ne(variables['Build.Reason'], 'Schedule')\n    steps:\n" +
 				"      - script: git fetch origin ${{ parameters.ref }} && git checkout FETCH_HEAD\n" + agent,
-			unassessed: 1,
+			unassessed: []string{azSkipped + azTriggers},
 		},
 		{
 			name:       "a template parameter takes its value from the caller",
 			file:       azHead + "      - template: ci/fetch.yml\n        parameters:\n          ref: main\n",
 			templates:  azFiles{"ci/fetch.yml": "parameters:\n  - name: ref\nsteps:\n  - script: git fetch origin ${{ parameters.ref }}\n  - script: claude -p \"review\"\n"},
-			unassessed: 1,
+			unassessed: []string{azSkipped + azTemplate},
 		},
 		{
 			name:       "a task after the fetch may run an agent",
 			file:       azHead + "      - script: git fetch origin refs/pull/7/head && git checkout FETCH_HEAD\n      - task: AcmeReview@1\n",
-			unassessed: 1,
+			unassessed: []string{azSkipped + azTaskFetch},
 		},
 		{
 			name:       "no trigger left for the job: unassessed",
 			file:       "trigger: none\njobs:\n  - job: review\n    condition: ne(variables['Build.Reason'], 'PullRequest')\n    steps:\n      - script: git fetch origin refs/pull/7/head\n" + agent,
-			unassessed: 1,
+			unassessed: []string{azSkipped + azTriggers},
+		},
+		{
+			name:       "trigger none: a template parameter fetch a queued run sets is unassessed",
+			file:       "trigger: none\njobs:\n  - job: review\n    steps:\n      - template: ci/fetch.yml\n",
+			templates:  azFiles{"ci/fetch.yml": "parameters:\n  - name: ref\nsteps:\n  - script: git fetch origin ${{ parameters.ref }}\n  - script: claude -p \"review\"\n"},
+			unassessed: []string{azSkipped + azTemplate},
+		},
+		{
+			name:       "trigger none: a task after a queue-time variable fetch is unassessed",
+			file:       "trigger: none\njobs:\n  - job: review\n    steps:\n      - script: git fetch origin $(prRef) && git checkout FETCH_HEAD\n      - task: AcmeReview@1\n",
+			unassessed: []string{azSkipped + azTaskFetch},
+		},
+		{
+			name:       "trigger none: a task after a runtime parameter fetch is unassessed",
+			file:       "trigger: none\njobs:\n  - job: review\n    steps:\n      - script: git fetch origin ${{ parameters.ref }} && git checkout FETCH_HEAD\n      - task: AcmeReview@1\n",
+			unassessed: []string{azSkipped + azTaskFetch},
+		},
+		{
+			name:       "trigger none: an unreadable step after a runtime parameter fetch is unassessed",
+			file:       "trigger: none\njobs:\n  - job: review\n    steps:\n      - script: git fetch origin ${{ parameters.ref }} && git checkout FETCH_HEAD\n      - bash: TOKEN=$(System.AccessToken) codex exec \"triage\"\n",
+			unassessed: []string{azSkipped + azStep},
+		},
+		{
+			name: "trigger none: a task after a pull ref fetch runs only for pull requests",
+			file: "trigger: none\njobs:\n  - job: review\n    steps:\n      - script: git fetch origin refs/pull/7/head && git checkout FETCH_HEAD\n      - task: AcmeReview@1\n",
 		},
 		{
 			name: "fetch into another directory",
@@ -272,8 +336,8 @@ func TestAzureUntrustedFetchCases(t *testing.T) {
 			if d := cmp.Diff(tc.want, got); d != "" {
 				t.Errorf("hits (-want +got):\n%s", d)
 			}
-			if len(out.Unassessed) != tc.unassessed {
-				t.Errorf("unassessed = %v, want %d records", out.Unassessed, tc.unassessed)
+			if d := cmp.Diff(tc.unassessed, azUnassessed(out)); d != "" {
+				t.Errorf("unassessed (-want +got):\n%s", d)
 			}
 		})
 	}

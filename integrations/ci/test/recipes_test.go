@@ -203,10 +203,33 @@ func at(node any, path ...any) any {
 	return node
 }
 
+// cloneTrust names, per system, where the snippet's script sits and which clone directory it trusts for git.
+// CircleCI's CIRCLE_WORKING_DIRECTORY may hold a literal "~/project", so its script trusts the step's directory.
+func cloneTrust(system string) (script []any, dir string) {
+	switch system {
+	case "gitlab":
+		return []any{"secruna", "script", 0}, "${CI_PROJECT_DIR:-$PWD}"
+	case "azure-pipelines":
+		return []any{"jobs", 0, "steps", 1, "script"}, "${BUILD_SOURCESDIRECTORY:-$PWD}"
+	case "bitbucket":
+		return []any{"definitions", "steps", 0, "step", "script", 0}, "${BITBUCKET_CLONE_DIR:-$PWD}"
+	case "circleci":
+		return []any{"jobs", "secruna", "steps", 1, "run", "command"}, "$PWD"
+	}
+	return nil, ""
+}
+
 // structureProblems checks the platform settings that the shell harness cannot execute: reports are uploaded
 // after a failed scan, and no branch pipeline gives a pull request's head commit a plain-scan result.
 func structureProblems(system string, pipeline map[string]any) []string {
 	var problems []string
+	// The image runs as a non-root user and the runner owns the clone, so git refuses the clone as dubious
+	// ownership unless the script trusts it (seen on Bitbucket Cloud; the other runners may do the same).
+	path, dir := cloneTrust(system)
+	if script, _ := at(pipeline, path...).(string); dir == "" || !strings.Contains(script,
+		"export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=\""+dir+"\"") {
+		problems = append(problems, "the script does not trust the clone directory for git")
+	}
 	switch system {
 	case "gitlab":
 		if at(pipeline, "secruna", "artifacts", "when") != "always" {
