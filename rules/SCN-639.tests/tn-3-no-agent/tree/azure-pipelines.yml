@@ -1,0 +1,4 @@
+steps:
+- bash: echo claude -p review
+  env:
+    DEPLOY_TOKEN: $(deployToken)

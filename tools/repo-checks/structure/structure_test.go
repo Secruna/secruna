@@ -601,6 +601,26 @@ func TestR5ScanReachesNetworkOnlyThroughGithubIntrospectFeed(t *testing.T) {
 	})
 }
 
+// Rule R5 (b) lets the test variant of the Scan v0.2 acceptance package, and nothing else outside the scan engine,
+// import internal/scan/introspect, so that the suite drives the introspection client end to end. Its non-test
+// code may not, and a test of another acceptance package may not either.
+func TestR5IntrospectTestImporterIsOneTestPackage(t *testing.T) {
+	t.Parallel()
+
+	const scan = root + "internal/scan/"
+
+	if code, out := check(t, fixture(t, "r5-acceptance-test-file")); code != kit.ExitClean || !passed(out, "R5") {
+		t.Errorf("r5-acceptance-test-file: exit code %d, want 0 and R5 ok:\n%s", code, out)
+	}
+
+	for name, from := range map[string]string{
+		"r5-acceptance-non-test": root + "test/acceptance/scan-v02",
+		"r5-acceptance-other":    root + "test/acceptance/other",
+	} {
+		violates(t, name, "R5", from+" -> "+scan+"introspect, which only "+scan+"engine may import (tech-stack.md §3.1) on ")
+	}
+}
+
 // The exemptions of R4 and R5 are separate: the hook may not reach the network through an exempt scan package, and
 // a scan package may not reach it through internal/controlclient.
 func TestR4AndR5ExemptionsDoNotCross(t *testing.T) {

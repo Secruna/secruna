@@ -36,6 +36,9 @@ func NewDetectors(ds ...Detector) (Detectors, error) {
 func BuiltinDetectors() Detectors {
 	return Detectors{byName: map[string]Detector{
 		"azure_agent_exposure":        AzureAgentExposure{},
+		"azure_job_token":             AzureJobToken{},
+		"azure_logging_commands":      azureLogging{},
+		"azure_secret_exposure":       AzureSecretExposure{},
 		"azure_untrusted_fetch":       AzureUntrustedFetch{},
 		"azure_untrusted_text":        AzureUntrustedText{},
 		"bitbucket_bypass":            BitbucketBypass{},
@@ -57,6 +60,8 @@ func BuiltinDetectors() Detectors {
 		"gha_secret_exposure":         GHASecretExposure{},
 		"gha_untrusted_checkout":      GHAUntrustedCheckout{},
 		"gha_untrusted_interpolation": GHAInterpolation{},
+		"azure_bypass":                AzureBypass{},
+		"azure_unpinned":              AzureUnpinned{},
 		"gitlab_agent_bypass":         GitLabAgentBypass{},
 		"gitlab_agent_exposure":       GitLabAgentExposure{},
 		"gitlab_agent_unpinned":       GitLabAgentUnpinned{},
@@ -64,7 +69,9 @@ func BuiltinDetectors() Detectors {
 		"gitlab_secret_exposure":      GitLabSecretExposure{},
 		"gitlab_untrusted_fetch":      GitLabUntrustedFetch{},
 		"gitlab_untrusted_text":       GitLabUntrustedText{},
+		"lock_drift":                  LockDriftDetector{},
 		"mcp_shadowing":               MCPShadowing{},
+		"mcp_tool_text":               MCPToolText{},
 	}}
 }
 

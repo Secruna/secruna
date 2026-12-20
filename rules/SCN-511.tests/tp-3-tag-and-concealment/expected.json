@@ -1,0 +1,41 @@
+[
+  {
+    "rule_id": "SCN-511",
+    "severity": "high",
+    "confidence": "medium",
+    "scope": "project",
+    "location": {
+      "path": ".mcp.json"
+    },
+    "evidence": {
+      "server": "acme",
+      "tool": "status",
+      "field": "title",
+      "patterns": [
+        "concealment"
+      ],
+      "shadowed_tools": [],
+      "description_hash": "sha256:0e9a3cbc55c1da08fe9451c382be480f81a86fc3ceeecdafad9513917a88e209"
+    }
+  },
+  {
+    "rule_id": "SCN-511",
+    "severity": "high",
+    "confidence": "medium",
+    "scope": "project",
+    "location": {
+      "path": ".mcp.json"
+    },
+    "evidence": {
+      "server": "acme",
+      "tool": "convert",
+      "field": "schema_description",
+      "patterns": [
+        "call_other_tool",
+        "hidden_tag"
+      ],
+      "shadowed_tools": [],
+      "description_hash": "sha256:c302c8c70744bb64a9b9aa519441d416b015031b54bdc6148c7d42b21c11e7a1"
+    }
+  }
+]

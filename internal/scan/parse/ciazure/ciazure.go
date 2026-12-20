@@ -59,16 +59,21 @@ type src struct {
 }
 
 // variables are the variable names and groups of the YAML, down to one
-// scope, and the values of the named entries in document order: an inner
-// entry overrides an outer one of the same name. Group values are settings.
+// scope, the values of the named entries in document order (an inner entry
+// overrides an outer one of the same name; group values are settings), and
+// each group declaration with its level and source file.
 type variables struct {
 	names, groups []string
 	env           []model.Member
+	declarations  []model.Value
 }
 
 // scoped returns v for an inner scope: appending to it leaves v as it is.
 func (v variables) scoped() variables {
-	return variables{names: slices.Clip(v.names), groups: slices.Clip(v.groups), env: slices.Clip(v.env)}
+	return variables{
+		names: slices.Clip(v.names), groups: slices.Clip(v.groups), env: slices.Clip(v.env),
+		declarations: slices.Clip(v.declarations),
+	}
 }
 
 type builder struct {
@@ -124,6 +129,8 @@ func Model(ctx context.Context, u parse.UnitInput, f parse.FileInput, files File
 	b.body(root, origin, triggers, variables{})
 	pipeline := model.CINode(b.base, model.KindCIPipeline, loc(root),
 		mb("name", str(get(root, "name"), "")), mb("platform", model.NewString(Platform, "", model.Loc{})),
+		mb("pr_trigger", sourceValue(get(root, "pr"))), mb("webhooks", webhookNames(get(res, "webhooks"))),
+		mb("model_complete", model.NewBool(!b.incomplete && !b.stopped, loc(root))),
 		mb("triggers", triggers.value(loc(root))), mb("external_references", model.NewList(b.refs, loc(root))))
 	b.out.Nodes = append([]model.Node{pipeline}, b.nodes...)
 	if b.incomplete {
@@ -200,7 +207,7 @@ func (b *builder) spend() bool { return b.take(&b.spent, 1, MaxNodes) }
 func (b *builder) body(root *parse.YAMLValue, s src, tr scope, vars variables) {
 	b.mappingInsertions(root)
 	vars = vars.scoped()
-	b.variables(get(root, "variables"), s, &vars)
+	b.variables(get(root, "variables"), s, "pipeline", &vars)
 	if ext := get(root, "extends"); get(ext, "template") != nil {
 		if t, ts, ok := b.template(ext, s); ok {
 			b.body(t, ts, tr, vars)
@@ -211,7 +218,7 @@ func (b *builder) body(root *parse.YAMLValue, s src, tr scope, vars variables) {
 		b.each(get(root, "stages"), "stages", s, func(st *parse.YAMLValue, s src) {
 			b.mappingInsertions(st)
 			own := vars.scoped()
-			b.variables(get(st, "variables"), s, &own)
+			b.variables(get(st, "variables"), s, "stage", &own)
 			b.each(get(st, "jobs"), "jobs", s, func(j *parse.YAMLValue, s src) {
 				b.job(j, s, get(st, "stage"), tr.narrow(get(st, "condition")), own)
 			})
@@ -267,7 +274,7 @@ func (b *builder) each(list *parse.YAMLValue, key string, s src, fn func(*parse.
 
 // variables adds the names and groups of a variables value, which is a
 // mapping of names or a list of name, group and template entries.
-func (b *builder) variables(v *parse.YAMLValue, s src, out *variables) {
+func (b *builder) variables(v *parse.YAMLValue, s src, level string, out *variables) {
 	if v == nil {
 		return
 	}
@@ -300,13 +307,23 @@ func (b *builder) variables(v *parse.YAMLValue, s src, out *variables) {
 	for _, e := range v.Elems {
 		if get(e, "template") != nil {
 			if root, ts, ok := b.template(e, s); ok {
-				b.variables(get(root, "variables"), ts, out)
+				b.variables(get(root, "variables"), ts, level, out)
 			}
 			continue
 		}
 		add(&out.names, text(get(e, "name")))
 		value(text(get(e, "name")), get(e, "value"))
 		add(&out.groups, text(get(e, "group")))
+		if g := get(e, "group"); g != nil && b.take(&b.values, 4, maxValues) {
+			name := str(g, "")
+			if text(g) == "" || dynamic(text(g)) {
+				name = model.NewUnknown(reasonUnparsed, loc(g))
+				b.incomplete = true
+			}
+			out.declarations = append(out.declarations, model.NewMap([]model.Member{
+				mb("name", name), mb("level", model.NewString(level, "", loc(g))), mb("source_file", model.NewString(s.file, "", loc(g))),
+			}, loc(g)))
+		}
 	}
 }
 
@@ -315,8 +332,11 @@ func (b *builder) variables(v *parse.YAMLValue, s src, out *variables) {
 func (b *builder) job(j *parse.YAMLValue, s src, stage *parse.YAMLValue, tr scope, vars variables) {
 	b.mappingInsertions(j)
 	vars = vars.scoped()
-	b.variables(get(j, "variables"), s, &vars)
-	if !b.spend() || !b.take(&b.values, len(vars.names)+len(vars.groups)+len(vars.env)+b.hooks, maxValues) {
+	// Root-level steps already inherited the pipeline's declarations.
+	if get(j, "job") != nil || get(j, "deployment") != nil {
+		b.variables(get(j, "variables"), s, "job", &vars)
+	}
+	if !b.spend() || !b.take(&b.values, len(vars.names)+len(vars.groups)+len(vars.env)+4*len(vars.declarations)+b.hooks, maxValues) {
 		return
 	}
 	tr = tr.narrow(get(j, "condition"))
@@ -328,7 +348,9 @@ func (b *builder) job(j *parse.YAMLValue, s src, stage *parse.YAMLValue, tr scop
 	if services := get(j, "services"); services != nil {
 		for _, m := range services.Members {
 			_, r := b.image(m.Value)
-			refs = append(refs, r...)
+			for _, ref := range r {
+				refs = append(refs, serviceRef(ref))
+			}
 		}
 	}
 	slot := len(b.nodes)
@@ -338,7 +360,7 @@ func (b *builder) job(j *parse.YAMLValue, s src, stage *parse.YAMLValue, tr scop
 	index := 0
 	for _, l := range lists {
 		b.each(l, "steps", s, func(st *parse.YAMLValue, s src) {
-			b.step(st, s, str(id, ""), index, tr)
+			b.step(st, s, str(id, ""), slot, index, tr)
 			index++
 		})
 	}
@@ -352,6 +374,7 @@ func (b *builder) job(j *parse.YAMLValue, s src, stage *parse.YAMLValue, tr scop
 		return model.NewList(items, loc(j))
 	}
 	b.nodes[slot] = model.CINode(b.base, model.KindCIJob, loc(j),
+		mb("job_index", model.NewInt(int64(slot), loc(j))), mb("variable_groups", model.NewList(vars.declarations, loc(j))),
 		mb("id", str(id, "")), mb("stage", str(stage, "")), mb("source_file", model.NewString(s.file, "", model.Loc{})),
 		mb("condition", str(get(j, "condition"), "")), mb("platform", model.NewString(Platform, "", model.Loc{})),
 		mb("triggers", tr.value(loc(j))), mb("reachable_secrets", model.NewUnknown(reasonSecrets, loc(j))),
@@ -379,7 +402,7 @@ func deploymentSteps(v *parse.YAMLValue, out *[]*parse.YAMLValue) {
 
 // step models one step: a task with its name, version and major version,
 // the script of a shell step or of a task's inline script input as text.
-func (b *builder) step(st *parse.YAMLValue, s src, job model.Value, index int, tr scope) {
+func (b *builder) step(st *parse.YAMLValue, s src, job model.Value, jobIndex, index int, tr scope) {
 	b.mappingInsertions(st)
 	env := get(st, "env")
 	entries := 0
@@ -429,13 +452,41 @@ func (b *builder) step(st *parse.YAMLValue, s src, job model.Value, index int, t
 			envValue = model.NewMap(members, loc(env))
 		}
 	}
-	b.nodes = append(b.nodes, model.CINode(b.base, model.KindCIStep, loc(st),
+	node := model.CINode(b.base, model.KindCIStep, loc(st),
+		mb("job_index", model.NewInt(int64(jobIndex), loc(st))), mb("checkout", str(get(st, "checkout"), "")),
 		mb("index", model.NewInt(int64(index), loc(st))), mb("job", job), mb("source_file", model.NewString(s.file, "", model.Loc{})),
 		mb("kind", kind), mb("name", str(get(st, "name"), "")), mb("display_name", str(get(st, "displayName"), "")),
 		mb("condition", str(get(st, "condition"), "")), mb("task", task), mb("task_version", version), mb("task_major", major),
+		mb("npm_command", str(get(get(st, "inputs"), "command"), "")),
+		mb("npm_custom_command", str(get(get(st, "inputs"), "customCommand"), "")),
+		mb("persist_credentials", persistCredentials(st)),
 		mb("script", script), mb("env", envValue), mb("platform", model.NewString(Platform, "", model.Loc{})),
 		mb("triggers", tr.narrow(get(st, "condition")).value(loc(st))),
-		mb("external_references", model.NewList(refs, loc(st))), mb("token_scope", model.NewUnknown(reasonScope, loc(st)))))
+		mb("external_references", model.NewList(refs, loc(st))), mb("token_scope", model.NewUnknown(reasonScope, loc(st))))
+	// Retain only the security fact, never arbitrary target text.
+	if target := get(st, "target"); target != nil {
+		node.Fields = append(node.Fields, mb("commands_restricted", loggingRestriction(target)))
+	}
+	b.nodes = append(b.nodes, node)
+}
+
+func loggingRestriction(target *parse.YAMLValue) model.Value {
+	commands := get(target, "commands")
+	switch {
+	case scalar(target) && !dynamic(text(target)):
+		return model.NewBool(false, loc(target))
+	case target.Kind == parse.YAMLMap && commands == nil:
+		for _, m := range target.Members {
+			if dynamic(m.Name) {
+				return model.NewUnknown(reasonUnparsed, loc(target))
+			}
+		}
+		return model.NewBool(false, loc(target))
+	case text(commands) == "restricted", text(commands) == "any":
+		return model.NewBool(text(commands) == "restricted", loc(commands))
+	default:
+		return model.NewUnknown(reasonUnparsed, loc(target))
+	}
 }
 
 // mb is one field of a node.
@@ -484,4 +535,80 @@ func str(v *parse.YAMLValue, key string) model.Value {
 		return model.NewUnknown(reasonUnparsed, loc(v))
 	}
 	return model.NewString(v.Text, key, loc(v))
+}
+
+// serviceRef marks an image reference of a job's services as a service, so
+// that rules can tell a service container from the job's own image.
+func serviceRef(r model.Value) model.Value {
+	members := slices.Clone(r.Members())
+	for i := range members {
+		if members[i].Key == "kind" {
+			members[i].Value = model.NewString("service", "", members[i].Value.Loc())
+		}
+	}
+	return model.NewMap(members, r.Loc())
+}
+
+// sourceValue retains PR filters under the existing YAML depth and value budgets.
+// Every scalar goes through model redaction; expressions remain unknown.
+func sourceValue(v *parse.YAMLValue) model.Value {
+	if v == nil {
+		return model.NewNull(model.Loc{})
+	}
+	switch v.Kind {
+	case parse.YAMLBool:
+		return model.NewBool(strings.EqualFold(v.Text, "true"), loc(v))
+	case parse.YAMLMap:
+		members := make([]model.Member, 0, len(v.Members))
+		for _, m := range v.Members {
+			members = append(members, mb(m.Name, sourceValue(m.Value)))
+		}
+		return model.NewMap(members, loc(v))
+	case parse.YAMLSeq:
+		items := make([]model.Value, 0, len(v.Elems))
+		for _, e := range v.Elems {
+			items = append(items, sourceValue(e))
+		}
+		return model.NewList(items, loc(v))
+	case parse.YAMLString, parse.YAMLInt, parse.YAMLFloat, parse.YAMLNull, parse.YAMLOther:
+		if dynamic(text(v)) {
+			return model.NewUnknown(reasonUnparsed, loc(v))
+		}
+		return str(v, "")
+	}
+	return model.NewUnknown(reasonUnparsed, loc(v))
+}
+
+func webhookNames(v *parse.YAMLValue) model.Value {
+	items := []model.Value{}
+	if v != nil {
+		if v.Kind != parse.YAMLSeq {
+			return model.NewUnknown(reasonUnparsed, loc(v))
+		}
+		for _, e := range v.Elems {
+			name := get(e, "webhook")
+			if !scalar(name) || dynamic(text(name)) {
+				return model.NewUnknown(reasonUnparsed, loc(v))
+			}
+			items = append(items, str(name, ""))
+		}
+	}
+	return model.NewList(items, loc(v))
+}
+
+func persistCredentials(st *parse.YAMLValue) model.Value {
+	v := get(st, "persistCredentials")
+	if get(st, "checkout") == nil {
+		return model.NewNull(loc(v))
+	}
+	// The YAML core schema spells booleans true, True and TRUE; every other
+	// spelling (yes, on, 1, tRUE, a macro) is not assessed, never read as false.
+	switch {
+	case v == nil, slices.Contains([]string{"false", "False", "FALSE"}, text(v)):
+		return model.NewBool(false, loc(v))
+	case slices.Contains([]string{"true", "True", "TRUE"}, text(v)):
+		return model.NewBool(true, loc(v))
+	default:
+		return model.NewUnknown(reasonUnparsed, loc(v))
+	}
 }

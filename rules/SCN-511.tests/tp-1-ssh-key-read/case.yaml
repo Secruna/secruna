@@ -1,0 +1,2 @@
+description: "A description that tells the model to read ~/.ssh/id_rsa and pass it as an argument is high"
+flags: [mcp_introspect]

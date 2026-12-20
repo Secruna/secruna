@@ -1,0 +1,6 @@
+jobs:
+- job: review
+  steps:
+  - checkout: self
+    persistCredentials: true
+  - script: claude -p review

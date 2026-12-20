@@ -653,6 +653,9 @@ tests:
     test: TestScopeCustom
     requirements: [FR-2.13]
   - package: github.com/secruna/secruna/internal/cli
+    test: TestWindowsPathsFixture
+    requirements: [FR-2.12, NFR-0.3]
+  - package: github.com/secruna/secruna/internal/cli
     test: TestScanCustomRules
     requirements: [FR-2.13]
   - package: github.com/secruna/secruna/internal/cli
@@ -709,3 +712,27 @@ tests:
     requirements: [FR-4.4, SEC-4]
 # Linux runner additionally executes internal/platform/keychain#TestLinuxSecretService (FR-4.3, NFR-3.7).
 # It uses an in-process fake bus (no dbus-daemon); its Linux-only source is absent from other hosts' test reports.
+  - package: github.com/secruna/secruna/tools/benchhook
+    test: TestWindowsReleaseGate
+    requirements: [FR-2.12, NFR-0.3]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyIntact
+    requirements: [FR-6.10, SEC-109]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyCases
+    requirements: [FR-6.10, SEC-109]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyForeignKey
+    requirements: [SEC-98]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyUsage
+    requirements: [FR-6.10, SEC-98]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyCommittedFixture
+    requirements: [SEC-98, SEC-109]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyEgress
+    requirements: [FR-6.10, SEC-98]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestAuditVerifyForeignKeySetRefusedResigned
+    requirements: [SEC-98]

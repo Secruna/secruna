@@ -2,7 +2,7 @@
 
 # Scan rules
 
-71 built-in rules. See also [What Scan cannot see](../limits.md).
+78 built-in rules. See also [What Scan cannot see](../limits.md).
 
 | Rule | Title | Target | Default severity | OWASP ASI |
 |---|---|---|---|---|
@@ -36,7 +36,9 @@
 | [SCN-508](SCN-508.md) | MCP configuration runs a credential or header helper from the repository | mcp | high | ASI05, ASI03 |
 | [SCN-509](SCN-509.md) | Write-capable source-control MCP server without read-only or lockdown mode | mcp | medium | ASI02 |
 | [SCN-510](SCN-510.md) | Hidden characters in MCP tool descriptions | mcp | high | ASI01, ASI04 |
+| [SCN-511](SCN-511.md) | Instructions to the model in MCP tool descriptions | mcp | high | ASI01, ASI04 |
 | [SCN-512](SCN-512.md) | Excessively long MCP tool description | mcp | low | ASI01 |
+| [SCN-513](SCN-513.md) | MCP server changed since it was pinned | mcp | high | ASI04 |
 | [SCN-601](SCN-601.md) | Agent runs on an untrusted trigger with secrets or a write token | gha | critical | ASI01, ASI03 |
 | [SCN-602](SCN-602.md) | Untrusted pull-request code checked out before the agent runs | gha | critical | ASI01, ASI05 |
 | [SCN-603](SCN-603.md) | Access checks of the agent action widened | gha | critical | ASI03 |
@@ -56,6 +58,11 @@
 | [SCN-631](SCN-631.md) | Agent job reachable from a pull-request or webhook run | azure-pipelines | critical | ASI01, ASI03 |
 | [SCN-632](SCN-632.md) | Pull-request code fetched before the agent runs in a run it does not configure | azure-pipelines | high | ASI01, ASI05 |
 | [SCN-634](SCN-634.md) | Untrusted text in the agent prompt or a shell command | azure-pipelines | high | ASI01 |
+| [SCN-635](SCN-635.md) | Agent runs with permission checks disabled in Azure Pipelines | azure-pipelines | high | ASI02 |
+| [SCN-636](SCN-636.md) | Agent image, template or install not pinned | azure-pipelines | medium | ASI04 |
+| [SCN-637](SCN-637.md) | Job access token handed to the agent | azure-pipelines | medium | ASI03 |
+| [SCN-638](SCN-638.md) | Additional secrets exposed to the agent job | azure-pipelines | high | ASI03 |
+| [SCN-639](SCN-639.md) | Agent output can issue logging commands | azure-pipelines | high | ASI03 |
 | [SCN-642](SCN-642.md) | Unmerged pull-request code fetched before the agent runs | bitbucket-pipelines | high | ASI01, ASI05 |
 | [SCN-644](SCN-644.md) | Untrusted text in the agent prompt or a shell command | bitbucket-pipelines | high | ASI01 |
 | [SCN-645](SCN-645.md) | Agent runs with permission checks disabled in Bitbucket Pipelines | bitbucket-pipelines | high | ASI02 |

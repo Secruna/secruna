@@ -83,8 +83,48 @@ Build a local binary with `tools/go build -trimpath -o .cache/recipes/secruna ./
 For a locally built release CI image, use `bash integrations/ci/test/recipes_test.sh container "$LOCAL_CI_IMAGE"`.
 Use an already built local image for container mode, with image pulls and network access disabled.
 The container command has not yet been executed for this prototype. The local mode is the CI check.
-This version of Scan does not read GitLab CI, Azure Pipelines, Bitbucket Pipelines or CircleCI configuration files,
-so a scan of the rendered recipes is not assessed: its empty result is not evidence about the recipes.
+The `secruna` binary of this version does not read GitLab CI, Azure Pipelines, Bitbucket Pipelines or CircleCI
+configuration files, so its scan of the rendered recipes does not assess them: its empty result is not evidence about
+the recipes. The rule families below are run over them in the self-scan instead.
+
+## Rule families per system
+
+Scan v0.2 defines one rule family per CI system, each mirroring the GitHub Actions rules SCN-601 to SCN-609 for that
+system's pipeline file (ADR 0028). Every rule of the four families has status `experimental`, confidence `low` and
+release `scan-0.2`; its generated page under [rules](../scan/rules/README.md) states what it checks. The `secruna`
+binary of this version runs none of them, with or without `--experimental`: the scan engine does not read these
+pipeline files yet, and the rules run only in the rule-test harness.
+
+Every rule of the four families has at least three true-positive and three true-negative fixture cases, and each case yields exactly its expected findings in the rule-test harness. <!-- claim: CLM-ci-rule-fixtures -->
+
+| Concern (GitHub Actions rule) | GitLab CI | Azure Pipelines | Bitbucket Pipelines | CircleCI |
+|---|---|---|---|---|
+| Files read | `.gitlab-ci.yml` and the files it names in `include:` `local:` | `azure-pipelines.yml`, `azure-pipelines.yaml` and YAML files under `.azure-pipelines/` | `bitbucket-pipelines.yml` | `.circleci/config.yml` and YAML files under `.circleci/` |
+| Agent reachable from an untrusted trigger (SCN-601) | SCN-621 | SCN-631 | none: SCN-641 is unused | none: SCN-651 is unused |
+| Untrusted change fetched before the agent runs (SCN-602) | SCN-622 | SCN-632 | SCN-642 | SCN-652 |
+| Access checks of the agent widened (SCN-603) | none: SCN-623 is unused | none: SCN-633 is unused | none: SCN-643 is unused | none: SCN-653 is unused |
+| Untrusted text in the agent prompt or a shell command (SCN-604) | SCN-624 | SCN-634 | SCN-644 | SCN-654 |
+| Permission checks of the agent disabled (SCN-605) | SCN-625 | SCN-635 | SCN-645 | SCN-655 |
+| Agent image, include, template, orb, pipe or install not pinned (SCN-606) | SCN-626 | SCN-636 | SCN-646 | SCN-656 |
+| Token for the agent job (SCN-607) | SCN-627, ID token | SCN-637, job access token | SCN-647, OIDC token | SCN-657, OIDC token through a context |
+| Additional secrets exposed to the agent (SCN-608) | SCN-628 | SCN-638 | SCN-648 | SCN-658 |
+| Agent output (SCN-609) | none: SCN-629 is reserved | SCN-639, logging commands | none: SCN-649 is reserved | none: SCN-659 is unused |
+
+An unused id has no counterpart on that system, as the rule catalogue explains; a reserved id has no rule defined yet.
+
+## Self-scan of the wrappers
+
+The test `TestWrapperSelfScan` in `integrations/ci/test` runs each rule family through the rule-test harness over
+the recipe of its system's page, the GitLab CI/CD component template (`integrations/gitlab-component`) and the CircleCI
+orb sources (`integrations/circleci-orb`) packed into one configuration.
+
+In the self-scan no rule of the four families reports a finding on these files, and a true-positive fixture placed at the same path makes the self-scan fail. <!-- claim: CLM-ci-wrapper-selfscan -->
+
+Two inputs are reported as not assessed, not as clean: SCN-635 and SCN-636 cannot judge the Azure Pipelines recipe,
+and SCN-654 to SCN-658 cannot judge the orb, whose steps are `<< parameters.… >>` text resolved only where the orb is
+used. The Azure DevOps task (`integrations/azure-devops`) and the Bitbucket pipe (`integrations/bitbucket-pipe`) have
+no pipeline file of their own. The same test scans `integrations/ci`, the four wrapper directories and `docs/ci`, each
+as a repository of its own, with the rules the binary runs; none reports a finding above info.
 
 ## AppSec SARIF uploads
 

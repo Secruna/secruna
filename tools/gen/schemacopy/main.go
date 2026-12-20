@@ -23,6 +23,7 @@ func files() []string {
 		"compile-report-v1.schema.json",
 		"decision-v1.schema.json",
 		"event-v1.schema.json",
+		"evidence-manifest-v1.schema.json",
 		"feed-v1.schema.json",
 		"framework-v1.schema.json",
 		"keyset-v1.schema.json",

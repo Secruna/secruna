@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "acme-wiki": {
+      "url": "http://wiki.example.com/mcp"
+    }
+  }
+}

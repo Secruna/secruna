@@ -1,0 +1,16 @@
+{
+  "generated_by": "secruna 0.2.0",
+  "lock_version": 1,
+  "schema": "secruna.lock/v1",
+  "servers": [
+    {
+      "client": "claude-code",
+      "config_path": ".mcp.json",
+      "launch_id": "sl1:1wby6j31p92b3kk5wxey3g10k4",
+      "name": "acme",
+      "pinned": null,
+      "scope": "project",
+      "transport": "http"
+    }
+  ]
+}

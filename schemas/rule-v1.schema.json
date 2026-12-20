@@ -92,6 +92,7 @@
         "azure-pipelines",
         "bitbucket-pipelines",
         "circleci",
+        "azure-pipelines",
         "repo"
       ]
     },

@@ -1,0 +1,3 @@
+container: '$(image)'
+steps:
+- script: claude -p audit

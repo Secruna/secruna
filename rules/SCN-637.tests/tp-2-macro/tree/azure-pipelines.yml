@@ -1,0 +1,2 @@
+steps:
+- bash: codex exec "$(System.AccessToken)"

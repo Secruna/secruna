@@ -1,0 +1,2 @@
+description: "Names of the server's own tools and single-word tool names of another server are not shadowing"
+flags: [mcp_introspect]

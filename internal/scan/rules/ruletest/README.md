@@ -47,8 +47,9 @@ never listed on the host and its `work_trees_found` is Unknown.
 
 `bitbucket-pipelines.yml` at the tree root is walked and parsed by `cibitbucket.Parse`, and `.gitlab-ci.yml` (written
 `dot-gitlab-ci.yml`) by `cigitlab.Parse` with its local includes read from the tree, and `.circleci/config.yml` and the
-other YAML files below `.circleci` (written `dot-circleci/`) by `cicircleci.Parse`, and `azure-pipelines.yml` by
-`ciazure.Model` without its local templates (the engine reads none of them yet).
+other YAML files below `.circleci` (written `dot-circleci/`) by `cicircleci.Parse`, and `azure-pipelines.yml` and the
+other discovered Azure YAML files by `ciazure.Model`, with local templates read from the fixture tree within the parse
+budget (the engine reads none of them yet).
 GitHub Actions candidates use `ModelWorkflowSteps`, including bounded local composite/reusable workflow reads.
 `accept_tag_pinning_for` in `case.yaml` supplies the scan configuration's owner allow-list (empty when omitted).
 `expected_not_assessed` is the exact list of `RULE path: reason` records the case expects; missing, extra or

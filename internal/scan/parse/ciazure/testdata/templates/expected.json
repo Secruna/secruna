@@ -77,12 +77,14 @@
             "type": null
           }
         ],
+        "model_complete": false,
         "name": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 1,
           "line": 1
         },
+        "pr_trigger": null,
         "triggers": [
           {
             "name": "IndividualCI",
@@ -92,7 +94,8 @@
             "name": "PullRequest",
             "trust": "fork"
           }
-        ]
+        ],
+        "webhooks": []
       },
       "file": "azure-pipelines.yml",
       "kind": "ci_pipeline",
@@ -107,6 +110,7 @@
         "external_references": [],
         "id": "compile",
         "image": null,
+        "job_index": 0,
         "platform": "azure-pipelines",
         "position": {
           "column": 9,
@@ -136,6 +140,13 @@
             "name": "PullRequest",
             "trust": "fork"
           }
+        ],
+        "variable_groups": [
+          {
+            "level": "pipeline",
+            "name": "acme-deploy",
+            "source_file": "vars/common.yml"
+          }
         ]
       },
       "file": "azure-pipelines.yml",
@@ -146,6 +157,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
@@ -159,8 +171,12 @@
         ],
         "index": 0,
         "job": "compile",
+        "job_index": 0,
         "kind": "task",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 5,
@@ -191,14 +207,19 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
         "external_references": [],
         "index": 1,
         "job": "compile",
+        "job_index": 0,
         "kind": "script",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 5,
@@ -229,14 +250,19 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
         "external_references": [],
         "index": 2,
         "job": "compile",
+        "job_index": 0,
         "kind": "script",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 13,
@@ -272,6 +298,7 @@
         "external_references": [],
         "id": "unit",
         "image": null,
+        "job_index": 4,
         "platform": "azure-pipelines",
         "position": {
           "column": 5,
@@ -301,6 +328,13 @@
             "name": "PullRequest",
             "trust": "fork"
           }
+        ],
+        "variable_groups": [
+          {
+            "level": "pipeline",
+            "name": "acme-deploy",
+            "source_file": "vars/common.yml"
+          }
         ]
       },
       "file": "azure-pipelines.yml",
@@ -311,6 +345,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
@@ -324,8 +359,12 @@
         ],
         "index": 0,
         "job": "unit",
+        "job_index": 4,
         "kind": "task",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 5,
@@ -356,14 +395,19 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
         "external_references": [],
         "index": 1,
         "job": "unit",
+        "job_index": 4,
         "kind": "script",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 5,
@@ -394,14 +438,19 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
         "external_references": [],
         "index": 2,
         "job": "unit",
+        "job_index": 4,
         "kind": "bash",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 9,
@@ -437,6 +486,7 @@
         "external_references": [],
         "id": "lint",
         "image": null,
+        "job_index": 8,
         "platform": "azure-pipelines",
         "position": {
           "column": 5,
@@ -466,6 +516,13 @@
             "name": "PullRequest",
             "trust": "fork"
           }
+        ],
+        "variable_groups": [
+          {
+            "level": "pipeline",
+            "name": "acme-deploy",
+            "source_file": "vars/common.yml"
+          }
         ]
       },
       "file": "azure-pipelines.yml",
@@ -476,14 +533,19 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
         "external_references": [],
         "index": 0,
         "job": "lint",
+        "job_index": 8,
         "kind": "script",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 9,
@@ -519,6 +581,7 @@
         "external_references": [],
         "id": "inline",
         "image": null,
+        "job_index": 10,
         "platform": "azure-pipelines",
         "position": {
           "column": 9,
@@ -548,6 +611,13 @@
             "name": "PullRequest",
             "trust": "fork"
           }
+        ],
+        "variable_groups": [
+          {
+            "level": "pipeline",
+            "name": "acme-deploy",
+            "source_file": "vars/common.yml"
+          }
         ]
       },
       "file": "azure-pipelines.yml",
@@ -558,6 +628,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
@@ -571,8 +642,12 @@
         ],
         "index": 0,
         "job": "inline",
+        "job_index": 10,
         "kind": "task",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 5,
@@ -603,14 +678,19 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
         "external_references": [],
         "index": 1,
         "job": "inline",
+        "job_index": 10,
         "kind": "script",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 5,
@@ -641,14 +721,19 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
         "external_references": [],
         "index": 2,
         "job": "inline",
+        "job_index": 10,
         "kind": "script",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 17,
@@ -679,14 +764,19 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
         "external_references": [],
         "index": 3,
         "job": "inline",
+        "job_index": 10,
         "kind": "script",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 13,

@@ -1,0 +1,28 @@
+[
+  {
+    "rule_id": "SCN-511",
+    "severity": "high",
+    "location": { "path": ".mcp.json" },
+    "evidence": { "server": "acme", "tool": "add" }
+  },
+  {
+    "rule_id": "SCN-513",
+    "severity": "critical",
+    "scope": "project",
+    "location": { "path": ".mcp.json" },
+    "evidence": {
+      "server": "acme",
+      "client": "claude-code",
+      "drift": "surface_changed",
+      "tools": ["add"],
+      "severity_modifiers": [
+        {
+          "modifier": "combined_with:SCN-511",
+          "from": "high",
+          "to": "critical",
+          "note": "The changed server's tool descriptions also contain instructions to the model."
+        }
+      ]
+    }
+  }
+]

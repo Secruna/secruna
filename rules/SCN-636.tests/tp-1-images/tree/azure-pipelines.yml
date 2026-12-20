@@ -1,0 +1,5 @@
+container: acme/agent:1
+services:
+  db: acme/db
+steps:
+- script: claude -p audit

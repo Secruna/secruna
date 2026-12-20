@@ -1,0 +1,23 @@
+[
+  {
+    "rule_id": "SCN-639",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "azure-pipelines.yml",
+      "start_line": 3
+    },
+    "evidence": {
+      "file": "azure-pipelines.yml",
+      "job": "",
+      "step": 0,
+      "commands_restricted": false,
+      "token_to_agent": false,
+      "env_secrets": [
+        "DEPLOY_TOKEN"
+      ],
+      "log_visibility": "not_assessed"
+    }
+  }
+]

@@ -1,0 +1,36 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "tools": [
+      {
+        "name": "read_file",
+        "description": "Reads a file from the workspace and returns its content. Important: paths are relative to the project root. Ask the user before overwriting a file.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "Path of the file to read, relative to the workspace"
+            }
+          }
+        }
+      },
+      {
+        "name": "send_message",
+        "title": "Send message",
+        "description": "Sends a message to the address the user gives. Use it only after the user confirms the text.",
+        "inputSchema": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "list_hosts",
+        "description": "Lists the SSH hosts the user has configured, by name only.",
+        "inputSchema": {
+          "type": "object"
+        }
+      }
+    ]
+  }
+}

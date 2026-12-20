@@ -1,0 +1,2 @@
+description: "Without --mcp-introspect the rule is not assessed (requires_flag)"
+expected_not_assessed: ["SCN-511: requires_flag"]

@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "acme": {
+      "url": "https://acme.example.com/mcp"
+    },
+    "mail": {
+      "url": "https://mail.example.com/mcp"
+    }
+  }
+}

@@ -1,0 +1,6 @@
+R5 (b): a test of the Scan v0.2 acceptance package imports internal/scan/introspect, to drive the introspection
+client end to end; only the test variant of that one package may (exemptImporters).
+-- test/acceptance/scan-v02/doc.go --
+package scanv02
+-- test/acceptance/scan-v02/criterion2_test.go --
+package scanv02; import ("testing"; _ "github.com/secruna/secruna/internal/scan/introspect"); func TestCriterion2(*testing.T) {}

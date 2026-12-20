@@ -1,0 +1,6 @@
+jobs:
+- job: review
+  steps: [{script: claude -p review}]
+- job: publish
+  variables: [{group: acme-deploy}]
+  steps: [{script: echo "$(DEPLOY_TOKEN)"}]

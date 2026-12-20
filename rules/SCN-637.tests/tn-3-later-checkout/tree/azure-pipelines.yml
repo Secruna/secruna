@@ -1,0 +1,4 @@
+steps:
+- script: claude -p review
+- checkout: self
+  persistCredentials: true

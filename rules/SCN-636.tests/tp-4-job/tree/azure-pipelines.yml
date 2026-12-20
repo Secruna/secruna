@@ -1,0 +1,5 @@
+jobs:
+- job: audit
+  container: acme/agent:latest
+  steps:
+  - script: claude -p audit

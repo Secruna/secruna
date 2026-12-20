@@ -431,6 +431,8 @@ func TestUpdatePrivacyHosts(t *testing.T) {
 			want = "the host of each selected remote MCP server: the host of the `https` URL of every server of the inventory, or only of those named with `--mcp-server`"
 		case "`secruna scan --mcp-introspect --allow-exec`":
 			want = "none from `secruna` for a stdio server (remote servers as in the row above). The container runtime that it starts contacts image registries: see [Introspection with `--allow-exec`](#introspection-with---allow-exec)"
+		case "`secruna evidence verify --fetch-keyset`":
+			want = "`app.secruna.com`"
 		}
 		if diff := cmp.Diff(want, strings.TrimSpace(cols[3])); diff != "" {
 			t.Errorf("%s hosts (-want +got):\n%s", command, diff)

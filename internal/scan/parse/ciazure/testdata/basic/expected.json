@@ -20,11 +20,20 @@
             "target": "registry.example.com/acme/tools:1.4"
           }
         ],
+        "model_complete": true,
         "name": "$(Date:yyyyMMdd)$(Rev:.r)",
         "platform": "azure-pipelines",
         "position": {
           "column": 1,
           "line": 1
+        },
+        "pr_trigger": {
+          "branches": {
+            "include": [
+              "main",
+              "releases/*"
+            ]
+          }
         },
         "triggers": [
           {
@@ -39,7 +48,8 @@
             "name": "Schedule",
             "trust": "trusted"
           }
-        ]
+        ],
+        "webhooks": []
       },
       "file": "azure-pipelines.yml",
       "kind": "ci_pipeline",
@@ -61,6 +71,7 @@
         ],
         "id": "compile",
         "image": "registry.example.com/acme/build@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "job_index": 0,
         "platform": "azure-pipelines",
         "position": {
           "column": 9,
@@ -96,6 +107,13 @@
             "name": "Schedule",
             "trust": "trusted"
           }
+        ],
+        "variable_groups": [
+          {
+            "level": "pipeline",
+            "name": "acme-shared",
+            "source_file": "azure-pipelines.yml"
+          }
         ]
       },
       "file": "azure-pipelines.yml",
@@ -106,14 +124,19 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": "self",
         "condition": null,
         "display_name": null,
         "env": null,
         "external_references": [],
         "index": 0,
         "job": "compile",
+        "job_index": 0,
         "kind": "checkout",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": true,
         "platform": "azure-pipelines",
         "position": {
           "column": 13,
@@ -148,14 +171,19 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": "Build",
         "env": null,
         "external_references": [],
         "index": 1,
         "job": "compile",
+        "job_index": 0,
         "kind": "script",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 13,
@@ -190,6 +218,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": "eq(variables['Build.Reason'], 'PullRequest')",
         "display_name": null,
         "env": {
@@ -199,8 +228,12 @@
         "external_references": [],
         "index": 2,
         "job": "compile",
+        "job_index": 0,
         "kind": "bash",
         "name": "review",
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 13,
@@ -227,6 +260,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
@@ -240,8 +274,12 @@
         ],
         "index": 3,
         "job": "compile",
+        "job_index": 0,
         "kind": "task",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 13,
@@ -276,6 +314,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
@@ -289,8 +328,12 @@
         ],
         "index": 4,
         "job": "compile",
+        "job_index": 0,
         "kind": "task",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 13,
@@ -325,6 +368,7 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
@@ -338,8 +382,12 @@
         ],
         "index": 5,
         "job": "compile",
+        "job_index": 0,
         "kind": "task",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 13,
@@ -384,7 +432,7 @@
             "target": "ubuntu:latest"
           },
           {
-            "kind": "image",
+            "kind": "service",
             "pin": "exact_version",
             "resolved": false,
             "target": "registry.example.com/acme/tools:1.4"
@@ -392,6 +440,7 @@
         ],
         "id": "image_by_name",
         "image": "ubuntu:latest",
+        "job_index": 7,
         "platform": "azure-pipelines",
         "position": {
           "column": 9,
@@ -425,6 +474,13 @@
             "name": "Schedule",
             "trust": "trusted"
           }
+        ],
+        "variable_groups": [
+          {
+            "level": "pipeline",
+            "name": "acme-shared",
+            "source_file": "azure-pipelines.yml"
+          }
         ]
       },
       "file": "azure-pipelines.yml",
@@ -435,14 +491,19 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
         "external_references": [],
         "index": 0,
         "job": "image_by_name",
+        "job_index": 7,
         "kind": "pwsh",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 13,
@@ -489,6 +550,7 @@
         ],
         "id": "publish",
         "image": "<unknown:ci_image_unparsed>",
+        "job_index": 9,
         "platform": "azure-pipelines",
         "position": {
           "column": 9,
@@ -518,6 +580,13 @@
             "name": "Schedule",
             "trust": "trusted"
           }
+        ],
+        "variable_groups": [
+          {
+            "level": "pipeline",
+            "name": "acme-shared",
+            "source_file": "azure-pipelines.yml"
+          }
         ]
       },
       "file": "azure-pipelines.yml",
@@ -528,14 +597,19 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
         "external_references": [],
         "index": 0,
         "job": "publish",
+        "job_index": 9,
         "kind": "powershell",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 19,
@@ -566,14 +640,19 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
         "external_references": [],
         "index": 1,
         "job": "publish",
+        "job_index": 9,
         "kind": "script",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 21,
@@ -609,6 +688,7 @@
         "external_references": [],
         "id": "manual_only",
         "image": null,
+        "job_index": 12,
         "platform": "azure-pipelines",
         "position": {
           "column": 9,
@@ -638,6 +718,13 @@
             "name": "Schedule",
             "trust": "trusted"
           }
+        ],
+        "variable_groups": [
+          {
+            "level": "pipeline",
+            "name": "acme-shared",
+            "source_file": "azure-pipelines.yml"
+          }
         ]
       },
       "file": "azure-pipelines.yml",
@@ -648,14 +735,19 @@
     {
       "client": "azure-pipelines",
       "fields": {
+        "checkout": null,
         "condition": null,
         "display_name": null,
         "env": null,
         "external_references": [],
         "index": 0,
         "job": "manual_only",
+        "job_index": 12,
         "kind": "publish",
         "name": null,
+        "npm_command": null,
+        "npm_custom_command": null,
+        "persist_credentials": null,
         "platform": "azure-pipelines",
         "position": {
           "column": 13,

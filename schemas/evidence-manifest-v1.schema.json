@@ -1,0 +1,367 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.secruna.com/evidence-manifest/v1.json",
+  "title": "Secruna evidence pack manifest (secruna.evidence-manifest/v1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "pack_id",
+    "org_id",
+    "state",
+    "framework",
+    "mapping",
+    "period",
+    "scope",
+    "as_of",
+    "generated_at",
+    "prepared_by",
+    "population",
+    "coverage",
+    "chain",
+    "queries",
+    "files",
+    "generator",
+    "keyset"
+  ],
+  "properties": {
+    "schema": {
+      "const": "secruna.evidence-manifest/v1"
+    },
+    "pack_id": {
+      "type": "string",
+      "pattern": "^evp_[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "org_id": {
+      "type": "string",
+      "pattern": "^org_[0-9a-hjkmnp-tv-z]{26}$"
+    },
+    "state": {
+      "enum": [
+        "draft",
+        "reviewed"
+      ]
+    },
+    "framework": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "version",
+        "sha256",
+        "status"
+      ],
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "status": {
+          "enum": [
+            "draft",
+            "released"
+          ]
+        },
+        "reviewer": {
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "vendor",
+            "import",
+            "custom"
+          ]
+        }
+      }
+    },
+    "mapping": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "review_stale"
+      ],
+      "description": "Review of the framework mapping this pack used (SEC-158). reviewed_on is absent while the mapping is a draft; review_stale is true when reviewed_on is more than 12 months before generated_at, and for a draft.",
+      "properties": {
+        "reviewed_on": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "review_stale": {
+          "type": "boolean"
+        }
+      }
+    },
+    "period": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "end"
+      ],
+      "properties": {
+        "start": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+        },
+        "end": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+        }
+      }
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "organisation",
+            "team"
+          ]
+        },
+        "team_id": {
+          "type": "string"
+        },
+        "team_name": {
+          "type": "string"
+        }
+      }
+    },
+    "as_of": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "description": "Time of the checkpoint that froze the inputs. Printed in the files; part of the reproducible content."
+    },
+    "generated_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "description": "Wall-clock time of generation. The only member that differs between two generations of the same inputs."
+    },
+    "prepared_by": {
+      "type": "object",
+      "required": [
+        "id",
+        "display_name"
+      ]
+    },
+    "reviewed_by": {
+      "type": "object",
+      "required": [
+        "id",
+        "display_name"
+      ]
+    },
+    "reviewed_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "population": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "seats",
+        "developers_covered",
+        "devices_covered",
+        "devices_enrolled"
+      ],
+      "properties": {
+        "seats": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "developers_covered": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "devices_covered": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "devices_enrolled": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "controls",
+        "by_status"
+      ],
+      "properties": {
+        "controls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "by_status": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "evidenced",
+            "partially_evidenced",
+            "gap",
+            "not_assessed",
+            "attested",
+            "not_applicable"
+          ],
+          "properties": {
+            "evidenced": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "partially_evidenced": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "gap": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "not_assessed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "attested": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "not_applicable": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "chain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "head_seq",
+        "head_hash",
+        "checkpoint"
+      ],
+      "properties": {
+        "head_seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "head_hash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "checkpoint": {
+          "type": "object",
+          "required": [
+            "payloadType",
+            "payload",
+            "signatures"
+          ]
+        }
+      }
+    },
+    "queries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "count"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^q\\.[a-z_]+\\.[a-z_]+/v[0-9]+$"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "contradicting": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "files": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "sha256",
+          "size_bytes"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "media_type": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "generator": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "secruna_control",
+        "template_sha256"
+      ],
+      "properties": {
+        "secruna_control": {
+          "type": "string"
+        },
+        "typst": {
+          "type": "string"
+        },
+        "template_sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "keyset": {
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "reviewed"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "reviewed_by",
+          "reviewed_at"
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+schema: secruna.rule/v1
+id: SCN-635
+version: 1
+title: Agent runs with permission checks disabled in Azure Pipelines
+target: azure-pipelines
+priority: should
+release: scan-0.2
+# UNVERIFIED Azure reference; excluded from default selection.
+status: experimental
+asi: [ASI02]
+tags: [azure-pipelines]
+confidence: low
+severity:
+  default: high
+  # Critical combinations with SCN-631/SCN-632 (catalogue §4.9.2) return once those rules are in the same tree.
+description:
+  checks: Literal permission bypass flags in an agent script or supported inline task.
+  rationale: An agent with disabled permission checks can use the tools and credentials available to its job.
+  false_positives: >-
+    UNVERIFIED platform reference. Repository host, branch policies, secret status and agent kind are
+    not assessed. Remote templates remain unresolved. Commit ref support and defaults across repository
+    types remain UNVERIFIED. Local templates and task versions are excluded from pin findings.
+remediation: Give the agent an explicit tool allow-list for the task. Reserve bypass modes for pipelines that no pull request, build validation policy or webhook reaches and for jobs that map no secret and no job token.
+references:
+  - title: Azure Pipelines YAML schema (UNVERIFIED)
+    url: https://learn.microsoft.com/en-us/azure/devops/pipelines/yaml-schema/
+    kind: vendor
+match:
+  detector: azure_bypass
+  params: {agent_clis: gha_agent_clis}
+report:
+  message: "Agent permission bypass in job {{job}} of {{file}}."
+  location: detector
+  evidence:
+    file: {from: detector}
+    job: {from: detector}
+    flag: {from: detector}
+    pr_trigger: {from: detector}
+    webhooks: {from: detector}
+    token_to_agent: {from: detector}
+    env_secrets: {from: detector}
+    agent_kind: {from: detector}
+  fingerprint:
+    discriminator: "{{job}}|{{flag}}"
+tests:
+  - {case: tn-1-constrained, kind: true_negative, description: "claude -p with --permission-mode acceptEdits"}
+  - {case: tn-2-data, kind: true_negative, description: "Bypass text printed as data"}
+  - {case: tn-3-default, kind: true_negative, description: "codex exec with --sandbox workspace-write"}
+  - {case: tp-1-token, kind: true_positive, description: "bypass flag with persisted checkout credentials and secret environment variables"}
+  - {case: tp-2-webhook, kind: true_positive, description: "Bash@3 inline script runs codex with danger-full-access in a webhook-triggered pipeline"}
+  - {case: tp-3-bash, kind: true_positive, description: "Unrestricted Bash tool access"}
+  - {case: tp-4-job, kind: true_positive, description: "bypass flag in a named job of a staged pipeline"}

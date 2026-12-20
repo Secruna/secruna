@@ -1,0 +1,2 @@
+steps:
+- script: echo 'claude --dangerously-skip-permissions'

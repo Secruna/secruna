@@ -1,0 +1,27 @@
+{
+  "generated_by": "secruna 0.2.0",
+  "lock_version": 1,
+  "schema": "secruna.lock/v1",
+  "servers": [
+    {
+      "client": "claude-code",
+      "config_path": ".mcp.json",
+      "launch_id": "sl1:1wby6j31p92b3kk5wxey3g10k4",
+      "name": "acme",
+      "pinned": null,
+      "scope": "project",
+      "transport": "http",
+      "surface": {
+        "observed_at": "2026-11-20",
+        "protocol_version": "2025-06-18",
+        "server_name": "acme",
+        "server_version": "1.0.0",
+        "surface_hash": "ss1:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "tools": {
+          "add": "st1:111f143ff212a3ed030925e3b91ba40d4953a3b8a68f6086e354cf9b09189812",
+          "sub": "st1:594c0b5f090b17677dcbfde2b3964a761a0a1a1086b01b752a23c33e9363737c"
+        }
+      }
+    }
+  ]
+}

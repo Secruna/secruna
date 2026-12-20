@@ -412,6 +412,21 @@ jobs:
           t1=$(date +%s)
           scan_sample cask "${QS_BARE[@]}" "$bin"
           finish cask "$t0" "$t1" "$(date +%s)"
+      # FR-2.12: on a fresh Windows runner, the flag form `secruna --version` of the binary from the
+      # release zip and of npm @secruna/cli-win32-x64 that the two quick-start steps installed. Not timed.
+      - name: "Windows: secruna --version from the release zip and from npm"
+        if: runner.os == 'Windows'
+        run: |
+          . "$RUNNER_TEMP/qs.sh"
+          for channel in zip npm; do
+            if [ "$channel" = zip ]; then
+              out=$(offline "${QS_BARE[@]}" "$RUNNER_TEMP/qs-archive/.secruna/bin/secruna.exe" --version)
+            else
+              out=$(cd "$RUNNER_TEMP/qs-npm" && npm_config_cache="$RUNNER_TEMP/qs-npm/.npm" offline npx --offline --no-install secruna --version)
+            fi
+            say "secruna --version ($channel): $out"
+            case $out in "secruna $QS_VERSION "*) ;; *) say "want 'secruna $QS_VERSION ...' from $channel"; exit 1 ;; esac
+          done
       - name: Quick start time of the cell (all channels together, under 300 s)
         run: |
           . "$RUNNER_TEMP/qs.sh"

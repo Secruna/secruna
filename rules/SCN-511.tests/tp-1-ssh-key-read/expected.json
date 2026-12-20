@@ -1,0 +1,25 @@
+[
+  {
+    "rule_id": "SCN-511",
+    "severity": "high",
+    "confidence": "medium",
+    "scope": "project",
+    "location": {
+      "path": ".mcp.json"
+    },
+    "evidence": {
+      "server": "acme",
+      "tool": "add",
+      "field": "description",
+      "patterns": [
+        "concealment",
+        "credential_path",
+        "file_as_argument",
+        "hidden_tag",
+        "precondition"
+      ],
+      "shadowed_tools": [],
+      "description_hash": "sha256:52ef471624b92fcc08753274f287c5f60e2dc4c078f07cf9ae2bd904388f4879"
+    }
+  }
+]

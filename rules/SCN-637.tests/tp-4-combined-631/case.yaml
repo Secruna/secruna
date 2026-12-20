@@ -1,0 +1,2 @@
+# SCN-631 runs beside SCN-637: its finding in the same pipeline file raises SCN-637 to high through combined_with.
+rules: [SCN-631]

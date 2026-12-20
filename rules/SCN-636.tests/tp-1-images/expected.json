@@ -1,0 +1,36 @@
+[
+  {
+    "rule_id": "SCN-636",
+    "severity": "medium",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "azure-pipelines.yml",
+      "start_line": 1
+    },
+    "evidence": {
+      "file": "azure-pipelines.yml",
+      "job": null,
+      "kind": "image",
+      "reference": "acme/agent:1",
+      "ref_kind": "tag"
+    }
+  },
+  {
+    "rule_id": "SCN-636",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "azure-pipelines.yml",
+      "start_line": 1
+    },
+    "evidence": {
+      "file": "azure-pipelines.yml",
+      "job": null,
+      "kind": "service",
+      "reference": "acme/db",
+      "ref_kind": "none"
+    }
+  }
+]

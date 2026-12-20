@@ -1,0 +1,10 @@
+[
+  {
+    "rule_id": "SCN-513",
+    "severity": "high",
+    "confidence": "high",
+    "scope": "project",
+    "location": { "path": ".mcp.json" },
+    "evidence": { "server": "mail", "client": "claude-code", "drift": "new_server", "tools": [] }
+  }
+]

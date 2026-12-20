@@ -723,6 +723,10 @@ func TestScanSARIF(t *testing.T) {
 	})
 }
 
+// TestScanExitCodes checks the exit codes 0 to 3 of secruna scan and which one wins (FR-1.10).
+// It also checks that --compare without --fail-on-new keeps the exit code in both directions,
+// that report merge refuses a result of another major schema version with exit 2 and writes no
+// merged file, and that report --format pdf without Typst on PATH exits 2 and writes no file.
 func TestScanExitCodes(t *testing.T) {
 	bin := buildBinary(t)
 	tr := makeFlagTrees(t)
@@ -774,6 +778,101 @@ func TestScanExitCodes(t *testing.T) {
 
 	if _, err := os.Stat(missing); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("%s exists after failed writes: %v", missing, err)
+	}
+
+	t.Run("--compare alone keeps the exit code", func(t *testing.T) { checkCompareKeepsExitCode(t, bin, tr) })
+	t.Run("report refusals write nothing", func(t *testing.T) { checkReportRefusals(t, bin, tr.work) })
+}
+
+// checkCompareKeepsExitCode: compared with its own earlier result (nothing new), a scan whose
+// finding counts for --fail-on still exits 1; compared with a result without findings (all new),
+// a scan whose findings are below --fail-on still exits 0.
+func checkCompareKeepsExitCode(t *testing.T, bin string, tr flagTrees) {
+	t.Helper()
+
+	own, empty := filepath.Join(tr.work, "previous-own.json"), filepath.Join(tr.work, "previous-empty.json")
+	if got := runBinary(t, bin, tr.work, "scan", tr.skeleton, "--output", "json="+own); got.code != 1 {
+		t.Fatalf("previous scan of the skeleton: exit %d, want 1; stderr:\n%s", got.code, got.stderr)
+	}
+
+	if got := runBinary(t, bin, tr.work, "scan", tr.skeleton, "--rule", "SCN-701", "--output", "json="+empty); got.code != 0 {
+		t.Fatalf("previous scan without findings: exit %d, want 0; stderr:\n%s", got.code, got.stderr)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		code     int
+		newCount func(int) bool
+	}{
+		{"nothing new, finding counts: 1", []string{"--compare", own}, 1, func(n int) bool { return n == 0 }},
+		{"all new, below --fail-on: 0", []string{"--compare", empty, "--fail-on", "critical"}, 0, func(n int) bool { return n > 0 }},
+	} {
+		got := runBinary(t, bin, tr.work, append([]string{"scan", tr.skeleton, "--output", "json"}, tc.args...)...)
+		wantCode(t, got, tc.code)
+
+		var res struct {
+			Run struct {
+				ExitCode int `json:"exit_code"`
+			} `json:"run"`
+			Comparison *struct {
+				New []json.RawMessage `json:"new"`
+			} `json:"comparison"`
+		}
+		if err := json.Unmarshal([]byte(got.stdout), &res); err != nil {
+			t.Fatalf("%s: output is not a JSON result: %v", tc.name, err)
+		}
+
+		if res.Comparison == nil || !tc.newCount(len(res.Comparison.New)) || res.Run.ExitCode != tc.code {
+			t.Errorf("%s: comparison %+v, run.exit_code %d", tc.name, res.Comparison, res.Run.ExitCode)
+		}
+	}
+}
+
+// checkReportRefusals: report merge of two valid results succeeds, but merging one with a result
+// of another major schema version exits 2 and writes no merged file; report --format pdf with no
+// typst on PATH exits 2 and writes no PDF.
+func checkReportRefusals(t *testing.T, bin, work string) {
+	t.Helper()
+
+	dir := filepath.Join(work, "merge")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	a, b := writeUserResult(t, dir, "alice-laptop"), writeUserResult(t, dir, "bob-laptop")
+	if got := runBinary(t, bin, work, "report", "merge", a, b, "-o", filepath.Join(dir, "merged.json")); got.code != 0 {
+		t.Fatalf("merge of two v1 results: exit %d, want 0; stderr:\n%s", got.code, got.stderr)
+	}
+
+	v2 := filepath.Join(dir, "v2.json")
+	writeFile(t, v2, strings.Replace(string(userResultJSON(t, "bob-laptop")), `"secruna.scan/v1"`, `"secruna.scan/v2"`, 1))
+
+	refused := filepath.Join(dir, "refused.json")
+	if got := runBinary(t, bin, work, "report", "merge", a, v2, "-o", refused); got.code != 2 || got.stdout != "" {
+		t.Errorf("merge of v1 and v2: exit %d, stdout %q; want 2 and nothing", got.code, got.stdout)
+	}
+
+	if _, err := os.Stat(refused); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a refused merge wrote its output file: %v", err)
+	}
+
+	pdf := filepath.Join(work, "report.pdf")
+
+	var stdout, stderr bytes.Buffer
+
+	cmd := exec.CommandContext(t.Context(), bin, "report", "--format", "pdf", writeReportInput(t, func(s string) string { return s }), "-o", pdf)
+	cmd.Dir = work
+	cmd.Env = []string{"HOME=" + filepath.Join(work, "home"), "PATH=" + t.TempDir()} // no typst
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+
+	var ee *exec.ExitError
+	if err := cmd.Run(); !errors.As(err, &ee) || ee.ExitCode() != 2 || !strings.Contains(stderr.String(), "Typst is not available") {
+		t.Errorf("report --format pdf without typst: %v, stderr %q; want exit 2 naming Typst", err, stderr.String())
+	}
+
+	if _, err := os.Stat(pdf); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a refused PDF render wrote its output file: %v", err)
 	}
 }
 

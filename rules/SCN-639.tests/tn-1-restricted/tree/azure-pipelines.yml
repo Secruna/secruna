@@ -1,0 +1,5 @@
+steps:
+- bash: claude -p review
+  target: {commands: restricted}
+  env:
+    SYSTEM_ACCESSTOKEN: $(System.AccessToken)

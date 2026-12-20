@@ -1,0 +1,5 @@
+R5 (b): the non-test code of the Scan v0.2 acceptance package imports internal/scan/introspect; only its tests may.
+-- test/acceptance/scan-v02/doc.go --
+package scanv02; import _ "github.com/secruna/secruna/internal/scan/introspect"
+-- test/acceptance/scan-v02/criterion2_test.go --
+package scanv02; import "testing"; func TestCriterion2(*testing.T) {}

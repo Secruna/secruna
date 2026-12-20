@@ -79,6 +79,7 @@ type Unit struct {
 	Unparsed     []UnparsedFile
 	Facts        Facts
 	Feed         *Feed // the selected known-bad feed, read-only; nil when none was provided
+	Lock         *Lock // the unit's secruna.lock, read-only; nil when the unit has none
 	// ConfigChanged are the --config-changed paths (SCN-710); none outside a pull request.
 	ConfigChanged []string
 }

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "acme-files": {
+      "command": "npx",
+      "args": ["-y", "@acme/files-mcp"]
+    }
+  }
+}

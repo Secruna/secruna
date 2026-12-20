@@ -811,3 +811,22 @@ func FuzzAzureCI(f *testing.F) {
 		}
 	})
 }
+
+func TestRuleInputTypes(t *testing.T) {
+	p := run("pr: {autoCancel: false, branches: {include: [main]}}\nresources: {webhooks: [{webhook: audit}]}\nsteps:\n- checkout: self\n  persistCredentials: $(persist)\n", nil)
+	root := p.Nodes[0].Root()
+	pr, _ := root.Get("pr_trigger")
+	auto, _ := pr.Get("autoCancel")
+	if value, ok := auto.Bool(); !ok || value || auto.Loc().Line != 1 {
+		t.Fatal(auto)
+	}
+	hooks, _ := root.Get("webhooks")
+	if len(hooks.Items()) != 1 || hooks.Items()[0].Loc().Line != 2 {
+		t.Fatal(hooks)
+	}
+	step := p.Nodes[len(p.Nodes)-1].Root()
+	persist, _ := step.Get("persist_credentials")
+	if !persist.IsUnknown() || persist.Loc().Line != 5 {
+		t.Fatal(persist)
+	}
+}

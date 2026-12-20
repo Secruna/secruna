@@ -1,0 +1,3 @@
+steps:
+- script: claude -p review
+  env: {ANTHROPIC_API_KEY: "$(modelKey)", OPENAI_API_KEY: "$(otherKey)"}
