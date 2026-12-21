@@ -1,0 +1,2 @@
+fail.yaml:12:5: POL-W024 no-force-push-short and no-force-push have the same title; a reader cannot tell them apart
+fail.yaml:19:7: POL-W024 no-publish and no-force-push have the same title; a reader cannot tell them apart

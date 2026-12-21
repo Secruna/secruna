@@ -1,0 +1,5 @@
+policy   testdata/validate/named.yaml   (acme-named, version 1, sha256:8c723b872518…)
+schema   ok
+lint     ok
+tests    0 passed, 0 failed
+result   valid

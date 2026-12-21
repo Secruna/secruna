@@ -39,6 +39,7 @@ const (
 	CodeApproversCLI    = "POL-W041" // approver group unknown (CLI)
 	CodeTwoPerson       = "POL-E042" // two_person with allow_self_approval
 	CodeAgentHint       = "POL-E043" // agent_hint suggests disabling Guard or contains a line break
+	CodeSecretName      = "POL-E044" // title or description matches a secret pattern (A.3.3)
 )
 
 // maxExceptionDays is the longest exception, expires − granted_at (A.5.4 rule 4, FR-3.23).
@@ -60,6 +61,7 @@ type ValidateOptions struct {
 // lintEntry is a rule, an unattended rule or an exception of a document, with its JSON pointer.
 type lintEntry struct {
 	at, id, reason, hint, relaxes string
+	title, description            string // of a rule; an exception has neither
 	when                          *When
 	then                          *Then
 	exception                     *Exception
@@ -74,7 +76,7 @@ func lintEntries(d *Document) []lintEntry {
 			r := &rules[j]
 			out = append(out, lintEntry{
 				at: fmt.Sprintf("%s/%d", prefix, j), id: r.ID, reason: r.Reason, hint: r.AgentHint,
-				relaxes: r.Relaxes, when: &r.When, then: &r.Then,
+				title: r.Title, description: r.Description, relaxes: r.Relaxes, when: &r.When, then: &r.Then,
 			})
 		}
 	}
@@ -104,7 +106,7 @@ type validator struct {
 	out []Diagnostic
 }
 
-// Check runs the semantic checks of A.9 from POL-E010 to POL-E043 over the documents of an
+// Check runs the semantic checks of A.9 from POL-E010 to POL-E044 over the documents of an
 // effective policy and returns them with the diagnostics of Merge, sorted by file and
 // position. Every message carries the file, line and column of the key it is about. Validate
 // runs it as its second stage.
@@ -147,9 +149,14 @@ func (v *validator) layer() {
 		v.when(x.when, x.at+"/when", names)
 		v.then(x.then, x.at+"/then")
 
-		for key, text := range map[string]string{"reason": x.reason, "agent_hint": x.hint} {
-			if len(secrets.Detect(text, "")) > 0 {
-				v.report(CodeSecretText, x.at+"/"+key, key+" of "+clean(x.id)+" contains a credential-shaped value")
+		for _, f := range []struct{ code, key, text string }{
+			{CodeSecretText, "reason", x.reason},
+			{CodeSecretText, "agent_hint", x.hint},
+			{CodeSecretName, "title", x.title},
+			{CodeSecretName, "description", x.description},
+		} {
+			if len(secrets.Detect(f.text, "")) > 0 {
+				v.report(f.code, x.at+"/"+f.key, f.key+" of "+clean(x.id)+" contains a credential-shaped value")
 			}
 		}
 

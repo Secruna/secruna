@@ -61,8 +61,10 @@ type CompiledThen struct {
 
 // CompiledRule is one rule or exception in resolved form (C.6).
 type CompiledRule struct {
-	ID          string          `json:"id"`   // qualified
-	When        json.RawMessage `json:"when"` // normal form: set matchers only, keys in order
+	ID          string          `json:"id"`                    // qualified
+	Title       string          `json:"title,omitempty"`       // the rule's name for a person (A.3.3); no effect on evaluation
+	Description string          `json:"description,omitempty"` // why the rule exists (A.3.3); no effect on evaluation
+	When        json.RawMessage `json:"when"`                  // normal form: set matchers only, keys in order
 	Then        CompiledThen    `json:"then"`
 	Reason      string          `json:"reason"`
 	AgentHint   string          `json:"agent_hint,omitempty"` // appended to the BLOCKED message (A.3)
@@ -285,7 +287,7 @@ func (c *Compiled) fill(e *Effective, digests []string) error {
 				}
 
 				rule.Reason, rule.Mode, rule.Final, rule.RelaxableBy, rule.Unattended = r.Reason, cmp.Or(r.Mode, l.Mode), r.Final, r.RelaxableBy, n == 1
-				rule.AgentHint = r.AgentHint
+				rule.AgentHint, rule.Title, rule.Description = r.AgentHint, r.Title, r.Description
 				out.Rules = append(out.Rules, rule)
 			}
 		}
@@ -443,7 +445,8 @@ func (r CompiledRule) rule(qualifier string) (Rule, error) {
 	id, ok := strings.CutPrefix(r.ID, qualifier+"/")
 	then, err := r.Then.then()
 	out := Rule{
-		ID: id, Then: then, Reason: r.Reason, AgentHint: r.AgentHint, Mode: r.Mode, Final: r.Final, RelaxableBy: r.RelaxableBy,
+		ID: id, Title: r.Title, Description: r.Description, Then: then, Reason: r.Reason, AgentHint: r.AgentHint, Mode: r.Mode,
+		Final: r.Final, RelaxableBy: r.RelaxableBy,
 		Relaxes: r.Relaxes[strings.LastIndexByte(r.Relaxes, '/')+1:],
 	}
 

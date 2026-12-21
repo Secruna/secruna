@@ -153,7 +153,7 @@ func positioned(t *testing.T, diags []Diagnostic) {
 }
 
 // TestLintGolden: every code
-// from POL-E010 to POL-E043 (and POL-W041, the CLI form of POL-E041), every warning and info of
+// from POL-E010 to POL-E044 (and POL-W041, the CLI form of POL-E041), every warning and info of
 // A.9 and the warning of guard-runtime §9.1 (POL-W023) fires on fail.yaml with the stored
 // messages and on fixed.yaml nothing fires.
 func TestLintGolden(t *testing.T) {
@@ -211,7 +211,7 @@ func TestLintGolden(t *testing.T) {
 
 	// POL-E026 has two conditions in A.9 (identity pin, tool decision); POL-E031 carries the
 	// self-protection message of US-3.11; POL-E041 has its CLI form. Each has its own pair.
-	// A.9 defines 21 E-codes in E010–E043, with no E021–E023. W041 is the CLI
+	// A.9 defines 22 E-codes in E010–E044, with no E021–E023. W041 is the CLI
 	// severity of E041, not a separate error code.
 	for _, name := range []string{"E026", "E026-pin", "E031", "E031-self", "E041", "E041-cli"} {
 		if !covered[name] {
@@ -219,25 +219,25 @@ func TestLintGolden(t *testing.T) {
 		}
 	}
 
-	// The 15 warning and info codes: the warnings and infos of A.9
+	// The 16 warning and info codes: the warnings and infos of A.9
 	// (which has no POL-W018 and no POL-W019), POL-W041 (the CLI form of POL-E041) and the
 	// warning of guard-runtime §9.1 (POL-W023).
 	warnings := []string{
 		"POL-W010", "POL-W011", "POL-W012", "POL-W013", "POL-W014", "POL-W015", "POL-W016", "POL-W017",
-		"POL-W020", "POL-W021", "POL-W022", "POL-W023", "POL-W041", "POL-I001", "POL-I002",
+		"POL-W020", "POL-W021", "POL-W022", "POL-W023", "POL-W024", "POL-W041", "POL-I001", "POL-I002",
 	}
-	if len(warnings) != 15 {
-		t.Errorf("%d warning and info codes, want 15", len(warnings))
+	if len(warnings) != 16 {
+		t.Errorf("%d warning and info codes, want 16", len(warnings))
 	}
 
 	errors := []string{
 		"POL-E010", "POL-E011", "POL-E012", "POL-E013", "POL-E014", "POL-E015", "POL-E016",
 		"POL-E020", "POL-E024", "POL-E025", "POL-E026", "POL-E027",
 		"POL-E030", "POL-E031", "POL-E032", "POL-E033", "POL-E034",
-		"POL-E040", "POL-E041", "POL-E042", "POL-E043",
+		"POL-E040", "POL-E041", "POL-E042", "POL-E043", "POL-E044",
 	}
-	if len(slices.Compact(slices.Clone(errors))) != 21 {
-		t.Errorf("want 21 distinct error codes in A.9")
+	if len(slices.Compact(slices.Clone(errors))) != 22 {
+		t.Errorf("want 22 distinct error codes in A.9")
 	}
 
 	for _, code := range slices.Concat(errors, warnings) {

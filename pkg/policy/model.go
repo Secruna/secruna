@@ -367,9 +367,12 @@ type Window struct {
 	Hours    string   `json:"hours"`
 }
 
-// Rule is one rule (A.3).
+// Rule is one rule (A.3). Title and Description name the rule for a person (A.3.3); they
+// change no decision.
 type Rule struct {
 	ID          string   `json:"id"`
+	Title       string   `json:"title"`
+	Description string   `json:"description"`
 	When        When     `json:"when"`
 	Then        Then     `json:"then"`
 	Reason      string   `json:"reason"`

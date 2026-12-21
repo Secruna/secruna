@@ -281,6 +281,11 @@ schema = {
             "type": "object", "required": ["id", "when", "then", "reason"], "additionalProperties": False,
             "properties": {
                 "id": {"type": "string", "pattern": ID},
+                "title": {"type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^\\r\\n]*$",
+                          "description": "The rule's name for a person (FR-4.22). No effect on evaluation."},
+                "description": {"type": "string", "minLength": 1, "maxLength": 400, "pattern": "^[^\\r\\n]*$",
+                                "description": "One or two sentences on why the rule exists (FR-4.22). No effect on "
+                                               "evaluation."},
                 "when": {"$ref": "#/$defs/when"},
                 "then": {"$ref": "#/$defs/then"},
                 "reason": {"type": "string", "minLength": 1, "maxLength": 200},

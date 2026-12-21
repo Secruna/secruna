@@ -17,7 +17,7 @@
 // 1). The layer of a document is given by the caller (A.2).
 //
 // Merge builds the effective policy of the layers (A.5, A.6). Check gives the semantic errors
-// (POL-E010 and later), Lint the warnings and notes (POL-W010 to POL-W023, POL-I001, POL-I002)
+// (POL-E010 and later), Lint the warnings and notes (POL-W010 to POL-W024, POL-I001, POL-I002)
 // and RunTests the results of the embedded tests (A.8). Validate, the entry point of guard
 // validate (FR-3.3), runs schema validation, Check, Lint and RunTests in that order and returns
 // the counts and the exit code the CLI prints (ux §2.4).
