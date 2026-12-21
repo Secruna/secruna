@@ -1,0 +1,163 @@
+Release verification on a published release
+Tag:      v0.1.6 (commit cc621c34d5c421851e53fac77a93da0b4ab553e6, tag signed by release-tags@secruna.com)
+Date:     2026-12-21 (UTC), macOS 15.1 arm64, cosign v3.1.6, GitHub CLI
+Run:      https://github.com/Secruna/secruna/actions/runs/50335398480
+Signer:   release.yml of v0.1.6 pins Secruna/release-workflows/.github/workflows/build-sign.yml@568618db4799c3a41bd37827baf38d784466b2f1 (v1.0.1)
+
+This run verifies the files of the published release v0.1.6, not of a pre-release draft: the releases
+v0.1.2 to v0.1.6 were published through the same workflow before the rehearsal was recorded. Commands
+1 to 8 are those of README.md with TAG=v0.1.6; the archive is linux_amd64, plus darwin_arm64 for the
+Gatekeeper check. Sections B and C add the tag checks and the macOS check.
+
+== A. Signature, identity, checksums, attestation ==
+$ cosign version
+GitVersion:    v3.1.6
+$ gh release download v0.1.6
+checksums.txt
+checksums.txt.sigstore.json
+secruna_0.1.6_darwin_arm64.tar.gz
+secruna_0.1.6_linux_amd64.tar.gz
+
+# 1. published command
+Verified OK
+exit=0
+
+# 2. bound to the tag
+Verified OK
+exit=0
+
+# 3. identity of release.yml must fail
+Error: failed to verify certificate identity: no matching CertificateIdentity found, last error: expected SAN value to match regex "^https://github\.com/Secruna/secruna/\.github/workflows/release\.yml@refs/tags/", got "https://github.com/Secruna/release-workflows/.github/workflows/build-sign.yml@568618db4799c3a41bd37827baf38d784466b2f1"
+error during command execution: failed to verify certificate identity: no matching CertificateIdentity found, last error: expected SAN value to match regex "^https://github\.com/Secruna/secruna/\.github/workflows/release\.yml@refs/tags/", got "https://github.com/Secruna/release-workflows/.github/workflows/build-sign.yml@568618db4799c3a41bd37827baf38d784466b2f1"
+refused, as required: the identity of release.yml
+
+# 4. another calling repository must fail
+Error: failed to verify certificate identity: no matching CertificateIdentity found, last error: expected GithubWorkflowRepository to be "secruna/other", got "Secruna/secruna"
+error during command execution: failed to verify certificate identity: no matching CertificateIdentity found, last error: expected GithubWorkflowRepository to be "secruna/other", got "Secruna/secruna"
+refused, as required: another calling repository
+
+# 5. certificate identity
+            X509v3 Subject Alternative Name: critical
+                URI:https://github.com/Secruna/release-workflows/.github/workflows/build-sign.yml@568618db4799c3a41bd37827baf38d784466b2f1
+            1.3.6.1.4.1.57264.1.9: 
+                .vhttps://github.com/Secruna/release-workflows/.github/workflows/build-sign.yml@568618db4799c3a41bd37827baf38d784466b2f1
+            1.3.6.1.4.1.57264.1.12: 
+                ."https://github.com/Secruna/secruna
+            1.3.6.1.4.1.57264.1.14: 
+                ..refs/tags/v0.1.6
+            1.3.6.1.4.1.57264.1.20: 
+                ..push
+
+# 6. checksums
+secruna_0.1.6_darwin_arm64.tar.gz: OK
+secruna_0.1.6_linux_amd64.tar.gz: OK
+exit=0
+
+# 7. attestation (gh prints nothing on success; summary of --format json below)
+exit=0
+
+$ gh attestation verify ... --format json | jq (summary)
+{
+  "predicateType": "https://slsa.dev/provenance/v1",
+  "subjects": [
+    "secruna_0.1.6_darwin_amd64.tar.gz",
+    "secruna_0.1.6_darwin_arm64.tar.gz",
+    "secruna_0.1.6_linux_amd64.tar.gz",
+    "secruna_0.1.6_linux_arm64.tar.gz",
+    "secruna_0.1.6_windows_amd64.zip"
+  ],
+  "signer": "https://github.com/Secruna/release-workflows/.github/workflows/build-sign.yml@568618db4799c3a41bd37827baf38d784466b2f1",
+  "sourceRef": "refs/tags/v0.1.6",
+  "issuer": "https://token.actions.githubusercontent.com"
+}
+
+# 8. release.yml as signer must fail
+
+Error: verifying with issuer "sigstore.dev"
+refused, as required: release.yml as the signer
+
+== B. Tag checks of the job "tag" (repo-checks tag-verify, built from main) ==
+The job "tag" of build-sign.yml runs this command before any build. Local tags in a scratch clone, nothing pushed;
+v0.0.1-rc.4 is signed by a throwaway key that is not in RELEASE_ALLOWED_SIGNERS.
+
+$ git verify-tag v0.1.6   (gpg.ssh.allowedSignersFile = the value of RELEASE_ALLOWED_SIGNERS)
+Good "git" signature for release-tags@secruna.com with ED25519 key SHA256:pjqNG8P90uAKfU5oGoQwp4VihLnonUr+YQ1Tvgq5D2c
+exit=0
+
+$ repo-checks tag-verify -tag v0.1.6 (signed by the release key)
+tag-verify: v0.1.6 verified: signed by an allowed key, cc621c34d5c421851e53fac77a93da0b4ab553e6 is an ancestor of refs/remotes/origin/main
+exit=0
+
+$ repo-checks tag-verify -tag v0.0.1-rc.2 (annotated, unsigned)
+tag-verify: tag refused: the tag is not signed
+exit=1
+
+$ repo-checks tag-verify -tag v0.0.1-rc.3 (lightweight)
+tag-verify: tag refused: refs/tags/v0.0.1-rc.3 is absent or not an annotated tag
+exit=1
+
+$ repo-checks tag-verify -tag v0.0.1-rc.4 (signed by a key not in the allowed signers)
+tag-verify: tag refused: the signing key is not in the allowed-signers list
+exit=1
+
+== C. macOS: Gatekeeper on the darwin_arm64 binary with a browser quarantine flag ==
+$ sw_vers
+ProductName:		macOS
+ProductVersion:		15.1
+
+$ xattr -p com.apple.quarantine secruna  (set as a browser download would)
+0081;Safari
+
+$ codesign --verify --strict --verbose=2 secruna
+mac/secruna: valid on disk
+mac/secruna: satisfies its Designated Requirement
+exit=0
+
+$ codesign -dv secruna
+Identifier=secruna
+Format=Mach-O thin (arm64)
+CodeDirectory v=20500 size=171827 flags=0x10000(runtime) hashes=5364+2 location=embedded
+Timestamp=18 Dec 2026 at 17:47:08
+TeamIdentifier=<team id>
+Runtime Version=12.1.0
+
+$ spctl --assess --type install -vv secruna
+mac/secruna: accepted
+source=Notarized Developer ID
+origin=Developer ID Application: <name>
+exit=0
+
+$ ./secruna version (quarantined)
+secruna 0.1.6 (commit cc621c34d5c421851e53fac77a93da0b4ab553e6, built 2026-12-18T13:53:49Z, rules 2026.11)
+exit=0
+
+== C. macOS: Gatekeeper on the darwin_arm64 binary with a browser quarantine flag ==
+$ sw_vers
+ProductName:		macOS
+ProductVersion:		15.1
+
+$ xattr -p com.apple.quarantine secruna  (set as a browser download would)
+0081;Safari
+
+$ codesign --verify --strict --verbose=2 secruna
+mac/secruna: valid on disk
+mac/secruna: satisfies its Designated Requirement
+exit=0
+
+$ codesign -dv secruna
+Identifier=secruna
+Format=Mach-O thin (arm64)
+CodeDirectory v=20500 size=171827 flags=0x10000(runtime) hashes=5364+2 location=embedded
+Timestamp=18 Dec 2026 at 17:47:08
+TeamIdentifier=<team id>
+Runtime Version=12.1.0
+
+$ spctl --assess --type install -vv secruna
+mac/secruna: accepted
+source=Notarized Developer ID
+origin=Developer ID Application: <name>
+exit=0
+
+$ ./secruna version (quarantined)
+secruna 0.1.6 (commit cc621c34d5c421851e53fac77a93da0b4ab553e6, built 2026-12-18T13:53:49Z, rules 2026.11)
+exit=0

@@ -1,8 +1,11 @@
 # Release rehearsal: the signer is the reusable workflow
 
-Status: **not run.** This file holds the commands of the rehearsal and no evidence yet. The rehearsal needs the
-repository `Secruna/release-workflows` (created for v0.1.2, tag `v1.0.0`) and a person who may push a signed tag and approve
-the environment `release`.
+Status: **run on v0.1.6**, evidence in [`v0.1.6.txt`](v0.1.6.txt). The commands below ran on the files of the
+published release v0.1.6 (releases v0.1.2 to v0.1.6 went through the same workflow), not on a pre-release draft:
+every check passed and every negative check was refused. The file also holds the tag checks of the job `tag`
+(an unsigned, a lightweight and a foreign-signed tag are refused) and the macOS Gatekeeper check. The install
+matrix last passed on the release-0.1.2 rehearsal branch:
+https://github.com/Secruna/secruna/actions/runs/48967179487
 
 The rehearsal shows, on the files of a pre-release, that the certificate identity of the release signature is the
 reusable workflow `Secruna/release-workflows/.github/workflows/build-sign.yml` and not `release.yml` of this
