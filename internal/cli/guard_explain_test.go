@@ -600,3 +600,61 @@ func TestNewGuardExplain(t *testing.T) {
 		t.Errorf("err %v, exit %d, stdout %q, stderr %q", err, code, stdout.String(), stderr.String())
 	}
 }
+
+// explainOrg is the organisation document of a held Control bundle with one ask rule.
+const explainOrg = "version: 1\nname: acme\nmode: enforce\nrules:\n" +
+	"  - {id: installs-ask, when: {kind: shell, program: [brew, git, echo]}, then: ask, reason: \"Needs a confirmation.\"}\n"
+
+// TestExplainOrdinaryProjectPath: on a device that holds a bundle with an organisation rule,
+// a shell action in a repository at an ordinary project path (a run of 32 or more characters
+// without a dot, which the unkeyed high-entropy pattern matches) is explained, in text and
+// JSON, with the path shown as it is and the organisation rule deciding. A high-entropy value
+// in the command is still display-redacted in both forms.
+func TestExplainOrdinaryProjectPath(t *testing.T) {
+	const token = "u8Xq3Lr9Vb2Nw7Tk5Hj1" + "Pz6Mf4Gd0Sa8Ye3Rc" // synthetic high-entropy value, split so it is not read as a credential
+	if secrets.Default().Redact(token, secrets.FormDisplay) == token {
+		t.Fatal("precondition: the built-in set does not redact the test token")
+	}
+	for _, line := range []string{"brew install jq", "git push origin main", "echo x", "echo " + token} {
+		t.Run(line, func(t *testing.T) {
+			f := newExplainFixture(t, baselineTemplate(t))
+			f.dev.Control = []policy.Input{{Data: []byte(explainOrg), File: "org", Layer: policy.LayerOrg}}
+			f.repo = filepath.Join(f.dev.UserHome, "Projects", "GitHub", "acme-payments-api")
+			if secrets.Default().Redact(f.repo, secrets.FormDisplay) == f.repo {
+				t.Fatalf("precondition: the built-in set keeps the path %q", f.repo)
+			}
+			if err := os.MkdirAll(filepath.Join(f.repo, ".git"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(f.repo, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			code, text, stderr := explain(t, f, "--shell", line)
+			if code != ExitOK || !strings.Contains(text, "org/installs-ask") || strings.Contains(text, token) {
+				t.Fatalf("text: exit %d, stderr %q\n%s", code, stderr, text)
+			}
+			code, stdout, stderr := explain(t, f, "--shell", line, "--format", "json")
+			if code != ExitOK || strings.Contains(stdout, token) {
+				t.Fatalf("json: exit %d, stderr %q\n%s", code, stderr, stdout)
+			}
+			var doc struct{ Action, Decision json.RawMessage }
+			if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+				t.Fatal(err)
+			}
+			var a struct {
+				CWD  string `json:"cwd"`
+				Repo struct {
+					Root string `json:"root"`
+				} `json:"repo"`
+			}
+			var d schema.Decision
+			if schema.Validate("action-v1", doc.Action) != nil || schema.Validate("decision-v1", doc.Decision) != nil ||
+				json.Unmarshal(doc.Action, &a) != nil || json.Unmarshal(doc.Decision, &d) != nil {
+				t.Fatalf("not valid against the schemas:\n%s", stdout)
+			}
+			if a.CWD != filepath.ToSlash(f.repo) || a.Repo.Root != filepath.ToSlash(f.repo) || d.RuleID != "org/installs-ask" {
+				t.Errorf("cwd %q, root %q, rule %q; want %q and org/installs-ask", a.CWD, a.Repo.Root, d.RuleID, f.repo)
+			}
+		})
+	}
+}

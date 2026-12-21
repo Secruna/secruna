@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,6 +31,7 @@ import (
 	"github.com/secruna/secruna/pkg/classify"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/schema"
+	"github.com/secruna/secruna/pkg/secrets"
 )
 
 // explainBuiltin is the built-in layer and the protected set of the device, computed as the
@@ -219,7 +221,10 @@ func guardExplain(ctx context.Context, o guardExplainOptions, dev explainDevice)
 		}
 	}
 	// JSON and Text share one redaction and schema check; Text hides its refusal in the trace.
-	e := policy.Explanation{Subject: runs[0].subject, Client: o.Client, Decision: runs[0].d, PerClient: notes}
+	e, err := explainShown(policy.Explanation{Subject: runs[0].subject, Client: o.Client, Decision: runs[0].d, PerClient: notes})
+	if err != nil {
+		return "", explainRefusal{ExitInternal, "the trace cannot be shown: the action or the decision cannot be display-redacted."}
+	}
 	out, err := e.JSON()
 	if err != nil {
 		return "", explainRefusal{ExitInternal, "the trace cannot be shown: after display redaction the action or the decision is not valid against its schema."}
@@ -491,6 +496,108 @@ func explainPathSources(a *action.Action) {
 			convert(a.Shell.Segments[i].Paths)
 		}
 	}
+}
+
+// explainPathMember reports whether the JSON location at (with * for an array element) is
+// a member of secruna.action/v1 that holds an absolute path (abs_path).
+func explainPathMember(at string) bool {
+	switch at {
+	case "/cwd", "/repo/root", "/workspace_roots/*", "/paths/*/path",
+		"/shell/segments/*/cwd", "/shell/segments/*/paths/*/path":
+		return true
+	}
+	return false
+}
+
+// explainPathSet compiles the built-in set without the unkeyed high-entropy pattern.
+func explainPathSet() (*secrets.Set, error) {
+	builtin := slices.DeleteFunc(secrets.Patterns(), func(p secrets.Pattern) bool { return p.ID == "high_entropy_unkeyed" })
+	return secrets.NewSet(builtin, nil, nil, nil)
+}
+
+// explainShown prepares e for display. An ordinary absolute path such as
+// /Users/name/dev/projects/service is one run of 32 or more characters of the unkeyed
+// high-entropy pattern; redacted whole it no longer satisfies abs_path and the trace was
+// refused. So every string of the action other than its path members, the argument words, the
+// decision and the notes are display-redacted here with the built-in set, and e then
+// redacts with that set minus the unkeyed high-entropy pattern: paths keep their form and
+// remain subject to every keyed and token pattern (a path that one of those redacts still
+// fails abs_path, and the trace is refused).
+func explainShown(e policy.Explanation) (policy.Explanation, error) {
+	full := secrets.Default()
+	set, err := explainPathSet()
+	if err != nil || e.Subject.Action == nil {
+		return e, errors.Join(err, policy.ErrExplain)
+	}
+	doc, err := action.Encode(*e.Subject.Action)
+	var v any
+	if err == nil {
+		dec := json.NewDecoder(bytes.NewReader(doc))
+		dec.UseNumber()
+		err = dec.Decode(&v)
+	}
+	if err != nil {
+		return e, err
+	}
+	doc, err = json.Marshal(explainRedact(full, v, ""))
+	var a action.Action
+	if err == nil {
+		a, err = action.Decode(doc)
+	}
+	var d schema.Decision
+	if err == nil {
+		err = explainRedactJSON(full, e.Decision, &d)
+	}
+	notes := []policy.ClientNote{}
+	if err == nil {
+		err = explainRedactJSON(full, e.PerClient, &notes)
+	}
+	if err != nil {
+		return e, err
+	}
+	for _, ws := range append(slices.Clone(e.Subject.Args), e.Subject.Written) {
+		for i := range ws {
+			ws[i] = full.Redact(ws[i], secrets.FormDisplay)
+		}
+	}
+	e.Subject.Action, e.Decision, e.PerClient, e.Redactor = &a, d, notes, set
+	return e, nil
+}
+
+// explainRedact display-redacts every string and member name of the decoded JSON value v,
+// which is at location at, except the path members of the action.
+func explainRedact(set *secrets.Set, v any, at string) any {
+	switch x := v.(type) {
+	case string:
+		if explainPathMember(at) {
+			return x
+		}
+		return set.Redact(x, secrets.FormDisplay)
+	case []any:
+		for i := range x {
+			x[i] = explainRedact(set, x[i], at+"/*")
+		}
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, item := range x {
+			out[set.Redact(k, secrets.FormDisplay)] = explainRedact(set, item, at+"/"+k)
+		}
+		return out
+	}
+	return v
+}
+
+// explainRedactJSON display-redacts in, encoded as JSON, with set into out.
+func explainRedactJSON(set *secrets.Set, in, out any) error {
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	redacted, err := set.RedactJSON(string(raw), secrets.FormDisplay)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal([]byte(redacted), out)
 }
 
 // explainNote is the per-client compile note: how the client enforces the deciding rule, from
