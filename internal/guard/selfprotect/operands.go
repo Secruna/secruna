@@ -4,6 +4,7 @@
 package selfprotect
 
 import (
+	"path"
 	"slices"
 	"strings"
 
@@ -154,9 +155,10 @@ func MarkOperands(s *policy.Subject, paths action.PathContext, scopes *action.Sc
 	if sh.Dialect != "posix" && strings.ContainsAny(sh.Command, "^`") {
 		markUnresolved()
 	}
-	// The classifier drops a path it could not resolve (a redirection to $VAR/x among them),
-	// so the pass cannot see that operand; it may lie in scope guard.
-	if sh.Dialect == "posix" && a.PathsUnresolved {
+	// The classifier drops a path it could not resolve (a redirection to $VAR/x, the word list
+	// of a for loop, an assignment), so the pass reads the whole command line again for words
+	// that may still reach scope guard.
+	if sh.Dialect == "posix" && rawReachesGuard(sh.Command, a.CWD, paths, scopes) {
 		markUnresolved()
 	}
 	segs := classified(s)
@@ -193,9 +195,21 @@ func MarkOperands(s *policy.Subject, paths action.PathContext, scopes *action.Sc
 			if c.word == "" {
 				continue // an empty grep pattern is not a path
 			}
-			p, ok := resolve(c.word, g.cwd, paths)
+			word := c.word
+			if !g.windows {
+				word = substitute(word, g.cwd, paths)
+				if braceList(word) && reachesGuard(word, g.cwd, paths, scopes) {
+					markUnresolved()
+				}
+			}
+			p, ok := resolve(word, g.cwd, paths)
 			if !ok {
-				markUnresolved()
+				// A POSIX word with an expansion, a glob or a dollar sign is refused only when
+				// it may still name a file of scope guard; otherwise the classifier's own
+				// reading of it decides (guard-classification §4.3).
+				if g.windows || !dynamic(word) || reachesGuard(word, g.cwd, paths, scopes) {
+					markUnresolved()
+				}
 				continue
 			}
 			// A content reader can traverse into Guard from a parent directory.
@@ -505,4 +519,279 @@ func unwrap(g segment, windows bool, cwd string, depth int) []segment {
 		return []segment{g}
 	}
 	return split(strings.Join(g.args[inner:], " "), windows, cwd, depth+1)
+}
+
+// maxGlobProbes caps the paths that reachesGuard tries for one word: a word with more
+// combinations of wildcard components is taken to reach scope guard.
+const maxGlobProbes = 1 << 14
+
+// guardNames are names of directories and files in the protected set of guard-runtime §10.1
+// (anywhere, the client files, the system files and the Guard home's layout). A wildcard
+// component of a word is tried with each name it matches, so that a glob such as
+// ~/.secr*/policy.yaml is found to reach scope guard.
+func guardNames() []string {
+	return []string{
+		".secruna", "secruna", "Secruna", "secruna.exe", ".claude", ".cursor", ".codex", ".config",
+		"settings.json", "settings.local.json", "hooks.json", "cli.json", "cli-config.json", "config.toml",
+		"Cellar", "node_modules", "@secruna", "plugins", "secruna-guard", "managed-settings.json",
+		"managed-settings.d", "managed-mcp.json", "etc", "claude-code", "cursor", "codex", "Library",
+		"Application Support", "ClaudeCode", "Cursor", "LaunchAgents", "com.secruna.sync.plist", "systemd",
+		"user", "secruna-sync.service", "secruna-sync.timer", "policy.yaml", "exceptions.yaml",
+		"config.yaml", "state", "control", "grants", "events", "compiled", "applied.json", "backups",
+		"opt", "usr", "local", "bin", "lib", "homebrew", "ProgramData", "OpenAI", "Program Files",
+	}
+}
+
+// guardMarkers are the texts that a word with an unbounded expansion ($NAME, ${…}, $(…), a
+// backtick, ~user) must not hold: the expansion may be any path, and the rest of the word
+// names Guard, a client configuration directory or variable, or a protected file.
+func guardMarkers() []string {
+	return []string{
+		"secruna", ".claude", ".cursor", ".codex", "claude_config", "cursor_config", "codex_home",
+		"settings.json", "settings.local.json", "hooks.json", "cli.json", "cli-config.json", "config.toml",
+		"managed-settings", "managed-mcp", "launchagents", "policy.yaml", "exceptions.yaml", "config.yaml",
+		"applied.json", "grants", "device.key",
+	}
+}
+
+// substitute replaces in a POSIX word the expansions whose value the pass knows: $HOME and
+// $PWD when the environment snapshot lacks them (the account's home directory and the
+// tracked working directory), and the special parameters $?, $#, $$, $! and $-, whose values
+// hold no "/".
+func substitute(word, cwd string, paths action.PathContext) string {
+	if !strings.Contains(word, "$") {
+		return word
+	}
+	var b strings.Builder
+	for i := 0; i < len(word); i++ {
+		if word[i] != '$' || i+1 == len(word) {
+			b.WriteByte(word[i])
+			continue
+		}
+		rest := word[i+1:]
+		if strings.IndexByte("?#$!-", rest[0]) >= 0 {
+			b.WriteByte('0')
+			i++
+			continue
+		}
+		var name string
+		var used int
+		if rest[0] == '{' {
+			end := strings.IndexByte(rest, '}')
+			if end < 0 {
+				b.WriteByte('$')
+				continue
+			}
+			name, used = rest[1:end], end+1
+		} else {
+			n := 0
+			for n < len(rest) && identifier(rest[n:n+1]) {
+				n++
+			}
+			name, used = rest[:n], n
+		}
+		value := ""
+		switch {
+		case name == "HOME" && paths.Env["HOME"] == "":
+			value = paths.Home
+		case name == "PWD" && paths.Env["PWD"] == "":
+			value = cwd
+		}
+		if value == "" {
+			b.WriteByte('$')
+			continue
+		}
+		b.WriteString(value)
+		i += used
+	}
+	return b.String()
+}
+
+// unbounded reports whether a POSIX word holds an expansion whose value the pass cannot bound:
+// a variable or positional parameter, ${…}, $(…), $'…', a backtick, or ~user.
+func unbounded(word string) bool {
+	if strings.HasPrefix(word, "~") && len(word) > 1 && word[1] != '/' || strings.Contains(word, "`") {
+		return true
+	}
+	for i := 0; i+1 < len(word); i++ {
+		if word[i] == '$' && (identifier(word[i+1:i+2]) || strings.IndexByte("{('\"\\@*", word[i+1]) >= 0) {
+			return true
+		}
+	}
+	return false
+}
+
+// braceList reports whether a word holds a brace expansion {a,b} or {a..b}.
+func braceList(word string) bool {
+	for i := 0; i < len(word); i++ {
+		if word[i] != '{' {
+			continue
+		}
+		end := strings.IndexByte(word[i:], '}')
+		if end < 0 {
+			return false
+		}
+		if inner := word[i+1 : i+end]; strings.Contains(inner, ",") || strings.Contains(inner, "..") {
+			return true
+		}
+	}
+	return false
+}
+
+// dynamic reports whether a POSIX word is not a literal path: an expansion, a glob, a dollar
+// sign or a brace list.
+func dynamic(word string) bool {
+	return unbounded(word) || strings.ContainsAny(word, "$*?[") || braceList(word)
+}
+
+// reachesGuard reports whether a dynamic POSIX word may name a file of scope guard. A word
+// with an unbounded expansion may when it holds a marker of guardMarkers. Otherwise every
+// wildcard component (a glob, a brace list, a dollar sign) is replaced by each name of
+// guardNames and of the home directory that it matches, and by a neutral name, below the
+// resolved fixed directory before it; a later "." or ".." component, a brace list across a
+// "/", a relative word without a working directory, an unresolvable fixed directory or too
+// many combinations count as reaching it.
+func reachesGuard(word, cwd string, paths action.PathContext, scopes *action.Scopes) bool {
+	if unbounded(word) {
+		lower := strings.ToLower(word)
+		return slices.ContainsFunc(guardMarkers(), func(m string) bool { return strings.Contains(lower, m) })
+	}
+	comps := strings.Split(word, "/")
+	if slices.ContainsFunc(comps, func(c string) bool { return strings.Count(c, "{") != strings.Count(c, "}") }) {
+		return true
+	}
+	base := cwd
+	switch {
+	case comps[0] == "~":
+		base, comps = paths.Home, comps[1:]
+	case comps[0] == "":
+		base, comps = "/", comps[1:]
+	case cwd == "":
+		return true
+	}
+	first := slices.IndexFunc(comps, wildcard)
+	if first < 0 {
+		return false
+	}
+	fixed, ok := resolve(strings.TrimSuffix(base, "/")+"/"+strings.Join(comps[:first], "/"), cwd, paths)
+	if !ok {
+		return true
+	}
+	fold := paths.OS != "linux"
+	names := slices.Concat(guardNames(), strings.Split(paths.Home, "/"))
+	var options [][]string
+	total := 1
+	for _, c := range comps[first:] {
+		switch {
+		case c == "":
+			continue
+		case c == "." || c == "..":
+			return true
+		case !wildcard(c):
+			if fold {
+				c = strings.ToLower(c)
+			}
+			options = append(options, []string{c})
+			continue
+		}
+		pattern, brace := c, braceList(c)
+		if brace {
+			pattern = braceStar(c)
+		}
+		if pattern == "**" {
+			pattern = "*"
+		}
+		if fold {
+			pattern = strings.ToLower(pattern)
+		}
+		opts := []string{"x"}
+		for _, n := range names {
+			if n == "" || strings.HasPrefix(n, ".") && !strings.HasPrefix(pattern, ".") && !brace {
+				continue
+			}
+			if fold {
+				n = strings.ToLower(n)
+			}
+			if m, err := path.Match(pattern, n); m || err != nil {
+				opts = append(opts, n)
+			}
+		}
+		options = append(options, opts)
+		if total *= len(opts); total > maxGlobProbes {
+			return true
+		}
+	}
+	idx := make([]int, len(options))
+	for {
+		parts := make([]string, len(options))
+		for i := range options {
+			parts[i] = options[i][idx[i]]
+		}
+		if scopes.InScope(strings.TrimSuffix(fixed, "/")+"/"+strings.Join(parts, "/"), action.ScopeGuard) {
+			return true
+		}
+		i := len(idx) - 1
+		for ; i >= 0; i-- {
+			if idx[i]++; idx[i] < len(options[i]) {
+				break
+			}
+			idx[i] = 0
+		}
+		if i < 0 {
+			return false
+		}
+	}
+}
+
+// wildcard reports whether a path component holds a glob character, a dollar sign or a brace
+// list.
+func wildcard(c string) bool { return strings.ContainsAny(c, "$*?[") || braceList(c) }
+
+// braceStar replaces each brace list of a component by "*".
+func braceStar(c string) string {
+	var b strings.Builder
+	for {
+		start := strings.IndexByte(c, '{')
+		if start < 0 {
+			break
+		}
+		end := strings.IndexByte(c[start:], '}')
+		if end < 0 {
+			break
+		}
+		b.WriteString(c[:start] + "*")
+		c = c[start+end+1:]
+	}
+	b.WriteString(c)
+	return b.String()
+}
+
+// rawReachesGuard reads a POSIX command line with the pass's own split and reports whether a
+// word the classifier may have dropped reaches scope guard: a redirection target in the scope,
+// a dynamic word that may (see reachesGuard), or the value of an assignment NAME=value that
+// names a file of the scope. After
+// cd, pushd or popd the working directory of a later relative word is not known.
+func rawReachesGuard(cmd, cwd string, paths action.PathContext, scopes *action.Scopes) bool {
+	for _, g := range split(cmd, false, cwd, 0) {
+		words := slices.Concat([]string{g.written}, g.args, g.redirs)
+		if slices.ContainsFunc(words, func(w string) bool { return w == "cd" || w == "pushd" || w == "popd" }) {
+			cwd = ""
+		}
+		for n, w := range words {
+			w = substitute(w, cwd, paths)
+			if p, ok := resolve(w, cwd, paths); ok && n > len(g.args) && scopes.InScope(p, action.ScopeGuard) {
+				return true // a redirection target
+			}
+			if key, value, ok := strings.Cut(w, "="); ok && identifier(key) {
+				if p, ok := resolve(value, cwd, paths); ok && scopes.InScope(p, action.ScopeGuard) {
+					return true
+				}
+				w = value
+			}
+			if w != "" && dynamic(w) && reachesGuard(w, cwd, paths, scopes) {
+				return true
+			}
+		}
+	}
+	return false
 }

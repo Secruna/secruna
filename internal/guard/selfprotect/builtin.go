@@ -524,6 +524,11 @@ const maxMatchedBytes = 64 << 10
 // the same programs are filled in; otherwise, and for any oversized word, truncated command or
 // parse error, the action is tagged self_modify and indirection with unresolved paths,
 // which the final builtin/guard-unresolved-operand blocks.
+//
+// A POSIX command whose split does not line up word for word (a $, \ or ` the split does not
+// expand, a loop or wrapper the classifier unwraps) gets the words of the split segment of
+// the same program, when no segment of the split could reach a final command rule (see
+// sensitive); otherwise its words stay unknown and the action is refused.
 func markUnmatchable(s *policy.Subject, segs []segment) {
 	sh := s.Action.Shell
 	known := func() bool { return len(s.Args) == len(sh.Segments) && len(s.Written) == len(sh.Segments) }
@@ -539,6 +544,9 @@ func markUnmatchable(s *policy.Subject, segs []segment) {
 			}
 		}
 	}
+	if !known() && sh.Dialect == "posix" && len(sh.Segments) > 0 && !slices.ContainsFunc(segs, sensitive) {
+		fillByProgram(s, segs)
+	}
 	long := func(w string) bool { return len(w) > maxMatchedBytes }
 	truncated := sh.Truncated != nil && *sh.Truncated
 	// "dialect" is the adapter's unsupported-dialect marker, not a syntax error.
@@ -550,6 +558,111 @@ func markUnmatchable(s *policy.Subject, segs []segment) {
 	if refuse {
 		refuseShell(s)
 	}
+}
+
+// fillByProgram gives each classifier segment of s the words of the next segment of the
+// pass's split with the same program, or the words after that program inside a split segment
+// (a loop body, a wrapper, a substitution in backticks); backslash escapes are removed. A
+// segment without a program (an assignment) gets no words. When a program is not found, the
+// words stay unknown.
+func fillByProgram(s *policy.Subject, segs []segment) {
+	sh := s.Action.Shell
+	args, written := make([][]string, len(sh.Segments)), make([]string, len(sh.Segments))
+	j, k := 0, -1 // the split segment, and the last of its words taken (-1: none, not even the program)
+	for i, seg := range sh.Segments {
+		if seg.Program == "" || strings.HasPrefix(seg.Program, "<") {
+			continue
+		}
+		found := false
+		for ; j < len(segs) && !found; j, k = j+1, -1 {
+			g := segs[j]
+			if g.uncertain {
+				return
+			}
+			if k < 0 && strings.EqualFold(g.program, seg.Program) {
+				args[i], written[i], k, found = unescape(g.args), g.written, 0, true
+				break
+			}
+			at := slices.IndexFunc(g.args[max(k, 0):], func(w string) bool {
+				w = strings.Trim(unescape([]string{w})[0], "`$(")
+				return strings.EqualFold(w[strings.LastIndex(w, "/")+1:], seg.Program)
+			})
+			if at >= 0 {
+				at += max(k, 0)
+				args[i], written[i], k, found = unescape(g.args[at+1:]), g.args[at], at+1, true
+				break
+			}
+		}
+		if !found {
+			return
+		}
+	}
+	s.Args, s.Written = args, written
+}
+
+// unescape removes the backslash of each backslash escape of the words.
+func unescape(words []string) []string {
+	out := make([]string, len(words))
+	for i, w := range words {
+		var b strings.Builder
+		for n := 0; n < len(w); n++ {
+			if w[n] == '\\' && n+1 < len(w) {
+				n++
+			}
+			b.WriteByte(w[n])
+		}
+		out[i] = b.String()
+	}
+	return out
+}
+
+// launchers run the command named by their first argument that is no option and no
+// assignment.
+func launchers() []string {
+	return []string{
+		"eval", "exec", "source", ".", "xargs", "env", "sudo", "doas", "command", "builtin", "nohup", "time",
+		"nice", "timeout", "do", "then", "else", "if", "elif", "while", "until", "!", "{",
+	}
+}
+
+// sensitive reports whether a segment of the pass's own split could reach a final command rule
+// whose words the split may have read wrongly: a dynamic or escaped program word, a launcher
+// whose command word is dynamic, Guard's binary or package, secruna config set|unset, an
+// unguarded-agent program, or any word (escapes and quotes removed) that is guard, login,
+// logout or a package, process or service name of builtin/guard-uninstall.
+func sensitive(g segment) bool {
+	assignment := func(w string) bool { key, _, ok := strings.Cut(w, "="); return ok && identifier(key) }
+	words := append([]string{g.written}, g.args...)
+	if at := slices.IndexFunc(words, func(w string) bool { return !assignment(w) }); at >= 0 && strings.ContainsAny(words[at], "$`\\") {
+		return true // the program word, after assignments
+	}
+	if g.uncertain || inChannelPackage(g) || isConfigChange(g) {
+		return true
+	}
+	programs, _, _, err := unguarded()
+	name := strings.TrimSuffix(strings.ToLower(g.program), ".exe")
+	if err != nil || name == "secruna" || slices.Contains(programs, name) {
+		return true
+	}
+	if slices.Contains(launchers(), name) {
+		for _, w := range g.args {
+			if strings.HasPrefix(w, "-") || assignment(w) {
+				continue
+			}
+			if strings.ContainsAny(w, "$`\\") {
+				return true
+			}
+			break
+		}
+	}
+	strip := strings.NewReplacer(`\`, "", "`", "", `"`, "", "'", "")
+	return slices.ContainsFunc(g.args, func(w string) bool {
+		w = strings.ToLower(strip.Replace(w))
+		return w == "guard" || w == "login" || w == "logout" || w == "secruna" || w == "secruna.exe" ||
+			strings.HasSuffix(w, "/secruna") || strings.HasPrefix(w, "secruna@") || strings.HasPrefix(w, "@secruna/") ||
+			strings.Contains(w, "secruna.secruna") || strings.Contains(w, "secrunasync") ||
+			strings.Contains(w, "com.secruna.sync") || strings.Contains(w, "secruna-sync")
+	})
 }
 
 // refuseShell marks the shell action of s self_modify and indirection with unresolved paths,
