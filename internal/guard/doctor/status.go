@@ -301,6 +301,8 @@ func BuildStatus(ctx context.Context, o StatusOptions) Status {
 	if s.trustRequested = o.Trust != nil; s.trustRequested {
 		if t, err := o.Trust(ctx); err == nil {
 			s.trust = &t
+		} else {
+			s.unassessed = true
 		}
 	}
 	return s

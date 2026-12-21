@@ -72,6 +72,9 @@ func guardStatusCommand(ctx context.Context, stdout, stderr io.Writer, b Build, 
 			// The clients whose Guard registrations changed or disappeared (§10.4, the tamper findings).
 			var tampered []string
 			for _, f := range s.Tamper.Findings {
+				if f.State != "modified" && f.State != "removed" {
+					continue
+				}
 				if f.Client != "" && !slices.Contains(tampered, f.Client) {
 					tampered = append(tampered, f.Client)
 				}

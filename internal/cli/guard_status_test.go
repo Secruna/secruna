@@ -66,12 +66,24 @@ func runGuardStatus(t *testing.T, args ...string) (int, string) {
 	return executeGuardStatus(t, args...)
 }
 
+// TestGuardStatusIgnoresProcessArgs runs status without arguments while os.Args carries an extra
+// positional, as the network namespace child does: the helper must not let cobra fall back to os.Args.
+func TestGuardStatusIgnoresProcessArgs(t *testing.T) {
+	saved := os.Args
+	t.Cleanup(func() { os.Args = saved })
+	os.Args = []string{saved[0], "-test.run=^TestGuardStatusIgnoresProcessArgs$", "guard-status-netns-child"}
+	code, out := runGuardStatus(t)
+	if code != ExitFindings || !strings.Contains(out, "not checked") {
+		t.Fatalf("exit %d, want %d with the uninstalled status:\n%s", code, ExitFindings, out)
+	}
+}
+
 func executeGuardStatus(t *testing.T, args ...string) (int, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
 	code := ExitOK
 	cmd := guardStatusCommand(t.Context(), &stdout, &stderr, Build{Version: "0.0.0-test"}, &code, logNow)
-	cmd.SetArgs(args)
+	cmd.SetArgs(append([]string{}, args...)) // never nil: cobra would read os.Args
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
 	}
@@ -358,5 +370,79 @@ func TestGuardStatusDeletedRegistrationFromTheTree(t *testing.T) {
 	code, out, _ := runTree(t, "guard", "status")
 	if code != ExitFindings || !regexp.MustCompile(`(?m)^tampered\s+cursor tampered or removed\b`).MatchString(out) {
 		t.Fatalf("exit %d; want 1 and cursor tampered or removed:\n%s", code, out)
+	}
+}
+
+func TestGuardStatusTamperRemedyFromTheTree(t *testing.T) {
+	for _, scenario := range []string{"disabled hooks", "unreadable registration", "modified registration", "removed and disabled"} {
+		t.Run(scenario, func(t *testing.T) {
+			home, registration := statusInstalledHome(t)
+			t.Chdir(t.TempDir())
+			wantState, wantRemedy := "hooks_disabled", false
+			switch scenario {
+			case "disabled hooks", "removed and disabled":
+				statusWrite(t, filepath.Join(home, ".codex", "config.toml"), []byte("[features]\nhooks = false\n"))
+				if scenario == "removed and disabled" {
+					if err := os.Remove(registration); err != nil {
+						t.Fatal(err)
+					}
+					wantRemedy = true
+				}
+			case "unreadable registration":
+				statusWrite(t, registration, bytes.Repeat([]byte(" "), (1<<20)+1))
+				wantState = "unreadable"
+			case "modified registration":
+				statusWrite(t, registration, []byte(`{"hooks":{}}`))
+				wantState, wantRemedy = "modified", true
+			}
+			synctest.Test(t, func(t *testing.T) {
+				code, out, errOut := runTree(t, "guard", "status")
+				if code != ExitFindings || errOut != "" || !strings.Contains(out, wantState) {
+					t.Fatalf("exit %d, stderr %q; want finding %s:\n%s", code, errOut, wantState, out)
+				}
+				remedy := regexp.MustCompile(`(?m)^tampered\s+cursor tampered or removed; run secruna guard apply to restore$`)
+				if remedy.MatchString(out) != wantRemedy || strings.Contains(out, "tampered or removed") != wantRemedy {
+					t.Fatalf("want cursor repair message %v:\n%s", wantRemedy, out)
+				}
+			})
+		})
+	}
+}
+
+func TestGuardStatusUnreadableTrustFromTheTree(t *testing.T) {
+	for _, scenario := range []string{"absent", "empty", "malformed", "directory"} {
+		t.Run(scenario, func(t *testing.T) {
+			home, _ := statusInstalledHome(t)
+			t.Chdir(t.TempDir())
+			path := filepath.Join(home, ".secruna", "state", "trust.json")
+			wantCode := ExitOK
+			switch scenario {
+			case "empty":
+				statusWrite(t, path, []byte(`{"schema":"secruna.trust/v1","entries":[]}`))
+			case "malformed":
+				statusWrite(t, path, []byte("{"))
+				wantCode = ExitFindings
+			case "directory":
+				if err := os.Mkdir(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				wantCode = ExitFindings
+			}
+			synctest.Test(t, func(t *testing.T) {
+				for _, format := range []string{"text", "json"} {
+					args := []string{"guard", "status"}
+					if format == "json" {
+						args = append(args, "--json")
+					}
+					code, out, errOut := runTree(t, args...)
+					if code != wantCode || errOut != "" {
+						t.Errorf("%s: exit %d, stderr %q; want exit %d:\n%s", format, code, errOut, wantCode, out)
+					}
+					if format == "text" && regexp.MustCompile(`(?m)^trust\s+not assessed$`).MatchString(out) != (wantCode == ExitFindings) {
+						t.Errorf("trust assessment does not reflect readability:\n%s", out)
+					}
+				}
+			})
+		})
 	}
 }
