@@ -1,4 +1,4 @@
-# Gitleaks configuration: the default rules plus three allow-listed files and the review-sheet label keys.
+# Gitleaks configuration: the default rules plus allow-listed synthetic test values and public identifiers.
 # The files are synthetic test vectors of the design documents (docs/examples): fake tokens that
 # the classifier and the MCP identity code must detect.
 [extend]
@@ -39,4 +39,24 @@ description = "synthetic enrolment token in tests"
 regexTarget = "line"
 regexes = [
   '''\bsce_0123456789ABCDEFGHJKMNPQRSTVWXYZ01234567?\b''',
+]
+
+# Release verification records (docs/claims-evidence/release-rehearsal): the SSH fingerprint of the public release
+# key that `git verify-tag` prints and the commit id that `tag-verify` names. Both are public identifiers.
+[[allowlists]]
+description = "release key fingerprints and commit ids in release verification records"
+regexTarget = "line"
+regexes = [
+  '''with ED25519 key SHA256:[A-Za-z0-9+/]{43}\b''',
+  '''signed by an allowed key, [0-9a-f]{40} is an ancestor of''',
+]
+
+# Synthetic values of tests: the high-entropy command value of the guard explain test, split in two literals, and
+# the file digests of the compiled-policy golden files (sha256 of the source and of the compiled file).
+[[allowlists]]
+description = "synthetic high-entropy test value and digests in golden files"
+regexTarget = "line"
+regexes = [
+  '''"u8Xq3Lr9Vb2Nw7Tk5Hj1" \+ "Pz6Mf4Gd0Sa8Ye3Rc"''',
+  '''\.yaml\tsha256:[0-9a-f]{64}\tsha256:[0-9a-f]{64}''',
 ]
