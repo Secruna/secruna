@@ -72,9 +72,10 @@ func buildSecruna(t *testing.T) string {
 }
 
 // traceReportPDF runs secruna report --format pdf on reportInput under strace -f, with only typstDir,
-// /usr/bin and /bin on PATH, and returns the error of the trace: nil when the command wrote a PDF,
-// Typst compile ran under the trace, and no process attempted a connection or a DNS lookup.
-func traceReportPDF(t *testing.T, bin, typstDir string) error {
+// /usr/bin and /bin on PATH, and returns the network trace (empty when none was taken) and the error of
+// the trace: nil when the command wrote a PDF, Typst compile ran under the trace, and no process
+// attempted a connection or a DNS lookup.
+func traceReportPDF(t *testing.T, bin, typstDir string) (string, error) {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -116,29 +117,29 @@ func traceReportPDF(t *testing.T, bin, typstDir string) error {
 
 	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("secruna report --format pdf under strace: %w\n%s", err, output.String())
+		return "", fmt.Errorf("secruna report --format pdf under strace: %w\n%s", err, output.String())
 	}
 
 	b, err := os.ReadFile(pdf)
 	if err != nil {
-		return fmt.Errorf("secruna report --format pdf wrote no PDF: %w", err)
+		return "", fmt.Errorf("secruna report --format pdf wrote no PDF: %w", err)
 	}
 
 	if !bytes.HasPrefix(b, []byte("%PDF-")) {
-		return errors.New("secruna report --format pdf wrote a file that is no PDF")
+		return "", errors.New("secruna report --format pdf wrote a file that is no PDF")
 	}
 
 	text, err := readBounded(ctx, trace)
 	if err != nil {
-		return fmt.Errorf("trace unavailable: %w", err)
+		return "", fmt.Errorf("trace unavailable: %w", err)
 	}
 
 	network, compiled := withoutExecutions(text)
 	if !compiled {
-		return errors.New("typst compile was not run under the trace")
+		return network, errors.New("typst compile was not run under the trace")
 	}
 
-	return checkTrace(network, "")
+	return network, checkTrace(network, "")
 }
 
 // requireNamespace fails the test outside a network namespace with only an active loopback, so that a
@@ -161,16 +162,33 @@ func TestReportPDFOffline(t *testing.T) {
 		t.Fatalf("typst is required on PATH: %v", err)
 	}
 
-	if err := traceReportPDF(t, buildSecruna(t), filepath.Dir(typstBin)); err != nil {
+	if _, err := traceReportPDF(t, buildSecruna(t), filepath.Dir(typstBin)); err != nil {
 		t.Fatal(err)
 	}
 
 	t.Log("secruna report --format pdf: 0 connections, 0 DNS lookups (typst compile traced)")
 }
 
+// attempts returns, in trace order, the address named by every connection or DNS attempt of a network
+// trace, so that a planted connection is found even when another attempt comes first (bash asks the
+// AF_UNIX resolver cache before it opens /dev/tcp).
+func attempts(network string) []string {
+	const refusal = "connection or DNS attempt: "
+
+	var found []string
+
+	for _, line := range strings.Split(network, "\n") {
+		if err := checkTrace(line+"\n1 +++ exited with 0 +++", ""); err != nil && strings.HasPrefix(err.Error(), refusal) {
+			found = append(found, strings.TrimPrefix(err.Error(), refusal))
+		}
+	}
+
+	return found
+}
+
 // TestReportPDFOfflineNegativeControl is the test of the test: a typst on PATH that first connects to
-// the documentation address 192.0.2.53 and then runs the real Typst must fail the trace, naming the
-// address, although the PDF is still written.
+// the documentation address 192.0.2.53 and then runs the real Typst must fail the trace, and the planted
+// address must be among the attempts of the trace, although the PDF is still written.
 func TestReportPDFOfflineNegativeControl(t *testing.T) {
 	requireNamespace(t)
 
@@ -186,12 +204,17 @@ func TestReportPDFOfflineNegativeControl(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = traceReportPDF(t, buildSecruna(t), leaky)
-	if err == nil || !strings.Contains(err.Error(), "192.0.2.53") {
-		t.Fatalf("a connection of the Typst subprocess was not detected: %v", err)
+	network, err := traceReportPDF(t, buildSecruna(t), leaky)
+	if err == nil {
+		t.Fatal("a connection of the Typst subprocess was not detected")
 	}
 
-	t.Logf("negative control detected: %v", err)
+	found := attempts(network)
+	if !slices.Contains(found, "192.0.2.53") {
+		t.Fatalf("the planted connection to 192.0.2.53 is not in the trace: %v; attempts %q", err, found)
+	}
+
+	t.Logf("negative control detected: %v; attempts %q", err, found)
 }
 
 // TestReportPDFOfflineTraceFilter: the trace records every system call by which a process can reach a
@@ -265,6 +288,35 @@ func TestReportPDFOfflineTraceAnalysis(t *testing.T) {
 
 		if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
 			t.Errorf("%s: error %v, want one naming %s", tc.name, err, tc.wantErr)
+		}
+	}
+}
+
+// TestReportPDFOfflineAttempts: the negative control matches the planted address, not the first refusal.
+// On the trace of the leaky wrapper, where bash probes the AF_UNIX resolver cache before it connects to
+// 192.0.2.53, the trace fails on the probe and the planted address is still found; a trace with the probe
+// only, or with no attempt, does not yield it.
+func TestReportPDFOfflineAttempts(t *testing.T) {
+	t.Parallel()
+
+	const (
+		probe   = `1002 connect(3, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1 ENOENT (No such file or directory)`
+		planted = `1002 connect(3, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.0.2.53")}, 16) = -1 ENETUNREACH (Network is unreachable)`
+		end     = "1002 +++ exited with 0 +++"
+	)
+
+	leaky := strings.Join([]string{probe, planted, end}, "\n")
+	if err := checkTrace(leaky, ""); err == nil {
+		t.Fatal("the trace of the leaky wrapper passed")
+	}
+
+	if found := attempts(leaky); !slices.Equal(found, []string{"AF_UNIX (possible resolver cache)", "192.0.2.53"}) {
+		t.Errorf("attempts of the leaky trace %q, want the probe and 192.0.2.53 in order", found)
+	}
+
+	for name, trace := range map[string]string{"probe only": probe + "\n" + end, "no attempt": end, "empty": ""} {
+		if found := attempts(trace); slices.Contains(found, "192.0.2.53") {
+			t.Errorf("%s: attempts %q name 192.0.2.53", name, found)
 		}
 	}
 }
