@@ -49,6 +49,16 @@ type ApprovalQuery struct {
 	HoldS       int       // the hold of the rule; 0 is the default 90
 	GrantValidS int       // the grant validity of the rule; 0 lets Control choose
 	Started     time.Time // when the hook started; the hold is counted from it
+	// The call and the rule options Control requires on the creation (control-plane §9.1): the version of the
+	// bundle that decided, the client's session id, client version, the action kind and native tool, and the
+	// rule's two_person and allow_self_approval, which Control applies only as the device states them.
+	BundleVersion     int
+	SessionID         string
+	ClientVersion     string
+	Kind              string
+	NativeTool        string
+	TwoPerson         bool
+	AllowSelfApproval bool
 	// Bind computes the content bindings of the action from the state of the device now (§4.6):
 	// the version-2 fingerprint F2, the digest of the bindings, the bindings, and the names of
 	// the set variables for the card. Nil, or an error, means that no request can be created.
@@ -316,7 +326,7 @@ func (a Approvals) create(ctx context.Context, q ApprovalQuery, rec *approvalRec
 	b := rec.Bindings
 	body := ApprovalUpload{
 		ActionFingerprint: rec.F2, FingerprintVersion: 2, RuleID: q.RuleID, RouteGroup: q.Group, PolicyHash: q.PolicyHash,
-		Reason: q.Reason, TimeoutS: int64(q.TimeoutS), HoldS: int64(q.HoldS), GrantValidS: int64(q.GrantValidS), LocalEventID: q.EventID,
+		BundleVersion: int64(q.BundleVersion), TwoPerson: q.TwoPerson, AllowSelfApproval: q.AllowSelfApproval, Reason: q.Reason, TimeoutS: int64(q.TimeoutS), HoldS: int64(q.HoldS), GrantValidS: int64(q.GrantValidS), LocalEventID: q.EventID,
 		Bindings: Bindings{
 			GitHead: b.GitHead, GitRemoteURL: b.GitRemoteURL, FileUnbound: b.FileUnbound != nil && *b.FileUnbound,
 			EnvSHA256: b.EnvSHA256, MCPLaunchID: b.MCPLaunchID, MCPToolHash: b.MCPToolHash,
@@ -328,7 +338,8 @@ func (a Approvals) create(ctx context.Context, q ApprovalQuery, rec *approvalRec
 		body.Bindings.FileSHA256 = append(body.Bindings.FileSHA256, FileBinding{Path: f.Path, SHA256: f.SHA256})
 		body.BindingsDisplay.Files = append(body.BindingsDisplay.Files, f.Path)
 	}
-	body.Session.Mode, body.Session.Client = q.SessionMode, q.Client
+	body.Session.Mode, body.Session.Client, body.Session.SessionID, body.Session.ClientVersion = q.SessionMode, q.Client, q.SessionID, q.ClientVersion
+	body.Action.Kind, body.Action.NativeTool = q.Kind, q.NativeTool
 	body.Context.Level = "minimal" // no card material leaves the device until the rule's context is wired
 	status, data, err := a.call(ctx, q, 5*time.Second, "POST", "/v1/device/approvals", body, rec.IdempotencyKey)
 	return a.view(status, data, err, "")

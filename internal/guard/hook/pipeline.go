@@ -411,6 +411,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		r := Resolver{Grants: localGrants{home: inv.Home, now: now}, NativePrompt: askingRows(DefaultNativePrompt(), p.resolveClient, p.resolveEvent)}
 		req := Request{Decision: d.Decision, Mode: d.Mode, Route: d.Route, RuleID: d.RuleID, Reason: d.Reason, AgentHint: d.AgentHint, ActionFingerprint: d.ActionFingerprint, SessionMode: d.SessionMode, SkipNativePrompt: d.SkipNativePrompt, UnattendedTransform: d.UnattendedTransform, Client: p.resolveClient, Surface: "cli", ClientVersion: a.ClientVersion, Event: p.resolveEvent, PermissionMode: p.permissionMode, EventID: newID(), Paused: paused}
 		req.StaleHours = staleHours
+		req.SessionID, req.Kind, req.NativeTool = a.Session.ID, a.Kind, a.NativeTool
 		approverRoute(ctx, &r, &req, d, inv.Home, in, stamp)
 		if req.Enrolled {
 			req.Bind = Binder(a, in.env)
@@ -463,8 +464,12 @@ func approverRoute(ctx context.Context, r *Resolver, req *Request, d schema.Deci
 	}
 	_, err := os.Lstat(filepath.Join(home, "control", "device.json"))
 	req.Enrolled, req.PolicyHash, req.Started = err == nil, d.PolicyHash, stamp
+	if d.BundleVersion != nil {
+		req.BundleVersion = *d.BundleVersion
+	}
 	if d.Ask != nil {
 		req.HoldS, req.TimeoutS, req.OnUnreachable = d.Ask.HoldS, d.Ask.TimeoutS, d.Ask.OnUnreachable
+		req.TwoPerson, req.AllowSelfApproval = d.Ask.TwoPerson, d.Ask.AllowSelfApproval
 		if d.Ask.GrantValidS != nil {
 			req.GrantValidS = *d.Ask.GrantValidS
 		}

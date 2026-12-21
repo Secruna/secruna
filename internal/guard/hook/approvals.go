@@ -43,7 +43,15 @@ type ApprovalQuery struct {
 	HoldS       int
 	GrantValidS int
 	Started     time.Time
-	Bind        BindFunc // nil: no request can be created
+	// The call and the rule options the creation carries (controlclient.ApprovalQuery).
+	BundleVersion     int
+	SessionID         string
+	ClientVersion     string
+	Kind              string
+	NativeTool        string
+	TwoPerson         bool
+	AllowSelfApproval bool
+	Bind              BindFunc // nil: no request can be created
 }
 
 // BindFunc computes the content bindings of the action from the state of the device at the

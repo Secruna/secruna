@@ -107,7 +107,14 @@ type Request struct {
 	OnUnreachable string    // deny, ask_self; anything else is deny
 	PolicyHash    string    // the hash of the evaluated policy
 	Started       time.Time // when the hook started
-	Bind          BindFunc  // the content bindings of the action (§4.6), Binder(action, env); called by the approvals client only
+	// The call and the rule options an approver request carries (Control refuses a creation without the first four).
+	BundleVersion     int      // the version of the bundle that decided; 0 when the policy is local
+	SessionID         string   // the client's session id
+	Kind              string   // the action kind (shell, file_write, ...)
+	NativeTool        string   // the client's tool name (Bash, Write, ...)
+	TwoPerson         bool     // the rule's two_person
+	AllowSelfApproval bool     // the rule's allow_self_approval
+	Bind              BindFunc // the content bindings of the action (§4.6), Binder(action, env); called by the approvals client only
 }
 
 // Resolve returns the one outcome of req (§3.1, §4.4 steps 1, 2 and 3.1). Unknown decision
@@ -203,6 +210,8 @@ func (r Resolver) approver(ctx context.Context, req Request, session string, msg
 			Key: grantKeyOf(req.ActionFingerprint, req.RuleID), Fingerprint: req.ActionFingerprint, RuleID: req.RuleID, Group: group,
 			Reason: req.Reason, PolicyHash: req.PolicyHash, SessionMode: session, Client: req.Client, EventID: req.EventID,
 			TimeoutS: req.TimeoutS, HoldS: hold, GrantValidS: req.GrantValidS, Started: req.Started, Bind: req.Bind,
+			BundleVersion: req.BundleVersion, SessionID: req.SessionID, ClientVersion: req.ClientVersion, Kind: req.Kind,
+			NativeTool: req.NativeTool, TwoPerson: req.TwoPerson, AllowSelfApproval: req.AllowSelfApproval,
 		})
 	}
 

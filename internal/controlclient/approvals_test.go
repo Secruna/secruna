@@ -1043,3 +1043,32 @@ func TestApprovalBindingsFailClosed(t *testing.T) {
 		t.Errorf("version-1 record: %+v, %d consume and %d create calls; want waiting for a new request, 0 and 1", got, f.consumes, f.creates)
 	}
 }
+
+// TestApprovalCreateCarriesTheCallAndTheRuleOptions: Control refuses a creation without the bundle
+// version, a session id, the action's kind and native tool (400 approval.invalid), and it applies
+// two_person and allow_self_approval only as the device states them. The create body carries all six
+// from the query, so an approver-routed Ask reaches the approvers.
+func TestApprovalCreateCarriesTheCallAndTheRuleOptions(t *testing.T) {
+	f, a := newApprovalControl(t)
+	f.plan = []apPlan{{after: time.Second, decision: "approved"}}
+	q := apQuery("/work/app", apRule, f.Now())
+	q.BundleVersion, q.SessionID, q.Kind, q.NativeTool = 7, "4f1c2a90-7b3e-4d1a-9c55-2e8f0a6b9001", "shell", "Bash"
+	q.ClientVersion, q.AllowSelfApproval = "2.1.3", true
+	if got := a.Resolve(t.Context(), q); got.State != ApprovalAllowed {
+		t.Fatalf("resolve: %+v, want allowed", got)
+	}
+	body := f.reqs[f.order[0]].created
+	session, _ := body["session"].(map[string]any)
+	act, _ := body["action"].(map[string]any)
+	got := map[string]any{
+		"bundle_version": body["bundle_version"], "session_id": session["session_id"], "client_version": session["client_version"],
+		"kind": act["kind"], "native_tool": act["native_tool"], "two_person": body["two_person"], "allow_self_approval": body["allow_self_approval"],
+	}
+	want := map[string]any{
+		"bundle_version": float64(7), "session_id": "4f1c2a90-7b3e-4d1a-9c55-2e8f0a6b9001", "client_version": "2.1.3",
+		"kind": "shell", "native_tool": "Bash", "two_person": false, "allow_self_approval": true,
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("create body (-want +got):\n%s", diff)
+	}
+}
