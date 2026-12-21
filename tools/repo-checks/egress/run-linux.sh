@@ -15,10 +15,11 @@ command -v unshare strace ip
 mkdir -p .cache/bin
 # Exercise traversal of a runner-owned private checkout ancestor.
 chmod 0750 .cache/bin
-tools/go build -o .cache/bin/repo-checks ./tools/repo-checks
-tools/go build -o .cache/bin/secruna ./cmd/secruna
-tools/go build -tags egressleak -o .cache/bin/secruna-egressleak ./tools/repo-checks/egress/testdata/egressleak
-tools/go build -tags egressleak -o .cache/bin/secruna-hookleak ./tools/repo-checks/egress/testdata/hookleak
+# Without cgo: the C resolver's cache socket would trace as a DNS attempt.
+CGO_ENABLED=0 tools/go build -o .cache/bin/repo-checks ./tools/repo-checks
+CGO_ENABLED=0 tools/go build -o .cache/bin/secruna ./cmd/secruna
+CGO_ENABLED=0 tools/go build -tags egressleak -o .cache/bin/secruna-egressleak ./tools/repo-checks/egress/testdata/egressleak
+CGO_ENABLED=0 tools/go build -tags egressleak -o .cache/bin/secruna-hookleak ./tools/repo-checks/egress/testdata/hookleak
 
 echo 'egress: normal run'
 sudo .cache/bin/repo-checks egress -binary .cache/bin/secruna -privacy PRIVACY.md > .cache/egress.log
@@ -66,7 +67,7 @@ cat .cache/host.log
 grep -F 'namespace must contain only active loopback' .cache/host.log
 
 echo 'egress: child execution negative control'
-tools/go build -tags egressleak -o .cache/bin/secruna-execleak ./tools/repo-checks/egress/testdata/execleak
+CGO_ENABLED=0 tools/go build -tags egressleak -o .cache/bin/secruna-execleak ./tools/repo-checks/egress/testdata/execleak
 if sudo .cache/bin/repo-checks egress -binary .cache/bin/secruna-execleak -privacy PRIVACY.md > .cache/execleak.log 2>&1; then
   echo 'execleak was not detected'
   exit 1
