@@ -58,5 +58,7 @@ description = "synthetic high-entropy test value and digests in golden files"
 regexTarget = "line"
 regexes = [
   '''"u8Xq3Lr9Vb2Nw7Tk5Hj1" \+ "Pz6Mf4Gd0Sa8Ye3Rc"''',
+  # The same value before it was split, as one literal, in the history of the guard explain test.
+  '''const token = "u8Xq3Lr9Vb2Nw7Tk5Hj1Pz6Mf4Gd0Sa8Ye3Rc"''',
   '''\.yaml\tsha256:[0-9a-f]{64}\tsha256:[0-9a-f]{64}''',
 ]
