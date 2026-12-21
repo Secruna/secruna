@@ -2,7 +2,7 @@ action     shell · class read · program git · subcommand status · args [--sh
 session    interactive · client claude-code · repo github.com/acme/app · team (none)
 matched    (none)
 decision   AUTO
-decided by default/shell.read
+decided by Looking around · default/shell.read
 reason     "Reads local state only."
 per client claude-code: native allow rule
 (no log entry written)

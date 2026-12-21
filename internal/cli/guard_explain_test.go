@@ -228,7 +228,7 @@ func TestExplainRepoLayerWritesNothing(t *testing.T) {
 		name, onDisk, want string
 	}{
 		{"trusted", repoTerraformRule, "decided by repo/terraform-blocked\n"},
-		{"changed since trusted", repoTerraformRule + "# edited\n", "decided by default/shell.publish\n"},
+		{"changed since trusted", repoTerraformRule + "# edited\n", "decided by Publishing or pushing · default/shell.publish\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newExplainFixture(t, baselineTemplate(t))
@@ -270,7 +270,7 @@ func assertTerraformTrace(t *testing.T, code int, stdout string) {
 		"action     shell · class publish · program terraform · subcommand apply",
 		"matched    (none)\n",
 		"decision   ASK → self · observe mode: not enforced\n",
-		"decided by default/shell.publish\n",
+		"decided by Publishing or pushing · default/shell.publish\n",
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("baseline terraform trace lacks %q:\n%s", want, stdout)
@@ -491,6 +491,19 @@ func TestExplainAtIsDeviceLocal(t *testing.T) {
 	}
 	if got, want := doc.Action.Time, (schema.ActionTime{Local: "2026-11-27T22:30:00", Weekday: "fri"}); got != want {
 		t.Errorf("action time %+v, want %+v (device zone UTC-10)", got, want)
+	}
+}
+
+// TestExplainPublishDefaultGolden: under the baseline template terraform apply is decided by
+// default/shell.publish, and the trace prints that rule's catalogue name before its
+// identifier (FR-4.22); every other line is as before.
+func TestExplainPublishDefaultGolden(t *testing.T) {
+	code, stdout, stderr := explain(t, newExplainFixture(t, baselineTemplate(t)), "--client", "claude-code", "--shell", "terraform apply")
+	if code != ExitOK {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	if diff := cmp.Diff(string(readTestdata(t, "baseline-terraform-apply.txt")), stdout); diff != "" {
+		t.Errorf("trace differs from %s/baseline-terraform-apply.txt (-want +got):\n%s", explainTestdata, diff)
 	}
 }
 

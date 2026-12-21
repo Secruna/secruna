@@ -100,7 +100,11 @@ func TestExplainGolden(t *testing.T) {
 				t.Errorf("trace differs from %s.txt\n--- got\n%s--- want\n%s", name, got, want)
 			}
 
-			if e.Decision.RuleID == "" || !strings.Contains(got, "\ndecided by "+e.Decision.RuleID+"\n") {
+			// A default or built-in rule shows its catalogue name before the id (FR-4.22).
+			_, rest, _ := strings.Cut(got, "\ndecided by ")
+			line, _, _ := strings.Cut(rest, "\n")
+
+			if id := e.Decision.RuleID; id == "" || line != id && !strings.HasSuffix(line, " · "+id) {
 				t.Errorf("trace does not name the deciding rule %q (NFR-0.11)", e.Decision.RuleID)
 			}
 		})
