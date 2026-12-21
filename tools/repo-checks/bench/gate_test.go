@@ -322,6 +322,47 @@ func TestStoredBaselineNegativeControl(t *testing.T) {
 	}
 }
 
+// TestStoredLinuxBaselineIsMeasured: the stored linux/amd64 baseline is a
+// measurement of the reference runner, not a placeholder. It carries every
+// stage and the engine figure, each stage lies within its CI budget, and a run
+// that equals it passes the stage, regression and drift checks of bench-scan.
+func TestStoredLinuxBaselineIsMeasured(t *testing.T) {
+	t.Parallel()
+
+	data, err := os.ReadFile("../../../bench/scan-linux-amd64.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := parseBench(data)
+	if err != nil {
+		t.Fatalf("the stored baseline does not parse: %v", err)
+	}
+	if base.provisional {
+		t.Fatal("the stored linux/amd64 baseline is still provisional, not a measurement")
+	}
+	if base.goos != "linux" || base.goarch != "amd64" {
+		t.Fatalf("the stored baseline is for %s/%s", base.goos, base.goarch)
+	}
+	ci := profiles()["ci"]
+	for _, s := range m1Stages() {
+		v, ok := base.stages[s.name]
+		if !ok || v <= 0 {
+			t.Errorf("stage %s: absent or zero in the stored baseline", s.name)
+			continue
+		}
+		if limit := s.seconds * ci.stageFactor; v > limit {
+			t.Errorf("stage %s: %.4f s above its CI budget %.1f s", s.name, v, limit)
+		}
+	}
+	if v, ok := base.stages[engineStage]; !ok || v <= 0 {
+		t.Errorf("stage %s: absent or zero in the stored baseline", engineStage)
+	}
+	var out bytes.Buffer
+	if got := evaluate(&out, ci, "linux/amd64", fastMeasured(), base, base); len(got) != 0 {
+		t.Errorf("a run equal to the stored baseline fails: %v\n%s", got, out.String())
+	}
+}
+
 // TestParseBench: the parser accepts go test -bench output and refuses what
 // it cannot read; it never yields a stage it did not read.
 func TestParseBench(t *testing.T) {
