@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/canon"
 )
 
 // Client is the value of --client for this adapter.
@@ -74,6 +75,7 @@ type Payload struct {
 	DurationMS        int64  // postToolUse
 
 	subject string // the command of a shell call, for CallKey
+	args    []byte // the tool input object (decoded on beforeMCPExecution), for CallKey
 	doc     []byte // the allow-listed members handed to pkg/action
 }
 
@@ -204,12 +206,13 @@ func build(event string, m members) (Payload, error) {
 		}
 		bad = m.ToolName == "" || (len(m.ToolInput) > 0 && m.ToolInput[0] != '{')
 	case EventPreToolUse:
-		bad = m.ToolName == "" || len(m.ToolInput) == 0 || m.ToolInput[0] != '{'
+		bad, p.args = m.ToolName == "" || len(m.ToolInput) == 0 || m.ToolInput[0] != '{', m.ToolInput
 	case EventBeforeShell:
 		bad, p.subject = m.Command == "", m.Command
 	case EventBeforeMCP:
 		var s string
 		bad = m.ToolName == "" || json.Unmarshal(m.ToolInput, &s) != nil || !strings.HasPrefix(strings.TrimSpace(s), "{") || !json.Valid([]byte(s))
+		p.args = []byte(s)
 	case EventBeforeReadFile:
 		bad = m.FilePath == ""
 		for _, at := range m.Attachments {
@@ -317,12 +320,13 @@ func (p Payload) probe(m members, env action.Env) (action.Action, error) {
 // CallKey returns the correlation key Kc of guard-runtime §4.2 rule 1: the first 32
 // hexadecimal characters of the SHA-256 of conversation_id, generation_id, kind and subject
 // joined by newlines. The subject is the command of a shell call, the normalised path of a
-// file read (the input hash when it has none), and the tool and the input hash for an MCP call;
-// the input hash is the SHA-256 of the JCS form of the arguments, the same for the object of
-// preToolUse and the decoded string of beforeMCPExecution. It returns "" (no record, always
-// decide) when the conversation or generation is unknown, and for every other kind: Write,
-// Delete and the rest fire only preToolUse, so there is no later event to share a decision
-// with, and a key would replay one call's decision (and its single-use grant) for another.
+// file read by Read or beforeReadFile (the input hash when it has none), and the tool and the
+// JCS form of the arguments for an MCP call, the same for the object of preToolUse and the
+// decoded string of beforeMCPExecution. It returns "" (no record, always decide) when the
+// conversation or generation is unknown or the arguments have no JCS form, and for every other
+// tool: Grep, Write, Delete and the rest fire only preToolUse, so there is no later event to
+// share a decision with, and a key would replay one call's decision (and its single-use grant)
+// for another, such as a read's decision for a Grep of the same path.
 func CallKey(p Payload, a action.Action) string {
 	if p.ConversationID == "" || p.GenerationID == "" {
 		return ""
@@ -332,6 +336,9 @@ func CallKey(p Payload, a action.Action) string {
 	case "shell":
 		subject = p.subject
 	case "file_read":
+		if p.Event == EventPreToolUse && p.ToolName != "Read" {
+			return ""
+		}
 		for _, ref := range a.Paths {
 			if ref.Source == "tool" {
 				subject = ref.Path
@@ -339,9 +346,11 @@ func CallKey(p Payload, a action.Action) string {
 			}
 		}
 	case "mcp_call":
-		if a.MCP != nil {
-			subject = a.MCP.Tool + "\n" + a.InputSHA256
+		args, err := canon.Transform(p.args)
+		if a.MCP == nil || err != nil {
+			return ""
 		}
+		subject = a.MCP.Tool + "\n" + string(args)
 	default:
 		return ""
 	}

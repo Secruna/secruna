@@ -109,6 +109,7 @@ type Record struct {
 	RuleID     string  `json:"rule_id,omitempty"`
 	DecisionID string  `json:"d_id,omitempty"`
 	Deferred   bool    `json:"deferred"`
+	Event      string  `json:"event,omitempty"` // the event that decided; absent in older records
 }
 
 // Verdict is the policy decision of a call before Ask resolution: auto, ask or blocked, and the
@@ -156,9 +157,13 @@ type Turn struct {
 //   - Otherwise it resolves, logs and answers, and stores the decision unless it failed closed.
 //     Ask on preToolUse resolves to the grant or the approver path, because Resolve sees the
 //     event and no native-prompt row names preToolUse (rule 3); Render turns an ask_native on
-//     preToolUse into a deny all the same.
+//     preToolUse or beforeReadFile into a deny all the same, and the record then holds deny, the
+//     answer given, so that no later event replays it as allow.
+//   - Exception to the replay: preToolUse names no MCP server (guard-classification §3.2), so
+//     an allow it decided without a grant (no_objection, pre_approve, fail_open) is decided
+//     again by beforeMCPExecution, which knows the server. A grant is replayed: it was consumed.
 func Run(c Call) Turn {
-	if c.Found != nil && !c.Found.Deferred {
+	if c.Found != nil && !c.Found.Deferred && !decideAgain(*c.Found, c.Event) {
 		if c.Found.Outcome == AskNative && !asks(c.Event) {
 			return Turn{Output: Render(c.Event, NoObjection, "")}
 		}
@@ -175,9 +180,20 @@ func Run(c Call) Turn {
 	r := c.Resolve(v)
 	t := Turn{Output: Render(c.Event, r.Outcome, r.Message), Log: true}
 	if t.Output.ExitCode == 0 {
-		t.Save = &Record{Outcome: r.Outcome, RuleID: r.RuleID, DecisionID: r.DecisionID}
+		outcome := r.Outcome
+		if outcome == AskNative && !asks(c.Event) {
+			outcome = Deny
+		}
+		t.Save = &Record{Outcome: outcome, RuleID: r.RuleID, DecisionID: r.DecisionID, Event: c.Event}
 	}
 	return t
+}
+
+// decideAgain reports whether event decides a call afresh although rec is recorded: an allow
+// that preToolUse decided without the MCP server, met by beforeMCPExecution.
+func decideAgain(rec Record, event string) bool {
+	return event == EventBeforeMCP && rec.Event == EventPreToolUse &&
+		(rec.Outcome == NoObjection || rec.Outcome == PreApprove || rec.Outcome == FailOpen)
 }
 
 // OrderPreToolUseFirst is the order of a co-firing row: the specific event fires after preToolUse.

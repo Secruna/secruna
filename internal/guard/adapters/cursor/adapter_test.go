@@ -5,11 +5,14 @@ package cursor
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"testing"
 
 	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/canon"
 	"github.com/secruna/secruna/pkg/mcpid"
 )
 
@@ -29,16 +32,31 @@ func wantKind(tool string) string {
 	return "other"
 }
 
-// TestCorpusMapping: every corpus payload decodes; the usable ones normalise to a valid Action
-// of the kind of §3.2, and those §3.2 refuses (a tool_input string of beforeMCPExecution that
-// is not a JSON object) are refused with ErrPayload.
-func TestCorpusMapping(t *testing.T) {
-	t.Parallel()
-
-	refused := map[string]bool{
+// refusedPayloads returns the corpus payloads that Decode refuses: a tool_input string of
+// beforeMCPExecution that is not a JSON object (§3.2, input_invalid).
+func refusedPayloads() map[string]bool {
+	return map[string]bool{
 		"beforeMCPExecution/021-tool-input-invalid-json.json": true, "beforeMCPExecution/022-tool-input-empty-string.json": true,
 		"beforeMCPExecution/023-tool-input-array.json": true, "beforeMCPExecution/024-tool-input-null.json": true,
 	}
+}
+
+// unnormalisedPayloads returns the corpus payloads that decode but that pkg/action refuses to
+// normalise; the hook fails closed on them. Any other failure is a regression.
+func unnormalisedPayloads() map[string]bool {
+	return map[string]bool{
+		"beforeMCPExecution/019-many-args.json":      true, // a member longer than action-v1 allows
+		"beforeReadFile/030-no-workspace-roots.json": true, // no usable working directory
+	}
+}
+
+// TestCorpusMapping: every corpus payload decodes; the usable ones normalise to a valid Action
+// of the kind of §3.2, those §3.2 refuses are refused with ErrPayload, and exactly the payloads
+// of unnormalisedPayloads fail normalisation.
+func TestCorpusMapping(t *testing.T) {
+	t.Parallel()
+
+	refused, unnormalised := refusedPayloads(), unnormalisedPayloads()
 	payloads := corpus(t)
 	for _, name := range sortedKeys(payloads) {
 		event := eventOf(name)
@@ -54,8 +72,10 @@ func TestCorpusMapping(t *testing.T) {
 			continue
 		}
 		a, err := p.Action(testEnv())
+		if (err != nil) != unnormalised[name] {
+			t.Errorf("%s: Action error %v; expected to fail: %v", name, err, unnormalised[name])
+		}
 		if err != nil {
-			t.Logf("%s: no Action (the hook fails closed): %v", name, err)
 			continue
 		}
 		if err := action.Validate(a); err != nil {
@@ -168,6 +188,44 @@ func TestMCPIdentity(t *testing.T) {
 	p, _ := Decode(EventPreToolUse, strings.NewReader(preToolUse("MCP:create_issue", `{"title":"x"}`)))
 	if a, err := p.Action(testEnv()); err != nil || a.MCP == nil || a.MCP.Server != "<unknown>" || a.MCP.Tool != "create_issue" {
 		t.Errorf("preToolUse MCP: %+v (%v), want server <unknown>, tool create_issue", a.MCP, err)
+	}
+}
+
+// TestCallKeyFormula: the MCP subject is the tool and the JCS form of the arguments
+// (guard-runtime §4.2 rule 1), the same for the object of preToolUse and the string of
+// beforeMCPExecution; a read keys on its path only for Read and beforeReadFile, so a Grep of
+// the same path neither shares the key of a read nor replays its decision.
+func TestCallKeyFormula(t *testing.T) {
+	t.Parallel()
+
+	keyOf := func(event, stdin string) string {
+		t.Helper()
+		p, a := decodeAction(t, event, []byte(stdin))
+		return CallKey(p, a)
+	}
+	jcs, err := canon.Transform([]byte(`{"title":"x","b":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("c\ng\nmcp_call\ncreate_issue\n" + string(jcs)))
+	want := hex.EncodeToString(sum[:])[:32]
+	if got := keyOf(EventPreToolUse, preToolUse("MCP:create_issue", `{"title":"x","b":1}`)); got != want {
+		t.Errorf("preToolUse MCP key %q, want %q", got, want)
+	}
+	mcp := `{"conversation_id":"c","generation_id":"g","hook_event_name":"beforeMCPExecution","workspace_roots":["/home/alice/src/acme-app"],` +
+		`"tool_name":"create_issue","tool_input":"{\"b\": 1, \"title\": \"x\"}","mcp_server_name":"tracker","url":"https://mcp.example.com/mcp"}`
+	if got := keyOf(EventBeforeMCP, mcp); got != want {
+		t.Errorf("beforeMCPExecution key %q, want %q", got, want)
+	}
+
+	read := keyOf(EventPreToolUse, preToolUse("Read", `{"file_path":"src/a.go"}`))
+	file := keyOf(EventBeforeReadFile, `{"conversation_id":"c","generation_id":"g","hook_event_name":"beforeReadFile",`+
+		`"workspace_roots":["/home/alice/src/acme-app"],"file_path":"/home/alice/src/acme-app/src/a.go","content":"x"}`)
+	if read == "" || read != file {
+		t.Errorf("Read key %q, beforeReadFile key %q; want one non-empty key", read, file)
+	}
+	if grep := keyOf(EventPreToolUse, preToolUse("Grep", `{"pattern":"x","path":"src/a.go"}`)); grep != "" {
+		t.Errorf("Grep key %q, want none (Grep has no later event; it never replays a read's decision)", grep)
 	}
 }
 

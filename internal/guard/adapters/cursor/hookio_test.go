@@ -157,7 +157,8 @@ func TestHookIOGolden(t *testing.T) {
 			var got Output
 			switch g.Outcome {
 			case "replay_recorded":
-				rec := Record(g.StateBefore.Record)
+				s := g.StateBefore.Record
+				rec := Record{Outcome: s.Outcome, RuleID: s.RuleID, DecisionID: s.DecisionID, Deferred: s.Deferred}
 				turn := Run(Call{
 					Event: g.Event, Found: &rec,
 					Evaluate: func() Verdict { t.Error("a replay evaluated the call"); return Verdict{} },

@@ -84,10 +84,12 @@ func firedOf(t *testing.T, event string, payload []byte) fired {
 
 // scenario is a decision and the conditions of one simulated call.
 type scenario struct {
-	verdict  Verdict
-	grant    bool // a local grant for the call exists
-	native   bool // native ask is permitted on the specific event (§4.4)
-	canDefer bool // rule 4 (a) and (b): a co-firing row and a native install
+	verdict    Verdict
+	preVerdict *Verdict // the verdict on preToolUse when it differs (an MCP call without its server)
+	grant      bool     // a local grant for the call exists
+	native     bool     // native ask is permitted on the specific event (§4.4)
+	askAny     bool     // a faulty resolver: native ask on every event, preToolUse and beforeReadFile too
+	canDefer   bool     // rule 4 (a) and (b): a co-firing row and a native install
 }
 
 // simulate runs the events of one call through the first-event rule with one record store, as
@@ -106,7 +108,12 @@ func simulate(t *testing.T, order []fired, sc scenario) ([]string, bool) {
 		}
 		turn := Run(Call{
 			Event: f.event, Found: found, CanDefer: sc.canDefer && f.event == EventPreToolUse,
-			Evaluate: func() Verdict { return sc.verdict },
+			Evaluate: func() Verdict {
+				if sc.preVerdict != nil && f.event == EventPreToolUse {
+					return *sc.preVerdict
+				}
+				return sc.verdict
+			},
 			Resolve: func(v Verdict) Resolved {
 				switch {
 				case v.Decision == "auto":
@@ -116,7 +123,7 @@ func simulate(t *testing.T, order []fired, sc scenario) ([]string, bool) {
 				case grant:
 					grant = false
 					return Resolved{Outcome: AllowByGrant, RuleID: "org/r"}
-				case sc.native && v.Route == "self" && (f.event == EventBeforeShell || f.event == EventBeforeMCP):
+				case sc.native && v.Route == "self" && (sc.askAny || f.event == EventBeforeShell || f.event == EventBeforeMCP):
 					return Resolved{Outcome: AskNative, RuleID: "org/r", Message: "Secruna Guard: ask"}
 				}
 				return Resolved{Outcome: DenyGrantNeeded, RuleID: "org/r", DecisionID: "d_7K2M4Q", Message: "Secruna Guard: APPROVAL NEEDED"}
@@ -138,20 +145,30 @@ func simulate(t *testing.T, order []fired, sc scenario) ([]string, bool) {
 // is Ask or Blocked ends with every event answering allow while no decision was logged; a
 // Blocked call is never allowed by any event (guard-runtime §4.2 rules 2 to 6; acceptance
 // criterion 5). A deferral is simulated only where its co-firing row holds: the specific event
-// follows preToolUse. preToolUse only is also an imported Claude Code registration.
+// follows preToolUse. preToolUse only is also an imported Claude Code registration; preToolUse
+// twice is a native and an imported registration of the same call (rule 6). Once an event of a
+// call answers deny, no later event of it answers allow, even when the resolver wrongly returns
+// a native ask on an event that cannot ask. Only the payloads of refusedPayloads and
+// unnormalisedPayloads are left out.
 func TestNoSilentAllowWhicheverEventsFire(t *testing.T) {
 	t.Parallel()
 
 	verdicts := []Verdict{{Decision: "auto"}, {Decision: "ask", Route: "self"}, {Decision: "ask", Route: "approvers:leads"}, {Decision: "blocked"}}
+	refused, unnormalised := refusedPayloads(), unnormalisedPayloads()
 	payloads := corpus(t)
 	calls := 0
 	for _, name := range sortedKeys(payloads) {
 		event, raw := eventOf(name), payloads[name]
 		p, err := Decode(event, bytes.NewReader(raw))
+		if (err != nil) != refused[name] {
+			t.Errorf("%s: Decode error %v; expected to fail: %v", name, err, refused[name])
+		}
 		if err != nil || p.Handling != Evaluate {
 			continue // the hook fails closed on a payload it cannot use
 		}
-		if _, err := p.Action(testEnv()); err != nil {
+		if _, err := p.Action(testEnv()); (err != nil) != unnormalised[name] {
+			t.Errorf("%s: Action error %v; expected to fail: %v", name, err, unnormalised[name])
+		} else if err != nil {
 			continue
 		}
 		next, other, ok := companion(t, event, raw)
@@ -165,11 +182,11 @@ func TestNoSilentAllowWhicheverEventsFire(t *testing.T) {
 		if pre.key == "" || pre.key != spec.key {
 			t.Errorf("%s: preToolUse key %q, %s key %q; want one non-empty key for the call", name, pre.key, spec.event, spec.key)
 		}
-		orders := map[string][]fired{"pre": {pre}, "pre,specific": {pre, spec}, "specific,pre": {spec, pre}, "specific": {spec}}
+		orders := map[string][]fired{"pre": {pre}, "pre,pre": {pre, pre}, "pre,specific": {pre, spec}, "specific,pre": {spec, pre}, "specific": {spec}}
 		for orderName, order := range orders {
 			for _, v := range verdicts {
-				for mask := range 8 {
-					sc := scenario{verdict: v, grant: mask&1 != 0, native: mask&2 != 0, canDefer: mask&4 != 0}
+				for mask := range 16 {
+					sc := scenario{verdict: v, grant: mask&1 != 0, native: mask&2 != 0, canDefer: mask&4 != 0, askAny: mask&8 != 0}
 					if sc.canDefer && orderName != "pre,specific" {
 						continue // a co-firing row states that the specific event follows preToolUse
 					}
@@ -186,7 +203,20 @@ func TestNoSilentAllowWhicheverEventsFire(t *testing.T) {
 						if v.Decision == "blocked" && a == "allow" {
 							t.Errorf("%s, %s: blocked call allowed by event %d", name, orderName, i)
 						}
+						if i > 0 && answers[i-1] == "deny" && a != "deny" {
+							t.Errorf("%s, %s, %+v: event %d answers %q after a deny %v", name, orderName, sc, i, a, answers)
+						}
 					}
+				}
+			}
+		}
+		if spec.event == EventBeforeMCP {
+			// preToolUse names no MCP server: an allow decided there is decided again by
+			// beforeMCPExecution, which knows the server (guard-classification §3.2).
+			for _, v := range verdicts[1:] {
+				answers, _ := simulate(t, []fired{pre, spec}, scenario{verdict: v, preVerdict: &verdicts[0]})
+				if answers[0] != "allow" || answers[1] == "allow" {
+					t.Errorf("%s: preToolUse auto, beforeMCPExecution %+v: answers %v, want allow then not allow", name, v, answers)
 				}
 			}
 		}
@@ -386,5 +416,49 @@ func TestReplay(t *testing.T) {
 	})
 	if closed.Save != nil || closed.Output.ExitCode != 2 {
 		t.Errorf("fail_closed: record %+v, exit %d", closed.Save, closed.Output.ExitCode)
+	}
+
+	// The record holds what the event answered: an ask_native that an event cannot ask is
+	// stored as the deny it was rendered as, so no later event replays it as allow.
+	for _, event := range []string{EventPreToolUse, EventBeforeReadFile} {
+		first := Run(Call{
+			Event: event, Evaluate: func() Verdict { return Verdict{Decision: "ask", Route: "self"} },
+			Resolve: func(Verdict) Resolved { return Resolved{Outcome: AskNative, RuleID: "org/r", Message: "m"} },
+		})
+		if first.Save == nil || first.Save.Outcome != Deny {
+			t.Fatalf("%s: ask_native rendered as deny stored as %+v, want deny", event, first.Save)
+		}
+		later := Run(Call{Event: EventPreToolUse, Found: first.Save, Evaluate: never, Replay: func(Record) string { return "m" }})
+		if got := checkSchema(t, EventPreToolUse, later.Output); got != "deny" {
+			t.Errorf("%s then preToolUse: %q, want deny", event, got)
+		}
+	}
+
+	// A preToolUse MCP decision has no server: beforeMCPExecution decides an allow again with
+	// the server; a deny, a grant and every other kind's record are replayed as before.
+	blocked := func() Verdict { return Verdict{Decision: "blocked"} }
+	again := []struct {
+		name  string
+		event string
+		rec   Record
+		perm  string
+		log   bool
+	}{
+		{"auto on preToolUse, MCP", EventBeforeMCP, Record{Outcome: NoObjection, Event: EventPreToolUse}, "deny", true},
+		{"pre_approve on preToolUse, MCP", EventBeforeMCP, Record{Outcome: PreApprove, Event: EventPreToolUse}, "deny", true},
+		{"deny on preToolUse, MCP", EventBeforeMCP, Record{Outcome: Deny, Event: EventPreToolUse}, "deny", false},
+		{"grant on preToolUse, MCP", EventBeforeMCP, Record{Outcome: AllowByGrant, Event: EventPreToolUse}, "allow", false},
+		{"auto on beforeMCPExecution, MCP", EventBeforeMCP, Record{Outcome: NoObjection, Event: EventBeforeMCP}, "allow", false},
+		{"auto on preToolUse, shell", EventBeforeShell, Record{Outcome: NoObjection, Event: EventPreToolUse}, "allow", false},
+	}
+	for _, tt := range again {
+		evaluate := never
+		if tt.log {
+			evaluate = blocked
+		}
+		turn := Run(Call{Event: tt.event, Found: &tt.rec, Evaluate: evaluate, Resolve: resolveDeny, Replay: func(Record) string { return "m" }})
+		if got := checkSchema(t, tt.event, turn.Output); got != tt.perm || turn.Log != tt.log {
+			t.Errorf("%s: permission %q, log %v; want %q, %v", tt.name, got, turn.Log, tt.perm, tt.log)
+		}
 	}
 }
