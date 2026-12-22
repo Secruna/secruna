@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"go.yaml.in/yaml/v3"
@@ -82,6 +83,55 @@ func TestDeterminismWorkflow(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+}
+
+// TestScanListsCompareCommonTests: the Windows tier-1 Scan step and its Linux
+// comparison reduce their lists of passed tests with the same common command
+// and count and hash only the reduced list, so both sides compare the tests
+// built for Linux and Windows and a failing filter ends the step.
+func TestScanListsCompareCommonTests(t *testing.T) {
+	data, err := os.ReadFile("../../../.github/workflows/platforms.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			Steps []struct{ ID, Name, Run string }
+		}
+	}
+	if err := yaml.Unmarshal(data, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	scripts := map[string]string{}
+	for _, step := range workflow.Jobs["windows"].Steps {
+		if step.ID == "scan_t1" {
+			scripts["windows"] = step.Run
+		}
+	}
+	for _, step := range workflow.Jobs["determinism"].Steps {
+		if step.Name == "Scan: the passed tests of Windows equal those of Linux" {
+			scripts["linux"] = step.Run
+		}
+	}
+	const filter = `go run ./tools/repo-checks/determinism common -goos linux,windows -out "$out/common.txt" "$out/passed.txt" | tee "$out/common.log"` + "\n"
+	for _, side := range []string{"windows", "linux"} {
+		script := scripts[side]
+		if script == "" {
+			t.Fatalf("%s: the Scan step is missing", side)
+		}
+		if strings.Count(script, filter) != 1 || !strings.Contains(script, "pipefail") {
+			t.Errorf("%s: want the common filter once in a pipefail script", side)
+		}
+		i := strings.Index(script, filter)
+		for _, want := range []string{`count=$(wc -l < "$out/common.txt" | tr -d ' ')`, `sum=$(sha256sum < "$out/common.txt" | cut -d' ' -f1)`} {
+			if j := strings.Index(script, want); j < i {
+				t.Errorf("%s: want %s after the filter", side, want)
+			}
+		}
+		if strings.Contains(script, `< "$out/passed.txt"`) || strings.Contains(script, "|| true") {
+			t.Errorf("%s: the unfiltered list is counted or hashed, or a failure is ignored", side)
 		}
 	}
 }

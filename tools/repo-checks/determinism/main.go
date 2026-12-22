@@ -65,8 +65,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = pack(args[1], stdout)
 	case len(args) > 0 && args[0] == "compare":
 		code, err = compareCommand(args[1:], stdout)
+	case len(args) > 0 && args[0] == "common":
+		err = commonCommand(args[1:], stdout)
 	default:
-		err = errors.New("usage: determinism scan -bin SECRUNA -work DIR -out DIR [-root DIR] [-scopes LIST] | pack DIR | compare [-across-os | -scopes LIST] NAME=PATH NAME=PATH [NAME=PATH]")
+		err = errors.New("usage: determinism scan -bin SECRUNA -work DIR -out DIR [-root DIR] [-scopes LIST] | pack DIR | compare [-across-os | -scopes LIST] NAME=PATH NAME=PATH [NAME=PATH] | common [-root DIR] [-goos LIST] -out FILE LIST")
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "determinism: %v\n", err)

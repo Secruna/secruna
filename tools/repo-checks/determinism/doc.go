@@ -15,11 +15,18 @@
 // and all-scope results, whose not_assessed rows follow the discovery table
 // of the OS, must be present in every leg but are compared on one OS only
 // (two runs in different work directories, limited with -scopes user,all).
+// common reduces a list of passed tests ("<package> <Test>[/<subtest>]" per
+// line, as the Scan steps of platforms.yml write it) to the tests whose
+// function is declared in a _test.go file that go/build includes for every
+// -goos, so that the Linux and Windows lists compare the tests built on both;
+// the others are printed. An unreadable or empty list fails.
 //
 //	determinism scan -bin SECRUNA -work DIR -out DIR [-root DIR] [-scopes repo,user,all]
 //	determinism pack DIR    (base64 of a gzip tar of DIR, SARIF by hash only, to stdout)
 //	determinism compare [-across-os | -scopes repo,user,all] NAME=PATH...
 //	                        (PATH: a scan output directory or a pack file)
+//	determinism common [-root DIR] [-goos linux,windows] -out FILE LIST
+//	                        (the lines of LIST built for every GOOS to FILE)
 //
 // Design: design notes, private: scan-engine §13.2 and §5.7; ADR 0026;
 // requirements FR-1.21, NFR-0.10, NFR-0.3.

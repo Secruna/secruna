@@ -278,7 +278,9 @@ jobs:
       # -run pattern; TestWindowsTier1Selection keeps it complete and equal to the Linux one). A
       # failure fails this job, so G28 and the release. The sorted list of passed tests (package and name; "\" in a name read as
       # "/") goes to the job determinism, which runs the same selection on Linux and fails when the
-      # two lists differ. The same selection, list and hash are in the job determinism.
+      # two lists differ. The same selection, list and hash are in the job determinism. Both lists
+      # hold only the tests built for Linux and Windows (`determinism common`): a test declared in a
+      # file for one OS (//go:build unix, *_windows_test.go) runs there only and is listed apart.
       - name: "Scan: rule-fixture and end-to-end suites (tier 1, required)"
         id: scan_t1
         shell: bash
@@ -296,12 +298,15 @@ jobs:
           head -n 200 "$out/lines.txt"
           grep -hE '"Action":"pass","Package":"[^"]*","Test":' "$out/scan.json" "$out/cli.json" \
             | sed -E 's/.*"Package":"([^"]*)","Test":"(([^"\\]|\\.)*)".*/\1 \2/; s/\\\\/\//g' | LC_ALL=C sort -u > "$out/passed.txt"
+          # An unreadable or empty list fails here and leaves the outputs empty: never compared.
+          go run ./tools/repo-checks/determinism common -goos linux,windows -out "$out/common.txt" "$out/passed.txt" | tee "$out/common.log"
           # sha256sum reads stdin: given a Windows path with backslashes it escapes the name and
           # writes a backslash before the hash, which then never equals the Linux one.
-          count=$(wc -l < "$out/passed.txt" | tr -d ' ')
-          sum=$(sha256sum < "$out/passed.txt" | cut -d' ' -f1)
-          echo "Passed tests ($count, sha256 $sum):"; cat "$out/passed.txt"
+          count=$(wc -l < "$out/common.txt" | tr -d ' ')
+          sum=$(sha256sum < "$out/common.txt" | cut -d' ' -f1)
+          echo "Passed tests built for Linux and Windows ($count, sha256 $sum):"; cat "$out/common.txt"
           { echo "count=$count"; echo "sha256=$sum"; } >> "$GITHUB_OUTPUT"
+          { echo "## Scan on Windows: passed tests not built for Linux (not compared)"; echo '```'; cat "$out/common.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           if [ "$status" != 0 ]; then echo "The Scan suites failed on Windows (tier 1)."; exit 1; fi
           if ! grep -q ' TestScanE2E$' "$out/passed.txt" || ! grep -q '/internal/scan/rules ' "$out/passed.txt"; then
             echo "Required Scan pass evidence (TestScanE2E, internal/scan/rules) is missing."; exit 1
@@ -630,8 +635,8 @@ jobs:
           go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna" -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
           go run ./tools/repo-checks/determinism compare -scopes user,all "first=$RUNNER_TEMP/determinism/results" "second=$RUNNER_TEMP/determinism-b/results"
       # FR-2.12, NFR-0.3: the Scan selection of the step "Scan: rule-fixture and end-to-end suites"
-      # of the job `test (windows)`, run here on Linux. The sorted lists of passed tests must have
-      # the same count and SHA-256; an empty or missing Windows result fails.
+      # of the job `test (windows)`, run here on Linux. The sorted lists of the passed tests built for
+      # Linux and Windows must have the same count and SHA-256; an empty or missing result fails.
       - name: "Scan: the passed tests of Windows equal those of Linux"
         if: needs.plan.outputs.run == 'true'
         env:
@@ -644,11 +649,13 @@ jobs:
           go test -count=1 -json -run '^(TestScan|TestCorpus|TestRedactionCorpus|TestSmokeRepository|TestBackslashPaths|TestDeterministicCLITwoRoots|TestClaudePlugin|TestDetectVersionsEndToEnd|TestRules|TestSARIFExit|TestSelectRulesExcludePaths|TestCIOutput|TestLocalActionStrictExit|TestMCPScanNeverUploads|TestPrecommit|TestUpload|TestQueuedScan|TestFinishUpload|TestWindowsPathsFixture)' ./internal/cli > "$out/cli.json"
           grep -hE '"Action":"pass","Package":"[^"]*","Test":' "$out/scan.json" "$out/cli.json" \
             | sed -E 's/.*"Package":"([^"]*)","Test":"(([^"\\]|\\.)*)".*/\1 \2/; s/\\\\/\//g' | LC_ALL=C sort -u > "$out/passed.txt"
-          count=$(wc -l < "$out/passed.txt" | tr -d ' ')
-          sum=$(sha256sum < "$out/passed.txt" | cut -d' ' -f1)
-          echo "Passed tests on Linux ($count, sha256 $sum):"; cat "$out/passed.txt"
-          printf '| OS | passed Scan tests | SHA-256 of the sorted list |\n|---|---|---|\n| Linux | %s | %s |\n| Windows | %s | %s |\n' \
+          go run ./tools/repo-checks/determinism common -goos linux,windows -out "$out/common.txt" "$out/passed.txt" | tee "$out/common.log"
+          count=$(wc -l < "$out/common.txt" | tr -d ' ')
+          sum=$(sha256sum < "$out/common.txt" | cut -d' ' -f1)
+          echo "Passed tests on Linux built for Linux and Windows ($count, sha256 $sum):"; cat "$out/common.txt"
+          printf '| OS | passed Scan tests built for Linux and Windows | SHA-256 of the sorted list |\n|---|---|---|\n| Linux | %s | %s |\n| Windows | %s | %s |\n' \
             "$count" "$sum" "${WINDOWS_COUNT:-missing}" "${WINDOWS_SHA256:-missing}" >> "$GITHUB_STEP_SUMMARY"
+          { echo "Passed tests on Linux not built for Windows (not compared):"; echo '```'; cat "$out/common.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           if [ -z "$WINDOWS_COUNT" ] || [ -z "$WINDOWS_SHA256" ] || [ "$count" = 0 ]; then
             echo "The Windows or Linux Scan result is missing or empty: not assessed."; exit 1
           fi
