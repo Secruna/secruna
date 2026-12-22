@@ -26,9 +26,9 @@ var ErrTestKey = errors.New("sign: key set lists test keys, which a release buil
 
 // LoadKeySet parses and validates a secruna.keyset/v1 document (conventions §5.1, policy-language C.4):
 // what ParseKeySet checks, the JSON Schema keyset-v1 (at most 16 keys, the kid pattern, the purposes bundle,
-// audit, feed and licence, org_id, issued_at and note), and for ecdsa-p256-sha256 a SubjectPublicKeyInfo DER of
-// a P-256 key. It returns no key set with an error that wraps ErrKeySet and carries no bytes of the input. Like
-// ParseKeySet it does not decide whether the key set is trusted.
+// audit, feed, feed-root and licence, org_id, issued_at and note), and for ecdsa-p256-sha256 a
+// SubjectPublicKeyInfo DER of a P-256 key. It returns no key set with an error that wraps ErrKeySet and carries
+// no bytes of the input. Like ParseKeySet it does not decide whether the key set is trusted.
 func LoadKeySet(data []byte) (*KeySet, error) {
 	ks, err := ParseKeySet(data)
 	if err != nil {
@@ -340,14 +340,27 @@ func (f *FeedKeys) verify(env *Envelope, payloadType string) ([]byte, string, ti
 	if revoked != nil {
 		err = errors.Join(err, revoked)
 	}
-	if env != nil {
-		for _, s := range env.signatures {
-			if k := f.root.find(s.keyID); k != nil && k.purpose == PurposeFeedRoot {
-				return nil, "", time.Time{}, fmt.Errorf("%w: %w", ErrSignedByRoot, err)
+	if env != nil && f.signedByRoot(env) {
+		return nil, "", time.Time{}, fmt.Errorf("%w: %w", ErrSignedByRoot, err)
+	}
+	return nil, "", time.Time{}, err
+}
+
+// signedByRoot reports whether a signature of env names a feed-root key of the root key set or verifies under one,
+// whatever key id it names.
+func (f *FeedKeys) signedByRoot(env *Envelope) bool {
+	message := pae(env.payloadType, env.payload)
+	for _, s := range env.signatures {
+		if k := f.root.find(s.keyID); k != nil && k.purpose == PurposeFeedRoot {
+			return true
+		}
+		for i := range f.root.keys {
+			if k := &f.root.keys[i]; k.purpose == PurposeFeedRoot && k.verifies(message, s.sig) {
+				return true
 			}
 		}
 	}
-	return nil, "", time.Time{}, err
+	return false
 }
 
 // accept verifies an envelope of one payload type under the keys of one purpose, at the timestamp that the

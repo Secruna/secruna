@@ -169,6 +169,8 @@ func TestFeedRejectsEachWithADistinctError(t *testing.T) {
 		{"a feed key set signed by another key under the root key id", errOtherRoot, ErrNotCertified},
 		{"a feed key set signed by a key that the root key set does not list", errUnknownRoot, ErrNotCertified},
 		{"a feed signed directly by the root key", reject(rootKey(), rootKeyID, publishedAt), ErrSignedByRoot},
+		{"a feed signed by the root key under the feed key id", reject(rootKey(), feedKeyID, publishedAt), ErrSignedByRoot},
+		{"a feed signed by the root key under an unknown key id", reject(rootKey(), "secruna-feed-other", publishedAt), ErrSignedByRoot},
 		{"published_at before not_before", reject(feedKey(), feedKeyID, "2025-12-31T23:59:59.999Z"), ErrKeyNotValid},
 		{"published_at after not_after", reject(feedKey(), feedKeyID, "2028-01-01T00:00:00.000Z"), ErrKeyNotValid},
 		{"a key revoked before published_at", reject(revokedKey(), revokedKeyID, publishedAt), ErrKeyRevoked},
@@ -488,9 +490,8 @@ func TestNoEnvironmentSwitch(t *testing.T) {
 
 // TestKeySetSchema is acceptance criterion 4, with TestEverySchemaIsMetaValid of pkg/schema, which meta-validates
 // every file of schemas/: the example key set of the design and the key sets of this package validate against
-// schemas/keyset-v1.schema.json.
-// The root key set does not, only because the schema of the design does not list the purpose feed-root yet
-// (ADR 0022 is later than the schema; an open question).
+// schemas/keyset-v1.schema.json, the feed-root key sets (test and release) included: the schema lists the
+// purpose feed-root (conventions §5.2, ADR 0022).
 func TestKeySetSchema(t *testing.T) {
 	t.Parallel()
 	var env envJSON
@@ -501,7 +502,7 @@ func TestKeySetSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, file := range []string{exampleDir + "test-keyset.json", vectorKeySet, feedFile} {
+	for _, file := range []string{exampleDir + "test-keyset.json", vectorKeySet, feedFile, rootFile, "keysets/feed-root.json"} {
 		doc := feedSet // the payload of the envelope
 		if file != feedFile {
 			doc = readFile(t, file)
@@ -515,11 +516,12 @@ func TestKeySetSchema(t *testing.T) {
 	if err := schema.Validate(schemaName, unknownMember); err == nil {
 		t.Error("a key set with an unknown member validates")
 	}
-	// A schema that lists feed-root (no error) passes as well; nothing else may be wrong.
-	var invalid *schema.ValidationError
-	err = schema.Validate(schemaName, readFile(t, rootFile))
-	if err != nil && (!errors.As(err, &invalid) || len(invalid.Problems) != 1 || invalid.Problems[0] != (schema.Problem{Pointer: "/keys/0/purpose", Keyword: "enum"})) {
-		t.Errorf("%s: %v; want the purpose feed-root as the only problem, or no problem once the design schema lists it", rootFile, err)
+	if _, err := LoadKeySet(readFile(t, rootFile)); err != nil {
+		t.Errorf("LoadKeySet(%s): %v, want the feed-root key set loaded", rootFile, err)
+	}
+	unknownPurpose := bytes.Replace(readFile(t, rootFile), []byte(`"feed-root"`), []byte(`"device-root"`), 1)
+	if err := schema.Validate(schemaName, unknownPurpose); err == nil {
+		t.Error("a key set with an unknown purpose validates")
 	}
 }
 
@@ -786,7 +788,7 @@ func TestLoadKeySetValidates(t *testing.T) {
 		{"17 keys", setText(t, many...), false},
 		{"no key", setText(t), false},
 		{"purpose device", mod(func(k *keyJSON) { k.Purpose = "device" }), false},
-		{"purpose feed-root", mod(func(k *keyJSON) { k.Purpose = "feed-root" }), false},
+		{"purpose feed-root", mod(func(k *keyJSON) { k.Purpose = "feed-root" }), true}, // conventions §5.2, ADR 0022
 		{"purpose absent", mod(func(k *keyJSON) { k.Purpose = "" }), false},
 		{"kid with a space", mod(func(k *keyJSON) { k.Kid = "test bundle1" }), false},
 		{"kid of 97 characters", mod(func(k *keyJSON) { k.Kid = strings.Repeat("k", 97) }), false},
