@@ -21,6 +21,15 @@ import (
 // may set.
 const DefaultMaxLength = 512
 
+// Bounds of one evidence value (S2): it holds at most MaxEvidenceValues
+// values, containers and scalars together, and nests at most
+// MaxEvidenceDepth containers deep. A list or map beyond the bounds keeps
+// its first items in model order; a container below the depth is null.
+const (
+	MaxEvidenceValues = 256
+	MaxEvidenceDepth  = 8
+)
+
 // Fields computes the evidence fields of one finding (scan-engine §4.4,
 // second table; §5.4): for every field of report.evidence, its fn applied to
 // the source value that Aggregate put into the group. A field with from
@@ -104,9 +113,7 @@ func (p *Plan) UploadFields() []string {
 // that the cut went through would be too short to be detected afterwards.
 func clip(s string, limit int) string { return cut(secrets.Redact(s), limit) }
 
-// cut returns the first limit characters of s. Alone it is only for text
-// that this package made, such as the <secret:pattern> of a probe, which
-// secrets.Redact would take for an assignment.
+// cut returns the first limit characters of s.
 func cut(s string, limit int) string {
 	if utf8.RuneCountInString(s) <= limit {
 		return s
@@ -133,16 +140,18 @@ func safePointer(v model.Value) model.Value {
 
 // apply applies one fn (scan-engine §4.4) to one source value. The text
 // of a secret probe is not available: Str gives <secret:pattern>, which the
-// string functions return as it is; sha256 and count of a probe are null,
-// because the digest and the length of a secret are shown only in its
-// summary.
+// string functions return whole, as text this package made that holds no
+// part of the secret and that max_length does not cut. count of a probe is
+// its length (FR-1.8 shows it); sha256 of a probe is null, because the
+// digest of a secret is shown only as the prefix in its summary.
 func apply(fn string, v model.Value, limit int) any {
 	s, isString := v.Str()
 	probe, isProbe := v.Secret()
 	text := isString && !isProbe
 	switch fn {
 	case "", "none", "redact":
-		return plain(v, limit)
+		budget := MaxEvidenceValues
+		return plain(v, limit, &budget, 0)
 	case "secret_summary":
 		if isProbe {
 			sum := probe.Summary()
@@ -154,6 +163,9 @@ func apply(fn string, v model.Value, limit int) any {
 			return "sha256:" + hex.EncodeToString(sum[:])
 		}
 	case "count":
+		if isProbe {
+			return int64(probe.Summary().Length)
+		}
 		if text {
 			return int64(utf8.RuneCountInString(s))
 		}
@@ -167,6 +179,7 @@ func apply(fn string, v model.Value, limit int) any {
 				keys = append(keys, clip(m.Key, limit))
 			}
 			slices.Sort(keys)
+			keys = keys[:min(len(keys), MaxEvidenceValues)]
 			out := make([]any, len(keys))
 			for i, k := range keys {
 				out[i] = k
@@ -188,7 +201,7 @@ func apply(fn string, v model.Value, limit int) any {
 func stringFn(fn, s string, text bool, limit int) any {
 	switch {
 	case !text:
-		return cut(s, limit)
+		return s
 	case fn == "host":
 		u, err := url.Parse(s)
 		if err != nil || u.Scheme == "" || u.Host == "" {
@@ -230,9 +243,15 @@ func truthy(v model.Value) any {
 }
 
 // plain is fn none: the value as JSON types, every string and every map key
-// through clip. A probe is <secret:pattern>; Unknown is null. Two keys that
-// are the same after redaction keep the value of the later one.
-func plain(v model.Value, limit int) any {
+// through clip. A probe is <secret:pattern>, not cut; Unknown is null. Two
+// keys that are the same after redaction keep the value of the later one.
+// budget is the number of values still allowed and depth the number of
+// containers around v (MaxEvidenceValues, MaxEvidenceDepth).
+func plain(v model.Value, limit int, budget *int, depth int) any {
+	*budget--
+	if (v.Kind() == model.KindList || v.Kind() == model.KindMap) && depth >= MaxEvidenceDepth {
+		return nil
+	}
 	switch v.Kind() {
 	case model.KindBool:
 		b, _ := v.Bool()
@@ -243,19 +262,25 @@ func plain(v model.Value, limit int) any {
 	case model.KindString:
 		s, _ := v.Str()
 		if _, isProbe := v.Secret(); isProbe {
-			return cut(s, limit)
+			return s
 		}
 		return clip(s, limit)
 	case model.KindList:
-		out := make([]any, 0, v.Len())
+		out := make([]any, 0, min(v.Len(), *budget))
 		for _, it := range v.Items() {
-			out = append(out, plain(it, limit))
+			if *budget <= 0 {
+				break
+			}
+			out = append(out, plain(it, limit, budget, depth+1))
 		}
 		return out
 	case model.KindMap:
-		out := make(map[string]any, v.Len())
+		out := make(map[string]any, min(v.Len(), *budget))
 		for _, m := range v.Members() {
-			out[clip(m.Key, limit)] = plain(m.Value, limit)
+			if *budget <= 0 {
+				break
+			}
+			out[clip(m.Key, limit)] = plain(m.Value, limit, budget, depth+1)
 		}
 		return out
 	case model.KindNull, model.KindUnknown:

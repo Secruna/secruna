@@ -54,12 +54,15 @@ func leak(out, secret string) string {
 }
 
 // longest returns the length in characters of the longest string in an
-// output value, map keys included.
+// output value, map keys included. The <secret:pattern> marker of a probe is
+// not counted: max_length does not cut it.
 func longest(v any) int {
 	n := 0
 	switch x := v.(type) {
 	case string:
-		n = utf8.RuneCountInString(x)
+		if x != "<secret:github_token>" {
+			n = utf8.RuneCountInString(x)
+		}
 	case []any:
 		for _, it := range x {
 			n = max(n, longest(it))
@@ -222,6 +225,15 @@ func TestEvidenceFunctions(t *testing.T) {
 		{"dotted pointer", "dotted", 0, "/env/API_KEY", `"env.API_KEY"`},
 		{"none on a probe", "none", 0, token(), `"<secret:github_token>"`},
 
+		// max_length does not cut the marker of a probe (criterion 4 at every
+		// length the schema allows).
+		{"none on a probe at max_length 8", "none", 8, token(), `"<secret:github_token>"`},
+		{"none on a probe at max_length 20", "none", 20, token(), `"<secret:github_token>"`},
+		{"none on a probe in a list at max_length 8", "none", 8, []any{token()}, `["<secret:github_token>"]`},
+		{"redact on a probe at max_length 8", "redact", 8, token(), `"<secret:github_token>"`},
+		{"host of a probe at max_length 8", "host", 8, token(), `"<secret:github_token>"`},
+		{"dotted of a probe at max_length 12", "dotted", 12, "/env/" + token(), `"<secret:github_token>"`},
+
 		{"default fn is none", "", 0, "text", `"text"`},
 		{"none keeps scalars", "none", 0, []any{1, true, nil, "s"}, `[1,true,null,"s"]`},
 		{"none on a map", "none", 0, fields("b", 1, "a", fields("c", "d")), `{"a":{"c":"d"},"b":1}`},
@@ -242,7 +254,7 @@ func TestEvidenceFunctions(t *testing.T) {
 		{"count of a list", "count", 0, []any{1, 2, 3}, `3`},
 		{"count of a map", "count", 0, fields("a", 1, "b", 2), `2`},
 		{"count of a number", "count", 0, 7, `null`},
-		{"count of a probe", "count", 0, token(), `null`},
+		{"count of a probe is its length", "count", 0, token(), `32`},
 		{"keys of a map", "keys", 0, fields("b", 1, "a", 2), `["a","b"]`},
 		{"keys of an empty map", "keys", 0, fields(), `[]`},
 		{"keys of a list", "keys", 0, []any{"a"}, `null`},
@@ -307,6 +319,22 @@ func TestPointerEscapeDoesNotHideASecret(t *testing.T) {
 	if got := compact(t, fieldsOf(hidden)); got != want {
 		t.Errorf("a secret behind an escape:\n got %s\nwant %s", got, want)
 	}
+	// The escape ~0 of a ~ puts the digit 0 before a secret in the same way.
+	hidden0 := "/env/a~0" + token()
+	if isProbe(val(hidden0)) {
+		t.Fatal("premise: the secret behind ~0 is detected in the pointer as a whole")
+	}
+	got0 := fieldsOf(hidden0)
+	for _, f := range []string{"at", "field", "name"} {
+		if s := leak(compact(t, got0[f]), token()); s != "" {
+			t.Errorf("a secret behind ~0: field %s holds %d characters of the secret", f, len(s))
+		}
+	}
+	// Unescaped, the member name is a~<token>: the ~ is no word character, so
+	// github_token names the span, and the ~ is escaped again as ~0.
+	if got, want := got0["at"], "/env/a~0[REDACTED:github_token ghp_… len=32 sha256:"+secrets.Summarise("github_token", token()).SHA256Prefix+"]"; got != want {
+		t.Errorf("a secret behind ~0: at = %v, want %s", got, want)
+	}
 	if got, want := compact(t, fieldsOf("/a~1b/c~0d")["at"]), `"/a~1b/c~0d"`; got != want {
 		t.Errorf("a pointer without a secret = %s, want %s", got, want)
 	}
@@ -323,7 +351,7 @@ func TestProbeReachesOutputOnlyThroughSummary(t *testing.T) {
 	}
 	want := map[string]string{
 		"": `"<secret:github_token>"`, "none": `"<secret:github_token>"`, "redact": `"<secret:github_token>"`,
-		"sha256": `null`, "secret_summary": compact(t, summary), "count": `null`, "keys": `null`,
+		"sha256": `null`, "secret_summary": compact(t, summary), "count": `32`, "keys": `null`,
 		"host": `"<secret:github_token>"`, "basename": `"<secret:github_token>"`, "bool": `true`, "dotted": `"<secret:github_token>"`,
 	}
 	for _, fn := range evidenceFns() {
@@ -430,8 +458,106 @@ func TestMessage(t *testing.T) {
 			t.Errorf("Message(%q) = %q, %v; want ErrMessageField", tmpl, got, err)
 		}
 	}
+	// A bare probe marker keeps its pattern name in every context; a marker
+	// whose name is not a pattern is redacted like any other text.
+	ev["probe"] = "<secret:github_token>"
+	ev["fake"] = "<secret:" + token() + ">"
+	for _, tc := range []struct{ tmpl, want string }{
+		{"{{probe}}", "<secret:github_token>"},
+		{"credential {{probe}}", "credential <secret:github_token>"},
+		{"key={{probe}}", "key=<secret:github_token>"},
+		{"password: {{probe}} and {{probe}}.", "password: <secret:github_token> and <secret:github_token>."},
+		{"token {{ probe }}{{probe}}", "token <secret:github_token><secret:github_token>"},
+	} {
+		got, err := reportPlan("", tc.tmpl, nil).Message(ev)
+		if err != nil || got != tc.want {
+			t.Errorf("Message(%q)\n got %q, %v\nwant %q", tc.tmpl, got, err, tc.want)
+		}
+	}
+	// The whole message is redacted: a secret in the template text, or one
+	// that template text and a value form only together, is not output.
+	for _, tmpl := range []string{"token " + token() + " {{n}}", "fake {{fake}}", "ghp_{{rest}} found"} {
+		ev["rest"] = token()[4:]
+		got, err := reportPlan("", tmpl, nil).Message(ev)
+		if s := leak(got, token()); err != nil || s != "" {
+			t.Errorf("message of a template of %d characters: err %v, %d characters of the secret", len(tmpl), err, len(s))
+		}
+	}
 	var none *Plan
 	if _, err := none.Message(ev); !errors.Is(err, ErrMessageField) {
 		t.Errorf("no plan: %v", err)
+	}
+}
+
+// TestEvidenceBounds: an evidence value copies at most MaxEvidenceValues
+// values (lists, maps and scalars together) and nests at most
+// MaxEvidenceDepth containers deep, so that a field over a whole subtree
+// stays bounded (S2). Truncation keeps the first items in model order; keys
+// keeps the first names in sorted order.
+func TestEvidenceBounds(t *testing.T) {
+	t.Parallel()
+	big, members := make([]any, 5000), make([]any, 0, 2*5000)
+	for i := range big {
+		big[i] = i
+		members = append(members, fmt.Sprintf("k%05d", i), i)
+	}
+	deep := any("leaf")
+	for range 100 {
+		deep = []any{deep}
+	}
+	var count, depth func(any) int
+	count = func(v any) int {
+		n := 1
+		switch x := v.(type) {
+		case []any:
+			for _, it := range x {
+				n += count(it)
+			}
+		case map[string]any:
+			for _, it := range x {
+				n += count(it)
+			}
+		}
+		return n
+	}
+	depth = func(v any) int {
+		n := 0
+		switch x := v.(type) {
+		case []any:
+			for _, it := range x {
+				n = max(n, depth(it))
+			}
+			n++
+		case map[string]any:
+			for _, it := range x {
+				n = max(n, depth(it))
+			}
+			n++
+		}
+		return n
+	}
+	for _, tc := range []struct {
+		name string
+		in   any
+	}{{"long list", big}, {"large map", fields(members...)}, {"deep list", deep}, {"list of large maps", []any{fields(members...), fields(members...)}}} {
+		for _, fn := range []string{"none", "redact"} {
+			got := apply1(fn, 0, val(tc.in))
+			if n := count(got); n > MaxEvidenceValues || n < 2 {
+				t.Errorf("%s, fn %s: %d values, want 2 to %d", tc.name, fn, n, MaxEvidenceValues)
+			}
+			if d := depth(got); d > MaxEvidenceDepth {
+				t.Errorf("%s, fn %s: %d containers deep, want at most %d", tc.name, fn, d, MaxEvidenceDepth)
+			}
+		}
+	}
+	if got := apply1("none", 0, val(big)).([]any); got[0] != int64(0) || got[1] != int64(1) {
+		t.Errorf("a cut list does not keep its first items: %v", got[:2])
+	}
+	keys, ok := apply1("keys", 0, val(fields(members...))).([]any)
+	if !ok || len(keys) != MaxEvidenceValues || keys[0] != "k00000" || keys[len(keys)-1] != fmt.Sprintf("k%05d", MaxEvidenceValues-1) {
+		t.Errorf("keys of a large map: %d names, want the first %d in sorted order", len(keys), MaxEvidenceValues)
+	}
+	if got := apply1("count", 0, val(big)); got != int64(len(big)) {
+		t.Errorf("count of a long list = %v, want %d", got, len(big))
 	}
 }
