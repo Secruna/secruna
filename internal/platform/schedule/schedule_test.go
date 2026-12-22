@@ -303,3 +303,75 @@ func TestTimerScheduleContract(t *testing.T) {
 		})
 	}
 }
+
+func TestReinstallReplacesJobForMovedBinary(t *testing.T) {
+	unregister := map[string]string{"darwin": "bootout", "linux": "disable", "windows": "/delete"}
+	register := map[string]string{"darwin": "bootstrap", "linux": "enable --now", "windows": "/create"}
+	for _, platform := range []string{"darwin", "linux", "windows"} {
+		t.Run(platform, func(t *testing.T) {
+			var commands []string
+			old := Config{OS: platform, UserHome: t.TempDir(), Home: t.TempDir(), Binary: "/opt/acme/secruna", UID: "501", Run: func(_ context.Context, name string, args ...string) error {
+				commands = append(commands, name+" "+strings.Join(args, " "))
+				return nil
+			}}
+			if err := Install(t.Context(), old); err != nil {
+				t.Fatal(err)
+			}
+			moved := old
+			moved.Binary = "/usr/local/bin/secruna"
+			if err := Install(t.Context(), moved); err == nil {
+				t.Fatal("install replaced a definition for another binary")
+			}
+			commands = nil
+			if err := Reinstall(t.Context(), moved); err != nil {
+				t.Fatal(err)
+			}
+			files, err := Files(moved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range files {
+				if raw, err := os.ReadFile(file.Path); err != nil || string(raw) != file.Content {
+					t.Fatalf("definition not rewritten for the current binary: %s %v", file.Path, err)
+				}
+			}
+			joined := strings.Join(commands, "\n")
+			first, second := strings.Index(joined, unregister[platform]), strings.Index(joined, register[platform])
+			if first < 0 || second < first {
+				t.Fatalf("job not reloaded:\n%s", joined)
+			}
+		})
+	}
+}
+
+func TestReinstallRefusesWhileOldJobStaysRegistered(t *testing.T) {
+	for _, platform := range []string{"darwin", "linux", "windows"} {
+		t.Run(platform, func(t *testing.T) {
+			old := Config{OS: platform, UserHome: t.TempDir(), Home: t.TempDir(), Binary: "/opt/acme/secruna", UID: "501", Run: func(context.Context, string, ...string) error { return nil }}
+			if err := Install(t.Context(), old); err != nil {
+				t.Fatal(err)
+			}
+			moved := old
+			moved.Binary = "/usr/local/bin/secruna"
+			// Unloading fails while every query still finds the job.
+			moved.Run = func(_ context.Context, _ string, args ...string) error {
+				if slices.ContainsFunc(args, func(a string) bool { return a == "bootout" || a == "disable" || a == "/delete" }) {
+					return errors.New("job operation failed")
+				}
+				return nil
+			}
+			if err := Reinstall(t.Context(), moved); err == nil {
+				t.Fatal("reinstall hid a job that could not be unloaded")
+			}
+			files, err := Files(old)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range files {
+				if raw, err := os.ReadFile(file.Path); err != nil || string(raw) != file.Content {
+					t.Fatalf("registered definition replaced: %s %v", file.Path, err)
+				}
+			}
+		})
+	}
+}

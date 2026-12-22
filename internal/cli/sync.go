@@ -31,6 +31,7 @@ import (
 	"github.com/secruna/secruna/internal/guard/hook"
 	"github.com/secruna/secruna/internal/guard/selfprotect"
 	"github.com/secruna/secruna/internal/platform/keychain"
+	"github.com/secruna/secruna/internal/platform/schedule"
 	"github.com/secruna/secruna/internal/platform/tty"
 	"github.com/secruna/secruna/pkg/event"
 	"github.com/secruna/secruna/pkg/policy"
@@ -56,7 +57,7 @@ func withSyncDeps(ctx context.Context, d syncDeps) context.Context {
 // newSync is secruna sync (guard-runtime §14.4): fetch, verify and apply the membership and the bundle.
 func newSync(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) *cobra.Command {
 	var reason, home string
-	var background, dryRun, show bool
+	var background, dryRun, show, installTimer bool
 	c := &cobra.Command{
 		Use:   "sync",
 		Short: "Fetch, verify and apply the signed membership and policy bundle from Control",
@@ -68,9 +69,23 @@ func newSync(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) 
 			"sending them: {\"requests\":[{\"method\",\"path\",\"body\"}]}. The prediction assumes that Control answers\n" +
 			"with the membership and the policy bundle already held. When Control returns a new one, the real sync can\n" +
 			"send more: event records projected at a higher upload detail the new membership allows, and the records\n" +
-			"it appends on applying a new document or detecting a gap.",
+			"it appends on applying a new document or detecting a gap.\n\n" +
+			"With --install-timer it fetches nothing: it rewrites the five-minute scheduled sync for the secruna binary\n" +
+			"that runs now and reloads it, for example after the binary moved. The device key and the enrolment stay.",
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
+			if installTimer {
+				if dryRun || show || background {
+					_, _ = io.WriteString(stderr, "secruna sync: --install-timer is used alone\n")
+					*code = ExitUsage
+					return nil
+				}
+				home := cmp.Or(home, secrunaHome())
+				*code = syncInstallTimer(ctx, home, stdout, stderr, func(ctx context.Context) error {
+					return schedule.Reinstall(ctx, scheduleConfig(home))
+				})
+				return nil
+			}
 			if dryRun != show {
 				_, _ = io.WriteString(stderr, "secruna sync: --dry-run and --show are used together\n")
 				*code = ExitUsage
@@ -88,8 +103,58 @@ func newSync(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) 
 	c.Flags().StringVar(&home, "home", "", "Secruna home directory (default ~/.secruna)")
 	c.Flags().BoolVar(&background, "background", false, "Run without output, as started by the hook or the scheduled job")
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "With --show: send nothing and change nothing")
+	c.Flags().BoolVar(&installTimer, "install-timer", false, "Rewrite and reload the scheduled sync for this binary; keeps the device key and enrolment")
 	c.Flags().BoolVar(&show, "show", false, "With --dry-run: print the requests the next sync would send while the held documents stay current, as JSON")
 	return c
+}
+
+// syncInstallTimer is secruna sync --install-timer: the scheduled sync again for the binary that
+// runs now, without a new enrolment. Only a persisted "unavailable" changes, to "installed"; a
+// declined job stays declined, and a failed reinstall leaves device.json as it was.
+func syncInstallTimer(ctx context.Context, home string, stdout, stderr io.Writer, reinstall func(context.Context) error) int {
+	if _, err := os.Stat(filepath.Join(home, "control/device.json")); home == "" || errors.Is(err, os.ErrNotExist) {
+		_, _ = io.WriteString(stderr, "secruna sync: not enrolled; run secruna login\n")
+		return ExitUsage
+	}
+	device, err := controlclient.ReadDevice(ctx, home)
+	if err != nil {
+		return loginFailure(stderr)
+	}
+	if device.SyncTimer == "declined" {
+		_, _ = io.WriteString(stderr, "secruna sync: the scheduled sync was declined at login; run logout and login to choose it\n")
+		return ExitUsage
+	}
+	if reinstall(ctx) != nil {
+		_, _ = io.WriteString(stderr, "secruna sync: scheduled sync unavailable\n")
+		return ExitInternal
+	}
+	if device.SyncTimer != "installed" && setDeviceTimer(home, "installed") != nil {
+		return loginFailure(stderr)
+	}
+	_, _ = io.WriteString(stdout, "Scheduled sync installed.\n")
+	return ExitOK
+}
+
+// setDeviceTimer rewrites the sync_timer member of device.json and keeps every other member.
+func setDeviceTimer(home, timer string) error {
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		return err
+	}
+	raw, err := root.ReadFile("control/device.json")
+	_ = root.Close()
+	if err != nil || len(raw) > 64<<10 {
+		return errors.New("device record unavailable")
+	}
+	var members map[string]json.RawMessage
+	if json.Unmarshal(raw, &members) != nil || members == nil {
+		return errors.New("device record unavailable")
+	}
+	members["sync_timer"], _ = json.Marshal(timer)
+	if raw, err = json.Marshal(members); err != nil {
+		return err
+	}
+	return writeAtomic(filepath.Join(home, "control", "device.json"), raw, 0o600, true)
 }
 
 // runSyncDryRun is secruna sync --dry-run --show: the requests of the next sync on stdout, nothing sent.

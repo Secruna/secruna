@@ -130,7 +130,7 @@ func TestDoctorReportsMissingDeviceTimer(t *testing.T) {
 			if err := command.Execute(); err != nil {
 				t.Fatal(err)
 			}
-			finding := "fail sync_timer_missing: scheduled sync missing; run logout and login to reinstall\n"
+			finding := "fail sync_timer_missing: scheduled sync missing; run secruna sync --install-timer to reinstall\n"
 			if strings.Contains(out.String(), finding) != (timer == "installed") {
 				t.Fatalf("timer %s: %s", timer, out.String())
 			}
