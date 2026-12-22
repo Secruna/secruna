@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -54,8 +55,18 @@ func fakeClient(self string) int {
 	return 0
 }
 
-// fake copies the test binary to <parent>/<mode>/<program> and returns
-// the directory.
+// exe is the file name of program: with .exe on Windows, where Detect
+// looks for that name.
+func exe(program string) string {
+	if runtime.GOOS == "windows" {
+		return program + ".exe"
+	}
+
+	return program
+}
+
+// fake copies the test binary to <parent>/<mode>/<program> (exe) and
+// returns the directory.
 func fake(t *testing.T, parent, mode, program string) string {
 	t.Helper()
 
@@ -74,7 +85,7 @@ func fake(t *testing.T, parent, mode, program string) string {
 		t.Fatalf("create %s: %v", dir, err)
 	}
 
-	if err := os.WriteFile(filepath.Join(dir, program), data, 0o700); err != nil { //nolint:gosec // G703: writes the fake client into the test's own temporary directory
+	if err := os.WriteFile(filepath.Join(dir, exe(program)), data, 0o700); err != nil { //nolint:gosec // G703: writes the fake client into the test's own temporary directory
 		t.Fatalf("write fake: %v", err)
 	}
 
@@ -199,7 +210,7 @@ func TestNeverExecutesRelativePath(t *testing.T) {
 	})
 
 	if !slices.ContainsFunc(res.Refused, func(r Refusal) bool {
-		return r.Program == "claude" && r.Path == "claude" && strings.Contains(r.Reason, "relative")
+		return r.Program == "claude" && r.Path == exe("claude") && strings.Contains(r.Reason, "relative")
 	}) {
 		t.Errorf("empty PATH entry: refused = %+v, want claude refused as relative", res.Refused)
 	}
@@ -218,7 +229,7 @@ func TestNeverExecutesSymlinkIntoScannedRoot(t *testing.T) {
 	planted := fake(t, repo, "sentinel", "claude")
 	link := t.TempDir()
 
-	if err := os.Symlink(filepath.Join(planted, "claude"), filepath.Join(link, "claude")); err != nil {
+	if err := os.Symlink(filepath.Join(planted, exe("claude")), filepath.Join(link, exe("claude"))); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}
 
@@ -237,25 +248,24 @@ func TestNeverExecutesWritableByOthers(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		name          string
-		dirMode, mode os.FileMode
+		name       string
+		dir, other bool
 	}{
-		{"group-writable file", 0o700, 0o770},
-		{"other-writable file", 0o700, 0o702},
-		{"group-writable directory", 0o770, 0o700},
-		{"other-writable directory", 0o707, 0o700},
+		{"group-writable file", false, false},
+		{"other-writable file", false, true},
+		{"group-writable directory", true, false},
+		{"other-writable directory", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			dir := fake(t, t.TempDir(), "sentinel", "codex")
-			if err := os.Chmod(filepath.Join(dir, "codex"), tc.mode); err != nil {
-				t.Fatal(err)
+			target := filepath.Join(dir, exe("codex"))
+			if tc.dir {
+				target = dir
 			}
 
-			if err := os.Chmod(dir, tc.dirMode); err != nil {
-				t.Fatal(err)
-			}
+			allowWriteByOthers(t, target, tc.dir, tc.other)
 
 			res := Detect(t.Context(), Options{Getenv: env(map[string]string{"PATH": dir}), Runner: failRunner{t}})
 
@@ -284,8 +294,11 @@ func TestReducedEnvironment(t *testing.T) {
 	path := strings.Join([]string{filepath.Join(repo, "bin"), "rel", "", dir}, string(os.PathListSeparator))
 
 	res := Detect(t.Context(), Options{
-		Roots:  []string{repo},
-		Getenv: env(map[string]string{"PATH": path, "HOME": "/home/alice", "SECRET_TOKEN": "x", "NODE_OPTIONS": "--require=/x"}),
+		Roots: []string{repo},
+		Getenv: env(map[string]string{
+			"PATH": path, "HOME": "/home/alice", "USERPROFILE": `C:\Users\alice`, "SystemRoot": `C:\Windows`,
+			"SECRET_TOKEN": "x", "NODE_OPTIONS": "--require=/x",
+		}),
 		Runner: ExecRunner{},
 	})
 
@@ -298,6 +311,9 @@ func TestReducedEnvironment(t *testing.T) {
 	slices.Sort(got)
 
 	want := []string{"HOME=/home/alice", "PATH=" + dir}
+	if runtime.GOOS == "windows" {
+		want = []string{"HOME=/home/alice", "PATH=" + dir, `SystemRoot=C:\Windows`, `USERPROFILE=C:\Users\alice`}
+	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("child environment (-want +got):\n%s", diff)
 	}
@@ -327,7 +343,7 @@ func TestTimeout(t *testing.T) {
 	t.Parallel()
 
 	dir := fake(t, t.TempDir(), "sleep", "claude")
-	resolved := realPath(t, filepath.Join(dir, "claude"))
+	resolved := realPath(t, filepath.Join(dir, exe("claude")))
 	start := time.Now()
 
 	res := Detect(t.Context(), Options{Getenv: env(map[string]string{"PATH": dir}), Runner: ExecRunner{}})
@@ -385,7 +401,7 @@ func TestExecutedAbsolutePaths(t *testing.T) {
 	rec := &recorder{out: []byte("2.0.14\n")}
 	res := Detect(t.Context(), Options{Getenv: env(map[string]string{"PATH": dir}), Runner: rec})
 
-	want := []string{realPath(t, filepath.Join(dir, "claude")) + " --version", realPath(t, filepath.Join(dir, "codex")) + " --version"}
+	want := []string{realPath(t, filepath.Join(dir, exe("claude"))) + " --version", realPath(t, filepath.Join(dir, exe("codex"))) + " --version"}
 	if diff := cmp.Diff(want, res.Executed); diff != "" {
 		t.Errorf("executed (-want +got):\n%s", diff)
 	}
@@ -420,7 +436,7 @@ func TestNoShell(t *testing.T) {
 		t.Errorf("args (-want +got):\n%s", diff)
 	}
 
-	path := realPath(t, filepath.Join(dir, "copilot"))
+	path := realPath(t, filepath.Join(dir, exe("copilot")))
 	cmd := command(t.Context(), path, []string{"PATH=/usr/bin"})
 
 	if cmd.Path != path || !slices.Equal(cmd.Args, []string{path, "--version"}) || cmd.Dir != filepath.Dir(path) {
@@ -483,8 +499,8 @@ func TestContainmentUsesDirectoryIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, root string
 	}{
-		{"candidate alias", filepath.Join(alias, "sentinel", "claude"), repo},
-		{"root alias", filepath.Join(bin, "claude"), alias},
+		{"candidate alias", filepath.Join(alias, "sentinel", exe("claude")), repo},
+		{"root alias", filepath.Join(bin, exe("claude")), alias},
 		{"directory alias", filepath.Join(alias, "sentinel"), repo},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -540,7 +556,7 @@ func TestNeverExecutesRootAlias(t *testing.T) {
 			Roots: []string{repo}, Getenv: env(map[string]string{"PATH": path}), Runner: failRunner{t},
 		})
 		if len(res.Executed) != 0 || len(res.Versions) != 0 || len(res.Refused) != 1 ||
-			res.Refused[0].Program != "claude" || res.Refused[0].Path != filepath.Join(path, "claude") ||
+			res.Refused[0].Program != "claude" || res.Refused[0].Path != filepath.Join(path, exe("claude")) ||
 			!strings.Contains(res.Refused[0].Reason, "scanned root") {
 			t.Fatalf("alias detection = %+v, want unknown version and scanned-root refusal", res)
 		}
