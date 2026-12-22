@@ -75,6 +75,8 @@ type Log struct {
 	sync func(*os.File) error
 	// sleep is time.Sleep; tests inject a recorder.
 	sleep func(time.Duration)
+	// open is os.OpenFile for the daily files and the head's temporary file; tests probe the lock.
+	open func(name string, flag int, perm os.FileMode) (*os.File, error)
 	// recordHolds is set in a build with the tag benchlock: Append records the lock hold time,
 	// from the lock acquired to the lock released, in holds (§8.5, §20.3).
 	recordHolds bool
@@ -147,7 +149,7 @@ func Open(cfg Config) (*Log, error) {
 		}
 	}
 
-	return &Log{cfg: cfg, sync: (*os.File).Sync, sleep: time.Sleep, recordHolds: benchlockBuild()}, nil
+	return &Log{cfg: cfg, sync: (*os.File).Sync, sleep: time.Sleep, open: os.OpenFile, recordHolds: benchlockBuild()}, nil
 }
 
 func (l *Log) path(dir, name string) string { return filepath.Join(l.cfg.Home, dir, name) }
@@ -166,13 +168,20 @@ func (l *Log) Append(ctx context.Context, rec event.Record) error {
 
 	fl := l.preflush(p.file)
 
+	s, err := l.stage(p.file)
+	if err != nil {
+		return err
+	}
+
 	lk, err := fslock.Acquire(ctx, l.path(eventsDir, lockFile), l.cfg.Lock)
 	if err != nil {
+		s.discard()
+
 		return notWritable("lock", err)
 	}
 
 	start := time.Now()
-	f, err := l.appendLocked(p, fl)
+	f, err := l.appendLocked(p, fl, &s)
 
 	if rerr := lk.Release(); rerr != nil && err == nil {
 		err = notWritable("unlock", rerr)
@@ -183,6 +192,8 @@ func (l *Log) Append(ctx context.Context, rec event.Record) error {
 		l.holds = append(l.holds, time.Since(start))
 		l.holdsMu.Unlock()
 	}
+
+	s.discard()
 
 	if f == nil {
 		return err
@@ -220,8 +231,9 @@ func (l *Log) preflush(recFile string) head {
 }
 
 // appendLocked finds the head under the lock, writes recovery records, then rec; it returns rec's file.
-func (l *Log) appendLocked(rec prepared, fl head) (*os.File, error) {
-	h, pending, err := l.currentHead(rec.file)
+// Only rec uses the staged files.
+func (l *Log) appendLocked(rec prepared, fl head, s *staged) (*os.File, error) {
+	h, pending, err := l.currentHead(rec.file, s)
 	if err != nil {
 		return nil, err
 	}
@@ -233,7 +245,7 @@ func (l *Log) appendLocked(rec prepared, fl head) (*os.File, error) {
 		if perr != nil {
 			return nil, perr
 		}
-		if h, f, err = l.write(h, prepared, fl); err != nil {
+		if h, f, err = l.write(h, prepared, fl, nil); err != nil {
 			return nil, err
 		}
 
@@ -242,7 +254,7 @@ func (l *Log) appendLocked(rec prepared, fl head) (*os.File, error) {
 		}
 	}
 
-	_, f, err := l.write(h, rec, fl)
+	_, f, err := l.write(h, rec, fl, s)
 
 	return f, err
 }
@@ -262,7 +274,7 @@ func dayFile(ts string) (string, error) {
 
 // currentHead returns the head when its file has the recorded size and no later daily file exists;
 // otherwise it recovers the head (§8.6) and returns the records that recovery appends first.
-func (l *Log) currentHead(recFile string) (head, []event.Record, error) {
+func (l *Log) currentHead(recFile string, s *staged) (head, []event.Record, error) {
 	b, err := os.ReadFile(l.path(stateDir, headFile))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return head{}, nil, notWritable("read the head", err)
@@ -272,7 +284,14 @@ func (l *Log) currentHead(recFile string) (head, []event.Record, error) {
 
 	var h head
 	if err == nil && json.Unmarshal(b, &h) == nil && h.File != "" {
-		info, serr := os.Stat(l.path(eventsDir, h.File))
+		var info os.FileInfo
+
+		var serr error
+		if s != nil && s.log != nil && s.name == h.File {
+			info, serr = s.log.Stat() // daily files are appended to and truncated, never replaced
+		} else {
+			info, serr = os.Stat(l.path(eventsDir, h.File))
+		}
 
 		later := false
 		if recFile > h.File { // a day change: a crash may have left a newer file behind the head
@@ -290,9 +309,10 @@ func (l *Log) currentHead(recFile string) (head, []event.Record, error) {
 	return l.recoverHead(stored)
 }
 
-// write seals rec after h, appends it to its daily file with one write and replaces the head.
-// At a day change it fsyncs unless fl covers the same head, including its chain hash.
-func (l *Log) write(h head, p prepared, fl head) (head, *os.File, error) {
+// write seals rec after h, appends it to its daily file with one write and replaces the head,
+// using the files of s when they fit. At a day change it fsyncs unless fl covers the same head,
+// including its chain hash.
+func (l *Log) write(h head, p prepared, fl head, s *staged) (head, *os.File, error) {
 	file := p.file
 
 	if h.File != "" && file <= h.File {
@@ -321,9 +341,11 @@ func (l *Log) write(h head, p prepared, fl head) (head, *os.File, error) {
 		return h, nil, err
 	}
 
-	f, err := os.OpenFile(l.path(eventsDir, file), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
-	if err != nil {
-		return h, nil, notWritable("open", err)
+	f := s.takeLog(file)
+	if f == nil {
+		if f, err = l.open(l.path(eventsDir, file), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600); err != nil {
+			return h, nil, notWritable("open", err)
+		}
 	}
 
 	var info os.FileInfo
@@ -338,7 +360,7 @@ func (l *Log) write(h head, p prepared, fl head) (head, *os.File, error) {
 	}
 
 	next := head{ChainID: l.cfg.ChainID, Seq: link.Seq, Hash: link.Hash, File: file, OffsetEnd: info.Size(), TS: p.rec.TS}
-	if err := l.replace(headFile, next); err != nil {
+	if err := l.replaceHead(s, next); err != nil {
 		_ = f.Close()
 
 		return h, nil, err
@@ -390,7 +412,14 @@ func (l *Log) replace(name string, v any) error {
 	}
 
 	tmp := l.path(stateDir, name+".tmp")
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+
+	f, err := l.open(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err == nil {
+		_, err = f.Write(b)
+		err = errors.Join(err, f.Close())
+	}
+
+	if err != nil {
 		return notWritable("write "+name, err)
 	}
 
