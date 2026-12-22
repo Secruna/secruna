@@ -480,12 +480,40 @@ tests:
 tests:
   - {action: {shell: "git push"}, at: "2026-11-30T10:00", expect: {decision: auto, rule: repo/ex}}
   - {action: {shell: "git push"}, at: "2026-12-06T10:00", expect: {ask: {approvers: leads}}}
-  - {action: {shell: "git push"}, expect: {ask: {approvers: leads}}}
+  - {action: {shell: "git push"}, expect: {decision: auto, rule: repo/ex}}
 `
 	equal(t, "repository document", failures(RunTests(Source{Doc: doc(t, "repo.yaml", LayerRepo, repoDoc)}, builtinOptions(t, base))), []string{})
 
 	// Without its base the exception relaxes nothing.
 	equal(t, "repository document alone", len(failures(RunTests(Source{Doc: doc(t, "repo.yaml", LayerRepo, repoDoc)}, builtinOptions(t)))), 3)
+}
+
+// TestDefaultAt: a test without at is evaluated at noon of the latest granted_at among the
+// exceptions of the document under test, so that a valid exception is applied, the same on
+// every run; an exception already expired on that day is not.
+func TestDefaultAt(t *testing.T) {
+	org := Source{Doc: doc(t, "org.yaml", LayerOrg, head+enforce+"rules:\n"+rule("publish-default", "{kind: shell, class: publish}", "ask", "relaxable_by: [user]"))}
+	user := head + `exceptions:
+  - {id: old, relaxes: publish-default, relaxes_layer: org, when: {kind: shell, class: publish}, then: auto, reason: "R.", granted_at: "2026-11-01", expires: "2026-11-05"}
+  - {id: dry, relaxes: publish-default, relaxes_layer: org, when: {kind: shell, program: npm, subcommand: publish, args_match: ["--dry-run"]}, then: auto, reason: "R.", granted_at: "2026-12-10", expires: "2026-12-30"}
+  - {id: bad, relaxes: publish-default, relaxes_layer: org, when: {kind: shell, class: publish}, then: auto, reason: "R.", granted_at: "2027-01-10", expires: "2027-01-01"}
+tests:
+  - {action: {shell: "npm publish --dry-run"}, expect: auto}
+  - {action: {shell: "npm publish"}, expect: {decision: ask, rule: org/publish-default}}
+  - {action: {shell: "npm publish --dry-run"}, at: "2026-12-31T10:00", expect: ask}
+`
+	results := RunTests(Source{Doc: doc(t, "exc.yaml", LayerUser, user)}, builtinOptions(t, org))
+	equal(t, "failures", failures(results), []string{})
+	equal(t, "count", len(results), 3)
+
+	// Without an exception the time stays the zero time: no time condition holds.
+	freeze := head + enforce + `time: {zone: UTC, freezes: [{name: f, from: "2000-01-01T00:00", to: "2100-01-01T00:00"}]}
+rules:
+  - {id: fz, when: {kind: shell, program: git, time: {in_freeze: f}}, then: blocked, reason: "R."}
+tests:
+  - {action: {shell: "git status"}, expect: auto}
+`
+	equal(t, "no exception", failures(RunTests(Source{Doc: doc(t, "fz.yaml", LayerOrg, freeze)}, builtinOptions(t))), []string{})
 }
 
 // TestSecretLiteralInTest: acceptance criterion 4 (A.8, last paragraph). A test case with a
@@ -499,17 +527,18 @@ func TestSecretLiteralInTest(t *testing.T) {
 		{"mcp argument", `{name: "issue", action: {mcp: "github.create_issue", args: {body: "` + token + `"}}, expect: ask}`},
 		{"fetch", `{action: {fetch: "https://example.com/?t=` + token + `"}, expect: ask}`},
 		{"name", `{name: "uses ` + token + `", action: {tool: Task}, expect: ask}`},
+		{"expect rule", `{action: {tool: Task}, expect: {decision: ask, rule: "` + token + `"}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			results := RunTests(Source{Doc: doc(t, "t.yaml", LayerOrg, head+"tests:\n  - "+tc.test+"\n")}, builtinOptions(t))
 			got := failures(results)
 
 			if len(got) != 1 || !strings.Contains(got[0], "POL-E050 test 1") || !strings.Contains(got[0], "credential-shaped value (github_token)") {
-				t.Fatalf("failures = %q; want one POL-E050 about a credential-shaped value", got)
+				t.Fatal("want one POL-E050 about a credential-shaped value")
 			}
 
 			if strings.Contains(got[0], token) || strings.Contains(got[0], "a1B2c3D4") {
-				t.Errorf("the message repeats the value: %s", got[0])
+				t.Error("the message repeats the value")
 			}
 		})
 	}
@@ -518,19 +547,19 @@ func TestSecretLiteralInTest(t *testing.T) {
 // TestSelfTestFailsClosed: a test that cannot be evaluated fails; it never passes.
 func TestSelfTestFailsClosed(t *testing.T) {
 	ok := doc(t, "t.yaml", LayerOrg, head+"tests:\n  - {action: {tool: Task}, expect: ask}\n  - {action: {tool: Task}, at: \"2026-02-30T10:00\", expect: ask}\n")
-	equal(t, "invalid time", failures(RunTests(Source{Doc: ok}, TestOptions{})), []string{
+	equal(t, "invalid time", failures(RunTests(Source{Doc: ok}, builtinOptions(t))), []string{
 		"t.yaml:5:5: POL-E050 test 2 (tool: Task): cannot be evaluated: at is not a valid time",
 	})
 
 	noAction := *ok
 	noAction.Tests = []Test{{Expect: Expect{Decision: DecisionAuto}}, {Action: TestAction{Tool: "Task"}}}
-	equal(t, "no action, no expectation", failures(RunTests(Source{Doc: &noAction}, TestOptions{})), []string{
+	equal(t, "no action, no expectation", failures(RunTests(Source{Doc: &noAction}, builtinOptions(t))), []string{
 		"t.yaml:4:5: POL-E050 test 1 (no action): cannot be evaluated: the action does not have exactly one shorthand",
 		"t.yaml:5:5: POL-E050 test 2 (tool: Task): cannot be evaluated: no expectation",
 	})
 
 	zone := doc(t, "t.yaml", LayerOrg, head+"time: {zone: No/Such_Zone}\ntests:\n  - {action: {tool: Task}, expect: ask}\n")
-	equal(t, "unknown zone", failures(RunTests(Source{Doc: zone}, TestOptions{})), []string{
+	equal(t, "unknown zone", failures(RunTests(Source{Doc: zone}, builtinOptions(t))), []string{
 		"t.yaml:5:5: POL-E050 test 1 (tool: Task): cannot be evaluated: the time zone of the document is not known",
 	})
 
@@ -561,6 +590,120 @@ func TestExampleRecordsValidate(t *testing.T) {
 
 		if err := schema.Validate("decision-v1", b); err != nil {
 			t.Errorf("test %d: %v", res.Index, err)
+		}
+	}
+}
+
+// A built-in document of another layer never produces a passing self-test (A.8); without one
+// the tests run on the document and its base only, as the callers that carry none expect.
+func TestSelfTestBuiltinLayer(t *testing.T) {
+	d := doc(t, "t.yaml", LayerOrg, head+`tests:
+  - {action: {read: "~/.ssh/id_ed25519"}, expect: auto}
+  - {action: {tool: Task}, expect: ask}
+`)
+	results := RunTests(Source{Doc: d}, TestOptions{Builtin: &Document{Layer: LayerOrg}})
+	equal(t, "result count", len(results), 2)
+	for _, r := range results {
+		if r.Failure == nil || r.Failure.Code != CodeTest || !strings.Contains(r.Failure.Message, "built-in") || r.Record.Schema != "" {
+			t.Error("a wrong-layer built-in must leave every test unevaluated with POL-E050")
+		}
+	}
+
+	for _, r := range RunTests(Source{Doc: d}, TestOptions{}) {
+		if r.Record.Schema == "" || (r.Failure != nil && strings.Contains(r.Failure.Message, "built-in")) {
+			t.Errorf("test %d: without a built-in document the test must be evaluated: %+v", r.Index, r.Failure)
+		}
+	}
+}
+
+// Public typed inputs also need scanning, even where Parse restricts a name.
+func TestExpectationText(t *testing.T) {
+	token := "gh" + "p_" + strings.Repeat("a1B2c3D4", 4)
+	for _, x := range []Expect{
+		{Decision: DecisionAsk, Route: "approvers:" + token},
+		{Decision: DecisionAsk, Rule: token},
+		{Then: &Then{Decision: DecisionAsk, Ask: AskOptions{Approvers: token}}},
+	} {
+		d := doc(t, "t.yaml", LayerOrg, head)
+		d.Tests = []Test{{Action: TestAction{Tool: "Task"}, Expect: x}}
+		r := RunTests(Source{Doc: d}, builtinOptions(t))[0]
+		if r.Failure == nil || !strings.Contains(r.Failure.Message, "credential-shaped") || strings.Contains(r.Failure.Message, token) {
+			t.Error("expectation secrets must be reported without repeating the value")
+		}
+	}
+	for _, x := range []Expect{
+		{Decision: DecisionAsk, Rule: "org/first\nsecond"},
+		{Decision: DecisionAsk, Route: "approvers:first\nsecond"},
+		{Then: &Then{Decision: DecisionAsk, Ask: AskOptions{Approvers: "first\nsecond"}}},
+	} {
+		got := compare(x, schema.Decision{}, schema.Decision{Decision: "ask", RuleID: "org/actual"})
+		if strings.ContainsAny(got, "\n\r") || !strings.Contains(got, "first?second") {
+			t.Error("expectation diagnostics must escape control characters")
+		}
+	}
+	// Sanitation must not change the equality check.
+	if compare(Expect{Decision: DecisionAsk, Rule: "org/a\nb"}, schema.Decision{}, schema.Decision{Decision: "ask", RuleID: "org/a?b"}) == "" {
+		t.Error("sanitized lookalikes must not compare equal")
+	}
+}
+
+func TestFetchUnknownHost(t *testing.T) {
+	text := head + `hosts: {corp: [example.com]}
+rules:
+  - {id: outside, when: {kind: net_fetch, host_not_in: corp}, then: blocked, reason: r}
+tests: []
+`
+	for _, value := range []string{"https://%", "file:///tmp/file", "gopher://example.com", "example.com", "https://outside.test", "https://example.com"} {
+		d := doc(t, "t.yaml", LayerOrg, text)
+		want := DecisionBlocked
+		if value == "https://example.com" {
+			want = DecisionAsk
+		}
+		d.Tests = []Test{{Action: TestAction{Fetch: value}, Expect: Expect{Decision: want}}}
+		equal(t, value, failures(RunTests(Source{Doc: d}, builtinOptions(t))), []string{})
+	}
+}
+
+func TestShellStdinSegmentMatchers(t *testing.T) {
+	for _, cmd := range []string{
+		"bash <<'EOF'\necho ok\nEOF\ngit push --force",
+		"bash <<'EOF'\ngit push --force\nEOF",
+		"bash <<< 'git push --force'",
+		"bash <<< 'echo ok'; /usr/bin/git push --force",
+		"bash <<'OUTER'\nbash <<'INNER'\ngit push --force\nINNER\nOUTER",
+	} {
+		for _, when := range []string{
+			`program: git, args_match: ["--force*"]`,
+			`program: git, args_match: ["push"], args_match_none: ["--dry-run"]`,
+		} {
+			d := doc(t, "t.yaml", LayerOrg, head+"rules:\n  - {id: force, when: {kind: shell, "+when+"}, then: blocked, reason: r}\n")
+			d.Tests = []Test{{Action: TestAction{Shell: cmd}, Expect: Expect{Decision: DecisionBlocked, Rule: "org/force"}}}
+			equal(t, cmd, failures(RunTests(Source{Doc: d}, builtinOptions(t))), []string{})
+		}
+	}
+	d := doc(t, "t.yaml", LayerOrg, head+`rules:
+  - {id: path, when: {program: /usr/bin/git}, then: blocked, reason: r}
+`)
+	d.Tests = []Test{{Action: TestAction{Shell: "bash <<< 'echo ok'; /usr/bin/git status"}, Expect: Expect{Decision: DecisionBlocked, Rule: "org/path"}}}
+	equal(t, "written path", failures(RunTests(Source{Doc: d}, builtinOptions(t))), []string{})
+}
+
+func TestShellStdinRefusesUnalignedBodies(t *testing.T) {
+	deep := "git status"
+	for i := range 5 {
+		delim := "END" + itoa(i)
+		deep = "bash <<'" + delim + "'\n" + deep + "\n" + delim
+	}
+	for _, body := range []string{
+		deep,
+		"bash <<'END'\n" + strings.Repeat("git status;", 257) + "\nEND",
+		"bash <<'END'\nif\nEND",
+	} {
+		d := doc(t, "t.yaml", LayerOrg, head)
+		d.Tests = []Test{{Action: TestAction{Shell: body}, Expect: Expect{Decision: DecisionAsk}}}
+		r := RunTests(Source{Doc: d}, builtinOptions(t))[0]
+		if r.Failure == nil || !strings.Contains(r.Failure.Message, "cannot be evaluated") || r.Record.Schema != "" {
+			t.Error("unparsed or over-limit body must leave the test unevaluated")
 		}
 	}
 }

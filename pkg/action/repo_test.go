@@ -112,7 +112,7 @@ func TestRepoIdentityFixtures(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			want := Repo{Remote: tt.remote, Branch: tt.branch}
 			if tt.root != "" {
-				want.Root = filepath.ToSlash(filepath.Join(root, tt.root))
+				want.Root = slashedRoot(filepath.Join(root, tt.root))
 			}
 
 			got := RepoIdentity(filepath.Join(root, tt.cwd))
@@ -317,7 +317,7 @@ func TestRepoIdentityWithoutAUsableRemote(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := writeFiles(t, t.TempDir(), tt.files)
-			want := Repo{Remote: RemoteLocal, Root: filepath.ToSlash(dir), Branch: tt.branch}
+			want := Repo{Remote: RemoteLocal, Root: slashedRoot(dir), Branch: tt.branch}
 
 			if got := RepoIdentity(dir); got != want {
 				t.Fatalf("RepoIdentity:\n got %s\nwant %s", show(got), show(want))
@@ -356,7 +356,7 @@ func TestRepoIdentityReadsAConfigAtTheCap(t *testing.T) {
 		".git/HEAD":   "ref: refs/heads/main\n",
 		".git/config": configOfSize(t, origin, cardConfigCap),
 	})
-	want := Repo{Remote: "example.com/acme/app", Root: filepath.ToSlash(dir), Branch: "main"}
+	want := Repo{Remote: "example.com/acme/app", Root: slashedRoot(dir), Branch: "main"}
 
 	if got := RepoIdentity(dir); got != want {
 		t.Fatalf("RepoIdentity:\n got %s\nwant %s", show(got), show(want))
@@ -377,7 +377,7 @@ func TestRepoIdentityWalksUpAtMost64Levels(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := RepoIdentity(at64); got.Remote != "example.com/acme/app" || got.Root != filepath.ToSlash(root) {
+	if got := RepoIdentity(at64); got.Remote != "example.com/acme/app" || got.Root != slashedRoot(root) {
 		t.Errorf("64 levels below the root: got %s", show(got))
 	}
 
@@ -466,4 +466,21 @@ func FuzzGitConfig(f *testing.F) {
 			t.Fatalf("the identity is not a remote of secruna.action/v1 (%d bytes, value withheld)", len(remote))
 		}
 	})
+}
+
+// TestSlashedRootLowersTheDrive: the repository root takes the abs_path form of the action schema on
+// every platform, so a Windows drive letter is lower case and the separators are forward slashes.
+func TestSlashedRootLowersTheDrive(t *testing.T) {
+	t.Parallel()
+
+	for in, want := range map[string]string{
+		"C:/Users/runner/app": "c:/Users/runner/app",
+		"d:/work":             "d:/work",
+		"/home/alice/app":     "/home/alice/app",
+		"//server/share/app":  "//server/share/app",
+	} {
+		if got := slashedRoot(in); got != want {
+			t.Errorf("slashedRoot(%q) = %q, want %q", in, got, want)
+		}
+	}
 }

@@ -341,7 +341,7 @@ func TestConformance(t *testing.T) {
 			t.Fatalf("%s: key set: %v", v.ID, err)
 		}
 		env := append(slices.Clone([]byte(v.Envelope)), bytes.Repeat([]byte(" "), v.Padding)...)
-		dev := Identity{OrgID: v.Device.OrgID, DeviceID: v.Device.DeviceID, TeamIDs: v.Device.TeamIDs, GuardVersion: v.Device.GuardVersion}
+		dev := Identity{OrgID: v.Device.OrgID, DeviceID: v.Device.DeviceID, TeamIDs: v.Device.TeamIDs, GuardVersion: v.Device.GuardVersion, Builtin: testBuiltin()}
 		res, rej := Verify(env, v.ExpectedType, ks, v.Held, dev, mustTime(t, v.Now))
 		if rej != v.Expect.Rejection {
 			t.Errorf("%s (%s): rejection %q, want %q", v.ID, v.Title, rej, v.Expect.Rejection)

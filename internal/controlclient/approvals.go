@@ -185,6 +185,7 @@ func (a Approvals) Resolve(ctx context.Context, q ApprovalQuery) ApprovalAnswer 
 			a.remove(q.Key)
 			rec = nil
 		}
+		fresh := rec == nil
 		if rec == nil {
 			rec = &approvalRecord{IdempotencyKey: a.NewUUID(), Fingerprint: q.Fingerprint, RuleID: q.RuleID}
 			var err error // step 3.3: the bindings and F2 of this moment; without them no request
@@ -195,8 +196,15 @@ func (a Approvals) Resolve(ctx context.Context, q ApprovalQuery) ApprovalAnswer 
 				return unreachable()
 			}
 		}
-		v, ans, ok := a.create(ctx, q, rec) // step 3.3
+		v, ans, answered, ok := a.create(ctx, q, rec) // step 3.3
 		if !ok {
+			// A record without an id outlives a failed create only when the first attempt with its
+			// key got no answer: the request may exist, and the next call asks once more with the
+			// same key. After an answer, or on that one retry, the key is dropped, so a refusal
+			// that Control keeps for the key never sticks to the action.
+			if answered || !fresh {
+				a.remove(q.Key)
+			}
 			return ans
 		}
 		rec.ID, rec.DisplayID, rec.ExpiresAt = v.ID, v.DisplayID, v.ExpiresAt
@@ -321,8 +329,9 @@ func (a Approvals) consume(ctx context.Context, q ApprovalQuery, rec *approvalRe
 }
 
 // create is step 3.3: POST /v1/device/approvals with the stored Idempotency-Key, F2, the bindings
-// and the card material of the record (names and hashes, never a value), total 5 s.
-func (a Approvals) create(ctx context.Context, q ApprovalQuery, rec *approvalRecord) (approvalView, ApprovalAnswer, bool) {
+// and the card material of the record (names and hashes, never a value), total 5 s. answered
+// reports whether Control replied at all (a revocation is a reply).
+func (a Approvals) create(ctx context.Context, q ApprovalQuery, rec *approvalRecord) (v approvalView, ans ApprovalAnswer, answered, ok bool) {
 	b := rec.Bindings
 	body := ApprovalUpload{
 		ActionFingerprint: rec.F2, FingerprintVersion: 2, RuleID: q.RuleID, RouteGroup: q.Group, PolicyHash: q.PolicyHash,
@@ -342,7 +351,8 @@ func (a Approvals) create(ctx context.Context, q ApprovalQuery, rec *approvalRec
 	body.Action.Kind, body.Action.NativeTool = q.Kind, q.NativeTool
 	body.Context.Level = "minimal" // no card material leaves the device until the rule's context is wired
 	status, data, err := a.call(ctx, q, 5*time.Second, "POST", "/v1/device/approvals", body, rec.IdempotencyKey)
-	return a.view(status, data, err, "")
+	v, ans, ok = a.view(status, data, err, "")
+	return v, ans, err == nil || errors.Is(err, ErrRevoked), ok
 }
 
 // wait is GET …/wait?timeout_s=t, bounded by t + 5 s and by the end of the approver path.

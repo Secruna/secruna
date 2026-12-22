@@ -235,7 +235,7 @@ func (e *evaluator) spend() bool {
 
 func (e *evaluator) root(i int) model.Value {
 	if e.roots[i] == nil {
-		root := e.unit.Nodes[i].Root()
+		root := e.unit.Roots.Root(e.unit.Nodes, i)
 		e.roots[i] = &root
 	}
 	return *e.roots[i]

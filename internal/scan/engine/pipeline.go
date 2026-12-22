@@ -659,6 +659,7 @@ func runRules(ctx context.Context, rs []*rules.Rule, ru rules.Unit, scope string
 	facts = append(facts, model.Member{Key: "scope", Value: model.NewString(scope, "", model.Loc{})})
 	ru.Scan = model.NewMap(facts, model.Loc{})
 	ru.Facts.Scopes = scannedScopes(scope)
+	ru.Roots = model.NewRoots(ru.Nodes)
 
 	// combined_with runs after all rules of the unit (scan-engine §4.6
 	// step 5), so findings of different rules in one job cross-reference.

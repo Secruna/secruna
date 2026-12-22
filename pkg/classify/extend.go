@@ -218,12 +218,12 @@ func (t *Table) DowngradeAllowed(entry, layer string) bool {
 // written.
 func (t *Table) MatchPolicy(program string, args []string) EntryMatch {
 	word := program
-	if strings.Contains(word, "/") {
+	if strings.Contains(word, "/") || programName(word) == ProgramDynamic {
 		program = programName(word)
 	}
 	m, matched, mp := t.matchEntry(program, args)
 	rows := t.policyRows()
-	if len(rows) == 0 || program == "" || program == ProgramNone {
+	if len(rows) == 0 || program == "" || program == ProgramNone || program == ProgramDynamic {
 		return m
 	}
 	row := t.byName[program]

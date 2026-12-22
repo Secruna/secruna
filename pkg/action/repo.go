@@ -87,7 +87,7 @@ func repoIdentity(cwd string) Repo {
 // branch is absent only when the .git file cannot be resolved, or HEAD is unreadable,
 // detached or names no branch that repo.branch can hold.
 func readRepo(root, dotGit string, isDir bool) Repo {
-	repo := Repo{Remote: RemoteLocal, Root: filepath.ToSlash(root)}
+	repo := Repo{Remote: RemoteLocal, Root: slashedRoot(root)}
 
 	gitDir := dotGit
 	if !isDir { // a linked work tree or a submodule: "gitdir: <path>"
@@ -488,4 +488,15 @@ func validHostPath(host, port, path string) bool {
 	}
 
 	return true
+}
+
+// slashedRoot is root with forward slashes and a lower-case drive letter, the form of abs_path in
+// secruna.action/v1 ('c:/'), so a repository on a Windows drive yields a valid repo member.
+func slashedRoot(root string) string {
+	s := filepath.ToSlash(root)
+	if hasDrive(s) {
+		s = strings.ToLower(s[:1]) + s[1:]
+	}
+
+	return s
 }

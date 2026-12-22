@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -50,8 +51,10 @@ func Parse(data []byte) (*Rule, error) {
 		return nil, err
 	}
 
-	if err := schema.Validate(schema.RuleV1, doc); err != nil {
-		return nil, fmt.Errorf("rules: %w", requiredMemberDetails(doc, err))
+	if !validRule(doc) {
+		if err := schema.Validate(schema.RuleV1, doc); err != nil {
+			return nil, fmt.Errorf("rules: %w", requiredMemberDetails(doc, err))
+		}
 	}
 
 	dec := json.NewDecoder(bytes.NewReader(doc))
@@ -231,20 +234,35 @@ func loadAll(fsys fs.FS) ([]*Rule, error) {
 		return nil, fmt.Errorf("rules: list rule files: %w", err)
 	}
 
-	out := make([]*Rule, 0, len(names))
+	datas := make([][]byte, len(names))
 
-	for _, name := range names {
-		data, err := fs.ReadFile(fsys, name)
-		if err != nil {
+	for i, name := range names {
+		if datas[i], err = fs.ReadFile(fsys, name); err != nil {
 			return nil, fmt.Errorf("rules: read %s: %w", name, err)
 		}
+	}
 
-		r, err := Parse(data)
+	// Parse validates each file against the rule schema, the costly step of
+	// a scan's start; the files parse in parallel and the first error in
+	// file-name order is reported.
+	out := make([]*Rule, len(names))
+	errs := make([]error, len(names))
+	next := atomic.Int64{}
+
+	var wg sync.WaitGroup
+	for range min(runtime.GOMAXPROCS(0), len(names)) {
+		wg.Go(func() {
+			for i := int(next.Add(1) - 1); i < len(names); i = int(next.Add(1) - 1) {
+				out[i], errs[i] = Parse(datas[i])
+			}
+		})
+	}
+	wg.Wait()
+
+	for i, err := range errs {
 		if err != nil {
-			return nil, fmt.Errorf("rules: %s: %w", name, err)
+			return nil, fmt.Errorf("rules: %s: %w", names[i], err)
 		}
-
-		out = append(out, r)
 	}
 
 	slices.SortFunc(out, func(a, b *Rule) int { return strings.Compare(a.ID, b.ID) })

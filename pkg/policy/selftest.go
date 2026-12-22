@@ -25,8 +25,8 @@ import (
 // CodeTest is the code of a failed embedded test (A.9).
 const CodeTest = "POL-E050"
 
-// The synthetic device of the embedded tests (A.8): a Linux machine whose workspace and home
-// are fixed, so that a test gives the same result on every machine and operating system.
+// The synthetic paths of the embedded tests (A.8). Scope construction still consults
+// the host filesystem through action.NewScopes; see syntheticDevice.
 const (
 	SyntheticWorkspace = "/work/repo"
 	SyntheticHome      = "/home/dev"
@@ -46,6 +46,7 @@ var (
 // TestOptions are what the embedded tests of a document run with besides the document.
 type TestOptions struct {
 	// Builtin is the document of the built-in layer, which the binary carries; nil is none.
+	// A document of another layer leaves every test unevaluated.
 	Builtin *Document
 	// Base are the documents an overlay, a repository or a user document is tested on top of
 	// (--base FILE, or the published organisation policy). A team document among them, and
@@ -104,6 +105,10 @@ func RunTests(under Source, opt TestOptions) []TestResult {
 // runTest evaluates one test and returns the record and, for a failure, the message after the
 // test's name.
 func runTest(tc Test, under Source, opt TestOptions, zone *time.Location) (schema.Decision, string) {
+	if opt.Builtin != nil && opt.Builtin.Layer != LayerBuiltin {
+		return schema.Decision{}, "cannot be evaluated: the built-in document is not of the built-in layer"
+	}
+
 	if tc.Expect.Decision == "" && (tc.Expect.Then == nil || tc.Expect.Then.Decision == "") {
 		return schema.Decision{}, "cannot be evaluated: no expectation"
 	}
@@ -130,6 +135,10 @@ func runTest(tc Test, under Source, opt TestOptions, zone *time.Location) (schem
 	}
 
 	e := Merge(sources, MergeOptions{RepoTrusted: true})
+
+	if tc.At == "" {
+		tc.At = defaultAt(under.Doc)
+	}
 
 	s, err := synthetic(tc, e, zone)
 	if err != nil {
@@ -199,7 +208,7 @@ func compare(x Expect, rec, would schema.Decision) string {
 
 	pass := true
 	add := func(w, g string) {
-		want, got, pass = append(want, w), append(got, g), pass && w == g
+		want, got, pass = append(want, clean(w)), append(got, clean(g)), pass && w == g
 	}
 
 	decision, route := string(x.Decision), x.Route
@@ -232,7 +241,7 @@ func compare(x Expect, rec, would schema.Decision) string {
 		return ""
 	}
 
-	return "expected " + strings.Join(want, ", ") + ", got " + strings.Join(got, ", ") + " decided by " + would.RuleID
+	return "expected " + strings.Join(want, ", ") + ", got " + strings.Join(got, ", ") + " decided by " + clean(would.RuleID)
 }
 
 // uncompared reports whether a then-form expectation sets a member that compare does not check:
@@ -272,6 +281,7 @@ func syntheticGuard() []string {
 }
 
 // syntheticDevice is the device data of the synthetic device for NewPolicy.
+// NewScopes normalises the fixed roots using the host filesystem, including Lstat.
 func syntheticDevice() (Sets, error) {
 	ctx := action.PathContext{OS: "linux", Home: SyntheticHome}
 	roots := []string{SyntheticWorkspace}
@@ -321,6 +331,10 @@ func testLabel(tc Test, secret bool) string {
 // sorted and unique (A.8: such values belong in the Go test suite).
 func testSecrets(tc Test) []string {
 	values := []string{tc.Name, tc.PermissionMode, tc.Repo, tc.Branch, tc.Cwd, tc.Action.Identity}
+	values = append(values, string(tc.Expect.Decision), tc.Expect.Route, tc.Expect.Rule)
+	if tc.Expect.Then != nil {
+		values = append(values, string(tc.Expect.Then.Decision), tc.Expect.Then.Ask.Approvers)
+	}
 	for _, k := range shorthands(tc.Action) {
 		_, v, _ := strings.Cut(k, ": ")
 		values = append(values, v)
@@ -367,9 +381,29 @@ func argSecrets(v any, where string) []schema.Secret {
 	return out
 }
 
+// defaultAt is the evaluation time of a test without at: noon of the latest granted_at among
+// the exceptions of the document under test whose dates are valid, so that the exceptions the
+// test is about apply without depending on the clock; "" (the zero time) without such one.
+func defaultAt(d *Document) string {
+	latest := ""
+
+	for _, x := range d.Exceptions {
+		if isDate(x.GrantedAt) && isDate(x.Expires) && x.GrantedAt <= x.Expires {
+			latest = max(latest, x.GrantedAt)
+		}
+	}
+
+	if latest == "" {
+		return ""
+	}
+
+	return latest + "T12:00"
+}
+
 // synthetic builds the subject of a test (A.8): the action of its shorthand on the synthetic
 // device, with the defaults of the test keys, and the evaluation time of at in zone. Without
-// at the time is the zero time, at which no time matcher holds and no exception is valid.
+// at the time is the zero time, at which no time matcher holds and no exception is valid;
+// runTest sets at by defaultAt first.
 func synthetic(tc Test, e *Effective, zone *time.Location) (Subject, error) {
 	kinds := shorthands(tc.Action)
 	if len(kinds) != 1 {
@@ -439,6 +473,9 @@ func synthetic(tc Test, e *Effective, zone *time.Location) (Subject, error) {
 	case "fetch":
 		a.Kind, a.NativeTool, a.Fetch = "net_fetch", "WebFetch", &schema.Fetch{URL: value, Method: "GET"}
 		a.Hosts = hostOf(nil, value, "tool")
+		if len(a.Hosts) == 0 {
+			a.Hosts = []schema.HostRef{{Host: hostUnknown, Source: "tool"}}
+		}
 		a.Secrets = found(value, "url")
 	default:
 		a.Kind, a.NativeTool = "other", value
@@ -486,8 +523,8 @@ func found(value, where string) []schema.Secret {
 // shellAction classifies a command line with pkg/classify for the synthetic workspace and home
 // and the classify entries of the effective policy, and sets the shell member, the paths and
 // the hosts. It returns the argument words and the program word as written per segment, or
-// nil when they cannot be aligned with the segments. Paths are normalised lexically: no file
-// is consulted.
+// an error when they cannot be aligned with successfully classified segments. Path words
+// are normalised lexically; syntheticDevice's scope construction consults the filesystem.
 func shellAction(a *action.Action, cmd string, e *Effective) ([][]string, []string, error) {
 	table, err := classifyTable(e)
 	if err != nil {
@@ -507,6 +544,9 @@ func shellAction(a *action.Action, cmd string, e *Effective) ([][]string, []stri
 	sh := &schema.ActionShell{Command: cmd, Dialect: c.Dialect, Class: string(c.Class), Tags: c.Tags, Programs: c.Programs, ParseError: c.ParseError}
 	a.Shell, a.PathsUnresolved = sh, c.ParseError != ""
 	args, written := segmentArgs(cmd, c.Segments)
+	if c.ParseError == "" && args == nil {
+		return nil, nil, errClassify
+	}
 
 	for i, r := range c.Segments {
 		depth := r.Depth
@@ -590,16 +630,33 @@ func segmentArgs(cmd string, segs []classify.SegmentResult) ([][]string, []strin
 
 	var flat []classify.Effective
 
-	var walk func([]classify.Effective)
-	walk = func(list []classify.Effective) {
+	var walk func([]classify.Effective, int) bool
+	walk = func(list []classify.Effective, offset int) bool {
 		for _, x := range list {
+			if len(flat) >= classify.MaxSegments || x.Depth+offset > classify.MaxDepth {
+				return false
+			}
 			flat = append(flat, x)
-			walk(x.Inner)
+			if len(x.Inner) > 0 {
+				if !walk(x.Inner, offset) {
+					return false
+				}
+			} else if x.Form == classify.FormShellStdin {
+				// Classify adds literal stdin bodies separately from Unwrap.Inner.
+				body := ""
+				for _, r := range x.Source.Redirs {
+					body = cmp.Or(r.Body, body)
+				}
+				inner, err := classify.Unwrap(body)
+				if err != nil || !walk(inner, x.Depth+offset+1) {
+					return false
+				}
+			}
 		}
+		return true
 	}
-	walk(effs)
 
-	if len(flat) != len(segs) {
+	if !walk(effs, 0) || len(flat) != len(segs) {
 		return nil, nil
 	}
 

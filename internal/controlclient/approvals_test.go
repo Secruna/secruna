@@ -70,7 +70,8 @@ type approvalControl struct {
 	hung     []time.Duration // the limit of every call that hung
 	creates  int
 	consumes int
-	forget   int // the next forget waits on a pending request answer 404: Control lost the request
+	idems    []string // the Idempotency-Key of every create call
+	forget   int      // the next forget waits on a pending request answer 404: Control lost the request
 }
 
 // apPlan decides the n-th created request after the delay.
@@ -155,6 +156,7 @@ func (f *approvalControl) fault(r *http.Request, kind string) (*http.Response, b
 
 func (f *approvalControl) create(r *http.Request, body map[string]any) (*http.Response, error) {
 	idem := r.Header.Get("Idempotency-Key")
+	f.idems = append(f.idems, idem)
 	// The Idempotency-Key is in the local record before the first attempt (§14.6).
 	if !f.recordHolds(idem) {
 		f.t.Errorf("create with Idempotency-Key %q before the local record holds it", idem)
@@ -403,23 +405,25 @@ func TestApprovalBranches(t *testing.T) {
 		{name: "lapse on consume", plan: []apPlan{{after: time.Second, decision: "approved"}}, faults: map[string]*apFault{"consume": {status: 409, code: "approval.lapsed"}}, want: ApprovalAnswer{State: ApprovalLapsed, RequestID: "r_9QX4K1"}},
 		{name: "consumed by a concurrent call", plan: []apPlan{{after: time.Second, decision: "approved"}}, faults: map[string]*apFault{"consume": {status: 409, code: "approval.consumed"}}, want: ApprovalAnswer{State: ApprovalLapsed, RequestID: "r_9QX4K1"}},
 		{name: "hold elapsed", latency: 2 * time.Second, want: ApprovalAnswer{State: ApprovalWaiting, RequestID: "r_9QX4K1", ExpiresAt: expires.Add(2 * time.Second)}, records: 1},
+		// A first create with no answer keeps its key: the request may exist (one retry, below).
 		{name: "unreachable", down: true, want: ApprovalAnswer{State: ApprovalUnreachable}, records: 1},
 		{name: "unreachable for the whole hold", faults: map[string]*apFault{"wait": {err: true}}, want: ApprovalAnswer{State: ApprovalUnreachable}, records: 1},
-		{name: "server error on create", faults: map[string]*apFault{"create": {status: 503, code: "server.unavailable"}}, want: ApprovalAnswer{State: ApprovalUnreachable}, records: 1},
-		{name: "revoked", faults: map[string]*apFault{"create": {status: 403, code: "device.revoked"}}, want: ApprovalAnswer{State: ApprovalRevoked}, records: 1},
-		{name: "outdated", faults: map[string]*apFault{"create": {status: 403, code: "device.outdated"}}, want: ApprovalAnswer{State: ApprovalOutdated}, records: 1},
-		{name: "emergency", faults: map[string]*apFault{"create": {status: 409, code: "approval.emergency_blocked", until: "2026-11-22T18:00:00Z"}}, want: ApprovalAnswer{State: ApprovalEmergency, Until: time.Date(2026, 11, 22, 18, 0, 0, 0, time.UTC)}, records: 1},
-		{name: "emergency without until", faults: map[string]*apFault{"create": {status: 409, body: map[string]any{"code": "approval.emergency_blocked"}}}, want: ApprovalAnswer{State: ApprovalEmergency}, records: 1},
-		{name: "emergency with a bad until", faults: map[string]*apFault{"create": {status: 409, code: "approval.emergency_blocked", until: "18:00"}}, want: ApprovalAnswer{State: ApprovalEmergency}, records: 1},
+		// A create that Control answered without a request leaves no record, so no key to reuse.
+		{name: "server error on create", faults: map[string]*apFault{"create": {status: 503, code: "server.unavailable"}}, want: ApprovalAnswer{State: ApprovalUnreachable}},
+		{name: "revoked", faults: map[string]*apFault{"create": {status: 403, code: "device.revoked"}}, want: ApprovalAnswer{State: ApprovalRevoked}},
+		{name: "outdated", faults: map[string]*apFault{"create": {status: 403, code: "device.outdated"}}, want: ApprovalAnswer{State: ApprovalOutdated}},
+		{name: "emergency", faults: map[string]*apFault{"create": {status: 409, code: "approval.emergency_blocked", until: "2026-11-22T18:00:00Z"}}, want: ApprovalAnswer{State: ApprovalEmergency, Until: time.Date(2026, 11, 22, 18, 0, 0, 0, time.UTC)}},
+		{name: "emergency without until", faults: map[string]*apFault{"create": {status: 409, body: map[string]any{"code": "approval.emergency_blocked"}}}, want: ApprovalAnswer{State: ApprovalEmergency}},
+		{name: "emergency with a bad until", faults: map[string]*apFault{"create": {status: 409, code: "approval.emergency_blocked", until: "18:00"}}, want: ApprovalAnswer{State: ApprovalEmergency}},
 		// Control was reached and refused: no on_unreachable applies (§4.4 step 3.6 is "no successful response").
-		{name: "bad request on create", faults: map[string]*apFault{"create": {status: 400, code: "request.invalid"}}, want: ApprovalAnswer{State: ApprovalRefused}, records: 1},
-		{name: "unauthorised on create", faults: map[string]*apFault{"create": {status: 401, code: "device.signature_invalid"}}, want: ApprovalAnswer{State: ApprovalRefused}, records: 1},
-		{name: "other 403 on create", faults: map[string]*apFault{"create": {status: 403, code: "approval.forbidden"}}, want: ApprovalAnswer{State: ApprovalRefused}, records: 1},
-		{name: "not found on create", faults: map[string]*apFault{"create": {status: 404, code: "resource.not_found"}}, want: ApprovalAnswer{State: ApprovalRefused}, records: 1},
-		{name: "unknown 409 on create", faults: map[string]*apFault{"create": {status: 409, code: "approval.something_new"}}, want: ApprovalAnswer{State: ApprovalRefused}, records: 1},
-		{name: "unprocessable on create", faults: map[string]*apFault{"create": {status: 422, code: "approval.invalid"}}, want: ApprovalAnswer{State: ApprovalRefused}, records: 1},
-		{name: "rate limited on create", faults: map[string]*apFault{"create": {status: 429, code: "rate.limited"}}, want: ApprovalAnswer{State: ApprovalUnreachable}, records: 1},
-		{name: "request timeout on create", faults: map[string]*apFault{"create": {status: 408, code: "request.timeout"}}, want: ApprovalAnswer{State: ApprovalUnreachable}, records: 1},
+		{name: "bad request on create", faults: map[string]*apFault{"create": {status: 400, code: "request.invalid"}}, want: ApprovalAnswer{State: ApprovalRefused}},
+		{name: "unauthorised on create", faults: map[string]*apFault{"create": {status: 401, code: "device.signature_invalid"}}, want: ApprovalAnswer{State: ApprovalRefused}},
+		{name: "other 403 on create", faults: map[string]*apFault{"create": {status: 403, code: "approval.forbidden"}}, want: ApprovalAnswer{State: ApprovalRefused}},
+		{name: "not found on create", faults: map[string]*apFault{"create": {status: 404, code: "resource.not_found"}}, want: ApprovalAnswer{State: ApprovalRefused}},
+		{name: "unknown 409 on create", faults: map[string]*apFault{"create": {status: 409, code: "approval.something_new"}}, want: ApprovalAnswer{State: ApprovalRefused}},
+		{name: "unprocessable on create", faults: map[string]*apFault{"create": {status: 422, code: "approval.invalid"}}, want: ApprovalAnswer{State: ApprovalRefused}},
+		{name: "rate limited on create", faults: map[string]*apFault{"create": {status: 429, code: "rate.limited"}}, want: ApprovalAnswer{State: ApprovalUnreachable}},
+		{name: "request timeout on create", faults: map[string]*apFault{"create": {status: 408, code: "request.timeout"}}, want: ApprovalAnswer{State: ApprovalUnreachable}},
 		{name: "refused during the hold", faults: map[string]*apFault{"wait": {status: 403, code: "approval.forbidden"}}, want: ApprovalAnswer{State: ApprovalRefused}, records: 1},
 		// The consume answer must name the request consumed.
 		{name: "consume answers another request", plan: []apPlan{{after: time.Second, decision: "approved"}}, faults: map[string]*apFault{"consume": {status: 200, body: map[string]any{"id": "apr_00000000000000000000000999", "state": "consumed"}}}, want: ApprovalAnswer{State: ApprovalUnreachable}, records: 1},
@@ -571,6 +575,49 @@ func TestApprovalIdempotentCreate(t *testing.T) {
 	}
 	if f.creates != 1 {
 		t.Errorf("creates: %d, want 1", f.creates)
+	}
+}
+
+// TestApprovalFailedCreateDropsTheKey: a record without a request id never outlives the call
+// that failed to create it once Control answered, and survives a lost answer for one retry only,
+// so a refusal for one key cannot stick to the action (each later Ask gets a fresh key).
+func TestApprovalFailedCreateDropsTheKey(t *testing.T) {
+	f, a := newApprovalControl(t)
+	f.faults["create"] = &apFault{status: 409, code: "approval.emergency_blocked", until: "2026-11-22T14:40:00Z"}
+	if got := a.Resolve(t.Context(), apQuery("/work/app", apRule, f.Now())); got.State != ApprovalEmergency {
+		t.Fatalf("refused create: %+v, want emergency", got)
+	}
+	if n := apRecords(t, a.Home); n != 0 {
+		t.Fatalf("records left after a refused create: %d", n)
+	}
+	delete(f.faults, "create")
+	f.advance(10 * time.Minute)
+	f.plan = []apPlan{{after: time.Second, decision: "approved"}}
+	if got := a.Resolve(t.Context(), apQuery("/work/app", apRule, f.Now())); got.State != ApprovalAllowed {
+		t.Fatalf("after the refusal: %+v, want allowed", got)
+	}
+	if len(f.idems) != 2 || f.idems[0] == f.idems[1] {
+		t.Errorf("keys %v: the call after a refusal must use a fresh key", f.idems)
+	}
+
+	// A lost answer keeps the key for one retry; when that retry fails too, the key is dropped.
+	f, a = newApprovalControl(t)
+	f.faults["create-lost"] = &apFault{err: true}
+	if got := a.Resolve(t.Context(), apQuery("/work/app", apRule, f.Now())); got.State != ApprovalUnreachable || apRecords(t, a.Home) != 1 {
+		t.Fatalf("lost create: %+v, records %d; want unreachable and 1", got, apRecords(t, a.Home))
+	}
+	delete(f.faults, "create-lost")
+	f.faults["create"] = &apFault{err: true}
+	if got := a.Resolve(t.Context(), apQuery("/work/app", apRule, f.Now())); got.State != ApprovalUnreachable || apRecords(t, a.Home) != 0 {
+		t.Fatalf("failed retry: %+v, records %d; want unreachable and 0", got, apRecords(t, a.Home))
+	}
+	delete(f.faults, "create")
+	f.plan = []apPlan{{after: time.Hour}, {after: time.Second, decision: "approved"}}
+	if got := a.Resolve(t.Context(), apQuery("/work/app", apRule, f.Now())); got.State != ApprovalAllowed || got.RequestID != "r_9QX4K2" {
+		t.Fatalf("third call: %+v, want allowed for a new request", got)
+	}
+	if len(f.idems) != 3 || f.idems[0] != f.idems[1] || f.idems[2] == f.idems[0] {
+		t.Errorf("keys %v: want the first key once more, then a fresh one", f.idems)
 	}
 }
 

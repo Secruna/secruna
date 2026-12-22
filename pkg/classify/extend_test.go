@@ -6,6 +6,7 @@ package classify
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -607,5 +608,28 @@ func TestExtendDebtAliasOverlap(t *testing.T) {
 	extend(t, pathTable, "repo", PolicyEntry{Program: []string{"./bin/make"}, Subcommand: []string{"ship"}, Class: ClassPublish})
 	if got := pathTable.MatchPolicy("./bin/gmake", []string{"ship"}); got.Class != ClassLocal || got.Rule != "make.any" {
 		t.Errorf("path-specific policy reached an alias: %+v", got)
+	}
+}
+
+// An unresolved program word cannot acquire a lower policy classification (§6.8).
+func TestPolicyCannotLowerDynamicProgram(t *testing.T) {
+	tab := extendable(t)
+	extend(t, tab, "user", PolicyEntry{Program: []string{"*"}, Class: ClassRead})
+	for _, word := range []string{ProgramDynamic, "$G", "${G}", "$(echo git)", "`echo git`", "/usr/bin/$G"} {
+		m := tab.MatchPolicy(word, []string{"push", "origin", "main"})
+		if m.Class != ClassUnknown || strings.HasPrefix(m.Rule, "policy:") {
+			t.Errorf("dynamic program %q: class %s, rule %s; want built-in unknown", word, m.Class, m.Rule)
+		}
+	}
+	for _, cmd := range []string{"G=git; $G push origin main", "${G} push", "/usr/bin/$G push"} {
+		got := Classify(cmd, Scope{}, tab)
+		if got.Class != ClassUnknown {
+			t.Errorf("%q: class %s; want unknown", cmd, got.Class)
+		}
+	}
+	// The same entry must still respect the known publish floor.
+	m := tab.MatchPolicy("git", []string{"push"})
+	if m.Class != ClassPublish || !strings.HasPrefix(m.Rule, "rejected_classify:") {
+		t.Errorf("literal git push lost its publish floor: %+v", m)
 	}
 }
