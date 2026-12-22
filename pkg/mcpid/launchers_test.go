@@ -53,6 +53,22 @@ func TestLaunchers(t *testing.T) {
 		{"unknown uv run", "uv", []string{"run", "acme"}, `{"args":["run","acme"],"cmd":"uv","env_keys":[],"t":"stdio"}`, "null"},
 		{"unknown bun run", "bun", []string{"run", "x"}, `{"args":["run","x"],"cmd":"bun","env_keys":[],"t":"stdio"}`, "null"},
 		{"unknown dotnet tool run", "dotnet", []string{"tool", "run", "x"}, `{"args":["tool","run","x"],"cmd":"dotnet","env_keys":[],"t":"stdio"}`, "null"},
+		// yarn-dlx "--", npx in this file, podman --mount src= and value options.
+		{"yarn dlx double dash", "yarn", []string{"dlx", "-q", "--", "acme@1.0.0", "-q"}, `{"args":["-q"],"cmd":"yarn-dlx","env_keys":[],"pkg":"npm:acme@1.0.0","t":"stdio"}`, "true"},
+		{"npx neutral and value", "npx", []string{"-y", "--registry", "https://r.example.com", "acme@1.0.0", "--x"}, `{"args":["--x"],"cmd":"npx","env_keys":[],"launcher_args":["--registry=https://r.example.com"],"pkg":"npm:acme@1.0.0","t":"stdio"}`, "true"},
+		{"npx double dash", "npx", []string{"--yes", "--", "acme@^1", "-y"}, `{"args":["-y"],"cmd":"npx","env_keys":[],"pkg":"npm:acme@^1","t":"stdio"}`, "false"},
+		{"npm exec package and bin", "npm", []string{"exec", "--package=acme-tools@1.0.0", "--", "acme-cli", "serve"}, `{"args":["serve"],"bin":"acme-cli","cmd":"npx","env_keys":[],"pkg":"npm:acme-tools@1.0.0","t":"stdio"}`, "true"},
+		{"podman mount and value options", "podman", []string{"run", "--rm", "--mount", "type=bind,src=/home/alice/data,dst=/d", "-e", "A=b", "--network=none", "acme/img:2", "x"}, `{"args":["x"],"cmd":"podman-run","env_keys":[],"launcher_args":["--mount=type=bind,src=<home>/data,dst=/d","--env=A=<redacted>","--network=none"],"pkg":"oci:docker.io/acme/img:2","t":"stdio"}`, "false"},
+		// shim and system-directory paths of the new launchers.
+		{"cmd shim uvx", "cmd", []string{"/C", "uvx", "acme-tool==1.0"}, `{"args":[],"cmd":"uvx","env_keys":[],"pkg":"pypi:acme-tool@1.0","t":"stdio"}`, "true"},
+		{"system dir podman container run", "/usr/bin/podman", []string{"container", "run", "acme/img@sha256:" + strings.Repeat("c", 64)}, `{"args":[],"cmd":"podman-run","env_keys":[],"pkg":"oci:docker.io/acme/img@sha256:` + strings.Repeat("c", 64) + `","t":"stdio"}`, "true"},
+		// -p is not a pnpm dlx option; the package stays the first positional.
+		{"pnpm dlx short p", "pnpm", []string{"dlx", "-p", "acme@1.0.0", "acme-cli"}, `{"args":["acme-cli"],"cmd":"pnpm-dlx","env_keys":[],"launcher_args":["-p"],"pkg":"npm:acme@1.0.0","t":"stdio"}`, "true"},
+		// combined short flags are parsed as docker (pflag) does: booleans, then one value flag.
+		{"docker combined bool and env", "docker", []string{"run", "-ie", "GITHUB_TOKEN=x", "acme/img:1"}, `{"args":[],"cmd":"docker-run","env_keys":[],"launcher_args":["--env=GITHUB_TOKEN=<redacted>"],"pkg":"oci:docker.io/acme/img:1","t":"stdio"}`, "false"},
+		{"docker combined attached value", "docker", []string{"run", "-dieGITHUB_TOKEN=x", "acme/img:1"}, `{"args":[],"cmd":"docker-run","env_keys":[],"launcher_args":["-d","--env=GITHUB_TOKEN=<redacted>"],"pkg":"oci:docker.io/acme/img:1","t":"stdio"}`, "false"},
+		{"docker combined volume", "docker", []string{"run", "-itv", "/home/alice/d:/d", "acme/img:1"}, `{"args":[],"cmd":"docker-run","env_keys":[],"launcher_args":["--volume=<home>/d:/d"],"pkg":"oci:docker.io/acme/img:1","t":"stdio"}`, "false"},
+		{"docker credential-looking image", "docker", []string{"run", "--rm", "GITHUB_TOKEN=x"}, `{"args":[],"cmd":"docker-run","env_keys":[],"pkg":"oci:docker.io/library/GITHUB_TOKEN=<redacted>:latest","t":"stdio"}`, "false"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -88,6 +104,78 @@ func TestPyPIArbitraryEquality(t *testing.T) {
 			}
 			if got.Package != tc.coord || pinnedString(got.Pinned) != tc.pinned {
 				t.Errorf("coordinate and pinned: got %q %s, want %q %s", got.Package, pinnedString(got.Pinned), tc.coord, tc.pinned)
+			}
+		})
+	}
+}
+
+// TestPinnedFailClosed pins pinned false for every spec that is not an exact version, commit or
+// digest: a mutation that turns one of them into pinned true fails here.
+func TestPinnedFailClosed(t *testing.T) {
+	t.Parallel()
+	const hex40 = "0123456789abcdef0123456789abcdef01234567"
+	for _, tc := range []struct {
+		name, cmd string
+		args      []string
+		coord     string
+		pinned    string
+	}{
+		{"pypi at range", "uvx", []string{"acme@>=1"}, "pypi:acme@>=1", "false"},
+		{"pypi at wildcard", "uvx", []string{"acme@1.*"}, "pypi:acme@1.*", "false"},
+		{"pypi at version", "uvx", []string{"acme@1.0"}, "pypi:acme@1.0", "true"},
+		{"pypi eq empty", "uvx", []string{"acme=="}, "pypi:acme@==", "false"},
+		{"pypi eq latest", "uvx", []string{"acme==latest"}, "pypi:acme@==latest", "false"},
+		{"pypi eq version", "uvx", []string{"acme==1.0"}, "pypi:acme@1.0", "true"},
+		{"pypi triple eq empty", "uvx", []string{"acme==="}, "pypi:acme@===", "false"},
+		{"pypi git branch", "uvx", []string{"--from", "git+https://example.com/acme/x@main", "x"}, "pypi-git:git+https://example.com/acme/x@main", "false"},
+		{"pypi git short ref", "uvx", []string{"--from", "git+https://example.com/acme/x@0123abc", "x"}, "pypi-git:git+https://example.com/acme/x@0123abc", "false"},
+		{"pypi git no ref", "uvx", []string{"--from", "git+https://example.com/acme/x", "x"}, "pypi-git:git+https://example.com/acme/x", "false"},
+		{"pypi git commit", "uvx", []string{"--from", "git+https://example.com/acme/x@" + hex40, "x"}, "pypi-git:git+https://example.com/acme/x@" + hex40, "true"},
+		{"oci short digest", "docker", []string{"run", "acme/img@sha256:abc"}, "oci:docker.io/acme/img@sha256:abc", "false"},
+		{"oci sha512 digest", "docker", []string{"run", "acme/img@sha512:" + strings.Repeat("a", 128)}, "oci:docker.io/acme/img@sha512:" + strings.Repeat("a", 128), "false"},
+		{"oci full digest", "docker", []string{"run", "acme/img@sha256:" + strings.Repeat("a", 64)}, "oci:docker.io/acme/img@sha256:" + strings.Repeat("a", 64), "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := LaunchID(Entry{Command: tc.cmd, Args: tc.args}, Context{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Package != tc.coord || pinnedString(got.Pinned) != tc.pinned {
+				t.Errorf("got %q %s, want %q %s", got.Package, pinnedString(got.Pinned), tc.coord, tc.pinned)
+			}
+		})
+	}
+}
+
+// TestLauncherOptionURLCredentials pins that a URL password in a launcher value option, written
+// --opt URL or --opt=URL, is redacted in launcher_args (R1 of §8.2 step 6).
+func TestLauncherOptionURLCredentials(t *testing.T) {
+	t.Parallel()
+	const url = "https://alice:{{secret:password:1}}@r.example.com/simple"
+	const want = "=https://alice:<redacted>@r.example.com/simple"
+	for _, tc := range []struct {
+		name, cmd string
+		args      []string
+		opt       string
+	}{
+		{"uvx index-url", "uvx", []string{"--index-url", url, "acme"}, "--index-url"},
+		{"uvx extra-index-url merged", "uvx", []string{"--extra-index-url=" + url, "acme"}, "--extra-index-url"},
+		{"pipx index-url", "pipx", []string{"run", "--index-url", url, "acme"}, "--index-url"},
+		{"pnpm registry", "pnpm", []string{"dlx", "--registry", url, "acme"}, "--registry"},
+		{"npx registry merged", "npx", []string{"--registry=" + url, "acme"}, "--registry"},
+		{"dnx source", "dnx", []string{"--source", url, "Acme.Tool"}, "--source"},
+		{"dnx add-source after package", "dnx", []string{"Acme.Tool", "--add-source", url}, "--add-source"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := LaunchID(Entry{Command: tc.cmd, Args: tc.args}, Context{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := string(got.Canonical)
+			if strings.Contains(s, "secret:password") || !strings.Contains(s, `"`+tc.opt+want+`"`) {
+				t.Errorf("launcher option not redacted: %s", s)
 			}
 		})
 	}

@@ -149,7 +149,8 @@ func resolvePackage(name string, t launcherTable, toks []string) resolved {
 			i++
 		}
 		switch {
-		case t.eco == "npm" && (flag == "-p" || flag == "--package"):
+		// Only a launcher whose table lists the flag takes it as a package (pnpm dlx has no -p).
+		case t.eco == "npm" && (flag == "-p" || flag == "--package") && slices.Contains(t.value, flag):
 			p := ""
 			if val != nil {
 				p = *val
@@ -269,7 +270,8 @@ func resolveDocker(toks []string, c Context) resolved {
 	for i := 0; i < len(toks); {
 		a := toks[i]
 		if !strings.HasPrefix(a, "-") || len(a) == 1 {
-			r.coord, r.pinned = ociCoordinate(a)
+			// R1 on the image token too: a misparsed KEY=secret never reaches pkg.
+			r.coord, r.pinned = ociCoordinate(redactArgs([]string{a})[0])
 			r.args = toks[i+1:]
 			return r
 		}
@@ -297,18 +299,26 @@ func resolveDocker(toks []string, c Context) resolved {
 				continue
 			}
 		} else {
-			if letters := a[1:]; !strings.ContainsFunc(letters, func(l rune) bool { return !dockerBool("-" + string(l)) }) {
-				for _, l := range letters {
-					if !dockerNeutral("-" + string(l)) {
-						r.opts = append(r.opts, "-"+string(l))
-					}
+			// Combined short flags as pflag reads them: leading booleans, then at most
+			// one value flag whose value is the rest of the token or the next token.
+			letters := a[1:]
+			for letters != "" {
+				l, size := utf8.DecodeRuneInString(letters)
+				if !dockerBool("-" + string(l)) {
+					break
 				}
+				if !dockerNeutral("-" + string(l)) {
+					r.opts = append(r.opts, "-"+string(l))
+				}
+				letters = letters[size:]
+			}
+			if letters == "" {
 				i++
 				continue
 			}
-			_, size := utf8.DecodeRuneInString(a[1:])
-			flag = a[:1+size]
-			v := a[1+size:]
+			_, size := utf8.DecodeRuneInString(letters)
+			flag = "-" + letters[:size]
+			v := letters[size:]
 			if v == "" {
 				v = next()
 			}

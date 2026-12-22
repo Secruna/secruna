@@ -113,10 +113,11 @@ func pypiCoordinate(spec string) (string, *bool) {
 	case strings.HasPrefix(rest, "@"):
 		ver := rest[1:]
 		return base + "@" + ver, boolPtr(ver != "latest" && pyVersionRe.MatchString(ver))
-	// Unlike the reference, reject wildcards for arbitrary equality too (§8.2).
-	case strings.HasPrefix(rest, "===") && !strings.ContainsAny(rest, ",*"):
+	// Unlike the reference, the operand of == and === must be a version: no wildcard, comma,
+	// empty operand or "latest" is pinned (§8.2).
+	case strings.HasPrefix(rest, "===") && pyVersionRe.MatchString(rest[3:]):
 		return base + "@" + rest[3:], boolPtr(true)
-	case strings.HasPrefix(rest, "==") && !strings.ContainsAny(rest, ",*"):
+	case strings.HasPrefix(rest, "==") && pyVersionRe.MatchString(rest[2:]):
 		return base + "@" + rest[2:], boolPtr(true)
 	}
 	return base + "@" + rest, boolPtr(false)
