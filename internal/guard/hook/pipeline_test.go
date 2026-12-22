@@ -311,6 +311,51 @@ func TestPipelineConcurrentDuplicate(t *testing.T) {
 	}
 }
 
+// A duplicate delivery that took its stamp before the first delivery wrote its record, and
+// then waited for the per-call lock, still sees that record: the age is measured after the
+// lock is held. Measured from the stamp, the record would lie in the future, the second
+// delivery would be evaluated again and the call would be logged twice.
+func TestPipelineDuplicateStampedBeforeRecord(t *testing.T) {
+	home := pipelineHome(t)
+	raw := `{"session_id":"acme","cwd":"/tmp","tool_name":"Bash","tool_input":{"command":"git push origin main"},"tool_use_id":"call-waited"}`
+	created := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	ids := 0
+	newID := func() string { ids++; return fmt.Sprintf("evt_%026d", ids) }
+	env := func(key string) string {
+		if key == "SECRUNA_UNATTENDED" {
+			return "1"
+		}
+		return ""
+	}
+	inv := Invocation{Client: "claude-code", Event: "PreToolUse", Home: home}
+	first := runPipeline(t.Context(), inv, strings.NewReader(raw), pipelineInputs{env: env, version: "0.0.0-test", now: func() time.Time { return created }, newID: newID})
+	if recs := recordsOfType(pipelineRecords(t, home), "guard.decision"); len(recs) != 1 {
+		t.Fatalf("first delivery: %d decision records", len(recs))
+	}
+	// The clock reads one second before the record until the event log is open, which
+	// happens after the stamp and before the per-call lock; it then reads one second after.
+	opened := false
+	clock := func() time.Time {
+		if opened {
+			return created.Add(time.Second)
+		}
+		return created.Add(-time.Second)
+	}
+	second := runPipeline(t.Context(), inv, strings.NewReader(raw), pipelineInputs{
+		env: env, version: "0.0.0-test", now: clock, newID: newID,
+		opened: func(holdSource) { opened = true },
+	})
+	if !opened {
+		t.Fatal("the event log was never opened; the clock never moved past the record")
+	}
+	if first.code != second.code || first.stdout != second.stdout || first.stderr != second.stderr {
+		t.Fatalf("answers differ: first %+v second %+v", first, second)
+	}
+	if recs := recordsOfType(pipelineRecords(t, home), "guard.decision"); len(recs) != 1 {
+		t.Fatalf("the waiting duplicate was evaluated again: %d decision records", len(recs))
+	}
+}
+
 // Post and lifecycle events answer nothing and exit 0 whatever happens (§4 rule 1);
 // a failure on them is still recorded, so a lost outcome is not read as success.
 func TestPipelineSilentFailureRecorded(t *testing.T) {
