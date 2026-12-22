@@ -24,6 +24,7 @@ import (
 	"github.com/secruna/secruna/internal/guard/adapters/codex"
 	"github.com/secruna/secruna/internal/guard/adapters/cursor"
 	"github.com/secruna/secruna/internal/guard/compile"
+	"github.com/secruna/secruna/internal/guard/compile/runtimecache"
 	"github.com/secruna/secruna/internal/guard/selfprotect"
 	"github.com/secruna/secruna/internal/guard/state"
 	"github.com/secruna/secruna/internal/platform/tty"
@@ -50,7 +51,7 @@ func explainBuiltin(dev explainDevice) (*policy.Document, []string, error) {
 const maxExplainArgs = 64 << 10
 
 // explainDevice is what guard explain reads from the device. Control holds the organisation and
-// team documents of a Control bundle; this build has none on the device, tests supply them.
+// team documents of a Control bundle; when nil, the verified held bundle under Home is read.
 type explainDevice struct {
 	Home, UserHome, Cwd, SystemPath, OS, Version string
 	Now                                          func() time.Time
@@ -284,7 +285,17 @@ func explainPolicy(ctx context.Context, o guardExplainOptions, dev explainDevice
 	if err != nil {
 		return nil, err
 	}
-	inputs := append([]policy.Input{}, dev.Control...)
+	control, merge, bundleVersion := dev.Control, policy.MergeOptions{RepoTrusted: true}, 0
+	if control == nil {
+		held, err := explainHeld(ctx, dev)
+		if err != nil {
+			return nil, refuse("the held Control bundle cannot be verified; the hook would fail closed (policy_invalid). Run secruna sync.")
+		}
+		if held != nil {
+			control, merge.StageMode, bundleVersion = held.Docs, held.Mode, held.Version
+		}
+	}
+	inputs := append([]policy.Input{}, control...)
 	files := []struct {
 		path, name string
 		layer      policy.Layer
@@ -331,14 +342,14 @@ func explainPolicy(ctx context.Context, o guardExplainOptions, dev explainDevice
 		sources = append(sources, policy.Source{Doc: doc, Team: in.Team})
 		digests[in.File] = policy.Digest(in.Data)
 	}
-	e := policy.Merge(sources, policy.MergeOptions{RepoTrusted: true})
+	e := policy.Merge(sources, merge)
 	for _, d := range policy.Check(e, policy.ValidateOptions{Today: at.UTC().Format("2006-01-02")}) {
 		if strings.HasPrefix(d.Code, "POL-E") {
 			return nil, invalid
 		}
 	}
 	compiled, err := policy.Compile(e, policy.CompileOptions{
-		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: digests,
+		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: digests, BundleVersion: bundleVersion,
 		CompiledAt: at.UTC().Format("2006-01-02T15:04:05Z"), SecrunaVersion: dev.Version,
 	})
 	switch {
@@ -348,6 +359,21 @@ func explainPolicy(ctx context.Context, o guardExplainOptions, dev explainDevice
 		return nil, refuse("no policy is installed; the hook would fail closed (policy_missing). Run secruna guard init.")
 	}
 	return compiled, nil
+}
+
+// explainHeld is the stage of the held Control bundle that secruna sync hands to the hook: the
+// retained bundle and membership verified against the pinned keys, read only. nil without a held
+// bundle; an error when a bundle is held but cannot be read or verified, where the hook has no
+// policy (runtimecache ErrPolicyInvalid).
+func explainHeld(ctx context.Context, dev explainDevice) (*runtimecache.Held, error) {
+	if _, err := os.Lstat(filepath.Join(dev.Home, "control", "bundle.dsse.json")); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	held, err := runtimeHeld(ctx, dev.Home, dev.Version)
+	if err == nil && held == nil {
+		err = errors.New("the held bundle has no stage for this device")
+	}
+	return held, err
 }
 
 // explainPayload is the hook payload the client would send for the action: its event and its

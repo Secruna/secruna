@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/controlclient"
 	"github.com/secruna/secruna/internal/guard/state"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/schema"
@@ -656,5 +657,69 @@ func TestExplainOrdinaryProjectPath(t *testing.T) {
 				t.Errorf("cwd %q, root %q, rule %q; want %q and org/installs-ask", a.CWD, a.Repo.Root, d.RuleID, f.repo)
 			}
 		})
+	}
+}
+
+// heldExplainFixture is a device enrolled with the shared conformance organisation that holds
+// the signed bundle vector bundleID and the membership in the team payments; no organisation
+// document is injected, so guard explain reads the held bundle as the hook does.
+func heldExplainFixture(t *testing.T, bundleID string) explainFixture {
+	t.Helper()
+	keys, envelopes := syncVectorEnvelopes(t)
+	f := newExplainFixture(t, baselineTemplate(t))
+	f.dev.Version = "0.1.0"
+	dev := loginDeviceFixture(t)
+	dev.Keyset, dev.OrgID, dev.DeviceID = keys, "org_01jcz8p4m2n6q8r0s2t4v6w8x0", "dev_01jd3m9x7k2q4w8e6r5t1y0v9z"
+	if err := controlclient.SaveDevice(t.Context(), f.dev.Home, dev); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{"bundle.dsse.json": envelopes[bundleID], "membership.dsse.json": envelopes["BV-04"]} {
+		if len(data) == 0 {
+			t.Fatal("missing vector")
+		}
+		if err := os.WriteFile(filepath.Join(f.dev.Home, "control", name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f
+}
+
+// TestExplainHeldBundle: on an enrolled device that holds a verified bundle, guard explain
+// evaluates a shell action with the organisation and team layers of the device's stage, in
+// text and JSON, the JSON is valid against the action and decision schemas, the organisation
+// rule decides git push to main, and no file under the Guard home changes.
+func TestExplainHeldBundle(t *testing.T) {
+	f := heldExplainFixture(t, "BV-01")
+	before := tree(t, f.dev.Home)
+	for _, line := range []string{"brew install jq", "git push origin main", "echo x"} {
+		// One client keeps the race run short; the held layers are the same for every client.
+		code, text, stderr := explain(t, f, "--shell", line, "--client", "claude-code")
+		if code != ExitOK || text == "" {
+			t.Fatalf("%s: text: exit %d, stderr %q", line, code, stderr)
+		}
+		code, stdout, stderr := explain(t, f, "--shell", line, "--client", "claude-code", "--format", "json")
+		var doc struct{ Action, Decision json.RawMessage }
+		if code != ExitOK || json.Unmarshal([]byte(stdout), &doc) != nil {
+			t.Fatalf("%s: json: exit %d, stderr %q", line, code, stderr)
+		}
+		var d schema.Decision
+		if schema.Validate("action-v1", doc.Action) != nil || schema.Validate("decision-v1", doc.Decision) != nil || json.Unmarshal(doc.Decision, &d) != nil {
+			t.Fatalf("%s: not valid against the schemas:\n%s", line, stdout)
+		}
+		if line == "git push origin main" && (d.RuleID != "org/push-protected-branch" || !strings.Contains(text, "org/push-protected-branch")) {
+			t.Errorf("%s: decided by %q, want org/push-protected-branch\n%s", line, d.RuleID, text)
+		}
+	}
+	if diff := cmp.Diff(before, tree(t, f.dev.Home)); diff != "" {
+		t.Errorf("the Guard home changed (-before +after):\n%s", diff)
+	}
+}
+
+// TestExplainHeldBundleUnverified: a held bundle that does not verify against the pinned keys is
+// a refusal, as the hook has no policy then; the local layers alone do not decide.
+func TestExplainHeldBundleUnverified(t *testing.T) {
+	code, stdout, stderr := explain(t, heldExplainFixture(t, "BV-13"), "--shell", "echo x")
+	if code != ExitUsage || stdout != "" || !strings.Contains(stderr, "policy_invalid") {
+		t.Errorf("exit %d, stdout %q, stderr %q; want exit 2 and policy_invalid on stderr", code, stdout, stderr)
 	}
 }
