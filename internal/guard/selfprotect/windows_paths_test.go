@@ -34,7 +34,13 @@ func winHost() selfprotect.Host {
 // winDecide evaluates a Read of path sent by client on the Windows machine.
 func winDecide(t *testing.T, p *compile.EffectivePolicy, client, path string) schema.Decision {
 	t.Helper()
-	doc := map[string]any{"cwd": winRepo, "tool_name": "Read", "tool_input": map[string]string{"file_path": path}, "tool_use_id": "u"}
+	return winDecideTool(t, p, client, "Read", map[string]string{"file_path": path})
+}
+
+// winDecideTool evaluates a call of tool with input sent by client on the Windows machine.
+func winDecideTool(t *testing.T, p *compile.EffectivePolicy, client, tool string, input map[string]string) schema.Decision {
+	t.Helper()
+	doc := map[string]any{"cwd": winRepo, "tool_name": tool, "tool_input": input, "tool_use_id": "u"}
 	env := action.Env{OS: "windows", Home: winHome, Mode: "interactive", ModeSource: "default", Time: &schema.ActionTime{Local: "2026-11-28T10:00:00", Weekday: "sat"}}
 	var a action.Action
 	var err error
@@ -122,5 +128,31 @@ func TestWindowsCredentialPathBlocked(t *testing.T) {
 	}
 	if d := winDecide(t, p, claudecode.Client, winRepo+`\README.md`); d.Decision == "blocked" {
 		t.Errorf("a workspace file was blocked by %q", d.RuleID)
+	}
+}
+
+// TestWindowsKeyFileShellReadBlocked (guard-runtime §16, §14.2, SEC-35): a Bash read of the device key
+// below the Windows Guard home is blocked whether the command names it with forward slashes, the form a
+// POSIX shell keeps, in any letter case, or as a quoted backslash path. Every form is decided by
+// builtin/guard-files-read-state: cat and head are on the read-only list, so the operand pass exempts them
+// from builtin/guard-state and the quoted backslash form is blocked through the path reference it adds.
+func TestWindowsKeyFileShellReadBlocked(t *testing.T) {
+	t.Parallel()
+	p, err := compile.Effective(compile.EffectiveInputs{Host: winHost(), Docs: []policy.Input{user(enforcePolicy)}, Today: "2026-11-28", Options: compileOptions()})
+	if err != nil {
+		t.Fatalf("Effective: %v", err)
+	}
+	for _, c := range []struct{ command, rule string }{
+		{"cat C:/Users/me/.secruna/control/device.key", "builtin/guard-files-read-state"},
+		{"head -c 200 c:/users/ME/.Secruna/Control/device.key", "builtin/guard-files-read-state"},
+		{"cat C:/Users/me/src/acme-app/../../.secruna/control/device.key", "builtin/guard-files-read-state"},
+		{`cat 'C:\Users\me\.secruna\control\device.key'`, "builtin/guard-files-read-state"},
+	} {
+		t.Run(c.command, func(t *testing.T) { // not parallel: Bind sets the scopes of p
+			d := winDecideTool(t, p, claudecode.Client, "Bash", map[string]string{"command": c.command})
+			if d.Decision != "blocked" || d.RuleID != c.rule || !d.Enforced {
+				t.Errorf("decision %s by %q (enforced %v), want blocked by %s", d.Decision, d.RuleID, d.Enforced, c.rule)
+			}
+		})
 	}
 }
