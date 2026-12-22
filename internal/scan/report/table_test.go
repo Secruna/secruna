@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -136,8 +137,12 @@ func TestTableEmpty(t *testing.T) {
 // the built binary. Explicit table output selects the terminal renderer while
 // stdout is captured by a pipe; the CLI requires paths inside Git work trees.
 func TestTableEmptyCLI(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "secruna")
-	build := exec.CommandContext(t.Context(), "../../../tools/go", "build", "-o", bin, "github.com/secruna/secruna/cmd/secruna")
+	// tools/go is a POSIX shell script; on Windows the toolchain of go.mod is on PATH.
+	bin, goTool := filepath.Join(t.TempDir(), "secruna"), "../../../tools/go"
+	if runtime.GOOS == "windows" {
+		bin, goTool = bin+".exe", "go"
+	}
+	build := exec.CommandContext(t.Context(), goTool, "build", "-o", bin, "github.com/secruna/secruna/cmd/secruna")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build secruna: %v\n%s", err, out)
 	}
@@ -157,7 +162,8 @@ func TestTableEmptyCLI(t *testing.T) {
 	cmd := exec.CommandContext(t.Context(), bin, "scan", ".", "--scope", "repo",
 		"--output", "table", "--no-color", "--deterministic", "--today", "2026-11-27")
 	cmd.Dir = dir
-	cmd.Env = []string{"HOME=" + filepath.Join(t.TempDir(), "home"), "PATH=/usr/bin:/bin"}
+	home := filepath.Join(t.TempDir(), "home")
+	cmd.Env = []string{"HOME=" + home, "USERPROFILE=" + home, "PATH=/usr/bin:/bin"}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
