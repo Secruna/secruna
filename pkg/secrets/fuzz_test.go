@@ -4,6 +4,7 @@
 package secrets
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -48,19 +49,56 @@ func FuzzDetectRedact(f *testing.F) {
 			return
 		}
 		if err := checkSpans(len(value), Detect(value, key)); err != nil {
-			t.Fatalf("Detect with a key name: %v", err)
+			t.Fatal(fuzzFailure("Detect with a key name", err, value, key))
 		}
 		spans := redactSpans(value)
 		if err := checkRedaction(value, spans, Default().Redact(value, FormLog), FormLog); err != nil {
-			t.Fatalf("Redact: %v", err)
+			t.Fatal(fuzzFailure("Redact", err, value, key))
 		}
 		if err := checkCovered(Detect(value, ""), spans); err != nil {
-			t.Fatalf("Redact: %v", err)
+			t.Fatal(fuzzFailure("Redact", err, value, key))
 		}
 		if err := checkKeyedRedaction(value, key, Detect(value, key), logRedact); err != nil {
-			t.Fatalf("keyed redaction: %v", err)
+			t.Fatal(fuzzFailure("keyed redaction", err, value, key))
 		}
 	})
+}
+
+// fuzzFailure returns the failure message of FuzzDetectRedact: the check and
+// its error, then the key name and the value in %q form, the spans (pattern
+// id and byte offsets) that Detect reports with and without the key name and
+// that Redact replaces, for the value and for the keyed form, and the log-form
+// redaction of both. Fuzz inputs are synthetic, so the message may carry them;
+// it lets a CI failure be diagnosed from the log alone, without the corpus
+// file the fuzzer writes on the CI machine.
+func fuzzFailure(check string, err error, value, key string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s: %v\n", check, err)
+	fmt.Fprintf(&b, "  key name: %q\n  value:    %q\n", key, value)
+	fmt.Fprintf(&b, "  Detect(value, key): %s\n", formatSpans(Detect(value, key)))
+	fmt.Fprintf(&b, "  Detect(value, \"\"):  %s\n", formatSpans(Detect(value, "")))
+	fmt.Fprintf(&b, "  Redact spans of value: %s\n", formatSpans(redactSpans(value)))
+	fmt.Fprintf(&b, "  Redact(value): %q", logRedact(value))
+	if key != "" {
+		text := key + "=" + value
+		fmt.Fprintf(&b, "\n  keyed form: %q (value starts at offset %d)\n", text, len(key)+1)
+		fmt.Fprintf(&b, "  Detect(keyed form, \"\"): %s\n", formatSpans(Detect(text, "")))
+		fmt.Fprintf(&b, "  Redact spans of keyed form: %s\n", formatSpans(redactSpans(text)))
+		fmt.Fprintf(&b, "  Redact(keyed form): %q", logRedact(text))
+	}
+	return b.String()
+}
+
+// formatSpans returns ms as "pattern[start,end)" items, or "none".
+func formatSpans(ms []Match) string {
+	if len(ms) == 0 {
+		return "none"
+	}
+	parts := make([]string, len(ms))
+	for i, m := range ms {
+		parts[i] = fmt.Sprintf("%s[%d,%d)", m.Pattern, m.Start, m.End)
+	}
+	return strings.Join(parts, " ")
 }
 
 // checkCovered returns an error unless every span of detected lies inside a
@@ -69,7 +107,7 @@ func FuzzDetectRedact(f *testing.F) {
 func checkCovered(detected, redacted []Match) error {
 	for i, d := range detected {
 		if !slices.ContainsFunc(redacted, func(r Match) bool { return r.Start <= d.Start && d.End <= r.End }) {
-			return fmt.Errorf("detected span %d (%s) is not replaced", i, d.Pattern)
+			return fmt.Errorf("detected span %d %s[%d,%d) is not replaced", i, d.Pattern, d.Start, d.End)
 		}
 	}
 	return nil
@@ -140,7 +178,7 @@ func checkKeyedRedaction(value, key string, keyed []Match, redact func(string) s
 	}
 	for i, m := range keyed {
 		if !covered(whole, m.Start+len(prefix), m.End+len(prefix)) {
-			return fmt.Errorf("match %d (%s): a span detected with the key name survives the keyed redaction", i, m.Pattern)
+			return fmt.Errorf("match %d %s[%d,%d) of the value: a span detected with the key name survives the keyed redaction", i, m.Pattern, m.Start, m.End)
 		}
 	}
 	return nil
@@ -275,5 +313,36 @@ func TestFuzzPropertyNegativeControl(t *testing.T) {
 		if checkSpans(len(in), bad) == nil {
 			t.Errorf("%s: checkSpans did not catch it", name)
 		}
+	}
+}
+
+// TestFuzzFailureMessage checks that a FuzzDetectRedact failure message names
+// the key name and the value in %q form, and the pattern id and byte offsets
+// of every span detected with the key name, both in the value and in the
+// keyed form, so that a CI failure can be diagnosed from the log alone.
+func TestFuzzFailureMessage(t *testing.T) {
+	t.Parallel()
+
+	c := keyNameCases()[0]
+	value := "\t" + c.value
+	keyed := Detect(value, c.key)
+	if len(keyed) == 0 {
+		t.Fatal("Detect found no span in the control input")
+	}
+	msg := fuzzFailure("keyed redaction", errors.New("injected"), value, c.key)
+	off := len(c.key) + 1
+	want := []string{"keyed redaction: injected", fmt.Sprintf("%q", c.key), fmt.Sprintf("%q", value), fmt.Sprintf("%q", c.key+"="+value)}
+	for _, m := range keyed {
+		want = append(want,
+			fmt.Sprintf("%s[%d,%d)", m.Pattern, m.Start, m.End),
+			fmt.Sprintf("%s[%d,%d)", m.Pattern, m.Start+off, m.End+off))
+	}
+	for _, w := range want {
+		if !strings.Contains(msg, w) {
+			t.Errorf("the failure message lacks %q:\n%s", w, msg)
+		}
+	}
+	if got := formatSpans(nil); got != "none" {
+		t.Errorf("formatSpans(nil) = %q, want %q", got, "none")
 	}
 }
