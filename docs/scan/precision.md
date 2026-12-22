@@ -6,16 +6,11 @@ rule families of Scan v0.2 have fixture results only and ship with confidence `l
 
 ## CI systems in the next review
 
-The plan for the next review adds the four CI systems to the list of reviewed repositories, with a target of ten public repositories per system. <!-- claim: CLM-scan-precision-ci-plan -->
-
-| System | A selected repository contains | Rules reviewed | Target |
-|---|---|---|---|
-| GitLab CI | `.gitlab-ci.yml` with a job that runs an agent CLI | SCN-621 to SCN-628 | 10 repositories |
-| Azure Pipelines | `azure-pipelines.yml` or a file under `.azure-pipelines/` with a job that runs an agent CLI | SCN-631 to SCN-639 | 10 repositories |
-| Bitbucket Pipelines | `bitbucket-pipelines.yml` with a step that runs an agent CLI | SCN-642 to SCN-648 | 10 repositories |
-| CircleCI | `.circleci/config.yml` with a job that runs an agent CLI | SCN-652 to SCN-658 | 10 repositories |
-
-The ranges include the unused ids SCN-623, SCN-633, SCN-643 and SCN-653, which have no rule.
-What each family checks per system is in [CI recipes](../ci/README.md#rule-families-per-system). The rules cannot
-produce real-world findings until the scan engine reads these pipeline files, so the review needs either that
-engine change or a run of the rules through the rule-test harness over the selected repositories.
+The list of public repositories for the next review is
+[`testdata/corpus/precision/repos.yaml`](../../testdata/corpus/precision/repos.yaml). For each of GitLab CI, Azure
+Pipelines, Bitbucket Pipelines and CircleCI it records the files a selected repository contains, the rules reviewed and
+the number of repositories sought; no repository has been selected yet, so the real-world precision of these rule
+families is not assessed. What each family checks per system is in
+[CI recipes](../ci/README.md#rule-families-per-system). The rules cannot produce real-world findings until the scan
+engine reads these pipeline files, so the review needs either that engine change or a run of the rules through the
+rule-test harness over the selected repositories.
