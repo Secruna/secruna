@@ -16,8 +16,10 @@ import (
 	"strings"
 )
 
-// ErrCompiled is wrapped by every error of Compile, Encode, Decode, Bind and PolicyHash. The
-// error text never holds a value of a policy or of a file.
+// ErrCompiled is wrapped by every error of Compile, Encode, Decode, CheckHash, Bind and Hash.
+// The error text names what failed and not its value: the texts of this file hold no value of
+// a policy or of a file, and Bind wraps the errors of NewPolicy, which do not repeat the glob,
+// zone or entry that failed (TestBindErrorHoldsNoValue).
 var ErrCompiled = errors.New("policy: no compiled policy")
 
 const (
@@ -468,10 +470,16 @@ func (c *Compiled) Encode() ([]byte, error) {
 	return append(out, '\n'), nil
 }
 
-// Decode reads an encoded compiled policy. It refuses whatever is not one document of this
-// schema with known members, layers, modes and decisions (fail closed), and it computes the
-// derived members again. The result evaluates after Bind. Whether the file belongs to the
-// policy of the device (policy_hash, inputs_digest) is decided by the cache, not here.
+// Decode reads an encoded compiled policy. It refuses (fail closed) whatever is not one
+// document of this schema with known members; layers that are known, in order (the user
+// document and the user exceptions file are two layers of one qualifier); rule ids used
+// once; known modes, decision words (rules, exceptions, defaults, registry) and layers
+// (relaxable_by, classify, registry). It computes the derived members again. The
+// result evaluates after Bind. The file holds no engine numbers (C.6), so policy_hash is
+// checked by CheckHash with those of the binary. Decode does not prove that the file was
+// written from the documents its layers name: a writer of the file can change a rule, its
+// mode and the hash input together. That integrity, and whether the file belongs to the
+// policy of the device (inputs_digest), is decided by the cache (G1B).
 func Decode(data []byte) (*Compiled, error) {
 	c := &Compiled{}
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -501,13 +509,13 @@ func Decode(data []byte) (*Compiled, error) {
 		e.Classify = append(e.Classify, LayerClassify(x))
 	}
 
+	if err := c.checkFile(); err != nil {
+		return nil, err
+	}
+
 	digests := make([]string, len(c.Layers))
 
 	for i, l := range c.Layers {
-		if rank(l.Layer) < 0 || !validMode(l.Mode) {
-			return nil, notCompiled("a layer is not known")
-		}
-
 		doc := &Document{Layer: l.Layer}
 		if l.Zone != "" {
 			doc.Time = &Time{Zone: l.Zone}
@@ -574,6 +582,76 @@ func Decode(data []byte) (*Compiled, error) {
 	c.effective = e
 
 	return c, nil
+}
+
+// checkFile checks the members of a file that Decode does not compute again.
+func (c *Compiled) checkFile() error {
+	ids := map[string]bool{}
+
+	for _, l := range c.Layers {
+		if rank(l.Layer) < 0 || !validMode(l.Mode) {
+			return notCompiled("a layer is not known")
+		}
+
+		for _, r := range l.Rules {
+			if ids[r.ID] || slices.ContainsFunc(r.RelaxableBy, func(by Layer) bool { return rank(by) < 1 }) {
+				return notCompiled("a rule id is used twice or a rule is relaxable by an unknown layer")
+			}
+
+			ids[r.ID] = true
+		}
+	}
+
+	if slices.ContainsFunc(c.Classify, func(x compiledClassify) bool { return rank(x.Layer) < 1 }) {
+		return notCompiled("a classify entry has an unknown layer")
+	}
+
+	for _, servers := range c.MCP {
+		for _, s := range servers {
+			for _, v := range s.Values {
+				if rank(v.Layer) < 0 {
+					return notCompiled("a registry entry has an unknown layer")
+				}
+			}
+		}
+	}
+
+	for _, list := range [][]map[string]Decision{c.Defaults, c.UnattendedDefaults} {
+		for _, table := range list {
+			for _, d := range table {
+				if _, err := (CompiledThen{Decision: d}).then(); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+// CheckHash reports whether policy_hash is Hash of the engine numbers of the binary and the
+// layers of the policy (their layer, qualifier, digest and mode). A file compiled with other
+// binary data, or one whose hash or hash input was changed alone, fails it. A caller that
+// refuses such a file never writes into a record (FR-3.8) a policy_hash that the layers of
+// the file and the binary do not give. The cache of G1B does not call it yet.
+func (c *Compiled) CheckHash(engine Engine) error {
+	if c == nil {
+		return notCompiled("no compiled policy")
+	}
+
+	var hashed []HashLayer
+
+	for _, l := range c.Layers {
+		if l.Layer != LayerBuiltin { // the built-in rules are covered by their engine number
+			hashed = append(hashed, l.HashLayer)
+		}
+	}
+
+	if hash, err := Hash(engine, hashed); err != nil || hash != c.PolicyHash {
+		return notCompiled("policy_hash is not the hash of the engine and the layers")
+	}
+
+	return nil
 }
 
 // Bind compiles the matchers of a compiled policy for a device (NewPolicy) and builds the

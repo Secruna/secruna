@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -129,8 +130,10 @@ func direct(t *testing.T, e *Effective, c *Compiled) *Policy {
 	return p
 }
 
-// exampleStacks are the thirteen example documents, each in its layer; a document of a
-// lower layer lies on the organisation policy of example 2, which its relaxations name.
+// exampleStacks are the example documents, each in its layer; a document of a lower layer
+// lies on the organisation policy of example 2, which its relaxations name. The example set of
+// policy-language.md (A.14, schema and examples) is thirteen documents, 01 to 11 with 08a to
+// 08c, and every one of them is compared.
 func exampleStacks(t *testing.T) map[string]*Effective {
 	t.Helper()
 
@@ -157,7 +160,7 @@ func exampleStacks(t *testing.T) map[string]*Effective {
 
 	files := glob(t, examplesDir+"/*.yaml")
 	if len(files) != 13 {
-		t.Fatalf("found %d example policies, want 13", len(files))
+		t.Fatalf("found %d example policies, want the 13 of policy-language.md A.14", len(files))
 	}
 
 	base := examplesDir + "/02-org-approvers.yaml"
@@ -188,6 +191,18 @@ func roundTripSubjects(t *testing.T) []Subject {
 	list := append(benchSubjects(), pushMain(), readKey(),
 		command("publish", "npm", "publish", "--dry-run"), command("publish", "./ops/migrate", "--env", "staging"),
 		command("publish", "git", "push", "--force", "origin", "main"), command("read", "git", "status"))
+
+	// Examples 8c and 9: a read of the example env file, a deployment and a notebook.
+	envExample := Subject{Now: nov23(), Action: &action.Action{
+		Kind: "file_read", Client: "claude-code", NativeTool: "Read", Session: schema.Session{Mode: "interactive"},
+		Paths: []schema.PathRef{ref("/home/alice/proj/.env.example", "read", true)}, Fingerprint: pushPrint,
+	}}
+	notebook := envExample
+	notebook.Action = &action.Action{
+		Kind: "file_write", Client: "claude-code", NativeTool: "Write", Session: schema.Session{Mode: "interactive"},
+		Paths: []schema.PathRef{ref("/home/alice/proj/analysis/x.ipynb", "write", true)}, Fingerprint: pushPrint,
+	}
+	list = append(list, envExample, notebook, command("publish", "./ops/deploy", "--env", "staging"))
 
 	// Examples 1 and 4: an install command and two queries of the development database.
 	install := shell("brew install jq", "local", []string{"install"}, schema.Segment{Program: "brew", Subcommand: "install", Class: "local", Tags: []string{"install"}})
@@ -234,7 +249,7 @@ func TestDecodedPolicyDecidesTheSame(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c := decoded(t, e)
 			p := direct(t, e, c)
-			byRule := 0
+			var decided []schema.Decision
 
 			for i, s := range subjects {
 				want := record(t, Evaluate(s, p))
@@ -246,16 +261,64 @@ func TestDecodedPolicyDecidesTheSame(t *testing.T) {
 					t.Fatalf("subject %d: record of the decoded policy without the index:\n%s\nwant:\n%s", i, got, want)
 				}
 
-				if !bytes.Contains(want, []byte(`"matched_rules":[]`)) {
-					byRule++
+				var d schema.Decision
+				if err := json.Unmarshal(want, &d); err != nil {
+					t.Fatal(err)
 				}
+
+				decided = append(decided, d)
 			}
 
-			if byRule == 0 && len(e.Layers[0].Doc.Rules) > 0 {
-				t.Errorf("no subject matched a rule of %s: the comparison proves nothing", name)
+			for _, gap := range unexercised(e, decided) {
+				t.Errorf("%s: the comparison proves nothing for it", gap)
 			}
 		})
 	}
+}
+
+// unexercised names every part of the policy that no record shows, so that a Decode that
+// drops it would still give equal records: a layer with rules none of which matched, a list of
+// unattended rules none of which matched, and a layer with exceptions none of which met a
+// subject (an exception is in matched_rules, also when rejected or observed, or exception_id).
+func unexercised(e *Effective, records []schema.Decision) []string {
+	matched := map[string]bool{}
+
+	for _, d := range records {
+		matched[d.ExceptionID] = true
+		for _, m := range d.MatchedRules {
+			matched[m.RuleID] = true
+		}
+	}
+
+	seen := func(ids []string) bool { return slices.ContainsFunc(ids, func(id string) bool { return matched[id] }) }
+
+	var out []string
+
+	for _, l := range e.Layers {
+		lists := ruleLists(l.Doc)
+
+		for n, list := range lists {
+			ids := make([]string, 0, len(list))
+			for _, r := range list {
+				ids = append(ids, l.Qualifier+r.ID)
+			}
+
+			if len(ids) > 0 && !seen(ids) {
+				out = append(out, fmt.Sprintf("no subject matched a rule of list %d of layer %s", n, l.Qualifier))
+			}
+		}
+
+		ids := make([]string, 0, 2*len(l.Doc.Exceptions))
+		for _, x := range l.Doc.Exceptions {
+			ids = append(ids, l.Qualifier+x.ID, x.ID)
+		}
+
+		if len(ids) > 0 && !seen(ids) {
+			out = append(out, "no subject met an exception of layer "+l.Qualifier)
+		}
+	}
+
+	return out
 }
 
 // TestEncodeIsStable: equal inputs give equal bytes (NFR-0.10): the order of the sources
@@ -456,6 +519,98 @@ func TestDecodeRefuses(t *testing.T) {
 	equal(t, "Bind of an empty policy", errors.Is((&Compiled{}).Bind(testDevice(t)), ErrCompiled), true)
 	equal(t, "bound", brief(decoded(t, merged(t, org(rules(rule("r", "{kind: shell, program: git}", "auto"))))).Evaluate(pushMain())),
 		"auto by org/r, enforced true, mode enforce")
+}
+
+// TestDecodeChecksTheFile: the members that Decode cannot compute again are checked. A default
+// with another decision word, a relaxable_by that is not a layer, a rule id used twice (also
+// by a layer listed with its rules twice) and a classify or registry entry of an unknown layer
+// are refused (fail closed). Two layers of one qualifier are allowed: the user document and
+// the user exceptions file (C.6). policy_hash is checked by CheckHash (TestCheckHash).
+func TestDecodeChecksTheFile(t *testing.T) {
+	e := merged(t,
+		team("payments", rules(rule("push-asks", "{kind: shell, program: git}", "ask"))),
+		org(rules(rule("no-push", "{kind: shell, program: git, subcommand: push}", "blocked", "relaxable_by: [team]"),
+			rule("fetch-asks", "{kind: net_fetch}", "ask"))))
+	if _, err := Decode(encoded(t, compileOf(t, e))); err != nil {
+		t.Fatalf("Decode of the unchanged file: %v", err)
+	}
+
+	twoUser := merged(t, user(rules(rule("mine", "{kind: net_fetch}", "ask"))),
+		user(enforce+`exceptions:
+  - {id: exc-0000dddd, relaxes: fetch-asks, when: {kind: net_fetch}, then: ask, reason: "Local.", granted_at: "2026-11-20", expires: "2026-12-10"}
+`), org(rules(rule("fetch-asks", "{kind: net_fetch}", "ask"))))
+	if c, err := Decode(encoded(t, compileOf(t, twoUser))); err != nil || len(c.Layers) != 3 {
+		t.Fatalf("Decode of a user document and a user exceptions file: %v", err)
+	}
+
+	for name, change := range map[string]func(c *Compiled){
+		"a layer with its rules twice": func(c *Compiled) { c.Layers = append(c.Layers, c.Layers[len(c.Layers)-1]) },
+		"a rule id twice":              func(c *Compiled) { c.Layers[0].Rules[1].ID = c.Layers[0].Rules[0].ID },
+		"unknown default decision":     func(c *Compiled) { c.Defaults[0]["publish"] = "maybe" },
+		"unknown unattended default":   func(c *Compiled) { c.UnattendedDefaults[ranks]["publish"] = "" },
+		"relaxable_by not a layer":     func(c *Compiled) { c.Layers[0].Rules[0].RelaxableBy = []Layer{"admin"} },
+		"classify layer not a layer": func(c *Compiled) {
+			c.Classify = []compiledClassify{{"admin", ClassifyEntry{Program: OneOrMore{"git"}, Subcommand: OneOrMore{}, ArgsMatch: []string{}, Class: "outbound", Tags: []string{}}}}
+		},
+		"registry layer not a layer": func(c *Compiled) {
+			c.MCP[0]["files"] = CompiledServer{Values: map[string]CompiledEntry{"default": {Then: CompiledThen{Decision: DecisionAsk}, Layer: "admin", Qualifier: "org"}}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := compileOf(t, e)
+			change(c)
+
+			if got, err := Decode(encoded(t, c)); got != nil || !errors.Is(err, ErrCompiled) {
+				t.Errorf("Decode accepted the file (error %v); want nil and ErrCompiled", err)
+			}
+		})
+	}
+}
+
+// TestCheckHash: policy_hash of a decoded file is Hash of the engine numbers of the binary and
+// the layers of the file. Another engine number, no engine, and a file whose hash, layer
+// digest, layer mode or qualifier was changed alone fail the check (FR-3.8, A.10 rule 4).
+func TestCheckHash(t *testing.T) {
+	e := merged(t, team("payments", rules(rule("push-asks", "{kind: shell, program: git}", "ask"))),
+		org(rules(rule("no-push", "{kind: shell, program: git, subcommand: push}", "blocked"))))
+	binary := Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}
+
+	decode := func(change func(c *Compiled)) *Compiled {
+		c := compileOf(t, e)
+		change(c)
+
+		got, err := Decode(encoded(t, c))
+		if err != nil {
+			t.Fatalf("Decode: %v", err)
+		}
+
+		return got
+	}
+
+	equal(t, "unchanged", decode(func(*Compiled) {}).CheckHash(binary), nil)
+
+	for name, engine := range map[string]Engine{"another classification table": {1, 2, 1}, "no engine": {}} {
+		if err := decode(func(*Compiled) {}).CheckHash(engine); !errors.Is(err, ErrCompiled) {
+			t.Errorf("%s: CheckHash = %v; want ErrCompiled", name, err)
+		}
+	}
+
+	for name, change := range map[string]func(c *Compiled){
+		"another policy_hash":  func(c *Compiled) { c.PolicyHash = Digest([]byte("another")) },
+		"another layer digest": func(c *Compiled) { c.Layers[1].SHA256 = Digest([]byte("another")) },
+		"another layer mode":   func(c *Compiled) { c.Layers[1].Mode = ModeObserve },
+		"another qualifier": func(c *Compiled) {
+			c.Layers[1].Qualifier = "team:docs"
+			c.Layers[1].Rules[0].ID = "team:docs/push-asks"
+		},
+	} {
+		if err := decode(change).CheckHash(binary); !errors.Is(err, ErrCompiled) {
+			t.Errorf("%s: CheckHash = %v; want ErrCompiled", name, err)
+		}
+	}
+
+	var none *Compiled
+	equal(t, "no policy", errors.Is(none.CheckHash(binary), ErrCompiled), true)
 }
 
 // TestDecodeRebuildsTheIndex: the index members of a file are not trusted. A file that
@@ -691,6 +846,52 @@ func TestDecodeKeepsAgentHintAndRelaxesLayer(t *testing.T) {
 
 	equal(t, "agent hints after Decode", hints, []string{"Open a pull request instead.", ""})
 	equal(t, "relaxes_layer after Decode", layers, []string{"org"})
+}
+
+// TestDecodedRecordsIgnoreTheDroppedMembers: the members that the compiled form leaves out
+// (tags and references of a rule, ticket and granted_by of an exception) are not in a
+// decision record, so a policy that sets them gives the record of the evaluation over every
+// rule after Decode, for a rule and an exception that decide and for one that is rejected.
+func TestDecodedRecordsIgnoreTheDroppedMembers(t *testing.T) {
+	e := merged(t,
+		user(enforce+`exceptions:
+  - {id: exc-0000bbbb, relaxes: push-asks, when: {kind: shell, program: git, subcommand: push}, then: auto,
+     reason: "Release rehearsal.", ticket: "REL-1", granted_by: "bob", granted_at: "2026-11-20", expires: "2026-12-10"}
+  - {id: exc-0000cccc, relaxes: no-force, when: {kind: shell, program: git, args_match: ["--force"]}, then: auto,
+     reason: "Rewrite history.", ticket: "REL-2", granted_by: "bob", granted_at: "2026-11-20", expires: "2026-12-10"}
+`),
+		org(rules(
+			rule("push-asks", "{kind: shell, program: git, subcommand: push}", "ask", "relaxable_by: [user]", "tags: [publish, git]",
+				`references: ["https://example.com/policy#push"]`),
+			rule("no-force", `{kind: shell, program: git, args_match: ["--force"]}`, "blocked", "final: true", "tags: [history]"))))
+	c := decoded(t, e)
+	p := compiledWith(t, e, c)
+
+	for _, s := range []Subject{pushMain(), command("publish", "git", "push", "--force"), command("read", "git", "status")} {
+		for _, s := range []Subject{s, in("unattended", s)} {
+			equal(t, "record", string(record(t, c.Evaluate(s))), string(record(t, Evaluate(s, p))))
+		}
+	}
+
+	equal(t, "push", brief(c.Evaluate(pushMain())), "auto by user/exc-0000bbbb, enforced true, mode enforce")
+	equal(t, "force push", brief(c.Evaluate(command("publish", "git", "push", "--force"))), "blocked by org/no-force, enforced true, mode enforce")
+}
+
+// TestBindErrorHoldsNoValue: the error of a policy that Bind cannot compile for the device
+// wraps ErrCompiled and does not repeat the value that failed (S2).
+func TestBindErrorHoldsNoValue(t *testing.T) {
+	c := compileOf(t, merged(t, org(rules(rule("r", "{kind: shell}", "blocked")))))
+	c.Scopes = map[string][]string{"broken": {"/marker-4711/["}}
+
+	got, err := Decode(encoded(t, c))
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+
+	err = got.Bind(testDevice(t))
+	if !errors.Is(err, ErrCompiled) || strings.Contains(err.Error(), "marker-4711") {
+		t.Errorf("Bind = %v; want ErrCompiled without the glob", err)
+	}
 }
 
 // compiledWith is the policy over every rule with the hash and bundle version of c.
