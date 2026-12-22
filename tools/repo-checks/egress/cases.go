@@ -4,11 +4,17 @@
 package egress
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/secruna/secruna/internal/scan/versions"
@@ -90,16 +96,24 @@ func cases(command string) ([]invocation, error) {
 	case "evidence":
 		return []invocation{{args: []string{"evidence"}, code: 2}}, nil
 	case "evidence verify":
-		// Usage level, then offline: the fixture directory is not an evidence
-		// pack (no manifest), so each run ends before a key set is chosen. With
-		// --fetch-keyset the pack is read first, so no request is made here; the
-		// one request of that flag is recorded through an injected transport by
-		// TestEvidenceVerifyEgress of internal/cli.
+		// Usage level and a directory that is not a pack, then the fixture's
+		// signed pack (signedPack) verified completely with each key-set choice
+		// that needs no network: the key set the reader got, with the kept
+		// anchor; the embedded set alone (exit 1); the embedded set trusted.
+		// Each runs behind the recording proxy (proxied) and must record none.
+		// --fetch-keyset ends at the directory that is not a pack, before its
+		// request: suite admits hosts only in the rows of feed update, login and
+		// logout. The one request of that flag is recorded by
+		// TestEvidenceVerifyBinaryProxy of internal/cli, which runs the real
+		// binary on a signed pack behind a recording proxy as this run does and
+		// requires exactly one CONNECT, to the host PRIVACY.md lists for it.
 		return []invocation{
 			{args: []string{"evidence", "verify"}, code: 2},
 			{args: []string{"evidence", "verify", "repo"}, code: 2, await: "the pack has no readable manifest.dsse.json"},
-			{args: []string{"evidence", "verify", "repo", "--trust-embedded-keys"}, code: 2, await: "the pack has no readable manifest.dsse.json"},
 			{args: []string{"evidence", "verify", "repo", "--fetch-keyset"}, code: 2, await: "the pack has no readable manifest.dsse.json"},
+			{args: []string{"evidence", "verify", "pack", "--keyset", "keyset.json", "--anchor", "pack/anchor.json"}, code: 0, await: "anchor matches"},
+			{args: []string{"evidence", "verify", "pack"}, code: 1, await: "self-consistent; signer not verified"},
+			{args: []string{"evidence", "verify", "pack", "--trust-embedded-keys"}, code: 0, await: "embedded key set trusted with --trust-embedded-keys"},
 		}, nil
 	case "report":
 		// Offline: the fixture directory is not a scan result.
@@ -289,9 +303,10 @@ func cases(command string) ([]invocation, error) {
 
 // proxied reports whether the scripted cases of a privacy row run behind the
 // recording proxy: every guard command except the hook, which has its own
-// corpus run (hookCorpus).
+// corpus run (hookCorpus), and evidence verify, whose offline key-set choices
+// must record no host even when a proxy is offered.
 func proxied(key string) bool {
-	return key == "guard" || strings.HasPrefix(key, "guard ") && key != "guard hook"
+	return key == "guard" || strings.HasPrefix(key, "guard ") && key != "guard hook" || key == "evidence verify"
 }
 
 // approverPolicy is the fixture's user policy: one rule routes an Ask to
@@ -367,5 +382,153 @@ func fixture(ctx context.Context, dir string) error {
 			return fmt.Errorf("fixture file: %w", err)
 		}
 	}
+	return signedPack(dir)
+}
+
+const (
+	evidenceManifestType = "application/vnd.secruna.evidence-manifest.v1+json"
+	checkpointType       = "application/vnd.secruna.checkpoint.v1+json"
+	evidenceKeyID        = "secruna-audit-egress"
+)
+
+// signedPack writes dir/pack, a copy of the committed evidence pack whose
+// manifest, embedded checkpoint and anchor are signed with an audit key
+// generated for this run (a release build refuses the pack's TEST key), and
+// dir/keyset.json, the set of that key as a reader got it independently. Only
+// the key set and the signatures change; the file and its hash are the
+// committed ones.
+func signedPack(dir string) error {
+	// The committed pack, seen from the repository root (the egress run) and
+	// from this package's directory (its tests).
+	src := ""
+	for _, s := range []string{"testdata/fixtures/evidence-pack", "../../../testdata/fixtures/evidence-pack"} {
+		if _, err := os.Stat(filepath.Join(s, "manifest.dsse.json")); err == nil {
+			src = s
+			break
+		}
+	}
+	if src == "" {
+		return fmt.Errorf("fixture evidence pack not found")
+	}
+	manifest, err := envelopePayload(filepath.Join(src, "manifest.dsse.json"), nil)
+	if err != nil {
+		return err
+	}
+	anchor, err := envelopePayload(filepath.Join(src, "anchor.json"), nil)
+	if err != nil {
+		return err
+	}
+	chain, ok := manifest["chain"].(map[string]any)
+	if !ok {
+		return fmt.Errorf("fixture evidence pack: no chain")
+	}
+	embedded, err := json.Marshal(chain["checkpoint"])
+	if err != nil {
+		return fmt.Errorf("fixture evidence pack: %w", err)
+	}
+	checkpoint, err := envelopePayload("", embedded)
+	if err != nil {
+		return err
+	}
+	xlsx, err := os.ReadFile(filepath.Join(src, "pack.xlsx"))
+	if err != nil {
+		return fmt.Errorf("fixture evidence pack: %w", err)
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return fmt.Errorf("fixture key: %w", err)
+	}
+	keySet := map[string]any{
+		"schema": "secruna.keyset/v1", "issued_at": "2026-11-01T00:00:00.000Z", "note": "Key generated by an egress run; never stored.",
+		"keys": []any{map[string]any{
+			"kid": evidenceKeyID, "alg": "ed25519", "purpose": "audit", "public_key": base64.StdEncoding.EncodeToString(pub),
+			"not_before": "2026-11-01T00:00:00.000Z", "not_after": "2027-11-01T00:00:00.000Z",
+		}},
+	}
+	chain["checkpoint"], err = seal(priv, checkpointType, checkpoint)
+	if err != nil {
+		return err
+	}
+	manifest["keyset"] = keySet
+	signed, err := seal(priv, evidenceManifestType, manifest)
+	if err != nil {
+		return err
+	}
+	kept, err := seal(priv, checkpointType, anchor)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "pack"), 0o700); err != nil {
+		return fmt.Errorf("fixture directory: %w", err)
+	}
+	// The spreadsheet is copied by its committed hash and size, which the
+	// manifest lists; the documents are written in canonical form.
+	files := map[string][]byte{"pack/pack.xlsx": xlsx}
+	for name, doc := range map[string]any{"pack/manifest.dsse.json": signed, "pack/anchor.json": kept, "keyset.json": keySet} {
+		text, err := canonical(doc)
+		if err != nil {
+			return err
+		}
+		files[name] = append(text, '\n')
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			return fmt.Errorf("fixture file: %w", err)
+		}
+	}
 	return nil
+}
+
+// envelopePayload returns the decoded payload of the DSSE envelope in the file
+// at path, or in raw when path is empty; numbers stay as written.
+func envelopePayload(path string, raw []byte) (map[string]any, error) {
+	if path != "" {
+		var err error
+		if raw, err = os.ReadFile(path); err != nil {
+			return nil, fmt.Errorf("fixture evidence pack: %w", err)
+		}
+	}
+	var env struct {
+		Payload string `json:"payload"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, fmt.Errorf("fixture evidence pack: %w", err)
+	}
+	body, err := base64.StdEncoding.DecodeString(env.Payload)
+	if err != nil {
+		return nil, fmt.Errorf("fixture evidence pack: %w", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var doc map[string]any
+	if err := dec.Decode(&doc); err != nil {
+		return nil, fmt.Errorf("fixture evidence pack: %w", err)
+	}
+	return doc, nil
+}
+
+// seal signs the canonical form of doc as a DSSE envelope of the payload type.
+func seal(priv ed25519.PrivateKey, payloadType string, doc map[string]any) (map[string]any, error) {
+	payload, err := canonical(doc)
+	if err != nil {
+		return nil, err
+	}
+	pae := "DSSEv1 " + strconv.Itoa(len(payloadType)) + " " + payloadType + " " + strconv.Itoa(len(payload)) + " " + string(payload)
+	sig := ed25519.Sign(priv, []byte(pae))
+	return map[string]any{
+		"payloadType": payloadType, "payload": base64.StdEncoding.EncodeToString(payload),
+		"signatures": []any{map[string]any{"keyid": evidenceKeyID, "sig": base64.StdEncoding.EncodeToString(sig)}},
+	}, nil
+}
+
+// canonical is the JSON of v with sorted keys, no insignificant space and no
+// HTML escaping: the JCS form for the ASCII text and integers of the pack.
+func canonical(v any) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, fmt.Errorf("fixture evidence pack: %w", err)
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
 }
