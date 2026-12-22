@@ -1,0 +1,62 @@
+Unattended sessions (add-on, version 1): unattended
+Fail-closed rules for runs with no person to answer a prompt.
+
+publish-ask
+  title: Publishing asks a person
+  description: Anything that leaves the machine for a shared place waits for a person, also in an unattended run.
+  then: ask
+
+un-no-network
+  title: No network in unattended runs
+  description: A run with nobody watching reaches no network address.
+  then: blocked
+
+un-no-install
+  title: No installs in unattended runs
+  description: An unattended run installs no software and opens no application.
+  then: blocked
+
+un-no-privilege
+  title: No privilege or system changes
+  description: An unattended run does not raise its rights or change system settings.
+  then: blocked
+
+un-no-credentials
+  title: Credentials are off-limits
+  description: An unattended run does not read or use stored credentials.
+  then: blocked
+
+un-destructive-in-scratch
+  title: Work-losing commands only in the scratch folder
+  description: Commands that can lose work run only inside the folder the run was given.
+  then: blocked
+
+un-writes-in-write-roots
+  title: Writes only inside the run's folders
+  description: An unattended run writes files only where the policy lets it write.
+  then: blocked
+
+un-protected-writes
+  title: Protected files stay untouched
+  description: Files the policy marks as protected are never written in an unattended run.
+  then: blocked
+
+un-no-patch-apply
+  title: No patches applied
+  description: An unattended run applies no patch files.
+  then: blocked
+
+un-process-kill
+  title: Stops only its own test processes
+  description: An unattended run may stop the test processes it started and nothing else.
+  then: blocked
+
+un-files-in-write-roots
+  title: Files inside the run's folders
+  description: Reading and writing inside the folders the run was given.
+  then: auto
+
+un-work-losing-git-in-scratch
+  title: Work-losing git in the scratch folder
+  description: Git commands that discard work are fine inside the run's own scratch folder.
+  then: auto

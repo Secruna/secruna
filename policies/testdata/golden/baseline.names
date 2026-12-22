@@ -1,0 +1,12 @@
+Baseline (foundation, version 1): baseline
+Routine work runs; publishing and unknown commands ask; sending data out is blocked.
+
+no-destructive-outside-workspace
+  title: Deleting outside the repository
+  description: Commands that delete or overwrite things outside the repository the agent works in.
+  then: blocked
+
+installs-ask
+  title: Installing software
+  description: Installing a program or a package changes what runs on the machine, so the developer confirms it first.
+  then: ask

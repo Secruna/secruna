@@ -21,12 +21,16 @@ mcp:
 rules:
   # Block destructive shell commands whose paths are outside the workspace.
   - id: no-destructive-outside-workspace
+    title: "Deleting outside the repository"
+    description: "Commands that delete or overwrite things outside the repository the agent works in."
     when: { kind: shell, tags: [destructive], path_not_in: workspace }
     then: blocked
     reason: "Destructive command outside the repository."
 
   # Ask before installing software, including installations inside the workspace.
   - id: installs-ask
+    title: "Installing software"
+    description: "Installing a program or a package changes what runs on the machine, so the developer confirms it first."
     when: { kind: shell, tags: [install] }
     then: ask
     reason: "Installing software changes what runs on this machine."
