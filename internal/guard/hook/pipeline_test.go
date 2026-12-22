@@ -311,6 +311,40 @@ func TestPipelineConcurrentDuplicate(t *testing.T) {
 	}
 }
 
+// A duplicate that read its clock before the holder of the per-key lock did still finds the
+// holder's record: the record's age is taken once the lock is held, not at the earlier stamp.
+func TestPipelineDuplicateStampedBeforeHolder(t *testing.T) {
+	home := pipelineHome(t)
+	raw := nativePipelinePayload(t, []byte(`{"session_id":"acme","cwd":"/tmp","tool_name":"Bash","tool_input":{"command":"git push origin main"},"tool_use_id":"call-skew"}`))
+	start := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
+	env := func(key string) string {
+		if key == "SECRUNA_UNATTENDED" {
+			return "1"
+		}
+		return ""
+	}
+	holder := pipelineInputs{env: env, version: "0.0.0-test", now: func() time.Time { return start }, newID: func() string { return "evt_00000000000000000000000001" }}
+	// The duplicate reads its clock six times up to and including the stamp (step timings,
+	// the self-test probe, the stamp), all before the holder's record exists.
+	const beforeLock = 6
+	calls := 0
+	duplicate := pipelineInputs{env: env, version: "0.0.0-test", newID: func() string { return "evt_00000000000000000000000002" }, now: func() time.Time {
+		calls++
+		if calls <= beforeLock {
+			return start.Add(-3 * time.Millisecond)
+		}
+		return start.Add(100 * time.Millisecond)
+	}}
+	first := runPipeline(t.Context(), Invocation{Client: "claude-code", Event: "PreToolUse", Home: home}, bytes.NewReader(raw), holder)
+	second := runPipeline(t.Context(), Invocation{Client: "claude-code", Event: "PreToolUse", Home: home}, bytes.NewReader(raw), duplicate)
+	if diff := cmp.Diff([]any{first.stdout, first.stderr, first.code}, []any{second.stdout, second.stderr, second.code}); diff != "" {
+		t.Fatalf("answers differ (-first +second): %s", diff)
+	}
+	if recs := pipelineRecords(t, home); len(recs) != 1 {
+		t.Fatalf("got %d records for a duplicate stamped before the holder: %v", len(recs), recs)
+	}
+}
+
 // Post and lifecycle events answer nothing and exit 0 whatever happens (§4 rule 1);
 // a failure on them is still recorded, so a lost outcome is not read as success.
 func TestPipelineSilentFailureRecorded(t *testing.T) {

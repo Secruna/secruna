@@ -219,7 +219,9 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		}
 		// A failed release changes nothing already answered; the descriptor closes at exit.
 		defer func() { _ = lock.Release() }()
-		if rec, found, lerr := loadDedup(ctx, inv.Home, key, stamp); lerr != nil {
+		// The age is read now, not at stamp: a duplicate that stamped before the holder did
+		// and then waited for this lock would see the holder's record as from the future.
+		if rec, found, lerr := loadDedup(ctx, inv.Home, key, now()); lerr != nil {
 			key = ""
 			unreadable()
 		} else if found {
