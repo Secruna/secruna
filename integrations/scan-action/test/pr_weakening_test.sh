@@ -105,6 +105,9 @@ not_in_member() { ! in_member "$1" "$2"; }
 has_rule() { jq -e --arg member "$1" --arg rule "$2" 'any(.[$member][]; (.finding // .).rule_id == $rule)' "$json" >/dev/null; }
 # shellcheck disable=SC2317,SC2329 # invoked indirectly as the condition of check
 no_rule() { jq -e --arg member "$1" --arg rule "$2" 'all(.[$member][]; (.finding // .).rule_id != $rule)' "$json" >/dev/null; }
+# rule_at RULE PATH: one reported finding of RULE whose location is PATH (rule and path in the same finding).
+# shellcheck disable=SC2317,SC2329 # invoked indirectly as the condition of check
+rule_at() { jq -e --arg rule "$1" --arg path "$2" 'any(.findings[]; .rule_id == $rule and .location.path == $path)' "$json" >/dev/null; }
 
 # 1. The head adds a hook AND a suppression for it: the suppression of the head is not read, the
 # hook is reported, SCN-710 names .secruna/scan.yaml and the last step exits 1.
@@ -121,7 +124,7 @@ check "head suppression: SCN-701 is not suppressed" no_rule suppressed SCN-701
 check "head suppression: SCN-101 is reported" has_rule findings SCN-101
 check "head suppression: SCN-101 is not suppressed" no_rule suppressed SCN-101
 check "head suppression: SCN-710 is reported" in_member findings '"rule_id": "SCN-710"'
-check "head suppression: SCN-710 names .secruna/scan.yaml" in_member findings '"path": ".secruna/scan.yaml"'
+check "head suppression: SCN-710 names .secruna/scan.yaml" rule_at SCN-710 .secruna/scan.yaml
 check "head suppression: the job summary shows SCN-710" grep -q SCN-710 "$md"
 
 # 1b. The same pull request scanned as a push uses the repository's own configuration (ADR 0021
@@ -147,7 +150,7 @@ commit head
 run pr-baseline pull_request "$base" baseline=.secruna/baseline.json
 check "head baseline: the last step exits 1" [ "$(step 'Fail on findings')" = 1 ]
 check "head baseline: SCN-701 is reported" has_rule findings SCN-701
-check "head baseline: SCN-710 names the baseline" in_member findings '"path": ".secruna/baseline.json"'
+check "head baseline: SCN-710 names the baseline" rule_at SCN-710 .secruna/baseline.json
 
 # 2. The suppression is already on the base branch: it is honoured and listed with its reason.
 make_repo pr-base-suppression
@@ -155,7 +158,7 @@ put "$repo/.secruna/scan.yaml" "$suppress"
 base_commit
 put "$repo/.claude/settings.json" "$hook"
 commit head
-run pr-base-suppression pull_request "$base"
+run pr-base-suppression pull_request "$base" format=json,sarif
 check "base suppression: the last step exits 0" [ "$(step 'Fail on findings')" = 0 ]
 check "base suppression: SCN-701 is suppressed" has_rule suppressed SCN-701
 check "base suppression: SCN-701 is absent from findings" no_rule findings SCN-701
@@ -165,6 +168,14 @@ check "base suppression: with its reason" in_member suppressed "\"reason\": \"$r
 check "base suppression: summary.suppressed is 2" grep -qE '^    "suppressed": 2,?$' "$json"
 check "base suppression: no SCN-710" not_in_member findings '"rule_id": "SCN-710"'
 check "base suppression: the job summary lists the reason" grep -qF "$reason" "$md"
+# The SARIF that the Action uploads carries the suppressed finding with its reason (scan-engine §7.1 item 6).
+# shellcheck disable=SC2317,SC2329 # invoked indirectly as the condition of check
+sarif_suppressed() { # sarif_suppressed RULE REASON
+	jq -e --arg rule "$1" --arg reason "$2" \
+		'any(.runs[].results[]; .ruleId == $rule and any(.suppressions[]?; .kind == "external" and .justification == $reason))' \
+		"$work/pr-base-suppression/temp/secruna/scan.sarif" >/dev/null
+}
+check "base suppression: the SARIF suppresses SCN-701 with its reason" sarif_suppressed SCN-701 "$reason"
 
 # 3. Privileged triggers are refused with the documented message unless allow-privileged-trigger.
 message='secruna/scan-action does not run on privileged triggers: the workflow would scan untrusted code with a token that can write. Set allow-privileged-trigger: true only if the job has no secrets and a read-only token.'
@@ -182,6 +193,20 @@ check "allowed pull_request_target: the base suppression applies" has_rule suppr
 check "allowed pull_request_target: SCN-101 is suppressed" has_rule suppressed SCN-101
 check "allowed pull_request_target: SCN-101 is absent from findings" no_rule findings SCN-101
 
+# 3a. An allowed pull_request_target applies the base configuration (ADR 0021 point 3): the head's
+# suppression is not read and SCN-710 is reported.
+make_repo prt-hook-and-suppression
+base_commit
+put "$repo/.claude/settings.json" "$hook"
+put "$repo/.secruna/scan.yaml" "$suppress"
+commit head
+run allow-prt-head-suppression pull_request_target "$base" allow-privileged-trigger=true
+check "allowed pull_request_target, head suppression: the last step exits 1" [ "$(step 'Fail on findings')" = 1 ]
+check "allowed pull_request_target, head suppression: SCN-701 is reported" has_rule findings SCN-701
+check "allowed pull_request_target, head suppression: SCN-701 is not suppressed" no_rule suppressed SCN-701
+check "allowed pull_request_target, head suppression: SCN-101 is not suppressed" no_rule suppressed SCN-101
+check "allowed pull_request_target, head suppression: SCN-710 names .secruna/scan.yaml" rule_at SCN-710 .secruna/scan.yaml
+
 # 3b. An allowed workflow_run applies the base configuration too (ADR 0021 point 3): the head's
 # suppression is not read and SCN-710 is reported; without a pull request base it stops.
 make_repo wr-hook-and-suppression
@@ -195,7 +220,7 @@ check "allowed workflow_run: SCN-701 is not suppressed" no_rule suppressed SCN-7
 check "allowed workflow_run: SCN-701 is reported" has_rule findings SCN-701
 check "allowed workflow_run: SCN-101 is reported" has_rule findings SCN-101
 check "allowed workflow_run: SCN-101 is not suppressed" no_rule suppressed SCN-101
-check "allowed workflow_run: SCN-710 names .secruna/scan.yaml" in_member findings '"path": ".secruna/scan.yaml"'
+check "allowed workflow_run: SCN-710 names .secruna/scan.yaml" rule_at SCN-710 .secruna/scan.yaml
 run allow-workflow_run-no-base workflow_run "" allow-privileged-trigger=true
 check "allowed workflow_run without a base: the Scan step exits 2" [ "$(step Scan)" = 2 ]
 check "allowed workflow_run without a base: secruna did not run" [ ! -e "$json" ]
@@ -216,9 +241,10 @@ status: deprecated
 match: { selector: { subject: { kind: [hook] }, where: { path: /event, equals: never } } }"
 commit hide
 run pr-hide pull_request "$base"
-check "hide.yaml: the same rules run" [ "$(grep -E '^    "rules_count": ' "$json")" = "$before" ]
+# rules_count is the size of the embedded catalogue and cannot fail here; the guard is SCN-701 below.
+check "hide.yaml: rules_count is unchanged" [ "$(grep -E '^    "rules_count": ' "$json")" = "$before" ]
 check "hide.yaml: SCN-701 is still reported" has_rule findings SCN-701
-check "hide.yaml: SCN-710 names the file" in_member findings '"path": ".secruna/rules/hide.yaml"'
+check "hide.yaml: SCN-710 names the file" rule_at SCN-710 .secruna/rules/hide.yaml
 check "hide.yaml: the last step exits 1" [ "$(step 'Fail on findings')" = 1 ]
 
 # 5. Fail closed: a pull request without a base commit, or with one that cannot be read, stops.
