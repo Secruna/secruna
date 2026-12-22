@@ -32,17 +32,18 @@ type DefaultDecision struct {
 }
 
 // strictness is the strictness order of A.3.1 (PR-28). A decision that is none of the three
-// words counts as blocked.
+// words counts as blocked. two_person ranks 3 also without approvers, which Validate refuses,
+// so that a single approver never replaces it.
 func strictness(t Then) int {
 	switch {
 	case t.Decision == DecisionAuto:
 		return 0
 	case t.Decision != DecisionAsk:
 		return 4
-	case t.Ask.Approvers == "":
-		return 1
 	case t.Ask.TwoPerson:
 		return 3
+	case t.Ask.Approvers == "":
+		return 1
 	}
 
 	return 2
@@ -99,18 +100,30 @@ func defaultValues(d *Defaults, unlisted Decision) map[string]Decision {
 // needs the fold over the layers at or above L. Only the fold over all layers reports.
 func (m *merger) foldDefaults() {
 	for n := range m.e.defaults {
-		interactive := m.fold(productDefaults(), n, "", "the product defaults")
-		m.e.defaults[n] = table{interactive: interactive, unattended: m.fold(interactive, n, "unattended.", "the interactive defaults")}
+		interactive, setBy := m.fold(productDefaults(), nil, n, "", "the product defaults")
+
+		// A stricter interactive value of a layer below the top stays the floor of the
+		// unattended value that the top layer sets.
+		floor := map[string]Decision{}
+		for key, i := range setBy {
+			if rank(m.e.Layers[i].Layer) > rank(m.e.relaxer) {
+				floor[key] = interactive[key]
+			}
+		}
+
+		unattended, _ := m.fold(interactive, floor, n, "unattended.", "the interactive defaults")
+		m.e.defaults[n] = table{interactive: interactive, unattended: unattended}
 	}
 }
 
 // fold runs one fold over the layers of rank below n: the top layer's value replaces the
-// start value unless the top layer is team or repo (SEC-34), and the value of any other document replaces the current value only when it
-// is at least as strict; otherwise it is ignored and reported as POL-E025. prefix is empty
-// for the interactive keys and "unattended." for the keys under unattended, which start from
-// the effective interactive values.
-func (m *merger) fold(start map[string]Decision, n int, prefix, startBy string) map[string]Decision {
-	cur, by, topSet := maps.Clone(start), map[string]string{}, map[string]bool{}
+// start value unless the top layer is team or repo (SEC-34), but never below floor, and the
+// value of any other document replaces the current value only when it is at least as strict;
+// otherwise it is ignored and reported as POL-E025. prefix is empty for the interactive keys
+// and "unattended." for the keys under unattended, which start from the effective interactive
+// values. It returns the values and, by key, the index of the layer that set each.
+func (m *merger) fold(start, floor map[string]Decision, n int, prefix, startBy string) (map[string]Decision, map[string]int) {
+	cur, by, setBy, topSet := maps.Clone(start), map[string]string{}, map[string]int{}, map[string]bool{}
 
 	for i, l := range m.e.Layers {
 		if rank(l.Layer) >= n {
@@ -134,8 +147,14 @@ func (m *merger) fold(start map[string]Decision, n int, prefix, startBy string) 
 			v, top := values[key], l.Layer == m.e.relaxer
 
 			switch {
-			case top && !topSet[key], strictness(Then{Decision: v}) >= strictness(Then{Decision: cur[key]}):
-				cur[key], by[key] = v, m.by(i)
+			case top && !topSet[key]:
+				if f, ok := floor[key]; ok && strictness(Then{Decision: f}) > strictness(Then{Decision: v}) {
+					v = f
+				}
+
+				fallthrough
+			case strictness(Then{Decision: v}) >= strictness(Then{Decision: cur[key]}):
+				cur[key], by[key], setBy[key] = v, m.by(i), i
 			case n == ranks:
 				name := prefix + "defaults." + key
 				if key == unlistedKey {
@@ -150,7 +169,7 @@ func (m *merger) fold(start map[string]Decision, n int, prefix, startBy string) 
 		}
 	}
 
-	return cur
+	return cur, setBy
 }
 
 // Default returns Default(action, L) of A.4.3: the default decision for a, folded over the

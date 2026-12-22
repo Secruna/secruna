@@ -122,8 +122,13 @@ func TestWrapperSelfScan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The units and the CLI scans are independent and spend most of their
+	// time in the engine, so they run in parallel to stay within the package
+	// timeout under -race.
 	for _, unit := range units {
+		fixture := read("rules/" + unit.positive[0])
 		t.Run(unit.name, func(t *testing.T) {
+			t.Parallel()
 			var family []*rules.Rule
 			for _, r := range set {
 				if strings.HasPrefix(r.ID, "SCN-"+unit.family) {
@@ -133,7 +138,6 @@ func TestWrapperSelfScan(t *testing.T) {
 			if len(family) < 6 {
 				t.Fatalf("family SCN-%sx has %d rules; want at least 6", unit.family, len(family))
 			}
-			fixture := read("rules/" + unit.positive[0])
 			for _, r := range family {
 				if err := selfScanCase(t, set, r, unit.files, unit.notAssessed); err != nil {
 					t.Errorf("self-scan: %v", err)
@@ -166,6 +170,7 @@ func TestWrapperSelfScan(t *testing.T) {
 		"integrations/bitbucket-pipe", "integrations/circleci-orb", "docs/ci",
 	} {
 		t.Run(source, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			if err := os.CopyFS(dir, os.DirFS(filepath.Join(root, source))); err != nil {
 				t.Fatal(err)

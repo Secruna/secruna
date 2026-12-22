@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/secruna/secruna/tools/repo-checks/kit"
 )
@@ -90,6 +91,39 @@ func hasPrefixLine(out, prefix string) bool {
 		}
 	}
 	return false
+}
+
+// The gate of every build has no tag, so this test runs go vet and the tests of pkg/sign in the build with the tag
+// testkeys: the tagged branches of TestEmbeddedFeedKeys and TestTestKeysAreEmbeddedOnlyWithTheTag run, and
+// keysets/testkeys.go is compiled and vetted. The child resolves no module from the network.
+func TestSEC7TaggedBuildOfTheKeySetsPasses(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	for _, args := range [][]string{
+		{"vet", "-tags", "testkeys", "./pkg/sign/..."},
+		{"test", "-count=1", "-tags", "testkeys", "./pkg/sign/..."},
+	} {
+		cmd := exec.CommandContext(ctx, "go", args...)
+		cmd.Dir = repositoryRoot
+		cmd.Env = append(os.Environ(), "GOPROXY=off", "GOFLAGS=-mod=readonly", "GOWORK=off")
+
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			const tail = 4096
+			if len(out) > tail {
+				out = out[len(out)-tail:]
+			}
+
+			t.Errorf("go %s: %v\n%s", strings.Join(args, " "), err, out)
+
+			continue
+		}
+
+		t.Logf("go %s: ok", strings.Join(args, " "))
+	}
 }
 
 // With the tag testkeys the check names the test keys; it fails in release

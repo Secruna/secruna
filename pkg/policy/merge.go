@@ -5,6 +5,7 @@ package policy
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -14,7 +15,7 @@ import (
 )
 
 // Codes of policy-language A.9 that Merge reports. A value that draws one of them is
-// ignored: the merge never relaxes on a collision (A.2.1).
+// ignored, so it changes nothing that a higher layer set (A.2.1).
 const (
 	CodeLayerKey = "POL-E020" // key not allowed in this layer
 	CodeDefined  = "POL-E024" // name already defined by a higher layer
@@ -116,13 +117,16 @@ type merger struct {
 	diags     [][]Diagnostic // per layer
 	owners    map[string]int // namespace and name to the layer that defined it; -1 is builtin
 	onErrorBy string         // the highest layer that set settings.on_error
+	pauseBy   string         // the highest layer that set settings.allow_pause: false
 	introSet  bool           // a layer set settings.allow_agent_introspection
 }
 
 // Merge builds the effective policy from the documents of the layers (A.2, A.2.1). The layer
 // of a document is the one Parse was given. It never fails: a nil document, a document of no
 // layer and an untrusted repository document take no part, and a value that a layer may not
-// set is ignored and reported. The result does not depend on the order of the sources.
+// set is ignored and reported. The layers are sorted by rank, qualifier, file name and, last,
+// by their JSON content, so the result does not depend on the order of the sources: only
+// identical documents keep their input order, and they merge the same way in either order.
 func Merge(sources []Source, opt MergeOptions) *Effective {
 	e := &Effective{
 		Mode: ModeObserve, Settings: EffectiveSettings{OnError: "block", AllowPause: true},
@@ -140,7 +144,7 @@ func Merge(sources []Source, opt MergeOptions) *Effective {
 
 		l := EffectiveLayer{Layer: s.Doc.Layer, Qualifier: string(s.Doc.Layer) + "/", Mode: s.Doc.Mode, Doc: s.Doc}
 		if l.Layer == LayerTeam {
-			l.Qualifier = "team:" + s.Team + "/"
+			l.Qualifier = "team:" + token(s.Team) + "/"
 		}
 
 		if opt.StageMode != "" && (l.Layer == LayerOrg || l.Layer == LayerTeam) {
@@ -154,9 +158,7 @@ func Merge(sources []Source, opt MergeOptions) *Effective {
 		e.Layers = append(e.Layers, l)
 	}
 
-	slices.SortStableFunc(e.Layers, func(a, b EffectiveLayer) int {
-		return cmp.Or(cmp.Compare(rank(a.Layer), rank(b.Layer)), cmp.Compare(a.Qualifier, b.Qualifier), cmp.Compare(a.Doc.File, b.Doc.File))
-	})
+	sortLayers(e.Layers)
 
 	for _, l := range e.Layers {
 		if e.Top == "" && l.Layer != LayerBuiltin {
@@ -198,6 +200,27 @@ func Merge(sources []Source, opt MergeOptions) *Effective {
 	return e
 }
 
+// sortLayers orders the layers by rank, qualifier and file name; the JSON content of the
+// document breaks a tie (a marshal error, which the model's types do not produce, gives its text).
+func sortLayers(layers []EffectiveLayer) {
+	content := make(map[*Document]string, len(layers))
+	for _, l := range layers {
+		b, err := json.Marshal(l.Doc)
+		if err != nil {
+			content[l.Doc] = err.Error()
+
+			continue
+		}
+
+		content[l.Doc] = string(b)
+	}
+
+	slices.SortStableFunc(layers, func(a, b EffectiveLayer) int {
+		return cmp.Or(cmp.Compare(rank(a.Layer), rank(b.Layer)), cmp.Compare(a.Qualifier, b.Qualifier),
+			cmp.Compare(a.Doc.File, b.Doc.File), cmp.Compare(content[a.Doc], content[b.Doc]))
+	})
+}
+
 // report adds a message about the key that the JSON pointer names in the document of layer i.
 func (m *merger) report(i int, code, pointer, message string) {
 	d := m.e.Layers[i].Doc
@@ -222,8 +245,8 @@ func token(name string) string { return strings.NewReplacer("~", "~0", "/", "~1"
 
 // restrict replaces the document of layer i by a copy without the keys that the "Sets" column
 // of A.2.1 does not give to its layer, and reports each as POL-E020. skip_native_prompt is
-// not for team and repository layers (A.3.1). settings.on_error is not either; its value
-// block is still honoured, because ignoring it could only relax.
+// not for team and repository layers (A.3.1). Neither is settings.on_error: allow; a team or
+// repository layer may set on_error: block (A.6).
 func (m *merger) restrict(i int) {
 	l := &m.e.Layers[i]
 	d := *l.Doc
@@ -257,7 +280,7 @@ func (m *merger) restrict(i int) {
 
 	if d.Settings != nil {
 		s := *d.Settings
-		if deny(s.OnError != "", "settings.on_error", LayerOrg, LayerSystem, LayerUser) && s.OnError != "block" {
+		if deny(s.OnError != "" && s.OnError != "block", "settings.on_error", LayerOrg, LayerSystem, LayerUser) {
 			s.OnError = ""
 		}
 
@@ -317,7 +340,8 @@ func (m *merger) noSkip(i int, t *Then, at string) {
 // scalars merges settings and native of layer i (A.2.1): on_error is the value of the
 // highest layer that sets it and a lower layer may only change it to block; allow is honoured
 // only from a top layer that may relax, as a default (FR-3.1, A.4.3); allow_pause is a
-// logical AND; allow_agent_introspection is decided by the highest layer that sets it; the
+// logical AND, and true below a layer that set false is POL-E025 (A.6, re-allow pausing);
+// allow_agent_introspection is decided by the highest layer that sets it; the
 // other keys are a logical OR.
 func (m *merger) scalars(i int) {
 	d, s, n := m.e.Layers[i].Doc, &m.e.Settings, &m.e.Native
@@ -335,7 +359,13 @@ func (m *merger) scalars(i int) {
 				"settings.on_error: allow is less strict than block set by "+cmp.Or(m.onErrorBy, "the product defaults"))
 		}
 
-		s.AllowPause = s.AllowPause && (st.AllowPause == nil || *st.AllowPause)
+		switch {
+		case st.AllowPause == nil:
+		case !*st.AllowPause:
+			s.AllowPause, m.pauseBy = false, cmp.Or(m.pauseBy, m.by(i))
+		case !s.AllowPause:
+			m.report(i, CodeLooser, "/settings/allow_pause", "settings.allow_pause: true is less strict than false set by "+m.pauseBy)
+		}
 		s.PauseCooldown = s.PauseCooldown || isTrue(st.PauseCooldown)
 
 		if st.AllowAgentIntrospection != nil && !m.introSet {

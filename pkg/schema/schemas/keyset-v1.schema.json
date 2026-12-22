@@ -55,6 +55,7 @@
               "bundle",
               "audit",
               "feed",
+              "feed-root",
               "licence"
             ]
           },

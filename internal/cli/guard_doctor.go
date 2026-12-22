@@ -53,7 +53,7 @@ func newGuardDoctorUsing(ctx context.Context, stdout, stderr io.Writer, b Build,
 			lines := doctor.Run(ctx, options(home, clients, cmp.Or(b.Version, "0.0.0-dev")))
 			_, _ = io.WriteString(stdout, doctor.Render(lines))
 			if deviceTimer(ctx, home) == "missing" {
-				_, _ = io.WriteString(stdout, "fail sync_timer_missing: scheduled sync missing; run logout and login to reinstall\n")
+				_, _ = io.WriteString(stdout, "fail sync_timer_missing: scheduled sync missing; run secruna sync --install-timer to reinstall\n")
 				*code = ExitFindings
 			}
 			if doctor.Failed(lines) {

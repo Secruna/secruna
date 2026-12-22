@@ -248,7 +248,7 @@ func compileApplyPlans(f guardApplyFlags, c *policy.Compiled, resolver *paths.Re
 		var err error
 		switch client {
 		case "claude-code":
-			o := compile.ClaudeOptions{OS: t.goos, Scope: f.scope, UserHome: resolver.Home(), BinaryPath: exe, StateHome: home, BuiltinScopes: builtinScopes(home, exe)}
+			o := compile.ClaudeOptions{OS: t.goos, Scope: f.scope, UserHome: resolver.Home(), BinaryPath: exe, StateHome: home, BuiltinScopes: builtinScopesFor(t.goos, home, exe)}
 			if !t.system {
 				o.ConfigDir = roots[paths.RootClaude].Dir // CLAUDE_CONFIG_DIR or ~/.claude
 			}
@@ -307,17 +307,25 @@ func compilePolicy(path string) (*policy.Compiled, error) {
 // builtinScopes are the built-in scope globs of the native deny list. secrets mirrors pkg/action's unexported list
 // for this operating system (§4.4, row secrets; Windows keeps the ~ form).
 func builtinScopes(home, exe string) map[string][]string {
+	return builtinScopesFor(runtime.GOOS, home, exe)
+}
+
+// builtinScopesFor is builtinScopes for the operating system goos.
+func builtinScopesFor(goos, home, exe string) map[string][]string {
 	h := filepath.ToSlash(home)
 	secrets := strings.Fields(`~/.ssh/** ~/.aws/** ~/.azure/** ~/.config/gcloud/** ~/.kube/config ~/.kube/*.yaml
 		~/.gnupg/** ~/.netrc ~/.npmrc ~/.yarnrc.yml ~/.pypirc ~/.docker/config.json ~/.git-credentials
 		~/.config/gh/hosts.yml ~/.config/git/credentials ~/.terraform.d/credentials.tfrc.json ~/.vault-token
 		~/.claude.json ~/.claude/.credentials.json ~/.codex/auth.json ~/.cursor/cli-config.json
 		~/.copilot/mcp-oauth-config/** ~/.copilot/mcp-secrets/**`)
-	switch runtime.GOOS {
+	switch goos {
 	case "darwin":
 		secrets = append(secrets, "~/Library/Keychains/**", "/Library/Keychains/**")
 	case "linux":
 		secrets = append(secrets, "~/.local/share/keyrings/**")
+	case "windows": // the default %APPDATA% and %LOCALAPPDATA% locations; the native form has no variable
+		secrets = append(secrets, "~/AppData/Roaming/Microsoft/Credentials/**", "~/AppData/Local/Microsoft/Credentials/**",
+			"~/AppData/Roaming/gcloud/**")
 	}
 	secrets = append(secrets, strings.Fields(`**/.env **/.env.* **/.envrc **/*.pem **/*.key **/*.p12 **/*.pfx **/id_rsa
 		**/id_rsa.* **/id_ed25519 **/id_ed25519.* **/id_ecdsa **/id_ecdsa.* **/.secrets/**`)...)

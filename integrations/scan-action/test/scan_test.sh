@@ -225,6 +225,15 @@ check "action.yml: no expression in a run: value" no_run_expressions "$yml"
 check "action.yml: the final step" grep -qF 'run: "exit \"${EXIT_CODE:-3}\""' "$yml"
 check "action.yml: upload only when upload-sarif is true" grep -qF "inputs.upload-sarif == 'true'" "$yml"
 check "action.yml: the ten inputs including upload" sh -c '[ "$(sed -n "/^inputs:/,/^outputs:/p" "$1" | grep -cE "^  [a-z-]+:")" -eq 10 ]' sh "$yml"
+# The README is the listing text: it names the action tag v0.X.Y that installs the default 0.X.Y.
+readme="$action/README.md"
+default=$(sed -n '/^  version:/,/^  [a-z-]*:$/s/^    default: "\(.*\)"$/\1/p' "$yml")
+check "action.yml: the default version is a 0.X.Y release" grep -qxE '0\.[0-9]+\.[0-9]+' <<<"$default"
+check "README: the example pins the action tag of the default version" \
+	grep -qF "uses: secruna/scan-action@<full commit SHA> # v$default" "$readme"
+check "README: the version input documents the default" grep -qF "| \`version\` | \`$default\` |" "$readme"
+check "README: the status says released" grep -qE '^\| Status \| Released ' "$readme"
+check "README: no pre-release status" sh -c '! grep -qiE "pre-release|no .?secruna.? release exists" "$1"' sh "$readme"
 
 # 9. Self-scan of the action directory: nothing above info, no SCN-604 or SCN-606.
 set +e

@@ -142,19 +142,58 @@ func TestUnparsedURLRedacted(t *testing.T) {
 
 // TestUpperCaseBaseFollowsReference: as in mcpid_ref.py split_command, a base name
 // is lower-cased only together with a Windows executable suffix, so "NPX" is a direct binary
-// and "NPX.CMD" is the npx launcher. Expected bytes computed with the architecture reference.
+// and "NPX.CMD" is the npx launcher; "Docker", "UVX" and "CMD" without a suffix are neither a
+// launcher nor the Windows shim. Expected bytes and ids computed with the architecture reference.
 func TestUpperCaseBaseFollowsReference(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ cmd, want string }{
-		{"NPX", `{"args":["@acme/docs-mcp@1.4.2"],"cmd":"NPX","env_keys":[],"t":"stdio"}`},
-		{"NPX.CMD", `{"args":[],"cmd":"npx","env_keys":[],"pkg":"npm:@acme/docs-mcp@1.4.2","t":"stdio"}`},
+	pkg := []string{"@acme/docs-mcp@1.4.2"}
+	for _, tc := range []struct {
+		cmd      string
+		args     []string
+		want, id string
+		launcher bool
+	}{
+		{"NPX", pkg, `{"args":["@acme/docs-mcp@1.4.2"],"cmd":"NPX","env_keys":[],"t":"stdio"}`, "", false},
+		{"NPX.CMD", pkg, `{"args":[],"cmd":"npx","env_keys":[],"pkg":"npm:@acme/docs-mcp@1.4.2","t":"stdio"}`, "", true},
+		{
+			"NPX.EXE",
+			[]string{"-y", pkg[0]},
+			`{"args":[],"cmd":"npx","env_keys":[],"pkg":"npm:@acme/docs-mcp@1.4.2","t":"stdio"}`,
+			"sl1:nk9e7vmncj3m210t8gzwj2pj7n", true,
+		},
+		{
+			"Docker",
+			[]string{"run", "-i", "mcp/postgres"},
+			`{"args":["run","-i","mcp/postgres"],"cmd":"Docker","env_keys":[],"t":"stdio"}`, "sl1:b9w1572aeg0m2re0gcganz5663", false,
+		},
+		{
+			"UVX",
+			[]string{"mcp-server-fetch@2025.4.7"},
+			`{"args":["mcp-server-fetch@2025.4.7"],"cmd":"UVX","env_keys":[],"t":"stdio"}`, "sl1:txwn8g9c715sbj6j62tr1vk5tz", false,
+		},
+		{
+			"CMD",
+			[]string{"/C", "npx", "-y", pkg[0]},
+			`{"args":["/C","npx","-y","@acme/docs-mcp@1.4.2"],"cmd":"CMD","env_keys":[],"t":"stdio"}`, "sl1:914y4cwjvm6n3cgh7n7772fq1s", false,
+		},
+		{
+			"cmd",
+			[]string{"/C", "NPX", "-y", pkg[0]},
+			`{"args":["-y","@acme/docs-mcp@1.4.2"],"cmd":"NPX","env_keys":[],"t":"stdio"}`, "sl1:sx1p0nknrbry4rf3rrvx4g1eh3", false,
+		},
 	} {
-		got, err := LaunchID(Entry{Command: tc.cmd, Args: []string{"@acme/docs-mcp@1.4.2"}}, Context{})
+		got, err := LaunchID(Entry{Command: tc.cmd, Args: tc.args}, Context{})
 		if err != nil {
 			t.Fatalf("%s: %v", tc.cmd, err)
 		}
 		if string(got.Canonical) != tc.want {
 			t.Errorf("%s\n got %s\nwant %s", tc.cmd, got.Canonical, tc.want)
+		}
+		if tc.id != "" && got.ID != tc.id {
+			t.Errorf("%s: launch_id = %s, want %s", tc.cmd, got.ID, tc.id)
+		}
+		if (got.Pinned != nil) != tc.launcher {
+			t.Errorf("%s: pinned = %s; a launcher has a pin state, a direct binary none", tc.cmd, pinnedString(got.Pinned))
 		}
 	}
 }

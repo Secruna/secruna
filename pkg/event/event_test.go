@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/secruna/secruna/pkg/canon"
 	"github.com/secruna/secruna/pkg/chain"
 	"github.com/secruna/secruna/pkg/schema"
 )
@@ -529,19 +530,28 @@ func TestOutcomeCarriesNoToolOutput(t *testing.T) {
 	t.Parallel()
 
 	ms := int64(41)
-	rec := must(t)(NewOutcome(testEnv(Full, ""), testCall(), Outcome{
-		Outcome: "failure", ToolDurationMS: &ms, ActionFingerprint: testHash("b"), DecisionEventID: testID,
-	}))
-	got := sealed(t, rec)
+	call := testCall()
+	call.PathsAbs = &schema.PathsAbs{CWD: "/tmp/acme", RepoRoot: "/tmp/acme", Paths: []string{"/tmp/acme/app"}}
+	for _, env := range []Envelope{
+		testEnv(Minimal, ""), testEnv(Standard, ""), testEnv(Full, ""),
+		testEnv(Standard, Minimal), testEnv(Full, Minimal),
+	} {
+		t.Run(string(env.LogDetail)+"/"+string(env.MaxUploadDetail), func(t *testing.T) {
+			rec := must(t)(NewOutcome(env, call, Outcome{
+				Outcome: "failure", ToolDurationMS: &ms, ActionFingerprint: testHash("b"), DecisionEventID: testID,
+			}))
+			got := sealed(t, rec)
 
-	if got["outcome"] != "failure" || got["tool_duration_ms"] != float64(41) || got["decision_event_id"] != testID {
-		t.Errorf("outcome members = %v, %v, %v", got["outcome"], got["tool_duration_ms"], got["decision_event_id"])
-	}
+			if got["outcome"] != "failure" || got["tool_duration_ms"] != float64(41) || got["decision_event_id"] != testID {
+				t.Errorf("outcome members = %v, %v, %v", got["outcome"], got["tool_duration_ms"], got["decision_event_id"])
+			}
 
-	for _, name := range []string{"summary", "paths", "hosts", "secrets", "local", "shell", "mcp", "decision"} {
-		if _, ok := got[name]; ok {
-			t.Errorf("an outcome record carries %s", name)
-		}
+			for _, name := range []string{"summary", "paths", "hosts", "secrets", "local", "shell", "mcp", "decision", "cwd", "repo"} {
+				if _, ok := got[name]; ok {
+					t.Errorf("an outcome record carries %s", name)
+				}
+			}
+		})
 	}
 }
 
@@ -630,11 +640,26 @@ func TestSealKeepsIntegersExact(t *testing.T) {
 		t.Fatalf("NewAppender: %v", err)
 	}
 
-	const big = 1<<53 + 1
-
-	rec := must(t)(NewSyncGap(testEnv(Standard, ""), schema.Gap{FromSeq: 1, ToSeq: big, Count: big, Reason: "retention"}))
-	if line, err := Seal(a, rec); err == nil && !strings.Contains(string(line), `"to_seq":9007199254740993`) {
-		t.Errorf("Seal changed an integer: %s", line)
+	for _, n := range []int64{1<<53 - 1, 1 << 53, 1<<53 + 1, 1<<53 + 2} {
+		rec := must(t)(NewSyncGap(testEnv(Standard, ""), schema.Gap{FromSeq: 1, ToSeq: n, Count: n, Reason: "retention"}))
+		head := a.Head()
+		line, err := Seal(a, rec)
+		if n == 1<<53+1 {
+			if !errors.Is(err, canon.ErrInvalid) || line != nil || a.Head() != head {
+				t.Errorf("inexact integer: error %v, bytes %d, head changed %t", err, len(line), a.Head() != head)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("exact integer: Seal: %v", err)
+		}
+		var got Record
+		if err := json.Unmarshal(line, &got); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if got.Gap == nil || got.Gap.ToSeq != n || got.Gap.Count != n || a.Head().Seq != head.Seq+1 {
+			t.Error("Seal changed an exact integer or did not advance the chain")
+		}
 	}
 }
 

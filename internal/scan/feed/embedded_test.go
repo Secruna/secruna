@@ -6,7 +6,6 @@ package feed_test
 import (
 	"bytes"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -23,16 +22,6 @@ func TestEmbeddedFeedVerifies(t *testing.T) {
 		t.Fatal("ceremony verification refuses testkeys build")
 	}
 	keys, err := sign.EmbeddedFeedKeys()
-	_, rootErr := os.Stat("../../../pkg/sign/keysets/feed-root.json")
-	_, certErr := os.Stat("../../../pkg/sign/keysets/feed.dsse.json")
-	if errors.Is(err, sign.ErrNoEmbeddedKeys) && os.IsNotExist(rootErr) && os.IsNotExist(certErr) {
-		s, _, loadErr := feed.Load(t.Context(), "", "2026-12-01")
-		if loadErr != nil || s.StaleEvaluated() || len(releasefeed.Feed()) != 0 {
-			t.Fatal("development fallback changed")
-		}
-		t.Log("NOT ASSESSED: owner material absent; development fallback verified")
-		return
-	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,5 +57,5 @@ func TestEmbeddedFeedVerifies(t *testing.T) {
 	if err != nil || s.EntryCount() == 0 || !s.StaleEvaluated() {
 		t.Fatalf("embedded feed not selected: %v, %v", err, diags)
 	}
-	t.Log("embedded feed signature, certification and schema verified")
+	t.Logf("embedded feed signature, certification and schema verified; signer=%s", signer)
 }

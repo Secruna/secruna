@@ -1,0 +1,28 @@
+# Precision review list: the public repositories the next precision review
+# covers, as `owner/repo@<commit sha>` entries only; no repository content is
+# committed. Selection: public, non-archived, non-fork repositories with at
+# least 10 stars that contain one of `files` with a job or step that runs an
+# agent CLI. `repos` is filled when the selection is made; until each system
+# reaches its target, that system's real-world precision is not assessed.
+# Checked by TestPrecisionReviewList in integrations/ci/test.
+ci_systems:
+  - system: gitlab-ci
+    files: [".gitlab-ci.yml"]
+    rules: [SCN-621, SCN-622, SCN-624, SCN-625, SCN-626, SCN-627, SCN-628]
+    target: 10
+    repos: []
+  - system: azure-pipelines
+    files: ["azure-pipelines.yml", "azure-pipelines.yaml", ".azure-pipelines/"]
+    rules: [SCN-631, SCN-632, SCN-634, SCN-635, SCN-636, SCN-637, SCN-638, SCN-639]
+    target: 10
+    repos: []
+  - system: bitbucket-pipelines
+    files: ["bitbucket-pipelines.yml"]
+    rules: [SCN-642, SCN-644, SCN-645, SCN-646, SCN-647, SCN-648]
+    target: 10
+    repos: []
+  - system: circleci
+    files: [".circleci/config.yml", ".circleci/"]
+    rules: [SCN-652, SCN-654, SCN-655, SCN-656, SCN-657, SCN-658]
+    target: 10
+    repos: []

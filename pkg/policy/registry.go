@@ -105,59 +105,62 @@ func (m *merger) mergeServer(i int, name string, s server, in MCPServer) server 
 
 // resolve is Default for an MCP call over the layers of rank below n. It resolves the call
 // against the registry of every layer prefix from the top layer down and takes the strictest
-// result, the higher layer first among equals. A lower layer can therefore add servers, pins
+// result; among equals the implicit final rule of a blocked entry, then the higher layer. The
+// identity_mismatch note is the one of the result taken. A lower layer can therefore add servers, pins
 // and stricter decisions, and nothing it writes loosens what the layers above it decide: a
 // server that a layer below the top lists first is floored by the mcp.unlisted value
 // effective above that layer (A.4.4, A.6). A team or repository top layer is floored by the
 // product default, because it never relaxes (SEC-34).
 func (e *Effective) resolve(call *schema.ActionMCP, n int, unlisted func(p int) Decision) DefaultDecision {
-	var (
-		best     DefaultDecision
-		mismatch bool
-	)
+	var best DefaultDecision
 
 	for p := min(rank(e.relaxer)+1, n); p <= n; p++ {
-		var d DefaultDecision
+		d := e.resolveAt(call, p, unlisted(p))
 
-		d, mismatch = e.resolveAt(call, p, unlisted(p))
-		if best.Rule == "" || strictness(d.Then) > strictness(best.Then) {
+		switch s, b := strictness(d.Then), strictness(best.Then); {
+		case best.Rule == "", s > b, s == b && d.Final && !best.Final:
 			best = d
 		}
-	}
-
-	if mismatch {
-		best.Notes = []string{"identity_mismatch"}
 	}
 
 	return best
 }
 
+// isGlob reports whether a tools key contains a character of the glob syntax (general rule 3);
+// such a key is never the exact entry of a tool.
+func isGlob(key string) bool { return strings.ContainsAny(key, `*?[]{}\`) }
+
 // resolveAt runs the resolution steps of A.4.4 against the registry of one layer prefix:
 // (1) the server by exact name, otherwise mcp.unlisted; (2) a pin that differs from the
 // identity of the call, or a call without identity, is unlisted with identity_mismatch;
-// (3) the tools key equal to the tool name, otherwise the strictest of the matching globs,
-// otherwise the server default, otherwise mcp.unlisted. An entry that resolves to blocked is
-// the implicit final rule <layer>/registry.<server>.<key> of the layer that wrote it.
-func (e *Effective) resolveAt(call *schema.ActionMCP, p int, unlisted Decision) (d DefaultDecision, mismatch bool) {
+// (3) the tools key equal to the tool name and free of glob characters, otherwise the
+// strictest of the matching globs, otherwise the server default, otherwise mcp.unlisted. An
+// entry that resolves to blocked is the implicit final rule <layer>/registry.<server>.<key>
+// of the layer that wrote it.
+func (e *Effective) resolveAt(call *schema.ActionMCP, p int, unlisted Decision) DefaultDecision {
 	fallback := plainDefault(unlistedKey, unlisted)
 	if call == nil {
-		return fallback, false
+		return fallback
 	}
 
 	s, listed := e.registry[p][call.Server]
 	if !listed {
-		return fallback, false
+		return fallback
 	}
 
 	if s.identity != "" && s.identity != call.ServerIdentity {
-		return fallback, true
+		fallback.Notes = []string{"identity_mismatch"}
+
+		return fallback
 	}
 
 	key := "tools." + call.Tool
-	_, found := s.values[key]
+	_, exact := s.values[key]
+	exact = exact && !isGlob(call.Tool)
+	found := exact
 
 	for _, k := range slices.Sorted(maps.Keys(s.values)) {
-		if _, exact := s.values["tools."+call.Tool]; exact {
+		if exact {
 			break
 		}
 
@@ -170,16 +173,16 @@ func (e *Effective) resolveAt(call *schema.ActionMCP, p int, unlisted Decision) 
 	if !found {
 		key = "default"
 		if _, found = s.values[key]; !found {
-			return fallback, false
+			return fallback
 		}
 	}
 
 	v, name := s.values[key], call.Server+"."+strings.TrimPrefix(key, "tools.")
-	d = DefaultDecision{Then: v.then, Key: "mcp." + name, Rule: "default/mcp." + name}
+	d := DefaultDecision{Then: v.then, Key: "mcp." + name, Rule: "default/mcp." + name}
 
 	if v.then.Decision == DecisionBlocked {
 		d.Rule, d.Final, d.Layer = v.qualifier+"registry."+name, true, v.layer
 	}
 
-	return d, false
+	return d
 }

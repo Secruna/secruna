@@ -118,13 +118,11 @@ The test `TestWrapperSelfScan` in `integrations/ci/test` runs each rule family t
 the recipe of its system's page, the GitLab CI/CD component template (`integrations/gitlab-component`) and the CircleCI
 orb sources (`integrations/circleci-orb`) packed into one configuration.
 
-In the self-scan no rule of the four families reports a finding on these files, and a true-positive fixture placed at the same path makes the self-scan fail. <!-- claim: CLM-ci-wrapper-selfscan -->
-
-Two inputs are reported as not assessed, not as clean: SCN-635 and SCN-636 cannot judge the Azure Pipelines recipe,
-and SCN-654 to SCN-658 cannot judge the orb, whose steps are `<< parameters.… >>` text resolved only where the orb is
-used. The Azure DevOps task (`integrations/azure-devops`) and the Bitbucket pipe (`integrations/bitbucket-pipe`) have
-no pipeline file of their own. The same test scans `integrations/ci`, the four wrapper directories and `docs/ci`, each
-as a repository of its own, with the rules the binary runs; none reports a finding above info.
+The test reports SCN-635 and SCN-636 as not assessed for the Azure Pipelines recipe, and SCN-654 to SCN-658 as not
+assessed for the orb, whose steps are `<< parameters.… >>` text resolved only where the orb is used. The Azure DevOps
+task (`integrations/azure-devops`) and the Bitbucket pipe (`integrations/bitbucket-pipe`) have no pipeline file of
+their own. The same test also scans `integrations/ci`, the four wrapper directories and `docs/ci`, each as a
+repository of its own, with the rules the binary runs. Its result is not yet a published claim about the wrappers.
 
 ## AppSec SARIF uploads
 

@@ -548,3 +548,141 @@ func TestFixtureScopeNameCollision(t *testing.T) {
 		}
 	}
 }
+
+// commonModule writes a module example.test/m whose package p declares tests
+// in files for both, one or none of linux and windows, and returns its root.
+func commonModule(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod":                  "module example.test/m // comment\n\ngo 1.27\n",
+		"p/p.go":                  "package p\n",
+		"p/a_test.go":             "package p\n\nimport \"testing\"\n\nfunc TestBoth(t *testing.T) {}\n\nfunc FuzzBoth(f *testing.F) {}\n\ntype x struct{}\n\nfunc (x) TestMethodUnix() {}\n",
+		"p/split_unix_test.go":    "//go:build unix\n\npackage p\n\nimport \"testing\"\n\nfunc TestSplit(t *testing.T) {}\n\nfunc TestUnixOnly(t *testing.T) {}\n",
+		"p/split_windows_test.go": "package p\n\nimport \"testing\"\n\nfunc TestSplit(t *testing.T) {}\n\nfunc TestWindowsOnly(t *testing.T) {}\n",
+		"p/ext_test.go":           "package p_test\n\nimport \"testing\"\n\nfunc TestExternal(t *testing.T) {}\n",
+		"p/linux_test.go":         "//go:build linux\n\npackage p_test\n\nimport \"testing\"\n\nfunc TestLinuxExternal(t *testing.T) {}\n",
+		"p/tagged_test.go":        "//go:build integration\n\npackage p\n\nimport \"testing\"\n\nfunc TestIntegration(t *testing.T) {}\n",
+		"p/arm_arm64_test.go":     "package p\n\nimport \"testing\"\n\nfunc TestArm(t *testing.T) {}\n",
+		"p/race_test.go":          "//go:build race\n\npackage p\n\nimport \"testing\"\n\nfunc TestRace(t *testing.T) {}\n",
+	}
+	for name, content := range files {
+		if err := writeFile(filepath.Join(root, filepath.FromSlash(name)), []byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+// runCommon writes list to a file, runs common on root and returns the exit
+// code, the report and the kept list.
+func runCommon(t *testing.T, root, list string, flags ...string) (int, string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "passed.txt"), filepath.Join(dir, "common.txt")
+	if err := os.WriteFile(in, []byte(list), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := append(append([]string{"common", "-root", root}, flags...), "-out", out, in)
+	code, report := runTool(t.Context(), args...)
+	kept, err := os.ReadFile(out)
+	if err != nil && code == 0 {
+		t.Fatal(err)
+	}
+	return code, report, string(kept)
+}
+
+// TestCommonKeepsTestsBuiltForBothOS: of a list of passed tests, the tests
+// declared in a file built for Linux and for Windows stay, in the internal and
+// the external test package and with their subtests; a test declared only in a
+// unix, linux or windows file is left out and named in the report.
+func TestCommonKeepsTestsBuiltForBothOS(t *testing.T) {
+	root := commonModule(t)
+	list := strings.Join([]string{
+		"example.test/m/p FuzzBoth",
+		"example.test/m/p TestBoth",
+		"example.test/m/p TestBoth/sub/deeper",
+		"example.test/m/p TestExternal",
+		"example.test/m/p TestLinuxExternal",
+		"example.test/m/p TestSplit",
+		"example.test/m/p TestUnixOnly",
+		"example.test/m/p TestUnixOnly/case",
+		"example.test/m/p TestWindowsOnly",
+	}, "\n") + "\n"
+	code, report, kept := runCommon(t, root, list)
+	if code != 0 {
+		t.Fatalf("common exit %d:\n%s", code, report)
+	}
+	wantKept := "example.test/m/p FuzzBoth\nexample.test/m/p TestBoth\nexample.test/m/p TestBoth/sub/deeper\nexample.test/m/p TestExternal\nexample.test/m/p TestSplit\n"
+	if diff := cmp.Diff(wantKept, kept); diff != "" {
+		t.Errorf("kept (-want +got):\n%s", diff)
+	}
+	wantReport := "determinism: excluded, built for linux only: example.test/m/p TestLinuxExternal\n" +
+		"determinism: excluded, built for linux only: example.test/m/p TestUnixOnly\n" +
+		"determinism: excluded, built for linux only: example.test/m/p TestUnixOnly/case\n" +
+		"determinism: excluded, built for windows only: example.test/m/p TestWindowsOnly\n" +
+		"determinism: 5 of 9 passed tests are built for linux and windows; 4 built for only some of them are excluded\n"
+	if diff := cmp.Diff(wantReport, report); diff != "" {
+		t.Errorf("report (-want +got):\n%s", diff)
+	}
+
+	// Another pair of systems: darwin builds the unix file too, so only the
+	// linux test is left out (a windows test would be declared for neither).
+	list = strings.Replace(list, "example.test/m/p TestWindowsOnly\n", "", 1)
+	code, report, kept = runCommon(t, root, list, "-goos", "darwin,linux")
+	if code != 0 || !strings.Contains(kept, " TestUnixOnly/case\n") || strings.Contains(kept, "TestLinuxExternal") || !strings.Contains(report, "7 of 8 passed tests") {
+		t.Errorf("-goos darwin,linux: exit %d, kept:\n%s\nreport:\n%s", code, kept, report)
+	}
+}
+
+// TestCommonFailsClosed: a list the filter cannot read, a test it cannot
+// find and an empty result fail and write no list.
+func TestCommonFailsClosed(t *testing.T) {
+	root := commonModule(t)
+	broken := commonModule(t)
+	if err := os.WriteFile(filepath.Join(broken, "p", "bad_test.go"), []byte("package p\n\nfunc {\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]struct {
+		root, list string
+		flags      []string
+		want       string
+	}{
+		"empty list":             {root, "", nil, "no test of the 0 lines"},
+		"only one-OS tests":      {root, "example.test/m/p TestUnixOnly\nexample.test/m/p TestWindowsOnly\n", nil, "no test of the 2 lines"},
+		"no test name":           {root, "example.test/m/p\n", nil, "line 1"},
+		"blank line":             {root, "example.test/m/p TestBoth\n\n", nil, "line 2"},
+		"name not a function":    {root, "example.test/m/p /sub\n", nil, "line 1"},
+		"package outside module": {root, "example.test/other TestBoth\n", nil, "not in module example.test/m"},
+		"package prefix only":    {root, "example.test/mx TestBoth\n", nil, "not in module example.test/m"},
+		"package not on disk":    {root, "example.test/m/q TestBoth\n", nil, "no directory"},
+		"test declared nowhere":  {root, "example.test/m/p TestBoth\nexample.test/m/p TestMissing\n", nil, "declares no TestMissing"},
+		"tag of no runner":       {root, "example.test/m/p TestBoth\nexample.test/m/p TestIntegration\n", nil, "declares no TestIntegration"},
+		"other architecture":     {root, "example.test/m/p TestBoth\nexample.test/m/p TestArm\n", nil, "declares no TestArm"},
+		"race build only":        {root, "example.test/m/p TestBoth\nexample.test/m/p TestRace\n", nil, "declares no TestRace"},
+		"method is no test":      {root, "example.test/m/p TestBoth\nexample.test/m/p TestMethodUnix\n", nil, "declares no TestMethodUnix"},
+		"unparsable test file":   {broken, "example.test/m/p TestBoth\n", nil, "bad_test.go"},
+		"no go.mod":              {t.TempDir(), "example.test/m/p TestBoth\n", nil, "go.mod"},
+		"empty goos":             {root, "example.test/m/p TestBoth\n", []string{"-goos", ""}, "-goos"},
+		"repeated goos":          {root, "example.test/m/p TestBoth\n", []string{"-goos", "linux,linux"}, "-goos"},
+		"malformed goos":         {root, "example.test/m/p TestBoth\n", []string{"-goos", "linux,Windows"}, "-goos"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			code, report, kept := runCommon(t, c.root, c.list, c.flags...)
+			if code != 2 || !strings.Contains(report, c.want) || kept != "" {
+				t.Errorf("exit %d, want 2 with %q; report:\n%s\nkept:\n%s", code, c.want, report, kept)
+			}
+		})
+	}
+	for name, args := range map[string][]string{
+		"no -out":     {"common", "-root", root, filepath.Join(root, "go.mod")},
+		"no list":     {"common", "-root", root, "-out", filepath.Join(t.TempDir(), "o")},
+		"two lists":   {"common", "-root", root, "-out", filepath.Join(t.TempDir(), "o"), "a", "b"},
+		"absent list": {"common", "-root", root, "-out", filepath.Join(t.TempDir(), "o"), filepath.Join(root, "absent")},
+	} {
+		if code, out := runTool(t.Context(), args...); code != 2 {
+			t.Errorf("%s: exit %d, want 2:\n%s", name, code, out)
+		}
+	}
+}

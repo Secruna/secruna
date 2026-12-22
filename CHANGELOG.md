@@ -14,6 +14,10 @@ the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
+### Fixed
+
+- `secruna sync --install-timer` rewrites the five-minute scheduled sync for the binary that runs now and reloads it, for example after a move from npm to Homebrew, without a new enrolment: the device key and `device.json` stay, and a job declined at login stays declined. `secruna guard doctor` now points at it for `sync_timer_missing` instead of `logout` and `login`.
+
 ### Security
 
 - No security-relevant change since 0.1.7.

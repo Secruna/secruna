@@ -99,6 +99,10 @@ type Options struct {
 	// doublestar globs over unit-relative paths that the repository walk
 	// skips (scan-engine §2.5 step 4). The user unit ignores it.
 	ExcludePaths []string
+	// MaxFileBytes is walk.max_file_bytes of the unit's scan configuration:
+	// it lowers, never raises, the repository walk's file limit; 0 keeps the
+	// default. The user unit ignores it.
+	MaxFileBytes int64
 	// Scope is --scope: repo, user or all; "" is repo (FR-1.2).
 	Scope string
 	// MaxDepth is --max-depth, the depth of the work-tree search under a
@@ -357,7 +361,7 @@ func scanUnit(ctx context.Context, u discover.Unit, opts Options, user *model.In
 		return ErrExcludePaths
 	}
 
-	w, err := discover.NewWalker(discover.WalkConfig{Patterns: patterns, ExcludePaths: opts.ExcludePaths, Tracked: idx.Tracked})
+	w, err := discover.NewWalker(discover.WalkConfig{Patterns: patterns, ExcludePaths: opts.ExcludePaths, MaxFileBytes: opts.MaxFileBytes, Tracked: idx.Tracked})
 	if err != nil {
 		return fmt.Errorf("engine: compile the discovery table: %w", err)
 	}
@@ -789,7 +793,12 @@ func codeowners(files []walked) (string, *parse.Codeowners) {
 			return f.Path, nil
 		}
 
-		c, _ := parse.ReadCodeowners(f.Content)
+		// Over the size or rule limits the file stays unread: ownership is
+		// unknown, never "not owned".
+		c, ok := parse.ReadCodeowners(f.Content)
+		if !ok {
+			return f.Path, nil
+		}
 
 		return f.Path, c
 	}

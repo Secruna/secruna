@@ -279,3 +279,38 @@ func TestRegistryFloors(t *testing.T) {
 		}
 	})
 }
+
+// TestStrictnessTwoPerson: two_person ranks 3 with or without approvers (A.3.1), so that a
+// lower layer's single approver never replaces it.
+func TestStrictnessTwoPerson(t *testing.T) {
+	ask := func(o AskOptions) Then { return Then{Decision: DecisionAsk, Ask: o} }
+
+	equal(t, "two_person without approvers", strictness(ask(AskOptions{TwoPerson: true})), 3)
+	equal(t, "two_person with approvers", strictness(ask(AskOptions{Approvers: "leads", TwoPerson: true})), 3)
+	equal(t, "approvers", strictness(ask(AskOptions{Approvers: "leads"})), 2)
+	equal(t, "self", strictness(ask(AskOptions{})), 1)
+}
+
+// TestRegistryGlobToolName: a tool whose name contains glob characters is resolved by the
+// strictest matching glob; a glob key is never its exact entry.
+func TestRegistryGlobToolName(t *testing.T) {
+	e := merged(t, org("mcp:\n  servers:\n    files: {tools: {\"*\": blocked, \"read_*\": auto, \"stat\": auto}}\n"))
+	equal(t, "read_*", decided(e, call("files", "read_*", ""), LayerUser), "blocked by org/registry.files.*")
+	equal(t, "read_x", decided(e, call("files", "read_x", ""), LayerUser), "blocked by org/registry.files.*")
+	equal(t, "stat", decided(e, call("files", "stat", ""), LayerUser), "auto by default/mcp.files.stat")
+}
+
+// TestRegistryNoteAndFinal: the identity_mismatch note belongs to the prefix that decided, and
+// the implicit final rule of a blocked entry wins over an equally strict default.
+func TestRegistryNoteAndFinal(t *testing.T) {
+	e := merged(t, org("mcp:\n  unlisted: blocked\n  servers:\n    github: {tools: {drop: blocked}}\n"),
+		user("mcp:\n  servers:\n    github: {identity: \""+pin+"\"}\n"))
+	equal(t, "drop", e.Default(call("github", "drop", otherPin), LayerUser, nil), DefaultDecision{
+		Then: Then{Decision: DecisionBlocked}, Key: "mcp.github.drop", Rule: "org/registry.github.drop", Final: true, Layer: LayerOrg,
+	})
+
+	e = merged(t, org("mcp: {unlisted: blocked}\n"), team("docs", "mcp:\n  servers:\n    files: {tools: {rm: blocked}}\n"))
+	equal(t, "rm", e.Default(call("files", "rm", ""), LayerUser, nil), DefaultDecision{
+		Then: Then{Decision: DecisionBlocked}, Key: "mcp.files.rm", Rule: "team:docs/registry.files.rm", Final: true, Layer: LayerTeam,
+	})
+}

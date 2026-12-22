@@ -172,12 +172,10 @@ func registered(ctx context.Context, c Config) bool {
 	return true
 }
 
-// Remove unregisters the job, then removes definitions only when bytes match.
-func Remove(ctx context.Context, c Config) error {
-	files, err := Files(c)
-	if err != nil {
-		return err
-	}
+// unregister unloads the job. A job the person already unloaded cannot be
+// unloaded again; only a job that is still registered is an error.
+func unregister(ctx context.Context, c Config) error {
+	var err error
 	switch c.OS {
 	case "darwin":
 		err = run(ctx, c, "launchctl", "bootout", "gui/"+c.UID+"/com.secruna.sync")
@@ -186,9 +184,38 @@ func Remove(ctx context.Context, c Config) error {
 	case "windows":
 		err = run(ctx, c, "schtasks", "/delete", "/tn", `\Secruna\Sync`, "/f")
 	}
-	// A job the person already unloaded cannot be unloaded again; only a job
-	// that is still registered blocks removal.
 	if err != nil && registered(ctx, c) {
+		return err
+	}
+	return nil
+}
+
+// Reinstall replaces the owned job with one for c.Binary, for a binary that
+// moved after login. The definitions sit at the job's fixed paths, so they are
+// replaced whatever binary they name; a job that stays registered is not.
+func Reinstall(ctx context.Context, c Config) error {
+	files, err := Files(c)
+	if err != nil {
+		return err
+	}
+	if err = unregister(ctx, c); err != nil {
+		return err
+	}
+	for _, file := range files {
+		if err = os.Remove(file.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return errors.New("schedule: job definition not replaceable")
+		}
+	}
+	return Install(ctx, c)
+}
+
+// Remove unregisters the job, then removes definitions only when bytes match.
+func Remove(ctx context.Context, c Config) error {
+	files, err := Files(c)
+	if err != nil {
+		return err
+	}
+	if err = unregister(ctx, c); err != nil {
 		return err
 	}
 	for _, file := range files {

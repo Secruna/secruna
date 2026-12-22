@@ -24,6 +24,10 @@ PATH=$stub/bin:$PATH refuse '/opt/homebrew/opt/openssl@3/bin' --key-dir "$stub/k
 PATH=$stub/bin:$PATH refuse 'existing or inaccessible key directory' --key-dir "$stub/bin" --date 2026-12-01
 refuse 'key directory inside git' --key-dir "$PWD/ceremony-keys" --date 2026-12-01
 refuse 'root validity' --dry-run --root-days 1827
+refuse 'root validity' --dry-run --root-days 1826
+# Each maximum must independently pass validation and reach the OpenSSL preflight.
+PATH=$stub/bin:$PATH refuse '/opt/homebrew/opt/openssl@3/bin' --key-dir "$stub/keys" --date 2026-12-01 --root-days 1825 --signing-days 1
+PATH=$stub/bin:$PATH refuse '/opt/homebrew/opt/openssl@3/bin' --key-dir "$stub/keys" --date 2026-12-01 --root-days 1 --signing-days 400
 refuse 'signing validity' --dry-run --signing-days 401
 refuse 'root validity' --dry-run --root-days 0
 refuse 'signing validity' --dry-run --signing-days invalid
@@ -33,13 +37,35 @@ refuse 'unknown option' --unknown
 for dir in /opt/homebrew/opt/openssl@3/bin /usr/local/opt/openssl@3/bin; do
   if [[ -x $dir/openssl ]]; then PATH=$dir:$PATH; break; fi
 done
+printf '%s\n' '{{secret:ceremony:1}}' '{{secret:ceremony:1}}' |
+  refuse 'root and signing passwords must differ' --key-dir "$stub/shared-password" --date 2026-12-01
 before=$(git status --porcelain --untracked-files=all)
+check_output() {
+  printf '%s\n' "$output"
+  for expected in 'embedded feed signature, certification and schema verified' \
+    'testkeys build refused' 'altered root refused' 'absent material refused' 'public-only status verified' \
+    'feed ceremony: verification complete'; do
+    [[ "$output" == *"$expected"* ]] || { echo "FAIL: missing $expected"; exit 1; }
+  done
+}
 output=$(GOFLAGS=-tags=testkeys "$script" --dry-run 2>&1) || { printf '%s\n' "$output"; exit 1; }
-printf '%s\n' "$output"
-for expected in 'embedded feed signature, certification and schema verified' \
-  'testkeys build refused' 'altered root refused' 'public-only status verified' \
-  'feed ceremony: verification complete'; do
-  [[ "$output" == *"$expected"* ]] || { echo "FAIL: missing $expected"; exit 1; }
+check_output
+# Exercise the same allow-list, directory scan and verification for file provisioning.
+# Only throw-away passwords and keys are used; the owner checkout must stay unchanged.
+output=$(printf '%s\n' '{{secret:ceremony:1}}' '{{secret:ceremony:2}}' |
+  "$script" --key-dir "$stub/custody" --date 2026-12-01 2>&1) || { printf '%s\n' "$output"; exit 1; }
+check_output
+for key in root feed; do
+  if [[ $key == root ]]; then
+    correct='{{secret:ceremony:1}}'; incorrect='{{secret:ceremony:2}}'
+  else
+    correct='{{secret:ceremony:2}}'; incorrect='{{secret:ceremony:1}}'
+  fi
+  printf '%s\n' "$correct" | openssl pkey -in "$stub/custody/$key.pem" -passin stdin -pubout -out /dev/null 2>/dev/null ||
+    { echo 'FAIL: custody password did not decrypt its key'; exit 1; }
+  if printf '%s\n' "$incorrect" | openssl pkey -in "$stub/custody/$key.pem" -passin stdin -pubout -out /dev/null 2>/dev/null; then
+    echo 'FAIL: other custody password decrypted the key'; exit 1
+  fi
 done
 [[ "$(git status --porcelain --untracked-files=all)" == "$before" ]] || { echo 'FAIL: owner tree changed'; exit 1; }
-echo 'PASS: refusals, OpenSSL preflight, dry-run verification, public-only status, gitleaks, owner tree unchanged'
+echo 'PASS: refusals, OpenSSL preflight, both ceremony modes, separate passwords, public-only status, gitleaks, owner tree unchanged'

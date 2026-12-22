@@ -43,6 +43,9 @@ jobs:
           upload-sarif: true
 ```
 
+Replace `<full commit SHA>` with the 40-character commit SHA of the action tag in the comment, not with the
+`secruna` version: the action tag `v0.X.Y` installs `secruna` 0.X.Y.
+
 ## Inputs
 
 | Input | Default | Meaning |

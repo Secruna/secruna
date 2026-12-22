@@ -91,7 +91,10 @@ func BenchmarkEvaluate200(b *testing.B) {
 	c := decoded(b, benchPolicy(b))
 	subjects := benchSubjects()
 
-	for _, s := range subjects { // lazily compiled state is not part of the steady state
+	// One pass before the samples, so that they leave out the first use of each code path.
+	// Nothing is cached between evaluations: a regular expression or glob of a rule is
+	// compiled when the rule is matched, in every sample.
+	for _, s := range subjects {
 		c.Evaluate(s)
 	}
 

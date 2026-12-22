@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -16,6 +17,27 @@ import (
 )
 
 const awsMarker = "[REDACTED:aws_access_key_id]"
+
+func TestEnvelopeUsesConfiguredPatternSet(t *testing.T) {
+	t.Parallel()
+	const marker = "{{secret:custom:1}}"
+	set, err := secrets.NewSet(secrets.Patterns(), []secrets.Custom{
+		{Name: "acme", Regex: regexp.QuoteMeta(marker)},
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := testEnv(Full, "")
+	env.Secrets = set
+	call := testCall()
+	call.Summary, call.Args = "echo "+marker, `{"command":"`+marker+`"}`
+	rec := must(t)(NewDecision(env, call, testDecision(), testResolved()))
+	if rec.Summary != "echo [REDACTED:custom:acme]" || rec.Local == nil ||
+		rec.Local.ArgsRedacted != `{"command":"[REDACTED:custom:acme]"}` {
+		t.Fatal("configured custom pattern was not applied to summary and arguments")
+	}
+	sealed(t, rec)
+}
 
 // markerSecret returns the value of the conformance vector SEC-018 (an AWS access key id). The
 // file stores it in parts, so that no file of the repository carries a detectable secret.

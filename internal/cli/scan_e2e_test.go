@@ -395,6 +395,70 @@ func readOnlyViolations(before, after map[string]string, outputs []string) []str
 	return out
 }
 
+// hostPathLeaks returns, in byte order, every "path" or "file" value of a
+// result that names an absolute location outside work. The user unit also
+// reads the managed and system rows of the host (/etc/…, /Library/…,
+// C:\ProgramData\…); a record of one would make the corpus expectations
+// depend on the machine, so it is reported instead of silently counted.
+func hostPathLeaks(data []byte, work string) ([]string, error) {
+	var doc any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, err //nolint:wrapcheck // test helper
+	}
+
+	var out []string
+	var walk func(v any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			for k, e := range v {
+				s, ok := e.(string)
+				absolute := ok && (strings.HasPrefix(s, "/") || strings.HasPrefix(s, `\`) || len(s) > 2 && s[1] == ':')
+				if (k == "path" || k == "file") && absolute && !strings.HasPrefix(filepath.ToSlash(s), filepath.ToSlash(work)+"/") {
+					out = append(out, s)
+				}
+				walk(e)
+			}
+		case []any:
+			for _, e := range v {
+				walk(e)
+			}
+		}
+	}
+	walk(doc)
+	slices.Sort(out)
+
+	return slices.Compact(out), nil
+}
+
+// hostTrustPaths are the absolute project paths the multi-client home
+// trusts. The trust probe looks them up on the process file system, so a
+// host that has one would change the trust entries the corpus expects.
+var hostTrustPaths = []string{"/work/acme-app"} //nolint:gochecknoglobals // immutable test data
+
+// requireIsolatedHost stops the corpus test on a host that has a trusted
+// project path of the fixture home: its result would depend on that host.
+func requireIsolatedHost(t *testing.T) {
+	t.Helper()
+	for _, p := range hostTrustPaths {
+		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("host path %s exists or cannot be checked (%v): the trust probe of the fixture home would read it", p, err)
+		}
+	}
+}
+
+// clearRelocation unsets the relocation variables for the test, so that
+// HOME alone places the in-process user unit in the fixture home.
+func clearRelocation(t *testing.T) {
+	t.Helper()
+	for _, v := range relocationVars {
+		t.Setenv(v, "") // restores the host value after the test
+		if err := os.Unsetenv(v); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // missingKinds returns the kinds of corpusKinds that seen lacks.
 func missingKinds(seen map[string]bool) []string {
 	var out []string
@@ -409,7 +473,10 @@ func missingKinds(seen map[string]bool) []string {
 }
 
 // runCorpusScan runs the binary in the repository with HOME at the fixture home, no
-// relocation variable, and the repository's bin/ first on PATH (SEC-13).
+// relocation variable, and the repository's bin/ first on PATH (SEC-13). The
+// managed and system rows of the user unit are still read from the host:
+// hostPathLeaks reports any record of one, and requireIsolatedHost the
+// trusted project paths the trust probe would look up.
 func runCorpusScan(t *testing.T, bin string, fx corpusFixture, args ...string) run {
 	t.Helper()
 
@@ -443,6 +510,7 @@ func runCorpusScan(t *testing.T, bin string, fx corpusFixture, args ...string) r
 // race builds log the duration without enforcing it. The clean fixture reports
 // nothing above low; the multi-client home records its followed link.
 func TestScanE2E(t *testing.T) {
+	requireIsolatedHost(t)
 	bin := buildBinary(t)
 	t.Run("checkpoint markdown", func(t *testing.T) { checkCheckpointMarkdown(t, bin) })
 
@@ -475,6 +543,11 @@ func TestScanE2E(t *testing.T) {
 				}
 
 				r := checkCorpusResult(t, file, scope, got)
+				if data, err := os.ReadFile(file); err != nil {
+					t.Errorf("--scope %s: read result: %v", scope, err)
+				} else if leaks, err := hostPathLeaks(data, fx.work); err != nil || len(leaks) > 0 {
+					t.Errorf("--scope %s: host files outside the fixture entered the result: %v (%v)", scope, leaks, err)
+				}
 				t.Logf("corpus %s --scope %s: %d findings, exit code %d, %v", name, scope, len(r.Findings), got.code, elapsed.Round(time.Millisecond))
 
 				if scope == "user" && userScopeBudgetExceeded(elapsed) {
@@ -936,9 +1009,7 @@ func checkFixtureExpectations(t *testing.T, name, scope string, r e2eResult) {
 // scope all and requires that the corpus populates every model kind of
 // corpusKinds at least once.
 func TestScanE2EModelKinds(t *testing.T) {
-	for _, v := range relocationVars {
-		t.Setenv(v, "")
-	}
+	clearRelocation(t)
 
 	seen := map[string]bool{}
 
@@ -954,6 +1025,13 @@ func TestScanE2EModelKinds(t *testing.T) {
 
 		for _, k := range res.Kinds {
 			seen[k] = true
+		}
+		// A managed or system file of the host could supply a kind the
+		// corpus lacks: only nodes of fixture files count.
+		for _, n := range res.Nodes {
+			if strings.HasPrefix(n.File, "/") || len(n.File) > 2 && n.File[1] == ':' {
+				t.Errorf("%s: host file %s entered the model", name, n.File)
+			}
 		}
 	}
 
@@ -989,9 +1067,7 @@ func corpusSourceProblems(nodes []model.Node, scope string) []string {
 }
 
 func TestScanE2ECorpusSources(t *testing.T) {
-	for _, v := range relocationVars {
-		t.Setenv(v, "")
-	}
+	clearRelocation(t)
 	fx := materialiseCorpus(t, "multi-client", t.TempDir())
 	t.Setenv("HOME", fx.home)
 	t.Setenv("USERPROFILE", fx.home)
@@ -1047,6 +1123,24 @@ func TestScanE2ENegativeControls(t *testing.T) {
 
 		if diff := cmp.Diff(want, got); diff != "" {
 			t.Errorf("violations (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("a host file in the result is caught", func(t *testing.T) {
+		work := filepath.Join(string(filepath.Separator)+"tmp", "fixture")
+		doc := `{"diagnostics":[{"path":"/etc/claude-code/managed-settings.json"},{"path":"~/.claude.json"}],` +
+			`"findings":[{"location":{"path":"C:/ProgramData/ClaudeCode/managed-settings.json"}}],` +
+			`"units":[{"path":"` + filepath.ToSlash(filepath.Join(work, "repo")) + `"}],"nodes":[{"file":"/etc/codex/config.toml"}]}`
+		got, err := hostPathLeaks([]byte(doc), work)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"/etc/claude-code/managed-settings.json", "/etc/codex/config.toml", "C:/ProgramData/ClaudeCode/managed-settings.json"}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("leaks (-want +got):\n%s", diff)
+		}
+		if _, err := hostPathLeaks([]byte("{"), work); err == nil {
+			t.Error("an unparsable result reports no leak and no error")
 		}
 	})
 
@@ -1197,9 +1291,7 @@ func TestScanE2EStrictIncomplete(t *testing.T) {
 // Each user source is scanned alone so another file or repository cannot
 // supply the kinds that would hide an unparsed or silently ignored input.
 func TestScanE2EUserModels(t *testing.T) {
-	for _, v := range relocationVars {
-		t.Setenv(v, "")
-	}
+	clearRelocation(t)
 	for _, tc := range []struct {
 		source, target string
 		kinds          []string
@@ -1686,9 +1778,7 @@ func userRuleFingerprints(res engine.Result, unit string) []string {
 // Scope all only: it runs the same user-unit path as scope user, and two
 // scans keep this test small in the -race package run.
 func TestScanE2EUserUnitLabel(t *testing.T) {
-	for _, v := range relocationVars {
-		t.Setenv(v, "")
-	}
+	clearRelocation(t)
 	var cat rules.Catalogue
 	set, err := cat.Rules()
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/secruna/secruna/pkg/secrets"
@@ -28,7 +29,9 @@ var ErrMessageField = errors.New("rules: a message template names something that
 // by the field and {{field.member}} by a member of an object, such as
 // {{secret.prefix4}}; a string is inserted as it is and any other value as
 // JSON. Each value is redacted and then cut to 120 characters; the message is
-// redacted and then cut to 600. What a value holds is never expanded again.
+// redacted and then cut to 600. Redaction keeps the <secret:pattern> marker
+// of a probe, so that the message names the pattern (FR-1.8). What a value
+// holds is never expanded again.
 //
 // A {{…}} that names no field or no member is ErrMessageField, so that the
 // caller reports the rule as not assessed instead of printing half a
@@ -68,11 +71,46 @@ func renderMessage(tmpl string, fields map[string]any) (string, error) {
 			return "", ErrMessageField
 		}
 		b.WriteString(tmpl[:open])
-		b.WriteString(clip(text, MaxMessageValue))
+		b.WriteString(cut(redactMessage(text), MaxMessageValue))
 		tmpl = tmpl[open+end+2:]
 	}
 	b.WriteString(tmpl)
-	return clip(b.String(), MaxMessageLength), nil
+	return cut(redactMessage(b.String()), MaxMessageLength), nil
+}
+
+// redactMessage is secrets.Redact for message text that keeps every
+// <secret:pattern> marker whose pattern is a built-in one: the text between
+// the markers is redacted part by part. secrets.Redact alone would take a
+// marker for an assignment and replace the pattern name. A marker of any
+// other name is redacted like the rest of the text.
+func redactMessage(s string) string {
+	var b strings.Builder
+	for {
+		start := strings.Index(s, "<secret:")
+		if start < 0 {
+			break
+		}
+		end := strings.IndexByte(s[start:], '>')
+		if end < 0 {
+			break
+		}
+		end += start + 1
+		if !isPatternName(s[start+len("<secret:") : end-1]) {
+			b.WriteString(secrets.Redact(s[:start+1]))
+			s = s[start+1:]
+			continue
+		}
+		b.WriteString(secrets.Redact(s[:start]))
+		b.WriteString(s[start:end])
+		s = s[end:]
+	}
+	b.WriteString(secrets.Redact(s))
+	return b.String()
+}
+
+// isPatternName reports whether name is the id of a built-in secret pattern.
+func isPatternName(name string) bool {
+	return slices.ContainsFunc(secrets.Patterns(), func(p secrets.Pattern) bool { return p.ID == name })
 }
 
 // memberOf returns the member name of an evidence value.
