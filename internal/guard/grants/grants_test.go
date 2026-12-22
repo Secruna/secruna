@@ -299,6 +299,106 @@ func TestExpiry(t *testing.T) {
 	})
 }
 
+// TestApproveClaimsDecisionOnce: two approvers who loaded the same pending decision yield one
+// grant; the second, confirmed after the first grant was consumed, writes none.
+func TestApproveClaimsDecisionOnce(t *testing.T) {
+	t.Parallel()
+	s, _, _ := newStore(t)
+	did, err := s.CreatePending(t.Context(), grants.Record{ActionFingerprint: "sha256:aa", RuleID: rule})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.Pending(t.Context(), did)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.Pending(t.Context(), did)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Approve(t.Context(), second); err != nil {
+		t.Fatalf("first Approve = %v", err)
+	}
+	if ok, err := s.Consume(t.Context(), "sha256:aa", rule, "evt_1"); err != nil || !ok {
+		t.Fatalf("Consume = %v, %v", ok, err)
+	}
+	if err := s.Approve(t.Context(), first); !errors.Is(err, grants.ErrNoPending) {
+		t.Fatalf("second Approve = %v, want ErrNoPending", err)
+	}
+	if ok, _ := s.Consume(t.Context(), "sha256:aa", rule, "evt_2"); ok {
+		t.Fatal("one decision yielded two grants")
+	}
+}
+
+// writePending writes raw as the pending decision d_abc123 of s.
+func writePending(t *testing.T, s grants.Store, raw string) {
+	t.Helper()
+	dir := filepath.Join(s.Home, "state", "grants", "pending")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "d_abc123.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestPendingLifetimeBounded: a pending decision lives at most 300 s from its creation,
+// whatever expires_at its file names; a creation time in the future or absent is refused.
+func TestPendingLifetimeBounded(t *testing.T) {
+	t.Parallel()
+	const far = `{"decision_ref":"d_abc123","action_fingerprint":"sha256:aa","rule_id":"` + rule +
+		`","created_at":"2026-11-20T09:00:00Z","expires_at":"2999-01-01T00:00:00Z"}`
+	t.Run("expires_at beyond 300 s is clamped", func(t *testing.T) {
+		t.Parallel()
+		s, c, _ := newStore(t)
+		writePending(t, s, far)
+		c.Add(10 * time.Second)
+		rec, err := s.Pending(t.Context(), "d_abc123")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := t0().Add(grants.Validity); !rec.ExpiresAt.Equal(want) {
+			t.Fatalf("ExpiresAt = %v, want %v", rec.ExpiresAt, want)
+		}
+	})
+	t.Run("refused after 300 s", func(t *testing.T) {
+		t.Parallel()
+		s, c, _ := newStore(t)
+		writePending(t, s, far)
+		c.Add(grants.Validity)
+		if _, err := s.Pending(t.Context(), "d_abc123"); !errors.Is(err, grants.ErrExpired) {
+			t.Fatalf("Pending = %v, want ErrExpired", err)
+		}
+	})
+	t.Run("Approve refuses a record past 300 s", func(t *testing.T) {
+		t.Parallel()
+		s, c, _ := newStore(t)
+		writePending(t, s, far)
+		rec := grants.Record{
+			DecisionRef: "d_abc123", ActionFingerprint: "sha256:aa", RuleID: rule,
+			CreatedAt: t0(), ExpiresAt: time.Date(2999, 1, 1, 0, 0, 0, 0, time.UTC),
+		}
+		c.Add(grants.Validity + time.Second)
+		if err := s.Approve(t.Context(), rec); !errors.Is(err, grants.ErrExpired) {
+			t.Fatalf("Approve = %v, want ErrExpired", err)
+		}
+	})
+	for name, raw := range map[string]string{
+		"created_at absent": `{"decision_ref":"d_abc123","action_fingerprint":"sha256:aa","rule_id":"r","expires_at":"2999-01-01T00:00:00Z"}`,
+		"created_at in the future": `{"decision_ref":"d_abc123","action_fingerprint":"sha256:aa","rule_id":"r",` +
+			`"created_at":"2026-11-20T09:04:00Z","expires_at":"2026-11-20T09:09:00Z"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, _, _ := newStore(t)
+			writePending(t, s, raw)
+			if rec, err := s.Pending(t.Context(), "d_abc123"); err == nil {
+				t.Fatalf("Pending accepted %+v", rec)
+			}
+		})
+	}
+}
+
 func TestPrune(t *testing.T) {
 	t.Parallel()
 	s, c, ev := newStore(t)
@@ -355,8 +455,9 @@ func TestPrune(t *testing.T) {
 // never panics, a record is accepted only with its own id, a fingerprint and a rule id, and the
 // grant lands at the path of its fingerprint and rule whatever grant_key the file names.
 func FuzzPendingRecord(f *testing.F) {
+	f.Add([]byte(`{"decision_ref":"d_abc123","action_fingerprint":"sha256:aa","rule_id":"r","created_at":"2026-11-20T08:59:00Z","expires_at":"2026-11-20T09:04:00Z"}`))
 	f.Add([]byte(`{"decision_ref":"d_abc123","action_fingerprint":"sha256:aa","rule_id":"r","expires_at":"2026-11-20T09:05:00Z"}`))
-	f.Add([]byte(`{"decision_ref":"d_abc123","grant_key":"../../x","action_fingerprint":"a","rule_id":"r","expires_at":"2999-01-01T00:00:00Z"}`))
+	f.Add([]byte(`{"decision_ref":"d_abc123","grant_key":"../../x","action_fingerprint":"a","rule_id":"r","created_at":"2026-11-20T09:00:00Z","expires_at":"2999-01-01T00:00:00Z"}`))
 	f.Add([]byte(`{not json`))
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		s, _, _ := newStore(t)
@@ -373,6 +474,10 @@ func FuzzPendingRecord(f *testing.F) {
 		}
 		if rec.DecisionRef != "d_abc123" || rec.ActionFingerprint == "" || rec.RuleID == "" {
 			t.Fatalf("accepted an incomplete record: %+v", rec)
+		}
+		if now := s.Now(); rec.CreatedAt.After(now) || !now.Before(rec.CreatedAt.Add(grants.Validity)) ||
+			rec.ExpiresAt.After(rec.CreatedAt.Add(grants.Validity)) {
+			t.Fatalf("accepted a record outside 300 s of its creation: %+v", rec)
 		}
 		if err := s.Approve(t.Context(), rec); err != nil {
 			t.Fatalf("Approve of an accepted record: %v", err)

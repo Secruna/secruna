@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"strings"
 	"testing"
 )
@@ -60,6 +61,35 @@ func person(tree ProcessTree, env map[string]string) (Inputs, *fakeTerminal) {
 	}, term
 }
 
+// TestSystemMapsDescriptors: System asks whether each of standard input and standard output
+// is a terminal by its own descriptor; a redirected stdin with a terminal stdout is reported
+// as such, and the reverse too.
+func TestSystemMapsDescriptors(t *testing.T) {
+	t.Parallel()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close(); _ = w.Close() }()
+	only := func(f *os.File) func(uintptr) bool { return func(fd uintptr) bool { return fd == f.Fd() } }
+	cases := []struct {
+		name          string
+		stdin, stdout *os.File
+		isTerm        func(uintptr) bool
+		in, out       bool
+	}{
+		{name: "pipe stdin, terminal stdout", stdin: r, stdout: w, isTerm: only(w), in: false, out: true},
+		{name: "terminal stdin, pipe stdout", stdin: r, stdout: w, isTerm: only(r), in: true, out: false},
+		{name: "absent streams", isTerm: func(uintptr) bool { return true }},
+	}
+	for _, c := range cases {
+		got := system(c.stdin, c.stdout, c.isTerm)
+		if got.StdinTerminal != c.in || got.StdoutTerminal != c.out {
+			t.Errorf("%s: stdin %v, stdout %v; want %v, %v", c.name, got.StdinTerminal, got.StdoutTerminal, c.in, c.out)
+		}
+	}
+}
+
 func TestCheck(t *testing.T) {
 	t.Parallel()
 
@@ -100,6 +130,11 @@ func TestCheck(t *testing.T) {
 		{name: "ancestor claude.exe", tree: chain(shell, []string{`C:\Tools\Claude.EXE`})},
 		{name: "ancestor secruna guard hook", tree: chain(shell, []string{"secruna", "guard", "hook", "--client", "codex"})},
 		{name: "ancestor renamed guard hook", tree: chain(shell, []string{"/tmp/x", "guard", "hook"})},
+		{name: "ancestor guard hook after a global flag", tree: chain(shell, []string{"secruna", "--home", "/tmp/h", "guard", "hook"})},
+		{name: "ancestor claude under node with an option", tree: chain(shell, []string{"node", "--no-warnings", "/usr/local/bin/claude"})},
+		{name: "ancestor claude-code package script", tree: chain(shell, []string{"node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"})},
+		{name: "ancestor codex package script", tree: chain(shell, []string{"node", "/usr/lib/node_modules/@openai/codex/bin/codex.js"})},
+		{name: "node running another script", tree: chain(shell, []string{"node", "/srv/app/index.js", "--port", "8080"}), ok: true},
 		{name: "agent at the 16th ancestor", tree: chain(append(deep[:MaxAncestors-1:MaxAncestors-1], []string{"codex"})...)},
 		{name: "ancestor look-up fails", tree: func() fakeTree { f := chain(shell, term); f.fail = 101; return f }()},
 	}

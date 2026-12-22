@@ -133,6 +133,9 @@ func guardApprove(ctx context.Context, did string, caller tty.Inputs, store gran
 	// Step 5.
 	err = store.Approve(ctx, rec)
 	switch {
+	case errors.Is(err, grants.ErrNoPending): // approved meanwhile by another approve
+		_, _ = fmt.Fprintf(stderr, "No pending decision %s (it may have expired or been approved)\n", did)
+		return ExitFindings
 	case errors.Is(err, grants.ErrExpired):
 		_, _ = fmt.Fprintf(stderr, approveExpired, did)
 		return ExitFindings

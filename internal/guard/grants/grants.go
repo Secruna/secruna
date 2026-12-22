@@ -185,12 +185,23 @@ func (s Store) Pending(ctx context.Context, did string) (Record, error) {
 		return Record{}, ErrNoPending
 	case err != nil:
 		return Record{}, err
-	case rec.DecisionRef != did || rec.ActionFingerprint == "" || rec.RuleID == "":
+	case rec.DecisionRef != did || rec.ActionFingerprint == "" || rec.RuleID == "" || rec.CreatedAt.After(s.Now()):
 		return Record{}, errors.New("grants: invalid pending decision")
-	case !s.Now().Before(rec.ExpiresAt):
+	}
+	rec.ExpiresAt = pendingExpiry(rec)
+	if !s.Now().Before(rec.ExpiresAt) {
 		return Record{}, s.expire(ctx, path, rec)
 	}
 	return rec, nil
+}
+
+// pendingExpiry is the end of the pending decision rec: its expires_at, but never later than
+// Validity after its creation, whatever the file says. An absent creation time has expired.
+func pendingExpiry(rec Record) time.Time {
+	if limit := rec.CreatedAt.Add(Validity); rec.ExpiresAt.After(limit) {
+		return limit
+	}
+	return rec.ExpiresAt
 }
 
 // expire deletes the expired record at path and reports it; it returns ErrExpired.
@@ -204,24 +215,37 @@ func (s Store) expire(ctx context.Context, path string, rec Record) error {
 	return ErrExpired
 }
 
-// Approve turns the pending decision rec into a grant valid for Validity and deletes the
-// pending file. A decision that expired meanwhile is ErrExpired. The grant's path is derived
-// from the fingerprint and the rule, never from the recorded key.
+// Approve turns the pending decision rec into a grant valid for Validity. It first claims the
+// pending file by an atomic rename into consumed/, so that of two approvals of one decision
+// only one writes a grant; the other is ErrNoPending. A decision that expired meanwhile is
+// ErrExpired. The grant's path is derived from the fingerprint and the rule, never from the
+// recorded key.
 func (s Store) Approve(ctx context.Context, rec Record) error {
 	if !ValidDecisionID(rec.DecisionRef) || rec.ActionFingerprint == "" || rec.RuleID == "" {
 		return errors.New("grants: invalid pending decision")
 	}
 	pendingPath := filepath.Join(s.dir("pending"), rec.DecisionRef+".json")
 	now := s.Now().UTC()
-	if !now.Before(rec.ExpiresAt) {
+	if !now.Before(pendingExpiry(rec)) {
 		return s.expire(ctx, pendingPath, rec)
+	}
+	if err := os.MkdirAll(s.dir("consumed"), 0o700); err != nil {
+		return errors.New("grants: store not writable")
+	}
+	// A claim left behind by a crash is pruned with the consumed grants.
+	claim := filepath.Join(s.dir("consumed"), rec.DecisionRef+".approving.json")
+	if err := os.Rename(pendingPath, claim); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return ErrNoPending
+		}
+		return errors.New("grants: store not writable")
 	}
 	rec.GrantKey = Key(rec.ActionFingerprint, rec.RuleID)
 	rec.ApprovedAt, rec.GrantExpiresAt, rec.ApprovedVia = now, now.Add(Validity), "tty"
 	if err := write(ctx, filepath.Join(s.dir("granted"), rec.GrantKey+".json"), rec, true); err != nil {
 		return err
 	}
-	if err := os.Remove(pendingPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := os.Remove(claim); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return errors.New("grants: store not writable")
 	}
 	return nil
@@ -258,7 +282,7 @@ func (s Store) Prune(ctx context.Context) error {
 				keep(err)
 				continue
 			}
-			expiry := rec.ExpiresAt
+			expiry := pendingExpiry(rec)
 			if name == "granted" {
 				expiry = rec.GrantExpiresAt
 			}

@@ -204,7 +204,9 @@ func TestGuardApproveRefuses(t *testing.T) {
 }
 
 // TestGuardApproveCommandRefusesRedirectedStdin runs the command as the binary builds it, with
-// its standard input from a pipe: the production caller check refuses.
+// its standard input from a pipe, and checks the refusal text. Its standard output is a buffer,
+// not a terminal, so this alone does not show which descriptor refused: the mapping of the real
+// stdin descriptor is TestSystemMapsDescriptors and TestSystemPipeStdinTerminalStdout in tty.
 func TestGuardApproveCommandRefusesRedirectedStdin(t *testing.T) {
 	t.Parallel()
 	r, w, err := os.Pipe()

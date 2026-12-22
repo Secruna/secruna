@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -35,10 +36,13 @@ type Inputs struct {
 }
 
 // System returns the Inputs of this process for the given standard input and output.
-func System(stdin, stdout *os.File) Inputs {
+func System(stdin, stdout *os.File) Inputs { return system(stdin, stdout, isTerminal) }
+
+// system is System with the terminal test injected.
+func system(stdin, stdout *os.File, isTerm func(fd uintptr) bool) Inputs {
 	return Inputs{
-		StdinTerminal:  stdin != nil && isTerminal(stdin.Fd()),
-		StdoutTerminal: stdout != nil && isTerminal(stdout.Fd()),
+		StdinTerminal:  stdin != nil && isTerm(stdin.Fd()),
+		StdoutTerminal: stdout != nil && isTerm(stdout.Fd()),
 		Open:           openControlling,
 		Getenv:         os.Getenv,
 		Processes:      systemTree(),
@@ -84,30 +88,48 @@ func Check(ctx context.Context, in Inputs) (io.ReadWriteCloser, error) {
 // agentNames is the agent set of §12.5 step 3.
 var agentNames = map[string]bool{"claude": true, "codex": true, "cursor-agent": true, "agent": true} //nolint:gochecknoglobals // immutable table
 
+// agentPackages are path parts of the scripts that a script interpreter runs for an agent
+// client installed as a package.
+var agentPackages = []string{"/@anthropic-ai/claude-code/", "/@openai/codex/"} //nolint:gochecknoglobals // immutable table
+
 // agentProcess reports whether args is a process of an agent client or a Guard hook: its
-// executable base name is in the agent set (also when a script interpreter runs it), or its
-// arguments are "guard hook" under any program name.
+// executable base name is in the agent set; under a script interpreter, so is the base name of
+// any argument or it lies in an agent package; or its arguments contain "guard hook" under any
+// program name, also after global flags.
 func agentProcess(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
 
-	if len(args) >= 3 && args[1] == "guard" && args[2] == "hook" {
-		return true
+	for i := 1; i+1 < len(args); i++ {
+		if args[i] == "guard" && args[i+1] == "hook" {
+			return true
+		}
 	}
 
 	name := base(args[0])
-	if (name == "node" || name == "bun" || name == "deno") && len(args) > 1 {
-		return agentNames[name] || agentNames[base(args[1])]
+	if name != "node" && name != "bun" && name != "deno" {
+		return agentNames[name]
 	}
 
-	return agentNames[name]
+	// The script may follow interpreter options, so every argument is a candidate.
+	for _, arg := range args[1:] {
+		slashed := strings.ToLower(strings.ReplaceAll(arg, `\`, "/"))
+		if agentNames[base(arg)] || slices.ContainsFunc(agentPackages, func(p string) bool { return strings.Contains(slashed, p) }) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // base returns the lower-case executable base name of path, for "/" and "\\" separators,
-// without a ".exe" suffix.
+// without an ".exe" or a script suffix.
 func base(path string) string {
 	name := strings.ToLower(path[strings.LastIndexAny(path, `/\`)+1:])
+	for _, ext := range []string{".exe", ".js", ".mjs", ".cjs"} {
+		name = strings.TrimSuffix(name, ext)
+	}
 
-	return strings.TrimSuffix(name, ".exe")
+	return name
 }
