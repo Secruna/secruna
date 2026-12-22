@@ -230,10 +230,15 @@ func TestTrustProbeStopsAtTheEntryLimit(t *testing.T) {
 	if MaxTrustProbeEntries != 2000 {
 		t.Fatalf("MaxTrustProbeEntries = %d, want 2000 (scan-engine.md §4.9)", MaxTrustProbeEntries)
 	}
+	// The probe takes absolute paths only; on Windows that has a drive.
+	trusted, err := filepath.Abs("/trusted")
+	if err != nil {
+		t.Fatal(err)
+	}
 	probeMem := func(m memFS) (TrustProbe, *entryCountFS) {
 		c := &entryCountFS{countingFS: &countingFS{inner: m, denied: map[string]bool{}}}
 		open := func(string) (walkFS, func(), error) { return c, func() {}, nil }
-		return probeTrustPath(context.Background(), ScopeUser, "/trusted", open), c
+		return probeTrustPath(context.Background(), ScopeUser, trusted, open), c
 	}
 	wide := memFS{".": nil}
 	for i := range 5000 {

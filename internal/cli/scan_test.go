@@ -469,6 +469,18 @@ func TestScanSkeletonEndToEnd(t *testing.T) {
 		first := filepath.Join(work, "first.json")
 		out := filepath.Join(locked, "result.json")
 
+		// Mode 0555 binds neither a privileged user nor Windows, where it
+		// only sets the read-only attribute; there the output goes into a
+		// directory that does not exist, which refuses the temporary file
+		// for every user, and the assertions on locked stay the same.
+		if probe, err := os.CreateTemp(locked, ".probe-*"); err == nil {
+			_ = probe.Close()
+			if err := os.Remove(probe.Name()); err != nil {
+				t.Fatal(err)
+			}
+			out = filepath.Join(locked, "missing", "result.json")
+		}
+
 		got := runBinary(t, bin, work, "scan", repo, "--output", "json="+first, "--output", "json="+out)
 		if got.code != 3 || got.stdout != "" {
 			t.Fatalf("exit code = %d, stdout %q; want 3 and nothing on stdout", got.code, got.stdout)

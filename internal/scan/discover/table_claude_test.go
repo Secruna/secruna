@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -301,6 +302,12 @@ func TestClaudeConfigDirLookupErrors(t *testing.T) {
 	fsys := fixtureFS{root: filepath.Join(claudeFixtures, "linux"), goos: "linux"}
 	// Obtain a real ENOTDIR without importing the forbidden syscall package.
 	_, notDirErr := fsys.Lstat(dir + "/settings.json/child")
+	if runtime.GOOS == "windows" && errors.Is(notDirErr, fs.ErrNotExist) {
+		// Windows reports a path below a regular file as absent
+		// (ERROR_PATH_NOT_FOUND); the case keeps a lookup error of that
+		// path that is not an absence.
+		notDirErr = &fs.PathError{Op: "lstat", Path: dir + "/settings.json/child", Err: errors.New("not a directory")}
+	}
 	if notDirErr == nil || errors.Is(notDirErr, fs.ErrNotExist) {
 		t.Fatalf("want a non-absence error below a regular file, got %v", notDirErr)
 	}
@@ -578,7 +585,9 @@ func TestClaudeUserScopeOpensOnlyTablePaths(t *testing.T) {
 			for _, d := range c.ops("readdir") {
 				ok := false
 				for _, l := range listable {
-					ok = ok || d == l || strings.HasPrefix(d, l+sep)
+					// countingFS records host-slashed names (filepath.ToSlash).
+					l = filepath.ToSlash(l)
+					ok = ok || d == l || strings.HasPrefix(d, l+filepath.ToSlash(sep))
 				}
 				if !ok {
 					t.Errorf("directory listed that no bounded glob names: %s", d)
