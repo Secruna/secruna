@@ -30,7 +30,7 @@ type Diagnostic struct {
 
 // String renders the message in the form of A.9: <file>:<line>:<column>: <code> <message>.
 func (d Diagnostic) String() string {
-	return fmt.Sprintf("%s:%d:%d: %s %s", d.File, d.Line, d.Column, d.Code, d.Message)
+	return fmt.Sprintf("%s:%d:%d: %s %s", clean(d.File), d.Line, d.Column, d.Code, d.Message)
 }
 
 // Error is the error of Parse: the document was refused, for the listed reasons.
@@ -48,7 +48,7 @@ func (e *Error) Error() string {
 	return strings.Join(lines, "\n")
 }
 
-// clean makes a key name or pointer of the document fit for one message line:
+// clean makes a file name, key name or pointer fit for one message line:
 // unprintable characters become '?' and the text is cut at maxCleanRunes. A
 // message never carries a value of the document (SEC-4).
 func clean(s string) string {

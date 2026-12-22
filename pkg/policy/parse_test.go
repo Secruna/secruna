@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/secruna/secruna/pkg/schema"
 )
@@ -24,6 +25,198 @@ const (
 	goldenDir   = "testdata/parse"
 	head        = "version: 1\nname: t\n"
 )
+
+// TestPackageSitsAtItsDocumentedPath restores the import-path check using the
+// implemented model instead of the removed placeholder (tech-stack.md §3).
+func TestPackageSitsAtItsDocumentedPath(t *testing.T) {
+	t.Parallel()
+	if got, want := reflect.TypeFor[Document]().PkgPath(), "github.com/secruna/secruna/pkg/policy"; got != want {
+		t.Fatalf("package path %q, want %q", got, want)
+	}
+}
+
+func TestDiagnosticFileIsPrintable(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ file, want string }{
+		{"p.yaml", "p.yaml"},
+		{"p\r\n\x1b.yaml", "p???.yaml"},
+		{"p\u0085\u2028\u2029.yaml", "p???.yaml"},
+	} {
+		d := refused(t, []byte("version: 2\n"), Options{File: tc.file, Layer: LayerUser})[0]
+		want := tc.want + ":1:1: POL-E003 policy language version 2 is not supported (supported: 1)"
+		if got := d.String(); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
+func TestVersionProbeUsesExactKey(t *testing.T) {
+	t.Parallel()
+	for _, input := range []string{head + "VERSION: 2\n", "name: t\nVERSION: 2\n"} {
+		for _, d := range refused(t, []byte(input), Options{Layer: LayerUser}) {
+			if d.Code != CodeSchema {
+				t.Errorf("case-variant key diagnosed as %s, want POL-E002", d.Code)
+			}
+		}
+	}
+}
+
+// A.2 assigns org bundle and team documents to Control, with system files
+// represented separately by LayerSystem. A caller may lower either size cap.
+func TestSourceSizeLimits(t *testing.T) {
+	t.Parallel()
+	for _, layer := range []Layer{LayerBuiltin, LayerOrg, LayerSystem, LayerTeam, LayerRepo, LayerUser} {
+		for _, limit := range []int{0, -1, MaxFileSize, 2 * MaxFileSize, 32} {
+			t.Run(fmt.Sprintf("%s/%d", layer, limit), func(t *testing.T) {
+				t.Parallel()
+				sizeLimit := MaxFileSize
+				if layer == LayerOrg || layer == LayerTeam {
+					sizeLimit = MaxControlSize
+				}
+				if limit > 0 && limit < sizeLimit {
+					sizeLimit = limit
+				}
+				opt := Options{Layer: layer, MaxSize: limit}
+				data := []byte(head + "#" + strings.Repeat("x", sizeLimit-len(head)-1))
+				if _, err := Parse(data, opt); err != nil {
+					t.Fatalf("at limit: %v", err)
+				}
+				data = append(data, 'x')
+				// Invalid YAML proves the limit is applied before parsing.
+				copy(data, "{{{")
+				want := fmt.Sprintf("cannot parse: document is larger than %d bytes", sizeLimit)
+				got := refused(t, data, opt)[0]
+				if got.Code != CodeParse || got.Message != want {
+					t.Errorf("over limit: %+v; want POL-E001 %s", got, want)
+				}
+			})
+		}
+	}
+}
+
+// A.3.1 specifies these ranges/defaults; A.9 assigns range enforcement to
+// POL-E015 (the semantic validator), outside the document reader.
+func TestAskRangeConstants(t *testing.T) {
+	t.Parallel()
+	want := []Duration{60, 240 * 60, 30 * 60, 0, 110, 90, 60, 900, 900, 300}
+	got := []Duration{
+		MinTimeout, MaxTimeout, DefaultTimeout, MinHold, MaxHold, DefaultHold,
+		MinGrantValidity, MaxGrantValidity, DefaultGrantValidity, UnattendedGrantValidity,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestCollectionTagsMatchKind(t *testing.T) {
+	t.Parallel()
+	for _, input := range []string{"settings: !!seq {}\n", "rules: !!map []\n"} {
+		got := first(t, head+input)
+		column := strings.Index(input, "!!") + 1
+		want := Diagnostic{Line: 3, Column: column, Code: CodeParse, Message: "cannot parse: value does not match its tag"}
+		if got != want {
+			t.Errorf("got %+v, want %+v", got, want)
+		}
+	}
+	// The matching explicit tags remain valid.
+	mustParse(t, head+"settings: !!map {}\nrules: !!seq []\n")
+}
+
+// The YAML library resolves the non-specific tag '!' away ('! 12' becomes an
+// integer, where YAML 1.2 makes it a string), so the reader refuses it.
+func TestNonSpecificTagRefused(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		body         string
+		line, column int
+	}{
+		{"owner: ! 12\n", 3, 8},
+		{"owner: !<!> 12\n", 3, 8},
+		{"owner: &a ! 12\n", 3, 8},
+		{"owner: &a\n  ! 12\n", 3, 8},
+		{"owner: ! 'x'\n", 3, 8},
+		{"description: ée\nowner: ! x\n", 4, 8},
+		{"tags: [é, ! x]\n", 3, 11},
+	} {
+		want := Diagnostic{Line: tc.line, Column: tc.column, Code: CodeParse, Message: "cannot parse: non-specific tag"}
+		if got := first(t, head+tc.body); got != want {
+			t.Errorf("%q: got %+v, want %+v", tc.body, got, want)
+		}
+	}
+	// A '!' inside a value, quoted or plain, is no tag.
+	mustParse(t, head+"owner: \"! x\"\ndescription: a ! b\n")
+}
+
+// Every schema object with fixed fields must be closed before JSON struct
+// decoding. Dictionary objects have typed additionalProperties, and embedded
+// test args intentionally hold arbitrary JSON rather than a Go struct.
+func TestSchemaStructObjectsAreClosed(t *testing.T) {
+	t.Parallel()
+	src, ok := schema.Source(schema.PolicyV1)
+	if !ok {
+		t.Fatal("no policy schema")
+	}
+	var root any
+	if err := json.Unmarshal(src, &root); err != nil {
+		t.Fatal(err)
+	}
+	var walk func(any, string)
+	walk = func(v any, path string) {
+		switch v := v.(type) {
+		case map[string]any:
+			if v["type"] == "object" {
+				_, fields := v["properties"]
+				_, dictionary := v["additionalProperties"].(map[string]any)
+				freeArgs := path == "/$defs/test_action/properties/args"
+				if (fields || !dictionary && !freeArgs) && v["additionalProperties"] != false {
+					t.Errorf("%s must have additionalProperties: false", path)
+				}
+			}
+			for _, key := range slices.Sorted(maps.Keys(v)) {
+				walk(v[key], path+"/"+key)
+			}
+		case []any:
+			for i, child := range v {
+				walk(child, fmt.Sprintf("%s/%d", path, i))
+			}
+		}
+	}
+	walk(root, "")
+	for _, input := range []string{
+		head + "rules: [{id: a, when: {kind: shell}, then: blocked, THEN: auto, reason: r}]\n",
+		head + "rules: [{id: a, when: {kind: shell}, then: blocked, reason: r, Reason: r}]\n",
+	} {
+		for _, d := range refused(t, []byte(input), Options{Layer: LayerUser}) {
+			if d.Code != CodeSchema {
+				t.Errorf("case-variant field: %+v; want POL-E002", d)
+			}
+		}
+	}
+}
+
+func TestModelFailurePositions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body, pointer string
+		line, column        int
+	}{
+		{"large duration", "rules:\n  - id: a\n    when: {kind: shell}\n    reason: r\n    then:\n      ask:\n        approvers: g\n        timeout: 1099511627777\n", "/rules/0/then/ask/timeout", 10, 9},
+		{"exponent duration", "rules:\n  - id: a\n    when: {kind: shell}\n    reason: r\n    then:\n      ask:\n        approvers: g\n        timeout: 1e30\n", "/rules/0/then/ask/timeout", 10, 9},
+		{"registry duration", "mcp:\n  servers:\n    a:\n      tools:\n        run:\n          ask:\n            approvers: g\n            hold: 1e30\n", "/mcp/servers/a/tools/run/ask/hold", 10, 13},
+		{"embedded expectation", "tests:\n  - name: a\n    action: {shell: 'echo a'}\n    expect:\n      ask:\n        approvers: g\n        grant_validity: 1e30\n", "/tests/0/expect/ask/grant_validity", 9, 9},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			want := Diagnostic{
+				Line: tc.line, Column: tc.column, Code: CodeSchema,
+				Message: tc.pointer + ": a value is outside what this binary supports",
+			}
+			if got := first(t, head+tc.body); got != want {
+				t.Errorf("got %+v, want %+v", got, want)
+			}
+		})
+	}
+}
 
 func readFile(t testing.TB, path string) []byte {
 	t.Helper()
@@ -359,7 +552,7 @@ func TestParseErrors(t *testing.T) {
 		{"option without approvers", head + rule + "{ ask: { timeout: 5m } }\n", CodeSchema, 7, 13, "/rules/0/then/ask: does not match the schema (timeout)"},
 		{"yes is a string in YAML 1.2", head + "settings: { allow_pause: yes }\n", CodeSchema, 3, 13, "/settings/allow_pause: wrong type"},
 		{"merge key is an ordinary key", head + "a: &a { on_error: block }\nsettings: { <<: *a }\n", CodeSchema, 3, 1, "/a: unknown key"},
-		{"duration beyond the model", head + rule + "{ ask: { approvers: a, timeout: 1e30 } }\n", CodeSchema, 1, 1, "(root): a value is outside what this binary supports"},
+		{"duration beyond the model", head + rule + "{ ask: { approvers: a, timeout: 1e30 } }\n", CodeSchema, 7, 34, "/rules/0/then/ask/timeout: a value is outside what this binary supports"},
 	}
 
 	for _, tc := range tests {
@@ -770,9 +963,10 @@ func FuzzParsePolicy(f *testing.F) {
 	f.Add([]byte(`{"version": 1, "name": "t", "rules": []}`))
 	f.Add([]byte(head + "x: &a [*a, *a]\n"))
 	f.Add([]byte(head + "owner: !!binary aGVsbG8=\n? [a]\n: b\n"))
+	f.Add([]byte(head + "tests: [{name: a, action: {shell: 'echo a'}, expect: {ask: {approvers: g, timeout: 1e30}}}]\n"))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		d, err := Parse(data, Options{File: "fuzz.yaml", Layer: LayerRepo})
+		d, err := Parse(data, Options{File: "fuzz\r\n\x1b.yaml", Layer: LayerRepo})
 		if err == nil {
 			if d == nil || d.Version != 1 || d.Name == "" || d.Layer != LayerRepo {
 				t.Fatalf("accepted without a valid document: %+v", d)
@@ -788,7 +982,8 @@ func FuzzParsePolicy(f *testing.F) {
 
 		for _, diag := range perr.Diagnostics {
 			known := diag.Code == CodeParse || diag.Code == CodeSchema || diag.Code == CodeVersion
-			if !known || diag.Line < 1 || diag.Column < 1 || diag.Message == "" || strings.ContainsAny(diag.Message, "\r\n") {
+			if !known || diag.Line < 1 || diag.Column < 1 || diag.Message == "" ||
+				strings.IndexFunc(diag.String(), func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
 				t.Fatalf("malformed diagnostic %+v", diag)
 			}
 		}

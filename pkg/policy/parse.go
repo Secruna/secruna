@@ -10,11 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	yaml "go.yaml.in/yaml/v3"
 
@@ -49,7 +52,7 @@ var (
 type Options struct {
 	File    string // the name used in messages
 	Layer   Layer  // required
-	MaxSize int    // MaxFileSize when zero or larger; MaxControlSize for Control documents
+	MaxSize int    // optional lower limit; capped at MaxControlSize for org/team, MaxFileSize otherwise
 }
 
 // Parse reads one policy document, YAML 1.2 (core schema) or JSON, and
@@ -67,9 +70,12 @@ func parse(data []byte, opt Options, validateSchema func(string, []byte) error) 
 		return nil, ErrUnknownLayer
 	}
 
-	limit := opt.MaxSize
-	if limit <= 0 || limit > MaxFileSize {
-		limit = MaxFileSize
+	limit := MaxFileSize
+	if opt.Layer == LayerOrg || opt.Layer == LayerTeam {
+		limit = MaxControlSize
+	}
+	if opt.MaxSize > 0 && opt.MaxSize < limit {
+		limit = opt.MaxSize
 	}
 
 	fail := func(code string, line, column int, message string) (*Document, error) {
@@ -83,6 +89,9 @@ func parse(data []byte, opt Options, validateSchema func(string, []byte) error) 
 
 	root, bad := decode(data)
 	var c converter
+	if bytes.IndexByte(data, '!') >= 0 {
+		c.lines = bytes.Split(data, []byte("\n"))
+	}
 	if bad == nil {
 		bad = c.value(root, 0)
 	}
@@ -92,13 +101,11 @@ func parse(data []byte, opt Options, validateSchema func(string, []byte) error) 
 	}
 
 	// A document of another language version is not held against this schema.
-	var probe struct {
-		Version json.RawMessage `json:"version"`
-	}
+	var probe map[string]json.RawMessage
 
-	if json.Unmarshal(c.buf.Bytes(), &probe) == nil && coreInt.Match(probe.Version) && string(probe.Version) != "1" {
+	if json.Unmarshal(c.buf.Bytes(), &probe) == nil && coreInt.Match(probe["version"]) && string(probe["version"]) != "1" {
 		line, column, _ := locate(root, "/version")
-		return fail(CodeVersion, line, column, "policy language version "+string(probe.Version)+" is not supported (supported: 1)")
+		return fail(CodeVersion, line, column, "policy language version "+string(probe["version"])+" is not supported (supported: 1)")
 	}
 
 	if diags := validate(root, validateSchema(schema.PolicyV1, c.buf.Bytes()), opt.File); len(diags) > 0 {
@@ -107,12 +114,71 @@ func parse(data []byte, opt Options, validateSchema func(string, []byte) error) 
 
 	doc := &Document{}
 	if err := strict(c.buf.Bytes(), doc); err != nil {
-		return fail(CodeSchema, 1, 1, "(root): a value is outside what this binary supports")
+		pointer, _ := modelFailure(c.buf.Bytes(), reflect.TypeFor[Document]())
+		line, column, _ := locate(root, pointer)
+		label := "(root)"
+		if pointer != "" {
+			label = clean(pointer)
+		}
+		return fail(CodeSchema, line, column, label+": a value is outside what this binary supports")
 	}
 
 	doc.File, doc.Layer, doc.root = opt.File, opt.Layer, root
 
 	return doc, nil
+}
+
+// modelFailure narrows a model decoding failure to a JSON pointer. It runs
+// only after schema validation and a failed model decode, on the bounded JSON
+// tree. Custom union types use their object representation when descending.
+// Values and decoder error text never enter the diagnostic.
+func modelFailure(data []byte, typ reflect.Type) (string, bool) {
+	if strict(data, reflect.New(typ).Interface()) == nil {
+		return "", false
+	}
+	for typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	var object map[string]json.RawMessage
+	if json.Unmarshal(data, &object) == nil {
+		if typ == reflect.TypeFor[Then]() || typ == reflect.TypeFor[Expect]() && object["decision"] == nil {
+			typ = reflect.TypeFor[thenForm]()
+		}
+		fields := make(map[string]reflect.Type)
+		switch {
+		case typ.Kind() == reflect.Struct:
+			for i := range typ.NumField() {
+				f := typ.Field(i)
+				key, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+				if key != "" && key != "-" {
+					fields[key] = f.Type
+				}
+			}
+		case typ.Kind() == reflect.Map:
+			for key := range object {
+				fields[key] = typ.Elem()
+			}
+		}
+		for _, key := range slices.Sorted(maps.Keys(object)) {
+			if field := fields[key]; field != nil {
+				if pointer, bad := modelFailure(object[key], field); bad {
+					key = strings.ReplaceAll(strings.ReplaceAll(key, "~", "~0"), "/", "~1")
+					return "/" + key + pointer, true
+				}
+			}
+		}
+	}
+	if typ.Kind() == reflect.Slice {
+		var items []json.RawMessage
+		if json.Unmarshal(data, &items) == nil {
+			for i, item := range items {
+				if pointer, bad := modelFailure(item, typ.Elem()); bad {
+					return "/" + strconv.Itoa(i) + pointer, true
+				}
+			}
+		}
+	}
+	return "", true
 }
 
 // Position returns the line and column, both 1-based, of the key that the JSON
@@ -182,7 +248,62 @@ func deref(n *yaml.Node) *yaml.Node {
 // converter writes a YAML tree as JSON for the schema validator and the model.
 // Aliases are expanded, within maxDepth and maxExpanded.
 type converter struct {
-	buf bytes.Buffer
+	buf   bytes.Buffer
+	lines [][]byte      // the source, for the tags the YAML library hides
+	runes map[int][]int // byte offset of each rune, per non-ASCII line
+}
+
+// nonSpecificTag reports whether the untagged scalar n carries the
+// non-specific tag '!', which the YAML library resolves away ('! 12' becomes
+// an integer, where YAML 1.2 makes it a string). The node starts at its
+// properties: an optional anchor, then the tag.
+func (c *converter) nonSpecificTag(n *yaml.Node) bool {
+	line, column := n.Line-1, n.Column-1
+	if line < 0 || line >= len(c.lines) || column < 0 {
+		return false
+	}
+	text := c.lines[line]
+	if utf8.Valid(text) && !isASCII(text) {
+		if c.runes == nil {
+			c.runes = make(map[int][]int)
+		}
+		offsets, ok := c.runes[line]
+		if !ok {
+			for i := range string(text) {
+				offsets = append(offsets, i)
+			}
+			c.runes[line] = offsets
+		}
+		if column >= len(offsets) {
+			return false
+		}
+		column = offsets[column]
+	}
+	if column >= len(text) {
+		return false
+	}
+	rest := text[column:]
+	if rest[0] == '&' {
+		if end := bytes.IndexAny(rest, " \t\r"); end >= 0 {
+			rest = rest[end:]
+		} else {
+			rest = nil
+		}
+	}
+	for rest = bytes.TrimLeft(rest, " \t\r"); len(rest) == 0 && line+1 < len(c.lines); {
+		line++
+		rest = bytes.TrimLeft(c.lines[line], " \t\r")
+	}
+	return len(rest) > 0 && rest[0] == '!'
+}
+
+func isASCII(b []byte) bool {
+	for _, x := range b {
+		if x >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *converter) value(n *yaml.Node, depth int) *problem {
@@ -193,6 +314,8 @@ func (c *converter) value(n *yaml.Node, depth int) *problem {
 		return at(n, fmt.Sprintf("document expands beyond %d bytes", maxExpanded))
 	case n.Style&yaml.TaggedStyle != 0 && n.Kind != yaml.ScalarNode && n.ShortTag() != "!!map" && n.ShortTag() != "!!seq":
 		return at(n, "custom tag")
+	case n.Kind == yaml.MappingNode && n.ShortTag() == "!!seq", n.Kind == yaml.SequenceNode && n.ShortTag() == "!!map":
+		return at(n, "value does not match its tag")
 	}
 
 	switch n.Kind {
@@ -238,6 +361,9 @@ func (c *converter) value(n *yaml.Node, depth int) *problem {
 		}
 		c.buf.WriteByte(']')
 	case yaml.ScalarNode:
+		if n.Style&yaml.TaggedStyle == 0 && c.lines != nil && c.nonSpecificTag(n) {
+			return at(n, "non-specific tag")
+		}
 		lit, detail := scalar(n)
 		if detail != "" {
 			return at(n, detail)
