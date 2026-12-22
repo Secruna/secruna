@@ -6,6 +6,7 @@ package bundle
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -22,8 +23,22 @@ func pinnedKeySet(t *testing.T) *sign.KeySet {
 	return ks
 }
 
+// testBuiltin returns the built-in layer the embedded tests of a verified bundle run with (check 8):
+// the one of the policy self-tests. nil when it cannot be read, which fails every bundle.
+func testBuiltin() *policy.Document {
+	data, err := os.ReadFile("../testdata/selftest/builtin.yaml")
+	if err != nil {
+		return nil
+	}
+	d, err := policy.Parse(data, policy.Options{File: "builtin.yaml", Layer: policy.LayerBuiltin})
+	if err != nil {
+		return nil
+	}
+	return d
+}
+
 func paymentsDevice() Identity {
-	return Identity{OrgID: exampleOrg, DeviceID: exampleDevice, TeamIDs: []string{paymentsTeam}, GuardVersion: "0.1.0"}
+	return Identity{OrgID: exampleOrg, DeviceID: exampleDevice, TeamIDs: []string{paymentsTeam}, GuardVersion: "0.1.0", Builtin: testBuiltin()}
 }
 
 // signedBundle seals the canonical form of b with the pinned conformance key, without the checks of BuildBundle.

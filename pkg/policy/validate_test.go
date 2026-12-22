@@ -268,7 +268,7 @@ func TestValidateBase(t *testing.T) {
 		orgInput("rules:\n  - { id: git, when: { kind: shell, program: git }, then: blocked, reason: r }\n" +
 			"tests:\n  - { action: { shell: \"git status\" }, expect: blocked }\n"),
 		{Data: []byte(head + "tests:\n  - { action: { shell: \"git status\" }, expect: blocked }\n"), File: "user.yaml", Layer: LayerUser},
-	}, CheckOptions{})
+	}, CheckOptions{Builtin: builtinOptions(t).Builtin})
 
 	equal(t, "counts", countsOf(r), counts{SchemaOK: true, TestsPassed: 2, Valid: true})
 }

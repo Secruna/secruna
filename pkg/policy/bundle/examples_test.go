@@ -23,7 +23,7 @@ func TestExamples(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	device := Identity{OrgID: exampleOrg, DeviceID: exampleDevice, TeamIDs: []string{paymentsTeam}, GuardVersion: "0.1.0"}
+	device := Identity{OrgID: exampleOrg, DeviceID: exampleDevice, TeamIDs: []string{paymentsTeam}, GuardVersion: "0.1.0", Builtin: testBuiltin()}
 	now := mustTime(t, vectorNow)
 	accepted := Rejection("")
 	if !keysets.TestKeys {
