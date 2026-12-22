@@ -198,6 +198,7 @@ var uploadNow = time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC) //nolint:gocheckn
 func scanWith(t *testing.T, dir string, control http.RoundTripper, timeout time.Duration, args ...string) (int, string) {
 	t.Helper()
 	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
 
 	ctx := withUploadDeps(t.Context(), uploadDeps{
 		now: func() time.Time { return uploadNow }, rand: bytes.NewReader(bytes.Repeat([]byte{0xa5}, 64)),
@@ -250,7 +251,7 @@ func TestScanAutomaticUpload(t *testing.T) {
 	// Give --staged a real index and loose blob, isolated from the user's Git settings.
 	for _, args := range [][]string{{"init", "--template=", "--initial-branch=main", "--object-format=sha1"}, {"add", ".mcp.json"}} {
 		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", repo}, args...)...)
-		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + repo, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + repo, "USERPROFILE=" + repo, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("prepare indexed repository: %v: %s", err, out)
 		}
@@ -382,6 +383,7 @@ func TestMCPScanNeverUploads(t *testing.T) {
 	dir := t.TempDir()
 	enrolledHome(t, dir)
 	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
 
 	for _, command := range []bool{false, true} {
 		control := &fakeControl{}

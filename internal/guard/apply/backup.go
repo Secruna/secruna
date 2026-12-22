@@ -246,11 +246,3 @@ func atomicWrite(path string, data []byte, mode fs.FileMode) error {
 	}
 	return syncDir(filepath.Dir(path))
 }
-
-func syncDir(dir string) error {
-	d, err := os.Open(dir) //nolint:gosec // G304: the directory of a designed path.
-	if err != nil {
-		return err
-	}
-	return firstErr(d.Sync(), d.Close())
-}

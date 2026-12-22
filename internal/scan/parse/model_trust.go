@@ -7,6 +7,7 @@ import (
 	"context"
 	"path"
 	"path/filepath"
+	"strings"
 
 	"github.com/secruna/secruna/internal/scan/model"
 )
@@ -166,6 +167,20 @@ func claudeTrust(ctx context.Context, u UnitInput, f FileInput) ([]trustSource, 
 	return out, diags, true
 }
 
+// trustPath returns the cleaned path key of a trust entry and whether it is
+// absolute. A key absolute in the form of the host is cleaned in that form; a
+// key that starts with a slash is a POSIX path on every host, so that the
+// same file states the same entries on Windows (it keeps its slashes).
+func trustPath(p string) (string, bool) {
+	switch {
+	case filepath.IsAbs(p):
+		return filepath.Clean(p), true
+	case strings.HasPrefix(p, "/"):
+		return path.Clean(p), true
+	}
+	return "", false
+}
+
 // trustFields returns the fields of one entry. path_kind is root or home by
 // the path alone; otherwise the probe decides: multi_repo_parent when it
 // counts more than one work tree, single_repo when only the path itself is
@@ -182,16 +197,16 @@ func trustFields(ctx context.Context, e trustSource, env TrustEnv) []model.Membe
 			{Key: "work_trees_found", Value: found},
 		}
 	}
-	if !filepath.IsAbs(e.path) {
+	clean, ok := trustPath(e.path)
+	if !ok {
 		return fields(model.NewUnknown(reasonUnparsed, l), model.NewUnknown(reasonUnparsed, l))
 	}
-	clean := filepath.Clean(e.path)
 	kind, found := model.NewUnknown(reasonNotProbed, l), model.NewUnknown(reasonNotProbed, l)
 	byPath := true
 	switch {
-	case clean == filepath.VolumeName(clean)+string(filepath.Separator):
+	case clean == "/" || clean == filepath.VolumeName(clean)+string(filepath.Separator):
 		kind = text("root")
-	case env.Home != "" && clean == filepath.Clean(env.Home):
+	case env.Home != "" && filepath.Clean(clean) == filepath.Clean(env.Home):
 		kind = text("home")
 	default:
 		byPath = false

@@ -139,6 +139,7 @@ func feedHome(t *testing.T, local string) {
 
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 
 	if local == "" {
 		return

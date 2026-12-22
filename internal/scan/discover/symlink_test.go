@@ -753,3 +753,39 @@ func TestLinkClassWithoutOSErrorText(t *testing.T) {
 		})
 	}
 }
+
+// TestStatLinkToItsOwnDirectory: a link below the root whose target is the
+// directory that holds it states as that directory. On Windows the os.Root
+// resolution of such a link panics, which must not end the walk.
+func TestStatLinkToItsOwnDirectory(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "sub", "inner"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range []struct{ name, target string }{
+		{"self", "."},
+		{"back", filepath.Join("..", "sub")},
+	} {
+		if err := os.Symlink(l.target, filepath.Join(dir, "sub", l.name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+
+	fsys := rootFS{root}
+	for _, name := range []string{"sub/self", "sub/back"} {
+		fi, err := fsys.Stat(name)
+		if err != nil || !fi.IsDir() {
+			t.Errorf("Stat(%s) = %v, %v; want the directory sub", name, fi, err)
+		}
+		if got := classify(fsys, name); got != LinkDirectory {
+			t.Errorf("classify(%s) = %q, want %q", name, got, LinkDirectory)
+		}
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -298,11 +299,18 @@ func makeLinks(t *testing.T, spec, home string) {
 		}
 
 		at := filepath.FromSlash(link)
+		if !filepath.IsLocal(at) {
+			t.Fatalf("links.txt: link %q is not below home", link)
+		}
 		if err := root.MkdirAll(filepath.Dir(at), 0o750); err != nil {
 			t.Fatal(err)
 		}
 
-		if err := root.Symlink(filepath.Join(home, filepath.FromSlash(target)), at); err != nil {
+		// os.Symlink, not root.Symlink: on Windows os.Root writes an
+		// absolute target without the \??\ prefix of an NT path, so the link
+		// cannot be followed; os.Symlink writes it as CreateSymbolicLinkW
+		// does. The directory of the link was made inside the root.
+		if err := os.Symlink(filepath.Join(home, filepath.FromSlash(target)), filepath.Join(home, at)); err != nil {
 			t.Fatalf("create link: %v", err)
 		}
 	}
@@ -937,6 +945,7 @@ func TestScanE2EModelKinds(t *testing.T) {
 	for _, name := range corpusFixtures(t) {
 		fx := materialiseCorpus(t, name, t.TempDir())
 		t.Setenv("HOME", fx.home)
+		t.Setenv("USERPROFILE", fx.home)
 
 		res, err := engine.Scan(t.Context(), engine.Options{Paths: []string{fx.repo}, Home: fx.home, Scope: "all"})
 		if err != nil {
@@ -985,6 +994,7 @@ func TestScanE2ECorpusSources(t *testing.T) {
 	}
 	fx := materialiseCorpus(t, "multi-client", t.TempDir())
 	t.Setenv("HOME", fx.home)
+	t.Setenv("USERPROFILE", fx.home)
 	for _, scope := range []string{"repo", "user", "all"} {
 		t.Run(scope, func(t *testing.T) {
 			res, err := engine.Scan(t.Context(), engine.Options{Paths: []string{fx.repo}, Home: fx.home, Scope: scope})
@@ -1077,8 +1087,18 @@ func TestScanE2EExecutableSentinels(t *testing.T) {
 			if !filepath.IsAbs(program) {
 				program = filepath.Join(fx.repo, program)
 			}
+			args := tc.args
+			if runtime.GOOS == "windows" {
+				// Windows starts no script by its #! line: the sh of Git for
+				// Windows runs the script, and make and sh find that sh and
+				// touch on the PATH of corpusEnv.
+				program, args = sh(t), append([]string{program}, args...)
+				if tc.name == "make" {
+					program, args = "make", tc.args
+				}
+			}
 			var output bytes.Buffer
-			cmd := exec.CommandContext(t.Context(), program, tc.args...)
+			cmd := exec.CommandContext(t.Context(), program, args...)
 			cmd.Dir = fx.repo
 			cmd.Env = corpusEnv(fx)
 			cmd.Stdout, cmd.Stderr = &output, &output
@@ -1098,7 +1118,11 @@ func TestScanE2ETemporaryWriteNegativeControl(t *testing.T) {
 	before := snapshot(t, fx.work)
 	// Refuse to write unless the scan environment places temporary files in
 	// the monitored tree. This fails before creating a file on a broken setup.
-	got := runCorpusScan(t, "/bin/sh", fx, "-c", `test "$TMPDIR" -ef "$PWD/../tmp" && touch "$TMPDIR/scan-copy"`)
+	shell := "/bin/sh"
+	if runtime.GOOS == "windows" {
+		shell = sh(t)
+	}
+	got := runCorpusScan(t, shell, fx, "-c", `test "$TMPDIR" -ef "$PWD/../tmp" && touch "$TMPDIR/scan-copy"`)
 	if got.code != 0 {
 		t.Fatalf("temporary directory is outside the snapshot: exit %d", got.code)
 	}
@@ -1107,10 +1131,28 @@ func TestScanE2ETemporaryWriteNegativeControl(t *testing.T) {
 	}
 }
 
+// sh is the POSIX shell of the runner; on Windows that of Git for Windows,
+// found on PATH.
+func sh(t *testing.T) string {
+	t.Helper()
+
+	p, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatalf("no POSIX shell on PATH: %v", err)
+	}
+	return p
+}
+
 // Keep the process's configurable write roots under the read-only snapshot.
 func corpusEnv(fx corpusFixture) []string {
 	tmp := filepath.Join(fx.work, "tmp")
-	return []string{"HOME=" + fx.home, "USERPROFILE=" + fx.home, "PATH=" + filepath.Join(fx.repo, "bin") + ":/usr/bin:/bin", "TMPDIR=" + tmp, "TMP=" + tmp, "TEMP=" + tmp}
+	path := filepath.Join(fx.repo, "bin") + ":/usr/bin:/bin"
+	if runtime.GOOS == "windows" {
+		// The system directories of Windows and the sh and POSIX tools of
+		// Git for Windows are those of the inherited PATH.
+		path = filepath.Join(fx.repo, "bin") + string(os.PathListSeparator) + os.Getenv("PATH") //nolint:forbidigo // the runner's PATH for the child, not configuration
+	}
+	return []string{"HOME=" + fx.home, "USERPROFILE=" + fx.home, "PATH=" + path, "TMPDIR=" + tmp, "TMP=" + tmp, "TEMP=" + tmp}
 }
 
 // Keep the incomplete-run branch distinct from error diagnostics: the walk
@@ -1171,6 +1213,7 @@ func TestScanE2EUserModels(t *testing.T) {
 		t.Run(tc.source, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
 			data, err := os.ReadFile(filepath.Join(corpusDir, "multi-client", "home", tc.source))
 			if err != nil {
 				t.Fatal(err)
@@ -1653,6 +1696,7 @@ func TestScanE2EUserUnitLabel(t *testing.T) {
 	}
 	fx := materialiseCorpus(t, "multi-client", t.TempDir())
 	t.Setenv("HOME", fx.home)
+	t.Setenv("USERPROFILE", fx.home)
 	const label = "laptop"
 	scan := func(unitLabel string) engine.Result {
 		t.Helper()

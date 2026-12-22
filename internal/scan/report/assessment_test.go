@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -216,8 +217,12 @@ func TestAssessmentMarkdownSections(t *testing.T) {
 func TestNoAssessmentWithoutFlag(t *testing.T) {
 	t.Parallel()
 
-	bin := filepath.Join(t.TempDir(), "secruna")
-	build := exec.CommandContext(t.Context(), "../../../tools/go", "build", "-o", bin, "github.com/secruna/secruna/cmd/secruna")
+	// tools/go is a POSIX shell script; on Windows the toolchain of go.mod is on PATH.
+	bin, goTool := filepath.Join(t.TempDir(), "secruna"), "../../../tools/go"
+	if runtime.GOOS == "windows" {
+		bin, goTool = bin+".exe", "go"
+	}
+	build := exec.CommandContext(t.Context(), goTool, "build", "-o", bin, "github.com/secruna/secruna/cmd/secruna")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build CLI: %v\n%s", err, out)
 	}
@@ -253,7 +258,7 @@ func TestNoAssessmentWithoutFlag(t *testing.T) {
 			args = append(args, repos...)
 			cmd := exec.CommandContext(t.Context(), bin, args...)
 			cmd.Dir = root
-			cmd.Env = []string{"HOME=" + filepath.Join(root, "home"), "PATH=/usr/bin:/bin"}
+			cmd.Env = []string{"HOME=" + filepath.Join(root, "home"), "USERPROFILE=" + filepath.Join(root, "home"), "PATH=/usr/bin:/bin"}
 
 			var stderr bytes.Buffer
 			cmd.Stderr = &stderr

@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -232,11 +233,16 @@ func applyClientVersions(nodes []model.Node, versions map[string]string) {
 // so its count is Unknown (tree_truncated), never 0.
 func homeProbe(dir string) func(context.Context, string) parse.TrustProbe {
 	return func(ctx context.Context, p string) parse.TrustProbe {
-		rel, err := filepath.Rel(fixtureHome, p)
-		if err != nil || !filepath.IsLocal(rel) || !filepath.IsAbs(p) {
+		// fixtureHome is a POSIX path on every host, so the relation is
+		// decided on slash-separated paths.
+		rel, ok := strings.CutPrefix(path.Clean(p), fixtureHome+"/")
+		if path.Clean(p) == fixtureHome {
+			rel, ok = ".", true
+		}
+		if !ok || !strings.HasPrefix(p, "/") || !filepath.IsLocal(filepath.FromSlash(rel)) {
 			return parse.TrustProbe{Unknown: discover.ReasonTreeTruncated}
 		}
-		return parse.TrustProbe(discover.ProbeTrustPath(ctx, discover.ScopeUser, filepath.Join(dir, rel)))
+		return parse.TrustProbe(discover.ProbeTrustPath(ctx, discover.ScopeUser, filepath.Join(dir, filepath.FromSlash(rel))))
 	}
 }
 

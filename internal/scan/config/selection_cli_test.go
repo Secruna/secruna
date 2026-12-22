@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -22,8 +23,12 @@ import (
 // These are integration tests: the subprocess has an isolated home, fixed
 // run date and deterministic output, and only scans files made by the test.
 func TestSelectionCLI(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "secruna")
-	build := exec.CommandContext(t.Context(), "../../../tools/go", "build", "-o", bin, "github.com/secruna/secruna/cmd/secruna")
+	// tools/go is a POSIX shell script; on Windows the toolchain of go.mod is on PATH.
+	bin, goTool := filepath.Join(t.TempDir(), "secruna"), "../../../tools/go"
+	if runtime.GOOS == "windows" {
+		bin, goTool = bin+".exe", "go"
+	}
+	build := exec.CommandContext(t.Context(), goTool, "build", "-o", bin, "github.com/secruna/secruna/cmd/secruna")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build scan binary: %v\n%s", err, out)
 	}
@@ -57,7 +62,7 @@ func TestSelectionCLI(t *testing.T) {
 			args := append([]string{"scan", repo, "--scope", "repo", "--output", "json", "--deterministic", "--today", "2026-11-20"}, tc.args...)
 			cmd := exec.CommandContext(t.Context(), bin, args...)
 			cmd.Dir = work
-			cmd.Env = []string{"HOME=" + filepath.Join(work, "home"), "PATH=/usr/bin:/bin"}
+			cmd.Env = []string{"HOME=" + filepath.Join(work, "home"), "USERPROFILE=" + filepath.Join(work, "home"), "PATH=/usr/bin:/bin"}
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
 			code := 0

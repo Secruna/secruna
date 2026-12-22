@@ -401,6 +401,18 @@ func materialise(t *testing.T, src string) uploadFixture {
 
 // corpusResult scans a fixture with every built-in rule and assembles the
 // result with absolute roots, a host name and an absolute program path, as
+// jsonForm is s as it appears inside a JSON string.
+func jsonForm(t *testing.T, s string) string {
+	t.Helper()
+
+	data, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(data[1 : len(data)-1])
+}
+
 // a non-deterministic run on a real machine would.
 func corpusResult(t *testing.T, fx uploadFixture, all []*rules.Rule) schema.Result {
 	t.Helper()
@@ -577,7 +589,8 @@ func TestUploadProjectionCorpus(t *testing.T) {
 	planted, inFull, spans := 0, 0, publicSpans(t)
 
 	for _, src := range fixtures {
-		t.Run(filepath.ToSlash(strings.TrimPrefix(src, uploadCorpusDir)), func(t *testing.T) {
+		// WalkDir gives src with backslashes on Windows: the name is that of Linux.
+		t.Run(strings.TrimPrefix(filepath.ToSlash(src), uploadCorpusDir), func(t *testing.T) {
 			fx := materialise(t, src)
 			planted += len(fx.secrets)
 			res := corpusResult(t, fx, all)
@@ -602,7 +615,8 @@ func TestUploadProjectionCorpus(t *testing.T) {
 			}
 
 			// Negative control: the full result carries the planted roots.
-			if !bytes.Contains(full, []byte(filepath.ToSlash(fx.repo))) && !bytes.Contains(full, []byte(fx.repo)) {
+			// JSON escapes the backslashes of a Windows path.
+			if !bytes.Contains(full, []byte(filepath.ToSlash(fx.repo))) && !bytes.Contains(full, []byte(jsonForm(t, fx.repo))) {
 				t.Error("negative control: the full result does not carry the absolute root")
 			}
 
@@ -623,7 +637,7 @@ func TestUploadProjectionCorpus(t *testing.T) {
 				}
 			}
 
-			for _, needle := range []string{fx.work, filepath.ToSlash(fx.work), plantedHost} {
+			for _, needle := range []string{fx.work, jsonForm(t, fx.work), filepath.ToSlash(fx.work), plantedHost} {
 				if bytes.Contains(data, []byte(needle)) {
 					t.Errorf("the projection holds the work directory or host %q", needle)
 				}

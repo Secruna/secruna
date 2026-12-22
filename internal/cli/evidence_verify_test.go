@@ -12,10 +12,13 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -33,6 +36,35 @@ const (
 	evidenceKeySetURL  = "https://app.secruna.com/.well-known/secruna-keyset.json"
 	evidenceHead       = "sha256:5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
 )
+
+// evidencePrivacyHosts returns the hosts cell of each PRIVACY.md row whose command cell starts with
+// "`secruna evidence verify"; a repeated row fails the test.
+func evidencePrivacyHosts(t *testing.T) map[string]string {
+	t.Helper()
+
+	raw, err := os.ReadFile("../../PRIVACY.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hosts := map[string]string{}
+
+	for _, line := range strings.Split(string(raw), "\n") {
+		cols := strings.Split(line, "|")
+		if len(cols) < 4 || !strings.HasPrefix(strings.TrimSpace(cols[2]), "`secruna evidence verify") {
+			continue
+		}
+
+		command := strings.TrimSpace(cols[2])
+		if _, ok := hosts[command]; ok {
+			t.Fatalf("PRIVACY.md repeats the row %s", command)
+		}
+
+		hosts[command] = strings.TrimSpace(cols[3])
+	}
+
+	return hosts
+}
 
 // evidencePack is a pack that a case can change before it is written: the manifest, the embedded checkpoint and
 // the anchor as JSON values, the spreadsheet, the key that signs on write and, when set, another key for the
@@ -484,6 +516,15 @@ func TestEvidenceVerifyEgress(t *testing.T) {
 		t.Errorf("--fetch-keyset: %d look-ups, requests (-want +got):\n%s", lookups, diff)
 	}
 
+	// The one request goes to the one host that PRIVACY.md documents for --fetch-keyset, and the row of the command
+	// without that flag lists no host.
+	if hosts := evidencePrivacyHosts(t); !cmp.Equal(hosts, map[string]string{
+		"`secruna evidence verify`":                "none",
+		"`secruna evidence verify --fetch-keyset`": "`" + strings.Split(strings.TrimPrefix(evidenceKeySetURL, "https://"), "/")[0] + "`",
+	}) {
+		t.Errorf("PRIVACY.md hosts of evidence verify: %v", hosts)
+	}
+
 	if stdout, _, code = runCLI(t, "evidence", "verify", foreign, "--fetch-keyset"); code != 1 || !strings.Contains(stdout, "reason     manifest_signature\n") {
 		t.Errorf("foreign pack with --fetch-keyset: exit %d (want 1), output:\n%s", code, stdout)
 	}
@@ -498,5 +539,108 @@ func TestEvidenceVerifyEgress(t *testing.T) {
 		if stdout, _, code = runCLI(t, "evidence", "verify", dir, "--fetch-keyset"); code != 2 || stdout != "" {
 			t.Errorf("%s: exit %d (want 2), stdout %q", name, code, stdout)
 		}
+	}
+}
+
+// evidenceRecordingProxy is an HTTP proxy on the loopback interface that records the method and authority of each
+// request it receives and answers every one with 502, so nothing is forwarded.
+func evidenceRecordingProxy(t *testing.T) (addr string, recorded func() []string) {
+	t.Helper()
+
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu   sync.Mutex
+		seen []string
+	)
+
+	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Method+" "+r.Host)
+		mu.Unlock()
+		w.WriteHeader(http.StatusBadGateway)
+	})}
+
+	go func() { _ = server.Serve(listener) }()
+
+	t.Cleanup(func() { _ = server.Close() })
+
+	return listener.Addr().String(), func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return slices.Clone(seen)
+	}
+}
+
+// TestEvidenceVerifyBinaryProxy is acceptance criterion 5 with the real binary and the environment proxy that the
+// egress run sets: each verification without --fetch-keyset (a full pack with --keyset and the anchor, with only
+// the embedded set, with it trusted, a usage error, an absent pack) sends nothing to the proxy; with --fetch-keyset
+// the binary sends exactly one request, a CONNECT to the host on port 443 that PRIVACY.md lists for that flag, and
+// fails closed (exit 2) when the proxy refuses it. That the binary opens no connection outside the proxy is shown
+// by the traced Linux egress job, not here.
+func TestEvidenceVerifyBinaryProxy(t *testing.T) {
+	t.Parallel()
+
+	bin := buildBinary(t)
+	key := auditGeneratedKey(t, "secruna-audit-run")
+	dir, keySet := loadEvidencePack(t, key).write(t), evidenceRunKeySet(t, key)
+	home := t.TempDir()
+
+	host := strings.Trim(evidencePrivacyHosts(t)["`secruna evidence verify --fetch-keyset`"], "`")
+	if host == "" || strings.ContainsAny(host, " ,/") {
+		t.Fatalf("PRIVACY.md: no single host for evidence verify --fetch-keyset: %q", host)
+	}
+
+	verify := func(args ...string) (string, int, []string) {
+		t.Helper()
+
+		addr, recorded := evidenceRecordingProxy(t)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+
+		cmd := exec.CommandContext(ctx, bin, append([]string{"evidence", "verify"}, args...)...)
+		cmd.Env = []string{"HOME=" + home, "SECRUNA_HOME=" + filepath.Join(home, ".secruna"), "LC_ALL=C", "HTTPS_PROXY=http://" + addr}
+
+		out, err := cmd.CombinedOutput()
+
+		code := 0
+		if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+			code = exit.ExitCode()
+		} else if err != nil {
+			t.Fatalf("run %v: %v", args, err)
+		}
+
+		return string(out), code, recorded()
+	}
+
+	for _, tc := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{dir, "--keyset", keySet, "--anchor", filepath.Join(dir, "anchor.json")}, 0, "anchor matches"},
+		{[]string{dir}, 1, "self-consistent; signer not verified"},
+		{[]string{dir, "--trust-embedded-keys"}, 0, "embedded key set trusted with --trust-embedded-keys"},
+		{[]string{dir, "--keyset", keySet, "--fetch-keyset"}, 2, ""},
+		{[]string{filepath.Join(dir, "absent"), "--fetch-keyset"}, 2, "the pack directory cannot be read"},
+	} {
+		out, code, recorded := verify(tc.args...)
+		if code != tc.code || !strings.Contains(out, tc.want) || len(recorded) != 0 {
+			t.Errorf("%v: exit %d (want %d), recorded %q (want none), output:\n%s", tc.args, code, tc.code, recorded, out)
+		}
+	}
+
+	out, code, recorded := verify(dir, "--fetch-keyset")
+	if code != 2 || !strings.Contains(out, "the key set cannot be fetched from "+evidenceKeySetURL) {
+		t.Errorf("--fetch-keyset behind a refusing proxy: exit %d (want 2), output:\n%s", code, out)
+	}
+
+	if diff := cmp.Diff([]string{"CONNECT " + host + ":443"}, recorded); diff != "" {
+		t.Errorf("--fetch-keyset: proxy requests (-want +got):\n%s", diff)
 	}
 }

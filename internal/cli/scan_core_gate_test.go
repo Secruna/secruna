@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -40,7 +41,7 @@ func TestScanCoreGate(t *testing.T) {
 			// command line, where the log shows it. FUZZTIME=1s in the
 			// environment and on the command line must not shorten the
 			// smoke: the driver refuses any -fuzztime but 30s.
-			args := []string{"scan-core", "GO=" + driver, "SCAN_CORE_FUZZ_MIN=2"}
+			args := []string{"scan-core", "GO=" + filepath.ToSlash(driver), "SCAN_CORE_FUZZ_MIN=2"}
 			switch scenario {
 			case "too-few-fuzz":
 				args[2] = "SCAN_CORE_FUZZ_MIN=3"
@@ -49,7 +50,14 @@ func TestScanCoreGate(t *testing.T) {
 			}
 			cmd := exec.CommandContext(t.Context(), "make", args...)
 			cmd.Dir = dir
-			cmd.Env = []string{"PATH=/usr/bin:/bin", "SCAN_CORE_SCENARIO=" + scenario, "MAKEFLAGS=", "FUZZTIME=1s"}
+			path := "/usr/bin:/bin"
+			if runtime.GOOS == "windows" {
+				// make for Windows runs the recipes with the sh of Git for
+				// Windows, which it and the recipes find on the inherited PATH
+				// with awk and the other POSIX tools.
+				path = os.Getenv("PATH") //nolint:forbidigo // the runner's PATH for the child make, not configuration
+			}
+			cmd.Env = []string{"PATH=" + path, "SCAN_CORE_SCENARIO=" + scenario, "MAKEFLAGS=", "FUZZTIME=1s"}
 			out, err := cmd.CombinedOutput()
 			if scenario == "valid" || scenario == "fuzztime-override" {
 				if err != nil || !strings.Contains(string(out), "fuzz smoke passed") {

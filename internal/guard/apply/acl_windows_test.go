@@ -48,7 +48,7 @@ func sddlDACL(t *testing.T, path string) string {
 	return syscall.UTF16ToString(unsafe.Slice(str, n)) //nolint:gosec // G103: the n characters before the NUL
 }
 
-func currentSID(t *testing.T) string {
+func currentSID(t *testing.T) *syscall.SID {
 	t.Helper()
 	token, err := syscall.OpenCurrentProcessToken()
 	if err != nil {
@@ -59,17 +59,33 @@ func currentSID(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sid, err := u.User.Sid.String()
+	text, err := u.User.Sid.String()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid, err := syscall.StringToSid(text) // a copy that outlives the token buffer
 	if err != nil {
 		t.Fatal(err)
 	}
 	return sid
 }
 
+// equalSID reports whether the trustee of an ACE, a SID string or an SDDL alias such as "LA" (the built-in
+// Administrator, the user of a hosted Windows runner), is sid. ConvertStringSidToSidW accepts both forms.
+func equalSID(trustee string, sid *syscall.SID) bool {
+	other, err := syscall.StringToSid(trustee)
+	if err != nil {
+		return false
+	}
+	r, _, _ := syscall.NewLazyDLL("advapi32.dll").NewProc("EqualSid").Call(uintptr(unsafe.Pointer(other)), uintptr(unsafe.Pointer(sid))) //nolint:gosec // G103: Win32 pointer arguments
+	return r != 0
+}
+
 var aceRE = regexp.MustCompile(`\(([^)]*)\)`)
 
-// onlyUser checks that every ACE of dacl allows access to sid and nothing else.
-func onlyUser(t *testing.T, what, dacl, sid string) {
+// onlyUser checks that every ACE of dacl allows access to sid and nothing else. The trustee is compared as a SID,
+// not as text: SDDL writes well-known accounts as aliases.
+func onlyUser(t *testing.T, what, dacl string, sid *syscall.SID) {
 	t.Helper()
 	aces := aceRE.FindAllStringSubmatch(dacl, -1)
 	if len(aces) == 0 {
@@ -77,9 +93,28 @@ func onlyUser(t *testing.T, what, dacl, sid string) {
 	}
 	for _, ace := range aces {
 		f := strings.Split(ace[1], ";")
-		if len(f) < 6 || f[0] != "A" || f[5] != sid {
-			t.Errorf("%s: ACE %q is not an allow ACE for the user %s (DACL %q)", what, ace[0], sid, dacl)
+		if len(f) < 6 || f[0] != "A" || !equalSID(f[5], sid) {
+			t.Errorf("%s: ACE %q is not an allow ACE for the current user (DACL %q)", what, ace[0], dacl)
 		}
+	}
+}
+
+// TestEqualSIDAlias: the comparison of onlyUser accepts an SDDL alias for the same account and refuses
+// another account, so a DACL that also grants Everyone ("WD") still fails.
+func TestEqualSIDAlias(t *testing.T) {
+	admin, err := syscall.StringToSid("LA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := admin.String()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equalSID("LA", admin) || !equalSID(text, admin) {
+		t.Errorf("the alias LA and its SID %s do not compare equal", text)
+	}
+	if equalSID("WD", admin) || equalSID("not-a-sid", admin) {
+		t.Error("another account or an unparsable trustee compared equal")
 	}
 }
 

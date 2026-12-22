@@ -8,9 +8,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/secruna/secruna/internal/scan/discover/gitindex"
 )
@@ -85,7 +87,12 @@ func TestMemSourceWalkEqualsDiskWalk(t *testing.T) {
 		t.Fatalf("the tree exercises too little: %d files, %d diagnostics", len(mem.Files), len(mem.Diagnostics))
 	}
 
-	if diff := cmp.Diff(disk, mem); diff != "" {
+	var opts []cmp.Option
+	if runtime.GOOS == "windows" {
+		// NTFS keeps no permission bits: every file on disk reports 0666.
+		opts = append(opts, cmpopts.IgnoreFields(Candidate{}, "Mode"))
+	}
+	if diff := cmp.Diff(disk, mem, opts...); diff != "" {
 		t.Errorf("walk results differ (-directory +memory):\n%s", diff)
 	}
 }

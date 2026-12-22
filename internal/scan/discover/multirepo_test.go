@@ -16,6 +16,8 @@ import (
 	"testing/synctest"
 
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/internal/scan/discover/permtest"
 )
 
 // unitView is the part of a Unit the multi-repository tests compare: the id
@@ -408,14 +410,7 @@ func TestDiscoverUnreadable(t *testing.T) {
 				makeRepo(t, filepath.Join(base, "app"), originConfig("https://example.com/acme/app"))
 			}
 			// Retain search permission so .git lookup succeeds, but enumeration fails.
-			if err := os.Chmod(blocked, 0o300); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if err := os.Chmod(blocked, 0o700); err != nil {
-					t.Error(err)
-				}
-			})
+			permtest.DenyListing(t, blocked)
 			if _, err := os.ReadDir(blocked); !errors.Is(err, fs.ErrPermission) {
 				t.Fatalf("fixture must deny directory reads: %v", err)
 			}

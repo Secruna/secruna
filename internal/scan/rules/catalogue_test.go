@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -379,8 +380,12 @@ func countsLine(doc string, rows []catalogueRow) []string {
 func catalogueBinary(t *testing.T) string {
 	t.Helper()
 
-	bin := filepath.Join(t.TempDir(), "secruna")
-	if out, err := exec.CommandContext(t.Context(), "../../../tools/go", "build", "-o", bin, "github.com/secruna/secruna/cmd/secruna").CombinedOutput(); err != nil {
+	// tools/go is a POSIX shell script; on Windows the toolchain of go.mod is on PATH.
+	bin, goTool := filepath.Join(t.TempDir(), "secruna"), "../../../tools/go"
+	if runtime.GOOS == "windows" {
+		bin, goTool = bin+".exe", "go"
+	}
+	if out, err := exec.CommandContext(t.Context(), goTool, "build", "-o", bin, "github.com/secruna/secruna/cmd/secruna").CombinedOutput(); err != nil {
 		t.Fatalf("build secruna: %v\n%s", err, out)
 	}
 
@@ -393,7 +398,8 @@ func runSecruna(t *testing.T, bin, dir string, args ...string) string {
 
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(t.Context(), bin, args...)
-	cmd.Dir, cmd.Env = dir, []string{"HOME=" + filepath.Join(t.TempDir(), "home"), "PATH=/usr/bin:/bin"}
+	home := filepath.Join(t.TempDir(), "home")
+	cmd.Dir, cmd.Env = dir, []string{"HOME=" + home, "USERPROFILE=" + home, "PATH=/usr/bin:/bin"}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 
 	if err := cmd.Run(); err != nil {

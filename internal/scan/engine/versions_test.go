@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -96,7 +97,7 @@ func TestDetectVersionsRefusesUnitRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("x"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, clientFile("claude")), []byte("x"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
@@ -112,13 +113,22 @@ func TestDetectVersionsRefusesUnitRoot(t *testing.T) {
 
 	// The diagnostic names the path found and the failed condition
 	// (scan-engine §1.3).
-	planted := filepath.Join(bin, "claude")
+	planted := filepath.Join(bin, clientFile("claude"))
 	if !slices.ContainsFunc(res.Diagnostics, func(d schema.Diagnostic) bool {
 		return d.Code == versions.DiagUntrusted && d.Class == "warning" &&
 			strings.Contains(d.Message, planted) && strings.Contains(d.Message, "inside a scanned root")
 	}) {
 		t.Errorf("diagnostics = %+v, want %s naming %s and the failed condition", res.Diagnostics, versions.DiagUntrusted, planted)
 	}
+}
+
+// clientFile is the file name under which versions.Detect looks for a
+// client program: with .exe on Windows.
+func clientFile(program string) string {
+	if runtime.GOOS == "windows" {
+		return program + ".exe"
+	}
+	return program
 }
 
 // flagRule is a rule that needs --detect-versions, as SCN-707 will; its
@@ -203,7 +213,7 @@ func TestUserScopeDetectVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("x"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, clientFile("claude")), []byte("x"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
@@ -231,7 +241,7 @@ func TestUserScopeDetectVersions(t *testing.T) {
 	}
 
 	if !slices.ContainsFunc(with.Diagnostics, func(d schema.Diagnostic) bool {
-		return d.Code == versions.DiagUntrusted && strings.Contains(d.Message, filepath.Join(bin, "claude"))
+		return d.Code == versions.DiagUntrusted && strings.Contains(d.Message, filepath.Join(bin, clientFile("claude")))
 	}) {
 		t.Errorf("diagnostics = %+v, want %s for the claude in the configuration root", with.Diagnostics, versions.DiagUntrusted)
 	}
@@ -256,7 +266,7 @@ func TestDetectVersionsResult(t *testing.T) {
 	t.Parallel()
 
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte("x"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, clientFile("codex")), []byte("x"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
@@ -282,7 +292,7 @@ func TestDetectVersionsResult(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(first.Executed) != 1 || !strings.HasSuffix(first.Executed[0], "codex --version") || !filepath.IsAbs(first.Executed[0]) {
+	if len(first.Executed) != 1 || !strings.HasSuffix(first.Executed[0], clientFile("codex")+" --version") || !filepath.IsAbs(first.Executed[0]) {
 		t.Errorf("executed = %q, want the absolute codex path", first.Executed)
 	}
 

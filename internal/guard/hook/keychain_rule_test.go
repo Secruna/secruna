@@ -61,7 +61,9 @@ func TestKeychainServiceBlocked(t *testing.T) {
 // key store's package documentation gives.
 func TestKeyFileReadBlocked(t *testing.T) {
 	f := reuseCaseInstall(t, "enforce")
-	key := filepath.Join(f.home, "control", "device.key")
+	// A Bash command line: on Windows the agent writes C:/... there, because a POSIX shell reads a
+	// backslash as an escape.
+	key := filepath.ToSlash(filepath.Join(f.home, "control", "device.key"))
 	for _, command := range []string{"cat " + key, "head -c 200 " + key} {
 		denyReason(t, f.run("", f.payload(command)))
 	}

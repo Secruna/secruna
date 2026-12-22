@@ -273,7 +273,10 @@ func (h *hookIOHome) write(dir, name, data string) {
 }
 
 // payload maps the redacted paths of a golden payload ("~") to the test repository and applies
-// the case's replacements. Commands, tool inputs and identifiers stay as they are.
+// the case's replacements. Commands, tool inputs and identifiers stay as they are. Paths go into
+// the payload with forward slashes on both sides of a replacement: a Windows path spliced into
+// encoded JSON or a POSIX command line would otherwise carry its backslashes as escapes, and
+// Windows and Git Bash accept C:/... as they accept C:\... (guard-runtime §16).
 func (h *hookIOHome) payload(raw json.RawMessage, pairs []string) []byte {
 	h.t.Helper()
 	var v any
@@ -285,7 +288,7 @@ func (h *hookIOHome) payload(raw json.RawMessage, pairs []string) []byte {
 		switch x := v.(type) {
 		case string:
 			if x == "~" {
-				return h.repo
+				return filepath.ToSlash(h.repo)
 			}
 		case []any:
 			for i := range x {
@@ -305,7 +308,7 @@ func (h *hookIOHome) payload(raw json.RawMessage, pairs []string) []byte {
 		h.t.Fatal(err)
 	}
 	out := strings.TrimSuffix(buf.String(), "\n")
-	expand := strings.NewReplacer("{home}", h.home, "{repo}", h.repo)
+	expand := strings.NewReplacer("{home}", filepath.ToSlash(h.home), "{repo}", filepath.ToSlash(h.repo))
 	for i := 0; i+1 < len(pairs); i += 2 {
 		old, repl := expand.Replace(pairs[i]), expand.Replace(pairs[i+1])
 		if !strings.Contains(out, old) {

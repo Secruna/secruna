@@ -662,6 +662,7 @@ func TestScanUnitLabel(t *testing.T) {
 
 	fx := materialiseCorpus(t, "multi-client", t.TempDir())
 	t.Setenv("HOME", fx.home)
+	t.Setenv("USERPROFILE", fx.home)
 
 	const want = "user:laptop"
 
