@@ -296,8 +296,10 @@ jobs:
           head -n 200 "$out/lines.txt"
           grep -hE '"Action":"pass","Package":"[^"]*","Test":' "$out/scan.json" "$out/cli.json" \
             | sed -E 's/.*"Package":"([^"]*)","Test":"(([^"\\]|\\.)*)".*/\1 \2/; s/\\\\/\//g' | LC_ALL=C sort -u > "$out/passed.txt"
+          # sha256sum reads stdin: given a Windows path with backslashes it escapes the name and
+          # writes a backslash before the hash, which then never equals the Linux one.
           count=$(wc -l < "$out/passed.txt" | tr -d ' ')
-          sum=$(sha256sum "$out/passed.txt" | cut -d' ' -f1)
+          sum=$(sha256sum < "$out/passed.txt" | cut -d' ' -f1)
           echo "Passed tests ($count, sha256 $sum):"; cat "$out/passed.txt"
           { echo "count=$count"; echo "sha256=$sum"; } >> "$GITHUB_OUTPUT"
           if [ "$status" != 0 ]; then echo "The Scan suites failed on Windows (tier 1)."; exit 1; fi
@@ -643,7 +645,7 @@ jobs:
           grep -hE '"Action":"pass","Package":"[^"]*","Test":' "$out/scan.json" "$out/cli.json" \
             | sed -E 's/.*"Package":"([^"]*)","Test":"(([^"\\]|\\.)*)".*/\1 \2/; s/\\\\/\//g' | LC_ALL=C sort -u > "$out/passed.txt"
           count=$(wc -l < "$out/passed.txt" | tr -d ' ')
-          sum=$(sha256sum "$out/passed.txt" | cut -d' ' -f1)
+          sum=$(sha256sum < "$out/passed.txt" | cut -d' ' -f1)
           echo "Passed tests on Linux ($count, sha256 $sum):"; cat "$out/passed.txt"
           printf '| OS | passed Scan tests | SHA-256 of the sorted list |\n|---|---|---|\n| Linux | %s | %s |\n| Windows | %s | %s |\n' \
             "$count" "$sum" "${WINDOWS_COUNT:-missing}" "${WINDOWS_SHA256:-missing}" >> "$GITHUB_STEP_SUMMARY"
