@@ -37,7 +37,29 @@ type linkFS interface {
 
 func (f rootFS) Readlink(name string) (string, error) { return f.r.Readlink(filepath.FromSlash(name)) }
 
-func (f rootFS) Stat(name string) (fs.FileInfo, error) { return f.r.Stat(filepath.FromSlash(name)) }
+// Stat follows links inside the root. On Windows, os.Root.Stat of a link
+// whose target names the directory that holds the link (sub/self -> . or
+// sub/self -> ../sub) indexes past the end of its path components and
+// panics; that target is the parent directory, so the parent is stated.
+func (f rootFS) Stat(name string) (fs.FileInfo, error) {
+	name = filepath.FromSlash(name)
+	if fi, ok, err := rootStat(f.r, name); ok {
+		return fi, err
+	}
+	return f.r.Stat(filepath.Dir(name))
+}
+
+// rootStat is r.Stat(name); ok is false when the os.Root resolution
+// panicked.
+func rootStat(r *os.Root, name string) (fi fs.FileInfo, ok bool, err error) {
+	defer func() {
+		if recover() != nil {
+			fi, ok, err = nil, false, nil
+		}
+	}()
+	fi, err = r.Stat(name)
+	return fi, true, err
+}
 
 // WalkWithLinks is Walk plus the symbolic-link policy of scan-engine §2.5
 // step 9 (FR-1.20, SEC-11). No link is followed out of the unit root:
