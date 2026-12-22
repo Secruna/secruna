@@ -6,6 +6,7 @@ package ruletest
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -47,7 +48,13 @@ func TestMaterialiseUnreadableTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Every Lstat under a regular file fails with ENOTDIR, not ErrNotExist.
-	_, err := materialise(filepath.Join(file, "case"), "seed", t.TempDir(), caseConfig{Scope: "user"})
+	// Windows reports such a path as absent; there a name that the file
+	// system refuses (ERROR_INVALID_NAME) is the error that is no absence.
+	dir := filepath.Join(file, "case")
+	if runtime.GOOS == "windows" {
+		dir = filepath.Join(filepath.Dir(file), "invalid<name", "case")
+	}
+	_, err := materialise(dir, "seed", t.TempDir(), caseConfig{Scope: "user"})
 	if err == nil || !strings.Contains(err.Error(), "cannot read") {
 		t.Errorf("materialise = %v, want an error naming the unreadable tree", err)
 	}

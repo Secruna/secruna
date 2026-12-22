@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -463,8 +464,13 @@ func TestWriteJSONWritesAtomically(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if mode := info.Mode().Perm(); mode != 0o644 {
-		t.Errorf("mode = %o, want 644", mode)
+	// Windows keeps no permission bits: a writable file reports 0666.
+	want := os.FileMode(0o644)
+	if runtime.GOOS == "windows" {
+		want = 0o666
+	}
+	if mode := info.Mode().Perm(); mode != want {
+		t.Errorf("mode = %o, want %o", mode, want)
 	}
 
 	if names := dirNames(t, dir); !slices.Equal(names, []string{"result.json"}) {

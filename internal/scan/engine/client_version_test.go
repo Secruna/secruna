@@ -5,8 +5,11 @@ package engine
 
 import (
 	"context"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -88,6 +91,28 @@ func TestScanClientVersionAdvisory(t *testing.T) {
 	}
 }
 
+// hostFS is the user file system of the process: absolute host paths, links
+// followed, as the user walk of a real run reads them.
+type hostFS struct{}
+
+func (hostFS) ReadDir(name string, n int) ([]fs.DirEntry, error) {
+	d, err := os.Open(name)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the walker classifies fs errors
+	}
+	defer func() { _ = d.Close() }()
+	return d.ReadDir(n) //nolint:wrapcheck // the walker classifies fs errors
+}
+
+func (hostFS) Lstat(name string) (fs.FileInfo, error) { return os.Stat(name) } //nolint:wrapcheck // the walker classifies fs errors
+
+func (hostFS) Open(name string) (io.ReadCloser, error) { return os.Open(name) } //nolint:wrapcheck // the walker classifies fs errors
+
+func (hostFS) isDir(name string) bool {
+	fi, err := os.Stat(name)
+	return err == nil && fi.IsDir()
+}
+
 // claudeRunner answers with the output a real claude prints for --version:
 // the version followed by " (Claude Code)".
 type claudeRunner struct{ version string }
@@ -115,16 +140,22 @@ func TestScanClientVersionUserScope(t *testing.T) {
 	}
 
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("x"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, clientFile("claude")), []byte("x"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	// The home is a real directory with every user root of Linux: the
-	// detector runs a program only when it can verify that the program is
-	// outside every scanned root, and a root it cannot stat refuses the run.
+	// The home is a real directory with every user root of this operating
+	// system: the detector runs a program only when it can verify that the
+	// program is outside every scanned root, and a root it cannot stat
+	// refuses the run.
 	home := t.TempDir()
-	for _, dir := range []string{".claude", ".codex", ".copilot", ".cursor", ".config/Code", ".config/fish"} {
-		if err := os.MkdirAll(filepath.Join(home, dir), 0o700); err != nil {
+	env := paths.Env{OS: runtime.GOOS, Home: home, LookupEnv: func(string) (string, bool) { return "", false }, Exists: hostFS{}.isDir}
+	resolver, err := paths.New(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range resolver.Roots() {
+		if err := os.MkdirAll(root.Dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -132,8 +163,6 @@ func TestScanClientVersionUserScope(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".claude", "settings.json"), []byte("{}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	h := homeFS{os.DirFS("/")}
 	feed := &rules.Feed{Version: 3, PublishedAt: "2026-11-20T08:00:00.000Z", ClientAdvisories: []rules.ClientAdvisory{{
 		Client: "claude-code", AdvisoryID: "GHSA-aaaa-bbbb-cccc", FixedIn: "1.0.111", Severity: "high", SourceURL: "https://advisories.example.com/a",
 	}}}
@@ -148,10 +177,7 @@ func TestScanClientVersionUserScope(t *testing.T) {
 
 		res, err := Scan(t.Context(), Options{
 			Scope: "user", Rules: run, Feed: feed, DetectVersions: true, Detector: det,
-			User: &UserEnv{
-				Env: paths.Env{OS: "linux", Home: home, LookupEnv: func(string) (string, bool) { return "", false }, Exists: h.isDir},
-				FS:  h,
-			},
+			User: &UserEnv{Env: env, FS: hostFS{}},
 		})
 		if err != nil {
 			t.Fatal(err)

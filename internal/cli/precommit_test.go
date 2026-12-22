@@ -63,7 +63,7 @@ func precommitCommand(t *testing.T, repo, bin string, args ...string) *exec.Cmd 
 	}, args...)...)
 	cmd.Dir = repo
 	cmd.Env = []string{
-		"HOME=" + filepath.Join(repo, "home"), "PATH=" + filepath.Dir(bin) + ":/usr/bin:/bin",
+		"HOME=" + filepath.Join(repo, "home"), "USERPROFILE=" + filepath.Join(repo, "home"), "PATH=" + filepath.Dir(bin) + ":/usr/bin:/bin",
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
 		"GIT_AUTHOR_DATE=2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2026-01-01T00:00:00Z",
 		"LC_ALL=C",
@@ -240,7 +240,7 @@ func TestPrecommitExplicitIndex(t *testing.T) {
 			}
 			cmd := exec.CommandContext(t.Context(), bin, args...)
 			cmd.Dir = repo
-			cmd.Env = []string{"HOME=" + filepath.Join(repo, "home"), "PATH=/usr/bin:/bin", "GIT_INDEX_FILE=" + tc.index}
+			cmd.Env = []string{"HOME=" + filepath.Join(repo, "home"), "USERPROFILE=" + filepath.Join(repo, "home"), "PATH=/usr/bin:/bin", "GIT_INDEX_FILE=" + tc.index}
 			out, err := cmd.CombinedOutput()
 			code := 0
 			if err != nil {

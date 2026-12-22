@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/secruna/secruna/internal/scan/discover"
 	"github.com/secruna/secruna/internal/scan/github"
@@ -414,8 +415,10 @@ func TestScanWritesNothingButTheStateFile(t *testing.T) {
 }
 
 // checkout writes every file of a repository's default branch, fetched
-// through the client, into a new directory, as a clone would.
-func checkout(t *testing.T, c *github.Client, r github.Repo) string {
+// through the client, into a new directory, as a clone would, and returns
+// the directory and the number of files left out because Windows cannot
+// name them.
+func checkout(t *testing.T, c *github.Client, r github.Repo) (string, int) {
 	t.Helper()
 
 	tree, err := c.Tree(t.Context(), r)
@@ -425,8 +428,14 @@ func checkout(t *testing.T, c *github.Client, r github.Repo) string {
 
 	var paths []string
 
+	skipped := 0
+
 	for _, en := range tree.Entries {
-		if en.Type == "blob" && (runtime.GOOS != "windows" || !strings.ContainsAny(en.Path, `"<>|?*:`)) {
+		switch {
+		case en.Type != "blob":
+		case runtime.GOOS == "windows" && strings.ContainsAny(en.Path, `"<>|?*:`):
+			skipped++
+		default:
 			paths = append(paths, en.Path)
 		}
 	}
@@ -453,7 +462,7 @@ func checkout(t *testing.T, c *github.Client, r github.Repo) string {
 		}
 	}
 
-	return dir
+	return dir, skipped
 }
 
 // TestScanDeliversWhatALocalWalkReads: for every repository of a simulated
@@ -493,12 +502,23 @@ func TestScanDeliversWhatALocalWalkReads(t *testing.T) {
 			t.Fatalf("repository %s: unit id %q, pipeline got %q, want %q", o.Repo.Name, o.Unit, s.unit.ID, want)
 		}
 
-		local, err := p.w.WalkWithLinks(t.Context(), discover.Unit{Root: checkout(t, c, o.Repo)})
+		root, skipped := checkout(t, c, o.Repo)
+
+		local, err := p.w.WalkWithLinks(t.Context(), discover.Unit{Root: root})
 		if err != nil {
 			t.Fatalf("walk of the checkout of %s: %v", o.Repo.Name, err)
 		}
 
-		if diff := cmp.Diff(local, s.walk); diff != "" {
+		var opts []cmp.Option
+		if runtime.GOOS == "windows" {
+			// A Windows checkout cannot hold the files that checkout left
+			// out, which organisation mode still examines, and NTFS keeps no
+			// permission bits: every file of the checkout reports 0666.
+			local.FilesExamined += skipped
+			opts = append(opts, cmpopts.IgnoreFields(discover.Candidate{}, "Mode"))
+		}
+
+		if diff := cmp.Diff(local, s.walk, opts...); diff != "" {
 			t.Errorf("repository %s: walk results differ (-checkout +organisation mode):\n%s", o.Repo.Name, diff)
 		}
 

@@ -221,7 +221,7 @@ func runBinary(t *testing.T, bin, dir string, args ...string) run {
 
 	cmd := exec.CommandContext(t.Context(), bin, args...)
 	cmd.Dir = dir
-	cmd.Env = []string{"HOME=" + filepath.Join(dir, "home"), "PATH=/usr/bin:/bin"}
+	cmd.Env = []string{"HOME=" + filepath.Join(dir, "home"), "USERPROFILE=" + filepath.Join(dir, "home"), "PATH=/usr/bin:/bin"}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 
 	code := 0
@@ -468,6 +468,18 @@ func TestScanSkeletonEndToEnd(t *testing.T) {
 
 		first := filepath.Join(work, "first.json")
 		out := filepath.Join(locked, "result.json")
+
+		// Mode 0555 binds neither a privileged user nor Windows, where it
+		// only sets the read-only attribute; there the output goes into a
+		// directory that does not exist, which refuses the temporary file
+		// for every user, and the assertions on locked stay the same.
+		if probe, err := os.CreateTemp(locked, ".probe-*"); err == nil {
+			_ = probe.Close()
+			if err := os.Remove(probe.Name()); err != nil {
+				t.Fatal(err)
+			}
+			out = filepath.Join(locked, "missing", "result.json")
+		}
 
 		got := runBinary(t, bin, work, "scan", repo, "--output", "json="+first, "--output", "json="+out)
 		if got.code != 3 || got.stdout != "" {
@@ -863,7 +875,7 @@ func checkReportRefusals(t *testing.T, bin, work string) {
 
 	cmd := exec.CommandContext(t.Context(), bin, "report", "--format", "pdf", writeReportInput(t, func(s string) string { return s }), "-o", pdf)
 	cmd.Dir = work
-	cmd.Env = []string{"HOME=" + filepath.Join(work, "home"), "PATH=" + t.TempDir()} // no typst
+	cmd.Env = []string{"HOME=" + filepath.Join(work, "home"), "USERPROFILE=" + filepath.Join(work, "home"), "PATH=" + t.TempDir()} // no typst
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 
 	var ee *exec.ExitError
@@ -921,6 +933,7 @@ func uploadDevice() controlclient.Device {
 func TestScanUploadFlags(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 
 	repo := filepath.Join(t.TempDir(), "clean")
 	gitRepo(t, repo, "clean")

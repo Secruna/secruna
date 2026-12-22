@@ -43,6 +43,7 @@ func TestQueuedScanCarriesOnlyTheProjection(t *testing.T) {
 	retainConformanceSettings(t, home)
 
 	t.Setenv("HOME", fx.home)
+	t.Setenv("USERPROFILE", fx.home)
 
 	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
 	down := roundTrip(func(*http.Request) (*http.Response, error) { return nil, errors.New("dial tcp: no route to host") })

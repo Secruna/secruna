@@ -7,9 +7,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -46,7 +48,8 @@ func scanWithPath(t *testing.T, bin, dir, path string, args ...string) versionsR
 
 	cmd := exec.CommandContext(t.Context(), bin, append([]string{"scan", "--output", "json", "--fail-on", "none"}, args...)...)
 	cmd.Dir = dir
-	cmd.Env = []string{"PATH=" + path, "HOME=" + t.TempDir()}
+	home := t.TempDir()
+	cmd.Env = []string{"PATH=" + path, "HOME=" + home, "USERPROFILE=" + home}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 
 	if err := cmd.Run(); err != nil {
@@ -79,6 +82,38 @@ func script(t *testing.T, path, body string) {
 	}
 }
 
+// fakeClient writes a client program at path that creates the file sentinel
+// when it is not "" and prints output: a shell script, or on Windows, which
+// runs no script by its first line, path.exe built from Go source.
+func fakeClient(t *testing.T, path, sentinel, output string) {
+	t.Helper()
+
+	if runtime.GOOS != "windows" {
+		body := "printf '%s' '" + output + "'\n"
+		if sentinel != "" {
+			body = ": > '" + sentinel + "'\n" + body
+		}
+		script(t, path, body)
+		return
+	}
+
+	src := t.TempDir()
+	program := fmt.Sprintf("package main\n\nimport (\n\t\"fmt\"\n\t\"os\"\n)\n\nfunc main() {\n\tif s := %q; s != \"\" {\n\t\t_ = os.WriteFile(s, nil, 0o600)\n\t}\n\tfmt.Print(%q)\n}\n", sentinel, output)
+	for name, data := range map[string]string{"go.mod": "module fake\n\ngo 1.24\n", "main.go": program} {
+		if err := os.WriteFile(filepath.Join(src, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", path+".exe", ".")
+	cmd.Dir = src
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build fake client: %v\n%s", err, out)
+	}
+}
+
 // TestDetectVersionsEndToEnd covers criteria 1, 2 and 4 through the
 // binary: without the flag nothing runs; with it, a fake claude inside the
 // scanned repository that comes first in PATH is not run and a diagnostic
@@ -98,10 +133,10 @@ func TestDetectVersionsEndToEnd(t *testing.T) {
 
 	planted := filepath.Join(repo, "bin")
 	sentinel := filepath.Join(work, "sentinel")
-	script(t, filepath.Join(planted, "claude"), ": > '"+sentinel+"'\necho 9.9.9\n")
+	fakeClient(t, filepath.Join(planted, "claude"), sentinel, "9.9.9\n")
 
 	trusted := t.TempDir()
-	script(t, filepath.Join(trusted, "claude"), "echo '2.0.14 (Claude Code)'\n")
+	fakeClient(t, filepath.Join(trusted, "claude"), "", "2.0.14 (Claude Code)\n")
 
 	noSentinel := func(t *testing.T) {
 		t.Helper()
@@ -145,7 +180,11 @@ func TestDetectVersionsEndToEnd(t *testing.T) {
 	t.Run("trusted claude is run and recorded", func(t *testing.T) {
 		r := scanWithPath(t, bin, work, trusted, repo, "--detect-versions")
 
-		abs, err := filepath.EvalSymlinks(filepath.Join(trusted, "claude"))
+		name := "claude"
+		if runtime.GOOS == "windows" {
+			name += ".exe"
+		}
+		abs, err := filepath.EvalSymlinks(filepath.Join(trusted, name))
 		if err != nil {
 			t.Fatal(err)
 		}

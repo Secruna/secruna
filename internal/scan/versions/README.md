@@ -10,4 +10,4 @@ Responsibility (tech-stack §3.1): client version detection (`--detect-versions`
 | Imported by | `internal/scan/engine` |
 | Design | Design notes (private): scan-engine §1.3 |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../../docs/dependency-rules.md)) |
-| Status | Implementation in `versions.go`, `exec.go` and `trust_unix.go`; security and parsing tests in `versions_test.go` and `parse_test.go`. Windows ACL checking remains unimplemented; version detection refuses execution on that platform |
+| Status | Implementation in `versions.go`, `exec.go`, `trust_unix.go` (owner and mode) and `trust_windows.go` with `sddl.go` (owner and DACL), the platforms of the release; security and parsing tests in `versions_test.go`, `sddl_test.go` and `parse_test.go` |
