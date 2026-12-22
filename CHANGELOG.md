@@ -14,6 +14,12 @@ the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
+### Security
+
+- No security-relevant change since 0.1.7.
+
+## [0.1.7] - 2026-12-22
+
 ### Added
 
 - Documentation only, the binary is unchanged: release notes of Evidence v1 (`docs/release-notes/evidence-v1.md`) for readers who verify a pack with `secruna evidence verify`, with the review state and reviewer of each framework mapping (all three are drafts, not reviewed) and the result of the manual Excel check (not assessed).
@@ -194,7 +200,8 @@ measurements and the known gaps.
   record that still contains the home directory, the user name as a path segment, or the user name as a whole word
   in `cwd`, `repo.root` or `paths`; the user name inside a longer word or in an encoded form is not detected.
 
-[Unreleased]: https://github.com/Secruna/secruna/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/Secruna/secruna/compare/v0.1.7...HEAD
+[0.1.7]: https://github.com/Secruna/secruna/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/Secruna/secruna/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/Secruna/secruna/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/Secruna/secruna/compare/v0.1.3...v0.1.4
