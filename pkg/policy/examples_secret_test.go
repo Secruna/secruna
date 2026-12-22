@@ -4,6 +4,12 @@
 package policy
 
 import (
+	"bytes"
+	"encoding/hex"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -107,7 +113,8 @@ const tieBreakWhy = "; the table's secret-in-any-argument matches with the same 
 
 // secretVectors are Example 7 rows 1, 2, 5, 6, 7 and 8, which hold credential-shaped values.
 // They run in TestPolicyExamples with the other rows; the findings come from Example 7's own
-// pattern set, so that its custom pattern and its allow-list take part.
+// pattern set, so that its custom pattern (rows 7 and 8, TestExample7CustomPatternTakesPart)
+// and its allow block (row 6, TestExample7AllowEntryAsWritten) take part.
 func secretVectors(t *testing.T) []exampleVector {
 	t.Helper()
 
@@ -222,6 +229,187 @@ func TestExample7AllowListNegativeControl(t *testing.T) {
 				t.Fatalf("changed allow entry must invalidate row 6's auto expectation: %v", msgs)
 			}
 		})
+	}
+}
+
+// example7CustomBlock is the custom pattern block of Example 7, as the file writes it.
+const example7CustomBlock = `  custom:
+    - name: acme_service_token
+      regex: "\\bacme_(live|test)_[A-Za-z0-9]{32}\\b"
+`
+
+// TestExample7CustomPatternTakesPart: rows 7 and 8 are found by Example 7's custom pattern.
+// The negative control removes the block from the file, and the
+// custom finding is gone.
+func TestExample7CustomPatternTakesPart(t *testing.T) {
+	const custom = "custom:acme_service_token"
+
+	found := func(set *secrets.Set, command string) bool {
+		return slices.ContainsFunc(set.Detect(command, ""), func(m secrets.Match) bool { return m.Pattern == custom })
+	}
+
+	rows := 0
+
+	for _, v := range secretVectors(t) {
+		if v.Row != 7 && v.Row != 8 {
+			continue
+		}
+
+		rows++
+
+		if !found(v.detect, v.Action.Shell) {
+			t.Errorf("example 7 row %d: %s does not find the literal", v.Row, custom)
+		}
+	}
+
+	if rows != 2 {
+		t.Fatalf("example 7: %d vectors for rows 7 and 8, want 2", rows)
+	}
+
+	without := exampleLayer{File: example7File, Layer: LayerOrg, Replace: [][2]string{{example7CustomBlock, ""}}}
+	if found(example7Set(t, without), "echo "+acmeLiteral()+" > token.txt") {
+		t.Error("negative control: the custom finding survives without the custom pattern")
+	}
+}
+
+// TestExample7AllowEntryAsWritten: the allow entry of row 6 as Example 7 writes it. The file's one entry is parsed into secrets.allow in the form of
+// secrets.Fingerprint, and the row 6 vector replaces that entry in the file's own allow block,
+// not the parsed list. The documents give no value whose fingerprint is the entry, so no
+// action can be shown to be allowed by it.
+func TestExample7AllowEntryAsWritten(t *testing.T) {
+	d, err := exampleDoc(t, exampleLayer{File: example7File, Layer: LayerOrg})
+	if err != nil || d.Secrets == nil {
+		t.Fatalf("Example 7: %v", err)
+	}
+
+	if !slices.Equal(d.Secrets.Allow, []string{example7Allow}) {
+		t.Errorf("Example 7 secrets.allow = %v, want the documented entry", d.Secrets.Allow)
+	}
+
+	hexPart, ok := strings.CutPrefix(example7Allow, "sha256:")
+	if _, err := hex.DecodeString(hexPart); !ok || err != nil || len(example7Allow) != len(secrets.Fingerprint("")) || hexPart != strings.ToLower(hexPart) {
+		t.Error("the documented allow entry is not in the form of secrets.Fingerprint")
+	}
+
+	mapped, err := exampleDoc(t, example7Row6(t, true).Layers[0])
+	if err != nil || mapped.Secrets == nil || !slices.Equal(mapped.Secrets.Allow, []string{secrets.Fingerprint(example7Dummy())}) {
+		t.Errorf("row 6: the substitute does not take the place of the file's own allow entry: %v", err)
+	}
+}
+
+// example7Literals are the joined credential-shaped values of examples_secret_test.go, with
+// the tracked files known to hold the same value (values 3 and 4 are still to be removed from
+// them). No message names a value.
+func example7Literals() []struct {
+	name  string
+	value string
+	known []string
+} {
+	return []struct {
+		name  string
+		value string
+		known []string
+	}{
+		{"value 1 (row 1)", githubLiteral(), nil},
+		{"value 2 (row 2)", stripeLiteral(), nil},
+		{"value 3 (row 5)", dbPassword(), []string{
+			"pkg/secrets/hardening_test.go", "testdata/conformance/policy-example-rows.md",
+			"testdata/conformance/secrets/shapes.jsonl", "testdata/conformance/secrets/vectors.jsonl",
+		}},
+		{"value 4 (rows 7, 8)", acmeLiteral(), []string{"testdata/conformance/policy-example-rows.md"}},
+		{"value 5 (row 6 dummy)", example7Dummy(), nil},
+	}
+}
+
+// filesHolding returns, for each value, the files under root (slash paths, sorted) whose
+// content holds it. Version-control data, dependencies, caches and build output are not
+// scanned; symbolic links are not followed. The walk and the reads are scoped to root through
+// os.Root, so no path can leave it.
+func filesHolding(root string, values []string) ([][]string, error) {
+	out := make([][]string, len(values))
+
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = r.Close() }()
+
+	fsys := r.FS()
+
+	err = fs.WalkDir(fsys, ".", func(rel string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		if d.IsDir() {
+			if d.Name() == ".git" || d.Name() == "node_modules" || slices.Contains([]string{".cache", "bin", "dist"}, rel) {
+				return filepath.SkipDir
+			}
+
+			return nil
+		}
+
+		if !d.Type().IsRegular() {
+			return nil
+		}
+
+		b, err := fs.ReadFile(fsys, rel)
+		if err != nil {
+			return err
+		}
+
+		for i, v := range values {
+			if bytes.Contains(b, []byte(v)) {
+				out[i] = append(out[i], rel)
+			}
+		}
+
+		return nil
+	})
+
+	return out, err
+}
+
+// TestExample7LiteralsNotInRepository: no joined value occurs in the repository's files outside
+// the known ones.
+func TestExample7LiteralsNotInRepository(t *testing.T) {
+	literals := example7Literals()
+
+	values := make([]string, len(literals))
+	for i, l := range literals {
+		values[i] = l.value
+	}
+
+	found, err := filesHolding(filepath.FromSlash("../.."), values)
+	if err != nil {
+		t.Fatalf("scan of the repository: %v", err)
+	}
+
+	for i, l := range literals {
+		if !slices.Equal(found[i], l.known) {
+			t.Errorf("%s: the joined value is in %v, known %v", l.name, found[i], l.known)
+		}
+	}
+}
+
+// TestExample7LiteralsScanNegativeControl: a file that holds a joined value is reported; the
+// same file under a skipped directory is not.
+func TestExample7LiteralsScanNegativeControl(t *testing.T) {
+	root := t.TempDir()
+
+	for _, dir := range []string{"docs", "node_modules"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(filepath.Join(root, dir, "leak.md"), []byte("x "+githubLiteral()+" y\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	found, err := filesHolding(root, []string{githubLiteral(), stripeLiteral()})
+	if err != nil || !slices.Equal(found[0], []string{"docs/leak.md"}) || len(found[1]) != 0 {
+		t.Fatalf("planted value: found %v, err %v; want [docs/leak.md] and nothing", found, err)
 	}
 }
 

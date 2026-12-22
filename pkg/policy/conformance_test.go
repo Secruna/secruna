@@ -306,7 +306,7 @@ func checkVector(t *testing.T, v exampleVector, cache docCache) []string {
 	case "validate":
 		return checkRejected(v, builtin, docs)
 	case "fault":
-		return compareCase(v.exampleCase, Evaluate(Subject{Action: &action.Action{Kind: "shell", Session: schema.Session{Mode: v.Session}}}, nil), schema.Decision{})
+		return checkFault(v, builtin, docs)
 	case "decide":
 	default:
 		return []string{fmt.Sprintf("unknown check %q", v.Check)}
@@ -431,9 +431,6 @@ func checkRejected(v exampleVector, builtin *Document, docs []Source) []string {
 	return nil
 }
 
-// evaluateCase builds the action of one case on the synthetic device of A.8 and evaluates it
-// against the built-in layer and the vector's layers, under the real modes and with every
-// rule enforced. A team layer takes part only where its applies_to selects the case.
 // mergeCase merges the built-in layer and the layers of the vector that apply to the case
 // (a team overlay only for its teams and repositories).
 func mergeCase(v exampleVector, c exampleCase, builtin *Document, docs []Source) *Effective {
@@ -452,22 +449,22 @@ func mergeCase(v exampleVector, c exampleCase, builtin *Document, docs []Source)
 	return Merge(sources, MergeOptions{RepoTrusted: !v.Untrusted})
 }
 
-func evaluateCase(v exampleVector, c exampleCase, builtin *Document, docs []Source) (schema.Decision, schema.Decision, error) {
+// subjectOf builds the action of one case on the synthetic device of A.8, with the findings of
+// the vector's pattern set for a secret row.
+func subjectOf(v exampleVector, c exampleCase, e *Effective, docs []Source) (Subject, error) {
 	tc := Test{
 		Action: c.Action, Session: c.Session, Client: c.Client, PermissionMode: c.PermissionMode,
 		At: c.At, Repo: c.Repo, Teams: c.Teams,
 	}
 
-	e := mergeCase(v, c, builtin, docs)
-
 	zone, err := zoneOf(docs[len(docs)-1].Doc)
 	if err != nil {
-		return schema.Decision{}, schema.Decision{}, err
+		return Subject{}, err
 	}
 
 	s, err := synthetic(tc, e, zone)
 	if err != nil {
-		return schema.Decision{}, schema.Decision{}, err
+		return Subject{}, err
 	}
 
 	if v.detect != nil {
@@ -475,6 +472,48 @@ func evaluateCase(v exampleVector, c exampleCase, builtin *Document, docs []Sour
 	}
 
 	if s.Action.Fingerprint, err = action.Fingerprint(*s.Action); err != nil {
+		return Subject{}, err
+	}
+
+	return s, nil
+}
+
+// checkFault evaluates the vector's own action and session without a compiled policy (an
+// internal error, A7 and FR-3.21) and compares the record. As a control, the same action under
+// the compiled layers must give another record: otherwise the row would pass on a decision
+// the policy gives anyway, not on the failure path.
+func checkFault(v exampleVector, builtin *Document, docs []Source) []string {
+	s, err := subjectOf(v, v.exampleCase, mergeCase(v, v.exampleCase, builtin, docs), docs)
+	if err != nil {
+		return []string{fmt.Sprintf("fault: cannot build the action: %v", err)}
+	}
+
+	fault := Evaluate(s, nil)
+	out := compareCase(v.exampleCase, fault, schema.Decision{})
+
+	if fault.SessionMode != v.Session {
+		out = append(out, fmt.Sprintf("fault: session %s, want %s", fault.SessionMode, v.Session))
+	}
+
+	rec, _, err := evaluateCase(v, v.exampleCase, builtin, docs)
+	switch {
+	case err != nil:
+		out = append(out, fmt.Sprintf("fault: the compiled control cannot be evaluated: %v", err))
+	case rec.Decision == fault.Decision && rec.RuleID == fault.RuleID:
+		out = append(out, fmt.Sprintf("fault: the compiled policy gives the same record (%s by %s), so the row does not test the failure path", rec.Decision, rec.RuleID))
+	}
+
+	return out
+}
+
+// evaluateCase evaluates the action of one case against the built-in layer and the vector's
+// layers, under the real modes and with every rule enforced. A team layer takes part only
+// where its applies_to selects the case.
+func evaluateCase(v exampleVector, c exampleCase, builtin *Document, docs []Source) (schema.Decision, schema.Decision, error) {
+	e := mergeCase(v, c, builtin, docs)
+
+	s, err := subjectOf(v, c, e, docs)
+	if err != nil {
 		return schema.Decision{}, schema.Decision{}, err
 	}
 
@@ -919,7 +958,12 @@ func TestPolicyExamplesNegativeControl(t *testing.T) {
 	reachable := pick(2, 5)
 	reachable.ControlUnreachable = false // the bare record is ask, the table says blocked
 
-	for _, v := range []exampleVector{flipped, rule, route, unknown, rejected, noWhy, tableRule, reachable} {
+	// The fault row evaluated with its compiled policy: the failure record is not what the
+	// policy gives, so the row tests the failure path.
+	compiledFault := pick(3, 10)
+	compiledFault.Check = "decide"
+
+	for _, v := range []exampleVector{flipped, rule, route, unknown, rejected, noWhy, tableRule, reachable, compiledFault} {
 		if msgs := checkVector(t, v, docCache{}); len(msgs) == 0 {
 			t.Errorf("%s: the broken vector passed", v.name())
 		}
