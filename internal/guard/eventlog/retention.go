@@ -20,6 +20,7 @@ func (l *Log) Prune(ctx context.Context) ([]string, error) {
 	}
 
 	deleted, err := l.pruneLocked()
+	l.pruneTmp()
 
 	if rerr := lk.Release(); rerr != nil && err == nil {
 		err = notWritable("unlock", rerr)

@@ -3,7 +3,7 @@
   "name": "io.github.Secruna/secruna",
   "title": "Secruna Scan",
   "description": "Scans AI coding agent, MCP and workflow configuration and reports risky settings.",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "repository": {
     "url": "https://github.com/secruna/secruna",
     "source": "github"
@@ -12,7 +12,7 @@
     {
       "registryType": "npm",
       "identifier": "@secruna/cli",
-      "version": "0.1.6",
+      "version": "0.1.7",
       "transport": {
         "type": "stdio"
       },
