@@ -69,8 +69,11 @@ func TestSummaryNeverHoldsTheFullDigest(t *testing.T) {
 		t.Errorf("JSON = %s, want %s", raw, want)
 	}
 	for _, out := range []string{string(raw), fmt.Sprintf("%v %+v %#v", s, s, s)} {
-		if strings.Contains(out, full[:9]) || strings.Contains(out, full[8:16]) {
-			t.Errorf("the output holds more than 8 characters of the digest: %s", out)
+		// Beyond the first eight, no run of eight digest characters appears.
+		for i := 1; i+8 <= len(full); i++ {
+			if strings.Contains(out, full[i:i+8]) {
+				t.Errorf("the output holds digest characters %d to %d: %s", i, i+8, out)
+			}
 		}
 		if strings.Contains(out, tok[:5]) || strings.Contains(out, tok[4:10]) {
 			t.Errorf("the output holds more than 4 characters of the value: %s", out)
