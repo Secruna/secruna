@@ -112,7 +112,7 @@ func TestCorpusWorkerDeterminism(t *testing.T) {
 					}
 					cmd := exec.CommandContext(t.Context(), bin, args...)
 					cmd.Dir = fx.work
-					cmd.Env = []string{"HOME=" + fx.home, "PATH=" + filepath.Join(fx.repo, "bin") + ":/usr/bin:/bin", "GOMAXPROCS=" + workers}
+					cmd.Env = []string{"HOME=" + fx.home, "USERPROFILE=" + fx.home, "PATH=" + filepath.Join(fx.repo, "bin") + ":/usr/bin:/bin", "GOMAXPROCS=" + workers}
 					var out, errOut bytes.Buffer
 					cmd.Stdout, cmd.Stderr = &out, &errOut
 					err := cmd.Run()

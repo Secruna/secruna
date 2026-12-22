@@ -200,6 +200,7 @@ func checkModelReads(t *testing.T, fx corpusFixture, planted []plantedSecret) {
 	}
 
 	t.Setenv("HOME", fx.home)
+	t.Setenv("USERPROFILE", fx.home)
 
 	res, err := engine.Scan(t.Context(), engine.Options{Paths: []string{fx.repo}, Home: fx.home, Scope: "all"})
 	if err != nil {

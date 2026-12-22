@@ -937,6 +937,7 @@ func TestScanE2EModelKinds(t *testing.T) {
 	for _, name := range corpusFixtures(t) {
 		fx := materialiseCorpus(t, name, t.TempDir())
 		t.Setenv("HOME", fx.home)
+		t.Setenv("USERPROFILE", fx.home)
 
 		res, err := engine.Scan(t.Context(), engine.Options{Paths: []string{fx.repo}, Home: fx.home, Scope: "all"})
 		if err != nil {
@@ -985,6 +986,7 @@ func TestScanE2ECorpusSources(t *testing.T) {
 	}
 	fx := materialiseCorpus(t, "multi-client", t.TempDir())
 	t.Setenv("HOME", fx.home)
+	t.Setenv("USERPROFILE", fx.home)
 	for _, scope := range []string{"repo", "user", "all"} {
 		t.Run(scope, func(t *testing.T) {
 			res, err := engine.Scan(t.Context(), engine.Options{Paths: []string{fx.repo}, Home: fx.home, Scope: scope})
@@ -1171,6 +1173,7 @@ func TestScanE2EUserModels(t *testing.T) {
 		t.Run(tc.source, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
 			data, err := os.ReadFile(filepath.Join(corpusDir, "multi-client", "home", tc.source))
 			if err != nil {
 				t.Fatal(err)
@@ -1653,6 +1656,7 @@ func TestScanE2EUserUnitLabel(t *testing.T) {
 	}
 	fx := materialiseCorpus(t, "multi-client", t.TempDir())
 	t.Setenv("HOME", fx.home)
+	t.Setenv("USERPROFILE", fx.home)
 	const label = "laptop"
 	scan := func(unitLabel string) engine.Result {
 		t.Helper()
