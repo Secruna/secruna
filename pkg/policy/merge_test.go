@@ -296,8 +296,9 @@ func TestMergeRows(t *testing.T) {
 			},
 		},
 		{
-			name: "settings.allow_pause: logical AND, a lower layer cannot re-allow",
-			docs: []src{org("settings: {allow_pause: false}\n"), user("settings: {allow_pause: true}\n")},
+			name:  "settings.allow_pause: logical AND, a lower layer cannot re-allow",
+			docs:  []src{org("settings: {allow_pause: false}\n"), user("settings: {allow_pause: true}\n")},
+			codes: []string{"user.yaml POL-E025"},
 			check: func(t *testing.T, e *Effective) {
 				equal(t, "allow_pause", e.Settings.AllowPause, false)
 			},
@@ -513,9 +514,9 @@ const exception = `exceptions:
   - {id: exc-1, relaxes: r, when: {kind: shell}, then: auto, reason: x, expires: "2026-11-29"}
 `
 
-// TestLowerLayerTable has one case per row of the table of A.6 that the merge decides: what
-// a lower layer may do is accepted without a message, what it may not do is ignored and
-// reported. The row "Rules" (final, relaxes) is decided by the evaluation and the row
+// TestLowerLayerTable has one case per row of the table of A.6 that the merge decides, for a
+// repository and for a team document: what a lower layer may do is accepted without a
+// message, what it may not do is ignored and reported. The row "Rules" (final, relaxes) is decided by the evaluation and the row
 // "classify" (class of a built-in entry) by Validate and Compile (TestClassifyDowngrade);
 // the merge keeps what they need.
 func TestLowerLayerTable(t *testing.T) {
@@ -557,52 +558,61 @@ secrets: {disable: [jwt]}
 		{"secrets: disable, allow-list", "secrets:\n  disable: [high_entropy]\n  allow: [\"sha256:1f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1fa2\"]\n", []string{"POL-W020", "POL-W020"}},
 		{"settings: allow_pause false", "settings: {allow_pause: false}\n", nil},
 		{"settings: on_error allow", "settings: {on_error: allow}\n", []string{"POL-E020"}},
-		{"settings: re-allow pausing", "settings: {allow_pause: true}\n", nil},
+		{"settings: on_error block", "settings: {on_error: block}\n", nil},
+		{"settings: re-allow pausing", "settings: {allow_pause: true}\n", []string{"POL-E025"}},
 		{"mode: of its own rules", "mode: enforce\n", nil},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			e := merged(t, org(higher), repo(tc.lower))
+		for _, lower := range []src{repo(tc.lower), team("docs", tc.lower)} {
+			t.Run(tc.name+" in "+string(lower.layer), func(t *testing.T) {
+				lowerLayerRow(t, merged(t, org(higher), lower), tc.codes)
+			})
+		}
+	}
+}
 
-			var got []string
-			for _, d := range e.Diagnostics {
-				if d.File != "repo.yaml" {
-					t.Errorf("diagnostic for %s; want repo.yaml only", d.File)
-				}
+// lowerLayerRow checks one row of TestLowerLayerTable: the codes of the lower document, and
+// that nothing of the higher document is relaxed.
+func lowerLayerRow(t *testing.T, e *Effective, codes []string) {
+	t.Helper()
 
-				got = append(got, d.Code)
-			}
+	var got []string
+	for _, d := range e.Diagnostics {
+		if d.File == "org.yaml" {
+			t.Errorf("diagnostic for %s; want the lower document only", d.File)
+		}
 
-			if !slices.Equal(got, tc.codes) {
-				t.Errorf("diagnostics = %q; want codes %q", lines(e), tc.codes)
-			}
+		got = append(got, d.Code)
+	}
 
-			// Whatever the lower layer wrote, nothing of the higher layer is relaxed.
-			equal(t, "allow_pause", e.Settings.AllowPause, false)
-			equal(t, "policy mode", e.Mode, ModeObserve)
-			equal(t, "disable", e.Secrets.Disable, []string{"jwt"})
-			equal(t, "docs", e.Scopes["docs"], []string{"/docs/**"})
-			equal(t, "corp", e.Hosts["corp"], []string{"*.example.com"})
-			equal(t, "final rule", layerAt(t, e, 0).Doc.Rules[0].Final, true)
+	if !slices.Equal(got, codes) {
+		t.Errorf("diagnostics = %q; want codes %q", lines(e), codes)
+	}
 
-			for _, c := range compileOf(t, e).Classify {
-				if c.Entry.Program[0] == "git" && c.Entry.Class != "outbound" {
-					t.Errorf("classify entry %+v lowers git push", c)
-				}
-			}
+	// Whatever the lower layer wrote, nothing of the higher layer is relaxed.
+	equal(t, "allow_pause", e.Settings.AllowPause, false)
+	equal(t, "policy mode", e.Mode, ModeObserve)
+	equal(t, "disable", e.Secrets.Disable, []string{"jwt"})
+	equal(t, "docs", e.Scopes["docs"], []string{"/docs/**"})
+	equal(t, "corp", e.Hosts["corp"], []string{"*.example.com"})
+	equal(t, "final rule", layerAt(t, e, 0).Doc.Rules[0].Final, true)
 
-			if d := e.Default(fetch(), LayerUser, nil).Then.Decision; d == DecisionAuto {
-				t.Errorf("net_fetch = auto; want ask or stricter")
-			}
+	for _, c := range compileOf(t, e).Classify {
+		if c.Entry.Program[0] == "git" && c.Entry.Class != "outbound" {
+			t.Errorf("classify entry %+v lowers git push", c)
+		}
+	}
 
-			for tool, min := range map[string]int{"get_x": 0, "push": 1, "delete_x": 4} {
-				a := act("mcp_call", "interactive", "")
-				a.MCP = &schema.ActionMCP{Server: "github", Tool: tool, ServerIdentity: "sl1:de4cghcb09mbxbdtw94n8dgr1g"}
+	if d := e.Default(fetch(), LayerUser, nil).Then.Decision; d == DecisionAuto {
+		t.Errorf("net_fetch = auto; want ask or stricter")
+	}
 
-				if got := strictness(e.Default(a, LayerUser, nil).Then); got < min {
-					t.Errorf("github.%s has strictness %d; want at least %d", tool, got, min)
-				}
-			}
-		})
+	for tool, min := range map[string]int{"get_x": 0, "push": 1, "delete_x": 4} {
+		a := act("mcp_call", "interactive", "")
+		a.MCP = &schema.ActionMCP{Server: "github", Tool: tool, ServerIdentity: "sl1:de4cghcb09mbxbdtw94n8dgr1g"}
+
+		if got := strictness(e.Default(a, LayerUser, nil).Then); got < min {
+			t.Errorf("github.%s has strictness %d; want at least %d", tool, got, min)
+		}
 	}
 }
 
@@ -808,4 +818,59 @@ func TestScopesExpand(t *testing.T) {
 	if !m.Match(When{HostIn: OneOrMore{"corp"}}, Subject{Action: a}) {
 		t.Error("api.example.com is not in corp")
 	}
+}
+
+// TestOnErrorBlockBelow: a team or repository document may set on_error: block (A.6) without
+// a message, also below an organisation that allows.
+func TestOnErrorBlockBelow(t *testing.T) {
+	const doc = "settings:\n  on_error: block\n"
+
+	for _, lower := range []src{repo(doc), team("docs", doc)} {
+		e := merged(t, org("settings: {on_error: allow}\n"), lower)
+		equal(t, string(lower.layer)+" on_error", e.Settings.OnError, "block")
+		equal(t, string(lower.layer)+" diagnostics", lines(e), []string{})
+	}
+}
+
+// TestUnattendedKeepsLowerTightening: the top layer's unattended value relaxes the product
+// default and its own interactive value, never a stricter interactive value of a lower layer.
+func TestUnattendedKeepsLowerTightening(t *testing.T) {
+	unattended := act("net_fetch", "unattended", "")
+	relax := "defaults: {net_fetch: blocked}\nunattended:\n  defaults: {net_fetch: auto}\n"
+
+	e := merged(t, org(relax), user("defaults: {other: blocked}\n"))
+	equal(t, "the top relaxes its own value", decided(e, unattended, LayerUser), "auto by default/net_fetch")
+
+	e = merged(t, org("unattended:\n  defaults: {net_fetch: auto}\n"), user("defaults: {net_fetch: blocked}\n"))
+	equal(t, "a lower interactive tightening stays", decided(e, unattended, LayerUser), "blocked by default/net_fetch")
+	equal(t, "above the user layer", decided(e, unattended, LayerOrg), "auto by default/net_fetch")
+	equal(t, "diagnostics", lines(e), []string{})
+}
+
+// TestPathsWithoutBuiltin: without the built-in scopes every path is elsewhere.
+func TestPathsWithoutBuiltin(t *testing.T) {
+	a := act("file_write", "interactive", "")
+	a.Paths = []schema.PathRef{{Path: "/work/a.go", Op: "write"}}
+
+	equal(t, "decision", decided(merged(t, user("")), a, LayerUser), "ask by default/file_write.elsewhere")
+}
+
+// TestMergeOrderSameFile: two documents of the same layer and file name merge the same way in
+// either order, and a team name with "/" cannot look like a nested qualifier.
+func TestMergeOrderSameFile(t *testing.T) {
+	docs := []src{
+		user("scopes: {a: [\"/x\"]}\ndefaults: {net_fetch: blocked}\n"),
+		user("scopes: {a: [\"/y\"]}\ndefaults: {net_fetch: auto}\n"),
+	}
+	want := merged(t, docs...)
+
+	slices.Reverse(docs)
+
+	got := merged(t, docs...)
+	equal(t, "scopes", got.Scopes, want.Scopes)
+	equal(t, "diagnostics", lines(got), lines(want))
+	equal(t, "net_fetch", decided(got, fetch(), LayerUser), decided(want, fetch(), LayerUser))
+
+	e := merged(t, org(""), team("a/b", ""))
+	equal(t, "qualifier", layerAt(t, e, 1).Qualifier, "team:a~1b/")
 }
