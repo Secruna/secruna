@@ -317,7 +317,7 @@ func TestRepoIdentityWithoutAUsableRemote(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := writeFiles(t, t.TempDir(), tt.files)
-			want := Repo{Remote: RemoteLocal, Root: filepath.ToSlash(dir), Branch: tt.branch}
+			want := Repo{Remote: RemoteLocal, Root: slashedRoot(dir), Branch: tt.branch}
 
 			if got := RepoIdentity(dir); got != want {
 				t.Fatalf("RepoIdentity:\n got %s\nwant %s", show(got), show(want))
@@ -356,7 +356,7 @@ func TestRepoIdentityReadsAConfigAtTheCap(t *testing.T) {
 		".git/HEAD":   "ref: refs/heads/main\n",
 		".git/config": configOfSize(t, origin, cardConfigCap),
 	})
-	want := Repo{Remote: "example.com/acme/app", Root: filepath.ToSlash(dir), Branch: "main"}
+	want := Repo{Remote: "example.com/acme/app", Root: slashedRoot(dir), Branch: "main"}
 
 	if got := RepoIdentity(dir); got != want {
 		t.Fatalf("RepoIdentity:\n got %s\nwant %s", show(got), show(want))
@@ -377,7 +377,7 @@ func TestRepoIdentityWalksUpAtMost64Levels(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := RepoIdentity(at64); got.Remote != "example.com/acme/app" || got.Root != filepath.ToSlash(root) {
+	if got := RepoIdentity(at64); got.Remote != "example.com/acme/app" || got.Root != slashedRoot(root) {
 		t.Errorf("64 levels below the root: got %s", show(got))
 	}
 
