@@ -837,8 +837,9 @@ func TestParseFailureFailsClosed(t *testing.T) {
 	}
 
 	// A single value above the limit of one value is Unknown, with one
-	// warning for the file, however often an alias repeats it.
-	out = parseText(textBomb(parse.MaxStringBytes+10, 3))
+	// warning for the file, however often an alias repeats it. The wall-time
+	// budget is left out: the deadline case above covers it.
+	out = parseWithin(context.Background(), Input{Unit: testUnit, Path: entryFile, Data: []byte(textBomb(parse.MaxStringBytes+10, 3))}, noBudget)
 	if len(out.Diagnostics) != 1 || out.Diagnostics[0].Code != parse.CodeValueTruncated || strings.Contains(out.Diagnostics[0].Message, "word") {
 		t.Errorf("value above the limit: diagnostics %+v; want one value_truncated that does not quote it", out.Diagnostics)
 	}

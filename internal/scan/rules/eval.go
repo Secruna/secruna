@@ -82,6 +82,9 @@ type Unit struct {
 	Lock         *Lock // the unit's secruna.lock, read-only; nil when the unit has none
 	// ConfigChanged are the --config-changed paths (SCN-710); none outside a pull request.
 	ConfigChanged []string
+	// Roots caches the root of each of Nodes across the rules of the unit;
+	// nil builds each root afresh.
+	Roots *model.Roots
 }
 
 // UnparsedFile is a file that failed to parse, with the node kinds it would
@@ -214,11 +217,11 @@ func (res *Result) run(r *Rule, u Unit) {
 		}
 	}
 	contexts := 0
-	for _, n := range u.Nodes {
+	for i, n := range u.Nodes {
 		if !slices.Contains(kinds, n.Kind) {
 			continue
 		}
-		root := n.Root()
+		root := u.Roots.Root(u.Nodes, i)
 		if v := selected(sel.Subject.Filter, root); v.tri != True {
 			if v.tri == Unknown {
 				res.unassessed(n.File, v.reason)

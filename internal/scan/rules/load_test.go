@@ -589,3 +589,26 @@ func TestSchemaDefaults(t *testing.T) {
 		t.Fatalf("defaults (-schema +accessors):\n%s", diff)
 	}
 }
+
+// TestCatalogueErrorNamesFirstFile: with several invalid files the error
+// always names the first in file-name order, however the parses interleave.
+func TestCatalogueErrorNamesFirstFile(t *testing.T) {
+	t.Parallel()
+
+	src := readFile(t, filepath.Join("testdata", "examples", "SCN-501.yaml"))
+	bad := []byte("schema: secruna.rule/v1\nid: SCN-999\n")
+	fsys := fstest.MapFS{"SCN-501.yaml": {Data: src}}
+	for i := 990; i < 999; i++ {
+		fsys[fmt.Sprintf("SCN-%d.yaml", i)] = &fstest.MapFile{Data: bad}
+	}
+
+	for range 20 {
+		got, err := loadAll(fsys)
+		if err == nil || got != nil {
+			t.Fatalf("loadAll = %d rules, %v; want none and an error", len(got), err)
+		}
+		if !strings.HasPrefix(err.Error(), "rules: SCN-990.yaml:") {
+			t.Fatalf("error %q does not name the first invalid file", err)
+		}
+	}
+}

@@ -37,6 +37,7 @@ func (MCPShadowing) CheckParams(params map[string]any, _ DataLists) error {
 
 type shadowDefinition struct {
 	node                  model.Node
+	root                  model.Value // node.Root(), built once
 	index                 int
 	name, launch, project string
 	location              Location
@@ -76,8 +77,10 @@ func boolRank(b bool) int {
 	return 0
 }
 
-func shadowString(n model.Node, key string) string {
-	v, _ := n.Root().Get(key)
+func shadowString(n model.Node, key string) string { return rootString(n.Root(), key) }
+
+func rootString(root model.Value, key string) string {
+	v, _ := root.Get(key)
 	s, _ := v.Str()
 	return s
 }
@@ -116,7 +119,8 @@ func (MCPShadowing) Detect(ctx context.Context, in DetectInput) (DetectOutput, e
 		if n.Kind != "mcp_server" || n.Scope == model.ScopeManaged {
 			continue
 		}
-		key, project, unmatched := shadowString(n, "key"), "", false
+		root := n.Root()
+		key, project, unmatched := rootString(root, "key"), "", false
 		if parts := strings.Split(key, "/"); len(parts) > 3 && parts[1] == "projects" {
 			project = unescape(parts[2])
 			if !userUnit {
@@ -132,33 +136,47 @@ func (MCPShadowing) Detect(ctx context.Context, in DetectInput) (DetectOutput, e
 				key = ""
 			}
 		}
-		name, launch := shadowString(n, "name"), shadowString(n, "launch_id")
+		name, launch := rootString(root, "name"), rootString(root, "launch_id")
 		if name == "" || n.Client == "" || shadowRank(n.Scope) == 0 || len(launch) != 30 || !strings.HasPrefix(launch, "sl1:") || strings.Trim(strings.ToLower(launch[4:]), "0123456789abcdefghjkmnpqrstvwxyz") != "" {
 			out.Unassessed = append(out.Unassessed, Unassessed{Path: n.File, Reason: "input_unparsed", Detail: "launch_id unknown"})
 			launch = ""
 		}
-		v, _ := n.Root().Get("name")
-		d := shadowDefinition{n, i, name, launch, project, Location{Path: n.File, Line: v.Loc().Line, Pointer: key}, unmatched}
+		v, _ := root.Get("name")
+		d := shadowDefinition{n, root, i, name, launch, project, Location{Path: n.File, Line: v.Loc().Line, Pointer: key}, unmatched}
 		group := n.Client + "\x00" + name
 		groups[group] = append(groups[group], d)
 	}
 	for _, key := range slices.Sorted(maps.Keys(groups)) {
 		defs := groups[key]
 		projects := []string{""}
+		// In the user unit, the group of a project is the user entries and
+		// the entries of that project, in definition order: users and
+		// byProject hold their indices into defs.
+		var users []int
+		byProject := map[string][]int{}
 		if userUnit {
 			projects = nil
-			for _, d := range defs {
+			for i, d := range defs {
 				if d.node.Scope == model.ScopeLocal {
 					projects = append(projects, d.project)
+				}
+				if d.node.Scope == model.ScopeUser {
+					users = append(users, i)
+				} else {
+					byProject[d.project] = append(byProject[d.project], i)
 				}
 			}
 			slices.Sort(projects)
 			projects = slices.Compact(projects)
 		}
 		for _, project := range projects {
-			group := slices.Clone(defs)
-			if userUnit {
-				group = slices.DeleteFunc(group, func(d shadowDefinition) bool { return d.node.Scope != model.ScopeUser && d.project != project })
+			var group []shadowDefinition
+			if !userUnit {
+				group = slices.Clone(defs)
+			} else {
+				for _, i := range slices.Sorted(slices.Values(append(slices.Clone(users), byProject[project]...))) {
+					group = append(group, defs[i])
+				}
 			}
 			if !userUnit && !slices.ContainsFunc(group, func(d shadowDefinition) bool { return d.node.Unit == in.Unit && d.node.Scope != model.ScopeUser }) {
 				continue
@@ -212,9 +230,9 @@ func shadowHit(defs []shadowDefinition) (DetectHit, bool) {
 		if i > 0 {
 			h.Related = append(h.Related, d.location)
 		}
-		launcher, _ := d.node.Root().Get("command_base")
+		launcher, _ := d.root.Get("command_base")
 		if (launcher.Kind() == model.KindNull || launcher.IsUnknown()) && !d.node.PrivacyRestricted && d.node.File != "~/.claude.json" {
-			launcher, _ = d.node.Root().Get("url_host")
+			launcher, _ = d.root.Get("url_host")
 		}
 		evidence = append(evidence, model.NewMap([]model.Member{
 			{Key: "scope", Value: str(string(d.node.Scope))},
