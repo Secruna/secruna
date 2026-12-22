@@ -589,7 +589,8 @@ func TestUploadProjectionCorpus(t *testing.T) {
 	planted, inFull, spans := 0, 0, publicSpans(t)
 
 	for _, src := range fixtures {
-		t.Run(filepath.ToSlash(strings.TrimPrefix(src, uploadCorpusDir)), func(t *testing.T) {
+		// WalkDir gives src with backslashes on Windows: the name is that of Linux.
+		t.Run(strings.TrimPrefix(filepath.ToSlash(src), uploadCorpusDir), func(t *testing.T) {
 			fx := materialise(t, src)
 			planted += len(fx.secrets)
 			res := corpusResult(t, fx, all)
