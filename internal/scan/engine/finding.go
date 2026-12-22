@@ -50,6 +50,9 @@ const (
 	maxMessage      = 600
 	maxMessageValue = 120
 	maxEvidence     = 512
+	// maxEvidenceItems bounds the items of a list and the members of a map in
+	// an evidence field; the first ones in document order are kept.
+	maxEvidenceItems = 100
 )
 
 // Location is where a finding is (scan-engine §5.1, §5.3). Lines and
@@ -222,7 +225,7 @@ func draft(r *rules.Rule, raw Raw) (Finding, identity, error) {
 	}
 	f := Finding{
 		RuleID: r.ID, RuleVersion: r.Version, Severity: r.Severity.Default, Confidence: r.Confidence,
-		Title: r.Title, Message: cut(secrets.Redact(msg), maxMessage), Target: r.Target, ASI: append([]string{}, r.ASI...),
+		Title: r.Title, Message: cut(redactMessage(msg), maxMessage), Target: r.Target, ASI: append([]string{}, r.ASI...),
 		Unit: n.Unit, Client: n.Client, Location: loc, Scope: string(n.Scope),
 		Evidence: ev, Remediation: r.Remediation, References: []string{}, RelatedLocations: related,
 	}
@@ -527,6 +530,7 @@ func apply(fn string, v model.Value, limit int) (any, error) {
 			keys = append(keys, cut(secrets.Redact(m.Key), limit))
 		}
 		slices.Sort(keys)
+		keys = keys[:min(len(keys), maxEvidenceItems)]
 		out := make([]any, len(keys))
 		for i, key := range keys {
 			out[i] = key
@@ -584,19 +588,47 @@ func plain(v model.Value, limit int) any {
 		return cut(secrets.Redact(s), limit)
 	case model.KindList:
 		out := []any{}
-		for _, it := range v.Items() {
+		for _, it := range v.Items()[:min(v.Len(), maxEvidenceItems)] {
 			out = append(out, plain(it, limit))
 		}
 		return out
 	case model.KindMap:
 		out := map[string]any{}
-		for _, m := range v.Members() {
+		for _, m := range v.Members()[:min(v.Len(), maxEvidenceItems)] {
 			out[cut(secrets.Redact(m.Key), limit)] = plain(m.Value, limit)
 		}
 		return out
 	case model.KindNull, model.KindUnknown:
 	}
 	return nil
+}
+
+// redactMessage redacts a message as free text (scan-engine.md §5.4 step 3).
+// A probe form <secret:pattern> of a pattern of the table holds no secret
+// material, but Redact and the last-line scan of §5.4 step 5 would read it as
+// an assignment to "secret" and lose the pattern name; it is written in the
+// log form [REDACTED:pattern] instead. The text between two forms is
+// redacted on its own; any other <secret:...> text is redacted as text.
+func redactMessage(msg string) string {
+	const open = "<secret:"
+	var b strings.Builder
+	start := 0
+	for i := 0; ; {
+		k := strings.Index(msg[i:], open)
+		if k < 0 {
+			break
+		}
+		k += i
+		name, _, ok := strings.Cut(msg[k+len(open):], ">")
+		if !ok || !slices.ContainsFunc(secrets.Patterns(), func(p secrets.Pattern) bool { return p.ID == name }) {
+			i = k + 1
+			continue
+		}
+		b.WriteString(secrets.Redact(msg[start:k]) + "[REDACTED:" + name + "]")
+		start = k + len(open) + len(name) + 1
+		i = start
+	}
+	return b.String() + secrets.Redact(msg[start:])
 }
 
 // cut returns the first limit characters of s; limit 0 means no limit.

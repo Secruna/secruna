@@ -458,12 +458,10 @@ func TestBuildDiscriminatorAndEvidenceFunctions(t *testing.T) {
 	if want := "sha256:" + sha256Hex(canonical); got[0].Fingerprint != want {
 		t.Errorf("fingerprint = %s, want %s", got[0].Fingerprint, want)
 	}
-	// The message as a whole passes through secrets.Redact (§5.4 step 3), whose
-	// password_pair pattern reads the probe form <secret:github_token> as an
-	// assignment to "secret" and replaces the pattern name with the display
-	// form of guard-classification §8.4 (length and digest prefix of the
-	// 12 characters "github_token").
-	if want := "fixed text <secret:[REDACTED:password_pair len=12 sha256:dfabe215]> 01234567 null 32"; got[0].Message != want {
+	// The message passes through secrets.Redact (§5.4 step 3); the probe form
+	// <secret:github_token> of a known pattern is written in the log form, which
+	// keeps its pattern name.
+	if want := "fixed text [REDACTED:github_token] 01234567 null 32"; got[0].Message != want {
 		t.Errorf("message = %q, want %q", got[0].Message, want)
 	}
 	if got[0].Evidence["absent"] != nil || got[0].Evidence["cut"] != "01234567" || got[0].Evidence["redacted"] != "<secret:github_token>" {
