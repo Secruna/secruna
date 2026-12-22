@@ -112,7 +112,7 @@ func TestRepoIdentityFixtures(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			want := Repo{Remote: tt.remote, Branch: tt.branch}
 			if tt.root != "" {
-				want.Root = filepath.ToSlash(filepath.Join(root, tt.root))
+				want.Root = slashedRoot(filepath.Join(root, tt.root))
 			}
 
 			got := RepoIdentity(filepath.Join(root, tt.cwd))
@@ -466,4 +466,21 @@ func FuzzGitConfig(f *testing.F) {
 			t.Fatalf("the identity is not a remote of secruna.action/v1 (%d bytes, value withheld)", len(remote))
 		}
 	})
+}
+
+// TestSlashedRootLowersTheDrive: the repository root takes the abs_path form of the action schema on
+// every platform, so a Windows drive letter is lower case and the separators are forward slashes.
+func TestSlashedRootLowersTheDrive(t *testing.T) {
+	t.Parallel()
+
+	for in, want := range map[string]string{
+		"C:/Users/runner/app": "c:/Users/runner/app",
+		"d:/work":             "d:/work",
+		"/home/alice/app":     "/home/alice/app",
+		"//server/share/app":  "//server/share/app",
+	} {
+		if got := slashedRoot(in); got != want {
+			t.Errorf("slashedRoot(%q) = %q, want %q", in, got, want)
+		}
+	}
 }
