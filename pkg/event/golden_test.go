@@ -175,6 +175,7 @@ func goldenRecords(t *testing.T) []Record {
 	// NewOutcome cannot write (Outcome has no such members; a known open gap).
 	// They are added here, only to members the constructor left absent, so that the chain of the
 	// later records can be checked; TestGoldenOutcomeConstructorGap pins the difference.
+	// Repository context is also confined to this historical example.
 	outcome := m(NewOutcome(goldenEnv(3, "", ""), goldenPost(status), goldenOutcome()))
 	if outcome.PolicyHash != "" || outcome.Mode != "" || outcome.Enforced != nil {
 		t.Fatal("NewOutcome writes policy_hash, mode or enforced now: drop the addition to record 3")
@@ -182,6 +183,12 @@ func goldenRecords(t *testing.T) []Record {
 
 	enforced := true
 	outcome.PolicyHash, outcome.Mode, outcome.Enforced = goldenPolicyHash, "enforce", &enforced
+	if outcome.CWD != "" || outcome.Repo != nil || outcome.Local != nil {
+		t.Fatal("NewOutcome writes repository context")
+	}
+	outcome.CWD = status.CWD
+	outcome.Repo = &schema.Repo{Root: status.RepoRoot, Branch: status.RepoBranch, Remote: status.RepoRemote}
+	outcome.Local = &schema.EventLocal{PathsAbs: status.PathsAbs}
 
 	// 4: curl to Slack with a token, blocked by an org rule.
 	curl := goldenCall("cursor", "3.21.18", "beforeShellExecution", "Shell", "", "shell", "c0nv-8d2e")
@@ -353,7 +360,7 @@ func withoutMembers(t *testing.T, line []byte, names ...string) []byte {
 }
 
 // TestGoldenOutcomeConstructorGap states what NewOutcome alone makes of the inputs of record 3:
-// the example record without policy_hash, mode and enforced, every other member equal. It fails
+// the example record without policy_hash, mode, enforced, cwd, repo and local; every other member equal. It fails
 // when the constructor or the example changes, so the addition in goldenRecords never hides a
 // wrong member (a known open gap: which side is wrong is not yet decided).
 func TestGoldenOutcomeConstructorGap(t *testing.T) {
@@ -363,7 +370,7 @@ func TestGoldenOutcomeConstructorGap(t *testing.T) {
 	sealing := []string{"seq", "prev_hash", "hash"}
 	got := withoutMembers(t, sealAll(t, []Record{rec})[0], sealing...)
 	example := exampleLines(t)[2]
-	want := withoutMembers(t, example, append(sealing, "policy_hash", "mode", "enforced")...)
+	want := withoutMembers(t, example, append(sealing, "policy_hash", "mode", "enforced", "cwd", "repo", "local")...)
 
 	if !bytes.Equal(got, want) {
 		t.Errorf("NewOutcome of record 3:\n got %s\nwant %s", got, want)

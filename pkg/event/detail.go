@@ -66,7 +66,7 @@ func Split(logDetail, maxUpload Level) (hashed, local Level, err error) {
 // describe writes the members of the call c into rec, redacted (R2), each group where the levels
 // put it (§8.4 table): the hashed part at the level rec.Detail, the rest under local with
 // local.level. input selects the description of the tool input (shell, mcp, secrets, summary,
-// paths, hosts, arguments), which a decision record carries and an outcome record does not.
+// paths, hosts, arguments and repository context), which an outcome record does not carry.
 func (e Envelope) describe(rec *Record, local Level, c Call, input bool) {
 	set := e.redactor()
 	hashedStandard := rec.Detail == string(Standard)
@@ -75,6 +75,9 @@ func (e Envelope) describe(rec *Record, local Level, c Call, input bool) {
 	rec.Client, rec.ClientVersion, rec.NativeEvent, rec.NativeTool = c.Client, c.ClientVersion, c.NativeEvent, c.NativeTool
 	rec.ToolUseID, rec.Kind, rec.SessionID, rec.SessionMode = c.ToolUseID, c.Kind, c.SessionID, c.SessionMode
 	rec.SessionModeSource, rec.ClientPermission = c.SessionModeSource, c.ClientPermissionMode
+	if !input {
+		return
+	}
 
 	// l collects the standard-level members; they move to the hashed part when it is standard.
 	var l schema.EventLocal
@@ -82,31 +85,29 @@ func (e Envelope) describe(rec *Record, local Level, c Call, input bool) {
 		l.CWD, l.RepoRoot, l.Branch = limit(set, c.CWD, maxPath), limit(set, c.RepoRoot, maxPath), limit(set, c.RepoBranch, 256)
 	}
 
-	if input {
-		rec.Secrets = make([]schema.Secret, 0, min(len(c.Secrets), 64))
-		for _, s := range c.Secrets[:min(len(c.Secrets), 64)] {
-			rec.Secrets = append(rec.Secrets, schema.Secret{Pattern: s.Pattern, Where: limit(set, s.Where, 256)})
-		}
+	rec.Secrets = make([]schema.Secret, 0, min(len(c.Secrets), 64))
+	for _, s := range c.Secrets[:min(len(c.Secrets), 64)] {
+		rec.Secrets = append(rec.Secrets, schema.Secret{Pattern: s.Pattern, Where: limit(set, s.Where, 256)})
+	}
 
-		if c.Shell != nil {
-			rec.Shell = &schema.EventShell{
-				Class: c.Shell.Class, Tags: c.Shell.Tags, Dialect: c.Shell.Dialect,
-				Program: limit(set, c.Shell.Program, 256), Subcommand: limit(set, c.Shell.Subcommand, 256),
-			}
-			if c.Shell.Programs != nil {
-				rec.Shell.Programs = limitAll(set, c.Shell.Programs, 32, 256)
-			}
+	if c.Shell != nil {
+		rec.Shell = &schema.EventShell{
+			Class: c.Shell.Class, Tags: c.Shell.Tags, Dialect: c.Shell.Dialect,
+			Program: limit(set, c.Shell.Program, 256), Subcommand: limit(set, c.Shell.Subcommand, 256),
 		}
-
-		if c.MCP != nil {
-			rec.MCP = &schema.EventMCP{
-				Server: c.MCP.Server, ServerIdentity: c.MCP.ServerIdentity, IdentityMismatch: c.MCP.IdentityMismatch,
-				Tool: c.MCP.Tool,
-			}
+		if c.Shell.Programs != nil {
+			rec.Shell.Programs = limitAll(set, c.Shell.Programs, 32, 256)
 		}
 	}
 
-	if input && atLeastStandard {
+	if c.MCP != nil {
+		rec.MCP = &schema.EventMCP{
+			Server: c.MCP.Server, ServerIdentity: c.MCP.ServerIdentity, IdentityMismatch: c.MCP.IdentityMismatch,
+			Tool: c.MCP.Tool,
+		}
+	}
+
+	if atLeastStandard {
 		var cut bool
 		if l.Summary, cut = Summary(set, c.Summary); cut {
 			l.SummaryTruncated = &cut
@@ -142,7 +143,7 @@ func (e Envelope) describe(rec *Record, local Level, c Call, input bool) {
 		rec.Repo = &schema.Repo{Remote: remote}
 	}
 
-	if input && local == Full && c.Args != "" {
+	if local == Full && c.Args != "" {
 		args, cut := Args(set, c.Args)
 		l.ArgsRedacted, l.ArgsTruncated, keep = args, &cut, true
 	}
