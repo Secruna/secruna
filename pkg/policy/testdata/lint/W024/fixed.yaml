@@ -1,0 +1,22 @@
+# layer: org
+version: 1
+name: w024
+mode: enforce
+rules:
+  - id: no-force-push
+    title: "Block force pushes"
+    when: { kind: shell, program: git, subcommand: push, args_match: ["--force"] }
+    then: blocked
+    reason: "Force pushes rewrite shared history."
+  - id: no-force-push-short
+    title: "Block short force pushes"
+    when: { kind: shell, program: git, subcommand: push, args_match: ["-f"] }
+    then: blocked
+    reason: "Force pushes rewrite shared history."
+unattended:
+  rules:
+    - id: no-publish
+      title: "Block publishing when unattended"
+      when: { kind: shell, class: publish }
+      then: blocked
+      reason: "No publishing in unattended runs."

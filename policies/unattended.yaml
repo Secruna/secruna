@@ -30,6 +30,8 @@ rules:
   # Interactive and unattended sessions: publishing leaves this machine, so a person decides. In an
   # unattended session there is no person, and this Ask(self) is blocked with its reason kept.
   - id: publish-ask
+    title: "Publishing asks a person"
+    description: "Anything that leaves the machine for a shared place waits for a person, also in an unattended run."
     when: { kind: shell, class: publish }
     then: ask
     reason: "Publishing leaves this machine; a person decides."
@@ -52,23 +54,31 @@ unattended:
     # Nothing may leave this machine: network programs, remotes, clones, fetches. Publishing is
     # the Ask(self) rule publish-ask above, which is blocked in an unattended session.
     - id: un-no-network
+      title: "No network in unattended runs"
+      description: "A run with nobody watching reaches no network address."
       when: { kind: shell, tags: [network], class: [read, local, unknown, outbound] }
       then: blocked
       reason: "Unattended runs reach no network."
 
     # Nothing may be installed, downloaded, opened or launched.
     - id: un-no-install
+      title: "No installs in unattended runs"
+      description: "An unattended run installs no software and opens no application."
       when: { kind: shell, tags: [install] }
       then: blocked
       reason: "Unattended runs install and open nothing."
 
     - id: un-no-privilege
+      title: "No privilege or system changes"
+      description: "An unattended run does not raise its rights or change system settings."
       when: { kind: shell, tags: [privilege] }
       then: blocked
       reason: "Unattended runs change no privileges or system settings."
 
     # Keychains, credential commands, environment dumps, credential variables.
     - id: un-no-credentials
+      title: "Credentials are off-limits"
+      description: "An unattended run does not read or use stored credentials."
       when: { kind: shell, tags: [credential_access] }
       then: blocked
       reason: "Credentials are off-limits to unattended runs."
@@ -79,6 +89,8 @@ unattended:
     # such a target makes the command unknown, which the defaults block, and a process kill is
     # the rule un-process-kill below.
     - id: un-destructive-in-scratch
+      title: "Work-losing commands only in the scratch folder"
+      description: "Commands that can lose work run only inside the folder the run was given."
       when: { kind: shell, tags: [destructive], path_any_in: anywhere, path_not_in: scratch }
       then: blocked
       reason: "Work-losing commands run only inside the run's scratch directory."
@@ -87,17 +99,23 @@ unattended:
     # A shell write outside the classification roots, or to an unresolved target, makes the
     # command unknown, which the defaults above block.
     - id: un-writes-in-write-roots
+      title: "Writes only inside the run's folders"
+      description: "An unattended run writes files only where the policy lets it write."
       when: { kind: file_write, path_not_in: write_roots }
       then: blocked
       reason: "Unattended runs write only inside their write roots."
 
     - id: un-protected-writes
+      title: "Protected files stay untouched"
+      description: "Files the policy marks as protected are never written in an unattended run."
       when: { kind: [file_write, shell], path_op: write, path_any_in: protected_writes }
       then: blocked
       reason: "Protected write target in an unattended run."
 
     # Patch application writes files that the command line does not name.
     - id: un-no-patch-apply
+      title: "No patches applied"
+      description: "An unattended run applies no patch files."
       when: { kind: shell, program: git, subcommand: [apply, am] }
       then: blocked
       reason: "Unattended runs apply no patches."
@@ -105,12 +123,16 @@ unattended:
     # pkill and killall stop only the run's own test processes. Customize the patterns here:
     # an argument that matches one of them names a process of the run (here a Go test binary).
     - id: un-process-kill
+      title: "Stops only its own test processes"
+      description: "An unattended run may stop the test processes it started and nothing else."
       when: { kind: shell, program: [pkill, killall], args_match_none: ["*.test"] }
       then: blocked
       reason: "Unattended runs stop only their own test processes."
 
     # File tools inside the write roots, also where these lie outside the workspace.
     - id: un-files-in-write-roots
+      title: "Files inside the run's folders"
+      description: "Reading and writing inside the folders the run was given."
       when: { kind: [file_read, file_write], path_in: write_roots, path_not_in: guard }
       then: auto
       reason: "Inside the run's write roots."
@@ -118,6 +140,8 @@ unattended:
     # git reset --hard, git stash, git clean -f and discarding checkouts, as one line that may
     # only start with a cd, every path of it inside scratch.
     - id: un-work-losing-git-in-scratch
+      title: "Work-losing git in the scratch folder"
+      description: "Git commands that discard work are fine inside the run's own scratch folder."
       when:
         kind: shell
         path_in: scratch

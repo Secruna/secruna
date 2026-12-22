@@ -18,7 +18,7 @@
       "scope": "user",
       "client_version": "2.1.327",
       "applied_at": "2026-11-22T14:30:58.120Z",
-      "policy_hash": "sha256:80bbae5e484a78b19e1f9866c4d466e558c53ffc9cd8a63601f5c96710610b57",
+      "policy_hash": "sha256:e37176116880e51595c2a22577913d742b5c31e060a9f30dc110db8edf434fc9",
       "mode": "enforce",
       "fail_closed": true,
       "registration_timeout_s": 120,

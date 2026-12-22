@@ -1396,6 +1396,20 @@
           "type": "string",
           "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
         },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[^\\r\\n]*$",
+          "description": "The rule's name for a person (FR-4.22). No effect on evaluation."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400,
+          "pattern": "^[^\\r\\n]*$",
+          "description": "One or two sentences on why the rule exists (FR-4.22). No effect on evaluation."
+        },
         "when": {
           "$ref": "#/$defs/when"
         },

@@ -1,0 +1,6 @@
+policy   testdata/validate/long-title.yaml   (sha256:ca523ba7d974…)
+schema   1 error
+           testdata/validate/long-title.yaml:8:5: POL-E002 /rules/0/title: does not match the schema (maxLength)
+lint     not run
+tests    not run
+result   invalid

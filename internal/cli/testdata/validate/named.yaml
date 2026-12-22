@@ -1,0 +1,12 @@
+# A rule with a title and a description (policy-language A.3.3).
+version: 1
+name: acme-named
+mode: observe
+
+rules:
+  - id: push-asks
+    title: "Push to a protected branch"
+    description: "Publishing goes to a person before it leaves the machine."
+    when: { kind: shell, class: publish }
+    then: ask
+    reason: "Publishing needs a person."

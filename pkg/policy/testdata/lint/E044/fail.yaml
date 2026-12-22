@@ -1,0 +1,10 @@
+# layer: user
+version: 1
+name: e044
+rules:
+  - id: deploy
+    title: "Deploy with {{secret:github_token:1}}"
+    description: "The token {{secret:github_token:1}} deploys."
+    when: { kind: shell, program: deploy }
+    then: ask
+    reason: "Deploy needs a person."

@@ -72,10 +72,10 @@ func (e Explanation) Text() string {
 	line("decision", e.decision())
 
 	if w := e.Decision.Would; w != nil {
-		line("would", upper(w.Decision, w.Route)+" · "+orNone(escaped(w.RuleID)))
+		line("would", upper(w.Decision, w.Route)+" · "+orNone(ruleLabel(escaped(w.RuleID))))
 	}
 
-	line("decided by", orNone(escaped(e.Decision.RuleID)))
+	line("decided by", orNone(ruleLabel(escaped(e.Decision.RuleID))))
 	line("reason", strconv.Quote(e.Decision.Reason))
 
 	notes := make([]string, 0, len(e.PerClient))

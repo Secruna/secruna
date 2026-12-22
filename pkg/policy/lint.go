@@ -31,8 +31,9 @@ const (
 	CodeExpired      = "POL-W021" // expired exception or freeze
 	CodeNotEnrolled  = "POL-W022" // approvers on a device without Control enrolment
 	// CodeObserveUnattended is the warning of guard-runtime §9.1: an unattended section in
-	// observe mode never blocks. A.9 gives it no code; POL-W023 is the next free one.
+	// observe mode never blocks. A.9 lists it as POL-W023.
 	CodeObserveUnattended = "POL-W023"
+	CodeDuplicateTitle    = "POL-W024" // two rules of one document with the same title (A.3.3)
 	CodeSkipPrompt        = "POL-I001" // skip_native_prompt
 	CodeCompileNote       = "POL-I002" // compile note of Part B, given by the caller
 )
@@ -108,8 +109,9 @@ type lintRule struct {
 
 // Lint reports the warnings and infos of A.9 (POL-W010 to POL-W017, POL-W021, POL-W022,
 // POL-I001, POL-I002; A.9 has no POL-W018 or POL-W019, and POL-W020 and POL-W041 come from
-// Merge and Check) and the warning of guard-runtime §9.1 (POL-W023: an unattended rule
-// whose effective mode is not enforce) over the layers of an effective policy, the built-in
+// Merge and Check), POL-W024 (two rules of one document with the same title, A.3.3) and the
+// warning of guard-runtime §9.1 (POL-W023: an unattended rule whose effective mode is not
+// enforce) over the layers of an effective policy, the built-in
 // layer excepted. Validate runs it as its third stage.
 func Lint(e *Effective, opt CheckOptions) []Diagnostic {
 	l := &linter{e: e, opt: opt}
@@ -133,8 +135,10 @@ func Lint(e *Effective, opt CheckOptions) []Diagnostic {
 			}
 		}
 
-		rules = append(rules, l.rules(i)...)
+		own := l.rules(i)
+		rules = append(rules, own...)
 		l.layer(i)
+		l.titles(i, own)
 	}
 
 	l.pairs(rules, relaxed)
@@ -338,6 +342,27 @@ func (l *linter) layer(i int) {
 	if u := d.Unattended; u != nil && (slices.ContainsFunc(u.Rules, observe) || (len(u.Rules) == 0 && layer.Mode != ModeEnforce)) {
 		l.report(i, CodeObserveUnattended, "/unattended",
 			"the unattended section is in observe mode and never blocks; set mode: enforce so that unattended sessions fail closed")
+	}
+}
+
+// titles reports each rule of layer i whose title, trimmed and compared case-insensitively,
+// an earlier rule of the same document already has (POL-W024, A.3.3).
+func (l *linter) titles(i int, rules []lintRule) {
+	first := map[string]string{}
+
+	for _, r := range rules {
+		key := strings.ToLower(strings.TrimSpace(r.rule.Title))
+		if key == "" {
+			continue
+		}
+
+		if other, ok := first[key]; ok {
+			l.report(i, CodeDuplicateTitle, r.at+"/title", clean(r.rule.ID)+" and "+clean(other)+" have the same title; a reader cannot tell them apart")
+
+			continue
+		}
+
+		first[key] = r.rule.ID
 	}
 }
 

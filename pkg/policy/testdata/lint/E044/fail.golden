@@ -1,0 +1,2 @@
+fail.yaml:6:5: POL-E044 title of deploy contains a credential-shaped value
+fail.yaml:7:5: POL-E044 description of deploy contains a credential-shaped value

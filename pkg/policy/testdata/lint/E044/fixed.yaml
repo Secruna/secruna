@@ -1,0 +1,10 @@
+# layer: user
+version: 1
+name: e044
+rules:
+  - id: deploy
+    title: "Deploy to production"
+    description: "Deploying uses the token from the vault."
+    when: { kind: shell, program: deploy }
+    then: ask
+    reason: "Deploy needs a person."

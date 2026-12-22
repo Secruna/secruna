@@ -1,0 +1,8 @@
+action     shell · class publish · program terraform · subcommand apply · args []
+session    interactive · client claude-code · repo github.com/acme/payments-api · team (none)
+matched    (none)
+decision   ASK → self · observe mode: not enforced
+decided by Publishing or pushing · default/shell.publish
+reason     "This command changes shared or remote state."
+per client claude-code: hook (native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve))
+(no log entry written)

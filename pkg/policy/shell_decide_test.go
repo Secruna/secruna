@@ -217,6 +217,10 @@ func newSDOracle(t *testing.T) sdOracle {
 	// (c) holds only while baseline's policy body is Example 1's policy.
 	body := func(d Document) []byte {
 		d.Name, d.Description, d.Mode, d.Tests = "", "", "", nil
+		d.Rules = slices.Clone(d.Rules)
+		for i := range d.Rules { // the catalogue's rule names decide nothing
+			d.Rules[i].Title, d.Rules[i].Description = "", ""
+		}
 		raw, err := json.Marshal(d)
 		if err != nil {
 			t.Fatal(err)

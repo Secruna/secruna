@@ -47,6 +47,10 @@ func TestGuardValidateGolden(t *testing.T) {
 		{"unknown-matcher.golden", "unknown-matcher.yaml", false, cli.ExitFindings, []string{"POL-E002", "result   invalid"}},
 		{"failing-test.test.golden", "failing-test.yaml", true, cli.ExitFindings, []string{"POL-E050 test 2 (status is blocked)", "result   failed"}},
 		{"valid.test.golden", "valid.yaml", true, cli.ExitOK, []string{"tests    2 passed, 0 failed", "result   passed"}},
+		// policy-language A.3.3: a rule with a title and a description validates; a title of 81
+		// characters is a schema violation, POL-E002 at the key, exit code 1.
+		{"named.golden", "named.yaml", false, cli.ExitOK, []string{"schema   ok", "result   valid"}},
+		{"long-title.golden", "long-title.yaml", false, cli.ExitFindings, []string{"POL-E002 /rules/0/title", "result   invalid"}},
 	} {
 		t.Run(tc.golden, func(t *testing.T) {
 			file := filepath.ToSlash(filepath.Join("testdata", "validate", tc.file))

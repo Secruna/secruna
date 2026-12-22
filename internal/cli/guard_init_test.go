@@ -86,6 +86,16 @@ func TestGuardInitTemplatesScopes(t *testing.T) {
 				if err != nil || doc.Mode != policy.ModeObserve {
 					t.Fatalf("mode %q, err %v; want observe", doc.Mode, err)
 				}
+				// The catalogue keys: every rule carries a title and a description.
+				rules := doc.Rules
+				if doc.Unattended != nil {
+					rules = append(rules, doc.Unattended.Rules...)
+				}
+				for _, r := range rules {
+					if r.Title == "" || r.Description == "" {
+						t.Errorf("rule %s: title %q, description %q; want both", r.ID, r.Title, r.Description)
+					}
+				}
 				want := fs.FileMode(0o600)
 				if scope == "project" {
 					want = 0o644
@@ -248,7 +258,10 @@ func TestGuardInitNoReplace(t *testing.T) {
 func TestGuardInitUsage(t *testing.T) {
 	for name, opts := range map[string]cli.GuardInitOptions{
 		"template": {Template: "lenient", Scope: "user"},
-		"scope":    {Template: "baseline", Scope: "system"},
+		// The manifest and the add-on are catalogue files, not starter policies.
+		"catalogue":          {Template: "catalogue", Scope: "user"},
+		"protected-branches": {Template: "protected-branches", Scope: "user"},
+		"scope":              {Template: "baseline", Scope: "system"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newInitFixture(t)

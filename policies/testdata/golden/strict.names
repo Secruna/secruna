@@ -1,0 +1,12 @@
+Strict (foundation, version 1): strict
+As Baseline; local changes and writes also ask, and an MCP server that is not listed is blocked.
+
+no-destructive-outside-workspace
+  title: Deleting outside the repository
+  description: Commands that delete or overwrite things outside the repository the agent works in.
+  then: blocked
+
+installs-ask
+  title: Installing software
+  description: Installing a program or a package changes what runs on the machine, so the developer confirms it first.
+  then: ask

@@ -1,0 +1,12 @@
+# A title of 81 characters: one more than the 80 that policy-language A.3.3 allows (POL-E002).
+version: 1
+name: acme-long-title
+mode: observe
+
+rules:
+  - id: push-needs-lead
+    title: "Push to a protected branch xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    description: "Publishing goes to the leads."
+    when: { kind: shell, class: publish }
+    then: ask
+    reason: "Publishing needs a lead."

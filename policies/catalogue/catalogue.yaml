@@ -1,0 +1,30 @@
+# The policy catalogue: Secruna's ready policies. Each file below is also what
+# `secruna guard init --template` writes; this manifest itself is not a template.
+# Raise `version` with every change of a policy file and record its hash with
+# `go test ./policies -run TestCatalogueVersions -update`; a recorded version never changes.
+schema: secruna.catalogue/v1
+policies:
+  - id: baseline
+    name: "Baseline"
+    description: "Routine work runs; publishing and unknown commands ask; sending data out is blocked."
+    kind: foundation
+    version: 1
+    file: baseline.yaml
+  - id: strict
+    name: "Strict"
+    description: "As Baseline; local changes and writes also ask, and an MCP server that is not listed is blocked."
+    kind: foundation
+    version: 1
+    file: strict.yaml
+  - id: unattended
+    name: "Unattended sessions"
+    description: "Fail-closed rules for runs with no person to answer a prompt."
+    kind: add-on
+    version: 1
+    file: unattended.yaml
+  - id: protected-branches
+    name: "Protected branches"
+    description: "A push to main or to a release branch asks before it leaves the machine."
+    kind: add-on
+    version: 1
+    file: protected-branches.yaml
