@@ -31,7 +31,7 @@ func claudeFixture(t *testing.T, template string) (*policy.Compiled, ClaudeOptio
 		t.Fatal(err)
 	}
 	doc.Mode = policy.ModeEnforce
-	c, err := policy.Compile(policy.Merge([]policy.Source{{Doc: doc}}, policy.MergeOptions{}), policy.CompileOptions{Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: map[string]string{template: policy.Digest(data)}})
+	c, err := policy.Compile(policy.Merge([]policy.Source{{Doc: doc}}, policy.MergeOptions{}), policy.CompileOptions{Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Downgrades: policy.BuiltinDowngrades, Digests: map[string]string{template: policy.Digest(data)}})
 	if err != nil {
 		t.Fatal(err)
 	}

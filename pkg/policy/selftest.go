@@ -526,7 +526,7 @@ func found(value, where string) []schema.Secret {
 // an error when they cannot be aligned with successfully classified segments. Path words
 // are normalised lexically; syntheticDevice's scope construction consults the filesystem.
 func shellAction(a *action.Action, cmd string, e *Effective) ([][]string, []string, error) {
-	table, err := classifyTable(e)
+	table, err := effectiveTable(e)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -584,39 +584,6 @@ func shellAction(a *action.Action, cmd string, e *Effective) ([][]string, []stri
 	}
 
 	return args, written, nil
-}
-
-// classifyTable is the built-in classification table extended by the classify entries of the
-// effective policy, layer by layer.
-func classifyTable(e *Effective) (*classify.Table, error) {
-	builtin, err := classify.Builtin()
-	if err != nil {
-		return nil, errClassify
-	}
-
-	table := builtin.Clone()
-	byLayer := map[Layer][]classify.PolicyEntry{}
-
-	var layers []Layer
-
-	for _, c := range e.Classify {
-		if _, seen := byLayer[c.Layer]; !seen {
-			layers = append(layers, c.Layer)
-		}
-
-		byLayer[c.Layer] = append(byLayer[c.Layer], classify.PolicyEntry{
-			Program: c.Entry.Program, Subcommand: c.Entry.Subcommand, ArgsMatch: c.Entry.ArgsMatch,
-			Class: classify.Class(c.Entry.Class), Tags: c.Entry.Tags,
-		})
-	}
-
-	for _, l := range layers {
-		if table.Extend(byLayer[l], string(l)) != nil {
-			return nil, errClassify
-		}
-	}
-
-	return table, nil
 }
 
 // segmentArgs returns the argument words and the program word as written of each classified

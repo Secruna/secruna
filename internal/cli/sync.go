@@ -421,7 +421,8 @@ func compileHeld(held controlclient.Held, home string) (*policy.Compiled, error)
 		digests[in.File] = policy.Digest(in.Data)
 	}
 	c, err := policy.Compile(policy.Merge(sources, policy.MergeOptions{StageMode: policy.Mode(sel.Mode)}), policy.CompileOptions{
-		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: digests,
+		Downgrades: policy.BuiltinDowngrades,
+		Engine:     policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: digests,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("the effective policy cannot be compiled: %w", err)

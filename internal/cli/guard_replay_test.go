@@ -240,6 +240,60 @@ rules:
 	}
 }
 
+// TestGuardReplayClassifyEntries: replay classifies a logged command once for each policy, with
+// the classify entries of that policy (guard-classification §6.8), whatever class was logged. The
+// commands that the entries name change in opposite directions, against the same entries nothing
+// changes, and a policy that lowers git push is refused.
+func TestGuardReplayClassifyEntries(t *testing.T) {
+	plain := string(currentPolicy(t))
+	entries := plain + "classify:\n  - {program: acme-lint, class: local}\n  - {program: make, subcommand: ship, class: publish}\n"
+	const summary = "Totals: 56 replayed · %d changed · %d unchanged"
+	for _, tc := range []struct {
+		name, current, next string
+		want                []string
+	}{
+		{"entries in the new policy", plain, entries, []string{
+			"  ask → auto                     14   default/shell.local", "  auto → ask                     14   default/shell.publish", fmt.Sprintf(summary, 28, 28),
+		}},
+		{"entries in the current policy", entries, plain, []string{
+			"  auto → ask                     14   default/shell.unknown", "  ask → auto                     14   default/shell.local", fmt.Sprintf(summary, 28, 28),
+		}},
+		{"entries in both", entries, entries, []string{fmt.Sprintf(summary, 0, 56)}},
+		{"git push lowered", plain, plain + "classify:\n  - {program: git, subcommand: push, class: local}\n", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newExplainFixture(t, []byte(tc.current))
+			replayLogWith(t, f, func(e *schema.Event) {
+				switch {
+				case strings.HasPrefix(e.Summary, "git push origin main"):
+					e.Summary = "make ship"
+				case strings.HasPrefix(e.Summary, "git push origin feature"):
+					e.Summary = "acme-lint run"
+				}
+			})
+			next := filepath.Join(t.TempDir(), "next.yaml")
+			if err := os.WriteFile(next, []byte(tc.next), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			code, out, errOut := replay(t, f, "--policy", next)
+			if tc.want == nil {
+				if code != ExitUsage || out != "" || !strings.Contains(errOut, "not a valid policy") {
+					t.Errorf("exit %d, stdout %q, stderr %q; want 2, nothing and a refusal", code, out, errOut)
+				}
+				return
+			}
+			if code != ExitOK || errOut != "" {
+				t.Fatalf("exit %d, stderr %q, want 0 and nothing", code, errOut)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(out, want) {
+					t.Errorf("output lacks %q:\n%s", want, out)
+				}
+			}
+		})
+	}
+}
+
 // TestReplayArgRules: a rule or an exception that matches MCP argument values makes MCP records
 // approximate; the registry has no argument matchers (guard-runtime §13.4 step 2).
 func TestReplayArgRules(t *testing.T) {

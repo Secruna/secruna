@@ -1,12 +1,27 @@
-Baseline (foundation, version 1): baseline
+Baseline (foundation, version 2): baseline
 Routine work runs; publishing and unknown commands ask; sending data out is blocked.
 
 no-destructive-outside-workspace
   title: Deleting outside the repository
-  description: Commands that delete or overwrite things outside the repository the agent works in.
+  description: Commands that delete or overwrite things outside the repository the agent works in and outside temporary directories.
   then: blocked
 
 installs-ask
   title: Installing software
   description: Installing a program or a package changes what runs on the machine, so the developer confirms it first.
   then: ask
+
+temp-files
+  title: Temporary files
+  description: Reading and writing files in the temporary directory does not ask; credential files and Guard's own files stay blocked.
+  then: auto
+
+harness-tools-claude-code
+  title: Claude Code session tools
+  description: Tools that steer the session itself, such as the to-do list, tool search, a wake-up or stopping a background task.
+  then: auto
+
+harness-tools-codex
+  title: Codex session tools
+  description: Tools that steer the session itself: the plan and a pause.
+  then: auto

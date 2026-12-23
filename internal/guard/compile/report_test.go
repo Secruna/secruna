@@ -29,7 +29,27 @@ const (
 	docsCompile      = "../../../docs/examples/compile"
 )
 
-// baselineInput compiles the baseline template in enforce at user scope on the
+// exampleOnePolicy is Example 1 of the policy language in enforce, the document that the
+// worked example of the report describes. The baseline template has further rules.
+func exampleOnePolicy(t *testing.T) *policy.Compiled {
+	t.Helper()
+	data, err := os.ReadFile("../../../docs/examples/policy/01-baseline.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := policy.Parse(data, policy.Options{File: "baseline", Layer: policy.LayerUser})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Mode = policy.ModeEnforce
+	c, err := policy.Compile(policy.Merge([]policy.Source{{Doc: doc}}, policy.MergeOptions{}), policy.CompileOptions{Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: map[string]string{"baseline": policy.Digest(data)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// baselineInput compiles Example 1 in enforce at user scope on the
 // macOS fixture for every client (policy-language B.12 worked example).
 func baselineInput(t *testing.T) ReportInput {
 	t.Helper()
@@ -40,7 +60,8 @@ func baselineInput(t *testing.T) ReportInput {
 // before the clients are compiled.
 func reportInput(t *testing.T, edit func(*policy.Compiled)) ReportInput {
 	t.Helper()
-	c, o := claudeFixture(t, "baseline")
+	_, o := claudeFixture(t, "baseline")
+	c := exampleOnePolicy(t)
 	c.PolicyHash = reportPolicyHash
 	if edit != nil {
 		edit(c)

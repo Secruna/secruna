@@ -312,7 +312,8 @@ func validateCompile(inputs []policy.Input, opts guardValidateOptions) (*compile
 	now := opts.Now().UTC().Format(time.RFC3339)
 	version := cmp.Or(opts.Version, "0.0.0-dev")
 	c, err := policy.Compile(policy.Merge(sources, policy.MergeOptions{RepoTrusted: true}), policy.CompileOptions{
-		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: digests, CompiledAt: now, SecrunaVersion: version,
+		Downgrades: policy.BuiltinDowngrades,
+		Engine:     policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: digests, CompiledAt: now, SecrunaVersion: version,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("the policy cannot be compiled: %w", err)

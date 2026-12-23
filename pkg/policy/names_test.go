@@ -187,7 +187,7 @@ func compileText(t *testing.T, e *Effective, digests map[string]string) []byte {
 	t.Helper()
 
 	opt := CompileOptions{
-		Downgrades: builtinDowngrades(t), Engine: Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: map[string]string{},
+		Downgrades: BuiltinDowngrades, Engine: Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: map[string]string{},
 		InputsDigest: Digest([]byte("inputs")), CompiledAt: "2026-11-23T10:00:00Z", SecrunaVersion: "0.1.0", BundleVersion: 12,
 	}
 	for _, l := range e.Layers {
@@ -455,7 +455,7 @@ func withTemplateNames(data []byte) ([]byte, int) {
 }
 
 // TestTemplatesValidateWithNames: the three templates validate as they are, and with a title
-// and a description on each of their sixteen rules they validate with the same messages and
+// and a description on each of their nineteen rules they validate with the same messages and
 // the same embedded test results (A.3.3).
 func TestTemplatesValidateWithNames(t *testing.T) {
 	builtin := doc(t, builtinFile, LayerBuiltin, string(readFile(t, builtinFile)))
@@ -480,7 +480,7 @@ func TestTemplatesValidateWithNames(t *testing.T) {
 		})
 	}
 
-	equal(t, "rules named", total, 16)
+	equal(t, "rules named", total, 19)
 }
 
 // nameTexts are titles and descriptions the property draws from: decision words, ids, empty

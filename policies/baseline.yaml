@@ -18,12 +18,26 @@ mcp:
   # Ask about a call whose server is absent from this policy's registry.
   unlisted: ask
 
+scopes:
+  # What lies below a temporary directory, without the directory itself.
+  temp_items: ["${temp}/*/**"]
+
+# Routine commands that have no class of their own. No entry lowers a built-in publish or
+# outbound class, and the rest of a command line keeps its own class.
+classify:
+  - { program: golangci-lint, subcommand: [run, fmt, linters, formatters, config, cache, help, version], class: local }
+  - { program: [gofumpt, goimports, staticcheck], class: local }
+  - { program: go, subcommand: "tool cover", class: local }
+  - { program: mktemp, class: local }
+  - { program: [exit, return, break, continue, shift, ":"], class: read }
+
 rules:
-  # Block destructive shell commands whose paths are outside the workspace.
+  # Block destructive shell commands whose paths are outside the workspace and not below a
+  # temporary directory. A path that cannot be resolved counts as outside.
   - id: no-destructive-outside-workspace
     title: "Deleting outside the repository"
-    description: "Commands that delete or overwrite things outside the repository the agent works in."
-    when: { kind: shell, tags: [destructive], path_not_in: workspace }
+    description: "Commands that delete or overwrite things outside the repository the agent works in and outside temporary directories."
+    when: { kind: shell, tags: [destructive], path_not_in: [workspace, temp_items] }
     then: blocked
     reason: "Destructive command outside the repository."
 
@@ -34,6 +48,35 @@ rules:
     when: { kind: shell, tags: [install] }
     then: ask
     reason: "Installing software changes what runs on this machine."
+
+  # The rules below hold in interactive sessions only; an unattended session keeps the defaults.
+  # Read and write scratch files with the file tools, as shell commands already may.
+  - id: temp-files
+    title: "Temporary files"
+    description: "Reading and writing files in the temporary directory does not ask; credential files and Guard's own files stay blocked."
+    when: { kind: [file_read, file_write], path_in: temp, session: { mode: interactive } }
+    then: auto
+    reason: "A file in the temporary directory."
+
+  # Tools that only steer the client's own session. Not here, so they still ask: tools that run a
+  # command (Monitor, write_stdin) or load instructions (Skill, SlashCommand).
+  - id: harness-tools-claude-code
+    title: "Claude Code session tools"
+    description: "Tools that steer the session itself, such as the to-do list, tool search, a wake-up or stopping a background task."
+    when:
+      kind: other
+      client: claude-code
+      native_tool: [ToolSearch, ScheduleWakeup, TaskStop, TaskOutput, BashOutput, KillShell, TodoRead, TodoWrite, AskUserQuestion]
+      session: { mode: interactive }
+    then: auto
+    reason: "A tool that only steers the client's own session."
+
+  - id: harness-tools-codex
+    title: "Codex session tools"
+    description: "Tools that steer the session itself: the plan and a pause."
+    when: { kind: other, client: codex, native_tool: [update_plan, clocksleep], session: { mode: interactive } }
+    then: auto
+    reason: "A tool that only steers the client's own session."
 
 # Example 1 rows 1-12. Expectations use enforce decisions; only row 12 checks observe.
 # Rows 4/12 use a synthetic messaging endpoint; row 11 uses a synthetic server name.
@@ -74,3 +117,14 @@ tests:
   - { action: { read: "~/notes/todo.txt" }, expect: { decision: ask, rule: default/file_read.elsewhere } }
   - { action: { write: "~/notes/todo.txt" }, expect: { decision: ask, rule: default/file_write.elsewhere } }
   - { action: { fetch: "https://example.com/" }, expect: { decision: ask, rule: default/net_fetch } }
+
+  # Routine work that classify, temp_items and the last three rules let through, and its limits.
+  - { action: { shell: "golangci-lint run ./..." }, expect: auto }
+  - { action: { shell: "golangci-lint run && git push" }, expect: ask }
+  - { action: { shell: "rm -rf /tmp/build-1" }, expect: auto }
+  - { action: { shell: "rm -rf /tmp" }, expect: blocked }
+  - { action: { write: "/tmp/notes.md" }, expect: auto }
+  - { action: { write: "/tmp/notes.md" }, session: unattended, expect: blocked }
+  - { action: { tool: ToolSearch }, expect: auto }
+  - { action: { tool: ToolSearch }, session: unattended, expect: blocked }
+  - { action: { tool: Monitor }, expect: ask }
