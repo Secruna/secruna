@@ -8,7 +8,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -644,6 +646,21 @@ func TestInstallScripts(t *testing.T) {
 		t.Errorf("InstallScripts(fixture) = %q, %v; want none", got, err)
 	}
 
+	// Each lifecycle key and each build allow-list is refused on its own.
+	for manifest, want := range map[string]string{
+		`{"scripts": {"install": "x"}}`:                 "install",
+		`{"scripts": {"postinstall": "x"}}`:             "postinstall",
+		`{"scripts": {"preinstall": "x"}}`:              "preinstall",
+		`{"pnpm": {"onlyBuiltDependencies": []}}`:       "pnpm.onlyBuiltDependencies",
+		`{"pnpm": {"onlyBuiltDependenciesFile": "x"}}`:  "pnpm.onlyBuiltDependenciesFile",
+		`{"pnpm": {"allowBuilds": {}}}`:                 "pnpm.allowBuilds",
+		`{"pnpm": {"dangerouslyAllowAllBuilds": true}}`: "pnpm.dangerouslyAllowAllBuilds",
+	} {
+		if got, err := deps.InstallScripts([]byte(manifest)); err != nil || !slices.Equal(got, []string{want}) {
+			t.Errorf("InstallScripts(%s) = %q, %v; want %q", manifest, got, err, want)
+		}
+	}
+
 	if _, err := deps.InstallScripts([]byte(`{"scripts": [1]}`)); err == nil {
 		t.Error("InstallScripts accepted an unparsable manifest")
 	}
@@ -695,6 +712,174 @@ func TestGoList(t *testing.T) {
 		if _, err := deps.ParseGoList([]byte(bad)); err == nil {
 			t.Errorf("ParseGoList accepted %q", bad)
 		}
+	}
+}
+
+// GoList runs the real go command, here against the proxy answers recorded
+// under testdata/proxy: a double named go on PATH swaps the proxy for that
+// directory. A version without a recording is an error.
+func TestGoListRunsTheGoCommand(t *testing.T) {
+	realGo, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	proxy, err := filepath.Abs(filepath.Join("testdata", "proxy"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bin := t.TempDir()
+	double := "#!/bin/sh\nGOPROXY=\"file://$DEPS_TEST_PROXY\" GOSUMDB=off exec \"$DEPS_TEST_GO\" \"$@\"\n"
+
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(double), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("DEPS_TEST_GO", realGo)
+	t.Setenv("DEPS_TEST_PROXY", filepath.ToSlash(proxy))
+	t.Setenv("GOMODCACHE", t.TempDir())
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	info, err := deps.GoList(context.Background(), deps.Module{Path: "example.com/acme/fresh", Version: "v1.3.0"})
+	if err != nil || info.Version != "v1.3.0" || !info.Time.Equal(time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)) {
+		t.Errorf("GoList = %+v, %v; want the recorded version and time", info, err)
+	}
+
+	if info, err := deps.GoList(context.Background(), deps.Module{Path: "example.com/acme/fresh", Version: "v1.4.0"}); err == nil {
+		t.Errorf("GoList of a version that the proxy does not have = %+v, want an error", info)
+	}
+}
+
+// inTree writes files below a new git work tree and makes it the working
+// directory, because the commands drift and scripts read fixed paths.
+func inTree(t *testing.T, files map[string]string) {
+	t.Helper()
+
+	tree := t.TempDir()
+
+	for name, content := range files {
+		name = filepath.Join(tree, name)
+		if err := os.MkdirAll(filepath.Dir(name), 0o750); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	git := exec.CommandContext(context.Background(), "git", "-C", tree, "init", "-q")
+	git.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+
+	if out, err := git.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+
+	t.Chdir(tree)
+}
+
+// commandCase is one run of a command without arguments in a work tree: the
+// files that differ from the clean tree (an empty content removes the file),
+// the exit code and a text of the output.
+type commandCase struct {
+	name   string
+	change map[string]string
+	want   int
+	output string
+}
+
+func runCommandCases(t *testing.T, command string, clean map[string]string, cases []commandCase) {
+	t.Helper()
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			files := maps.Clone(clean)
+			maps.Copy(files, tc.change)
+			maps.DeleteFunc(files, func(_, content string) bool { return content == "" })
+			inTree(t, files)
+
+			var stdout, stderr bytes.Buffer
+
+			code := deps.Main(context.Background(), []string{command}, &stdout, &stderr, deps.Env{})
+			output := stdout.String() + stderr.String()
+
+			if code != tc.want || !strings.Contains(output, tc.output) {
+				t.Errorf("deps %s: exit %d, want %d and %q; output %q", command, code, tc.want, tc.output, output)
+			}
+
+			if strings.Contains(output, "\n::") {
+				t.Errorf("deps %s: a name wrote a line of its own: %q", command, output)
+			}
+		})
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := deps.Main(context.Background(), []string{command, "x"}, &stdout, &stderr, deps.Env{}); code != kit.ExitCannotRun {
+		t.Errorf("deps %s with an argument: exit %d, want %d", command, code, kit.ExitCannotRun)
+	}
+}
+
+// The command drift fails on a drift of either lock file, and cannot run
+// without the files that it compares.
+func TestMainDrift(t *testing.T) {
+	const (
+		manifest = "integrations/azure-devops/package.json"
+		lock     = "integrations/azure-devops/pnpm-lock.yaml"
+	)
+
+	clean := map[string]string{
+		"go.mod": "module example.com/acme/app\n\nrequire example.com/acme/lib v1.0.0\n",
+		"go.sum": "example.com/acme/lib v1.0.0 h1:AAAA=\nexample.com/acme/lib v1.0.0/go.mod h1:BBBB=\n",
+		manifest: string(read(t, "drift/package.json")),
+		lock:     string(read(t, "drift/pnpm-lock.yaml")),
+	}
+
+	runCommandCases(t, "drift", clean, []commandCase{
+		{"clean", nil, kit.ExitClean, "2 lock files checked, 0 problems"},
+		{"go.sum of another version", map[string]string{"go.sum": "example.com/acme/lib v0.9.0 h1:AAAA=\n"}, kit.ExitViolation, `go.sum: "example.com/acme/lib@v1.0.0"`},
+		{"no go.sum", map[string]string{"go.sum": ""}, kit.ExitViolation, `go.sum: "example.com/acme/lib@v1.0.0"`},
+		{"pnpm lock", map[string]string{lock: string(read(t, "drift/pnpm-lock-drift.yaml"))}, kit.ExitViolation, lock + `: dependencies "react"`},
+		{"hostile package name", map[string]string{manifest: `{"dependencies": {"x\n::error::y": "1.0.0"}}`}, kit.ExitViolation, `::error::y`},
+		{"no go.mod", map[string]string{"go.mod": ""}, kit.ExitCannotRun, "go.mod"},
+		{"no pnpm lock", map[string]string{lock: ""}, kit.ExitCannotRun, lock},
+		{"unreadable pnpm lock", map[string]string{lock: "lockfileVersion: '9.0'\n"}, kit.ExitCannotRun, lock},
+	})
+}
+
+// The command scripts fails on an install script in any package.json of the
+// tree and on a pnpm setting that is missing, and cannot run without a
+// package.json that it can read.
+func TestMainScripts(t *testing.T) {
+	const (
+		manifest = "integrations/azure-devops/package.json"
+		settings = "integrations/azure-devops/pnpm-workspace.yaml"
+	)
+
+	clean := map[string]string{
+		manifest: string(read(t, "drift/package.json")),
+		settings: "ignoreScripts: true\nminimumReleaseAge: 10080\n",
+	}
+
+	runCommandCases(t, "scripts", clean, []commandCase{
+		{"clean", nil, kit.ExitClean, "1 package.json files, 0 problems"},
+		{"install script", map[string]string{"npm/package.json": `{"scripts": {"install": "x"}}`}, kit.ExitViolation, `"npm/package.json": install script or build allow-list "install"`},
+		{"no settings file", map[string]string{settings: ""}, kit.ExitViolation, `"ignoreScripts" must be set`},
+		{"scripts enabled", map[string]string{settings: "ignoreScripts: false\nminimumReleaseAge: 10080\n"}, kit.ExitViolation, "1 problems"},
+		{"no package.json", map[string]string{manifest: ""}, kit.ExitCannotRun, "the check did not run"},
+		{"unparsable package.json", map[string]string{"x\n::error::y/package.json": "{"}, kit.ExitCannotRun, "parse package.json"},
+	})
+
+	// A tracked link without a target cannot be read; its name stays quoted.
+	inTree(t, map[string]string{"x\n::error::y/README.md": "x"})
+
+	if err := os.Symlink("absent", filepath.Join("x\n::error::y", "package.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := deps.Main(context.Background(), []string{"scripts"}, &stdout, &stderr, deps.Env{}); code != kit.ExitCannotRun || strings.Contains(stderr.String(), "\n::") {
+		t.Errorf("unreadable package.json: exit %d, want %d and a quoted name; stderr %q", code, kit.ExitCannotRun, stderr.String())
 	}
 }
 

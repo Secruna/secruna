@@ -189,16 +189,17 @@ func scripts(ctx context.Context, args []string, out, errOut *kit.Printer, _ Env
 			continue
 		}
 
+		// The file name is data: errors that hold it are quoted as a whole.
 		content, err := readFile(name)
 		if err != nil {
-			errOut.Printf("deps scripts: %v\n", err)
+			errOut.Printf("deps scripts: %q\n", err.Error())
 
 			return kit.ExitCannotRun
 		}
 
 		found, err := InstallScripts(content)
 		if err != nil {
-			errOut.Printf("deps scripts: %s: %v\n", name, err)
+			errOut.Printf("deps scripts: %q: %v\n", name, err)
 
 			return kit.ExitCannotRun
 		}

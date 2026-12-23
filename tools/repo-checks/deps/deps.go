@@ -407,6 +407,11 @@ const goProxy = "https://proxy.golang.org"
 // GoList is the Lookup of the command: "go list -m -json <path>@<version>"
 // through the module proxy, whatever GOPROXY, GONOPROXY or GOPRIVATE the
 // environment sets.
+//
+// Known limit: the time that the proxy answers is the commit time of the
+// version, which the author of the module controls, not the time at which the
+// proxy first saw it. A version tagged today on a backdated commit passes the
+// cooling-off period; the review of the dependency change has to catch it.
 func GoList(ctx context.Context, module Module) (Info, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
