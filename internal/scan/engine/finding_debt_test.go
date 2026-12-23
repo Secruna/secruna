@@ -5,9 +5,14 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/rules"
@@ -116,4 +121,198 @@ func must(t *testing.T, fn string, v model.Value) any {
 		t.Fatalf("apply(%q) = %v", fn, err)
 	}
 	return out
+}
+
+// fingerprintFor is the fingerprint of an SCN-501 finding with this path,
+// anchor and discriminator, computed here from the canonical object.
+func fingerprintFor(path, anchor, discriminator string) string {
+	return "sha256:" + sha256Hex(fmt.Sprintf(`{"anchor":%q,"discriminator":%q,"path":%q,"rule_id":"SCN-501","v":1}`, anchor, discriminator, path))
+}
+
+// skeletonRaw is the single hit of the walking-skeleton file.
+func skeletonRaw(t *testing.T, r *rules.Rule) Raw {
+	t.Helper()
+	raws := mcpRaws(t, r, ".mcp.json", render(skeletonDoc(token(0)), "  ", "\n"))
+	if len(raws) != 1 {
+		t.Fatalf("%d hits, want 1", len(raws))
+	}
+	return raws[0]
+}
+
+// TestBuildSubjectLocation: with report.location subject the finding is at
+// the subject node, not at the value that matched: its key, its span and its
+// anchor are those of the server entry (scan-engine §5.1, §5.5).
+func TestBuildSubjectLocation(t *testing.T) {
+	t.Parallel()
+	r := scn501Rule(t)
+	r.Report.Location = "subject"
+	got, err := Build(r, []Raw{skeletonRaw(t, r)})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("Build() = %d findings, %v; want 1", len(got), err)
+	}
+	// The entry opens on line 3 after `    "github-literal": ` and closes with
+	// the brace at column 5 of line 9; the end is exclusive.
+	want := Location{
+		Path: ".mcp.json", StartLine: 3, StartColumn: 23, EndLine: 9, EndColumn: 6,
+		Key: "/mcpServers/github-literal", KeyFormat: KeyJSONPointer,
+	}
+	if diff := cmp.Diff(want, got[0].Location); diff != "" {
+		t.Errorf("location (-want +got):\n%s", diff)
+	}
+	if want := fingerprintFor(".mcp.json", "key:/mcpServers/github-literal", ""); got[0].Fingerprint != want {
+		t.Errorf("fingerprint = %s, want %s", got[0].Fingerprint, want)
+	}
+}
+
+// TestBuildManagedPath: a managed file keeps its fixed absolute path, with /
+// separators also for a Windows path, and that path is the one hashed
+// (scan-engine §5.3). A managed path that leaves its directory is refused.
+func TestBuildManagedPath(t *testing.T) {
+	t.Parallel()
+	r := scn501Rule(t)
+	for _, tc := range []struct{ file, want string }{
+		{"/etc/claude-code/managed-mcp.json", "/etc/claude-code/managed-mcp.json"},
+		{"C:/Program Files/ClaudeCode/managed-mcp.json", "C:/Program Files/ClaudeCode/managed-mcp.json"},
+		{`C:\Program Files\ClaudeCode\managed-mcp.json`, "C:/Program Files/ClaudeCode/managed-mcp.json"},
+		{`\\files.example.com\policy\managed-mcp.json`, "//files.example.com/policy/managed-mcp.json"},
+		{"/etc/claude-code/../managed-mcp.json", ""},
+		{`C:\Program Files\..\managed-mcp.json`, ""},
+	} {
+		raw := skeletonRaw(t, r)
+		raw.Hit.Node.File, raw.Hit.Node.Scope = tc.file, model.ScopeManaged
+		got, err := Build(r, []Raw{raw})
+		if tc.want == "" {
+			if !errors.Is(err, ErrLocation) || got != nil {
+				t.Errorf("%s: Build() = %d findings, %v; want none and ErrLocation", tc.file, len(got), err)
+			}
+			continue
+		}
+		if err != nil || len(got) != 1 {
+			t.Fatalf("%s: Build() = %d findings, %v; want 1", tc.file, len(got), err)
+		}
+		fp := fingerprintFor(tc.want, "key:/mcpServers/github-literal/env/GITHUB_TOKEN", "")
+		if got[0].Location.Path != tc.want || got[0].Fingerprint != fp || got[0].Scope != "managed" {
+			t.Errorf("%s: path, fingerprint, scope = %s, %s, %s; want %s, %s, managed", tc.file, got[0].Location.Path, got[0].Fingerprint, got[0].Scope, tc.want, fp)
+		}
+	}
+}
+
+// TestBuildAnchorsHomeAsTilde: a declarative hit below a project key of
+// ~/.claude.json, which is an absolute path, has the same fingerprint for
+// every home directory (scan-engine §5.5).
+func TestBuildAnchorsHomeAsTilde(t *testing.T) {
+	t.Parallel()
+	r := scn501Rule(t)
+	want := fingerprintFor("~/.claude.json", "key:/projects/~0~1dev~1app/mcpServers/github-literal/env/GITHUB_TOKEN", "")
+	for _, home := range []string{"/home/alice", "/Users/bob"} {
+		raw := skeletonRaw(t, r)
+		raw.Hit.Node.File, raw.Hit.Node.Scope, raw.Hit.Node.Unit = "~/.claude.json", model.ScopeLocal, "user"
+		raw.Origin.Home = home
+		raw.Origin.Base = []Segment{{Name: "projects"}, {Name: home + "/dev/app"}, {Name: "mcpServers"}, {Name: "github-literal"}}
+		got, err := Build(r, []Raw{raw})
+		if err != nil || len(got) != 1 {
+			t.Fatalf("home %s: Build() = %d findings, %v; want 1", home, len(got), err)
+		}
+		if got[0].Fingerprint != want || got[0].ID != findingID("user", want) {
+			t.Errorf("home %s: fingerprint, id = %s, %s; want %s, %s", home, got[0].Fingerprint, got[0].ID, want, findingID("user", want))
+		}
+	}
+}
+
+// TestBuildKeepsBackslashInFileName: a backslash is a legal character of a
+// POSIX file name. It is not turned into a separator, so the finding names
+// the real file and never shares the identity of a file in a directory.
+func TestBuildKeepsBackslashInFileName(t *testing.T) {
+	t.Parallel()
+	r := scn501Rule(t)
+	var raws []Raw
+	for _, file := range []string{`conf\mcp.json`, "conf/mcp.json", `..\mcp.json`} {
+		raw := skeletonRaw(t, r)
+		raw.Hit.Node.File = file
+		raws = append(raws, raw)
+	}
+	got, err := Build(r, raws)
+	if err != nil || len(got) != len(raws) {
+		t.Fatalf("Build() = %d findings, %v; want %d", len(got), err, len(raws))
+	}
+	for i, f := range got {
+		file := raws[i].Hit.Node.File
+		want := fingerprintFor(file, "key:/mcpServers/github-literal/env/GITHUB_TOKEN", "")
+		if f.Location.Path != file || f.Fingerprint != want {
+			t.Errorf("%s: path, fingerprint = %s, %s; want the file name unchanged and %s", file, f.Location.Path, f.Fingerprint, want)
+		}
+	}
+}
+
+// TestBuildNumberingAvoidsRenderedDiscriminators: the #n of a duplicate never
+// equals the discriminator that another finding renders by itself. The other
+// finding keeps its own identity in every order of the hits, and the
+// duplicate takes the next free number.
+func TestBuildNumberingAvoidsRenderedDiscriminators(t *testing.T) {
+	t.Parallel()
+	const anchor = "key:/mcpServers/github-literal/env/GITHUB_TOKEN"
+	r := scn501Rule(t)
+	disc := "{{branch}}"
+	r.Report.Fingerprint = &rules.Fingerprint{Discriminator: &disc}
+	r.Report.Evidence = map[string]rules.Evidence{"branch": {From: "branch"}}
+	r.Report.Message = "{{branch}}"
+	base := skeletonRaw(t, r)
+	for _, tc := range []struct{ hits, want []string }{
+		{[]string{"x", "x", "x"}, []string{"x", "x#1", "x#2"}},
+		{[]string{"x", "x#1", "x"}, []string{"x", "x#1", "x#2"}},
+		{[]string{"x", "x", "x#1", "x"}, []string{"x", "x#2", "x#1", "x#3"}},
+		{[]string{"x#1", "x", "x", "x#1"}, []string{"x#1", "x", "x#2", "x#1#1"}},
+	} {
+		raws := make([]Raw, len(tc.hits))
+		for i, branch := range tc.hits {
+			raws[i] = base
+			raws[i].Branch = branch
+		}
+		got, err := Build(r, raws)
+		if err != nil {
+			t.Fatalf("%v: %v", tc.hits, err)
+		}
+		var fps, want []string
+		for _, f := range got {
+			fps = append(fps, f.Fingerprint)
+		}
+		for _, d := range tc.want {
+			want = append(want, fingerprintFor(".mcp.json", anchor, d))
+		}
+		if diff := cmp.Diff(want, fps); diff != "" {
+			t.Errorf("%v: fingerprints of %v (-want +got):\n%s", tc.hits, tc.want, diff)
+		}
+	}
+}
+
+// TestScanFingerprintIgnoresCheckout runs discovery, parsing and evaluation
+// over the same repository checked out in two directories, once with CRLF
+// line endings and another indentation: the fingerprints are the same fixed
+// values, also for a file in a subdirectory. The values are constants, so a
+// run on another operating system proves the same for its path separator.
+func TestScanFingerprintIgnoresCheckout(t *testing.T) {
+	const anchor = "key:/mcpServers/github-literal/env/GITHUB_TOKEN"
+	want := []string{fingerprintFor(".cursor/mcp.json", anchor, ""), skeletonFingerprint}
+	slices.Sort(want)
+	for _, tc := range []struct{ name, indent, nl string }{{"LF", "  ", "\n"}, {"CRLF and tabs", "\t", "\r\n"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := render(skeletonDoc(token(0)), tc.indent, tc.nl)
+			root := writeRepo(t, map[string]string{".mcp.json": data, ".cursor/mcp.json": data})
+			res, err := Scan(t.Context(), Options{Paths: []string{root}, Scope: "repo", Rules: []*rules.Rule{scn501Rule(t)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, f := range res.Findings {
+				got = append(got, f.Fingerprint)
+				if strings.Contains(f.Location.Path, filepath.Base(root)) {
+					t.Errorf("path %s holds the checkout directory", f.Location.Path)
+				}
+			}
+			slices.Sort(got)
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("fingerprints (-want +got):\n%s", diff)
+			}
+		})
+	}
 }
