@@ -770,5 +770,17 @@ tests:
     test: TestEvidenceVerifyBinaryProxy
     requirements: [FR-6.10, SEC-98]
   - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyOutputFormats
+    requirements: [FR-6.10, NFR-0.13]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyUnlistedFiles
+    requirements: [FR-6.10]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyDeclaredSize
+    requirements: [SEC-4]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyHostileInputs
+    requirements: [SEC-4]
+  - package: github.com/secruna/secruna/internal/cli
     test: TestAuditVerifyForeignKeySetRefusedResigned
     requirements: [SEC-98]

@@ -14,7 +14,13 @@ the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
+### Added
+
+- `secruna evidence verify --format md|json` prints the result as Markdown or JSON, as `secruna audit verify` does; text stays the default.
+
 ### Fixed
+
+- `secruna evidence verify` names the entries of the pack directory that the signed manifest does not list ("unlisted"), so that they are not taken for verified files; the exit code does not change.
 
 - `secruna scan` keeps a backslash in a file name on macOS and Linux instead of reporting it as a directory separator, and no longer gives two findings of one rule the same fingerprint when the text that tells them apart ends in `#1`, `#2` and so on. Other fingerprints are unchanged.
 - The `guard.decision` record of an Ask blocked by the emergency switch of the organisation has `resolution: none` instead of `unreachable_denied`; the action is blocked as before.
@@ -27,7 +33,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
-- No security-relevant change since 0.1.7.
+- `secruna evidence verify` refuses a manifest whose files add up to more than 1 GiB before it reads a file (exit 1, `declared_size_over_limit`), so that a declared size cannot keep it hashing.
 
 ## [0.1.7] - 2026-12-22
 
