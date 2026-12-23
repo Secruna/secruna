@@ -267,6 +267,29 @@ func TestReadLockRejectsCaseAndDuplicateKeys(t *testing.T) {
 			t.Errorf("%s: the error echoes the input: %v", name, err)
 		}
 	}
+	// null is a value only pinned may have (lock-v1.schema.json): every other
+	// key has a string, object or array type, and null must not decode into an
+	// empty value that skips its check.
+	for name, bad := range map[string]string{
+		"tools null":           regexp.MustCompile(`"tools": \{[^}]*\}`).ReplaceAllString(g, `"tools": null`),
+		"generated_by null":    strings.Replace(g, `"generated_by": "secruna 0.2.0"`, `"generated_by": null`, 1),
+		"note null":            regexp.MustCompile(`"note": "[^"]*"`).ReplaceAllString(g, `"note": null`),
+		"package null":         strings.Replace(g, `"package": "npm:@acme/docs-mcp"`, `"package": null`, 1),
+		"artifact_digest null": regexp.MustCompile(`"artifact_digest": "[^"]*"`).ReplaceAllString(g, `"artifact_digest": null`),
+		"server_name null":     strings.Replace(g, `"server_name": "docs"`, `"server_name": null`, 1),
+		"tool hash null":       strings.Replace(g, `"fetch": "`+toolHashA+`"`, `"fetch": null`, 1),
+		"servers null":         `{"schema":"secruna.lock/v1","lock_version":1,"servers":null}`,
+	} {
+		if bad == g {
+			t.Fatalf("%s: the replacement did not apply", name)
+		}
+		if _, err := baseline.ReadLock([]byte(bad)); !errors.Is(err, baseline.ErrLock) {
+			t.Errorf("%s: err = %v, want ErrLock", name, err)
+		}
+	}
+	if !strings.Contains(g, `"pinned": null`) {
+		t.Fatal("the example lock has no pinned null")
+	}
 	// Keys written with escapes are the same keys and stay accepted.
 	if _, err := baseline.ReadLock([]byte(`{"schema":"secruna.lock/v1","lock_version":1,"servers":[]}`)); err != nil {
 		t.Errorf("an escaped exact key is refused: %v", err)

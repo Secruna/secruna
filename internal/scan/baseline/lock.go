@@ -115,10 +115,11 @@ func ReadLock(data []byte) (rules.Lock, error) {
 
 // lockShape is the key set of one object level of lock-v1.schema.json:
 // keys nil allows any key (tools by name); nested gives the shape of the
-// object, or of each object of the array, under a key.
+// object, or of each object of the array, under a key; nullable names the
+// keys whose value may be null.
 type lockShape struct {
-	keys, required []string
-	nested         map[string]*lockShape
+	keys, required, nullable []string
+	nested                   map[string]*lockShape
 }
 
 // maxLockDepth bounds the nesting the key walker follows; a valid lock has
@@ -138,23 +139,24 @@ func lockShapes() *lockShape {
 		return keys
 	}
 	surface := &lockShape{keys: tags(rules.LockSurface{}), required: surfaceKeys, nested: map[string]*lockShape{"tools": {}}}
-	server := &lockShape{keys: tags(rules.LockServer{}), required: serverKeys, nested: map[string]*lockShape{"surface": surface}}
+	server := &lockShape{keys: tags(rules.LockServer{}), required: serverKeys, nullable: []string{"pinned"}, nested: map[string]*lockShape{"surface": surface}}
 	return &lockShape{keys: tags(lockFile{}), required: []string{"schema", "lock_version", "servers"}, nested: map[string]*lockShape{"servers": server}}
 }
 
 // requireKeys checks the keys of the file, its servers and their surfaces as
 // the schema does, which the typed decoder cannot: encoding/json matches a
 // key to a member ignoring case and keeps the last of two equal keys, and it
-// cannot tell a missing key from a zero value. Every object key must be
-// known exactly, given once, and every required key present.
+// cannot tell a missing key or a null from a zero value. Every object key
+// must be known exactly, given once, and every required key present; null is
+// a value only of the keys the schema allows it for (pinned).
 func requireKeys(data []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
-	return walkLock(dec, lockShapes(), 0)
+	return walkLock(dec, lockShapes(), false, 0)
 }
 
 // walkLock reads one value from dec. A value under a shape must be an
-// object, or an array of objects, of that shape.
-func walkLock(dec *json.Decoder, sh *lockShape, depth int) error {
+// object, or an array of objects, of that shape; null only when nullOK.
+func walkLock(dec *json.Decoder, sh *lockShape, nullOK bool, depth int) error {
 	if depth > maxLockDepth {
 		return lockErr("nested too deeply")
 	}
@@ -164,13 +166,15 @@ func walkLock(dec *json.Decoder, sh *lockShape, depth int) error {
 	}
 	delim, ok := tok.(json.Delim)
 	switch {
+	case tok == nil && !nullOK:
+		return lockErr("a value is null")
 	case !ok && sh != nil:
 		return lockErr("a server or surface is not an object")
 	case !ok:
 		return nil
 	case delim == '[':
 		for dec.More() {
-			if err := walkLock(dec, sh, depth+1); err != nil {
+			if err := walkLock(dec, sh, false, depth+1); err != nil {
 				return err
 			}
 		}
@@ -190,10 +194,11 @@ func walkLock(dec *json.Decoder, sh *lockShape, depth int) error {
 			}
 			seen[k] = true
 			var next *lockShape
+			nullable := false
 			if sh != nil {
-				next = sh.nested[k]
+				next, nullable = sh.nested[k], slices.Contains(sh.nullable, k)
 			}
-			if err := walkLock(dec, next, depth+1); err != nil {
+			if err := walkLock(dec, next, nullable, depth+1); err != nil {
 				return err
 			}
 		}
