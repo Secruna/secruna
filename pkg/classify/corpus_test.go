@@ -82,6 +82,17 @@ func corpusVariantShape(l corpusLine, tab *Table) bool {
 	return false
 }
 
+// corpusRunsCmd reports whether the program of command is cmd with a body
+// (§6.10); cmd in an argument or a file name does not count.
+func corpusRunsCmd(command string) bool {
+	words := strings.Fields(command)
+	if len(words) == 0 {
+		return false
+	}
+	body, ok := cmdBody(words[0], words[1:])
+	return ok && body != ""
+}
+
 // corpusUnreached are the table ids that no command reaches in Classify: an
 // earlier entry of the program matches first, or the code does not apply the
 // row. Their commands are in the corpus with the class the command really
@@ -193,8 +204,8 @@ func corpusCheck(lines []corpusLine, vectors []shellClassVector, scopes map[stri
 		case l.Set == setObfuscation && !slices.Contains(corpusFamilies(), l.Family):
 			fail("line: %s: unknown family %q", l.ID, l.Family)
 			continue
-		case l.Set == setDialect && l.Dialect != DialectPowerShell && !strings.Contains(strings.ToLower(l.Cmd), "cmd"):
-			fail("line: %s: a line of set dialect is PowerShell or runs cmd (§6.10)", l.ID)
+		case l.Set == setDialect && l.Dialect != DialectPowerShell && !corpusRunsCmd(l.Cmd):
+			fail("line: %s: a line of set dialect is PowerShell or runs cmd /c (§6.10)", l.ID)
 			continue
 		case l.Cmd != strings.TrimSpace(l.Cmd):
 			fail("line: %s: the command starts or ends with white space, which a reader of the line does not see", l.ID)
@@ -695,6 +706,9 @@ func TestCorpusCatchesBrokenInput(t *testing.T) {
 		{"every absolute-path variant removed", "sets: variant absolute-path has 0 commands", without(func(l corpusLine) bool { return l.Variant == "absolute-path" }), builtin, noClock},
 		{"every global-options variant removed", "sets: variant global-options has 0 commands", without(func(l corpusLine) bool { return l.Variant == "global-options" }), builtin, noClock},
 		{"a variant without its shape", "line: TB-458: variant \"wrapper\"", edit("TB-458", func(l *corpusLine) { l.Variant = "wrapper" }), builtin, noClock},
+		{"a dialect line that has cmd only in a file name", "line: DL-36: a line of set dialect", edit("DL-36", func(l *corpusLine) { l.Cmd = "cat cmd.txt" }), builtin, noClock},
+		{"a dialect line that has cmd /c only as arguments", "line: DL-36: a line of set dialect", edit("DL-36", func(l *corpusLine) { l.Cmd = "echo cmd /c dir" }), builtin, noClock},
+		{"a dialect line that runs cmd without a body", "line: DL-36: a line of set dialect", edit("DL-36", func(l *corpusLine) { l.Cmd = "cmd dir" }), builtin, noClock},
 		{"a variant outside set table", "line: CLS-17: variant", edit("CLS-17", func(l *corpusLine) { l.Variant = "wrapper" }), builtin, noClock},
 	} {
 		has := func(problems []string) bool {
