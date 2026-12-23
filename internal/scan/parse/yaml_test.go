@@ -158,6 +158,33 @@ func TestYAMLMergeSequence(t *testing.T) {
 	}
 }
 
+// TestYAMLMergeKeyForms: a key is the merge key when its node has the merge
+// tag, also when it is quoted and tagged or reached through an alias; a string
+// << is an ordinary key.
+func TestYAMLMergeKeyForms(t *testing.T) {
+	t.Parallel()
+	const base = "base: &b {x: 1}\n"
+	cases := []struct {
+		name, src string
+		want      []string
+	}{
+		{"plain", base + "c:\n  <<: *b\n  z: 2\n", []string{"x", "z"}},
+		{"tagged and quoted", base + "c:\n  !!merge \"<<\": *b\n  z: 2\n", []string{"x", "z"}},
+		{"alias of a merge key", base + "k: &m <<\nc:\n  *m : *b\n  z: 2\n", []string{"x", "z"}},
+		{"quoted", base + "c:\n  \"<<\": *b\n  z: 2\n", []string{"<<", "z"}},
+		{"alias of a string", base + "k: &m \"<<\"\nc:\n  *m : *b\n  z: 2\n", []string{"<<", "z"}},
+	}
+	for _, c := range cases {
+		doc, diags := parseYAMLOK(t, c.src)
+		if len(diags) != 0 {
+			t.Errorf("%s: diagnostics = %+v, want none", c.name, diags)
+		}
+		if got := memberNames(lookupYAML(t, doc, "/c")); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: keys = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
 func TestYAMLMultiDocument(t *testing.T) {
 	t.Parallel()
 	doc, diags := parseYAMLOK(t, "a: 1\n---\nb: 2\n")
@@ -187,6 +214,36 @@ func TestYAMLDuplicateKeyLastWins(t *testing.T) {
 	}
 	if len(diags) != 1 || diags[0].Code != CodeDuplicateKey || diags[0].Line != 2 || diags[0].Key != "/a" {
 		t.Errorf("diagnostics = %+v, want one duplicate_key at line 2 key /a", diags)
+	}
+}
+
+// TestYAMLDuplicateKeyNamesBothPositions: the message carries the position of
+// the first key and of the repeated one, as for JSON; a key written as an
+// alias counts where the alias is written.
+func TestYAMLDuplicateKeyNamesBothPositions(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, src string
+		want      []string
+	}{
+		{"twice", "a: 1\nb: 2\na: 3\n", []string{"first at line 1 column 1, again at line 3 column 1;"}},
+		{"three times", "m:\n  a: 1\n  a: 2\n  a: 3\n", []string{
+			"first at line 2 column 3, again at line 3 column 3;",
+			"first at line 2 column 3, again at line 4 column 3;",
+		}},
+		{"alias key", "x: &k a\nm:\n  *k : 1\n  a: 2\n", []string{"first at line 3 column 3, again at line 4 column 3;"}},
+	}
+	for _, c := range cases {
+		_, diags := parseYAMLOK(t, c.src)
+		if len(diags) != len(c.want) {
+			t.Errorf("%s: diagnostics = %+v, want %d", c.name, diags, len(c.want))
+			continue
+		}
+		for i, d := range diags {
+			if d.Code != CodeDuplicateKey || !strings.Contains(d.Message, c.want[i]) {
+				t.Errorf("%s: diagnostic %d = %s %q, want duplicate_key with %q", c.name, i, d.Code, d.Message, c.want[i])
+			}
+		}
 	}
 }
 
@@ -253,6 +310,29 @@ func TestYAMLEmptyAndBOM(t *testing.T) {
 	doc, _ = parseYAMLOK(t, "\xEF\xBB\xBFk: é\n")
 	if v := lookupYAML(t, doc, "/k"); v.Pos != (YAMLPos{Line: 1, Column: 4}) {
 		t.Errorf("/k at %+v, want 1:4 after the BOM is removed", v.Pos)
+	}
+}
+
+// TestYAMLWithoutDocumentIsNotAssessed: a file without a document has no root
+// and no diagnostic of its own, so the workflow model must turn it into a
+// parse_error and an Unparsed record, never into a workflow without findings.
+func TestYAMLWithoutDocumentIsNotAssessed(t *testing.T) {
+	t.Parallel()
+	u := UnitInput{ID: "local/acme"}
+	for _, src := range []string{"", "\n\n", "# only a comment\n", "\xEF\xBB\xBF"} {
+		doc, diags := parseYAMLOK(t, src)
+		if doc.Root != nil || len(diags) != 0 {
+			t.Errorf("YAML(%q) = root %+v, %+v; want no root and no diagnostics", src, doc.Root, diags)
+		}
+		f := FileInput{Path: ".github/workflows/w.yml", Data: []byte(src)}
+		for name, p := range map[string]Produced{
+			"ModelWorkflow":      ModelWorkflow(context.Background(), u, f, GHAConfig{}),
+			"ModelWorkflowSteps": ModelWorkflowSteps(context.Background(), u, f, StepInput{}),
+		} {
+			if len(p.Nodes) != 0 || len(p.Unparsed) != 1 || len(p.Diagnostics) != 1 || p.Diagnostics[0].Code != CodeParseError {
+				t.Errorf("%s(%q) = %+v; want no node, one Unparsed record and one parse_error", name, src, p)
+			}
+		}
 	}
 }
 
