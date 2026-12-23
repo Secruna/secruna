@@ -89,8 +89,20 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	if keysets.TestKeys {
 		fault = in.env("SECRUNA_TEST_FAULT")
 	}
+	// Events that never answer and always exit 0 (§4 rule 1).
+	silent := postEvent(inv.Client, inv.Event) || inv.Event == "SessionStart" || inv.Event == "ConfigChange"
+	// recordFailure records a failure that observe lets through in an unattended session (§9.1).
+	// Until the action is known the event schema has no decision to write: guard.error names it.
 	var recordFailure func(FailureKind)
-	spawn := "" // "hook" or "session_start" once the event is known and is not a self-test (§2.6)
+	if !silent {
+		recordFailure = func(kind FailureKind) {
+			if known.observedUnattended() {
+				recordSilentFailure(ctx, inv.Home, in, kind)
+			}
+		}
+	}
+	var recordUndecided func() // a post event with a known call: its outcome when no rule can be named
+	spawn := ""                // "hook" or "session_start" once the event is known and is not a self-test (§2.6)
 	defer func() {
 		if recover() != nil {
 			out = failure(FailureEvaluatorPanic)
@@ -107,11 +119,14 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 				recordFailure(out.kind)
 			}
 		}
-		if postEvent(inv.Client, inv.Event) || inv.Event == "SessionStart" || inv.Event == "ConfigChange" {
-			// These events never answer and always exit 0 (§4 rule 1). A failure is
-			// recorded instead (log_not_writable is already counted where it occurs).
+		if silent {
+			// A failure is recorded instead of answered (log_not_writable is already counted
+			// where it occurs); the tool ran, so its outcome is recorded too.
 			if out.kind != "" && out.kind != FailureLogNotWritable {
 				recordSilentFailure(ctx, inv.Home, in, out.kind)
+				if recordUndecided != nil {
+					recordUndecided()
+				}
 			}
 			out.kind, out.stdout, out.stderr, out.code = "", "", "", 0
 		}
@@ -129,8 +144,11 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		return failure(FailureInputInvalid)
 	}
 	st := selftestOf(ctx, inv.Home, raw, now()) // guard doctor (§13.2 checks 6, 7)
-	if st != nil && st.fault {
-		fault = string(FailureEvaluatorPanic)
+	if st != nil {
+		recordFailure = nil // a self-test writes nothing to the log
+		if st.fault {
+			fault = string(FailureEvaluatorPanic)
+		}
 	}
 	p, err := decodePayload(ctx, inv, raw)
 	steps.mark(3)
@@ -285,6 +303,48 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	if a.CWD != "" || a.Repo.Root != "" {
 		call.PathsAbs = &schema.PathsAbs{CWD: a.CWD, RepoRoot: a.Repo.Root}
 	}
+	// The record of a failure that observe answered in an unattended session (§9.1, observe
+	// wins). The watchdog runs it after its answer with its own context (deadline_exceeded).
+	policyHash := "" // of the loaded policy; written before the watchdog can see the recorder
+	recordObserved := failureRecorder(func(ctx context.Context, kind FailureKind) {
+		if !known.observedUnattended() {
+			return
+		}
+		hash := policyHash
+		if hash == "" { // no policy loaded: only the built-in layer is in force
+			hash, _ = policy.Hash(engine(), nil) // "" on failure, which NewDecision refuses
+		}
+		d := schema.Decision{
+			Decision: "blocked", Mode: "observe", RuleID: internalErrorRuleID, Reason: internalErrorReason,
+			PolicyHash: hash, SessionMode: string(session.Mode), ActionFingerprint: a.Fingerprint,
+			Would: &schema.Would{Decision: "blocked", RuleID: internalErrorRuleID, Reason: internalErrorReason},
+		}
+		rec, err := event.NewDecision(envelope(), call, d, event.Resolved{Resolution: string(ResolutionInternalError), Failure: &schema.Failure{Kind: string(kind)}})
+		if err == nil {
+			err = appendRecord(ctx, rec)
+		}
+		if err != nil {
+			// The record budget of the watchdog may have cancelled ctx: the drop is counted all the same.
+			countLogFailure(context.WithoutCancel(ctx), inv.Home, stamp)
+		}
+	})
+	recordOutcome := func(ruleID, decisionEventID string) answer {
+		out := postOutcome(ctx, appendRecord, envelope(), call, event.Outcome{Outcome: p.result, ToolDurationMS: &p.durationMS, DecisionEventID: decisionEventID, ActionFingerprint: a.Fingerprint, RuleID: ruleID})
+		if out.kind != "" {
+			countLogFailure(ctx, inv.Home, stamp)
+		}
+		return out
+	}
+	if p.handling == handleEvaluate && st == nil {
+		recordFailure = func(kind FailureKind) { recordObserved(ctx, kind) }
+	}
+	if p.handling == handleLog {
+		// The outcome names the rule of the call's own decision record, whatever the policy says now.
+		if ruleID, eventID := decidedBy(ctx, inv.Home, p, a); ruleID != "" {
+			return recordOutcome(ruleID, eventID)
+		}
+		recordUndecided = func() { _ = recordOutcome(internalErrorRuleID, "") }
+	}
 	// The built-in layer and the protected set of guard-runtime §10.1-§10.2 (FR-3.18), from
 	// the resolved Guard home and applied.json: a host without them fails closed.
 	host, err := selfprotect.DeviceHost(runtime.GOOS, account.HomeDir, inv.Home, in.env)
@@ -328,6 +388,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	if err != nil {
 		return failure(FailurePolicyInvalid)
 	}
+	policyHash = loaded.Policy.PolicyHash
 	if loaded.Policy.TopLayer == "" { // the built-in layer only: no policy although installed
 		if rec, err := event.NewError(envelope(), schema.EventError{Code: "policy.missing"}); err == nil {
 			_ = appendRecord(ctx, rec)
@@ -340,28 +401,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		return failure(FailurePolicyInvalid)
 	}
 	known.set(func(f *failures) { f.policy = loaded.Policy })
-	// The record of a failure that observe answered in an unattended session (§9.1, observe
-	// wins). The watchdog runs it after its answer with its own context (deadline_exceeded).
-	recordObserved := failureRecorder(func(ctx context.Context, kind FailureKind) {
-		snapshot := known.snapshot.Load()
-		if snapshot == nil || !snapshot.rule.observe || snapshot.rule.interactive {
-			return
-		}
-		d := schema.Decision{
-			Decision: "blocked", Mode: "observe", RuleID: "builtin/internal-error", Reason: "Internal error.",
-			PolicyHash: loaded.Policy.PolicyHash, SessionMode: string(session.Mode), ActionFingerprint: a.Fingerprint,
-			Would: &schema.Would{Decision: "blocked", RuleID: "builtin/internal-error", Reason: "Internal error."},
-		}
-		rec, err := event.NewDecision(envelope(), call, d, event.Resolved{Resolution: string(ResolutionInternalError), Failure: &schema.Failure{Kind: string(kind)}})
-		if err == nil {
-			err = appendRecord(ctx, rec)
-		}
-		if err != nil {
-			countLogFailure(ctx, inv.Home, stamp)
-		}
-	})
 	if p.handling == handleEvaluate {
-		recordFailure = func(kind FailureKind) { recordObserved(ctx, kind) }
 		known.recorder.Store(&deadlineRecorder{record: recordObserved, gate: gate})
 	}
 
@@ -391,14 +431,9 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	subject.Now = stamp
 	steps.mark(7)
 	if p.handling == handleLog {
-		// The outcome names the rule the policy applies to the call (NFR-0.11): the same
-		// evaluation as the permission event's, without its resolution or answer.
-		d := loaded.Policy.Evaluate(subject)
-		out := postOutcome(ctx, appendRecord, envelope(), call, a.Fingerprint, d.RuleID, p.result, p.durationMS)
-		if out.kind != "" {
-			countLogFailure(ctx, inv.Home, stamp)
-		}
-		return out
+		// No decision record: the outcome names the rule the policy applies to the call
+		// (NFR-0.11), by the permission event's evaluation without its resolution or answer.
+		return recordOutcome(loaded.Policy.Evaluate(subject).RuleID, "")
 	}
 	evaluate := func() schema.Decision {
 		switch fault { // test builds only
@@ -454,7 +489,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		return known.logNotWritable(ctx, stamp, renderResult(inv.Client, inv.Event, res))
 	}
 	if key != "" {
-		_ = saveDedup(ctx, inv.Home, key, dedupRecord{CreatedAt: stamp, Result: res, RuleID: d.RuleID, EventID: rec.ID}, fslock.Options{}) // absent on failure
+		_ = saveDedup(ctx, inv.Home, key, dedupRecord{CreatedAt: stamp, Result: res, RuleID: d.RuleID, EventID: rec.ID, Fingerprint: a.Fingerprint}, fslock.Options{}) // absent on failure
 	}
 	steps.mark(10)
 	out = renderResult(inv.Client, inv.Event, res)

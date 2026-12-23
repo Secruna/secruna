@@ -44,6 +44,7 @@ type decoded struct {
 	durationMS                  int64
 	action                      func(action.Env) (action.Action, error)
 	cursor                      *cursor.Payload // set: the first-event rule of §4.2 applies
+	cursorPost                  *cursor.Payload // set: a post-execution event of Cursor
 	cursorSession               *CursorSession  // set: the sessionStart record to write
 	resolveClient, resolveEvent string
 }
@@ -130,7 +131,7 @@ func decodeCursor(event string, raw []byte, native bool) (decoded, error) {
 			d.cursor = &p
 		}
 	case cursor.LogOutcome:
-		d.handling, d.result, d.durationMS = handleLog, p.Result, p.DurationMS
+		d.handling, d.result, d.durationMS, d.cursorPost = handleLog, p.Result, p.DurationMS, &p
 	case cursor.SessionRecord:
 		d.handling = handleSession
 		d.cursorSession = &CursorSession{ConversationID: p.ConversationID, IsBackgroundAgent: p.IsBackgroundAgent, ComposerMode: p.ComposerMode}
@@ -182,6 +183,7 @@ type cursorRecord struct {
 	cursor.Record
 	CreatedAt time.Time `json:"created_at"`
 	Message   string    `json:"message,omitempty"`
+	EventID   string    `json:"event_id,omitempty"` // of the guard.decision record, for decidedBy; absent in older records
 }
 
 func cursorRecordPath(home, key string) string {
@@ -240,13 +242,16 @@ func cursorFirstEvent(ctx context.Context, inv Invocation, p cursor.Payload, a a
 	call.Replay = func(cursor.Record) string { return found.Message }
 	turn := cursor.Run(call)
 	out := answer{stdout: string(turn.Output.Stdout), stderr: string(turn.Output.Stderr), code: turn.Output.ExitCode}
+	eventID := ""
 	if turn.Log {
-		if _, err := s.log(d, res); err != nil {
+		rec, err := s.log(d, res)
+		if err != nil {
 			return s.known.logNotWritable(ctx, stamp, out)
 		}
+		eventID = rec.ID
 	}
 	if turn.Save != nil && key != "" {
-		_ = writeState(ctx, cursorRecordPath(inv.Home, key), cursorRecord{Record: *turn.Save, CreatedAt: stamp, Message: res.Message}) // absent on failure
+		_ = writeState(ctx, cursorRecordPath(inv.Home, key), cursorRecord{Record: *turn.Save, CreatedAt: stamp, Message: res.Message, EventID: eventID}) // absent on failure
 	}
 	out.after = s.after
 	return out
@@ -271,6 +276,43 @@ func loadCursorRecord(ctx context.Context, home, key string, now time.Time) (*cu
 		return nil, nil
 	}
 	return &rec, nil
+}
+
+// decidedBy returns the rule and the event id of the guard.decision record of the call that a
+// post-execution event reports, or "" when no usable record names them. It reads the duplicate
+// record of the permission event (Claude Code, Codex), which must carry the fingerprint of the
+// executed action, or the first-event record under the key Kc (Cursor). Their ten seconds bound
+// the replay of an answer, not this look-up: a tool may run longer, and maintenance prunes the
+// records after an hour.
+func decidedBy(ctx context.Context, home string, p decoded, a action.Action) (ruleID, eventID string) {
+	const maxRuleID = 160 // secruna.event/v1, member rule_id
+	if p.cursorPost != nil {
+		key := cursor.CallKey(*p.cursorPost, a)
+		// Of the read tools only Read shares its key with a permission event; a Grep of the same
+		// path is another call.
+		if key == "" || a.Kind == "file_read" && p.cursorPost.ToolName != "Read" {
+			return "", ""
+		}
+		var rec cursorRecord
+		if present, err := readState(ctx, cursorRecordPath(home, key), &rec); err != nil || !present || !storable(rec.Record) {
+			return "", ""
+		}
+		ruleID, eventID = rec.RuleID, rec.EventID
+	} else {
+		key := dedupKey(p.resolveClient, p.toolUseID, claudecode.EventPreToolUse, "", "") // Codex names its event the same
+		if key == "" {
+			return "", ""
+		}
+		var rec dedupRecord
+		if present, err := readState(ctx, filepath.Join(home, "state", "dedup", key), &rec); err != nil || !present || rec.Fingerprint != a.Fingerprint {
+			return "", ""
+		}
+		ruleID, eventID = rec.RuleID, rec.EventID
+	}
+	if ruleID == "" || len(ruleID) > maxRuleID || !validDecisionID(eventID) {
+		return "", ""
+	}
+	return ruleID, eventID
 }
 
 // storable reports whether cursor.Run can have stored rec as a decision: it names its rule and

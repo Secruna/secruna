@@ -276,40 +276,51 @@ func TestPipelineDuplicateAndGolden(t *testing.T) {
 }
 
 // Two duplicate registrations fired at the same time give one record and two
-// identical answers: the per-key lock serialises them.
+// identical answers: the per-key lock serialises them. On a loaded machine a process can reach
+// its real 2,000 ms deadline, or the duplicate its lock budget, and then fails closed by
+// design. Only an attempt with exactly that answer is repeated, in a fresh home.
 func TestPipelineConcurrentDuplicate(t *testing.T) {
-	bin, home := pipelineBinary(t, ""), pipelineHome(t)
+	bin := pipelineBinary(t, "")
 	raw := nativePipelinePayload(t, []byte(`{"session_id":"acme","cwd":"/tmp","tool_name":"Bash","tool_input":{"command":"git push origin main"},"tool_use_id":"call-concurrent"}`))
 	type result struct {
 		Stdout, Stderr string
 		Code           int
 		Err            error
 	}
-	results := make(chan result, 2)
-	for range 2 {
-		cmd := exec.CommandContext(t.Context(), bin, "guard", "hook", "--client", "claude-code", "--event", "PreToolUse", "--home", home)
-		cmd.Env = append(cmd.Environ(), "SECRUNA_HOME="+home, "SECRUNA_UNATTENDED=1")
-		cmd.Stdin = bytes.NewReader(raw)
-		go func() {
-			var stdout, stderr bytes.Buffer
-			cmd.Stdout, cmd.Stderr = &stdout, &stderr
-			err := cmd.Run()
-			if cmd.ProcessState != nil {
-				err = nil
-			}
-			results <- result{stdout.String(), stderr.String(), cmd.ProcessState.ExitCode(), err}
-		}()
+	overloaded := result{Stderr: deadlineMessage(), Code: exitFailClosed}
+	for range 5 {
+		home := pipelineHome(t)
+		results := make(chan result, 2)
+		for range 2 {
+			cmd := exec.CommandContext(t.Context(), bin, "guard", "hook", "--client", "claude-code", "--event", "PreToolUse", "--home", home)
+			cmd.Env = append(cmd.Environ(), "SECRUNA_HOME="+home, "SECRUNA_UNATTENDED=1")
+			cmd.Stdin = bytes.NewReader(raw)
+			go func() {
+				var stdout, stderr bytes.Buffer
+				cmd.Stdout, cmd.Stderr = &stdout, &stderr
+				err := cmd.Run()
+				if cmd.ProcessState != nil {
+					err = nil
+				}
+				results <- result{stdout.String(), stderr.String(), cmd.ProcessState.ExitCode(), err}
+			}()
+		}
+		first, second := <-results, <-results
+		if first.Err != nil || second.Err != nil {
+			t.Fatal(first.Err, second.Err)
+		}
+		if first == overloaded || second == overloaded {
+			continue
+		}
+		if diff := cmp.Diff(first, second); diff != "" {
+			t.Fatalf("answers differ (-first +second): %s", diff)
+		}
+		if recs := pipelineRecords(t, home); len(recs) != 1 || recs[0]["type"] != "guard.decision" {
+			t.Fatalf("got %d records for two simultaneous deliveries: %v", len(recs), recs)
+		}
+		return
 	}
-	first, second := <-results, <-results
-	if first.Err != nil || second.Err != nil {
-		t.Fatal(first.Err, second.Err)
-	}
-	if diff := cmp.Diff(first, second); diff != "" {
-		t.Fatalf("answers differ (-first +second): %s", diff)
-	}
-	if recs := pipelineRecords(t, home); len(recs) != 1 || recs[0]["type"] != "guard.decision" {
-		t.Fatalf("got %d records for two simultaneous deliveries: %v", len(recs), recs)
-	}
+	t.Fatal("in every attempt a delivery failed closed: no pair was answered within the deadline and the lock budget")
 }
 
 // A duplicate delivery that took its stamp before the first delivery wrote its record, and

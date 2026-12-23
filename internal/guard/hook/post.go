@@ -20,10 +20,10 @@ import (
 	"github.com/secruna/secruna/pkg/secrets"
 )
 
-// postOutcome appends the guard.outcome of a post-execution event; ruleID is the rule the policy
-// applies to the call (NFR-0.11), never empty.
-func postOutcome(ctx context.Context, appendRecord func(context.Context, event.Record) error, env event.Envelope, call event.Call, fingerprint, ruleID, result string, durationMS int64) answer {
-	rec, err := event.NewOutcome(env, call, event.Outcome{Outcome: result, ToolDurationMS: &durationMS, ActionFingerprint: fingerprint, RuleID: ruleID})
+// postOutcome appends the guard.outcome of a post-execution event; o always names a rule
+// (NFR-0.11).
+func postOutcome(ctx context.Context, appendRecord func(context.Context, event.Record) error, env event.Envelope, call event.Call, o event.Outcome) answer {
+	rec, err := event.NewOutcome(env, call, o)
 	if err == nil {
 		err = appendRecord(ctx, rec)
 	}

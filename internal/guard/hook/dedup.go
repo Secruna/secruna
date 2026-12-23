@@ -17,10 +17,11 @@ import (
 
 // The result, not rendered bytes, permits each native event to render its own answer.
 type dedupRecord struct {
-	CreatedAt time.Time `json:"created_at"`
-	Result    Result    `json:"result"`
-	RuleID    string    `json:"rule_id"`
-	EventID   string    `json:"event_id"`
+	CreatedAt   time.Time `json:"created_at"`
+	Result      Result    `json:"result"`
+	RuleID      string    `json:"rule_id"`
+	EventID     string    `json:"event_id"`
+	Fingerprint string    `json:"action_fingerprint,omitempty"` // for decidedBy; absent in older records
 }
 
 func dedupKey(client, toolID, event, generation, input string) string {
