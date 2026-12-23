@@ -42,8 +42,10 @@ references:
 match:
   # Differs from the worked example (scan-engine.md §4.2) only here: the MCP producer emits command_base, args,
   # url_host and url, not url_parts and package.name, and a field that is absent is not assessed. by_package
-  # finds the image or binary name among the launch arguments (docker or podman run); header names are matched
-  # without regard to case.
+  # finds the image or binary name among the launch arguments (docker or podman run). A switch counts only with
+  # a true value (Go's strconv.ParseBool: 1, t, T, TRUE, true, True; a bare flag is true). A flag counts only
+  # after the server's image or binary on the command line, so docker's own --read-only does not. Header names
+  # are matched in their usual spellings.
   subject: { kind: mcp_server }
   let:
     by_package:
@@ -56,13 +58,18 @@ match:
         - { path: /url, matches: '^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]+/mcp([/?#]|$)' }
     read_only:
       any_of:
-        - { path: /args, contains: "--read-only" }
-        - { path: /args, contains: "--lockdown-mode" }
-        - { path: /args/*, prefix: ["GITHUB_READ_ONLY=", "GITHUB_LOCKDOWN_MODE="] }
-        - { path: /env/GITHUB_READ_ONLY, exists: true }
-        - { path: /env/GITHUB_LOCKDOWN_MODE, exists: true }
+        - { path: /command_line, matches: '(^|[ /])github-mcp-server([:@][^ ]*)? (.* )?--read-only(=(1|t|T|TRUE|true|True))?( |$)' }
+        - { path: /command_line, matches: '(^|[ /])github-mcp-server([:@][^ ]*)? (.* )?--lockdown-mode(=(1|t|T|TRUE|true|True))?( |$)' }
+        - { path: /args/*, matches: '^(--env=)?GITHUB_READ_ONLY=(1|t|T|TRUE|true|True)$' }
+        - { path: /args/*, matches: '^(--env=)?GITHUB_LOCKDOWN_MODE=(1|t|T|TRUE|true|True)$' }
+        - { path: /env/GITHUB_READ_ONLY, matches: '^(1|t|T|TRUE|true|True)$' }
+        - { path: /env/GITHUB_LOCKDOWN_MODE, matches: '^(1|t|T|TRUE|true|True)$' }
         - { path: /url, matches: '/readonly/?([?#].*)?$' }
-        - { path: /header_keys/*, matches: '(?i)^x-mcp-(readonly|lockdown)$' }
+        - { path: /headers/X-MCP-Readonly, matches: '^(?i:1|t|true)$' }
+        - { path: /headers/x-mcp-readonly, matches: '^(?i:1|t|true)$' }
+        - { path: /headers/X-MCP-ReadOnly, matches: '^(?i:1|t|true)$' }
+        - { path: /headers/X-MCP-Lockdown, matches: '^(?i:1|t|true)$' }
+        - { path: /headers/x-mcp-lockdown, matches: '^(?i:1|t|true)$' }
   where:
     all_of:
       - any_of:
@@ -88,4 +95,6 @@ tests:
   - { case: tp-4-auto-approved, kind: true_positive, description: "mcp__github__* auto-approved: SCN-509 and SCN-506 high and related; other servers do not combine" }
   - { case: tn-1-read-only-flag, kind: true_negative, description: "--read-only (image and binary), --lockdown-mode, GITHUB_READ_ONLY in docker -e, GITHUB_LOCKDOWN_MODE in env, X-MCP-Readonly and X-MCP-Lockdown headers" }
   - { case: tn-2-readonly-url, kind: true_negative, description: "remote URL https://api.githubcopilot.com/mcp/readonly" }
+  - { case: tp-5-switch-off, kind: true_positive, description: "switches set false or 0, and docker's own --read-only before the image" }
   - { case: tn-3-other-server, kind: true_negative, description: "an unrelated server named github" }
+  - { case: tn-4-switch-on, kind: true_negative, description: "--read-only=true, the flag after the image, GITHUB_READ_ONLY=true, a lower-case header" }
