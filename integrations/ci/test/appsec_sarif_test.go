@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -71,7 +72,7 @@ func appSecFields(data []byte) error {
 			for _, loc := range result.Locations {
 				p := loc.PhysicalLocation
 				u, err := url.Parse(p.ArtifactLocation.URI)
-				if err != nil || u.IsAbs() || u.Host != "" || u.Path == "" || strings.HasPrefix(u.Path, "/") || strings.Contains(u.Path, "\\") {
+				if err != nil || u.IsAbs() || u.Host != "" || u.Path == "" || strings.HasPrefix(u.Path, "/") || strings.Contains(u.Path, "\\") || slices.Contains(strings.Split(u.Path, "/"), "..") {
 					problems = append(problems, fmt.Errorf("artifact URI is not relative"))
 				}
 				if p.Region == nil || p.Region.StartLine < 1 {
@@ -155,7 +156,7 @@ func TestAppSecSARIF(t *testing.T) {
 		}
 		t.Logf("fresh corpus: %d findings checked; rejected only for %s", len(scan.Findings), want)
 	})
-	for _, field := range []string{"startLine", "ruleId", "uri", "name", "message", "locations", "runs"} {
+	for _, field := range []string{"startLine", "ruleId", "uri", "parent", "encoded parent", "nested parent", "name", "message", "locations", "runs"} {
 		t.Run("reject "+field, func(t *testing.T) {
 			var log sarif.Log
 			if err := json.Unmarshal(example, &log); err != nil {
@@ -169,6 +170,12 @@ func TestAppSecSARIF(t *testing.T) {
 				r.RuleID = "SCN-999"
 			case "uri":
 				r.Locations[0].PhysicalLocation.ArtifactLocation.URI = "file:///repo/config.json"
+			case "parent":
+				r.Locations[0].PhysicalLocation.ArtifactLocation.URI = "../config.json"
+			case "encoded parent":
+				r.Locations[0].PhysicalLocation.ArtifactLocation.URI = "%2e%2e/config.json"
+			case "nested parent":
+				r.Locations[0].PhysicalLocation.ArtifactLocation.URI = "dir/../../config.json"
 			case "name":
 				log.Runs[0].Tool.Driver.Name = ""
 			case "message":
@@ -283,6 +290,9 @@ func TestAppSecSARIFRecipes(t *testing.T) {
 							t.Fatal("expected one upload step")
 						}
 						script, _ = at(steps[0], "run").(string)
+						if product == "cortex-cloud" && at(steps[0], "env", "BRANCH") != "${{ github.head_ref || github.ref_name }}" {
+							t.Error("branch must follow the scanned pull request or branch")
+						}
 						for _, key := range credentials {
 							if at(steps[0], "env", key) != "${{ secrets."+key+" }}" {
 								t.Fatal("credential must come from GitHub secrets")
@@ -301,14 +311,21 @@ func TestAppSecSARIFRecipes(t *testing.T) {
 					for j, key := range credentials {
 						bindings[j] = "string(credentialsId: '" + strings.ToLower(strings.ReplaceAll(key, "_", "-")) + "', variable: '" + key + "')"
 					}
-					prefix := "stage('Upload SARIF') {\n  steps {\n    withCredentials([" + strings.Join(bindings, ", ") + "]) {\n      sh '''\n"
+					prefix := "stage('Upload SARIF') {\n  steps {\n    withCredentials([" + strings.Join(bindings, ", ") + "]) {\n      sh '''"
 					suffix := "'''\n    }\n  }\n}\n"
 					if block[1] != "groovy" || !strings.HasPrefix(block[2], prefix) || !strings.HasSuffix(block[2], suffix) {
 						t.Fatal("invalid supported Groovy stage or credential binding")
 					}
 					script = strings.TrimSuffix(strings.TrimPrefix(block[2], prefix), suffix)
 				}
-				appSecUpload(t, product, script)
+				// Without escapes or embedded delimiters, this literal reaches sh unchanged.
+				if i == 2 && (strings.ContainsAny(script, "\\\r") || strings.Contains(script, "'''")) {
+					t.Error("Groovy shell text must contain no backslash escapes or carriage returns")
+				}
+				if !strings.HasPrefix(strings.TrimPrefix(script, "\n"), "set +x\n") {
+					t.Error("disable tracing before expanding credentials")
+				}
+				appSecUpload(t, product, script, i)
 				if !bytes.Equal(data, appSecRead(t, "secruna-reports/scan.sarif")) {
 					t.Fatal("upload changed the scan report")
 				}
@@ -318,27 +335,66 @@ func TestAppSecSARIFRecipes(t *testing.T) {
 	}
 }
 
-func appSecUpload(t *testing.T, product, script string) {
+func appSecUpload(t *testing.T, product, script string, system int) {
 	t.Helper()
-	want := []string{"--fail", "--silent", "--show-error", "--proto", "=https", "--tlsv1.2", "--max-time", "120", "--request", "POST", "--output", "/dev/null", "--write-out", "%{http_code}"}
-	env := []string{"API_URL=https://example.com/collector", "REPOSITORY_ID=acme/repo", "BRANCH=feature/a b", "CORTEX_TOKEN_ID={{secret:id:1}}", "CORTEX_TOKEN={{secret:token:1}}", "PRISMA_TOKEN={{secret:token:2}}"}
-	if product == "cortex-cloud" {
-		want = append(want, "--header", "x-crtx-auth-id: {{secret:id:1}}", "--header", "Authorization: {{secret:token:1}}", "--header", "Content-Type: application/json", "--data-binary", "@secruna-reports/scan.sarif", "--url-query", "repository_id=acme/repo", "--url-query", "branch=feature/a b", "--url", "https://example.com/collector")
-	} else {
-		want = append(want, "--header", "x-redlock-auth: {{secret:token:2}}", "--form", "file=@secruna-reports/scan.sarif", "--form-string", "repositoryId=acme/repo", "--form-string", "fileName=scan.sarif", "--url", "https://example.com/collector/code/api/v2/uploads/uploadSarifFile")
+	// Windows has no /bin/sh; its CI image provides sh on PATH.
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatalf("the snippets need a POSIX shell: %v", err)
 	}
-	for _, status := range []string{"200", "204", "302", "400", "500", "000"} {
-		dir := t.TempDir()
-		appSecWrite(t, filepath.Join(dir, "curl"), "#!/bin/sh\n[ -s secruna-reports/scan.sarif ] || exit 26\nprintf '%s\\n' \"$@\" >> \"$CAPTURE\"\nprintf '%s' \"$STATUS\"\ncase $STATUS in 400|500) exit 22;; 000) exit 7;; esac\n", 0o700)
-		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-eu", "-c", script)
-		cmd.Env = append(append([]string{}, env...), "PATH="+dir, "CAPTURE="+dir+"/args", "STATUS="+status)
-		out, err := cmd.CombinedOutput()
-		if (err == nil) != strings.HasPrefix(status, "2") || len(out) != 0 {
-			t.Fatalf("upload status %s: unexpected exit or output", status)
+	want := []string{"--fail", "--silent", "--show-error", "--proto", "=https", "--tlsv1.2", "--max-time", "120", "--request", "POST", "--output", "/dev/null", "--write-out", "%{http_code}"}
+	env := []string{"API_URL=https://example.com/collector", "REPOSITORY_ID=acme/repo", "CORTEX_TOKEN_ID={{secret:id:1}}", "CORTEX_TOKEN={{secret:token:1}}", "PRISMA_TOKEN={{secret:token:2}}"}
+	headers := "x-redlock-auth: {{secret:token:2}}\n"
+	if product == "cortex-cloud" {
+		headers = "x-crtx-auth-id: {{secret:id:1}}\nAuthorization: {{secret:token:1}}\n"
+		want = append(want, "--header", "@-", "--header", "Content-Type: application/json", "--data-binary", "@secruna-reports/scan.sarif", "--url-query", "repository_id=acme/repo", "--url-query", "branch=feature/a b", "--url", "https://example.com/collector")
+	} else {
+		want = append(want, "--header", "@-", "--form", "file=@secruna-reports/scan.sarif", "--form-string", "repositoryId=acme/repo", "--form-string", "fileName=scan.sarif", "--url", "https://example.com/collector/code/api/v2/uploads/uploadSarifFile")
+	}
+	for _, branchKind := range []string{"branch", "pull request", "missing"} {
+		branchEnv := []string{"BRANCH=feature/a b"}
+		if product == "cortex-cloud" {
+			switch system {
+			case 1:
+				branchEnv = []string{"CI_COMMIT_BRANCH=feature/a b"}
+				if branchKind == "pull request" {
+					branchEnv = []string{"CI_MERGE_REQUEST_SOURCE_BRANCH_NAME=feature/a b", "CI_COMMIT_BRANCH=wrong"}
+				}
+			case 2:
+				branchEnv = []string{"BRANCH_NAME=feature/a b"}
+				if branchKind == "pull request" {
+					branchEnv = []string{"CHANGE_BRANCH=feature/a b", "BRANCH_NAME=wrong"}
+				}
+			}
+			if branchKind == "missing" {
+				branchEnv = nil
+			}
 		}
-		got := strings.Split(strings.TrimSuffix(string(appSecRead(t, dir+"/args")), "\n"), "\n")
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("upload arguments differ: got %q; want %q", got, want)
+		for _, status := range []string{"200", "204", "302", "400", "500", "000"} {
+			dir := t.TempDir()
+			appSecWrite(t, filepath.Join(dir, "curl"), "#!/bin/sh\n[ -s secruna-reports/scan.sarif ] || exit 26\nprintf '%s\\n' \"$@\" >> \"$CAPTURE\"\nwhile IFS= read -r line; do printf '%s\\n' \"$line\"; done > \"$HEADERS\"\nprintf '%s' \"$STATUS\"\ncase $STATUS in 400|500) exit 22;; 000) exit 7;; esac\n", 0o700)
+			cmd := exec.CommandContext(t.Context(), shell, "-eux", "-c", script)
+			cmd.Env = append(append(append([]string{}, env...), branchEnv...), "PATH="+dir, "CAPTURE="+dir+"/args", "HEADERS="+dir+"/headers", "STATUS="+status)
+			out, err := cmd.CombinedOutput()
+			if product == "cortex-cloud" && branchKind == "missing" {
+				if err == nil {
+					t.Fatal("missing branch accepted")
+				}
+				if _, statErr := os.Stat(dir + "/args"); !errors.Is(statErr, os.ErrNotExist) {
+					t.Fatal("request made without a branch")
+				}
+				continue
+			}
+			if (err == nil) != strings.HasPrefix(status, "2") || string(out) != "+ set +x\n" {
+				t.Fatalf("upload status %s: unexpected exit or output", status)
+			}
+			if string(appSecRead(t, dir+"/headers")) != headers {
+				t.Fatal("credential headers must arrive on standard input")
+			}
+			got := strings.Split(strings.TrimSuffix(string(appSecRead(t, dir+"/args")), "\n"), "\n")
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("upload arguments differ: got %q; want %q", got, want)
+			}
 		}
 	}
 }
