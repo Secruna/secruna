@@ -159,6 +159,8 @@ func (p *commandProducer) fromFile(f FileInput) {
 	switch {
 	case isSkillScript(f):
 		p.skillScript(f)
+	case isPluginMCPFile(f):
+		p.pluginMCP(f)
 	case f.Settings && f.Client == ClientClaudeCode && (f.Format == "json" || f.Format == "jsonc"):
 		p.claudeHelpers(f)
 	case f.Client == "cursor" && (f.Path == ".cursor/environment.json" || f.Path == ".cursor/worktrees.json"):
