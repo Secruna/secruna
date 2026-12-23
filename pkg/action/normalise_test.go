@@ -927,7 +927,8 @@ func TestNormaliseOnDisk(t *testing.T) {
 }
 
 // FuzzNormalise: no payload makes Normalise panic, and an Action that comes back is within
-// the limits of action-v1.schema.json.
+// the limits of action-v1.schema.json. Decode takes the same payload without a panic, and a
+// document it accepts is valid.
 func FuzzNormalise(f *testing.F) {
 	clients := []string{"claude-code", "cursor", "codex", "other"}
 	index := map[string]uint8{"claude-code": 0, "cursor": 1, "codex": 2}
@@ -940,9 +941,22 @@ func FuzzNormalise(f *testing.F) {
 	f.Add(uint8(1), "beforeMCPExecution", []byte(`{"workspace_roots":["/w"],"tool_name":"t","tool_input":"{\"a\":[[[\"~/x\"]]]}","command":"npx -y s"}`))
 	f.Add(uint8(2), "PreToolUse", []byte(`{"cwd":"/w","tool_name":"apply_patch","tool_input":{"command":"*** Add File: \n*** Move to: ../x"}}`))
 
+	doc, err := Encode(minimal())
+	if err != nil {
+		f.Fatalf("Encode = %v, want nil", err)
+	}
+
+	f.Add(uint8(3), "", doc)
+
 	env := fakeEnv(normVector{})
 
 	f.Fuzz(func(t *testing.T, client uint8, event string, payload []byte) {
+		if decoded, err := Decode(payload); err == nil {
+			if err := Validate(decoded); err != nil {
+				t.Fatalf("Decode returned an invalid Action: %v", err)
+			}
+		}
+
 		a, err := Normalise(clients[int(client)%len(clients)], event, payload, env)
 		if err != nil {
 			if !reflect.DeepEqual(a, Action{}) {

@@ -223,11 +223,20 @@ tests:
   - package: github.com/secruna/secruna/internal/cli
     test: TestScanCoreGate
     requirements: [SEC-4]
+  - package: github.com/secruna/secruna/tools/repo-checks
+    test: TestExportedParsersHaveFuzzTargets
+    requirements: [SEC-4]
+  - package: github.com/secruna/secruna/tools/repo-checks
+    test: TestExportedParsersControl
+    requirements: [SEC-4]
   - package: github.com/secruna/secruna/pkg/policy
     test: TestPatternCaps
     requirements: [SEC-5]
   - package: github.com/secruna/secruna/pkg/policy
     test: TestOverCapValuesAreUnknown
+    requirements: [SEC-5]
+  - package: github.com/secruna/secruna/tools/repo-checks
+    test: TestNoBacktrackingRegexpIsLinked
     requirements: [SEC-5]
   - package: github.com/secruna/secruna/tools/repo-checks/cryptolint
     test: TestLintRejectsNegativeControls
@@ -255,6 +264,9 @@ tests:
     requirements: [SEC-7]
   - package: github.com/secruna/secruna/internal/cli
     test: TestAuditVerifyRefusesFixtureTestKey
+    requirements: [SEC-7]
+  - package: github.com/secruna/secruna/tools/repo-checks
+    test: TestSnapshotScansEveryReleaseBinary
     requirements: [SEC-7]
   - package: github.com/secruna/secruna/pkg/schema
     test: TestUnknownMember
