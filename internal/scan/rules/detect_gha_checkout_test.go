@@ -4,6 +4,7 @@
 package rules_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -43,12 +44,25 @@ func checkoutLists() rules.DataLists {
 // checkoutInput models one workflow file with the GHA step producer.
 func checkoutInput(t *testing.T, workflow string) rules.DetectInput {
 	t.Helper()
+	return checkoutInputFiles(t, workflow, nil)
+}
+
+// checkoutInputFiles is checkoutInput with the local actions and reusable
+// workflows the workflow uses, by path.
+func checkoutInputFiles(t *testing.T, workflow string, files map[string]string) rules.DetectInput {
+	t.Helper()
+	read := func(path string, _ int64) ([]byte, error) {
+		if data, ok := files[path]; ok {
+			return []byte(data), nil
+		}
+		return nil, fs.ErrNotExist
+	}
 	u := parse.UnitInput{ID: "local/acme-app", Kind: "repository", OS: "linux", Mode: "local"}
 	f := parse.FileInput{
 		Path: ".github/workflows/agent.yml", Client: "github-actions", Scope: model.ScopeProject,
 		Format: "yaml", Parsed: true, Size: int64(len(workflow)), Data: []byte(workflow),
 	}
-	p := parse.ModelWorkflowSteps(t.Context(), u, f, parse.StepInput{})
+	p := parse.ModelWorkflowSteps(t.Context(), u, f, parse.StepInput{ReadFile: read})
 	return rules.DetectInput{
 		Rule: rules.RuleRef{ID: "SCN-602", Version: 1}, Unit: u.ID, Nodes: model.NewIndex(p.Nodes...),
 		Params: checkoutParams(), Lists: checkoutLists(),
@@ -166,6 +180,33 @@ jobs:
 			want: []string{wfPath + ":9 job=review agent=anthropics/claude-code-action@v1 kind=actions_checkout path=null refuses=true trigger=pull_request_target ref=${{ github.event.pull_request.head.ref }}"},
 		},
 		{
+			name: "checkout pinned to a commit is not known to refuse forks",
+			workflow: head + `      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567 # v7.0.0
+        with:
+          ref: ${{ github.head_ref }}
+      - uses: anthropics/claude-code-action@v1
+`,
+			want: []string{wfPath + ":9 job=review agent=anthropics/claude-code-action@v1 kind=actions_checkout path=null refuses=false trigger=pull_request_target ref=${{ github.head_ref }}"},
+		},
+		{
+			name: "checkout at a branch is not known to refuse forks",
+			workflow: head + `      - uses: actions/checkout@main
+        with:
+          ref: ${{ github.head_ref }}
+      - uses: anthropics/claude-code-action@v1
+`,
+			want: []string{wfPath + ":9 job=review agent=anthropics/claude-code-action@v1 kind=actions_checkout path=null refuses=false trigger=pull_request_target ref=${{ github.head_ref }}"},
+		},
+		{
+			name: "agent step that checks out the head before a later agent step",
+			workflow: head + `      - run: |
+          claude -p "triage"
+          gh pr checkout 1
+      - uses: anthropics/claude-code-action@v1
+`,
+			want: []string{wfPath + ":9 job=review agent=anthropics/claude-code-action@v1 kind=gh_pr_checkout path=null refuses=false trigger=pull_request_target ref=gh pr checkout 1"},
+		},
+		{
 			name: "checkout v7 with the unsafe flag",
 			workflow: head + `      - uses: actions/checkout@v7.1.0
         with:
@@ -257,6 +298,128 @@ jobs:
 			if len(out.Unassessed) != 0 {
 				t.Errorf("unassessed = %+v, want none", out.Unassessed)
 			}
+		})
+	}
+}
+
+// TestGHACheckoutLocalFiles: the jobs of a local reusable workflow have a
+// workspace each, so a checkout in one does not reach an agent in another;
+// within one of them, and through a local composite action, it does.
+func TestGHACheckoutLocalFiles(t *testing.T) {
+	t.Parallel()
+	const (
+		calls = `on: pull_request_target
+jobs:
+  call:
+    uses: ./.github/workflows/review.yml
+`
+		fetch = `      - run: gh pr checkout 1
+`
+		agent = `      - uses: anthropics/claude-code-action@v1
+`
+	)
+	hit := []string{"/jobs/call/steps/1"}
+	cases := []struct {
+		name, workflow, path, file string
+		want                       []string
+	}{
+		{
+			name: "reusable workflow with both steps in one job", workflow: calls, path: ".github/workflows/review.yml",
+			file: "on: workflow_call\njobs:\n  review:\n    steps:\n" + fetch + agent, want: hit,
+		},
+		{
+			name: "reusable workflow with the steps in two jobs", workflow: calls, path: ".github/workflows/review.yml",
+			file: "on: workflow_call\njobs:\n  fetch:\n    steps:\n" + fetch + "  review:\n    steps:\n" + agent,
+		},
+		{
+			name: "checkout in a local composite action", path: "fetch/action.yml",
+			workflow: "on: pull_request_target\njobs:\n  call:\n    steps:\n      - uses: ./fetch\n" + agent,
+			file:     "runs:\n  using: composite\n  steps:\n" + fetch, want: hit,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			in := checkoutInputFiles(t, tc.workflow, map[string]string{tc.path: tc.file})
+			out := dettest.Run(t, rules.GHAUntrustedCheckout{}, in)
+			var got []string
+			for _, h := range out.Hits {
+				got = append(got, h.Location.Pointer)
+			}
+			if d := cmp.Diff(tc.want, got); d != "" {
+				t.Errorf("hit pointers (-want +got):\n%s", d)
+			}
+			if len(out.Unassessed) != 0 {
+				t.Errorf("unassessed = %+v, want none", out.Unassessed)
+			}
+		})
+	}
+}
+
+// TestGHACheckoutAbsentTriggers: step nodes without workflow_triggers are
+// not "no trigger"; a job with an agent step is not assessed, a job without
+// one has nothing to assess.
+func TestGHACheckoutAbsentTriggers(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		last string
+		want []rules.Unassessed
+	}{
+		"agent step":    {"uses: anthropics/claude-code-action@v1", []rules.Unassessed{{Path: wfPath, Reason: "rule_skipped"}}},
+		"no agent step": {"run: make test", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			in := checkoutInput(t, "on: pull_request_target\njobs:\n  review:\n    steps:\n      - run: gh pr checkout 1\n      - "+tc.last+"\n")
+			nodes, dropped := in.Nodes.Nodes(), 0
+			for i, n := range nodes {
+				if n.Kind != "step" {
+					continue
+				}
+				nodes[i].Fields = slices.DeleteFunc(slices.Clone(n.Fields), func(m model.Member) bool { return m.Key == "workflow_triggers" })
+				dropped += len(n.Fields) - len(nodes[i].Fields)
+			}
+			if dropped != 2 {
+				t.Fatalf("dropped %d workflow_triggers fields, want 2", dropped)
+			}
+			in.Nodes = model.NewIndex(nodes...)
+			out := dettest.Run(t, rules.GHAUntrustedCheckout{}, in)
+			if len(out.Hits) != 0 {
+				t.Errorf("hits = %d, want none", len(out.Hits))
+			}
+			if d := cmp.Diff(tc.want, out.Unassessed, cmpopts.IgnoreFields(rules.Unassessed{}, "Detail")); d != "" {
+				t.Errorf("unassessed (-want +got):\n%s", d)
+			}
+		})
+	}
+}
+
+// TestGHACheckoutMalformedText: incomplete expressions, empty pull numbers
+// and odd paths in the run text, ref, path and working directory are judged
+// without a panic or an error and pass the determinism harness.
+func TestGHACheckoutMalformedText(t *testing.T) {
+	t.Parallel()
+	q := func(s string) string { // a JSON string is a YAML double-quoted scalar
+		b, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	for name, tc := range map[string]struct{ run, ref, path, dir string }{
+		"plain":                 {"gh pr checkout 1", "${{ github.head_ref }}", "pr", "./pr/"},
+		"expressions":           {"git fetch origin pull/${{ github.event.number }}/head:pr\ngit checkout pr", "refs/pull/1/merge", "${{ vars.DIR }}", "$GITHUB_WORKSPACE/.."},
+		"incomplete expression": {"git fetch pull//head && claude -p x", "${{", "../~/a", "${{ github.workspace }}"},
+		"empty":                 {"", "", "", ""},
+		"unclosed quote":        {"gh pr checkout '", "}}${{", "/", "\\"},
+		"control characters":    {"git fetch origin pull/1/head\x00\ngit checkout", "\t", "a\nb", "\u202e"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dettest.Run(t, rules.GHAUntrustedCheckout{}, checkoutInput(t, "on: pull_request_target\njobs:\n  review:\n    steps:\n"+
+				"      - run: "+q(tc.run)+"\n        working-directory: "+q(tc.dir)+"\n"+
+				"      - uses: actions/checkout@v7\n        with: {ref: "+q(tc.ref)+", path: "+q(tc.path)+"}\n"+
+				"      - run: claude -p x\n        working-directory: "+q(tc.dir)+"\n"))
 		})
 	}
 }

@@ -51,7 +51,7 @@ type GHAUntrustedCheckout struct{}
 func (GHAUntrustedCheckout) Name() string { return "gha_untrusted_checkout" }
 
 // Version is the detector version.
-func (GHAUntrustedCheckout) Version() int { return 2 }
+func (GHAUntrustedCheckout) Version() int { return 3 }
 
 // Kinds lists the node kinds the detector reads.
 func (GHAUntrustedCheckout) Kinds() []string { return []string{"step"} }
@@ -132,21 +132,24 @@ type checkoutStep struct {
 }
 
 // Detect runs on one unit: step nodes grouped by (workflow file, job) in
-// model order, each job walked in step order.
+// model order, each job walked in step order. The jobs of a local reusable
+// workflow are steps of the calling job in the model, but each has its own
+// workspace, so they are separate groups.
 func (GHAUntrustedCheckout) Detect(ctx context.Context, in DetectInput) (DetectOutput, error) {
 	p, err := checkoutParamsOf(in.Params, in.Lists)
 	if err != nil {
 		return DetectOutput{}, err
 	}
 	nodes := in.Nodes.Nodes()
-	type jobKey struct{ file, job string }
+	type jobKey struct{ file, job, reusable string }
 	var order []jobKey
 	byJob := map[jobKey][]int{}
 	for i, n := range nodes {
 		if n.Kind != "step" {
 			continue
 		}
-		k := jobKey{n.File, stringAt(n.Root(), "job")}
+		called, _ := n.Root().Get("reusable")
+		k := jobKey{n.File, stringAt(n.Root(), "job"), stringAt(called, "job")}
 		if _, seen := byJob[k]; !seen {
 			order = append(order, k)
 		}
@@ -219,31 +222,31 @@ func checkoutJob(nodes []model.Node, steps []int, p checkoutParams) ([]DetectHit
 			pending = cmp.Or(pending, why)
 			continue
 		}
-		if !isAgent {
-			c, why := checkoutOf(root, p)
+		if isAgent {
+			dir, dirWhy := workingDir(root)
+			best := -1
+			for j, c := range checkouts {
+				if dirWhy == "" && c.dir == dir && (best < 0 || checkouts[best].refuses && !c.refuses) {
+					best = j
+				}
+			}
 			switch {
-			case why != "":
-				pending = cmp.Or(pending, why)
-			case c.kind != "":
-				c.node, c.loc = i, stepLocation(nodes[i])
-				checkouts = append(checkouts, c)
-			}
-			continue
-		}
-		dir, dirWhy := workingDir(root)
-		best := -1
-		for j, c := range checkouts {
-			if dirWhy == "" && c.dir == dir && (best < 0 || checkouts[best].refuses && !c.refuses) {
-				best = j
+			case best >= 0:
+				hits = append(hits, checkoutHit(nodes[i], i, trigger, checkouts[best]))
+			case pending != "":
+				reason = cmp.Or(reason, pending)
+			case dirWhy != "" && len(checkouts) > 0:
+				reason = cmp.Or(reason, dirWhy)
 			}
 		}
+		// An agent step may also check out the head, for later agent steps.
+		c, why := checkoutOf(root, p)
 		switch {
-		case best >= 0:
-			hits = append(hits, checkoutHit(nodes[i], i, trigger, checkouts[best]))
-		case pending != "":
-			reason = cmp.Or(reason, pending)
-		case dirWhy != "" && len(checkouts) > 0:
-			reason = cmp.Or(reason, dirWhy)
+		case why != "":
+			pending = cmp.Or(pending, why)
+		case c.kind != "":
+			c.node, c.loc = i, stepLocation(nodes[i])
+			checkouts = append(checkouts, c)
 		}
 	}
 	if reason != "" {
@@ -276,7 +279,7 @@ func (p checkoutParams) agentStep(root model.Value) (agent bool, reason string) 
 	return true, ""
 }
 
-// checkoutOf judges one non-agent step: a checkout (kind set), no checkout
+// checkoutOf judges one step: a checkout (kind set), no checkout
 // (kind ""), or the reason why the step cannot be judged.
 func checkoutOf(root model.Value, p checkoutParams) (checkoutStep, string) {
 	uses, _ := root.Get("uses")
