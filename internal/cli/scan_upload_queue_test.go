@@ -31,16 +31,7 @@ func TestQueuedScanCarriesOnlyTheProjection(t *testing.T) {
 	fx := materialiseCorpus(t, redactionCorpus, t.TempDir())
 	home := filepath.Join(fx.home, ".secruna")
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))
-	pub, _ := key.Public().(ed25519.PublicKey)
-
-	if err := controlclient.SaveDevice(t.Context(), home, controlclient.Device{
-		Schema: "secruna.device/v1", DeviceID: "dev_01jd3m9x7k2q4w8e6r5t1y0v9z", OrgID: "org_01jcz8p4m2n6q8r0s2t4v6w8x0", OrgName: "acme",
-		User: "Alice", ControlURL: "https://control.example.com", KeyStorage: "file", PublicKey: base64.StdEncoding.EncodeToString(pub),
-		Keyset: conformanceKeySet(t), Label: "acme", SyncTimer: "declined", EnrolledAt: "2026-12-13T09:00:00Z",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	retainConformanceSettings(t, home)
+	enrolFixture(t, home, "https://control.example.com", key)
 
 	t.Setenv("HOME", fx.home)
 	t.Setenv("USERPROFILE", fx.home)
@@ -109,6 +100,22 @@ func TestQueuedScanCarriesOnlyTheProjection(t *testing.T) {
 			t.Errorf("the queued file holds an absolute path of the run")
 		}
 	}
+}
+
+// enrolFixture makes home ($SECRUNA_HOME) the state of a device with key, enrolled in the Control at controlURL,
+// with the retained settings of the conformance vectors.
+func enrolFixture(t *testing.T, home, controlURL string, key ed25519.PrivateKey) {
+	t.Helper()
+	pub, _ := key.Public().(ed25519.PublicKey)
+
+	if err := controlclient.SaveDevice(t.Context(), home, controlclient.Device{
+		Schema: "secruna.device/v1", DeviceID: "dev_01jd3m9x7k2q4w8e6r5t1y0v9z", OrgID: "org_01jcz8p4m2n6q8r0s2t4v6w8x0", OrgName: "acme",
+		User: "Alice", ControlURL: controlURL, KeyStorage: "file", PublicKey: base64.StdEncoding.EncodeToString(pub),
+		Keyset: conformanceKeySet(t), Label: "acme", SyncTimer: "declined", EnrolledAt: "2026-12-13T09:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	retainConformanceSettings(t, home)
 }
 
 // roundTrip is an http.RoundTripper made of a function.
