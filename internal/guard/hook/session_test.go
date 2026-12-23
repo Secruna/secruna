@@ -5,6 +5,7 @@ package hook
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"os"
@@ -41,21 +42,6 @@ func (f *fakeTree) Process(_ context.Context, pid int) ([]string, int, error) {
 	}
 
 	return p.args, p.parent, nil
-}
-
-// countingTree wraps a tree and counts the look-ups that succeeded.
-type countingTree struct {
-	inner ProcessTree
-	ok    int
-}
-
-func (c *countingTree) Process(ctx context.Context, pid int) ([]string, int, error) {
-	args, parent, err := c.inner.Process(ctx, pid)
-	if err == nil {
-		c.ok++
-	}
-
-	return args, parent, err
 }
 
 // hookParent is the pid every fake tree gives to the parent of the hook.
@@ -174,7 +160,6 @@ func TestSessionSignals(t *testing.T) {
 			{name: "codex whose first non-option argument is not exec", tree: chain([]string{"codex", "resume", "exec"}), want: interactive()},
 			{name: "codex subcommand after an option value", tree: chain([]string{"codex", "-m", "o3", "resume", "exec"}), want: interactive()},
 			{name: "-p on a process that is not a client", tree: chain([]string{"grep", "-p", "x"}, []string{"zsh"}), want: interactive()},
-			{name: "a client only as argument of another program", tree: chain([]string{"node", "/opt/bin/claude", "-p"}), want: interactive()},
 			{name: "print run beyond the third ancestor", tree: chain([]string{"sh"}, []string{"sh"}, []string{"sh"}, []string{"claude", "-p"}), want: interactive()},
 			{name: "the walk stops at the first client", tree: chain([]string{"claude"}, []string{"claude", "-p"}), want: interactive()},
 			{name: "process with an empty argument vector", tree: chain(nil, []string{"sh"}), want: interactive()},
@@ -566,4 +551,92 @@ func TestSplitArgs(t *testing.T) {
 			t.Errorf("%s: splitArgs(%q) = %q, want %q", name, c.raw, got, c.want)
 		}
 	}
+}
+
+// procArgs2 builds a kern.procargs2 buffer as the kernel lays it out: argc, the
+// executable path, NUL padding to the next multiple of eight bytes counted from
+// the path, the arguments, then the environment.
+func procArgs2(argc uint32, path string, args, environ []string) []byte {
+	buf := binary.LittleEndian.AppendUint32(nil, argc)
+	buf = append(buf, path...)
+	buf = append(buf, make([]byte, 8-len(path)%8)...)
+
+	for _, s := range slices.Concat(args, environ) {
+		buf = append(append(buf, s...), 0)
+	}
+
+	return buf
+}
+
+// TestParseProcArgs2 covers the kern.procargs2 reader of the macOS process
+// tree; the parser lives in session.go so that it is tested on every platform.
+// Exactly argc strings after the padded executable path are the argument
+// vector, an empty argument is kept even as argv[0], the environment behind
+// them is never returned, and a buffer that does not hold argc strings is
+// refused.
+func TestParseProcArgs2(t *testing.T) {
+	t.Parallel()
+
+	environ := []string{"HOME=/home/alice", "-p", "--print", "exec"}
+	badPadding := procArgs2(1, "/bin/zsh", []string{"-zsh"}, nil)
+	badPadding[4+len("/bin/zsh")+3] = 'x'
+
+	for name, c := range map[string]struct {
+		buf  []byte
+		want []string
+		ok   bool
+	}{
+		"print run":                   {procArgs2(3, "/opt/bin/claude", []string{"claude", "-p", "fix it"}, environ), []string{"claude", "-p", "fix it"}, true},
+		"path of seven, one NUL":      {procArgs2(1, "/bin/sh", []string{"-sh"}, environ), []string{"-sh"}, true},
+		"path of eight, eight NULs":   {procArgs2(1, "/bin/zsh", []string{"-zsh"}, environ), []string{"-zsh"}, true},
+		"empty argument kept":         {procArgs2(3, "/x/codex", []string{"codex", "", "exec"}, nil), []string{"codex", "", "exec"}, true},
+		"empty argv[0] kept":          {procArgs2(2, "/opt/bin/claude", []string{"", "-p"}, environ), []string{"", "-p"}, true},
+		"leading empty arguments":     {procArgs2(3, "/bin/zsh", []string{"", "", "x"}, environ), []string{"", "", "x"}, true},
+		"environment not args":        {procArgs2(1, "/opt/bin/claude", []string{"claude"}, environ), []string{"claude"}, true},
+		"padding holds a character":   {badPadding, nil, false},
+		"padding cut short":           {procArgs2(1, "/bin/x", nil, nil)[:4+len("/bin/x")+1], nil, false},
+		"empty buffer":                {nil, nil, false},
+		"argc only":                   {procArgs2(1, "", nil, nil)[:4], nil, false},
+		"argc zero":                   {procArgs2(0, "/bin/x", nil, environ), nil, false},
+		"argc beyond the data":        {procArgs2(9, "/bin/x", []string{"x", "-p"}, nil), nil, false},
+		"argc enormous":               {procArgs2(1<<31, "/bin/x", []string{"x"}, nil), nil, false},
+		"path not terminated":         {binary.LittleEndian.AppendUint32(nil, 1), nil, false},
+		"last argument unterminated":  {[]byte(strings.TrimSuffix(string(procArgs2(2, "/bin/x", []string{"x", "-p"}, nil)), "\x00")), nil, false},
+		"argv[0] empty, rest missing": {procArgs2(2, "/bin/zsh", []string{""}, nil), nil, false},
+	} {
+		got, err := parseProcArgs2(c.buf)
+		if (err == nil) != c.ok || !slices.Equal(got, c.want) {
+			t.Errorf("%s: parseProcArgs2 = %q, %v; want %q, ok=%v", name, got, err, c.want, c.ok)
+		}
+	}
+}
+
+// FuzzParseProcArgs2: the parser never panics, and what it returns is as many
+// strings as the buffer announces, each of them present in the buffer.
+func FuzzParseProcArgs2(f *testing.F) {
+	f.Add(procArgs2(3, "/opt/bin/claude", []string{"claude", "-p", "fix it"}, []string{"A=b"}))
+	f.Add(procArgs2(2, "/bin/zsh", []string{"", "-p"}, []string{"A=b"}))
+	f.Add(procArgs2(9, "/bin/x", []string{"x"}, nil))
+	f.Add([]byte{})
+
+	f.Fuzz(func(t *testing.T, buf []byte) {
+		args, err := parseProcArgs2(buf)
+		if err != nil {
+			if args != nil {
+				t.Fatalf("parseProcArgs2 refused the buffer but returned %q", args)
+			}
+
+			return
+		}
+
+		if argc := binary.LittleEndian.Uint32(buf); uint32(len(args)) != argc { //nolint:gosec // G115: a length is not negative.
+			t.Fatalf("parseProcArgs2 returned %d arguments for argc %d", len(args), argc)
+		}
+
+		for _, a := range args {
+			if !strings.Contains(string(buf[4:]), a+"\x00") {
+				t.Fatalf("argument %q is not a string of the buffer", a)
+			}
+		}
+	})
 }

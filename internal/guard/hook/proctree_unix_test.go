@@ -78,6 +78,21 @@ func (tree nonClientTree) Process(ctx context.Context, pid int) ([]string, int, 
 	return args, parent, err
 }
 
+// countingTree wraps a tree and counts the look-ups that succeeded.
+type countingTree struct {
+	inner ProcessTree
+	ok    int
+}
+
+func (c *countingTree) Process(ctx context.Context, pid int) ([]string, int, error) {
+	args, parent, err := c.inner.Process(ctx, pid)
+	if err == nil {
+		c.ok++
+	}
+
+	return args, parent, err
+}
+
 // BenchmarkSignal5 measures signal 5 on the real process tree as one hook
 // process pays for it: a new tree, then the walk from the test process over up
 // to three ancestors that finds no client, which is its most expensive case

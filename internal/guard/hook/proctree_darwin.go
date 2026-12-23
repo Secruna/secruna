@@ -4,7 +4,6 @@
 package hook
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -76,39 +75,6 @@ func (t *sysctlTree) Process(_ context.Context, pid int) ([]string, int, error) 
 	}
 
 	return args, parent, nil
-}
-
-// parseProcArgs2 reads the argument vector from a kern.procargs2 buffer:
-// argc, the executable path, NUL padding, then argc NUL-terminated strings.
-func parseProcArgs2(buf []byte) ([]string, error) {
-	const argcSize = 4
-
-	if len(buf) < argcSize {
-		return nil, errors.New("process tree: short argument area")
-	}
-
-	argc := int(binary.LittleEndian.Uint32(buf))
-	rest := buf[argcSize:]
-
-	end := bytes.IndexByte(rest, 0) // the executable path
-	if argc <= 0 || argc > len(rest) || end < 0 {
-		return nil, errors.New("process tree: malformed argument area")
-	}
-
-	rest = bytes.TrimLeft(rest[end:], "\x00")
-	args := make([]string, 0, argc)
-
-	for range argc {
-		end := bytes.IndexByte(rest, 0)
-		if end < 0 {
-			return nil, errors.New("process tree: malformed argument area")
-		}
-
-		args = append(args, string(rest[:end]))
-		rest = rest[end+1:]
-	}
-
-	return args, nil
 }
 
 // sysctl reads the value named by mib into buf and returns its length.

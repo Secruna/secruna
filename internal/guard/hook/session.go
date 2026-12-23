@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/secruna/secruna/pkg/sign/keysets"
@@ -144,7 +146,7 @@ func DetectSession(ctx context.Context, in SessionInputs) Session {
 
 func readUnattended(path string) (Session, bool) {
 	closed := Session{ModeUnattended, SourceClientSessionStart}
-	f, err := os.Open(path) //nolint:gosec // G304: caller supplies only the hashed session marker path.
+	f, err := openRegular(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return Session{}, false
 	}
@@ -165,6 +167,35 @@ func readUnattended(path string) (Session, bool) {
 	default:
 		return closed, true
 	}
+}
+
+// openRegular opens a session record or marker for reading. Anything but a
+// regular file (a FIFO, a device, a symbolic link) is refused, and the open
+// never blocks; an absent file reports fs.ErrNotExist.
+func openRegular(path string) (*os.File, error) {
+	errNotRegular := errors.New("session record: not a regular file")
+
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+
+	if !info.Mode().IsRegular() {
+		return nil, errNotRegular
+	}
+
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // G304: callers pass only paths under the registration home named by a digest.
+	if err != nil {
+		return nil, err
+	}
+
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		_ = f.Close()
+
+		return nil, errNotRegular
+	}
+
+	return f, nil
 }
 
 func detectSessionSignals(ctx context.Context, in SessionInputs) Session {
@@ -317,7 +348,7 @@ func cursorBackgroundAgent(ctx context.Context, home, conversationID string) boo
 		return true
 	}
 
-	f, err := os.Open(cursorSessionPath(home, conversationID))
+	f, err := openRegular(cursorSessionPath(home, conversationID))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false
 	}
@@ -474,6 +505,49 @@ func parseProcStatParent(stat []byte) (int, error) {
 	}
 
 	return parent, nil
+}
+
+// parseProcArgs2 reads the argument vector from a kern.procargs2 buffer:
+// argc, the executable path, NUL padding, then argc NUL-terminated strings.
+// The kernel pads the path to a multiple of the pointer size (eight bytes),
+// so the padding is skipped by length, not by content: an empty argument at
+// the start is kept, and the environment behind the arguments is never read.
+// It is used by the macOS process tree and kept here to be tested on every
+// platform.
+func parseProcArgs2(buf []byte) ([]string, error) {
+	const argcSize, align = 4, 8
+
+	if len(buf) < argcSize {
+		return nil, errors.New("process tree: short argument area")
+	}
+
+	argc := int(binary.LittleEndian.Uint32(buf))
+	rest := buf[argcSize:]
+
+	end := bytes.IndexByte(rest, 0) // the executable path
+	if argc <= 0 || argc > len(rest) || end < 0 {
+		return nil, errors.New("process tree: malformed argument area")
+	}
+
+	start := (end + align) &^ (align - 1)
+	if start > len(rest) || bytes.Count(rest[end:start], []byte{0}) != start-end {
+		return nil, errors.New("process tree: malformed argument area")
+	}
+
+	rest = rest[start:]
+	args := make([]string, 0, argc)
+
+	for range argc {
+		end := bytes.IndexByte(rest, 0)
+		if end < 0 {
+			return nil, errors.New("process tree: malformed argument area")
+		}
+
+		args = append(args, string(rest[:end]))
+		rest = rest[end+1:]
+	}
+
+	return args, nil
 }
 
 // splitArgs splits a NUL-separated argument vector (/proc/<pid>/cmdline). One
