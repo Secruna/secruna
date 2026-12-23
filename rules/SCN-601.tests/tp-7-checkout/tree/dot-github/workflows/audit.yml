@@ -1,0 +1,12 @@
+on: pull_request_target
+jobs:
+  audit:
+    permissions: {contents: write}
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: "${{ github.event.pull_request.head.sha }}"}
+      - uses: anthropics/claude-code-action@v1
+  separate:
+    permissions: {contents: write}
+    steps:
+      - uses: anthropics/claude-code-action@v1

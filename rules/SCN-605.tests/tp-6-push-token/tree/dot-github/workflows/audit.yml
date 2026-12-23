@@ -1,0 +1,21 @@
+on: push
+jobs:
+  empty:
+    permissions: {}
+    steps:
+      - run: codex exec --yolo review
+  oidc:
+    permissions: {contents: read, id-token: write}
+    steps:
+      - run: codex exec --yolo review
+  read:
+    permissions: read-all
+    steps:
+      - run: codex exec --yolo review
+  undeclared:
+    steps:
+      - run: codex exec --yolo review
+  write:
+    permissions: {contents: write}
+    steps:
+      - run: codex exec --yolo review

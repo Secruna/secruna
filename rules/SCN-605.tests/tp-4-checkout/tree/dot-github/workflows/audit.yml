@@ -1,0 +1,12 @@
+on: pull_request_target
+jobs:
+  audit:
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: "${{ github.event.pull_request.head.sha }}"}
+      - run: codex exec --yolo review
+  separate:
+    permissions: {contents: read}
+    steps:
+      - run: codex exec --yolo review

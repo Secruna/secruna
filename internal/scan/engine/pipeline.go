@@ -1092,8 +1092,10 @@ func hasJoin(c *rules.Condition) bool {
 }
 
 // compileRule compiles a rule to its plan. A built-in rule is compiled from
-// its source, which keeps the source order of its let bindings; a rule given
-// only as a struct must have independently bound lets.
+// its source, which keeps the source order of its let bindings. A rule that
+// has no embedded source, or differs from it, is compiled from the struct:
+// its lets are bound in name order, and a reference to a later one is an error
+// (rules.ErrLetRef).
 func compileRule(r *rules.Rule) (*rules.Plan, error) {
 	data, err := json.Marshal(r)
 	if err != nil {
