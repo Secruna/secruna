@@ -22,11 +22,11 @@ import (
 // Check runs d on in three times: twice as given and once with the nodes
 // shuffled and each kind re-sorted by its index (see reshuffled), the hit
 // subjects of that run mapped back to the original positions. Each run gets
-// its own copy of the params and node indexes. It rejects node mutation,
-// even with stable output. It returns an error when the runs do not agree
-// on failing, when the outputs are not byte-identical, or when the hits are
-// not in rules.CompareHits order or the unassessed records not in (path,
-// reason, detail) order. The error names the run, not the output.
+// its own copy of the params, changed paths and node indexes. It rejects a
+// panic, and mutation of any of these copies even with stable output. It
+// returns an error when the runs do not agree on failing, when the outputs
+// are not byte-identical, or when the hits are not in rules.CompareHits order
+// or the unassessed records not in (path, reason, detail) order. The error names the run, not the output.
 func Check(ctx context.Context, d rules.Detector, in rules.DetectInput) error {
 	if in.Nodes == nil {
 		in.Nodes = model.NewIndex()
@@ -49,10 +49,21 @@ func Check(ctx context.Context, d rules.Detector, in rules.DetectInput) error {
 			return err
 		}
 		run.Params = params
-		out, err := d.Detect(ctx, run)
+		run.ConfigChanged = slices.Clone(in.ConfigChanged)
+		wantParams, err := copyParams(in.Params)
+		if err != nil {
+			return err
+		}
+		out, err := detect(ctx, d, run)
+		if errors.Is(err, errPanic) {
+			return fmt.Errorf("dettest: run %d: %w", i+1, err)
+		}
 		if !reflect.DeepEqual(nodes.Nodes(), run.Nodes.Nodes()) ||
 			(user != nil && !reflect.DeepEqual(user.Nodes(), run.UserNodes.Nodes())) {
 			return fmt.Errorf("dettest: run %d: detector mutated node input", i+1)
+		}
+		if !reflect.DeepEqual(wantParams, run.Params) || !slices.Equal(in.ConfigChanged, run.ConfigChanged) {
+			return fmt.Errorf("dettest: run %d: detector mutated its params or changed paths", i+1)
 		}
 		if i == 2 {
 			mapSubjects(out.Hits, nodeOrig, userOrig)
@@ -81,6 +92,19 @@ func Check(ctx context.Context, d rules.Detector, in rules.DetectInput) error {
 	return nil
 }
 
+var errPanic = errors.New("detector panicked")
+
+// detect calls d.Detect; a panic is errPanic, without the panic value, which
+// may hold input content.
+func detect(ctx context.Context, d rules.Detector, in rules.DetectInput) (out rules.DetectOutput, err error) {
+	defer func() {
+		if recover() != nil {
+			out, err = rules.DetectOutput{}, errPanic
+		}
+	}()
+	return d.Detect(ctx, in)
+}
+
 // Run calls Check and fails t on an error; it returns the output of one more
 // run.
 func Run(t testing.TB, d rules.Detector, in rules.DetectInput) rules.DetectOutput {
@@ -88,7 +112,7 @@ func Run(t testing.TB, d rules.Detector, in rules.DetectInput) rules.DetectOutpu
 	if err := Check(context.Background(), d, in); err != nil {
 		t.Fatalf("%s: %v", d.Name(), err)
 	}
-	out, err := d.Detect(context.Background(), in)
+	out, err := detect(context.Background(), d, in)
 	if err != nil {
 		t.Fatalf("%s: Detect: %v", d.Name(), err)
 	}
