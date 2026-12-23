@@ -7,7 +7,7 @@ Stored benchmark baselines per operating system and architecture.
 | Licence | Apache-2.0 |
 | First release | Scan v0.1 (S1) |
 | Design | Design notes (private): nfr §9, tech-stack §6, scan-engine §11 |
-| Status | `policy-evaluate200-darwin-arm64.txt`. `scan-linux-amd64.txt` (the gate of the job `bench-scan`) is **provisional**: its stage figures are the CI budgets, not a measurement. `baseline-linux-amd64.json` (the gate of the job `latency`) is **not recorded yet**: the owner copies it from the report of a `bench` run on `ubuntu-latest`; until then that gate fails |
+| Status | `policy-evaluate200-darwin-arm64.txt`. `scan-linux-amd64.txt` (the gate of the job `bench-scan`) is a measurement, recorded on a linux/amd64 machine with `GOMAXPROCS` 4. `scan-darwin-arm64.txt` is **not recorded yet**: until it is measured on the M1 reference, `make bench` fails there. `baseline-linux-amd64.json` (the gate of the job `latency`) is **not recorded yet**: the owner copies it from the report of a `bench` run on `ubuntu-latest`; until then that gate fails |
 
 `latency.json` is the output of `benchhook latency` (schema `secruna.bench.latency/v1`): p50, p95, p99
 and maximum in milliseconds per client and event (`per_process`), per Cursor tool call (`per_call`, the
@@ -32,8 +32,16 @@ shipped `engine.Scan` timed over the same tree; it is not compared with the base
 when it exceeds 1.25 × the stages walk to rules + 0.1 s (a step of the scan that no stage times). To record one, copy those lines from the job
 log (`linux/amd64`) or from `make bench` on the M1 reference (`darwin/arm64`) into the file; the pull
 request needs the label `gate-change-reviewed`. A line starting `# provisional` marks a file that is not a
-measurement; the gate reports regression as not assessed and fails. The current Linux file must be
-replaced with measurements from the reference runner before `bench-scan` can pass.
+measurement; the gate reports regression as not assessed and fails. Compare only like with like: on a
+slower or a loaded machine every stage exceeds the stored figures without a change to the code.
+
+The figure of a stage is a median over the five iterations; the stages of a few milliseconds
+(`git-index-s`, `report-s`) are timed nine times per iteration, because a single sample of them moves by
+more than 20 % between two runs of the same code.
+
+The gate also scans a repository of parser bombs (`bench-bomb`: the inputs of `tools/gen/bombs` and the YAML
+set of `testdata/fixtures/parse-bombs`) five times and fails at 300 MB peak RSS, above a median of 10 s, or
+when a bomb left no diagnostic or no `not_assessed` record.
 
 The negative control (`run.sh negctl`, the last step of `bench-scan`, and `make bench-negctl`) does
 not use the stored file: it runs the benchmark twice on the same machine, once with a 2 s sleep inside

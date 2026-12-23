@@ -55,6 +55,7 @@ func fastMeasured() measured {
 		repo:    append(runs(4, 3*time.Second, 120e6), run{wall: 9 * time.Second, rss: 150e6}),
 		user:    runs(5, 300*time.Millisecond, 40e6),
 		version: runs(5, 10*time.Millisecond, 8e6),
+		bomb:    runs(5, 500*time.Millisecond, 70e6),
 	}
 }
 
@@ -111,6 +112,16 @@ func TestEvaluate(t *testing.T) {
 			want: []string{"bench-10k: peak RSS 300.0 MB reaches the limit 300 MB"},
 		},
 		{
+			name: "peak RSS of the parser bombs reaches 300 MB (SEC-12)", current: base,
+			m:    func(m *measured) { m.bomb[4].rss = 300e6 },
+			want: []string{"bench-bomb: peak RSS 300.0 MB reaches the limit 300 MB"},
+		},
+		{
+			name: "parser bombs over 10 s", current: base,
+			m:    func(m *measured) { m.bomb = runs(5, 10*time.Second+time.Millisecond, 1) },
+			want: []string{"bench-bomb: median wall 10.001 s exceeds the limit 10 s"},
+		},
+		{
 			name: "user scope over 2 s", current: base,
 			m:    func(m *measured) { m.user = runs(5, 2001*time.Millisecond, 1) },
 			want: []string{"bench-user: median wall 2.001 s exceeds the limit 2 s"},
@@ -122,8 +133,8 @@ func TestEvaluate(t *testing.T) {
 		},
 		{
 			name: "no runs is not a pass", current: base,
-			m:    func(m *measured) { m.repo, m.user, m.version = nil, nil, nil },
-			want: []string{"bench-10k: no runs", "bench-user: no runs", "--version: no runs"},
+			m:    func(m *measured) { m.repo, m.user, m.version, m.bomb = nil, nil, nil, nil },
+			want: []string{"bench-10k: no runs", "bench-user: no runs", "--version: no runs", "bench-bomb: no runs"},
 		},
 		{
 			name: "a stage absent from the output", current: strings.Replace(base, "\t0.1 report-s", "", 1),
@@ -204,6 +215,7 @@ func TestEvaluatePrints(t *testing.T) {
 		"bench-10k    median wall 3.000 s (limit 5 s)  peak RSS 150.0 MB (limit 300 MB)",
 		"bench-user   median wall 0.300 s (limit 2 s)",
 		"--version    median wall 0.010 s (limit 0.1 s)",
+		"bench-bomb   median wall 0.500 s (limit 10 s)  peak RSS 70.0 MB (limit 300 MB)",
 		"stage walk          median 0.400 s (limit 0.8 s)  baseline 0.400 s  +0.0 %",
 		"stage git-index     median 0.050 s (limit 0.2 s)",
 		"stage parse-model   median 1.000 s (limit 1.5 s)",
@@ -493,7 +505,7 @@ func TestRunUsage(t *testing.T) {
 
 // TestRunAbsentBaseline: an absent baseline fails the gate (exit 1): the
 // regression is not assessed, so it is no pass. The benchmark output is of
-// this machine and the fake binary reports complete scans, so the five absent
+// this machine and the fake binary reports complete scans and every bomb, so the five absent
 // stages are the only failures; with the baseline present the same run passes.
 func TestRunAbsentBaseline(t *testing.T) {
 	t.Parallel()
@@ -505,11 +517,22 @@ func TestRunAbsentBaseline(t *testing.T) {
 	}
 	dir := t.TempDir()
 	bin := dir + "/secruna"
+	tree, err := writeBombs(t.TempDir(), testBombYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bombs := dir + "/bombs.json"
+	if err := os.WriteFile(bombs, bombReport(t, len(all), tree.files, tree.reported, nil), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	script := fmt.Sprintf(`#!/bin/sh
 files=1
-case " $* " in *" --scope repo "*) files=%d ;; esac
+case " $* " in
+*" scan %s "*) files=%d ;;
+*" --scope repo "*) exec cat '%s' ;;
+esac
 printf '{"tool":{"rules_count":%d},"run":{"complete":true,"files_examined":%%d}}\n' "$files"
-`, benchRepoFiles, len(all))
+`, dir, benchRepoFiles, bombs, len(all))
 	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -518,7 +541,7 @@ printf '{"tool":{"rules_count":%d},"run":{"complete":true,"files_examined":%%d}}
 		t.Fatal(err)
 	}
 	args := func(baseline string) []string {
-		return []string{"--profile", "ci", "--binary", bin, "--repo", dir, "--home", dir, "--bench", cur, "--baseline", baseline}
+		return []string{"--profile", "ci", "--binary", bin, "--repo", dir, "--home", dir, "--bench", cur, "--baseline", baseline, "--bomb-yaml", testBombYAML}
 	}
 
 	var stdout, stderr bytes.Buffer

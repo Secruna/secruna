@@ -22,7 +22,8 @@ import (
 // BenchmarkScan10k times the stages of one repository unit over bench-10k
 // with every built-in rule (scan-engine §11.2, §11.3): walk, git index,
 // parse and model, rules, report. It reports the median of the iterations
-// per stage in seconds (unit "<stage>-s"), which tools/repo-checks/bench
+// per stage in seconds (unit "<stage>-s"; of shortStageSamples times per
+// iteration for the stages of a few milliseconds, git index and report), which tools/repo-checks/bench
 // compares with the stage budget and the stored baseline (NFR-0.5). The
 // stages are the steps of scanUnit; a change there must be mirrored here.
 // Each iteration then times the shipped Scan over the same tree (unit
@@ -36,6 +37,10 @@ import (
 // stage of every iteration: the slowed run of the gate's negative control
 // (tools/repo-checks/bench/run.sh negctl), which must fail stage walk.
 func BenchmarkScan10k(b *testing.B) {
+	// One sample per iteration of a stage this short moves by more than the
+	// 20 % that the gate allows between two runs of the same code.
+	const shortStageSamples = 9
+
 	dir := flag.Arg(0)
 	if dir == "" {
 		b.Fatal("no fixture: pass the bench-10k tree of tools/gen/benchrepo after -args")
@@ -73,11 +78,14 @@ func BenchmarkScan10k(b *testing.B) {
 		res := Result{Complete: true}
 		kinds := map[string]bool{}
 
-		idx := gitindex.LoadFile(ctx, u.Root, "")
-		if idx.State != gitindex.StateRead {
-			b.Fatalf("the git index of the fixture is %v", idx.State)
+		var idx gitindex.Index
+		for range shortStageSamples {
+			idx = gitindex.LoadFile(ctx, u.Root, "")
+			if idx.State != gitindex.StateRead {
+				b.Fatalf("the git index of the fixture is %v", idx.State)
+			}
+			lap("git-index")
 		}
-		lap("git-index")
 
 		var patterns []discover.Pattern
 		rowOf := map[string]discover.Row{}
@@ -147,17 +155,19 @@ func BenchmarkScan10k(b *testing.B) {
 			in.Units = append(in.Units, report.Unit{ID: uu.ID, Kind: "repository", FilesExamined: uu.FilesExamined})
 			in.Run.FilesExamined += uu.FilesExamined
 		}
-		out, err := report.Assemble(in)
-		if err != nil {
-			b.Fatal(err)
+		for range shortStageSamples {
+			out, err := report.Assemble(in)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if out, err = report.Finish(out, report.RunFacts{Deterministic: true}); err != nil {
+				b.Fatal(err)
+			}
+			if _, err := report.RenderJSON(out); err != nil {
+				b.Fatal(err)
+			}
+			lap("report")
 		}
-		if out, err = report.Finish(out, report.RunFacts{Deterministic: true}); err != nil {
-			b.Fatal(err)
-		}
-		if _, err := report.RenderJSON(out); err != nil {
-			b.Fatal(err)
-		}
-		lap("report")
 
 		start := time.Now()
 		er, err := Scan(ctx, Options{Paths: []string{dir}, Scope: "repo", Rules: all})
