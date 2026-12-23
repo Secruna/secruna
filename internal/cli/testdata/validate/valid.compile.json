@@ -1,0 +1,297 @@
+{
+  "schema": "secruna.compile-report/v1",
+  "generated_at": "2026-11-28T10:15:00Z",
+  "secruna_version": "0.0.0-test",
+  "policy": {
+    "name": "acme-valid",
+    "policy_hash": "sha256:e0bd62a963f8f8b54b29042741441c93dfa8d1e20553ac3c1791dae6564922df",
+    "mode": "observe",
+    "layers": [
+      "builtin",
+      "user"
+    ]
+  },
+  "host": {
+    "os": "linux",
+    "home": "/home/alice",
+    "binary": "/home/alice/bin/secruna",
+    "state_home": "/home/alice/.secruna"
+  },
+  "targets": [
+    {
+      "client": "claude-code",
+      "surface": "any",
+      "version": "",
+      "scope": "user",
+      "fail_closed": false,
+      "files": [
+        "/home/alice/.claude/settings.json"
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "rule_id": "builtin/secrets-read",
+      "layer": "builtin",
+      "source": "rule",
+      "decision": "blocked",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook"
+        }
+      }
+    },
+    {
+      "rule_id": "builtin/guard-files-write",
+      "layer": "builtin",
+      "source": "rule",
+      "decision": "blocked",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook"
+        }
+      }
+    },
+    {
+      "rule_id": "builtin/guard-files-read-state",
+      "layer": "builtin",
+      "source": "rule",
+      "decision": "blocked",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook"
+        }
+      }
+    },
+    {
+      "rule_id": "builtin/guard-state",
+      "layer": "builtin",
+      "source": "rule",
+      "decision": "blocked",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "every operand is resolved by the classifier; no native equivalent (the write denies of builtin/guard-files-write cover direct writes only)"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "builtin/guard-commands",
+      "layer": "builtin",
+      "source": "rule",
+      "decision": "blocked",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "Bash(...) entries match the plain program name only; renamed binaries, absolute paths and wrappers are matched by the hook (argument shape)"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "builtin/guard-introspect",
+      "layer": "builtin",
+      "source": "rule",
+      "decision": "ask",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "builtin/guard-uninstall",
+      "layer": "builtin",
+      "source": "rule",
+      "decision": "blocked",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook"
+        }
+      }
+    },
+    {
+      "rule_id": "builtin/unguarded-agent",
+      "layer": "builtin",
+      "source": "rule",
+      "decision": "blocked",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook"
+        }
+      }
+    },
+    {
+      "rule_id": "builtin/secrets-in-args",
+      "layer": "builtin",
+      "source": "rule",
+      "decision": "ask",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "builtin/policy-stale",
+      "layer": "builtin",
+      "source": "rule",
+      "decision": "blocked",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "active only on an enrolled device whose membership sets policy.max_age_hours; not active here"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "user/push-needs-lead",
+      "layer": "user",
+      "source": "rule",
+      "decision": "ask",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "default/shell.publish",
+      "layer": "user",
+      "source": "default",
+      "decision": "ask",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "default/shell.outbound",
+      "layer": "user",
+      "source": "default",
+      "decision": "blocked",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook"
+        }
+      }
+    },
+    {
+      "rule_id": "default/shell.unknown",
+      "layer": "user",
+      "source": "default",
+      "decision": "ask",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "default/file_read.elsewhere",
+      "layer": "user",
+      "source": "default",
+      "decision": "ask",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "default/file_write.elsewhere",
+      "layer": "user",
+      "source": "default",
+      "decision": "ask",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "default/net_fetch",
+      "layer": "user",
+      "source": "default",
+      "decision": "ask",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        }
+      }
+    },
+    {
+      "rule_id": "default/mcp.unlisted",
+      "layer": "user",
+      "source": "default",
+      "decision": "ask",
+      "per_client": {
+        "claude-code": {
+          "enforcement": "hook",
+          "notes": [
+            "native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)"
+          ]
+        }
+      }
+    }
+  ],
+  "locks": [
+    {
+      "lock": "bypass_mode",
+      "requested": false
+    },
+    {
+      "lock": "managed_hooks_only",
+      "requested": false
+    },
+    {
+      "lock": "mcp_allowlist",
+      "requested": false,
+      "notes": [
+        "mcp.unlisted is ask"
+      ]
+    }
+  ],
+  "conflicts": [],
+  "summary": {
+    "claude-code": {
+      "hook": 18,
+      "native": 0,
+      "hook+native": 0,
+      "not enforceable": 0
+    }
+  },
+  "warnings": [
+    "claude-code: ask uses the native prompt only where nativeprompt.yaml lists this version and permission mode"
+  ]
+}

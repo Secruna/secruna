@@ -33,6 +33,7 @@ type guardInitOptions struct {
 	Dir             string           // the working directory; --scope project looks upward for .git
 	Now             func() time.Time // the UTC timestamp of the .bak copy
 	Caller          tty.Inputs       // the "not an agent, interactive terminal" check of --force
+	Fill            fillFunc         // writes a new file's content; nil is fillFile
 }
 
 // newGuardInit returns guard init [--template baseline|strict|unattended] [--scope
@@ -93,6 +94,10 @@ func guardInit(ctx context.Context, opts guardInitOptions, stdout, stderr io.Wri
 	if err != nil || opts.Home == "" || opts.Now == nil {
 		return say(ExitInternal, "the template cannot be read.")
 	}
+	fill := opts.Fill
+	if fill == nil {
+		fill = fillFile
+	}
 	if opts.Force { // the caller check comes first, whether or not there is a file to replace
 		term, err := tty.Check(ctx, opts.Caller)
 		if err != nil {
@@ -113,11 +118,11 @@ func guardInit(ctx context.Context, opts guardInitOptions, stdout, stderr io.Wri
 		return exists()
 	default:
 		backup, replace = path+".bak-"+opts.Now().UTC().Format("20060102T150405Z"), true
-		if err := copyBackup(path, backup, mode); err != nil {
+		if err := copyBackup(path, backup, mode, fill); err != nil {
 			return say(ExitInternal, "%s cannot be backed up; nothing was written.", shown)
 		}
 	}
-	if err := writeAtomic(path, data, mode, replace); errors.Is(err, fs.ErrExist) {
+	if err := writeAtomicWith(path, data, mode, replace, fill); errors.Is(err, fs.ErrExist) {
 		return exists() // created after the check above: never replaced without --force
 	} else if err != nil {
 		return say(ExitInternal, "%s cannot be written.", shown)
@@ -142,18 +147,17 @@ func guardInit(ctx context.Context, opts guardInitOptions, stdout, stderr io.Wri
 	return code
 }
 
-// mustBuiltin is the parsed built-in layer of guard validate; nil (no built-in layer, so the
-// templates' tests that reach it fail) if it does not parse.
-func mustBuiltin() *policy.Document {
-	d, err := policy.Parse([]byte(builtinLayer), policy.Options{File: "builtin", Layer: policy.LayerBuiltin})
-	if err != nil {
-		return nil
-	}
-	return d
+// fillFunc writes data to the new file f, flushes it to disk and closes f.
+type fillFunc func(f *os.File, data []byte) error
+
+// fillFile is the fillFunc of every command.
+func fillFile(f *os.File, data []byte) error {
+	_, err := f.Write(data)
+	return errors.Join(err, f.Sync(), f.Close())
 }
 
 // copyBackup copies the regular file path to backup, which must not exist.
-func copyBackup(path, backup string, mode fs.FileMode) error {
+func copyBackup(path, backup string, mode fs.FileMode, fill fillFunc) error {
 	data, ok, err := readPolicyFile(path)
 	if err != nil || !ok {
 		return errors.New("the existing policy is not a readable regular file")
@@ -162,9 +166,7 @@ func copyBackup(path, backup string, mode fs.FileMode) error {
 	if err != nil {
 		return fmt.Errorf("backup: %w", err)
 	}
-	_, werr := f.Write(data)
-	serr := f.Sync()
-	if cerr := f.Close(); werr != nil || serr != nil || cerr != nil {
+	if fill(f, data) != nil {
 		_ = os.Remove(backup)
 		return errors.New("backup: write failed")
 	}
@@ -176,26 +178,30 @@ func copyBackup(path, backup string, mode fs.FileMode) error {
 // fs.ErrExist when path exists (also one created after the caller looked); on a file system
 // without hard links it falls back to an exclusive create.
 func writeAtomic(path string, data []byte, mode fs.FileMode, replace bool) error {
+	return writeAtomicWith(path, data, mode, replace, fillFile)
+}
+
+// writeAtomicWith is writeAtomic with the content written by fill.
+func writeAtomicWith(path string, data []byte, mode fs.FileMode, replace bool, fill fillFunc) error {
 	dir, dirMode := filepath.Dir(path), fs.FileMode(0o700)
 	if mode&0o004 != 0 {
 		dirMode = 0o755 // a project policy is readable by everyone, like the repository
 	}
 	if err := os.MkdirAll(dir, dirMode); err != nil {
-		return fmt.Errorf("policy directory: %w", err)
+		// Not wrapped: fs.ErrExist (a dangling link as directory) would read as an existing policy.
+		return errors.New("policy directory: cannot be created")
 	}
 	tmp, err := os.CreateTemp(dir, ".policy-*.yaml")
 	if err != nil {
 		return fmt.Errorf("policy: %w", err)
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
-	_, werr := tmp.Write(data)
 	merr := tmp.Chmod(mode)
-	serr := tmp.Sync()
-	if cerr := tmp.Close(); werr != nil || merr != nil || serr != nil || cerr != nil {
+	if ferr := fill(tmp, data); merr != nil || ferr != nil {
 		return errors.New("policy: write failed")
 	}
 	if !replace {
-		return linkNew(tmp.Name(), path, data, mode)
+		return linkNew(tmp.Name(), path, data, mode, fill)
 	}
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		return fmt.Errorf("policy: %w", err)
@@ -204,7 +210,7 @@ func writeAtomic(path string, data []byte, mode fs.FileMode, replace bool) error
 }
 
 // linkNew makes path the written temporary file without replacing an existing path.
-func linkNew(tmp, path string, data []byte, mode fs.FileMode) error {
+func linkNew(tmp, path string, data []byte, mode fs.FileMode, fill fillFunc) error {
 	err := os.Link(tmp, path)
 	if err == nil {
 		return nil
@@ -216,9 +222,7 @@ func linkNew(tmp, path string, data []byte, mode fs.FileMode) error {
 	if err != nil {
 		return fmt.Errorf("policy: %w", err)
 	}
-	_, werr := f.Write(data)
-	serr := f.Sync()
-	if cerr := f.Close(); werr != nil || serr != nil || cerr != nil {
+	if fill(f, data) != nil {
 		_ = os.Remove(path)
 		return errors.New("policy: write failed")
 	}

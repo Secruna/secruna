@@ -23,10 +23,9 @@ import (
 	"github.com/secruna/secruna/pkg/policy"
 )
 
-// builtinLayer is the built-in layer the embedded tests run with: the rules of
-// pkg/policy/testdata/selftest/builtin.yaml, which the templates' tests reach. The real
-// built-in layer is compiled into the binary by another task (internal/guard/hook carries the
-// same text for the same reason).
+// builtinLayer is the built-in layer the embedded tests run with, in every command that validates
+// a policy: the rules the templates' tests reach, the same on every device. The hook and guard
+// explain use the full layer of internal/guard/selfprotect, which depends on the device's paths.
 const builtinLayer = `version: 1
 name: builtin
 rules:
@@ -35,6 +34,16 @@ rules:
   - {id: secrets-in-args, when: {secrets_in_args: any}, then: ask, reason: "A credential-shaped value is passed to a tool."}
 `
 
+// mustBuiltin is the parsed builtinLayer; nil (no built-in layer, so the templates' tests that
+// reach it fail) if it does not parse.
+func mustBuiltin() *policy.Document {
+	d, err := policy.Parse([]byte(builtinLayer), policy.Options{File: "builtin", Layer: policy.LayerBuiltin})
+	if err != nil {
+		return nil
+	}
+	return d
+}
+
 // indent is the indentation of a message under its line (ux §2.4).
 const indent = "           "
 
@@ -42,16 +51,18 @@ const indent = "           "
 type guardValidateOptions struct {
 	File, Base      string
 	Layers, Compile bool
+	Format          string           // of the compile report: text or json; "" is text
 	TestsOnly       bool             // guard test: the embedded tests only
 	Home, Dir       string           // $SECRUNA_HOME; the working directory (--layers)
 	SystemPath      string           // the system policy (--layers); "" is this OS's path
+	OS              string           // the host the policy is compiled for (--compile); "" is this one
 	BinaryPath      string           // the binary the compile report names (--compile); "" is this one
 	Version         string           // secruna_version of the compile report
 	Now             func() time.Time // generated_at of the compile report
 }
 
-// newGuardValidate returns guard validate [FILE] [--layers] [--base FILE] [--compile]
-// (policy-language A.9, ux §2.4) or, with testsOnly, guard test [FILE].
+// newGuardValidate returns guard validate [FILE] [--layers] [--base FILE] [--compile
+// [--format json]] (policy-language A.9, ux §2.4) or, with testsOnly, guard test [FILE].
 func newGuardValidate(ctx context.Context, stdout, stderr io.Writer, b Build, code *int, testsOnly bool) *cobra.Command {
 	var opts guardValidateOptions
 	c := &cobra.Command{
@@ -80,6 +91,7 @@ func newGuardValidate(ctx context.Context, stdout, stderr io.Writer, b Build, co
 	c.Flags().BoolVar(&opts.Layers, "layers", false, "Validate the merged result of all policy layers on this machine")
 	c.Flags().StringVar(&opts.Base, "base", "", "Test FILE on top of this base policy (organisation layer)")
 	c.Flags().BoolVar(&opts.Compile, "compile", false, "Add the compile report (POL-I002) for Claude Code")
+	c.Flags().StringVar(&opts.Format, "format", "text", "With --compile: text or json (the compile report alone; the validation goes to standard error)")
 	return c
 }
 
@@ -101,6 +113,10 @@ func guardValidate(ctx context.Context, opts guardValidateOptions, stdout, stder
 		return refuse("--layers takes no FILE and no --base")
 	case opts.TestsOnly && (opts.Layers || opts.Compile || opts.Base != ""):
 		return refuse("guard test takes only FILE")
+	case opts.Format != "" && opts.Format != "text" && opts.Format != "json":
+		return refuse("--format must be text or json")
+	case opts.Format == "json" && !opts.Compile:
+		return refuse("--format json needs --compile")
 	}
 	inputs, err := validateInputs(opts)
 	if err != nil {
@@ -113,7 +129,7 @@ func guardValidate(ctx context.Context, opts guardValidateOptions, stdout, stder
 	// A repository document is validated as if trusted: trust is decided by guard trust.
 	check := policy.CheckOptions{Builtin: builtin, Merge: policy.MergeOptions{RepoTrusted: true}}
 	res := policy.Validate(inputs, check)
-	report := ""
+	report, document := "", []byte(nil)
 	if opts.Compile && res.Valid {
 		r, notes, err := validateCompile(inputs, opts)
 		if err != nil {
@@ -122,9 +138,23 @@ func guardValidate(ctx context.Context, opts guardValidateOptions, stdout, stder
 			check.Notes = notes
 			res = policy.Validate(inputs, check)
 			report = "\n" + r.Text()
+			document, err = r.JSON()
+			if err != nil {
+				return ExitInternal
+			}
 		}
 	}
 	out, code := renderValidate(inputs, res, opts.TestsOnly)
+	if opts.Format == "json" {
+		if document != nil {
+			report = ""
+		}
+		_, _ = io.WriteString(stderr, out+report)
+		if code == ExitOK {
+			_, _ = stdout.Write(document)
+		}
+		return code
+	}
 	_, _ = io.WriteString(stdout, out+report)
 	return code
 }
@@ -317,6 +347,7 @@ func validateCompile(inputs []policy.Input, opts guardValidateOptions) (*compile
 	if err != nil {
 		return nil, nil, fmt.Errorf("the policy cannot be compiled: %w", err)
 	}
+	goos := cmp.Or(opts.OS, runtime.GOOS)
 	home, herr := filepath.Abs(opts.Home)
 	user, uerr := os.UserHomeDir()
 	bin := opts.BinaryPath
@@ -327,14 +358,14 @@ func validateCompile(inputs []policy.Input, opts guardValidateOptions) (*compile
 		return nil, nil, errors.New("the home directory or the binary is unknown")
 	}
 	plan, err := compile.ClaudeCode(c, compile.ClaudeOptions{
-		OS: runtime.GOOS, Scope: "user", UserHome: user, BinaryPath: bin, StateHome: home, BuiltinScopes: builtinScopes(home, bin),
+		OS: goos, Scope: "user", UserHome: user, BinaryPath: bin, StateHome: home, BuiltinScopes: builtinScopesFor(goos, home, bin),
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("compile for claude-code: %w", err)
 	}
 	r, err := compile.BuildReport(compile.ReportInput{
 		Policy: c, Name: sources[len(sources)-1].Doc.Name, GeneratedAt: now, SecrunaVersion: version, Scope: "user",
-		Host: compile.ReportHost{OS: runtime.GOOS, Home: user, Binary: bin, StateHome: home}, Claude: &plan,
+		Host: compile.ReportHost{OS: goos, Home: user, Binary: bin, StateHome: home}, Claude: &plan,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("compile report: %w", err)
