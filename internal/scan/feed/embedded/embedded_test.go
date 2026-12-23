@@ -11,7 +11,8 @@ import (
 )
 
 // TestFeedOnlyWithTheTag: a build with the tag testkeys embeds the copy of
-// the generated feed, signed with the test key; a build without it embeds no feed.
+// the generated feed, signed with the test key; a build without it embeds the release feed, or no feed while
+// it embeds no release key set.
 func TestFeedOnlyWithTheTag(t *testing.T) {
 	t.Parallel()
 
@@ -29,6 +30,6 @@ func TestFeedOnlyWithTheTag(t *testing.T) {
 	}
 	want, err := os.ReadFile(file)
 	if err != nil || string(Feed()) != string(want) || len(want) == 0 {
-		t.Errorf("the embedded feed is not feed.gen.dsse.json (%v)", err)
+		t.Errorf("the embedded feed is not %s (%v)", file, err)
 	}
 }

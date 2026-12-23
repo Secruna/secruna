@@ -27,7 +27,8 @@ import (
 // hand the certified test keys (pkg/sign/keysets/testkeys, public halves only) and the generated test feed
 // (version 4 of 2026-11-26, one entry) to the command, in place of what the build embeds. The tests of the build's
 // own feed are TestFeedOfTheBuild*: with the tag testkeys that is the same test feed; without it, the
-// development fallback (version 1 of 2026-11-01, no entries, staleness not assessed). HOME is set per test, so
+// release feed, or the development fallback (version 1 of 2026-11-01, no entries, staleness not assessed) while
+// the build embeds no release key set. HOME is set per test, so
 // these tests do not run in parallel; the updated feed is read from $HOME/.secruna/feed/feed.dsse.json.
 
 const (
