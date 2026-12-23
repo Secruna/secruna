@@ -58,13 +58,15 @@ func TestExecPolicyFakeCodex(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, script string
-		ok           bool
+		budget       time.Duration
+		exit         int // the exit status the error must carry; -1: any error
 	}{
+		// Only the hanging stand-in gets a short budget: under load a shell may need longer than that to start.
 		// PATH holds only the stand-in, so the script uses shell built-ins only.
-		{"accepts", `[ "$1 $2 $3" = "execpolicy check --rules" ] && [ "$5 $6" = "-- true" ] && read -r line < "$4" && [ "${line%%(*}" = prefix_rule ]`, true},
-		{"refuses", `echo "parse error" >&2; exit 1`, false},
+		{"accepts", `[ "$1 $2 $3" = "execpolicy check --rules" ] && [ "$5 $6" = "-- true" ] && read -r line < "$4" && [ "${line%%(*}" = prefix_rule ]`, time.Minute, 0},
+		{"refuses", `echo "parse error" >&2; exit 3`, time.Minute, 3},
 		// A check that never ends is killed at the timeout and refused.
-		{"hangs", `while :; do :; done`, false},
+		{"hangs", `while :; do :; done`, 200 * time.Millisecond, -1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -72,9 +74,13 @@ func TestExecPolicyFakeCodex(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", dir)
-			err := compile.ValidateRulesWithin(context.Background(), []byte("prefix_rule(pattern = [\"x\"], decision = \"forbidden\")\n"), 200*time.Millisecond)
-			if (err == nil) != tc.ok || errors.Is(err, compile.ErrCodexAbsent) {
+			err := compile.ValidateRulesWithin(context.Background(), []byte("prefix_rule(pattern = [\"x\"], decision = \"forbidden\")\n"), tc.budget)
+			if (err == nil) != (tc.exit == 0) || errors.Is(err, compile.ErrCodexAbsent) {
 				t.Fatalf("got %v", err)
+			}
+			var exit *exec.ExitError
+			if tc.exit > 0 && (!errors.As(err, &exit) || exit.ExitCode() != tc.exit) {
+				t.Fatalf("got %v, want exit status %d of the stand-in", err, tc.exit)
 			}
 		})
 	}

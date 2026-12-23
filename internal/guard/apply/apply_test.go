@@ -143,7 +143,7 @@ func TestApplyACLFailureLeavesNoState(t *testing.T) {
 				}
 				return fault
 			}
-			plan := InstallPlan{Client: "claude-code", Scope: "user", Mode: "enforce", ClientVersion: ClaudeFailClosedFloor}
+			plan := InstallPlan{Client: "claude-code", Scope: "user", Mode: "enforce", ClientVersion: claudeFloor(t)}
 			_, err := Apply(t.Context(), opt, []InstallPlan{plan})
 			if !errors.Is(err, ErrRefused) || !errors.Is(err, fault) {
 				t.Fatalf("err = %v; want ACL refusal", err)
@@ -158,11 +158,21 @@ func TestApplyACLFailureLeavesNoState(t *testing.T) {
 	}
 }
 
+// claudeFloor is the lowest Claude Code version that enforce accepts without --allow-fail-open.
+func claudeFloor(t *testing.T) string {
+	t.Helper()
+	i := slices.IndexFunc(compile.Minimums(), func(m compile.Minimum) bool { return m.Target == compile.TargetClaudeCode })
+	if i < 0 || compile.Minimums()[i].Enforce == "" {
+		t.Fatal("no fail-closed floor for Claude Code")
+	}
+	return compile.Minimums()[i].Enforce
+}
+
 // A system install cannot suppress the user's ACL by sharing its transaction.
 func TestApplyRefusesMixedSystemScope(t *testing.T) {
 	f := newFixture(t)
 	userPlan := InstallPlan{
-		Client: "claude-code", Scope: "user", Mode: "enforce", ClientVersion: ClaudeFailClosedFloor,
+		Client: "claude-code", Scope: "user", Mode: "enforce", ClientVersion: claudeFloor(t),
 		Files: []FilePlan{{
 			Path: f.settings, Root: f.cfg, Format: "json", Strategy: "merge_json",
 			Elements: []Element{{Path: []string{"requiredMinimumVersion"}, Value: json.RawMessage(`"2.1.295"`)}},
@@ -349,12 +359,12 @@ func TestDryRunUnknownVersion(t *testing.T) {
 			opt.DryRun, opt.AllowFailOpen = true, tc.failOpen
 			res, err := Apply(context.Background(), opt, []InstallPlan{f.claudePlan(t, tc.mode, "")})
 			if tc.refused {
-				if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "cannot fail closed") {
-					t.Fatalf("Apply error = %v, want the fail-closed refusal", err)
+				if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "Claude Code of unknown version cannot fail closed") {
+					t.Fatalf("Apply error = %v, want the fail-closed refusal naming Claude Code", err)
 				}
 			} else if err != nil {
 				t.Fatalf("Apply: %v", err)
-			} else if !strings.Contains(res.Output, "version unknown") || !strings.Contains(res.Output, "2.1.274") {
+			} else if !strings.Contains(res.Output, "note: Claude Code version unknown; secruna guard apply refuses it until Claude Code 2.1.274 or later") {
 				t.Errorf("dry run lacks the unknown-version note:\n%s", res.Output)
 			}
 			if diff := cmp.Diff(before, fileState(t, f.dir)); diff != "" {

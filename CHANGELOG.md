@@ -32,6 +32,7 @@ the currently pinned v1.0.1 does not include it.
 - `secruna feed update`, the command that downloads, verifies and installs a newer signed known-bad feed, follows up to five redirects between its allowed hosts; before, it refused the fifth. Without a home directory it stops before it requests anything, and an update that installs a feed removes temporary files older than one hour that a killed update left in `~/.secruna/feed`.
 - `secruna guard report` also counts a stricter decision that a rule in observe mode would have made for an enforced call (`would block` or `would ask`, the daily asks, the top lists and the suggestions); before, only the enforced decision was counted. In `--format md`, Markdown and HTML characters in text from the log and the policy are escaped.
 - A day in `--since` and `--until` of `secruna guard log`, `guard report` and `guard replay` is 24 hours in every time zone; before, it was an hour longer or shorter over a change to or from daylight saving time.
+- `secruna guard apply --dry-run` names a client of unknown version as the refusals of the apply do ("Claude Code", not "claude-code"), and `secruna guard apply --scope system` says that the install is not recorded in the local event log.
 
 ### Security
 
