@@ -6,8 +6,11 @@ package paths
 import (
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // RootName names one configuration root of scan-engine §2.4.
@@ -28,8 +31,16 @@ const (
 // relocation variable is set but does not name an existing directory.
 const CodeEnvRootMissing = "env_root_missing"
 
-// msgEnvRootMissing never contains the variable's value (scan-engine §3.3).
-const msgEnvRootMissing = "the variable does not name an existing directory; the default root is used"
+// CodePermissionDenied is the warning diagnostic of scan-engine §3.3: a
+// directory named through a relocation variable could not be checked, so it is
+// unknown whether it exists.
+const CodePermissionDenied = "permission_denied"
+
+// The messages never contain the variable's value (scan-engine §3.3).
+const (
+	msgEnvRootMissing   = "the variable does not name an existing directory; the default root is used"
+	msgPermissionDenied = "a directory named through the variable could not be checked; it is not used"
+)
 
 // Root is one resolved configuration root, as recorded in
 // inventory.config_roots: the directory, the variable that relocated it ("" for
@@ -62,6 +73,9 @@ type Env struct {
 	LookupEnv func(name string) (string, bool)
 	// Exists reports whether a directory exists at the path.
 	Exists func(path string) bool
+	// Denied reports whether a missing permission kept Exists from finding out.
+	// It is optional; without it such a directory counts as missing.
+	Denied func(path string) bool
 }
 
 // Resolver holds the roots resolved once for one run and renders logical
@@ -77,7 +91,7 @@ type Resolver struct {
 
 type prefix struct {
 	name string // "$CLAUDE_CONFIG_DIR" or "~"
-	dir  string
+	dir  string // in the form of clean
 }
 
 // New resolves every root of scan-engine §2.4 from env. It refuses an
@@ -96,10 +110,12 @@ func New(env Env) (*Resolver, error) {
 	if !r.isAbs(env.Home) {
 		return nil, errors.New("paths: the home directory is not an absolute path")
 	}
-	r.home = trimSep(env.Home)
+	r.home = r.trimDir(env.Home)
+	// First, so that a variable that names the home directory itself does not
+	// replace "~".
+	r.prefixes = []prefix{{name: "~", dir: r.clean(r.home)}}
 	b := builder{r: r, env: env, seen: map[string]bool{}}
 	b.resolve()
-	r.prefixes = append(r.prefixes, prefix{name: "~", dir: r.home})
 	return r, nil
 }
 
@@ -116,62 +132,100 @@ func (r *Resolver) Diagnostics() []Diagnostic { return slices.Clone(r.diags) }
 
 // Logical renders an absolute path in the form of scan-engine §5.3: under a
 // relocated root as "$VARIABLE/…", under the home directory as "~/…",
-// otherwise the path itself. Separators are always "/".
+// otherwise the path itself. Separators are always "/"; dot segments and
+// repeated separators are resolved without reading the file system.
 func (r *Resolver) Logical(abs string) string {
-	p := r.norm(abs)
-	best, bestLen := "", -1
+	p := r.clean(abs)
+	best, bestRest, bestLen := "", "", -1
 	for _, c := range r.prefixes {
-		d := r.norm(c.dir)
-		if len(d) > bestLen && r.under(p, d) {
-			best, bestLen = c.name, len(d)
+		if len(c.dir) <= bestLen {
+			continue
+		}
+		if rest, ok := r.below(p, c.dir); ok {
+			best, bestRest, bestLen = c.name, rest, len(c.dir)
 		}
 	}
 	if bestLen < 0 {
-		return strings.ReplaceAll(p, `\`, "/")
+		return p
 	}
-	rest := strings.TrimLeft(p[bestLen:], `/\`)
-	if rest == "" {
+	if bestRest == "" {
 		return best
 	}
-	return best + "/" + strings.ReplaceAll(rest, `\`, "/")
+	return best + "/" + bestRest
 }
 
-// under reports whether p is dir or below it; case-insensitive on Windows.
-func (r *Resolver) under(p, dir string) bool {
-	if len(p) < len(dir) {
-		return false
-	}
-	head := p[:len(dir)]
+// below returns the part of p after dir and whether p is dir or below it, both
+// in the form of clean; case-insensitive on Windows.
+func (r *Resolver) below(p, dir string) (string, bool) {
+	head := strings.TrimSuffix(dir, "/") // only a volume root ends in "/"
+	rest, ok := strings.CutPrefix(p, head)
 	if r.windows {
-		if !strings.EqualFold(head, dir) {
-			return false
+		rest, ok = cutPrefixFold(p, head)
+	}
+	if !ok || (rest == "" && head != dir) || (rest != "" && rest[0] != '/') {
+		return "", false
+	}
+	return strings.TrimPrefix(rest, "/"), true
+}
+
+// cutPrefixFold is strings.CutPrefix with the case rule of Windows file names.
+// It compares by character, because two cases may differ in byte length.
+func cutPrefixFold(p, head string) (string, bool) {
+	for i, want := range head {
+		got, n := utf8.DecodeRuneInString(p)
+		if n == 0 || !sameFold(got, want) || (got == utf8.RuneError && p[0] != head[i]) {
+			return "", false
 		}
-	} else if head != dir {
-		return false
+		p = p[n:]
 	}
-	return len(p) == len(dir) || p[len(dir)] == '/' || (r.windows && p[len(dir)] == '\\')
+	return p, true
 }
 
-func (r *Resolver) norm(p string) string {
-	if r.windows {
-		p = strings.ReplaceAll(p, "/", `\`)
-	}
-	if t := trimSep(p); t != "" {
-		return t
-	}
-	return p
+// sameFold maps one character to one upper-case character. Windows keeps the
+// few characters outside ASCII whose other case is an ASCII letter apart from
+// that letter, for example the Kelvin sign from "k".
+func sameFold(a, b rune) bool {
+	return a == b || ((a < utf8.RuneSelf) == (b < utf8.RuneSelf) && unicode.ToUpper(a) == unicode.ToUpper(b))
 }
 
+// clean writes p with "/" and without dot segments, repeated separators and a
+// trailing separator, except that of a volume root. A backslash is a separator
+// only on Windows.
+func (r *Resolver) clean(p string) string {
+	if p == "" {
+		return ""
+	}
+	if !r.windows {
+		return path.Clean(p)
+	}
+	p = strings.ReplaceAll(p, `\`, "/")
+	switch {
+	case strings.HasPrefix(p, "//"): // UNC
+		return "/" + path.Clean(p[1:])
+	case len(p) >= 3 && p[1] == ':' && p[2] == '/':
+		return p[:2] + path.Clean(p[2:])
+	}
+	return path.Clean(p)
+}
+
+// isAbs reports whether p is absolute. On Windows that is a drive with a
+// separator or a UNC path; "C:dir" and "\dir" depend on the current directory
+// or drive.
 func (r *Resolver) isAbs(p string) bool {
 	if !r.windows {
 		return strings.HasPrefix(p, "/")
 	}
-	if strings.HasPrefix(p, `\\`) {
-		return true
+	if len(p) < 3 {
+		return false
 	}
-	return len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/') &&
+	if r.isSep(p[0]) && r.isSep(p[1]) {
+		return !r.isSep(p[2])
+	}
+	return p[1] == ':' && r.isSep(p[2]) &&
 		((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z'))
 }
+
+func (r *Resolver) isSep(c byte) bool { return c == '/' || (r.windows && c == '\\') }
 
 // join appends elements, written with "/", using the separator of the target
 // operating system.
@@ -180,20 +234,42 @@ func (r *Resolver) join(base string, elems ...string) string {
 	if r.windows {
 		sep = `\`
 	}
-	out := trimSep(base)
+	out := r.trimSep(base)
 	for _, e := range elems {
 		out += sep + strings.ReplaceAll(e, "/", sep)
 	}
 	return out
 }
 
-func trimSep(p string) string { return strings.TrimRight(p, `/\`) }
+func (r *Resolver) trimSep(p string) string {
+	for p != "" && r.isSep(p[len(p)-1]) {
+		p = p[:len(p)-1]
+	}
+	return p
+}
+
+// trimDir removes trailing separators from an absolute path but keeps the one
+// of a volume root: "/" and `C:\` without it are not absolute.
+func (r *Resolver) trimDir(p string) string {
+	t := r.trimSep(p)
+	if !r.isAbs(t) {
+		return p[:len(t)+1]
+	}
+	return t
+}
 
 // builder carries the state of one resolution.
 type builder struct {
 	r    *Resolver
 	env  Env
 	seen map[string]bool // variables already diagnosed or recorded as prefix
+}
+
+// denied reports whether a missing permission hides if dir exists.
+func (b *builder) denied(dir string) bool { return b.env.Denied != nil && b.env.Denied(dir) }
+
+func (b *builder) diag(code, class, name, msg string) {
+	b.r.diags = append(b.r.diags, Diagnostic{Code: code, Class: class, Key: name, Message: msg})
 }
 
 func (b *builder) resolve() {
@@ -215,7 +291,8 @@ func (b *builder) resolve() {
 }
 
 // variable returns the value of name when it is set, absolute and an existing
-// directory. A value that is set but unusable raises env_root_missing once.
+// directory. A value that is set but unusable raises one diagnostic:
+// permission_denied when it cannot be checked, else env_root_missing.
 func (b *builder) variable(name string) (string, bool) {
 	v, ok := b.env.LookupEnv(name)
 	if !ok || v == "" {
@@ -224,15 +301,17 @@ func (b *builder) variable(name string) (string, bool) {
 	if !b.r.isAbs(v) || !b.env.Exists(v) {
 		if !b.seen[name] {
 			b.seen[name] = true
-			b.r.diags = append(b.r.diags, Diagnostic{
-				Code: CodeEnvRootMissing, Class: "info", Key: name, Message: msgEnvRootMissing,
-			})
+			if b.r.isAbs(v) && b.denied(v) {
+				b.diag(CodePermissionDenied, "warning", name, msgPermissionDenied)
+			} else {
+				b.diag(CodeEnvRootMissing, "info", name, msgEnvRootMissing)
+			}
 		}
 		return "", false
 	}
 	if !b.seen[name] {
 		b.seen[name] = true
-		b.r.prefixes = append(b.r.prefixes, prefix{name: "$" + name, dir: v})
+		b.r.prefixes = append(b.r.prefixes, prefix{name: "$" + name, dir: b.r.clean(v)})
 	}
 	return v, true
 }
@@ -256,7 +335,8 @@ func (b *builder) simple(name RootName, envVar, sub, def string) {
 
 // cursor tries CURSOR_CONFIG_DIR, $XDG_CONFIG_HOME/cursor (not on Windows) and
 // ~/.cursor; every existing candidate is kept and the first is active. When
-// none exists, ~/.cursor is the active default.
+// none exists, ~/.cursor is the active default. A ~/.cursor that cannot be
+// checked is kept too, so that reading it reports the missing permission.
 func (b *builder) cursor() {
 	r := b.r
 	n := len(r.roots)
@@ -267,11 +347,13 @@ func (b *builder) cursor() {
 		if v, ok := b.variable("XDG_CONFIG_HOME"); ok {
 			if d := r.join(v, "cursor"); b.env.Exists(d) {
 				b.add(RootCursorCLI, d, "XDG_CONFIG_HOME", len(r.roots) == n)
+			} else if b.denied(d) {
+				b.diag(CodePermissionDenied, "warning", "XDG_CONFIG_HOME", msgPermissionDenied)
 			}
 		}
 	}
 	def := r.join(r.home, ".cursor")
-	if len(r.roots) == n || b.env.Exists(def) {
+	if len(r.roots) == n || b.env.Exists(def) || b.denied(def) {
 		b.add(RootCursorCLI, def, "", len(r.roots) == n)
 	}
 }
