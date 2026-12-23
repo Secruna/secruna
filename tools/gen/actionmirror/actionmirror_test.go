@@ -1148,6 +1148,30 @@ func packArchive(t *testing.T, archivePath, exeName string, binary []byte) {
 	}
 }
 
+// parseTimeoutOnly is the line of a file the scan could not read within the parse wall-time
+// budget. Under --strict such a file fails the scan (exit 2) although nothing in the tree is
+// wrong: on a loaded test machine a 26-line script once missed the 1 s budget.
+const parseTimeoutOnly = "parse wall-time budget exceeded"
+
+// scanStrict runs the strict scan of the mirrored tree. A run whose only fault is the parse
+// wall-time budget is measured again, up to three runs in all; the budget itself is unchanged.
+func scanStrict(bin, dir string) ([]byte, error) {
+	var (
+		out []byte
+		err error
+	)
+	for range 3 {
+		cmd := exec.CommandContext(context.Background(), bin, "scan", dir,
+			"--strict", "--deterministic", "--min-severity", "info", "--fail-on", "low", "--format", "md")
+		out, err = cmd.CombinedOutput()
+		if err == nil || !bytes.Contains(out, []byte(parseTimeoutOnly)) || !bytes.Contains(out, []byte("No findings were reported.")) {
+			return out, err
+		}
+	}
+
+	return out, err
+}
+
 // TestMirroredActionIntegration builds the real secruna CLI, mirrors a signed
 // release (both 0.1.0 and a second release 0.1.1), scans the mirrored tree with
 // secruna scan --strict, runs the mirrored composite action through
@@ -1223,9 +1247,7 @@ func TestMirroredActionIntegration(t *testing.T) {
 			}
 
 			// 1. Scan the mirrored tree with the real CLI; nothing above info.
-			scanCmd := exec.CommandContext(context.Background(), bin, "scan", mirrorDir,
-				"--strict", "--deterministic", "--min-severity", "info", "--fail-on", "low", "--format", "md")
-			if out, err := scanCmd.CombinedOutput(); err != nil {
+			if out, err := scanStrict(bin, mirrorDir); err != nil {
 				t.Fatalf("secruna scan on mirrored tree failed: %v\n%s", err, out)
 			}
 
