@@ -30,7 +30,6 @@ import (
 	"github.com/secruna/secruna/internal/scan/feed"
 	"github.com/secruna/secruna/internal/scan/report"
 	"github.com/secruna/secruna/internal/scan/rules"
-	"github.com/secruna/secruna/internal/scan/versions"
 	"github.com/secruna/secruna/pkg/schema"
 )
 
@@ -450,7 +449,7 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 
 		r, err := engine.Scan(ctx, engine.Options{
 			Home: home, Rules: sel.Run, Scope: sf.scope, MaxDepth: sf.maxDepth, UnitLabel: sf.unitLabel,
-			DetectVersions: sf.detectVersions, Detector: versions.NewDetector(versions.Options{}), Feed: fd,
+			DetectVersions: sf.detectVersions, Detector: engine.NewDetector(), Feed: fd,
 		})
 		if err != nil {
 			return sc, internalError(stderr, "the scan did not complete")
@@ -498,7 +497,7 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 		roots = append(roots, u.Root)
 	}
 
-	det := versions.NewDetector(versions.Options{Roots: roots})
+	det := engine.NewDetector(roots...)
 	for i, p := range scanPaths {
 		u := units[i]
 		changed := slices.Clone(sf.configChanged)
@@ -876,6 +875,7 @@ func merge(sc *scanned, r engine.Result) {
 	sc.res.Diagnostics = append(sc.res.Diagnostics, r.Diagnostics...)
 	sc.res.NotAssessed = append(sc.res.NotAssessed, r.NotAssessed...)
 	sc.res.Executed = append(sc.res.Executed, r.Executed...)
+	sc.res.ExecutedPrograms = append(sc.res.ExecutedPrograms, r.ExecutedPrograms...)
 	sc.res.Versions = append(sc.res.Versions, r.Versions...)
 	sc.res.Nodes = append(sc.res.Nodes, r.Nodes...)
 	sc.res.ConfigFiles = append(sc.res.ConfigFiles, r.ConfigFiles...)

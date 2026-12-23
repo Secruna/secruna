@@ -247,6 +247,69 @@ func TestUserScopeDetectVersions(t *testing.T) {
 	}
 }
 
+// TestAllScopeDetectVersionsExcludesEveryRoot: under --scope all the
+// excluded roots are the repository units and the configuration roots of
+// the user unit (scan-engine §2.1: the user unit is its configuration
+// locations, not the whole home directory); a client in either is not run.
+func TestAllScopeDetectVersionsExcludesEveryRoot(t *testing.T) {
+	conf := userHome(t)
+	repo := workTree(t)
+	confBin, repoBin := filepath.Join(conf, "local"), filepath.Join(repo, "bin")
+
+	for _, f := range []string{filepath.Join(confBin, clientFile("claude")), filepath.Join(repoBin, clientFile("codex"))} {
+		if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(f, []byte("x"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	det := versions.NewDetector(versions.Options{
+		Roots: []string{repo},
+		Getenv: func(k string) string {
+			return map[string]string{"PATH": confBin + string(os.PathListSeparator) + repoBin}[k]
+		},
+		Runner: failRunner{t},
+	})
+
+	res, err := Scan(t.Context(), Options{Scope: "all", Paths: []string{repo}, DetectVersions: true, Detector: det})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{filepath.Join(confBin, clientFile("claude")), filepath.Join(repoBin, clientFile("codex"))} {
+		if !slices.ContainsFunc(res.Diagnostics, func(d schema.Diagnostic) bool {
+			return d.Code == versions.DiagUntrusted && strings.Contains(d.Message, want)
+		}) {
+			t.Errorf("diagnostics = %+v, want %s for %s", res.Diagnostics, versions.DiagUntrusted, want)
+		}
+	}
+
+	if len(res.Executed) != 0 {
+		t.Errorf("executed = %v, want nothing", res.Executed)
+	}
+}
+
+// TestNewDetectorKnowsRoots: the detector the CLI builds refuses a client
+// inside a root it was given, before any unit is scanned.
+func TestNewDetectorKnowsRoots(t *testing.T) {
+	repo := workTree(t)
+	if err := os.WriteFile(filepath.Join(repo, clientFile("claude")), []byte("x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("PATH", repo)
+
+	res, first := NewDetector(repo).Detect(t.Context())
+	if !first || len(res.Executed) != 0 || !slices.ContainsFunc(res.Refused, func(r versions.Refusal) bool {
+		return r.Program == "claude" && strings.Contains(r.Reason, "scanned root")
+	}) {
+		t.Errorf("Detect = %+v (first %v), want claude refused inside the root and nothing run", res, first)
+	}
+}
+
 // TestUserScopeIgnoresPaths: --scope user scans only the user unit, so a
 // PATH argument is neither resolved nor an error.
 func TestUserScopeIgnoresPaths(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -205,6 +206,30 @@ func TestDetectVersionsEndToEnd(t *testing.T) {
 		}
 		if !slices.Contains(r.Run.Flags, "--detect-versions") {
 			t.Errorf("run.flags = %q, want --detect-versions", r.Run.Flags)
+		}
+	})
+
+	t.Run("deterministic output names no host path", func(t *testing.T) {
+		codex := t.TempDir()
+		fakeClient(t, filepath.Join(codex, "codex"), "", "codex-cli 0.1.0\n")
+
+		r := scanWithPath(t, bin, work, planted+string(os.PathListSeparator)+codex, repo, "--detect-versions", "--deterministic")
+
+		noSentinel(t)
+
+		if diff := cmp.Diff([]string{"codex --version"}, r.Run.Executed); diff != "" {
+			t.Errorf("run.executed (-want +got):\n%s", diff)
+		}
+
+		found := false
+		for _, d := range r.Diagnostics {
+			if strings.Contains(d.Message, work) || strings.Contains(d.Message, codex) {
+				t.Errorf("diagnostic %q names a host path", d.Message)
+			}
+			found = found || d.Code == "binary_untrusted_location"
+		}
+		if !found {
+			t.Errorf("diagnostics = %+v, want binary_untrusted_location", r.Diagnostics)
 		}
 	})
 }

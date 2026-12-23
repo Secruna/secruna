@@ -65,9 +65,11 @@ type Refusal struct {
 }
 
 // Result is the outcome of one detection. Executed lists every program
-// run as "<absolute path> --version", in run order.
+// run as "<absolute path> --version", in run order; Ran holds the program
+// name of each entry, for output that must not name a host path.
 type Result struct {
 	Executed []string
+	Ran      []string
 	Versions []Version
 	Refused  []Refusal
 }
@@ -96,13 +98,10 @@ func Detect(ctx context.Context, opts Options) Result {
 	var res Result
 
 	for _, p := range Programs() {
-		found, resolved, reason := locate(p.Name, path, roots, goos)
+		resolved, refused := locate(p.Name, path, roots, goos)
+		res.Refused = append(res.Refused, refused...)
 
-		switch {
-		case found == "":
-			continue
-		case reason != "":
-			res.Refused = append(res.Refused, Refusal{Program: p.Name, Path: found, Reason: reason})
+		if resolved == "" {
 			continue
 		}
 
@@ -112,6 +111,7 @@ func Detect(ctx context.Context, opts Options) Result {
 		cancel()
 
 		res.Executed = append(res.Executed, resolved+" --version")
+		res.Ran = append(res.Ran, p.Name)
 
 		if err != nil {
 			continue
@@ -125,13 +125,22 @@ func Detect(ctx context.Context, opts Options) Result {
 	return res
 }
 
-// locate finds name in the first PATH entry that holds it, the way a shell
-// would, and returns that path, its resolved absolute path, and the reason
-// it must not be run ("" when it may). A relative or empty entry holding
-// the program refuses it: it is not skipped for a later entry.
-func locate(name, path string, roots []string, goos string) (string, string, string) {
+// locate finds program in the first PATH entry that holds it, the way a
+// shell would, and returns its resolved absolute path when it may be run
+// ("" otherwise) and the refusals on the way. A relative or empty entry
+// holding it is refused and skipped (scan-engine §1.3, condition 3), so a
+// later absolute entry is still tried; the first absolute entry holding it
+// ends the search, run or refused.
+func locate(program, path string, roots []string, goos string) (string, []Refusal) {
+	name := program
 	if goos == "windows" {
 		name += ".exe"
+	}
+
+	var refused []Refusal
+
+	refuse := func(cand, reason string) []Refusal {
+		return append(refused, Refusal{Program: program, Path: cand, Reason: reason})
 	}
 
 	for _, dir := range filepath.SplitList(path) {
@@ -146,26 +155,27 @@ func locate(name, path string, roots []string, goos string) (string, string, str
 		}
 
 		if !filepath.IsAbs(dir) {
-			return cand, "", "found through a relative PATH entry"
+			refused = refuse(cand, "found through a relative PATH entry")
+			continue
 		}
 
 		resolved, err := filepath.EvalSymlinks(cand)
 		if err != nil {
-			return cand, "", "the path cannot be resolved"
+			return "", refuse(cand, "the path cannot be resolved")
 		}
 
 		if insideAny(filepath.Clean(cand), roots) || insideAny(resolved, roots) {
-			return cand, "", "inside a scanned root or containment cannot be verified"
+			return "", refuse(cand, "inside a scanned root or containment cannot be verified")
 		}
 
 		if reason := untrusted(resolved); reason != "" {
-			return cand, "", reason
+			return "", refuse(cand, reason)
 		}
 
-		return cand, resolved, ""
+		return resolved, refused
 	}
 
-	return "", "", ""
+	return "", refused
 }
 
 // resolveRoots returns each root and its resolved form, absolute.

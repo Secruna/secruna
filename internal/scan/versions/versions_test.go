@@ -180,40 +180,48 @@ func TestNeverExecutesFromScannedRoot(t *testing.T) {
 
 // TestNeverExecutesRelativePath is SEC-13 condition 3 in the form of the
 // classic example (PATH=./bin:$PATH): a program found through a relative or
-// empty PATH entry is refused, and no later entry is tried.
+// empty PATH entry is refused with a reason and never run; the entry is
+// skipped, so the trusted program in a later absolute entry is run.
 func TestNeverExecutesRelativePath(t *testing.T) {
 	work := t.TempDir()
 	planted := fake(t, work, "sentinel", "claude")
 	trusted := fake(t, t.TempDir(), "version", "claude")
+	want := filepath.Join(trusted, exe("claude"))
 
 	t.Chdir(work)
 
-	for _, entry := range []string{"./sentinel", "sentinel"} {
-		res := Detect(t.Context(), Options{
-			Getenv: env(map[string]string{"PATH": entry + string(os.PathListSeparator) + trusted}),
-			Runner: failRunner{t},
-		})
+	check := func(name, path, refusedPath string) {
+		t.Helper()
+
+		rec := &recorder{out: []byte("2.0.14 (Claude Code)\n")}
+		res := Detect(t.Context(), Options{Getenv: env(map[string]string{"PATH": path}), Runner: rec})
 
 		if !slices.ContainsFunc(res.Refused, func(r Refusal) bool {
-			return r.Program == "claude" && strings.Contains(r.Reason, "relative")
+			return r.Program == "claude" && r.Path == refusedPath && strings.Contains(r.Reason, "relative")
 		}) {
-			t.Errorf("PATH entry %q: refused = %+v, want claude refused as relative", entry, res.Refused)
+			t.Errorf("%s: refused = %+v, want claude at %s refused as relative", name, res.Refused, refusedPath)
 		}
+
+		var paths []string
+		for _, c := range rec.calls {
+			paths = append(paths, c.path)
+		}
+
+		if resolved, err := filepath.EvalSymlinks(want); err != nil || !slices.Equal(paths, []string{resolved}) {
+			t.Errorf("%s: runs = %v, want only the trusted %s", name, paths, want)
+		}
+	}
+
+	for _, entry := range []string{"./sentinel", "sentinel"} {
+		check("PATH entry "+entry, entry+string(os.PathListSeparator)+trusted, filepath.Join(entry, exe("claude")))
 	}
 
 	// The empty entry is the working directory: a claude there is refused.
 	t.Chdir(planted)
+	check("empty PATH entry", string(os.PathListSeparator)+trusted, exe("claude"))
 
-	res := Detect(t.Context(), Options{
-		Getenv: env(map[string]string{"PATH": string(os.PathListSeparator) + trusted}),
-		Runner: failRunner{t},
-	})
-
-	if !slices.ContainsFunc(res.Refused, func(r Refusal) bool {
-		return r.Program == "claude" && r.Path == exe("claude") && strings.Contains(r.Reason, "relative")
-	}) {
-		t.Errorf("empty PATH entry: refused = %+v, want claude refused as relative", res.Refused)
-	}
+	// The real runner must not start the planted file either.
+	Detect(t.Context(), Options{Getenv: env(map[string]string{"PATH": string(os.PathListSeparator)}), Runner: ExecRunner{}})
 
 	if _, err := os.Stat(filepath.Join(planted, "sentinel")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the fake claude behind a relative PATH entry was executed (sentinel: %v)", err)

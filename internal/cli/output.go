@@ -178,6 +178,22 @@ func boolInt(b bool) int {
 	return 0
 }
 
+// executed is run.executed: each program run as "<absolute path>
+// --version", or with --deterministic as "<program> --version", because the
+// absolute path names the host's directories and user (scan-engine §5.7).
+func executed(res engine.Result, deterministic bool) []string {
+	if !deterministic {
+		return res.Executed
+	}
+
+	out := make([]string, 0, len(res.ExecutedPrograms))
+	for _, p := range res.ExecutedPrograms {
+		out = append(out, p+" --version")
+	}
+
+	return out
+}
+
 // assemble builds the result secruna.scan/v1 of the run (scan-engine
 // §5.2, §5.7) with the baselined count and the assessment roll-up.
 func assemble(sf *scanFlags, sc *scanned, start engine.Start, exit, rulesCount int, b Build) (schema.Result, error) {
@@ -193,7 +209,7 @@ func assemble(sf *scanFlags, sc *scanned, start engine.Start, exit, rulesCount i
 		Run: report.Run{
 			Scope: sf.scope, Mode: mode, Deterministic: sf.deterministic, Complete: sc.res.Complete,
 			IncompleteReason: sc.res.IncompleteReason, FailOn: sf.failOn, ExitCode: exit, Flags: runFlags(sf),
-			Executed: sc.res.Executed,
+			Executed: executed(sc.res, sf.deterministic),
 		},
 		Findings:    sc.res.Findings,
 		Diagnostics: sc.res.Diagnostics,

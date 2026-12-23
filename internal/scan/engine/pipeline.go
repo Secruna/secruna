@@ -190,8 +190,10 @@ type Result struct {
 	// configuration files found, for the inventory (scan-engine §5.2).
 	Nodes       []model.Node
 	ConfigFiles []ConfigFile
-	// Executed records absolute program paths with --version, once per run.
-	Executed []string
+	// Executed records absolute program paths with --version, once per run;
+	// ExecutedPrograms holds the program name of each entry.
+	Executed         []string
+	ExecutedPrograms []string
 	// Versions contains successfully detected versions, once per run.
 	Versions []versions.Version
 }
@@ -750,6 +752,13 @@ func runFacts(opts Options) rules.Facts {
 // maxDiagMessage is the longest diagnostic message (secruna.scan/v1).
 const maxDiagMessage = 500
 
+// NewDetector returns the detector of one run, which refuses every program
+// inside roots: each PATH argument and unit root that the caller resolved
+// (SEC-13). The engine adds the roots it resolves itself.
+func NewDetector(roots ...string) *versions.Detector {
+	return versions.NewDetector(versions.Options{Roots: roots})
+}
+
 // detect runs the client version detection when DetectVersions is set and
 // records the programs run, the versions and one binary_untrusted_location
 // warning per program that was not run (scan-engine §1.3).
@@ -769,7 +778,7 @@ func detect(ctx context.Context, opts *Options, roots []string, res *Result) {
 		return
 	}
 
-	res.Executed, res.Versions = vr.Executed, vr.Versions
+	res.Executed, res.ExecutedPrograms, res.Versions = vr.Executed, vr.Ran, vr.Versions
 
 	for _, r := range vr.Refused {
 		msg := r.Program + " at " + r.Path + " was not run: " + r.Reason
