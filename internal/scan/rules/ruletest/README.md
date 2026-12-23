@@ -41,6 +41,8 @@ matched yet.
 
 Producers run over a case: unit, client, file, settings, permission rule, document (agent_doc and
 instruction_file), hook, MCP, command (with tracked scripts of the repository unit followed) and trust entry. Others are not run yet; their files yield only file nodes.
+Every command and MCP server node of a case carries `dangerous_patterns`, whichever rule the case tests: a list, or
+Unknown (so not assessed) when the command was not read as text. The engine sets the field on command nodes only.
 The trust probe of the unit `user` lists only the materialised `home/`: a trusted path under `/home/alice` (the
 logical `~`) is probed there (`home/src/app-a/dot-git/HEAD` makes `~/src/app-a` a work tree); any other path is
 never listed on the host and its `work_trees_found` is Unknown.

@@ -21,6 +21,7 @@ import (
 
 	"github.com/secruna/secruna/internal/scan/discover/gitindex"
 	"github.com/secruna/secruna/internal/scan/model"
+	scanrules "github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/pkg/classify"
 )
 
@@ -252,6 +253,42 @@ func TestModelCommandGolden(t *testing.T) {
 				t.Errorf("projection differs from %s/expected.txt\n got:\n%s\nwant:\n%s", c.name, got, want)
 			}
 		})
+	}
+}
+
+// TestClaudeHelperKeysOfDataList: every key of the embedded data list
+// claude_helper_keys gives one helper node, so a list that yields nothing, or
+// a key the producer skips, fails here instead of reading as "no helper".
+func TestClaudeHelperKeysOfDataList(t *testing.T) {
+	t.Parallel()
+	keys := scanrules.BuiltinListValues("claude_helper_keys")
+	if len(keys) == 0 {
+		t.Fatal("claude_helper_keys is empty")
+	}
+	for _, key := range keys {
+		doc, err := json.Marshal(map[string]string{key: "acme-helper " + key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		u := UnitInput{
+			ID: acmeRepo, Kind: "repository", OS: "linux", Mode: "local", Environment: "workstation",
+			Files: []FileInput{{
+				Path: ".claude/settings.json", Client: "claude-code", Scope: model.ScopeProject, Format: "json",
+				Size: int64(len(doc)), Settings: true, Data: doc,
+			}},
+		}
+		p := ModelCommands(context.Background(), u, CommandInput{})
+		if len(p.Nodes) != 1 {
+			t.Errorf("%s: %d command nodes, want 1", key, len(p.Nodes))
+			continue
+		}
+		got := []string{
+			cmdShow(field(t, p.Nodes[0], "source_kind")), cmdShow(field(t, p.Nodes[0], "source_ref")),
+			cmdShow(field(t, p.Nodes[0], "command_line")),
+		}
+		if diff := cmp.Diff([]string{"helper", "/" + key, "acme-helper " + key}, got); diff != "" {
+			t.Errorf("%s: helper node (-want +got):\n%s", key, diff)
+		}
 	}
 }
 

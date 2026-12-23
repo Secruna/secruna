@@ -1,0 +1,7 @@
+{
+  "statusLine": {
+    "type": "command"
+  },
+  "awsAuthRefresh": ["aws", "sso", "login"],
+  "gcpAuthRefresh": 1
+}

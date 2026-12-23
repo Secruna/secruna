@@ -1,0 +1,3 @@
+# The settings file is committed; the helper values in it are not strings
+tracked:
+  - .claude/settings.json
