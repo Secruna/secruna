@@ -6,7 +6,6 @@ package rules_test
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -308,14 +307,10 @@ func TestRules(t *testing.T) {
 						t.Fatal(err)
 					}
 					if r.ID == "SCN-501" {
-						err := ruletest.VerifyProductRepository(t.Context(), c, work, vs)
-						switch {
-						case errors.Is(err, ruletest.ErrProductCaseUnsupported):
-							t.Log(err)
-						case err != nil:
+						// Every case must be one the product scan can check: a case
+						// refused as unsupported fails here, too.
+						if err := ruletest.VerifyProduct(t.Context(), c, work, vs); err != nil {
 							t.Fatalf("product scan: %v", err)
-						default:
-							t.Log("engine.Scan matches expected.json; expanded secrets absent")
 						}
 					}
 					if (r.ID == "SCN-501" || r.ID == "SCN-706") && tc.Kind == ruletest.KindTruePositive {
