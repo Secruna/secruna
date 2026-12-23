@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
@@ -617,6 +618,39 @@ func TestPipelineRecordsPathForm(t *testing.T) {
 	}
 	if !exact(cwd, payload["cwd"].(string)) || !exact(rootAbs, repo) {
 		t.Errorf("local.paths_abs = %v, want the absolute cwd and repository root", local["paths_abs"])
+	}
+}
+
+// TestPipelineTamperPathForm (SEC-152): the tamper record of the hook writes a path under the
+// home directory of the user with "~". An absolute one would carry the user name, and the sync
+// path re-check would withhold the finding from Control.
+func TestPipelineTamperPathForm(t *testing.T) {
+	account, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin, home := pipelineBinary(t, ""), pipelineHome(t)
+	const missing = ".secruna-test-absent/settings.json"
+	manifest := map[string]any{"installs": []any{map[string]any{"client": "claude-code", "files": []any{map[string]any{"path": filepath.Join(account.HomeDir, missing)}}}}}
+	if err := writeState(t.Context(), filepath.Join(home, "state", "applied.json"), manifest); err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte(`{"session_id":"acme","hook_event_name":"ConfigChange","source":"user_settings"}`)
+	if _, stderr, code := invokePipeline(t, bin, home, "ConfigChange", raw); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	got := map[string]string{}
+	for _, r := range recordsOfType(pipelineRecords(t, home), "guard.tamper.detected") {
+		tamper, _ := r["tamper"].(map[string]any)
+		findings, _ := tamper["findings"].([]any)
+		for _, f := range findings {
+			m, _ := f.(map[string]any)
+			state, _ := m["state"].(string)
+			got[state], _ = m["path"].(string)
+		}
+	}
+	if diff := cmp.Diff(map[string]string{"removed": "~/" + missing}, got); diff != "" {
+		t.Errorf("finding paths (-want +got):\n%s", diff)
 	}
 }
 

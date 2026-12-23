@@ -169,7 +169,14 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	if in.opened != nil && log != nil {
 		in.opened(log)
 	}
-	envelope := func() event.Envelope { return event.Envelope{ID: newID(), TS: now(), Version: in.version} }
+	envelope := func() event.Envelope {
+		env := event.Envelope{ID: newID(), TS: now(), Version: in.version}
+		// Without the home directory a finding path stays absolute and sync withholds the record.
+		if account, err := user.Current(); err == nil {
+			env.UserHome = account.HomeDir
+		}
+		return env
+	}
 	appendRecord := func(ctx context.Context, rec event.Record) (err error) {
 		defer func() {
 			if err != nil && in.failed != nil {
