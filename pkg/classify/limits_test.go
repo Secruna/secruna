@@ -5,10 +5,43 @@ package classify
 
 import (
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 )
+
+// Pin the specification's numeric bounds independently of the constants.
+func TestClassifyLimitValues(t *testing.T) {
+	t.Parallel()
+	want := []int{65536, 256, 4096, 3}
+	got := []int{MaxInputBytes, MaxSegments, MaxWords, MaxDepth}
+	if !slices.Equal(got, want) {
+		t.Fatalf("limits = %v, want %v", got, want)
+	}
+	text, cut := truncate(strings.Repeat("a", 70*1024))
+	if !cut || len(text) != 65536 {
+		t.Errorf("truncate: cut=%v bytes=%d, want true, 65536", cut, len(text))
+	}
+}
+
+// parseShell sanitises parser diagnostics before ClassifyCommand exposes them.
+func TestClassifyParseErrorMessageFormat(t *testing.T) {
+	t.Parallel()
+	format := regexp.MustCompile(`^classify: shell syntax error at line [0-9]+, column [0-9]+$`)
+	for _, command := range []string{
+		`for acme acme`, `echo ${acme!}`, `acme(`, `echo 'acme`,
+		"echo ok\nfor acme acme", `echo ${(U)acme}`, `ls *.go(N)`,
+	} {
+		r := classifyCmd(t, command)
+		if !format.MatchString(r.ParseError) {
+			t.Errorf("parse error must contain only a fixed label and numeric position: %q", r.ParseError)
+		}
+		if r.Class != ClassUnknown || len(r.Segments) != 0 || !slices.Contains(r.Tags, TagIndirection) {
+			t.Errorf("parse failure: class=%s segments=%d tags=%q", r.Class, len(r.Segments), r.Tags)
+		}
+	}
+}
 
 // TestClassifyTruncation: §6.1 (1). A command over
 // 64 KiB is cut to 64 KiB, marked truncated and at least unknown + indirection.
@@ -23,6 +56,7 @@ func TestClassifyTruncation(t *testing.T) {
 		{"64 KiB exactly", "echo " + strings.Repeat("a", MaxInputBytes-5), false, ClassRead},
 		{"70 KiB", "echo " + strings.Repeat("a", 70*1024), true, ClassUnknown},
 		{"70 KiB, publish in the first 64 KiB", "git push; echo " + strings.Repeat("a", 70*1024), true, ClassPublish},
+		{"cut inside the last word", "echo " + strings.Repeat("a", MaxInputBytes-13) + "; git push", true, ClassUnknown},
 		{"70 KiB, publish after 64 KiB", "echo " + strings.Repeat("a", 70*1024) + "; git push", true, ClassUnknown},
 	}
 	for _, tc := range tests {
@@ -187,4 +221,19 @@ func FuzzClassifyCommand(f *testing.F) {
 			}
 		}
 	})
+}
+
+// BenchmarkClassifyCommand times the 32,000-character and 64 KiB inputs. It
+// reports and does not assert a limit: the 5 ms assertion is on Classify.
+func BenchmarkClassifyCommand(b *testing.B) {
+	tab := builtinTable(b)
+	for _, set := range [][]benchInput{d7Inputs(), n5Inputs(), kib64Inputs()} {
+		for _, in := range set {
+			b.Run(in.name, func(b *testing.B) {
+				for range b.N {
+					tab.ClassifyCommand(in.cmd)
+				}
+			})
+		}
+	}
 }
