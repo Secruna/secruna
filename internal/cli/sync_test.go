@@ -151,7 +151,7 @@ func TestSyncCommandBundleStatus(t *testing.T) {
 					t.Fatal(err)
 				}
 				reports = append(reports, state)
-				body = []byte(`{}`)
+				body = []byte(stateAnswer)
 			case "/v1/device/bundle":
 				body = bundleBody
 			case "/v1/device/events": // acknowledge each batch through its last record

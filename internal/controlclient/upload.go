@@ -415,8 +415,17 @@ func report(ctx context.Context, cfg SyncConfig, client *Client, st *syncState, 
 	if status != http.StatusOK {
 		return client.failure(status, header)
 	}
-	if !boundedJSON(body, 8) || json.Unmarshal(body, &struct{}{}) != nil {
+	// outdated and min_guard_version are not used: the minimum in force is the one of the signed membership.
+	var answer struct {
+		Revoked *bool `json:"revoked"`
+	}
+	if !boundedJSON(body, 8) || json.Unmarshal(body, &answer) != nil || answer.Revoked == nil {
 		return &fetchFailure{code: "sync.state_response"}
+	}
+	if *answer.Revoked {
+		client.mu.Lock()
+		defer client.mu.Unlock()
+		return client.revoke(ctx)
 	}
 	st.StateDigest, st.LastStateAt = digest, s.ReportedAt
 	return nil

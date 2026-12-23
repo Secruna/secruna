@@ -157,6 +157,9 @@ func TestUploadPlan(t *testing.T) {
 	}
 }
 
+// stateAnswer is the complete answer of Control to a device-state report.
+const stateAnswer = `{"received_at":"2026-12-14T10:00:00.000Z","min_guard_version":"0.1.0","outdated":false,"revoked":false,"server_time":"2026-12-14T10:00:00.000Z"}`
+
 // fakeControl answers POST /v1/device/scans like Control (201 with an scn_ id) unless fail is set, and the
 // fetches of secruna sync with 304 and its device-state report with 200; it counts the scan uploads.
 type fakeControl struct {
@@ -185,7 +188,7 @@ func (f *fakeControl) RoundTrip(r *http.Request) (*http.Response, error) {
 	case "/v1/device/membership", "/v1/device/bundle":
 		return reply(304, "")
 	case "/v1/device/state":
-		return reply(200, `{}`)
+		return reply(200, stateAnswer)
 	}
 
 	return reply(404, `{"code":"not_found"}`)
