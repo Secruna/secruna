@@ -16,6 +16,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna scan` names the step that failed when a scan ends with an internal error (exit 3), for example `the scan did not complete (step: resolve the user roots)` when the home directory is not known.
 - `secruna sync --install-timer` rewrites the five-minute scheduled sync for the binary that runs now and reloads it, for example after a move from npm to Homebrew, without a new enrolment: the device key and `device.json` stay, and a job declined at login stays declined. `secruna guard doctor` now points at it for `sync_timer_missing` instead of `logout` and `login`.
 - SCN-602: a workflow step whose `uses:` is an expression is reported as not assessed with the reason `rule_skipped` instead of `input_unparsed`, because the file itself was parsed.
 

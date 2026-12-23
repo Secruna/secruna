@@ -452,7 +452,7 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 			DetectVersions: sf.detectVersions, Detector: engine.NewDetector(), Feed: fd,
 		})
 		if err != nil {
-			return sc, internalError(stderr, "the scan did not complete")
+			return sc, scanFailed(stderr, err)
 		}
 
 		if code := suppress(ctx, sf, "", today, &r, &sc, stderr); code != ExitOK {
@@ -539,7 +539,7 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 		}
 
 		if err != nil {
-			return sc, internalError(stderr, "the scan did not complete")
+			return sc, scanFailed(stderr, err)
 		}
 
 		custom := slices.DeleteFunc(slices.Clone(sel.Run), func(r *rules.Rule) bool { return r.Release != rules.CustomRelease })
@@ -1054,6 +1054,17 @@ func runFlags(sf *scanFlags) []string {
 	}
 
 	return out
+}
+
+// scanFailed reports an internal error of engine.Scan with the step it
+// happened in. The text of err may carry a path and is never printed.
+func scanFailed(stderr io.Writer, err error) int {
+	what := "the scan did not complete"
+	if step := engine.FailedStep(err); step != "" {
+		what += " (step: " + step + ")"
+	}
+
+	return internalError(stderr, what)
 }
 
 func internalError(stderr io.Writer, what string) int {

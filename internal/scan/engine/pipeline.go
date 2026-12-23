@@ -49,6 +49,50 @@ var ErrExcludePaths = errors.New("engine: walk.exclude_paths holds a malformed g
 // text never carries the path; the caller exits with code 3 (FR-1.10).
 var errResolve = errors.New("engine: PATH could not be resolved")
 
+// The steps an internal error of Scan names (FailedStep). They are fixed
+// texts, so that a caller can print them.
+const (
+	stepVersionRoots = "resolve the version exclusion roots"
+	stepTable        = "compile the discovery table"
+	stepWalk         = "walk the unit"
+	stepRows         = "match the discovery rows"
+	stepOpenRoot     = "open the unit root"
+	stepUserRoots    = "resolve the user roots"
+	stepUserWalk     = "discover the user unit"
+	stepModel        = "model the unit"
+	stepRules        = "evaluate the rules"
+)
+
+// stepError is an internal error of Scan and the step it happened in. The
+// wrapped error may carry a path, so only the step is fit for output.
+type stepError struct {
+	step string
+	err  error
+}
+
+func (e *stepError) Error() string { return "engine: " + e.step + ": " + e.err.Error() }
+
+func (e *stepError) Unwrap() error { return e.err }
+
+// inStep wraps err with the step it happened in; nil stays nil.
+func inStep(step string, err error) error {
+	if err == nil {
+		return nil
+	}
+
+	return &stepError{step: step, err: err}
+}
+
+// FailedStep returns the step in which Scan failed with err, one of the fixed
+// texts above, or "" when err names none. It never returns text of err.
+func FailedStep(err error) string {
+	if e, ok := errors.AsType[*stepError](err); ok {
+		return e.step
+	}
+
+	return ""
+}
+
 // ResolveUnit resolves PATH p to its unit (discover.Resolve) and classifies a
 // failure: an error wrapping ErrUsage when p does not exist, is no directory
 // or lies in no git work tree; the context error when the run was cancelled;
@@ -213,7 +257,8 @@ const detailBuild = "finding construction failed"
 // PATH arguments (scan-engine §1.1, stages 1 to 5). It reads only: no
 // scanned file is written, executed or followed out of its unit root
 // (FR-1.20). An error wraps ErrUsage for a bad PATH; any other error is an
-// internal error, after which the caller writes no result.
+// internal error, after which the caller writes no result; FailedStep names
+// its step.
 func Scan(ctx context.Context, opts Options) (Result, error) {
 	if opts.Staged {
 		if opts.GitIndexFile != "" && len(opts.Paths) > 1 {
@@ -262,7 +307,7 @@ func Scan(ctx context.Context, opts Options) (Result, error) {
 	if opts.DetectVersions && (opts.Scope == "user" || opts.Scope == "all") {
 		r, _, err := userRoots(opts)
 		if err != nil {
-			return Result{}, fmt.Errorf("engine: resolve version exclusion roots: %w", err)
+			return Result{}, inStep(stepVersionRoots, err)
 		}
 		for _, root := range r.Roots() {
 			roots = append(roots, root.Dir)
@@ -365,12 +410,12 @@ func scanUnit(ctx context.Context, u discover.Unit, opts Options, user *model.In
 
 	w, err := discover.NewWalker(discover.WalkConfig{Patterns: patterns, ExcludePaths: opts.ExcludePaths, MaxFileBytes: opts.MaxFileBytes, Tracked: idx.Tracked})
 	if err != nil {
-		return fmt.Errorf("engine: compile the discovery table: %w", err)
+		return inStep(stepTable, err)
 	}
 
 	wr, err := w.WalkWithLinks(ctx, u)
 	if err != nil {
-		return fmt.Errorf("engine: walk unit: %w", err)
+		return inStep(stepWalk, err)
 	}
 	if opts.Staged {
 		wr = w.Staged(ctx, u, idx, wr)
@@ -380,12 +425,12 @@ func scanUnit(ctx context.Context, u discover.Unit, opts Options, user *model.In
 
 	files, err := withDiscoveryRows(wr.Files, rowOf)
 	if err != nil {
-		return err
+		return inStep(stepRows, err)
 	}
 
 	root, err := os.OpenRoot(u.Root)
 	if err != nil {
-		return fmt.Errorf("engine: open unit root: %w", err)
+		return inStep(stepOpenRoot, err)
 	}
 
 	defer func() { _ = root.Close() }()
@@ -399,7 +444,7 @@ func scanUnit(ctx context.Context, u discover.Unit, opts Options, user *model.In
 	ui.CodeownersFile, ui.Codeowners = codeowners(files)
 	ru, err := modelUnit(ctx, ui, files, mcpid.Context{Home: opts.Home, Workspace: u.Root}, parse.TrustEnv{Home: opts.Home}, read, res, parsers)
 	if err != nil {
-		return err
+		return inStep(stepModel, err)
 	}
 	ru.Workspace, ru.UserNodes, ru.UserUnparsed, ru.Facts, ru.Feed = u.Root, user, userUnparsed, runFacts(opts), opts.Feed
 	ru.ConfigChanged = opts.ConfigChanged
@@ -420,7 +465,7 @@ func scanUnit(ctx context.Context, u discover.Unit, opts Options, user *model.In
 		scope = "all"
 	}
 
-	return runRules(ctx, opts.Rules, ru, scope, res, kinds, parsers)
+	return inStep(stepRules, runRules(ctx, opts.Rules, ru, scope, res, kinds, parsers))
 }
 
 // scanUser discovers, models and evaluates the user unit: the user,
@@ -431,7 +476,7 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 	unit := userUnitID(opts)
 	r, goos, err := userRoots(opts)
 	if err != nil {
-		return rules.Unit{}, fmt.Errorf("engine: resolve the user roots: %w", err)
+		return rules.Unit{}, inStep(stepUserRoots, err)
 	}
 
 	for _, d := range r.Diagnostics() {
@@ -447,7 +492,7 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 		wr, err = discover.WalkUserFS(ctx, opts.User.FS, r, goos, rows)
 	}
 	if err != nil {
-		return rules.Unit{}, fmt.Errorf("engine: discover the user unit: %w", err)
+		return rules.Unit{}, inStep(stepUserWalk, err)
 	}
 
 	addWalk(res, unit, wr.WalkResult)
@@ -468,7 +513,7 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 
 	files, err := withDiscoveryRows(wr.Files, rowOf)
 	if err != nil {
-		return rules.Unit{}, err
+		return rules.Unit{}, inStep(stepRows, err)
 	}
 
 	// Links and trust paths are probed on the process file system, so an
@@ -498,13 +543,13 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 	ui := parse.UnitInput{ID: unit, Kind: "user", OS: goos, Mode: "local", Environment: env}
 	ru, err := modelUnit(ctx, ui, files, mcpid.Context{Home: r.Home()}, parse.TrustEnv{Home: r.Home(), Probe: probe}, nil, res, parsers)
 	if err != nil {
-		return rules.Unit{}, err
+		return rules.Unit{}, inStep(stepModel, err)
 	}
 
 	ru.Facts, ru.Feed = runFacts(opts), opts.Feed
 	applyVersions(ru.Nodes, opts.detected)
 
-	return ru, runRules(ctx, opts.Rules, ru, opts.Scope, res, kinds, parsers)
+	return ru, inStep(stepRules, runRules(ctx, opts.Rules, ru, opts.Scope, res, kinds, parsers))
 }
 
 // addWalk records a unit's walk: its unit entry, diagnostics and, for a
