@@ -1,0 +1,8 @@
+{
+  "servers": {
+    "acme-docs": {
+      "type": "http",
+      "url": "http://docs.example.com/mcp"
+    }
+  }
+}

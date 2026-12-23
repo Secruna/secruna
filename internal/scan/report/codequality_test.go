@@ -203,6 +203,41 @@ func TestCIInvalidInput(t *testing.T) {
 	}
 }
 
+func TestCIUnitRelativePaths(t *testing.T) {
+	for _, tc := range []struct{ unit, path, want string }{
+		{"acme/a", "./sub/.mcp.json", "sub/.mcp.json"},
+		{"acme/a", "sub/.mcp.json", "sub/.mcp.json"},
+		{"user", "~/.claude/settings.json", ".claude/settings.json"},
+		{"user:laptop", "~/.claude/settings.json", ".claude/settings.json"},
+		{"acme/a", "~/.claude/settings.json", ""},
+		{"user", "$CODEX_HOME/config.toml", ""},
+	} {
+		res, _ := ciFixture(t)
+		res.Findings = res.Findings[:1]
+		res.Findings[0].Unit, res.Findings[0].Location.Path = tc.unit, tc.path
+		res.Units, _ = json.Marshal([]Unit{{ID: tc.unit, Kind: "repository"}})
+		res.NotAssessed = nil
+		_, findings, err := ciInputs(res)
+		if tc.want == "" {
+			if !errors.Is(err, ErrInvalid) {
+				t.Errorf("%s %s: error %v, want ErrInvalid", tc.unit, tc.path, err)
+			}
+			continue
+		}
+		if err != nil || findings[0].Location.Path != tc.want {
+			t.Errorf("%s %s: %+v, error %v; want %s", tc.unit, tc.path, findings, err, tc.want)
+			continue
+		}
+		if data := ciRender(t, "codequality", res, nil); !bytes.Contains(data, []byte(`"path": "`+tc.want+`"`)) {
+			t.Errorf("codequality path differs: %s", data)
+		}
+		doc := decodeJUnit(t, ciRender(t, "junit", res, nil))
+		if got := doc.Suites[0].Cases[0].Failures[0].Text; !strings.HasPrefix(got, tc.want+":1\n") {
+			t.Errorf("junit location %q, want %s", got, tc.want)
+		}
+	}
+}
+
 func TestCIValueLimit(t *testing.T) {
 	for _, format := range []string{"codequality", "junit"} {
 		res, selected := ciFixture(t)

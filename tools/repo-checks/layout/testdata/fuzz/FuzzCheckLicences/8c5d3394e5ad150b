@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("|Module and licence|0000000000000000apAChe-2.0|")

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "copilot-docs": {
+      "type": "http",
+      "url": "http://mcp.example.com/mcp"
+    }
+  }
+}

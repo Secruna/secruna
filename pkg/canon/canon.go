@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -21,7 +22,8 @@ import (
 const maxDepth = 512
 
 // ErrInvalid is wrapped by every error that Transform and Marshal return for input that has
-// no canonical form. Error messages carry a byte offset, never input content.
+// no canonical form. Error messages never include input content; Transform parse errors
+// also carry a byte offset.
 var ErrInvalid = errors.New("canon: input has no canonical form")
 
 // Transform returns the RFC 8785 canonical form of the JSON text raw: members sorted by
@@ -40,7 +42,8 @@ func Transform(raw []byte) ([]byte, error) {
 func Marshal(v any) ([]byte, error) {
 	raw, err := json.Marshal(v)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
+		// Marshal errors can contain input bytes or arbitrary user-supplied error text.
+		return nil, fmt.Errorf("%w: JSON marshaling failed", ErrInvalid)
 	}
 	// encoding/json replaces invalid UTF-8 with U+FFFD; check the source strings and text.
 	if err := checkUTF8(reflect.ValueOf(v), 0); err != nil {
@@ -58,6 +61,11 @@ func checkUTF8(v reflect.Value, depth int) error {
 	if handled, err := checkMarshalerUTF8(v, false); handled {
 		return err
 	}
+	return checkContentUTF8(v, depth)
+}
+
+// checkContentUTF8 is checkUTF8 without regard to the marshalers of v itself.
+func checkContentUTF8(v reflect.Value, depth int) error {
 	k := v.Kind()
 	if k == reflect.String && !utf8.ValidString(v.String()) {
 		return fmt.Errorf("%w: invalid UTF-8 in a string", ErrInvalid)
@@ -87,8 +95,25 @@ func checkUTF8(v reflect.Value, depth int) error {
 	}
 	if k == reflect.Struct {
 		for i := range v.NumField() {
-			if f := v.Type().Field(i); f.IsExported() || f.Anonymous {
-				children = append(children, v.Field(i))
+			f, fv := v.Type().Field(i), v.Field(i)
+			if s := embeddedStruct(f, fv); s.IsValid() {
+				if depth >= maxDepth {
+					return fmt.Errorf("%w: value nested too deep", ErrInvalid)
+				}
+				// A named field is not flattened, unless encoding/json ignores the name as
+				// invalid, so check both forms.
+				if name, _, _ := strings.Cut(f.Tag.Get("json"), ","); name != "" {
+					if _, err := checkMarshalerUTF8(fv, false); err != nil {
+						return err
+					}
+				}
+				if err := checkContentUTF8(s, depth+1); err != nil {
+					return err
+				}
+				continue
+			}
+			if f.IsExported() || f.Anonymous {
+				children = append(children, fv)
 			}
 		}
 	}
@@ -100,11 +125,24 @@ func checkUTF8(v reflect.Value, depth int) error {
 	return nil
 }
 
+// embeddedStruct returns the struct that field f with value v embeds, directly or by a
+// pointer, and the zero Value otherwise. encoding/json flattens the fields of an embedded
+// struct without a name in its tag and does not call the marshalers of its type.
+func embeddedStruct(f reflect.StructField, v reflect.Value) reflect.Value {
+	if f.Anonymous && v.Kind() == reflect.Pointer {
+		v = v.Elem()
+	}
+	if f.Anonymous && v.Kind() == reflect.Struct {
+		return v
+	}
+	return reflect.Value{}
+}
+
 // checkMarshalerUTF8 follows encoding/json's method precedence. Map keys use their
 // string value directly, or MarshalText even when MarshalJSON is also implemented.
 // Text marshalers must return stable text: encoding/json and this check call them separately.
 func checkMarshalerUTF8(v reflect.Value, mapKey bool) (bool, error) {
-	if !v.IsValid() || v.Kind() == reflect.Interface {
+	if !v.IsValid() || (v.Kind() == reflect.Interface && !mapKey) {
 		return false, nil
 	}
 	if v.Kind() == reflect.Pointer && v.IsNil() {

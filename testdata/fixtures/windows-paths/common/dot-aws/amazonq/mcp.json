@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "amazonq-docs": {
+      "url": "http://mcp.example.com/mcp"
+    }
+  }
+}

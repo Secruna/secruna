@@ -31,7 +31,7 @@ FAKE_GO = (
     'd=$(dirname "$0")\n'
     'case "$1" in\n'
     "list) for a; do last=$a; done\n"
-    '  case "$last" in ./cmd/secruna) sed "s|^|$PWD/|" "$d/fake/deps.txt" ;; *) cat "$d/fake/feedembed.txt" ;; esac ;;\n'
+    '  case "$last" in ./cmd/secruna) sed "s|^|$PWD/|" "$d/fake/deps.txt" ;; *) f=$d/fake/feedembed.$GOOS.txt; [ -f "$f" ] || f=$d/fake/feedembed.txt; cat "$f" ;; esac ;;\n'
     'env) case "$2" in GOHOSTOS) echo ' + HOST_OS + " ;; GOHOSTARCH) echo " + HOST_ARCH + " ;; esac ;;\n"
     "*) printf '\\tbuild\\t-trimpath=true\\n' ;;\n"
     "esac\n"
@@ -224,6 +224,16 @@ class SnapshotFeedTest(unittest.TestCase):
                 self.assertNotIn("BUILD_STARTED", result.stdout)
                 self.assertIn("the release build embeds", result.stdout)
 
+    def test_feed_embedding_is_checked_on_every_release_platform(self):
+        for goos in ("darwin", "linux", "windows"):
+            with self.subTest(goos=goos):
+                listing = self.root / f"fake/feedembed.{goos}.txt"
+                self.write(f"fake/feedembed.{goos}.txt", "feed.gen.dsse.json\n")
+                result = self.run_make("snapshot-embeds")
+                listing.unlink()
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(f"the release build embeds 'feed.gen.dsse.json' as its feed on {goos}/", result.stdout)
+
     def test_every_embedded_file_is_tracked(self):
         result = self.run_make("snapshot-embeds")
         self.assertEqual(result.returncode, 0, result.stdout)
@@ -275,6 +285,8 @@ class SnapshotFeedTest(unittest.TestCase):
             '      - "--build-arg=BASE_IMAGE=example.com/base:latest"\n',
             '      - "--build-arg"\n      - "BASE_IMAGE=example.com/base:latest"\n',
             '      - "--build-arg BASE_IMAGE=example.com/base:latest"\n',
+            '      ["--build-arg=SOURCE_DATE_EPOCH=0", "--build-arg=BASE_IMAGE=example.com/base:latest"]\n',
+            '      - "--build-context=example.com/base=docker-image://example.com/other"\n',
         )
         for override in overrides:
             with self.subTest(override=override):
@@ -285,6 +297,19 @@ class SnapshotFeedTest(unittest.TestCase):
         (self.root / ".goreleaser.yaml").unlink()
         result = self.run_make("snapshot-base-pins")
         self.assertNotEqual(result.returncode, 0, result.stdout)
+
+    def test_every_release_image_has_reproducible_build_flags(self):
+        config = (ROOT / ".goreleaser.yaml").read_text().split("\ndockers:\n")[1].split("\nhomebrew_casks:")[0]
+        images = config.split("\n  - id: ")
+        images[0] = images[0].removeprefix("  - id: ")
+        self.assertEqual([image.splitlines()[0] for image in images],
+                         ["secruna-linux-amd64", "secruna-linux-arm64", "secruna-ci-linux-amd64", "secruna-ci-linux-arm64"])
+        for image in images:
+            with self.subTest(image=image.splitlines()[0]):
+                lines = [line.strip() for line in image.splitlines()]
+                for flag in ("--no-cache", "--provenance=false", "--output=type=docker,rewrite-timestamp=true",
+                             "--build-arg=SOURCE_DATE_EPOCH={{ .CommitTimestamp }}"):
+                    self.assertEqual(lines.count(f'- "{flag}"'), 1, flag)
 
     def run_images(self, docker, builder=None):
         """make snapshot with images: a stand-in docker and a goreleaser that prints the builder it inherits."""
