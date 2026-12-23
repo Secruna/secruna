@@ -706,6 +706,8 @@ func recordJUnitRules(sc *scanned, res *engine.Result, sel rules.Selected) {
 		for _, r := range sel.Run {
 			sc.junitRules[u.ID] = append(sc.junitRules[u.ID], report.RuleInfo{ID: r.ID, ASI: r.ASI})
 		}
+		// One not_assessed record per skipped rule and unit, the user unit
+		// included, in every output format (scan-engine §4.12).
 		for _, skip := range sel.Skipped {
 			if !slices.ContainsFunc(res.NotAssessed, func(na schema.NotAssessed) bool { return na.Unit == u.ID && na.RuleID == skip.Rule }) {
 				res.NotAssessed = append(res.NotAssessed, schema.NotAssessed{Unit: u.ID, RuleID: skip.Rule, Reason: skip.Reason})
