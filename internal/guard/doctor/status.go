@@ -46,6 +46,8 @@ const (
 	untestedGap   = "untested_version"
 	trustGap      = "trust_pending"
 	hooksDisabled = "hooks_disabled"
+	verifyFailed  = "failed"
+	verifyNotRun  = "not_run"
 )
 
 // isDigest reports whether s is "sha256:" and 64 lower-case hex digits. A function, not a
@@ -329,6 +331,12 @@ func policyOf(ctx context.Context, o StatusOptions) PolicyStatus {
 	if p.Layers == nil {
 		p.Layers = []LayerStatus{}
 	}
+	// The order of the ux §2.5 sample, whatever order the reader gives.
+	order := []string{"builtin", "org", "system", "team", "repo", "user"}
+	p.Layers = slices.Clone(p.Layers)
+	slices.SortStableFunc(p.Layers, func(a, b LayerStatus) int {
+		return cmp.Compare(slices.Index(order, a.Layer), slices.Index(order, b.Layer))
+	})
 	return p
 }
 
@@ -341,9 +349,17 @@ func (s *Status) client(ctx context.Context, o StatusOptions, in Install, failCl
 	if c.Mode != "observe" && c.Mode != "enforce" {
 		c.Mode, s.unassessed = "", true
 	}
-	c.Verification = verification
-	if !slices.Contains([]string{"ok", "pending", "failed", "trust_pending", "not_run"}, verification) {
-		c.Verification = "not_run"
+	// The verification values of secruna.applied/v1 in the words of guard-status. not_verifiable is what
+	// apply records when no round trip ran; an absent or unknown value is not a healthy install.
+	switch verification {
+	case "ok", "trust_pending":
+		c.Verification = verification
+	case "round_trip_failed", "managed_precedence_discards", "managed_hooks_only_blocks":
+		c.Verification = verifyFailed
+	case "not_verifiable":
+		c.Verification = verifyNotRun
+	default:
+		c.Verification, s.unassessed = verifyNotRun, true
 	}
 	t, decided := last[in.Client]
 	if decided {
@@ -503,11 +519,12 @@ func dotted(v string) ([]int, bool) {
 	return out, true
 }
 
-// Failed reports whether status exits 1: an installed client is not ok, a tamper finding is open
-// or the check did not run, the policy or an install could not be read, or the chain is broken.
+// Failed reports whether status exits 1: an installed client is not ok or its recorded verification
+// failed, a tamper finding is open or the check did not run, the policy or an install could not be
+// read, or the chain is broken.
 func (s Status) Failed() bool {
 	return s.unassessed || s.Tamper.Status != "ok" || s.Policy.LastError != nil || s.Log.Chain != "intact" ||
-		slices.ContainsFunc(s.Clients, func(c ClientStatus) bool { return c.Installed && c.Hook != HookOK })
+		slices.ContainsFunc(s.Clients, func(c ClientStatus) bool { return c.Installed && (c.Hook != HookOK || c.Verification == verifyFailed) })
 }
 
 // JSON is the --json form, indented.
@@ -589,6 +606,12 @@ func RenderStatus(s Status) string {
 		var gaps []string
 		for _, g := range c.Gaps {
 			gaps = append(gaps, gapText(g))
+		}
+		switch c.Verification {
+		case verifyFailed:
+			gaps = append(gaps, "verification failed")
+		case verifyNotRun:
+			gaps = append(gaps, "verification not run")
 		}
 		hook := map[string]string{HookNotSupported: "—", HookNotInstalled: "not installed"}[c.Hook]
 		last := "—"
