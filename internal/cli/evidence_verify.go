@@ -83,7 +83,9 @@ func newEvidence(ctx context.Context, stdout, stderr io.Writer, code *int) *cobr
 			"--fetch-keyset, or with --trust-embedded-keys, which the output states. With only the key set embedded in\n" +
 			"the pack the result is \"self-consistent; signer not verified\" and the exit code is 1. Exit 1 when\n" +
 			"verification fails (the failing step and file are printed), 2 for a usage error or unreadable input, 3 when\n" +
-			"the pack verifies but the anchor is for another position and cannot be compared. No colour is used.",
+			"the pack verifies but the anchor is for another position and cannot be compared\n" +
+			"(the result then has the status \"unverifiable\"). An internal error also exits 3, but prints no result: a\n" +
+			"script that accepts 3 must check for that status. No colour is used.",
 		RunE: func(_ *cobra.Command, args []string) error {
 			if exclusive := btoi(f.keySet != "") + btoi(f.fetchKeySet) + btoi(f.trustEmbedded); len(args) != 1 || exclusive > 1 {
 				return errUsage
@@ -193,7 +195,8 @@ func evidenceVerify(ctx context.Context, dir string, f evidenceVerifyFlags) (evi
 		res.files = append(res.files, file.Name)
 	}
 
-	// (4) the embedded checkpoint is signed and is the manifest's chain head.
+	// (4) the embedded checkpoint is signed and is the manifest's chain head. openCheckpoint refuses a checkpoint
+	// without seq, so Seq is never nil here or in step 5.
 	cp, err := openCheckpoint(m.Chain.Checkpoint, trust)
 
 	switch {

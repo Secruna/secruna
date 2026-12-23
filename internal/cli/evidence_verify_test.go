@@ -269,6 +269,16 @@ func TestEvidenceVerifyCases(t *testing.T) {
 			code: 1, want: []string{"step       checkpoint\n", "reason     checkpoint_signature\n"},
 		},
 		{
+			name:   "checkpoint without a position",
+			change: func(_ *testing.T, p *evidencePack) { delete(p.checkpoint, "seq") },
+			code:   1, want: []string{"step       checkpoint\n", "reason     checkpoint_signature\n"},
+		},
+		{
+			name:   "anchor without a position",
+			change: func(_ *testing.T, p *evidencePack) { delete(p.anchor, "seq") },
+			code:   1, want: []string{"step       anchor\n", "reason     anchor_signature\n"},
+		},
+		{
 			name: "anchor with another head",
 			change: func(_ *testing.T, p *evidencePack) {
 				p.anchor["head_hash"] = strings.Replace(evidenceHead, "5b", "6c", 1)
@@ -420,6 +430,11 @@ func TestEvidenceVerifyUsage(t *testing.T) {
 	if code != 0 || !strings.Contains(stdout, "--fetch-keyset") || !strings.Contains(stdout, evidenceKeySetURL) {
 		t.Errorf("help: exit %d, output:\n%s", code, stdout)
 	}
+
+	// Exit code 3 is shared with an internal error; the help says how to tell the two apart.
+	if !strings.Contains(stdout, "An internal error also exits 3, but prints no result") || !strings.Contains(stdout, "\"unverifiable\"") {
+		t.Errorf("help does not tell the two meanings of exit code 3 apart:\n%s", stdout)
+	}
 }
 
 // TestEvidenceVerifyCommittedFixture: the committed pack is signed with the marked audit TEST key. A build with
@@ -493,17 +508,26 @@ func TestEvidenceVerifyEgress(t *testing.T) {
 		return &http.Response{StatusCode: status, Body: io.NopCloser(bytes.NewReader(answer)), Header: http.Header{}, Request: r}, nil
 	})
 
-	for name, args := range map[string][]string{
-		"--keyset":              {dir, "--keyset", keySet, "--anchor", filepath.Join(dir, "anchor.json")},
-		"embedded only":         {dir},
-		"--trust-embedded-keys": {dir, "--trust-embedded-keys"},
-		"usage error":           {dir, "--keyset", keySet, "--fetch-keyset"},
-		"pack absent":           {filepath.Join(dir, "absent"), "--fetch-keyset"},
+	// The exit code and the output show that each run got as far as it should: the first three verify the whole pack.
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+		want string
+	}{
+		{"--keyset", []string{dir, "--keyset", keySet, "--anchor", filepath.Join(dir, "anchor.json")}, 0, "anchor     anchor matches\n"},
+		{"embedded only", []string{dir}, 1, "self-consistent; signer not verified\n"},
+		{"--trust-embedded-keys", []string{dir, "--trust-embedded-keys"}, 0, "embedded key set trusted with --trust-embedded-keys)\n"},
+		{"usage error", []string{dir, "--keyset", keySet, "--fetch-keyset"}, 2, ""},
+		{"pack absent", []string{filepath.Join(dir, "absent"), "--fetch-keyset"}, 2, ""},
 	} {
-		runCLI(t, append([]string{"evidence", "verify"}, args...)...)
+		stdout, stderr, code := runCLI(t, append([]string{"evidence", "verify"}, tc.args...)...)
+		if code != tc.code || !strings.Contains(stdout, tc.want) || (tc.want == "") != (stdout == "") {
+			t.Errorf("%s: exit %d (want %d), stderr %q, output lacks %q:\n%s", tc.name, code, tc.code, stderr, tc.want, stdout)
+		}
 
 		if len(requests) != 0 || lookups != 0 {
-			t.Fatalf("%s: %d requests %v and %d look-ups, want none", name, len(requests), requests, lookups)
+			t.Fatalf("%s: %d requests %v and %d look-ups, want none", tc.name, len(requests), requests, lookups)
 		}
 	}
 
@@ -523,6 +547,12 @@ func TestEvidenceVerifyEgress(t *testing.T) {
 		"`secruna evidence verify --fetch-keyset`": "`" + strings.Split(strings.TrimPrefix(evidenceKeySetURL, "https://"), "/")[0] + "`",
 	}) {
 		t.Errorf("PRIVACY.md hosts of evidence verify: %v", hosts)
+	}
+
+	// The introduction of PRIVACY.md, which names the commands that use the network, names this one.
+	intro, _, found := strings.Cut(string(auditRead(t, "../../PRIVACY.md")), "\n## Hosts per command\n")
+	if !found || !strings.Contains(intro, "`secruna evidence verify --fetch-keyset`") {
+		t.Error("the introduction of PRIVACY.md does not name secruna evidence verify --fetch-keyset")
 	}
 
 	if stdout, _, code = runCLI(t, "evidence", "verify", foreign, "--fetch-keyset"); code != 1 || !strings.Contains(stdout, "reason     manifest_signature\n") {

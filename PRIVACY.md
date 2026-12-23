@@ -20,6 +20,9 @@ commands themselves only from the build that adds them, up to their refusal of a
 
 This pre-alpha CLI has no usage telemetry; `secruna feed update`, `secruna login` (including `--refresh-keys`) and `secruna logout` use the network as documented in PRIVACY.md. <!-- claim: CLM-no-telemetry -->
 
+Further commands use the network: `secruna evidence verify --fetch-keyset` downloads one key set, and an enrolled
+device contacts its configured Control origin. The tables below list the hosts of each command.
+
 ## Hosts per command
 
 | Component | Command | Hosts contacted | When | Fields sent |
