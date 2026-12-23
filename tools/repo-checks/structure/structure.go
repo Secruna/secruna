@@ -40,6 +40,8 @@ const (
 	maxLines    = 20               // lines that a message of the check writes to stderr
 	maxR1File   = 8 << 20          // bytes of a file that R1 reads: the limit of the boundary check
 	maxLineLen  = 4 << 10          // bytes of one line of a message; the rest is cut
+	maxCopyFile = 64 << 20         // bytes of one file that R10 copies
+	maxCopy     = 1 << 30          // bytes of all files that R10 copies
 )
 
 // pkgThirdParty lists the third-party modules that pkg/* may import (rule R3).
@@ -911,7 +913,8 @@ func generatedSet(makefile string) ([]string, error) {
 
 // checkGenerated runs rule R10: the files git lists, and ignored files of the generated set, are copied as they are
 // on disk to a directory outside the work tree; make gen runs there, and every copied file whose bytes it changed or
-// that it deleted, and every file it created that git lists, is a violation. With no file of the generated set in the tree, the rule holds without a run.
+// that it deleted, and every file it created that git lists, is a violation. A new file outside the generated set
+// that the tree's own .gitignore matches is build output and none. With no file of the generated set in the tree, the rule holds without a run.
 func checkGenerated(ctx context.Context, root string, regenerate Regenerator) (result, error) {
 	res := result{id: "R10", text: "generated files are unchanged after make gen", ok: "no generated files yet"}
 
@@ -936,13 +939,16 @@ func checkGenerated(ctx context.Context, root string, regenerate Regenerator) (r
 		return res, err
 	}
 
+	// No core.excludesFile: the ignore file of the user who runs the check must not hide a file from it.
 	list := func(dir string, args ...string) ([]string, error) {
-		out, err := run(ctx, dir, "git", append([]string{"ls-files", "-z", "--others", "--exclude-standard"}, args...)...)
+		out, err := run(ctx, dir, "git", append([]string{
+			"-c", "core.excludesFile=", "ls-files", "-z", "--others", "--exclude-standard",
+		}, args...)...)
 
 		return kit.SplitNUL(out), err
 	}
 
-	// A file of the generated set that .gitignore (or core.excludesFile) matches counts as well; the tool
+	// A file of the generated set that .gitignore matches counts as well; the tool
 	// caches under .cache/ hold other modules' files, never the tree's.
 	ignored := append([]string{"--ignored", "--", ":(exclude,top).cache"}, paths...)
 
@@ -1111,9 +1117,15 @@ func fileState(tree *os.Root, name string) (string, error) {
 		return "type " + info.Mode().Type().String(), nil
 	}
 
-	data, err := tree.ReadFile(path)
+	file, err := tree.Open(path)
+	if err != nil {
+		return "", err
+	}
 
-	return fmt.Sprintf("file %t %x", info.Mode()&0o100 != 0, sha256.Sum256(data)), err
+	sum := sha256.New() // read as a stream: make gen can leave a file of any size
+	_, err = io.Copy(sum, file)
+
+	return fmt.Sprintf("file %t %x", info.Mode()&0o100 != 0, sum.Sum(nil)), errors.Join(err, file.Close())
 }
 
 // temporaryDirectory refuses an in-tree temporary directory before any child
@@ -1187,7 +1199,8 @@ func treeState(root string) (map[string]string, error) {
 }
 
 // copyFiles copies the files as they are on disk into the new directory dir, keeping the permission bits, the
-// modification times and symbolic links; a file that git lists but that is deleted from disk stays absent.
+// modification times and symbolic links; a file that git lists but that is deleted from disk stays absent. A file
+// larger than maxCopyFile, or files larger than maxCopy together, are refused before anything is copied.
 func copyFiles(root, dir string, files []string) error {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return err
@@ -1199,6 +1212,21 @@ func copyFiles(root, dir string, files []string) error {
 	}
 
 	defer func() { _ = src.Close() }()
+
+	total := int64(0)
+
+	for _, name := range files {
+		info, err := src.Lstat(filepath.FromSlash(name))
+		if err != nil || !info.Mode().IsRegular() {
+			continue // the loop below decides on it
+		}
+
+		if total += info.Size(); info.Size() > maxCopyFile {
+			return fmt.Errorf("%s: larger than %d bytes", name, maxCopyFile)
+		} else if total > maxCopy {
+			return fmt.Errorf("the files are larger than %d bytes together", maxCopy)
+		}
+	}
 
 	dst, err := os.OpenRoot(dir)
 	if err != nil {
@@ -1217,10 +1245,7 @@ func copyFiles(root, dir string, files []string) error {
 			err = dst.MkdirAll(filepath.Dir(path), 0o700)
 		}
 
-		var (
-			data   []byte
-			target string
-		)
+		var target string
 
 		switch {
 		case err != nil:
@@ -1233,8 +1258,8 @@ func copyFiles(root, dir string, files []string) error {
 		case !info.Mode().IsRegular():
 			err = errors.New("not a regular file")
 		default: // the modification time too: a timestamp rule of make gen must not see a newer copy than its tool
-			if data, err = src.ReadFile(path); err == nil {
-				err = errors.Join(dst.WriteFile(path, data, info.Mode().Perm()), dst.Chtimes(path, info.ModTime(), info.ModTime()))
+			if err = copyFile(src, dst, path, info.Mode().Perm()); err == nil {
+				err = dst.Chtimes(path, info.ModTime(), info.ModTime())
 			}
 		}
 
@@ -1244,6 +1269,29 @@ func copyFiles(root, dir string, files []string) error {
 	}
 
 	return nil
+}
+
+// copyFile copies the regular file path from src to dst as a stream. A file that has grown beyond maxCopyFile since
+// copyFiles read its size is refused.
+func copyFile(src, dst *os.Root, path string, perm fs.FileMode) error {
+	in, err := src.Open(path)
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = in.Close() }()
+
+	out, err := dst.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+
+	n, err := io.Copy(out, io.LimitReader(in, maxCopyFile+1))
+	if err == nil && n > maxCopyFile {
+		err = fmt.Errorf("larger than %d bytes", maxCopyFile)
+	}
+
+	return errors.Join(err, out.Close())
 }
 
 // leaves reports whether a symbolic link at path (relative to the tree) with target points outside the tree: an
@@ -1256,10 +1304,23 @@ func leaves(path, target string) bool {
 // makeGen runs "make gen" in the copy dir with the pinned tools and the module cache of the work tree at root.
 // GOPROXY=off and GOFLAGS=-mod=readonly: nothing is downloaded, and a module that is not in the cache fails R10.
 // GOPRIVATE, GONOPROXY and the go env file would send a module past GOPROXY=off to a direct fetch, so they are off.
+//
+// This is no sandbox. Other tools get a proxy on a closed local port, and npm and pnpm their offline mode, but a
+// generator that ignores these variables still reaches the network. The go command may extract a module or write a
+// lock file in the module cache, which is the one place of the work tree that make gen writes to by design.
 func makeGen(ctx context.Context, root, dir string) error {
-	_, err := run(ctx, dir, "make", "gen", "BIN="+filepath.Join(root, "bin"),
-		"GOMODCACHE="+filepath.Join(root, ".cache", "go-mod"), "GOPROXY=off", "GOFLAGS=-mod=readonly",
-		"GOENV=off", "GOPRIVATE=", "GONOPROXY=")
+	args := []string{
+		"gen", "BIN=" + filepath.Join(root, "bin"),
+		"GOMODCACHE=" + filepath.Join(root, ".cache", "go-mod"), "GOPROXY=off", "GOFLAGS=-mod=readonly",
+		"GOENV=off", "GOPRIVATE=", "GONOPROXY=",
+		"npm_config_offline=true", "COREPACK_ENABLE_NETWORK=0", "NO_PROXY=", "no_proxy=",
+	}
+
+	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
+		args = append(args, name+"=http://127.0.0.1:9")
+	}
+
+	_, err := run(ctx, dir, "make", args...)
 
 	return err
 }

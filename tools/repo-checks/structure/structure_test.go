@@ -223,6 +223,16 @@ func TestSnapshotGuardSeesEveryFileAndFailsOnNothingToHash(t *testing.T) {
 		t.Errorf("a new empty directory: the snapshot did not change (%v)", err)
 	}
 
+	// So does a test that changes the permissions of a directory. Windows keeps no such bits.
+	before, _ = snapshot(dir)
+	if err := os.Chmod(filepath.Join(dir, "empty"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+
+	if after, err := snapshot(dir); err != nil || after == before && runtime.GOOS != "windows" {
+		t.Errorf("a changed directory mode: the snapshot did not change (%v)", err)
+	}
+
 	// Injected faults, the same on every platform and for every user, root included: a
 	// directory that cannot be listed and a file that cannot be read fail the snapshot instead of being skipped. A
 	// FIFO counts by its mode and is never opened, so the guard cannot block on it.
@@ -904,6 +914,95 @@ func TestR10RefusesASymbolicLinkThatLeavesTheTree(t *testing.T) {
 	}
 }
 
+// The copy is bounded: a file above 64 MiB, or files above 1 GiB together, exit 2 before anything is copied. The
+// files have no blocks on disk (Truncate), so the test writes nothing of that size.
+func TestR10RefusesToCopyBeyondTheLimits(t *testing.T) {
+	t.Parallel()
+
+	const limit = 64 << 20
+
+	for _, test := range []struct {
+		name  string
+		files int
+		size  int64
+		want  string
+	}{
+		{"one file", 1, limit + 1, "big-00: larger than 67108864 bytes"},
+		{"the files together", 17, limit, "the files are larger than 1073741824 bytes together"},
+	} {
+		dir := fixture(t, "r10-edited-generated")
+
+		for i := range test.files {
+			name := filepath.Join(dir, fmt.Sprintf("big-%02d", i))
+			if err := errors.Join(os.WriteFile(name, nil, 0o600), os.Truncate(name, test.size)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		called := false
+
+		res, err := checkGenerated(t.Context(), dir, func(context.Context, string, string) error { called = true; return nil })
+		if err == nil || called || !strings.Contains(err.Error(), "R10: copying the work tree: "+test.want) {
+			t.Errorf("%s: %+v, %v, generator called %v; want no generator run and %q", test.name, res, err, called, test.want)
+		}
+	}
+}
+
+// A path that git lists but that is no regular file on disk (here a directory in the place of a tracked file) is
+// refused by name, not skipped.
+func TestR10RefusesASpecialFile(t *testing.T) {
+	t.Parallel()
+
+	const tracked = "tracked"
+
+	dir := fixture(t, "r10-edited-generated")
+	path := filepath.Join(dir, tracked)
+
+	if err := os.WriteFile(path, []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	gitIn(t, dir, "add", tracked)
+
+	if err := errors.Join(os.Remove(path), os.Mkdir(path, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := checkGenerated(t.Context(), dir, unchanged)
+	if want := "R10: copying the work tree: tracked: not a regular file"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("checkGenerated = %+v, %v; want the error %q", res, err, want)
+	}
+}
+
+// The result does not depend on the ignore file of the user who runs the check: a file that make gen creates is
+// reported although that file matches it. Not parallel: it sets a variable.
+func TestR10DisregardsTheIgnoreFileOfTheUser(t *testing.T) {
+	for _, test := range []struct{ name, file, content string }{
+		{"default ignore file", "ignore", "new.txt\n"},
+		{"core.excludesFile", "config", ""},
+	} {
+		config := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", config)
+
+		if test.content == "" {
+			excludes := filepath.Join(config, "excludes")
+			if err := os.WriteFile(excludes, []byte("new.txt\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			test.content = fmt.Sprintf("[core]\n\texcludesFile = %q\n", filepath.ToSlash(excludes))
+		}
+
+		if err := errors.Join(os.Mkdir(filepath.Join(config, "git"), 0o700),
+			os.WriteFile(filepath.Join(config, "git", test.file), []byte(test.content), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+
+		violatesWith(t, test.name, fixture(t, "r10-edited-generated"), writes("new.txt", "new\n"), "R10",
+			"make gen changes the tree: created new.txt")
+	}
+}
+
 // A file of the generated set that .gitignore matches still counts ("no generated files yet" only when
 // none of the set exists), is copied and compared; a new one that make gen creates is reported.
 func TestR10SeesIgnoredGeneratedFiles(t *testing.T) {
@@ -939,6 +1038,20 @@ func TestR10SeesIgnoredGeneratedFiles(t *testing.T) {
 
 	violatesWith(t, "an ignored new generated file", dir, writes("pkg/a/new.gen.go", "new\n"), "R10",
 		"make gen changes the tree: created pkg/a/new.gen.go")
+
+	// Outside the generated set, a new file that the tree's own .gitignore matches is build output of make gen.
+	dir = fixture(t, "r10-edited-generated")
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("/out/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	build := func(ctx context.Context, root, copyDir string) error {
+		return errors.Join(os.Mkdir(filepath.Join(copyDir, "out"), 0o700), writes("out/tool", "built\n")(ctx, root, copyDir))
+	}
+
+	if code, out := checkWith(t, dir, build); code != kit.ExitClean || !hasLine(out, "R10: ok, 1 generated files") {
+		t.Errorf("ignored build output: exit code %d, want 0 and R10 ok:\n%s", code, out)
+	}
 }
 
 // R10 compares bytes, not what git status reports after its filters, and its baseline is not the copy's index, which
@@ -1344,6 +1457,35 @@ func TestR10MakeGenRunsInTheCopyWithoutDownloads(t *testing.T) {
 	code, out = checkWith(t, fixture(t, "r10-make-gen-download"), makeGen)
 	if want := "module lookup disabled by GOPROXY=off"; code != kit.ExitCannotRun || !strings.Contains(out, want) || hasLine(out, "R10: ") {
 		t.Errorf("r10-make-gen-download: exit code %d, want 2 and %q:\n%s", code, want, out)
+	}
+}
+
+// GOPROXY=off covers the go command only. make gen also gets a proxy on a closed local port, whatever the
+// environment names, and npm and pnpm in offline mode, so a generator that honours these cannot download either.
+// Not parallel: it sets variables.
+func TestR10MakeGenPointsOtherToolsAtNoNetwork(t *testing.T) {
+	want := map[string]string{"npm_config_offline": "true", "COREPACK_ENABLE_NETWORK": "0", "NO_PROXY": "", "no_proxy": ""}
+	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
+		want[name] = "http://127.0.0.1:9"
+	}
+
+	recipe := "gen:\n"
+
+	for _, name := range slices.Sorted(maps.Keys(want)) {
+		t.Setenv(name, "http://proxy.example.com")
+
+		recipe += fmt.Sprintf("\t@test \"$$%s\" = '%s' || (echo \"gen: %s=$$%s\" >&2; exit 1)\n", name, want[name], name, name)
+	}
+
+	dir := fixture(t, "r10-edited-generated")
+	makefile := recipe + "\ngenerated: gen\n\t@git diff --exit-code -- '*.gen.go'\n"
+
+	if err := os.WriteFile(filepath.Join(dir, "Makefile"), []byte(makefile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, out := checkWith(t, dir, makeGen); code != kit.ExitClean || !hasLine(out, "R10: ok, 1 generated files") {
+		t.Errorf("exit code %d, want 0 and R10 ok:\n%s", code, out)
 	}
 }
 
