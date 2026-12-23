@@ -1,5 +1,8 @@
 # Required-tests manifest (gate G15, docs/security/sdl.md §2.1).
-# Governance path: a change here carries no other change.
+# Governance path (CODEOWNERS). The change guard (gate G27, guard.yml, tools/repo-checks
+# changeguard) fails a pull request that touches this file without the label governance-change
+# or together with a non-governance change, and one that removes a line here without the label
+# test-removal-reviewed; only the owner applies labels. The guard runs on pull requests only.
 #
 # Every test listed here must PASS in `make required-tests` (and in CI, job
 # `security / required-tests`). A listed test that is deleted, renamed, skipped or failing fails the
@@ -61,6 +64,9 @@ tests:
   - package: github.com/secruna/secruna/tools/repo-checks
     test: TestNamesPullRequestCommandsReportWithoutTheTerm
     requirements: [SEC-131, NFR-0.8]
+  - package: github.com/secruna/secruna/tools/repo-checks
+    test: TestNamesPullRequestFetchStepFailsClosed
+    requirements: [SEC-131, SEC-127]
   - package: github.com/secruna/secruna/tools/repo-checks/workflows
     test: TestCheckReportsEachDefect
     requirements: [SEC-127]

@@ -76,6 +76,11 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+    # Every git call of the job, the check's own included, runs over the change without system or
+    # global configuration.
+    env:
+      GIT_CONFIG_NOSYSTEM: "1"
+      GIT_CONFIG_GLOBAL: /dev/null
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
@@ -97,8 +102,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
-          GIT_CONFIG_NOSYSTEM: "1"
-          GIT_CONFIG_GLOBAL: /dev/null
         run: |
           set -eu
           TREE="$RUNNER_TEMP/change"
@@ -106,19 +109,24 @@ jobs:
           gh api "repos/$REPO/pulls/$PR" --jq '.changed_files, .commits, .title, .body // ""' >"$RUNNER_TEMP/pull.txt"
           files=$(sed -n 1p "$RUNNER_TEMP/pull.txt")
           commits=$(sed -n 2p "$RUNNER_TEMP/pull.txt")
+          # A count that is absent, not a number or too long for the shell fails here, not inside an if.
+          case "$files" in ''|*[!0-9]*|?????*) echo "names: no usable number of changed files: failing closed"; exit 2 ;; esac
+          case "$commits" in ''|*[!0-9]*|?????*) echo "names: no usable number of commits: failing closed"; exit 2 ;; esac
           if [ "$files" -gt 3000 ] || [ "$commits" -gt 250 ]; then
             echo "names: the API lists at most 3000 files and 250 commits: failing closed"; exit 2
           fi
           gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" \
             --jq '.[] | [.status, .sha, (.filename | @base64)] | @tsv' >"$RUNNER_TEMP/files.tsv"
-          if [ "$(wc -l <"$RUNNER_TEMP/files.tsv")" -ne "$files" ]; then
+          if ! [ "$(wc -l <"$RUNNER_TEMP/files.tsv")" -eq "$files" ]; then
             echo "names: the list of changed files is incomplete: failing closed"; exit 2
           fi
           while IFS="$(printf '\t')" read -r status blob encoded; do
             if [ "$status" = removed ]; then continue; fi
-            path=$(printf '%s' "$encoded" | base64 -d)
+            # The x keeps a trailing newline of the name, which $( ) would drop.
+            path=$(printf '%s' "$encoded" | base64 -d; printf x)
+            path=${path%x}
             case "/$path/" in
-              //*|*/../*|*/./*|*/.git/*) echo "names: a changed path was refused: failing closed"; exit 2 ;;
+              *[[:cntrl:]]*|//*|*/../*|*/./*|*/.git/*) echo "names: a changed path was refused: failing closed"; exit 2 ;;
             esac
             mkdir -p "$TREE/$(dirname "$path")"
             gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/git/blobs/$blob" >"$TREE/$path" </dev/null

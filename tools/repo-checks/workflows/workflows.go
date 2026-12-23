@@ -218,6 +218,10 @@ func check(file, content string, allowed []string, signingTree bool) []Violation
 			report(number, RuleWeakened, "continue-on-error, '|| true' and 'if: false' switch a gate off")
 		}
 
+		if zizmorIgnore.MatchString(raw) && !permittedIgnore(raw, base) {
+			report(number, RuleWeakened, "an inline zizmor ignore switches part of gate G13 off; permitted only for dangerous-triggers on the pull_request_target line of "+strings.Join(privilegedWorkflows(), ", ")+" and for self-repository on a local 'uses: ./'")
+		}
+
 		if pullRequest && readsSecret(line) {
 			report(number, RuleForkCode, "a pull_request workflow runs the code of the change; it must not read a secret other than GITHUB_TOKEN")
 		}
@@ -348,6 +352,19 @@ func checkTrigger(line, base string, report func(text string)) {
 	if triggerTarget.MatchString(line) && !contains(privilegedWorkflows(), base) {
 		report("pull_request_target is permitted only in " + strings.Join(privilegedWorkflows(), ", ") + " (SEC-127)")
 	}
+}
+
+var (
+	zizmorIgnore   = regexp.MustCompile(`(?i)zizmor\s*:\s*ignore`)
+	triggerIgnore  = regexp.MustCompile(`^  pull_request_target:\s*# zizmor: ignore\[dangerous-triggers\]\s*$`)
+	selfRepoIgnore = regexp.MustCompile(`^\s*(-\s+)?uses:\s*\./[A-Za-z0-9_./-]+\s+# zizmor: ignore\[self-repository\]( [^\[\]]*)?$`)
+)
+
+// permittedIgnore reports whether a line with an inline zizmor ignore is one
+// of the two permitted forms: the finding on the trigger that the fork design
+// requires (SEC-127), and a local action that is the checked-out commit.
+func permittedIgnore(raw, base string) bool {
+	return (triggerIgnore.MatchString(raw) && contains(privilegedWorkflows(), base)) || selfRepoIgnore.MatchString(raw)
 }
 
 func reachesHead(line string) bool {

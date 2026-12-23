@@ -6,12 +6,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 
 	"github.com/secruna/secruna/tools/repo-checks/kit"
 )
@@ -303,6 +306,151 @@ func TestNamesPullRequestCommandsReportWithoutTheTerm(t *testing.T) {
 				t.Errorf("names %s discloses a term: %q", args, output)
 			}
 		}
+	}
+}
+
+// fetchStep is the step of the pull-request job of names.yml that reads the
+// change through the API, and the job's own environment.
+func fetchStep(t *testing.T) (script string, env map[string]string) {
+	t.Helper()
+
+	content, err := os.ReadFile("../../.github/workflows/names.yml")
+	if err != nil {
+		t.Fatalf("read names.yml: %v", err)
+	}
+
+	var workflow struct {
+		Jobs map[string]struct {
+			Env   map[string]string
+			Steps []struct{ Name, Run string }
+		}
+	}
+
+	if err := yaml.Unmarshal(content, &workflow); err != nil {
+		t.Fatalf("parse names.yml: %v", err)
+	}
+
+	job := workflow.Jobs["pull-request"]
+	for _, step := range job.Steps {
+		if strings.HasPrefix(step.Name, "Read the change through the API") {
+			return step.Run, job.Env
+		}
+	}
+
+	t.Fatal("names.yml: the pull-request job has no step that reads the change through the API")
+
+	return "", nil
+}
+
+// The fetch step of the fork job, executed with a gh double that serves the
+// API answers after their --jq filter: it fails closed with exit code 2 when
+// a count is absent or not a number, when the file list is incomplete and when
+// a path is refused (control characters included), and otherwise adds every
+// file to the index, those a .gitignore of the change hides as well. Git runs
+// without system and global configuration in every step of the job.
+func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	script, env := fetchStep(t)
+	if env["GIT_CONFIG_NOSYSTEM"] != "1" || env["GIT_CONFIG_GLOBAL"] != "/dev/null" {
+		t.Errorf("the pull-request job does not isolate git from the system and global configuration for every step: env = %v", env)
+	}
+
+	encode := func(path string) string { return base64.StdEncoding.EncodeToString([]byte(path)) }
+	files := strings.Join([]string{
+		"added\tb1\t" + encode(".gitignore"),
+		"modified\tb2\t" + encode("docs/hidden.md"),
+		"removed\tb3\t" + encode("gone.md"),
+	}, "\n") + "\n"
+
+	for name, tc := range map[string]struct {
+		pull, files string
+		want        int
+	}{
+		"complete change":       {"3\n1\ntitle\n", files, 0},
+		"count is null":         {"null\n1\ntitle\n", files, 2},
+		"count is empty":        {"\n1\ntitle\n", files, 2},
+		"commits not a number":  {"3\nmany\ntitle\n", files, 2},
+		"count overflows":       {"99999999999999999999\n1\ntitle\n", files, 2},
+		"too many commits":      {"3\n251\ntitle\n", files, 2},
+		"incomplete file list":  {"4\n1\ntitle\n", files, 2},
+		"path with a newline":   {"1\n1\ntitle\n", "added\tb1\t" + encode("docs/x.md\n") + "\n", 2},
+		"path with a tab":       {"1\n1\ntitle\n", "added\tb1\t" + encode("docs/x\t.md") + "\n", 2},
+		"path out of the tree":  {"1\n1\ntitle\n", "added\tb1\t" + encode("docs/../../x.md") + "\n", 2},
+		"path into a git store": {"1\n1\ntitle\n", "added\tb1\t" + encode("a/.git/config") + "\n", 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			for rel, content := range map[string]string{
+				"api/pull": tc.pull, "api/files": tc.files, "api/commits": "A U Thor\na@example.com\nC O Mitter\nc@example.com\nfix: a change\n",
+				"api/blob-b1": "*\n", "api/blob-b2": "a hidden line\n",
+				"bin/gh": namesGhDouble, "tmp/.keep": "",
+			} {
+				writeTestFile(t, filepath.Join(dir, rel), content)
+			}
+
+			if err := os.Chmod(filepath.Join(dir, "bin", "gh"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := exec.CommandContext(t.Context(), "bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script)
+			cmd.Env = []string{
+				"PATH=" + filepath.Join(dir, "bin") + ":/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "HOME=" + dir,
+				"API=" + filepath.Join(dir, "api"), "RUNNER_TEMP=" + filepath.Join(dir, "tmp"), "REPO=o/r", "PR=7",
+				"GIT_CONFIG_NOSYSTEM=" + env["GIT_CONFIG_NOSYSTEM"], "GIT_CONFIG_GLOBAL=" + env["GIT_CONFIG_GLOBAL"],
+			}
+
+			out, err := cmd.CombinedOutput()
+			if code := cmd.ProcessState.ExitCode(); code != tc.want {
+				t.Fatalf("exit code = %d (%v), want %d:\n%s", code, err, tc.want, out)
+			}
+
+			if tc.want != 0 {
+				if !strings.Contains(string(out), "failing closed") {
+					t.Errorf("output does not say it fails closed:\n%s", out)
+				}
+
+				return
+			}
+
+			list := exec.CommandContext(t.Context(), "git", "-C", filepath.Join(dir, "tmp", "change"), "ls-files")
+			list.Env = cmd.Env
+
+			listed, err := list.Output()
+			if err != nil {
+				t.Fatalf("git ls-files: %v", err)
+			}
+
+			if got := strings.Fields(string(listed)); !slices.Equal(got, []string{".gitignore", "docs/hidden.md"}) {
+				t.Errorf("files in the index = %q, want the two that are not removed", got)
+			}
+		})
+	}
+}
+
+// namesGhDouble answers "gh api" from the files under $API by endpoint.
+const namesGhDouble = `#!/bin/sh
+for arg in "$@"; do case "$arg" in repos/*) endpoint=$arg ;; esac; done
+case "$endpoint" in
+  repos/o/r/pulls/7) cat "$API/pull" ;;
+  repos/o/r/pulls/7/files\?*) cat "$API/files" ;;
+  repos/o/r/pulls/7/commits\?*) cat "$API/commits" ;;
+  repos/o/r/git/blobs/*) cat "$API/blob-${endpoint##*/}" ;;
+  *) echo "gh double: unknown endpoint" >&2; exit 1 ;;
+esac
+`
+
+func writeTestFile(t *testing.T, name, content string) {
+	t.Helper()
+
+	if err := os.MkdirAll(filepath.Dir(name), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

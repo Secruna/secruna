@@ -77,6 +77,13 @@ func TestCheckAcceptsAHardenedWorkflow(t *testing.T) {
 	if got := workflows.Check("ci.yml", goodWorkflow, workflows.AllowedActions(governance)); len(got) != 0 {
 		t.Fatalf("violations = %v, want none", got)
 	}
+
+	// The one inline zizmor ignore outside the fork design: a local action
+	// that is the checked-out commit itself.
+	local := strings.Replace(goodWorkflow, "- uses: ./.github/actions/local", "- uses: ./.github/actions/local # zizmor: ignore[self-repository] the commit under test", 1)
+	if got := workflows.Check("ci.yml", local, workflows.AllowedActions(governance)); len(got) != 0 {
+		t.Fatalf("self-repository on a local action: violations = %v, want none", got)
+	}
 }
 
 // Each case is a negative control: the good workflow with exactly one defect.
@@ -119,6 +126,14 @@ func TestCheckReportsEachDefect(t *testing.T) {
 		"secret behind a quoted hash":     {"- run: make check # gates", `- run: echo " #" ${{ secrets.DEPLOY_KEY }}`, workflows.RuleForkCode},
 		"runner from an expression":       {"runs-on: ubuntu-24.04", `runs-on: ${{ fromJSON('["self-hosted","linux","x64","secruna-ephemeral"]') }}`, workflows.RuleRunner},
 		"runner from a format expression": {"runs-on: ubuntu-24.04", "runs-on: [\"${{ format('{0}-hosted', 'self') }}\", linux]", workflows.RuleRunner},
+		"self-hosted from an expression":  {"runs-on: ubuntu-24.04", `runs-on: ${{ fromJSON('["self-hosted","linux"]') }}`, workflows.RuleRunner},
+		// An inline zizmor ignore switches part of gate G13 off.
+		"zizmor ignore on a run step":       {"- run: make check # gates", "- run: make check # zizmor: ignore[template-injection]", workflows.RuleWeakened},
+		"zizmor ignore on a pull_request":   {"  pull_request:", "  pull_request: # zizmor: ignore[dangerous-triggers]", workflows.RuleWeakened},
+		"zizmor ignore of another rule":     {"- uses: ./.github/actions/local", "- uses: ./.github/actions/local # zizmor: ignore[unpinned-uses]", workflows.RuleWeakened},
+		"zizmor ignore on a remote action":  {pinnedCheckout, pinnedCheckout + " zizmor: ignore[self-repository]", workflows.RuleWeakened},
+		"zizmor ignore without a space":     {"- run: make check # gates", "- run: make check #zizmor:ignore[artipacked]", workflows.RuleWeakened},
+		"zizmor ignore inside a block step": {"- run: make check # gates", "- run: |\n          make check # zizmor: ignore[artipacked]", workflows.RuleWeakened},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -182,9 +197,15 @@ jobs:
 func TestCheckAcceptsTheForkDesignInTheThreeWorkflows(t *testing.T) {
 	t.Parallel()
 
+	// zizmor flags the trigger the design requires; the ignore of that one
+	// finding is permitted on the trigger line of these three files only.
+	ignored := strings.Replace(goodPrivileged, "  pull_request_target:", "  pull_request_target: # zizmor: ignore[dangerous-triggers]", 1)
+
 	for _, file := range []string{"names.yml", "review.yml", "guard.yml"} {
-		if got := workflows.Check(file, goodPrivileged, workflows.AllowedActions(governance)); len(got) != 0 {
-			t.Errorf("%s: violations = %v, want none", file, got)
+		for _, workflow := range []string{goodPrivileged, ignored} {
+			if got := workflows.Check(file, workflow, workflows.AllowedActions(governance)); len(got) != 0 {
+				t.Errorf("%s: violations = %v, want none", file, got)
+			}
 		}
 	}
 }
@@ -224,6 +245,9 @@ func TestCheckRefusesAPrivilegedTriggerThatReachesTheHead(t *testing.T) {
 		"prints the secret":          {"names.yml", run, `        run: echo "$SECRUNA_DENYLIST"`, []string{workflows.RuleTrigger}},
 		"traces the shell":           {"names.yml", run, "        run: set -x", []string{workflows.RuleTrigger}},
 		"backticks":                  {"names.yml", run, "        run: echo `id`", []string{workflows.RuleTrigger}},
+		"ignore beside the trigger":  {"names.yml", "  pull_request_target:", "  pull_request_target: # zizmor: ignore[dangerous-triggers,excessive-permissions]", []string{workflows.RuleWeakened}},
+		"ignore in another workflow": {"ci.yml", "  pull_request_target:", "  pull_request_target: # zizmor: ignore[dangerous-triggers]", []string{workflows.RuleTrigger, workflows.RuleWeakened}},
+		"ignore off the trigger":     {"names.yml", "    environment: names", "    environment: names # zizmor: ignore[dangerous-triggers]", []string{workflows.RuleWeakened}},
 		"trigger behind an alias":    {"ci.yml", "name: names\non:\n  push:\n    branches: [main]\n  pull_request_target:\n", "name: &t pull_request_target\non: [push, *t]\n", []string{workflows.RuleAnchor, workflows.RuleAnchor}},
 	} {
 		t.Run(name, func(t *testing.T) {
