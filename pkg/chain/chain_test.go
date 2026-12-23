@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 )
@@ -157,6 +158,27 @@ func TestAppendRefusesARecordWithoutItsDetachedMember(t *testing.T) {
 	}
 }
 
+func TestAppendRefusesSeqOverflow(t *testing.T) {
+	t.Parallel()
+
+	for _, spec := range []Spec{EventLog(), AuditLog()} {
+		// Inject an exhausted head: canon currently rejects MaxInt64 as an
+		// inexact JCS number, so ordinary appends cannot reach this state.
+		head := Link{Seq: math.MaxInt64, Hash: GenesisHash}
+		a := &Appender{spec: spec, head: head}
+		for range 2 {
+			line, err := a.Append(map[string]any{"payload": map[string]any{}})
+			if !errors.Is(err, ErrSpec) || line != nil {
+				t.Errorf("Append at exhausted head: error = %v, returned record = %t; want ErrSpec and no record", err, line != nil)
+			}
+
+			if a.Head() != head {
+				t.Errorf("head moved after refused append: got %+v, want %+v", a.Head(), head)
+			}
+		}
+	}
+}
+
 // TestInvalidStartOrSpecIsRefused: a start link or a spec that cannot describe a chain is an
 // error, never a verifier that passes.
 func TestInvalidStartOrSpecIsRefused(t *testing.T) {
@@ -207,6 +229,14 @@ func TestVerifyFailsClosed(t *testing.T) {
 	}
 
 	const marker = "SECRET-MARKER"
+	// Whitespace preserves the complete record and its hash. At the limit it
+	// verifies; one more byte must fail solely because of the size check.
+	atLimit := string(first) + strings.Repeat(" ", MaxRecordBytes-len(first))
+	for _, line := range []string{string(first), atLimit} {
+		if head, err := verifyAll(AuditLog(), GenesisLink(), [][]byte{[]byte(line)}); err != nil || head != a.Head() {
+			t.Fatalf("valid control record: head = %+v, error = %v; want %+v", head, err, a.Head())
+		}
+	}
 
 	for _, tc := range []struct {
 		name   string
@@ -215,14 +245,15 @@ func TestVerifyFailsClosed(t *testing.T) {
 	}{
 		{"not JSON", `{"` + marker, ReasonParseError},
 		{"not an object", `["` + marker + `"]`, ReasonParseError},
-		{"duplicate member", `{"seq":1,"seq":1,"m":"` + marker + `"}`, ReasonParseError},
+		{"duplicate member", strings.Replace(string(first), `"seq":1`, `"seq":1,"seq":1`, 1), ReasonParseError},
+		{"duplicate conflicting member", strings.Replace(string(first), `"seq":1`, `"seq":2,"seq":1`, 1), ReasonParseError},
 		{"no seq", `{"prev_hash":"` + GenesisHash + `","hash":"` + GenesisHash + `","payload_sha256":"x"}`, ReasonParseError},
 		{"seq not an integer", `{"seq":"1","prev_hash":"` + GenesisHash + `","hash":"h","payload_sha256":"x"}`, ReasonParseError},
 		{"seq fraction", `{"seq":1.5,"prev_hash":"` + GenesisHash + `","hash":"h","payload_sha256":"x"}`, ReasonParseError},
 		{"no hash", `{"seq":1,"prev_hash":"` + GenesisHash + `","payload_sha256":"x"}`, ReasonParseError},
 		{"no prev_hash", `{"seq":1,"hash":"h","payload_sha256":"x"}`, ReasonParseError},
 		{"no digest", `{"seq":1,"prev_hash":"` + GenesisHash + `","hash":"h","m":"` + marker + `"}`, ReasonParseError},
-		{"too large", `{"seq":1,"m":"` + strings.Repeat("a", MaxRecordBytes) + `"}`, ReasonParseError},
+		{"too large", atLimit + " ", ReasonParseError},
 	} {
 		v, err := NewVerifier(AuditLog(), GenesisLink())
 		if err != nil {

@@ -169,6 +169,10 @@ func NewAppender(spec Spec, head Link) (*Appender, error) {
 // prev_hash, hash and the digest member of record are overwritten. A record without its
 // detached member, or one that has no canonical form, is refused and the head does not move.
 func (a *Appender) Append(record map[string]any) ([]byte, error) {
+	if a.head.Seq == math.MaxInt64 {
+		return nil, fmt.Errorf("%w: sequence exhausted", ErrSpec)
+	}
+
 	out := maps.Clone(record)
 	if out == nil {
 		out = map[string]any{}

@@ -15,13 +15,36 @@ import (
 
 // checksFlag is the number of random chains per property run. The flag carries the name of
 // pgregory.net/rapid's flag, so that a command written for rapid works unchanged; rapid itself is
-// not a dependency of the module yet. The generator is seeded with a constant, so that
-// every run checks the same chains.
-const checksFlag = "rapid.checks"
+// not a dependency of the module yet, and the flag is only registered when nothing else has.
+// Each run draws a new seed and logs it; -chain.seed repeats a run. There is no shrinking.
+const (
+	checksFlag = "rapid.checks"
+	seedFlag   = "chain.seed"
+)
 
 func TestMain(m *testing.M) {
-	flag.Int(checksFlag, 100, "number of random chains per property")
+	if flag.Lookup(checksFlag) == nil {
+		flag.Int(checksFlag, 100, "number of random chains per property")
+	}
+
+	flag.Uint64(seedFlag, 0, "seed of the property generator; 0 draws a new one")
 	m.Run()
+}
+
+// seed returns the -chain.seed value, or a new random seed when it is 0.
+func seed(t *testing.T) uint64 {
+	t.Helper()
+
+	s, ok := flag.Lookup(seedFlag).Value.(flag.Getter).Get().(uint64)
+	if !ok {
+		t.Fatalf("-%s must be an unsigned integer", seedFlag)
+	}
+
+	for s == 0 {
+		s = rand.Uint64() //nolint:gosec // G404: test generator seed, not a secret
+	}
+
+	return s
 }
 
 func checks(t *testing.T) int {
@@ -54,9 +77,12 @@ const (
 func TestPropertySingleMutationDetectedAtItsSeq(t *testing.T) {
 	t.Parallel()
 
-	r := rand.New(rand.NewPCG(224, 46)) //nolint:gosec // G404: deterministic test generator, not a secret
+	s, n := seed(t), checks(t)
+	t.Logf("%d checks, -%s=%d", n, seedFlag, s)
 
-	for i := range checks(t) {
+	r := rand.New(rand.NewPCG(s, s)) //nolint:gosec // G404: seeded test generator, not a secret
+
+	for i := range n {
 		spec, from := EventLog(), GenesisLink()
 		if r.IntN(2) == 0 {
 			spec = AuditLog()
@@ -69,7 +95,7 @@ func TestPropertySingleMutationDetectedAtItsSeq(t *testing.T) {
 		lines, head := genChain(t, r, spec, from)
 
 		if got, err := verifyAll(spec, from, lines); err != nil || got != head {
-			t.Fatalf("check %d: intact chain = %+v, %v; want head %+v", i, got, err, head)
+			t.Fatalf("check %d (-%s=%d): intact chain = %+v, %v; want head %+v", i, seedFlag, s, got, err, head)
 		}
 
 		mutated, at, what := mutate(t, r, spec, lines, from.Seq)
@@ -78,7 +104,7 @@ func TestPropertySingleMutationDetectedAtItsSeq(t *testing.T) {
 
 		var f *Failure
 		if !errors.As(err, &f) || f.Seq != at {
-			t.Fatalf("check %d: %s at seq %d: verify = %v, want a failure at seq %d", i, what, at, err, at)
+			t.Fatalf("check %d (-%s=%d): %s at seq %d: verify = %v, want a failure at seq %d", i, seedFlag, s, what, at, err, at)
 		}
 	}
 }
