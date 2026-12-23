@@ -16,6 +16,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna login --managed` names the kind of failure on standard error: enrolment token not accepted, no free seat, too many requests, or an answer of Control that is not valid; before, every failure read "device operation failed". With `lock_settings`, an interactive `secruna login` refuses `--no-timer` and `--no-scan-upload` with exit 2, as the managed login does. The [deployment guide](integrations/mdm/README.md) lists the exit codes and the `managed_config` findings of `secruna guard doctor`.
 - `secruna sync --install-timer` rewrites the five-minute scheduled sync for the binary that runs now and reloads it, for example after a move from npm to Homebrew, without a new enrolment: the device key and `device.json` stay, and a job declined at login stays declined. `secruna guard doctor` now points at it for `sync_timer_missing` instead of `logout` and `login`.
 - SCN-503 is reported as not assessed when no known-bad feed verifies or the feed has no entries; before, such a scan looked like one without a finding. A feed entry with a URL path now also matches other spellings of that path (percent encoding, `.` and `..` segments).
 - `secruna guard hook` records a changed, removed or unreadable Guard file under the home directory with `~` instead of the absolute path, so that `secruna sync` sends the `guard.tamper.detected` record to Control; before, the path check withheld it.

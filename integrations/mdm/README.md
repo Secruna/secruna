@@ -56,6 +56,32 @@ and enable it for the intended users through configuration management. Start it 
 the key service is available. Do not enable lingering merely to enrol before a user session exists.
 The template refers to `/usr/local/bin/secruna`; adjust it to the installed path.
 
+## Results and troubleshooting
+
+`secruna login --managed` prints what went wrong on standard error and exits with:
+
+| Exit | Meaning |
+|---|---|
+| 0 | Enrolled, or already enrolled with `--if-needed` |
+| 1 | Enrolled, but the first sync did not complete; run `secruna sync` |
+| 2 | Not started: no trusted managed configuration, a different `--control-url`, a locked flag, or already enrolled without `--if-needed` |
+| 3 | Failed: Control refused the enrolment, did not answer, or a local step failed. A step after the enrolment may have failed: check `secruna status` before a retry |
+
+For exit 3 after a refusal, the message says whether Control did not accept the enrolment token, has no free seat
+(organisation limit) or asks to try again later.
+
+`secruna guard doctor` prints a `managed_config` line when a managed configuration exists:
+
+| Finding | Remedy |
+|---|---|
+| `managed_config_untrusted` | Correct the owner and permissions of the file or policy key and of every parent; the configuration is ignored until then |
+| `managed_config_invalid` | Correct the content against the schema. On macOS this also reports a configuration profile without the JSON file |
+
+With `lock_settings`, `secruna config set control.scan_upload` and the `secruna login` flags `--no-timer` and
+`--no-scan-upload` exit 2. With `allow_logout` set to `false`, `secruna logout` exits 2. Where logout is allowed it
+needs a person at an interactive terminal, so a management script cannot run it: to retire a device, disable its
+login item and revoke it on Control.
+
 ## Prototype behaviour and limits
 
 `--if-needed` looks only at the local device record; it is not a server health or revocation check.

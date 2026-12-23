@@ -128,7 +128,7 @@ func loginProductOperations(b Build) loginOperations {
 	}
 }
 
-// runLoginWith refuses a flag value, then runs the caller check and the typed code, then login.
+// runLoginWith refuses a flag value or an opt-out that IT locked, then runs the caller check and the typed code, then login.
 func runLoginWith(ctx context.Context, f loginFlags, home string, out, errOut io.Writer, b Build, ops loginOperations) int {
 	if f.ifNeeded {
 		_, _ = fmt.Fprintln(errOut, "secruna login: --if-needed requires --managed")
@@ -136,6 +136,10 @@ func runLoginWith(ctx context.Context, f loginFlags, home string, out, errOut io
 	}
 	if err := checkLoginFlags(f); err != nil {
 		_, _ = fmt.Fprintf(errOut, "secruna login: %v\n", err)
+		return ExitUsage
+	}
+	if text := lockedOptOut(loadManaged(ctx), f); text != "" {
+		_, _ = fmt.Fprintf(errOut, "secruna login: %s\n", text)
 		return ExitUsage
 	}
 	term, err := loginTerminal(ctx, out, errOut)
