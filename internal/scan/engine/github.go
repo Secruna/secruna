@@ -61,15 +61,19 @@ func GitHubPipeline(opts Options) github.Pipeline {
 			files[i].gha = parse.GHAConfig{DefaultWorkflowPermissions: u.WorkflowPermissions}
 		}
 
-		// A path that a truncated tree does not list is not known to be untracked.
-		tracked := func(name string) gitindex.Tracked {
-			switch fi, err := u.Source.Lstat(name); {
-			case err == nil && !fi.IsDir():
-				return gitindex.TrackedTrue
-			case u.Truncated:
-				return gitindex.TrackedUnknown
+		// A path that a truncated tree does not list is not known to be
+		// untracked; the unit's own answer (a listed link) comes first.
+		tracked := u.Tracked
+		if tracked == nil {
+			tracked = func(name string) gitindex.Tracked {
+				switch fi, err := u.Source.Lstat(name); {
+				case err == nil && !fi.IsDir():
+					return gitindex.TrackedTrue
+				case u.Truncated:
+					return gitindex.TrackedUnknown
+				}
+				return gitindex.TrackedFalse
 			}
-			return gitindex.TrackedFalse
 		}
 		read := u.ReadFile
 		if read == nil {

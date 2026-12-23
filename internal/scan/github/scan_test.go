@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -33,6 +34,9 @@ import (
 // contentMarker is a string of a planted file; the tests search for it in
 // what the scan writes to disk.
 const contentMarker = "content-marker-5c1e-of-a-scanned-file"
+
+// version is the scanner version of the runs that keep a state file.
+const version = "0.0.0-test"
 
 // catalogue are small files at catalogue paths, for the runs over many
 // repositories; one holds the content marker.
@@ -184,7 +188,7 @@ func TestScanResumesAfterInterruption(t *testing.T) {
 		}
 	}}
 
-	opts := github.Options{Org: "acme", ResumeFile: state, Pipeline: first.run, Progress: progress}
+	opts := github.Options{Org: "acme", ResumeFile: state, Version: version, Pipeline: first.run, Progress: progress}
 
 	part, err := e.client(t, nil).Scan(ctx, opts)
 	if !errors.Is(err, context.Canceled) {
@@ -335,9 +339,10 @@ func TestScanWritesNothingButTheStateFile(t *testing.T) {
 
 	e := setup(t, func(c *ghsim.Config) { c.Repos, c.Files = 12, append(catalogue(), planted()...) }, nil)
 	p := newPipe(t)
-	opts := github.Options{Org: "acme", Pipeline: p.run}
+	opts := github.Options{Org: "acme", Version: version, Pipeline: p.run}
+	c := e.client(t, nil)
 
-	file, err := github.ResumePath(home, "acme", opts.FlagSet())
+	file, err := github.ResumePath(home, "acme", c.FlagSet(opts))
 	if err != nil {
 		t.Fatalf("ResumePath: %v", err)
 	}
@@ -345,7 +350,7 @@ func TestScanWritesNothingButTheStateFile(t *testing.T) {
 	opts.ResumeFile = file
 	before := listing(t, root)
 
-	res, err := e.client(t, nil).Scan(t.Context(), opts)
+	res, err := c.Scan(t.Context(), opts)
 	if err != nil {
 		t.Fatalf("Scan: %v", err)
 	}
@@ -672,7 +677,7 @@ func TestScanProgressAndFailure(t *testing.T) {
 	p.fail = map[string]error{broken: errors.New("pipeline detail that must not be printed")}
 	out := &lines{}
 
-	res, err := e.client(t, nil).Scan(t.Context(), github.Options{Org: "acme", ResumeFile: state, Pipeline: p.run, Progress: out})
+	res, err := e.client(t, nil).Scan(t.Context(), github.Options{Org: "acme", ResumeFile: state, Version: version, Pipeline: p.run, Progress: out})
 	if err != nil {
 		t.Fatalf("Scan: %v", err)
 	}
@@ -712,7 +717,7 @@ func TestScanProgressAndFailure(t *testing.T) {
 	again, quiet := newPipe(t), &lines{}
 
 	res, err = e.client(t, nil).Scan(t.Context(), github.Options{
-		Org: "acme", ResumeFile: state, Pipeline: again.run, Progress: quiet, Quiet: true,
+		Org: "acme", ResumeFile: state, Version: version, Pipeline: again.run, Progress: quiet, Quiet: true,
 	})
 	if err != nil {
 		t.Fatalf("rerun: %v", err)
@@ -726,13 +731,25 @@ func TestScanProgressAndFailure(t *testing.T) {
 	other := newPipe(t)
 
 	if _, err = e.client(t, nil).Scan(t.Context(), github.Options{
-		Org: "acme", ResumeFile: state, Pipeline: other.run, Filter: github.Filter{MaxRepos: 4},
+		Org: "acme", ResumeFile: state, Version: version, Pipeline: other.run, Filter: github.Filter{MaxRepos: 4},
 	}); err != nil || len(other.units()) != 4 {
 		t.Errorf("another flag set: %d repositories scanned (%v), want all 4", len(other.units()), err)
 	}
 
 	if _, err := e.client(t, nil).Scan(t.Context(), github.Options{Org: "acme"}); err == nil {
 		t.Error("a run without a pipeline returned no error")
+	}
+
+	// A state file without the scanner version could hand the results of
+	// another version's rules to this one: refused before any request.
+	mark := len(e.sim.Log())
+
+	if _, err := e.client(t, nil).Scan(t.Context(), github.Options{Org: "acme", ResumeFile: state, Pipeline: p.run}); !errors.Is(err, github.ErrVersion) {
+		t.Errorf("a state file without a version: error %v, want ErrVersion", err)
+	}
+
+	if n := len(e.sim.Log()) - mark; n != 0 {
+		t.Errorf("a refused run sent %d requests", n)
 	}
 }
 
@@ -800,7 +817,7 @@ func TestScanReadsAFollowedFileOnDemand(t *testing.T) {
 		return github.RepoResult{}, nil
 	}
 
-	res, err := e.client(t, nil).Scan(t.Context(), github.Options{Org: "acme", ResumeFile: state, Pipeline: read})
+	res, err := e.client(t, nil).Scan(t.Context(), github.Options{Org: "acme", ResumeFile: state, Version: version, Pipeline: read})
 	if err != nil || !res.Complete || len(res.Repos) != 3 {
 		t.Fatalf("Scan: %d repositories, complete %v, error %v", len(res.Repos), res.Complete, err)
 	}
@@ -825,5 +842,81 @@ func TestScanReadsAFollowedFileOnDemand(t *testing.T) {
 		if diff := cmp.Diff([]string{"tree", "blobs", "blobs"}, reqs[o.Repo.Name]); diff != "" {
 			t.Errorf("%s: requests (-want +got):\n%s", o.Repo.Name, diff)
 		}
+	}
+}
+
+// TestScanFailsOnContentOfAnotherCommit: when the default branch moves
+// between the tree request and the blob requests, the fetched content is
+// not the blob that the tree lists. Such a repository fails: it has no
+// findings, and the state file does not record it as done at the old SHA,
+// so the next run scans it again. The other repositories are done.
+func TestScanFailsOnContentOfAnotherCommit(t *testing.T) {
+	t.Parallel()
+
+	var mu sync.Mutex
+
+	moved := 0
+	e := setup(t, func(c *ghsim.Config) { c.Files = catalogue() }, func(next http.Handler) http.Handler {
+		return rewriting(next, func(r *http.Request, body []byte) []byte {
+			if !strings.HasSuffix(r.URL.Path, "graphql") || !bytes.Contains(body, []byte(contentMarker)) {
+				return body
+			}
+
+			mu.Lock()
+			moved++
+			mu.Unlock()
+
+			return bytes.ReplaceAll(body, []byte(contentMarker), []byte("content-of-the-next-commit"))
+		})
+	})
+	state := filepath.Join(t.TempDir(), "state.json")
+	p := newPipe(t)
+
+	res, err := e.client(t, nil).Scan(t.Context(), github.Options{Org: "acme", ResumeFile: state, Version: version, Pipeline: p.run})
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+
+	failed, done := 0, 0
+
+	for _, o := range res.Repos {
+		switch o.Status {
+		case github.StatusFailed:
+			failed++
+
+			if len(o.Result.Findings) != 0 {
+				t.Errorf("%s failed with %d findings", o.Repo.Name, len(o.Result.Findings))
+			}
+		case github.StatusDone:
+			done++
+
+			if slices.ContainsFunc(o.Result.Findings, func(f schema.Finding) bool { return f.Location.Path == ".mcp.json" }) {
+				t.Errorf("%s is done with a finding on content of another commit", o.Repo.Name)
+			}
+		}
+	}
+
+	if moved == 0 || failed != moved || done == 0 || res.Complete {
+		t.Errorf("%d answers changed, %d repositories failed, %d done, complete %v; want one failure per changed answer and the rest done",
+			moved, failed, done, res.Complete)
+	}
+
+	// The rerun fetches content again for the failed repositories only.
+	mark := len(e.sim.Log())
+
+	if _, err := e.client(t, nil).Scan(t.Context(), github.Options{Org: "acme", ResumeFile: state, Version: version, Pipeline: newPipe(t).run}); err != nil {
+		t.Fatalf("rerun: %v", err)
+	}
+
+	refetched := 0
+
+	for _, kinds := range fetched(e.sim.Log()[mark:]) {
+		if slices.Contains(kinds, "blobs") {
+			refetched++
+		}
+	}
+
+	if refetched != failed {
+		t.Errorf("the rerun fetched content of %d repositories, want the %d that failed", refetched, failed)
 	}
 }

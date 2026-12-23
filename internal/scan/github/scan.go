@@ -6,6 +6,9 @@ package github
 import (
 	"cmp"
 	"context"
+	"crypto/sha1" //nolint:gosec // G505: SHA-1 is the git object-name format, not a security primitive.
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,11 +20,26 @@ import (
 	"sync"
 
 	"github.com/secruna/secruna/internal/scan/discover"
+	"github.com/secruna/secruna/internal/scan/discover/gitindex"
 	"github.com/secruna/secruna/pkg/schema"
 )
 
 // ErrPipeline means that Options names no pipeline: nothing would be scanned.
 var ErrPipeline = errors.New("github: a run needs a pipeline")
+
+// ErrVersion means that Options name a state file but no scanner version:
+// results of another version could be reused.
+var ErrVersion = errors.New("github: a run with a state file needs the scanner version")
+
+// ErrNotFetched means that a file is, or may be, in the repository, but
+// organisation mode does not fetch its content: it is over MaxBlob, a
+// symbolic link, or not listed by a truncated tree. Its content is unknown,
+// which is not the absence that fs.ErrNotExist reports.
+var ErrNotFetched = errors.New("github: the content of the file is not fetched")
+
+// ErrContentChanged means that a fetched file is not the blob that the tree
+// lists: the default branch moved after the tree was read.
+var ErrContentChanged = errors.New("github: a fetched file is not the one the tree lists")
 
 const (
 	reasonUnsupported = "unsupported_in_mode"
@@ -52,24 +70,72 @@ type Unit struct {
 	Truncated           bool
 	WorkflowPermissions string
 	ReadFile            func(name string, limit int64) ([]byte, error)
+	// Tracked is the git state of a path by the tree: true when the tree
+	// lists it (a symbolic link too), unknown when a truncated tree may not
+	// list it, false otherwise. nil leaves it to the pipeline.
+	Tracked func(name string) gitindex.Tracked
+}
+
+// listedWhole reports whether a truncated tree lists the top-level
+// directory top entirely: one of the configuration directories.
+func listedWhole(top string) bool {
+	return slices.Contains([]string{".github", ".claude", ".cursor", ".codex", ".vscode", ".devcontainer"}, top)
 }
 
 // follower fetches the files of a tree that the scan stages follow by name
 // and keeps them until the repository is done; err is the first failed fetch.
 type follower struct {
-	src *discover.MemSource
-	get func(name string) ([]byte, error)
-	mu  sync.Mutex
-	got map[string][]byte
-	err error
+	src       *discover.MemSource
+	blobs     map[string]Entry // the blob entries of the tree by path
+	truncated bool
+	get       func(name string) ([]byte, error)
+	mu        sync.Mutex
+	got       map[string][]byte
+	err       error
+}
+
+func newFollower(tree Tree, src *discover.MemSource, get func(string) ([]byte, error)) *follower {
+	f := &follower{src: src, blobs: map[string]Entry{}, truncated: tree.Truncated, get: get, got: map[string][]byte{}}
+	for _, e := range tree.Entries {
+		if e.Type == "blob" {
+			f.blobs[e.Path] = e
+		}
+	}
+	return f
+}
+
+// complete reports whether the tree lists every file that could be at name:
+// it is not truncated, or name is at the top level or below a directory
+// that a truncated tree lists entirely.
+func (f *follower) complete(name string) bool {
+	top, _, nested := strings.Cut(name, "/")
+	return !f.truncated || !nested || listedWhole(top)
+}
+
+func (f *follower) tracked(name string) gitindex.Tracked {
+	switch _, ok := f.blobs[name]; {
+	case ok:
+		return gitindex.TrackedTrue
+	case f.complete(name):
+		return gitindex.TrackedFalse
+	}
+	return gitindex.TrackedUnknown
 }
 
 func (f *follower) read(name string, limit int64) ([]byte, error) {
 	if data, err := f.src.ReadFile(name, limit); err == nil {
 		return data, nil
 	}
-	if fi, err := f.src.Lstat(name); err != nil || fi.IsDir() || fi.Size() > MaxBlob {
+	e, ok := f.blobs[name]
+	switch {
+	case !ok && f.complete(name):
 		return nil, fmt.Errorf("github: file of the tree: %w", fs.ErrNotExist)
+	case !ok:
+		return nil, fmt.Errorf("%w: the truncated tree does not list it", ErrNotFetched)
+	case e.Mode == "120000":
+		return nil, fmt.Errorf("%w: a symbolic link", ErrNotFetched)
+	case e.Size > MaxBlob:
+		return nil, fmt.Errorf("%w: over the size limit", ErrNotFetched)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -77,13 +143,28 @@ func (f *follower) read(name string, limit int64) ([]byte, error) {
 	data, ok := f.got[name]
 	if !ok {
 		var err error
-		if data, err = f.get(name); err != nil {
+		if data, err = f.get(name); err == nil && !sameBlob(e.SHA, data) {
+			err = ErrContentChanged
+		}
+		if err != nil {
 			f.err = cmp.Or(f.err, err)
 			return nil, err
 		}
 		f.got[name] = data
 	}
 	return data[:min(int64(len(data)), limit+1)], nil
+}
+
+// sameBlob reports whether content is the git blob named id (SHA-1, or
+// SHA-256 in a repository of that object format).
+func sameBlob(id string, content []byte) bool {
+	h := sha1.New() //nolint:gosec // G401: git object names are SHA-1 in SHA-1 repositories; this is no security primitive.
+	if len(id) == 2*sha256.Size {
+		h = sha256.New()
+	}
+	_, _ = fmt.Fprintf(h, "blob %d\x00", len(content))
+	_, _ = h.Write(content)
+	return strings.EqualFold(id, hex.EncodeToString(h.Sum(nil)))
 }
 
 // RepoResult is the result of one repository and what the state file keeps:
@@ -103,8 +184,10 @@ type Pipeline func(ctx context.Context, u Unit) (RepoResult, error)
 // Options configure a run of organisation mode. Settings asks for the Actions
 // workflow permissions of each repository (needs Administration: read). Extra
 // are the other scan flags that change findings, for the flag set of the
-// state file. ResumeFile is the state file; "" keeps no state. Progress (the
-// caller passes standard error) gets one line per repository unless Quiet.
+// state file. ResumeFile is the state file; "" keeps no state. Version is
+// the version of the scanner and its rule catalogue, required with a state
+// file: results of another version are not reused. Progress (the caller
+// passes standard error) gets one line per repository unless Quiet.
 type Options struct {
 	Org        string
 	Filter     Filter
@@ -114,6 +197,7 @@ type Options struct {
 	Progress   io.Writer
 	Quiet      bool
 	Pipeline   Pipeline
+	Version    string
 }
 
 // Outcome is one repository of a run; SHA is that of the tree of its default
@@ -148,6 +232,9 @@ func (c *Client) Scan(ctx context.Context, o Options) (Result, error) {
 	if o.Pipeline == nil {
 		return Result{}, ErrPipeline
 	}
+	if o.ResumeFile != "" && o.Version == "" {
+		return Result{}, ErrVersion
+	}
 	w, err := discover.NewWalker(discover.WalkConfig{Patterns: discover.RepoPatterns(discover.Table()), Tracked: discover.AllTracked})
 	if err != nil {
 		return Result{}, fmt.Errorf("github: compile the discovery table: %w", err)
@@ -157,7 +244,7 @@ func (c *Client) Scan(ctx context.Context, o Options) (Result, error) {
 		return Result{}, err
 	}
 
-	st := loadState(o.ResumeFile, o.FlagSet())
+	st := loadState(o.ResumeFile, c.FlagSet(o))
 	res := Result{Repos: make([]Outcome, 0, len(repos)), NotAssessed: []schema.NotAssessed{
 		{Unit: "user", Reason: reasonUnsupported, Detail: "user-scope locations are not read in organisation mode"},
 	}}
@@ -229,12 +316,11 @@ func (c *Client) scanRepo(ctx context.Context, w *discover.Walker, r Repo, o Opt
 // that a truncated tree cannot answer: those below a directory that Tree does
 // not list entirely then, such as the depth-bounded "**" row of AGENTS.md.
 func unseenPatterns() []string {
-	fetchedWhole := []string{".github", ".claude", ".cursor", ".codex", ".vscode", ".devcontainer"}
 	var out []string
 	for _, row := range discover.Table() {
 		p := row.Path.Linux
 		top, _, nested := strings.Cut(p, "/")
-		if row.Base == discover.BaseRepo && row.NotRead == "" && nested && !slices.Contains(fetchedWhole, top) {
+		if row.Base == discover.BaseRepo && row.NotRead == "" && nested && !listedWhole(top) {
 			out = append(out, p)
 		}
 	}
@@ -272,6 +358,13 @@ func (c *Client) scanTree(ctx context.Context, w *discover.Walker, r Repo, tree 
 		if err != nil {
 			return RepoResult{}, err
 		}
+		// The blobs are fetched at the branch, which may have moved since
+		// the tree was read: content that is not the listed blob fails.
+		for i, e := range tree.Entries {
+			if b, ok := blobs[e.Path]; ok && !sameBlob(e.SHA, b) {
+				return RepoResult{}, fmt.Errorf("github: candidate %d of the tree: %w", i, ErrContentChanged)
+			}
+		}
 		for i := range files {
 			if b, ok := blobs[files[i].Path]; ok {
 				files[i].Content = append([]byte{}, b...)
@@ -283,14 +376,14 @@ func (c *Client) scanTree(ctx context.Context, w *discover.Walker, r Repo, tree 
 		return RepoResult{}, fmt.Errorf("github: tree of the repository: %w", err)
 	}
 
-	follow := &follower{src: src, got: map[string][]byte{}, get: func(name string) ([]byte, error) {
+	follow := newFollower(tree, src, func(name string) ([]byte, error) {
 		blobs, err := c.Blobs(ctx, r, r.DefaultBranch, []string{name})
 		if b, ok := blobs[name]; err == nil && ok {
 			return b, nil
 		}
 		return nil, fmt.Errorf("github: file followed by name: %w", cmp.Or(err, ErrStatus))
-	}}
-	u := Unit{ID: unit, Source: src, Truncated: tree.Truncated, ReadFile: follow.read}
+	})
+	u := Unit{ID: unit, Source: src, Truncated: tree.Truncated, ReadFile: follow.read, Tracked: follow.tracked}
 
 	var diags []schema.Diagnostic
 	if o.Settings {

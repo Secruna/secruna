@@ -6,6 +6,8 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -303,6 +305,125 @@ func TestGitHubFindingsEqualALocalScan(t *testing.T) {
 	t.Logf("%d repositories: %d findings of %d rules, each list equal to that of the local scan of the checkout", len(res.Repos), total, len(perRule))
 }
 
+// listing returns every entry below root, root-relative with / separators.
+func listing(t *testing.T, root string) []string {
+	t.Helper()
+
+	var out []string
+
+	err := filepath.WalkDir(root, func(p string, _ fs.DirEntry, err error) error {
+		if err != nil || p == root {
+			return err
+		}
+
+		rel, err := filepath.Rel(root, p)
+		out = append(out, filepath.ToSlash(rel))
+
+		return err
+	})
+	if err != nil {
+		t.Fatalf("list %s: %v", root, err)
+	}
+
+	return out
+}
+
+// TestGitHubScanWritesNoContentToDisk: organisation mode with the scan
+// stages of the engine, without a cache directory, leaves one new file in a
+// directory that holds its home and its temporary directory: the state
+// file, below state/github. The state file holds findings whose evidence
+// carries values of the scanned files, and no file content (NFR-2.2).
+func TestGitHubScanWritesNoContentToDisk(t *testing.T) {
+	root := t.TempDir()
+	home, tmp := filepath.Join(root, "home"), filepath.Join(root, "tmp")
+
+	for _, d := range []string{home, tmp} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp)
+
+	all, err := new(rules.Catalogue).Rules()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	files := ruleFixtures(t)
+	c := simulated(t, ghsim.Config{Seed: 11, Repos: 2, MinEntries: 30, MaxEntries: 90, Files: files})
+	opts := github.Options{Org: "acme", Version: "0.0.0-test", Pipeline: settled(Options{Rules: all})}
+
+	if opts.ResumeFile, err = github.ResumePath(home, "acme", c.FlagSet(opts)); err != nil {
+		t.Fatalf("ResumePath: %v", err)
+	}
+
+	before := listing(t, root)
+
+	res, err := c.Scan(t.Context(), opts)
+	if err != nil || !res.Complete {
+		t.Fatalf("Scan: complete %v, error %v", res.Complete, err)
+	}
+
+	rel, err := filepath.Rel(root, opts.ResumeFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := slices.Concat(before, []string{"home/state", "home/state/github", filepath.ToSlash(rel)})
+	slices.Sort(want)
+
+	if diff := cmp.Diff(want, listing(t, root)); diff != "" {
+		t.Errorf("entries of the directory after the run (-want +got):\n%s", diff)
+	}
+
+	data, err := os.ReadFile(opts.ResumeFile)
+	if err != nil {
+		t.Fatalf("read the state file: %v", err)
+	}
+
+	// A file of more than one line is content; a value on one line may be
+	// evidence. Evidence that is more than "{}" shows that the check met it.
+	checked := 0
+
+	for _, f := range files {
+		content := bytes.TrimSpace(f.Content)
+		if !bytes.Contains(content, []byte("\n")) {
+			continue
+		}
+
+		checked++
+
+		// As written, as a JSON string (the form of the state file), or base64.
+		quoted, err := json.Marshal(string(content))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if bytes.Contains(data, content) || bytes.Contains(data, bytes.Trim(quoted, `"`)) ||
+			bytes.Contains(data, []byte(base64.StdEncoding.EncodeToString(f.Content))) {
+			t.Errorf("the state file holds the content of %s", f.Path)
+		}
+	}
+
+	evidence := 0
+
+	for _, o := range res.Repos {
+		for _, f := range o.Result.Findings {
+			if len(f.Evidence) > 2 && bytes.Contains(data, f.Evidence) {
+				evidence++
+			}
+		}
+	}
+
+	if checked < 20 || evidence == 0 {
+		t.Errorf("%d multi-line files checked, %d findings with evidence in the state file: the test proves nothing", checked, evidence)
+	}
+
+	t.Logf("new entries: home/state, home/state/github, %s (%d bytes, %d findings with evidence, %d files checked)", rel, len(data), evidence, checked)
+}
+
 // TestGitHubWorkflowPermissionsFeedHasWrite: the default workflow
 // permission of the repository settings decides has_write of a job that
 // declares no permissions. "write" gives the finding with the permissions
@@ -402,6 +523,9 @@ func TestGitHubTrackedStateComesFromTheTree(t *testing.T) {
 		{"listed", []discover.MemFile{hooks, script}, false, `"runs_tracked_script":true`},
 		{"not listed", []discover.MemFile{hooks}, false, `"runs_tracked_script":false`},
 		{"not listed, truncated", []discover.MemFile{hooks}, true, `"runs_tracked_script":null`},
+		// A symbolic link that the tree lists is tracked (the unit's tracked
+		// state says so), but its content is not fetched: unknown, not false.
+		{"listed as a link", []discover.MemFile{hooks}, false, `"runs_tracked_script":null`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -411,7 +535,18 @@ func TestGitHubTrackedStateComesFromTheTree(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			got, err := settled(Options{Rules: selected})(t.Context(), github.Unit{ID: "github.com/acme/app", Source: src, Truncated: tc.truncated})
+			u := github.Unit{ID: "github.com/acme/app", Source: src, Truncated: tc.truncated}
+			if tc.name == "listed as a link" {
+				u.Tracked = func(name string) gitindex.Tracked {
+					if name == script.Path || name == hooks.Path {
+						return gitindex.TrackedTrue
+					}
+
+					return gitindex.TrackedFalse
+				}
+			}
+
+			got, err := settled(Options{Rules: selected})(t.Context(), u)
 			if err != nil || len(got.Findings) != 1 {
 				t.Fatalf("pipeline: %d findings, error %v (not assessed %+v)", len(got.Findings), err, got.NotAssessed)
 			}
