@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/secruna/secruna/pkg/action"
 )
@@ -179,9 +181,9 @@ func result(response json.RawMessage) string {
 
 // Action returns the normalised Action of a tool event (guard-classification §2, §3.3):
 // pkg/action maps the allow-listed members with the Codex rows of clientmap.yaml, reads the
-// paths of an apply_patch text resolved against cwd (op write; none readable gives
-// paths_unresolved), and names an MCP server by the longest configured server name of
-// env.MCPServers before the first-"__" rule (§3.4).
+// paths of an apply_patch text resolved against cwd (op write; none readable, or a marker
+// line it cannot read, gives paths_unresolved), and names an MCP server by the longest
+// configured server name of env.MCPServers before the first-"__" rule (§3.4).
 //
 // It returns the zero Action and an error wrapping ErrPayload for SessionStart and whatever
 // pkg/action refuses; the hook fails closed.
@@ -193,5 +195,51 @@ func (p Payload) Action(env action.Env) (action.Action, error) {
 	if err != nil {
 		return action.Action{}, fmt.Errorf("%w: %w", ErrPayload, err)
 	}
+	if p.ToolName == "apply_patch" && unreadMarker(p.doc) {
+		a.PathsUnresolved = true // not a member of the fingerprint
+	}
 	return a, nil
+}
+
+// pathMarkers returns the apply_patch lines that name a file (assumption CA1), in the exact
+// form the parser of pkg/action reads.
+func pathMarkers() []string {
+	return []string{"*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "}
+}
+
+// unreadMarker reports whether the apply_patch text of doc has a line that looks like a path
+// marker but that the parser does not read as a path: leading (Unicode) white space, another
+// case, no space after the colon, or an empty path. Such a path is missing from the Action
+// even when another path was read, so the Action must say paths_unresolved (fail closed).
+// Lines that start with "***" without a marker word (hunk text such as "***bold***") are not
+// markers.
+func unreadMarker(doc []byte) bool {
+	var m struct {
+		ToolInput map[string]any `json:"tool_input"` // a map: pkg/action matches "command" exactly
+	}
+	if json.Unmarshal(doc, &m) != nil {
+		return true
+	}
+	text, ok := m.ToolInput["command"].(string)
+	if !ok {
+		return true
+	}
+	markers := pathMarkers()
+	for line := range strings.Lines(text) {
+		head, ok := strings.CutPrefix(strings.TrimSpace(line), "***")
+		head = strings.ToLower(strings.TrimSpace(head))
+		if !ok || !slices.ContainsFunc(markers, func(mk string) bool {
+			return strings.HasPrefix(head, strings.ToLower(strings.TrimSuffix(mk[4:], ": ")))
+		}) {
+			continue
+		}
+		read := slices.ContainsFunc(markers, func(mk string) bool {
+			rest, found := strings.CutPrefix(line, mk)
+			return found && strings.TrimSpace(rest) != ""
+		})
+		if !read {
+			return true
+		}
+	}
+	return false
 }

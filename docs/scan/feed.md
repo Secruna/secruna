@@ -26,7 +26,8 @@ A local feed that is unsigned, signed by an unknown key or altered after signing
 `secruna feed update` downloads the latest signed feed, verifies its signature and installs it in
 `$SECRUNA_HOME/feed/` if its version is higher than the version in use; a lower version is refused.
 <!-- claim: CLM-secruna-feed-update-hosts -->
-`secruna feed update` contacts only github.com, objects.githubusercontent.com and release-assets.githubusercontent.com.
+`secruna feed update` requests the feed only from github.com, objects.githubusercontent.com and release-assets.githubusercontent.com;
+when `HTTPS_PROXY` is set, it connects to that proxy and asks it for connections to these hosts only.
 It is the only Scan command that downloads the feed. The docs test does not run it, because it needs the network.
 
 ## Format and contributions

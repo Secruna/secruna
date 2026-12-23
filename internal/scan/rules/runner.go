@@ -70,14 +70,25 @@ func NewRunner(fsys fs.FS, reg Registry) (*Runner, error) {
 }
 
 // reasons lists the supported not_assessed reasons of scan-engine §4.5.
-// records uses this order as a deterministic tie-break for one path. This
-// tie-break is an implementation choice; §4.5 specifies no precedence.
+// records and Facts.unmet use this order as a deterministic tie-break when
+// one record has several reasons. This tie-break is an implementation choice;
+// §4.5 specifies no precedence.
 func reasons() []string {
 	return []string{
 		"input_unparsed", "git_state_unknown", "requires_flag", "requires_permission", "scope_not_scanned",
 		"unsupported_in_mode", "tree_truncated", "detector_error", "rule_limit_exceeded",
 		"introspection_unavailable", "rule_skipped",
 	}
+}
+
+// reasonRank is the position of a reason in reasons(). A reason outside the
+// list, "" included, has the rank of rule_skipped, the last of the list.
+func reasonRank(reason string) int {
+	list := reasons()
+	if i := slices.Index(list, reason); i >= 0 {
+		return i
+	}
+	return slices.Index(list, reasonUnsupported)
 }
 
 // Run runs every rule over every unit (scan-engine §1.2): units in
@@ -153,10 +164,7 @@ func records(rule, unit string, nas []NotAssessed) []Record {
 	list := reasons()
 	byPath := map[string]int{}
 	for _, na := range nas {
-		rank := slices.Index(list, na.Reason)
-		if rank < 0 {
-			rank = slices.Index(list, reasonUnsupported)
-		}
+		rank := reasonRank(na.Reason)
 		if old, seen := byPath[na.Path]; !seen || rank < old {
 			byPath[na.Path] = rank
 		}

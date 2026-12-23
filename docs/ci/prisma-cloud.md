@@ -37,12 +37,12 @@ steps:
       REPOSITORY_ID: ${{ vars.REPOSITORY_ID }}
       PRISMA_TOKEN: ${{ secrets.PRISMA_TOKEN }}
     run: |
+      set +x
       set -eu
-      status=$(curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 \
-        --request POST --output /dev/null --write-out '%{http_code}' \
-        --header "x-redlock-auth: $PRISMA_TOKEN" --form 'file=@secruna-reports/scan.sarif' \
-        --form-string "repositoryId=$REPOSITORY_ID" --form-string 'fileName=scan.sarif' \
-        --url "$API_URL/code/api/v2/uploads/uploadSarifFile")
+      status=$(curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 --request POST --output /dev/null --write-out '%{http_code}' --header @- --form 'file=@secruna-reports/scan.sarif' --form-string "repositoryId=$REPOSITORY_ID" --form-string 'fileName=scan.sarif' --url "$API_URL/code/api/v2/uploads/uploadSarifFile" <<EOF
+      x-redlock-auth: $PRISMA_TOKEN
+      EOF
+      )
       case "$status" in 2??) ;; *) exit 1 ;; esac
 ```
 
@@ -51,12 +51,12 @@ steps:
 ```yaml
 script:
   - |
+    set +x
     set -eu
-    status=$(curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 \
-      --request POST --output /dev/null --write-out '%{http_code}' \
-      --header "x-redlock-auth: $PRISMA_TOKEN" --form 'file=@secruna-reports/scan.sarif' \
-      --form-string "repositoryId=$REPOSITORY_ID" --form-string 'fileName=scan.sarif' \
-      --url "$API_URL/code/api/v2/uploads/uploadSarifFile")
+    status=$(curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 --request POST --output /dev/null --write-out '%{http_code}' --header @- --form 'file=@secruna-reports/scan.sarif' --form-string "repositoryId=$REPOSITORY_ID" --form-string 'fileName=scan.sarif' --url "$API_URL/code/api/v2/uploads/uploadSarifFile" <<EOF
+    x-redlock-auth: $PRISMA_TOKEN
+    EOF
+    )
     case "$status" in 2??) ;; *) exit 1 ;; esac
 ```
 
@@ -69,11 +69,10 @@ stage('Upload SARIF') {
       sh '''
 set +x
 set -eu
-status=$(curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 \
-  --request POST --output /dev/null --write-out '%{http_code}' \
-  --header "x-redlock-auth: $PRISMA_TOKEN" --form 'file=@secruna-reports/scan.sarif' \
-  --form-string "repositoryId=$REPOSITORY_ID" --form-string 'fileName=scan.sarif' \
-  --url "$API_URL/code/api/v2/uploads/uploadSarifFile")
+status=$(curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 --request POST --output /dev/null --write-out '%{http_code}' --header @- --form 'file=@secruna-reports/scan.sarif' --form-string "repositoryId=$REPOSITORY_ID" --form-string 'fileName=scan.sarif' --url "$API_URL/code/api/v2/uploads/uploadSarifFile" <<EOF
+x-redlock-auth: $PRISMA_TOKEN
+EOF
+)
 case "$status" in 2??) ;; *) exit 1 ;; esac
 '''
     }

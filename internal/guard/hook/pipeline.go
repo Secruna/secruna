@@ -250,7 +250,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	if err != nil {
 		return failure(FailureStateUnreadable)
 	}
-	env := action.Env{OS: runtime.GOOS, Home: account.HomeDir, Mode: string(session.Mode), ModeSource: string(session.Source), Time: &schema.ActionTime{Local: stamp.Format("2006-01-02T15:04:05"), Weekday: strings.ToLower(stamp.Weekday().String()[:3])}}
+	env := action.Env{OS: runtime.GOOS, Home: account.HomeDir, Mode: string(session.Mode), ModeSource: string(session.Source), Time: &schema.ActionTime{Local: stamp.Format("2006-01-02T15:04:05"), Weekday: strings.ToLower(stamp.Weekday().String()[:3])}, ClientVersion: installedVersion(ctx, inv.Home, p.resolveClient)}
 	// The adapter performs normalization and its initial secret scan together.
 	// Attribute that work to step 3, never to policy loading.
 	a, err := p.action(env)
@@ -666,4 +666,30 @@ func benchstepsBuild() bool {
 		}
 	}
 	return false
+}
+
+// installedVersion is the client_version that state/applied.json records for client, for a
+// payload that carries no version (pkg/action.Env). An absent or unreadable manifest, no
+// install, or installs that disagree give "", which matches no native_prompt row (§4.4).
+func installedVersion(ctx context.Context, home, client string) string {
+	var manifest struct {
+		Installs []struct {
+			Client        string `json:"client"`
+			ClientVersion string `json:"client_version"`
+		} `json:"installs"`
+	}
+	if present, err := readState(ctx, filepath.Join(home, "state", "applied.json"), &manifest); err != nil || !present {
+		return ""
+	}
+	version := ""
+	for _, in := range manifest.Installs {
+		if in.Client != client {
+			continue
+		}
+		if version != "" && in.ClientVersion != version {
+			return ""
+		}
+		version = in.ClientVersion
+	}
+	return version
 }
