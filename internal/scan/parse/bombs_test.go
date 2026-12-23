@@ -907,15 +907,16 @@ func TestBombsEngine(t *testing.T) {
 						continue
 					}
 				}
-				// Production still skips rules needing unsupported lets or scoring context
-				// for the whole unit. Supported branches retain input_unparsed by subject kind.
+				// Rules with lets, branches or severity cases are assessed on their plans, so a whole-rule
+				// rule_skipped is accepted only for a rule that requires an input the bomb scan does not
+				// have: the feed (SCN-503) or a CODEOWNERS file (SCN-704).
 				// The bomb repository has no git index, so a rule that requires git_index (SCN-106) is not
 				// run in the unit: git_state_unknown, the fail-closed record of scan-engine §4.2.
 				// The bomb scan sets no flag, so a rule that requires one (SCN-707) is one requires_flag record.
 				if na.Path == "" && na.Reason == "requires_flag" && requiresFlag(builtin, na.RuleID) {
 					continue
 				}
-				if (na.Path != ".mcp.json" || na.Reason != reasonUnparsed) && (na.Path != "" || na.Reason != "rule_skipped") &&
+				if (na.Path != ".mcp.json" || na.Reason != reasonUnparsed) && (na.Path != "" || na.Reason != "rule_skipped" || !requiresAbsentInput(builtin, na.RuleID)) &&
 					(na.Path != "" || na.Reason != "git_state_unknown" || !requiresGitIndex(builtin, na.RuleID)) {
 					t.Errorf("not_assessed = %+v, want .mcp.json with %s", na, reasonUnparsed)
 				}
@@ -1098,8 +1099,6 @@ func fileFilterExempt() map[string]string {
 	}
 }
 
-// requiresGitIndex reports whether the built-in rule id declares
-// requires.inputs git_index.
 // selectsCommands reports a rule whose selector, or one of whose branches,
 // selects command nodes: a walk-refused .mcp.json is unparsed for it (SCN-605).
 func selectsCommands(r *rules.Rule) bool {
@@ -1121,13 +1120,24 @@ func requiresFlag(builtin []*rules.Rule, id string) bool {
 	return false
 }
 
+// requiresGitIndex reports whether the built-in rule id declares
+// requires.inputs git_index.
 func requiresGitIndex(builtin []*rules.Rule, id string) bool {
-	for _, r := range builtin {
-		if r.ID == id && r.Requires != nil && slices.Contains(r.Requires.Inputs, "git_index") {
-			return true
-		}
-	}
-	return false
+	return requiresInput(builtin, id, "git_index")
+}
+
+// requiresAbsentInput reports whether the built-in rule id requires the feed
+// or a CODEOWNERS file, inputs the bomb scan does not have.
+func requiresAbsentInput(builtin []*rules.Rule, id string) bool {
+	return requiresInput(builtin, id, "feed") || requiresInput(builtin, id, "codeowners")
+}
+
+// requiresInput reports whether the built-in rule id declares input in
+// requires.inputs.
+func requiresInput(builtin []*rules.Rule, id, input string) bool {
+	return slices.ContainsFunc(builtin, func(r *rules.Rule) bool {
+		return r.ID == id && r.Requires != nil && slices.Contains(r.Requires.Inputs, input)
+	})
 }
 
 // excludesMCPJSON checks declared kinds and selector file filters.

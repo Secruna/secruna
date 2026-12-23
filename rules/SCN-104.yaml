@@ -100,3 +100,4 @@ tests:
   - { case: tp-4-local-auto, kind: true_positive, description: "defaultMode auto in settings.local.json: info" }
   - { case: tp-5-user-bypass-container, kind: true_positive, description: "defaultMode bypassPermissions in user settings inside a container: low" }
   - { case: tp-6-user-bypass-managed-disable, kind: true_positive, description: "Managed settings set disableBypassPermissionsMode to disable: managed_disable_present true" }
+  - { case: tp-7-project-bypass-github-actions, kind: true_positive, description: "The same project file with GITHUB_ACTIONS=true and no CI variable: low" }
