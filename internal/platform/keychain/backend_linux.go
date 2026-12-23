@@ -35,7 +35,6 @@ func (b secretService) Delete(ctx context.Context, service, account string) erro
 }
 
 // The library has no context API. Bound the caller's wait; a timed-out or refused operation never falls back.
-// A pending OS prompt may finish after the caller returns, but cannot create a fallback key file.
 func (secretService) call(ctx context.Context, fn func() (string, error)) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -48,20 +47,7 @@ func (secretService) call(ctx context.Context, fn func() (string, error)) (strin
 	}
 	done := make(chan result, 1)
 	go func() {
-		// Discovery without autostart keeps headless systems from spawning dbus-launch.
-		probe, err := dbus.SessionBusPrivateNoAutoStartup(dbus.WithContext(ctx))
-		if err != nil {
-			if err.Error() == "dbus: couldn't determine address of session bus" {
-				err = errUnavailable
-			}
-			done <- result{err: secretServiceError(err)}
-			return
-		}
-		_ = probe.Close()
-		value, err := fn()
-		if len(value) > 4096 {
-			value, err = "", errors.New("keychain: oversized Secret Service item")
-		}
+		value, err := onSessionBus(ctx, fn)
 		done <- result{value, secretServiceError(err)}
 	}()
 	select {
@@ -70,6 +56,41 @@ func (secretService) call(ctx context.Context, fn func() (string, error)) (strin
 	case r := <-done:
 		return r.value, r.err
 	}
+}
+
+// onSessionBus runs fn, an operation of the library, on the shared session bus connection that the library uses.
+// When ctx ends, the connection is closed: every pending call returns and a pending prompt loses its client, so
+// the operation cannot complete after the caller gave up. The next operation connects again.
+func onSessionBus(ctx context.Context, fn func() (string, error)) (value string, err error) {
+	// Discovery without autostart keeps headless systems from spawning dbus-launch.
+	probe, err := dbus.SessionBusPrivateNoAutoStartup(dbus.WithContext(ctx))
+	if err != nil {
+		if err.Error() == "dbus: couldn't determine address of session bus" {
+			err = errUnavailable
+		}
+		return "", err
+	}
+	_ = probe.Close()
+	conn, err := dbus.SessionBus()
+	if err != nil {
+		return "", err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop() // before the result is delivered, so that a finished call leaves the connection open
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	defer func() {
+		// The library dereferences a nil signal when the connection closes during a prompt.
+		if recover() != nil {
+			value, err = "", errors.New("keychain: the Secret Service connection closed during the operation")
+		}
+	}()
+	value, err = fn()
+	if len(value) > 4096 {
+		return "", errors.New("keychain: oversized Secret Service item")
+	}
+	return value, err
 }
 
 func secretServiceError(err error) error {

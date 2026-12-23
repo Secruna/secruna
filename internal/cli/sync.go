@@ -30,6 +30,7 @@ import (
 	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/internal/guard/hook"
 	"github.com/secruna/secruna/internal/guard/selfprotect"
+	"github.com/secruna/secruna/internal/platform/fslock"
 	"github.com/secruna/secruna/internal/platform/keychain"
 	"github.com/secruna/secruna/internal/platform/schedule"
 	"github.com/secruna/secruna/internal/platform/tty"
@@ -196,10 +197,7 @@ func runSync(ctx context.Context, home, reason string, _, stderr io.Writer, b Bu
 	// Publish the verified stage even after a transport failure: retained policy remains usable offline.
 	// A busy sync owns the writer; leave staging to it.
 	if !errors.Is(err, controlclient.ErrSyncBusy) {
-		held, perr := runtimeHeld(ctx, home, cfg.GuardVersion)
-		if perr == nil {
-			perr = hook.Precompile(ctx, home, cmp.Or(b.Version, "0.0.0-dev"), tty.System(nil, nil).Getenv, cfg.Now, held)
-		}
+		perr := stageHeld(ctx, home, cfg.GuardVersion, cmp.Or(b.Version, "0.0.0-dev"), cfg.Now)
 		if perr != nil {
 			_, _ = io.WriteString(stderr, "secruna sync: the verified policy could not be staged for the hook\n")
 			if err == nil {
@@ -427,6 +425,23 @@ func compileHeld(held controlclient.Held, home string) (*policy.Compiled, error)
 		return nil, fmt.Errorf("the effective policy cannot be compiled: %w", err)
 	}
 	return c, nil
+}
+
+// stageHeld verifies the held envelopes and hands the selected stage to the hook (§14.4 step 5). Sync has released
+// state/sync.lock by now, so another sync can publish and stage at the same time. Reading the envelopes and
+// recording the stage are therefore one step under state/stage.lock: the last run to stage reads the newest
+// envelopes, and an older bundle never replaces a newer one. The hook does not take this lock.
+func stageHeld(ctx context.Context, home, guardVersion, version string, now func() time.Time) (err error) {
+	lock, err := fslock.Acquire(ctx, filepath.Join(home, "state", "stage.lock"), fslock.Options{Budget: 30 * time.Second})
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, lock.Release()) }()
+	held, err := runtimeHeld(ctx, home, guardVersion)
+	if err != nil {
+		return err
+	}
+	return hook.Precompile(ctx, home, version, tty.System(nil, nil).Getenv, now, held)
 }
 
 // runtimeHeld verifies the retained envelopes before publishing the digest-only hook handoff (§2.3).

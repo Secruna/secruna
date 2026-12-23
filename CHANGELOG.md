@@ -20,6 +20,9 @@ the currently pinned v1.0.1 does not include it.
 - `secruna report --format pdf` of a merged result names every rules version, and every version of a rule with a finding, that the merged results used; before, it showed only one.
 - `secruna scan --scope user` and `--scope all`: when no agent configuration is found, the "Checked" line of the terminal table names the user and machine settings that the scope covers; before, it listed only the repository paths.
 - `secruna scan`: the "Scanned" line of the terminal table ends with the duration of the run in seconds, for example `0.8 s`; with `--deterministic` there is none.
+- Two `secruna sync` runs that overlap no longer leave the hook with the older policy bundle: each run reads the held bundle again when it is its turn to hand it to the hook.
+- A `secruna sync` interrupted while it hands a new bundle to the hook leaves the previous one in use; before, the hook could refuse calls until the next sync.
+- On Linux, a key store operation that times out or is cancelled ends its request to the Secret Service, and `secruna` no longer crashes when the session bus closes during an unlock prompt.
 
 ### Security
 

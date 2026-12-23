@@ -5,13 +5,18 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/secruna/secruna/internal/controlclient"
+	"github.com/secruna/secruna/internal/platform/fslock"
 	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/policy/bundle"
 )
 
 func TestSyncRuntimeHeldVerification(t *testing.T) {
@@ -127,5 +132,118 @@ func TestSyncRuntimeHeldIdentityAndMembership(t *testing.T) {
 				t.Fatal("invalid identity or membership produced a runtime stage")
 			}
 		})
+	}
+}
+
+// stagingHome is an enrolled home with a verified membership. publish replaces its held bundle by one of the given
+// version, as a finished sync does, and returns the payload digest; staged is the digest the hook decides with.
+func stagingHome(t *testing.T) (home string, publish func(version int) string, staged func() string) {
+	t.Helper()
+	keys, envelopes := syncVectorEnvelopes(t)
+	home = t.TempDir()
+	dev := loginDeviceFixture(t)
+	dev.Keyset, dev.OrgID, dev.DeviceID = keys, "org_01jcz8p4m2n6q8r0s2t4v6w8x0", "dev_01jd3m9x7k2q4w8e6r5t1y0v9z"
+	if err := controlclient.SaveDevice(t.Context(), home, dev); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "state"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	statusWrite(t, filepath.Join(home, "control", "membership.dsse.json"), envelopes["BV-04"])
+	payload := func(envelope []byte) []byte {
+		var env struct{ Payload []byte }
+		if err := json.Unmarshal(envelope, &env); err != nil {
+			t.Error(err)
+		}
+		return env.Payload
+	}
+	return home, func(version int) string {
+			var b bundle.Bundle
+			if err := json.Unmarshal(payload(envelopes["BV-01"]), &b); err != nil {
+				t.Error(err)
+			}
+			b.BundleVersion = int64(version)
+			env := sealConformance(t, bundle.BundlePayloadType, b)
+			if err := writeAtomic(filepath.Join(home, "control", "bundle.dsse.json"), env, 0o600, true); err != nil {
+				t.Error(err)
+			}
+			return policy.Digest(payload(env))
+		}, func() string {
+			raw, err := os.ReadFile(filepath.Join(home, "state", "compiled", "index.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var idx struct {
+				Held struct {
+					Bundle string `json:"bundle"`
+				} `json:"held"`
+			}
+			if err := json.Unmarshal(raw, &idx); err != nil {
+				t.Fatal(err)
+			}
+			return idx.Held.Bundle
+		}
+}
+
+// steppedContext runs step at its nth cancellation check, a fixed point inside the staging.
+type steppedContext struct {
+	context.Context
+
+	left int
+	step func()
+}
+
+func (c *steppedContext) Err() error {
+	if c.left--; c.left == 0 {
+		c.step()
+	}
+	return c.Context.Err()
+}
+
+// TestStageHeldWaitsForOverlappingSync: a newer bundle arrives while another process is staging. The run that
+// waited reads the envelopes only when it is its turn, so it stages the newer bundle, not the one it started with.
+func TestStageHeldWaitsForOverlappingSync(t *testing.T) {
+	home, publish, staged := stagingHome(t)
+	publish(100)
+	lock, err := fslock.Acquire(t.Context(), filepath.Join(home, "state", "stage.lock"), fslock.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var newest string
+	ctx := &steppedContext{Context: t.Context(), left: 6, step: func() {
+		newest = publish(101)
+		if err := lock.Release(); err != nil {
+			t.Error(err)
+		}
+	}}
+	if err := stageHeld(ctx, home, "0.1.0", "0.1.0", time.Now); err != nil {
+		t.Fatal(err)
+	}
+	if got := staged(); newest == "" || got != newest {
+		t.Fatalf("staged bundle %s, want the newest %s", got, newest)
+	}
+}
+
+// TestStageHeldConcurrentSyncs: several syncs publish one after the other and stage at the same time. Whatever
+// order they stage in, the hook ends with the newest bundle.
+func TestStageHeldConcurrentSyncs(t *testing.T) {
+	home, publish, staged := stagingHome(t)
+	var mu sync.Mutex // state/sync.lock: one sync publishes at a time
+	version, newest := 100, ""
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Go(func() {
+			mu.Lock()
+			version++
+			newest = publish(version)
+			mu.Unlock()
+			if err := stageHeld(t.Context(), home, "0.1.0", "0.1.0", time.Now); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if got := staged(); got != newest {
+		t.Fatalf("staged bundle %s, want the newest %s", got, newest)
 	}
 }
