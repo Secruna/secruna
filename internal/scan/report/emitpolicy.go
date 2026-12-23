@@ -8,6 +8,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -23,6 +25,11 @@ import (
 // scan date is missing or malformed, or the generated document does not validate. Its
 // text never carries a value of the inventory.
 var ErrEmitPolicy = errors.New("report: cannot emit a starter policy")
+
+// ErrEmitInUnit is returned by WriteEmitPolicy for a path inside a scanned unit that the
+// user did not name as such, or a path or unit root that cannot be resolved. It is
+// returned together with ErrEmitPolicy and never carries the path.
+var ErrEmitInUnit = errors.New("the path is inside a scanned unit or cannot be resolved")
 
 // Limits of the starter policy: those of the policy schema for servers and tools, and
 // the size of a script that ScriptPublishTooling reads.
@@ -432,7 +439,7 @@ func rulesText(rules []publishRule, dropped int) string {
 }
 
 func testsText(servers []starterServer, rules []publishRule) string {
-	var t strings.Builder
+	var t, notes strings.Builder
 
 	for _, r := range rules {
 		fmt.Fprintf(&t, "  - name: %s\n    action: { shell: %s }\n    expect: ask\n",
@@ -441,7 +448,11 @@ func testsText(servers []starterServer, rules []publishRule) string {
 
 	for _, s := range servers {
 		if strings.Contains(s.name, ".") {
-			// A test names the call server.tool, which cannot hold a server name with a dot.
+			// A test names the call server.tool, which cannot hold a server name with a dot:
+			// the output says so instead of leaving the default untested in silence.
+			fmt.Fprintf(&notes, "# No embedded test for the default of %s: a test action names the call"+
+				" server.tool, which cannot hold a server name with a dot.\n", strconv.Quote(s.name))
+
 			continue
 		}
 
@@ -460,16 +471,40 @@ func testsText(servers []starterServer, rules []publishRule) string {
 	}
 
 	if t.Len() == 0 {
-		return ""
+		return notes.String()
 	}
 
-	return "tests:\n" + t.String()
+	return notes.String() + "tests:\n" + t.String()
 }
 
-// WriteEmitPolicy writes the starter policy of EmitPolicy to path, the FILE the user named
-// with --emit-policy, atomically through the SafeWriter in strict mode: an output that
-// looks like it holds a secret is not written. Nothing is written when EmitPolicy fails.
-func WriteEmitPolicy(ctx context.Context, path string, in EmitPolicyInput) error {
+// EmitTarget is where WriteEmitPolicy writes: Path, the roots of the scanned units, and
+// whether the user named Path as a path inside a scanned unit (scan-engine §9: never into
+// a scanned unit unless the user names such a path).
+type EmitTarget struct {
+	Path        string
+	UnitRoots   []string
+	NamedInUnit bool
+}
+
+// WriteEmitPolicy writes the starter policy of EmitPolicy to the target atomically through
+// the SafeWriter in strict mode: an output that looks like it holds a secret is not
+// written. A path inside a unit root (after symbolic links) is refused unless NamedInUnit
+// is set; a directory or root that cannot be resolved is refused. The cleaned path is
+// checked and written, so a ".." after a symbolic link cannot lead elsewhere than the
+// check. Nothing is written on error.
+func WriteEmitPolicy(ctx context.Context, to EmitTarget, in EmitPolicyInput) error {
+	if to.Path == "" {
+		return fmt.Errorf("%w: %w", ErrEmitPolicy, ErrEmitInUnit)
+	}
+
+	path := filepath.Clean(to.Path)
+
+	if !to.NamedInUnit {
+		if inside, err := insideUnit(path, to.UnitRoots); err != nil || inside {
+			return fmt.Errorf("%w: %w", ErrEmitPolicy, ErrEmitInUnit)
+		}
+	}
+
 	data, err := EmitPolicy(in)
 	if err != nil {
 		return err
@@ -480,6 +515,53 @@ func WriteEmitPolicy(ctx context.Context, path string, in EmitPolicyInput) error
 	}
 
 	return nil
+}
+
+// insideUnit reports whether the directory of path, with its symbolic links resolved, is a
+// unit root or below one, or path is a unit root itself. Directories are compared as files,
+// not by name, so a file system that ignores case gives no way around the check.
+func insideUnit(path string, roots []string) (bool, error) {
+	dir, err := filepath.Abs(filepath.Dir(path))
+	if err != nil {
+		return false, err
+	}
+
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		return false, err
+	}
+
+	var above []os.FileInfo
+
+	// The file itself usually does not exist yet; every directory above it must.
+	if info, err := os.Stat(path); err == nil {
+		above = append(above, info)
+	}
+
+	for d := dir; ; d = filepath.Dir(d) {
+		info, err := os.Stat(d)
+		if err != nil {
+			return false, err
+		}
+
+		above = append(above, info)
+
+		if d == filepath.Dir(d) {
+			break
+		}
+	}
+
+	for _, root := range roots {
+		r, err := os.Stat(root)
+		if err != nil {
+			return false, err
+		}
+
+		if slices.ContainsFunc(above, func(a os.FileInfo) bool { return os.SameFile(a, r) }) {
+			return true, nil
+		}
+	}
+
+	return false, nil
 }
 
 // ScriptPublishTooling returns the publish_tooling records of one repository script: each
