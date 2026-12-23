@@ -33,12 +33,13 @@ const MaxContexts = 10000
 const (
 	reasonUnparsed = "input_unparsed"
 	reasonLimit    = "rule_limit_exceeded"
-	// reasonUnsupported is recorded for what this evaluator does not
-	// implement yet (lets, branches, detectors, joins, the other operators
-	// and sources), for a rule the loader would have rejected, and for an
-	// Unknown whose cause the evaluator cannot tell (an Unknown without a
-	// reason, a reported pointer that leads to no value). The closed reason
-	// set of §4.5 has no closer reason.
+	// reasonUnsupported is recorded for what Evaluate does not decide (lets,
+	// joins, the sources and modifiers that only a Plan evaluates), for a
+	// rule the loader would have rejected, and for an Unknown whose cause
+	// the evaluator cannot tell (an Unknown without a reason, a reported
+	// pointer that leads to no value). It is also the reason of a rule the
+	// user skipped, so a record alone does not say which of the two it was:
+	// the closed reason set of §4.5 has no closer reason.
 	reasonUnsupported = "rule_skipped"
 )
 
@@ -362,7 +363,7 @@ func unescape(segment string) string {
 // reasonAt returns the reason of the Unknown value at a concrete pointer
 // that a resolution reported as Unknown: the reason of the first Unknown on
 // the path. A value there that is not Unknown was cut off by the depth limit
-// of ** (rule_limit_exceeded). A pointer that leads to no value, and an
+// of **, a limit of the engine like MaxContexts (rule_limit_exceeded). A pointer that leads to no value, and an
 // Unknown without a reason, have no known cause (reasonUnsupported).
 func reasonAt(root model.Value, pointer string) string {
 	v := root

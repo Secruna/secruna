@@ -220,6 +220,24 @@ func TestOperators(t *testing.T) {
 	}
 }
 
+// TestNotInAgreesWithNotEquals: not_in with one operand is not_equals on
+// every value, the absent and the Unknown one included.
+func TestNotInAgreesWithNotEquals(t *testing.T) {
+	t.Parallel()
+	u := Unit{Nodes: []model.Node{operatorNode()}}
+	for ptr, want := range map[string]Tri{
+		"/s": False, "/n": True, "/b": True, "/z": True, "/e": True, "/l": False, "/m": False, "/tok": True,
+		"/absent": True, "/m/absent": True, "/u": Unknown, "/u/deeper": Unknown, "/mu/x": Unknown,
+	} {
+		for _, op := range []string{`"not_in":["hello"]`, `"not_equals":"hello"`} {
+			cond := fmt.Sprintf(`{"path":%q,%s}`, ptr, op)
+			if got := outcomeTri(Evaluate(where(t, cond), u).Outcome); got != want {
+				t.Errorf("%s = %s, want %s", cond, got, want)
+			}
+		}
+	}
+}
+
 func isProbe(v model.Value) bool {
 	_, ok := v.Secret()
 	return ok
@@ -364,6 +382,34 @@ func TestContextLimit(t *testing.T) {
 		if got := len(contextsOf(each, root)); got != MaxContexts+1 {
 			t.Errorf("contextsOf(%v) built %d contexts, want %d", each, got, MaxContexts+1)
 		}
+	}
+}
+
+// TestWildcardDepthLimit: a value deeper than ** reaches is not assessed with
+// rule_limit_exceeded, in each and in a predicate, never no match.
+func TestWildcardDepthLimit(t *testing.T) {
+	t.Parallel()
+	// unit nests the member c under n segments named d.
+	unit := func(n int) Unit {
+		v := val(fields("c", "x"))
+		for range n - 1 {
+			v = val(fields("d", v))
+		}
+		return Unit{Nodes: []model.Node{node("k", "id", "n", "d", v)}}
+	}
+	limit := []NotAssessed{{Path: "settings.json", Reason: "rule_limit_exceeded"}}
+	deepest := strings.Repeat("/d", model.MaxWildcardDepth) + "/c"
+	for _, tc := range []struct{ name, match, hit string }{
+		{"each", `{"subject":{"kind":"k","each":"/**/c"}}`, "n " + deepest + " c"},
+		{"predicate", `{"subject":{"kind":"k"},"where":{"path":"/**/c","equals":"x"}}`, "n"},
+		{"absent operator", `{"subject":{"kind":"k"},"where":{"none_of":[{"path":"/**/c","exists":false}]}}`, "n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := rule(t, tc.match)
+			check(t, Evaluate(r, unit(model.MaxWildcardDepth)), OutcomeMatch, []string{tc.hit}, nil)
+			check(t, Evaluate(r, unit(model.MaxWildcardDepth+1)), OutcomeNotAssessed, []string{}, limit)
+		})
 	}
 }
 
@@ -577,23 +623,19 @@ func mcpUnit(t *testing.T, data string) Unit {
 	return u
 }
 
-// skeleton returns testdata/skeleton/mcp.json with its secret template
-// replaced by the synthetic token.
-func skeleton(t *testing.T) string {
+// skeleton returns the .mcp.json of a shared skeleton fixture with its secret
+// template replaced by the synthetic token.
+func skeleton(t *testing.T, name string) string {
 	t.Helper()
-	data, err := os.ReadFile("testdata/skeleton/mcp.json")
+	data, err := os.ReadFile("../../../testdata/fixtures/skeleton/" + name + "/dot-mcp.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	const template = "{{secret:github_token:1}}"
-	if !strings.Contains(string(data), template) {
-		t.Fatal("the fixture has no secret template")
-	}
-	return strings.ReplaceAll(string(data), template, token())
+	return strings.ReplaceAll(string(data), "{{secret:github_token:1}}", token())
 }
 
 // TestSCN501OnSkeletonFixture evaluates the built-in rule SCN-501 on the
-// skeleton fixture, and on the same file when it does not parse.
+// skeleton fixture, and on its counterpart that does not parse.
 func TestSCN501OnSkeletonFixture(t *testing.T) {
 	t.Parallel()
 	all, err := new(Catalogue).Rules()
@@ -604,16 +646,21 @@ func TestSCN501OnSkeletonFixture(t *testing.T) {
 	if i < 0 {
 		t.Fatal("SCN-501 is not in the catalogue")
 	}
-	scn501, parsed := all[i], mcpUnit(t, skeleton(t))
-	if len(parsed.Nodes) != 2 {
-		t.Fatalf("fixture nodes = %d, want 2", len(parsed.Nodes))
+	scn501, parsed := all[i], mcpUnit(t, skeleton(t, "mcp-claude"))
+	// Nodes are in name order: docs, files (a reference), tracker (the token).
+	if len(parsed.Nodes) != 3 {
+		t.Fatalf("fixture nodes = %d, want 3", len(parsed.Nodes))
+	}
+	reference := parsed.Nodes[1]
+	if ref, err := model.Resolve(reference.Root(), "/env/LINEAR_API_KEY"); err != nil || len(ref.Hits) != 1 {
+		t.Fatal("the second fixture node has no reference to test")
 	}
 	unparsed := []NotAssessed{{Path: ".mcp.json", Reason: "input_unparsed"}}
 
 	t.Run("one match for the templated token", func(t *testing.T) {
 		t.Parallel()
 		res := Evaluate(scn501, parsed)
-		check(t, res, OutcomeMatch, []string{"github-literal /env/GITHUB_TOKEN GITHUB_TOKEN"}, nil)
+		check(t, res, OutcomeMatch, []string{"tracker /env/GITHUB_TOKEN GITHUB_TOKEN"}, nil)
 		if len(res.Hits) == 1 && !isProbe(res.Hits[0].Value) {
 			t.Error("the value of the hit is not a secret probe")
 		}
@@ -623,14 +670,13 @@ func TestSCN501OnSkeletonFixture(t *testing.T) {
 	})
 	t.Run("no match for the reference", func(t *testing.T) {
 		t.Parallel()
-		check(t, Evaluate(scn501, Unit{Nodes: parsed.Nodes[1:]}), OutcomeNoMatch, []string{}, nil)
+		check(t, Evaluate(scn501, Unit{Nodes: []model.Node{reference}}), OutcomeNoMatch, []string{}, nil)
 	})
 	t.Run("unparsed file is not assessed", func(t *testing.T) {
 		t.Parallel()
-		data := skeleton(t)
-		u := mcpUnit(t, data[:len(data)/2])
+		u := mcpUnit(t, skeleton(t, "mcp-claude-unparsable"))
 		if len(u.Unparsed) != 1 {
-			t.Fatal("the truncated fixture parsed")
+			t.Fatal("the unparsable fixture parsed")
 		}
 		res := Evaluate(scn501, u)
 		check(t, res, OutcomeNotAssessed, []string{}, unparsed)
@@ -641,7 +687,7 @@ func TestSCN501OnSkeletonFixture(t *testing.T) {
 	t.Run("unparsed file beside a match", func(t *testing.T) {
 		t.Parallel()
 		u := Unit{Nodes: parsed.Nodes, Unparsed: []UnparsedFile{{Path: ".mcp.json", Kinds: []string{"mcp_server"}}}}
-		check(t, Evaluate(scn501, u), OutcomeMatch, []string{"github-literal /env/GITHUB_TOKEN GITHUB_TOKEN"}, unparsed)
+		check(t, Evaluate(scn501, u), OutcomeMatch, []string{"tracker /env/GITHUB_TOKEN GITHUB_TOKEN"}, unparsed)
 	})
 	t.Run("unparsed file of another kind", func(t *testing.T) {
 		t.Parallel()

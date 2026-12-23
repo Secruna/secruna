@@ -113,7 +113,8 @@ func boolTest(f func(model.Value) bool) opTest {
 // operator holds when no value resolved. ok is false unless exactly one
 // operator is set, it is implemented and its operand is well formed. Every
 // test is total: a value of the wrong type is F and an Unknown value is U
-// (scan-engine §4.4, §4.5). config is the effective scan configuration
+// (scan-engine §4.4, §4.5). not_in holds on an absent value because it is
+// not_equals over a list; §4.4 states this for not_equals only. config is the effective scan configuration
 // that in_config reads; the zero Value is a configuration not provided.
 func operator(p *Condition, config model.Value) (test opTest, onAbsent, ok bool) {
 	set := 0
