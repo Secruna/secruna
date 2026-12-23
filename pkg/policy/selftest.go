@@ -36,11 +36,13 @@ const (
 
 // Reasons a test cannot be evaluated. The texts never carry a value of the document.
 var (
-	errShorthand = errors.New("the action does not have exactly one shorthand")
-	errAt        = errors.New("at is not a valid time")
-	errZone      = errors.New("the time zone of the document is not known")
-	errClassify  = errors.New("the classify entries cannot be applied")
-	errCompile   = errors.New("the policy cannot be compiled")
+	errShorthand   = errors.New("the action does not have exactly one shorthand")
+	errArguments   = errors.New("the arguments cannot be written as JSON")
+	errFingerprint = errors.New("the action has no canonical form for its fingerprint")
+	errAt          = errors.New("at is not a valid time")
+	errZone        = errors.New("the time zone of the document is not known")
+	errClassify    = errors.New("the classify entries cannot be applied")
+	errCompile     = errors.New("the policy cannot be compiled")
 )
 
 // TestOptions are what the embedded tests of a document run with besides the document.
@@ -84,7 +86,7 @@ func RunTests(under Source, opt TestOptions) []TestResult {
 		if zoneErr != nil {
 			msg = "cannot be evaluated: " + zoneErr.Error()
 		} else {
-			res.Record, msg = runTest(tc, under, opt, zone)
+			res.Record, msg = runTest(tc, twoPerson(d, i), under, opt, zone)
 		}
 
 		if len(found) > 0 {
@@ -102,9 +104,24 @@ func RunTests(under Source, opt TestOptions) []TestResult {
 	return results
 }
 
+// twoPerson is the two_person member that the then form of test i expects, or nil when the
+// expectation has none: the parsed document alone does not tell false from its absence.
+func twoPerson(d *Document, i int) *bool {
+	then := d.Tests[i].Expect.Then
+	if then == nil {
+		return nil
+	}
+
+	if _, _, set := d.Position("/tests/" + strconv.Itoa(i) + "/expect/ask/two_person"); !set && !then.Ask.TwoPerson {
+		return nil
+	}
+
+	return &then.Ask.TwoPerson
+}
+
 // runTest evaluates one test and returns the record and, for a failure, the message after the
-// test's name.
-func runTest(tc Test, under Source, opt TestOptions, zone *time.Location) (schema.Decision, string) {
+// test's name. two is the two_person member the test expects; nil is none.
+func runTest(tc Test, two *bool, under Source, opt TestOptions, zone *time.Location) (schema.Decision, string) {
 	if opt.Builtin != nil && opt.Builtin.Layer != LayerBuiltin {
 		return schema.Decision{}, "cannot be evaluated: the built-in document is not of the built-in layer"
 	}
@@ -146,7 +163,7 @@ func runTest(tc Test, under Source, opt TestOptions, zone *time.Location) (schem
 	}
 
 	if s.Action.Fingerprint, err = action.Fingerprint(*s.Action); err != nil {
-		return schema.Decision{}, "cannot be evaluated: " + errShorthand.Error()
+		return schema.Decision{}, "cannot be evaluated: " + errFingerprint.Error()
 	}
 
 	device, err := syntheticDevice()
@@ -166,7 +183,7 @@ func runTest(tc Test, under Source, opt TestOptions, zone *time.Location) (schem
 
 	rec, would := Evaluate(s, actual), Evaluate(s, all)
 
-	return rec, compare(tc.Expect, rec, would)
+	return rec, compare(tc.Expect, two, rec, would)
 }
 
 // allEnforced is the effective policy with every rule enforced: the policy mode, the mode of
@@ -202,8 +219,8 @@ func allEnforced(e *Effective) *Effective {
 // compare checks an expectation against the records of a test (A.8) and returns the failure
 // message, or "" when the test passes. Decision, route, rule and two_person are those of
 // would, the record with every rule enforced; enforced is that of rec, the record under the
-// document's real modes.
-func compare(x Expect, rec, would schema.Decision) string {
+// document's real modes. two is the two_person member of the then form; nil is not compared.
+func compare(x Expect, two *bool, rec, would schema.Decision) string {
 	var want, got []string
 
 	pass := true
@@ -225,8 +242,9 @@ func compare(x Expect, rec, would schema.Decision) string {
 		add(decision+" "+route, strings.TrimSpace(would.Decision+" "+would.Route))
 	}
 
-	if x.Then != nil && x.Then.Ask.TwoPerson {
-		add("two_person", map[bool]string{true: "two_person", false: "not two_person"}[would.Ask != nil && would.Ask.TwoPerson])
+	if two != nil {
+		word := map[bool]string{true: "two_person", false: "not two_person"}
+		add(word[*two], word[would.Ask != nil && would.Ask.TwoPerson])
 	}
 
 	if x.Rule != "" {
@@ -245,7 +263,7 @@ func compare(x Expect, rec, would schema.Decision) string {
 }
 
 // uncompared reports whether a then-form expectation sets a member that compare does not check:
-// such an expectation is never a pass. two_person: false cannot be told from its absence.
+// such an expectation is never a pass.
 func uncompared(t *Then) bool {
 	if t == nil {
 		return false
@@ -461,7 +479,7 @@ func synthetic(tc Test, e *Effective, zone *time.Location) (Subject, error) {
 
 		raw, err := json.Marshal(args)
 		if err != nil {
-			return Subject{}, errShorthand
+			return Subject{}, errArguments
 		}
 
 		a.Kind, a.NativeTool = "mcp_call", "mcp__"+server+"__"+tool
@@ -523,7 +541,8 @@ func found(value, where string) []schema.Secret {
 // shellAction classifies a command line with pkg/classify for the synthetic workspace and home
 // and the classify entries of the effective policy, and sets the shell member, the paths and
 // the hosts. It returns the argument words and the program word as written per segment, or
-// an error when they cannot be aligned with successfully classified segments. Path words
+// an error when they cannot be aligned with successfully classified segments. A segment has
+// the hosts of guard-classification §7.2 and those of its URL words. Path words
 // are normalised lexically; syntheticDevice's scope construction consults the filesystem.
 func shellAction(a *action.Action, cmd string, e *Effective) ([][]string, []string, error) {
 	table, err := classifyTable(e)
@@ -543,7 +562,7 @@ func shellAction(a *action.Action, cmd string, e *Effective) ([][]string, []stri
 
 	sh := &schema.ActionShell{Command: cmd, Dialect: c.Dialect, Class: string(c.Class), Tags: c.Tags, Programs: c.Programs, ParseError: c.ParseError}
 	a.Shell, a.PathsUnresolved = sh, c.ParseError != ""
-	args, written := segmentArgs(cmd, c.Segments)
+	args, written, hosts := segmentArgs(cmd, c.Segments, table, originOf(a.Repo.Remote))
 	if c.ParseError == "" && args == nil {
 		return nil, nil, errClassify
 	}
@@ -566,6 +585,10 @@ func shellAction(a *action.Action, cmd string, e *Effective) ([][]string, []stri
 		}
 
 		if args != nil {
+			for _, h := range hosts[i] {
+				seg.Hosts = append(seg.Hosts, schema.HostRef(h))
+			}
+
 			for _, w := range args[i] {
 				seg.Hosts = hostOf(seg.Hosts, w, "url")
 			}
@@ -619,26 +642,47 @@ func classifyTable(e *Effective) (*classify.Table, error) {
 	return table, nil
 }
 
-// segmentArgs returns the argument words and the program word as written of each classified
-// segment, taken from the same unwrapping, or nil when the unwrapped segments do not line up
-// with the classified ones.
-func segmentArgs(cmd string, segs []classify.SegmentResult) ([][]string, []string) {
-	effs, err := classify.Unwrap(cmd)
-	if err != nil {
-		return nil, nil
+// originOf is the git configuration of a synthetic repository: its identity is the remote
+// origin. Without an identity, and with one that is no plain word, there is no configuration.
+func originOf(repo string) classify.GitInfo {
+	if repo == "" || strings.ContainsAny(repo, "<>\"#;\\") || strings.ContainsFunc(repo, func(r rune) bool { return r <= ' ' }) {
+		return classify.GitInfo{}
 	}
 
-	var flat []classify.Effective
+	return classify.GitInfo{Config: "[remote \"origin\"]\n\turl = https://" + repo + "\n"}
+}
 
-	var walk func([]classify.Effective, int) bool
-	walk = func(list []classify.Effective, offset int) bool {
+// segmentArgs returns the argument words, the program word as written and the hosts of each
+// classified segment, taken from the same unwrapping, or nil when the unwrapped segments do not
+// line up with the classified ones. git describes the repository of the working directory.
+func segmentArgs(cmd string, segs []classify.SegmentResult, table *classify.Table, git classify.GitInfo) ([][]string, []string, [][]classify.HostRef) {
+	var (
+		flat  []classify.Effective
+		hosts [][]classify.HostRef
+		text  func(string, int) bool
+		walk  func([]classify.Effective, int, *[]classify.NetMatch) bool
+	)
+
+	text = func(cmd string, offset int) bool {
+		effs, err := classify.Unwrap(cmd)
+		if err != nil {
+			return false
+		}
+
+		nets, err := table.NetworkCommand(cmd, git)
+
+		return err == nil && walk(effs, offset, &nets)
+	}
+
+	// nets are the verdicts of the text being walked that are not yet used, in the same order.
+	walk = func(list []classify.Effective, offset int, nets *[]classify.NetMatch) bool {
 		for _, x := range list {
-			if len(flat) >= classify.MaxSegments || x.Depth+offset > classify.MaxDepth {
+			if len(*nets) == 0 || len(flat) >= classify.MaxSegments || x.Depth+offset > classify.MaxDepth {
 				return false
 			}
-			flat = append(flat, x)
+			flat, hosts, *nets = append(flat, x), append(hosts, (*nets)[0].Hosts), (*nets)[1:]
 			if len(x.Inner) > 0 {
-				if !walk(x.Inner, offset) {
+				if !walk(x.Inner, offset, nets) {
 					return false
 				}
 			} else if x.Form == classify.FormShellStdin {
@@ -647,8 +691,7 @@ func segmentArgs(cmd string, segs []classify.SegmentResult) ([][]string, []strin
 				for _, r := range x.Source.Redirs {
 					body = cmp.Or(r.Body, body)
 				}
-				inner, err := classify.Unwrap(body)
-				if err != nil || !walk(inner, x.Depth+offset+1) {
+				if !text(body, x.Depth+offset+1) {
 					return false
 				}
 			}
@@ -656,24 +699,25 @@ func segmentArgs(cmd string, segs []classify.SegmentResult) ([][]string, []strin
 		return true
 	}
 
-	if !walk(effs, 0) || len(flat) != len(segs) {
-		return nil, nil
+	if !text(cmd, 0) || len(flat) != len(segs) {
+		return nil, nil, nil
 	}
 
 	args, written := make([][]string, len(flat)), make([]string, len(flat))
 	for i, x := range flat {
 		if x.Program != segs[i].Program {
-			return nil, nil
+			return nil, nil, nil
 		}
 
 		args[i], written[i] = x.Args, x.Word
 	}
 
-	return args, written
+	return args, written, hosts
 }
 
 // hostOf adds the host of a URL word of a network scheme to hosts, with the default port of
-// its scheme when the URL has none (guard-classification §7, URL forms only).
+// its scheme when the URL has none (guard-classification §7, URL forms only). A host that
+// hosts has with the same scheme and port is not repeated.
 func hostOf(hosts []schema.HostRef, word, source string) []schema.HostRef {
 	u, err := url.Parse(word)
 	if err != nil || u.Host == "" {
@@ -693,7 +737,9 @@ func hostOf(hosts []schema.HostRef, word, source string) []schema.HostRef {
 		}
 	}
 
-	if slices.Contains(hosts, ref) {
+	if slices.ContainsFunc(hosts, func(h schema.HostRef) bool {
+		return h.Host == ref.Host && h.Scheme == ref.Scheme && h.Port == ref.Port
+	}) {
 		return hosts
 	}
 
