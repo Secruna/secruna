@@ -1,15 +1,53 @@
-# One rule id per expected finding in the fixture home, sorted. The same list for windows/ and darwin/:
+# One rule id per expected finding in the fixture home (common/ plus one of windows/ and
+# darwin/), sorted. The same list for both:
 # a native scan with --scope all must report exactly these on both operating systems
 # (internal/cli/windows_paths_test.go).
 SCN-104
+SCN-108
+SCN-108
+SCN-108
+SCN-108
+SCN-108
+SCN-108
+SCN-108
+SCN-108
 SCN-202
 SCN-301
+SCN-301
+SCN-401
+SCN-401
+SCN-401
 SCN-401
 SCN-502
 SCN-502
 SCN-504
 SCN-504
+SCN-504
+SCN-504
+SCN-504
+SCN-504
+SCN-504
+SCN-504
+SCN-504
+SCN-504
 SCN-701
 SCN-701
+SCN-701
+SCN-701
+SCN-701
+SCN-701
+SCN-701
+SCN-702
+SCN-702
+SCN-702
+SCN-702
+SCN-702
+SCN-702
+SCN-703
+SCN-703
+SCN-705
+SCN-705
+SCN-705
+SCN-705
 SCN-705
 SCN-705

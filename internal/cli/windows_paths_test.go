@@ -5,6 +5,7 @@ package cli_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -13,16 +14,26 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/platform/paths"
+	"github.com/secruna/secruna/internal/scan/discover"
 	"github.com/secruna/secruna/internal/scan/engine"
+	"github.com/secruna/secruna/pkg/schema"
 )
 
-// windowsPathsDir holds one fixture home per operating system: the user-scope
-// locations of Claude Code, Cursor, Codex, Claude Desktop and VS Code, laid out
-// as each operating system places them (testdata/fixtures/windows-paths/README.md).
+// windowsPathsDir holds the fixture homes: common/ has the user-scope files
+// that every operating system keeps at the same place below the home directory,
+// windows/, darwin/ and linux/ those of one operating system
+// (testdata/fixtures/windows-paths/README.md).
 const windowsPathsDir = "../../testdata/fixtures/windows-paths"
+
+// windowsPathsHome returns the two trees that make up the home of goos.
+func windowsPathsHome(goos string) []string {
+	return []string{filepath.Join(windowsPathsDir, "common"), filepath.Join(windowsPathsDir, goos)}
+}
 
 // TestWindowsPathsFixture runs the built binary natively with --scope all on
 // the fixture home of the operating system it runs on (%USERPROFILE% and
@@ -31,8 +42,9 @@ const windowsPathsDir = "../../testdata/fixtures/windows-paths"
 // for Windows and macOS, so that a Windows run reports the same rules as the
 // macOS fixture (FR-2.12, US-2.6). Linux has no Claude Desktop location and
 // reads expected-rule-ids-linux.txt. Every file of the fixture home must be the
-// location of at least one finding, so a Windows location that discovery does
-// not read fails the test.
+// location of at least one finding, or for the files no rule reports
+// (inventoryOnly) be listed in the inventory, so a Windows location that
+// discovery does not read fails the test.
 func TestWindowsPathsFixture(t *testing.T) {
 	bin := buildBinary(t)
 
@@ -54,8 +66,10 @@ func TestWindowsPathsFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	src := filepath.Join(windowsPathsDir, runtime.GOOS)
-	copyFixtureTree(t, src, home)
+	trees := windowsPathsHome(runtime.GOOS)
+	for _, src := range trees {
+		copyFixtureTree(t, src, home)
+	}
 
 	// Exactly these variables: no relocation variable of the runner reaches
 	// the scan (scan-engine §2.4).
@@ -73,7 +87,7 @@ func TestWindowsPathsFixture(t *testing.T) {
 	// (C:\Program Files, /Library) are not the fixture.
 	var (
 		gotIDs []string
-		paths  = map[string]bool{}
+		found  = map[string]bool{}
 	)
 
 	for _, f := range res.Findings {
@@ -82,19 +96,140 @@ func TestWindowsPathsFixture(t *testing.T) {
 		}
 
 		gotIDs = append(gotIDs, f.RuleID)
-		paths[f.Location.Path] = true
+		found[f.Location.Path] = true
 	}
 
 	slices.Sort(gotIDs)
 
-	if diff := cmp.Diff(readRuleIDs(t), gotIDs); diff != "" {
+	if diff := cmp.Diff(readRuleIDs(t, runtime.GOOS), gotIDs); diff != "" {
 		t.Errorf("rule ids of the %s fixture home (-expected-rule-ids.txt +got):\n%s", runtime.GOOS, diff)
 	}
 
-	for _, want := range fixtureLocations(t, src) {
-		if !paths[want] {
+	inventory := inventoryFiles(t, res)
+
+	for _, want := range fixtureLocations(t, trees...) {
+		switch {
+		case inventoryOnly(want) && !inventory[want]:
+			t.Errorf("%s is not in the inventory: discovery did not read this %s location", want, runtime.GOOS)
+		case !inventoryOnly(want) && !found[want]:
 			t.Errorf("no finding at %s: discovery did not read this %s location", want, runtime.GOOS)
 		}
+	}
+}
+
+// inventoryOnly reports whether the file at the logical path p yields no
+// finding: discovery reads it for the inventory, or no rule reports its values.
+func inventoryOnly(p string) bool {
+	return slices.Contains([]string{
+		"~/.claude/remote-settings.json",
+		"~/.codex/managed_config.toml",
+		"~/.codex/rules/default.rules",
+		"~/.copilot/permissions-config.json",
+		"~/.cursor/permissions.json",
+		"~/.cursor/sandbox.json",
+	}, p)
+}
+
+// inventoryFiles returns the configuration files of the inventory of res.
+func inventoryFiles(t *testing.T, res schema.Result) map[string]bool {
+	t.Helper()
+
+	var inventory struct {
+		Clients []struct {
+			ConfigFiles []string `json:"config_files"`
+		} `json:"clients"`
+	}
+	if err := json.Unmarshal(res.Inventory, &inventory); err != nil {
+		t.Fatalf("decode inventory: %v", err)
+	}
+
+	out := map[string]bool{}
+
+	for _, c := range inventory.Clients {
+		for _, f := range c.ConfigFiles {
+			out[f] = true
+		}
+	}
+
+	return out
+}
+
+// TestWindowsPathsFixtureCoversTable: every user-scope row of the discovery
+// table that Scan reads on Windows (scan-engine §2.2) finds a file in the
+// Windows fixture home, so a row added without a fixture fails here. It runs on
+// every operating system through the injected one, as TestCorpusWindows does,
+// and the scan of that home must give the rule ids of expected-rule-ids.txt.
+func TestWindowsPathsFixtureCoversTable(t *testing.T) {
+	drive := fstest.MapFS{}
+
+	for _, src := range windowsPathsHome("windows") {
+		tree := os.DirFS(src)
+
+		err := fs.WalkDir(tree, ".", func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+
+			data, err := fs.ReadFile(tree, p)
+			drive["C/Profiles/alice/"+filepath.ToSlash(undot(p))] = &fstest.MapFile{Data: data}
+
+			return err
+		})
+		if err != nil {
+			t.Fatalf("load %s: %v", src, err)
+		}
+	}
+
+	d := driveFS{drive}
+
+	r, err := paths.New(paths.Env{
+		OS: "windows", Home: windowsHome, LookupEnv: func(string) (string, bool) { return "", false }, Exists: d.isDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// PowerShell profiles are found but give neither a finding nor an inventory
+	// entry, so a native run cannot show that they were read (README, "Windows
+	// support").
+	silent := map[string]bool{
+		"Documents/PowerShell/Microsoft.PowerShell_profile.ps1":        true,
+		"Documents/PowerShell/Profile.ps1":                             true,
+		"Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1": true,
+	}
+	rows := 0
+
+	for _, row := range discover.Table() {
+		p := row.Path.For("windows")
+		if p == "" || row.NotRead != "" || row.Base == discover.BaseRepo || row.Base == discover.BaseSystem || silent[p] {
+			continue
+		}
+
+		rows++
+
+		res, err := discover.WalkUserFS(t.Context(), d, r, "windows", []discover.Row{row})
+		if err != nil {
+			t.Fatalf("%s/%s: %v", row.Base, p, err)
+		}
+
+		if len(res.Files) == 0 {
+			t.Errorf("no fixture for the Windows location %s/%s (%s)", row.Base, p, row.Client)
+		}
+	}
+
+	if rows == 0 {
+		t.Fatal("the discovery table has no user-scope Windows row")
+	}
+
+	var got []string
+	for _, f := range scanWindowsUser(t, drive, "windows", windowsHome).Findings {
+		got = append(got, f.RuleID)
+	}
+
+	slices.Sort(got)
+
+	if diff := cmp.Diff(readRuleIDs(t, "windows"), got); diff != "" {
+		t.Errorf("rule ids of the simulated Windows home (-expected-rule-ids.txt +got):\n%s", diff)
 	}
 }
 
@@ -104,13 +239,13 @@ func inFixtureHome(p string) bool {
 	return strings.HasPrefix(p, "~/") || strings.HasPrefix(p, "$APPDATA/")
 }
 
-// readRuleIDs reads expected-rule-ids.txt: one rule id per expected finding,
-// sorted; lines starting with # are comments.
-func readRuleIDs(t *testing.T) []string {
+// readRuleIDs reads the expected-rule-ids file of goos: one rule id per
+// expected finding, sorted; lines starting with # are comments.
+func readRuleIDs(t *testing.T, goos string) []string {
 	t.Helper()
 
 	name := "expected-rule-ids.txt"
-	if runtime.GOOS == "linux" {
+	if goos == "linux" {
 		name = "expected-rule-ids-linux.txt"
 	}
 
@@ -139,33 +274,37 @@ func readRuleIDs(t *testing.T) []string {
 	return ids
 }
 
-// fixtureLocations returns the logical path of every file of the fixture home
-// src as Scan renders it on this operating system.
-func fixtureLocations(t *testing.T, src string) []string {
+// fixtureLocations returns the logical path of every file of the fixture trees
+// as Scan renders it on this operating system.
+func fixtureLocations(t *testing.T, trees ...string) []string {
 	t.Helper()
 
 	var out []string
 
-	err := fs.WalkDir(os.DirFS(src), ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
+	for _, src := range trees {
+		before := len(out)
+
+		err := fs.WalkDir(os.DirFS(src), ".", func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+
+			p = filepath.ToSlash(undot(p))
+			if rest, ok := strings.CutPrefix(p, "AppData/Roaming/"); ok && runtime.GOOS == "windows" {
+				out = append(out, "$APPDATA/"+rest)
+			} else {
+				out = append(out, "~/"+p)
+			}
+
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", src, err)
 		}
 
-		p = filepath.ToSlash(undot(p))
-		if rest, ok := strings.CutPrefix(p, "AppData/Roaming/"); ok && runtime.GOOS == "windows" {
-			out = append(out, "$APPDATA/"+rest)
-		} else {
-			out = append(out, "~/"+p)
+		if len(out) == before {
+			t.Fatalf("fixture tree %s has no file", src)
 		}
-
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk %s: %v", src, err)
-	}
-
-	if len(out) == 0 {
-		t.Fatalf("fixture home %s has no file", src)
 	}
 
 	return out
@@ -195,9 +334,12 @@ func TestWindowsTier1Selection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The name prefixes of this package's Scan end-to-end, corpus, rule and pre-commit tests;
-	// every test function with one of them belongs to the tier-1 selection.
-	scanTier1Prefixes := []string{"TestScan", "TestCorpus", "TestRedactionCorpus", "TestRules", "TestPrecommit"}
+	// The name prefixes of this package's Scan end-to-end, corpus, output, rule and pre-commit
+	// tests; every test function with one of them belongs to the tier-1 selection.
+	scanTier1Prefixes := []string{
+		"TestScan", "TestCorpus", "TestRedactionCorpus", "TestRules", "TestPrecommit",
+		"TestCIOutput", "TestJUnit", "TestSkippedRules", "TestAssembleSystemPaths",
+	}
 	want := map[string]bool{"TestDeterministicCLITwoRoots": true, "TestDetectVersionsEndToEnd": true}
 	files, err := filepath.Glob("*_test.go")
 	if err != nil {

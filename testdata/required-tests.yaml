@@ -662,6 +662,9 @@ tests:
     test: TestWindowsPathsFixture
     requirements: [FR-2.12, NFR-0.3]
   - package: github.com/secruna/secruna/internal/cli
+    test: TestWindowsPathsFixtureCoversTable
+    requirements: [FR-2.12, NFR-0.3]
+  - package: github.com/secruna/secruna/internal/cli
     test: TestWindowsTier1Selection
     requirements: [NFR-0.3]
   - package: github.com/secruna/secruna/internal/cli
