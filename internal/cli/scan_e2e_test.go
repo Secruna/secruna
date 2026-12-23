@@ -569,7 +569,8 @@ func checkpointMarkdownProblems(md string) []string {
 		section, _, _ = strings.Cut(section, "\n##")
 		rows := 0
 		for _, line := range strings.Split(section, "\n") {
-			if strings.HasPrefix(line, "| ") {
+			// The separator is no record, however the renderer spaces it.
+			if strings.HasPrefix(line, "|") && strings.Trim(line, "|-: ") != "" {
 				rows++
 			}
 		}
@@ -600,6 +601,20 @@ func checkpointMarkdownProblems(md string) []string {
 	return problems
 }
 
+// withoutRecords returns md with the table below heading cut to its header
+// row and separator.
+func withoutRecords(t *testing.T, md, heading, separator string) string {
+	t.Helper()
+	before, section, found := strings.Cut(md, "### "+heading+"\n")
+	table := strings.Index(section, "\n| ")
+	if !found || table < 0 {
+		t.Fatalf("no table below %q", heading)
+	}
+	header, rest, _ := strings.Cut(section[table+1:], "\n")
+	_, after, _ := strings.Cut(rest, "\n\n")
+	return before + "### " + heading + "\n" + section[:table+1] + header + "\n" + separator + "\n\n" + after
+}
+
 func checkCheckpointMarkdown(t *testing.T, bin string) {
 	t.Helper()
 	fx := materialiseCorpus(t, "multi-client", t.TempDir())
@@ -627,6 +642,8 @@ func checkCheckpointMarkdown(t *testing.T, bin string) {
 		{"missing inventory", strings.ReplaceAll(got.stdout, "### MCP servers", "### removed")},
 		{"missing ASI", strings.ReplaceAll(got.stdout, "| ASI10 ", "| removed ")},
 		{"duplicate ASI", strings.ReplaceAll(got.stdout, "| ASI10 ", "| ASI09 ")},
+		{"table without records", withoutRecords(t, got.stdout, "MCP servers", "|---|---|")},
+		{"table without records, spaced separator", withoutRecords(t, got.stdout, "MCP servers", "| --- | --- |")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if len(checkpointMarkdownProblems(tc.broken)) == 0 {

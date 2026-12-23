@@ -959,7 +959,9 @@
               "anthropics/claude-code-action"
             ],
             "job": "review",
-            "secret_names": []
+            "secret_names": [
+              "ANTHROPIC_API_KEY"
+            ]
           }
         ],
         "name": "review",

@@ -1,0 +1,8 @@
+{
+  "servers": {
+    "insiders-profile-docs": {
+      "type": "http",
+      "url": "http://mcp.example.com/mcp"
+    }
+  }
+}

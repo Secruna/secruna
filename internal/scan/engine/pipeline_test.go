@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -439,7 +438,7 @@ func TestAccessProductionUnits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if diff := cmp.Diff(res, again, cmp.Exporter(func(reflect.Type) bool { return true })); diff != "" {
+	if diff := cmp.Diff(res, again, compareAll()); diff != "" {
 		t.Errorf("rule order changed scan (-first +reversed): %s", diff)
 	}
 }

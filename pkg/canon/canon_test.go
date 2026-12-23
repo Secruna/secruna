@@ -6,6 +6,7 @@ package canon
 import (
 	"bufio"
 	"bytes"
+	"encoding"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,8 +21,11 @@ import (
 
 const vectorFile = "../../testdata/conformance/canon/vectors.jsonl"
 
-// rfcVectors is the number of vectors in docs/examples/canon/vectors.jsonl,
-// which form the first lines of the conformance file.
+// sourceFile holds the vectors extracted from the RFC text.
+const sourceFile = "../../docs/examples/canon/vectors.jsonl"
+
+// rfcVectors is the number of vectors in sourceFile, which form the first lines of
+// vectorFile.
 const rfcVectors = 29
 
 type vector struct {
@@ -74,8 +78,9 @@ func vectorByID(tb testing.TB, id string) vector {
 func TestVectors(t *testing.T) {
 	t.Parallel()
 	vs := loadVectors(t)
-	if len(vs) < rfcVectors {
-		t.Fatalf("got %d vectors, want at least the %d RFC vectors", len(vs), rfcVectors)
+	const totalVectors = 42 // 29 RFC + 5 fingerprint + 8 launch_id vectors.
+	if len(vs) != totalVectors {
+		t.Fatalf("got %d vectors, want exactly %d", len(vs), totalVectors)
 	}
 	rfc := 0
 	for _, v := range vs[:rfcVectors] {
@@ -103,6 +108,26 @@ func TestVectors(t *testing.T) {
 		}
 	}
 	t.Logf("vectors: %d of %d passed (%d from RFC 8785, %d appended)", passed, len(vs), rfcVectors, len(vs)-rfcVectors)
+}
+
+// TestVectorSource checks the copied RFC lines including whitespace and line endings.
+func TestVectorSource(t *testing.T) {
+	t.Parallel()
+	source, err := os.ReadFile(sourceFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Count(source, []byte{'\n'}) != rfcVectors || !bytes.HasSuffix(source, []byte{'\n'}) {
+		t.Fatalf("design source must contain exactly %d newline-terminated lines", rfcVectors)
+	}
+	copied, err := os.ReadFile(vectorFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(copied, source) {
+		t.Fatal("first 29 conformance lines differ from the design source")
+	}
+	t.Log("first 29 conformance lines are byte-identical to the design source")
 }
 
 func checkTransformVector(t *testing.T, v vector) {
@@ -218,7 +243,7 @@ func TestTransformRejects(t *testing.T) {
 	cases := map[string]string{
 		"duplicate member":            `{"a":1,"a":2}`,
 		"duplicate member nested":     `{"x":[{"b":true,"b":true}]}`,
-		"duplicate member by escape":  `{"a":1,"a":2}`,
+		"duplicate member by escape":  `{"a":1,"\u0061":2}`,
 		"invalid UTF-8 in string":     "\"\xff\"",
 		"invalid UTF-8 in name":       "{\"\xc3\":1}",
 		"truncated UTF-8":             "\"\xe2\x82\"",
@@ -270,10 +295,10 @@ func TestTransformAccepts(t *testing.T) {
 		"scalar string":           {`"a\/b"`, `"a/b"`},
 		"empty containers":        {`{ "b" : [ ] , "a" : { } }`, `{"a":{},"b":[]}`},
 		"nested sort":             {`{"z":{"y":1,"x":2},"a":[{"d":0,"c":-0}]}`, `{"a":[{"c":0,"d":0}],"z":{"x":2,"y":1}}`},
-		"escapes":                 {`"\b\f\n\r\t\u001f\u007f "`, "\"\\b\\f\\n\\r\\t\\u001f\x7f \""},
-		"surrogate pair":          {`"😀"`, "\"\U0001F600\""},
+		"escapes":                 {"\"\\b\\f\\n\\r\\t\\u001f\\u007f\u2028\"", "\"\\b\\f\\n\\r\\t\\u001f\x7f\u2028\""},
+		"surrogate pair":          {`"\ud83d\ude00"`, "\"\U0001F600\""},
 		"numbers":                 {`[1E2,-0.0,1e-7,100e-2,123456789012345678901234]`, `[100,0,1e-7,1,1.2345678901234569e+23]`},
-		"utf16 order non-BMP":     {"{\"\U0001F600\":1,\"דּ\":2}", "{\"\U0001F600\":1,\"דּ\":2}"},
+		"utf16 order non-BMP":     {"{\"\U0001F600\":1,\"\ufb33\":2}", "{\"\U0001F600\":1,\"\ufb33\":2}"},
 		"utf16 order shorter 1st": {`{"ab":1,"a":2}`, `{"a":2,"ab":1}`},
 		"max depth":               {strings.Repeat("[", maxDepth) + strings.Repeat("]", maxDepth), strings.Repeat("[", maxDepth) + strings.Repeat("]", maxDepth)},
 	}
@@ -305,8 +330,8 @@ func TestMarshal(t *testing.T) {
 	}{
 		"map":                    {map[string]any{"b": 1, "a": []any{"x", true, nil}}, `{"a":["x",true,null],"b":1}`},
 		"struct":                 {tagged{B: "<&>", A: []any{1.5}}, `{"a":[1.5],"b":"<&>"}`},
-		"line separator":         {" ", "\" \""},
-		"replacement character":  {"�", "\"�\""},
+		"line separator":         {"\u2028", "\"\u2028\""},
+		"replacement character":  {"\ufffd", "\"\ufffd\""},
 		"largest exact integer":  {int64(1 << 53), `9007199254740992`},
 		"exact float above 2^53": {float64(1 << 60), `1152921504606847000`},
 		"negative zero":          {math.Copysign(0, -1), `0`},
@@ -358,6 +383,50 @@ type textAndJSON struct{ textValue }
 
 func (textAndJSON) MarshalJSON() ([]byte, error) { return []byte(`"json"`), nil }
 
+// Two embedded marshalers at the same depth promote no method, so that encoding/json
+// flattens their exported fields instead of calling MarshalText or MarshalJSON.
+// The types are exported because reflection cannot call methods on unexported embedded ones.
+type EmbeddedTextA struct{ A string }
+
+func (EmbeddedTextA) MarshalText() ([]byte, error) { return []byte("ok"), nil }
+
+type EmbeddedTextB struct{ B string }
+
+func (EmbeddedTextB) MarshalText() ([]byte, error) { return []byte("ok"), nil }
+
+type EmbeddedJSONA struct{ A string }
+
+func (EmbeddedJSONA) MarshalJSON() ([]byte, error) { return []byte("1"), nil }
+
+type EmbeddedJSONB struct{ B string }
+
+func (EmbeddedJSONB) MarshalJSON() ([]byte, error) { return []byte("1"), nil }
+
+type flattenedText struct {
+	EmbeddedTextA
+	*EmbeddedTextB
+}
+
+type flattenedJSON struct {
+	EmbeddedJSONA
+	EmbeddedJSONB
+}
+
+type EmbeddedText struct{ text string }
+
+func (v EmbeddedText) MarshalText() ([]byte, error) { return []byte(v.text), nil }
+
+// namedEmbedded has a tag name on one embedded marshaler, which is then not flattened.
+type namedEmbedded struct {
+	EmbeddedTextA
+	EmbeddedText `json:"b"`
+}
+
+type Chain struct {
+	*Chain `json:"next"`
+	S      string
+}
+
 type textString string
 
 func (textString) MarshalText() ([]byte, error) { return []byte("marker\xff"), nil }
@@ -367,18 +436,23 @@ func TestMarshalTextUTF8(t *testing.T) {
 	t.Parallel()
 	bad := textValue{"marker\xff"}
 	for name, in := range map[string]any{
-		"value":            bad,
-		"pointer":          &textPointer{"marker\xff"},
-		"map value":        map[string]any{"v": bad},
-		"map key":          map[textValue]int{bad: 1},
-		"pointer map key":  map[*textPointer]int{{"marker\xff"}: 1},
-		"dual map key":     map[textAndJSON]int{{bad}: 1},
-		"slice":            []textValue{bad},
-		"array":            [1]textValue{bad},
-		"string value":     textString("valid"),
-		"struct":           struct{ V textValue }{bad},
-		"pointer field":    &struct{ V textPointer }{textPointer{"marker\xff"}},
-		"pointer in slice": []textPointer{{"marker\xff"}},
+		"value":                  bad,
+		"pointer":                &textPointer{"marker\xff"},
+		"map value":              map[string]any{"v": bad},
+		"map key":                map[textValue]int{bad: 1},
+		"pointer map key":        map[*textPointer]int{{"marker\xff"}: 1},
+		"dual map key":           map[textAndJSON]int{{bad}: 1},
+		"interface map key":      map[encoding.TextMarshaler]int{textAndJSON{bad}: 1},
+		"flattened text":         flattenedText{EmbeddedTextA{"marker\xff"}, nil},
+		"flattened text pointer": flattenedText{EmbeddedTextA{}, &EmbeddedTextB{"marker\xff"}},
+		"flattened JSON":         flattenedJSON{EmbeddedJSONA{}, EmbeddedJSONB{"marker\xff"}},
+		"named embedded":         namedEmbedded{EmbeddedTextA{}, EmbeddedText{"marker\xff"}},
+		"slice":                  []textValue{bad},
+		"array":                  [1]textValue{bad},
+		"string value":           textString("valid"),
+		"struct":                 struct{ V textValue }{bad},
+		"pointer field":          &struct{ V textPointer }{textPointer{"marker\xff"}},
+		"pointer in slice":       []textPointer{{"marker\xff"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -399,11 +473,16 @@ func TestMarshalTextValid(t *testing.T) {
 		in   any
 		want string
 	}{
-		"value":                   {textValue{"é�\n<&>"}, `"é�\n<&>"`},
+		"value":                   {textValue{"\u00e9\ufffd\n<&>"}, "\"\u00e9\ufffd\\n<&>\""},
 		"pointer":                 {&textPointer{"ok"}, `"ok"`},
-		"map key":                 {map[textValue]int{{"é�"}: 1}, `{"é�":1}`},
+		"map key":                 {map[textValue]int{{"\u00e9\ufffd"}: 1}, "{\"\u00e9\ufffd\":1}"},
 		"string key ignores text": {map[textString]int{"key": 1}, `{"key":1}`},
 		"JSON takes precedence":   {textAndJSON{textValue{"marker\xff"}}, `"json"`},
+		"interface map key":       {map[encoding.TextMarshaler]int{textAndJSON{textValue{"k"}}: 1}, `{"k":1}`},
+		"flattened text":          {flattenedText{EmbeddedTextA{"a"}, &EmbeddedTextB{"b"}}, `{"A":"a","B":"b"}`},
+		"flattened nil pointer":   {flattenedText{EmbeddedTextA{"a"}, nil}, `{"A":"a"}`},
+		"flattened JSON":          {flattenedJSON{EmbeddedJSONA{"a"}, EmbeddedJSONB{"b"}}, `{"A":"a","B":"b"}`},
+		"named embedded":          {namedEmbedded{EmbeddedTextA{"a"}, EmbeddedText{"b"}}, `{"A":"a","b":"b"}`},
 		"nil pointer":             {(*textPointer)(nil), `null`},
 		"nil map key":             {map[*textPointer]int{nil: 1}, `{"":1}`},
 		"unaddressable field":     {struct{ V textPointer }{textPointer{"marker\xff"}}, `{"V":{}}`},
@@ -416,6 +495,27 @@ func TestMarshalTextValid(t *testing.T) {
 				t.Fatalf("Marshal = %q, %v; want %q", got, err, c.want)
 			}
 		})
+	}
+}
+
+// TestMarshalEmbeddedChain checks that a long chain of embedded pointers is walked once;
+// walking each link twice would not finish.
+func TestMarshalEmbeddedChain(t *testing.T) {
+	t.Parallel()
+	const links = 100
+	c := &Chain{S: "\xff"}
+	for range links {
+		c = &Chain{Chain: c}
+	}
+	if out, err := Marshal(c); !errors.Is(err, ErrInvalid) || out != nil {
+		t.Fatalf("Marshal = %q, %v; want no bytes and ErrInvalid", out, err)
+	}
+	c = &Chain{}
+	for range links {
+		c = &Chain{Chain: c}
+	}
+	if _, err := Marshal(c); err != nil {
+		t.Fatalf("Marshal: %v", err)
 	}
 }
 
@@ -435,6 +535,36 @@ func TestErrorsDoNotEchoInput(t *testing.T) {
 		if strings.Contains(err.Error(), "marker") {
 			t.Fatalf("error %q echoes the input", err)
 		}
+	}
+}
+
+type failingJSON string
+
+func (v failingJSON) MarshalJSON() ([]byte, error) { return nil, errors.New(string(v)) }
+
+type failingText struct{ text string }
+
+func (v failingText) MarshalText() ([]byte, error) { return nil, errors.New(v.text) }
+
+func TestMarshalErrorsDoNotEchoInput(t *testing.T) {
+	t.Parallel()
+	for name, in := range map[string]any{
+		"JSON marshaler": failingJSON("zq-marker-value"),
+		"text marshaler": failingText{"zq-marker-value"},
+		"text map key":   map[failingText]int{{"zq-marker-value"}: 1},
+		"raw message":    json.RawMessage(`zq-marker-value`),
+		"number":         json.Number("zq-marker-value"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			out, err := Marshal(in)
+			if out != nil || !errors.Is(err, ErrInvalid) {
+				t.Fatal("want no bytes and ErrInvalid")
+			}
+			if strings.Contains(err.Error(), "marker") || strings.Contains(err.Error(), "'z'") {
+				t.Fatal("Marshal error echoes input content")
+			}
+		})
 	}
 }
 

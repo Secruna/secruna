@@ -23,7 +23,13 @@ type PathMap struct {
 	Home   string     // home directory; "" when unknown
 	Units  []UnitRoot // roots of the repository units
 	Vars   []VarRoot  // relocated configuration roots (scan-engine §2.4)
-	System []string   // fixed absolute system paths of scan-engine §2.2, shown as they are
+	System []string   // fixed absolute system paths of scan-engine §2.2, shown as they are; a trailing "/" lists a directory
+	// KeepProject keeps the text of project files as committed: it is the
+	// same on every machine, while a replaced root would depend on the home
+	// directory of the run (scan-engine §5.7). Paths, and the text of user,
+	// local and managed files, are still made logical. The final check for a
+	// host root anywhere in the result does not apply then.
+	KeepProject bool
 }
 
 // UnitRoot is the root directory of a repository unit.
@@ -100,8 +106,10 @@ func (m PathMap) Logical(p string) (string, error) {
 		}
 	}
 
-	if slices.Contains(m.System, clean) {
-		return clean, nil
+	for _, s := range m.System {
+		if dir, ok := strings.CutSuffix(s, "/"); clean == s || ok && (clean == dir || strings.HasPrefix(clean, s)) {
+			return clean, nil
+		}
 	}
 
 	return "", fmt.Errorf("%w: absolute path outside every unit and known root", ErrInvalid)
@@ -117,6 +125,29 @@ func (m PathMap) scrub(s string) string {
 	}
 
 	return s
+}
+
+// escapePointer writes s as one JSON pointer segment.
+func escapePointer(s string) string { return strings.NewReplacer("~", "~0", "/", "~1").Replace(s) }
+
+// unescapePointer returns the member name of a JSON pointer segment.
+func unescapePointer(s string) string { return strings.NewReplacer("~1", "/", "~0", "~").Replace(s) }
+
+// scrubKey is scrub for the key of a location: in a JSON pointer a root is
+// replaced inside one segment, where "/" is written "~1".
+func (m PathMap) scrubKey(key string) string {
+	if !strings.HasPrefix(key, "/") {
+		return m.scrub(key)
+	}
+	segs := strings.Split(key, "/")
+	for i, seg := range segs {
+		name := unescapePointer(seg)
+		if s := m.scrub(name); s != name {
+			segs[i] = escapePointer(s)
+		}
+	}
+
+	return strings.Join(segs, "/")
 }
 
 // replaceRoot changes only complete root occurrences. Prefix collisions stay
@@ -144,13 +175,13 @@ func replaceRoot(s, abs, logical string) string {
 	return out.String()
 }
 
-// leaks checks decoded JSON strings (including object keys), so JSON escaping
-// cannot hide a host root. Invalid JSON also fails closed.
+// leaks checks decoded JSON strings (including object keys), so neither JSON
+// nor JSON pointer escaping can hide a host root. Invalid JSON also fails closed.
 func (m PathMap) leaks(data []byte) bool {
 	leaked := false
 	_, err := rewriteJSONStrings(data, func(s string) string {
 		for _, r := range m.roots() {
-			leaked = leaked || strings.Contains(s, r.abs)
+			leaked = leaked || strings.Contains(s, r.abs) || strings.Contains(s, escapePointer(r.abs))
 			if len(r.abs) > 2 && r.abs[1] == ':' {
 				leaked = leaked || strings.Contains(s, strings.ReplaceAll(r.abs, "/", `\`))
 			}

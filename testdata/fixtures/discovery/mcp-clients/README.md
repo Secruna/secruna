@@ -6,10 +6,10 @@ row of the §8.1 mapping table; each holds the client files with flat names and 
 
 | Directory | Files (logical path, scope) |
 |---|---|
-| `claude-code/` | `.mcp.json` (project), `~/.claude.json` (`mcpServers`: user; `projects.*.mcpServers`: local), `/etc/claude-code/managed-mcp.json` (managed) |
+| `claude-code/` | `.mcp.json` (project), `~/.claude.json` (`mcpServers`: user; `projects.*.mcpServers`: local), `/etc/claude-code/managed-mcp.json` (managed), plugin `~/.claude/plugins/acme-tools/.mcp.json` (user) |
 | `cursor/` | `.cursor/mcp.json` (project), `~/.cursor/mcp.json` (user) |
 | `codex/` | `~/.codex/config.toml` (user, with a plugin server), `.codex/config.toml` (project), `/etc/codex/config.toml` (managed) |
-| `copilot/` | `~/.copilot/mcp-config.json` (user), `.github/mcp.json` (project) |
+| `copilot/` | `~/.copilot/mcp-config.json` (user), `.github/mcp.json` (project), `.mcp.json` (project; same server as Claude Code's `files`, so one `launch_id`) |
 | `vscode/` | `.vscode/mcp.json` (project), `~/.config/Code/User/mcp.json` (user) |
 | `claude-desktop/` | `~/Library/Application Support/Claude/claude_desktop_config.json` (user) |
 

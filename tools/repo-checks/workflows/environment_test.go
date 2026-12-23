@@ -4,7 +4,10 @@
 package workflows_test
 
 import (
+	"fmt"
+	"maps"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +18,12 @@ import (
 const (
 	releaseTrigger = "  push:\n    tags: [\"v*\"]\n"
 	hostedRunner   = "    runs-on: ubuntu-24.04\n"
+	// A reusable workflow of another repository may name the environment
+	// release, which resolves in the caller's repository.
+	remoteCall = "  call:\n    uses: actions/checkout/.github/workflows/deploy.yml@" + sha + " # v7.0.1\n"
+	localCall  = "  call:\n    uses: ./.github/workflows/platforms.yml\n"
+	// The one remote call that is accepted outside release.yml, in the rehearsal only (rule W16).
+	rehearsalCall = "  call:\n    uses: Secruna/secruna/.github/workflows/build-sign.yml@" + sha + " # signer\n"
 )
 
 // Rule W12: the environment release may be named
@@ -31,6 +40,9 @@ func TestEnvironmentRuleAcceptsTheTagWorkflow(t *testing.T) {
 		"tag push and workflow_dispatch":     {"release.yml", strings.Replace(dispatchRelease(t), hostedRunner, hostedRunner+"    environment: release\n", 1)},
 		"tags as a block list":               {"release.yml", strings.Replace(withEnvironment, releaseTrigger, "  push:\n    tags:\n      - \"v*\" # releases\n", 1)},
 		"another environment in ci.yml":      {"ci.yml", strings.Replace(goodWorkflow, hostedRunner, hostedRunner+"    environment: names\n", 1)},
+		"local reusable workflow in ci.yml":  {"ci.yml", strings.Replace(goodWorkflow, "  test:\n", localCall+"  test:\n", 1)},
+		"key-like text in a run: block": {"ci.yml", strings.Replace(goodWorkflow, "      - run: make check # gates\n",
+			"      - run: |\n          printf '\"a\\n\": %s\\n' b\n          ? environment\n", 1)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -56,6 +68,16 @@ func TestEnvironmentRuleReportsEachDefect(t *testing.T) {
 		"mapping form":                       {"ci.yml", goodWorkflow, hostedRunner, hostedRunner + "    environment:\n      name: release\n"},
 		"flow mapping":                       {"ci.yml", goodWorkflow, hostedRunner, hostedRunner + "    environment: { name: release }\n"},
 		"name from an expression":            {"ci.yml", goodWorkflow, hostedRunner, hostedRunner + "    environment: ${{ vars.TARGET }}\n"},
+		"double-quoted key with an escape":   {"ci.yml", goodWorkflow, hostedRunner, hostedRunner + "    \"environm\\u0065nt\": release\n"},
+		"explicit key":                       {"ci.yml", goodWorkflow, hostedRunner, hostedRunner + "    ? environment\n    : release\n"},
+		"explicit key in a sequence":         {"ci.yml", goodWorkflow, hostedRunner, hostedRunner + "    - ? environment\n"},
+		"remote reusable workflow":           {"ci.yml", goodWorkflow, "  test:\n", remoteCall + "  test:\n"},
+		"remote call, quoted key":            {"ci.yml", goodWorkflow, "  test:\n", strings.Replace(remoteCall, "uses:", "\"uses\":", 1) + "  test:\n"},
+		"remote call, space before colon":    {"ci.yml", goodWorkflow, "  test:\n", strings.Replace(remoteCall, "uses:", "uses :", 1) + "  test:\n"},
+		"remote call, deeper indentation":    {"ci.yml", goodWorkflow, "  test:\n", strings.Replace(remoteCall, "    uses:", "      uses:", 1) + "  test:\n"},
+		"rehearsal signer in ci.yml":         {"ci.yml", goodWorkflow, "  test:\n", rehearsalCall + "  test:\n"},
+		"other remote call in the rehearsal": {workflows.RehearsalFile, goodWorkflow, "  test:\n", remoteCall + "  test:\n"},
+		"rehearsal signer not at a commit":   {workflows.RehearsalFile, goodWorkflow, "  test:\n", strings.Replace(rehearsalCall, "@"+sha, "@main", 1) + "  test:\n"},
 		"release.yml on pull_request":        {"release.yml", goodRelease, releaseTrigger, releaseTrigger + "  pull_request:\n"},
 		"release.yml on pull_request_target": {"release.yml", goodRelease, releaseTrigger, releaseTrigger + "  pull_request_target:\n"},
 		"release.yml on workflow_run":        {"release.yml", goodRelease, releaseTrigger, releaseTrigger + "  workflow_run:\n    workflows: [ci]\n"},
@@ -123,54 +145,78 @@ func releaseSecrets() []string {
 	return []string{"MACOS_SIGN_P12", "MACOS_SIGN_PASSWORD", "MACOS_NOTARY_ISSUER_ID", "MACOS_NOTARY_KEY_ID", "MACOS_NOTARY_KEY", "HOMEBREW_TAP_TOKEN"}
 }
 
-// uncheckedSecrets returns the release secrets that the first run: step of
-// the job release does not refuse when they are empty: the step must take
-// each from the secrets context, test each for emptiness and exit non-zero,
-// before the checkout.
-func uncheckedSecrets(workflow string) []string {
-	_, job, _ := strings.Cut(workflow, "\n  release:\n")
-	job, _, _ = strings.Cut(job, "\n  npm-publish:\n")
-	step, _, found := strings.Cut(job, "actions/checkout@")
-
-	if !found || !strings.Contains(step, `if [ -z "$(printenv "$name")" ]; then`) || !strings.Contains(step, `exit "$missing"`) {
-		return releaseSecrets()
-	}
-
-	var unchecked []string
-
-	for _, name := range releaseSecrets() {
-		_, loop, _ := strings.Cut(step, "for name in ")
-		loop, _, _ = strings.Cut(loop, "; do")
-
-		if !strings.Contains(step, name+": ${{ secrets."+name+" }}\n") || !slices.Contains(strings.Fields(loop), name) {
-			unchecked = append(unchecked, name)
-		}
-	}
-
-	return unchecked
-}
-
-// The job release refuses to start without the
-// notarisation secrets or the tap token. The step is read, not run; taking
-// one name out of it is detected.
+// The job release of the signing workflow refuses to start without the
+// notarisation secrets or the tap token. Its step runs in every public release (its
+// condition is exactly the public-mode one), before the checkout, takes each
+// secret from the secrets context, and its script, run here as the runner
+// runs it (bash -e), succeeds with every secret set and exits non-zero naming
+// the secret when any one is empty or absent.
 func TestReleaseJobRefusesToStartWithoutItsSecrets(t *testing.T) {
 	t.Parallel()
 
-	release := readRepositoryFile(t, signingTree+"/"+signingFile)
-	if got := uncheckedSecrets(release); len(got) != 0 {
-		t.Fatalf("the job release of release.yml starts without checking %q", got)
+	const refusal = "Refuse a release without the notarisation secrets or the tap token"
+
+	script, at, checkout := "", -1, -1
+
+	for i, step := range releaseModeWorkflow(t).Jobs["release"].Steps {
+		if step.Name == refusal {
+			script, at = step.Run, i
+
+			if step.If != publicCondition {
+				t.Errorf("%s: if = %q, want %q", refusal, step.If, publicCondition)
+			}
+
+			for _, name := range releaseSecrets() {
+				if got, want := step.Env[name], "${{ secrets."+name+" }}"; got != want {
+					t.Errorf("%s: env %s = %q, want %q", refusal, name, got, want)
+				}
+			}
+		}
+
+		if strings.HasPrefix(step.Uses, "actions/checkout@") && checkout < 0 {
+			checkout = i
+		}
+	}
+
+	if script == "" || checkout < 0 || at > checkout {
+		t.Fatalf("the job release has no step %q before its checkout (step %d, checkout %d)", refusal, at, checkout)
+	}
+
+	all := make(map[string]string)
+	for i, name := range releaseSecrets() {
+		all[name] = fmt.Sprintf("{{secret:fixture:%d}}", i+1)
+	}
+
+	if out, err := runSecretsStep(t, script, all); err != nil {
+		t.Fatalf("every secret set: err = %v, output %s", err, out)
 	}
 
 	for _, name := range releaseSecrets() {
-		broken := strings.Replace(release, " "+name+" ", " ", 1)
-		if name == "HOMEBREW_TAP_TOKEN" {
-			broken = strings.Replace(release, " "+name+"; do", "; do", 1)
-		}
+		empty, absent := maps.Clone(all), maps.Clone(all)
+		empty[name] = ""
+		delete(absent, name)
 
-		if got := uncheckedSecrets(broken); !slices.Equal(got, []string{name}) {
-			t.Errorf("without %s in the loop: unchecked = %q, want [%q]", name, got, name)
+		for state, env := range map[string]map[string]string{"empty": empty, "absent": absent} {
+			if out, err := runSecretsStep(t, script, env); err == nil || !strings.Contains(out, "the secret "+name+" ") {
+				t.Errorf("%s %s: err = %v, output %q; want a refusal that names it", name, state, err, out)
+			}
 		}
 	}
+}
+
+func runSecretsStep(t *testing.T, script string, env map[string]string) (string, error) {
+	t.Helper()
+
+	cmd := exec.CommandContext(t.Context(), "bash", "-ec", script)
+	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+
+	for _, name := range slices.Sorted(maps.Keys(env)) {
+		cmd.Env = append(cmd.Env, name+"="+env[name])
+	}
+
+	out, err := cmd.CombinedOutput()
+
+	return string(out), err
 }
 
 func readRepositoryFile(t *testing.T, rel string) string {

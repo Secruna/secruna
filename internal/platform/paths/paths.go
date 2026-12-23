@@ -34,7 +34,9 @@ const msgEnvRootMissing = "the variable does not name an existing directory; the
 // Root is one resolved configuration root, as recorded in
 // inventory.config_roots: the directory, the variable that relocated it ("" for
 // the default) and whether it is the active one. Only $CURSOR_CLI can have
-// more than one root, of which the first is active.
+// more than one root: every existing candidate, the first one active. When no
+// Cursor candidate exists, ~/.cursor is listed with Active false, so that
+// discovery still knows where to look.
 type Root struct {
 	Name   RootName
 	Dir    string
@@ -96,10 +98,15 @@ func New(env Env) (*Resolver, error) {
 	if !r.isAbs(env.Home) {
 		return nil, errors.New("paths: the home directory is not an absolute path")
 	}
-	r.home = trimSep(env.Home)
-	b := builder{r: r, env: env, seen: map[string]bool{}}
+	home, homeIsRoot := r.cleanHome(env.Home)
+	r.home = home
+	b := builder{r: r, env: env, seen: map[string]bool{}, vars: map[string]envValue{}, dirs: map[string]bool{}}
 	b.resolve()
-	r.prefixes = append(r.prefixes, prefix{name: "~", dir: r.home})
+	// A home that is a filesystem root ("/" in many containers) is not the "~"
+	// prefix, so that system files keep their fixed absolute paths.
+	if !homeIsRoot {
+		r.prefixes = append(r.prefixes, prefix{name: "~", dir: r.home})
+	}
 	return r, nil
 }
 
@@ -189,11 +196,51 @@ func (r *Resolver) join(base string, elems ...string) string {
 
 func trimSep(p string) string { return strings.TrimRight(p, `/\`) }
 
-// builder carries the state of one resolution.
+// cleanHome drops trailing separators from an absolute home directory but
+// keeps a filesystem root ("/", "C:\") a root, and reports whether it is one.
+func (r *Resolver) cleanHome(home string) (string, bool) {
+	t := trimSep(home)
+	switch {
+	case t == "":
+		return home[:1], true
+	case r.windows && len(t) == 2 && t[1] == ':':
+		return t + `\`, true
+	}
+	return t, false
+}
+
+// builder carries the state of one resolution. vars and dirs memoise the
+// injected functions, so that one resolution reads each variable and tests
+// each directory once and sees one snapshot of the environment.
 type builder struct {
 	r    *Resolver
 	env  Env
 	seen map[string]bool // variables already diagnosed or recorded as prefix
+	vars map[string]envValue
+	dirs map[string]bool
+}
+
+type envValue struct {
+	value string
+	set   bool
+}
+
+func (b *builder) lookup(name string) (string, bool) {
+	if v, ok := b.vars[name]; ok {
+		return v.value, v.set
+	}
+	v, ok := b.env.LookupEnv(name)
+	b.vars[name] = envValue{value: v, set: ok}
+	return v, ok
+}
+
+func (b *builder) exists(path string) bool {
+	if e, ok := b.dirs[path]; ok {
+		return e
+	}
+	e := b.env.Exists(path)
+	b.dirs[path] = e
+	return e
 }
 
 func (b *builder) resolve() {
@@ -217,11 +264,11 @@ func (b *builder) resolve() {
 // variable returns the value of name when it is set, absolute and an existing
 // directory. A value that is set but unusable raises env_root_missing once.
 func (b *builder) variable(name string) (string, bool) {
-	v, ok := b.env.LookupEnv(name)
+	v, ok := b.lookup(name)
 	if !ok || v == "" {
 		return "", false
 	}
-	if !b.r.isAbs(v) || !b.env.Exists(v) {
+	if !b.r.isAbs(v) || !b.exists(v) {
 		if !b.seen[name] {
 			b.seen[name] = true
 			b.r.diags = append(b.r.diags, Diagnostic{
@@ -256,7 +303,7 @@ func (b *builder) simple(name RootName, envVar, sub, def string) {
 
 // cursor tries CURSOR_CONFIG_DIR, $XDG_CONFIG_HOME/cursor (not on Windows) and
 // ~/.cursor; every existing candidate is kept and the first is active. When
-// none exists, ~/.cursor is the active default.
+// none exists, ~/.cursor is kept as the place to look, but not active.
 func (b *builder) cursor() {
 	r := b.r
 	n := len(r.roots)
@@ -265,14 +312,17 @@ func (b *builder) cursor() {
 	}
 	if !r.windows {
 		if v, ok := b.variable("XDG_CONFIG_HOME"); ok {
-			if d := r.join(v, "cursor"); b.env.Exists(d) {
+			if d := r.join(v, "cursor"); b.exists(d) {
 				b.add(RootCursorCLI, d, "XDG_CONFIG_HOME", len(r.roots) == n)
 			}
 		}
 	}
 	def := r.join(r.home, ".cursor")
-	if len(r.roots) == n || b.env.Exists(def) {
+	switch {
+	case b.exists(def):
 		b.add(RootCursorCLI, def, "", len(r.roots) == n)
+	case len(r.roots) == n:
+		b.add(RootCursorCLI, def, "", false)
 	}
 }
 

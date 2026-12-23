@@ -46,13 +46,24 @@ func n5Inputs() []benchInput {
 }
 
 // kib64Inputs are commands of exactly MaxInputBytes bytes, the largest input
-// that is classified whole (§6.1).
+// that is classified whole (§6.1). one-word and segments bound the parse and
+// the MaxSegments limit only (segments stops at the limit, unknown); the
+// other cases repeat thousands of words, redirections or expansions, which
+// are matched against the table, recorded as paths or walked in the tree.
 func kib64Inputs() []benchInput {
 	return []benchInput{
 		{"one-word", "echo " + fill("a", MaxInputBytes-5)},
 		{"arguments", "git push " + fill("a ", MaxInputBytes-9)},
 		{"options", "curl " + fill("-H x ", MaxInputBytes-5)},
 		{"segments", fill("git push; ", MaxInputBytes)},
+		{"paths", "cat " + fill("./a ", MaxInputBytes-4)}, // one PathRef per word, repeats included, takes about 10 ms
+		{"copies", "cp " + fill("a b ", MaxInputBytes-3)},
+		{"files", "git add " + fill("f ", MaxInputBytes-8)},
+		{"option-paths", "rm " + fill("-rf x ", MaxInputBytes-3)},
+		{"redirections", "echo " + fill(">a ", MaxInputBytes-5)},
+		{"variables", "echo " + fill("$a ", MaxInputBytes-5)},
+		{"substitutions", "echo " + fill("$(b) ", MaxInputBytes-5)},
+		{"assigned-substitutions", fill("a=$(b) ", MaxInputBytes)},
 	}
 }
 

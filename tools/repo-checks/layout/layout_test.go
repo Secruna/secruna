@@ -189,6 +189,7 @@ func TestCheckLicencesFailsClosed(t *testing.T) {
 		want string
 	}{
 		{"row names no known licence", "pkg/canon", readme(rowNoLicence), "pkg/canon: README.md licence row does not name Apache-2.0, the licence of this path (ADR 0010)"},
+		{"row misspells the identifier", "pkg/canon", readme("| Licence | apache-2.0 |"), "pkg/canon: README.md licence row does not name Apache-2.0, the licence of this path (ADR 0010)"},
 		{"two licence rows", "pkg/canon", readme(rowRootModule, rowApache), "pkg/canon: README.md has more than one licence row; expected one naming Apache-2.0 (ADR 0010)"},
 		{"README missing", "pkg/policy", nil, "pkg/policy: README.md cannot be read; expected a licence row naming Apache-2.0 (ADR 0010)"},
 		{"README too large", "pkg/canon", tooLarge, "pkg/canon: README.md is larger than 65536 bytes; expected a licence row naming Apache-2.0 (ADR 0010)"},
@@ -231,6 +232,8 @@ func TestCheckLicencesDebtT483(t *testing.T) {
 	}{
 		{"tools, row only in a backtick fence", "tools/repo-checks", &fstest.MapFile{Data: []byte(strings.Replace(fenced, "%s", rowApache, 1))}, noRowTool},
 		{"root module, row only in a tilde fence", "pkg/canon", &fstest.MapFile{Data: []byte(strings.Replace(tilde, "%s", rowApache, 1))}, noRowRoot},
+		{"a fence line with an info string does not close the fence", "pkg/canon", &fstest.MapFile{Data: []byte("# `dir`\n\n```\n```markdown\n" + rowApache + "\n```\n")}, noRowRoot},
+		{"a shorter fence does not close a longer one", "pkg/canon", &fstest.MapFile{Data: []byte("# `dir`\n\n````\n```\n" + rowApache + "\n````\n")}, noRowRoot},
 		{"README is a symbolic link", "pkg/canon", &fstest.MapFile{Data: []byte("../other/README.md"), Mode: fs.ModeSymlink}, "pkg/canon: README.md is a symbolic link; expected a regular file with a licence row naming Apache-2.0 (ADR 0010)"},
 	}
 
@@ -328,5 +331,80 @@ func TestRepositoryReadmesCarryTheirLicence(t *testing.T) {
 
 	if problems := layout.CheckLicences(layout.Manifest(), os.DirFS("../../..")); len(problems) != 0 {
 		t.Fatalf("problems:\n%s", strings.Join(problems, "\n"))
+	}
+}
+
+// mapProblems compares the top-level directories of dirs with the table
+// "Repository map" of the root README, which states the licence of each path.
+// A directory that the table lacks or gives another licence is a problem.
+func mapProblems(readme string, dirs []string) []string {
+	_, section, _ := strings.Cut(readme, "\n## Repository map\n")
+	section, _, _ = strings.Cut(section, "\n## ")
+
+	licences := map[string]string{}
+
+	for _, line := range strings.Split(section, "\n") {
+		cells := strings.Split(line, "|")
+		if len(cells) != 5 {
+			continue
+		}
+
+		for _, name := range strings.Split(cells[1], ",") {
+			top, _, _ := strings.Cut(strings.Trim(name, " `"), "/")
+			licences[top] = strings.TrimSpace(cells[3])
+		}
+	}
+
+	var problems []string
+
+	for _, dir := range dirs {
+		top, _, _ := strings.Cut(dir, "/")
+		if problem := top + ": " + licences[top]; licences[top] != "Apache-2.0" && !slices.Contains(problems, problem) {
+			problems = append(problems, problem)
+		}
+	}
+
+	return problems
+}
+
+// TestExpectedLicencesMatchTheRepositoryMap ties the licence that the check
+// expects of a path to a published statement: every directory that the check
+// holds to Apache-2.0 is Apache-2.0 in the repository map of the root README.
+func TestExpectedLicencesMatchTheRepositoryMap(t *testing.T) {
+	t.Parallel()
+
+	data, err := os.ReadFile("../../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	text := string(data)
+	dirs := slices.DeleteFunc(layout.Manifest(), func(dir string) bool { return dir == "docs" })
+
+	if problems := mapProblems(text, dirs); len(problems) != 0 {
+		t.Errorf("the repository map does not give these paths Apache-2.0: %q", problems)
+	}
+
+	// Negative controls: a map with another licence for bench/ and testdata/,
+	// and a README without the map.
+	const row = "| `testdata/`, `bench/` |"
+
+	var broken []string
+
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, row) {
+			line = row + " Vectors | to be decided |"
+		}
+
+		broken = append(broken, line)
+	}
+
+	want := []string{"bench: to be decided", "testdata: to be decided"}
+	if got := mapProblems(strings.Join(broken, "\n"), dirs); !slices.Equal(got, want) {
+		t.Errorf("problems of the broken map = %q, want %q", got, want)
+	}
+
+	if got := mapProblems("# Secruna\n", []string{"tools/gen"}); !slices.Equal(got, []string{"tools: "}) {
+		t.Errorf("problems without a map = %q, want tools", got)
 	}
 }

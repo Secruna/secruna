@@ -142,6 +142,60 @@
         "tools": []
       },
       "enabled": null
+    },
+    {
+      "kind": "mcp_server",
+      "unit": "github.com/acme/app",
+      "file": ".mcp.json",
+      "scope": "project",
+      "client": "copilot",
+      "git_tracked": null,
+      "also_read_by": [],
+      "privacy_restricted": false,
+      "name": "files",
+      "server": "files",
+      "key": "/mcpServers/files",
+      "transport": "stdio",
+      "command": "npx",
+      "command_line": "npx -y @acme/mcp-files@1.4.2",
+      "command_base": "npx",
+      "args": [
+        "-y",
+        "@acme/mcp-files@1.4.2"
+      ],
+      "cwd": null,
+      "env": {
+        "LINEAR_API_KEY": "${LINEAR_API_KEY}"
+      },
+      "env_keys": [
+        "LINEAR_API_KEY"
+      ],
+      "url": null,
+      "url_host": null,
+      "url_scheme": null,
+      "headers": {},
+      "header_keys": [],
+      "helper_commands": [],
+      "launch_id": "sl1:8fjgv8f4dwey3y0nahmjvhdtsk",
+      "pinned": true,
+      "package": {
+        "coordinate": "npm:@acme/mcp-files@1.4.2",
+        "pinned": true
+      },
+      "env_var_names": [],
+      "env_file": null,
+      "auth": {},
+      "oauth": null,
+      "approval": {
+        "mode": null,
+        "tools": [
+          {
+            "name": "read_file",
+            "mode": null
+          }
+        ]
+      },
+      "enabled": null
     }
   ],
   "diagnostics": [],

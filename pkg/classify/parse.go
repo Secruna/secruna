@@ -106,6 +106,9 @@ func pipeAtEnd(command string) bool {
 // (double-quoted text, comments and here-document bodies count), which
 // fails closed with a LimitError.
 func bracketsTooDeep(s string) bool {
+	if strings.Count(s, "(")+strings.Count(s, "{") <= MaxNesting {
+		return false // too few to nest deeper; a count is much faster than the scan
+	}
 	depth := 0
 	inSingle, inDouble := false, false
 	for i := 0; i < len(s); i++ {
@@ -311,7 +314,10 @@ func (w *walker) nested(stmts []*syntax.Stmt, depth int, inherit []Redir) {
 }
 
 func (w *walker) redirs(rs []*syntax.Redirect) []Redir {
-	var out []Redir
+	if len(rs) == 0 {
+		return nil
+	}
+	out := make([]Redir, 0, len(rs))
 	for _, r := range rs {
 		rd := Redir{Op: r.Op.String(), Target: w.word(r.Word)}
 		if r.N != nil {
@@ -394,7 +400,10 @@ func (w *walker) stmt(s *syntax.Stmt, depth int) {
 	if len(w.inherit) > 0 {
 		w.inherited++
 	}
-	seg.Redirs = append(slices.Clone(w.inherit), w.redirs(s.Redirs)...)
+	seg.Redirs = w.redirs(s.Redirs)
+	if len(w.inherit) > 0 {
+		seg.Redirs = append(slices.Clone(w.inherit), seg.Redirs...)
+	}
 	w.add(seg)
 }
 

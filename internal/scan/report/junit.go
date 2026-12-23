@@ -42,6 +42,9 @@ type junitSkip struct {
 // contains the rules actually selected for each unit (including rules with
 // no findings). Missing selection evidence is skipped, never passed. The
 // caller must send the returned bytes through SafeWriter before writing.
+// A secret pattern that only the serialised text forms, across fields that
+// are redacted one by one, is ErrLateRedaction and no output: the marker
+// SafeWriter would write is raw markup and would break the document.
 func RenderJUnit(res schema.Result, selected map[string][]RuleInfo) ([]byte, error) {
 	units, findings, err := ciInputs(res)
 	if err != nil {
@@ -113,7 +116,11 @@ func RenderJUnit(res schema.Result, selected map[string][]RuleInfo) ([]byte, err
 	if err != nil {
 		return nil, fmt.Errorf("%w: JUnit encoding", ErrInvalid)
 	}
-	return append([]byte(xml.Header), append(data, '\n')...), nil
+	data = append([]byte(xml.Header), append(data, '\n')...)
+	if n := len(lateMatches(data, false, "junit")); n > 0 {
+		return nil, fmt.Errorf("%w: %d spans in the junit output", ErrLateRedaction, n)
+	}
+	return data, nil
 }
 
 func junitGap(entries []schema.NotAssessed, unit string, rule RuleInfo) string {
