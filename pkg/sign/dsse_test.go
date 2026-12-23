@@ -669,6 +669,17 @@ func TestParseKeySetRejects(t *testing.T) {
 		t.Fatalf("the unchanged key set is rejected: %v", err)
 	}
 	feedPub := edKey(feedKeyID, "feed", feedKey()).PublicKey
+	p256Pub := ecKey(t, p256KeyID, elliptic.P256()).PublicKey
+	p256 := func(public string) string { return replaceOnce(t, good, buildKeySet(t).Keys[3].PublicKey, public) }
+	if _, err := ParseKeySet([]byte(p256(p256Pub))); err != nil {
+		t.Fatalf("another valid P-256 key is rejected: %v", err)
+	}
+	p256DER, err := base64.StdEncoding.DecodeString(p256Pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offCurve := bytes.Clone(p256DER)
+	offCurve[len(offCurve)-1] ^= 1
 	seventeen := buildKeySet(t)
 	for i := range 13 {
 		seventeen.Keys = append(seventeen.Keys, edKey(fmt.Sprintf("extra-%d", i), "feed", feedKey()))
@@ -688,6 +699,12 @@ func TestParseKeySetRejects(t *testing.T) {
 		"public key not base64":       replaceOnce(t, good, feedPub, "!"+feedPub[1:]),
 		"public key unpadded":         replaceOnce(t, good, feedPub, strings.TrimRight(feedPub, "=")),
 		"ed25519 key of 31 bytes":     replaceOnce(t, good, feedPub, b64(make([]byte, 31))),
+		"P-256 key empty":             p256(""),
+		"P-256 key of 32 raw bytes":   p256(feedPub),
+		"P-256 key as a bare point":   p256(b64(p256DER[len(p256DER)-65:])),
+		"P-256 key with a byte after": p256(b64(append(bytes.Clone(p256DER), 0))),
+		"P-256 key off the curve":     p256(b64(offCurve)),
+		"P-256 key on P-384":          p256(ecKey(t, "test-feed-p384", elliptic.P384()).PublicKey),
 		"time without milliseconds":   replaceOnce(t, good, revokedAt, "2026-06-01T00:00:00Z"),
 		"time with an offset":         replaceOnce(t, good, revokedAt, "2026-06-01T00:00:00.000+00:00"),
 		"not_after before not_before": strings.ReplaceAll(good, notAfter, "2025-01-01T00:00:00.000Z"),
