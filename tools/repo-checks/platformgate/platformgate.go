@@ -30,6 +30,9 @@ const (
 	// files of a pull request; a larger answer is not one this gate reads.
 	maxFilesBytes = 32 << 20
 
+	// maxLabelsBytes bounds -labels: GitHub allows 100 labels of 50 characters.
+	maxLabelsBytes = 64 << 10
+
 	// success is the job result of a passed job (needs.<job>.result).
 	success = "success"
 )
@@ -39,17 +42,24 @@ var (
 	platformEntry  = regexp.MustCompile(`^\s+-\s+(?:"([^"]*)"|'([^']*)'|([^\s"'#]+))\s*(#.*)?$`)
 	runnerImage    = regexp.MustCompile(`(?i)\b(macos|windows)-(latest|\d[\w.]*)\b`)
 	runsOnPlatform = regexp.MustCompile(`(?i)^\s*(-\s+)?(runs-on|runner|os):.*\b(macos|windows)\b`)
+	runnerBlock    = regexp.MustCompile(`^(\s*)(?:-\s+)?(?:runs-on|runner|os):\s*$`)
+	platformWord   = regexp.MustCompile(`(?i)\b(macos|windows)\b`)
 	selfHosted     = regexp.MustCompile(`(?i)self-hosted`)
 	runsOn         = regexp.MustCompile(`^\s*(?:-\s+)?runs-on:\s*(.*)$`)
 	hostedImage    = regexp.MustCompile(`^(?:ubuntu-(?:latest|\d{2}\.\d{2})(?:-arm)?|macos-(?:latest|\d+)(?:-intel|-large|-xlarge)?|windows-(?:latest|\d{4})(?:-arm)?)$`)
-	issuesWrite    = regexp.MustCompile(`^\s*issues:\s*write\b`)
-	jobKey         = regexp.MustCompile(`^  ([A-Za-z0-9_-]+):\s*$`)
+	issuesWrite    = regexp.MustCompile(`(?:^\s*|[{,]\s*)["']?issues["']?\s*:\s*["']?write\b`)
+	writeAll       = regexp.MustCompile(`\bwrite-all\b`)
+	jobKey         = regexp.MustCompile(`^  ([A-Za-z0-9_-]+):(?:\s|$)`)
+	jobNeeds       = regexp.MustCompile(`^    needs:\s*\[([^\]]*)\]$`)
+	resultFlag     = regexp.MustCompile(`(?:^|\s)-(?:macos|windows)\b`)
+	resultEnv      = regexp.MustCompile(`^\s*(?:MACOS|WINDOWS)\s*:`)
 )
 
 // PlatformPaths reads the key platform_paths of the workflow policy file
-// (workflows.PolicyFile): a block list of path patterns. A malformed pattern is
-// an error, because a pattern that never matches would let a platform change
-// through.
+// (workflows.PolicyFile): a block list of path patterns. A malformed pattern,
+// or an indented line in the list that is not an entry, is an error: a pattern
+// that never matches, or a list cut short, would let a platform change through.
+// Only a line at column 0 ends the list.
 func PlatformPaths(policy string) ([]string, error) {
 	var (
 		patterns []string
@@ -61,8 +71,14 @@ func PlatformPaths(policy string) ([]string, error) {
 
 		switch {
 		case strings.HasPrefix(line, "platform_paths:"):
+			if value := stripComment(strings.TrimPrefix(line, "platform_paths:")); strings.TrimSpace(value) != "" {
+				return nil, errors.New("platform_paths: write the patterns as a block list, one per line")
+			}
+
 			inList = true
 		case !inList || trimmed == "" || strings.HasPrefix(trimmed, "#"):
+		case !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t"):
+			inList = false
 		case platformEntry.MatchString(line):
 			match := platformEntry.FindStringSubmatch(line)
 			pattern := match[1] + match[2] + match[3]
@@ -73,7 +89,7 @@ func PlatformPaths(policy string) ([]string, error) {
 
 			patterns = append(patterns, pattern)
 		default:
-			inList = false
+			return nil, errors.New("platform_paths: a line in the list is not an entry \"- <pattern>\"")
 		}
 	}
 
@@ -183,7 +199,8 @@ type changedFile struct {
 // changed paths (with the previous path of a renamed file) and the number of
 // files.
 func ParseFiles(reader io.Reader) (paths []string, count int, err error) {
-	decoder := json.NewDecoder(io.LimitReader(reader, maxFilesBytes+1))
+	limited := &io.LimitedReader{R: reader, N: maxFilesBytes + 1}
+	decoder := json.NewDecoder(limited)
 
 	for {
 		var page []changedFile
@@ -211,7 +228,9 @@ func ParseFiles(reader io.Reader) (paths []string, count int, err error) {
 		count += len(page)
 	}
 
-	if decoder.InputOffset() > maxFilesBytes {
+	// The remainder, not decoder.InputOffset: the offset leaves out trailing
+	// white space, so an oversized answer could end in blanks and pass.
+	if limited.N <= 0 {
 		return nil, 0, fmt.Errorf("the list of changed files exceeds %d bytes", maxFilesBytes)
 	}
 
@@ -221,6 +240,10 @@ func ParseFiles(reader io.Reader) (paths []string, count int, err error) {
 func parseLabels(text string) ([]string, error) {
 	if text == "" || text == "null" {
 		return nil, nil
+	}
+
+	if len(text) > maxLabelsBytes {
+		return nil, fmt.Errorf("-labels exceeds %d bytes", maxLabelsBytes)
 	}
 
 	var labels []string

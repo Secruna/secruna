@@ -396,7 +396,10 @@ func TestWorkflowsPlacesRunners(t *testing.T) {
 
 	const (
 		ci        = "on:\n  pull_request:\npermissions: {}\njobs:\n  test:\n    runs-on: ubuntu-24.04\n"
-		platforms = "on:\n  pull_request:\npermissions: {}\njobs:\n  macos:\n    runs-on: macos-15\n  windows:\n    runs-on: windows-2025\n"
+		platforms = "on:\n  pull_request:\npermissions: {}\njobs:\n  macos:\n    runs-on: macos-15\n  windows:\n    runs-on: windows-2025\n" +
+			"  gate:\n    needs: [plan, macos, windows]\n    if: always()\n    runs-on: ubuntu-24.04\n    steps:\n" +
+			"      - env:\n          MACOS: ${{ needs.macos.result }}\n          WINDOWS: ${{ needs.windows.result }}\n" +
+			"        run: tools/go run ./tools/repo-checks platform-gate\n          -macos \"$MACOS\" -windows \"$WINDOWS\"\n"
 	)
 
 	for _, test := range []struct {
@@ -409,6 +412,7 @@ func TestWorkflowsPlacesRunners(t *testing.T) {
 		{"self-hosted in platforms.yml", ci, strings.Replace(platforms, "macos-15", "[self-hosted, macos]", 1), kit.ExitViolation},
 		{"PC labels in platforms.yml", ci, strings.Replace(platforms, "macos-15", "[linux, x64, secruna-ephemeral]", 1), kit.ExitViolation},
 		{"runner group in platforms.yml", ci, strings.Replace(platforms, "windows-2025", "{group: pc-runners}", 1), kit.ExitViolation},
+		{"gate without if: always()", ci, strings.Replace(platforms, "    if: always()\n", "", 1), kit.ExitViolation},
 	} {
 		var stdout, stderr bytes.Buffer
 

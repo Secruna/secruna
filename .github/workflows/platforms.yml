@@ -21,7 +21,8 @@
 # both operating-system jobs of this run passed. A failed weekly run opens an issue labelled
 # `platform` (job `report`, the only job with `issues: write`).
 #
-# `tools/repo-checks workflows` refuses a self-hosted runner in this file.
+# `tools/repo-checks workflows` refuses a self-hosted runner in this file and checks the wiring of the
+# job `gate` (needs, `if: always()`, the two results passed from needs); see docs/dev/ci-runner.md.
 #
 # STATUS: local only. The repository has no remote; nothing here has run on a hosted runner.
 name: platforms

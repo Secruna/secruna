@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/secruna/secruna/tools/repo-checks/kit"
@@ -25,17 +26,15 @@ const IssueJob = "report"
 // platforms.yml must be one GitHub-hosted image label (an allow-list): a
 // runner is chosen by any of its labels or by its group, so looking for the
 // word self-hosted alone would let the labels of ADR 0026 item 1 through.
+//
+// The rules read lines, not YAML: in ci.yml they look for a macOS or Windows
+// image label anywhere, and for the word macOS or Windows in the value of a
+// runs-on, runner or os key, inline or in the block under it. A runner chosen
+// by an expression (vars, inputs) is not resolved there.
 func CheckRunners(ci, platforms string) []string {
-	var problems []string
-
-	for index, raw := range strings.Split(ci, "\n") {
-		line := stripComment(raw)
-		if runnerImage.MatchString(line) || runsOnPlatform.MatchString(line) {
-			problems = append(problems, fmt.Sprintf(".github/workflows/ci.yml:%d: a macOS or Windows runner; those jobs belong in platforms.yml (ADR 0026 item 6)", index+1))
-		}
-	}
-
+	problems := checkCI(ci)
 	job := ""
+	gate := []string{}
 
 	for index, raw := range strings.Split(platforms, "\n") {
 		line := stripComment(raw)
@@ -57,6 +56,109 @@ func CheckRunners(ci, platforms string) []string {
 
 		if issuesWrite.MatchString(line) && job != IssueJob {
 			problems = append(problems, fmt.Sprintf(".github/workflows/platforms.yml:%d: issues: write outside the job %q", index+1, IssueJob))
+		}
+
+		if writeAll.MatchString(line) {
+			problems = append(problems, fmt.Sprintf(".github/workflows/platforms.yml:%d: permissions write-all; grant each permission by name", index+1))
+		}
+
+		if job == gateJob {
+			gate = append(gate, line)
+		}
+	}
+
+	return append(problems, checkGateWiring(gate)...)
+}
+
+func checkCI(ci string) []string {
+	var problems []string
+
+	blockIndent := -1
+
+	for index, raw := range strings.Split(ci, "\n") {
+		line := stripComment(raw)
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+
+		if blockIndent >= 0 && line != "" && indent <= blockIndent {
+			blockIndent = -1
+		}
+
+		inBlock := blockIndent >= 0 && platformWord.MatchString(line)
+		if inBlock || runnerImage.MatchString(line) || runsOnPlatform.MatchString(line) {
+			problems = append(problems, fmt.Sprintf(".github/workflows/ci.yml:%d: a macOS or Windows runner; those jobs belong in platforms.yml (ADR 0026 item 6)", index+1))
+		}
+
+		if match := runnerBlock.FindStringSubmatch(line); match != nil {
+			blockIndent = len(match[1])
+		}
+	}
+
+	return problems
+}
+
+// gateJob is the job of platforms.yml that runs the gate G28.
+const gateJob = "gate"
+
+// The gate is fail-closed only while its job runs after the macOS and Windows
+// jobs whatever they did, and hands their real results to the tool: without
+// if: always() the job is skipped with them, and a skipped required check
+// counts as passed. The job-level needs must list at least these jobs.
+func gateNeeds() []string {
+	return []string{"plan", "macos", "windows"}
+}
+
+// gateAlways is the job-level condition of the gate, compared with its
+// indentation.
+const gateAlways = "    if: always()"
+
+// gateStepLines are the lines of the gate step that pass the needs results to
+// the tool, compared without indentation.
+func gateStepLines() []string {
+	return []string{"MACOS: ${{ needs.macos.result }}", "WINDOWS: ${{ needs.windows.result }}", `-macos "$MACOS" -windows "$WINDOWS"`}
+}
+
+func checkGateWiring(gate []string) []string {
+	const prefix = ".github/workflows/platforms.yml: job gate: "
+
+	var problems []string
+
+	stepLines := gateStepLines()
+
+	if !slices.Contains(gate, gateAlways) {
+		problems = append(problems, fmt.Sprintf("%smissing the line %q", prefix, strings.TrimSpace(gateAlways)))
+	}
+
+	var needs []string
+
+	trimmed := make([]string, 0, len(gate))
+	for _, line := range gate {
+		trimmed = append(trimmed, strings.TrimSpace(line))
+
+		if match := jobNeeds.FindStringSubmatch(line); match != nil {
+			for _, item := range strings.Split(match[1], ",") {
+				needs = append(needs, strings.TrimSpace(item))
+			}
+		}
+	}
+
+	for _, want := range gateNeeds() {
+		if !slices.Contains(needs, want) {
+			problems = append(problems, fmt.Sprintf("%sthe job-level needs: [...] does not list %q", prefix, want))
+		}
+	}
+
+	for _, want := range stepLines {
+		if !slices.Contains(trimmed, want) {
+			problems = append(problems, fmt.Sprintf("%smissing the line %q", prefix, want))
+		}
+	}
+
+	for index, line := range gate {
+		switch {
+		case strings.Contains(line, "continue-on-error"):
+			problems = append(problems, prefix+"continue-on-error turns a failed gate into a pass")
+		case (resultFlag.MatchString(line) || resultEnv.MatchString(line)) && !slices.Contains(stepLines, trimmed[index]):
+			problems = append(problems, fmt.Sprintf("%sthe macOS or Windows result is set other than from needs: %q", prefix, trimmed[index]))
 		}
 	}
 

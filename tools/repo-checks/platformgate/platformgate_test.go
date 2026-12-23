@@ -75,6 +75,23 @@ func TestPlatformPathsRefusesABadPattern(t *testing.T) {
 	}
 }
 
+// An entry the parser cannot read must not end the list quietly: the gate
+// would run with the patterns before it only.
+func TestPlatformPathsRefusesAnUnreadableEntry(t *testing.T) {
+	t.Parallel()
+
+	for _, governance := range []string{
+		"platform_paths:\n  - \"internal/platform/**\"\n  - two words\n  - \"**/*_windows.go\"\n",
+		"platform_paths:\n  - \"internal/platform/**\"\n  -\"**/*_windows.go\"\n",
+		"platform_paths:\n  - \"internal/platform/**\"\n  internal/x/**\n",
+		"platform_paths: [\"internal/platform/**\"]\n",
+	} {
+		if got, err := platformgate.PlatformPaths(governance); err == nil {
+			t.Errorf("PlatformPaths(%q) = %q, want an error", governance, got)
+		}
+	}
+}
+
 func TestMatch(t *testing.T) {
 	t.Parallel()
 
@@ -149,6 +166,7 @@ func TestGate(t *testing.T) {
 		{"files not JSON", []string{"-event", "pull_request", "-labels", noLabel, "-files", "testdata/files-not-json.json", "-changed-files", "1"}, kit.ExitCannotRun},
 		{"files absent", []string{"-event", "pull_request", "-labels", noLabel, "-files", "testdata/no-such-file.json", "-changed-files", "1"}, kit.ExitCannotRun},
 		{"labels not JSON", []string{"-event", "pull_request", "-labels", "platform-matrix", "-files", outside, "-changed-files", "2"}, kit.ExitCannotRun},
+		{"labels too long", []string{"-event", "pull_request", "-labels", `["` + strings.Repeat("a", 64<<10) + `"]`, "-files", outside, "-changed-files", "2"}, kit.ExitCannotRun},
 		{"event missing", []string{"-labels", noLabel, "-files", outside, "-changed-files", "2"}, kit.ExitCannotRun},
 		{"positional argument", []string{"-event", "schedule", "-macos", "success", "-windows", "success", "extra"}, kit.ExitCannotRun},
 	} {
@@ -220,10 +238,16 @@ func TestPlan(t *testing.T) {
 func TestCheckRunners(t *testing.T) {
 	t.Parallel()
 
+	// The comments name what the rules refuse: the rules must read past them.
 	const (
-		ci        = "jobs:\n  test:\n    name: test (linux)\n    runs-on: ubuntu-24.04\n    steps:\n      - run: make build # windows amd64 too\n"
-		platforms = "permissions: {}\njobs:\n  macos:\n    runs-on: macos-15\n  windows:\n    runs-on: windows-2025\n" +
-			"  report:\n    runs-on: ubuntu-24.04\n    permissions:\n      issues: write\n"
+		ci = "jobs:\n  test:\n    name: test (linux)\n    runs-on: ubuntu-24.04 # was macos-15\n    steps:\n      - run: make build # windows amd64 too\n"
+
+		gate = "  gate:\n    needs: [plan, macos, windows]\n    if: always()\n    runs-on: ubuntu-24.04\n    steps:\n" +
+			"      - env:\n          MACOS: ${{ needs.macos.result }}\n          WINDOWS: ${{ needs.windows.result }}\n" +
+			"        run: >-\n          tools/go run ./tools/repo-checks platform-gate\n          -macos \"$MACOS\" -windows \"$WINDOWS\"\n"
+
+		platforms = "permissions: {}\njobs:\n  macos:\n    runs-on: macos-15 # never self-hosted\n    # issues: write is for report only\n  windows:\n    runs-on: windows-2025\n" +
+			gate + "  report:\n    runs-on: ubuntu-24.04\n    permissions:\n      issues: write\n"
 	)
 
 	if problems := platformgate.CheckRunners(ci, platforms); len(problems) != 0 {
@@ -233,6 +257,11 @@ func TestCheckRunners(t *testing.T) {
 	quoted := strings.NewReplacer("macos-15", `"macos-15"`, "windows-2025", "'windows-2025'").Replace(platforms)
 	if problems := platformgate.CheckRunners(ci, quoted); len(problems) != 0 {
 		t.Errorf("quoted GitHub-hosted labels: %q", problems)
+	}
+
+	moreNeeds := strings.Replace(platforms, "[plan, macos, windows]", "[plan, macos, windows, determinism]", 1)
+	if problems := platformgate.CheckRunners(ci, moreNeeds); len(problems) != 0 {
+		t.Errorf("gate that needs more jobs: %q", problems)
 	}
 
 	for _, test := range []struct {
@@ -251,6 +280,28 @@ func TestCheckRunners(t *testing.T) {
 		{"quoted unknown label", ci, strings.Replace(platforms, "macos-15", `"secruna-ephemeral"`, 1), "GitHub-hosted"},
 		{"issues: write on another job", ci, strings.Replace(platforms, "  macos:\n", "  macos:\n    permissions:\n      issues: write\n", 1), "issues: write"},
 		{"issues: write at top level", ci, "permissions:\n  issues: write\n" + platforms, "issues: write"},
+
+		// Runner forms that runnerImage alone does not see.
+		{"macOS label in a ci flow list", strings.Replace(ci, "ubuntu-24.04", "[self-hosted, macOS]", 1), platforms, "ci.yml"},
+		{"macOS label in a ci block list", strings.Replace(ci, "runs-on: ubuntu-24.04", "runs-on:\n      - self-hosted\n      - macOS", 1), platforms, "ci.yml"},
+		{"Windows label in a ci runner group", strings.Replace(ci, "runs-on: ubuntu-24.04", "runs-on:\n      group: g\n      labels: [Windows]", 1), platforms, "ci.yml"},
+		{"windows os in a ci matrix block list", ci + "    strategy:\n      matrix:\n        os:\n          - windows\n", platforms, "ci.yml"},
+
+		// Other ways to grant issues: write.
+		{"write-all on another job", ci, strings.Replace(platforms, "  macos:\n", "  macos:\n    permissions: write-all\n", 1), "write-all"},
+		{"write-all at top level", ci, strings.Replace(platforms, "permissions: {}", "permissions: write-all", 1), "write-all"},
+		{"write-all on report", ci, strings.Replace(platforms, "    permissions:\n      issues: write\n", "    permissions: write-all\n", 1), "write-all"},
+		{"issues: write in a flow mapping", ci, strings.Replace(platforms, "  macos:\n", "  macos:\n    permissions: { issues: write }\n", 1), "issues: write"},
+		{"issues: write with a quoted key", ci, strings.Replace(platforms, "  macos:\n", "  macos:\n    permissions:\n      \"issues\": 'write'\n", 1), "issues: write"},
+
+		// The wiring of the job gate is what keeps it fail-closed.
+		{"gate without if: always()", ci, strings.Replace(platforms, "    if: always()\n", "", 1), "gate"},
+		{"gate without needs on windows", ci, strings.Replace(platforms, "[plan, macos, windows]", "[plan, macos]", 1), "gate"},
+		{"gate with a hard-coded result", ci, strings.Replace(platforms, `-macos "$MACOS" -windows "$WINDOWS"`, "-macos success -windows success", 1), "gate"},
+		{"gate with an overriding flag", ci, strings.Replace(platforms, `-macos "$MACOS" -windows "$WINDOWS"`+"\n", `-macos "$MACOS" -windows "$WINDOWS"`+"\n          -macos success\n", 1), "gate"},
+		{"gate with a constant result", ci, strings.Replace(platforms, "MACOS: ${{ needs.macos.result }}", "MACOS: success", 1), "gate"},
+		{"gate with continue-on-error", ci, strings.Replace(platforms, "    if: always()\n", "    if: always()\n    continue-on-error: true\n", 1), "gate"},
+		{"no gate job", ci, strings.Replace(platforms, gate, "", 1), "gate"},
 	} {
 		problems := platformgate.CheckRunners(test.ci, test.platforms)
 		if len(problems) == 0 || !strings.Contains(strings.Join(problems, "\n"), test.want) {
@@ -268,5 +319,79 @@ func TestRunnersOfTheRepository(t *testing.T) {
 
 	if code := platformgate.RunnersMain(context.Background(), []string{"-root", repoRoot}, &stdout, &stderr); code != kit.ExitClean {
 		t.Errorf("RunnersMain = %d, want 0\nstdout: %s\nstderr: %s", code, stdout.String(), stderr.String())
+	}
+}
+
+// The saved API answer is bounded: a larger one is an error, not a shorter list.
+func TestParseFilesRefusesAnOversizedAnswer(t *testing.T) {
+	t.Parallel()
+
+	answer := `[{"filename":"internal/platform/a.go"}]` + strings.Repeat(" ", 32<<20)
+	if paths, _, err := platformgate.ParseFiles(strings.NewReader(answer)); err == nil {
+		t.Errorf("ParseFiles accepted an answer over the limit: %q", paths)
+	}
+}
+
+// ParseFiles never panics on the recorded answers and the malformed ones, and
+// what it returns has a non-empty path for every file it counted.
+func TestParseFilesProperty(t *testing.T) {
+	t.Parallel()
+
+	var inputs [][]byte
+
+	for _, name := range []string{"files-platform.json", "files-outside.json", "files-rename-paginated.json", "files-not-json.json"} {
+		content, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		inputs = append(inputs, content)
+	}
+
+	inputs = append(inputs,
+		[]byte(`[{"filename":""}]`),
+		[]byte(`[][][{"filename":"a"}]x`),
+		[]byte(""),
+		[]byte("["+strings.Repeat(`{"filename":"a"},`, 1000)+`{"filename":"b"}]`),
+		[]byte(strings.Repeat("[", 10000)),
+		[]byte(`[{"filename":"a","previous_filename":""}]`),
+	)
+
+	for _, content := range inputs {
+		paths, count, err := platformgate.ParseFiles(bytes.NewReader(content))
+		if err != nil {
+			if paths != nil || count != 0 {
+				t.Errorf("an error with a result: %q, %d", paths, count)
+			}
+
+			continue
+		}
+
+		if len(paths) < count || slices.Contains(paths, "") {
+			t.Errorf("%d files, paths %q", count, paths)
+		}
+	}
+}
+
+// The labels are read before anything else: whatever they are, the plan
+// either answers run=true or run=false, or cannot run.
+func TestPlanLabelsProperty(t *testing.T) {
+	t.Parallel()
+
+	for _, labels := range []string{
+		"", "null", "[]", `["platform-matrix"]`, `["a",1]`, "{", `"platform-matrix"`,
+		`[null]`, `["platform-matrix","platform-matrix"]`, `[{"name":"platform-matrix"}]`,
+		strings.Repeat("[", 10000), `["` + strings.Repeat("a", 70<<10) + `"]`,
+	} {
+		var stdout, stderr bytes.Buffer
+
+		code := platformgate.Main(context.Background(), []string{"-plan", "-event", "pull_request", "-labels", labels}, &stdout, &stderr)
+
+		switch {
+		case code == kit.ExitCannotRun && stdout.Len() == 0:
+		case code == kit.ExitClean && (stdout.String() == "run=true\n" || stdout.String() == "run=false\n"):
+		default:
+			t.Errorf("labels %.40q: exit %d, stdout %q", labels, code, stdout.String())
+		}
 	}
 }
