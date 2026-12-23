@@ -6,10 +6,42 @@ package cli
 import (
 	"context"
 	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/secruna/secruna/internal/guard/apply"
+	"github.com/secruna/secruna/internal/guard/doctor"
+	"github.com/secruna/secruna/internal/platform/paths"
 )
+
+// VerificationOf exposes verificationOf to the external tests.
+func VerificationOf(client string, lines []doctor.Line) apply.Verification {
+	return verificationOf(client, lines)
+}
+
+// ApplyBinary installs the hooks of the binary exe into Claude Code at user scope and verifies them as guard apply
+// does, without a confirmation. guard apply itself registers the running program, which in a test is the test binary.
+func ApplyBinary(ctx context.Context, home, exe, version string, now func() time.Time) (apply.Result, error) {
+	resolver, err := paths.FromProcess()
+	if err != nil {
+		return apply.Result{}, err
+	}
+	compiled, err := compilePolicy(filepath.Join(home, "policy.yaml"))
+	if err != nil {
+		return apply.Result{}, err
+	}
+	plans, err := compileApplyPlans(guardApplyFlags{clients: []string{"claude-code"}, scope: "user"}, compiled, resolver,
+		applyTarget{goos: runtime.GOOS, stateHome: home, exe: exe}, map[string]string{"claude-code": version})
+	if err != nil {
+		return apply.Result{}, err
+	}
+	return apply.Apply(ctx, apply.Options{
+		Home: home, StateHome: home, Version: "0.1.0", Now: now, NewID: newInstallID, Verify: verifyWithDoctor(home, now),
+		Binary: apply.Binary{Path: exe, SHA256: "sha256:" + strings.Repeat("0", 64)},
+	}, plans)
+}
 
 // WithSystem returns ctx carrying the identity and the file-system root prefix that guard apply --scope system uses
 // in place of this process's identity and the real system directories.

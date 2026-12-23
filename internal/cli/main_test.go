@@ -12,8 +12,13 @@ import (
 )
 
 // TestMain preserves replay's -update flag and cleans up the shared executable
-// after every caller has finished, including parallel tests.
+// after every caller has finished, including parallel tests. A copy of this test
+// binary that a test installed as a hook is started as "guard hook ..."; it exits
+// instead of running every test again.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "guard" {
+		os.Exit(3)
+	}
 	flag.Bool("update", false, "rewrite the golden files of the replay testdata")
 	code := m.Run()
 	if binaryCache.dir != "" {

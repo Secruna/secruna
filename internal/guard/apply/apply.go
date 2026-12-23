@@ -39,6 +39,7 @@ const (
 	stepBackup, stepRecheck, stepTemp, stepRename, stepValidate = "backup", "recheck", "temp", "rename", "validate"
 	// stepManifest follows the manifest's rename; stepRestore reports where rollback took a file's bytes from.
 	stepManifest, stepRestore = "manifest", "restore"
+	stepDirSync               = "dirsync" // before the directory fsync that follows the rename; its path is the directory
 )
 
 // FilePlan is one file of a client plan (§11.1 step 3); a symbolic link at Path must resolve inside Root (SEC-33).
@@ -60,8 +61,9 @@ type InstallPlan struct {
 }
 
 // Options are the inputs of Apply. Home is $SECRUNA_HOME; Now and NewID are required, Redact (R7) too with
-// DryRun; Confirm nil means --yes; Log nil logs nothing; fault is the test seam called before each write step;
-// owner is the test seam for the owner of a file (nil: the real one).
+// DryRun; Confirm nil means --yes; Log nil logs nothing; Verify is step 10 for one plan, called when the manifest is
+// in place (nil: not_verifiable is recorded); fault is the test seam called before each write step; owner is the test
+// seam for the owner of a file (nil: the real one).
 type Options struct {
 	Home                  string
 	DryRun, AllowFailOpen bool
@@ -72,6 +74,7 @@ type Options struct {
 	Redact                func(string) string
 	Confirm               func(summary string) bool
 	Log                   func(context.Context, event.Applied) error
+	Verify                func(context.Context, InstallPlan) Verification
 	fault                 func(step, path string) error
 	owner                 func(fs.FileInfo) (int, bool)
 	restrict              func(dir string) error // test seam for restrictToUser (nil: the real one)
@@ -181,7 +184,7 @@ func Apply(ctx context.Context, opt Options, plans []InstallPlan) (Result, error
 	return commit(ctx, opt, state, plans, ops, prior)
 }
 
-// commit writes the changed files in plan order, then the manifest; a failure restores them (§11.1 steps 7-9, 11).
+// commit writes the changed files in plan order, then the manifest; a failure restores them (§11.1 steps 7-11).
 func commit(ctx context.Context, opt Options, state string, plans []InstallPlan, ops []*op, prior *Manifest) (Result, error) {
 	changed, ids := 0, make([]string, len(plans))
 	for i, p := range plans {
@@ -208,7 +211,8 @@ func commit(ctx context.Context, opt Options, state string, plans []InstallPlan,
 	if err != nil {
 		return Result{}, rollback(ops, fmt.Errorf("manifest: %w", err), opt.fault)
 	}
-	out := summary(plans, ops) + compileReport(plans) + fmt.Sprintf("Applied: %d file(s) written; manifest revision %d.\nwarning: %s\n", changed, m.Revision, verificationNote)
+	data, verified := m.verify(ctx, opt, filepath.Join(state, "applied.json"), plans, data)
+	out := summary(plans, ops) + compileReport(plans) + fmt.Sprintf("Applied: %d file(s) written; manifest revision %d.\n", changed, m.Revision) + verified
 	if opt.Log != nil {
 		var clients []string
 		for _, p := range plans {
