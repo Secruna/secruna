@@ -4,7 +4,7 @@
 #
 # Tests of scan.sh and action.yml (scan-engine §10.1, FR-1.15). Usage: [SCAN_TEST_TREE=mirrored] scan_test.sh SECRUNA_BINARY.
 # The binary scans testdata/fixtures/scan-action and the action directory; a stub `secruna` serves the
-# injection and truncation cases. No network. Exit 0 passed, 1 a case failed, 2 cannot run.
+# injection, truncation and count cases. No network. Exit 0 passed, 1 a case failed, 2 cannot run.
 set -euo pipefail
 
 here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -38,14 +38,20 @@ cat >"$work/stub/secruna" <<'STUB'
 #!/usr/bin/env bash
 # Stub: records each argument on its own line; mode from STUB_MODE.
 printf '%s\n' "$@" >"$STUB_ARGS"
-md=
+md= json=
 while [[ $# -gt 0 ]]; do
-	case $1 in --output) [[ $2 == md=* ]] && md=${2#md=} ;; esac
+	case $1 in --output) case $2 in md=*) md=${2#md=} ;; json=*) json=${2#json=} ;; esac ;; esac
 	shift
 done
+[[ -z ${STUB_JSON+x} ]] && STUB_JSON='{"summary": {"fail_on_count": 0, "total": 0}}'
+[[ -z $STUB_JSON ]] || printf '%s\n' "$STUB_JSON" >"$json"
 case ${STUB_MODE:-} in
 big) # 2 MiB of 100-byte lines, the last without a newline.
 	awk 'BEGIN { for (i = 0; i < 20971; i++) printf "| line %06d | %83s |\n", i, "x"; printf "tail" }' >"$md"
+	exit 1 ;;
+utf8) # 1.2 MB of three-byte characters after STUB_PAD ASCII bytes, so that the cut falls inside one.
+	awk -v pad="${STUB_PAD:-}" 'BEGIN { for (i = 0; i < 33; i++) t = t "\342\202\254"
+		for (i = 0; i < 12000; i++) printf "|%s%s\n", (i ? "" : pad), t }' >"$md"
 	exit 1 ;;
 fail3) exit 3 ;;
 *) printf '# Secruna Scan\n\nstub report\n' >"$md"; exit 0 ;;
@@ -191,15 +197,53 @@ check "truncation: the report is 2 MiB" [ "$(wc -c <"$md" | tr -d ' ')" -ge 2097
 check "truncation: the summary is below 1,000,000 bytes" [ "$size" -lt 1000000 ]
 check "truncation: the summary is more than 990,000 bytes" [ "$size" -gt 990000 ]
 check "truncation: the last line points to the full report" sh -c 'tail -n 1 "$1" | grep -qF "$2"' sh "$summary" "$md"
-check "truncation: the rest is a prefix of the report ending at a line boundary" \
-	sh -c 'sed "\$d" "$1" | sed "\$d" >"$1.body"; n=$(wc -c <"$1.body"); head -c "$n" "$2" | cmp -s - "$1.body" && [ "$(head -c "$((n + 1))" "$2" | tail -c 1)" = "|" ]' \
-	sh "$summary" "$md"
+# whole_lines SUMMARY REPORT: without its two last lines, SUMMARY is a prefix of REPORT (whose lines begin
+# with "|") that ends at a line boundary.
+whole_lines() {
+	local n
+	LC_ALL=C sed '$d' "$1" | LC_ALL=C sed '$d' >"$1.body"
+	n=$(wc -c <"$1.body" | tr -d ' ')
+	[[ $n -gt 0 ]] && head -c "$n" "$2" | cmp -s - "$1.body" && [[ $(head -c "$((n + 1))" "$2" | tail -c 1) == '|' ]]
+}
+check "truncation: the rest is a prefix of the report ending at a line boundary" whole_lines "$summary" "$md"
 check "truncation: exit-code output is 1" has_out exit-code 1
+# Three offsets of a three-byte character: at least two of them put the byte limit inside a character.
+for pad in '' x xx; do
+	run_scan "utf8-${#pad}" "$work/stub" STUB_MODE=utf8 STUB_PAD="$pad"
+	size=$(wc -c <"$summary" | tr -d ' ')
+	check "truncation, multibyte, offset ${#pad}: between 990,000 and 1,000,000 bytes" [ "$size" -gt 990000 -a "$size" -lt 1000000 ]
+	check "truncation, multibyte, offset ${#pad}: whole lines, so whole characters" whole_lines "$summary" "$(out markdown-file)"
+done
 
 # 6. No report (internal error): exit-code 3, the summary says so.
 run_scan fail3 "$work/stub" STUB_MODE=fail3
 check "no report: exit-code output is 3" has_out exit-code 3
 check "no report: the summary says no report" grep -q 'no report' "$summary"
+
+# 6a. The counts are read from the JSON structure, not from its layout; a result without exactly one readable
+# pair never passes: exit code 0 becomes 3, and the log says why.
+decoy='"note": "\"summary\": {\"total\": 9, \"fail_on_count\": 9}", "units": [{"summary": {"total": 8, "fail_on_count": 8}}]'
+good='"summary": {"by_severity": {"total": 7}, "fail_on_count": 2, "top_rules": [{"total": 6}], "total": 41}'
+for layout in compact tabs; do
+	text="{$decoy, $good, \"z\": 1}"
+	[[ $layout == compact ]] || text=$(printf '{\n\t%s,\n\t"summary"\n:\n{\n\t\t"total"\t:\t41,\n\t\t"fail_on_count":2\n}\n}' "$decoy")
+	run_scan "counts-$layout" "$work/stub" STUB_JSON="$text"
+	check "counts, $layout layout: findings output" has_out findings 41
+	check "counts, $layout layout: fail-on-count output" has_out fail-on-count 2
+	check "counts, $layout layout: exit-code output is 0" has_out exit-code 0
+done
+n=0
+for text in '' '{' "{$decoy}" "{$good" "{$good, $good}" '{"summary": {"total": 0}}' '{"summary": {"total": "0", "fail_on_count": 0}}' \
+	'{"summary": {"total": -1, "fail_on_count": 0}}' '[{"summary": {"total": 0, "fail_on_count": 0}}]'; do
+	n=$((n + 1))
+	run_scan "badcounts-$n" "$work/stub" STUB_JSON="$text"
+	check "unreadable counts $n: the scan step completes" [ "$status" -eq 0 ]
+	check "unreadable counts $n: exit-code output is 3" has_out exit-code 3
+	check "unreadable counts $n: no count is reported" sh -c '! grep -qE "^(findings|fail-on-count)=." "$1"' sh "$output"
+	check "unreadable counts $n: the log says why" grep -q 'JSON result' "$log"
+done
+run_scan badcounts-code1 "$work/stub" STUB_JSON= STUB_MODE=big
+check "unreadable counts, exit code 1: kept" has_out exit-code 1
 
 # 7. An unknown format is refused before secruna runs (the action then fails: section 10).
 run_scan badformat "$work/stub" INPUT_FORMAT=sarif,html
@@ -259,8 +303,29 @@ set -e
 check "self-scan: exit 0 with --fail-on low" [ "$self" -eq 0 ]
 check "self-scan: no SCN-604 or SCN-606" sh -c '! grep -qE "\"rule_id\": *\"SCN-60[46]\"" "$1"' sh "$work/self.json"
 # Only rule_id fields count: coverage lists every rule id of its ASI category, findings or not.
-# The scanner does not read composite action.yml files yet, so section 8 and the injection cases
-# of section 10 carry SCN-604 for this action.
+# action.yml is read as the local action of a workflow, so the action is also scanned through a caller. The
+# control adds one agent step to the copy: both rules must then report it, or the clean result means nothing.
+caller() { # caller NAME: scans a repository whose workflow calls $work/NAME/act; the result is $work/NAME.json
+	mkdir -p "$work/$1/.github/workflows"
+	git init -q "$work/$1"
+	printf 'on: issues\npermissions: {contents: read}\njobs:\n  scan:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ./act\n' \
+		>"$work/$1/.github/workflows/scan.yml"
+	"$real" scan "$work/$1" --fail-on none --min-severity info --output "json=$work/$1.json" >"$work/$1.log" 2>&1
+}
+reports() { grep -qE "\"rule_id\": *\"$2\"" "$work/$1.json"; } # reports NAME RULE: RULE has a finding
+silent() { [[ -s $work/$1.json ]] && ! reports "$1" "$2"; }
+mkdir -p "$work/called/act" "$work/called-agent/act"
+cp "$action/action.yml" "$action"/*.sh "$work/called/act/"
+cp "$action"/*.sh "$work/called-agent/act/"
+awk '{ print } $0 == "  steps:" { print "    - uses: openai/codex-action@v1\n      with:\n        prompt: \"Review: ${{ github.event.issue.body }}\"" }' \
+	"$action/action.yml" >"$work/called-agent/act/action.yml"
+check "self-scan through a workflow: scanned" caller called
+check "self-scan through a workflow, control: scanned" caller called-agent
+for rule in SCN-604 SCN-606; do
+	check "self-scan through a workflow: no $rule" silent called "$rule"
+	check "control: $rule reports an agent step added to action.yml" reports called-agent "$rule"
+done
+check "self-scan through a workflow: action.yml was read" sh -c '! grep -q local_action_unread "$1"' sh "$work/called.json"
 
 # 10. The composite action: every step of action.yml through test/run_action.sh, with the install
 # stub of copy_action. A high finding at the default fail-on fails the last step with exit code 1.
@@ -304,6 +369,14 @@ check "action upload without sarif: the Scan step exits 2" [ "$(step Scan)" = 2 
 check "action upload without sarif: no upload" [ "$(step 'Upload SARIF')" = skipped ]
 check "action upload without sarif: the last step exits 2" [ "$(step 'Fail on findings')" = 2 ]
 
+# The scripts run through bash from any directory: a path with a blank, files without the executable bit.
+copy_action "$work/action dir"
+chmod 0644 "$work/action dir/install.sh" "$work/action dir/scan.sh"
+run_action act-blank "$work/real" "$work/action dir" -- path="$work/fixtures/high"
+check "action path with a blank, no executable bit: install ran" grep -qx 0.1.7 "$installed"
+check "action path with a blank, no executable bit: the Scan step exits 0" [ "$(step Scan)" = 0 ]
+check "action path with a blank, no executable bit: the last step exits 1" [ "$(step 'Fail on findings')" = 1 ]
+
 copy_action "$work/action-noexit"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$work/action-noexit/scan.sh"
 run_action act-noexit "$work/stub" "$work/action-noexit" --
@@ -335,7 +408,7 @@ mutant() { # mutant NAME FROM TO: a copy of the action whose action.yml has the 
 		check "control $1: the text to replace is in action.yml" false
 	copy_action "$work/$1" "$work/$1.yml"
 }
-mutant m-run 'run: "${GITHUB_ACTION_PATH}/scan.sh"' $'run: |\n        "${GITHUB_ACTION_PATH}/scan.sh" ${{ inputs.args }}'
+mutant m-run "run: 'bash \"\${GITHUB_ACTION_PATH}/scan.sh\"'" $'run: |\n        bash "${GITHUB_ACTION_PATH}/scan.sh" ${{ inputs.args }}'
 run_action m-run "$work/stub" "$work/m-run" -- args="\$(touch $work/pwned-m-run)"
 check "control: an expression in a run: block is executed by the injection test" [ -e "$work/pwned-m-run" ]
 check "control: an expression in a run: block is found by the static check" [ -n "$(run_expressions "$work/m-run.yml")" ]
@@ -361,7 +434,7 @@ printf '#!/usr/bin/env bash\nexit 1\n' >"$work/release/bin/openssl"
 chmod 0755 "$work/release/bin/openssl"
 fixture_release() { # fixture_release [VAR=VALUE...]
 	env -i PATH="$work/release/bin:$PATH" HOME="$work" RUNNER_OS=Linux RUNNER_ARCH=X64 "$@" \
-		bash "$work/release/test/fixture_release.sh" "$real" 0.0.1 8443 "$work/release/out" >"$work/release/log" 2>&1
+		bash "$work/release/test/fixture_release.sh" "$real" 0.0.1 "$work/release/out" >"$work/release/log" 2>&1
 }
 check "fixture release off a runner: refused" [ "$(fixture_release; printf '%s' "$?")" = 2 ]
 check "fixture release off a runner: says why" grep -q 'GITHUB_ACTIONS' "$work/release/log"

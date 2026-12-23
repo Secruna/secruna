@@ -67,7 +67,7 @@ Text such as `$(…)` or a backquote is passed to `secruna` as it is.
 
 | Output | Meaning |
 |---|---|
-| `exit-code` | Exit code of `secruna scan`: 0 nothing at or above `fail-on`, 1 at least one such finding, 2 usage or configuration error, 3 internal error |
+| `exit-code` | Exit code of `secruna scan`: 0 nothing at or above `fail-on`, 1 at least one such finding, 2 usage or configuration error, 3 internal error or a JSON result whose counts cannot be read |
 | `findings` | `summary.total` of the result |
 | `fail-on-count` | `summary.fail_on_count` of the result |
 | `sarif-file`, `json-file`, `markdown-file` | Paths of the files written; empty when not written |

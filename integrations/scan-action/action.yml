@@ -66,7 +66,7 @@ runs:
       shell: bash
       env:
         SECRUNA_VERSION: ${{ inputs.version }}
-      run: "${GITHUB_ACTION_PATH}/install.sh"
+      run: 'bash "${GITHUB_ACTION_PATH}/install.sh"'
     - name: Scan
       id: scan
       shell: bash
@@ -83,7 +83,7 @@ runs:
         RUN_BASE_SHA: ${{ github.event.workflow_run.pull_requests[0].base.sha }}
         INPUT_ARGS: ${{ inputs.args }}
         INPUT_CATEGORY: ${{ inputs.sarif-category }}
-      run: "${GITHUB_ACTION_PATH}/scan.sh"
+      run: 'bash "${GITHUB_ACTION_PATH}/scan.sh"'
     - name: Upload SARIF
       if: ${{ inputs.upload-sarif == 'true' && always() && steps.scan.outputs.sarif-file != '' }}
       uses: github/codeql-action/upload-sarif@v4

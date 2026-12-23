@@ -97,16 +97,30 @@ else
 	printf 'Secruna Scan wrote no report (exit code %s); see the log of the Scan step.\n' "$code" >>"$GITHUB_STEP_SUMMARY"
 fi
 
-# A count of the JSON result's top-level summary (indent four); empty when absent or unreadable.
+# A count of the JSON result's top-level summary, whatever the layout: one token per line, then the
+# value at the path summary.NAME. Empty unless the result is one complete object holding it once.
 count() {
 	[[ -f ${json:-$out/counts.json} ]] || return 0
-	awk -v k="\"$1\":" '$0 ~ "^    " k " [0-9]+,?$" { gsub(/[^0-9]/, "", $2); n++; v = $2 } END { if (n == 1) print v }' "${json:-$out/counts.json}"
+	LC_ALL=C grep -oE '"([^"\\]|\\.)*"|[][{}:,]|[^][{}:,"[:space:]]+' "${json:-$out/counts.json}" |
+		LC_ALL=C awk -v k="\"$1\"" '
+			$0 == "{" || $0 == "[" { depth++; if (depth == 2 && p1 == ":" && p2 == "\"summary\"") { on = 1; seen++ } }
+			$0 == "}" || $0 == "]" { depth--; if (depth == 1) on = 0 }
+			on && depth == 2 && p1 == ":" && p2 == k { n++; v = $0 }
+			{ p2 = p1; p1 = $0 }
+			END { if (depth == 0 && seen == 1 && n == 1 && v ~ /^[0-9]+$/) print v }'
 }
+findings=$(count total) fail_on_count=$(count fail_on_count)
+if [[ -z $findings || -z $fail_on_count ]]; then
+	findings='' fail_on_count=''
+	printf 'secruna scan-action: the counts of the JSON result cannot be read\n' >&2
+	# Without a readable result nothing shows that the scan was clean.
+	[[ $code -ne 0 ]] || code=3
+fi
 
 {
 	printf 'exit-code=%s\n' "$code"
-	printf 'findings=%s\n' "$(count total)"
-	printf 'fail-on-count=%s\n' "$(count fail_on_count)"
+	printf 'findings=%s\n' "$findings"
+	printf 'fail-on-count=%s\n' "$fail_on_count"
 	printf 'sarif-file=%s\n' "$([[ -n $sarif && -f $sarif ]] && printf '%s' "$sarif")"
 	printf 'json-file=%s\n' "$([[ -n $json && -f $json ]] && printf '%s' "$json")"
 	printf 'markdown-file=%s\n' "$md"
