@@ -704,6 +704,9 @@ func TestR3AllowListNamesTheRowThatPinsEachModule(t *testing.T) {
 		"example.com/a # a comment that names no row\n",
 		"example.com/a example.com/b # tech-stack.md §2.2: example.com/a\n",
 		"example.com/a test # tech-stack.md §2.2: example.com/a\n",
+		// The row must be the row of the module on the line, not of another or of one whose path only starts the same.
+		"example.com/a # tech-stack.md §2.2: example.com/b (the row of another module)\n",
+		"example.com/a # tech-stack.md §2.2: example.com/ab\n",
 		// A second line for a module would widen or narrow the first; neither wins.
 		"example.com/a tests # tech-stack.md §2.2: example.com/a\nexample.com/a # tech-stack.md §2.2: example.com/a\n",
 	} {
@@ -1361,12 +1364,14 @@ func TestUnloadableGraphFailsClosed(t *testing.T) {
 		{"no-go-mod", "directory prefix . does not contain main module", ""}, // GOWORK=off: no workspace names one
 		{"not-in-cache", "GOPROXY=off", ""},
 		{"many-problems", " more lines", ""},
-		{"many-stderr", " more lines", ""}, // go list fails: the cap holds for the whole message
+		{"many-stderr", " earlier lines left out", ""}, // go list fails: the cap holds for the whole message
 		{"unbuilt-custom-tag", "\n  pkg/b/b_release.go", ""},
 		{"unbuilt-platform", "\n  pkg/b/b_other.go", ""},           // aix/ppc64: no host of the project
 		{"unbuilt-package", "\n  internal/release/release.go", ""}, // go list ./... skips it silently
-		{"unbuilt-nested-module", "\n  cmd/x/x.go", ""},            // a third module: in no graph
+		{"unbuilt-nested-module", "\n  cmd/x/x.go", ""},            // a second module: in no graph
 		{"unbuilt-cgo", "\n  pkg/b/b_cgo.go", ""},                  // loaded with CGO_ENABLED=0
+		// Built as a dependency, so its non-test file is checked; its test file is not.
+		{"unbuilt-replaced-module-test", "\n  internal/shim/shim_test.go", "shim/shim.go"},
 	} {
 		dir := fixture(t, test.name)
 		resolved, _ := filepath.EvalSymlinks(dir)
@@ -1453,7 +1458,7 @@ func TestGoListErrorQuotesAtMost20LinesOfStderr(t *testing.T) {
 		names = append(names, fmt.Sprintf("nosuch/q%02d", i))
 	}
 
-	_, err := goList(t.Context(), repositoryRoot, []string{"GOPROXY=off"}, timeout, maxOutput, names...)
+	_, err := goList(t.Context(), repositoryRoot, []string{"GOPROXY=off"}, names...)
 	if err == nil || !strings.Contains(err.Error(), "nosuch/q") || strings.Count(err.Error(), "\n")+1 > maxLines {
 		t.Errorf("goList: %v; want an error with at most %d lines", err, maxLines)
 	}
@@ -1538,7 +1543,7 @@ func ciJob(workflow, job string) []string {
 // "structure" (no "-" that ignores the exit code, no "|| true"); no .IGNORE and no MAKEFLAGS option that ignores
 // errors (a short option could be -i, so only long options pass); and the job structure of ci.yml, under that
 // status-check name, runs make lint-repo with no condition, no dependency on a job that could be skipped, and no
-// ignored failure.
+// ignored failure. test-go fetches the dependencies before its first go test, for the structure tests.
 func wiring(makefile, workflow string) []string {
 	var problems []string
 
@@ -1566,6 +1571,15 @@ func wiring(makefile, workflow string) []string {
 
 	if i := slices.Index(recipe, "@$(GO) mod download"); i < 0 || i > run {
 		problems = append(problems, "lint-repo does not run @$(GO) mod download before structure")
+	}
+
+	// The structure tests in make test load the module on four platforms with GOPROXY=off as well; the jobs that run
+	// make test do not run lint-repo, so test-go fetches the dependencies before its first go test.
+	test := rules["test-go"].recipe
+	first := slices.IndexFunc(test, func(line string) bool { return strings.Contains(line, "$(GO) test ") })
+
+	if i := slices.Index(test, "@$(GO) mod download"); i < 0 || first < 0 || i > first {
+		problems = append(problems, "test-go does not run @$(GO) mod download before go test")
 	}
 
 	if _, ok := rules[".IGNORE"]; ok {
@@ -1635,8 +1649,10 @@ func TestStructureRunsInMakeLintMakeCheckAndTheCIJob(t *testing.T) {
 		{"step skipped, condition first", "ci", step, "      - if: false\n        name: Repository layout"},
 		{"step may fail, first key", "ci", step, "      - continue-on-error: true\n        name: Repository layout"},
 		{"step in another job", "ci", "  structure:\n", "  structure-old:\n"},
-		{"no module download", "Makefile", download, ""},
+		{"no module download", "Makefile", download + run, run},
 		{"download after the check", "Makefile", download + run, run + download},
+		{"tests without the download", "Makefile", "test-go:\n" + download, "test-go:\n"},
+		{"tests before the download", "Makefile", "test-go:\n" + download, "test-go:\n\t@$(GO) test ./pkg/...\n" + download},
 		{"make ignores errors", "Makefile", "MAKEFLAGS += --no-builtin-rules", "MAKEFLAGS += -i --no-builtin-rules"},
 		{"make ignores errors, long", "Makefile", "MAKEFLAGS += --no-builtin-rules", "MAKEFLAGS += --ignore-errors --no-builtin-rules"},
 		{"make ignores lint-repo", "Makefile", lintLine, ".IGNORE: lint-repo\n\n" + lintLine},
@@ -1691,9 +1707,9 @@ func TestMakeRulesIgnoresTargetSpecificVariables(t *testing.T) {
 	}
 }
 
-// The limits of go list, through goList: load passes at most 10 minutes and 256 MiB; a cancelled context or the
-// limit on time stops it, and output beyond the limit fails the write, and with it the child process. The same call
-// within the limits succeeds, so each failure comes from its limit.
+// The limits of go list, through goList: at most 10 minutes and 256 MiB; a cancelled context or the limit on time
+// stops it, and output beyond the limit fails the write, and with it the child process. The same call within the
+// limits succeeds, so each failure comes from its limit.
 func TestGoListLimitsOnTimeAndOutput(t *testing.T) {
 	t.Parallel()
 
@@ -1701,22 +1717,24 @@ func TestGoListLimitsOnTimeAndOutput(t *testing.T) {
 		t.Errorf("timeout %v, maxOutput %d bytes; want at most 10 minutes and 256 MiB", timeout, maxOutput)
 	}
 
-	if out, err := goList(t.Context(), repositoryRoot, nil, timeout, maxOutput, "-json", "std"); err != nil || len(out) <= 1<<10 {
+	if out, err := goList(t.Context(), repositoryRoot, nil, "-json", "std"); err != nil || len(out) <= 1<<10 {
 		t.Errorf("goList -json std within the limits: %d bytes, %v; want more than 1 KiB and no error", len(out), err)
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	if out, err := goList(ctx, repositoryRoot, nil, timeout, maxOutput, "std"); err == nil || len(out) > 0 {
+	if out, err := goList(ctx, repositoryRoot, nil, "std"); err == nil || len(out) > 0 {
 		t.Errorf("goList with a cancelled context: %d bytes, %v; want an error and no output", len(out), err)
 	}
 
-	if out, err := goList(t.Context(), repositoryRoot, nil, time.Nanosecond, maxOutput, "std"); err == nil || len(out) > 0 {
+	ctx = withLimits(t.Context(), limits{time: time.Nanosecond, output: maxOutput})
+	if out, err := goList(ctx, repositoryRoot, nil, "std"); err == nil || len(out) > 0 {
 		t.Errorf("goList with a limit of 1 ns: %d bytes, %v; want an error and no output", len(out), err)
 	}
 
-	if out, err := goList(t.Context(), repositoryRoot, nil, timeout, 1<<10, "-json", "std"); err == nil || len(out) > 0 {
+	ctx = withLimits(t.Context(), limits{time: timeout, output: 1 << 10})
+	if out, err := goList(ctx, repositoryRoot, nil, "-json", "std"); err == nil || len(out) > 0 {
 		t.Errorf("goList with a limit of 1 KiB: %d bytes, %v; want an error and no output", len(out), err)
 	}
 
@@ -1727,6 +1745,87 @@ func TestGoListLimitsOnTimeAndOutput(t *testing.T) {
 
 	if n, err := c.Write([]byte("{}")); err != nil || n != 2 {
 		t.Errorf("a write within maxOutput: %d bytes, %v; want 2 and no error", n, err)
+	}
+}
+
+// load, the real path, runs go list with the limits of its context, and without them with 10 minutes and 256 MiB: a
+// load with a limit of 1 ns or of 1 KiB fails, and the same load within the limits succeeds, so each failure comes
+// from its limit and load cannot pass other limits to go list.
+func TestLoadPassesItsLimitsToGoList(t *testing.T) {
+	t.Parallel()
+
+	if got := limitsOf(t.Context()); got != (limits{time: 10 * time.Minute, output: 256 << 20}) {
+		t.Errorf("limitsOf without limits = %+v, want 10 minutes and 256 MiB", got)
+	}
+
+	dir, err := filepath.EvalSymlinks(fixture(t, "base"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		name   string
+		limits limits
+		ok     bool
+	}{
+		{"within the limits", limits{time: timeout, output: maxOutput}, true},
+		{"1 ns", limits{time: time.Nanosecond, output: maxOutput}, false},
+		{"1 KiB", limits{time: timeout, output: 1 << 10}, false},
+	} {
+		g, err := load(withLimits(t.Context(), test.limits), dir, "linux/amd64")
+		if (err == nil) != test.ok || (g != nil) != test.ok {
+			t.Errorf("%s: load = %v, %v; want success %v", test.name, g != nil, err, test.ok)
+		}
+	}
+}
+
+// A failure of go list keeps the end of its stderr, where the go command names the cause, in the order go wrote it:
+// cutting the message at its head would drop the last of the 30 unknown directives.
+func TestGoListErrorKeepsTheCauseInItsOrder(t *testing.T) {
+	t.Parallel()
+
+	code, out := check(t, fixture(t, "many-stderr"))
+
+	var seen []int
+
+	for line := range strings.Lines(out) {
+		var n int
+		if _, after, ok := strings.Cut(line, "unknown directive: bad"); ok && len(after) >= 2 {
+			_, _ = fmt.Sscanf(after[:2], "%d", &n)
+			seen = append(seen, n)
+		}
+	}
+
+	if code != kit.ExitCannotRun || len(seen) == 0 || seen[len(seen)-1] != 30 || !slices.IsSorted(seen) ||
+		!strings.Contains(out, "earlier lines left out") {
+		t.Errorf("exit code %d, directives %v; want 2, the directives in ascending order up to bad30, and the count "+
+			"of the lines left out:\n%s", code, seen, out)
+	}
+}
+
+// No line of a message is longer than 4 KiB, whatever one line of go list's stderr holds: a directive of 100 KiB in
+// go.mod, which the go command echoes, is cut, and the cut says how much it left out.
+func TestMessageLinesAreCutAt4KiB(t *testing.T) {
+	t.Parallel()
+
+	dir := fixture(t, "base")
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module github.com/secruna/secruna\n\ngo 1.27.0\n\n"+
+		strings.Repeat("x", 100<<10)+" y\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out := check(t, dir)
+
+	longest := slices.MaxFunc(strings.Split(out, "\n"), func(a, b string) int { return len(a) - len(b) })
+	if code != kit.ExitCannotRun || len(longest) > 4<<10+64 || !strings.Contains(out, "bytes cut") {
+		t.Errorf("exit code %d, longest line %d bytes; want 2, at most 4 KiB and a note of the cut:\n%.300s", code,
+			len(longest), out)
+	}
+
+	// cut stops at the start of a character: a line of 4 KiB minus one byte and a two-byte character keeps neither
+	// byte of the character.
+	if got := cut(strings.Repeat("x", maxLineLen-1) + "é"); !strings.HasPrefix(got, strings.Repeat("x", maxLineLen-1)+" ... (2 bytes cut)") {
+		t.Errorf("cut splits a character: %q", got[maxLineLen-8:])
 	}
 }
 

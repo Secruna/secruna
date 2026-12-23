@@ -1,0 +1,27 @@
+A module nested under internal/ and brought in by a replace directive: go list builds its package as a dependency,
+so its non-test file is checked, but no graph builds its test file (go list -test tests only the packages of the main
+module). The test file is unbuilt and the check fails closed instead of counting it as checked.
+-- go.mod --
+module github.com/secruna/secruna
+
+go 1.27.0
+
+require (
+	example.com/shim v0.0.0
+	github.com/google/uuid v1.6.0
+	pgregory.net/rapid v1.3.0
+)
+
+replace example.com/shim => ./internal/shim
+
+replace github.com/google/uuid => ./thirdparty/uuid
+
+replace pgregory.net/rapid => ./thirdparty/rapid
+-- internal/shim/go.mod --
+module example.com/shim
+-- internal/shim/shim.go --
+package shim
+-- internal/shim/shim_test.go --
+package shim; import ("testing"; _ "os/exec"); func TestShim(*testing.T) {}
+-- internal/billing/billing.go --
+package billing; import _ "example.com/shim"

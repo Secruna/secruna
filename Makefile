@@ -156,7 +156,9 @@ test-azure:
 # more than 30 minutes for internal/scan/rules under the race detector).
 TEST_TIMEOUT ?= 30m
 
+# The structure tests load the module with GOPROXY=off, and the CI jobs that run make test do not run lint-repo.
 test-go:
+	@$(GO) mod download
 	@echo "== test: go test -race"
 	@PATH="$(BIN)/.venv/bin:$$PATH" $(GO) test -race -timeout $(TEST_TIMEOUT) ./...
 

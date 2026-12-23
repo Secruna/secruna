@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/secruna/secruna/tools/repo-checks/boundary"
 	"github.com/secruna/secruna/tools/repo-checks/kit"
@@ -38,6 +39,7 @@ const (
 	maxMakefile = 1 << 20          // bytes of the Makefile that R10 reads for the generated set
 	maxLines    = 20               // lines that a message of the check writes to stderr
 	maxR1File   = 8 << 20          // bytes of a file that R1 reads: the limit of the boundary check
+	maxLineLen  = 4 << 10          // bytes of one line of a message; the rest is cut
 )
 
 // pkgThirdParty lists the third-party modules that pkg/* may import (rule R3).
@@ -102,7 +104,7 @@ func RunBuild(ctx context.Context, root string, build Build, regenerate Regenera
 	code := kit.ExitClean
 	if err != nil { // inspect then returns no result
 		code = kit.ExitCannotRun
-		errOut.Printf("structure: %s\n", redact(err.Error()))
+		errOut.Printf("structure: %s\n", cut(redact(err.Error())))
 	}
 
 	for _, res := range results {
@@ -113,7 +115,7 @@ func RunBuild(ctx context.Context, root string, build Build, regenerate Regenera
 		}
 
 		for _, line := range append(res.violations, summary) {
-			out.Printf("%s: %s\n", res.id, redact(line))
+			out.Printf("%s: %s\n", res.id, cut(redact(line)))
 		}
 	}
 
@@ -142,6 +144,26 @@ func redactor(tree string) func(string) string {
 	}
 
 	return strings.NewReplacer(pairs...).Replace
+}
+
+// cut shortens every line of a message to maxLineLen bytes, at the start of a character, and says how many bytes it
+// left out: one line of a child process's stderr can be as long as maxOutput. It runs after redaction, so that it
+// never splits a path that redaction would strip.
+func cut(message string) string {
+	lines := strings.Split(message, "\n")
+
+	for i, line := range lines {
+		if len(line) > maxLineLen {
+			end := maxLineLen
+			for end > 0 && !utf8.RuneStart(line[end]) {
+				end--
+			}
+
+			lines[i] = fmt.Sprintf("%s ... (%d bytes cut)", line[:end], len(line)-end)
+		}
+	}
+
+	return strings.Join(lines, "\n")
 }
 
 // result is the outcome of one rule: its violations, or the line saying that it holds.
@@ -241,8 +263,10 @@ func loadAll(ctx context.Context, root, suffix string) ([]*graph, error) {
 }
 
 // treeFiles returns, in walk order, the Go files and the module files (go.mod, go.work) in the tree that the go
-// command does not skip (testdata, names that start with "." or "_"), relative to root with slashes. The Go files of
-// a nested module are in, and so fail as unbuilt.
+// command does not skip (testdata, names that start with "." or "_"), relative to root with slashes. Those of a
+// module nested in the tree are in as well: a package of it that no graph reaches fails as unbuilt; one that a replace
+// directive brings in is built as a dependency, so its non-test files are checked, and its test files, which no graph
+// builds, fail as unbuilt.
 func treeFiles(root string) (files, modules []string, err error) {
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -349,20 +373,22 @@ func quote(entries []string) string {
 }
 
 // allowList parses pkg-thirdparty.txt: "<module path> [tests] # tech-stack.md §2.2: <row>" per line, where "tests"
-// admits the module in test code only; a line that starts with "#" is a comment. Any other line is an error, so a
-// malformed list never allows a module. "tech-stack.md §2.2" is the id of the table of pinned modules in the design
-// notes, which are kept outside this repository; the list cites it as an id, not as a path. The result maps each listed module to whether it is for tests only.
+// admits the module in test code only and the row starts with the module path; a line that starts with "#" is a
+// comment. Any other line is an error, so a malformed list never allows a module. "tech-stack.md §2.2" is the id of
+// the table of pinned modules in the design notes, which are kept outside this repository; the list cites it as an
+// id, not as a path. The result maps each listed module to whether it is for tests only.
 func allowList(text string) (map[string]bool, error) {
 	listed := map[string]bool{}
 
 	for line := range strings.Lines(text) {
 		module, comment, _ := strings.Cut(line, "#")
 		fields := strings.Fields(module)
+		row, named := strings.CutPrefix(strings.TrimSpace(comment), "tech-stack.md §2.2: ")
 
 		switch {
 		case len(fields) == 0: // a comment or an empty line
-		case len(fields) > 2 || len(fields) == 2 && fields[1] != "tests" ||
-			!strings.HasPrefix(strings.TrimSpace(comment), "tech-stack.md §2.2: "):
+		case len(fields) > 2 || len(fields) == 2 && fields[1] != "tests" || !named ||
+			row != fields[0] && !strings.HasPrefix(row, fields[0]+" "):
 			return nil, fmt.Errorf("pkg-thirdparty.txt: a line not in the format of its header: %q", strings.TrimSpace(line))
 		default:
 			if _, twice := listed[fields[0]]; twice { // neither line may widen or narrow the other
@@ -394,9 +420,12 @@ type graph struct {
 type listedPackage struct {
 	ImportPath, Name, Dir string
 	Standard, Incomplete  bool
-	Module                *struct{ Path string }
-	Error                 *struct{ Err string }
-	DepsErrors            []*struct{ Err string }
+	Module                *struct {
+		Path string
+		Main bool
+	}
+	Error      *struct{ Err string }
+	DepsErrors []*struct{ Err string }
 
 	GoFiles, TestGoFiles, XTestGoFiles, Imports, InvalidGoFiles, EmbedFiles []string
 }
@@ -422,7 +451,7 @@ func load(ctx context.Context, root, platform string) (*graph, error) {
 
 	var problems []string
 
-	out, err := goList(ctx, root, env, timeout, maxOutput, "-e", "-deps", "-test", "-tags="+tags,
+	out, err := goList(ctx, root, env, "-e", "-deps", "-test", "-tags="+tags,
 		"-json=ImportPath,Name,Dir,Standard,GoFiles,TestGoFiles,XTestGoFiles,Imports,Incomplete,InvalidGoFiles,"+
 			"EmbedFiles,Module,Error,DepsErrors", "./...")
 
@@ -454,7 +483,14 @@ func load(ctx context.Context, root, platform string) (*graph, error) {
 				g.rootTops[top] = true
 			}
 
-			for _, file := range slices.Concat(p.GoFiles, p.TestGoFiles, p.XTestGoFiles) {
+			// go list reports the test files of every package, but -test builds only those of the main module; a
+			// module nested in the tree and brought in by a replace directive is not one.
+			built := p.GoFiles
+			if p.Module != nil && p.Module.Main {
+				built = slices.Concat(p.GoFiles, p.TestGoFiles, p.XTestGoFiles)
+			}
+
+			for _, file := range built {
 				g.files[filepath.ToSlash(filepath.Join(rel, file))] = true
 			}
 
@@ -476,7 +512,7 @@ func load(ctx context.Context, root, platform string) (*graph, error) {
 		}
 	}
 
-	if err != nil {
+	if err != nil { // a failure of go list as a whole leaves no package, so its stderr is the only problem
 		problems = append(problems, err.Error()) // the tree is stripped below
 	}
 
@@ -488,13 +524,38 @@ func load(ctx context.Context, root, platform string) (*graph, error) {
 	return nil, errors.New(strings.ReplaceAll(quote(problems), root+string(filepath.Separator), ""))
 }
 
-// goList runs go list in dir with the variables env added, for at most limit and with at most maxOut bytes on each
-// of stdout and stderr. An error carries the last lines of its stderr.
-func goList(ctx context.Context, dir string, env []string, limit time.Duration, maxOut int, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, limit)
+// limits bound one child process of load: its run time and the bytes it may write on each of stdout and stderr.
+type limits struct {
+	time   time.Duration
+	output int
+}
+
+type limitsKey struct{}
+
+// withLimits returns a context whose loads run go list within l instead of timeout and maxOutput.
+func withLimits(ctx context.Context, l limits) context.Context {
+	return context.WithValue(ctx, limitsKey{}, l)
+}
+
+// limitsOf returns the limits that withLimits put in ctx, or timeout and maxOutput.
+func limitsOf(ctx context.Context) limits {
+	if l, ok := ctx.Value(limitsKey{}).(limits); ok {
+		return l
+	}
+
+	return limits{time: timeout, output: maxOutput}
+}
+
+// goList runs go list in dir with the variables env added, within the limits of ctx. An error carries the last
+// lines of its stderr in the order go wrote them, where go names the cause: at most maxLines-3 and a line that counts
+// the earlier ones, so that quote keeps them all under the first line of the message.
+func goList(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	l := limitsOf(ctx)
+
+	ctx, cancel := context.WithTimeout(ctx, l.time)
 	defer cancel()
 
-	stdout, stderr := capped{max: maxOut}, capped{max: maxOut}
+	stdout, stderr := capped{max: l.output}, capped{max: l.output}
 
 	cmd := exec.CommandContext(ctx, "go", append([]string{"list"}, args...)...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, &stdout, &stderr
@@ -502,8 +563,11 @@ func goList(ctx context.Context, dir string, env []string, limit time.Duration, 
 
 	if err := cmd.Run(); err != nil {
 		lines := strings.Split(strings.TrimSpace(stderr.buf.String()), "\n")
+		if keep := maxLines - 3; len(lines) > keep+1 {
+			lines = append([]string{fmt.Sprintf("(%d earlier lines left out)", len(lines)-keep)}, lines[len(lines)-keep:]...)
+		}
 
-		return nil, fmt.Errorf("go list: %w: %s", err, strings.Join(lines[max(0, len(lines)-maxLines):], "\n"))
+		return nil, fmt.Errorf("go list: %w: %s", err, strings.Join(lines, "\n"))
 	}
 
 	return stdout.buf.Bytes(), nil
