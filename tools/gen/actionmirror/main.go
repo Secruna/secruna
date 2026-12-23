@@ -748,12 +748,17 @@ func publish(ctx context.Context, opts Options, treeDir string, git func(context
 		return fmt.Errorf("output directory: %w", err)
 	}
 
-	gitDir, err := os.MkdirTemp("", "actionmirror-git-")
+	// The git directory sits one level below a private temporary directory: a git directory
+	// directly in the shared temporary directory makes that directory look like a work tree to
+	// tools that refuse to write Content inside one (benchhook import --out).
+	scratch, err := os.MkdirTemp("", "actionmirror-git-")
 	if err != nil {
 		return fmt.Errorf("temporary directory: %w", err)
 	}
 
-	defer func() { _ = os.RemoveAll(gitDir) }()
+	defer func() { _ = os.RemoveAll(scratch) }()
+
+	gitDir := filepath.Join(scratch, "git")
 
 	identity := []string{
 		"GIT_AUTHOR_NAME=secruna release", "GIT_AUTHOR_EMAIL=release@secruna.invalid",
