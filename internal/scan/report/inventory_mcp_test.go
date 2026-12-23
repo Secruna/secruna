@@ -390,10 +390,31 @@ func TestMCPInventoryUnknownSkipped(t *testing.T) {
 		t.Fatalf("the complete node: %d records, %d skipped", len(recs), len(skipped))
 	}
 	unknown := model.NewUnknown("unparsed", model.Loc{})
-	for _, key := range []string{"package", "package/pinned", "package/manager", "package/version", "enabled", "approval", "approval/mode"} {
-		recs, skipped := MCPInventory([]model.Node{withMember(files, key, unknown)})
+	str := func(s string) model.Value { return model.NewString(s, "", model.Loc{}) }
+	for _, c := range []struct {
+		key string
+		v   model.Value
+	}{
+		{"package", unknown},
+		{"package/pinned", unknown},
+		{"package/manager", unknown},
+		{"package/version", unknown},
+		{"enabled", unknown},
+		{"approval", unknown},
+		{"approval/mode", unknown},
+		{"pinned", unknown},
+		// Each remaining guard on its own: the rest of the node is complete.
+		{"name", unknown},
+		{"repo_local", unknown},
+		{"launch_canonical/t", unknown},
+		{"launch_id", str("8fjgv8f4dwey3y0nahmjvhdtsk")},
+		{"launch_id", unknown},
+		{"entry_sha256", str(strings.Repeat("0", 64))},
+		{"entry_sha256", unknown},
+	} {
+		recs, skipped := MCPInventory([]model.Node{withMember(files, c.key, c.v)})
 		if len(recs) != 0 || !reflect.DeepEqual(skipped, []MCPSkipped{{Unit: acmeUnit, Path: ".mcp.json"}}) {
-			t.Errorf("unknown %s: records %s, skipped %v, want none and the node skipped", key, recordJSON(t, recs), skipped)
+			t.Errorf("%s = %v: records %s, skipped %v, want none and the node skipped", c.key, c.v, recordJSON(t, recs), skipped)
 		}
 	}
 }

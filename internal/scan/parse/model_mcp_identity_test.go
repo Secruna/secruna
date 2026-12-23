@@ -102,6 +102,115 @@ func TestEntrySHA256SecretRotation(t *testing.T) {
 	}
 }
 
+// TestEntrySHA256RotationDialects: rotating a token in a URL query, in a
+// Codex TOML entry or in ~/.claude.json (top level and per project) leaves
+// every entry_sha256 and launch_id unchanged. A server URL loses its
+// userinfo in the canonical object, so a password there is never hashed.
+func TestEntrySHA256RotationDialects(t *testing.T) {
+	t.Parallel()
+	codex := mcpClientFile{path: "~/.codex/config.toml", client: "codex", format: "toml", scope: model.ScopeUser}
+	claude := mcpClientFile{path: "~/.claude.json", client: "claude-code", format: "json", scope: model.ScopeUser}
+	for _, c := range []struct {
+		name, data string
+		f          mcpClientFile
+		nodes      int
+	}{
+		{"URL query", `{"mcpServers": {"s": {"url": "https://mcp.example.com/mcp?token=@SECRET@"}}}`, projectMCP(), 1},
+		{"URL userinfo", `{"mcpServers": {"s": {"url": "https://alice:@SECRET@@mcp.example.com/mcp"}}}`, projectMCP(), 1},
+		{"codex", `[mcp_servers.a]
+command = "npx"
+args = ["-y", "@acme/mcp-files@1.4.2", "--api-key", "@SECRET@"]
+env = { GITHUB_TOKEN = "@SECRET@" }
+env_vars = ["LOCAL_TOKEN"]
+
+[mcp_servers.b]
+url = "https://mcp.example.com/tracker"
+bearer_token_env_var = "TRACKER_TOKEN"
+http_headers = { "X-Api-Key" = "@SECRET@" }
+`, codex, 2},
+		{"claude.json", `{"mcpServers": {"a": {"command": "acme-mcp", "args": ["--api-key=@SECRET@"], "env": {"K": "@SECRET@"}}},
+"projects": {"/work/acme": {"mcpServers": {"b": {"url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer @SECRET@"}}}}}}`, claude, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var first []string
+			for i, tok := range []string{syntheticSecret, rotatedSecret, "acme-plain-1", "acme-plain-2"} {
+				p := produceServers(c.f, strings.ReplaceAll(c.data, "@SECRET@", tok))
+				if len(p.Nodes) != c.nodes {
+					t.Fatalf("token %d: %d nodes, want %d, diagnostics %v", i, len(p.Nodes), c.nodes, p.Diagnostics)
+				}
+				var got []string
+				for _, n := range p.Nodes {
+					got = append(got, strAt(t, n, "/entry_sha256"), strAt(t, n, "/launch_id"))
+				}
+				if i == 0 {
+					first = got
+				} else if !reflect.DeepEqual(got, first) {
+					t.Errorf("token %d: identities %v, want %v", i, got, first)
+				}
+			}
+		})
+	}
+}
+
+// TestMCPServersLaunchAlignment: in files with several groups (Codex
+// plugins, ~/.claude.json projects) every node gets the launch of its own
+// entry, and a launch whose id is not the node's gives no identity.
+func TestMCPServersLaunchAlignment(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		f    mcpClientFile
+		data string
+	}{
+		{mcpClientFile{path: "~/.codex/config.toml", client: "codex", format: "toml", scope: model.ScopeUser}, `[mcp_servers.a]
+command = "cmd-a"
+
+[plugins.acme.mcp_servers.b]
+command = "cmd-b"
+
+[mcp_servers.c]
+command = "cmd-c"
+`},
+		{
+			mcpClientFile{path: "~/.claude.json", client: "claude-code", format: "json", scope: model.ScopeUser},
+			`{"mcpServers": {"a": {"command": "cmd-a"}}, "projects": {"/work/acme": {"mcpServers": {"b": {"command": "cmd-b"}}}, "/work/other": {"mcpServers": {"c": {"command": "cmd-c"}}}}}`,
+		},
+	} {
+		p := produceServers(c.f, c.data)
+		if len(p.Nodes) != 3 {
+			t.Fatalf("%s: %d nodes, want 3, diagnostics %v", c.f.path, len(p.Nodes), p.Diagnostics)
+		}
+		for _, n := range p.Nodes {
+			name := strAt(t, n, "/name")
+			if got := strAt(t, n, "/launch_canonical/cmd"); got != "cmd-"+name {
+				t.Errorf("%s: server %s has the launch of %s", c.f.path, name, got)
+			}
+		}
+	}
+	a := oneServer(t, projectMCP(), "a", `{"command": "cmd-a"}`)
+	other := entryLaunch(mustNode(t, `{"command": "cmd-b"}`), dialectOf(ClientClaudeCode), mcpid.Context{})
+	if other == nil {
+		t.Fatal("no launch for cmd-b")
+	}
+	n := a
+	n.Fields = withIdentity(a, other)
+	for _, key := range append(identityFields(), "launch_id", "package") {
+		if !field(t, n, key).IsUnknown() {
+			t.Errorf("misaligned launch: %s = %v, want unknown", key, field(t, n, key))
+		}
+	}
+}
+
+// mustNode parses a JSON object into a positioned tree.
+func mustNode(t *testing.T, s string) *Node {
+	t.Helper()
+	root, diags := mcpRoot(context.Background(), Input{Unit: "u", Path: "x.json", Data: []byte(s)}, "json", false)
+	if root == nil {
+		t.Fatalf("parse %s: %v", s, diags)
+	}
+	return root
+}
+
 // TestEntrySHA256Rename: renaming the server changes entry_sha256 and
 // leaves launch_id (criterion 1); changing the launch changes both.
 func TestEntrySHA256Rename(t *testing.T) {
