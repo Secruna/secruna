@@ -106,7 +106,9 @@ var (
 	// lineStart matches a marker that starts a heading, a list item, a
 	// setext underline or an ordered list item at the start of a line.
 	lineStart = regexp.MustCompile(`(?m)^([ \t]*)([#+=-]|[0-9]+[.)])`)
-	wwwName   = regexp.MustCompile(`(?i)\b(www)\.`)
+	// wwwName also matches after "_", which is no word boundary but may
+	// precede an autolink.
+	wwwName = regexp.MustCompile(`(?i)(\b|_)(www)\.`)
 )
 
 // esc escapes rule text for Markdown, so that it renders as the plain text
@@ -116,7 +118,7 @@ var (
 func esc(s string) string {
 	s = punct().Replace(s)
 	s = strings.ReplaceAll(s, "://", `\://`)
-	s = wwwName.ReplaceAllString(s, `$1\.`)
+	s = wwwName.ReplaceAllString(s, `$1$2\.`)
 
 	return lineStart.ReplaceAllStringFunc(s, func(m string) string {
 		i := len(m) - 1
