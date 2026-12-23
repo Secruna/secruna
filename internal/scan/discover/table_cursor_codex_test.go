@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/secruna/secruna/internal/platform/paths"
+	"github.com/secruna/secruna/internal/scan/model"
+	"github.com/secruna/secruna/internal/scan/parse"
 )
 
 // The fixture trees (testdata/fixtures/discovery/cursor, …/codex).
@@ -417,6 +419,52 @@ func TestCursorConfigDirRelocatesOnlyCLIConfig(t *testing.T) {
 		}
 	}
 	eq(t, "cli-config.json rows and keys", keys, [][]string{{"version", "permissions", "approvalMode", "sandbox"}})
+}
+
+// The allow-list of the cli-config.json row is enforced, not only declared:
+// the model built from the row holds the allowed keys of both candidates and
+// none of the identity keys that the files contain (§2.2.2, §2.9).
+func TestCursorCLIConfigIdentityKeysDiscarded(t *testing.T) {
+	t.Parallel()
+	rows := slices.DeleteFunc(rowsOf("cursor"), func(r Row) bool { return r.Base != BaseCursorCLI })
+	if len(rows) != 1 {
+		t.Fatalf("want one $CURSOR_CLI row, got %d", len(rows))
+	}
+	row := rows[0]
+	res, _ := walkUserFixture(t, cursorFixtures, "linux",
+		map[string]string{"CURSOR_CONFIG_DIR": "/home/bob/cursor-relocated"}, rows)
+	in := parse.UnitInput{ID: "user", Kind: "user", OS: "linux", Mode: "local"}
+	for _, f := range res.Files {
+		for _, key := range []string{"authInfo", "model"} {
+			if !strings.Contains(string(f.Content), `"`+key+`"`) {
+				t.Fatalf("fixture %s must contain the key %s", f.Path, key)
+			}
+		}
+		in.Files = append(in.Files, parse.FileInput{
+			Path: f.Path, Client: row.Client, Scope: model.Scope(row.Scope), Format: row.Format, Size: f.Size,
+			Settings: slices.Contains(row.Nodes, parse.KindSettings), Keys: row.Keys, Data: f.Content,
+		})
+	}
+	got := map[string][]string{}
+	for _, n := range parse.ModelUnit(context.Background(), in).Nodes {
+		if n.Kind != parse.KindSettings {
+			continue
+		}
+		if !n.PrivacyRestricted {
+			t.Errorf("%s: settings node is not privacy_restricted", n.File)
+		}
+		doc, status := n.Root().Get("doc")
+		if status != model.StatusFound {
+			t.Fatalf("%s: no doc", n.File)
+		}
+		for _, m := range doc.Members() {
+			got[n.File] = append(got[n.File], m.Key)
+		}
+	}
+	eq(t, "modelled keys", got, map[string][]string{
+		"$CURSOR_CONFIG_DIR/cli-config.json": {"version", "approvalMode"},
+		"~/.cursor/cli-config.json":          {"version", "permissions"},
+	})
 }
 
 // The rows marked not read in §2.2.2 and §2.2.3 are in the table as data;
