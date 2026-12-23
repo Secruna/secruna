@@ -165,10 +165,12 @@ test-go:
 # Scan core checkpoint: the corpus test, the rule test runner and
 # the bomb set by name, then every fuzz target of the scan core for FUZZTIME each. Fewer targets than
 # SCAN_CORE_FUZZ_MIN fails (a gate that cannot run fails); lowering it is a visible Makefile change.
+# The scan core is the packages that read scanned text; pkg/classify is one, because the scan model
+# classifies its command and hook nodes. The other fuzz targets run in fuzz-nightly.yml.
 # FUZZTIME is fixed: neither the environment nor the command line shortens the smoke.
 override FUZZTIME := 30s
-SCAN_CORE_FUZZ_MIN := 28
-SCAN_CORE_FUZZ_PKGS := ./internal/scan/... ./pkg/secrets ./pkg/mcpid
+SCAN_CORE_FUZZ_MIN := 48
+SCAN_CORE_FUZZ_PKGS := ./internal/scan/... ./pkg/secrets ./pkg/mcpid ./pkg/classify
 SCAN_CORE_RUN = run() { log=.cache/scan-core-$$1.log; expected=$$2; shift 2; code=0; $(GO) test -count=1 -v "$$@" >"$$log" 2>&1 || code=$$?; \
 	grep -E '^(--- |ok |FAIL)' "$$log"; if [ "$$code" -ne 0 ]; then cat "$$log"; exit 1; fi; \
 	if grep -E 'no tests to run|\[no test files\]|^--- SKIP:' "$$log"; then cat "$$log"; exit 2; fi; \

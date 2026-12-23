@@ -88,7 +88,7 @@ jobs:
   structure:
     name: structure
     runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
-    timeout-minutes: 30
+    timeout-minutes: 45 # 48 fuzz targets of 30 s are 24 minutes
     permissions:
       contents: read
     steps:
@@ -107,7 +107,8 @@ jobs:
           cache: false
       - name: Repository layout, licence headers, repository boundary, import-graph rules (G14; G11, headers)
         run: make lint-repo
-      # In this required job, so that no new ruleset check is needed.
+      # In this job, whose name the ruleset file `main-checks` lists, so that it needs no new check name.
+      # A name in that file is not enforced before the ruleset is applied to the repository.
       - name: Scan core checkpoint, corpus, rule runner, bombs, 30 s fuzz smoke per target
         run: make scan-core scan-conformance
       - name: Every fuzz function is in the matrix of fuzz-nightly.yml; fuzz-smoke names the twelve (G7)

@@ -5,6 +5,7 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -174,7 +175,7 @@ func TestParallelUnitsDeterministic(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The model nodes carry unexported fields; compare them too.
-	if diff := cmp.Diff(want, got, cmp.Exporter(func(reflect.Type) bool { return true })); diff != "" {
+	if diff := cmp.Diff(want, got, compareAll()); diff != "" {
 		t.Errorf("multi-unit scan (-1 +8), reversed input order:\n%s", diff)
 	}
 	if slices.IsSortedFunc(rs, func(a, b *rules.Rule) int { return strings.Compare(a.ID, b.ID) }) {
@@ -198,5 +199,43 @@ func TestModelUnitKeepsCrossFileHooks(t *testing.T) {
 	hooks := model.NewIndex(u.Nodes...).ByKind(parse.KindHook)
 	if len(hooks) != 1 || !slices.Contains(hooks[0].AlsoReadBy, "copilot") {
 		t.Fatalf("shared-client hook context lost: %v", hooks)
+	}
+}
+
+// redactedProbe is a probe with the digest of its secret instead of the secret.
+type redactedProbe struct {
+	Pattern string
+	Loc     model.Loc
+	Digest  [sha256.Size]byte
+}
+
+// compareAll makes cmp compare unexported fields too. A probe is compared by
+// the digest of its secret, so that a diff never shows the secret.
+func compareAll() cmp.Option {
+	return cmp.Options{
+		cmp.Exporter(func(reflect.Type) bool { return true }),
+		cmp.Transformer("redactProbe", func(p model.Probe) redactedProbe {
+			secret := reflect.ValueOf(p).FieldByName("secret").String()
+			return redactedProbe{Pattern: p.Pattern(), Loc: p.Loc(), Digest: sha256.Sum256([]byte(secret))}
+		}),
+	}
+}
+
+func TestCompareAllHidesSecrets(t *testing.T) {
+	first, second := token(0), token(1)
+	a := model.NewString(first, "token", model.Loc{Line: 1})
+	b := model.NewString(second, "token", model.Loc{Line: 1})
+	if _, ok := a.Secret(); !ok {
+		t.Fatal("the synthetic value holds no probe")
+	}
+	if diff := cmp.Diff(a, a, compareAll()); diff != "" {
+		t.Errorf("equal probes differ:\n%s", diff)
+	}
+	diff := cmp.Diff(a, b, compareAll())
+	if diff == "" {
+		t.Error("probes of different secrets compare equal")
+	}
+	if windows(diff, first, 6) || windows(diff, second, 6) {
+		t.Error("diff shows the secret of a probe")
 	}
 }
