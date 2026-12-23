@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -51,19 +52,8 @@ var (
 // When the index was not read, every candidate is listed unread (the git
 // state is unknown). Name-only candidates are kept as they are.
 func (w *Walker) Staged(ctx context.Context, u Unit, ix gitindex.Index, res WalkResult) WalkResult {
-	// The per-file diagnostics of the walk are replaced by those of the
-	// staged content; directory diagnostics stay.
-	perFile := map[string]bool{}
-	for _, f := range res.Files {
-		perFile[f.Refused+"\x00"+f.Path] = true
-	}
 	out := res
-	out.Files, out.Diagnostics = []File{}, nil
-	for _, d := range res.Diagnostics {
-		if !perFile[d.Code+"\x00"+d.Path] {
-			out.Diagnostics = append(out.Diagnostics, d)
-		}
-	}
+	out.Files = []File{}
 	objects := objectsDir(u.GitDir)
 	for _, f := range res.Files {
 		switch {
@@ -76,17 +66,44 @@ func (w *Walker) Staged(ctx context.Context, u Unit, ix gitindex.Index, res Walk
 			out.Files = append(out.Files, f)
 			continue
 		}
-		g := w.stagedFile(objects, ix, f)
-		if g.Refused != "" {
-			out.Diagnostics = append(out.Diagnostics, WalkDiagnostic{Code: g.Refused, Path: g.Path})
-		}
-		out.Files = append(out.Files, g)
+		out.Files = append(out.Files, w.stagedFile(objects, ix, f))
 	}
+	out.Diagnostics = stagedDiagnostics(res, out.Files)
+	return out
+}
+
+// stagedDiagnostics replaces the per-file diagnostics of the walk by those
+// of the staged files, in walk order. A refusal that still holds keeps its
+// diagnostic with the detail; diagnostics of no candidate stay.
+func stagedDiagnostics(walked WalkResult, staged []File) []WalkDiagnostic {
+	type key struct{ code, path string }
+	before, after := map[key]bool{}, map[key]bool{}
+	for _, f := range walked.Files {
+		before[key{f.Refused, f.Path}] = true
+	}
+	for _, f := range staged {
+		after[key{f.Refused, f.Path}] = true
+	}
+	var out []WalkDiagnostic
+	for _, d := range walked.Diagnostics {
+		if k := (key{d.Code, d.Path}); !before[k] || after[k] {
+			out = append(out, d)
+		}
+	}
+	for _, f := range staged {
+		if f.Refused != "" && !before[key{f.Refused, f.Path}] {
+			out = append(out, WalkDiagnostic{Code: f.Refused, Path: f.Path})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return walkBefore(out[i].Path, out[j].Path) })
 	return out
 }
 
 // stagedFile returns f with its staged content, or refused or unread.
 func (w *Walker) stagedFile(objects string, ix gitindex.Index, f File) File {
+	if f.Symlink && f.Refused != "" {
+		return f // refused either way; the walk says why
+	}
 	i, ok := slices.BinarySearchFunc(ix.Entries, f.Path, func(e gitindex.Entry, p string) int { return strings.Compare(e.Path, p) })
 	if !ok || ix.Entries[i].Mode&0o170000 != 0o100000 || f.Symlink {
 		// Below a sparse directory (no blob id), or not a regular file

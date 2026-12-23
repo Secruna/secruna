@@ -22,6 +22,7 @@ the currently pinned v1.0.1 does not include it.
 - SCN-503 is reported as not assessed when no known-bad feed verifies or the feed has no entries; before, such a scan looked like one without a finding. A feed entry with a URL path now also matches other spellings of that path (percent encoding, `.` and `..` segments).
 - `secruna guard hook` records a changed, removed or unreadable Guard file under the home directory with `~` instead of the absolute path, so that `secruna sync` sends the `guard.tamper.detected` record to Control; before, the path check withheld it.
 - SCN-303 findings carry the evidence field `kind` (`hook`, `notify`, `mcp-server` or `headers-helper`), and their `key` and `event`, which are part of an upload, are limited to 200 and 64 characters. The rule version is 2.
+- `secruna scan --staged` reports `symlink_outside_root` for a tracked configuration file that is a symbolic link out of the repository, as a scan without the flag does; before, the file was listed as not assessed without that diagnostic.
 
 ### Security
 
