@@ -443,3 +443,99 @@ func TestSystemRoots(t *testing.T) {
 		}
 	}
 }
+
+// TestRemoveUnparsableResultRestores: acceptance 3 without an injected fault. The file was edited so that it no
+// longer parses once Guard's blocks are cut; the client's parser catches that and the pre-remove bytes come back.
+// The same edit in a form that parses is removed, so the refusal comes from the parser alone.
+func TestRemoveUnparsableResultRestores(t *testing.T) {
+	t.Setenv("PATH", t.TempDir()) // no installed Codex parser participates in unit tests
+	for _, tc := range []struct {
+		name, edit string
+		ok         bool
+	}{
+		{"parsable", "[mine]\na = 1\n", true},
+		{"unparsable", "[mine]\na = 1\na = 2\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			p := clientPlan(t, f, "codex-toml")
+			if _, err := Apply(t.Context(), f.options(), []InstallPlan{p}); err != nil {
+				t.Fatal(err)
+			}
+			last := p.Files[len(p.Files)-1]
+			if last.Strategy != "merge_toml" {
+				t.Fatalf("%s has strategy %s, want merge_toml", last.Path, last.Strategy)
+			}
+			edited := append(readFile(t, last.Path), tc.edit...)
+			if err := os.WriteFile(last.Path, edited, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before, manifest := snapshot(t, last.Root), readFile(t, f.manifestPath())
+			_, err := Remove(t.Context(), RemoveOptions{Home: f.home, Now: fixedNow, Roots: func(Install) []string { return []string{last.Root} }})
+			if tc.ok {
+				if got := string(readFile(t, last.Path)); err != nil || got != tc.edit {
+					t.Fatalf("remove: %v; file %q, want only the edit %q", err, got, tc.edit)
+				}
+				return
+			}
+			if !errors.Is(err, ErrRemoveRolledBack) || !strings.Contains(err.Error(), "validation after remove") {
+				t.Fatalf("err = %v, want ErrRemoveRolledBack from the validation", err)
+			}
+			if diff := cmp.Diff(before, snapshot(t, last.Root)); diff != "" {
+				t.Errorf("pre-remove files not restored (-before +after):\n%s", diff)
+			}
+			if !bytes.Equal(readFile(t, f.manifestPath()), manifest) {
+				t.Error("a failed remove changed the manifest")
+			}
+		})
+	}
+}
+
+// TestRemoveSystemManagedDirectory: §11.1 step 7.1 at system scope. With the client's managed directory of B.2 as
+// the root, apply then remove is byte-identical for every client; the managed directory of another client is not a
+// root for it, so the remove is refused although every directory passes the ownership check.
+func TestRemoveSystemManagedDirectory(t *testing.T) {
+	for client, other := range map[string]string{"claude-code": "cursor", "cursor": "codex", "codex": "claude-code"} {
+		for _, dir := range []string{corpusCases(t, client)[0], "absent"} {
+			t.Run(client+"/"+filepath.Base(dir), func(t *testing.T) {
+				root := filepath.Join(t.TempDir(), "fs")
+				managed := func(client string) func(Install) []string {
+					return func(Install) []string {
+						var roots []string
+						for _, r := range SystemRoots(client, "linux") {
+							roots = append(roots, filepath.Join(root, filepath.FromSlash(r)))
+						}
+						return roots
+					}
+				}
+				ip := roundTripPlan(t, root, client, "system")
+				if err := os.MkdirAll(managed(other)(Install{})[0], 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if dir != "absent" {
+					placeCase(t, ip, dir, false)
+				}
+				before := snapshot(t, root)
+				f := fixture{home: filepath.Join(t.TempDir(), "secruna")}
+				if _, err := Apply(t.Context(), f.options(), []InstallPlan{ip}); err != nil {
+					t.Fatal(err)
+				}
+				applied := snapshot(t, root)
+				opt := RemoveOptions{Home: f.home, Now: fixedNow, Roots: managed(other)}
+				if _, err := Remove(t.Context(), opt); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "outside the configuration root") {
+					t.Fatalf("root of %s: err = %v, want the root refusal", other, err)
+				}
+				if diff := cmp.Diff(applied, snapshot(t, root)); diff != "" {
+					t.Fatalf("a refused remove changed a file (-before +after):\n%s", diff)
+				}
+				opt.Roots = managed(client)
+				if res, err := Remove(t.Context(), opt); err != nil || !res.ByteIdentical {
+					t.Fatalf("remove: %+v, %v", res, err)
+				}
+				if diff := cmp.Diff(before, snapshot(t, root)); diff != "" {
+					t.Errorf("apply then remove is not byte-identical (-before +after):\n%s", diff)
+				}
+			})
+		}
+	}
+}
