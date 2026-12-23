@@ -60,7 +60,7 @@ func (AzureBypass) Detect(ctx context.Context, in DetectInput) (DetectOutput, er
 								token = model.NewUnknown(reasonUnsupported, m.Value.Loc())
 							}
 						}
-						if m.Key != "ANTHROPIC_API_KEY" && m.Key != "OPENAI_API_KEY" && m.Key != "SYSTEM_ACCESSTOKEN" && (!known || strings.Contains(value, "$(") || strings.Contains(value, "${{") || secret) {
+						if !slices.Contains(ciModelKeys, m.Key) && m.Key != "SYSTEM_ACCESSTOKEN" && (!known || strings.Contains(value, "$(") || strings.Contains(value, "${{") || secret) {
 							names = append(names, bbString(m.Key))
 						}
 					}
