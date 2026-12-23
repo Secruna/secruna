@@ -29,6 +29,7 @@ the currently pinned v1.0.1 does not include it.
 - SCN-303 findings carry the evidence field `kind` (`hook`, `notify`, `mcp-server` or `headers-helper`), and their `key` and `event`, which are part of an upload, are limited to 200 and 64 characters. The rule version is 2.
 - `secruna scan --staged` reports `symlink_outside_root` for a tracked configuration file that is a symbolic link out of the repository, as a scan without the flag does; before, the file was listed as not assessed without that diagnostic.
 - The compile report of `secruna guard apply` and `secruna guard validate --compile` states more exactly what each client enforces: a blocked file read or web fetch is "not enforceable" on Codex, which sends no hook event for it (before: "hook"); a rule for several kinds of action lists the notes of each kind; native entries are counted for the rule that wrote them; the exec-policy rules of the Codex `requirements.toml` are counted at system scope; and an unknown client version is left out instead of written as an empty string.
+- `secruna feed update`, the command that downloads, verifies and installs a newer signed known-bad feed, follows up to five redirects between its allowed hosts; before, it refused the fifth. Without a home directory it stops before it requests anything, and an update that installs a feed removes temporary files older than one hour that a killed update left in `~/.secruna/feed`.
 
 ### Security
 
