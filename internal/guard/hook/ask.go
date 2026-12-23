@@ -246,7 +246,7 @@ func (r Resolver) approver(ctx context.Context, req Request, session string, msg
 		return deny(SituationOutsideHours, ResolutionUnreachableDenied)
 	case ApprovalEmergency:
 		msg.At = ans.Until
-		return deny(SituationEmergency, ResolutionUnreachableDenied)
+		return deny(SituationEmergency, ResolutionNone) // a block by the organisation, not an unreachable approver
 	case ApprovalRefused: // Control answered with a refusal: not step 3.6, so never ask_self
 		return deny(SituationUnreachable, ResolutionUnreachableDenied)
 	case ApprovalUnreachable: // step 3.6

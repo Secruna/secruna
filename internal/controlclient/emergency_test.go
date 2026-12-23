@@ -51,8 +51,8 @@ func TestEmergencyMembershipBlocksApproverAskLocally(t *testing.T) {
 	req := emergencyRequest(now)
 	got := r.Resolve(t.Context(), req)
 	want := "Secruna Guard: BLOCKED — approvals are suspended by your organisation until " + until.Format("15:04") + " UTC (rule " + apRule + "). Do not retry."
-	if got.Outcome != hook.Deny || got.Message != want || f.creates != 0 {
-		t.Fatalf("during the switch: %+v, creates %d; want deny %q without asking Control", got, f.creates, want)
+	if got.Outcome != hook.Deny || got.Resolution != hook.ResolutionNone || got.Message != want || f.creates != 0 {
+		t.Fatalf("during the switch: %+v, creates %d; want deny (none) %q without asking Control", got, f.creates, want)
 	}
 	for _, decision := range []string{"auto", "blocked"} {
 		req.Decision = decision
