@@ -1,0 +1,3 @@
+description: approval_policy never in config.toml and danger-full-access in a profile file are not combined; the profile file yields SCN-302
+scope: user
+rules: [SCN-301]
