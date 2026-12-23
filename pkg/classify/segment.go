@@ -36,11 +36,21 @@ type Parsed struct {
 }
 
 // Segment is one simple command or declaration (§6.2).
+//
+// Not represented: the let and time keywords are no segment (the walk visits
+// their operands, so a substitution in a let expression and the timed command
+// are segments), an append assignment NAME+=value has no append flag, and
+// $'…' text is not decoded.
 type Segment struct {
 	// Program is the first word after quote removal; ProgramNone when the
 	// segment has no command word. A word with an expansion keeps the source
 	// text of the expansion.
 	Program string
+	// Dynamic is true when the shell may run another program than Program
+	// names: the program word holds a parameter expansion, a substitution,
+	// $'…' or $"…" quoting, an extended glob, or unquoted brace, glob or
+	// leading tilde characters. Quoted text such as '$(id)' is not dynamic.
+	Dynamic bool
 	// Args are the words after the program, after quote removal.
 	Args []string
 	// Assigns are the NAME=value prefixes of the command.
@@ -89,3 +99,9 @@ type SyntaxError struct {
 func (e *SyntaxError) Error() string {
 	return fmt.Sprintf("classify: shell syntax error at line %d, column %d", e.Line, e.Col)
 }
+
+// ParserError reports an unexpected parser or tree-processing panic. It never
+// includes the panic value or input; callers must treat the input as unassessed.
+type ParserError struct{}
+
+func (e *ParserError) Error() string { return "classify: shell parser failed" }

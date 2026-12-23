@@ -15,7 +15,8 @@ import (
 // §6.1 to §6.3, without wrapper unwrapping). It parses with the Bash dialect
 // and falls back to POSIX; it never executes anything. On any error the
 // result has no segments: a *LimitError when a §6.9 limit is exceeded, a
-// *SyntaxError when the input does not parse.
+// *SyntaxError when the input does not parse, or a *ParserError if parsing
+// or tree processing panics.
 func Parse(command string) (Parsed, error) {
 	p, _, err := parseTree(command, false)
 	return p, err
@@ -27,6 +28,17 @@ func Parse(command string) (Parsed, error) {
 // *SyntaxError without a position and without a parse: Classify reports only
 // that it is one.
 func parseTree(command string, quick bool) (Parsed, *syntax.File, error) {
+	return parseTreeWith(command, quick, parseShell)
+}
+
+// parseTreeWith accepts the parser explicitly so its failure boundary can be
+// exercised without mutable global state.
+func parseTreeWith(command string, quick bool, parse func(string, syntax.LangVariant) (*syntax.File, error)) (parsed Parsed, tree *syntax.File, err error) {
+	defer func() {
+		if recover() != nil {
+			parsed, tree, err = Parsed{}, nil, &ParserError{}
+		}
+	}()
 	if len(command) > MaxInputBytes {
 		return Parsed{}, nil, &LimitError{Limit: LimitInputBytes, Max: MaxInputBytes}
 	}
@@ -37,13 +49,13 @@ func parseTree(command string, quick bool) (Parsed, *syntax.File, error) {
 	if quick && pipeAtEnd(command) {
 		return Parsed{}, nil, &SyntaxError{}
 	}
-	f, err := parseShell(command, syntax.LangBash)
+	f, err := parse(command, syntax.LangBash)
 	if err != nil {
 		if pipeAtEnd(command) { // the POSIX parse fails too: skip it
 			return Parsed{}, nil, err
 		}
 		var posixErr error
-		if f, posixErr = parseShell(command, syntax.LangPOSIX); posixErr != nil {
+		if f, posixErr = parse(command, syntax.LangPOSIX); posixErr != nil {
 			return Parsed{}, nil, err
 		}
 	}
@@ -230,6 +242,12 @@ func (w *walker) visit(node syntax.Node, depth int) {
 			return false
 		}
 		switch n := n.(type) {
+		case *syntax.Redirect:
+			// §6.2: here-document and here-string bodies are data. Shell
+			// and interpreter body classification belongs to §6.4.
+			if n.Hdoc != nil || n.Op == syntax.WordHdoc {
+				return false
+			}
 		case *syntax.Word, *syntax.CallExpr:
 			return !literal(n)
 		case *syntax.Stmt:
@@ -266,7 +284,7 @@ func isCompound(c syntax.Command) bool {
 // segment holds them, so that no redirection is dropped.
 func (w *walker) compound(s *syntax.Stmt, depth int) {
 	for _, r := range s.Redirs {
-		w.visit(r, depth) // substitutions in the target or here-document
+		w.visit(r, depth) // substitutions in file targets, excluding data bodies
 	}
 	saved, before := w.inherit, w.inherited
 	w.inherit = append(slices.Clip(saved), w.redirs(s.Redirs)...)
@@ -350,6 +368,7 @@ func (w *walker) stmt(s *syntax.Stmt, depth int) {
 		}
 		if len(c.Args) > 0 {
 			seg.Program = w.word(c.Args[0])
+			seg.Dynamic = dynamicWord(c.Args[0])
 			if seg.Program == "" { // e.g. '' or ""
 				seg.Program = w.print(c.Args[0])
 			}
@@ -413,6 +432,39 @@ func (w *walker) declArg(a *syntax.Assign) string {
 		op = "+="
 	}
 	return as.Name + op + as.Value
+}
+
+// dynamicWord reports whether the shell may turn wd into another word than
+// its quote-removed text (Segment.Dynamic). It over-approximates: any
+// unquoted {, *, ? or [ counts, which fails closed.
+func dynamicWord(wd *syntax.Word) bool {
+	for i, part := range wd.Parts {
+		switch p := part.(type) {
+		case *syntax.Lit:
+			if i == 0 && strings.HasPrefix(p.Value, "~") {
+				return true
+			}
+			for j := 0; j < len(p.Value); j++ {
+				switch p.Value[j] {
+				case '\\':
+					j++
+				case '{', '*', '?', '[':
+					return true
+				}
+			}
+		case *syntax.SglQuoted:
+			if p.Dollar {
+				return true
+			}
+		case *syntax.DblQuoted:
+			if p.Dollar || !literalWord(&syntax.Word{Parts: []syntax.WordPart{p}}) {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 // word applies quote removal. Literal and quoted text loses its quotes and

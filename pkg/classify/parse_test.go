@@ -414,6 +414,220 @@ func TestParseSyntaxError(t *testing.T) {
 	}
 }
 
+// TestParseFields pins whole segments for quote removal, declarations,
+// assignment values and redirections, including here-document and
+// here-string bodies, which are data (§6.2): a substitution inside them is no
+// segment.
+func TestParseFields(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   string
+		want []Segment
+	}{
+		{"double-quoted backslashes", `echo "a\\b" "c\$d" "e\xf" 'g\h' i\\j`, []Segment{
+			{Program: "echo", Args: a(`a\b`, `c$d`, `e\xf`, `g\h`, `i\j`)},
+		}},
+		{"naked declaration", `export A`, []Segment{{Program: "export", Args: a("A")}}},
+		{"append declaration", `export A+=b`, []Segment{{Program: "export", Args: a("A+=b")}}},
+		{"array assignment", `arr=(a "b c")`, []Segment{
+			{Program: ProgramNone, Assigns: []Assign{{Name: "arr", Value: `(a "b c")`}}},
+		}},
+		{"append assignment", `A+=b cmd`, []Segment{
+			{Program: "cmd", Assigns: []Assign{{Name: "A", Value: "b"}}},
+		}},
+		{"ANSI-C quoting keeps its source", `$'\x63url' x`, []Segment{
+			{Program: `$'\x63url'`, Args: a("x"), Dynamic: true},
+		}},
+		{"quoted here-document: delimiter and body", "cat <<'EOF'\n$(id)\nEOF\n", []Segment{
+			{Program: "cat", Redirs: []Redir{{Op: "<<", Target: "EOF", Body: "$(id)\n"}}},
+		}},
+		{"unquoted here-document body is data", "cat <<EOF\n$(id)\nEOF\n", []Segment{
+			{Program: "cat", Redirs: []Redir{{Op: "<<", Target: "EOF"}}},
+		}},
+		{"here-string body is data", `cat <<< "$(id)"`, []Segment{
+			{Program: "cat", Redirs: []Redir{{Op: "<<<", Target: "$(id)"}}},
+		}},
+		{"compound here-document body is data", "{ cat; } <<EOF\n$(id)\nEOF\n", []Segment{
+			{Program: "cat", Redirs: []Redir{{Op: "<<", Target: "EOF"}}},
+		}},
+		{"file target substitution is visited", `cat > "$(id)"`, []Segment{
+			{Program: "cat", Redirs: []Redir{{Op: ">", Target: "$(id)"}}},
+			{Program: "id", Depth: 1},
+		}},
+		// Stated limits: the let and time keywords are no segment, their
+		// operands are walked.
+		{"let is no segment, its substitution is", `let x=$(id)`, []Segment{{Program: "id", Depth: 1}}},
+		{"time is no segment, its command is", `time curl x`, []Segment{{Program: "curl", Args: a("x")}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p, err := Parse(tc.in)
+			if err != nil {
+				t.Fatalf("Parse: unexpected error %v", err)
+			}
+			if !reflect.DeepEqual(p.Segments, tc.want) {
+				t.Errorf("segments\n got: %#v\nwant: %#v", p.Segments, tc.want)
+			}
+		})
+	}
+}
+
+// TestParseDynamicProgram: a program word that the shell may expand into
+// another program is marked, so that literal text that looks like an
+// expansion ('$(rm -rf /)') is told apart from a real one.
+func TestParseDynamicProgram(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		in      string
+		program string
+		dynamic bool
+	}{
+		{`curl x`, "curl", false},
+		{`"/usr/bin/curl" x`, "/usr/bin/curl", false},
+		{`'$(rm -rf /)' x`, "$(rm -rf /)", false},
+		{`'$CMD' x`, "$CMD", false},
+		{`\*x`, "*x", false},
+		{`export A=1`, "export", false},
+		{`A=1`, ProgramNone, false},
+		{`$CMD x`, "$CMD", true},
+		{`"$CMD" x`, "$CMD", true},
+		{`$(echo rm) x`, "$(echo rm)", true},
+		{`{rm,-rf,/tmp/x}`, "{rm,-rf,/tmp/x}", true},
+		{`c{u,}rl x`, "c{u,}rl", true},
+		{`/bin/r? x`, "/bin/r?", true},
+		{`/bin/[r]m x`, "/bin/[r]m", true},
+		{`~/bin/x`, "~/bin/x", true},
+		{`$"curl" x`, "curl", true},
+		{`@(curl) x`, "@(curl)", true},
+	}
+	for _, tc := range tests {
+		p, err := Parse(tc.in)
+		if err != nil {
+			t.Errorf("Parse(%q): unexpected error %v", tc.in, err)
+			continue
+		}
+		if len(p.Segments) == 0 {
+			t.Errorf("Parse(%q): no segment", tc.in)
+			continue
+		}
+		s := p.Segments[0]
+		if s.Program != tc.program || s.Dynamic != tc.dynamic {
+			t.Errorf("Parse(%q) = program %q dynamic %v, want %q %v", tc.in, s.Program, s.Dynamic, tc.program, tc.dynamic)
+		}
+	}
+}
+
+// TestParsePOSIXFallback: input the Bash dialect rejects is parsed as POSIX;
+// when both fail, the Bash error is returned with no segment.
+func TestParsePOSIXFallback(t *testing.T) {
+	t.Parallel()
+
+	// "function x" without a body is a Bash syntax error; in POSIX,
+	// "function" is an ordinary command word.
+	const in = "function x; echo done"
+	if _, err := parseShell(in, syntax.LangBash); err == nil {
+		t.Fatalf("Bash parses %q; the case does not reach the fallback", in)
+	}
+	p, err := Parse(in)
+	if err != nil {
+		t.Fatalf("Parse: unexpected error %v", err)
+	}
+	want := []seg{{"function", a("x"), 0}, {"echo", a("done"), 0}}
+	if got := compact(p); !reflect.DeepEqual(got, want) {
+		t.Errorf("segments\n got: %#v\nwant: %#v", got, want)
+	}
+
+	var langs []syntax.LangVariant
+	bashErr := &SyntaxError{Line: 1, Col: 2}
+	failing := func(_ string, lang syntax.LangVariant) (*syntax.File, error) {
+		langs = append(langs, lang)
+		if lang == syntax.LangBash {
+			return nil, bashErr
+		}
+		return nil, &SyntaxError{Line: 9, Col: 9}
+	}
+	p, _, err = parseTreeWith("a b", false, failing)
+	if !errors.Is(err, bashErr) { // pointer identity: the POSIX error is another value
+		t.Errorf("error = %v, want the Bash error %v", err, bashErr)
+	}
+	if p.Segments != nil {
+		t.Errorf("segments returned with the error: %#v", p.Segments)
+	}
+	if want := []syntax.LangVariant{syntax.LangBash, syntax.LangPOSIX}; !reflect.DeepEqual(langs, want) {
+		t.Errorf("dialects tried = %v, want %v", langs, want)
+	}
+}
+
+// TestParseDocumentedLimits pins the literal values of §6.9 (nesting depth
+// above 3, more than 256 segments) and §6.1 (1) (65,536 bytes), which the
+// boundary tests of TestParseLimits derive from the constants.
+func TestParseDocumentedLimits(t *testing.T) {
+	t.Parallel()
+
+	if MaxInputBytes != 65536 || MaxDepth != 3 || MaxSegments != 256 {
+		t.Errorf("limits = %d bytes, depth %d, %d segments; want 65536, 3, 256", MaxInputBytes, MaxDepth, MaxSegments)
+	}
+	for in, limit := range map[string]string{
+		"a $(a $(a $(a $(a))))":      LimitDepth,
+		strings.Repeat("a;", 257):    LimitSegments,
+		strings.Repeat("a", 65537):   LimitInputBytes,
+		"( ( ( ( a ) ) ) )":          LimitDepth,
+		strings.Repeat("a;", 256):    "",
+		"a $(a $(a $(a)))":           "",
+		strings.Repeat("a", 65536-1): "",
+	} {
+		_, err := Parse(in)
+		var le *LimitError
+		switch {
+		case limit == "" && err != nil:
+			t.Errorf("Parse(%d bytes): unexpected error %v", len(in), err)
+		case limit != "" && (!errors.As(err, &le) || le.Limit != limit):
+			t.Errorf("Parse(%d bytes): error = %v, want limit %s", len(in), err, limit)
+		}
+	}
+}
+
+// TestParsePanicContainment: a panic in the parser or in the tree walk ends
+// in a *ParserError with no segment and no tree, and the panic value is not
+// echoed.
+func TestParsePanicContainment(t *testing.T) {
+	t.Parallel()
+
+	const secret = "untrusted input must never be echoed"
+	tests := map[string]func(string, syntax.LangVariant) (*syntax.File, error){
+		"bash": func(string, syntax.LangVariant) (*syntax.File, error) { panic(secret) },
+		"posix": func(_ string, lang syntax.LangVariant) (*syntax.File, error) {
+			if lang == syntax.LangBash {
+				return nil, &SyntaxError{}
+			}
+			panic(secret)
+		},
+		"walk": func(string, syntax.LangVariant) (*syntax.File, error) {
+			return &syntax.File{Stmts: []*syntax.Stmt{nil}}, nil // invalid tree
+		},
+	}
+	for name, parse := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p, tree, err := parseTreeWith("a", false, parse)
+			var pe *ParserError
+			if !errors.As(err, &pe) {
+				t.Fatalf("error = %v, want *ParserError", err)
+			}
+			if p.Segments != nil || tree != nil {
+				t.Errorf("result returned with the error: %#v, tree %v", p.Segments, tree)
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("error echoes the panic value: %q", err.Error())
+			}
+		})
+	}
+}
+
 // FuzzParse: no panic, bounded time, and either an error with no result or a
 // complete result within the limits.
 func FuzzParse(f *testing.F) {
