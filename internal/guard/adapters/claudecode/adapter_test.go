@@ -153,6 +153,66 @@ func TestDecodeFailsClosed(t *testing.T) {
 	}
 }
 
+// TestConfigChangeAlwaysAsksForTheTamperCheck: the tamper check needs nothing from the payload,
+// so a ConfigChange gets it whatever the payload is: another client's markers, members of an
+// unexpected type, input that is not JSON or too large. Only string members are kept.
+func TestConfigChangeAlwaysAsksForTheTamperCheck(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name, stdin  string
+		native       bool
+		source, file string
+	}{
+		{"cursor markers", `{"conversation_id":"c-1","cursor_version":"3.21.18","source":"user_settings","file_path":"/x"}`, false, "user_settings", "/x"},
+		{"cursor markers beside a native install", `{"cursor_version":"3.21.18"}`, true, "", ""},
+		{"copilot markers", `{"timestamp":"2026-11-22T14:31:05Z","source":"user_settings"}`, false, "user_settings", ""},
+		{"source of another type", `{"source":42,"file_path":"/home/alice/.claude/settings.json"}`, false, "", "/home/alice/.claude/settings.json"},
+		{"file_path of another type", `{"source":"user_settings","file_path":["/x"]}`, false, "user_settings", ""},
+		{"not JSON", `{"source":`, false, "", ""},
+		{"empty", ``, false, "", ""},
+		{"null", `null`, false, "", ""},
+		{"larger than the cap", `{"source":"` + strings.Repeat("a", action.MaxInputSize) + `"}`, false, "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := Decode(EventConfigChange, []byte(tt.stdin), Options{NativeCursor: tt.native})
+			want := Payload{Event: EventConfigChange, Handling: TamperCheck, Source: tt.source, FilePath: tt.file}
+			if err != nil || fmt.Sprintf("%+v", got) != fmt.Sprintf("%+v", want) {
+				t.Errorf("Decode = %+v, %v; want %+v", got, err, want)
+			}
+		})
+	}
+}
+
+// TestActionErrorCarriesNoContent: an error of Action never repeats a message of pkg/action or
+// of a probe, which could hold a path, a command or a host of the payload.
+func TestActionErrorCarriesNoContent(t *testing.T) {
+	t.Parallel()
+
+	const marker = "MARKERacmeSECRET"
+	for _, tt := range []struct{ tool, input string }{
+		{"Agent", `{"subagent_type":["` + marker + `"]}`},
+		{"Monitor", `{"command":["` + marker + `"]}`},
+		{"WebSearch", `{"query":"` + marker + `","allowed_domains":["` + marker + `.example.com/x"]}`},
+		{"Bash", `{"command":{"` + marker + `":1}}`},
+	} {
+		p, err := Decode(EventPreToolUse, []byte(`{"cwd":"/work/`+marker+`","tool_name":"`+tt.tool+`","tool_input":`+tt.input+`}`), Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := p.Action(testEnv(p.CWD))
+		if err == nil {
+			t.Errorf("%s: Action = kind %q, want an error", tt.tool, a.Kind)
+			continue
+		}
+		if !errors.Is(err, ErrPayload) || err.Error() != ErrPayload.Error()+": the tool input cannot be normalised" {
+			t.Errorf("%s: error %q, want only the fixed text", tt.tool, err)
+		}
+	}
+}
+
 // TestMCPServerName: the server-name rule of guard-classification §3.4.
 func TestMCPServerName(t *testing.T) {
 	t.Parallel()
@@ -220,6 +280,14 @@ func TestRender(t *testing.T) {
 		{"post-execution failure, deny", EventPostToolUseFailure, Deny, "m", Output{}},
 		{"session start, unknown outcome", EventSessionStart, "x", "m", Output{}},
 		{"config change, fail closed", EventConfigChange, FailClosed, "", Output{}},
+		{"deny without a message", EventPreToolUse, Deny, "", closed},
+		{"ask without a message", EventPreToolUse, AskNative, "", closed},
+		{"pre-approve without a message", EventPreToolUse, PreApprove, "", closed},
+		{"deny_waiting without a message", EventPreToolUse, DenyWaiting, "", closed},
+		{"a message of 1,000 characters", EventPreToolUse, Deny, strings.Repeat("é", 1000), deny("deny", strings.Repeat("é", 1000))},
+		{"a message over 1,000 characters", EventPreToolUse, Deny, strings.Repeat("é", 1001), closed},
+		{"pre-approve over 1,000 characters", EventPreToolUse, PreApprove, strings.Repeat("a", 1001), closed},
+		{"no objection needs no message", EventPreToolUse, NoObjection, "", Output{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

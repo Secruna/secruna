@@ -32,7 +32,8 @@ func allEvents() []string {
 }
 
 // corpus returns the Claude Code payloads of the fixture corpus by file name, with the secret
-// templates of testdata/README.md replaced by synthetic values that are assembled from parts.
+// templates of testdata/README.md replaced by synthetic values that are assembled from parts at
+// run time, as that README allows, so that no secret-shaped literal is stored in the tree.
 func corpus(tb testing.TB) map[string][]byte {
 	tb.Helper()
 

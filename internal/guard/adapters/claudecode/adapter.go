@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"unicode/utf8"
 
 	"github.com/secruna/secruna/pkg/action"
 )
@@ -82,6 +83,9 @@ const (
 // standard error with exit code 2.
 const FailClosedMessage = `Secruna Guard: BLOCKED — internal error, failing closed. Tell the user to run "secruna guard doctor".`
 
+// MaxMessage is the most characters a message of guard-runtime §3.2 has.
+const MaxMessage = 1000
+
 // ErrPayload is wrapped by every error of this package. No message carries content of the
 // payload. The hook answers such an error with the failure rule of guard-runtime §9.
 var ErrPayload = errors.New("claudecode: the payload cannot be used")
@@ -141,7 +145,7 @@ type members struct {
 }
 
 // allowList returns the members read for an event (guard-runtime §4.1), or nil for an
-// event Guard does not register.
+// event Guard does not register. ConfigChange is read by configChange.
 func allowList(event string) []string {
 	tool := []string{"session_id", "cwd", "tool_name", "tool_input", "tool_use_id"}
 	switch event {
@@ -153,8 +157,6 @@ func allowList(event string) []string {
 		return append(tool, "duration_ms", "is_interrupt")
 	case EventSessionStart:
 		return []string{"session_id", "cwd", "source", "permission_mode"}
-	case EventConfigChange:
-		return []string{"source", "file_path"}
 	}
 	return nil
 }
@@ -165,10 +167,16 @@ func allowList(event string) []string {
 // or of GitHub Copilot (timestamp is present and transcript_path is not) is recognised by the
 // presence of those names alone and gets the handling CursorImport, Ignore or Unsupported.
 //
-// It returns the zero Payload and an error wrapping ErrPayload for an event that is not
+// A ConfigChange always gets the handling TamperCheck and no error, whatever the payload: the
+// tamper check needs nothing from it. Source and FilePath are kept when they are strings.
+//
+// Otherwise it returns the zero Payload and an error wrapping ErrPayload for an event that is not
 // registered, for input larger than action.MaxInputSize or that is not one JSON object, for a
 // member of an unexpected type, and for a tool event without a tool name or a tool input object.
 func Decode(event string, stdin []byte, opts Options) (Payload, error) {
+	if event == EventConfigChange {
+		return configChange(stdin), nil
+	}
 	keys := allowList(event)
 	var top map[string]json.RawMessage
 	switch {
@@ -211,9 +219,6 @@ func Decode(event string, stdin []byte, opts Options) (Payload, error) {
 	case EventSessionStart:
 		p.Handling = SessionRecord
 		return p, nil
-	case EventConfigChange:
-		p.Handling = TamperCheck
-		return p, nil
 	case EventPreToolUse:
 		p.Handling = Evaluate
 	default:
@@ -243,6 +248,18 @@ func Decode(event string, stdin []byte, opts Options) (Payload, error) {
 	return p, nil
 }
 
+// configChange reads a ConfigChange payload for the tamper check, which runs whatever it holds.
+func configChange(stdin []byte) Payload {
+	p := Payload{Event: EventConfigChange, Handling: TamperCheck}
+	var top map[string]json.RawMessage
+	if len(stdin) > action.MaxInputSize || json.Unmarshal(stdin, &top) != nil {
+		return p
+	}
+	_ = json.Unmarshal(top["source"], &p.Source)      // kept only when a string
+	_ = json.Unmarshal(top["file_path"], &p.FilePath) // kept only when a string
+	return p
+}
+
 // Action returns the normalised Action of a tool event (guard-classification §2, §3.1):
 // pkg/action maps the allow-listed members with the Claude Code rows of clientmap.yaml and the
 // server-name rule of §3.4 (mcp_server.name when present, else the split at the first "__").
@@ -251,16 +268,18 @@ func Decode(event string, stdin []byte, opts Options) (Payload, error) {
 //
 // It returns the zero Action and an error wrapping ErrPayload for an event without a tool
 // input, a payload of another client and whatever pkg/action refuses; the hook fails closed.
+// The error has a fixed text: the reason pkg/action or a probe gives is dropped, because it
+// could name a path, a command or a host of the payload.
 func (p Payload) Action(env action.Env) (action.Action, error) {
 	if p.doc == nil {
 		return action.Action{}, fmt.Errorf("%w: the event carries no tool input", ErrPayload)
 	}
 	a, err := action.Normalise(Client, p.Event, p.doc, env)
-	if err != nil {
-		return action.Action{}, fmt.Errorf("%w: %w", ErrPayload, err)
+	if err == nil {
+		err = p.completeFields(&a, env)
 	}
-	if err := p.completeFields(&a, env); err != nil {
-		return action.Action{}, fmt.Errorf("%w: %w", ErrPayload, err)
+	if err != nil {
+		return action.Action{}, fmt.Errorf("%w: the tool input cannot be normalised", ErrPayload)
 	}
 	return a, nil
 }
@@ -391,9 +410,11 @@ type answer struct {
 	} `json:"hookSpecificOutput"`
 }
 
-// Render returns the output for an outcome of an event, exactly as the table of
-// guard-runtime §4.1 states it. message is the text of §3.2, which the hook builds from
-// redacted material; fail_closed writes FailClosedMessage whatever message is.
+// Render returns the output for an outcome of an event in the form of the table of
+// guard-runtime §4.1. message is the permissionDecisionReason: the text of §3.2, which the hook
+// builds from redacted material (Render does not build, check or redact it). An empty message,
+// or one longer than MaxMessage characters, of an outcome that needs one is answered as
+// fail_closed; fail_closed writes FailClosedMessage whatever message is.
 //
 // A post-execution or lifecycle event writes nothing and exits 0, whatever the outcome (§4
 // general rule 1). An outcome that is not known, and every outcome but fail_open of an event
@@ -424,6 +445,9 @@ func Render(event string, outcome Outcome, message string) Output {
 	case FailClosed:
 		return closed
 	default:
+		return closed
+	}
+	if message == "" || utf8.RuneCountInString(message) > MaxMessage {
 		return closed
 	}
 	out.Specific.Event, out.Specific.Reason = EventPreToolUse, message
