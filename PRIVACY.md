@@ -140,7 +140,7 @@ connections. The run of the introspection client in process (`TestAllowExecOpens
 stand-in for the container runtime: it checks the command line of each container and that `secruna` itself sends
 no request; it starts no container and reaches no registry.
 
-`secruna feed update` contacts only github.com, objects.githubusercontent.com and release-assets.githubusercontent.com. <!-- claim: CLM-secruna-feed-update-hosts -->
+`secruna feed update` requests the feed only from github.com, objects.githubusercontent.com and release-assets.githubusercontent.com; when `HTTPS_PROXY` is set, it connects to that proxy and asks it for connections to these hosts only. <!-- claim: CLM-secruna-feed-update-hosts -->
 
 `secruna version` contacts no host. <!-- claim: CLM-secruna-version-no-host -->
 

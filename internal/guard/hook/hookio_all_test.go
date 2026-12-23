@@ -17,14 +17,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/secruna/secruna/internal/guard/compile/runtimecache"
 	"github.com/secruna/secruna/internal/guard/grants"
 	"github.com/secruna/secruna/internal/guard/state"
+	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/schema"
 
 	"github.com/google/go-cmp/cmp"
 )
 
-// The policies of the hook-io run. Each file gets its own home with one user-layer policy.
+// The policies of the hook-io run. Each file gets its own home and policy layers.
 const (
 	hookIODefaults = "defaults:\n" +
 		"  shell: { read: auto, local: auto, publish: ask, outbound: blocked, unknown: ask }\n" +
@@ -53,71 +55,52 @@ func hookIOPolicy(mode string, rules ...string) string {
 
 // The approver route needs an enrolled device and a Control. These cases still exercise the
 // binary (not enrolled) and validate its records; approver_golden_test.go compares the golden
-// answers in process against a fake Control.
-const ownerApprover = "approver-routed outcome: compared byte for byte in process by approver_golden_test.go"
+// answers in process against a fake Control, the unreachable one with a pinned text difference.
+const ownerApprover = "approver-routed outcome: compared in process by approver_golden_test.go"
 
-// divergence is a known difference between the binary and one golden file whose source lies
-// outside the hook pipeline: the organisation layer and the native-prompt and co-firing
-// rows of the capability table. No message text, built-in rule or default is pinned. It does NOT meet criterion 1: the file is logged and counted as not
-// compared byte for byte, and each reason is a follow-up. The pin is exact both ways: any other
-// difference fails, golden text that no longer occurs fails, and an answer that matches the
-// golden file fails until the entry is removed.
-type divergence struct {
-	reasons []string
-	pairs   []string // (golden text, binary text) pairs replaced in the golden stdout
-	stdout  string   // the binary's whole stdout (d_ ids as the placeholder) where it differs throughout
-}
-
-// The known divergences, one reason each.
-const (
-	divOrgLayer = "policy layers: the hook loads no organisation layer (system, repository and user only), so a golden org/ rule is a user/ rule here"
-	divNative   = "capability table: no native-prompt row matches this payload (guard-runtime §4.4 needs observed evidence), so Ask is refused with a decision id instead of a native prompt"
-	divCofiring = "capability table: no Cursor co-firing was observed, so the Ask is not deferred to beforeShellExecution"
-)
-
-// pin builds the divergence of reasons and (golden, binary) pairs.
-func pin(reasons []string, pairs ...[]string) *divergence {
-	d := &divergence{reasons: reasons}
-	for _, p := range pairs {
-		d.pairs = append(d.pairs, p...)
-	}
-	return d
-}
+// Cursor's prompt modes and co-firing events are not observed yet: adapters/nativeprompt.yaml has
+// no Cursor native_prompt row and an empty cursor_cofiring list, so the binary must refuse where
+// these goldens prompt or defer. Any other answer fails: once the rows are observed, drop this
+// owner and compare the files byte for byte. Until then cursor_prompt_golden_test.go compares
+// them in process, with the missing row supplied by the test.
+const ownerUnobservedCursor = "no Cursor row in adapters/nativeprompt.yaml: compared in process by cursor_prompt_golden_test.go"
 
 // hookIOCase is the setup and the expectation of one hook-io file.
 type hookIOCase struct {
-	policy  string      // the user-layer policy.yaml
-	repo    string      // a repository-layer policy, trusted before the run; "" for none
-	fault   string      // SECRUNA_TEST_FAULT
-	env     []string    // more environment
-	before  string      // a hook-io file run first in the same home (the replay of a recorded decision)
-	grant   bool        // a granted local grant for this call is in the store before the run
-	stdin   []string    // (old, new) pairs replaced in the payload after "~" is mapped; {home} and {repo} expand
-	owner   string      // set: owned by the approvals integration, not reproducible here; the reason
-	diverge *divergence // set: a pinned known difference from the golden file
+	policy string   // the user-layer policy.yaml
+	org    string   // an organisation policy staged as a held bundle; "" for none
+	repo   string   // a repository-layer policy, trusted before the run; "" for none
+	fault  string   // SECRUNA_TEST_FAULT
+	env    []string // more environment
+	before string   // a hook-io file run first in the same home (the replay of a recorded decision)
+	grant  bool     // a granted local grant for this call is in the store before the run
+	stdin  []string // (old, new) pairs replaced in the payload after "~" is mapped; {home} and {repo} expand
+	owner  string   // set: the binary cannot give the golden answer here; the reason
+	// manifest is state/applied.json, the install manifest "secruna guard apply" writes; "" for none.
+	// Its client_version is the only source of a Claude Code version: the payload carries none.
+	manifest string
 }
 
 func hookIOCases() map[string]hookIOCase {
 	enforce, observe := hookIOPolicy("enforce"), hookIOPolicy("observe", ruleProtectSecrets)
 	// The redacted path of the CI-definition writes is a workflow file of the repository.
 	ciFile := []string{`"file_path":"{repo}"`, `"file_path":"{repo}/.github/workflows/ci.yml"`}
-	// The only text pin: the org layer. The four native-prompt and co-firing files pin
-	// their whole answer until real-client evidence exists.
-	orgLayer := []string{"(rule org/", "(rule user/"}
 
 	return map[string]hookIOCase{
 		"claude-code-PostToolUse-log_only.json":        {policy: enforce},
 		"claude-code-PostToolUseFailure-log_only.json": {policy: enforce},
 		"claude-code-PreToolUse-allow_by_grant.json":   {policy: enforce, grant: true},
 		"claude-code-PreToolUse-ask_native.json": {
-			policy: hookIOPolicy("enforce", rulePublishDefault), diverge: &divergence{reasons: []string{divNative, divOrgLayer}, stdout: askRefusedClaude},
+			policy: enforce, org: hookIOPolicy("enforce", rulePublishDefault),
+			// An observed version of the native_prompt row of adapters/nativeprompt.yaml.
+			manifest: `{"schema":"secruna.applied/v1","installs":[{"client":"claude-code","mode":"enforce","client_version":"2.1.331","files":[]}]}`,
 		},
 		"claude-code-PreToolUse-deny.json": {
-			policy: hookIOPolicy("enforce", ruleProtectSecrets), diverge: pin([]string{divOrgLayer}, orgLayer),
+			policy: enforce, org: hookIOPolicy("enforce", ruleProtectSecrets),
 		},
 		"claude-code-PreToolUse-deny_approver_denied.json": {policy: enforce, owner: ownerApprover},
 		"claude-code-PreToolUse-deny_unattended.json": {
-			policy: hookIOPolicy("enforce", rulePublishDefault), diverge: pin([]string{divOrgLayer}, orgLayer),
+			policy: enforce, org: hookIOPolicy("enforce", rulePublishDefault),
 		},
 		"claude-code-PreToolUse-deny_unreachable.json":       {policy: enforce, owner: ownerApprover},
 		"claude-code-PreToolUse-deny_waiting.json":           {policy: enforce, owner: ownerApprover},
@@ -139,11 +122,10 @@ func hookIOCases() map[string]hookIOCase {
 		"codex-PreToolUse-fail_closed.json":       {policy: enforce, fault: string(FailureEvaluatorPanic)},
 		"codex-PreToolUse-no_objection.json":      {policy: enforce},
 		"codex-PreToolUse-unattended.json": {
-			policy: hookIOPolicy("enforce", rulePublishDefault), env: []string{"CI=true"},
-			diverge: pin([]string{divOrgLayer}, orgLayer),
+			policy: enforce, org: hookIOPolicy("enforce", rulePublishDefault), env: []string{"CI=true"},
 		},
 		"cursor-beforeMCPExecution-ask_native.json": {
-			policy: enforce, diverge: &divergence{reasons: []string{divNative}, stdout: askRefusedCursorMCP},
+			policy: enforce, owner: ownerUnobservedCursor,
 		},
 		"cursor-beforeReadFile-deny.json": {
 			policy: enforce,
@@ -151,10 +133,10 @@ func hookIOCases() map[string]hookIOCase {
 		},
 		"cursor-beforeReadFile-no_objection.json": {policy: enforce},
 		"cursor-beforeShellExecution-ask_native.json": {
-			policy: hookIOPolicy("enforce", rulePublishDefault), diverge: &divergence{reasons: []string{divNative, divOrgLayer}, stdout: askRefusedCursorShell},
+			policy: enforce, org: hookIOPolicy("enforce", rulePublishDefault), owner: ownerUnobservedCursor,
 		},
 		"cursor-beforeShellExecution-deny.json": {
-			policy: hookIOPolicy("enforce", ruleNoOutbound), diverge: pin([]string{divOrgLayer}, orgLayer),
+			policy: enforce, org: hookIOPolicy("enforce", ruleNoOutbound),
 		},
 		"cursor-beforeShellExecution-fail_closed.json":     {policy: enforce, fault: string(FailureEvaluatorPanic)},
 		"cursor-beforeShellExecution-fail_open.json":       {policy: observe, fault: string(FailureEvaluatorPanic)},
@@ -163,7 +145,7 @@ func hookIOCases() map[string]hookIOCase {
 		"cursor-postToolUse-log_only.json":                 {policy: enforce},
 		"cursor-preToolUse-allow_by_grant.json":            {policy: hookIOPolicy("enforce", ruleCIWrites), grant: true, stdin: ciFile},
 		"cursor-preToolUse-deferred.json": {
-			policy: enforce, diverge: &divergence{reasons: []string{divCofiring}, stdout: askRefusedCursorPre},
+			policy: enforce, owner: ownerUnobservedCursor,
 		},
 		"cursor-preToolUse-deny_grant_needed-mcp.json":   {policy: enforce},
 		"cursor-preToolUse-deny_grant_needed-shell.json": {policy: enforce},
@@ -230,6 +212,21 @@ func newHookIOHome(t *testing.T, bin string, c hookIOCase) *hookIOHome {
 		t.Fatal(err)
 	}
 	h.write(h.home, "policy.yaml", c.policy)
+	if c.manifest != "" {
+		h.write(h.home, "state/applied.json", c.manifest)
+	}
+	if c.org != "" {
+		// Seed the stage normally supplied by sync after bundle verification. The hook
+		// loads the organisation layer through its real cache, not a rewritten answer.
+		held := &runtimecache.Held{
+			Bundle: policy.Digest([]byte(c.org)), Version: 1, Mode: policy.ModeEnforce,
+			Docs: []policy.Input{{Data: []byte(c.org), File: "doc-org", Layer: policy.LayerOrg}},
+		}
+		clock := func() time.Time { return time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC) }
+		if err := Precompile(t.Context(), h.home, "0.0.0-test", func(string) string { return "" }, clock, held); err != nil {
+			t.Fatalf("stage organisation policy: %v", err)
+		}
+	}
 	h.write(h.repo, ".git/config", "[remote \"origin\"]\nurl = https://example.com/acme/repo.git\n")
 	if c.repo != "" {
 		h.write(h.repo, ".secruna/policy.yaml", c.repo)
@@ -519,34 +516,25 @@ func expected(f hookIOFile) hookIOAnswer {
 	return hookIOAnswer{decisionIDs.ReplaceAllString(f.Expected.Stdout, decisionPlaceholder), f.Expected.Stderr, f.Expected.ExitCode}
 }
 
-// check compares a pinned file: the answer must be the golden one with exactly the pinned
-// differences. An answer equal to the golden one fails, so a fixed divergence is removed.
-func (d *divergence) check(want, got hookIOAnswer) []string {
-	if len(compareAnswer(want, got)) == 0 {
-		return []string{"the answer now matches the golden file: remove the pinned divergence"}
+// compareHookIOAnswer uses the golden answer for every case without an owner. The approver
+// route, which needs an enrolled device, permits a stricter local refusal; an unobserved Cursor
+// prompt or deferral must be a deny, so that a golden allow cannot make every answer pass.
+func compareHookIOAnswer(c hookIOCase, f hookIOFile, got hookIOAnswer) []string {
+	want := expected(f)
+	if c.owner == "" {
+		return compareAnswer(want, got)
 	}
-	pinned, problems := d.expect(want)
-	for _, p := range compareAnswer(pinned, got) {
-		problems = append(problems, "beyond the pinned divergence: "+p)
+	problems := printedIDProblems(got)
+	if c.owner == ownerUnobservedCursor {
+		if s := strictness(f.Client, got); s != strictnessDeny {
+			problems = append(problems, fmt.Sprintf("answer %+v has strictness %d, want a deny (%d); if Cursor is now observed, compare the golden exactly", got, s, strictnessDeny))
+		}
+		return problems
+	}
+	if s, w := strictness(f.Client, got), strictness(f.Client, want); s < w || s < 0 {
+		problems = append(problems, fmt.Sprintf("answer %+v is less strict (%d) than the golden one (%d)", got, s, w))
 	}
 	return problems
-}
-
-// expect is the golden answer with exactly the pinned differences applied, and the pairs whose
-// golden text does not occur in it.
-func (d *divergence) expect(want hookIOAnswer) (hookIOAnswer, []string) {
-	var problems []string
-	pinned := want
-	if d.stdout != "" {
-		pinned.Stdout = d.stdout
-	}
-	for i := 0; i+1 < len(d.pairs); i += 2 {
-		if !strings.Contains(pinned.Stdout, d.pairs[i]) {
-			problems = append(problems, fmt.Sprintf("pinned golden text %q does not occur in the golden answer", d.pairs[i]))
-		}
-		pinned.Stdout = strings.ReplaceAll(pinned.Stdout, d.pairs[i], d.pairs[i+1])
-	}
-	return pinned, problems
 }
 
 // compareAnswer is the exact comparison of criterion 1, after the d_ placeholder. It also checks
@@ -569,6 +557,9 @@ func printedIDProblems(got hookIOAnswer) []string {
 	}
 	return problems
 }
+
+// strictnessDeny is the strictness of a well-formed deny.
+const strictnessDeny = 2
 
 // strictness orders the answers of a client: 0 lets the call run, 1 prompts, 2 denies, 3 fails
 // closed. An answer that is not of the client's format is -1.
@@ -594,7 +585,7 @@ func strictness(client string, a hookIOAnswer) int {
 	if client == "cursor" {
 		word = out.Permission
 	}
-	if s, ok := map[string]int{"allow": 0, "ask": 1, "deny": 2}[word]; ok {
+	if s, ok := map[string]int{"allow": 0, "ask": 1, "deny": strictnessDeny}[word]; ok {
 		return s
 	}
 	return -1
@@ -630,21 +621,10 @@ func runHookIOCase(t *testing.T, bin, name string, c hookIOCase) []string {
 	printed := slices.Concat(first, seeded, printedDecisionIDs.FindAllString(got.Stdout+"\n"+got.Stderr, -1))
 	problems = append(problems, decisionRefProblems(records, printed)...)
 
-	want := expected(f)
-	switch {
-	case c.owner != "":
-		t.Logf("NOT compared byte for byte: %s", c.owner)
-		problems = append(problems, printedIDProblems(got)...)
-		if s, w := strictness(f.Client, got), strictness(f.Client, want); s < w || s < 0 {
-			problems = append(problems, fmt.Sprintf("answer %+v is less strict (%d) than the golden one (%d)", got, s, w))
-		}
-		return problems
-	case c.diverge != nil:
-		t.Logf("NOT byte for byte, pinned divergence: %s", strings.Join(c.diverge.reasons, "; "))
-		problems = append(problems, c.diverge.check(want, got)...)
-	default:
-		problems = append(problems, compareAnswer(want, got)...)
+	if c.owner != "" {
+		t.Logf("the binary answer is NOT compared byte for byte: %s", c.owner)
 	}
+	problems = append(problems, compareHookIOAnswer(c, f, got)...)
 	if c.before != "" {
 		if ids := decisionIDs.FindAllString(got.Stdout, -1); len(first) == 0 || !slices.Equal(ids, first) {
 			problems = append(problems, fmt.Sprintf("the replay printed decision ids %q, the first event %q", ids, first))
@@ -656,23 +636,10 @@ func runHookIOCase(t *testing.T, bin, name string, c hookIOCase) []string {
 	return problems
 }
 
-// The pinned answers of the native-prompt and co-firing files: the out-of-band refusal of
-// guard-runtime §4.4 step 3 (FR-3.10), d_ ids as the placeholder.
-const (
-	approveOnce           = `Decision d_<id>. Stop and tell the user to run \"secruna guard approve d_<id>\" in a terminal, then retry the same command once.`
-	publishRefusal        = `Secruna Guard: APPROVAL NEEDED — This command changes shared or remote state (rule user/publish-default). ` + approveOnce
-	askRefusedClaude      = `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"` + publishRefusal + `"}}` + "\n"
-	askRefusedCursorShell = `{"permission":"deny","user_message":"` + publishRefusal + `","agent_message":"` + publishRefusal + `"}` + "\n"
-	mcpRefusal            = `Secruna Guard: APPROVAL NEEDED — This MCP server is not in the policy (rule default/mcp.unlisted). ` + approveOnce
-	askRefusedCursorMCP   = `{"permission":"deny","user_message":"` + mcpRefusal + `","agent_message":"` + mcpRefusal + `"}` + "\n"
-	defaultPublish        = `Secruna Guard: APPROVAL NEEDED — This command changes shared or remote state (rule default/shell.publish). ` + approveOnce
-	askRefusedCursorPre   = `{"permission":"deny","user_message":"` + defaultPublish + `","agent_message":"` + defaultPublish + `"}` + "\n"
-)
-
 // TestHookIOAll runs the built binary over every file of testdata/fixtures/hook-io and compares
 // standard output, standard error and the exit code exactly (guard-runtime §4.5, §21, §22
 // row 1; FR-3.5, FR-3.10), for all three clients. The d_ ids are replaced by a placeholder on
-// both sides. Only approver-routed outcomes await the Control approvals integration.
+// both sides. The files with an owner are not compared exactly; the owner is the reason.
 func TestHookIOAll(t *testing.T) {
 	bin := hookIOBinary(t)
 	files, err := filepath.Glob(filepath.Join(hookIODir, "*.json"))
@@ -683,7 +650,7 @@ func TestHookIOAll(t *testing.T) {
 	if len(cases) != len(files) {
 		t.Errorf("%d cases for %d files", len(cases), len(files))
 	}
-	exact, pinned := 0, 0
+	exact := 0
 	for _, file := range files {
 		name := filepath.Base(file)
 		c, ok := cases[name]
@@ -691,10 +658,7 @@ func TestHookIOAll(t *testing.T) {
 			t.Errorf("%s: no case; every hook-io file needs one", name)
 			continue
 		}
-		switch {
-		case c.diverge != nil:
-			pinned++
-		case c.owner == "":
+		if c.owner == "" {
 			exact++
 		}
 		t.Run(name, func(t *testing.T) {
@@ -704,7 +668,7 @@ func TestHookIOAll(t *testing.T) {
 			}
 		})
 	}
-	t.Logf("%d of %d files compared byte for byte; %d with a pinned divergence; %d owned by the approvals integration", exact, len(files), pinned, len(files)-exact-pinned)
+	t.Logf("%d of %d files compared byte for byte; %d have an owner", exact, len(files), len(files)-exact)
 }
 
 // TestHookIOImportBesideNativeCursor is guard-runtime §4.2 rule 6 through the binary: with a
@@ -735,11 +699,38 @@ func TestHookIOImportBesideNativeCursor(t *testing.T) {
 
 	genuine := "claude-code-PreToolUse-deny.json"
 	f, got, records = run(genuine)
-	for _, p := range cases[genuine].diverge.check(expected(f), got) {
+	for _, p := range compareHookIOAnswer(cases[genuine], f, got) {
 		t.Errorf("%s beside a native Cursor install: %s", genuine, p)
 	}
 	for _, p := range slices.Concat(recordProblems(records), recordCountProblems(genuine, f, records)) {
 		t.Errorf("%s beside a native Cursor install: %s", genuine, p)
+	}
+}
+
+// TestHookIOOrgLayerNegativeControl keeps the decision and message unchanged except
+// for rule provenance: a user-layer rule must not satisfy an organisation golden.
+func TestHookIOOrgLayerNegativeControl(t *testing.T) {
+	bin := hookIOBinary(t)
+	cases := hookIOCases()
+	for _, name := range []string{
+		"claude-code-PreToolUse-deny.json",
+		"cursor-beforeShellExecution-deny.json",
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := cases[name]
+			if c.org == "" {
+				t.Fatal("positive fixture has no organisation policy")
+			}
+			if problems := runHookIOCase(t, bin, name, c); len(problems) != 0 {
+				t.Fatalf("positive control rejected: %v", problems)
+			}
+			c.policy, c.org = c.org, ""
+			problems := runHookIOCase(t, bin, name, c)
+			if len(problems) != 1 || !strings.Contains(problems[0], "answer differs") ||
+				!strings.Contains(problems[0], "org") || !strings.Contains(problems[0], "user") {
+				t.Fatalf("wrong policy layer must fail only the answer comparison: %v", problems)
+			}
+		})
 	}
 }
 
@@ -788,9 +779,8 @@ func TestHookIOAllNegativeControl(t *testing.T) {
 			t.Error("an allow is not less strict than a deny")
 		}
 	})
-	// A pinned file is compared exactly outside its pin: a lost agent hint, an allow where the
-	// pin refuses, or a weaker refusal fails, and so does the golden answer itself.
-	t.Run("broken pinned answer", func(t *testing.T) {
+	// A lost hint or changed decision fails even if the answer is more restrictive.
+	t.Run("broken local answer", func(t *testing.T) {
 		t.Parallel()
 		for _, m := range []struct {
 			name   string
@@ -799,32 +789,21 @@ func TestHookIOAllNegativeControl(t *testing.T) {
 			{"claude-code-PreToolUse-deny.json", func(s string) string {
 				return strings.Replace(s, " If the task needs a credential, ask the user to provide it through an environment variable.", "", 1)
 			}},
-			{"cursor-preToolUse-deferred.json", func(string) string { return `{"permission":"ask"}` + "\n" }},
-			{"cursor-beforeShellExecution-ask_native.json", func(s string) string { return strings.Replace(s, `"deny"`, `"ask"`, 1) }},
+			{"cursor-preToolUse-allow_by_grant.json", func(string) string { return `{"permission":"ask"}` + "\n" }},
+			{"cursor-beforeShellExecution-no_objection.json", func(s string) string { return strings.Replace(s, `"allow"`, `"deny"`, 1) }},
 			{"codex-PreToolUse-unattended.json", func(s string) string { return strings.Replace(s, "BLOCKED", "APPROVAL NEEDED", 1) }},
 		} {
-			d, f := cases[m.name].diverge, readHookIO(t, m.name)
-			want := expected(f)
-			pinned, problems := d.expect(want)
-			if len(problems) != 0 {
-				t.Fatalf("%s: %q", m.name, problems)
+			f := readHookIO(t, m.name)
+			got := hookIOAnswer{decisionIDs.ReplaceAllString(f.Expected.Stdout, "d_7k2m4q"), f.Expected.Stderr, f.Expected.ExitCode}
+			if problems := compareHookIOAnswer(cases[m.name], f, got); len(problems) != 0 {
+				t.Fatalf("%s: the golden answer fails: %q", m.name, problems)
 			}
-			valid := func(a hookIOAnswer) hookIOAnswer {
-				a.Stdout = strings.ReplaceAll(a.Stdout, decisionPlaceholder, "d_7k2m4q")
-				return a
-			}
-			if problems := d.check(want, valid(pinned)); len(problems) != 0 {
-				t.Errorf("%s: the pinned answer fails: %q", m.name, problems)
-			}
-			broken := valid(pinned)
-			if broken.Stdout = m.mutate(broken.Stdout); broken == valid(pinned) {
+			broken := got
+			if broken.Stdout = m.mutate(broken.Stdout); broken == got {
 				t.Fatalf("%s: the mutation changed nothing", m.name)
 			}
-			if len(d.check(want, broken)) == 0 {
+			if len(compareHookIOAnswer(cases[m.name], f, broken)) == 0 {
 				t.Errorf("%s: broken answer not caught: %+v", m.name, broken)
-			}
-			if len(d.check(want, valid(want))) == 0 {
-				t.Errorf("%s: the golden answer passed although the divergence is pinned", m.name)
 			}
 		}
 	})

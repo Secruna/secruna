@@ -6,6 +6,7 @@ package policy
 import (
 	"encoding/json"
 	"errors"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"strconv"
@@ -414,6 +415,61 @@ func TestSegmentRule(t *testing.T) {
 	}
 }
 
+// TestSegmentRuleTakesOneSegment pins the last sentence of the segment rule of A.3.2: the rule
+// matches when some segment satisfies all four matchers, so args_match_none says nothing about
+// the other segments. A rule that must see every segment is the positive, stricter one.
+func TestSegmentRuleTakesOneSegment(t *testing.T) {
+	t.Parallel()
+
+	git := schema.Segment{Program: "git", Subcommand: "push", Class: "publish"}
+	both := shell("git push && git push --force", "publish", nil, git, git)
+	forced := shell("git push --force", "publish", nil, git)
+
+	d, none := whenOf(t, matchDoc, `{program: git, args_match_none: ["--force"]}`)
+	_, some := whenOf(t, matchDoc, `{program: git, args_match: ["--force"]}`)
+	m := matcherOf(t, d)
+
+	two := Subject{Action: &both, Args: [][]string{{"push"}, {"push", "--force"}}}
+	if !m.Match(none, two) || !m.Match(some, two) {
+		t.Error("one clean and one forced segment: want args_match_none and args_match to hold, each on its own segment")
+	}
+
+	if one := (Subject{Action: &forced, Args: [][]string{{"push", "--force"}}}); m.Match(none, one) || !m.Match(some, one) {
+		t.Error("one forced segment: want args_match only")
+	}
+}
+
+// TestMisalignedArgumentWords: argument words whose written program is that of another segment
+// belong to that segment, so they are unknown and no argument matcher reads them.
+func TestMisalignedArgumentWords(t *testing.T) {
+	t.Parallel()
+
+	a := shell("ls && ./bin/git push --force", "publish", nil,
+		schema.Segment{Program: "ls", Class: "read"}, schema.Segment{Program: "git", Subcommand: "push", Class: "publish"})
+	m := matcherOf(t, mustParse(t, matchDoc))
+	none := When{Program: OneOrMore{"git"}, ArgsMatchNone: []string{"--force"}}
+	some := When{Program: OneOrMore{"git"}, ArgsMatch: []string{"--force"}}
+
+	swapped := Subject{Action: &a, Args: [][]string{{"push", "--force"}, {}}, Written: []string{"./bin/git", "ls"}}
+	for _, w := range []When{none, some} {
+		if got, err := m.MatchChecked(w, swapped); got || !errors.Is(err, ErrArgs) {
+			t.Errorf("words in another order: MatchChecked = %v, %v; want ErrArgs", got, err)
+		}
+	}
+
+	// A written word that names no segment, as a marker or a quoted word, proves nothing.
+	for _, written := range [][]string{nil, {"ls", "./bin/git"}, {"ls", "GIT"}, {"ls", "tool/marker"}, {"", "git"}} {
+		s := Subject{Action: &a, Args: [][]string{{}, {"push", "--force"}}, Written: written}
+		if got, err := m.MatchChecked(some, s); !got || err != nil {
+			t.Errorf("written %q: args_match = %v, %v; want true", written, got, err)
+		}
+
+		if got, err := m.MatchChecked(none, s); got || err != nil {
+			t.Errorf("written %q: args_match_none = %v, %v; want false", written, got, err)
+		}
+	}
+}
+
 // TestProgramPatternWithSlash: a program pattern containing "/" is compared with the program
 // word as written, one without "/" with the base name (A.3.2); without the written words a
 // pattern with "/" holds for no segment.
@@ -682,6 +738,44 @@ func TestGlobDialect(t *testing.T) {
 		{"git", "git2", true, false},
 		{"git", "Git", true, false},
 		{"--force*", "--force-with-lease", true, true},
+		// Outside a word glob a class never matches "/", negated or as a range around it.
+		{"github.com/acme[!_]*", "github.com/acme/web", false, false},
+		{"github.com/acme[^_]*", "github.com/acme-web", false, true},
+		{"github.com/acme[!_]*", "github.com/acme_web", false, false},
+		{"a[.-9]b", "a/b", false, false},
+		{"a[.-9]b", "a.b", false, true},
+		{"a[.-9]b", "a5b", false, true},
+		{"a[/]b", "a/b", false, false},
+		{"a[!_]b", "a/b", true, true},
+		{"a[.-9]b", "a/b", true, true},
+		// An escape inside a class, a negation sign that is a member, and a hyphen at an end.
+		{`v[\]x]`, "v]", true, true},
+		{`v[a\-z]`, "v-", true, true},
+		{`v[a\-z]`, "vm", true, false},
+		{"v[!^]", "v^", true, false},
+		{"v[!^]", "va", true, true},
+		{"v[a-]", "v-", true, true},
+		{"v[é-ü]", "vö", true, true},
+		{"v[z-a]", "vb", true, false},
+		// "**" crosses "/" only as a whole segment, and then takes zero segments too.
+		{"release/**", "release", false, true},
+		{"release/**", "releases", false, false},
+		{"release/**/rc", "release/rc", false, true},
+		{"release**", "release/1.0", false, false},
+		{"release**", "release-1.0", false, true},
+		{"rel**/rc", "rel/1.0/rc", false, false},
+		{"rel**/rc", "release/rc", false, true},
+		{"{release/**,main}", "release/1.0/rc", false, true},
+		{"{**/rc,main}", "release/1.0/rc", false, true},
+		{"rel{x,**}", "rel/1.0", false, false},
+		{"release/**/**", "release", false, true},
+		{"release/**/**rc", "release/a/b/rc", false, true},
+		// "[" without a class is text; a negation of nothing is refused.
+		{"[", "[", true, true},
+		{"[[]", "[", true, true},
+		{"a[]", "a[]", true, true},
+		{"a[!]", "a!", true, false},
+		{"a[!]", "a[!]", true, false},
 		// anyGlob is the inner helper; MatchChecked refuses these two with ErrPattern
 		// before anyGlob runs (TestMatchChecked).
 		{"{a,b", "a", true, false},
@@ -691,6 +785,52 @@ func TestGlobDialect(t *testing.T) {
 		if got := anyGlob([]string{tt.glob}, tt.s, tt.word); got != tt.want {
 			t.Errorf("glob %q on %q (word %v) = %v, want %v", tt.glob, tt.s, tt.word, got, tt.want)
 		}
+	}
+}
+
+// TestPathGlobAgreesWithAction compares the repository and branch globs with the globs of
+// pkg/action, the other implementation of the dialect of guard-classification §4.5, on
+// generated patterns and names.
+func TestPathGlobAgreesWithAction(t *testing.T) {
+	t.Parallel()
+
+	r := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // G404: a fixed seed keeps the cases the same in every run
+	text := func(parts ...string) string {
+		var b strings.Builder
+		for range 1 + r.IntN(6) {
+			b.WriteString(parts[r.IntN(len(parts))])
+		}
+
+		return b.String()
+	}
+
+	matches := 0
+
+	for range 20_000 {
+		glob := text("a", "b", "-", "/", "/", "*", "**", "/**", "**/", "?", "[a-b]", "[^a]", "[.-9]", "{a,b}", "{**/a,b}", `\*`)
+		name := text("a", "b", "-", "/", "/", "5", "*")
+
+		if strings.Contains("/"+glob+"/", "//") || strings.Contains("/"+name+"/", "//") {
+			continue // pkg/action cleans empty segments away
+		}
+
+		other, err := action.CompileGlob("/"+glob, action.PathContext{OS: "linux"})
+		if err != nil {
+			t.Fatalf("glob %q: %v", glob, err)
+		}
+
+		want := other.Match("/" + name)
+		if got := anyGlob([]string{glob}, name, false); got != want {
+			t.Errorf("glob %q on %q = %v, pkg/action has %v", glob, name, got, want)
+		}
+
+		if want {
+			matches++
+		}
+	}
+
+	if matches < 100 {
+		t.Errorf("only %d generated names match, want at least 100", matches)
 	}
 }
 
@@ -863,6 +1003,19 @@ func TestNewMatcherRefusesBadSets(t *testing.T) {
 		"variable in scope glob": {Builtin: builtin, Paths: ctx, Scopes: map[string][]string{"docs": {"/srv/$X/**"}}},
 		"tilde of another user":  {Builtin: builtin, Paths: ctx, Scopes: map[string][]string{"docs": {"~bob/**"}}},
 		"built-in scope name":    {Builtin: builtin, Paths: ctx, Scopes: map[string][]string{"secrets": {"/nothing/**"}}},
+		"host with a bare star":  {Builtin: builtin, Paths: ctx, Hosts: map[string][]string{"corp": {"api.example.com", "*example.com"}}},
+		"host with a late star":  {Builtin: builtin, Paths: ctx, Hosts: map[string][]string{"corp": {"foo*.example.com"}}},
+		"host with two stars":    {Builtin: builtin, Paths: ctx, Hosts: map[string][]string{"corp": {"**.example.com"}}},
+		"host that is a star":    {Builtin: builtin, Paths: ctx, Hosts: map[string][]string{"corp": {"*"}}},
+		"host with a scheme":     {Builtin: builtin, Paths: ctx, Hosts: map[string][]string{"corp": {"https://example.com"}}},
+		"host with a port":       {Builtin: builtin, Paths: ctx, Hosts: map[string][]string{"corp": {"example.com:443"}}},
+		"host with an end dot":   {Builtin: builtin, Paths: ctx, Hosts: map[string][]string{"corp": {"example.com."}}},
+		"host not in A-labels":   {Builtin: builtin, Paths: ctx, Hosts: map[string][]string{"corp": {"b\u00fccher.example"}}},
+		"bare IPv6 host":         {Builtin: builtin, Paths: ctx, Hosts: map[string][]string{"corp": {"2001:db8::1"}}},
+		"unclosed IPv6 host":     {Builtin: builtin, Paths: ctx, Hosts: map[string][]string{"corp": {"[2001:db8::1"}}},
+		"unknown host":           {Builtin: builtin, Paths: ctx, Hosts: map[string][]string{"corp": {hostUnknown}}},
+		"empty host":             {Builtin: builtin, Paths: ctx, Hosts: map[string][]string{"corp": {""}}},
+		"host over 253 bytes":    {Builtin: builtin, Paths: ctx, Hosts: map[string][]string{"corp": {strings.Repeat("a", 254)}}},
 		"unknown zone":           {Builtin: builtin, Paths: ctx, Time: &Time{Zone: "Mars/Olympus"}},
 		"bad hours":              {Builtin: builtin, Paths: ctx, Time: &Time{Windows: map[string]Window{"w": {Hours: "25:00-26:00"}}}},
 		"bad weekday":            {Builtin: builtin, Paths: ctx, Time: &Time{Windows: map[string]Window{"w": {Weekdays: []string{"someday"}, Hours: "08:00-18:00"}}}},
@@ -870,6 +1023,43 @@ func TestNewMatcherRefusesBadSets(t *testing.T) {
 	} {
 		if m, err := NewMatcher(sets); !errors.Is(err, ErrSets) || m != nil {
 			t.Errorf("%s: NewMatcher = %v, %v; want no matcher and ErrSets", name, m, err)
+		}
+	}
+}
+
+// TestNewMatcherErrorsHoldNoPolicyText: the error of NewMatcher names neither the set nor the
+// glob, host pattern or time value that it refuses, for every reason a glob is refused for.
+func TestNewMatcherErrorsHoldNoPolicyText(t *testing.T) {
+	t.Parallel()
+
+	const name, text = "zq-name", "zq-text"
+
+	ctx := action.PathContext{OS: "linux", Home: "/home/alice"}
+	builtin := builtinOf(t, ctx, nil)
+	bad := map[string]Sets{
+		"host":    {Hosts: map[string][]string{name: {"*" + text}}},
+		"zone":    {Time: &Time{Zone: text}},
+		"hours":   {Time: &Time{Windows: map[string]Window{name: {Hours: text}}}},
+		"weekday": {Time: &Time{Windows: map[string]Window{name: {Weekdays: []string{text}, Hours: "08:00-18:00"}}}},
+		"freeze":  {Time: &Time{Freezes: []Freeze{{Name: name, From: text, To: text}}}},
+	}
+
+	for reason, glob := range map[string]string{
+		"relative": text + "/**", "variable": "/$" + text, "tilde": "~" + text, "class": "/" + text + "[z", "brace": "/{" + text,
+		"alternatives": "/" + text + strings.Repeat("{a,b}", 7), "too long": "/" + text + strings.Repeat("x", action.MaxGlobBytes),
+	} {
+		bad["scope, "+reason] = Sets{Scopes: map[string][]string{name: {glob}}}
+		bad["scope guard, "+reason] = Sets{Scopes: map[string][]string{action.ScopeGuard: {glob}}}
+	}
+
+	for reason, sets := range bad {
+		sets.Builtin, sets.Paths = builtin, ctx
+
+		_, err := NewMatcher(sets)
+		if !errors.Is(err, ErrSets) {
+			t.Errorf("%s: NewMatcher = %v, want ErrSets", reason, err)
+		} else if strings.Contains(err.Error(), "zq-") {
+			t.Errorf("%s: the error holds text of the policy: %v", reason, err)
 		}
 	}
 }
@@ -1161,6 +1351,7 @@ func TestAppliesTo(t *testing.T) {
 		{"not enrolled", &AppliesTo{Teams: []string{"payments"}}, member("github.com/acme/web"), false},
 		{"repository glob", &AppliesTo{Repos: []string{"github.com/acme/payments-*"}}, member("github.com/acme/payments-api"), true},
 		{"repository glob, other repository", &AppliesTo{Repos: []string{"github.com/acme/payments-*"}}, member("github.com/acme/web"), false},
+		{"negated class does not cross a slash", &AppliesTo{Repos: []string{"github.com/acme[!_]*"}}, member("github.com/acme/web"), false},
 		{"team and repository", &AppliesTo{Teams: []string{"web"}, Repos: []string{"github.com/acme/*"}}, member("github.com/acme/web", "web"), true},
 		{"team without repository", &AppliesTo{Teams: []string{"web"}, Repos: []string{"github.com/acme/api"}}, member("github.com/acme/web", "web"), false},
 		{"repository without team", &AppliesTo{Teams: []string{"api"}, Repos: []string{"github.com/acme/*"}}, member("github.com/acme/web", "web"), false},

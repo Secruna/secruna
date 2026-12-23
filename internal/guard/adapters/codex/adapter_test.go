@@ -109,6 +109,50 @@ func TestApplyPatchPaths(t *testing.T) {
 		},
 		{"no path", "*** Begin Patch\n@@\n-x\n+y\n*** End Patch\n", nil, true},
 		{"empty path", "*** Begin Patch\n*** Add File: \n*** End Patch\n", nil, true},
+		// A marker the parser cannot read next to one it can: the read path stays, and the
+		// Action says that a path is missing.
+		{
+			"leading white space next to a readable path",
+			"*** Begin Patch\n*** Add File: src/ok.rs\n+x\n  *** Update File: /home/alice/.codex/config.toml\n*** End Patch",
+			[]pathOp{{"/home/alice/src/acme-app/src/ok.rs", "write"}},
+			true,
+		},
+		{
+			"no space after the colon next to a readable path",
+			"*** Begin Patch\n*** Add File: src/ok.rs\n*** Delete File:/etc/x\n*** End Patch\n",
+			[]pathOp{{"/home/alice/src/acme-app/src/ok.rs", "write"}},
+			true,
+		},
+		{
+			"other case next to a readable path",
+			"*** Begin Patch\n*** Add File: src/ok.rs\n*** move to: /etc/x\n*** End Patch\n",
+			[]pathOp{{"/home/alice/src/acme-app/src/ok.rs", "write"}},
+			true,
+		},
+		{
+			"empty path next to a readable path",
+			"*** Begin Patch\n*** Add File: src/ok.rs\n*** Update File:   \n*** End Patch\n",
+			[]pathOp{{"/home/alice/src/acme-app/src/ok.rs", "write"}},
+			true,
+		},
+		{
+			"leading no-break space next to a readable path",
+			"*** Begin Patch\n*** Add File: src/ok.rs\n\u00a0*** Update File: /etc/x\n*** End Patch\n",
+			[]pathOp{{"/home/alice/src/acme-app/src/ok.rs", "write"}},
+			true,
+		},
+		{
+			"leading carriage return next to a readable path",
+			"*** Begin Patch\n*** Add File: src/ok.rs\n\r*** Update File: /etc/x\n*** End Patch\n",
+			[]pathOp{{"/home/alice/src/acme-app/src/ok.rs", "write"}},
+			true,
+		},
+		{
+			"asterisks in hunk text are no marker",
+			"*** Begin Patch\n*** Update File: docs/b.md\n@@\n- ***bold***\n+ *** End of File\n*** End of File\n*** End Patch\n",
+			[]pathOp{{"/home/alice/src/acme-app/docs/b.md", "write"}},
+			false,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -296,9 +340,30 @@ func TestRender(t *testing.T) {
 	}
 }
 
+// TestUnreadMarkerMember: the patch text is the member "command", spelled exactly as
+// pkg/action reads it; a member in another case does not replace it.
+func TestUnreadMarkerMember(t *testing.T) {
+	t.Parallel()
+
+	stdin := `{"cwd":"/w","hook_event_name":"PreToolUse","tool_name":"apply_patch","tool_input":{` +
+		`"command":"*** Add File: a\n *** Add File: /etc/x\n","commanD":"*** Add File: a\n"}}`
+	p, err := Decode(EventPreToolUse, []byte(stdin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := p.Action(testEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Paths) != 1 || !a.PathsUnresolved {
+		t.Fatalf("%d paths, unresolved %v, want 1 and true", len(a.Paths), a.PathsUnresolved)
+	}
+}
+
 // FuzzApplyPatch: no patch text and no working directory make Decode or Action panic; an
 // Action that comes back is valid, every path is op write, and a patch without paths is
-// unresolved.
+// unresolved. The go command spends up to 60 s minimising one new input and does not count
+// those runs (it reports 0/sec); -fuzzminimizetime=1x shows the throughput of the target.
 func FuzzApplyPatch(f *testing.F) {
 	files, _ := filepath.Glob(filepath.Join(corpusDir, "*apply-patch*.json"))
 	for _, file := range files {

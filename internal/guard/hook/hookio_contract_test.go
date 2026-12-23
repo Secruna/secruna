@@ -48,23 +48,23 @@ func TestPipelineAgentHint(t *testing.T) {
 }
 
 // TestHookIOComparisonContract prevents fixture setup from changing the oracle or
-// exempting local outcomes from the exact stdout, stderr and exit-code comparison.
+// exempting any file beyond this list from the exact stdout, stderr and exit-code comparison.
 func TestHookIOComparisonContract(t *testing.T) {
-	approverFiles := map[string]bool{
-		"claude-code-PreToolUse-deny_approver_denied.json": true,
-		"claude-code-PreToolUse-deny_unreachable.json":     true,
-		"claude-code-PreToolUse-deny_waiting.json":         true,
-		"codex-PreToolUse-deny_waiting.json":               true,
+	owners := map[string]string{
+		"claude-code-PreToolUse-deny_approver_denied.json": ownerApprover,
+		"claude-code-PreToolUse-deny_unreachable.json":     ownerApprover,
+		"claude-code-PreToolUse-deny_waiting.json":         ownerApprover,
+		"codex-PreToolUse-deny_waiting.json":               ownerApprover,
+		"cursor-beforeMCPExecution-ask_native.json":        ownerUnobservedCursor,
+		"cursor-beforeShellExecution-ask_native.json":      ownerUnobservedCursor,
+		"cursor-preToolUse-deferred.json":                  ownerUnobservedCursor,
 	}
 	cases := hookIOCases()
 	for _, name := range slices.Sorted(maps.Keys(cases)) {
 		c := cases[name]
 		t.Run(name, func(t *testing.T) {
-			if exempt := c.owner != ""; exempt != approverFiles[name] {
-				t.Errorf("exact comparison exempt = %v, want %v", exempt, approverFiles[name])
-			}
-			if d := c.diverge; d != nil && (c.owner != "" || len(d.reasons) == 0 || len(d.pairs)%2 != 0 || len(d.pairs) == 0 && d.stdout == "") {
-				t.Errorf("pinned divergence without reasons or pins, or on an approvals file: %+v", d)
+			if c.owner != owners[name] {
+				t.Errorf("owner = %q, want %q", c.owner, owners[name])
 			}
 			f := readHookIO(t, name)
 			want := hookIOAnswer{decisionIDs.ReplaceAllString(f.Expected.Stdout, decisionPlaceholder), f.Expected.Stderr, f.Expected.ExitCode}
@@ -81,26 +81,53 @@ func TestHookIOComparisonContract(t *testing.T) {
 func TestHookIOContractNegativeControl(t *testing.T) {
 	for _, tc := range []struct{ file, old, replacement string }{
 		{"claude-code-PreToolUse-ask_native.json", `"ask"`, `"deny"`},
-		{"cursor-beforeShellExecution-ask_native.json", `"ask"`, `"deny"`},
-		{"cursor-beforeMCPExecution-ask_native.json", `"ask"`, `"deny"`},
-		{"cursor-preToolUse-deferred.json", `"allow"`, `"deny"`},
 		{"claude-code-PreToolUse-deny.json", " If the task needs a credential, ask the user to provide it through an environment variable.", ""},
 		{"cursor-beforeShellExecution-deny.json", " Write the message as a draft in your reply and let the user send it.", ""},
 		{"cursor-beforeReadFile-deny.json", " If the task needs a credential, ask the user to provide it through an environment variable.", ""},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
 			f := readHookIO(t, tc.file)
-			want := expected(f)
 			got := hookIOAnswer{decisionIDs.ReplaceAllString(f.Expected.Stdout, "d_7k2m4q"), f.Expected.Stderr, f.Expected.ExitCode}
-			if problems := compareAnswer(want, got); len(problems) != 0 {
+			if problems := compareHookIOAnswer(hookIOCases()[tc.file], f, got); len(problems) != 0 {
 				t.Fatalf("positive control rejected: %v", problems)
 			}
 			if !strings.Contains(got.Stdout, tc.old) {
 				t.Fatal("negative control does not change the answer")
 			}
 			got.Stdout = strings.Replace(got.Stdout, tc.old, tc.replacement, 1)
-			if problems := compareAnswer(want, got); len(problems) == 0 {
+			if problems := compareHookIOAnswer(hookIOCases()[tc.file], f, got); len(problems) == 0 {
 				t.Error("mutated answer passed")
+			}
+		})
+	}
+}
+
+// TestHookIOUnobservedCursorNegativeControl accepts only a deny where Cursor's prompt or
+// deferral is not observed. The golden answer itself fails, which forces the exact comparison
+// once the binary can give it.
+func TestHookIOUnobservedCursorNegativeControl(t *testing.T) {
+	for _, name := range []string{
+		"cursor-beforeMCPExecution-ask_native.json",
+		"cursor-beforeShellExecution-ask_native.json",
+		"cursor-preToolUse-deferred.json",
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, f := hookIOCases()[name], readHookIO(t, name)
+			if problems := compareHookIOAnswer(c, f, hookIOAnswer{Stdout: `{"permission":"deny"}` + "\n"}); len(problems) != 0 {
+				t.Fatalf("positive control rejected: %v", problems)
+			}
+			for _, broken := range []hookIOAnswer{
+				expected(f),
+				{Stdout: `{"permission":"allow"}` + "\n"},
+				{Stdout: `{"permission":"ask"}` + "\n"},
+				{Stdout: `{}` + "\n"},
+				{},
+				{Stdout: `{"permission":"deny"}` + "\n", Code: 1},
+				{Code: exitFailClosed},
+			} {
+				if len(compareHookIOAnswer(c, f, broken)) == 0 {
+					t.Errorf("broken answer not caught: %+v", broken)
+				}
 			}
 		})
 	}
@@ -214,33 +241,34 @@ func TestAuditDecisionRef(t *testing.T) {
 	}
 }
 
-// TestHookIODivergenceNegativeControl is the test of the pinned divergences: the pin passes only
-// the exact pinned answer, not the golden one, not one with any other change, and not a pin
-// whose golden text is gone.
-func TestHookIODivergenceNegativeControl(t *testing.T) {
+// TestHookIOExactComparisonNegativeControl rejects changes to rule provenance,
+// message text and either stream or exit code through the corpus comparison path.
+func TestHookIOExactComparisonNegativeControl(t *testing.T) {
 	name := "claude-code-PreToolUse-deny.json"
-	d := hookIOCases()[name].diverge
-	want := expected(readHookIO(t, name))
-	pinned := want
-	pinned.Stdout = strings.ReplaceAll(want.Stdout, "(rule org/", "(rule user/")
-	if problems := d.check(want, pinned); len(problems) != 0 {
+	c, f := hookIOCases()[name], readHookIO(t, name)
+	want := expected(f)
+	if problems := compareHookIOAnswer(c, f, want); len(problems) != 0 {
 		t.Fatalf("positive control rejected: %v", problems)
 	}
 	hint := " If the task needs a credential, ask the user to provide it through an environment variable."
-	for label, got := range map[string]hookIOAnswer{
-		"golden answer":  want,
-		"hint dropped":   {strings.Replace(pinned.Stdout, hint, "", 1), pinned.Stderr, pinned.Code},
-		"exit code":      {pinned.Stdout, pinned.Stderr, 2},
-		"stderr":         {pinned.Stdout, "x", pinned.Code},
-		"decision allow": {strings.Replace(pinned.Stdout, `"deny"`, `"allow"`, 1), pinned.Stderr, pinned.Code},
+	for _, tc := range []struct {
+		label string
+		got   hookIOAnswer
+	}{
+		{"rule layer", hookIOAnswer{strings.ReplaceAll(want.Stdout, "(rule org/", "(rule user/"), want.Stderr, want.Code}},
+		{"hint dropped", hookIOAnswer{strings.Replace(want.Stdout, hint, "", 1), want.Stderr, want.Code}},
+		{"exit code", hookIOAnswer{want.Stdout, want.Stderr, 2}},
+		{"stderr", hookIOAnswer{want.Stdout, "x", want.Code}},
+		{"decision allow", hookIOAnswer{strings.Replace(want.Stdout, `"deny"`, `"allow"`, 1), want.Stderr, want.Code}},
 	} {
-		if len(d.check(want, got)) == 0 {
-			t.Errorf("%s passed the pinned divergence", label)
-		}
-	}
-	stale := pin([]string{divOrgLayer}, []string{"(rule team/", "(rule user/"})
-	if len(stale.check(want, pinned)) == 0 {
-		t.Error("a pin whose golden text does not occur passed")
+		t.Run(tc.label, func(t *testing.T) {
+			if tc.got == want {
+				t.Fatal("negative control does not change the answer")
+			}
+			if len(compareHookIOAnswer(c, f, tc.got)) == 0 {
+				t.Error("mutated answer passed the exact comparison")
+			}
+		})
 	}
 }
 
