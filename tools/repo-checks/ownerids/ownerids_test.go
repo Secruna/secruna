@@ -6,6 +6,7 @@ package ownerids_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -196,5 +197,20 @@ func TestTextModeScansOneFile(t *testing.T) {
 	code := ownerids.Main(context.Background(), []string{"-text", message}, &stdout, &stderr, envWith(syntheticList, true, t.TempDir()))
 	if code != kit.ExitViolation || !strings.Contains(stdout.String(), "COMMIT_EDITMSG:3: owner identifier #5") {
 		t.Fatalf("exit code = %d, stdout %q; want %d and the place of the match", code, stdout.String(), kit.ExitViolation)
+	}
+}
+
+// Load gives another tool the list under the same rules: the entries of the
+// variable, or the fail-closed error.
+func TestLoadFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	terms, err := ownerids.Load(envWith(syntheticList, true, t.TempDir()))
+	if err != nil || len(terms) != 5 {
+		t.Errorf("Load = %d terms, %v; want 5", len(terms), err)
+	}
+
+	if terms, err := ownerids.Load(envWith("", true, t.TempDir())); !errors.Is(err, ownerids.ErrListMissing) || terms != nil {
+		t.Errorf("Load of an empty list = %d terms, %v; want ErrListMissing", len(terms), err)
 	}
 }
