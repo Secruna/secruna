@@ -63,12 +63,31 @@ type cmdSource struct {
 	// line; rules then cap their confidence (§3.1 rule 5).
 	fallback bool
 	// dir is the unit-relative directory a relative script path resolves
-	// from; "" is the unit root.
+	// from; "" is the unit root, unknownDir a directory that is not known.
 	dir string
 	// lineText is the whole profile line of an alias, whose text is only
 	// the alias body; it anchors the finding (scan-engine §5.5). Empty
 	// for every other kind.
 	lineText string
+}
+
+// unknownDir is the dir of a command whose directory holds an expansion or is
+// not a string: a relative script path is then Unknown. No path holds a NUL.
+const unknownDir = "\x00"
+
+// workDir is the directory named by a working-directory or cwd value. One
+// outside the unit root is kept as written.
+func workDir(s string) string {
+	for _, root := range rootDirs {
+		if rest, ok := strings.CutPrefix(s, root); ok && (rest == "" || rest[0] == '/') {
+			s = "." + rest
+			break
+		}
+	}
+	if strings.ContainsAny(s, "$`%\\") || strings.HasPrefix(s, "~") {
+		return unknownDir
+	}
+	return path.Clean(s)
 }
 
 type commandProducer struct {
@@ -140,7 +159,14 @@ func (p *commandProducer) fromMCP(n model.Node) {
 	null := model.NewNull(model.Loc{})
 	key, _ := nodeField(n, "key").Str()
 	if cmd := nodeField(n, "command"); cmd.Kind() != model.KindNull {
-		p.emit(n, valueSource(cmdMCP, key, commandLine(str("command"), cmd, nodeField(n, "args"))), null)
+		s := valueSource(cmdMCP, key, commandLine(str("command"), cmd, nodeField(n, "args")))
+		if cwd := nodeField(n, "cwd"); cwd.Kind() != model.KindNull {
+			d, ok := cwd.Str()
+			if s.dir = workDir(d); !ok {
+				s.dir = unknownDir
+			}
+		}
+		p.emit(n, s, null)
 	}
 	for _, h := range nodeField(n, "helper_commands").Items() {
 		k, _ := h.Get("key")
@@ -195,6 +221,17 @@ func isScriptFile(base string) bool {
 
 func (p *commandProducer) unparsed(file string) {
 	p.out.Unparsed = append(p.out.Unparsed, Unparsed{Unit: p.u.ID, Path: file, Kinds: []string{KindCommand}})
+}
+
+// timeouts keeps the parse_timeout diagnostics of a file whose other
+// diagnostics the settings producer reports: that producer ran under another
+// budget, so it does not know of a timeout here.
+func (p *commandProducer) timeouts(diags []Diagnostic) {
+	for _, d := range diags {
+		if d.Code == CodeParseTimeout {
+			p.out.Diagnostics = append(p.out.Diagnostics, d)
+		}
+	}
 }
 
 func (p *commandProducer) input(f FileInput) Input {
@@ -289,9 +326,10 @@ func (p *commandProducer) setupScripts(f FileInput) {
 // fileSuggestion.command unless type names another type, then the value of
 // each key of the data list claude_helper_keys, in list order. A value that
 // is not a string gives a node whose fields are Unknown. Diagnostics of the
-// file come from the settings producer.
+// file other than a timeout come from the settings producer.
 func (p *commandProducer) claudeHelpers(f FileInput) {
-	tree, _ := JSONC(p.ctx, p.input(f))
+	tree, diags := JSONC(p.ctx, p.input(f))
+	p.timeouts(diags)
 	if tree == nil || tree.Root.Kind != KindObject {
 		p.unparsed(f.Path)
 		return
@@ -322,9 +360,11 @@ func (p *commandProducer) claudeHelpers(f FileInput) {
 }
 
 // notify emits Codex notify, a list of program and arguments, joined
-// shell-quoted. Diagnostics of the file come from the settings producer.
+// shell-quoted. Diagnostics of the file other than a timeout come from the
+// settings producer.
 func (p *commandProducer) notify(f FileInput) {
-	doc, _ := TOML(p.ctx, p.input(f))
+	doc, diags := TOML(p.ctx, p.input(f))
+	p.timeouts(diags)
 	if doc == nil {
 		p.unparsed(f.Path)
 		return
@@ -361,6 +401,7 @@ func (p *commandProducer) workflow(f FileInput) {
 	}
 	var scripts []Script
 	var sources []model.Node
+	var dirs []string
 	stepsModel := p.in.Nodes
 	if !slices.ContainsFunc(stepsModel, func(n model.Node) bool { return n.File == f.Path && n.Kind == KindStep }) {
 		stepsModel = ModelWorkflowSteps(p.ctx, p.u, f, StepInput{}).Nodes
@@ -376,12 +417,12 @@ func (p *commandProducer) workflow(f FileInput) {
 				if run == nil || run.Kind == YAMLMap || run.Kind == YAMLSeq {
 					continue
 				}
-				block := blockScalar(f.Data, run.Pos)
 				first := run.Pos.Line
-				if block {
+				if run.blockScalar {
 					first++
 				}
-				scripts = append(scripts, NewScript(run.Text, first, block))
+				scripts = append(scripts, NewScript(run.Text, first, run.blockScalar))
+				dirs = append(dirs, runDir(step, job.Value, doc.Root))
 				common := commonNode(p.u, f, KindCommand)
 				for _, n := range stepsModel {
 					id, _ := nodeField(n, "job").Str()
@@ -409,20 +450,38 @@ func (p *commandProducer) workflow(f FileInput) {
 		docs[i] = sd
 	}
 	for i, sd := range docs {
-		p.emitShell(sources[i], sd, cmdGHA, "", model.NewNull(model.Loc{}))
+		p.emitShell(sources[i], sd, cmdGHA, dirs[i], model.NewNull(model.Loc{}))
 	}
 }
 
-// blockScalar reports whether the YAML value at pos starts with a block
-// scalar indicator (| or >).
-func blockScalar(data []byte, pos YAMLPos) bool {
-	lines := strings.Split(string(data), "\n")
-	if pos.Line < 1 || pos.Line > len(lines) {
-		return false
+// runDir is the directory of a run: step: its working-directory, else the
+// defaults.run.working-directory of the job, else that of the workflow, else
+// the workspace, which is taken for the unit root.
+func runDir(step, job, workflow *YAMLValue) string {
+	v := yamlPath(step, "working-directory")
+	for _, d := range []*YAMLValue{job, workflow} {
+		if v == nil {
+			v = yamlPath(d, "defaults", "run", "working-directory")
+		}
 	}
-	rs := []rune(lines[pos.Line-1])
-	c := pos.Column - 1
-	return c >= 0 && c < len(rs) && (rs[c] == '|' || rs[c] == '>')
+	switch {
+	case v == nil:
+		return ""
+	case v.Kind == YAMLMap || v.Kind == YAMLSeq:
+		return unknownDir
+	}
+	return workDir(v.Text)
+}
+
+// yamlPath is the value below v at keys, nil when one is absent.
+func yamlPath(v *YAMLValue, keys ...string) *YAMLValue {
+	for _, k := range keys {
+		if v == nil || v.Kind != YAMLMap {
+			return nil
+		}
+		v = v.child(k)
+	}
+	return v
 }
 
 // emit appends the command node of s with the common fields of common, and
