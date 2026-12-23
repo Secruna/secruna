@@ -170,6 +170,36 @@ func (m *Matcher) matchPaths(w When, a *action.Action, globs []*action.Glob) boo
 		!slices.ContainsFunc(satisfying, func(p schema.PathRef) bool { return p.Exists == nil || *p.Exists })
 }
 
+// validHostPattern reports whether p has one of the forms of A.4.2, as the schema defines
+// host_pattern: an exact host name or "*.domain" in ASCII, or a bracketed IPv6 literal. Any
+// other pattern would match no host, and host_not_in on its set would always hold.
+func validHostPattern(p string) bool {
+	if len(p) == 0 || len(p) > 253 {
+		return false
+	}
+
+	if six, ok := strings.CutPrefix(p, "["); ok {
+		six, ok = strings.CutSuffix(six, "]")
+
+		return ok && six != "" && strings.Trim(six, "0123456789abcdefABCDEF:") == ""
+	}
+
+	alnum := func(c byte) bool { return '0' <= c && c <= '9' || 'a' <= c|0x20 && c|0x20 <= 'z' }
+
+	name := strings.TrimPrefix(p, "*.")
+	if name == "" || !alnum(name[0]) || !alnum(name[len(name)-1]) {
+		return false
+	}
+
+	for i := range len(name) {
+		if !alnum(name[i]) && name[i] != '.' && name[i] != '-' {
+			return false
+		}
+	}
+
+	return true
+}
+
 // inHosts reports whether a host is in the union of the named host sets (A.4.2): a pattern is
 // an exact host name, a bracketed IPv6 literal, or "*.domain" for the sub-domains of a domain
 // at any depth and not the domain itself. Hosts compare without case.
