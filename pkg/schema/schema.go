@@ -12,6 +12,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/santhosh-tekuri/jsonschema/v6/kind"
@@ -32,6 +33,9 @@ const MaxDocumentSize = 16 << 20
 
 // maxProblems bounds the problems one ValidationError lists.
 const maxProblems = 20
+
+// maxTokenRunes bounds one member name in the text of a ValidationError.
+const maxTokenRunes = 64
 
 // Errors of Validate. None of them carries any part of the document.
 var (
@@ -56,7 +60,9 @@ type Problem struct {
 
 // ValidationError is returned when a document does not match its schema. Its
 // text is built from pointers and keywords only, never from a value of the
-// document or from the library's message (SEC-4).
+// document or from the library's message (SEC-4). A pointer can hold a member
+// name of the document, so the text cuts long names and replaces unprintable
+// characters; Problem.Pointer is exact.
 type ValidationError struct {
 	Schema   string
 	Problems []Problem // sorted, at most maxProblems
@@ -74,7 +80,7 @@ func (e *ValidationError) Error() string {
 			sb.WriteByte(';')
 		}
 
-		ptr := p.Pointer
+		ptr := printable(p.Pointer)
 		if ptr == "" {
 			ptr = "(root)"
 		}
@@ -120,11 +126,38 @@ func Source(name string) ([]byte, bool) {
 // Validate validates doc, one JSON value, against the embedded schema name
 // (draft 2020-12). It returns nil only when the document matches; an unknown
 // name, an oversized or unparsable document and a schema that does not compile
-// are errors.
+// are errors. It compiles the schema on every call; use a Validator for many
+// documents.
 func Validate(name string, doc []byte) error {
-	sch, err := compile(name)
+	v, err := NewValidator(name)
 	if err != nil {
 		return err
+	}
+
+	return v.Validate(doc)
+}
+
+// Validator is one embedded schema, compiled once. It is safe for concurrent
+// use. The zero value accepts no document.
+type Validator struct {
+	name   string
+	schema *jsonschema.Schema
+}
+
+// NewValidator compiles the embedded schema name.
+func NewValidator(name string) (*Validator, error) {
+	sch, err := compile(name)
+	if err != nil {
+		return nil, err
+	}
+
+	return &Validator{name: name, schema: sch}, nil
+}
+
+// Validate validates doc like the function Validate.
+func (v *Validator) Validate(doc []byte) error {
+	if v == nil || v.schema == nil {
+		return ErrUnknownSchema
 	}
 
 	if len(doc) > MaxDocumentSize {
@@ -136,14 +169,14 @@ func Validate(name string, doc []byte) error {
 		return err
 	}
 
-	err = sch.Validate(value)
+	err = v.schema.Validate(value)
 	if err == nil {
 		return nil
 	}
 
 	var verr *jsonschema.ValidationError
 	if !errors.As(err, &verr) {
-		return fmt.Errorf("schema: validation against %s failed", name)
+		return fmt.Errorf("schema: validation against %s failed", v.name)
 	}
 
 	problems := leaves(verr, nil)
@@ -152,7 +185,7 @@ func Validate(name string, doc []byte) error {
 	})
 	problems = slices.Compact(problems)
 
-	out := &ValidationError{Schema: name, Problems: problems}
+	out := &ValidationError{Schema: v.name, Problems: problems}
 	if len(problems) > maxProblems {
 		out.Problems, out.Omitted = problems[:maxProblems], len(problems)-maxProblems
 	}
@@ -247,6 +280,38 @@ func pointer(tokens []string) string {
 	for _, t := range tokens {
 		sb.WriteByte('/')
 		sb.WriteString(escape(t))
+	}
+
+	return sb.String()
+}
+
+// printable makes a pointer fit for one message line: each token is cut at
+// maxTokenRunes and unprintable characters become '?'.
+func printable(ptr string) string {
+	var sb strings.Builder
+
+	n := 0 // runes of the current token
+
+	for _, r := range ptr {
+		if r == '/' {
+			n = 0
+
+			sb.WriteByte('/')
+
+			continue
+		}
+
+		n++
+
+		switch {
+		case n > maxTokenRunes+1:
+		case n == maxTokenRunes+1:
+			sb.WriteString("...")
+		case unicode.IsPrint(r):
+			sb.WriteRune(r)
+		default:
+			sb.WriteByte('?')
+		}
 	}
 
 	return sb.String()

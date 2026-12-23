@@ -10,4 +10,4 @@ Go types and the embedded JSON Schemas (`schemas/*.json`); validation helpers.
 | Imported by | everything |
 | Design | Design notes (private): tech-stack §3.1, §5, conventions §6, scan-engine §5 |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../docs/dependency-rules.md)) |
-| Status | **Prototype.** `Validate(name, doc)` for `scan-v1`, `rule-v1`, `scan-config-v1`, `baseline-v1`, `feed-v1`; the result types `Result`, `Finding`, `Diagnostic`, `NotAssessed`. The embedded copies in `schemas/` are written by `go run ./tools/gen/schemacopy` |
+| Status | **Prototype.** `Validate(name, doc)`, and `NewValidator(name)` for many documents, for every schema of `schemas/`; the result types `Result`, `Finding`, `Diagnostic`, `NotAssessed`. The embedded copies in `schemas/` are written by `go run ./tools/gen/schemacopy` |
