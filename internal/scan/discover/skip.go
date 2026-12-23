@@ -28,7 +28,9 @@ func isSkipName(name string) bool {
 // glob is a compiled doublestar pattern over a /-separated path: "**" is a
 // whole segment matching zero or more segments; {a,b} alternatives (nested
 // allowed) are expanded at compile time; other segments use the syntax of
-// path.Match (*, ?, [...]), which never crosses a "/".
+// path.Match (*, ?, [...]), which never crosses a "/", with a class negated
+// by "!" as well as "^". Matching costs time linear in the product of
+// pattern and path segments, however many "**" a pattern holds.
 type glob struct {
 	alts [][]string
 }
@@ -36,9 +38,21 @@ type glob struct {
 // maxGlobAlternatives bounds the brace expansion of one pattern.
 const maxGlobAlternatives = 64
 
+// Limits of walk.exclude_paths, which the scan configuration of a scanned
+// repository may set.
+const (
+	// MaxExcludePaths is the number of walk.exclude_paths entries accepted.
+	MaxExcludePaths = 256
+	// MaxGlobBytes is the length of one candidate or exclude pattern.
+	MaxGlobBytes = 1024
+)
+
 var errGlobBraces = errors.New("discover: unbalanced braces or too many alternatives in glob")
 
 func compileGlob(pattern string) (glob, error) {
+	if len(pattern) > MaxGlobBytes {
+		return glob{}, fmt.Errorf("discover: glob longer than %d bytes", MaxGlobBytes)
+	}
 	alts, err := expandBraces(pattern)
 	if err != nil {
 		return glob{}, err
@@ -49,11 +63,12 @@ func compileGlob(pattern string) (glob, error) {
 			return glob{}, errors.New("discover: empty or absolute glob")
 		}
 		segs := strings.Split(path.Clean(a), "/")
-		for _, s := range segs {
+		for i, s := range segs {
 			if s == "**" {
 				continue
 			}
-			if _, err := path.Match(s, ""); err != nil {
+			segs[i] = bangClass(s)
+			if _, err := path.Match(segs[i], ""); err != nil {
 				return glob{}, fmt.Errorf("discover: bad glob segment: %w", err)
 			}
 		}
@@ -111,6 +126,28 @@ func expandBraces(p string) ([]string, error) {
 	return []string{p}, nil
 }
 
+// bangClass rewrites the doublestar negation "[!" of a segment to the "[^"
+// of path.Match; a "!" escaped or inside a class stays literal.
+func bangClass(seg string) string {
+	b := []byte(seg)
+	inClass := false
+	for i := 0; i < len(b); i++ {
+		switch {
+		case b[i] == '\\':
+			i++
+		case inClass && b[i] == ']':
+			inClass = false
+		case !inClass && b[i] == '[':
+			inClass = true
+			if i+1 < len(b) && b[i+1] == '!' {
+				b[i+1] = '^'
+				i++
+			}
+		}
+	}
+	return string(b)
+}
+
 func (g glob) match(name string) bool {
 	segs := strings.Split(name, "/")
 	for _, a := range g.alts {
@@ -134,47 +171,54 @@ func (g glob) namesDir(dir []string) bool {
 	return false
 }
 
+// namesDirSegs: some literal segment pat[i], not the last, equals the last
+// segment of dir, and pat[:i] matches the segments before it.
 func namesDirSegs(pat, dir []string) bool {
-	if len(dir) == 0 || len(pat) < 2 {
+	if len(dir) == 0 {
 		return false
 	}
-	if pat[0] == "**" {
-		// "**" may span zero or more segments, but never the named one.
-		for i := 0; i < len(dir); i++ {
-			if namesDirSegs(pat[1:], dir[i:]) {
-				return true
-			}
+	last := len(dir) - 1
+	prefix := prefixMatches(pat, dir[:last])
+	for i := 0; i+1 < len(pat); i++ {
+		if prefix[i] && !strings.ContainsAny(pat[i], `*?[\`) && pat[i] == dir[last] {
+			return true
 		}
-		return false
 	}
-	if ok, _ := path.Match(pat[0], dir[0]); !ok {
-		return false
-	}
-	if len(dir) == 1 {
-		return !strings.ContainsAny(pat[0], `*?[\`)
-	}
-	return namesDirSegs(pat[1:], dir[1:])
+	return false
 }
 
 func matchSegs(pat, name []string) bool {
-	for len(pat) > 0 {
-		if pat[0] == "**" {
-			for i := 0; i <= len(name); i++ {
-				if matchSegs(pat[1:], name[i:]) {
-					return true
+	return prefixMatches(pat, name)[len(pat)]
+}
+
+// prefixMatches reports, for each i in 0..len(pat), whether pat[:i] matches
+// all of name. It fills one row per pattern segment: reach[j] is true when
+// the segments so far match name[:j].
+func prefixMatches(pat, name []string) []bool {
+	out := make([]bool, len(pat)+1)
+	reach := make([]bool, len(name)+1)
+	next := make([]bool, len(name)+1)
+	reach[0] = true
+	out[0] = len(name) == 0
+	for i, p := range pat {
+		clear(next)
+		if p == "**" {
+			seen := false
+			for j := range reach {
+				seen = seen || reach[j]
+				next[j] = seen
+			}
+		} else {
+			for j := 1; j <= len(name); j++ {
+				if reach[j-1] {
+					next[j], _ = path.Match(p, name[j-1])
 				}
 			}
-			return false
 		}
-		if len(name) == 0 {
-			return false
-		}
-		if ok, _ := path.Match(pat[0], name[0]); !ok {
-			return false
-		}
-		pat, name = pat[1:], name[1:]
+		reach, next = next, reach
+		out[i+1] = reach[len(name)]
 	}
-	return len(name) == 0
+	return out
 }
 
 // literalDir is the directory part of a pattern before its first wildcard

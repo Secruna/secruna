@@ -247,10 +247,23 @@ func TestWalkSkipsEveryNamedDirectory(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "x", "fixtures", ".mcp.json"), "{}")
 	writeFile(t, filepath.Join(dir, "x", "skip.mcp", ".mcp.json"), "{}")
 	writeFile(t, filepath.Join(dir, "kept", ".mcp.json"), "{}")
+	// walk.exclude_paths naming files, not directories
+	writeFile(t, filepath.Join(dir, "files", "one", ".mcp.json"), "{}")
+	writeFile(t, filepath.Join(dir, "files", "two", ".mcp.json"), "{}")
+	writeFile(t, filepath.Join(dir, "files", "three", ".mcp.json"), "{}")
 
-	cfg := WalkConfig{Patterns: testPatterns(), ExcludePaths: []string{"examples", "**/fixtures", "x/skip.*"}}
-	res, _ := walkCounted(t, cfg, dir)
-	eq(t, "candidates", filePaths(res), []string{"kept/.mcp.json", "sh/env/.mcp.json"})
+	cfg := WalkConfig{Patterns: testPatterns(), ExcludePaths: []string{
+		"examples", "**/fixtures", "x/skip.*", "files/one/.mcp.json", "files/t[!h]*/.mcp.json",
+	}}
+	res, c := walkCounted(t, cfg, dir)
+	eq(t, "candidates", filePaths(res), []string{"files/three/.mcp.json", "kept/.mcp.json", "sh/env/.mcp.json"})
+	eq(t, "excluded files are not examined", res.FilesExamined, 3)
+	for _, op := range c.ops("readdir") {
+		if op == "files/one" {
+			return
+		}
+	}
+	t.Error("a file exclusion skipped its directory")
 }
 
 func TestWalkSkipsNestedWorkTreesAndSubmodules(t *testing.T) {
@@ -514,6 +527,23 @@ func TestWalkPermissionDeniedContinues(t *testing.T) {
 
 func TestNewWalkerRejectsBadPatterns(t *testing.T) {
 	t.Parallel()
+	many := make([]string, MaxExcludePaths+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("x%d", i)
+	}
+	if _, err := NewWalker(WalkConfig{ExcludePaths: many}); err == nil {
+		t.Errorf("%d exclude patterns accepted", len(many))
+	}
+	if _, err := NewWalker(WalkConfig{ExcludePaths: many[:MaxExcludePaths]}); err != nil {
+		t.Errorf("%d exclude patterns refused: %v", MaxExcludePaths, err)
+	}
+	long := strings.Repeat("a", MaxGlobBytes+1)
+	if _, err := NewWalker(WalkConfig{ExcludePaths: []string{long}}); err == nil {
+		t.Error("over-long exclude pattern accepted")
+	}
+	if _, err := NewWalker(WalkConfig{Patterns: []Pattern{{Path: long}}}); err == nil {
+		t.Error("over-long candidate pattern accepted")
+	}
 	if _, err := NewWalker(WalkConfig{ExcludePaths: []string{"a/[b"}}); err == nil {
 		t.Error("bad exclude pattern accepted")
 	}
@@ -539,6 +569,16 @@ func TestGlobMatch(t *testing.T) {
 		{"a/**", "a/b/c", true},
 		{"a/?.json", "a/b.json", true},
 		{"a/[bc].json", "a/d.json", false},
+		// doublestar negates a class with ! as well as ^.
+		{"a/[!bc].json", "a/d.json", true},
+		{"a/[!bc].json", "a/b.json", false},
+		{"a/[!bc].json", "a/!.json", true},
+		{"a/[^bc].json", "a/d.json", true},
+		{`a/\[!b].json`, "a/[!b].json", true},
+		{"a/[[!].json", "a/!.json", true},
+		{"**/x/**/x", "x/x", true},
+		{"**/x/**/x", "a/x/b/c/x", true},
+		{"**/x/**/x", "a/x/b/c", false},
 	} {
 		g, err := compileGlob(tc.pat)
 		if err != nil {
@@ -547,6 +587,80 @@ func TestGlobMatch(t *testing.T) {
 		if got := g.match(tc.name); got != tc.want {
 			t.Errorf("%q match %q = %v, want %v", tc.pat, tc.name, got, tc.want)
 		}
+	}
+}
+
+// Many "**" segments cost time linear in pattern and path length, not one
+// branch per split point: before, this pattern took about C(45, 12) steps on
+// a path of 33 segments and hung the walk.
+func TestGlobManyDoubleStarsOnDeepPath(t *testing.T) {
+	t.Parallel()
+	g, err := compileGlob(strings.Repeat("**/a/", 12) + "b")
+	if err != nil {
+		t.Fatalf("compileGlob: %v", err)
+	}
+	deep := strings.Split(strings.Repeat("a/", 33), "/")
+	name := strings.Join(deep[:33], "/")
+	if g.match(name) {
+		t.Error("pattern ending in b matched a path without b")
+	}
+	if g.namesDir(append(deep[:32:32], "c")) {
+		t.Error("pattern named a directory without its literal segment")
+	}
+	if !g.match(name + "/b") {
+		t.Error("pattern did not match its own shape")
+	}
+	if !g.namesDir(deep[:12]) {
+		t.Error("pattern did not name a directory of its literal segment a")
+	}
+}
+
+// shortDir returns one entry per ReadDir call, as the os.File contract
+// allows ("at most n").
+type shortDir struct{ ents []fs.DirEntry }
+
+func (d *shortDir) ReadDir(int) ([]fs.DirEntry, error) {
+	if len(d.ents) == 0 {
+		return nil, io.EOF
+	}
+	e := d.ents[0]
+	d.ents = d.ents[1:]
+	return []fs.DirEntry{e}, nil
+}
+
+type stuckDir struct{}
+
+func (stuckDir) ReadDir(int) ([]fs.DirEntry, error) { return nil, nil }
+
+func TestReadDirNLoopsUntilFullOrEOF(t *testing.T) {
+	t.Parallel()
+	dir := tempRoot(t)
+	for _, n := range []string{"a", "b", "c", "d"} {
+		writeFile(t, filepath.Join(dir, n), "")
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	names := func(es []fs.DirEntry) []string {
+		var out []string
+		for _, e := range es {
+			out = append(out, e.Name())
+		}
+		return out
+	}
+	got, err := readDirN(&shortDir{ents: ents}, 3)
+	if err != nil {
+		t.Fatalf("readDirN: %v", err)
+	}
+	eq(t, "filled to n", names(got), []string{"a", "b", "c"})
+	got, err = readDirN(&shortDir{ents: ents}, 10)
+	if err != nil {
+		t.Fatalf("readDirN: %v", err)
+	}
+	eq(t, "read to EOF", names(got), []string{"a", "b", "c", "d"})
+	if _, err := readDirN(stuckDir{}, 3); err == nil {
+		t.Error("a listing that makes no progress was accepted")
 	}
 }
 
@@ -584,8 +698,9 @@ func TestParseBombGoldens(t *testing.T) {
 				if err != nil {
 					t.Fatalf("read fixture: %v", err)
 				}
-				if len(b) != BinarySniffBytes || strings.IndexByte(string(b), 0) != BinarySniffBytes-1 {
-					t.Fatalf("fixture is not %d bytes with its first NUL at byte 7,999", BinarySniffBytes)
+				// The whole fixture is pinned: 7,999 spaces, then one NUL.
+				if want := strings.Repeat(" ", BinarySniffBytes-1) + "\x00"; string(b) != want {
+					t.Fatalf("fixture is not %d spaces followed by one NUL", BinarySniffBytes-1)
 				}
 			}
 			res, _ := walkCounted(t, WalkConfig{Patterns: table}, dir)

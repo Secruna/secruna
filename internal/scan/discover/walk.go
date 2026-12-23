@@ -149,6 +149,9 @@ func NewWalker(cfg WalkConfig) (*Walker, error) {
 			w.locations = append(w.locations, l)
 		}
 	}
+	if len(cfg.ExcludePaths) > MaxExcludePaths {
+		return nil, fmt.Errorf("discover: walk.exclude_paths holds more than %d entries", MaxExcludePaths)
+	}
 	for _, x := range cfg.ExcludePaths {
 		g, err := compileGlob(x)
 		if err != nil {
@@ -189,7 +192,34 @@ func (f rootFS) ReadDir(name string, n int) ([]fs.DirEntry, error) {
 		return nil, err
 	}
 	defer func() { _ = d.Close() }()
-	return d.ReadDir(n)
+	return readDirN(d, n)
+}
+
+// errNoProgress is a listing that returned no entry and no error.
+var errNoProgress = errors.New("discover: directory listing made no progress")
+
+// dirReader is the part of *os.File that readDirN uses.
+type dirReader interface {
+	ReadDir(int) ([]fs.DirEntry, error)
+}
+
+// readDirN reads up to n entries, calling ReadDir until it has n or reaches
+// the end: the os.File contract promises at most n per call, not n.
+func readDirN(d dirReader, n int) ([]fs.DirEntry, error) {
+	var out []fs.DirEntry
+	for len(out) < n {
+		ents, err := d.ReadDir(n - len(out))
+		out = append(out, ents...)
+		switch {
+		case errors.Is(err, io.EOF):
+			return out, nil
+		case err != nil:
+			return out, err
+		case len(ents) == 0:
+			return out, errNoProgress
+		}
+	}
+	return out, nil
 }
 
 func (f rootFS) Lstat(name string) (fs.FileInfo, error) { return f.r.Lstat(filepath.FromSlash(name)) }
