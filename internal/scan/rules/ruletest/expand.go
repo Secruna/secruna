@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math/big"
 	"regexp"
 	"slices"
 	"strconv"
@@ -107,7 +108,9 @@ func Synthetic(name, seed string, n int) (string, error) {
 	for block := uint32(0); len(stream) < 512; block++ {
 		h := sha256.New()
 		for _, s := range []string{seed, name, strconv.Itoa(n)} {
-			_ = binary.Write(h, binary.BigEndian, uint32(len(s))) //nolint:gosec // G115: lengths of short strings.
+			// The length as four big-endian bytes, so that the parts cannot run
+			// into each other.
+			h.Write(big.NewInt(int64(len(s))).FillBytes(make([]byte, 4)))
 			h.Write([]byte(s))
 		}
 		_ = binary.Write(h, binary.BigEndian, block)

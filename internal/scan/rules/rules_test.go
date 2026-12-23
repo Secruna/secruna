@@ -330,6 +330,40 @@ func TestRules(t *testing.T) {
 	}
 }
 
+// TestCodexHeaderKeyKnownWrong pins a known defect: the location key of a
+// secret in a Codex http_headers table names the normalised member headers,
+// which the file does not have. The golden case tp-3-codex-http-headers leaves
+// the key out, because expected.json must not present a wrong key as right.
+// When this test fails because the key is correct, delete it and add the key
+// to that expected.json.
+func TestCodexHeaderKeyKnownWrong(t *testing.T) {
+	t.Parallel()
+	const (
+		current = "/mcp_servers/acme-search/headers/X-Api-Key"
+		correct = "/mcp_servers/acme-search/http_headers/X-Api-Key"
+	)
+	set, r := builtinRule(t, "SCN-501")
+	tc := rules.Test{Case: "tp-3-codex-http-headers", Kind: ruletest.KindTruePositive}
+	c, work := ruletest.NewCase(rulesDir, r, tc), t.TempDir()
+	if _, err := ruletest.Verify(t.Context(), set, c, work); err != nil {
+		t.Fatal(err)
+	}
+	finals, _, err := ruletest.ScanMaterialised(t.Context(), c, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(finals) != 1 {
+		t.Fatalf("%d findings, want 1", len(finals))
+	}
+	switch key := finals[0].Location.Key; key {
+	case current:
+	case correct:
+		t.Errorf("the key is now correct (%s): delete this test and add the key to expected.json of %s", key, tc.Case)
+	default:
+		t.Errorf("location key = %q, want %q (known wrong) or %q (correct)", key, current, correct)
+	}
+}
+
 // checkOutputs exercises every renderer on the actual case findings and
 // inventory of rule id (SCN-501 or SCN-706). Eight-byte windows cover every
 // substring of eight or more bytes.
