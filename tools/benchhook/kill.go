@@ -26,6 +26,17 @@ const (
 	defaultTearPause = 50 * time.Millisecond
 	maxTearPause     = time.Second
 	tearWait         = 30 * time.Second // the deterministic tear gives up on a hook that runs longer
+	calibrationHooks = 5                // hooks timed to pick the kill delays when --max-delay is 0
+)
+
+// Call numbers (tool_use_id) of the hooks outside the timed kills, which use 0, 1, 2, … Each hook
+// needs its own: a hook answers a repeated tool_use_id and event within 10 s from its dedup record
+// without appending, so a reused number would neither tear nor recover anything.
+const (
+	finalCall       = -1 // the hook after the last kill
+	calibrationCall = -2 // the calibration hooks: -2, -3, … down to -2-(calibrationHooks-1)
+	tearCall        = -10
+	afterTearCall   = -11
 )
 
 // killConfig is everything runKill needs; the processes and the verifier are injected.
@@ -39,6 +50,9 @@ type killConfig struct {
 	// Tear, if set, runs one hook alone before the workers and kills it inside its split write, so
 	// that the run recovers at least one torn tail whatever the timing of the other kills.
 	Tear func(ctx context.Context) (killed bool, err error)
+	// AfterTear runs one hook to its end right after the tear, so that the tear's torn tail is
+	// recovered (§8.6) before any timed kill; nil runs Final there.
+	AfterTear func(ctx context.Context) error
 	// Final runs one hook to its end: its append runs the recovery of §8.6 after the last kill.
 	Final  func(ctx context.Context) error
 	Verify func(ctx context.Context) (line string, code int, err error)
@@ -86,8 +100,22 @@ func runKill(ctx context.Context, cfg killConfig) (killReport, error) {
 			return rep, fmt.Errorf("the tear: %w", err)
 		}
 
-		if killed {
-			kills.Add(1)
+		if !killed {
+			return rep, errors.New("the tear: the hook was not killed inside its write")
+		}
+
+		kills.Add(1)
+
+		// Recover the tear now, with no kill pending: a timed kill that lands in a later hook after
+		// recovery truncated the torn line and before its log.torn_tail record is written would
+		// otherwise remove the only torn tail of the run.
+		after := cfg.AfterTear
+		if after == nil {
+			after = cfg.Final
+		}
+
+		if err := after(ctx); err != nil {
+			return rep, fmt.Errorf("the hook after the tear: %w", err)
 		}
 	}
 
@@ -247,10 +275,10 @@ func tornTailSeen(home string) bool {
 
 // tearHook runs one hook of bin against home, polls the log every millisecond and kills the hook
 // as soon as its split write has left half a line. A hook that ends first, or that is still running
-// after tearWait, is not a tear: killed is false and the run's torn-tail check fails.
+// after tearWait, is not a tear: killed is false and the run fails.
 func tearHook(bin, home string, env ...string) func(context.Context) (bool, error) {
 	return func(ctx context.Context) (bool, error) {
-		cmd := hookCmd(ctx, bin, home, "PreToolUse", hookPayload("PreToolUse", -3), env...)
+		cmd := hookCmd(ctx, bin, home, "PreToolUse", hookPayload("PreToolUse", tearCall), env...)
 		cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 
 		if err := cmd.Start(); err != nil {
@@ -327,13 +355,11 @@ func killCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	env := tearEnv(*tearPause)
 
-	const calibration = 5
-
 	calibrated := 0
 	if *maxDelay == 0 { // spread the kills over a whole hook's life, so that some land in its write
-		calibrated = calibration
-		for n := range calibration {
-			s, err := timeProcess(ctx, hookCmd(ctx, bin, home, "PreToolUse", hookPayload("PreToolUse", -2-n), env...))
+		calibrated = calibrationHooks
+		for n := range calibrationHooks {
+			s, err := timeProcess(ctx, hookCmd(ctx, bin, home, "PreToolUse", hookPayload("PreToolUse", calibrationCall-n), env...))
 			if err != nil {
 				return fail(stderr, exitFail, "kill: calibration: %v", err)
 			}
@@ -349,7 +375,11 @@ func killCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		Spawn:  killHook(bin, home, env...),
 		Verify: verifyLog(home),
 		Final: func(ctx context.Context) error {
-			_, err := timeProcess(ctx, hookCmd(ctx, bin, home, "PreToolUse", hookPayload("PreToolUse", -1)))
+			_, err := timeProcess(ctx, hookCmd(ctx, bin, home, "PreToolUse", hookPayload("PreToolUse", finalCall)))
+			return err
+		},
+		AfterTear: func(ctx context.Context) error {
+			_, err := timeProcess(ctx, hookCmd(ctx, bin, home, "PreToolUse", hookPayload("PreToolUse", afterTearCall)))
 			return err
 		},
 	}

@@ -196,6 +196,90 @@ func TestKillTearErrorFailsTheRun(t *testing.T) {
 	if _, err := runKill(t.Context(), cfg); err == nil {
 		t.Fatal("runKill succeeded after the tear failed")
 	}
+
+	cfg = testKill(t, 5)
+	cfg.Tear = func(context.Context) (bool, error) { return false, nil } // the hook ended first
+	if _, err := runKill(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "the tear") {
+		t.Fatalf("runKill = %v after a tear whose hook was not killed, want a tear error", err)
+	}
+}
+
+// dropTornTail stands in for a hook killed inside its own recovery, after the truncation of the
+// torn line and before its log.torn_tail record: the torn bytes go and nothing records them.
+func dropTornTail(t *testing.T, home string) {
+	t.Helper()
+
+	files, err := filepath.Glob(filepath.Join(home, "events", "*.jsonl"))
+	if err != nil || len(files) == 0 {
+		return
+	}
+
+	newest := files[len(files)-1]
+	raw, err := os.ReadFile(newest)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+
+	if err := os.Truncate(newest, int64(bytes.LastIndexByte(raw, '\n')+1)); err != nil {
+		t.Fatalf("truncate: %v", err)
+	}
+}
+
+// TestKillTearIsRecoveredBeforeTimedKills: the tear's torn tail is recovered by a hook that runs to
+// its end before the timed kills, so a timed kill inside a later recovery cannot remove the only
+// torn tail of the run (macOS runner, v0.1.7-rc.1: "torn tails recovered 0").
+func TestKillTearIsRecoveredBeforeTimedKills(t *testing.T) {
+	t.Parallel()
+
+	cfg := testKill(t, 5)
+	home := cfg.Home
+	var ids atomic.Int64
+	ids.Store(2000)
+
+	cfg.Tear = func(ctx context.Context) (bool, error) {
+		if err := fakeAppend(ctx, home, killDay(), ids.Add(1), "bench.tear", ""); err != nil {
+			return false, err
+		}
+		tearTail(t, home)
+		return true, nil
+	}
+	cfg.Spawn = func(context.Context, int, time.Duration) (bool, error) {
+		dropTornTail(t, home) // every timed hook dies inside its recovery
+		return true, nil
+	}
+
+	rep, err := runKill(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("runKill: %v", err)
+	}
+
+	if rep.TornTails < 1 || rep.VerifyExit != 0 {
+		t.Fatalf("report %+v: want the tear recovered before the timed kills and an intact chain", rep)
+	}
+}
+
+// TestKillCallNumbersAreDistinct: the hooks outside the timed kills never share a tool_use_id with
+// each other or with a timed hook (0, 1, …); a shared one is answered from the dedup record without
+// an append, and the tear then never tears (v0.1.7-rc.1, macOS runner).
+func TestKillCallNumbersAreDistinct(t *testing.T) {
+	t.Parallel()
+
+	calls := []int{finalCall, tearCall, afterTearCall}
+	for n := range calibrationHooks {
+		calls = append(calls, calibrationCall-n)
+	}
+
+	seen := map[string]bool{}
+	for _, n := range calls {
+		if n >= 0 {
+			t.Errorf("call %d is a number of the timed hooks", n)
+		}
+		if id := toolUseID(n); seen[id] {
+			t.Errorf("tool_use_id %s is used twice", id)
+		} else {
+			seen[id] = true
+		}
+	}
 }
 
 // TestTornTailSeen: only a newest daily file that ends inside a line is a write in progress.
