@@ -40,6 +40,12 @@ for format in ${formats[@]+"${formats[@]}"}; do
 	*) die "unknown format in the input format (expected sarif, json or md, comma-separated)" ;;
 	esac
 done
+# An upload that has nothing to upload would pass without evidence in code scanning.
+case ${INPUT_UPLOAD_SARIF:-false} in
+true) [[ -n $sarif ]] || die "upload-sarif: true needs sarif in the input format" ;;
+false) ;;
+*) die "upload-sarif must be true or false" ;;
+esac
 rm -f "$md" "$out/scan.sarif" "$out/scan.json" "$out/counts.json"
 [[ -n $sarif ]] && args+=(--output "sarif=$sarif" --sarif-category "${INPUT_CATEGORY:-secruna-scan}")
 # findings and fail-on-count come from the JSON result, written even when json is not selected.

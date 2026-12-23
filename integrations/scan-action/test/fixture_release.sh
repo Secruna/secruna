@@ -6,7 +6,14 @@
 # VERSION, appends its SHA-256 to the runner's copy of checksums.txt and serves it on
 # https://127.0.0.1:PORT (self-signed DIR/cert.pem), so install.sh verifies it as a release.
 # Usage: fixture_release.sh BINARY VERSION PORT DIR. Needs python3 (or python) and openssl.
+# Refuses to run off a GitHub runner: checksums.txt is a tracked file that pins release digests, and
+# a developer could commit the appended line.
 set -euo pipefail
+
+[[ ${GITHUB_ACTIONS:-} == true ]] || {
+	printf 'fixture_release: runs only on a GitHub runner (GITHUB_ACTIONS=true): it changes checksums.txt\n' >&2
+	exit 2
+}
 
 binary=$1 version=$2 port=$3 dir=$4
 here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)

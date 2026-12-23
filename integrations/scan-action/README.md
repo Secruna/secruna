@@ -54,7 +54,7 @@ Replace `<full commit SHA>` with the 40-character commit SHA of the action tag i
 | `fail-on` | `high` | `--fail-on`: the action fails when a finding is at or above this level |
 | `format` | `sarif` | Extra outputs, comma-separated, among `sarif`, `json` and `md`, written to `${RUNNER_TEMP}/secruna/scan.<ext>`. The Markdown report is always written |
 | `baseline` | empty | Baseline file (`--baseline`) |
-| `upload-sarif` | `false` | `true` uploads the SARIF file with `github/codeql-action/upload-sarif`; needs `format` to include `sarif` |
+| `upload-sarif` | `false` | `true` uploads the SARIF file with `github/codeql-action/upload-sarif`; without `sarif` in `format`, or with a value other than `true` or `false`, the action fails with exit code 2 before the scan |
 | `sarif-category` | `secruna-scan` | Category of the upload and prefix of `automationDetails.id` |
 | `version` | `0.1.7` | Secruna release; it must be listed in the action's `checksums.txt` |
 | `args` | empty | Extra arguments for `secruna scan`, for example `--skip-rule SCN-704` |

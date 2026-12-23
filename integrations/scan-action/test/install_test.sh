@@ -297,6 +297,15 @@ for flag in "" 0 true yes; do
 	check "production (SECRUNA_ACTION_TEST='$flag'): GITHUB_PATH unchanged" [ ! -s "$path_file" ]
 done
 
+# With the test flag the base is replaced, never the transport: curl refuses a plain HTTP base (exit
+# code 1, unsupported protocol) before it connects. Cases 3 and 4 show that the checksum and the
+# version are still checked with the flag set.
+run_case plain-http 1.0.0 SECRUNA_DOWNLOAD_BASE="http://${base#https://}"
+check "plain HTTP base: refused" [ "$status" -ne 0 ]
+check "plain HTTP base: curl refused the protocol" grep -qF -- "curl: (1)" "$out"
+check "plain HTTP base: no request" [ "$requests" -eq 0 ]
+check "plain HTTP base: GITHUB_PATH unchanged" [ ! -s "$path_file" ]
+
 # 9. Unknown runner platform and missing runner variables are refused.
 run_case os 1.0.0 RUNNER_OS=Plan9
 check "unknown RUNNER_OS: refused" [ "$status" -ne 0 ]

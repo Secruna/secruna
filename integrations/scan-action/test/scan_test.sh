@@ -134,7 +134,7 @@ step() { sed -n "s/^$1"$'\t'"//p" "$steps"; } # step NAME: its exit code, "skipp
 
 # 1. A fixture with a high finding: the step succeeds, the outputs carry exit code 1, the summary
 # holds the report and every selected file exists (the action's last step: section 10).
-run_scan high "$work/real" INPUT_PATH="$work/fixtures/high" INPUT_FORMAT=sarif,json
+run_scan high "$work/real" INPUT_PATH="$work/fixtures/high" INPUT_FORMAT=sarif,json INPUT_CATEGORY=acme-category
 check "high: scan step exits 0" [ "$status" -eq 0 ]
 check "high: exit-code output is 1" has_out exit-code 1
 check "high: findings output is at least 1" [ "$(out findings)" -ge 1 ]
@@ -145,7 +145,8 @@ check "high: markdown-file exists" [ -s "$(out markdown-file)" ]
 check "high: outputs under RUNNER_TEMP/secruna" has_out sarif-file "$temp/secruna/scan.sarif"
 check "high: the summary holds the report" grep -q SCN-601 "$summary" && check "high: the summary is the Markdown report" cmp -s "$summary" "$(out markdown-file)"
 check "high: the log shows the table" grep -q 'SCN-601' "$log"
-check "high: SARIF uses the category" grep -q 'secruna-scan' "$(out sarif-file)"
+# Not the default category, which secruna would also write without --sarif-category.
+check "high: SARIF uses the category" grep -qF '"id": "acme-category/' "$(out sarif-file)"
 
 # 2. A clean fixture: exit code 0, no findings, no JSON file when json is not selected.
 run_scan clean "$work/real" INPUT_PATH="$work/fixtures/clean" INPUT_FORMAT=md
@@ -205,9 +206,17 @@ run_scan badformat "$work/stub" INPUT_FORMAT=sarif,html
 check "bad format: refused" [ "$status" -ne 0 ]
 check "bad format: secruna did not run" [ ! -e "$args" ]
 check "bad format: exit-code output is 2" has_out exit-code 2
+# So is upload-sarif without a SARIF file to upload, and a value that is neither true nor false.
+for case in 'true json' 'true md' 'true ' 'yes sarif'; do
+	run_scan "badupload-${case// /-}" "$work/stub" INPUT_UPLOAD_SARIF="${case%% *}" INPUT_FORMAT="${case#* }"
+	check "upload-sarif, format '$case': refused" [ "$status" -eq 2 ]
+	check "upload-sarif, format '$case': secruna did not run" [ ! -e "$args" ]
+	check "upload-sarif, format '$case': exit-code output is 2" has_out exit-code 2
+	check "upload-sarif, format '$case': the log names the input" grep -q 'upload-sarif' "$log"
+done
 
 # 8. action.yml: every input reaches run: only through env, the final step is as tested here, and
-# every remote uses: is pinned (a tag only for upload-sarif in the source tree; the mirrored tree pins it by commit).
+# every uses: is a full commit (upload-sarif only: the tag v4 in the source tree, a commit in the mirrored tree).
 yml="$action/action.yml"
 # run_expressions FILE: each line of a run: value that holds an expression, whether on the run: line
 # or on a continuation line (block scalar or multi-line plain scalar, indented beyond the key).
@@ -222,6 +231,13 @@ run_expressions() {
 }
 no_run_expressions() { [[ -f $1 && -z $(run_expressions "$1") ]]; }
 check "action.yml: no expression in a run: value" no_run_expressions "$yml"
+# unpinned_uses FILE: each uses: line whose reference is not a full commit or the expected upload-sarif one.
+unpinned_uses() {
+	grep -nE '^ *(- *)?["'\'']?uses["'\'']? *:' "$1" |
+		grep -vE "uses: ([A-Za-z0-9_./-]+@[0-9a-f]{40}|github/codeql-action/upload-sarif@$upload_ref)( +#.*)?\$" || true
+}
+all_uses_pinned() { grep -q 'uses:' "$1" && [[ -z $(unpinned_uses "$1") ]]; }
+check "action.yml: every uses: is pinned" all_uses_pinned "$yml"
 check "action.yml: the final step" grep -qF 'run: "exit \"${EXIT_CODE:-3}\""' "$yml"
 check "action.yml: upload only when upload-sarif is true" grep -qF "inputs.upload-sarif == 'true'" "$yml"
 check "action.yml: the ten inputs including upload" sh -c '[ "$(sed -n "/^inputs:/,/^outputs:/p" "$1" | grep -cE "^  [a-z-]+:")" -eq 10 ]' sh "$yml"
@@ -283,6 +299,11 @@ check "action upload: upload-sarif with the SARIF file and category" sh -c \
 	'[ "$(tail -n +2 "$1")" = "$(printf "sarif_file=%s\ncategory=acme-scan" "$2/secruna/scan.sarif")" ]' \
 	sh "$uses" "$temp"
 
+run_action act-upload-nosarif "$work/stub" -- upload-sarif=true format=json
+check "action upload without sarif: the Scan step exits 2" [ "$(step Scan)" = 2 ]
+check "action upload without sarif: no upload" [ "$(step 'Upload SARIF')" = skipped ]
+check "action upload without sarif: the last step exits 2" [ "$(step 'Fail on findings')" = 2 ]
+
 copy_action "$work/action-noexit"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$work/action-noexit/scan.sh"
 run_action act-noexit "$work/stub" "$work/action-noexit" --
@@ -327,6 +348,26 @@ check "control: a last step that never runs is caught" [ "$(step 'Fail on findin
 mutant m-out 'value: ${{ steps.scan.outputs.findings }}' 'value: ${{ steps.scan.outputs.finding }}'
 run_action m-out "$work/real" "$work/m-out" -- path="$work/fixtures/high"
 check "control: a wrong output mapping is caught" [ -z "$(aout findings)" ]
+
+mutant m-uses 'uses: github/codeql-action/upload-sarif@' $'uses: actions/upload-artifact@v4\n    - uses: github/codeql-action/upload-sarif@'
+check "control: a tag reference of another action is caught" [ -n "$(unpinned_uses "$work/m-uses.yml")" ]
+
+# 11. fixture_release.sh changes the pins in checksums.txt only on a GitHub runner. A copy is run, and
+# openssl fails there, so that no server starts even if the script goes on.
+mkdir -p "$work/release/test" "$work/release/bin"
+cp "$here/fixture_release.sh" "$work/release/test/"
+cp "$action/checksums.txt" "$work/release/checksums.txt"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$work/release/bin/openssl"
+chmod 0755 "$work/release/bin/openssl"
+fixture_release() { # fixture_release [VAR=VALUE...]
+	env -i PATH="$work/release/bin:$PATH" HOME="$work" RUNNER_OS=Linux RUNNER_ARCH=X64 "$@" \
+		bash "$work/release/test/fixture_release.sh" "$real" 0.0.1 8443 "$work/release/out" >"$work/release/log" 2>&1
+}
+check "fixture release off a runner: refused" [ "$(fixture_release; printf '%s' "$?")" = 2 ]
+check "fixture release off a runner: says why" grep -q 'GITHUB_ACTIONS' "$work/release/log"
+check "fixture release off a runner: checksums.txt unchanged" cmp -s "$action/checksums.txt" "$work/release/checksums.txt"
+fixture_release GITHUB_ACTIONS=true || true
+check "control: on a runner the digest is appended" grep -qE '^[0-9a-f]{64}  secruna_0\.0\.1_linux_amd64\.tar\.gz$' "$work/release/checksums.txt"
 
 check "workload identity upload permission and flags" bash "$here/workload_test.sh"
 
