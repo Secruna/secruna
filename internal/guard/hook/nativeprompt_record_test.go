@@ -55,7 +55,8 @@ func TestNativePromptRowsRecordObservations(t *testing.T) {
 
 // TestNativePromptFileShape parses every section of nativeprompt.yaml, including the records
 // native_ask never reads, against the §4.4 shape: no unknown member, event is one event name,
-// and versions is "any" or comma-separated comparisons that the loader's grammar accepts.
+// and versions is "any" or comma-separated comparisons that the loader's grammar accepts. A row
+// of the record sections names one surface: "any" would claim more than a client run can show.
 func TestNativePromptFileShape(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "adapters", "nativeprompt.yaml"))
 	if err != nil {
@@ -95,6 +96,9 @@ func TestNativePromptFileShape(t *testing.T) {
 		for i, r := range sections[name] {
 			if r.Client == "" || r.Surface == "" {
 				t.Errorf("%s row %d: client and surface are required", name, i)
+			}
+			if name != "native_prompt" && r.Surface == "any" {
+				t.Errorf("%s row %d: surface is any, want the one surface the record is about", name, i)
 			}
 			if r.Event.Kind != 0 && (r.Event.Kind != yaml.ScalarNode || r.Event.Value == "") {
 				t.Errorf("%s row %d: event must be one event name", name, i)
