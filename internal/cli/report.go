@@ -39,16 +39,10 @@ func readResultFile(path string) ([]byte, error) {
 	return readLimited(path, maxReportInput, errReportInput)
 }
 
-// readLimited reads the file path, at most limit bytes; any failure is errIn.
-func readLimited(path string, limit int, errIn error) ([]byte, error) {
-	f, err := os.Open(path) //nolint:gosec // G304: reading the file the user names is the purpose of this command
+// readLimited is readBounded with errIn, whose text names no path, for any failure.
+func readLimited(path string, limit int64, errIn error) ([]byte, error) {
+	data, err := readBounded(path, limit)
 	if err != nil {
-		return nil, errIn
-	}
-	defer func() { _ = f.Close() }()
-
-	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
-	if err != nil || len(data) > limit {
 		return nil, errIn
 	}
 

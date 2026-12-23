@@ -181,6 +181,20 @@ func TestReportPDFRefusals(t *testing.T) {
 		}
 	}
 
+	// A policy file that is absent or too large is refused with a fixed text that names no path.
+	in := writeReportInput(t, same)
+	large := filepath.Join(filepath.Dir(in), "large.yaml")
+	if err := os.WriteFile(large, make([]byte, 1<<20+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, policy := range []string{large, filepath.Join(filepath.Dir(in), "absent.yaml")} {
+		_, stderr, code := runCLI(t, "report", "--format", "pdf", in, "--policy", policy)
+		if want := "secruna report: the policy file cannot be read or is larger than 1 MiB\n"; code != 2 || stderr != want {
+			t.Errorf("policy %s: exit %d, stderr %q; want 2 and %q", filepath.Base(policy), code, stderr, want)
+		}
+	}
+
 	if _, _, code := runCLI(t, "report", "--format", "pdf", filepath.Join(t.TempDir(), "absent.json")); code != 2 {
 		t.Errorf("absent input: exit %d, want 2", code)
 	}
