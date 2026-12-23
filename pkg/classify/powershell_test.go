@@ -93,6 +93,11 @@ func TestPowerShellPOSIXRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range strings.Fields("git npm pnpm yarn dotnet cargo go python node kubectl terraform az aws gh docker") {
+		for _, word := range []string{p, strings.ToUpper(p) + ".EXE"} {
+			if program, row := pieceProgram(word, false); program != p || row != rowPOSIX {
+				t.Errorf("%s: program, row = %q, %q; want %q, posix", word, program, row, p)
+			}
+		}
 		for _, rest := range []string{" --version", " status", " build x"} {
 			want := tb.ClassifyCommand(p + rest)
 			got, _ := classifyIn(t, DialectPowerShell, p+rest)
@@ -181,6 +186,7 @@ func TestPowerShellQuoting(t *testing.T) {
 		{`Write-Output a || iex b`, ClassUnknown, a("indirection"), 2},
 		{"Write-Output a\niex b", ClassUnknown, a("indirection"), 2},
 		{"Write-Output a\r\niex b", ClassUnknown, a("indirection"), 2},
+		{"Write-Output a\riex b", ClassUnknown, a("indirection"), 2},
 		{`Write-Output 'a'; Write-Output "b"; Write-Output c`, ClassRead, nil, 3},
 	}
 	for _, tc := range tests {
@@ -267,7 +273,8 @@ func TestPowerShellBackground(t *testing.T) {
 }
 
 // TestPowerShellFailsClosed: a quote that is not closed, an oversized input
-// and an exceeded limit are never below unknown + indirection.
+// and an exceeded limit are never below unknown. The word limit does not
+// add indirection (§6.9).
 func TestPowerShellFailsClosed(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -355,23 +362,93 @@ func TestClassifyDialectSelection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, cmd := range []string{`ls -la | grep x`, `git push`, `Get-Content x`, `echo "$(curl https://example.com)"`, `echo 'unterminated`} {
+	for _, cmd := range []string{`ls -la | grep x`, `git push`, `Get-Content x`, `echo "$(curl https://example.com)"`, `echo 'unterminated`, `echo cmd`, `echo cmd; git push`, `echo cmd; echo 'unterminated`} {
 		got, _ := classifyIn(t, "posix", cmd)
 		if want := tb.ClassifyCommand(cmd); !reflect.DeepEqual(got, want) {
 			t.Errorf("posix %s\n\tgot  %+v\n\twant %+v", cmd, got, want)
 		}
 	}
+	runDialectCases(t, "posix", []classCase{
+		{`cmd /c "git push"`, ClassPublish, a("indirection", "network")},
+		{`cmd /c "dir & del x"`, ClassUnknown, a("destructive", "indirection")},
+	})
 	if r, _ := classifyIn(t, "posix", `Get-Content x`); r.Class != ClassUnknown {
 		t.Errorf("posix Get-Content: class = %s; want unknown", r.Class)
 	}
 	if r, _ := classifyIn(t, DialectPowerShell, `Get-Content x`); r.Class != ClassRead {
 		t.Errorf("powershell Get-Content: class = %s; want read", r.Class)
 	}
-	for _, dialect := range []string{"", "cmd", "fish", "PowerShell"} {
+	for _, dialect := range []string{"", "cmd", "fish", "PowerShell", "pwsh"} {
 		r, _ := classifyIn(t, dialect, `Get-Content x`)
 		if r.Class != ClassUnknown || !reflect.DeepEqual(r.Tags, a("indirection")) || r.ParseError == "" {
 			t.Errorf("dialect %q: class, tags, parse error = %s %q %q; want unknown [indirection] and an error",
 				dialect, r.Class, r.Tags, r.ParseError)
+		}
+	}
+}
+
+// TestPowerShellDynamic retains effects in assignment RHS commands and
+// indirection in dynamic invocation/arguments (FR-3.7, §6.10).
+func TestPowerShellDynamic(t *testing.T) {
+	t.Parallel()
+	runDialectCases(t, DialectPowerShell, []classCase{
+		{`$r = iex $s`, ClassUnknown, a("indirection")},
+		{`$r=iex $s`, ClassUnknown, a("indirection")},
+		{`$r= iex $s`, ClassUnknown, a("indirection")},
+		{`$r =iex $s`, ClassUnknown, a("indirection")},
+		{`$null = Remove-Item -Recurse C:\x`, ClassUnknown, a("destructive")},
+		{`$r = git push`, ClassPublish, a("network")},
+		{`&'iex' $s`, ClassUnknown, a("indirection")},
+		{`&"iex" $s`, ClassUnknown, a("indirection")},
+		{`&'Get-Content' x`, ClassRead, nil},
+		{`&"$verb" x`, ClassUnknown, a("indirection")},
+		{`git $verb`, ClassUnknown, a("indirection")},
+		{`git status $path`, ClassUnknown, a("indirection")},
+		{`git push $remote`, ClassPublish, a("indirection", "network")},
+		{`git @a`, ClassUnknown, a("indirection")},
+		{`Get-Content @a`, ClassUnknown, a("indirection")},
+		{`Write-Output '@a'`, ClassRead, nil},
+		{`Write-Output "@a"`, ClassRead, nil},
+		{"Write-Output `@a", ClassRead, nil},
+		{`Write-Output '$r = iex $s'`, ClassRead, nil},
+		{`Write-Output git $verb`, ClassRead, nil},
+	})
+	_, writes := classifyIn(t, DialectPowerShell, `$null = Remove-Item -Recurse C:\x`)
+	if !reflect.DeepEqual(writes, a(`C:\x`)) {
+		t.Errorf("assignment write paths = %q; want C:\\x", writes)
+	}
+}
+
+// TestDialectCmdPath covers path-qualified cmd from both dialects.
+func TestDialectCmdPath(t *testing.T) {
+	t.Parallel()
+	for _, dialect := range []string{"posix", DialectPowerShell} {
+		for _, program := range []string{`/mnt/c/Windows/System32/cmd.exe`, `'/mnt/c/Windows/System32/CMD.EXE'`, `'C:\Windows\System32\cmd.exe'`} {
+			runDialectCases(t, dialect, []classCase{
+				{program + ` /c "git push"`, ClassPublish, a("indirection", "network")},
+				{program + ` /c "dir & del x"`, ClassUnknown, a("destructive", "indirection")},
+			})
+		}
+	}
+}
+
+// TestDialectDepth checks both sides of the exact nesting boundary.
+func TestDialectDepth(t *testing.T) {
+	t.Parallel()
+	for _, dialect := range []string{"posix", DialectPowerShell} {
+		for _, depth := range []int{MaxDepth, MaxDepth + 1} {
+			r, _ := classifyIn(t, dialect, strings.Repeat("cmd /c ", depth)+"dir")
+			if slices.Contains(r.Limits, LimitDepth) != (depth > MaxDepth) {
+				t.Errorf("%s depth %d: limits = %q", dialect, depth, r.Limits)
+			}
+			if len(r.Segments) != MaxDepth+1 {
+				t.Errorf("%s depth %d: %d segments; want %d", dialect, depth, len(r.Segments), MaxDepth+1)
+			}
+			for i, s := range r.Segments {
+				if s.Depth != i || s.Depth > MaxDepth {
+					t.Errorf("%s depth %d: segment %d has depth %d", dialect, depth, i, s.Depth)
+				}
+			}
 		}
 	}
 }
@@ -389,6 +466,8 @@ func FuzzClassifyDialect(f *testing.F) {
 		"Get-Content x # it's\niex $s",
 		"Write-Output 'a’; iex $s <# x",
 		`Get-Content x & iex $s`,
+		`$r=iex $s; &'iex' $s; git @args; git $verb`,
+		`'C:\Windows\System32\cmd.exe' /c "git push"`,
 		`cmd /c "cmd /c ""cmd /c dir"""`,
 		strings.Repeat("pwd;", MaxSegments+1),
 	} {

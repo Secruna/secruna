@@ -15,9 +15,9 @@ import "strings"
 
 // cmdBody returns the body of cmd /c or cmd /k: the words after the option,
 // joined with spaces, as cmd.exe reads its command line. program is matched
-// in any case, with or without .exe.
+// in any case, with or without .exe or a directory prefix.
 func cmdBody(program string, args []string) (body string, ok bool) {
-	if strings.TrimSuffix(strings.ToLower(program), ".exe") != "cmd" {
+	if prog, row := pieceProgram(program, true); prog != "cmd" || row != rowShell {
 		return "", false
 	}
 	for i, a := range args {

@@ -151,6 +151,10 @@ func (d *dialectRun) piece(p dialectPiece, cmd bool, depth int) verdict {
 	d.writes = append(d.writes, p.writes...)
 
 	words, v := p.words, verdict{class: ClassUnknown}
+	assigned := false
+	if !cmd {
+		words, assigned = assignmentRHS(words)
+	}
 	row, body, call := "", false, false
 	// The call operator: & with a literal runs that program, & with anything
 	// else is indirection.
@@ -177,6 +181,9 @@ func (d *dialectRun) piece(p dialectPiece, cmd bool, depth int) verdict {
 		case rowPOSIX:
 			sub := d.t.ClassifyCommand(posixQuote(seg.Program, args))
 			v = verdict{sub.Class, sub.Tags}
+			if slices.ContainsFunc(words, func(w dialectWord) bool { return w.dynamic }) {
+				v.merge(failClosed())
+			}
 			d.hosts, d.limits = append(d.hosts, sub.Hosts...), append(d.limits, sub.Limits...)
 			if d.nested == "" {
 				d.nested = sub.ParseError
@@ -210,7 +217,10 @@ func (d *dialectRun) piece(p dialectPiece, cmd bool, depth int) verdict {
 			v.merge(failClosed())
 		}
 	}
-	if p.subst { // FR-3.7: a substitution is unknown + indirection
+	if assigned {
+		v.raise(ClassUnknown) // retain the RHS effects without treating assignment as read
+	}
+	if p.subst { // substitution or splatting: unknown + indirection
 		v.merge(failClosed())
 	}
 	// §7.3 on the URL literals of a piece that is not read or local. A POSIX
@@ -233,6 +243,28 @@ func (d *dialectRun) piece(p dialectPiece, cmd bool, depth int) verdict {
 	seg.Class, seg.Tags = v.class, sortedSet(v.tags)
 	d.segs[idx] = seg
 	return v
+}
+
+// assignmentRHS exposes a simple $variable = command for effect tagging.
+// It accepts whitespace around =, preserves the unknown floor at the caller,
+// and does not evaluate the variable or recursively parse expressions.
+func assignmentRHS(words []dialectWord) ([]dialectWord, bool) {
+	if len(words) == 0 || words[0].quoted || !words[0].dynamic || !strings.HasPrefix(words[0].text, "$") {
+		return words, false
+	}
+	idx, eq := 0, strings.IndexByte(words[0].text, '=')
+	if eq < 0 {
+		if len(words) < 2 || words[1].quoted || !strings.HasPrefix(words[1].text, "=") {
+			return words, false
+		}
+		idx, eq = 1, 0
+	}
+	rhs := words[idx].text[eq+1:]
+	if rhs == "" {
+		return words[idx+1:], true
+	}
+	first := dialectWord{text: rhs, dynamic: strings.ContainsAny(rhs, "$@({")}
+	return append([]dialectWord{first}, words[idx+1:]...), true
 }
 
 // pieceProgram returns the first word as a program name (lower case,
@@ -401,14 +433,14 @@ func (t *Table) dialectWriteMarker(args []string) bool {
 type dialectWord struct {
 	text    string
 	quoted  bool // a part of the word was quoted
-	dynamic bool // PowerShell: a variable, a subexpression or a block outside '…'
+	dynamic bool // PowerShell: a variable, splat, subexpression or block outside '…'
 }
 
 // dialectPiece is one command of a PowerShell line or of a cmd body.
 type dialectPiece struct {
 	words  []dialectWord
 	writes []string // the targets of > and >>
-	subst  bool     // PowerShell: a subexpression, a parenthesis or a script block
+	subst  bool     // PowerShell: a subexpression, parenthesis, script block or splat
 }
 
 // pieceScanner builds the pieces of splitPieces.
@@ -558,9 +590,15 @@ func splitPieces(text string, cmd bool) (pieces []dialectPiece, open bool) {
 			if next == ch {
 				i++
 			}
+		case ch == '&': // a leading call operator is separate even in &'literal'
+			s.add(ch)
+			s.endWord()
 		case ch == '>':
 			i += s.redirect(text[i:])
 		default:
+			if !cmd && ch == '@' && !s.has {
+				s.word.dynamic, s.cur.subst = true, true // splatted arguments
+			}
 			if !cmd && (ch == '$' || ch == '(' || ch == '{') {
 				s.word.dynamic = true
 				s.cur.subst = s.cur.subst || ch != '$' || next == '('
