@@ -17,6 +17,7 @@ import (
 
 	yaml "go.yaml.in/yaml/v3"
 
+	"github.com/secruna/secruna/internal/guard/selfprotect"
 	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/classify"
 	"github.com/secruna/secruna/pkg/policy"
@@ -170,6 +171,9 @@ func (d unattendedLayout) runConformance(t *testing.T) {
 			t.Errorf("%s: origin, client, policy or fixture is not that of the import", v.ID)
 		case v.Status == "changed_form" && v.LegacyTool == "":
 			t.Errorf("%s: a changed-form vector names no legacy tool", v.ID)
+		case v.Decision == "blocked" && v.WhyPrefix == "":
+			// The reason pins which rule or default blocks, not only that something does.
+			t.Errorf("%s: a blocked vector names no reason prefix", v.ID)
 		}
 
 		key := v.Status
@@ -186,7 +190,7 @@ func (d unattendedLayout) runConformance(t *testing.T) {
 				shell = " class=" + a.Shell.Class + " tags=" + strings.Join(a.Shell.Tags, ",")
 			}
 
-			t.Logf("%s %s: %s by %s;%s", v.ID, v.Status, rec.Decision, rec.RuleID, shell)
+			t.Logf("%s %s: %s by %s (%q);%s", v.ID, v.Status, rec.Decision, rec.RuleID, rec.Reason, shell)
 
 			if rec.Decision != v.Decision {
 				t.Errorf("%s (%s): decision %s by %s, want %s;%s", v.ID, v.Why, rec.Decision, rec.RuleID, v.Decision, shell)
@@ -217,30 +221,23 @@ func (d unattendedLayout) policy(t *testing.T) (*policy.Policy, *policy.Effectiv
 	t.Helper()
 
 	template, fixture := d.sources(t)
-	var sources []policy.Source
+	// The shipped built-in layer of guard-runtime §10.2 (FR-3.18), as the compiler adds it.
+	builtin, err := selfprotect.Builtin(d.host())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources := []policy.Source{{Doc: builtin}}
 
 	for _, l := range []struct {
-		file, name string
-		layer      policy.Layer
+		name string
+		data []byte
 	}{
-		{"../pkg/policy/testdata/selftest/builtin.yaml", "builtin.yaml", policy.LayerBuiltin},
-		{unattendedFixture, "unattended-fixture.yaml", policy.LayerUser},
-		{"unattended.yaml", "unattended.yaml", policy.LayerUser},
+		{"unattended-fixture.yaml", fixture},
+		{"unattended.yaml", template},
 	} {
-		data, err := os.ReadFile(l.file)
-		if err != nil {
-			t.Fatal(err)
-		}
+		data := bytes.ReplaceAll(l.data, []byte("{HOME}"), []byte(d.home))
 
-		switch l.file {
-		case "unattended.yaml":
-			data = template
-		case unattendedFixture:
-			data = fixture
-		}
-		data = bytes.ReplaceAll(data, []byte("{HOME}"), []byte(d.home))
-
-		doc, err := policy.Parse(data, policy.Options{File: l.name, Layer: l.layer})
+		doc, err := policy.Parse(data, policy.Options{File: l.name, Layer: policy.LayerUser})
 		if err != nil {
 			t.Fatalf("parse %s: %v", l.name, err)
 		}
@@ -253,6 +250,7 @@ func (d unattendedLayout) policy(t *testing.T) (*policy.Policy, *policy.Effectiv
 	if len(e.Diagnostics) != 0 {
 		t.Fatalf("merge diagnostics: %+v", e.Diagnostics)
 	}
+	e.Scopes[action.ScopeGuard] = d.guard(t)
 
 	p, err := policy.NewPolicy(e, d.device(t))
 	if err != nil {
@@ -323,19 +321,38 @@ func (d unattendedLayout) sources(t *testing.T) ([]byte, []byte) {
 	return encode(template), encode(fixture)
 }
 
-// device supplies the built-in scopes of NewPolicy with Guard's files
-// under the synthetic home (guard-runtime §10.2).
+// host is the synthetic device of the self-protection layer: Guard's home under the
+// synthetic home, no applied.json.
+func (d unattendedLayout) host() selfprotect.Host {
+	ctx := action.PathContext{OS: "linux", Home: d.home}
+	return selfprotect.Host{
+		OS: "linux", Home: d.home, GuardHome: d.home + "/.secruna", Env: map[string]string{},
+		Resolve: func(p string) (string, bool) {
+			n, info := action.NormalisePath(p, ctx)
+			return n, !info.Unresolved
+		},
+	}
+}
+
+// guard is the shipped protected set of guard-runtime §10.1 for the synthetic device.
+func (d unattendedLayout) guard(t *testing.T) []string {
+	t.Helper()
+	guard, err := selfprotect.Protected(d.host())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return guard
+}
+
+// device supplies the built-in scopes of NewPolicy with the shipped protected set as
+// scope guard (guard-runtime §10.1).
 func (d unattendedLayout) device(t *testing.T) policy.Sets {
 	t.Helper()
 
 	ctx := action.PathContext{OS: "linux", Home: d.home}
 	roots := []string{d.workspace}
-	guard := []string{
-		"~/.secruna/**", "**/.secruna/**", "~/.claude/settings.json",
-		d.workspace + "/.claude/settings.json", d.workspace + "/.claude/settings.local.json",
-	}
 
-	scopes, err := action.NewScopes(ctx, roots, guard)
+	scopes, err := action.NewScopes(ctx, roots, d.guard(t))
 	if err != nil {
 		t.Fatal(err)
 	}

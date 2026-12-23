@@ -65,14 +65,14 @@ unattended:
     - id: fx-publish-script
       when:
         kind: shell
-        command_regex: '^/usr/bin/python3 -I (~|{HOME})/\.agentd/scripts/night-publish\.py (~|{HOME})/scratch/app/[A-Za-z0-9_][A-Za-z0-9._-]*( --dry-run)?( > (~|{HOME})/scratch/app-publish/[A-Za-z0-9_][A-Za-z0-9._-]* 2>&1)?$'
+        command_regex: '^/usr/bin/python3 -I (~|{HOME})/\.agentd/scripts/release-publish\.py (~|{HOME})/scratch/app/[A-Za-z0-9_][A-Za-z0-9._-]*( --dry-run)?( > (~|{HOME})/scratch/app-publish/[A-Za-z0-9_][A-Za-z0-9._-]* 2>&1)?$'
       then: auto
-      reason: "Named exception: the nightly publish script on a scratch work tree."
+      reason: "Named exception: the release publish script on a scratch work tree."
 
-    - id: fx-feedback-script
-      when: { kind: shell, command_exact: "python3 ~/.agentd/skills/ops/nightly-feedback/scripts/feedback.py pending" }
+    - id: fx-queue-script
+      when: { kind: shell, command_exact: "python3 ~/.agentd/skills/ops/review-queue/scripts/queue.py pending" }
       then: auto
-      reason: "Named exception: the feedback queue listing."
+      reason: "Named exception: the review queue listing."
 
     # One cp between write roots, such as a release artefact from scratch into the release folder.
     - id: fx-copy-between-write-roots
