@@ -26,7 +26,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
-- No security-relevant change since 0.1.7.
+- `secruna audit verify` checks the signed manifest against the published schema `audit-export-v1` (`manifest_schema`, exit 1) and reports a JSON Lines file that changes during the verification as `file_hash_mismatch`. `secruna audit verify` and `secruna evidence verify` no longer follow a symbolic link in place of the manifest or a listed file (exit 2).
 
 ## [0.1.7] - 2026-12-22
 
