@@ -66,11 +66,12 @@ func gitlabPredefined(name string) bool {
 
 // gitlabJob is a ci_job node of the GitLab parser with its step nodes.
 type gitlabJob struct {
-	file     string
-	root     model.Value
-	pipeline model.Value // root of the ci_pipeline node before the job
-	at       int         // position of the job in the node list
-	steps    []int       // positions in the node list, in model order
+	file       string
+	root       model.Value
+	pipeline   model.Value // root of the ci_pipeline node before the job
+	pipelineAt int         // position of that node in the node list
+	at         int         // position of the job in the node list
+	steps      []int       // positions in the node list, in model order
 }
 
 // gitlabJobs returns the GitLab jobs in model order and the files of
@@ -87,6 +88,7 @@ func gitlabJobs(nodes []model.Node) ([]gitlabJob, []string) {
 		incomplete []string
 		steps      []int
 		pipeline   model.Value
+		pipelineAt int
 	)
 	for i, n := range nodes {
 		root := n.Root()
@@ -95,12 +97,12 @@ func gitlabJobs(nodes []model.Node) ([]gitlabJob, []string) {
 		}
 		switch n.Kind {
 		case model.KindCIPipeline:
-			pipeline = root
+			pipeline, pipelineAt = root, i
 			if done, ok := ghaField(root, "model_complete").Bool(); !ok || !done {
 				incomplete = append(incomplete, n.File)
 			}
 		case model.KindCIJob:
-			jobs = append(jobs, gitlabJob{file: n.File, root: root, pipeline: pipeline, at: i})
+			jobs = append(jobs, gitlabJob{file: n.File, root: root, pipeline: pipeline, pipelineAt: pipelineAt, at: i})
 		case model.KindCIStep:
 			steps = append(steps, i)
 		}
@@ -217,6 +219,11 @@ func strList(ss []string) model.Value {
 // agentCall returns the first agent call of the job's lines (position and
 // program), and whether a line before it could not be read.
 func (g gitlabJob) agentCall(nodes []model.Node, clis []agentCLI) (int, string, bool) {
+	return g.firstCall(nodes, func(words []string) string { return agentOf(words, clis) })
+}
+
+// firstCall is agentCall with agent naming the agent CLI of a command, or "".
+func (g gitlabJob) firstCall(nodes []model.Node, agent func(words []string) string) (int, string, bool) {
 	unread := false
 	for _, i := range g.steps {
 		run := ghaField(nodes[i].Root(), "run")
@@ -231,8 +238,8 @@ func (g gitlabJob) agentCall(nodes []model.Node, clis []agentCLI) (int, string, 
 				words = words[1:]
 			}
 			if len(words) > 0 {
-				if agent := agentOf(words, clis); agent != "" {
-					return i, agent, unread
+				if name := agent(words); name != "" {
+					return i, name, unread
 				}
 			}
 		}

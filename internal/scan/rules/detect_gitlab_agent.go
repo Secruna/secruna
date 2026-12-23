@@ -4,91 +4,247 @@
 package rules
 
 import (
+	"cmp"
 	"context"
+	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/secruna/secruna/internal/scan/model"
+	"github.com/secruna/secruna/pkg/classify"
 )
 
-// The details of the unassessed records of gitlab_agent_unpinned (fixed
-// text, SEC-4).
+// The details of the unassessed records of gitlab_agent_bypass and
+// gitlab_agent_unpinned (fixed text, SEC-4).
 const (
+	detailGitLabArgument     = "an argument of an agent call is not resolved in the file"
 	detailGitLabDefaultImage = "the image of an agent job is the runner's default, which is not in the file"
 	detailGitLabJobImage     = "the image of an agent job is not resolved"
 )
 
 // GitLabAgentBypass is the detector gitlab_agent_bypass of SCN-625, the
 // GitLab mirror of SCN-605: a script, before_script or after_script line of
-// a GitLab CI job that starts an agent CLI with a flag of the data list
-// bypass_flags (the pattern bypass_flag of SCN-605 and SCN-702), or claude
-// with --allowedTools or --allowed-tools that allows bare Bash or Bash(*).
-// A line that cannot be read or parsed, and a pipeline with an include that
-// is not resolved, are not assessed.
+// a GitLab CI job that starts an agent CLI, by its name or through a package
+// runner, with a flag of the data list bypass_flags (the pattern bypass_flag
+// of SCN-605 and SCN-702), or claude with --allowedTools or --allowed-tools
+// that allows bare Bash or Bash(*). Variables of the file are expanded. A
+// line that cannot be read or parsed, an argument that the file does not
+// resolve, and a pipeline with an include that is not resolved, are not
+// assessed.
 type GitLabAgentBypass struct{ gitlabDetector }
 
 // Name is the detector name used in rule files.
 func (GitLabAgentBypass) Name() string { return "gitlab_agent_bypass" }
 
-// Detect reports each line of each GitLab job that disables the permission
-// checks of an agent, at that line.
+// Detect reports each agent whose permission checks a line of a GitLab job
+// disables, once per line, at that line.
 func (d GitLabAgentBypass) Detect(ctx context.Context, in DetectInput) (DetectOutput, error) {
+	table := cliBypasses()
 	return d.detect(ctx, in, func(g gitlabJob, nodes []model.Node, _ []agentCLI, out *DetectOutput) {
+		skip := func(reason, detail string) {
+			out.Unassessed = append(out.Unassessed, Unassessed{Path: g.file, Reason: reason, Detail: detail})
+		}
+		vars := g.literalVars(nodes)
 		for _, i := range g.steps {
 			run := ghaField(nodes[i].Root(), "run")
 			text, ok := run.Str()
 			if !ok {
 				if run.Kind() != model.KindNull {
-					out.Unassessed = append(out.Unassessed, Unassessed{Path: g.file, Reason: reasonUnsupported, Detail: detailGitLabLine})
+					skip(reasonUnsupported, detailGitLabLine)
 				}
 				continue
 			}
-			agent, err := bypassAgent(text)
+			agents, open, err := bypassAgents(text, vars, table)
 			if err != nil {
-				out.Unassessed = append(out.Unassessed, Unassessed{Path: g.file, Reason: reasonUnparsed, Detail: detailGitLabLine})
+				skip(reasonUnparsed, detailGitLabLine)
 				continue
 			}
-			if agent == "" {
-				continue
+			if open {
+				skip(reasonUnsupported, detailGitLabArgument)
 			}
-			out.Hits = append(out.Hits, DetectHit{
-				Subject:  i,
-				Location: lineLocation(nodes[i]),
-				Evidence: map[string]model.Value{
-					"file":          ghaString(nodes[i].File),
-					"job":           ghaString(stringAt(g.root, "id")),
-					"agent":         ghaString(agent),
-					"flag_or_input": ghaString(text),
-					"sources":       g.sources(),
-				},
-			})
+			for _, agent := range agents {
+				out.Hits = append(out.Hits, DetectHit{
+					Subject:  i,
+					Location: lineLocation(nodes[i]),
+					Evidence: map[string]model.Value{
+						"file":          ghaString(nodes[i].File),
+						"job":           ghaString(stringAt(g.root, "id")),
+						"agent":         ghaString(agent),
+						"flag_or_input": ghaString(text),
+						"sources":       g.sources(),
+					},
+				})
+			}
 		}
 	})
 }
 
-// bypassAgent returns the program of the first agent CLI that the line
-// starts with its permission checks disabled, or "". The error means the
-// line was not assessed.
-func bypassAgent(text string) (string, error) {
-	matches, err := DangerousPatterns(text)
+// literalVars returns the variables of the job with a literal value in the
+// file. A value that names another variable, and a variable that a line of
+// the job assigns again, is left out: its value is not known.
+func (g gitlabJob) literalVars(nodes []model.Node) map[string]string {
+	env, _ := ghaField(g.root, "reachable_variables").Get("env")
+	vars := map[string]string{}
+	for _, m := range env.Members() {
+		if s, ok := m.Value.Str(); ok && !strings.Contains(s, "$") {
+			vars[m.Key] = s
+		} else {
+			delete(vars, m.Key) // a job variable hides the global one
+		}
+	}
+	for _, i := range g.steps {
+		text, _ := ghaField(nodes[i].Root(), "run").Str()
+		for _, w := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune(" \t\n;&|(", r) }) {
+			if name, _, ok := strings.Cut(w, "="); ok {
+				delete(vars, name)
+			}
+		}
+	}
+	return vars
+}
+
+// bypassAgents returns the agent CLIs that the line starts with their
+// permission checks disabled, sorted and unique. open means that an argument
+// of another agent call is not known. The error means the line was not
+// assessed.
+func bypassAgents(text string, vars map[string]string, table map[string]bypass) (agents []string, open bool, err error) {
+	text, err = slashWindowsPaths(text)
 	if err != nil {
-		return "", err
+		return nil, false, err
 	}
-	for _, m := range matches {
-		if m.Pattern == PatternBypassFlag {
-			return m.Program, nil
+	facts, err := classify.Facts(text)
+	if err != nil {
+		return nil, false, fmt.Errorf("agent call: %w", err)
+	}
+	for _, seg := range facts.Segments {
+		words := runnerCall(append([]string{seg.Program}, seg.Args...))
+		call := classify.SegmentFacts{Program: words[0]}
+		b, ok := table[program(call)]
+		if !ok {
+			continue
+		}
+		var unknown bool
+		call.Args, unknown = expandArgs(text, words[1:], vars, b)
+		call.Flags = optionsOf(call.Args)
+		switch {
+		case bypassFlag(call) || (program(call) == "claude" && allowsAllBash(call.Args)):
+			agents = append(agents, call.Program)
+		case unknown:
+			open = true
 		}
 	}
-	for _, seg := range shellSegments(text) {
-		words := shellWords(seg)
-		for len(words) > 0 && shell().assign.MatchString(words[0]) {
-			words = words[1:]
+	slices.Sort(agents)
+	return slices.Compact(agents), open, nil
+}
+
+// expandArgs replaces the variables of an agent call's arguments by their
+// values; an unquoted value is split into words. open reports an argument
+// that may hold a bypass flag and is not known: an unquoted variable or
+// substitution, or one in the value of an option that sets permissions.
+// Variables that GitLab sets are not flags; a contributor's text in them is
+// the subject of SCN-624.
+func expandArgs(text string, args []string, vars map[string]string, b bypass) (out []string, open bool) {
+	unknown := func(name string) bool {
+		_, ok := vars[name]
+		return !ok && !gitlabPredefined(name)
+	}
+	for _, a := range args {
+		split := !quotedIn(text, a)
+		option, _, assigned := strings.Cut(a, "=")
+		if !assigned && len(out) > 0 {
+			option = out[len(out)-1]
 		}
-		if len(words) > 0 && path.Base(words[0]) == "claude" && allowsAllBash(words[1:]) {
-			return "claude", nil
+		sets := option == "--allowedTools" || option == "--allowed-tools" ||
+			slices.ContainsFunc(b.pairs, func(p [2]string) bool { return p[0] == option })
+		if strings.HasPrefix(a, "$(") || strings.HasPrefix(a, "`") {
+			open = open || split || sets
+		}
+		whole := false
+		value := shell().varRef.ReplaceAllStringFunc(a, func(ref string) string {
+			name := strings.Trim(ref, "${}")
+			whole = ref == a
+			if unknown(name) {
+				open = open || sets || (whole && split)
+			}
+			return cmp.Or(vars[name], ref)
+		})
+		if whole && split {
+			out = append(out, strings.Fields(value)...)
+		} else {
+			out = append(out, value)
 		}
 	}
-	return "", nil
+	return out, open
+}
+
+// quotedIn reports whether each expansion in text that starts like the word
+// has a quote before it. The classified words no longer have their quotes.
+func quotedIn(text, word string) bool {
+	if !strings.Contains(text, word) {
+		word = word[:min(2, len(word))]
+	}
+	n := strings.Count(text, word)
+	return n > 0 && n == strings.Count(text, `"`+word)+strings.Count(text, "'"+word)
+}
+
+// optionsOf returns the option words of args up to "--", without the value
+// of --name=value.
+func optionsOf(args []string) []string {
+	var out []string
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if strings.HasPrefix(a, "--") {
+			a, _, _ = strings.Cut(a, "=")
+		}
+		if strings.HasPrefix(a, "-") {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// packageCLIs are the programs that the packages of agentPackages install.
+func packageCLIs() map[string]string {
+	return map[string]string{
+		"@anthropic-ai/claude-code": "claude", "@openai/codex": "codex", "@google/gemini-cli": "gemini",
+		"@github/copilot": "copilot", "@sourcegraph/amp": "amp", "opencode-ai": "opencode", "aider-chat": "aider",
+	}
+}
+
+// runnerValueOptions are the options of the package runners that take the
+// next word.
+func runnerValueOptions() []string {
+	return []string{"-p", "--package", "--registry", "--cache", "--from", "--with", "--python", "--spec"}
+}
+
+// runnerCall returns the call that a package runner of the data list
+// package_runners starts (npx -y @openai/codex@1.0.0 exec is codex exec);
+// other words are returned as they are.
+func runnerCall(words []string) []string {
+	for _, runner := range BuiltinListValues("package_runners") {
+		r := strings.Fields(runner)
+		if len(words) <= len(r) || path.Base(words[0]) != r[0] || !slices.Equal(words[1:len(r)], r[1:]) {
+			continue
+		}
+		for k := len(r); k < len(words); k++ {
+			w := words[k]
+			switch {
+			case slices.Contains(runnerValueOptions(), w):
+				k++
+			case w == "" || strings.HasPrefix(w, "-"):
+			default:
+				name, _, _ := strings.Cut(w, "==")
+				if i := strings.LastIndex(name, "@"); i > 0 {
+					name = name[:i]
+				}
+				return append([]string{cmp.Or(packageCLIs()[name], name)}, words[k+1:]...)
+			}
+		}
+	}
+	return words
 }
 
 // allowsAllBash reports whether the arguments of claude allow bare Bash or
@@ -115,9 +271,10 @@ func allowsAllBash(args []string) bool {
 }
 
 // GitLabAgentUnpinned is the detector gitlab_agent_unpinned of SCN-626, the
-// GitLab mirror of SCN-606: for a GitLab CI job that calls an agent CLI, its
-// image when it has no digest, and each project, remote or component
-// include of its pipeline without a commit or integrity pin. include:template
+// GitLab mirror of SCN-606: for a GitLab CI job that calls an agent CLI, by
+// its name or through a package runner, its image when it has no digest, and
+// each project, remote or component include of its pipeline without a commit
+// or integrity pin, once per pipeline at its first agent job. include:template
 // follows the instance and cannot be pinned; services are not checked. An
 // agent job without a resolved image, and a pipeline with an include that is
 // not resolved, are not assessed.
@@ -126,10 +283,11 @@ type GitLabAgentUnpinned struct{ gitlabDetector }
 // Name is the detector name used in rule files.
 func (GitLabAgentUnpinned) Name() string { return "gitlab_agent_unpinned" }
 
-// Detect reports each mutable reference of each agent job at the job.
+// Detect reports each mutable reference of the agent jobs at the job.
 func (d GitLabAgentUnpinned) Detect(ctx context.Context, in DetectInput) (DetectOutput, error) {
+	included := map[int]bool{} // pipelines whose includes are reported
 	return d.detect(ctx, in, func(g gitlabJob, nodes []model.Node, clis []agentCLI, out *DetectOutput) {
-		_, agent, unread := g.agentCall(nodes, clis)
+		_, agent, unread := g.firstCall(nodes, func(words []string) string { return agentOf(runnerCall(words), clis) })
 		if agent == "" {
 			if unread {
 				out.Unassessed = append(out.Unassessed, Unassessed{Path: g.file, Reason: reasonUnsupported, Detail: detailGitLabLine})
@@ -151,7 +309,10 @@ func (d GitLabAgentUnpinned) Detect(ctx context.Context, in DetectInput) (Detect
 			}
 			out.Unassessed = append(out.Unassessed, Unassessed{Path: g.file, Reason: reasonUnsupported, Detail: detail})
 		}
-		refs = append(refs, ghaField(g.pipeline, "external_references").Items()...)
+		if !included[g.pipelineAt] {
+			included[g.pipelineAt] = true
+			refs = append(refs, ghaField(g.pipeline, "external_references").Items()...)
+		}
 		id, _ := g.root.Get("id")
 		seen := map[string]bool{}
 		for _, r := range refs {
