@@ -66,6 +66,7 @@ const (
 	mutSwap
 	mutRenumber
 	mutDuplicate
+	mutRelink
 	mutKinds
 )
 
@@ -200,6 +201,17 @@ func mutate(t *testing.T, r *rand.Rand, spec Spec, lines [][]byte, base int64) (
 		}
 
 		return out, base + int64(k) + 1, "record removed and renumbered"
+	case mutRelink:
+		// The record after the removed one takes its seq and a matching hash: only its
+		// prev_hash still shows the removal.
+		k := r.IntN(n - 1)
+		out = append(out[:k], out[k+1:]...)
+		rec := decode(t, out[k])
+		rec["seq"] = json.Number(strconv.FormatInt(base+int64(k)+1, 10))
+		rehash(t, spec, rec)
+		out[k] = encode(t, rec)
+
+		return out, base + int64(k) + 1, "record removed, the next one renumbered and hashed again"
 	case mutDuplicate:
 		k := r.IntN(n)
 		out = append(out[:k+1], append([][]byte{lines[k]}, out[k+1:]...)...)
@@ -252,6 +264,23 @@ func modifyMember(r *rand.Rand, rec map[string]any) string {
 
 		return "nested member changed"
 	}
+}
+
+// rehash sets the hash that the changed members of rec call for.
+func rehash(t *testing.T, spec Spec, rec map[string]any) {
+	t.Helper()
+
+	members, err := membersOf(rec)
+	if err != nil {
+		t.Fatalf("membersOf: %v", err)
+	}
+
+	h, err := spec.recordHash(members)
+	if err != nil {
+		t.Fatalf("recordHash: %v", err)
+	}
+
+	rec["hash"] = h
 }
 
 func decode(t *testing.T, line []byte) map[string]any {
