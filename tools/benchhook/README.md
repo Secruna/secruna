@@ -14,7 +14,7 @@ Hook latency, concurrency and replay harness.
 
 ```sh
 go run ./tools/benchhook gen-policy --rules 200 --scopes 20 --mcp-servers 50 [--out FILE]
-go run ./tools/benchhook latency --binary ./dist/secruna --runs 500 --warmup 20 [--steps] [--out bench/latency.json]
+go run ./tools/benchhook latency --binary ./dist/secruna --runs 500 --warmup 20 [--steps] [--timeout 10s] [--out bench/latency.json]
 go run ./tools/benchhook compare --baseline bench/baseline-linux-amd64.json [--current bench/latency.json]
 go run -tags benchlock ./tools/benchhook concurrency --workers 16 --calls 1000 [--binary FILE] [--midnight T] [--step 10ms]
 go run -tags benchlock ./tools/benchhook kill --kills 200 [--workers 8] [--max-delay D] [--binary FILE]
@@ -31,7 +31,9 @@ aggregate-only `docs/claims-evidence/replay-<date>.json` and prints `PASS` or on
 (legitimate, unlabelled or undecided entries, a median above 5 Asks per UTC day, fewer than 5,000 calls, 10 days
 or 2 clients); a failed gate exits with 1.
 
-`--steps` needs a binary built with `-tags benchsteps`. `compare` exits with 1 when a p95 (per hook
+`latency` prints its progress in rounds to standard error. A hook process still running after `--timeout`
+(3 s to 10 min, default 10 s) is killed and stops the run. `--steps` needs a binary built with
+`-tags benchsteps`. `compare` exits with 1 when a p95 (per hook
 process or per Cursor tool call) is more than 20 % above the baseline, when the peak RSS reaches 40 MiB,
 or when a figure or the baseline is missing.
 

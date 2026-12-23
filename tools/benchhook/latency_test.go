@@ -323,6 +323,111 @@ func TestMeasureCountsFailedClosedAnswers(t *testing.T) {
 	}
 }
 
+// TestMeasureStepsMissing: a hook that fails closed writes no step line by design and is
+// already counted in failed_closed; steps_missing counts only answered processes without one.
+func TestMeasureStepsMissing(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		mutate  func(*sample)
+		missing int
+	}{
+		{"failed closed without a line", func(s *sample) { s.Exit, s.Stderr = 2, []byte("internal error, failing closed\n") }, 0},
+		{"answered without a line", func(s *sample) { s.Stderr = nil }, 5},
+	} {
+		c := fakeConfig(&fakeHook{seen: map[string]bool{}, failCommand: "pwd"})
+		spawn := c.Spawn
+		c.Spawn = func(ctx context.Context, home, client, event string, payload []byte) (sample, error) {
+			s, err := spawn(ctx, home, client, event, payload)
+			if s.Exit != 0 { // the five measured pwd calls
+				s.Exit = 0
+				tc.mutate(&s)
+			}
+
+			return s, err
+		}
+
+		rep, err := measure(t.Context(), c)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+
+		// 20 measured processes, five of them mutated.
+		if rep.StepsMissing != tc.missing || rep.Steps[0].N != 15 {
+			t.Errorf("%s: steps_missing %d, %d step lines; want %d and 15", tc.name, rep.StepsMissing, rep.Steps[0].N, tc.missing)
+		}
+	}
+}
+
+// TestMeasureReportsProgress: one call per finished round, warm-up included, without the
+// round that compiles the cache.
+func TestMeasureReportsProgress(t *testing.T) {
+	t.Parallel()
+
+	var got []string
+
+	c := fakeConfig(&fakeHook{seen: map[string]bool{}})
+	c.Runs, c.Warmup = 2, 1
+	c.Progress = func(done, total int) { got = append(got, fmt.Sprintf("%d/%d", done, total)) }
+
+	if _, err := measure(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+
+	if diff := cmp.Diff([]string{"1/3", "2/3", "3/3"}, got); diff != "" {
+		t.Errorf("progress (-want +got):\n%s", diff)
+	}
+}
+
+// TestProgressLines: a long run prints about twenty lines, always including the last round.
+func TestProgressLines(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+
+	report := progressTo(&out)
+	for done := 1; done <= 520; done++ {
+		report(done, 520)
+	}
+
+	if n := strings.Count(out.String(), "\n"); n != 20 || !strings.HasSuffix(out.String(), "520/520 rounds\n") {
+		t.Errorf("%d progress lines:\n%s", n, out.String())
+	}
+}
+
+// TestLatencyRefusesBadTimeout: a timeout that the hook's own watchdog could reach, or an
+// unbounded one, is a usage error.
+func TestLatencyRefusesBadTimeout(t *testing.T) {
+	t.Parallel()
+
+	for _, v := range []string{"0", "-5s", "2s", "11m", "x"} {
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"latency", "--binary", "secruna", "--corpus", t.TempDir(), "--timeout", v}, &stdout, &stderr); code != exitUsage {
+			t.Errorf("--timeout %s: exit %d, want %d", v, code, exitUsage)
+		}
+	}
+}
+
+// TestHookSpawnerUsesTheTimeout: the configured timeout, not the default, kills a hung hook.
+// It is not parallel: a child forked while the script is open for writing would keep it busy.
+func TestHookSpawnerUsesTheTimeout(t *testing.T) {
+	name, script := "hang", "#!/bin/sh\nexec sleep 60\n"
+	if runtime.GOOS == "windows" {
+		name, script = "hang.bat", "@ping -n 60 127.0.0.1 >nul\r\n"
+	}
+
+	bin := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := hookSpawner(bin, 150*time.Millisecond)(t.Context(), t.TempDir(), "cursor", "preToolUse", []byte(`{}`))
+	if err == nil || !strings.Contains(err.Error(), "within 150ms") {
+		t.Errorf("err = %v, want the 150ms timeout", err)
+	}
+}
+
 // TestHelperProcess is not a test: it is the child of TestTimeCommandKillsHungProcess.
 func TestHelperProcess(t *testing.T) {
 	t.Parallel()
@@ -561,6 +666,15 @@ func TestLatencyEndToEnd(t *testing.T) {
 		if row.Client != "cursor" || row.N != 2 || row.P95 <= 0 {
 			t.Errorf("unmeasured per call %+v", row)
 		}
+	}
+
+	// Every answered process wrote its step line.
+	if rep.StepsMissing != 0 {
+		t.Errorf("steps_missing = %d, want 0", rep.StepsMissing)
+	}
+
+	if !strings.Contains(stderr.String(), "3/3 rounds") {
+		t.Errorf("no progress on standard error: %q", stderr.String())
 	}
 
 	if !strings.Contains(stdout.String(), "step_12") {
