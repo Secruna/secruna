@@ -298,3 +298,89 @@ func TestProbeOwnsMatchedStorage(t *testing.T) {
 		t.Fatal("probe still shares the input's backing storage")
 	}
 }
+
+func TestProbeLocIsTheSecretSpan(t *testing.T) {
+	tok := synthetic()
+	const before = "before:"
+	in := before + tok + ":after"
+	for _, tc := range []struct {
+		name  string
+		value string
+		loc   Loc
+		want  Loc
+	}{
+		{
+			"unquoted source", in,
+			Loc{Line: 3, Col: 5, Offset: 100, End: 100 + len(in)},
+			Loc{Line: 3, Col: 5 + len(before), Offset: 100 + len(before), End: 100 + len(before) + len(tok)},
+		},
+		{
+			"quoted source", in,
+			Loc{Line: 3, Col: 5, Offset: 100, End: 102 + len(in)},
+			Loc{Line: 3, Col: 6 + len(before), Offset: 101 + len(before), End: 101 + len(before) + len(tok)},
+		},
+		{
+			"secret on a later line", "é\n  " + tok,
+			Loc{Line: 4, Col: 7, Offset: 50, End: 50 + len("é\n  "+tok)},
+			Loc{Line: 5, Col: 3, Offset: 50 + len("é\n  "), End: 50 + len("é\n  "+tok)},
+		},
+		{
+			"escaped source keeps the whole value", in,
+			Loc{Line: 3, Col: 5, Offset: 100, End: 109 + len(in)},
+			Loc{Line: 3, Col: 5, Offset: 100, End: 109 + len(in)},
+		},
+		{"no location", in, Loc{}, Loc{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, ok := NewString(tc.value, "", tc.loc).Secret()
+			if !ok {
+				t.Fatal("the synthetic token was not detected; the fixture is wrong")
+			}
+			if got := p.Loc(); got != tc.want {
+				t.Errorf("Loc() = %+v, want %+v (the span of the secret)", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStringWithSeveralSecretsKeepsEveryProbe(t *testing.T) {
+	first := synthetic()
+	second := strings.Join([]string{"sk-", "ant-", "Pl0kMn8bVc2xZa5sDq1wEr7t"}, "")
+	in := first + " and " + second
+	v := NewString(in, "", Loc{Line: 1, Col: 1, Offset: 0, End: len(in)})
+	ps := v.Secrets()
+	if len(ps) != 2 {
+		t.Fatalf("Secrets() has %d probes, want 2", len(ps))
+	}
+	for i, tok := range []string{first, second} {
+		if diff := cmp.Diff(secrets.Summarise("anthropic_key", tok), ps[i].Summary()); diff != "" {
+			t.Errorf("probe %d summary (-want +got):\n%s", i, diff)
+		}
+	}
+	if start := len(first + " and "); ps[1].Loc().Offset != start || ps[1].Loc().Col != start+1 {
+		t.Errorf("second probe Loc() = %+v, want offset %d", ps[1].Loc(), start)
+	}
+	if p, _ := v.Secret(); p != ps[0] {
+		t.Error("Secret() is not the first probe")
+	}
+	ps[0] = nil
+	if v.Secrets()[0] == nil {
+		t.Error("Secrets() exposes the value's own slice")
+	}
+	if NewString("npx", "", Loc{}).Secrets() != nil {
+		t.Error("a plain string has probes")
+	}
+	checkForm(t, "several secrets", fmt.Sprintf("%v %s", v, unescapeJSON(mustJSON(t, v))))
+	if out := fmt.Sprint(v); strings.Contains(out, second) {
+		t.Errorf("Sprint reveals the second secret: %q", out)
+	}
+}
+
+func mustJSON(t *testing.T, x any) string {
+	t.Helper()
+	b, err := json.Marshal(x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}

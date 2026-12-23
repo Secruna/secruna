@@ -62,7 +62,7 @@ type Value struct {
 	b       bool
 	i       int64
 	s       string
-	probe   *Probe
+	probes  []*Probe
 	items   []Value
 	members []Member
 	keys    map[string]int
@@ -82,11 +82,16 @@ func NewBool(b bool, loc Loc) Value { return Value{kind: KindBool, b: b, loc: lo
 func NewInt(i int64, loc Loc) Value { return Value{kind: KindInt, i: i, loc: loc} }
 
 // NewString returns a string value. keyName is the key that holds s ("" when
-// there is none). When secrets.Detect flags s, the value holds a secret probe
-// (producer rule 4) and the text is not kept anywhere else.
+// there is none). When secrets.Detect flags s, the value holds one secret
+// probe per detected secret, in order (producer rule 4), and the text is not
+// kept anywhere else.
 func NewString(s, keyName string, loc Loc) Value {
 	if ms := secrets.Detect(s, keyName); len(ms) > 0 {
-		return Value{kind: KindString, probe: newProbe(ms[0], s, loc), loc: loc}
+		probes := make([]*Probe, len(ms))
+		for i, m := range ms {
+			probes[i] = newProbe(m, s, loc)
+		}
+		return Value{kind: KindString, probes: probes, loc: loc}
 	}
 	return Value{kind: KindString, s: s, loc: loc}
 }
@@ -136,19 +141,29 @@ func (v Value) Bool() (b, ok bool) { return v.b, v.kind == KindBool }
 func (v Value) Int() (int64, bool) { return v.i, v.kind == KindInt }
 
 // Str returns the string of v; ok is false for any other kind. For a secret
-// probe it is the redacted form <secret:pattern>.
+// probe it is the redacted form <secret:pattern> of its first secret.
 func (v Value) Str() (string, bool) {
 	if v.kind != KindString {
 		return "", false
 	}
-	if v.probe != nil {
-		return v.probe.String(), true
+	if len(v.probes) > 0 {
+		return v.probes[0].String(), true
 	}
 	return v.s, true
 }
 
-// Secret returns the probe of a string that pkg/secrets flagged.
-func (v Value) Secret() (*Probe, bool) { return v.probe, v.probe != nil }
+// Secret returns the probe of the first secret of a string that pkg/secrets
+// flagged.
+func (v Value) Secret() (*Probe, bool) {
+	if len(v.probes) == 0 {
+		return nil, false
+	}
+	return v.probes[0], true
+}
+
+// Secrets returns a copy of the probes of every secret of a string that
+// pkg/secrets flagged, in order (nil for any other value).
+func (v Value) Secrets() []*Probe { return slices.Clone(v.probes) }
 
 // Items returns a copy of the items of a list (nil for any other kind).
 func (v Value) Items() []Value { return slices.Clone(v.items) }
@@ -205,8 +220,8 @@ func (v Value) plain() any {
 	case KindInt:
 		return v.i
 	case KindString:
-		if v.probe != nil {
-			return v.probe
+		if len(v.probes) > 0 {
+			return v.probes[0]
 		}
 		return v.s
 	case KindList:

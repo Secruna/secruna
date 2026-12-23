@@ -27,20 +27,52 @@ type Probe struct {
 // (scan-engine §5.4 item 2, guard-classification §8.4).
 type SecretSummary = secrets.Summary
 
-// newProbe builds the probe of match m in value. Only the matched span is
-// copied into independent storage; the probe does not retain the surrounding text.
+// newProbe builds the probe of match m in value, whose location is loc. Only
+// the matched span is copied into independent storage; the probe does not
+// retain the surrounding text.
 func newProbe(m secrets.Match, value string, loc Loc) *Probe {
 	start, end := max(0, m.Start), min(len(value), m.End)
 	if start > end {
 		start, end = 0, len(value)
 	}
-	return &Probe{pattern: m.Pattern, loc: loc, secret: strings.Clone(value[start:end])}
+	return &Probe{pattern: m.Pattern, loc: spanLoc(loc, value, start, end), secret: strings.Clone(value[start:end])}
+}
+
+// spanLoc narrows loc, the location of value, to the bytes [start, end) of
+// value. The width of loc tells whether the source text is value itself or
+// value between two one-byte quotes; any other width means escapes, folding
+// or a missing span, where offsets in value do not map to the file, and the
+// location of the whole value, which contains the span, is kept.
+func spanLoc(loc Loc, value string, start, end int) Loc {
+	var open int
+	switch {
+	case loc.End <= loc.Offset && value != "":
+		return loc
+	case loc.End-loc.Offset == len(value):
+	case loc.End-loc.Offset == len(value)+2:
+		open = 1
+	default:
+		return loc
+	}
+	out := Loc{Offset: loc.Offset + open + start, End: loc.Offset + open + end}
+	if loc.Line > 0 {
+		out.Line, out.Col = loc.Line, loc.Col+open
+		for _, r := range value[:start] {
+			if r == '\n' {
+				out.Line, out.Col = out.Line+1, 1
+			} else {
+				out.Col++
+			}
+		}
+	}
+	return out
 }
 
 // Pattern returns the pattern family name.
 func (p Probe) Pattern() string { return p.pattern }
 
-// Loc returns the source location of the value the probe replaced.
+// Loc returns the source span of the secret: the location of the value it
+// replaced, narrowed to the secret where the source text allows (spanLoc).
 func (p Probe) Loc() Loc { return p.loc }
 
 // Summary delegates to secrets.Summarise, the sole summary computation
