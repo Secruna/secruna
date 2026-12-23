@@ -70,11 +70,11 @@ report:
   fingerprint:
     discriminator: "{{job}}|{{value}}|{{syntax}}|{{sink}}"
 tests:
-  - { case: tp-1-commit-message-macro, kind: true_positive, description: "UNVERIFIED reference rows annotated in case.yaml" }
-  - { case: tp-2-branch-variable-script, kind: true_positive, description: "UNVERIFIED reference rows annotated in case.yaml" }
-  - { case: tp-3-webhook-template, kind: true_positive, description: "UNVERIFIED reference rows annotated in case.yaml" }
-  - { case: tp-4-env-prompt, kind: true_positive, description: "UNVERIFIED reference rows annotated in case.yaml" }
-  - { case: tn-1-quoted-env-data, kind: true_negative, description: "UNVERIFIED reference rows annotated in case.yaml" }
-  - { case: tn-2-runtime-parameter, kind: true_negative, description: "UNVERIFIED reference rows annotated in case.yaml" }
-  - { case: tn-3-source-branch-name, kind: true_negative, description: "UNVERIFIED reference rows annotated in case.yaml" }
-  - { case: tn-4-no-agent, kind: true_negative, description: "UNVERIFIED reference rows annotated in case.yaml" }
+  - { case: tp-1-commit-message-macro, kind: true_positive, description: "UNVERIFIED reference rows in the comment of tree/azure-pipelines.yml" }
+  - { case: tp-2-branch-variable-script, kind: true_positive, description: "UNVERIFIED reference rows in the comment of tree/azure-pipelines.yml" }
+  - { case: tp-3-webhook-template, kind: true_positive, description: "UNVERIFIED reference rows in the comment of tree/azure-pipelines.yml" }
+  - { case: tp-4-env-prompt, kind: true_positive, description: "UNVERIFIED reference rows in the comment of tree/azure-pipelines.yml" }
+  - { case: tn-1-quoted-env-data, kind: true_negative, description: "UNVERIFIED reference rows in the comment of tree/azure-pipelines.yml" }
+  - { case: tn-2-runtime-parameter, kind: true_negative, description: "UNVERIFIED reference rows in the comment of tree/azure-pipelines.yml" }
+  - { case: tn-3-source-branch-name, kind: true_negative, description: "UNVERIFIED reference rows in the comment of tree/azure-pipelines.yml" }
+  - { case: tn-4-no-agent, kind: true_negative, description: "UNVERIFIED reference rows in the comment of tree/azure-pipelines.yml" }

@@ -673,10 +673,13 @@ func shellSegments(text string) []string {
 }
 
 // shellCommand is a simple command of a script line; piped is true when a
-// single | feeds it the output of the command before it.
+// single | feeds it the output of the command before it; chained is true when
+// an operator other than ; or a line end stands beside it, so that it may not
+// run or may run in another shell.
 type shellCommand struct {
-	text  string
-	piped bool
+	text    string
+	piped   bool
+	chained bool
 }
 
 // shellCommands is shellSegments with the pipes between the commands.
@@ -688,10 +691,13 @@ func shellCommands(text string) []shellCommand {
 		depth        int
 		prevDollarAt = -2
 		piped, next  bool
+		chained      bool
 	)
-	flush := func() {
+	// after: a single | or & follows the command; an operator before it is
+	// remembered in chained, also over a line end.
+	flush := func(after bool) {
 		if s := strings.TrimSpace(cur.String()); s != "" {
-			out, piped = append(out, shellCommand{text: s, piped: piped}), false
+			out, piped, chained = append(out, shellCommand{text: s, piped: piped, chained: chained || after}), false, false
 		}
 		cur.Reset()
 		piped = piped || next
@@ -722,12 +728,14 @@ func shellCommands(text string) []shellCommand {
 			quote = c
 		case depth == 0 && (c == ';' || c == '&' || c == '|' || c == '\n'):
 			next = c == '|' && (k+1 >= len(text) || text[k+1] != '|') && (k == 0 || text[k-1] != '|')
-			flush()
+			joins := c == '|' || c == '&'
+			flush(joins && (k+1 >= len(text) || text[k+1] != c))
+			chained = chained || joins
 			continue
 		}
 		cur.WriteByte(c)
 	}
-	flush()
+	flush(false)
 	return out
 }
 
