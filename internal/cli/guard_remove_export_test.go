@@ -6,6 +6,7 @@ package cli
 import (
 	"context"
 	"io"
+	"runtime"
 
 	"github.com/secruna/secruna/internal/guard/apply"
 )
@@ -24,4 +25,7 @@ func RunGuardRemove(ctx context.Context, args []string, stdout, stderr io.Writer
 }
 
 // ConfigRoots returns the expected configuration roots of a project or system install.
-func ConfigRoots(in apply.Install) []string { return configRoots(nil, in) }
+func ConfigRoots(in apply.Install) []string { return configRoots(nil, runtime.GOOS, "", in) }
+
+// SystemLogHome exposes systemLogHome to the external tests.
+func SystemLogHome(id apply.Identity, own string) (string, error) { return systemLogHome(id, own) }
