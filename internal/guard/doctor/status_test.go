@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -419,5 +420,90 @@ func TestIsDigest(t *testing.T) {
 		if got := isDigest(in); got != want {
 			t.Errorf("isDigest(%q) = %v, want %v", in, got, want)
 		}
+	}
+}
+
+// TestStatusEnrolmentMembers: the revocation, the policy age and the sync error reach both forms, also while the
+// policy itself is not assessed, and a sync error alone does not fail status.
+func TestStatusEnrolmentMembers(t *testing.T) {
+	yes, no, hours := true, false, 24
+	unreadable := "the Control bundle cannot be read or compiled"
+	long := strings.Repeat("é", 600)
+	age := func(d time.Duration) *time.Duration { return &d }
+	for _, tc := range []struct {
+		name      string
+		device    DeviceStatus
+		policy    func(PolicyStatus) PolicyStatus
+		want      []string
+		lastError string
+		failed    bool
+	}{
+		{"revoked", DeviceStatus{DeviceID: "dev_01jd3m9x7k2q4w8e6r5t1y0v9z", Revoked: &yes}, func(p PolicyStatus) PolicyStatus {
+			p.SyncError = "sync.revoked"
+			return p
+		}, []string{"device        enrolment revoked — run secruna logout, then secruna login\n"}, "sync.revoked", false},
+		{"within the limit", DeviceStatus{Revoked: &no}, func(p PolicyStatus) PolicyStatus {
+			p.MaxAgeHours, p.Stale, p.Age = &hours, &no, age(90*time.Minute)
+			return p
+		}, []string{"device        enrolled\n", "policy age 1 h, maximum 24 h\n"}, "", false},
+		{"stale, policy not assessed", DeviceStatus{Revoked: &no}, func(PolicyStatus) PolicyStatus {
+			return PolicyStatus{LastError: &unreadable, SyncError: "sync.network", MaxAgeHours: &hours, Stale: &yes, Age: age(25 * time.Hour)}
+		}, []string{"policy age 25 h exceeds the maximum of 24 h\n"}, unreadable, true},
+		{"age unknown", DeviceStatus{Revoked: &no}, func(p PolicyStatus) PolicyStatus {
+			p.MaxAgeHours, p.Stale = &hours, &yes
+			return p
+		}, []string{"policy age not assessed: treated as over the maximum age\n"}, "", false},
+		{"revocation not assessed", DeviceStatus{}, func(p PolicyStatus) PolicyStatus { return p }, []string{"device        enrolled (revocation not assessed)\n"}, "", true},
+		{"long sync error", DeviceStatus{Revoked: &no}, func(p PolicyStatus) PolicyStatus {
+			p.SyncError = long
+			return p
+		}, []string{"device        enrolled\n"}, strings.Repeat("é", 500), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := statusInstalls(t, "ok").options(nil)
+			local := o.Policy
+			o.Policy = func(ctx context.Context) PolicyStatus { return tc.policy(local(ctx)) }
+			o.Enrolled = true
+			o.Device = func(context.Context) DeviceStatus { return tc.device }
+			s := BuildStatus(t.Context(), o)
+			text := RenderStatus(s)
+			for _, w := range tc.want {
+				if !strings.Contains(text, w) {
+					t.Errorf("text form lacks %q:\n%s", w, text)
+				}
+			}
+			raw, err := s.JSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := validateGuardStatus(raw); err != nil {
+				t.Errorf("does not validate: %v\n%s", err, raw)
+			}
+			var got struct {
+				Policy struct {
+					MaxAgeHours *int    `json:"max_age_hours"`
+					Stale       *bool   `json:"stale"`
+					LastError   *string `json:"last_error"`
+				} `json:"policy"`
+				Device DeviceStatus `json:"device"`
+			}
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatal(err)
+			}
+			want := tc.device
+			want.Enrolled = true
+			if !reflect.DeepEqual(got.Device, want) {
+				t.Errorf("device = %+v, want %+v", got.Device, want)
+			}
+			if !reflect.DeepEqual(got.Policy.MaxAgeHours, s.Policy.MaxAgeHours) || !reflect.DeepEqual(got.Policy.Stale, s.Policy.Stale) {
+				t.Errorf("policy = %+v", got.Policy)
+			}
+			if e := got.Policy.LastError; (e == nil) != (tc.lastError == "") || (e != nil && *e != tc.lastError) {
+				t.Errorf("last_error = %v, want %q", e, tc.lastError)
+			}
+			if s.Failed() != tc.failed {
+				t.Errorf("failed = %t, want %t", s.Failed(), tc.failed)
+			}
+		})
 	}
 }

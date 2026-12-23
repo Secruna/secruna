@@ -22,6 +22,7 @@ the currently pinned v1.0.1 does not include it.
 - SCN-602: a workflow step whose `uses:` is an expression is reported as not assessed with the reason `rule_skipped` instead of `input_unparsed`, because the file itself was parsed.
 - SCN-605 also reports bypass flags in the run steps of local composite actions and local reusable workflows, and `claude --allowedTools` with bare `Bash` or `Bash(*)` in run lines and anywhere in the list. On a trusted trigger it is medium only when the job token is known to be read-only, otherwise high.
 - SCN-601 and SCN-605 are critical when SCN-602 reports the same job.
+- `secruna guard status` on an enrolled device shows a revoked enrolment and the policy age against the organisation's maximum; `--json` has `device.device_id`, `device.revoked`, `policy.max_age_hours`, `policy.stale` and the last sync error in `policy.last_error`.
 
 ### Security
 

@@ -127,10 +127,24 @@ func statusOptions(home, version string) doctor.StatusOptions {
 }
 
 func statusOptionsAt(home, version string, now func() time.Time) doctor.StatusOptions {
-	_, enrolled := os.Stat(filepath.Join(home, "control", "device.json")) // unexaminable counts as enrolled, as deviceTimer
+	_, statErr := os.Stat(filepath.Join(home, "control", "device.json"))
+	enrolled := !errors.Is(statErr, os.ErrNotExist) // unexaminable counts as enrolled, as deviceTimer
 	return doctor.StatusOptions{
-		Home: home, Version: version, Now: now, Tested: testedVersions(), Enrolled: !errors.Is(enrolled, os.ErrNotExist),
-		Policy: func(ctx context.Context) doctor.PolicyStatus { return statusPolicy(ctx, home) },
+		Home: home, Version: version, Now: now, Tested: testedVersions(), Enrolled: enrolled,
+		Policy: func(ctx context.Context) doctor.PolicyStatus {
+			p := statusPolicy(ctx, home)
+			if enrolled {
+				statusPolicyAge(ctx, home, now(), &p)
+			}
+			return p
+		},
+		Device: func(ctx context.Context) doctor.DeviceStatus {
+			id, revoked, err := controlclient.ReadRevocation(ctx, home)
+			if err != nil {
+				return doctor.DeviceStatus{}
+			}
+			return doctor.DeviceStatus{DeviceID: id, Revoked: &revoked}
+		},
 		Gaps: func(target, v string) []string {
 			c, err := compile.Capabilities(target, v)
 			if err != nil {
@@ -237,6 +251,23 @@ func statusPolicy(ctx context.Context, home string) doctor.PolicyStatus {
 		p.SyncError = held.LastError
 	}
 	return p
+}
+
+// statusPolicyAge adds the maximum policy age of the held membership and the age by which the hook judges it
+// (§14.5). Without a membership that verifies, an age within the limit is not assessed, never "not stale".
+func statusPolicyAge(ctx context.Context, home string, now time.Time, p *doctor.PolicyStatus) {
+	held, err := controlclient.ReadHeld(ctx, home)
+	verified := err == nil && held.Membership != nil
+	if verified && held.Membership.Policy != nil {
+		p.MaxAgeHours = held.Membership.Policy.MaxAgeHours
+	}
+	age := state.ReadPolicyAge(ctx, home, now)
+	if stale := age.Stale(); stale || verified {
+		p.Stale = &stale
+	}
+	if age.Known {
+		p.Age = &age.Age
+	}
 }
 
 // statusRepoLayer is the repository layer of the working directory with its trust state.
