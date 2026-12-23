@@ -75,20 +75,25 @@ func isP256PublicKey(der []byte) bool {
 	return err == nil
 }
 
-// testKeyMark is a key of the design examples: the label whose SHA-256 is the Ed25519 seed, and the public key.
+// testKeyMark is a key of the design examples: the label whose SHA-256 is the seed (the Ed25519 seed, or the P-256
+// private scalar), and the public key as the key set lists it.
 type testKeyMark struct {
 	seed   string
 	public []byte
 }
 
-// testKeyMarks lists the test keys of the design examples (docs/examples: bundle, audit, scan) and
-// the test feed-root key of pkg/sign/keysets. Anyone can sign with them.
+// testKeyMarks lists the test keys of the key sets that the repository publishes: the design examples
+// (docs/examples: bundle, audit, scan, evidence, guard), the conformance vectors and test fixtures (testdata), and
+// the test feed-root key of pkg/sign/keysets. Anyone can sign with them. The licence test key of the conformance
+// vectors and of the licence example is not marked yet: the platform verifies that example in its untagged tests.
 func testKeyMarks() []testKeyMark {
 	return []testKeyMark{
 		{"secruna-bundle-TEST-ONLY-key-do-not-trust", rawKey("56jynHXQ6NtKUzqZ4UDdi3WFp4s/pTV7gz+4/tHP1uE=")},
 		{"secruna-audit-TEST-ONLY-key-do-not-trust", rawKey("kQ/i1ApxYD+ox2fvmJ+WaSarN26Y8335dFjAB95TJFI=")},
 		{"secruna-feed-TEST-ONLY-key-do-not-trust", rawKey("hyqQPPcN5UAZYoe5LKstw8u5Zmm22OGRqi1kJZbXJoU=")},
 		{"secruna-feed-root-TEST-ONLY-key-do-not-trust", rawKey("sQb8zuj8+N7FmzL+3XW6vcuimevZI/ecL5BDi4uP4yY=")},
+		{"secruna-feed-revoked-TEST-ONLY-key-do-not-trust", rawKey("eOqkFxvVw85aHZKCarGzeentquQ3O8sKqG6VVeQQx4w=")},
+		{"secruna-feed-p256-TEST-ONLY-key-do-not-trust", rawKey("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEfA5KfSbthrV7fBhjkSLd4LzRj6vyW5uazjS9ugEvbzRpCNqV87aAWi1/4oz4P/oG7coDtXXKieod22DH2aub9Q==")},
 	}
 }
 

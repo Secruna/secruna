@@ -704,9 +704,11 @@ func artefact(t *testing.T) []byte {
 	return payload
 }
 
-func timestamped(t *testing.T, member, at string) []byte {
+// timestamped is the canonical payload of a document of kind (its schema is secruna.<kind>/v1) whose timestamp
+// member is at.
+func timestamped(t *testing.T, kind, member, at string) []byte {
 	t.Helper()
-	payload, err := canon.Marshal(map[string]any{member: at})
+	payload, err := canon.Marshal(map[string]any{"schema": "secruna." + kind + "/v1", member: at})
 	if err != nil {
 		t.Fatalf("canonical timestamped payload: %v", err)
 	}
@@ -832,8 +834,8 @@ func TestAcceptPurposeValidityRevocation(t *testing.T) {
 		withTimes(orgEdKey("bundle-revoked", "bundle"), "", revokedAt),
 	)
 	for _, tc := range []struct {
-		name, signer, payloadType, at string
-		want                          error
+		name, signer, payloadType, timestamp string // timestamp is created_at of the signed bundle
+		want                                 error
 	}{
 		{"valid signature by a feed key on a bundle payload type", "feed-1", bundleType, artefactAt, ErrWrongPurpose},
 		{"key whose not_after precedes the artefact timestamp", "bundle-expired", bundleType, artefactAt, ErrKeyNotValid},
@@ -843,18 +845,18 @@ func TestAcceptPurposeValidityRevocation(t *testing.T) {
 		{"key id not in the key set", "bundle-9", bundleType, artefactAt, ErrUnknownKey},
 		{"unknown payload type", "bundle-1", "application/vnd.secruna.other.v1+json", artefactAt, ErrPayloadType},
 		{"key set payload type, which only VerifyRotation takes", "bundle-1", KeySetPayloadType, artefactAt, ErrPayloadType},
+		{"feed payload type, which only certified FeedKeys take", "feed-1", feedType, artefactAt, ErrPayloadType},
+		{"release digest payload type, which only certified FeedKeys take", "feed-1", ReleaseDigestsPayloadType, artefactAt, ErrPayloadType},
 		{"bundle key within its validity", "bundle-1", bundleType, artefactAt, nil},
 		{"key revoked after the artefact timestamp", "bundle-revoked", bundleType, "2026-05-31T23:59:59.999Z", nil},
 		{"key at its not_after", "bundle-expired", bundleType, "2026-06-30T23:59:59.999Z", nil},
-		{"feed key on a feed payload type", "feed-1", feedType, artefactAt, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			member := "created_at"
-			if tc.payloadType == feedType {
-				member = "published_at"
+			body := timestamped(t, "bundle", "created_at", tc.timestamp)
+			if tc.payloadType == feedType || tc.payloadType == ReleaseDigestsPayloadType {
+				body = timestamped(t, "feed", "published_at", tc.timestamp)
 			}
-			body := timestamped(t, member, tc.at)
 			env := multiSigned(t, tc.payloadType, body, signer{name: tc.signer})
 			payload, kid, err := Accept(env, ks)
 			if tc.want != nil {
@@ -930,7 +932,6 @@ func TestAcceptBindsPayloadTimestamp(t *testing.T) {
 	for _, typ := range []struct{ kind, purpose, member string }{
 		{"bundle", "bundle", "created_at"},
 		{"membership", "bundle", "issued_at"},
-		{"feed", "feed", "published_at"},
 		{"licence", "licence", "issued_at"},
 		{"checkpoint", "audit", "created_at"},
 		{"audit-export", "audit", "created_at"},
@@ -957,7 +958,7 @@ func TestAcceptBindsPayloadTimestamp(t *testing.T) {
 				{"before revoked_at", withTimes(key, "", revokedAt), "2026-05-31T23:59:59.999Z", nil},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					body := timestamped(t, typ.member, tc.at)
+					body := timestamped(t, typ.kind, typ.member, tc.at)
 					env := multiSigned(t, payloadType, body, signer{name: "timestamp"})
 					payload, kid, err := Accept(env, loadSet(t, tc.key))
 					if tc.want != nil {
@@ -971,6 +972,7 @@ func TestAcceptBindsPayloadTimestamp(t *testing.T) {
 			}
 			// Other valid timestamp fields must never substitute for this type's field.
 			doc := map[string]string{
+				"schema":     "secruna." + typ.kind + "/v1",
 				"created_at": artefactAt, "issued_at": artefactAt, "published_at": artefactAt,
 				"generated_at": artefactAt, "completed_at": artefactAt,
 			}
@@ -985,6 +987,26 @@ func TestAcceptBindsPayloadTimestamp(t *testing.T) {
 				t.Fatalf("invalid required timestamp: payload %d bytes, key %q, error %v", len(payload), kid, err)
 			}
 		})
+	}
+}
+
+// TestAcceptRequiresTheSchemaOfThePayloadType: the signed payload names the schema of its payload type
+// (conventions §5.1); a payload of another or no schema is rejected even when its signature and timestamp verify.
+func TestAcceptRequiresTheSchemaOfThePayloadType(t *testing.T) {
+	t.Parallel()
+	ks := loadSet(t, orgEdKey("bundle-1", "bundle"))
+	for _, tc := range []struct{ name, body string }{
+		{"membership schema under the bundle type", `{"created_at":"` + artefactAt + `","schema":"secruna.membership/v1"}`},
+		{"feed schema under the bundle type", `{"created_at":"` + artefactAt + `","schema":"secruna.feed/v1"}`},
+		{"no schema", `{"created_at":"` + artefactAt + `"}`},
+		{"schema not a string", `{"created_at":"` + artefactAt + `","schema":1}`},
+		{"schema null", `{"created_at":"` + artefactAt + `","schema":null}`},
+	} {
+		env := multiSigned(t, bundleType, []byte(tc.body), signer{name: "bundle-1"})
+		payload, kid, err := Accept(env, ks)
+		if !errors.Is(err, ErrPayloadType) || payload != nil || kid != "" || Rejection(err) != "schema_invalid" {
+			t.Errorf("%s: payload %d bytes, key %q, error %v; want no payload and ErrPayloadType", tc.name, len(payload), kid, err)
+		}
 	}
 }
 
@@ -1013,7 +1035,7 @@ func TestAcceptRejectsInvalidTimestamp(t *testing.T) {
 	}
 	// Moving the timestamp into a key's validity interval invalidates the signature.
 	env := multiSigned(t, bundleType, artefact(t), signer{name: "bundle-1"})
-	env.payload = timestamped(t, "created_at", issuedAt)
+	env.payload = timestamped(t, "bundle", "created_at", issuedAt)
 	payload, kid, err := Accept(env, ks)
 	if !errors.Is(err, ErrSignatureMismatch) || payload != nil || kid != "" {
 		t.Fatalf("altered timestamp: payload %d bytes, key %q, error %v", len(payload), kid, err)

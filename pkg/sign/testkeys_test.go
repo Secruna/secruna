@@ -5,7 +5,12 @@ package sign
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -19,12 +24,25 @@ import (
 // tools/go test ./pkg/sign -run TestReleaseBuild and tools/go test -tags testkeys ./pkg/sign -run TestReleaseBuild.
 
 // TestTestKeyMarksAreThePublicSeeds: every mark is the public key of its public seed, and the marks cover the keys
-// of both example key sets.
+// of both example key sets. TestReleaseMarksCoverPublicFixtures checks the full fixture inventory.
 func TestTestKeyMarksAreThePublicSeeds(t *testing.T) {
 	t.Parallel()
 	marked := map[string]bool{}
 	for _, m := range testKeyMarks() {
-		pub, _ := testKey(m.seed).Public().(ed25519.PublicKey)
+		var pub []byte
+		if len(m.public) == ed25519.PublicKeySize {
+			pub, _ = testKey(m.seed).Public().(ed25519.PublicKey)
+		} else {
+			seed := sha256.Sum256([]byte(m.seed))
+			priv, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), seed[:])
+			if err != nil {
+				t.Fatal(err)
+			}
+			pub, err = x509.MarshalPKIXPublicKey(&priv.PublicKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
 		if !bytes.Equal(pub, m.public) {
 			t.Errorf("mark %q: public key %s, want %s", m.seed, b64(m.public), b64(pub))
 		}
@@ -110,4 +128,60 @@ func TestReleaseBuildRefusesTestKeys(t *testing.T) {
 		t.Errorf("rotation to a test key with release %v: key set %v, error %v", release, next, err)
 	}
 	t.Logf("rotation to a test key: error %v", err)
+}
+
+// TestReleaseMarksCoverPublicFixtures: every key of the key sets that the repository publishes (the examples, the
+// conformance vectors, the test fixtures and the test feed-root key set) is marked, matched by its public key
+// whatever its key id; the key set that a release build embeds lists no marked key.
+// One known exception: the licence test key (testKeyMarks says why), which this test lets pass by its public key.
+func TestReleaseMarksCoverPublicFixtures(t *testing.T) {
+	t.Parallel()
+	licencePub, _ := testKey("secruna-licence-TEST-ONLY-key-do-not-trust").Public().(ed25519.PublicKey)
+	unmarkedLicenceKey := b64(licencePub)
+	files := []string{
+		bundleExampleKeySet, auditExampleKeySet,
+		"../../docs/examples/scan/test-keyset.json",
+		"../../docs/examples/evidence/pack-example/manifest.json",
+		"../../docs/examples/guard/device.json",
+		"../../testdata/conformance/sign/keyset.json",
+		"../../testdata/fixtures/audit-export/test-keyset.json",
+		"../../testdata/fixtures/evidence-pack/test-keyset.json",
+		rootFile,
+	}
+	for _, file := range files {
+		data := readFile(t, file)
+		var doc struct {
+			KeySet json.RawMessage `json:"keyset"`
+		}
+		if err := json.Unmarshal(data, &doc); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		if doc.KeySet != nil {
+			data = doc.KeySet
+		}
+		ks, err := ParseKeySet(data)
+		if err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		for _, k := range ks.keys {
+			if b64(k.public) == unmarkedLicenceKey {
+				continue
+			}
+			k.id = "renamed-public-fixture"
+			err := refuseTestKeys(&KeySet{keys: []key{k}}, true)
+			if !errors.Is(err, ErrTestKey) || !strings.Contains(err.Error(), `"renamed-public-fixture"`) {
+				t.Errorf("%s (%s, %s): error %v, want ErrTestKey naming the key", file, k.alg, b64(k.public), err)
+			}
+			if err := refuseTestKeys(&KeySet{keys: []key{k}}, false); err != nil {
+				t.Errorf("%s: in test-key mode: %v", file, err)
+			}
+		}
+	}
+	release, err := ParseKeySet(readFile(t, "keysets/feed-root.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := refuseTestKeys(release, true); err != nil {
+		t.Errorf("the release feed-root key set: %v, want no marked key", err)
+	}
 }

@@ -141,3 +141,63 @@ func FuzzVerifyRotation(f *testing.F) {
 		}
 	})
 }
+
+// Revocation in the pinned set must not be undone by a signer's backdated issued_at.
+func TestRotationRejectsBackdatedRevokedSigner(t *testing.T) {
+	t.Parallel()
+	old := withTimes(orgEdKey("old", "bundle"), "", revokedAt)
+	live := orgEdKey("live", "bundle")
+	pinned := loadSet(t, old, live)
+	for _, at := range []string{issuedAt, revokedAt, artefactAt} {
+		env := rotation(t, at, []keyJSON{live}, signer{name: "old"})
+		next, err := VerifyRotation(pinned, env)
+		if next != nil || !errors.Is(err, ErrKeyRevoked) {
+			t.Errorf("issued_at %s: set %v, error %v", at, next, err)
+		}
+		env = rotation(t, at, []keyJSON{live}, signer{name: "old"}, signer{name: "live"})
+		if next, err := VerifyRotation(pinned, env); next == nil || err != nil {
+			t.Errorf("live cosigner: %v", err)
+		}
+	}
+	// Rotation verification must not mutate the pinned set's historical validity.
+	env := multiSigned(t, bundleType, timestamped(t, "bundle", "created_at", issuedAt), signer{name: "old"})
+	if _, _, err := Accept(env, pinned); err != nil {
+		t.Fatalf("historical bundle: %v", err)
+	}
+}
+
+// A rotation may narrow a pinned key, never widen it: a replayed older key set must not extend not_after, move
+// not_before back, or lift or postpone revoked_at of a pinned key, whatever key id the new set gives it.
+func TestRotationRejectsWideningOfPinnedKeys(t *testing.T) {
+	t.Parallel()
+	key1 := withTimes(orgEdKey("bundle-1", "bundle"), "2026-12-31T23:59:59.999Z", "")
+	revoked := withTimes(orgEdKey("bundle-revoked", "bundle"), "", revokedAt)
+	pinned := loadSet(t, key1, revoked)
+	renamed := revoked
+	renamed.Kid, renamed.RevokedAt = "test-bundle-renamed", ""
+	earlier := key1
+	earlier.NotBefore = "2025-01-01T00:00:00.000Z"
+	for _, tc := range []struct {
+		name string
+		keys []keyJSON
+	}{
+		{"not_after extended", []keyJSON{orgEdKey("bundle-1", "bundle"), revoked}},
+		{"not_before moved back", []keyJSON{earlier, revoked}},
+		{"revocation lifted", []keyJSON{key1, orgEdKey("bundle-revoked", "bundle")}},
+		{"revocation postponed", []keyJSON{key1, withTimes(revoked, "", "2026-07-01T00:00:00.000Z")}},
+		{"revoked key under another key id", []keyJSON{key1, renamed}},
+	} {
+		next, err := VerifyRotation(pinned, rotation(t, artefactAt, tc.keys, signer{name: "bundle-1"}))
+		if next != nil || !errors.Is(err, ErrRotationWidens) || Rejection(err) != "signature_invalid" {
+			t.Errorf("%s: key set %v, error %v; want ErrRotationWidens", tc.name, next, err)
+		}
+	}
+	narrowed := []keyJSON{
+		withTimes(key1, "2026-12-30T23:59:59.999Z", ""),
+		withTimes(revoked, "", "2026-05-01T00:00:00.000Z"),
+		orgEdKey("bundle-2", "bundle"),
+	}
+	if next, err := VerifyRotation(pinned, rotation(t, artefactAt, narrowed, signer{name: "bundle-1"})); next == nil || err != nil {
+		t.Errorf("narrowed and extended by a new key: %v, want accepted", err)
+	}
+}
