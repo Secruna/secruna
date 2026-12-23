@@ -276,7 +276,7 @@ jobs:
 	cases := []struct{ name, workflow, reason string }{
 		{"uses is an expression", head + `      - uses: ${{ vars.CHECKOUT }}
       - uses: anthropics/claude-code-action@v1
-`, "input_unparsed"},
+`, "rule_skipped"},
 		{"checkout path is an expression", head + `      - uses: actions/checkout@v4
         with:
           ref: ${{ github.head_ref }}

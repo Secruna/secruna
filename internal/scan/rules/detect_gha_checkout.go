@@ -51,7 +51,7 @@ type GHAUntrustedCheckout struct{}
 func (GHAUntrustedCheckout) Name() string { return "gha_untrusted_checkout" }
 
 // Version is the detector version.
-func (GHAUntrustedCheckout) Version() int { return 1 }
+func (GHAUntrustedCheckout) Version() int { return 2 }
 
 // Kinds lists the node kinds the detector reads.
 func (GHAUntrustedCheckout) Kinds() []string { return []string{"step"} }
@@ -281,7 +281,12 @@ func (p checkoutParams) agentStep(root model.Value) (agent bool, reason string) 
 func checkoutOf(root model.Value, p checkoutParams) (checkoutStep, string) {
 	uses, _ := root.Get("uses")
 	if uses.IsUnknown() {
-		return checkoutStep{}, unjudged(uses)
+		// The file parsed, since the step was modelled: the action is an
+		// expression or not text, which is not a parse failure.
+		if why := unjudged(uses); why != reasonUnparsed {
+			return checkoutStep{}, why
+		}
+		return checkoutStep{}, reasonUnsupported
 	}
 	if uses.Kind() == model.KindMap {
 		owner, repo := stringAt(uses, "owner"), stringAt(uses, "repo")
