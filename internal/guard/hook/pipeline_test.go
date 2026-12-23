@@ -106,6 +106,70 @@ func pipelineRecords(t *testing.T, home string) []map[string]any {
 	return records
 }
 
+// corpusRun is what one delivery of a corpus payload to the built binary left behind.
+type corpusRun struct {
+	Stdout, Stderr string
+	Code           int
+	Records        []map[string]any
+	Elapsed        time.Duration
+}
+
+// watchdogOnly reports whether the only fault of the run is the hook's own deadline. Every
+// failure kind has the same fail-closed answer, so the wall time tells the watchdog apart.
+func (r corpusRun) watchdogOnly() bool {
+	return r.Stdout == "" && r.Stderr == deadlineMessage() && r.Code == exitFailClosed && len(r.Records) <= 1 && r.Elapsed >= LocalDeadline
+}
+
+// runCorpus delivers a payload, and once more when the only fault is the hook's deadline: on a
+// loaded machine the 2 MiB payload, which takes a fraction of the 2,000 ms on an idle one, can
+// miss it and then fails closed by design. The deadline is unchanged and the second run counts.
+func runCorpus(deliver func() corpusRun) corpusRun {
+	r := deliver()
+	if r.watchdogOnly() {
+		r = deliver()
+	}
+	return r
+}
+
+func TestCorpusRunRepeatsOnlyTheWatchdog(t *testing.T) {
+	t.Parallel()
+
+	late := corpusRun{Stderr: deadlineMessage(), Code: exitFailClosed, Elapsed: LocalDeadline}
+	with := func(change func(*corpusRun)) corpusRun {
+		r := late
+		change(&r)
+		return r
+	}
+	good := corpusRun{Stdout: "{}", Records: make([]map[string]any, 1)}
+	for name, c := range map[string]struct {
+		runs []corpusRun
+		want int // deliveries; the last one is the result
+	}{
+		"answered":                 {[]corpusRun{good, late}, 1},
+		"answered late":            {[]corpusRun{with(func(r *corpusRun) { *r = good; r.Elapsed = LocalDeadline }), late}, 1},
+		"deadline, then answered":  {[]corpusRun{late, good, late}, 2},
+		"deadline twice":           {[]corpusRun{late, late, good}, 2},
+		"failed closed in time":    {[]corpusRun{with(func(r *corpusRun) { r.Elapsed = LocalDeadline - 1 }), good}, 1},
+		"another message":          {[]corpusRun{with(func(r *corpusRun) { r.Stderr += "x" }), good}, 1},
+		"another exit code":        {[]corpusRun{with(func(r *corpusRun) { r.Code = 1 }), good}, 1},
+		"partial output":           {[]corpusRun{with(func(r *corpusRun) { r.Stdout = "{" }), good}, 1},
+		"two records for one call": {[]corpusRun{with(func(r *corpusRun) { r.Records = make([]map[string]any, 2) }), good}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			n := 0
+			got := runCorpus(func() corpusRun { n++; return c.runs[n-1] })
+			if n != c.want {
+				t.Errorf("deliveries = %d, want %d", n, c.want)
+			}
+			if diff := cmp.Diff(c.runs[c.want-1], got); diff != "" {
+				t.Errorf("result (-want +got): %s", diff)
+			}
+		})
+	}
+}
+
 func TestPipelineCorpus(t *testing.T) {
 	bin := pipelineBinary(t, "")
 	files, err := filepath.Glob("../../../testdata/fixtures/hook-payloads/claude-code/PreToolUse/*.json")
@@ -118,10 +182,15 @@ func TestPipelineCorpus(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			home := pipelineHome(t)
 			raw = nativePipelinePayload(t, raw)
-			stdout, stderr, code := invokePipeline(t, bin, home, "PreToolUse", raw)
-			recs := pipelineRecords(t, home)
+			run := runCorpus(func() corpusRun {
+				home, start := pipelineHome(t), time.Now()
+				stdout, stderr, code := invokePipeline(t, bin, home, "PreToolUse", raw)
+				elapsed := time.Since(start)
+				t.Logf("exit=%d after %v", code, elapsed)
+				return corpusRun{stdout, stderr, code, pipelineRecords(t, home), elapsed}
+			})
+			stdout, stderr, code, recs := run.Stdout, run.Stderr, run.Code, run.Records
 			if len(recs) != 1 || recs[0]["type"] != "guard.decision" {
 				t.Fatalf("records=%d; exit=%d stderr=%s", len(recs), code, stderr)
 			}
@@ -640,16 +709,25 @@ func TestPipelineTamperPathForm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin, home := pipelineBinary(t, ""), pipelineHome(t)
+	home := pipelineHome(t)
 	const missing = ".secruna-test-absent/settings.json"
 	manifest := map[string]any{"installs": []any{map[string]any{"client": "claude-code", "files": []any{map[string]any{"path": filepath.Join(account.HomeDir, missing)}}}}}
 	if err := writeState(t.Context(), filepath.Join(home, "state", "applied.json"), manifest); err != nil {
 		t.Fatal(err)
 	}
 	raw := []byte(`{"session_id":"acme","hook_event_name":"ConfigChange","source":"user_settings"}`)
-	if _, stderr, code := invokePipeline(t, bin, home, "ConfigChange", raw); code != 0 {
-		t.Fatalf("exit %d: %s", code, stderr)
+	in := pipelineInputs{
+		env: func(string) string { return "" }, version: "0.0.0-test",
+		now:   func() time.Time { return time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC) },
+		newID: func() string { return "evt_00000000000000000000000001" },
 	}
+	out := runPipeline(t.Context(), Invocation{Client: "claude-code", Event: "ConfigChange", Home: home}, bytes.NewReader(raw), in)
+	if out.code != 0 || out.after == nil {
+		t.Fatalf("answer: %+v", out)
+	}
+	// The hook process cuts this work off 6 ms after its answer and leaves it to a later hook,
+	// which happens on a loaded machine. Here it runs to its end.
+	out.after()
 	got := map[string]string{}
 	for _, r := range recordsOfType(pipelineRecords(t, home), "guard.tamper.detected") {
 		tamper, _ := r["tamper"].(map[string]any)
