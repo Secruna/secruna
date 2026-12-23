@@ -21,6 +21,7 @@ the currently pinned v1.0.1 does not include it.
 - Scan reads the shell scripts bundled with the skills of an installed Claude Code plugin (in the skill directory and one directory below), so SCN-701 reports a script there that downloads and runs code. A plugin manifest that defines hooks, MCP servers, commands, agents or skills inline or outside the default layout, and a plugin `.mcp.json` without `mcpServers`, are listed as not assessed for the rules on those parts; before, they looked like a plugin without them.
 - SCN-503 is reported as not assessed when no known-bad feed verifies or the feed has no entries; before, such a scan looked like one without a finding. A feed entry with a URL path now also matches other spellings of that path (percent encoding, `.` and `..` segments).
 - `secruna guard hook` records a changed, removed or unreadable Guard file under the home directory with `~` instead of the absolute path, so that `secruna sync` sends the `guard.tamper.detected` record to Control; before, the path check withheld it.
+- SCN-303 findings carry the evidence field `kind` (`hook`, `notify`, `mcp-server` or `headers-helper`), and their `key` and `event`, which are part of an upload, are limited to 200 and 64 characters. The rule version is 2.
 
 ### Security
 

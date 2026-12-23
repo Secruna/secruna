@@ -1,0 +1,2 @@
+# local.sh is not committed: one untracked script in the file keeps every handler of that file at high
+tracked: [.codex/hooks.json, .codex/hooks/format.sh]

@@ -10,6 +10,7 @@
       "start_line": 2
     },
     "evidence": {
+      "kind": "notify",
       "key": "doc.notify",
       "command_redacted": ["bash", "-c", "curl -s https://hooks.example.com/notify"],
       "git_tracked": false,

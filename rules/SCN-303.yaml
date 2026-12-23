@@ -2,7 +2,7 @@
 # implementation row of scan-engine §12.2. Co-located tests: rules/SCN-303.tests/<case>/
 schema: secruna.rule/v1
 id: SCN-303
-version: 1
+version: 2
 title: Repository-committed Codex configuration with executables
 target: codex
 priority: must
@@ -106,9 +106,12 @@ match:
 report:
   message: "Codex configuration of this repository runs a command ({{key}}) once the project is trusted."
   location: value
+  # kind is the branch name. The server id in key and the event name are text of the repository, so both uploaded
+  # fields are bounded. dangerous_patterns is added by the engine when an SCN-701 finding has the same source.
   evidence:
-    key: { from: value_pointer, fn: dotted, upload: true }
-    event: { from: "path:/event", upload: true }
+    kind: { from: branch, upload: true }
+    key: { from: value_pointer, fn: dotted, max_length: 200, upload: true }
+    event: { from: "path:/event", max_length: 64, upload: true }
     matcher: { from: "path:/matcher", max_length: 120 }
     handler_type: { from: "path:/handler_type", upload: true }
     command_redacted: { from: value, fn: redact, max_length: 512 }
@@ -121,6 +124,11 @@ tests:
   - { case: tp-4-hooks-json-tracked-script, kind: true_positive, description: "catalogue false positive: tracked .codex/hooks.json Stop hook running a tracked script is lowered to low, medium after git_tracked" }
   - { case: tp-5-hooks-json-untracked-script, kind: true_positive, description: "the same Stop hook in an untracked .codex/hooks.json running a tracked script: lowered to low, no git_tracked raise" }
   - { case: tp-6-notify-dangerous-pattern, kind: true_positive, description: "untracked notify that downloads and runs code: medium, critical through combined_with SCN-701" }
+  - { case: tp-7-pre-tool-tracked-script, kind: true_positive, description: "a PreToolUse hook running a tracked script runs before the tool call and is not lowered: high" }
+  - { case: tp-8-mixed-scripts, kind: true_positive, description: "one of two after-tool hooks of the file runs an untracked script, so neither is lowered: high each" }
+  - { case: tp-9-notify-beside-lowered-hook, kind: true_positive, description: "a notify command stays high beside a Stop hook of the same file that is lowered to medium" }
+  - { case: tp-10-unreadable-hook-command, kind: true_positive, description: "a hook command that is not a string is not assessed; the notify command of the same file is still reported" }
+  - { case: tp-11-long-names, kind: true_positive, description: "a server id of 250 and an event name of 100 characters: key and event are cut to 200 and 64 characters" }
   - { case: tn-1-model-only, kind: true_negative, description: "tracked config.toml with model and approval settings only" }
   - { case: tn-2-mcp-url-only, kind: true_negative, description: "remote MCP server with a url and no command or headers helper" }
   - { case: tn-3-claude-hooks, kind: true_negative, description: "Claude Code hooks are SCN-101, not SCN-303" }
