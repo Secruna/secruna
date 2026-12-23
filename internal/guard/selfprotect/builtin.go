@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/secruna/secruna/internal/config"
 	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/classify"
 	"github.com/secruna/secruna/pkg/policy"
@@ -353,12 +354,16 @@ func markConfig(s *policy.Subject, i int) {
 	s.Args[i] = append(slices.Clip(s.Args[i]), "secruna")
 }
 
-// isConfigChange recognises the product binary and explicit package-runner targets.
+// isConfigChange recognises the product binary, explicit package-runner targets and, for any other
+// program without a read-only exemption, a change that names a registry key (a renamed binary).
 // A different subcommand ends the scan, so arguments of scan or config get do not match.
 func isConfigChange(g segment) bool {
 	name := strings.TrimSuffix(strings.ToLower(g.program), ".exe")
 	if name == "secruna" || inChannelPackage(g) {
 		return configChangeArgs(g.args)
+	}
+	if _, exempt := readOnly(g); !exempt && changesRegistryKey(g.args) {
+		return true
 	}
 	switch name {
 	case "npx", "bunx", "npm", "pnpm", "yarn", "bun":
@@ -377,10 +382,19 @@ func isConfigChange(g segment) bool {
 			if word == "secruna" || strings.HasPrefix(word, "secruna@") || word == "@secruna/cli" || strings.HasPrefix(word, "@secruna/cli@") {
 				return configChangeArgs(g.args[i+1:])
 			}
-			return false
+			return changesRegistryKey(g.args[i+1:])
 		}
 	}
 	return false
+}
+
+// changesRegistryKey reports whether args run config set|unset on a key of the closed registry.
+// The key keeps config set of other programs (git, npm) out.
+func changesRegistryKey(args []string) bool {
+	return configChangeArgs(args) && slices.ContainsFunc(args, func(w string) bool {
+		_, ok := config.Lookup(w)
+		return ok
+	})
 }
 
 // configChangeArgs allows an unknown option to consume one value before the subcommand.
