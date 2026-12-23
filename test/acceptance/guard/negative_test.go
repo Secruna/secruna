@@ -8,7 +8,11 @@ package guard
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/secruna/secruna/test/acceptance/guard/guardtest"
 )
 
 // TestNegativeControl runs the checks of TestAcceptance on deliberately broken input and
@@ -74,17 +78,36 @@ func TestNegativeControl(t *testing.T) {
 		}
 	})
 
+	t.Run("dead-hook with a hook that answers before it reads its input", func(t *testing.T) {
+		h := newHome(t, c, "enforce")
+		early := filepath.Join(h.dir, "early")
+		guardtest.WriteFiles(t, map[string][]byte{early: []byte("#!/bin/sh\necho '{\"permission\":\"allow\"}'\nexec cat >/dev/null\n")})
+		if err := os.Chmod(early, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if p := deadHook(t, early, h); !slices.ContainsFunc(p, func(s string) bool { return strings.HasPrefix(s, "killed hook: ") }) {
+			t.Error("the dead-hook check passed although the killed hook had answered allow")
+		}
+	})
+
+	t.Run("dead-hook registration with an observe home", func(t *testing.T) {
+		want := []string{`the PreToolUse registration has onFailure "", want block`}
+		if p := registration(t, bin, newHome(t, c, "observe")); !slices.Equal(p, want) {
+			t.Errorf("registration in observe mode, which does not ask the client to block: problems %q, want %q", p, want)
+		}
+	})
+
 	t.Run("criterion-7 with the token planted under SECRUNA_HOME", func(t *testing.T) {
 		h := newHome(t, c, "enforce")
-		writeFiles(t, map[string][]byte{filepath.Join(h.home, "state", "planted.json"): []byte(`{"v":"` + marker(t) + `"}`)})
+		guardtest.WriteFiles(t, map[string][]byte{filepath.Join(h.home, "state", "planted.json"): []byte(`{"v":"` + guardtest.Marker(t, markerSeed) + `"}`)})
 		if p := criterion7(t, bin, h); len(p) == 0 {
 			t.Error("criterion 7 passed although a file under SECRUNA_HOME holds the token")
 		}
 	})
 
 	t.Run("criterion-7 leak check finds an eight-character fragment in an output", func(t *testing.T) {
-		m := marker(t)
-		if found := leaks(t, m, t.TempDir(), map[string]string{"out": "x" + m[6:14] + "x"}); len(found) != 1 {
+		m := guardtest.Marker(t, markerSeed)
+		if found := guardtest.Leaks(t, m, t.TempDir(), map[string]string{"out": "x" + m[6:14] + "x"}); len(found) != 1 {
 			t.Errorf("leaks found %v, want the one output", found)
 		}
 	})
