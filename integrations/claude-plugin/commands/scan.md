@@ -14,11 +14,11 @@ Scan the current project with the local Secruna CLI and present the result.
    Do not run any other command. Do not add flags, pipes or redirections.
 
 2. If the shell reports that `secruna` is not found on `PATH`, do not try to install it yourself. Tell the user
-   that Secruna is not installed and that they can install it with one of:
+   that Secruna is not installed and that they can install it with one of these, spelled exactly like this:
 
-   - Homebrew: `brew install --cask secruna/tap/secruna`
-   - npm: `npm install -g @secruna/cli`
-   - a release archive from https://github.com/secruna/secruna/releases, with its checksum verified
+   - a release archive from https://github.com/secruna/secruna/releases, verified as its README describes
+   - Homebrew (macOS): `brew install --cask secruna/tap/secruna`
+   - npm: `npm install -g --ignore-scripts @secruna/cli`
 
    Then stop.
 
