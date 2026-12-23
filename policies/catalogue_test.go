@@ -148,6 +148,18 @@ func readSums(t *testing.T) map[string]string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sums, err := parseSums(data)
+	if err != nil {
+		t.Fatalf("%s: %v", catalogueSums, err)
+	}
+	return sums
+}
+
+// parseSums parses the lines of catalogue.sum. A malformed line, a version that is not a
+// number of at least 1, a hash that is not 64 hex digits, or a second line for a recorded
+// (id, version) is an error: appending a new hash for a recorded version would otherwise
+// replace it silently.
+func parseSums(data []byte) (map[string]string, error) {
 	sums := map[string]string{}
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	for sc.Scan() {
@@ -156,11 +168,107 @@ func readSums(t *testing.T) map[string]string {
 			continue
 		}
 		if len(f) != 3 {
-			t.Fatalf("%s: malformed line %q", catalogueSums, sc.Text())
+			return nil, errors.New("malformed line")
 		}
-		sums[f[0]+" "+f[1]] = f[2]
+		key := f[0] + " " + f[1]
+		if v, err := strconv.Atoi(f[1]); err != nil || v < 1 || !validID(f[0]) {
+			return nil, errors.New("invalid id or version")
+		}
+		if b, err := hex.DecodeString(f[2]); err != nil || len(b) != sha256.Size {
+			return nil, fmt.Errorf("%s: hash is not a SHA-256", key)
+		}
+		if _, dup := sums[key]; dup {
+			return nil, fmt.Errorf("%s: recorded twice; a recorded line is never changed", key)
+		}
+		sums[key] = f[2]
 	}
-	return sums
+	return sums, sc.Err()
+}
+
+// TestParseSumsRefuses: catalogue.sum lines that would hide a rewritten version are refused.
+func TestParseSumsRefuses(t *testing.T) {
+	h1, h2 := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	if _, err := parseSums([]byte("# c\nbaseline 1 " + h1 + "\nbaseline 2 " + h2 + "\n")); err != nil {
+		t.Fatalf("valid sums: %v", err)
+	}
+	for name, data := range map[string]string{
+		"duplicate (id, version)": "baseline 1 " + h1 + "\nbaseline 1 " + h2 + "\n",
+		"two fields":              "baseline 1\n",
+		"version 0":               "baseline 0 " + h1 + "\n",
+		"version not a number":    "baseline one " + h1 + "\n",
+		"bad id":                  "Baseline 1 " + h1 + "\n",
+		"short hash":              "baseline 1 abc\n",
+		"hash not hex":            "baseline 1 " + strings.Repeat("z", 64) + "\n",
+	} {
+		if _, err := parseSums([]byte(data)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// TestCatalogueRecordsEveryVersion: every version from 1 to the manifest's version of a policy
+// has a recorded line, and no line records a version above it or a policy the manifest does
+// not list, so no version is skipped and the history of a policy stays complete.
+func TestCatalogueRecordsEveryVersion(t *testing.T) {
+	cat, err := ReadCatalogue()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sums := readSums(t)
+	current := map[string]int{}
+	for _, p := range cat.Policies {
+		current[p.ID] = p.Version
+		for v := 1; v <= p.Version; v++ {
+			if _, ok := sums[p.ID+" "+strconv.Itoa(v)]; !ok {
+				t.Errorf("%s: version %d is not recorded", p.ID, v)
+			}
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(sums)) {
+		id, v, _ := strings.Cut(key, " ")
+		if n, _ := strconv.Atoi(v); n > current[id] {
+			t.Errorf("%s: recorded above the manifest's version %d", key, current[id])
+		}
+	}
+}
+
+// TestParseCatalogueRefuses: every check of the manifest refuses its input (S2, S3), and no
+// error repeats the input.
+func TestParseCatalogueRefuses(t *testing.T) {
+	const head = "schema: secruna.catalogue/v1\npolicies:\n"
+	entry := func(id, name, desc, kind, version, file string) string {
+		return "  - {id: " + id + ", name: " + name + ", description: " + desc + ", kind: " + kind +
+			", version: " + version + ", file: " + file + "}\n"
+	}
+	valid := entry("baseline", "B", "D", "foundation", "1", "baseline.yaml")
+	if _, err := parseCatalogue([]byte(head + valid)); err != nil {
+		t.Fatalf("valid manifest: %v", err)
+	}
+	for name, data := range map[string]string{
+		"too large":            head + valid + "# " + strings.Repeat("x", maxCatalogue) + "\n",
+		"not YAML":             "schema: [",
+		"unknown key":          head + valid + "extra: 1\n",
+		"unknown entry key":    head + "  - {id: baseline, name: B, description: D, kind: foundation, version: 1, file: baseline.yaml, x: 1}\n",
+		"wrong schema":         "schema: secruna.catalogue/v2\npolicies:\n" + valid,
+		"no policies":          "schema: secruna.catalogue/v1\npolicies: []\n",
+		"bad id":               head + entry("Baseline", "B", "D", "foundation", "1", "Baseline.yaml"),
+		"duplicate id":         head + valid + valid,
+		"empty name":           head + entry("baseline", `""`, "D", "foundation", "1", "baseline.yaml"),
+		"name too long":        head + entry("baseline", strings.Repeat("n", 61), "D", "foundation", "1", "baseline.yaml"),
+		"two-line name":        head + entry("baseline", `"a\nb"`, "D", "foundation", "1", "baseline.yaml"),
+		"description too long": head + entry("baseline", "B", strings.Repeat("d", 401), "foundation", "1", "baseline.yaml"),
+		"unknown kind":         head + entry("baseline", "B", "D", "template", "1", "baseline.yaml"),
+		"version 0":            head + entry("baseline", "B", "D", "foundation", "0", "baseline.yaml"),
+		"wrong file":           head + entry("baseline", "B", "D", "foundation", "1", "strict.yaml"),
+		"file not embedded":    head + entry("missing", "B", "D", "add-on", "1", "missing.yaml"),
+	} {
+		c, err := parseCatalogue([]byte(data))
+		if err == nil {
+			t.Errorf("%s: accepted as %+v", name, c)
+		} else if strings.Contains(err.Error(), "xxxxxxxx") || strings.Contains(err.Error(), "nnnnnnnn") {
+			t.Errorf("%s: the error repeats the input: %v", name, err)
+		}
+	}
 }
 
 // versionErrors compares the SHA-256 of every catalogue file with the hash recorded for its
@@ -359,7 +467,8 @@ func TestCatalogueDecisionsUnchanged(t *testing.T) {
 
 // TestProtectedBranches: the add-on asks for a push to main or a release branch, also a
 // force-push and a refspec, and stays silent (the default decides) for a feature branch, alone
-// and on top of the baseline foundation.
+// and on top of the baseline foundation. The push forms that the rule does not match (README.md)
+// reach the default, which still asks.
 func TestProtectedBranches(t *testing.T) {
 	builtin := loadBuiltin(t)
 	doc, _ := parseEmbedded(t, "protected-branches.yaml")
@@ -373,6 +482,14 @@ func TestProtectedBranches(t *testing.T) {
 		{"git push origin HEAD:main", rule},
 		{"git push origin release/1.2", rule},
 		{"git push origin feature/x", "default/shell.publish"},
+		{"git push origin domain", "default/shell.publish"},
+		{"git push origin HEAD:refs/heads/feature/main-fix", "default/shell.publish"},
+		{"git push", "default/shell.publish"},
+		{"git push origin +main", "default/shell.publish"},
+		{"git push origin refs/heads/main", "default/shell.publish"},
+		{"git push origin HEAD:refs/heads/main", "default/shell.publish"},
+		{"git push --all origin", "default/shell.publish"},
+		{"git push --mirror origin", "default/shell.publish"},
 		{"git push --force origin feature/x", "default/shell.publish"},
 		{"git status", "default/shell.read"},
 	}
