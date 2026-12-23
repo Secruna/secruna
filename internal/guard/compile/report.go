@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -50,11 +51,12 @@ type ReportHost struct {
 	StateHome string `json:"state_home,omitempty"`
 }
 
-// ReportTarget is one client surface the policy was compiled for.
+// ReportTarget is one client surface the policy was compiled for. An unknown
+// version is omitted.
 type ReportTarget struct {
 	Client     string   `json:"client"`
 	Surface    string   `json:"surface"`
-	Version    string   `json:"version"`
+	Version    string   `json:"version,omitempty"`
 	Scope      string   `json:"scope"`
 	FailClosed bool     `json:"fail_closed"`
 	Files      []string `json:"files"`
@@ -158,6 +160,8 @@ const (
 	askCursorRead  = "beforeReadFile has no ask: " + grant
 	askCodex       = "no native prompt on this client and event; " + grant
 	noteClassifier = "every operand is resolved by the classifier; no native equivalent (the write denies of builtin/guard-files-write cover direct writes only)"
+	noteShellOnly  = "needs shell classification and path scopes; no native equivalent"
+	noteHookOnly   = "no native setting is written for this rule; the hook alone enforces it"
 	noteStale      = "active only on an enrolled device whose membership sets policy.max_age_hours; not active here"
 )
 
@@ -229,7 +233,7 @@ func BuildReport(in ReportInput) (*Report, error) {
 		r.Policy.Layers = append(r.Policy.Layers, string(l.Layer))
 	}
 	// Targets, native files and the native entries per built-in rule.
-	files, counts := map[string]string{}, map[string]map[string]int{}
+	files, pointers, counts := map[string]string{}, map[string]string{}, map[string]map[string]int{}
 	var targets []string
 	failOpen := []string{}
 	addTarget := func(key, client, surface, version string, paths ...string) {
@@ -243,14 +247,14 @@ func BuildReport(in ReportInput) (*Report, error) {
 	}
 	if p := in.Claude; p != nil {
 		addTarget(TargetClaudeCode, "claude-code", "any", in.Versions.ClaudeCode, p.Path)
-		files[TargetClaudeCode], counts[TargetClaudeCode] = p.Path, denyCounts(p.Elements, userDeny(in, TargetClaudeCode))
+		files[TargetClaudeCode], pointers[TargetClaudeCode], counts[TargetClaudeCode] = p.Path, denyPointer, denyCounts(p.Elements, userDeny(in, TargetClaudeCode))
 	}
 	if p := in.Cursor; p != nil {
 		addTarget(TargetCursorIDE, "cursor", "ide", in.Versions.CursorIDE, p.Hooks.Path)
 		cli := []string{p.Hooks.Path}
 		if p.CLI != nil {
 			cli = append(cli, p.CLI.Path)
-			files[TargetCursorCLI], counts[TargetCursorCLI] = p.CLI.Path, denyCounts(p.CLI.Elements, userDeny(in, TargetCursorCLI))
+			files[TargetCursorCLI], pointers[TargetCursorCLI], counts[TargetCursorCLI] = p.CLI.Path, denyPointer, denyCounts(p.CLI.Elements, userDeny(in, TargetCursorCLI))
 		}
 		addTarget(TargetCursorCLI, "cursor", "cli", in.Versions.CursorCLI, cli...)
 	}
@@ -258,8 +262,8 @@ func BuildReport(in ReportInput) (*Report, error) {
 		var paths []string
 		for _, f := range p.Files {
 			paths = append(paths, f.Path)
-			if f.Strategy == "owned_file" && bytes.Contains(f.Data, []byte("prefix_rule(")) {
-				files[TargetCodex], counts[TargetCodex] = f.Path, codexCounts(f.Data, c)
+			if rules, pointer := codexRulesText(f); pointer != "" {
+				files[TargetCodex], pointers[TargetCodex], counts[TargetCodex] = f.Path, pointer, codexCounts(rules, c)
 			}
 		}
 		addTarget(TargetCodex, "codex", "any", in.Versions.Codex, paths...)
@@ -272,7 +276,7 @@ func BuildReport(in ReportInput) (*Report, error) {
 		for _, t := range targets {
 			e := &Enforcement{Enforcement: "hook", Notes: append([]string(nil), b.notes[t]...)}
 			if n := counts[t][b.id]; n > 0 && b.mapping[t] != "" {
-				e.Enforcement, e.Native = "hook+native", []NativeSetting{{files[t], denyPointer(t), b.mapping[t], n}}
+				e.Enforcement, e.Native = "hook+native", []NativeSetting{{files[t], pointers[t], b.mapping[t], n}}
 			}
 			*row.PerClient.at(t) = e
 		}
@@ -284,17 +288,14 @@ func BuildReport(in ReportInput) (*Report, error) {
 				continue
 			}
 			var w policy.When
-			_ = json.Unmarshal(cr.When, &w) // a validated compiled rule; an unreadable matcher reports as shell
-			kind := "shell"
-			if len(w.Kind) == 1 {
-				kind = w.Kind[0]
-			}
+			_ = json.Unmarshal(cr.When, &w) // a validated compiled rule; an unreadable matcher reports as every kind
+			kinds := ruleKinds(w)
 			row := ReportRule{RuleID: cr.ID, Layer: string(l.Layer), Source: "rule", Decision: string(cr.Then.Decision)}
 			for _, t := range targets {
 				e := &Enforcement{Enforcement: "hook"}
 				switch {
 				case cr.Then.Decision == policy.DecisionAsk:
-					e = askEnforcement(t, kind)
+					e = askEnforcement(t, kinds...)
 				case counts[t][cr.ID] > 0:
 					mapping := "protected-path-deny"
 					if t == TargetCodex {
@@ -302,9 +303,9 @@ func BuildReport(in ReportInput) (*Report, error) {
 					} else if len(w.PathIn) == 0 {
 						mapping = "shell-prefix-deny"
 					}
-					e.Enforcement, e.Native = "hook+native", []NativeSetting{{files[t], denyPointer(t), mapping, counts[t][cr.ID]}}
-				case cr.Then.Decision == policy.DecisionBlocked && kind == "shell":
-					e.Notes = []string{"needs shell classification and path scopes; no native equivalent"}
+					e.Enforcement, e.Native = "hook+native", []NativeSetting{{files[t], pointers[t], mapping, counts[t][cr.ID]}}
+				case cr.Then.Decision == policy.DecisionBlocked:
+					e = blockedEnforcement(t, kinds)
 				}
 				*row.PerClient.at(t) = e
 			}
@@ -320,8 +321,9 @@ func BuildReport(in ReportInput) (*Report, error) {
 		kind, _, _ := strings.Cut(key, ".")
 		row := ReportRule{RuleID: "default/" + key, Layer: string(c.TopLayer), Source: "default", Decision: string(d)}
 		for _, t := range targets {
-			e := &Enforcement{Enforcement: "hook"}
-			if d != policy.DecisionBlocked {
+			e := codexGap(t, kind)
+			switch {
+			case d != policy.DecisionBlocked:
 				e = askEnforcement(t, kind)
 				if t == TargetCodex && key == "shell.publish" {
 					e.Notes = append(e.Notes, "Guard does not generate exec-policy prompt rules (policy-language.md B.6 N25)")
@@ -329,6 +331,8 @@ func BuildReport(in ReportInput) (*Report, error) {
 				if t == TargetCodex && key == "mcp.unlisted" {
 					e.Notes = append(e.Notes, "no native allowlist: mcp.unlisted is ask, not blocked")
 				}
+			case e == nil:
+				e = &Enforcement{Enforcement: "hook"}
 			}
 			*row.PerClient.at(t) = e
 		}
@@ -408,15 +412,35 @@ func hasGap(gaps []string, code string) bool {
 	return false
 }
 
-// askEnforcement is the B.7 degradation of ask for a target and action kind.
-func askEnforcement(target, kind string) *Enforcement {
-	note := map[string]string{TargetClaudeCode: askClaude, TargetCodex: askCodex}[target]
-	if target == TargetCursorIDE || target == TargetCursorCLI {
-		note = map[string]string{"shell": askCursorShell, "mcp": askCursorMCP, "mcp_call": askCursorMCP, "file_read": askCursorRead}[kind]
-		if note == "" {
-			note = askCursorOther
-		}
+// ruleKinds returns the action kinds the matcher w can match: the kinds it lists,
+// or every kind, less those that its other matchers exclude.
+func ruleKinds(w policy.When) []string {
+	kinds := []string(w.Kind)
+	if len(kinds) == 0 {
+		kinds = []string{"shell", "file_read", "file_write", "mcp_call", "net_fetch", "subagent", "other"}
 	}
+	shell := len(w.Class)+len(w.Tags)+len(w.TagsAny)+len(w.TagsNone)+len(w.Program)+len(w.Subcommand)+
+		len(w.ArgsMatch)+len(w.ArgsMatchNone)+len(w.CommandExact) > 0 || w.CommandRegex != ""
+	path := len(w.PathIn)+len(w.PathAnyIn)+len(w.PathNotIn)+len(w.PathGlob) > 0 || w.PathOp != "" || w.FileExists != nil
+	host := len(w.HostIn)+len(w.HostAnyIn)+len(w.HostNotIn)+len(w.Scheme) > 0 || !reflect.ValueOf(w.Port).IsZero()
+	var out []string
+	for _, k := range kinds {
+		if shell && k != "shell" || w.MCP != nil && k != "mcp_call" ||
+			path && k != "shell" && k != "file_read" && k != "file_write" ||
+			host && k != "shell" && k != "net_fetch" && k != "mcp_call" {
+			continue
+		}
+		out = append(out, k)
+	}
+	if len(out) == 0 {
+		return kinds
+	}
+	return out
+}
+
+// codexGap is the enforcement of an action kind for which Codex sends no hook
+// event; nil for every other target and kind.
+func codexGap(target, kind string) *Enforcement {
 	if target == TargetCodex {
 		switch kind {
 		case "file_read":
@@ -425,7 +449,63 @@ func askEnforcement(target, kind string) *Enforcement {
 			return &Enforcement{Enforcement: "not enforceable", Notes: []string{"hosted web search is not covered by Codex hooks (codex.md, events and matcher support)"}}
 		}
 	}
-	return &Enforcement{Enforcement: "hook", Notes: []string{note}}
+	return nil
+}
+
+// blockedEnforcement is a blocked rule without a native entry for a target and
+// the action kinds of the rule: not enforceable only when no kind reaches the hook.
+func blockedEnforcement(target string, kinds []string) *Enforcement {
+	if len(kinds) == 1 && kinds[0] == "shell" {
+		return &Enforcement{Enforcement: "hook", Notes: []string{noteShellOnly}}
+	}
+	out := &Enforcement{Enforcement: "not enforceable"}
+	for _, kind := range kinds {
+		if gap := codexGap(target, kind); gap != nil {
+			out.Notes = append(out.Notes, gap.Notes...)
+			continue
+		}
+		out.Enforcement = "hook"
+	}
+	if out.Enforcement == "hook" {
+		out.Notes = append(out.Notes, noteHookOnly)
+	}
+	return out
+}
+
+// askEnforcement is the B.7 degradation of ask for a target and the action
+// kinds of a rule, each note once: not enforceable only when no kind reaches the hook.
+func askEnforcement(target string, kinds ...string) *Enforcement {
+	out := &Enforcement{Enforcement: "not enforceable"}
+	for _, kind := range kinds {
+		note := ""
+		if gap := codexGap(target, kind); gap != nil {
+			note = gap.Notes[0]
+		} else {
+			out.Enforcement, note = "hook", askNote(target, kind)
+		}
+		if !slices.Contains(out.Notes, note) {
+			out.Notes = append(out.Notes, note)
+		}
+	}
+	return out
+}
+
+func askNote(target, kind string) string {
+	switch target {
+	case TargetClaudeCode:
+		return askClaude
+	case TargetCodex:
+		return askCodex
+	}
+	switch kind {
+	case "shell":
+		return askCursorShell
+	case "mcp", "mcp_call":
+		return askCursorMCP
+	case "file_read":
+		return askCursorRead
+	}
+	return askCursorOther
 }
 
 // guardMarkers identify a native write deny that protects Guard's own files (B.6 N1-N8).
@@ -436,12 +516,8 @@ func guardMarkers() []string {
 	}
 }
 
-func denyPointer(target string) string {
-	if target == TargetCodex {
-		return "prefix_rule"
-	}
-	return "/permissions/deny"
-}
+// denyPointer is the deny list of Claude Code and Cursor CLI settings.
+const denyPointer = "/permissions/deny"
 
 // userDeny maps each native deny entry that a user rule writes for target
 // (Claude Code or Cursor CLI) to the rule id, in the forms of nativeClaude and
@@ -460,6 +536,15 @@ func userDeny(in ReportInput, target string) map[string]string {
 		for _, r := range layer.Rules {
 			var w policy.When
 			if strings.HasPrefix(r.ID, "builtin/") || !nativeBlocked(c, r) || json.Unmarshal(r.When, &w) != nil {
+				continue
+			}
+			// Only the two exact forms have a native entry (N6, N11).
+			rest := w
+			rest.Kind, rest.PathIn = nil, nil
+			paths := len(w.PathIn) > 0 && len(w.Kind) > 0 && allKinds(w.Kind, "file_read", "file_write") && reflect.DeepEqual(rest, policy.When{})
+			rest = w
+			rest.Kind, rest.Program, rest.Subcommand = nil, nil, nil
+			if !paths && (len(w.Kind) != 1 || w.Kind[0] != "shell" || !reflect.DeepEqual(rest, policy.When{})) {
 				continue
 			}
 			read, write := slices.Contains(w.Kind, "file_read"), slices.Contains(w.Kind, "file_write")
@@ -500,8 +585,9 @@ func userDeny(in ReportInput, target string) map[string]string {
 	return out
 }
 
-// denyCounts counts the native deny entries of a plan per rule: built-in
-// entries by their form, user-rule entries by user (entry to rule id).
+// denyCounts counts the native deny entries of a plan per rule. The compilers
+// write the built-in entries first and the deny of "secruna login" last of them:
+// up to it an entry is named by its form, after it by user (entry to rule id).
 func denyCounts(elements []ClaudeElement, user map[string]string) map[string]int {
 	counts := map[string]int{}
 	for _, e := range elements {
@@ -509,18 +595,26 @@ func denyCounts(elements []ClaudeElement, user map[string]string) map[string]int
 		if len(e.Path) != 2 || e.Path[0] != "permissions" || e.Path[1] != "deny" || json.Unmarshal(e.Value, &deny) != nil {
 			continue
 		}
+		builtin := true
 		for _, entry := range deny {
-			if id := categorise(entry, user); id != "" {
+			id, ok := user[entry]
+			if builtin || !ok {
+				id = categorise(entry)
+			}
+			if id != "" {
 				counts[id]++
+			}
+			if entry == "Bash(secruna login *)" || entry == "Shell(secruna:login*)" {
+				builtin = false
 			}
 		}
 	}
 	return counts
 }
 
-// categorise names the rule a native deny entry belongs to: a built-in rule by
-// the entry's form, a user rule by user; "" for any other entry (MCP tools).
-func categorise(entry string, user map[string]string) string {
+// categorise names the built-in rule a native deny entry belongs to by the
+// entry's form; "" for any other entry (MCP tools).
+func categorise(entry string) string {
 	tool, arg, ok := strings.Cut(entry, "(")
 	switch {
 	case !ok:
@@ -536,26 +630,42 @@ func categorise(entry string, user map[string]string) string {
 			}
 		}
 	}
-	if id, ok := user[entry]; ok {
-		return id
-	}
 	if tool == "Read" || tool == "Edit" || tool == "Write" {
 		return "builtin/secrets-read"
 	}
 	return ""
 }
 
-// codexCounts counts the exec-policy rules of rules/secruna.rules per rule.
-func codexCounts(data []byte, c *policy.Compiled) map[string]int {
+// codexRulesText returns the exec-policy rules of a Codex file and where they
+// are in it: prefix_rule of rules/secruna.rules, or the key rules.prefix_rules of
+// requirements.toml (N9, N10); "" and "" for a file without rules.
+func codexRulesText(f CodexFile) (rules, pointer string) {
+	if f.Strategy == "owned_file" && bytes.Contains(f.Data, []byte("prefix_rule(")) {
+		return string(f.Data), "prefix_rule"
+	}
+	for _, t := range f.TOML {
+		for _, k := range t.Keys {
+			if t.Name == "rules" && k.Key == "prefix_rules" {
+				return k.Value, "rules.prefix_rules"
+			}
+		}
+	}
+	return "", ""
+}
+
+// codexCounts counts the exec-policy rules per rule by the start of their
+// justification; quotes inside a reason are escaped, so its text never counts.
+func codexCounts(rules string, c *policy.Compiled) map[string]int {
 	counts := map[string]int{}
+	count := func(id string) {
+		counts[id] = strings.Count(rules, `justification = "Secruna Guard: blocked by rule `+id+".")
+	}
 	for _, b := range builtinRules() {
-		counts[b.id] = bytes.Count(data, []byte("blocked by rule "+b.id+"."))
+		count(b.id)
 	}
 	for _, l := range c.Layers {
 		for _, r := range l.Rules {
-			if !strings.HasPrefix(r.ID, "builtin/") {
-				counts[r.ID] = bytes.Count(data, []byte("blocked by rule "+r.ID+"."))
-			}
+			count(r.ID)
 		}
 	}
 	return counts
@@ -601,13 +711,13 @@ func (r *Report) Text() string {
 		b.WriteString(strings.TrimRight(line, " ") + "\n")
 	}
 	row("rule", func(t string) string { return names[t] })
-	b.WriteString(strings.Repeat("-", 102) + "\n")
+	b.WriteString(strings.Repeat("-", 42+15*len(targets)) + "\n")
 	for _, rr := range r.Rules {
 		row(rr.RuleID, func(t string) string { return (*rr.PerClient.at(t)).Enforcement })
 	}
 	b.WriteString("\nNotes:\n")
 	var order []string
-	totals := map[string]int{}
+	totals, pointers := map[string]int{}, map[string]string{}
 	for _, rr := range r.Rules {
 		for _, t := range targets {
 			e := *rr.PerClient.at(t)
@@ -619,13 +729,14 @@ func (r *Report) Text() string {
 					order = append(order, n.File)
 				}
 				totals[n.File] += n.Count
+				pointers[n.File] = n.Pointer
 			}
 		}
 	}
 	b.WriteString("\nNative settings written:\n")
 	for _, f := range order {
 		what := fmt.Sprintf("permissions.deny +%d entries", totals[f])
-		if strings.HasSuffix(f, ".rules") {
+		if pointers[f] != denyPointer {
 			what = fmt.Sprintf("%d prefix_rule (forbidden)", totals[f])
 		}
 		fmt.Fprintf(&b, "  %-43s %s\n", f, what)
