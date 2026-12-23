@@ -166,8 +166,8 @@ type topRuleJSON struct {
 // §5.3, §5.6, §5.7). It fails closed: a finding with an unknown severity or
 // confidence, a repeated finding id or unit id, an incomplete run without a
 // reason, a path with no logical form, or a host root left anywhere outside
-// run.roots, units[].root and run.host is an error and no result. The
-// schema itself is checked by RenderJSON.
+// run.roots, units[].root and run.host (but see PathMap.KeepProject) is an
+// error and no result. The schema itself is checked by RenderJSON.
 func Assemble(in Input) (schema.Result, error) {
 	in, err := logicalise(in)
 	if err != nil {
@@ -189,6 +189,7 @@ func Assemble(in Input) (schema.Result, error) {
 	}
 
 	inv, skipped := buildInventory(in.ConfigFiles, in.Nodes, in.ConfigRoots)
+	in.scrubMCP(inv.MCPServers)
 
 	diags := slices.Clone(in.Diagnostics)
 	for _, sk := range skipped {
@@ -254,7 +255,7 @@ func Assemble(in Input) (schema.Result, error) {
 		return schema.Result{}, err
 	}
 
-	if all, err := json.Marshal(res); err != nil || in.Paths.leaks(all) {
+	if all, err := json.Marshal(res); err != nil || !in.Paths.KeepProject && in.Paths.leaks(all) {
 		return schema.Result{}, fmt.Errorf("%w: a host path remains outside run.roots, units[].root and run.host", ErrInvalid)
 	}
 
@@ -302,6 +303,17 @@ func (m members) encode(res *schema.Result) error {
 	return nil
 }
 
+// keepsText reports whether the text of a record is kept as written: that of
+// a project file under PathMap.KeepProject. A diagnostic or gap has no scope
+// (""); it is kept when its unit is a repository.
+func (in Input) keepsText(unit, scope string) bool {
+	if !in.Paths.KeepProject || scope != "" && scope != string(model.ScopeProject) {
+		return false
+	}
+
+	return slices.ContainsFunc(in.Units, func(u Unit) bool { return u.ID == unit && u.Kind == "repository" })
+}
+
 // logicalise returns in with every path in its logical form and every host
 // root in free text replaced (scan-engine §5.3). The caller's slices are
 // not changed.
@@ -320,46 +332,56 @@ func logicalise(in Input) (Input, error) {
 		*p = s
 	}
 
-	in.Findings = slices.Clone(in.Findings)
-	for i := range in.Findings {
-		f := &in.Findings[i]
+	finding := func(f *schema.Finding) {
+		keep := in.keepsText(f.Unit, f.Scope)
 		conv(&f.Location.Path, false)
 
 		f.RelatedLocations = slices.Clone(f.RelatedLocations)
 		for j := range f.RelatedLocations {
 			conv(&f.RelatedLocations[j].Path, false)
+			if !keep {
+				f.RelatedLocations[j].Key = pm.scrubKey(f.RelatedLocations[j].Key)
+			}
 		}
 
-		f.Message = pm.scrub(f.Message)
+		if keep {
+			return
+		}
+
+		f.Location.Key, f.Message = pm.scrubKey(f.Location.Key), pm.scrub(f.Message)
 		if len(f.Evidence) > 0 {
 			var err error
 			f.Evidence, err = rewriteJSONStrings(f.Evidence, pm.scrub)
 			errs = append(errs, err)
 		}
+	}
+
+	in.Findings = slices.Clone(in.Findings)
+	for i := range in.Findings {
+		finding(&in.Findings[i])
 	}
 
 	in.Suppressed = slices.Clone(in.Suppressed)
 	for i := range in.Suppressed {
-		f := &in.Suppressed[i].Finding
-		conv(&f.Location.Path, false)
-		f.Message = pm.scrub(f.Message)
-		if len(f.Evidence) > 0 {
-			var err error
-			f.Evidence, err = rewriteJSONStrings(f.Evidence, pm.scrub)
-			errs = append(errs, err)
-		}
+		finding(&in.Suppressed[i].Finding)
 	}
 
 	in.Diagnostics = slices.Clone(in.Diagnostics)
 	for i := range in.Diagnostics {
-		conv(&in.Diagnostics[i].Path, true)
-		in.Diagnostics[i].Message = pm.scrub(in.Diagnostics[i].Message)
+		d := &in.Diagnostics[i]
+		conv(&d.Path, true)
+		if !in.keepsText(d.Unit, "") {
+			d.Key, d.Message = pm.scrubKey(d.Key), pm.scrub(d.Message)
+		}
 	}
 
 	in.NotAssessed = slices.Clone(in.NotAssessed)
 	for i := range in.NotAssessed {
-		conv(&in.NotAssessed[i].Path, true)
-		in.NotAssessed[i].Detail = pm.scrub(in.NotAssessed[i].Detail)
+		n := &in.NotAssessed[i]
+		conv(&n.Path, true)
+		if !in.keepsText(n.Unit, "") {
+			n.Detail = pm.scrub(n.Detail)
+		}
 	}
 
 	in.Nodes = slices.Clone(in.Nodes)
