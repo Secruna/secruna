@@ -21,7 +21,7 @@ import (
 
 // This file needs a container runtime, so it is built only with the test-suite tag "integration":
 //
-//	go test -tags integration -run TestContainer ./internal/scan/introspect
+//	tools/go test -tags integration -run TestContainer ./internal/scan/introspect
 //
 // It builds the fixture server of testdata/probeserver into an image from scratch (no
 // registry is contacted) and introspects it with the real command line.
@@ -82,12 +82,12 @@ func containerRuntime(t *testing.T) string {
 	return ""
 }
 
-// probeImage builds the fixture image and returns its reference.
+// probeImage builds the fixture image with the toolchain of go.mod and returns its reference.
 func probeImage(t *testing.T, runtimePath string) string {
 	t.Helper()
 
 	dir := t.TempDir()
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", filepath.Join(dir, "probeserver"), "./testdata/probeserver")
+	build := exec.CommandContext(t.Context(), "../../../tools/go", "build", "-o", filepath.Join(dir, "probeserver"), "./testdata/probeserver")
 	build.Env = append(build.Environ(), "GOOS=linux", "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build the fixture server: %v\n%s", err, out)
@@ -207,7 +207,7 @@ func runtimeMount(point string) bool {
 	return false
 }
 
-// TestContainerHangIsKilled:a container whose server never answers is killed when the limit
+// TestContainerHangIsKilled: a container whose server never answers is killed when the limit
 // passes. The limit is two real seconds here: this test runs a real container.
 func TestContainerHangIsKilled(t *testing.T) {
 	runtimePath := containerRuntime(t)
