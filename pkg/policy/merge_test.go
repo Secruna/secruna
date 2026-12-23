@@ -4,12 +4,16 @@
 package policy
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/policy/gen"
 	"github.com/secruna/secruna/pkg/schema"
+	"github.com/secruna/secruna/pkg/secrets"
 )
 
 // src is one document of a merge test: its layer, the team of an overlay and the text after
@@ -873,4 +877,270 @@ func TestMergeOrderSameFile(t *testing.T) {
 
 	e := merged(t, org(""), team("a/b", ""))
 	equal(t, "qualifier", layerAt(t, e, 1).Qualifier, "team:a~1b/")
+}
+
+// TestSeveralDocumentsOfOneLayer: documents of one layer all take part, in the order of their
+// file names. The first one that defines a name owns it, and a later one only tightens, also
+// in the top layer.
+func TestSeveralDocumentsOfOneLayer(t *testing.T) {
+	const rule = "rules:\n  - {id: %s, when: {kind: shell}, then: blocked, reason: x}\n"
+
+	parse := func(l Layer, file, body string) Source {
+		doc, err := Parse([]byte(head+body), Options{File: file, Layer: l})
+		if err != nil {
+			t.Fatalf("Parse %s: %v", file, err)
+		}
+
+		return Source{Doc: doc}
+	}
+	rules := func(e *Effective) []string {
+		var out []string
+		for _, l := range e.Layers {
+			for _, r := range l.Doc.Rules {
+				out = append(out, l.Qualifier+r.ID)
+			}
+		}
+
+		return out
+	}
+
+	t.Run("builtin", func(t *testing.T) {
+		e := Merge([]Source{
+			parse(LayerUser, "user.yaml", "scopes: {docs: [\"/**\"]}\nmcp: {servers: {files: {default: ask}}}\n"),
+			parse(LayerBuiltin, "b.yaml", "mode: enforce\nscopes: {docs: [\"/b/**\"]}\n"+fmt.Sprintf(rule, "b")),
+			parse(LayerBuiltin, "a.yaml", "scopes: {docs: [\"/a/**\"]}\nmcp: {servers: {files: {default: blocked}}}\n"+fmt.Sprintf(rule, "a")),
+		}, MergeOptions{})
+
+		equal(t, "rules", rules(e), []string{"builtin/a", "builtin/b"})
+		equal(t, "top", e.Top, LayerUser)
+		equal(t, "a builtin mode is not the policy mode", e.Mode, ModeObserve)
+		equal(t, "scopes", e.Scopes, map[string][]string{"docs": {"/a/**"}})
+		equal(t, "codes", codes(e), []string{"b.yaml POL-E024", "user.yaml POL-E024", "user.yaml POL-E026"})
+		equal(t, "registry", decided(e, call("files", "rm", ""), LayerUser), "blocked by builtin/registry.files.default")
+	})
+
+	t.Run("org", func(t *testing.T) {
+		e := Merge([]Source{
+			parse(LayerOrg, "b.yaml", "mode: enforce\nsettings: {on_error: allow}\ndefaults: {net_fetch: ask, subagent: auto, other: auto}\nscopes: {docs: [\"/b/**\"]}\n"+fmt.Sprintf(rule, "b")),
+			parse(LayerOrg, "a.yaml", "settings: {on_error: block}\ndefaults: {net_fetch: auto, subagent: ask}\nscopes: {docs: [\"/a/**\"]}\n"+fmt.Sprintf(rule, "a")),
+		}, MergeOptions{})
+
+		equal(t, "rules", rules(e), []string{"org/a", "org/b"})
+		equal(t, "policy mode", e.Mode, ModeEnforce)
+		equal(t, "scopes", e.Scopes, map[string][]string{"docs": {"/a/**"}})
+		equal(t, "on_error", e.Settings.OnError, "block")
+		equal(t, "the second document tightens", decided(e, fetch(), LayerOrg), "ask by default/net_fetch")
+		equal(t, "the second document does not relax the first", decided(e, act("subagent", "interactive", ""), LayerOrg), "ask by default/subagent")
+		equal(t, "the second document relaxes a product default", decided(e, act("other", "interactive", ""), LayerOrg), "auto by default/other")
+		equal(t, "codes", codes(e), []string{"b.yaml POL-E025", "b.yaml POL-E025", "b.yaml POL-E024"})
+	})
+}
+
+// TestRepoBetweenSystemAndUser: a trusted repository document tightens the system file and is
+// itself a higher layer for the user document; an untrusted one leaves both as they are.
+func TestRepoBetweenSystemAndUser(t *testing.T) {
+	docs := []src{
+		sys("defaults: {net_fetch: auto, subagent: ask}\n"),
+		repo("defaults: {net_fetch: ask, subagent: auto}\nmcp: {servers: {files: {default: blocked}}}\n"),
+		user("defaults: {net_fetch: auto}\nmcp: {servers: {files: {default: ask}}}\n"),
+	}
+
+	e := merged(t, docs...)
+	equal(t, "net_fetch", decided(e, fetch(), LayerUser), "ask by default/net_fetch")
+	equal(t, "net_fetch above the repository", e.DefaultAbove(fetch(), LayerRepo, nil).Then.Decision, DecisionAuto)
+	equal(t, "subagent", decided(e, act("subagent", "interactive", ""), LayerUser), "ask by default/subagent")
+	equal(t, "files", decided(e, call("files", "rm", ""), LayerUser), "blocked by repo/registry.files.default")
+	equal(t, "codes", codes(e), []string{"repo.yaml POL-E025", "user.yaml POL-E025", "user.yaml POL-E026"})
+
+	e = mergedWith(t, MergeOptions{}, docs...)
+	equal(t, "skipped", e.RepoSkipped, true)
+	equal(t, "untrusted net_fetch", decided(e, fetch(), LayerUser), "auto by default/net_fetch")
+	equal(t, "untrusted files", decided(e, call("files", "rm", ""), LayerUser), "ask by default/mcp.unlisted")
+	equal(t, "untrusted codes", codes(e), []string{})
+}
+
+// TestCustomSecretNamedAsBuiltin: a custom pattern with the name of a built-in one does not
+// replace it, because the pattern set names it custom:<name>.
+func TestCustomSecretNamedAsBuiltin(t *testing.T) {
+	builtin := secrets.Patterns()
+	name := builtin[slices.IndexFunc(builtin, func(p secrets.Pattern) bool { return p.Profile != secrets.ProfileRedact })].ID
+
+	e := merged(t, user("secrets:\n  custom:\n    - {name: "+name+", regex: \"zzcustom[0-9]{12}\"}\n"))
+	equal(t, "codes", codes(e), []string{})
+
+	if len(e.Secrets.Custom) != 1 {
+		t.Fatalf("custom patterns = %+v; want one", e.Secrets.Custom)
+	}
+
+	custom := []secrets.Custom{{Name: e.Secrets.Custom[0].Name, Regex: e.Secrets.Custom[0].Regex}}
+
+	set, err := secrets.NewSet(builtin, custom, []string{name}, nil)
+	if err != nil {
+		t.Fatalf("NewSet: %v", err)
+	}
+
+	found := slices.ContainsFunc(set.Detect("zzcustom"+strings.Repeat("1", 12), ""), func(m secrets.Match) bool { return m.Pattern == "custom:"+name })
+	equal(t, "found with the built-in pattern of that name disabled", found, true)
+}
+
+// genMergeDoc is a generated document with the keys that the merge itself decides and
+// genLayerDoc leaves out: settings, native, secrets, the registry and mcp.unlisted.
+func genMergeDoc(g *drawer, l Layer, team string) Source {
+	d := genLayerDoc(g, l, team).doc
+	flag := func() *bool { return pick(g, nil, nil, new(bool), func() *bool { b := true; return &b }()) }
+
+	d.Settings = &Settings{OnError: pick(g, "", "allow", "block"), AllowPause: flag(), PauseCooldown: flag(), AllowAgentIntrospection: flag()}
+	d.Native = &Native{LockBypassModes: flag(), ManagedHooksOnly: flag()}
+	d.Secrets = &Secrets{Disable: pick(g, nil, []string{"jwt"}), Allow: pick(g, nil, []string{"sha256:" + strings.Repeat("0", 64)})}
+	d.ClassifyScope = &ClassifyScope{ReadRoots: pick(g, nil, []string{"/srv"}), Writable: pick(g, nil, []string{"/srv"})}
+	d.Scopes = map[string][]string{pick(g, "docs", "mine"): {"/" + string(l) + team + "/**"}}
+	d.MCP = &MCP{Unlisted: genDecision(g), Servers: map[string]MCPServer{}}
+
+	for _, name := range some(g, 2, genServers...) {
+		s := MCPServer{Identity: pick(g, "", "", "sl1:a", "sl1:b"), Tools: map[string]Then{}}
+		if g.chance(50) {
+			then := genThen(g)
+			s.Default = &then
+		}
+
+		for _, tool := range some(g, 3, "get_*", "get_issue", "*_repo", "*") {
+			s.Tools[tool] = genThen(g)
+		}
+
+		d.MCP.Servers[name] = s
+	}
+
+	if d.Unattended != nil {
+		d.Unattended.MCP = &UnattendedMCP{Unlisted: genDecision(g)}
+	}
+
+	return Source{Doc: &d, Team: team}
+}
+
+// mergeActions has an action for every default key that genMergeDoc sets and for calls of
+// listed and unlisted servers, with and without an identity, in both session modes.
+func mergeActions() []*action.Action {
+	var out []*action.Action
+
+	for _, mode := range []string{"interactive", "unattended"} {
+		for _, class := range genClasses {
+			out = append(out, act("shell", mode, class))
+		}
+
+		for _, kind := range []string{"file_read", "file_write", "net_fetch", "subagent", "other"} {
+			out = append(out, act(kind, mode, ""))
+		}
+
+		for _, server := range append([]string{"unlisted"}, genServers...) {
+			for _, tool := range genTools {
+				for _, identity := range []string{"", "sl1:a", "sl1:b"} {
+					a := call(server, tool, identity)
+					a.Session.Mode = mode
+					out = append(out, a)
+				}
+			}
+		}
+	}
+
+	return out
+}
+
+// mergeLoosens names what the merge with one more, lower document relaxes; empty for nothing. l is
+// the layer of that document.
+func mergeLoosens(before, after *Effective, l Layer) []string {
+	var out []string
+
+	check := func(what string, relaxed bool) {
+		if relaxed {
+			out = append(out, what)
+		}
+	}
+
+	b, a := before.Settings, after.Settings
+	check("on_error", b.OnError == "block" && a.OnError != "block")
+	check("allow_pause", !b.AllowPause && a.AllowPause)
+	check("pause_cooldown", b.PauseCooldown && !a.PauseCooldown)
+	check("allow_agent_introspection", l != LayerSystem && !b.AllowAgentIntrospection && a.AllowAgentIntrospection)
+	check("lock_bypass_modes", before.Native.LockBypassModes && !after.Native.LockBypassModes)
+	check("managed_hooks_only", before.Native.ManagedHooksOnly && !after.Native.ManagedHooksOnly)
+	check("policy mode or top layer", before.Mode != after.Mode || before.Top != after.Top)
+	check("secrets", !reflect.DeepEqual(before.Secrets.Disable, after.Secrets.Disable) || !reflect.DeepEqual(before.Secrets.Allow, after.Secrets.Allow))
+	check("classify_scope", !reflect.DeepEqual(before.ClassifyScope.ReadRoots, after.ClassifyScope.ReadRoots) ||
+		!reflect.DeepEqual(before.ClassifyScope.Writable, after.ClassifyScope.Writable))
+
+	for name, globs := range before.Scopes {
+		check("scope "+name, !slices.Equal(after.Scopes[name], globs))
+	}
+
+	for _, x := range mergeActions() {
+		what := fmt.Sprintf("%s %+v %+v %s", x.Kind, x.Shell, x.MCP, x.Session.Mode)
+		check("the default of "+what, strictness(after.Default(x, LayerUser, nil).Then) < strictness(before.Default(x, LayerUser, nil).Then))
+		check("the default above the document of "+what, !reflect.DeepEqual(after.DefaultAbove(x, l, nil), before.DefaultAbove(x, l, nil)))
+	}
+
+	return out
+}
+
+// TestPropertyMergeNeverLoosens: a document of a lower layer never makes a merged value less
+// strict, whatever the layers above it are (A.2.1, A.6). The evaluation property
+// TestPropertyLayerSafety covers the rules; this one covers the values that only Merge holds.
+func TestPropertyMergeNeverLoosens(t *testing.T) {
+	t.Parallel()
+
+	layers, tightened := []Layer{LayerOrg, LayerSystem, LayerTeam, LayerRepo, LayerUser}, 0
+
+	for i := range checks(t) {
+		g := newGen(i)
+		low := 1 + g.r.IntN(len(layers)-1)
+		top := g.r.IntN(low)
+
+		var docs []Source
+
+		for j, l := range layers[top:low] {
+			if j == 0 || g.chance(50) {
+				docs = append(docs, genMergeDoc(g, l, fmt.Sprint("t", j)))
+			}
+		}
+
+		opt := MergeOptions{RepoTrusted: true}
+		before := Merge(docs, opt)
+		after := Merge(append(slices.Clone(docs), genMergeDoc(g, layers[low], "low")), opt)
+
+		if got := mergeLoosens(before, after, layers[low]); len(got) > 0 {
+			t.Fatalf("check %d: a %s document below %d others loosens %q", i, layers[low], len(docs), got)
+		}
+
+		if slices.ContainsFunc(mergeActions(), func(x *action.Action) bool {
+			return strictness(after.Default(x, LayerUser, nil).Then) > strictness(before.Default(x, LayerUser, nil).Then)
+		}) {
+			tightened++
+		}
+	}
+
+	if tightened*4 < checks(t) {
+		t.Errorf("only %d of %d documents tightened a default; want at least a quarter", tightened, checks(t))
+	}
+}
+
+// BenchmarkMerge merges the generated policy of 200 rules, 20 scopes and 50 MCP servers in
+// each of the five layers, the largest input of the folds that run once per layer prefix.
+func BenchmarkMerge(b *testing.B) {
+	var docs []Source
+
+	for _, l := range []Layer{LayerOrg, LayerSystem, LayerTeam, LayerRepo, LayerUser} {
+		doc, err := Parse(gen.Policy(200, 20, 50), Options{File: string(l) + ".json", Layer: l})
+		if err != nil {
+			b.Fatalf("Parse: %v", err)
+		}
+
+		docs = append(docs, Source{Doc: doc, Team: "docs"})
+	}
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		if e := Merge(docs, MergeOptions{RepoTrusted: true}); len(e.Layers) != len(docs) {
+			b.Fatalf("%d layers; want %d", len(e.Layers), len(docs))
+		}
+	}
 }
