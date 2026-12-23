@@ -118,6 +118,8 @@ func (w SafeWriter) checked(ctx context.Context, out Output) ([]byte, []schema.D
 		return out.Data, nil, nil
 	}
 
+	rules := findingTexts(out.Findings)
+
 	var b bytes.Buffer
 
 	diags := make([]schema.Diagnostic, 0, len(matches))
@@ -130,7 +132,7 @@ func (w SafeWriter) checked(ctx context.Context, out Output) ([]byte, []schema.D
 		last = m.End
 
 		diags = append(diags, schema.Diagnostic{
-			Code: CodeSecretRedactedLate, Class: "warning", RuleID: ruleOf(out.Findings, m.text),
+			Code: CodeSecretRedactedLate, Class: "warning", RuleID: rules.ruleOf(m.texts),
 			Message: fmt.Sprintf("output format %s: text that looks like a secret of pattern %s was redacted when the output was written",
 				out.Format, m.Pattern),
 		})
@@ -150,13 +152,13 @@ func (w SafeWriter) checked(ctx context.Context, out Output) ([]byte, []schema.D
 	return b.Bytes(), diags, nil
 }
 
-// lateMatch is one span of the output bytes that looks like a secret; text
-// is the span as detected, in the normalised view it was found in, and names
-// the rule of the finding that holds it.
+// lateMatch is one span of the output bytes that looks like a secret; texts
+// are the span as detected in each view that found it (mergeSpans joins
+// them), and name the rule of the finding that holds one of them.
 type lateMatch struct {
 	Pattern    string
 	Start, End int
-	text       []byte
+	texts      [][]byte
 }
 
 // lateMatches returns the spans of data that look like a secret, in order
@@ -171,13 +173,18 @@ type lateMatch struct {
 // whole span of original bytes it stands for.
 func lateMatches(data []byte, isJSON bool, format string) []lateMatch {
 	if !isJSON {
-		views := append(normalisedViews(data, format), identityView(data))
-
 		var out []lateMatch
 
-		for _, v := range views {
+		for _, m := range secrets.Detect(string(data), "") {
+			out = append(out, lateMatch{Pattern: m.Pattern, Start: m.Start, End: m.End, texts: [][]byte{data[m.Start:m.End]}})
+		}
+
+		// One view at a time, so that at most one copy of the output is held
+		// besides data.
+		for _, build := range normalisedViews(data, format) {
+			v := build(data)
 			for _, m := range secrets.Detect(string(v.text), "") {
-				out = append(out, lateMatch{Pattern: m.Pattern, Start: v.start[m.Start], End: v.end[m.End-1], text: v.text[m.Start:m.End]})
+				out = append(out, lateMatch{Pattern: m.Pattern, Start: v.start[m.Start], End: v.endOf(m.End, len(data)), texts: [][]byte{v.text[m.Start:m.End]}})
 			}
 		}
 
@@ -224,7 +231,7 @@ func lateMatches(data []byte, isJSON bool, format string) []lateMatch {
 			}
 
 			for _, m := range secrets.Detect(string(data[start:i]), key) {
-				out = append(out, lateMatch{Pattern: m.Pattern, Start: start + m.Start, End: start + m.End, text: data[start+m.Start : start+m.End]})
+				out = append(out, lateMatch{Pattern: m.Pattern, Start: start + m.Start, End: start + m.End, texts: [][]byte{data[start+m.Start : start+m.End]}})
 			}
 
 			if isName {
@@ -239,37 +246,43 @@ func lateMatches(data []byte, isJSON bool, format string) []lateMatch {
 }
 
 // view is a normalised copy of output bytes: text[i] stands for the
-// original bytes start[i] to end[i].
+// original bytes from start[i] up to start[i+1], the last one up to the end
+// of the output. The views cover the output in order without a gap, so no
+// end is stored.
 type view struct {
-	text       []byte
-	start, end []int
+	text  []byte
+	start []int
 }
 
-func (v *view) add(b byte, start, end int) {
-	v.text, v.start, v.end = append(v.text, b), append(v.start, start), append(v.end, end)
+func (v *view) add(b byte, start int) {
+	v.text, v.start = append(v.text, b), append(v.start, start)
 }
 
-// identityView is data as it is.
-func identityView(data []byte) view {
-	var v view
-	for i, b := range data {
-		v.add(b, i, i+1)
+// endOf returns the end in the original bytes of a span of text that ends
+// before text[i]; n is the length of the original bytes.
+func (v *view) endOf(i, n int) int {
+	if i < len(v.start) {
+		return v.start[i]
 	}
 
-	return v
+	return n
 }
 
 // normalisedViews undoes what a renderer does to a value after the value is
 // final (project decision): for md the backslash escapes and
 // the character references of md(); for table the line breaks of wrap (see
 // joinedView), once with hard cuts joined and once read as spaces only.
-// Other formats have no view.
-func normalisedViews(data []byte, format string) []view {
-	switch format {
-	case "md":
-		return []view{markdownView(data)}
-	case "table":
-		return []view{joinedView(data, true), joinedView(data, false)}
+// Other formats, and Markdown without an escape, have no view. The views are
+// returned unbuilt, so that the caller holds one at a time.
+func normalisedViews(data []byte, format string) []func([]byte) view {
+	switch {
+	case format == "md" && (bytes.IndexByte(data, '\\') >= 0 || bytes.Contains(data, []byte("&#"))):
+		return []func([]byte) view{markdownView}
+	case format == "table":
+		return []func([]byte) view{
+			func(d []byte) view { return joinedView(d, true) },
+			func(d []byte) view { return joinedView(d, false) },
+		}
 	}
 
 	return nil
@@ -278,24 +291,24 @@ func normalisedViews(data []byte, format string) []view {
 // markdownView turns \X into X for ASCII punctuation X and &#N; into the
 // ASCII character N.
 func markdownView(data []byte) view {
-	var v view
+	v := view{text: make([]byte, 0, len(data)), start: make([]int, 0, len(data))}
 
 	for i := 0; i < len(data); i++ {
 		if data[i] == '\\' && i+1 < len(data) && isASCIIPunct(data[i+1]) {
-			v.add(data[i+1], i, i+2)
+			v.add(data[i+1], i)
 			i++
 
 			continue
 		}
 
 		if c, n := charRef(data[i:]); n > 0 {
-			v.add(c, i, i+n)
+			v.add(c, i)
 			i += n - 1
 
 			continue
 		}
 
-		v.add(data[i], i, i+1)
+		v.add(data[i], i)
 	}
 
 	return v
@@ -332,25 +345,26 @@ func isASCIIPunct(c byte) bool {
 // the next line, as one space, except that with hard set a break after a
 // line of the full width is dropped: wrap cuts a line at a space, which it
 // drops, or, when the part has no space, hard at the width, inside a token.
-// The full width is the longest line without an escape sequence.
+// The full width is the longest line counted in visible characters
+// (visibleWidth): RenderTable passes every line through wrap, so no line is
+// wider than the width and a line cut hard is a longest one, also when it
+// carries the colour of a severity word.
 func joinedView(data []byte, hard bool) view {
 	full := 0
 
 	if hard {
 		for line := range bytes.SplitSeq(data, []byte("\n")) {
-			if bytes.IndexByte(line, 0x1b) < 0 {
-				full = max(full, utf8.RuneCount(line))
-			}
+			full = max(full, visibleWidth(line))
 		}
 	}
 
-	var v view
+	v := view{text: make([]byte, 0, len(data)), start: make([]int, 0, len(data))}
 
 	lineStart := 0
 
 	for i := 0; i < len(data); i++ {
 		if data[i] != '\n' {
-			v.add(data[i], i, i+1)
+			v.add(data[i], i)
 
 			continue
 		}
@@ -360,11 +374,10 @@ func joinedView(data []byte, hard bool) view {
 			j++
 		}
 
-		switch {
-		case hard && utf8.RuneCount(data[lineStart:i]) == full && len(v.end) > 0:
-			v.end[len(v.end)-1] = j // the dropped bytes go with the byte before them
-		default:
-			v.add(' ', i, j)
+		// A dropped break goes with the byte before it: the next byte added
+		// starts at j.
+		if !hard || visibleWidth(data[lineStart:i]) != full || len(v.text) == 0 {
+			v.add(' ', i)
 		}
 
 		lineStart, i = i+1, j-1
@@ -373,9 +386,31 @@ func joinedView(data []byte, hard bool) view {
 	return v
 }
 
+// visibleWidth is the number of characters of line without the colour
+// sequences ESC [ … m that the table writes around a severity word.
+func visibleWidth(line []byte) int {
+	n := 0
+
+	for i := 0; i < len(line); {
+		if line[i] == 0x1b && i+1 < len(line) && line[i+1] == '[' {
+			if j := bytes.IndexByte(line[i:], 'm'); j > 0 {
+				i += j + 1
+
+				continue
+			}
+		}
+
+		_, size := utf8.DecodeRune(line[i:])
+		i += size
+		n++
+	}
+
+	return n
+}
+
 // mergeSpans sorts the spans and joins those that overlap, so that each
-// original byte is replaced at most once; a joined span keeps the pattern
-// and text of its first part.
+// original byte is replaced at most once; a joined span keeps the pattern of
+// its first part and the texts of all parts.
 func mergeSpans(ms []lateMatch) []lateMatch {
 	slices.SortFunc(ms, func(a, b lateMatch) int {
 		return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(b.End, a.End), strings.Compare(a.Pattern, b.Pattern))
@@ -386,6 +421,7 @@ func mergeSpans(ms []lateMatch) []lateMatch {
 	for _, m := range ms {
 		if n := len(out); n > 0 && m.Start < out[n-1].End {
 			out[n-1].End = max(out[n-1].End, m.End)
+			out[n-1].texts = append(out[n-1].texts, m.texts...)
 
 			continue
 		}
@@ -442,14 +478,73 @@ func memberName(token []byte) string {
 	return s
 }
 
-// ruleOf names the rule of the first finding whose JSON form holds span, and
-// "" when no finding holds it.
-func ruleOf(findings []schema.Finding, span []byte) string {
+// findingJSON is the JSON form of each finding, without HTML escapes and
+// without white space, for ruleOf.
+type findingJSON struct {
+	ids []string
+	raw [][]byte
+}
+
+func findingTexts(findings []schema.Finding) findingJSON {
+	var fj findingJSON
+
 	for _, f := range findings {
-		if raw, err := json.Marshal(f); err == nil && bytes.Contains(raw, span) {
-			return f.RuleID
+		if raw, err := marshalPlain(f); err == nil {
+			fj.ids, fj.raw = append(fj.ids, f.RuleID), append(fj.raw, squeeze(raw))
+		}
+	}
+
+	return fj
+}
+
+// ruleOf names the rule of the first finding whose JSON form holds one of
+// texts, as it is (a span of a JSON output, or of a table, which shows a
+// line break as \n) or as a JSON string (a span of a Markdown output). White
+// space is left out on both sides, because a view cannot always tell a
+// wrapped line from a line cut inside a token.
+func (fj findingJSON) ruleOf(texts [][]byte) string {
+	var want [][]byte
+
+	for _, text := range texts {
+		want = append(want, squeeze(text))
+		if enc, err := marshalPlain(string(text)); err == nil {
+			want = append(want, squeeze(enc[1:len(enc)-1]))
+		}
+	}
+
+	for i, raw := range fj.raw {
+		for _, w := range want {
+			if len(w) > 0 && bytes.Contains(raw, w) {
+				return fj.ids[i]
+			}
 		}
 	}
 
 	return ""
+}
+
+// squeeze returns b without spaces, tabs and line breaks.
+func squeeze(b []byte) []byte {
+	return bytes.Map(func(r rune) rune {
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			return -1
+		}
+
+		return r
+	}, b)
+}
+
+// marshalPlain is json.Marshal without the HTML escapes of <, > and &, and
+// without the final line break of an Encoder.
+func marshalPlain(v any) ([]byte, error) {
+	var b bytes.Buffer
+
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
 }

@@ -655,3 +655,187 @@ func FuzzSafeWriter(f *testing.F) {
 		}
 	})
 }
+
+// renderedPatterns are the patterns of synthetic whose text secrets.Detect
+// finds without key context.
+func renderedPatterns() []string {
+	return []string{
+		"private_key_pem", "anthropic_key", "openai_key", "github_token", "gitlab_token", "npm_token",
+		"slack_token", "slack_webhook", "aws_access_key_id", "google_api_key", "azure_client_secret",
+		"secruna_token", "jwt", "basic_auth_url", "bearer_literal", "password_pair",
+	}
+}
+
+// renderedOutputs renders res with the real Markdown and table renderers,
+// the table at several widths and with colour, so that Markdown escapes and
+// table wrapping both reach the late writer. The key names the case.
+func renderedOutputs(t *testing.T, res schema.Result) map[string]Output {
+	t.Helper()
+
+	outs := map[string]Output{"md": {Format: "md", Data: []byte(renderMarkdown(t, res, MarkdownOptions{}))}}
+
+	for _, opts := range []TableOptions{{Width: 40}, {Width: 57}, {Width: 100}, {Width: 100, Color: true, ShowInfo: true}, {Width: 40, Color: true, ShowInfo: true}} {
+		name := fmt.Sprintf("table width %d colour %t", opts.Width, opts.Color)
+		outs[name] = Output{Format: "table", Data: []byte(renderTable(t, res, opts))}
+	}
+
+	for k, o := range outs {
+		o.Findings = res.Findings
+		outs[k] = o
+	}
+
+	return outs
+}
+
+// TestLateRedactionRenderedFormats: a
+// secret that a renderer writes unredacted is caught by the late writer
+// although the Markdown renderer escapes it (\_, \~, &#58;, &#64;) and the
+// table renderer wraps it across lines (a PEM block, a long token cut hard
+// at the width). No 8-character fragment of its random part is left, the
+// redaction is reported as secret_redacted_late, and strict-late refuses.
+func TestLateRedactionRenderedFormats(t *testing.T) {
+	t.Parallel()
+
+	r := rand.New(rand.NewPCG(114, 1)) //nolint:gosec // G404: deterministic test input, not a secret
+
+	for _, pattern := range renderedPatterns() {
+		text, core := synthetic(r, pattern)
+		if len(secrets.Detect(text, "")) == 0 {
+			t.Fatalf("%s: the synthetic text is not detected: the case would prove nothing", pattern)
+		}
+
+		res := loadResult(t, sampleMarkdownResult)
+		res.Findings[0].Message = "token " + text + " in the server arguments"
+
+		for name, out := range renderedOutputs(t, res) {
+			t.Run(pattern+"/"+name, func(t *testing.T) {
+				t.Parallel()
+
+				if !shows(out.Data, core) {
+					t.Fatal("the renderer does not show the secret: the case would prove nothing")
+				}
+
+				var stdout bytes.Buffer
+
+				diags, err := SafeWriter{Stdout: &stdout}.ToStdout(t.Context(), out)
+				if err != nil {
+					t.Fatalf("write: %v", err)
+				}
+
+				if shows(stdout.Bytes(), core) {
+					t.Error("the written output still shows 8 or more characters of the secret")
+				}
+
+				if !lateReported(diags, out.Format, res.Findings[0].RuleID) {
+					t.Errorf("no %s for format %s and rule %s: %+v", CodeSecretRedactedLate, out.Format, res.Findings[0].RuleID, diags)
+				}
+
+				var strict bytes.Buffer
+				if _, err := (SafeWriter{Stdout: &strict, StrictLate: true}).ToStdout(t.Context(), out); !errors.Is(err, ErrLateRedaction) || strict.Len() != 0 {
+					t.Errorf("strict-late: error %v, %d bytes written; want ErrLateRedaction and 0", err, strict.Len())
+				}
+			})
+		}
+	}
+}
+
+// lateReported reports whether diags hold a secret_redacted_late that names
+// the format, and every secret_redacted_late names the rule.
+func lateReported(diags []schema.Diagnostic, format, rule string) bool {
+	found := false
+
+	for _, d := range diags {
+		if d.Code != CodeSecretRedactedLate {
+			continue
+		}
+
+		if d.RuleID != rule {
+			return false
+		}
+
+		found = found || strings.Contains(d.Message, "output format "+format+":")
+	}
+
+	return found
+}
+
+// TestLateRedactionRenderedCleanUnchanged checks clean input for the
+// normalised views: the Markdown and table renderings of the samples, which
+// hold no secret, pass the strict late writer unchanged byte for byte.
+func TestLateRedactionRenderedCleanUnchanged(t *testing.T) {
+	t.Parallel()
+
+	for _, path := range []string{sampleMarkdownResult, sampleTableResult, hostileResult} {
+		for name, out := range renderedOutputs(t, loadResult(t, path)) {
+			var stdout bytes.Buffer
+
+			diags, err := (SafeWriter{Stdout: &stdout, StrictLate: true}).ToStdout(t.Context(), out)
+			if err != nil || len(diags) != 0 || !bytes.Equal(stdout.Bytes(), out.Data) {
+				t.Errorf("%s, %s: error %v, %d diagnostics, unchanged %t; want none, 0, true",
+					path, name, err, len(diags), bytes.Equal(stdout.Bytes(), out.Data))
+			}
+		}
+	}
+}
+
+// TestLateRedactionTableColouredHardCut: the line that wrap cut hard inside a
+// token is the coloured one, so it is longer in bytes and runes than every
+// other line, and no line without an escape sequence reaches the width. The
+// width is still read from the visible characters, the cut is joined, and
+// the token is redacted with secret_redacted_late.
+func TestLateRedactionTableColouredHardCut(t *testing.T) {
+	t.Parallel()
+
+	r := rand.New(rand.NewPCG(114, 2)) //nolint:gosec // G404: deterministic test input, not a secret
+	text, core := synthetic(r, "github_token")
+	width := 40
+	head := fmt.Sprintf("%-8s  SCN-101  ", "HIGH")
+	cut := width - len(head)
+
+	data := []byte("Scanned  repo  (1 file)\n" +
+		sgrHigh + "HIGH" + sgrReset + head[len("HIGH"):] + text[:cut] + "\n" +
+		findingIndent + text[cut:] + "\n" +
+		"Found    1 finding\n")
+
+	var stdout bytes.Buffer
+
+	diags, err := SafeWriter{Stdout: &stdout}.ToStdout(t.Context(), Output{Format: "table", Data: data})
+	if err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	if shows(stdout.Bytes(), core) {
+		t.Error("the written output still shows 8 or more characters of the secret")
+	}
+
+	if !lateReported(diags, "table", "") {
+		t.Errorf("no %s for format table: %+v", CodeSecretRedactedLate, diags)
+	}
+}
+
+// TestRenderTableLinesWithinWidth checks what the late writer relies on to
+// find the width of a table: every line the renderer writes, with the
+// colours removed, is at most the width, so a line cut hard is a longest
+// line.
+func TestRenderTableLinesWithinWidth(t *testing.T) {
+	t.Parallel()
+
+	r := rand.New(rand.NewPCG(114, 3)) //nolint:gosec // G404: deterministic test input, not a secret
+	text, _ := synthetic(r, "private_key_pem")
+
+	res := loadResult(t, sampleMarkdownResult)
+	res.Findings[0].Message = "token " + text + " in the server arguments"
+	res.Findings[0].Title = strings.Repeat("x", 120)
+
+	for _, path := range []string{sampleTableResult, hostileResult} {
+		for _, in := range []schema.Result{res, loadResult(t, path)} {
+			for _, opts := range []TableOptions{{Width: 40, Color: true, ShowInfo: true}, {Width: 57}, {Width: 100, Color: true}} {
+				for line := range strings.SplitSeq(renderTable(t, in, opts), "\n") {
+					if n := visibleWidth([]byte(line)); n > opts.Width {
+						t.Errorf("%s, width %d: a line of %d visible characters", path, opts.Width, n)
+					}
+				}
+			}
+		}
+	}
+}

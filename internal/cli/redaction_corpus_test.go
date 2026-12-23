@@ -553,15 +553,23 @@ func TestRedactionCorpusNegativeControl(t *testing.T) {
 	problems, leaks := strictProblems(collectOutputs(t, buildBinary(t), fx), idx, planted)
 
 	late := 0
+	lateFormats := map[string]bool{}
 
 	for _, p := range problems {
 		if strings.Contains(p, lateCode) {
 			late++
+			format, _, _ := strings.Cut(p, " ")
+			lateFormats[format] = true
 		}
 	}
 
-	if late == 0 {
-		t.Errorf("the strict run passes a secret that only the last line of defence redacted; problems %v", problems)
+	// The formats that show the server name (the inventory of md and json;
+	// the table and SARIF show no inventory) must each bring their late
+	// redaction to the strict search on their own.
+	for _, format := range []string{"md", "json"} {
+		if !lateFormats[format] {
+			t.Errorf("the strict run passes the %s output, whose secret only the last line of defence redacted; problems %v", format, problems)
+		}
 	}
 
 	if leaks != 0 {
@@ -586,8 +594,10 @@ func leakText(p plantedSecret) string {
 // renderers with their normal redaction disabled. The finding's message is
 // the unredacted text (the redaction of the engine and of the rule messages
 // is off); the SARIF renderer redacts messages itself, so its message is
-// replaced after rendering; the diagnostics line carries the text as well.
-// No production switch exists for this.
+// replaced after rendering. The "diagnostics sink" case is a diagnostics line
+// written through SafeWriter.ToStderr; the CLI's own warnings on stderr do
+// not go through that writer yet, so this case does not cover them. No
+// production switch exists for this.
 func rendererRedactionOff(t *testing.T, base schema.Result, leak string) []lateCase {
 	t.Helper()
 
@@ -622,7 +632,7 @@ func rendererRedactionOff(t *testing.T, base schema.Result, leak string) []lateC
 	}
 
 	add("sarif", sarifWithMessage(t, files[0].Data, leak), nil)
-	add("diagnostics", []byte("secruna scan: warning: mcp_entry_unidentified: "+leak+"\n"), nil)
+	add("diagnostics sink", []byte("secruna scan: warning: mcp_entry_unidentified: "+leak+"\n"), nil)
 
 	return outs
 }
@@ -706,9 +716,22 @@ func TestRedactionCorpusLateWriterOnly(t *testing.T) {
 		t.Fatalf("the result has no finding to carry the secret: %v", err)
 	}
 
-	var written, late, leaks int
+	var written, late, leaks, templates int
+
+	// The text the hook puts into an output depends on the template only, not
+	// on the file type or position the secret was planted in, so one secret
+	// per template covers every pattern in every output format. Writing every
+	// planted secret takes longer than the package's test timeout under -race.
+	seen := map[string]bool{}
 
 	for i, p := range planted {
+		if seen[p.tpl.Name] {
+			continue
+		}
+
+		seen[p.tpl.Name] = true
+		templates++
+
 		for _, c := range rendererRedactionOff(t, base, leakText(p)) {
 			if !slices.Contains(idx.leaks(c.out.Data), i) {
 				t.Fatalf("the hook did not put planted secret #%d (%s) into the %s output", i+1, p, c.name)
@@ -730,6 +753,14 @@ func TestRedactionCorpusLateWriterOnly(t *testing.T) {
 				t.Errorf("%s, secret #%d (%s): no %s", c.name, i+1, p, lateCode)
 			}
 
+			// Each late redaction names the rule of the finding that holds the
+			// secret.
+			for _, d := range diags {
+				if rule := c.out.Findings[0].RuleID; d.Code == lateCode && d.RuleID != rule {
+					t.Errorf("%s, secret #%d (%s): %s names rule %q, want %q", c.name, i+1, p, lateCode, d.RuleID, rule)
+				}
+			}
+
 			if l := idx.leaks(buf.Bytes()); len(l) > 0 {
 				leaks += len(l)
 				t.Errorf("%s, secret #%d (%s): the written output still holds %d planted secrets", c.name, i+1, p, len(l))
@@ -742,5 +773,9 @@ func TestRedactionCorpusLateWriterOnly(t *testing.T) {
 		}
 	}
 
-	t.Logf("late writer only: %d secrets planted, %d outputs written, %d reported %s, %d leaks", len(planted), written, late, lateCode, leaks)
+	if want := len(ruletest.Templates()); templates != want {
+		t.Errorf("late writer only: %d templates written, want %d", templates, want)
+	}
+
+	t.Logf("late writer only: %d secrets planted, %d templates, %d outputs written, %d reported %s, %d leaks", len(planted), templates, written, late, lateCode, leaks)
 }
