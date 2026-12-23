@@ -193,11 +193,17 @@ func inContainer(ctx context.Context, o StdioOptions, runtime, name string, args
 	defer stopTotal()
 	start, total := startCtx.Done(), totalCtx.Done()
 	var got outcome
-	limit := ""
+	limit, listed := "", false
 	for wait := true; wait; {
 		select {
 		case got = <-done:
-			wait = false
+			listed, wait = true, false
+			// The listing runs under a context derived from ctx: when the caller gives up, both
+			// channels can be ready at once and select picks one at random. A listing that ended on
+			// the caller's cancel is the caller giving up, not a protocol error.
+			if got.err != nil && ctx.Err() != nil {
+				limit = DetailCanceled
+			}
 		case <-start:
 			start = nil // the limit counts only until the handshake is answered
 			if !started.Load() {
@@ -222,7 +228,9 @@ func inContainer(ctx context.Context, o StdioOptions, runtime, name string, args
 	s.Status = StatusFailed
 	switch {
 	case limit != "":
-		<-done
+		if !listed {
+			<-done
+		}
 
 		return s, limit, true, killFailed
 	case out.over.Load():
