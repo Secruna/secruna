@@ -31,8 +31,9 @@ var (
 	ErrNoSignatures = errors.New("sign: envelope has no signatures")
 )
 
-// Envelope is a parsed DSSE v1.0 envelope. Its fields are not exported and it has no method that returns the
-// payload: the payload is reached only through Verify.
+// Envelope is a parsed DSSE v1.0 envelope. Its fields are not exported, it has no method that returns the
+// payload and fmt prints it without the payload: the payload is reached only through Verify (or Accept and
+// FeedKeys.Verify, which call it).
 type Envelope struct {
 	payloadType string
 	payload     []byte
@@ -94,6 +95,13 @@ func ParseEnvelope(data []byte) (*Envelope, error) {
 		return nil, ErrNoSignatures
 	}
 	return &env, nil
+}
+
+// Format prints the number of signatures for every verb, and neither the payload nor the payload type, so that
+// an envelope in a log line or an error carries no unverified content. It has a value receiver so that it covers
+// an Envelope value as well as a pointer.
+func (e Envelope) Format(f fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(f, "sign.Envelope{signatures: %d}", len(e.signatures))
 }
 
 // PayloadType returns the payload type of the envelope. It is authenticated only after Verify has succeeded;

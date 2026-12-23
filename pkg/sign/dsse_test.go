@@ -430,7 +430,9 @@ func TestVerifyRejects(t *testing.T) {
 		{"a signature over the payload without PAE", "signed-without-pae", ErrSignedWithoutPAE},
 		{"non-canonical base64", "base64-trailing-bits", ErrBase64},
 	}
-	distinct := map[error]bool{}
+	// distinct maps the codes that a returned error wraps to the case that returned it.
+	distinct := map[string]string{}
+	all := codes()
 	for _, c := range cases {
 		v, found := vectors[c.id]
 		if !found {
@@ -441,10 +443,17 @@ func TestVerifyRejects(t *testing.T) {
 		}
 		err := checkVector(t, ks, v)
 		t.Logf("%-42s -> %v", c.name, err)
-		distinct[c.want] = true
-	}
-	if len(distinct) != len(cases) {
-		t.Errorf("%d distinct errors over the %d cases, want %d", len(distinct), len(cases), len(cases))
+		var wrapped []string
+		for _, code := range slices.Sorted(maps.Keys(all)) {
+			if errors.Is(err, all[code]) {
+				wrapped = append(wrapped, code)
+			}
+		}
+		class := strings.Join(wrapped, "+")
+		if other, seen := distinct[class]; seen || class == "" {
+			t.Errorf("%s: the error wraps %q, as %q does: the errors are not distinct", c.name, class, other)
+		}
+		distinct[class] = c.name
 	}
 }
 
@@ -682,12 +691,22 @@ func TestParseKeySetRejects(t *testing.T) {
 		"time without milliseconds":   replaceOnce(t, good, revokedAt, "2026-06-01T00:00:00Z"),
 		"time with an offset":         replaceOnce(t, good, revokedAt, "2026-06-01T00:00:00.000+00:00"),
 		"not_after before not_before": strings.ReplaceAll(good, notAfter, "2025-01-01T00:00:00.000Z"),
-		"not_before absent":           strings.ReplaceAll(good, `"not_before"`, `"note"`),
+		"not_before absent": replaceOnce(t, good, `"not_before": "`+notBefore+`",
+      "public_key": "`+feedPub, `"public_key": "`+feedPub),
+		"member name in another case": replaceOnce(t, good, `"purpose": "licence"`, `"Purpose": "licence"`),
+		"repeated public_key":         replaceOnce(t, good, `"purpose": "licence"`, `"public_key": "`+feedPub+`", "purpose": "licence"`),
+		"repeated schema":             replaceOnce(t, good, `"schema"`, `"schema": "secruna.keyset/v1", "schema"`),
+		"revoked_at null":             replaceOnce(t, good, `"revoked_at": "`+revokedAt+`"`, `"revoked_at": null`),
+		"unknown purpose":             replaceOnce(t, good, `"licence"`, `"device"`),
 	}
 	for _, name := range slices.Sorted(maps.Keys(cases)) {
 		if ks, err := ParseKeySet([]byte(cases[name])); !errors.Is(err, ErrKeySet) || ks != nil {
 			t.Errorf("%s: key set %v, error %v, want ErrKeySet", name, ks, err)
 		}
+	}
+	// The absent not_before is rejected for its own reason, not as an unknown or a misspelt member.
+	if _, err := ParseKeySet([]byte(cases["not_before absent"])); err == nil || !strings.Contains(err.Error(), "not_before") {
+		t.Errorf("not_before absent: error %v, want one about not_before", err)
 	}
 }
 
@@ -704,16 +723,35 @@ func TestPAE(t *testing.T) {
 	}
 }
 
-// TestNoUnverifiedPayloadAccess: only the generic Verify, the certified-feed Verify method and Accept (which
-// returns what Verify returns) return bytes, no exported struct has an exported field, and no method of Envelope or
-// KeySet returns anything but a string. Signing caller-owned bytes and PAE are also permitted; these functions cannot extract an unverified Envelope payload.
+// TestNoUnverifiedPayloadAccess is acceptance criterion 3, read conservatively. It lists every exported function,
+// method (of any type, interfaces included), function type and package-level variable of the package with each
+// result whose type could carry payload bytes, and the list must equal the reviewed one below. Only error, bool,
+// int, time.Time and the opaque types of the package are left out, so a new accessor fails here whatever it
+// returns: []byte, string, a named byte type, an io.Reader or a function value. The reviewed entries return the
+// payload after Verify only (Verify, Accept, FeedKeys.Verify), sign or encode bytes that the caller owns (PAE,
+// Seal, Sign), or return strings that are no payload (key ids, the payload type, a rejection value). No exported
+// struct has an exported field, and fmt prints an envelope without its payload.
 func TestNoUnverifiedPayloadAccess(t *testing.T) {
 	t.Parallel()
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var returnBytes, exportedFields []string
+	opaque := map[string]bool{
+		"error": true, "bool": true, "int": true, "time.Time": true,
+		"*Envelope": true, "*KeySet": true, "*FeedKeys": true, "Signer": true,
+	}
+	var found, exportedFields []string
+	results := func(name string, list *ast.FieldList) {
+		if list == nil {
+			return
+		}
+		for _, result := range list.List {
+			if typ := types.ExprString(result.Type); !opaque[typ] {
+				found = append(found, name+" "+typ)
+			}
+		}
+	}
 	fset := token.NewFileSet()
 	for _, entry := range entries {
 		if !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
@@ -723,41 +761,60 @@ func TestNoUnverifiedPayloadAccess(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ast.Inspect(file, func(n ast.Node) bool {
-			switch n := n.(type) {
+		for _, decl := range file.Decls {
+			switch decl := decl.(type) {
 			case *ast.FuncDecl:
-				if !n.Name.IsExported() || n.Type.Results == nil {
-					return false
+				if !decl.Name.IsExported() {
+					continue
 				}
-				for _, result := range n.Type.Results.List {
-					if strings.Contains(types.ExprString(result.Type), "byte") {
-						name := n.Name.Name
-						if n.Recv != nil {
-							name = types.ExprString(n.Recv.List[0].Type) + "." + name
+				name := decl.Name.Name
+				if decl.Recv != nil {
+					name = types.ExprString(decl.Recv.List[0].Type) + "." + name
+				}
+				results(name, decl.Type.Results)
+			case *ast.GenDecl:
+				for _, spec := range decl.Specs {
+					switch spec := spec.(type) {
+					case *ast.TypeSpec:
+						exportedFields = append(exportedFields, typeAccess(spec, results)...)
+					case *ast.ValueSpec:
+						if decl.Tok != token.VAR {
+							continue
 						}
-						returnBytes = append(returnBytes, name)
-					}
-				}
-				return false
-			case *ast.TypeSpec:
-				if st, isStruct := n.Type.(*ast.StructType); isStruct && n.Name.IsExported() {
-					for _, field := range st.Fields.List {
-						for _, name := range field.Names {
-							if name.IsExported() {
-								exportedFields = append(exportedFields, n.Name.Name+"."+name.Name)
+						for i, name := range spec.Names {
+							if name.IsExported() && (i >= len(spec.Values) || !isErrorsNew(spec.Values[i])) {
+								found = append(found, "var "+name.Name)
 							}
-						}
-						if len(field.Names) == 0 {
-							exportedFields = append(exportedFields, n.Name.Name+" (embedded field)")
 						}
 					}
 				}
 			}
-			return true
-		})
+		}
 	}
-	if want := []string{"Accept", "*ed25519Signer.Sign", "*FeedKeys.Verify", "*FeedKeys.VerifyReleaseDigests", "PAE", "Seal", "Verify"}; !slices.Equal(returnBytes, want) {
-		t.Errorf("exported functions that return bytes: %v, want %v", returnBytes, want)
+	slices.Sort(found)
+	want := []string{
+		"*Envelope.PayloadType string",
+		"*FeedKeys.Check string",
+		"*FeedKeys.Verify []byte",
+		"*FeedKeys.Verify string",
+		"*FeedKeys.VerifyReleaseDigests []byte",
+		"*FeedKeys.VerifyReleaseDigests string",
+		"*ed25519Signer.Algorithm string",
+		"*ed25519Signer.KeyID string",
+		"*ed25519Signer.Sign []byte",
+		"Accept []byte",
+		"Accept string",
+		"PAE []byte",
+		"Rejection string",
+		"Seal []byte",
+		"Signer.Algorithm string",
+		"Signer.KeyID string",
+		"Signer.Sign []byte",
+		"Verify []byte",
+		"Verify string",
+	}
+	if !slices.Equal(found, want) {
+		t.Errorf("exported results that could carry bytes:\n%s\nwant (reviewed):\n%s", strings.Join(found, "\n"), strings.Join(want, "\n"))
 	}
 	if len(exportedFields) != 0 {
 		t.Errorf("exported struct fields: %v, want none", exportedFields)
@@ -765,13 +822,76 @@ func TestNoUnverifiedPayloadAccess(t *testing.T) {
 	if out := reflect.TypeOf(Verify).Out(0); out != reflect.TypeFor[[]byte]() {
 		t.Errorf("Verify returns %v first, want []byte", out)
 	}
-	for _, typ := range []reflect.Type{reflect.TypeFor[*Envelope](), reflect.TypeFor[*KeySet]()} {
+	for typ, want := range map[reflect.Type][]string{
+		reflect.TypeFor[*Envelope](): {"Format", "PayloadType"},
+		reflect.TypeFor[*KeySet]():   nil,
+	} {
+		var methods []string
 		for method := range typ.Methods() {
-			for i := range method.Type.NumOut() {
-				if out := method.Type.Out(i); out.Kind() != reflect.String {
-					t.Errorf("%v.%s returns %v, want strings only", typ, method.Name, out)
+			methods = append(methods, method.Name)
+		}
+		if !slices.Equal(methods, want) {
+			t.Errorf("methods of %v: %v, want %v", typ, methods, want)
+		}
+	}
+}
+
+// typeAccess passes the exported methods of an interface and an exported function type to results, and returns
+// the exported fields of an exported struct.
+func typeAccess(spec *ast.TypeSpec, results func(string, *ast.FieldList)) []string {
+	var fields []string
+	switch typ := spec.Type.(type) {
+	case *ast.InterfaceType:
+		for _, method := range typ.Methods.List {
+			if fn, isFunc := method.Type.(*ast.FuncType); isFunc && len(method.Names) == 1 && method.Names[0].IsExported() {
+				results(spec.Name.Name+"."+method.Names[0].Name, fn.Results)
+			}
+		}
+	case *ast.FuncType:
+		if spec.Name.IsExported() {
+			results("type "+spec.Name.Name, typ.Results)
+		}
+	case *ast.StructType:
+		if !spec.Name.IsExported() {
+			break
+		}
+		for _, field := range typ.Fields.List {
+			for _, name := range field.Names {
+				if name.IsExported() {
+					fields = append(fields, spec.Name.Name+"."+name.Name)
 				}
 			}
+			if len(field.Names) == 0 {
+				fields = append(fields, spec.Name.Name+" (embedded field)")
+			}
+		}
+	}
+	return fields
+}
+
+// isErrorsNew reports whether expr is a call of errors.New: the only exported variables are sentinel errors.
+func isErrorsNew(expr ast.Expr) bool {
+	call, isCall := expr.(*ast.CallExpr)
+	if !isCall {
+		return false
+	}
+	return types.ExprString(call.Fun) == "errors.New"
+}
+
+// TestEnvelopeFormat: every fmt verb prints an envelope, and the value behind it, without the payload.
+func TestEnvelopeFormat(t *testing.T) {
+	t.Parallel()
+	env, err := ParseEnvelope(readFile(t, exampleDir+"feed.dsse.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "sign.Envelope{signatures: 1}"
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x"} {
+		if got := fmt.Sprintf(verb, env); got != want {
+			t.Errorf("Sprintf(%q, env) = %q, want %q", verb, got, want)
+		}
+		if got := fmt.Sprintf(verb, *env); got != want {
+			t.Errorf("Sprintf(%q, *env) = %q, want %q", verb, got, want)
 		}
 	}
 }
@@ -835,10 +955,19 @@ func TestVerifyPurposeMatchesPayloadType(t *testing.T) {
 	t.Parallel()
 	keys := buildKeySet(t)
 	keys.Keys = append(keys.Keys, edKey("test-bundle", "bundle", feedKey()), edKey("test-audit", "audit", feedKey()))
-	keys.Keys = append(keys.Keys, edKey("test-unknown", "unknown", feedKey()), edKey("test-root", "feed-root", feedKey()), edKey("test-device", "device", feedKey()))
+	keys.Keys = append(keys.Keys, edKey("test-unknown", "feed", feedKey()), edKey("test-root", "feed-root", feedKey()), edKey("test-device", "feed", feedKey()))
 	ks, err := ParseKeySet(keys.text(t))
 	if err != nil {
 		t.Fatal(err)
+	}
+	// ParseKeySet refuses purposes it does not know; set them afterwards to test that Verify refuses them too.
+	for i := range ks.keys {
+		switch ks.keys[i].id {
+		case "test-unknown":
+			ks.keys[i].purpose = "unknown"
+		case "test-device":
+			ks.keys[i].purpose = "device"
+		}
 	}
 	at := mustTime(t, signedAt)
 	payload := []byte(`{}`)

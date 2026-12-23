@@ -40,6 +40,26 @@ const (
 	PurposeAudit    Purpose = "audit"
 )
 
+// knownPurpose reports whether p is one of the purposes above, the ones that ParseKeySet accepts.
+func knownPurpose(p Purpose) bool {
+	switch p {
+	case PurposeFeedRoot, PurposeFeed, PurposeLicence, PurposeBundle, PurposeAudit:
+		return true
+	}
+	return false
+}
+
+// keySetMember reports whether name is a member name of a key set document or of its keys, spelt as keySetDoc
+// and keyDoc spell it. DisallowUnknownFields has already checked on which level each one stands.
+func keySetMember(name string) bool {
+	switch name {
+	case "schema", "org_id", "issued_at", "note", "keys",
+		"kid", "alg", "purpose", "public_key", "not_before", "not_after", "revoked_at":
+		return true
+	}
+	return false
+}
+
 // Errors of ParseKeySet and Verify.
 var (
 	// ErrKeySet: the text is not a usable secruna.keyset/v1 document.
@@ -99,8 +119,9 @@ type keyDoc struct {
 	RevokedAt *string `json:"revoked_at"`
 }
 
-// ParseKeySet parses the JSON text of a key set (conventions §5.1). It checks what Verify relies on: the
-// schema name, 1 to 16 keys, unique non-empty key ids, a known algorithm, a purpose, canonical base64 of the
+// ParseKeySet parses the JSON text of a key set (conventions §5.1). It checks what Verify relies on: member
+// names spelt exactly and not repeated, no null, the schema name, 1 to 16 keys, unique non-empty key ids, a
+// known algorithm, one of the purposes of this package, canonical base64 of the
 // public key (32 bytes for ed25519), and the timestamps. It returns no key set with an error. The caller decides
 // whether the key set is trusted: ParseKeySet does not verify where it comes from.
 func ParseKeySet(data []byte) (*KeySet, error) {
@@ -115,6 +136,11 @@ func ParseKeySet(data []byte) (*KeySet, error) {
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%w: data after the document", ErrKeySet)
+	}
+	// encoding/json matches member names in any case, lets the last of repeated members win and reads null as
+	// absent. The document has decoded, so it is at most three levels deep; read it again strictly.
+	if err := (reader{json.NewDecoder(bytes.NewReader(data))}).strict(); err != nil {
+		return nil, fmt.Errorf("%w: a member is repeated, misspelt or null", ErrKeySet)
 	}
 	if doc.Schema != keySetSchema || len(doc.Keys) == 0 || len(doc.Keys) > maxKeys {
 		return nil, fmt.Errorf("%w: schema %s with 1 to %d keys is required", ErrKeySet, keySetSchema, maxKeys)
@@ -135,8 +161,8 @@ func ParseKeySet(data []byte) (*KeySet, error) {
 
 func parseKey(d keyDoc) (key, error) {
 	k := key{id: d.Kid, alg: d.Alg, purpose: Purpose(d.Purpose)}
-	if k.id == "" || len(k.id) > maxKeyIDLen || k.purpose == "" {
-		return key{}, errors.New("kid and purpose are required")
+	if k.id == "" || len(k.id) > maxKeyIDLen || !knownPurpose(k.purpose) {
+		return key{}, errors.New("kid and a known purpose are required")
 	}
 	var err error
 	if k.public, err = decodeBase64(d.PublicKey); err != nil {
@@ -237,6 +263,34 @@ func (ks *KeySet) check(s signature, purpose Purpose, payloadType string, at tim
 		return ErrUnsupportedAlgorithm
 	}
 	return ErrSignatureMismatch
+}
+
+// strict reads one JSON value and returns an error for a repeated member, a member name that keySetMember does not
+// know, or a null.
+func (r reader) strict() error {
+	tok, err := r.dec.Token()
+	if err != nil || tok == nil {
+		return fmt.Errorf("%w: null or unreadable value", ErrMalformed)
+	}
+	d, isDelim := tok.(json.Delim)
+	if !isDelim {
+		return nil
+	}
+	seen := map[string]bool{}
+	for r.dec.More() {
+		if d == '{' {
+			name, err := r.str()
+			if err != nil || seen[name] || !keySetMember(name) {
+				return fmt.Errorf("%w: repeated or unknown member", ErrMalformed)
+			}
+			seen[name] = true
+		}
+		if err := r.strict(); err != nil {
+			return err
+		}
+	}
+	_, err = r.dec.Token()
+	return err
 }
 
 // verifies reports whether sig is a valid signature of message under k, for either algorithm, whatever the time.
