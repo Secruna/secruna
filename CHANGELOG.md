@@ -30,10 +30,13 @@ the currently pinned v1.0.1 does not include it.
 - `secruna scan --staged` reports `symlink_outside_root` for a tracked configuration file that is a symbolic link out of the repository, as a scan without the flag does; before, the file was listed as not assessed without that diagnostic.
 - The compile report of `secruna guard apply` and `secruna guard validate --compile` states more exactly what each client enforces: a blocked file read or web fetch is "not enforceable" on Codex, which sends no hook event for it (before: "hook"); a rule for several kinds of action lists the notes of each kind; native entries are counted for the rule that wrote them; the exec-policy rules of the Codex `requirements.toml` are counted at system scope; and an unknown client version is left out instead of written as an empty string.
 - `secruna feed update`, the command that downloads, verifies and installs a newer signed known-bad feed, follows up to five redirects between its allowed hosts; before, it refused the fifth. Without a home directory it stops before it requests anything, and an update that installs a feed removes temporary files older than one hour that a killed update left in `~/.secruna/feed`.
+- `secruna guard report` also counts a stricter decision that a rule in observe mode would have made for an enforced call (`would block` or `would ask`, the daily asks, the top lists and the suggestions); before, only the enforced decision was counted. In `--format md`, Markdown and HTML characters in text from the log and the policy are escaped.
+- A day in `--since` and `--until` of `secruna guard log`, `guard report` and `guard replay` is 24 hours in every time zone; before, it was an hour longer or shorter over a change to or from daylight saving time.
 
 ### Security
 
 - `secruna audit verify` checks the signed manifest against the published schema `audit-export-v1` (`manifest_schema`, exit 1) and reports a JSON Lines file that changes during the verification as `file_hash_mismatch`. `secruna audit verify` and `secruna evidence verify` no longer follow a symbolic link in place of the manifest or a listed file (exit 2).
+- `secruna guard log --json` redacts credential-shaped values and replaces control characters in every text member of a record, such as the MCP tool and the program name; before, only the summary, reason, directory, paths and hosts were covered.
 
 ## [0.1.7] - 2026-12-22
 

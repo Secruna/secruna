@@ -279,6 +279,45 @@ func TestGuardLogFollow(t *testing.T) {
 	}
 }
 
+// TestGuardLogFollowRollover: --follow prints the rest of a daily file and moves on to the file of
+// the next day, each record once.
+func TestGuardLogFollowRollover(t *testing.T) {
+	t.Parallel()
+	home := writeSynthLog(t, synthDay()[:2])
+	n := 0
+	now := logNow()
+	l, err := eventlog.Open(eventlog.Config{
+		Home: home, ChainID: "0190f3a2-7b1c-7d4e-8f00-0123456789ab", OS: "linux", Version: "0.1.0-test",
+		Now: func() time.Time { return now }, NewID: func() string { n++; return fmt.Sprintf("evt_%026d", 2000+n) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	polls := 0
+	sleep := func(ctx context.Context, _ time.Duration) error {
+		polls++
+		switch polls {
+		case 1: // both between two polls: the last record of the day and the first of the next
+			appendEntry(ctx, t, l, 50, logEntry{now, "cursor", "shell", "ask", "late-rule", "make evening", true})
+			now = now.AddDate(0, 0, 1)
+			appendEntry(ctx, t, l, 51, logEntry{now, "cursor", "shell", "ask", "late-rule", "make morning", true})
+		case 2:
+			appendEntry(ctx, t, l, 52, logEntry{now, "cursor", "shell", "ask", "late-rule", "make noon", true})
+		case 4:
+			return context.Canceled
+		}
+		return nil
+	}
+	code, out, errOut := runGuardLog(t, home, sleep, "--follow")
+	if filepath.Base(newestDayFile(t, home)) != "2026-11-23.jsonl" {
+		t.Fatal("the log did not roll over to the next day")
+	}
+	evening, morning, noon := strings.Index(out, "make evening"), strings.Index(out, "make morning"), strings.Index(out, "make noon")
+	if code != ExitOK || errOut != "" || evening < 0 || morning < evening || noon < morning || strings.Count(out, "make ") != 3 {
+		t.Errorf("follow: exit %d, stderr %q, out:\n%s", code, errOut, out)
+	}
+}
+
 // newestDayFile returns the path of the newest daily file of home.
 func newestDayFile(t *testing.T, home string) string {
 	t.Helper()
@@ -438,5 +477,90 @@ func TestGuardLogReportCommandNames(t *testing.T) {
 	}
 	if n := newGuardReport(t.Context(), &out, &out, Build{}, &code).Name(); n != "report" {
 		t.Errorf("report command name %q", n)
+	}
+}
+
+// TestGuardLogJSONRedactsEveryMember: --json passes every string member through the display form,
+// and leaves a record without a secret as it is in the log, except for the local members.
+func TestGuardLogJSONRedactsEveryMember(t *testing.T) {
+	t.Parallel()
+	raw, _, err := ruletest.Expand([]byte("{{secret:github_token:1}}"), "guard-log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := string(raw)
+	rec := schema.Event{
+		Type: "guard.decision", TS: "2026-11-22T11:30:00.000Z", Client: token, NativeTool: token, Decision: "ask", RuleID: token,
+		Repo: &schema.Repo{Remote: token, Branch: token}, Shell: &schema.EventShell{Program: token, Programs: []string{"env", token}},
+		MCP: &schema.EventMCP{Server: token, Tool: token + "\x1b[2J", ArgKeys: []string{token}}, Paths: []string{token},
+		MatchedRules: []schema.MatchedRule{{RuleID: token}}, Would: &schema.Would{Decision: "blocked", Reason: token},
+	}
+	line, _ := json.Marshal(rec)
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "events"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "events", "2026-11-22.jsonl"), append(line, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ := runGuardLog(t, home, nil, "--json")
+	if code != ExitOK || strings.Contains(out, token) || strings.Contains(out, "u001b") || strings.Count(out, "[REDACTED:github_token") != 13 {
+		t.Errorf("exit %d, out %q", code, out)
+	}
+
+	home = writeSynthLog(t, synthDay())
+	b, err := os.ReadFile(newestDayFile(t, home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := report.ParseLines(b)
+	_, out, _ = runGuardLog(t, home, nil, "--json", "--since", "1d")
+	printed, _ := report.ParseLines([]byte(out))
+	for i := range stored {
+		stored[i].Local = nil
+	}
+	if diff := cmp.Diff(stored, printed); diff != "" {
+		t.Errorf("a record without a secret changed (-stored +printed):\n%s", diff)
+	}
+}
+
+// TestParseWhenDays: a day of --since is 24 hours whatever the time zone of the device, also over
+// a change to or from daylight saving time, as the log and the report count UTC days.
+func TestParseWhenDays(t *testing.T) {
+	t.Parallel()
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, now := range []time.Time{
+		time.Date(2026, 10, 26, 12, 0, 0, 0, berlin), // summer time ended on 25 October
+		time.Date(2026, 3, 30, 12, 0, 0, 0, berlin),  // summer time began on 29 March
+	} {
+		got, err := parseWhen("2d", now)
+		if err != nil || now.Sub(got) != 48*time.Hour {
+			t.Errorf("parseWhen(2d) at %v is %v back (%v), want 48h", now, now.Sub(got), err)
+		}
+	}
+}
+
+// TestGuardReportPolicyUnreadable: without a valid policy the rule ids are unknown, and the report
+// says that never-fired rules are not assessed instead of listing none.
+func TestGuardReportPolicyUnreadable(t *testing.T) {
+	t.Parallel()
+	for name, text := range map[string]string{"absent": "", "invalid": "version: [\n"} {
+		f := newExplainFixture(t, []byte(text))
+		if ids := policyRuleIDs(t.Context(), f.dev); ids != nil {
+			t.Errorf("%s policy: rule ids %q, want nil", name, ids)
+		}
+		home := writeSynthLog(t, synthDay())
+		var stdout, stderr bytes.Buffer
+		code := 0
+		c := guardReportCommand(t.Context(), &stdout, &stderr, &code, func() (reportDevice, error) {
+			return reportDevice{Home: home, Now: logNow, Rules: func(ctx context.Context) []string { return policyRuleIDs(ctx, f.dev) }}, nil
+		})
+		c.SetArgs([]string{"--since", "14d"})
+		if err := c.Execute(); err != nil || code != ExitOK || !strings.Contains(stdout.String(), "Never fired     not assessed (the current policy could not be read)") {
+			t.Errorf("%s policy: exit %d, out:\n%s", name, code, stdout.String())
+		}
 	}
 }
