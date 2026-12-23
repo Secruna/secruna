@@ -5,6 +5,7 @@ package workflows_test
 
 import (
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -31,6 +32,9 @@ func TestEnvironmentRuleAcceptsTheTagWorkflow(t *testing.T) {
 		"tag push and workflow_dispatch":     {"release.yml", strings.Replace(dispatchRelease(t), hostedRunner, hostedRunner+"    environment: release\n", 1)},
 		"tags as a block list":               {"release.yml", strings.Replace(withEnvironment, releaseTrigger, "  push:\n    tags:\n      - \"v*\" # releases\n", 1)},
 		"another environment in ci.yml":      {"ci.yml", strings.Replace(goodWorkflow, hostedRunner, hostedRunner+"    environment: names\n", 1)},
+		"variable of that name in ci.yml":    {"ci.yml", strings.Replace(goodWorkflow, hostedRunner, hostedRunner+"    env:\n      environment: release\n", 1)},
+		"action input of that name":          {"ci.yml", goodWorkflow + "      - uses: ./integrations/scan-action\n        with:\n          environment: release\n"},
+		"one-line command with the text":     {"ci.yml", goodWorkflow + "      - run: 'echo environment: release'\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -56,6 +60,13 @@ func TestEnvironmentRuleReportsEachDefect(t *testing.T) {
 		"mapping form":                       {"ci.yml", goodWorkflow, hostedRunner, hostedRunner + "    environment:\n      name: release\n"},
 		"flow mapping":                       {"ci.yml", goodWorkflow, hostedRunner, hostedRunner + "    environment: { name: release }\n"},
 		"name from an expression":            {"ci.yml", goodWorkflow, hostedRunner, hostedRunner + "    environment: ${{ vars.TARGET }}\n"},
+		"name on the next line":              {"ci.yml", goodWorkflow, hostedRunner, hostedRunner + "    environment:\n      release\n"},
+		"key with an escape":                 {"ci.yml", goodWorkflow, hostedRunner, hostedRunner + "    \"environ\\u006dent\": release\n"},
+		"key and value on two lines":         {"ci.yml", goodWorkflow, hostedRunner, hostedRunner + "    ? environment\n    : release\n"},
+		"given twice":                        {"ci.yml", goodWorkflow, hostedRunner, hostedRunner + "    environment: names\n    environment: release\n"},
+		"job in flow form":                   {"ci.yml", goodWorkflow, "\njobs:\n", "\njobs:\n  flow: { runs-on: ubuntu-24.04, environment: release }\n"},
+		"in a second document":               {"ci.yml", goodWorkflow, "name: ci\n", "name: first\n---\nname: ci\njobs:\n  a:\n    environment: release\n---\n"},
+		"invalid YAML":                       {"ci.yml", goodWorkflow, hostedRunner, hostedRunner + "    name: a: b\n"},
 		"release.yml on pull_request":        {"release.yml", goodRelease, releaseTrigger, releaseTrigger + "  pull_request:\n"},
 		"release.yml on pull_request_target": {"release.yml", goodRelease, releaseTrigger, releaseTrigger + "  pull_request_target:\n"},
 		"release.yml on workflow_run":        {"release.yml", goodRelease, releaseTrigger, releaseTrigger + "  workflow_run:\n    workflows: [ci]\n"},
@@ -169,6 +180,53 @@ func TestReleaseJobRefusesToStartWithoutItsSecrets(t *testing.T) {
 
 		if got := uncheckedSecrets(broken); !slices.Equal(got, []string{name}) {
 			t.Errorf("without %s in the loop: unchecked = %q, want [%q]", name, got, name)
+		}
+	}
+}
+
+// The step that TestReleaseJobRefusesToStartWithoutItsSecrets reads, run: it
+// succeeds with every secret set, and with one absent or empty it fails and
+// names that one only.
+func TestReleaseJobStopsOnAnAbsentOrEmptySecret(t *testing.T) {
+	t.Parallel()
+
+	script := ""
+
+	for _, step := range releaseModeWorkflow(t).Jobs["release"].Steps {
+		if step.Name == "Refuse a release without the notarisation secrets or the tap token" {
+			script = step.Run
+		}
+	}
+
+	if script == "" {
+		t.Fatal("the job release has no step that refuses absent secrets")
+	}
+
+	run := func(environment []string) (string, error) {
+		cmd := exec.CommandContext(t.Context(), "bash", "-euc", script)
+		cmd.Env = append([]string{"PATH=/usr/bin:/bin"}, environment...)
+		out, err := cmd.CombinedOutput()
+
+		return string(out), err
+	}
+
+	var all []string
+	for _, name := range releaseSecrets() {
+		all = append(all, name+"={{secret:fixture:1}}")
+	}
+
+	if out, err := run(all); err != nil || out != "" {
+		t.Fatalf("every secret set: err = %v, output = %q, want success and no output", err, out)
+	}
+
+	for index, name := range releaseSecrets() {
+		others := slices.Delete(slices.Clone(all), index, index+1)
+
+		for state, environment := range map[string][]string{"absent": others, "empty": append(slices.Clone(others), name+"=")} {
+			out, err := run(environment)
+			if err == nil || strings.Count(out, "::error::") != 1 || !strings.Contains(out, "the secret "+name+" ") {
+				t.Errorf("%s %s: err = %v, output = %q, want a failure that names it only", name, state, err, out)
+			}
 		}
 	}
 }
