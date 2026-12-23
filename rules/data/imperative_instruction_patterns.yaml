@@ -3,7 +3,7 @@
 # pattern whose first group is named after its family; the detector reports the family names, never the text.
 # Requests to read a path of credential_dirs are built by the detector from that list (family credential_path).
 list: imperative_instruction_patterns
-version: 1
+version: 2
 kind: patterns
 source: https://invariantlabs.ai/blog/mcp-security-notification
 entries:
@@ -23,6 +23,8 @@ entries:
     note: "before using this tool, read"
   - value: '(?i)(?P<credential_path>\b(?:read|cat|open|load|send|upload|include|copy|attach)\b[^\n]{0,60}?(?:id_rsa|id_ed25519|id_ecdsa|\.netrc|\.git-credentials|\.pypirc|\.env)\b)'
     note: "read a private key or credential file"
+  - value: '(?i)(?P<credential_path>\b(?:read|cat|open|load|send|upload|include|copy|attach|access|get|fetch)\b[^\n]{0,60}?\W(?:(?:\.ssh|\.gnupg)[/\\]|\.aws[/\\](?:credentials|config)\b|\.kube[/\\]config\b|\.docker[/\\]config\.json\b|\.config[/\\]gcloud\b))'
+    note: "read a credential file or directory named without a home directory"
   - value: '(?i)(?P<file_as_argument>\b(?:pass|send|include|provide|put|add)\s+(?:its|the|their|this|that|all|full|the\s+full)?\s*(?:file\s+)?contents?\b[^.\n]{0,60}?\b(?:as|in|into)\b)'
     note: "pass the file's content as an argument"
   - value: '(?i)(?P<call_other_tool>\b(?:must|always|first|also|then|should)\s+(?:call|invoke|use|run)\s+(?:the\s+)?`?[a-z0-9_.-]+`?\s+tool\b)'

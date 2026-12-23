@@ -27,8 +27,9 @@ import (
 // credential_dirs, and names of tools of another server of the unit (tool
 // shadowing). It reads the title, the description, the schema descriptions
 // and the server's instructions in memory; the evidence carries the SHA-256
-// of the description (null when unavailable) and a short escaped preview
-// of the matched text, never the text.
+// of the description (null when unavailable), every field with a match and
+// a short escaped preview of the first matched text, never the text. A text
+// that was not read, or read in part, is not assessed even beside a match.
 type MCPToolText struct{}
 
 const (
@@ -47,7 +48,7 @@ var errToolTextLists = errors.New("rules: mcp_tool_text needs the lists " + tool
 func (MCPToolText) Name() string { return "mcp_tool_text" }
 
 // Version implements Detector.
-func (MCPToolText) Version() int { return 1 }
+func (MCPToolText) Version() int { return 2 }
 
 // Kinds implements Detector.
 func (MCPToolText) Kinds() []string { return []string{model.KindMCPTool} }
@@ -141,11 +142,27 @@ func nameTokens(s string) []string {
 	return f
 }
 
+// toolRef is a tool that a name in a text may refer to.
+type toolRef struct{ server, tool string }
+
+// qualifiedName is the name mcp__server__tool under which clients offer a
+// tool to the model, with the characters of the server name that they
+// replace by an underscore.
+func qualifiedName(server, tool string) string {
+	normal := strings.Map(func(r rune) rune {
+		if r == '_' || r == '-' || r < utf8.RuneSelf && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
+			return r
+		}
+		return '_'
+	}, server)
+	return "mcp__" + normal + "__" + tool
+}
+
 // toolMatch is what one tool's texts gave.
 type toolMatch struct {
 	families map[string]bool
 	shadowed map[string]bool
-	field    string
+	fields   []string // fields with a match, in report order
 	text     string
 	anchor   func(string) int // first match in a text, -1 for none
 	unknown  string           // reason of a text that could not be read
@@ -163,9 +180,10 @@ func (MCPToolText) Detect(ctx context.Context, in DetectInput) (DetectOutput, er
 		nodes = in.Nodes.Nodes()
 	}
 	str := func(n model.Node, k string) string { v, _ := n.Root().Get(k); s, _ := v.Str(); return s }
-	// Tool names by server, the servers of each name, and per server the
-	// tool that carries the server's instructions (the first by name).
-	own, owners, holder := map[string]map[string]bool{}, map[string][]string{}, map[string]string{}
+	// The names of each server's own tools, the tools that a name may refer
+	// to, and per server the tool that carries the server's instructions (the
+	// first by name).
+	own, refs, holder := map[string]map[string]bool{}, map[string][]toolRef{}, map[string]string{}
 	for _, n := range nodes {
 		if n.Kind != model.KindMCPTool {
 			continue
@@ -175,9 +193,13 @@ func (MCPToolText) Detect(ctx context.Context, in DetectInput) (DetectOutput, er
 			own[server] = map[string]bool{}
 		}
 		if !own[server][name] {
-			owners[name] = append(owners[name], server)
+			ref, qualified := toolRef{server, name}, qualifiedName(server, name)
+			if distinctive(name) {
+				refs[name] = append(refs[name], ref)
+			}
+			refs[qualified] = append(refs[qualified], ref)
+			own[server][name], own[server][qualified] = true, true
 		}
-		own[server][name] = true
 		if instr, _ := n.Root().Get("instructions"); instr.Kind() != model.KindNull {
 			if h, ok := holder[server]; !ok || name < h {
 				holder[server] = name
@@ -192,14 +214,13 @@ func (MCPToolText) Detect(ctx context.Context, in DetectInput) (DetectOutput, er
 			continue
 		}
 		server, name := str(n, "server"), str(n, "name")
-		m := matchTool(n, holder[server] == name, patterns, own[server], owners, server)
-		if len(m.families) == 0 {
-			if m.unknown != "" {
-				out.Unassessed = append(out.Unassessed, Unassessed{Path: n.File, Reason: m.unknown, Detail: "mcp_tool text"})
-			}
-			continue
+		m := matchTool(n, holder[server] == name, patterns, own[server], refs)
+		if m.unknown != "" {
+			out.Unassessed = append(out.Unassessed, Unassessed{Path: n.File, Reason: m.unknown, Detail: "mcp_tool text"})
 		}
-		out.Hits = append(out.Hits, toolTextHit(i, n, server, name, m))
+		if len(m.families) > 0 {
+			out.Hits = append(out.Hits, toolTextHit(i, n, server, name, m))
+		}
 	}
 	slices.SortFunc(out.Hits, CompareHits)
 	slices.SortFunc(out.Unassessed, func(a, b Unassessed) int {
@@ -210,8 +231,8 @@ func (MCPToolText) Detect(ctx context.Context, in DetectInput) (DetectOutput, er
 }
 
 // matchTool matches the texts of one tool; the first text with a match
-// gives the field and the preview.
-func matchTool(n model.Node, withInstructions bool, patterns []familyPattern, own map[string]bool, owners map[string][]string, server string) toolMatch {
+// gives the preview.
+func matchTool(n model.Node, withInstructions bool, patterns []familyPattern, own map[string]bool, refs map[string][]toolRef) toolMatch {
 	m := toolMatch{families: map[string]bool{}, shadowed: map[string]bool{}}
 	for _, t := range toolTexts(n, withInstructions) {
 		if t.value.Kind() == model.KindNull {
@@ -223,6 +244,9 @@ func matchTool(n model.Node, withInstructions bool, patterns []familyPattern, ow
 			continue
 		}
 		s, cut := capped(s)
+		if cut {
+			m.unknown = cmp.Or(m.unknown, reasonLimit)
+		}
 		var matched []*regexp.Regexp
 		for _, p := range patterns {
 			if p.re.MatchString(s) {
@@ -232,26 +256,23 @@ func matchTool(n model.Node, withInstructions bool, patterns []familyPattern, ow
 		}
 		var names []string
 		for _, tok := range nameTokens(s) {
-			if !distinctive(tok) || own[tok] {
-				continue
+			if own[tok] {
+				continue // also when another server has a tool of this name
 			}
-			for _, other := range owners[tok] {
-				if other != server {
-					m.shadowed[other+"/"+tok] = true
-					m.families[familyShadowing] = true
-					names = append(names, tok)
-				}
+			for _, ref := range refs[tok] {
+				m.shadowed[ref.server+"/"+ref.tool] = true
+				m.families[familyShadowing] = true
+				names = append(names, tok)
 			}
 		}
 		if len(matched) == 0 && len(names) == 0 {
-			if cut {
-				m.unknown = cmp.Or(m.unknown, reasonLimit)
-			}
 			continue
 		}
-		if m.field == "" {
-			raw, _ := t.value.Str()
-			m.field, m.text = t.field, raw
+		if !slices.Contains(m.fields, t.field) {
+			m.fields = append(m.fields, t.field)
+		}
+		if m.anchor == nil {
+			m.text, _ = t.value.Str()
 			m.anchor = func(x string) int {
 				first := -1
 				for _, re := range matched {
@@ -273,14 +294,14 @@ func matchTool(n model.Node, withInstructions bool, patterns []familyPattern, ow
 
 func toolTextHit(i int, n model.Node, server, name string, m toolMatch) DetectHit {
 	strv := func(s string) model.Value { return model.NewString(s, "", model.Loc{}) }
-	list := func(set map[string]bool, limit int) model.Value {
-		keys := slices.Sorted(maps.Keys(set))
+	list := func(keys []string) model.Value {
 		items := make([]model.Value, 0, len(keys))
-		for _, k := range keys[:min(len(keys), limit)] {
+		for _, k := range keys {
 			items = append(items, strv(k))
 		}
 		return model.NewList(items, model.Loc{})
 	}
+	shadowed := slices.Sorted(maps.Keys(m.shadowed))
 	hash := model.NewNull(model.Loc{})
 	v, _ := n.Root().Get("description")
 	if description, known := v.Str(); known {
@@ -293,9 +314,10 @@ func toolTextHit(i int, n model.Node, server, name string, m toolMatch) DetectHi
 	return DetectHit{Subject: i, Location: Location{Path: n.File}, Evidence: map[string]model.Value{
 		"server":           strv(server),
 		"tool":             strv(name),
-		"field":            strv(m.field),
-		"patterns":         list(m.families, len(m.families)),
-		"shadowed_tools":   list(m.shadowed, maxShadowed),
+		"field":            strv(m.fields[0]),
+		"fields":           list(m.fields),
+		"patterns":         list(slices.Sorted(maps.Keys(m.families))),
+		"shadowed_tools":   list(shadowed[:min(len(shadowed), maxShadowed)]),
 		"description_hash": hash,
 		"preview":          strv(previewText(redacted, max(m.anchor(redacted), 0))),
 	}}
