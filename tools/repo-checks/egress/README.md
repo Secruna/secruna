@@ -27,9 +27,9 @@ the recording proxy and an approver-routed policy in the fixture home; a recorde
 host fails, since their rows list none. Every row of the component `secruna` is
 traced, whether help lists its command or not: `init`, `validate`, `test`, `log`,
 `report`, `explain` and `doctor` run from scripted cases while help hides them.
-The cases of `trust`, `pause` and `except` end in the usage refusal of `guard`
-until a build adds those commands, and then in their refusal of a caller without
-a terminal. The row `secruna guard hook` is required:
+The cases of `trust`, `pause`, `except add` and `except remove` require their
+command-specific refusal of a caller without a terminal. `except` requires its
+own usage text; `except list` requires exit 0 and the empty-store message. The row `secruna guard hook` is required:
 the driver traces `guard hook --client C --event E --home H` once per payload of
 `testdata/fixtures/hook-payloads/<client>/<event>/*.json` (at least 180) and per
 template under `policies/` (refused if it names approvers). Exit 0 or 2 is
