@@ -139,7 +139,8 @@ the currently pinned v1.0.1 does not include it.
   `report --format html` exits with the scan's own exit code.
 - `secruna scan` reads declarative custom rules from `<repo>/.secruna/rules/*.yaml` (or `rules.custom_dir`; at most 200
   files of 64 KiB, off with `rules.custom: false` or `--ignore-repo-config`); their findings carry `custom: true`.
-  `secruna rules test [DIR]` runs their co-located test cases.
+  `secruna rules test [DIR]` runs their co-located test cases. A pull-request scan (`--pr-base-dir`) does not read
+  custom rules yet.
 - `secruna scan` reads installed Claude Code plugins under `$CLAUDE/plugins/` (manifest, `hooks/hooks.json`,
   `.mcp.json`, plugin skills, agents and commands) and shell scripts bundled with skills; SCN-108 reports plugin
   command hooks and inline manifest definitions, and SCN-701 reads the bundled scripts.

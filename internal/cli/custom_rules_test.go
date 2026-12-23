@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -210,6 +211,156 @@ func TestRulesTestCommand(t *testing.T) {
 			}
 			if !strings.Contains(got.stdout, tc.out) {
 				t.Errorf("stdout %q, want %q", got.stdout, tc.out)
+			}
+		})
+	}
+}
+
+// TestScanCustomRulesPipeline: a custom finding takes part in suppression,
+// baseline and SARIF like a built-in one (scan-engine §4.13 item 4): a
+// suppression of its id hides it, a baseline written with it hides it on
+// the next run, and the SARIF run describes the rule in tool.driver.rules.
+func TestScanCustomRulesPipeline(t *testing.T) {
+	bin := buildBinary(t)
+	only := []string{"--rule", "ACME-001", "--output", "json", "--fail-on", "medium"}
+
+	t.Run("suppression", func(t *testing.T) {
+		work, repo := customRepo(t, map[string]string{"ACME-001.yaml": cliCustomRule})
+		writeFile(t, filepath.Join(repo, ".secruna", "scan.yaml"),
+			"schema: secruna.scan-config/v1\nsuppress:\n  - rule: ACME-001\n    path: .mcp.json\n    reason: The internal server is approved for this repository\n")
+		got := runBinary(t, bin, work, append([]string{"scan", repo}, only...)...)
+		wantCode(t, got, 0)
+		var r struct {
+			Findings   []json.RawMessage `json:"findings"`
+			Suppressed []struct {
+				Finding struct {
+					RuleID string `json:"rule_id"`
+					Custom bool   `json:"custom"`
+				} `json:"finding"`
+			} `json:"suppressed"`
+		}
+		if err := json.Unmarshal([]byte(got.stdout), &r); err != nil {
+			t.Fatalf("output is not JSON: %v", err)
+		}
+		if len(r.Findings) != 0 || len(r.Suppressed) != 1 || r.Suppressed[0].Finding.RuleID != "ACME-001" || !r.Suppressed[0].Finding.Custom {
+			t.Errorf("findings %d, suppressed %+v; want 0 and one custom ACME-001", len(r.Findings), r.Suppressed)
+		}
+	})
+
+	t.Run("baseline", func(t *testing.T) {
+		work, repo := customRepo(t, map[string]string{"ACME-001.yaml": cliCustomRule})
+		base := filepath.Join(work, "base.json")
+		wantCode(t, runBinary(t, bin, work, append([]string{"scan", repo, "--write-baseline", base}, only...)...), 1)
+		got := runBinary(t, bin, work, append([]string{"scan", repo, "--baseline", base}, only...)...)
+		wantCode(t, got, 0)
+		var r struct {
+			Findings  []json.RawMessage `json:"findings"`
+			Baselined struct {
+				Count int `json:"count"`
+			} `json:"baselined"`
+		}
+		if err := json.Unmarshal([]byte(got.stdout), &r); err != nil {
+			t.Fatalf("output is not JSON: %v", err)
+		}
+		if len(r.Findings) != 0 || r.Baselined.Count != 1 {
+			t.Errorf("findings %d, baselined %d; want 0 and 1", len(r.Findings), r.Baselined.Count)
+		}
+	})
+
+	t.Run("sarif", func(t *testing.T) {
+		work, repo := customRepo(t, map[string]string{"ACME-001.yaml": cliCustomRule})
+		got := runBinary(t, bin, work, "scan", repo, "--rule", "ACME-001", "--output", "sarif")
+		var s struct {
+			Runs []struct {
+				Tool struct {
+					Driver struct {
+						Rules []struct {
+							ID string `json:"id"`
+						} `json:"rules"`
+					} `json:"driver"`
+				} `json:"tool"`
+				Results []struct {
+					RuleID    string `json:"ruleId"`
+					RuleIndex *int   `json:"ruleIndex"`
+				} `json:"results"`
+			} `json:"runs"`
+		}
+		if err := json.Unmarshal([]byte(got.stdout), &s); err != nil || len(s.Runs) != 1 {
+			t.Fatalf("SARIF does not decode to one run (%v):\n%s", err, got.stdout)
+		}
+		run := s.Runs[0]
+		if len(run.Results) != 1 || run.Results[0].RuleID != "ACME-001" {
+			t.Fatalf("results %+v, want one ACME-001 result", run.Results)
+		}
+		i := run.Results[0].RuleIndex
+		if i == nil || *i < 0 || *i >= len(run.Tool.Driver.Rules) || run.Tool.Driver.Rules[*i].ID != "ACME-001" {
+			t.Errorf("ruleIndex %v does not point at an ACME-001 descriptor in %+v", i, run.Tool.Driver.Rules)
+		}
+	})
+}
+
+// TestCustomRuleErrorEscaped: the loader error of an invalid custom rule
+// (here a schema message naming a repository key) reaches stderr with its
+// control characters escaped, for secruna scan and secruna rules test. A line
+// break in the key is escaped too, so that it cannot forge a line of output.
+func TestCustomRuleErrorEscaped(t *testing.T) {
+	bin := buildBinary(t)
+	bad := strings.Replace(cliCustomRule, "version: 1\n", "version: 1\n\"x\\e[31mred\\nforged line\": 1\n", 1)
+	work, repo := customRepo(t, map[string]string{"ACME-001.yaml": bad})
+	for name, got := range map[string]run{
+		"scan":       runBinary(t, bin, work, "scan", repo, "--output", "json"),
+		"rules test": runWithTemp(t, bin, repo, "rules", "test", ".secruna/rules"),
+	} {
+		if got.code != 2 || !strings.Contains(got.stderr, "rule_invalid") || !strings.Contains(got.stderr, "ACME-001.yaml") {
+			t.Errorf("%s: exit %d, stderr %q; want 2 and rule_invalid naming the file", name, got.code, got.stderr)
+		}
+		if strings.ContainsRune(got.stderr, '\x1b') {
+			t.Errorf("%s: stderr carries a raw escape character: %q", name, got.stderr)
+		}
+		if strings.Contains(got.stderr, "\nforged line") {
+			t.Errorf("%s: a repository key starts a line of stderr: %q", name, got.stderr)
+		}
+	}
+}
+
+// TestRulesTestRefusesLinks: secruna rules test does not follow a symbolic
+// link out of DIR: a linked <id>.tests directory, case directory or case
+// file fails the case instead of reading the target.
+func TestRulesTestRefusesLinks(t *testing.T) {
+	bin := buildBinary(t)
+	withTests := cliCustomRule + "tests:\n  - { case: tp-1-internal, kind: true_positive, description: internal server }\n"
+	outside := t.TempDir()
+	writeFile(t, filepath.Join(outside, "tp-1-internal", "tree", "dot-mcp.json"), internalMCP)
+	writeFile(t, filepath.Join(outside, "tp-1-internal", "expected.json"), `[{"rule_id": "ACME-001"}]`)
+	writeFile(t, filepath.Join(outside, "case.yaml"), "scope: repo\n")
+	case1 := filepath.Join(".secruna", "rules", "ACME-001.tests", "tp-1-internal")
+	for _, tc := range []struct {
+		name, link, target string
+		local              bool
+	}{
+		{"tests directory", filepath.Join(".secruna", "rules", "ACME-001.tests"), outside, false},
+		{"case directory", case1, filepath.Join(outside, "tp-1-internal"), false},
+		{"expected.json", filepath.Join(case1, "expected.json"), filepath.Join(outside, "tp-1-internal", "expected.json"), true},
+		{"case.yaml", filepath.Join(case1, "case.yaml"), filepath.Join(outside, "case.yaml"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, repo := customRepo(t, map[string]string{"ACME-001.yaml": withTests})
+			if tc.local {
+				writeFile(t, filepath.Join(repo, case1, "tree", "dot-mcp.json"), internalMCP)
+				if tc.name != "expected.json" {
+					writeFile(t, filepath.Join(repo, case1, "expected.json"), `[{"rule_id": "ACME-001"}]`)
+				}
+			}
+			link := filepath.Join(repo, tc.link)
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(tc.target, link); err != nil {
+				t.Fatal(err)
+			}
+			got := runWithTemp(t, bin, repo, "rules", "test", ".secruna/rules")
+			if got.code != 1 || !strings.Contains(got.stdout, "FAIL ACME-001/tp-1-internal") || !strings.Contains(got.stdout, "symbolic link") {
+				t.Errorf("exit %d, stdout %q; want 1 and a FAIL line naming the symbolic link", got.code, got.stdout)
 			}
 		})
 	}
