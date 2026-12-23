@@ -107,8 +107,17 @@ func shows(out []byte, core string) bool {
 func tree(t *testing.T, in Input) any {
 	t.Helper()
 
+	return decoded(t, render(t, in))
+}
+
+// decoded decodes a rendered result into maps and slices. A test with many
+// cases renders once and decodes per case: render compiles the schema every
+// time, which would dominate the run time.
+func decoded(t *testing.T, raw []byte) any {
+	t.Helper()
+
 	var v any
-	if err := json.Unmarshal(render(t, in), &v); err != nil {
+	if err := json.Unmarshal(raw, &v); err != nil {
 		t.Fatal(err)
 	}
 
@@ -418,61 +427,71 @@ func TestLateRedactionProperty(t *testing.T) {
 
 	in := lateInput()
 	in.Findings, in.Diagnostics, in.NotAssessed = in.Findings[2:], in.Diagnostics[:1], in.NotAssessed[:1]
-	fields := len(leaves(tree(t, in)))
+	raw := render(t, in)
+	fields := len(leaves(decoded(t, raw)))
 	// SafeWriter finds a late secret with secrets.Detect, which reports the
 	// patterns of the detect profile only; a pattern of the redact profile is
 	// never a finding (guard-classification §8.1 step 4).
 	patterns := slices.DeleteFunc(secrets.Patterns(), func(p secrets.Pattern) bool { return p.Profile == secrets.ProfileRedact })
-	r := rand.New(rand.NewPCG(61, 2026)) //nolint:gosec // G404: deterministic test input, not a secret
-	writes := 0
+
+	if fields == 0 || len(patterns) == 0 {
+		t.Fatalf("%d fields and %d patterns: the test would prove nothing", fields, len(patterns))
+	}
 
 	const rounds = 2 // every field takes this many patterns; every pattern reaches fields*rounds/len(patterns) fields
 
+	// The fields run in parallel, each with its own seed, so that the input
+	// does not depend on the order in which they run.
 	for field := range fields {
-		for round := range rounds {
-			p := patterns[(field+round*7)%len(patterns)].ID
+		t.Run(fmt.Sprintf("field %d", field), func(t *testing.T) {
+			t.Parallel()
 
-			text, core := synthetic(r, p)
-			if core == "" {
-				t.Fatalf("pattern %s: no synthetic secret, so the pattern is not covered", p)
+			r := rand.New(rand.NewPCG(61, 2026+uint64(field))) //nolint:gosec // G404, G115: deterministic test input, not a secret; field is not negative
+
+			for round := range rounds {
+				p := patterns[(field+round*7)%len(patterns)].ID
+
+				text, core := synthetic(r, p)
+				if core == "" {
+					t.Fatalf("pattern %s: no synthetic secret, so the pattern is not covered", p)
+				}
+
+				v := decoded(t, raw)
+				leaves(v)[field]("x " + text + " y")
+
+				for format, serialise := range outputFormats() {
+					data := serialise(t, v)
+					if !shows(data, core) {
+						t.Fatalf("pattern %s format %s: the secret is not in the input", p, format)
+					}
+
+					var stdout bytes.Buffer
+
+					diags, err := write(t.Context(), SafeWriter{Stdout: &stdout, Stderr: &stdout}, Output{Format: format, Data: data})
+					if err != nil {
+						t.Fatalf("pattern %s format %s: %v", p, format, err)
+					}
+
+					if shows(stdout.Bytes(), core) || stdout.Len() == 0 {
+						t.Fatalf("pattern %s format %s: the output shows the secret, or is empty", p, format)
+					}
+
+					if len(diags) == 0 || diags[0].Code != CodeSecretRedactedLate {
+						t.Fatalf("pattern %s format %s: no secret_redacted_late", p, format)
+					}
+				}
 			}
-
-			v := tree(t, in)
-			leaves(v)[field]("x " + text + " y")
-
-			for format, serialise := range outputFormats() {
-				data := serialise(t, v)
-				if !shows(data, core) {
-					t.Fatalf("pattern %s field %d format %s: the secret is not in the input", p, field, format)
-				}
-
-				var stdout bytes.Buffer
-
-				diags, err := write(t.Context(), SafeWriter{Stdout: &stdout, Stderr: &stdout}, Output{Format: format, Data: data})
-				if err != nil {
-					t.Fatalf("pattern %s field %d format %s: %v", p, field, format, err)
-				}
-
-				if shows(stdout.Bytes(), core) || stdout.Len() == 0 {
-					t.Fatalf("pattern %s field %d format %s: the output shows the secret, or is empty", p, field, format)
-				}
-
-				if len(diags) == 0 || diags[0].Code != CodeSecretRedactedLate {
-					t.Fatalf("pattern %s field %d format %s: no secret_redacted_late", p, field, format)
-				}
-
-				writes++
-			}
-		}
+		})
 	}
 
+	r := rand.New(rand.NewPCG(61, 2026)) //nolint:gosec // G404: deterministic test input, not a secret
 	for _, p := range patterns {
 		if _, core := synthetic(r, p.ID); core == "" {
 			t.Errorf("pattern %s: no synthetic secret", p.ID)
 		}
 	}
 
-	t.Logf("%d patterns, %d fields, %d outputs written, none shows a secret", len(patterns), fields, writes)
+	t.Logf("%d patterns, %d fields, %d outputs", len(patterns), fields, fields*rounds*len(outputFormats()))
 }
 
 // objects returns every JSON object of v, in a fixed order.
@@ -503,13 +522,13 @@ func TestLateRedactionKeyContext(t *testing.T) {
 	t.Parallel()
 
 	r := rand.New(rand.NewPCG(61, 4)) //nolint:gosec // G404: deterministic test input, not a secret
-	in := lateInput()
-	count, writes := len(objects(tree(t, in))), 0
+	raw := render(t, lateInput())
+	count, writes := len(objects(decoded(t, raw))), 0
 
 	for obj := range count {
 		for _, name := range []string{"password", "API_TOKEN", "client_secret", "hmac"} {
 			_, core := synthetic(r, "high_entropy")
-			v := tree(t, in)
+			v := decoded(t, raw)
 
 			if obj%2 == 0 {
 				objects(v)[obj][name] = core
