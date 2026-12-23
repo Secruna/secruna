@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "files": {
+      "type": "local",
+      "command": "npx",
+      "args": ["-y", "@acme/mcp-files@1.4.2"],
+      "env": { "LINEAR_API_KEY": "${LINEAR_API_KEY}" },
+      "tools": ["read_file"]
+    }
+  }
+}

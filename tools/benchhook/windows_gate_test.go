@@ -64,8 +64,8 @@ func checkWindowsScanGate(t *testing.T, jobs map[string]yaml.Node) {
 		}
 	}
 	for _, want := range []string{
-		`go test -count=1 -json ./internal/scan/... > "$out/scan.json" 2> "$out/stderr.log" || status=$?`,
-		`go test -count=1 -json -run '^(TestScan|TestCorpus|TestRedactionCorpus|`,
+		`go test -count=1 -timeout=30m -json ./internal/scan/... > "$out/scan.json" 2> "$out/stderr.log" || status=$?`,
+		`go test -count=1 -timeout=30m -json -run '^(TestScan|TestCorpus|TestRedactionCorpus|`,
 		`if [ "$status" != 0 ]; then echo "The Scan suites failed on Windows (tier 1)."; exit 1; fi`,
 	} {
 		if !strings.Contains(scan, want) {

@@ -170,10 +170,12 @@ test-go:
 # Scan core checkpoint: the corpus test, the rule test runner and
 # the bomb set by name, then every fuzz target of the scan core for FUZZTIME each. Fewer targets than
 # SCAN_CORE_FUZZ_MIN fails (a gate that cannot run fails); lowering it is a visible Makefile change.
+# The scan core is the packages that read scanned text; pkg/classify is one, because the scan model
+# classifies its command and hook nodes. The other fuzz targets run in fuzz-nightly.yml.
 # FUZZTIME is fixed: neither the environment nor the command line shortens the smoke.
 override FUZZTIME := 30s
-SCAN_CORE_FUZZ_MIN := 28
-SCAN_CORE_FUZZ_PKGS := ./internal/scan/... ./pkg/secrets ./pkg/mcpid
+SCAN_CORE_FUZZ_MIN := 48
+SCAN_CORE_FUZZ_PKGS := ./internal/scan/... ./pkg/secrets ./pkg/mcpid ./pkg/classify
 SCAN_CORE_RUN = run() { log=.cache/scan-core-$$1.log; expected=$$2; shift 2; code=0; $(GO) test -count=1 -v "$$@" >"$$log" 2>&1 || code=$$?; \
 	grep -E '^(--- |ok |FAIL)' "$$log"; if [ "$$code" -ne 0 ]; then cat "$$log"; exit 1; fi; \
 	if grep -E 'no tests to run|\[no test files\]|^--- SKIP:' "$$log"; then cat "$$log"; exit 2; fi; \
@@ -325,9 +327,10 @@ snapshot-base-pins:
 			END { exit (bad || !from) }' "$$file" || { echo "snapshot: unresolved base digest in $$file"; exit 2; }; \
 	done
 	@[ -r .goreleaser.yaml ] || { echo "snapshot: .goreleaser.yaml is absent"; exit 2; }; \
-		over=$$(grep -n -e '--build-arg' -e 'build_args' .goreleaser.yaml | grep -v -e '"--build-arg=SOURCE_DATE_EPOCH=' -e '^[0-9]*:[[:space:]]*#'); \
+		over=$$(awk '/^[[:space:]]*#/ { next } { l = $$0; gsub(/"--build-arg=SOURCE_DATE_EPOCH=[^"]*"/, "", l) } \
+			l ~ /--build-arg|--build-context|build_args|build_contexts/ { print NR ":" $$0 }' .goreleaser.yaml) || exit 2; \
 		if [ -n "$$over" ]; then printf '%s\n' "$$over"; \
-			echo "snapshot: .goreleaser.yaml overrides a Dockerfile build argument; the base pin comes from the Dockerfile alone"; exit 2; fi
+			echo "snapshot: .goreleaser.yaml overrides a Dockerfile build argument or build context; the base pin comes from the Dockerfile alone"; exit 2; fi
 
 # The feed provisioning step writes the envelope that embedded/ includes with go:embed. Verify those exact
 # source bytes before compilation and their presence in every cross-compiled binary afterwards.
@@ -369,9 +372,12 @@ snapshot-embeds:
 		if [ -n "$$untracked" ]; then printf 'snapshot: embedded but not tracked by git: %s\n' $$untracked; exit 1; fi; \
 		echo "snapshot: $$(printf '%s\n' "$$files" | wc -l | tr -d ' ') embedded files, all tracked"
 	@want=$(notdir $(RELEASE_FEED)); \
-		got=$$(CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=readonly $(GO) list -f '{{join .EmbedFiles " "}}' ./$(patsubst %/,%,$(dir $(RELEASE_FEED)))) || \
-			{ echo "snapshot: go list of the feed package failed"; exit 2; }; \
-		[ "$$got" = "$$want" ] || { echo "snapshot: the release build embeds '$$got' as its feed, want '$$want'"; exit 1; }; \
+		for t in $(PLATFORMS); do \
+			got=$$(GOOS=$${t%/*} GOARCH=$${t#*/} CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=readonly $(GO) list \
+				-f '{{join .EmbedFiles " "}}' ./$(patsubst %/,%,$(dir $(RELEASE_FEED)))) || \
+				{ echo "snapshot: go list of the feed package failed ($$t)"; exit 2; }; \
+			[ "$$got" = "$$want" ] || { echo "snapshot: the release build embeds '$$got' as its feed on $$t, want '$$want'"; exit 1; }; \
+		done; \
 		echo "snapshot: the release build embeds the feed from $(RELEASE_FEED) alone"
 
 # SEC-7 on the sources the release compiles (no build tag): the structure check must pass and its SEC-7 line must

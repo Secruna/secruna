@@ -4,9 +4,17 @@
 package report
 
 import (
+	"bytes"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
 	"testing"
+
+	"github.com/secruna/secruna/pkg/schema"
 )
 
 type junitDocument struct {
@@ -26,8 +34,117 @@ type junitDocument struct {
 	} `xml:"testsuite"`
 }
 
+// wellFormedXML checks what an XML 1.0 parser such as xmllint requires and
+// xml.Unmarshal does not: the declaration first, exactly one root element,
+// no text outside it, no repeated attribute, no DTD and no undeclared prefix.
+// The strict decoder itself checks nesting, entities and the character range.
+func wellFormedXML(data []byte) error {
+	if !bytes.HasPrefix(data, []byte(xml.Header)) {
+		return errors.New("no XML declaration at the start")
+	}
+	d := xml.NewDecoder(bytes.NewReader(data[len(xml.Header):]))
+	depth, roots := 0, 0
+	for {
+		tok, err := d.RawToken()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		switch tok := tok.(type) {
+		case xml.StartElement:
+			if depth == 0 {
+				roots++
+			}
+			depth++
+			seen := map[xml.Name]bool{}
+			for _, a := range tok.Attr {
+				if seen[a.Name] || a.Name.Space != "" {
+					return fmt.Errorf("attribute %q repeated or prefixed", a.Name.Local)
+				}
+				seen[a.Name] = true
+			}
+			if tok.Name.Space != "" {
+				return fmt.Errorf("element %q has an undeclared prefix", tok.Name.Local)
+			}
+		case xml.EndElement:
+			depth--
+		case xml.CharData:
+			if depth == 0 && len(bytes.TrimSpace(tok)) > 0 {
+				return errors.New("text outside the root element")
+			}
+		default:
+			return fmt.Errorf("unexpected %T", tok)
+		}
+	}
+	if roots != 1 {
+		return fmt.Errorf("%d root elements", roots)
+	}
+	// RawToken does not match end tags with start tags; Token does.
+	d = xml.NewDecoder(bytes.NewReader(data))
+	for {
+		if _, err := d.Token(); errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+	}
+}
+
+func TestWellFormedXML(t *testing.T) {
+	for name, body := range map[string]string{
+		"two roots":          "<a></a><b></b>",
+		"no root":            "\n",
+		"text after root":    "<a></a>x",
+		"repeated attribute": `<a b="1" b="2"></a>`,
+		"crossed tags":       "<a><b></a></b>",
+		"open tag":           "<a>",
+		"raw markup":         `<a b="<redacted:jwt>"></a>`,
+		"marker element":     "<a><redacted:jwt></a>",
+		"control character":  "<a>\x01</a>",
+		"control reference":  "<a>&#1;</a>",
+		"unknown entity":     "<a>&nbsp;</a>",
+		"doctype":            "<!DOCTYPE a><a></a>",
+	} {
+		if wellFormedXML([]byte(xml.Header+body)) == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	if wellFormedXML([]byte("<a></a>")) == nil {
+		t.Error("missing declaration accepted")
+	}
+	if err := wellFormedXML([]byte(xml.Header + `<a b="&lt;"><c>&#xA;</c></a>` + "\n")); err != nil {
+		t.Errorf("valid document refused: %v", err)
+	}
+	golden, err := os.ReadFile("testdata/junit.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wellFormedXML(golden); err != nil {
+		t.Errorf("golden: %v", err)
+	}
+}
+
+// TestJUnitLateHitFailsClosed: a secret pattern that only the joined
+// path:line text forms must not reach SafeWriter, whose marker is raw markup.
+func TestJUnitLateHitFailsClosed(t *testing.T) {
+	res, selected := ciFixture(t)
+	res.Findings[0].Location = schema.Location{Path: "config/password", StartLine: 12345678}
+	data, err := RenderJUnit(res, selected)
+	if !errors.Is(err, ErrLateRedaction) || len(data) != 0 {
+		t.Fatalf("late hit: %d bytes, error %v; want none and ErrLateRedaction", len(data), err)
+	}
+	if strings.Contains(err.Error(), "12345678") {
+		t.Fatal("the error carries content")
+	}
+}
+
 func decodeJUnit(t *testing.T, data []byte) junitDocument {
 	t.Helper()
+	if err := wellFormedXML(data); err != nil {
+		t.Fatalf("not well-formed: %v", err)
+	}
 	var doc junitDocument
 	if err := xml.Unmarshal(data, &doc); err != nil {
 		t.Fatal(err)

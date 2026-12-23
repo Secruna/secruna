@@ -7,7 +7,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -98,7 +97,7 @@ func TestRootsPerOSAndVariable(t *testing.T) {
 		{"darwin codex relocated", "darwin", RootCodex, v("CODEX_HOME", "/srv/alt/codex"), []string{"/srv/alt/codex"}, active(RootCodex, "/srv/alt/codex", "CODEX_HOME")},
 		{"darwin copilot default", "darwin", RootCopilot, nil, nil, active(RootCopilot, "/Volumes/Data/alice/.copilot", "")},
 		{"darwin copilot relocated", "darwin", RootCopilot, v("COPILOT_HOME", "/srv/alt/copilot"), []string{"/srv/alt/copilot"}, active(RootCopilot, "/srv/alt/copilot", "COPILOT_HOME")},
-		{"darwin cursor default", "darwin", RootCursorCLI, nil, nil, active(RootCursorCLI, "/Volumes/Data/alice/.cursor", "")},
+		{"darwin cursor default", "darwin", RootCursorCLI, nil, []string{"/Volumes/Data/alice/.cursor"}, active(RootCursorCLI, "/Volumes/Data/alice/.cursor", "")},
 		{"darwin cursor relocated", "darwin", RootCursorCLI, v("CURSOR_CONFIG_DIR", "/srv/alt/cursor"), []string{"/srv/alt/cursor"}, active(RootCursorCLI, "/srv/alt/cursor", "CURSOR_CONFIG_DIR")},
 		{"darwin vscode default", "darwin", RootVSCodeUser, nil, nil, active(RootVSCodeUser, "/Volumes/Data/alice/Library/Application Support/Code", "")},
 		{"darwin vscode ignores xdg", "darwin", RootVSCodeUser, v("XDG_CONFIG_HOME", "/srv/xdg"), []string{"/srv/xdg"}, active(RootVSCodeUser, "/Volumes/Data/alice/Library/Application Support/Code", "")},
@@ -113,7 +112,7 @@ func TestRootsPerOSAndVariable(t *testing.T) {
 		{"linux codex relocated", "linux", RootCodex, v("CODEX_HOME", "/srv/alt/codex"), []string{"/srv/alt/codex"}, active(RootCodex, "/srv/alt/codex", "CODEX_HOME")},
 		{"linux copilot default", "linux", RootCopilot, nil, nil, active(RootCopilot, "/home/alice/.copilot", "")},
 		{"linux copilot relocated", "linux", RootCopilot, v("COPILOT_HOME", "/srv/alt/copilot"), []string{"/srv/alt/copilot"}, active(RootCopilot, "/srv/alt/copilot", "COPILOT_HOME")},
-		{"linux cursor default", "linux", RootCursorCLI, nil, nil, active(RootCursorCLI, "/home/alice/.cursor", "")},
+		{"linux cursor default", "linux", RootCursorCLI, nil, []string{"/home/alice/.cursor"}, active(RootCursorCLI, "/home/alice/.cursor", "")},
 		{"linux cursor relocated", "linux", RootCursorCLI, v("CURSOR_CONFIG_DIR", "/srv/alt/cursor"), []string{"/srv/alt/cursor"}, active(RootCursorCLI, "/srv/alt/cursor", "CURSOR_CONFIG_DIR")},
 		{"linux vscode default", "linux", RootVSCodeUser, nil, nil, active(RootVSCodeUser, "/home/alice/.config/Code", "")},
 		{"linux vscode relocated", "linux", RootVSCodeUser, v("XDG_CONFIG_HOME", "/srv/xdg"), []string{"/srv/xdg"}, active(RootVSCodeUser, "/srv/xdg/Code", "XDG_CONFIG_HOME")},
@@ -128,7 +127,7 @@ func TestRootsPerOSAndVariable(t *testing.T) {
 		{"windows codex relocated", "windows", RootCodex, v("CODEX_HOME", `D:\alt\codex`), []string{`D:\alt\codex`}, active(RootCodex, `D:\alt\codex`, "CODEX_HOME")},
 		{"windows copilot default", "windows", RootCopilot, nil, nil, active(RootCopilot, `C:\Users\alice\.copilot`, "")},
 		{"windows copilot relocated", "windows", RootCopilot, v("COPILOT_HOME", `D:\alt\copilot`), []string{`D:\alt\copilot`}, active(RootCopilot, `D:\alt\copilot`, "COPILOT_HOME")},
-		{"windows cursor default", "windows", RootCursorCLI, nil, nil, active(RootCursorCLI, `C:\Users\alice\.cursor`, "")},
+		{"windows cursor default", "windows", RootCursorCLI, nil, []string{`C:\Users\alice\.cursor`}, active(RootCursorCLI, `C:\Users\alice\.cursor`, "")},
 		{"windows cursor relocated", "windows", RootCursorCLI, v("CURSOR_CONFIG_DIR", `D:\alt\cursor`), []string{`D:\alt\cursor`}, active(RootCursorCLI, `D:\alt\cursor`, "CURSOR_CONFIG_DIR")},
 		{"windows vscode default", "windows", RootVSCodeUser, nil, nil, active(RootVSCodeUser, `C:\Users\alice\AppData\Roaming\Code`, "")},
 		{"windows vscode appdata", "windows", RootVSCodeUser, v("APPDATA", `E:\roaming`), []string{`E:\roaming`}, active(RootVSCodeUser, `E:\roaming\Code`, "APPDATA")},
@@ -310,9 +309,16 @@ func TestCursorCandidatesInOrder(t *testing.T) {
 			nil,
 		},
 		{
+			// No candidate exists: ~/.cursor stays the place discovery looks,
+			// but no root is marked active.
 			"none exists", "linux", nil, nil,
-			[]Root{cand("/home/alice/.cursor", "", true)},
+			[]Root{cand("/home/alice/.cursor", "", false)},
 			nil,
+		},
+		{
+			"none exists, variables missing", "linux", posixVars, nil,
+			[]Root{cand("/home/alice/.cursor", "", false)},
+			[]Diagnostic{missing("CURSOR_CONFIG_DIR"), missing("XDG_CONFIG_HOME")},
 		},
 	}
 	for _, tc := range rows {
@@ -406,13 +412,13 @@ func TestNewRefusesAnIncompleteEnv(t *testing.T) {
 	}
 }
 
-// TestFromProcessUsesTheUserHome checks the production constructor.
+// TestFromProcessUsesTheUserHome checks the production constructor. It sets
+// HOME and USERPROFILE so that the result does not depend on the runner
+// ; t.Setenv rules out t.Parallel.
 func TestFromProcessUsesTheUserHome(t *testing.T) {
-	t.Parallel()
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatalf("UserHomeDir: %v", err)
-	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	r, err := FromProcess()
 	if err != nil {
 		t.Fatalf("FromProcess: %v", err)
@@ -422,8 +428,159 @@ func TestFromProcessUsesTheUserHome(t *testing.T) {
 	}
 }
 
+// TestRootHome: a home directory that is a filesystem root ("/" in many
+// containers) stays a root and is not used as the "~" prefix, so that system
+// files keep their fixed absolute path of scan-engine.md §5.3.
+func TestRootHome(t *testing.T) {
+	t.Parallel()
+	rows := []struct {
+		goos, home, wantHome, wantClaude string
+		logical                          [][2]string
+	}{
+		{"linux", "/", "/", "/.claude", [][2]string{
+			{"/etc/claude-code/managed-settings.json", "/etc/claude-code/managed-settings.json"},
+			{"/.claude/settings.json", "/.claude/settings.json"},
+		}},
+		{"linux", "//", "/", "/.claude", nil},
+		{"windows", `C:\`, `C:\`, `C:\.claude`, [][2]string{
+			{`C:\ProgramData\x.json`, "C:/ProgramData/x.json"},
+			{`D:\x`, "D:/x"},
+		}},
+	}
+	for _, tc := range rows {
+		env := fakeEnv(tc.goos, nil)
+		env.Home = tc.home
+		r := mustNew(t, env)
+		if got := r.Home(); got != tc.wantHome {
+			t.Errorf("%s %q: Home() = %q, want %q", tc.goos, tc.home, got, tc.wantHome)
+		}
+		if got, want := rootsNamed(r, RootClaude), []Root{active(RootClaude, tc.wantClaude, "")}; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s %q: claude\n got %#v\nwant %#v", tc.goos, tc.home, got, want)
+		}
+		for _, l := range tc.logical {
+			if got := r.Logical(l[0]); got != l[1] {
+				t.Errorf("%s %q: Logical(%q) = %q, want %q", tc.goos, tc.home, l[0], got, l[1])
+			}
+		}
+	}
+}
+
+// TestEnvironmentIsReadOnce: New asks for each variable at most once and
+// tests each directory at most once, so that one run sees one snapshot of the
+// environment even when several roots share a variable.
+func TestEnvironmentIsReadOnce(t *testing.T) {
+	t.Parallel()
+	for _, goos := range []string{"darwin", "linux", "windows"} {
+		lookups, tests := map[string]int{}, map[string]int{}
+		vars := map[string]string{
+			"CLAUDE_CONFIG_DIR": "/srv/gone", "CURSOR_CONFIG_DIR": "/srv/alt/cursor",
+			"XDG_CONFIG_HOME": "/srv/xdg", "APPDATA": "/srv/gone", "ZDOTDIR": "/srv/gone",
+		}
+		env := fakeEnv(goos, vars, "/srv/alt/cursor", "/srv/xdg", "/srv/xdg/cursor")
+		lookup, exists := env.LookupEnv, env.Exists
+		env.LookupEnv = func(name string) (string, bool) { lookups[name]++; return lookup(name) }
+		env.Exists = func(p string) bool { tests[p]++; return exists(p) }
+		mustNew(t, env)
+		if lookups["XDG_CONFIG_HOME"] != 1 {
+			t.Errorf("%s: XDG_CONFIG_HOME read %d times, want 1", goos, lookups["XDG_CONFIG_HOME"])
+		}
+		for _, m := range []map[string]int{lookups, tests} {
+			keys := make([]string, 0, len(m))
+			for k := range m {
+				keys = append(keys, k)
+			}
+			slices.Sort(keys)
+			for _, k := range keys {
+				if m[k] != 1 {
+					t.Errorf("%s: %q read %d times, want 1", goos, k, m[k])
+				}
+			}
+		}
+	}
+}
+
+// TestWindowsVSCodeAppDataMissing: APPDATA set to a missing directory falls
+// back to ~\AppData\Roaming\Code with one env_root_missing.
+func TestWindowsVSCodeAppDataMissing(t *testing.T) {
+	t.Parallel()
+	r := mustNew(t, fakeEnv("windows", map[string]string{"APPDATA": `E:\gone`}))
+	if got, want := rootsNamed(r, RootVSCodeUser), []Root{active(RootVSCodeUser, `C:\Users\alice\AppData\Roaming\Code`, "")}; !reflect.DeepEqual(got, want) {
+		t.Errorf("vscode\n got %#v\nwant %#v", got, want)
+	}
+	if got, want := r.Diagnostics(), []Diagnostic{missing("APPDATA")}; !reflect.DeepEqual(got, want) {
+		t.Errorf("diagnostics\n got %#v\nwant %#v", got, want)
+	}
+}
+
+// readsEnv reports whether the file reads the process environment through os
+// or syscall (Getenv, LookupEnv, Environ, ExpandEnv), under any import name. A
+// dot import of either package counts as reading, because the call sites can
+// no longer be told apart.
+func readsEnv(f *ast.File) bool {
+	local := map[string]bool{}
+	for _, imp := range f.Imports {
+		path := strings.Trim(imp.Path.Value, `"`)
+		if path != "os" && path != "syscall" {
+			continue
+		}
+		name := path
+		if imp.Name != nil {
+			name = imp.Name.Name
+		}
+		switch name {
+		case ".":
+			return true
+		case "_":
+		default:
+			local[name] = true
+		}
+	}
+	found := false
+	ast.Inspect(f, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if id, ok := sel.X.(*ast.Ident); ok && local[id.Name] {
+				switch sel.Sel.Name {
+				case "Getenv", "LookupEnv", "Environ", "ExpandEnv":
+					found = true
+				}
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// TestReadsEnvCatchesEveryForm: the check of criterion 4 catches aliased and
+// dot imports, syscall and os.ExpandEnv, and passes a file without them.
+func TestReadsEnvCatchesEveryForm(t *testing.T) {
+	t.Parallel()
+	rows := []struct {
+		name, src string
+		want      bool
+	}{
+		{"os.Getenv", `import "os"; var _ = os.Getenv("X")`, true},
+		{"os.LookupEnv as value", `import "os"; var _ = os.LookupEnv`, true},
+		{"os.ExpandEnv", `import "os"; var _ = os.ExpandEnv("$X")`, true},
+		{"aliased os", `import xos "os"; var _ = xos.Environ()`, true},
+		{"dot import os", `import . "os"; var _ = Getpid()`, true},
+		{"syscall.Getenv", `import "syscall"; var _, _ = syscall.Getenv("X")`, true},
+		{"aliased syscall", `import sc "syscall"; var _ = sc.Environ()`, true},
+		{"os without environment", `import "os"; var _ = os.Stat`, false},
+		{"other package named os", `import os "example.com/fake/os"; var _ = os.Getenv("X")`, false},
+	}
+	for _, tc := range rows {
+		f, err := parser.ParseFile(token.NewFileSet(), "x.go", "package p; "+tc.src, 0)
+		if err != nil {
+			t.Fatalf("%s: parse: %v", tc.name, err)
+		}
+		if got := readsEnv(f); got != tc.want {
+			t.Errorf("%s: readsEnv = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestEnvironmentIsReadInExactlyOneFile: only process.go of this package
-// reads the process environment (os.Getenv, os.LookupEnv, os.Environ).
+// reads the process environment (criterion 4; readsEnv lists the forms).
 // The forbidigo exclusion of .golangci.yaml covers all of internal/platform,
 // so this test is what enforces the rule inside the package.
 func TestEnvironmentIsReadInExactlyOneFile(t *testing.T) {
@@ -442,19 +599,7 @@ func TestEnvironmentIsReadInExactlyOneFile(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse %s: %v", name, err)
 		}
-		found := false
-		ast.Inspect(f, func(n ast.Node) bool {
-			sel, ok := n.(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			if id, ok := sel.X.(*ast.Ident); ok && id.Name == "os" &&
-				(sel.Sel.Name == "Getenv" || sel.Sel.Name == "LookupEnv" || sel.Sel.Name == "Environ") {
-				found = true
-			}
-			return true
-		})
-		if found {
+		if readsEnv(f) {
 			readers = append(readers, name)
 		}
 	}
