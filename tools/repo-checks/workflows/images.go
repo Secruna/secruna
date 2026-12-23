@@ -31,10 +31,14 @@ func checkReleaseImages(content string, report func(int, string, string)) {
 	if err := yaml.Unmarshal([]byte(content), &workflow); err != nil {
 		return
 	} // W13 reports invalid YAML.
-	imageBuilds, publications := 0, 0
+	imageBuilds, publications, earlyDrafts := 0, 0, 0
 	for _, id := range slices.Sorted(maps.Keys(workflow.Jobs)) {
 		job := workflow.Jobs[id]
+		published := false
 		for _, step := range job.Steps {
+			if !published && slices.ContainsFunc(logicalLines(step.Run), releaseCreate.MatchString) {
+				earlyDrafts++
+			}
 			if step.ID != "publish-images" {
 				if publishesImage(step.Run) || publishingAction(step.Uses, step.With) {
 					report(1, RuleImages, "image publication must use the checked publish-images protocol")
@@ -46,6 +50,7 @@ func checkReleaseImages(content string, report func(int, string, string)) {
 				continue
 			}
 			publications++
+			published = true
 			lines := strings.Split(step.Run, "\n")
 			// Every signing and SBOM command must be an executable whole line, in the
 			// prescribed order, inside the loops covering both repositories and platforms.
@@ -106,6 +111,10 @@ func checkReleaseImages(content string, report func(int, string, string)) {
 				report(1, RuleImages, "image publication must sign and attest both architectures and indexes in order")
 			}
 		}
+	}
+	// The draft names the image digests, so they are signed and verified before it exists.
+	if publications > 0 && earlyDrafts > 0 {
+		report(1, RuleImages, "gh release create must follow publish-images in the same job")
 	}
 	if imageBuilds > 1 || (publications > 0 && imageBuilds != 1) {
 		report(1, RuleImages, "the images are built in exactly one step, the one compared with rebuild")
