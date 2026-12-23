@@ -7,14 +7,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -24,8 +30,8 @@ import (
 )
 
 // The tests of secruna feed update (scan-engine §8.8 "secruna feed update protocol" step 4; FR-1.14, SEC-10). The download and
-// verification are tested in internal/scan/feed; here the update step is injected, and the tests check what
-// secruna feed update prints and its exit code.
+// verification are tested in internal/scan/feed and the whole command in TestFeedUpdateCommand; in TestFeedUpdateOutput the
+// update step is injected, and the test checks what secruna feed update prints and its exit code.
 
 func TestFeedUpdateOutput(t *testing.T) {
 	t.Parallel()
@@ -59,9 +65,9 @@ func TestFeedUpdateOutput(t *testing.T) {
 	}
 }
 
-// TestScanOpensNoConnection is criterion 5 (SEC-10, NFR-1.4): secruna scan gives the same bytes whether the
-// proxy of the environment is reachable (as set by the environment of the test run) or not, and no code path of
-// scan reaches the update: feed.Update is referred to by the feed command only.
+// TestScanOpensNoConnection (SEC-10, NFR-1.4): secruna scan gives the same bytes whether the proxy of the
+// environment is reachable (as set by the environment of the test run) or not; it attempts no connection, also
+// none whose error it would ignore; and in the sources of the binary only the feed command refers to the update.
 func TestScanOpensNoConnection(t *testing.T) {
 	repo := filepath.Join(t.TempDir(), "repo")
 	materialise(t, repo)
@@ -76,6 +82,7 @@ func TestScanOpensNoConnection(t *testing.T) {
 		return stdout
 	}
 
+	attempts := countConnections(t)
 	reachable := scan()
 
 	for _, name := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY"} {
@@ -84,6 +91,10 @@ func TestScanOpensNoConnection(t *testing.T) {
 
 	if diff := cmp.Diff(reachable, scan()); diff != "" {
 		t.Errorf("scan output differs with the update server unreachable (-reachable +unreachable):\n%s", diff)
+	}
+
+	if n := attempts(); n != 0 {
+		t.Errorf("scan attempted %d connections, want none", n)
 	}
 
 	var res struct {
@@ -96,57 +107,167 @@ func TestScanOpensNoConnection(t *testing.T) {
 		t.Errorf("run.network_used %v, run.network_hosts %v (err %v); want false and none", res.Run.NetworkUsed, res.Run.NetworkHosts, err)
 	}
 
-	if diff := cmp.Diff([]string{"newFeed"}, updateCallers(t)); diff != "" {
-		t.Errorf("functions that refer to feed.Update (-want +got):\n%s", diff)
+	if diff := cmp.Diff([]string{"internal/cli/feed.go: newFeed"}, updateCallers(t)); diff != "" {
+		t.Errorf("declarations that refer to the feed update (-want +got):\n%s", diff)
 	}
 }
 
-// updateCallers names the functions of the non-test files of internal/cli and internal/scan/engine that refer to
-// feed.Update, feed.UpdateFromBuild, feed.UpdateInUse, feed.UpdateInUseWith, feed.UpdateKeySet or feed.RotateKeys (the update of the known-bad feed, the one network path of Scan v0.1).
+// countConnections replaces, until the test ends, the default transport and the default resolver by ones that
+// refuse and count every attempt. The default transport stays an *http.Transport, because the feed update clones
+// it. The counter is first proved to see the feed update and a dial by name, so that zero means no attempt.
+func countConnections(t *testing.T) func() int64 {
+	t.Helper()
+
+	var count atomic.Int64
+
+	refuse := func(context.Context, string, string) (net.Conn, error) {
+		count.Add(1)
+		return nil, errors.New("connection refused by the test")
+	}
+
+	transport, resolver := http.DefaultTransport, net.DefaultResolver
+
+	t.Cleanup(func() { http.DefaultTransport, net.DefaultResolver = transport, resolver })
+
+	http.DefaultTransport = &http.Transport{DialContext: refuse}
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: refuse}
+
+	if _, err := feed.Update(t.Context(), feed.UpdateOptions{}); !errors.Is(err, feed.ErrDownload) || count.Load() == 0 {
+		t.Fatalf("the counter does not see the feed update (error %v)", err)
+	}
+
+	count.Store(0)
+
+	if conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", "github.com:443"); err == nil {
+		_ = conn.Close()
+
+		t.Fatal("the counter let a dial through")
+	}
+
+	if count.Load() == 0 {
+		t.Fatal("the counter does not see a dial by name")
+	}
+
+	count.Store(0)
+
+	return count.Load
+}
+
+const feedImportPath = "github.com/secruna/secruna/internal/scan/feed"
+
+// updateCallers names the declarations that refer to the feed update in the non-test files of cmd, internal and
+// pkg (the sources of the binary) outside internal/scan/feed itself.
 func updateCallers(t *testing.T) []string {
 	t.Helper()
 
+	root := os.DirFS("../..")
+
 	var callers []string
 
-	for _, dir := range []string{".", "../scan/engine"} {
-		names, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	for _, dir := range []string{"cmd", "internal", "pkg"} {
+		err := fs.WalkDir(root, dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+
+			switch {
+			case d.IsDir() && (d.Name() == "testdata" || path == "internal/scan/feed"):
+				return fs.SkipDir
+			case d.IsDir(), !strings.HasSuffix(path, ".go"), strings.HasSuffix(path, "_test.go"):
+				return nil
+			}
+
+			src, err := fs.ReadFile(root, path)
+			if err != nil {
+				return err
+			}
+
+			found, err := fileUpdateCallers(path, src)
+			callers = append(callers, found...)
+
+			return err
+		})
 		if err != nil {
 			t.Fatal(err)
-		}
-
-		for _, name := range names {
-			if strings.HasSuffix(name, "_test.go") {
-				continue
-			}
-
-			src, err := os.ReadFile(name)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			f, err := parser.ParseFile(token.NewFileSet(), name, src, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			for _, d := range f.Decls {
-				fn, ok := d.(*ast.FuncDecl)
-				if !ok {
-					continue
-				}
-
-				ast.Inspect(fn, func(n ast.Node) bool {
-					if sel, ok := n.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Update" || sel.Sel.Name == "UpdateFromBuild" || sel.Sel.Name == "UpdateInUse" || sel.Sel.Name == "UpdateInUseWith" || sel.Sel.Name == "UpdateKeySet" || sel.Sel.Name == "RotateKeys") {
-						if id, ok := sel.X.(*ast.Ident); ok && id.Name == "feed" && !slices.Contains(callers, fn.Name.Name) {
-							callers = append(callers, fn.Name.Name)
-						}
-					}
-
-					return true
-				})
-			}
 		}
 	}
 
 	return callers
+}
+
+// fileUpdateCallers returns "name: declaration" for every declaration of one source file that refers to a function
+// of internal/scan/feed that downloads, under whatever name the file imports the package. A dot import hides the
+// references, so it is returned itself.
+func fileUpdateCallers(name string, src []byte) ([]string, error) {
+	f, err := parser.ParseFile(token.NewFileSet(), name, src, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	var locals, callers []string // a file may import the package under more than one name
+
+	for _, imp := range f.Imports {
+		path, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			return nil, err
+		}
+
+		switch {
+		case path != feedImportPath:
+		case imp.Name == nil:
+			locals = append(locals, "feed")
+		case imp.Name.Name == ".":
+			callers = append(callers, name+": dot import")
+		default:
+			locals = append(locals, imp.Name.Name)
+		}
+	}
+
+	downloads := []string{"Update", "UpdateFromBuild", "UpdateInUse", "UpdateInUseWith", "UpdateKeySet", "RotateKeys"}
+
+	for _, d := range f.Decls {
+		caller := name + ": package scope"
+		if fn, ok := d.(*ast.FuncDecl); ok {
+			caller = name + ": " + fn.Name.Name
+		}
+
+		ast.Inspect(d, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok && slices.Contains(downloads, sel.Sel.Name) {
+				if id, ok := sel.X.(*ast.Ident); ok && slices.Contains(locals, id.Name) && !slices.Contains(callers, caller) {
+					callers = append(callers, caller)
+				}
+			}
+
+			return true
+		})
+	}
+
+	return callers, nil
+}
+
+// TestFileUpdateCallers proves that the source check sees the update under another import name, through a dot
+// import and in a package variable.
+func TestFileUpdateCallers(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, alias, body string
+		want              []string
+	}{
+		{"plain", "", "func run() { feed.Update() }", []string{"x.go: run"}},
+		{"alias", "f ", "func run() { _ = f.Update() }", []string{"x.go: run"}},
+		{"alias of the key rotation", "f ", "func run() { f.RotateKeys() }", []string{"x.go: run"}},
+		{"dot import", ". ", "func run() { Update() }", []string{"x.go: dot import"}},
+		{"package variable", "", "var update = feed.UpdateFromBuild", []string{"x.go: package scope"}},
+		{"selection only", "", "func run() { feed.Select() }", nil},
+	} {
+		got, err := fileUpdateCallers("x.go", []byte("package x\nimport "+tc.alias+strconv.Quote(feedImportPath)+"\n"+tc.body+"\n"))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+
+		if diff := cmp.Diff(tc.want, got); diff != "" {
+			t.Errorf("%s (-want +got):\n%s", tc.name, diff)
+		}
+	}
 }

@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -232,8 +233,18 @@ func checkModes(t *testing.T, home string) {
 // TestUpdateRefusesAnUnlistedRedirect checks the redirect allow-list (security): a redirect to any
 // host other than github.com, objects.githubusercontent.com and release-assets.githubusercontent.com, or to a
 // URL that is not https, aborts with an error naming the host; that host is never contacted and nothing is
-// written.
+// written. The subtests "connections" check every address that the default transport dials, without a proxy and
+// through HTTPS_PROXY.
 func TestUpdateRefusesAnUnlistedRedirect(t *testing.T) {
+	if len(os.Args) >= 3 && os.Args[len(os.Args)-2] == connectionsArg {
+		updateConnections(t, os.Args[len(os.Args)-1])
+		return
+	}
+
+	for name, proxy := range map[string]string{"direct": "", "proxy": "proxy.example.com:3128"} {
+		t.Run("connections "+name, func(t *testing.T) { runUpdateConnections(t, proxy) })
+	}
+
 	for _, target := range []string{
 		"https://evil.example.com/feed.dsse.json",
 		"https://objects.githubusercontent.com.evil.test/feed.dsse.json",
@@ -271,30 +282,34 @@ func TestUpdateRefusesAnUnlistedRedirect(t *testing.T) {
 	}
 }
 
-// TestUpdateSizeLimit: a body above 5 MiB aborts, with and without a Content-Length.
+// TestUpdateSizeLimit: a body above 5 MiB aborts, with and without a Content-Length. The server that declares
+// the length sends no body byte, so only the check of the declared length can give ErrTooLarge.
 func TestUpdateSizeLimit(t *testing.T) {
-	big := bytes.Repeat([]byte(" "), 6<<20)
+	const size = 6 << 20
 
-	for _, chunked := range []bool{false, true} {
-		o, _ := serve(t, func(w http.ResponseWriter, _ *http.Request) {
-			if chunked {
-				_, _ = w.Write(big[:1024])
-				w.(http.Flusher).Flush()
-				_, _ = w.Write(big[1024:])
+	for name, handler := range map[string]http.HandlerFunc{
+		"declared length": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", strconv.Itoa(size))
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		},
+		"chunked": func(w http.ResponseWriter, _ *http.Request) {
+			w.(http.Flusher).Flush() // the headers leave without a length
+			_, _ = w.Write(bytes.Repeat([]byte(" "), size))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o, _ := serve(t, handler)
+			o.Timeout = 10 * time.Second
 
-				return
+			if _, err := feed.Update(t.Context(), o); !errors.Is(err, feed.ErrTooLarge) {
+				t.Errorf("6 MiB body: error %v; want ErrTooLarge", err)
 			}
 
-			_, _ = w.Write(big)
+			if names := files(t, o.Home); names != nil {
+				t.Errorf("6 MiB body: files written %v; want none", names)
+			}
 		})
-
-		if _, err := feed.Update(t.Context(), o); !errors.Is(err, feed.ErrTooLarge) {
-			t.Errorf("6 MiB body (chunked %v): error %v; want ErrTooLarge", chunked, err)
-		}
-
-		if names := files(t, o.Home); names != nil {
-			t.Errorf("6 MiB body (chunked %v): files written %v; want none", chunked, names)
-		}
 	}
 }
 
@@ -593,6 +608,28 @@ func TestUpdateRefusesAFutureDate(t *testing.T) {
 
 		if wantErr && files(t, o.Home) != nil {
 			t.Errorf("published_at %s: a file was written", published)
+		}
+	}
+}
+
+// TestCheckPublishedRefusesAnUnparsableDate: the date check itself refuses a published_at that does not parse, so
+// that it does not depend on the verification before it.
+func TestCheckPublishedRefusesAnUnparsableDate(t *testing.T) {
+	now, err := time.Parse(time.RFC3339, updateNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for published, want := range map[string]error{
+		"":                         feed.ErrInvalid,
+		"2099-13-40T10:00:00.000Z": feed.ErrInvalid,
+		"2026-13-45T99:99:99.000Z": feed.ErrInvalid,
+		"2026-11-24":               feed.ErrInvalid,
+		"2099-01-01T00:00:00.000Z": feed.ErrFuture,
+		"2026-11-24T10:00:00.000Z": nil,
+	} {
+		if err := feed.CheckPublished(published, now); !errors.Is(err, want) {
+			t.Errorf("published_at %q: error %v, want %v", published, err, want)
 		}
 	}
 }
