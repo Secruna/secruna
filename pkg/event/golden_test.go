@@ -317,6 +317,9 @@ func goldenDiff(t *testing.T, got, want [][]byte) []string {
 // TestGoldenExampleLog: the constructors and Seal regenerate the 13
 // records of docs/examples/guard/events-2026-11-22.jsonl byte for byte in their
 // stored (canonical) form, hashes and prev_hash included, from fixed identifiers and times.
+// It does not assert equality with the literal file bytes: the example lines use a
+// non-canonical member order, and record 11 is compared with its repaired copy because the
+// example line is not valid JSON.
 func TestGoldenExampleLog(t *testing.T) {
 	t.Parallel()
 

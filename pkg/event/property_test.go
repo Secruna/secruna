@@ -39,8 +39,11 @@ func levelPairs() [][2]Level {
 // levelPair returns the level pair of generated input i: every pair gets more than 100 of 1,000.
 func levelPair(i int) [2]Level { return levelPairs()[i%len(levelPairs())] }
 
-// standardOnly returns the members of the hashed part that §8.4 gives the standard level and
-// not minimal (NFR-3.8).
+// standardOnly transcribes the two standard-only rows of guard-runtime.md §8.4 (NFR-3.8):
+// "summary ..., summary_truncated" and "paths[], paths_unresolved, hosts[], cwd, repo.root,
+// repo.branch, mcp.arg_keys[]". The table explicitly permits shell.program/subcommand/programs,
+// mcp.server/tool and repo.remote at minimal. Its path-form paragraph puts paths_abs in local
+// only, and its secrets row allows pattern and location only (no fingerprints) at both levels.
 func standardOnly() []string {
 	return []string{
 		"summary", "summary_truncated", "paths", "paths_unresolved", "hosts", "cwd", "repo.root", "repo.branch",
@@ -123,7 +126,7 @@ func genCall(r *rand.Rand, text func() string) Call {
 		yes := r.IntN(2) == 0
 		c.MCP = &schema.EventMCP{
 			Server: pick(r, "linear", "github"), Tool: pick(r, "create_issue", "search"),
-			IdentityMismatch: pick(r, nil, &yes), ArgKeys: genList(r, 8, func() string { return pick(r, "team", "title", "body") }),
+			IdentityMismatch: pick(r, nil, &yes), ArgKeys: genList(r, 8, text),
 		}
 	}
 
@@ -140,7 +143,7 @@ func genCall(r *rand.Rand, text func() string) Call {
 	return c
 }
 
-// genArgs returns a random tool input as JSON: an object whose string values come from text.
+// genArgs returns a random JSON value whose string values AND object keys come from text.
 func genArgs(r *rand.Rand, text func() string, depth int) any {
 	switch n := r.IntN(6); {
 	case depth > 2 || n < 3:
@@ -148,7 +151,7 @@ func genArgs(r *rand.Rand, text func() string, depth int) any {
 	case n < 5:
 		obj := map[string]any{}
 		for range 1 + r.IntN(4) {
-			obj[pick(r, "command", "description", "file_path", "content", "url", "query", "env")] = genArgs(r, text, depth+1)
+			obj[text()] = genArgs(r, text, depth+1)
 		}
 
 		return obj
@@ -327,37 +330,84 @@ func TestPropertyRecordsValidate(t *testing.T) {
 	})
 }
 
+// TestPropertyAllEventTypesValidate checks the same corpus as the overhead test, including
+// every lifecycle and error constructor at every level pair, with and without a file header.
+// Those payloads are fixed builder examples; decisions and outcomes also have generated inputs.
+func TestPropertyAllEventTypesValidate(t *testing.T) {
+	t.Parallel()
+
+	lines := generatedLines(t)
+	seen := make(map[Type]int)
+	for i, line := range lines {
+		if err := checkLine(line.b); err != nil {
+			t.Fatalf("generated record %d: %v", i+1, err)
+		}
+		var rec Record
+		if err := json.Unmarshal(line.b, &rec); err != nil {
+			t.Fatal(err)
+		}
+		seen[Type(rec.Type)]++
+
+		// Negative control once per writer: an invalid envelope must not pass validation.
+		if seen[Type(rec.Type)] == 1 && checkLine(withoutMembers(t, line.b, "ts")) == nil {
+			t.Fatalf("%s without its required timestamp was accepted", rec.Type)
+		}
+	}
+	for _, typ := range Types() {
+		if seen[typ] < 2*len(levelPairs()) {
+			t.Errorf("%s: checked %d records, want at least %d", typ, seen[typ], 2*len(levelPairs()))
+		}
+	}
+	t.Logf("validated %d records across %d event types; missing-timestamp controls rejected", len(lines), len(seen))
+}
+
 // TestPropertyMarkerSecretAbsent is the second property (FR-3.12, PR-25, NFR-3.8): a marker
-// secret placed in every string field of a generated tool input (and so in every member derived
-// from it) appears in no serialised decision or outcome record, at any detail level, as a whole
-// or as its tail.
+// secret placed in every string value and object key of a generated tool input appears in no
+// serialised decision or outcome record. Every input runs at every level pair; the whole value,
+// its 12-character prefix and its 16-character tail must all be absent.
 func TestPropertyMarkerSecretAbsent(t *testing.T) {
 	t.Parallel()
 
 	secret := markerSecret(t)
 
-	var inputs, occurrences atomic.Int64
+	var inputs, recordsChecked, occurrences atomic.Int64
 
-	forChunks(t, 2262, func(t *testing.T, r *rand.Rand, i int, lv [2]Level) {
+	forChunks(t, 2262, func(t *testing.T, r *rand.Rand, i int, _ [2]Level) {
 		text := func() string { return markedText(r, secret) }
 		c := genCall(r, text)
 
-		args, err := json.Marshal(map[string]any{"command": text(), "input": genArgs(r, text, 0)})
+		// Always exercise a string value, a nested object key and top-level MCP argument keys.
+		input := map[string]any{
+			text(): text(),
+			text(): []any{map[string]any{text(): text()}, genArgs(r, text, 0)},
+		}
+		args, err := json.Marshal(input)
 		if err != nil {
 			t.Fatalf("encode generated args: %v", err)
 		}
 
 		c.Args = string(args)
-		env := testEnv(lv[0], lv[1])
-		records := []Record{
-			must(t)(NewDecision(env, c, genDecision(r), genResolved(r))),
-			must(t)(NewOutcome(env, c, Outcome{Outcome: "success", ActionFingerprint: testHash("b")})),
+		if c.MCP != nil {
+			c.MCP.ArgKeys = make([]string, 0, len(input))
+			for key := range input {
+				c.MCP.ArgKeys = append(c.MCP.ArgKeys, key)
+			}
+			slices.Sort(c.MCP.ArgKeys)
 		}
+		decision, resolved := genDecision(r), genResolved(r)
 
-		for _, rec := range records {
-			if n := leaks(sealedLine(t, rec), secret); n > 0 {
-				occurrences.Add(int64(n))
-				t.Errorf("input %d, log %q, cap %q, %s: the record carries the marker secret", i, lv[0], lv[1], rec.Type)
+		for _, lv := range levelPairs() {
+			env := testEnv(lv[0], lv[1])
+			records := []Record{
+				must(t)(NewDecision(env, c, decision, resolved)),
+				must(t)(NewOutcome(env, c, Outcome{Outcome: "success", ActionFingerprint: testHash("b")})),
+			}
+			for _, rec := range records {
+				if n := leaks(sealedLine(t, rec), secret); n > 0 {
+					occurrences.Add(int64(n))
+					t.Errorf("input %d, log %q, cap %q, %s: the record carries the marker secret", i, lv[0], lv[1], rec.Type)
+				}
+				recordsChecked.Add(1)
 			}
 		}
 
@@ -365,10 +415,14 @@ func TestPropertyMarkerSecretAbsent(t *testing.T) {
 	})
 
 	t.Cleanup(func() {
-		t.Logf("%d generated inputs: %d occurrences of the marker secret", inputs.Load(), occurrences.Load())
+		t.Logf("%d generated inputs, %d level pairs each, %d records: %d occurrences of the marker secret",
+			inputs.Load(), len(levelPairs()), recordsChecked.Load(), occurrences.Load())
 
 		if inputs.Load() < propertyRuns {
 			t.Errorf("checked %d inputs, want %d", inputs.Load(), propertyRuns)
+		}
+		if want := int64(propertyRuns * len(levelPairs()) * 2); recordsChecked.Load() != want {
+			t.Errorf("checked %d records, want %d", recordsChecked.Load(), want)
 		}
 	})
 }
@@ -387,9 +441,10 @@ func markedText(r *rand.Rand, secret string) string {
 	return head + " " + before + secret + after + " " + genText(r, r.IntN(30))
 }
 
-// leaks counts the occurrences in line of the secret and of its last 16 characters.
+// leaks counts full markers and substantial fragments; overlapping matches can count twice.
 func leaks(line []byte, secret string) int {
-	return strings.Count(string(line), secret) + strings.Count(string(line), secret[len(secret)-16:])
+	return strings.Count(string(line), secret) + strings.Count(string(line), secret[:12]) +
+		strings.Count(string(line), secret[len(secret)-16:])
 }
 
 // sealedLine seals rec as the first record of a new chain and returns the stored line.
@@ -409,6 +464,27 @@ func TestPropertyNegativeControl(t *testing.T) {
 
 	if err := checkLine(sealedLine(t, rec)); err != nil {
 		t.Fatalf("the unbroken minimal record fails: %v", err)
+	}
+
+	// Independent of standardOnly: dropping any entry from the checker must fail this test.
+	for _, path := range []string{
+		"summary", "summary_truncated", "paths", "paths_unresolved", "hosts", "cwd",
+		"repo.root", "repo.branch", "mcp.arg_keys",
+	} {
+		var m map[string]any
+		if err := json.Unmarshal(sealedLine(t, rec), &m); err != nil {
+			t.Fatal(err)
+		}
+		parts := strings.Split(path, ".")
+		parent := m
+		if len(parts) == 2 {
+			parent = map[string]any{}
+			m[parts[0]] = parent
+		}
+		parent[parts[len(parts)-1]] = "deliberately present"
+		if err := checkMembers(m); err == nil || !strings.Contains(err.Error(), path) {
+			t.Errorf("minimal member %s was not reported: %v", path, err)
+		}
 	}
 
 	broken := map[string]func(m map[string]any){
@@ -439,16 +515,29 @@ func TestPropertyNegativeControl(t *testing.T) {
 		t.Error("a record with an unknown kind matches event-v1")
 	}
 
-	// A record that bypassed redaction, and one that kept only the tail of the value.
+	// Records that bypassed redaction or kept only a prefix or tail of the value.
 	unredacted := must(t)(NewDecision(testEnv(Standard, ""), testCall(), testDecision(), testResolved()))
 	unredacted.Summary = "aws s3 ls --key " + secret
 
 	tail := unredacted
 	tail.Summary = "…" + secret[len(secret)-16:]
+	prefix := unredacted
+	prefix.Summary = secret[:12] + "…"
 
-	for _, rec := range []Record{unredacted, tail} {
+	for i, rec := range []Record{unredacted, prefix, tail} {
 		if leaks(sealedLine(t, rec), secret) == 0 {
-			t.Errorf("leaks finds nothing in summary %q", rec.Summary)
+			t.Errorf("leaks finds nothing in deliberately broken record %d", i)
+		}
+	}
+
+	// Bypass redaction in the two places where a tool-input member name can be stored.
+	key := must(t)(NewDecision(testEnv(Standard, ""), testCall(), testDecision(), testResolved()))
+	key.MCP.ArgKeys = []string{secret}
+	nestedKey := must(t)(NewDecision(testEnv(Full, ""), testCall(), testDecision(), testResolved()))
+	nestedKey.Local.ArgsRedacted = `{"nested":{"` + secret + `":true}}`
+	for _, rec := range []Record{key, nestedKey} {
+		if leaks(sealedLine(t, rec), secret) == 0 {
+			t.Error("an unredacted tool-input key was not reported")
 		}
 	}
 
