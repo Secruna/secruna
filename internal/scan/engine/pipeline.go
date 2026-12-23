@@ -221,6 +221,8 @@ func Scan(ctx context.Context, opts Options) (Result, error) {
 		}
 		opts.Scope, opts.UserNodes, opts.UserUnparsed = "repo", nil, nil
 	}
+	// The limit is process-wide: it replaces GOMEMLIMIT and stays installed
+	// after Scan returns, on an error too.
 	parse.SetMemoryLimit()
 	parsers := newPool()
 	defer parsers.close()
@@ -612,36 +614,45 @@ func modelUnit(ctx context.Context, ui parse.UnitInput, files []walked, ids mcpi
 		return rules.Unit{}, errors.New("engine: model candidates do not match files")
 	}
 	for i, f := range files {
-		candidate := candidates[i]
+		file := &candidates[i][phaseFile]
 		// Permissions derive from the settings document. A failed settings
 		// parse (or a missing document) cannot mean an empty permission set.
 		if slices.Contains(f.row.Nodes, parse.KindPermissionRule) {
-			unparsed := slices.ContainsFunc(candidate.Unparsed, func(up parse.Unparsed) bool {
+			unparsed := slices.ContainsFunc(file.Unparsed, func(up parse.Unparsed) bool {
 				return slices.Contains(up.Kinds, parse.KindSettings)
 			})
-			for _, n := range candidate.Nodes {
+			for _, n := range file.Nodes {
 				if n.Kind == parse.KindSettings {
 					_, status := n.Root().Get("doc")
 					unparsed = unparsed || status != model.StatusFound
 				}
 			}
 			if unparsed {
-				candidate.Unparsed = append(candidate.Unparsed, parse.Unparsed{Unit: ui.ID, Path: f.Path, Kinds: []string{parse.KindPermissionRule}})
+				file.Unparsed = append(file.Unparsed, parse.Unparsed{Unit: ui.ID, Path: f.Path, Kinds: []string{parse.KindPermissionRule}})
 			}
 		}
-		candidate.Nodes = slices.DeleteFunc(candidate.Nodes, func(n model.Node) bool {
+		file.Nodes = slices.DeleteFunc(file.Nodes, func(n model.Node) bool {
 			return n.Kind == parse.KindUnit || n.Kind == parse.KindClient
 		})
-		add(candidate)
 	}
 
 	// Hooks inspect other files to detect shared-client consumption; commands
 	// may follow scripts and consume nodes from multiple files. Keep those
-	// unit-wide phases together, still on the shared parser pool.
+	// unit-wide phases together, still on the shared parser pool. The nodes
+	// enter the unit phase by phase, as one pass over the whole unit produces
+	// them: evidence and hit order inside a rule may follow node order.
 	err = parsers.run(ctx, 1, func(int) error {
 		pctx, cancel := parse.WithParseBudget(ctx)
 		defer cancel()
-		add(parse.ModelHooks(pctx, ui))
+		hooks := parse.ModelHooks(pctx, ui)
+		for phase := range phaseCount {
+			if phase == phaseDocs {
+				add(hooks)
+			}
+			for _, c := range candidates {
+				add(c[phase])
+			}
+		}
 		cmds := parse.ModelCommands(pctx, ui, parse.CommandInput{Nodes: slices.Clone(ru.Nodes), ReadFile: read})
 		cmds.Nodes = (&rules.Patterns{}).Annotate(cmds.Nodes)
 		add(cmds)

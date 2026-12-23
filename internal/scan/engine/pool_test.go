@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -28,48 +29,104 @@ import (
 )
 
 func TestScanSetsMemoryLimit(t *testing.T) {
-	previous := debug.SetMemoryLimit(1 << 30)
-	t.Cleanup(func() { debug.SetMemoryLimit(previous) })
-	_, _ = Scan(t.Context(), Options{Paths: []string{t.TempDir()}})
-	if got := debug.SetMemoryLimit(-1); got != parse.MemoryLimitBytes {
-		t.Fatalf("scan memory limit = %d, want %d", got, parse.MemoryLimitBytes)
+	for _, initial := range []int64{128 << 20, 1 << 30} {
+		t.Run(fmt.Sprint(initial), func(t *testing.T) {
+			previous := debug.SetMemoryLimit(initial)
+			t.Cleanup(func() { debug.SetMemoryLimit(previous) })
+			_, _ = Scan(t.Context(), Options{Paths: []string{t.TempDir()}})
+			// The design fixes 256 MiB, independently of the parser constant.
+			// Scan overrides either a lower or higher process-wide limit and
+			// leaves it installed even after returning an error.
+			if got := debug.SetMemoryLimit(-1); got != 256<<20 {
+				t.Fatalf("scan memory limit = %d, want %d", got, 256<<20)
+			}
+		})
 	}
 }
 
 func TestPoolBoundsConcurrency(t *testing.T) {
 	for _, procs := range []int{1, 8, 16} {
 		previous := runtime.GOMAXPROCS(procs)
-		p := newPool()
-		want := min(procs, 8)
-		entered, release := make(chan struct{}, 32), make(chan struct{})
-		var active, peak, calls atomic.Int32
-		done := make(chan error, 1)
-		go func() {
-			done <- p.run(t.Context(), 32, func(int) error {
-				n := active.Add(1)
-				for {
-					old := peak.Load()
-					if n <= old || peak.CompareAndSwap(old, n) {
-						break
+		synctest.Test(t, func(t *testing.T) {
+			p := newPool()
+			want := min(procs, 8)
+			release := make(chan struct{})
+			var active, peak, calls atomic.Int32
+			done := make(chan error, 1)
+			go func() {
+				done <- p.run(t.Context(), 32, func(int) error {
+					n := active.Add(1)
+					for {
+						old := peak.Load()
+						if n <= old || peak.CompareAndSwap(old, n) {
+							break
+						}
 					}
-				}
-				entered <- struct{}{}
-				<-release
-				active.Add(-1)
-				calls.Add(1)
-				return nil
-			})
-		}()
-		for range want {
-			<-entered
-		}
-		close(release)
-		err := <-done
-		p.close()
+					<-release
+					active.Add(-1)
+					calls.Add(1)
+					return nil
+				})
+			}()
+			// All workers must be blocked before release: any surplus worker
+			// has entered a job and is included in peak, independent of scheduling.
+			synctest.Wait()
+			blocked := active.Load()
+			close(release)
+			err := <-done
+			p.close()
+			if err != nil || int(blocked) != want || int(peak.Load()) != want || calls.Load() != 32 {
+				t.Fatalf("GOMAXPROCS=%d: blocked=%d peak=%d calls=%d err=%v", procs, blocked, peak.Load(), calls.Load(), err)
+			}
+		})
 		runtime.GOMAXPROCS(previous)
-		if err != nil || int(peak.Load()) != want || calls.Load() != 32 {
-			t.Fatalf("GOMAXPROCS=%d: peak=%d calls=%d err=%v", procs, peak.Load(), calls.Load(), err)
+	}
+}
+
+// The nodes, diagnostics and unparsed facts a candidate leaves behind cannot
+// reference a parse tree: every type reachable from them is walked, and only
+// the listed parse types may occur. An interface or a function could hide a
+// tree, so neither may occur either.
+func TestCandidateModelsRetainNoParseTree(t *testing.T) {
+	allowed := []reflect.Type{
+		reflect.TypeFor[parse.Produced](), reflect.TypeFor[parse.Unparsed](), reflect.TypeFor[parse.Diagnostic](),
+		reflect.TypeFor[parse.Location](), reflect.TypeFor[parse.Code](), reflect.TypeFor[parse.Class](), reflect.TypeFor[parse.Limit](),
+	}
+	parsePkg := reflect.TypeFor[parse.Tree]().PkgPath()
+	retained := func(root reflect.Type) []string {
+		var bad []string
+		seen := map[reflect.Type]bool{}
+		var walk func(reflect.Type)
+		walk = func(typ reflect.Type) {
+			if seen[typ] {
+				return
+			}
+			seen[typ] = true
+			if typ.PkgPath() == parsePkg && !slices.Contains(allowed, typ) {
+				bad = append(bad, typ.String())
+			}
+			switch kind := typ.Kind(); {
+			case slices.Contains([]reflect.Kind{reflect.Interface, reflect.Func, reflect.Chan, reflect.UnsafePointer}, kind):
+				bad = append(bad, typ.String())
+			case kind == reflect.Map:
+				walk(typ.Key())
+				walk(typ.Elem())
+			case slices.Contains([]reflect.Kind{reflect.Pointer, reflect.Slice, reflect.Array}, kind):
+				walk(typ.Elem())
+			case kind == reflect.Struct:
+				for i := range typ.NumField() {
+					walk(typ.Field(i).Type)
+				}
+			}
 		}
+		walk(root)
+		return bad
+	}
+	if bad := retained(reflect.TypeFor[parse.Tree]()); !slices.Contains(bad, "parse.Node") {
+		t.Fatalf("positive control: the walk of a parse tree reports %v, want parse.Node among them", bad)
+	}
+	if bad := retained(reflect.TypeOf(candidateModels).Out(0)); len(bad) != 0 {
+		t.Errorf("candidate models can retain %v", bad)
 	}
 }
 

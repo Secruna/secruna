@@ -111,7 +111,7 @@ func TestPoolMatchesSerialProducers(t *testing.T) {
 					}
 					got := producerSnapshot{ru.Nodes, result.Diagnostics, ru.Unparsed}
 					if diff := cmp.Diff(want, got, cmp.Exporter(func(reflect.Type) bool { return true }),
-						cmpopts.SortSlices(parityLess[model.Node]), cmpopts.SortSlices(parityLess[schema.Diagnostic]), cmpopts.SortSlices(parityLess[rules.UnparsedFile])); diff != "" {
+						cmpopts.SortSlices(parityLess[schema.Diagnostic]), cmpopts.SortSlices(parityLess[rules.UnparsedFile])); diff != "" {
 						t.Errorf("producer model (-serial +pool):\n%s", diff)
 					}
 					if diff := cmp.Diff(wantProbes, probes, cmpopts.SortSlices(func(a, b string) bool { return a < b })); diff != "" {
@@ -129,8 +129,8 @@ type producerSnapshot struct {
 	Unparsed    []rules.UnparsedFile
 }
 
-// Sort only the output collections whose order the engine does not promise;
-// preserve ordering inside node fields, documents, diagnostics and kinds.
+// Sort diagnostics and unparsed facts, which the report sorts independently.
+// Model nodes stay in producer order, including fields and document contents.
 func parityLess[T any](a, b T) bool {
 	x, _ := json.Marshal(a)
 	y, _ := json.Marshal(b)
