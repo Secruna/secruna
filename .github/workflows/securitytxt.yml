@@ -6,11 +6,13 @@
 # On pull requests the same check runs in the unit gate (TestValidFilesPass, clock 60 days before the
 # file's Expires); this workflow has no pull_request trigger, so none of its jobs is a required check
 # whose condition could skip it (governance check).
-# Job `published` fetches https://secruna.com/.well-known/security.txt and runs the same check on it.
+# Job `published` fetches https://secruna.com/.well-known/security.txt and runs the same check on it
+# and on its Content-Type, which must be text/plain in UTF-8.
 # Until the repository variable SECURITYTXT_PUBLISHED is "true" (set by the owner when the website
 # publishes the file, phase checklist) it reports "domain not live" and exits 0. Jobs `published` and
 # `issue` run only on the schedule and on manual runs. Job `issue` opens one issue when such a run
-# fails, unless an open one with the same title exists.
+# fails, unless an open one with the same title exists; if the open issues cannot be listed, it opens
+# one all the same.
 #
 # No secret: the token is the job's GITHUB_TOKEN with issues: write in job `issue` only.
 #
@@ -82,12 +84,12 @@ jobs:
             exit 0
           fi
           FILE="$RUNNER_TEMP/security.txt"
-          if ! curl --proto '=https' --tlsv1.2 --fail --silent --show-error --max-time 30 \
-            --max-filesize 65536 --output "$FILE" "$URL"; then
+          if ! TYPE=$(curl --proto '=https' --tlsv1.2 --fail --silent --show-error --max-time 30 \
+            --max-filesize 65536 --output "$FILE" --write-out '%{content_type}' "$URL"); then
             echo "securitytxt: $URL is missing or unreachable"
             exit 1
           fi
-          go run ./tools/repo-checks/securitytxt/cmd/securitytxt "$FILE"
+          go run ./tools/repo-checks/securitytxt/cmd/securitytxt -content-type "$TYPE" "$FILE"
 
   issue:
     name: securitytxt-issue
@@ -110,8 +112,11 @@ jobs:
         run: |
           set -eu
           TITLE="securitytxt: security.txt is missing, invalid or expires within 30 days"
-          open=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq length)
-          if [ "$open" -gt 0 ]; then
+          if ! open=$(gh issue list --state open --limit 1000 --json title --jq '.[].title'); then
+            echo "securitytxt: cannot list the open issues; opening one that may be a duplicate"
+            open=""
+          fi
+          if printf '%s\n' "$open" | grep -Fx -e "$TITLE" >/dev/null; then
             echo "securitytxt: an open issue exists"
             exit 0
           fi
