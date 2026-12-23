@@ -88,9 +88,8 @@ func Update(ctx context.Context, o UpdateOptions) (UpdateResult, error) {
 		return UpdateResult{}, fmt.Errorf("%w: %s", ErrInvalid, reason)
 	}
 
-	published, _ := time.Parse(timeLayout, s.publishedAt) // verify checked it
-	if published.Sub(o.Now) > maxFuture {
-		return UpdateResult{}, fmt.Errorf("%w: published_at %s", ErrFuture, s.publishedAt)
+	if err := checkPublished(s.publishedAt, o.Now); err != nil {
+		return UpdateResult{}, err
 	}
 
 	res := UpdateResult{Version: s.version, PublishedAt: s.publishedAt, Date: s.Date(), Entries: s.EntryCount()}
@@ -108,6 +107,21 @@ func Update(ctx context.Context, o UpdateOptions) (UpdateResult, error) {
 	}
 
 	return res, nil
+}
+
+// checkPublished refuses a published_at more than one day after now. verify has parsed the date already; one that
+// does not parse is refused here too, because its zero time would pass as a date in the past.
+func checkPublished(publishedAt string, now time.Time) error {
+	published, err := time.Parse(timeLayout, publishedAt)
+	if err != nil {
+		return fmt.Errorf("%w: published_at is not a timestamp", ErrInvalid)
+	}
+
+	if published.Sub(now) > maxFuture {
+		return fmt.Errorf("%w: published_at %s", ErrFuture, publishedAt)
+	}
+
+	return nil
 }
 
 func download(ctx context.Context, o UpdateOptions) ([]byte, error) {

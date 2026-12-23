@@ -106,7 +106,7 @@ func TestRunnerRequiresReasons(t *testing.T) {
 		{"{inputs: [codeowners]}", func(f *Facts) { f.Inputs = nil }, "rule_skipped"},
 		{"{inputs: [feed]}", func(f *Facts) { f.Inputs = nil }, "rule_skipped"},
 		{"{inputs: [lock]}", func(f *Facts) { f.Inputs = nil }, "rule_skipped"},
-		{"{scopes: [user], flags: [allow_exec], inputs: [git_index]}", func(f *Facts) { *f = Facts{} }, "scope_not_scanned"},
+		{"{scopes: [user], flags: [allow_exec], inputs: [git_index]}", func(f *Facts) { *f = Facts{} }, "git_state_unknown"},
 		{"{inputs: [git_index]}", func(f *Facts) { *f = Facts{} }, "git_state_unknown"},
 	}
 	for _, c := range cases {
@@ -118,6 +118,54 @@ func TestRunnerRequiresReasons(t *testing.T) {
 		if diff := cmp.Diff(want, out.NotAssessed); diff != "" || len(out.Hits) != 0 {
 			t.Errorf("requires %s: hits %v, records (-want +got):\n%s", c.requires, hitLines(out), diff)
 		}
+	}
+}
+
+// TestUnmetUsesReasonOrder: of several unmet requirements the reason that
+// comes first in reasons() wins, as it does for the records of one path,
+// whatever the order in the rule file.
+func TestUnmetUsesReasonOrder(t *testing.T) {
+	t.Parallel()
+	single := []Requires{
+		{Scopes: []string{"user"}},
+		{Flags: []string{"allow_exec"}},
+		{Inputs: []string{"git_index"}},
+		{Inputs: []string{"codeowners"}},
+		{Inputs: []string{"feed"}},
+		{Inputs: []string{"lock"}},
+		{Inputs: []string{"local_filesystem"}},
+	}
+	for _, a := range single {
+		for _, b := range single {
+			both := Requires{Scopes: slices.Concat(a.Scopes, b.Scopes), Flags: slices.Concat(a.Flags, b.Flags), Inputs: slices.Concat(a.Inputs, b.Inputs)}
+			want := records("SCN-501", "u1", []NotAssessed{{Reason: Facts{}.unmet(&a)}, {Reason: Facts{}.unmet(&b)}})
+			if got := (Facts{}).unmet(&both); len(want) != 1 || got != want[0].Reason {
+				t.Errorf("unmet(%+v) = %q, want the reason of %v", both, got, want)
+			}
+		}
+	}
+}
+
+// TestRunnerRecordsBesideHits: a hit in one file does not drop the record of
+// another file of the unit, whether a field there is Unknown or the file did
+// not parse.
+func TestRunnerRecordsBesideHits(t *testing.T) {
+	t.Parallel()
+	r := newRunner(t, ruleSet("SCN-501", serverNamedA))
+	hit, unk := node("mcp_server", "name", "a"), node("mcp_server", "name", unknown("git_state_unknown"))
+	hit.File, unk.File = "a.json", "b.json"
+	u := unitOf(hit, unk)
+	u.Unparsed = []UnparsedFile{{Path: "c.json", Kinds: []string{"mcp_server"}}}
+	out := run(t, r, RunUnit{ID: "u1", Unit: u, Facts: allFacts()})
+	if len(out.Hits) != 1 || out.Hits[0].Node.File != "a.json" {
+		t.Errorf("hits = %v, want one in a.json", hitLines(out))
+	}
+	want := []Record{
+		{Rule: "SCN-501", Unit: "u1", Path: "b.json", Reason: "git_state_unknown"},
+		{Rule: "SCN-501", Unit: "u1", Path: "c.json", Reason: "input_unparsed"},
+	}
+	if diff := cmp.Diff(want, out.NotAssessed); diff != "" {
+		t.Errorf("records (-want +got):\n%s", diff)
 	}
 }
 

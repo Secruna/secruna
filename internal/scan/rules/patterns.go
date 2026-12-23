@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -31,6 +32,9 @@ const (
 // kindCommand is the kind of the nodes that carry dangerous_patterns.
 const kindCommand = "command"
 
+// patternNames are the names that the operand true stands for. bypass_flag is
+// one of them, so a rule that must not report what SCN-702 reports lists the
+// names it wants, as SCN-701 does.
 func patternNames() []string {
 	return []string{
 		PatternDownloadExec, PatternDecodeExec, PatternReverseShell, PatternEnvExfil,
@@ -117,7 +121,8 @@ type PatternMatch struct {
 	// Pattern is one of the Pattern constants.
 	Pattern string
 	// Segment is the index of the triggering segment in the segments of
-	// classify.Facts for the command.
+	// classify.Facts for the command. The text of the segment is left out: the
+	// field is uploaded as evidence and command arguments are not.
 	Segment int
 	// Program is the effective program of that segment (base name).
 	Program string
@@ -130,6 +135,10 @@ type PatternMatch struct {
 // exceeds a limit); the nil result is then not a command without patterns.
 // The error never contains the command.
 func DangerousPatterns(command string) ([]PatternMatch, error) {
+	command, err := slashWindowsPaths(command)
+	if err != nil {
+		return nil, fmt.Errorf("dangerous patterns: %w", err)
+	}
 	facts, err := classify.Facts(command)
 	if err != nil {
 		return nil, fmt.Errorf("dangerous patterns: %w", err)
@@ -156,6 +165,24 @@ func DangerousPatterns(command string) ([]PatternMatch, error) {
 		return cmp.Or(cmp.Compare(a.Segment, b.Segment), cmp.Compare(a.Pattern, b.Pattern))
 	})
 	return slices.Compact(out), nil
+}
+
+// windowsPath matches a path with backslashes below a drive letter or a
+// spelling of the home directory.
+var windowsPath = sync.OnceValues(func() (*regexp.Regexp, error) { //nolint:gochecknoglobals // immutable, compiled once
+	return regexp.Compile(`(?:\b[A-Za-z]:|%USERPROFILE%|\$env:(?:USERPROFILE|HOME)|\$HOME|~)(?:\\[\w.-]+)+`)
+})
+
+// slashWindowsPaths writes the Windows paths of command with slashes. The
+// tokeniser follows POSIX rules and would remove their backslashes outside
+// quotes, which cmd and PowerShell keep. Only backslashes before a letter, a
+// digit, "_", "." or "-" change, so no quote or operator gets another meaning.
+func slashWindowsPaths(command string) (string, error) {
+	re, err := windowsPath()
+	if err != nil {
+		return "", fmt.Errorf("windows path pattern: %w", err)
+	}
+	return re.ReplaceAllStringFunc(command, func(p string) string { return strings.ReplaceAll(p, `\`, "/") }), nil
 }
 
 // program returns the effective program of s in lower case and without a
@@ -430,6 +457,10 @@ func credentialTarget(s classify.SegmentFacts) string {
 // segment order and without repeats (SCN-701 evidence). It executes nothing;
 // an error means the command was not assessed.
 func CredentialPaths(command string) ([]string, error) {
+	command, err := slashWindowsPaths(command)
+	if err != nil {
+		return nil, fmt.Errorf("credential paths: %w", err)
+	}
 	facts, err := classify.Facts(command)
 	if err != nil {
 		return nil, fmt.Errorf("credential paths: %w", err)
@@ -640,9 +671,10 @@ func credentialPathsField(kind string, line, patterns model.Value) []model.Membe
 // the operand is true or a list of pattern names, and the value is a
 // command node, its dangerous_patterns field, or a command string, whose
 // patterns contain (one of) the names. The test has three states: a value
-// that was not assessed, or is of another type than null, is Unknown, never
-// False. ok is false for a
-// malformed operand or a name that is no pattern.
+// that was not assessed, a value of another type, and a dangerous_patterns
+// field that is no list of named entries are Unknown, never False. Only a
+// null value is False: it is no command. ok is false for a malformed operand
+// or a name that is no pattern.
 func (p *Patterns) dangerousCommand(operand Raw) (test func(model.Value) Tri, ok bool) {
 	var names []string
 	switch x := decode(operand).(type) {
@@ -677,6 +709,10 @@ func (p *Patterns) dangerousCommand(operand Raw) (test func(model.Value) Tri, ok
 				}
 				return False
 			}
+			// The field is a pattern list: a string in it is no command.
+			if field.Kind() != model.KindList {
+				return Unknown
+			}
 			v = field
 		}
 		if v.Kind() == model.KindString {
@@ -691,14 +727,16 @@ func (p *Patterns) dangerousCommand(operand Raw) (test func(model.Value) Tri, ok
 		if v.IsUnknown() || v.Kind() != model.KindList {
 			return Unknown
 		}
+		result := False
 		for _, item := range v.Items() {
-			if name, _ := item.Get("pattern"); slices.ContainsFunc(names, func(n string) bool {
-				s, isString := name.Str()
-				return isString && s == n
-			}) {
+			name, _ := item.Get("pattern")
+			s, isString := name.Str()
+			if !isString {
+				result = Unknown
+			} else if slices.Contains(names, s) {
 				return True
 			}
 		}
-		return False
+		return result
 	}, true
 }

@@ -17,8 +17,10 @@ type Facts struct {
 }
 
 // inputReason is the not_assessed reason of a required input that is not
-// available (scan-engine §4.4). codeowners, feed and lock have no reason
-// of their own in §4.5; they are rule_skipped.
+// available. scan-engine §4.4 names a reason for git_index and
+// local_filesystem only. It names none for codeowners, feed and lock, and no
+// reason of §4.5 fits them; rule_skipped, the general reason, is the choice
+// of this implementation.
 func inputReason(input string) string {
 	switch input {
 	case "git_index":
@@ -29,28 +31,37 @@ func inputReason(input string) string {
 	return reasonUnsupported
 }
 
-// unmet returns the not_assessed reason of the first requirement that the
-// facts do not meet, scopes first, then flags, then inputs, each in file
-// order; "" when every requirement is met. A rule with an unmet requirement
-// is not run (scan-engine §4.2).
+// unmet returns the not_assessed reason of the requirements that the facts
+// do not meet; "" when every requirement is met. Of several reasons the
+// first of reasons() wins, as in records. A rule with an unmet requirement is
+// not run (scan-engine §4.2). A required flag that is not set is
+// requires_flag, github_settings included: Facts do not say whether a
+// missing permission was the cause, so unmet never returns
+// requires_permission.
 func (f Facts) unmet(req *Requires) string {
 	if req == nil {
 		return ""
 	}
+	reason := ""
+	add := func(r string) {
+		if reason == "" || reasonRank(r) < reasonRank(reason) {
+			reason = r
+		}
+	}
 	for _, s := range req.Scopes {
 		if !slices.Contains(f.Scopes, s) {
-			return "scope_not_scanned"
+			add("scope_not_scanned")
 		}
 	}
 	for _, s := range req.Flags {
 		if !slices.Contains(f.Flags, s) {
-			return "requires_flag"
+			add("requires_flag")
 		}
 	}
 	for _, s := range req.Inputs {
 		if !slices.Contains(f.Inputs, s) {
-			return inputReason(s)
+			add(inputReason(s))
 		}
 	}
-	return ""
+	return reason
 }

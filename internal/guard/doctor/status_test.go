@@ -328,6 +328,102 @@ func TestStatusFailsClosed(t *testing.T) {
 	})
 }
 
+// TestStatusLayerOrder: the layers come out in the order of the ux §2.5 sample (organisation,
+// team, repository, user) whatever order the policy reader gives them in.
+func TestStatusLayerOrder(t *testing.T) {
+	f := statusInstalls(t, "ok")
+	o := f.options(nil)
+	o.Policy = func(context.Context) PolicyStatus {
+		return PolicyStatus{
+			Name: "acme-org", PolicyHash: "sha256:77c1" + strings.Repeat("0", 60), Mode: "enforce", Source: "local",
+			Layers: []LayerStatus{{Layer: "user", State: "absent"}, {Layer: "repo", State: "present_not_trusted"}, {Layer: "team", Name: "payments", State: "active"}, {Layer: "org", State: "active"}},
+		}
+	}
+	s := BuildStatus(t.Context(), o)
+	var got []string
+	for _, l := range s.Policy.Layers {
+		got = append(got, l.Layer)
+	}
+	if diff := cmp.Diff([]string{"org", "team", "repo", "user"}, got); diff != "" {
+		t.Errorf("layer order (-want +got):\n%s", diff)
+	}
+	if want := "layers        organisation ✓   team payments ✓   repository (present, not trusted)   user —\n"; !strings.Contains(RenderStatus(s), want) {
+		t.Errorf("text form lacks %q:\n%s", want, RenderStatus(s))
+	}
+}
+
+// TestStatusVerification: each verification status of secruna.applied/v1 maps to its guard-status
+// value. A recorded failure and an absent or unknown value exit 1; not_verifiable, which apply
+// records when no round trip ran, is shown as not run and never as ok.
+func TestStatusVerification(t *testing.T) {
+	for _, tc := range []struct {
+		recorded, want, text string
+		failed               bool
+	}{
+		{"ok", "ok", "", false},
+		{"not_verifiable", "not_run", "verification not run", false},
+		{"round_trip_failed", "failed", "verification failed", true},
+		{"managed_precedence_discards", "failed", "verification failed", true},
+		{"managed_hooks_only_blocks", "failed", "verification failed", true},
+		{"unknown-value", "not_run", "verification not run", true},
+		{"", "not_run", "verification not run", true},
+	} {
+		t.Run(tc.recorded, func(t *testing.T) {
+			f := statusInstalls(t, tc.recorded) // the verification of the codex install
+			s := BuildStatus(t.Context(), f.options(nil))
+			if c := client(t, s, "codex"); c.Verification != tc.want || c.Hook != HookOK {
+				t.Errorf("verification %q, hook %q; want %q, %q", c.Verification, c.Hook, tc.want, HookOK)
+			}
+			if s.Failed() != tc.failed {
+				t.Errorf("Failed() = %t, want %t", s.Failed(), tc.failed)
+			}
+			text := RenderStatus(s)
+			if tc.text == "" && strings.Contains(text, "verification") || !strings.Contains(text, tc.text) {
+				t.Errorf("text form, want %q:\n%s", tc.text, text)
+			}
+			out, err := s.JSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := validateGuardStatus(out); err != nil {
+				t.Errorf("does not validate: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
+// TestStatusInstallWithoutJSONFile: an install whose manifest names only non-JSON client files
+// has no registration status can read, so its hook is missing and status exits 1.
+func TestStatusInstallWithoutJSONFile(t *testing.T) {
+	f := statusInstalls(t, "ok")
+	path := filepath.Join(f.home, "state", "applied.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range m["installs"].([]any) {
+		if in := in.(map[string]any); in["client"] == "codex" {
+			in["files"] = []any{map[string]any{"path": filepath.Join(filepath.Dir(f.files["codex"]), "config.toml"), "format": "toml"}}
+		}
+	}
+	raw, err = json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, raw)
+	s := BuildStatus(t.Context(), f.options(nil))
+	if c := client(t, s, "codex"); c.Hook != HookMissing {
+		t.Errorf("codex hook = %q without a JSON client file, want %q", c.Hook, HookMissing)
+	}
+	if !s.Failed() {
+		t.Error("exit 0 for an install without a readable registration")
+	}
+}
+
 // TestStatusText is acceptance criterion 3: the text form follows the structure of the ux
 // §2.5 sample (golden files of testdata/status).
 func TestStatusText(t *testing.T) {
