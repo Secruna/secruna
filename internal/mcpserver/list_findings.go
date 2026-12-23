@@ -80,9 +80,10 @@ func result(structured map[string]any, summary string) *mcp.CallToolResult {
 
 // list is the tool list_findings: the redacted finding records of a kept
 // scan, filtered by severity, rule id and a glob on the stored or the
-// neutralised path (path.Match: "*" does not cross "/"), in pages. The cursor is the offset of the next
-// page in the filtered list. Every string of a record is neutralised; the
-// text summary holds counts and rule ids only (§10.3 rule 4).
+// neutralised path (path.Match: "*" does not cross "/"), in pages. The
+// cursor is the offset of the next page in the filtered list. Every string of
+// a record is neutralised; the text summary holds counts and rule ids only
+// (§10.3 rule 4).
 func (s *server) list(raw json.RawMessage, validator *jsonschema.Schema) *mcp.CallToolResult {
 	args := struct {
 		ScanID   string `json:"scan_id"`
@@ -116,10 +117,13 @@ func (s *server) list(raw json.RawMessage, validator *jsonschema.Schema) *mcp.Ca
 		loc, _ := f["location"].(map[string]any)
 		file, _ := loc["path"].(string)
 		// The glob may be written against the stored path or against the
-		// neutralised path the client was shown.
+		// neutralised path the client was shown, or be that shown path itself,
+		// whose escapes and cut mark are not glob syntax.
 		inGlob, _ := path.Match(args.PathGlob, file)
 		if !inGlob {
-			inGlob, _ = path.Match(args.PathGlob, neutralise(file))
+			shown := neutralise(file)
+			inGlob, _ = path.Match(args.PathGlob, shown)
+			inGlob = inGlob || args.PathGlob == shown
 		}
 
 		return (args.Severity != "" && f["severity"] != args.Severity) || (args.RuleID != "" && f["rule_id"] != args.RuleID) || (args.PathGlob != "" && !inGlob)

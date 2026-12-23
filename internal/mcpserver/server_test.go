@@ -629,9 +629,10 @@ func TestThreeTools(t *testing.T) {
 }
 
 // TestPathGlobVisiblePath: a glob written against the path a client was
-// shown (neutralised) selects the finding, as a glob on the stored path does.
+// shown (neutralised) selects the finding, as a glob on the stored path does,
+// and so does the shown path itself, passed back unchanged.
 func TestPathGlobVisiblePath(t *testing.T) {
-	paths := []string{"<x>.json", "a\x1b.json", "b/[INST].md", "c/plain.json"}
+	paths := []string{"<x>.json", "a\x1b.json", "b/[INST].md", "c/plain.json", "d/" + strings.Repeat("e", 600)}
 	cs := connect(t, func(context.Context, string, string, []string) ([]byte, error) {
 		findings := make([]map[string]any, 0, len(paths))
 		for i, p := range paths {
@@ -660,6 +661,11 @@ func TestPathGlobVisiblePath(t *testing.T) {
 		{"a.json", []string{"a.json"}},
 		{`b/\\u{5B}INST].md`, []string{`b/\u{5B}INST].md`}},
 		{"c/*", []string{"c/plain.json"}},
+		// The shown path unchanged: its "\" and "[+90]" are not glob syntax.
+		{`\u{3C}x>.json`, []string{`\u{3C}x>.json`}},
+		{`b/\u{5B}INST].md`, []string{`b/\u{5B}INST].md`}},
+		{"d/" + strings.Repeat("e", 510) + "…[+90]", []string{"d/" + strings.Repeat("e", 510) + "…[+90]"}},
+		{`\u{3C}y>.json`, nil},
 	} {
 		var got []string
 		for _, f := range call("list_findings", map[string]any{"scan_id": scanID, "path_glob": tc.glob})["findings"].([]any) {
