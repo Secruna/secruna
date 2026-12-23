@@ -183,9 +183,9 @@ func TestWindowsTier1Selection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := regexp.MustCompile(`go test -count=1 -json -run '([^']+)' \./internal/cli `).FindAllSubmatch(workflow, -1)
+	found := regexp.MustCompile(`go test -count=1 -timeout=30m -json -run '([^']+)' \./internal/cli `).FindAllSubmatch(workflow, -1)
 	if len(found) != 2 {
-		t.Fatalf("want the internal/cli selection in the Windows step and in its Linux comparison, found %d", len(found))
+		t.Fatalf("want the internal/cli selection with -timeout=30m in the Windows step and in its Linux comparison, found %d", len(found))
 	}
 	if !bytes.Equal(found[0][1], found[1][1]) {
 		t.Fatalf("the Windows and Linux selections differ:\n%s\n%s", found[0][1], found[1][1])
@@ -241,6 +241,50 @@ func TestWindowsTier1Selection(t *testing.T) {
 		}
 		if !selection.MatchString(name) {
 			t.Errorf("the tier-1 selection %q does not select the Scan test %s", selection, name)
+		}
+	}
+}
+
+// TestWindowsTier1PackageFailure: a test binary that times out or crashes fails its package
+// without a failing test, and go test -json attributes the panic to the test that happened to run.
+// The tier-1 Scan step must therefore run ./internal/scan/... with a longer timeout than the
+// 10-minute default, on Windows and in the Linux comparison, and its diagnostics must print the
+// package-level output and the crash lines of a stream (NFR-0.3).
+func TestWindowsTier1PackageFailure(t *testing.T) {
+	workflow, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "platforms.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if n := bytes.Count(workflow, []byte("go test -count=1 -timeout=30m -json ./internal/scan/... ")); n != 2 {
+		t.Errorf("want ./internal/scan/... with -timeout=30m in the Windows step and in its Linux comparison, found %d", n)
+	}
+
+	m := regexp.MustCompile(`(?m)^ +sed -nE '/"Action":"output"/\{/([^/]+)/p;/([^/]+)/p;\}' "\$out/scan\.json" "\$out/cli\.json" > "\$out/package\.txt"\r?$`).FindSubmatch(workflow)
+	if m == nil {
+		t.Fatal("the Windows step does not print the package-level output and the crash lines")
+	}
+
+	printed := func(line string) bool {
+		return regexp.MustCompile(string(m[1])).MatchString(line) || regexp.MustCompile(string(m[2])).MatchString(line)
+	}
+
+	for _, tc := range []struct {
+		name, fields string
+		want         bool
+	}{
+		{"package result", `"Package":"p","Output":"FAIL\tp\t600.054s\n","OutputType":"frame"`, true},
+		{"exit status", `"Package":"p","Output":"exit status 0xc0000005\n"`, true},
+		{"start error", `"Package":"p","Output":"FAIL\tp [fork/exec: Access is denied.]\n"`, true},
+		{"timeout", `"Package":"p","Test":"TestA/b","Output":"panic: test timed out after 10m0s\n"`, true},
+		{"running test", `"Package":"p","Test":"TestA/b","Output":"\t\tTestA/b (3s)\n"`, true},
+		{"runtime error", `"Package":"p","Test":"TestA","Output":"fatal error: out of memory\n"`, true},
+		{"Windows exception", `"Package":"p","Test":"TestA","Output":"Exception 0xc0000005 0x0 0x0 0x0\n"`, true},
+		{"test log", `"Package":"p","Test":"TestA","Output":"    a_test.go:1: panic: quoted\n"`, false},
+		{"test start", `"Package":"p","Test":"TestA","Output":"=== RUN   TestA\n"`, false},
+	} {
+		if got := printed(`{"Time":"2026-01-01T00:00:00Z","Action":"output",` + tc.fields + `}`); got != tc.want {
+			t.Errorf("%s: printed %t, want %t", tc.name, got, tc.want)
 		}
 	}
 }

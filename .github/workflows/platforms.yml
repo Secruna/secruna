@@ -289,8 +289,16 @@ jobs:
           set -uo pipefail
           out="$RUNNER_TEMP/scan-t1"; mkdir -p "$out"
           status=0
-          go test -count=1 -json ./internal/scan/... > "$out/scan.json" 2> "$out/stderr.log" || status=$?
-          go test -count=1 -json -run '^(TestScan|TestCorpus|TestRedactionCorpus|TestSmokeRepository|TestBackslashPaths|TestDeterministicCLITwoRoots|TestClaudePlugin|TestDetectVersionsEndToEnd|TestRules|TestSARIFExit|TestSelectRulesExcludePaths|TestCIOutput|TestLocalActionStrictExit|TestMCPScanNeverUploads|TestPrecommit|TestUpload|TestQueuedScan|TestFinishUpload|TestWindowsPathsFixture)' ./internal/cli > "$out/cli.json" 2>> "$out/stderr.log" || status=$?
+          # Each test binary gets 30 minutes instead of the default 10: internal/scan/engine runs for
+          # minutes on a loaded runner. The limit stays below the job timeout, so that a hang still
+          # prints its diagnostics.
+          go test -count=1 -timeout=30m -json ./internal/scan/... > "$out/scan.json" 2> "$out/stderr.log" || status=$?
+          go test -count=1 -timeout=30m -json -run '^(TestScan|TestCorpus|TestRedactionCorpus|TestSmokeRepository|TestBackslashPaths|TestDeterministicCLITwoRoots|TestClaudePlugin|TestDetectVersionsEndToEnd|TestRules|TestSARIFExit|TestSelectRulesExcludePaths|TestCIOutput|TestLocalActionStrictExit|TestMCPScanNeverUploads|TestPrecommit|TestUpload|TestQueuedScan|TestFinishUpload|TestWindowsPathsFixture)' ./internal/cli > "$out/cli.json" 2>> "$out/stderr.log" || status=$?
+          # A test binary that times out or crashes fails its package without a failing test, and go
+          # test attributes the panic to the test that ran: print the output events without a test
+          # (result and time of each package, exit status, start error) and the crash lines.
+          sed -nE '/"Action":"output"/{/"Package":"[^"]*","Output":/p;/"Output":"(panic: |fatal error: |runtime: |Exception 0x|\\t\\tTest[^"]* \([0-9hmsn.]+\)\\n)/p;}' "$out/scan.json" "$out/cli.json" > "$out/package.txt"
+          sed -E 's/^.*"Package":"([^"]*)".*"Output":"(([^"\\]|\\.)*)".*$/\1: \2/' "$out/package.txt"
           cat "$out/stderr.log"
           # Diagnostics only: the failing tests and their test-file lines. The shell runs with -e;
           # sed -n, unlike grep, does not fail when every test passed and no line matches.
@@ -646,8 +654,8 @@ jobs:
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/scan-t1"; mkdir -p "$out"
-          go test -count=1 -json ./internal/scan/... > "$out/scan.json"
-          go test -count=1 -json -run '^(TestScan|TestCorpus|TestRedactionCorpus|TestSmokeRepository|TestBackslashPaths|TestDeterministicCLITwoRoots|TestClaudePlugin|TestDetectVersionsEndToEnd|TestRules|TestSARIFExit|TestSelectRulesExcludePaths|TestCIOutput|TestLocalActionStrictExit|TestMCPScanNeverUploads|TestPrecommit|TestUpload|TestQueuedScan|TestFinishUpload|TestWindowsPathsFixture)' ./internal/cli > "$out/cli.json"
+          go test -count=1 -timeout=30m -json ./internal/scan/... > "$out/scan.json"
+          go test -count=1 -timeout=30m -json -run '^(TestScan|TestCorpus|TestRedactionCorpus|TestSmokeRepository|TestBackslashPaths|TestDeterministicCLITwoRoots|TestClaudePlugin|TestDetectVersionsEndToEnd|TestRules|TestSARIFExit|TestSelectRulesExcludePaths|TestCIOutput|TestLocalActionStrictExit|TestMCPScanNeverUploads|TestPrecommit|TestUpload|TestQueuedScan|TestFinishUpload|TestWindowsPathsFixture)' ./internal/cli > "$out/cli.json"
           grep -hE '"Action":"pass","Package":"[^"]*","Test":' "$out/scan.json" "$out/cli.json" \
             | sed -E 's/.*"Package":"([^"]*)","Test":"(([^"\\]|\\.)*)".*/\1 \2/; s/\\\\/\//g' | LC_ALL=C sort -u > "$out/passed.txt"
           go run ./tools/repo-checks/determinism common -goos linux,windows -out "$out/common.txt" "$out/passed.txt" | tee "$out/common.log"
