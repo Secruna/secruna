@@ -10,4 +10,4 @@ Loader for the conformance vectors of `testdata/conformance/*.jsonl`: provenance
 | Imported by | tests of this module and of the private platform repository |
 | Design | Design notes (private): guard-classification §9.1, ADR 0020 |
 | Dependency rules | R3 ([dependency rules](../../../docs/dependency-rules.md)) |
-| Status | Loader for root-level `*.jsonl` files. `TestLoadSamples` checks their provenance headers. Nested files and other extensions are not covered by that gate (a known gap) |
+| Status | Loader for root-level `*.jsonl` files. `TestLoadSamples` checks their provenance headers. `TestNestedProvenanceHeaders` checks nested `*.jsonl` files and lists the seven that have no header yet. Other extensions are not covered (a known gap) |

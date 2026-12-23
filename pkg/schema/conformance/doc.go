@@ -18,11 +18,19 @@
 // {HOME}, {home}, {W} and {FS} are substituted in every string and object key
 // before a test sees it. {home} is the case-folded Home, the form of an
 // expected path after normalisation; the loader computes it with
-// strings.ToLower, and must use NormalisePath's fold once that exists.
+// strings.ToLower, the fold of action.NormalisePath, and a test compares the
+// two. That holds for a Home written with forward slashes, so {home} refuses a
+// Home with a backslash. One Home serves one load: a caller that needs a home
+// per operating system loads the file once for each.
 // Absolute home paths identify a person, so the vectors carry placeholders
 // instead.
-// Anything malformed fails the load; a file without a valid header fails by
-// name.
+//
+// Anything malformed fails the load, also what encoding/json would accept with
+// a loss: a member name that occurs twice in one object, and invalid UTF-8. A
+// file without a valid header fails by name. The loader checks the common
+// members only; the test that runs an area checks that area's own members. The
+// date and the two review statements of a header are the word of its author:
+// the loader checks their form, not that the review took place.
 //
 // Location: the design documents name no package for the
 // loader. It lives in pkg/schema/conformance because the Control server
