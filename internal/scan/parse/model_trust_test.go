@@ -7,6 +7,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -49,6 +51,7 @@ const (
 	notProbed      = "unknown:scope_not_scanned"
 	probeTruncated = "unknown:tree_truncated"
 	trustUnparsed  = "unknown:input_unparsed"
+	notTrusted     = "null"
 )
 
 // fakeProbe answers from a table and records the paths it was asked for.
@@ -77,8 +80,10 @@ func claudeJSON(data string) UnitInput {
 
 // TestTrustPathKinds is the path-kind table of scan-engine §3.4 and §4.9
 // over Codex [projects."<path>"] entries: root and
-// home by the path, the others by the probe; only trusted absolute paths are
-// probed, and what was not determined is Unknown.
+// home by the path, the others by the probe; only trusted absolute paths
+// other than the root are probed, each once, and what was not determined is
+// Unknown with the reason that kept it from being determined. An untrusted
+// path needs no probe: its probe fields are null.
 func TestTrustPathKinds(t *testing.T) {
 	t.Parallel()
 	const config = `model = "gpt"
@@ -126,17 +131,17 @@ sandbox = "read-only"
 		{`"trusted"`, `"other"`, "1"},
 		{`"trusted"`, `"other"`, "0"},
 		{`"trusted"`, probeTruncated, probeTruncated},
-		{`"untrusted"`, notProbed, notProbed},
+		{`"untrusted"`, notTrusted, notTrusted},
 		{`"trusted"`, trustUnparsed, trustUnparsed},
-		{trustUnparsed, notProbed, notProbed},
-		{trustUnparsed, notProbed, notProbed},
+		{trustUnparsed, trustUnparsed, trustUnparsed},
+		{trustUnparsed, trustUnparsed, trustUnparsed},
 	}
 	if d := cmp.Diff(want, viewTrust(t, got.Nodes)); d != "" {
 		t.Errorf("trust entries (-want +got):\n%s", d)
 	}
-	asked := []string{"/", "/home/alice", "/home/alice", "/work/clones", "/work/acme", "/work/one-below", "/work/empty", "/work/huge"}
+	asked := []string{"/home/alice", "/work/clones", "/work/acme", "/work/one-below", "/work/empty", "/work/huge"}
 	if d := cmp.Diff(asked, probe.asked); d != "" {
-		t.Errorf("probed paths (-want +got): only trusted absolute paths are probed\n%s", d)
+		t.Errorf("probed paths (-want +got): only trusted absolute paths below the root are probed, each once\n%s", d)
 	}
 	if len(got.Diagnostics) != 0 || len(got.Unparsed) != 0 {
 		t.Errorf("diagnostics %v, unparsed %v", got.Diagnostics, got.Unparsed)
@@ -170,9 +175,9 @@ func TestTrustClaudeJSON(t *testing.T) {
 	got := ModelTrust(context.Background(), claudeJSON(data), TrustEnv{Home: trustHome, Probe: probe.probe})
 	want := []trustView{
 		{`"accepted"`, `"multi_repo_parent"`, "3"},
-		{`"untrusted"`, notProbed, notProbed},
+		{`"untrusted"`, notTrusted, notTrusted},
 		{`"accepted"`, `"home"`, "2"},
-		{trustUnparsed, notProbed, notProbed},
+		{trustUnparsed, trustUnparsed, trustUnparsed},
 	}
 	if d := cmp.Diff(want, viewTrust(t, got.Nodes)); d != "" {
 		t.Errorf("trust entries (-want +got):\n%s", d)
@@ -228,20 +233,21 @@ func TestTrustProbedOnDisk(t *testing.T) {
 }
 
 // TestTrustSelfWithClones checks classification independently of discovery.
+// The root is never listed, so its count stays Unknown.
 func TestTrustSelfWithClones(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		path, kind string
+		path, kind, found string
 	}{
-		{"/", "root"},
-		{trustHome, "home"},
-		{"/work/clones", "multi_repo_parent"},
+		{"/", "root", probeTruncated},
+		{trustHome, "home", "31"},
+		{"/work/clones", "multi_repo_parent", "31"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			probe := &fakeProbe{results: map[string]TrustProbe{tc.path: {Self: true, WorkTrees: 31}}}
 			config := "[projects." + q(tc.path) + "]\ntrust_level = \"trusted\"\n"
 			got := ModelTrust(context.Background(), codexConfig(config), TrustEnv{Home: trustHome, Probe: probe.probe})
-			want := []trustView{{`"trusted"`, q(tc.kind), "31"}}
+			want := []trustView{{`"trusted"`, q(tc.kind), tc.found}}
 			if d := cmp.Diff(want, viewTrust(t, got.Nodes)); d != "" {
 				t.Errorf("work tree containing clones (-want +got):\n%s", d)
 			}
@@ -264,12 +270,15 @@ func TestTrustWithoutProbe(t *testing.T) {
 	if d := cmp.Diff(want, viewTrust(t, got.Nodes)); d != "" {
 		t.Errorf("trust entries (-want +got):\n%s", d)
 	}
-	// A repository file is never probed, whatever paths it states.
+	// A repository file is never probed, whatever paths it states, and the
+	// root and home it names are not the machine's trust: path_kind is not
+	// taken from its text.
 	probe := &fakeProbe{results: map[string]TrustProbe{"/work/clones": {WorkTrees: 3}}}
 	repo := codexConfig(config)
 	repo.ID, repo.Kind = "local/acme", "repository"
 	repo.Files[0].Path, repo.Files[0].Scope = ".codex/config.toml", model.ScopeProject
 	got = ModelTrust(context.Background(), repo, TrustEnv{Home: trustHome, Probe: probe.probe})
+	want = []trustView{{`"trusted"`, notProbed, notProbed}, {`"trusted"`, notProbed, notProbed}, {`"trusted"`, notProbed, notProbed}}
 	if d := cmp.Diff(want, viewTrust(t, got.Nodes)); d != "" || len(probe.asked) != 0 {
 		t.Errorf("repository unit: probed %v (-want +got):\n%s", probe.asked, d)
 	}
@@ -277,6 +286,46 @@ func TestTrustWithoutProbe(t *testing.T) {
 	got = ModelTrust(context.Background(), codexConfig(config), TrustEnv{})
 	if v := viewTrust(t, got.Nodes); len(v) != 3 || v[1].PathKind != notProbed {
 		t.Errorf("without a home directory: %v, want three entries, the second with path_kind Unknown", v)
+	}
+}
+
+// TestTrustProbeBudget: one file causes at most maxTrustProbes probes; a
+// path stated twice is probed once, and a trusted path beyond the budget is
+// Unknown (tree_truncated), never other or 0.
+func TestTrustProbeBudget(t *testing.T) {
+	t.Parallel()
+	var config strings.Builder
+	results := map[string]TrustProbe{}
+	for i := range maxTrustProbes + 2 {
+		p := "/work/p" + strconv.Itoa(1000+i)
+		results[p] = TrustProbe{WorkTrees: 2}
+		config.WriteString("[projects." + q(p) + "]\ntrust_level = \"trusted\"\n")
+		if i == 0 {
+			config.WriteString("[projects." + q(p+"/") + "]\ntrust_level = \"trusted\"\n")
+		}
+	}
+	probe := &fakeProbe{results: results}
+	got := viewTrust(t, ModelTrust(context.Background(), codexConfig(config.String()), TrustEnv{Home: trustHome, Probe: probe.probe}).Nodes)
+	if len(probe.asked) != maxTrustProbes {
+		t.Errorf("probed %d paths, want %d", len(probe.asked), maxTrustProbes)
+	}
+	seen := map[string]bool{}
+	for _, p := range probe.asked {
+		if seen[p] {
+			t.Errorf("%s probed twice", p)
+		}
+		seen[p] = true
+	}
+	if len(got) != maxTrustProbes+3 {
+		t.Fatalf("%d nodes, want %d", len(got), maxTrustProbes+3)
+	}
+	counted := trustView{`"trusted"`, `"multi_repo_parent"`, "2"}
+	over := trustView{`"trusted"`, probeTruncated, probeTruncated}
+	if got[0] != counted || got[1] != counted || got[maxTrustProbes] != counted {
+		t.Errorf("within the budget: %v, %v, %v, want %v", got[0], got[1], got[maxTrustProbes], counted)
+	}
+	if got[maxTrustProbes+1] != over || got[maxTrustProbes+2] != over {
+		t.Errorf("beyond the budget: %v, %v, want %v", got[maxTrustProbes+1], got[maxTrustProbes+2], over)
 	}
 }
 

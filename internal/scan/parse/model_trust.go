@@ -17,9 +17,18 @@ import (
 const KindTrustEntry = "trust_entry"
 
 // reasonNotProbed is the Unknown reason of what only the probe determines
-// when the path was not probed: the run has no user scope, or the entry is
-// not a trusted one.
+// when the run has no user scope (no probe), or when a repository file names
+// the path: the machine's paths belong to the user scope, not to the unit.
 const reasonNotProbed = "scope_not_scanned"
+
+// reasonNotListed is the Unknown reason of a trusted path that is not listed:
+// the file-system root (its top level holds automount and network mounts) or
+// a path beyond maxTrustProbes. Its tree is cut at depth 0.
+const reasonNotListed = "tree_truncated"
+
+// maxTrustProbes is the number of distinct paths one call of ModelTrust
+// probes at most; each probe visits up to 2,000 directory entries.
+const maxTrustProbes = 64
 
 // TrustProbe is the result of the bounded probe of one trusted path
 // (scan-engine §4.9); internal/scan/discover.ProbeTrustPath produces it.
@@ -56,12 +65,24 @@ type trustSource struct {
 // and Unknown for any other value. The path itself is not a field. A file
 // that does not parse, or whose projects key has another shape, yields no
 // node, a diagnostic and an Unparsed record naming trust_entry. Only files
-// of the user unit are probed: a path that a scanned repository states never
-// causes a directory listing.
+// of the user unit are probed or classified: a path that a scanned
+// repository states never causes a directory listing and is never root or
+// home. A path is probed once per call.
 func ModelTrust(ctx context.Context, u UnitInput, env TrustEnv) Produced {
 	var out Produced
-	if u.Kind != "user" {
-		env.Probe = nil
+	user := u.Kind == "user"
+	if probe := env.Probe; user && probe != nil {
+		done := map[string]TrustProbe{}
+		env.Probe = func(ctx context.Context, p string) TrustProbe {
+			if r, ok := done[p]; ok {
+				return r
+			}
+			if len(done) >= maxTrustProbes {
+				return TrustProbe{Unknown: reasonNotListed}
+			}
+			done[p] = probe(ctx, p)
+			return done[p]
+		}
 	}
 	for _, f := range u.Files {
 		var (
@@ -86,7 +107,7 @@ func ModelTrust(ctx context.Context, u UnitInput, env TrustEnv) Produced {
 		for _, e := range entries {
 			n := commonNode(u, f, KindTrustEntry)
 			n.PrivacyRestricted = n.PrivacyRestricted || claude
-			n.Fields = trustFields(ctx, e, env)
+			n.Fields = trustFields(ctx, e, env, user)
 			out.Nodes = append(out.Nodes, n)
 		}
 	}
@@ -182,12 +203,15 @@ func trustPath(p string) (string, bool) {
 }
 
 // trustFields returns the fields of one entry. path_kind is root or home by
-// the path alone; otherwise the probe decides: multi_repo_parent when it
-// counts more than one work tree, single_repo when only the path itself is
-// a work tree, else other.
-// Only a trusted or accepted absolute path is probed. Whatever the probe
-// would have determined and did not is Unknown, never other or 0.
-func trustFields(ctx context.Context, e trustSource, env TrustEnv) []model.Member {
+// the path alone (user unit only); otherwise the probe decides:
+// multi_repo_parent when it counts more than one work tree, single_repo when
+// only the path itself is a work tree, else other.
+// Only a trusted or accepted absolute path other than the root is probed.
+// Whatever the probe would have determined and did not is Unknown, never
+// other or 0: input_unparsed when the trust value or the path did not parse,
+// and the probe's reason otherwise. An untrusted path needs no probe, so its
+// probe fields are null.
+func trustFields(ctx context.Context, e trustSource, env TrustEnv, user bool) []model.Member {
 	l := e.trust.Loc()
 	text := func(s string) model.Value { return model.NewString(s, "", l) }
 	fields := func(kind, found model.Value) []model.Member {
@@ -201,18 +225,36 @@ func trustFields(ctx context.Context, e trustSource, env TrustEnv) []model.Membe
 	if !ok {
 		return fields(model.NewUnknown(reasonUnparsed, l), model.NewUnknown(reasonUnparsed, l))
 	}
+	if !user {
+		return fields(model.NewUnknown(reasonNotProbed, l), model.NewUnknown(reasonNotProbed, l))
+	}
 	kind, found := model.NewUnknown(reasonNotProbed, l), model.NewUnknown(reasonNotProbed, l)
-	byPath := true
+	byPath, root := true, false
 	switch {
 	case clean == "/" || clean == filepath.VolumeName(clean)+string(filepath.Separator):
-		kind = text("root")
+		kind, root = text("root"), true
 	case env.Home != "" && filepath.Clean(clean) == filepath.Clean(env.Home):
 		kind = text("home")
 	default:
 		byPath = false
 	}
-	if s, _ := e.trust.Str(); (s != "trusted" && s != "accepted") || env.Probe == nil {
+	s, _ := e.trust.Str()
+	switch {
+	case e.trust.IsUnknown():
+		unparsed := model.NewUnknown(reasonUnparsed, l)
+		if !byPath {
+			kind = unparsed
+		}
+		return fields(kind, unparsed)
+	case s != "trusted" && s != "accepted":
+		if !byPath {
+			kind = model.NewNull(l)
+		}
+		return fields(kind, model.NewNull(l))
+	case env.Probe == nil:
 		return fields(kind, found)
+	case root:
+		return fields(kind, model.NewUnknown(reasonNotListed, l))
 	}
 	r := env.Probe(ctx, clean)
 	switch {

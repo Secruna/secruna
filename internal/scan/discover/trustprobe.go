@@ -14,15 +14,19 @@ import (
 )
 
 // MaxTrustProbeEntries is the number of directory entries one probe of a
-// trusted path visits at most (scan-engine §4.9).
+// trusted path visits at most (scan-engine §4.9). Entry 2,001 is never read,
+// so a tree of exactly this many entries cannot be told from a larger one
+// and is Unknown as well: a complete count covers at most 1,999 entries.
 const MaxTrustProbeEntries = 2000
 
 // The Unknown reasons of a probe, both not_assessed reasons of §4.5.
 const (
 	// ReasonScopeNotScanned: the run has no user scope, so nothing was probed.
 	ReasonScopeNotScanned = "scope_not_scanned"
-	// ReasonTreeTruncated: the listing was cut short by the entry limit, or a
-	// directory of it could not be listed.
+	// ReasonTreeTruncated: the tree was not listed whole. The entry limit cut
+	// it short, or a part of it could not be listed: a trusted path that is a
+	// link or not absolute, a directory that could not be read, a cancelled
+	// run. The report schema has no closer reason for the latter.
 	ReasonTreeTruncated = "tree_truncated"
 )
 
@@ -53,6 +57,13 @@ func ProbeTrustPath(ctx context.Context, scope Scope, path string) TrustProbe {
 // openTrustRoot opens the directory path for listing. A link is fs.ErrInvalid;
 // a non-directory is fs.ErrNotExist, like a missing path.
 func openTrustRoot(path string) (walkFS, func(), error) {
+	return openCheckedRoot(path, func() {})
+}
+
+// openCheckedRoot is openTrustRoot with a hook between the type check and
+// the open. os.OpenRoot resolves a link, so the opened directory must be the
+// one that was checked: a path replaced by a link in between is fs.ErrInvalid.
+func openCheckedRoot(path string, between func()) (walkFS, func(), error) {
 	fi, err := os.Lstat(path)
 	if err != nil {
 		return nil, nil, err //nolint:wrapcheck // classified by the caller, never reported
@@ -63,9 +74,14 @@ func openTrustRoot(path string) (walkFS, func(), error) {
 	if !fi.IsDir() {
 		return nil, nil, fs.ErrNotExist
 	}
+	between()
 	root, err := os.OpenRoot(path)
 	if err != nil {
 		return nil, nil, err //nolint:wrapcheck // classified by the caller, never reported
+	}
+	if opened, err := root.Stat("."); err != nil || !os.SameFile(fi, opened) {
+		_ = root.Close()
+		return nil, nil, fs.ErrInvalid
 	}
 	return rootFS{root}, func() { _ = root.Close() }, nil
 }

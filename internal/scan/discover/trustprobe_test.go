@@ -43,6 +43,34 @@ func TestOpenTrustRootErrors(t *testing.T) {
 	}
 }
 
+// TestOpenTrustRootSwapped: a trusted directory replaced by a link between
+// the type check and the open is not listed, wherever the link points.
+func TestOpenTrustRootSwapped(t *testing.T) {
+	t.Parallel()
+	dir := probeTree(t, "trusted/a/.git/HEAD", "elsewhere/b/.git/HEAD", "elsewhere/c/.git/HEAD")
+	trusted := filepath.Join(dir, "trusted")
+	swap := func() {
+		if err := os.Rename(trusted, filepath.Join(dir, "moved")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(dir, "elsewhere"), trusted); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fsys, done, err := openCheckedRoot(trusted, swap)
+	if done != nil {
+		done()
+	}
+	if !errors.Is(err, fs.ErrInvalid) || fsys != nil || done != nil {
+		t.Errorf("swapped to a link: err %v, want %v and no open root", err, fs.ErrInvalid)
+	}
+	fsys, done, err = openCheckedRoot(filepath.Join(dir, "moved"), func() {})
+	if err != nil || fsys == nil {
+		t.Fatalf("unchanged directory: %v", err)
+	}
+	done()
+}
+
 // entryCountFS is the counting file system of the probe tests: the calls of
 // countingFS plus the number of directory entries the probe was handed.
 type entryCountFS struct {
