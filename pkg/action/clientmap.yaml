@@ -27,8 +27,9 @@
 # The Cursor adapter completes after mapping: Shell runs in tool_input.working_directory when
 # present, Grep without path reads cwd, MCP:<tool> reports the tool without the prefix, and
 # beforeReadFile adds every attachments[].file_path (source attachment).
-# The Codex adapter adds nothing after mapping: apply_patch paths come from the patch member,
-# and MCP server names are matched against the configured names longest-first (§3.3, §3.4).
+# The Codex adapter sets paths_unresolved after mapping when an apply_patch text has a marker
+# line whose path the patch member did not give. MCP server names are matched against the
+# configured names longest-first (§3.3, §3.4).
 version: 1
 unknown: {kind: other}
 rows:
