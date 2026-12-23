@@ -107,7 +107,7 @@ asserts that the job `install` lists five platforms and fails a cell at 300 seco
 ## Release gate
 
 A test backing counts only when the test is listed in `testdata/required-tests.yaml`, so that deleting or skipping
-it fails CI. The job `claims` of `.github/workflows/release.yml` runs `make claims` on the tagged commit, and the
+it fails CI, and when its file is part of the normal test run on Linux and the test itself never calls `t.Skip`. The job `claims` of `.github/workflows/release.yml` runs `make claims` on the tagged commit, and the
 publishing job `release` needs it: a release cannot be drafted while the check fails.
 
 ## Claims of Scan v0.1 that have no row
