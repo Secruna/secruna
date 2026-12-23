@@ -26,8 +26,15 @@ type rotationTransport func(*http.Request) (*http.Response, error)
 func (f rotationTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // TestFeedRotationCommands exercises the same command paths before and after rotation,
-// with fixed embedded keys and only the download responses changing between invocations.
+// with fixed embedded keys and only the download responses changing between invocations. The key set and the feed
+// are written below ~/.secruna, or below SECRUNA_HOME when it is set, and nowhere else.
 func TestFeedRotationCommands(t *testing.T) {
+	t.Run("default home", func(t *testing.T) { feedRotationCommands(t, "") })
+	t.Run("SECRUNA_HOME", func(t *testing.T) { feedRotationCommands(t, t.TempDir()) })
+}
+
+func feedRotationCommands(t *testing.T, secrunaHome string) {
+	t.Helper()
 	vectors := rotationVectors(t)
 	v2, revoked := vectors["rotate-new-key"], vectors["revoked-in-key-set-in-use"]
 	root, err := sign.ParseKeySet([]byte(v2.Root))
@@ -45,6 +52,16 @@ func TestFeedRotationCommands(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("SECRUNA_HOME", secrunaHome)
+	feedDir := filepath.Join(home, ".secruna")
+	if secrunaHome != "" {
+		feedDir = secrunaHome
+		defer func() {
+			if _, err := os.Stat(filepath.Join(home, ".secruna")); !os.IsNotExist(err) {
+				t.Errorf("~/.secruna was written although SECRUNA_HOME is set: %v", err)
+			}
+		}()
+	}
 	repo := t.TempDir()
 	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o700); err != nil {
 		t.Fatal(err)
@@ -94,8 +111,8 @@ func TestFeedRotationCommands(t *testing.T) {
 			t.Fatalf("scan feed %+v, requests %d -> %d", report.Tool.Feed, before, len(requests))
 		}
 	}
-	statePath := filepath.Join(home, ".secruna", feed.StateFile)
-	localPath := filepath.Join(home, ".secruna", feed.LocalFile)
+	statePath := filepath.Join(feedDir, feed.StateFile)
+	localPath := filepath.Join(feedDir, feed.LocalFile)
 	read := func(path string) []byte {
 		t.Helper()
 		b, err := os.ReadFile(path)

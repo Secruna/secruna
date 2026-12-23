@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/secruna/secruna/internal/platform/tty"
 	"github.com/secruna/secruna/internal/scan/engine"
 	"github.com/secruna/secruna/internal/scan/feed"
 	"github.com/secruna/secruna/internal/scan/feed/embedded"
@@ -39,9 +40,21 @@ func inputsForFeed(ctx context.Context) feedInputs {
 	return feedInputs{keys: sign.EmbeddedFeedKeys, embedded: embedded.Feed(), clock: engine.SystemClock}
 }
 
-// secrunaHome is $SECRUNA_HOME at its default, ~/.secruna (conventions §7). The SECRUNA_HOME variable itself
-// is not read: internal/cli reads no environment (only cmd/secruna may), and cmd/secruna does not hand it in
-// yet. "" (no home directory) reads no local feed, which leaves the embedded feed in use.
+// feedHome is the directory whose feed/ holds the updated feed and its key set: $SECRUNA_HOME, else ~/.secruna
+// (conventions §7). The variable only names the directory; the signature alone decides whether a feed found there
+// is used. "" (no home directory) reads no local feed, which leaves the embedded feed in use.
+func feedHome() string {
+	home, err := guardHome(tty.System(nil, nil).Getenv)
+	if err != nil {
+		return ""
+	}
+
+	return home
+}
+
+// secrunaHome is the default of $SECRUNA_HOME, ~/.secruna, for the commands that do not read the variable. The
+// feed uses feedHome. The enrolment that makes guard remove refuse is looked up here, so an agent that sets the
+// variable does not move that check. "" means no home directory.
 func secrunaHome() string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
@@ -73,7 +86,7 @@ func loadFeed(ctx context.Context, today string) (feed.Snapshot, []schema.Diagno
 		}
 	}
 
-	s, diags, err := load(ctx, secrunaHome(), today)
+	s, diags, err := load(ctx, feedHome(), today)
 	if err != nil {
 		return feed.Snapshot{}, nil, fmt.Errorf("cli: select the feed: %w", err)
 	}
@@ -132,7 +145,7 @@ func newFeed(ctx context.Context, stdout, stderr io.Writer, code *int) *cobra.Co
 					return feed.UpdateResult{}, fmt.Errorf("%w: %w", feed.ErrKeys, err)
 				}
 				o := in.update
-				o.Keys, o.Embedded, o.Home, o.Now = keys, in.embedded, secrunaHome(), in.clock()
+				o.Keys, o.Embedded, o.Home, o.Now = keys, in.embedded, feedHome(), in.clock()
 				if o.Keys, err = feed.RotateKeys(ctx, o); err != nil {
 					return feed.UpdateResult{}, err
 				}
