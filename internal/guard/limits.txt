@@ -13,8 +13,12 @@
    tail unnoticed until the next upload; Control's acknowledged `seq` bounds this for enrolled devices.
 6. The out-of-band grant and the native prompt rely on a person reading the action summary.
 7. Actions outside the hook path (Claude Code `@file`, Cursor Tab, Codex hosted tools, cloud agents) are not seen.
-8. The state-changing Guard commands (`approve`, `pause`, `trust`, `except add|remove`, `apply`, `remove`, `login`,
-   `logout`) ask for a code shown on the controlling terminal only. This stops a process that writes to a terminal
-   without reading it. A process that drives a pseudo-terminal and reads its screen can see the code and type it
-   back; Guard does not stop that case. The primary control is that the hook blocks an agent's call of these
-   commands (§10.2 `builtin/guard-commands`), which a call outside the hook path (item 7) does not meet.
+8. The state-changing Guard commands do not all use the same confirmation. `approve`, `pause`, `except add|remove`,
+   `apply`, `remove`, `login` and `logout` ask for a code shown on the controlling terminal only; `approve` also
+   asks for the decision id. `apply --yes` and `remove --yes` skip the terminal part of the caller check and the
+   code when standard input is not a terminal and the effective user is root; the agent environment markers and
+   agent ancestors of §12.5 are still checked. `apply --dry-run` does not change state or ask for a code.
+   `trust` accepts `y` or `yes` at its confirmation prompt, so a process can answer it without reading the terminal.
+   Blindly writing `y` does not satisfy a code prompt, but a process that drives a pseudo-terminal and reads its
+   screen can see the code and type it back; Guard does not stop that case. The primary control is the hook rule
+   for these commands (§10.2 `builtin/guard-commands`); calls outside the hook path (item 7) are not covered.

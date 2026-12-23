@@ -7,11 +7,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // noState asserts that a refused apply wrote no manifest and no backup below the fixture's $SECRUNA_HOME.
@@ -26,8 +29,9 @@ func (f fixture) noState(t *testing.T) {
 
 // TestApplyRefusesLinkOutsideRoot: acceptance 1 (SG-19, SEC-33, §11.1 step 7.1). The client configuration path,
 // or the configuration directory itself, replaced by a symbolic link to /tmp or to another place outside the
-// expected configuration root refuses the whole apply with the §11.1 message and writes nothing.
+// expected configuration root refuses the whole apply with the §11.1 message and writes nothing, in /tmp either.
 func TestApplyRefusesLinkOutsideRoot(t *testing.T) {
+	const tmpTarget = "/tmp/secruna-apply-link-target.json"
 	cases := map[string]func(t *testing.T, f fixture) string{
 		"configuration directory is a link to /tmp": func(t *testing.T, f fixture) string {
 			mustRemoveAll(t, f.cfg)
@@ -36,7 +40,7 @@ func TestApplyRefusesLinkOutsideRoot(t *testing.T) {
 		},
 		"settings file is a link into /tmp": func(t *testing.T, f fixture) string {
 			mustRemoveAll(t, f.settings)
-			mustSymlink(t, "/tmp/secruna-t290-settings.json", f.settings)
+			mustSymlink(t, tmpTarget, f.settings)
 			return ""
 		},
 		"configuration directory is a link to a sibling in the home": func(t *testing.T, f fixture) string {
@@ -67,6 +71,7 @@ func TestApplyRefusesLinkOutsideRoot(t *testing.T) {
 			if watched != "" {
 				before = readFile(t, watched)
 			}
+			inTmp := tmpWrites(t, "/tmp/settings.json", tmpTarget)
 			_, err := Apply(context.Background(), f.options(), []InstallPlan{plan})
 			if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "Guard does not write through it") {
 				t.Fatalf("Apply error = %v, want the symbolic-link refusal", err)
@@ -74,7 +79,81 @@ func TestApplyRefusesLinkOutsideRoot(t *testing.T) {
 			if watched != "" && !bytes.Equal(readFile(t, watched), before) {
 				t.Errorf("a refused apply changed %s", watched)
 			}
+			if diff := cmp.Diff(inTmp, tmpWrites(t, "/tmp/settings.json", tmpTarget)); diff != "" {
+				t.Errorf("a refused apply wrote in /tmp (-before +after):\n%s", diff)
+			}
 			f.noState(t)
+		})
+	}
+}
+
+// tmpWrites describes every file an apply to one of targets could leave: the target itself and the temporary files
+// beside it. Other files of the shared /tmp are not looked at.
+func tmpWrites(t *testing.T, targets ...string) map[string]string {
+	t.Helper()
+	found := map[string]string{}
+	for _, target := range targets {
+		names, err := filepath.Glob(target + "*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range names {
+			info, err := os.Lstat(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found[name] = fmt.Sprintf("%s %d %s", info.Mode(), info.Size(), info.ModTime())
+		}
+	}
+	return found
+}
+
+// TestApplyLinkHops: §11.1 step 7.1. A link is resolved over at most 40 hops, counted over the whole path; one hop
+// more refuses, although every link stays inside the root.
+func TestApplyLinkHops(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		dirs, files int // links before the directory and before the file
+		wantRefused bool
+	}{
+		{name: "40 file links", files: 40},
+		{name: "41 file links", files: 41, wantRefused: true},
+		{name: "20 directory and 20 file links", dirs: 20, files: 20},
+		{name: "20 directory and 21 file links", dirs: 20, files: 21, wantRefused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, err := filepath.EvalSymlinks(t.TempDir()) // the temporary directory's own links are hops too
+			if err != nil {
+				t.Fatal(err)
+			}
+			root := filepath.Join(base, ".claude")
+			dir := filepath.Join(root, "real")
+			mustMkdir(t, dir)
+			want := filepath.Join(dir, "settings.json")
+			if err := os.WriteFile(want, []byte("{}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Base(want)
+			for i := range tc.files {
+				link := fmt.Sprintf("f%d", i)
+				mustSymlink(t, file, filepath.Join(dir, link)) // relative
+				file = link
+			}
+			for i := range tc.dirs {
+				link := filepath.Join(root, fmt.Sprintf("d%d", i))
+				mustSymlink(t, dir, link) // absolute
+				dir = link
+			}
+			got, err := checkTarget(filepath.Join(dir, file), root, "user", nil, nil)
+			if tc.wantRefused {
+				if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "cannot be resolved") {
+					t.Fatalf("checkTarget = %q, %v; want a refusal", got, err)
+				}
+				return
+			}
+			if err != nil || got != want {
+				t.Fatalf("checkTarget = %q, %v; want %q", got, err, want)
+			}
 		})
 	}
 }
@@ -85,7 +164,8 @@ func TestApplyLinkTargetOwner(t *testing.T) {
 	for _, foreign := range []bool{false, true} {
 		t.Run(map[bool]string{false: "own", true: "foreign"}[foreign], func(t *testing.T) {
 			f := newFixture(t)
-			target := filepath.Join(f.cfg, "dotfiles", "settings.json")
+			const targetName = "claude-settings.json" // differs from every other file of the fixture
+			target := filepath.Join(f.cfg, "dotfiles", targetName)
 			mustMkdir(t, filepath.Dir(target))
 			if err := os.Rename(f.settings, target); err != nil {
 				t.Fatal(err)
@@ -95,7 +175,7 @@ func TestApplyLinkTargetOwner(t *testing.T) {
 			opt := f.options()
 			opt.owner = func(info fs.FileInfo) (int, bool) {
 				uid, ok := fileOwner(info)
-				if foreign && !info.IsDir() {
+				if foreign && info.Name() == targetName {
 					return uid + 1, ok
 				}
 				return uid, ok
@@ -112,6 +192,51 @@ func TestApplyLinkTargetOwner(t *testing.T) {
 			}
 			if !bytes.Equal(readFile(t, target), before) {
 				t.Error("a refused apply changed the target")
+			}
+			f.noState(t)
+		})
+	}
+}
+
+// TestApplyLinkTargetDirectoryOwner: §11.1 step 7.1. When a directory below the root is a link and the file does not
+// exist yet, the owner of the linked directory decides: the invoking user's is written into, another's refuses.
+func TestApplyLinkTargetDirectoryOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		uid     func(own int) (int, bool)
+		refused bool
+	}{
+		{name: "own", uid: func(own int) (int, bool) { return own, true }},
+		{name: "foreign", uid: func(own int) (int, bool) { return own + 1, true }, refused: true},
+		{name: "unknown", uid: func(int) (int, bool) { return 0, false }, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			plan := f.claudePlan(t, "enforce", "2.1.327")
+			dir := filepath.Join(f.cfg, "linked-target")
+			mustMkdir(t, dir)
+			mustSymlink(t, dir, filepath.Join(f.cfg, "sub"))
+			plan.Files[0].Path = filepath.Join(f.cfg, "sub", "settings.json")
+			opt := f.options()
+			opt.owner = func(info fs.FileInfo) (int, bool) {
+				uid, ok := fileOwner(info)
+				if info.Name() == filepath.Base(dir) {
+					return tc.uid(uid)
+				}
+				return uid, ok
+			}
+			_, err := Apply(context.Background(), opt, []InstallPlan{plan})
+			if !tc.refused {
+				if got := entries(t, dir); err != nil || len(got) != 1 {
+					t.Fatalf("own directory: err = %v, entries %v", err, got)
+				}
+				return
+			}
+			if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "not owned by you") {
+				t.Fatalf("err = %v, want an owner refusal", err)
+			}
+			if got := entries(t, dir); len(got) != 0 {
+				t.Errorf("a refused apply wrote %v", got)
 			}
 			f.noState(t)
 		})

@@ -9,10 +9,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
-// maxHops bounds the components resolve walks up to an existing ancestor; EvalSymlinks bounds the link hops.
-const maxHops = 255
+const (
+	maxHops     = 255 // the components resolve and nearest walk up to an existing ancestor
+	maxLinkHops = 40  // the symbolic links resolve follows for one path (§11.1 step 7.1)
+)
 
 // checkTarget is the path check of guard-runtime §11.1 step 7.1 for apply (SG-19, SEC-33). It returns the file
 // that path resolves to, every link followed. The resolved file must lie inside the expected configuration root —
@@ -127,12 +130,15 @@ func safeDir(dir string, owner func(fs.FileInfo) (int, bool)) error {
 }
 
 // resolve returns p with every link resolved: the longest existing prefix through EvalSymlinks, the missing rest
-// appended. An existing link that cannot be resolved (dangling, a loop, too many hops) is an error.
+// appended. An existing link that cannot be resolved (dangling, a loop, more than maxLinkHops hops) is an error.
 func resolve(p string) (string, error) {
 	rest := ""
 	for i := 0; i < maxHops; i++ {
 		if _, err := os.Lstat(p); err == nil {
 			r, err := filepath.EvalSymlinks(p)
+			if err == nil {
+				err = checkHops(p)
+			}
 			if err != nil {
 				return "", err
 			}
@@ -147,6 +153,42 @@ func resolve(p string) (string, error) {
 		p = filepath.Dir(p)
 	}
 	return "", errors.New("no existing ancestor")
+}
+
+// checkHops follows the links of every component of p, an existing absolute path, and refuses more than maxLinkHops;
+// EvalSymlinks alone allows 255. What cannot be read is an error.
+func checkHops(p string) error {
+	const sep = string(filepath.Separator)
+	split := func(p string) (string, []string) { // the volume root and the components below it
+		vol := filepath.VolumeName(p)
+		return vol + sep, strings.Split(filepath.ToSlash(p[len(vol):]), "/")
+	}
+	done, todo := split(p)
+	for hops := 0; len(todo) > 0; {
+		next := filepath.Join(done, todo[0]) // done has no link left, so Join may resolve ".."
+		todo = todo[1:]
+		info, err := os.Lstat(next)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			done = next
+			continue
+		}
+		if hops++; hops > maxLinkHops {
+			return errors.New("too many symbolic links")
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return err
+		}
+		if !filepath.IsAbs(target) {
+			target = done + sep + target // not Join: a ".." after a link must be resolved behind the link
+		}
+		root, parts := split(target)
+		done, todo = root, append(parts, todo...)
+	}
+	return nil
 }
 
 // nearest returns p or its closest existing ancestor.
