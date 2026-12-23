@@ -176,9 +176,13 @@ func loginWith(ctx context.Context, f loginFlags, home string, term io.ReadWrite
 	cfg.OSVersion, cfg.Clients = ops.facts(ctx)
 	options := keychain.Options{Home: home, Account: keychain.AccountPending, Warn: errOut}
 	var storage keychain.Storage
+	var kept json.RawMessage // the recorded wizard answers, which a refresh keeps
 	if f.refresh {
 		existing, e := controlclient.ReadDevice(ctx, home)
 		if e != nil {
+			return loginFailure(errOut)
+		}
+		if kept, e = deviceChoices(home); e != nil {
 			return loginFailure(errOut)
 		}
 		if f.origin != "" && cfg.Origin != existing.ControlURL {
@@ -258,6 +262,9 @@ func loginWith(ctx context.Context, f loginFlags, home string, term io.ReadWrite
 		device.SyncTimer = "declined"
 	}
 	if controlclient.SaveDevice(ctx, home, device) != nil {
+		return loginFailure(errOut)
+	}
+	if kept != nil && saveDeviceChoices(device, home, kept) != nil {
 		return loginFailure(errOut)
 	}
 	var choices loginChoices
