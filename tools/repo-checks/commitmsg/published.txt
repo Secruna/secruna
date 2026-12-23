@@ -2,3 +2,4 @@
 8d7085cfab350bcdd34a5d5b79ed85da7f5d291d subject of 76 characters, published 2026-12-04
 cc621c34d5c421851e53fac77a93da0b4ab553e6 subject type "revert" from the 0.1.6 release prep, published 2026-12-18
 25b2ca97ae745df615fda4ed646e9ce86a7d4303 subject of 74 characters, published 2026-12-21 (origin/develop)
+cfa2d5d8977d90e0af885c898c6d45d30d2e3096 subject of 73 characters, published 2026-12-23 (origin/develop)
