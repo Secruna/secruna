@@ -171,11 +171,16 @@ func (s TrustStore) Load(ctx context.Context) (TrustFile, error) {
 	if !ok {
 		return empty, nil
 	}
+	return parseTrustFile(data)
+}
+
+// parseTrustFile decodes and checks a trust.json; anything invalid is an empty store and ErrTrustStore.
+func parseTrustFile(data []byte) (TrustFile, error) {
 	var f TrustFile
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&f); err != nil || dec.Decode(&struct{}{}) != io.EOF || !validFile(f) {
-		return empty, ErrTrustStore
+		return TrustFile{Schema: TrustSchema, Entries: []TrustEntry{}}, ErrTrustStore
 	}
 	return f, nil
 }
@@ -223,9 +228,10 @@ func (s TrustStore) Previous(ctx context.Context, e TrustEntry) ([]byte, bool, e
 }
 
 // Trusted is the hook's check (§12.1 item 1): true only when root has an entry whose hash is
-// sum. A different hash of a trusted root is logged as guard.untrusted once per hash. An
-// unreadable or invalid store is treated as absent and logged the same way (§9.2
-// state_unreadable): nothing is trusted and the hook goes on without the repository layer.
+// sum. A different hash of a trusted root is logged as guard.untrusted once per hash until the
+// next trust decision for that root. An unreadable or invalid store is treated as absent and
+// logged the same way (§9.2 state_unreadable): nothing is trusted and the hook goes on without
+// the repository layer.
 func (s TrustStore) Trusted(ctx context.Context, root, sum string) (bool, error) {
 	e, ok, err := s.Lookup(ctx, root)
 	switch {
@@ -238,8 +244,7 @@ func (s TrustStore) Trusted(ctx context.Context, root, sum string) (bool, error)
 	case e.PolicySHA256 == sum:
 		return true, nil
 	}
-	key := sha256.Sum256([]byte(e.RepoRoot + "\x00" + sum))
-	marker := s.path("trust", "untrusted", hex.EncodeToString(key[:16]))
+	marker := filepath.Join(s.path("trust", "untrusted", markerKey(e.RepoRoot)), markerKey(sum))
 	if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
 		return false, ErrTrustStore
 	}
@@ -256,6 +261,27 @@ func (s TrustStore) Trusted(ctx context.Context, root, sum string) (bool, error)
 		return false, err
 	}
 	return false, nil
+}
+
+// markerKey is the file name form of a root or a policy hash below state/trust/untrusted/<root>/<hash>.
+func markerKey(v string) string {
+	sum := sha256.Sum256([]byte(v))
+	return hex.EncodeToString(sum[:16])
+}
+
+// pruneMarkers removes the guard.untrusted markers of every root without an entry. A marker
+// that cannot be removed only keeps one more event from being logged.
+func (s TrustStore) pruneMarkers(entries []TrustEntry) {
+	kept := map[string]bool{}
+	for _, e := range entries {
+		kept[markerKey(e.RepoRoot)] = true
+	}
+	dirs, _ := os.ReadDir(s.path("trust", "untrusted"))
+	for _, d := range dirs {
+		if !kept[d.Name()] {
+			_ = os.RemoveAll(s.path("trust", "untrusted", d.Name()))
+		}
+	}
 }
 
 // RepoState says whether root has a repository policy and whether its content is trusted.
@@ -309,6 +335,8 @@ func (s TrustStore) Trust(ctx context.Context, root, remote string, data []byte,
 	if err != nil {
 		return TrustEntry{}, err
 	}
+	// A new decision: a hash that is untrusted from here on is logged again.
+	_ = os.RemoveAll(s.path("trust", "untrusted", markerKey(root)))
 	if err := s.Log(ctx, EventTrusted, root, e.PolicySHA256); err != nil {
 		return e, fmt.Errorf("%w: %w", ErrTrustEvent, err)
 	}
@@ -368,7 +396,8 @@ func (s TrustStore) Prune(ctx context.Context) ([]string, error) {
 }
 
 // update changes the store under its lock, writes it atomically with the entries sorted by
-// root, and removes the copies of the hashes change returns that no entry still trusts.
+// root, and removes the copies of the hashes change returns that no entry still trusts and the
+// markers of the roots that no longer have an entry.
 func (s TrustStore) update(ctx context.Context, change func(*TrustFile) ([]string, error)) error {
 	if err := os.MkdirAll(s.path("trust"), 0o700); err != nil {
 		return ErrTrustStore
@@ -399,6 +428,7 @@ func (s TrustStore) update(ctx context.Context, change func(*TrustFile) ([]strin
 			_ = os.Remove(s.copyPath(sum))
 		}
 	}
+	s.pruneMarkers(f.Entries)
 	return nil
 }
 
