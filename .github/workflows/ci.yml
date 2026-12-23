@@ -285,18 +285,36 @@ jobs:
         run: |
           set -o pipefail
           make snapshot-repro SNAPSHOT_SKIP=docker 2>&1 | tee "$RUNNER_TEMP/snapshot.log"
+      # GoReleaser logs the rendered command of its first hook. Its template reads
+      # "echo {{ if .IsSnapshot }}notarisation skipped: ...", so only the rendered line has
+      # "echo " directly before the message; colour codes are removed first.
       - name: The snapshot says that it skipped notarisation, and it rendered the Homebrew cask
+        id: snapshot-skip
         run: |
-          grep -F "notarisation skipped: snapshot" "$RUNNER_TEMP/snapshot.log"
+          esc=$(printf '\033')
+          if ! LC_ALL=C sed "s/$esc\[[0-9;]*m//g" "$RUNNER_TEMP/snapshot.log" | grep -Eq 'echo notarisation skipped: snapshot[[:space:]"]*$'; then
+            echo "::error::the snapshot log has no rendered line 'notarisation skipped: snapshot'"
+            exit 1
+          fi
           test -s dist/release/homebrew/Casks/secruna.rb
           cat dist/release/homebrew/Casks/secruna.rb
+          echo "::warning::notarisation skipped: snapshot (the darwin binaries of this build are neither signed nor notarised)"
+      # GitHub-hosted runner only (matrix.runner). Homebrew is where the ubuntu image installs it,
+      # off PATH; without it the job fails. brew style installs the gems of Homebrew's own lock file.
       - name: The cask passes brew style and brew audit --cask in a throwaway tap
+        id: cask-audit
         if: matrix.arch == 'amd64'
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_ANALYTICS: "1"
+          HOMEBREW_PREFIX: /home/linuxbrew/.linuxbrew
         run: |
-          brew=/home/linuxbrew/.linuxbrew/bin/brew
+          brew=$HOMEBREW_PREFIX/bin/brew
+          if [ ! -x "$brew" ]; then
+            echo "::error::no Homebrew at $brew on this runner: the cask is not audited"
+            exit 1
+          fi
+          "$brew" --version
           "$brew" tap-new --no-git secruna/snapshot
           tap=$("$brew" --repository secruna/snapshot)
           mkdir -p "$tap/Casks"

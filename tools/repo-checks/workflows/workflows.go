@@ -1150,6 +1150,10 @@ var (
 	environmentName = regexp.MustCompile(`^\s*["']?([A-Za-z0-9_-]+)["']?\s*$`)
 	onBlockForm     = regexp.MustCompile(`^(on|"on"|'on'|true)\s*:$`)
 	releaseTrigger  = regexp.MustCompile(`^  (push|workflow_dispatch):$`)
+	explicitKey     = regexp.MustCompile(`^\s*(-\s+)*\?(\s|$)`)
+	escapedKey      = regexp.MustCompile(`(^|[\s{,?-])"[^"]*\\[^"]*"\s*:(\s|$)`)
+	// A job-level uses:, or in any spelling and indentation one that names a workflow file.
+	remoteJobUses = regexp.MustCompile(`^    uses:\s*["']?[^\s"'.]|(^|[\s{,])["']?uses["']?\s*:\s*["']?[^\s"'.]\S*/\.github/workflows/`)
 )
 
 // checkEnvironment applies rule W12 (sdl.md §2.3 "Secrets" and
@@ -1160,7 +1164,12 @@ var (
 // Secruna/release-workflows only (signer), in the workflow that signs, which
 // starts only when it is called; and release.yml starts
 // only on a push limited to tags and on workflow_dispatch, written as a block
-// mapping indented by two spaces. Anything else is a violation. checkDispatch
+// mapping indented by two spaces. Keys the line check cannot read (explicit
+// "? " keys, double-quoted keys with an escape) and, outside release.yml, a
+// job that calls a reusable workflow of another repository (whose
+// environment: would resolve in this repository) are refused as well; the one
+// exception is the call of the rehearsal signer at a commit in RehearsalFile,
+// which rule W16 confines. Anything else is a violation. checkDispatch
 // confines a dispatch to the channel jobs.
 func checkEnvironment(lines []string, inBlock, onLines map[int]bool, base string, signer bool, report func(line int, rule, text string)) {
 	section, pushLine, tags := "", 0, false
@@ -1168,6 +1177,17 @@ func checkEnvironment(lines []string, inBlock, onLines map[int]bool, base string
 	for index, raw := range lines {
 		number := index + 1
 		line := strings.TrimRight(stripComment(raw), " \t")
+
+		if !inBlock[number] && (explicitKey.MatchString(line) || escapedKey.MatchString(line)) {
+			report(number, RuleEnvironment, "explicit '? ' keys and double-quoted keys with an escape cannot be read line by line: write the key plainly")
+		}
+
+		call := jobCall.FindStringSubmatch(line)
+		rehearsal := base == RehearsalFile && call != nil && rehearsalTarget.MatchString(call[1])
+
+		if base != "release.yml" && !rehearsal && remoteJobUses.MatchString(line) {
+			report(number, RuleEnvironment, "a reusable workflow of another repository may name the environment release, which resolves here: call only ./.github/workflows/ files")
+		}
 
 		if match := environmentKey.FindStringSubmatch(line); match != nil && !inBlock[number] {
 			name := environmentName.FindStringSubmatch(match[2])
