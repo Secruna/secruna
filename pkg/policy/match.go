@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/schema"
@@ -37,9 +38,10 @@ var ErrPattern = errors.New("policy: a matcher pattern cannot be compiled")
 var ErrSubject = errors.New("policy: a matched value is longer than 64 KiB")
 
 // ErrArgs identifies argument words that an args_match or args_match_none matcher would read
-// and the subject does not hold: they do not line up with the segments, or the command was
-// cut off by the client or refused by a parser. Such words are unknown: they neither
-// match nor fail to match, and Evaluate lets a rule that does not allow decide (SEC-3).
+// and the subject does not hold: they do not line up with the segments (in number, or by the
+// program words of Written), or the command was cut off by the client or refused by a parser.
+// Such words are unknown: they neither match nor fail to match, and Evaluate lets a rule that
+// does not allow decide (SEC-3).
 var ErrArgs = errors.New("policy: the argument words of a shell command are not known")
 
 // ErrUndefined identifies a scope, host set, freeze or window name of a when block that the
@@ -69,8 +71,9 @@ type Subject struct {
 	Action *action.Action
 	// Args holds the words after the effective program of each segment, parallel to
 	// Action.Shell.Segments. secruna.action/v1 does not carry them, so the caller supplies
-	// them from the same parse; when the lengths differ the argument words are unknown and
-	// neither args_match nor args_match_none holds.
+	// them from the same parse and in the same order; when the lengths differ, or Written shows
+	// the words of another segment, the argument words are unknown and neither args_match nor
+	// args_match_none holds.
 	Args [][]string
 	// Written holds the effective program word of each segment as written (./ops/deploy where
 	// the segment's program is deploy), parallel to Action.Shell.Segments. A program pattern
@@ -157,6 +160,10 @@ func NewMatcher(s Sets) (*Matcher, error) {
 		m.hosts[name] = []string{}
 
 		for _, p := range patterns {
+			if !validHostPattern(p) {
+				return nil, fmt.Errorf("%w: a host pattern is not a host name, *.domain or a bracketed IPv6 literal", ErrSets)
+			}
+
 			m.hosts[name] = append(m.hosts[name], strings.ToLower(p))
 		}
 	}
@@ -359,7 +366,8 @@ func overCap(w When, s Subject) bool {
 
 // argsUnknown reports whether w has an argument matcher and the argument words of the shell
 // command of s are not known: shell data or segments are absent, Args is not parallel to the
-// segments, the client cut the command off, or a parser refused it.
+// segments, the words belong to other segments, the client cut the command off, or a parser
+// refused it.
 func argsUnknown(w When, s Subject) bool {
 	if len(w.ArgsMatch)+len(w.ArgsMatchNone) == 0 || s.Action == nil {
 		return false
@@ -373,7 +381,28 @@ func argsUnknown(w When, s Subject) bool {
 	// That marker remains unknown without segments; actual parse errors always refuse.
 	parseErr := sh.ParseError != "" && (sh.ParseError != "dialect" || sh.Dialect == "posix" || len(sh.Segments) == 0)
 
-	return len(sh.Segments) == 0 || len(s.Args) != len(sh.Segments) || sh.Truncated != nil && *sh.Truncated || parseErr
+	return len(sh.Segments) == 0 || len(s.Args) != len(sh.Segments) || sh.Truncated != nil && *sh.Truncated || parseErr ||
+		misaligned(sh.Segments, s.Written)
+}
+
+// misaligned reports whether a written program word names the program of another segment and
+// not that of its own, so that the words given for the segments are in another order. A word
+// that names no segment proves nothing: it can be quoted, or a marker of the caller.
+func misaligned(segs []schema.Segment, written []string) bool {
+	if len(written) != len(segs) {
+		return false
+	}
+
+	for i, word := range written {
+		base := word[strings.LastIndexAny(word, `/\`)+1:]
+		names := func(seg schema.Segment) bool { return base != "" && strings.EqualFold(base, seg.Program) }
+
+		if !names(segs[i]) && slices.ContainsFunc(segs, names) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func matcherRegexCompiles(pattern string) bool {
@@ -479,8 +508,9 @@ func matchShell(w When, sh *schema.ActionShell, s Subject) bool {
 }
 
 // matchSegments is the segment rule of A.3.2 (PR-9): the rule matches when one segment
-// satisfies program, subcommand, args_match and args_match_none together. A program pattern
-// containing "/" is compared with the program word as written, any other with the base name.
+// satisfies program, subcommand, args_match and args_match_none together; args_match_none says
+// nothing about the other segments of the command. A program pattern containing "/" is
+// compared with the program word as written, any other with the base name.
 func matchSegments(w When, segs []schema.Segment, s Subject) bool {
 	positive, positiveOK := compileArgs(w.ArgsMatch)
 	negative, negativeOK := compileArgs(w.ArgsMatchNone)
@@ -693,8 +723,11 @@ func anyGlob(globs []string, s string, word bool) bool {
 
 // globRegexp translates a glob of general rule 3 into an anchored RE2: "*", "?", "[class]",
 // "{a,b}" and "\" as an escape. In a word glob (program, sub-command, argument, tool and
-// server) "*" and "?" take any character; otherwise they stop at "/" and "**" crosses it. It
-// returns nil for a glob that is too long or does not compile.
+// server) "*", "?" and a class take any character. Otherwise they stop at "/", and "**" as a
+// whole segment takes zero or more segments (guard-classification §4.5). A "[" that no "]"
+// closes is text. One form is wider than the dialect: "**" at the end of an alternative with
+// text after the brace ("{a/**,b}c") still crosses "/". It returns nil for a glob that is too
+// long or does not compile.
 func globRegexp(glob string, word bool) *regexp.Regexp {
 	if len(glob) > maxPatternBytes {
 		return nil
@@ -704,20 +737,37 @@ func globRegexp(glob string, word bool) *regexp.Regexp {
 
 	b.WriteString(`^(?s:`)
 
-	depth := 0
+	first := true    // glob[i] begins a segment
+	var opens []bool // for each open brace, whether it begins a segment
+
+	// whole reports whether rest begins with "**" that ends its segment.
+	whole := func(rest string) bool {
+		after, ok := strings.CutPrefix(rest, "**")
+
+		return ok && (after == "" || after[0] == '/' || len(opens) > 0 && (after[0] == ',' || after[0] == '}'))
+	}
 
 	for i := 0; i < len(glob); i++ {
-		rest := glob[i:]
-		end := strings.IndexByte(rest, ']')
+		rest, begins := glob[i:], first
+		first = false
 
 		switch c := glob[i]; {
 		case c == '\\' && i+1 < len(glob):
 			i++
 			b.WriteString(regexp.QuoteMeta(glob[i : i+1]))
-		case !word && strings.HasPrefix(rest, "**/"):
+		case !word && begins && strings.HasPrefix(rest, "**/"):
 			b.WriteString(`(?:.*/)?`)
 			i += 2
-		case c == '*' && (word || strings.HasPrefix(rest, "**")):
+			first = true
+		case !word && begins && whole(rest):
+			b.WriteString(`.*`)
+			i++
+		case !word && strings.HasPrefix(rest, "/**/**") && whole(rest[4:]):
+			i += 2 // the same as one "/**"
+		case !word && c == '/' && whole(rest[1:]) && !strings.HasPrefix(rest, "/**/"):
+			b.WriteString(`(?:/.*)?`)
+			i += 2
+		case c == '*' && word:
 			b.WriteString(`.*`)
 		case c == '*':
 			b.WriteString(`[^/]*`)
@@ -725,22 +775,25 @@ func globRegexp(glob string, word bool) *regexp.Regexp {
 			b.WriteString(`.`)
 		case c == '?':
 			b.WriteString(`[^/]`)
-		case c == '[' && end > 1:
-			class := rest[1:end]
-			negate := class[0] == '^' || class[0] == '!'
-			b.WriteString(map[bool]string{false: "[", true: "[^"}[negate])
-			b.WriteString(regexp.QuoteMeta(strings.TrimLeft(class, "^!")))
-			b.WriteByte(']')
-			i += end
+		case c == '[':
+			class, size := globClass(rest, word)
+			if size == 0 {
+				return nil
+			}
+
+			b.WriteString(class)
+			i += size - 1
 		case c == '{':
-			depth++
+			opens, first = append(opens, begins), begins
 			b.WriteString(`(?:`)
-		case c == ',' && depth > 0:
+		case c == ',' && len(opens) > 0:
+			first = opens[len(opens)-1]
 			b.WriteByte('|')
-		case c == '}' && depth > 0:
-			depth--
+		case c == '}' && len(opens) > 0:
+			opens = opens[:len(opens)-1]
 			b.WriteByte(')')
 		default:
+			first = c == '/'
 			b.WriteString(regexp.QuoteMeta(glob[i : i+1]))
 		}
 	}
@@ -748,9 +801,78 @@ func globRegexp(glob string, word bool) *regexp.Regexp {
 	b.WriteString(`)$`)
 
 	re, err := regexp.Compile(b.String())
-	if err != nil || depth != 0 {
+	if err != nil || len(opens) > 0 {
 		return nil
 	}
 
 	return re
+}
+
+// globClass translates the class that glob begins with into RE2 and returns the length of the
+// class. "^" or "!" negates it, "\" escapes a member. Outside a word glob no class matches "/":
+// a negated one has it as a member, any other has it taken out of its ranges. A "[" that no "]"
+// closes and "[]" are text; a negation of nothing is malformed and has the length 0.
+func globClass(glob string, word bool) (string, int) {
+	i, class, slash := 1, "[", !word
+	if i < len(glob) && (glob[i] == '^' || glob[i] == '!') {
+		i, class, slash = 2, "[^", false
+
+		if !word {
+			class += "/"
+		}
+	}
+
+	member := func() (rune, bool) {
+		if i < len(glob) && glob[i] == '\\' {
+			i++
+		}
+
+		r, size := utf8.DecodeRuneInString(glob[i:])
+		i += size
+
+		return r, size > 0
+	}
+
+	members := ""
+
+	for begin := i; i < len(glob); {
+		if glob[i] == ']' {
+			switch {
+			case i == begin && i == 1:
+				return `\[`, 1
+			case i == begin:
+				return "", 0
+			case members == "": // only "/" was listed: match nothing
+				return `[^\x{0}-\x{10ffff}]`, i + 1
+			}
+
+			return class + members + "]", i + 1
+		}
+
+		lo, ok := member()
+		hi := lo
+
+		if ok && i+1 < len(glob) && glob[i] == '-' && glob[i+1] != ']' {
+			i++
+			hi, ok = member()
+		}
+
+		if !ok {
+			break
+		}
+
+		if slash && lo <= '/' && '/' <= hi {
+			if lo < '/' {
+				members += fmt.Sprintf(`\x{%x}-\x{%x}`, lo, '/'-1)
+			}
+
+			if lo = '/' + 1; lo > hi {
+				continue
+			}
+		}
+
+		members += fmt.Sprintf(`\x{%x}-\x{%x}`, lo, hi)
+	}
+
+	return `\[`, 1
 }

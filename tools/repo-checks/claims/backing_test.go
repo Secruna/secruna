@@ -230,8 +230,8 @@ func goListGraph(t *testing.T, dir, pkg string) string {
 // parser); no package called on the path of "secruna version" and
 // "secruna --version" in internal/cli reaches any of them (secrunaVersionPath);
 // and in the non-test files of cmd/secruna and internal/cli only the "update"
-// command built by newFeed refers to feed.Update or feed.UpdateFromBuild. The
-// runtime version proof is the SEC-10 egress test in a network namespace.
+// command built by newFeed refers to a function of internal/scan/feed that
+// downloads. The runtime version proof is the SEC-10 egress test in a network namespace.
 func TestSecrunaVersionContactsNoHost(t *testing.T) {
 	t.Parallel()
 
@@ -249,7 +249,7 @@ func TestSecrunaVersionContactsNoHost(t *testing.T) {
 
 	refs, outside := updateReferences(t, "../../../cmd/secruna", "../../../internal/cli")
 	if refs == 0 {
-		t.Fatal("no reference to feed.Update or feed.UpdateFromBuild was read: the sources were not read")
+		t.Fatal("no reference to the feed update was read: the sources were not read")
 	}
 
 	for _, o := range outside {
@@ -258,7 +258,7 @@ func TestSecrunaVersionContactsNoHost(t *testing.T) {
 }
 
 // updateReferences parses the non-test Go files of the directories and
-// returns the number of references to Update or UpdateFromBuild of
+// returns the number of references to the downloading functions of
 // internal/scan/feed and the positions of those outside the update command.
 func updateReferences(t *testing.T, dirs ...string) (int, []string) {
 	t.Helper()
@@ -295,27 +295,40 @@ func updateReferences(t *testing.T, dirs ...string) (int, []string) {
 	return refs, outside
 }
 
-// fileUpdateReferences counts the references in one file to Update or
-// UpdateFromBuild of internal/scan/feed (under whatever name the file imports
-// it) and returns the positions of those that are not inside a
-// cobra.Command{Use: "update", …} literal of the function newFeed.
+// fileUpdateReferences counts the references in one file to a function of
+// internal/scan/feed that downloads (under whatever names the file imports
+// the package) and returns the positions of those that are not inside a
+// cobra.Command{Use: "update", …} literal of the function newFeed. A dot
+// import hides the references, so it counts as one outside the command.
 func fileUpdateReferences(fset *token.FileSet, f *ast.File) (int, []string) {
-	local := ""
+	downloads := map[string]bool{
+		"Update": true, "UpdateFromBuild": true, "UpdateInUse": true,
+		"UpdateInUseWith": true, "UpdateKeySet": true, "RotateKeys": true,
+	}
+
+	var (
+		refs    int
+		outside []string
+		allowed []ast.Node
+	)
+
+	locals := map[string]bool{}
 
 	for _, imp := range f.Imports {
-		if p, err := strconv.Unquote(imp.Path.Value); err == nil && p == feedImporter {
-			local = "feed"
-			if imp.Name != nil {
-				local = imp.Name.Name
-			}
+		p, err := strconv.Unquote(imp.Path.Value)
+
+		switch {
+		case err != nil || p != feedImporter:
+		case imp.Name == nil:
+			locals["feed"] = true
+		case imp.Name.Name == ".":
+			refs++
+
+			outside = append(outside, fset.Position(imp.Pos()).String())
+		default:
+			locals[imp.Name.Name] = true
 		}
 	}
-
-	if local == "" {
-		return 0, nil
-	}
-
-	var allowed []ast.Node
 
 	for _, d := range f.Decls {
 		if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "newFeed" {
@@ -329,18 +342,13 @@ func fileUpdateReferences(fset *token.FileSet, f *ast.File) (int, []string) {
 		}
 	}
 
-	var (
-		refs    int
-		outside []string
-	)
-
 	ast.Inspect(f, func(n ast.Node) bool {
 		sel, ok := n.(*ast.SelectorExpr)
-		if !ok || (sel.Sel.Name != "Update" && sel.Sel.Name != "UpdateFromBuild") {
+		if !ok || !downloads[sel.Sel.Name] {
 			return true
 		}
 
-		if id, ok := sel.X.(*ast.Ident); !ok || id.Name != local {
+		if id, ok := sel.X.(*ast.Ident); !ok || !locals[id.Name] {
 			return true
 		}
 
@@ -453,6 +461,8 @@ func TestUpdateReferences(t *testing.T) {
 		{"version command", "", `func newVersion() { _ = &cobra.Command{Use: "version", RunE: func() { feed.Update() }} }`, 1, 1},
 		{"status command of newFeed", "", `func newFeed() { _ = &cobra.Command{Use: "status", RunE: func() { feed.Update() }} }`, 1, 1},
 		{"renamed import", "f", `func run() { f.UpdateFromBuild() }`, 1, 1},
+		{"dot import", ".", `func run() { Update() }`, 1, 1},
+		{"key rotation", "", `func run() { feed.RotateKeys() }`, 1, 1},
 		{"no reference", "", `func run() { feed.Load() }`, 0, 0},
 	}
 

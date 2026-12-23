@@ -6,7 +6,6 @@ package codex
 import (
 	"bytes"
 	"encoding/json"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,10 +20,21 @@ func allOutcomes() []Outcome {
 	}
 }
 
+// sequence is a 64-bit linear congruential sequence from a fixed seed (Knuth's MMIX
+// constants): the property test is reproducible without a random source of the standard
+// library. Signed overflow wraps in Go.
+type sequence struct{ state int64 }
+
+// IntN returns a number in [0, n) for n > 0; the small modulo bias does not matter here.
+func (s *sequence) IntN(n int) int {
+	s.state = s.state*6364136223846793005 + 1442695040888963407
+	return int((s.state >> 33 & 0x7fffffff) % int64(n))
+}
+
 // randomMessage is a message as the hook builds it (it always starts with "Secruna Guard: "),
 // followed by random text with quotes, escapes, the word ask and non-ASCII runes.
-func randomMessage(r *rand.Rand) string {
-	parts := []string{"ask", `"ask"`, "\\", `"`, "deny", "—", "\n", "<", "&", "d_7K2M4Q", " ", "é", " "}
+func randomMessage(r *sequence) string {
+	parts := []string{"ask", `"ask"`, "\\", `"`, "deny", "—", "\n", "<", "&", "d_7K2M4Q", " ", "é", "\u2028"}
 	var b strings.Builder
 	b.WriteString("Secruna Guard: ")
 	for range r.IntN(12) {
@@ -73,7 +83,7 @@ func corpus(t *testing.T) [][]byte {
 func TestNoAskProperty(t *testing.T) {
 	t.Parallel()
 
-	r := rand.New(rand.NewPCG(248, 3)) //nolint:gosec // G404: a fixed seed keeps the property test reproducible; no security use.
+	r := &sequence{state: 248}
 	outcomes := allOutcomes()
 	env := testEnv()
 	for _, stdin := range corpus(t) {

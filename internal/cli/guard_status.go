@@ -33,7 +33,8 @@ import (
 )
 
 // newGuardStatus is secruna guard status [--json] [--limits] (guard-runtime §13.1, ux §2.5): local
-// state only, with the tamper check; exit 1 when an installed client is not ok or a tamper finding is open.
+// state only, with the tamper check; exit 1 when an installed client is not ok, its recorded verification
+// failed or a tamper finding is open.
 // --limits prints the stated limits of §19 from internal/guard/limits.txt and reads no state (SEC-2).
 func newGuardStatus(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) *cobra.Command {
 	return guardStatusCommand(ctx, stdout, stderr, b, code, time.Now)
@@ -46,8 +47,9 @@ func guardStatusCommand(ctx context.Context, stdout, stderr io.Writer, b Build, 
 		Short: "Show the policy, each client's hook state and capability gaps, tamper findings and the log",
 		Long: "Reads only local state (no network) and runs the tamper check. Prints the policy, each client's version, scope,\n" +
 			"mode, hook state, last decision and capability gaps, exceptions, pause, tamper findings and the log line.\n" +
-			"--json prints secruna.guard-status/v1. Exits 1 when an installed client is not ok, a tamper finding is open,\n" +
-			"or a part of the state cannot be read. --limits prints Guard's stated limits and nothing else.",
+			"--json prints secruna.guard-status/v1. Exits 1 when an installed client is not ok or its recorded\n" +
+			"verification failed, a tamper finding is open, or a part of the state cannot be read. A verification that\n" +
+			"did not run is shown and does not change the exit code. --limits prints Guard's stated limits and nothing else.",
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			if limits {

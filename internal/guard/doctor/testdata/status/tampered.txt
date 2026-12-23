@@ -1,5 +1,5 @@
 policy        acme-org (enforce) sha256:77c1…   source: local
-layers        user ✓   repository (present, not trusted)
+layers        repository (present, not trusted)   user ✓
 device        not enrolled
 
 client        version   scope   hook       last decision   gaps

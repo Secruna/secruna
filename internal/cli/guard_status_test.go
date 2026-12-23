@@ -121,9 +121,16 @@ func statusWrite(t *testing.T, path string, data []byte) {
 	}
 }
 
-// statusInstalledHome writes registrations and their ownership hashes, plus one chained
-// decision per client. The command uses its real policy, managed-settings and tamper readers.
+// statusInstalledHome is statusInstalledHomeWith with the verification status guard apply records.
 func statusInstalledHome(t *testing.T) (string, string) {
+	t.Helper()
+	return statusInstalledHomeWith(t, "not_verifiable")
+}
+
+// statusInstalledHomeWith writes registrations and their ownership hashes, plus one chained
+// decision per client; verification is the recorded status of every install. The command uses its
+// real policy, managed-settings and tamper readers.
+func statusInstalledHomeWith(t *testing.T, verification string) (string, string) {
 	t.Helper()
 	home := statusHome(t)
 	state := filepath.Join(home, ".secruna")
@@ -166,7 +173,7 @@ func statusInstalledHome(t *testing.T) (string, string) {
 		statusWrite(t, path, raw)
 		installs = append(installs, map[string]any{
 			"client": in.client, "client_version": in.version, "scope": "user", "mode": "enforce", "fail_closed": in.client != "codex",
-			"verification": map[string]any{"status": "ok"},
+			"verification": map[string]any{"status": verification},
 			"files":        []any{map[string]any{"path": path, "format": "json", "strategy": "owned_file", "written_sha256": digest(raw)}},
 		})
 	}
@@ -193,9 +200,13 @@ func statusInstalledHome(t *testing.T) (string, string) {
 }
 
 func TestGuardStatusInstalledLocalState(t *testing.T) {
-	for _, scenario := range []string{"healthy", "removed registration", "managed hooks disabled"} {
+	for _, scenario := range []string{"healthy", "removed registration", "managed hooks disabled", "failed verification"} {
 		t.Run(scenario, func(t *testing.T) {
-			home, registration := statusInstalledHome(t)
+			verification := "not_verifiable" // what guard apply records
+			if scenario == "failed verification" {
+				verification = "round_trip_failed"
+			}
+			home, registration := statusInstalledHomeWith(t, verification)
 			wantCode, wantTamper, wantEvents := ExitOK, "ok", 3
 			switch scenario {
 			case "removed registration":
@@ -206,6 +217,8 @@ func TestGuardStatusInstalledLocalState(t *testing.T) {
 				// guard-runtime §10.4 step 2: hook-disabling settings are checked independent of the
 				// manifest, so the tamper check reports hooks_disabled and records one event.
 				wantCode, wantTamper, wantEvents = ExitFindings, "findings", 4
+			case "failed verification":
+				wantCode = ExitFindings
 			}
 			code, out := executeGuardStatus(t, "--json")
 			if err := validateGuardStatus([]byte(out)); err != nil {
@@ -272,6 +285,22 @@ func TestGuardStatusWithoutInstallFailsClosed(t *testing.T) {
 	code, out = runGuardStatus(t)
 	if code != ExitFindings || !strings.Contains(out, "not supported by Guard (Scan only)") || !strings.Contains(out, "not checked") {
 		t.Fatalf("text form, exit %d:\n%s", code, out)
+	}
+}
+
+// TestGuardStatusInRootTree: secruna guard status is reachable from the command tree of the binary,
+// with its --json and --limits flags.
+func TestGuardStatusInRootTree(t *testing.T) {
+	code := ExitOK
+	root := newRoot(t.Context(), &bytes.Buffer{}, &bytes.Buffer{}, Build{Version: "0.0.0-test"}, &code)
+	cmd, rest, err := root.Find([]string{"guard", "status", "--json"})
+	if err != nil || cmd.CommandPath() != "secruna guard status" || len(rest) != 1 {
+		t.Fatalf("guard status not in the command tree: %v, %q, %q", err, cmd.CommandPath(), rest)
+	}
+	for _, flag := range []string{"json", "limits"} {
+		if cmd.Flags().Lookup(flag) == nil {
+			t.Errorf("guard status has no --%s", flag)
+		}
 	}
 }
 
