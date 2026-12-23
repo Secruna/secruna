@@ -615,6 +615,14 @@ func TestRelaxations(t *testing.T) {
 			[]string{"team:docs/unlock auto rejected_relaxation"},
 		},
 		{
+			// Not final, but without relaxable_by: a lower layer may tighten it, never relax it.
+			"the relaxed rule is a builtin rule without final",
+			[]src{{layer: LayerBuiltin, body: "rules:\n" + rule("open", publish, "ask")}, org(rules(rule("unlock", publish, "auto", "relaxes: open")))},
+			pushMain(),
+			"ask self by builtin/open, enforced true, mode enforce",
+			[]string{"builtin/open ask(self) applied", "org/unlock auto rejected_relaxation"},
+		},
+		{
 			"the relaxed rule does not exist",
 			[]src{org(enforce), team("docs", rules(rule("unlock", publish, "auto", "relaxes: no-such-rule")))},
 			pushMain(),
