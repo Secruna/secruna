@@ -48,8 +48,8 @@ type decoded struct {
 	resolveClient, resolveEvent string
 }
 
-// decodePayload decodes raw with the adapter of the invocation's client. An error is
-// input_invalid.
+// decodePayload decodes raw with the adapter of the invocation's client. An error, which a
+// client without an adapter gives too, is input_invalid.
 func decodePayload(ctx context.Context, inv Invocation, raw []byte) (decoded, error) {
 	switch inv.Client {
 	case cursor.Client:
@@ -71,7 +71,15 @@ func decodePayload(ctx context.Context, inv Invocation, raw []byte) (decoded, er
 			return decoded{}, errors.New("hook: the payload is not supported")
 		}
 		return d, nil
+	case claudecode.Client:
+		return decodeClaudeCode(ctx, inv, raw)
 	}
+	return decoded{}, errors.New("hook: the client has no adapter")
+}
+
+// decodeClaudeCode decodes a payload of a Claude Code registration, which Cursor may have
+// imported (guard-runtime §4.2 rule 6).
+func decodeClaudeCode(ctx context.Context, inv Invocation, raw []byte) (decoded, error) {
 	p, err := claudecode.Decode(inv.Event, raw, claudecode.Options{NativeCursor: installed(ctx, inv.Home, cursor.Client)})
 	if err != nil {
 		return decoded{}, err
@@ -132,7 +140,8 @@ func decodeCursor(event string, raw []byte, native bool) (decoded, error) {
 	return d, nil
 }
 
-// renderResult is the answer of a result in the format of the client and event.
+// renderResult is the answer of a result in the format of the client and event. A client without
+// an adapter has no format: it fails closed.
 func renderResult(client, event string, result Result) answer {
 	switch client {
 	case cursor.Client:
@@ -141,9 +150,11 @@ func renderResult(client, event string, result Result) answer {
 	case codex.Client:
 		r := codex.Render(event, codex.Outcome(result.Outcome), result.Message)
 		return answer{stdout: string(r.Stdout), stderr: string(r.Stderr), code: r.ExitCode}
+	case claudecode.Client:
+		r := claudecode.Render(event, claudecode.Outcome(result.Outcome), result.Message)
+		return answer{stdout: string(r.Stdout), stderr: string(r.Stderr), code: r.ExitCode}
 	}
-	r := claudecode.Render(event, claudecode.Outcome(result.Outcome), result.Message)
-	return answer{stdout: string(r.Stdout), stderr: string(r.Stderr), code: r.ExitCode}
+	return failClosedAnswer()
 }
 
 // installed reports whether state/applied.json lists an install of client. An absent or
@@ -183,6 +194,7 @@ type cursorSteps struct {
 	resolve    func(schema.Decision) Result
 	log        func(schema.Decision, Result) (event.Record, error)
 	unreadable func()
+	now        func() time.Time
 	known      *failures
 	after      func()
 }
@@ -203,7 +215,9 @@ func cursorFirstEvent(ctx context.Context, inv Invocation, p cursor.Payload, a a
 		}
 		if err == nil {
 			defer func() { _ = lock.Release() }()
-			found, err = loadCursorRecord(ctx, inv.Home, key, stamp)
+			// The age is measured from now, not from stamp: an event that stamped earlier but
+			// waited for the lock would see the first record as created in its future.
+			found, err = loadCursorRecord(ctx, inv.Home, key, s.now())
 		}
 		if err != nil {
 			key, found = "", nil
@@ -239,7 +253,9 @@ func cursorFirstEvent(ctx context.Context, inv Invocation, p cursor.Payload, a a
 }
 
 // loadCursorRecord returns the fresh record of key (younger than 10 s); nil when there is none.
-// A record that cannot be read or names no known outcome is an error: the state is unreadable.
+// A record that cannot be read or that no event can have stored is an error: the state is
+// unreadable. The record is not authenticated: a process of the same user can write a valid one,
+// as it can write the policy; the built-in rule on Guard's files keeps an agent from doing so.
 func loadCursorRecord(ctx context.Context, home, key string, now time.Time) (*cursorRecord, error) {
 	var rec cursorRecord
 	present, err := readState(ctx, cursorRecordPath(home, key), &rec)
@@ -248,11 +264,27 @@ func loadCursorRecord(ctx context.Context, home, key string, now time.Time) (*cu
 		return nil, err
 	case !present:
 		return nil, nil
-	case !rec.Deferred && len(OutcomeResolutions(Outcome(rec.Outcome))) == 0:
+	case !rec.Deferred && !storable(rec.Record):
 		return nil, errors.New("invalid first-event record")
 	}
 	if age := now.Sub(rec.CreatedAt); age < 0 || age >= 10*time.Second {
 		return nil, nil
 	}
 	return &rec, nil
+}
+
+// storable reports whether cursor.Run can have stored rec as a decision: it names its rule and
+// the permission event that decided, its outcome is known and is not fail_closed, which is never
+// stored, and only an event that asks recorded ask_native.
+func storable(rec cursor.Record) bool {
+	if rec.RuleID == "" || rec.Outcome == cursor.FailClosed || len(OutcomeResolutions(Outcome(rec.Outcome))) == 0 {
+		return false
+	}
+	switch rec.Event {
+	case cursor.EventBeforeShell, cursor.EventBeforeMCP:
+		return true
+	case cursor.EventPreToolUse, cursor.EventBeforeReadFile:
+		return rec.Outcome != cursor.AskNative
+	}
+	return false
 }

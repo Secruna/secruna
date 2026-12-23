@@ -46,14 +46,33 @@ func answerAsks(a answer) bool {
 	return json.Unmarshal([]byte(a.stdout), &out) == nil && (out.Permission == "ask" || out.Specific.Decision == "ask")
 }
 
+// answerRefuses reports whether a rendered answer stops the call: a deny in either format, or
+// exit code 2.
+func answerRefuses(a answer) bool {
+	var out struct {
+		Permission string `json:"permission"`
+		Specific   struct {
+			Decision string `json:"permissionDecision"`
+		} `json:"hookSpecificOutput"`
+	}
+	return a.code == exitFailClosed ||
+		(json.Unmarshal([]byte(a.stdout), &out) == nil && (out.Permission == "deny" || out.Specific.Decision == "deny"))
+}
+
+// mustRefuse reports whether an enforced Ask has nothing that lets the call run: no grant and no
+// pause.
+func mustRefuse(req Request, granted bool) bool {
+	return req.Decision == "ask" && req.Mode == "enforce" && !req.Paused && !granted
+}
+
 // resolveAndRender resolves a random decision as the pipeline does, with the table rows narrowed
-// by narrow, and renders it in the invocation's format.
-func resolveAndRender(r *rand.Rand, inv askInvocation, rows []NativePromptRow, narrow func([]NativePromptRow, string, string) []NativePromptRow) (Request, answer) {
+// by narrow, and renders it in the invocation's format. granted reports a grant in the store.
+func resolveAndRender(r *rand.Rand, inv askInvocation, rows []NativePromptRow, narrow func([]NativePromptRow, string, string) []NativePromptRow) (req Request, got answer, granted bool) {
 	grants := &fakeGrants{dID: testDID}
-	if r.IntN(4) == 0 {
+	if granted = r.IntN(4) == 0; granted {
 		grants = withGrant()
 	}
-	req := Request{
+	req = Request{
 		Decision: pickOne(r, "ask", "ask", "ask", "ask", "ask", "auto", "blocked"), Mode: pickOne(r, "enforce", "enforce", "enforce", "enforce", "observe", ""),
 		Route: pickOne(r, "self", "self", "self", "self", "approvers:leads", ""), RuleID: testRule, Reason: "Generated reason.", ActionFingerprint: testFP,
 		SessionMode: pickOne(r, "interactive", "interactive", "interactive", "unattended"), Client: inv.resolveClient, Surface: pickOne(r, "cli", "ide", ""),
@@ -65,7 +84,7 @@ func resolveAndRender(r *rand.Rand, inv askInvocation, rows []NativePromptRow, n
 		req.SkipNativePrompt = &skip
 	}
 	res := (Resolver{Grants: grants, NativePrompt: narrow(rows, inv.resolveClient, inv.resolveEvent)}).Resolve(context.Background(), req)
-	return req, renderResult(inv.client, inv.event, res)
+	return req, renderResult(inv.client, inv.event, res), granted
 }
 
 // TestAskResolutionProperty is policy-language B.14 row 10 (FR-3.10) through Ask resolution:
@@ -73,17 +92,31 @@ func resolveAndRender(r *rand.Rand, inv askInvocation, rows []NativePromptRow, n
 // states are resolved with the table the pipeline uses (askingRows), here of a table that lists
 // every client and event, and rendered in the invocation's format. The answer never asks on
 // Cursor preToolUse and beforeReadFile, on Codex, or for a Claude Code registration imported by
-// Cursor, which is decided as Cursor preToolUse but rendered by the Claude Code adapter.
+// Cursor, which is decided as Cursor preToolUse but rendered by the Claude Code adapter. An
+// enforced Ask without a grant or a pause is refused there, so it does not become an allow either.
 func TestAskResolutionProperty(t *testing.T) {
 	inv := neverAsking()
 	rows := everyRow(inv)
+	refused := map[askInvocation]int{}
 	for i := range checks(t) {
 		r := rand.New(rand.NewPCG(uint64(i), 0xa5c2)) //nolint:gosec // G404: deterministic test generator, not a secret
 		for _, in := range inv {
-			req, got := resolveAndRender(r, in, rows, askingRows)
+			req, got, granted := resolveAndRender(r, in, rows, askingRows)
 			if answerAsks(got) {
 				t.Errorf("check %d: %s %s (decided as %s %s) asks for %+v: %s", i, in.client, in.event, in.resolveClient, in.resolveEvent, req, got.stdout)
 			}
+			if !mustRefuse(req, granted) {
+				continue
+			}
+			refused[in]++
+			if !answerRefuses(got) {
+				t.Errorf("check %d: %s %s (decided as %s %s) does not refuse the Ask %+v: %+v", i, in.client, in.event, in.resolveClient, in.resolveEvent, req, got)
+			}
+		}
+	}
+	for _, in := range inv {
+		if refused[in] == 0 {
+			t.Errorf("%s %s: no Ask had to be refused; the check proves nothing", in.client, in.event)
 		}
 	}
 }
@@ -98,7 +131,7 @@ func TestAskResolutionPropertyNegativeControl(t *testing.T) {
 	caught := 0
 	for i := range 200 {
 		r := rand.New(rand.NewPCG(uint64(i), 0xa5c2)) //nolint:gosec // G404: deterministic test generator, not a secret
-		if _, got := resolveAndRender(r, imported, everyRow([]askInvocation{imported}), all); answerAsks(got) {
+		if _, got, _ := resolveAndRender(r, imported, everyRow([]askInvocation{imported}), all); answerAsks(got) {
 			caught++
 		}
 	}
@@ -113,7 +146,7 @@ func TestAskResolutionPropertyNegativeControl(t *testing.T) {
 		asked := false
 		for i := range 200 {
 			r := rand.New(rand.NewPCG(uint64(i), 0xa5c2)) //nolint:gosec // G404: deterministic test generator, not a secret
-			if _, got := resolveAndRender(r, native, everyRow([]askInvocation{native}), askingRows); answerAsks(got) {
+			if _, got, _ := resolveAndRender(r, native, everyRow([]askInvocation{native}), askingRows); answerAsks(got) {
 				asked = true
 				break
 			}
@@ -124,5 +157,10 @@ func TestAskResolutionPropertyNegativeControl(t *testing.T) {
 	}
 	if answerAsks(answer{stdout: `{"permission":"deny"}`}) || !answerAsks(answer{stdout: fmt.Sprintf(`{"hookSpecificOutput":{"permissionDecision":%q}}`, "ask")}) {
 		t.Error("answerAsks misreads an answer")
+	}
+	for _, allowed := range []answer{{}, {stdout: `{"permission":"allow"}`}, {stdout: `{"permission":"ask"}`}, {stdout: "not json"}} {
+		if answerRefuses(allowed) {
+			t.Errorf("answerRefuses takes %+v for a refusal", allowed)
+		}
 	}
 }

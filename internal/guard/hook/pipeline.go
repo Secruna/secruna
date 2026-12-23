@@ -435,7 +435,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	}
 	if p.cursor != nil {
 		out := cursorFirstEvent(ctx, inv, *p.cursor, a, stamp, cursorSteps{
-			evaluate: evaluate, resolve: resolve, log: logDecision, unreadable: unreadable, known: known, after: background,
+			evaluate: evaluate, resolve: resolve, log: logDecision, unreadable: unreadable, now: now, known: known, after: background,
 		})
 		out.gate = gate
 		return out
