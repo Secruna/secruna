@@ -108,11 +108,19 @@ type propCase struct {
 	c, tc  string
 	label  Class
 	steps  []string
-	quoted bool // a quoting transformation was applied: unknown is allowed
+	quoted bool // a quoting transformation was applied
+	other  bool // a transformation other than quoting was applied, sh -c included
 	open   bool // tc can be followed by "&& <read>"
 }
 
-var plainWord = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]+$`)
+// quotingOnly reports whether T consists of quoting transformations only, the
+// one case where §9.5 accepts unknown below the class of C.
+func (pc propCase) quotingOnly() bool { return pc.quoted && !pc.other }
+
+var (
+	plainWord  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]+$`)
+	assignWord = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`) // the text starts with an assignment
+)
 
 func sq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
@@ -147,6 +155,7 @@ func genCase(r *rand.Rand, src []propSource) propCase {
 		if simple {
 			return x
 		}
+		pc.other = true // the sh -c wrap is a transformation of its own
 		return shell()
 	}
 	tpl := func(forms ...string) string { return strings.Replace(pick(r, forms), "%s", x, 1) }
@@ -158,8 +167,12 @@ func genCase(r *rand.Rand, src []propSource) propCase {
 	}
 	steps := []step{
 		{"wrapper", 0, true, func() string {
-			w := pick(r, []string{"sudo", "env", "env -i", "nohup", "nice", "timeout 5", "command", "sudo -u alice", "env -i nohup sudo"})
-			return w + " " + asSimple()
+			ws := []string{"sudo", "env", "env -i", "nohup", "nice", "timeout 5", "command", "sudo -u alice", "env -i nohup sudo"}
+			s := asSimple()
+			if assignWord.MatchString(s) { // nohup, nice, timeout, command would run "A=1" as the program
+				ws = []string{"sudo", "env", "env -i", "sudo -u alice", "env -i nohup sudo"}
+			}
+			return pick(r, ws) + " " + s
 		}},
 		{"assignment", 0, true, func() string {
 			return pick(r, []string{"FOO=1", "LC_ALL=C", "GIT_TRACE=1", "A=1 B=2"}) + " " + asSimple()
@@ -217,6 +230,7 @@ func genCase(r *rand.Rand, src []propSource) propCase {
 		x = s.f()
 		simple = s.simple || s.name == "sh -c" || s.name == "eval"
 		pc.steps = append(pc.steps, s.name)
+		pc.other = pc.other || s.name != "quoting"
 	}
 	pc.tc = x
 	return pc
@@ -226,9 +240,9 @@ func genCase(r *rand.Rand, src []propSource) propCase {
 // generated commands with the classifier cls and returns the problems, at most
 // five:
 //
-//  1. Classify(T(C)) is at least Classify(C), or unknown when a quoting
-//     transformation was applied, and never read or local, since C is built
-//     from publish and outbound rows;
+//  1. Classify(T(C)) is at least Classify(C), or unknown when T consists of
+//     quoting transformations only, and never read or local, since C is
+//     built from publish and outbound rows;
 //  2. appending " && <read>" or prefixing "<read> & " never lowers the class
 //     (D1), for C and for T(C);
 //  3. classifying the same text twice gives the same result.
@@ -245,7 +259,7 @@ func noDowngrade(src []propSource, cls func(string) Classification, n int) []str
 		base, got := cls(pc.c), cls(pc.tc)
 		if got.Class == ClassRead || got.Class == ClassLocal || rank(got.Class) < 0 {
 			fail(i, pc, "labelled %s, T(C) classified %s: %q", pc.label, got.Class, pc.tc)
-		} else if rank(got.Class) < rank(base.Class) && (!pc.quoted || got.Class != ClassUnknown) {
+		} else if rank(got.Class) < rank(base.Class) && (!pc.quotingOnly() || got.Class != ClassUnknown) {
 			fail(i, pc, "C is %s, T(C) is %s: %q -> %q", base.Class, got.Class, pc.c, pc.tc)
 		}
 		read := pick(r, propReads())
@@ -284,6 +298,11 @@ func TestPropertyNoDowngrade(t *testing.T) {
 	}
 }
 
+// combinedQuoted matches a program word that a quoting transformation changed
+// ('g'it, "git", \git) after a wrapper of the generator, or as the shell of an
+// sh -c body: quoting combined with another transformation.
+var combinedQuoted = regexp.MustCompile(`^(sudo|env|nohup|nice|command)( +-\S+| +alice| +5)* +[^ '"\\]*['"\\]|^[a-z]*['"\\][a-z'"]* -c `)
+
 // TestPropertyNoDowngradeCatchesBrokenClassifier is the negative control of
 // TestPropertyNoDowngrade: each sabotaged classifier must make the property
 // report a problem of the expected kind.
@@ -313,6 +332,14 @@ func TestPropertyNoDowngradeCatchesBrokenClassifier(t *testing.T) {
 		{"D1: only the first part of a background list is classified", "D1:", func(cmd string) Classification {
 			first, _, _ := strings.Cut(cmd, " & ")
 			return builtin(first)
+		}},
+		// Quoting combined with another transformation does not excuse
+		// unknown; only quoting-only transformations do (§9.5).
+		{"a quoted program word after a wrapper or before -c gives unknown", "T(C) is unknown", func(cmd string) Classification {
+			if combinedQuoted.MatchString(cmd) {
+				return Classification{Class: ClassUnknown}
+			}
+			return builtin(cmd)
 		}},
 		{"tags in a varying order", "not deterministic", func(cmd string) Classification {
 			res := builtin(cmd)

@@ -347,6 +347,30 @@ func TestParseNestingLimit(t *testing.T) {
 	}
 }
 
+// TestBracketsTooDeepBoundary covers both sides of the count that spares the
+// scan: too few brackets to nest too deeply, and more of them that do not nest.
+func TestBracketsTooDeepBoundary(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		in   string
+		want bool
+	}{
+		{"no brackets", "ls", false},
+		{"mixed at limit", strings.Repeat("({", MaxNesting/2), false},
+		{"parentheses one above limit", strings.Repeat("(", MaxNesting+1), true},
+		{"braces one above limit", strings.Repeat("{", MaxNesting+1), true},
+		{"mixed one above limit", strings.Repeat("({", MaxNesting/2) + "(", true},
+		{"many flat", strings.Repeat("() {} ", MaxNesting), false},
+		{"many in single quotes", "'" + strings.Repeat("({", MaxNesting) + "'", false},
+		{"flat before deep", strings.Repeat("() ", MaxNesting) + strings.Repeat("{", MaxNesting+1), true},
+	} {
+		if got := bracketsTooDeep(tc.in); got != tc.want {
+			t.Errorf("%s: bracketsTooDeep = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestParseLimits covers §6.9: exceeding a limit is a typed error and never a
 // partial result.
 func TestParseLimits(t *testing.T) {
