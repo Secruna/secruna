@@ -50,7 +50,7 @@ type Identity struct {
 	OrgID        string           // the enrolled organisation
 	DeviceID     string           // this device
 	TeamIDs      []string         // team ids of the last verified membership document, for stage selection
-	GuardVersion string           // MAJOR.MINOR.PATCH of this binary (check 7)
+	GuardVersion string           // MAJOR.MINOR.PATCH of this binary, without a pre-release suffix (check 7)
 	Builtin      *policy.Document // the built-in layer the embedded tests run with (check 8); nil is none
 }
 
@@ -82,9 +82,9 @@ type Selection struct {
 // Result and the rejection value of the first failed check: (1) the envelope parses, its payload type matches
 // expectedType and the payload is at most
 // 1 MiB; (2) a signature verifies under a pinned bundle key valid at the document's created_at or issued_at
-// (sign.Accept); (3) the payload matches its schema; (4) the organisation, for a membership the device and
-// valid_until after now; for a bundle (5) bundle_version above the held one, or equal with a byte-identical
-// payload; (6) the limits of C.2 (counts are too_large even though the schema bounds them), the sha256 of every
+// (sign.Accept); (3) the payload matches its schema; (4) the organisation, for a membership the device,
+// valid_until after issued_at (schema_invalid) and valid_until after now; for a bundle (5) bundle_version above
+// the held one, or equal with a byte-identical payload; (6) the limits of C.2 (counts are too_large even though the schema bounds them), the sha256 of every
 // document, unique document ids, the documents the stages name and their kinds, and a last stage "all"; (7) the
 // policy language and min_guard_version against device.GuardVersion; (8) the documents of the stage selected for
 // device.TeamIDs validate and their embedded tests pass. Check 8 holds for those teams only: when the teams of
@@ -189,8 +189,8 @@ func verifyMembership(res Result, pinned *sign.KeySet, device Identity, now time
 	if m.DeviceID != device.DeviceID {
 		return Result{}, DeviceMismatch
 	}
-	until, err := time.Parse(timeLayout, m.ValidUntil)
-	if err != nil {
+	until, ok := validUntil(&m)
+	if !ok {
 		return Result{}, SchemaInvalid
 	}
 	if !now.Before(until) {
