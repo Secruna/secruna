@@ -118,6 +118,75 @@ func TestApplyLinkTargetOwner(t *testing.T) {
 	}
 }
 
+// TestApplyParentLinkOwner: §11.1 step 7.1. A link in a parent of the configuration root (CLAUDE_CONFIG_DIR below
+// a linked directory) is followed only when its target belongs to the invoking user or to root; a target of
+// another owner, or of an owner that cannot be read, refuses and writes nothing.
+func TestApplyParentLinkOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		uid  func(own int) (int, bool)
+	}{
+		{"own", func(own int) (int, bool) { return own, true }},
+		{"root", func(int) (int, bool) { return 0, true }},
+		{"foreign", func(int) (int, bool) { return os.Geteuid() + 1, true }},
+		{"unknown", func(int) (int, bool) { return 0, false }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			plan := f.claudePlan(t, "enforce", "2.1.327")
+			moved := filepath.Join(f.dir, "linked-parent")
+			if err := os.Rename(filepath.Join(f.dir, "user"), moved); err != nil {
+				t.Fatal(err)
+			}
+			mustSymlink(t, moved, filepath.Join(f.dir, "user"))
+			target := filepath.Join(moved, ".claude", "settings.json")
+			before := readFile(t, target)
+			opt := f.options()
+			opt.owner = func(info fs.FileInfo) (int, bool) {
+				uid, ok := fileOwner(info)
+				if info.Name() == filepath.Base(moved) {
+					return tc.uid(uid)
+				}
+				return uid, ok
+			}
+			_, err := Apply(context.Background(), opt, []InstallPlan{plan})
+			if tc.name == "own" || tc.name == "root" {
+				if err != nil || bytes.Equal(readFile(t, target), before) {
+					t.Fatalf("%s parent link: err = %v, written %v", tc.name, err, !bytes.Equal(readFile(t, target), before))
+				}
+				return
+			}
+			if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "Guard does not write through it") {
+				t.Fatalf("%s parent link: err = %v, want a symbolic-link refusal", tc.name, err)
+			}
+			if !bytes.Equal(readFile(t, target), before) {
+				t.Error("a refused apply changed the file behind the parent link")
+			}
+			f.noState(t)
+		})
+	}
+}
+
+// TestSystemScopeUnsafeRootParent: SEC-33 hardening. At system scope the parent of the managed root must be safe
+// as well: when group or others may write it, the root could be renamed and replaced between runs.
+func TestSystemScopeUnsafeRootParent(t *testing.T) {
+	s := newSysFixture(t)
+	plan := s.systemPlan(t)
+	parent := filepath.Dir(plan.Files[0].Root)
+	mustMkdir(t, plan.Files[0].Root)
+	if err := os.Chmod(parent, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	sys, opt := s.options(t, 0, nil)
+	_, err := System(context.Background(), sys, opt, []InstallPlan{plan})
+	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), parent) {
+		t.Fatalf("System error = %v, want a refusal naming %s", err, parent)
+	}
+	if got := entries(t, plan.Files[0].Root); len(got) != 0 {
+		t.Errorf("a refused apply wrote %v", got)
+	}
+}
+
 // TestSystemScopeUnsafeDirectory: acceptance 2 (SEC-33, §11.1 step 7.1). At system scope a directory between the
 // managed root and the file that is writable by group or others, or not owned by root, refuses the apply and writes
 // nothing. The world-writable row uses the real owner and mode: run as root in a container it is the acceptance
