@@ -17,11 +17,16 @@ import (
 )
 
 // FuzzBitbucketText: any script text of a custom-pipeline step, read as a
-// block scalar, is walked without a panic and with the same output twice.
+// block scalar, is walked by the text and the fetch detector without a
+// panic, with the same output twice and with no more hits, and no longer
+// evidence, than the script has bytes.
 func FuzzBitbucketText(f *testing.F) {
 	for _, s := range []string{
 		`claude -p "$X"`, "python3 <<EOF\n$X\nEOF\n", "cat <<< x <<'A'\nA\n", `eval "$(git log -1)"`,
 		`a | claude -p 'x' < f > g`, `$($($(`, `X=$(curl /pullrequests) && bash -c "$X"`, "\\'\"$(')",
+		"(cd a && git fetch origin $X) > f\nclaude -p x", "((((git fetch $X", "a) git checkout $X ;; b) popd",
+		`sh -c 'eval "git fetch $X"; claude -p x'`, "f() { git fetch $1; }\nf $X | read -r Y <f", "timeout env sudo -u",
+		"pushd a; for y in $X; do git clone $y; done",
 	} {
 		f.Add(s)
 	}
@@ -38,10 +43,22 @@ func FuzzBitbucketText(f *testing.F) {
 		if in == nil {
 			return
 		}
-		a, errA := rules.BitbucketUntrustedText{}.Detect(t.Context(), *in)
-		c, errC := rules.BitbucketUntrustedText{}.Detect(t.Context(), *in)
-		if (errA == nil) != (errC == nil) || len(a.Hits) != len(c.Hits) || !slices.Equal(a.Unassessed, c.Unassessed) {
-			t.Fatalf("two runs differ: %v %v", errA, errC)
+		for _, d := range []rules.Detector{rules.BitbucketUntrustedText{}, rules.BitbucketUntrustedFetch{}} {
+			a, errA := d.Detect(t.Context(), *in)
+			c, errC := d.Detect(t.Context(), *in)
+			if (errA == nil) != (errC == nil) || len(a.Hits) != len(c.Hits) || !slices.Equal(a.Unassessed, c.Unassessed) {
+				t.Fatalf("%s: two runs differ: %v %v", d.Name(), errA, errC)
+			}
+			if len(a.Hits) > len(script) {
+				t.Fatalf("%s: %d hits from %d bytes", d.Name(), len(a.Hits), len(script))
+			}
+			for _, h := range a.Hits {
+				for _, k := range []string{"line", "fetch_command", "ref_expression"} {
+					if v, _ := h.Evidence[k].Str(); len(v) > len(script) {
+						t.Fatalf("%s: %s is longer than the script", d.Name(), k)
+					}
+				}
+			}
 		}
 	})
 }
