@@ -180,6 +180,8 @@ func TestLockPackages(t *testing.T) {
 	got, err := deps.LockPackages(read(t, "drift/pnpm-lock.yaml"))
 	want := []deps.Module{
 		{Path: "@types/react", Version: "19.3.0"},
+		{Path: "@typescript/typescript6", Version: "6.0.2"},
+		{Path: "node", Version: "runtime:24.22.3"},
 		{Path: "pnpm", Version: "12.21.0"},
 		{Path: "react", Version: "19.3.1"},
 		{Path: "scheduler", Version: "0.28.0"},
@@ -437,10 +439,17 @@ func TestMainLicences(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	empty := filepath.Join(t.TempDir(), "empty.csv")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	for _, tc := range []struct {
 		args []string
 		want int
 	}{
+		{[]string{"-go", empty}, kit.ExitCannotRun},
+		{[]string{"-go", clean, "-go", empty}, kit.ExitCannotRun},
 		{[]string{"-go", clean, "-go", "testdata/licences/go-report.csv"}, kit.ExitViolation},
 		{[]string{"-go", clean}, kit.ExitClean},
 		{[]string{"-go", "testdata/licences/no-such.csv"}, kit.ExitCannotRun},
@@ -589,6 +598,62 @@ func TestDriftPnpm(t *testing.T) {
 	}
 }
 
+// A lock file whose specifiers match the manifest still drifts when what it
+// resolves does not hold together: another version than the exact one asked
+// for, an entry that is missing, or an importer that no manifest is compared
+// with. A version range is not evaluated; its resolution must be present.
+func TestDriftPnpmResolution(t *testing.T) {
+	t.Parallel()
+
+	manifest, lock := string(read(t, "drift/package.json")), string(read(t, "drift/pnpm-lock.yaml"))
+
+	const (
+		react    = "        specifier: 19.3.1\n        version: 19.3.1\n"
+		alias    = "        version: '@typescript/typescript6@6.0.2'\n"
+		snapshot = "  scheduler@0.28.0: {}\n"
+		pack     = "  scheduler@0.28.0:\n    resolution: {integrity: sha512-DDDD}\n"
+	)
+
+	for _, tc := range []struct {
+		name, old, replacement string
+		want                   []string
+	}{
+		{"complete", "", "", nil},
+		{"peers of a resolved version", react, strings.Replace(react, "version: 19.3.1", "version: 19.3.1(x@1.0.0)", 1), []string{`the snapshot "react@19.3.1(x@1.0.0)" is missing`}},
+		{"another version", react, strings.Replace(react, "version: 19.3.1", "version: 19.3.0", 1), []string{
+			`dependencies "react": the manifest asks for "19.3.1", the lock file resolves "19.3.0"`,
+			`the snapshot "react@19.3.0" is missing`,
+		}},
+		{"another alias target", alias, "        version: typescript@6.0.2\n", []string{
+			`devDependencies "typescript": the manifest asks for "npm:@typescript/typescript6@6.0.2", the lock file resolves "typescript@6.0.2"`,
+			`the snapshot "typescript@6.0.2" is missing`,
+		}},
+		{"no version", react, "        specifier: 19.3.1\n", []string{
+			`dependencies "react": the manifest asks for "19.3.1", the lock file resolves ""`,
+			`the snapshot "react@" is missing`,
+		}},
+		{"no snapshot of a transitive package", snapshot, "", []string{`the snapshot "scheduler@0.28.0" is missing`}},
+		{"no package entry", pack, "", []string{`the package "scheduler@0.28.0" is missing`}},
+		{"another importer", "\npackages:\n\n  react", "\n  \"x::error::y\":\n    dependencies: {}\n\npackages:\n\n  react", []string{`the importer "x::error::y" is not compared with a manifest`}},
+	} {
+		if !strings.Contains(lock, tc.old) {
+			t.Fatalf("%s: the fixture has no %q", tc.name, tc.old)
+		}
+
+		problems, err := deps.DriftPnpm([]byte(manifest), []byte(strings.Replace(lock, tc.old, tc.replacement, 1)))
+		if err != nil || !slices.Equal(problems, tc.want) {
+			t.Errorf("%s: problems %q, err %v; want %q", tc.name, problems, err, tc.want)
+		}
+	}
+
+	ranged := strings.Replace(manifest, `"react": "19.3.1"`, `"react": "^19.0.0"`, 1)
+	resolved := strings.Replace(lock, react, strings.Replace(react, "specifier: 19.3.1", "specifier: ^19.0.0", 1), 1)
+
+	if problems, err := deps.DriftPnpm([]byte(ranged), []byte(resolved)); err != nil || len(problems) != 0 {
+		t.Errorf("version range: problems %q, err %v; want none", problems, err)
+	}
+}
+
 func TestDriftGo(t *testing.T) {
 	t.Parallel()
 
@@ -651,6 +716,11 @@ func TestInstallScripts(t *testing.T) {
 		`{"scripts": {"install": "x"}}`:                 "install",
 		`{"scripts": {"postinstall": "x"}}`:             "postinstall",
 		`{"scripts": {"preinstall": "x"}}`:              "preinstall",
+		`{"scripts": {"prepublish": "x"}}`:              "prepublish",
+		`{"scripts": {"preprepare": "x"}}`:              "preprepare",
+		`{"scripts": {"prepare": "x"}}`:                 "prepare",
+		`{"scripts": {"postprepare": "x"}}`:             "postprepare",
+		`{"scripts": {"pnpm:devPreinstall": "x"}}`:      "pnpm:devPreinstall",
 		`{"pnpm": {"onlyBuiltDependencies": []}}`:       "pnpm.onlyBuiltDependencies",
 		`{"pnpm": {"onlyBuiltDependenciesFile": "x"}}`:  "pnpm.onlyBuiltDependenciesFile",
 		`{"pnpm": {"allowBuilds": {}}}`:                 "pnpm.allowBuilds",

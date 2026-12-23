@@ -22,7 +22,10 @@ import (
 // maxFile bounds every file that the check reads.
 const maxFile = 16 << 20
 
-var errTooLarge = errors.New("file larger than 16 MiB")
+var (
+	errTooLarge    = errors.New("file larger than 16 MiB")
+	errEmptyReport = errors.New("the go-licenses report lists no module")
+)
 
 // Env holds the clock and the proxy lookup of the cooling-off command.
 type Env struct {
@@ -271,6 +274,11 @@ func licencesGate(_ context.Context, args []string, out, errOut *kit.Printer, _ 
 		var list []Component
 		if err == nil {
 			list, err = ParseGoReport(content)
+		}
+
+		// Every module has third-party dependencies: no row means that go-licenses did not see them.
+		if err == nil && len(list) == 0 {
+			err = fmt.Errorf("%s: %w", report, errEmptyReport)
 		}
 
 		if err != nil {

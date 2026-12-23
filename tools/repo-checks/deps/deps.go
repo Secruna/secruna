@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -27,6 +28,9 @@ const FixLabel = "vulnerability-fix"
 const CoolingOffPeriod = 7 * 24 * time.Hour
 
 var errNoRootImporter = errors.New("pnpm-lock.yaml has no importer \".\"")
+
+// exactVersion matches one semantic version, not a range.
+var exactVersion = regexp.MustCompile(`^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
 
 // Module is one requirement of a go.mod file.
 type Module struct{ Path, Version string }
@@ -505,7 +509,8 @@ func lockSections() []string {
 
 // DriftPnpm compares the specifiers of package.json with those recorded for
 // the root importer of the last document of pnpm-lock.yaml. The runtime of
-// devEngines that pnpm downloads is recorded as a dev dependency.
+// devEngines that pnpm downloads is recorded as a dev dependency. When the
+// specifiers match, it checks what the lock file resolves (resolutionDrift).
 func DriftPnpm(manifest, lock []byte) ([]string, error) {
 	var pkg struct {
 		Dependencies         map[string]string `json:"dependencies"`
@@ -573,16 +578,79 @@ func DriftPnpm(manifest, lock []byte) ([]string, error) {
 		texts = append(texts, p.text)
 	}
 
+	if len(texts) == 0 {
+		texts = resolutionDrift(parsed)
+	}
+
 	return texts, nil
+}
+
+// resolutionDrift returns, sorted, where a lock file does not hold together:
+// an exact specifier that resolves to another version, a resolved version
+// without a snapshot, a snapshot without a package entry, and an importer
+// other than the root, which no manifest is compared with. A version range is
+// not evaluated.
+func resolutionDrift(lock lockFile) []string {
+	var problems []string
+
+	for _, name := range lock.others {
+		problems = append(problems, fmt.Sprintf("the importer %q is not compared with a manifest", name))
+	}
+
+	needed := make(map[string]bool)
+
+	for section, entries := range lock.importer {
+		for name, entry := range entries {
+			needed[snapshotID(name, entry.version)] = true
+
+			resolved, _, _ := strings.Cut(entry.version, "(")
+			if exactSpecifier(entry.specifier) && strings.TrimPrefix(entry.specifier, "npm:") != resolved {
+				problems = append(problems, fmt.Sprintf("%s %q: the manifest asks for %q, the lock file resolves %q", section, name, entry.specifier, entry.version))
+			}
+		}
+	}
+
+	for id, dependencies := range lock.snapshots {
+		for _, dependency := range dependencies {
+			needed[dependency] = true
+		}
+
+		if plain, _, _ := strings.Cut(id, "("); !lock.packages[plain] {
+			problems = append(problems, fmt.Sprintf("the package %q is missing", plain))
+		}
+	}
+
+	for id := range needed {
+		if _, ok := lock.snapshots[id]; !ok {
+			problems = append(problems, fmt.Sprintf("the snapshot %q is missing", id))
+		}
+	}
+
+	sort.Strings(problems)
+
+	return slices.Compact(problems)
+}
+
+// exactSpecifier tells whether a specifier names one version: "1.2.3",
+// "runtime:1.2.3" or "npm:<package>@1.2.3".
+func exactSpecifier(specifier string) bool {
+	version := strings.TrimPrefix(specifier, "runtime:")
+	if alias, ok := strings.CutPrefix(specifier, "npm:"); ok {
+		version = alias[strings.LastIndex(alias, "@")+1:]
+	}
+
+	return exactVersion.MatchString(version)
 }
 
 type lockEntry struct{ specifier, version string }
 
 // lockFile is what the checks read from a pnpm lock file: section ->
-// package -> entry of the importer ".", and snapshot -> the snapshots of its
-// dependencies.
+// package -> entry of the importer ".", the names of the other importers, the
+// keys of "packages", and snapshot -> the snapshots of its dependencies.
 type lockFile struct {
 	importer  map[string]map[string]lockEntry
+	others    []string
+	packages  map[string]bool
 	snapshots map[string][]string
 }
 
@@ -595,7 +663,7 @@ func parseLock(lock []byte) (lockFile, error) {
 		text = text[i+len("\n---\n"):]
 	}
 
-	parsed := lockFile{importer: make(map[string]map[string]lockEntry), snapshots: make(map[string][]string)}
+	parsed := lockFile{importer: make(map[string]map[string]lockEntry), packages: make(map[string]bool), snapshots: make(map[string][]string)}
 	found := false
 
 	var top, second, section, name string
@@ -622,7 +690,12 @@ func parseLock(lock []byte) (lockFile, error) {
 			second, section = key, ""
 			found = found || top == "importers" && key == "."
 
-			if top == "snapshots" {
+			switch {
+			case top == "importers" && key != ".":
+				parsed.others = append(parsed.others, key)
+			case top == "packages":
+				parsed.packages[key] = true
+			case top == "snapshots":
 				parsed.snapshots[key] = nil
 			}
 		case indent == 4:
@@ -655,6 +728,12 @@ func parseLock(lock []byte) (lockFile, error) {
 	return parsed, nil
 }
 
+// installHooks are the scripts that npm or pnpm runs on an install; the
+// prepare group also runs when the package is installed from git.
+func installHooks() []string {
+	return []string{"install", "postinstall", "preinstall", "prepublish", "preprepare", "prepare", "postprepare", "pnpm:devPreinstall"}
+}
+
 // InstallScripts returns, sorted, the install lifecycle scripts that a
 // package.json declares, and the pnpm build allow-lists in it ("pnpm.<key>").
 // The repository's own packages must have none.
@@ -670,7 +749,7 @@ func InstallScripts(manifest []byte) ([]string, error) {
 
 	var found []string
 
-	for _, name := range []string{"install", "postinstall", "preinstall"} {
+	for _, name := range installHooks() {
 		if _, ok := pkg.Scripts[name]; ok {
 			found = append(found, name)
 		}
