@@ -77,8 +77,8 @@ type Effective struct {
 	// Source is the parsed segment this was unwrapped from.
 	Source Segment
 
-	body  string         // the text whose parse gave Inner
-	tree  *syntax.File   // its syntax tree
+	body  string         // the text of the shell body or eval words
+	tree  *syntax.File   // its syntax tree; nil when the body is not literal
 	words []*syntax.Word // original command words, before wrappers and quote removal
 }
 
@@ -285,8 +285,9 @@ func (u *unwrapper) segment(seg Segment, words []*syntax.Word) (Effective, error
 			// watch runs its words through sh -c unless -x is given.
 			e.Program, e.Args, e.Form = prog, args, FormShellCommand
 			e.Wrappers = e.Wrappers[:len(e.Wrappers)-1]
+			e.body = strings.Join(rest, " ")
 			if e.literalArgs(rest, 0, len(rest)) {
-				if err := u.nested(&e, strings.Join(rest, " "), e.word(rest, 0)); err != nil {
+				if err := u.nested(&e, e.body, e.word(rest, 0)); err != nil {
 					return Effective{}, err
 				}
 			}
@@ -419,10 +420,11 @@ func (u *unwrapper) effective(e *Effective) error {
 	case e.Program == "eval":
 		e.Form = FormEval
 		e.Tags = append(e.Tags, TagIndirection)
+		e.body = strings.Join(e.Args, " ")
 		if len(e.Args) == 0 || !e.literalArgs(e.Args, 0, len(e.Args)) {
 			return nil
 		}
-		return u.nested(e, strings.Join(e.Args, " "), e.word(e.Args, 0))
+		return u.nested(e, e.body, e.word(e.Args, 0))
 	case e.Program == "source" || e.Program == ".":
 		e.Form = FormSource
 		e.Tags = append(e.Tags, TagIndirection)
@@ -463,9 +465,9 @@ options:
 	rest := args[min(i, len(args)):]
 	switch {
 	case cmd && len(rest) > 0:
-		e.Form = FormShellCommand
+		e.Form, e.body = FormShellCommand, rest[0]
 		if e.literalArgs(args, i, i+1) {
-			return u.nested(e, rest[0], e.word(args, i))
+			return u.nested(e, e.body, e.word(args, i))
 		}
 	case stdin || len(rest) == 0:
 		e.Form = FormShellStdin

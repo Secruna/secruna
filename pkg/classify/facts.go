@@ -152,6 +152,7 @@ func (b *factsBuilder) level(command string, effs []Effective) error {
 		segs[i].Facts = slices.Compact(facts)
 	}
 	for i, e := range effs {
+		segs[i].InlineCode = e.body // also of a body that is not literal, which has no Inner
 		if e.Inline != nil {
 			segs[i].InlineCode = e.Inline.Code
 		}
@@ -163,7 +164,6 @@ func (b *factsBuilder) level(command string, effs []Effective) error {
 		if !ok {
 			return errBody
 		}
-		b.out[len(b.out)-1].InlineCode = body
 		if err := b.level(body, e.Inner); err != nil {
 			return err
 		}
