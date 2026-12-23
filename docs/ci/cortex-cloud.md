@@ -24,7 +24,9 @@ Provide POSIX shell and curl 7.87.0 or later; the upload command uses HTTPS with
 
 Run the upload only in a trusted pipeline with a trusted HTTPS API URL; withhold credentials from untrusted pull requests and disable shell tracing. <!-- claim: CLM-appsec-trust -->
 
-Set `API_URL`, `REPOSITORY_ID` and `BRANCH` as trusted CI variables; bind `CORTEX_TOKEN_ID` and `CORTEX_TOKEN` from GitHub Actions secrets, masked and protected GitLab CI variables or Jenkins Secret Text credentials `cortex-token-id` and `cortex-token`. <!-- claim: CLM-appsec-cortex-cloud-credentials -->
+Set `API_URL` and `REPOSITORY_ID` as trusted CI variables; bind `CORTEX_TOKEN_ID` and `CORTEX_TOKEN` from GitHub Actions secrets, masked and protected GitLab CI variables or Jenkins Secret Text credentials `cortex-token-id` and `cortex-token`. <!-- claim: CLM-appsec-cortex-cloud-credentials -->
+
+The Cortex snippets use the pull-request source branch when available and otherwise the CI branch name; use the standard branch or pull-request checkout in GitHub Actions, GitLab CI or Jenkins Multibranch Pipeline, and do not use these fragments for tag or custom-ref scans. <!-- claim: CLM-appsec-cortex-cloud-branch -->
 
 ## GitHub Actions
 
@@ -35,16 +37,18 @@ steps:
     env:
       API_URL: ${{ vars.API_URL }}
       REPOSITORY_ID: ${{ vars.REPOSITORY_ID }}
-      BRANCH: ${{ vars.BRANCH }}
+      BRANCH: ${{ github.head_ref || github.ref_name }}
       CORTEX_TOKEN_ID: ${{ secrets.CORTEX_TOKEN_ID }}
       CORTEX_TOKEN: ${{ secrets.CORTEX_TOKEN }}
     run: |
+      set +x
       set -eu
-      status=$(curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 \
-        --request POST --output /dev/null --write-out '%{http_code}' \
-        --header "x-crtx-auth-id: $CORTEX_TOKEN_ID" --header "Authorization: $CORTEX_TOKEN" \
-        --header 'Content-Type: application/json' --data-binary @secruna-reports/scan.sarif \
-        --url-query "repository_id=$REPOSITORY_ID" --url-query "branch=$BRANCH" --url "$API_URL")
+      : "${BRANCH:?Missing branch}"
+      status=$(curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 --request POST --output /dev/null --write-out '%{http_code}' --header @- --header 'Content-Type: application/json' --data-binary @secruna-reports/scan.sarif --url-query "repository_id=$REPOSITORY_ID" --url-query "branch=$BRANCH" --url "$API_URL" <<EOF
+      x-crtx-auth-id: $CORTEX_TOKEN_ID
+      Authorization: $CORTEX_TOKEN
+      EOF
+      )
       case "$status" in 2??) ;; *) exit 1 ;; esac
 ```
 
@@ -53,12 +57,15 @@ steps:
 ```yaml
 script:
   - |
+    set +x
     set -eu
-    status=$(curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 \
-      --request POST --output /dev/null --write-out '%{http_code}' \
-      --header "x-crtx-auth-id: $CORTEX_TOKEN_ID" --header "Authorization: $CORTEX_TOKEN" \
-      --header 'Content-Type: application/json' --data-binary @secruna-reports/scan.sarif \
-      --url-query "repository_id=$REPOSITORY_ID" --url-query "branch=$BRANCH" --url "$API_URL")
+    BRANCH=${CI_MERGE_REQUEST_SOURCE_BRANCH_NAME:-${CI_COMMIT_BRANCH:-}}
+    : "${BRANCH:?Missing branch}"
+    status=$(curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 --request POST --output /dev/null --write-out '%{http_code}' --header @- --header 'Content-Type: application/json' --data-binary @secruna-reports/scan.sarif --url-query "repository_id=$REPOSITORY_ID" --url-query "branch=$BRANCH" --url "$API_URL" <<EOF
+    x-crtx-auth-id: $CORTEX_TOKEN_ID
+    Authorization: $CORTEX_TOKEN
+    EOF
+    )
     case "$status" in 2??) ;; *) exit 1 ;; esac
 ```
 
@@ -71,11 +78,13 @@ stage('Upload SARIF') {
       sh '''
 set +x
 set -eu
-status=$(curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 \
-  --request POST --output /dev/null --write-out '%{http_code}' \
-  --header "x-crtx-auth-id: $CORTEX_TOKEN_ID" --header "Authorization: $CORTEX_TOKEN" \
-  --header 'Content-Type: application/json' --data-binary @secruna-reports/scan.sarif \
-  --url-query "repository_id=$REPOSITORY_ID" --url-query "branch=$BRANCH" --url "$API_URL")
+BRANCH=${CHANGE_BRANCH:-${BRANCH_NAME:-}}
+: "${BRANCH:?Missing branch}"
+status=$(curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 --request POST --output /dev/null --write-out '%{http_code}' --header @- --header 'Content-Type: application/json' --data-binary @secruna-reports/scan.sarif --url-query "repository_id=$REPOSITORY_ID" --url-query "branch=$BRANCH" --url "$API_URL" <<EOF
+x-crtx-auth-id: $CORTEX_TOKEN_ID
+Authorization: $CORTEX_TOKEN
+EOF
+)
 case "$status" in 2??) ;; *) exit 1 ;; esac
 '''
     }

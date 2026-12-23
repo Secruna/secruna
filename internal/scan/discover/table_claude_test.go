@@ -225,8 +225,21 @@ func TestClaudeRepoRows(t *testing.T) {
 		t.Fatalf("NewWalker: %v", err)
 	}
 	root := filepath.Join(claudeFixtures, "repo")
+	// The repository rows are the same on every OS (TestRepoRowsSameOnEveryOS);
+	// the walk runs once per OS of the injected file system.
+	for _, goos := range []string{"darwin", "linux", "windows"} {
+		res, err := w.walk(context.Background(), fixtureFS{root: root, goos: goos}, Unit{ID: "local/repo", Root: root})
+		if err != nil {
+			t.Fatalf("%s walk: %v", goos, err)
+		}
+		eq(t, goos+" files", summarise(res.Files), repoWant())
+	}
+}
+
+// repoWant is what the project and local rows find in the repo fixture.
+func repoWant() []found {
 	p := func(path, format string) found { return found{path, FindingProject, format} }
-	want := []found{
+	return []found{
 		p(".claude/agents/reviewer.md", "markdown"),
 		p(".claude/commands/a/b/c/d/deep.md", "markdown"),
 		p(".claude/commands/build.md", "markdown"),
@@ -239,15 +252,89 @@ func TestClaudeRepoRows(t *testing.T) {
 		p("a/b/c/CLAUDE.md", "markdown"),
 		p("docs/CLAUDE.md", "markdown"),
 	}
-	// The repository rows are the same on every OS (TestRepoRowsSameOnEveryOS);
-	// the walk runs once per OS of the injected file system.
-	for _, goos := range []string{"darwin", "linux", "windows"} {
-		res, err := w.walk(context.Background(), fixtureFS{root: root, goos: goos}, Unit{ID: "local/repo", Root: root})
-		if err != nil {
-			t.Fatalf("%s walk: %v", goos, err)
-		}
-		eq(t, goos+" files", summarise(res.Files), want)
+}
+
+// realLayout copies the fixture directory src into a temporary directory under
+// the real Claude Code names and returns that directory.
+func realLayout(t *testing.T, src string) string {
+	t.Helper()
+	dst := t.TempDir()
+	out, err := os.OpenRoot(dst)
+	if err != nil {
+		t.Fatalf("open temporary directory: %v", err)
 	}
+	defer func() { _ = out.Close() }()
+	in := os.DirFS(src)
+	err = fs.WalkDir(in, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || p == "." {
+			return err
+		}
+		segs := strings.Split(p, "/")
+		for i, s := range segs {
+			segs[i] = fromDisk(s)
+		}
+		to := filepath.Join(segs...)
+		if d.IsDir() {
+			return out.Mkdir(to, 0o700)
+		}
+		data, err := fs.ReadFile(in, p)
+		if err != nil {
+			return err
+		}
+		return out.WriteFile(to, data, 0o600)
+	})
+	if err != nil {
+		t.Fatalf("copy fixture: %v", err)
+	}
+	return dst
+}
+
+// The fixtures in their real layout, on the real file system of the runner:
+// the exported walks find the same files as through the injected file system.
+// The managed rows are absolute paths of the runner and are left out.
+func TestClaudeFixturesInRealLayout(t *testing.T) {
+	t.Parallel()
+	home := realLayout(t, filepath.Join(claudeFixtures, "linux", "home", "bob"))
+	r, err := paths.New(paths.Env{
+		OS: runtime.GOOS, Home: home,
+		LookupEnv: func(string) (string, bool) { return "", false },
+		Exists: func(p string) bool {
+			fi, err := os.Stat(p)
+			return err == nil && fi.IsDir()
+		},
+	})
+	if err != nil {
+		t.Fatalf("paths.New: %v", err)
+	}
+	var rows []Row
+	for _, row := range rowsOf("claude-code") {
+		if row.Base != BaseSystem {
+			rows = append(rows, row)
+		}
+	}
+	user, err := WalkUser(context.Background(), r, runtime.GOOS, rows)
+	if err != nil {
+		t.Fatalf("WalkUser: %v", err)
+	}
+	var want []found
+	for _, f := range userWant("~/.claude", "~/.claude.json", "") {
+		if f.Scope == FindingUser {
+			want = append(want, f)
+		}
+	}
+	eq(t, "user files", summarise(user.Files), want)
+	eq(t, "user complete", user.Complete, true)
+
+	w, err := NewWalker(WalkConfig{Patterns: RepoPatterns(Table())})
+	if err != nil {
+		t.Fatalf("NewWalker: %v", err)
+	}
+	repo, err := w.Walk(context.Background(), Unit{ID: "local/repo", Root: realLayout(t, filepath.Join(claudeFixtures, "repo"))})
+	if err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+	eq(t, "repo files", summarise(repo.Files), repoWant())
+	eq(t, "repo complete", repo.Complete, true)
 }
 
 // Criterion 2: with CLAUDE_CONFIG_DIR set, settings and the other $CLAUDE

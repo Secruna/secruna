@@ -5,6 +5,7 @@ package rules_test
 
 import (
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"reflect"
@@ -81,8 +82,41 @@ func testRunnerFixtureOrder(t *testing.T) {
 			t.Fatal("fixture corpus output changed with unit order")
 		}
 	}
+	// Run sorts its units, so an input order alone does not change the order
+	// of work. One Run per unit does: each unit is finished before the next.
+	for _, order := range [][]rules.RunUnit{units, reversed, homesFirst} {
+		if !reflect.DeepEqual(first, runOneByOne(t, order)) {
+			t.Fatal("fixture corpus output changed with processing order")
+		}
+	}
 	t.Logf("fixture corpus: %d units, %d built-in rules, %d raw hits, %d not_assessed records",
 		len(units), len(plans), len(first.Hits), len(first.NotAssessed))
+}
+
+// runOneByOne processes the units strictly in the given order and merges the
+// outputs in unit-id order, as one Run does. Its runner is new, so state that
+// a runner carried from one unit to the next would depend on this order.
+func runOneByOne(t *testing.T, units []rules.RunUnit) rules.Output {
+	t.Helper()
+	r, err := rules.NewRunner(nil, rules.BuiltinRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]rules.Output{}
+	for _, u := range units {
+		out, err := r.Run(t.Context(), []rules.RunUnit{u})
+		if err != nil {
+			t.Fatal(err)
+		}
+		byID[u.ID] = out
+	}
+	var merged rules.Output
+	for _, id := range slices.Sorted(maps.Keys(byID)) {
+		merged.Hits = append(merged.Hits, byID[id].Hits...)
+		merged.Diagnostics = append(merged.Diagnostics, byID[id].Diagnostics...)
+		merged.NotAssessed = append(merged.NotAssessed, byID[id].NotAssessed...)
+	}
+	return merged
 }
 
 // fixtureCorpus reads the committed end-to-end corpus through discovery
