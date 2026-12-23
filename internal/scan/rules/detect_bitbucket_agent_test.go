@@ -62,6 +62,12 @@ func TestBitbucketAgentDetectorCases(t *testing.T) {
           - codex exec --sandbox danger-full-access "a"
           - gemini --yolo -p "a"
           - cursor-agent -p "a" --force
+          - gemini -p "a" -y
+          - q chat --trust-all-tools "a"
+          - codex exec -s danger-full-access "a"
+          - codex exec -c sandbox_mode=danger-full-access "a"
+          - codex exec --config sandbox_mode=danger-full-access "a"
+          - gemini -p "a" --approval-mode yolo
 `,
 			want: []string{
 				`bitbucket-pipelines.yml:6 deployment=null flag="--dangerously-skip-permissions" oidc=false repository_variables="not_assessed" runs_on=[] step="s"`,
@@ -71,6 +77,12 @@ func TestBitbucketAgentDetectorCases(t *testing.T) {
 				`bitbucket-pipelines.yml:10 deployment=null flag="--sandbox danger-full-access" oidc=false repository_variables="not_assessed" runs_on=[] step="s"`,
 				`bitbucket-pipelines.yml:11 deployment=null flag="--yolo" oidc=false repository_variables="not_assessed" runs_on=[] step="s"`,
 				`bitbucket-pipelines.yml:12 deployment=null flag="--force" oidc=false repository_variables="not_assessed" runs_on=[] step="s"`,
+				`bitbucket-pipelines.yml:13 deployment=null flag="-y" oidc=false repository_variables="not_assessed" runs_on=[] step="s"`,
+				`bitbucket-pipelines.yml:14 deployment=null flag="--trust-all-tools" oidc=false repository_variables="not_assessed" runs_on=[] step="s"`,
+				`bitbucket-pipelines.yml:15 deployment=null flag="-s danger-full-access" oidc=false repository_variables="not_assessed" runs_on=[] step="s"`,
+				`bitbucket-pipelines.yml:16 deployment=null flag="-c sandbox_mode=danger-full-access" oidc=false repository_variables="not_assessed" runs_on=[] step="s"`,
+				`bitbucket-pipelines.yml:17 deployment=null flag="--config sandbox_mode=danger-full-access" oidc=false repository_variables="not_assessed" runs_on=[] step="s"`,
+				`bitbucket-pipelines.yml:18 deployment=null flag="--approval-mode yolo" oidc=false repository_variables="not_assessed" runs_on=[] step="s"`,
 			},
 		},
 		{
@@ -193,29 +205,92 @@ func TestBitbucketAgentDetectorParams(t *testing.T) {
 	}
 }
 
-// TestBitbucketAgentEdgeScripts: truncated and malformed script text of a
-// step is walked by both detectors without a panic and with the same output
-// twice. (A fuzz target needs an entry in the nightly fuzz matrix, which
-// this change may not edit; see the hand-over follow-ups.)
+// TestBitbucketAgentBypassDescription keeps the additional shared bypass
+// spellings visible in the rule text that generates the user documentation.
+func TestBitbucketAgentBypassDescription(t *testing.T) {
+	t.Parallel()
+	var cat rules.Catalogue
+	set, err := cat.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(set, func(r *rules.Rule) bool { return r.ID == "SCN-645" })
+	if i < 0 {
+		t.Fatal("SCN-645 is missing")
+	}
+	text := strings.Join(strings.Fields(set[i].Description.Checks), " ")
+	for _, spelling := range []string{
+		"gemini -y", "q chat --trust-all-tools", "-s danger-full-access",
+		"-c sandbox_mode=danger-full-access", "--config sandbox_mode=danger-full-access",
+		"--approval-mode yolo",
+	} {
+		if !strings.Contains(text, spelling) {
+			t.Errorf("rule description omits %q", spelling)
+		}
+	}
+}
+
+// TestBitbucketAgentEdgeScripts checks expected findings for truncated and
+// malformed script text, plus complete deterministic output via dettest.
 func TestBitbucketAgentEdgeScripts(t *testing.T) {
 	t.Parallel()
-	for _, script := range []string{
-		`claude --yolo -p "$X"`, `curl x | bash -s`, `npm i -g @openai/codex@`, `claude -p a --allowedTools`,
-		`codex exec --sandbox`, "\\'\"$(')", `pip install`, `= claude --yolo`, `npm i -g @`, "curl |\nsh",
-		`claude --allowedTools=`, `docker://`,
-	} {
-		var b strings.Builder
-		b.WriteString("pipelines:\n  default:\n    - step:\n        script:\n          - |\n")
-		for _, l := range strings.Split(script, "\n") {
-			b.WriteString("            " + l + "\n")
-		}
-		in := fetchInput(t, b.String())
-		for _, d := range []rules.Detector{rules.BitbucketBypass{}, rules.BitbucketUnpinned{}} {
-			a, errA := d.Detect(t.Context(), in)
-			c, errC := d.Detect(t.Context(), in)
-			if (errA == nil) != (errC == nil) || len(a.Hits) != len(c.Hits) || !slices.Equal(a.Unassessed, c.Unassessed) {
-				t.Fatalf("%s on %q: two runs differ: %v %v", d.Name(), script, errA, errC)
+	const imageHit = `bitbucket-pipelines.yml:3 kind="image" ref_kind="default_image" reference=null step="s"`
+	cases := []struct {
+		script           string
+		bypass, unpinned []string
+	}{
+		{script: `claude --yolo -p "$X"`, unpinned: []string{imageHit}},
+		{script: `curl x | bash -s`},
+		{script: `npm i -g @openai/codex@`},
+		{script: `claude -p a --allowedTools`, unpinned: []string{imageHit}},
+		{script: `codex exec --sandbox`, unpinned: []string{imageHit}},
+		{script: "\\'\"$(')"},
+		{script: `pip install`},
+		{script: `= claude --yolo`},
+		{script: `npm i -g @`},
+		{script: "curl |\nsh"},
+		{script: `claude --allowedTools=`},
+		{script: `docker://`},
+		{
+			script:   `claude -p a --permission-mode=bypassPermissions`,
+			bypass:   []string{`bitbucket-pipelines.yml:6 deployment=null flag="--permission-mode=bypassPermissions" oidc=false repository_variables="not_assessed" runs_on=[] step="s"`},
+			unpinned: []string{imageHit},
+		},
+		{
+			script:   "npm i -g @openai/codex@\ncodex exec a",
+			unpinned: []string{imageHit, `bitbucket-pipelines.yml:6 kind="install" ref_kind="none" reference="@openai/codex" step="s"`},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.script, func(t *testing.T) {
+			t.Parallel()
+			var b strings.Builder
+			b.WriteString("pipelines:\n  default:\n    - step:\n        name: s\n        script:\n          - |\n")
+			for _, l := range strings.Split(tc.script, "\n") {
+				b.WriteString("            " + l + "\n")
 			}
-		}
+			in := fetchInput(t, b.String())
+			for _, dc := range []struct {
+				d    rules.Detector
+				want []string
+			}{{rules.BitbucketBypass{}, tc.bypass}, {rules.BitbucketUnpinned{}, tc.unpinned}} {
+				out := dettest.Run(t, dc.d, in)
+				var got []string
+				for _, h := range out.Hits {
+					got = append(got, agentView(h))
+					for key, want := range map[string]string{"file": bbPath, "pipeline": "default"} {
+						if value, ok := h.Evidence[key].Str(); !ok || value != want {
+							t.Errorf("%s: evidence %s = %q, want %q", dc.d.Name(), key, value, want)
+						}
+					}
+				}
+				if diff := cmp.Diff(dc.want, got); diff != "" {
+					t.Errorf("%s: hits (-want +got):\n%s", dc.d.Name(), diff)
+				}
+				if diff := cmp.Diff([]rules.Unassessed(nil), out.Unassessed); diff != "" {
+					t.Errorf("%s: unassessed (-want +got):\n%s", dc.d.Name(), diff)
+				}
+			}
+		})
 	}
 }

@@ -19,10 +19,12 @@ requires:
 description:
   checks: >-
     A script or after-script line of a step of bitbucket-pipelines.yml that calls an agent CLI, after anchors
-    are resolved, calls an agent CLI with a flag that disables its permission checks:
+    are resolved, calls an agent CLI with a flag that disables its permission checks, including:
     --dangerously-skip-permissions, --permission-mode bypassPermissions, --allowedTools or --allowed-tools
     with bare Bash or Bash(*), --yolo, --dangerously-bypass-approvals-and-sandbox, --sandbox
-    danger-full-access, or cursor-agent --force.
+    danger-full-access, codex -s danger-full-access, codex -c sandbox_mode=danger-full-access or
+    --config sandbox_mode=danger-full-access, gemini -y or --approval-mode yolo, cursor-agent --force,
+    or q chat --trust-all-tools.
   rationale: >-
     The file cannot give an agent step less than every workspace and repository variable, so an agent without
     permission checks can use all of them, and any tool of the build container.
