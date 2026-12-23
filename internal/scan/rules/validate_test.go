@@ -53,7 +53,8 @@ func validationErrors(err error) []*ValidationError {
 
 // loadCheckDirs maps each fixture directory under testdata/loadcheck to the
 // check its files fail. A directory name is the check, with a suffix after
-// "-" for a second way to fail it.
+// "-" for a second way to fail it. Any other directory, hidden ones included,
+// fails the test, so no fixture is ignored.
 func loadCheckDirs(t *testing.T) map[string]Check {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Join("testdata", "loadcheck"))
@@ -66,7 +67,7 @@ func loadCheckDirs(t *testing.T) map[string]Check {
 	}
 	out := map[string]Check{}
 	for _, e := range entries {
-		if !e.IsDir() || e.Name() == "valid" || strings.HasPrefix(e.Name(), ".") {
+		if !e.IsDir() || e.Name() == "valid" {
 			continue
 		}
 		name, _, _ := strings.Cut(e.Name(), "-")
@@ -446,8 +447,8 @@ func TestLoadPlansRefusesSkippedFiles(t *testing.T) {
 }
 
 // TestBuiltinRuleFilesAllEmbedded: every rule file in the rules directory is
-// embedded and loaded; a built-in rule named *.yml or outside SCN-*.yaml
-// would otherwise be skipped without an error (acceptance criterion 5).
+// embedded and loaded; a built-in rule named *.yml, outside SCN-*.yaml or in
+// a subdirectory would otherwise be skipped without an error (acceptance criterion 5).
 func TestBuiltinRuleFilesAllEmbedded(t *testing.T) {
 	t.Parallel()
 	entries, err := os.ReadDir(filepath.Join("..", "..", "..", "rules"))
@@ -457,7 +458,13 @@ func TestBuiltinRuleFilesAllEmbedded(t *testing.T) {
 	files := 0
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || name == "README.md" || strings.HasSuffix(name, ".go") {
+		if e.IsDir() {
+			if name != "data" && !strings.HasSuffix(name, ".tests") {
+				t.Errorf("rules/%s is neither the data lists nor test cases: a rule file in it is not embedded", name)
+			}
+			continue
+		}
+		if name == "README.md" || strings.HasSuffix(name, ".go") {
 			continue
 		}
 		if !strings.HasPrefix(name, "SCN-") || !strings.HasSuffix(name, ".yaml") {
