@@ -111,16 +111,15 @@ platform repository.
 
 ## Guard
 
-Guard (`secruna guard`) is not ready for use. In this build `secruna guard apply` installs only into Claude Code at
-user scope. The [Guard user guide](docs/guard/README.md) has a [quick start](docs/guard/quickstart.md), the policy
-language and the commands. Guard evaluates arguments, not traffic: it decides on the arguments an agent client
-passes to its hook and does not see what a program does after it starts. [What Guard cannot do](docs/guard/limits.md)
-lists its stated limits, and the [capability matrix](docs/guard/capabilities.md), generated from the code, shows
-what each client version supports.
+Guard (`secruna guard`) is not ready for use. In this build `secruna guard apply` installs into Claude Code, Cursor
+and Codex at user scope, and only into Claude Code at system scope. The [Guard user guide](docs/guard/README.md)
+has a [quick start](docs/guard/quickstart.md), the policy language and the commands. Guard evaluates arguments, not
+traffic: it decides on the arguments an agent client passes to its hook and does not see what a program does after it
+starts. [What Guard cannot do](docs/guard/limits.md) lists its stated limits, and the
+[capability matrix](docs/guard/capabilities.md), generated from the code, shows what each client version supports.
 
 ### Guard quick start
 
-This build runs `guard init`, `guard validate` and `guard log` but does not yet list them in `secruna guard --help`.
 The [Guard quick start](docs/guard/quickstart.md) explains each step. Write a starter policy in observe mode,
 validate it, review the changes, install the hooks, check the installation and read the decisions that Guard
 records:
