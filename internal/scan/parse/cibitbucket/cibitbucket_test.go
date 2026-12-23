@@ -617,6 +617,90 @@ func TestMalformedVariablesAreUnknown(t *testing.T) {
 	}
 }
 
+// stageStep is a step of a stage: the attributes of both, and what the step
+// leaves to its stage.
+func stageStep(stage, step string) string {
+	return "pipelines:\n  default:\n    - stage: {" + stage + ", steps: [{step: {" + step + "script: [make]}}]}\n"
+}
+
+// The stage, deployment, trigger and runs-on of a step are kept as written.
+// A step without a deployment has the one of its stage, and a form the parser
+// does not understand is Unknown, never the null of an absent key.
+func TestStepAttributes(t *testing.T) {
+	t.Parallel()
+	unknown := map[string]any{"$unknown": "input_unparsed"}
+	for _, tc := range []struct {
+		name, stage, step string
+		// want are stage, deployment, step_trigger and runs_on.
+		want []any
+	}{
+		{"absent", "name: Release", "", []any{"Release", nil, nil, nil}},
+		{"stage without a name", "deployment: staging", "", []any{nil, "staging", nil, nil}},
+		{"own deployment first", "name: Release, deployment: staging", "deployment: production, ", []any{"Release", "production", nil, nil}},
+		{"empty deployment", "name: Release, deployment: staging", "deployment: , ", []any{"Release", "staging", nil, nil}},
+		{"manual trigger", "name: Release", "trigger: manual, ", []any{"Release", nil, "manual", nil}},
+		{"one runner label", "name: Release", "runs-on: self.hosted, ", []any{"Release", nil, nil, "self.hosted"}},
+		{"runner labels", "name: Release", "runs-on: [self.hosted, linux], ", []any{"Release", nil, nil, []any{"self.hosted", "linux"}}},
+		{"label no scalar", "name: Release", "runs-on: [self.hosted, null], ", []any{"Release", nil, nil, []any{"self.hosted", nil}}},
+		{"lists", "name: [Release], deployment: [staging]", "trigger: [manual], ", []any{unknown, unknown, unknown, nil}},
+		{"mappings", "name: {a: b}", "deployment: {a: b}, trigger: {a: b}, ", []any{unknown, unknown, unknown, nil}},
+	} {
+		out, _ := parseData([]byte(stageStep(tc.stage, tc.step)))
+		if len(out.Nodes) == 0 {
+			t.Errorf("%s: no nodes, diagnostics %v", tc.name, out.Diagnostics)
+			continue
+		}
+		job := jobNode(t, renderNodes(out), "default/0")
+		diff(t, tc.name, []any{job["stage"], job["deployment"], job["step_trigger"], job["runs_on"]}, tc.want)
+	}
+}
+
+// A string or a key reached through many aliases passes the secret detector
+// once: the detector takes seconds for a megabyte of some texts, so a check
+// per use would multiply that. Every use still has the redacted value.
+func TestAliasedTextIsCheckedOnce(t *testing.T) {
+	t.Parallel()
+	token := "glpat-" + strings.Repeat("aB3dE6gH", 3)[:20]
+	data := "x: &line \"echo " + token + "\"\ny: &vars {" + token + ": plain}\npipelines:\n  default:\n    - step:\n        script:\n" +
+		strings.Repeat("          - *line\n          - {pipe: 'acme/deploy-pipe:1.4.2', variables: *vars}\n", 50)
+	calls := map[string]int{}
+	out := parseWith(context.Background(), Input{Unit: testUnit, Path: entryFile, Data: []byte(data)}, func(s, key string, at model.Loc) model.Value {
+		calls[s]++
+		return model.NewString(s, key, at)
+	})
+	diff(t, "nodes", len(out.Nodes), 102)
+	diff(t, "checks of the aliased line", calls["echo "+token], 1)
+	diff(t, "checks of the aliased key", calls[token], 1)
+	diff(t, "checks of the aliased value", calls["plain"], 1)
+	if got := string(goldenJSON(t, out)); strings.Contains(got, token) || strings.Count(got, `\u003csecret:`) != 100 {
+		t.Errorf("the model holds the credential, or a use of it is lost:\n%s", got)
+	}
+}
+
+// The wall-time budget of the caller ends the parse between two strings of
+// one step, not only between two script items.
+func TestBudgetEndsBetweenStrings(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	data := "pipelines:\n  default:\n    - step:\n        script:\n          - pipe: acme/deploy-pipe:1.4.2\n            variables: {A: first, B: second, C: third}\n"
+	var after []string
+	out := parseWith(ctx, Input{Unit: testUnit, Path: entryFile, Data: []byte(data)}, func(s, key string, at model.Loc) model.Value {
+		if ctx.Err() != nil {
+			after = append(after, s)
+		}
+		if s == "first" {
+			cancel()
+		}
+		return model.NewString(s, key, at)
+	})
+	diff(t, "strings checked after the budget ended", len(after), 0)
+	diff(t, "nodes", len(out.Nodes), 0)
+	diff(t, "unparsed", out.Unparsed, unparsedKinds())
+	if len(out.Diagnostics) != 1 || out.Diagnostics[0].Code != parse.CodeParseTimeout {
+		t.Errorf("diagnostics = %+v, want one %s", out.Diagnostics, parse.CodeParseTimeout)
+	}
+}
+
 // Criterion 4: no input crashes the parser, a failed parse has no nodes, a
 // parsed file starts with its ci_pipeline node, and no file is asked for.
 func FuzzBitbucketCI(f *testing.F) {
