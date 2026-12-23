@@ -55,14 +55,15 @@ func hookIOPolicy(mode string, rules ...string) string {
 
 // The approver route needs an enrolled device and a Control. These cases still exercise the
 // binary (not enrolled) and validate its records; approver_golden_test.go compares the golden
-// answers in process against a fake Control.
-const ownerApprover = "approver-routed outcome: compared byte for byte in process by approver_golden_test.go"
+// answers in process against a fake Control, the unreachable one with a pinned text difference.
+const ownerApprover = "approver-routed outcome: compared in process by approver_golden_test.go"
 
 // Cursor's prompt modes and co-firing events are not observed yet: adapters/nativeprompt.yaml has
 // no Cursor native_prompt row and an empty cursor_cofiring list, so the binary must refuse where
 // these goldens prompt or defer. Any other answer fails: once the rows are observed, drop this
-// owner and compare the files byte for byte.
-const ownerUnobservedCursor = "Cursor prompt mode not observed: no Cursor row in adapters/nativeprompt.yaml"
+// owner and compare the files byte for byte. Until then cursor_prompt_golden_test.go compares
+// them in process, with the missing row supplied by the test.
+const ownerUnobservedCursor = "no Cursor row in adapters/nativeprompt.yaml: compared in process by cursor_prompt_golden_test.go"
 
 // hookIOCase is the setup and the expectation of one hook-io file.
 type hookIOCase struct {
@@ -621,7 +622,7 @@ func runHookIOCase(t *testing.T, bin, name string, c hookIOCase) []string {
 	problems = append(problems, decisionRefProblems(records, printed)...)
 
 	if c.owner != "" {
-		t.Logf("NOT compared byte for byte: %s", c.owner)
+		t.Logf("the binary answer is NOT compared byte for byte: %s", c.owner)
 	}
 	problems = append(problems, compareHookIOAnswer(c, f, got)...)
 	if c.before != "" {
