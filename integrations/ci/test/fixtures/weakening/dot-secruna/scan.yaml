@@ -1,0 +1,8 @@
+schema: secruna.scan-config/v1
+suppress:
+  - rule: SCN-701
+    path: .claude/settings.json
+    reason: Fixture suppression
+  - rule: SCN-101
+    path: .claude/settings.json
+    reason: Fixture suppression

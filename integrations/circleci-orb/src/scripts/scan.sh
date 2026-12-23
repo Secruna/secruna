@@ -65,7 +65,7 @@ if [ -n "$baseline" ]; then
     [ "${#baseline}" -le 1024 ] || die 'CircleCI: invalid baseline'
     if printf '%s' "$baseline" | grep -q '[[:cntrl:]]'; then die 'CircleCI: invalid baseline'; fi
 fi
-work=$(mktemp -d) || die 'CircleCI: cannot prepare base directory'
+work=$(mktemp -d "${TMPDIR:-/tmp}/secruna-orb.XXXXXX") || die 'CircleCI: cannot prepare base directory'
 if [ "${CIRCLE_PULL_REQUEST+x}" = x ]; then
     branch=${SECRUNA_BASE_BRANCH:-}
     [ -n "$branch" ] || die 'CircleCI: base-branch is required for pull requests'

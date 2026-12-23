@@ -5,7 +5,8 @@ and scan-engine §10.6 (design notes, private).
 The Orb Development Kit layout is `src/@orb.yml`, `commands/`, `executors/`,
 `jobs/`, and `scripts/`. No external orbs or libraries are imported.
 
-Prototype tooling (Python 3, POSIX shell and CircleCI CLI 0.1.31151):
+Prototype tooling (Python 3, POSIX shell and CircleCI CLI release `0.1.31151+591d7b2`;
+`tool.sh` refuses any other `circleci version` output):
 
 ```sh
 # Supply verified release values via the environment before rendering.
@@ -35,6 +36,11 @@ the job additionally selects the executor and checks out the repository.
 On PR builds set `base-branch` to the target branch, and provide enough Git history
 for a merge base. Empty input error: `CircleCI: base-branch is required for pull requests`.
 Do not substitute `pipeline.git.base_revision`, which refers to the previous build.
+Base protection applies only when CircleCI sets `CIRCLE_PULL_REQUEST`. CircleCI leaves it
+unset, for example, on a push before its pull request is opened and in some pipelines triggered
+through the GitHub App integration; such a run is a branch scan, and the head `.secruna/scan.yaml`
+and baseline govern it. Treat only pull-request runs as the protected check.
+With `path` set to a subdirectory, the watched configuration paths stay relative to the repository root.
 Set job time/resource limits for Git operations in the consuming pipeline.
 
 Offline checks (run from the repository root):
