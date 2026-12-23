@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/internal/scan/rules/dettest"
 )
@@ -20,7 +21,7 @@ import (
 func agentView(h rules.DetectHit) string {
 	keys := make([]string, 0, len(h.Evidence))
 	for k := range h.Evidence {
-		if k != "file" && k != "pipeline" {
+		if k != "file" && k != "pipeline" && k != "accepted_owner" {
 			keys = append(keys, k)
 		}
 	}
@@ -157,6 +158,28 @@ func TestBitbucketAgentDetectorCases(t *testing.T) {
 			want: []string{`bitbucket-pipelines.yml:8 kind="pipe" ref_kind="variable" reference="$PIPE" step="s"`},
 		},
 		{
+			name: "646 only an exact version pins an install",
+			d:    unpinned,
+			file: head + "        image: " + digest + "\n" + script + `          - npm i -g @openai/codex@1 @google/gemini-cli@1.2
+          - npm i -g @openai/codex@1.x @google/gemini-cli@v1.2.3
+          - npm i -g "@openai/codex@1.2.3 || 2.0.0" @google/gemini-cli@1.2.3-beta.1+7
+          - npm i -g @openai/codex@1.2.3-$BUILD
+          - pip install aider-chat==0.*
+          - pip install aider-chat==0.50
+          - curl -fsSL https://example.com/install.sh | bash -s 2
+          - codex exec "a"
+`,
+			want: []string{
+				`bitbucket-pipelines.yml:7 kind="install" ref_kind="none" reference="@google/gemini-cli" step="s"`,
+				`bitbucket-pipelines.yml:7 kind="install" ref_kind="none" reference="@openai/codex" step="s"`,
+				`bitbucket-pipelines.yml:8 kind="install" ref_kind="none" reference="@openai/codex" step="s"`,
+				`bitbucket-pipelines.yml:9 kind="install" ref_kind="none" reference="@openai/codex" step="s"`,
+				`bitbucket-pipelines.yml:10 kind="install" ref_kind="none" reference="@openai/codex" step="s"`,
+				`bitbucket-pipelines.yml:11 kind="install" ref_kind="none" reference="aider-chat" step="s"`,
+				`bitbucket-pipelines.yml:13 kind="install" ref_kind="none" reference="https://example.com/install.sh" step="s"`,
+			},
+		},
+		{
 			name:       "646 image that cannot be read",
 			d:          unpinned,
 			file:       head + "        image:\n          username: alice\n" + script + "          - claude -p \"a\"\n",
@@ -183,6 +206,117 @@ func TestBitbucketAgentDetectorCases(t *testing.T) {
 			}
 			if diff := cmp.Diff(tc.unassessed, out.Unassessed); diff != "" {
 				t.Errorf("unassessed (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestBitbucketBypassVariables: a bypass flag that a variable of the step
+// holds is a finding, and a variable whose value the script does not decide
+// is not assessed where it can hold a flag.
+func TestBitbucketBypassVariables(t *testing.T) {
+	t.Parallel()
+	unknown := []rules.Unassessed{{Path: bbPath, Reason: "rule_skipped", Detail: "a variable of an agent call may hold a bypass flag"}}
+	doubling := "A0=--verbose\n"
+	for i := range 40 {
+		doubling += fmt.Sprintf("A%d=\"$A%d $A%d\"\n", i+1, i, i)
+	}
+	cases := []struct {
+		name, script string // one line per script line
+		want         []string
+		unassessed   []rules.Unassessed
+	}{
+		{name: "assigned", script: "F=--yolo\ngemini -p a $F", want: []string{"7 --yolo"}},
+		{name: "braces, export and several words", script: "export F='-p a --yolo'\ngemini ${F}", want: []string{"7 --yolo"}},
+		{name: "exported after the assignment", script: "F=--yolo\nexport F\ngemini -p a $F", want: []string{"8 --yolo"}},
+		{name: "quoted, one word", script: "F=--yolo\ngemini -p a \"$F\"", want: []string{"7 --yolo"}},
+		{name: "through a second variable", script: "A=--yolo\nB=\"-d $A\"\ngemini -p a $B", want: []string{"8 --yolo"}},
+		{name: "value of a flag", script: "S=danger-full-access\ncodex exec --sandbox \"$S\" a", want: []string{"7 --sandbox danger-full-access"}},
+		{name: "tool list", script: "T=Read,Bash\nclaude -p a --allowedTools $T", want: []string{"7 --allowedTools Read,Bash"}},
+		{name: "flag text in a quoted prompt", script: "P='remove --yolo now'\ngemini -p \"$P\""},
+		{name: "single quotes do not expand", script: "F=--yolo\ngemini -p '$F'"},
+		{name: "harmless value", script: "F=--verbose\nclaude -p a $F"},
+		{name: "unknown prompt in quotes", script: "claude -p \"$PROMPT\""},
+		{name: "unknown model", script: "claude -p a --model=$MODEL"},
+		{name: "redirection and end of options", script: "claude -p a > $OUT\nclaude -p -- $PROMPT"},
+		{name: "another program", script: "claude -p a\nnpm test $ARGS"},
+		{name: "not set in the step", script: "claude -p a $F", unassessed: unknown},
+		{name: "file content", script: "claude -p a $(cat flags.txt)", unassessed: unknown},
+		{name: "backticks", script: "claude -p a `cat flags.txt`", unassessed: unknown},
+		{name: "array", script: "F=(--yolo)\ngemini -p a \"${F[@]}\"", unassessed: unknown},
+		{name: "unknown value of a flag", script: "codex exec --sandbox \"$S\" a", unassessed: unknown},
+		{name: "unknown value after =", script: "claude -p a --permission-mode=$M", unassessed: unknown},
+		{name: "unknown tool list", script: "claude -p a --allowedTools \"$T\"", unassessed: unknown},
+		{name: "unknown other configuration key", script: "codex exec -c \"model=$M\" a"},
+		{name: "two values", script: "F=\nif test -n x; then F=--yolo; fi\ngemini -p a $F", unassessed: unknown},
+		{name: "set again", script: "F=--verbose\nF=--yolo\ngemini -p a $F", unassessed: unknown},
+		{name: "appended", script: "F=--verbose\nF+=' --yolo'\ngemini -p a $F", unassessed: unknown},
+		{name: "read", script: "F=--verbose\nread F\ngemini -p a $F", unassessed: unknown},
+		{name: "sourced file", script: "F=--verbose\n. ./env.sh\ngemini -p a $F", unassessed: unknown},
+		{name: "set for one command only", script: "F=--yolo true\ngemini -p a $F", unassessed: unknown},
+		{name: "value longer than the limit", script: "F='--yolo " + strings.Repeat("x", 256) + "'\ngemini -p a $F", unassessed: unknown},
+		{name: "values that hold each other", script: doubling + "gemini -p a $A40", unassessed: unknown},
+		{name: "unclosed brace", script: "gemini -p a ${F", unassessed: unknown},
+		{name: "known flag beside an unknown variable", script: "gemini --yolo -p a $F", want: []string{"6 --yolo"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var b strings.Builder
+			b.WriteString("pipelines:\n  default:\n    - step:\n        name: s\n        script:\n")
+			for _, l := range strings.Split(tc.script, "\n") {
+				b.WriteString("          - '" + strings.ReplaceAll(l, "'", "''") + "'\n")
+			}
+			out := dettest.Run(t, rules.BitbucketBypass{}, fetchInput(t, b.String()))
+			var got []string
+			for _, h := range out.Hits {
+				flag, _ := h.Evidence["flag"].Str()
+				got = append(got, fmt.Sprintf("%d %s", h.Location.Line, flag))
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("hits (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tc.unassessed, out.Unassessed); diff != "" {
+				t.Errorf("unassessed (-want +got):\n%s", diff)
+			}
+		})
+	}
+	t.Run("after-script is another shell", func(t *testing.T) {
+		t.Parallel()
+		out := dettest.Run(t, rules.BitbucketBypass{}, fetchInput(t, "pipelines:\n  default:\n    - step:\n        script:\n          - F=--yolo\n        after-script:\n          - gemini -p a $F\n"))
+		if len(out.Hits) != 0 {
+			t.Errorf("%d hits, want none", len(out.Hits))
+		}
+		if diff := cmp.Diff(unknown, out.Unassessed); diff != "" {
+			t.Errorf("unassessed (-want +got):\n%s", diff)
+		}
+	})
+}
+
+// TestBitbucketUnpinnedAcceptedOwner: accept_tag_pinning_for accepts the tag
+// of a pipe of the named account, and nothing else.
+func TestBitbucketUnpinnedAcceptedOwner(t *testing.T) {
+	t.Parallel()
+	for ref, want := range map[string]bool{
+		"acme/notify:1.2.3":          true,
+		"acme/notify":                false,
+		"acme/notify:latest":         false,
+		"acme-tools/notify:1.2.3":    false,
+		"docker://acme/notify:1.2.3": false,
+		"$ACCOUNT/notify:1.2.3":      false,
+	} {
+		t.Run(ref, func(t *testing.T) {
+			t.Parallel()
+			in := fetchInput(t, "image: acme/agent:1\npipelines:\n  default:\n    - step:\n        script:\n          - claude -p a\n          - pipe: "+ref+"\n")
+			in.Config = model.NewMap([]model.Member{{Key: "accept_tag_pinning_for", Value: model.NewList([]model.Value{model.NewString("acme", "", model.Loc{})}, model.Loc{})}}, model.Loc{})
+			out := dettest.Run(t, rules.BitbucketUnpinned{}, in)
+			got := map[string]bool{}
+			for _, h := range out.Hits {
+				kind, _ := h.Evidence["kind"].Str()
+				got[kind], _ = h.Evidence["accepted_owner"].Bool()
+			}
+			if diff := cmp.Diff(map[string]bool{"image": false, "pipe": want}, got); diff != "" {
+				t.Errorf("accepted owner by kind (-want +got):\n%s", diff)
 			}
 		})
 	}

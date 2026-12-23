@@ -53,6 +53,10 @@ type agentLine struct {
 	pipe  model.Value
 	cmds  []shellCommand
 	words [][]string
+	// args are words with the variables that the step sets expanded; open
+	// marks a command that shellVars.expand reports as open.
+	args [][]string
+	open []bool
 }
 
 // agentSteps reads the Bitbucket Pipelines steps of nodes in model order.
@@ -72,6 +76,10 @@ func agentSteps(nodes []model.Node, clis []agentCLI) []agentStep {
 			jobAt = byJob[k][0]
 		}
 		s := agentStep{file: file, job: jobs[k], jobAt: jobAt}
+		var (
+			phase string
+			vars  shellVars
+		)
 		for _, i := range byJob[k] {
 			root := nodes[i].Root()
 			l := agentLine{at: i, loc: lineLocation(nodes[i])}
@@ -88,22 +96,33 @@ func agentSteps(nodes []model.Node, clis []agentCLI) []agentStep {
 				}
 				continue
 			}
+			if p := stringAt(root, "phase"); p != phase || vars == nil {
+				phase, vars = p, shellVars{} // each phase is its own shell
+			}
 			l.cmds = shellCommands(text)
 			for _, c := range l.cmds {
-				words := shellWords(c.text)
-				for len(words) > 0 && isAssign(words[0]) {
-					words = words[1:]
-				}
-				l.words = append(l.words, words)
-				if len(words) > 0 && agentOf(words, clis) != "" {
+				expanded, open := vars.expand(c.text)
+				all := shellWords(expanded)
+				words, args := commandWords(shellWords(c.text)), commandWords(all)
+				l.words, l.args, l.open = append(l.words, words), append(l.args, args), append(l.open, open)
+				if len(args) > 0 && agentOf(args, clis) != "" {
 					s.agent = true
 				}
+				vars.read(all)
 			}
 			s.lines = append(s.lines, l)
 		}
 		out = append(out, s)
 	}
 	return out
+}
+
+// commandWords drops the assignments before the command.
+func commandWords(words []string) []string {
+	for len(words) > 0 && isAssign(words[0]) {
+		words = words[1:]
+	}
+	return words
 }
 
 // evidence is the evidence that every hit of the step carries.
@@ -172,14 +191,18 @@ type BitbucketBypass struct{ agentDetector }
 // Name is the detector name used in rule files.
 func (BitbucketBypass) Name() string { return "bitbucket_bypass" }
 
-// Detect runs on one unit: one hit per command with a bypass flag.
+// Detect runs on one unit: one hit per command with a bypass flag, which a
+// variable that the step sets may hold.
 func (BitbucketBypass) Detect(ctx context.Context, in DetectInput) (DetectOutput, error) {
 	table := cliBypasses()
 	return runAgentSteps(ctx, in, func(s *agentStep, out *DetectOutput) {
 		for _, l := range s.lines {
-			for _, words := range l.words {
+			for k, words := range l.args {
 				flag := bypassOf(words, table)
 				if flag == "" {
+					if bypassUndecided(words, l.open[k], table) {
+						out.Unassessed = append(out.Unassessed, Unassessed{Path: s.file, Reason: reasonUnsupported, Detail: detailBypassVariable})
+					}
 					continue
 				}
 				ev := s.evidence()
@@ -190,6 +213,8 @@ func (BitbucketBypass) Detect(ctx context.Context, in DetectInput) (DetectOutput
 		}
 	})
 }
+
+const detailBypassVariable = "a variable of an agent call may hold a bypass flag"
 
 // bypassOf returns the bypass flag of an agent CLI call, as written, or "".
 func bypassOf(words []string, table map[string]bypass) string {
@@ -286,6 +311,8 @@ func (BitbucketUnpinned) Detect(ctx context.Context, in DetectInput) (DetectOutp
 		hit := func(at int, loc Location, kind string, ref model.Value, refKind string) {
 			ev := s.evidence()
 			ev["kind"], ev["reference"], ev["ref_kind"] = bbString(kind), ref, bbString(refKind)
+			// Severity-only input; report.evidence deliberately excludes it.
+			ev["accepted_owner"] = model.NewBool(kind == "pipe" && refKind == "tag" && acceptedOwner(in.Config, ref), model.Loc{})
 			out.Hits = append(out.Hits, DetectHit{Subject: at, Location: loc, Evidence: ev})
 		}
 		id, _ := s.job.Get("id") // the image findings point at the step's key
@@ -319,6 +346,17 @@ func (BitbucketUnpinned) Detect(ctx context.Context, in DetectInput) (DetectOutp
 				}
 			}
 		}
+	})
+}
+
+// acceptedOwner reports a pipe reference whose account is an entry of
+// accept_tag_pinning_for.
+func acceptedOwner(config, ref model.Value) bool {
+	s, _ := ref.Str()
+	owner := circleRefOwner(s)
+	return owner != "" && slices.ContainsFunc(ghaField(config, "accept_tag_pinning_for").Items(), func(v model.Value) bool {
+		name, ok := v.Str()
+		return ok && name == owner
 	})
 }
 
@@ -378,8 +416,8 @@ func unpinnedInstalls(words, prev []string) []string {
 			return nil
 		}
 		for _, a := range pos {
-			name, _, pinned := strings.Cut(a, "==")
-			if slices.Contains(agentPackages(), name) && !pinned {
+			name, version, pinned := strings.Cut(a, "==")
+			if slices.Contains(agentPackages(), name) && (!pinned || strings.Contains(version, "*")) {
 				out = append(out, name)
 			}
 		}
@@ -399,9 +437,13 @@ func unpinnedInstalls(words, prev []string) []string {
 	return out
 }
 
-// isVersion reports a version such as 1.0.58 or v2: it starts with a digit
-// after an optional v. A dist-tag such as latest or a range is no version.
+// isVersion reports an exact version such as 1.0.58 or v1.2.3-beta.1: three
+// numbers after an optional v. A dist-tag such as latest and a range such as
+// 1, 1.2 or 1.x are no version.
 func isVersion(s string) bool {
-	s = strings.TrimPrefix(s, "v")
-	return s != "" && s[0] >= '0' && s[0] <= '9'
+	s, build, hasBuild := strings.Cut(strings.TrimPrefix(s, "v"), "+")
+	core, pre, hasPre := strings.Cut(s, "-")
+	parts := strings.Split(core, ".")
+	return len(parts) == 3 && circleNumeric(parts) &&
+		(!hasBuild || validIdents(build, false)) && (!hasPre || validIdents(pre, false))
 }
