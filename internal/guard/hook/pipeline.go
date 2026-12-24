@@ -50,6 +50,18 @@ type pipelineInputs struct {
 	approvals   ApprovalsFactory // nil: Control is unreachable from this process
 	extend      func(time.Duration)
 	resolving   func(Request) // tests only: sees each request before it is resolved; nil in a release
+	parentPID   int           // the parent of the hook process, read with processes
+	processes   ProcessTree   // tests only: nil in a release, so signal 5 of §5 is not evaluated
+}
+
+// recordedSource is the session_mode_source that the action and event schemas know for a
+// source. They have no value for a signal that could not be assessed: it matched nothing, so
+// the session is recorded with the source of its fallback mode.
+func recordedSource(s ModeSource) string {
+	if s == SourceProcessUnavailable {
+		return string(SourceDefault)
+	}
+	return string(s)
 }
 
 func pipeline(inv Invocation, env func(string) string, version string, timings *stepTimes, known *failures, approvals ApprovalsFactory, watchdog func(time.Duration)) answer {
@@ -146,7 +158,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 			spawn = "session_start"
 		}
 	}
-	session := DetectSession(ctx, SessionInputs{Client: inv.Client, SessionID: p.sessionID, ConversationID: p.conversationID, Env: in.env, PermissionMode: p.permissionMode, Home: inv.Home})
+	session := DetectSession(ctx, SessionInputs{Client: inv.Client, SessionID: p.sessionID, ConversationID: p.conversationID, Env: in.env, PermissionMode: p.permissionMode, Home: inv.Home, ParentPID: in.parentPID, Processes: in.processes})
 	known.set(func(f *failures) { f.session = &session })
 	steps.mark(4)
 	if p.handling == handleSession {
@@ -250,7 +262,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	if err != nil {
 		return failure(FailureStateUnreadable)
 	}
-	env := action.Env{OS: runtime.GOOS, Home: account.HomeDir, Mode: string(session.Mode), ModeSource: string(session.Source), Time: &schema.ActionTime{Local: stamp.Format("2006-01-02T15:04:05"), Weekday: strings.ToLower(stamp.Weekday().String()[:3])}, ClientVersion: installedVersion(ctx, inv.Home, p.resolveClient)}
+	env := action.Env{OS: runtime.GOOS, Home: account.HomeDir, Mode: string(session.Mode), ModeSource: recordedSource(session.Source), Time: &schema.ActionTime{Local: stamp.Format("2006-01-02T15:04:05"), Weekday: strings.ToLower(stamp.Weekday().String()[:3])}, ClientVersion: installedVersion(ctx, inv.Home, p.resolveClient)}
 	// The adapter performs normalization and its initial secret scan together.
 	// Attribute that work to step 3, never to policy loading.
 	a, err := p.action(env)
