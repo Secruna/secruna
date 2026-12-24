@@ -1,0 +1,2 @@
+description: "A URL that does not parse is not assessed, never no finding"
+expected_not_assessed: ["SCN-504 .mcp.json: input_unparsed"]

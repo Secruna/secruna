@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "acme": {
+      "type": "http",
+      "url": "http://exa mple.com/mcp"
+    }
+  }
+}

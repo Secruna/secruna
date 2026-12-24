@@ -1,0 +1,5 @@
+[mcp_servers.acme]
+url = "http://mcp.example.com/mcp"
+
+[mcp_servers.acme.env_http_headers]
+Authorization = "ACME_TOKEN"

@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "acme": {
+      "type": "http",
+      "url": "http://mcp.example.com/mcp",
+      "headersHelper": "acme-headers"
+    }
+  }
+}
