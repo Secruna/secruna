@@ -4,7 +4,9 @@
 package eventlog
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -135,4 +137,72 @@ func TestRetentionDefaultKeepsRecentFiles(t *testing.T) {
 	}
 
 	verifyIntact(t, home, 1)
+}
+
+// TestRetentionWritesAnchorBeforeDeleting: when the anchor cannot be written, no file is deleted,
+// so a crash or a failure never leaves deleted files without an anchor (§8.7 step 3).
+func TestRetentionWritesAnchorBeforeDeleting(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	clk := &testClock{now: day(24)}
+	l := openLog(t, home, clk, func(c *Config) { c.RetentionDays = 1 })
+
+	appendDays(t, l, clk)
+
+	open := l.open
+	l.open = func(name string, flag int, perm os.FileMode) (*os.File, error) {
+		if filepath.Base(name) == "chain-anchor.json.tmp" {
+			return nil, errInjected
+		}
+
+		return open(name, flag, perm)
+	}
+
+	deleted, err := l.Prune(t.Context())
+	if !errors.Is(err, ErrNotWritable) || len(deleted) != 0 {
+		t.Errorf("Prune without an anchor = %v, %v; want ErrNotWritable and nothing deleted", deleted, err)
+	}
+
+	if got := eventFiles(t, home); len(got) != 4 {
+		t.Errorf("files left %v, want all four", got)
+	}
+
+	verifyIntact(t, home, 6)
+}
+
+// TestRetentionRefusesTamperedFile: a modified record in a file due for deletion is not pruned
+// away: Prune verifies the files it deletes, deletes nothing and writes no anchor (SEC-30).
+func TestRetentionRefusesTamperedFile(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	clk := &testClock{now: day(24)}
+	l := openLog(t, home, clk, func(c *Config) { c.RetentionDays = 1 })
+
+	appendDays(t, l, clk)
+
+	path := filepath.Join(home, "events", "2026-11-20.jsonl")
+
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(path, bytes.Replace(b, []byte("test.a"), []byte("test.x"), 1), 0o600); err != nil { //nolint:gosec // G703: a daily file of the test log in a temporary directory.
+		t.Fatal(err)
+	}
+
+	deleted, err := l.Prune(t.Context())
+	if err == nil || len(deleted) != 0 {
+		t.Errorf("Prune of a modified file = %v, %v; want an error and nothing deleted", deleted, err)
+	}
+
+	if got := eventFiles(t, home); len(got) != 4 {
+		t.Errorf("files left %v, want all four", got)
+	}
+
+	if _, err := os.Stat(filepath.Join(home, "state", "chain-anchor.json")); !os.IsNotExist(err) {
+		t.Errorf("anchor written for a modified file: %v", err)
+	}
 }

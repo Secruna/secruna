@@ -93,13 +93,13 @@ func (l *Log) replaceHead(s *staged, h head) error {
 
 	err = errors.Join(err, tmp.Close())
 	if err == nil {
-		err = os.Rename(tmp.Name(), l.path(stateDir, headFile))
+		err = l.rename(tmp.Name(), l.path(stateDir, headFile))
 	}
 
 	if err != nil {
 		_ = os.Remove(tmp.Name())
 
-		return notWritable("replace "+headFile, err)
+		return err
 	}
 
 	return nil

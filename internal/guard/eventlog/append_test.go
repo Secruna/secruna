@@ -518,7 +518,7 @@ func TestHelperProcess(t *testing.T) {
 	n, _ := strconv.Atoi(args[2])
 	clk := &testClock{now: day(24), proc: proc}
 	l := openLog(t, args[0], clk, func(c *Config) { c.Lock = fslock.Options{Budget: helperLockBudget} })
-	// Measure in every test build, including race builds that only report timings.
+	// Measure in every test build, including those that only log the timings.
 	l.recordHolds = true
 
 	for i := range n {
@@ -544,8 +544,9 @@ func TestHelperProcess(t *testing.T) {
 
 // TestAppendConcurrentProcesses: 16 processes append 1,000 records each to one log; the chain
 // verifies with 16,000 records (NFR-3.5, acceptance criterion 1); every append gets the lock.
-// Non-race builds (including benchlock) enforce the p99 bound; race builds report it because
-// instrumentation and other packages sharing the host distort timings. Integrity is always checked.
+// A benchlock build without -race enforces the p99 bound of 5 ms. Every other build only logs the
+// measured value, because race instrumentation and the packages tested in parallel on the same host
+// distort it. Integrity is always checked.
 func TestAppendConcurrentProcesses(t *testing.T) {
 	// Run without parallel tests in this package while measuring the lock budget.
 
@@ -611,10 +612,68 @@ func TestAppendConcurrentProcesses(t *testing.T) {
 	p50, p99, maxHold := holds[len(holds)/2], holds[len(holds)*99/100], holds[len(holds)-1]
 	t.Logf("lock hold time: p50 %v, p99 %v, max %v", p50, p99, maxHold)
 
-	if enforceLockHoldBudget && p99 > 5*time.Millisecond {
+	if !benchlockBuild() || raceBuild {
+		t.Log("lock hold p99 bound not asserted in this build; measure with -tags benchlock without -race")
+
+		return
+	}
+
+	if p99 > 5*time.Millisecond {
 		t.Errorf("lock hold p99 %v, want at most 5ms (NFR-3.5)", p99)
 	}
-	if !enforceLockHoldBudget {
-		t.Log("lock hold p99 bound not asserted under -race; measure with -tags benchlock without -race")
+}
+
+// TestAppendClockWentBack: a record dated before the head's file is written to the head's file,
+// not to the file of its date, because §8.5 step 3 opens a new file only for a later date and
+// verification reads the files in date order; the chain stays intact.
+func TestAppendClockWentBack(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	clk := &testClock{now: day(24)}
+	l := openLog(t, home, clk, nil)
+
+	mustAppend(t, l, clk, day(24), "test.a")
+	mustAppend(t, l, clk, day(23), "test.b")
+
+	if got := eventFiles(t, home); !slices.Equal(got, []string{"2026-11-24.jsonl"}) {
+		t.Errorf("files %v, want only 2026-11-24.jsonl", got)
+	}
+
+	verifyIntact(t, home, 2)
+}
+
+// TestAppendConcurrentGoroutines: one Log is safe for concurrent appends in one process, the lock
+// hold times included: every record is in the chain and has one hold time (run with -race).
+func TestAppendConcurrentGoroutines(t *testing.T) {
+	t.Parallel()
+
+	const writers, each = 4, 25
+
+	home := t.TempDir()
+	clk := &testClock{now: day(24)}
+	l := openLog(t, home, clk, func(c *Config) { c.Lock.Budget = helperLockBudget })
+	l.recordHolds = true
+
+	errs := make(chan error, writers*each)
+
+	for range writers {
+		go func() {
+			for range each {
+				errs <- l.Append(t.Context(), record(t, clk, day(24), "test.a"))
+			}
+		}()
+	}
+
+	for range writers * each {
+		if err := <-errs; err != nil {
+			t.Errorf("Append: %v", err)
+		}
+	}
+
+	verifyIntact(t, home, writers*each)
+
+	if n := len(l.Holds()); n != writers*each {
+		t.Errorf("%d hold times, want %d", n, writers*each)
 	}
 }

@@ -5,14 +5,16 @@ package eventlog
 
 import (
 	"context"
+	"errors"
 	"os"
 
 	"github.com/secruna/secruna/internal/platform/fslock"
+	"github.com/secruna/secruna/pkg/chain"
 )
 
 // Prune deletes under the lock the daily files older than log.retention_days except the newest,
-// after writing state/chain-anchor.json from the last record deleted (§8.7; the upload-pending
-// rule is not implemented). It returns the deleted names in date order; errors wrap ErrNotWritable.
+// after verifying them and writing state/chain-anchor.json from the last record deleted (§8.7; the
+// upload-pending rule is not implemented). A file that does not verify is kept and is an error. It returns the deleted names in date order; errors wrap ErrNotWritable.
 func (l *Log) Prune(ctx context.Context) ([]string, error) {
 	lk, err := fslock.Acquire(ctx, l.path(eventsDir, lockFile), l.cfg.Lock)
 	if err != nil {
@@ -45,28 +47,41 @@ func (l *Log) pruneLocked() ([]string, error) {
 		}
 	}
 
-	// The anchor is the last record of the newest file deleted; an empty file adds none.
-	for i := len(old) - 1; i >= 0; i-- {
-		line, _, _, err := lastLine(l.path(eventsDir, old[i]), false)
+	if len(old) == 0 {
+		return nil, nil
+	}
+
+	// The files to delete must verify from the current anchor, so that deleting them never hides a
+	// modified record; the anchor is the last record of the newest one (an empty file adds none).
+	from, err := readAnchor(l.cfg.Home)
+	if err != nil {
+		return nil, notWritable("prune", err)
+	}
+
+	v, err := chain.NewVerifier(chain.EventLog(), from)
+	if err != nil {
+		return nil, notWritable("prune", err)
+	}
+
+	next := from.Seq + 1
+	for _, f := range old {
+		fail, err := verifyFile(l.path(eventsDir, f), v, &next, func(chain.Verified) {})
+		if err == nil && fail != nil {
+			err = fail.Failure
+		}
+
 		if err != nil {
-			return nil, notWritable("prune "+old[i], err)
+			return nil, notWritable("prune "+f, err)
 		}
+	}
 
-		if line == nil {
-			continue
-		}
-
-		rec, _, err := adopt(line)
-		if err != nil {
-			return nil, notWritable("prune "+old[i], err)
-		}
-
-		a := anchor{ChainID: l.cfg.ChainID, Seq: rec.Seq, Hash: rec.Hash, PrunedThroughFile: old[len(old)-1]}
+	if res, err := v.Finish(); err == nil {
+		a := anchor{ChainID: l.cfg.ChainID, Seq: res.Head.Seq, Hash: res.Head.Hash, PrunedThroughFile: old[len(old)-1]}
 		if err := l.replace(anchorFile, a); err != nil {
-			return nil, err
+			return nil, notWritable("prune", err)
 		}
-
-		break
+	} else if !errors.Is(err, chain.ErrNoRecords) {
+		return nil, notWritable("prune", err)
 	}
 
 	for i, f := range old {

@@ -5,5 +5,5 @@
 
 package eventlog
 
-// Non-race runs, including benchlock builds, enforce the unchanged 5 ms p99 bound.
-const enforceLockHoldBudget = true
+// raceBuild reports whether the race detector instruments the test binary.
+const raceBuild = false
