@@ -1,0 +1,12 @@
+# Draft fixture: rests on Azure Pipelines facts not yet verified against the vendor documentation.
+schedules:
+  - cron: "0 3 * * *"
+    branches:
+      include: [main]
+jobs:
+  - job: nightly
+    steps:
+      - bash: |
+          git fetch origin +refs/pull/42/head:pr-42
+          git checkout pr-42
+      - script: codex exec --sandbox danger-full-access

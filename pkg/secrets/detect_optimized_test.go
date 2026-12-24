@@ -38,6 +38,8 @@ func originalFind(tab *table, text string, from int, keyed, overlap bool) []span
 				if !overlap || e > lastEnd {
 					if ns, ne, ok := p.accept(text, s, e); ok && ns >= from {
 						out = append(out, span{idx: i, start: ns, end: ne})
+					} else if ok && e > from {
+						next = s // the key name was taken for the secret
 					}
 				}
 				lastEnd = max(lastEnd, e)

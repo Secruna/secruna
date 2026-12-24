@@ -22,9 +22,16 @@ const (
 	freshWorkflow = "sarif-upload"
 	freshJob      = "upload"
 	freshBranch   = "main"
+
+	// maxJobs limits the job list. A run has four jobs, so 8 days of runs stay
+	// far below it; a longer list is refused, not cut.
+	maxJobs = 10000
 )
 
-var errNoJobs = errors.New("the job list has no jobs array")
+var (
+	errNoJobs      = errors.New("the job list has no jobs array")
+	errTooManyJobs = fmt.Errorf("the job list has more than %d jobs", maxJobs)
+)
 
 // Job is one entry of GET /repos/{owner}/{repo}/actions/runs/{id}/jobs, the
 // fields used. A skipped job has conclusion "skipped" and does not count.
@@ -52,8 +59,8 @@ func ParseJobs(content []byte) ([]Job, error) {
 	switch {
 	case file.Jobs == nil:
 		return nil, errNoJobs
-	case len(file.Jobs) > maxAlerts:
-		return nil, errTooMany
+	case len(file.Jobs) > maxJobs:
+		return nil, errTooManyJobs
 	}
 
 	return file.Jobs, nil

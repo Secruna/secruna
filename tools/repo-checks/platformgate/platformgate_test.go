@@ -322,6 +322,36 @@ func TestRunnersOfTheRepository(t *testing.T) {
 	}
 }
 
+// The gate reads the labels from the event payload, so removing the label must
+// start a new run: a green gate of the labelled run would stay otherwise. Only
+// a pull request cancels its older run: a cancelled weekly run opens no issue.
+// The job report creates its label first: gh refuses an issue with a label that
+// does not exist.
+func TestPlatformsWorkflowOfTheRepository(t *testing.T) {
+	t.Parallel()
+
+	raw, err := os.ReadFile(filepath.Join(repoRoot, ".github", "workflows", "platforms.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	content := string(raw)
+
+	for _, want := range []string{
+		"  pull_request:\n    types: [opened, synchronize, reopened, labeled, unlabeled]\n",
+		"  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n",
+	} {
+		if !strings.Contains(content, want) {
+			t.Errorf("platforms.yml does not contain %q", want)
+		}
+	}
+
+	label := strings.Index(content, "gh label create platform ")
+	if issue := strings.Index(content, "gh issue create "); label < 0 || issue < label {
+		t.Errorf("platforms.yml: the label platform is not created before the issue (offsets %d, %d)", label, issue)
+	}
+}
+
 // The saved API answer is bounded: a larger one is an error, not a shorter list.
 func TestParseFilesRefusesAnOversizedAnswer(t *testing.T) {
 	t.Parallel()

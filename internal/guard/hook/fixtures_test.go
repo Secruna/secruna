@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -164,17 +165,37 @@ func syntheticSecrets() map[string]string {
 }
 
 // credentialShapes are the contiguous credential forms that must never appear literally in the
-// corpus (acceptance criterion 4); the expanded templates match some of them.
-var credentialShapes = regexp.MustCompile(strings.Join([]string{
-	`gh[pousr]_[A-Za-z0-9]{30,}`,
-	`github_pat_[A-Za-z0-9_]{20,}`,
-	`(AKIA|ASIA)[0-9A-Z]{16}`,
-	`xox[abposr]-[A-Za-z0-9-]{10,}`,
-	`-----BEGIN [A-Z ]*PRIVATE KEY-----`,
-	`sk-[A-Za-z0-9_-]{20,}`,
-	`glpat-[A-Za-z0-9_-]{20}`,
-	`AIza[0-9A-Za-z_-]{35}`,
-}, "|"))
+// corpus (acceptance criterion 4); the expanded templates match some of them. Each form starts
+// with one of its literal prefixes: the search for them is what keeps a 2 MiB payload cheap.
+var credentialShapes = []credentialShape{ //nolint:gochecknoglobals // immutable test data
+	newCredentialShape(`[A-Za-z0-9]{30,}`, "ghp_", "gho_", "ghu_", "ghs_", "ghr_"),
+	newCredentialShape(`[A-Za-z0-9_]{20,}`, "github_pat_"),
+	newCredentialShape(`[0-9A-Z]{16}`, "AKIA", "ASIA"),
+	newCredentialShape(`[A-Za-z0-9-]{10,}`, "xoxa-", "xoxb-", "xoxp-", "xoxo-", "xoxs-", "xoxr-"),
+	newCredentialShape(`[A-Z ]*PRIVATE KEY-----`, "-----BEGIN "),
+	newCredentialShape(`[A-Za-z0-9_-]{20,}`, "sk-"),
+	newCredentialShape(`[A-Za-z0-9_-]{20}`, "glpat-"),
+	newCredentialShape(`[0-9A-Za-z_-]{35}`, "AIza"),
+}
+
+type credentialShape struct {
+	prefixes []string
+	re       *regexp.Regexp // one of the prefixes, then the rest of the form
+}
+
+func newCredentialShape(rest string, prefixes ...string) credentialShape {
+	quoted := make([]string, len(prefixes))
+	for i, p := range prefixes {
+		quoted[i] = regexp.QuoteMeta(p)
+	}
+	return credentialShape{prefixes, regexp.MustCompile("(?:" + strings.Join(quoted, "|") + ")" + rest)}
+}
+
+func hasCredentialShape(s string) bool {
+	return slices.ContainsFunc(credentialShapes, func(c credentialShape) bool {
+		return slices.ContainsFunc(c.prefixes, func(p string) bool { return strings.Contains(s, p) }) && c.re.MatchString(s)
+	})
+}
 
 // expandSecrets replaces each template by its synthetic value; an unknown template is reported.
 func expandSecrets(raw []byte) ([]byte, []string) {
@@ -314,7 +335,7 @@ func fixtureTextProblem(raw []byte) string {
 	if !utf8.Valid(raw) {
 		return "invalid UTF-8"
 	}
-	if credentialShapes.Match(raw) {
+	if hasCredentialShape(string(raw)) {
 		return "contains a contiguous credential-shaped literal; use a {{secret:…}} template"
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -328,10 +349,13 @@ func fixtureTextProblem(raw []byte) string {
 		if !ok {
 			continue
 		}
-		if credentialShapes.MatchString(s) {
+		if hasCredentialShape(s) {
 			return "contains an escaped credential-shaped literal; use a {{secret:…}} template"
 		}
 		for _, c := range s {
+			if ' ' <= c && c <= '~' {
+				continue // printable ASCII, most of a large payload
+			}
 			if unicode.Is(unicode.Cf, c) || (unicode.IsControl(c) && c != '\n' && c != '\r' && c != '\t') {
 				return "contains a hidden character (control or format)"
 			}
@@ -469,7 +493,7 @@ func checkHookIO(fsys fs.FS) (int, []string) {
 			problems = append(problems, fmt.Sprintf("%s: %v", name, err))
 			continue
 		}
-		if credentialShapes.Match(raw) {
+		if hasCredentialShape(string(raw)) {
 			problems = append(problems, name+": contains a contiguous credential-shaped literal")
 		}
 		var g goldenHookIO
@@ -678,6 +702,26 @@ func TestFixtureCorpusNegativeControl(t *testing.T) {
 				t.Errorf("broken corpus not caught: want a problem containing %q, got %q", tt.want, r.problems)
 			}
 		})
+	}
+}
+
+// TestCredentialShapes finds each form after each of its prefixes and not one character short.
+func TestCredentialShapes(t *testing.T) {
+	t.Parallel()
+
+	rests := []string{
+		strings.Repeat("A", 30), strings.Repeat("A", 20), strings.Repeat("A", 16), strings.Repeat("A", 10),
+		"EC PRIVATE KEY-----", strings.Repeat("A", 20), strings.Repeat("A", 20), strings.Repeat("A", 35),
+	}
+	if len(rests) != len(credentialShapes) {
+		t.Fatalf("%d forms, %d samples", len(credentialShapes), len(rests))
+	}
+	for i, shape := range credentialShapes {
+		for _, prefix := range shape.prefixes {
+			if s := "x " + prefix + rests[i]; !hasCredentialShape(s) || hasCredentialShape(s[:len(s)-1]) {
+				t.Errorf("form %d, prefix %q: found %t, one character short %t; want true, false", i, prefix, hasCredentialShape(s), hasCredentialShape(s[:len(s)-1]))
+			}
+		}
 	}
 }
 

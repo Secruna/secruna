@@ -1,0 +1,18 @@
+[
+  {
+    "rule_id": "SCN-705",
+    "severity": "low",
+    "client": "cursor",
+    "location": {
+      "path": ".cursor/hooks.json"
+    },
+    "evidence": {
+      "client": "cursor",
+      "event": "preToolUse",
+      "handler": "./scripts/tool-guard.sh",
+      "fail_closed": false,
+      "kind": "cursor",
+      "severity_modifiers": []
+    }
+  }
+]

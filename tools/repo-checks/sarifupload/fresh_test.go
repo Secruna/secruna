@@ -108,6 +108,32 @@ func TestFreshEdges(t *testing.T) {
 	}
 }
 
+// A job list at the limit is read; one job more fails closed and names the
+// limit: a flooded list never decides.
+func TestFreshJobLimit(t *testing.T) {
+	t.Parallel()
+
+	list := func(jobs int) string {
+		return `{"jobs":[` + strings.TrimSuffix(strings.Repeat("{},", jobs), ",") + `]}`
+	}
+
+	if jobs, err := ParseJobs([]byte(list(maxJobs))); err != nil || len(jobs) != maxJobs {
+		t.Errorf("ParseJobs() at the limit = %d jobs, %v; want %d jobs", len(jobs), err, maxJobs)
+	}
+
+	path := filepath.Join(t.TempDir(), "jobs.json")
+	if err := os.WriteFile(path, []byte(list(maxJobs+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const want = "sarifupload: fresh: the job list has more than 10000 jobs: failing closed\n"
+
+	code, stdout, stderr := runMain(t, "fresh", "-jobs", path, "-now", testNow)
+	if code != kit.ExitCannotRun || stdout != "" || stderr != want {
+		t.Errorf("fresh over the limit = %d, stdout %q, stderr %q; want %d and stderr %q", code, stdout, stderr, kit.ExitCannotRun, want)
+	}
+}
+
 // Absent or unparsable arguments of the fresh mode fail closed with exit 2.
 func TestFreshFailsClosed(t *testing.T) {
 	t.Parallel()

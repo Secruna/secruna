@@ -6,6 +6,7 @@ package policy
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/secruna/secruna/pkg/action"
 )
 
 // lintDir holds one directory per validation code of A.9 (A.14: "Each validation code fires on
@@ -446,6 +449,181 @@ func TestLintBranches(t *testing.T) {
 				t.Errorf("%s fired: %v", tc.code, got)
 			case tc.want != "" && (len(messages) != 1 || !strings.Contains(messages[0], tc.want)):
 				t.Errorf("%s messages %q, want one with %q: %v", tc.code, messages, tc.want, got)
+			}
+		})
+	}
+}
+
+// lintMessages returns the messages of got with the code.
+func lintMessages(got []Diagnostic, code string) []string {
+	var messages []string
+
+	for _, d := range got {
+		if d.Code == code {
+			messages = append(messages, d.Message)
+		}
+	}
+
+	return messages
+}
+
+// TestLintMatcherAgreement: a glob, a window or a freeze that the matcher refuses is an error of
+// Check too (POL-E014, POL-E016), and what the matcher accepts is not. A policy that passes
+// validation must not fail at every evaluation.
+func TestLintMatcherAgreement(t *testing.T) {
+	t.Parallel()
+
+	rule := func(when string) string {
+		return "rules:\n  - { id: r, when: " + when + ", then: blocked, reason: r }\n"
+	}
+	path := func(glob string) string { return rule("{ kind: file_write, path_glob: ['" + glob + "'] }") }
+
+	for _, tc := range []struct {
+		name, body, code string
+		want             string // the message; "" means that code does not fire
+		device           string // the operating system of the matcher; linux when empty
+	}{
+		{name: "relative path glob", body: path("src/**"), code: "POL-E014", want: "path_glob: neither absolute nor beginning with a double star"},
+		{name: "other variable", body: path("/srv/$USER/**"), code: "POL-E014", want: "path_glob: too long, holding NUL or a variable, or not known to be in NFC"},
+		{name: "home of another user", body: path("~alice/**"), code: "POL-E014", want: "path_glob: a tilde that is not the known home directory"},
+		{name: "too many alternatives", body: path("/srv" + strings.Repeat("/{a,b}", 7)), code: "POL-E014", want: "path_glob: too many alternatives"},
+		{name: "relative scope glob", body: "scopes:\n  mine: [\"src/**\"]\n", code: "POL-E014", want: "scopes: neither absolute nor beginning with a double star"},
+		{name: "home", body: path("~"), code: "POL-E014"},
+		{name: "below home", body: path("~/notes/*.md"), code: "POL-E014"},
+		{name: "variables", body: "scopes:\n  mine: [\"${home}/a\", \"${temp}/b/**\", \"${workspace}/{c,d}\"]\n", code: "POL-E014"},
+		{name: "any directory", body: path("**/*.pem"), code: "POL-E014"},
+		{name: "Windows path", body: path(`C:\srv\**`), code: "POL-E014", device: "windows"},
+
+		{name: "brace over two words", body: rule(`{ kind: shell, args_match: ["{main, release}"] }`), code: "POL-E014", want: "args_match: a brace is not closed"},
+		{name: "no word", body: rule(`{ kind: shell, args_match_none: [" "] }`), code: "POL-E014", want: "args_match_none: holds no word"},
+		{name: "two words", body: rule(`{ kind: shell, args_match: ["{-f,--force} main"] }`), code: "POL-E014"},
+
+		{name: "empty window", body: "time:\n  windows:\n    w: { hours: \"08:00-08:00\" }\n", code: "POL-E016", want: "window w: starts and ends at the same time"},
+		{name: "whole day", body: "time:\n  windows:\n    w: { hours: \"00:00-24:00\" }\n", code: "POL-E016"},
+		{name: "window over midnight", body: "time:\n  windows:\n    w: { hours: \"22:00-06:00\" }\n", code: "POL-E016"},
+		// 02:45 does not exist on that day in Berlin and is read as 03:45.
+		{name: "freeze in the skipped hour", body: "time:\n  zone: Europe/Berlin\n  freezes:\n    - { name: f, from: \"2026-03-29T02:45\", to: \"2026-03-29T03:15\" }\n", code: "POL-E016", want: "freeze f: from is not before to"},
+		{name: "the same freeze in UTC", body: "time:\n  freezes:\n    - { name: f, from: \"2026-03-29T02:45\", to: \"2026-03-29T03:15\" }\n", code: "POL-E016"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := merged(t, org(tc.body))
+			got := Check(e, ValidateOptions{})
+			positioned(t, got)
+
+			if messages, want := lintMessages(got, tc.code), map[bool][]string{true: {tc.want}}[tc.want != ""]; !slices.Equal(messages, want) {
+				t.Errorf("%s messages %q, want %q", tc.code, messages, want)
+			}
+
+			ctx := action.PathContext{OS: cmp.Or(tc.device, "linux"), Home: "/home/dev", Cwd: "/work/repo"}
+			if tc.device == "windows" {
+				ctx.Home, ctx.Cwd = "C:/Users/dev", "C:/work"
+			}
+
+			d := e.Layers[0].Doc
+			m, err := NewMatcher(Sets{Builtin: &action.Scopes{}, Paths: ctx, Scopes: d.Scopes, Time: d.Time})
+
+			if err == nil && len(d.Rules) > 0 {
+				_, err = m.MatchChecked(d.Rules[0].When, Subject{})
+			}
+
+			if refused := err != nil; refused != (tc.want != "") {
+				t.Errorf("the matcher disagrees with Check: %v", err)
+			}
+		})
+	}
+}
+
+// TestLintHostPattern: a host set takes no glob beyond "*.domain" (A.4.2). The schema refuses
+// any other pattern, so that no code of Check is needed.
+func TestLintHostPattern(t *testing.T) {
+	t.Parallel()
+
+	for pattern, valid := range map[string]bool{
+		"example.com": true, "*.example.com": true, "[::1]": true,
+		"exa*.com": false, "*": false, "{a,b}.example.com": false, "**.example.com": false,
+	} {
+		res := Validate([]Input{orgInput("hosts:\n  h: [\"" + pattern + "\"]\n")}, CheckOptions{})
+		if res.Valid != valid || !valid && (len(res.Diagnostics) == 0 || res.Diagnostics[0].Code != "POL-E002") {
+			t.Errorf("%s: valid=%v, want %v: %v", pattern, res.Valid, valid, res.Diagnostics)
+		}
+	}
+}
+
+// TestLintDuplicateIDs: the rules, the unattended rules and the exceptions of one document share
+// one id namespace (A.3), because the qualified id of a decision record does not tell them apart.
+func TestLintDuplicateIDs(t *testing.T) {
+	t.Parallel()
+
+	const (
+		rule       = "rules:\n  - { id: same, when: { kind: shell }, then: blocked, reason: r }\n"
+		unattended = "unattended:\n  rules:\n    - { id: same, when: { kind: shell }, then: blocked, reason: r }\n"
+		exception  = "exceptions:\n  - { id: same, relaxes: p, when: { kind: shell }, then: auto, reason: r, granted_at: \"2026-11-01\", expires: \"2026-11-20\" }\n"
+	)
+
+	for _, tc := range []struct {
+		name string
+		docs []src
+		want int
+	}{
+		{"rule and unattended rule", []src{org(rule + unattended)}, 1},
+		{"rule and exception", []src{user(rule + exception)}, 1},
+		{"all three", []src{user(rule + unattended + exception)}, 2},
+		{"two documents", []src{org(rule), user(rule)}, 0},
+	} {
+		if got := lintMessages(Check(merged(t, tc.docs...), ValidateOptions{}), "POL-E010"); len(got) != tc.want {
+			t.Errorf("%s: POL-E010 messages %q, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestLintCustomSecrets: the texts of a document are checked with the custom secret patterns of
+// its own and of the higher layers too (POL-E013, POL-E044), and a custom pattern that the
+// secret detection refuses is reported instead of being left out silently.
+func TestLintCustomSecrets(t *testing.T) {
+	t.Parallel()
+
+	const (
+		custom = "secrets:\n  custom:\n    - { name: ticket, regex: \"acme-[0-9]{8}\" }\n"
+		rule   = "rules:\n  - { id: r, title: \"T %s\", when: { kind: shell }, then: blocked, reason: \"R %s\", agent_hint: \"H %s\" }\n"
+		reason = "reason of r contains a credential-shaped value"
+		hint   = "agent_hint of r contains a credential-shaped value"
+		title  = "title of r contains a credential-shaped value"
+	)
+
+	leak := strings.ReplaceAll(rule, "%s", "acme-"+"12345678")
+	harmless := strings.ReplaceAll(rule, "%s", "acme")
+	pattern := func(fields string) string { return "secrets:\n  custom:\n    - { " + fields + " }\n" }
+
+	for _, tc := range []struct {
+		name string
+		docs []src
+		want []string // the messages of POL-E012, POL-E013 and POL-E044, in that order
+	}{
+		{"own pattern", []src{org(custom + leak)}, []string{reason, hint, title}},
+		{"pattern of a higher layer", []src{org(custom), user(leak)}, []string{reason, hint, title}},
+		{"pattern of a lower layer", []src{org(leak), user(custom)}, nil},
+		{"no match", []src{org(custom + harmless)}, nil},
+		{"min_length", []src{org(pattern("name: ticket, regex: \"acme-[0-9]{8}\", min_length: 20") + leak)}, nil},
+		{"entropy_min", []src{org(pattern("name: ticket, regex: \"acme-[0-9]{8}\", entropy_min: 700") + leak)}, nil},
+		{
+			"refused pattern beside a good one",
+			[]src{org(custom + "    - { name: all, regex: \".*\" }\n" + leak)},
+			[]string{"secrets.custom.regex: custom:all is refused: it matches the empty string or a value that is not a secret, or repeats a name", reason, hint, title},
+		},
+		{"not RE2, reported once", []src{org(pattern("name: bad, regex: \"(?=a)\"") + harmless)}, []string{"secrets.custom.regex: invalid or unsupported Perl syntax; look-around and back-references are not available"}},
+		{"name of a higher layer", []src{org(custom), user(custom + harmless)}, nil}, // POL-E024 of Merge
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := Check(merged(t, tc.docs...), ValidateOptions{})
+			positioned(t, got)
+
+			messages := slices.Concat(lintMessages(got, "POL-E012"), lintMessages(got, "POL-E013"), lintMessages(got, "POL-E044"))
+			if !slices.Equal(messages, tc.want) {
+				t.Errorf("messages %q, want %q", messages, tc.want)
 			}
 		})
 	}

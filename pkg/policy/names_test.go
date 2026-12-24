@@ -394,6 +394,10 @@ func TestRuleNameLimits(t *testing.T) {
 	in := func(key, value string) string {
 		return rules(rule("push-asks", "{kind: shell, program: git}", "ask", key+": "+value))
 	}
+	// block writes the rule in block style, where a value can be a block scalar.
+	block := func(key, value string) string {
+		return enforce + "rules:\n  - id: push-asks\n    " + key + ": " + value + "\n    when: {kind: shell, program: git}\n    then: ask\n    reason: \"Asks.\"\n"
+	}
 	unattended := func(key, value string) string {
 		return enforce + "unattended:\n  rules:\n" + strings.ReplaceAll(rule("no-curl", "{kind: shell, program: curl}", "blocked", key+": "+value), "  - ", "    - ")
 	}
@@ -416,6 +420,14 @@ func TestRuleNameLimits(t *testing.T) {
 		{"description of 400 two-byte code points", in("description", q(strings.Repeat("ü", 400))), ""},
 		{"empty description", in("description", `""`), "/rules/0/description"},
 		{"description with a line feed", in("description", q(`two\nlines`)), "/rules/0/description"},
+		{"title in a folded block scalar, final line feed stripped", block("title", ">-\n      Push to a\n      protected branch"), ""},
+		{"title in a folded block scalar with its final line feed", block("title", ">\n      Push to a\n      protected branch"), "/rules/0/title"},
+		{"title in an empty folded block scalar", block("title", ">"), "/rules/0/title"},
+		{"title in an empty stripped block scalar", block("title", ">-\n"), "/rules/0/title"},
+		{"title in an empty kept block scalar", block("title", ">+\n\n"), "/rules/0/title"},
+		{"title without a value", block("title", ""), "/rules/0/title"},
+		{"description in an empty folded block scalar", block("description", ">"), "/rules/0/description"},
+		{"description in an empty literal block scalar", block("description", "|-\n"), "/rules/0/description"},
 		{"unattended title of 80 characters", unattended("title", q(strings.Repeat("u", 80))), ""},
 		{"unattended title of 81 characters", unattended("title", q(strings.Repeat("u", 81))), "/unattended/rules/0/title"},
 		{"unattended description of 401 characters", unattended("description", q(strings.Repeat("u", 401))), "/unattended/rules/0/description"},
@@ -440,6 +452,84 @@ func TestRuleNameLimits(t *testing.T) {
 			}) || slices.ContainsFunc(r.Diagnostics, func(d Diagnostic) bool { return d.Code != CodeSchema }) {
 				t.Errorf("messages %v: want POL-E002 at %s and no other code", r.Diagnostics, tc.at)
 			}
+		})
+	}
+}
+
+// refusedInNames are the code points that a title and a description refuse (A.3.3), as
+// inclusive ranges: controls, zero-width and direction marks, line and paragraph separators,
+// embeddings, overrides, invisible operators, isolates and the byte order mark.
+func refusedInNames() [][2]rune {
+	return [][2]rune{
+		{0x0000, 0x001F}, {0x007F, 0x009F}, {0x061C, 0x061C}, {0x200B, 0x200F}, {0x2028, 0x202E}, {0x2060, 0x2069}, {0xFEFF, 0xFEFF},
+	}
+}
+
+// TestRuleNameCodePoints: a title or a description holding any refused code point is POL-E002
+// at the key, and the message does not repeat the value; the code points on both sides of each
+// range are accepted. The value is written as a YAML escape, which reaches every code point.
+func TestRuleNameCodePoints(t *testing.T) {
+	t.Parallel()
+
+	check := func(key string, r rune, refused bool) {
+		body := rules(rule("push-asks", "{kind: shell, program: git}", "ask", fmt.Sprintf(`%s: "left\u%04Xright"`, key, r)))
+		got := Validate([]Input{orgInput(body)}, CheckOptions{})
+
+		if !refused {
+			if !got.Valid || len(got.Diagnostics) != 0 {
+				t.Errorf("%s with U+%04X: %v; want valid", key, r, got.Diagnostics)
+			}
+
+			return
+		}
+
+		want := "/rules/0/" + key + ": value does not have the required form"
+		if got.Valid || got.ExitCode != 1 || len(got.Diagnostics) != 1 || got.Diagnostics[0].Code != CodeSchema || got.Diagnostics[0].Message != want {
+			t.Errorf("%s with U+%04X: exit %d, %v; want exit 1 and POL-E002 %s", key, r, got.ExitCode, got.Diagnostics, want)
+		}
+	}
+
+	for _, key := range []string{"title", "description"} {
+		for _, span := range refusedInNames() {
+			for r := span[0]; r <= span[1]; r++ {
+				check(key, r, true)
+			}
+
+			if span[0] > 0 {
+				check(key, span[0]-1, false)
+			}
+
+			check(key, span[1]+1, false)
+		}
+	}
+}
+
+// TestBlankRuleTitles: a title of white space only is within the limits of A.3.3 and is
+// accepted; it is empty after trimming, so two of them are not the same title (POL-W024),
+// while titles that differ only in case and in the white space around them are.
+func TestBlankRuleTitles(t *testing.T) {
+	t.Parallel()
+
+	two := func(a, b string) string {
+		return rules(
+			rule("first", "{kind: shell, program: git}", "ask", `title: "`+a+`"`),
+			rule("second", "{kind: shell, program: curl}", "ask", `title: "`+b+`"`))
+	}
+
+	for _, tc := range []struct {
+		name, body string
+		want       []string
+	}{
+		{"spaces", two(" ", " "), []string{}},
+		{"spaces of different kinds", two("  ", `\u00A0\u3000`), []string{}},
+		{"the same title with white space around it", two("Push to main", `\u00A0 push TO main `), []string{CodeDuplicateTitle}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := Validate([]Input{orgInput(tc.body)}, CheckOptions{})
+			equal(t, "codes", codesOf(r), tc.want)
+			equal(t, "valid", r.Valid, true)
 		})
 	}
 }
@@ -563,6 +653,74 @@ func TestRuleNamesNeverChangeADecision(t *testing.T) {
 			named += k
 
 			if got := decideCompiled(t, text, s); !bytes.Equal(got, want) {
+				t.Fatalf("check %d: a title or a description changed the decision\nsubject: %s\npolicy:\n%s\nwith names: %s\nwant:       %s",
+					i, describeSubject(s), p, got, want)
+			}
+		}
+
+		if named > 0 {
+			cases++
+		}
+	}
+
+	t.Logf("%d of %d cases named at least one rule", cases, n)
+
+	if cases*2 < n {
+		t.Errorf("only %d of %d cases named a rule; want at least half", cases, n)
+	}
+}
+
+// namedSources are the documents of p with a drawn title and description, or none, on every
+// rule and every unattended rule, and the number of rules that got one.
+func namedSources(g *drawer, p genPolicy) ([]Source, int) {
+	n := 0
+	name := func(list []Rule) []Rule {
+		list = slices.Clone(list)
+
+		for i := range list {
+			if g.chance(80) {
+				list[i].Title, n = pick(g, nameTexts()...), n+1
+			}
+
+			if g.chance(60) {
+				list[i].Description = pick(g, nameTexts()...)
+			}
+		}
+
+		return list
+	}
+
+	out := p.sources()
+	for _, src := range out {
+		src.Doc.Rules = name(src.Doc.Rules)
+
+		if src.Doc.Unattended != nil {
+			u := *src.Doc.Unattended
+			u.Rules = name(u.Rules)
+			src.Doc.Unattended = &u
+		}
+	}
+
+	return out, n
+}
+
+// TestRuleNamesNeverChangeASourceDecision: the property of TestRuleNamesNeverChangeADecision
+// for documents that are merged and evaluated without the compiled form, as the embedded tests
+// of a policy document are.
+func TestRuleNamesNeverChangeASourceDecision(t *testing.T) {
+	n, cases := checks(t), 0
+
+	for i := range n {
+		g := newGen(i)
+		p, s := genPolicyOf(g), genSubject(g)
+		want := jcs(t, evaluate(t, p.sources(), s))
+		named := 0
+
+		for range 2 { // add names, then change them
+			docs, k := namedSources(g, p)
+			named += k
+
+			if got := jcs(t, evaluate(t, docs, s)); !bytes.Equal(got, want) {
 				t.Fatalf("check %d: a title or a description changed the decision\nsubject: %s\npolicy:\n%s\nwith names: %s\nwant:       %s",
 					i, describeSubject(s), p, got, want)
 			}

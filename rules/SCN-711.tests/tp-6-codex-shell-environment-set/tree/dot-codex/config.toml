@@ -1,0 +1,8 @@
+model = "gpt-5"
+
+[shell_environment_policy]
+inherit = "core"
+
+[shell_environment_policy.set]
+CI = "1"
+CODEX_HOME = "/tmp/acme-prepared-711/codex"

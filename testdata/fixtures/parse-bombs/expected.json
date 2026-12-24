@@ -1,5 +1,5 @@
 {
-  "comment": "The parser-bomb set of scan-engine.md §13.4, read by TestBombs of internal/scan/parse. Per bomb: the diagnostics of the pipeline (git index reader, walk, guarded parser, model-node budget), the not_assessed records of a probe rule over the node kind the file would have produced, and the files that produced a model node. `source` says where the input comes from: a committed file of this directory, the generator tools/gen/bombs, or links the test creates. The goldens in the sub-directories belong to the tests of the single stages.",
+  "comment": "The parser-bomb set of scan-engine.md §13.4, then one bomb per §3.2 limit or parser which that section leaves out, read by TestBombs of internal/scan/parse. Per bomb: the diagnostics of the pipeline (git index reader, walk, guarded parser, model-node budget), the not_assessed records of a probe rule over the node kind the file would have produced, and the files that produced a model node. `source` says where the input comes from: a committed file of this directory, the generator tools/gen/bombs, or links the test creates. The goldens in the sub-directories belong to the tests of the single stages.",
   "bombs": [
     {
       "name": "billion-laughs-yaml",
@@ -76,13 +76,17 @@
     },
     {
       "name": "link-loop",
-      "source": "links created by the test: loop/a.json -> b.json, loop/b.json -> a.json, self.json -> self.json",
+      "source": "links created by the test: loop/a.json -> b.json, loop/b.json -> a.json, self.json -> self.json, and the directory loops dirloop/up -> .., .github/workflows/up -> .., .github/workflows/here -> . (the walk does not follow a directory link, so it ends; dirloop/up is at no discovery location and has no diagnostic)",
       "diagnostics": [
+        {"code": "symlink_dir_skipped", "class": "info", "path": ".github/workflows/here", "message": "symlink_dir_skipped"},
+        {"code": "symlink_dir_skipped", "class": "info", "path": ".github/workflows/up", "message": "symlink_dir_skipped"},
         {"code": "symlink_outside_root", "class": "warning", "path": "loop/a.json", "message": "dangling"},
         {"code": "symlink_outside_root", "class": "warning", "path": "loop/b.json", "message": "dangling"},
         {"code": "symlink_outside_root", "class": "warning", "path": "self.json", "message": "dangling"}
       ],
       "not_assessed": [
+        {"path": ".github/workflows/here", "reason": "input_unparsed"},
+        {"path": ".github/workflows/up", "reason": "input_unparsed"},
         {"path": "loop/a.json", "reason": "input_unparsed"},
         {"path": "loop/b.json", "reason": "input_unparsed"},
         {"path": "self.json", "reason": "input_unparsed"}
@@ -99,6 +103,38 @@
         {"path": ".github/workflows/all", "reason": "input_unparsed"},
         {"path": "slash.json", "reason": "input_unparsed"}
       ]
+    },
+    {
+      "name": "members",
+      "source": "generated: tools/gen/bombs members (an object with 10,001 members)",
+      "diagnostics": [
+        {"code": "parse_limit_exceeded", "class": "error", "path": "input.json", "line": 1, "column": 108892, "message": "limit: members"}
+      ],
+      "not_assessed": [{"path": "input.json", "reason": "input_unparsed"}]
+    },
+    {
+      "name": "elements",
+      "source": "generated: tools/gen/bombs elements (an array with 100,001 elements)",
+      "diagnostics": [
+        {"code": "parse_limit_exceeded", "class": "error", "path": "input.json", "line": 1, "column": 200002, "message": "limit: elements"}
+      ],
+      "not_assessed": [{"path": "input.json", "reason": "input_unparsed"}]
+    },
+    {
+      "name": "front-matter-nesting",
+      "source": "generated: tools/gen/bombs front-matter-nesting (Markdown front matter with 1,000 nested arrays; the mapping that holds them is depth 1)",
+      "diagnostics": [
+        {"code": "parse_limit_exceeded", "class": "error", "path": "AGENT.md", "line": 2, "column": 131, "message": "limit: depth"}
+      ],
+      "not_assessed": [{"path": "AGENT.md", "reason": "input_unparsed"}]
+    },
+    {
+      "name": "shell-command",
+      "source": "generated: tools/gen/bombs shell-command (one command of 64 KiB + 1 byte)",
+      "diagnostics": [
+        {"code": "line_too_long", "class": "warning", "path": "input.sh", "line": 1, "message": "command exceeds the length limit"}
+      ],
+      "not_assessed": [{"path": "input.sh", "reason": "input_unparsed"}]
     }
   ]
 }

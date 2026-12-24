@@ -10,10 +10,11 @@ import (
 	"time"
 )
 
-// The guards of scan-engine §3.2 that hold whatever a
-// parser does: the soft memory limit of the process, the wall-time budget of
-// one file and the model-node limit of one unit. Each ends in a diagnostic
-// and an unparsed file, never in a crash or a partial model.
+// The guards of scan-engine §3.2: the soft memory limit of the process, the
+// wall-time budget of one file and the model-node limit of one unit. Each
+// ends in a diagnostic and an unparsed file, never in a partial model. A
+// parser panic is recovered; a stack overflow from unbounded recursion is
+// fatal and cannot be, so the parsers' own depth limits must prevent it.
 
 // SetMemoryLimit sets the soft memory limit of the process to
 // MemoryLimitBytes (§3.2). The scan calls it once, at its start; the setting
@@ -37,10 +38,12 @@ func leavesUnparsed(d Diagnostic) bool {
 // Guard runs one parser on one file under the guards of §3.2 and returns
 // either the parser's tree or no tree:
 //
-//   - the parser gets a context that ends after ParseWallTime; when the
-//     budget has ended by the time the parser returns, its result is
-//     dropped and the one diagnostic is parse_timeout; an ended caller
-//     context instead yields parse_error with message "parse canceled";
+//   - the parser runs in its own goroutine with a context that ends after
+//     ParseWallTime; Guard returns when the parser does or when that
+//     context ends, whichever is first. When the budget has ended, any
+//     result is dropped and the one diagnostic is parse_timeout; an ended
+//     caller context instead yields parse_error with message "parse
+//     canceled";
 //   - a parser that panics or returns no tree without a refusal diagnostic
 //     yields no tree and parse_error;
 //   - a tree that comes with a diagnostic of class error, or with
@@ -48,8 +51,10 @@ func leavesUnparsed(d Diagnostic) bool {
 //     line), is dropped, so that the rules of the file are not assessed
 //     instead of run on a part of it.
 //
-// A parser that never reads its context is not interrupted: Guard bounds what
-// is kept, the size limit and the pre-scan bound the work.
+// A parser that never reads its context is not stopped: the scan goes on
+// after the budget, while the parser's goroutine runs to its end in the
+// background and its result is discarded. Its work is bounded by the size
+// limit and the pre-scan, not by Guard.
 func Guard[T any](ctx context.Context, in Input, parser func(context.Context, Input) (*T, []Diagnostic)) (*T, []Diagnostic) {
 	return guardWithin(ctx, ParseWallTime, in, parser)
 }
@@ -62,14 +67,32 @@ func guardWithin[T any](ctx context.Context, budget time.Duration, in Input, par
 	pctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 
-	defer func() {
-		if recover() != nil {
-			// The panic value may quote the input; it is not reported.
-			doc, diags = nil, []Diagnostic{NewDiagnostic(CodeParseError, at, "parser failed")}
-		}
+	type result struct {
+		doc   *T
+		diags []Diagnostic
+	}
+
+	// Buffered, so that a parser that returns after Guard has left does not
+	// block for ever.
+	done := make(chan result, 1)
+
+	go func() {
+		defer func() {
+			if recover() != nil {
+				// The panic value may quote the input; it is not reported.
+				done <- result{diags: []Diagnostic{NewDiagnostic(CodeParseError, at, "parser failed")}}
+			}
+		}()
+
+		d, ds := parser(pctx, in)
+		done <- result{d, ds}
 	}()
 
-	doc, diags = parser(pctx, in)
+	select {
+	case r := <-done:
+		doc, diags = r.doc, r.diags
+	case <-pctx.Done():
+	}
 
 	if ctx.Err() != nil {
 		return nil, []Diagnostic{NewDiagnostic(CodeParseError, at, "parse canceled")}
@@ -91,7 +114,9 @@ func guardWithin[T any](ctx context.Context, budget time.Duration, in Input, par
 }
 
 // UnitBudget counts the model nodes of one unit against MaxModelNodes
-// (§3.2). The zero value is an empty budget; it is used by one goroutine.
+// (§3.2). It counts model nodes, not the values nested in them: those are
+// bounded per file by the member, element, YAML node and depth limits. The
+// zero value is an empty budget; it is used by one goroutine.
 type UnitBudget struct {
 	nodes    int
 	exceeded bool

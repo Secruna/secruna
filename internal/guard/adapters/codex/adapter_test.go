@@ -181,6 +181,70 @@ func TestToolKinds(t *testing.T) {
 	}
 }
 
+// TestSubagentType: tool_input.agent_type is the type of a subagent start, for both names of
+// the tool and both tool events; an absent or null member leaves the type out.
+func TestSubagentType(t *testing.T) {
+	t.Parallel()
+	for _, event := range []string{EventPreToolUse, EventPostToolUse} {
+		for _, tool := range []string{"spawn_agent", "Agent"} {
+			for input, want := range map[string]string{
+				`{"prompt":"x","agent_type":"reviewer"}`:            "reviewer",
+				`{"agent_type":"` + strings.Repeat("x", 128) + `"}`: strings.Repeat("x", 128),
+				`{"prompt":"x"}`:      "",
+				`{"agent_type":null}`: "",
+				`{"Agent_Type":"reviewer","subagent_type":"code-reviewer"}`: "",
+			} {
+				p, err := Decode(event, payload(t, event, tool, json.RawMessage(input)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				a, err := p.Action(testEnv())
+				if err != nil {
+					t.Errorf("%s %s %s: %v", event, tool, input, err)
+					continue
+				}
+				if err := action.Validate(a); err != nil {
+					t.Errorf("%s %s %s: Validate: %v", event, tool, input, err)
+				}
+				got := ""
+				if a.Subagent != nil {
+					got = a.Subagent.Type
+				}
+				if got != want || (a.Subagent != nil) != (want != "") {
+					t.Errorf("%s %s %s: subagent %+v, want type %q", event, tool, input, a.Subagent, want)
+				}
+			}
+		}
+	}
+
+	if a := normalised(t, "acme_custom_tool", map[string]string{"agent_type": "reviewer"}, testEnv()); a.Subagent != nil {
+		t.Errorf("a tool that starts no subagent has subagent %+v", a.Subagent)
+	}
+}
+
+// TestSubagentTypeRefused: an agent_type that is no string, or longer than action-v1 allows,
+// gives no Action, and the error does not repeat it.
+func TestSubagentTypeRefused(t *testing.T) {
+	t.Parallel()
+	const marker = "MARKERacme"
+	for _, value := range []string{
+		`false`, `42`, `["` + marker + `"]`, `{"type":"` + marker + `"}`, `"` + marker + strings.Repeat("x", 119) + `"`,
+	} {
+		p, err := Decode(EventPreToolUse, payload(t, EventPreToolUse, "spawn_agent", json.RawMessage(`{"agent_type":`+value+`}`)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := p.Action(testEnv())
+		if !errors.Is(err, ErrPayload) || !reflect.DeepEqual(a, action.Action{}) {
+			t.Errorf("%s: kind %q, error %v; want the zero Action and ErrPayload", value, a.Kind, err)
+			continue
+		}
+		if strings.Contains(err.Error(), marker) {
+			t.Errorf("%s: the error repeats the input: %v", value, err)
+		}
+	}
+}
+
 // TestMCPServerName: the configured server names are matched longest-first before the
 // first-"__" rule (guard-classification §3.4).
 func TestMCPServerName(t *testing.T) {

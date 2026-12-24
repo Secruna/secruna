@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-622
-version: 2
+version: 3
 title: Merge request code fetched before the agent runs in a pipeline it does not configure
 target: gitlab-ci
 priority: should
@@ -34,7 +34,8 @@ description:
   false_positives: >-
     A fetch into a separate directory that the agent is not started in is not matched. Scan cannot tell from
     the model whether a job runs only in merge request pipelines, where the contributor already controls
-    every file; such a job is matched too.
+    every file; such a job is matched too. A git fetch counts without a checkout after it, although it alone
+    leaves the files of the directory unchanged.
 remediation: >-
   Start the agent in a checkout of the protected branch. If it must read the merge request's files, fetch them
   into a separate directory and pass that directory as data, and give that job no protected variables or ID

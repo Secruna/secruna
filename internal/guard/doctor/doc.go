@@ -6,10 +6,11 @@
 //
 // Guard health checks.
 //
-// Implemented so far: DetectClaudePlugin (plugin install fields, §11.5) and
-// CheckRegistrationHome (check 10 of §13.2: every Guard registration carries
-// --home with the resolved home; ADR 0023). The guard doctor command, which
-// reads the client files and runs the checks, is not implemented.
+// Implemented: DetectClaudePlugin (plugin install fields, §11.5), and Run,
+// which guard doctor calls: checks 1 to 9 of §13.2 and check 10, that every
+// Guard registration carries --home with the recorded home (ADR 0023) and that
+// no settings file of the install sets a redirecting env variable. The Codex
+// config.toml and settings files outside the install are not read for check 10.
 //
 // Design notes (private): guard-runtime §13.
 package doctor

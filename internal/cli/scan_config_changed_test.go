@@ -15,6 +15,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/secruna/secruna/internal/cli"
+	"github.com/secruna/secruna/internal/scan/baseline"
 	"github.com/secruna/secruna/internal/scan/discover/gitindex"
 	"github.com/secruna/secruna/pkg/schema"
 )
@@ -34,9 +35,11 @@ suppress:
 
 // suppressionResult is the part of secruna.scan/v1 these tests read.
 type suppressionResult struct {
-	Findings   []schema.Finding    `json:"findings"`
-	Suppressed []schema.Suppressed `json:"suppressed"`
-	Summary    struct {
+	Findings    []schema.Finding    `json:"findings"`
+	Suppressed  []schema.Suppressed `json:"suppressed"`
+	Baselined   baseline.Summary    `json:"baselined"`
+	Diagnostics []schema.Diagnostic `json:"diagnostics"`
+	Summary     struct {
 		Suppressed int `json:"suppressed"`
 	} `json:"summary"`
 }

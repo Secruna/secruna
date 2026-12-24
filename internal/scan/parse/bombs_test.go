@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -27,6 +28,7 @@ import (
 	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/parse"
 	"github.com/secruna/secruna/internal/scan/rules"
+	"github.com/secruna/secruna/pkg/mcpid"
 	"github.com/secruna/secruna/tools/gen/bombs"
 )
 
@@ -70,7 +72,7 @@ type golden struct {
 
 // bomb is one unit of the set. files maps a unit-relative path to its
 // content, links a link path to its target, patterns a candidate glob to
-// the parser format (json, toml, yaml or lines).
+// the parser format (json, toml, yaml, lines, frontmatter or shell).
 type bomb struct {
 	name     string
 	patterns [][2]string
@@ -114,7 +116,9 @@ func one(path, format string, content func(t *testing.T) []byte) bomb {
 	return bomb{patterns: [][2]string{{path, format}}, files: map[string]func(t *testing.T) []byte{path: content}}
 }
 
-// bombSet returns the eleven bombs of §13.4, in the order of that section.
+// bombSet returns the eleven bombs of §13.4, in the order of that section, and
+// after them one bomb for each limit and parser of §3.2 that those leave out:
+// members per object, elements per array, front matter and shell.
 func bombSet() []bomb {
 	named := func(name string, b bomb) bomb {
 		b.name = name
@@ -136,13 +140,22 @@ func bombSet() []bomb {
 		named("duplicate-keys", one("input.toml", "toml", committed("duplicate-keys/input.toml"))),
 		named("git-index", gitIndex),
 		named("link-loop", bomb{
-			patterns: [][2]string{{"**/*.json", "json"}},
-			links:    map[string]string{"loop/a.json": "b.json", "loop/b.json": "a.json", "self.json": "self.json"},
+			patterns: [][2]string{{"**/*.json", "json"}, {".github/workflows/**/*.yml", "yaml"}},
+			links: map[string]string{
+				"loop/a.json": "b.json", "loop/b.json": "a.json", "self.json": "self.json",
+				// Directory loops, the case that could make a walk recurse
+				// without end: a link to its own parent and one to itself.
+				"dirloop/up": "..", ".github/workflows/up": "..", ".github/workflows/here": ".",
+			},
 		}),
 		named("link-to-root", bomb{
 			patterns: [][2]string{{"**/*.json", "json"}, {".github/workflows/**/*.yml", "yaml"}},
 			links:    map[string]string{"slash.json": "/", ".github/workflows/all": "/"},
 		}),
+		named("members", one("input.json", "json", generated(bombs.Members))),
+		named("elements", one("input.json", "json", generated(bombs.Elements))),
+		named("front-matter-nesting", one("AGENT.md", "frontmatter", generated(bombs.FrontMatter))),
+		named("shell-command", one("input.sh", "shell", generated(bombs.ShellCommand))),
 	}
 }
 
@@ -228,6 +241,10 @@ func parseFile(ctx context.Context, in parse.Input, format string, guarded bool)
 		return parser(guarded, parse.YAML)(ctx, in)
 	case "lines":
 		return parser(guarded, parse.Lines)(ctx, in)
+	case "frontmatter":
+		return parser(guarded, parse.FrontMatter)(ctx, in)
+	case "shell":
+		return parser(guarded, parse.Shell)(ctx, in)
 	default:
 		return false, []parse.Diagnostic{parse.NewDiagnostic(parse.CodeParseError, parse.Location{Path: in.Path}, "no parser for this format")}
 	}
@@ -343,8 +360,16 @@ func scan(t *testing.T, root string, b bomb, guarded bool) outcome {
 func violations(want, got outcome) []string {
 	var v []string
 
+	// Limit is not serialised; the golden pins it through the message, and
+	// the check below holds the two together.
 	if d := cmp.Diff(want, got, cmpopts.IgnoreFields(parse.Diagnostic{}, "Limit"), cmpopts.EquateEmpty()); d != "" {
 		v = append(v, "outcome differs from expected.json (-want +got):\n"+d)
+	}
+
+	for _, d := range got.Diagnostics {
+		if d.Code == parse.CodeParseLimitExceeded && (d.Limit == "" || d.Message != "limit: "+string(d.Limit)) {
+			v = append(v, "limit "+string(d.Limit)+" of "+d.Path+" does not match message "+d.Message)
+		}
 	}
 
 	if len(got.Diagnostics) == 0 {
@@ -589,8 +614,31 @@ func TestBombsGuard(t *testing.T) {
 				}
 				return &stubDoc{}, nil
 			})
+			// Guard returned at the deadline; let the parser finish.
+			time.Sleep(time.Nanosecond)
+			synctest.Wait()
 			want := []parse.Diagnostic{parse.NewDiagnostic(parse.CodeParseTimeout, parse.Location{Unit: in.Unit, Path: in.Path}, "parse wall-time budget exceeded")}
 			if d := cmp.Diff(want, diags); doc != nil || d != "" || ctx.Err() != nil {
+				t.Errorf("Guard = %v, diagnostics (-want +got):\n%s", doc, d)
+			}
+		})
+	})
+
+	t.Run("a parser that ignores its context is not waited for", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			release := make(chan struct{})
+			start := time.Now()
+			doc, diags := parse.Guard(context.Background(), in, func(context.Context, parse.Input) (*stubDoc, []parse.Diagnostic) {
+				<-release // never reads its context
+				return &stubDoc{}, nil
+			})
+			close(release)
+
+			if elapsed := time.Since(start); elapsed != time.Second {
+				t.Errorf("Guard returned after %v, want the budget of 1s", elapsed)
+			}
+			want := []parse.Diagnostic{parse.NewDiagnostic(parse.CodeParseTimeout, parse.Location{Unit: in.Unit, Path: in.Path}, "parse wall-time budget exceeded")}
+			if d := cmp.Diff(want, diags); doc != nil || d != "" {
 				t.Errorf("Guard = %v, diagnostics (-want +got):\n%s", doc, d)
 			}
 		})
@@ -792,10 +840,66 @@ func TestBombsModelLimitHeadroom(t *testing.T) {
 	}
 }
 
+// TestBombsModelLimitRealInput crosses the model-node limit with the nodes of
+// a parsed file instead of synthetic ones: an MCP configuration of 10,000
+// servers, which is within every limit of a file, at 21 paths of one unit. The
+// file is modelled once, since each run of the producer takes about a second.
+func TestBombsModelLimitRealInput(t *testing.T) {
+	t.Parallel()
+
+	const files = 21
+
+	p := parse.ModelMCPServers(context.Background(), parse.UnitInput{ID: "bombs", Kind: "repository"}, parse.FileInput{
+		Path: ".mcp.json", Client: parse.ClientClaudeCode, Scope: model.ScopeProject, Format: "json", Parsed: true,
+		Data: generated(bombs.MCPServers)(t),
+	}, mcpid.Context{})
+	if len(p.Nodes) != bombs.ServersPerFile || len(p.Diagnostics) != 0 || len(p.Unparsed) != 0 {
+		t.Fatalf("%d nodes, %v, %v; want %d nodes, one per server", len(p.Nodes), p.Diagnostics, p.Unparsed, bombs.ServersPerFile)
+	}
+
+	var budget parse.UnitBudget
+
+	for i := range files {
+		at := parse.Location{Unit: "bombs", Path: "p" + strconv.Itoa(i) + "/.mcp.json"}
+		got := budget.Admit(at, p)
+
+		if i < files-1 {
+			if len(got.Nodes) != len(p.Nodes) || len(got.Diagnostics) != 0 || len(got.Unparsed) != 0 {
+				t.Fatalf("%s within the limit: %d nodes, %v, %v", at.Path, len(got.Nodes), got.Diagnostics, got.Unparsed)
+			}
+
+			continue
+		}
+
+		want := parse.Produced{
+			Diagnostics: []parse.Diagnostic{parse.NewDiagnostic(parse.CodeModelLimitExceeded, at, "limit: model_nodes")},
+			Unparsed:    []parse.Unparsed{{Unit: at.Unit, Path: at.Path, Kinds: []string{parse.KindMCPServer}}},
+		}
+		if d := cmp.Diff(want, got); d != "" {
+			t.Errorf("the file that crosses the limit (-want +got):\n%s", d)
+		}
+	}
+}
+
 func TestBombsResourceBounds(t *testing.T) {
 	t.Parallel()
 	if maxSetHeap != 300_000_000 {
 		t.Errorf("heap ceiling = %d bytes, want 300 MB (300000000 bytes)", maxSetHeap)
+	}
+
+	// The values of §3.2 as literals: the other tests read the constants, so
+	// a changed constant would pass them.
+	for _, c := range []struct {
+		name      string
+		got, want int64
+	}{
+		{"ParseWallTime", int64(parse.ParseWallTime), int64(time.Second)},
+		{"MaxModelNodes", parse.MaxModelNodes, 200_000},
+		{"MemoryLimitBytes", parse.MemoryLimitBytes, 256 * 1024 * 1024},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s = %d, want %d", c.name, c.got, c.want)
+		}
 	}
 }
 
@@ -853,16 +957,21 @@ func TestBombsEngine(t *testing.T) {
 		t.Fatal("every built-in rule is exempt, so the bombs test nothing")
 	}
 
-	for name, content := range map[string]func(t *testing.T) []byte{
-		"json-nesting":   generated(bombs.JSONNesting),
-		"file-too-large": generated(bombs.FileTooLarge),
-		"nul-at-7999":    committed("nul-at-7999/input"),
-		"invalid-utf8":   generated(bombs.InvalidUTF8),
+	// The code is pinned: a refusal of the walk (binary_file) must not turn
+	// into another diagnostic, such as a parse_error, on the way through the engine.
+	for name, tc := range map[string]struct {
+		content func(t *testing.T) []byte
+		code    parse.Code
+	}{
+		"json-nesting":   {generated(bombs.JSONNesting), parse.CodeParseLimitExceeded},
+		"file-too-large": {generated(bombs.FileTooLarge), parse.CodeFileTooLarge},
+		"nul-at-7999":    {committed("nul-at-7999/input"), parse.CodeBinaryFile},
+		"invalid-utf8":   {generated(bombs.InvalidUTF8), parse.CodeInvalidUTF8},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			b := one(".mcp.json", "json", content)
+			b := one(".mcp.json", "json", tc.content)
 			b.files[".git/HEAD"] = literal("ref: refs/heads/main\n")
 
 			res, err := engine.Scan(context.Background(), engine.Options{Paths: []string{build(t, b)}, Rules: builtin})
@@ -877,8 +986,8 @@ func TestBombsEngine(t *testing.T) {
 			for _, d := range res.Diagnostics {
 				t.Logf("diagnostic: %s (%s) at %s", d.Code, d.Class, d.Path)
 
-				if d.Path != ".mcp.json" {
-					t.Errorf("diagnostic at %q, want .mcp.json", d.Path)
+				if d.Path != ".mcp.json" || d.Code != string(tc.code) {
+					t.Errorf("diagnostic %s at %q, want %s at .mcp.json", d.Code, d.Path, tc.code)
 				}
 			}
 

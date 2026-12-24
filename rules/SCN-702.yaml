@@ -96,6 +96,7 @@ tests:
   - { case: tp-1-zshrc-alias, kind: true_positive, description: "~/.zshrc alias with the Claude Code bypass flag is high; the commented alias and aliases without bypass flags are not" }
   - { case: tp-2-dockerfile-package, kind: true_positive, description: "The bypass flag in a Dockerfile RUN is low and in a package.json script medium; the commented RUN is not a finding" }
   - { case: tp-3-all-scope, kind: true_positive, description: "Scope all: ~/.bashrc aliases are high, shell script and Makefile recipe medium, dev-container Dockerfile low" }
+  - { case: tp-4-alias-forms, kind: true_positive, description: "Aliases after a guard, second on a line and in fish syntax, and a shell function, are high" }
   - { case: tn-1-comments, kind: true_negative, description: "Commented lines and an echo of the flag are not findings" }
   - { case: tn-2-documentation, kind: true_negative, description: "A README code block is documentation, not an executable line" }
   - { case: tn-3-safe-modes, kind: true_negative, description: "Agent CLIs in constrained modes are not findings" }

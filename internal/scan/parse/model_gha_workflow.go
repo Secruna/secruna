@@ -4,6 +4,7 @@
 package parse
 
 import (
+	"bytes"
 	"context"
 	"regexp"
 	"slices"
@@ -44,11 +45,7 @@ type GHAConfig struct {
 
 var (
 	ghaExpression = regexp.MustCompile(`\$\{\{([\s\S]*?)\}\}`)
-	// ghaSecretRef is a reference to the secrets context: secrets.NAME,
-	// secrets['NAME'], or the whole object (neither group set).
-	// The context name is case-insensitive, as in GitHub expressions.
-	ghaSecretRef = regexp.MustCompile(`(?:^|[^.\w])(?i:secrets)\b\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_-]*)|\[\s*['"]([^'"]*)['"]\s*\])?`)
-	hostedRunner = regexp.MustCompile(`^(ubuntu|windows|macos)-[0-9a-z.-]+$`)
+	hostedRunner  = regexp.MustCompile(`^(ubuntu|windows|macos)-[0-9a-z.-]+$`)
 )
 
 // allSecretsRef stands for every secret of the repository.
@@ -72,7 +69,8 @@ func triggerClass(event string) string {
 // document order. A file that does not parse, or whose root is not a
 // mapping, yields no node, a diagnostic and an Unparsed record naming
 // workflow and job; jobs that are not a mapping of mappings yield an
-// Unparsed record naming job.
+// Unparsed record naming job, and so does a job whose id holds a secret: the
+// id is redacted, so nothing could refer to its node.
 func ModelWorkflow(ctx context.Context, u UnitInput, f FileInput, gha GHAConfig) Produced {
 	out := modelWorkflow(ctx, u, f, gha)
 	doc, _ := YAML(ctx, Input{Unit: u.ID, Path: f.Path, Data: f.Data})
@@ -126,7 +124,8 @@ func modelWorkflow(ctx context.Context, u UnitInput, f FileInput, gha GHAConfig)
 	}
 	w.Fields = append(w.Fields,
 		model.Member{Key: "env", Value: envMap(yamlMember(root, "env"))},
-		model.Member{Key: "is_reusable", Value: reusable})
+		model.Member{Key: "is_reusable", Value: reusable},
+		model.Member{Key: "gh_aw", Value: ghAwMetadata(ctx, u, f)})
 	out := Produced{Nodes: []model.Node{w}, Diagnostics: diags}
 	jobs := yamlMember(root, "jobs")
 	if jobs == nil || jobs.Kind != YAMLMap {
@@ -139,9 +138,14 @@ func modelWorkflow(ctx context.Context, u UnitInput, f FileInput, gha GHAConfig)
 	}
 	wfSecrets := secretRefs(yamlMember(root, "env"), nil)
 	for _, m := range jobs.Members {
-		if m.Value.Kind != YAMLMap {
+		_, secretID := str(m.Name).Secret()
+		if m.Value.Kind != YAMLMap || secretID {
 			if len(out.Unparsed) == 0 {
-				p := unparsed(nil, m.Value, "job is not a mapping", KindJob)
+				msg, v := "job is not a mapping", m.Value
+				if secretID {
+					msg, v = "job id holds a secret", &YAMLValue{Pos: m.KeyPos}
+				}
+				p := unparsed(nil, v, msg, KindJob)
 				out.Diagnostics, out.Unparsed = append(out.Diagnostics, p.Diagnostics...), p.Unparsed
 			}
 			continue
@@ -149,6 +153,29 @@ func modelWorkflow(ctx context.Context, u UnitInput, f FileInput, gha GHAConfig)
 		out.Nodes = append(out.Nodes, jobNode(u, f, m.Name, m.Value, wfPerms, wfSecrets))
 	}
 	return out
+}
+
+// ghAwMetadata returns the metadata object in the header of a gh-aw lock
+// file: null for any other workflow, Unknown when it is not a JSON object.
+func ghAwMetadata(ctx context.Context, u UnitInput, f FileInput) model.Value {
+	at := ghaAwHeader.FindIndex(f.Data)
+	if at == nil || !strings.HasSuffix(f.Path, ".lock.yml") {
+		return model.NewNull(model.Loc{})
+	}
+	// What precedes the object is blanked, so that positions stay those of
+	// the file.
+	line, _, _ := bytes.Cut(f.Data[at[1]:], []byte("\n"))
+	text := bytes.Clone(f.Data[:at[1]+len(line)])
+	for i := range text[:at[1]] {
+		if text[i] != '\n' {
+			text[i] = ' '
+		}
+	}
+	tree, _ := JSONC(ctx, Input{Unit: u.ID, Path: f.Path, Data: text})
+	if tree == nil || tree.Root == nil || tree.Root.Kind != KindObject {
+		return model.NewUnknown(reasonUnparsed, model.Loc{Line: 1 + bytes.Count(text[:at[0]], []byte("\n")), Col: 1})
+	}
+	return object(tree.Root)
 }
 
 // jobNode builds the job node of one job; inherited is the workflow's
@@ -229,7 +256,8 @@ func jobSecrets(job, steps *YAMLValue, wfSecrets []string, inherit bool) []strin
 // secretRefs returns the secret names referenced in expressions of the
 // scalars under v, skipping the top-level keys of v in skip. A reference to
 // the whole secrets context, or one with a computed name, is "*" (every
-// secret is reachable). GITHUB_TOKEN is not counted.
+// secret is reachable), and so is an expression that does not lex but names
+// the context. GITHUB_TOKEN is not counted.
 func secretRefs(v *YAMLValue, skip []string) []string {
 	if v == nil {
 		return nil
@@ -243,14 +271,17 @@ func secretRefs(v *YAMLValue, skip []string) []string {
 		for _, e := range x.Elems {
 			walk(e)
 		}
-		for _, expr := range ghaExpression.FindAllStringSubmatch(x.Text, -1) {
-			for _, ref := range ghaSecretRef.FindAllStringSubmatch(expr[1], -1) {
-				name := ref[1] + ref[2]
-				switch {
-				case name == "":
+		for _, expr := range GHAExpressions(x.Text, false) {
+			if expr.Unparsed && strings.Contains(strings.ToLower(expr.Text), contextSecrets) {
+				out = append(out, allSecretsRef)
+			}
+			for _, ref := range expr.Contexts {
+				switch root, _, _ := strings.Cut(ref.Path, "."); {
+				case root != contextSecrets || strings.EqualFold(ref.Name, "GITHUB_TOKEN"):
+				case ref.Name == "":
 					out = append(out, allSecretsRef)
-				case !strings.EqualFold(name, "GITHUB_TOKEN"):
-					out = append(out, name)
+				default:
+					out = append(out, ref.Name)
 				}
 			}
 		}

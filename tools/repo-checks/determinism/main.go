@@ -52,10 +52,10 @@ const (
 )
 
 func main() {
-	os.Exit(run(context.Background(), os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
-func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var err error
 	code := kit.ExitClean
 	switch {
@@ -67,8 +67,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		code, err = compareCommand(args[1:], stdout)
 	case len(args) > 0 && args[0] == "common":
 		err = commonCommand(args[1:], stdout)
+	case len(args) == 1 && args[0] == "eol":
+		code, err = eol(stdin, stdout)
 	default:
-		err = errors.New("usage: determinism scan -bin SECRUNA -work DIR -out DIR [-root DIR] [-scopes LIST] | pack DIR | compare [-across-os | -scopes LIST] NAME=PATH NAME=PATH [NAME=PATH] | common [-root DIR] [-goos LIST] -out FILE LIST")
+		err = errors.New("usage: determinism scan -bin SECRUNA -work DIR -out DIR -min N [-root DIR] [-scopes LIST] | pack DIR | compare [-across-os | -scopes LIST] NAME=PATH NAME=PATH [NAME=PATH] | common [-root DIR] [-goos LIST] -out FILE LIST | eol < git-ls-files-eol")
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "determinism: %v\n", err)
@@ -109,19 +111,23 @@ func scopeOf(file string) string {
 }
 
 // fixtures lists repo, user and combined scans for the tree/ and home/ inputs
-// under root. Scope suffixes keep their outputs distinct and sorted by name.
-func fixtures(root string) (map[string]fixture, []string, error) {
+// of every case directory under root. Scope suffixes keep their outputs
+// distinct and sorted by name. A case directory without tree/ or home/ is an
+// error, unless it is listed in skipped: only managed/ or drive/ inputs
+// (system paths or a Windows drive that a scan of the built binary cannot
+// reach; in-process tests cover them), or a PENDING marker of fixtures that
+// are not in the repository yet.
+func fixtures(root string) (scans map[string]fixture, names, skipped []string, err error) {
 	dirs := map[string]string{}
-	for _, pattern := range []string{"testdata/fixtures/corpus/*/tree", "rules/*.tests/*/tree", "testdata/fixtures/corpus/*/home", "rules/*.tests/*/home"} {
+	for _, pattern := range []string{"testdata/fixtures/corpus/*", "rules/*.tests/*"} {
 		matches, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(pattern)))
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		for _, m := range matches {
-			if fi, err := os.Stat(m); err != nil || !fi.IsDir() {
+		for _, dir := range matches {
+			if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 				continue
 			}
-			dir := filepath.Dir(m)
 			name := path.Join(filepath.Base(filepath.Dir(dir)), filepath.Base(dir))
 			if strings.HasPrefix(pattern, "rules/") {
 				name = "rules/" + name
@@ -129,23 +135,30 @@ func fixtures(root string) (map[string]fixture, []string, error) {
 			dirs[name] = dir
 		}
 	}
-	if len(dirs) == 0 {
-		return nil, nil, fmt.Errorf("no fixture with a tree/ or home/ under %s", root)
-	}
-	scans := map[string]fixture{}
+	scans = map[string]fixture{}
 	expected := 0
-	for name, dir := range dirs {
-		// The scope of an output is read back from its name (perOS).
+	for _, name := range slices.Sorted(maps.Keys(dirs)) {
+		// The scope of an output is read back from its name (scopeOf).
 		if strings.HasSuffix(name, ".user") || strings.HasSuffix(name, ".all") {
-			return nil, nil, fmt.Errorf("fixture %s: a name ending in .user or .all collides with the scope outputs", name)
+			return nil, nil, nil, fmt.Errorf("fixture %s: a name ending in .user or .all collides with the scope outputs", name)
 		}
-		tree, err := fixtureInput(dir, "tree")
-		if err != nil {
-			return nil, nil, err
+		dir := dirs[name]
+		tree, err1 := fixtureInput(dir, "tree")
+		home, err2 := fixtureInput(dir, "home")
+		managed, err3 := fixtureInput(dir, "managed")
+		drive, err4 := fixtureInput(dir, "drive")
+		if err := errors.Join(err1, err2, err3, err4); err != nil {
+			return nil, nil, nil, err
 		}
-		home, err := fixtureInput(dir, "home")
-		if err != nil {
-			return nil, nil, err
+		_, pendErr := os.Stat(filepath.Join(dir, "PENDING"))
+		switch {
+		case tree || home:
+		case managed || drive:
+			skipped = append(skipped, name+" (system paths only)")
+		case pendErr == nil:
+			skipped = append(skipped, name+" (PENDING)")
+		default:
+			return nil, nil, nil, fmt.Errorf("%s: no tree/, home/, managed/ or drive/ input and no PENDING marker", name)
 		}
 		if tree {
 			scans[name] = fixture{dir, name, "repo"}
@@ -160,11 +173,14 @@ func fixtures(root string) (map[string]fixture, []string, error) {
 			expected++
 		}
 	}
-	if len(scans) != expected {
-		return nil, nil, errors.New("fixture names collide with .user or .all scope outputs")
+	if len(scans) == 0 {
+		return nil, nil, nil, fmt.Errorf("no fixture with a tree/ or home/ under %s", root)
 	}
-	names := slices.SortedFunc(maps.Keys(scans), func(a, b string) int { return strings.Compare(a+".json", b+".json") })
-	return scans, names, nil
+	if len(scans) != expected {
+		return nil, nil, nil, errors.New("fixture names collide with .user or .all scope outputs")
+	}
+	names = slices.SortedFunc(maps.Keys(scans), func(a, b string) int { return strings.Compare(a+".json", b+".json") })
+	return scans, names, skipped, nil
 }
 
 func fixtureInput(dir, input string) (bool, error) {
@@ -188,16 +204,33 @@ func scanCommand(ctx context.Context, args []string, stdout io.Writer) error {
 	f.SetOutput(io.Discard)
 	bin, root, work, out := f.String("bin", "", ""), f.String("root", ".", ""), f.String("work", "", ""), f.String("out", "", "")
 	scopeList := f.String("scopes", strings.Join(allScopes(), ","), "")
-	if err := f.Parse(args); err != nil || *bin == "" || *work == "" || *out == "" || f.NArg() != 0 {
-		return errors.New("scan needs -bin, -work and -out")
+	floor := f.Int("min", 0, "")
+	if err := f.Parse(args); err != nil || *bin == "" || *work == "" || *out == "" || *floor < 0 || f.NArg() != 0 {
+		return errors.New("scan needs -bin, -work, -out and -min N (N > 0)")
 	}
 	scopes, err := parseScopes(*scopeList)
 	if err != nil {
 		return err
 	}
-	dirs, names, err := fixtures(*root)
+	// Only a scan of some scopes may omit the floor: compare -scopes checks
+	// its files against those of a full leg.
+	if *floor == 0 && len(scopes) == len(allScopes()) {
+		return errors.New("a scan of every scope needs -min N (N > 0)")
+	}
+	dirs, names, skipped, err := fixtures(*root)
 	if err != nil {
 		return err
+	}
+	// A floor, so that a narrowed glob, a renamed corpus or a sparse checkout
+	// cannot pass with a smaller set that every leg agrees on. It counts the
+	// whole corpus, before -scopes.
+	if len(names) < *floor {
+		return fmt.Errorf("%d fixture scopes found, fewer than the floor of %d", len(names), *floor)
+	}
+	if len(skipped) > 0 {
+		if _, err := fmt.Fprintf(stdout, "determinism: %d cases are not scanned: %s\n", len(skipped), strings.Join(skipped, ", ")); err != nil {
+			return err
+		}
 	}
 	names = slices.DeleteFunc(names, func(n string) bool { return !scopes[dirs[n].scope] })
 	if len(names) == 0 {
@@ -583,6 +616,39 @@ func pack(dir string, stdout io.Writer) error {
 		w.Printf("pack_%d=%s\n", i+1, encoded[min(i*chunkBytes, len(encoded)):min((i+1)*chunkBytes, len(encoded))])
 	}
 	return w.Err()
+}
+
+// eol reads the output of `git ls-files --eol` ("i/<eol> w/<eol> attr/...\t<path>")
+// and returns 1 when the working tree of a file has other line endings than its
+// index entry: a checkout that converted (or lost) a fixture scans other bytes.
+// An empty or malformed listing cannot run.
+func eol(stdin io.Reader, stdout io.Writer) (int, error) {
+	data, err := io.ReadAll(io.LimitReader(stdin, maxPackBytes))
+	if err != nil {
+		return 0, err
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if lines[0] == "" {
+		return 0, errors.New("eol: empty listing")
+	}
+	w, changed := kit.NewPrinter(stdout), 0
+	for _, line := range lines {
+		meta, file, ok := strings.Cut(line, "\t")
+		f := strings.Fields(meta)
+		if !ok || file == "" || len(f) < 2 || !strings.HasPrefix(f[0], "i/") || !strings.HasPrefix(f[1], "w/") {
+			return 0, fmt.Errorf("eol: malformed line %q", truncate(line, 100))
+		}
+		if f[0][2:] != f[1][2:] {
+			changed++
+			w.Printf("%s %s %s\n", f[0], f[1], file)
+		}
+	}
+	if changed > 0 {
+		w.Printf("determinism: %d of %d files have other line endings in the working tree than in the index\n", changed, len(lines))
+		return kit.ExitViolation, w.Err()
+	}
+	w.Printf("determinism: %d files keep the line endings of the index\n", len(lines))
+	return 0, w.Err()
 }
 
 // unpack reads a pack file into memory, at most maxPackBytes decompressed.

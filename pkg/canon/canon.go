@@ -31,6 +31,11 @@ var ErrInvalid = errors.New("canon: input has no canonical form")
 // string escaping. It returns an error and no bytes for invalid JSON, invalid UTF-8, lone
 // surrogates, duplicate member names, numbers outside the IEEE 754 double range and nesting
 // deeper than 512. Strings are not NFC-normalised; callers normalise before canonicalising.
+//
+// As the RFC specifies, a number that a double does not represent exactly, such as an integer
+// above 2^53, is rounded to the nearest double and not rejected. The size of raw is not
+// limited: callers limit it for input that they do not trust. The bytes of a nested value are
+// copied once per level, so the work grows with size times depth.
 func Transform(raw []byte) ([]byte, error) {
 	return transform(raw, false)
 }
@@ -53,7 +58,8 @@ func Marshal(v any) ([]byte, error) {
 }
 
 // checkUTF8 reports an error for a string with invalid UTF-8 anywhere in the strings, map keys,
-// slices, arrays, pointers, interfaces and exported struct fields reachable from v.
+// slices, arrays, pointers, interfaces and exported struct fields reachable from v. It skips
+// fields that encoding/json always ignores, but not those it drops because of a name conflict.
 func checkUTF8(v reflect.Value, depth int) error {
 	if depth > maxDepth {
 		return fmt.Errorf("%w: value nested too deep", ErrInvalid)
@@ -96,6 +102,9 @@ func checkContentUTF8(v reflect.Value, depth int) error {
 	if k == reflect.Struct {
 		for i := range v.NumField() {
 			f, fv := v.Type().Field(i), v.Field(i)
+			if f.Tag.Get("json") == "-" {
+				continue // Never encoded.
+			}
 			if s := embeddedStruct(f, fv); s.IsValid() {
 				if depth >= maxDepth {
 					return fmt.Errorf("%w: value nested too deep", ErrInvalid)
@@ -112,7 +121,7 @@ func checkContentUTF8(v reflect.Value, depth int) error {
 				}
 				continue
 			}
-			if f.IsExported() || f.Anonymous {
+			if f.IsExported() {
 				children = append(children, fv)
 			}
 		}

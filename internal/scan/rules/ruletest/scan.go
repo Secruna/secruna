@@ -258,6 +258,8 @@ func userRows(goos string, managed bool) []discover.Row {
 		discover.BaseCursorCLI: ".cursor/", discover.BaseCopilot: ".copilot/",
 		// $ZDOTDIR unset: the zsh profiles are in ~ (SCN-702).
 		discover.BaseZsh: "",
+		// $XDG_CONFIG_HOME unset: the fish profile is below ~/.config.
+		discover.BaseFish: ".config/fish/",
 	}
 	if app := (discover.PerOS{Darwin: "Library/Application Support/", Linux: ".config/", Windows: "AppData/Roaming/"}).For(goos); app != "" {
 		prefixes[discover.BaseAppConfig] = app
@@ -425,11 +427,7 @@ func modelUnit(ctx context.Context, ui parse.UnitInput, files []candidate, works
 			add(cicircleci.Parse(ctx, cicircleci.Input{Unit: ui.ID, Path: fi.Path, Data: fi.Data}))
 		}
 		if fi.Parsed && fi.Client == cigitlab.Client {
-			in := cigitlab.Input{Unit: ui.ID, Path: fi.Path, Data: fi.Data}
-			if read != nil {
-				in.ReadFile = func(_ context.Context, name string, limit int64) ([]byte, error) { return read(name, limit) }
-			}
-			add(cigitlab.Parse(ctx, in))
+			add(cigitlab.Parse(ctx, cigitlab.Input{Unit: ui.ID, Path: fi.Path, Data: fi.Data, ReadFile: gitlabIncludes(read)}))
 		}
 	}
 	cmds := parse.ModelCommands(ctx, ui, parse.CommandInput{Nodes: slices.Clone(ru.Nodes), ReadFile: read})
@@ -456,6 +454,15 @@ func readUnder(root string) func(string, int64) ([]byte, error) {
 		defer func() { _ = f.Close() }()
 		return io.ReadAll(io.LimitReader(f, limit+1))
 	}
+}
+
+// gitlabIncludes adapts a readUnder reader to cigitlab.Input.ReadFile, which
+// returns at most limit bytes; nil stays nil.
+func gitlabIncludes(read func(string, int64) ([]byte, error)) func(context.Context, string, int64) ([]byte, error) {
+	if read == nil {
+		return nil
+	}
+	return func(_ context.Context, name string, limit int64) ([]byte, error) { return read(name, limit-1) }
 }
 
 // scanConfig is the scan configuration of a case: trusted_hosts, readonly_servers, trusted_marketplaces and

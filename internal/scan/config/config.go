@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 
@@ -25,16 +26,21 @@ const RepoConfigPath = ".secruna/scan.yaml"
 // maxConfigBytes is the largest configuration file read, in bytes.
 const maxConfigBytes = 256 << 10
 
-// Config holds the keys of secruna.scan-config/v1 that Scan v0.1 uses. The
-// other keys of the schema are validated but not kept.
+// Config holds the keys of secruna.scan-config/v1. Decoding a key does not
+// apply it: that is the caller's part. suppress is validated here but not
+// kept; internal/scan/baseline reads it.
 type Config struct {
 	Rules               Rules    `json:"rules"`
+	FailOn              string   `json:"fail_on"` // "" when absent
 	Walk                Walk     `json:"walk"`
 	TrustedHosts        []string `json:"trusted_hosts"`
 	TrustedMarketplaces []string `json:"trusted_marketplaces"`
+	ReadonlyServers     []string `json:"readonly_servers"`
+	TrustedHelpers      []string `json:"trusted_helpers"`
 	AcceptTagPinningFor []string `json:"accept_tag_pinning_for"`
 	GHA                 GHA      `json:"gha"`
 	Baseline            string   `json:"baseline"` // unit-relative; "" when absent
+	Lock                Lock     `json:"lock"`
 }
 
 // Rules is the rule selection of the configuration (scan-engine §4.12).
@@ -52,21 +58,33 @@ type Rules struct {
 }
 
 // Walk holds the repository walk settings; MaxFileBytes 0 is the parser
-// default.
+// default and MaxDepth 0 the default depth of the walk.
 type Walk struct {
 	ExcludePaths []string `json:"exclude_paths"`
 	MaxFileBytes int64    `json:"max_file_bytes"`
+	MaxDepth     int      `json:"max_depth"`
 }
 
-// GHA holds the GitHub Actions settings; "unknown" when absent.
+// Lock holds the settings of the MCP lock file; Path is unit-relative.
+type Lock struct {
+	Path   string `json:"path"`
+	Verify bool   `json:"verify"`
+}
+
+// GHA holds the GitHub Actions settings; the two strings are "unknown" when
+// absent.
 type GHA struct {
-	DefaultWorkflowPermissions string `json:"default_workflow_permissions"`
-	RepositoryVisibility       string `json:"repository_visibility"`
+	DefaultWorkflowPermissions string   `json:"default_workflow_permissions"`
+	RepositoryVisibility       string   `json:"repository_visibility"`
+	ExpectedWriteScopes        []string `json:"expected_write_scopes"`
 }
 
 // Default returns the configuration of a unit without a scan.yaml.
 func Default() *Config {
-	return &Config{GHA: GHA{DefaultWorkflowPermissions: "unknown", RepositoryVisibility: "unknown"}}
+	return &Config{
+		GHA:  GHA{DefaultWorkflowPermissions: "unknown", RepositoryVisibility: "unknown"},
+		Lock: Lock{Path: "secruna.lock"},
+	}
 }
 
 // InvalidError is a configuration rejected at load: diagnostic
@@ -235,7 +253,7 @@ func Parse(ctx context.Context, data []byte) (*Config, error) {
 
 	value, err := toJSONValue(doc.Root)
 	if err != nil {
-		return nil, invalid("the configuration file holds a value JSON cannot represent")
+		return nil, invalid("the configuration file holds a value or a tag JSON cannot represent")
 	}
 
 	raw, err := json.Marshal(value)
@@ -257,16 +275,37 @@ func Parse(ctx context.Context, data []byte) (*Config, error) {
 		return nil, invalid("the configuration file does not decode")
 	}
 
+	if cfg.Baseline != "" && !unitRelative(cfg.Baseline) {
+		return nil, invalid("/baseline is not a relative path inside the unit")
+	}
+
+	if !unitRelative(cfg.Lock.Path) {
+		return nil, invalid("/lock/path is not a relative path inside the unit")
+	}
+
 	return cfg, nil
 }
 
+// unitRelative reports whether p names a file inside the unit: a relative
+// slash path that does not leave it. "./" and a repeated slash are allowed.
+// The check is lexical; a reader must still open the path through os.Root,
+// because a link can lead outside.
+func unitRelative(p string) bool { return p != "" && prRelative(path.Clean(p)) }
+
 var errNotJSON = errors.New("config: value has no JSON form")
 
-// toJSONValue converts a YAML tree into the values encoding/json writes.
-// Timestamps and explicitly tagged scalars become their text.
+// toJSONValue converts a YAML tree into the values encoding/json writes. A
+// timestamp becomes its text, because an unquoted date is one. Any other tag
+// without a JSON form (!!binary, !!set, a local tag) is an error, and so is a
+// !!bool that is neither true nor false: dropping the tag would change what
+// the file says.
 func toJSONValue(v *parse.YAMLValue) (any, error) {
 	switch v.Kind {
 	case parse.YAMLMap:
+		if v.Tag != "!!map" {
+			return nil, errNotJSON
+		}
+
 		out := make(map[string]any, len(v.Members))
 		for _, m := range v.Members {
 			val, err := toJSONValue(m.Value)
@@ -279,6 +318,10 @@ func toJSONValue(v *parse.YAMLValue) (any, error) {
 
 		return out, nil
 	case parse.YAMLSeq:
+		if v.Tag != "!!seq" {
+			return nil, errNotJSON
+		}
+
 		out := make([]any, 0, len(v.Elems))
 		for _, e := range v.Elems {
 			val, err := toJSONValue(e)
@@ -305,10 +348,23 @@ func toJSONValue(v *parse.YAMLValue) (any, error) {
 
 		return f, nil
 	case parse.YAMLBool:
-		return strings.EqualFold(v.Text, "true"), nil
+		switch strings.ToLower(v.Text) {
+		case "true":
+			return true, nil
+		case "false":
+			return false, nil
+		default:
+			return nil, errNotJSON
+		}
 	case parse.YAMLNull:
 		return nil, nil
-	case parse.YAMLString, parse.YAMLOther:
+	case parse.YAMLString:
+		return v.Text, nil
+	case parse.YAMLOther:
+		if v.Tag != "!!timestamp" {
+			return nil, errNotJSON
+		}
+
 		return v.Text, nil
 	default:
 		return nil, errNotJSON

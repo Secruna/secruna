@@ -567,22 +567,26 @@ func TestWriteJSONFailureLeavesNoPartialFile(t *testing.T) {
 	}
 }
 
-// TestFailsClosed: input that cannot be rendered correctly is an error, and
-// nothing is written.
+// TestFailsClosed: input that cannot be rendered correctly is an error that
+// names the cause, and nothing is written. The control case is the same input
+// unchanged: it is written, so that a renderer that refuses everything does
+// not pass.
 func TestFailsClosed(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
 		name   string
 		mutate func(in *Input)
+		cause  string // part of the error text; "" when the input is valid
 	}{
-		{"unknown severity", func(in *Input) { in.Findings[0].Severity = "severe" }},
-		{"unknown confidence", func(in *Input) { in.Findings[0].Confidence = "certain" }},
-		{"duplicate finding id", func(in *Input) { in.Findings[1].ID = in.Findings[0].ID }},
-		{"finding without asi", func(in *Input) { in.Findings[0].ASI = nil }},
-		{"finding without evidence", func(in *Input) { in.Findings[0].Evidence = nil }},
-		{"tool version not semver", func(in *Input) { in.Tool.Version = "dev" }},
-		{"unknown not-assessed reason", func(in *Input) { in.NotAssessed[0].Reason = "fine" }},
+		{"control: unchanged input", func(*Input) {}, ""},
+		{"unknown severity", func(in *Input) { in.Findings[0].Severity = "severe" }, "finding 0 has an unknown severity"},
+		{"unknown confidence", func(in *Input) { in.Findings[0].Confidence = "certain" }, "finding 0 has an unknown confidence"},
+		{"duplicate finding id", func(in *Input) { in.Findings[1].ID = in.Findings[0].ID }, "finding 1 repeats a finding id"},
+		{"finding without asi", func(in *Input) { in.Findings[0].ASI = nil }, "/asi ("},
+		{"finding without evidence", func(in *Input) { in.Findings[0].Evidence = nil }, "/evidence ("},
+		{"tool version not semver", func(in *Input) { in.Tool.Version = "dev" }, "/tool/version ("},
+		{"unknown not-assessed reason", func(in *Input) { in.NotAssessed[0].Reason = "fine" }, "/reason ("},
 	}
 
 	for _, tc := range cases {
@@ -592,28 +596,185 @@ func TestFailsClosed(t *testing.T) {
 			in := skeletonInput()
 			tc.mutate(&in)
 
+			dir := t.TempDir()
+
 			res, err := Assemble(in)
 			if err == nil {
-				_, err = RenderJSON(res)
+				err = WriteJSON(context.Background(), filepath.Join(dir, "r.json"), res)
 			}
 
-			if err == nil {
-				t.Fatal("no error, want Assemble or RenderJSON to refuse the input")
+			names := dirNames(t, dir)
+
+			if tc.cause == "" {
+				if err != nil || !slices.Equal(names, []string{"r.json"}) {
+					t.Fatalf("error %v and files %v, want the valid input written", err, names)
+				}
+
+				return
+			}
+
+			if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), tc.cause) {
+				t.Fatalf("error = %v, want ErrInvalid naming %q", err, tc.cause)
 			}
 
 			if strings.Contains(err.Error(), "severe") || strings.Contains(err.Error(), "certain") {
 				t.Errorf("error echoes the input value: %v", err)
 			}
 
-			dir := t.TempDir()
-			if err := WriteJSON(context.Background(), filepath.Join(dir, "r.json"), res); err == nil {
-				t.Fatal("WriteJSON succeeded on invalid input")
-			}
-
-			if names := dirNames(t, dir); len(names) != 0 {
+			if len(names) != 0 {
 				t.Errorf("directory holds %v after a refused write", names)
 			}
 		})
+	}
+}
+
+// TestWriteJSONRefusesLateSecret: text that looks like a secret and reached
+// the result unredacted stops the write; an earlier result stays.
+func TestWriteJSONRefusesLateSecret(t *testing.T) {
+	t.Parallel()
+
+	secret, core := synthetic(rand.New(rand.NewPCG(5, 6)), "github_token") //nolint:gosec // G404: a synthetic value for a test, not a secret.
+
+	in := skeletonInput()
+	in.Findings[0].Message = "The file holds " + secret + "."
+
+	res, err := Assemble(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "result.json")
+
+	if err := os.WriteFile(path, []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err = WriteJSON(context.Background(), path, res)
+	if !errors.Is(err, ErrLateRedaction) {
+		t.Fatalf("error = %v, want ErrLateRedaction", err)
+	}
+
+	if code := ExitCode(err); code != 3 {
+		t.Errorf("ExitCode = %d, want 3", code)
+	}
+
+	if shows([]byte(err.Error()), core) {
+		t.Error("the error shows the secret")
+	}
+
+	if got, err := os.ReadFile(path); err != nil || string(got) != "old\n" {
+		t.Errorf("earlier result = %d bytes, %v; want it unchanged", len(got), err)
+	}
+
+	if names := dirNames(t, dir); !slices.Equal(names, []string{"result.json"}) {
+		t.Errorf("directory holds %v, want only result.json", names)
+	}
+}
+
+// TestWriteJSONOverOpenTarget replaces a result that a reader holds open.
+// Windows may refuse to rename over an open file; the write is then an error
+// and the earlier result stays whole. No temporary file is left either way.
+func TestWriteJSONOverOpenTarget(t *testing.T) {
+	t.Parallel()
+
+	res, err := Assemble(skeletonInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "result.json")
+
+	if err := os.WriteFile(path, []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reader, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = WriteJSON(context.Background(), path, res)
+	_ = reader.Close()
+
+	want := string(render(t, skeletonInput()))
+
+	if err != nil {
+		if runtime.GOOS != "windows" || !errors.Is(err, ErrWrite) {
+			t.Fatalf("WriteJSON: %v", err)
+		}
+
+		want = "old\n"
+	}
+
+	if got, err := os.ReadFile(path); err != nil || string(got) != want {
+		t.Errorf("result = %d bytes, %v; want %d bytes", len(got), err, len(want))
+	}
+
+	if names := dirNames(t, dir); !slices.Equal(names, []string{"result.json"}) {
+		t.Errorf("directory holds %v, want only result.json", names)
+	}
+}
+
+// TestSyncDir: the directory of a result can be synced, and one that cannot
+// be opened is an error. Windows has no directory sync, so nothing is opened.
+func TestSyncDir(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	if err := syncDir(dir); err != nil {
+		t.Errorf("syncDir: %v", err)
+	}
+
+	if err := syncDir(filepath.Join(dir, "absent")); (err == nil) != (runtime.GOOS == "windows") {
+		t.Errorf("syncDir of a missing directory = %v", err)
+	}
+}
+
+// TestWriteJSONIntoUnreadableDirectory: a directory that may be written but
+// not read cannot be synced; the result is in place by then, so the write
+// succeeds.
+func TestWriteJSONIntoUnreadableDirectory(t *testing.T) {
+	t.Parallel()
+
+	res, err := Assemble(skeletonInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+
+	path := filepath.Join(dir, "result.json")
+	if err := WriteJSON(context.Background(), path, res); err != nil {
+		t.Fatalf("WriteJSON: %v", err)
+	}
+
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, render(t, skeletonInput())) {
+		t.Errorf("result = %d bytes, %v; want the rendered result", len(got), err)
+	}
+}
+
+// TestRenderJSONRefusesOversizedResult: a result over the document limit is
+// an error that says so, never a cut document.
+func TestRenderJSONRefusesOversizedResult(t *testing.T) {
+	t.Parallel()
+
+	res, err := Assemble(skeletonInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res.Findings[0].Remediation = strings.Repeat("a", schema.MaxDocumentSize)
+
+	out, err := RenderJSON(res)
+	if out != nil || !errors.Is(err, ErrInvalid) || !errors.Is(err, schema.ErrTooLarge) {
+		t.Errorf("RenderJSON = %d bytes, %v; want no bytes and ErrTooLarge", len(out), err)
 	}
 }
 

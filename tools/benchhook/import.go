@@ -5,6 +5,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -32,6 +33,9 @@ const (
 	sourceGuardLog  = "guard-log"
 	defaultPermMode = "default"
 )
+
+// errTooManyFiles refuses a source with more files than its limit; its text names no path.
+var errTooManyFiles = errors.New("too many input files")
 
 // eventName is a native event name that can be a directory of the corpus.
 var eventName = regexp.MustCompile(`^[A-Za-z]{1,64}$`)
@@ -187,10 +191,8 @@ func scanLines(name string, line func([]byte)) error {
 	return sc.Err()
 }
 
-// importTranscripts converts every tool_use of the assistant records of the Claude Code session
-// transcripts under root (*.jsonl, recursively) into a PreToolUse payload. A record without a
-// valid time stamp, an unparsable line and an overlong file are skipped and counted.
-func importTranscripts(root string, w *corpusWriter) error {
+// transcriptFiles lists the *.jsonl files under root, recursively, and refuses more than limit.
+func transcriptFiles(root string, limit int) ([]string, error) {
 	var files []string
 
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -199,27 +201,47 @@ func importTranscripts(root string, w *corpusWriter) error {
 		}
 
 		if d.Type().IsRegular() && strings.HasSuffix(p, ".jsonl") {
-			if files = append(files, p); len(files) > maxImportFiles {
-				return fmt.Errorf("more than %d transcript files", maxImportFiles)
+			if files = append(files, p); len(files) > limit {
+				return errTooManyFiles
 			}
 		}
 
 		return nil
 	})
+	if errors.Is(err, errTooManyFiles) {
+		return nil, errTooManyFiles
+	}
+
 	if err != nil {
-		return errors.New("cannot read the transcript directory") // the walk error names a path
+		return nil, errors.New("cannot read the transcript directory") // the walk error names a path
+	}
+
+	return files, nil
+}
+
+// importTranscripts converts every tool_use of the assistant records of the Claude Code session
+// transcripts under root (*.jsonl, recursively) into a PreToolUse payload with the permission mode
+// the transcript last stated, or default before any. A record without a valid time stamp, an
+// unparsable line and an overlong file are skipped and counted.
+func importTranscripts(root string, w *corpusWriter) error {
+	files, err := transcriptFiles(root, maxImportFiles)
+	if err != nil {
+		return err
 	}
 
 	var emitErr error
 
 	for _, name := range files {
+		mode := defaultPermMode
+
 		err := scanLines(name, func(raw []byte) {
 			var rec struct {
-				Type      string `json:"type"`
-				Timestamp string `json:"timestamp"`
-				SessionID string `json:"sessionId"`
-				CWD       string `json:"cwd"`
-				Message   struct {
+				Type           string `json:"type"`
+				Timestamp      string `json:"timestamp"`
+				SessionID      string `json:"sessionId"`
+				CWD            string `json:"cwd"`
+				PermissionMode string `json:"permissionMode"`
+				Message        struct {
 					Content json.RawMessage `json:"content"`
 				} `json:"message"`
 			}
@@ -227,6 +249,8 @@ func importTranscripts(root string, w *corpusWriter) error {
 				w.skipped++
 				return
 			}
+
+			mode = cmp.Or(rec.PermissionMode, mode)
 
 			var items []struct {
 				Type  string          `json:"type"`
@@ -250,7 +274,7 @@ func importTranscripts(root string, w *corpusWriter) error {
 				}
 
 				emitErr = w.emit("claude-code", "PreToolUse", ts, map[string]any{
-					"session_id": rec.SessionID, "cwd": rec.CWD, "permission_mode": defaultPermMode,
+					"session_id": rec.SessionID, "cwd": rec.CWD, "permission_mode": mode,
 					"hook_event_name": "PreToolUse", "tool_name": it.Name, "tool_input": it.Input, "tool_use_id": it.ID,
 				})
 			}
@@ -272,13 +296,27 @@ func knownClient(c string) bool {
 	return slices.Contains([]string{"claude-code", "codex", "cursor"}, c)
 }
 
+// guardLogFiles lists the event log files of home and refuses more than limit.
+func guardLogFiles(home string, limit int) ([]string, error) {
+	files, err := filepath.Glob(filepath.Join(home, "events", "*.jsonl"))
+	if err != nil {
+		return nil, errors.New("cannot list the guard log")
+	}
+
+	if len(files) > limit {
+		return nil, errTooManyFiles
+	}
+
+	return files, nil
+}
+
 // importGuardLog converts the observe-mode guard.decision records of $SECRUNA_HOME/events/*.jsonl
 // that carry the tool input at full detail (local.level full, local.args_redacted not truncated)
 // into hook payloads of their client and native event. Other decision records are skipped and counted.
 func importGuardLog(home string, w *corpusWriter) error {
-	files, err := filepath.Glob(filepath.Join(home, "events", "*.jsonl"))
-	if err != nil || len(files) > maxImportFiles {
-		return errors.New("cannot list the guard log")
+	files, err := guardLogFiles(home, maxImportFiles)
+	if err != nil {
+		return err
 	}
 
 	var emitErr error

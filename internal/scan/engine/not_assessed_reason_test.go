@@ -12,14 +12,26 @@ func TestNotAssessedReason(t *testing.T) {
 	for _, tc := range []struct {
 		in, reason, detail string
 	}{
+		// Every reason of the closed list passes through unchanged.
 		{"input_unparsed", "input_unparsed", ""},
 		{"git_state_unknown", "git_state_unknown", ""},
 		{"requires_flag", "requires_flag", ""},
+		{"requires_permission", "requires_permission", ""},
+		{"scope_not_scanned", "scope_not_scanned", ""},
+		{"unsupported_in_mode", "unsupported_in_mode", ""},
+		{"tree_truncated", "tree_truncated", ""},
+		{"detector_error", "detector_error", ""},
 		{"rule_limit_exceeded", "rule_limit_exceeded", ""},
+		{"introspection_unavailable", "introspection_unavailable", ""},
+		{"rule_skipped", "rule_skipped", ""},
 		{"default_workflow_permissions_unknown", "requires_flag", "default_workflow_permissions_unknown"},
 		{"permissions_unparsed", "input_unparsed", "permissions_unparsed"},
 		{"local_action_unread", "input_unparsed", "local_action_unread"},
-		{"runner_unknown", "detector_error", "runner_unknown"},
+		{"triggers_unparsed", "input_unparsed", "triggers_unparsed"},
+		{"composite_depth", "rule_limit_exceeded", "composite_depth"},
+		{"expansion_limit", "rule_limit_exceeded", "expansion_limit"},
+		{"runner_unknown", "rule_skipped", "runner_unknown"},
+		{"a_reason_nobody_mapped", "detector_error", "a_reason_nobody_mapped"},
 		{"", "detector_error", ""},
 	} {
 		reason, detail := notAssessedReason(tc.in)

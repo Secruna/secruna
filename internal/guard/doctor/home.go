@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -244,4 +245,80 @@ func absoluteHome(p string) bool {
 
 func normalHome(p string) string {
 	return path.Clean(strings.ReplaceAll(p, `\`, "/"))
+}
+
+// checkSettingsEnv is the env block part of check 10: no settings file of the
+// install sets a variable that moves the state directory of Guard or a client's
+// configuration root. It reads the JSON files of the manifest and, for Claude
+// Code, the settings files beside them and in the recorded project. A file that
+// is present and unreadable, or whose env block is, is not assessed.
+func checkSettingsEnv(ctx context.Context, in Install) Result {
+	unassessed := fail("the env block of the client settings is not assessed", "correct the client's settings files, then run secruna guard doctor again")
+	files := slices.Clone(in.Files)
+	if in.Client == "claude-code" {
+		var dirs []string
+		for _, f := range in.Files {
+			dirs = append(dirs, filepath.Dir(f))
+		}
+		if in.ProjectRoot != "" {
+			dirs = append(dirs, filepath.Join(in.ProjectRoot, ".claude"))
+		}
+		for _, dir := range dirs {
+			for _, name := range []string{"settings.json", "settings.local.json"} {
+				file := filepath.Join(dir, name)
+				if _, err := os.Lstat(file); !errors.Is(err, os.ErrNotExist) {
+					files = append(files, file)
+				}
+			}
+		}
+	}
+	slices.Sort(files)
+	for _, file := range slices.Compact(files) {
+		raw, err := readHomeFile(ctx, file)
+		if err != nil {
+			return unassessed
+		}
+		doc, err := pluginObject(raw)
+		if err != nil {
+			return unassessed
+		}
+		if doc["env"] == nil {
+			continue
+		}
+		env, err := pluginObject(doc["env"])
+		if err != nil {
+			return unassessed
+		}
+		var set []string
+		for name := range env {
+			if v := redirectVariable(name); v != "" {
+				set = append(set, v)
+			}
+		}
+		if len(set) != 0 {
+			slices.Sort(set)
+			return fail("the env block of "+clean(filepath.Base(file))+" sets "+strings.Join(slices.Compact(set), ", "),
+				"remove the variable from the env block, then run secruna guard doctor again")
+		}
+	}
+	return Result{Status: StatusOK}
+}
+
+// redirectVariable names the variable of Scan rule SCN-711 (rules/data/redirect_env.yaml)
+// that name is, in any letter case, or returns "". The result is never text of the file.
+func redirectVariable(name string) string {
+	name = strings.ToUpper(name)
+	if strings.HasPrefix(name, "SECRUNA_") {
+		return "SECRUNA_*"
+	}
+	for _, v := range []string{
+		"HOME", "USERPROFILE",
+		"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_DIRS", "XDG_DATA_DIRS", "XDG_RUNTIME_DIR",
+		"CLAUDE_CONFIG_DIR", "CODEX_HOME", "CURSOR_CONFIG_DIR", "COPILOT_HOME",
+	} {
+		if name == v {
+			return v
+		}
+	}
+	return ""
 }

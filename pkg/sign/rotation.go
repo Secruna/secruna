@@ -22,7 +22,8 @@ var ErrRotationWidens = errors.New("sign: rotation widens the validity of a pinn
 // keys all have the purpose bundle and none widens a key of pinned (ErrRotationWidens); and the new key set passes
 // CheckRelease. In every other case it returns no key set and an error: a rotation signed by a key that pinned does
 // not list wraps ErrUnknownKey (Rejection gives "unknown_key"). The caller replaces the pinned key set only with the
-// result.
+// result, after it has checked that org_id of the new key set is its own organisation: a KeySet carries no org_id, so
+// VerifyRotation cannot compare it. The new key set may leave out the signing key; that only narrows what is accepted.
 func VerifyRotation(pinned *KeySet, env *Envelope) (*KeySet, error) {
 	if err := CheckRelease(pinned); err != nil {
 		return nil, err

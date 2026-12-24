@@ -15,7 +15,6 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -34,12 +33,6 @@ import (
 // policy_hash, so the new policy is evaluated alone: the built-in layer and the new document,
 // without the organisation, system, repository or user layers of the device.
 const replayBasis = "new policy alone (built-in layer only; the layers of the logged policy_hash are not looked up) · against the current policy"
-
-// redactedToken is a replacement token of the log form of redaction ([REDACTED:<pattern>]).
-// It compiles on first use, not at initialisation (guard-runtime §2.1 rule 3).
-var redactedToken = sync.OnceValues(func() (*regexp.Regexp, error) { //nolint:gochecknoglobals // immutable, compiled once
-	return regexp.MustCompile(`\[REDACTED:[^\]\s]*\]`), nil
-})
 
 // guardReplayOptions are the flags of guard replay.
 type guardReplayOptions struct{ Policy, Since, Against string }
@@ -131,6 +124,7 @@ func guardReplay(ctx context.Context, o guardReplayOptions, dev explainDevice) (
 		}
 	}
 	argRules := usesArgValues(current) || usesArgValues(next)
+	redacted := regexp.MustCompile(`\[REDACTED:[^\]\s]*\]`)
 	r := report.Replay(events, unreadable, report.ReplayOptions{
 		Since: from, Until: now, Basis: replayBasis,
 		Evaluate: func(e schema.Event, s report.Standard) (report.Outcome, report.Outcome, bool, error) {
@@ -138,7 +132,7 @@ func guardReplay(ctx context.Context, o guardReplayOptions, dev explainDevice) (
 			placeholder := false
 			for i, c := range policies {
 				// Classified once per policy: its classify entries and classify_scope give the class.
-				subject, sets, approximate, err := replaySubject(e, s, dev, tables[i], extras[i])
+				subject, sets, approximate, err := replaySubject(e, s, dev, tables[i], extras[i], redacted)
 				if err != nil {
 					return report.Outcome{}, report.Outcome{}, false, err
 				}
@@ -214,8 +208,8 @@ func usesArgValues(c *policy.Compiled) bool {
 // table and the resolved classify_scope of the policy to evaluate, and returns the subject at the
 // record's time with the device sets to bind the policy to. A record with only the hashed,
 // root-relative forms (no local.paths_abs) is placed under a placeholder repository root, and
-// placeholder is true: its evaluation is approximate.
-func replaySubject(e schema.Event, s report.Standard, dev explainDevice, table *classify.Table, extra policy.ClassifyScope) (policy.Subject, policy.Sets, bool, error) {
+// placeholder is true: its evaluation is approximate. redacted matches the redaction marks of a summary.
+func replaySubject(e schema.Event, s report.Standard, dev explainDevice, table *classify.Table, extra policy.ClassifyScope, redacted *regexp.Regexp) (policy.Subject, policy.Sets, bool, error) {
 	ts, err := time.Parse(time.RFC3339Nano, e.TS)
 	root, cwd, placeholder := s.RepoRoot, s.CWD, false
 	if cwd == "~" || strings.HasPrefix(cwd, "~/") {
@@ -261,7 +255,6 @@ func replaySubject(e schema.Event, s report.Standard, dev explainDevice, table *
 	}
 	if e.Kind == "shell" {
 		tags := append([]string{}, e.Shell.Tags...)
-		redacted, _ := redactedToken() // the error is always nil
 		a.Shell = &schema.ActionShell{
 			Command: redacted.ReplaceAllString(s.Summary, "REDACTED"), Dialect: cmp.Or(e.Shell.Dialect, "posix"),
 			Class: e.Shell.Class, Tags: tags, Programs: e.Shell.Programs, Segments: []schema.Segment{},

@@ -217,6 +217,26 @@ func TestClientVersionNotAssessed(t *testing.T) {
 	}
 }
 
+// TestClientVersionUserNodes: only the unit's own client nodes are judged. A
+// client node of UserNodes, affected or of unknown version, gives no record
+// here, because the user unit judges it; the unit's own client still does.
+func TestClientVersionUserNodes(t *testing.T) {
+	t.Parallel()
+	in := clientInput(clientFeed(), client{"cursor", "1.2.0", []string{".cursor/mcp.json"}})
+	in.UserNodes = model.NewIndex(
+		client{"claude-code", "1.0.110", []string{".claude/settings.json"}}.node(),
+		client{"cursor", "", []string{".cursor/cli.json"}}.node(),
+	)
+	out := dettest.Run(t, rules.ClientVersionAdvisory{}, in)
+	want := []clientHit{{0, ".cursor/mcp.json", "cursor", "1.2.0", "CVE-2025-0001", "1.3.9", below("1.3.9", "CVE-2025-0001")}}
+	if diff := cmp.Diff(want, clientHits(out)); diff != "" {
+		t.Errorf("hits (-want +got):\n%s", diff)
+	}
+	if len(out.Unassessed) != 0 {
+		t.Errorf("unassessed = %+v, want none", out.Unassessed)
+	}
+}
+
 // TestClientVersionDeterminism: several clients in one unit through the
 // determinism harness (shuffled node order, repeated runs); the hits are in
 // CompareHits order and the subject is the client's node.

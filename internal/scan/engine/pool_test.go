@@ -5,7 +5,6 @@ package engine
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -299,21 +298,19 @@ func TestCandidateModelsHoldTheHooksOfTheirFile(t *testing.T) {
 	}
 }
 
-// redactedProbe is a probe with the digest of its secret instead of the secret.
+// redactedProbe is what a probe shows of its secret.
 type redactedProbe struct {
-	Pattern string
 	Loc     model.Loc
-	Digest  [sha256.Size]byte
+	Summary model.SecretSummary
 }
 
 // compareAll makes cmp compare unexported fields too. A probe is compared by
-// the digest of its secret, so that a diff never shows the secret.
+// its location and summary, so that a diff never shows the secret.
 func compareAll() cmp.Option {
 	return cmp.Options{
 		cmp.Exporter(func(reflect.Type) bool { return true }),
 		cmp.Transformer("redactProbe", func(p model.Probe) redactedProbe {
-			secret := reflect.ValueOf(p).FieldByName("secret").String()
-			return redactedProbe{Pattern: p.Pattern(), Loc: p.Loc(), Digest: sha256.Sum256([]byte(secret))}
+			return redactedProbe{Loc: p.Loc(), Summary: p.Summary()}
 		}),
 	}
 }
