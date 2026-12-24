@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"path"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/secruna/secruna/internal/scan/hostclass"
 	"github.com/secruna/secruna/internal/scan/model"
 )
 
@@ -93,5 +95,113 @@ func TestOperatorsPropertyNeverPanic(t *testing.T) {
 		if (v.IsUnknown() || bad) && res.Outcome != OutcomeNotAssessed {
 			t.Fatalf("%s: outcome %d, want not assessed", what, res.Outcome)
 		}
+	}
+}
+
+// text joins up to 8 random fragments that are significant to the URL, host,
+// path and glob parsers.
+func (g gen) text() string {
+	var b strings.Builder
+	for range g.r.IntN(9) {
+		b.WriteString(g.pick(
+			"/", "/", `\`, ".", "..", ":", "//", "@", "[", "]", "%", "$", "~", "*", "**", "?", "!", "^", "-", "{", "}", " ",
+			"a", "B", "0", "127", "::1", "http://", "localhost", "example.com", ".local", "C:", "$HOME", "${HOME}", "%USERPROFILE%",
+			"home", "root", "etc", "Users", "Windows", ".ssh", ".AWS", "ä", "\x00", "\xff",
+		))
+	}
+	return b.String()
+}
+
+// TestOperatorsPropertyHostClass: every text is in exactly one of the
+// classes that host_class accepts, and ASCII case does not change it.
+func TestOperatorsPropertyHostClass(t *testing.T) {
+	t.Parallel()
+	g := gen{rand.New(rand.NewPCG(53, 2026))} //nolint:gosec // G404: deterministic test input, not a secret
+	classes := []string{hostLoopback, hostPrivate, hostSingleLabel, hostPublic, hostUnparsed}
+	for range 20000 {
+		s := g.text()
+		class := hostclass.Classify(s)
+		if !slices.Contains(classes, class) {
+			t.Fatalf("Classify(%q) = %q, not a class of host_class", s, class)
+		}
+		if lower := hostclass.Classify(asciiLower(s)); lower != class {
+			t.Fatalf("Classify(%q) = %q, in lower case %q", s, class, lower)
+		}
+	}
+}
+
+// TestOperatorsPropertyPathClasses: a path that could not be read has no
+// class, a path is never both inside and outside the unit, a side is claimed
+// only when it is known, and the separator does not change the classes.
+func TestOperatorsPropertyPathClasses(t *testing.T) {
+	t.Parallel()
+	g := gen{rand.New(rand.NewPCG(54, 2026))} //nolint:gosec // G404: deterministic test input, not a secret
+	known := []string{pathInsideUnit, pathOutsideUnit, pathHome, pathRoot, pathCredentialsDir, pathSystem}
+	for range 20000 {
+		s := g.text()
+		classes, sideKnown, parsed := pathClasses(s)
+		inside, outside := slices.Contains(classes, pathInsideUnit), slices.Contains(classes, pathOutsideUnit)
+		switch {
+		case !parsed && (len(classes) > 0 || sideKnown):
+			t.Fatalf("pathClasses(%q) = %v, side known %t, for a path that was not read", s, classes, sideKnown)
+		case inside && outside, (inside || outside) && !sideKnown:
+			t.Fatalf("pathClasses(%q) = %v, side known %t", s, classes, sideKnown)
+		case slices.ContainsFunc(classes, func(c string) bool { return !slices.Contains(known, c) }):
+			t.Fatalf("pathClasses(%q) = %v, not all classes of path_class", s, classes)
+		}
+		slashed, slashedSide, slashedParsed := pathClasses(strings.ReplaceAll(s, `\`, "/"))
+		if !slices.Equal(classes, slashed) || sideKnown != slashedSide || parsed != slashedParsed {
+			t.Fatalf("pathClasses(%q) = %v %t %t, with slashes %v %t %t", s, classes, sideKnown, parsed, slashed, slashedSide, slashedParsed)
+		}
+	}
+}
+
+// TestOperatorsPropertyGlob: a pattern that globPattern accepts matches what
+// a direct recursive reading of doublestar matches, ** matches every name,
+// and a name with its special characters escaped matches itself.
+func TestOperatorsPropertyGlob(t *testing.T) {
+	t.Parallel()
+	g := gen{rand.New(rand.NewPCG(55, 2026))} //nolint:gosec // G404: deterministic test input, not a secret
+	var reference func(ps, ns []string) bool
+	reference = func(ps, ns []string) bool {
+		switch {
+		case len(ps) == 0:
+			return len(ns) == 0
+		case ps[0] == "**":
+			return reference(ps[1:], ns) || len(ns) > 0 && reference(ps, ns[1:])
+		case len(ns) == 0:
+			return false
+		}
+		ok, err := path.Match(ps[0], ns[0])
+		return err == nil && ok && reference(ps[1:], ns[1:])
+	}
+	escape := strings.NewReplacer("*", `\*`, "?", `\?`, "[", `\[`, "]", `\]`, "{", `\{`, "}", `\}`)
+	matched := 0
+	for range 20000 {
+		name := strings.ReplaceAll(g.text(), `\`, "/")
+		segs := strings.Split(name, "/")
+		for i := range segs { // a pattern near the name, so that some match
+			if g.r.IntN(2) == 0 {
+				segs[i] = g.pick("**", "*", "?", "[!a]", "[a-z]", "a*", g.text())
+			}
+		}
+		if p, ok := globPattern(strings.Join(segs, "/")); ok {
+			got := globMatch(p, name)
+			if want := reference(strings.Split(p, "/"), strings.Split(name, "/")); got != want {
+				t.Fatalf("globMatch(%q, %q) = %t, want %t", p, name, got, want)
+			}
+			if got {
+				matched++
+			}
+		}
+		if !globMatch("**", name) {
+			t.Fatalf("** does not match %q", name)
+		}
+		if p, ok := globPattern(escape.Replace(name)); !ok || !globMatch(p, name) {
+			t.Fatalf("the escaped name %q does not match itself (accepted %t)", name, ok)
+		}
+	}
+	if matched < 1000 {
+		t.Errorf("only %d patterns matched: the generator does not test matches", matched)
 	}
 }
