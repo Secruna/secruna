@@ -22,8 +22,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/secruna/secruna/internal/guard/eventlog"
 )
 
 // Limits and gates of the concurrency benchmark (guard-runtime §20.3, NFR-3.5).
@@ -38,6 +36,8 @@ const (
 	holdLinePrefix  = `{"lock_hold_ns":`
 	holdAfterPrefix = `{"lock_hold_after_ns":`
 	hookBuildTags   = "benchlock,testkeys" // benchlock: hold times; testkeys: SECRUNA_TEST_NOW (SEC-7)
+	buildTimeout    = 10 * time.Minute     // a build with an empty cache on a busy runner
+	verifyTimeout   = time.Minute
 )
 
 var dayFileName = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}\.jsonl$`)
@@ -430,14 +430,50 @@ func parseHolds(stderr []byte) ([]time.Duration, error) {
 	return out, nil
 }
 
-// buildHook builds secruna with the bench tags into dir; benchhook runs from the repository root.
-func buildHook(ctx context.Context, dir string, stderr io.Writer) (string, error) {
+// repoRoot returns the closest directory at or above dir that holds the go wrapper and the secruna command.
+func repoRoot(dir string) (string, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", errors.New("cannot resolve the working directory")
+	}
+
+	for {
+		_, gerr := os.Stat(filepath.Join(dir, "tools", "go"))
+		_, cerr := os.Stat(filepath.Join(dir, "cmd", "secruna", "main.go"))
+		if gerr == nil && cerr == nil {
+			return dir, nil
+		}
+
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", errors.New("cannot build the hook outside the secruna repository: give --binary")
+		}
+
+		dir = parent
+	}
+}
+
+// buildHook builds secruna with the bench tags into dir, from the repository around the working directory.
+func buildHook(ctx context.Context, dir string, timeout time.Duration, stderr io.Writer) (string, error) {
+	root, err := repoRoot(".")
+	if err != nil {
+		return "", err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
 	bin := filepath.Join(dir, "secruna")
-	cmd := exec.CommandContext(ctx, filepath.Join("tools", "go"), "build", "-tags", hookBuildTags, "-o", bin, "./cmd/secruna") //nolint:gosec // G204: the repository's go wrapper, fixed arguments, a temporary output path
-	cmd.Stdout, cmd.Stderr = stderr, stderr
+	cmd := exec.CommandContext(ctx, filepath.Join(root, "tools", "go"), "build", "-tags", hookBuildTags, "-o", bin, "./cmd/secruna") //nolint:gosec // G204: the repository's go wrapper, fixed arguments, a temporary output path
+	cmd.Dir, cmd.Stdout, cmd.Stderr = root, stderr, stderr
+	cmd.WaitDelay = time.Second // a compiler that outlives the go command does not block Wait
 
 	if err := cmd.Run(); err != nil {
-		return "", errors.New("cannot build ./cmd/secruna with -tags " + hookBuildTags + " (run from the repository root)")
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "", fmt.Errorf("./cmd/secruna did not build within %s", timeout)
+		}
+
+		return "", errors.New("cannot build ./cmd/secruna with -tags " + hookBuildTags)
 	}
 
 	return bin, nil
@@ -452,16 +488,25 @@ func hookCmd(ctx context.Context, bin, home, event string, payload []byte, env .
 	return cmd
 }
 
-// verifyLog is the check of "secruna guard log --verify" (§8.8): the same eventlog.Verify, its line
-// and its exit code. The binary's guard command does not register "log" yet.
-func verifyLog(home string) func(context.Context) (string, int, error) {
+// verifyLog runs "secruna guard log --verify" of bin against home (§8.8) and returns its line and its
+// exit code: 0 intact, 1 broken. Any other end is an error: the log is not verified.
+func verifyLog(bin, home string) func(context.Context) (string, int, error) {
 	return func(ctx context.Context) (string, int, error) {
-		rep, err := eventlog.Verify(ctx, home)
-		if err != nil {
-			return "", 0, errors.New("the event log cannot be read; it is not verified")
+		ctx, cancel := context.WithTimeout(ctx, verifyTimeout)
+		defer cancel()
+
+		cmd := exec.CommandContext(ctx, bin, "guard", "log", "--verify")
+		cmd.Env = append(os.Environ(), "SECRUNA_HOME="+home)
+		cmd.WaitDelay = time.Second
+
+		out, err := cmd.Output()
+
+		var exitErr *exec.ExitError
+		if err != nil && (!errors.As(err, &exitErr) || exitErr.ExitCode() != 1) {
+			return "", 0, errors.New("guard log --verify gave no verdict; the event log is not verified")
 		}
 
-		return rep.String(), rep.ExitCode(), nil
+		return strings.TrimSpace(string(out)), cmd.ProcessState.ExitCode(), nil
 	}
 }
 
@@ -472,7 +517,7 @@ func benchEnv(ctx context.Context, binary string, stderr io.Writer) (bin, home, 
 	}
 
 	if bin = binary; bin == "" {
-		bin, err = buildHook(ctx, tmp, stderr)
+		bin, err = buildHook(ctx, tmp, buildTimeout, stderr)
 	} else {
 		bin, err = filepath.Abs(binary)
 	}
@@ -524,7 +569,7 @@ func concurrencyCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 
 	cfg := concurrencyConfig{
-		Workers: *workers, Calls: *calls, Midnight: mid, Step: *step, Home: home, Verify: verifyLog(home),
+		Workers: *workers, Calls: *calls, Midnight: mid, Step: *step, Home: home, Verify: verifyLog(bin, home),
 		Spawn: func(ctx context.Context, c hookCall) ([]time.Duration, error) {
 			s, err := timeProcess(ctx, hookCmd(ctx, bin, home, c.Event, c.Payload, "SECRUNA_TEST_NOW="+c.Now.Format(time.RFC3339Nano)))
 			if err != nil {
