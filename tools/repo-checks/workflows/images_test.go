@@ -252,6 +252,9 @@ func TestUnrecognisedImagePublicationIsRefused(t *testing.T) {
 		`skopeo copy docker-daemon:a docker://b`, `oras push ref file`, `regctl image copy a b`,
 		`bin/goreleaser release --clean --skip=announce`, `bin/goreleaser release --clean`,
 		`bin/goreleaser release --clean --skip announce,docker`, `bin/goreleaser publish`,
+		"docker \\\n  push ghcr.io/secruna/secruna:1.2.3", "bin/goreleaser \\\n  release --clean",
+		`docker --config "$dir" push ghcr.io/secruna/secruna:1.2.3`, `docker compose push`,
+		"echo 'a\n # b'; docker push \"$other\"", `bin/goreleaser release --clean # --skip=publish`,
 	} {
 		text := goodRelease + "  images:\n    if: " + publicCondition + "\n    needs: [platforms]\n    steps:\n      - run: " + strconv.Quote(command) + "\n"
 		if !refusedByW14(text) {
@@ -262,6 +265,8 @@ func TestUnrecognisedImagePublicationIsRefused(t *testing.T) {
 		`bin/goreleaser release --clean --skip=publish,docker,announce`,
 		`bin/goreleaser release --snapshot --clean --skip=docker`,
 		`docker buildx imagetools inspect "$tag" --format x`,
+		"bin/goreleaser release --clean \\\n  --skip=publish,docker,announce",
+		`docker image inspect "$tag"; git push origin x`, `docker run --rm "$image" --no-push`,
 	} {
 		text := goodRelease + "  images:\n    if: " + publicCondition + "\n    needs: [platforms]\n    steps:\n      - run: " + strconv.Quote(command) + "\n"
 		if refusedByW14(text) {
