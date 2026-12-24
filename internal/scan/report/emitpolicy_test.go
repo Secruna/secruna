@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -471,6 +472,7 @@ func emittedDoc(t *testing.T) *policy.Document {
 // whatever the policy says, which the generator cannot change;
 // TestEmitPolicyReplayUnattended covers it.
 func TestEmitPolicyReplayNoBlocked(t *testing.T) {
+	t.Parallel()
 	p := compile(t, emittedDoc(t))
 	counts := map[string]int{}
 	for _, r := range hookCorpus(t, "interactive") {
@@ -493,6 +495,7 @@ func TestEmitPolicyReplayNoBlocked(t *testing.T) {
 // recorded blocked only where pkg/policy turned one of its asks into blocked (PR-5), never
 // by a decision of the policy itself, and observe mode enforces none of them.
 func TestEmitPolicyReplayUnattended(t *testing.T) {
+	t.Parallel()
 	p := compile(t, emittedDoc(t))
 	turned := 0
 	for _, r := range hookCorpus(t, "unattended") {
@@ -517,6 +520,7 @@ func TestEmitPolicyReplayUnattended(t *testing.T) {
 // and unattended sessions, no action of the corpus is enforced as blocked: the
 // emitted policy is in observe mode, so built-in rules observe too.
 func TestEmitPolicyReplayNothingEnforced(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(builtinFixture)
 	if err != nil {
 		t.Fatal(err)
@@ -646,6 +650,56 @@ func TestWriteEmitPolicyScannedUnit(t *testing.T) {
 			t.Fatalf("error %v, want ErrEmitInUnit", err)
 		}
 	})
+}
+
+// TestEmitPolicyLeftOut: whatever of the inventory the policy cannot hold is counted in a
+// comment beside the place it is missing from, one comment per cause, and is never named.
+func TestEmitPolicyLeftOut(t *testing.T) {
+	t.Parallel()
+	id := func(n int) string { return fmt.Sprintf("sl1:%026d", n) }
+	in := report.EmitPolicyInput{Unit: emitUnit, Version: "0.2.0", ScanDate: "2026-12-07"}
+	for i := range 103 {
+		in.Servers = append(in.Servers, report.MCPServerRecord{Name: fmt.Sprintf("s%03d", i), Client: "cursor", Scope: "project", LaunchID: id(i)})
+	}
+	in.Servers = append(in.Servers,
+		report.MCPServerRecord{Name: "hidden name", Client: "cursor", Scope: "project", LaunchID: id(200)},
+		report.MCPServerRecord{Name: "s000", Client: "cursor", Scope: "user", LaunchID: "hidden-id"})
+	tool := func(name string, readOnly bool) {
+		in.Tools = append(in.Tools, report.IntrospectedTool{
+			Server: "s000", LaunchID: id(0), Name: name, ReadOnlyHint: ptr(readOnly), DestructiveHint: ptr(false),
+		})
+	}
+	for i := range 204 {
+		tool(fmt.Sprintf("t%03d", i), true)
+	}
+	tool("hidden tool", true)
+	tool("hidden writer", false) // at the default anyway: not counted
+	data, err := report.EmitPolicy(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	for _, want := range []string{
+		"  # left out, no safe form for the name: 1 server entries\n",
+		"  # left out, a policy holds at most 100 servers: 3 server names\n",
+		"      # other definitions of this name without a usable launch identity: 1\n",
+		"      # read-only tools left at the default, no safe form for the name: 1\n",
+		"      # read-only tools left at the default, an entry holds at most 200 tools: 4\n",
+	} {
+		if strings.Count(text, want) != 1 {
+			t.Errorf("want once: %q", want)
+		}
+	}
+	if strings.Contains(text, "hidden") {
+		t.Error("a value without a safe form was copied into the policy")
+	}
+	doc, err := policy.Parse(data, policy.Options{Layer: policy.LayerUser})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, n := len(doc.MCP.Servers), len(doc.MCP.Servers["s000"].Tools); s != 100 || n != 200 {
+		t.Errorf("%d servers and %d tools, want 100 and 200", s, n)
+	}
 }
 
 // TestEmitPolicyDottedServer: a server name with a dot gets its entry with default ask, and

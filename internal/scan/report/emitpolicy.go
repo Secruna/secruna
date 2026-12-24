@@ -114,7 +114,11 @@ type starterServer struct {
 	name, identity string
 	unpinned       bool
 	others         []string // "<launch_id> (<client>, <scope>)" of the other definitions
+	noID           int      // other definitions without a usable launch identity
 	auto           []string // tool names whose annotations say read-only and not destructive
+	// autoUnnamed and autoOver count the tools that would be auto but are left out: no safe
+	// form for the name, and over maxEmitTools.
+	autoUnnamed, autoOver int
 }
 
 type publishRule struct {
@@ -133,7 +137,7 @@ func EmitPolicy(in EmitPolicyInput) ([]byte, error) {
 		return nil, fmt.Errorf("%w: no valid version or scan date", ErrEmitPolicy)
 	}
 
-	servers, leftOut := starterServers(in)
+	servers, unnamed, over := starterServers(in)
 	rules, dropped := publishRules(in.Publish)
 
 	var b strings.Builder
@@ -150,10 +154,14 @@ func EmitPolicy(in EmitPolicyInput) ([]byte, error) {
 		"  file_read: { in_workspace: auto, elsewhere: ask }\n" +
 		"  file_write: { in_workspace: auto, elsewhere: ask }\n" +
 		"  net_fetch: ask\n  subagent: auto\n  other: ask\n\n")
-	b.WriteString(registryText(servers, leftOut) + rulesText(rules, dropped) + testsText(servers, rules))
+	b.WriteString(registryText(servers, unnamed, over) + rulesText(rules, dropped) + testsText(servers, rules))
 
-	data := []byte(b.String())
+	return validStarter([]byte(b.String()))
+}
 
+// validStarter returns data when it validates as a policy, and otherwise ErrEmitPolicy with
+// the number of errors and failed tests and nothing of the document.
+func validStarter(data []byte) ([]byte, error) {
 	res := policy.Validate([]policy.Input{{Data: data, File: "starter policy", Layer: policy.LayerUser}},
 		policy.CheckOptions{Merge: policy.MergeOptions{RepoTrusted: true}})
 	if !res.Valid {
@@ -178,21 +186,19 @@ func unitName(unit string) string {
 }
 
 // starterServers groups the records by name, picks the client precedence winner of each
-// name, and returns the entries sorted by name with the number of records left out.
-func starterServers(in EmitPolicyInput) ([]starterServer, int) {
+// name, and returns the entries sorted by name with the number of records whose name has no
+// safe form and the number of names over maxEmitServers.
+func starterServers(in EmitPolicyInput) (out []starterServer, unnamed, over int) {
 	byName := map[string][]MCPServerRecord{}
-	leftOut := 0
 
 	for _, r := range in.Servers {
 		if !copyable(r.Name, forms().serverName) {
-			leftOut++
+			unnamed++
 			continue
 		}
 
 		byName[r.Name] = append(byName[r.Name], r)
 	}
-
-	var out []starterServer
 
 	for _, name := range slices.Sorted(mapKeys(byName)) {
 		recs := byName[name]
@@ -209,7 +215,12 @@ func starterServers(in EmitPolicyInput) ([]starterServer, int) {
 		}
 
 		for _, r := range recs[1:] {
-			if r.LaunchID == win.LaunchID || !forms().launchID.MatchString(r.LaunchID) {
+			if !forms().launchID.MatchString(r.LaunchID) {
+				s.noID++
+				continue
+			}
+
+			if r.LaunchID == win.LaunchID {
 				continue
 			}
 
@@ -219,16 +230,13 @@ func starterServers(in EmitPolicyInput) ([]starterServer, int) {
 			}
 		}
 
-		s.auto = autoTools(in.Tools, name, s.identity)
+		s.auto, s.autoUnnamed, s.autoOver = autoTools(in.Tools, name, s.identity)
 		out = append(out, s)
 	}
 
-	if len(out) > maxEmitServers {
-		leftOut += len(out) - maxEmitServers
-		out = out[:maxEmitServers]
-	}
+	n := min(len(out), maxEmitServers)
 
-	return out, leftOut
+	return out[:n], unnamed, len(out) - n
 }
 
 func label(s string) string {
@@ -241,24 +249,29 @@ func label(s string) string {
 
 // autoTools returns the sorted tool names of the server with the identity whose
 // annotations declare readOnlyHint true and destructiveHint false. Without an identity
-// no tool is auto: a name alone does not say which server declared the annotations.
-func autoTools(tools []IntrospectedTool, name, identity string) []string {
-	var out []string
-
+// no tool is auto: a name alone does not say which server declared the annotations. It also
+// returns the number of such tools whose name has no safe form and the number over
+// maxEmitTools.
+func autoTools(tools []IntrospectedTool, name, identity string) (out []string, unnamed, over int) {
 	for _, t := range tools {
-		if identity == "" || t.Server != name || t.LaunchID != identity || !copyable(t.Name, forms().toolName) ||
+		if identity == "" || t.Server != name || t.LaunchID != identity ||
 			t.ReadOnlyHint == nil || !*t.ReadOnlyHint || t.DestructiveHint == nil || *t.DestructiveHint {
 			continue
 		}
 
-		if !slices.Contains(out, t.Name) {
+		switch {
+		case !copyable(t.Name, forms().toolName):
+			unnamed++
+		case !slices.Contains(out, t.Name):
 			out = append(out, t.Name)
 		}
 	}
 
 	slices.Sort(out)
 
-	return out[:min(len(out), maxEmitTools)]
+	n := min(len(out), maxEmitTools)
+
+	return out[:n], unnamed, len(out) - n
 }
 
 // publishRules returns one rule per (program, sub-command) that pkg/classify classifies as
@@ -357,14 +370,17 @@ func mapKeys[K comparable, V any](m map[K]V) func(func(K) bool) {
 	}
 }
 
-func registryText(servers []starterServer, leftOut int) string {
+func registryText(servers []starterServer, unnamed, over int) string {
 	var b strings.Builder
 
 	b.WriteString("mcp:\n  unlisted: ask\n")
 
-	if leftOut > 0 {
-		fmt.Fprintf(&b, "  # %d server entries were left out: the policy cannot hold their names or holds at most %d.\n",
-			leftOut, maxEmitServers)
+	if unnamed > 0 {
+		fmt.Fprintf(&b, "  # left out, no safe form for the name: %d server entries\n", unnamed)
+	}
+
+	if over > 0 {
+		fmt.Fprintf(&b, "  # left out, a policy holds at most %d servers: %d server names\n", maxEmitServers, over)
 	}
 
 	if len(servers) > 0 {
@@ -382,6 +398,10 @@ func registryText(servers []starterServer, leftOut int) string {
 			fmt.Fprintf(&b, "      # also defined with identity %s\n", o)
 		}
 
+		if s.noID > 0 {
+			fmt.Fprintf(&b, "      # other definitions of this name without a usable launch identity: %d\n", s.noID)
+		}
+
 		if s.identity == "" {
 			b.WriteString("      # no usable launch identity: the entry matches the name only\n")
 		} else {
@@ -389,6 +409,15 @@ func registryText(servers []starterServer, leftOut int) string {
 		}
 
 		b.WriteString("      default: ask\n")
+
+		if s.autoUnnamed > 0 {
+			fmt.Fprintf(&b, "      # read-only tools left at the default, no safe form for the name: %d\n", s.autoUnnamed)
+		}
+
+		if s.autoOver > 0 {
+			fmt.Fprintf(&b, "      # read-only tools left at the default, an entry holds at most %d tools: %d\n",
+				maxEmitTools, s.autoOver)
+		}
 
 		if len(s.auto) > 0 {
 			b.WriteString("      # auto: tools annotated readOnlyHint true and destructiveHint false;" +
@@ -510,6 +539,11 @@ func WriteEmitPolicy(ctx context.Context, to EmitTarget, in EmitPolicyInput) err
 		return err
 	}
 
+	return writeStarter(ctx, path, data)
+}
+
+// writeStarter writes data to path atomically, or nothing when it looks like it holds a secret.
+func writeStarter(ctx context.Context, path string, data []byte) error {
 	if _, err := (SafeWriter{StrictLate: true}).ToFile(ctx, path, Output{Format: "emit-policy", Data: data}); err != nil {
 		return fmt.Errorf("%w: %w", ErrEmitPolicy, err)
 	}
