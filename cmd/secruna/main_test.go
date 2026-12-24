@@ -99,7 +99,9 @@ func buildProbe(t *testing.T) string {
 
 	bin := filepath.Join(t.TempDir(), name)
 
+	// Offline: no toolchain or module download from a test (a toolchain switch puts its go first on PATH).
 	build := exec.CommandContext(t.Context(), "go", "build", "-ldflags=-X main.rootProbe="+probeMarker, "-o", bin, ".")
+	build.Env = append(build.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off", "GOFLAGS=-mod=readonly", "GOWORK=off")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("probe build: %v\n%s", err, out)
 	}
