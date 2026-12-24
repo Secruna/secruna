@@ -28,8 +28,9 @@ type File struct {
 // returns the warnings of the rendering (sarif_truncated). Without Split all
 // runs go into one file, which holds at most 20 (ErrTooManyRuns); with Split
 // each run is its own file named after its unit id with / replaced by _. A
-// file over 10 MB after gzip is ErrTooLarge. Nothing is written here: the
-// caller writes every file through the safe writer.
+// file over 10 MB after gzip is ErrTooLarge, or ErrUnitTooLarge with Split.
+// Nothing is written here: the caller writes every file through the safe
+// writer.
 func Files(res *schema.Result, opts Options) ([]File, []schema.Diagnostic, error) {
 	runs, diags, err := buildRuns(res, opts)
 	if err != nil {
@@ -73,6 +74,10 @@ func Files(res *schema.Result, opts Options) ([]File, []schema.Diagnostic, error
 		seen[strings.ToLower(name)] = true
 
 		data, err := encode([]Run{r.run}, limit)
+		if errors.Is(err, ErrTooLarge) {
+			return nil, nil, ErrUnitTooLarge
+		}
+
 		if err != nil {
 			return nil, nil, err
 		}
@@ -85,8 +90,13 @@ func Files(res *schema.Result, opts Options) ([]File, []schema.Diagnostic, error
 
 // fileName is the unit id with / replaced by _ and the suffix .sarif. An id
 // with a character that is a path separator, a drive or stream separator, a
-// wildcard or a control character on some system is refused.
+// wildcard or a control character on some system is refused, except the ':'
+// before the label of a user unit, which is replaced by _ too.
 func fileName(unit string) (string, error) {
+	if label, ok := strings.CutPrefix(unit, userUnit+":"); ok {
+		unit = userUnit + "_" + label
+	}
+
 	if strings.ContainsFunc(unit, func(r rune) bool { return r < 0x20 || r == 0x7f || strings.ContainsRune(`\:*?"<>|`, r) }) {
 		return "", ErrSplitName
 	}

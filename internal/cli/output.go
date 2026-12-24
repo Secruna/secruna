@@ -532,6 +532,9 @@ func sarifExit(stderr io.Writer, err error) int {
 	case errors.Is(err, sarif.ErrTooLarge):
 		_, _ = fmt.Fprintln(stderr, "secruna scan: the SARIF output cannot be written: the file is over 10 MB after gzip; use --sarif-split DIR to write one file per unit")
 		return ExitInternal
+	case errors.Is(err, sarif.ErrUnitTooLarge):
+		_, _ = fmt.Fprintln(stderr, "secruna scan: the SARIF output cannot be written: the file of one unit is over 10 MB after gzip; use --min-severity or --skip-rule to report fewer findings")
+		return ExitInternal
 	default:
 		return internalError(stderr, "the SARIF output is invalid")
 	}

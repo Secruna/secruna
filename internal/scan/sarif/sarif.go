@@ -78,11 +78,12 @@ type item struct {
 }
 
 // Render maps a scan result to one SARIF 2.1.0 log: one run per unit, and
-// with IncludeUser a last run of the user-scope findings (scan-engine
-// §6.1). It refuses input it cannot map faithfully: an unknown severity, a
-// malformed fingerprint, a path that is not unit-relative (logical in the
-// user run), a finding of an unlisted unit, no units or more than 20 runs.
-// The limits of limits.go apply; Files also returns their warnings.
+// with IncludeUser a last run of the user-scope findings, one for each user
+// unit (scan-engine §6.1). It refuses input it cannot map faithfully: an
+// unknown severity, a malformed fingerprint, a path that is not
+// unit-relative (logical in the user run), a finding of an unlisted unit, no
+// units or more than 20 runs. The limits of limits.go apply; Files also
+// returns their warnings.
 func Render(res *schema.Result, opts Options) ([]byte, error) {
 	opts.Split = false
 
@@ -112,18 +113,21 @@ func buildRuns(res *schema.Result, opts Options) ([]unitRun, []schema.Diagnostic
 	}
 
 	byUnit := map[string][]item{}
-
-	var user []item
+	byUser := map[string][]item{} // by user unit
 
 	add := func(f schema.Finding, sup *schema.Suppression) error {
-		if f.Scope != "user" && !slices.Contains(units, f.Unit) {
+		listed := slices.Contains(units, f.Unit)
+		if f.Scope != "user" && !listed {
 			return ErrUnit
 		}
 
-		if f.Scope == "user" || f.Unit == userUnit { // also local/managed configuration in the user unit (§6.1)
-			if opts.IncludeUser {
-				user = append(user, item{f, sup})
+		if f.Scope == "user" || isUserUnit(f.Unit) { // also local/managed configuration in a user unit (§6.1)
+			unit := userUnit
+			if listed && isUserUnit(f.Unit) {
+				unit = f.Unit
 			}
+
+			byUser[unit] = append(byUser[unit], item{f, sup})
 
 			return nil
 		}
@@ -171,9 +175,12 @@ func buildRuns(res *schema.Result, opts Options) ([]unitRun, []schema.Diagnostic
 		return nil
 	}
 
+	var userUnits []string
+
 	for _, u := range units {
-		if u == userUnit && opts.IncludeUser {
-			continue // the logical user run below carries the category of the user unit
+		if opts.IncludeUser && isUserUnit(u) {
+			userUnits = append(userUnits, u) // its logical run below carries its category
+			continue
 		}
 
 		if err := build(u, byUnit[u], false); err != nil {
@@ -181,13 +188,29 @@ func buildRuns(res *schema.Result, opts Options) ([]unitRun, []schema.Diagnostic
 		}
 	}
 
-	if opts.IncludeUser {
-		if err := build(userUnit, user, true); err != nil {
+	if !opts.IncludeUser {
+		return runs, diags, nil
+	}
+
+	// User-scope findings outside a listed user unit go to the run "user",
+	// which is also there, empty, when the result lists no user unit.
+	if !slices.Contains(userUnits, userUnit) && (len(userUnits) == 0 || len(byUser[userUnit]) > 0) {
+		userUnits = append(userUnits, userUnit)
+	}
+
+	for _, u := range userUnits {
+		if err := build(u, byUser[u], true); err != nil {
 			return nil, nil, err
 		}
 	}
 
 	return runs, diags, nil
+}
+
+// isUserUnit reports whether a unit id names a user unit: user, or
+// user:<label> (scan-engine §2.1).
+func isUserUnit(unit string) bool {
+	return unit == userUnit || strings.HasPrefix(unit, userUnit+":")
 }
 
 // head holds what every run repeats.

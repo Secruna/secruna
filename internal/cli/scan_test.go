@@ -584,7 +584,18 @@ type sarifLog struct {
 			ID string `json:"id"`
 		} `json:"automationDetails"`
 		Results []struct {
-			RuleID string `json:"ruleId"`
+			RuleID     string `json:"ruleId"`
+			Properties struct {
+				Scope string `json:"scope"`
+			} `json:"properties"`
+			Locations []struct {
+				PhysicalLocation struct {
+					ArtifactLocation struct {
+						URI       string `json:"uri"`
+						URIBaseID string `json:"uriBaseId"`
+					} `json:"artifactLocation"`
+				} `json:"physicalLocation"`
+			} `json:"locations"`
 		} `json:"results"`
 	} `json:"runs"`
 }
@@ -633,8 +644,8 @@ func TestScanSARIF(t *testing.T) {
 		}
 	})
 
-	// The engine reports no user-scope finding for a repository yet, so the
-	// user run is empty; it is still emitted, after the unit runs (§6.1).
+	// Repository scope has no user-scope finding, so the user run is empty; it
+	// is still emitted, after the unit runs (§6.1).
 	t.Run("include user adds a separate user run", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string
@@ -681,6 +692,31 @@ func TestScanSARIF(t *testing.T) {
 		entries, err := os.ReadDir(dir)
 		if err != nil || len(entries) != 0 {
 			t.Fatalf("split dir after a failed run: %d entries, err %v; want an empty directory", len(entries), err)
+		}
+	})
+
+	// The second split file cannot replace a directory of its name; the first,
+	// already written, is removed.
+	t.Run("write failure between split files removes the earlier ones", func(t *testing.T) {
+		first, second := filepath.Join(work, "first"), filepath.Join(work, "second")
+		gitRepo(t, first, "first")
+		gitRepo(t, second, "second")
+
+		dir := filepath.Join(work, "split-midway")
+		blocked := filepath.Join(dir, "github.com_acme_second.sarif")
+
+		if err := os.MkdirAll(filepath.Join(blocked, "keep"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+
+		got := runBinary(t, bin, work, "scan", first, second, "--output", "sarif", "--sarif-split", dir)
+		if got.code != 3 || got.stdout != "" {
+			t.Fatalf("exit code = %d, stdout %q; want 3 and nothing on stdout; stderr:\n%s", got.code, got.stdout, got.stderr)
+		}
+
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(blocked) {
+			t.Fatalf("split dir after a failed run: %v, err %v; want only the directory that was there", entries, err)
 		}
 	})
 
@@ -733,6 +769,134 @@ func TestScanSARIF(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestScanSARIFUserScope scans a home directory with the built binary: SARIF
+// holds no finding of the user unit by default, and --sarif-include-user adds
+// every one of them in one run of that unit, with file:// URIs of the logical
+// path and no %SRCROOT%, also when --unit-label names the unit (FR-1.9).
+func TestScanSARIFUserScope(t *testing.T) {
+	bin := buildBinary(t)
+	work := t.TempDir()
+	repo := filepath.Join(work, "repo")
+	materialise(t, repo)
+
+	const server = `{"command": "npx", "args": ["-y", "example-server@latest"]}`
+
+	project, err := json.Marshal(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A user-scope server and a local-scope one, both in ~/.claude.json.
+	writeFile(t, filepath.Join(work, "home", ".claude.json"),
+		`{"mcpServers": {"a": `+server+`}, "projects": {`+string(project)+`: {"mcpServers": {"b": `+server+`}}}}`)
+
+	for _, tc := range []struct{ name, unit, file string }{
+		{"user", "user", "user.sarif"},
+		{"user with a label", "user:laptop", "user_laptop.sarif"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scan := func(extra ...string) string {
+				t.Helper()
+
+				args := []string{"scan", repo, "--scope", "all", "--fail-on", "none"}
+				if _, label, ok := strings.Cut(tc.unit, ":"); ok {
+					args = append(args, "--unit-label", label)
+				}
+
+				got := runBinary(t, bin, work, append(args, extra...)...)
+				if got.code != 0 {
+					t.Fatalf("%v: exit code = %d, want 0; stderr:\n%s", extra, got.code, got.stderr)
+				}
+
+				return got.stdout
+			}
+
+			// The JSON result says which findings the user run must hold.
+			var res schema.Result
+			if err := json.Unmarshal([]byte(scan("--output", "json")), &res); err != nil {
+				t.Fatal(err)
+			}
+
+			var want []string
+
+			scopes := map[string]bool{}
+
+			for _, f := range res.Findings {
+				if f.Unit == tc.unit {
+					want = append(want, f.RuleID+" "+f.Scope+" file://"+f.Location.Path)
+					scopes[f.Scope] = true
+				}
+			}
+
+			slices.Sort(want)
+
+			if !scopes["user"] || !scopes["local"] {
+				t.Fatalf("the fixture gives findings of scopes %v; want user and local", scopes)
+			}
+
+			unitRun, userRun := "secruna-scan/"+wantUnit+"/", "secruna-scan/"+tc.unit+"/"
+
+			if _, got := userResults(t, scan("--output", "sarif"), userRun); len(got) != 0 {
+				t.Errorf("default: results of the user run = %q, want none", got)
+			}
+
+			ids, got := userResults(t, scan("--output", "sarif", "--sarif-include-user"), userRun)
+			if diff := cmp.Diff([]string{unitRun, userRun}, ids); diff != "" {
+				t.Errorf("run ids (-want +got):\n%s", diff)
+			}
+
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("results of the user run (-want +got):\n%s", diff)
+			}
+
+			dir := filepath.Join(t.TempDir(), "split")
+			scan("--output", "sarif", "--sarif-include-user", "--sarif-split", dir)
+
+			data, err := os.ReadFile(filepath.Join(dir, tc.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			ids, got = userResults(t, string(data), userRun)
+			if diff := cmp.Diff([]string{userRun}, ids); diff != "" {
+				t.Errorf("split: run ids (-want +got):\n%s", diff)
+			}
+
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("split: results of the user run (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// userResults returns the run ids of a SARIF log and the sorted results of the
+// run userRun, each as rule, scope and URI with its base.
+func userResults(t *testing.T, data, userRun string) (ids, results []string) {
+	t.Helper()
+
+	var l sarifLog
+	if err := json.Unmarshal([]byte(data), &l); err != nil {
+		t.Fatalf("not SARIF: %v", err)
+	}
+
+	for _, r := range l.Runs {
+		ids = append(ids, r.AutomationDetails.ID)
+
+		if r.AutomationDetails.ID != userRun {
+			continue
+		}
+
+		for _, x := range r.Results {
+			loc := x.Locations[0].PhysicalLocation.ArtifactLocation
+			results = append(results, x.RuleID+" "+x.Properties.Scope+" "+loc.URI+loc.URIBaseID)
+		}
+	}
+
+	slices.Sort(results)
+
+	return ids, results
 }
 
 // TestScanExitCodes checks the exit codes 0 to 3 of secruna scan and which one wins (FR-1.10).

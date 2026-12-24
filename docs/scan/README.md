@@ -62,7 +62,7 @@ the report; the user scope is one more unit.
 | `--unit-label LABEL` | With `--scope user` or `all`: name the user unit `user:LABEL` |
 | `--sarif-category NAME` | With SARIF output: the `automationDetails.id` prefix (default `secruna-scan`) |
 | `--sarif-include-user` | With SARIF output: add user-scope findings in a separate run |
-| `--sarif-split DIR` | With SARIF output: write one file per unit into `DIR` |
+| `--sarif-split DIR` | With SARIF output: write one file per unit into `DIR`, named after the unit id with `/` (and the `:` of `user:LABEL`) replaced by `_` |
 | `--config-changed PATH` | Repeatable. Report SCN-710 for a scan configuration that a pull request changed; the GitHub Action sets it |
 | `--quiet` | No warnings on standard error |
 | `--no-color` | No colour in the table |
