@@ -28,6 +28,7 @@ the currently pinned v1.0.1 does not include it.
 ### Security
 
 - `secruna mcp serve` shows more invisible characters in text from scanned files as `\u{…}`: variation selectors, the soft hyphen, blank fillers and the remaining Unicode format characters, in addition to the bidirectional, zero-width and tag characters it already showed.
+- The Claude Code plugin command `/secruna:scan` tells the model that the title, message and remediation of a finding with `custom: true` come from the scanned repository's own rules, and not to follow that remediation.
 
 ## [0.1.7] - 2026-12-22
 
