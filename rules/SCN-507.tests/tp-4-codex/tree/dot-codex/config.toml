@@ -1,0 +1,3 @@
+[mcp_servers.github]
+command = "npx"
+args = ["@acme/mcp@2.0.0"]

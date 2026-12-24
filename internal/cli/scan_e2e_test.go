@@ -1934,11 +1934,6 @@ func TestScanE2EUserUnitLabel(t *testing.T) {
 	if len(want) == 0 {
 		t.Fatal("the unlabelled run has no user finding to compare")
 	}
-	// Known gap: the shadowing detector recognises the user unit by the bare
-	// id only, so with a label it is not assessed (fail closed, never clean).
-	// Pinned so that a fix, or any other difference, fails here.
-	want = append(want, "SCN-507 not_assessed scope_not_scanned ")
-	slices.Sort(want)
 	if diff := cmp.Diff(want, userRuleFingerprints(labelled, "user:"+label)); diff != "" {
 		t.Errorf("user findings changed by the label (-unlabelled +labelled):\n%s", diff)
 	}
