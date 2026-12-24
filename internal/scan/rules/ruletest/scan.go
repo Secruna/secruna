@@ -258,6 +258,8 @@ func userRows(goos string, managed bool) []discover.Row {
 		discover.BaseCursorCLI: ".cursor/", discover.BaseCopilot: ".copilot/",
 		// $ZDOTDIR unset: the zsh profiles are in ~ (SCN-702).
 		discover.BaseZsh: "",
+		// $XDG_CONFIG_HOME unset: the fish profile is below ~/.config.
+		discover.BaseFish: ".config/fish/",
 	}
 	if app := (discover.PerOS{Darwin: "Library/Application Support/", Linux: ".config/", Windows: "AppData/Roaming/"}).For(goos); app != "" {
 		prefixes[discover.BaseAppConfig] = app

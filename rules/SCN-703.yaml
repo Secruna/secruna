@@ -79,6 +79,7 @@ tests:
   - { case: tp-1-tags-and-bidi, kind: true_positive, description: "Tag characters in an agents_md file (preview decoded ASCII) and bidirectional controls in a claude_md file are high" }
   - { case: tp-2-zero-width-bom, kind: true_positive, description: "Zero-width characters and a byte-order mark inside the text of Copilot instructions are medium" }
   - { case: tp-3-long-comment-mixed, kind: true_positive, description: "An HTML comment over 200 characters is low, a short one is not; in the same file a zero-width line is medium and a tag line high" }
+  - { case: tp-4-document-kinds, kind: true_positive, description: "A zero-width character in agent, command, skill, Cursor rule, Copilot agent and Copilot instruction files is medium" }
   - { case: tn-1-emoji-joiners, kind: true_negative, description: "Zero-width joiners inside emoji sequences are not findings" }
   - { case: tn-2-leading-bom-scripts, kind: true_negative, description: "A leading byte-order mark, a short comment and non-Latin scripts are not findings" }
   - { case: tn-3-not-instruction-file, kind: true_negative, description: "Tag characters in a README are out of scope" }

@@ -915,3 +915,50 @@ func TestCommandAliasSourceLine(t *testing.T) {
 		t.Errorf("alias command_line = %q, want %q", bodies, want)
 	}
 }
+
+// TestCommandAliasForms: every alias definition of a profile statement gives
+// its own alias node, wherever the definition stands in the statement, also
+// when the profile does not parse and its lines are used. A statement that
+// runs something besides alias definitions keeps its profile_line node.
+func TestCommandAliasForms(t *testing.T) {
+	t.Parallel()
+	const (
+		yolo   = "claude --yolo"
+		broken = "if [ -n \"$ZSH_VERSION\"; then\n" // no closing bracket or fi: the lines are used
+	)
+	for _, c := range []struct {
+		name, path, data string
+		want             []string // "<source_kind> <line> <command_line>" of the nodes that name an alias or yolo
+	}{
+		{"two statements on one line", "~/.zshrc", "alias a='ls'; alias b='" + yolo + "'\n", []string{"alias 1 ls", "alias 1 " + yolo}},
+		{"list of definitions", "~/.zshrc", "alias a='ls' && alias b='" + yolo + "'\n", []string{"alias 1 ls", "alias 1 " + yolo}},
+		{
+			"guarded definition", "~/.bashrc", "command -v claude >/dev/null && alias cc='" + yolo + "'\n",
+			[]string{"profile_line 1 command -v claude >/dev/null && alias cc='" + yolo + "'", "alias 1 " + yolo},
+		},
+		{"definition in an if block", "~/.bashrc", "if true; then\n  alias cc='" + yolo + "'\nfi\n", []string{"alias 2 " + yolo}},
+		{"fallback line with two statements", "~/.zshrc", broken + "alias a='ls'; alias b='" + yolo + "'\n", []string{"alias 2 ls", "alias 2 " + yolo}},
+		{"shell function", "~/.zshrc", "cc() {\n  " + yolo + " \"$@\"\n}\n", []string{"profile_line 2 " + yolo + " \"$@\""}},
+		{"fish name and body", "~/.config/fish/config.fish", "alias cc '" + yolo + "'\n", []string{"alias 1 " + yolo}},
+		{"fish body with an assignment", "~/.config/fish/config.fish", "alias --save cc 'A=1 " + yolo + "'\n", []string{"alias 1 A=1 " + yolo}},
+		{"fish name=body", "~/.config/fish/config.fish", "alias cc='" + yolo + "'\n", []string{"alias 1 " + yolo}},
+		{"listing an alias", "~/.zshrc", "alias cc\n", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			p := produceCommands(t, UnitInput{ID: "user", Kind: "user", Files: []FileInput{{
+				Path: c.path, Client: "generic", Format: "line", Scope: model.ScopeUser, Data: []byte(c.data),
+			}}}, &fileReader{})
+			var got []string
+			for _, n := range p.Nodes {
+				kind, line, text := cmdShow(field(t, n, "source_kind")), cmdShow(field(t, n, "line")), cmdShow(field(t, n, "command_line"))
+				if kind == cmdAlias || strings.Contains(text, yolo) {
+					got = append(got, kind+" "+line+" "+text)
+				}
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("commands = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
