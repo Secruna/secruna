@@ -96,6 +96,10 @@ func Finish(res schema.Result, f RunFacts) (schema.Result, error) {
 		return schema.Result{}, fmt.Errorf("%w: run: %w", ErrInvalid, err)
 	}
 
+	if run == nil {
+		return schema.Result{}, fmt.Errorf("%w: run is null", ErrInvalid)
+	}
+
 	var flags []string
 	if raw, ok := run["flags"]; ok {
 		if err := json.Unmarshal(raw, &flags); err != nil {

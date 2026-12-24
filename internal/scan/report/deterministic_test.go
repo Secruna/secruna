@@ -5,6 +5,7 @@ package report_test
 
 import (
 	"bytes"
+	stdcmp "cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/scan/baseline"
 	"github.com/secruna/secruna/internal/scan/config"
 	"github.com/secruna/secruna/internal/scan/engine"
 	"github.com/secruna/secruna/internal/scan/report"
@@ -112,10 +114,11 @@ type runOpts struct {
 	host          string
 	os            string // run.os: darwin, linux or windows
 	clock         engine.Clock
+	suppress      []baseline.Entry // applied on the start date, as internal/cli does
 }
 
 // scanCorpus exercises the report pipeline with injected host and clock
-// facts. It does not exercise CLI configuration or suppression application.
+// facts and suppressions. It does not exercise CLI configuration.
 func scanCorpus(t *testing.T, dir string, o runOpts) []byte {
 	t.Helper()
 
@@ -139,6 +142,11 @@ func scanCorpus(t *testing.T, dir string, o runOpts) []byte {
 		t.Fatalf("Scan: %v", err)
 	}
 
+	applied, err := baseline.Apply(res.Findings, o.suppress, start.Today)
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+
 	root := filepath.ToSlash(repo)
 	in := report.Input{
 		Tool: report.Tool{
@@ -149,7 +157,8 @@ func scanCorpus(t *testing.T, dir string, o runOpts) []byte {
 			Scope: "repo", Mode: "local", Complete: true, FailOn: "none", Deterministic: o.deterministic,
 			Roots: []string{root}, Host: o.host, OS: o.os,
 		},
-		Findings: res.Findings, Diagnostics: res.Diagnostics, NotAssessed: res.NotAssessed,
+		Findings: applied.Findings, Suppressed: applied.Suppressed, NotAssessed: res.NotAssessed,
+		Diagnostics: append(slices.Clone(res.Diagnostics), applied.Diagnostics...),
 	}
 
 	for i := range in.Findings {
@@ -338,22 +347,19 @@ func member(v map[string]any, path string) any {
 	return obj[rest]
 }
 
-var expiresLine = regexp.MustCompile(`(?m)^\s+expires: "([0-9-]+)"$`)
+// expiryOutcome is the part of a result that suppression expiry changes.
+type expiryOutcome struct {
+	Active  int      // SCN-501 findings reported
+	Applied []string // expires of the entry that suppressed each finding
+	Expired int      // suppression_expired diagnostics
+}
 
-// TestTodayIsRecordedAndChangesExpiry checks flag recording and the expiry
-// primitive separately. It does not prove criterion 4's scan outcome: the
-// CLI does not yet apply suppressions from this fixture.
+// TestTodayIsRecordedAndChangesExpiry: --today is recorded in run.flags, and on the same tree with the same clock it decides which entry
+// of the expiry fixture applies, up to the finding being reported again.
 func TestTodayIsRecordedAndChangesExpiry(t *testing.T) {
 	t.Parallel()
 
 	clockAt := time.Date(2027, 1, 10, 8, 0, 0, 0, time.UTC)
-
-	data := scanCorpus(t, t.TempDir(), runOpts{deterministic: true, today: "2027-01-15", clock: stepClock(clockAt, time.Second)})
-
-	run := decodeAny(t, data)["run"].(map[string]any)
-	if diff := cmp.Diff([]any{"--deterministic", "--today=2027-01-15"}, run["flags"]); diff != "" {
-		t.Errorf("run.flags (-want +got):\n%s", diff)
-	}
 
 	fixture, err := os.ReadFile(filepath.Join("testdata", "deterministic", "expiry-scan.yaml"))
 	if err != nil {
@@ -364,41 +370,85 @@ func TestTodayIsRecordedAndChangesExpiry(t *testing.T) {
 		t.Fatalf("fixture is not a valid scan configuration: %v", err)
 	}
 
-	var expires []string
-	for _, m := range expiresLine.FindAllSubmatch(fixture, -1) {
-		expires = append(expires, string(m[1]))
+	entries, err := baseline.Parse(fixture, baseline.RepoConfigPath)
+	if err != nil {
+		t.Fatalf("parse the suppressions: %v", err)
 	}
 
-	if len(expires) != 3 {
-		t.Fatalf("fixture has %d expires dates, want 3", len(expires))
+	if len(entries) != 3 {
+		t.Fatalf("fixture has %d suppressions, want 3", len(entries))
 	}
 
-	outcome := func(today string) []bool {
-		start, err := engine.StartRun(func() time.Time { return clockAt }, today)
-		if err != nil {
-			t.Fatalf("StartRun: %v", err)
-		}
+	for _, tc := range []struct {
+		name, today string
+		flags       []any
+		want        expiryOutcome
+	}{
+		{"clock date", "", []any{"--deterministic"}, expiryOutcome{Applied: []string{"2027-01-14"}}},
+		{"first expired", "2027-01-15", []any{"--deterministic", "--today=2027-01-15"}, expiryOutcome{Applied: []string{"2027-01-15"}, Expired: 1}},
+		{"all expired", "2027-01-21", []any{"--deterministic", "--today=2027-01-21"}, expiryOutcome{Active: 1, Expired: 3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-		var out []bool
+			data := scanCorpus(t, t.TempDir(), runOpts{
+				deterministic: true, today: tc.today, clock: stepClock(clockAt, time.Second), suppress: entries,
+			})
 
-		for _, e := range expires {
-			exp, err := engine.Expired(e, start.Today)
-			if err != nil {
-				t.Fatalf("Expired: %v", err)
+			var res struct {
+				Run         struct{ Flags []any }
+				Findings    []schema.Finding
+				Suppressed  []schema.Suppressed
+				Diagnostics []schema.Diagnostic
+			}
+			if err := json.Unmarshal(data, &res); err != nil {
+				t.Fatalf("decode result: %v", err)
 			}
 
-			out = append(out, exp)
-		}
+			if diff := cmp.Diff(tc.flags, res.Run.Flags); diff != "" {
+				t.Errorf("run.flags (-want +got):\n%s", diff)
+			}
 
-		return out
-	}
+			var got expiryOutcome
+			for _, f := range res.Findings {
+				if f.RuleID == "SCN-501" {
+					got.Active++
+				}
+			}
 
-	if diff := cmp.Diff([]bool{false, false, false}, outcome("")); diff != "" {
-		t.Errorf("expired on the clock date (-want +got):\n%s", diff)
-	}
+			for _, s := range res.Suppressed {
+				got.Applied = append(got.Applied, s.Suppression.Expires)
+			}
 
-	if diff := cmp.Diff([]bool{true, false, false}, outcome("2027-01-15")); diff != "" {
-		t.Errorf("expired with --today 2027-01-15 (-want +got):\n%s", diff)
+			for _, d := range res.Diagnostics {
+				if d.Code == "suppression_expired" {
+					got.Expired++
+				}
+			}
+
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("outcome (-want +got):\n%s", diff)
+			}
+
+			// engine.Expired and the suppressions judge a date the same way.
+			today := stdcmp.Or(tc.today, clockAt.Format(time.DateOnly))
+			expired := 0
+
+			for _, e := range entries {
+				exp, err := engine.Expired(e.Expires, today)
+				if err != nil {
+					t.Fatalf("Expired: %v", err)
+				}
+
+				if exp {
+					expired++
+				}
+			}
+
+			if expired != got.Expired {
+				t.Errorf("engine.Expired counts %d expired entries, the result %d", expired, got.Expired)
+			}
+		})
 	}
 }
 
@@ -489,6 +539,25 @@ func TestFinishRefusesBadFacts(t *testing.T) {
 		if !errors.Is(err, report.ErrInvalid) {
 			t.Errorf("%s: error = %v, want ErrInvalid", tc.name, err)
 		}
+	}
+}
+
+// TestFinishRefusesUnreadableRun: a run member that is not an object, null
+// included, is an error, never a panic or a result without run facts.
+func TestFinishRefusesUnreadableRun(t *testing.T) {
+	t.Parallel()
+
+	for _, raw := range []string{"", "null", "[]", `"run"`, "{", `{"flags":"--strict"}`} {
+		t.Run(raw, func(t *testing.T) {
+			t.Parallel()
+
+			res := assembled(t)
+			res.Run = json.RawMessage(raw)
+
+			if _, err := report.Finish(res, report.RunFacts{Deterministic: true}); !errors.Is(err, report.ErrInvalid) {
+				t.Errorf("error = %v, want ErrInvalid", err)
+			}
+		})
 	}
 }
 
@@ -676,8 +745,10 @@ func orderRepo(remote string) map[string]string {
 // orderedResult is the part of the result whose lists §5.7 orders.
 type orderedResult struct {
 	Units      []struct{ ID string } `json:"units"`
-	Suppressed []any                 `json:"suppressed"`
-	Inventory  struct {
+	Suppressed []struct {
+		Finding schema.Finding `json:"finding"`
+	} `json:"suppressed"`
+	Inventory struct {
 		Clients    []struct{ Unit, Client, Scope string } `json:"clients"`
 		MCPServers []struct {
 			Unit, Client, Scope, Name string
@@ -700,6 +771,14 @@ func (o orderedResult) sortKeys() map[string][][]string {
 	keys := map[string][][]string{}
 	for _, u := range o.Units {
 		keys["units"] = append(keys["units"], []string{u.ID})
+	}
+
+	for _, s := range o.Suppressed {
+		f := s.Finding
+		rank := slices.Index([]string{"critical", "high", "medium", "low", "info"}, string(f.Severity))
+		keys["suppressed"] = append(keys["suppressed"], []string{
+			fmt.Sprint(rank), f.Unit, f.Location.Path, fmt.Sprintf("%09d", f.Location.StartLine), f.RuleID, f.Fingerprint,
+		})
 	}
 
 	for _, c := range o.Inventory.Clients {
@@ -749,11 +828,19 @@ func TestEveryListOrderedAcrossInputOrder(t *testing.T) {
 		t.Fatalf("Scan: %v", err)
 	}
 
+	applied, err := baseline.Apply(res.Findings, []baseline.Entry{
+		{Rule: "*", Path: ".github/**", Reason: "Fixture entry.", Source: baseline.RepoConfigPath, Line: 1},
+	}, "2027-01-15")
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+
 	render := func(reverse bool) []byte {
 		in := report.Input{
 			Tool:     report.Tool{Version: "0.1.0", RulesVersion: "2026.11", RulesCount: len(rs), Feed: report.Feed{Version: 1, PublishedAt: "2026-11-01T00:00:00.000Z", Source: "embedded"}},
 			Run:      report.Run{Scope: "repo", Mode: "local", Complete: true, FailOn: "none", Deterministic: true},
-			Findings: slices.Clone(res.Findings), Diagnostics: slices.Clone(res.Diagnostics),
+			Findings: slices.Clone(applied.Findings), Diagnostics: slices.Clone(res.Diagnostics),
+			Suppressed:  slices.Clone(applied.Suppressed),
 			NotAssessed: slices.Clone(res.NotAssessed),
 		}
 
@@ -786,6 +873,7 @@ func TestEveryListOrderedAcrossInputOrder(t *testing.T) {
 
 		if reverse {
 			slices.Reverse(in.Findings)
+			slices.Reverse(in.Suppressed)
 			slices.Reverse(in.Diagnostics)
 			slices.Reverse(in.NotAssessed)
 			slices.Reverse(in.Nodes)
@@ -821,7 +909,7 @@ func TestEveryListOrderedAcrossInputOrder(t *testing.T) {
 	}
 
 	keys := out.sortKeys()
-	for _, name := range []string{"units", "inventory.clients", "inventory.mcp_servers", "inventory.workflows", "diagnostics", "not_assessed"} {
+	for _, name := range []string{"units", "suppressed", "inventory.clients", "inventory.mcp_servers", "inventory.workflows", "diagnostics", "not_assessed"} {
 		if len(keys[name]) < 2 {
 			t.Errorf("%s has %d entries; the test needs at least 2 to prove an order", name, len(keys[name]))
 		}
@@ -829,10 +917,5 @@ func TestEveryListOrderedAcrossInputOrder(t *testing.T) {
 		if !slices.IsSortedFunc(keys[name], slices.Compare) {
 			t.Errorf("%s is not in §5.7 order: %v", name, keys[name])
 		}
-	}
-
-	// Scan v0.1 applies no suppression: the list is present and empty.
-	if out.Suppressed == nil || len(out.Suppressed) != 0 {
-		t.Errorf("suppressed = %v, want []", out.Suppressed)
 	}
 }
