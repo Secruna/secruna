@@ -41,7 +41,8 @@
 #                renders the pinned trees, packages and signs them, and stops before publication
 #                (contents: read; id-token: write for the package signatures). No catalogue credential.
 #                Stated limit: the package signatures are made by a script of this job, so their
-#                identity is this file at the tag, not the signing workflow.
+#                identity is this file at the ref of the run (the tag on a push, main on a dispatch),
+#                not the signing workflow.
 # Channels only (workflow_dispatch on main, inputs tag and channels): every job up to build-sign is
 # skipped, and so is build-sign; the selected channel jobs run with the code of main against the
 # already published release of the tag, whose signed checksums.txt they verify against the signing

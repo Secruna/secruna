@@ -58,6 +58,9 @@ case "$system" in
     ;;
   circleci)
     bash integrations/ci/test/circleci_orb_test.sh container "$image"
+    # The pinned CLI packs the same sources; the offline pack must have the same content.
+    sh integrations/circleci-orb/tool.sh pack "$tree/circleci-orb/src" > "$tree/orb-cli.yml"
+    tools/go run ./tools/gen/ciwrappers --dry-run --out "$tree" --compare-orb "$tree/orb-cli.yml"
     cp "$tree/circleci-orb/orb.yml" "$tree/packages/orb.yml"
     ;;
   azure)
@@ -83,6 +86,10 @@ case "$system" in
         docker pull --platform "linux/$arch" "$image"
       fi
       docker build --network=none --pull=false --platform "linux/$arch" -f "$tree/bitbucket-pipe/Dockerfile" -t "$tag" "$context"
+      if [ "$(docker image inspect --format '{{.Architecture}}' "$tag")" != "$arch" ]; then
+        echo "ciwrappers: pipe image is not linux/$arch" >&2
+        exit 2
+      fi
       if [ "$arch" = amd64 ]; then sh integrations/ci/test/bitbucket_pipe_test.sh container "$tag"; fi
       archive="$tree/packages/pipe-$arch.tar"
       docker save --output "$archive" "$tag"
@@ -91,7 +98,7 @@ case "$system" in
         bin/cosign sign-blob --yes --bundle "$archive.sigstore.json" "$archive"
         bin/cosign verify-blob --bundle "$archive.sigstore.json" --certificate-identity "$signer" --certificate-oidc-issuer "$issuer" "$archive"
       else
-        bin/cosign sign-blob --yes --key "$SNAPSHOT_SIGNING_KEY" --tlog-upload=false --use-signing-config=false --output-signature "$archive.sig" "$archive"
+        bin/cosign sign-blob --yes --key "$SNAPSHOT_SIGNING_KEY" --tlog-upload=false --use-signing-config=false --new-bundle-format=false --output-signature "$archive.sig" "$archive"
         bin/cosign verify-blob --key "$SNAPSHOT_VERIFICATION_KEY" --signature "$archive.sig" --insecure-ignore-tlog=true "$archive"
       fi
     done
@@ -104,7 +111,7 @@ if [ "$mode" = public ]; then
   bin/cosign sign-blob --yes --bundle "$tree/packages/packages.sigstore.json" "$tree/packages/packages.sha256"
   bin/cosign verify-blob --bundle "$tree/packages/packages.sigstore.json" --certificate-identity "$signer" --certificate-oidc-issuer "$issuer" "$tree/packages/packages.sha256"
 else
-  bin/cosign sign-blob --yes --key "$SNAPSHOT_SIGNING_KEY" --tlog-upload=false --use-signing-config=false --output-signature "$tree/packages/packages.sig" "$tree/packages/packages.sha256"
+  bin/cosign sign-blob --yes --key "$SNAPSHOT_SIGNING_KEY" --tlog-upload=false --use-signing-config=false --new-bundle-format=false --output-signature "$tree/packages/packages.sig" "$tree/packages/packages.sha256"
   bin/cosign verify-blob --key "$SNAPSHOT_VERIFICATION_KEY" --signature "$tree/packages/packages.sig" --insecure-ignore-tlog=true "$tree/packages/packages.sha256"
 fi
 printf '%s package prepared locally; no catalogue publication\n' "$system"
