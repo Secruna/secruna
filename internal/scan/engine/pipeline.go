@@ -440,12 +440,15 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 
 	rows := discover.Table()
 
-	var wr discover.UserResult
-	if opts.User == nil {
-		wr, err = discover.WalkUser(ctx, r, goos, rows)
-	} else {
-		wr, err = discover.WalkUserFS(ctx, opts.User.FS, r, goos, rows)
+	// Links and trust paths are probed on the process file system, so an
+	// injected one records no link and leaves every trust path unknown.
+	links := newLinkFS(r)
+	var fsys discover.UserFS = links
+	if opts.User != nil {
+		fsys = opts.User.FS
 	}
+
+	wr, err := discover.WalkUserFS(ctx, fsys, r, goos, rows)
 	if err != nil {
 		return rules.Unit{}, fmt.Errorf("engine: discover the user unit: %w", err)
 	}
@@ -471,10 +474,8 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 		return rules.Unit{}, err
 	}
 
-	// Links and trust paths are probed on the process file system, so an
-	// injected one records no link and leaves every trust path unknown.
 	for _, f := range wr.Files {
-		if opts.User == nil && linkFollowed(r, f.Path) {
+		if links.followed[f.Path] {
 			d := parse.NewDiagnostic(parse.CodeSymlinkFollowed, parse.Location{Unit: unit, Path: f.Path}, "")
 			res.Diagnostics = append(res.Diagnostics, schemaDiagnostic(d))
 		}
@@ -522,39 +523,91 @@ func addWalk(res *Result, unit string, wr discover.WalkResult) {
 	}
 }
 
-// linkFollowed reports whether the user file at the logical path was reached
-// through a symbolic link below the directory it is located from: the home
-// directory, a relocated root, or (for a system file) its own directory.
-func linkFollowed(r *paths.Resolver, logical string) bool {
-	dirs := []string{r.Home()}
+// linkFS is the process file system of the user unit (discover.UserFS). It
+// follows links and notes, while a file is looked up and opened, whether its
+// path went through one, so the record describes the access itself.
+type linkFS struct {
+	r *paths.Resolver
+	// dirs are the directories a user file is located from: the home
+	// directory and each relocated root.
+	dirs []linkDir
+	// followed holds the logical paths reached through a link.
+	followed map[string]bool
+}
+
+// linkDir is a directory that holds user files and the base below which a
+// link on their path counts. The base of a relocated root is its parent, so
+// that the root itself may be the link; it applies to files of that root only.
+type linkDir struct{ dir, base string }
+
+func newLinkFS(r *paths.Resolver) *linkFS {
+	l := &linkFS{r: r, dirs: []linkDir{{r.Home(), r.Home()}}, followed: map[string]bool{}}
 
 	for _, root := range r.Roots() {
 		if root.Var != "" {
-			dirs = append(dirs, root.Dir, filepath.Dir(root.Dir))
+			l.dirs = append(l.dirs, linkDir{root.Dir, filepath.Dir(root.Dir)})
 		}
 	}
 
-	base, rest := "", ""
+	return l
+}
 
-	for _, d := range dirs {
-		k := r.Logical(d)
-		if tail, ok := strings.CutPrefix(logical, k); ok && (tail == "" || tail[0] == '/') && len(d) > len(base) {
-			base, rest = d, strings.TrimPrefix(tail, "/")
-		}
+func (l *linkFS) ReadDir(name string, n int) ([]fs.DirEntry, error) {
+	d, err := os.Open(filepath.Clean(name))
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the walker classifies fs errors
 	}
 
-	if base == "" {
-		base, rest = filepath.Dir(filepath.FromSlash(logical)), filepath.Base(logical)
+	defer func() { _ = d.Close() }()
+
+	return d.ReadDir(n) //nolint:wrapcheck // the walker classifies fs errors
+}
+
+// Lstat reports the link target, as discover.UserFS requires.
+func (l *linkFS) Lstat(name string) (fs.FileInfo, error) {
+	fi, err := os.Stat(name)
+	if err == nil {
+		l.note(name)
+	}
+
+	return fi, err //nolint:wrapcheck // the walker classifies fs errors
+}
+
+func (l *linkFS) Open(name string) (io.ReadCloser, error) {
+	f, err := os.Open(filepath.Clean(name))
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the walker classifies fs errors
+	}
+
+	l.note(name)
+
+	return f, nil
+}
+
+// note records name when a link lies below the outermost base it is located
+// from. A file outside all of them (a system file) is judged by its
+// own name only, because a system directory may be a link by design.
+func (l *linkFS) note(name string) {
+	base, rest := filepath.Dir(name), filepath.Base(name)
+
+	for _, d := range l.dirs {
+		if in, err := filepath.Rel(d.dir, name); err != nil || !filepath.IsLocal(in) {
+			continue
+		}
+
+		if rel, err := filepath.Rel(d.base, name); err == nil && len(rel) > len(rest) {
+			base, rest = d.base, rel
+		}
 	}
 
 	realBase, err := filepath.EvalSymlinks(base)
 	if err != nil {
-		return false
+		return
 	}
 
-	realFile, err := filepath.EvalSymlinks(filepath.Join(base, filepath.FromSlash(rest)))
-
-	return err == nil && realFile != filepath.Join(realBase, filepath.FromSlash(rest))
+	if target, err := filepath.EvalSymlinks(name); err == nil && target != filepath.Join(realBase, rest) {
+		l.followed[l.r.Logical(name)] = true
+	}
 }
 
 // modelUnit runs every model producer over the unit's candidates (stage 3,
