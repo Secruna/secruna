@@ -183,10 +183,11 @@ func result(response json.RawMessage) string {
 // pkg/action maps the allow-listed members with the Codex rows of clientmap.yaml, reads the
 // paths of an apply_patch text resolved against cwd (op write; none readable, or a marker
 // line it cannot read, gives paths_unresolved), and names an MCP server by the longest
-// configured server name of env.MCPServers before the first-"__" rule (§3.4).
+// configured server name of env.MCPServers before the first-"__" rule (§3.4). The adapter adds
+// the type of a subagent start (see subagentType).
 //
-// It returns the zero Action and an error wrapping ErrPayload for SessionStart and whatever
-// pkg/action refuses; the hook fails closed.
+// It returns the zero Action and an error wrapping ErrPayload for SessionStart, a malformed
+// subagent type and whatever pkg/action refuses; the hook fails closed.
 func (p Payload) Action(env action.Env) (action.Action, error) {
 	if p.doc == nil {
 		return action.Action{}, fmt.Errorf("%w: the event carries no tool input", ErrPayload)
@@ -198,7 +199,37 @@ func (p Payload) Action(env action.Env) (action.Action, error) {
 	if p.ToolName == "apply_patch" && unreadMarker(p.doc) {
 		a.PathsUnresolved = true // not a member of the fingerprint
 	}
+	if a.Kind == "subagent" {
+		if err := p.subagentType(&a); err != nil {
+			return action.Action{}, err
+		}
+	}
 	return a, nil
+}
+
+// maxSubagentType is the longest subagent type action-v1 allows; bytes, which is stricter
+// than its characters.
+const maxSubagentType = 128
+
+// subagentType sets the subagent type from tool_input.agent_type. The Codex reference does not
+// document that member, so an absent or null one leaves the type out; any other value that is
+// not a string within the limit is an error.
+func (p Payload) subagentType(a *action.Action) error {
+	var m struct {
+		ToolInput map[string]json.RawMessage `json:"tool_input"` // a map: the name matches exactly
+	}
+	if json.Unmarshal(p.doc, &m) != nil {
+		return fmt.Errorf("%w: the tool input cannot be read", ErrPayload)
+	}
+	raw, ok := m.ToolInput["agent_type"]
+	if !ok || string(raw) == "null" {
+		return nil
+	}
+	// Decoded through the member of the Action, so that the adapter needs no schema type.
+	if json.Unmarshal([]byte(`{"type":`+string(raw)+`}`), &a.Subagent) != nil || len(a.Subagent.Type) > maxSubagentType {
+		return fmt.Errorf("%w: the subagent type cannot be used", ErrPayload)
+	}
+	return nil
 }
 
 // pathMarkers returns the apply_patch lines that name a file (assumption CA1), in the exact
