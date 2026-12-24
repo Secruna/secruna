@@ -247,3 +247,13 @@ func TestJUnitThresholdsAndGaps(t *testing.T) {
 		})
 	}
 }
+
+// TestJUnitUnnamedRuleRefused: a selected rule without an id cannot become a
+// passing test case without a name.
+func TestJUnitUnnamedRuleRefused(t *testing.T) {
+	res, selected := ciFixture(t)
+	selected["acme/b"][0].ID = ""
+	if data, err := RenderJUnit(res, selected); !errors.Is(err, ErrInvalid) || len(data) != 0 {
+		t.Fatalf("%d bytes, error %v; want none and ErrInvalid", len(data), err)
+	}
+}

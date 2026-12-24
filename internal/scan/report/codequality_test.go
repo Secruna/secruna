@@ -191,6 +191,9 @@ func TestCIInvalidInput(t *testing.T) {
 		func(r *schema.Result) { r.Findings[0].Unit = "absent" },
 		func(r *schema.Result) { r.Findings[0].Location.Path = "../outside" },
 		func(r *schema.Result) { r.Findings[0].Location.Path = "/outside" },
+		func(r *schema.Result) { r.Findings[0].RuleID = "" },
+		func(r *schema.Result) { r.Findings[0].Title = "" },
+		func(r *schema.Result) { r.Findings[0].Fingerprint = "" },
 	} {
 		res, selected := ciFixture(t)
 		change(&res)
@@ -210,6 +213,8 @@ func TestCIUnitRelativePaths(t *testing.T) {
 		{"user", "~/.claude/settings.json", ".claude/settings.json"},
 		{"user:laptop", "~/.claude/settings.json", ".claude/settings.json"},
 		{"acme/a", "~/.claude/settings.json", ""},
+		{"userland/app", "~/.claude/settings.json", ""},
+		{"user", "/etc/claude-code/managed-settings.json", ""},
 		{"user", "$CODEX_HOME/config.toml", ""},
 	} {
 		res, _ := ciFixture(t)
@@ -234,6 +239,52 @@ func TestCIUnitRelativePaths(t *testing.T) {
 		doc := decodeJUnit(t, ciRender(t, "junit", res, nil))
 		if got := doc.Suites[0].Cases[0].Failures[0].Text; !strings.HasPrefix(got, tc.want+":1\n") {
 			t.Errorf("junit location %q, want %s", got, tc.want)
+		}
+	}
+}
+
+// TestCIHostileValues renders random text from the characters that JSON, XML,
+// the display rules and UTF-8 treat apart in every field: each document
+// stays well-formed, keeps its records and does not show a display control.
+func TestCIHostileValues(t *testing.T) {
+	r := rand.New(rand.NewPCG(494, 2)) //nolint:gosec // G404: deterministic synthetic values.
+	parts := []string{
+		"<", ">", "&", "\"", "'", "\\", "]]>", "<!--", "<?", "</failure>", "&#0;", "\x00", "\x1b", "\x7f", "\u0085", "\u2028",
+		"\ufffe", "\uffff", "\xff", "\xed\xa0\x80", "\n", "\r", "\t", "\u202e", "\U000e0041", "é", "界", "a", " ",
+	}
+	hostile := func() string {
+		s := "x"
+		for range 1 + r.IntN(12) {
+			s += parts[r.IntN(len(parts))]
+		}
+		return s
+	}
+	for range 500 {
+		res, _ := ciFixture(t)
+		res.Findings = res.Findings[:1]
+		f := &res.Findings[0]
+		f.Title, f.Target, f.Remediation, f.Fingerprint, f.RuleID = hostile(), hostile(), hostile(), hostile(), hostile()
+		f.Location.Path = "dir/" + hostile()
+		res.NotAssessed = []schema.NotAssessed{{Unit: "acme/b", RuleID: f.RuleID, Reason: hostile(), Detail: hostile()}}
+		selected := map[string][]RuleInfo{"acme/a": {{ID: f.RuleID}}, "acme/b": {{ID: f.RuleID}}}
+
+		data := ciRender(t, "codequality", res, selected)
+		var entries []map[string]any
+		if err := json.Unmarshal(data, &entries); err != nil || len(entries) != 1 || len(entries[0]) != 5 {
+			t.Fatalf("codequality for %+v: %d entries, error %v", f, len(entries), err)
+		}
+		if bytes.ContainsAny(data, "\u202e\U000e0041") {
+			t.Fatalf("codequality shows a display control:\n%s", data)
+		}
+
+		data = ciRender(t, "junit", res, selected)
+		doc := decodeJUnit(t, data)
+		if len(doc.Suites) != 2 || len(doc.Suites[0].Cases) != 1 || len(doc.Suites[0].Cases[0].Failures) != 1 ||
+			len(doc.Suites[1].Cases) != 1 || doc.Suites[1].Cases[0].Skipped == nil {
+			t.Fatalf("junit structure for %+v:\n%s", f, data)
+		}
+		if bytes.ContainsAny(data, "\u202e\U000e0041") {
+			t.Fatalf("junit shows a display control:\n%s", data)
 		}
 	}
 }
