@@ -27,9 +27,11 @@ import (
 )
 
 // The egress checks of Scan v0.2 (NFR-0.1, NFR-1.4, NFR-2.2, NFR-2.3, NFR-2.4). The network switches that
-// Scan v0.2 adds are not flags of the binary yet, so no traced run of the binary can record their hosts. What
-// this file checks instead:
+// Scan v0.2 adds, --upload aside, are not flags of the binary yet, so no traced run of the binary can record their
+// hosts. What this file checks instead:
 //
+//   - the job egress-enrolled of ci.yml still traces scan on an enrolled device, which is the run that records the
+//     host of --upload: that flag the binary offers;
 //   - PRIVACY.md has a row per switch with hosts, trigger and fields, the hosts cell names no host outside the
 //     set the design allows for the switch, and the run that records the hosts exists (in process, in the package
 //     of the client that the switch starts);
@@ -47,7 +49,7 @@ type v02Switch struct {
 	when     []string // what the cell "When" must say: the trigger
 	fields   []string // what the cell "Fields sent" must say
 	flags    []string // the flags of the switch; the binary offers none of them yet
-	recorded string   // the file and the test that record the host set of the switch, "" for none
+	recorded string   // the file and the test that record the host set of the switch, "" for the job egress-enrolled
 }
 
 func v02Switches() []v02Switch {
@@ -84,7 +86,8 @@ func v02Switches() []v02Switch {
 		hosts:   []string{"configured Control origin"},
 		when:    []string{"`--upload`", "enrolled device"},
 		fields:  []string{"`POST /v1/device/scans`", "upload projection"},
-		// --upload is a flag of the binary: the traced suite runs it on a device that is not enrolled.
+		// --upload is a flag of the binary: the traced suite runs it on a device that is not enrolled, and the
+		// job egress-enrolled records the connections of a scan on an enrolled one (enrolledJob).
 	}}
 }
 
@@ -131,6 +134,40 @@ func v02Rows(doc string, offered bool) []string {
 
 		if !offered && strings.TrimSpace(rows[0][1]) == "`secruna`" {
 			bad = append(bad, fmt.Sprintf("%s: the row is one of the traced binary (component `secruna`): the traced suite has no case for it", s.name))
+		}
+	}
+
+	return bad
+}
+
+// enrolledJob returns what the job egress-enrolled of the workflow lacks: the traced scans of an enrolled device,
+// with and without the upload, and the comparison that fails on an address other than the Control origin of the
+// fixture. It reads the text of the job; the job itself runs on Linux in CI only.
+func enrolledJob(workflow string) []string {
+	_, job, found := strings.Cut(workflow, "\n  egress-enrolled:\n")
+	if !found {
+		return []string{"ci.yml has no job egress-enrolled"}
+	}
+
+	if end := regexp.MustCompile(`(?m)^ {2}[a-z]`).FindStringIndex(job); end != nil {
+		job = job[:end[0]]
+	}
+
+	var lines []string
+	for line := range strings.Lines(job) {
+		lines = append(lines, strings.TrimSpace(line))
+	}
+
+	var bad []string
+
+	for _, want := range []string{
+		"trace automatic", "trace no-upload --no-upload", "trace staged --staged", "trace setting-off",
+		`grep -qE 'AF_INET6?' "$h/automatic.trace"`,
+		`if grep -E 'AF_INET6?' "$h/automatic.trace" | grep -vF 'sin_port=htons(8443), sin_addr=inet_addr("127.0.0.1")'; then`,
+		"for name in no-upload staged setting-off; do",
+	} {
+		if !slices.Contains(lines, want) {
+			bad = append(bad, "the job egress-enrolled lacks the line "+want)
 		}
 	}
 
@@ -281,7 +318,17 @@ func TestScanV02PrivacyRows(t *testing.T) {
 		}
 
 		if s.recorded == "" {
-			t.Logf("egress v0.2: %s: no run records its host set; the traced suite runs it on a device that is not enrolled, which contacts no host", s.name)
+			workflow, err := os.ReadFile("../../../.github/workflows/ci.yml")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			for _, p := range enrolledJob(string(workflow)) {
+				t.Errorf("%s: %s", s.name, p)
+			}
+
+			t.Logf("egress v0.2: %s: host set recorded by the job egress-enrolled: the Control origin; none on a device that is not enrolled", s.name)
+
 			continue
 		}
 
@@ -311,6 +358,37 @@ func TestScanV02PrivacyRows(t *testing.T) {
 		return slices.Contains(inv.args, "--upload") && inv.code == 2 && inv.await == "--upload needs an enrolled device"
 	}) {
 		t.Error("the traced suite has no case for scan --upload on a device that is not enrolled")
+	}
+}
+
+// TestEnrolledJobCheckCanFail is the negative control of the check on the job that records the host of --upload: a
+// workflow without the job, with a traced scan or the host comparison removed, commented out or moved to another
+// job does not pass.
+func TestEnrolledJobCheckCanFail(t *testing.T) {
+	t.Parallel()
+
+	raw, err := os.ReadFile("../../../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	workflow := strings.ReplaceAll(string(raw), "\r\n", "\n")
+
+	for name, tc := range map[string]struct{ old, replacement, want string }{
+		"no job":                {"\n  egress-enrolled:\n", "\n  another:\n", "no job egress-enrolled"},
+		"no automatic scan":     {"          trace automatic\n", "", "lacks the line trace automatic"},
+		"a scan in a comment":   {"          trace staged --staged\n", "          # trace staged --staged\n", "lacks the line trace staged --staged"},
+		"another address":       {`inet_addr("127.0.0.1")'; then`, `inet_addr("127.0.0.2")'; then`, `lacks the line if grep -E 'AF_INET6?' "$h/automatic.trace"`},
+		"a scan in another job": {"          trace setting-off\n", "\n  another:\n          trace setting-off\n", "lacks the line trace setting-off"},
+	} {
+		broken := strings.Replace(workflow, tc.old, tc.replacement, 1)
+		if broken == workflow {
+			t.Errorf("%s: the control did not alter ci.yml", name)
+		}
+
+		if bad := strings.Join(enrolledJob(broken), "\n"); !strings.Contains(bad, tc.want) {
+			t.Errorf("%s: the check reported %q, want %q", name, bad, tc.want)
+		}
 	}
 }
 
@@ -432,12 +510,15 @@ func subset(want, have []string) bool {
 // tripwires replaces, until the test ends, http.DefaultTransport and net.DefaultResolver with ones that count
 // and refuse, and returns the count: every request of a client without a transport of its own and every look-up
 // of a host name by a dialer without a resolver of its own. It first proves that it counts a dial and a request,
-// so that zero afterwards is not the zero of a watch that sees nothing. It does not see a dial of an IP address
-// or a client with its own resolver: those are what strace in the Linux egress job is for.
+// so that zero afterwards is not the zero of a watch that sees nothing. It does not see a dial of an IP address,
+// a client with its own resolver or dialer, or a child process: those are what strace in the Linux egress job is
+// for. It panics in a parallel test.
 func tripwires(t *testing.T) *atomic.Int64 {
 	t.Helper()
 
 	var count atomic.Int64
+
+	t.Setenv("SECRUNA_TEST_TRIPWIRES", "1") // nothing reads it: Setenv panics in a parallel test
 
 	transport, resolver := http.DefaultTransport, net.DefaultResolver
 	t.Cleanup(func() { http.DefaultTransport, net.DefaultResolver = transport, resolver })
@@ -600,6 +681,26 @@ func TestScanV02OfflineCommands(t *testing.T) {
 			t.Errorf("%s was not written: %v", name, err)
 		}
 	}
+}
+
+// TestTripwiresRefuseAParallelTest: the tripwires replace process-wide values, so a parallel test that sets them
+// panics before it replaces anything.
+func TestTripwiresRefuseAParallelTest(t *testing.T) {
+	t.Parallel()
+
+	transport, resolver := http.DefaultTransport, net.DefaultResolver
+
+	defer func() {
+		if recover() == nil {
+			t.Error("the tripwires were set in a parallel test")
+		}
+
+		if http.DefaultTransport != transport || net.DefaultResolver != resolver {
+			t.Error("the tripwires replaced a process-wide value before the refusal")
+		}
+	}()
+
+	tripwires(t)
 }
 
 // TestScanV02OfflineCommandsCanFail is the negative control of the in-process run: a command during which a

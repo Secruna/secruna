@@ -483,12 +483,9 @@ func TestUpdateRefusesInvalidPublishedAt(t *testing.T) {
 // shortened from 30 seconds for the test.
 func TestUpdateTimeout(t *testing.T) {
 	release := make(chan struct{})
-	o, _ := serve(t, func(_ http.ResponseWriter, r *http.Request) {
-		select {
-		case <-r.Context().Done():
-		case <-release:
-		}
-	})
+	// The handler does not end with the request: a handler that returns then sends an empty 200, which can reach
+	// the client before it has closed the connection.
+	o, _ := serve(t, func(http.ResponseWriter, *http.Request) { <-release })
 	t.Cleanup(func() { close(release) })
 
 	o.Timeout = 200 * time.Millisecond
