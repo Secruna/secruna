@@ -5,6 +5,7 @@ package rules
 
 import (
 	"context"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -32,7 +33,34 @@ type (
 		token         bool
 		persist       []int64
 	}
+	// azureTokenRefs finds the job token in text, also through the variables a
+	// job declares or inherits; their names are lower-case.
+	azureTokenRefs struct {
+		macro, index *regexp.Regexp
+		vars         map[string]string
+	}
 )
+
+// in reports whether s names the job token. seen holds the variables already
+// followed, so that a cycle ends.
+func (a azureTokenRefs) in(s string, seen map[string]bool) bool {
+	if a.index.MatchString(s) {
+		return true
+	}
+	for _, m := range a.macro.FindAllStringSubmatch(s, -1) {
+		name := strings.ToLower(m[1])
+		if azureAccessToken(name) {
+			return true
+		}
+		if value, declared := a.vars[name]; declared && !seen[name] {
+			seen[name] = true
+			if a.in(value, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func (azureLogging) Detect(ctx context.Context, in DetectInput) (DetectOutput, error) {
 	if err := ctx.Err(); err != nil {
@@ -50,6 +78,11 @@ func (azureLogging) Detect(ctx context.Context, in DetectInput) (DetectOutput, e
 	if in.Nodes != nil {
 		nodes = in.Nodes.Nodes()
 	}
+	refs := azureTokenRefs{
+		macro: regexp.MustCompile(azureMacroExpr),
+		index: regexp.MustCompile(`(?i)\$(?:\[|\{\{).*\bvariables\[\s*'system\.accesstoken'\s*\]`),
+	}
+	jobVars := map[string]map[string]string{}
 	jobs := map[azureOutputKey]*azureOutputJob{}
 	var order []azureOutputKey
 	for i, n := range nodes {
@@ -60,8 +93,19 @@ func (azureLogging) Detect(ctx context.Context, in DetectInput) (DetectOutput, e
 		if stringAt(r, "platform") != "azure-pipelines" {
 			continue
 		}
-		if n.Kind == model.KindCIPipeline && ghaField(r, "external_references").Len() > 0 {
-			unknown(n.File)
+		if n.Kind == model.KindCIPipeline {
+			complete, ok := ghaField(r, "model_complete").Bool()
+			if !ok || !complete || ghaField(r, "external_references").Len() > 0 {
+				unknown(n.File)
+			}
+		}
+		if n.Kind == model.KindCIJob {
+			vars := map[string]string{}
+			for _, m := range ghaField(ghaField(r, "reachable_variables"), "env").Members() {
+				// A literal secret has no text and is not a reference to the token.
+				vars[strings.ToLower(m.Key)], _ = m.Value.Str()
+			}
+			jobVars[azureJobKey(n)] = vars
 		}
 		if n.Kind != model.KindCIStep {
 			continue
@@ -109,6 +153,7 @@ func (azureLogging) Detect(ctx context.Context, in DetectInput) (DetectOutput, e
 				return DetectOutput{}, err
 			}
 			n, agent := nodes[i], false
+			refs.vars = jobVars[azureJobKey(n)]
 			r := model.NewMap(n.Fields, model.Loc{})
 			if azureScriptStep(r) {
 				raw, ok := ghaField(r, "script").Str()
@@ -125,7 +170,7 @@ func (azureLogging) Detect(ctx context.Context, in DetectInput) (DetectOutput, e
 					}
 					if agent {
 						j.agents = append(j.agents, i)
-						j.token = j.token || strings.Contains(raw, "$(System.AccessToken)")
+						j.token = j.token || refs.in(raw, map[string]bool{})
 						index, _ := ghaField(r, "index").Int()
 						j.token = j.token || slices.ContainsFunc(j.persist, func(p int64) bool { return p < index })
 					}
@@ -143,8 +188,9 @@ func (azureLogging) Detect(ctx context.Context, in DetectInput) (DetectOutput, e
 					unknown(n.File)
 					continue
 				}
-				if agent && m.Key == "SYSTEM_ACCESSTOKEN" && value == "$(System.AccessToken)" {
-					j.token = true
+				token := agent && refs.in(value, map[string]bool{})
+				j.token = j.token || token
+				if token && m.Key == "SYSTEM_ACCESSTOKEN" {
 					continue
 				}
 				if agent && (m.Key == "OPENAI_API_KEY" || m.Key == "ANTHROPIC_API_KEY") {
