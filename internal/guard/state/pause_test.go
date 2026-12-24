@@ -165,6 +165,29 @@ func TestPauseRefusals(t *testing.T) {
 	}
 }
 
+// TestPauseReasonRedacted: a credential in the reason reaches neither state/pause.json nor the
+// returned pause nor the event; the text around it stays.
+func TestPauseReasonRedacted(t *testing.T) {
+	t.Parallel()
+	s, _, _ := newPauseStore(t)
+	token := "gh" + "p_" + "0123456789abcdefghij" + "ABCDEFGHIJKLMNOP"
+	var logged string
+	s.Log = func(_ context.Context, _ string, p state.Pause, _ string) error { logged = p.Reason; return nil }
+	p, err := s.Start(t.Context(), 15*time.Minute, "bootstrap with "+token, allowed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(pauseFile(s.Home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range map[string]string{"pause.json": string(raw), "pause": p.Reason, "event": logged} {
+		if strings.Contains(got, token) || !strings.Contains(got, "bootstrap with ") {
+			t.Errorf("%s: the reason is not redacted, or lost its text", name)
+		}
+	}
+}
+
 // TestPauseEnd: --end deletes the file and logs guard.resumed (ended_by: command); without a
 // pause it reports none.
 func TestPauseEnd(t *testing.T) {
