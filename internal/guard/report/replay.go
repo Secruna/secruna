@@ -17,7 +17,8 @@ import (
 // maxExamples is the number of example summaries per difference (guard-runtime §13.4 step 4).
 const maxExamples = 5
 
-// Outcome is the decision and the deciding rule of one evaluation.
+// Outcome is the decision and the deciding rule of one evaluation. The caller words the decision,
+// "would block" for one that is only observed, for example; two different words are a difference.
 type Outcome struct {
 	Decision string `json:"decision"`
 	RuleID   string `json:"rule_id"`

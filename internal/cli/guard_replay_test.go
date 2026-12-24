@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/guard/state"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/schema"
 )
@@ -240,6 +241,200 @@ rules:
 	}
 }
 
+// replayDraft writes the current policy with more appended as the new policy and returns its path.
+func replayDraft(t *testing.T, more string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "draft.yaml")
+	if err := os.WriteFile(path, append(currentPolicy(t), more...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// replayWants runs guard replay with the new policy at path and checks that it exits 0 and that the
+// output holds every line fragment of want.
+func replayWants(t *testing.T, f explainFixture, path string, want ...string) {
+	t.Helper()
+	code, out, errOut := replay(t, f, "--policy", path)
+	if code != ExitOK || errOut != "" {
+		t.Fatalf("exit %d, stderr %q, want 0 and nothing", code, errOut)
+	}
+	for _, w := range want {
+		if !strings.Contains(out, w) {
+			t.Errorf("output lacks %q:\n%s", w, out)
+		}
+	}
+}
+
+// TestGuardReplayObserve: a decision that is only observed is shown as "would ask" or "would block",
+// so that a policy or a rule in observe mode is not taken for one that stops the action.
+func TestGuardReplayObserve(t *testing.T) {
+	rule := `
+rules:
+  - id: no-push
+    when: { kind: shell, program: git, subcommand: push }
+    then: blocked
+    reason: "Test."
+`
+	t.Run("policy", func(t *testing.T) {
+		f := newExplainFixture(t, currentPolicy(t))
+		replayLog(t, f)
+		observed := bytes.Replace(currentPolicy(t), []byte("mode: enforce"), []byte("mode: observe"), 1)
+		path := filepath.Join(t.TempDir(), "draft.yaml")
+		if err := os.WriteFile(path, append(observed, rule...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		replayWants(t, f, path, "  ask → would block              28   user/no-push", "28 changed")
+	})
+	t.Run("rule", func(t *testing.T) {
+		f := newExplainFixture(t, currentPolicy(t))
+		replayLog(t, f)
+		replayWants(t, f, replayDraft(t, rule+"    mode: observe\n"), "  ask → ask, would block         28   user/no-push", "28 changed")
+	})
+}
+
+// TestGuardReplayRepoPolicy: the current policy of a record is that of the record's repository, with
+// its trusted repository document, wherever the command runs; a repository whose policy cannot be
+// read leaves its records not evaluated.
+func TestGuardReplayRepoPolicy(t *testing.T) {
+	repoRule := `version: 1
+name: repo
+mode: enforce
+rules:
+  - id: no-status
+    when: { kind: shell, program: git, subcommand: status }
+    then: blocked
+    reason: "Test."
+`
+	elsewhere := func(t *testing.T) explainFixture {
+		t.Helper()
+		f := newExplainFixture(t, currentPolicy(t))
+		replayLog(t, f)
+		f.dev.Cwd = f.dev.UserHome
+		return f
+	}
+	t.Run("trusted", func(t *testing.T) {
+		f := elsewhere(t)
+		path := state.PolicyPath(f.repo)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(repoRule), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		store := state.TrustStore{Home: f.dev.Home, Now: f.dev.Now, Log: func(context.Context, string, string, string) error { return nil }}
+		if _, err := store.Trust(t.Context(), f.repo, "", []byte(repoRule), state.TrustLint{}); err != nil {
+			t.Fatal(err)
+		}
+		replayWants(t, f, replayDraft(t, ""), "  blocked → auto                 14 ", "git status", "14 changed")
+	})
+	t.Run("unreadable", func(t *testing.T) {
+		f := elsewhere(t)
+		if err := os.MkdirAll(state.PolicyPath(f.repo), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		replayWants(t, f, replayDraft(t, ""), "replayed 0 ", "not evaluated 56")
+	})
+}
+
+// TestGuardReplayPowerShell: a command in another dialect than POSIX is not re-classified: the logged
+// class decides, and its programs are found as the hook finds them.
+func TestGuardReplayPowerShell(t *testing.T) {
+	for name, when := range map[string]string{
+		"logged class": "{ kind: shell, class: publish }",
+		"program":      "{ kind: shell, program: git, class: publish }",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newExplainFixture(t, currentPolicy(t))
+			replayLogWith(t, f, func(e *schema.Event) {
+				if e.Kind == "shell" {
+					e.NativeTool, e.Shell.Dialect = "PowerShell", "powershell"
+				}
+				if e.Summary == "git push origin main" {
+					e.Summary = "git push origin main; Write-Output done"
+				}
+			})
+			replayWants(t, f, replayDraft(t, "\nrules:\n  - id: no-publish\n    when: "+when+"\n    then: blocked\n    reason: \"Test.\"\n"),
+				"  ask → blocked                  28   user/no-publish", "28 changed")
+		})
+	}
+}
+
+// TestGuardReplayApproximate: a record is approximate when a rule that could apply to it reads what
+// the log does not keep (MCP argument values; scheme and port of a host), and only then. One record
+// of the log is approximate in every case, for its truncated summary.
+func TestGuardReplayApproximate(t *testing.T) {
+	tests := []struct {
+		name, when string
+		want       string
+	}{
+		{"argument rule of the server", `{ kind: mcp_call, mcp: { server: pg, arg_matches: { sql: "(?i)drop" } } }`, "15 approximate"},
+		{"argument rule of another server", `{ kind: mcp_call, mcp: { server: mail, arg_matches: { sql: "(?i)drop" } } }`, "1 approximate"},
+		{"argument rule of another tool", `{ kind: mcp_call, mcp: { server: pg, tool: drop, arg_equals: { force: true } } }`, "1 approximate"},
+		{"scheme rule", `{ kind: net_fetch, scheme: http }`, "15 approximate"},
+		{"port rule", `{ kind: net_fetch, port: 8080 }`, "15 approximate"},
+		{"scheme rule of another kind", `{ kind: mcp_call, scheme: http }`, "1 approximate"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newExplainFixture(t, currentPolicy(t))
+			replayLogWith(t, f, func(e *schema.Event) {
+				if e.Kind != "file_read" {
+					return
+				}
+				e.Paths, e.Local.PathsAbs.Paths = nil, nil
+				if strings.Contains(tt.when, "arg_") {
+					e.Kind, e.NativeTool, e.Summary = "mcp_call", "mcp__pg__query", "mcp pg.query {sql}"
+					e.MCP = &schema.EventMCP{Server: "pg", Tool: "query", ArgKeys: []string{"sql"}}
+					return
+				}
+				e.Kind, e.NativeTool, e.Summary, e.Hosts = "net_fetch", "WebFetch", "", []string{"docs.example.com"}
+			})
+			replayWants(t, f, replayDraft(t, "\nrules:\n  - id: draft\n    when: "+tt.when+"\n    then: blocked\n    reason: \"Test.\"\n"),
+				"replayed 56 ", " · "+tt.want+" · ")
+		})
+	}
+}
+
+// TestGuardReplayTimeZone: a time window is read at the record's instant in the zone of the policy;
+// the zone of the device, now or then, has no part in it.
+func TestGuardReplayTimeZone(t *testing.T) {
+	f := newExplainFixture(t, currentPolicy(t))
+	replayLog(t, f) // from 12:00 UTC, which is 21:00 in Tokyo
+	now := f.dev.Now()
+	f.dev.Now = func() time.Time { return now.In(time.FixedZone("device", -8*60*60)) }
+	replayWants(t, f, replayDraft(t, `
+time:
+  zone: Asia/Tokyo
+  windows:
+    late: { hours: "20:55-21:30" }
+rules:
+  - id: no-late-push
+    when: { kind: shell, program: git, subcommand: push, time: { within: late } }
+    then: blocked
+    reason: "Test."
+`), "  ask → blocked                  28   user/no-late-push")
+}
+
+// TestGuardReplayMissingMembers: a record that lacks what its kind is decided on is not evaluated; it
+// is never replayed as an action without a command, a path, a host or a server.
+func TestGuardReplayMissingMembers(t *testing.T) {
+	for _, kind := range []string{"shell", "file_read", "file_write", "net_fetch", "mcp_call"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newExplainFixture(t, currentPolicy(t))
+			replayLogWith(t, f, func(e *schema.Event) {
+				if e.Kind == "file_read" {
+					e.Kind, e.Summary, e.Paths, e.Local.PathsAbs.Paths = kind, "", nil, nil
+					if kind == "shell" {
+						e.Shell = &schema.EventShell{Class: "unknown", Dialect: "posix"}
+					}
+				}
+			})
+			replayWants(t, f, replayDraft(t, ""), "replayed 42 ", "not evaluated 14")
+		})
+	}
+}
+
 // TestReplayArgRules: a rule or an exception that matches MCP argument values makes MCP records
 // approximate; the registry has no argument matchers (guard-runtime §13.4 step 2).
 func TestReplayArgRules(t *testing.T) {
@@ -275,8 +470,8 @@ rules:
 			if err != nil {
 				t.Fatalf("compile: %v", err)
 			}
-			if got := usesArgValues(c); got != tt.want {
-				t.Errorf("usesArgValues = %v, want %v", got, tt.want)
+			if got := len(replayProbes(c)) > 0; got != tt.want {
+				t.Errorf("replayProbes found = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -285,8 +480,8 @@ rules:
 	exception := &policy.Compiled{Exceptions: []policy.CompiledException{{CompiledRule: policy.CompiledRule{
 		ID: "user/pg-read", When: json.RawMessage(`{"kind":["mcp_call"],"mcp":{"server":["pg"],"arg_equals":{"readonly":true}}}`),
 	}}}}
-	if !usesArgValues(exception) {
-		t.Error("usesArgValues = false for an exception with arg_equals, want true")
+	if len(replayProbes(exception)) == 0 {
+		t.Error("replayProbes is empty for an exception with arg_equals, want true")
 	}
 }
 
