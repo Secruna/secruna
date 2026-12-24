@@ -17,6 +17,8 @@ the currently pinned v1.0.1 does not include it.
 ### Fixed
 
 - `secruna sync --install-timer` rewrites the five-minute scheduled sync for the binary that runs now and reloads it, for example after a move from npm to Homebrew, without a new enrolment: the device key and `device.json` stay, and a job declined at login stays declined. `secruna guard doctor` now points at it for `sync_timer_missing` instead of `logout` and `login`.
+- `secruna scan`: `location.key` of a finding on a client settings value is the JSON pointer of the value in its file (`/permissions/defaultMode`); before, it started with `/doc`, which is not in the file. Fingerprints do not change, so baselines and suppressions keep matching.
+- `secruna scan`: a rule with a `requires` block and `aggregate: file` or `aggregate: subject` is evaluated; before, it was reported as `rule_skipped` in every unit where it matched. A path that two branches of an aggregated rule match is listed once.
 
 ### Security
 

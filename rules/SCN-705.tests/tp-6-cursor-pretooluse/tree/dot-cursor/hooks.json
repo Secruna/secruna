@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      { "command": "./scripts/tool-guard.sh" },
+      { "command": "./scripts/strict-guard.sh", "failClosed": true }
+    ],
+    "postToolUse": [
+      { "command": "./scripts/log.sh" }
+    ]
+  }
+}

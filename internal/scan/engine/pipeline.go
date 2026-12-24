@@ -957,8 +957,11 @@ func scoreRule(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) (
 		return nil, notAssessed, nil
 	}
 
-	if r.Report.Aggregate == "unit" {
-		return scoreUnit(r, unit, ru, ev.Hits, notAssessed)
+	// The requires block holds, or there would be no hit. The hits of
+	// rules.EvaluateContext carry no node index, which grouping needs, so an
+	// aggregate runs on the compiled plan.
+	if r.Report.AggregateOrDefault() != rules.DefaultAggregate {
+		return scorePlan(ctx, r, unit, ru)
 	}
 
 	raws := make([]Raw, 0, len(ev.Hits))
@@ -1074,8 +1077,9 @@ func compileRule(r *rules.Rule) (*rules.Plan, error) {
 	return p, nil
 }
 
-// scorePlan is scoreRule for a planOnly rule: evaluation, aggregation,
-// evidence and scoring as the rule-test harness does them.
+// scorePlan is scoreRule for a planOnly rule and for a rule with an
+// aggregate: evaluation, aggregation, evidence and scoring as the rule-test
+// harness does them. It does not check the requires block.
 func scorePlan(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) ([]Scored, []schema.NotAssessed, error) {
 	p, err := compileRule(r)
 	if err != nil {
@@ -1113,26 +1117,6 @@ func notAssessedReason(reason string) (string, string) {
 	default:
 		return "detector_error", reason
 	}
-}
-
-// scoreUnit is scoreRule for an aggregate: unit rule whose hits
-// rules.EvaluateContext found (it checked the requires block): the hits are
-// grouped, built and scored on the compiled plan, as scorePlan does.
-func scoreUnit(r *rules.Rule, unit string, ru rules.Unit, hits []rules.Hit, na []schema.NotAssessed) ([]Scored, []schema.NotAssessed, error) {
-	p, err := compileRule(r)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	// Index is the hit's position, not its node's: no two hits share a
-	// subject, so Aggregate drops no hit as a same-anchor duplicate of
-	// another branch (no finding lost).
-	planHits := make([]rules.PlanHit, 0, len(hits))
-	for i, h := range hits {
-		planHits = append(planHits, rules.PlanHit{Hit: h, Index: i, Branch: h.Branch})
-	}
-
-	return scoreGroups(p, r, unit, ru, planHits, na)
 }
 
 // scoreGroups aggregates, builds and scores the plan hits of rule r in one
