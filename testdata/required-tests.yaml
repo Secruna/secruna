@@ -476,11 +476,59 @@ tests:
   - package: github.com/secruna/secruna/internal/cli
     test: TestScanStrict
     requirements: [FR-1.4]
+  - package: github.com/secruna/secruna/internal/scan/parse
+    test: TestMalformedInputYieldsOneErrorAndNoTree
+    requirements: [FR-1.4]
+  - package: github.com/secruna/secruna/internal/scan/parse
+    test: TestCommentYieldsNonstandardJSON
+    requirements: [FR-1.4]
+  - package: github.com/secruna/secruna/internal/scan/parse
+    test: TestTOMLDottedKeysAndPositions
+    requirements: [FR-1.4]
+  - package: github.com/secruna/secruna/internal/scan/parse
+    test: TestTOMLRedefinitionIsParseError
+    requirements: [FR-1.4]
+  - package: github.com/secruna/secruna/internal/scan/parse
+    test: TestYAMLOnIsStringKey
+    requirements: [FR-1.4]
+  - package: github.com/secruna/secruna/internal/scan/parse
+    test: TestYAMLRefusals
+    requirements: [FR-1.4]
+  - package: github.com/secruna/secruna/internal/scan/parse
+    test: TestFrontMatterSkill
+    requirements: [FR-1.4]
+  - package: github.com/secruna/secruna/internal/scan/parse
+    test: TestFrontMatterYAMLError
+    requirements: [FR-1.4]
+  - package: github.com/secruna/secruna/internal/scan/parse
+    test: TestLinesFile
+    requirements: [FR-1.4]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestScanFindsWorkTrees
+    requirements: [FR-1.2]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestScanEveryFlag
+    requirements: [FR-1.5]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestScanOutputs
+    requirements: [FR-1.9]
   - package: github.com/secruna/secruna/internal/scan/report
     test: TestSkeletonMatchesGoldenAndSchema
     requirements: [FR-1.6, FR-1.9]
   - package: github.com/secruna/secruna/internal/cli
     test: TestScanInventoryFoundFiles
+    requirements: [FR-1.7]
+  - package: github.com/secruna/secruna/internal/scan/versions
+    test: TestPrograms
+    requirements: [FR-1.7]
+  - package: github.com/secruna/secruna/internal/scan/versions
+    test: TestParse
+    requirements: [FR-1.7]
+  - package: github.com/secruna/secruna/internal/scan/versions
+    test: TestExecutedAbsolutePaths
+    requirements: [FR-1.7]
+  - package: github.com/secruna/secruna/internal/scan/versions
+    test: TestDeadlineIsTwoSeconds
     requirements: [FR-1.7]
   - package: github.com/secruna/secruna/internal/cli
     test: TestScanExitCodes
@@ -497,6 +545,18 @@ tests:
   - package: github.com/secruna/secruna/internal/cli
     test: TestRulesOffline
     requirements: [FR-1.14, FR-1.18]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestScanReportsTheFeed
+    requirements: [FR-1.14]
+  - package: github.com/secruna/secruna/internal/scan/feed
+    test: TestUpdateVerifiesBeforeWriting
+    requirements: [FR-1.14]
+  - package: github.com/secruna/secruna/internal/scan/feed
+    test: TestStalenessBoundary
+    requirements: [FR-1.14]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestRulesCommands
+    requirements: [FR-1.18]
   - package: github.com/secruna/secruna/tools/gen/actionmirror
     test: TestChecksumsFromVerifiedInputOnly
     requirements: [FR-1.15]
