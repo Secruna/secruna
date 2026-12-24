@@ -42,6 +42,10 @@
         "source": { "enum": ["default", "user", "organisation", "managed"] },
         "summary": { "type": "string" },
         "last": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/last_upload" }] },
+        "last_sent": {
+          "description": "The last upload that Control stored; present only when last is a later attempt that was not sent.",
+          "allOf": [{ "$ref": "#/$defs/last_upload" }, { "properties": { "status": { "const": "sent" } } }]
+        },
         "queued": { "type": ["integer", "null"], "minimum": 0 }
       }
     },

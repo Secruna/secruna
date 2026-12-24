@@ -374,12 +374,145 @@ func TestScanUploadRecordsLast(t *testing.T) {
 				u.Queue = &fakeQueue{}
 			}
 			finishUpload(t.Context(), u, uploadTestResult(t), ExitOK, io.Discard)
-			got, err := controlclient.ReadLastScanUpload(t.Context(), home)
-			if err != nil || got == nil {
-				t.Fatalf("last upload %v, %v", got, err)
+			got, err := controlclient.ReadScanUploads(t.Context(), home)
+			if err != nil || got.Last == nil {
+				t.Fatalf("last upload %+v, %v", got, err)
 			}
-			if diff := cmp.Diff(tc.want, *got); diff != "" {
+			if diff := cmp.Diff(tc.want, *got.Last); diff != "" {
 				t.Fatalf("(-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestStatusLastSentUpload: after an attempt that was not sent, status shows that attempt and the last sent upload,
+// and the device-state report carries the sent one: Control never shows an attempt as an upload.
+func TestStatusLastSentUpload(t *testing.T) {
+	home := statusDevice(t, statusHome(t))
+	report := func() string {
+		t.Helper()
+		var state controlclient.DeviceState
+		if err := statusStateMembers(t.Context(), home, &state); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(state.ScanUpload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	record := func(u controlclient.LastScanUpload) {
+		t.Helper()
+		if err := controlclient.RecordScanUpload(t.Context(), home, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(controlclient.LastScanUpload{At: "2026-12-14T08:00:00Z", Status: "failed"})
+	if got := report(); strings.Contains(got, "last_upload") {
+		t.Fatalf("a failed attempt was reported as an upload: %s", got)
+	}
+	record(controlclient.LastScanUpload{At: "2026-12-14T09:00:00Z", ID: "scn_01jd3m9x7k2q4w8e6r5t1y0v9z", Status: "sent"})
+	record(controlclient.LastScanUpload{At: "2026-12-14T10:00:00Z", Status: "queued"})
+	if got := report(); !strings.Contains(got, `"last_upload_at":"2026-12-14T09:00:00Z","last_upload_id":"scn_01jd3m9x7k2q4w8e6r5t1y0v9z"`) {
+		t.Fatalf("scan_upload = %s, want the sent upload", got)
+	}
+	_, table, _ := runCLI(t.Context(), t, "status")
+	if want := "last 2026-12-14 10:00 UTC queued (last sent 2026-12-14 09:00 UTC scn_01jd3m9x7k2q4w8e6r5t1y0v9z) · queued 0\n"; !strings.Contains(table, want) {
+		t.Errorf("table:\n%s\nwant %q", table, want)
+	}
+	code, stdout, stderr := runCLI(t.Context(), t, "status", "--format", "json")
+	if code != ExitOK {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if err := validateStatus([]byte(stdout)); err != nil {
+		t.Errorf("secruna.status/v1: %v", err)
+	}
+	var got struct {
+		ScanUpload controlclient.ScanUploads `json:"scan_upload"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatal(err)
+	}
+	if u := got.ScanUpload; u.Last == nil || u.Last.Status != "queued" || u.LastSent == nil || u.LastSent.At != "2026-12-14T09:00:00Z" {
+		t.Errorf("scan_upload: %s", stdout)
+	}
+}
+
+// TestStatusManagedEnrolment: the user that a trusted managed configuration of the same Control asserts, or no
+// user, is a token enrolment with an asserted identity, never a verified one, in status and in the device state.
+func TestStatusManagedEnrolment(t *testing.T) {
+	const control = "https://control.example.com"
+	doc := managedDoc("")
+	for _, tc := range []struct {
+		name, user, origin string
+		src                managedFS
+		method, identity   string
+	}{
+		{"asserted user", "alice@example.com", control, rootOwned(doc), "token", "asserted"},
+		{"unclaimed", "unclaimed", control, managedFS{}, "token", "asserted"},
+		{"another user", "Alice", control, rootOwned(doc), "interactive", "verified"},
+		{"another Control", "alice@example.com", "https://example.com", rootOwned(doc), "interactive", "verified"},
+		{"untrusted configuration", "alice@example.com", control, managedFS{content: doc, owner: 501, mode: 0o644}, "interactive", "verified"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := statusDevice(t, statusHome(t))
+			d, err := controlclient.ReadDevice(t.Context(), home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.User, d.ControlURL = tc.user, tc.origin
+			if err := controlclient.SaveDevice(t.Context(), home, d); err != nil {
+				t.Fatal(err)
+			}
+			ctx := managedCommandContext(t, tc.src)
+			code, stdout, stderr := runCLI(ctx, t, "status")
+			if want := "method " + tc.method + ", identity " + tc.identity + "\n"; code != ExitOK || !strings.Contains(stdout, want) {
+				t.Errorf("exit %d, stdout %q, stderr %q, want %q", code, stdout, stderr, want)
+			}
+			var state controlclient.DeviceState
+			if err := statusStateMembers(ctx, home, &state); err != nil {
+				t.Fatal(err)
+			}
+			if raw, err := json.Marshal(state.Enrolment); err != nil || string(raw) != `{"method":"`+tc.method+`","identity":"`+tc.identity+`"}` {
+				t.Errorf("device-state enrolment %s, %v", raw, err)
+			}
+		})
+	}
+}
+
+// TestStatusManagedLock: with lock_settings the upload is on (managed by your IT department); a stored off, which a
+// scan still honours, and the organisation's lock are shown as they are.
+func TestStatusManagedLock(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, lock string
+		enforced         bool
+		want             string
+	}{
+		{"default", "", "true", false, "on (managed by your IT department)"},
+		{"stored on", "control:\n  scan_upload: on\n", "true", false, "on (managed by your IT department)"},
+		{"stored off", "control:\n  scan_upload: off\n", "true", false, "off (your setting)"},
+		{"no lock", "", "false", false, "on (default)"},
+		{"organisation first", "", "true", true, "enforced by your organisation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := statusHome(t)
+			home := filepath.Join(dir, ".secruna")
+			if tc.enforced {
+				enforcedHome(t, dir, "enforced", false)
+			} else {
+				statusDevice(t, dir)
+			}
+			if tc.file != "" {
+				statusWrite(t, filepath.Join(home, "config.yaml"), []byte(tc.file))
+			}
+			ctx := managedCommandContext(t, rootOwned(managedDoc(`,"lock_settings":`+tc.lock)))
+			code, stdout, stderr := runCLI(ctx, t, "status")
+			if code != ExitOK || !strings.Contains(stdout, "\nscan upload   "+tc.want+" · ") {
+				t.Fatalf("exit %d, stdout %q, stderr %q, want %q", code, stdout, stderr, tc.want)
+			}
+			// What status says is what a scan does.
+			if due := planUpload(ctx, uploadFlags{}, false, home).due(); due != !strings.HasPrefix(tc.want, "off") {
+				t.Errorf("status shows %q, upload due: %t", tc.want, due)
 			}
 		})
 	}
@@ -390,6 +523,7 @@ func TestStatusUnreadableState(t *testing.T) {
 	for _, tc := range []struct{ file, body string }{
 		{"state/scan-upload.json", "{"},
 		{"state/scan-upload.json", `{"last":null}`},
+		{"state/scan-upload.json", `{"last":{"at":"2026-12-14T11:00:00Z","status":"queued"},"last_sent":null}`},
 		{"state/sync.json", "{"},
 		{"state/sync.json", `{"last_sync_at":"invalid"}`},
 		{"state/sync.json", `{"uploaded_through_seq":-1}`},
