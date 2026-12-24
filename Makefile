@@ -243,6 +243,8 @@ SHA256 := $(shell command -v sha256sum >/dev/null 2>&1 && echo sha256sum || echo
 
 snapshot: ## GoReleaser snapshot: 5 archives, checksums.txt, both images; checks the binaries; publishes nothing
 	@$(PINS) verify goreleaser
+	@$(GIT) ls-remote --get-url >/dev/null 2>&1 || \
+		{ echo "snapshot: this checkout has no git remote, GoReleaser would stamp 'commit none'; build in a local clone"; exit 2; }
 	@$(MAKE) snapshot-feed
 	@$(MAKE) snapshot-keys
 	@$(MAKE) snapshot-embeds
@@ -328,7 +330,8 @@ snapshot-base-pins:
 			echo "snapshot: .goreleaser.yaml overrides a Dockerfile build argument or build context; the base pin comes from the Dockerfile alone"; exit 2; fi
 
 # The feed provisioning step writes the envelope that embedded/ includes with go:embed. Verify those exact
-# source bytes before compilation and their presence in every cross-compiled binary afterwards.
+# source bytes before compilation and their presence in every cross-compiled binary afterwards. Under a `none` lock
+# no binary may hold the payloadType member of a feed envelope; the bare media type is a constant of the feed reader.
 .PHONY: snapshot-feed snapshot-binaries
 snapshot-feed:
 	@echo "== snapshot: feed.lock (fails closed when absent or unparsable)"
@@ -400,7 +403,8 @@ snapshot-binaries: snapshot-feed
 		if echo "$$info" | grep -q 'vcs\.'; then echo "$$bin: carries VCS stamps (want -buildvcs=false)"; exit 1; fi; \
 		if LC_ALL=C grep -a -q -F SECRUNA_TEST_ "$$bin"; then echo "$$bin: contains SECRUNA_TEST_"; exit 1; fi; \
 		case "$$feed" in \
-		none) if LC_ALL=C grep -a -q -F -e 'eyJjbGllbnRfYWR2aXNvcmllcyI6' -e '{"client_advisories":' "$$bin"; then \
+		none) if LC_ALL=C grep -a -q -E -e 'eyJjbGllbnRfYWR2aXNvcmllcyI6|[{]"client_advisories":' \
+			-e '"payloadType"[[:space:]]*:[[:space:]]*"application/vnd[.]secruna[.]feed[.]' "$$bin"; then \
 			echo "$$bin: embeds a feed, but feed.lock is none"; exit 1; fi ;; \
 		sha256:*) python3 -c 'import pathlib, sys; sys.exit(0 if pathlib.Path(sys.argv[1]).read_bytes() in pathlib.Path(sys.argv[2]).read_bytes() else 1)' "$(RELEASE_FEED)" "$$bin" || \
 			{ echo "$$bin: does not embed the pinned feed"; exit 1; } ;; \
