@@ -6,8 +6,10 @@ index synthesis, scan of one case against its `expected.json`.
 `TestRules/SCN-501` additionally checks repository cases without overrides through
 `engine.Scan`, using the same expected findings and redaction assertions. Cases
 with an explicit OS, user/all scope or configuration overrides report the product
-check as not assessed: the engine does not yet accept these isolated inputs. The
-existing harness still checks those cases; its result is not product-scan evidence.
+check as not assessed: the harness does not hand its isolated inputs to the engine.
+The existing harness still checks those cases; its result is not product-scan evidence.
+`TestSCN501RelocatedRootsAndPlugin` checks the user scope through `engine.Scan`
+with an injected home directory: relocated configuration roots and an installed plugin.
 
 | | |
 |---|---|

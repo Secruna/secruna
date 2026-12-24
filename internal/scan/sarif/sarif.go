@@ -27,7 +27,7 @@ const (
 	helpURIPrefix   = "https://secruna.com/docs/rules/"
 	srcRoot         = "%SRCROOT%"
 	defaultCategory = "secruna-scan"
-	userUnit        = "user" // unit id of the run of user-scope findings
+	userUnit        = "user" // id of the user unit without a label
 	maxRuns         = 20
 	maxMessage      = 1000
 	maxDescription  = 1024
@@ -77,9 +77,9 @@ type item struct {
 	sup *schema.Suppression
 }
 
-// Render maps a scan result to one SARIF 2.1.0 log: one run per unit, and
-// with IncludeUser a last run of the user-scope findings (scan-engine
-// §6.1). It refuses input it cannot map faithfully: an unknown severity, a
+// Render maps a scan result to one SARIF 2.1.0 log: one run per unit, the
+// user units last (scan-engine §6.1). The run of a user unit has its findings
+// only with IncludeUser. It refuses input it cannot map faithfully: an unknown severity, a
 // malformed fingerprint, a path that is not unit-relative (logical in the
 // user run), a finding of an unlisted unit, no units or more than 20 runs.
 // The limits of limits.go apply; Files also returns their warnings.
@@ -94,10 +94,17 @@ func Render(res *schema.Result, opts Options) ([]byte, error) {
 	return files[0].Data, nil
 }
 
-// unitRun is the run of one unit, or of the user scope, with its unit id.
+// unitRun is the run of one unit, or of the user scope, with the id that
+// names its split file.
 type unitRun struct {
 	unit string
 	run  Run
+}
+
+// isUserUnit reports whether unit is a user unit: user, or user:<label> with a
+// unit label or after a merge (scan-engine §2.1, §6.6).
+func isUserUnit(unit string) bool {
+	return unit == userUnit || strings.HasPrefix(unit, userUnit+":")
 }
 
 // buildRuns maps res to its runs and returns the sarif_truncated warnings.
@@ -120,15 +127,15 @@ func buildRuns(res *schema.Result, opts Options) ([]unitRun, []schema.Diagnostic
 			return ErrUnit
 		}
 
-		if f.Scope == "user" || f.Unit == userUnit { // also local/managed configuration in the user unit (§6.1)
-			if opts.IncludeUser {
-				user = append(user, item{f, sup})
-			}
+		listedUser := isUserUnit(f.Unit) && slices.Contains(units, f.Unit)
 
-			return nil
+		switch {
+		case (f.Scope == "user" || listedUser) && !opts.IncludeUser: // also local/managed configuration in the user unit (§6.1)
+		case f.Scope == "user" && !listedUser:
+			user = append(user, item{f, sup})
+		default:
+			byUnit[f.Unit] = append(byUnit[f.Unit], item{f, sup})
 		}
-
-		byUnit[f.Unit] = append(byUnit[f.Unit], item{f, sup})
 
 		return nil
 	}
@@ -166,23 +173,34 @@ func buildRuns(res *schema.Result, opts Options) ([]unitRun, []schema.Diagnostic
 				Notification{Descriptor: DescriptorRef{ID: d.Code}, Level: "warning", Message: Text{Text: d.Message}})
 		}
 
-		runs = append(runs, unitRun{unit, run})
+		if isUser && !opts.IncludeUser { // without its findings the run names no path of the home directory
+			for i := range run.Invocations[0].Notifications {
+				run.Invocations[0].Notifications[i].Locations = nil
+			}
+		}
+
+		name := unit
+		if label, ok := strings.CutPrefix(unit, userUnit+":"); ok {
+			name = userUnit + "_" + label // a : is not safe in a file name
+		}
+
+		runs = append(runs, unitRun{name, run})
 
 		return nil
 	}
 
-	for _, u := range units {
-		if u == userUnit && opts.IncludeUser {
-			continue // the logical user run below carries the category of the user unit
-		}
+	repos := slices.DeleteFunc(slices.Clone(units), isUserUnit)
+	users := slices.DeleteFunc(slices.Clone(units), func(u string) bool { return !isUserUnit(u) })
 
-		if err := build(u, byUnit[u], false); err != nil {
-			return nil, nil, err
-		}
+	// User-scope findings of no listed user unit go to the run user.
+	if opts.IncludeUser && !slices.Contains(users, userUnit) && (len(users) == 0 || len(user) > 0) {
+		users = append(users, userUnit)
 	}
 
-	if opts.IncludeUser {
-		if err := build(userUnit, user, true); err != nil {
+	byUnit[userUnit] = append(byUnit[userUnit], user...)
+
+	for _, u := range slices.Concat(repos, users) {
+		if err := build(u, byUnit[u], isUserUnit(u)); err != nil {
 			return nil, nil, err
 		}
 	}
