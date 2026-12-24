@@ -287,6 +287,66 @@ func TestSuppressionUnusedAndBroad(t *testing.T) {
 	}
 }
 
+// TestSuppressionBroadPath: a path glob that matches every path narrows
+// nothing, so its entry is as broad as one without a path. A fingerprint
+// still narrows the entry; a unit does not, as for an entry without a path.
+func TestSuppressionBroadPath(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		entry baseline.Entry
+		want  bool
+	}{
+		{"every rule and path", baseline.Entry{Rule: "*", Path: "**"}, true},
+		{"one rule", baseline.Entry{Rule: "SCN-501", Path: "**"}, true},
+		{"one unit", baseline.Entry{Rule: "*", Path: "**", Unit: "u1"}, true},
+		{"repeated doublestar", baseline.Entry{Rule: "*", Path: "**/**"}, true},
+		{"any file name", baseline.Entry{Rule: "*", Path: "**/*"}, true},
+		{"any first segment", baseline.Entry{Rule: "*", Path: "*/**"}, true},
+		{"any segment between", baseline.Entry{Rule: "*", Path: "**/*/**"}, true},
+		{"three stars", baseline.Entry{Rule: "*", Path: "**/***"}, true},
+		{"one character or more", baseline.Entry{Rule: "*", Path: "**/?*"}, true},
+		{"fingerprint", baseline.Entry{Rule: "*", Path: "**", Fingerprint: fpA}, false},
+		{"top level only", baseline.Entry{Rule: "*", Path: "*"}, false},
+		{"two segments or more", baseline.Entry{Rule: "*", Path: "**/*/*"}, false},
+		{"one-character names", baseline.Entry{Rule: "*", Path: "**/?"}, false},
+		{"two characters or more", baseline.Entry{Rule: "*", Path: "**/??*"}, false},
+		{"one directory", baseline.Entry{Rule: "*", Path: "a/**"}, false},
+		{"one extension", baseline.Entry{Rule: "*", Path: "**/*.json"}, false},
+	}
+
+	paths := []string{"a", "x.json", "a/x.json", "b/c/d.yaml", ".claude/settings.json"}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fs := make([]schema.Finding, 0, len(paths))
+			for _, p := range paths {
+				fs = append(fs, finding("SCN-501", p, fpA, "u1"))
+			}
+
+			tc.entry.Reason, tc.entry.Source, tc.entry.Line = reason, repo, 3
+			out := mustApply(t, fs, []baseline.Entry{tc.entry}, today)
+
+			d, got := diag(out.Diagnostics, "suppression_broad")
+			if got != tc.want {
+				t.Fatalf("diagnostics = %q, want suppression_broad: %v", codes(out.Diagnostics), tc.want)
+			}
+
+			if got && (d.Class != "warning" || d.Path != repo || d.Line != 3) {
+				t.Errorf("diagnostic = %+v, want a warning at %s line 3", d, repo)
+			}
+
+			// The warning changes no match; a broad entry does hide every path.
+			if tc.want && len(out.Suppressed) != len(paths) {
+				t.Errorf("suppressed %d of %d findings", len(out.Suppressed), len(paths))
+			}
+		})
+	}
+}
+
 // TestSuppressionListing is acceptance criterion 4: each suppressed finding
 // is in suppressed with the entry that matched, its reason included, in
 // the JSON of the result.

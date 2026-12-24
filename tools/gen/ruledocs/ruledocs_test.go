@@ -417,6 +417,7 @@ func TestEscapeRuleText(t *testing.T) {
 		"# h\n- a\n  + b\n1. c\n2) d\n= e": "\\# h\n\\- a\n  \\+ b\n1\\. c\n2\\) d\n\\= e",
 		"[x](https://evil.example/)":       `\[x\](https\://evil.example/)`,
 		"see WWW.evil.example":             `see WWW\.evil.example`,
+		"_www.evil.example_":               `\_www\.evil.example\_`,
 		"no-op 3.5 - a":                    "no-op 3.5 - a",
 	} {
 		if got := esc(in); got != want {
@@ -432,7 +433,7 @@ func TestRuleTextRendersNoLink(t *testing.T) {
 
 	in := editedInput(t, func(s string) string {
 		return strings.Replace(s, `rationale: "Unencrypted connections expose traffic to the network."`,
-			`rationale: "See www.evil.example, [x](https://evil.example/a) and https://evil.example/b or <https://evil.example/c>."`, 1)
+			`rationale: "See www.evil.example, _www.evil.example_, [x](https://evil.example/a) and https://evil.example/b or <https://evil.example/c>."`, 1)
 	})
 	page := string(mustGenerate(t, in)[path.Join(rulesDir, "SCN-504.md")])
 

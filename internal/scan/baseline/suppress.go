@@ -350,8 +350,12 @@ func Apply(findings []schema.Finding, entries []Entry, today string) (Outcome, e
 			})
 		}
 
-		if e.Path == "" && e.Fingerprint == "" {
+		switch {
+		case e.Fingerprint != "":
+		case e.Path == "":
 			d(codeBroad, "warning", "the suppression has neither path nor fingerprint and hides the rule everywhere")
+		case matchesEveryPath(e.Path):
+			d(codeBroad, "warning", "the suppression has a path that matches every file and no fingerprint and hides the rule everywhere")
 		}
 
 		switch {
@@ -380,6 +384,25 @@ func matches(e Entry, f schema.Finding) bool {
 		(e.Path == "" || globMatch(strings.Split(e.Path, "/"), strings.Split(f.Location.Path, "/"))) &&
 		(e.Fingerprint == "" || e.Fingerprint == f.Fingerprint) &&
 		(e.Unit == "" || e.Unit == f.Unit)
+}
+
+// matchesEveryPath reports whether the glob, made of wildcards only, matches
+// every path: at least one "**" and at most one other segment, which any name
+// matches ("*" repeated, with at most one "?"). It does not recognise a
+// character class or a set of entries that together match every path.
+func matchesEveryPath(pattern string) bool {
+	doublestar, others := false, 0
+	for seg := range strings.SplitSeq(pattern, "/") {
+		if seg == "**" {
+			doublestar = true
+			continue
+		}
+		if strings.Trim(seg, "*?") != "" || !strings.Contains(seg, "*") || strings.Count(seg, "?") > 1 {
+			return false
+		}
+		others++
+	}
+	return doublestar && others <= 1
 }
 
 // globMatch matches /-separated segments against a doublestar pattern: "**"
