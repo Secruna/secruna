@@ -34,6 +34,7 @@ the currently pinned v1.0.1 does not include it.
 - A day in `--since` and `--until` of `secruna guard log`, `guard report` and `guard replay` is 24 hours in every time zone; before, it was an hour longer or shorter over a change to or from daylight saving time.
 - `secruna guard apply --dry-run` names a client of unknown version as the refusals of the apply do ("Claude Code", not "claude-code"), and `secruna guard apply --scope system` says that the install is not recorded in the local event log.
 - `secruna report merge` attributes a not-assessed entry of a whole run to the units of its own result; before, a rule that one device did not assess could read as not assessed on every device. Different `secruna` versions of the inputs are recorded in `run.flags` (`merged_tool_versions=…`), and inputs that are together larger than 1 GiB are refused (exit 2).
+- `secruna guard hook` no longer blocks a large Claude Code tool call below the input cap of 8 MiB as invalid input because its text holds many `<`, `>` or `&`, such as a Write of an HTML file.
 
 ### Security
 
