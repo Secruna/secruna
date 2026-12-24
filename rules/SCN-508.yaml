@@ -2,7 +2,7 @@
 # Co-located tests: rules/SCN-508.tests/<case>/
 schema: secruna.rule/v1
 id: SCN-508
-version: 1
+version: 2
 title: MCP configuration runs a credential or header helper from the repository
 target: mcp
 priority: should

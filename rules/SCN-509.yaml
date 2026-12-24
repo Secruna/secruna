@@ -2,7 +2,7 @@
 # Repository location: rules/SCN-509.yaml
 schema: secruna.rule/v1
 id: SCN-509
-version: 1
+version: 2
 title: Write-capable source-control MCP server without read-only or lockdown mode
 target: mcp
 priority: should
