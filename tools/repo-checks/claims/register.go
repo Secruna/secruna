@@ -109,15 +109,32 @@ func parseRegister(file, content string) (*register, error) {
 	return reg, nil
 }
 
+// splitRow returns the trimmed cells of a Markdown table row. A pipe after a
+// backslash belongs to its cell and is returned as the pipe it renders.
 func splitRow(line string) []string {
-	line = strings.TrimSpace(line)
-	if !strings.HasPrefix(line, "|") {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(line), "|")
+	if !ok {
 		return nil
 	}
 
-	cells := strings.Split(strings.TrimSuffix(strings.TrimPrefix(line, "|"), "|"), "|")
+	var cells []string
+
+	start := 0
+
+	for i := range len(rest) {
+		if rest[i] == '|' && (i == 0 || rest[i-1] != '\\') {
+			cells = append(cells, rest[start:i])
+			start = i + 1
+		}
+	}
+
+	// The closing pipe of a row is optional.
+	if start < len(rest) || len(cells) == 0 {
+		cells = append(cells, rest[start:])
+	}
+
 	for i := range cells {
-		cells[i] = strings.TrimSpace(cells[i])
+		cells[i] = strings.TrimSpace(strings.ReplaceAll(cells[i], `\|`, "|"))
 	}
 
 	return cells

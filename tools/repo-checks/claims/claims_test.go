@@ -389,6 +389,12 @@ func TestDisguisedPhrasesFail(t *testing.T) {
 		{"README.md", "It ~~ensures~~ that no\nhost is reached.", "ensures that no"},
 		{"internal/cli/messages.go", "const m = \"Secruna can \" + \"never leak\"", "can never"},
 		{"internal/cli/messages.go", "const m = \"Secruna can \" +\n\t\"never leak\"", "can never"},
+		// Escape sequences of a string literal.
+		{"internal/cli/messages.go", `const m = "Secruna can\nnever leak"`, "can never"},
+		{"internal/cli/messages.go", `const m = "\tcompliant"`, "compliant"},
+		{"internal/cli/messages.go", `const m = "a s\x61ndbox"`, "sandbox"},
+		{"internal/guard/compile/testdata/a.json", `{"reason": "secure\u0020by\u00a0default"}`, "secure by default"},
+		{"integrations/a/action.yml", `description: "a sand\u0062ox"`, "sandbox"},
 	} {
 		t.Run(c.text, func(t *testing.T) {
 			t.Parallel()

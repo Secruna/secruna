@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -84,7 +85,17 @@ func scanText(file, text string, words []string, withMarkers bool) scanResult {
 		}
 	}
 
-	for _, hit := range matches(published, quoted, wordsFor(file, words)) {
+	hits := matches(published, quoted, wordsFor(file, words))
+	if holdsStringLiterals(file) {
+		// Both readings count, so that decoding never hides a phrase.
+		for _, h := range matches(decodeEscapes(published), quoted, wordsFor(file, words)) {
+			if !slices.Contains(hits, h) {
+				hits = append(hits, h)
+			}
+		}
+	}
+
+	for _, hit := range hits {
 		result.findings = append(result.findings, finding{
 			Code: "CLAIM005", File: file, Line: hit.line, Message: fmt.Sprintf("forbidden phrase %q", hit.word),
 		})
@@ -120,6 +131,47 @@ func scanText(file, text string, words []string, withMarkers bool) scanResult {
 	}
 
 	return result
+}
+
+// holdsStringLiterals says whether the strings of a file may spell a character
+// as an escape sequence.
+func holdsStringLiterals(file string) bool {
+	switch path.Ext(file) {
+	case ".go", ".js", ".json", ".ts", ".tsx", ".yaml", ".yml":
+		return true
+	default:
+		return false
+	}
+}
+
+// escape is an escape sequence of a string literal. An escaped backslash is
+// matched as well, so that what follows it is not read as an escape.
+var escape = regexp.MustCompile(`\\(?:\\|[nrt]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})`)
+
+// decodeEscapes returns the lines with each escape sequence replaced by the
+// character it stands for; an escaped line break or tab becomes a space.
+func decodeEscapes(lines []string) []string {
+	decoded := make([]string, len(lines))
+
+	for i, line := range lines {
+		decoded[i] = escape.ReplaceAllStringFunc(line, func(sequence string) string {
+			switch sequence[1] {
+			case '\\':
+				return sequence
+			case 'n', 'r', 't':
+				return " "
+			}
+
+			code, err := strconv.ParseUint(sequence[2:], 16, 32)
+			if err != nil || code > unicode.MaxRune {
+				return sequence
+			}
+
+			return string(rune(code))
+		})
+	}
+
+	return decoded
 }
 
 // Forbidden returns "<line>: <entry>" for each entry of words that text uses
@@ -345,7 +397,8 @@ func isWordRune(r rune) bool {
 	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
-// normalise removes Markdown emphasis and collapses whitespace.
+// normalise removes Markdown emphasis, reads the escaped pipe of a table cell
+// as a pipe and collapses whitespace.
 func normalise(text string) string {
-	return strings.Join(strings.Fields(strings.NewReplacer("*", "", "_", "").Replace(text)), " ")
+	return strings.Join(strings.Fields(strings.NewReplacer("*", "", "_", "", `\|`, "|").Replace(text)), " ")
 }
