@@ -1,7 +1,12 @@
-Protected branches (add-on, version 1): protected-branches
+Protected branches (add-on, version 2): protected-branches
 A push to main or to a release branch asks before it leaves the machine.
 
 push-protected-branch
   title: Push to a protected branch
   description: Pushing commits to main or to a release branch goes to the approvers of the team, not to the developer alone.
+  then: ask
+
+push-from-protected-branch
+  title: Push from a protected branch
+  description: Any push while main or a release branch is checked out goes to the approvers of the team, because a push that names no branch sends the current one.
   then: ask
