@@ -506,6 +506,8 @@ jobs:
             cat "$report"
             test "$status" -eq 0
           done
+      - name: Self-scan of the CI wrappers and the docs/ci recipes; nothing above info (SCN-621 to SCN-659)
+        run: go test -count=1 -run '^TestWrapperSelfScan$' ./integrations/ci/test
       - name: Negative control, an agent step on pull_request_target must fail the scan
         run: |
           set -eu
