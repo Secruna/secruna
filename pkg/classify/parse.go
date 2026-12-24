@@ -6,6 +6,7 @@ package classify
 import (
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -373,7 +374,7 @@ func (w *walker) stmt(s *syntax.Stmt, depth int) {
 			seg.Assigns = append(seg.Assigns, w.assign(a))
 		}
 		if len(c.Args) > 0 {
-			seg.Program = w.word(c.Args[0])
+			seg.Program = w.programWord(c.Args[0])
 			seg.Dynamic = dynamicWord(c.Args[0])
 			if seg.Program == "" { // e.g. '' or ""
 				seg.Program = w.print(c.Args[0])
@@ -412,6 +413,10 @@ func (w *walker) assign(a *syntax.Assign) Assign {
 	if a.Name != nil {
 		out.Name = a.Name.Value
 	}
+	if a.Index != nil { // printed as NAME[index]
+		el := w.print(&syntax.Assign{Naked: true, Name: a.Name, Index: a.Index})
+		out.Index = strings.TrimSuffix(strings.TrimPrefix(el, out.Name+"["), "]")
+	}
 	switch {
 	case a.Value != nil:
 		out.Value = w.word(a.Value)
@@ -426,16 +431,16 @@ func (w *walker) assign(a *syntax.Assign) Assign {
 
 // declArg renders one argument of export, declare, local, readonly or typeset.
 func (w *walker) declArg(a *syntax.Assign) string {
-	if a.Naked {
-		if a.Name != nil {
-			return a.Name.Value
-		}
-		if a.Value != nil {
-			return w.word(a.Value)
-		}
-		return ""
+	if a.Naked && a.Name == nil {
+		return w.word(a.Value)
 	}
 	as := w.assign(a)
+	if a.Index != nil {
+		as.Name += "[" + as.Index + "]"
+	}
+	if a.Naked {
+		return as.Name
+	}
 	op := "="
 	if a.Append {
 		op = "+="
@@ -478,7 +483,13 @@ func dynamicWord(wd *syntax.Word) bool {
 
 // word applies quote removal. Literal and quoted text loses its quotes and
 // escapes; an expansion keeps its source text ("$HOME/a b" becomes $HOME/a b).
-func (w *walker) word(wd *syntax.Word) string {
+func (w *walker) word(wd *syntax.Word) string { return w.unquote(wd, true) }
+
+// programWord is word for the program of a segment, where $'…' keeps its
+// source text: such a program is dynamic, whatever it spells.
+func (w *walker) programWord(wd *syntax.Word) string { return w.unquote(wd, false) }
+
+func (w *walker) unquote(wd *syntax.Word, ansiC bool) string {
 	if wd == nil {
 		return ""
 	}
@@ -498,11 +509,15 @@ func (w *walker) word(wd *syntax.Word) string {
 		case *syntax.Lit:
 			b.WriteString(unescape(p.Value, false))
 		case *syntax.SglQuoted:
+			text, ok := p.Value, true
 			if p.Dollar {
-				b.WriteString(w.print(p)) // $'…' escapes are not decoded
-			} else {
-				b.WriteString(p.Value)
+				text, ok = decodeANSIC(p.Value)
+				ok = ok && ansiC
 			}
+			if !ok {
+				text = w.print(p)
+			}
+			b.WriteString(text)
 		case *syntax.DblQuoted:
 			for _, q := range p.Parts {
 				if l, ok := q.(*syntax.Lit); ok {
@@ -575,4 +590,55 @@ func unescape(s string, inDouble bool) string {
 		}
 	}
 	return b.String()
+}
+
+// decodeANSIC decodes the text of $'…'. ok is false, and the text empty, for
+// an escape that is unknown or that shells or locales read differently:
+// \c, NUL, a byte or character above 0x7f, a missing digit.
+func decodeANSIC(s string) (text string, ok bool) {
+	const from, to = `abeEfnrtv\'"?`, "\a\b\x1b\x1b\f\n\r\t\v\\'\"?"
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' {
+			b.WriteByte(s[i])
+			continue
+		}
+		if i++; i == len(s) {
+			return "", false
+		}
+		if k := strings.IndexByte(from, s[i]); k >= 0 {
+			b.WriteByte(to[k])
+			continue
+		}
+		start, digits, base := i+1, 0, 16
+		switch s[i] {
+		case 'x':
+			digits = 2
+		case 'u':
+			digits = 4
+		case 'U':
+			digits = 8
+		default: // up to three octal digits, without a letter before them
+			start, digits, base = i, 3, 8
+		}
+		end := start
+		for end < len(s) && end < start+digits && isDigit(s[end], base) {
+			end++
+		}
+		c, err := strconv.ParseUint(s[start:end], base, 32)
+		if err != nil || c == 0 || c > 0x7f {
+			return "", false
+		}
+		b.WriteByte(byte(c))
+		i = end - 1
+	}
+	return b.String(), true
+}
+
+// isDigit reports whether c is a digit of base 8 or 16.
+func isDigit(c byte, base int) bool {
+	if base == 8 {
+		return '0' <= c && c <= '7'
+	}
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
 }

@@ -23,6 +23,7 @@ the currently pinned v1.0.1 does not include it.
 ### Security
 
 - HTML report: a page with text that looks like a secret and holds `+` or a quote, which the page spells as a character reference, is refused with exit code 3. Before, the last secret scan before writing did not see such text.
+- Shell classification: an argument, assignment value or redirection target in `$'…'` quoting is decoded before it is matched, so `cat $'\x2eenv'` gets the tag `credential_access` like `cat .env`. A string with an escape that shells read differently keeps its source text, and a program name in this quoting stays `unknown`.
 
 ## [0.1.7] - 2026-12-22
 
