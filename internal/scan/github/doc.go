@@ -9,8 +9,9 @@
 // configured API host only, the repository listing with its filters, trees
 // with the fallback for truncated answers, blob batches over GraphQL with
 // the raw refetch, the rate-limit rules and conditional requests with a
-// cache directory. The scan of an organisation on top of the client is not
-// implemented yet.
+// cache directory. On top of the client, Client.Scan scans the repositories
+// of an organisation in memory through the Pipeline that the scan engine
+// provides, and resumes from a state file. No command starts it yet.
 //
 // Copilot cloud agent. The MCP configuration of the Copilot cloud (coding)
 // agent is an mcpServers document with a tools list per server that a
