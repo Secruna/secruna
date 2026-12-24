@@ -674,6 +674,9 @@ tests:
     test: TestLoadCustomFileLimit
     requirements: [FR-2.13, SEC-4]
   - package: github.com/secruna/secruna/internal/scan/rules
+    test: TestLoadCustomCopies
+    requirements: [FR-2.13, SEC-4]
+  - package: github.com/secruna/secruna/internal/scan/rules
     test: TestScopeCustom
     requirements: [FR-2.13]
   - package: github.com/secruna/secruna/internal/cli
@@ -694,6 +697,12 @@ tests:
   - package: github.com/secruna/secruna/internal/cli
     test: TestScanCustomRulesInvalid
     requirements: [FR-2.13]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestScanCustomRulesPerRepository
+    requirements: [FR-2.13]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestScanPRBaseCustomRules
+    requirements: [FR-2.13, SEC-16]
   - package: github.com/secruna/secruna/internal/cli
     test: TestRulesTestCommand
     requirements: [FR-2.13]

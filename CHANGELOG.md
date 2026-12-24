@@ -21,7 +21,7 @@ the currently pinned v1.0.1 does not include it.
 ### Fixed
 
 - `secruna evidence verify` names the entries of the pack directory that the signed manifest does not list ("unlisted"), so that they are not taken for verified files; the exit code does not change.
-
+- `secruna scan --pr-base-dir` loads the custom rules in `.secruna/rules/` from the base copies; before, a pull-request scan ran without them. A `rules.custom_dir` outside `.secruna/rules/` is not part of the base copies and is reported as not assessed.
 - `secruna scan` keeps a backslash in a file name on macOS and Linux instead of reporting it as a directory separator, and no longer gives two findings of one rule the same fingerprint when the text that tells them apart ends in `#1`, `#2` and so on. Other fingerprints are unchanged.
 - The `guard.decision` record of an Ask blocked by the emergency switch of the organisation has `resolution: none` instead of `unreachable_denied`; the action is blocked as before.
 - `secruna scan` names the step that failed when a scan ends with an internal error (exit 3), for example `the scan did not complete (step: resolve the user roots)` when the home directory is not known.

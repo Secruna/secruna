@@ -52,7 +52,7 @@ func TestSelectRulesExcludePaths(t *testing.T) {
 		{"user scope, config file", scanFlags{config: file}, "", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, got, code := selectRules(t.Context(), &tc.sf, all, tc.root, "", io.Discard)
+			_, got, _, code := selectRules(t.Context(), &tc.sf, all, tc.root, "", io.Discard)
 			if code != ExitOK {
 				t.Fatalf("exit %d", code)
 			}

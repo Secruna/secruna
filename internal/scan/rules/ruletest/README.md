@@ -14,7 +14,7 @@ only; their result is not product-scan evidence.
 | Module and licence | `github.com/secruna/secruna` — Apache-2.0 |
 | First release | Scan v0.1 (S1) |
 | May import (besides the standard library and approved libraries) | `internal/platform/paths`, `internal/scan/baseline`, `internal/scan/discover`, `internal/scan/discover/gitindex`, `internal/scan/parse`, `internal/scan/parse/ciazure`, `internal/scan/parse/cibitbucket`, `internal/scan/parse/cicircleci`, `internal/scan/parse/cigitlab`, `internal/scan/model`, `internal/scan/rules`, `internal/scan/engine`, `pkg/schema`, `pkg/secrets`, `pkg/mcpid` |
-| Imported by | `internal/cli` (`VerifyCustom`); otherwise tests only |
+| Imported by | `internal/cli` (`VerifyCustom` for `secruna rules test`, so the package is part of the `secruna` binary), `tools/repo-checks/determinism`, `test/acceptance/guard/guardtest`, and tests of other packages |
 | Design | Design notes (private): scan-engine §4.14, §13.1 |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../../../docs/dependency-rules.md)) |
 | Status | Repository, user and all scope: `tree/`, `home/`, `managed/`, `introspect/` and the `case.yaml` keys below. `scan_yaml` and any unknown key are refused |

@@ -11,8 +11,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // cliCustomRule flags an MCP server whose name starts with "internal-".
@@ -136,6 +139,154 @@ func TestScanCustomRules(t *testing.T) {
 			got := runBinary(t, bin, work, append([]string{"scan", repo, "--output", "json"}, args...)...)
 			if got.code > 1 || strings.Contains(got.stdout, "ACME-001") {
 				t.Errorf("exit %d, output names ACME-001 or failed:\n%s\n%s", got.code, got.stdout, got.stderr)
+			}
+		})
+	}
+}
+
+// TestScanCustomRulesPerRepository: in a run over two repositories a custom
+// rule reports only in the repository that holds it, under that repository's
+// unit id, and the same id may name a different rule in each repository. It
+// holds for named PATHs and for work trees found below one PATH.
+func TestScanCustomRulesPerRepository(t *testing.T) {
+	bin := buildBinary(t)
+	docs := strings.NewReplacer("ACME-001", "ACME-002", "^internal-", "^docs$").Replace(cliCustomRule)
+	sharedA := strings.Replace(cliCustomRule, "ACME-001", "ACME-003", 1)
+	sharedB := strings.Replace(docs, "ACME-002", "ACME-003", 1)
+	work := t.TempDir()
+	for name, files := range map[string]map[string]string{
+		"a": {"ACME-001.yaml": cliCustomRule, "ACME-003.yaml": sharedA},
+		"b": {"ACME-002.yaml": docs, "ACME-003.yaml": sharedB},
+	} {
+		repo := filepath.Join(work, "repos", name)
+		gitRepo(t, repo, name)
+		writeFile(t, filepath.Join(repo, ".mcp.json"), internalMCP)
+		for file, content := range files {
+			writeFile(t, filepath.Join(repo, ".secruna", "rules", file), content)
+		}
+	}
+	want := []string{
+		"github.com/acme/a ACME-001 internal-billing",
+		"github.com/acme/a ACME-003 internal-billing",
+		"github.com/acme/b ACME-002 docs",
+		"github.com/acme/b ACME-003 docs",
+	}
+	for name, paths := range map[string][]string{
+		"named":      {filepath.Join("repos", "a"), filepath.Join("repos", "b")},
+		"discovered": {"repos"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := runBinary(t, bin, work, append([]string{"scan", "--output", "json", "--fail-on", "none"}, paths...)...)
+			wantCode(t, run, 0)
+			var r struct {
+				Findings []struct {
+					RuleID   string `json:"rule_id"`
+					Unit     string `json:"unit"`
+					Custom   bool   `json:"custom"`
+					Evidence struct {
+						Server string `json:"server"`
+					} `json:"evidence"`
+				} `json:"findings"`
+			}
+			if err := json.Unmarshal([]byte(run.stdout), &r); err != nil {
+				t.Fatalf("output is not JSON: %v", err)
+			}
+			var got []string
+			for _, f := range r.Findings {
+				if strings.HasPrefix(f.RuleID, "ACME-") != f.Custom {
+					t.Errorf("%s in %s has custom %t", f.RuleID, f.Unit, f.Custom)
+				}
+				if f.Custom {
+					got = append(got, f.Unit+" "+f.RuleID+" "+f.Evidence.Server)
+				}
+			}
+			slices.Sort(got)
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("custom findings (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestScanPRBaseCustomRules: with --pr-base-dir the custom rules are the
+// base copies (scan-engine §4.13): deleting, weakening or adding a rule in the
+// head changes no custom finding, rules.custom of the base configuration
+// applies, an invalid base rule exits 2, and a base rules.custom_dir outside
+// the snapshot is reported as not assessed instead of dropped.
+func TestScanPRBaseCustomRules(t *testing.T) {
+	bin := buildBinary(t)
+	const rule = ".secruna/rules/ACME-001.yaml"
+	header := "schema: secruna.scan-config/v1\nrules:\n"
+	for _, tc := range []struct {
+		name         string
+		base, head   map[string]string
+		custom, code int
+		notAssessed  string
+		stderr       string
+	}{
+		{name: "head deletes the rule", base: map[string]string{rule: cliCustomRule}, custom: 1},
+		{name: "head weakens the rule", base: map[string]string{rule: cliCustomRule}, head: map[string]string{rule: strings.Replace(cliCustomRule, "^internal-", "^none$", 1)}, custom: 1},
+		{name: "head adds a rule", head: map[string]string{rule: cliCustomRule}},
+		{name: "base turns custom rules off", base: map[string]string{rule: cliCustomRule, ".secruna/scan.yaml": header + "  custom: false\n"}},
+		{name: "base names a directory below the default", base: map[string]string{".secruna/rules/team/ACME-001.yaml": cliCustomRule, ".secruna/scan.yaml": header + "  custom_dir: .secruna/rules/team/\n"}, custom: 1},
+		{name: "base rule invalid", base: map[string]string{rule: strings.Replace(cliCustomRule, "ACME-001", "SCN-999", 1)}, code: 2, stderr: rule},
+		{name: "base custom_dir outside the snapshot", base: map[string]string{".secruna/scan.yaml": header + "  custom_dir: tools/rules\n"}, head: map[string]string{"tools/rules/ACME-001.yaml": cliCustomRule}, notAssessed: "tools/rules", stderr: "rules.custom_dir"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work, repo := customRepo(t, nil)
+			base := filepath.Join(work, "base")
+			for name, content := range tc.head {
+				writeFile(t, filepath.Join(repo, filepath.FromSlash(name)), content)
+			}
+			files := map[string]bool{".secruna/scan.yaml": false}
+			for name, content := range tc.base {
+				writeFile(t, filepath.Join(base, filepath.FromSlash(name)), content)
+				files[name] = true
+			}
+			if err := os.MkdirAll(base, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			prManifest(t, base, "", files)
+			got := runBinary(t, bin, work, "scan", repo, "--output", "json", "--fail-on", "none", "--pr-base-dir", base)
+			wantCode(t, got, tc.code)
+			if !strings.Contains(got.stderr, tc.stderr) {
+				t.Errorf("stderr %q does not name %q", got.stderr, tc.stderr)
+			}
+			if tc.code != 0 {
+				if got.stdout != "" || !strings.Contains(got.stderr, "rule_invalid") {
+					t.Errorf("stdout %q stderr %q, want no report and rule_invalid", got.stdout, got.stderr)
+				}
+				return
+			}
+			var r struct {
+				customResult
+				NotAssessed []struct {
+					RuleID string `json:"rule_id"`
+					Unit   string `json:"unit"`
+					Path   string `json:"path"`
+					Reason string `json:"reason"`
+				} `json:"not_assessed"`
+			}
+			if err := json.Unmarshal([]byte(got.stdout), &r); err != nil {
+				t.Fatalf("output is not JSON: %v", err)
+			}
+			custom := 0
+			for _, f := range r.Findings {
+				if f.Custom {
+					custom++
+				}
+			}
+			if custom != tc.custom {
+				t.Errorf("%d custom findings, want %d: %s", custom, tc.custom, got.stdout)
+			}
+			missing := ""
+			for _, n := range r.NotAssessed {
+				if n.RuleID == "" && n.Reason == "unsupported_in_mode" && n.Unit == "github.com/acme/repo" {
+					missing = n.Path
+				}
+			}
+			if missing != tc.notAssessed {
+				t.Errorf("custom rule directory not assessed: %q, want %q", missing, tc.notAssessed)
 			}
 		})
 	}
