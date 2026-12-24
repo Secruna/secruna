@@ -739,6 +739,59 @@ func TestLateRedactionRenderedFormats(t *testing.T) {
 	}
 }
 
+// TestRenderHTMLRefusesEntitySplitSecret: html/template writes +, ' and " as entities, so a secret
+// next to or with one of them is not in the bytes that the late writer scans. RenderHTML then gives
+// ErrLateRedaction and no output; a secret that the late writer finds in the bytes is left to it.
+func TestRenderHTMLRefusesEntitySplitSecret(t *testing.T) {
+	t.Parallel()
+
+	r := rand.New(rand.NewPCG(542, 1)) //nolint:gosec // G404: deterministic test input, not a secret
+	_, value := synthetic(r, "github_token")
+	value = value[len(value)-16:]
+
+	key := "pass" + "word"
+	for name, message := range map[string]string{
+		"double quotes": key + `="` + value + `"`,
+		"single quotes": key + `='` + value + `'`,
+		"JSON":          `{"` + key + `":"` + value + `"}`,
+		"plus sign":     key + "=" + value[:4] + "+" + value[4:],
+	} {
+		if len(secrets.Detect(message, "")) == 0 {
+			t.Fatalf("%s: the text is not detected: the case would prove nothing", name)
+		}
+
+		res := loadResult(t, sampleMarkdownResult)
+		res.Findings[0].Message = message
+
+		out, err := RenderHTML(res)
+		if !errors.Is(err, ErrLateRedaction) || out != nil || strings.Contains(fmt.Sprint(err), value[4:]) {
+			t.Errorf("%s: %d bytes, error %v; want none and ErrLateRedaction without the text", name, len(out), err)
+		}
+	}
+
+	for _, pattern := range renderedPatterns() {
+		text, core := synthetic(r, pattern)
+		res := loadResult(t, sampleMarkdownResult)
+		res.Findings[0].Message = "token " + text + " in the server arguments"
+
+		data, err := RenderHTML(res)
+		if errors.Is(err, ErrLateRedaction) {
+			continue // refused: nothing is shown
+		}
+
+		if err != nil {
+			t.Fatalf("%s: %v", pattern, err)
+		}
+
+		var stdout bytes.Buffer
+
+		diags, err := SafeWriter{Stdout: &stdout}.ToStdout(t.Context(), Output{Format: "html", Data: data, Findings: res.Findings})
+		if err != nil || shows(stdout.Bytes(), core) || !lateReported(diags, "html", res.Findings[0].RuleID) {
+			t.Errorf("%s: error %v, shown %t, diagnostics %+v; want the secret redacted and reported", pattern, err, shows(stdout.Bytes(), core), diags)
+		}
+	}
+}
+
 // lateReported reports whether diags hold a secret_redacted_late that names
 // the format, and every secret_redacted_late names the rule.
 func lateReported(diags []schema.Diagnostic, format, rule string) bool {

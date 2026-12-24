@@ -12,8 +12,10 @@ import (
 	"html/template"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/secruna/secruna/pkg/schema"
+	"github.com/secruna/secruna/pkg/secrets"
 )
 
 //go:embed html/report.html.tmpl
@@ -62,7 +64,9 @@ type htmlView struct {
 // stylesheet for A4. The sections are the summary, one section per unit with its findings by
 // severity, the OWASP Agentic Top 10 grid, "Not assessed" and "Limits of this assessment". The
 // output depends on res only. An upload projection is ErrUploadProjection; a result whose members
-// do not decode, or a finding with an unknown severity, is ErrInvalid and no output.
+// do not decode, or a finding with an unknown severity, is ErrInvalid and no output. Text that looks
+// like a secret only once its character references are decoded is ErrLateRedaction and no output:
+// SafeWriter, which the caller must pass the bytes through, would not see it.
 func RenderHTML(res schema.Result) ([]byte, error) {
 	var run struct {
 		Projection string `json:"projection"`
@@ -83,7 +87,8 @@ func RenderHTML(res schema.Result) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, asi := pdfASI(d.coverage, d.tool.Version)
+	rows, _ := pdfASI(d.coverage, d.tool.Version)
+	grid, asi := htmlGrid(d, res.NotAssessed, rows)
 	na := pdfNotAssessed(d, res, asi)
 	v := htmlView{
 		Version: text(d.tool.Version), Scope: text(d.run.Scope),
@@ -91,7 +96,7 @@ func RenderHTML(res schema.Result) ([]byte, error) {
 		Examined: fmt.Sprintf("Secruna examined the agent, MCP and workflow configuration of %s and read %s.",
 			plural(len(d.units), "unit", "units"), plural(d.run.FilesExamined, "file", "files")),
 		Total: plural(d.summary.Total, "finding", "findings") + " reported", Exit: exitLine(d.run),
-		Chart: htmlBars(d.summary.BySeverity), Units: units, Grid: htmlGrid(d, res.NotAssessed, rows), Limits: pdfLimits(),
+		Chart: htmlBars(d.summary.BySeverity), Units: units, Grid: grid, Limits: pdfLimits(),
 	}
 	v.NotAssessed.Fixed, _ = na["fixed"].([]string)
 	v.NotAssessed.ASI, _ = na["asi"].(string)
@@ -112,8 +117,44 @@ func RenderHTML(res schema.Result) ([]byte, error) {
 	if err := tmpl.Execute(&b, v); err != nil {
 		return nil, fmt.Errorf("%w: html: template: %w", ErrInvalid, err)
 	}
+	if n := entitySplitSecrets(b.Bytes()); n > 0 {
+		return nil, fmt.Errorf("%w: %d spans in the html output", ErrLateRedaction, n)
+	}
 
 	return b.Bytes(), nil
+}
+
+// entitySplitSecrets counts the spans that look like a secret in the text a browser shows for data
+// but that the late scan of SafeWriter, which reads the bytes, would not redact in full:
+// html/template writes +, ', ", &, < and > as character references.
+func entitySplitSecrets(data []byte) int {
+	v := view{text: make([]byte, 0, len(data)), start: make([]int, 0, len(data))}
+	for i := 0; i < len(data); {
+		c, n := charRef(data[i:])
+		switch rest := data[i:]; {
+		case n > 0:
+		case bytes.HasPrefix(rest, []byte("&amp;")):
+			c, n = '&', len("&amp;")
+		case bytes.HasPrefix(rest, []byte("&lt;")):
+			c, n = '<', len("&lt;")
+		case bytes.HasPrefix(rest, []byte("&gt;")):
+			c, n = '>', len("&gt;")
+		default:
+			c, n = data[i], 1
+		}
+		v.add(c, i)
+		i += n
+	}
+	seen := lateMatches(data, false, "html")
+	count := 0
+	for _, m := range secrets.Detect(string(v.text), "") {
+		start, end := v.start[m.Start], v.endOf(m.End, len(data))
+		if !slices.ContainsFunc(seen, func(s lateMatch) bool { return s.Start <= start && end <= s.End }) {
+			count++
+		}
+	}
+
+	return count
 }
 
 // htmlBars lays out the bar chart of the counts per severity, most severe first; the longest bar
@@ -195,9 +236,11 @@ func htmlUnits(d tableData, findings []schema.Finding) ([]htmlUnit, error) {
 // htmlGrid returns the rows of the OWASP grid. Only an entry with status assessed is shown as
 // assessed; a category without any rule is "no rule in this version"; a partial or not-assessed
 // category names its rules not assessed and the unparsed files behind it. A missing entry or an
-// unknown status is "not assessed".
-func htmlGrid(d tableData, na []schema.NotAssessed, rows [][]string) []htmlASI {
+// unknown status is "not assessed". The second value is the sentence of the categories that were not
+// assessed, in the same three groups: without rules, with rules not assessed, coverage not known.
+func htmlGrid(d tableData, na []schema.NotAssessed, rows [][]string) ([]htmlASI, string) {
 	out := make([]htmlASI, 0, asiCount)
+	var noRules, skipped, unknown []string
 	for i := range asiCount {
 		id := fmt.Sprintf("ASI%02d", i+1)
 		g := htmlASI{ID: id, Name: rows[i][0], Status: "not assessed", Class: "none", Detail: "the result has no coverage for this category"}
@@ -206,21 +249,30 @@ func htmlGrid(d tableData, na []schema.NotAssessed, rows [][]string) []htmlASI {
 			cmp.Or(texts(unparsedFiles(id, e, na)), "none recorded")
 		switch {
 		case !ok:
+			unknown = append(unknown, id)
 		case e.Status == "assessed":
 			g.Status, g.Class, g.Detail = "assessed, "+plural(e.Findings, "finding", "findings"), "assessed", "rules: "+texts(e.Rules)
 		case e.Status == "partially_assessed":
 			g.Status, g.Class, g.Detail = "partially assessed, "+plural(e.Findings, "finding", "findings"), "partial", gaps
 		case e.Status == "not_assessed" && len(e.Rules) == 0 && len(e.RulesNotAssessed) == 0 && e.Findings == 0:
 			g.Status, g.Class, g.Detail = "no rule in this version", "norule", "Scan "+text(d.tool.Version)+" has no rule for this category"
+			noRules = append(noRules, id)
 		case e.Status == "not_assessed":
 			g.Status, g.Detail = "not assessed (rules present)", gaps
+			skipped = append(skipped, id)
 		default:
 			g.Detail = "the coverage status in the result is not known"
+			unknown = append(unknown, id)
 		}
 		out = append(out, g)
 	}
+	asi := "ASI categories without rules in Scan " + text(d.tool.Version) + ": " + cmp.Or(strings.Join(noRules, ", "), "none") +
+		". ASI categories whose rules were not assessed: " + cmp.Or(strings.Join(skipped, ", "), "none") + "."
+	if len(unknown) > 0 {
+		asi += " ASI categories whose coverage is missing or not known: " + strings.Join(unknown, ", ") + "."
+	}
 
-	return out
+	return out, asi
 }
 
 // unparsedFiles lists, sorted and once each, the files of the not-assessed entries that apply to

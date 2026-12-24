@@ -38,12 +38,20 @@ type pdfCase struct {
 	res  schema.Result
 }
 
+// scannedCorpus is the result of the first complete pdfCorpus call; a call that fails stores nothing.
+var scannedCorpus []pdfCase //nolint:gochecknoglobals // test only: one corpus scan shared by the tests of a process
+
 // pdfCorpus scans every fixture of the end-to-end corpus (the real-world directory aside) and
 // returns those that plant at least one templated secret, in byte order of their names. It fails
 // when the redaction or the multi-client fixture is missing, so that the property is never checked
-// over an empty corpus.
+// over an empty corpus. The scan takes most of the time of the tests that use it, so it runs once per
+// test process; its callers set the environment, so they never run in parallel, and only read the cases.
 func pdfCorpus(t *testing.T) []pdfCase {
 	t.Helper()
+
+	if scannedCorpus != nil {
+		return slices.Clone(scannedCorpus)
+	}
 
 	var cat rules.Catalogue
 
@@ -90,7 +98,9 @@ func pdfCorpus(t *testing.T) []pdfCase {
 		}
 	}
 
-	return out
+	scannedCorpus = out
+
+	return slices.Clone(out)
 }
 
 // mergedCorpus is the multi-repository result of the corpus: the results of every case merged as

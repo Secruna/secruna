@@ -17,10 +17,11 @@ the currently pinned v1.0.1 does not include it.
 ### Fixed
 
 - `secruna sync --install-timer` rewrites the five-minute scheduled sync for the binary that runs now and reloads it, for example after a move from npm to Homebrew, without a new enrolment: the device key and `device.json` stay, and a job declined at login stays declined. `secruna guard doctor` now points at it for `sync_timer_missing` instead of `logout` and `login`.
+- HTML report: the section "Not assessed" names an OWASP category without coverage in the result, or with an unknown coverage status, as "coverage is missing or not known", as the grid does. Before, it was counted as a category without rules.
 
 ### Security
 
-- No security-relevant change since 0.1.7.
+- HTML report: a page with text that looks like a secret and holds `+` or a quote, which the page spells as a character reference, is refused with exit code 3. Before, the last secret scan before writing did not see such text.
 
 ## [0.1.7] - 2026-12-22
 
