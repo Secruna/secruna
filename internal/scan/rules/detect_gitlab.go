@@ -21,6 +21,7 @@ const gitlabPlatform = "gitlab-ci"
 const (
 	detailGitLabSources = "the pipeline sources of an agent job are not derived from the file"
 	detailGitLabLine    = "a script line of the job cannot be read"
+	detailGitLabScript  = "a script file that the job runs is not read"
 	detailGitLabInclude = "an include of the pipeline is not resolved"
 	detailGitLabVars    = "a variable of the agent job cannot be read"
 )

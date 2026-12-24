@@ -85,6 +85,9 @@ type textPlatform struct {
 	shellOf func(phase string) string
 	// unquoted: an unquoted expansion is a sink.
 	unquoted bool
+	// paths are the words that expand to the path of a file with
+	// contributor text: as an unquoted word they split nothing.
+	paths []string
 	// hit is the hit of the command seg of the step node n (position i).
 	hit func(s *textStep, n model.Node, i int, sink, src, seg string) DetectHit
 }
@@ -99,6 +102,7 @@ type textStep struct {
 	agent    bool   // the step calls an agent CLI
 	pipe     bool   // the step runs a pipe
 	saw      bool   // a command of the step reads contributor text
+	script   bool   // a command of the step runs a script file, which is not read
 	unparsed string // reason of a line that cannot be judged
 	hits     []DetectHit
 }
@@ -281,13 +285,19 @@ func shellDocumentCode(seg string) bool {
 // ("" when trusted); it records a hit when contributor text reaches a sink,
 // and returns the source of the command's output.
 func (s *textStep) command(n model.Node, i int, seg, stdin string, heredoc bool, clis []agentCLI) string {
-	words := shellWords(blankSingle(seg))
+	cmd := afterKeywords(seg)
+	words := shellWords(blankSingle(cmd))
 	if len(words) == 1 || (len(words) == 2 && words[0] == "export") {
-		if m := shell().assign.FindStringSubmatch(seg); m != nil {
+		if m := shell().assign.FindStringSubmatch(cmd); m != nil {
 			if src := s.source(m[2]); src != "" {
 				s.vars[m[1]], s.saw = src, true
 			} else {
 				delete(s.vars, m[1])
+			}
+			if s.p.unquoted {
+				if src := s.unquoted(m[1]+"="+m[2], 0); src != "" {
+					s.hits = append(s.hits, s.p.hit(s, n, i, sinkUnquoted, src, seg))
+				}
 			}
 			return ""
 		}
@@ -308,7 +318,7 @@ func (s *textStep) command(n model.Node, i int, seg, stdin string, heredoc bool,
 		}
 		stdin = cmp.Or(stdin, s.files[f])
 	}
-	out := cmp.Or(s.cmdSource(seg), s.source(seg), stdin)
+	out := cmp.Or(s.cmdSource(cmd), s.source(cmd), stdin)
 	if out != "" {
 		s.saw = true
 		if f := outputFile(words); f != "" {
@@ -318,8 +328,10 @@ func (s *textStep) command(n model.Node, i int, seg, stdin string, heredoc bool,
 
 	sink, src := "", ""
 	prog := path.Base(words[0])
+	agent := agentOf(words, clis) != ""
+	s.script = s.script || (!agent && runsScriptFile(words))
 	switch {
-	case agentOf(words, clis) != "":
+	case agent:
 		s.agent = true
 		if stdin != "" {
 			sink, src = sinkPrompt, stdin
@@ -346,12 +358,7 @@ func (s *textStep) command(n model.Node, i int, seg, stdin string, heredoc bool,
 		sink, src = sinkHeredoc, stdin
 	}
 	if src == "" && s.p.unquoted {
-		// Prefix assignments are not split; what follows them is.
-		w := shellWords(blankQuoted(seg))
-		for len(w) > 0 && shell().assign.MatchString(w[0]) {
-			w = w[1:]
-		}
-		if src = s.taintOf(strings.Join(w, " ")); src != "" {
+		if src = s.unquoted(cmd, 0); src != "" {
 			sink = sinkUnquoted
 		}
 	}
@@ -532,26 +539,159 @@ func blankSingle(text string) string {
 	return string(b)
 }
 
-// blankQuoted replaces the text inside single and double quotes with
-// underscores: what is left is expanded unquoted. A quote nested in a
-// command substitution inside double quotes ends the blanking early.
-func blankQuoted(text string) string {
+// unquoted is the source of the first contributor text that the simple
+// command seg expands where the shell splits it into words; "" when none.
+// Quoted text and words that are not split count only for the command
+// substitutions they hold, whose contents are commands of their own.
+func (s *textStep) unquoted(seg string, depth int) string {
+	if depth >= maxShellDepth {
+		s.unparsed = cmp.Or(s.unparsed, reasonUnsupported)
+		return ""
+	}
+	text, inner := blankQuoted(afterKeywords(seg))
+	split, whole := splitWords(shellWords(text))
+	split = slices.DeleteFunc(split, func(w string) bool { return slices.Contains(s.p.paths, w) })
+	if src := s.taintOf(strings.Join(split, " ")); src != "" {
+		return src
+	}
+	for _, w := range whole {
+		inner = append(inner, substitutions(w)...)
+	}
+	for _, body := range inner {
+		for _, c := range shellSegments(body) {
+			if src := s.unquoted(c, depth+1); src != "" {
+				return src
+			}
+		}
+	}
+	return ""
+}
+
+// splitWords separates the words of a simple command that the shell splits
+// after expansion from those it keeps whole: prefix assignments, the inside
+// of [[ … ]] and the word of case.
+func splitWords(words []string) (split, whole []string) {
+	if len(words) > 1 && words[0] == "case" {
+		return slices.Clone(words[2:]), words[1:2]
+	}
+	k := 0
+	if len(words) > 0 && words[0] == "[[" {
+		k = slices.Index(words, "]]") + 1 // 0 when it is not closed
+	} else {
+		for k < len(words) && shell().assign.MatchString(words[k]) {
+			k++
+		}
+	}
+	return slices.Clone(words[k:]), words[:k]
+}
+
+// shellKeyword reports whether a command may follow word directly.
+func shellKeyword(word string) bool {
+	switch word {
+	case "if", "then", "elif", "else", "while", "until", "do", "!", "{", "time":
+		return true
+	}
+	return false
+}
+
+// afterKeywords is the simple command seg without the shell keywords before
+// it.
+func afterKeywords(seg string) string {
+	for {
+		k := strings.IndexAny(seg, " \t")
+		if k < 0 || !shellKeyword(seg[:k]) {
+			return seg
+		}
+		seg = strings.TrimLeft(seg[k:], " \t")
+	}
+}
+
+// runsScriptFile reports whether a simple command runs a script file that
+// the walk does not read: a program named *.sh or by a relative path,
+// source, or a shell with a file to run.
+func runsScriptFile(words []string) bool {
+	prog := words[0]
+	switch {
+	case prog == "source" || prog == "." || strings.HasSuffix(prog, ".sh"):
+		return true
+	case !isShell(path.Base(prog)):
+		return strings.Contains(prog, "/") && !strings.ContainsAny(prog[:1], "/$~`")
+	}
+	for _, w := range words[1:] {
+		switch {
+		case w == "--":
+		case strings.HasPrefix(w, "--"):
+		case strings.HasPrefix(w, "-"):
+			if strings.Contains(w, "c") {
+				return false
+			}
+		default:
+			return !strings.HasPrefix(w, "<<") && !strings.Contains(w, ">")
+		}
+	}
+	return false
+}
+
+// blankQuoted replaces the text inside single and double quotes with dots,
+// which end a variable name: what is left is expanded unquoted. It also
+// returns the contents of the command substitutions inside double quotes,
+// in which quoting starts afresh.
+func blankQuoted(text string) (string, []string) {
 	b := []byte(text)
+	var inner []string
 	for k := 0; k < len(b); k++ {
 		switch c := b[k]; c {
 		case '\\':
 			k++
 		case '\'', '"':
 			for k++; k < len(b) && b[k] != c; k++ {
-				if c == '"' && b[k] == '\\' && k+1 < len(b) {
-					b[k] = '_'
-					k++
+				end := k + 1
+				if c == '"' {
+					switch {
+					case b[k] == '\\':
+						end = min(k+2, len(b))
+					case b[k] == '`':
+						end = len(b)
+						if n := strings.IndexByte(text[k+1:], '`'); n >= 0 {
+							end = k + n + 2
+						}
+						inner = append(inner, strings.Trim(text[k:end], "`"))
+					case b[k] == '$' && k+1 < len(b) && b[k+1] == '(':
+						end = substitutionEnd(text, k)
+						inner = append(inner, strings.TrimSuffix(text[k+2:end], ")"))
+					}
 				}
-				b[k] = '_'
+				for ; k < end; k++ {
+					b[k] = '.'
+				}
+				k--
 			}
 		}
 	}
-	return string(b)
+	return string(b), inner
+}
+
+// substitutionEnd is the position after the $( … ) that starts at k; the
+// end of text when it is not closed. A parenthesis in quotes does not count.
+func substitutionEnd(text string, k int) int {
+	open := []byte{')'} // the closers of the open parentheses and quotes
+	for k += 2; k < len(text); k++ {
+		c, top := text[k], open[len(open)-1]
+		switch {
+		case c == '\\' && top != '\'':
+			k++
+		case c == top:
+			if open = open[:len(open)-1]; len(open) == 0 {
+				return k + 1
+			}
+		case top == '\'':
+		case c == '(' && (top == ')' || text[k-1] == '$'):
+			open = append(open, ')')
+		case top == ')' && (c == '"' || c == '\''):
+			open = append(open, c)
+		}
+	}
+	return len(text)
 }
 
 // substitutions returns the contents of the outermost $( … ) of text.
