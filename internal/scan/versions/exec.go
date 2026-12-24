@@ -5,6 +5,7 @@ package versions
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,10 @@ const maxOutput = 4096
 // waitDelay bounds the wait for the output pipes after the program was
 // killed, so that a child it left behind cannot hold the scan.
 const waitDelay = 100 * time.Millisecond
+
+// ErrNotStarted is wrapped by the error of a Runner that created no process,
+// for example for a file that is not a program of this system.
+var ErrNotStarted = errors.New("versions: the program could not be started")
 
 // ExecRunner runs a program directly, without a shell: path is executed
 // with the arguments as they are, the environment env only, standard input
@@ -32,7 +37,11 @@ func (ExecRunner) Run(ctx context.Context, path string, args, env []string) ([]b
 
 	cmd.Stdout = &out
 
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrNotStarted, err)
+	}
+
+	if err := cmd.Wait(); err != nil {
 		return nil, fmt.Errorf("versions: run: %w", err)
 	}
 

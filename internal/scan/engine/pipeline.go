@@ -762,8 +762,9 @@ func NewDetector(roots ...string) *versions.Detector {
 }
 
 // detect runs the client version detection when DetectVersions is set and
-// records the programs run, the versions and one binary_untrusted_location
-// warning per program that was not run (scan-engine §1.3).
+// records the programs run, the versions, one binary_untrusted_location
+// warning per program refused for its location (scan-engine §1.3) and one
+// client_version_unknown warning per other program that gave no version.
 func detect(ctx context.Context, opts *Options, roots []string, res *Result) {
 	if !opts.DetectVersions {
 		return
@@ -782,13 +783,23 @@ func detect(ctx context.Context, opts *Options, roots []string, res *Result) {
 
 	res.Executed, res.ExecutedPrograms, res.Versions = vr.Executed, vr.Ran, vr.Versions
 
-	for _, r := range vr.Refused {
-		msg := r.Program + " at " + r.Path + " was not run: " + r.Reason
+	// The path is quoted, so that --deterministic replaces all of a path that
+	// holds a space.
+	warn := func(code, program, path, outcome string) {
+		msg := program + ` at "` + path + `" ` + outcome
 		if len(msg) > maxDiagMessage {
 			msg = strings.ToValidUTF8(msg[:maxDiagMessage], "")
 		}
 
-		res.Diagnostics = append(res.Diagnostics, schema.Diagnostic{Code: versions.DiagUntrusted, Class: "warning", Message: msg})
+		res.Diagnostics = append(res.Diagnostics, schema.Diagnostic{Code: code, Class: "warning", Message: msg})
+	}
+
+	for _, r := range vr.Refused {
+		warn(versions.DiagUntrusted, r.Program, r.Path, "was not run: "+r.Reason)
+	}
+
+	for _, f := range vr.Failed {
+		warn(versions.DiagUnknown, f.Program, f.Path, "gave no version: "+f.Reason)
 	}
 }
 
@@ -1381,7 +1392,9 @@ func schemaDiagnostic(d parse.Diagnostic) schema.Diagnostic {
 	}
 }
 
-// applyVersions fills client.version before rules consume the model.
+// applyVersions fills client.version before rules consume the model. The
+// first version of a client in the order of versions.Programs counts: for
+// cursor the editor's, and that of cursor-agent only without it.
 func applyVersions(nodes []model.Node, detected []versions.Version) {
 	for i := range nodes {
 		n := &nodes[i]

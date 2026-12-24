@@ -209,6 +209,30 @@ func TestDetectVersionsEndToEnd(t *testing.T) {
 		}
 	})
 
+	// A space ends an unquoted path when host paths are replaced, so the
+	// rest of the path would stay in the message.
+	t.Run("deterministic output hides a path with a space", func(t *testing.T) {
+		spaced := filepath.Join(t.TempDir(), "Alice Tools", "bin")
+		fakeClient(t, filepath.Join(spaced, "codex"), "", "no version here\n")
+		inRepo := filepath.Join(repo, "my tools")
+		fakeClient(t, filepath.Join(inRepo, "claude"), sentinel, "9.9.9\n")
+
+		r := scanWithPath(t, bin, work, inRepo+string(os.PathListSeparator)+spaced, repo, "--detect-versions", "--deterministic")
+
+		noSentinel(t)
+
+		codes := map[string]bool{}
+		for _, d := range r.Diagnostics {
+			codes[d.Code] = true
+			if strings.Contains(strings.ToLower(d.Message), "tools") {
+				t.Errorf("diagnostic %q names a part of a host path", d.Message)
+			}
+		}
+		if !codes["binary_untrusted_location"] || !codes["client_version_unknown"] {
+			t.Errorf("diagnostics = %+v, want binary_untrusted_location and client_version_unknown", r.Diagnostics)
+		}
+	})
+
 	t.Run("deterministic output names no host path", func(t *testing.T) {
 		codex := t.TempDir()
 		fakeClient(t, filepath.Join(codex, "codex"), "", "codex-cli 0.1.0\n")
