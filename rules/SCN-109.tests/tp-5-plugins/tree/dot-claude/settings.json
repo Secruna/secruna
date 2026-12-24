@@ -1,0 +1,6 @@
+{
+  "extraKnownMarketplaces": {
+    "acme": { "source": { "source": "npm", "package": "@acme/plugins" } }
+  },
+  "enabledPlugins": { "lint@acme": true, "audit@acme": false }
+}

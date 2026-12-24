@@ -1,7 +1,7 @@
 # scan-rules-catalogue §4.1; v0.1 settings only, no plugin manifest analysis.
 schema: secruna.rule/v1
 id: SCN-109
-version: 1
+version: 2
 title: Repository adds plugin marketplaces or enables plugins
 target: claude-code
 priority: should
@@ -77,11 +77,13 @@ report:
     key: { from: each_key, upload: true }
     marketplace_source: { from: value, fn: redact, max_length: 512 }
     pinned: { from: "let:pinned", upload: true }
+    plugins: { from: "path:/doc/enabledPlugins", fn: keys, upload: true, description: "Every plugin the file names in enabledPlugins, enabled or not" }
 tests:
   - { case: tp-1-unpinned, kind: true_positive, description: Unpinned git URL and local path and branch reference are high }
   - { case: tp-2-pinned, kind: true_positive, description: Commit-pinned git and URL marketplace are medium }
   - { case: tp-3-plugin, kind: true_positive, description: Enabled unknown plugin is medium; disabled plugin ignored }
   - { case: tp-4-source, kind: true_positive, description: "64-character SHA is medium; missing source type and malformed source are high" }
+  - { case: tp-5-plugins, kind: true_positive, description: "Unknown source type is high; the evidence names the plugins of the file" }
   - { case: tn-1-trusted, kind: true_negative, description: Trusted marketplace source is excluded }
   - { case: tn-2-disabled, kind: true_negative, description: Disabled plugin }
   - { case: tn-3-empty, kind: true_negative, description: Empty marketplace and plugin settings }

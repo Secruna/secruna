@@ -23,9 +23,11 @@ the currently pinned v1.0.1 does not include it.
 - SCN-403 (rule version 2): the evidence field `unpinned_actions` is a list and no longer one object.
 - SCN-402 (rule version 2) also finds broad terminal approvals written with a path, a version, quotes, a wrapper such as `sudo`, or as a regular expression. The message and the evidence field `category` name the kind of approval, for example `interpreter`. The fingerprints change once: a baseline shows its SCN-402 findings again.
 - Findings on settings files: `location.key` is the key as the file has it, for example `/chat.tools.global.autoApprove`, without a leading `/doc`; a terminal approval entry has the key of its map. The fingerprints of other rules do not change.
+- SCN-109 (rule version 2): the new evidence field `plugins` lists every plugin that the settings file names in `enabledPlugins`, enabled or not.
 
 ### Fixed
 
+- SCN-108 (rule version 4) also reports `WebFetch(*)`, `Bash(node* *)` and approvals with several spaces before the wildcard in the `allowed-tools` of skills and commands, and bare `Write` or `Edit` when Claude Code settings of the same repository or user configuration add a directory outside it. Before, these were left out. `Bash(git pushd *)` is no longer read as `git push`.
 - SCN-403 finds a dangerous command in a Copilot setup step that also contains a workflow expression, such as a version in the download address, and reads `secrets['NAME']` and `github.token` like `secrets.NAME`; before, the step was reported as not assessed. A step without such a command whose expressions may hold any shell text is still not assessed.
 - A finding on a scope that `permissions: read-all` or `write-all` grants has the line of that declaration; before, it had no line.
 - An evidence field that reaches several values shows all of them and no longer only the first, for example the credential paths of SCN-701.

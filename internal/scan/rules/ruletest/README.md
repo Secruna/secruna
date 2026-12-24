@@ -19,7 +19,7 @@ with an injected home directory: relocated configuration roots and an installed 
 | Imported by | `internal/scan/rules` (tests only) |
 | Design | Design notes (private): scan-engine §4.14, §13.1 |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../../../docs/dependency-rules.md)) |
-| Status | Repository, user and all scope; permission rule nodes and `$CURSOR_CLI`: `tree/`, `home/`, `managed/`, `env:` in `case.yaml`. Flags and `scan.yaml` overrides are refused until the engine takes them |
+| Status | Repository, user and all scope; permission rule nodes and `$CURSOR_CLI`: `tree/`, `home/`, `managed/`, `env:` in `case.yaml`. Flags other than `detect_versions` and `mcp_introspect`, and `scan_yaml` overrides, are refused |
 
 ## Case layout
 
@@ -36,7 +36,10 @@ does not read is refused, never ignored. File and directory names beginning `dot
 `case.yaml` keys: `description`, `derived_from`, `scope` (`repo`, `user`, `all`), `os` (`linux`, `darwin`,
 `windows`), `env` (variables the scan sees; `CI: "true"` makes `scan:/environment` `ci`), `container` (`true` makes
 `scan:/environment` `container`), `rules` (other rules whose findings the case expects), `flags` (`detect_versions`,
-`mcp_introspect`). In `home/` and `managed/`
+`mcp_introspect`), `client_versions` (the version of each client, only with `detect_versions`), `trusted_hosts`,
+`readonly_servers`, `trusted_marketplaces` and `accept_tag_pinning_for` (the lists of the scan configuration, each
+empty when omitted), `feed` (the known-bad feed payload), `config_changed` (the `--config-changed` paths) and
+`expected_not_assessed` (below). `scan_yaml` and any other key are refused. In `home/` and `managed/`
 only the Claude Code user and managed locations, the `~/…` locations of every client, `$CURSOR_CLI` (as `~/.cursor`)
 `$CODEX` (as `~/.codex`, `home/dot-codex/`) and the zsh profiles (`$ZDOTDIR` unset, so `home/dot-zshrc`) are
 matched yet.
@@ -53,7 +56,7 @@ other YAML files below `.circleci` (written `dot-circleci/`) by `cicircleci.Pars
 other discovered Azure YAML files by `ciazure.Model`, with local templates read from the fixture tree within the parse
 budget (the engine reads none of them yet).
 GitHub Actions candidates use `ModelWorkflowSteps`, including bounded local composite/reusable workflow reads.
-`accept_tag_pinning_for` in `case.yaml` supplies the scan configuration's owner allow-list (empty when omitted).
 `expected_not_assessed` is the exact list of `RULE path: reason` records the case expects; missing, extra or
 different records fail verification. This covers an undeclared token scope: the missing declaration is a finding
-while effective permissions are unknown.
+while effective permissions are unknown. It also covers a file that does not parse (`SCN-108.tests/tn-8-unparsed`).
+A file over the size limit cannot be a fixture; `TestDocumentRulesNotAssessed` writes one.
