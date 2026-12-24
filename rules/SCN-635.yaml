@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-635
-version: 1
+version: 2
 title: Agent runs with permission checks disabled in Azure Pipelines
 target: azure-pipelines
 priority: should
@@ -12,7 +12,11 @@ tags: [azure-pipelines]
 confidence: low
 severity:
   default: high
-  # Critical combinations with SCN-631/SCN-632 (catalogue §4.9.2) return once those rules are in the same tree.
+  # Grouped by file: Azure nodes carry no workflow identity and the implicit
+  # root job has no id, so a job group would have an empty key and never match.
+  combined_with:
+    - {rule: SCN-631, within: file, severity: critical}
+    - {rule: SCN-632, within: file, severity: critical}
 description:
   checks: Literal permission bypass flags in an agent script or supported inline task.
   rationale: An agent with disabled permission checks can use the tools and credentials available to its job.
@@ -50,3 +54,5 @@ tests:
   - {case: tp-2-webhook, kind: true_positive, description: "Bash@3 inline script runs codex with danger-full-access in a webhook-triggered pipeline"}
   - {case: tp-3-bash, kind: true_positive, description: "Unrestricted Bash tool access"}
   - {case: tp-4-job, kind: true_positive, description: "bypass flag in a named job of a staged pipeline"}
+  - {case: tp-5-combined-631, kind: true_positive, description: "SCN-631 in the same file raises the finding to critical"}
+  - {case: tp-6-combined-632, kind: true_positive, description: "SCN-632 in the same file raises the finding to critical"}
