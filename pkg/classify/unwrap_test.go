@@ -7,6 +7,7 @@ import (
 	"errors"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -342,6 +343,79 @@ func TestUnwrapShells(t *testing.T) {
 	}
 	if e := unwrapOne(t, `bash -c 'sudo curl x'`); !reflect.DeepEqual(e.Inner[0].Wrappers, a("sudo")) {
 		t.Errorf("inner wrappers = %q, want [sudo]", e.Inner[0].Wrappers)
+	}
+}
+
+// TestUnwrapFindActions: the commands that find runs (-exec, -execdir, -ok,
+// -okdir) are the Inner segments of find, with their words as literals.
+func TestUnwrapFindActions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, in string
+		want     [][]string // program and arguments of each inner segment
+	}{
+		{"no action", `find . -name x`, nil},
+		{"action without a command", `find . -exec`, nil},
+		{"empty command", `find . -exec \; -print`, nil},
+		{"semicolon", `find . -exec git push \; -print`, [][]string{a("git", "push")}},
+		{"plus after braces", `find . -exec git add {} + -print`, [][]string{a("git", "add", "{}")}},
+		{"plus is a word", `find . -exec expr 1 + 2 ';'`, [][]string{a("expr", "1", "+", "2")}},
+		{"not terminated", `find . -exec git push`, [][]string{a("git", "push")}},
+		{"every action", `find . -exec a \; -execdir b \; -ok c \; -okdir d \;`, [][]string{a("a"), a("b"), a("c"), a("d")}},
+		{"an action word as a value", `find . -name -exec -o -exec git push \;`, [][]string{a("-o", "-exec", "git", "push"), a("git", "push")}},
+		{"words stay literal", `find . -exec echo "a'b" 'c;d' '$x' '&' \;`, [][]string{a("echo", "a'b", "c;d", "$x", "&")}},
+		{"dynamic program", `find . -exec $x push \;`, [][]string{a(ProgramDynamic, "push")}},
+		{"wrapped find", `sudo find . -exec nohup git push \;`, [][]string{a("git", "push")}},
+		{"a program named by a path", `./find . -exec git push \;`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := unwrapOne(t, tc.in)
+			var got [][]string
+			for _, in := range e.Inner {
+				got = append(got, append([]string{in.Program}, in.Args...))
+				if in.Depth != e.Depth+1 {
+					t.Errorf("depth = %d, want %d", in.Depth, e.Depth+1)
+				}
+			}
+			if e.Program != "find" || !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("program %q, inner %q; want find, %q", e.Program, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestUnwrapFindActionsOverLimit: commands of find beyond a limit are not
+// read, and the rest of the command keeps its class: reading them must not
+// turn publish into the unknown of a limit.
+func TestUnwrapFindActionsOverLimit(t *testing.T) {
+	t.Parallel()
+	sc, tab := sxScope(t), builtinTable(t)
+	for name, find := range map[string]string{
+		"depth":    nestShells(MaxDepth, `find . -exec ls \;`),
+		"segments": "find ." + strings.Repeat(` -exec ls \;`, MaxSegments+1),
+		"wrappers": "find . -exec " + strings.Repeat("nohup ", MaxWrappers+1) + `ls \;`,
+	} {
+		if got := Classify("git push; "+find+"; ls", sc, tab); got.Class != ClassPublish || got.ParseError != "" {
+			t.Errorf("%s: class %s, parse error %q; want publish without an error", name, got.Class, got.ParseError)
+		}
+		if got := Classify(find, sc, tab); got.Class != ClassUnknown || !slices.Contains(got.Tags, TagIndirection) {
+			t.Errorf("%s: %s alone gives %s %q, want unknown with indirection", name, find[:20], got.Class, got.Tags)
+		}
+	}
+}
+
+// TestClassifyCommandFindActions: ClassifyCommand reads the commands of find
+// like Classify.
+func TestClassifyCommandFindActions(t *testing.T) {
+	t.Parallel()
+	tab := builtinTable(t)
+	for cmd, want := range map[string]Class{
+		`find . -exec git push \;`: ClassPublish, `find . -exec ls \;`: ClassUnknown, `find . -name x`: ClassRead,
+	} {
+		if got := tab.ClassifyCommand(cmd); got.Class != want {
+			t.Errorf("%s: class %s, want %s", cmd, got.Class, want)
+		}
 	}
 }
 

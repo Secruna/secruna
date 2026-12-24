@@ -332,6 +332,9 @@ func (c *classifier) effective(seg Segment, s *syntax.Stmt, depth int) (e Effect
 	}
 	if e.Form == FormPlain && !tooMany {
 		v, rule, sub = c.plain(e)
+		if body := findBody(e.Args); e.Program == "find" && body != "" {
+			v.merge(c.body(body, true, depth))
+		}
 	} else if rule == "" {
 		rule = string(e.Form)
 	}

@@ -317,15 +317,12 @@ func (c *scopeClassifier) segment(e *Effective, pre []cwdState) ([]cwdState, boo
 		res.Tags = append(res.Tags, v.tags...)
 	}
 	res.Tags = sortedSet(res.Tags)
-	var paths []PathRef // without repeats, in order; a set keeps it linear
-	seen := make(map[PathRef]bool, len(res.Paths))
-	for _, p := range res.Paths {
-		if !seen[p] {
-			seen[p] = true
-			paths = append(paths, p)
-		}
-	}
-	res.Paths = paths
+	seen := make(map[PathRef]bool, len(res.Paths)) // a set keeps the removal of repeats linear
+	res.Paths = slices.DeleteFunc(res.Paths, func(p PathRef) bool {
+		n := len(seen)
+		seen[p] = true
+		return len(seen) == n
+	})
 	c.out = append(c.out, res)
 	inner, tree, ok := e.Inner, (*syntax.File)(nil), true
 	switch {
@@ -386,10 +383,11 @@ func (s *segState) add(word, op, source string) string {
 	if p, exists, ok := s.c.sc.normalise(word, s.dir); ok {
 		ref.Path, ref.Exists = p, exists
 	}
-	s.res.Paths = append(s.res.Paths, ref)
 	if s.added == nil {
-		s.added = map[[4]string]string{}
+		n := len(s.distinctArgs()) + len(s.e.Source.Redirs)
+		s.added, s.res.Paths = make(map[[4]string]string, n), slices.Grow(s.res.Paths, n)
 	}
+	s.res.Paths = append(s.res.Paths, ref)
 	s.added[key] = ref.Path
 	return ref.Path
 }
@@ -466,6 +464,9 @@ func (s *segState) table() Class {
 	t, e := s.c.t, s.e
 	m, matched, mp := t.matchEntry(e.Program, e.Args)
 	class := s.builtin(m, matched, mp)
+	if len(t.policyRows()) == 0 { // MatchPolicy would match the built-in entries once more
+		return class
+	}
 	pm := t.MatchPolicy(cmp.Or(e.Word, e.Program), e.Args)
 	id, rejected := strings.CutPrefix(pm.Rule, rejectedPrefix)
 	rest, isPolicy := strings.CutPrefix(id, policyRowPrefix)
@@ -861,11 +862,22 @@ func upperIn(list []string, w string) bool {
 // api_destinations (§7.3). marked says that the segment has a write marker. A
 // path expression that does not compile matches.
 func (t *Table) outbound(program string, args []string, marked bool) bool {
-	var urls []string // the words with "://", which the host rows read
+	type hostPath struct{ host, path string }
+	var urls []hostPath // of the words with "://", which the host rows read
 	for _, a := range args {
-		if strings.Contains(a, "://") {
-			urls = append(urls, a)
+		_, rest, ok := strings.Cut(a, "://")
+		if !ok {
+			continue
 		}
+		host, urlPath := rest, ""
+		if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+			host, urlPath = rest[:i], rest[i:]
+		}
+		if i := strings.IndexAny(urlPath, "?#"); i >= 0 {
+			urlPath = urlPath[:i]
+		}
+		host, _, _ = strings.Cut(strings.ToLower(host[strings.LastIndexByte(host, '@')+1:]), ":")
+		urls = append(urls, hostPath{host, urlPath})
 	}
 	for _, d := range t.APIDestinations {
 		if needs, _ := d["needs_write"].(bool); needs && !marked {
@@ -880,19 +892,17 @@ func (t *Table) outbound(program string, args []string, marked bool) bool {
 		}
 		glob, _ := d["host"].(string)
 		expr, _ := d["path"].(string)
+		const meta = `*?[]\`
+		prefix, suffix := glob, glob[strings.LastIndexAny(glob, meta)+1:] // the literal ends, cheaper than path.Match
+		if i := strings.IndexAny(glob, meta); i >= 0 {
+			prefix = glob[:i]
+		}
 		var re *regexp.Regexp // compiled when the first host matches
-		for _, a := range urls {
-			_, rest, _ := strings.Cut(a, "://")
-			host, urlPath := rest, ""
-			if i := strings.IndexAny(rest, "/?#"); i >= 0 {
-				host, urlPath = rest[:i], rest[i:]
+		for _, u := range urls {
+			if !strings.HasPrefix(u.host, prefix) || !strings.HasSuffix(u.host, suffix) {
+				continue
 			}
-			if i := strings.IndexAny(urlPath, "?#"); i >= 0 {
-				urlPath = urlPath[:i]
-			}
-			host = host[strings.LastIndexByte(host, '@')+1:]
-			host, _, _ = strings.Cut(strings.ToLower(host), ":")
-			if ok, _ := path.Match(glob, host); !ok {
+			if ok, _ := path.Match(glob, u.host); !ok {
 				continue
 			}
 			if re == nil {
@@ -901,7 +911,7 @@ func (t *Table) outbound(program string, args []string, marked bool) bool {
 					return true
 				}
 			}
-			if re.MatchString(urlPath) {
+			if re.MatchString(u.path) {
 				return true
 			}
 		}

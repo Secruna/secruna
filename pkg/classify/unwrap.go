@@ -69,7 +69,8 @@ type Effective struct {
 	Module string
 	// Inline is the inline code of FormInline.
 	Inline *Inline
-	// Inner are the unwrapped segments of a shell body or of eval words.
+	// Inner are the unwrapped segments of a shell body, of eval words or of
+	// the commands that find runs.
 	Inner []Effective
 	// Depth is the nesting depth (§6.9); inner segments are one deeper.
 	Depth int
@@ -81,11 +82,13 @@ type Effective struct {
 }
 
 // Unwrap parses command and unwraps every segment to its effective program
-// (guard-classification §6.3 to §6.5). Shell bodies (sh -c, watch) and
-// eval words are parsed and unwrapped as Inner segments one level deeper.
-// On any error the result is nil: a *LimitError when a §6.9 limit or
-// MaxWrappers is exceeded at any nesting level, a *SyntaxError when the
-// command or a nested body does not parse. It never executes anything.
+// (guard-classification §6.3 to §6.5). Shell bodies (sh -c, watch), eval
+// words and the commands of find -exec are parsed and unwrapped as Inner
+// segments one level deeper; the commands of find are left out when they do
+// not parse or exceed a limit. On any other error the result is nil: a
+// *LimitError when a §6.9 limit or MaxWrappers is exceeded at any nesting
+// level, a *SyntaxError when the command or a nested body does not parse. It
+// never executes anything.
 func Unwrap(command string) ([]Effective, error) {
 	out, _, err := unwrapTree(command, false)
 	return out, err
@@ -287,11 +290,68 @@ func (u *unwrapper) effective(e *Effective) error {
 		e.Form = FormSource
 		e.Tags = append(e.Tags, TagIndirection)
 		return nil
+	case e.Program == "find":
+		u.find(e)
+		return nil
 	}
 	if spec, ok := interpreterFor(e.Program); ok {
 		return e.interpreter(spec)
 	}
 	return nil
+}
+
+// find reads the commands that find runs as the Inner segments of e. When
+// they do not parse or exceed a limit they are left out, so that the rest of
+// the command line keeps its class; the entry of find gives unknown +
+// indirection in any case.
+func (u *unwrapper) find(e *Effective) {
+	body := findBody(e.Args)
+	if body == "" {
+		return
+	}
+	segments := u.segments
+	if err := u.nested(e, body); err != nil {
+		e.Inner, e.body, e.tree, u.segments = nil, "", nil, segments
+	}
+}
+
+// findBody returns the commands after -exec, -execdir, -ok and -okdir in the
+// arguments of find as one command line of literal words, empty when there is
+// none. A command ends at ";", at "+" after "{}", or at the last word. An
+// action word can also be the value of an earlier test (-name -exec), so the
+// words after the last one inside a command are a command as well.
+func findBody(args []string) string {
+	var b strings.Builder
+	add := func(words []string) {
+		if len(words) > 0 {
+			b.WriteString(posixQuote("", words))
+			b.WriteByte(';')
+		}
+	}
+	for i := 0; i < len(args); i++ {
+		if !isFindAction(args[i]) {
+			continue
+		}
+		start, last := i+1, i+1
+		for i++; i < len(args) && args[i] != ";" && (args[i] != "+" || args[i-1] != "{}"); i++ {
+			if isFindAction(args[i]) {
+				last = i + 1
+			}
+		}
+		add(args[start:i])
+		if last > start {
+			add(args[last:i])
+		}
+	}
+	return b.String()
+}
+
+func isFindAction(w string) bool {
+	switch w {
+	case "-exec", "-execdir", "-ok", "-okdir":
+		return true
+	}
+	return false
 }
 
 // shell applies the shell rows of §6.4.
