@@ -71,9 +71,11 @@ func (s *Set) redactMatches(text, keyName string) []Match {
 }
 
 // redact returns the redacted text and the byte ranges of its replacement
-// tokens.
+// tokens. TestRedactionMarkerNegativeControl (internal/guard) replaces the
+// line that sets ms to switch the redactor off; change the two together.
 func (s *Set) redact(text, keyName string, form Form) (string, [][2]int) {
-	return apply(text, s.redactMatches(text, keyName), form)
+	ms := s.redactMatches(text, keyName)
+	return apply(text, ms, form)
 }
 
 // apply replaces the spans ms of text in form and returns the result and the
